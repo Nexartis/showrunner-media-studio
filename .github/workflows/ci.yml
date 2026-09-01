@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 concurrency:
   group: media-studio-${{ github.workflow }}-${{ github.ref }}
