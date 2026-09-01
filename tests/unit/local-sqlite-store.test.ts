@@ -85,14 +85,14 @@ describe('local SQLite control plane', () => {
 			store.database
 				.prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM schema_migrations')
 				.get()?.count
-		).toBe(3);
+		).toBe(4);
 		store.close();
 		const reopened = createLocalSqliteControlPlaneStore({ path });
 		expect(
 			reopened.database
 				.prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM schema_migrations')
 				.get()?.count
-		).toBe(3);
+		).toBe(4);
 		reopened.close();
 	});
 
@@ -283,7 +283,7 @@ describe('local SQLite control plane', () => {
 			prompt: 'A durable violet signal resolves into the approved channel ident.',
 			resolution: '1080p',
 			aspectRatio: '16:9',
-			durationSeconds: 8,
+			durationSeconds: 30,
 			specDigest: digest,
 			submittedBy: 'local-sidecar-operator',
 			authorityDecisionId: 'decision-fixture-restart'
@@ -323,6 +323,7 @@ describe('local SQLite control plane', () => {
 			status: 'queued',
 			pollCount: 1,
 			prompt: created.prompt,
+			durationSeconds: 30,
 			specDigest: digest
 		});
 		restartedAgain.close();

@@ -220,6 +220,23 @@ class MemoryAdmissionStore implements CloudGenerationAdmissionStore {
 }
 
 describe('cloud generation admission', () => {
+	it('accepts the 30 second bumper boundary and rejects values outside 8–30', () => {
+		expect(
+			parseCloudGenerationSubmission({
+				...LIVE_BODY,
+				spec: { ...LIVE_BODY.spec, output: { ...LIVE_BODY.spec.output, duration: 30 } }
+			}).spec.output.duration
+		).toBe(30);
+		for (const duration of [7, 31, 8.5]) {
+			expect(() =>
+				parseCloudGenerationSubmission({
+					...LIVE_BODY,
+					spec: { ...LIVE_BODY.spec, output: { ...LIVE_BODY.spec.output, duration } }
+				})
+			).toThrow();
+		}
+	});
+
 	it('uses only declared durable cancellation and recovery transitions', () => {
 		expect(canTransitionGenerationState('admitted', 'cancelled')).toBe(true);
 		expect(canTransitionGenerationState('submitted', 'cancel_requested')).toBe(true);

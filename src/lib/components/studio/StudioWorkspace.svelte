@@ -21,7 +21,14 @@
 	} from '$lib/local';
 	import GenerationStatus from './GenerationStatus.svelte';
 	import {
+		composeStudioPrompt,
+		MAX_STUDIO_DURATION_SECONDS,
+		MIN_STUDIO_DURATION_SECONDS,
+		parseApproximatePromptStagePlan
+	} from './prompt-composer';
+	import {
 		buildGenerationSubmission,
+		generationApprovalFingerprint,
 		type GenerationAvailability,
 		type StudioGenerationJob,
 		type StudioGenerationMode
@@ -44,6 +51,7 @@
 	let draft = $state<StudioDraft>(initialDraft());
 	let saveState = $state<SaveState>('loading');
 	let spendApproved = $state(false);
+	let spendApprovalFingerprint = $state('');
 	let approvedMaxUsd = $state(1.25);
 	let busy = $state(false);
 	let generationMode = $state<StudioGenerationMode | 'loading'>('loading');
@@ -69,8 +77,39 @@
 	});
 	let lastSavedFingerprint = '';
 
+	const parsedPromptStagePlan = $derived(parseApproximatePromptStagePlan(draft.timingBeats));
+	const promptComposition = $derived(
+		composeStudioPrompt({
+			durationSeconds: draft.durationSeconds,
+			subjectAction: draft.prompt,
+			settingStyle: draft.settingStyle ?? '',
+			camera: draft.cameraDirection ?? '',
+			audio: draft.audioDirection ?? '',
+			stagePlan: parsedPromptStagePlan.stages,
+			unparsedStageSegments: parsedPromptStagePlan.unparsedSegments,
+			consistencyExclusions: draft.negativeConstraints,
+			advancedOverride: {
+				enabled: draft.advancedPromptEnabled === true,
+				prompt: draft.advancedPromptOverride ?? ''
+			}
+		})
+	);
+	const promptWordCount = $derived(
+		promptComposition.prompt.trim() ? promptComposition.prompt.trim().split(/\s+/u).length : 0
+	);
+	const promptStages = $derived(parsedPromptStagePlan.stages);
+	const generationFingerprint = $derived(
+		generationApprovalFingerprint({
+			mode: generationMode,
+			prompt: promptComposition.prompt,
+			durationSeconds: draft.durationSeconds,
+			resolution: draft.resolution,
+			aspectRatio: draft.aspectRatio,
+			approvedMaxUsd
+		})
+	);
 	const rightsReady = $derived(draft.references.every(referenceRightsAreComplete));
-	const briefReady = $derived(draftIsReady(draft));
+	const briefReady = $derived(draftIsReady(draft) && promptComposition.analysis.ready);
 	const candidateReady = $derived(
 		job?.status === 'ready_for_review' &&
 			job.deliveryArtifact !== undefined &&
@@ -121,8 +160,13 @@
 			purpose: value.purpose,
 			brief: value.brief,
 			prompt: value.prompt,
+			settingStyle: value.settingStyle,
+			cameraDirection: value.cameraDirection,
+			audioDirection: value.audioDirection,
 			negativeConstraints: value.negativeConstraints,
 			timingBeats: value.timingBeats,
+			advancedPromptEnabled: value.advancedPromptEnabled,
+			advancedPromptOverride: value.advancedPromptOverride,
 			resolution: value.resolution,
 			aspectRatio: value.aspectRatio,
 			durationSeconds: value.durationSeconds,
@@ -147,6 +191,43 @@
 		else draft.timingBeats = value;
 		collaboration?.proposal.set(field, value);
 		collaborationState = collaboration?.state ?? collaborationState;
+	}
+
+	function setDuration(seconds: number): void {
+		const duration = Math.round(seconds);
+		if (duration < MIN_STUDIO_DURATION_SECONDS || duration > MAX_STUDIO_DURATION_SECONDS) return;
+		draft.durationSeconds = duration;
+		spendApproved = false;
+		spendApprovalFingerprint = '';
+		announcement = `${duration} second output selected. Review the pacing plan before generating.`;
+	}
+
+	function applyThirtySecondScaffold(): void {
+		draft.durationSeconds = MAX_STUDIO_DURATION_SECONDS;
+		draft.timingBeats =
+			'0–6s signal wake and visual premise · 6–16s musical build with one clear state change · 16–25s channel reveal and identity lock · 25–30s final channel hold and audio ring-out';
+		spendApproved = false;
+		spendApprovalFingerprint = '';
+		announcement = 'A four-stage 30 second pacing scaffold is ready for your direction.';
+	}
+
+	function enableAdvancedPrompt(): void {
+		draft.advancedPromptOverride = promptComposition.prompt;
+		draft.advancedPromptEnabled = true;
+		spendApproved = false;
+		spendApprovalFingerprint = '';
+	}
+
+	function disableAdvancedPrompt(): void {
+		draft.advancedPromptEnabled = false;
+		draft.advancedPromptOverride = '';
+		spendApproved = false;
+		spendApprovalFingerprint = '';
+	}
+
+	function setSpendApproval(checked: boolean): void {
+		spendApproved = checked;
+		spendApprovalFingerprint = checked ? generationFingerprint : '';
 	}
 
 	async function retryCollaboration(): Promise<void> {
@@ -188,15 +269,26 @@
 			try {
 				await local.open();
 				persistenceMode = local.mode;
-				recovery = await local.recoverInterrupted(draft.id);
-				const restored = await local.loadDraft(draft.id);
-				if (!active) return;
-				if (restored) {
-					draft = restored;
-					announcement = 'Your last local draft was restored.';
-				} else {
-					draft = await local.saveDraft(draft, 0);
-					announcement = 'A production brief is ready in your local journal.';
+				const openJournal = async () => {
+					recovery = await local.recoverInterrupted(draft.id);
+					const restored = await local.loadDraft(draft.id);
+					if (!active) return;
+					if (restored) {
+						draft = restored;
+						announcement = 'Your last local draft was restored.';
+					} else {
+						draft = await local.saveDraft(draft, 0);
+						announcement = 'A production brief is ready in your local journal.';
+					}
+				};
+				try {
+					await openJournal();
+				} catch (browserJournalError) {
+					if (local.mode !== 'browser-indexeddb') throw browserJournalError;
+					console.warn('studio.browser-journal.failed', browserJournalError);
+					await local.openHostFallback(browserJournalError);
+					persistenceMode = local.mode;
+					await openJournal();
 				}
 				const restoredJob = await restoreLatestGeneration(draft.id);
 				if (restoredJob) {
@@ -225,7 +317,8 @@
 					collaborationState = collaboration?.state ?? collaborationState;
 				});
 				await collaboration.open();
-			} catch {
+			} catch (error) {
+				console.warn('studio.initialization.failed', error);
 				persistenceMode = 'unavailable';
 				saveState = 'error';
 				announcement = 'Local recovery is unavailable. Generation stays locked.';
@@ -260,6 +353,19 @@
 			})();
 		}, 350);
 		return () => clearTimeout(timer);
+	});
+
+	$effect(() => {
+		if (
+			spendApproved &&
+			spendApprovalFingerprint &&
+			spendApprovalFingerprint !== generationFingerprint
+		) {
+			spendApproved = false;
+			spendApprovalFingerprint = '';
+			announcement =
+				'Prompt, output, generation mode, or spend maximum changed. Review and approve the exact request again.';
+		}
 	});
 
 	function setReferenceClearance(referenceId: string, checked: boolean): void {
@@ -312,6 +418,12 @@
 			!generationReady
 		)
 			return;
+		if (spendApprovalFingerprint !== generationFingerprint) {
+			spendApproved = false;
+			spendApprovalFingerprint = '';
+			announcement = 'The exact request changed. Review and approve it again before generation.';
+			return;
+		}
 		const mode = generationMode;
 		busy = true;
 		reviewState = 'not_started';
@@ -603,11 +715,11 @@
 				<p>Shape the brief, prove the rights, generate once, and hand off an approved master.</p>
 			</div>
 			<div class="profile-chip">
-				<span>CHANNEL PROFILE</span><strong>1080p · 16:9 · 24 fps</strong>
+				<span>CHANNEL PROFILE</span><strong>1080p · 16:9 · 24 fps · up to 30s</strong>
 			</div>
 		</section>
 
-		<div class="workspace-grid">
+		<div class="workspace-grid" class:direction-mode={section === 'direction'}>
 			<section class="panel brief-panel" aria-labelledby="brief-heading">
 				<div class="panel-heading">
 					<div>
@@ -630,7 +742,7 @@
 						class:active={section === 'direction'}
 						onclick={() => (section = 'direction')}
 						role="tab"
-						aria-selected={section === 'direction'}>Direction</button
+						aria-selected={section === 'direction'}>Prompt</button
 					>
 					<button
 						class:active={section === 'references'}
@@ -652,25 +764,169 @@
 						>
 					</div>
 				{:else if section === 'direction'}
-					<div class="form-stack" role="tabpanel">
-						<label
-							>Generation prompt<textarea
-								rows="8"
-								value={draft.prompt}
-								oninput={(event) => setCollaborativeField('prompt', event.currentTarget.value)}
-							></textarea></label
-						>
-						<label
-							>Do not include<textarea rows="4" bind:value={draft.negativeConstraints}
-							></textarea></label
-						>
-						<label
-							>Storyboard & timing beats<textarea
-								rows="3"
-								value={draft.timingBeats}
-								oninput={(event) => setCollaborativeField('storyboard', event.currentTarget.value)}
-							></textarea></label
-						>
+					<div class="director-shell" role="tabpanel">
+						<div class="director-intro">
+							<div>
+								<span class="eyebrow accent">SEEDANCE 2.5 DIRECTOR</span>
+								<strong>Direct the shot, not a bag of keywords.</strong>
+								<p>
+									Start with one visible event. Add only the scene, camera, sound, and continuity
+									decisions that change the result.
+								</p>
+							</div>
+							<div class="capability-pills" aria-label="Seedance 2.5 capabilities">
+								<span>8–30s bumper</span><span>Native audio</span><span>Approximate timing</span>
+							</div>
+						</div>
+
+						<div class="prompt-meter" aria-label="Prompt readiness">
+							<div>
+								<strong>{promptComposition.analysis.completionPercent}% directed</strong>
+								<span
+									>{promptComposition.analysis.ready
+										? 'Ready to review as one exact provider prompt'
+										: 'Complete the highlighted direction before generation'}</span
+								>
+							</div>
+							<div class="meter-track" aria-hidden="true">
+								<span style={`width: ${promptComposition.analysis.completionPercent}%`}></span>
+							</div>
+						</div>
+
+						{#if !draft.advancedPromptEnabled}
+							<div class="prompt-fields">
+								<label class="prompt-field primary-field">
+									<span><b>1</b> Subject + visible action <em>Required</em></span>
+									<textarea
+										rows="4"
+										value={draft.prompt}
+										oninput={(event) => setCollaborativeField('prompt', event.currentTarget.value)}
+									></textarea>
+									<small>Who or what changes on screen, and what is the observable end state?</small
+									>
+								</label>
+
+								<div class="prompt-field-grid">
+									<label class="prompt-field">
+										<span><b>2</b> Setting + visual style</span>
+										<textarea
+											rows="3"
+											value={draft.settingStyle ?? ''}
+											oninput={(event) => (draft.settingStyle = event.currentTarget.value)}
+										></textarea>
+										<small
+											>Environment, light, color, material, and only useful style choices.</small
+										>
+									</label>
+									<label class="prompt-field">
+										<span><b>3</b> Camera + cuts</span>
+										<textarea
+											rows="3"
+											value={draft.cameraDirection ?? ''}
+											oninput={(event) => (draft.cameraDirection = event.currentTarget.value)}
+										></textarea>
+										<small>Shot size, movement, transition, and final framing.</small>
+									</label>
+								</div>
+
+								<label class="prompt-field">
+									<span><b>4</b> Sound + dialogue</span>
+									<textarea
+										rows="3"
+										value={draft.audioDirection ?? ''}
+										oninput={(event) => (draft.audioDirection = event.currentTarget.value)}
+									></textarea>
+									<small>
+										Use (music), &lt;sound or ambience&gt;, and {'{dialogue}'} only when the distinction
+										matters.
+									</small>
+								</label>
+
+								<label class="prompt-field stage-field">
+									<span
+										><b>5</b> Stage plan
+										{#if draft.durationSeconds > 12}<em>Required above 12s</em>{/if}</span
+									>
+									<textarea
+										rows="4"
+										value={draft.timingBeats}
+										oninput={(event) =>
+											setCollaborativeField('storyboard', event.currentTarget.value)}></textarea>
+									<div class="stage-helper">
+										<small>
+											Use consecutive ranges such as 0–8s. Give each stage one change and one
+											visible end state; timing guides pacing rather than exact frames.
+										</small>
+										<button type="button" onclick={applyThirtySecondScaffold}
+											>Build a 30s arc</button
+										>
+									</div>
+								</label>
+
+								<label class="prompt-field">
+									<span><b>6</b> Keep consistent + exclude</span>
+									<textarea rows="3" bind:value={draft.negativeConstraints}></textarea>
+									<small>
+										Lock identity, count, palette, prop ownership, screen direction, and anything
+										that must not appear.
+									</small>
+								</label>
+							</div>
+						{:else}
+							<div class="advanced-editor">
+								<div>
+									<span class="eyebrow">ADVANCED EXACT PROMPT</span>
+									<strong>This text goes to Seedance without another rewrite.</strong>
+								</div>
+								<textarea rows="16" bind:value={draft.advancedPromptOverride}></textarea>
+								<button type="button" onclick={disableAdvancedPrompt}
+									>Return to guided builder</button
+								>
+							</div>
+						{/if}
+
+						<div class="prompt-checklist" aria-label="Prompt quality checklist">
+							{#each promptComposition.analysis.checklist as item (item.id)}
+								<div
+									class:complete={item.status === 'complete'}
+									class:invalid={item.status === 'invalid'}
+								>
+									<span aria-hidden="true">{item.status === 'complete' ? '✓' : '·'}</span>
+									<strong>{item.label}</strong>
+								</div>
+							{/each}
+						</div>
+
+						{#if promptComposition.analysis.issues.length > 0}
+							<div class="prompt-issues" role="alert" aria-label="Prompt directions to correct">
+								{#each promptComposition.analysis.issues as issue (`${issue.code}-${issue.stageIndex ?? 'all'}-${issue.message}`)}
+									<span>{issue.message}</span>
+								{/each}
+							</div>
+						{/if}
+
+						<details class="exact-prompt">
+							<summary>
+								<span
+									><strong>Exact Seedance request</strong><small
+										>Review before approving spend</small
+									></span
+								>
+								<span class:warning={promptWordCount > 1000}>{promptWordCount} words</span>
+							</summary>
+							<pre>{promptComposition.prompt}</pre>
+							<p>
+								Output settings stay in the controls below; the prompt carries only creative
+								direction. Aim below 1,000 English words.
+							</p>
+						</details>
+
+						{#if !draft.advancedPromptEnabled}
+							<button class="advanced-toggle" type="button" onclick={enableAdvancedPrompt}
+								>Edit exact prompt instead</button
+							>
+						{/if}
+
 						{#if collaborationState.conflicts.length > 0}
 							<div class="conflict-cue" role="alert">
 								<div>
@@ -777,23 +1033,51 @@
 							><option value="16:9">16:9 · landscape</option></select
 						></label
 					>
-					<label
-						>Duration<select bind:value={draft.durationSeconds}
-							><option value={8}>8 seconds</option><option value={10}>10 seconds</option><option
-								value={12}>12 seconds</option
-							></select
-						></label
-					>
+					<div class="duration-control">
+						<div><span>Duration</span><output>{draft.durationSeconds} seconds</output></div>
+						<input
+							type="range"
+							min={MIN_STUDIO_DURATION_SECONDS}
+							max={MAX_STUDIO_DURATION_SECONDS}
+							step="1"
+							value={draft.durationSeconds}
+							oninput={(event) => setDuration(Number(event.currentTarget.value))}
+							aria-label="Bumper duration in seconds"
+						/>
+						<div class="duration-presets" aria-label="Duration presets">
+							{#each [8, 12, 15, 20, 30] as seconds (seconds)}
+								<button
+									type="button"
+									class:active={draft.durationSeconds === seconds}
+									onclick={() => setDuration(seconds)}
+									>{seconds === 30 ? 'MAX · 30s' : `${seconds}s`}</button
+								>
+							{/each}
+						</div>
+						<small>
+							{draft.durationSeconds === 30
+								? 'Maximum Seedance 2.5 bumper length selected.'
+								: 'Every whole second from 8 through 30 is supported.'}
+						</small>
+					</div>
 				</div>
 
-				<div class="timeline" aria-label="Eight second timing map">
-					<div class="timeline-labels">
-						<span>Signal wake</span><span>Rhythmic build</span><span>Clean hold</span>
-					</div>
-					<div class="timeline-track"><span></span><span></span><span></span></div>
-					<div class="timeline-ticks">
-						<span>0s</span><span>2s</span><span>6s</span><span>{draft.durationSeconds}s</span>
-					</div>
+				<div class="timeline" aria-label={`${draft.durationSeconds} second pacing map`}>
+					{#if promptStages.length > 0}
+						<div class="timeline-stages">
+							{#each promptStages as stage, index (`${stage.startSeconds}-${stage.endSeconds}-${stage.direction}`)}
+								<div
+									class={`stage-tone-${(index % 3) + 1}`}
+									style={`flex: ${Math.max(stage.endSeconds - stage.startSeconds, 1)}`}
+								>
+									<span>{stage.startSeconds}–{stage.endSeconds}s</span>
+									<strong>{stage.direction}</strong>
+								</div>
+							{/each}
+						</div>
+					{:else}
+						<p class="timeline-empty">Add consecutive timing ranges in Prompt to map the pacing.</p>
+					{/if}
 				</div>
 			</section>
 
@@ -853,6 +1137,21 @@
 						>
 					</div>
 				</div>
+				<details class="launch-request">
+					<summary>
+						<span
+							><strong>Exact request</strong><small>Seedance 2.5 · {draft.durationSeconds}s</small
+							></span
+						>
+						<span class:ready={promptComposition.analysis.ready}
+							>{promptComposition.analysis.ready ? 'Ready' : 'Needs direction'}</span
+						>
+					</summary>
+					<pre>{promptComposition.prompt}</pre>
+					<button type="button" onclick={() => (section = 'direction')}
+						>Edit prompt direction</button
+					>
+				</details>
 				{#if generationMode === 'live' && !generationAvailability?.realSpendLocked}
 					<label class="live-spend-field" for="approved-max-usd">
 						<span>Maximum approved spend · USD</span>
@@ -868,7 +1167,12 @@
 					</label>
 				{/if}
 				<label class="spend-approval"
-					><input type="checkbox" bind:checked={spendApproved} disabled={!generationReady} /><span
+					><input
+						type="checkbox"
+						checked={spendApproved}
+						disabled={!generationReady || !promptComposition.analysis.ready}
+						onchange={(event) => setSpendApproval(event.currentTarget.checked)}
+					/><span
 						><strong
 							>{isFixtureMode
 								? 'I approve one $0 fixture generation'
@@ -1249,6 +1553,9 @@
 		gap: 0.8rem;
 		align-items: stretch;
 	}
+	.workspace-grid.direction-mode {
+		grid-template-columns: minmax(520px, 1.35fr) minmax(420px, 1.05fr) minmax(270px, 0.75fr);
+	}
 	.panel {
 		min-width: 0;
 		border: 1px solid #29272f;
@@ -1344,6 +1651,289 @@
 	.form-stack small {
 		color: #66626d;
 		font-weight: 500;
+	}
+	.director-shell {
+		display: flex;
+		flex-direction: column;
+		gap: 0.8rem;
+	}
+	.director-intro {
+		display: flex;
+		justify-content: space-between;
+		gap: 1rem;
+		padding: 0.9rem;
+		border: 1px solid rgba(181, 141, 255, 0.24);
+		border-radius: 0.7rem;
+		background: linear-gradient(135deg, rgba(108, 54, 181, 0.16), rgba(201, 255, 74, 0.035));
+	}
+	.director-intro > div:first-child {
+		display: flex;
+		flex-direction: column;
+		gap: 0.28rem;
+	}
+	.director-intro strong {
+		font-size: 0.9rem;
+	}
+	.director-intro p {
+		max-width: 42rem;
+		margin: 0;
+		color: #96919c;
+		font-size: 0.67rem;
+		line-height: 1.5;
+	}
+	.capability-pills {
+		display: flex;
+		align-items: flex-start;
+		justify-content: flex-end;
+		gap: 0.35rem;
+		flex-wrap: wrap;
+	}
+	.capability-pills span {
+		white-space: nowrap;
+		padding: 0.28rem 0.42rem;
+		border: 1px solid #3d3945;
+		border-radius: 999px;
+		color: #c8c2ce;
+		background: rgba(8, 8, 10, 0.42);
+		font-size: 0.55rem;
+		font-weight: 750;
+	}
+	.prompt-meter {
+		display: grid;
+		grid-template-columns: auto minmax(120px, 0.7fr);
+		align-items: center;
+		gap: 0.85rem;
+		padding: 0.65rem 0.75rem;
+		border: 1px solid #2e2b34;
+		border-radius: 0.6rem;
+		background: #0e0e11;
+	}
+	.prompt-meter > div:first-child {
+		display: flex;
+		flex-direction: column;
+		gap: 0.15rem;
+	}
+	.prompt-meter strong {
+		font-size: 0.7rem;
+	}
+	.prompt-meter span {
+		color: #9a95a1;
+		font-size: 0.56rem;
+	}
+	.meter-track {
+		height: 0.38rem;
+		overflow: hidden;
+		border-radius: 999px;
+		background: #242129;
+	}
+	.meter-track span {
+		display: block;
+		height: 100%;
+		min-width: 0.2rem;
+		border-radius: inherit;
+		background: linear-gradient(90deg, #7538ce, #c9ff4a);
+		transition: width 180ms ease;
+	}
+	.prompt-fields {
+		display: flex;
+		flex-direction: column;
+		gap: 0.68rem;
+	}
+	.prompt-field-grid {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 0.68rem;
+	}
+	.prompt-field {
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+		padding: 0.7rem;
+		border: 1px solid #2d2a33;
+		border-radius: 0.65rem;
+		background: rgba(11, 11, 14, 0.76);
+		color: #aaa6b0;
+		font-size: 0.65rem;
+		font-weight: 700;
+	}
+	.prompt-field.primary-field {
+		border-color: rgba(201, 255, 74, 0.22);
+	}
+	.prompt-field > span {
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+	}
+	.prompt-field b {
+		display: grid;
+		place-items: center;
+		width: 1.3rem;
+		height: 1.3rem;
+		border-radius: 50%;
+		background: rgba(201, 255, 74, 0.08);
+		color: #c9ff4a;
+		font-size: 0.56rem;
+	}
+	.prompt-field em {
+		margin-left: auto;
+		color: #c9ff4a;
+		font-size: 0.5rem;
+		font-style: normal;
+		text-transform: uppercase;
+		letter-spacing: 0.08em;
+	}
+	.prompt-field small,
+	.stage-helper small {
+		color: #716d77;
+		font-size: 0.56rem;
+		font-weight: 500;
+		line-height: 1.45;
+	}
+	.stage-helper {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.75rem;
+	}
+	.stage-helper button,
+	.advanced-toggle,
+	.advanced-editor button,
+	.launch-request button {
+		border: 1px solid #494250;
+		border-radius: 0.4rem;
+		background: #18151d;
+		color: #d9c9ef;
+		padding: 0.4rem 0.55rem;
+		font-size: 0.57rem;
+		font-weight: 750;
+		cursor: pointer;
+	}
+	.stage-helper button {
+		white-space: nowrap;
+		border-color: rgba(201, 255, 74, 0.28);
+		color: #dfff8d;
+	}
+	.prompt-checklist {
+		display: flex;
+		gap: 0.35rem;
+		flex-wrap: wrap;
+	}
+	.prompt-checklist div {
+		display: flex;
+		align-items: center;
+		gap: 0.25rem;
+		padding: 0.28rem 0.38rem;
+		border: 1px solid #302d35;
+		border-radius: 999px;
+		color: #77727e;
+		font-size: 0.52rem;
+	}
+	.prompt-checklist div.complete {
+		border-color: rgba(85, 217, 144, 0.28);
+		color: #a9e9c7;
+	}
+	.prompt-checklist div.invalid {
+		border-color: rgba(255, 95, 116, 0.35);
+		color: #ff9baa;
+	}
+	.prompt-issues {
+		display: flex;
+		flex-direction: column;
+		gap: 0.28rem;
+		padding: 0.62rem 0.7rem;
+		border: 1px solid rgba(255, 95, 116, 0.35);
+		border-radius: 0.55rem;
+		background: rgba(255, 95, 116, 0.07);
+		color: #ffb0bb;
+		font-size: 0.57rem;
+		line-height: 1.45;
+	}
+	.exact-prompt,
+	.launch-request {
+		border: 1px solid #302d35;
+		border-radius: 0.6rem;
+		background: #0c0c0f;
+		overflow: hidden;
+	}
+	.exact-prompt summary,
+	.launch-request summary {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.7rem;
+		padding: 0.65rem 0.72rem;
+		cursor: pointer;
+		list-style: none;
+	}
+	.exact-prompt summary span:first-child,
+	.launch-request summary span:first-child {
+		display: flex;
+		flex-direction: column;
+		gap: 0.08rem;
+	}
+	.exact-prompt summary strong,
+	.launch-request summary strong {
+		font-size: 0.67rem;
+	}
+	.exact-prompt summary small,
+	.launch-request summary small {
+		color: #9a95a1;
+		font-size: 0.54rem;
+	}
+	.exact-prompt summary > span:last-child,
+	.launch-request summary > span:last-child {
+		color: #a9e9c7;
+		font-size: 0.56rem;
+		font-weight: 800;
+	}
+	.exact-prompt summary > span.warning,
+	.launch-request summary > span:not(.ready) {
+		color: #f4c95d;
+	}
+	.exact-prompt pre,
+	.launch-request pre {
+		max-height: 16rem;
+		margin: 0;
+		padding: 0.75rem;
+		overflow: auto;
+		border-top: 1px solid #26232b;
+		white-space: pre-wrap;
+		color: #c9c4ce;
+		font:
+			0.58rem/1.55 ui-monospace,
+			SFMono-Regular,
+			Menlo,
+			monospace;
+	}
+	.exact-prompt p {
+		margin: 0;
+		padding: 0 0.75rem 0.7rem;
+		color: #6e6974;
+		font-size: 0.54rem;
+		line-height: 1.45;
+	}
+	.advanced-toggle {
+		align-self: flex-start;
+	}
+	.advanced-editor {
+		display: flex;
+		flex-direction: column;
+		gap: 0.65rem;
+		padding: 0.8rem;
+		border: 1px solid rgba(181, 141, 255, 0.28);
+		border-radius: 0.65rem;
+		background: rgba(87, 42, 139, 0.08);
+	}
+	.advanced-editor > div {
+		display: flex;
+		flex-direction: column;
+		gap: 0.2rem;
+	}
+	.advanced-editor strong {
+		font-size: 0.7rem;
+	}
+	.advanced-editor button {
+		align-self: flex-start;
 	}
 	.conflict-cue {
 		display: flex;
@@ -1582,41 +2172,119 @@
 	}
 	.spec-row {
 		display: grid;
-		grid-template-columns: repeat(3, 1fr);
+		grid-template-columns: repeat(2, 1fr);
 		gap: 0.55rem;
 	}
 	.spec-row select {
 		padding: 0.5rem;
 		font-size: 0.66rem;
 	}
-	.timeline {
-		margin-top: auto;
-		padding-top: 1rem;
+	.duration-control {
+		grid-column: 1 / -1;
+		display: flex;
+		flex-direction: column;
+		gap: 0.5rem;
+		padding: 0.7rem;
+		border: 1px solid #302d35;
+		border-radius: 0.62rem;
+		background: #0e0e11;
 	}
-	.timeline-labels,
-	.timeline-ticks {
+	.duration-control > div:first-child {
 		display: flex;
 		justify-content: space-between;
-		color: #77737f;
-		font-size: 0.53rem;
+		align-items: center;
+		color: #aaa6b0;
+		font-size: 0.62rem;
+		font-weight: 750;
 	}
-	.timeline-track {
-		display: grid;
-		grid-template-columns: 1fr 2fr 1fr;
-		gap: 2px;
-		margin: 0.4rem 0;
+	.duration-control output {
+		color: #dfff8d;
+		font-size: 0.72rem;
+		font-weight: 850;
 	}
-	.timeline-track span {
-		height: 0.38rem;
-		background: #6e37b9;
+	.duration-control input[type='range'] {
+		height: 0.34rem;
+		padding: 0;
+		border: 0;
+		accent-color: #c9ff4a;
+		cursor: pointer;
 	}
-	.timeline-track span:first-child {
-		border-radius: 0.2rem 0 0 0.2rem;
-		background: #c9ff4a;
+	.duration-presets {
+		display: flex;
+		gap: 0.35rem;
+		flex-wrap: wrap;
 	}
-	.timeline-track span:last-child {
-		border-radius: 0 0.2rem 0.2rem 0;
-		background: #b58dff;
+	.duration-presets button {
+		flex: 1 1 auto;
+		min-width: 2.8rem;
+		border: 1px solid #38343f;
+		border-radius: 0.36rem;
+		background: #151419;
+		color: #a7a2ac;
+		padding: 0.34rem 0.42rem;
+		font-size: 0.55rem;
+		font-weight: 800;
+		cursor: pointer;
+	}
+	.duration-presets button.active {
+		border-color: rgba(201, 255, 74, 0.45);
+		background: rgba(201, 255, 74, 0.09);
+		color: #dcff8a;
+	}
+	.duration-control small {
+		color: #9a95a1;
+		font-size: 0.54rem;
+	}
+	.timeline {
+		margin-top: auto;
+		padding-top: 0.85rem;
+	}
+	.timeline-stages {
+		display: flex;
+		gap: 0.18rem;
+		min-height: 3.5rem;
+	}
+	.timeline-stages > div {
+		display: flex;
+		min-width: 0;
+		flex-direction: column;
+		justify-content: space-between;
+		gap: 0.28rem;
+		padding: 0.48rem;
+		border-radius: 0.42rem;
+		background: rgba(110, 55, 185, 0.18);
+		border-top: 0.28rem solid #6e37b9;
+	}
+	.timeline-stages > div.stage-tone-1 {
+		background: rgba(201, 255, 74, 0.07);
+		border-color: #c9ff4a;
+	}
+	.timeline-stages > div.stage-tone-3 {
+		background: rgba(181, 141, 255, 0.11);
+		border-color: #b58dff;
+	}
+	.timeline-stages span {
+		color: #a49faa;
+		font-size: 0.5rem;
+		font-weight: 800;
+	}
+	.timeline-stages strong {
+		display: -webkit-box;
+		overflow: hidden;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+		color: #d2ced6;
+		font-size: 0.54rem;
+		line-height: 1.35;
+	}
+	.timeline-empty {
+		margin: 0;
+		padding: 0.65rem;
+		border: 1px dashed #37333d;
+		border-radius: 0.5rem;
+		color: #7b7681;
+		font-size: 0.58rem;
 	}
 	.mode-card {
 		border: 1px solid #3d354a;
@@ -1665,6 +2333,15 @@
 	}
 	.quote strong.locked {
 		color: #f4c95d;
+	}
+	.launch-request {
+		margin: -0.25rem 0 0.8rem;
+	}
+	.launch-request pre {
+		max-height: 9rem;
+	}
+	.launch-request button {
+		margin: 0.55rem 0.65rem 0.65rem;
 	}
 	.spend-approval {
 		padding: 0.75rem;
@@ -1838,6 +2515,9 @@
 		.workspace-grid {
 			grid-template-columns: minmax(250px, 0.85fr) minmax(470px, 1.4fr);
 		}
+		.workspace-grid.direction-mode {
+			grid-template-columns: minmax(360px, 1fr) minmax(420px, 1fr);
+		}
 		.launch-panel {
 			grid-column: 1 / -1;
 			min-height: auto;
@@ -1892,7 +2572,16 @@
 			gap: 0.8rem;
 		}
 		.workspace-grid,
+		.workspace-grid.direction-mode,
 		.review-grid {
+			grid-template-columns: 1fr;
+		}
+		.director-intro {
+			align-items: flex-start;
+			flex-direction: column;
+		}
+		.prompt-field-grid,
+		.prompt-meter {
 			grid-template-columns: 1fr;
 		}
 		.brief-panel,

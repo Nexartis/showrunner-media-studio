@@ -73,7 +73,12 @@ describe('bumper media quality', () => {
 		expect(manifest.sourceSha256).toBe(source.sha256);
 		expect(manifest.outputVideoCodec).toBe('h264');
 		expect(manifest.command).toContain('+faststart');
+		expect(manifest.command).toContain('-shortest');
+		expect(
+			manifest.command.slice(manifest.command.indexOf('-t'), manifest.command.indexOf('-t') + 2)
+		).toEqual(['-t', '10']);
 		expect(manifest.command.join(' ')).toContain('loudnorm=I=-24:TP=-2:LRA=7');
+		expect(manifest.command.join(' ')).toContain('atrim=duration=10,asetpts=PTS-STARTPTS');
 	});
 
 	it('binds exact ingredient and successor hashes without inventing a signed C2PA claim', () => {
@@ -114,6 +119,19 @@ describe('bumper media quality', () => {
 		expect(report.profileId).toBe(CHANNEL_BUMPER_PROFILE_V1.id);
 		expect(report.passed).toBe(true);
 		expect(report.findings).toEqual([]);
+	});
+
+	it('accepts exactly 30 seconds and blocks an over-limit container', () => {
+		expect(
+			inspectDeliveryBumper({
+				artifact: { ...delivery, probe: { ...delivery.probe, durationSeconds: 30 } }
+			}).passed
+		).toBe(true);
+		expect(
+			inspectDeliveryBumper({
+				artifact: { ...delivery, probe: { ...delivery.probe, durationSeconds: 30.001 } }
+			}).findings
+		).toContainEqual(expect.objectContaining({ code: 'delivery_duration' }));
 	});
 
 	it('blocks missing audio evidence and non-fast-start packaging', () => {

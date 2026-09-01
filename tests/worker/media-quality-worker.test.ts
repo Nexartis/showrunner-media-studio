@@ -13,11 +13,11 @@ const REVISION_SHA256 = 'a'.repeat(64);
 
 const SPEC = {
 	kind: 'text-to-video',
-	prompt: 'Five second channel ident',
+	prompt: 'Eight second channel ident',
 	output: {
 		raster: 'hd-720',
 		aspectRatio: '16:9',
-		duration: 5,
+		duration: 8,
 		container: 'mp4',
 		generateAudio: true,
 		watermark: false,
@@ -33,9 +33,9 @@ const VALID_INSPECTION: MediaQualityInspection = {
 	audioCodec: 'aac',
 	width: 1280,
 	height: 720,
-	durationSeconds: 5,
+	durationSeconds: 8,
 	framesPerSecond: 24,
-	decodedFrameCount: 120,
+	decodedFrameCount: 192,
 	audioStreamCount: 1,
 	containerIntegrity: 'verified',
 	decodeIntegrity: 'verified',

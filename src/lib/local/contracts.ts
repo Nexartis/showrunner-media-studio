@@ -25,11 +25,16 @@ export interface StudioDraft {
 	purpose: string;
 	brief: string;
 	prompt: string;
+	settingStyle?: string;
+	cameraDirection?: string;
+	audioDirection?: string;
 	negativeConstraints: string;
 	timingBeats: string;
+	advancedPromptEnabled?: boolean;
+	advancedPromptOverride?: string;
 	resolution: '1080p';
 	aspectRatio: '16:9';
-	durationSeconds: 8 | 10 | 12;
+	durationSeconds: number;
 	references: StudioReference[];
 	createdAt: string;
 	updatedAt: string;
@@ -104,10 +109,18 @@ export function createFixtureDraft(now = new Date('2026-08-31T12:00:00.000Z')): 
 		brief:
 			'A luminous broadcast ident that feels precise, musical, premium, and immediately recognizable at a glance.',
 		prompt:
-			'An electric violet signal blooms across a deep black field, synchronizing to a clean kick before resolving into a confident channel ident. Cinematic motion, graphic clarity, no people.',
+			'An electric violet signal blooms, gathers energy, and resolves into the approved AI Music Video Channel ident.',
+		settingStyle:
+			'Deep black broadcast space, electric violet light, premium graphic clarity, cinematic but restrained.',
+		cameraDirection:
+			'Begin wide, push slowly through the signal, then settle into a centered hero frame with a clean final hold.',
+		audioDirection:
+			'A precise electronic pulse drives each transition; finish with the approved signal hit and a controlled ring-out.',
 		negativeConstraints:
 			'No people, no faces, no logos other than approved channel artwork, no flashing faster than three hertz, no illegible typography.',
 		timingBeats: '0–2s signal wake · 2–6s rhythmic build · 6–8s channel resolve and clean hold',
+		advancedPromptEnabled: false,
+		advancedPromptOverride: '',
 		resolution: '1080p',
 		aspectRatio: '16:9',
 		durationSeconds: 8,

@@ -115,7 +115,10 @@ export function buildFinishingManifest(options: {
 			'-b:a',
 			'320k',
 			'-af',
-			`loudnorm=I=${profile.targetLoudnessLufs}:TP=${profile.maxTruePeakDbtp}:LRA=7`,
+			`loudnorm=I=${profile.targetLoudnessLufs}:TP=${profile.maxTruePeakDbtp}:LRA=7,atrim=duration=${options.source.probe.durationSeconds},asetpts=PTS-STARTPTS`,
+			'-t',
+			String(options.source.probe.durationSeconds),
+			'-shortest',
 			'-movflags',
 			'+faststart',
 			'OUTPUT'

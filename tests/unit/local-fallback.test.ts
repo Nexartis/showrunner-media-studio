@@ -286,4 +286,32 @@ describe('ResilientStudioStore', () => {
 		expect(store.mode).toBe('host-sqlite');
 		expect(host.requests[0]).toMatchObject({ path: '/api/local/outbox?limit=1', method: 'GET' });
 	});
+
+	it('can fail over to host SQLite when a browser journal operation fails after open', async () => {
+		const host = hostHarness();
+		const browser = {
+			open: vi.fn(async () => undefined),
+			close: vi.fn(),
+			recoverInterrupted: vi.fn(async () => {
+				throw new Error('indexeddb_transaction_failed');
+			})
+		} as unknown as StudioStorePort;
+		const store = new ResilientStudioStore({
+			browserFactory: () => browser,
+			hostFactory: () => new HostSqliteStudioStore(host.fetcher)
+		});
+
+		await store.open();
+		await expect(store.recoverInterrupted()).rejects.toThrow('indexeddb_transaction_failed');
+		await store.openHostFallback(new Error('indexeddb_transaction_failed'));
+
+		expect(store.mode).toBe('host-sqlite');
+		expect(browser.close).toHaveBeenCalledOnce();
+		expect(await store.recoverInterrupted()).toEqual({
+			pending: 0,
+			submissionUnknown: 0,
+			acknowledged: 0,
+			failed: 0
+		});
+	});
 });

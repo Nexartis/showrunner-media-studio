@@ -2,6 +2,7 @@ export interface SqliteMigration {
 	version: number;
 	name: string;
 	sql: string;
+	requiresForeignKeysOff?: boolean;
 }
 
 export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
@@ -302,6 +303,66 @@ CREATE TABLE fixture_handoffs (
   created_at TEXT NOT NULL,
   UNIQUE(job_id, output_sha256)
 ) STRICT;
+`
+	},
+	{
+		version: 4,
+		name: 'bumper-duration-30s-v4',
+		requiresForeignKeysOff: true,
+		sql: `
+DROP TRIGGER fixture_generation_specs_immutable_update;
+DROP TRIGGER fixture_generation_specs_immutable_delete;
+
+CREATE TABLE fixture_generation_specs_v4 (
+  job_id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  brief_revision INTEGER NOT NULL CHECK (brief_revision >= 1),
+  prompt TEXT NOT NULL,
+  resolution TEXT NOT NULL CHECK (resolution = '1080p'),
+  aspect_ratio TEXT NOT NULL CHECK (aspect_ratio = '16:9'),
+  duration_seconds INTEGER NOT NULL CHECK (duration_seconds BETWEEN 8 AND 30),
+  spec_digest TEXT NOT NULL CHECK (length(spec_digest) = 64),
+  submission_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+) STRICT;
+
+INSERT INTO fixture_generation_specs_v4(
+  job_id,
+  project_id,
+  brief_revision,
+  prompt,
+  resolution,
+  aspect_ratio,
+  duration_seconds,
+  spec_digest,
+  submission_json,
+  created_at
+)
+SELECT
+  job_id,
+  project_id,
+  brief_revision,
+  prompt,
+  resolution,
+  aspect_ratio,
+  duration_seconds,
+  spec_digest,
+  submission_json,
+  created_at
+FROM fixture_generation_specs;
+
+DROP TABLE fixture_generation_specs;
+ALTER TABLE fixture_generation_specs_v4 RENAME TO fixture_generation_specs;
+
+CREATE TRIGGER fixture_generation_specs_immutable_update
+BEFORE UPDATE ON fixture_generation_specs BEGIN
+  SELECT RAISE(ABORT, 'fixture generation specs are immutable');
+END;
+
+CREATE TRIGGER fixture_generation_specs_immutable_delete
+BEFORE DELETE ON fixture_generation_specs BEGIN
+  SELECT RAISE(ABORT, 'fixture generation specs are immutable');
+END;
 `
 	}
 ];

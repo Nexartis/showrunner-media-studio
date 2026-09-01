@@ -30,7 +30,7 @@ const MAX_PROCESS_OUTPUT_BYTES = 2 * 1024 * 1024;
 export interface FixturePipelineOptions {
 	artifactRoot: string;
 	jobId: string;
-	durationSeconds: 8 | 10 | 12;
+	durationSeconds: number;
 	createdAt: string;
 	ffmpegPath?: string;
 	ffprobePath?: string;

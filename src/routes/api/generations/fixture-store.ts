@@ -1,4 +1,5 @@
 import type { ControlPlaneStore, DurableFixtureGenerationJob } from '$lib/server/local-sqlite';
+import { isBumperDurationSeconds } from '$lib/media/contracts';
 
 export type FixtureGenerationJob = DurableFixtureGenerationJob;
 
@@ -10,7 +11,7 @@ export interface FixtureSubmission {
 	output: {
 		resolution: '1080p';
 		aspectRatio: '16:9';
-		durationSeconds: 8 | 10 | 12;
+		durationSeconds: number;
 	};
 	referencesRightsComplete: true;
 	spendApproval: {
@@ -42,8 +43,7 @@ export function parseFixtureSubmission(value: unknown): FixtureSubmission {
 		value.prompt.trim().length < 20 ||
 		output.resolution !== '1080p' ||
 		output.aspectRatio !== '16:9' ||
-		typeof output.durationSeconds !== 'number' ||
-		![8, 10, 12].includes(output.durationSeconds) ||
+		!isBumperDurationSeconds(output.durationSeconds) ||
 		value.referencesRightsComplete !== true ||
 		approval.approved !== true ||
 		approval.amountUsd !== 0 ||

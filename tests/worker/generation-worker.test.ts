@@ -39,11 +39,11 @@ const PARAMS: GenerationWorkflowParams = {
 	approvedMaxUsd: 1,
 	spec: {
 		kind: 'text-to-video',
-		prompt: 'Five second channel ident',
+		prompt: 'Eight second channel ident',
 		output: {
 			raster: 'hd-720',
 			aspectRatio: '16:9',
-			duration: 5,
+			duration: 8,
 			container: 'mp4',
 			generateAudio: true,
 			watermark: false,
@@ -79,7 +79,7 @@ const PASSED_QUALITY: MediaQualityDecision = {
 		audioCodec: 'aac',
 		width: 1280,
 		height: 720,
-		durationSeconds: 5,
+		durationSeconds: 8,
 		framesPerSecond: 24,
 		decodedFrameCount: 120,
 		audioStreamCount: 1,

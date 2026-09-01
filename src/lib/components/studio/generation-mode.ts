@@ -1,8 +1,27 @@
 import type { StudioDraft } from '$lib/local';
 import type { CloudGenerationSubmission } from '$lib/server/generation/cloud-admission';
 import type { GenerationState } from '$lib/server/generation';
+import { composeStudioPrompt, parseApproximatePromptStagePlan } from './prompt-composer';
 
 export type StudioGenerationMode = 'fixture' | 'live';
+
+export function generationApprovalFingerprint(input: {
+	mode: StudioGenerationMode | 'loading';
+	prompt: string;
+	durationSeconds: number;
+	resolution: '1080p';
+	aspectRatio: '16:9';
+	approvedMaxUsd: number;
+}): string {
+	return JSON.stringify({
+		mode: input.mode,
+		prompt: input.prompt,
+		durationSeconds: input.durationSeconds,
+		resolution: input.resolution,
+		aspectRatio: input.aspectRatio,
+		approvedMaxUsd: input.mode === 'live' ? input.approvedMaxUsd : 0
+	});
+}
 
 export interface StudioGenerationJob {
 	id: string;
@@ -58,7 +77,7 @@ export interface FixtureGenerationSubmission {
 	output: {
 		resolution: '1080p';
 		aspectRatio: '16:9';
-		durationSeconds: 8 | 10 | 12;
+		durationSeconds: number;
 	};
 	referencesRightsComplete: boolean;
 	spendApproval: { approved: true; amountUsd: 0; currency: 'USD' };
@@ -95,12 +114,27 @@ export async function buildGenerationSubmission(input: {
 	approvedMaxUsd: number;
 	simulateUnknown?: boolean;
 }): Promise<FixtureGenerationSubmission | LiveGenerationSubmission> {
+	const parsedStagePlan = parseApproximatePromptStagePlan(input.draft.timingBeats);
+	const exactPrompt = composeStudioPrompt({
+		durationSeconds: input.draft.durationSeconds,
+		subjectAction: input.draft.prompt,
+		settingStyle: input.draft.settingStyle ?? '',
+		camera: input.draft.cameraDirection ?? '',
+		audio: input.draft.audioDirection ?? '',
+		stagePlan: parsedStagePlan.stages,
+		unparsedStageSegments: parsedStagePlan.unparsedSegments,
+		consistencyExclusions: input.draft.negativeConstraints,
+		advancedOverride: {
+			enabled: input.draft.advancedPromptEnabled === true,
+			prompt: input.draft.advancedPromptOverride ?? ''
+		}
+	}).prompt;
 	if (input.mode === 'fixture') {
 		return {
 			mode: 'fixture',
 			projectId: input.draft.id,
 			briefRevision: input.draft.revision,
-			prompt: input.draft.prompt,
+			prompt: exactPrompt,
 			output: {
 				resolution: input.draft.resolution,
 				aspectRatio: input.draft.aspectRatio,
@@ -119,7 +153,7 @@ export async function buildGenerationSubmission(input: {
 		revisionSnapshotSha256: await draftRevisionSnapshotSha256(input.draft),
 		spec: {
 			kind: 'text-to-video',
-			prompt: input.draft.prompt,
+			prompt: exactPrompt,
 			output: {
 				raster: 'full-hd-1080',
 				aspectRatio: input.draft.aspectRatio,

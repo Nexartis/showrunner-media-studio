@@ -122,6 +122,21 @@ describe('Seedance 2.5 contract', () => {
 		expect(SEEDANCE_OUTPUT_DIMENSIONS['1080p']['16:9']).toEqual([1920, 1080]);
 	});
 
+	it('maps the maximum 30 second request and rejects an over-limit request', () => {
+		const maximum = mapGenerationSpecToSeedanceRequest(
+			{ ...textSpec(), output: { ...output, duration: 30 } },
+			context
+		);
+
+		expect(maximum.duration).toBe(30);
+		expect(() =>
+			mapGenerationSpecToSeedanceRequest(
+				{ ...textSpec(), output: { ...output, duration: 31 } },
+				context
+			)
+		).toThrow(/integer from 4 through 30/u);
+	});
+
 	it('maps keyframes to first/last roles and forces adaptive ratio', () => {
 		const request = mapGenerationSpecToSeedanceRequest(
 			{

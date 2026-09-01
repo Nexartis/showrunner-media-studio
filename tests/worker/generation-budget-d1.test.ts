@@ -29,11 +29,11 @@ function body(projectId: string) {
 		revisionSnapshotSha256: 'a'.repeat(64),
 		spec: {
 			kind: 'text-to-video',
-			prompt: `Bumper ${projectId}`,
+			prompt: `A channel bumper resolves for ${projectId}`,
 			output: {
 				raster: 'full-hd-1080',
 				aspectRatio: '16:9',
-				duration: 5,
+				duration: 8,
 				container: 'mp4',
 				generateAudio: true,
 				watermark: false,
@@ -125,7 +125,7 @@ describe('real D1 generation budget admission', () => {
 		)
 			.bind(first.job.id)
 			.first<Record<string, string>>();
-		expect(evidence?.immutable_spec_json).toContain('Bumper restart');
+		expect(evidence?.immutable_spec_json).toContain('A channel bumper resolves for restart');
 		expect(evidence?.rights_snapshot_json).toContain('media-studio-rights-snapshot/v1');
 		expect(evidence?.effective_pricing_json).toContain('worker-d1-test');
 		expect(evidence?.quote_evidence_json).toContain(candidate.specDigest);

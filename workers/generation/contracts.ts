@@ -4,6 +4,7 @@ import type {
 	ProviderSubmissionOutcome,
 	SubmissionContext
 } from '../../src/lib/server/generation/types';
+import { isBumperDurationSeconds } from '../../src/lib/media/contracts';
 
 export const GENERATION_QUEUE_SCHEMA = 'media-studio-generation-queue/v1' as const;
 export const GENERATION_WORKFLOW_SCHEMA = 'media-studio-generation-workflow/v1' as const;
@@ -132,6 +133,7 @@ function isGenerationSpec(value: unknown): value is GenerationSpec {
 		(typeof output.duration !== 'number' &&
 			output.duration !== 'automatic' &&
 			output.duration !== 'match-source') ||
+		(typeof output.duration === 'number' && !isBumperDurationSeconds(output.duration)) ||
 		(output.container !== 'mp4' && output.container !== 'mov') ||
 		typeof output.generateAudio !== 'boolean' ||
 		typeof output.watermark !== 'boolean' ||
@@ -139,7 +141,9 @@ function isGenerationSpec(value: unknown): value is GenerationSpec {
 	) {
 		return false;
 	}
-	if (value.kind === 'text-to-video') return typeof value.prompt === 'string';
+	if (value.kind === 'text-to-video') {
+		return typeof value.prompt === 'string' && value.prompt.trim().length >= 20;
+	}
 	if (value.kind === 'keyframe-to-video') return isRecord(value.openingFrame);
 	return (
 		value.kind === 'reference-to-video' &&

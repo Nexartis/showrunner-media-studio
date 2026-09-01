@@ -5,6 +5,7 @@ import type {
 	StudioDraft
 } from './contracts';
 import { StudioLocalStore } from './studio-store';
+import { isBumperDurationSeconds } from '$lib/media/contracts';
 
 export type StudioPersistenceMode = 'opening' | 'browser-indexeddb' | 'host-sqlite' | 'unavailable';
 
@@ -276,6 +277,16 @@ export class ResilientStudioStore implements StudioStorePort {
 			}
 		}
 
+		await this.openHostFallback(browserCause);
+	}
+
+	async openHostFallback(browserCause?: unknown): Promise<void> {
+		try {
+			this.#delegate?.close();
+		} catch {
+			// A failed browser adapter must not prevent the independent host journal from opening.
+		}
+		this.#delegate = null;
 		let host: StudioStorePort | undefined;
 		try {
 			host = this.#hostFactory();
@@ -364,7 +375,7 @@ function isStudioDraft(value: unknown): value is StudioDraft {
 		typeof candidate.prompt === 'string' &&
 		candidate.resolution === '1080p' &&
 		candidate.aspectRatio === '16:9' &&
-		[8, 10, 12].includes(Number(candidate.durationSeconds)) &&
+		isBumperDurationSeconds(candidate.durationSeconds) &&
 		Array.isArray(candidate.references)
 	);
 }

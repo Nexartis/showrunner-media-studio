@@ -87,7 +87,7 @@ export interface DurableFixtureGenerationJob {
 	prompt: string;
 	resolution: '1080p';
 	aspectRatio: '16:9';
-	durationSeconds: 8 | 10 | 12;
+	durationSeconds: number;
 	specDigest: string;
 	submittedBy: string;
 	authorityDecisionId: string;
@@ -210,7 +210,7 @@ export interface ControlPlaneStore {
 		prompt: string;
 		resolution: '1080p';
 		aspectRatio: '16:9';
-		durationSeconds: 8 | 10 | 12;
+		durationSeconds: number;
 		specDigest: string;
 		submittedBy: string;
 		authorityDecisionId: string;

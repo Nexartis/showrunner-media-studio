@@ -35,6 +35,7 @@ import {
 import { SQLITE_MIGRATIONS } from './schema.ts';
 import { exportLocalProjectBundle, importLocalProjectBundle } from './node-project-bundle.ts';
 import type { LocalProjectBundleV1 } from './project-bundle.ts';
+import { isBumperDurationSeconds } from '../../media/contracts.ts';
 
 interface ProjectRow {
 	id: string;
@@ -110,7 +111,7 @@ interface FixtureGenerationRow {
 	prompt: string;
 	resolution: '1080p';
 	aspect_ratio: '16:9';
-	duration_seconds: 8 | 10 | 12;
+	duration_seconds: number;
 	spec_digest: string;
 	submitted_by: string;
 	authority_decision_id: string;
@@ -467,14 +468,23 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		);
 		for (const migration of SQLITE_MIGRATIONS) {
 			if (applied.has(migration.version)) continue;
-			this.database
-				.transaction(() => {
-					this.database.exec(migration.sql);
-					this.database
-						.prepare('INSERT INTO schema_migrations(version, name, applied_at) VALUES (?, ?, ?)')
-						.run(migration.version, migration.name, this.now());
-				})
-				.immediate();
+			if (migration.requiresForeignKeysOff) this.database.pragma('foreign_keys = OFF');
+			try {
+				this.database
+					.transaction(() => {
+						this.database.exec(migration.sql);
+						this.database
+							.prepare('INSERT INTO schema_migrations(version, name, applied_at) VALUES (?, ?, ?)')
+							.run(migration.version, migration.name, this.now());
+					})
+					.immediate();
+			} finally {
+				if (migration.requiresForeignKeysOff) this.database.pragma('foreign_keys = ON');
+			}
+			if (migration.requiresForeignKeysOff) {
+				const violations = this.database.pragma('foreign_key_check') as unknown[];
+				if (violations.length > 0) throw new Error('local_sqlite_migration_foreign_key_violation');
+			}
 		}
 	}
 
@@ -1127,12 +1137,15 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		prompt: string;
 		resolution: '1080p';
 		aspectRatio: '16:9';
-		durationSeconds: 8 | 10 | 12;
+		durationSeconds: number;
 		specDigest: string;
 		submittedBy: string;
 		authorityDecisionId: string;
 		submissionUnknown?: boolean;
 	}): DurableFixtureGenerationJob {
+		if (!isBumperDurationSeconds(input.durationSeconds)) {
+			throw new RangeError('fixture_duration_must_be_8_through_30_seconds');
+		}
 		const id = input.id ?? `fixture-${this.idFactory()}`;
 		const now = this.now();
 		const status: GenerationState = input.submissionUnknown ? 'submission_unknown' : 'queued';

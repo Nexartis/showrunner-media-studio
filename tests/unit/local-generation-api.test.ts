@@ -15,7 +15,7 @@ function submission(extra: Record<string, unknown> = {}) {
 		projectId: 'channel-bumper-auth-test',
 		briefRevision: 1,
 		prompt: 'A rights-cleared violet channel signal resolves into the approved ident.',
-		output: { resolution: '1080p', aspectRatio: '16:9', durationSeconds: 8 },
+		output: { resolution: '1080p', aspectRatio: '16:9', durationSeconds: 30 },
 		referencesRightsComplete: true,
 		spendApproval: { approved: true, amountUsd: 0, currency: 'USD' },
 		...extra

@@ -40,14 +40,26 @@ export interface FinishingProfile {
 	actionSafePercent: number;
 }
 
+export const BUMPER_MIN_DURATION_SECONDS = 8;
+export const BUMPER_MAX_DURATION_SECONDS = 30;
+
+export function isBumperDurationSeconds(value: unknown): value is number {
+	return (
+		typeof value === 'number' &&
+		Number.isInteger(value) &&
+		value >= BUMPER_MIN_DURATION_SECONDS &&
+		value <= BUMPER_MAX_DURATION_SECONDS
+	);
+}
+
 export const CHANNEL_BUMPER_PROFILE_V1: FinishingProfile = {
 	id: 'ai-music-video-channel-bumper',
 	revision: '1',
 	width: 1920,
 	height: 1080,
 	framesPerSecond: 24,
-	minDurationSeconds: 8,
-	maxDurationSeconds: 30,
+	minDurationSeconds: BUMPER_MIN_DURATION_SECONDS,
+	maxDurationSeconds: BUMPER_MAX_DURATION_SECONDS,
 	targetLoudnessLufs: -24,
 	loudnessToleranceLu: 2,
 	maxTruePeakDbtp: -2,
