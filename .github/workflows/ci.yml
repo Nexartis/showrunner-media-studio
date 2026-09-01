@@ -35,7 +35,8 @@ jobs:
           registry-url: https://npm.pkg.github.com
       - run: pnpm install --frozen-lockfile
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
       - run: pnpm run validate:foundation
       - run: pnpm run security:audit
       - run: pnpm run security:secrets
@@ -55,7 +56,8 @@ jobs:
           registry-url: https://npm.pkg.github.com
       - run: pnpm install --frozen-lockfile
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm run test:e2e
 
@@ -74,7 +76,8 @@ jobs:
           registry-url: https://npm.pkg.github.com
       - run: pnpm install --frozen-lockfile
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
       - run: pnpm run cf:typegen
       - run: pnpm run test:worker
       - run: pnpm run deploy:dry-run:web
