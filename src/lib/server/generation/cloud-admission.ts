@@ -1,5 +1,9 @@
 import type { GenerationState } from './state';
-import type { GenerationSpec } from './types';
+import type { AdmittedGenerationSpec, AdmittedImageGenerationReference } from './types';
+import {
+	resolveStudioProjectAccess,
+	type StudioProjectAccessResolver
+} from '../studio-project-access';
 import { createGenerationAdmissionTrustEvent } from '../../platform/trust-events';
 import {
 	GENERATION_QUEUE_SCHEMA,
@@ -15,13 +19,27 @@ export interface CloudGenerationSubmission {
 	projectId: string;
 	briefRevision: number;
 	revisionSnapshotSha256: string;
-	spec: GenerationSpec;
+	spec: AdmittedGenerationSpec;
+	referenceRights: ReferenceRightsAttestation[];
 	referencesRightsComplete: true;
 	spendApproval: {
 		approved: true;
 		amountUsd: number;
 		currency: 'USD';
 	};
+}
+
+export interface ReferenceRightsAttestation {
+	assetId: string;
+	projectId: string;
+	sha256: string;
+	ownership: 'owned' | 'licensed';
+	territory: 'worldwide';
+	expiresAt?: string;
+	trademarkCleared: true;
+	likenessCleared: true;
+	voiceCleared: true;
+	providerDisclosureAllowed: true;
 }
 
 export interface CloudGenerationJobProjection {
@@ -163,7 +181,7 @@ export class CloudGenerationError extends Error {
 			| 'generation_observer_unavailable'
 			| 'generation_budget_exceeded'
 			| 'generation_pricing_misconfigured',
-		readonly status: 400 | 403 | 409 | 503,
+		readonly status: 400 | 403 | 404 | 409 | 503,
 		message: string
 	) {
 		super(message);
@@ -228,6 +246,58 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function hasOnlyKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+	const allowed = new Set(keys);
+	return Object.keys(value).every((key) => allowed.has(key));
+}
+
+function parseReferenceRights(value: unknown): ReferenceRightsAttestation {
+	if (
+		!isRecord(value) ||
+		!hasOnlyKeys(value, [
+			'assetId',
+			'projectId',
+			'sha256',
+			'ownership',
+			'territory',
+			'expiresAt',
+			'trademarkCleared',
+			'likenessCleared',
+			'voiceCleared',
+			'providerDisclosureAllowed'
+		]) ||
+		typeof value.assetId !== 'string' ||
+		!value.assetId ||
+		typeof value.projectId !== 'string' ||
+		!value.projectId ||
+		typeof value.sha256 !== 'string' ||
+		!SHA256.test(value.sha256) ||
+		(value.ownership !== 'owned' && value.ownership !== 'licensed') ||
+		value.territory !== 'worldwide' ||
+		(value.expiresAt !== undefined &&
+			(typeof value.expiresAt !== 'string' || !Number.isFinite(Date.parse(value.expiresAt)))) ||
+		value.trademarkCleared !== true ||
+		value.likenessCleared !== true ||
+		value.voiceCleared !== true ||
+		value.providerDisclosureAllowed !== true
+	) {
+		throw new CloudGenerationError(
+			'live_generation_request_invalid',
+			400,
+			'Reference rights must be complete, explicit, and bound to an immutable asset digest'
+		);
+	}
+	return value as unknown as ReferenceRightsAttestation;
+}
+
+function admittedImageReferences(spec: AdmittedGenerationSpec): AdmittedImageGenerationReference[] {
+	if (spec.kind === 'reference-to-video') return spec.references;
+	if (spec.kind === 'keyframe-to-video') {
+		return [spec.openingFrame, ...(spec.closingFrame ? [spec.closingFrame] : [])];
+	}
+	return [];
+}
+
 function canonicalize(value: unknown): unknown {
 	if (Array.isArray(value)) return value.map(canonicalize);
 	if (!isRecord(value)) return value;
@@ -278,12 +348,24 @@ export function parseCloudGenerationSubmission(value: unknown): CloudGenerationS
 		spec: value.spec,
 		submissionContext: { safetyIdentifier: 'server-assigned' }
 	});
+	const references = admittedImageReferences(validated.spec);
+	const referenceRights = Array.isArray(value.referenceRights)
+		? value.referenceRights.map(parseReferenceRights)
+		: [];
+	if (referenceRights.length !== references.length) {
+		throw new CloudGenerationError(
+			'live_generation_request_invalid',
+			400,
+			'Every selected reference requires one complete immutable rights attestation'
+		);
+	}
 	return {
 		mode: 'live',
 		projectId: value.projectId.trim(),
 		briefRevision: value.briefRevision,
 		revisionSnapshotSha256: value.revisionSnapshotSha256,
 		spec: validated.spec,
+		referenceRights,
 		referencesRightsComplete: true,
 		spendApproval: {
 			approved: true,
@@ -291,6 +373,102 @@ export function parseCloudGenerationSubmission(value: unknown): CloudGenerationS
 			currency: 'USD'
 		}
 	};
+}
+
+interface ReferenceAssetAdmissionRow {
+	asset_id: string;
+	sha256: string;
+	byte_length: number;
+	media_type: string;
+	width: number;
+	height: number;
+	object_key: string;
+}
+
+export async function resolveCloudGenerationReferences(input: {
+	submission: CloudGenerationSubmission;
+	db?: NonNullable<App.Env['STUDIO_DB']>;
+	projectAccessResolver?: StudioProjectAccessResolver;
+	tenantRef: string;
+	actorId: string;
+	now?: Date;
+}): Promise<CloudGenerationSubmission> {
+	const references = admittedImageReferences(input.submission.spec);
+	if (references.length === 0) return input.submission;
+	if (!input.db) {
+		throw new CloudGenerationError(
+			'live_generation_misconfigured',
+			503,
+			'Live reference admission requires D1 asset custody'
+		);
+	}
+	const rights = new Map(
+		input.submission.referenceRights.map((attestation) => [
+			`${attestation.projectId}\n${attestation.assetId}\n${attestation.sha256}`,
+			attestation
+		])
+	);
+	if (rights.size !== references.length) {
+		throw new CloudGenerationError(
+			'live_generation_request_invalid',
+			400,
+			'Reference rights contain duplicate or unrelated asset identities'
+		);
+	}
+	const now = input.now ?? new Date();
+	for (const reference of references) {
+		const identity = `${reference.projectId}\n${reference.assetId}\n${reference.sha256}`;
+		const attestation = rights.get(identity);
+		if (
+			!attestation ||
+			(attestation.expiresAt && Date.parse(attestation.expiresAt) <= now.getTime())
+		) {
+			throw new CloudGenerationError(
+				'live_generation_request_invalid',
+				400,
+				'Reference rights are missing, expired, or do not match immutable custody'
+			);
+		}
+		await resolveStudioProjectAccess({
+			resolver: input.projectAccessResolver,
+			db: input.db,
+			tenantRef: input.tenantRef,
+			projectId: reference.projectId,
+			actorId: input.actorId
+		});
+		const row = await input.db
+			.prepare(
+				`SELECT asset_id, sha256, byte_length, media_type, width, height, object_key
+				 FROM reference_assets
+				 WHERE tenant_ref = ? AND project_id = ? AND asset_id = ? LIMIT 1`
+			)
+			.bind(input.tenantRef, reference.projectId, reference.assetId)
+			.first<ReferenceAssetAdmissionRow>();
+		if (!row) {
+			throw new CloudGenerationError(
+				'live_generation_request_invalid',
+				400,
+				'Selected reference is not a project asset'
+			);
+		}
+		if (
+			row.sha256 !== reference.sha256 ||
+			row.asset_id !== reference.assetId ||
+			!Number.isSafeInteger(row.byte_length) ||
+			row.byte_length <= 0 ||
+			(row.media_type !== 'image/png' && row.media_type !== 'image/jpeg') ||
+			!Number.isSafeInteger(row.width) ||
+			!Number.isSafeInteger(row.height) ||
+			!row.object_key
+		) {
+			throw new CloudGenerationError(
+				'live_generation_request_invalid',
+				400,
+				'Selected reference does not match immutable project custody'
+			);
+		}
+	}
+	return input.submission;
 }
 
 export async function cloudGenerationSpecDigest(
@@ -303,6 +481,7 @@ export async function cloudGenerationSpecDigest(
 				briefRevision: submission.briefRevision,
 				revisionSnapshotSha256: submission.revisionSnapshotSha256,
 				spec: submission.spec,
+				referenceRights: submission.referenceRights,
 				referencesRightsComplete: submission.referencesRightsComplete,
 				spendApproval: submission.spendApproval
 			})
@@ -946,9 +1125,12 @@ export function createCloudGenerationAdmissionService(input: {
 			const immutableSpecJson = JSON.stringify(canonicalize(admission.submission.spec));
 			const rightsSnapshotJson = JSON.stringify(
 				canonicalize({
-					schema: 'media-studio-rights-snapshot/v1',
+					schema: 'media-studio-rights-snapshot/v2',
+					attestedBy: admission.actorId,
+					attestedAt: timestamp,
 					referencesRightsComplete: true,
-					revisionSnapshotSha256: admission.submission.revisionSnapshotSha256
+					revisionSnapshotSha256: admission.submission.revisionSnapshotSha256,
+					references: admission.submission.referenceRights
 				})
 			);
 			const effectivePricingJson = JSON.stringify(canonicalize(input.pricingPolicy));

@@ -60,6 +60,7 @@
 		"better-sqlite3": "13.0.3",
 		"clsx": "2.1.1",
 		"dexie": "4.4.5",
+		"sharp": "0.35.2",
 		"tailwind-merge": "3.6.0",
 		"y-websocket": "3.1.0",
 		"yjs": "13.6.32",

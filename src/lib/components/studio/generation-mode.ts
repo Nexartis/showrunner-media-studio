@@ -12,6 +12,7 @@ export function generationApprovalFingerprint(input: {
 	resolution: '1080p';
 	aspectRatio: '16:9';
 	approvedMaxUsd: number;
+	creativeSnapshot?: unknown;
 }): string {
 	return JSON.stringify({
 		mode: input.mode,
@@ -19,7 +20,8 @@ export function generationApprovalFingerprint(input: {
 		durationSeconds: input.durationSeconds,
 		resolution: input.resolution,
 		aspectRatio: input.aspectRatio,
-		approvedMaxUsd: input.mode === 'live' ? input.approvedMaxUsd : 0
+		approvedMaxUsd: input.mode === 'live' ? input.approvedMaxUsd : 0,
+		creativeSnapshot: canonicalize(input.creativeSnapshot ?? null)
 	});
 }
 
@@ -86,8 +88,18 @@ export interface FixtureGenerationSubmission {
 
 export type LiveGenerationSubmission = Omit<
 	CloudGenerationSubmission,
-	'referencesRightsComplete'
+	'referenceRights' | 'referencesRightsComplete'
 > & {
+	referenceRights: Array<
+		Pick<
+			NonNullable<StudioDraft['references'][number]['rights']>,
+			keyof StudioDraft['references'][number]['rights']
+		> & {
+			assetId: string;
+			projectId: string;
+			sha256: string;
+		}
+	>;
 	referencesRightsComplete: boolean;
 };
 
@@ -115,7 +127,7 @@ export async function buildGenerationSubmission(input: {
 	simulateUnknown?: boolean;
 }): Promise<FixtureGenerationSubmission | LiveGenerationSubmission> {
 	const parsedStagePlan = parseApproximatePromptStagePlan(input.draft.timingBeats);
-	const exactPrompt = composeStudioPrompt({
+	let exactPrompt = composeStudioPrompt({
 		durationSeconds: input.draft.durationSeconds,
 		subjectAction: input.draft.prompt,
 		settingStyle: input.draft.settingStyle ?? '',
@@ -129,6 +141,21 @@ export async function buildGenerationSubmission(input: {
 			prompt: input.draft.advancedPromptOverride ?? ''
 		}
 	}).prompt;
+	const uploadedImages = input.draft.references.filter(
+		(reference) =>
+			reference.kind === 'image' &&
+			Boolean(reference.assetId) &&
+			Boolean(reference.sha256) &&
+			Boolean(reference.mediaType) &&
+			Boolean(reference.width) &&
+			Boolean(reference.height) &&
+			Boolean(reference.byteLength)
+	);
+	if (uploadedImages.length > 0) {
+		exactPrompt += ` Reference roles: ${uploadedImages
+			.map((reference) => `${reference.use ?? 'visual'} — ${reference.name}`)
+			.join('; ')}.`;
+	}
 	if (input.mode === 'fixture') {
 		return {
 			mode: 'fixture',
@@ -146,13 +173,30 @@ export async function buildGenerationSubmission(input: {
 		};
 	}
 
+	const references = uploadedImages.map((reference) => {
+		return {
+			kind: 'image' as const,
+			assetId: reference.assetId!,
+			projectId: reference.projectId ?? input.draft.id,
+			sha256: reference.sha256!
+		};
+	});
+	const referenceRights = uploadedImages.map((reference) => ({
+		assetId: reference.assetId!,
+		projectId: reference.projectId ?? input.draft.id,
+		sha256: reference.sha256!,
+		...reference.rights
+	}));
+
 	return {
 		mode: 'live',
 		projectId: input.draft.id,
 		briefRevision: input.draft.revision,
 		revisionSnapshotSha256: await draftRevisionSnapshotSha256(input.draft),
 		spec: {
-			kind: 'text-to-video',
+			...(references.length > 0
+				? { kind: 'reference-to-video' as const, intent: 'create' as const, references }
+				: { kind: 'text-to-video' as const }),
 			prompt: exactPrompt,
 			output: {
 				raster: 'full-hd-1080',
@@ -164,6 +208,7 @@ export async function buildGenerationSubmission(input: {
 				returnLastFrame: false
 			}
 		},
+		referenceRights,
 		referencesRightsComplete: input.referencesRightsComplete,
 		spendApproval: { approved: true, amountUsd: input.approvedMaxUsd, currency: 'USD' }
 	};

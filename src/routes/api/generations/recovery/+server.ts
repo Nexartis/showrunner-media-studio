@@ -14,6 +14,10 @@ import {
 	type VerifiedProviderObservation
 } from '$lib/server/generation/cloud-admission';
 import { isResponse, requireLocalControlPlane } from '../../local/_control-plane';
+import {
+	resolveStudioProjectAccess,
+	StudioProjectAccessError
+} from '$lib/server/studio-project-access';
 
 import { getFixtureJob, reconcileFixtureSubmission } from '../fixture-store';
 
@@ -90,6 +94,19 @@ export const POST: RequestHandler = async (event) => {
 					404
 				);
 			}
+			const projectAccess = await resolveStudioProjectAccess({
+				resolver: locals.platformServices?.studioProjectAccess,
+				db: platform.env.STUDIO_DB,
+				tenantRef,
+				projectId: current.projectId,
+				actorId: actor.id
+			});
+			if (!projectAccess.canEdit)
+				throw new StudioProjectAccessError(
+					'studio_project_edit_forbidden',
+					403,
+					'Editor access is required to reconcile media generation'
+				);
 			const { decision } = await authorizeResolvedPlatformAction({
 				actor: locals.user,
 				resolver: locals.platformServices?.authority,
@@ -170,6 +187,8 @@ export const POST: RequestHandler = async (event) => {
 					409
 				);
 	} catch (error) {
+		if (error instanceof StudioProjectAccessError)
+			return apiError(error.errorClass, error.message, id, error.status);
 		if (error instanceof SyntaxError) {
 			return apiError('recovery_request_invalid', 'Recovery request JSON is malformed.', id, 400);
 		}

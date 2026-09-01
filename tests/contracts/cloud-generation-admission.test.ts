@@ -5,6 +5,8 @@ import {
 	cloudGenerationSpecDigest,
 	createCloudGenerationAdmissionService,
 	parseCloudGenerationSubmission,
+	resolveCloudGenerationReferences,
+	type CloudAdmissionEvidence,
 	type CloudGenerationAdmissionStore,
 	type CloudGenerationJobProjection,
 	type CloudGenerationLifecycleService,
@@ -144,13 +146,20 @@ function lifecycleEvent(input: {
 	env: Record<string, unknown>;
 	params?: Record<string, string>;
 }) {
+	const platformServices = (input.locals.platformServices ?? {}) as Record<string, unknown>;
 	return {
 		request: new Request(`https://studio-dev.musicvideoshow.ai${input.path}`, {
 			method: input.method,
 			headers: { 'content-type': 'application/json' },
 			...(input.body === undefined ? {} : { body: JSON.stringify(input.body) })
 		}),
-		locals: input.locals,
+		locals: {
+			...input.locals,
+			platformServices: {
+				studioProjectAccess: allowProjectAccess(),
+				...platformServices
+			}
+		},
 		platform: { env: input.env },
 		params: input.params ?? {}
 	} as never;
@@ -161,6 +170,7 @@ function actorLocals(extra: Record<string, unknown> = {}) {
 		user: { isAuthenticated: true, id: 'operator-cloud', roles: ['owner'] },
 		tenantRef: 'musicvideoshow',
 		platformServices: {
+			studioProjectAccess: allowProjectAccess(),
 			authority: {
 				async resolveDecision() {
 					return allowDecision();
@@ -171,14 +181,29 @@ function actorLocals(extra: Record<string, unknown> = {}) {
 	};
 }
 
+function allowProjectAccess() {
+	return {
+		async authorize() {
+			return { role: 'owner' as const, canEdit: true, canShare: true };
+		}
+	};
+}
+
 function event(body: unknown, locals: Record<string, unknown>, env: Record<string, unknown>) {
+	const platformServices = (locals.platformServices ?? {}) as Record<string, unknown>;
 	return {
 		request: new Request('https://studio-dev.musicvideoshow.ai/api/generations', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify(body)
 		}),
-		locals,
+		locals: {
+			...locals,
+			platformServices: {
+				studioProjectAccess: allowProjectAccess(),
+				...platformServices
+			}
+		},
 		platform: { env }
 	} as never;
 }
@@ -186,10 +211,12 @@ function event(body: unknown, locals: Record<string, unknown>, env: Record<strin
 class MemoryAdmissionStore implements CloudGenerationAdmissionStore {
 	job?: CloudGenerationJobProjection;
 	idempotencyKey?: string;
+	evidence?: CloudAdmissionEvidence;
 
 	async claimAdmission(input: {
 		job: CloudGenerationJobProjection;
 		idempotencyKey: string;
+		evidence: CloudAdmissionEvidence;
 	}): Promise<
 		| { disposition: 'dispatch'; job: CloudGenerationJobProjection }
 		| { disposition: 'duplicate'; job: CloudGenerationJobProjection }
@@ -197,6 +224,7 @@ class MemoryAdmissionStore implements CloudGenerationAdmissionStore {
 		if (this.job) return { disposition: 'duplicate', job: this.job };
 		this.job = input.job;
 		this.idempotencyKey = input.idempotencyKey;
+		this.evidence = input.evidence;
 		return { disposition: 'dispatch', job: input.job };
 	}
 
@@ -235,6 +263,188 @@ describe('cloud generation admission', () => {
 				})
 			).toThrow();
 		}
+	});
+
+	it('rejects client delivery URLs and client-authored media metadata', () => {
+		const reference = {
+			kind: 'image',
+			assetId: 'ref-canonical-1',
+			projectId: 'channel-bumper-live',
+			sha256: 'b'.repeat(64)
+		} as const;
+		const referenceBody = {
+			...LIVE_BODY,
+			spec: {
+				...LIVE_BODY.spec,
+				kind: 'reference-to-video',
+				intent: 'create',
+				references: [reference]
+			},
+			referenceRights: [
+				{
+					assetId: reference.assetId,
+					projectId: reference.projectId,
+					sha256: reference.sha256,
+					ownership: 'owned',
+					territory: 'worldwide',
+					trademarkCleared: true,
+					likenessCleared: true,
+					voiceCleared: true,
+					providerDisclosureAllowed: true
+				}
+			]
+		} as const;
+		expect(() =>
+			parseCloudGenerationSubmission({
+				...referenceBody,
+				spec: {
+					...referenceBody.spec,
+					references: [
+						{
+							...reference,
+							deliveryUrl: 'https://attacker.example/reference.png',
+							format: 'png',
+							width: 2048,
+							height: 2048,
+							byteLength: 42
+						}
+					]
+				}
+			})
+		).toThrowError(expect.objectContaining({ errorClass: 'queue_message_invalid' }));
+	});
+
+	it('persists and queues stable reference identity without a bearer capability', async () => {
+		const store = new MemoryAdmissionStore();
+		const messages: GenerationQueueMessage[] = [];
+		const reference = {
+			kind: 'image' as const,
+			assetId: 'ref-canonical-2',
+			projectId: 'channel-bumper-live',
+			sha256: 'c'.repeat(64)
+		};
+		const submission = parseCloudGenerationSubmission({
+			...LIVE_BODY,
+			spec: {
+				...LIVE_BODY.spec,
+				kind: 'reference-to-video',
+				intent: 'create',
+				references: [reference]
+			},
+			referenceRights: [
+				{
+					assetId: reference.assetId,
+					projectId: reference.projectId,
+					sha256: reference.sha256,
+					ownership: 'licensed',
+					territory: 'worldwide',
+					trademarkCleared: true,
+					likenessCleared: true,
+					voiceCleared: true,
+					providerDisclosureAllowed: true
+				}
+			]
+		});
+		const service = createCloudGenerationAdmissionService({
+			store,
+			...PRICING,
+			queue: {
+				async send(message) {
+					messages.push(message);
+				}
+			},
+			now: () => new Date('2026-08-31T20:00:00.000Z')
+		});
+		await service.admit({
+			submission,
+			specDigest: await cloudGenerationSpecDigest(submission),
+			actorId: 'operator-cloud',
+			authorityDecisionId: 'decision-cloud-test',
+			tenantRef: 'musicvideoshow'
+		});
+		const durableEvidence = JSON.stringify(store.evidence);
+		const queuedMessage = JSON.stringify(messages);
+		for (const durable of [durableEvidence, queuedMessage]) {
+			expect(durable).not.toContain('deliveryUrl');
+			expect(durable).not.toContain('/asset/');
+			expect(durable).not.toContain('Bearer ');
+			expect(durable).not.toContain('attacker.example');
+		}
+		expect(store.evidence?.rightsSnapshotJson).toContain('operator-cloud');
+		expect(store.evidence?.rightsSnapshotJson).toContain('media-studio-rights-snapshot/v2');
+	});
+
+	it('resolves reference identity through project membership and canonical D1 custody', async () => {
+		const accessChecks: string[] = [];
+		const bindings: unknown[][] = [];
+		const sha256 = 'd'.repeat(64);
+		const submission = parseCloudGenerationSubmission({
+			...LIVE_BODY,
+			spec: {
+				...LIVE_BODY.spec,
+				kind: 'reference-to-video',
+				intent: 'create',
+				references: [
+					{
+						kind: 'image',
+						assetId: 'ref-d1-1',
+						projectId: 'source-project',
+						sha256
+					}
+				]
+			},
+			referenceRights: [
+				{
+					assetId: 'ref-d1-1',
+					projectId: 'source-project',
+					sha256,
+					ownership: 'owned',
+					territory: 'worldwide',
+					trademarkCleared: true,
+					likenessCleared: true,
+					voiceCleared: true,
+					providerDisclosureAllowed: true
+				}
+			]
+		});
+		const db = {
+			prepare() {
+				return {
+					bind(...values: unknown[]) {
+						bindings.push(values);
+						return {
+							async first() {
+								return {
+									asset_id: 'ref-d1-1',
+									sha256,
+									byte_length: 4096,
+									media_type: 'image/png',
+									width: 640,
+									height: 480,
+									object_key: 'reference/musicvideoshow/source-project/ref-d1-1/source.png'
+								};
+							}
+						};
+					}
+				};
+			}
+		} as unknown as NonNullable<App.Env['STUDIO_DB']>;
+		await expect(
+			resolveCloudGenerationReferences({
+				submission,
+				db,
+				tenantRef: 'musicvideoshow',
+				actorId: 'operator-cloud',
+				projectAccessResolver: {
+					async authorize(input) {
+						accessChecks.push(`${input.actorId}:${input.projectId}`);
+						return { role: 'viewer', canEdit: false, canShare: false };
+					}
+				}
+			})
+		).resolves.toBe(submission);
+		expect(accessChecks).toEqual(['operator-cloud:source-project']);
+		expect(bindings).toEqual([['musicvideoshow', 'source-project', 'ref-d1-1']]);
 	});
 
 	it('uses only declared durable cancellation and recovery transitions', () => {

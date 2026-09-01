@@ -8,6 +8,18 @@ export interface AssetCapabilityClaims {
 	expiresAt: number;
 }
 
+export interface ReferenceAssetCapabilityClaims {
+	v: 2;
+	tenantRef: string;
+	projectId: string;
+	assetId: string;
+	objectKey: string;
+	sha256: string;
+	expiresAt: number;
+}
+
+export type MediaAssetCapabilityClaims = AssetCapabilityClaims | ReferenceAssetCapabilityClaims;
+
 const SHA256 = /^[a-f0-9]{64}$/u;
 
 function base64UrlEncode(bytes: Uint8Array): string {
@@ -23,33 +35,39 @@ function base64UrlDecode(value: string): Uint8Array {
 	return Uint8Array.from(binary, (character) => character.charCodeAt(0));
 }
 
-function canonicalClaims(claims: AssetCapabilityClaims): string {
-	return JSON.stringify({
-		v: claims.v,
-		jobId: claims.jobId,
-		tenantRef: claims.tenantRef,
-		objectKey: claims.objectKey,
-		markerKey: claims.markerKey,
-		sha256: claims.sha256,
-		expiresAt: claims.expiresAt
-	});
+function canonicalClaims(claims: MediaAssetCapabilityClaims): string {
+	return claims.v === 1
+		? JSON.stringify({
+				v: claims.v,
+				jobId: claims.jobId,
+				tenantRef: claims.tenantRef,
+				objectKey: claims.objectKey,
+				markerKey: claims.markerKey,
+				sha256: claims.sha256,
+				expiresAt: claims.expiresAt
+			})
+		: JSON.stringify({
+				v: claims.v,
+				tenantRef: claims.tenantRef,
+				projectId: claims.projectId,
+				assetId: claims.assetId,
+				objectKey: claims.objectKey,
+				sha256: claims.sha256,
+				expiresAt: claims.expiresAt
+			});
 }
 
-function validateClaims(value: unknown, nowSeconds: number): AssetCapabilityClaims {
+function validateClaims(value: unknown, nowSeconds: number): MediaAssetCapabilityClaims {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) {
 		throw new Error('asset_capability_invalid');
 	}
-	const claims = value as Partial<AssetCapabilityClaims>;
+	const claims = value as Partial<MediaAssetCapabilityClaims> & Record<string, unknown>;
 	if (
-		claims.v !== 1 ||
-		typeof claims.jobId !== 'string' ||
-		!claims.jobId ||
+		(claims.v !== 1 && claims.v !== 2) ||
 		typeof claims.tenantRef !== 'string' ||
 		!claims.tenantRef ||
 		typeof claims.objectKey !== 'string' ||
 		!claims.objectKey ||
-		typeof claims.markerKey !== 'string' ||
-		!claims.markerKey ||
 		typeof claims.sha256 !== 'string' ||
 		!SHA256.test(claims.sha256) ||
 		!Number.isSafeInteger(claims.expiresAt) ||
@@ -57,7 +75,25 @@ function validateClaims(value: unknown, nowSeconds: number): AssetCapabilityClai
 	) {
 		throw new Error('asset_capability_invalid');
 	}
-	return claims as AssetCapabilityClaims;
+	if (
+		claims.v === 1 &&
+		(typeof claims.jobId !== 'string' ||
+			!claims.jobId ||
+			typeof claims.markerKey !== 'string' ||
+			!claims.markerKey)
+	) {
+		throw new Error('asset_capability_invalid');
+	}
+	if (
+		claims.v === 2 &&
+		(typeof claims.projectId !== 'string' ||
+			!claims.projectId ||
+			typeof claims.assetId !== 'string' ||
+			!claims.assetId)
+	) {
+		throw new Error('asset_capability_invalid');
+	}
+	return claims as MediaAssetCapabilityClaims;
 }
 
 async function signingKey(secret: string, usage: KeyUsage[]): Promise<CryptoKey> {
@@ -72,7 +108,7 @@ async function signingKey(secret: string, usage: KeyUsage[]): Promise<CryptoKey>
 }
 
 export async function signAssetCapability(
-	claims: AssetCapabilityClaims,
+	claims: MediaAssetCapabilityClaims,
 	secret: string
 ): Promise<string> {
 	validateClaims(claims, 0);
@@ -89,7 +125,7 @@ export async function verifyAssetCapability(
 	token: string,
 	secret: string,
 	nowSeconds = Math.floor(Date.now() / 1000)
-): Promise<AssetCapabilityClaims> {
+): Promise<MediaAssetCapabilityClaims> {
 	const [payload, encodedSignature, extra] = token.split('.');
 	if (!payload || !encodedSignature || extra) throw new Error('asset_capability_invalid');
 	const signatureBytes = base64UrlDecode(encodedSignature);

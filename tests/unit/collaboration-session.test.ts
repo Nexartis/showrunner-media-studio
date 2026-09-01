@@ -10,12 +10,23 @@ import {
 
 afterEach(() => vi.unstubAllGlobals());
 
-function fakeRoom() {
+function fakeRoom(options: { initiallySynced?: boolean } = {}) {
 	const doc = new Y.Doc();
 	const statusListeners = new Set<(status: ConnectionStatus) => void>();
+	const syncListeners = new Set<(synced: boolean) => void>();
+	const provider = {
+		synced: options.initiallySynced ?? true,
+		awareness: {},
+		on(event: string, listener: (synced: boolean) => void) {
+			if (event === 'sync') syncListeners.add(listener);
+		},
+		off(event: string, listener: (synced: boolean) => void) {
+			if (event === 'sync') syncListeners.delete(listener);
+		}
+	};
 	const room = {
 		doc,
-		provider: { awareness: {} },
+		provider,
 		roomId: buildMediaStudioRoomId('aimvc', 'channel-bumper-001'),
 		getText: (name: string) => doc.getText(name),
 		getMap: <T = unknown>(name: string) => doc.getMap<T>(name),
@@ -31,6 +42,10 @@ function fakeRoom() {
 	} as unknown as KrakenRoom;
 	return {
 		room,
+		emitSync(synced: boolean) {
+			provider.synced = synced;
+			for (const listener of syncListeners) listener(synced);
+		},
 		emitStatus(status: ConnectionStatus) {
 			for (const listener of statusListeners) listener(status);
 		}
@@ -65,12 +80,64 @@ describe('Studio proposal collaboration', () => {
 
 	it('keeps the collaborative document limited to proposal fields', () => {
 		const proposal = new StudioProposalDocument({ prompt: 'Prompt', storyboard: 'Board' });
-		expect([...proposal.doc.share.keys()]).toEqual(['media-studio/proposal']);
+		expect([...proposal.doc.share.keys()]).toEqual([
+			'media-studio/proposal',
+			'media-studio/references'
+		]);
 		expect(() => proposal.set('approval' as unknown as 'prompt', 'approved')).toThrowError(
 			'collaboration_field_forbidden'
 		);
-		expect(proposal.snapshot).toEqual({ prompt: 'Prompt', storyboard: 'Board' });
+		expect(proposal.snapshot).toMatchObject({
+			prompt: 'Prompt',
+			storyboard: 'Board',
+			references: []
+		});
 		proposal.destroy();
+	});
+
+	it('converges distinct reference additions without allowing production decisions', () => {
+		const first = new StudioProposalDocument({ prompt: 'Prompt', storyboard: 'Board' });
+		const second = new StudioProposalDocument({ prompt: '', storyboard: '' });
+		second.applyRemoteUpdate(first.encodeUpdate());
+		const rights = {
+			ownership: 'owned' as const,
+			territory: 'worldwide' as const,
+			trademarkCleared: true,
+			likenessCleared: true,
+			voiceCleared: true,
+			providerDisclosureAllowed: true
+		};
+		first.setReference({
+			id: 'ref-a',
+			kind: 'image',
+			use: 'character',
+			name: 'A',
+			sourceLabel: 'A',
+			rights
+		});
+		second.setReference({
+			id: 'ref-b',
+			kind: 'image',
+			use: 'logo',
+			name: 'B',
+			sourceLabel: 'B',
+			rights
+		});
+		first.applyRemoteUpdate(second.encodeUpdate(first.encodeStateVector()));
+		second.applyRemoteUpdate(first.encodeUpdate(second.encodeStateVector()));
+		expect(first.snapshot.references.map((reference) => reference.id).sort()).toEqual([
+			'ref-a',
+			'ref-b'
+		]);
+		expect(second.snapshot.references.map((reference) => reference.id).sort()).toEqual([
+			'ref-a',
+			'ref-b'
+		]);
+		expect(() => first.set('approval' as never, 'approved')).toThrow(
+			'collaboration_field_forbidden'
+		);
+		first.destroy();
+		second.destroy();
 	});
 
 	it('surfaces token revocation without creating a room or losing local edits', async () => {
@@ -140,5 +207,62 @@ describe('Studio proposal collaboration', () => {
 		fake.emitStatus('connected');
 		expect(connected.state.status).toBe('connected');
 		connected.destroy();
+	});
+
+	it('hydrates an established room before applying a joining client default', async () => {
+		const fake = fakeRoom();
+		fake.room.getMap<string>('media-studio/proposal').set('prompt', 'Owner room direction');
+		fake.room.getMap<string>('media-studio/proposal').set('storyboard', '0–30s owner arc');
+		const joining = new StudioCollaborationController({
+			projectId: 'channel-bumper-001',
+			initial: { prompt: 'Stale fixture direction', storyboard: '0–8s stale arc' },
+			fetcher: vi.fn(async () =>
+				Response.json({
+					token: 'room-token',
+					url: 'wss://kraken.test',
+					roomId: buildMediaStudioRoomId('aimvc', 'channel-bumper-001')
+				})
+			) as typeof fetch,
+			roomFactory: () => fake.room
+		});
+
+		await joining.open();
+		expect(joining.proposal.snapshot.prompt).toBe('Owner room direction');
+		expect(fake.room.getMap<string>('media-studio/proposal').get('prompt')).toBe(
+			'Owner room direction'
+		);
+		joining.destroy();
+	});
+
+	it('waits for delayed initial room hydration before deciding whether to seed defaults', async () => {
+		const fake = fakeRoom({ initiallySynced: false });
+		const joining = new StudioCollaborationController({
+			projectId: 'channel-bumper-001',
+			initial: { prompt: 'Stale fixture direction', storyboard: '0–8s stale arc' },
+			fetcher: vi.fn(async () =>
+				Response.json({
+					token: 'room-token',
+					url: 'wss://kraken.test',
+					roomId: buildMediaStudioRoomId('aimvc', 'channel-bumper-001')
+				})
+			) as typeof fetch,
+			roomFactory: () => fake.room
+		});
+
+		const opening = joining.open();
+		await Promise.resolve();
+		expect(fake.room.getMap<string>('media-studio/proposal').has('prompt')).toBe(false);
+
+		fake.room.getMap<string>('media-studio/proposal').set('prompt', 'Delayed owner direction');
+		fake.room.getMap<string>('media-studio/proposal').set('storyboard', '0–30s delayed owner arc');
+		fake.emitSync(true);
+		await opening;
+
+		expect(joining.proposal.snapshot.prompt).toBe('Delayed owner direction');
+		expect(fake.room.getMap<string>('media-studio/proposal').get('prompt')).toBe(
+			'Delayed owner direction'
+		);
+		expect(joining.state.status).toBe('connected');
+		joining.destroy();
 	});
 });

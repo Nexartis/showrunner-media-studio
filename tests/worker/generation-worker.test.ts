@@ -1,8 +1,12 @@
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import type { GenerationState } from '../../src/lib/server/generation/state';
-import type { ProviderSubmissionOutcome } from '../../src/lib/server/generation/types';
+import type {
+	GenerationSpec,
+	ProviderSubmissionOutcome
+} from '../../src/lib/server/generation/types';
 import type { MediaGenerationProvider } from '../../src/lib/server/generation/types';
+import { verifyAssetCapability } from '../../workers/assets/capability';
 import {
 	GENERATION_QUEUE_SCHEMA,
 	GENERATION_WORKFLOW_SCHEMA,
@@ -417,6 +421,110 @@ describe('generation worker contracts', () => {
 		expect(ledger.record.failureClass).toBe('live_provider_secret_missing');
 		expect(providerFactories).toBe(0);
 		expect(ledger.providerCallClaims).toBe(0);
+	});
+
+	it('mints a fresh v2 reference capability only when delayed execution reaches provider submit', async () => {
+		const executionTime = new Date('2026-09-01T18:00:00.000Z');
+		const signingMaterial = 'fixture-worker-reference-capability-material';
+		const stableParams: GenerationWorkflowParams = {
+			...PARAMS,
+			spec: {
+				kind: 'reference-to-video',
+				intent: 'create',
+				prompt: 'Create a precise channel ident using the approved character reference.',
+				references: [
+					{
+						kind: 'image',
+						assetId: 'ref-delayed-1',
+						projectId: 'channel-bumper-live',
+						sha256: 'e'.repeat(64)
+					}
+				],
+				output: PARAMS.spec.output
+			}
+		};
+		expect(JSON.stringify(stableParams)).not.toContain('/asset/');
+		expect(JSON.stringify(stableParams)).not.toContain('deliveryUrl');
+		const referenceRow = {
+			asset_id: 'ref-delayed-1',
+			tenant_ref: 'musicvideoshow',
+			project_id: 'channel-bumper-live',
+			sha256: 'e'.repeat(64),
+			byte_length: 4096,
+			media_type: 'image/png' as const,
+			width: 640,
+			height: 480,
+			object_key: 'reference/musicvideoshow/channel-bumper-live/ref-delayed-1/source.png'
+		};
+		const liveEnv = {
+			...runtimeEnv('live'),
+			SEEDANCE_API_KEY: 'test-key',
+			ASSET_BROKER_BASE_URL: 'https://studio-assets-dev.musicvideoshow.ai',
+			ASSET_BROKER_SECRET: signingMaterial,
+			MEDIA_ASSET_CAPABILITY_TTL_SECONDS: '900',
+			STUDIO_DB: {
+				prepare() {
+					return {
+						bind() {
+							return {
+								async first() {
+									return referenceRow;
+								}
+							};
+						}
+					};
+				}
+			} as unknown as D1Database
+		};
+		let providerSpec: GenerationSpec | undefined;
+		const provider: GenerationProviderPort = {
+			mode: 'live',
+			async requestCancellation() {
+				throw new Error('cancellation is unused');
+			},
+			async submit(spec) {
+				providerSpec = spec;
+				return { outcome: 'accepted', providerJobId: 'provider-1' };
+			},
+			async inspectAndCustody() {
+				return {
+					observation: {
+						...observation('succeeded'),
+						usage: { completionTokens: 1, totalTokens: 1 }
+					},
+					custody: CUSTODY
+				};
+			}
+		};
+		const workflowResult = await runGenerationWorkflow(stableParams, {
+			env: liveEnv,
+			ledger: new FakeLedger(),
+			step: new ImmediateStep(),
+			providerFactory: () => provider,
+			now: () => executionTime,
+			qualityGateFactory: () => ({
+				async inspectOrFinish() {
+					return PASSED_QUALITY;
+				}
+			})
+		});
+		expect(workflowResult.state).toBe('ready_for_review');
+		if (!providerSpec || providerSpec.kind !== 'reference-to-video') {
+			throw new Error('expected materialized reference provider spec');
+		}
+		const deliveryUrl = new URL(providerSpec.references[0].deliveryUrl);
+		const token = decodeURIComponent(deliveryUrl.pathname.slice('/asset/'.length));
+		const executionSeconds = Math.floor(executionTime.getTime() / 1000);
+		const claims = await verifyAssetCapability(token, signingMaterial, executionSeconds);
+		expect(claims).toMatchObject({
+			v: 2,
+			tenantRef: 'musicvideoshow',
+			projectId: 'channel-bumper-live',
+			assetId: 'ref-delayed-1',
+			sha256: 'e'.repeat(64),
+			expiresAt: executionSeconds + 900
+		});
+		expect(claims.expiresAt).toBeGreaterThan(executionSeconds);
 	});
 
 	it('honors a durable cancellation request without another paid submission', async () => {

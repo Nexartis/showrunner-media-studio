@@ -22,23 +22,42 @@ test('completes the zero-cost local fixture path with measured media truth', asy
 	});
 	await page.goto(`/?project=${projectId}`);
 
-	await expect(
-		page.getByRole('heading', { name: 'Production control for every bumper' })
-	).toBeVisible();
-	await expect(page.getByRole('region', { name: 'Shared proposal status' })).toContainText(
-		/Shared proposal connected|Working offline|Shared access revoked|Shared editing setup required/,
+	await expect(page.getByRole('heading', { name: 'Create your next clip' })).toBeVisible();
+	await expect(page.getByRole('region', { name: 'Shared workspace status' })).toContainText(
+		/Shared|Working locally/,
 		{ timeout: 10_000 }
 	);
-	await page.getByLabel('I approve one $0 fixture generation').check();
+	const approval = page.getByLabel('I approve one $0 fixture generation');
+	await approval.check();
+	const channelMarkRole = page.getByLabel('Use Channel mark · approved violet as');
+	await channelMarkRole.selectOption('style');
+	await expect(approval).not.toBeChecked();
+	await approval.check();
+	const channelMark = page
+		.locator('.reference-tile')
+		.filter({ hasText: 'Channel mark · approved violet' });
+	await channelMark.getByText('Rights cleared', { exact: true }).click();
+	await channelMark
+		.getByLabel('Rights basis for Channel mark · approved violet')
+		.selectOption('licensed');
+	await expect(approval).not.toBeChecked();
+	await approval.check();
 	const createFixture = page.getByRole('button', { name: 'Create fixture candidate · $0' });
 	await expect(createFixture).toBeEnabled();
 	await createFixture.click();
 	await expect(page.getByText('Queued', { exact: true }).first()).toBeVisible();
-	await page.getByRole('button', { name: 'Check progress' }).click();
-
-	await expect(page.getByLabel('Measured generation delivery candidate')).toBeVisible({
-		timeout: 90_000
-	});
+	const candidate = page.getByLabel('Measured generation delivery candidate');
+	const checkProgress = page.getByRole('button', { name: 'Check progress' });
+	await expect
+		.poll(
+			async () => {
+				if (await candidate.isVisible()) return true;
+				if (await checkProgress.isEnabled()) await checkProgress.click();
+				return candidate.isVisible();
+			},
+			{ timeout: 90_000, intervals: [500, 1_000, 2_000] }
+		)
+		.toBe(true);
 	await expect(page.getByText('MEASURED DELIVERY · QC PASSED')).toBeVisible();
 	await expect(page.getByText('Passed', { exact: true })).toBeVisible();
 

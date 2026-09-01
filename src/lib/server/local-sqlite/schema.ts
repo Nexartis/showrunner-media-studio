@@ -363,6 +363,37 @@ CREATE TRIGGER fixture_generation_specs_immutable_delete
 BEFORE DELETE ON fixture_generation_specs BEGIN
   SELECT RAISE(ABORT, 'fixture generation specs are immutable');
 END;
+		`
+	},
+	{
+		version: 5,
+		name: 'reference-assets-v5',
+		sql: `
+CREATE TABLE reference_assets (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+  byte_length INTEGER NOT NULL CHECK (byte_length > 0),
+  media_type TEXT NOT NULL CHECK (media_type IN ('image/png', 'image/jpeg')),
+  width INTEGER NOT NULL CHECK (width BETWEEN 300 AND 6000),
+  height INTEGER NOT NULL CHECK (height BETWEEN 300 AND 6000),
+  private_locator TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(project_id, sha256)
+) STRICT;
+
+CREATE TRIGGER reference_assets_immutable_update
+BEFORE UPDATE ON reference_assets BEGIN
+  SELECT RAISE(ABORT, 'reference assets are immutable');
+END;
+
+CREATE TRIGGER reference_assets_immutable_delete
+BEFORE DELETE ON reference_assets BEGIN
+  SELECT RAISE(ABORT, 'reference assets are immutable');
+END;
+
+CREATE INDEX reference_assets_project_idx ON reference_assets(project_id, created_at);
 `
 	}
 ];

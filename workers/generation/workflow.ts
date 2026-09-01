@@ -1,7 +1,14 @@
 // eslint-disable-next-line @typescript-eslint/triple-slash-reference
 /// <reference path="./worker-configuration.d.ts" />
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
-import type { ProviderSubmissionOutcome } from '../../src/lib/server/generation/types';
+import type {
+	AdmittedGenerationSpec,
+	AdmittedImageGenerationReference,
+	GenerationSpec,
+	ImageGenerationReference,
+	ProviderSubmissionOutcome
+} from '../../src/lib/server/generation/types';
+import { signAssetCapability } from '../assets/capability';
 import {
 	GenerationWorkerError,
 	toSafeProviderObservation,
@@ -30,6 +37,9 @@ const MAX_POLLS = 240;
 export interface GenerationRuntimeEnv extends GenerationProviderEnv, MediaQualityGateEnv {
 	STUDIO_DB: D1Database;
 	STUDIO_MEDIA: R2Bucket;
+	ASSET_BROKER_BASE_URL?: string;
+	ASSET_BROKER_SECRET?: string;
+	MEDIA_ASSET_CAPABILITY_TTL_SECONDS?: string;
 }
 
 export interface WorkflowStepPort {
@@ -43,6 +53,7 @@ export interface GenerationWorkflowDependencies {
 	step: WorkflowStepPort;
 	providerFactory: () => GenerationProviderPort;
 	qualityGateFactory?: () => MediaQualityGatePort;
+	now?: () => Date;
 }
 
 export interface GenerationWorkflowResult {
@@ -63,6 +74,164 @@ function classifyWorkflowError(error: unknown): GenerationWorkerError {
 	return error instanceof GenerationWorkerError
 		? error
 		: new GenerationWorkerError('provider_poll_failed', 'Provider polling failed', true);
+}
+
+interface ReferenceAssetExecutionRow {
+	asset_id: string;
+	tenant_ref: string;
+	project_id: string;
+	sha256: string;
+	byte_length: number;
+	media_type: 'image/png' | 'image/jpeg';
+	width: number;
+	height: number;
+	object_key: string;
+}
+
+function admittedReferences(spec: AdmittedGenerationSpec): AdmittedImageGenerationReference[] {
+	if (spec.kind === 'reference-to-video') return spec.references;
+	if (spec.kind === 'keyframe-to-video') {
+		return [spec.openingFrame, ...(spec.closingFrame ? [spec.closingFrame] : [])];
+	}
+	return [];
+}
+
+function assertReferenceDeliveryAdmission(
+	env: GenerationRuntimeEnv,
+	spec: AdmittedGenerationSpec
+): void {
+	if (admittedReferences(spec).length === 0) return;
+	let brokerUrl: URL;
+	try {
+		brokerUrl = new URL(env.ASSET_BROKER_BASE_URL ?? '');
+	} catch {
+		throw new GenerationWorkerError(
+			'reference_delivery_misconfigured',
+			'Reference delivery broker URL is missing or invalid',
+			false
+		);
+	}
+	if (
+		env.PROVIDER_MODE === 'live' &&
+		(brokerUrl.protocol !== 'https:' || (env.ASSET_BROKER_SECRET?.trim().length ?? 0) < 32)
+	) {
+		throw new GenerationWorkerError(
+			'reference_delivery_misconfigured',
+			'Live reference delivery requires HTTPS and a capability signing secret',
+			false
+		);
+	}
+}
+
+async function materializeImageReference(input: {
+	reference: AdmittedImageGenerationReference;
+	jobId: string;
+	env: GenerationRuntimeEnv;
+	now: Date;
+}): Promise<ImageGenerationReference> {
+	const row = await input.env.STUDIO_DB.prepare(
+		`SELECT a.asset_id, a.tenant_ref, a.project_id, a.sha256, a.byte_length,
+		 a.media_type, a.width, a.height, a.object_key
+		 FROM reference_assets a JOIN generation_jobs g ON g.tenant_ref = a.tenant_ref
+		 WHERE g.job_id = ? AND a.project_id = ? AND a.asset_id = ? AND a.sha256 = ? LIMIT 1`
+	)
+		.bind(input.jobId, input.reference.projectId, input.reference.assetId, input.reference.sha256)
+		.first<ReferenceAssetExecutionRow>();
+	if (
+		!row ||
+		row.asset_id !== input.reference.assetId ||
+		row.project_id !== input.reference.projectId ||
+		row.sha256 !== input.reference.sha256 ||
+		(row.media_type !== 'image/png' && row.media_type !== 'image/jpeg') ||
+		!Number.isSafeInteger(row.byte_length) ||
+		row.byte_length <= 0 ||
+		!Number.isSafeInteger(row.width) ||
+		!Number.isSafeInteger(row.height) ||
+		!row.object_key
+	) {
+		throw new GenerationWorkerError(
+			'reference_asset_unavailable',
+			'Reference asset custody changed or is unavailable at execution time',
+			false
+		);
+	}
+	const configuredTtl = Number(input.env.MEDIA_ASSET_CAPABILITY_TTL_SECONDS ?? 900);
+	const ttlSeconds = Number.isFinite(configuredTtl)
+		? Math.min(Math.max(Math.floor(configuredTtl), 300), 3600)
+		: 900;
+	const secret = input.env.ASSET_BROKER_SECRET?.trim();
+	if (!secret) {
+		throw new GenerationWorkerError(
+			'reference_delivery_misconfigured',
+			'Reference capability signing secret is unavailable',
+			false
+		);
+	}
+	const token = await signAssetCapability(
+		{
+			v: 2,
+			tenantRef: row.tenant_ref,
+			projectId: row.project_id,
+			assetId: row.asset_id,
+			objectKey: row.object_key,
+			sha256: row.sha256,
+			expiresAt: Math.floor(input.now.getTime() / 1000) + ttlSeconds
+		},
+		secret
+	);
+	return {
+		kind: 'image',
+		custodyId: `${row.project_id}:${row.asset_id}:${row.sha256}`,
+		deliveryUrl: new URL(
+			`/asset/${encodeURIComponent(token)}`,
+			input.env.ASSET_BROKER_BASE_URL
+		).toString(),
+		format: row.media_type === 'image/png' ? 'png' : 'jpeg',
+		width: row.width,
+		height: row.height,
+		byteLength: row.byte_length
+	};
+}
+
+export async function materializeGenerationSpec(input: {
+	jobId: string;
+	spec: AdmittedGenerationSpec;
+	env: GenerationRuntimeEnv;
+	now?: Date;
+}): Promise<GenerationSpec> {
+	if (input.spec.kind === 'text-to-video') return input.spec;
+	const now = input.now ?? new Date();
+	if (input.spec.kind === 'keyframe-to-video') {
+		return {
+			kind: 'keyframe-to-video',
+			...(input.spec.prompt === undefined ? {} : { prompt: input.spec.prompt }),
+			output: input.spec.output,
+			openingFrame: await materializeImageReference({
+				jobId: input.jobId,
+				reference: input.spec.openingFrame,
+				env: input.env,
+				now
+			}),
+			...(input.spec.closingFrame
+				? {
+						closingFrame: await materializeImageReference({
+							jobId: input.jobId,
+							reference: input.spec.closingFrame,
+							env: input.env,
+							now
+						})
+					}
+				: {})
+		};
+	}
+	return {
+		...input.spec,
+		references: await Promise.all(
+			input.spec.references.map((reference) =>
+				materializeImageReference({ jobId: input.jobId, reference, env: input.env, now })
+			)
+		)
+	};
 }
 
 function actualMicrousd(
@@ -227,6 +396,7 @@ export async function runGenerationWorkflow(
 	try {
 		await step.do('validate-provider-admission', async () => {
 			assertProviderAdmission(env, params.approvedMaxUsd);
+			assertReferenceDeliveryAdmission(env, params.spec);
 			providerFactory();
 			return { admitted: true };
 		});
@@ -269,19 +439,38 @@ export async function runGenerationWorkflow(
 			return result(job);
 		}
 
-		const submission = await step.do('submit-provider-once', async () => {
-			const callAllowed = await ledger.beginProviderCall(params.jobId);
-			if (!callAllowed) {
-				return {
-					outcome: 'submission_unknown',
-					evidence: {
-						reason: 'network_failure',
-						message: 'Provider call gate was already consumed'
-					}
-				} satisfies ProviderSubmissionOutcome;
-			}
-			return providerFactory().submit(params.spec, params.submissionContext);
-		});
+		let submission: ProviderSubmissionOutcome;
+		try {
+			submission = await step.do('submit-provider-once', async () => {
+				const callAllowed = await ledger.beginProviderCall(params.jobId);
+				if (!callAllowed) {
+					return {
+						outcome: 'submission_unknown',
+						evidence: {
+							reason: 'network_failure',
+							message: 'Provider call gate was already consumed'
+						}
+					} satisfies ProviderSubmissionOutcome;
+				}
+				const providerSpec = await materializeGenerationSpec({
+					jobId: params.jobId,
+					spec: params.spec,
+					env,
+					now: dependencies.now?.()
+				});
+				return providerFactory().submit(providerSpec, params.submissionContext);
+			});
+		} catch (error) {
+			if (!(error instanceof GenerationWorkerError)) throw error;
+			job = await step.do('record-reference-materialization-failure', () =>
+				ledger.markFailed(params.jobId, error.errorClass, error.message)
+			);
+			await step.do('release-reference-materialization-budget', async () => {
+				await ledger.releaseBudget(params.jobId, error.errorClass);
+				return { released: true };
+			});
+			return result(job);
+		}
 		job = await step.do('record-provider-submission', () =>
 			ledger.recordSubmissionOutcome(params.jobId, submission)
 		);

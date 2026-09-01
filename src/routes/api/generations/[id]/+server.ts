@@ -12,6 +12,10 @@ import {
 	type CloudGenerationLifecycleService
 } from '$lib/server/generation/cloud-admission';
 import { isResponse, requireLocalControlPlane } from '../../local/_control-plane';
+import {
+	resolveStudioProjectAccess,
+	StudioProjectAccessError
+} from '$lib/server/studio-project-access';
 
 import { cancelFixtureJob, getFixtureJob, observeFixtureJob } from '../fixture-store';
 
@@ -23,13 +27,21 @@ export const GET: RequestHandler = async (event) => {
 	const { params, platform, locals } = event;
 	if (platform?.env.MEDIA_STUDIO_RUNTIME === 'cloudflare' && platform.env.STUDIO_DB) {
 		try {
-			requireSentinelActor(locals.user);
+			const actor = requireSentinelActor(locals.user);
 			const tenantRef =
 				locals.tenantRef ?? platform.env.MEDIA_STUDIO_TENANT_REF ?? 'musicvideoshow';
 			const job = await new D1CloudGenerationAdmissionStore(platform.env.STUDIO_DB).getJob(
 				params.id,
 				tenantRef
 			);
+			if (job)
+				await resolveStudioProjectAccess({
+					resolver: locals.platformServices?.studioProjectAccess,
+					db: platform.env.STUDIO_DB,
+					tenantRef,
+					projectId: job.projectId,
+					actorId: actor.id
+				});
 			return job
 				? apiOk({ job, autoRetry: false }, requestId())
 				: apiError(
@@ -83,6 +95,19 @@ export const DELETE: RequestHandler = async (event) => {
 					404
 				);
 			}
+			const projectAccess = await resolveStudioProjectAccess({
+				resolver: locals.platformServices?.studioProjectAccess,
+				db: platform.env.STUDIO_DB,
+				tenantRef,
+				projectId: current.projectId,
+				actorId: actor.id
+			});
+			if (!projectAccess.canEdit)
+				throw new StudioProjectAccessError(
+					'studio_project_edit_forbidden',
+					403,
+					'Editor access is required to cancel media generation'
+				);
 			const { decision } = await authorizeResolvedPlatformAction({
 				actor,
 				resolver: locals.platformServices?.authority,
@@ -143,6 +168,8 @@ export const DELETE: RequestHandler = async (event) => {
 		}
 		return apiOk({ outcome: 'confirmed', job: result.job }, requestId());
 	} catch (error) {
+		if (error instanceof StudioProjectAccessError)
+			return apiError(error.errorClass, error.message, requestId(), error.status);
 		if (error instanceof CloudGenerationError) {
 			return apiError(error.code, error.message, requestId(), error.status);
 		}

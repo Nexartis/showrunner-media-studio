@@ -16,6 +16,8 @@
 		"SEEDANCE_MODEL_ID": "dreamina-seedance-2-5-260628",
 		"SEEDANCE_REGION": "ap-southeast-1",
 		"SEEDANCE_OUTPUT_HOST_SUFFIXES": "volces.com",
+		"ASSET_BROKER_BASE_URL": "http://127.0.0.1:5176",
+		"MEDIA_ASSET_CAPABILITY_TTL_SECONDS": "900",
 		"MAX_DAILY_SPEND_USD": "0",
 		"SEEDANCE_USD_PER_MILLION_COMPLETION_TOKENS": "0",
 		"SEEDANCE_PRICING_VERSION": "unconfigured"
@@ -61,6 +63,8 @@
 				"SEEDANCE_MODEL_ID": "dreamina-seedance-2-5-260628",
 				"SEEDANCE_REGION": "ap-southeast-1",
 				"SEEDANCE_OUTPUT_HOST_SUFFIXES": "volces.com",
+				"ASSET_BROKER_BASE_URL": "https://studio-assets-dev.musicvideoshow.ai",
+				"MEDIA_ASSET_CAPABILITY_TTL_SECONDS": "900",
 				"MAX_DAILY_SPEND_USD": "0",
 				"SEEDANCE_USD_PER_MILLION_COMPLETION_TOKENS": "0",
 				"SEEDANCE_PRICING_VERSION": "unconfigured"

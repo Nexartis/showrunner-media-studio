@@ -1,7 +1,8 @@
 import Database from 'better-sqlite3';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import sharp from 'sharp';
 
 import { transitionGenerationState, type GenerationState } from '../generation/state.ts';
 import type {
@@ -17,7 +18,8 @@ import type {
 	OutboxRecord,
 	OutboxRecoverySummary,
 	OutboxState,
-	ProjectRecord
+	ProjectRecord,
+	ReferenceAssetRecord
 } from './contracts.ts';
 import {
 	canonicalJson as canonicalMediaJson,
@@ -43,6 +45,19 @@ interface ProjectRow {
 	name: string;
 	created_at: string;
 	updated_at: string;
+}
+
+interface ReferenceAssetRow {
+	id: string;
+	project_id: string;
+	sha256: string;
+	byte_length: number;
+	media_type: 'image/png' | 'image/jpeg';
+	width: number;
+	height: number;
+	private_locator: string;
+	created_by: string;
+	created_at: string;
 }
 
 interface SpecRow {
@@ -253,6 +268,21 @@ function projectFromRow(row: ProjectRow): ProjectRecord {
 		name: row.name,
 		createdAt: row.created_at,
 		updatedAt: row.updated_at
+	};
+}
+
+function referenceAssetFromRow(row: ReferenceAssetRow): ReferenceAssetRecord {
+	return {
+		id: row.id,
+		projectId: row.project_id,
+		sha256: row.sha256,
+		byteLength: row.byte_length,
+		mediaType: row.media_type,
+		width: row.width,
+		height: row.height,
+		privateLocator: row.private_locator,
+		createdBy: row.created_by,
+		createdAt: row.created_at
 	};
 }
 
@@ -1809,6 +1839,127 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 				};
 			})
 			.immediate();
+	}
+
+	async saveReferenceImage(input: {
+		projectId: string;
+		bytes: Uint8Array;
+		declaredMediaType: string;
+		createdBy: string;
+	}): Promise<ReferenceAssetRecord> {
+		if (!this.getProject(input.projectId))
+			throw new ControlPlaneNotFoundError('project', input.projectId);
+		if (input.bytes.byteLength === 0 || input.bytes.byteLength > 20_000_000) {
+			throw new ControlPlaneConflictError('Reference image must be between 1 byte and 20 MB');
+		}
+		if (input.declaredMediaType !== 'image/png' && input.declaredMediaType !== 'image/jpeg') {
+			throw new ControlPlaneConflictError('Only PNG and JPEG reference images are supported');
+		}
+
+		const image = sharp(Buffer.from(input.bytes), {
+			failOn: 'error',
+			limitInputPixels: 36_000_000,
+			sequentialRead: true
+		}).rotate();
+		const metadata = await image.metadata();
+		const detectedMediaType =
+			metadata.format === 'png' ? 'image/png' : metadata.format === 'jpeg' ? 'image/jpeg' : null;
+		if (!detectedMediaType || detectedMediaType !== input.declaredMediaType) {
+			throw new ControlPlaneConflictError('Reference image type does not match its decoded bytes');
+		}
+		const width = metadata.width ?? 0;
+		const height = metadata.height ?? 0;
+		const ratio = width / height;
+		if (
+			width < 300 ||
+			width > 6000 ||
+			height < 300 ||
+			height > 6000 ||
+			ratio < 0.4 ||
+			ratio > 2.5
+		) {
+			throw new ControlPlaneConflictError(
+				'Reference image must be 300–6000px per side with an aspect ratio from 0.4 to 2.5'
+			);
+		}
+
+		const normalized =
+			detectedMediaType === 'image/png'
+				? await image.png({ compressionLevel: 9 }).toBuffer()
+				: await image.jpeg({ quality: 95, mozjpeg: true }).toBuffer();
+		const digest = sha256(normalized);
+		// Reference ids are scoped to a project while the local table's primary key is global.
+		// Including the project prevents identical artwork in parallel projects from colliding.
+		const assetId = `ref-${sha256(`${input.projectId}\0${digest}`).slice(0, 32)}`;
+		const existing = this.getReferenceAsset(input.projectId, assetId);
+		if (existing) return existing;
+		const referenceCount = this.database
+			.prepare<[string], { count: number }>(
+				'SELECT COUNT(*) AS count FROM reference_assets WHERE project_id = ?'
+			)
+			.get(input.projectId)?.count;
+		if ((referenceCount ?? 0) >= 30) {
+			throw new ControlPlaneConflictError('A project can use at most 30 uploaded images');
+		}
+
+		const extension = detectedMediaType === 'image/png' ? 'png' : 'jpg';
+		const directory = resolve(this.artifactRoot, 'references', input.projectId);
+		mkdirSync(directory, { recursive: true, mode: 0o700 });
+		const privateLocator = join(directory, `${assetId}.${extension}`);
+		const temporary = `${privateLocator}.${randomUUID()}.tmp`;
+		writeFileSync(temporary, normalized, { mode: 0o600, flag: 'wx' });
+		renameSync(temporary, privateLocator);
+		const createdAt = this.now();
+		try {
+			this.database
+				.prepare(
+					'INSERT INTO reference_assets(id, project_id, sha256, byte_length, media_type, width, height, private_locator, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+				)
+				.run(
+					assetId,
+					input.projectId,
+					digest,
+					normalized.byteLength,
+					detectedMediaType,
+					width,
+					height,
+					privateLocator,
+					input.createdBy,
+					createdAt
+				);
+		} catch (error) {
+			rmSync(privateLocator, { force: true });
+			throw error;
+		}
+		return this.getReferenceAsset(input.projectId, assetId)!;
+	}
+
+	getReferenceAsset(projectId: string, assetId: string): ReferenceAssetRecord | undefined {
+		const row = this.database
+			.prepare<[string, string], ReferenceAssetRow>(
+				'SELECT * FROM reference_assets WHERE project_id = ? AND id = ?'
+			)
+			.get(projectId, assetId);
+		return row ? referenceAssetFromRow(row) : undefined;
+	}
+
+	serveReferenceAsset(projectId: string, assetId: string): Response {
+		const asset = this.getReferenceAsset(projectId, assetId);
+		if (!asset) return new Response('Reference not found', { status: 404 });
+		const bytes = readFileSync(asset.privateLocator);
+		if (sha256(bytes) !== asset.sha256) {
+			return new Response('Reference integrity check failed', { status: 409 });
+		}
+		return new Response(bytes, {
+			headers: {
+				'content-type': asset.mediaType,
+				'content-length': String(asset.byteLength),
+				'cache-control': 'private, max-age=31536000, immutable',
+				'content-disposition': 'inline',
+				'x-content-type-options': 'nosniff',
+				'content-security-policy': "default-src 'none'; sandbox"
+			}
+		});
 	}
 
 	recordCustody(input: {

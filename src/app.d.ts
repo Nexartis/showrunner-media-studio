@@ -7,6 +7,7 @@ import type {
 import type { ControlPlaneStore } from '$lib/server/local-sqlite';
 import type { CloudReviewControlPlane } from '$lib/server/generation/cloud-review';
 import type { AgentEvent } from '@nexartis/agent-events';
+import type { StudioProjectAccessResolver } from '$lib/server/studio-project-access';
 
 declare global {
 	namespace App {
@@ -25,6 +26,7 @@ declare global {
 			accessToken: string | null;
 			tenantRef?: string;
 			platformServices?: {
+				studioProjectAccess?: StudioProjectAccessResolver;
 				effectsMode?: 'fixture' | 'live';
 				authority?: ServerAuthorityDecisionResolver;
 				generationAdmission?: CloudGenerationAdmissionService;
@@ -75,6 +77,7 @@ declare global {
 			ASSETS?: Fetcher;
 			STUDIO_DB?: D1Database;
 			STUDIO_MEDIA?: R2Bucket;
+			IMAGES?: ImagesBinding;
 			GENERATION_QUEUE?: Queue;
 			GENERATION_WORKFLOW?: Workflow;
 			RIC_GATEWAY?: Fetcher;
@@ -99,6 +102,9 @@ declare global {
 			MAX_DAILY_SPEND_USD?: string;
 			SEEDANCE_USD_PER_MILLION_COMPLETION_TOKENS?: string;
 			SEEDANCE_PRICING_VERSION?: string;
+			ASSET_BROKER_BASE_URL?: string;
+			ASSET_BROKER_SECRET?: string;
+			MEDIA_ASSET_CAPABILITY_TTL_SECONDS?: string;
 			PLATFORM_AUTHORITY_PATH?: string;
 			PLATFORM_APPROVALS_PATH?: string;
 			PLATFORM_TEAM_ASSET_PATH?: string;

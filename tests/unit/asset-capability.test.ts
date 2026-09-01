@@ -31,4 +31,20 @@ describe('single-object asset capabilities', () => {
 			'asset_broker_secret_invalid'
 		);
 	});
+
+	it('round-trips a project-scoped reference capability', async () => {
+		const referenceClaims = {
+			v: 2 as const,
+			tenantRef: 'musicvideoshow',
+			projectId: 'micro-one',
+			assetId: 'ref-1234567890abcdef1234567890abcdef',
+			objectKey: 'references/musicvideoshow/micro-one/image.png',
+			sha256: 'b'.repeat(64),
+			expiresAt: 2_000_000_000
+		};
+		const token = await signAssetCapability(referenceClaims, secret);
+		await expect(verifyAssetCapability(token, secret, 1_900_000_000)).resolves.toEqual(
+			referenceClaims
+		);
+	});
 });

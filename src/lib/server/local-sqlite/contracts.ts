@@ -51,6 +51,19 @@ export interface CustodyRecord {
 	createdAt: string;
 }
 
+export interface ReferenceAssetRecord {
+	id: string;
+	projectId: string;
+	sha256: string;
+	byteLength: number;
+	mediaType: 'image/png' | 'image/jpeg';
+	width: number;
+	height: number;
+	privateLocator: string;
+	createdBy: string;
+	createdAt: string;
+}
+
 export type OutboxState =
 	'pending' | 'in_flight' | 'submission_unknown' | 'acknowledged' | 'failed';
 
@@ -258,6 +271,14 @@ export interface ControlPlaneStore {
 		byteLength: number;
 		mediaType: string;
 	}): CustodyRecord;
+	saveReferenceImage(input: {
+		projectId: string;
+		bytes: Uint8Array;
+		declaredMediaType: string;
+		createdBy: string;
+	}): Promise<ReferenceAssetRecord>;
+	getReferenceAsset(projectId: string, assetId: string): ReferenceAssetRecord | undefined;
+	serveReferenceAsset(projectId: string, assetId: string): Response;
 	recordApprovalAndReceipt(input: {
 		approvalId?: string;
 		receiptId?: string;

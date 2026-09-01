@@ -9,6 +9,7 @@
 	"upload_source_maps": true,
 	"version_metadata": { "binding": "CF_VERSION_METADATA" },
 	"assets": { "binding": "ASSETS", "directory": ".svelte-kit/cloudflare" },
+	"images": { "binding": "IMAGES" },
 	"vars": {
 		"ENVIRONMENT": "local",
 		"MEDIA_STUDIO_RUNTIME": "local",
@@ -49,6 +50,7 @@
 			"name": "musicvideoshow-media-studio-dev",
 			"version_metadata": { "binding": "CF_VERSION_METADATA" },
 			"assets": { "binding": "ASSETS", "directory": ".svelte-kit/cloudflare" },
+			"images": { "binding": "IMAGES" },
 			"routes": [{ "pattern": "studio-dev.musicvideoshow.ai", "custom_domain": true }],
 			"vars": {
 				"ENVIRONMENT": "dev",

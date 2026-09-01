@@ -1,4 +1,6 @@
 export type ReferenceKind = 'image' | 'video' | 'audio';
+export type StudioProjectKind = 'bumper' | 'micro_drama';
+export type StudioReferenceUse = 'character' | 'logo' | 'location' | 'style' | 'prop' | 'other';
 
 export interface ReferenceRights {
 	ownership: 'owned' | 'licensed' | 'pending';
@@ -13,14 +15,35 @@ export interface ReferenceRights {
 export interface StudioReference {
 	id: string;
 	kind: ReferenceKind;
+	use?: StudioReferenceUse;
 	name: string;
 	sourceLabel: string;
+	assetId?: string;
+	projectId?: string;
+	mediaType?: 'image/png' | 'image/jpeg';
+	sha256?: string;
+	byteLength?: number;
+	width?: number;
+	height?: number;
+	previewUrl?: string;
 	rights: ReferenceRights;
+}
+
+export interface StudioClipLink {
+	id: string;
+	clipNumber: number;
+	title: string;
 }
 
 export interface StudioDraft {
 	id: string;
 	revision: number;
+	projectKind?: StudioProjectKind;
+	episodeId?: string;
+	episodeTitle?: string;
+	clipNumber?: number;
+	continuityNotes?: string;
+	clipSequence?: StudioClipLink[];
 	projectName: string;
 	purpose: string;
 	brief: string;
@@ -103,6 +126,12 @@ export function createFixtureDraft(now = new Date('2026-08-31T12:00:00.000Z')): 
 	return {
 		id: 'channel-bumper-001',
 		revision: 0,
+		projectKind: 'bumper',
+		episodeId: '',
+		episodeTitle: '',
+		clipNumber: 1,
+		continuityNotes: '',
+		clipSequence: [{ id: 'channel-bumper-001', clipNumber: 1, title: 'Midnight signal' }],
 		projectName: 'Channel ident · Midnight signal',
 		purpose:
 			'Open the nightly AI Music Video Channel block with an unmistakable eight-second ident.',
@@ -128,6 +157,7 @@ export function createFixtureDraft(now = new Date('2026-08-31T12:00:00.000Z')): 
 			{
 				id: 'ref-channel-mark',
 				kind: 'image',
+				use: 'logo',
 				name: 'Channel mark · approved violet',
 				sourceLabel: 'Brand library / revision 7',
 				rights: {

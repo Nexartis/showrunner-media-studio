@@ -1,4 +1,5 @@
 import { createKrakenHandlers } from '@nexartis/kraken-sdk/sveltekit/handlers';
+import type { D1Database } from '@cloudflare/workers-types';
 import { json, type RequestHandler } from '@sveltejs/kit';
 
 import {
@@ -7,6 +8,10 @@ import {
 	type SentinelPlatformActor
 } from '$lib/auth/platform-guards';
 import { buildMediaStudioRoomId, KrakenRoomContractError } from '$lib/collaboration';
+import {
+	authorizeStudioProject,
+	StudioProjectAccessError
+} from '$lib/server/studio-project-access';
 
 interface SecretBinding {
 	get(): Promise<string | null>;
@@ -17,6 +22,7 @@ interface KrakenPlatformEnv {
 	KRAKEN_URL?: string;
 	KRAKEN_API_URL?: string;
 	KRAKEN_APP_ID?: string;
+	STUDIO_DB?: D1Database;
 }
 
 interface MediaStudioLocals {
@@ -43,16 +49,23 @@ function getHandlers(config: {
 	krakenUrl: string;
 	krakenApiUrl: string;
 	roomId: string;
+	scope: 'read' | 'write';
 }) {
-	const key = [config.appId, config.krakenUrl, config.krakenApiUrl, config.roomId].join('\u0000');
+	const key = [
+		config.appId,
+		config.krakenUrl,
+		config.krakenApiUrl,
+		config.roomId,
+		config.scope
+	].join('\u0000');
 	let instance = handlers.get(key);
 	if (!instance) {
 		instance = createKrakenHandlers({
 			app_id: config.appId,
 			krakenUrl: config.krakenUrl,
 			krakenApiUrl: config.krakenApiUrl,
-			scope: 'write',
-			ttlSeconds: 3600,
+			scope: config.scope,
+			ttlSeconds: 300,
 			getAppKey: resolveAppKey,
 			room: config.roomId
 		});
@@ -84,6 +97,27 @@ export const GET: RequestHandler = async (event) => {
 		const projectId = event.url.searchParams.get('project')?.trim() ?? '';
 		const roomId = buildMediaStudioRoomId(locals.tenantRef, projectId);
 		const env = resolveEnv(event);
+		let scope: 'read' | 'write' = 'write';
+		if (locals.user?.id !== 'local-sidecar-operator') {
+			if (!env.STUDIO_DB) {
+				return json(
+					{
+						ok: false,
+						error_class: 'studio_project_access_unavailable',
+						message: 'Project collaboration access is not configured'
+					},
+					{ status: 503 }
+				);
+			}
+			const membership = await authorizeStudioProject({
+				db: env.STUDIO_DB,
+				tenantRef: locals.tenantRef,
+				projectId,
+				actorId: locals.user!.id,
+				allowCreate: false
+			});
+			scope = membership.canEdit ? 'write' : 'read';
+		}
 		if (!env.KRAKEN_URL || !env.KRAKEN_API_URL || !env.KRAKEN_APP_ID) {
 			return json(
 				{
@@ -109,7 +143,8 @@ export const GET: RequestHandler = async (event) => {
 			appId: env.KRAKEN_APP_ID,
 			krakenUrl: env.KRAKEN_URL,
 			krakenApiUrl: env.KRAKEN_API_URL,
-			roomId
+			roomId,
+			scope
 		}).GET(event);
 		if (!tokenResponse.ok) return tokenResponse;
 		const token = (await tokenResponse.json()) as Record<string, unknown>;
@@ -121,6 +156,12 @@ export const GET: RequestHandler = async (event) => {
 			}
 		);
 	} catch (error) {
+		if (error instanceof StudioProjectAccessError) {
+			return json(
+				{ ok: false, error_class: error.errorClass, message: error.message },
+				{ status: error.status }
+			);
+		}
 		if (error instanceof KrakenRoomContractError) {
 			return json(
 				{ ok: false, error_class: 'conference_room_required', message: error.message },

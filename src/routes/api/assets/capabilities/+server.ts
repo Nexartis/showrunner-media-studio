@@ -1,11 +1,19 @@
 import type { RequestHandler } from './$types';
 
-import { authorizeResolvedPlatformAction, platformGuardResponse } from '$lib/auth/platform-guards';
+import {
+	authorizeResolvedPlatformAction,
+	platformGuardResponse,
+	requireSentinelActor
+} from '$lib/auth/platform-guards';
 import {
 	CloudGenerationError,
 	D1CloudGenerationAdmissionStore
 } from '$lib/server/generation/cloud-admission';
 import { signAssetCapability } from '../../../../../workers/assets/capability';
+import {
+	resolveStudioProjectAccess,
+	StudioProjectAccessError
+} from '$lib/server/studio-project-access';
 
 interface AssetCapabilityEnv extends App.Env {
 	ASSET_BROKER_BASE_URL?: string;
@@ -38,6 +46,14 @@ export const POST: RequestHandler = async ({ request, locals, platform }) => {
 		if (!tenantRef) return failure(403, 'tenant_context_required', 'Tenant context is required');
 		const job = await new D1CloudGenerationAdmissionStore(env.STUDIO_DB).getJob(jobId, tenantRef);
 		if (!job?.output) return failure(409, 'asset_not_ready', 'Verified custody is not available');
+		const projectActor = requireSentinelActor(locals.user);
+		await resolveStudioProjectAccess({
+			resolver: locals.platformServices?.studioProjectAccess,
+			db: env.STUDIO_DB,
+			tenantRef,
+			projectId: job.projectId,
+			actorId: projectActor.id
+		});
 		const { actor, decision } = await authorizeResolvedPlatformAction({
 			actor: locals.user,
 			resolver: locals.platformServices?.authority,
@@ -77,6 +93,9 @@ export const POST: RequestHandler = async ({ request, locals, platform }) => {
 			{ headers: { 'cache-control': 'no-store' } }
 		);
 	} catch (error) {
+		if (error instanceof StudioProjectAccessError) {
+			return failure(error.status, error.errorClass, error.message);
+		}
 		if (error instanceof SyntaxError) {
 			return failure(400, 'asset_capability_request_invalid', 'Request must be JSON');
 		}

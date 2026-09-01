@@ -126,7 +126,7 @@ describe('real D1 generation budget admission', () => {
 			.bind(first.job.id)
 			.first<Record<string, string>>();
 		expect(evidence?.immutable_spec_json).toContain('A channel bumper resolves for restart');
-		expect(evidence?.rights_snapshot_json).toContain('media-studio-rights-snapshot/v1');
+		expect(evidence?.rights_snapshot_json).toContain('media-studio-rights-snapshot/v2');
 		expect(evidence?.effective_pricing_json).toContain('worker-d1-test');
 		expect(evidence?.quote_evidence_json).toContain(candidate.specDigest);
 		expect(evidence?.admission_receipt_id).toBe(first.job.admissionReceiptId);

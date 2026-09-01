@@ -74,6 +74,7 @@ describe('Studio generation mode requests', () => {
 					returnLastFrame: false
 				}
 			},
+			referenceRights: [],
 			referencesRightsComplete: true,
 			spendApproval: { approved: true, amountUsd: 1.25, currency: 'USD' }
 		});
@@ -120,6 +121,65 @@ describe('Studio generation mode requests', () => {
 		expect(submission.referencesRightsComplete).toBe(false);
 	});
 
+	it('submits only stable image identity and rights evidence for live admission', async () => {
+		const draft = createFixtureDraft();
+		draft.references = [
+			{
+				id: 'ref-1234567890abcdef1234567890abcdef',
+				assetId: 'ref-1234567890abcdef1234567890abcdef',
+				kind: 'image',
+				use: 'character',
+				name: 'Mara in red coat',
+				sourceLabel: 'Uploaded',
+				mediaType: 'image/png',
+				sha256: 'b'.repeat(64),
+				byteLength: 2048,
+				width: 640,
+				height: 480,
+				rights: {
+					ownership: 'owned',
+					territory: 'worldwide',
+					trademarkCleared: true,
+					likenessCleared: true,
+					voiceCleared: true,
+					providerDisclosureAllowed: true
+				}
+			}
+		];
+		const submission = await buildGenerationSubmission({
+			mode: 'live',
+			draft,
+			referencesRightsComplete: true,
+			approvedMaxUsd: 1.25
+		});
+		if (submission.mode !== 'live') throw new Error('expected live submission');
+		expect(submission.spec).toMatchObject({
+			kind: 'reference-to-video',
+			intent: 'create',
+			references: [
+				{
+					kind: 'image',
+					assetId: 'ref-1234567890abcdef1234567890abcdef',
+					projectId: draft.id,
+					sha256: 'b'.repeat(64)
+				}
+			]
+		});
+		expect(JSON.stringify(submission.spec)).not.toContain('deliveryUrl');
+		expect(submission.referenceRights).toEqual([
+			expect.objectContaining({
+				assetId: 'ref-1234567890abcdef1234567890abcdef',
+				projectId: draft.id,
+				sha256: 'b'.repeat(64),
+				ownership: 'owned',
+				territory: 'worldwide'
+			})
+		]);
+		expect('prompt' in submission.spec ? submission.spec.prompt : '').toContain(
+			'character — Mara in red coat'
+		);
+	});
+
 	it('requires a fresh live approval when the spend maximum or mode changes', () => {
 		const request = {
 			mode: 'live' as const,
@@ -127,7 +187,8 @@ describe('Studio generation mode requests', () => {
 			durationSeconds: 30,
 			resolution: '1080p' as const,
 			aspectRatio: '16:9' as const,
-			approvedMaxUsd: 1.25
+			approvedMaxUsd: 1.25,
+			creativeSnapshot: { references: [{ assetId: 'ref-a', sha256: 'a'.repeat(64) }] }
 		};
 		const approved = generationApprovalFingerprint(request);
 
@@ -136,5 +197,11 @@ describe('Studio generation mode requests', () => {
 		expect(generationApprovalFingerprint({ ...request, mode: 'fixture', approvedMaxUsd: 99 })).toBe(
 			generationApprovalFingerprint({ ...request, mode: 'fixture', approvedMaxUsd: 0 })
 		);
+		expect(
+			generationApprovalFingerprint({
+				...request,
+				creativeSnapshot: { references: [{ assetId: 'ref-b', sha256: 'b'.repeat(64) }] }
+			})
+		).not.toBe(approved);
 	});
 });

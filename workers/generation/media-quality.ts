@@ -1,6 +1,6 @@
 // eslint-disable-next-line @typescript-eslint/triple-slash-reference
 /// <reference path="./worker-configuration.d.ts" />
-import type { GenerationSpec } from '../../src/lib/server/generation/types';
+import type { AdmittedGenerationSpec, GenerationSpec } from '../../src/lib/server/generation/types';
 import type { CustodyMarker, GenerationFailureClass } from './contracts';
 
 export const MEDIA_QUALITY_REQUEST_SCHEMA = 'media-studio-media-quality-request/v1' as const;
@@ -68,7 +68,7 @@ export interface MediaQualityDecision {
 export interface MediaQualityGateInput {
 	jobId: string;
 	revisionSnapshotSha256: string;
-	spec: GenerationSpec;
+	spec: AdmittedGenerationSpec;
 	source: CustodyMarker;
 	bucket: R2Bucket;
 }
@@ -108,7 +108,9 @@ async function sha256Hex(value: string): Promise<string> {
 	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function dimensionsFor(spec: GenerationSpec): { width: number; height: number } | undefined {
+function dimensionsFor(
+	spec: GenerationSpec | AdmittedGenerationSpec
+): { width: number; height: number } | undefined {
 	if (spec.output.aspectRatio === 'source') return undefined;
 	const height =
 		spec.output.raster === 'sd-480' ? 480 : spec.output.raster === 'hd-720' ? 720 : 1080;
@@ -119,7 +121,9 @@ function dimensionsFor(spec: GenerationSpec): { width: number; height: number } 
 	return { width, height };
 }
 
-export function mediaDeliveryProfile(spec: GenerationSpec): MediaDeliveryProfile {
+export function mediaDeliveryProfile(
+	spec: GenerationSpec | AdmittedGenerationSpec
+): MediaDeliveryProfile {
 	const dimensions = dimensionsFor(spec);
 	return {
 		container: 'mp4',

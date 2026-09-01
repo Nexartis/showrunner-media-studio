@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { replaceState } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 
@@ -17,7 +18,9 @@
 		referenceRightsAreComplete,
 		type RecoverySummary,
 		type StudioPersistenceMode,
-		type StudioDraft
+		type StudioDraft,
+		type StudioClipLink,
+		type StudioReferenceUse
 	} from '$lib/local';
 	import GenerationStatus from './GenerationStatus.svelte';
 	import {
@@ -42,13 +45,36 @@
 	function initialDraft(): StudioDraft {
 		const initial = createFixtureDraft();
 		const requestedProject = page.url.searchParams.get('project')?.trim();
-		return requestedProject && /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/.test(requestedProject)
-			? { ...initial, id: requestedProject }
-			: initial;
+		if (!requestedProject || !/^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/.test(requestedProject))
+			return initial;
+		return {
+			...initial,
+			id: requestedProject,
+			clipSequence: [{ id: requestedProject, clipNumber: 1, title: 'Midnight signal' }]
+		};
 	}
 
-	let section = $state<Section>('brief');
+	function normalizeDraft(value: StudioDraft): StudioDraft {
+		const projectKind = value.projectKind ?? 'bumper';
+		const clipNumber = value.clipNumber ?? 1;
+		return {
+			...value,
+			projectKind,
+			episodeId: value.episodeId ?? '',
+			episodeTitle: value.episodeTitle ?? '',
+			clipNumber,
+			continuityNotes: value.continuityNotes ?? '',
+			clipSequence: value.clipSequence ?? [{ id: value.id, clipNumber, title: value.projectName }],
+			durationSeconds: projectKind === 'micro_drama' ? 30 : value.durationSeconds,
+			references: value.references.map((reference) => ({
+				...reference,
+				use: reference.use ?? (reference.kind === 'image' ? 'style' : 'other')
+			}))
+		};
+	}
+
 	let draft = $state<StudioDraft>(initialDraft());
+	let section = $state<Section>('brief');
 	let saveState = $state<SaveState>('loading');
 	let spendApproved = $state(false);
 	let spendApprovalFingerprint = $state('');
@@ -73,8 +99,14 @@
 	let collaborationState = $state<StudioCollaborationState>({
 		status: 'connecting',
 		detail: 'Connecting to the shared proposal room.',
-		conflicts: []
+		conflicts: [],
+		collaboratorCount: 1
 	});
+	let referenceUse = $state<StudioReferenceUse>('character');
+	let uploadBusy = $state(false);
+	let shareBusy = $state(false);
+	let shareMessage = $state('');
+	let minimalInterface = $state(true);
 	let lastSavedFingerprint = '';
 
 	const parsedPromptStagePlan = $derived(parseApproximatePromptStagePlan(draft.timingBeats));
@@ -105,7 +137,22 @@
 			durationSeconds: draft.durationSeconds,
 			resolution: draft.resolution,
 			aspectRatio: draft.aspectRatio,
-			approvedMaxUsd
+			approvedMaxUsd,
+			creativeSnapshot: {
+				episodeId: draft.episodeId,
+				clipNumber: draft.clipNumber,
+				continuityNotes: draft.continuityNotes,
+				references: draft.references
+					.map((reference) => ({
+						id: reference.id,
+						assetId: reference.assetId,
+						projectId: reference.projectId,
+						sha256: reference.sha256,
+						use: reference.use,
+						rights: reference.rights
+					}))
+					.sort((left, right) => left.id.localeCompare(right.id))
+			}
 		})
 	);
 	const rightsReady = $derived(draft.references.every(referenceRightsAreComplete));
@@ -128,6 +175,7 @@
 				approvedMaxUsd <= generationAvailability.spendCeilingUsd)
 	);
 	const generationReady = $derived(isFixtureMode || liveSpendReady);
+	const collaborationReadyToShare = $derived(collaborationState.status === 'connected');
 	const approvedSpendLabel = $derived(
 		Number.isFinite(approvedMaxUsd) ? `$${approvedMaxUsd.toFixed(2)}` : 'Enter an amount'
 	);
@@ -156,6 +204,12 @@
 
 	function editableFingerprint(value: StudioDraft): string {
 		return JSON.stringify({
+			projectKind: value.projectKind,
+			episodeId: value.episodeId,
+			episodeTitle: value.episodeTitle,
+			clipNumber: value.clipNumber,
+			continuityNotes: value.continuityNotes,
+			clipSequence: value.clipSequence,
 			projectName: value.projectName,
 			purpose: value.purpose,
 			brief: value.brief,
@@ -186,11 +240,99 @@
 		);
 	}
 
-	function setCollaborativeField(field: StudioProposalField, value: string): void {
-		if (field === 'prompt') draft.prompt = value;
-		else draft.timingBeats = value;
+	type CreativeField = Exclude<StudioProposalField, 'references'>;
+
+	function setCollaborativeField(field: CreativeField, value: string): void {
+		if (field === 'storyboard') draft.timingBeats = value;
+		else if (field === 'projectKind')
+			draft.projectKind = value === 'micro_drama' ? 'micro_drama' : 'bumper';
+		else if (field === 'episodeId') draft.episodeId = value;
+		else if (field === 'episodeTitle') draft.episodeTitle = value;
+		else if (field === 'clipNumber') draft.clipNumber = Number(value) || 1;
+		else if (field === 'clipSequence') {
+			try {
+				const sequence = JSON.parse(value) as StudioClipLink[];
+				if (Array.isArray(sequence)) draft.clipSequence = sequence;
+			} catch {
+				// Ignore an incomplete remote sequence until a valid collaborative update arrives.
+			}
+		} else if (field === 'projectName') draft.projectName = value;
+		else if (field === 'purpose') draft.purpose = value;
+		else if (field === 'brief') draft.brief = value;
+		else if (field === 'prompt') draft.prompt = value;
+		else if (field === 'settingStyle') draft.settingStyle = value;
+		else if (field === 'cameraDirection') draft.cameraDirection = value;
+		else if (field === 'audioDirection') draft.audioDirection = value;
+		else if (field === 'negativeConstraints') draft.negativeConstraints = value;
+		else if (field === 'continuityNotes') draft.continuityNotes = value;
 		collaboration?.proposal.set(field, value);
 		collaborationState = collaboration?.state ?? collaborationState;
+	}
+
+	function setProjectKind(kind: 'bumper' | 'micro_drama'): void {
+		if (draft.projectKind === kind) return;
+		if (kind === 'bumper') {
+			setCollaborativeField('projectKind', kind);
+			spendApproved = false;
+			spendApprovalFingerprint = '';
+			announcement = 'Bumper mode selected. Review the exact request again before generating.';
+			return;
+		}
+
+		const reusableBrandReferences = draft.references.filter(
+			(reference) =>
+				reference.kind === 'image' && (reference.use === 'logo' || reference.use === 'style')
+		);
+		const droppedReferenceIds = draft.references
+			.filter((reference) => !reusableBrandReferences.some((item) => item.id === reference.id))
+			.map((reference) => reference.id);
+		const episodeId = `episode-${Date.now()}`;
+		const episodeTitle = 'Untitled micro-drama';
+		const clipSequence: StudioClipLink[] = [
+			{ id: draft.id, clipNumber: 1, title: `${episodeTitle} · Clip 1` }
+		];
+		const dramaFields: Array<[CreativeField, string]> = [
+			['projectKind', 'micro_drama'],
+			['episodeId', episodeId],
+			['episodeTitle', episodeTitle],
+			['clipNumber', '1'],
+			['clipSequence', JSON.stringify(clipSequence)],
+			['projectName', `${episodeTitle} · Clip 1`],
+			['purpose', 'Create the first 30-second dramatic beat in a linked short-form episode.'],
+			[
+				'brief',
+				'Introduce one character goal, one visible change, and a clear consequence that can carry into the next clip.'
+			],
+			['prompt', ''],
+			['settingStyle', ''],
+			['cameraDirection', ''],
+			['audioDirection', ''],
+			[
+				'storyboard',
+				'0–6s establish the character and immediate goal · 6–16s tension rises through one observable action · 16–25s one decisive turn changes the situation · 25–30s hold a clear consequence for the next clip'
+			],
+			[
+				'negativeConstraints',
+				'Keep character identity, wardrobe, location, props, and screen direction consistent. No unapproved logos or illegible text.'
+			],
+			['continuityNotes', '']
+		];
+		for (const [field, value] of dramaFields) setCollaborativeField(field, value);
+		for (const referenceId of droppedReferenceIds)
+			collaboration?.proposal.removeReference(referenceId);
+		for (const reference of reusableBrandReferences)
+			collaboration?.proposal.setReference(reference);
+		draft.references = reusableBrandReferences;
+		draft.durationSeconds = MAX_STUDIO_DURATION_SECONDS;
+		draft.advancedPromptEnabled = false;
+		draft.advancedPromptOverride = '';
+		spendApproved = false;
+		spendApprovalFingerprint = '';
+		job = null;
+		reviewState = 'not_started';
+		handoffState = 'not_ready';
+		announcement =
+			'Micro-drama Clip 1 is ready for a new dramatic action. Reusable logo and style images were kept.';
 	}
 
 	function setDuration(seconds: number): void {
@@ -267,6 +409,47 @@
 		store = local;
 		void (async () => {
 			try {
+				const requestedProject = page.url.searchParams.get('project')?.trim() ?? '';
+				const invite = page.url.searchParams.get('invite');
+				if (invite) {
+					const response = await fetch(
+						`/api/projects/${encodeURIComponent(draft.id)}/share/accept`,
+						{
+							method: 'POST',
+							headers: { 'content-type': 'application/json' },
+							body: JSON.stringify({ token: invite })
+						}
+					);
+					if (!response.ok) throw new Error('This collaboration invite is invalid or expired.');
+					replaceState(`${page.url.pathname}?project=${encodeURIComponent(draft.id)}`, {});
+				}
+				const projectResponse = requestedProject
+					? await fetch(`/api/projects?projectId=${encodeURIComponent(requestedProject)}`)
+					: await fetch('/api/projects', { method: 'POST' });
+				if (!projectResponse.ok) {
+					const projectBody = (await projectResponse.json()) as { message?: string };
+					throw new Error(projectBody.message ?? 'This workspace is unavailable.');
+				}
+				const projectBody = (await projectResponse.json()) as { projectId?: string };
+				if (!projectBody.projectId) throw new Error('This workspace has no project identity.');
+				if (!requestedProject) {
+					draft.id = projectBody.projectId;
+					draft.clipSequence = draft.clipSequence?.length
+						? draft.clipSequence.map((clip, index) =>
+								index === 0 ? { ...clip, id: projectBody.projectId! } : clip
+							)
+						: [
+								{
+									id: projectBody.projectId,
+									clipNumber: draft.clipNumber ?? 1,
+									title: draft.projectName
+								}
+							];
+					replaceState(
+						`${page.url.pathname}?project=${encodeURIComponent(projectBody.projectId)}`,
+						{}
+					);
+				}
 				await local.open();
 				persistenceMode = local.mode;
 				const openJournal = async () => {
@@ -274,10 +457,15 @@
 					const restored = await local.loadDraft(draft.id);
 					if (!active) return;
 					if (restored) {
-						draft = restored;
+						draft = normalizeDraft(restored);
 						announcement = 'Your last local draft was restored.';
 					} else {
-						draft = await local.saveDraft(draft, 0);
+						draft = normalizeDraft(
+							await local.saveDraft(
+								JSON.parse(JSON.stringify(normalizeDraft(draft))) as StudioDraft,
+								0
+							)
+						);
 						announcement = 'A production brief is ready in your local journal.';
 					}
 				};
@@ -305,15 +493,65 @@
 				hydrated = true;
 				collaboration = new StudioCollaborationController({
 					projectId: draft.id,
-					initial: { prompt: draft.prompt, storyboard: draft.timingBeats }
+					initial: {
+						projectKind: draft.projectKind,
+						episodeId: draft.episodeId,
+						episodeTitle: draft.episodeTitle,
+						clipNumber: String(draft.clipNumber ?? 1),
+						clipSequence: JSON.stringify(draft.clipSequence ?? []),
+						projectName: draft.projectName,
+						purpose: draft.purpose,
+						brief: draft.brief,
+						prompt: draft.prompt,
+						settingStyle: draft.settingStyle,
+						cameraDirection: draft.cameraDirection,
+						audioDirection: draft.audioDirection,
+						storyboard: draft.timingBeats,
+						negativeConstraints: draft.negativeConstraints,
+						continuityNotes: draft.continuityNotes,
+						references: draft.references
+					},
+					presence: { userId: 'local-operator', name: 'You', color: '#c9ff4a' }
 				});
 				collaboration.onStateChange((state) => {
 					if (active) collaborationState = state;
 				});
 				collaboration.proposal.onChange((proposal) => {
 					if (!active) return;
+					if (proposal.projectKind === 'bumper' || proposal.projectKind === 'micro_drama') {
+						draft.projectKind = proposal.projectKind;
+						if (proposal.projectKind === 'micro_drama') draft.durationSeconds = 30;
+					}
+					if (proposal.episodeId !== draft.episodeId) draft.episodeId = proposal.episodeId;
+					if (proposal.episodeTitle !== draft.episodeTitle)
+						draft.episodeTitle = proposal.episodeTitle;
+					const remoteClipNumber = Number(proposal.clipNumber);
+					if (Number.isSafeInteger(remoteClipNumber) && remoteClipNumber > 0)
+						draft.clipNumber = remoteClipNumber;
+					try {
+						const remoteSequence = JSON.parse(proposal.clipSequence) as StudioClipLink[];
+						if (Array.isArray(remoteSequence) && remoteSequence.length > 0)
+							draft.clipSequence = remoteSequence;
+					} catch {
+						// Keep the last valid episode graph while another collaborator is editing.
+					}
+					if (proposal.projectName !== draft.projectName) draft.projectName = proposal.projectName;
+					if (proposal.purpose !== draft.purpose) draft.purpose = proposal.purpose;
+					if (proposal.brief !== draft.brief) draft.brief = proposal.brief;
 					if (proposal.prompt !== draft.prompt) draft.prompt = proposal.prompt;
+					if (proposal.settingStyle !== draft.settingStyle)
+						draft.settingStyle = proposal.settingStyle;
+					if (proposal.cameraDirection !== draft.cameraDirection)
+						draft.cameraDirection = proposal.cameraDirection;
+					if (proposal.audioDirection !== draft.audioDirection)
+						draft.audioDirection = proposal.audioDirection;
 					if (proposal.storyboard !== draft.timingBeats) draft.timingBeats = proposal.storyboard;
+					if (proposal.negativeConstraints !== draft.negativeConstraints)
+						draft.negativeConstraints = proposal.negativeConstraints;
+					if (proposal.continuityNotes !== draft.continuityNotes)
+						draft.continuityNotes = proposal.continuityNotes;
+					if (JSON.stringify(proposal.references) !== JSON.stringify(draft.references))
+						draft.references = proposal.references;
 					collaborationState = collaboration?.state ?? collaborationState;
 				});
 				await collaboration.open();
@@ -375,6 +613,7 @@
 						...reference,
 						rights: {
 							...reference.rights,
+							territory: checked ? 'worldwide' : 'restricted',
 							trademarkCleared: checked,
 							likenessCleared: checked,
 							voiceCleared: checked,
@@ -383,29 +622,213 @@
 					}
 				: reference
 		);
+		const updated = draft.references.find((reference) => reference.id === referenceId);
+		if (updated) collaboration?.proposal.setReference(updated);
 	}
 
-	function addReferenceSlot(): void {
-		const id = `ref-${Date.now()}`;
-		draft.references = [
-			...draft.references,
-			{
-				id,
-				kind: 'image',
-				name: 'New reference',
-				sourceLabel: 'Add source and rights record',
+	function setReferenceOwnership(
+		referenceId: string,
+		ownership: 'owned' | 'licensed' | 'pending'
+	): void {
+		draft.references = draft.references.map((reference) =>
+			reference.id === referenceId
+				? { ...reference, rights: { ...reference.rights, ownership } }
+				: reference
+		);
+		const updated = draft.references.find((reference) => reference.id === referenceId);
+		if (updated) collaboration?.proposal.setReference(updated);
+		announcement = 'Reference rights basis updated. Review and approve the exact request again.';
+	}
+
+	function setReferenceUse(referenceId: string, use: StudioReferenceUse): void {
+		draft.references = draft.references.map((reference) =>
+			reference.id === referenceId ? { ...reference, use } : reference
+		);
+		const updated = draft.references.find((reference) => reference.id === referenceId);
+		if (updated) collaboration?.proposal.setReference(updated);
+		announcement = 'Reference purpose updated. Review and approve the exact request again.';
+	}
+
+	async function uploadReference(event: Event): Promise<void> {
+		const input = event.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		if (!file || uploadBusy) return;
+		uploadBusy = true;
+		try {
+			const form = new FormData();
+			form.set('file', file);
+			const response = await fetch(`/api/projects/${encodeURIComponent(draft.id)}/references`, {
+				method: 'POST',
+				body: form
+			});
+			const body = (await response.json()) as {
+				asset?: {
+					assetId: string;
+					sha256: string;
+					byteLength: number;
+					mediaType: 'image/png' | 'image/jpeg';
+					width: number;
+					height: number;
+					previewUrl: string;
+				};
+				message?: string;
+			};
+			if (!response.ok || !body.asset) throw new Error(body.message ?? 'Image upload failed.');
+			const safeName =
+				file.name.replace(/[^\p{L}\p{N}._ -]/gu, '').slice(0, 120) || 'Reference image';
+			const reference = {
+				id: body.asset.assetId,
+				assetId: body.asset.assetId,
+				projectId: draft.id,
+				kind: 'image' as const,
+				use: referenceUse,
+				name: safeName,
+				sourceLabel: 'Uploaded to this project',
+				mediaType: body.asset.mediaType,
+				sha256: body.asset.sha256,
+				byteLength: body.asset.byteLength,
+				width: body.asset.width,
+				height: body.asset.height,
+				previewUrl: body.asset.previewUrl,
 				rights: {
-					ownership: 'pending',
-					territory: 'restricted',
+					ownership: 'pending' as const,
+					territory: 'restricted' as const,
 					trademarkCleared: false,
 					likenessCleared: false,
 					voiceCleared: false,
 					providerDisclosureAllowed: false
 				}
+			};
+			draft.references = [
+				...draft.references.filter((item) => item.id !== reference.id),
+				reference
+			];
+			collaboration?.proposal.setReference(reference);
+			announcement = `${safeName} uploaded. Confirm its rights before generation.`;
+		} catch (error) {
+			announcement = error instanceof Error ? error.message : 'Image upload failed.';
+		} finally {
+			uploadBusy = false;
+			input.value = '';
+		}
+	}
+
+	function removeReference(referenceId: string): void {
+		draft.references = draft.references.filter((reference) => reference.id !== referenceId);
+		collaboration?.proposal.removeReference(referenceId);
+		announcement = 'Reference removed from this creative draft.';
+	}
+
+	function addReferenceSlot(): void {
+		const reference = {
+			id: `ref-${Date.now()}`,
+			kind: 'image' as const,
+			use: 'other' as const,
+			name: 'New reference',
+			sourceLabel: 'Add source and rights record',
+			rights: {
+				ownership: 'pending' as const,
+				territory: 'restricted' as const,
+				trademarkCleared: false,
+				likenessCleared: false,
+				voiceCleared: false,
+				providerDisclosureAllowed: false
 			}
-		];
+		};
+		draft.references = [...draft.references, reference];
+		collaboration?.proposal.setReference(reference);
 		section = 'references';
-		announcement = 'A reference slot was added. Generation is locked until rights are complete.';
+	}
+
+	async function shareWorkspace(): Promise<void> {
+		if (shareBusy) return;
+		if (!collaborationReadyToShare) {
+			shareMessage = 'Connect shared editing before inviting collaborators.';
+			announcement = shareMessage;
+			return;
+		}
+		shareBusy = true;
+		shareMessage = '';
+		try {
+			const response = await fetch(`/api/projects/${encodeURIComponent(draft.id)}/share`, {
+				method: 'POST'
+			});
+			const body = (await response.json()) as {
+				url?: string;
+				localOnly?: boolean;
+				message?: string;
+			};
+			if (!response.ok || !body.url)
+				throw new Error(body.message ?? 'A share link could not be created.');
+			await navigator.clipboard.writeText(body.url);
+			shareMessage = body.localOnly
+				? 'Connected-sidecar link copied · collaborators must be able to reach this sidecar'
+				: 'Private editor invite copied · valid for 24 hours';
+			announcement = shareMessage;
+		} catch (error) {
+			shareMessage = error instanceof Error ? error.message : 'A share link could not be created.';
+		} finally {
+			shareBusy = false;
+		}
+	}
+
+	async function addNextClip(): Promise<void> {
+		if (!store || busy || draft.projectKind !== 'micro_drama') return;
+		busy = true;
+		try {
+			const episodeId = (draft.episodeId || `micro-${Date.now()}`).slice(0, 48).replace(/-+$/u, '');
+			const nextNumber = Math.max(draft.clipNumber ?? 1, draft.clipSequence?.length ?? 1) + 1;
+			const linkResponse = await fetch(
+				`/api/projects/${encodeURIComponent(draft.id)}/linked-clips`,
+				{
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ episodeId, clipNumber: nextNumber })
+				}
+			);
+			const linkBody = (await linkResponse.json()) as { projectId?: string; message?: string };
+			if (!linkResponse.ok)
+				throw new Error(linkBody.message ?? 'The shared clip could not be added.');
+			if (!linkBody.projectId) throw new Error('The shared clip has no project identity.');
+			const nextId = linkBody.projectId;
+			const sequence = [
+				...(draft.clipSequence ?? [
+					{ id: draft.id, clipNumber: draft.clipNumber ?? 1, title: draft.projectName }
+				]),
+				{ id: nextId, clipNumber: nextNumber, title: `Clip ${nextNumber}` }
+			];
+			draft.clipSequence = sequence;
+			draft.episodeId = episodeId;
+			collaboration?.proposal.set('episodeId', episodeId);
+			collaboration?.proposal.set('clipSequence', JSON.stringify(sequence));
+			hydrated = false;
+			await store.saveDraft(JSON.parse(JSON.stringify(draft)) as StudioDraft, draft.revision);
+			const now = new Date().toISOString();
+			const nextDraft: StudioDraft = {
+				...draft,
+				id: nextId,
+				revision: 0,
+				clipNumber: nextNumber,
+				clipSequence: sequence,
+				projectName: `${draft.episodeTitle || 'Micro-drama'} · Clip ${nextNumber}`,
+				purpose: `Continue ${draft.episodeTitle || 'the micro-drama'} in clip ${nextNumber}.`,
+				prompt:
+					'Continue from the prior end state with one visible dramatic change and a clear new end state.',
+				timingBeats:
+					'0–8s establish the carried end state · 8–20s one dramatic change · 20–27s consequence · 27–30s clean end state for the next clip',
+				advancedPromptEnabled: false,
+				advancedPromptOverride: '',
+				durationSeconds: 30,
+				createdAt: now,
+				updatedAt: now
+			};
+			await store.saveDraft(JSON.parse(JSON.stringify(nextDraft)) as StudioDraft, 0);
+			location.assign(`/?project=${encodeURIComponent(nextId)}`);
+		} catch (error) {
+			hydrated = true;
+			announcement = error instanceof Error ? error.message : 'The next clip could not be created.';
+			busy = false;
+		}
 	}
 
 	async function submitGeneration(simulateUnknown = false): Promise<void> {
@@ -647,349 +1070,112 @@
 	<title>Production control · AI Music Video Show Media Studio</title>
 </svelte:head>
 
-<div class="studio-shell">
-	<header class="topbar">
-		<a class="brand" href={resolve('/')} aria-label="Media Studio home">
-			<span class="brand-mark" aria-hidden="true">M</span>
-			<span><strong>MEDIA STUDIO</strong><small>THE AI MUSIC VIDEO SHOW</small></span>
-		</a>
-		<div class="topbar-center" aria-label="Current project">
-			<span class="eyebrow">ACTIVE PROJECT</span>
-			<strong>{draft.projectName}</strong>
-		</div>
-		<div class="system-state">
-			<span
-				class="save-dot"
-				class:saving={saveState === 'saving'}
-				class:error={saveState === 'error'}
-			></span>
-			<span
-				>{saveState === 'saved'
-					? `Saved · ${persistenceMode === 'host-sqlite' ? 'Host SQLite' : 'Browser vault'}`
-					: saveState === 'saving'
-						? 'Saving…'
-						: saveState === 'error'
-							? 'Storage unavailable · generation locked'
-							: 'Opening storage…'}</span
-			>
-			<Badge status="success">Local-first</Badge>
-		</div>
-	</header>
-
-	<main>
-		<section
-			class="collaboration-bar"
-			class:connected={collaborationState.status === 'connected'}
-			class:attention={['revoked', 'blocked'].includes(collaborationState.status)}
-			aria-label="Shared proposal status"
-			aria-live="polite"
-		>
-			<div>
-				<span class="collaboration-dot" aria-hidden="true"></span>
-				<strong
-					>{collaborationState.status === 'connected'
-						? 'Shared proposal connected'
-						: collaborationState.status === 'connecting'
-							? 'Connecting shared proposal'
-							: collaborationState.status === 'offline'
-								? 'Working offline'
-								: collaborationState.status === 'revoked'
-									? 'Shared access revoked'
-									: 'Shared editing setup required'}</strong
+{#if minimalInterface}
+	<div class="focus-shell">
+		<header class="focus-header">
+			<a class="focus-brand" href={resolve('/')} aria-label="Media Studio home">
+				<span aria-hidden="true">M</span>
+				<strong>Media Studio</strong>
+			</a>
+			<div class="focus-actions">
+				<span class="save-state" class:error={saveState === 'error'}>
+					{saveState === 'saved'
+						? 'Saved'
+						: saveState === 'saving'
+							? 'Saving…'
+							: saveState === 'error'
+								? 'Not saved'
+								: 'Opening…'}
+				</span>
+				<button
+					class="share-button"
+					type="button"
+					onclick={shareWorkspace}
+					disabled={shareBusy || !collaborationReadyToShare}
 				>
-				<span>{collaborationState.detail}</span>
+					{shareBusy
+						? 'Preparing…'
+						: collaborationReadyToShare
+							? `Share · ${collaborationState.collaboratorCount}`
+							: 'Share unavailable'}
+				</button>
 			</div>
-			<span class="proposal-boundary">Prompt + storyboard only · production truth stays locked</span
+		</header>
+
+		<main class="focus-main">
+			<section
+				class="share-status"
+				class:connected={collaborationState.status === 'connected'}
+				aria-label="Shared workspace status"
+				aria-live="polite"
 			>
-			{#if ['offline', 'revoked', 'blocked'].includes(collaborationState.status)}
-				<button type="button" onclick={retryCollaboration}>Try shared editing again</button>
-			{/if}
-		</section>
-
-		<section class="page-intro" aria-labelledby="studio-title">
-			<div>
-				<p class="eyebrow accent">
-					BUMPER WORKSPACE · {generationMode === 'live' ? 'LIVE MODE' : 'FIXTURE MODE'}
+				<span aria-hidden="true"></span>
+				<p>
+					<strong>{collaborationState.status === 'connected' ? 'Shared' : 'Working locally'}</strong
+					>
+					{collaborationState.status === 'connected'
+						? `${collaborationState.collaboratorCount} ${collaborationState.collaboratorCount === 1 ? 'person' : 'people'} here`
+						: 'Saved here · connect shared editing before inviting others'}
 				</p>
-				<h1 id="studio-title">Production control for every bumper</h1>
-				<p>Shape the brief, prove the rights, generate once, and hand off an approved master.</p>
-			</div>
-			<div class="profile-chip">
-				<span>CHANNEL PROFILE</span><strong>1080p · 16:9 · 24 fps · up to 30s</strong>
-			</div>
-		</section>
-
-		<div class="workspace-grid" class:direction-mode={section === 'direction'}>
-			<section class="panel brief-panel" aria-labelledby="brief-heading">
-				<div class="panel-heading">
-					<div>
-						<span class="step-number">01</span>
-						<h2 id="brief-heading">Creative brief</h2>
-					</div>
-					<span class:ready={briefReady} class="readiness"
-						>{briefReady ? 'Ready' : 'Incomplete'}</span
-					>
-				</div>
-
-				<div class="tabs" role="tablist" aria-label="Brief sections">
-					<button
-						class:active={section === 'brief'}
-						onclick={() => (section = 'brief')}
-						role="tab"
-						aria-selected={section === 'brief'}>Brief</button
-					>
-					<button
-						class:active={section === 'direction'}
-						onclick={() => (section = 'direction')}
-						role="tab"
-						aria-selected={section === 'direction'}>Prompt</button
-					>
-					<button
-						class:active={section === 'references'}
-						onclick={() => (section = 'references')}
-						role="tab"
-						aria-selected={section === 'references'}
-						>Rights <span>{draft.references.length}</span></button
-					>
-				</div>
-
-				{#if section === 'brief'}
-					<div class="form-stack" role="tabpanel">
-						<label>Project name<input bind:value={draft.projectName} /></label>
-						<label>Bumper purpose<textarea rows="3" bind:value={draft.purpose}></textarea></label>
-						<label
-							>Creative brief<textarea rows="5" bind:value={draft.brief}></textarea><small
-								>What must the audience feel and recognize?</small
-							></label
-						>
-					</div>
-				{:else if section === 'direction'}
-					<div class="director-shell" role="tabpanel">
-						<div class="director-intro">
-							<div>
-								<span class="eyebrow accent">SEEDANCE 2.5 DIRECTOR</span>
-								<strong>Direct the shot, not a bag of keywords.</strong>
-								<p>
-									Start with one visible event. Add only the scene, camera, sound, and continuity
-									decisions that change the result.
-								</p>
-							</div>
-							<div class="capability-pills" aria-label="Seedance 2.5 capabilities">
-								<span>8–30s bumper</span><span>Native audio</span><span>Approximate timing</span>
-							</div>
-						</div>
-
-						<div class="prompt-meter" aria-label="Prompt readiness">
-							<div>
-								<strong>{promptComposition.analysis.completionPercent}% directed</strong>
-								<span
-									>{promptComposition.analysis.ready
-										? 'Ready to review as one exact provider prompt'
-										: 'Complete the highlighted direction before generation'}</span
-								>
-							</div>
-							<div class="meter-track" aria-hidden="true">
-								<span style={`width: ${promptComposition.analysis.completionPercent}%`}></span>
-							</div>
-						</div>
-
-						{#if !draft.advancedPromptEnabled}
-							<div class="prompt-fields">
-								<label class="prompt-field primary-field">
-									<span><b>1</b> Subject + visible action <em>Required</em></span>
-									<textarea
-										rows="4"
-										value={draft.prompt}
-										oninput={(event) => setCollaborativeField('prompt', event.currentTarget.value)}
-									></textarea>
-									<small>Who or what changes on screen, and what is the observable end state?</small
-									>
-								</label>
-
-								<div class="prompt-field-grid">
-									<label class="prompt-field">
-										<span><b>2</b> Setting + visual style</span>
-										<textarea
-											rows="3"
-											value={draft.settingStyle ?? ''}
-											oninput={(event) => (draft.settingStyle = event.currentTarget.value)}
-										></textarea>
-										<small
-											>Environment, light, color, material, and only useful style choices.</small
-										>
-									</label>
-									<label class="prompt-field">
-										<span><b>3</b> Camera + cuts</span>
-										<textarea
-											rows="3"
-											value={draft.cameraDirection ?? ''}
-											oninput={(event) => (draft.cameraDirection = event.currentTarget.value)}
-										></textarea>
-										<small>Shot size, movement, transition, and final framing.</small>
-									</label>
-								</div>
-
-								<label class="prompt-field">
-									<span><b>4</b> Sound + dialogue</span>
-									<textarea
-										rows="3"
-										value={draft.audioDirection ?? ''}
-										oninput={(event) => (draft.audioDirection = event.currentTarget.value)}
-									></textarea>
-									<small>
-										Use (music), &lt;sound or ambience&gt;, and {'{dialogue}'} only when the distinction
-										matters.
-									</small>
-								</label>
-
-								<label class="prompt-field stage-field">
-									<span
-										><b>5</b> Stage plan
-										{#if draft.durationSeconds > 12}<em>Required above 12s</em>{/if}</span
-									>
-									<textarea
-										rows="4"
-										value={draft.timingBeats}
-										oninput={(event) =>
-											setCollaborativeField('storyboard', event.currentTarget.value)}></textarea>
-									<div class="stage-helper">
-										<small>
-											Use consecutive ranges such as 0–8s. Give each stage one change and one
-											visible end state; timing guides pacing rather than exact frames.
-										</small>
-										<button type="button" onclick={applyThirtySecondScaffold}
-											>Build a 30s arc</button
-										>
-									</div>
-								</label>
-
-								<label class="prompt-field">
-									<span><b>6</b> Keep consistent + exclude</span>
-									<textarea rows="3" bind:value={draft.negativeConstraints}></textarea>
-									<small>
-										Lock identity, count, palette, prop ownership, screen direction, and anything
-										that must not appear.
-									</small>
-								</label>
-							</div>
-						{:else}
-							<div class="advanced-editor">
-								<div>
-									<span class="eyebrow">ADVANCED EXACT PROMPT</span>
-									<strong>This text goes to Seedance without another rewrite.</strong>
-								</div>
-								<textarea rows="16" bind:value={draft.advancedPromptOverride}></textarea>
-								<button type="button" onclick={disableAdvancedPrompt}
-									>Return to guided builder</button
-								>
-							</div>
-						{/if}
-
-						<div class="prompt-checklist" aria-label="Prompt quality checklist">
-							{#each promptComposition.analysis.checklist as item (item.id)}
-								<div
-									class:complete={item.status === 'complete'}
-									class:invalid={item.status === 'invalid'}
-								>
-									<span aria-hidden="true">{item.status === 'complete' ? '✓' : '·'}</span>
-									<strong>{item.label}</strong>
-								</div>
-							{/each}
-						</div>
-
-						{#if promptComposition.analysis.issues.length > 0}
-							<div class="prompt-issues" role="alert" aria-label="Prompt directions to correct">
-								{#each promptComposition.analysis.issues as issue (`${issue.code}-${issue.stageIndex ?? 'all'}-${issue.message}`)}
-									<span>{issue.message}</span>
-								{/each}
-							</div>
-						{/if}
-
-						<details class="exact-prompt">
-							<summary>
-								<span
-									><strong>Exact Seedance request</strong><small
-										>Review before approving spend</small
-									></span
-								>
-								<span class:warning={promptWordCount > 1000}>{promptWordCount} words</span>
-							</summary>
-							<pre>{promptComposition.prompt}</pre>
-							<p>
-								Output settings stay in the controls below; the prompt carries only creative
-								direction. Aim below 1,000 English words.
-							</p>
-						</details>
-
-						{#if !draft.advancedPromptEnabled}
-							<button class="advanced-toggle" type="button" onclick={enableAdvancedPrompt}
-								>Edit exact prompt instead</button
-							>
-						{/if}
-
-						{#if collaborationState.conflicts.length > 0}
-							<div class="conflict-cue" role="alert">
-								<div>
-									<strong>Merged wording needs a quick review</strong>
-									<span
-										>Offline and shared edits met in {collaborationState.conflicts.join(' and ')}.
-										The merged proposal is saved; no production decision changed.</span
-									>
-								</div>
-								<button
-									type="button"
-									onclick={() => {
-										collaboration?.acknowledgeConflicts();
-										collaborationState = collaboration?.state ?? collaborationState;
-									}}>Review complete</button
-								>
-							</div>
-						{/if}
-					</div>
-				{:else}
-					<div class="reference-stack" role="tabpanel">
-						{#each draft.references as reference (reference.id)}
-							<article class="reference-card">
-								<div class="reference-title">
-									<span class="file-type">{reference.kind}</span>
-									<div><strong>{reference.name}</strong><small>{reference.sourceLabel}</small></div>
-								</div>
-								<div class="reference-meta">
-									<span>{reference.rights.ownership}</span><span>{reference.rights.territory}</span>
-								</div>
-								<label class="check-row"
-									><input
-										type="checkbox"
-										checked={referenceRightsAreComplete(reference)}
-										onchange={(event) =>
-											setReferenceClearance(reference.id, event.currentTarget.checked)}
-									/><span
-										><strong>Rights & provider use cleared</strong><small
-											>Ownership, trademark, likeness, voice, territory, and disclosure</small
-										></span
-									></label
-								>
-							</article>
-						{/each}
-						<Button variant="secondary" size="sm" onclick={addReferenceSlot}
-							>+ Add reference slot</Button
-						>
-					</div>
+				{#if collaborationState.status !== 'connected'}
+					<button type="button" onclick={retryCollaboration}>Reconnect</button>
 				{/if}
 			</section>
+			{#if shareMessage}<p class="share-message" aria-live="polite">{shareMessage}</p>{/if}
 
-			<section class="panel stage-panel" aria-labelledby="candidate-heading">
-				<div class="panel-heading">
-					<div>
-						<span class="step-number">02</span>
-						<h2 id="candidate-heading">Candidate monitor</h2>
-					</div>
-					{#if job}<GenerationStatus state={job.status} />{:else}<Badge
-							>Awaiting {generationMode === 'fixture' ? 'fixture' : 'generation'}</Badge
-						>{/if}
+			<section class="focus-intro" aria-labelledby="studio-title">
+				<div class="kind-switch" aria-label="What are you making?">
+					<button
+						type="button"
+						disabled={!hydrated}
+						aria-pressed={(draft.projectKind ?? 'bumper') === 'bumper'}
+						class:active={(draft.projectKind ?? 'bumper') === 'bumper'}
+						onclick={() => setProjectKind('bumper')}>Bumper</button
+					>
+					<button
+						type="button"
+						disabled={!hydrated}
+						aria-pressed={draft.projectKind === 'micro_drama'}
+						class:active={draft.projectKind === 'micro_drama'}
+						onclick={() => setProjectKind('micro_drama')}>Micro-drama</button
+					>
 				</div>
+				<h1 id="studio-title">Create your next clip</h1>
+				<p>
+					{draft.projectKind === 'micro_drama'
+						? 'Build an episode one clear 30-second moment at a time.'
+						: 'Make a short channel moment with one clear visual idea.'}
+				</p>
+			</section>
 
-				<div class="candidate-frame" aria-label="Generation candidate preview">
+			{#if draft.projectKind === 'micro_drama'}
+				<section class="episode-bar" aria-label="Episode clips">
+					<div>
+						<span>EPISODE</span>
+						<input
+							aria-label="Episode title"
+							value={draft.episodeTitle ?? ''}
+							oninput={(event) => setCollaborativeField('episodeTitle', event.currentTarget.value)}
+							placeholder="Untitled micro-drama"
+						/>
+					</div>
+					<nav aria-label="Clip sequence">
+						{#each draft.clipSequence ?? [] as clip (clip.id)}
+							<a
+								class:active={clip.id === draft.id}
+								aria-current={clip.id === draft.id ? 'page' : undefined}
+								href={resolve(`/?project=${encodeURIComponent(clip.id)}`)}>Clip {clip.clipNumber}</a
+							>
+						{/each}
+						<button type="button" onclick={addNextClip} disabled={busy || !hydrated}
+							>+ Next clip</button
+						>
+					</nav>
+				</section>
+			{/if}
+
+			<section class="creative-card">
+				<div class="focus-preview" aria-label="Clip preview">
 					{#if candidateReady && job?.deliveryArtifact}
 						<video
 							controls
@@ -998,357 +1184,1165 @@
 							src={job.deliveryArtifact.mediaUrl}
 							aria-label="Measured generation delivery candidate"
 						></video>
-						<div class="timecode">
-							<span>MEASURED DELIVERY · QC PASSED</span><span
-								>{(job.deliveryArtifact.byteLength / 1_000_000).toFixed(1)} MB</span
+						<span>MEASURED DELIVERY · QC PASSED</span>
+					{:else}
+						<div class="preview-glow" aria-hidden="true"></div>
+						<p>
+							<strong
+								>{draft.projectKind === 'micro_drama'
+									? `CLIP ${draft.clipNumber ?? 1}`
+									: 'BUMPER'}</strong
+							><span>{draft.durationSeconds} seconds</span>
+						</p>
+					{/if}
+				</div>
+
+				<label class="main-prompt">
+					<span>What happens in this clip?</span>
+					<textarea
+						rows="4"
+						value={draft.prompt}
+						oninput={(event) => setCollaborativeField('prompt', event.currentTarget.value)}
+						placeholder="Describe one visible action and its clear end state."></textarea>
+					<small
+						>{promptComposition.analysis.completionPercent}% ready · Seedance works best with
+						observable actions, not abstract adjectives.</small
+					>
+				</label>
+
+				<section class="reference-tray" aria-labelledby="references-title">
+					<div class="section-heading">
+						<div>
+							<h2 id="references-title">Characters & artwork</h2>
+							<p>Add a character, logo, location, style, or prop.</p>
+						</div>
+						<span>{draft.references.length}/30</span>
+					</div>
+					<div class="upload-row">
+						<label>
+							<span>Use as</span>
+							<select bind:value={referenceUse} aria-label="Reference purpose">
+								<option value="character">Character</option>
+								<option value="logo">Logo</option>
+								<option value="location">Location</option>
+								<option value="style">Style</option>
+								<option value="prop">Prop</option>
+								<option value="other">Other</option>
+							</select>
+						</label>
+						<label class="upload-button">
+							<input
+								type="file"
+								accept="image/png,image/jpeg,.png,.jpg,.jpeg"
+								onchange={uploadReference}
+								disabled={uploadBusy || draft.references.length >= 30}
+							/>
+							<span>{uploadBusy ? 'Uploading…' : 'Add PNG or JPEG'}</span>
+						</label>
+					</div>
+					{#if draft.references.length > 0}
+						<div class="reference-grid">
+							{#each draft.references as reference (reference.id)}
+								<article class="reference-tile">
+									{#if reference.previewUrl}<img src={reference.previewUrl} alt="" />{:else}<div
+											class="reference-placeholder"
+										>
+											{reference.kind}
+										</div>{/if}
+									<div>
+										<strong>{reference.name}</strong>
+										{#if reference.kind === 'image'}
+											<label class="reference-role">
+												<span>Use as</span>
+												<select
+													aria-label={`Use ${reference.name} as`}
+													value={reference.use ?? 'other'}
+													onchange={(event) =>
+														setReferenceUse(
+															reference.id,
+															event.currentTarget.value as StudioReferenceUse
+														)}
+												>
+													<option value="character">Character</option>
+													<option value="logo">Logo</option>
+													<option value="location">Location</option>
+													<option value="style">Style</option>
+													<option value="prop">Prop</option>
+													<option value="other">Other</option>
+												</select>
+											</label>
+										{:else}
+											<span>{reference.kind}</span>
+										{/if}
+									</div>
+									<details>
+										<summary
+											>{referenceRightsAreComplete(reference)
+												? 'Rights cleared'
+												: 'Confirm rights'}</summary
+										>
+										<label class="rights-basis">
+											<span>Rights basis</span>
+											<select
+												aria-label={`Rights basis for ${reference.name}`}
+												value={reference.rights.ownership}
+												onchange={(event) =>
+													setReferenceOwnership(
+														reference.id,
+														event.currentTarget.value as 'owned' | 'licensed' | 'pending'
+													)}
+											>
+												<option value="pending">Choose…</option>
+												<option value="owned">Owned by us</option>
+												<option value="licensed">Licensed for use</option>
+											</select>
+										</label>
+										<label class="rights-check">
+											<input
+												type="checkbox"
+												checked={referenceRightsAreComplete(reference)}
+												disabled={reference.rights.ownership === 'pending'}
+												onchange={(event) =>
+													setReferenceClearance(reference.id, event.currentTarget.checked)}
+											/>
+											<span
+												>{reference.rights.ownership === 'licensed'
+													? 'I confirm our license covers worldwide use and provider processing.'
+													: 'I confirm we may use this owned image worldwide and send it to the provider.'}</span
+											>
+										</label>
+										<button type="button" onclick={() => removeReference(reference.id)}
+											>Remove</button
+										>
+									</details>
+								</article>
+							{/each}
+						</div>
+					{/if}
+				</section>
+
+				<details class="direction-drawer">
+					<summary
+						><span
+							><strong>Direct the details</strong><small
+								>Camera, sound, timing, continuity, and exact prompt</small
+							></span
+						><span>Optional</span></summary
+					>
+					<div class="drawer-fields">
+						<label
+							>Project name<input
+								value={draft.projectName}
+								oninput={(event) => setCollaborativeField('projectName', event.currentTarget.value)}
+							/></label
+						>
+						<label
+							>Purpose<textarea
+								rows="2"
+								value={draft.purpose}
+								oninput={(event) => setCollaborativeField('purpose', event.currentTarget.value)}
+							></textarea></label
+						>
+						<label
+							>Creative brief<textarea
+								rows="3"
+								value={draft.brief}
+								oninput={(event) => setCollaborativeField('brief', event.currentTarget.value)}
+							></textarea></label
+						>
+						{#if draft.projectKind === 'micro_drama'}
+							<label
+								>Episode continuity<textarea
+									rows="4"
+									value={draft.continuityNotes ?? ''}
+									oninput={(event) =>
+										setCollaborativeField('continuityNotes', event.currentTarget.value)}
+									placeholder="Character identity, wardrobe, location, props, voices, and the prior end state."
+								></textarea></label
+							>
+						{/if}
+						<div class="two-fields">
+							<label
+								>Setting & style<textarea
+									rows="3"
+									value={draft.settingStyle ?? ''}
+									oninput={(event) =>
+										setCollaborativeField('settingStyle', event.currentTarget.value)}
+								></textarea></label
+							>
+							<label
+								>Camera & cuts<textarea
+									rows="3"
+									value={draft.cameraDirection ?? ''}
+									oninput={(event) =>
+										setCollaborativeField('cameraDirection', event.currentTarget.value)}
+								></textarea></label
 							>
 						</div>
-					{:else}
-						<div class="frame-grid"></div>
-						<div class="signal signal-one"></div>
-						<div class="signal signal-two"></div>
-						<div class="channel-ident" aria-hidden="true">
-							<span>THE AI</span><strong>MUSIC VIDEO</strong><span>CHANNEL</span>
-						</div>
-						<div class="timecode"><span>PREVIEW PLACEHOLDER</span><span>MEDIA NOT READY</span></div>
-					{/if}
-				</div>
-
-				{#if !candidateReady}
-					<div class="transport" aria-label="Candidate controls">
-						<button class="play" aria-label="Candidate preview locked" disabled
-							>Preview locked</button
+						<label
+							>Sound & dialogue<textarea
+								rows="3"
+								value={draft.audioDirection ?? ''}
+								oninput={(event) =>
+									setCollaborativeField('audioDirection', event.currentTarget.value)}
+							></textarea></label
 						>
-					</div>
-				{/if}
-
-				<div class="spec-row" aria-label="Output specification">
-					<label
-						>Resolution<select bind:value={draft.resolution}
-							><option value="1080p">1080p · 10-bit raw</option></select
-						></label
-					>
-					<label
-						>Frame<select bind:value={draft.aspectRatio}
-							><option value="16:9">16:9 · landscape</option></select
-						></label
-					>
-					<div class="duration-control">
-						<div><span>Duration</span><output>{draft.durationSeconds} seconds</output></div>
-						<input
-							type="range"
-							min={MIN_STUDIO_DURATION_SECONDS}
-							max={MAX_STUDIO_DURATION_SECONDS}
-							step="1"
-							value={draft.durationSeconds}
-							oninput={(event) => setDuration(Number(event.currentTarget.value))}
-							aria-label="Bumper duration in seconds"
-						/>
-						<div class="duration-presets" aria-label="Duration presets">
-							{#each [8, 12, 15, 20, 30] as seconds (seconds)}
-								<button
-									type="button"
-									class:active={draft.durationSeconds === seconds}
-									onclick={() => setDuration(seconds)}
-									>{seconds === 30 ? 'MAX · 30s' : `${seconds}s`}</button
+						<label
+							>Stage plan<textarea
+								rows="4"
+								aria-label="Stage plan"
+								value={draft.timingBeats}
+								oninput={(event) => setCollaborativeField('storyboard', event.currentTarget.value)}
+							></textarea></label
+						>
+						<button class="quiet-button" type="button" onclick={applyThirtySecondScaffold}
+							>Build a 30s arc</button
+						>
+						<label
+							>Keep consistent & exclude<textarea
+								rows="3"
+								value={draft.negativeConstraints}
+								oninput={(event) =>
+									setCollaborativeField('negativeConstraints', event.currentTarget.value)}
+							></textarea></label
+						>
+						{#if draft.projectKind !== 'micro_drama'}
+							<fieldset class="duration-field">
+								<legend>Duration</legend>{#each [8, 12, 15, 20, 30] as seconds (seconds)}<button
+										type="button"
+										class:active={draft.durationSeconds === seconds}
+										onclick={() => setDuration(seconds)}>{seconds}s</button
+									>{/each}<span
+									>{draft.durationSeconds === 30
+										? 'Maximum Seedance 2.5 length.'
+										: `${draft.durationSeconds} seconds selected.`}</span
 								>
-							{/each}
-						</div>
-						<small>
-							{draft.durationSeconds === 30
-								? 'Maximum Seedance 2.5 bumper length selected.'
-								: 'Every whole second from 8 through 30 is supported.'}
-						</small>
-					</div>
-				</div>
+							</fieldset>
+						{:else}<p class="locked-duration">
+								Micro-drama clips are fixed at the maximum 30 seconds.
+							</p>{/if}
 
-				<div class="timeline" aria-label={`${draft.durationSeconds} second pacing map`}>
-					{#if promptStages.length > 0}
-						<div class="timeline-stages">
-							{#each promptStages as stage, index (`${stage.startSeconds}-${stage.endSeconds}-${stage.direction}`)}
-								<div
-									class={`stage-tone-${(index % 3) + 1}`}
-									style={`flex: ${Math.max(stage.endSeconds - stage.startSeconds, 1)}`}
-								>
-									<span>{stage.startSeconds}–{stage.endSeconds}s</span>
-									<strong>{stage.direction}</strong>
-								</div>
-							{/each}
-						</div>
-					{:else}
-						<p class="timeline-empty">Add consecutive timing ranges in Prompt to map the pacing.</p>
-					{/if}
-				</div>
-			</section>
-
-			<aside class="panel launch-panel" aria-labelledby="launch-heading">
-				<div class="panel-heading">
-					<div>
-						<span class="step-number">03</span>
-						<h2 id="launch-heading">Generate</h2>
+						{#if !draft.advancedPromptEnabled}
+							<button class="quiet-button" type="button" onclick={enableAdvancedPrompt}
+								>Edit exact Seedance prompt</button
+							>
+						{:else}
+							<label
+								>Exact Seedance prompt<textarea rows="12" bind:value={draft.advancedPromptOverride}
+								></textarea></label
+							>
+							<button class="quiet-button" type="button" onclick={disableAdvancedPrompt}
+								>Return to guided prompt</button
+							>
+						{/if}
+						<details class="exact-prompt">
+							<summary
+								><span
+									><strong>Exact request</strong><small
+										>Seedance 2.5 · {draft.durationSeconds}s</small
+									></span
+								><span>{promptWordCount} words</span></summary
+							>
+							<div class="prompt-scroll">
+								<pre>{promptComposition.prompt}</pre>
+							</div>
+						</details>
 					</div>
-				</div>
-				<div class="mode-card">
-					<div>
-						<span class="mode-light" class:locked={generationAvailability?.realSpendLocked}
-						></span><strong
-							>{generationMode === 'live'
-								? 'Cloudflare live mode'
-								: generationMode === 'fixture'
-									? 'Fixture mode'
-									: 'Reading generation mode'}</strong
-						>
-					</div>
-					<Badge
-						status={generationAvailability?.realSpendLocked && !isFixtureMode ? 'error' : 'info'}
-						>{generationMode === 'live'
-							? generationAvailability?.realSpendLocked
-								? 'Misconfigured'
-								: 'Server validated'
-							: 'No credential'}</Badge
-					>
-					<p>
-						{generationMode === 'live'
-							? generationAvailability?.realSpendLocked
-								? 'Live generation is locked. Server-side spend, pricing, storage, and queue configuration must all be ready.'
-								: 'Submits this exact revision to the live provider workflow after explicit maximum-spend approval.'
-							: 'Exercises the complete workflow without contacting a media provider.'}
-					</p>
-				</div>
-				<div class="quote">
-					<div>
-						<span>{isFixtureMode ? 'Estimated spend' : 'Approved maximum'}</span><strong
-							>{isFixtureMode ? '$0.00' : approvedSpendLabel}</strong
-						>
-					</div>
-					<div>
-						<span>Provider credential</span><strong
-							>{generationMode === 'live' ? 'Validated at execution' : 'Not configured'}</strong
-						>
-					</div>
-					<div>
-						<span>Real API spend</span><strong
-							class:locked={generationAvailability?.realSpendLocked || isFixtureMode}
-							>{generationMode === 'live' && !generationAvailability?.realSpendLocked
-								? 'Explicit approval required'
-								: generationMode === 'live'
-									? 'Locked · misconfigured'
-									: 'Locked'}</strong
-						>
-					</div>
-				</div>
-				<details class="launch-request">
-					<summary>
-						<span
-							><strong>Exact request</strong><small>Seedance 2.5 · {draft.durationSeconds}s</small
-							></span
-						>
-						<span class:ready={promptComposition.analysis.ready}
-							>{promptComposition.analysis.ready ? 'Ready' : 'Needs direction'}</span
-						>
-					</summary>
-					<pre>{promptComposition.prompt}</pre>
-					<button type="button" onclick={() => (section = 'direction')}
-						>Edit prompt direction</button
-					>
 				</details>
-				{#if generationMode === 'live' && !generationAvailability?.realSpendLocked}
-					<label class="live-spend-field" for="approved-max-usd">
-						<span>Maximum approved spend · USD</span>
-						<input
-							id="approved-max-usd"
-							type="number"
-							min="0.01"
-							max={generationAvailability?.spendCeilingUsd}
-							step="0.01"
-							bind:value={approvedMaxUsd}
-						/>
-						<small>This is a hard ceiling for this request, not a quoted final cost.</small>
-					</label>
+
+				{#if promptComposition.analysis.issues.length > 0}
+					<div class="focus-issues" role="alert" aria-label="Prompt directions to correct">
+						{#each promptComposition.analysis.issues as issue (issue.code)}<span
+								>{issue.message}</span
+							>{/each}
+					</div>
 				{/if}
-				<label class="spend-approval"
-					><input
-						type="checkbox"
-						checked={spendApproved}
-						disabled={!generationReady || !promptComposition.analysis.ready}
-						onchange={(event) => setSpendApproval(event.currentTarget.checked)}
-					/><span
-						><strong
-							>{isFixtureMode
+				{#if collaborationState.conflicts.length > 0}
+					<div class="focus-issues" role="alert">
+						<span
+							>Shared edits merged in {collaborationState.conflicts.join(', ')}. Please review them.</span
+						><button
+							type="button"
+							onclick={() => {
+								collaboration?.acknowledgeConflicts();
+								collaborationState = collaboration?.state ?? collaborationState;
+							}}>Reviewed</button
+						>
+					</div>
+				{/if}
+
+				<section class="create-panel" aria-labelledby="create-title">
+					<div class="section-heading">
+						<div>
+							<h2 id="create-title">Review & create</h2>
+							<p>
+								{briefReady
+									? 'Your exact request is ready.'
+									: 'Complete the highlighted direction and rights.'}
+							</p>
+						</div>
+						<strong>{isFixtureMode ? '$0' : approvedSpendLabel}</strong>
+					</div>
+					{#if generationMode === 'live' && !generationAvailability?.realSpendLocked}
+						<label
+							>Maximum spend in USD<input
+								type="number"
+								min="0.01"
+								max={generationAvailability?.spendCeilingUsd}
+								step="0.01"
+								bind:value={approvedMaxUsd}
+							/></label
+						>
+					{/if}
+					<label class="focus-approval"
+						><input
+							type="checkbox"
+							aria-label={isFixtureMode
 								? 'I approve one $0 fixture generation'
-								: `I approve up to ${approvedSpendLabel} for one live generation`}</strong
-						><small>This approval covers this exact brief revision and output specification.</small
-						></span
-					></label
-				>
-				<Button
-					size="lg"
-					class="launch-button"
-					disabled={!briefReady ||
-						!spendApproved ||
-						busy ||
-						saveState !== 'saved' ||
-						!generationReady}
-					onclick={() => submitGeneration(false)}
-					>{busy
-						? 'Working…'
-						: isFixtureMode
-							? 'Create fixture candidate · $0'
-							: generationAvailability?.realSpendLocked
-								? 'Live generation locked'
-								: 'Create live candidate'}</Button
-				>
-				{#if isFixtureMode}
-					<Button
-						variant="ghost"
-						size="sm"
-						disabled={!briefReady || !spendApproved || busy}
-						onclick={() => submitGeneration(true)}>Test response-unknown recovery</Button
+								: `I approve up to ${approvedSpendLabel} for one live generation`}
+							checked={spendApproved}
+							disabled={!generationReady || !promptComposition.analysis.ready}
+							onchange={(event) => setSpendApproval(event.currentTarget.checked)}
+						/><span
+							>{isFixtureMode
+								? 'Approve one $0 test generation'
+								: `Approve up to ${approvedSpendLabel} for this exact request`}</span
+						></label
 					>
-				{/if}
+					<Button
+						size="lg"
+						class="launch-button"
+						disabled={!briefReady ||
+							!spendApproved ||
+							busy ||
+							saveState !== 'saved' ||
+							!generationReady}
+						onclick={() => submitGeneration(false)}
+						>{busy
+							? 'Working…'
+							: isFixtureMode
+								? 'Create fixture candidate · $0'
+								: generationAvailability?.realSpendLocked
+									? 'Live generation locked'
+									: 'Create live candidate'}</Button
+					>
+				</section>
 
 				{#if job}
-					<div class="job-card" aria-live="polite">
-						<div><span>Current job</span><GenerationStatus state={job.status} /></div>
-						<code>{job.id}</code>
-						{#if showRecovery}<p class="warning-copy">
-								The request may have reached the provider. The Studio will inspect it and will not
-								retry automatically.
-							</p>
-							{#if isFixtureMode}<Button
-									variant="secondary"
-									size="sm"
-									onclick={reconcileUnknown}
-									disabled={busy}>Find original job</Button
-								>{/if}
-						{:else if !['ready_for_review', 'cancelled', 'failed', 'expired'].includes(job.status)}<Button
+					<section class="progress-card" aria-live="polite">
+						<div><span>Current generation</span><GenerationStatus state={job.status} /></div>
+						{#if showRecovery && isFixtureMode}<Button
+								variant="secondary"
+								size="sm"
+								onclick={reconcileUnknown}
+								disabled={busy}>Find original job</Button
+							>{:else if !['ready_for_review', 'cancelled', 'failed', 'expired'].includes(job.status)}<Button
 								variant="secondary"
 								size="sm"
 								onclick={checkProgress}
 								disabled={busy}>Check progress</Button
+							>{/if}{#if canCancel}<Button
+								variant="ghost"
+								size="sm"
+								onclick={cancelJob}
+								disabled={busy}>Cancel queued generation</Button
 							>{/if}
-						{#if canCancel}<Button variant="ghost" size="sm" onclick={cancelJob} disabled={busy}
-								>Cancel queued generation</Button
-							>{/if}
-					</div>
+					</section>
 				{/if}
-				<div class="recovery-summary">
-					<span>Restart recovery</span><strong
-						>{recovery.submissionUnknown === 0
-							? 'Clear'
-							: `${recovery.submissionUnknown} needs review`}</strong
-					>
-				</div>
-			</aside>
-		</div>
+			</section>
 
-		<section class="review-grid" aria-label="Candidate review and handoff">
-			<article class="panel review-card">
-				<div class="panel-heading">
+			{#if candidateReady}
+				<section class="review-flow" aria-label="Candidate review and handoff">
 					<div>
-						<span class="step-number">04</span>
-						<h2>Quality control</h2>
+						<h2>Quality check</h2>
+						<Badge status={qcPassed ? 'success' : 'pending'}
+							>{qcPassed ? 'Passed' : 'Waiting'}</Badge
+						>
 					</div>
-					<Badge status={qcPassed ? 'success' : 'pending'}>{qcPassed ? 'Passed' : 'Waiting'}</Badge>
-				</div>
-				<ul class="qc-list">
-					{#each qcChecks as check (check.label)}<li class:passed={check.passed}>
-							<span>{check.passed ? '✓' : '·'}</span>{check.label}
-						</li>{/each}
-				</ul>
-				<p class="fine-print">
-					Raw 1080p output is preserved; the delivery master is separately finished to the channel
-					profile.
+					<ul>
+						{#each qcChecks as check (check.label)}<li class:passed={check.passed}>
+								<span>{check.passed ? '✓' : '·'}</span>{check.label}
+							</li>{/each}
+					</ul>
+					<div class="review-actions">
+						<Button
+							variant="success"
+							disabled={!qcPassed || busy}
+							onclick={() => decideCandidate('approve')}>Approve exact candidate</Button
+						><Button
+							variant="danger"
+							disabled={!qcPassed || busy}
+							onclick={() => decideCandidate('reject')}>Reject</Button
+						>
+					</div>
+					{#if reviewState === 'approved'}<div class="handoff-row">
+							<Badge status="success">Approved</Badge><Button
+								disabled={busy || handoffState === 'visible'}
+								onclick={handoffToRic}
+								>{handoffState === 'visible' ? 'Visible' : 'Hand off approved master'}</Button
+							>
+						</div>{/if}
+				</section>
+			{/if}
+
+			<details class="system-details">
+				<summary>Studio status</summary>
+				<p>
+					{persistenceMode === 'host-sqlite' ? 'Host SQLite journal' : 'Browser vault'} · restart recovery
+					{recovery.submissionUnknown === 0 ? 'clear' : 'needs review'} · {generationMode ===
+					'fixture'
+						? 'fixture mode'
+						: 'live mode'}
 				</p>
-			</article>
-
-			<article class="panel review-card">
-				<div class="panel-heading">
-					<div>
-						<span class="step-number">05</span>
-						<h2>Human decision</h2>
-					</div>
-					<Badge
-						status={reviewState === 'approved'
-							? 'success'
-							: reviewState === 'rejected'
-								? 'error'
-								: 'default'}
-						>{reviewState === 'approved'
-							? 'Approved'
-							: reviewState === 'rejected'
-								? 'Rejected'
-								: 'Required'}</Badge
-					>
-				</div>
-				<p>Review brand fit, rights, channel suitability, and the exact output digest.</p>
-				<div class="decision-actions">
-					<Button
-						variant="success"
-						disabled={!qcPassed || busy}
-						onclick={() => decideCandidate('approve')}>Approve exact candidate</Button
-					><Button
-						variant="danger"
-						disabled={!qcPassed || busy}
-						onclick={() => decideCandidate('reject')}>Reject</Button
-					>
-				</div>
-				<p class="fine-print">
-					Any byte-changing edit invalidates this decision and creates a successor version.
-				</p>
-			</article>
-
-			<article class="panel review-card ric-card">
-				<div class="panel-heading">
-					<div>
-						<span class="step-number">06</span>
-						<h2>RIC handoff</h2>
-					</div>
-					<Badge
-						status={handoffState === 'visible'
-							? 'success'
-							: handoffState === 'error'
-								? 'error'
-								: 'default'}
-						>{handoffState === 'visible'
-							? 'Visible'
-							: handoffState === 'sending'
-								? 'Sending'
-								: 'Not sent'}</Badge
-					>
-				</div>
-				<p>Register the approved master as a team asset for Showrunner visibility.</p>
-				<div class="handoff-path">
-					<span>Studio custody</span><i>→</i><span>RIC</span><i>→</i><span>Showrunner</span>
-				</div>
-				<Button disabled={handoffState !== 'ready' || busy} onclick={handoffToRic}
-					>{handoffState === 'sending'
-						? 'Handing off…'
-						: handoffState === 'visible'
-							? 'Candidate visible'
-							: 'Hand off approved master'}</Button
+				<button type="button" onclick={() => (minimalInterface = false)}
+					>Open full production console</button
 				>
-				<p class="fine-print">Registration never schedules or airs the bumper.</p>
-			</article>
-		</section>
+			</details>
+			<footer>
+				<span><i></i> Foundation online</span><span
+					>Sentinel · Kraken · RIC · Authority · Receipts</span
+				>
+			</footer>
+			<p class="sr-only" aria-live="polite">{announcement}</p>
+		</main>
+	</div>
+{:else}
+	<div class="studio-shell">
+		<header class="topbar">
+			<a class="brand" href={resolve('/')} aria-label="Media Studio home">
+				<span class="brand-mark" aria-hidden="true">M</span>
+				<span><strong>MEDIA STUDIO</strong><small>THE AI MUSIC VIDEO SHOW</small></span>
+			</a>
+			<div class="topbar-center" aria-label="Current project">
+				<span class="eyebrow">ACTIVE PROJECT</span>
+				<strong>{draft.projectName}</strong>
+			</div>
+			<div class="system-state">
+				<span
+					class="save-dot"
+					class:saving={saveState === 'saving'}
+					class:error={saveState === 'error'}
+				></span>
+				<span
+					>{saveState === 'saved'
+						? `Saved · ${persistenceMode === 'host-sqlite' ? 'Host SQLite' : 'Browser vault'}`
+						: saveState === 'saving'
+							? 'Saving…'
+							: saveState === 'error'
+								? 'Storage unavailable · generation locked'
+								: 'Opening storage…'}</span
+				>
+				<Badge status="success">Local-first</Badge>
+			</div>
+		</header>
 
-		<footer>
-			<span><i></i> Foundation online · 127.0.0.1:5176</span><span
-				>{generationMode === 'live'
-					? generationAvailability?.realSpendLocked
-						? 'Live mode · spend locked by server configuration'
-						: `Live mode · explicit ${approvedSpendLabel} maximum required`
-					: 'Fixture mode · real provider locked'} · {persistenceMode === 'host-sqlite'
-					? 'host SQLite journal active'
-					: persistenceMode === 'browser-indexeddb'
-						? 'browser journal active'
-						: 'journal unavailable'}</span
+		<main>
+			<section
+				class="collaboration-bar"
+				class:connected={collaborationState.status === 'connected'}
+				class:attention={['revoked', 'blocked'].includes(collaborationState.status)}
+				aria-label="Shared proposal status"
+				aria-live="polite"
 			>
-		</footer>
-	</main>
+				<div>
+					<span class="collaboration-dot" aria-hidden="true"></span>
+					<strong
+						>{collaborationState.status === 'connected'
+							? 'Shared proposal connected'
+							: collaborationState.status === 'connecting'
+								? 'Connecting shared proposal'
+								: collaborationState.status === 'offline'
+									? 'Working offline'
+									: collaborationState.status === 'revoked'
+										? 'Shared access revoked'
+										: 'Shared editing setup required'}</strong
+					>
+					<span>{collaborationState.detail}</span>
+				</div>
+				<span class="proposal-boundary"
+					>Prompt + storyboard only · production truth stays locked</span
+				>
+				{#if ['offline', 'revoked', 'blocked'].includes(collaborationState.status)}
+					<button type="button" onclick={retryCollaboration}>Try shared editing again</button>
+				{/if}
+			</section>
 
-	<div class="sr-only" aria-live="polite">{announcement}</div>
-</div>
+			<section class="page-intro" aria-labelledby="studio-title">
+				<div>
+					<p class="eyebrow accent">
+						BUMPER WORKSPACE · {generationMode === 'live' ? 'LIVE MODE' : 'FIXTURE MODE'}
+					</p>
+					<h1 id="studio-title">Production control for every bumper</h1>
+					<p>Shape the brief, prove the rights, generate once, and hand off an approved master.</p>
+				</div>
+				<div class="profile-chip">
+					<span>CHANNEL PROFILE</span><strong>1080p · 16:9 · 24 fps · up to 30s</strong>
+				</div>
+			</section>
+
+			<div class="workspace-grid" class:direction-mode={section === 'direction'}>
+				<section class="panel brief-panel" aria-labelledby="brief-heading">
+					<div class="panel-heading">
+						<div>
+							<span class="step-number">01</span>
+							<h2 id="brief-heading">Creative brief</h2>
+						</div>
+						<span class:ready={briefReady} class="readiness"
+							>{briefReady ? 'Ready' : 'Incomplete'}</span
+						>
+					</div>
+
+					<div class="tabs" role="tablist" aria-label="Brief sections">
+						<button
+							class:active={section === 'brief'}
+							onclick={() => (section = 'brief')}
+							role="tab"
+							aria-selected={section === 'brief'}>Brief</button
+						>
+						<button
+							class:active={section === 'direction'}
+							onclick={() => (section = 'direction')}
+							role="tab"
+							aria-selected={section === 'direction'}>Prompt</button
+						>
+						<button
+							class:active={section === 'references'}
+							onclick={() => (section = 'references')}
+							role="tab"
+							aria-selected={section === 'references'}
+							>Rights <span>{draft.references.length}</span></button
+						>
+					</div>
+
+					{#if section === 'brief'}
+						<div class="form-stack" role="tabpanel">
+							<label>Project name<input bind:value={draft.projectName} /></label>
+							<label>Bumper purpose<textarea rows="3" bind:value={draft.purpose}></textarea></label>
+							<label
+								>Creative brief<textarea rows="5" bind:value={draft.brief}></textarea><small
+									>What must the audience feel and recognize?</small
+								></label
+							>
+						</div>
+					{:else if section === 'direction'}
+						<div class="director-shell" role="tabpanel">
+							<div class="director-intro">
+								<div>
+									<span class="eyebrow accent">SEEDANCE 2.5 DIRECTOR</span>
+									<strong>Direct the shot, not a bag of keywords.</strong>
+									<p>
+										Start with one visible event. Add only the scene, camera, sound, and continuity
+										decisions that change the result.
+									</p>
+								</div>
+								<div class="capability-pills" aria-label="Seedance 2.5 capabilities">
+									<span>8–30s bumper</span><span>Native audio</span><span>Approximate timing</span>
+								</div>
+							</div>
+
+							<div class="prompt-meter" aria-label="Prompt readiness">
+								<div>
+									<strong>{promptComposition.analysis.completionPercent}% directed</strong>
+									<span
+										>{promptComposition.analysis.ready
+											? 'Ready to review as one exact provider prompt'
+											: 'Complete the highlighted direction before generation'}</span
+									>
+								</div>
+								<div class="meter-track" aria-hidden="true">
+									<span style={`width: ${promptComposition.analysis.completionPercent}%`}></span>
+								</div>
+							</div>
+
+							{#if !draft.advancedPromptEnabled}
+								<div class="prompt-fields">
+									<label class="prompt-field primary-field">
+										<span><b>1</b> Subject + visible action <em>Required</em></span>
+										<textarea
+											rows="4"
+											value={draft.prompt}
+											oninput={(event) =>
+												setCollaborativeField('prompt', event.currentTarget.value)}></textarea>
+										<small
+											>Who or what changes on screen, and what is the observable end state?</small
+										>
+									</label>
+
+									<div class="prompt-field-grid">
+										<label class="prompt-field">
+											<span><b>2</b> Setting + visual style</span>
+											<textarea
+												rows="3"
+												value={draft.settingStyle ?? ''}
+												oninput={(event) => (draft.settingStyle = event.currentTarget.value)}
+											></textarea>
+											<small
+												>Environment, light, color, material, and only useful style choices.</small
+											>
+										</label>
+										<label class="prompt-field">
+											<span><b>3</b> Camera + cuts</span>
+											<textarea
+												rows="3"
+												value={draft.cameraDirection ?? ''}
+												oninput={(event) => (draft.cameraDirection = event.currentTarget.value)}
+											></textarea>
+											<small>Shot size, movement, transition, and final framing.</small>
+										</label>
+									</div>
+
+									<label class="prompt-field">
+										<span><b>4</b> Sound + dialogue</span>
+										<textarea
+											rows="3"
+											value={draft.audioDirection ?? ''}
+											oninput={(event) => (draft.audioDirection = event.currentTarget.value)}
+										></textarea>
+										<small>
+											Use (music), &lt;sound or ambience&gt;, and {'{dialogue}'} only when the distinction
+											matters.
+										</small>
+									</label>
+
+									<label class="prompt-field stage-field">
+										<span
+											><b>5</b> Stage plan
+											{#if draft.durationSeconds > 12}<em>Required above 12s</em>{/if}</span
+										>
+										<textarea
+											rows="4"
+											value={draft.timingBeats}
+											oninput={(event) =>
+												setCollaborativeField('storyboard', event.currentTarget.value)}></textarea>
+										<div class="stage-helper">
+											<small>
+												Use consecutive ranges such as 0–8s. Give each stage one change and one
+												visible end state; timing guides pacing rather than exact frames.
+											</small>
+											<button type="button" onclick={applyThirtySecondScaffold}
+												>Build a 30s arc</button
+											>
+										</div>
+									</label>
+
+									<label class="prompt-field">
+										<span><b>6</b> Keep consistent + exclude</span>
+										<textarea rows="3" bind:value={draft.negativeConstraints}></textarea>
+										<small>
+											Lock identity, count, palette, prop ownership, screen direction, and anything
+											that must not appear.
+										</small>
+									</label>
+								</div>
+							{:else}
+								<div class="advanced-editor">
+									<div>
+										<span class="eyebrow">ADVANCED EXACT PROMPT</span>
+										<strong>This text goes to Seedance without another rewrite.</strong>
+									</div>
+									<textarea rows="16" bind:value={draft.advancedPromptOverride}></textarea>
+									<button type="button" onclick={disableAdvancedPrompt}
+										>Return to guided builder</button
+									>
+								</div>
+							{/if}
+
+							<div class="prompt-checklist" aria-label="Prompt quality checklist">
+								{#each promptComposition.analysis.checklist as item (item.id)}
+									<div
+										class:complete={item.status === 'complete'}
+										class:invalid={item.status === 'invalid'}
+									>
+										<span aria-hidden="true">{item.status === 'complete' ? '✓' : '·'}</span>
+										<strong>{item.label}</strong>
+									</div>
+								{/each}
+							</div>
+
+							{#if promptComposition.analysis.issues.length > 0}
+								<div class="prompt-issues" role="alert" aria-label="Prompt directions to correct">
+									{#each promptComposition.analysis.issues as issue (`${issue.code}-${issue.stageIndex ?? 'all'}-${issue.message}`)}
+										<span>{issue.message}</span>
+									{/each}
+								</div>
+							{/if}
+
+							<details class="exact-prompt">
+								<summary>
+									<span
+										><strong>Exact Seedance request</strong><small
+											>Review before approving spend</small
+										></span
+									>
+									<span class:warning={promptWordCount > 1000}>{promptWordCount} words</span>
+								</summary>
+								<div class="prompt-scroll">
+									<pre>{promptComposition.prompt}</pre>
+								</div>
+								<p>
+									Output settings stay in the controls below; the prompt carries only creative
+									direction. Aim below 1,000 English words.
+								</p>
+							</details>
+
+							{#if !draft.advancedPromptEnabled}
+								<button class="advanced-toggle" type="button" onclick={enableAdvancedPrompt}
+									>Edit exact prompt instead</button
+								>
+							{/if}
+
+							{#if collaborationState.conflicts.length > 0}
+								<div class="conflict-cue" role="alert">
+									<div>
+										<strong>Merged wording needs a quick review</strong>
+										<span
+											>Offline and shared edits met in {collaborationState.conflicts.join(' and ')}.
+											The merged proposal is saved; no production decision changed.</span
+										>
+									</div>
+									<button
+										type="button"
+										onclick={() => {
+											collaboration?.acknowledgeConflicts();
+											collaborationState = collaboration?.state ?? collaborationState;
+										}}>Review complete</button
+									>
+								</div>
+							{/if}
+						</div>
+					{:else}
+						<div class="reference-stack" role="tabpanel">
+							{#each draft.references as reference (reference.id)}
+								<article class="reference-card">
+									<div class="reference-title">
+										<span class="file-type">{reference.kind}</span>
+										<div>
+											<strong>{reference.name}</strong><small>{reference.sourceLabel}</small>
+										</div>
+									</div>
+									<div class="reference-meta">
+										<span>{reference.rights.ownership}</span><span
+											>{reference.rights.territory}</span
+										>
+									</div>
+									<label
+										>Rights basis<select
+											aria-label={`Rights basis for ${reference.name}`}
+											value={reference.rights.ownership}
+											onchange={(event) =>
+												setReferenceOwnership(
+													reference.id,
+													event.currentTarget.value as 'owned' | 'licensed' | 'pending'
+												)}
+										>
+											<option value="pending">Choose…</option>
+											<option value="owned">Owned by us</option>
+											<option value="licensed">Licensed for use</option>
+										</select></label
+									>
+									<label class="check-row"
+										><input
+											type="checkbox"
+											checked={referenceRightsAreComplete(reference)}
+											disabled={reference.rights.ownership === 'pending'}
+											onchange={(event) =>
+												setReferenceClearance(reference.id, event.currentTarget.checked)}
+										/><span
+											><strong>Worldwide use & provider processing cleared</strong><small
+												>Trademark, likeness, voice, territory, and disclosure</small
+											></span
+										></label
+									>
+								</article>
+							{/each}
+							<Button variant="secondary" size="sm" onclick={addReferenceSlot}
+								>+ Add reference slot</Button
+							>
+						</div>
+					{/if}
+				</section>
+
+				<section class="panel stage-panel" aria-labelledby="candidate-heading">
+					<div class="panel-heading">
+						<div>
+							<span class="step-number">02</span>
+							<h2 id="candidate-heading">Candidate monitor</h2>
+						</div>
+						{#if job}<GenerationStatus state={job.status} />{:else}<Badge
+								>Awaiting {generationMode === 'fixture' ? 'fixture' : 'generation'}</Badge
+							>{/if}
+					</div>
+
+					<div class="candidate-frame" aria-label="Generation candidate preview">
+						{#if candidateReady && job?.deliveryArtifact}
+							<video
+								controls
+								muted
+								preload="metadata"
+								src={job.deliveryArtifact.mediaUrl}
+								aria-label="Measured generation delivery candidate"
+							></video>
+							<div class="timecode">
+								<span>MEASURED DELIVERY · QC PASSED</span><span
+									>{(job.deliveryArtifact.byteLength / 1_000_000).toFixed(1)} MB</span
+								>
+							</div>
+						{:else}
+							<div class="frame-grid"></div>
+							<div class="signal signal-one"></div>
+							<div class="signal signal-two"></div>
+							<div class="channel-ident" aria-hidden="true">
+								<span>THE AI</span><strong>MUSIC VIDEO</strong><span>CHANNEL</span>
+							</div>
+							<div class="timecode">
+								<span>PREVIEW PLACEHOLDER</span><span>MEDIA NOT READY</span>
+							</div>
+						{/if}
+					</div>
+
+					{#if !candidateReady}
+						<div class="transport" aria-label="Candidate controls">
+							<button class="play" aria-label="Candidate preview locked" disabled
+								>Preview locked</button
+							>
+						</div>
+					{/if}
+
+					<div class="spec-row" aria-label="Output specification">
+						<label
+							>Resolution<select bind:value={draft.resolution}
+								><option value="1080p">1080p · 10-bit raw</option></select
+							></label
+						>
+						<label
+							>Frame<select bind:value={draft.aspectRatio}
+								><option value="16:9">16:9 · landscape</option></select
+							></label
+						>
+						<div class="duration-control">
+							<div><span>Duration</span><output>{draft.durationSeconds} seconds</output></div>
+							<input
+								type="range"
+								min={MIN_STUDIO_DURATION_SECONDS}
+								max={MAX_STUDIO_DURATION_SECONDS}
+								step="1"
+								value={draft.durationSeconds}
+								oninput={(event) => setDuration(Number(event.currentTarget.value))}
+								aria-label="Bumper duration in seconds"
+							/>
+							<div class="duration-presets" aria-label="Duration presets">
+								{#each [8, 12, 15, 20, 30] as seconds (seconds)}
+									<button
+										type="button"
+										class:active={draft.durationSeconds === seconds}
+										onclick={() => setDuration(seconds)}
+										>{seconds === 30 ? 'MAX · 30s' : `${seconds}s`}</button
+									>
+								{/each}
+							</div>
+							<small>
+								{draft.durationSeconds === 30
+									? 'Maximum Seedance 2.5 bumper length selected.'
+									: 'Every whole second from 8 through 30 is supported.'}
+							</small>
+						</div>
+					</div>
+
+					<div class="timeline" aria-label={`${draft.durationSeconds} second pacing map`}>
+						{#if promptStages.length > 0}
+							<div class="timeline-stages">
+								{#each promptStages as stage, index (`${stage.startSeconds}-${stage.endSeconds}-${stage.direction}`)}
+									<div
+										class={`stage-tone-${(index % 3) + 1}`}
+										style={`flex: ${Math.max(stage.endSeconds - stage.startSeconds, 1)}`}
+									>
+										<span>{stage.startSeconds}–{stage.endSeconds}s</span>
+										<strong>{stage.direction}</strong>
+									</div>
+								{/each}
+							</div>
+						{:else}
+							<p class="timeline-empty">
+								Add consecutive timing ranges in Prompt to map the pacing.
+							</p>
+						{/if}
+					</div>
+				</section>
+
+				<aside class="panel launch-panel" aria-labelledby="launch-heading">
+					<div class="panel-heading">
+						<div>
+							<span class="step-number">03</span>
+							<h2 id="launch-heading">Generate</h2>
+						</div>
+					</div>
+					<div class="mode-card">
+						<div>
+							<span class="mode-light" class:locked={generationAvailability?.realSpendLocked}
+							></span><strong
+								>{generationMode === 'live'
+									? 'Cloudflare live mode'
+									: generationMode === 'fixture'
+										? 'Fixture mode'
+										: 'Reading generation mode'}</strong
+							>
+						</div>
+						<Badge
+							status={generationAvailability?.realSpendLocked && !isFixtureMode ? 'error' : 'info'}
+							>{generationMode === 'live'
+								? generationAvailability?.realSpendLocked
+									? 'Misconfigured'
+									: 'Server validated'
+								: 'No credential'}</Badge
+						>
+						<p>
+							{generationMode === 'live'
+								? generationAvailability?.realSpendLocked
+									? 'Live generation is locked. Server-side spend, pricing, storage, and queue configuration must all be ready.'
+									: 'Submits this exact revision to the live provider workflow after explicit maximum-spend approval.'
+								: 'Exercises the complete workflow without contacting a media provider.'}
+						</p>
+					</div>
+					<div class="quote">
+						<div>
+							<span>{isFixtureMode ? 'Estimated spend' : 'Approved maximum'}</span><strong
+								>{isFixtureMode ? '$0.00' : approvedSpendLabel}</strong
+							>
+						</div>
+						<div>
+							<span>Provider credential</span><strong
+								>{generationMode === 'live' ? 'Validated at execution' : 'Not configured'}</strong
+							>
+						</div>
+						<div>
+							<span>Real API spend</span><strong
+								class:locked={generationAvailability?.realSpendLocked || isFixtureMode}
+								>{generationMode === 'live' && !generationAvailability?.realSpendLocked
+									? 'Explicit approval required'
+									: generationMode === 'live'
+										? 'Locked · misconfigured'
+										: 'Locked'}</strong
+							>
+						</div>
+					</div>
+					<details class="launch-request">
+						<summary>
+							<span
+								><strong>Exact request</strong><small>Seedance 2.5 · {draft.durationSeconds}s</small
+								></span
+							>
+							<span class:ready={promptComposition.analysis.ready}
+								>{promptComposition.analysis.ready ? 'Ready' : 'Needs direction'}</span
+							>
+						</summary>
+						<div class="prompt-scroll">
+							<pre>{promptComposition.prompt}</pre>
+						</div>
+						<button type="button" onclick={() => (section = 'direction')}
+							>Edit prompt direction</button
+						>
+					</details>
+					{#if generationMode === 'live' && !generationAvailability?.realSpendLocked}
+						<label class="live-spend-field" for="approved-max-usd">
+							<span>Maximum approved spend · USD</span>
+							<input
+								id="approved-max-usd"
+								type="number"
+								min="0.01"
+								max={generationAvailability?.spendCeilingUsd}
+								step="0.01"
+								bind:value={approvedMaxUsd}
+							/>
+							<small>This is a hard ceiling for this request, not a quoted final cost.</small>
+						</label>
+					{/if}
+					<label class="spend-approval"
+						><input
+							type="checkbox"
+							checked={spendApproved}
+							disabled={!generationReady || !promptComposition.analysis.ready}
+							onchange={(event) => setSpendApproval(event.currentTarget.checked)}
+						/><span
+							><strong
+								>{isFixtureMode
+									? 'I approve one $0 fixture generation'
+									: `I approve up to ${approvedSpendLabel} for one live generation`}</strong
+							><small
+								>This approval covers this exact brief revision and output specification.</small
+							></span
+						></label
+					>
+					<Button
+						size="lg"
+						class="launch-button"
+						disabled={!briefReady ||
+							!spendApproved ||
+							busy ||
+							saveState !== 'saved' ||
+							!generationReady}
+						onclick={() => submitGeneration(false)}
+						>{busy
+							? 'Working…'
+							: isFixtureMode
+								? 'Create fixture candidate · $0'
+								: generationAvailability?.realSpendLocked
+									? 'Live generation locked'
+									: 'Create live candidate'}</Button
+					>
+					{#if isFixtureMode}
+						<Button
+							variant="ghost"
+							size="sm"
+							disabled={!briefReady || !spendApproved || busy}
+							onclick={() => submitGeneration(true)}>Test response-unknown recovery</Button
+						>
+					{/if}
+
+					{#if job}
+						<div class="job-card" aria-live="polite">
+							<div><span>Current job</span><GenerationStatus state={job.status} /></div>
+							<code>{job.id}</code>
+							{#if showRecovery}<p class="warning-copy">
+									The request may have reached the provider. The Studio will inspect it and will not
+									retry automatically.
+								</p>
+								{#if isFixtureMode}<Button
+										variant="secondary"
+										size="sm"
+										onclick={reconcileUnknown}
+										disabled={busy}>Find original job</Button
+									>{/if}
+							{:else if !['ready_for_review', 'cancelled', 'failed', 'expired'].includes(job.status)}<Button
+									variant="secondary"
+									size="sm"
+									onclick={checkProgress}
+									disabled={busy}>Check progress</Button
+								>{/if}
+							{#if canCancel}<Button variant="ghost" size="sm" onclick={cancelJob} disabled={busy}
+									>Cancel queued generation</Button
+								>{/if}
+						</div>
+					{/if}
+					<div class="recovery-summary">
+						<span>Restart recovery</span><strong
+							>{recovery.submissionUnknown === 0
+								? 'Clear'
+								: `${recovery.submissionUnknown} needs review`}</strong
+						>
+					</div>
+				</aside>
+			</div>
+
+			<section class="review-grid" aria-label="Candidate review and handoff">
+				<article class="panel review-card">
+					<div class="panel-heading">
+						<div>
+							<span class="step-number">04</span>
+							<h2>Quality control</h2>
+						</div>
+						<Badge status={qcPassed ? 'success' : 'pending'}
+							>{qcPassed ? 'Passed' : 'Waiting'}</Badge
+						>
+					</div>
+					<ul class="qc-list">
+						{#each qcChecks as check (check.label)}<li class:passed={check.passed}>
+								<span>{check.passed ? '✓' : '·'}</span>{check.label}
+							</li>{/each}
+					</ul>
+					<p class="fine-print">
+						Raw 1080p output is preserved; the delivery master is separately finished to the channel
+						profile.
+					</p>
+				</article>
+
+				<article class="panel review-card">
+					<div class="panel-heading">
+						<div>
+							<span class="step-number">05</span>
+							<h2>Human decision</h2>
+						</div>
+						<Badge
+							status={reviewState === 'approved'
+								? 'success'
+								: reviewState === 'rejected'
+									? 'error'
+									: 'default'}
+							>{reviewState === 'approved'
+								? 'Approved'
+								: reviewState === 'rejected'
+									? 'Rejected'
+									: 'Required'}</Badge
+						>
+					</div>
+					<p>Review brand fit, rights, channel suitability, and the exact output digest.</p>
+					<div class="decision-actions">
+						<Button
+							variant="success"
+							disabled={!qcPassed || busy}
+							onclick={() => decideCandidate('approve')}>Approve exact candidate</Button
+						><Button
+							variant="danger"
+							disabled={!qcPassed || busy}
+							onclick={() => decideCandidate('reject')}>Reject</Button
+						>
+					</div>
+					<p class="fine-print">
+						Any byte-changing edit invalidates this decision and creates a successor version.
+					</p>
+				</article>
+
+				<article class="panel review-card ric-card">
+					<div class="panel-heading">
+						<div>
+							<span class="step-number">06</span>
+							<h2>RIC handoff</h2>
+						</div>
+						<Badge
+							status={handoffState === 'visible'
+								? 'success'
+								: handoffState === 'error'
+									? 'error'
+									: 'default'}
+							>{handoffState === 'visible'
+								? 'Visible'
+								: handoffState === 'sending'
+									? 'Sending'
+									: 'Not sent'}</Badge
+						>
+					</div>
+					<p>Register the approved master as a team asset for Showrunner visibility.</p>
+					<div class="handoff-path">
+						<span>Studio custody</span><i>→</i><span>RIC</span><i>→</i><span>Showrunner</span>
+					</div>
+					<Button disabled={handoffState !== 'ready' || busy} onclick={handoffToRic}
+						>{handoffState === 'sending'
+							? 'Handing off…'
+							: handoffState === 'visible'
+								? 'Candidate visible'
+								: 'Hand off approved master'}</Button
+					>
+					<p class="fine-print">Registration never schedules or airs the bumper.</p>
+				</article>
+			</section>
+
+			<footer>
+				<span><i></i> Foundation online · 127.0.0.1:5176</span><span
+					>{generationMode === 'live'
+						? generationAvailability?.realSpendLocked
+							? 'Live mode · spend locked by server configuration'
+							: `Live mode · explicit ${approvedSpendLabel} maximum required`
+						: 'Fixture mode · real provider locked'} · {persistenceMode === 'host-sqlite'
+						? 'host SQLite journal active'
+						: persistenceMode === 'browser-indexeddb'
+							? 'browser journal active'
+							: 'journal unavailable'}</span
+				>
+			</footer>
+		</main>
+
+		<div class="sr-only" aria-live="polite">{announcement}</div>
+	</div>
+{/if}
 
 <style>
 	:global(body) {
@@ -1892,10 +2886,9 @@
 	}
 	.exact-prompt pre,
 	.launch-request pre {
-		max-height: 16rem;
 		margin: 0;
 		padding: 0.75rem;
-		overflow: auto;
+		overflow: visible;
 		border-top: 1px solid #26232b;
 		white-space: pre-wrap;
 		color: #c9c4ce;
@@ -1904,6 +2897,9 @@
 			SFMono-Regular,
 			Menlo,
 			monospace;
+	}
+	.prompt-scroll {
+		max-width: 100%;
 	}
 	.exact-prompt p {
 		margin: 0;
@@ -2609,6 +3605,640 @@
 			flex-direction: column;
 			align-items: flex-start;
 			gap: 0.4rem;
+		}
+	}
+	.focus-shell {
+		min-height: 100vh;
+		background: #08080b;
+		color: #f7f5fa;
+		font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+	}
+	.focus-header {
+		position: sticky;
+		top: 0;
+		z-index: 20;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		min-height: 64px;
+		padding: 0.6rem max(1rem, calc((100vw - 880px) / 2));
+		border-bottom: 1px solid #25242b;
+		background: rgba(8, 8, 11, 0.94);
+		backdrop-filter: blur(18px);
+	}
+	.focus-brand,
+	.focus-actions {
+		display: flex;
+		align-items: center;
+		gap: 0.7rem;
+	}
+	.focus-brand {
+		color: inherit;
+		font-size: 1rem;
+		text-decoration: none;
+	}
+	.focus-brand > span {
+		display: grid;
+		place-items: center;
+		width: 40px;
+		height: 40px;
+		border-radius: 12px;
+		background: #c9ff4a;
+		color: #090b07;
+		font-weight: 900;
+	}
+	.save-state {
+		color: #a7d9bc;
+		font-size: 0.875rem;
+	}
+	.save-state.error {
+		color: #ff9fac;
+	}
+	.share-button,
+	.share-status button,
+	.episode-bar button,
+	.episode-bar a,
+	.quiet-button,
+	.system-details button,
+	.reference-tile details button {
+		min-height: 44px;
+		border: 1px solid #42404a;
+		border-radius: 10px;
+		background: #17161b;
+		color: #f7f5fa;
+		padding: 0.65rem 0.9rem;
+		font-size: 0.875rem;
+		font-weight: 700;
+		cursor: pointer;
+	}
+	.focus-main {
+		width: min(100% - 2rem, 880px);
+		margin: 0 auto;
+		padding: 1.25rem 0 3rem;
+	}
+	.share-status {
+		display: flex;
+		align-items: center;
+		gap: 0.65rem;
+		min-height: 48px;
+		padding: 0.4rem 0;
+		color: #aaa6b0;
+	}
+	.share-status > span {
+		width: 10px;
+		height: 10px;
+		border-radius: 50%;
+		background: #f4c95d;
+	}
+	.share-status.connected > span {
+		background: #58d995;
+	}
+	.share-status p {
+		display: flex;
+		gap: 0.45rem;
+		margin: 0;
+		font-size: 0.875rem;
+	}
+	.share-status strong {
+		color: #f7f5fa;
+	}
+	.share-status button {
+		margin-left: auto;
+	}
+	.share-message {
+		margin: 0 0 0.7rem;
+		color: #c6c1cc;
+		font-size: 0.875rem;
+	}
+	.focus-intro {
+		padding: 2rem 0 1.4rem;
+		text-align: center;
+	}
+	.kind-switch {
+		display: inline-grid;
+		grid-template-columns: 1fr 1fr;
+		padding: 4px;
+		border: 1px solid #34323a;
+		border-radius: 14px;
+		background: #111115;
+	}
+	.kind-switch button {
+		min-width: 132px;
+		min-height: 44px;
+		border: 0;
+		border-radius: 10px;
+		background: transparent;
+		color: #aaa6b0;
+		font-size: 0.94rem;
+		font-weight: 750;
+		cursor: pointer;
+	}
+	.kind-switch button.active {
+		background: #f2f0f5;
+		color: #121117;
+	}
+	.focus-intro h1 {
+		margin: 1.1rem 0 0.45rem;
+		font-size: clamp(2rem, 6vw, 3.3rem);
+		letter-spacing: -0.055em;
+	}
+	.focus-intro p {
+		margin: 0;
+		color: #aaa6b0;
+		font-size: 1rem;
+		line-height: 1.55;
+	}
+	.episode-bar,
+	.creative-card,
+	.review-flow {
+		border: 1px solid #2e2c34;
+		border-radius: 18px;
+		background: #101014;
+		box-shadow: 0 18px 70px rgba(0, 0, 0, 0.28);
+	}
+	.episode-bar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
+		margin-bottom: 1rem;
+		padding: 0.85rem;
+	}
+	.episode-bar > div {
+		min-width: 0;
+	}
+	.episode-bar > div > span {
+		display: block;
+		color: #8b8691;
+		font-size: 0.75rem;
+		font-weight: 800;
+		letter-spacing: 0.1em;
+	}
+	.episode-bar input {
+		border: 0;
+		background: transparent;
+		padding: 0.25rem 0;
+		font-size: 1rem;
+		font-weight: 750;
+	}
+	.episode-bar nav {
+		display: flex;
+		gap: 0.45rem;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+	}
+	.episode-bar a {
+		display: grid;
+		place-items: center;
+		min-width: 70px;
+		text-decoration: none;
+	}
+	.episode-bar a.active {
+		border-color: #c9ff4a;
+		color: #dfff8d;
+	}
+	.creative-card {
+		padding: clamp(1rem, 3vw, 1.5rem);
+	}
+	.focus-preview {
+		position: relative;
+		display: grid;
+		place-items: center;
+		aspect-ratio: 16/9;
+		overflow: hidden;
+		border: 1px solid #3a3542;
+		border-radius: 14px;
+		background: radial-gradient(circle at 50% 45%, #4f1c97, #190b31 34%, #060609 75%);
+	}
+	.focus-preview video {
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	.focus-preview > span {
+		position: absolute;
+		left: 1rem;
+		bottom: 0.75rem;
+		font-size: 0.75rem;
+		letter-spacing: 0.08em;
+	}
+	.preview-glow {
+		position: absolute;
+		width: 35%;
+		aspect-ratio: 1;
+		border: 1px solid rgba(201, 255, 74, 0.5);
+		border-radius: 50%;
+		box-shadow: 0 0 80px rgba(176, 85, 255, 0.45);
+	}
+	.focus-preview p {
+		position: relative;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 0.35rem;
+		margin: 0;
+	}
+	.focus-preview p strong {
+		font-size: clamp(1.4rem, 5vw, 2.8rem);
+		letter-spacing: 0.12em;
+	}
+	.focus-preview p span {
+		color: #dfff8d;
+		font-size: 0.9rem;
+	}
+	.main-prompt {
+		display: flex;
+		flex-direction: column;
+		gap: 0.55rem;
+		margin-top: 1.35rem;
+	}
+	.main-prompt > span {
+		font-size: 1.25rem;
+		font-weight: 800;
+	}
+	.focus-shell input,
+	.focus-shell textarea,
+	.focus-shell select {
+		width: 100%;
+		min-height: 44px;
+		border: 1px solid #3b3842;
+		border-radius: 10px;
+		background: #09090c;
+		color: #f7f5fa;
+		padding: 0.75rem;
+		font-size: 1rem;
+		line-height: 1.5;
+	}
+	.focus-shell textarea {
+		resize: vertical;
+	}
+	.focus-shell input:focus-visible,
+	.focus-shell textarea:focus-visible,
+	.focus-shell select:focus-visible,
+	.focus-shell button:focus-visible,
+	.focus-shell a:focus-visible,
+	.focus-shell summary:focus-visible {
+		outline: 3px solid #c9ff4a;
+		outline-offset: 3px;
+	}
+	.main-prompt small,
+	.section-heading p,
+	.direction-drawer small {
+		color: #9b96a1;
+		font-size: 0.875rem;
+		line-height: 1.5;
+	}
+	.reference-tray {
+		margin-top: 1.5rem;
+		padding-top: 1.3rem;
+		border-top: 1px solid #2d2b32;
+	}
+	.section-heading {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
+	}
+	.section-heading h2,
+	.section-heading p {
+		margin: 0;
+	}
+	.section-heading h2 {
+		font-size: 1.05rem;
+	}
+	.section-heading > span,
+	.section-heading > strong {
+		color: #dfff8d;
+		font-size: 0.95rem;
+	}
+	.upload-row {
+		display: grid;
+		grid-template-columns: minmax(150px, 0.35fr) 1fr;
+		gap: 0.65rem;
+		margin-top: 0.8rem;
+	}
+	.upload-row > label:first-child,
+	.drawer-fields label,
+	.create-panel > label {
+		display: flex;
+		flex-direction: column;
+		gap: 0.4rem;
+		color: #c6c1cc;
+		font-size: 0.875rem;
+		font-weight: 700;
+	}
+	.upload-button {
+		position: relative;
+		display: grid;
+		place-items: end stretch;
+		cursor: pointer;
+	}
+	.upload-button input {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		opacity: 0;
+	}
+	.upload-button span {
+		display: grid;
+		place-items: center;
+		min-height: 48px;
+		border: 1px dashed #686170;
+		border-radius: 10px;
+		color: #f0ecf4;
+		font-size: 0.95rem;
+		font-weight: 750;
+	}
+	.upload-button:focus-within span {
+		outline: 3px solid #c9ff4a;
+		outline-offset: 3px;
+	}
+	.reference-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+		gap: 0.7rem;
+		margin-top: 0.9rem;
+	}
+	.reference-tile {
+		overflow: hidden;
+		border: 1px solid #34313a;
+		border-radius: 12px;
+		background: #0b0b0e;
+	}
+	.reference-tile > img,
+	.reference-placeholder {
+		width: 100%;
+		aspect-ratio: 16/10;
+		object-fit: cover;
+		background: #211c29;
+	}
+	.reference-placeholder {
+		display: grid;
+		place-items: center;
+		color: #cdb8e8;
+		text-transform: uppercase;
+	}
+	.reference-tile > div:not(.reference-placeholder) {
+		display: flex;
+		flex-direction: column;
+		gap: 0.2rem;
+		padding: 0.65rem;
+	}
+	.reference-tile strong {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: 0.9rem;
+	}
+	.reference-tile span {
+		color: #9b96a1;
+		font-size: 0.82rem;
+		text-transform: capitalize;
+	}
+	.reference-role {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr);
+		align-items: center;
+		gap: 0.5rem;
+		margin-top: 0.35rem;
+	}
+	.reference-role select {
+		min-height: 44px;
+		padding-block: 0.45rem;
+		font-size: 0.875rem;
+	}
+	.rights-basis {
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+		margin-bottom: 0.75rem;
+		font-size: 0.875rem;
+		font-weight: 700;
+	}
+	.reference-tile details {
+		border-top: 1px solid #2c2931;
+		padding: 0.65rem;
+	}
+	.reference-tile summary {
+		min-height: 44px;
+		cursor: pointer;
+		font-size: 0.875rem;
+		font-weight: 700;
+	}
+	.rights-check,
+	.focus-approval {
+		display: flex !important;
+		flex-direction: row !important;
+		align-items: flex-start;
+		gap: 0.7rem !important;
+	}
+	.rights-check input,
+	.focus-approval input {
+		width: 22px;
+		height: 22px;
+		min-height: 22px;
+		flex: none;
+		accent-color: #c9ff4a;
+	}
+	.direction-drawer,
+	.system-details {
+		margin-top: 1rem;
+		border: 1px solid #34313a;
+		border-radius: 12px;
+		background: #0b0b0e;
+	}
+	.direction-drawer > summary {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		min-height: 64px;
+		padding: 0.75rem 0.9rem;
+		cursor: pointer;
+		list-style: none;
+	}
+	.direction-drawer summary span:first-child {
+		display: flex;
+		flex-direction: column;
+		gap: 0.15rem;
+	}
+	.direction-drawer summary > span:last-child {
+		color: #9b96a1;
+		font-size: 0.82rem;
+	}
+	.drawer-fields {
+		display: flex;
+		flex-direction: column;
+		gap: 1rem;
+		padding: 0 0.9rem 1rem;
+	}
+	.two-fields {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 0.8rem;
+	}
+	.duration-field {
+		display: flex;
+		align-items: center;
+		gap: 0.45rem;
+		flex-wrap: wrap;
+		border: 0;
+		padding: 0;
+	}
+	.duration-field legend {
+		width: 100%;
+		margin-bottom: 0.35rem;
+		font-size: 0.875rem;
+		font-weight: 700;
+	}
+	.duration-field button {
+		min-width: 56px;
+		min-height: 44px;
+		border: 1px solid #44414b;
+		border-radius: 9px;
+		background: #17161b;
+		color: #ddd8e2;
+		font-size: 0.9rem;
+	}
+	.duration-field button.active {
+		border-color: #c9ff4a;
+		color: #dfff8d;
+	}
+	.duration-field span,
+	.locked-duration {
+		color: #9b96a1;
+		font-size: 0.875rem;
+	}
+	.focus-issues {
+		display: flex;
+		flex-direction: column;
+		gap: 0.4rem;
+		margin-top: 0.8rem;
+		padding: 0.8rem;
+		border: 1px solid rgba(255, 114, 132, 0.55);
+		border-radius: 10px;
+		background: rgba(255, 86, 108, 0.08);
+		color: #ffc0c9;
+		font-size: 0.875rem;
+		line-height: 1.45;
+	}
+	.create-panel,
+	.progress-card {
+		margin-top: 1rem;
+		padding: 1rem;
+		border: 1px solid rgba(201, 255, 74, 0.25);
+		border-radius: 12px;
+		background: rgba(201, 255, 74, 0.035);
+	}
+	.create-panel {
+		display: flex;
+		flex-direction: column;
+		gap: 0.85rem;
+	}
+	.focus-approval {
+		min-height: 44px;
+		cursor: pointer;
+	}
+	.focus-approval span {
+		font-size: 0.95rem;
+		font-weight: 700;
+	}
+	.progress-card {
+		display: flex;
+		align-items: center;
+		gap: 0.7rem;
+		flex-wrap: wrap;
+	}
+	.progress-card > div {
+		display: flex;
+		align-items: center;
+		gap: 0.6rem;
+		margin-right: auto;
+	}
+	.review-flow {
+		margin-top: 1rem;
+		padding: 1.2rem;
+	}
+	.review-flow > div:first-child,
+	.handoff-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.8rem;
+	}
+	.review-flow h2 {
+		margin: 0;
+	}
+	.review-flow ul {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 0.6rem;
+		padding: 0;
+		list-style: none;
+	}
+	.review-flow li {
+		display: flex;
+		gap: 0.45rem;
+		color: #9b96a1;
+		font-size: 0.875rem;
+	}
+	.review-flow li.passed {
+		color: #bdebcf;
+	}
+	.review-actions {
+		display: flex;
+		gap: 0.7rem;
+		flex-wrap: wrap;
+		margin: 1rem 0;
+	}
+	.system-details {
+		padding: 0.8rem 1rem;
+		color: #9b96a1;
+		font-size: 0.875rem;
+	}
+	.system-details summary {
+		min-height: 44px;
+		color: #c6c1cc;
+		font-weight: 700;
+		cursor: pointer;
+	}
+	.focus-main > footer {
+		color: #a8a3ad;
+		font-size: 0.875rem;
+	}
+	@media (max-width: 680px) {
+		.focus-header {
+			padding-inline: 0.75rem;
+		}
+		.save-state {
+			font-size: 0.78rem;
+		}
+		.focus-main {
+			width: min(100% - 1rem, 880px);
+		}
+		.episode-bar,
+		.episode-bar nav,
+		.share-status p {
+			align-items: flex-start;
+			flex-direction: column;
+		}
+		.upload-row,
+		.two-fields,
+		.review-flow ul {
+			grid-template-columns: 1fr;
+		}
+		.kind-switch {
+			width: 100%;
+		}
+		.kind-switch button {
+			min-width: 0;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.focus-shell * {
+			scroll-behavior: auto !important;
+			transition: none !important;
+			animation: none !important;
 		}
 	}
 </style>

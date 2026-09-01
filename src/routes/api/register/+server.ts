@@ -1,9 +1,17 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 
-import { authorizeResolvedPlatformAction, platformGuardResponse } from '$lib/auth/platform-guards';
+import {
+	authorizeResolvedPlatformAction,
+	platformGuardResponse,
+	requireSentinelActor
+} from '$lib/auth/platform-guards';
 import { CloudReviewError } from '$lib/server/generation/cloud-review';
 import { ControlPlaneConflictError } from '$lib/server/local-sqlite/errors';
 import { isResponse, requireLocalControlPlane } from '../local/_control-plane';
+import {
+	resolveStudioProjectAccess,
+	StudioProjectAccessError
+} from '$lib/server/studio-project-access';
 
 export const POST: RequestHandler = async (event) => {
 	try {
@@ -80,6 +88,17 @@ export const POST: RequestHandler = async (event) => {
 			return json({ ok: false, error_class: 'cloud_registration_unavailable' }, { status: 503 });
 		}
 		const evidence = await store.resolveReviewEvidence(jobId, tenantRef);
+		const projectActor = requireSentinelActor(event.locals.user);
+		const projectAccess = await resolveStudioProjectAccess({
+			resolver: event.locals.platformServices?.studioProjectAccess,
+			db: event.platform?.env.STUDIO_DB,
+			tenantRef,
+			projectId: evidence.projectId,
+			actorId: projectActor.id
+		});
+		if (!projectAccess.canEdit) {
+			return json({ ok: false, error_class: 'studio_project_edit_forbidden' }, { status: 403 });
+		}
 		const { actor, decision } = await authorizeResolvedPlatformAction({
 			actor: event.locals.user,
 			resolver: event.locals.platformServices?.authority,
@@ -132,6 +151,12 @@ export const POST: RequestHandler = async (event) => {
 			{ status: result.status === 'pending' ? 202 : 200 }
 		);
 	} catch (error) {
+		if (error instanceof StudioProjectAccessError) {
+			return json(
+				{ ok: false, error_class: error.errorClass, message: error.message },
+				{ status: error.status }
+			);
+		}
 		if (error instanceof CloudReviewError) {
 			return json(
 				{ ok: false, error_class: error.code, message: error.message },

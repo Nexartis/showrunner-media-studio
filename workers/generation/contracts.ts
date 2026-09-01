@@ -1,5 +1,5 @@
 import type {
-	GenerationSpec,
+	AdmittedGenerationSpec,
 	ProviderJobSnapshot,
 	ProviderSubmissionOutcome,
 	SubmissionContext
@@ -15,7 +15,7 @@ export interface GenerationQueueMessage {
 	idempotencyKey: string;
 	revisionSnapshotSha256: string;
 	approvedMaxUsd: number;
-	spec: GenerationSpec;
+	spec: AdmittedGenerationSpec;
 	submissionContext: SubmissionContext;
 }
 
@@ -29,6 +29,8 @@ export type GenerationFailureClass =
 	| 'd1_unavailable'
 	| 'workflow_dispatch_failed'
 	| 'live_provider_secret_missing'
+	| 'reference_delivery_misconfigured'
+	| 'reference_asset_unavailable'
 	| 'live_spend_ceiling_zero'
 	| 'approved_spend_invalid'
 	| 'provider_call_already_started'
@@ -114,6 +116,8 @@ export interface ProviderPollResult {
 export type { ProviderJobSnapshot, ProviderSubmissionOutcome };
 
 const JOB_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/u;
+const ASSET_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/u;
+const PROJECT_ID = /^[a-z0-9](?:[a-z0-9_-]{0,126}[a-z0-9])?$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
 const OUTPUT_RASTERS = new Set(['sd-480', 'hd-720', 'full-hd-1080']);
 const OUTPUT_RATIOS = new Set(['21:9', '16:9', '4:3', '1:1', '3:4', '9:16', 'source']);
@@ -122,10 +126,38 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function isGenerationSpec(value: unknown): value is GenerationSpec {
+function hasOnlyKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+	const allowed = new Set(keys);
+	return Object.keys(value).every((key) => allowed.has(key));
+}
+
+function isAdmittedImageReference(value: unknown): boolean {
+	return (
+		isRecord(value) &&
+		hasOnlyKeys(value, ['kind', 'assetId', 'projectId', 'sha256']) &&
+		value.kind === 'image' &&
+		typeof value.assetId === 'string' &&
+		ASSET_ID.test(value.assetId) &&
+		typeof value.projectId === 'string' &&
+		PROJECT_ID.test(value.projectId) &&
+		typeof value.sha256 === 'string' &&
+		SHA256.test(value.sha256)
+	);
+}
+
+function isGenerationSpec(value: unknown): value is AdmittedGenerationSpec {
 	if (!isRecord(value) || !isRecord(value.output)) return false;
 	const output = value.output;
 	if (
+		!hasOnlyKeys(output, [
+			'raster',
+			'aspectRatio',
+			'duration',
+			'container',
+			'generateAudio',
+			'watermark',
+			'returnLastFrame'
+		]) ||
 		typeof output.raster !== 'string' ||
 		!OUTPUT_RASTERS.has(output.raster) ||
 		typeof output.aspectRatio !== 'string' ||
@@ -142,13 +174,29 @@ function isGenerationSpec(value: unknown): value is GenerationSpec {
 		return false;
 	}
 	if (value.kind === 'text-to-video') {
-		return typeof value.prompt === 'string' && value.prompt.trim().length >= 20;
+		return (
+			hasOnlyKeys(value, ['kind', 'prompt', 'output']) &&
+			typeof value.prompt === 'string' &&
+			value.prompt.trim().length >= 20
+		);
 	}
-	if (value.kind === 'keyframe-to-video') return isRecord(value.openingFrame);
+	if (value.kind === 'keyframe-to-video') {
+		return (
+			hasOnlyKeys(value, ['kind', 'prompt', 'openingFrame', 'closingFrame', 'output']) &&
+			(value.prompt === undefined || typeof value.prompt === 'string') &&
+			isAdmittedImageReference(value.openingFrame) &&
+			(value.closingFrame === undefined || isAdmittedImageReference(value.closingFrame))
+		);
+	}
 	return (
 		value.kind === 'reference-to-video' &&
+		hasOnlyKeys(value, ['kind', 'intent', 'prompt', 'references', 'output']) &&
 		['create', 'edit', 'extend'].includes(String(value.intent)) &&
-		Array.isArray(value.references)
+		(value.prompt === undefined || typeof value.prompt === 'string') &&
+		Array.isArray(value.references) &&
+		value.references.length >= 1 &&
+		value.references.length <= 12 &&
+		value.references.every(isAdmittedImageReference)
 	);
 }
 

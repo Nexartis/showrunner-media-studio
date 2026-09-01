@@ -13,6 +13,12 @@ interface AssetRow {
 	output_sha256: string | null;
 }
 
+interface ReferenceAssetRow {
+	object_key: string;
+	sha256: string;
+	media_type: string;
+}
+
 interface CustodyMarker {
 	objectKey: string;
 	markerKey: string;
@@ -47,6 +53,40 @@ export default {
 		} catch {
 			return response(403, 'asset_capability_invalid', 'Asset capability is invalid or expired');
 		}
+		if (claims.v === 2) {
+			const reference = await env.STUDIO_DB.prepare(
+				`SELECT object_key, sha256, media_type FROM reference_assets
+				 WHERE tenant_ref = ? AND project_id = ? AND asset_id = ? LIMIT 1`
+			)
+				.bind(claims.tenantRef, claims.projectId, claims.assetId)
+				.first<ReferenceAssetRow>();
+			if (
+				!reference ||
+				reference.object_key !== claims.objectKey ||
+				reference.sha256 !== claims.sha256
+			) {
+				return response(404, 'asset_not_found', 'Asset is not available for this capability');
+			}
+			const object = await env.STUDIO_MEDIA.get(claims.objectKey, { range: request.headers });
+			if (!object?.body) return response(404, 'asset_not_found', 'Asset bytes are missing');
+			const headers = new Headers({
+				'accept-ranges': 'bytes',
+				'cache-control': 'private, max-age=60',
+				'content-security-policy': "default-src 'none'; sandbox",
+				'content-type': reference.media_type,
+				'x-content-type-options': 'nosniff',
+				'x-media-sha256': claims.sha256
+			});
+			headers.set('etag', object.httpEtag);
+			if (object.range) {
+				headers.set(
+					'content-range',
+					`bytes ${object.range.offset}-${object.range.end ?? object.range.offset + object.range.length - 1}/${object.size}`
+				);
+			}
+			return new Response(object.body, { status: object.range ? 206 : 200, headers });
+		}
+
 		const row = await env.STUDIO_DB.prepare(
 			`SELECT output_r2_key, output_marker_key, output_sha256
 			 FROM generation_jobs WHERE job_id = ? AND tenant_ref = ? LIMIT 1`

@@ -12,9 +12,14 @@ import {
 	cloudGenerationSpecDigest,
 	createCloudGenerationAdmissionService,
 	parseCloudGenerationSubmission,
+	resolveCloudGenerationReferences,
 	type CloudGenerationAdmissionService
 } from '$lib/server/generation/cloud-admission';
 import { isResponse, requireLocalControlPlane } from '../local/_control-plane';
+import {
+	resolveStudioProjectAccess,
+	StudioProjectAccessError
+} from '$lib/server/studio-project-access';
 
 import {
 	createFixtureJob,
@@ -89,7 +94,7 @@ export const GET: RequestHandler = async (event) => {
 	const { platform, locals } = event;
 	if (platform?.env.MEDIA_STUDIO_RUNTIME === 'cloudflare') {
 		try {
-			requireSentinelActor(locals.user);
+			const actor = requireSentinelActor(locals.user);
 			const environmentCeiling = Number(platform.env.MAX_DAILY_SPEND_USD);
 			const completionTokenPrice = Number(platform.env.SEEDANCE_USD_PER_MILLION_COMPLETION_TOKENS);
 			const configured = Boolean(
@@ -102,9 +107,19 @@ export const GET: RequestHandler = async (event) => {
 			);
 			const tenantRef =
 				locals.tenantRef ?? platform.env.MEDIA_STUDIO_TENANT_REF ?? 'musicvideoshow';
-			const jobs = platform.env.STUDIO_DB
-				? await new D1CloudGenerationAdmissionStore(platform.env.STUDIO_DB).listJobs(tenantRef)
-				: [];
+			const projectId = event.url.searchParams.get('projectId')?.trim() ?? '';
+			if (!platform.env.STUDIO_DB || !projectId)
+				return apiError('studio_project_required', 'Choose a project first.', requestId(), 400);
+			await resolveStudioProjectAccess({
+				resolver: locals.platformServices?.studioProjectAccess,
+				db: platform.env.STUDIO_DB,
+				tenantRef,
+				projectId,
+				actorId: actor.id
+			});
+			const jobs = (
+				await new D1CloudGenerationAdmissionStore(platform.env.STUDIO_DB).listJobs(tenantRef)
+			).filter((job) => job.projectId === projectId);
 			return apiOk(
 				{
 					mode: 'live',
@@ -142,26 +157,49 @@ export const POST: RequestHandler = async (event) => {
 	try {
 		const body = await request.json();
 		if (typeof body === 'object' && body !== null && 'mode' in body && body.mode === 'live') {
-			const submission = parseCloudGenerationSubmission(body);
+			let submission = parseCloudGenerationSubmission(body);
+			const service = cloudService({
+				platform,
+				locals,
+				approvedMaxUsd: submission.spendApproval.amountUsd
+			});
+			const actor = requireSentinelActor(locals.user);
+			const tenantRef =
+				locals.tenantRef ?? platform?.env.MEDIA_STUDIO_TENANT_REF ?? 'musicvideoshow';
+			const projectAccess = await resolveStudioProjectAccess({
+				resolver: locals.platformServices?.studioProjectAccess,
+				db: platform?.env.STUDIO_DB,
+				tenantRef,
+				projectId: submission.projectId,
+				actorId: actor.id
+			});
+			if (!projectAccess.canEdit)
+				throw new StudioProjectAccessError(
+					'studio_project_edit_forbidden',
+					403,
+					'Editor access is required to generate media'
+				);
+			submission = await resolveCloudGenerationReferences({
+				submission,
+				db: platform?.env.STUDIO_DB,
+				projectAccessResolver: locals.platformServices?.studioProjectAccess,
+				tenantRef,
+				actorId: actor.id
+			});
 			const specDigest = await cloudGenerationSpecDigest(submission);
-			const { actor, decision } = await authorizeResolvedPlatformAction({
+			const { decision } = await authorizeResolvedPlatformAction({
 				actor: locals.user,
 				resolver: locals.platformServices?.authority,
 				action: 'media-studio.generate',
 				riskClasses: ['openWorld', 'egress'],
 				resource: { kind: 'generation-spec-sha256', digest: specDigest }
 			});
-			const service = cloudService({
-				platform,
-				locals,
-				approvedMaxUsd: submission.spendApproval.amountUsd
-			});
 			const admitted = await service.admit({
 				submission,
 				specDigest,
 				actorId: actor.id,
 				authorityDecisionId: decision.decisionId,
-				tenantRef: locals.tenantRef ?? platform?.env.MEDIA_STUDIO_TENANT_REF ?? 'musicvideoshow'
+				tenantRef
 			});
 			return apiOk(
 				{
@@ -206,6 +244,9 @@ export const POST: RequestHandler = async (event) => {
 			{ status: job.status === 'submission_unknown' ? 202 : 201 }
 		);
 	} catch (error) {
+		if (error instanceof StudioProjectAccessError) {
+			return apiError(error.errorClass, error.message, id, error.status);
+		}
 		if (error instanceof CloudGenerationError) {
 			return apiError(error.code, error.message, id, error.status);
 		}

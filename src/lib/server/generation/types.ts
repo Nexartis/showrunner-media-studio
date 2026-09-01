@@ -41,6 +41,18 @@ export interface AudioGenerationReference {
 export type GenerationReference =
 	ImageGenerationReference | VideoGenerationReference | AudioGenerationReference;
 
+/**
+ * Durable reference identity admitted by the control plane. Delivery URLs are
+ * deliberately absent: the generation Worker materializes a short-lived
+ * capability from D1 immediately before provider submission.
+ */
+export interface AdmittedImageGenerationReference {
+	kind: 'image';
+	assetId: string;
+	projectId: string;
+	sha256: string;
+}
+
 export interface GenerationOutputSpec {
 	raster: RasterPreset;
 	aspectRatio: AspectRatio;
@@ -75,6 +87,23 @@ export interface ReferenceGenerationSpec extends GenerationSpecBase {
 }
 
 export type GenerationSpec = TextGenerationSpec | KeyframeGenerationSpec | ReferenceGenerationSpec;
+
+export interface AdmittedKeyframeGenerationSpec extends GenerationSpecBase {
+	kind: 'keyframe-to-video';
+	prompt?: string;
+	openingFrame: AdmittedImageGenerationReference;
+	closingFrame?: AdmittedImageGenerationReference;
+}
+
+export interface AdmittedReferenceGenerationSpec extends GenerationSpecBase {
+	kind: 'reference-to-video';
+	intent: 'create' | 'edit' | 'extend';
+	prompt?: string;
+	references: AdmittedImageGenerationReference[];
+}
+
+export type AdmittedGenerationSpec =
+	TextGenerationSpec | AdmittedKeyframeGenerationSpec | AdmittedReferenceGenerationSpec;
 
 export interface SubmissionContext {
 	safetyIdentifier: string;

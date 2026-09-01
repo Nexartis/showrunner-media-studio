@@ -8,6 +8,7 @@ import {
 	assertSafeProjectBundle,
 	localProjectPayloadSha256,
 	type LocalProjectArtifactBundle,
+	type LocalReferenceArtifactBundle,
 	type LocalProjectBundlePayload,
 	type LocalProjectBundleV1
 } from './project-bundle.ts';
@@ -129,6 +130,18 @@ const TABLE_COLUMNS = {
 		'authority_decision_id',
 		'status',
 		'created_at'
+	],
+	reference_assets: [
+		'id',
+		'project_id',
+		'sha256',
+		'byte_length',
+		'media_type',
+		'width',
+		'height',
+		'private_locator',
+		'created_by',
+		'created_at'
 	]
 } as const;
 
@@ -173,6 +186,33 @@ export function exportLocalProjectBundle(input: {
 		delete sanitized.private_locator;
 		return sanitized;
 	});
+	const referenceAssets = rows(
+		input.database,
+		'SELECT * FROM reference_assets WHERE project_id = ? ORDER BY created_at',
+		input.projectId
+	);
+	const referenceArtifacts: LocalReferenceArtifactBundle[] = referenceAssets.map((row) => {
+		const artifactRoot = resolve(input.artifactRoot);
+		const privateLocator = resolve(String(row.private_locator));
+		if (!privateLocator.startsWith(`${artifactRoot}${sep}`))
+			throw new Error('project_artifact_locator_invalid');
+		const mediaType = row.media_type as 'image/png' | 'image/jpeg';
+		const extension = mediaType === 'image/png' ? 'png' : 'jpg';
+		const bytes = readFileSync(privateLocator);
+		return {
+			path: `references/${String(row.id)}.${extension}`,
+			assetId: String(row.id),
+			sha256: String(row.sha256),
+			byteLength: Number(row.byte_length),
+			mediaType,
+			base64: bytes.toString('base64')
+		};
+	});
+	const sanitizedReferenceAssets = referenceAssets.map((row) => {
+		const sanitized = { ...row };
+		delete sanitized.private_locator;
+		return sanitized;
+	});
 	const payload: LocalProjectBundlePayload = {
 		project,
 		projectSpecs: rows(
@@ -198,6 +238,8 @@ export function exportLocalProjectBundle(input: {
 		approvals: relatedRows(input.database, 'fixture_approvals', 'job_id', jobIds),
 		receipts: relatedRows(input.database, 'fixture_receipts', 'job_id', jobIds),
 		handoffs: relatedRows(input.database, 'fixture_handoffs', 'job_id', jobIds),
+		referenceAssets: sanitizedReferenceAssets,
+		referenceArtifacts,
 		artifacts
 	};
 	return {
@@ -222,14 +264,6 @@ export function importLocalProjectBundle(input: {
 		throw new Error('project_import_would_overwrite');
 	}
 	const payload = input.bundle.payload;
-	const jobIds = new Set(payload.fixtureJobs.map((row) => String(row.id)));
-	if (
-		payload.fixtureJobs.some((row) => row.project_id !== input.bundle.projectId) ||
-		payload.fixtureSpecs.some((row) => !jobIds.has(String(row.job_id))) ||
-		payload.artifacts.some((artifact) => !jobIds.has(artifact.jobId))
-	) {
-		throw new Error('project_bundle_relationship_invalid');
-	}
 
 	const stageRoot = join(input.artifactRoot, `.import-${randomUUID()}`);
 	const movedRoots: string[] = [];
@@ -241,9 +275,22 @@ export function importLocalProjectBundle(input: {
 			mkdirSync(dirname(stagePath), { recursive: true, mode: 0o700 });
 			writeFileSync(stagePath, Buffer.from(artifact.base64, 'base64'), { mode: 0o600 });
 		}
+		for (const artifact of payload.referenceArtifacts) {
+			const extension = artifact.mediaType === 'image/png' ? 'png' : 'jpg';
+			const stagePath = join(stageRoot, 'references', `${artifact.assetId}.${extension}`);
+			mkdirSync(dirname(stagePath), { recursive: true, mode: 0o700 });
+			writeFileSync(stagePath, Buffer.from(artifact.base64, 'base64'), { mode: 0o600 });
+		}
 		for (const jobId of new Set(payload.artifacts.map((artifact) => artifact.jobId))) {
 			const destinationRoot = join(input.artifactRoot, jobId);
 			renameSync(join(stageRoot, jobId), destinationRoot);
+			movedRoots.push(destinationRoot);
+		}
+		if (payload.referenceArtifacts.length > 0) {
+			const destinationRoot = join(input.artifactRoot, 'references', input.bundle.projectId);
+			if (existsSync(destinationRoot)) throw new Error('project_import_would_overwrite');
+			mkdirSync(dirname(destinationRoot), { recursive: true, mode: 0o700 });
+			renameSync(join(stageRoot, 'references'), destinationRoot);
 			movedRoots.push(destinationRoot);
 		}
 
@@ -267,9 +314,25 @@ export function importLocalProjectBundle(input: {
 				insertRows(input.database, 'fixture_approvals', payload.approvals);
 				insertRows(input.database, 'fixture_handoffs', payload.handoffs);
 				insertRows(input.database, 'fixture_receipts', payload.receipts);
+				insertRows(
+					input.database,
+					'reference_assets',
+					payload.referenceAssets.map((row) => ({
+						...row,
+						private_locator: join(
+							input.artifactRoot,
+							'references',
+							input.bundle.projectId,
+							`${String(row.id)}.${row.media_type === 'image/png' ? 'png' : 'jpg'}`
+						)
+					}))
+				);
 			})
 			.immediate();
-		return { projectId: input.bundle.projectId, artifactCount: payload.artifacts.length };
+		return {
+			projectId: input.bundle.projectId,
+			artifactCount: payload.artifacts.length + payload.referenceArtifacts.length
+		};
 	} catch (error) {
 		for (const root of movedRoots) rmSync(root, { recursive: true, force: true });
 		throw error;
