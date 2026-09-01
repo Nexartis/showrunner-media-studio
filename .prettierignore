@@ -1,0 +1,16 @@
+.codesearch.db
+.media-studio
+.serena
+.sidecar
+.svelte-kit
+.wrangler
+build
+coverage
+dist
+dist-ci
+node_modules
+playwright-report
+pnpm-lock.yaml
+test-results
+worker-configuration.d.ts
+workers/generation/worker-configuration.d.ts

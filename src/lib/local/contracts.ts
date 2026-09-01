@@ -1,0 +1,147 @@
+export type ReferenceKind = 'image' | 'video' | 'audio';
+
+export interface ReferenceRights {
+	ownership: 'owned' | 'licensed' | 'pending';
+	territory: 'worldwide' | 'restricted';
+	expiresAt?: string;
+	trademarkCleared: boolean;
+	likenessCleared: boolean;
+	voiceCleared: boolean;
+	providerDisclosureAllowed: boolean;
+}
+
+export interface StudioReference {
+	id: string;
+	kind: ReferenceKind;
+	name: string;
+	sourceLabel: string;
+	rights: ReferenceRights;
+}
+
+export interface StudioDraft {
+	id: string;
+	revision: number;
+	projectName: string;
+	purpose: string;
+	brief: string;
+	prompt: string;
+	negativeConstraints: string;
+	timingBeats: string;
+	resolution: '1080p';
+	aspectRatio: '16:9';
+	durationSeconds: 8 | 10 | 12;
+	references: StudioReference[];
+	createdAt: string;
+	updatedAt: string;
+}
+
+export type LocalEffectKind =
+	'generation.submit' | 'candidate.approve' | 'candidate.reject' | 'ric.handoff';
+
+export type LocalOutboxState =
+	'pending' | 'in_flight' | 'submission_unknown' | 'acknowledged' | 'failed';
+
+export interface LocalOutboxEntry {
+	id: string;
+	idempotencyKey: string;
+	projectId: string;
+	kind: LocalEffectKind;
+	payload: unknown;
+	state: LocalOutboxState;
+	attempts: number;
+	createdAt: string;
+	updatedAt: string;
+	effectStartedAt?: string;
+	acknowledgedAt?: string;
+	providerJobId?: string;
+	failureReason?: string;
+}
+
+export interface OutboxEnqueueInput {
+	idempotencyKey: string;
+	projectId: string;
+	kind: LocalEffectKind;
+	payload: unknown;
+}
+
+export interface RecoverySummary {
+	pending: number;
+	submissionUnknown: number;
+	acknowledged: number;
+	failed: number;
+}
+
+export function referenceRightsAreComplete(reference: StudioReference): boolean {
+	const rights = reference.rights;
+	return (
+		rights.ownership !== 'pending' &&
+		rights.territory === 'worldwide' &&
+		(!rights.expiresAt || Number.isFinite(Date.parse(rights.expiresAt))) &&
+		rights.trademarkCleared &&
+		rights.likenessCleared &&
+		rights.voiceCleared &&
+		rights.providerDisclosureAllowed
+	);
+}
+
+export function draftIsReady(draft: StudioDraft): boolean {
+	return (
+		draft.brief.trim().length >= 20 &&
+		draft.prompt.trim().length >= 20 &&
+		draft.references.length > 0 &&
+		draft.references.every(referenceRightsAreComplete)
+	);
+}
+
+export function createFixtureDraft(now = new Date('2026-08-31T12:00:00.000Z')): StudioDraft {
+	const timestamp = now.toISOString();
+	return {
+		id: 'channel-bumper-001',
+		revision: 0,
+		projectName: 'Channel ident · Midnight signal',
+		purpose:
+			'Open the nightly AI Music Video Channel block with an unmistakable eight-second ident.',
+		brief:
+			'A luminous broadcast ident that feels precise, musical, premium, and immediately recognizable at a glance.',
+		prompt:
+			'An electric violet signal blooms across a deep black field, synchronizing to a clean kick before resolving into a confident channel ident. Cinematic motion, graphic clarity, no people.',
+		negativeConstraints:
+			'No people, no faces, no logos other than approved channel artwork, no flashing faster than three hertz, no illegible typography.',
+		timingBeats: '0–2s signal wake · 2–6s rhythmic build · 6–8s channel resolve and clean hold',
+		resolution: '1080p',
+		aspectRatio: '16:9',
+		durationSeconds: 8,
+		references: [
+			{
+				id: 'ref-channel-mark',
+				kind: 'image',
+				name: 'Channel mark · approved violet',
+				sourceLabel: 'Brand library / revision 7',
+				rights: {
+					ownership: 'owned',
+					territory: 'worldwide',
+					trademarkCleared: true,
+					likenessCleared: true,
+					voiceCleared: true,
+					providerDisclosureAllowed: true
+				}
+			},
+			{
+				id: 'ref-signal-hit',
+				kind: 'audio',
+				name: 'Signal hit · 120 BPM',
+				sourceLabel: 'Channel sound library / stem 14',
+				rights: {
+					ownership: 'owned',
+					territory: 'worldwide',
+					trademarkCleared: true,
+					likenessCleared: true,
+					voiceCleared: true,
+					providerDisclosureAllowed: true
+				}
+			}
+		],
+		createdAt: timestamp,
+		updatedAt: timestamp
+	};
+}

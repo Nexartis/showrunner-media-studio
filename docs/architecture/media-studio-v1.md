@@ -12,6 +12,16 @@ assets and hands approved masters to the existing Nexartis media rail. It is a
 separate product from Showrunner, BroadcastCubi, Creator Cubi 2, Jade, and
 Ozzy.
 
+## Reference baseline
+
+Implementation started from the locally refreshed BroadcastCubi development
+baseline `broadcastcubi-link-new@6163ef4` (2026-08-30), including its
+Cloudflare service-binding, Sentinel authentication, observability, custom
+domain, and release-gate conventions. Media Studio advances the framework
+baseline to Svelte 5.57.0, SvelteKit 2.70.3, Vite 8.2.2, Vitest 4.1.11, and
+Wrangler 4.125.0. Product truth and runtime boundaries were re-derived for a
+generation studio rather than copied from BroadcastCubi's playback domain.
+
 ## Authority boundary
 
 The Studio may author:
@@ -85,23 +95,40 @@ delivery artifact using a recorded ffmpeg build and filter graph, channel
 profile revision, input/output hashes, safe-area checks, audio loudness and
 true-peak checks, fast-start packaging, and poster-frame metadata.
 
-Provider C2PA or equivalent origin signals are preserved. If a byte-changing
-finish invalidates the original manifest, the Studio emits a successor
-ingredient/derivative manifest. C2PA records history; Registry evidence records
-rights and authority.
+The current Seedance response contract and fixture expose no signed C2PA
+manifest, so the Studio does not synthesize or claim one. When a live output
+response supplies safe standard origin signals (`ETag`, `Content-Digest`,
+`Digest`, or `Last-Modified`), the immutable custody marker preserves them as
+explicitly unsigned provider-origin evidence. Deterministic byte-changing local
+finishing persists an unsigned successor/ingredient derivative manifest with
+the exact raw hash, delivery hash, and finishing-manifest hash. Registry
+evidence separately records rights and authority.
 
 ## Nexartis seams
 
+The loopback sidecar uses explicit local fixture effects. Cloudflare environments run in `live`
+effects mode and never synthesize authority decisions, approval receipts, or RIC identifiers. Until
+the authority, approvals, and team-asset protocol bindings are configured, those cloud operations
+fail closed. This preserves a deployable control surface without manufacturing platform truth.
+
 - Sentinel SDK owns authentication and fresh authority checks.
 - Kraken SDK owns collaborative overlay state only.
-- Published Receipts, Authority, and Trust contracts bind effects and evidence.
+- Published Receipts, Authority, and Trust contracts bind effects and evidence;
+  generation admission embeds a validated Trust v1 event for the exact spec
+  and revision digests.
 - Owner Preferences shapes operator presentation without granting authority.
-- Cubicle Core declares the sidecar specification without claiming the
-  platform-wide sealed supervisor is already current.
-- ABI Chat picker primitives present explicit spend, approval, and refusal
-  decisions.
+- The sidecar does not embed Cubicle Core or the local-mac host adapter. Its
+  lifecycle is the repository-owned loopback supervisor; adopting a Cubicle
+  host plan would require a real external coordinator rather than a health-only
+  package import.
+- The explicit option-choice contract is local and ABI-shaped. ABI Chat Core
+  1.0.0 does not publish that picker primitive, so it is deliberately not a
+  runtime dependency.
 - RIC SDK registers approved masters and returns content/media DIDs.
-- HLS Encoder and BroadcastCubi are downstream canary consumers.
+- HLS Encoder is an optional downstream development canary command using the
+  published SDK. It remains disabled and fails closed until every repository,
+  bucket, HTTPS callback, token, and HMAC setting is explicitly configured.
+  BroadcastCubi remains the downstream consumer, never Studio-authored truth.
 - Agent Events records durable status transitions where the contract applies.
 
 Only a component with a named authority or seam is a runtime dependency.

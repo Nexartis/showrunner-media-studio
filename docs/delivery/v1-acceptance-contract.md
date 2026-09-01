@@ -13,10 +13,13 @@ original scope rather than redefine completion around what was built.
 3. Implement the Seedance 2.5 adapter, capability validation, classified
    failures, polling, cancellation, ambiguous-submission handling, streaming
    ingest, and provider fixtures.
-4. Implement local artifacts, deterministic finishing, QC, C2PA/derivative
-   evidence, retention, export/import, and crash recovery.
+4. Implement local artifacts, deterministic finishing, QC, truthful
+   provider-origin and unsigned derivative evidence, retention, export/import,
+   and crash recovery. Preserve a signed C2PA claim only when an upstream
+   provider actually supplies one; v1 does not synthesize such a claim.
 5. Integrate Sentinel, Kraken, receipts/authority/trust, owner preferences,
-   ABI decision surfaces, RIC registration, and downstream canaries.
+   the local option-choice decision contract, RIC registration, and the
+   published HLS downstream canary seam.
 6. Complete the producer UI, candidate/version review, accessibility,
    responsive behavior, observability, diagnostics, and operator links.
 7. Run adversarial security, performance, failure, installation, browser,
