@@ -7,13 +7,27 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const stateDir = path.join(root, '.sidecar');
-const statePath = path.join(stateDir, 'state.json');
-const logPath = path.join(stateDir, 'sidecar.log');
-const host = '127.0.0.1';
-const port = 5176;
+const statePath = path.resolve(
+	process.env.MEDIA_STUDIO_SIDECAR_STATE_PATH ?? path.join(root, '.sidecar', 'state.json')
+);
+const stateDir = path.dirname(statePath);
+const logPath = path.resolve(
+	process.env.MEDIA_STUDIO_SIDECAR_LOG_PATH ?? path.join(stateDir, 'sidecar.log')
+);
+const host = process.env.MEDIA_STUDIO_HOST ?? '127.0.0.1';
+const port = Number(process.env.MEDIA_STUDIO_PORT ?? 5176);
+const startupProbeAttempts = Number(process.env.MEDIA_STUDIO_STARTUP_PROBE_ATTEMPTS ?? 40);
 const healthUrl = `http://${host}:${port}/api/health`;
 const service = 'musicvideoshow-media-studio';
+
+if (!Number.isSafeInteger(port) || port < 1 || port > 65535)
+	throw new Error('sidecar_port_invalid');
+if (
+	!Number.isSafeInteger(startupProbeAttempts) ||
+	startupProbeAttempts < 1 ||
+	startupProbeAttempts > 120
+)
+	throw new Error('sidecar_startup_probe_attempts_invalid');
 
 async function readState() {
 	try {
@@ -65,6 +79,37 @@ async function waitForOwned(nonce, attempts = 40) {
 		await new Promise((resolve) => setTimeout(resolve, 250));
 	}
 	return null;
+}
+
+function pidAlive(pid) {
+	if (!Number.isSafeInteger(pid) || pid < 1) return false;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return error?.code === 'EPERM';
+	}
+}
+
+async function waitForStopped(pid, attempts = 40) {
+	for (let i = 0; i < attempts; i += 1) {
+		if (!pidAlive(pid) && !(await portOpen())) return true;
+		await new Promise((resolve) => setTimeout(resolve, 250));
+	}
+	return false;
+}
+
+async function terminateOwnedProcess(pid) {
+	if (!Number.isSafeInteger(pid) || pid < 1) return true;
+	for (const signal of ['SIGTERM', 'SIGKILL']) {
+		try {
+			process.kill(-pid, signal);
+		} catch (error) {
+			if (error?.code !== 'ESRCH') throw error;
+		}
+		if (await waitForStopped(pid, signal === 'SIGTERM' ? 20 : 8)) return true;
+	}
+	return false;
 }
 
 async function start() {
@@ -124,8 +169,13 @@ async function start() {
 		`${JSON.stringify({ service, pid: child.pid, nonce, checkout: root, host, port, startedAt: new Date().toISOString() }, null, 2)}\n`,
 		{ mode: 0o600 }
 	);
-	const health = await waitForOwned(nonce);
+	const health = await waitForOwned(nonce, startupProbeAttempts);
 	if (!health) {
+		if (!(await terminateOwnedProcess(Number(child.pid)))) {
+			throw new Error(
+				`Sidecar did not become healthy and could not be stopped; state retained at ${statePath}. Inspect ${logPath}.`
+			);
+		}
 		await rm(statePath, { force: true });
 		throw new Error(`Sidecar did not become healthy. Inspect ${logPath}.`);
 	}
@@ -139,12 +189,20 @@ async function stop() {
 		return;
 	}
 	const health = await probe(state.nonce);
+	if (!pidAlive(Number(state.pid)) && !(await portOpen())) {
+		await rm(statePath, { force: true });
+		console.log('Media Studio sidecar was already stopped; stale state cleared.');
+		return;
+	}
 	if (health?.ownership !== 'confirmed' || state.checkout !== root)
 		throw new Error(`Refusing to stop pid ${state.pid}: live ownership could not be confirmed.`);
 	try {
 		process.kill(-state.pid, 'SIGTERM');
 	} catch (error) {
 		if (error?.code !== 'ESRCH') throw error;
+	}
+	if (!(await waitForStopped(Number(state.pid)))) {
+		throw new Error(`Sidecar did not stop cleanly; state retained at ${statePath}.`);
 	}
 	await rm(statePath, { force: true });
 	console.log('Media Studio sidecar stopped.');

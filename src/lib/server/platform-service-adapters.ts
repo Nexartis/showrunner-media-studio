@@ -218,6 +218,14 @@ export function createCloudPlatformServices(
 							);
 							if (
 								!isRecord(value) ||
+								value.commandId !== input.commandId ||
+								value.tenantRef !== input.tenantRef ||
+								value.jobId !== input.jobId ||
+								value.outputSha256 !== input.outputSha256 ||
+								value.qualityReportSha256 !== input.qualityReportSha256 ||
+								value.decision !== input.decision ||
+								value.actorId !== input.actorId ||
+								value.authorityDecisionId !== input.authorityDecisionId ||
 								typeof value.approvalId !== 'string' ||
 								typeof value.receiptId !== 'string'
 							) {
@@ -239,6 +247,15 @@ export function createCloudPlatformServices(
 							);
 							if (
 								!isRecord(value) ||
+								value.commandId !== input.commandId ||
+								value.tenantRef !== input.tenantRef ||
+								value.jobId !== input.jobId ||
+								value.outputSha256 !== input.outputSha256 ||
+								value.approvalId !== input.approvalId ||
+								value.actorId !== input.actorId ||
+								value.authorityDecisionId !== input.authorityDecisionId ||
+								value.surfaceClass !== input.surfaceClass ||
+								value.genre !== input.genre ||
 								(value.status !== 'visible' && value.status !== 'pending') ||
 								typeof value.contentDid !== 'string' ||
 								(value.mediaDid !== undefined && typeof value.mediaDid !== 'string') ||

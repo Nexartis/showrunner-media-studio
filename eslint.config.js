@@ -12,7 +12,8 @@ export default tseslint.config(
 			'dist/**',
 			'dist-ci/**',
 			'worker-configuration.d.ts',
-			'workers/generation/worker-configuration.d.ts'
+			'workers/generation/worker-configuration.d.ts',
+			'workers/quality/worker-configuration.d.ts'
 		]
 	},
 	js.configs.recommended,

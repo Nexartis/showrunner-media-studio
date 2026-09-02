@@ -3,9 +3,9 @@
 ## Product job
 
 Turn an approved channel brief and rights-cleared references into an approved,
-broadcast-ready 8–30 second bumper, then register it through the existing
-Showrunner asset pipeline with complete cost, provenance, QC, and approval
-evidence.
+broadcast-ready 8–30 second bumper or a 30-second micro-drama clip, then
+register it through the existing Showrunner asset pipeline with complete cost,
+provenance, QC, and approval evidence.
 
 The primary user is The AI Music Video Channel producer/showrunner. Creative
 reviewers and rights/brand approvers are secondary users.
@@ -38,14 +38,17 @@ Registered does not mean scheduled or aired.
 ## Version 1 scope
 
 - One channel profile and one provider adapter.
-- Seedance 2.5 text and rights-cleared image/video/audio references.
+- Seedance 2.5 text plus rights-cleared PNG/JPEG references assigned as
+  characters, logos, locations, styles, props, or general guidance.
 - Default 8–12 second bumper profile, with 8–30 second supported duration.
+- Fixed 30-second micro-drama clips with a four-beat narrative scaffold.
 - Asynchronous generation, polling, cancellation, timeout, and crash recovery.
 - Immutable candidates, local finishing, automated QC, provenance, and cost
   receipts.
 - Sentinel-authenticated approval.
 - RIC registration and Showrunner visibility.
-- Optional Kraken collaboration that never blocks generation or export.
+- Optional Kraken collaboration over the exact creative request that never
+  grants generation, spending, approval, or publication authority.
 - Local project export/import and restart recovery.
 
 ## Non-goals

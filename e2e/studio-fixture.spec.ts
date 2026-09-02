@@ -23,10 +23,9 @@ test('completes the zero-cost local fixture path with measured media truth', asy
 	await page.goto(`/?project=${projectId}`);
 
 	await expect(page.getByRole('heading', { name: 'Create your next clip' })).toBeVisible();
-	await expect(page.getByRole('region', { name: 'Shared workspace status' })).toContainText(
-		/Shared|Working locally/,
-		{ timeout: 10_000 }
-	);
+	await expect(
+		page.getByRole('button', { name: /Share this workspace|Connect shared editing/ }).first()
+	).toBeVisible({ timeout: 10_000 });
 	const approval = page.getByLabel('I approve one $0 fixture generation');
 	await approval.check();
 	const channelMarkRole = page.getByLabel('Use Channel mark · approved violet as');

@@ -168,6 +168,6 @@ describe('D1 media quality projection', () => {
 			)
 				.bind(source.sha256, jobId)
 				.run()
-		).rejects.toThrow(/ready_for_review_requires_passed_media_quality/u);
+		).rejects.toThrow(/ready_for_review_requires_authoritative_chain/u);
 	});
 });

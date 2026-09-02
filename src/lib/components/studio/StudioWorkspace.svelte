@@ -107,6 +107,7 @@
 	let shareBusy = $state(false);
 	let shareMessage = $state('');
 	let minimalInterface = $state(true);
+	let lastBumperDuration = $state(MIN_STUDIO_DURATION_SECONDS);
 	let lastSavedFingerprint = '';
 
 	const parsedPromptStagePlan = $derived(parseApproximatePromptStagePlan(draft.timingBeats));
@@ -176,6 +177,15 @@
 	);
 	const generationReady = $derived(isFixtureMode || liveSpendReady);
 	const collaborationReadyToShare = $derived(collaborationState.status === 'connected');
+	const collaborationActionLabel = $derived(
+		shareBusy
+			? 'Preparing…'
+			: collaborationState.status === 'connected'
+				? `Share · ${collaborationState.collaboratorCount}`
+				: collaborationState.status === 'connecting'
+					? 'Connecting…'
+					: 'Connect to share'
+	);
 	const approvedSpendLabel = $derived(
 		Number.isFinite(approvedMaxUsd) ? `$${approvedMaxUsd.toFixed(2)}` : 'Enter an amount'
 	);
@@ -260,11 +270,26 @@
 		else if (field === 'purpose') draft.purpose = value;
 		else if (field === 'brief') draft.brief = value;
 		else if (field === 'prompt') draft.prompt = value;
-		else if (field === 'settingStyle') draft.settingStyle = value;
+		else if (field === 'durationSeconds') {
+			const duration = Number(value);
+			if (
+				Number.isSafeInteger(duration) &&
+				duration >= MIN_STUDIO_DURATION_SECONDS &&
+				duration <= MAX_STUDIO_DURATION_SECONDS
+			) {
+				draft.durationSeconds = duration;
+			}
+		} else if (field === 'resolution') {
+			if (value === '1080p') draft.resolution = value;
+		} else if (field === 'aspectRatio') {
+			if (value === '16:9') draft.aspectRatio = value;
+		} else if (field === 'settingStyle') draft.settingStyle = value;
 		else if (field === 'cameraDirection') draft.cameraDirection = value;
 		else if (field === 'audioDirection') draft.audioDirection = value;
 		else if (field === 'negativeConstraints') draft.negativeConstraints = value;
 		else if (field === 'continuityNotes') draft.continuityNotes = value;
+		else if (field === 'advancedPromptEnabled') draft.advancedPromptEnabled = value === 'true';
+		else if (field === 'advancedPromptOverride') draft.advancedPromptOverride = value;
 		collaboration?.proposal.set(field, value);
 		collaborationState = collaboration?.state ?? collaborationState;
 	}
@@ -272,6 +297,8 @@
 	function setProjectKind(kind: 'bumper' | 'micro_drama'): void {
 		if (draft.projectKind === kind) return;
 		if (kind === 'bumper') {
+			const restoredDuration = lastBumperDuration;
+			setCollaborativeField('durationSeconds', String(restoredDuration));
 			setCollaborativeField('projectKind', kind);
 			spendApproved = false;
 			spendApprovalFingerprint = '';
@@ -279,90 +306,60 @@
 			return;
 		}
 
-		const reusableBrandReferences = draft.references.filter(
-			(reference) =>
-				reference.kind === 'image' && (reference.use === 'logo' || reference.use === 'style')
-		);
-		const droppedReferenceIds = draft.references
-			.filter((reference) => !reusableBrandReferences.some((item) => item.id === reference.id))
-			.map((reference) => reference.id);
-		const episodeId = `episode-${Date.now()}`;
-		const episodeTitle = 'Untitled micro-drama';
-		const clipSequence: StudioClipLink[] = [
-			{ id: draft.id, clipNumber: 1, title: `${episodeTitle} · Clip 1` }
-		];
+		lastBumperDuration = draft.durationSeconds;
+		const episodeId = draft.episodeId || `episode-${Date.now()}`;
+		const episodeTitle = draft.episodeTitle || 'Untitled micro-drama';
+		const clipSequence: StudioClipLink[] = draft.clipSequence?.length
+			? draft.clipSequence
+			: [{ id: draft.id, clipNumber: 1, title: `${episodeTitle} · Clip 1` }];
 		const dramaFields: Array<[CreativeField, string]> = [
 			['projectKind', 'micro_drama'],
 			['episodeId', episodeId],
 			['episodeTitle', episodeTitle],
-			['clipNumber', '1'],
+			['clipNumber', String(draft.clipNumber ?? 1)],
 			['clipSequence', JSON.stringify(clipSequence)],
-			['projectName', `${episodeTitle} · Clip 1`],
-			['purpose', 'Create the first 30-second dramatic beat in a linked short-form episode.'],
-			[
-				'brief',
-				'Introduce one character goal, one visible change, and a clear consequence that can carry into the next clip.'
-			],
-			['prompt', ''],
-			['settingStyle', ''],
-			['cameraDirection', ''],
-			['audioDirection', ''],
-			[
-				'storyboard',
-				'0–6s establish the character and immediate goal · 6–16s tension rises through one observable action · 16–25s one decisive turn changes the situation · 25–30s hold a clear consequence for the next clip'
-			],
-			[
-				'negativeConstraints',
-				'Keep character identity, wardrobe, location, props, and screen direction consistent. No unapproved logos or illegible text.'
-			],
-			['continuityNotes', '']
+			['durationSeconds', String(MAX_STUDIO_DURATION_SECONDS)]
 		];
 		for (const [field, value] of dramaFields) setCollaborativeField(field, value);
-		for (const referenceId of droppedReferenceIds)
-			collaboration?.proposal.removeReference(referenceId);
-		for (const reference of reusableBrandReferences)
-			collaboration?.proposal.setReference(reference);
-		draft.references = reusableBrandReferences;
-		draft.durationSeconds = MAX_STUDIO_DURATION_SECONDS;
-		draft.advancedPromptEnabled = false;
-		draft.advancedPromptOverride = '';
 		spendApproved = false;
 		spendApprovalFingerprint = '';
-		job = null;
-		reviewState = 'not_started';
-		handoffState = 'not_ready';
 		announcement =
-			'Micro-drama Clip 1 is ready for a new dramatic action. Reusable logo and style images were kept.';
+			'Micro-drama mode selected. Your direction, references, exact prompt, and prior candidate were preserved.';
 	}
 
 	function setDuration(seconds: number): void {
 		const duration = Math.round(seconds);
 		if (duration < MIN_STUDIO_DURATION_SECONDS || duration > MAX_STUDIO_DURATION_SECONDS) return;
-		draft.durationSeconds = duration;
+		if (draft.projectKind === 'bumper') lastBumperDuration = duration;
+		setCollaborativeField('durationSeconds', String(duration));
 		spendApproved = false;
 		spendApprovalFingerprint = '';
 		announcement = `${duration} second output selected. Review the pacing plan before generating.`;
 	}
 
 	function applyThirtySecondScaffold(): void {
-		draft.durationSeconds = MAX_STUDIO_DURATION_SECONDS;
-		draft.timingBeats =
-			'0–6s signal wake and visual premise · 6–16s musical build with one clear state change · 16–25s channel reveal and identity lock · 25–30s final channel hold and audio ring-out';
+		setCollaborativeField('durationSeconds', String(MAX_STUDIO_DURATION_SECONDS));
+		setCollaborativeField(
+			'storyboard',
+			draft.projectKind === 'micro_drama'
+				? '0–6s establish the character and immediate goal · 6–16s tension rises through one observable action · 16–25s one decisive turn changes the situation · 25–30s hold a clear consequence for the next clip'
+				: '0–6s signal wake and visual premise · 6–16s musical build with one clear state change · 16–25s channel reveal and identity lock · 25–30s final channel hold and audio ring-out'
+		);
 		spendApproved = false;
 		spendApprovalFingerprint = '';
 		announcement = 'A four-stage 30 second pacing scaffold is ready for your direction.';
 	}
 
 	function enableAdvancedPrompt(): void {
-		draft.advancedPromptOverride = promptComposition.prompt;
-		draft.advancedPromptEnabled = true;
+		setCollaborativeField('advancedPromptOverride', promptComposition.prompt);
+		setCollaborativeField('advancedPromptEnabled', 'true');
 		spendApproved = false;
 		spendApprovalFingerprint = '';
 	}
 
 	function disableAdvancedPrompt(): void {
-		draft.advancedPromptEnabled = false;
-		draft.advancedPromptOverride = '';
+		setCollaborativeField('advancedPromptEnabled', 'false');
+		setCollaborativeField('advancedPromptOverride', '');
 		spendApproved = false;
 		spendApprovalFingerprint = '';
 	}
@@ -421,7 +418,7 @@
 						}
 					);
 					if (!response.ok) throw new Error('This collaboration invite is invalid or expired.');
-					replaceState(`${page.url.pathname}?project=${encodeURIComponent(draft.id)}`, {});
+					replaceState(resolve(`/?project=${encodeURIComponent(draft.id)}`), {});
 				}
 				const projectResponse = requestedProject
 					? await fetch(`/api/projects?projectId=${encodeURIComponent(requestedProject)}`)
@@ -445,10 +442,7 @@
 									title: draft.projectName
 								}
 							];
-					replaceState(
-						`${page.url.pathname}?project=${encodeURIComponent(projectBody.projectId)}`,
-						{}
-					);
+					replaceState(resolve(`/?project=${encodeURIComponent(projectBody.projectId)}`), {});
 				}
 				await local.open();
 				persistenceMode = local.mode;
@@ -478,6 +472,7 @@
 					persistenceMode = local.mode;
 					await openJournal();
 				}
+				if (draft.projectKind === 'bumper') lastBumperDuration = draft.durationSeconds;
 				const restoredJob = await restoreLatestGeneration(draft.id);
 				if (restoredJob) {
 					const generationLabel = generationMode === 'fixture' ? 'fixture' : 'live generation';
@@ -503,12 +498,17 @@
 						purpose: draft.purpose,
 						brief: draft.brief,
 						prompt: draft.prompt,
+						durationSeconds: String(draft.durationSeconds),
+						resolution: draft.resolution,
+						aspectRatio: draft.aspectRatio,
 						settingStyle: draft.settingStyle,
 						cameraDirection: draft.cameraDirection,
 						audioDirection: draft.audioDirection,
 						storyboard: draft.timingBeats,
 						negativeConstraints: draft.negativeConstraints,
 						continuityNotes: draft.continuityNotes,
+						advancedPromptEnabled: String(draft.advancedPromptEnabled === true),
+						advancedPromptOverride: draft.advancedPromptOverride ?? '',
 						references: draft.references
 					},
 					presence: { userId: 'local-operator', name: 'You', color: '#c9ff4a' }
@@ -520,8 +520,19 @@
 					if (!active) return;
 					if (proposal.projectKind === 'bumper' || proposal.projectKind === 'micro_drama') {
 						draft.projectKind = proposal.projectKind;
-						if (proposal.projectKind === 'micro_drama') draft.durationSeconds = 30;
 					}
+					const remoteDuration = Number(proposal.durationSeconds);
+					if (
+						Number.isSafeInteger(remoteDuration) &&
+						remoteDuration >= MIN_STUDIO_DURATION_SECONDS &&
+						remoteDuration <= MAX_STUDIO_DURATION_SECONDS
+					) {
+						draft.durationSeconds =
+							proposal.projectKind === 'micro_drama' ? MAX_STUDIO_DURATION_SECONDS : remoteDuration;
+						if (proposal.projectKind === 'bumper') lastBumperDuration = remoteDuration;
+					}
+					if (proposal.resolution === '1080p') draft.resolution = proposal.resolution;
+					if (proposal.aspectRatio === '16:9') draft.aspectRatio = proposal.aspectRatio;
 					if (proposal.episodeId !== draft.episodeId) draft.episodeId = proposal.episodeId;
 					if (proposal.episodeTitle !== draft.episodeTitle)
 						draft.episodeTitle = proposal.episodeTitle;
@@ -550,6 +561,9 @@
 						draft.negativeConstraints = proposal.negativeConstraints;
 					if (proposal.continuityNotes !== draft.continuityNotes)
 						draft.continuityNotes = proposal.continuityNotes;
+					draft.advancedPromptEnabled = proposal.advancedPromptEnabled === 'true';
+					if (proposal.advancedPromptOverride !== draft.advancedPromptOverride)
+						draft.advancedPromptOverride = proposal.advancedPromptOverride;
 					if (JSON.stringify(proposal.references) !== JSON.stringify(draft.references))
 						draft.references = proposal.references;
 					collaborationState = collaboration?.state ?? collaborationState;
@@ -1090,37 +1104,23 @@
 				<button
 					class="share-button"
 					type="button"
-					onclick={shareWorkspace}
-					disabled={shareBusy || !collaborationReadyToShare}
+					onclick={collaborationReadyToShare ? shareWorkspace : retryCollaboration}
+					disabled={shareBusy || collaborationState.status === 'connecting'}
+					aria-label={collaborationReadyToShare
+						? `Share this workspace with collaborators · ${collaborationState.collaboratorCount} here`
+						: 'Connect shared editing'}
 				>
-					{shareBusy
-						? 'Preparing…'
-						: collaborationReadyToShare
-							? `Share · ${collaborationState.collaboratorCount}`
-							: 'Share unavailable'}
+					<span
+						class="collaboration-dot"
+						class:connected={collaborationReadyToShare}
+						aria-hidden="true"
+					></span>
+					{collaborationActionLabel}
 				</button>
 			</div>
 		</header>
 
 		<main class="focus-main">
-			<section
-				class="share-status"
-				class:connected={collaborationState.status === 'connected'}
-				aria-label="Shared workspace status"
-				aria-live="polite"
-			>
-				<span aria-hidden="true"></span>
-				<p>
-					<strong>{collaborationState.status === 'connected' ? 'Shared' : 'Working locally'}</strong
-					>
-					{collaborationState.status === 'connected'
-						? `${collaborationState.collaboratorCount} ${collaborationState.collaboratorCount === 1 ? 'person' : 'people'} here`
-						: 'Saved here · connect shared editing before inviting others'}
-				</p>
-				{#if collaborationState.status !== 'connected'}
-					<button type="button" onclick={retryCollaboration}>Reconnect</button>
-				{/if}
-			</section>
 			{#if shareMessage}<p class="share-message" aria-live="polite">{shareMessage}</p>{/if}
 
 			<section class="focus-intro" aria-labelledby="studio-title">
@@ -1428,7 +1428,11 @@
 							>
 						{:else}
 							<label
-								>Exact Seedance prompt<textarea rows="12" bind:value={draft.advancedPromptOverride}
+								>Exact Seedance prompt<textarea
+									rows="12"
+									value={draft.advancedPromptOverride ?? ''}
+									oninput={(event) =>
+										setCollaborativeField('advancedPromptOverride', event.currentTarget.value)}
 								></textarea></label
 							>
 							<button class="quiet-button" type="button" onclick={disableAdvancedPrompt}
@@ -1840,7 +1844,12 @@
 										<span class="eyebrow">ADVANCED EXACT PROMPT</span>
 										<strong>This text goes to Seedance without another rewrite.</strong>
 									</div>
-									<textarea rows="16" bind:value={draft.advancedPromptOverride}></textarea>
+									<textarea
+										rows="16"
+										value={draft.advancedPromptOverride ?? ''}
+										oninput={(event) =>
+											setCollaborativeField('advancedPromptOverride', event.currentTarget.value)}
+									></textarea>
 									<button type="button" onclick={disableAdvancedPrompt}
 										>Return to guided builder</button
 									>
@@ -2010,12 +2019,17 @@
 
 					<div class="spec-row" aria-label="Output specification">
 						<label
-							>Resolution<select bind:value={draft.resolution}
+							>Resolution<select
+								value={draft.resolution}
+								onchange={(event) => setCollaborativeField('resolution', event.currentTarget.value)}
 								><option value="1080p">1080p · 10-bit raw</option></select
 							></label
 						>
 						<label
-							>Frame<select bind:value={draft.aspectRatio}
+							>Frame<select
+								value={draft.aspectRatio}
+								onchange={(event) =>
+									setCollaborativeField('aspectRatio', event.currentTarget.value)}
 								><option value="16:9">16:9 · landscape</option></select
 							></label
 						>
@@ -3655,7 +3669,6 @@
 		color: #ff9fac;
 	}
 	.share-button,
-	.share-status button,
 	.episode-bar button,
 	.episode-bar a,
 	.quiet-button,
@@ -3671,39 +3684,23 @@
 		font-weight: 700;
 		cursor: pointer;
 	}
+	.share-button {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+	}
+	.share-button .collaboration-dot {
+		flex: 0 0 auto;
+		background: #f4c95d;
+	}
+	.share-button .collaboration-dot.connected {
+		background: #58d995;
+		box-shadow: 0 0 0.7rem rgba(88, 217, 149, 0.38);
+	}
 	.focus-main {
 		width: min(100% - 2rem, 880px);
 		margin: 0 auto;
 		padding: 1.25rem 0 3rem;
-	}
-	.share-status {
-		display: flex;
-		align-items: center;
-		gap: 0.65rem;
-		min-height: 48px;
-		padding: 0.4rem 0;
-		color: #aaa6b0;
-	}
-	.share-status > span {
-		width: 10px;
-		height: 10px;
-		border-radius: 50%;
-		background: #f4c95d;
-	}
-	.share-status.connected > span {
-		background: #58d995;
-	}
-	.share-status p {
-		display: flex;
-		gap: 0.45rem;
-		margin: 0;
-		font-size: 0.875rem;
-	}
-	.share-status strong {
-		color: #f7f5fa;
-	}
-	.share-status button {
-		margin-left: auto;
 	}
 	.share-message {
 		margin: 0 0 0.7rem;
@@ -4217,8 +4214,7 @@
 			width: min(100% - 1rem, 880px);
 		}
 		.episode-bar,
-		.episode-bar nav,
-		.share-status p {
+		.episode-bar nav {
 			align-items: flex-start;
 			flex-direction: column;
 		}

@@ -24,7 +24,7 @@ export function inspectReferenceImage(
 	if (bytes.byteLength === 0 || bytes.byteLength > MAX_REFERENCE_IMAGE_BYTES) {
 		throw new ReferenceImageError(
 			'reference_image_size_invalid',
-			'Reference image must be smaller than 30 MB'
+			'Reference image must be smaller than 20 MB'
 		);
 	}
 	let inspection: ReferenceImageInspection;

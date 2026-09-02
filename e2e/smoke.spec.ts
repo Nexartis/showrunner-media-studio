@@ -7,14 +7,9 @@ test('local studio shell and health are ready', async ({ page, request }, testIn
 	await expect(page.getByRole('heading', { level: 1 })).toContainText('Create your next clip');
 	await expect(page.getByText('Foundation online')).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Micro-drama' })).toBeEnabled();
-	await expect(page.getByRole('region', { name: 'Shared workspace status' })).toContainText(
-		/Shared|Working locally/,
-		{ timeout: 10_000 }
-	);
-	await expect(page.getByRole('button', { name: 'Share unavailable' })).toBeDisabled();
-	await expect(page.getByRole('region', { name: 'Shared workspace status' })).toContainText(
-		'connect shared editing before inviting others'
-	);
+	await expect(
+		page.getByRole('button', { name: /Share this workspace|Connect shared editing/ }).first()
+	).toBeVisible({ timeout: 10_000 });
 	await page.getByText('Direct the details', { exact: true }).click();
 	await page.getByRole('button', { name: 'Build a 30s arc' }).click();
 	await expect(page.getByText('30 seconds', { exact: true })).toBeVisible();

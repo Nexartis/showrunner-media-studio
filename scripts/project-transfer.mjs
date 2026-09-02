@@ -1,6 +1,9 @@
-import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { link, mkdir, open, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
+
+import { assertSafeProjectBundle } from '../src/lib/server/local-sqlite/project-bundle.ts';
 
 const baseUrl = process.env.MEDIA_STUDIO_LOCAL_URL ?? 'http://127.0.0.1:5176';
 
@@ -11,31 +14,59 @@ function safeProjectId(value) {
 	return value;
 }
 
-async function exists(target) {
-	try {
-		await access(target);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
 async function exportProject(projectId, outputPath) {
 	projectId = safeProjectId(projectId);
 	if (!outputPath) throw new Error('export_output_path_required');
 	const destination = path.resolve(outputPath);
-	if (await exists(destination)) throw new Error('export_refuses_overwrite');
 	const response = await fetch(`${baseUrl}/api/local/projects/export/${projectId}`, {
 		redirect: 'error'
 	});
 	if (!response.ok)
 		throw new Error(`project_export_failed:${response.status}:${await response.text()}`);
 	const bytes = Buffer.from(await response.arrayBuffer());
-	const stage = `${destination}.tmp-${process.pid}`;
+	const exported = JSON.parse(bytes.toString('utf8'));
+	assertSafeProjectBundle(exported);
+	const stage = `${destination}.tmp-${process.pid}-${randomUUID()}`;
 	await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
-	await writeFile(stage, bytes, { flag: 'wx', mode: 0o600 });
-	await rename(stage, destination);
-	return { ok: true, operation: 'export', projectId, outputPath: destination };
+	try {
+		const handle = await open(stage, 'wx', 0o600);
+		try {
+			await handle.writeFile(bytes);
+			await handle.sync();
+		} finally {
+			await handle.close();
+		}
+		try {
+			await link(stage, destination);
+		} catch (error) {
+			if (error?.code !== 'EEXIST') throw error;
+			const existing = JSON.parse(await readFile(destination, 'utf8'));
+			assertSafeProjectBundle(existing);
+			if (
+				existing.projectId === exported.projectId &&
+				existing.payloadSha256 === exported.payloadSha256
+			) {
+				return {
+					ok: true,
+					operation: 'export',
+					projectId,
+					outputPath: destination,
+					payloadSha256: exported.payloadSha256,
+					idempotentReplay: true
+				};
+			}
+			throw new Error('export_refuses_overwrite', { cause: error });
+		}
+		return {
+			ok: true,
+			operation: 'export',
+			projectId,
+			outputPath: destination,
+			payloadSha256: exported.payloadSha256
+		};
+	} finally {
+		await rm(stage, { force: true });
+	}
 }
 
 async function importProject(inputPath) {

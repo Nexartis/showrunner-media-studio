@@ -79,6 +79,12 @@
 			"r2_buckets": [
 				{ "binding": "STUDIO_MEDIA", "bucket_name": "musicvideoshow-media-studio-dev-media" }
 			],
+			"services": [
+				{
+					"binding": "MEDIA_QUALITY_GATE",
+					"service": "musicvideoshow-media-studio-quality-dev"
+				}
+			],
 			"queues": {
 				"consumers": [
 					{

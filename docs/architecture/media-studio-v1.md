@@ -7,10 +7,10 @@
 
 ## Outcome
 
-The Studio is a local-first production sidecar that creates verified bumper
-assets and hands approved masters to the existing Nexartis media rail. It is a
-separate product from Showrunner, BroadcastCubi, Creator Cubi 2, Jade, and
-Ozzy.
+The Studio is a local-first production sidecar that creates verified channel
+bumpers and 30-second micro-drama clips, then hands approved masters to the
+existing Nexartis media rail. It is a separate product from Showrunner,
+BroadcastCubi, Creator Cubi 2, Jade, and Ozzy.
 
 ## Reference baseline
 
@@ -59,9 +59,17 @@ The application has one core and two host adapters:
    for the durable provider saga.
 
 Dexie is a browser projection for drafts, cursor state, and the crash-safe
-outbox. Yjs/Kraken synchronizes prompt and storyboard proposals, comments,
-candidate selections, annotations, and presence. Neither is authoritative for
-provider execution, approval, publishing, credentials, or media bytes.
+outbox. Yjs/Kraken synchronizes the exact creative request—including format,
+duration, output profile, prompt controls, timing plan, and image-reference
+roles—plus comments, candidate selections, annotations, and presence. Neither
+is authoritative for provider execution, approval, publishing, credentials,
+or media bytes.
+
+The default workspace deliberately exposes one creative decision at a time.
+Bumper and micro-drama modes share the same sparse editing surface; changing
+mode preserves the user's prompt and rights-cleared references. PNG and JPEG
+uploads can be assigned as character, logo, location, style, prop, or general
+references without granting collaborators execution or approval authority.
 
 ## Generation saga
 

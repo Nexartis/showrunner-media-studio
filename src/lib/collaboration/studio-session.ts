@@ -17,12 +17,17 @@ const CREATIVE_FIELDS = [
 	'purpose',
 	'brief',
 	'prompt',
+	'durationSeconds',
+	'resolution',
+	'aspectRatio',
 	'settingStyle',
 	'cameraDirection',
 	'audioDirection',
 	'storyboard',
 	'negativeConstraints',
-	'continuityNotes'
+	'continuityNotes',
+	'advancedPromptEnabled',
+	'advancedPromptOverride'
 ] as const;
 export type StudioProposalField = (typeof CREATIVE_FIELDS)[number] | 'references';
 type CreativeTextField = Exclude<StudioProposalField, 'references'>;
@@ -37,12 +42,17 @@ export interface StudioProposalSnapshot {
 	purpose: string;
 	brief: string;
 	prompt: string;
+	durationSeconds: string;
+	resolution: string;
+	aspectRatio: string;
 	settingStyle: string;
 	cameraDirection: string;
 	audioDirection: string;
 	storyboard: string;
 	negativeConstraints: string;
 	continuityNotes: string;
+	advancedPromptEnabled: string;
+	advancedPromptOverride: string;
 	references: StudioReference[];
 }
 
@@ -147,12 +157,17 @@ export class StudioProposalDocument {
 			purpose: this.#map().get('purpose') ?? '',
 			brief: this.#map().get('brief') ?? '',
 			prompt: this.#map().get('prompt') ?? '',
+			durationSeconds: this.#map().get('durationSeconds') ?? '8',
+			resolution: this.#map().get('resolution') ?? '1080p',
+			aspectRatio: this.#map().get('aspectRatio') ?? '16:9',
 			settingStyle: this.#map().get('settingStyle') ?? '',
 			cameraDirection: this.#map().get('cameraDirection') ?? '',
 			audioDirection: this.#map().get('audioDirection') ?? '',
 			storyboard: this.#map().get('storyboard') ?? '',
 			negativeConstraints: this.#map().get('negativeConstraints') ?? '',
 			continuityNotes: this.#map().get('continuityNotes') ?? '',
+			advancedPromptEnabled: this.#map().get('advancedPromptEnabled') ?? 'false',
+			advancedPromptOverride: this.#map().get('advancedPromptOverride') ?? '',
 			references: [...this.#references().values()]
 				.map((value) => this.#parseReference(value))
 				.filter((value): value is StudioReference => value !== null)
@@ -400,6 +415,8 @@ export class StudioCollaborationController {
 			room.doc.getMap('media-studio/references').size > 0;
 		if (roomHasCreativeState) {
 			Y.applyUpdate(this.proposal.doc, Y.encodeStateAsUpdate(room.doc), REMOTE_ORIGIN);
+			this.proposal.seedMissing(this.#initial);
+			Y.applyUpdate(room.doc, this.proposal.encodeUpdate(), LOCAL_ORIGIN);
 		} else {
 			this.proposal.seedMissing(this.#initial);
 			Y.applyUpdate(room.doc, this.proposal.encodeUpdate(), LOCAL_ORIGIN);

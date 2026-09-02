@@ -62,6 +62,9 @@ describe('Studio proposal collaboration', () => {
 		first.set('prompt', 'First offline direction');
 		second.set('prompt', 'Second offline direction');
 		second.set('storyboard', 'Second client timing board');
+		second.set('durationSeconds', '30');
+		second.set('advancedPromptEnabled', 'true');
+		second.set('advancedPromptOverride', 'Exact shared Seedance request');
 
 		const firstUpdate = first.encodeUpdate(second.encodeStateVector());
 		const secondUpdate = second.encodeUpdate(first.encodeStateVector());
@@ -72,6 +75,11 @@ describe('Studio proposal collaboration', () => {
 
 		expect(first.snapshot).toEqual(second.snapshot);
 		expect(first.snapshot.storyboard).toBe('Second client timing board');
+		expect(first.snapshot).toMatchObject({
+			durationSeconds: '30',
+			advancedPromptEnabled: 'true',
+			advancedPromptOverride: 'Exact shared Seedance request'
+		});
 		expect(first.conflicts).toContain('prompt');
 		expect(second.conflicts).toContain('prompt');
 		first.destroy();
@@ -215,7 +223,13 @@ describe('Studio proposal collaboration', () => {
 		fake.room.getMap<string>('media-studio/proposal').set('storyboard', '0–30s owner arc');
 		const joining = new StudioCollaborationController({
 			projectId: 'channel-bumper-001',
-			initial: { prompt: 'Stale fixture direction', storyboard: '0–8s stale arc' },
+			initial: {
+				prompt: 'Stale fixture direction',
+				storyboard: '0–8s stale arc',
+				durationSeconds: '30',
+				advancedPromptEnabled: 'true',
+				advancedPromptOverride: 'Exact shared request'
+			},
 			fetcher: vi.fn(async () =>
 				Response.json({
 					token: 'room-token',
@@ -231,6 +245,12 @@ describe('Studio proposal collaboration', () => {
 		expect(fake.room.getMap<string>('media-studio/proposal').get('prompt')).toBe(
 			'Owner room direction'
 		);
+		expect(joining.proposal.snapshot).toMatchObject({
+			durationSeconds: '30',
+			advancedPromptEnabled: 'true',
+			advancedPromptOverride: 'Exact shared request'
+		});
+		expect(fake.room.getMap<string>('media-studio/proposal').get('durationSeconds')).toBe('30');
 		joining.destroy();
 	});
 

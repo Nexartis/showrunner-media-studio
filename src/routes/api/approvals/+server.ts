@@ -118,13 +118,13 @@ export const POST: RequestHandler = async (event) => {
 		}
 		const recorded = await recorder.recordApproval({
 			commandId: claimed.commandId,
-			tenantRef,
-			jobId,
-			outputSha256,
+			tenantRef: claimed.tenantRef,
+			jobId: claimed.jobId,
+			outputSha256: claimed.outputSha256,
 			qualityReportSha256: claimed.qualityReportSha256,
 			decision: claimed.decision,
-			actorId: actor.id,
-			authorityDecisionId: decision.decisionId
+			actorId: claimed.actorId,
+			authorityDecisionId: claimed.authorityDecisionId
 		});
 		const confirmed = await store.confirmApproval({
 			commandId: claimed.commandId,

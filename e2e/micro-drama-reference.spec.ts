@@ -8,12 +8,21 @@ test('creates a linked 30 second micro-drama clip with a visual reference', asyn
 	const projectId = `micro-${testInfo.project.name}-${Date.now()}`;
 	await page.goto(`/?project=${projectId}`);
 	await expect(page.getByRole('button', { name: 'Micro-drama' })).toBeEnabled();
+	const originalPrompt = await page.getByLabel(/What happens in this clip/).inputValue();
 	await page.getByRole('button', { name: 'Micro-drama' }).click();
 	await expect(page.getByText('30 seconds', { exact: true })).toBeVisible();
-	await expect(page.getByLabel(/What happens in this clip/)).toHaveValue('');
-	await expect(page.getByText('Signal hit · 120 BPM', { exact: true })).toHaveCount(0);
-	await expect(page.getByText('Complete the highlighted direction and rights.')).toBeVisible();
-	await expect(page.getByLabel('I approve one $0 fixture generation')).toBeDisabled();
+	await expect(page.getByLabel(/What happens in this clip/)).toHaveValue(originalPrompt);
+	await expect(page.getByText('Signal hit · 120 BPM', { exact: true })).toBeVisible();
+	await page.getByText('Direct the details', { exact: true }).click();
+	await page.getByRole('button', { name: 'Build a 30s arc' }).click();
+	await expect(page.getByRole('textbox', { name: 'Stage plan' })).toHaveValue(
+		/establish the character and immediate goal/u
+	);
+	await expect(page.getByRole('textbox', { name: 'Stage plan' })).not.toHaveValue(
+		/channel reveal/u
+	);
+	await expect(page.getByText('Your exact request is ready.')).toBeVisible();
+	await expect(page.getByLabel('I approve one $0 fixture generation')).toBeEnabled();
 	await page.getByLabel('Episode title').fill('The Last Signal');
 
 	const png = await sharp({
@@ -42,6 +51,12 @@ test('creates a linked 30 second micro-drama clip with a visual reference', asyn
 	await expect(heroRole).toHaveValue('character');
 	await heroRole.selectOption('prop');
 	await expect(heroRole).toHaveValue('prop');
+	await page.getByRole('button', { name: 'Bumper', exact: true }).click();
+	await expect(page.getByText('8 seconds', { exact: true })).toBeVisible();
+	await expect(page.getByText('hero-character.png', { exact: true })).toBeVisible();
+	await expect(page.getByLabel(/What happens in this clip/)).toHaveValue(originalPrompt);
+	await page.getByRole('button', { name: 'Micro-drama', exact: true }).click();
+	await expect(page.getByText('hero-character.png', { exact: true })).toBeVisible();
 
 	const linkedClipsUrl = '**/api/projects/*/linked-clips';
 	await page.route(linkedClipsUrl, async (route) => {

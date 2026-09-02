@@ -1,5 +1,3 @@
-const SHA256 = /^[a-f0-9]{64}$/u;
-
 export type CloudReviewDecision = 'approve' | 'reject';
 export type CloudProjectionStatus = 'visible' | 'pending';
 
@@ -105,6 +103,17 @@ interface ReviewRow {
 	quality_status: 'passed' | 'failed';
 	quality_report_sha256: string;
 	provenance_sha256: string;
+	provider_job_id: string;
+	provider_status: string;
+	raw_sha256: string;
+	raw_r2_key: string;
+	raw_marker_key: string;
+	media_quality_status: string;
+	media_quality_report_sha256: string;
+	media_quality_provenance_sha256: string;
+	media_quality_evidence_json: string;
+	output_r2_version: string;
+	output_r2_etag: string;
 }
 
 interface ApprovalRow extends ReviewRow {
@@ -135,6 +144,36 @@ interface RegistrationRow extends ReviewRow {
 
 type StudioD1Database = NonNullable<App.Env['STUDIO_DB']>;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function qualityDocuments(
+	evidenceJson: string
+): { qualityReportJson: string; provenanceJson: string } | undefined {
+	try {
+		const envelope = JSON.parse(evidenceJson) as unknown;
+		if (
+			!isRecord(envelope) ||
+			typeof envelope.qualityReportJson !== 'string' ||
+			!envelope.qualityReportJson ||
+			typeof envelope.provenanceJson !== 'string' ||
+			!envelope.provenanceJson
+		) {
+			return undefined;
+		}
+		const report = JSON.parse(envelope.qualityReportJson) as unknown;
+		const provenance = JSON.parse(envelope.provenanceJson) as unknown;
+		if (!isRecord(report) || !isRecord(provenance)) return undefined;
+		return {
+			qualityReportJson: envelope.qualityReportJson,
+			provenanceJson: envelope.provenanceJson
+		};
+	} catch {
+		return undefined;
+	}
+}
+
 function canonicalize(value: unknown): unknown {
 	if (Array.isArray(value)) return value.map(canonicalize);
 	if (value === null || typeof value !== 'object') return value;
@@ -149,12 +188,6 @@ function canonicalize(value: unknown): unknown {
 async function sha256Hex(value: string): Promise<string> {
 	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
 	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-function assertSha256(value: string, label: string): void {
-	if (!SHA256.test(value)) {
-		throw new CloudReviewError('cloud_review_conflict', 409, `${label} is not a SHA-256 digest`);
-	}
 }
 
 function evidence(row: ReviewRow): CloudReviewEvidence {
@@ -205,31 +238,47 @@ function registration(row: RegistrationRow): CloudRegistrationCommand {
 	};
 }
 
-const REVIEW_SELECT = `SELECT j.job_id, j.tenant_ref, j.project_id, j.state, j.revision,
- j.output_sha256, j.output_r2_key, j.output_marker_key,
- q.quality_status, q.quality_report_sha256, q.provenance_sha256
- FROM generation_jobs j
- JOIN generation_quality_evidence q ON q.job_id = j.job_id AND q.tenant_ref = j.tenant_ref`;
+const AUTHORITATIVE_QC_JOINS = `JOIN generation_media_quality_evidence mq
+ ON mq.job_id = j.job_id
+ AND mq.status = 'passed'
+ AND mq.source_artifact_sha256 = j.raw_sha256
+ AND mq.delivery_artifact_sha256 = j.output_sha256
+ AND mq.quality_report_sha256 = j.media_quality_report_sha256
+ AND mq.provenance_sha256 = j.media_quality_provenance_sha256
+ JOIN generation_quality_evidence q
+ ON q.job_id = j.job_id AND q.tenant_ref = j.tenant_ref
+ AND q.artifact_sha256 = j.output_sha256
+ AND q.quality_status = 'passed'
+ AND q.quality_report_sha256 = mq.quality_report_sha256
+ AND q.provenance_sha256 = mq.provenance_sha256`;
 
-const APPROVAL_SELECT = `SELECT j.job_id, j.tenant_ref, j.project_id, j.state, j.revision,
+const REVIEW_JOB_FIELDS = `j.job_id, j.tenant_ref, j.project_id, j.state, j.revision,
  j.output_sha256, j.output_r2_key, j.output_marker_key,
- q.quality_status, q.quality_report_sha256, q.provenance_sha256,
+ j.provider_job_id, j.provider_status, j.raw_sha256, j.raw_r2_key, j.raw_marker_key,
+	 j.media_quality_status, j.media_quality_report_sha256,
+	 j.media_quality_provenance_sha256,
+	 mq.evidence_json AS media_quality_evidence_json,
+	 j.output_r2_version, j.output_r2_etag,
+	 q.quality_status, q.quality_report_sha256, q.provenance_sha256`;
+
+const REVIEW_SELECT = `SELECT ${REVIEW_JOB_FIELDS}
+ FROM generation_jobs j ${AUTHORITATIVE_QC_JOINS}`;
+
+const APPROVAL_SELECT = `SELECT ${REVIEW_JOB_FIELDS},
  a.approval_id, a.decision, a.actor_id, a.authority_decision_id,
  a.status AS approval_status, a.platform_approval_id, a.platform_receipt_id,
  a.receipt_id, a.decided_at
  FROM generation_approvals a
  JOIN generation_jobs j ON j.job_id = a.job_id AND j.tenant_ref = a.tenant_ref
- JOIN generation_quality_evidence q ON q.job_id = j.job_id AND q.tenant_ref = j.tenant_ref`;
+ ${AUTHORITATIVE_QC_JOINS}`;
 
-const REGISTRATION_SELECT = `SELECT j.job_id, j.tenant_ref, j.project_id, j.state, j.revision,
- j.output_sha256, j.output_r2_key, j.output_marker_key,
- q.quality_status, q.quality_report_sha256, q.provenance_sha256,
+const REGISTRATION_SELECT = `SELECT ${REVIEW_JOB_FIELDS},
  r.registration_id, r.approval_id, r.actor_id, r.authority_decision_id,
  r.status AS registration_status, r.content_did, r.media_did, r.projection_status,
  r.platform_receipt_id, r.receipt_id, r.registered_at
  FROM generation_registrations r
  JOIN generation_jobs j ON j.job_id = r.job_id AND j.tenant_ref = r.tenant_ref
- JOIN generation_quality_evidence q ON q.job_id = j.job_id AND q.tenant_ref = j.tenant_ref`;
+ ${AUTHORITATIVE_QC_JOINS}`;
 
 export class D1CloudReviewControlPlane implements CloudReviewControlPlane {
 	constructor(private readonly db: StudioD1Database) {}
@@ -243,70 +292,31 @@ export class D1CloudReviewControlPlane implements CloudReviewControlPlane {
 		);
 	}
 
-	async recordQualityEvidence(input: {
-		jobId: string;
-		tenantRef: string;
-		artifactSha256: string;
-		qualityStatus: 'passed' | 'failed';
-		qualityReportSha256: string;
-		provenanceSha256: string;
-		recordedAt?: string;
-	}): Promise<CloudReviewEvidence> {
-		assertSha256(input.artifactSha256, 'Artifact digest');
-		assertSha256(input.qualityReportSha256, 'Quality-report digest');
-		assertSha256(input.provenanceSha256, 'Provenance digest');
-		await this.db
-			.prepare(
-				`INSERT OR IGNORE INTO generation_quality_evidence
-				 (job_id, tenant_ref, artifact_sha256, quality_status,
-				  quality_report_sha256, provenance_sha256, recorded_at)
-				 SELECT job_id, tenant_ref, output_sha256, ?, ?, ?, ?
-				 FROM generation_jobs
-				 WHERE job_id = ? AND tenant_ref = ? AND output_sha256 = ?
-				 AND output_r2_key IS NOT NULL AND output_marker_key IS NOT NULL`
-			)
-			.bind(
-				input.qualityStatus,
-				input.qualityReportSha256,
-				input.provenanceSha256,
-				input.recordedAt ?? new Date().toISOString(),
-				input.jobId,
-				input.tenantRef,
-				input.artifactSha256
-			)
-			.run();
-		const row = await this.#readEvidence(input.jobId, input.tenantRef);
-		if (!row) {
-			throw new CloudReviewError(
-				'cloud_review_evidence_unavailable',
-				409,
-				'Quality evidence could not be attached to exact custody'
-			);
-		}
-		const resolved = evidence(row);
-		if (
-			resolved.outputSha256 !== input.artifactSha256 ||
-			resolved.qualityStatus !== input.qualityStatus ||
-			resolved.qualityReportSha256 !== input.qualityReportSha256 ||
-			resolved.provenanceSha256 !== input.provenanceSha256
-		) {
-			throw new CloudReviewError(
-				'cloud_review_conflict',
-				409,
-				'Existing quality evidence differs from the immutable candidate'
-			);
-		}
-		return resolved;
-	}
-
 	async resolveReviewEvidence(jobId: string, tenantRef: string): Promise<CloudReviewEvidence> {
 		const row = await this.#readEvidence(jobId, tenantRef);
+		const documents = row ? qualityDocuments(row.media_quality_evidence_json) : undefined;
+		const reportDigest = documents ? await sha256Hex(documents.qualityReportJson) : undefined;
+		const provenanceDigest = documents ? await sha256Hex(documents.provenanceJson) : undefined;
 		if (
 			!row ||
+			!documents ||
+			reportDigest !== row.quality_report_sha256 ||
+			provenanceDigest !== row.provenance_sha256 ||
+			!['ready_for_review', 'approved', 'rejected'].includes(row.state) ||
 			!row.project_id ||
+			!row.provider_job_id ||
+			row.provider_status !== 'succeeded' ||
+			!row.raw_sha256 ||
+			!row.raw_r2_key ||
+			!row.raw_marker_key ||
+			row.media_quality_status !== 'passed' ||
+			row.media_quality_report_sha256 !== row.quality_report_sha256 ||
+			row.media_quality_provenance_sha256 !== row.provenance_sha256 ||
 			!row.output_sha256 ||
 			!row.output_r2_key ||
 			!row.output_marker_key ||
+			!row.output_r2_version ||
+			!row.output_r2_etag ||
 			row.quality_status !== 'passed' ||
 			row.output_sha256 !==
 				(
@@ -384,7 +394,8 @@ export class D1CloudReviewControlPlane implements CloudReviewControlPlane {
 			claimed.jobId !== input.jobId ||
 			claimed.decision !== input.decision ||
 			claimed.outputSha256 !== review.outputSha256 ||
-			claimed.qualityReportSha256 !== review.qualityReportSha256
+			claimed.qualityReportSha256 !== review.qualityReportSha256 ||
+			claimed.actorId !== input.actorId
 		) {
 			throw new CloudReviewError(
 				'cloud_review_conflict',
@@ -565,7 +576,8 @@ export class D1CloudReviewControlPlane implements CloudReviewControlPlane {
 			!claimed ||
 			claimed.jobId !== input.jobId ||
 			claimed.outputSha256 !== review.outputSha256 ||
-			claimed.approvalId !== approved.approval_id
+			claimed.approvalId !== approved.approval_id ||
+			claimed.actorId !== input.actorId
 		) {
 			throw new CloudReviewError(
 				'cloud_review_conflict',
@@ -589,7 +601,6 @@ export class D1CloudReviewControlPlane implements CloudReviewControlPlane {
 		if (!current) {
 			throw new CloudReviewError('cloud_review_conflict', 409, 'Registration command is missing');
 		}
-		if (current.status === 'confirmed') return current;
 		if (
 			!input.contentDid.startsWith('did:') ||
 			(input.mediaDid !== undefined && !input.mediaDid.startsWith('did:'))
@@ -600,7 +611,74 @@ export class D1CloudReviewControlPlane implements CloudReviewControlPlane {
 				'Registry returned malformed server-managed identifiers'
 			);
 		}
+		if (
+			(current.contentDid !== undefined && current.contentDid !== input.contentDid) ||
+			(current.mediaDid !== undefined &&
+				input.mediaDid !== undefined &&
+				current.mediaDid !== input.mediaDid)
+		) {
+			throw new CloudReviewError(
+				'cloud_review_conflict',
+				409,
+				'Registry projection identifiers conflict with the claimed registration'
+			);
+		}
+		if (current.status === 'confirmed') {
+			if (input.projectionStatus !== 'visible') {
+				throw new CloudReviewError(
+					'cloud_review_conflict',
+					409,
+					'Confirmed registration cannot regress to a pending projection'
+				);
+			}
+			return current;
+		}
 		const timestamp = (input.now ?? new Date()).toISOString();
+		const mediaDid = input.mediaDid ?? current.mediaDid;
+		const platformReceiptId = input.platformReceiptId ?? current.platformReceiptId;
+		if (input.projectionStatus === 'pending') {
+			const pending = await this.db
+				.prepare(
+					`UPDATE generation_registrations SET content_did = ?, media_did = ?,
+					 projection_status = 'pending', platform_receipt_id = ?
+					 WHERE registration_id = ? AND tenant_ref = ? AND status = 'pending'
+					 AND EXISTS (SELECT 1 FROM generation_jobs WHERE job_id = ?
+					 AND tenant_ref = ? AND state = 'approved' AND output_sha256 = ?)`
+				)
+				.bind(
+					input.contentDid,
+					mediaDid ?? null,
+					platformReceiptId ?? null,
+					current.commandId,
+					current.tenantRef,
+					current.jobId,
+					current.tenantRef,
+					current.outputSha256
+				)
+				.run();
+			if ((pending.meta.changes ?? 0) !== 1) {
+				const latest = await this.#getRegistration(input.commandId, input.tenantRef);
+				if (latest?.status === 'confirmed') return latest;
+				throw new CloudReviewError(
+					'cloud_review_conflict',
+					409,
+					'Concurrent registration changed the pending projection'
+				);
+			}
+			const persisted = await this.#getRegistration(input.commandId, input.tenantRef);
+			if (
+				!persisted ||
+				persisted.status !== 'pending' ||
+				persisted.projectionStatus !== 'pending'
+			) {
+				throw new CloudReviewError(
+					'cloud_review_conflict',
+					409,
+					'Pending registration projection was not durable'
+				);
+			}
+			return persisted;
+		}
 		const receiptId = `generation-registration-receipt:${current.jobId}`;
 		const documentJson = JSON.stringify(
 			canonicalize({
@@ -612,9 +690,9 @@ export class D1CloudReviewControlPlane implements CloudReviewControlPlane {
 				tenantRef: current.tenantRef,
 				outputSha256: current.outputSha256,
 				contentDid: input.contentDid,
-				...(input.mediaDid ? { mediaDid: input.mediaDid } : {}),
-				projectionStatus: input.projectionStatus,
-				...(input.platformReceiptId ? { platformReceiptId: input.platformReceiptId } : {}),
+				...(mediaDid ? { mediaDid } : {}),
+				projectionStatus: 'visible',
+				...(platformReceiptId ? { platformReceiptId } : {}),
 				actorId: current.actorId,
 				authorityDecisionId: current.authorityDecisionId,
 				registeredAt: timestamp
@@ -632,9 +710,9 @@ export class D1CloudReviewControlPlane implements CloudReviewControlPlane {
 				)
 				.bind(
 					input.contentDid,
-					input.mediaDid ?? null,
-					input.projectionStatus,
-					input.platformReceiptId ?? null,
+					mediaDid ?? null,
+					'visible',
+					platformReceiptId ?? null,
 					receiptId,
 					timestamp,
 					current.commandId,

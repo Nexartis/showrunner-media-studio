@@ -84,9 +84,27 @@ function serviceResponse(input: {
 	marker: CustodyMarker;
 	inspection?: MediaQualityInspection;
 	status?: 'passed' | 'failed' | 'unavailable';
+	tamperReport?: boolean;
 }): MediaQualityServicePort {
 	return {
 		async fetch() {
+			const recordedAt = '2026-08-31T23:01:00.000Z';
+			const inspector = { id: 'worker-test-inspector', version: '1.0.0' };
+			const qualityReportJson = JSON.stringify({
+				schema: 'media-studio-technical-quality-report/v1',
+				requestId: `${input.jobId}:${REVISION_SHA256}:${input.marker.sha256}`,
+				expectedDeliveryProfile: {},
+				inspector,
+				recordedAt
+			});
+			const qualityReportSha256 = await sha256Hex(new TextEncoder().encode(qualityReportJson));
+			const provenanceJson = JSON.stringify({
+				schema: 'media-studio-technical-quality-provenance/v1',
+				source: input.marker,
+				qualityReportSha256,
+				inspector,
+				recordedAt
+			});
 			return Response.json({
 				schema: MEDIA_QUALITY_RESPONSE_SCHEMA,
 				requestId: `${input.jobId}:${REVISION_SHA256}:${input.marker.sha256}`,
@@ -94,10 +112,12 @@ function serviceResponse(input: {
 				sourceArtifactSha256: input.marker.sha256,
 				deliveryArtifact: input.marker,
 				inspection: input.inspection ?? VALID_INSPECTION,
-				qualityReportSha256: 'b'.repeat(64),
-				provenanceSha256: 'c'.repeat(64),
-				inspector: { id: 'worker-test-inspector', version: '1.0.0' },
-				recordedAt: '2026-08-31T23:01:00.000Z',
+				qualityReportSha256,
+				provenanceSha256: await sha256Hex(new TextEncoder().encode(provenanceJson)),
+				qualityReportJson: input.tamperReport ? `${qualityReportJson} ` : qualityReportJson,
+				provenanceJson,
+				inspector,
+				recordedAt,
 				reasonCode: input.status === 'failed' ? 'decode_failed' : 'media_quality_passed'
 			});
 		}
@@ -136,6 +156,30 @@ describe('Worker media quality and finishing gate', () => {
 			status: 'passed',
 			delivery: { sha256: marker.sha256 },
 			reasonCode: 'media_quality_passed'
+		});
+	});
+
+	it('fails closed when R2 bytes do not match the custody SHA-256 digest', async () => {
+		const jobId = `digest-mismatch-${crypto.randomUUID()}`;
+		const marker = await persistCustody({ jobId });
+		const replacement = new Uint8Array(marker.byteLength).fill(7);
+		const stored = await env.STUDIO_MEDIA.put(marker.objectKey, replacement, {
+			httpMetadata: { contentType: marker.contentType },
+			customMetadata: { jobId }
+		});
+		const forgedMarker = {
+			...marker,
+			r2Version: stored.version,
+			r2Etag: stored.etag
+		};
+		await env.STUDIO_MEDIA.put(forgedMarker.markerKey, JSON.stringify(forgedMarker), {
+			httpMetadata: { contentType: 'application/json' }
+		});
+
+		await expect(inspect({ jobId, marker: forgedMarker })).resolves.toMatchObject({
+			status: 'failed',
+			failureClass: 'media_finishing_custody_invalid',
+			reasonCode: 'raw_custody_invalid'
 		});
 	});
 
@@ -184,5 +228,21 @@ describe('Worker media quality and finishing gate', () => {
 			failureClass: 'media_quality_service_unavailable'
 		});
 		expect(decision.delivery).toBeUndefined();
+	});
+
+	it('rejects a quality service response whose retained report bytes do not match its digest', async () => {
+		const jobId = `forged-report-${crypto.randomUUID()}`;
+		const marker = await persistCustody({ jobId });
+		const decision = await inspect({
+			jobId,
+			marker,
+			service: serviceResponse({ jobId, marker, tamperReport: true })
+		});
+
+		expect(decision).toMatchObject({
+			status: 'failed',
+			failureClass: 'media_quality_evidence_invalid',
+			reasonCode: 'media_quality_evidence_mismatch'
+		});
 	});
 });

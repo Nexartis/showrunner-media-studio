@@ -56,6 +56,10 @@ function canonicalJson(value: unknown): string {
 		.join(',')}}`;
 }
 
+function sha256Text(value: string): string {
+	return createHash('sha256').update(value).digest('hex');
+}
+
 export function localProjectPayloadSha256(payload: LocalProjectBundlePayload): string {
 	return createHash('sha256').update(canonicalJson(payload)).digest('hex');
 }
@@ -150,6 +154,7 @@ function assertProjectBundleRelationships(bundle: LocalProjectBundleV1): void {
 	const jobIds = uniqueFieldSet(payload.fixtureJobs, 'id');
 	const specJobIds = uniqueFieldSet(payload.fixtureSpecs, 'job_id');
 	const mediaArtifacts = uniqueRowsById(payload.mediaArtifacts, 'id');
+	const mediaEvidence = uniqueRowsById(payload.mediaEvidence, 'job_id');
 	const approvals = uniqueRowsById(payload.approvals, 'id');
 	const handoffs = uniqueRowsById(payload.handoffs, 'id');
 	const referenceIds = uniqueFieldSet(payload.referenceAssets, 'id');
@@ -182,18 +187,33 @@ function assertProjectBundleRelationships(bundle: LocalProjectBundleV1): void {
 		const jobId = field(row, 'job_id');
 		const rawArtifactId = optionalField(row, 'raw_artifact_id');
 		const deliveryArtifactId = optionalField(row, 'delivery_artifact_id');
+		const rawArtifact = rawArtifactId ? mediaArtifacts.get(rawArtifactId) : undefined;
+		const deliveryArtifact = deliveryArtifactId
+			? mediaArtifacts.get(deliveryArtifactId)
+			: undefined;
 		if (
-			(rawArtifactId && !artifactMatches(mediaArtifacts, rawArtifactId, jobId, 'raw')) ||
+			!rawArtifactId ||
+			!rawArtifact ||
+			!artifactMatches(mediaArtifacts, rawArtifactId, jobId, 'raw') ||
 			(deliveryArtifactId &&
 				!artifactMatches(mediaArtifacts, deliveryArtifactId, jobId, 'delivery'))
 		) {
 			throw new Error('project_bundle_relationship_invalid');
 		}
+		assertMediaEvidenceTruth(row, jobId, rawArtifact, deliveryArtifact);
 	}
 
 	for (const row of payload.approvals) {
 		const jobId = field(row, 'job_id');
-		if (!artifactMatches(mediaArtifacts, field(row, 'artifact_id'), jobId, 'delivery')) {
+		const artifact = mediaArtifacts.get(field(row, 'artifact_id'));
+		const evidence = mediaEvidence.get(jobId);
+		if (
+			!artifact ||
+			!artifactMatches(mediaArtifacts, field(row, 'artifact_id'), jobId, 'delivery') ||
+			field(row, 'output_sha256') !== field(artifact, 'sha256') ||
+			!evidence ||
+			field(evidence, 'qc_status') !== 'passed'
+		) {
 			throw new Error('project_bundle_relationship_invalid');
 		}
 	}
@@ -206,7 +226,10 @@ function assertProjectBundleRelationships(bundle: LocalProjectBundleV1): void {
 			!artifactMatches(mediaArtifacts, artifactId, jobId, 'delivery') ||
 			!approval ||
 			field(approval, 'job_id') !== jobId ||
-			field(approval, 'artifact_id') !== artifactId
+			field(approval, 'artifact_id') !== artifactId ||
+			field(approval, 'decision') !== 'approve' ||
+			field(row, 'output_sha256') !== field(mediaArtifacts.get(artifactId)!, 'sha256') ||
+			field(row, 'output_sha256') !== field(approval, 'output_sha256')
 		) {
 			throw new Error('project_bundle_relationship_invalid');
 		}
@@ -219,13 +242,157 @@ function assertProjectBundleRelationships(bundle: LocalProjectBundleV1): void {
 		const approval = approvalId ? approvals.get(approvalId) : undefined;
 		const handoff = handoffId ? handoffs.get(handoffId) : undefined;
 		if (
+			sha256Text(field(row, 'payload_json')) !== field(row, 'payload_sha256') ||
 			(approvalId && (!approval || field(approval, 'job_id') !== jobId)) ||
 			(handoffId && (!handoff || field(handoff, 'job_id') !== jobId)) ||
 			(approvalId && handoff && field(handoff, 'approval_id') !== approvalId)
 		) {
 			throw new Error('project_bundle_relationship_invalid');
 		}
+		assertReceiptTruth(row, jobId, approval, handoff, mediaEvidence.get(jobId));
 	}
+}
+
+function assertMediaEvidenceTruth(
+	row: Record<string, unknown>,
+	jobId: string,
+	rawArtifact: object,
+	deliveryArtifact?: object
+): void {
+	const qualityJson = field(row, 'quality_report_json');
+	const provenanceJson = field(row, 'provenance_json');
+	const finishingJson = optionalField(row, 'finishing_manifest_json');
+	const finishingSha256 = optionalField(row, 'finishing_manifest_sha256');
+	if (
+		sha256Text(qualityJson) !== field(row, 'quality_report_sha256') ||
+		sha256Text(provenanceJson) !== field(row, 'provenance_sha256') ||
+		(finishingJson === null) !== (finishingSha256 === null) ||
+		(finishingJson !== null && sha256Text(finishingJson) !== finishingSha256)
+	) {
+		throw new Error('project_bundle_evidence_invalid');
+	}
+
+	const quality = jsonRecord(qualityJson);
+	const provenance = jsonRecord(provenanceJson);
+	const rawSha256 = field(rawArtifact, 'sha256');
+	const deliverySha256 = deliveryArtifact ? field(deliveryArtifact, 'sha256') : undefined;
+	if (
+		quality.schema !== 'media-studio-quality-report/v1' ||
+		quality.artifactSha256 !== (deliverySha256 ?? rawSha256) ||
+		quality.passed !== (field(row, 'qc_status') === 'passed') ||
+		provenance.schema !== 'media-studio-provenance/v1' ||
+		provenance.jobId !== jobId ||
+		provenance.source !== 'deterministic-local-fixture' ||
+		provenance.rawSha256 !== rawSha256 ||
+		provenance.qualityReportSha256 !== field(row, 'quality_report_sha256')
+	) {
+		throw new Error('project_bundle_evidence_invalid');
+	}
+
+	if (!deliveryArtifact) {
+		if (
+			finishingJson !== null ||
+			finishingSha256 !== null ||
+			'deliverySha256' in provenance ||
+			'derivativeManifest' in provenance ||
+			'derivativeManifestSha256' in provenance ||
+			'finishingManifestSha256' in provenance
+		) {
+			throw new Error('project_bundle_evidence_invalid');
+		}
+		return;
+	}
+
+	if (finishingJson === null || finishingSha256 === null) {
+		throw new Error('project_bundle_evidence_invalid');
+	}
+	const finishing = jsonRecord(finishingJson);
+	const derivative = recordValue(provenance, 'derivativeManifest');
+	if (
+		finishing.schema !== 'media-studio-finishing-manifest/v1' ||
+		finishing.sourceSha256 !== rawSha256 ||
+		provenance.deliverySha256 !== deliverySha256 ||
+		provenance.finishingManifestSha256 !== finishingSha256 ||
+		provenance.derivativeManifestSha256 !== sha256Text(canonicalJson(derivative)) ||
+		derivative.schema !== 'media-studio-derivative-manifest/v1' ||
+		derivative.claimFormat !== 'unsigned-local-derivative-evidence' ||
+		derivative.signedC2paClaim !== false ||
+		derivative.relationship !== 'derived-from' ||
+		recordValue(derivative, 'ingredient').sha256 !== rawSha256 ||
+		recordValue(derivative, 'successor').sha256 !== deliverySha256 ||
+		derivative.finishingManifestSha256 !== finishingSha256
+	) {
+		throw new Error('project_bundle_evidence_invalid');
+	}
+}
+
+function assertReceiptTruth(
+	row: Record<string, unknown>,
+	jobId: string,
+	approval: object | undefined,
+	handoff: object | undefined,
+	evidence: object | undefined
+): void {
+	const receipt = jsonRecord(field(row, 'payload_json'));
+	const receiptType = field(row, 'receipt_type');
+	if (receipt.jobId !== jobId) throw new Error('project_bundle_evidence_invalid');
+	if (receiptType === 'fixture.approval') {
+		if (
+			!approval ||
+			!evidence ||
+			receipt.schema !== 'media-studio-fixture-approval-receipt/v1' ||
+			receipt.approvalId !== field(approval, 'id') ||
+			receipt.artifactId !== field(approval, 'artifact_id') ||
+			receipt.outputSha256 !== field(approval, 'output_sha256') ||
+			receipt.qualityReportSha256 !== field(evidence, 'quality_report_sha256') ||
+			receipt.provenanceSha256 !== field(evidence, 'provenance_sha256') ||
+			receipt.decision !== field(approval, 'decision') ||
+			receipt.actorId !== field(approval, 'actor_id') ||
+			receipt.authorityDecisionId !== field(approval, 'authority_decision_id')
+		) {
+			throw new Error('project_bundle_evidence_invalid');
+		}
+		return;
+	}
+	if (receiptType === 'fixture.ric-handoff') {
+		if (
+			!approval ||
+			!handoff ||
+			receipt.schema !== 'media-studio-fixture-handoff-receipt/v1' ||
+			receipt.handoffId !== field(handoff, 'id') ||
+			receipt.approvalId !== field(approval, 'id') ||
+			receipt.artifactId !== field(handoff, 'artifact_id') ||
+			receipt.contentDid !== field(handoff, 'content_did') ||
+			receipt.mediaDid !== field(handoff, 'media_did') ||
+			receipt.outputSha256 !== field(handoff, 'output_sha256') ||
+			receipt.actorId !== field(handoff, 'actor_id') ||
+			receipt.authorityDecisionId !== field(handoff, 'authority_decision_id')
+		) {
+			throw new Error('project_bundle_evidence_invalid');
+		}
+		return;
+	}
+	throw new Error('project_bundle_evidence_invalid');
+}
+
+function jsonRecord(value: string): Record<string, unknown> {
+	try {
+		const parsed = JSON.parse(value) as unknown;
+		if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+			return parsed as Record<string, unknown>;
+		}
+	} catch {
+		// Classified below.
+	}
+	throw new Error('project_bundle_evidence_invalid');
+}
+
+function recordValue(record: Record<string, unknown>, key: string): Record<string, unknown> {
+	const value = record[key];
+	if (value && typeof value === 'object' && !Array.isArray(value)) {
+		return value as Record<string, unknown>;
+	}
+	throw new Error('project_bundle_evidence_invalid');
 }
 
 function field(row: object, key: string): string {

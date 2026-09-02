@@ -22,35 +22,40 @@ Import validates the manifest, hashes, safe relative paths, tenant, table shape,
 
 ## Upgrade, rollback, and uninstall preparation
 
-Create and verify an atomic WIP snapshot before changing the app version:
+Stop the sidecar, then create and verify a coherent WIP snapshot before changing the app version:
 
 ```sh
-pnpm maintenance:prepare-upgrade
+pnpm sidecar:stop
+MEDIA_STUDIO_MAINTENANCE_OFFLINE=1 pnpm maintenance:prepare-upgrade
 pnpm maintenance:verify -- <snapshot-id>
 ```
 
-The SQLite backup API captures a consistent database while the sidecar is running. Artifacts are copied with a versioned manifest and per-file hashes to `.sidecar/wip-snapshots/`. An upgrade changes application files only; it must not delete `.media-studio/` or `.sidecar/wip-snapshots/`.
+Snapshots require a stopped sidecar so SQLite and custody files form one point-in-time set. The manifest records the application build, package version, `package.json` and lockfile hashes, applied SQLite migrations, database integrity, custody bindings, and per-file hashes. Its operation ID includes the data digest, so changed WIP creates a new snapshot while an exact retry reuses the verified receipt.
 
 Rollback is a verified dry run by default:
 
 ```sh
-pnpm maintenance:rollback -- <snapshot-id>
+pnpm maintenance:rollback-data -- <snapshot-id>
 ```
 
 To apply it, stop the sidecar, then explicitly confirm offline maintenance:
 
 ```sh
 pnpm sidecar:stop
-MEDIA_STUDIO_MAINTENANCE_OFFLINE=1 pnpm maintenance:rollback -- <snapshot-id> --apply
+MEDIA_STUDIO_MAINTENANCE_OFFLINE=1 pnpm maintenance:rollback-data -- <snapshot-id> --apply
 pnpm sidecar:start
 ```
 
-Applied rollback first creates a `pre-rollback` safety snapshot, restores through a sibling staging directory, atomically swaps the data directory, and retains the displaced directory at the printed recovery path. It never silently deletes the previous data.
+Applied data rollback first verifies that the checked-out build, package manifest, and lockfile exactly match the snapshot evidence. It then creates a `pre-rollback` safety snapshot, restores through a sibling staging directory, atomically swaps the data directory, and retains the displaced directory at the printed recovery path. Repeating the same operation returns the durable receipt instead of creating another backup.
+
+Application source is owned by Git or the package manager, not by the sidecar data script. Restore the recorded build and lockfile through that owner before applying data rollback. The command is deliberately named `rollback-data` because it will never overwrite a live source checkout.
 
 Before uninstalling application code, preserve WIP:
 
 ```sh
-pnpm maintenance:prepare-uninstall
+pnpm sidecar:stop
+MEDIA_STUDIO_MAINTENANCE_OFFLINE=1 pnpm maintenance:prepare-package-uninstall
+MEDIA_STUDIO_MAINTENANCE_OFFLINE=1 pnpm maintenance:retire-runtime -- --apply
 ```
 
-This command only creates a verified snapshot. It does not uninstall the application and does not remove the active data. Keep `.media-studio/` and `.sidecar/wip-snapshots/` until the snapshot has been copied to durable storage and independently verified.
+Preparation copies a verified snapshot outside the installation root (by default under `~/.media-studio-recovery/musicvideoshow-media-studio`). Runtime retirement atomically moves active data to that recovery root and writes a durable resource-disposition receipt. It is idempotent for the same operation ID. Application source remains owned by Git or the package manager and may be removed only after the external snapshot and receipt verify; the lifecycle intentionally does not call a source-checkout deletion an “uninstall.”

@@ -5,6 +5,7 @@ const pkg = JSON.parse(await readFile('package.json', 'utf8'));
 const web = await readFile('wrangler.jsonc', 'utf8');
 const generation = await readFile('wrangler.generation.jsonc', 'utf8');
 const assets = await readFile('wrangler.assets.jsonc', 'utf8');
+const quality = await readFile('wrangler.quality.jsonc', 'utf8');
 const ignore = await readFile('.gitignore', 'utf8');
 const auth = await readFile('src/lib/auth/client.ts', 'utf8');
 
@@ -32,6 +33,14 @@ for (const token of [
 	'workers/assets/index.ts'
 ])
 	assert.ok(assets.includes(token), `asset broker config missing ${token}`);
+for (const token of [
+	'musicvideoshow-media-studio-quality-dev',
+	'workers/quality/index.ts',
+	'workers/quality/Dockerfile',
+	'QUALITY_INSPECTOR',
+	'STUDIO_MEDIA'
+])
+	assert.ok(quality.includes(token), `quality config missing ${token}`);
 assert.doesNotMatch(
 	web,
 	/"pattern"\s*:\s*"studio-assets-dev\.musicvideoshow\.ai"/u,
@@ -44,12 +53,13 @@ assert.doesNotMatch(auth, /\?\?\s*['"]https:\/\//, 'auth may not carry a fallbac
 for (const [name, config] of [
 	['web', 'wrangler.jsonc'],
 	['generation', 'wrangler.generation.jsonc'],
-	['assets', 'wrangler.assets.jsonc']
+	['assets', 'wrangler.assets.jsonc'],
+	['quality', 'wrangler.quality.jsonc']
 ]) {
 	const script = pkg.scripts[`check:startup:${name}`];
 	assert.match(script, /wrangler check startup/u, `${name} startup gate must run Wrangler`);
 	assert.ok(
-		script.includes(`--args='--config ${config} --env dev'`),
+		script.includes(`--args='--config ${config} --env dev`),
 		`${name} startup gate must forward its own config to the internal deploy`
 	);
 }

@@ -124,12 +124,12 @@ export const POST: RequestHandler = async (event) => {
 		}
 		const result = await registrar.register({
 			commandId: claimed.commandId,
-			tenantRef,
-			jobId,
+			tenantRef: claimed.tenantRef,
+			jobId: claimed.jobId,
 			outputSha256: claimed.outputSha256,
 			approvalId: claimed.approvalId,
-			actorId: actor.id,
-			authorityDecisionId: decision.decisionId,
+			actorId: claimed.actorId,
+			authorityDecisionId: claimed.authorityDecisionId,
 			surfaceClass: 'team_asset',
 			genre: 'bumper'
 		});

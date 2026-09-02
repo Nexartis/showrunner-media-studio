@@ -1,5 +1,6 @@
 // eslint-disable-next-line @typescript-eslint/triple-slash-reference
 /// <reference path="./worker-configuration.d.ts" />
+import { createHash } from 'node:crypto';
 import type { AdmittedGenerationSpec, GenerationSpec } from '../../src/lib/server/generation/types';
 import type { CustodyMarker, GenerationFailureClass } from './contracts';
 
@@ -94,6 +95,8 @@ interface MediaQualityServiceResponse {
 	inspection?: MediaQualityInspection;
 	qualityReportSha256: string;
 	provenanceSha256: string;
+	qualityReportJson: string;
+	provenanceJson: string;
 	inspector: { id: string; version: string };
 	recordedAt: string;
 	reasonCode?: string;
@@ -218,6 +221,10 @@ function parseServiceResponse(value: unknown): MediaQualityServiceResponse | und
 		!SHA256.test(value.qualityReportSha256) ||
 		typeof value.provenanceSha256 !== 'string' ||
 		!SHA256.test(value.provenanceSha256) ||
+		typeof value.qualityReportJson !== 'string' ||
+		!value.qualityReportJson ||
+		typeof value.provenanceJson !== 'string' ||
+		!value.provenanceJson ||
 		!isRecord(value.inspector) ||
 		typeof value.inspector.id !== 'string' ||
 		!value.inspector.id.trim() ||
@@ -242,6 +249,8 @@ function parseServiceResponse(value: unknown): MediaQualityServiceResponse | und
 		...(inspection ? { inspection } : {}),
 		qualityReportSha256: value.qualityReportSha256,
 		provenanceSha256: value.provenanceSha256,
+		qualityReportJson: value.qualityReportJson,
+		provenanceJson: value.provenanceJson,
 		inspector: { id: value.inspector.id, version: value.inspector.version },
 		recordedAt: value.recordedAt,
 		...(typeof value.reasonCode === 'string' ? { reasonCode: value.reasonCode } : {})
@@ -264,11 +273,16 @@ async function localDecision(input: {
 		inspectorVersion: '1.0.0',
 		recordedAt
 	};
-	const evidenceJson = JSON.stringify(evidence);
-	const qualityReportSha256 = await sha256Hex(evidenceJson);
-	const provenanceSha256 = await sha256Hex(
-		JSON.stringify({ source: input.source, decision: evidence })
-	);
+	const qualityReportJson = JSON.stringify(evidence);
+	const provenanceJson = JSON.stringify({ source: input.source, decision: evidence });
+	const qualityReportSha256 = await sha256Hex(qualityReportJson);
+	const provenanceSha256 = await sha256Hex(provenanceJson);
+	const evidenceJson = JSON.stringify({
+		qualityReportJson,
+		provenanceJson,
+		qualityReportSha256,
+		provenanceSha256
+	});
 	return {
 		status: input.status,
 		source: input.source,
@@ -327,11 +341,12 @@ export function mediaInspectionIssues(
 
 async function verifyCustody(bucket: R2Bucket, marker: CustodyMarker): Promise<boolean> {
 	const [object, markerObject] = await Promise.all([
-		bucket.head(marker.objectKey),
+		bucket.get(marker.objectKey),
 		bucket.get(marker.markerKey)
 	]);
 	if (
 		!object ||
+		!object.body ||
 		!markerObject ||
 		markerObject.size > MAX_MARKER_BYTES ||
 		object.size !== marker.byteLength ||
@@ -341,6 +356,23 @@ async function verifyCustody(bucket: R2Bucket, marker: CustodyMarker): Promise<b
 	) {
 		return false;
 	}
+	let byteLength = 0;
+	const digest = createHash('sha256');
+	const reader = object.body.getReader();
+	try {
+		while (true) {
+			const chunk = await reader.read();
+			if (chunk.done) break;
+			byteLength += chunk.value.byteLength;
+			if (byteLength > marker.byteLength) return false;
+			digest.update(chunk.value);
+		}
+	} catch {
+		return false;
+	} finally {
+		reader.releaseLock();
+	}
+	if (byteLength !== marker.byteLength || digest.digest('hex') !== marker.sha256) return false;
 	const markerText = await markerObject.text();
 	if (markerText.length > MAX_MARKER_BYTES) return false;
 	let persisted: CustodyMarker | undefined;
@@ -446,7 +478,9 @@ export class BindingMediaQualityGate implements MediaQualityGatePort {
 		if (
 			!parsed ||
 			parsed.requestId !== expectedRequestId ||
-			parsed.sourceArtifactSha256 !== input.source.sha256
+			parsed.sourceArtifactSha256 !== input.source.sha256 ||
+			(await sha256Hex(parsed.qualityReportJson)) !== parsed.qualityReportSha256 ||
+			(await sha256Hex(parsed.provenanceJson)) !== parsed.provenanceSha256
 		) {
 			return localDecision({
 				status: 'failed',

@@ -1,0 +1,133 @@
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { createServer } from 'node:net';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const runtimeAvailable =
+	spawnSync('python3', ['--version']).status === 0 &&
+	spawnSync('ffmpeg', ['-version']).status === 0;
+
+describe.skipIf(!runtimeAvailable)('quality inspector container process', () => {
+	let process: ChildProcess | undefined;
+	let port = 0;
+	let directory = '';
+	let validMedia: Uint8Array;
+
+	beforeAll(async () => {
+		port = await availablePort();
+		directory = await mkdtemp(join(tmpdir(), 'media-studio-quality-'));
+		const mediaPath = join(directory, 'valid.mp4');
+		const encoded = spawnSync(
+			'ffmpeg',
+			[
+				'-nostdin',
+				'-hide_banner',
+				'-loglevel',
+				'error',
+				'-f',
+				'lavfi',
+				'-i',
+				'color=c=blue:s=1280x720:r=24:d=1',
+				'-f',
+				'lavfi',
+				'-i',
+				'sine=frequency=440:sample_rate=48000:duration=1',
+				'-c:v',
+				'libx264',
+				'-pix_fmt',
+				'yuv420p',
+				'-c:a',
+				'aac',
+				'-shortest',
+				'-movflags',
+				'+faststart',
+				mediaPath
+			],
+			{ encoding: 'utf8' }
+		);
+		if (encoded.status !== 0) throw new Error(encoded.stderr);
+		validMedia = await readFile(mediaPath);
+		process = spawn('python3', ['workers/quality/inspector.py'], {
+			env: { ...globalThis.process.env, PORT: String(port) },
+			stdio: ['ignore', 'pipe', 'pipe']
+		});
+		await waitUntilReady(port);
+	}, 30_000);
+
+	afterAll(async () => {
+		process?.kill('SIGTERM');
+		if (directory) await rm(directory, { recursive: true, force: true });
+	});
+
+	it('proves exact bytes, ffprobe metadata, and a full ffmpeg decode', async () => {
+		const response = await fetch(`http://127.0.0.1:${port}/inspect`, {
+			method: 'POST',
+			headers: { 'content-length': String(validMedia.byteLength) },
+			body: toArrayBuffer(validMedia)
+		});
+
+		expect(response.status).toBe(200);
+		await expect(response.json()).resolves.toMatchObject({
+			byteLength: validMedia.byteLength,
+			inspection: {
+				container: 'mp4',
+				videoCodec: 'h264',
+				pixelFormat: 'yuv420p',
+				audioCodec: 'aac',
+				width: 1280,
+				height: 720,
+				framesPerSecond: 24,
+				decodedFrameCount: 24,
+				containerIntegrity: 'verified',
+				decodeIntegrity: 'verified',
+				corruptionDetected: false,
+				truncationDetected: false
+			},
+			inspector: { id: 'ffmpeg-full-decode-container' }
+		});
+	});
+
+	it('rejects truncated media instead of manufacturing passed evidence', async () => {
+		const truncated = validMedia.slice(0, Math.floor(validMedia.byteLength / 2));
+		const response = await fetch(`http://127.0.0.1:${port}/inspect`, {
+			method: 'POST',
+			headers: { 'content-length': String(truncated.byteLength) },
+			body: toArrayBuffer(truncated)
+		});
+
+		expect(response.status).toBe(422);
+	});
+});
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+	const copy = new Uint8Array(bytes.byteLength);
+	copy.set(bytes);
+	return copy.buffer;
+}
+
+async function availablePort(): Promise<number> {
+	return new Promise((resolve, reject) => {
+		const server = createServer();
+		server.once('error', reject);
+		server.listen(0, '127.0.0.1', () => {
+			const address = server.address();
+			if (!address || typeof address === 'string') return reject(new Error('port_unavailable'));
+			server.close((error) => (error ? reject(error) : resolve(address.port)));
+		});
+	});
+}
+
+async function waitUntilReady(port: number): Promise<void> {
+	const deadline = Date.now() + 10_000;
+	while (Date.now() < deadline) {
+		try {
+			await fetch(`http://127.0.0.1:${port}/health`);
+			return;
+		} catch {
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+	}
+	throw new Error('quality_inspector_start_timeout');
+}

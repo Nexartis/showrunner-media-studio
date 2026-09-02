@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import {
 	LOCAL_PROJECT_BUNDLE_SCHEMA,
@@ -153,6 +153,15 @@ export function exportLocalProjectBundle(input: {
 	projectId: string;
 	exportedAt: string;
 }): LocalProjectBundleV1 {
+	return input.database.transaction(() => exportLocalProjectBundleSnapshot(input)).deferred();
+}
+
+function exportLocalProjectBundleSnapshot(input: {
+	database: Database.Database;
+	artifactRoot: string;
+	projectId: string;
+	exportedAt: string;
+}): LocalProjectBundleV1 {
 	const project = input.database
 		.prepare<[string], Row>('SELECT * FROM projects WHERE id = ?')
 		.get(input.projectId);
@@ -171,6 +180,12 @@ export function exportLocalProjectBundle(input: {
 			throw new Error('project_artifact_locator_invalid');
 		}
 		const bytes = readFileSync(privateLocator);
+		if (
+			bytes.byteLength !== Number(row.byte_length) ||
+			createHash('sha256').update(bytes).digest('hex') !== String(row.sha256)
+		) {
+			throw new Error('project_bundle_artifact_invalid');
+		}
 		return {
 			path: `artifacts/${String(row.job_id)}/${String(row.role)}.mp4`,
 			jobId: String(row.job_id),
@@ -199,6 +214,12 @@ export function exportLocalProjectBundle(input: {
 		const mediaType = row.media_type as 'image/png' | 'image/jpeg';
 		const extension = mediaType === 'image/png' ? 'png' : 'jpg';
 		const bytes = readFileSync(privateLocator);
+		if (
+			bytes.byteLength !== Number(row.byte_length) ||
+			createHash('sha256').update(bytes).digest('hex') !== String(row.sha256)
+		) {
+			throw new Error('project_bundle_reference_invalid');
+		}
 		return {
 			path: `references/${String(row.id)}.${extension}`,
 			assetId: String(row.id),
@@ -242,7 +263,7 @@ export function exportLocalProjectBundle(input: {
 		referenceArtifacts,
 		artifacts
 	};
-	return {
+	const bundle: LocalProjectBundleV1 = {
 		schema: LOCAL_PROJECT_BUNDLE_SCHEMA,
 		projectId: input.projectId,
 		tenantRef: String(project.tenant_ref),
@@ -250,6 +271,8 @@ export function exportLocalProjectBundle(input: {
 		payloadSha256: localProjectPayloadSha256(payload),
 		payload
 	};
+	assertSafeProjectBundle(bundle);
+	return bundle;
 }
 
 export function importLocalProjectBundle(input: {

@@ -70,6 +70,9 @@
 				"SEEDANCE_USD_PER_MILLION_COMPLETION_TOKENS": "0",
 				"SEEDANCE_PRICING_VERSION": "unconfigured",
 				"HLS_CANARY_ENABLED": "false",
+				"PLATFORM_AUTHORITY_PATH": "/authority",
+				"PLATFORM_APPROVALS_PATH": "/approvals",
+				"PLATFORM_TEAM_ASSET_PATH": "/team-assets",
 				"PLATFORM_EFFECTS_MODE": "live"
 			},
 			"d1_databases": [
@@ -88,6 +91,14 @@
 				]
 			},
 			"services": [
+				{
+					"binding": "AUTHORITY_GATEWAY",
+					"service": "the-registry-interface-cube-gateway-dev"
+				},
+				{
+					"binding": "APPROVALS_GATEWAY",
+					"service": "the-registry-interface-cube-gateway-dev"
+				},
 				{ "binding": "RIC_GATEWAY", "service": "the-registry-interface-cube-gateway-dev" }
 			]
 		}

@@ -7,10 +7,7 @@ export default defineConfig({
 	test: {
 		pool: cloudflarePool({
 			miniflare: { bindings: { TEST_MIGRATIONS: testMigrations } },
-			wrangler: {
-				configPath: './wrangler.generation.jsonc',
-				environment: 'dev'
-			}
+			wrangler: { configPath: './wrangler.generation.jsonc' }
 		}),
 		include: ['tests/worker/**/*.{test,spec}.{js,ts}']
 	}
