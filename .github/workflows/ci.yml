@@ -37,6 +37,10 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
           NPM_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
+      - name: Generate gitignored build inputs (svelte-kit sync + wrangler types)
+        run: |
+          pnpm exec svelte-kit sync
+          pnpm run cf:typegen
       - run: pnpm run validate:foundation
       - run: pnpm run security:audit
       - run: pnpm run security:secrets
@@ -58,6 +62,10 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
           NPM_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
+      - name: Generate gitignored build inputs (svelte-kit sync + wrangler types)
+        run: |
+          pnpm exec svelte-kit sync
+          pnpm run cf:typegen
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm run test:e2e
 
@@ -78,6 +86,7 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
           NPM_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
+      - run: pnpm exec svelte-kit sync
       - run: pnpm run cf:typegen
       - run: pnpm run test:worker
 
@@ -184,6 +193,10 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
           NPM_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
+      - name: Generate gitignored build inputs (svelte-kit sync + wrangler types)
+        run: |
+          pnpm exec svelte-kit sync
+          pnpm run cf:typegen
       - name: Dry-run quality Worker deploy
         run: pnpm run deploy:dry-run:quality:container
       - name: Prove quality Worker startup
