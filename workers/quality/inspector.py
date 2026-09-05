@@ -162,9 +162,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), Handler)
-    print(
-        f"quality-inspector boot: bound 0.0.0.0:{os.environ.get('PORT', '8080')}",
-        flush=True,
-    )
+    port = int(os.environ.get("PORT", "8080"))
+    # Containers keep the default 0.0.0.0; loopback-only callers (the CI unit
+    # test, local tooling) pass BIND_HOST=127.0.0.1 — macOS TCC Local-Network
+    # consent can silently suspend a non-loopback bind on pristine headless
+    # machines (measured: GH macos-latest, 2026-09-05).
+    bind_host = os.environ.get("BIND_HOST", "0.0.0.0")
+    server = ThreadingHTTPServer((bind_host, port), Handler)
+    print(f"quality-inspector boot: bound {bind_host}:{port}", flush=True)
     server.serve_forever()

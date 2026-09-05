@@ -52,7 +52,7 @@ describe.skipIf(!runtimeAvailable)('quality inspector container process', () => 
 		if (encoded.status !== 0) throw new Error(encoded.stderr);
 		validMedia = await readFile(mediaPath);
 		process = spawn('python3', ['workers/quality/inspector.py'], {
-			env: { ...globalThis.process.env, PORT: String(port) },
+			env: { ...globalThis.process.env, PORT: String(port), BIND_HOST: '127.0.0.1' },
 			stdio: ['ignore', 'pipe', 'pipe']
 		});
 		childStderr = '';
