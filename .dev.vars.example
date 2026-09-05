@@ -1,0 +1,5 @@
+# Never commit populated .dev.vars files.
+SEEDANCE_API_KEY=
+KRAKEN_TOKEN=
+ENCODER_GITHUB_TOKEN=
+ENCODER_CALLBACK_SECRET=

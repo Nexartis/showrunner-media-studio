@@ -1,0 +1,23 @@
+packages:
+  - '.'
+
+# Framework-current exception: the approved plan requires the latest stable
+# Svelte while all other third-party releases remain quarantined for one week.
+minimumReleaseAge: 10080
+minimumReleaseAgeExclude:
+  - '@nexartis/*'
+  - '@sveltejs/kit'
+  - '@sveltejs/vite-plugin-svelte'
+  - '@esbuild/*'
+  - brace-expansion
+  - cookie
+  - devalue
+  - esbuild
+  - js-yaml
+  - nanoid@3.3.18
+  - postcss
+  - sharp
+  - svelte
+  - undici
+  - vite
+  - ws

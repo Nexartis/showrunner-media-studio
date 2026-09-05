@@ -1,0 +1,30 @@
+import { defineConfig, devices } from '@playwright/test';
+
+export default defineConfig({
+	testDir: './e2e',
+	fullyParallel: true,
+	retries: process.env.CI ? 2 : 0,
+	reporter: process.env.CI ? [['html', { open: 'never' }], ['list']] : 'list',
+	use: { baseURL: 'http://127.0.0.1:5176', trace: 'on-first-retry' },
+	webServer: {
+		command: 'pnpm exec vite dev --host 127.0.0.1 --port 5176 --strictPort',
+		url: 'http://127.0.0.1:5176/api/health',
+		reuseExistingServer: !process.env.CI,
+		env: {
+			ENVIRONMENT: 'local',
+			MEDIA_STUDIO_RUNTIME: 'local',
+			MEDIA_STUDIO_TENANT_REF: 'local-musicvideoshow',
+			VITE_BASE_URL: 'http://127.0.0.1:5176',
+			SENTINEL_API_URL: 'https://dev-sentinel.ocmeregistry.com',
+			RIC_GATEWAY_URL: 'https://gateway-dev.theric.link',
+			KRAKEN_URL: 'wss://kraken-dev.helixpods.ai',
+			KRAKEN_API_URL: 'https://kraken-dev.helixpods.ai',
+			KRAKEN_APP_ID: 'musicvideoshow-media-studio',
+			MAX_DAILY_SPEND_USD: '0'
+		}
+	},
+	projects: [
+		{ name: 'desktop-chromium', use: { ...devices['Desktop Chrome'] } },
+		{ name: 'mobile-chromium', use: { ...devices['Pixel 7'] } }
+	]
+});

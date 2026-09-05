@@ -1,0 +1,454 @@
+import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync
+} from 'node:fs';
+import { join } from 'node:path';
+
+import type {
+	CustodiedArtifact,
+	FinishingManifest,
+	MediaProbe,
+	QualityFinding,
+	QualityReport
+} from '../../media/contracts.ts';
+import {
+	buildDerivativeManifest,
+	buildFinishingManifest,
+	inspectDeliveryBumper,
+	inspectRawSeedanceBumper
+} from '../../media/qc.ts';
+
+const MAX_PROCESS_OUTPUT_BYTES = 2 * 1024 * 1024;
+
+export interface FixturePipelineOptions {
+	artifactRoot: string;
+	jobId: string;
+	durationSeconds: number;
+	createdAt: string;
+	ffmpegPath?: string;
+	ffprobePath?: string;
+	timeoutMs?: number;
+	sourceWidth?: number;
+	sourceHeight?: number;
+}
+
+export interface PipelineArtifact {
+	role: 'raw' | 'delivery';
+	privateLocator: string;
+	sha256: string;
+	byteLength: number;
+	mediaType: 'video/mp4';
+	probe: MediaProbe;
+}
+
+export interface FixturePipelineResult {
+	raw: PipelineArtifact;
+	delivery?: PipelineArtifact;
+	qualityReport: QualityReport;
+	finishingManifest?: FinishingManifest;
+	provenance: Record<string, unknown>;
+	findings: readonly QualityFinding[];
+	passed: boolean;
+}
+
+export class FixturePipelineError extends Error {
+	constructor(
+		message: string,
+		readonly result?: FixturePipelineResult
+	) {
+		super(message);
+		this.name = 'FixturePipelineError';
+	}
+}
+
+export function canonicalJson(value: unknown): string {
+	if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+		return JSON.stringify(value);
+	}
+	if (typeof value === 'number') {
+		if (!Number.isFinite(value)) throw new TypeError('non_finite_json_number');
+		return JSON.stringify(value);
+	}
+	if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+	if (typeof value !== 'object') throw new TypeError('unsupported_json_value');
+	return `{${Object.entries(value)
+		.sort(([left], [right]) => left.localeCompare(right))
+		.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`)
+		.join(',')}}`;
+}
+
+export function sha256Text(value: string): string {
+	return createHash('sha256').update(value).digest('hex');
+}
+
+function sha256File(path: string): string {
+	return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+
+async function runProcess(
+	command: string,
+	args: readonly string[],
+	timeoutMs: number
+): Promise<{ stdout: string; stderr: string }> {
+	return new Promise((resolve, reject) => {
+		const child = spawn(command, [...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+		let stdout = '';
+		let stderr = '';
+		let exceeded = false;
+		const append = (current: string, chunk: Buffer): string => {
+			const next = current + chunk.toString('utf8');
+			if (Buffer.byteLength(next) > MAX_PROCESS_OUTPUT_BYTES) {
+				exceeded = true;
+				child.kill('SIGKILL');
+				return next.slice(0, MAX_PROCESS_OUTPUT_BYTES);
+			}
+			return next;
+		};
+		child.stdout.on('data', (chunk: Buffer) => {
+			stdout = append(stdout, chunk);
+		});
+		child.stderr.on('data', (chunk: Buffer) => {
+			stderr = append(stderr, chunk);
+		});
+		const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+		child.once('error', (error) => {
+			clearTimeout(timer);
+			reject(error);
+		});
+		child.once('close', (code, signal) => {
+			clearTimeout(timer);
+			if (code === 0 && !exceeded) return resolve({ stdout, stderr });
+			const detail = exceeded
+				? 'process output exceeded limit'
+				: signal
+					? `terminated by ${signal}`
+					: `exited ${code}`;
+			reject(new Error(`${command} ${detail}: ${stderr.slice(-2_000)}`));
+		});
+	});
+}
+
+function rational(value: unknown): number {
+	if (typeof value !== 'string') return 0;
+	const [numerator, denominator = '1'] = value.split('/');
+	const result = Number(numerator) / Number(denominator);
+	return Number.isFinite(result) ? result : 0;
+}
+
+function bitDepth(pixelFormat: string, raw: unknown): number {
+	const explicit = Number(raw);
+	if (Number.isInteger(explicit) && explicit > 0) return explicit;
+	if (/10(?:le|be)?$/u.test(pixelFormat) || pixelFormat.includes('p10')) return 10;
+	if (/12(?:le|be)?$/u.test(pixelFormat) || pixelFormat.includes('p12')) return 12;
+	return 8;
+}
+
+function hasFastStart(path: string): boolean {
+	const bytes = readFileSync(path);
+	const moov = bytes.indexOf(Buffer.from('moov'));
+	const mdat = bytes.indexOf(Buffer.from('mdat'));
+	return moov >= 0 && mdat >= 0 && moov < mdat;
+}
+
+async function measureLoudness(ffmpegPath: string, path: string, timeoutMs: number) {
+	const { stderr } = await runProcess(
+		ffmpegPath,
+		[
+			'-nostdin',
+			'-hide_banner',
+			'-i',
+			path,
+			'-vn',
+			'-af',
+			'loudnorm=I=-24:TP=-2:LRA=7:print_format=json',
+			'-f',
+			'null',
+			'-'
+		],
+		timeoutMs
+	);
+	const start = stderr.lastIndexOf('{');
+	const end = stderr.lastIndexOf('}');
+	if (start < 0 || end <= start) throw new Error('ffmpeg_loudness_evidence_missing');
+	const report = JSON.parse(stderr.slice(start, end + 1)) as {
+		input_i?: string;
+		input_tp?: string;
+	};
+	const loudnessLufs = Number(report.input_i);
+	const truePeakDbtp = Number(report.input_tp);
+	if (!Number.isFinite(loudnessLufs) || !Number.isFinite(truePeakDbtp)) {
+		throw new Error('ffmpeg_loudness_evidence_invalid');
+	}
+	return { loudnessLufs, truePeakDbtp };
+}
+
+async function probeMedia(
+	ffprobePath: string,
+	ffmpegPath: string,
+	path: string,
+	timeoutMs: number,
+	includeLoudness: boolean
+): Promise<MediaProbe> {
+	const { stdout } = await runProcess(
+		ffprobePath,
+		['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', path],
+		timeoutMs
+	);
+	const parsed = JSON.parse(stdout) as {
+		streams?: Array<Record<string, unknown>>;
+		format?: Record<string, unknown>;
+	};
+	const video = parsed.streams?.find((stream) => stream.codec_type === 'video');
+	const audio = parsed.streams?.find((stream) => stream.codec_type === 'audio');
+	if (!video || !audio) throw new Error('fixture_media_streams_missing');
+	const codec = String(video.codec_name ?? '');
+	if (codec !== 'hevc' && codec !== 'h264') throw new Error('fixture_video_codec_unsupported');
+	const audioCodec = String(audio.codec_name ?? '');
+	if (audioCodec !== 'aac' && audioCodec !== 'pcm_s16le') {
+		throw new Error('fixture_audio_codec_unsupported');
+	}
+	const formatName = String(parsed.format?.format_name ?? '');
+	if (!formatName.split(',').some((name) => name === 'mov' || name === 'mp4')) {
+		throw new Error('fixture_media_container_unsupported');
+	}
+	const pixelFormat = String(video.pix_fmt ?? '');
+	const durationSeconds = Number(parsed.format?.duration ?? video.duration);
+	const loudness = includeLoudness ? await measureLoudness(ffmpegPath, path, timeoutMs) : undefined;
+	return {
+		container: 'mp4',
+		videoCodec: codec,
+		pixelFormat,
+		bitDepth: bitDepth(pixelFormat, video.bits_per_raw_sample),
+		width: Number(video.width),
+		height: Number(video.height),
+		framesPerSecond: rational(video.avg_frame_rate ?? video.r_frame_rate),
+		durationSeconds,
+		audioCodec: audioCodec === 'aac' ? 'aac' : 'pcm',
+		...(loudness ?? {}),
+		fastStart: hasFastStart(path)
+	};
+}
+
+function artifact(
+	path: string,
+	role: PipelineArtifact['role'],
+	probe: MediaProbe
+): PipelineArtifact {
+	return {
+		role,
+		privateLocator: path,
+		sha256: sha256File(path),
+		byteLength: statSync(path).size,
+		mediaType: 'video/mp4',
+		probe
+	};
+}
+
+function qualityReport(artifactSha256: string, findings: readonly QualityFinding[]): QualityReport {
+	return {
+		schema: 'media-studio-quality-report/v1',
+		profileId: 'ai-music-video-channel-bumper',
+		profileRevision: '1',
+		artifactSha256,
+		passed: findings.every((finding) => finding.severity !== 'blocker'),
+		findings
+	};
+}
+
+export async function runFixtureMediaPipeline(
+	options: FixturePipelineOptions
+): Promise<FixturePipelineResult> {
+	if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(options.jobId)) {
+		throw new Error('fixture_job_id_invalid');
+	}
+	const ffmpegPath = options.ffmpegPath ?? 'ffmpeg';
+	const ffprobePath = options.ffprobePath ?? 'ffprobe';
+	const timeoutMs = options.timeoutMs ?? 120_000;
+	const width = options.sourceWidth ?? 1920;
+	const height = options.sourceHeight ?? 1080;
+	const directory = join(options.artifactRoot, options.jobId);
+	const rawPath = join(directory, 'raw.mp4');
+	const deliveryPath = join(directory, 'delivery.mp4');
+	const rawTemp = join(directory, '.raw.tmp.mp4');
+	const deliveryTemp = join(directory, '.delivery.tmp.mp4');
+	mkdirSync(directory, { recursive: true, mode: 0o700 });
+	if (existsSync(rawPath) || existsSync(deliveryPath)) {
+		throw new Error('fixture_artifact_already_exists');
+	}
+	try {
+		const [ffmpegVersion, ffprobeVersion] = await Promise.all([
+			runProcess(ffmpegPath, ['-version'], timeoutMs),
+			runProcess(ffprobePath, ['-version'], timeoutMs)
+		]);
+		const tools = {
+			ffmpeg: ffmpegVersion.stdout.split('\n')[0]?.trim(),
+			ffprobe: ffprobeVersion.stdout.split('\n')[0]?.trim()
+		};
+		const fixtureRecipeSha256 = sha256Text(
+			canonicalJson({
+				schema: 'media-studio-local-fixture-recipe/v1',
+				video: { source: 'testsrc2', width, height, framesPerSecond: 24 },
+				audio: { source: 'sine', frequencyHz: 440, sampleRateHz: 48_000 },
+				durationSeconds: options.durationSeconds,
+				encoding: { video: 'libx265-main10-ultrafast', audio: 'aac-192k', fastStart: true }
+			})
+		);
+		await runProcess(
+			ffmpegPath,
+			[
+				'-nostdin',
+				'-hide_banner',
+				'-loglevel',
+				'error',
+				'-f',
+				'lavfi',
+				'-i',
+				`testsrc2=size=${width}x${height}:rate=24:duration=${options.durationSeconds}`,
+				'-f',
+				'lavfi',
+				'-i',
+				`sine=frequency=440:sample_rate=48000:duration=${options.durationSeconds}`,
+				'-map_metadata',
+				'-1',
+				'-c:v',
+				'libx265',
+				'-preset',
+				'ultrafast',
+				'-pix_fmt',
+				'yuv420p10le',
+				'-x265-params',
+				'log-level=error:repeat-headers=1',
+				'-tag:v',
+				'hvc1',
+				'-c:a',
+				'aac',
+				'-b:a',
+				'192k',
+				'-shortest',
+				'-movflags',
+				'+faststart',
+				'-y',
+				rawTemp
+			],
+			timeoutMs
+		);
+		renameSync(rawTemp, rawPath);
+		chmodSync(rawPath, 0o400);
+		const rawProbe = await probeMedia(ffprobePath, ffmpegPath, rawPath, timeoutMs, false);
+		const raw = artifact(rawPath, 'raw', rawProbe);
+		const rawFindings = inspectRawSeedanceBumper(rawProbe);
+		if (rawFindings.some((finding) => finding.severity === 'blocker')) {
+			const report = qualityReport(raw.sha256, rawFindings);
+			const provenance = {
+				schema: 'media-studio-provenance/v1',
+				jobId: options.jobId,
+				source: 'deterministic-local-fixture',
+				rawSha256: raw.sha256,
+				qualityReportSha256: sha256Text(canonicalJson(report)),
+				fixtureRecipeSha256,
+				tools,
+				createdAt: options.createdAt
+			};
+			throw new FixturePipelineError('fixture_raw_qc_failed', {
+				raw,
+				qualityReport: report,
+				provenance,
+				findings: rawFindings,
+				passed: false
+			});
+		}
+
+		const source: CustodiedArtifact = {
+			custodyId: `${options.jobId}:raw`,
+			sha256: raw.sha256,
+			byteLength: raw.byteLength,
+			privateLocator: raw.privateLocator,
+			probe: raw.probe
+		};
+		const baseFinishingManifest = buildFinishingManifest({
+			source,
+			createdAt: options.createdAt
+		});
+		const finishingCommand = [...baseFinishingManifest.command];
+		finishingCommand.splice(3, 0, '-loglevel', 'error');
+		const preset = finishingCommand.indexOf('slow');
+		if (preset >= 0) finishingCommand[preset] = 'veryfast';
+		const output = finishingCommand.indexOf('OUTPUT');
+		if (output < 0) throw new Error('fixture_finishing_output_missing');
+		finishingCommand.splice(output, 0, '-threads', '1', '-y');
+		const finishingManifest: FinishingManifest = {
+			...baseFinishingManifest,
+			command: finishingCommand
+		};
+		await runProcess(
+			ffmpegPath,
+			finishingCommand
+				.slice(1)
+				.map((value) => (value === 'INPUT' ? rawPath : value === 'OUTPUT' ? deliveryTemp : value)),
+			timeoutMs
+		);
+		renameSync(deliveryTemp, deliveryPath);
+		chmodSync(deliveryPath, 0o400);
+		const deliveryProbe = await probeMedia(ffprobePath, ffmpegPath, deliveryPath, timeoutMs, true);
+		const delivery = artifact(deliveryPath, 'delivery', deliveryProbe);
+		const deliveryReport = inspectDeliveryBumper({
+			artifact: {
+				custodyId: `${options.jobId}:delivery`,
+				sha256: delivery.sha256,
+				byteLength: delivery.byteLength,
+				privateLocator: delivery.privateLocator,
+				probe: delivery.probe
+			}
+		});
+		const findings = [...rawFindings, ...deliveryReport.findings];
+		const report = qualityReport(delivery.sha256, findings);
+		const finishingManifestSha256 = sha256Text(canonicalJson(finishingManifest));
+		const derivativeManifest = buildDerivativeManifest({
+			ingredient: source,
+			successor: {
+				custodyId: `${options.jobId}:delivery`,
+				sha256: delivery.sha256,
+				byteLength: delivery.byteLength,
+				privateLocator: delivery.privateLocator,
+				probe: delivery.probe
+			},
+			finishingManifestSha256,
+			createdAt: options.createdAt
+		});
+		const derivativeManifestSha256 = sha256Text(canonicalJson(derivativeManifest));
+		const qualityReportSha256 = sha256Text(canonicalJson(report));
+		const provenance = {
+			schema: 'media-studio-provenance/v1',
+			jobId: options.jobId,
+			source: 'deterministic-local-fixture',
+			rawSha256: raw.sha256,
+			deliverySha256: delivery.sha256,
+			finishingManifestSha256,
+			derivativeManifest,
+			derivativeManifestSha256,
+			qualityReportSha256,
+			fixtureRecipeSha256,
+			tools,
+			createdAt: options.createdAt
+		};
+		return {
+			raw,
+			delivery,
+			qualityReport: report,
+			finishingManifest,
+			provenance,
+			findings,
+			passed: report.passed
+		};
+	} finally {
+		rmSync(rawTemp, { force: true });
+		rmSync(deliveryTemp, { force: true });
+	}
+}

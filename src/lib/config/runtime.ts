@@ -1,0 +1,24 @@
+import { z } from 'zod';
+
+const RuntimeSchema = z.object({
+	ENVIRONMENT: z.enum(['local', 'feature', 'dev', 'prod']).default('local'),
+	MEDIA_STUDIO_RUNTIME: z.enum(['local', 'cloudflare']).default('local'),
+	SITE_NAME: z.string().min(1).default('The AI Music Video Show Media Studio'),
+	VITE_BASE_URL: z.string().url(),
+	SENTINEL_API_URL: z.string().url(),
+	RIC_GATEWAY_URL: z.string().url(),
+	KRAKEN_URL: z.string().url(),
+	KRAKEN_API_URL: z.string().url(),
+	KRAKEN_APP_ID: z.string().min(1),
+	MAX_DAILY_SPEND_USD: z.coerce.number().min(0).default(0)
+});
+
+export type RuntimeConfig = z.infer<typeof RuntimeSchema>;
+
+export function parseRuntimeConfig(source: Record<string, unknown>): RuntimeConfig {
+	return RuntimeSchema.parse(source);
+}
+
+export function isLocalRuntime(source: Record<string, unknown>): boolean {
+	return source.MEDIA_STUDIO_RUNTIME === 'local' && source.ENVIRONMENT === 'local';
+}

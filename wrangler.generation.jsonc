@@ -1,0 +1,109 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "musicvideoshow-media-studio-generation",
+	"account_id": "80b6115de50fb9c334e34502dcab401d",
+	"main": "workers/generation/index.ts",
+	"compatibility_date": "2026-08-22",
+	"compatibility_flags": ["nodejs_compat"],
+	"observability": { "enabled": true, "head_sampling_rate": 1 },
+	"upload_source_maps": true,
+	"version_metadata": { "binding": "CF_VERSION_METADATA" },
+	"vars": {
+		"ENVIRONMENT": "local",
+		"PROVIDER_CALLBACKS_ENABLED": "false",
+		"PROVIDER_MODE": "fixture",
+		"SEEDANCE_API_BASE_URL": "https://ark.ap-southeast.bytepluses.com/api/v3",
+		"SEEDANCE_MODEL_ID": "dreamina-seedance-2-5-260628",
+		"SEEDANCE_REGION": "ap-southeast-1",
+		"SEEDANCE_OUTPUT_HOST_SUFFIXES": "volces.com",
+		"ASSET_BROKER_BASE_URL": "http://127.0.0.1:5176",
+		"MEDIA_ASSET_CAPABILITY_TTL_SECONDS": "900",
+		"MAX_DAILY_SPEND_USD": "0",
+		"SEEDANCE_USD_PER_MILLION_COMPLETION_TOKENS": "0",
+		"SEEDANCE_PRICING_VERSION": "unconfigured"
+	},
+	"d1_databases": [
+		{
+			"binding": "STUDIO_DB",
+			"database_name": "musicvideoshow-media-studio-local-db",
+			"database_id": "b8199e5e-d60f-4042-bdca-1156c91f66c8"
+		}
+	],
+	"r2_buckets": [
+		{ "binding": "STUDIO_MEDIA", "bucket_name": "musicvideoshow-media-studio-local-media" }
+	],
+	"queues": {
+		"consumers": [
+			{
+				"queue": "musicvideoshow-media-studio-local-generation",
+				"max_batch_size": 1,
+				"max_batch_timeout": 1,
+				"max_retries": 3,
+				"dead_letter_queue": "musicvideoshow-media-studio-local-generation-dlq",
+				"max_concurrency": 2
+			}
+		]
+	},
+	"workflows": [
+		{
+			"name": "musicvideoshow-media-studio-local-generation-workflow",
+			"binding": "GENERATION_WORKFLOW",
+			"class_name": "GenerationWorkflow"
+		}
+	],
+	"env": {
+		"dev": {
+			"name": "musicvideoshow-media-studio-generation-dev",
+			"version_metadata": { "binding": "CF_VERSION_METADATA" },
+			"vars": {
+				"ENVIRONMENT": "dev",
+				"PROVIDER_CALLBACKS_ENABLED": "false",
+				"PROVIDER_MODE": "live",
+				"SEEDANCE_API_BASE_URL": "https://ark.ap-southeast.bytepluses.com/api/v3",
+				"SEEDANCE_MODEL_ID": "dreamina-seedance-2-5-260628",
+				"SEEDANCE_REGION": "ap-southeast-1",
+				"SEEDANCE_OUTPUT_HOST_SUFFIXES": "volces.com",
+				"ASSET_BROKER_BASE_URL": "https://studio-assets-dev.musicvideoshow.ai",
+				"MEDIA_ASSET_CAPABILITY_TTL_SECONDS": "900",
+				"MAX_DAILY_SPEND_USD": "0",
+				"SEEDANCE_USD_PER_MILLION_COMPLETION_TOKENS": "0",
+				"SEEDANCE_PRICING_VERSION": "unconfigured"
+			},
+			"d1_databases": [
+				{
+					"binding": "STUDIO_DB",
+					"database_name": "musicvideoshow-media-studio-dev-db",
+					"database_id": "b8199e5e-d60f-4042-bdca-1156c91f66c8"
+				}
+			],
+			"r2_buckets": [
+				{ "binding": "STUDIO_MEDIA", "bucket_name": "musicvideoshow-media-studio-dev-media" }
+			],
+			"services": [
+				{
+					"binding": "MEDIA_QUALITY_GATE",
+					"service": "musicvideoshow-media-studio-quality-dev"
+				}
+			],
+			"queues": {
+				"consumers": [
+					{
+						"queue": "musicvideoshow-media-studio-dev-generation",
+						"max_batch_size": 1,
+						"max_batch_timeout": 1,
+						"max_retries": 3,
+						"dead_letter_queue": "musicvideoshow-media-studio-dev-generation-dlq",
+						"max_concurrency": 2
+					}
+				]
+			},
+			"workflows": [
+				{
+					"name": "musicvideoshow-media-studio-dev-generation-workflow",
+					"binding": "GENERATION_WORKFLOW",
+					"class_name": "GenerationWorkflow"
+				}
+			]
+		}
+	}
+}
