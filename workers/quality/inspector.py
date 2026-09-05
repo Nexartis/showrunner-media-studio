@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import socketserver
 import subprocess
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -101,6 +102,19 @@ FFMPEG_VERSION = run(["ffmpeg", "-version"]).stdout.splitlines()[0].strip()
 print(f"quality-inspector boot: ffmpeg ready ({FFMPEG_VERSION})", flush=True)
 
 
+class InspectorServer(ThreadingHTTPServer):
+    # HTTPServer.server_bind() calls socket.getfqdn(host), a reverse-DNS
+    # lookup that can stall tens of seconds on hosts whose resolver hangs
+    # (measured: GH macos-latest, 2026-09-05 — the bind-confirmed boot print
+    # never fired while raw-socket binds completed instantly). The inspector
+    # serves loopback/container callers under no hostname, so skip the tax.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host or "inspector"
+        self.server_port = port
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "media-studio-quality-inspector/1.0"
 
@@ -164,10 +178,8 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8080"))
     # Containers keep the default 0.0.0.0; loopback-only callers (the CI unit
-    # test, local tooling) pass BIND_HOST=127.0.0.1 — macOS TCC Local-Network
-    # consent can silently suspend a non-loopback bind on pristine headless
-    # machines (measured: GH macos-latest, 2026-09-05).
+    # test, local tooling) pass BIND_HOST=127.0.0.1.
     bind_host = os.environ.get("BIND_HOST", "0.0.0.0")
-    server = ThreadingHTTPServer((bind_host, port), Handler)
+    server = InspectorServer((bind_host, port), Handler)
     print(f"quality-inspector boot: bound {bind_host}:{port}", flush=True)
     server.serve_forever()
