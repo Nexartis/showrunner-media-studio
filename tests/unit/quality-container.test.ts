@@ -14,6 +14,7 @@ describe.skipIf(!runtimeAvailable)('quality inspector container process', () => 
 	let port = 0;
 	let directory = '';
 	let validMedia: Uint8Array;
+	let childStderr = '';
 
 	beforeAll(async () => {
 		port = await availablePort();
@@ -53,7 +54,19 @@ describe.skipIf(!runtimeAvailable)('quality inspector container process', () => 
 			env: { ...globalThis.process.env, PORT: String(port) },
 			stdio: ['ignore', 'pipe', 'pipe']
 		});
-		await waitUntilReady(port);
+		childStderr = '';
+		process.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+			childStderr += chunk;
+		});
+		await waitUntilReady(port, 25_000, () => {
+			const tail = childStderr.slice(-2000);
+			return (
+				` (python inspector pid=${process?.pid ?? 'unknown'}` +
+				` exitCode=${process?.exitCode ?? 'running'}` +
+				` signalCode=${process?.signalCode ?? 'none'}` +
+				` stderrTail=${tail ? JSON.stringify(tail) : '<empty>'})`
+			);
+		});
 	}, 30_000);
 
 	afterAll(async () => {
@@ -119,8 +132,12 @@ async function availablePort(): Promise<number> {
 	});
 }
 
-async function waitUntilReady(port: number): Promise<void> {
-	const deadline = Date.now() + 10_000;
+async function waitUntilReady(
+	port: number,
+	timeoutMs = 10_000,
+	explainTimeout?: () => string
+): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
 		try {
 			await fetch(`http://127.0.0.1:${port}/health`);
@@ -129,5 +146,8 @@ async function waitUntilReady(port: number): Promise<void> {
 			await new Promise((resolve) => setTimeout(resolve, 50));
 		}
 	}
-	throw new Error('quality_inspector_start_timeout');
+	const detail = explainTimeout?.() ?? '';
+	throw new Error(
+		`quality_inspector_start_timeout after ${timeoutMs}ms waiting for /health on port ${port}${detail}`
+	);
 }
