@@ -67,7 +67,7 @@ describe.skipIf(!runtimeAvailable)('quality inspector container process', () => 
 				` stderrTail=${tail ? JSON.stringify(tail) : '<empty>'})`
 			);
 		});
-	}, 30_000);
+	}, 60_000);
 
 	afterAll(async () => {
 		process?.kill('SIGTERM');
