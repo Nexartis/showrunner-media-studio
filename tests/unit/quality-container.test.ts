@@ -14,6 +14,7 @@ describe.skipIf(!runtimeAvailable)('quality inspector container process', () => 
 	let port = 0;
 	let directory = '';
 	let validMedia: Uint8Array;
+	let childStdout = '';
 	let childStderr = '';
 
 	beforeAll(async () => {
@@ -55,16 +56,22 @@ describe.skipIf(!runtimeAvailable)('quality inspector container process', () => 
 			stdio: ['ignore', 'pipe', 'pipe']
 		});
 		childStderr = '';
+		childStdout = '';
+		process.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+			childStdout += chunk;
+		});
 		process.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
 			childStderr += chunk;
 		});
 		await waitUntilReady(port, 25_000, () => {
-			const tail = childStderr.slice(-2000);
+			const outTail = childStdout.slice(-2000);
+			const errTail = childStderr.slice(-2000);
 			return (
 				` (python inspector pid=${process?.pid ?? 'unknown'}` +
 				` exitCode=${process?.exitCode ?? 'running'}` +
 				` signalCode=${process?.signalCode ?? 'none'}` +
-				` stderrTail=${tail ? JSON.stringify(tail) : '<empty>'})`
+				` stdoutTail=${outTail ? JSON.stringify(outTail) : '<empty>'}` +
+				` stderrTail=${errTail ? JSON.stringify(errTail) : '<empty>'})`
 			);
 		});
 	}, 60_000);

@@ -96,7 +96,9 @@ def inspect_media(path):
     }
 
 
+print("quality-inspector boot: probing ffmpeg", flush=True)
 FFMPEG_VERSION = run(["ffmpeg", "-version"]).stdout.splitlines()[0].strip()
+print(f"quality-inspector boot: ffmpeg ready ({FFMPEG_VERSION})", flush=True)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -160,4 +162,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    print(
+        f"quality-inspector boot: binding 0.0.0.0:{os.environ.get('PORT', '8080')}",
+        flush=True,
+    )
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), Handler).serve_forever()
