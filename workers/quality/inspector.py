@@ -162,8 +162,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), Handler)
     print(
-        f"quality-inspector boot: binding 0.0.0.0:{os.environ.get('PORT', '8080')}",
+        f"quality-inspector boot: bound 0.0.0.0:{os.environ.get('PORT', '8080')}",
         flush=True,
     )
-    ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), Handler).serve_forever()
+    server.serve_forever()

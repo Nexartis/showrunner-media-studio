@@ -145,16 +145,20 @@ async function waitUntilReady(
 	explainTimeout?: () => string
 ): Promise<void> {
 	const deadline = Date.now() + timeoutMs;
+	let lastError = 'no attempt recorded';
 	while (Date.now() < deadline) {
 		try {
 			await fetch(`http://127.0.0.1:${port}/health`);
 			return;
-		} catch {
+		} catch (error) {
+			const cause = (error as { cause?: { code?: string } })?.cause;
+			lastError = `${(error as Error)?.message ?? 'unknown'}${cause?.code ? ` (code ${cause.code})` : ''}`;
 			await new Promise((resolve) => setTimeout(resolve, 50));
 		}
 	}
 	const detail = explainTimeout?.() ?? '';
 	throw new Error(
-		`quality_inspector_start_timeout after ${timeoutMs}ms waiting for /health on port ${port}${detail}`
+		`quality_inspector_start_timeout after ${timeoutMs}ms waiting for /health on port ${port}` +
+			` (lastProbeError: ${lastError})${detail}`
 	);
 }
