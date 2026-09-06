@@ -12,7 +12,7 @@ const CANARY_ENV = {
 	MEDIA_STUDIO_RUNTIME: 'cloudflare',
 	HLS_CANARY_ENABLED: 'true',
 	ENCODER_GITHUB_TOKEN: 'gha_fixture_token',
-	ENCODER_CALLBACK_SECRET: 'callback_fixture_secret',
+	ENCODER_CALLBACK_SECRET: 'fixture-callback-secret',
 	ENCODER_REPO_OWNER: 'Nexartis',
 	ENCODER_REPO_NAME: 'broadcastcubi-hls-encoder',
 	HLS_SOURCE_BUCKET: 'studio-media-dev',
