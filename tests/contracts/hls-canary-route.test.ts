@@ -198,4 +198,53 @@ describe('hls canary route authority binding', () => {
 			profile: 'moonbase-legacy'
 		});
 	});
+
+	it.each([
+		['sourceKey', { sourceKey: 'generation/unrelated-asset/output.mp4' }],
+		['destinationPrefix', { destinationPrefix: 'hls/canary/unrelated-asset' }],
+		['profile', { profile: 'attacker-profile' }]
+	])(
+		'refuses a caller-supplied %s that differs from the bound generation record',
+		async (field, override) => {
+			const encoder = vi.fn();
+			vi.stubGlobal('fetch', encoder);
+			const response = await POST(
+				event({
+					getJob: vi.fn(async () => job()),
+					body: { jobId: JOB_ID, outputSha256: OUTPUT_SHA256, ...override }
+				})
+			);
+
+			expect(response.status).toBe(400);
+			expect(await response.json()).toMatchObject({
+				ok: false,
+				error_class: 'hls_canary_invalid'
+			});
+			expect(encoder).not.toHaveBeenCalled();
+		}
+	);
+
+	it('refuses when the resolved job carries no delivery output even with well-formed command fields', async () => {
+		const encoder = vi.fn();
+		vi.stubGlobal('fetch', encoder);
+		const response = await POST(
+			event({
+				getJob: vi.fn(async () => job({ output: undefined })),
+				body: {
+					jobId: JOB_ID,
+					outputSha256: OUTPUT_SHA256,
+					sourceKey: RECORD_SOURCE_KEY,
+					destinationPrefix: `hls/canary/${JOB_ID}`,
+					profile: 'moonbase-legacy'
+				}
+			})
+		);
+
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({
+			ok: false,
+			error_class: 'hls_canary_invalid'
+		});
+		expect(encoder).not.toHaveBeenCalled();
+	});
 });
