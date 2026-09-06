@@ -1011,7 +1011,13 @@
 			kind: decision === 'approve' ? 'candidate.approve' : 'candidate.reject',
 			payload: { jobId: job.id, outputSha256 }
 		});
-		await store.claimNext(draft.id);
+		const claimed = await store.claimNext(draft.id);
+		if (!hasDurableOutboxClaim(outbox, claimed)) {
+			recovery = await store.recoverInterrupted(draft.id);
+			announcement = 'The durable submission already exists. No duplicate request was sent.';
+			busy = false;
+			return;
+		}
 		try {
 			const response = await fetch('/api/approvals', {
 				method: 'POST',
@@ -1058,7 +1064,14 @@
 			kind: 'ric.handoff',
 			payload: { jobId: job.id, outputSha256 }
 		});
-		await store.claimNext(draft.id);
+		const claimed = await store.claimNext(draft.id);
+		if (!hasDurableOutboxClaim(outbox, claimed)) {
+			recovery = await store.recoverInterrupted(draft.id);
+			announcement = 'The durable submission already exists. No duplicate request was sent.';
+			handoffState = 'ready';
+			busy = false;
+			return;
+		}
 		try {
 			const response = await fetch('/api/register', {
 				method: 'POST',
