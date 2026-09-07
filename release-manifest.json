@@ -1,0 +1,15 @@
+{
+	"service": "musicvideoshow-media-studio",
+	"version": "1.0.0-rc.0",
+	"runtime": "cloudflare-workers",
+	"local": {
+		"host": "127.0.0.1",
+		"port": 5176,
+		"health": "/api/health"
+	},
+	"workers": [
+		"musicvideoshow-media-studio",
+		"musicvideoshow-media-studio-generation",
+		"musicvideoshow-media-studio-assets"
+	]
+}

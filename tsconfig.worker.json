@@ -1,0 +1,13 @@
+{
+	"extends": "./tsconfig.json",
+	"compilerOptions": {
+		"types": ["./workers/generation/worker-configuration.d.ts", "node"]
+	},
+	"include": [
+		"workers/**/*.ts",
+		"tests/worker/**/*.ts",
+		"src/app.d.ts",
+		"src/lib/domain/**/*.ts",
+		"src/lib/server/generation/**/*.ts"
+	]
+}
