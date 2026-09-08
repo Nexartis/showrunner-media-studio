@@ -2,14 +2,16 @@ import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import {
 	chmodSync,
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	readFileSync,
 	renameSync,
 	rmSync,
-	statSync
+	statSync,
+	writeFileSync
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 import type {
 	CustodiedArtifact,
@@ -40,6 +42,13 @@ import {
 	createFinishingProgressTracker,
 	type FinishingProgressSample
 } from '../quality/progress.ts';
+import {
+	buildAssDocument,
+	buildCaptionExtractArgs,
+	buildCaptionTranscriptionArgs,
+	dropEmptySrtCues,
+	parseSrt
+} from '../quality/captions.ts';
 
 const MAX_PROCESS_OUTPUT_BYTES = 2 * 1024 * 1024;
 
@@ -59,6 +68,10 @@ export interface FixturePipelineOptions {
 	hardwareH264Available?: boolean;
 	captionsAssFile?: string;
 	captionsFontsDirectory?: string;
+	whisperPath?: string;
+	whisperModelPath?: string;
+	captionsFontFile?: string;
+	captionsFontFamily?: string;
 	onProgress?: (sample: FinishingProgressSample) => void;
 }
 
@@ -165,6 +178,106 @@ async function runProcess(
 			reject(new Error(`${command} ${detail}: ${stderr.slice(-2_000)}`));
 		});
 	});
+}
+
+async function prepareGeneratedCaptions(input: {
+	ffmpegPath: string;
+	whisperPath: string;
+	modelPath: string | undefined;
+	fontFile: string | undefined;
+	fontFamily: string;
+	rawPath: string;
+	directory: string;
+	width: number;
+	height: number;
+	timeoutMs: number;
+}): Promise<{
+	assFile: string;
+	fontsDirectory: string;
+	evidence: Record<string, unknown>;
+}> {
+	if (!input.modelPath) throw new Error('finishing_captions_model_required');
+	if (!existsSync(input.modelPath)) throw new Error('finishing_captions_model_missing');
+	if (!input.fontFile) throw new Error('finishing_captions_font_required');
+	if (!existsSync(input.fontFile)) throw new Error('finishing_captions_font_missing');
+
+	let filters: { stdout: string; stderr: string };
+	try {
+		filters = await runProcess(input.ffmpegPath, ['-hide_banner', '-filters'], input.timeoutMs);
+	} catch {
+		throw new Error('finishing_captions_filter_probe_failed');
+	}
+	if (!/\bass\s+V->V\b/u.test(`${filters.stdout}\n${filters.stderr}`))
+		throw new Error('finishing_captions_ass_filter_unavailable');
+	try {
+		await runProcess(input.whisperPath, ['-h'], input.timeoutMs);
+	} catch {
+		throw new Error('finishing_captions_whisper_unavailable');
+	}
+
+	const wavFile = join(input.directory, '.captions.wav');
+	const outputPrefix = join(input.directory, 'captions');
+	const srtFile = `${outputPrefix}.srt`;
+	const assFile = join(input.directory, 'captions.ass');
+	const fontsDirectory = join(input.directory, 'caption-fonts');
+	try {
+		await runProcess(
+			input.ffmpegPath,
+			buildCaptionExtractArgs(input.rawPath, wavFile),
+			input.timeoutMs
+		);
+	} catch {
+		throw new Error('finishing_captions_audio_extract_failed');
+	}
+	try {
+		await runProcess(
+			input.whisperPath,
+			buildCaptionTranscriptionArgs({
+				modelFile: input.modelPath,
+				wavFile,
+				outputPrefix
+			}),
+			input.timeoutMs
+		);
+	} catch {
+		throw new Error('finishing_captions_transcription_failed');
+	} finally {
+		rmSync(wavFile, { force: true });
+	}
+	if (!existsSync(srtFile)) throw new Error('finishing_captions_srt_missing');
+	const normalized = dropEmptySrtCues(readFileSync(srtFile, 'utf8'));
+	const cues = parseSrt(normalized.srt);
+	writeFileSync(srtFile, `${normalized.srt.trim()}\n`, { mode: 0o400 });
+	chmodSync(srtFile, 0o400);
+	writeFileSync(
+		assFile,
+		buildAssDocument({
+			cues,
+			width: input.width,
+			height: input.height,
+			fontFamily: input.fontFamily
+		}),
+		{ mode: 0o400 }
+	);
+	chmodSync(assFile, 0o400);
+	mkdirSync(fontsDirectory, { recursive: true, mode: 0o700 });
+	const stagedFont = join(fontsDirectory, basename(input.fontFile));
+	copyFileSync(input.fontFile, stagedFont);
+	chmodSync(stagedFont, 0o400);
+	return {
+		assFile,
+		fontsDirectory,
+		evidence: {
+			schema: 'aimvs-media-captions/v1',
+			engine: 'whisper.cpp',
+			cueCount: cues.length,
+			emptyCuesDropped: normalized.dropped,
+			modelSha256: sha256File(input.modelPath),
+			fontSha256: sha256File(stagedFont),
+			srtSha256: sha256File(srtFile),
+			assSha256: sha256File(assFile)
+		}
+	};
 }
 
 function rational(value: unknown): number {
@@ -425,6 +538,26 @@ export async function runFixtureMediaPipeline(
 			engine: 'native-ffmpeg'
 		});
 		const renderPlanSha256 = sha256Text(canonicalJson(renderPlan));
+		let captionsAssFile = options.captionsAssFile;
+		let captionsFontsDirectory = options.captionsFontsDirectory;
+		let captionsEvidence: Record<string, unknown> | undefined;
+		if (renderPlan.captions.enabled && !captionsAssFile) {
+			const prepared = await prepareGeneratedCaptions({
+				ffmpegPath,
+				whisperPath: options.whisperPath ?? 'whisper-cli',
+				modelPath: options.whisperModelPath,
+				fontFile: options.captionsFontFile,
+				fontFamily: options.captionsFontFamily ?? 'Inter',
+				rawPath,
+				directory,
+				width: renderPlan.frame.width ?? rawProbe.width,
+				height: renderPlan.frame.height ?? rawProbe.height,
+				timeoutMs
+			});
+			captionsAssFile = prepared.assFile;
+			captionsFontsDirectory = prepared.fontsDirectory;
+			captionsEvidence = prepared.evidence;
+		}
 		const progress = createFinishingProgressTracker({
 			durationUs: options.durationSeconds * 1_000_000
 		});
@@ -472,10 +605,8 @@ export async function runFixtureMediaPipeline(
 				fontFiles: options.fontFiles,
 				hardwareH264Available: options.hardwareH264Available,
 				...(loudness ? { loudness } : {}),
-				...(options.captionsAssFile ? { captionsAssFile: options.captionsAssFile } : {}),
-				...(options.captionsFontsDirectory
-					? { captionsFontsDirectory: options.captionsFontsDirectory }
-					: {})
+				...(captionsAssFile ? { captionsAssFile } : {}),
+				...(captionsFontsDirectory ? { captionsFontsDirectory } : {})
 			});
 			const manifestCommand = compileNativeFinishingCommand(renderPlan, {
 				inputFile: 'INPUT',
@@ -493,8 +624,8 @@ export async function runFixtureMediaPipeline(
 				),
 				hardwareH264Available: options.hardwareH264Available,
 				...(loudness ? { loudness } : {}),
-				...(options.captionsAssFile ? { captionsAssFile: 'CAPTIONS.ass' } : {}),
-				...(options.captionsFontsDirectory ? { captionsFontsDirectory: 'CAPTION_FONTS' } : {})
+				...(captionsAssFile ? { captionsAssFile: 'CAPTIONS.ass' } : {}),
+				...(captionsFontsDirectory ? { captionsFontsDirectory: 'CAPTION_FONTS' } : {})
 			});
 			finishingManifest = {
 				...baseFinishingManifest,
@@ -552,6 +683,7 @@ export async function runFixtureMediaPipeline(
 			qualityReportSha256,
 			fixtureRecipeSha256,
 			tools,
+			...(captionsEvidence ? { captions: captionsEvidence } : {}),
 			createdAt: options.createdAt
 		};
 		return {

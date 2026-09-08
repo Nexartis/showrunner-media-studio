@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { ControlPlaneConflictError } from '$lib/server/local-sqlite/errors';
 import { createLocalSqliteControlPlaneStore } from '$lib/server/local-sqlite/node';
+import { createDefaultFinishingProfile } from '$lib/finishing';
 
 const roots: string[] = [];
 
@@ -51,6 +52,38 @@ describe('local measured media QC', () => {
 				authorityDecisionId: 'decision-forged-approval'
 			})
 		).toThrow(ControlPlaneConflictError);
+		store.close();
+	}, 60_000);
+
+	it('fails by name when captions are requested without an explicit model', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'media-studio-captions-refusal-'));
+		roots.push(root);
+		const store = createLocalSqliteControlPlaneStore({
+			path: join(root, 'control-plane.db'),
+			artifactRoot: join(root, 'artifacts')
+		});
+		const finishing = createDefaultFinishingProfile();
+		finishing.output = { ...finishing.output!, autoCaptions: true };
+		const created = store.createFixtureGenerationJob({
+			id: 'fixture-captions-missing-model',
+			projectId: 'channel-bumper-captions',
+			briefRevision: 1,
+			prompt: 'A captioned channel ident.',
+			resolution: '1080p',
+			aspectRatio: '16:9',
+			durationSeconds: 8,
+			finishing,
+			specDigest: 'b'.repeat(64),
+			submittedBy: 'local-sidecar-operator',
+			authorityDecisionId: 'decision-captions-refusal'
+		});
+
+		const processed = await store.processFixtureGenerationJob(created.id);
+		expect(processed).toMatchObject({
+			status: 'failed',
+			failureReason: 'finishing_captions_model_required'
+		});
+		expect(processed.deliveryArtifact).toBeUndefined();
 		store.close();
 	}, 60_000);
 });

@@ -224,6 +224,10 @@ export interface LocalSqliteStoreOptions {
 	mediaProcessTimeoutMs?: number;
 	fixtureSourceWidth?: number;
 	fixtureSourceHeight?: number;
+	whisperPath?: string;
+	whisperModelPath?: string;
+	captionsFontFile?: string;
+	captionsFontFamily?: string;
 }
 
 function canonicalJson(value: unknown, ancestors = new Set<object>()): string {
@@ -447,6 +451,10 @@ export class LocalSqliteControlPlaneStore implements ControlPlaneStore {
 		| 'mediaProcessTimeoutMs'
 		| 'fixtureSourceWidth'
 		| 'fixtureSourceHeight'
+		| 'whisperPath'
+		| 'whisperModelPath'
+		| 'captionsFontFile'
+		| 'captionsFontFamily'
 	>;
 
 	constructor(options: LocalSqliteStoreOptions) {
@@ -466,7 +474,11 @@ export class LocalSqliteControlPlaneStore implements ControlPlaneStore {
 				? { mediaProcessTimeoutMs: options.mediaProcessTimeoutMs }
 				: {}),
 			...(options.fixtureSourceWidth ? { fixtureSourceWidth: options.fixtureSourceWidth } : {}),
-			...(options.fixtureSourceHeight ? { fixtureSourceHeight: options.fixtureSourceHeight } : {})
+			...(options.fixtureSourceHeight ? { fixtureSourceHeight: options.fixtureSourceHeight } : {}),
+			...(options.whisperPath ? { whisperPath: options.whisperPath } : {}),
+			...(options.whisperModelPath ? { whisperModelPath: options.whisperModelPath } : {}),
+			...(options.captionsFontFile ? { captionsFontFile: options.captionsFontFile } : {}),
+			...(options.captionsFontFamily ? { captionsFontFamily: options.captionsFontFamily } : {})
 		};
 		mkdirSync(this.artifactRoot, { recursive: true, mode: 0o700 });
 		this.database.pragma('foreign_keys = ON');
@@ -1566,6 +1578,16 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 					: {}),
 				...(this.mediaOptions.fixtureSourceHeight
 					? { sourceHeight: this.mediaOptions.fixtureSourceHeight }
+					: {}),
+				...(this.mediaOptions.whisperPath ? { whisperPath: this.mediaOptions.whisperPath } : {}),
+				...(this.mediaOptions.whisperModelPath
+					? { whisperModelPath: this.mediaOptions.whisperModelPath }
+					: {}),
+				...(this.mediaOptions.captionsFontFile
+					? { captionsFontFile: this.mediaOptions.captionsFontFile }
+					: {}),
+				...(this.mediaOptions.captionsFontFamily
+					? { captionsFontFamily: this.mediaOptions.captionsFontFamily }
 					: {})
 			});
 			const raw = this.persistFixtureArtifact(id, result.raw);

@@ -25,7 +25,11 @@ function localControlPlaneHost(): Plugin {
 						process.env.MEDIA_STUDIO_ARTIFACT_ROOT ??
 						resolve(process.cwd(), '.media-studio/artifacts'),
 					ffmpegPath: process.env.MEDIA_STUDIO_FFMPEG_PATH ?? 'ffmpeg',
-					ffprobePath: process.env.MEDIA_STUDIO_FFPROBE_PATH ?? 'ffprobe'
+					ffprobePath: process.env.MEDIA_STUDIO_FFPROBE_PATH ?? 'ffprobe',
+					whisperPath: process.env.MEDIA_STUDIO_WHISPER_PATH ?? 'whisper-cli',
+					whisperModelPath: process.env.MEDIA_STUDIO_WHISPER_MODEL,
+					captionsFontFile: process.env.MEDIA_STUDIO_CAPTIONS_FONT_FILE,
+					captionsFontFamily: process.env.MEDIA_STUDIO_CAPTIONS_FONT_FAMILY ?? 'Inter'
 				})
 			);
 			server.httpServer?.once('close', () => {
