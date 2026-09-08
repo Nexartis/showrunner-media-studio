@@ -1,3 +1,6 @@
+import type { FinishingProfile } from '../finishing';
+import { createDefaultFinishingProfile, validateFinishingProfile } from '../finishing';
+
 export type ReferenceKind = 'image' | 'video' | 'audio';
 export type StudioProjectKind = 'bumper' | 'micro_drama';
 export type StudioReferenceUse = 'character' | 'logo' | 'location' | 'style' | 'prop' | 'other';
@@ -59,6 +62,7 @@ export interface StudioDraft {
 	aspectRatio: '16:9';
 	durationSeconds: number;
 	references: StudioReference[];
+	finishing?: FinishingProfile;
 	createdAt: string;
 	updatedAt: string;
 }
@@ -117,7 +121,8 @@ export function draftIsReady(draft: StudioDraft): boolean {
 		draft.brief.trim().length >= 20 &&
 		draft.prompt.trim().length >= 20 &&
 		draft.references.length > 0 &&
-		draft.references.every(referenceRightsAreComplete)
+		draft.references.every(referenceRightsAreComplete) &&
+		validateFinishingProfile(draft.finishing ?? createDefaultFinishingProfile()).length === 0
 	);
 }
 
@@ -184,6 +189,7 @@ export function createFixtureDraft(now = new Date('2026-08-31T12:00:00.000Z')): 
 				}
 			}
 		],
+		finishing: createDefaultFinishingProfile(),
 		createdAt: timestamp,
 		updatedAt: timestamp
 	};

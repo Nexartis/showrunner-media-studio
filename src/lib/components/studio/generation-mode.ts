@@ -2,6 +2,7 @@ import type { StudioDraft } from '$lib/local';
 import type { CloudGenerationSubmission } from '$lib/server/generation/cloud-admission';
 import type { GenerationState } from '$lib/server/generation';
 import { composeStudioPrompt, parseApproximatePromptStagePlan } from './prompt-composer';
+import { canonicalFinishingSnapshot, createDefaultFinishingProfile } from '$lib/finishing';
 
 export type StudioGenerationMode = 'fixture' | 'live';
 
@@ -126,6 +127,7 @@ export async function buildGenerationSubmission(input: {
 	approvedMaxUsd: number;
 	simulateUnknown?: boolean;
 }): Promise<FixtureGenerationSubmission | LiveGenerationSubmission> {
+	canonicalFinishingSnapshot(input.draft.finishing ?? createDefaultFinishingProfile());
 	const parsedStagePlan = parseApproximatePromptStagePlan(input.draft.timingBeats);
 	let exactPrompt = composeStudioPrompt({
 		durationSeconds: input.draft.durationSeconds,
