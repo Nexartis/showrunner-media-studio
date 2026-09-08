@@ -57,7 +57,10 @@ import type {
 	IntakeLineage,
 	IntakeProvenance
 } from '../../intake/contracts.ts';
-import { custodyLocalSourceMedia as custodyLocalSourceMediaFile } from '../intake/source-media-node.ts';
+import {
+	custodyLocalSourceMedia as custodyLocalSourceMediaFile,
+	custodyRemoteSourceMedia as custodyRemoteSourceMediaStream
+} from '../intake/source-media-node.ts';
 
 interface ProjectRow {
 	id: string;
@@ -1268,6 +1271,22 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		return custodyLocalSourceMediaFile({
 			sourcePath: input.sourcePath,
 			sourceRoots: this.sourceRoots,
+			artifactRoot: this.artifactRoot,
+			ffmpegPath: this.mediaOptions.ffmpegPath ?? 'ffmpeg',
+			ffprobePath: this.mediaOptions.ffprobePath ?? 'ffprobe',
+			timeoutMs: this.mediaOptions.mediaProcessTimeoutMs ?? 120_000,
+			...(this.maxSourceBytes === undefined ? {} : { maxBytes: this.maxSourceBytes })
+		});
+	}
+
+	async custodyRemoteSourceMedia(input: {
+		chunks: AsyncIterable<Uint8Array>;
+		sourceFileName: string;
+		advertisedByteLength?: number;
+		expectedSha256?: string;
+	}): Promise<CustodiedSourceMedia> {
+		return custodyRemoteSourceMediaStream({
+			...input,
 			artifactRoot: this.artifactRoot,
 			ffmpegPath: this.mediaOptions.ffmpegPath ?? 'ffmpeg',
 			ffprobePath: this.mediaOptions.ffprobePath ?? 'ffprobe',

@@ -4,6 +4,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	readdirSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync
@@ -141,6 +142,55 @@ function event(
 }
 
 describe('local source-media intake', () => {
+	it.skipIf(!ffmpegAvailable)(
+		'streams remote bytes into verified custody and removes refused partials',
+		async () => {
+			const root = mkdtempSync(join(tmpdir(), 'media-studio-remote-custody-'));
+			roots.push(root);
+			const sourcePath = join(root, 'upstream.mp4');
+			renderSource(sourcePath);
+			const bytes = readFileSync(sourcePath);
+			const digest = sha256(sourcePath);
+			const store = createLocalSqliteControlPlaneStore({
+				path: join(root, 'control-plane.db'),
+				artifactRoot: join(root, 'artifacts'),
+				mediaProcessTimeoutMs: 120_000
+			});
+			stores.push(store);
+			async function* chunks(): AsyncIterable<Uint8Array> {
+				const middle = Math.floor(bytes.byteLength / 2);
+				yield bytes.subarray(0, middle);
+				yield bytes.subarray(middle);
+			}
+
+			const custodied = await store.custodyRemoteSourceMedia({
+				chunks: chunks(),
+				sourceFileName: 'showrunner-source.mp4',
+				advertisedByteLength: bytes.byteLength,
+				expectedSha256: digest
+			});
+			expect(custodied).toMatchObject({
+				sourceSha256: digest,
+				sourceByteLength: bytes.byteLength,
+				sourceMediaType: 'video/mp4',
+				sourceFileName: 'showrunner-source.mp4'
+			});
+			expect(readFileSync(custodied.privateLocator)).toEqual(bytes);
+
+			await expect(
+				store.custodyRemoteSourceMedia({
+					chunks: chunks(),
+					sourceFileName: 'showrunner-source.mp4',
+					advertisedByteLength: bytes.byteLength,
+					expectedSha256: 'f'.repeat(64)
+				})
+			).rejects.toThrow('source_media_digest_mismatch');
+			const temporaryRoot = join(root, 'artifacts', 'sources', 'sha256', '.tmp');
+			expect(readdirSync(temporaryRoot)).toEqual([]);
+		},
+		60_000
+	);
+
 	it('refuses a symlink before creating a source job', async () => {
 		const root = mkdtempSync(join(tmpdir(), 'media-studio-source-symlink-'));
 		roots.push(root);

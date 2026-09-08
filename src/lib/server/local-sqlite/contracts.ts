@@ -236,6 +236,12 @@ export interface ControlPlaneStore {
 		summary: OutboxRecoverySummary;
 	};
 	custodyLocalSourceMedia(input: { sourcePath: string }): Promise<CustodiedSourceMedia>;
+	custodyRemoteSourceMedia(input: {
+		chunks: AsyncIterable<Uint8Array>;
+		sourceFileName: string;
+		advertisedByteLength?: number;
+		expectedSha256?: string;
+	}): Promise<CustodiedSourceMedia>;
 	createFixtureGenerationJob(input: {
 		id?: string;
 		projectId: string;

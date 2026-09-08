@@ -76,6 +76,63 @@ function verifiedExistingCas(path: string, sha256: string, byteLength: number): 
 	return existsSync(path) && statSync(path).size === byteLength && sha256File(path) === sha256;
 }
 
+async function finalizeTempSourceMedia(input: {
+	tempPath: string;
+	sourcesRoot: string;
+	originalFileName: string;
+	sourceMediaType: SourceMediaType;
+	byteLength: number;
+	expectedSha256?: string;
+	ffmpegPath: string;
+	ffprobePath: string;
+	timeoutMs: number;
+}): Promise<CustodiedSourceMedia> {
+	const sourceSha256 = sha256File(input.tempPath);
+	if (input.expectedSha256 && sourceSha256 !== input.expectedSha256) {
+		throw new Error('source_media_digest_mismatch');
+	}
+	const extension = input.sourceMediaType === 'video/quicktime' ? '.mov' : '.mp4';
+	const destination = resolve(
+		input.sourcesRoot,
+		sourceSha256.slice(0, 2),
+		`${sourceSha256}${extension}`
+	);
+	mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
+	if (existsSync(destination)) {
+		if (!verifiedExistingCas(destination, sourceSha256, input.byteLength)) {
+			throw new Error('source_media_cas_conflict');
+		}
+		rmSync(input.tempPath, { force: true });
+	} else {
+		renameSync(input.tempPath, destination);
+		const directoryDescriptor = openSync(dirname(destination), constants.O_RDONLY);
+		try {
+			fsyncSync(directoryDescriptor);
+		} finally {
+			closeSync(directoryDescriptor);
+		}
+	}
+	chmodSync(destination, 0o400);
+	if (!verifiedExistingCas(destination, sourceSha256, input.byteLength)) {
+		throw new Error('source_media_custody_verification_failed');
+	}
+	const probe = await probeMedia(
+		input.ffprobePath,
+		input.ffmpegPath,
+		destination,
+		input.timeoutMs,
+		false
+	);
+	return {
+		sourceSha256,
+		sourceByteLength: input.byteLength,
+		sourceMediaType: input.sourceMediaType,
+		sourceFileName: input.originalFileName,
+		privateLocator: destination,
+		probe
+	};
+}
+
 export async function custodyLocalSourceMedia(input: {
 	sourcePath: string;
 	sourceRoots: readonly string[];
@@ -129,50 +186,95 @@ export async function custodyLocalSourceMedia(input: {
 		) {
 			throw new Error('source_media_changed_during_custody');
 		}
-		const sourceSha256 = sha256File(tempPath);
-		const extension = sourceMediaType === 'video/quicktime' ? '.mov' : '.mp4';
-		const destination = resolve(
+		return await finalizeTempSourceMedia({
+			tempPath,
 			sourcesRoot,
-			sourceSha256.slice(0, 2),
-			`${sourceSha256}${extension}`
-		);
-		mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
-		if (existsSync(destination)) {
-			if (!verifiedExistingCas(destination, sourceSha256, copied)) {
-				throw new Error('source_media_cas_conflict');
-			}
-			rmSync(tempPath, { force: true });
-		} else {
-			renameSync(tempPath, destination);
-			const directoryDescriptor = openSync(dirname(destination), constants.O_RDONLY);
-			try {
-				fsyncSync(directoryDescriptor);
-			} finally {
-				closeSync(directoryDescriptor);
-			}
-		}
-		chmodSync(destination, 0o400);
-		if (!verifiedExistingCas(destination, sourceSha256, copied)) {
-			throw new Error('source_media_custody_verification_failed');
-		}
-		const probe = await probeMedia(
-			input.ffprobePath,
-			input.ffmpegPath,
-			destination,
-			input.timeoutMs,
-			false
-		);
-		return {
-			sourceSha256,
-			sourceByteLength: copied,
+			originalFileName,
 			sourceMediaType,
-			sourceFileName: originalFileName,
-			privateLocator: destination,
-			probe
-		};
+			byteLength: copied,
+			ffmpegPath: input.ffmpegPath,
+			ffprobePath: input.ffprobePath,
+			timeoutMs: input.timeoutMs
+		});
 	} finally {
 		if (destinationDescriptor !== undefined) closeSync(destinationDescriptor);
 		closeSync(sourceDescriptor);
+		rmSync(tempPath, { force: true });
+	}
+}
+
+export async function custodyRemoteSourceMedia(input: {
+	chunks: AsyncIterable<Uint8Array>;
+	sourceFileName: string;
+	artifactRoot: string;
+	ffmpegPath: string;
+	ffprobePath: string;
+	timeoutMs: number;
+	advertisedByteLength?: number;
+	expectedSha256?: string;
+	maxBytes?: number;
+}): Promise<CustodiedSourceMedia> {
+	if (
+		!input.sourceFileName.trim() ||
+		input.sourceFileName.includes('\0') ||
+		basename(input.sourceFileName) !== input.sourceFileName
+	) {
+		throw new Error('source_media_file_name_invalid');
+	}
+	if (input.expectedSha256 && !/^[a-f0-9]{64}$/u.test(input.expectedSha256)) {
+		throw new Error('source_media_digest_invalid');
+	}
+	const sourceMediaType = mediaTypeForFileName(input.sourceFileName);
+	const maxBytes = input.maxBytes ?? DEFAULT_MAX_SOURCE_BYTES;
+	if (
+		input.advertisedByteLength !== undefined &&
+		(!Number.isSafeInteger(input.advertisedByteLength) ||
+			input.advertisedByteLength <= 0 ||
+			input.advertisedByteLength > maxBytes)
+	) {
+		throw new Error('source_media_size_invalid');
+	}
+	const sourcesRoot = resolve(input.artifactRoot, 'sources', 'sha256');
+	const tempRoot = resolve(sourcesRoot, '.tmp');
+	mkdirSync(tempRoot, { recursive: true, mode: 0o700 });
+	const tempPath = resolve(tempRoot, `${randomUUID()}.part`);
+	let destinationDescriptor: number | undefined;
+	try {
+		destinationDescriptor = openSync(
+			tempPath,
+			constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
+			0o600
+		);
+		let copied = 0;
+		for await (const chunk of input.chunks) {
+			if (!(chunk instanceof Uint8Array)) throw new Error('source_media_stream_chunk_invalid');
+			copied += chunk.byteLength;
+			if (copied > maxBytes) throw new Error('source_media_size_invalid');
+			let written = 0;
+			while (written < chunk.byteLength) {
+				written += writeSync(destinationDescriptor, chunk, written, chunk.byteLength - written);
+			}
+		}
+		if (copied <= 0) throw new Error('source_media_size_invalid');
+		if (input.advertisedByteLength !== undefined && copied !== input.advertisedByteLength) {
+			throw new Error('source_media_length_mismatch');
+		}
+		fsyncSync(destinationDescriptor);
+		closeSync(destinationDescriptor);
+		destinationDescriptor = undefined;
+		return await finalizeTempSourceMedia({
+			tempPath,
+			sourcesRoot,
+			originalFileName: input.sourceFileName,
+			sourceMediaType,
+			byteLength: copied,
+			...(input.expectedSha256 ? { expectedSha256: input.expectedSha256 } : {}),
+			ffmpegPath: input.ffmpegPath,
+			ffprobePath: input.ffprobePath,
+			timeoutMs: input.timeoutMs
+		});
+	} finally {
+		if (destinationDescriptor !== undefined) closeSync(destinationDescriptor);
 		rmSync(tempPath, { force: true });
 	}
 }

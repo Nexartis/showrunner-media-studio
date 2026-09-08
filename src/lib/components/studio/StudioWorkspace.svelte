@@ -1163,6 +1163,7 @@
 				<strong>Media Studio</strong>
 			</a>
 			<div class="focus-actions">
+				<a class="review-queue-link" href={resolve('/review')}>Review queue</a>
 				<span class="save-state" class:error={saveState === 'error'}>
 					{saveState === 'saved'
 						? 'Saved'
@@ -1719,6 +1720,7 @@
 				<strong>{draft.projectName}</strong>
 			</div>
 			<div class="system-state">
+				<a class="review-queue-link compact" href={resolve('/review')}>Review queue</a>
 				<span
 					class="save-dot"
 					class:saving={saveState === 'saving'}
@@ -3798,6 +3800,7 @@
 	.save-state.error {
 		color: #ff9fac;
 	}
+	.review-queue-link,
 	.share-button,
 	.episode-bar button,
 	.episode-bar a,
@@ -3813,6 +3816,18 @@
 		font-size: 0.875rem;
 		font-weight: 700;
 		cursor: pointer;
+	}
+	.review-queue-link {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
+		text-decoration: none;
+	}
+	.review-queue-link.compact {
+		min-height: 36px;
+		padding: 0.45rem 0.7rem;
+		font-size: 0.72rem;
 	}
 	.share-button {
 		display: inline-flex;
