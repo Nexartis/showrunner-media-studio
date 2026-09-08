@@ -18,12 +18,24 @@ import type {
 	QualityFinding,
 	QualityReport
 } from '../../media/contracts.ts';
+import { CHANNEL_BUMPER_PROFILE_V1 } from '../../media/contracts.ts';
 import {
 	buildDerivativeManifest,
 	buildFinishingManifest,
 	inspectDeliveryBumper,
 	inspectRawSeedanceBumper
 } from '../../media/qc.ts';
+import {
+	canonicalFinishingSnapshot,
+	compileFinishingRenderPlan,
+	createDefaultFinishingProfile,
+	normalizeFinishingProfile,
+	type FinishingProfile as StudioFinishingProfile
+} from '../../finishing/index.ts';
+import {
+	compileNativeFinishingCommand,
+	type LoudnessMeasurement
+} from '../quality/native-finishing.ts';
 
 const MAX_PROCESS_OUTPUT_BYTES = 2 * 1024 * 1024;
 
@@ -37,6 +49,12 @@ export interface FixturePipelineOptions {
 	timeoutMs?: number;
 	sourceWidth?: number;
 	sourceHeight?: number;
+	finishing?: StudioFinishingProfile;
+	logoFiles?: Readonly<Record<string, string>>;
+	fontFiles?: Readonly<Record<string, string>>;
+	hardwareH264Available?: boolean;
+	captionsAssFile?: string;
+	captionsFontsDirectory?: string;
 }
 
 export interface PipelineArtifact {
@@ -180,13 +198,23 @@ async function measureLoudness(ffmpegPath: string, path: string, timeoutMs: numb
 	const report = JSON.parse(stderr.slice(start, end + 1)) as {
 		input_i?: string;
 		input_tp?: string;
+		input_lra?: string;
+		input_thresh?: string;
+		target_offset?: string;
 	};
 	const loudnessLufs = Number(report.input_i);
 	const truePeakDbtp = Number(report.input_tp);
-	if (!Number.isFinite(loudnessLufs) || !Number.isFinite(truePeakDbtp)) {
+	const loudness: LoudnessMeasurement = {
+		input_i: loudnessLufs,
+		input_tp: truePeakDbtp,
+		input_lra: Number(report.input_lra),
+		input_thresh: Number(report.input_thresh),
+		target_offset: Number(report.target_offset)
+	};
+	if (Object.values(loudness).some((value) => !Number.isFinite(value))) {
 		throw new Error('ffmpeg_loudness_evidence_invalid');
 	}
-	return { loudnessLufs, truePeakDbtp };
+	return { loudnessLufs, truePeakDbtp, loudness };
 }
 
 async function probeMedia(
@@ -220,7 +248,7 @@ async function probeMedia(
 	}
 	const pixelFormat = String(video.pix_fmt ?? '');
 	const durationSeconds = Number(parsed.format?.duration ?? video.duration);
-	const loudness = includeLoudness ? await measureLoudness(ffmpegPath, path, timeoutMs) : undefined;
+	const measured = includeLoudness ? await measureLoudness(ffmpegPath, path, timeoutMs) : undefined;
 	return {
 		container: 'mp4',
 		videoCodec: codec,
@@ -231,7 +259,9 @@ async function probeMedia(
 		framesPerSecond: rational(video.avg_frame_rate ?? video.r_frame_rate),
 		durationSeconds,
 		audioCodec: audioCodec === 'aac' ? 'aac' : 'pcm',
-		...(loudness ?? {}),
+		...(measured
+			? { loudnessLufs: measured.loudnessLufs, truePeakDbtp: measured.truePeakDbtp }
+			: {}),
 		fastStart: hasFastStart(path)
 	};
 }
@@ -372,28 +402,84 @@ export async function runFixtureMediaPipeline(
 			privateLocator: raw.privateLocator,
 			probe: raw.probe
 		};
+		const finishingProfile = normalizeFinishingProfile(
+			options.finishing ?? createDefaultFinishingProfile()
+		);
+		const renderPlan = compileFinishingRenderPlan({
+			profile: finishingProfile,
+			durationSeconds: options.durationSeconds,
+			engine: 'native-ffmpeg'
+		});
+		const renderPlanSha256 = sha256Text(canonicalJson(renderPlan));
 		const baseFinishingManifest = buildFinishingManifest({
 			source,
 			createdAt: options.createdAt
 		});
-		const finishingCommand = [...baseFinishingManifest.command];
-		finishingCommand.splice(3, 0, '-loglevel', 'error');
-		const preset = finishingCommand.indexOf('slow');
-		if (preset >= 0) finishingCommand[preset] = 'veryfast';
-		const output = finishingCommand.indexOf('OUTPUT');
-		if (output < 0) throw new Error('fixture_finishing_output_missing');
-		finishingCommand.splice(output, 0, '-threads', '1', '-y');
-		const finishingManifest: FinishingManifest = {
-			...baseFinishingManifest,
-			command: finishingCommand
-		};
-		await runProcess(
-			ffmpegPath,
-			finishingCommand
-				.slice(1)
-				.map((value) => (value === 'INPUT' ? rawPath : value === 'OUTPUT' ? deliveryTemp : value)),
-			timeoutMs
-		);
+		let finishingManifest: FinishingManifest;
+		if (
+			canonicalFinishingSnapshot(finishingProfile) ===
+			canonicalFinishingSnapshot(createDefaultFinishingProfile())
+		) {
+			const finishingCommand = [...baseFinishingManifest.command];
+			finishingCommand.splice(3, 0, '-loglevel', 'error');
+			const preset = finishingCommand.indexOf('slow');
+			if (preset >= 0) finishingCommand[preset] = 'veryfast';
+			const output = finishingCommand.indexOf('OUTPUT');
+			if (output < 0) throw new Error('fixture_finishing_output_missing');
+			finishingCommand.splice(output, 0, '-threads', '1', '-y');
+			finishingManifest = { ...baseFinishingManifest, command: finishingCommand };
+			await runProcess(
+				ffmpegPath,
+				finishingCommand
+					.slice(1)
+					.map((value) =>
+						value === 'INPUT' ? rawPath : value === 'OUTPUT' ? deliveryTemp : value
+					),
+				timeoutMs
+			);
+		} else {
+			const loudness = renderPlan.audio.normalize
+				? (await measureLoudness(ffmpegPath, rawPath, timeoutMs)).loudness
+				: undefined;
+			const command = compileNativeFinishingCommand(renderPlan, {
+				inputFile: rawPath,
+				outputFile: deliveryTemp,
+				mainDimensions: { width: rawProbe.width, height: rawProbe.height },
+				logoFiles: options.logoFiles,
+				fontFiles: options.fontFiles,
+				hardwareH264Available: options.hardwareH264Available,
+				...(loudness ? { loudness } : {}),
+				...(options.captionsAssFile ? { captionsAssFile: options.captionsAssFile } : {}),
+				...(options.captionsFontsDirectory
+					? { captionsFontsDirectory: options.captionsFontsDirectory }
+					: {})
+			});
+			const manifestCommand = compileNativeFinishingCommand(renderPlan, {
+				inputFile: 'INPUT',
+				outputFile: 'OUTPUT',
+				mainDimensions: { width: rawProbe.width, height: rawProbe.height },
+				logoFiles: Object.fromEntries(
+					renderPlan.overlays
+						.filter((overlay) => overlay.kind === 'logo')
+						.map((overlay, index) => [overlay.assetId, `LOGO_${index}`])
+				),
+				fontFiles: Object.fromEntries(
+					Object.keys(options.fontFiles ?? {})
+						.sort()
+						.map((key, index) => [key, `FONT_${index}.ttf`])
+				),
+				hardwareH264Available: options.hardwareH264Available,
+				...(loudness ? { loudness } : {}),
+				...(options.captionsAssFile ? { captionsAssFile: 'CAPTIONS.ass' } : {}),
+				...(options.captionsFontsDirectory ? { captionsFontsDirectory: 'CAPTION_FONTS' } : {})
+			});
+			finishingManifest = {
+				...baseFinishingManifest,
+				profileId: finishingProfile.id,
+				command: ['ffmpeg', ...manifestCommand.args]
+			};
+			await runProcess(ffmpegPath, command.args, timeoutMs);
+		}
 		renameSync(deliveryTemp, deliveryPath);
 		chmodSync(deliveryPath, 0o400);
 		const deliveryProbe = await probeMedia(ffprobePath, ffmpegPath, deliveryPath, timeoutMs, true);
@@ -405,6 +491,11 @@ export async function runFixtureMediaPipeline(
 				byteLength: delivery.byteLength,
 				privateLocator: delivery.privateLocator,
 				probe: delivery.probe
+			},
+			profile: {
+				...CHANNEL_BUMPER_PROFILE_V1,
+				width: renderPlan.frame.width ?? rawProbe.width,
+				height: renderPlan.frame.height ?? rawProbe.height
 			}
 		});
 		const findings = [...rawFindings, ...deliveryReport.findings];
@@ -431,6 +522,8 @@ export async function runFixtureMediaPipeline(
 			rawSha256: raw.sha256,
 			deliverySha256: delivery.sha256,
 			finishingManifestSha256,
+			renderPlan,
+			renderPlanSha256,
 			derivativeManifest,
 			derivativeManifestSha256,
 			qualityReportSha256,

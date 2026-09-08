@@ -1,4 +1,4 @@
-import type { FinishingProfile } from './contracts';
+import type { FinishingProfile } from './contracts.ts';
 
 export interface SafeAreaGuide {
 	id: FinishingProfile['safeArea'];

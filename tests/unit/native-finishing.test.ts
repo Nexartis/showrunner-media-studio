@@ -1,0 +1,125 @@
+import { describe, expect, it } from 'vitest';
+import { compileFinishingRenderPlan, createDefaultFinishingProfile } from '$lib/finishing';
+import { compileNativeFinishingCommand } from '$lib/server/quality/native-finishing';
+
+const runtime = {
+	inputFile: '/media/raw.mp4',
+	outputFile: '/media/delivery.mp4',
+	mainDimensions: { width: 1920, height: 1080 }
+};
+
+describe('native finishing adapter', () => {
+	it('compiles the same approved plan to the same shell-free argument vector', () => {
+		const plan = compileFinishingRenderPlan({
+			profile: createDefaultFinishingProfile(),
+			durationSeconds: 8,
+			engine: 'native-ffmpeg'
+		});
+
+		const first = compileNativeFinishingCommand(plan, runtime);
+		const second = compileNativeFinishingCommand(plan, runtime);
+
+		expect(first).toEqual(second);
+		expect(first.args).toContain('/media/raw.mp4');
+		expect(first.args).toContain('/media/delivery.mp4');
+		expect(first.args).toContain('libx264');
+		expect(first.filterComplex).toContain('eq=brightness=0:contrast=1:saturation=1');
+		expect(first.args.slice(first.args.indexOf('-map'), first.args.indexOf('-map') + 4)).toEqual([
+			'-map',
+			'[vout]',
+			'-map',
+			'0:a?'
+		]);
+	});
+
+	it('harvests donor geometry, timing, fades, and keyframe interpolation', () => {
+		const profile = createDefaultFinishingProfile();
+		profile.output = { ...profile.output!, preset: 'vertical', fit: 'blur' };
+		profile.overlays = [
+			{
+				kind: 'logo',
+				id: 'channel-mark',
+				assetId: 'asset-channel-mark',
+				width: 0.2,
+				anchor: 'top-right',
+				margin: 0.05,
+				opacity: 0.8,
+				rotationDegrees: 5,
+				timing: { startSeconds: 1, endSeconds: 7, fadeInSeconds: 0.25, fadeOutSeconds: 0.5 },
+				keyframes: [
+					{ timeSeconds: 1, x: 0.25, y: 0.25 },
+					{ timeSeconds: 6, x: 0.75, y: 0.75 }
+				]
+			},
+			{
+				kind: 'text',
+				id: 'title',
+				content: 'AIMVS: 100%',
+				fontFamily: 'Inter',
+				fontWeight: 700,
+				fontSizePixels: 72,
+				color: '#ffffff',
+				align: 'center',
+				anchor: 'bottom-left',
+				margin: 0.08,
+				opacity: 1,
+				timing: { startSeconds: 0, endSeconds: 8, fadeInSeconds: 0, fadeOutSeconds: 0 }
+			}
+		];
+		const plan = compileFinishingRenderPlan({
+			profile,
+			durationSeconds: 8,
+			engine: 'native-ffmpeg'
+		});
+		const command = compileNativeFinishingCommand(plan, {
+			...runtime,
+			logoFiles: { 'asset-channel-mark': '/media/channel-mark.png' },
+			fontFiles: { 'Inter:700': 'inter-700.ttf' }
+		});
+
+		expect(command.logoInputs).toEqual([
+			{ assetId: 'asset-channel-mark', file: '/media/channel-mark.png' }
+		]);
+		expect(command.filterComplex).toContain('crop=1080:1920,boxblur=25');
+		expect(command.filterComplex).toContain('rotate=5*PI/180');
+		expect(command.filterComplex).toContain('if(lt(t\\,6)');
+		expect(command.filterComplex).toContain('drawtext=fontfile=inter-700.ttf');
+		expect(command.filterComplex).toContain('text=AIMVS\\\\: 100%%');
+		expect(command.args.slice(0, 10)).toContain('/media/channel-mark.png');
+	});
+
+	it('refuses missing sidecar capabilities instead of degrading output', () => {
+		const captions = createDefaultFinishingProfile();
+		captions.output = { ...captions.output!, autoCaptions: true };
+		const captionsPlan = compileFinishingRenderPlan({
+			profile: captions,
+			durationSeconds: 8,
+			engine: 'native-ffmpeg'
+		});
+		expect(() => compileNativeFinishingCommand(captionsPlan, runtime)).toThrow(
+			/finishing_captions_artifact_required/
+		);
+
+		const normalized = createDefaultFinishingProfile();
+		normalized.output = { ...normalized.output!, normalizeAudio: true };
+		const normalizedPlan = compileFinishingRenderPlan({
+			profile: normalized,
+			durationSeconds: 8,
+			engine: 'native-ffmpeg'
+		});
+		expect(() => compileNativeFinishingCommand(normalizedPlan, runtime)).toThrow(
+			/finishing_loudness_probe_required/
+		);
+
+		const hardware = createDefaultFinishingProfile();
+		hardware.output = { ...hardware.output!, encoder: 'mac-hardware-h264' };
+		const hardwarePlan = compileFinishingRenderPlan({
+			profile: hardware,
+			durationSeconds: 8,
+			engine: 'native-ffmpeg'
+		});
+		expect(() => compileNativeFinishingCommand(hardwarePlan, runtime)).toThrow(
+			/finishing_hardware_encoder_unavailable/
+		);
+	});
+});

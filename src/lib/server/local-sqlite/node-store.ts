@@ -38,6 +38,12 @@ import { SQLITE_MIGRATIONS } from './schema.ts';
 import { exportLocalProjectBundle, importLocalProjectBundle } from './node-project-bundle.ts';
 import type { LocalProjectBundleV1 } from './project-bundle.ts';
 import { isBumperDurationSeconds } from '../../media/contracts.ts';
+import {
+	createDefaultFinishingProfile,
+	normalizeFinishingProfile,
+	validateFinishingProfile,
+	type FinishingProfile as StudioFinishingProfile
+} from '../../finishing/index.ts';
 
 interface ProjectRow {
 	id: string;
@@ -127,6 +133,7 @@ interface FixtureGenerationRow {
 	resolution: '1080p';
 	aspect_ratio: '16:9';
 	duration_seconds: number;
+	submission_json: string;
 	spec_digest: string;
 	submitted_by: string;
 	authority_decision_id: string;
@@ -150,6 +157,7 @@ SELECT
   specs.resolution,
   specs.aspect_ratio,
   specs.duration_seconds,
+  specs.submission_json,
   specs.spec_digest,
   jobs.submitted_by,
   jobs.authority_decision_id,
@@ -333,6 +341,17 @@ function outboxFromRow(row: OutboxRow): OutboxRecord {
 }
 
 function fixtureGenerationFromRow(row: FixtureGenerationRow): DurableFixtureGenerationJob {
+	let finishing = createDefaultFinishingProfile();
+	try {
+		const submission = JSON.parse(row.submission_json) as { finishing?: StudioFinishingProfile };
+		if (submission.finishing) finishing = normalizeFinishingProfile(submission.finishing);
+		if (validateFinishingProfile(finishing).length > 0)
+			throw new Error('persisted finishing profile is invalid');
+	} catch (error) {
+		throw new ControlPlaneConflictError(
+			`Fixture finishing snapshot is unreadable: ${error instanceof Error ? error.message : String(error)}`
+		);
+	}
 	return {
 		id: row.id,
 		projectId: row.project_id,
@@ -342,6 +361,7 @@ function fixtureGenerationFromRow(row: FixtureGenerationRow): DurableFixtureGene
 		resolution: row.resolution,
 		aspectRatio: row.aspect_ratio,
 		durationSeconds: row.duration_seconds,
+		finishing,
 		specDigest: row.spec_digest,
 		submittedBy: row.submitted_by,
 		authorityDecisionId: row.authority_decision_id,
@@ -1168,6 +1188,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		resolution: '1080p';
 		aspectRatio: '16:9';
 		durationSeconds: number;
+		finishing?: StudioFinishingProfile;
 		specDigest: string;
 		submittedBy: string;
 		authorityDecisionId: string;
@@ -1193,6 +1214,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 				aspectRatio: input.aspectRatio,
 				durationSeconds: input.durationSeconds
 			},
+			finishing: normalizeFinishingProfile(input.finishing ?? createDefaultFinishingProfile()),
 			specDigest: input.specDigest,
 			submittedBy: input.submittedBy,
 			authorityDecisionId: input.authorityDecisionId
@@ -1496,6 +1518,17 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 				artifactRoot: this.artifactRoot,
 				jobId: id,
 				durationSeconds: existing.durationSeconds,
+				finishing: existing.finishing,
+				logoFiles: Object.fromEntries(
+					existing.finishing.overlays
+						.filter((overlay) => overlay.kind === 'logo')
+						.map((overlay) => {
+							const asset = this.getReferenceAsset(existing.projectId, overlay.assetId);
+							if (!asset)
+								throw new ControlPlaneNotFoundError('finishing logo asset', overlay.assetId);
+							return [overlay.assetId, asset.privateLocator];
+						})
+				),
 				createdAt: this.now(),
 				...(this.mediaOptions.ffmpegPath ? { ffmpegPath: this.mediaOptions.ffmpegPath } : {}),
 				...(this.mediaOptions.ffprobePath ? { ffprobePath: this.mediaOptions.ffprobePath } : {}),

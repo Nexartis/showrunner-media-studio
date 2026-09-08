@@ -1,5 +1,6 @@
 import type { GenerationState } from '../generation/state.ts';
 import type { FinishingManifest, MediaProbe, QualityFinding } from '../../media/contracts.ts';
+import type { FinishingProfile as StudioFinishingProfile } from '../../finishing/contracts.ts';
 import type { LocalProjectBundleV1 } from './project-bundle.ts';
 
 export interface ProjectRecord {
@@ -101,6 +102,7 @@ export interface DurableFixtureGenerationJob {
 	resolution: '1080p';
 	aspectRatio: '16:9';
 	durationSeconds: number;
+	finishing: StudioFinishingProfile;
 	specDigest: string;
 	submittedBy: string;
 	authorityDecisionId: string;
@@ -224,6 +226,7 @@ export interface ControlPlaneStore {
 		resolution: '1080p';
 		aspectRatio: '16:9';
 		durationSeconds: number;
+		finishing?: StudioFinishingProfile;
 		specDigest: string;
 		submittedBy: string;
 		authorityDecisionId: string;

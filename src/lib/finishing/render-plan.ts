@@ -5,8 +5,8 @@ import {
 	type FinishingOverlay,
 	type FinishingOutputPreset,
 	type FinishingProfile
-} from './contracts';
-import { safeAreaGuide } from './safe-areas';
+} from './contracts.ts';
+import { safeAreaGuide } from './safe-areas.ts';
 
 export type FinishingRenderEngine = 'native-ffmpeg' | 'wasm-ffmpeg';
 

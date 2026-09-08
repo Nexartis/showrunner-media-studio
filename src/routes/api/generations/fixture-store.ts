@@ -1,5 +1,11 @@
 import type { ControlPlaneStore, DurableFixtureGenerationJob } from '$lib/server/local-sqlite';
 import { isBumperDurationSeconds } from '$lib/media/contracts';
+import {
+	createDefaultFinishingProfile,
+	normalizeFinishingProfile,
+	validateFinishingProfile,
+	type FinishingProfile
+} from '$lib/finishing';
 
 export type FixtureGenerationJob = DurableFixtureGenerationJob;
 
@@ -13,6 +19,7 @@ export interface FixtureSubmission {
 		aspectRatio: '16:9';
 		durationSeconds: number;
 	};
+	finishing: FinishingProfile;
 	referencesRightsComplete: true;
 	spendApproval: {
 		approved: true;
@@ -27,7 +34,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function parseFixtureSubmission(value: unknown): FixtureSubmission {
-	if (!isRecord(value) || !isRecord(value.output) || !isRecord(value.spendApproval)) {
+	if (
+		!isRecord(value) ||
+		!isRecord(value.output) ||
+		!isRecord(value.spendApproval) ||
+		(value.finishing !== undefined && !isRecord(value.finishing))
+	) {
 		throw new Error('fixture_request_invalid');
 	}
 	const output = value.output;
@@ -52,7 +64,17 @@ export function parseFixtureSubmission(value: unknown): FixtureSubmission {
 	) {
 		throw new Error('fixture_request_invalid');
 	}
-	return value as unknown as FixtureSubmission;
+	let finishing: FinishingProfile;
+	try {
+		finishing = normalizeFinishingProfile(
+			(value.finishing as unknown as FinishingProfile | undefined) ??
+				createDefaultFinishingProfile()
+		);
+		if (validateFinishingProfile(finishing).length > 0) throw new Error('invalid finishing');
+	} catch {
+		throw new Error('fixture_request_invalid');
+	}
+	return { ...(value as unknown as FixtureSubmission), finishing };
 }
 
 export function createFixtureJob(
@@ -67,6 +89,7 @@ export function createFixtureJob(
 		resolution: submission.output.resolution,
 		aspectRatio: submission.output.aspectRatio,
 		durationSeconds: submission.output.durationSeconds,
+		finishing: submission.finishing,
 		specDigest: admission.specDigest,
 		submittedBy: admission.actorId,
 		authorityDecisionId: admission.authorityDecisionId,
@@ -84,6 +107,7 @@ export async function fixtureSubmissionDigest(submission: FixtureSubmission): Pr
 			aspectRatio: submission.output.aspectRatio,
 			durationSeconds: submission.output.durationSeconds
 		},
+		finishing: submission.finishing,
 		referencesRightsComplete: submission.referencesRightsComplete,
 		spendApproval: submission.spendApproval
 	});
