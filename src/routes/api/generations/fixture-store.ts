@@ -6,28 +6,12 @@ import {
 	validateFinishingProfile,
 	type FinishingProfile
 } from '$lib/finishing';
+import type { FixtureSubmission, IntakeLineage, IntakeProvenance } from '$lib/intake/contracts';
+export { fixtureSubmissionDigest } from '$lib/intake/batch';
 
 export type FixtureGenerationJob = DurableFixtureGenerationJob;
 
-export interface FixtureSubmission {
-	mode: 'fixture';
-	projectId: string;
-	briefRevision: number;
-	prompt: string;
-	output: {
-		resolution: '1080p';
-		aspectRatio: '16:9';
-		durationSeconds: number;
-	};
-	finishing: FinishingProfile;
-	referencesRightsComplete: true;
-	spendApproval: {
-		approved: true;
-		amountUsd: 0;
-		currency: 'USD';
-	};
-	simulate?: 'submission_unknown';
-}
+export type { FixtureSubmission } from '$lib/intake/contracts';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -80,9 +64,17 @@ export function parseFixtureSubmission(value: unknown): FixtureSubmission {
 export function createFixtureJob(
 	store: ControlPlaneStore,
 	submission: FixtureSubmission,
-	admission: { specDigest: string; actorId: string; authorityDecisionId: string }
+	admission: {
+		specDigest: string;
+		actorId: string;
+		authorityDecisionId: string;
+		id?: string;
+		intake?: IntakeProvenance;
+		lineage?: IntakeLineage;
+	}
 ): FixtureGenerationJob {
 	return store.createFixtureGenerationJob({
+		...(admission.id ? { id: admission.id } : {}),
 		projectId: submission.projectId,
 		briefRevision: submission.briefRevision,
 		prompt: submission.prompt,
@@ -90,29 +82,13 @@ export function createFixtureJob(
 		aspectRatio: submission.output.aspectRatio,
 		durationSeconds: submission.output.durationSeconds,
 		finishing: submission.finishing,
+		...(admission.intake ? { intake: admission.intake } : {}),
+		...(admission.lineage ? { lineage: admission.lineage } : {}),
 		specDigest: admission.specDigest,
 		submittedBy: admission.actorId,
 		authorityDecisionId: admission.authorityDecisionId,
 		submissionUnknown: submission.simulate === 'submission_unknown'
 	});
-}
-
-export async function fixtureSubmissionDigest(submission: FixtureSubmission): Promise<string> {
-	const canonical = JSON.stringify({
-		projectId: submission.projectId,
-		briefRevision: submission.briefRevision,
-		prompt: submission.prompt,
-		output: {
-			resolution: submission.output.resolution,
-			aspectRatio: submission.output.aspectRatio,
-			durationSeconds: submission.output.durationSeconds
-		},
-		finishing: submission.finishing,
-		referencesRightsComplete: submission.referencesRightsComplete,
-		spendApproval: submission.spendApproval
-	});
-	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
-	return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 export function listFixtureJobs(

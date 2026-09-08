@@ -1,6 +1,7 @@
 import type { GenerationState } from '../generation/state.ts';
 import type { FinishingManifest, MediaProbe, QualityFinding } from '../../media/contracts.ts';
 import type { FinishingProfile as StudioFinishingProfile } from '../../finishing/contracts.ts';
+import type { IntakeLineage, IntakeProvenance } from '../../intake/contracts.ts';
 import type { LocalProjectBundleV1 } from './project-bundle.ts';
 
 export interface ProjectRecord {
@@ -115,6 +116,8 @@ export interface DurableFixtureGenerationJob {
 	pollCount: number;
 	createdAt: string;
 	updatedAt: string;
+	intake?: IntakeProvenance;
+	lineage?: IntakeLineage;
 	recoveryNote?: string;
 	failureReason?: string;
 	rawArtifact?: FixtureMediaArtifact;
@@ -229,6 +232,8 @@ export interface ControlPlaneStore {
 		aspectRatio: '16:9';
 		durationSeconds: number;
 		finishing?: StudioFinishingProfile;
+		intake?: IntakeProvenance;
+		lineage?: IntakeLineage;
 		specDigest: string;
 		submittedBy: string;
 		authorityDecisionId: string;

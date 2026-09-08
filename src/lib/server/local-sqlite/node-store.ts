@@ -44,6 +44,8 @@ import {
 	validateFinishingProfile,
 	type FinishingProfile as StudioFinishingProfile
 } from '../../finishing/index.ts';
+import { parseIntakeLineage, parseIntakeProvenance } from '../../intake/batch.ts';
+import type { IntakeLineage, IntakeProvenance } from '../../intake/contracts.ts';
 
 interface ProjectRow {
 	id: string;
@@ -350,11 +352,19 @@ function outboxFromRow(row: OutboxRow): OutboxRecord {
 
 function fixtureGenerationFromRow(row: FixtureGenerationRow): DurableFixtureGenerationJob {
 	let finishing = createDefaultFinishingProfile();
+	let intake: IntakeProvenance | undefined;
+	let lineage: IntakeLineage | undefined;
 	try {
-		const submission = JSON.parse(row.submission_json) as { finishing?: StudioFinishingProfile };
+		const submission = JSON.parse(row.submission_json) as {
+			finishing?: StudioFinishingProfile;
+			intake?: unknown;
+			lineage?: unknown;
+		};
 		if (submission.finishing) finishing = normalizeFinishingProfile(submission.finishing);
 		if (validateFinishingProfile(finishing).length > 0)
 			throw new Error('persisted finishing profile is invalid');
+		if (submission.intake) intake = parseIntakeProvenance(submission.intake);
+		if (submission.lineage) lineage = parseIntakeLineage(submission.lineage);
 	} catch (error) {
 		throw new ControlPlaneConflictError(
 			`Fixture finishing snapshot is unreadable: ${error instanceof Error ? error.message : String(error)}`
@@ -382,6 +392,8 @@ function fixtureGenerationFromRow(row: FixtureGenerationRow): DurableFixtureGene
 		pollCount: row.poll_count,
 		createdAt: row.created_at,
 		updatedAt: row.updated_at,
+		...(intake ? { intake } : {}),
+		...(lineage ? { lineage } : {}),
 		...(row.recovery_note ? { recoveryNote: row.recovery_note } : {}),
 		...(row.failure_reason ? { failureReason: row.failure_reason } : {})
 	};
@@ -1220,6 +1232,8 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		aspectRatio: '16:9';
 		durationSeconds: number;
 		finishing?: StudioFinishingProfile;
+		intake?: IntakeProvenance;
+		lineage?: IntakeLineage;
 		specDigest: string;
 		submittedBy: string;
 		authorityDecisionId: string;
@@ -1235,6 +1249,8 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		const recoveryNote = input.submissionUnknown
 			? 'The submission response was not observed. Fixture recovery will inspect; it will never submit again automatically.'
 			: null;
+		const intake = input.intake ? parseIntakeProvenance(input.intake) : undefined;
+		const lineage = input.lineage ? parseIntakeLineage(input.lineage) : undefined;
 		const immutableSubmission = canonicalJson({
 			mode: 'fixture',
 			projectId: input.projectId,
@@ -1246,6 +1262,8 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 				durationSeconds: input.durationSeconds
 			},
 			finishing: normalizeFinishingProfile(input.finishing ?? createDefaultFinishingProfile()),
+			...(intake ? { intake } : {}),
+			...(lineage ? { lineage } : {}),
 			specDigest: input.specDigest,
 			submittedBy: input.submittedBy,
 			authorityDecisionId: input.authorityDecisionId
