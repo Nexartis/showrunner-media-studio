@@ -85,14 +85,21 @@ describe('local SQLite control plane', () => {
 			store.database
 				.prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM schema_migrations')
 				.get()?.count
-		).toBe(6);
+		).toBe(7);
+		expect(
+			store.database
+				.prepare<[], { count: number }>(
+					"SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'fixture_review_events'"
+				)
+				.get()?.count
+		).toBe(1);
 		store.close();
 		const reopened = createLocalSqliteControlPlaneStore({ path });
 		expect(
 			reopened.database
 				.prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM schema_migrations')
 				.get()?.count
-		).toBe(6);
+		).toBe(7);
 		reopened.close();
 	});
 

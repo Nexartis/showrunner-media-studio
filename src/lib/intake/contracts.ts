@@ -23,6 +23,33 @@ export interface IntakeLineage {
 	feedbackId?: string;
 }
 
+export type FixtureReviewDecision = 'needs-work' | 'use-source' | 'deferred';
+
+export interface FixtureReviewEvent {
+	schema: 'aimvs-media-review-event/v1';
+	id: string;
+	idempotencyKey: string;
+	jobId: string;
+	projectId: string;
+	outputSha256: string;
+	decision: FixtureReviewDecision;
+	notes: string;
+	reasonCode?: string;
+	timecodeSec?: number;
+	actorId: string;
+	authorityDecisionId: string;
+	createdAt: string;
+	sha256: string;
+}
+
+export interface FixtureReviewRequest {
+	idempotencyKey: string;
+	decision: FixtureReviewDecision;
+	notes: string;
+	reasonCode?: string;
+	timecodeSec?: number;
+}
+
 export interface FixtureSubmission {
 	mode: 'fixture';
 	projectId: string;

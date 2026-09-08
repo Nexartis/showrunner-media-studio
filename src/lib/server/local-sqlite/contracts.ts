@@ -1,7 +1,12 @@
 import type { GenerationState } from '../generation/state.ts';
 import type { FinishingManifest, MediaProbe, QualityFinding } from '../../media/contracts.ts';
 import type { FinishingProfile as StudioFinishingProfile } from '../../finishing/contracts.ts';
-import type { IntakeLineage, IntakeProvenance } from '../../intake/contracts.ts';
+import type {
+	FixtureReviewDecision,
+	FixtureReviewEvent,
+	IntakeLineage,
+	IntakeProvenance
+} from '../../intake/contracts.ts';
 import type { LocalProjectBundleV1 } from './project-bundle.ts';
 
 export interface ProjectRecord {
@@ -258,6 +263,18 @@ export interface ControlPlaneStore {
 		role: 'raw' | 'delivery'
 	): FixtureMediaArtifact | undefined;
 	getFixtureReviewEvidence(jobId: string): FixtureReviewEvidence | undefined;
+	appendFixtureReviewEvent(input: {
+		id?: string;
+		idempotencyKey: string;
+		jobId: string;
+		decision: FixtureReviewDecision;
+		notes: string;
+		reasonCode?: string;
+		timecodeSec?: number;
+		actorId: string;
+		authorityDecisionId: string;
+	}): FixtureReviewEvent;
+	listFixtureReviewEvents(jobId: string): FixtureReviewEvent[];
 	serveFixtureMedia(jobId: string, role: 'raw' | 'delivery', rangeHeader?: string): Response;
 	recordFixtureApproval(input: {
 		jobId: string;

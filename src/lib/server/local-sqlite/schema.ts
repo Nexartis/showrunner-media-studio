@@ -405,5 +405,40 @@ ALTER TABLE fixture_generation_jobs ADD COLUMN progress REAL NOT NULL DEFAULT 0
 ALTER TABLE fixture_generation_jobs ADD COLUMN eta_seconds REAL
   CHECK (eta_seconds IS NULL OR eta_seconds >= 0);
 `
+	},
+	{
+		version: 7,
+		name: 'fixture-review-events-v7',
+		sql: `
+CREATE TABLE fixture_review_events (
+  id TEXT PRIMARY KEY,
+  idempotency_key TEXT NOT NULL,
+  job_id TEXT NOT NULL REFERENCES fixture_generation_jobs(id) ON DELETE RESTRICT,
+  project_id TEXT NOT NULL,
+  output_sha256 TEXT NOT NULL CHECK (length(output_sha256) = 64),
+  decision TEXT NOT NULL CHECK (decision IN ('needs-work', 'use-source', 'deferred')),
+  notes TEXT NOT NULL,
+  reason_code TEXT,
+  timecode_sec REAL CHECK (timecode_sec IS NULL OR timecode_sec >= 0),
+  actor_id TEXT NOT NULL,
+  authority_decision_id TEXT NOT NULL,
+  event_sha256 TEXT NOT NULL CHECK (length(event_sha256) = 64),
+  created_at TEXT NOT NULL,
+  UNIQUE(job_id, idempotency_key)
+) STRICT;
+
+CREATE INDEX fixture_review_events_job_idx
+ON fixture_review_events(job_id, created_at, id);
+
+CREATE TRIGGER fixture_review_events_immutable_update
+BEFORE UPDATE ON fixture_review_events BEGIN
+  SELECT RAISE(ABORT, 'fixture review events are immutable');
+END;
+
+CREATE TRIGGER fixture_review_events_immutable_delete
+BEFORE DELETE ON fixture_review_events BEGIN
+  SELECT RAISE(ABORT, 'fixture review events are immutable');
+END;
+`
 	}
 ];

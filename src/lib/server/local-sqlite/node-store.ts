@@ -45,7 +45,12 @@ import {
 	type FinishingProfile as StudioFinishingProfile
 } from '../../finishing/index.ts';
 import { parseIntakeLineage, parseIntakeProvenance } from '../../intake/batch.ts';
-import type { IntakeLineage, IntakeProvenance } from '../../intake/contracts.ts';
+import type {
+	FixtureReviewDecision,
+	FixtureReviewEvent,
+	IntakeLineage,
+	IntakeProvenance
+} from '../../intake/contracts.ts';
 
 interface ProjectRow {
 	id: string;
@@ -213,6 +218,22 @@ interface FixtureMediaEvidenceRow {
 	provenance_json: string;
 	provenance_sha256: string;
 	measured_at: string;
+}
+
+interface FixtureReviewEventRow {
+	id: string;
+	idempotency_key: string;
+	job_id: string;
+	project_id: string;
+	output_sha256: string;
+	decision: FixtureReviewDecision;
+	notes: string;
+	reason_code: string | null;
+	timecode_sec: number | null;
+	actor_id: string;
+	authority_decision_id: string;
+	event_sha256: string;
+	created_at: string;
 }
 
 export interface LocalSqliteStoreOptions {
@@ -435,6 +456,25 @@ function fixtureMediaEvidenceFromRow(row: FixtureMediaEvidenceRow): FixtureMedia
 		provenance: JSON.parse(row.provenance_json) as Record<string, unknown>,
 		provenanceSha256: row.provenance_sha256,
 		measuredAt: row.measured_at
+	};
+}
+
+function fixtureReviewEventFromRow(row: FixtureReviewEventRow): FixtureReviewEvent {
+	return {
+		schema: 'aimvs-media-review-event/v1',
+		id: row.id,
+		idempotencyKey: row.idempotency_key,
+		jobId: row.job_id,
+		projectId: row.project_id,
+		outputSha256: row.output_sha256,
+		decision: row.decision,
+		notes: row.notes,
+		...(row.reason_code ? { reasonCode: row.reason_code } : {}),
+		...(row.timecode_sec === null ? {} : { timecodeSec: row.timecode_sec }),
+		actorId: row.actor_id,
+		authorityDecisionId: row.authority_decision_id,
+		createdAt: row.created_at,
+		sha256: row.event_sha256
 	};
 }
 
@@ -1720,6 +1760,122 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 					}
 				: {})
 		};
+	}
+
+	appendFixtureReviewEvent(input: {
+		id?: string;
+		idempotencyKey: string;
+		jobId: string;
+		decision: FixtureReviewDecision;
+		notes: string;
+		reasonCode?: string;
+		timecodeSec?: number;
+		actorId: string;
+		authorityDecisionId: string;
+	}): FixtureReviewEvent {
+		return this.database
+			.transaction(() => {
+				const safeKey = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,511}$/u;
+				const notes = input.notes.trim();
+				const reasonCode = input.reasonCode?.trim();
+				if (
+					!safeKey.test(input.idempotencyKey) ||
+					!['needs-work', 'use-source', 'deferred'].includes(input.decision) ||
+					notes.length > 4_096 ||
+					(input.decision === 'needs-work' && !notes) ||
+					(reasonCode !== undefined && (!reasonCode || reasonCode.length > 4_096)) ||
+					(input.timecodeSec !== undefined &&
+						(!Number.isFinite(input.timecodeSec) || input.timecodeSec < 0)) ||
+					!input.actorId.trim() ||
+					!input.authorityDecisionId.trim()
+				) {
+					throw new ControlPlaneConflictError('Fixture review event is invalid');
+				}
+				const existing = this.database
+					.prepare<[string, string], FixtureReviewEventRow>(
+						'SELECT * FROM fixture_review_events WHERE job_id = ? AND idempotency_key = ?'
+					)
+					.get(input.jobId, input.idempotencyKey);
+				if (existing) {
+					if (
+						existing.decision !== input.decision ||
+						existing.notes !== notes ||
+						(existing.reason_code ?? undefined) !== reasonCode ||
+						(existing.timecode_sec ?? undefined) !== input.timecodeSec ||
+						existing.actor_id !== input.actorId
+					) {
+						throw new ControlPlaneConflictError(
+							'Fixture review idempotency key identifies different feedback'
+						);
+					}
+					return fixtureReviewEventFromRow(existing);
+				}
+				const evidence = this.getFixtureReviewEvidence(input.jobId);
+				if (
+					!evidence ||
+					evidence.job.status !== 'ready_for_review' ||
+					evidence.quality.status !== 'passed' ||
+					evidence.quality.deliveryArtifactId !== evidence.deliveryArtifact.id
+				) {
+					throw new ControlPlaneConflictError(
+						'Fixture feedback requires the exact passing delivery artifact awaiting review'
+					);
+				}
+				const id = input.id ?? `fixture-review-${this.idFactory()}`;
+				const createdAt = this.now();
+				const eventPayload = {
+					schema: 'aimvs-media-review-event/v1',
+					id,
+					idempotencyKey: input.idempotencyKey,
+					jobId: evidence.job.id,
+					projectId: evidence.job.projectId,
+					outputSha256: evidence.deliveryArtifact.sha256,
+					decision: input.decision,
+					notes,
+					...(reasonCode ? { reasonCode } : {}),
+					...(input.timecodeSec === undefined ? {} : { timecodeSec: input.timecodeSec }),
+					actorId: input.actorId,
+					authorityDecisionId: input.authorityDecisionId,
+					createdAt
+				};
+				const eventSha256 = sha256(canonicalJson(eventPayload));
+				this.database
+					.prepare(
+						'INSERT INTO fixture_review_events(id, idempotency_key, job_id, project_id, output_sha256, decision, notes, reason_code, timecode_sec, actor_id, authority_decision_id, event_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+					)
+					.run(
+						id,
+						input.idempotencyKey,
+						evidence.job.id,
+						evidence.job.projectId,
+						evidence.deliveryArtifact.sha256,
+						input.decision,
+						notes,
+						reasonCode ?? null,
+						input.timecodeSec ?? null,
+						input.actorId,
+						input.authorityDecisionId,
+						eventSha256,
+						createdAt
+					);
+				return fixtureReviewEventFromRow(
+					this.database
+						.prepare<[string], FixtureReviewEventRow>(
+							'SELECT * FROM fixture_review_events WHERE id = ?'
+						)
+						.get(id)!
+				);
+			})
+			.immediate();
+	}
+
+	listFixtureReviewEvents(jobId: string): FixtureReviewEvent[] {
+		return this.database
+			.prepare<[string], FixtureReviewEventRow>(
+				'SELECT * FROM fixture_review_events WHERE job_id = ? ORDER BY created_at ASC, id ASC'
+			)
+			.all(jobId)
+			.map(fixtureReviewEventFromRow);
 	}
 
 	serveFixtureMedia(jobId: string, role: 'raw' | 'delivery', rangeHeader?: string): Response {
