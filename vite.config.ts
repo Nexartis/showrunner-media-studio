@@ -1,13 +1,10 @@
 import tailwindcss from '@tailwindcss/vite';
 import { sveltekit } from '@sveltejs/kit/vite';
-import { resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 
-import { createDefaultFinishingProfile } from './src/lib/finishing/index.ts';
-import { admitIntakeBatch, fixtureSubmissionDigest, intakeSha256 } from './src/lib/intake/batch.ts';
-import type { FixtureSubmission, IntakeProvenance } from './src/lib/intake/contracts.ts';
-import { watchedFileKey, watchedPrompt } from './src/lib/intake/watched-folder.ts';
+import { admitWatchedFolderSources } from './src/lib/server/intake/source-media-node.ts';
 import { createWatchedFolderSupervisor } from './src/lib/server/intake/watched-folder-node.ts';
 import { acquireLocalControlPlaneStore } from './src/lib/server/local-sqlite/host.ts';
 
@@ -52,6 +49,18 @@ function parseWatchedFolderBinding(raw: string | undefined): WatchedFolderBindin
 	return value as WatchedFolderBinding;
 }
 
+function parseSourceRoots(raw: string | undefined): string[] {
+	if (!raw) return [];
+	const value = JSON.parse(raw) as unknown;
+	if (
+		!Array.isArray(value) ||
+		value.some((root) => typeof root !== 'string' || !isAbsolute(root) || root.includes('\0'))
+	) {
+		throw new Error('source_media_roots_invalid');
+	}
+	return [...new Set(value.map((root) => resolve(root)))];
+}
+
 function localControlPlaneHost(): Plugin {
 	return {
 		name: 'media-studio-local-control-plane',
@@ -60,6 +69,8 @@ function localControlPlaneHost(): Plugin {
 			const runtime = process.env.MEDIA_STUDIO_RUNTIME ?? 'local';
 			if (runtime !== 'local') return;
 			const watchedBinding = parseWatchedFolderBinding(process.env.MEDIA_STUDIO_WATCH_BINDING_JSON);
+			const sourceRoots = parseSourceRoots(process.env.MEDIA_STUDIO_SOURCE_ROOTS_JSON);
+			if (watchedBinding) sourceRoots.push(resolve(watchedBinding.path));
 			// This Node-only module is loaded by Vite's local host lifecycle, never by an app/Worker module.
 			const { createLocalSqliteControlPlaneStore } =
 				await import('./src/lib/server/local-sqlite/node.ts');
@@ -76,7 +87,8 @@ function localControlPlaneHost(): Plugin {
 					whisperPath: process.env.MEDIA_STUDIO_WHISPER_PATH ?? 'whisper-cli',
 					whisperModelPath: process.env.MEDIA_STUDIO_WHISPER_MODEL,
 					captionsFontFile: process.env.MEDIA_STUDIO_CAPTIONS_FONT_FILE,
-					captionsFontFamily: process.env.MEDIA_STUDIO_CAPTIONS_FONT_FAMILY ?? 'Inter'
+					captionsFontFamily: process.env.MEDIA_STUDIO_CAPTIONS_FONT_FAMILY ?? 'Inter',
+					sourceRoots: [...new Set(sourceRoots)]
 				})
 			);
 			const watchedSupervisor = watchedBinding
@@ -87,69 +99,8 @@ function localControlPlaneHost(): Plugin {
 							? { pollIntervalMs: watchedBinding.pollIntervalMs }
 							: {}),
 						log: (message) => server.config.logger.info(`[media-studio] ${message}`),
-						onStable: async (samples) => {
-							const items = await Promise.all(
-								samples.map(async (sample) => {
-									const sourceKey = watchedFileKey(watchedBinding.id, sample);
-									const sourceDigest = await intakeSha256(sourceKey);
-									const submission: FixtureSubmission = {
-										mode: 'fixture',
-										projectId: watchedBinding.projectId,
-										briefRevision: watchedBinding.briefRevision,
-										prompt: watchedPrompt(watchedBinding.promptTemplate, sample),
-										output: {
-											resolution: '1080p',
-											aspectRatio: '16:9',
-											durationSeconds: watchedBinding.durationSeconds
-										},
-										finishing: createDefaultFinishingProfile(),
-										referencesRightsComplete: true,
-										spendApproval: { approved: true, amountUsd: 0, currency: 'USD' }
-									};
-									const provenance: IntakeProvenance = {
-										sourceSystem: 'watched-folder',
-										externalId: `file-${sourceDigest.slice(0, 40)}`,
-										idempotencyKey: `watch-${sourceDigest.slice(0, 40)}`,
-										sourceUpdatedAt: new Date(sample.mtimeMs).toISOString(),
-										title: sample.name
-									};
-									return {
-										submission,
-										provenance,
-										specDigest: await fixtureSubmissionDigest(submission)
-									};
-								})
-							);
-							const batchDigest = await intakeSha256(items.map((item) => item.provenance));
-							const admitted = await admitIntakeBatch({
-								batchId: `watch-${watchedBinding.id}-${batchDigest.slice(0, 32)}`,
-								items,
-								lookup: (jobId) => lease.store.getFixtureGenerationJob(jobId),
-								create: ({ jobId, provenance, lineage, index }) => {
-									const item = items[index];
-									if (!item) throw new Error('watched_folder_batch_index_invalid');
-									return lease.store.createFixtureGenerationJob({
-										id: jobId,
-										projectId: item.submission.projectId,
-										briefRevision: item.submission.briefRevision,
-										prompt: item.submission.prompt,
-										resolution: item.submission.output.resolution,
-										aspectRatio: item.submission.output.aspectRatio,
-										durationSeconds: item.submission.output.durationSeconds,
-										finishing: item.submission.finishing,
-										intake: provenance,
-										lineage,
-										specDigest: item.specDigest,
-										submittedBy: watchedBinding.submittedBy,
-										authorityDecisionId: watchedBinding.authorityDecisionId
-									});
-								}
-							});
-							return {
-								created: admitted.receipt.createdCount,
-								duplicate: admitted.receipt.duplicateCount
-							};
-						}
+						onStable: (samples) =>
+							admitWatchedFolderSources({ store: lease.store, binding: watchedBinding, samples })
 					})
 				: undefined;
 			if (watchedSupervisor) {

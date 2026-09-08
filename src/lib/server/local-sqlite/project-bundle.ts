@@ -8,7 +8,7 @@ export interface LocalProjectArtifactBundle {
 	role: 'raw' | 'delivery';
 	sha256: string;
 	byteLength: number;
-	mediaType: 'video/mp4';
+	mediaType: 'video/mp4' | 'video/quicktime';
 	base64: string;
 }
 
@@ -88,11 +88,12 @@ export function assertSafeProjectBundle(bundle: LocalProjectBundleV1): void {
 	}
 	const paths = new Set<string>();
 	for (const artifact of bundle.payload.artifacts) {
-		const expectedPath = `artifacts/${artifact.jobId}/${artifact.role}.mp4`;
+		const extension = artifact.mediaType === 'video/quicktime' ? 'mov' : 'mp4';
+		const expectedPath = `artifacts/${artifact.jobId}/${artifact.role}.${extension}`;
 		if (
 			!isSafeSegment(artifact.jobId) ||
 			(artifact.role !== 'raw' && artifact.role !== 'delivery') ||
-			artifact.mediaType !== 'video/mp4' ||
+			(artifact.mediaType !== 'video/mp4' && artifact.mediaType !== 'video/quicktime') ||
 			artifact.path !== expectedPath ||
 			paths.has(artifact.path) ||
 			!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(artifact.base64)

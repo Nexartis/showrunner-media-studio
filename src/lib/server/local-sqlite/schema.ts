@@ -440,5 +440,48 @@ BEFORE DELETE ON fixture_review_events BEGIN
   SELECT RAISE(ABORT, 'fixture review events are immutable');
 END;
 `
+	},
+	{
+		version: 8,
+		name: 'source-media-custody-v8',
+		requiresForeignKeysOff: true,
+		sql: `
+DROP TRIGGER fixture_media_artifacts_immutable_update;
+DROP TRIGGER fixture_media_artifacts_immutable_delete;
+
+CREATE TABLE fixture_media_artifacts_v8 (
+  id TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL REFERENCES fixture_generation_jobs(id) ON DELETE RESTRICT,
+  role TEXT NOT NULL CHECK (role IN ('raw', 'delivery')),
+  private_locator TEXT NOT NULL,
+  sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+  byte_length INTEGER NOT NULL CHECK (byte_length > 0),
+  media_type TEXT NOT NULL CHECK (media_type IN ('video/mp4', 'video/quicktime')),
+  probe_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(job_id, role),
+  UNIQUE(job_id, sha256)
+) STRICT;
+
+INSERT INTO fixture_media_artifacts_v8(
+  id, job_id, role, private_locator, sha256, byte_length, media_type, probe_json, created_at
+)
+SELECT
+  id, job_id, role, private_locator, sha256, byte_length, media_type, probe_json, created_at
+FROM fixture_media_artifacts;
+
+DROP TABLE fixture_media_artifacts;
+ALTER TABLE fixture_media_artifacts_v8 RENAME TO fixture_media_artifacts;
+
+CREATE TRIGGER fixture_media_artifacts_immutable_update
+BEFORE UPDATE ON fixture_media_artifacts BEGIN
+  SELECT RAISE(ABORT, 'fixture media artifacts are immutable');
+END;
+
+CREATE TRIGGER fixture_media_artifacts_immutable_delete
+BEFORE DELETE ON fixture_media_artifacts BEGIN
+  SELECT RAISE(ABORT, 'fixture media artifacts are immutable');
+END;
+`
 	}
 ];

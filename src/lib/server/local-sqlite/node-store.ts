@@ -1,12 +1,13 @@
 import Database from 'better-sqlite3';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import sharp from 'sharp';
 
 import { transitionGenerationState, type GenerationState } from '../generation/state.ts';
 import type {
 	ControlPlaneStore,
+	CustodiedSourceMedia,
 	CustodyRecord,
 	DurableFixtureGenerationJob,
 	DurableJobRecord,
@@ -25,6 +26,7 @@ import {
 	canonicalJson as canonicalMediaJson,
 	FixturePipelineError,
 	runFixtureMediaPipeline,
+	sha256File,
 	sha256Text,
 	type FixturePipelineResult
 } from './node-media.ts';
@@ -44,13 +46,18 @@ import {
 	validateFinishingProfile,
 	type FinishingProfile as StudioFinishingProfile
 } from '../../finishing/index.ts';
-import { parseIntakeLineage, parseIntakeProvenance } from '../../intake/batch.ts';
+import {
+	parseIntakeLineage,
+	parseIntakeProvenance,
+	sourceCustodyEvidence
+} from '../../intake/batch.ts';
 import type {
 	FixtureReviewDecision,
 	FixtureReviewEvent,
 	IntakeLineage,
 	IntakeProvenance
 } from '../../intake/contracts.ts';
+import { custodyLocalSourceMedia as custodyLocalSourceMediaFile } from '../intake/source-media-node.ts';
 
 interface ProjectRow {
 	id: string;
@@ -200,7 +207,7 @@ interface FixtureMediaArtifactRow {
 	private_locator: string;
 	sha256: string;
 	byte_length: number;
-	media_type: 'video/mp4';
+	media_type: 'video/mp4' | 'video/quicktime';
 	probe_json: string;
 	created_at: string;
 }
@@ -251,6 +258,8 @@ export interface LocalSqliteStoreOptions {
 	whisperModelPath?: string;
 	captionsFontFile?: string;
 	captionsFontFamily?: string;
+	sourceRoots?: readonly string[];
+	maxSourceBytes?: number;
 }
 
 function canonicalJson(value: unknown, ancestors = new Set<object>()): string {
@@ -496,6 +505,8 @@ export class LocalSqliteControlPlaneStore implements ControlPlaneStore {
 	private readonly clock: () => Date;
 	private readonly idFactory: () => string;
 	private readonly artifactRoot: string;
+	private readonly sourceRoots: readonly string[];
+	private readonly maxSourceBytes: number | undefined;
 	private readonly mediaOptions: Pick<
 		LocalSqliteStoreOptions,
 		| 'ffmpegPath'
@@ -519,6 +530,8 @@ export class LocalSqliteControlPlaneStore implements ControlPlaneStore {
 			(options.path === ':memory:'
 				? resolve(process.cwd(), '.media-studio/test-artifacts')
 				: resolve(dirname(options.path), 'artifacts'));
+		this.sourceRoots = options.sourceRoots?.map((root) => resolve(root)) ?? [];
+		this.maxSourceBytes = options.maxSourceBytes;
 		this.mediaOptions = {
 			...(options.ffmpegPath ? { ffmpegPath: options.ffmpegPath } : {}),
 			...(options.ffprobePath ? { ffprobePath: options.ffprobePath } : {}),
@@ -617,6 +630,11 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		for (const row of interrupted) {
 			this.database
 				.transaction(() => {
+					const currentJob = this.getFixtureGenerationJob(row.id);
+					const importedSource = Boolean(
+						currentJob?.intake && sourceCustodyEvidence(currentJob.intake)
+					);
+					const rawArtifact = this.getFixtureMediaArtifact(row.id, 'raw');
 					const evidence = this.database
 						.prepare<[string], { qc_status: 'passed' | 'failed' }>(
 							'SELECT qc_status FROM fixture_media_evidence WHERE job_id = ?'
@@ -635,6 +653,9 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 					if (evidence?.qc_status === 'passed' && artifactCount >= 2) {
 						target = 'ready_for_review';
 						reason = 'restart_recovered_verified_fixture_media';
+					} else if (importedSource && rawArtifact && !evidence && artifactCount === 1) {
+						target = 'queued';
+						reason = 'restart_requeued_verified_source_custody';
 					} else if (evidence || artifactCount > 0) {
 						target = row.state === 'running' ? 'failed' : 'quarantined';
 						reason = 'restart_quarantined_incomplete_fixture_evidence';
@@ -1240,6 +1261,18 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 			.get(id);
 	}
 
+	async custodyLocalSourceMedia(input: { sourcePath: string }): Promise<CustodiedSourceMedia> {
+		return custodyLocalSourceMediaFile({
+			sourcePath: input.sourcePath,
+			sourceRoots: this.sourceRoots,
+			artifactRoot: this.artifactRoot,
+			ffmpegPath: this.mediaOptions.ffmpegPath ?? 'ffmpeg',
+			ffprobePath: this.mediaOptions.ffprobePath ?? 'ffprobe',
+			timeoutMs: this.mediaOptions.mediaProcessTimeoutMs ?? 120_000,
+			...(this.maxSourceBytes === undefined ? {} : { maxBytes: this.maxSourceBytes })
+		});
+	}
+
 	private requireFixtureGenerationRow(id: string): FixtureGenerationRow {
 		const row = this.getFixtureGenerationRow(id);
 		if (!row) throw new ControlPlaneNotFoundError('fixture generation job', id);
@@ -1278,6 +1311,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		submittedBy: string;
 		authorityDecisionId: string;
 		submissionUnknown?: boolean;
+		sourceMedia?: CustodiedSourceMedia;
 	}): DurableFixtureGenerationJob {
 		if (!isBumperDurationSeconds(input.durationSeconds)) {
 			throw new RangeError('fixture_duration_must_be_8_through_30_seconds');
@@ -1291,6 +1325,33 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 			: null;
 		const intake = input.intake ? parseIntakeProvenance(input.intake) : undefined;
 		const lineage = input.lineage ? parseIntakeLineage(input.lineage) : undefined;
+		if (input.sourceMedia) {
+			const evidence = intake ? sourceCustodyEvidence(intake) : undefined;
+			if (
+				!evidence ||
+				evidence.sourceSha256 !== input.sourceMedia.sourceSha256 ||
+				evidence.sourceByteLength !== input.sourceMedia.sourceByteLength ||
+				evidence.sourceMediaType !== input.sourceMedia.sourceMediaType ||
+				evidence.sourceFileName !== input.sourceMedia.sourceFileName ||
+				statSync(input.sourceMedia.privateLocator).size !== input.sourceMedia.sourceByteLength ||
+				sha256File(input.sourceMedia.privateLocator) !== input.sourceMedia.sourceSha256
+			) {
+				throw new ControlPlaneConflictError(
+					'Source custody evidence does not match immutable bytes'
+				);
+			}
+			const sourceRoot = resolve(this.artifactRoot, 'sources', 'sha256');
+			const sourcePath = resolve(input.sourceMedia.privateLocator);
+			const relativeSource = relative(sourceRoot, sourcePath);
+			if (
+				relativeSource === '' ||
+				relativeSource === '..' ||
+				relativeSource.startsWith(`..${sep}`) ||
+				isAbsolute(relativeSource)
+			) {
+				throw new ControlPlaneConflictError('Source custody locator is outside managed storage');
+			}
+		}
 		const immutableSubmission = canonicalJson({
 			mode: 'fixture',
 			projectId: input.projectId,
@@ -1353,6 +1414,22 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 							? 'fixture_submission_response_unknown'
 							: 'fixture_submission_observed'
 					);
+				if (input.sourceMedia) {
+					this.database
+						.prepare(
+							"INSERT INTO fixture_media_artifacts(id, job_id, role, private_locator, sha256, byte_length, media_type, probe_json, created_at) VALUES (?, ?, 'raw', ?, ?, ?, ?, ?, ?)"
+						)
+						.run(
+							`fixture-media-${this.idFactory()}`,
+							id,
+							input.sourceMedia.privateLocator,
+							input.sourceMedia.sourceSha256,
+							input.sourceMedia.sourceByteLength,
+							input.sourceMedia.sourceMediaType,
+							canonicalMediaJson(input.sourceMedia.probe),
+							now
+						);
+				}
 			})
 			.immediate();
 		return this.fixtureJobFromRow(this.requireFixtureGenerationRow(id));
@@ -1601,6 +1678,10 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		if (!existing) throw new ControlPlaneNotFoundError('fixture generation job', id);
 		if (existing.status === 'ready_for_review' || existing.status === 'approved') return existing;
 		if (existing.status !== 'queued') return existing;
+		const sourceEvidence = existing.intake ? sourceCustodyEvidence(existing.intake) : undefined;
+		if (sourceEvidence && !existing.rawArtifact) {
+			throw new ControlPlaneConflictError('Source job is missing immutable raw custody');
+		}
 		this.transitionFixtureGeneration(id, 'running', 'fixture_media_generation_started');
 		try {
 			const result = await runFixtureMediaPipeline({
@@ -1626,6 +1707,9 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 						.run(sample.percent, sample.etaSeconds, this.now(), id);
 				},
 				createdAt: this.now(),
+				...(sourceEvidence && existing.rawArtifact
+					? { sourceArtifact: existing.rawArtifact, sourceEvidence }
+					: {}),
 				...(this.mediaOptions.ffmpegPath ? { ffmpegPath: this.mediaOptions.ffmpegPath } : {}),
 				...(this.mediaOptions.ffprobePath ? { ffprobePath: this.mediaOptions.ffprobePath } : {}),
 				...(this.mediaOptions.mediaProcessTimeoutMs
@@ -1678,9 +1762,14 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 					: undefined;
 				this.persistFixtureEvidence(id, error.result, raw, delivery);
 			}
+			const failedState = this.requireFixtureGenerationRow(id).state;
 			return this.transitionFixtureGeneration(
 				id,
-				'failed',
+				failedState === 'ingesting'
+					? 'ingest_failed'
+					: failedState === 'running'
+						? 'failed'
+						: 'quarantined',
 				'fixture_media_pipeline_failed',
 				error instanceof Error ? error.message : 'Fixture media pipeline failed'
 			);

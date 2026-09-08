@@ -5,10 +5,12 @@ import { POST as postBatch } from '../../src/routes/api/local/intake/batch/+serv
 import {
 	admitIntakeBatch,
 	deterministicIntakeJobId,
+	fixtureSourceSubmissionDigest,
 	parseIntakeLineage,
 	parseIntakeProvenance
 } from '../../src/lib/intake/batch.ts';
-import type { IntakeProvenance } from '../../src/lib/intake/contracts.ts';
+import type { FixtureSubmission, IntakeProvenance } from '../../src/lib/intake/contracts.ts';
+import { createDefaultFinishingProfile } from '../../src/lib/finishing/index.ts';
 
 interface TestJob {
 	id: string;
@@ -126,15 +128,34 @@ describe('batch intake', () => {
 		});
 		expect(() => parseIntakeLineage({ version: 0 })).toThrow('intake_lineage_invalid');
 	});
+
+	it('binds source bytes without making the immutable digest machine-path dependent', async () => {
+		const evidence = {
+			sourceSha256: 'a'.repeat(64),
+			sourceByteLength: 42,
+			sourceMediaType: 'video/mp4' as const,
+			sourceFileName: 'source.mp4'
+		};
+		const first = await fixtureSourceSubmissionDigest(fixtureSubmission('digest-source'), {
+			...evidence,
+			privateLocator: '/machine-a/private/source.mp4'
+		} as typeof evidence);
+		const second = await fixtureSourceSubmissionDigest(fixtureSubmission('digest-source'), {
+			...evidence,
+			privateLocator: '/machine-b/private/source.mp4'
+		} as typeof evidence);
+		expect(first).toBe(second);
+	});
 });
 
-function fixtureSubmission(projectId: string) {
+function fixtureSubmission(projectId: string): FixtureSubmission {
 	return {
 		mode: 'fixture',
 		projectId,
 		briefRevision: 1,
 		prompt: `A rights-cleared channel ident for ${projectId} resolves into the approved bumper.`,
 		output: { resolution: '1080p', aspectRatio: '16:9', durationSeconds: 15 },
+		finishing: createDefaultFinishingProfile(),
 		referencesRightsComplete: true,
 		spendApproval: { approved: true, amountUsd: 0, currency: 'USD' }
 	};

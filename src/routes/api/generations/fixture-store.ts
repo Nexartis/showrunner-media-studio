@@ -1,4 +1,8 @@
-import type { ControlPlaneStore, DurableFixtureGenerationJob } from '$lib/server/local-sqlite';
+import type {
+	ControlPlaneStore,
+	CustodiedSourceMedia,
+	DurableFixtureGenerationJob
+} from '$lib/server/local-sqlite';
 import { isBumperDurationSeconds } from '$lib/media/contracts';
 import {
 	createDefaultFinishingProfile,
@@ -71,6 +75,7 @@ export function createFixtureJob(
 		id?: string;
 		intake?: IntakeProvenance;
 		lineage?: IntakeLineage;
+		sourceMedia?: CustodiedSourceMedia;
 	}
 ): FixtureGenerationJob {
 	return store.createFixtureGenerationJob({
@@ -84,6 +89,7 @@ export function createFixtureJob(
 		finishing: submission.finishing,
 		...(admission.intake ? { intake: admission.intake } : {}),
 		...(admission.lineage ? { lineage: admission.lineage } : {}),
+		...(admission.sourceMedia ? { sourceMedia: admission.sourceMedia } : {}),
 		specDigest: admission.specDigest,
 		submittedBy: admission.actorId,
 		authorityDecisionId: admission.authorityDecisionId,

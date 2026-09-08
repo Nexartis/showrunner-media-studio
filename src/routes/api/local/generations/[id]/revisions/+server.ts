@@ -8,6 +8,7 @@ import {
 	revisionProvenance,
 	selectRevisionFeedback
 } from '$lib/intake/review';
+import { fixtureSourceSubmissionDigest, sourceCustodyEvidence } from '$lib/intake/batch';
 import { apiError, apiOk } from '$lib/server/api-response';
 import { ControlPlaneConflictError } from '$lib/server/local-sqlite/errors';
 import { isResponse, requireLocalControlPlane } from '../../../_control-plane';
@@ -74,7 +75,15 @@ export const POST: RequestHandler = async (event) => {
 				409
 			);
 		}
-		const specDigest = await fixtureSubmissionDigest(submission);
+		const parentSourceEvidence = parent.intake ? sourceCustodyEvidence(parent.intake) : undefined;
+		if (parentSourceEvidence && !parent.rawArtifact) {
+			throw new ControlPlaneConflictError(
+				'Source revision parent is missing immutable raw custody'
+			);
+		}
+		const specDigest = parentSourceEvidence
+			? await fixtureSourceSubmissionDigest(submission, parentSourceEvidence)
+			: await fixtureSubmissionDigest(submission);
 		const { actor, decision } = await authorizeResolvedPlatformAction({
 			actor: event.locals.user,
 			resolver: event.locals.platformServices?.authority,
@@ -107,7 +116,16 @@ export const POST: RequestHandler = async (event) => {
 			actorId: actor.id,
 			authorityDecisionId: decision.decisionId,
 			...(provenance ? { intake: provenance } : {}),
-			lineage: revisionLineage(parent, feedback.id)
+			lineage: revisionLineage(parent, feedback.id),
+			...(parentSourceEvidence && parent.rawArtifact
+				? {
+						sourceMedia: {
+							...parentSourceEvidence,
+							privateLocator: parent.rawArtifact.privateLocator,
+							probe: parent.rawArtifact.probe
+						}
+					}
+				: {})
 		});
 		return apiOk({ job, feedback, duplicate: false, autoRetry: false }, id, { status: 201 });
 	} catch (error) {

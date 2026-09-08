@@ -5,7 +5,9 @@ import type {
 	FixtureReviewDecision,
 	FixtureReviewEvent,
 	IntakeLineage,
-	IntakeProvenance
+	IntakeProvenance,
+	SourceCustodyEvidence,
+	SourceMediaType
 } from '../../intake/contracts.ts';
 import type { LocalProjectBundleV1 } from './project-bundle.ts';
 
@@ -137,10 +139,15 @@ export interface FixtureMediaArtifact {
 	privateLocator: string;
 	sha256: string;
 	byteLength: number;
-	mediaType: 'video/mp4';
+	mediaType: SourceMediaType;
 	probe: MediaProbe;
 	mediaUrl: string;
 	createdAt: string;
+}
+
+export interface CustodiedSourceMedia extends SourceCustodyEvidence {
+	privateLocator: string;
+	probe: MediaProbe;
 }
 
 export interface FixtureMediaEvidence {
@@ -228,6 +235,7 @@ export interface ControlPlaneStore {
 		recoveredEntryIds: string[];
 		summary: OutboxRecoverySummary;
 	};
+	custodyLocalSourceMedia(input: { sourcePath: string }): Promise<CustodiedSourceMedia>;
 	createFixtureGenerationJob(input: {
 		id?: string;
 		projectId: string;
@@ -243,6 +251,7 @@ export interface ControlPlaneStore {
 		submittedBy: string;
 		authorityDecisionId: string;
 		submissionUnknown?: boolean;
+		sourceMedia?: CustodiedSourceMedia;
 	}): DurableFixtureGenerationJob;
 	listFixtureGenerationJobs(projectId?: string): DurableFixtureGenerationJob[];
 	getFixtureGenerationJob(id: string): DurableFixtureGenerationJob | undefined;

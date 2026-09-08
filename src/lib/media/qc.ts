@@ -74,6 +74,52 @@ export function inspectRawSeedanceBumper(
 	return findings;
 }
 
+export function inspectImportedSource(
+	probe: MediaProbe,
+	profile: FinishingProfile = CHANNEL_BUMPER_PROFILE_V1
+): readonly QualityFinding[] {
+	const findings: QualityFinding[] = [];
+	if (probe.container !== 'mp4' && probe.container !== 'mov') {
+		findings.push(finding('source_container', 'Imported source must be MP4 or QuickTime MOV.'));
+	}
+	if (probe.videoCodec !== 'h264' && probe.videoCodec !== 'hevc') {
+		findings.push(finding('source_video_codec', 'Imported source must use H.264 or HEVC video.'));
+	}
+	if (probe.audioCodec !== 'aac' && probe.audioCodec !== 'pcm') {
+		findings.push(finding('source_audio_codec', 'Imported source must contain AAC or PCM audio.'));
+	}
+	if (
+		probe.durationSeconds < profile.minDurationSeconds ||
+		probe.durationSeconds > profile.maxDurationSeconds
+	) {
+		findings.push(
+			finding(
+				'source_duration',
+				`Imported source duration must be ${profile.minDurationSeconds}–${profile.maxDurationSeconds} seconds.`
+			)
+		);
+	}
+	if (probe.width !== profile.width || probe.height !== profile.height) {
+		findings.push(
+			finding(
+				'source_dimensions_normalized',
+				`Imported ${probe.width}x${probe.height} source will be normalized to ${profile.width}x${profile.height}.`,
+				'warning'
+			)
+		);
+	}
+	if (probe.framesPerSecond !== profile.framesPerSecond) {
+		findings.push(
+			finding(
+				'source_frame_rate_normalized',
+				`Imported ${probe.framesPerSecond} fps source will be normalized to ${profile.framesPerSecond} fps.`,
+				'warning'
+			)
+		);
+	}
+	return findings;
+}
+
 export function buildFinishingManifest(options: {
 	source: CustodiedArtifact;
 	profile?: FinishingProfile;

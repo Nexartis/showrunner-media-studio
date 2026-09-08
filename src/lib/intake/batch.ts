@@ -2,7 +2,8 @@ import type {
 	FixtureSubmission,
 	IntakeBatchReceipt,
 	IntakeLineage,
-	IntakeProvenance
+	IntakeProvenance,
+	SourceCustodyEvidence
 } from './contracts.ts';
 
 const SOURCE_SYSTEMS = new Set<IntakeProvenance['sourceSystem']>([
@@ -11,6 +12,11 @@ const SOURCE_SYSTEMS = new Set<IntakeProvenance['sourceSystem']>([
 	'watched-folder'
 ]);
 const SAFE_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,511}$/u;
+const SHA256_HEX = /^[a-f0-9]{64}$/u;
+const SOURCE_MEDIA_TYPES = new Set<SourceCustodyEvidence['sourceMediaType']>([
+	'video/mp4',
+	'video/quicktime'
+]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -47,6 +53,28 @@ export function parseIntakeProvenance(value: unknown): IntakeProvenance {
 	const creator = optionalText(value.creator, 'intake_creator_invalid');
 	const platform = optionalText(value.platform, 'intake_platform_invalid');
 	const handles = optionalText(value.handles, 'intake_handles_invalid');
+	const sourceEvidenceFields = [
+		value.sourceSha256,
+		value.sourceByteLength,
+		value.sourceMediaType,
+		value.sourceFileName
+	];
+	const hasSourceEvidence = sourceEvidenceFields.some((item) => item !== undefined);
+	if (
+		hasSourceEvidence &&
+		(typeof value.sourceSha256 !== 'string' ||
+			!SHA256_HEX.test(value.sourceSha256) ||
+			!Number.isSafeInteger(value.sourceByteLength) ||
+			Number(value.sourceByteLength) <= 0 ||
+			!SOURCE_MEDIA_TYPES.has(value.sourceMediaType as SourceCustodyEvidence['sourceMediaType']) ||
+			typeof value.sourceFileName !== 'string' ||
+			!value.sourceFileName.trim() ||
+			value.sourceFileName.includes('\0') ||
+			value.sourceFileName.includes('/') ||
+			value.sourceFileName.includes('\\'))
+	) {
+		throw new Error('intake_source_custody_invalid');
+	}
 	return {
 		sourceSystem: value.sourceSystem as IntakeProvenance['sourceSystem'],
 		externalId: requiredIdentifier(value.externalId, 'intake_external_id_invalid'),
@@ -61,7 +89,27 @@ export function parseIntakeProvenance(value: unknown): IntakeProvenance {
 		...(title ? { title } : {}),
 		...(creator ? { creator } : {}),
 		...(platform ? { platform } : {}),
-		...(handles ? { handles } : {})
+		...(handles ? { handles } : {}),
+		...(hasSourceEvidence
+			? {
+					sourceSha256: value.sourceSha256 as string,
+					sourceByteLength: Number(value.sourceByteLength),
+					sourceMediaType: value.sourceMediaType as SourceCustodyEvidence['sourceMediaType'],
+					sourceFileName: (value.sourceFileName as string).trim()
+				}
+			: {})
+	};
+}
+
+export function sourceCustodyEvidence(
+	provenance: IntakeProvenance
+): SourceCustodyEvidence | undefined {
+	if (!provenance.sourceSha256) return undefined;
+	return {
+		sourceSha256: provenance.sourceSha256,
+		sourceByteLength: provenance.sourceByteLength!,
+		sourceMediaType: provenance.sourceMediaType!,
+		sourceFileName: provenance.sourceFileName!
 	};
 }
 
@@ -119,6 +167,22 @@ export async function fixtureSubmissionDigest(submission: FixtureSubmission): Pr
 	});
 	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
 	return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export async function fixtureSourceSubmissionDigest(
+	submission: FixtureSubmission,
+	evidence: SourceCustodyEvidence
+): Promise<string> {
+	return intakeSha256({
+		schema: 'aimvs-media-source-spec/v1',
+		fixtureSubmissionSha256: await fixtureSubmissionDigest(submission),
+		source: {
+			sourceSha256: evidence.sourceSha256,
+			sourceByteLength: evidence.sourceByteLength,
+			sourceMediaType: evidence.sourceMediaType,
+			sourceFileName: evidence.sourceFileName
+		}
+	});
 }
 
 export async function deterministicIntakeJobId(provenance: IntakeProvenance): Promise<string> {

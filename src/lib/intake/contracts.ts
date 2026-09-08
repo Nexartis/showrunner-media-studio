@@ -2,6 +2,15 @@ import type { FinishingProfile } from '../finishing/contracts.ts';
 
 export type IntakeSourceSystem = 'showrunner' | 'upload' | 'watched-folder';
 
+export type SourceMediaType = 'video/mp4' | 'video/quicktime';
+
+export interface SourceCustodyEvidence {
+	sourceSha256: string;
+	sourceByteLength: number;
+	sourceMediaType: SourceMediaType;
+	sourceFileName: string;
+}
+
 export interface IntakeProvenance {
 	sourceSystem: IntakeSourceSystem;
 	externalId: string;
@@ -15,6 +24,10 @@ export interface IntakeProvenance {
 	creator?: string;
 	platform?: string;
 	handles?: string;
+	sourceSha256?: string;
+	sourceByteLength?: number;
+	sourceMediaType?: SourceMediaType;
+	sourceFileName?: string;
 }
 
 export interface IntakeLineage {

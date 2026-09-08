@@ -1,3 +1,4 @@
+import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +18,7 @@ import {
 	deriveFixtureHandoffIdentifiers,
 	type LocalSqliteControlPlaneStore
 } from '$lib/server/local-sqlite/node';
+import { SQLITE_MIGRATIONS } from '$lib/server/local-sqlite/schema';
 
 const roots: string[] = [];
 const digest = 'a'.repeat(64);
@@ -85,7 +87,7 @@ describe('local SQLite control plane', () => {
 			store.database
 				.prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM schema_migrations')
 				.get()?.count
-		).toBe(7);
+		).toBe(8);
 		expect(
 			store.database
 				.prepare<[], { count: number }>(
@@ -99,8 +101,103 @@ describe('local SQLite control plane', () => {
 			reopened.database
 				.prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM schema_migrations')
 				.get()?.count
-		).toBe(7);
+		).toBe(8);
 		reopened.close();
+	});
+
+	it('upgrades a populated v7 media table without losing immutable artifacts', () => {
+		const root = mkdtempSync(join(tmpdir(), 'media-studio-sqlite-v7-'));
+		roots.push(root);
+		const path = join(root, 'control-plane.db');
+		const database = new Database(path);
+		database.exec(`
+CREATE TABLE schema_migrations (
+  version INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  applied_at TEXT NOT NULL
+) STRICT;
+`);
+		for (const migration of SQLITE_MIGRATIONS.filter((candidate) => candidate.version <= 7)) {
+			if (migration.requiresForeignKeysOff) database.pragma('foreign_keys = OFF');
+			database
+				.transaction(() => {
+					database.exec(migration.sql);
+					database
+						.prepare('INSERT INTO schema_migrations(version, name, applied_at) VALUES (?, ?, ?)')
+						.run(migration.version, migration.name, '2026-09-08T00:00:00.000Z');
+				})
+				.immediate();
+			if (migration.requiresForeignKeysOff) database.pragma('foreign_keys = ON');
+		}
+		database
+			.prepare(
+				'INSERT INTO fixture_generation_specs(job_id, project_id, brief_revision, prompt, resolution, aspect_ratio, duration_seconds, spec_digest, submission_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+			)
+			.run(
+				'fixture-v7',
+				'project-v7',
+				1,
+				'Preserved source',
+				'1080p',
+				'16:9',
+				8,
+				digest,
+				'{}',
+				'2026-09-08T00:00:00.000Z'
+			);
+		database
+			.prepare(
+				"INSERT INTO fixture_generation_jobs(id, project_id, state, state_revision, submitted_by, authority_decision_id, credential_state, created_at, updated_at) VALUES (?, ?, 'queued', 0, ?, ?, 'not_configured', ?, ?)"
+			)
+			.run(
+				'fixture-v7',
+				'project-v7',
+				'operator-v7',
+				'decision-v7',
+				'2026-09-08T00:00:00.000Z',
+				'2026-09-08T00:00:00.000Z'
+			);
+		database
+			.prepare(
+				"INSERT INTO fixture_media_artifacts(id, job_id, role, private_locator, sha256, byte_length, media_type, probe_json, created_at) VALUES (?, ?, 'raw', ?, ?, ?, 'video/mp4', ?, ?)"
+			)
+			.run(
+				'artifact-v7',
+				'fixture-v7',
+				'/private/preserved-v7.mp4',
+				digest,
+				42,
+				'{}',
+				'2026-09-08T00:00:00.000Z'
+			);
+		database.close();
+
+		const upgraded = createLocalSqliteControlPlaneStore({ path });
+		expect(
+			upgraded.database
+				.prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM schema_migrations')
+				.get()?.count
+		).toBe(8);
+		expect(
+			upgraded.database
+				.prepare<[string], { sha256: string; media_type: string }>(
+					'SELECT sha256, media_type FROM fixture_media_artifacts WHERE id = ?'
+				)
+				.get('artifact-v7')
+		).toEqual({ sha256: digest, media_type: 'video/mp4' });
+		expect(
+			upgraded.database
+				.prepare<[], { sql: string }>(
+					"SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'fixture_media_artifacts'"
+				)
+				.get()?.sql
+		).toContain("'video/quicktime'");
+		expect(() =>
+			upgraded.database
+				.prepare("UPDATE fixture_media_artifacts SET media_type = 'video/quicktime' WHERE id = ?")
+				.run('artifact-v7')
+		).toThrow(/fixture media artifacts are immutable/);
+		upgraded.close();
 	});
 
 	it('stores immutable, canonical spec revisions', () => {
