@@ -256,6 +256,7 @@ export interface LocalSqliteStoreOptions {
 	fixtureSourceHeight?: number;
 	whisperPath?: string;
 	whisperModelPath?: string;
+	fontFiles?: Readonly<Record<string, string>>;
 	captionsFontFile?: string;
 	captionsFontFamily?: string;
 	sourceRoots?: readonly string[];
@@ -516,6 +517,7 @@ export class LocalSqliteControlPlaneStore implements ControlPlaneStore {
 		| 'fixtureSourceHeight'
 		| 'whisperPath'
 		| 'whisperModelPath'
+		| 'fontFiles'
 		| 'captionsFontFile'
 		| 'captionsFontFamily'
 	>;
@@ -542,6 +544,7 @@ export class LocalSqliteControlPlaneStore implements ControlPlaneStore {
 			...(options.fixtureSourceHeight ? { fixtureSourceHeight: options.fixtureSourceHeight } : {}),
 			...(options.whisperPath ? { whisperPath: options.whisperPath } : {}),
 			...(options.whisperModelPath ? { whisperModelPath: options.whisperModelPath } : {}),
+			...(options.fontFiles ? { fontFiles: { ...options.fontFiles } } : {}),
 			...(options.captionsFontFile ? { captionsFontFile: options.captionsFontFile } : {}),
 			...(options.captionsFontFamily ? { captionsFontFamily: options.captionsFontFamily } : {})
 		};
@@ -1725,6 +1728,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 				...(this.mediaOptions.whisperModelPath
 					? { whisperModelPath: this.mediaOptions.whisperModelPath }
 					: {}),
+				...(this.mediaOptions.fontFiles ? { fontFiles: this.mediaOptions.fontFiles } : {}),
 				...(this.mediaOptions.captionsFontFile
 					? { captionsFontFile: this.mediaOptions.captionsFontFile }
 					: {}),

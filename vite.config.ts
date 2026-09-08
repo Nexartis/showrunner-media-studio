@@ -7,6 +7,7 @@ import { defineConfig } from 'vitest/config';
 import { admitWatchedFolderSources } from './src/lib/server/intake/source-media-node.ts';
 import { createWatchedFolderSupervisor } from './src/lib/server/intake/watched-folder-node.ts';
 import { acquireLocalControlPlaneStore } from './src/lib/server/local-sqlite/host.ts';
+import { loadPackagedFontAssets } from './src/lib/server/quality/packaged-fonts-node.ts';
 
 interface WatchedFolderBinding {
 	id: string;
@@ -68,6 +69,7 @@ function localControlPlaneHost(): Plugin {
 		async configureServer(server) {
 			const runtime = process.env.MEDIA_STUDIO_RUNTIME ?? 'local';
 			if (runtime !== 'local') return;
+			const packagedFonts = loadPackagedFontAssets(resolve(process.cwd(), 'static', 'fonts'));
 			const watchedBinding = parseWatchedFolderBinding(process.env.MEDIA_STUDIO_WATCH_BINDING_JSON);
 			const sourceRoots = parseSourceRoots(process.env.MEDIA_STUDIO_SOURCE_ROOTS_JSON);
 			if (watchedBinding) sourceRoots.push(resolve(watchedBinding.path));
@@ -86,8 +88,12 @@ function localControlPlaneHost(): Plugin {
 					ffprobePath: process.env.MEDIA_STUDIO_FFPROBE_PATH ?? 'ffprobe',
 					whisperPath: process.env.MEDIA_STUDIO_WHISPER_PATH ?? 'whisper-cli',
 					whisperModelPath: process.env.MEDIA_STUDIO_WHISPER_MODEL,
-					captionsFontFile: process.env.MEDIA_STUDIO_CAPTIONS_FONT_FILE,
-					captionsFontFamily: process.env.MEDIA_STUDIO_CAPTIONS_FONT_FAMILY ?? 'Inter',
+					fontFiles: packagedFonts.fontFiles,
+					captionsFontFile:
+						process.env.MEDIA_STUDIO_CAPTIONS_FONT_FILE?.trim() || packagedFonts.captionsFontFile,
+					captionsFontFamily:
+						process.env.MEDIA_STUDIO_CAPTIONS_FONT_FAMILY?.trim() ||
+						packagedFonts.captionsFontFamily,
 					sourceRoots: [...new Set(sourceRoots)]
 				})
 			);
