@@ -167,6 +167,20 @@ function assertProjectBundleRelationships(bundle: LocalProjectBundleV1): void {
 				field(row, 'aggregate_type') !== 'project' || field(row, 'aggregate_id') !== projectId
 		) ||
 		payload.fixtureJobs.some((row) => field(row, 'project_id') !== projectId) ||
+		payload.fixtureJobs.some((row) => {
+			const progress = row.progress;
+			const etaSeconds = row.eta_seconds;
+			return (
+				(progress !== undefined &&
+					(typeof progress !== 'number' ||
+						!Number.isFinite(progress) ||
+						progress < 0 ||
+						progress > 1)) ||
+				(etaSeconds !== undefined &&
+					etaSeconds !== null &&
+					(typeof etaSeconds !== 'number' || !Number.isFinite(etaSeconds) || etaSeconds < 0))
+			);
+		}) ||
 		payload.fixtureSpecs.some(
 			(row) => field(row, 'project_id') !== projectId || !jobIds.has(field(row, 'job_id'))
 		) ||

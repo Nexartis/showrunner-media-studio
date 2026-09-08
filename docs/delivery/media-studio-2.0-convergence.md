@@ -9,7 +9,7 @@ One AIMVS Media Studio creates bumpers and micro-dramas, applies reusable channe
 1. Canonical finishing profile, validation, snapshots, persistence, and approval invalidation.
 2. Finishing workspace with logo/text overlays, safe-area preview, templates, timing, keyframes, typography, and filters.
 3. Deterministic render adapter in the supervised quality sidecar, with native ffmpeg and explicit wasm capability selection.
-4. Intake, batch queue, progress, watched-folder adapter, captions, and append-only revision review.
+4. Intake, batch queue, watched-folder adapter, captions, and append-only revision review. Native ffmpeg progress and ETA are now machine-readable, restart-safe in SQLite, and visible during fixture finishing.
 5. Migration proof, dev deployment, end-to-end approval/RIC handoff, and donor retirement.
 
 ## Acceptance

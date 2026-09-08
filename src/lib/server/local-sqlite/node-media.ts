@@ -36,6 +36,10 @@ import {
 	compileNativeFinishingCommand,
 	type LoudnessMeasurement
 } from '../quality/native-finishing.ts';
+import {
+	createFinishingProgressTracker,
+	type FinishingProgressSample
+} from '../quality/progress.ts';
 
 const MAX_PROCESS_OUTPUT_BYTES = 2 * 1024 * 1024;
 
@@ -55,6 +59,7 @@ export interface FixturePipelineOptions {
 	hardwareH264Available?: boolean;
 	captionsAssFile?: string;
 	captionsFontsDirectory?: string;
+	onProgress?: (sample: FinishingProgressSample) => void;
 }
 
 export interface PipelineArtifact {
@@ -113,12 +118,14 @@ function sha256File(path: string): string {
 async function runProcess(
 	command: string,
 	args: readonly string[],
-	timeoutMs: number
+	timeoutMs: number,
+	onStdoutLine?: (line: string) => void
 ): Promise<{ stdout: string; stderr: string }> {
 	return new Promise((resolve, reject) => {
 		const child = spawn(command, [...args], { stdio: ['ignore', 'pipe', 'pipe'] });
 		let stdout = '';
 		let stderr = '';
+		let stdoutLineBuffer = '';
 		let exceeded = false;
 		const append = (current: string, chunk: Buffer): string => {
 			const next = current + chunk.toString('utf8');
@@ -131,6 +138,12 @@ async function runProcess(
 		};
 		child.stdout.on('data', (chunk: Buffer) => {
 			stdout = append(stdout, chunk);
+			if (onStdoutLine) {
+				stdoutLineBuffer += chunk.toString('utf8');
+				const lines = stdoutLineBuffer.split('\n');
+				stdoutLineBuffer = lines.pop() ?? '';
+				for (const line of lines) onStdoutLine(line);
+			}
 		});
 		child.stderr.on('data', (chunk: Buffer) => {
 			stderr = append(stderr, chunk);
@@ -142,6 +155,7 @@ async function runProcess(
 		});
 		child.once('close', (code, signal) => {
 			clearTimeout(timer);
+			if (onStdoutLine && stdoutLineBuffer) onStdoutLine(stdoutLineBuffer);
 			if (code === 0 && !exceeded) return resolve({ stdout, stderr });
 			const detail = exceeded
 				? 'process output exceeded limit'
@@ -411,6 +425,13 @@ export async function runFixtureMediaPipeline(
 			engine: 'native-ffmpeg'
 		});
 		const renderPlanSha256 = sha256Text(canonicalJson(renderPlan));
+		const progress = createFinishingProgressTracker({
+			durationUs: options.durationSeconds * 1_000_000
+		});
+		const observeProgress = (line: string) => {
+			const sample = progress.ingest(line);
+			if (sample) options.onProgress?.(sample);
+		};
 		const baseFinishingManifest = buildFinishingManifest({
 			source,
 			createdAt: options.createdAt
@@ -422,6 +443,7 @@ export async function runFixtureMediaPipeline(
 		) {
 			const finishingCommand = [...baseFinishingManifest.command];
 			finishingCommand.splice(3, 0, '-loglevel', 'error');
+			finishingCommand.splice(5, 0, '-progress', 'pipe:1', '-nostats');
 			const preset = finishingCommand.indexOf('slow');
 			if (preset >= 0) finishingCommand[preset] = 'veryfast';
 			const output = finishingCommand.indexOf('OUTPUT');
@@ -435,7 +457,8 @@ export async function runFixtureMediaPipeline(
 					.map((value) =>
 						value === 'INPUT' ? rawPath : value === 'OUTPUT' ? deliveryTemp : value
 					),
-				timeoutMs
+				timeoutMs,
+				observeProgress
 			);
 		} else {
 			const loudness = renderPlan.audio.normalize
@@ -478,7 +501,7 @@ export async function runFixtureMediaPipeline(
 				profileId: finishingProfile.id,
 				command: ['ffmpeg', ...manifestCommand.args]
 			};
-			await runProcess(ffmpegPath, command.args, timeoutMs);
+			await runProcess(ffmpegPath, command.args, timeoutMs, observeProgress);
 		}
 		renameSync(deliveryTemp, deliveryPath);
 		chmodSync(deliveryPath, 0o400);

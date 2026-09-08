@@ -23,6 +23,7 @@ describe('native finishing adapter', () => {
 		expect(first.args).toContain('/media/raw.mp4');
 		expect(first.args).toContain('/media/delivery.mp4');
 		expect(first.args).toContain('libx264');
+		expect(first.args).toContain('pipe:1');
 		expect(first.filterComplex).toContain('eq=brightness=0:contrast=1:saturation=1');
 		expect(first.args.slice(first.args.indexOf('-map'), first.args.indexOf('-map') + 4)).toEqual([
 			'-map',
@@ -85,7 +86,7 @@ describe('native finishing adapter', () => {
 		expect(command.filterComplex).toContain('if(lt(t\\,6)');
 		expect(command.filterComplex).toContain('drawtext=fontfile=inter-700.ttf');
 		expect(command.filterComplex).toContain('text=AIMVS\\\\: 100%%');
-		expect(command.args.slice(0, 10)).toContain('/media/channel-mark.png');
+		expect(command.args).toContain('/media/channel-mark.png');
 	});
 
 	it('refuses missing sidecar capabilities instead of degrading output', () => {

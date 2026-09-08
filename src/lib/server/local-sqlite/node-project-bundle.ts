@@ -68,6 +68,8 @@ const TABLE_COLUMNS = {
 		'credential_state',
 		'poll_count',
 		'recovery_note',
+		'progress',
+		'eta_seconds',
 		'created_at',
 		'updated_at',
 		'failure_reason'
@@ -323,7 +325,20 @@ export function importLocalProjectBundle(input: {
 				insertRows(input.database, 'project_specs', payload.projectSpecs);
 				insertRows(input.database, 'outbox', payload.outbox);
 				insertRows(input.database, 'fixture_generation_specs', payload.fixtureSpecs);
-				insertRows(input.database, 'fixture_generation_jobs', payload.fixtureJobs);
+				insertRows(
+					input.database,
+					'fixture_generation_jobs',
+					payload.fixtureJobs.map((row) => ({
+						...row,
+						progress:
+							typeof row.progress === 'number'
+								? row.progress
+								: ['ready_for_review', 'approved', 'rejected'].includes(String(row.state))
+									? 1
+									: 0,
+						eta_seconds: typeof row.eta_seconds === 'number' ? row.eta_seconds : null
+					}))
+				);
 				insertRows(input.database, 'fixture_generation_state_revisions', payload.fixtureRevisions);
 				insertRows(
 					input.database,

@@ -126,6 +126,7 @@ describe('local fixture generation restart bridge', () => {
 						projectId: 'channel-bumper-restart',
 						status: 'queued',
 						finishing,
+						progress: 0,
 						pollCount: 0
 					}
 				]
@@ -152,6 +153,7 @@ describe('local fixture generation restart bridge', () => {
 					id: jobId,
 					status: 'ready_for_review',
 					pollCount: 1,
+					progress: 1,
 					quality: { status: 'passed' }
 				}
 			}

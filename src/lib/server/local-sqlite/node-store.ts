@@ -134,6 +134,8 @@ interface FixtureGenerationRow {
 	aspect_ratio: '16:9';
 	duration_seconds: number;
 	submission_json: string;
+	progress: number;
+	eta_seconds: number | null;
 	spec_digest: string;
 	submitted_by: string;
 	authority_decision_id: string;
@@ -158,6 +160,8 @@ SELECT
   specs.aspect_ratio,
   specs.duration_seconds,
   specs.submission_json,
+  jobs.progress,
+  jobs.eta_seconds,
   specs.spec_digest,
   jobs.submitted_by,
   jobs.authority_decision_id,
@@ -362,6 +366,8 @@ function fixtureGenerationFromRow(row: FixtureGenerationRow): DurableFixtureGene
 		aspectRatio: row.aspect_ratio,
 		durationSeconds: row.duration_seconds,
 		finishing,
+		progress: row.progress,
+		...(row.eta_seconds === null ? {} : { etaSeconds: row.eta_seconds }),
 		specDigest: row.spec_digest,
 		submittedBy: row.submitted_by,
 		authorityDecisionId: row.authority_decision_id,
@@ -577,9 +583,22 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 					const revision = row.state_revision + 1;
 					this.database
 						.prepare(
-							'UPDATE fixture_generation_jobs SET state = ?, state_revision = ?, failure_reason = ?, recovery_note = ?, updated_at = ? WHERE id = ? AND state_revision = ?'
+							'UPDATE fixture_generation_jobs SET state = ?, state_revision = ?, failure_reason = ?, recovery_note = ?, progress = ?, eta_seconds = NULL, updated_at = ? WHERE id = ? AND state_revision = ?'
 						)
-						.run(target, revision, failureReason, reason, now, row.id, row.state_revision);
+						.run(
+							target,
+							revision,
+							failureReason,
+							reason,
+							target === 'ready_for_review'
+								? 1
+								: target === 'queued'
+									? 0
+									: (this.getFixtureGenerationJob(row.id)?.progress ?? 0),
+							now,
+							row.id,
+							row.state_revision
+						);
 					this.database
 						.prepare(
 							'INSERT INTO fixture_generation_state_revisions(job_id, revision, state, changed_at, reason) VALUES (?, ?, ?, ?, ?)'
@@ -1529,6 +1548,13 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 							return [overlay.assetId, asset.privateLocator];
 						})
 				),
+				onProgress: (sample) => {
+					this.database
+						.prepare(
+							"UPDATE fixture_generation_jobs SET progress = ?, eta_seconds = ?, updated_at = ? WHERE id = ? AND state = 'running'"
+						)
+						.run(sample.percent, sample.etaSeconds, this.now(), id);
+				},
 				createdAt: this.now(),
 				...(this.mediaOptions.ffmpegPath ? { ffmpegPath: this.mediaOptions.ffmpegPath } : {}),
 				...(this.mediaOptions.ffprobePath ? { ffprobePath: this.mediaOptions.ffprobePath } : {}),
@@ -1553,6 +1579,11 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 				? this.persistFixtureArtifact(id, result.delivery)
 				: undefined;
 			this.persistFixtureEvidence(id, result, raw, delivery);
+			this.database
+				.prepare(
+					'UPDATE fixture_generation_jobs SET progress = 1, eta_seconds = NULL, updated_at = ? WHERE id = ?'
+				)
+				.run(this.now(), id);
 			return this.transitionFixtureGeneration(
 				id,
 				result.passed && delivery ? 'ready_for_review' : 'quarantined',

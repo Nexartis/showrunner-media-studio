@@ -262,7 +262,17 @@ export function compileNativeFinishingCommand(
 	stages.push(`[${previous}]format=yuv420p[vout]`);
 
 	const filterComplex = stages.join(';');
-	const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-i', runtime.inputFile];
+	const args = [
+		'-nostdin',
+		'-hide_banner',
+		'-loglevel',
+		'error',
+		'-progress',
+		'pipe:1',
+		'-nostats',
+		'-i',
+		runtime.inputFile
+	];
 	for (const input of logoInputs) args.push('-i', input.file);
 	args.push('-filter_complex', filterComplex, '-map', '[vout]', '-map', '0:a?');
 	args.push('-c:v', plan.encoder === 'mac-hardware-h264' ? 'h264_videotoolbox' : 'libx264');

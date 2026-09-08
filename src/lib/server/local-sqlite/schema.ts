@@ -395,5 +395,15 @@ END;
 
 CREATE INDEX reference_assets_project_idx ON reference_assets(project_id, created_at);
 `
+	},
+	{
+		version: 6,
+		name: 'fixture-finishing-progress-v6',
+		sql: `
+ALTER TABLE fixture_generation_jobs ADD COLUMN progress REAL NOT NULL DEFAULT 0
+  CHECK (progress >= 0 AND progress <= 1);
+ALTER TABLE fixture_generation_jobs ADD COLUMN eta_seconds REAL
+  CHECK (eta_seconds IS NULL OR eta_seconds >= 0);
+`
 	}
 ];

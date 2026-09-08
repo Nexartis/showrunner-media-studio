@@ -41,6 +41,8 @@ export interface StudioGenerationJob {
 	actualCostUsd?: number;
 	credentialState?: string;
 	recoveryNote?: string;
+	progress?: number;
+	etaSeconds?: number;
 	reviewState?: 'not_started' | 'approved' | 'rejected';
 	handoffState?: 'not_ready' | 'ready' | 'sending' | 'visible' | 'error';
 	deliveryArtifact?: {

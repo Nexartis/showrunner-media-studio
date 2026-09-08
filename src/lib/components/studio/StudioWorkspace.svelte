@@ -47,6 +47,26 @@
 	type SaveState = 'loading' | 'saved' | 'saving' | 'error';
 	type ReviewState = 'not_started' | 'approved' | 'rejected';
 	type HandoffState = 'not_ready' | 'ready' | 'sending' | 'visible' | 'error';
+	const generationTerminalStates = new Set([
+		'ready_for_review',
+		'approved',
+		'rejected',
+		'cancelled',
+		'failed',
+		'expired',
+		'quarantined',
+		'ingest_failed'
+	]);
+
+	function generationProgressCopy(value: StudioGenerationJob): string {
+		const percent = Math.round(Math.min(1, Math.max(0, value.progress ?? 0)) * 100);
+		if (value.etaSeconds === undefined || percent >= 100) return `${percent}% complete`;
+		return `${percent}% complete · about ${Math.max(1, Math.ceil(value.etaSeconds))}s remaining`;
+	}
+
+	function hasActiveGenerationProgress(value: StudioGenerationJob): boolean {
+		return value.progress !== undefined && !generationTerminalStates.has(value.status);
+	}
 
 	function initialDraft(): StudioDraft {
 		const initial = createFixtureDraft();
@@ -959,7 +979,29 @@
 		if (!job || busy) return;
 		busy = true;
 		try {
-			const response = await fetch(`/api/generations/${job.id}`);
+			let settled = false;
+			const processing = fetch(`/api/generations/${job.id}`);
+			void processing.then(
+				() => {
+					settled = true;
+				},
+				() => {
+					settled = true;
+				}
+			);
+			while (isFixtureMode && !settled) {
+				await new Promise((resolveDelay) => setTimeout(resolveDelay, 400));
+				if (settled) break;
+				const progressResponse = await fetch(
+					`/api/generations?projectId=${encodeURIComponent(draft.id)}`
+				);
+				const progressBody = (await progressResponse.json()) as {
+					data?: { jobs?: StudioGenerationJob[] };
+				};
+				const activeJob = progressBody.data?.jobs?.find((candidate) => candidate.id === job?.id);
+				if (progressResponse.ok && activeJob) job = activeJob;
+			}
+			const response = await processing;
 			const body = (await response.json()) as { data?: { job?: StudioGenerationJob } };
 			if (!response.ok || !body.data?.job) throw new Error('Generation status could not be read.');
 			job = body.data.job;
@@ -1580,6 +1622,16 @@
 				{#if job}
 					<section class="progress-card" aria-live="polite">
 						<div><span>Current generation</span><GenerationStatus state={job.status} /></div>
+						{#if hasActiveGenerationProgress(job)}
+							<div class="generation-progress">
+								<progress
+									max="1"
+									value={job.progress ?? 0}
+									aria-label="Generation finishing progress"
+								></progress>
+								<span>{generationProgressCopy(job)}</span>
+							</div>
+						{/if}
 						{#if showRecovery && isFixtureMode}<Button
 								variant="secondary"
 								size="sm"
@@ -2284,6 +2336,16 @@
 						<div class="job-card" aria-live="polite">
 							<div><span>Current job</span><GenerationStatus state={job.status} /></div>
 							<code>{job.id}</code>
+							{#if hasActiveGenerationProgress(job)}
+								<div class="generation-progress">
+									<progress
+										max="1"
+										value={job.progress ?? 0}
+										aria-label="Generation finishing progress"
+									></progress>
+									<span>{generationProgressCopy(job)}</span>
+								</div>
+							{/if}
 							{#if showRecovery}<p class="warning-copy">
 									The request may have reached the provider. The Studio will inspect it and will not
 									retry automatically.
@@ -4219,6 +4281,23 @@
 		align-items: center;
 		gap: 0.6rem;
 		margin-right: auto;
+	}
+	.progress-card .generation-progress,
+	.job-card .generation-progress {
+		display: grid;
+		grid-template-columns: minmax(8rem, 1fr) auto;
+		align-items: center;
+		gap: 0.55rem;
+		width: 100%;
+	}
+	.generation-progress progress {
+		width: 100%;
+		accent-color: #c9ff4a;
+	}
+	.generation-progress span {
+		color: #c8c4ce;
+		font-size: 0.72rem;
+		white-space: nowrap;
 	}
 	.review-flow {
 		margin-top: 1rem;

@@ -103,6 +103,8 @@ export interface DurableFixtureGenerationJob {
 	aspectRatio: '16:9';
 	durationSeconds: number;
 	finishing: StudioFinishingProfile;
+	progress: number;
+	etaSeconds?: number;
 	specDigest: string;
 	submittedBy: string;
 	authorityDecisionId: string;
