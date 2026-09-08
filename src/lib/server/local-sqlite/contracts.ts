@@ -1,5 +1,14 @@
 import type { GenerationState } from '../generation/state.ts';
 import type { FinishingManifest, MediaProbe, QualityFinding } from '../../media/contracts.ts';
+import type { FinishingProfile as StudioFinishingProfile } from '../../finishing/contracts.ts';
+import type {
+	FixtureReviewDecision,
+	FixtureReviewEvent,
+	IntakeLineage,
+	IntakeProvenance,
+	SourceCustodyEvidence,
+	SourceMediaType
+} from '../../intake/contracts.ts';
 import type { LocalProjectBundleV1 } from './project-bundle.ts';
 
 export interface ProjectRecord {
@@ -101,6 +110,9 @@ export interface DurableFixtureGenerationJob {
 	resolution: '1080p';
 	aspectRatio: '16:9';
 	durationSeconds: number;
+	finishing: StudioFinishingProfile;
+	progress: number;
+	etaSeconds?: number;
 	specDigest: string;
 	submittedBy: string;
 	authorityDecisionId: string;
@@ -111,6 +123,8 @@ export interface DurableFixtureGenerationJob {
 	pollCount: number;
 	createdAt: string;
 	updatedAt: string;
+	intake?: IntakeProvenance;
+	lineage?: IntakeLineage;
 	recoveryNote?: string;
 	failureReason?: string;
 	rawArtifact?: FixtureMediaArtifact;
@@ -125,10 +139,15 @@ export interface FixtureMediaArtifact {
 	privateLocator: string;
 	sha256: string;
 	byteLength: number;
-	mediaType: 'video/mp4';
+	mediaType: SourceMediaType;
 	probe: MediaProbe;
 	mediaUrl: string;
 	createdAt: string;
+}
+
+export interface CustodiedSourceMedia extends SourceCustodyEvidence {
+	privateLocator: string;
+	probe: MediaProbe;
 }
 
 export interface FixtureMediaEvidence {
@@ -216,6 +235,13 @@ export interface ControlPlaneStore {
 		recoveredEntryIds: string[];
 		summary: OutboxRecoverySummary;
 	};
+	custodyLocalSourceMedia(input: { sourcePath: string }): Promise<CustodiedSourceMedia>;
+	custodyRemoteSourceMedia(input: {
+		chunks: AsyncIterable<Uint8Array>;
+		sourceFileName: string;
+		advertisedByteLength?: number;
+		expectedSha256?: string;
+	}): Promise<CustodiedSourceMedia>;
 	createFixtureGenerationJob(input: {
 		id?: string;
 		projectId: string;
@@ -224,10 +250,14 @@ export interface ControlPlaneStore {
 		resolution: '1080p';
 		aspectRatio: '16:9';
 		durationSeconds: number;
+		finishing?: StudioFinishingProfile;
+		intake?: IntakeProvenance;
+		lineage?: IntakeLineage;
 		specDigest: string;
 		submittedBy: string;
 		authorityDecisionId: string;
 		submissionUnknown?: boolean;
+		sourceMedia?: CustodiedSourceMedia;
 	}): DurableFixtureGenerationJob;
 	listFixtureGenerationJobs(projectId?: string): DurableFixtureGenerationJob[];
 	getFixtureGenerationJob(id: string): DurableFixtureGenerationJob | undefined;
@@ -248,6 +278,18 @@ export interface ControlPlaneStore {
 		role: 'raw' | 'delivery'
 	): FixtureMediaArtifact | undefined;
 	getFixtureReviewEvidence(jobId: string): FixtureReviewEvidence | undefined;
+	appendFixtureReviewEvent(input: {
+		id?: string;
+		idempotencyKey: string;
+		jobId: string;
+		decision: FixtureReviewDecision;
+		notes: string;
+		reasonCode?: string;
+		timecodeSec?: number;
+		actorId: string;
+		authorityDecisionId: string;
+	}): FixtureReviewEvent;
+	listFixtureReviewEvents(jobId: string): FixtureReviewEvent[];
 	serveFixtureMedia(jobId: string, role: 'raw' | 'delivery', rangeHeader?: string): Response;
 	recordFixtureApproval(input: {
 		jobId: string;

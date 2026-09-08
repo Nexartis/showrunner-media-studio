@@ -1,0 +1,35 @@
+# AIMVS Media Studio 2.0 architecture
+
+Status: accepted for implementation on `feat/media-studio-2.0-convergence`.
+
+## Product decision
+
+`musicvideoshow-media-studio` is the canonical AIMVS Media Studio. It already owns the creative project, generation, candidate, QC, approval-receipt, RIC handoff, local recovery, and collaboration boundaries. `nexartis-brand-labeler` is a donor prototype whose deterministic branding, template, finishing, intake, and review capabilities migrate here before that repository is retired.
+
+## Product loop
+
+The Studio follows one durable loop: observe a locally recoverable project, plan its generation and finishing profile, act through idempotent generation/finishing jobs, reconcile measured QC and human approval, then hand an immutable approved master to RIC. A reload or sidecar restart resumes the journal; it never resubmits an uncertain effect.
+
+## Boundaries
+
+- The SvelteKit Studio owns authoring, collaboration, review, and operator decisions.
+- The generation Worker owns provider admission, spend fencing, custody, and polling.
+- The quality service owns decode inspection and deterministic finishing execution.
+- Sidecars are supervised adapters behind explicit health and capability contracts. Vendor names remain configuration, never domain seams.
+- RIC receives only an approved, measured, content-addressed delivery artifact plus receipts.
+
+## Convergence map
+
+| Donor capability                                                   | Canonical destination                                     |
+| ------------------------------------------------------------------ | --------------------------------------------------------- |
+| Overlay/template model, typography, safe areas, keyframes, filters | `src/lib/finishing` and the Studio finishing workspace    |
+| Deterministic ffmpeg graph and native/wasm engine selection        | quality service finishing adapter                         |
+| Watched folders and Showrunner intake                              | project intake adapter                                    |
+| Append-only review decisions and revision lineage                  | existing candidate review plus receipt ledger             |
+| Batch queue, progress, crash recovery                              | existing durable outbox/workflow with finishing job kinds |
+
+The donor is not archived until each row has code, tests, and an origin readback in this repository.
+
+## Agent OS and Cubicle 2.0 alignment
+
+Project identity, authority, desired state, observations, effects, and receipts stay explicit. The UI remains outcome-first while machine details live behind inspectable evidence. The quality sidecar publishes one manifest/health contract so Cubicle 2.0 can supervise it as one of many protocol-compatible sidecars. Platform-wide trust and replay remain Ozzy/Agent OS responsibilities; the product emits compatible evidence without claiming to enforce the fleet.

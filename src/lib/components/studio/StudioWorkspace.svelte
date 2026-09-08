@@ -6,6 +6,11 @@
 
 	import { Badge, Button } from '$lib/components/ui';
 	import {
+		createDefaultFinishingProfile,
+		normalizeFinishingProfile,
+		type FinishingProfile
+	} from '$lib/finishing';
+	import {
 		StudioCollaborationController,
 		type StudioCollaborationState,
 		type StudioProposalField
@@ -23,6 +28,7 @@
 		type StudioReferenceUse
 	} from '$lib/local';
 	import GenerationStatus from './GenerationStatus.svelte';
+	import FinishingWorkspace from './FinishingWorkspace.svelte';
 	import {
 		composeStudioPrompt,
 		MAX_STUDIO_DURATION_SECONDS,
@@ -37,10 +43,30 @@
 		type StudioGenerationMode
 	} from './generation-mode';
 
-	type Section = 'brief' | 'direction' | 'references';
+	type Section = 'brief' | 'direction' | 'references' | 'finishing';
 	type SaveState = 'loading' | 'saved' | 'saving' | 'error';
 	type ReviewState = 'not_started' | 'approved' | 'rejected';
 	type HandoffState = 'not_ready' | 'ready' | 'sending' | 'visible' | 'error';
+	const generationTerminalStates = new Set([
+		'ready_for_review',
+		'approved',
+		'rejected',
+		'cancelled',
+		'failed',
+		'expired',
+		'quarantined',
+		'ingest_failed'
+	]);
+
+	function generationProgressCopy(value: StudioGenerationJob): string {
+		const percent = Math.round(Math.min(1, Math.max(0, value.progress ?? 0)) * 100);
+		if (value.etaSeconds === undefined || percent >= 100) return `${percent}% complete`;
+		return `${percent}% complete · about ${Math.max(1, Math.ceil(value.etaSeconds))}s remaining`;
+	}
+
+	function hasActiveGenerationProgress(value: StudioGenerationJob): boolean {
+		return value.progress !== undefined && !generationTerminalStates.has(value.status);
+	}
 
 	function initialDraft(): StudioDraft {
 		const initial = createFixtureDraft();
@@ -66,6 +92,7 @@
 			continuityNotes: value.continuityNotes ?? '',
 			clipSequence: value.clipSequence ?? [{ id: value.id, clipNumber, title: value.projectName }],
 			durationSeconds: projectKind === 'micro_drama' ? 30 : value.durationSeconds,
+			finishing: normalizeFinishingProfile(value.finishing ?? createDefaultFinishingProfile()),
 			references: value.references.map((reference) => ({
 				...reference,
 				use: reference.use ?? (reference.kind === 'image' ? 'style' : 'other')
@@ -143,6 +170,7 @@
 				episodeId: draft.episodeId,
 				clipNumber: draft.clipNumber,
 				continuityNotes: draft.continuityNotes,
+				finishing: draft.finishing,
 				references: draft.references
 					.map((reference) => ({
 						id: reference.id,
@@ -234,8 +262,16 @@
 			resolution: value.resolution,
 			aspectRatio: value.aspectRatio,
 			durationSeconds: value.durationSeconds,
-			references: value.references
+			references: value.references,
+			finishing: value.finishing
 		});
+	}
+
+	function setFinishingProfile(profile: FinishingProfile): void {
+		draft.finishing = normalizeFinishingProfile(profile);
+		spendApproved = false;
+		spendApprovalFingerprint = '';
+		announcement = 'Finishing changed. Review and approve the exact request again.';
 	}
 
 	function errorMessage(value: unknown): string {
@@ -943,7 +979,29 @@
 		if (!job || busy) return;
 		busy = true;
 		try {
-			const response = await fetch(`/api/generations/${job.id}`);
+			let settled = false;
+			const processing = fetch(`/api/generations/${job.id}`);
+			void processing.then(
+				() => {
+					settled = true;
+				},
+				() => {
+					settled = true;
+				}
+			);
+			while (isFixtureMode && !settled) {
+				await new Promise((resolveDelay) => setTimeout(resolveDelay, 400));
+				if (settled) break;
+				const progressResponse = await fetch(
+					`/api/generations?projectId=${encodeURIComponent(draft.id)}`
+				);
+				const progressBody = (await progressResponse.json()) as {
+					data?: { jobs?: StudioGenerationJob[] };
+				};
+				const activeJob = progressBody.data?.jobs?.find((candidate) => candidate.id === job?.id);
+				if (progressResponse.ok && activeJob) job = activeJob;
+			}
+			const response = await processing;
 			const body = (await response.json()) as { data?: { job?: StudioGenerationJob } };
 			if (!response.ok || !body.data?.job) throw new Error('Generation status could not be read.');
 			job = body.data.job;
@@ -1105,6 +1163,7 @@
 				<strong>Media Studio</strong>
 			</a>
 			<div class="focus-actions">
+				<a class="review-queue-link" href={resolve('/review')}>Review queue</a>
 				<span class="save-state" class:error={saveState === 'error'}>
 					{saveState === 'saved'
 						? 'Saved'
@@ -1334,6 +1393,22 @@
 					{/if}
 				</section>
 
+				<FinishingWorkspace
+					profile={draft.finishing ?? createDefaultFinishingProfile()}
+					durationSeconds={draft.durationSeconds}
+					logoAssets={draft.references
+						.filter(
+							(reference) =>
+								reference.kind === 'image' && reference.use === 'logo' && reference.assetId
+						)
+						.map((reference) => ({
+							assetId: reference.assetId!,
+							name: reference.name,
+							previewUrl: reference.previewUrl
+						}))}
+					onchange={setFinishingProfile}
+				/>
+
 				<details class="direction-drawer">
 					<summary
 						><span
@@ -1469,7 +1544,7 @@
 
 				{#if promptComposition.analysis.issues.length > 0}
 					<div class="focus-issues" role="alert" aria-label="Prompt directions to correct">
-						{#each promptComposition.analysis.issues as issue (issue.code)}<span
+						{#each promptComposition.analysis.issues as issue (`${issue.code}-${issue.stageIndex ?? 'all'}-${issue.message}`)}<span
 								>{issue.message}</span
 							>{/each}
 					</div>
@@ -1548,6 +1623,16 @@
 				{#if job}
 					<section class="progress-card" aria-live="polite">
 						<div><span>Current generation</span><GenerationStatus state={job.status} /></div>
+						{#if hasActiveGenerationProgress(job)}
+							<div class="generation-progress">
+								<progress
+									max="1"
+									value={job.progress ?? 0}
+									aria-label="Generation finishing progress"
+								></progress>
+								<span>{generationProgressCopy(job)}</span>
+							</div>
+						{/if}
 						{#if showRecovery && isFixtureMode}<Button
 								variant="secondary"
 								size="sm"
@@ -1635,6 +1720,7 @@
 				<strong>{draft.projectName}</strong>
 			</div>
 			<div class="system-state">
+				<a class="review-queue-link compact" href={resolve('/review')}>Review queue</a>
 				<span
 					class="save-dot"
 					class:saving={saveState === 'saving'}
@@ -1728,6 +1814,13 @@
 							role="tab"
 							aria-selected={section === 'references'}
 							>Rights <span>{draft.references.length}</span></button
+						>
+						<button
+							class:active={section === 'finishing'}
+							onclick={() => (section = 'finishing')}
+							role="tab"
+							aria-selected={section === 'finishing'}
+							>Finish <span>{draft.finishing?.overlays.length ?? 0}</span></button
 						>
 					</div>
 
@@ -1932,7 +2025,7 @@
 								</div>
 							{/if}
 						</div>
-					{:else}
+					{:else if section === 'references'}
 						<div class="reference-stack" role="tabpanel">
 							{#each draft.references as reference (reference.id)}
 								<article class="reference-card">
@@ -1981,6 +2074,22 @@
 								>+ Add reference slot</Button
 							>
 						</div>
+					{:else}
+						<FinishingWorkspace
+							profile={draft.finishing ?? createDefaultFinishingProfile()}
+							durationSeconds={draft.durationSeconds}
+							logoAssets={draft.references
+								.filter(
+									(reference) =>
+										reference.kind === 'image' && reference.use === 'logo' && reference.assetId
+								)
+								.map((reference) => ({
+									assetId: reference.assetId!,
+									name: reference.name,
+									previewUrl: reference.previewUrl
+								}))}
+							onchange={setFinishingProfile}
+						/>
 					{/if}
 				</section>
 
@@ -2229,6 +2338,16 @@
 						<div class="job-card" aria-live="polite">
 							<div><span>Current job</span><GenerationStatus state={job.status} /></div>
 							<code>{job.id}</code>
+							{#if hasActiveGenerationProgress(job)}
+								<div class="generation-progress">
+									<progress
+										max="1"
+										value={job.progress ?? 0}
+										aria-label="Generation finishing progress"
+									></progress>
+									<span>{generationProgressCopy(job)}</span>
+								</div>
+							{/if}
 							{#if showRecovery}<p class="warning-copy">
 									The request may have reached the provider. The Studio will inspect it and will not
 									retry automatically.
@@ -3681,6 +3800,7 @@
 	.save-state.error {
 		color: #ff9fac;
 	}
+	.review-queue-link,
 	.share-button,
 	.episode-bar button,
 	.episode-bar a,
@@ -3696,6 +3816,18 @@
 		font-size: 0.875rem;
 		font-weight: 700;
 		cursor: pointer;
+	}
+	.review-queue-link {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		box-sizing: border-box;
+		text-decoration: none;
+	}
+	.review-queue-link.compact {
+		min-height: 36px;
+		padding: 0.45rem 0.7rem;
+		font-size: 0.72rem;
 	}
 	.share-button {
 		display: inline-flex;
@@ -4164,6 +4296,23 @@
 		align-items: center;
 		gap: 0.6rem;
 		margin-right: auto;
+	}
+	.progress-card .generation-progress,
+	.job-card .generation-progress {
+		display: grid;
+		grid-template-columns: minmax(8rem, 1fr) auto;
+		align-items: center;
+		gap: 0.55rem;
+		width: 100%;
+	}
+	.generation-progress progress {
+		width: 100%;
+		accent-color: #c9ff4a;
+	}
+	.generation-progress span {
+		color: #c8c4ce;
+		font-size: 0.72rem;
+		white-space: nowrap;
 	}
 	.review-flow {
 		margin-top: 1rem;

@@ -1,12 +1,13 @@
 import Database from 'better-sqlite3';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import sharp from 'sharp';
 
 import { transitionGenerationState, type GenerationState } from '../generation/state.ts';
 import type {
 	ControlPlaneStore,
+	CustodiedSourceMedia,
 	CustodyRecord,
 	DurableFixtureGenerationJob,
 	DurableJobRecord,
@@ -25,6 +26,7 @@ import {
 	canonicalJson as canonicalMediaJson,
 	FixturePipelineError,
 	runFixtureMediaPipeline,
+	sha256File,
 	sha256Text,
 	type FixturePipelineResult
 } from './node-media.ts';
@@ -38,6 +40,27 @@ import { SQLITE_MIGRATIONS } from './schema.ts';
 import { exportLocalProjectBundle, importLocalProjectBundle } from './node-project-bundle.ts';
 import type { LocalProjectBundleV1 } from './project-bundle.ts';
 import { isBumperDurationSeconds } from '../../media/contracts.ts';
+import {
+	createDefaultFinishingProfile,
+	normalizeFinishingProfile,
+	validateFinishingProfile,
+	type FinishingProfile as StudioFinishingProfile
+} from '../../finishing/index.ts';
+import {
+	parseIntakeLineage,
+	parseIntakeProvenance,
+	sourceCustodyEvidence
+} from '../../intake/batch.ts';
+import type {
+	FixtureReviewDecision,
+	FixtureReviewEvent,
+	IntakeLineage,
+	IntakeProvenance
+} from '../../intake/contracts.ts';
+import {
+	custodyLocalSourceMedia as custodyLocalSourceMediaFile,
+	custodyRemoteSourceMedia as custodyRemoteSourceMediaStream
+} from '../intake/source-media-node.ts';
 
 interface ProjectRow {
 	id: string;
@@ -127,6 +150,9 @@ interface FixtureGenerationRow {
 	resolution: '1080p';
 	aspect_ratio: '16:9';
 	duration_seconds: number;
+	submission_json: string;
+	progress: number;
+	eta_seconds: number | null;
 	spec_digest: string;
 	submitted_by: string;
 	authority_decision_id: string;
@@ -150,6 +176,9 @@ SELECT
   specs.resolution,
   specs.aspect_ratio,
   specs.duration_seconds,
+  specs.submission_json,
+  jobs.progress,
+  jobs.eta_seconds,
   specs.spec_digest,
   jobs.submitted_by,
   jobs.authority_decision_id,
@@ -181,7 +210,7 @@ interface FixtureMediaArtifactRow {
 	private_locator: string;
 	sha256: string;
 	byte_length: number;
-	media_type: 'video/mp4';
+	media_type: 'video/mp4' | 'video/quicktime';
 	probe_json: string;
 	created_at: string;
 }
@@ -201,6 +230,22 @@ interface FixtureMediaEvidenceRow {
 	measured_at: string;
 }
 
+interface FixtureReviewEventRow {
+	id: string;
+	idempotency_key: string;
+	job_id: string;
+	project_id: string;
+	output_sha256: string;
+	decision: FixtureReviewDecision;
+	notes: string;
+	reason_code: string | null;
+	timecode_sec: number | null;
+	actor_id: string;
+	authority_decision_id: string;
+	event_sha256: string;
+	created_at: string;
+}
+
 export interface LocalSqliteStoreOptions {
 	path: string;
 	artifactRoot?: string;
@@ -212,6 +257,15 @@ export interface LocalSqliteStoreOptions {
 	mediaProcessTimeoutMs?: number;
 	fixtureSourceWidth?: number;
 	fixtureSourceHeight?: number;
+	whisperPath?: string;
+	whisperModelPaths?: Partial<Record<'base' | 'small', string>>;
+	/** Legacy base-model path retained for existing local configurations. */
+	whisperModelPath?: string;
+	fontFiles?: Readonly<Record<string, string>>;
+	captionsFontFile?: string;
+	captionsFontFamily?: string;
+	sourceRoots?: readonly string[];
+	maxSourceBytes?: number;
 }
 
 function canonicalJson(value: unknown, ancestors = new Set<object>()): string {
@@ -333,6 +387,25 @@ function outboxFromRow(row: OutboxRow): OutboxRecord {
 }
 
 function fixtureGenerationFromRow(row: FixtureGenerationRow): DurableFixtureGenerationJob {
+	let finishing = createDefaultFinishingProfile();
+	let intake: IntakeProvenance | undefined;
+	let lineage: IntakeLineage | undefined;
+	try {
+		const submission = JSON.parse(row.submission_json) as {
+			finishing?: StudioFinishingProfile;
+			intake?: unknown;
+			lineage?: unknown;
+		};
+		if (submission.finishing) finishing = normalizeFinishingProfile(submission.finishing);
+		if (validateFinishingProfile(finishing).length > 0)
+			throw new Error('persisted finishing profile is invalid');
+		if (submission.intake) intake = parseIntakeProvenance(submission.intake);
+		if (submission.lineage) lineage = parseIntakeLineage(submission.lineage);
+	} catch (error) {
+		throw new ControlPlaneConflictError(
+			`Fixture finishing snapshot is unreadable: ${error instanceof Error ? error.message : String(error)}`
+		);
+	}
 	return {
 		id: row.id,
 		projectId: row.project_id,
@@ -342,6 +415,9 @@ function fixtureGenerationFromRow(row: FixtureGenerationRow): DurableFixtureGene
 		resolution: row.resolution,
 		aspectRatio: row.aspect_ratio,
 		durationSeconds: row.duration_seconds,
+		finishing,
+		progress: row.progress,
+		...(row.eta_seconds === null ? {} : { etaSeconds: row.eta_seconds }),
 		specDigest: row.spec_digest,
 		submittedBy: row.submitted_by,
 		authorityDecisionId: row.authority_decision_id,
@@ -352,6 +428,8 @@ function fixtureGenerationFromRow(row: FixtureGenerationRow): DurableFixtureGene
 		pollCount: row.poll_count,
 		createdAt: row.created_at,
 		updatedAt: row.updated_at,
+		...(intake ? { intake } : {}),
+		...(lineage ? { lineage } : {}),
 		...(row.recovery_note ? { recoveryNote: row.recovery_note } : {}),
 		...(row.failure_reason ? { failureReason: row.failure_reason } : {})
 	};
@@ -396,6 +474,25 @@ function fixtureMediaEvidenceFromRow(row: FixtureMediaEvidenceRow): FixtureMedia
 	};
 }
 
+function fixtureReviewEventFromRow(row: FixtureReviewEventRow): FixtureReviewEvent {
+	return {
+		schema: 'aimvs-media-review-event/v1',
+		id: row.id,
+		idempotencyKey: row.idempotency_key,
+		jobId: row.job_id,
+		projectId: row.project_id,
+		outputSha256: row.output_sha256,
+		decision: row.decision,
+		notes: row.notes,
+		...(row.reason_code ? { reasonCode: row.reason_code } : {}),
+		...(row.timecode_sec === null ? {} : { timecodeSec: row.timecode_sec }),
+		actorId: row.actor_id,
+		authorityDecisionId: row.authority_decision_id,
+		createdAt: row.created_at,
+		sha256: row.event_sha256
+	};
+}
+
 function custodyFromRow(row: CustodyRow): CustodyRecord {
 	return {
 		id: row.id,
@@ -414,6 +511,8 @@ export class LocalSqliteControlPlaneStore implements ControlPlaneStore {
 	private readonly clock: () => Date;
 	private readonly idFactory: () => string;
 	private readonly artifactRoot: string;
+	private readonly sourceRoots: readonly string[];
+	private readonly maxSourceBytes: number | undefined;
 	private readonly mediaOptions: Pick<
 		LocalSqliteStoreOptions,
 		| 'ffmpegPath'
@@ -421,6 +520,12 @@ export class LocalSqliteControlPlaneStore implements ControlPlaneStore {
 		| 'mediaProcessTimeoutMs'
 		| 'fixtureSourceWidth'
 		| 'fixtureSourceHeight'
+		| 'whisperPath'
+		| 'whisperModelPaths'
+		| 'whisperModelPath'
+		| 'fontFiles'
+		| 'captionsFontFile'
+		| 'captionsFontFamily'
 	>;
 
 	constructor(options: LocalSqliteStoreOptions) {
@@ -433,6 +538,8 @@ export class LocalSqliteControlPlaneStore implements ControlPlaneStore {
 			(options.path === ':memory:'
 				? resolve(process.cwd(), '.media-studio/test-artifacts')
 				: resolve(dirname(options.path), 'artifacts'));
+		this.sourceRoots = options.sourceRoots?.map((root) => resolve(root)) ?? [];
+		this.maxSourceBytes = options.maxSourceBytes;
 		this.mediaOptions = {
 			...(options.ffmpegPath ? { ffmpegPath: options.ffmpegPath } : {}),
 			...(options.ffprobePath ? { ffprobePath: options.ffprobePath } : {}),
@@ -440,7 +547,13 @@ export class LocalSqliteControlPlaneStore implements ControlPlaneStore {
 				? { mediaProcessTimeoutMs: options.mediaProcessTimeoutMs }
 				: {}),
 			...(options.fixtureSourceWidth ? { fixtureSourceWidth: options.fixtureSourceWidth } : {}),
-			...(options.fixtureSourceHeight ? { fixtureSourceHeight: options.fixtureSourceHeight } : {})
+			...(options.fixtureSourceHeight ? { fixtureSourceHeight: options.fixtureSourceHeight } : {}),
+			...(options.whisperPath ? { whisperPath: options.whisperPath } : {}),
+			...(options.whisperModelPaths ? { whisperModelPaths: { ...options.whisperModelPaths } } : {}),
+			...(options.whisperModelPath ? { whisperModelPath: options.whisperModelPath } : {}),
+			...(options.fontFiles ? { fontFiles: { ...options.fontFiles } } : {}),
+			...(options.captionsFontFile ? { captionsFontFile: options.captionsFontFile } : {}),
+			...(options.captionsFontFamily ? { captionsFontFamily: options.captionsFontFamily } : {})
 		};
 		mkdirSync(this.artifactRoot, { recursive: true, mode: 0o700 });
 		this.database.pragma('foreign_keys = ON');
@@ -527,6 +640,11 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		for (const row of interrupted) {
 			this.database
 				.transaction(() => {
+					const currentJob = this.getFixtureGenerationJob(row.id);
+					const importedSource = Boolean(
+						currentJob?.intake && sourceCustodyEvidence(currentJob.intake)
+					);
+					const rawArtifact = this.getFixtureMediaArtifact(row.id, 'raw');
 					const evidence = this.database
 						.prepare<[string], { qc_status: 'passed' | 'failed' }>(
 							'SELECT qc_status FROM fixture_media_evidence WHERE job_id = ?'
@@ -545,6 +663,9 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 					if (evidence?.qc_status === 'passed' && artifactCount >= 2) {
 						target = 'ready_for_review';
 						reason = 'restart_recovered_verified_fixture_media';
+					} else if (importedSource && rawArtifact && !evidence && artifactCount === 1) {
+						target = 'queued';
+						reason = 'restart_requeued_verified_source_custody';
 					} else if (evidence || artifactCount > 0) {
 						target = row.state === 'running' ? 'failed' : 'quarantined';
 						reason = 'restart_quarantined_incomplete_fixture_evidence';
@@ -557,9 +678,22 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 					const revision = row.state_revision + 1;
 					this.database
 						.prepare(
-							'UPDATE fixture_generation_jobs SET state = ?, state_revision = ?, failure_reason = ?, recovery_note = ?, updated_at = ? WHERE id = ? AND state_revision = ?'
+							'UPDATE fixture_generation_jobs SET state = ?, state_revision = ?, failure_reason = ?, recovery_note = ?, progress = ?, eta_seconds = NULL, updated_at = ? WHERE id = ? AND state_revision = ?'
 						)
-						.run(target, revision, failureReason, reason, now, row.id, row.state_revision);
+						.run(
+							target,
+							revision,
+							failureReason,
+							reason,
+							target === 'ready_for_review'
+								? 1
+								: target === 'queued'
+									? 0
+									: (this.getFixtureGenerationJob(row.id)?.progress ?? 0),
+							now,
+							row.id,
+							row.state_revision
+						);
 					this.database
 						.prepare(
 							'INSERT INTO fixture_generation_state_revisions(job_id, revision, state, changed_at, reason) VALUES (?, ?, ?, ?, ?)'
@@ -1137,6 +1271,34 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 			.get(id);
 	}
 
+	async custodyLocalSourceMedia(input: { sourcePath: string }): Promise<CustodiedSourceMedia> {
+		return custodyLocalSourceMediaFile({
+			sourcePath: input.sourcePath,
+			sourceRoots: this.sourceRoots,
+			artifactRoot: this.artifactRoot,
+			ffmpegPath: this.mediaOptions.ffmpegPath ?? 'ffmpeg',
+			ffprobePath: this.mediaOptions.ffprobePath ?? 'ffprobe',
+			timeoutMs: this.mediaOptions.mediaProcessTimeoutMs ?? 120_000,
+			...(this.maxSourceBytes === undefined ? {} : { maxBytes: this.maxSourceBytes })
+		});
+	}
+
+	async custodyRemoteSourceMedia(input: {
+		chunks: AsyncIterable<Uint8Array>;
+		sourceFileName: string;
+		advertisedByteLength?: number;
+		expectedSha256?: string;
+	}): Promise<CustodiedSourceMedia> {
+		return custodyRemoteSourceMediaStream({
+			...input,
+			artifactRoot: this.artifactRoot,
+			ffmpegPath: this.mediaOptions.ffmpegPath ?? 'ffmpeg',
+			ffprobePath: this.mediaOptions.ffprobePath ?? 'ffprobe',
+			timeoutMs: this.mediaOptions.mediaProcessTimeoutMs ?? 120_000,
+			...(this.maxSourceBytes === undefined ? {} : { maxBytes: this.maxSourceBytes })
+		});
+	}
+
 	private requireFixtureGenerationRow(id: string): FixtureGenerationRow {
 		const row = this.getFixtureGenerationRow(id);
 		if (!row) throw new ControlPlaneNotFoundError('fixture generation job', id);
@@ -1168,10 +1330,14 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		resolution: '1080p';
 		aspectRatio: '16:9';
 		durationSeconds: number;
+		finishing?: StudioFinishingProfile;
+		intake?: IntakeProvenance;
+		lineage?: IntakeLineage;
 		specDigest: string;
 		submittedBy: string;
 		authorityDecisionId: string;
 		submissionUnknown?: boolean;
+		sourceMedia?: CustodiedSourceMedia;
 	}): DurableFixtureGenerationJob {
 		if (!isBumperDurationSeconds(input.durationSeconds)) {
 			throw new RangeError('fixture_duration_must_be_8_through_30_seconds');
@@ -1183,6 +1349,35 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		const recoveryNote = input.submissionUnknown
 			? 'The submission response was not observed. Fixture recovery will inspect; it will never submit again automatically.'
 			: null;
+		const intake = input.intake ? parseIntakeProvenance(input.intake) : undefined;
+		const lineage = input.lineage ? parseIntakeLineage(input.lineage) : undefined;
+		if (input.sourceMedia) {
+			const evidence = intake ? sourceCustodyEvidence(intake) : undefined;
+			if (
+				!evidence ||
+				evidence.sourceSha256 !== input.sourceMedia.sourceSha256 ||
+				evidence.sourceByteLength !== input.sourceMedia.sourceByteLength ||
+				evidence.sourceMediaType !== input.sourceMedia.sourceMediaType ||
+				evidence.sourceFileName !== input.sourceMedia.sourceFileName ||
+				statSync(input.sourceMedia.privateLocator).size !== input.sourceMedia.sourceByteLength ||
+				sha256File(input.sourceMedia.privateLocator) !== input.sourceMedia.sourceSha256
+			) {
+				throw new ControlPlaneConflictError(
+					'Source custody evidence does not match immutable bytes'
+				);
+			}
+			const sourceRoot = resolve(this.artifactRoot, 'sources', 'sha256');
+			const sourcePath = resolve(input.sourceMedia.privateLocator);
+			const relativeSource = relative(sourceRoot, sourcePath);
+			if (
+				relativeSource === '' ||
+				relativeSource === '..' ||
+				relativeSource.startsWith(`..${sep}`) ||
+				isAbsolute(relativeSource)
+			) {
+				throw new ControlPlaneConflictError('Source custody locator is outside managed storage');
+			}
+		}
 		const immutableSubmission = canonicalJson({
 			mode: 'fixture',
 			projectId: input.projectId,
@@ -1193,6 +1388,9 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 				aspectRatio: input.aspectRatio,
 				durationSeconds: input.durationSeconds
 			},
+			finishing: normalizeFinishingProfile(input.finishing ?? createDefaultFinishingProfile()),
+			...(intake ? { intake } : {}),
+			...(lineage ? { lineage } : {}),
 			specDigest: input.specDigest,
 			submittedBy: input.submittedBy,
 			authorityDecisionId: input.authorityDecisionId
@@ -1242,6 +1440,22 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 							? 'fixture_submission_response_unknown'
 							: 'fixture_submission_observed'
 					);
+				if (input.sourceMedia) {
+					this.database
+						.prepare(
+							"INSERT INTO fixture_media_artifacts(id, job_id, role, private_locator, sha256, byte_length, media_type, probe_json, created_at) VALUES (?, ?, 'raw', ?, ?, ?, ?, ?, ?)"
+						)
+						.run(
+							`fixture-media-${this.idFactory()}`,
+							id,
+							input.sourceMedia.privateLocator,
+							input.sourceMedia.sourceSha256,
+							input.sourceMedia.sourceByteLength,
+							input.sourceMedia.sourceMediaType,
+							canonicalMediaJson(input.sourceMedia.probe),
+							now
+						);
+				}
 			})
 			.immediate();
 		return this.fixtureJobFromRow(this.requireFixtureGenerationRow(id));
@@ -1490,13 +1704,38 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		if (!existing) throw new ControlPlaneNotFoundError('fixture generation job', id);
 		if (existing.status === 'ready_for_review' || existing.status === 'approved') return existing;
 		if (existing.status !== 'queued') return existing;
+		const sourceEvidence = existing.intake ? sourceCustodyEvidence(existing.intake) : undefined;
+		if (sourceEvidence && !existing.rawArtifact) {
+			throw new ControlPlaneConflictError('Source job is missing immutable raw custody');
+		}
 		this.transitionFixtureGeneration(id, 'running', 'fixture_media_generation_started');
 		try {
 			const result = await runFixtureMediaPipeline({
 				artifactRoot: this.artifactRoot,
 				jobId: id,
 				durationSeconds: existing.durationSeconds,
+				finishing: existing.finishing,
+				logoFiles: Object.fromEntries(
+					existing.finishing.overlays
+						.filter((overlay) => overlay.kind === 'logo')
+						.map((overlay) => {
+							const asset = this.getReferenceAsset(existing.projectId, overlay.assetId);
+							if (!asset)
+								throw new ControlPlaneNotFoundError('finishing logo asset', overlay.assetId);
+							return [overlay.assetId, asset.privateLocator];
+						})
+				),
+				onProgress: (sample) => {
+					this.database
+						.prepare(
+							"UPDATE fixture_generation_jobs SET progress = ?, eta_seconds = ?, updated_at = ? WHERE id = ? AND state = 'running'"
+						)
+						.run(sample.percent, sample.etaSeconds, this.now(), id);
+				},
 				createdAt: this.now(),
+				...(sourceEvidence && existing.rawArtifact
+					? { sourceArtifact: existing.rawArtifact, sourceEvidence }
+					: {}),
 				...(this.mediaOptions.ffmpegPath ? { ffmpegPath: this.mediaOptions.ffmpegPath } : {}),
 				...(this.mediaOptions.ffprobePath ? { ffprobePath: this.mediaOptions.ffprobePath } : {}),
 				...(this.mediaOptions.mediaProcessTimeoutMs
@@ -1507,6 +1746,20 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 					: {}),
 				...(this.mediaOptions.fixtureSourceHeight
 					? { sourceHeight: this.mediaOptions.fixtureSourceHeight }
+					: {}),
+				...(this.mediaOptions.whisperPath ? { whisperPath: this.mediaOptions.whisperPath } : {}),
+				...(this.mediaOptions.whisperModelPaths
+					? { whisperModelPaths: this.mediaOptions.whisperModelPaths }
+					: {}),
+				...(this.mediaOptions.whisperModelPath
+					? { whisperModelPath: this.mediaOptions.whisperModelPath }
+					: {}),
+				...(this.mediaOptions.fontFiles ? { fontFiles: this.mediaOptions.fontFiles } : {}),
+				...(this.mediaOptions.captionsFontFile
+					? { captionsFontFile: this.mediaOptions.captionsFontFile }
+					: {}),
+				...(this.mediaOptions.captionsFontFamily
+					? { captionsFontFamily: this.mediaOptions.captionsFontFamily }
 					: {})
 			});
 			const raw = this.persistFixtureArtifact(id, result.raw);
@@ -1520,6 +1773,11 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 				? this.persistFixtureArtifact(id, result.delivery)
 				: undefined;
 			this.persistFixtureEvidence(id, result, raw, delivery);
+			this.database
+				.prepare(
+					'UPDATE fixture_generation_jobs SET progress = 1, eta_seconds = NULL, updated_at = ? WHERE id = ?'
+				)
+				.run(this.now(), id);
 			return this.transitionFixtureGeneration(
 				id,
 				result.passed && delivery ? 'ready_for_review' : 'quarantined',
@@ -1534,9 +1792,14 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 					: undefined;
 				this.persistFixtureEvidence(id, error.result, raw, delivery);
 			}
+			const failedState = this.requireFixtureGenerationRow(id).state;
 			return this.transitionFixtureGeneration(
 				id,
-				'failed',
+				failedState === 'ingesting'
+					? 'ingest_failed'
+					: failedState === 'running'
+						? 'failed'
+						: 'quarantined',
 				'fixture_media_pipeline_failed',
 				error instanceof Error ? error.message : 'Fixture media pipeline failed'
 			);
@@ -1616,6 +1879,122 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 					}
 				: {})
 		};
+	}
+
+	appendFixtureReviewEvent(input: {
+		id?: string;
+		idempotencyKey: string;
+		jobId: string;
+		decision: FixtureReviewDecision;
+		notes: string;
+		reasonCode?: string;
+		timecodeSec?: number;
+		actorId: string;
+		authorityDecisionId: string;
+	}): FixtureReviewEvent {
+		return this.database
+			.transaction(() => {
+				const safeKey = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,511}$/u;
+				const notes = input.notes.trim();
+				const reasonCode = input.reasonCode?.trim();
+				if (
+					!safeKey.test(input.idempotencyKey) ||
+					!['needs-work', 'use-source', 'deferred'].includes(input.decision) ||
+					notes.length > 4_096 ||
+					(input.decision === 'needs-work' && !notes) ||
+					(reasonCode !== undefined && (!reasonCode || reasonCode.length > 4_096)) ||
+					(input.timecodeSec !== undefined &&
+						(!Number.isFinite(input.timecodeSec) || input.timecodeSec < 0)) ||
+					!input.actorId.trim() ||
+					!input.authorityDecisionId.trim()
+				) {
+					throw new ControlPlaneConflictError('Fixture review event is invalid');
+				}
+				const existing = this.database
+					.prepare<[string, string], FixtureReviewEventRow>(
+						'SELECT * FROM fixture_review_events WHERE job_id = ? AND idempotency_key = ?'
+					)
+					.get(input.jobId, input.idempotencyKey);
+				if (existing) {
+					if (
+						existing.decision !== input.decision ||
+						existing.notes !== notes ||
+						(existing.reason_code ?? undefined) !== reasonCode ||
+						(existing.timecode_sec ?? undefined) !== input.timecodeSec ||
+						existing.actor_id !== input.actorId
+					) {
+						throw new ControlPlaneConflictError(
+							'Fixture review idempotency key identifies different feedback'
+						);
+					}
+					return fixtureReviewEventFromRow(existing);
+				}
+				const evidence = this.getFixtureReviewEvidence(input.jobId);
+				if (
+					!evidence ||
+					evidence.job.status !== 'ready_for_review' ||
+					evidence.quality.status !== 'passed' ||
+					evidence.quality.deliveryArtifactId !== evidence.deliveryArtifact.id
+				) {
+					throw new ControlPlaneConflictError(
+						'Fixture feedback requires the exact passing delivery artifact awaiting review'
+					);
+				}
+				const id = input.id ?? `fixture-review-${this.idFactory()}`;
+				const createdAt = this.now();
+				const eventPayload = {
+					schema: 'aimvs-media-review-event/v1',
+					id,
+					idempotencyKey: input.idempotencyKey,
+					jobId: evidence.job.id,
+					projectId: evidence.job.projectId,
+					outputSha256: evidence.deliveryArtifact.sha256,
+					decision: input.decision,
+					notes,
+					...(reasonCode ? { reasonCode } : {}),
+					...(input.timecodeSec === undefined ? {} : { timecodeSec: input.timecodeSec }),
+					actorId: input.actorId,
+					authorityDecisionId: input.authorityDecisionId,
+					createdAt
+				};
+				const eventSha256 = sha256(canonicalJson(eventPayload));
+				this.database
+					.prepare(
+						'INSERT INTO fixture_review_events(id, idempotency_key, job_id, project_id, output_sha256, decision, notes, reason_code, timecode_sec, actor_id, authority_decision_id, event_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+					)
+					.run(
+						id,
+						input.idempotencyKey,
+						evidence.job.id,
+						evidence.job.projectId,
+						evidence.deliveryArtifact.sha256,
+						input.decision,
+						notes,
+						reasonCode ?? null,
+						input.timecodeSec ?? null,
+						input.actorId,
+						input.authorityDecisionId,
+						eventSha256,
+						createdAt
+					);
+				return fixtureReviewEventFromRow(
+					this.database
+						.prepare<[string], FixtureReviewEventRow>(
+							'SELECT * FROM fixture_review_events WHERE id = ?'
+						)
+						.get(id)!
+				);
+			})
+			.immediate();
+	}
+
+	listFixtureReviewEvents(jobId: string): FixtureReviewEvent[] {
+		return this.database
+			.prepare<[string], FixtureReviewEventRow>(
+				'SELECT * FROM fixture_review_events WHERE job_id = ? ORDER BY created_at ASC, id ASC'
+			)
+			.all(jobId)
+			.map(fixtureReviewEventFromRow);
 	}
 
 	serveFixtureMedia(jobId: string, role: 'raw' | 'delivery', rangeHeader?: string): Response {

@@ -33,6 +33,20 @@ describe('Studio generation mode requests', () => {
 		});
 	});
 
+	it('refuses generation when the finishing profile is invalid', async () => {
+		const draft = createFixtureDraft();
+		if (!draft.finishing) throw new Error('expected fixture finishing profile');
+		draft.finishing.video.contrast = 9;
+		await expect(
+			buildGenerationSubmission({
+				mode: 'fixture',
+				draft,
+				referencesRightsComplete: true,
+				approvedMaxUsd: 0
+			})
+		).rejects.toThrow(/finishing_profile_invalid/);
+	});
+
 	it('builds the live admission shape with a digest of the exact draft revision', async () => {
 		const draft = { ...createFixtureDraft(), revision: 7 };
 		const exactPrompt = composeStudioPrompt({
@@ -201,6 +215,15 @@ describe('Studio generation mode requests', () => {
 			generationApprovalFingerprint({
 				...request,
 				creativeSnapshot: { references: [{ assetId: 'ref-b', sha256: 'b'.repeat(64) }] }
+			})
+		).not.toBe(approved);
+		expect(
+			generationApprovalFingerprint({
+				...request,
+				creativeSnapshot: {
+					references: [{ assetId: 'ref-a', sha256: 'a'.repeat(64) }],
+					finishing: { safeArea: 'tiktok' }
+				}
 			})
 		).not.toBe(approved);
 	});

@@ -1,33 +1,33 @@
-import type { ControlPlaneStore, DurableFixtureGenerationJob } from '$lib/server/local-sqlite';
+import type {
+	ControlPlaneStore,
+	CustodiedSourceMedia,
+	DurableFixtureGenerationJob
+} from '$lib/server/local-sqlite';
 import { isBumperDurationSeconds } from '$lib/media/contracts';
+import {
+	createDefaultFinishingProfile,
+	normalizeFinishingProfile,
+	validateFinishingProfile,
+	type FinishingProfile
+} from '$lib/finishing';
+import type { FixtureSubmission, IntakeLineage, IntakeProvenance } from '$lib/intake/contracts';
+export { fixtureSubmissionDigest } from '$lib/intake/batch';
 
 export type FixtureGenerationJob = DurableFixtureGenerationJob;
 
-export interface FixtureSubmission {
-	mode: 'fixture';
-	projectId: string;
-	briefRevision: number;
-	prompt: string;
-	output: {
-		resolution: '1080p';
-		aspectRatio: '16:9';
-		durationSeconds: number;
-	};
-	referencesRightsComplete: true;
-	spendApproval: {
-		approved: true;
-		amountUsd: 0;
-		currency: 'USD';
-	};
-	simulate?: 'submission_unknown';
-}
+export type { FixtureSubmission } from '$lib/intake/contracts';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 export function parseFixtureSubmission(value: unknown): FixtureSubmission {
-	if (!isRecord(value) || !isRecord(value.output) || !isRecord(value.spendApproval)) {
+	if (
+		!isRecord(value) ||
+		!isRecord(value.output) ||
+		!isRecord(value.spendApproval) ||
+		(value.finishing !== undefined && !isRecord(value.finishing))
+	) {
 		throw new Error('fixture_request_invalid');
 	}
 	const output = value.output;
@@ -52,43 +52,49 @@ export function parseFixtureSubmission(value: unknown): FixtureSubmission {
 	) {
 		throw new Error('fixture_request_invalid');
 	}
-	return value as unknown as FixtureSubmission;
+	let finishing: FinishingProfile;
+	try {
+		finishing = normalizeFinishingProfile(
+			(value.finishing as unknown as FinishingProfile | undefined) ??
+				createDefaultFinishingProfile()
+		);
+		if (validateFinishingProfile(finishing).length > 0) throw new Error('invalid finishing');
+	} catch {
+		throw new Error('fixture_request_invalid');
+	}
+	return { ...(value as unknown as FixtureSubmission), finishing };
 }
 
 export function createFixtureJob(
 	store: ControlPlaneStore,
 	submission: FixtureSubmission,
-	admission: { specDigest: string; actorId: string; authorityDecisionId: string }
+	admission: {
+		specDigest: string;
+		actorId: string;
+		authorityDecisionId: string;
+		id?: string;
+		intake?: IntakeProvenance;
+		lineage?: IntakeLineage;
+		sourceMedia?: CustodiedSourceMedia;
+	}
 ): FixtureGenerationJob {
 	return store.createFixtureGenerationJob({
+		...(admission.id ? { id: admission.id } : {}),
 		projectId: submission.projectId,
 		briefRevision: submission.briefRevision,
 		prompt: submission.prompt,
 		resolution: submission.output.resolution,
 		aspectRatio: submission.output.aspectRatio,
 		durationSeconds: submission.output.durationSeconds,
+		finishing: submission.finishing,
+		...(admission.intake ? { intake: admission.intake } : {}),
+		...(admission.lineage ? { lineage: admission.lineage } : {}),
+		...(admission.sourceMedia ? { sourceMedia: admission.sourceMedia } : {}),
 		specDigest: admission.specDigest,
 		submittedBy: admission.actorId,
 		authorityDecisionId: admission.authorityDecisionId,
 		submissionUnknown: submission.simulate === 'submission_unknown'
 	});
-}
-
-export async function fixtureSubmissionDigest(submission: FixtureSubmission): Promise<string> {
-	const canonical = JSON.stringify({
-		projectId: submission.projectId,
-		briefRevision: submission.briefRevision,
-		prompt: submission.prompt,
-		output: {
-			resolution: submission.output.resolution,
-			aspectRatio: submission.output.aspectRatio,
-			durationSeconds: submission.output.durationSeconds
-		},
-		referencesRightsComplete: submission.referencesRightsComplete,
-		spendApproval: submission.spendApproval
-	});
-	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
-	return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 export function listFixtureJobs(

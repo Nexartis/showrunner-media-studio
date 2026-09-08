@@ -395,5 +395,93 @@ END;
 
 CREATE INDEX reference_assets_project_idx ON reference_assets(project_id, created_at);
 `
+	},
+	{
+		version: 6,
+		name: 'fixture-finishing-progress-v6',
+		sql: `
+ALTER TABLE fixture_generation_jobs ADD COLUMN progress REAL NOT NULL DEFAULT 0
+  CHECK (progress >= 0 AND progress <= 1);
+ALTER TABLE fixture_generation_jobs ADD COLUMN eta_seconds REAL
+  CHECK (eta_seconds IS NULL OR eta_seconds >= 0);
+`
+	},
+	{
+		version: 7,
+		name: 'fixture-review-events-v7',
+		sql: `
+CREATE TABLE fixture_review_events (
+  id TEXT PRIMARY KEY,
+  idempotency_key TEXT NOT NULL,
+  job_id TEXT NOT NULL REFERENCES fixture_generation_jobs(id) ON DELETE RESTRICT,
+  project_id TEXT NOT NULL,
+  output_sha256 TEXT NOT NULL CHECK (length(output_sha256) = 64),
+  decision TEXT NOT NULL CHECK (decision IN ('needs-work', 'use-source', 'deferred')),
+  notes TEXT NOT NULL,
+  reason_code TEXT,
+  timecode_sec REAL CHECK (timecode_sec IS NULL OR timecode_sec >= 0),
+  actor_id TEXT NOT NULL,
+  authority_decision_id TEXT NOT NULL,
+  event_sha256 TEXT NOT NULL CHECK (length(event_sha256) = 64),
+  created_at TEXT NOT NULL,
+  UNIQUE(job_id, idempotency_key)
+) STRICT;
+
+CREATE INDEX fixture_review_events_job_idx
+ON fixture_review_events(job_id, created_at, id);
+
+CREATE TRIGGER fixture_review_events_immutable_update
+BEFORE UPDATE ON fixture_review_events BEGIN
+  SELECT RAISE(ABORT, 'fixture review events are immutable');
+END;
+
+CREATE TRIGGER fixture_review_events_immutable_delete
+BEFORE DELETE ON fixture_review_events BEGIN
+  SELECT RAISE(ABORT, 'fixture review events are immutable');
+END;
+`
+	},
+	{
+		version: 8,
+		name: 'source-media-custody-v8',
+		requiresForeignKeysOff: true,
+		sql: `
+DROP TRIGGER fixture_media_artifacts_immutable_update;
+DROP TRIGGER fixture_media_artifacts_immutable_delete;
+
+CREATE TABLE fixture_media_artifacts_v8 (
+  id TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL REFERENCES fixture_generation_jobs(id) ON DELETE RESTRICT,
+  role TEXT NOT NULL CHECK (role IN ('raw', 'delivery')),
+  private_locator TEXT NOT NULL,
+  sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
+  byte_length INTEGER NOT NULL CHECK (byte_length > 0),
+  media_type TEXT NOT NULL CHECK (media_type IN ('video/mp4', 'video/quicktime')),
+  probe_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(job_id, role),
+  UNIQUE(job_id, sha256)
+) STRICT;
+
+INSERT INTO fixture_media_artifacts_v8(
+  id, job_id, role, private_locator, sha256, byte_length, media_type, probe_json, created_at
+)
+SELECT
+  id, job_id, role, private_locator, sha256, byte_length, media_type, probe_json, created_at
+FROM fixture_media_artifacts;
+
+DROP TABLE fixture_media_artifacts;
+ALTER TABLE fixture_media_artifacts_v8 RENAME TO fixture_media_artifacts;
+
+CREATE TRIGGER fixture_media_artifacts_immutable_update
+BEFORE UPDATE ON fixture_media_artifacts BEGIN
+  SELECT RAISE(ABORT, 'fixture media artifacts are immutable');
+END;
+
+CREATE TRIGGER fixture_media_artifacts_immutable_delete
+BEFORE DELETE ON fixture_media_artifacts BEGIN
+  SELECT RAISE(ABORT, 'fixture media artifacts are immutable');
+END;
+`
 	}
 ];
