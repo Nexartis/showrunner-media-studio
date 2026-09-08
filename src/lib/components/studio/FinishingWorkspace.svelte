@@ -167,7 +167,12 @@
 			<div class="finishing-preview" style:aspect-ratio={previewAspect}>
 				<div class="preview-signal" aria-hidden="true"></div>
 				{#if normalized.safeArea !== 'none'}
-					<div class="safe-area" style={safeAreaStyle(guide)} aria-label={guide.label}></div>
+					<div
+						class="safe-area"
+						style={safeAreaStyle(guide)}
+						role="img"
+						aria-label={guide.label}
+					></div>
 				{/if}
 				{#each normalized.overlays as overlay (overlay.id)}
 					{#if overlayVisible(overlay)}

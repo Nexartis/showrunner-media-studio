@@ -1501,7 +1501,7 @@
 
 				{#if promptComposition.analysis.issues.length > 0}
 					<div class="focus-issues" role="alert" aria-label="Prompt directions to correct">
-						{#each promptComposition.analysis.issues as issue (issue.code)}<span
+						{#each promptComposition.analysis.issues as issue (`${issue.code}-${issue.stageIndex ?? 'all'}-${issue.message}`)}<span
 								>{issue.message}</span
 							>{/each}
 					</div>
