@@ -87,6 +87,14 @@ function localControlPlaneHost(): Plugin {
 					ffmpegPath: process.env.MEDIA_STUDIO_FFMPEG_PATH ?? 'ffmpeg',
 					ffprobePath: process.env.MEDIA_STUDIO_FFPROBE_PATH ?? 'ffprobe',
 					whisperPath: process.env.MEDIA_STUDIO_WHISPER_PATH ?? 'whisper-cli',
+					whisperModelPaths: {
+						...(process.env.MEDIA_STUDIO_WHISPER_MODEL_BASE?.trim()
+							? { base: process.env.MEDIA_STUDIO_WHISPER_MODEL_BASE.trim() }
+							: {}),
+						...(process.env.MEDIA_STUDIO_WHISPER_MODEL_SMALL?.trim()
+							? { small: process.env.MEDIA_STUDIO_WHISPER_MODEL_SMALL.trim() }
+							: {})
+					},
 					whisperModelPath: process.env.MEDIA_STUDIO_WHISPER_MODEL,
 					fontFiles: packagedFonts.fontFiles,
 					captionsFontFile:

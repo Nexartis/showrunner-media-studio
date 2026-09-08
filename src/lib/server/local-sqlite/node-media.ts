@@ -75,6 +75,8 @@ export interface FixturePipelineOptions {
 	captionsAssFile?: string;
 	captionsFontsDirectory?: string;
 	whisperPath?: string;
+	whisperModelPaths?: Partial<Record<'base' | 'small', string>>;
+	/** Legacy base-model path retained for existing local configurations. */
 	whisperModelPath?: string;
 	captionsFontFile?: string;
 	captionsFontFamily?: string;
@@ -100,6 +102,15 @@ export interface FixturePipelineResult {
 	provenance: Record<string, unknown>;
 	findings: readonly QualityFinding[];
 	passed: boolean;
+}
+
+export function resolveCaptionModelPath(
+	options: Pick<FixturePipelineOptions, 'whisperModelPath' | 'whisperModelPaths'>,
+	model: 'base' | 'small'
+): string | undefined {
+	return (
+		options.whisperModelPaths?.[model] ?? (model === 'base' ? options.whisperModelPath : undefined)
+	);
 }
 
 export class FixturePipelineError extends Error {
@@ -615,7 +626,7 @@ export async function runFixtureMediaPipeline(
 			const prepared = await prepareGeneratedCaptions({
 				ffmpegPath,
 				whisperPath: options.whisperPath ?? 'whisper-cli',
-				modelPath: options.whisperModelPath,
+				modelPath: resolveCaptionModelPath(options, renderPlan.captions.model),
 				fontFile: options.captionsFontFile,
 				fontFamily: options.captionsFontFamily ?? 'Inter',
 				rawPath: inputPath,

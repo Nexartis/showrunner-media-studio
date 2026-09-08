@@ -3,7 +3,6 @@
 		SAFE_AREA_GUIDES,
 		SHOW_FINISHING_PRESETS,
 		createShowFinishingProfile,
-		finishingRenderCapability,
 		finishingOverlayText,
 		normalizeFinishingProfile,
 		resolveOverlayTiming,
@@ -42,7 +41,6 @@
 	let selectedPreset = $state<ShowFinishingPresetId>('music-video');
 	const normalized = $derived(normalizeFinishingProfile(profile));
 	const guide = $derived(safeAreaGuide(normalized.safeArea));
-	const wasmCapability = $derived(finishingRenderCapability(normalized, 'wasm-ffmpeg'));
 	const previewAspect = $derived(
 		normalized.output!.preset === 'vertical'
 			? '9 / 16'
@@ -627,6 +625,21 @@
 							change((next) => (next.output!.autoCaptions = event.currentTarget.checked))}
 					/> Generate and burn captions</label
 				>
+				{#if normalized.output!.autoCaptions}
+					<label
+						>Caption model<select
+							value={normalized.output!.captionsModel}
+							onchange={(event) =>
+								change(
+									(next) =>
+										(next.output!.captionsModel = event.currentTarget.value as 'base' | 'small')
+								)}
+							><option value="base">Base — faster</option><option value="small"
+								>Small — higher quality</option
+							></select
+						></label
+					>
+				{/if}
 				<label class="check"
 					><input
 						type="checkbox"
@@ -637,10 +650,9 @@
 				>
 			</details>
 
-			<p class:warning={!wasmCapability.supported} class="capability-note">
-				Native sidecar: full fidelity · Browser renderer: {wasmCapability.supported
-					? 'compatible'
-					: wasmCapability.reasons.join(' · ')}
+			<p class="capability-note">
+				Release candidate renderer: supervised native sidecar. Caption jobs refuse before rendering
+				unless the selected Whisper model is configured locally.
 			</p>
 		</div>
 	</div>
@@ -876,9 +888,6 @@
 		margin-top: 0.55rem;
 		color: #c8c1d5;
 		font-size: 0.76rem;
-	}
-	.capability-note.warning {
-		color: #f2c879;
 	}
 	@media (max-width: 820px) {
 		.finishing-grid {

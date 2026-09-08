@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { ControlPlaneConflictError } from '$lib/server/local-sqlite/errors';
 import { createLocalSqliteControlPlaneStore } from '$lib/server/local-sqlite/node';
+import { resolveCaptionModelPath } from '$lib/server/local-sqlite/node-media';
 import { createDefaultFinishingProfile } from '$lib/finishing';
 
 const roots: string[] = [];
@@ -14,6 +15,30 @@ afterEach(() => {
 });
 
 describe('local measured media QC', () => {
+	it('routes each caption quality choice to its explicit model and preserves the legacy base path', () => {
+		expect(
+			resolveCaptionModelPath(
+				{
+					whisperModelPath: '/models/legacy-base.bin',
+					whisperModelPaths: {
+						base: '/models/base.bin',
+						small: '/models/small.bin'
+					}
+				},
+				'base'
+			)
+		).toBe('/models/base.bin');
+		expect(
+			resolveCaptionModelPath(
+				{ whisperModelPath: '/models/legacy-base.bin', whisperModelPaths: {} },
+				'base'
+			)
+		).toBe('/models/legacy-base.bin');
+		expect(
+			resolveCaptionModelPath({ whisperModelPath: '/models/legacy-base.bin' }, 'small')
+		).toBeUndefined();
+	});
+
 	it('fails closed when the measured raw fixture does not match the channel profile', async () => {
 		const root = mkdtempSync(join(tmpdir(), 'media-studio-qc-failure-'));
 		roots.push(root);
