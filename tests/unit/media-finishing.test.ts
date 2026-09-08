@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+	attributionContent,
 	canonicalFinishingSnapshot,
 	compileFinishingRenderPlan,
 	createDefaultFinishingProfile,
+	createShowFinishingProfile,
 	finishingRenderCapability,
 	normalizeFinishingProfile,
+	resolveOverlayTiming,
 	validateFinishingProfile
 } from '$lib/finishing';
 
@@ -99,6 +102,57 @@ describe('media finishing contract', () => {
 		expect(plan.overlays[0].endSeconds).toBe(8);
 		expect(plan.overlays[0].keyframes?.map((keyframe) => keyframe.timeSeconds)).toEqual([1, 5]);
 		expect(plan.captions).toEqual({ enabled: true, model: 'base' });
+	});
+
+	it('resolves end-relative timing against each source duration', () => {
+		expect(
+			resolveOverlayTiming(
+				{
+					startSeconds: 0,
+					startFromEndSeconds: 7,
+					endBeforeEndSeconds: 1,
+					fadeInSeconds: 0.5,
+					fadeOutSeconds: 0.5
+				},
+				30
+			)
+		).toEqual({
+			startSeconds: 23,
+			endSeconds: 29,
+			fadeInSeconds: 0.5,
+			fadeOutSeconds: 0.5
+		});
+	});
+
+	it('builds valid show presets and resolves editable attribution into the render plan', () => {
+		const profile = createShowFinishingProfile({
+			presetId: 'music-video',
+			durationSeconds: 30,
+			logoAssetId: 'asset-channel-mark'
+		});
+		expect(validateFinishingProfile(profile)).toEqual([]);
+		expect(profile.overlays).toHaveLength(3);
+		expect(
+			attributionContent(
+				{
+					title: 'Signal',
+					creator: 'AIMVS',
+					platform: 'IG:',
+					handles: '@aimvs'
+				},
+				'inline'
+			)
+		).toBe('Signal | AIMVS | IG: @aimvs');
+
+		const plan = compileFinishingRenderPlan({
+			profile,
+			durationSeconds: 30,
+			engine: 'native-ffmpeg'
+		});
+		const closing = plan.overlays.find((overlay) => overlay.id === 'aimvs-closing-credit');
+		expect(closing?.timing).toMatchObject({ startSeconds: 23, endSeconds: 30 });
+		expect(closing?.endSeconds).toBe(30);
+		expect(closing?.kind === 'text' ? closing.content : '').toContain('VIDEO TITLE');
 	});
 
 	it('reports browser-renderer limitations without silently degrading the plan', () => {

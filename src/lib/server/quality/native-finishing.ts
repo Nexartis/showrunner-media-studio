@@ -141,6 +141,13 @@ function textAlpha(overlay: ResolvedFinishingOverlay): string {
 	return `:alpha='${overlay.opacity === 1 ? transition : `${fmt(overlay.opacity)}*(${transition})`}'`;
 }
 
+function textPanel(overlay: ResolvedFinishingOverlay): string {
+	if (overlay.kind !== 'text') return '';
+	if (overlay.stylePreset === 'black-panel') return ':box=1:boxcolor=black@0.78:boxborderw=18';
+	if (overlay.stylePreset === 'lower-edge') return ':box=1:boxcolor=black@0.52:boxborderw=8';
+	return '';
+}
+
 function logoFade(overlay: ResolvedFinishingOverlay): string {
 	const filters: string[] = [];
 	if (overlay.timing.fadeInSeconds > 0)
@@ -243,7 +250,7 @@ export function compileNativeFinishingCommand(
 			stages.push(
 				`[${previous}]drawtext=fontfile=${escapeFilterPath(fontFile)}:` +
 					`text=${escapeDrawtext(overlay.content)}:fontsize=${fmt(overlay.fontSizePixels)}:` +
-					`fontcolor=${normalizedColor(overlay.color)}:x=${position(overlay, 'x', 'w', 'tw')}:` +
+					`fontcolor=${normalizedColor(overlay.color)}${textPanel(overlay)}:x=${position(overlay, 'x', 'w', 'tw')}:` +
 					`y=${position(overlay, 'y', 'h', 'th')}${textAlpha(overlay)}${enabled(overlay)}[${output}]`
 			);
 		}

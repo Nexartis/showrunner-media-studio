@@ -61,6 +61,7 @@ describe('native finishing adapter', () => {
 				fontSizePixels: 72,
 				color: '#ffffff',
 				align: 'center',
+				stylePreset: 'black-panel',
 				anchor: 'bottom-left',
 				margin: 0.08,
 				opacity: 1,
@@ -86,6 +87,7 @@ describe('native finishing adapter', () => {
 		expect(command.filterComplex).toContain('if(lt(t\\,6)');
 		expect(command.filterComplex).toContain('drawtext=fontfile=inter-700.ttf');
 		expect(command.filterComplex).toContain('text=AIMVS\\\\: 100%%');
+		expect(command.filterComplex).toContain('box=1:boxcolor=black@0.78:boxborderw=18');
 		expect(command.args).toContain('/media/channel-mark.png');
 	});
 

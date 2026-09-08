@@ -3,6 +3,10 @@ export type OverlayAnchor = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-r
 export interface OverlayTiming {
 	startSeconds: number;
 	endSeconds?: number;
+	/** Start this many seconds before the clip ends. Takes precedence over startSeconds. */
+	startFromEndSeconds?: number;
+	/** End this many seconds before the clip ends. Takes precedence over endSeconds. */
+	endBeforeEndSeconds?: number;
 	fadeInSeconds: number;
 	fadeOutSeconds: number;
 }
@@ -31,6 +35,16 @@ export interface LogoOverlay extends OverlayBase {
 	width: number;
 }
 
+export type AttributionLayout = 'stacked' | 'handle-only' | 'inline' | 'title-card';
+export type AttributionStylePreset = 'clean' | 'black-panel' | 'lower-edge';
+
+export interface AttributionFields {
+	title: string;
+	creator: string;
+	platform: string;
+	handles: string;
+}
+
 export interface TextOverlay extends OverlayBase {
 	kind: 'text';
 	content: string;
@@ -39,6 +53,10 @@ export interface TextOverlay extends OverlayBase {
 	fontSizePixels: number;
 	color: string;
 	align: 'left' | 'center' | 'right';
+	role?: 'attribution' | 'custom';
+	attribution?: AttributionFields;
+	attributionLayout?: AttributionLayout;
+	stylePreset?: AttributionStylePreset;
 }
 
 export type FinishingOverlay = LogoOverlay | TextOverlay;
@@ -102,12 +120,69 @@ export function normalizeFinishingProfile(profile: FinishingProfile): FinishingP
 		overlays: profile.overlays.map((overlay) => ({
 			...overlay,
 			timing: { ...overlay.timing },
+			...(overlay.kind === 'text' && overlay.attribution
+				? { attribution: { ...overlay.attribution } }
+				: {}),
 			...(overlay.keyframes
 				? { keyframes: overlay.keyframes.map((keyframe) => ({ ...keyframe })) }
 				: {})
 		})),
 		video: { ...profile.video },
 		output: { ...DEFAULT_FINISHING_OUTPUT, ...profile.output }
+	};
+}
+
+function platformHandle(fields: AttributionFields): string {
+	const platform = fields.platform.trim().replace(/:$/u, '');
+	const handles = fields.handles.trim();
+	return [platform ? `${platform}:` : '', handles].filter(Boolean).join(' ');
+}
+
+export function attributionContent(
+	fields: AttributionFields,
+	layout: AttributionLayout = 'stacked'
+): string {
+	if (layout === 'handle-only') return platformHandle(fields);
+	if (layout === 'inline') {
+		return [fields.title.trim(), fields.creator.trim(), platformHandle(fields)]
+			.filter(Boolean)
+			.join(' | ');
+	}
+	if (layout === 'title-card') {
+		return [fields.title.trim(), fields.creator.trim() ? `A film by ${fields.creator.trim()}` : '']
+			.filter(Boolean)
+			.join('\n');
+	}
+	return [fields.title.trim(), fields.creator.trim(), platformHandle(fields)]
+		.filter(Boolean)
+		.join('\n');
+}
+
+export function finishingOverlayText(overlay: TextOverlay): string {
+	return overlay.role === 'attribution' && overlay.attribution
+		? attributionContent(overlay.attribution, overlay.attributionLayout)
+		: overlay.content;
+}
+
+export function resolveOverlayTiming(
+	timing: OverlayTiming,
+	durationSeconds: number
+): OverlayTiming {
+	if (!Number.isFinite(durationSeconds) || durationSeconds <= 0)
+		throw new Error('finishing_duration_invalid');
+	const startSeconds =
+		timing.startFromEndSeconds === undefined
+			? timing.startSeconds
+			: Math.max(0, durationSeconds - timing.startFromEndSeconds);
+	const endSeconds =
+		timing.endBeforeEndSeconds === undefined
+			? (timing.endSeconds ?? durationSeconds)
+			: Math.max(startSeconds, durationSeconds - timing.endBeforeEndSeconds);
+	return {
+		startSeconds: Math.min(startSeconds, durationSeconds),
+		endSeconds: Math.min(endSeconds, durationSeconds),
+		fadeInSeconds: timing.fadeInSeconds,
+		fadeOutSeconds: timing.fadeOutSeconds
 	};
 }
 
@@ -147,14 +222,56 @@ export function validateFinishingProfile(profile: FinishingProfile): string[] {
 		if (!inRange(overlay.timing.startSeconds, 0, Number.MAX_SAFE_INTEGER))
 			errors.push(`overlay ${index}: invalid start time`);
 		if (
+			overlay.timing.startFromEndSeconds !== undefined &&
+			!inRange(overlay.timing.startFromEndSeconds, 0, Number.MAX_SAFE_INTEGER)
+		)
+			errors.push(`overlay ${index}: invalid start-from-end time`);
+		if (
+			overlay.timing.endBeforeEndSeconds !== undefined &&
+			!inRange(overlay.timing.endBeforeEndSeconds, 0, Number.MAX_SAFE_INTEGER)
+		)
+			errors.push(`overlay ${index}: invalid end-before-end time`);
+		if (overlay.timing.startFromEndSeconds !== undefined && overlay.timing.startSeconds !== 0)
+			errors.push(`overlay ${index}: start time must be 0 when start-from-end is set`);
+		if (overlay.timing.endBeforeEndSeconds !== undefined && overlay.timing.endSeconds !== undefined)
+			errors.push(`overlay ${index}: end time must be omitted when end-before-end is set`);
+		if (
+			overlay.timing.startFromEndSeconds !== undefined &&
+			overlay.timing.endBeforeEndSeconds !== undefined &&
+			overlay.timing.startFromEndSeconds <= overlay.timing.endBeforeEndSeconds
+		)
+			errors.push(`overlay ${index}: start-from-end must exceed end-before-end`);
+		if (
+			overlay.timing.startFromEndSeconds === undefined &&
 			overlay.timing.endSeconds !== undefined &&
 			overlay.timing.endSeconds < overlay.timing.startSeconds
 		)
 			errors.push(`overlay ${index}: end time precedes start time`);
 		if (overlay.kind === 'logo' && (!overlay.assetId.trim() || !inRange(overlay.width, 0.001, 1)))
 			errors.push(`overlay ${index}: invalid logo`);
-		if (overlay.kind === 'text' && (!overlay.content.trim() || overlay.fontSizePixels < 1))
-			errors.push(`overlay ${index}: invalid text`);
+		if (overlay.kind === 'text') {
+			if (!finishingOverlayText(overlay).trim() || overlay.fontSizePixels < 1)
+				errors.push(`overlay ${index}: invalid text`);
+			if (
+				overlay.attributionLayout !== undefined &&
+				!['stacked', 'handle-only', 'inline', 'title-card'].includes(overlay.attributionLayout)
+			)
+				errors.push(`overlay ${index}: attribution layout is invalid`);
+			if (
+				overlay.stylePreset !== undefined &&
+				!['clean', 'black-panel', 'lower-edge'].includes(overlay.stylePreset)
+			)
+				errors.push(`overlay ${index}: attribution style is invalid`);
+			if (overlay.role === 'attribution') {
+				if (!overlay.attribution) errors.push(`overlay ${index}: attribution fields are required`);
+				else {
+					if (!overlay.attribution.title.trim())
+						errors.push(`overlay ${index}: attribution title is required`);
+					if (!overlay.attribution.creator.trim())
+						errors.push(`overlay ${index}: attribution creator is required`);
+				}
+			}
+		}
 		for (const frame of overlay.keyframes ?? []) {
 			if (
 				!inRange(frame.timeSeconds, 0, Number.MAX_SAFE_INTEGER) ||

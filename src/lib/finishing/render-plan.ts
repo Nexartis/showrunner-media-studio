@@ -1,6 +1,8 @@
 import {
 	canonicalFinishingSnapshot,
+	finishingOverlayText,
 	normalizeFinishingProfile,
+	resolveOverlayTiming,
 	type FinishingEncoder,
 	type FinishingOverlay,
 	type FinishingOutputPreset,
@@ -77,16 +79,18 @@ export function compileFinishingRenderPlan(input: {
 		frame: { preset: profile.output!.preset, ...dimensions, fit: profile.output!.fit },
 		safeArea: safeAreaGuide(profile.safeArea),
 		video: { ...profile.video },
-		overlays: profile.overlays.map((overlay) => ({
-			...overlay,
-			endSeconds: Math.min(
-				overlay.timing.endSeconds ?? input.durationSeconds,
-				input.durationSeconds
-			),
-			keyframes: [...(overlay.keyframes ?? [])].sort(
-				(left, right) => left.timeSeconds - right.timeSeconds
-			)
-		})),
+		overlays: profile.overlays.map((overlay) => {
+			const timing = resolveOverlayTiming(overlay.timing, input.durationSeconds);
+			return {
+				...overlay,
+				...(overlay.kind === 'text' ? { content: finishingOverlayText(overlay) } : {}),
+				timing,
+				endSeconds: timing.endSeconds!,
+				keyframes: [...(overlay.keyframes ?? [])].sort(
+					(left, right) => left.timeSeconds - right.timeSeconds
+				)
+			};
+		}),
 		audio: { normalize: profile.output!.normalizeAudio },
 		captions: { enabled: profile.output!.autoCaptions, model: profile.output!.captionsModel },
 		encoder: profile.output!.encoder,

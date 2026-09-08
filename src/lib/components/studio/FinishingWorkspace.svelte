@@ -1,14 +1,22 @@
 <script lang="ts">
 	import {
 		SAFE_AREA_GUIDES,
+		SHOW_FINISHING_PRESETS,
+		createShowFinishingProfile,
 		finishingRenderCapability,
+		finishingOverlayText,
 		normalizeFinishingProfile,
+		resolveOverlayTiming,
 		safeAreaGuide,
 		safeAreaStyle,
+		type AttributionFields,
+		type AttributionLayout,
+		type AttributionStylePreset,
 		type FinishingOverlay,
 		type FinishingOutputPreset,
 		type FinishingProfile,
 		type LogoOverlay,
+		type ShowFinishingPresetId,
 		type TextOverlay
 	} from '$lib/finishing';
 
@@ -31,6 +39,7 @@
 	} = $props();
 
 	let playhead = $state(0);
+	let selectedPreset = $state<ShowFinishingPresetId>('music-video');
 	const normalized = $derived(normalizeFinishingProfile(profile));
 	const guide = $derived(safeAreaGuide(normalized.safeArea));
 	const wasmCapability = $derived(finishingRenderCapability(normalized, 'wasm-ffmpeg'));
@@ -73,6 +82,48 @@
 		change((next) => next.overlays.push(overlay));
 	}
 
+	function addAttribution(): void {
+		const overlay: TextOverlay = {
+			kind: 'text',
+			id: `attribution-${Date.now()}`,
+			role: 'attribution',
+			content: '',
+			attribution: {
+				title: 'VIDEO TITLE',
+				creator: 'Creator name',
+				platform: 'IG',
+				handles: '@socialmediahandle'
+			},
+			attributionLayout: 'stacked',
+			stylePreset: 'black-panel',
+			fontFamily: 'Inter',
+			fontWeight: 700,
+			fontSizePixels: 54,
+			color: '#ffffff',
+			align: 'left',
+			anchor: 'bottom-left',
+			margin: 0.045,
+			opacity: 1,
+			timing: {
+				startSeconds: 0,
+				endSeconds: durationSeconds,
+				fadeInSeconds: 0.5,
+				fadeOutSeconds: 0.5
+			}
+		};
+		change((next) => next.overlays.push(overlay));
+	}
+
+	function applyShowPreset(): void {
+		onchange(
+			createShowFinishingProfile({
+				presetId: selectedPreset,
+				durationSeconds,
+				...(logoAssets[0]?.assetId ? { logoAssetId: logoAssets[0].assetId } : {})
+			})
+		);
+	}
+
 	function addLogo(asset: LogoAsset): void {
 		const overlay: LogoOverlay = {
 			kind: 'logo',
@@ -112,11 +163,42 @@
 		});
 	}
 
+	function updateAttribution(id: string, field: keyof AttributionFields, value: string): void {
+		updateOverlay(id, (overlay) => {
+			if (overlay.kind !== 'text' || !overlay.attribution) return;
+			overlay.attribution = { ...overlay.attribution, [field]: value };
+		});
+	}
+
+	function setTimingMode(id: string, mode: 'start' | 'end'): void {
+		updateOverlay(id, (overlay) => {
+			const resolved = resolveOverlayTiming(overlay.timing, durationSeconds);
+			overlay.timing =
+				mode === 'end'
+					? {
+							startSeconds: 0,
+							startFromEndSeconds: Math.max(0.1, durationSeconds - resolved.startSeconds),
+							endBeforeEndSeconds: Math.max(
+								0,
+								durationSeconds - (resolved.endSeconds ?? durationSeconds)
+							),
+							fadeInSeconds: resolved.fadeInSeconds,
+							fadeOutSeconds: resolved.fadeOutSeconds
+						}
+					: resolved;
+		});
+	}
+
 	function overlayVisible(overlay: FinishingOverlay): boolean {
-		return (
-			playhead >= overlay.timing.startSeconds &&
-			playhead <= (overlay.timing.endSeconds ?? durationSeconds)
-		);
+		const timing = resolveOverlayTiming(overlay.timing, durationSeconds);
+		return playhead >= timing.startSeconds && playhead <= (timing.endSeconds ?? durationSeconds);
+	}
+
+	function timingLabel(overlay: FinishingOverlay): string {
+		if (overlay.timing.startFromEndSeconds !== undefined)
+			return `Final ${overlay.timing.startFromEndSeconds}s`;
+		const timing = resolveOverlayTiming(overlay.timing, durationSeconds);
+		return `${timing.startSeconds}s–${timing.endSeconds ?? durationSeconds}s`;
 	}
 
 	function overlayStyle(overlay: FinishingOverlay): string {
@@ -176,11 +258,17 @@
 				{/if}
 				{#each normalized.overlays as overlay (overlay.id)}
 					{#if overlayVisible(overlay)}
-						<div class:logo={overlay.kind === 'logo'} class="overlay" style={overlayStyle(overlay)}>
+						<div
+							class:logo={overlay.kind === 'logo'}
+							class:panel={overlay.kind === 'text' && overlay.stylePreset === 'black-panel'}
+							class:lower-edge={overlay.kind === 'text' && overlay.stylePreset === 'lower-edge'}
+							class="overlay"
+							style={overlayStyle(overlay)}
+						>
 							{#if overlay.kind === 'text'}
 								<span
 									style={`font-family:${overlay.fontFamily};font-size:${Math.max(11, overlay.fontSizePixels / 3)}px;color:${overlay.color};font-weight:${overlay.fontWeight};text-align:${overlay.align}`}
-									>{overlay.content}</span
+									>{finishingOverlayText(overlay)}</span
 								>
 							{:else if logoPreview(overlay.assetId)}
 								<img
@@ -238,8 +326,26 @@
 				</label>
 			</div>
 
+			<div class="preset-row">
+				<label
+					>Show preset
+					<select
+						value={selectedPreset}
+						onchange={(event) =>
+							(selectedPreset = event.currentTarget.value as ShowFinishingPresetId)}
+					>
+						{#each SHOW_FINISHING_PRESETS as preset (preset.id)}
+							<option value={preset.id}>{preset.name}</option>
+						{/each}
+					</select>
+				</label>
+				<button type="button" onclick={applyShowPreset}>Apply preset</button>
+				<p>{SHOW_FINISHING_PRESETS.find((preset) => preset.id === selectedPreset)?.description}</p>
+			</div>
+
 			<div class="action-row">
 				<button type="button" onclick={addText}>+ Text layer</button>
+				<button type="button" onclick={addAttribution}>+ Attribution</button>
 				{#each logoAssets as asset (asset.assetId)}<button
 						type="button"
 						onclick={() => addLogo(asset)}>+ {asset.name}</button
@@ -250,22 +356,81 @@
 				{#each normalized.overlays as overlay (overlay.id)}
 					<details open>
 						<summary
-							><strong>{overlay.kind === 'text' ? overlay.content || 'Text' : 'Logo'}</strong><span
-								>{overlay.timing.startSeconds}s–{overlay.timing.endSeconds ??
-									durationSeconds}s</span
-							></summary
+							><strong
+								>{overlay.kind === 'text'
+									? finishingOverlayText(overlay) || 'Text'
+									: 'Logo'}</strong
+							><span>{timingLabel(overlay)}</span></summary
 						>
 						<div class="layer-fields">
 							{#if overlay.kind === 'text'}
-								<label class="wide"
-									>Text<input
-										value={overlay.content}
-										oninput={(event) =>
-											updateOverlay(overlay.id, (item) => {
-												if (item.kind === 'text') item.content = event.currentTarget.value;
-											})}
-									/></label
-								>
+								{#if overlay.role === 'attribution' && overlay.attribution}
+									<label
+										>Attribution style<select
+											value={overlay.stylePreset ?? 'clean'}
+											onchange={(event) =>
+												updateOverlay(overlay.id, (item) => {
+													if (item.kind === 'text')
+														item.stylePreset = event.currentTarget.value as AttributionStylePreset;
+												})}
+											><option value="clean">Clean</option><option value="black-panel"
+												>Black panel</option
+											><option value="lower-edge">Lower edge</option></select
+										></label
+									>
+									<label
+										>Layout<select
+											value={overlay.attributionLayout ?? 'stacked'}
+											onchange={(event) =>
+												updateOverlay(overlay.id, (item) => {
+													if (item.kind === 'text')
+														item.attributionLayout = event.currentTarget.value as AttributionLayout;
+												})}
+											><option value="stacked">Stacked</option><option value="inline">Inline</option
+											><option value="handle-only">Handle only</option><option value="title-card"
+												>Title card</option
+											></select
+										></label
+									>
+									<label class="wide"
+										>Video title<input
+											value={overlay.attribution.title}
+											oninput={(event) =>
+												updateAttribution(overlay.id, 'title', event.currentTarget.value)}
+										/></label
+									>
+									<label
+										>Creator<input
+											value={overlay.attribution.creator}
+											oninput={(event) =>
+												updateAttribution(overlay.id, 'creator', event.currentTarget.value)}
+										/></label
+									>
+									<label
+										>Platform<input
+											value={overlay.attribution.platform}
+											oninput={(event) =>
+												updateAttribution(overlay.id, 'platform', event.currentTarget.value)}
+										/></label
+									>
+									<label class="wide"
+										>Handles<input
+											value={overlay.attribution.handles}
+											oninput={(event) =>
+												updateAttribution(overlay.id, 'handles', event.currentTarget.value)}
+										/></label
+									>
+								{:else}
+									<label class="wide"
+										>Text<input
+											value={overlay.content}
+											oninput={(event) =>
+												updateOverlay(overlay.id, (item) => {
+													if (item.kind === 'text') item.content = event.currentTarget.value;
+												})}
+										/></label
+									>
+								{/if}
 								<label
 									>Size<input
 										type="number"
@@ -321,33 +486,73 @@
 								/></label
 							>
 							<label
-								>Start<input
-									type="number"
-									min="0"
-									max={durationSeconds}
-									step="0.1"
-									value={overlay.timing.startSeconds}
-									oninput={(event) =>
-										updateOverlay(
-											overlay.id,
-											(item) => (item.timing.startSeconds = Number(event.currentTarget.value))
-										)}
-								/></label
+								>Timing from<select
+									value={overlay.timing.startFromEndSeconds === undefined ? 'start' : 'end'}
+									onchange={(event) =>
+										setTimingMode(overlay.id, event.currentTarget.value as 'start' | 'end')}
+									><option value="start">Start of video</option><option value="end"
+										>End of video</option
+									></select
+								></label
 							>
-							<label
-								>End<input
-									type="number"
-									min="0"
-									max={durationSeconds}
-									step="0.1"
-									value={overlay.timing.endSeconds ?? durationSeconds}
-									oninput={(event) =>
-										updateOverlay(
-											overlay.id,
-											(item) => (item.timing.endSeconds = Number(event.currentTarget.value))
-										)}
-								/></label
-							>
+							{#if overlay.timing.startFromEndSeconds !== undefined}
+								<label
+									>Starts before end<input
+										type="number"
+										min="0.1"
+										step="0.1"
+										value={overlay.timing.startFromEndSeconds}
+										oninput={(event) =>
+											updateOverlay(
+												overlay.id,
+												(item) =>
+													(item.timing.startFromEndSeconds = Number(event.currentTarget.value))
+											)}
+									/></label
+								>
+								<label
+									>Ends before end<input
+										type="number"
+										min="0"
+										step="0.1"
+										value={overlay.timing.endBeforeEndSeconds ?? 0}
+										oninput={(event) =>
+											updateOverlay(overlay.id, (item) => {
+												item.timing.endBeforeEndSeconds = Number(event.currentTarget.value);
+												delete item.timing.endSeconds;
+											})}
+									/></label
+								>
+							{:else}
+								<label
+									>Start<input
+										type="number"
+										min="0"
+										max={durationSeconds}
+										step="0.1"
+										value={overlay.timing.startSeconds}
+										oninput={(event) =>
+											updateOverlay(
+												overlay.id,
+												(item) => (item.timing.startSeconds = Number(event.currentTarget.value))
+											)}
+									/></label
+								>
+								<label
+									>End<input
+										type="number"
+										min="0"
+										max={durationSeconds}
+										step="0.1"
+										value={overlay.timing.endSeconds ?? durationSeconds}
+										oninput={(event) =>
+											updateOverlay(
+												overlay.id,
+												(item) => (item.timing.endSeconds = Number(event.currentTarget.value))
+											)}
+									/></label
+								>
+							{/if}
 						</div>
 						<div class="layer-actions">
 							<button type="button" onclick={() => addKeyframe(overlay.id)}
@@ -508,6 +713,15 @@
 		z-index: 2;
 		white-space: pre-wrap;
 	}
+	.overlay.panel {
+		padding: 0.5rem 0.65rem;
+		border-radius: 7px;
+		background: rgba(0, 0, 0, 0.78);
+	}
+	.overlay.lower-edge {
+		padding: 0.25rem 0.45rem;
+		background: rgba(0, 0, 0, 0.52);
+	}
 	.overlay img {
 		display: block;
 		max-width: 100%;
@@ -588,6 +802,28 @@
 	.action-row {
 		justify-content: flex-start;
 		flex-wrap: wrap;
+	}
+	.preset-row {
+		display: grid;
+		grid-template-columns: minmax(180px, 1fr) auto;
+		gap: 0.55rem 0.75rem;
+		align-items: end;
+		padding: 0.75rem;
+		border: 1px solid rgba(169, 140, 255, 0.22);
+		border-radius: 11px;
+		background: rgba(124, 77, 255, 0.07);
+	}
+	.preset-row label {
+		display: grid;
+		gap: 0.3rem;
+		color: #c8c1d5;
+		font-size: 0.72rem;
+	}
+	.preset-row p {
+		grid-column: 1 / -1;
+		margin: 0;
+		color: #9f96ae;
+		font-size: 0.7rem;
 	}
 	.layers {
 		display: grid;
