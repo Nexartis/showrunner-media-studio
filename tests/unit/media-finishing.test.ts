@@ -36,6 +36,32 @@ describe('media finishing contract', () => {
 		]);
 	});
 
+	it('rejects non-finite end times and invalid fade durations', () => {
+		const profile = createDefaultFinishingProfile();
+		profile.overlays.push({
+			kind: 'logo',
+			id: 'invalid-timing',
+			assetId: 'asset-mark',
+			anchor: 'top-right',
+			margin: 0.1,
+			opacity: 1,
+			width: 0.15,
+			timing: {
+				startSeconds: 0,
+				endSeconds: Number.POSITIVE_INFINITY,
+				fadeInSeconds: Number.NaN,
+				fadeOutSeconds: -1
+			}
+		});
+
+		expect(validateFinishingProfile(profile)).toEqual([
+			'overlay 0: invalid end time',
+			'overlay 0: invalid fade-in duration',
+			'overlay 0: invalid fade-out duration'
+		]);
+		expect(() => canonicalFinishingSnapshot(profile)).toThrow(/invalid end time/);
+	});
+
 	it('canonicalizes equivalent profiles for approval and receipt hashing', () => {
 		const profile = createDefaultFinishingProfile();
 		const reordered = {

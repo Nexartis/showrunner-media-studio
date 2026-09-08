@@ -222,6 +222,15 @@ export function validateFinishingProfile(profile: FinishingProfile): string[] {
 		if (!inRange(overlay.timing.startSeconds, 0, Number.MAX_SAFE_INTEGER))
 			errors.push(`overlay ${index}: invalid start time`);
 		if (
+			overlay.timing.endSeconds !== undefined &&
+			!inRange(overlay.timing.endSeconds, 0, Number.MAX_SAFE_INTEGER)
+		)
+			errors.push(`overlay ${index}: invalid end time`);
+		if (!inRange(overlay.timing.fadeInSeconds, 0, Number.MAX_SAFE_INTEGER))
+			errors.push(`overlay ${index}: invalid fade-in duration`);
+		if (!inRange(overlay.timing.fadeOutSeconds, 0, Number.MAX_SAFE_INTEGER))
+			errors.push(`overlay ${index}: invalid fade-out duration`);
+		if (
 			overlay.timing.startFromEndSeconds !== undefined &&
 			!inRange(overlay.timing.startFromEndSeconds, 0, Number.MAX_SAFE_INTEGER)
 		)
