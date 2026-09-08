@@ -20,3 +20,10 @@ One AIMVS Media Studio creates bumpers and micro-dramas, applies reusable channe
 - Preview geometry and rendered placement agree for landscape and vertical outputs.
 - QC measures the post-finishing artifact; approval and RIC receipts bind its digest.
 - Every donor capability is mapped to a tested destination before the donor repository is marked retired and archived.
+
+## Implemented evidence
+
+- The persisted v1 finishing profile now normalizes legacy drafts onto explicit delivery defaults without changing their canonical approval snapshot.
+- The editor exposes one finishing workspace in both focused and production-console modes: platform safe-area guides, logo and text layers, timing, motion keyframes, output framing, filters, audio normalization, captions, and renderer capability status.
+- `aimvs-media-render-plan/v1` compiles the profile into deterministic frame, overlay, audio, caption, encoder, metadata, and safe-area instructions. Unsupported browser/Wasm combinations refuse with named reasons; they are never silently reduced.
+- Finishing state is part of draft persistence and the creative approval fingerprint, so any finishing edit revokes prior approval before generation.

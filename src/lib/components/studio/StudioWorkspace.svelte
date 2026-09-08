@@ -6,6 +6,11 @@
 
 	import { Badge, Button } from '$lib/components/ui';
 	import {
+		createDefaultFinishingProfile,
+		normalizeFinishingProfile,
+		type FinishingProfile
+	} from '$lib/finishing';
+	import {
 		StudioCollaborationController,
 		type StudioCollaborationState,
 		type StudioProposalField
@@ -23,6 +28,7 @@
 		type StudioReferenceUse
 	} from '$lib/local';
 	import GenerationStatus from './GenerationStatus.svelte';
+	import FinishingWorkspace from './FinishingWorkspace.svelte';
 	import {
 		composeStudioPrompt,
 		MAX_STUDIO_DURATION_SECONDS,
@@ -37,7 +43,7 @@
 		type StudioGenerationMode
 	} from './generation-mode';
 
-	type Section = 'brief' | 'direction' | 'references';
+	type Section = 'brief' | 'direction' | 'references' | 'finishing';
 	type SaveState = 'loading' | 'saved' | 'saving' | 'error';
 	type ReviewState = 'not_started' | 'approved' | 'rejected';
 	type HandoffState = 'not_ready' | 'ready' | 'sending' | 'visible' | 'error';
@@ -66,6 +72,7 @@
 			continuityNotes: value.continuityNotes ?? '',
 			clipSequence: value.clipSequence ?? [{ id: value.id, clipNumber, title: value.projectName }],
 			durationSeconds: projectKind === 'micro_drama' ? 30 : value.durationSeconds,
+			finishing: normalizeFinishingProfile(value.finishing ?? createDefaultFinishingProfile()),
 			references: value.references.map((reference) => ({
 				...reference,
 				use: reference.use ?? (reference.kind === 'image' ? 'style' : 'other')
@@ -143,6 +150,7 @@
 				episodeId: draft.episodeId,
 				clipNumber: draft.clipNumber,
 				continuityNotes: draft.continuityNotes,
+				finishing: draft.finishing,
 				references: draft.references
 					.map((reference) => ({
 						id: reference.id,
@@ -234,8 +242,16 @@
 			resolution: value.resolution,
 			aspectRatio: value.aspectRatio,
 			durationSeconds: value.durationSeconds,
-			references: value.references
+			references: value.references,
+			finishing: value.finishing
 		});
+	}
+
+	function setFinishingProfile(profile: FinishingProfile): void {
+		draft.finishing = normalizeFinishingProfile(profile);
+		spendApproved = false;
+		spendApprovalFingerprint = '';
+		announcement = 'Finishing changed. Review and approve the exact request again.';
 	}
 
 	function errorMessage(value: unknown): string {
@@ -1334,6 +1350,22 @@
 					{/if}
 				</section>
 
+				<FinishingWorkspace
+					profile={draft.finishing ?? createDefaultFinishingProfile()}
+					durationSeconds={draft.durationSeconds}
+					logoAssets={draft.references
+						.filter(
+							(reference) =>
+								reference.kind === 'image' && reference.use === 'logo' && reference.assetId
+						)
+						.map((reference) => ({
+							assetId: reference.assetId!,
+							name: reference.name,
+							previewUrl: reference.previewUrl
+						}))}
+					onchange={setFinishingProfile}
+				/>
+
 				<details class="direction-drawer">
 					<summary
 						><span
@@ -1729,6 +1761,13 @@
 							aria-selected={section === 'references'}
 							>Rights <span>{draft.references.length}</span></button
 						>
+						<button
+							class:active={section === 'finishing'}
+							onclick={() => (section = 'finishing')}
+							role="tab"
+							aria-selected={section === 'finishing'}
+							>Finish <span>{draft.finishing?.overlays.length ?? 0}</span></button
+						>
 					</div>
 
 					{#if section === 'brief'}
@@ -1932,7 +1971,7 @@
 								</div>
 							{/if}
 						</div>
-					{:else}
+					{:else if section === 'references'}
 						<div class="reference-stack" role="tabpanel">
 							{#each draft.references as reference (reference.id)}
 								<article class="reference-card">
@@ -1981,6 +2020,22 @@
 								>+ Add reference slot</Button
 							>
 						</div>
+					{:else}
+						<FinishingWorkspace
+							profile={draft.finishing ?? createDefaultFinishingProfile()}
+							durationSeconds={draft.durationSeconds}
+							logoAssets={draft.references
+								.filter(
+									(reference) =>
+										reference.kind === 'image' && reference.use === 'logo' && reference.assetId
+								)
+								.map((reference) => ({
+									assetId: reference.assetId!,
+									name: reference.name,
+									previewUrl: reference.previewUrl
+								}))}
+							onchange={setFinishingProfile}
+						/>
 					{/if}
 				</section>
 

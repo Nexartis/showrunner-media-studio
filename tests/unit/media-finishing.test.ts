@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
 	canonicalFinishingSnapshot,
+	compileFinishingRenderPlan,
 	createDefaultFinishingProfile,
+	finishingRenderCapability,
+	normalizeFinishingProfile,
 	validateFinishingProfile
 } from '$lib/finishing';
 
@@ -41,5 +44,72 @@ describe('media finishing contract', () => {
 			safeArea: profile.safeArea
 		};
 		expect(canonicalFinishingSnapshot(profile)).toBe(canonicalFinishingSnapshot(reordered));
+	});
+
+	it('normalizes legacy v1 drafts to the explicit delivery defaults', () => {
+		const profile = createDefaultFinishingProfile();
+		delete profile.output;
+
+		expect(normalizeFinishingProfile(profile).output).toEqual({
+			preset: 'source',
+			fit: 'pad',
+			normalizeAudio: false,
+			autoCaptions: false,
+			captionsModel: 'base',
+			encoder: 'software-h264'
+		});
+		expect(canonicalFinishingSnapshot(profile)).toBe(
+			canonicalFinishingSnapshot(createDefaultFinishingProfile())
+		);
+	});
+
+	it('compiles a deterministic native plan and orders motion keyframes', () => {
+		const profile = createDefaultFinishingProfile();
+		profile.output = {
+			...profile.output!,
+			preset: 'vertical',
+			autoCaptions: true,
+			normalizeAudio: true
+		};
+		profile.overlays.push({
+			kind: 'text',
+			id: 'title',
+			content: 'AIMVS',
+			fontFamily: 'Inter',
+			fontWeight: 700,
+			fontSizePixels: 72,
+			color: '#ffffff',
+			align: 'center',
+			anchor: 'center',
+			margin: 0.1,
+			opacity: 1,
+			timing: { startSeconds: 1, fadeInSeconds: 0.25, fadeOutSeconds: 0.25 },
+			keyframes: [
+				{ timeSeconds: 5, x: 0.6, y: 0.5 },
+				{ timeSeconds: 1, x: 0.4, y: 0.5 }
+			]
+		});
+
+		const plan = compileFinishingRenderPlan({
+			profile,
+			durationSeconds: 8,
+			engine: 'native-ffmpeg'
+		});
+		expect(plan.frame).toEqual({ preset: 'vertical', width: 1080, height: 1920, fit: 'pad' });
+		expect(plan.overlays[0].endSeconds).toBe(8);
+		expect(plan.overlays[0].keyframes?.map((keyframe) => keyframe.timeSeconds)).toEqual([1, 5]);
+		expect(plan.captions).toEqual({ enabled: true, model: 'base' });
+	});
+
+	it('reports browser-renderer limitations without silently degrading the plan', () => {
+		const profile = createDefaultFinishingProfile();
+		profile.output = { ...profile.output!, autoCaptions: true, fit: 'blur' };
+		const capability = finishingRenderCapability(profile, 'wasm-ffmpeg');
+
+		expect(capability.supported).toBe(false);
+		expect(capability.reasons).toContain('automatic captions require the native sidecar');
+		expect(() =>
+			compileFinishingRenderPlan({ profile, durationSeconds: 8, engine: 'wasm-ffmpeg' })
+		).toThrow(/finishing_engine_unsupported/);
 	});
 });

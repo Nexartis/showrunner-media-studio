@@ -1,0 +1,650 @@
+<script lang="ts">
+	import {
+		SAFE_AREA_GUIDES,
+		finishingRenderCapability,
+		normalizeFinishingProfile,
+		safeAreaGuide,
+		safeAreaStyle,
+		type FinishingOverlay,
+		type FinishingOutputPreset,
+		type FinishingProfile,
+		type LogoOverlay,
+		type TextOverlay
+	} from '$lib/finishing';
+
+	interface LogoAsset {
+		assetId: string;
+		name: string;
+		previewUrl?: string;
+	}
+
+	let {
+		profile,
+		durationSeconds,
+		logoAssets = [],
+		onchange
+	}: {
+		profile: FinishingProfile;
+		durationSeconds: number;
+		logoAssets?: LogoAsset[];
+		onchange: (profile: FinishingProfile) => void;
+	} = $props();
+
+	let playhead = $state(0);
+	const normalized = $derived(normalizeFinishingProfile(profile));
+	const guide = $derived(safeAreaGuide(normalized.safeArea));
+	const wasmCapability = $derived(finishingRenderCapability(normalized, 'wasm-ffmpeg'));
+	const previewAspect = $derived(
+		normalized.output!.preset === 'vertical'
+			? '9 / 16'
+			: normalized.output!.preset === 'square'
+				? '1 / 1'
+				: '16 / 9'
+	);
+
+	function change(mutator: (next: FinishingProfile) => void): void {
+		const next = normalizeFinishingProfile(
+			JSON.parse(JSON.stringify(normalized)) as FinishingProfile
+		);
+		mutator(next);
+		onchange(next);
+	}
+
+	function addText(): void {
+		const overlay: TextOverlay = {
+			kind: 'text',
+			id: `text-${Date.now()}`,
+			content: 'THE AI MUSIC VIDEO SHOW',
+			fontFamily: 'Inter',
+			fontWeight: 700,
+			fontSizePixels: 52,
+			color: '#ffffff',
+			align: 'center',
+			anchor: 'bottom-left',
+			margin: 0.08,
+			opacity: 1,
+			timing: {
+				startSeconds: 0,
+				endSeconds: durationSeconds,
+				fadeInSeconds: 0.25,
+				fadeOutSeconds: 0.25
+			}
+		};
+		change((next) => next.overlays.push(overlay));
+	}
+
+	function addLogo(asset: LogoAsset): void {
+		const overlay: LogoOverlay = {
+			kind: 'logo',
+			id: `logo-${Date.now()}`,
+			assetId: asset.assetId,
+			width: 0.18,
+			anchor: 'top-right',
+			margin: 0.06,
+			opacity: 1,
+			timing: {
+				startSeconds: 0,
+				endSeconds: durationSeconds,
+				fadeInSeconds: 0.2,
+				fadeOutSeconds: 0.2
+			}
+		};
+		change((next) => next.overlays.push(overlay));
+	}
+
+	function updateOverlay(id: string, update: (overlay: FinishingOverlay) => void): void {
+		change((next) => {
+			const overlay = next.overlays.find((item) => item.id === id);
+			if (overlay) update(overlay);
+		});
+	}
+
+	function removeOverlay(id: string): void {
+		change((next) => (next.overlays = next.overlays.filter((overlay) => overlay.id !== id)));
+	}
+
+	function addKeyframe(id: string): void {
+		updateOverlay(id, (overlay) => {
+			overlay.keyframes = [
+				...(overlay.keyframes ?? []).filter((keyframe) => keyframe.timeSeconds !== playhead),
+				{ timeSeconds: playhead, x: overlay.x ?? 0.5, y: overlay.y ?? 0.5 }
+			].sort((left, right) => left.timeSeconds - right.timeSeconds);
+		});
+	}
+
+	function overlayVisible(overlay: FinishingOverlay): boolean {
+		return (
+			playhead >= overlay.timing.startSeconds &&
+			playhead <= (overlay.timing.endSeconds ?? durationSeconds)
+		);
+	}
+
+	function overlayStyle(overlay: FinishingOverlay): string {
+		const x =
+			overlay.x ??
+			(overlay.anchor.includes('left')
+				? overlay.margin
+				: overlay.anchor.includes('right')
+					? 1 - overlay.margin
+					: 0.5);
+		const y =
+			overlay.y ??
+			(overlay.anchor.includes('top')
+				? overlay.margin
+				: overlay.anchor.includes('bottom')
+					? 1 - overlay.margin
+					: 0.5);
+		const translateX = overlay.anchor.includes('left')
+			? '0%'
+			: overlay.anchor.includes('right')
+				? '-100%'
+				: '-50%';
+		const translateY = overlay.anchor.includes('top')
+			? '0%'
+			: overlay.anchor.includes('bottom')
+				? '-100%'
+				: '-50%';
+		return `left:${x * 100}%;top:${y * 100}%;opacity:${overlay.opacity};transform:translate(${translateX},${translateY}) rotate(${overlay.rotationDegrees ?? 0}deg)`;
+	}
+
+	function logoPreview(assetId: string): string | undefined {
+		return logoAssets.find((asset) => asset.assetId === assetId)?.previewUrl;
+	}
+</script>
+
+<section class="finishing-workspace" aria-labelledby="finishing-title">
+	<div class="finishing-heading">
+		<div>
+			<span>FINISHING</span>
+			<h2 id="finishing-title">Brand, label & deliver</h2>
+			<p>Place approved artwork and type, then lock the delivery treatment.</p>
+		</div>
+		<strong>{normalized.overlays.length} layer{normalized.overlays.length === 1 ? '' : 's'}</strong>
+	</div>
+
+	<div class="finishing-grid">
+		<div class="preview-column">
+			<div class="finishing-preview" style:aspect-ratio={previewAspect}>
+				<div class="preview-signal" aria-hidden="true"></div>
+				{#if normalized.safeArea !== 'none'}
+					<div class="safe-area" style={safeAreaStyle(guide)} aria-label={guide.label}></div>
+				{/if}
+				{#each normalized.overlays as overlay (overlay.id)}
+					{#if overlayVisible(overlay)}
+						<div class:logo={overlay.kind === 'logo'} class="overlay" style={overlayStyle(overlay)}>
+							{#if overlay.kind === 'text'}
+								<span
+									style={`font-family:${overlay.fontFamily};font-size:${Math.max(11, overlay.fontSizePixels / 3)}px;color:${overlay.color};font-weight:${overlay.fontWeight};text-align:${overlay.align}`}
+									>{overlay.content}</span
+								>
+							{:else if logoPreview(overlay.assetId)}
+								<img
+									src={logoPreview(overlay.assetId)}
+									alt=""
+									style={`width:${Math.max(48, overlay.width * 520)}px`}
+								/>
+							{:else}
+								<span class="logo-chip">LOGO · {overlay.assetId}</span>
+							{/if}
+						</div>
+					{/if}
+				{/each}
+				<div class="preview-caption">
+					<span>{guide.label}</span><span>{playhead.toFixed(1)}s / {durationSeconds}s</span>
+				</div>
+			</div>
+			<label class="timeline">
+				<span>Playhead</span>
+				<input type="range" min="0" max={durationSeconds} step="0.1" bind:value={playhead} />
+			</label>
+			<p class="guide-note">{guide.note}</p>
+		</div>
+
+		<div class="finishing-controls">
+			<div class="control-row">
+				<label
+					>Delivery frame
+					<select
+						value={normalized.output!.preset}
+						onchange={(event) =>
+							change(
+								(next) => (next.output!.preset = event.currentTarget.value as FinishingOutputPreset)
+							)}
+					>
+						<option value="source">Keep source</option><option value="landscape">1920 × 1080</option
+						><option value="vertical">1080 × 1920</option><option value="square">1080 × 1080</option
+						>
+					</select>
+				</label>
+				<label
+					>Safe-area guide
+					<select
+						value={normalized.safeArea}
+						onchange={(event) =>
+							change(
+								(next) =>
+									(next.safeArea = event.currentTarget.value as FinishingProfile['safeArea'])
+							)}
+					>
+						{#each SAFE_AREA_GUIDES as option (option.id)}<option value={option.id}
+								>{option.label}</option
+							>{/each}
+					</select>
+				</label>
+			</div>
+
+			<div class="action-row">
+				<button type="button" onclick={addText}>+ Text layer</button>
+				{#each logoAssets as asset (asset.assetId)}<button
+						type="button"
+						onclick={() => addLogo(asset)}>+ {asset.name}</button
+					>{/each}
+			</div>
+
+			<div class="layers">
+				{#each normalized.overlays as overlay (overlay.id)}
+					<details open>
+						<summary
+							><strong>{overlay.kind === 'text' ? overlay.content || 'Text' : 'Logo'}</strong><span
+								>{overlay.timing.startSeconds}s–{overlay.timing.endSeconds ??
+									durationSeconds}s</span
+							></summary
+						>
+						<div class="layer-fields">
+							{#if overlay.kind === 'text'}
+								<label class="wide"
+									>Text<input
+										value={overlay.content}
+										oninput={(event) =>
+											updateOverlay(overlay.id, (item) => {
+												if (item.kind === 'text') item.content = event.currentTarget.value;
+											})}
+									/></label
+								>
+								<label
+									>Size<input
+										type="number"
+										min="8"
+										max="300"
+										value={overlay.fontSizePixels}
+										oninput={(event) =>
+											updateOverlay(overlay.id, (item) => {
+												if (item.kind === 'text')
+													item.fontSizePixels = Number(event.currentTarget.value);
+											})}
+									/></label
+								>
+								<label
+									>Color<input
+										type="color"
+										value={overlay.color}
+										oninput={(event) =>
+											updateOverlay(overlay.id, (item) => {
+												if (item.kind === 'text') item.color = event.currentTarget.value;
+											})}
+									/></label
+								>
+							{/if}
+							<label
+								>Position<select
+									value={overlay.anchor}
+									onchange={(event) =>
+										updateOverlay(
+											overlay.id,
+											(item) =>
+												(item.anchor = event.currentTarget.value as FinishingOverlay['anchor'])
+										)}
+									><option value="top-left">Top left</option><option value="top-right"
+										>Top right</option
+									><option value="center">Center</option><option value="bottom-left"
+										>Bottom left</option
+									><option value="bottom-right">Bottom right</option></select
+								></label
+							>
+							<label
+								>Opacity<input
+									type="range"
+									min="0"
+									max="1"
+									step="0.05"
+									value={overlay.opacity}
+									oninput={(event) =>
+										updateOverlay(
+											overlay.id,
+											(item) => (item.opacity = Number(event.currentTarget.value))
+										)}
+								/></label
+							>
+							<label
+								>Start<input
+									type="number"
+									min="0"
+									max={durationSeconds}
+									step="0.1"
+									value={overlay.timing.startSeconds}
+									oninput={(event) =>
+										updateOverlay(
+											overlay.id,
+											(item) => (item.timing.startSeconds = Number(event.currentTarget.value))
+										)}
+								/></label
+							>
+							<label
+								>End<input
+									type="number"
+									min="0"
+									max={durationSeconds}
+									step="0.1"
+									value={overlay.timing.endSeconds ?? durationSeconds}
+									oninput={(event) =>
+										updateOverlay(
+											overlay.id,
+											(item) => (item.timing.endSeconds = Number(event.currentTarget.value))
+										)}
+								/></label
+							>
+						</div>
+						<div class="layer-actions">
+							<button type="button" onclick={() => addKeyframe(overlay.id)}
+								>Keyframe at {playhead.toFixed(1)}s</button
+							><span>{overlay.keyframes?.length ?? 0} keyframes</span><button
+								type="button"
+								onclick={() => removeOverlay(overlay.id)}>Remove</button
+							>
+						</div>
+					</details>
+				{/each}
+			</div>
+
+			<details class="delivery-controls">
+				<summary>Delivery treatment</summary>
+				<div class="control-row">
+					<label
+						>Brightness<input
+							type="range"
+							min="-1"
+							max="1"
+							step="0.05"
+							value={normalized.video.brightness}
+							oninput={(event) =>
+								change((next) => (next.video.brightness = Number(event.currentTarget.value)))}
+						/></label
+					>
+					<label
+						>Contrast<input
+							type="range"
+							min="0"
+							max="3"
+							step="0.05"
+							value={normalized.video.contrast}
+							oninput={(event) =>
+								change((next) => (next.video.contrast = Number(event.currentTarget.value)))}
+						/></label
+					>
+					<label
+						>Saturation<input
+							type="range"
+							min="0"
+							max="3"
+							step="0.05"
+							value={normalized.video.saturation}
+							oninput={(event) =>
+								change((next) => (next.video.saturation = Number(event.currentTarget.value)))}
+						/></label
+					>
+					<label
+						>Frame fit<select
+							value={normalized.output!.fit}
+							onchange={(event) =>
+								change((next) => (next.output!.fit = event.currentTarget.value as 'pad' | 'blur'))}
+							><option value="pad">Pad</option><option value="blur">Blur fill</option></select
+						></label
+					>
+				</div>
+				<label class="check"
+					><input
+						type="checkbox"
+						checked={normalized.output!.normalizeAudio}
+						onchange={(event) =>
+							change((next) => (next.output!.normalizeAudio = event.currentTarget.checked))}
+					/> Normalize delivery audio</label
+				>
+				<label class="check"
+					><input
+						type="checkbox"
+						checked={normalized.output!.autoCaptions}
+						onchange={(event) =>
+							change((next) => (next.output!.autoCaptions = event.currentTarget.checked))}
+					/> Generate and burn captions</label
+				>
+				<label class="check"
+					><input
+						type="checkbox"
+						checked={normalized.video.grayscale}
+						onchange={(event) =>
+							change((next) => (next.video.grayscale = event.currentTarget.checked))}
+					/> Grayscale treatment</label
+				>
+			</details>
+
+			<p class:warning={!wasmCapability.supported} class="capability-note">
+				Native sidecar: full fidelity · Browser renderer: {wasmCapability.supported
+					? 'compatible'
+					: wasmCapability.reasons.join(' · ')}
+			</p>
+		</div>
+	</div>
+</section>
+
+<style>
+	.finishing-workspace {
+		border: 1px solid rgba(160, 128, 255, 0.22);
+		border-radius: 22px;
+		padding: 1.25rem;
+		background: rgba(15, 12, 29, 0.72);
+		color: #f6f3ff;
+	}
+	.finishing-heading,
+	.control-row,
+	.action-row,
+	.layer-actions {
+		display: flex;
+		gap: 0.75rem;
+		justify-content: space-between;
+		align-items: center;
+	}
+	.finishing-heading span {
+		color: #a98cff;
+		font-size: 0.7rem;
+		font-weight: 800;
+		letter-spacing: 0.14em;
+	}
+	.finishing-heading h2 {
+		margin: 0.2rem 0;
+		font-size: 1.2rem;
+	}
+	.finishing-heading p,
+	.guide-note,
+	.capability-note {
+		margin: 0;
+		color: #b9b2c9;
+		font-size: 0.78rem;
+	}
+	.finishing-grid {
+		display: grid;
+		grid-template-columns: minmax(260px, 0.9fr) minmax(320px, 1.1fr);
+		gap: 1rem;
+		margin-top: 1rem;
+	}
+	.finishing-preview {
+		position: relative;
+		overflow: hidden;
+		border-radius: 15px;
+		background: radial-gradient(circle at 50% 45%, #6e35b9 0, #241343 30%, #08070c 72%);
+		max-height: 430px;
+		margin-inline: auto;
+		width: 100%;
+	}
+	.preview-signal {
+		position: absolute;
+		inset: 18%;
+		border: 1px solid rgba(191, 157, 255, 0.34);
+		border-radius: 50%;
+		box-shadow: 0 0 70px rgba(137, 70, 255, 0.35);
+	}
+	.safe-area {
+		position: absolute;
+		border: 1px dashed #f5b83d;
+		pointer-events: none;
+	}
+	.overlay {
+		position: absolute;
+		max-width: 82%;
+		z-index: 2;
+		white-space: pre-wrap;
+	}
+	.overlay img {
+		display: block;
+		max-width: 100%;
+		max-height: 100px;
+		object-fit: contain;
+	}
+	.logo-chip {
+		display: inline-block;
+		padding: 0.45rem 0.6rem;
+		border: 1px solid rgba(255, 255, 255, 0.45);
+		border-radius: 6px;
+		font-size: 0.66rem;
+		background: rgba(0, 0, 0, 0.45);
+	}
+	.preview-caption {
+		position: absolute;
+		inset: auto 0.65rem 0.5rem;
+		display: flex;
+		justify-content: space-between;
+		color: #cfc7db;
+		font-size: 0.62rem;
+		letter-spacing: 0.06em;
+	}
+	.timeline {
+		display: grid;
+		grid-template-columns: auto 1fr;
+		align-items: center;
+		gap: 0.7rem;
+		margin-top: 0.65rem;
+		font-size: 0.72rem;
+	}
+	.timeline input {
+		width: 100%;
+	}
+	.guide-note {
+		margin-top: 0.35rem;
+	}
+	.finishing-controls {
+		display: grid;
+		gap: 0.8rem;
+		align-content: start;
+	}
+	.control-row {
+		align-items: end;
+		flex-wrap: wrap;
+	}
+	.control-row label,
+	.layer-fields label {
+		display: grid;
+		gap: 0.3rem;
+		flex: 1;
+		color: #c8c1d5;
+		font-size: 0.72rem;
+		min-width: 120px;
+	}
+	select,
+	input[type='number'],
+	.layer-fields input:not([type='range']) {
+		width: 100%;
+		box-sizing: border-box;
+		border: 1px solid rgba(255, 255, 255, 0.14);
+		border-radius: 8px;
+		background: #15111f;
+		color: #f8f5ff;
+		padding: 0.55rem;
+	}
+	button {
+		border: 1px solid rgba(178, 142, 255, 0.35);
+		border-radius: 9px;
+		padding: 0.5rem 0.7rem;
+		background: rgba(124, 77, 255, 0.14);
+		color: #eee8ff;
+		cursor: pointer;
+	}
+	button:hover {
+		border-color: #aa84ff;
+	}
+	.action-row {
+		justify-content: flex-start;
+		flex-wrap: wrap;
+	}
+	.layers {
+		display: grid;
+		gap: 0.55rem;
+	}
+	.layers details,
+	.delivery-controls {
+		border: 1px solid rgba(255, 255, 255, 0.1);
+		border-radius: 11px;
+		padding: 0.65rem;
+		background: rgba(255, 255, 255, 0.025);
+	}
+	summary {
+		cursor: pointer;
+	}
+	.layers summary {
+		display: flex;
+		justify-content: space-between;
+		gap: 1rem;
+	}
+	.layers summary span {
+		color: #938aa2;
+		font-size: 0.68rem;
+	}
+	.layer-fields {
+		display: grid;
+		grid-template-columns: repeat(2, 1fr);
+		gap: 0.6rem;
+		margin-top: 0.7rem;
+	}
+	.layer-fields .wide {
+		grid-column: 1 / -1;
+	}
+	.layer-actions {
+		margin-top: 0.65rem;
+		font-size: 0.68rem;
+		color: #938aa2;
+	}
+	.layer-actions button:last-child {
+		color: #f0a6b5;
+	}
+	.delivery-controls summary {
+		font-weight: 700;
+		margin-bottom: 0.7rem;
+	}
+	.check {
+		display: flex;
+		gap: 0.5rem;
+		align-items: center;
+		margin-top: 0.55rem;
+		color: #c8c1d5;
+		font-size: 0.76rem;
+	}
+	.capability-note.warning {
+		color: #f2c879;
+	}
+	@media (max-width: 820px) {
+		.finishing-grid {
+			grid-template-columns: 1fr;
+		}
+		.finishing-preview {
+			max-width: 520px;
+		}
+	}
+</style>

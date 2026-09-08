@@ -43,6 +43,21 @@ export interface TextOverlay extends OverlayBase {
 
 export type FinishingOverlay = LogoOverlay | TextOverlay;
 
+export type FinishingOutputPreset = 'source' | 'vertical' | 'square' | 'landscape';
+export type FinishingOutputFit = 'pad' | 'blur';
+export type FinishingEncoder = 'software-h264' | 'mac-hardware-h264';
+
+export interface FinishingOutputSettings {
+	preset: FinishingOutputPreset;
+	fit: FinishingOutputFit;
+	normalizeAudio: boolean;
+	autoCaptions: boolean;
+	captionsModel: 'base' | 'small';
+	encoder: FinishingEncoder;
+	metadataTitle?: string;
+	metadataComment?: string;
+}
+
 export interface FinishingProfile {
 	schema: 'aimvs-media-finishing/v1';
 	id: string;
@@ -56,7 +71,18 @@ export interface FinishingProfile {
 		blur: number;
 		grayscale: boolean;
 	};
+	/** Optional on persisted v1 drafts so pre-convergence projects keep loading. */
+	output?: FinishingOutputSettings;
 }
+
+export const DEFAULT_FINISHING_OUTPUT: FinishingOutputSettings = {
+	preset: 'source',
+	fit: 'pad',
+	normalizeAudio: false,
+	autoCaptions: false,
+	captionsModel: 'base',
+	encoder: 'software-h264'
+};
 
 export function createDefaultFinishingProfile(): FinishingProfile {
 	return {
@@ -65,7 +91,23 @@ export function createDefaultFinishingProfile(): FinishingProfile {
 		name: 'Channel broadcast default',
 		safeArea: 'broadcast',
 		overlays: [],
-		video: { brightness: 0, contrast: 1, saturation: 1, blur: 0, grayscale: false }
+		video: { brightness: 0, contrast: 1, saturation: 1, blur: 0, grayscale: false },
+		output: { ...DEFAULT_FINISHING_OUTPUT }
+	};
+}
+
+export function normalizeFinishingProfile(profile: FinishingProfile): FinishingProfile {
+	return {
+		...profile,
+		overlays: profile.overlays.map((overlay) => ({
+			...overlay,
+			timing: { ...overlay.timing },
+			...(overlay.keyframes
+				? { keyframes: overlay.keyframes.map((keyframe) => ({ ...keyframe })) }
+				: {})
+		})),
+		video: { ...profile.video },
+		output: { ...DEFAULT_FINISHING_OUTPUT, ...profile.output }
 	};
 }
 
@@ -75,6 +117,7 @@ function inRange(value: number, minimum: number, maximum: number): boolean {
 
 export function validateFinishingProfile(profile: FinishingProfile): string[] {
 	const errors: string[] = [];
+	const normalized = normalizeFinishingProfile(profile);
 	if (profile.schema !== 'aimvs-media-finishing/v1') errors.push('unsupported finishing schema');
 	if (!profile.id.trim()) errors.push('profile id is required');
 	if (!profile.name.trim()) errors.push('profile name is required');
@@ -82,6 +125,13 @@ export function validateFinishingProfile(profile: FinishingProfile): string[] {
 	if (!inRange(profile.video.contrast, 0, 3)) errors.push('contrast must be within 0..3');
 	if (!inRange(profile.video.saturation, 0, 3)) errors.push('saturation must be within 0..3');
 	if (!inRange(profile.video.blur, 0, 100)) errors.push('blur must be within 0..100');
+	if (!['source', 'vertical', 'square', 'landscape'].includes(normalized.output!.preset))
+		errors.push('output preset is invalid');
+	if (!['pad', 'blur'].includes(normalized.output!.fit)) errors.push('output fit is invalid');
+	if (!['software-h264', 'mac-hardware-h264'].includes(normalized.output!.encoder))
+		errors.push('output encoder is invalid');
+	if (!['base', 'small'].includes(normalized.output!.captionsModel))
+		errors.push('captions model is invalid');
 	const ids = new Set<string>();
 	profile.overlays.forEach((overlay, index) => {
 		if (!overlay.id.trim()) errors.push(`overlay ${index}: id is required`);
@@ -130,5 +180,5 @@ function canonicalize(value: unknown): unknown {
 export function canonicalFinishingSnapshot(profile: FinishingProfile): string {
 	const errors = validateFinishingProfile(profile);
 	if (errors.length) throw new Error(`finishing_profile_invalid: ${errors.join('; ')}`);
-	return JSON.stringify(canonicalize(profile));
+	return JSON.stringify(canonicalize(normalizeFinishingProfile(profile)));
 }

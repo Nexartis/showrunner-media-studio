@@ -217,5 +217,14 @@ describe('Studio generation mode requests', () => {
 				creativeSnapshot: { references: [{ assetId: 'ref-b', sha256: 'b'.repeat(64) }] }
 			})
 		).not.toBe(approved);
+		expect(
+			generationApprovalFingerprint({
+				...request,
+				creativeSnapshot: {
+					references: [{ assetId: 'ref-a', sha256: 'a'.repeat(64) }],
+					finishing: { safeArea: 'tiktok' }
+				}
+			})
+		).not.toBe(approved);
 	});
 });
