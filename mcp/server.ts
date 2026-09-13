@@ -14,17 +14,18 @@ import {
 } from './media-studio.ts';
 
 function resolveLocalSourceSha(): string {
-	if (process.env.MEDIA_STUDIO_SOURCE_SHA) {
-		return requireSourceSha(process.env.MEDIA_STUDIO_SOURCE_SHA);
-	}
+	const configuredSourceSha = process.env.MEDIA_STUDIO_SOURCE_SHA
+		? requireSourceSha(process.env.MEDIA_STUDIO_SOURCE_SHA)
+		: undefined;
+	let dirty: string;
+	let checkoutSourceSha: string;
 	try {
-		const dirty = execFileSync('git', ['status', '--porcelain'], {
+		dirty = execFileSync('git', ['status', '--porcelain'], {
 			cwd: process.cwd(),
 			encoding: 'utf8',
 			stdio: ['ignore', 'pipe', 'ignore']
 		}).trim();
-		if (dirty) throw new Error('dirty_worktree_refuses_exact_source');
-		return requireSourceSha(
+		checkoutSourceSha = requireSourceSha(
 			execFileSync('git', ['rev-parse', 'HEAD'], {
 				cwd: process.cwd(),
 				encoding: 'utf8',
@@ -32,8 +33,14 @@ function resolveLocalSourceSha(): string {
 			})
 		);
 	} catch {
+		if (configuredSourceSha) return configuredSourceSha;
 		throw new Error('source_sha_unavailable');
 	}
+	if (dirty) throw new Error('dirty_worktree_refuses_exact_source');
+	if (configuredSourceSha && configuredSourceSha !== checkoutSourceSha) {
+		throw new Error('configured_source_sha_mismatch');
+	}
+	return configuredSourceSha ?? checkoutSourceSha;
 }
 
 function result<T extends Record<string, unknown>>(handler: (input: T) => unknown) {
