@@ -43,6 +43,8 @@ function resolveLocalSourceSha(): string {
 	return configuredSourceSha ?? checkoutSourceSha;
 }
 
+const sourceSha = resolveLocalSourceSha();
+
 function result<T extends Record<string, unknown>>(handler: (input: T) => unknown) {
 	return async (input: T) => {
 		try {
@@ -64,6 +66,7 @@ function result<T extends Record<string, unknown>>(handler: (input: T) => unknow
 						type: 'text' as const,
 						text: JSON.stringify({
 							ok: false,
+							sourceSha,
 							error: {
 								code: normalized.code,
 								message: normalized.message,
@@ -79,7 +82,6 @@ function result<T extends Record<string, unknown>>(handler: (input: T) => unknow
 }
 
 const root = process.cwd();
-const sourceSha = resolveLocalSourceSha();
 const tenantRef = process.env.MEDIA_STUDIO_TENANT_REF?.trim();
 if (!tenantRef) throw new Error('tenant_context_required');
 const store = createLocalSqliteControlPlaneStore({

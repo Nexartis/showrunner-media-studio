@@ -35,6 +35,10 @@ if (dirty) {
 	throw new Error('dirty_worktree_refuses_exact_source_deploy');
 }
 
+if (target === 'web') {
+	execFileSync('pnpm', ['run', 'build'], { cwd: root, stdio: 'inherit' });
+}
+
 execFileSync(
 	'pnpm',
 	[
