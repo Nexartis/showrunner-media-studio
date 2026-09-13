@@ -19,6 +19,7 @@
 		"maintenance:rollback-data": "node scripts/sidecar-maintenance.mjs rollback-data",
 		"maintenance:prepare-package-uninstall": "node scripts/sidecar-maintenance.mjs prepare-package-uninstall",
 		"maintenance:retire-runtime": "node scripts/sidecar-maintenance.mjs retire-runtime",
+		"mcp": "tsx mcp/server.ts",
 		"build": "vite build",
 		"preview": "vite preview --host 127.0.0.1 --port 4176 --strictPort",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && tsc -p tsconfig.worker.json --noEmit",
@@ -31,6 +32,7 @@
 		"cf:typegen": "pnpm run cf:typegen:web && pnpm run cf:typegen:generation && pnpm run cf:typegen:quality",
 		"test:unit": "vitest run --passWithNoTests",
 		"test:worker": "vitest run --config vitest.worker.config.ts --passWithNoTests",
+		"test:mcp": "vitest run tests/unit/mcp-media-studio.test.ts",
 		"test:e2e": "playwright test",
 		"test:e2e:local": "playwright test",
 		"test:fleet-conformance": "node scripts/test-fleet-conformance.mjs",
@@ -55,6 +57,7 @@
 	},
 	"dependencies": {
 		"@cloudflare/containers": "0.3.7",
+		"@modelcontextprotocol/sdk": "1.30.0",
 		"@nexartis/agent-events": "1.1.0",
 		"@nexartis/authority-contracts": "1.0.0",
 		"@nexartis/hls-encoder-sdk": "0.5.0",

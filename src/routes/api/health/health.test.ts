@@ -9,10 +9,36 @@ describe('health endpoint', () => {
 			platform: undefined
 		} as never);
 		const body = (await response.json()) as {
-			data: { service: string; ownership: string };
+			data: { service: string; ownership: string; sourceSha: string | null };
 		};
 		expect(body.data.service).toBe('musicvideoshow-media-studio');
 		expect(body.data.ownership).toBe('unclaimed');
+		expect(body.data.sourceSha).toBeNull();
 		expect(JSON.stringify(body)).not.toContain('MEDIA_STUDIO_SIDECAR_NONCE');
+	});
+
+	it('binds an exact source commit from the deployment version tag', async () => {
+		const sourceSha = 'a'.repeat(40);
+		const response = await GET({
+			request: new Request('https://studio-dev.musicvideoshow.ai/api/health'),
+			locals: { requestId: 'request-2' },
+			platform: {
+				env: {
+					CF_VERSION_METADATA: {
+						id: 'deployment-id',
+						tag: sourceSha,
+						timestamp: '2026-09-13T00:00:00Z'
+					}
+				}
+			}
+		} as never);
+		const body = (await response.json()) as {
+			data: { version: string; sourceSha: string | null; sourceStatus: string };
+		};
+		expect(body.data).toMatchObject({
+			version: 'deployment-id',
+			sourceSha,
+			sourceStatus: 'verified'
+		});
 	});
 });

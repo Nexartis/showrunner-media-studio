@@ -1,5 +1,9 @@
 {
 	"mcpServers": {
+		"media-studio": {
+			"command": "pnpm",
+			"args": ["exec", "tsx", "mcp/server.ts"]
+		},
 		"svelte": {
 			"type": "http",
 			"url": "https://mcp.svelte.dev/mcp"
