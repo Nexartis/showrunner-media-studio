@@ -159,7 +159,7 @@ describe('Media Studio MCP application', () => {
 		store.close();
 	});
 
-	it('reads durable job status through the canonical store and enforces tenant scope', () => {
+	it('reads durable job status without exposing cross-tenant job existence', () => {
 		const { application, store } = harness('dev-avatar-three');
 		const project = store.createProject({
 			id: 'project-status',
@@ -183,9 +183,21 @@ describe('Media Studio MCP application', () => {
 			sourceSha,
 			tenantRef: 'different-tenant'
 		});
-		expect(() => otherTenant.mediaJobStatus({ jobId: job.id })).toThrowError(
-			expect.objectContaining<Partial<MediaStudioMcpError>>({ code: 'project_tenant_mismatch' })
+		const withoutJob = harness('different-tenant');
+		const refusal = (read: () => unknown) => {
+			try {
+				read();
+				throw new Error('expected refusal');
+			} catch (error) {
+				expect(error).toBeInstanceOf(MediaStudioMcpError);
+				const failure = error as MediaStudioMcpError;
+				return { code: failure.code, message: failure.message, retryable: failure.retryable };
+			}
+		};
+		expect(refusal(() => otherTenant.mediaJobStatus({ jobId: job.id }))).toEqual(
+			refusal(() => withoutJob.application.mediaJobStatus({ jobId: job.id }))
 		);
+		withoutJob.store.close();
 		store.close();
 	});
 

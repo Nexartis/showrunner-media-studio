@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import type { ControlPlaneStore, ProjectRecord } from '../src/lib/server/local-sqlite/contracts.ts';
+import type { ControlPlaneStore } from '../src/lib/server/local-sqlite/contracts.ts';
 import { requireSourceSha } from '../src/lib/server/source-version.ts';
 
 export class MediaStudioMcpError extends Error {
@@ -58,15 +58,6 @@ function assertMutationContext(context: MutationContext): void {
 		throw new MediaStudioMcpError(
 			'invalid_request',
 			'expectedProjectRevision must be a non-negative safe integer'
-		);
-	}
-}
-
-function assertProjectTenant(project: ProjectRecord, tenantRef: string): void {
-	if (project.tenantRef !== tenantRef) {
-		throw new MediaStudioMcpError(
-			'project_tenant_mismatch',
-			'The project does not belong to the requested tenant'
 		);
 	}
 }
@@ -151,13 +142,14 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 		},
 
 		mediaJobStatus(input: { jobId: string }) {
+			const notFound = () =>
+				new MediaStudioMcpError('job_not_found', `Job not found: ${input.jobId}`);
 			const job = options.store.getJob(input.jobId);
-			if (!job) throw new MediaStudioMcpError('job_not_found', `Job not found: ${input.jobId}`);
+			if (!job) throw notFound();
 			const project = options.store.getProject(job.projectId);
-			if (!project) {
-				throw new MediaStudioMcpError('project_not_found', `Project not found: ${job.projectId}`);
-			}
-			assertProjectTenant(project, tenantRef);
+			// Collapse missing, orphaned, and foreign-tenant jobs into the same
+			// response so the process-bound tenant cannot probe canonical job IDs.
+			if (!project || project.tenantRef !== tenantRef) throw notFound();
 			return {
 				jobId: job.id,
 				projectId: job.projectId,
