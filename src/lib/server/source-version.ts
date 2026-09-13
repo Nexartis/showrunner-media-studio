@@ -15,17 +15,18 @@ export function resolveSourceVersion(input: {
 }): {
 	deploymentId: string;
 	sourceSha: string | null;
-	sourceStatus: 'verified' | 'unavailable';
+	sourceStatus: 'verified' | 'unavailable' | 'mismatch';
 } {
 	const configured = normalizedString(input.configuredSourceSha)?.toLowerCase();
 	const tag = normalizedString(input.cloudflareVersion?.tag)?.toLowerCase();
-	const sourceSha = [configured, tag].find((candidate) =>
-		candidate ? SOURCE_SHA_PATTERN.test(candidate) : false
-	);
+	const configuredSha = configured && SOURCE_SHA_PATTERN.test(configured) ? configured : undefined;
+	const taggedSha = tag && SOURCE_SHA_PATTERN.test(tag) ? tag : undefined;
+	const mismatch = Boolean(configuredSha && taggedSha && configuredSha !== taggedSha);
+	const sourceSha = mismatch ? undefined : (taggedSha ?? configuredSha);
 	return {
 		deploymentId: normalizedString(input.cloudflareVersion?.id) ?? 'local',
 		sourceSha: sourceSha ?? null,
-		sourceStatus: sourceSha ? 'verified' : 'unavailable'
+		sourceStatus: mismatch ? 'mismatch' : sourceSha ? 'verified' : 'unavailable'
 	};
 }
 

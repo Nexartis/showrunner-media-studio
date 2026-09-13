@@ -41,4 +41,25 @@ describe('health endpoint', () => {
 			sourceStatus: 'verified'
 		});
 	});
+
+	it('fails source verification when a stale configured SHA conflicts with the deployment tag', async () => {
+		const response = await GET({
+			request: new Request('https://studio-dev.musicvideoshow.ai/api/health'),
+			locals: { requestId: 'request-3' },
+			platform: {
+				env: {
+					MEDIA_STUDIO_SOURCE_SHA: 'b'.repeat(40),
+					CF_VERSION_METADATA: {
+						id: 'deployment-id',
+						tag: 'c'.repeat(40),
+						timestamp: '2026-09-13T00:00:00Z'
+					}
+				}
+			}
+		} as never);
+		const body = (await response.json()) as {
+			data: { sourceSha: string | null; sourceStatus: string };
+		};
+		expect(body.data).toMatchObject({ sourceSha: null, sourceStatus: 'mismatch' });
+	});
 });
