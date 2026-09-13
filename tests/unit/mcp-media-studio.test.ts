@@ -4,9 +4,13 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createMediaStudioMcpApplication, MediaStudioMcpError } from '../../mcp/media-studio.ts';
+import { createMediaStudioMcpServer } from '../../mcp/protocol.ts';
 import { createLocalSqliteControlPlaneStore } from '../../src/lib/server/local-sqlite/node.ts';
 
 const roots: string[] = [];
@@ -72,6 +76,32 @@ afterEach(() => {
 });
 
 describe('Media Studio MCP application', () => {
+	it('source-binds SDK validation refusals from malformed tool calls', async () => {
+		const { application, store } = harness();
+		const server = createMediaStudioMcpServer({ application, sourceSha });
+		const client = new Client({ name: 'media-studio-contract-test', version: '1.0.0' });
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+		const result = CallToolResultSchema.parse(
+			await client.callTool({
+				name: 'media_project_create',
+				arguments: { name: 'Missing mutation context' }
+			})
+		);
+		const payload = JSON.parse(result.content[0]?.type === 'text' ? result.content[0].text : '{}');
+		expect(result.isError).toBe(true);
+		expect(payload).toMatchObject({
+			ok: false,
+			sourceSha,
+			error: { code: 'invalid_request', retryable: false }
+		});
+
+		await client.close();
+		await server.close();
+		store.close();
+	});
+
 	it('reports the exact source and locks unbound production effects', () => {
 		const { application, store } = harness();
 		expect(application.mediaCapabilitiesGet()).toMatchObject({
