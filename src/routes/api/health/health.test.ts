@@ -62,4 +62,25 @@ describe('health endpoint', () => {
 		};
 		expect(body.data).toMatchObject({ sourceSha: null, sourceStatus: 'mismatch' });
 	});
+
+	it('does not fall back to a configured SHA when Cloudflare metadata has no valid tag', async () => {
+		const response = await GET({
+			request: new Request('https://studio-dev.musicvideoshow.ai/api/health'),
+			locals: { requestId: 'request-4' },
+			platform: {
+				env: {
+					MEDIA_STUDIO_SOURCE_SHA: 'd'.repeat(40),
+					CF_VERSION_METADATA: {
+						id: 'untagged-deployment',
+						tag: 'not-a-source-sha',
+						timestamp: '2026-09-13T00:00:00Z'
+					}
+				}
+			}
+		} as never);
+		const body = (await response.json()) as {
+			data: { sourceSha: string | null; sourceStatus: string };
+		};
+		expect(body.data).toMatchObject({ sourceSha: null, sourceStatus: 'unavailable' });
+	});
 });
