@@ -1,6 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -9,6 +11,43 @@ import { createLocalSqliteControlPlaneStore } from '../../src/lib/server/local-s
 
 const roots: string[] = [];
 const sourceSha = 'a'.repeat(40);
+
+async function waitForFile(path: string): Promise<void> {
+	const deadline = Date.now() + 10_000;
+	while (!existsSync(path)) {
+		if (Date.now() >= deadline) throw new Error(`process_fixture_timeout:${path}`);
+		await delay(10);
+	}
+}
+
+function createProjectProcess(databasePath: string, readyPath: string, gatePath: string) {
+	const child = spawn(
+		process.execPath,
+		[
+			'--import',
+			'tsx',
+			join(process.cwd(), 'tests/fixtures/mcp-project-create-process.ts'),
+			databasePath,
+			readyPath,
+			gatePath
+		],
+		{ cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'] }
+	);
+	return new Promise<{
+		created: boolean;
+		project: { id: string; tenantRef: string; name: string };
+	}>((resolve, reject) => {
+		let stdout = '';
+		let stderr = '';
+		child.stdout.on('data', (chunk) => (stdout += chunk));
+		child.stderr.on('data', (chunk) => (stderr += chunk));
+		child.on('error', reject);
+		child.on('exit', (code) => {
+			if (code !== 0) reject(new Error(`project_process_failed:${code}:${stderr}`));
+			else resolve(JSON.parse(stdout));
+		});
+	});
+}
 
 function harness(tenantRef = 'dev-avatar-one') {
 	const root = mkdtempSync(join(tmpdir(), 'media-studio-mcp-'));
@@ -120,20 +159,26 @@ describe('Media Studio MCP application', () => {
 		store.close();
 	});
 
-	it('resolves competing project creates atomically across store processes', () => {
+	it('resolves competing project creates atomically across store processes', async () => {
 		const root = mkdtempSync(join(tmpdir(), 'media-studio-mcp-race-'));
 		roots.push(root);
 		const path = join(root, 'control-plane.db');
-		const firstStore = createLocalSqliteControlPlaneStore({ path });
-		const secondStore = createLocalSqliteControlPlaneStore({ path });
+		const initialStore = createLocalSqliteControlPlaneStore({ path });
+		initialStore.close();
+		const firstReady = join(root, 'first.ready');
+		const secondReady = join(root, 'second.ready');
+		const gate = join(root, 'start.gate');
+		const first = createProjectProcess(path, firstReady, gate);
+		const second = createProjectProcess(path, secondReady, gate);
+		await Promise.all([waitForFile(firstReady), waitForFile(secondReady)]);
+		writeFileSync(gate, 'start');
+		const results = await Promise.all([first, second]);
 		const input = { id: 'project-race', tenantRef: 'tenant-race', name: 'Race-safe project' };
-		expect(firstStore.createProjectIdempotently(input)).toMatchObject({ created: true });
-		expect(secondStore.createProjectIdempotently(input)).toMatchObject({
-			created: false,
-			project: input
-		});
-		firstStore.close();
-		secondStore.close();
+		expect(results.map((result) => result.created).sort()).toEqual([false, true]);
+		expect(results).toEqual([
+			expect.objectContaining({ project: expect.objectContaining(input) }),
+			expect.objectContaining({ project: expect.objectContaining(input) })
+		]);
 	});
 
 	it('never exposes fixture jobs or fixture review evidence as production MCP evidence', () => {
