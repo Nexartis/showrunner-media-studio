@@ -18,6 +18,12 @@ function resolveLocalSourceSha(): string {
 		return requireSourceSha(process.env.MEDIA_STUDIO_SOURCE_SHA);
 	}
 	try {
+		const dirty = execFileSync('git', ['status', '--porcelain'], {
+			cwd: process.cwd(),
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'ignore']
+		}).trim();
+		if (dirty) throw new Error('dirty_worktree_refuses_exact_source');
 		return requireSourceSha(
 			execFileSync('git', ['rev-parse', 'HEAD'], {
 				cwd: process.cwd(),

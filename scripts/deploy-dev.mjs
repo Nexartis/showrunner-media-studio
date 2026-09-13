@@ -14,6 +14,9 @@ const config = configs[target];
 if (!config) {
 	throw new Error(`unknown_dev_deploy_target:${target ?? 'missing'}`);
 }
+if (process.argv.length > 3) {
+	throw new Error('unexpected_dev_deploy_argument');
+}
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const sourceSha = execFileSync('git', ['rev-parse', 'HEAD'], {
@@ -47,8 +50,7 @@ execFileSync(
 		'--message',
 		`dev ${target} from ${sourceSha}`,
 		'--strict',
-		'--keep-vars',
-		...process.argv.slice(3)
+		'--keep-vars'
 	],
 	{ cwd: root, stdio: 'inherit' }
 );
