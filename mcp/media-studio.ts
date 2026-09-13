@@ -17,13 +17,13 @@ export class MediaStudioMcpError extends Error {
 export interface MutationContext {
 	idempotencyKey: string;
 	correlationId: string;
-	tenantRef: string;
 	expectedProjectRevision?: number;
 }
 
 export interface MediaStudioMcpApplicationOptions {
 	store: ControlPlaneStore;
 	sourceSha: string;
+	tenantRef: string;
 	now?: () => string;
 }
 
@@ -47,8 +47,7 @@ function stableId(prefix: string, value: unknown): string {
 function assertMutationContext(context: MutationContext): void {
 	for (const [field, value] of Object.entries({
 		idempotencyKey: context.idempotencyKey,
-		correlationId: context.correlationId,
-		tenantRef: context.tenantRef
+		correlationId: context.correlationId
 	})) {
 		if (!value.trim()) throw new MediaStudioMcpError('invalid_request', `${field} is required`);
 	}
@@ -74,6 +73,13 @@ function assertProjectTenant(project: ProjectRecord, tenantRef: string): void {
 
 export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicationOptions) {
 	const sourceSha = requireSourceSha(options.sourceSha);
+	const tenantRef = options.tenantRef.trim();
+	if (!tenantRef) {
+		throw new MediaStudioMcpError(
+			'tenant_context_required',
+			'Media Studio MCP must be bound to exactly one tenant'
+		);
+	}
 	const now = options.now ?? (() => new Date().toISOString());
 
 	function unavailable(tool: string): never {
@@ -89,13 +95,14 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				service: 'musicvideoshow-media-studio',
 				contract: 'media-studio-mcp/v1',
 				sourceSha,
+				tenantScope: 'process-bound',
 				storage: { controlPlane: 'canonical-sqlite', duplicateStore: false },
 				productionMutations: 'locked',
 				tools: {
 					media_project_create: 'available',
 					media_job_status: 'available',
-					media_review_status: 'available',
-					media_receipt_get: 'available',
+					media_review_status: 'locked',
+					media_receipt_get: 'locked',
 					media_asset_create: 'locked',
 					media_compilation_render: 'locked',
 					media_master_publish: 'locked'
@@ -113,32 +120,24 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				);
 			}
 			const identity = {
-				tenantRef: input.tenantRef,
+				tenantRef,
 				idempotencyKey: input.idempotencyKey
 			};
 			const projectId = stableId('media-project', identity);
-			const existing = options.store.getProject(projectId);
-			let project: ProjectRecord;
-			let replayed = false;
-			if (existing) {
-				if (existing.tenantRef !== input.tenantRef || existing.name !== input.name.trim()) {
-					throw new MediaStudioMcpError(
-						'idempotency_conflict',
-						'The idempotency key is already bound to different project input'
-					);
-				}
-				project = existing;
-				replayed = true;
-			} else {
-				project = options.store.createProject({
-					id: projectId,
-					tenantRef: input.tenantRef,
-					name: input.name.trim()
-				});
+			const { project, created } = options.store.createProjectIdempotently({
+				id: projectId,
+				tenantRef,
+				name: input.name.trim()
+			});
+			if (project.tenantRef !== tenantRef || project.name !== input.name.trim()) {
+				throw new MediaStudioMcpError(
+					'idempotency_conflict',
+					'The idempotency key is already bound to different project input'
+				);
 			}
+			const replayed = !created;
 			const outputSha = digest({ projectId, tenantRef: project.tenantRef, name: project.name });
 			return {
-				jobId: projectId,
 				projectId,
 				receiptId: stableId('media-receipt', { ...identity, effect: 'project-create' }),
 				state: replayed ? 'existing' : 'created',
@@ -151,15 +150,14 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			};
 		},
 
-		mediaJobStatus(input: { jobId: string; tenantRef: string }) {
-			const fixtureJob = options.store.getFixtureGenerationJob(input.jobId);
-			const job = fixtureJob ?? options.store.getJob(input.jobId);
+		mediaJobStatus(input: { jobId: string }) {
+			const job = options.store.getJob(input.jobId);
 			if (!job) throw new MediaStudioMcpError('job_not_found', `Job not found: ${input.jobId}`);
 			const project = options.store.getProject(job.projectId);
 			if (!project) {
 				throw new MediaStudioMcpError('project_not_found', `Project not found: ${job.projectId}`);
 			}
-			assertProjectTenant(project, input.tenantRef);
+			assertProjectTenant(project, tenantRef);
 			return {
 				jobId: job.id,
 				projectId: job.projectId,
@@ -170,54 +168,14 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			};
 		},
 
-		mediaReviewStatus(input: { jobId: string; tenantRef: string }) {
-			const evidence = options.store.getFixtureReviewEvidence(input.jobId);
-			if (!evidence) {
-				throw new MediaStudioMcpError(
-					'review_evidence_not_found',
-					`Review evidence not found: ${input.jobId}`
-				);
-			}
-			const project = options.store.getProject(evidence.job.projectId);
-			if (!project) {
-				throw new MediaStudioMcpError(
-					'project_not_found',
-					`Project not found: ${evidence.job.projectId}`
-				);
-			}
-			assertProjectTenant(project, input.tenantRef);
-			return {
-				jobId: input.jobId,
-				state: evidence.job.status,
-				quality: evidence.quality.status,
-				approval: evidence.approval ?? null,
-				handoff: evidence.handoff ?? null,
-				sourceSha,
-				evidencePath: `media-studio://jobs/${input.jobId}/review`,
-				observedAt: now()
-			};
+		mediaReviewStatus(input: { jobId: string }): never {
+			void input;
+			return unavailable('media_review_status');
 		},
 
-		mediaReceiptGet(input: { jobId: string; receiptId?: string; tenantRef: string }) {
-			const review = this.mediaReviewStatus(input);
-			const receipts = [review.approval, review.handoff].filter(
-				(value): value is NonNullable<typeof value> => value !== null
-			);
-			if (input.receiptId && !receipts.some((receipt) => receipt.receiptId === input.receiptId)) {
-				throw new MediaStudioMcpError(
-					'receipt_not_found',
-					`Receipt not found for job ${input.jobId}: ${input.receiptId}`
-				);
-			}
-			return {
-				jobId: input.jobId,
-				receipts: input.receiptId
-					? receipts.filter((receipt) => receipt.receiptId === input.receiptId)
-					: receipts,
-				sourceSha,
-				evidencePath: `media-studio://jobs/${input.jobId}/receipts`,
-				observedAt: now()
-			};
+		mediaReceiptGet(input: { jobId: string; receiptId?: string }): never {
+			void input;
+			return unavailable('media_receipt_get');
 		},
 
 		mediaAssetCreate(input: MutationContext & Record<string, unknown>): never {

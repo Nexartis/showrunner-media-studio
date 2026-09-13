@@ -717,6 +717,27 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		);
 	}
 
+	createProjectIdempotently(input: { id: string; tenantRef: string; name: string }): {
+		project: ProjectRecord;
+		created: boolean;
+	} {
+		return this.database
+			.transaction(() => {
+				const now = this.now();
+				const inserted = this.database
+					.prepare(
+						'INSERT INTO projects(id, tenant_ref, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING'
+					)
+					.run(input.id, input.tenantRef, input.name, now, now);
+				const row = this.database
+					.prepare<[string], ProjectRow>('SELECT * FROM projects WHERE id = ?')
+					.get(input.id);
+				if (!row) throw new Error('project_idempotent_create_readback_failed');
+				return { project: projectFromRow(row), created: inserted.changes === 1 };
+			})
+			.immediate();
+	}
+
 	getProject(projectId: string): ProjectRecord | undefined {
 		const row = this.database
 			.prepare<[string], ProjectRow>('SELECT * FROM projects WHERE id = ?')

@@ -180,6 +180,10 @@ export interface FixtureReviewEvidence {
 export interface ControlPlaneStore {
 	close(): void;
 	createProject(input: { id?: string; tenantRef: string; name: string }): ProjectRecord;
+	createProjectIdempotently(input: { id: string; tenantRef: string; name: string }): {
+		project: ProjectRecord;
+		created: boolean;
+	};
 	getProject(projectId: string): ProjectRecord | undefined;
 	appendImmutableSpec(input: {
 		id?: string;

@@ -66,20 +66,23 @@ function result<T extends Record<string, unknown>>(handler: (input: T) => unknow
 }
 
 const root = process.cwd();
+const sourceSha = resolveLocalSourceSha();
+const tenantRef = process.env.MEDIA_STUDIO_TENANT_REF?.trim();
+if (!tenantRef) throw new Error('tenant_context_required');
 const store = createLocalSqliteControlPlaneStore({
 	path: process.env.MEDIA_STUDIO_DB_PATH ?? resolve(root, '.media-studio/control-plane.db'),
 	artifactRoot: process.env.MEDIA_STUDIO_ARTIFACT_ROOT ?? resolve(root, '.media-studio/artifacts')
 });
 const application = createMediaStudioMcpApplication({
 	store,
-	sourceSha: resolveLocalSourceSha()
+	sourceSha,
+	tenantRef
 });
 const server = new McpServer({ name: 'musicvideoshow-media-studio', version: '1.0.0' });
 
 const mutationContext = {
 	idempotencyKey: z.string().min(1).max(200),
 	correlationId: z.string().min(1).max(200),
-	tenantRef: z.string().min(1).max(200),
 	expectedProjectRevision: z.number().int().nonnegative().optional()
 };
 
@@ -97,7 +100,7 @@ server.registerTool(
 	'media_project_create',
 	{
 		description:
-			'Create or replay one tenant-scoped creative project using the canonical Studio control plane.',
+			'Create or replay one creative project in the process-bound tenant using the canonical Studio control plane.',
 		inputSchema: { ...mutationContext, name: z.string().min(1).max(200) }
 	},
 	result((input) => application.mediaProjectCreate(input))
@@ -106,8 +109,9 @@ server.registerTool(
 server.registerTool(
 	'media_job_status',
 	{
-		description: 'Read one durable generation or finishing job from the canonical Studio journal.',
-		inputSchema: { jobId: z.string().min(1).max(200), tenantRef: z.string().min(1).max(200) }
+		description:
+			'Read one durable production generation or finishing job in the process-bound tenant.',
+		inputSchema: { jobId: z.string().min(1).max(200) }
 	},
 	result((input) => application.mediaJobStatus(input))
 );
@@ -115,8 +119,9 @@ server.registerTool(
 server.registerTool(
 	'media_review_status',
 	{
-		description: 'Read digest-bound quality, approval, and RIC handoff evidence for one job.',
-		inputSchema: { jobId: z.string().min(1).max(200), tenantRef: z.string().min(1).max(200) }
+		description:
+			'Read digest-bound quality, approval, and RIC handoff evidence. Fails closed until the production review adapter is bound.',
+		inputSchema: { jobId: z.string().min(1).max(200) }
 	},
 	result((input) => application.mediaReviewStatus(input))
 );
@@ -124,11 +129,11 @@ server.registerTool(
 server.registerTool(
 	'media_receipt_get',
 	{
-		description: 'Read approval and RIC handoff receipts already bound to one canonical job.',
+		description:
+			'Read approval and RIC handoff receipts. Fails closed until the production receipt adapter is bound.',
 		inputSchema: {
 			jobId: z.string().min(1).max(200),
-			receiptId: z.string().min(1).max(200).optional(),
-			tenantRef: z.string().min(1).max(200)
+			receiptId: z.string().min(1).max(200).optional()
 		}
 	},
 	result((input) => application.mediaReceiptGet(input))

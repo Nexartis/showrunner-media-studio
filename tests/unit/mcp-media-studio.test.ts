@@ -10,7 +10,7 @@ import { createLocalSqliteControlPlaneStore } from '../../src/lib/server/local-s
 const roots: string[] = [];
 const sourceSha = 'a'.repeat(40);
 
-function harness() {
+function harness(tenantRef = 'dev-avatar-one') {
 	const root = mkdtempSync(join(tmpdir(), 'media-studio-mcp-'));
 	roots.push(root);
 	const store = createLocalSqliteControlPlaneStore({
@@ -22,6 +22,7 @@ function harness() {
 		application: createMediaStudioMcpApplication({
 			store,
 			sourceSha,
+			tenantRef,
 			now: () => '2026-09-13T00:00:00.000Z'
 		})
 	};
@@ -37,10 +38,13 @@ describe('Media Studio MCP application', () => {
 		expect(application.mediaCapabilitiesGet()).toMatchObject({
 			contract: 'media-studio-mcp/v1',
 			sourceSha,
+			tenantScope: 'process-bound',
 			storage: { controlPlane: 'canonical-sqlite', duplicateStore: false },
 			productionMutations: 'locked',
 			tools: {
 				media_project_create: 'available',
+				media_review_status: 'locked',
+				media_receipt_get: 'locked',
 				media_asset_create: 'locked',
 				media_master_publish: 'locked'
 			}
@@ -53,13 +57,13 @@ describe('Media Studio MCP application', () => {
 		const input = {
 			idempotencyKey: 'avatar-one-show-v1',
 			correlationId: 'avatar-run-week-1',
-			tenantRef: 'dev-avatar-one',
 			expectedProjectRevision: 0,
 			name: 'Avatar One Weekly Show'
 		};
 		const created = application.mediaProjectCreate(input);
 		const replayed = application.mediaProjectCreate(input);
 		expect(created).toMatchObject({ state: 'created', replayed: false, sourceSha });
+		expect(created).not.toHaveProperty('jobId');
 		expect(replayed).toMatchObject({
 			projectId: created.projectId,
 			receiptId: created.receiptId,
@@ -67,7 +71,7 @@ describe('Media Studio MCP application', () => {
 			replayed: true
 		});
 		expect(store.getProject(created.projectId)).toMatchObject({
-			tenantRef: input.tenantRef,
+			tenantRef: 'dev-avatar-one',
 			name: input.name
 		});
 		store.close();
@@ -77,8 +81,7 @@ describe('Media Studio MCP application', () => {
 		const { application, store } = harness();
 		const common = {
 			idempotencyKey: 'same-key',
-			correlationId: 'avatar-run-week-1',
-			tenantRef: 'dev-avatar-two'
+			correlationId: 'avatar-run-week-1'
 		};
 		application.mediaProjectCreate({ ...common, name: 'First name' });
 		expect(() => application.mediaProjectCreate({ ...common, name: 'Changed name' })).toThrowError(
@@ -88,7 +91,7 @@ describe('Media Studio MCP application', () => {
 	});
 
 	it('reads durable job status through the canonical store and enforces tenant scope', () => {
-		const { application, store } = harness();
+		const { application, store } = harness('dev-avatar-three');
 		const project = store.createProject({
 			id: 'project-status',
 			tenantRef: 'dev-avatar-three',
@@ -100,18 +103,80 @@ describe('Media Studio MCP application', () => {
 			spec: { title: 'Episode one' }
 		});
 		const job = store.createJob({ projectId: project.id, specId: spec.id });
-		expect(
-			application.mediaJobStatus({ jobId: job.id, tenantRef: project.tenantRef })
-		).toMatchObject({
+		expect(application.mediaJobStatus({ jobId: job.id })).toMatchObject({
 			jobId: job.id,
 			projectId: project.id,
 			state: 'draft',
 			sourceSha
 		});
-		expect(() =>
-			application.mediaJobStatus({ jobId: job.id, tenantRef: 'different-tenant' })
-		).toThrowError(
+		const otherTenant = createMediaStudioMcpApplication({
+			store,
+			sourceSha,
+			tenantRef: 'different-tenant'
+		});
+		expect(() => otherTenant.mediaJobStatus({ jobId: job.id })).toThrowError(
 			expect.objectContaining<Partial<MediaStudioMcpError>>({ code: 'project_tenant_mismatch' })
+		);
+		store.close();
+	});
+
+	it('resolves competing project creates atomically across store processes', () => {
+		const root = mkdtempSync(join(tmpdir(), 'media-studio-mcp-race-'));
+		roots.push(root);
+		const path = join(root, 'control-plane.db');
+		const firstStore = createLocalSqliteControlPlaneStore({ path });
+		const secondStore = createLocalSqliteControlPlaneStore({ path });
+		const input = { id: 'project-race', tenantRef: 'tenant-race', name: 'Race-safe project' };
+		expect(firstStore.createProjectIdempotently(input)).toMatchObject({ created: true });
+		expect(secondStore.createProjectIdempotently(input)).toMatchObject({
+			created: false,
+			project: input
+		});
+		firstStore.close();
+		secondStore.close();
+	});
+
+	it('never exposes fixture jobs or fixture review evidence as production MCP evidence', () => {
+		const { application, store } = harness('fixture-tenant');
+		const project = store.createProject({
+			id: 'fixture-project',
+			tenantRef: 'fixture-tenant',
+			name: 'Fixture project'
+		});
+		const fixture = store.createFixtureGenerationJob({
+			id: 'fixture-job',
+			projectId: project.id,
+			briefRevision: 1,
+			prompt: 'Deterministic fixture only',
+			resolution: '1080p',
+			aspectRatio: '16:9',
+			durationSeconds: 8,
+			specDigest: 'b'.repeat(64),
+			submittedBy: 'test',
+			authorityDecisionId: 'fixture-authority'
+		});
+		expect(() => application.mediaJobStatus({ jobId: fixture.id })).toThrowError(
+			expect.objectContaining<Partial<MediaStudioMcpError>>({ code: 'job_not_found' })
+		);
+		for (const read of [
+			() => application.mediaReviewStatus({ jobId: fixture.id }),
+			() => application.mediaReceiptGet({ jobId: fixture.id })
+		]) {
+			expect(read).toThrowError(
+				expect.objectContaining<Partial<MediaStudioMcpError>>({
+					code: 'production_adapter_unavailable'
+				})
+			);
+		}
+		store.close();
+	});
+
+	it('refuses to start without a process-bound tenant', () => {
+		const { store } = harness();
+		expect(() =>
+			createMediaStudioMcpApplication({ store, sourceSha, tenantRef: '   ' })
+		).toThrowError(
+			expect.objectContaining<Partial<MediaStudioMcpError>>({ code: 'tenant_context_required' })
 		);
 		store.close();
 	});
@@ -121,8 +186,7 @@ describe('Media Studio MCP application', () => {
 		expect(() =>
 			application.mediaAssetCreate({
 				idempotencyKey: 'asset-one',
-				correlationId: 'avatar-run-week-1',
-				tenantRef: 'dev-avatar-one'
+				correlationId: 'avatar-run-week-1'
 			})
 		).toThrowError(
 			expect.objectContaining<Partial<MediaStudioMcpError>>({
