@@ -7,11 +7,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 
-import {
-	MediaStudioMcpError,
-	type MediaStudioMcpApplication,
-	type MutationContext
-} from './media-studio.ts';
+import { MediaStudioMcpError, type MediaStudioMcpApplication } from './media-studio.ts';
 
 interface SourceBoundTool {
 	name: string;
@@ -113,34 +109,23 @@ export function createMediaStudioMcpServer(options: {
 			}),
 			(input) => options.application.mediaReceiptGet(input)
 		),
-		...(
-			[
-				[
-					'media_asset_create',
-					'Admit or generate a rights-cleared source asset. Fails closed until the live provider port is bound.',
-					(input: MutationContext & Record<string, unknown>) =>
-						options.application.mediaAssetCreate(input)
-				],
-				[
-					'media_compilation_render',
-					'Run deterministic bumper, brand, label, caption, and compilation finishing. Fails closed until the durable render port is bound.',
-					(input: MutationContext & Record<string, unknown>) =>
-						options.application.mediaCompilationRender(input)
-				],
-				[
-					'media_master_publish',
-					'Publish an approved immutable master through RIC. Fails closed until live authority and publish ports are bound.',
-					(input: MutationContext & Record<string, unknown>) =>
-						options.application.mediaMasterPublish(input)
-				]
-			] as const
-		).map(([name, description, handler]) =>
-			defineTool(
-				name,
-				description,
-				z.object({ ...mutationContext, projectId: z.string().min(1).max(200) }),
-				handler
-			)
+		defineTool(
+			'media_asset_create',
+			'Admit a rights-cleared source asset from a path inside a configured intake root into verified, content-addressed custody. Provider-bound generation stays locked.',
+			z.object({ ...mutationContext, sourcePath: z.string().min(1).max(4096) }),
+			(input) => options.application.mediaAssetCreate(input)
+		),
+		defineTool(
+			'media_compilation_render',
+			'Run deterministic bumper, brand, label, caption, and compilation finishing. Fails closed until the durable render port is bound.',
+			z.object({ ...mutationContext, projectId: z.string().min(1).max(200) }),
+			(input) => options.application.mediaCompilationRender(input)
+		),
+		defineTool(
+			'media_master_publish',
+			'Publish an approved immutable master through RIC. Fails closed until live authority and publish ports are bound.',
+			z.object({ ...mutationContext, projectId: z.string().min(1).max(200) }),
+			(input) => options.application.mediaMasterPublish(input)
 		)
 	];
 	const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));

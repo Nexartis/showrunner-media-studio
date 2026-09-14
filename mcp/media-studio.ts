@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 
-import type { ControlPlaneStore } from '../src/lib/server/local-sqlite/contracts.ts';
+import type {
+	ControlPlaneStore,
+	CustodiedSourceMedia
+} from '../src/lib/server/local-sqlite/contracts.ts';
 import { requireSourceSha } from '../src/lib/server/source-version.ts';
 
 export class MediaStudioMcpError extends Error {
@@ -94,7 +97,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					media_job_status: 'available',
 					media_review_status: 'locked',
 					media_receipt_get: 'locked',
-					media_asset_create: 'locked',
+					media_asset_create: 'available',
 					media_compilation_render: 'locked',
 					media_master_publish: 'locked'
 				}
@@ -170,9 +173,44 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			return unavailable('media_receipt_get');
 		},
 
-		mediaAssetCreate(input: MutationContext & Record<string, unknown>): never {
+		async mediaAssetCreate(input: MutationContext & { sourcePath: string }) {
 			assertMutationContext(input);
-			return unavailable('media_asset_create');
+			if (typeof input.sourcePath !== 'string' || !input.sourcePath.trim()) {
+				throw new MediaStudioMcpError(
+					'invalid_request',
+					'sourcePath is required to admit a source asset'
+				);
+			}
+			let custody: CustodiedSourceMedia;
+			try {
+				custody = await options.store.custodyLocalSourceMedia({
+					sourcePath: input.sourcePath
+				});
+			} catch (error) {
+				const code = error instanceof Error ? error.message : 'source_media_custody_failed';
+				if (code.startsWith('source_media_')) {
+					throw new MediaStudioMcpError(code, `Source asset was refused: ${code}`, false);
+				}
+				throw error;
+			}
+			const identity = {
+				tenantRef,
+				idempotencyKey: input.idempotencyKey,
+				sourceSha256: custody.sourceSha256
+			};
+			const assetId = stableId('media-asset', identity);
+			return {
+				assetId,
+				sourceSha256: custody.sourceSha256,
+				sourceByteLength: custody.sourceByteLength,
+				sourceMediaType: custody.sourceMediaType,
+				sourceFileName: custody.sourceFileName,
+				receiptId: stableId('media-receipt', { ...identity, effect: 'asset-create' }),
+				correlationId: input.correlationId,
+				sourceSha,
+				evidencePath: `media-studio://assets/${assetId}`,
+				createdAt: now()
+			};
 		},
 
 		mediaCompilationRender(input: MutationContext & Record<string, unknown>): never {

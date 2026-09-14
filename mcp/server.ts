@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 
 import { createLocalSqliteControlPlaneStore } from '../src/lib/server/local-sqlite/node.ts';
+import { parseSourceRoots } from '../src/lib/server/local-sqlite/source-roots.ts';
 import { requireSourceSha } from '../src/lib/server/source-version.ts';
 import { createMediaStudioMcpApplication } from './media-studio.ts';
 import { createMediaStudioMcpServer } from './protocol.ts';
@@ -45,7 +46,8 @@ const tenantRef = process.env.MEDIA_STUDIO_TENANT_REF?.trim();
 if (!tenantRef) throw new Error('tenant_context_required');
 const store = createLocalSqliteControlPlaneStore({
 	path: process.env.MEDIA_STUDIO_DB_PATH ?? resolve(root, '.media-studio/control-plane.db'),
-	artifactRoot: process.env.MEDIA_STUDIO_ARTIFACT_ROOT ?? resolve(root, '.media-studio/artifacts')
+	artifactRoot: process.env.MEDIA_STUDIO_ARTIFACT_ROOT ?? resolve(root, '.media-studio/artifacts'),
+	sourceRoots: parseSourceRoots(process.env.MEDIA_STUDIO_SOURCE_ROOTS_JSON)
 });
 const application = createMediaStudioMcpApplication({
 	store,
