@@ -8,7 +8,12 @@ import { isAbsolute, resolve } from 'node:path';
  */
 export function parseSourceRoots(raw: string | undefined): string[] {
 	if (!raw) return [];
-	const value = JSON.parse(raw) as unknown;
+	let value: unknown;
+	try {
+		value = JSON.parse(raw) as unknown;
+	} catch {
+		throw new Error('source_media_roots_invalid');
+	}
 	if (
 		!Array.isArray(value) ||
 		value.some((root) => typeof root !== 'string' || !isAbsolute(root) || root.includes('\0'))

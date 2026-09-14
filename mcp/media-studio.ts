@@ -75,6 +75,12 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 		);
 	}
 	const now = options.now ?? (() => new Date().toISOString());
+	// One idempotency key admits exactly one source asset for the lifetime of
+	// this process-bound application: reuse with identical content replays the
+	// original receipt, reuse with different content refuses. The key is
+	// deliberately NOT mixed with the content digest, so a changed source file
+	// can never mint a second asset under an already-bound key.
+	const assetBindings = new Map<string, { sourceSha256: string; createdAt: string }>();
 
 	function unavailable(tool: string): never {
 		throw new MediaStudioMcpError(
@@ -193,12 +199,26 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				}
 				throw error;
 			}
+			const binding = assetBindings.get(input.idempotencyKey);
+			if (binding && binding.sourceSha256 !== custody.sourceSha256) {
+				throw new MediaStudioMcpError(
+					'idempotency_conflict',
+					'The idempotency key is already bound to different source content'
+				);
+			}
 			const identity = {
 				tenantRef,
-				idempotencyKey: input.idempotencyKey,
-				sourceSha256: custody.sourceSha256
+				idempotencyKey: input.idempotencyKey
 			};
 			const assetId = stableId('media-asset', identity);
+			const replayed = binding !== undefined;
+			const createdAt = binding?.createdAt ?? now();
+			if (!binding) {
+				assetBindings.set(input.idempotencyKey, {
+					sourceSha256: custody.sourceSha256,
+					createdAt
+				});
+			}
 			return {
 				assetId,
 				sourceSha256: custody.sourceSha256,
@@ -208,8 +228,10 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				receiptId: stableId('media-receipt', { ...identity, effect: 'asset-create' }),
 				correlationId: input.correlationId,
 				sourceSha,
+				state: replayed ? 'existing' : 'created',
+				replayed,
 				evidencePath: `media-studio://assets/${assetId}`,
-				createdAt: now()
+				createdAt
 			};
 		},
 

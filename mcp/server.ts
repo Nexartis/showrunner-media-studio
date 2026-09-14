@@ -47,6 +47,8 @@ if (!tenantRef) throw new Error('tenant_context_required');
 const store = createLocalSqliteControlPlaneStore({
 	path: process.env.MEDIA_STUDIO_DB_PATH ?? resolve(root, '.media-studio/control-plane.db'),
 	artifactRoot: process.env.MEDIA_STUDIO_ARTIFACT_ROOT ?? resolve(root, '.media-studio/artifacts'),
+	ffmpegPath: process.env.MEDIA_STUDIO_FFMPEG_PATH ?? 'ffmpeg',
+	ffprobePath: process.env.MEDIA_STUDIO_FFPROBE_PATH ?? 'ffprobe',
 	sourceRoots: parseSourceRoots(process.env.MEDIA_STUDIO_SOURCE_ROOTS_JSON)
 });
 const application = createMediaStudioMcpApplication({

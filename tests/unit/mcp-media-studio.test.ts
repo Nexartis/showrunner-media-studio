@@ -1,11 +1,20 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -378,6 +387,154 @@ describe('Media Studio MCP application', () => {
 			store.close();
 		},
 		60_000
+	);
+
+	it.skipIf(!ffmpegAvailable)(
+		'binds one asset to an idempotency key: identical content replays, changed content conflicts',
+		async () => {
+			const root = mkdtempSync(join(tmpdir(), 'media-studio-mcp-asset-idem-'));
+			roots.push(root);
+			const inbox = join(root, 'inbox');
+			mkdirSync(inbox, { recursive: true });
+			const firstSource = join(inbox, 'first.mp4');
+			renderSource(firstSource, 'red');
+			const { application, store } = harness('dev-avatar-one', [inbox]);
+			const created = await application.mediaAssetCreate({
+				idempotencyKey: 'asset-key-one',
+				correlationId: 'avatar-run-week-1',
+				sourcePath: firstSource
+			});
+			expect(created).toMatchObject({ state: 'created', replayed: false, sourceSha });
+			const replayed = await application.mediaAssetCreate({
+				idempotencyKey: 'asset-key-one',
+				correlationId: 'avatar-run-week-2',
+				sourcePath: firstSource
+			});
+			expect(replayed).toMatchObject({
+				assetId: created.assetId,
+				receiptId: created.receiptId,
+				createdAt: created.createdAt,
+				sourceSha256: created.sourceSha256,
+				state: 'existing',
+				replayed: true,
+				correlationId: 'avatar-run-week-2'
+			});
+			const secondSource = join(inbox, 'second.mp4');
+			renderSource(secondSource, 'blue');
+			await expect(
+				application.mediaAssetCreate({
+					idempotencyKey: 'asset-key-one',
+					correlationId: 'avatar-run-week-3',
+					sourcePath: secondSource
+				})
+			).rejects.toThrowError(
+				expect.objectContaining<Partial<MediaStudioMcpError>>({
+					code: 'idempotency_conflict',
+					retryable: false
+				})
+			);
+			// A different key admits the changed content as its own asset.
+			const second = await application.mediaAssetCreate({
+				idempotencyKey: 'asset-key-two',
+				correlationId: 'avatar-run-week-4',
+				sourcePath: secondSource
+			});
+			expect(second).toMatchObject({ state: 'created', replayed: false });
+			expect(second.assetId).not.toBe(created.assetId);
+			store.close();
+		},
+		120_000
+	);
+
+	it.skipIf(!ffmpegAvailable)(
+		'threads operator-configured ffmpeg/ffprobe binary paths into the MCP control-plane store',
+		async () => {
+			const realFfprobe = spawnSync('which', ['ffprobe'], { encoding: 'utf8' }).stdout.trim();
+			expect(realFfprobe).not.toBe('');
+			const serverRoot = mkdtempSync(join(tmpdir(), 'media-studio-mcp-server-'));
+			roots.push(serverRoot);
+			writeFileSync(
+				join(serverRoot, '.gitignore'),
+				// `node_modules` without a trailing slash: the dependency link is a
+				// symlink, which git treats as a file, not a directory.
+				'node_modules\ninbox/\nartifacts/\nmarkers/\ncontrol-plane.db\n*-wrapper.sh\n'
+			);
+			spawnSync('git', ['init', '-q'], { cwd: serverRoot });
+			spawnSync('git', ['add', '.gitignore'], { cwd: serverRoot });
+			const committed = spawnSync(
+				'git',
+				[
+					'-c',
+					'user.email=mcp-test@nexartis.local',
+					'-c',
+					'user.name=MCP Test',
+					'commit',
+					'-q',
+					'-m',
+					'init'
+				],
+				{ cwd: serverRoot }
+			);
+			expect(committed.status).toBe(0);
+			// The spawned server resolves `tsx` from its cwd; link the repo's dependencies.
+			symlinkSync(join(process.cwd(), 'node_modules'), join(serverRoot, 'node_modules'), 'dir');
+			const inbox = join(serverRoot, 'inbox');
+			mkdirSync(inbox);
+			const sourcePath = join(inbox, 'clip.mp4');
+			renderSource(sourcePath);
+			const markerLog = join(serverRoot, 'markers', 'calls.log');
+			mkdirSync(join(serverRoot, 'markers'));
+			const ffprobeWrapper = join(serverRoot, 'ffprobe-wrapper.sh');
+			writeFileSync(
+				ffprobeWrapper,
+				`#!/bin/sh\nprintf 'ffprobe\\n' >> '${markerLog}'\nexec '${realFfprobe}' "$@"\n`,
+				{ mode: 0o755 }
+			);
+			const ffmpegWrapper = join(serverRoot, 'ffmpeg-wrapper.sh');
+			writeFileSync(
+				ffmpegWrapper,
+				`#!/bin/sh\nprintf 'ffmpeg\\n' >> '${markerLog}'\nexec ffmpeg "$@"\n`,
+				{ mode: 0o755 }
+			);
+			const client = new Client({ name: 'env-threading-test', version: '1.0.0' });
+			await client.connect(
+				new StdioClientTransport({
+					command: process.execPath,
+					args: ['--import', 'tsx', join(process.cwd(), 'mcp/server.ts')],
+					cwd: serverRoot,
+					env: {
+						...process.env,
+						MEDIA_STUDIO_TENANT_REF: 'dev-avatar-server',
+						MEDIA_STUDIO_DB_PATH: join(serverRoot, 'control-plane.db'),
+						MEDIA_STUDIO_ARTIFACT_ROOT: join(serverRoot, 'artifacts'),
+						MEDIA_STUDIO_SOURCE_ROOTS_JSON: JSON.stringify([inbox]),
+						MEDIA_STUDIO_FFMPEG_PATH: ffmpegWrapper,
+						MEDIA_STUDIO_FFPROBE_PATH: ffprobeWrapper
+					} as Record<string, string>
+				})
+			);
+			const result = CallToolResultSchema.parse(
+				await client.callTool({
+					name: 'media_asset_create',
+					arguments: {
+						idempotencyKey: 'asset-env-threading',
+						correlationId: 'avatar-run-week-1',
+						sourcePath
+					}
+				})
+			);
+			await client.close();
+			const payload = JSON.parse(
+				result.content[0]?.type === 'text' ? result.content[0].text : '{}'
+			);
+			expect(result.isError).toBeFalsy();
+			expect(payload).toMatchObject({ ok: true, sourceFileName: 'clip.mp4' });
+			// The custody probe must have run through the operator-configured
+			// ffprobe binary, never the bare PATH default.
+			expect(existsSync(markerLog)).toBe(true);
+			expect(readFileSync(markerLog, 'utf8')).toContain('ffprobe');
+		},
+		120_000
 	);
 
 	it('returns a named refusal instead of faking an unbound production effect', () => {
