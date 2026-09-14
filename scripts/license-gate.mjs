@@ -150,10 +150,7 @@ export function parseReuseToml(text) {
 		// A declaration that carries only globs and no licensing field licenses
 		// nothing — treat it as malformed rather than as a catch-all.
 		if (!block.hasCopyright && !block.hasLicense && !block.implicit) {
-			fail(
-				'[[annotations]] block carries no SPDX-FileCopyrightText or SPDX-License-Identifier',
-				0
-			);
+			fail('[[annotations]] block carries no SPDX-FileCopyrightText or SPDX-License-Identifier', 0);
 		}
 		blocks.push({ paths: block.paths });
 		block = null;
@@ -273,8 +270,7 @@ export function runGate(repo = process.cwd()) {
 		findings.push({ class: 'license_missing', detail: 'LICENSE not found at repo root' });
 	} else {
 		const body = readFileSync(lic, 'utf8');
-		const covered =
-			/LICENSES\//.test(body) || /LicenseRef-Nexartis-Proprietary/.test(body);
+		const covered = /LICENSES\//.test(body) || /LicenseRef-Nexartis-Proprietary/.test(body);
 		if (!covered) {
 			findings.push({
 				class: 'license_pointer_missing',
