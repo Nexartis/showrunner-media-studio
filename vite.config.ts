@@ -1,12 +1,13 @@
 import tailwindcss from '@tailwindcss/vite';
 import { sveltekit } from '@sveltejs/kit/vite';
-import { isAbsolute, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 
 import { admitWatchedFolderSources } from './src/lib/server/intake/source-media-node.ts';
 import { createWatchedFolderSupervisor } from './src/lib/server/intake/watched-folder-node.ts';
 import { acquireLocalControlPlaneStore } from './src/lib/server/local-sqlite/host.ts';
+import { parseSourceRoots } from './src/lib/server/local-sqlite/source-roots.ts';
 import { loadPackagedFontAssets } from './src/lib/server/quality/packaged-fonts-node.ts';
 
 interface WatchedFolderBinding {
@@ -48,18 +49,6 @@ function parseWatchedFolderBinding(raw: string | undefined): WatchedFolderBindin
 		throw new Error('watched_folder_binding_invalid');
 	}
 	return value as WatchedFolderBinding;
-}
-
-function parseSourceRoots(raw: string | undefined): string[] {
-	if (!raw) return [];
-	const value = JSON.parse(raw) as unknown;
-	if (
-		!Array.isArray(value) ||
-		value.some((root) => typeof root !== 'string' || !isAbsolute(root) || root.includes('\0'))
-	) {
-		throw new Error('source_media_roots_invalid');
-	}
-	return [...new Set(value.map((root) => resolve(root)))];
 }
 
 function localControlPlaneHost(): Plugin {

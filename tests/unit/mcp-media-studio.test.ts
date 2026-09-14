@@ -1,10 +1,20 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -15,6 +25,7 @@ import { createLocalSqliteControlPlaneStore } from '../../src/lib/server/local-s
 
 const roots: string[] = [];
 const sourceSha = 'a'.repeat(40);
+const ffmpegAvailable = spawnSync('ffmpeg', ['-version']).status === 0;
 
 async function waitForFile(path: string): Promise<void> {
 	const deadline = Date.now() + 10_000;
@@ -53,12 +64,52 @@ function createProjectProcess(databasePath: string, readyPath: string, gatePath:
 	});
 }
 
-function harness(tenantRef = 'dev-avatar-one') {
+function renderSource(path: string, color = 'red'): void {
+	const result = spawnSync(
+		'ffmpeg',
+		[
+			'-nostdin',
+			'-hide_banner',
+			'-loglevel',
+			'error',
+			'-f',
+			'lavfi',
+			'-i',
+			`color=c=${color}:size=320x180:rate=12:duration=8`,
+			'-f',
+			'lavfi',
+			'-i',
+			'sine=frequency=440:sample_rate=48000:duration=8',
+			'-c:v',
+			'libx264',
+			'-pix_fmt',
+			'yuv420p',
+			'-c:a',
+			'aac',
+			'-shortest',
+			'-movflags',
+			'+faststart',
+			'-threads',
+			'1',
+			'-y',
+			path
+		],
+		{ encoding: 'utf8', timeout: 30_000 }
+	);
+	if (result.status !== 0) throw new Error(`test_source_render_failed:${result.stderr}`);
+}
+
+function sha256(path: string): string {
+	return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+
+function harness(tenantRef = 'dev-avatar-one', sourceRoots?: readonly string[]) {
 	const root = mkdtempSync(join(tmpdir(), 'media-studio-mcp-'));
 	roots.push(root);
 	const store = createLocalSqliteControlPlaneStore({
 		path: join(root, 'control-plane.db'),
-		artifactRoot: join(root, 'artifacts')
+		artifactRoot: join(root, 'artifacts'),
+		...(sourceRoots ? { sourceRoots: [...sourceRoots] } : {})
 	});
 	return {
 		store,
@@ -114,7 +165,7 @@ describe('Media Studio MCP application', () => {
 				media_project_create: 'available',
 				media_review_status: 'locked',
 				media_receipt_get: 'locked',
-				media_asset_create: 'locked',
+				media_asset_create: 'available',
 				media_master_publish: 'locked'
 			}
 		});
@@ -268,12 +319,231 @@ describe('Media Studio MCP application', () => {
 		store.close();
 	});
 
+	it('refuses path-based asset intake until intake roots are configured', async () => {
+		const { application, store } = harness();
+		await expect(
+			application.mediaAssetCreate({
+				idempotencyKey: 'asset-unconfigured',
+				correlationId: 'avatar-run-week-1',
+				sourcePath: join(tmpdir(), 'absent-source.mp4')
+			})
+		).rejects.toThrowError(
+			expect.objectContaining<Partial<MediaStudioMcpError>>({
+				code: 'source_media_roots_not_configured',
+				retryable: false
+			})
+		);
+		store.close();
+	});
+
+	it('refuses a source path outside the configured intake roots', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'media-studio-mcp-outside-'));
+		roots.push(root);
+		const inbox = join(root, 'inbox');
+		mkdirSync(inbox, { recursive: true });
+		const outside = join(root, 'outside.mp4');
+		writeFileSync(outside, 'not-verified-media');
+		const { application, store } = harness('dev-avatar-one', [inbox]);
+		await expect(
+			application.mediaAssetCreate({
+				idempotencyKey: 'asset-outside',
+				correlationId: 'avatar-run-week-1',
+				sourcePath: outside
+			})
+		).rejects.toThrowError(
+			expect.objectContaining<Partial<MediaStudioMcpError>>({
+				code: 'source_media_outside_configured_roots',
+				retryable: false
+			})
+		);
+		store.close();
+	});
+
+	it.skipIf(!ffmpegAvailable)(
+		'admits an in-root source path into verified content-addressed custody',
+		async () => {
+			const root = mkdtempSync(join(tmpdir(), 'media-studio-mcp-asset-ok-'));
+			roots.push(root);
+			const inbox = join(root, 'inbox');
+			mkdirSync(inbox, { recursive: true });
+			const sourcePath = join(inbox, 'clip.mp4');
+			renderSource(sourcePath);
+			const digest = sha256(sourcePath);
+			const { application, store } = harness('dev-avatar-one', [inbox]);
+			const asset = await application.mediaAssetCreate({
+				idempotencyKey: 'asset-in-root',
+				correlationId: 'avatar-run-week-1',
+				sourcePath
+			});
+			expect(asset).toMatchObject({
+				sourceSha256: digest,
+				sourceByteLength: readFileSync(sourcePath).byteLength,
+				sourceMediaType: 'video/mp4',
+				sourceFileName: 'clip.mp4',
+				sourceSha
+			});
+			expect(asset.assetId).toMatch(/^media-asset-[a-f0-9]{32}$/u);
+			expect(asset.evidencePath).toBe(`media-studio://assets/${asset.assetId}`);
+			store.close();
+		},
+		60_000
+	);
+
+	it.skipIf(!ffmpegAvailable)(
+		'binds one asset to an idempotency key: identical content replays, changed content conflicts',
+		async () => {
+			const root = mkdtempSync(join(tmpdir(), 'media-studio-mcp-asset-idem-'));
+			roots.push(root);
+			const inbox = join(root, 'inbox');
+			mkdirSync(inbox, { recursive: true });
+			const firstSource = join(inbox, 'first.mp4');
+			renderSource(firstSource, 'red');
+			const { application, store } = harness('dev-avatar-one', [inbox]);
+			const created = await application.mediaAssetCreate({
+				idempotencyKey: 'asset-key-one',
+				correlationId: 'avatar-run-week-1',
+				sourcePath: firstSource
+			});
+			expect(created).toMatchObject({ state: 'created', replayed: false, sourceSha });
+			const replayed = await application.mediaAssetCreate({
+				idempotencyKey: 'asset-key-one',
+				correlationId: 'avatar-run-week-2',
+				sourcePath: firstSource
+			});
+			expect(replayed).toMatchObject({
+				assetId: created.assetId,
+				receiptId: created.receiptId,
+				createdAt: created.createdAt,
+				sourceSha256: created.sourceSha256,
+				state: 'existing',
+				replayed: true,
+				correlationId: 'avatar-run-week-2'
+			});
+			const secondSource = join(inbox, 'second.mp4');
+			renderSource(secondSource, 'blue');
+			await expect(
+				application.mediaAssetCreate({
+					idempotencyKey: 'asset-key-one',
+					correlationId: 'avatar-run-week-3',
+					sourcePath: secondSource
+				})
+			).rejects.toThrowError(
+				expect.objectContaining<Partial<MediaStudioMcpError>>({
+					code: 'idempotency_conflict',
+					retryable: false
+				})
+			);
+			// A different key admits the changed content as its own asset.
+			const second = await application.mediaAssetCreate({
+				idempotencyKey: 'asset-key-two',
+				correlationId: 'avatar-run-week-4',
+				sourcePath: secondSource
+			});
+			expect(second).toMatchObject({ state: 'created', replayed: false });
+			expect(second.assetId).not.toBe(created.assetId);
+			store.close();
+		},
+		120_000
+	);
+
+	it.skipIf(!ffmpegAvailable)(
+		'threads operator-configured ffmpeg/ffprobe binary paths into the MCP control-plane store',
+		async () => {
+			const realFfprobe = spawnSync('which', ['ffprobe'], { encoding: 'utf8' }).stdout.trim();
+			expect(realFfprobe).not.toBe('');
+			const serverRoot = mkdtempSync(join(tmpdir(), 'media-studio-mcp-server-'));
+			roots.push(serverRoot);
+			writeFileSync(
+				join(serverRoot, '.gitignore'),
+				// `node_modules` without a trailing slash: the dependency link is a
+				// symlink, which git treats as a file, not a directory.
+				'node_modules\ninbox/\nartifacts/\nmarkers/\ncontrol-plane.db\n*-wrapper.sh\n'
+			);
+			spawnSync('git', ['init', '-q'], { cwd: serverRoot });
+			spawnSync('git', ['add', '.gitignore'], { cwd: serverRoot });
+			const committed = spawnSync(
+				'git',
+				[
+					'-c',
+					'user.email=mcp-test@nexartis.local',
+					'-c',
+					'user.name=MCP Test',
+					'commit',
+					'-q',
+					'-m',
+					'init'
+				],
+				{ cwd: serverRoot }
+			);
+			expect(committed.status).toBe(0);
+			// The spawned server resolves `tsx` from its cwd; link the repo's dependencies.
+			symlinkSync(join(process.cwd(), 'node_modules'), join(serverRoot, 'node_modules'), 'dir');
+			const inbox = join(serverRoot, 'inbox');
+			mkdirSync(inbox);
+			const sourcePath = join(inbox, 'clip.mp4');
+			renderSource(sourcePath);
+			const markerLog = join(serverRoot, 'markers', 'calls.log');
+			mkdirSync(join(serverRoot, 'markers'));
+			const ffprobeWrapper = join(serverRoot, 'ffprobe-wrapper.sh');
+			writeFileSync(
+				ffprobeWrapper,
+				`#!/bin/sh\nprintf 'ffprobe\\n' >> '${markerLog}'\nexec '${realFfprobe}' "$@"\n`,
+				{ mode: 0o755 }
+			);
+			const ffmpegWrapper = join(serverRoot, 'ffmpeg-wrapper.sh');
+			writeFileSync(
+				ffmpegWrapper,
+				`#!/bin/sh\nprintf 'ffmpeg\\n' >> '${markerLog}'\nexec ffmpeg "$@"\n`,
+				{ mode: 0o755 }
+			);
+			const client = new Client({ name: 'env-threading-test', version: '1.0.0' });
+			await client.connect(
+				new StdioClientTransport({
+					command: process.execPath,
+					args: ['--import', 'tsx', join(process.cwd(), 'mcp/server.ts')],
+					cwd: serverRoot,
+					env: {
+						...process.env,
+						MEDIA_STUDIO_TENANT_REF: 'dev-avatar-server',
+						MEDIA_STUDIO_DB_PATH: join(serverRoot, 'control-plane.db'),
+						MEDIA_STUDIO_ARTIFACT_ROOT: join(serverRoot, 'artifacts'),
+						MEDIA_STUDIO_SOURCE_ROOTS_JSON: JSON.stringify([inbox]),
+						MEDIA_STUDIO_FFMPEG_PATH: ffmpegWrapper,
+						MEDIA_STUDIO_FFPROBE_PATH: ffprobeWrapper
+					} as Record<string, string>
+				})
+			);
+			const result = CallToolResultSchema.parse(
+				await client.callTool({
+					name: 'media_asset_create',
+					arguments: {
+						idempotencyKey: 'asset-env-threading',
+						correlationId: 'avatar-run-week-1',
+						sourcePath
+					}
+				})
+			);
+			await client.close();
+			const payload = JSON.parse(
+				result.content[0]?.type === 'text' ? result.content[0].text : '{}'
+			);
+			expect(result.isError).toBeFalsy();
+			expect(payload).toMatchObject({ ok: true, sourceFileName: 'clip.mp4' });
+			// The custody probe must have run through the operator-configured
+			// ffprobe binary, never the bare PATH default.
+			expect(existsSync(markerLog)).toBe(true);
+			expect(readFileSync(markerLog, 'utf8')).toContain('ffprobe');
+		},
+		120_000
+	);
+
 	it('returns a named refusal instead of faking an unbound production effect', () => {
 		const { application, store } = harness();
 		expect(() =>
-			application.mediaAssetCreate({
-				idempotencyKey: 'asset-one',
-				correlationId: 'avatar-run-week-1'
+			application.mediaMasterPublish({
+				idempotencyKey: 'publish-one',
+				correlationId: 'avatar-run-week-1',
+				projectId: 'project-one'
 			})
 		).toThrowError(
 			expect.objectContaining<Partial<MediaStudioMcpError>>({
