@@ -33,3 +33,7 @@ The donor is not archived until each row has code, tests, and an origin readback
 ## Agent OS and Cubicle 2.0 alignment
 
 Project identity, authority, desired state, observations, effects, and receipts stay explicit. The UI remains outcome-first while machine details live behind inspectable evidence. The quality sidecar publishes one manifest/health contract so Cubicle 2.0 can supervise it as one of many protocol-compatible sidecars. Platform-wide trust and replay remain Ozzy/Agent OS responsibilities; the product emits compatible evidence without claiming to enforce the fleet.
+
+## MCP boundary
+
+The product MCP server is a typed adapter over the existing Studio control plane. It may create idempotent creative projects and read durable job, review, approval, handoff, and receipt evidence without owning a parallel database. Every tool response, including a refusal, binds the exact source commit; standard SDK-owned MCP negotiation and discovery frames are not execution evidence. Asset generation, compilation rendering, and master publication remain registered but fail closed until the live Sentinel authority, provider, durable render, and RIC publish ports are explicitly composed; a fixture or seeded row is never presented as production evidence.

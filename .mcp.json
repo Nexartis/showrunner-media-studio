@@ -1,5 +1,12 @@
 {
 	"mcpServers": {
+		"media-studio": {
+			"command": "pnpm",
+			"args": ["exec", "tsx", "mcp/server.ts"],
+			"env": {
+				"MEDIA_STUDIO_TENANT_REF": "local-musicvideoshow"
+			}
+		},
 		"svelte": {
 			"type": "http",
 			"url": "https://mcp.svelte.dev/mcp"

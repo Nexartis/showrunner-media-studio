@@ -1,0 +1,64 @@
+import { execFileSync } from 'node:child_process';
+import { resolve } from 'node:path';
+
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+
+import { createLocalSqliteControlPlaneStore } from '../src/lib/server/local-sqlite/node.ts';
+import { requireSourceSha } from '../src/lib/server/source-version.ts';
+import { createMediaStudioMcpApplication } from './media-studio.ts';
+import { createMediaStudioMcpServer } from './protocol.ts';
+
+function resolveLocalSourceSha(): string {
+	const configuredSourceSha = process.env.MEDIA_STUDIO_SOURCE_SHA
+		? requireSourceSha(process.env.MEDIA_STUDIO_SOURCE_SHA)
+		: undefined;
+	let dirty: string;
+	let checkoutSourceSha: string;
+	try {
+		dirty = execFileSync('git', ['status', '--porcelain'], {
+			cwd: process.cwd(),
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'ignore']
+		}).trim();
+		checkoutSourceSha = requireSourceSha(
+			execFileSync('git', ['rev-parse', 'HEAD'], {
+				cwd: process.cwd(),
+				encoding: 'utf8',
+				stdio: ['ignore', 'pipe', 'ignore']
+			})
+		);
+	} catch {
+		if (configuredSourceSha) return configuredSourceSha;
+		throw new Error('source_sha_unavailable');
+	}
+	if (dirty) throw new Error('dirty_worktree_refuses_exact_source');
+	if (configuredSourceSha && configuredSourceSha !== checkoutSourceSha) {
+		throw new Error('configured_source_sha_mismatch');
+	}
+	return configuredSourceSha ?? checkoutSourceSha;
+}
+
+const sourceSha = resolveLocalSourceSha();
+
+const root = process.cwd();
+const tenantRef = process.env.MEDIA_STUDIO_TENANT_REF?.trim();
+if (!tenantRef) throw new Error('tenant_context_required');
+const store = createLocalSqliteControlPlaneStore({
+	path: process.env.MEDIA_STUDIO_DB_PATH ?? resolve(root, '.media-studio/control-plane.db'),
+	artifactRoot: process.env.MEDIA_STUDIO_ARTIFACT_ROOT ?? resolve(root, '.media-studio/artifacts')
+});
+const application = createMediaStudioMcpApplication({
+	store,
+	sourceSha,
+	tenantRef
+});
+const server = createMediaStudioMcpServer({ application, sourceSha });
+
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+	process.once(signal, () => {
+		store.close();
+		process.exit(0);
+	});
+}
+
+await server.connect(new StdioServerTransport());

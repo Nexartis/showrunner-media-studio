@@ -1,5 +1,6 @@
 import { env } from '$env/dynamic/private';
 import { apiOk } from '$lib/server/api-response';
+import { resolveSourceVersion } from '$lib/server/source-version';
 import type { RequestHandler } from './$types';
 
 const SERVICE = 'musicvideoshow-media-studio';
@@ -11,6 +12,10 @@ export const GET: RequestHandler = ({ locals, request, platform }) => {
 			? runtime.MEDIA_STUDIO_SIDECAR_NONCE
 			: undefined;
 	const supplied = request.headers.get('x-sidecar-nonce');
+	const sourceVersion = resolveSourceVersion({
+		configuredSourceSha: runtime.MEDIA_STUDIO_SOURCE_SHA,
+		cloudflareVersion: platform?.env?.CF_VERSION_METADATA
+	});
 	return apiOk(
 		{
 			service: SERVICE,
@@ -18,7 +23,9 @@ export const GET: RequestHandler = ({ locals, request, platform }) => {
 			environment: runtime.ENVIRONMENT ?? 'local',
 			runtime: runtime.MEDIA_STUDIO_RUNTIME ?? 'local',
 			ownership: expected && supplied === expected ? 'confirmed' : 'unclaimed',
-			version: platform?.env?.CF_VERSION_METADATA?.id ?? 'local'
+			version: sourceVersion.deploymentId,
+			sourceSha: sourceVersion.sourceSha,
+			sourceStatus: sourceVersion.sourceStatus
 		},
 		locals.requestId
 	);
