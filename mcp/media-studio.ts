@@ -23,11 +23,59 @@ export interface MutationContext {
 	expectedProjectRevision?: number;
 }
 
+export const MEDIA_COMPILATION_TRANSITIONS = ['circleopen', 'smoothleft', 'fade'] as const;
+export type MediaCompilationTransitionType = (typeof MEDIA_COMPILATION_TRANSITIONS)[number];
+
+export interface MediaCompilationSegmentInput {
+	id: string;
+	title: string;
+	creatorDid: string;
+	durationSeconds: number;
+	filePath?: string;
+}
+
+export interface MediaCompilationPlanSegment {
+	index: number;
+	id: string;
+	title: string;
+	creatorDid: string;
+	filePath: string;
+	startTime: number;
+	endTime: number;
+	durationSeconds: number;
+}
+
+export interface MediaCompilationRenderPlan {
+	compilationId: string;
+	projectId: string;
+	title: string;
+	transitionType: MediaCompilationTransitionType;
+	transitionDurationSeconds: number;
+	totalDurationSeconds: number;
+	segments: readonly MediaCompilationPlanSegment[];
+}
+
+export interface MediaCompilationRenderArtifact {
+	artifactUri: string;
+	byteLength: number;
+	sha256: string;
+}
+
+/**
+ * Durable render port. `media_compilation_render` fails closed with
+ * `production_adapter_unavailable` until an operator binds one, because a
+ * compilation must never be reported `completed` without a backing artifact.
+ */
+export interface MediaCompilationRenderPort {
+	render(plan: MediaCompilationRenderPlan): Promise<MediaCompilationRenderArtifact>;
+}
+
 export interface MediaStudioMcpApplicationOptions {
 	store: ControlPlaneStore;
 	sourceSha: string;
 	tenantRef: string;
 	now?: () => string;
+	renderPort?: MediaCompilationRenderPort;
 }
 
 function canonicalJson(value: unknown): string {
@@ -81,6 +129,14 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 	// deliberately NOT mixed with the content digest, so a changed source file
 	// can never mint a second asset under an already-bound key.
 	const assetBindings = new Map<string, { sourceSha256: string; createdAt: string }>();
+	// One idempotency key admits exactly one compilation, and the key is bound to
+	// the render request digest: reuse with identical input replays the original
+	// receipt, reuse with changed input refuses rather than returning an unrelated
+	// compilation.
+	const compilationBindings = new Map<
+		string,
+		{ requestDigest: string; result: Record<string, unknown> }
+	>();
 
 	function unavailable(tool: string): never {
 		throw new MediaStudioMcpError(
@@ -97,14 +153,14 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				sourceSha,
 				tenantScope: 'process-bound',
 				storage: { controlPlane: 'canonical-sqlite', duplicateStore: false },
-				productionMutations: 'locked',
+				productionMutations: options.renderPort ? 'render-port-bound' : 'locked',
 				tools: {
 					media_project_create: 'available',
 					media_job_status: 'available',
 					media_review_status: 'locked',
 					media_receipt_get: 'locked',
 					media_asset_create: 'available',
-					media_compilation_render: 'locked',
+					media_compilation_render: options.renderPort ? 'available' : 'locked',
 					media_master_publish: 'locked'
 				}
 			};
@@ -235,9 +291,172 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			};
 		},
 
-		mediaCompilationRender(input: MutationContext & Record<string, unknown>): never {
+		async mediaCompilationRender(
+			input: MutationContext & {
+				projectId: string;
+				title?: string;
+				transitionType?: string;
+				transitionDuration?: number;
+				segments?: readonly MediaCompilationSegmentInput[];
+			}
+		) {
 			assertMutationContext(input);
-			return unavailable('media_compilation_render');
+			if (!input.projectId?.trim()) {
+				throw new MediaStudioMcpError('invalid_request', 'projectId is required');
+			}
+
+			const project = options.store.getProject(input.projectId);
+			if (!project || project.tenantRef !== tenantRef) {
+				throw new MediaStudioMcpError('project_not_found', `Project not found: ${input.projectId}`);
+			}
+
+			const transitionType = input.transitionType ?? 'circleopen';
+			if (
+				!MEDIA_COMPILATION_TRANSITIONS.includes(transitionType as MediaCompilationTransitionType)
+			) {
+				throw new MediaStudioMcpError(
+					'invalid_request',
+					`transitionType must be one of ${MEDIA_COMPILATION_TRANSITIONS.join(', ')}`
+				);
+			}
+			const transitionDuration = input.transitionDuration ?? 1.0;
+			if (!Number.isFinite(transitionDuration) || transitionDuration <= 0) {
+				throw new MediaStudioMcpError(
+					'invalid_request',
+					'transitionDuration must be a positive number'
+				);
+			}
+			const segments = [...(input.segments ?? [])];
+			if (segments.length === 0) {
+				throw new MediaStudioMcpError(
+					'invalid_request',
+					'at least one segment is required to render a compilation'
+				);
+			}
+			segments.forEach((segment, index) => {
+				for (const field of ['id', 'title', 'creatorDid'] as const) {
+					if (!segment[field]?.trim()) {
+						throw new MediaStudioMcpError(
+							'invalid_request',
+							`segments[${index}].${field} is required`
+						);
+					}
+				}
+				if (!Number.isFinite(segment.durationSeconds) || segment.durationSeconds <= 0) {
+					throw new MediaStudioMcpError(
+						'invalid_request',
+						`segments[${index}].durationSeconds must be a positive number`
+					);
+				}
+				// A render must name the media it joins. A metadata-only compilation
+				// is never reported as completed.
+				if (!segment.filePath?.trim()) {
+					throw new MediaStudioMcpError(
+						'invalid_request',
+						`segments[${index}].filePath is required to render`
+					);
+				}
+			});
+			// A cross-transition cannot outlast the shorter of the two segments it
+			// joins, so an over-long request refuses instead of being silently
+			// clamped into a transition the timeline cannot express.
+			for (let index = 1; index < segments.length; index += 1) {
+				const available = Math.min(
+					segments[index - 1].durationSeconds,
+					segments[index].durationSeconds
+				);
+				if (transitionDuration > available) {
+					throw new MediaStudioMcpError(
+						'invalid_request',
+						`transitionDuration ${transitionDuration}s exceeds the ${available}s available between segments[${index - 1}] and segments[${index}]`
+					);
+				}
+			}
+
+			const title = input.title?.trim() || `${project.name} Compilation`;
+			const requestDigest = digest({
+				projectId: input.projectId,
+				title,
+				transitionType,
+				transitionDuration,
+				segments: segments.map((segment) => ({
+					id: segment.id,
+					title: segment.title,
+					creatorDid: segment.creatorDid,
+					durationSeconds: segment.durationSeconds,
+					filePath: segment.filePath
+				}))
+			});
+			const binding = compilationBindings.get(input.idempotencyKey);
+			if (binding) {
+				if (binding.requestDigest !== requestDigest) {
+					throw new MediaStudioMcpError(
+						'idempotency_conflict',
+						'The idempotency key is already bound to different compilation input'
+					);
+				}
+				return { ...binding.result, replayed: true, correlationId: input.correlationId };
+			}
+
+			// Calculate cumulative timecodes and transition offsets
+			let cumulative = 0;
+			const planSegments: MediaCompilationPlanSegment[] = segments.map((segment, index) => {
+				const start = index === 0 ? 0 : Math.max(0, cumulative - transitionDuration);
+				const end = start + segment.durationSeconds;
+				cumulative = end;
+				return {
+					index,
+					id: segment.id,
+					title: segment.title,
+					creatorDid: segment.creatorDid,
+					filePath: segment.filePath as string,
+					startTime: parseFloat(start.toFixed(3)),
+					endTime: parseFloat(end.toFixed(3)),
+					durationSeconds: segment.durationSeconds
+				};
+			});
+			const totalDurationSeconds =
+				planSegments.length > 0 ? planSegments[planSegments.length - 1].endTime : 0;
+			const compilationId = stableId('media-compilation', {
+				tenantRef,
+				idempotencyKey: input.idempotencyKey
+			});
+			const plan: MediaCompilationRenderPlan = {
+				compilationId,
+				projectId: input.projectId,
+				title,
+				transitionType: transitionType as MediaCompilationTransitionType,
+				transitionDurationSeconds: transitionDuration,
+				totalDurationSeconds,
+				segments: planSegments
+			};
+			const renderPort = options.renderPort;
+			if (!renderPort) {
+				// Fail closed rather than reporting a render no artifact backs.
+				unavailable('media_compilation_render');
+			}
+			const artifact = await renderPort.render(plan);
+			const result: Record<string, unknown> = {
+				compilationId,
+				projectId: input.projectId,
+				title,
+				status: 'completed',
+				receiptId: stableId('media-receipt', {
+					tenantRef,
+					idempotencyKey: input.idempotencyKey,
+					effect: 'compilation-render'
+				}),
+				correlationId: input.correlationId,
+				transition: { type: transitionType, durationSeconds: transitionDuration },
+				totalDurationSeconds,
+				segments: planSegments,
+				evidencePath: artifact.artifactUri,
+				artifact: { byteLength: artifact.byteLength, sha256: artifact.sha256 },
+				replayed: false,
+				createdAt: now()
+			};
+			compilationBindings.set(input.idempotencyKey, { requestDigest, result });
+			return result;
 		},
 
 		mediaMasterPublish(input: MutationContext & Record<string, unknown>): never {

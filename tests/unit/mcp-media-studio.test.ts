@@ -19,7 +19,12 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { createMediaStudioMcpApplication, MediaStudioMcpError } from '../../mcp/media-studio.ts';
+import {
+	createMediaStudioMcpApplication,
+	MediaStudioMcpError,
+	type MediaCompilationRenderPlan,
+	type MediaCompilationRenderPort
+} from '../../mcp/media-studio.ts';
 import { createMediaStudioMcpServer } from '../../mcp/protocol.ts';
 import { createLocalSqliteControlPlaneStore } from '../../src/lib/server/local-sqlite/node.ts';
 
@@ -103,7 +108,11 @@ function sha256(path: string): string {
 	return createHash('sha256').update(readFileSync(path)).digest('hex');
 }
 
-function harness(tenantRef = 'dev-avatar-one', sourceRoots?: readonly string[]) {
+function harness(
+	tenantRef = 'dev-avatar-one',
+	sourceRoots?: readonly string[],
+	renderPort?: MediaCompilationRenderPort
+) {
 	const root = mkdtempSync(join(tmpdir(), 'media-studio-mcp-'));
 	roots.push(root);
 	const store = createLocalSqliteControlPlaneStore({
@@ -117,7 +126,8 @@ function harness(tenantRef = 'dev-avatar-one', sourceRoots?: readonly string[]) 
 			store,
 			sourceSha,
 			tenantRef,
-			now: () => '2026-09-13T00:00:00.000Z'
+			now: () => '2026-09-13T00:00:00.000Z',
+			...(renderPort ? { renderPort } : {})
 		})
 	};
 }
@@ -536,6 +546,221 @@ describe('Media Studio MCP application', () => {
 		},
 		120_000
 	);
+
+	const renderPort: MediaCompilationRenderPort = {
+		render: async (plan: MediaCompilationRenderPlan) => ({
+			artifactUri: `media-studio://compilations/${plan.compilationId}/output.mp4`,
+			byteLength: 4096,
+			sha256: 'c'.repeat(64)
+		})
+	};
+
+	it('renders multi-segment compilation with transitions and timecodes through the bound port', async () => {
+		const { application, store } = harness('dev-avatar-one', undefined, renderPort);
+		const { projectId } = application.mediaProjectCreate({
+			idempotencyKey: 'proj-compilation',
+			correlationId: 'cid-compilation',
+			name: 'Kids TV Compilation Project'
+		});
+
+		const result = await application.mediaCompilationRender({
+			idempotencyKey: 'render-compilation',
+			correlationId: 'cid-render',
+			projectId,
+			title: 'Kids TV Morning Special',
+			transitionType: 'circleopen',
+			transitionDuration: 1.0,
+			segments: [
+				{
+					id: 'seg-1',
+					title: 'Rex Radio Jam',
+					creatorDid: 'did:webvh:dev.ocmeregistry.com:creator:rex-radio',
+					durationSeconds: 10,
+					filePath: '/inbox/rex-radio.mp4'
+				},
+				{
+					id: 'seg-2',
+					title: 'Pip Paints Canvas',
+					creatorDid: 'did:webvh:dev.ocmeregistry.com:creator:pip-paints',
+					durationSeconds: 10,
+					filePath: '/inbox/pip-paints.mp4'
+				}
+			]
+		});
+
+		expect(result).toMatchObject({
+			status: 'completed',
+			projectId,
+			title: 'Kids TV Morning Special',
+			transition: { type: 'circleopen', durationSeconds: 1.0 },
+			totalDurationSeconds: 19.0,
+			artifact: { byteLength: 4096, sha256: 'c'.repeat(64) },
+			replayed: false
+		});
+		const segments = result.segments as Array<Record<string, number>>;
+		expect(segments).toHaveLength(2);
+		expect(segments[0]).toMatchObject({ startTime: 0, endTime: 10, durationSeconds: 10 });
+		expect(segments[1]).toMatchObject({ startTime: 9, endTime: 19, durationSeconds: 10 });
+		expect(result.compilationId).toMatch(/^media-compilation-[a-f0-9]{32}$/u);
+		// The evidence path is the artifact the port actually produced, never a
+		// synthesised URI with no backing bytes.
+		expect(result.evidencePath).toBe(
+			`media-studio://compilations/${result.compilationId}/output.mp4`
+		);
+		store.close();
+	});
+
+	it('refuses to fake a compilation render while the durable render port is unbound', () => {
+		const { application, store } = harness();
+		const { projectId } = application.mediaProjectCreate({
+			idempotencyKey: 'proj-unbound-render',
+			correlationId: 'cid-unbound',
+			name: 'Unbound render project'
+		});
+		expect(application.mediaCapabilitiesGet()).toMatchObject({
+			productionMutations: 'locked',
+			tools: { media_compilation_render: 'locked' }
+		});
+		return expect(
+			application.mediaCompilationRender({
+				idempotencyKey: 'render-unbound',
+				correlationId: 'cid-unbound',
+				projectId,
+				segments: [
+					{
+						id: 'seg-1',
+						title: 'Solo',
+						creatorDid: 'did:webvh:dev.ocmeregistry.com:creator:solo',
+						durationSeconds: 5,
+						filePath: '/inbox/solo.mp4'
+					}
+				]
+			})
+		)
+			.rejects.toThrowError(
+				expect.objectContaining<Partial<MediaStudioMcpError>>({
+					code: 'production_adapter_unavailable',
+					retryable: false
+				})
+			)
+			.finally(() => store.close());
+	});
+
+	it('advertises the render capability only once the durable render port is bound', () => {
+		const { application, store } = harness('dev-avatar-one', undefined, renderPort);
+		expect(application.mediaCapabilitiesGet()).toMatchObject({
+			productionMutations: 'render-port-bound',
+			tools: { media_compilation_render: 'available' }
+		});
+		store.close();
+	});
+
+	it('refuses an unadvertised transition type and a transition longer than its segments', async () => {
+		const { application, store } = harness('dev-avatar-one', undefined, renderPort);
+		const { projectId } = application.mediaProjectCreate({
+			idempotencyKey: 'proj-transition-refusals',
+			correlationId: 'cid-transition',
+			name: 'Transition refusal project'
+		});
+		const segments = [
+			{
+				id: 'seg-1',
+				title: 'One',
+				creatorDid: 'did:webvh:dev.ocmeregistry.com:creator:one',
+				durationSeconds: 1,
+				filePath: '/inbox/one.mp4'
+			},
+			{
+				id: 'seg-2',
+				title: 'Two',
+				creatorDid: 'did:webvh:dev.ocmeregistry.com:creator:two',
+				durationSeconds: 1,
+				filePath: '/inbox/two.mp4'
+			}
+		];
+		await expect(
+			application.mediaCompilationRender({
+				idempotencyKey: 'render-bad-transition',
+				correlationId: 'cid-transition',
+				projectId,
+				transitionType: 'circleopen-sharp',
+				segments
+			})
+		).rejects.toThrowError(
+			expect.objectContaining<Partial<MediaStudioMcpError>>({
+				code: 'invalid_request',
+				retryable: false
+			})
+		);
+		// A 2s cross-transition between two 1s segments cannot be expressed, so the
+		// request refuses instead of being silently clamped.
+		await expect(
+			application.mediaCompilationRender({
+				idempotencyKey: 'render-long-transition',
+				correlationId: 'cid-transition',
+				projectId,
+				transitionType: 'fade',
+				transitionDuration: 2,
+				segments
+			})
+		).rejects.toThrowError(
+			expect.objectContaining<Partial<MediaStudioMcpError>>({
+				code: 'invalid_request',
+				retryable: false
+			})
+		);
+		store.close();
+	});
+
+	it('binds one compilation to an idempotency key: identical input replays, changed input conflicts', async () => {
+		const { application, store } = harness('dev-avatar-one', undefined, renderPort);
+		const { projectId } = application.mediaProjectCreate({
+			idempotencyKey: 'proj-render-idem',
+			correlationId: 'cid-idem',
+			name: 'Render idempotency project'
+		});
+		const input = {
+			idempotencyKey: 'render-key-one',
+			correlationId: 'cid-idem',
+			projectId,
+			title: 'Bound compilation',
+			transitionType: 'fade' as const,
+			transitionDuration: 1,
+			segments: [
+				{
+					id: 'seg-1',
+					title: 'Alpha',
+					creatorDid: 'did:webvh:dev.ocmeregistry.com:creator:alpha',
+					durationSeconds: 6,
+					filePath: '/inbox/alpha.mp4'
+				},
+				{
+					id: 'seg-2',
+					title: 'Beta',
+					creatorDid: 'did:webvh:dev.ocmeregistry.com:creator:beta',
+					durationSeconds: 6,
+					filePath: '/inbox/beta.mp4'
+				}
+			]
+		};
+		const created = await application.mediaCompilationRender(input);
+		expect(created).toMatchObject({ status: 'completed', replayed: false });
+		const replayed = await application.mediaCompilationRender(input);
+		expect(replayed).toMatchObject({
+			compilationId: created.compilationId,
+			receiptId: created.receiptId,
+			replayed: true
+		});
+		await expect(
+			application.mediaCompilationRender({ ...input, title: 'Changed compilation' })
+		).rejects.toThrowError(
+			expect.objectContaining<Partial<MediaStudioMcpError>>({
+				code: 'idempotency_conflict',
+				retryable: false
+			})
+		);
+		store.close();
+	});
 
 	it('returns a named refusal instead of faking an unbound production effect', () => {
 		const { application, store } = harness();
