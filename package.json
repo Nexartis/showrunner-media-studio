@@ -53,7 +53,8 @@
 		"check:startup:assets": "wrangler check startup --outfile dist-ci/assets/startup.cpuprofile --args='--config wrangler.assets.jsonc --env dev'",
 		"check:startup:quality": "wrangler check startup --outfile dist-ci/quality/startup.cpuprofile --args='--config wrangler.quality.jsonc --env dev --containers-rollout none'",
 		"validate:foundation": "pnpm run format:check && pnpm run lint && pnpm run check && pnpm run test:unit && pnpm run build && pnpm run test:fleet-conformance",
-		"validate": "pnpm run validate:foundation && pnpm run cf:typegen && pnpm run test:worker && pnpm run deploy:dry-run:web && pnpm run deploy:dry-run:generation && pnpm run deploy:dry-run:assets && pnpm run deploy:dry-run:quality && pnpm run check:startup:web && pnpm run check:startup:generation && pnpm run check:startup:assets && pnpm run check:startup:quality && pnpm run security:audit && pnpm run security:secrets"
+		"validate": "pnpm run validate:foundation && pnpm run cf:typegen && pnpm run test:worker && pnpm run deploy:dry-run:web && pnpm run deploy:dry-run:generation && pnpm run deploy:dry-run:assets && pnpm run deploy:dry-run:quality && pnpm run check:startup:web && pnpm run check:startup:generation && pnpm run check:startup:assets && pnpm run check:startup:quality && pnpm run security:audit && pnpm run security:secrets",
+		"license:check": "node scripts/license-gate.mjs"
 	},
 	"dependencies": {
 		"@cloudflare/containers": "0.3.7",
@@ -132,5 +133,6 @@
 			"sharp",
 			"workerd"
 		]
-	}
+	},
+	"license": "SEE LICENSE IN LICENSE"
 }
