@@ -235,19 +235,21 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			};
 		},
 
-		mediaCompilationRender(input: MutationContext & {
-			projectId: string;
-			title?: string;
-			transitionType?: string;
-			transitionDuration?: number;
-			segments?: Array<{
-				id: string;
-				title: string;
-				creatorDid: string;
-				durationSeconds: number;
-				filePath?: string;
-			}>;
-		}) {
+		mediaCompilationRender(
+			input: MutationContext & {
+				projectId: string;
+				title?: string;
+				transitionType?: string;
+				transitionDuration?: number;
+				segments?: Array<{
+					id: string;
+					title: string;
+					creatorDid: string;
+					durationSeconds: number;
+					filePath?: string;
+				}>;
+			}
+		) {
 			assertMutationContext(input);
 			if (!input.projectId?.trim()) {
 				throw new MediaStudioMcpError('invalid_request', 'projectId is required');
