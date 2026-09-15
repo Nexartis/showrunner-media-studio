@@ -12,7 +12,7 @@ path = [
   "docs/**",
   "assets/**",
   "public/**",
-  "static/**",
+  "static/fonts/README.md",
   ".github/**",
   "scripts/**",
   "LICENSES/**",
@@ -31,8 +31,6 @@ path = [
   "**/*.sql",
   "**/*.svelte",
   "**/*.ts",
-  "**/*.ttf",
-  "**/*.txt",
   "**/*.yaml",
   "**/*.yml",
   ".dev.vars.example",
@@ -47,3 +45,11 @@ path = [
 ]
 SPDX-FileCopyrightText = "2026 Nexartis, LLC"
 SPDX-License-Identifier = "LicenseRef-Nexartis-Proprietary"
+
+[[annotations]]
+path = [
+  "static/fonts/*.ttf",
+  "static/fonts/licenses/**"
+]
+SPDX-FileCopyrightText = "2020 The Inter Project Authors"
+SPDX-License-Identifier = "OFL-1.1"
