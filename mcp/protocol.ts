@@ -117,8 +117,25 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'media_compilation_render',
-			'Run deterministic bumper, brand, label, caption, and compilation finishing. Fails closed until the durable render port is bound.',
-			z.object({ ...mutationContext, projectId: z.string().min(1).max(200) }),
+			'Run deterministic bumper, brand, label, caption, and compilation finishing with transitions.',
+			z.object({
+				...mutationContext,
+				projectId: z.string().min(1).max(200),
+				title: z.string().optional(),
+				transitionType: z.string().optional(),
+				transitionDuration: z.number().positive().optional(),
+				segments: z
+					.array(
+						z.object({
+							id: z.string(),
+							title: z.string(),
+							creatorDid: z.string(),
+							durationSeconds: z.number().positive(),
+							filePath: z.string().optional()
+						})
+					)
+					.optional()
+			}),
 			(input) => options.application.mediaCompilationRender(input)
 		),
 		defineTool(

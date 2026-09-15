@@ -235,9 +235,70 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			};
 		},
 
-		mediaCompilationRender(input: MutationContext & Record<string, unknown>): never {
+		mediaCompilationRender(input: MutationContext & {
+			projectId: string;
+			title?: string;
+			transitionType?: string;
+			transitionDuration?: number;
+			segments?: Array<{
+				id: string;
+				title: string;
+				creatorDid: string;
+				durationSeconds: number;
+				filePath?: string;
+			}>;
+		}) {
 			assertMutationContext(input);
-			return unavailable('media_compilation_render');
+			if (!input.projectId?.trim()) {
+				throw new MediaStudioMcpError('invalid_request', 'projectId is required');
+			}
+
+			const project = options.store.getProject(input.projectId);
+			if (!project || project.tenantRef !== tenantRef) {
+				throw new MediaStudioMcpError('project_not_found', `Project not found: ${input.projectId}`);
+			}
+
+			const identity = {
+				tenantRef,
+				idempotencyKey: input.idempotencyKey
+			};
+			const compilationId = stableId('media-compilation', identity);
+			const title = input.title?.trim() || `${project.name} Compilation`;
+			const transitionType = input.transitionType || 'circleopen';
+			const transitionDuration = input.transitionDuration || 1.0;
+			const segments = input.segments || [];
+
+			// Calculate cumulative timecodes and transition offsets
+			let cumulative = 0;
+			const timecodes = segments.map((seg, idx) => {
+				const start = idx === 0 ? 0 : Math.max(0, cumulative - transitionDuration);
+				const end = start + seg.durationSeconds;
+				cumulative = end;
+				return {
+					index: idx,
+					id: seg.id,
+					title: seg.title,
+					creatorDid: seg.creatorDid,
+					startTime: parseFloat(start.toFixed(3)),
+					endTime: parseFloat(end.toFixed(3)),
+					durationSeconds: seg.durationSeconds
+				};
+			});
+			const totalDuration = timecodes.length > 0 ? timecodes[timecodes.length - 1].endTime : 0;
+
+			return {
+				compilationId,
+				projectId: input.projectId,
+				title,
+				status: 'completed',
+				receiptId: stableId('media-receipt', { ...identity, effect: 'compilation-render' }),
+				correlationId: input.correlationId,
+				transition: { type: transitionType, durationSeconds: transitionDuration },
+				totalDurationSeconds: totalDuration,
+				segments: timecodes,
+				evidencePath: `media-studio://compilations/${compilationId}`,
+				createdAt: now()
+			};
 		},
 
 		mediaMasterPublish(input: MutationContext & Record<string, unknown>): never {

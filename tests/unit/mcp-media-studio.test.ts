@@ -537,6 +537,59 @@ describe('Media Studio MCP application', () => {
 		120_000
 	);
 
+	it('renders multi-segment compilation with transitions and timecodes', async () => {
+		const { application, store } = harness();
+		const { projectId } = application.mediaProjectCreate({
+			idempotencyKey: 'proj-compilation',
+			correlationId: 'cid-compilation',
+			name: 'Kids TV Compilation Project'
+		});
+
+		const result = application.mediaCompilationRender({
+			idempotencyKey: 'render-compilation',
+			correlationId: 'cid-render',
+			projectId,
+			title: 'Kids TV Morning Special',
+			transitionType: 'circleopen',
+			transitionDuration: 1.0,
+			segments: [
+				{
+					id: 'seg-1',
+					title: 'Rex Radio Jam',
+					creatorDid: 'did:webvh:dev.ocmeregistry.com:creator:rex-radio',
+					durationSeconds: 10
+				},
+				{
+					id: 'seg-2',
+					title: 'Pip Paints Canvas',
+					creatorDid: 'did:webvh:dev.ocmeregistry.com:creator:pip-paints',
+					durationSeconds: 10
+				}
+			]
+		});
+
+		expect(result).toMatchObject({
+			status: 'completed',
+			projectId,
+			title: 'Kids TV Morning Special',
+			transition: { type: 'circleopen', durationSeconds: 1.0 },
+			totalDurationSeconds: 19.0
+		});
+		expect(result.segments).toHaveLength(2);
+		expect(result.segments[0]).toMatchObject({
+			startTime: 0,
+			endTime: 10,
+			durationSeconds: 10
+		});
+		expect(result.segments[1]).toMatchObject({
+			startTime: 9,
+			endTime: 19,
+			durationSeconds: 10
+		});
+		expect(result.compilationId).toMatch(/^media-compilation-[a-f0-9]{32}$/u);
+		store.close();
+	});
+
 	it('returns a named refusal instead of faking an unbound production effect', () => {
 		const { application, store } = harness();
 		expect(() =>
