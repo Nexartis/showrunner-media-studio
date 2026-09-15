@@ -7,7 +7,11 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 
-import { MediaStudioMcpError, type MediaStudioMcpApplication } from './media-studio.ts';
+import {
+	MEDIA_COMPILATION_TRANSITIONS,
+	MediaStudioMcpError,
+	type MediaStudioMcpApplication
+} from './media-studio.ts';
 
 interface SourceBoundTool {
 	name: string;
@@ -117,24 +121,24 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'media_compilation_render',
-			'Run deterministic bumper, brand, label, caption, and compilation finishing with transitions.',
+			'Render a deterministic multi-segment compilation with transitions. Fails closed until the durable render port is bound: a compilation is never reported completed without a backing artifact.',
 			z.object({
 				...mutationContext,
 				projectId: z.string().min(1).max(200),
 				title: z.string().optional(),
-				transitionType: z.string().optional(),
+				transitionType: z.enum(MEDIA_COMPILATION_TRANSITIONS).optional(),
 				transitionDuration: z.number().positive().optional(),
 				segments: z
 					.array(
 						z.object({
-							id: z.string(),
-							title: z.string(),
-							creatorDid: z.string(),
+							id: z.string().min(1),
+							title: z.string().min(1),
+							creatorDid: z.string().min(1),
 							durationSeconds: z.number().positive(),
-							filePath: z.string().optional()
+							filePath: z.string().min(1)
 						})
 					)
-					.optional()
+					.min(1)
 			}),
 			(input) => options.application.mediaCompilationRender(input)
 		),
