@@ -519,7 +519,14 @@ describe('Media Studio MCP application', () => {
 						MEDIA_STUDIO_ARTIFACT_ROOT: join(serverRoot, 'artifacts'),
 						MEDIA_STUDIO_SOURCE_ROOTS_JSON: JSON.stringify([inbox]),
 						MEDIA_STUDIO_FFMPEG_PATH: ffmpegWrapper,
-						MEDIA_STUDIO_FFPROBE_PATH: ffprobeWrapper
+						MEDIA_STUDIO_FFPROBE_PATH: ffprobeWrapper,
+						// Binding a render port now requires the digest-pinned label
+						// font, so the spawned server (cwd: the temp root) is pointed
+						// at the repo's verified Inter bold face.
+						MEDIA_STUDIO_COMPILATION_FONT_FILE: join(
+							process.cwd(),
+							'static/fonts/inter-700-normal.ttf'
+						)
 					} as Record<string, string>
 				})
 			);
@@ -652,6 +659,120 @@ describe('Media Studio MCP application', () => {
 			productionMutations: 'render-port-bound',
 			tools: { media_compilation_render: 'available' }
 		});
+		store.close();
+	});
+
+	it('preserves operator-authored labels and per-boundary transitions in the render plan', async () => {
+		let captured: MediaCompilationRenderPlan | undefined;
+		const operatorPort: MediaCompilationRenderPort = {
+			async render(plan) {
+				captured = plan;
+				return {
+					artifactUri: `media-studio://compilations/${plan.compilationId}/output.mp4`,
+					byteLength: 10,
+					sha256: 'd'.repeat(64)
+				};
+			}
+		};
+		const { application, store } = harness('dev-avatar-one', undefined, operatorPort);
+		const { projectId } = application.mediaProjectCreate({
+			idempotencyKey: 'proj-operator-cut',
+			correlationId: 'cid-operator-cut',
+			name: 'Operator cut'
+		});
+		const result = await application.mediaCompilationRender({
+			idempotencyKey: 'render-operator-cut',
+			correlationId: 'cid-operator-cut',
+			projectId,
+			transitionType: 'fade',
+			transitionDuration: 1,
+			segments: [
+				{
+					id: 'one',
+					title: 'One',
+					creatorDid: 'did:example:one',
+					durationSeconds: 6,
+					filePath: '/inbox/one.mp4',
+					label: { headline: 'One', byline: 'Artist One' },
+					transitionToNext: { type: 'pixelize', durationSeconds: 0.5 }
+				},
+				{
+					id: 'two',
+					title: 'Two',
+					creatorDid: 'did:example:two',
+					durationSeconds: 6,
+					filePath: '/inbox/two.mp4'
+				}
+			]
+		});
+		expect(result).toMatchObject({
+			totalDurationSeconds: 11.5,
+			transitions: [{ type: 'pixelize', durationSeconds: 0.5 }]
+		});
+		expect(captured?.segments[0]).toMatchObject({
+			label: { headline: 'One', byline: 'Artist One' },
+			transitionToNext: { type: 'pixelize', durationSeconds: 0.5 }
+		});
+		store.close();
+	});
+
+	it('refuses to silently substitute a transition on a multi-segment compilation', async () => {
+		const { application, store } = harness('dev-avatar-one', undefined, renderPort);
+		const { projectId } = application.mediaProjectCreate({
+			idempotencyKey: 'proj-silent-transition',
+			correlationId: 'cid-silent-transition',
+			name: 'Silent transition project'
+		});
+		const segments = [
+			{
+				id: 'seg-1',
+				title: 'One',
+				creatorDid: 'did:webvh:dev.ocmeregistry.com:creator:one',
+				durationSeconds: 2,
+				filePath: '/inbox/one.mp4'
+			},
+			{
+				id: 'seg-2',
+				title: 'Two',
+				creatorDid: 'did:webvh:dev.ocmeregistry.com:creator:two',
+				durationSeconds: 2,
+				filePath: '/inbox/two.mp4'
+			}
+		];
+		// Neither a top-level transitionType nor a per-boundary transitionToNext
+		// is a silent crossfade: the request must fail closed instead.
+		await expect(
+			application.mediaCompilationRender({
+				idempotencyKey: 'render-silent-transition',
+				correlationId: 'cid-silent-transition',
+				projectId,
+				segments
+			})
+		).rejects.toThrowError(
+			expect.objectContaining<Partial<MediaStudioMcpError>>({
+				code: 'invalid_request',
+				retryable: false
+			})
+		);
+		// A single-segment compilation has no boundary to describe.
+		const single = await application.mediaCompilationRender({
+			idempotencyKey: 'render-single-segment',
+			correlationId: 'cid-silent-transition',
+			projectId,
+			segments: [segments[0]]
+		});
+		expect(single).toMatchObject({ status: 'completed', transitions: [] });
+		// Explicit transitions on every boundary are honoured without a top-level type.
+		const explicit = await application.mediaCompilationRender({
+			idempotencyKey: 'render-explicit-transitions',
+			correlationId: 'cid-silent-transition',
+			projectId,
+			segments: [
+				{ ...segments[0], transitionToNext: { type: 'fade', durationSeconds: 0.5 } },
+				segments[1]
+			]
+		});
+		expect(explicit).toMatchObject({ transitions: [{ type: 'fade', durationSeconds: 0.5 }] });
 		store.close();
 	});
 

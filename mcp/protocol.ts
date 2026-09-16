@@ -121,7 +121,7 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'media_compilation_render',
-			'Render a deterministic multi-segment compilation with transitions. Fails closed until the durable render port is bound: a compilation is never reported completed without a backing artifact.',
+			'Render a deterministic multi-segment compilation with operator-authored labels and per-boundary transitions. Fails closed until the durable render port is bound: a compilation is never reported completed without a backing artifact.',
 			z.object({
 				...mutationContext,
 				projectId: z.string().min(1).max(200),
@@ -135,7 +135,19 @@ export function createMediaStudioMcpServer(options: {
 							title: z.string().min(1),
 							creatorDid: z.string().min(1),
 							durationSeconds: z.number().positive(),
-							filePath: z.string().min(1)
+							filePath: z.string().min(1),
+							label: z
+								.object({
+									headline: z.string().min(1).max(160),
+									byline: z.string().max(160).optional()
+								})
+								.optional(),
+							transitionToNext: z
+								.object({
+									type: z.enum(MEDIA_COMPILATION_TRANSITIONS),
+									durationSeconds: z.number().positive()
+								})
+								.optional()
 						})
 					)
 					.min(1)
