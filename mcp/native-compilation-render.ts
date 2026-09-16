@@ -122,6 +122,81 @@ function assertDimension(value: number, name: string): number {
 	return value;
 }
 
+interface PersistedArtifactEvidence {
+	sha256: string;
+	byteLength: number;
+}
+
+function parseArtifactEvidence(
+	raw: string,
+	compilationId: string
+): Partial<PersistedArtifactEvidence> | null {
+	try {
+		return JSON.parse(raw) as Partial<PersistedArtifactEvidence> | null;
+	} catch {
+		throw new MediaStudioMcpError(
+			'compilation_artifact_incomplete',
+			`Artifact evidence is unreadable: ${compilationId}`
+		);
+	}
+}
+
+/**
+ * Proof-of-promotion read. A replay must return the digest that was bound to
+ * the promoted artifact, never a freshly computed one: recompute the digest of
+ * the bytes on disk and refuse when they no longer match the persisted
+ * evidence. A missing or malformed evidence file means the artifact set is
+ * incomplete; a digest, byteLength, or non-empty mismatch means the bytes were
+ * tampered with or truncated.
+ */
+async function verifyPersistedArtifact(
+	destination: string,
+	outputPath: string,
+	compilationId: string
+): Promise<MediaCompilationRenderArtifact> {
+	const evidencePath = join(destination, 'artifact-evidence.json');
+	if (!existsSync(evidencePath)) {
+		throw new MediaStudioMcpError(
+			'compilation_artifact_incomplete',
+			`Existing compilation has no artifact evidence: ${compilationId}`
+		);
+	}
+	const evidence = parseArtifactEvidence(readFileSync(evidencePath, 'utf8'), compilationId);
+	if (
+		evidence === null ||
+		typeof evidence !== 'object' ||
+		typeof evidence.sha256 !== 'string' ||
+		!/^[a-f0-9]{64}$/u.test(evidence.sha256) ||
+		typeof evidence.byteLength !== 'number' ||
+		!Number.isSafeInteger(evidence.byteLength) ||
+		evidence.byteLength <= 0
+	) {
+		throw new MediaStudioMcpError(
+			'compilation_artifact_incomplete',
+			`Artifact evidence is malformed: ${compilationId}`
+		);
+	}
+	const bytes = statSync(outputPath).size;
+	if (bytes === 0) {
+		throw new MediaStudioMcpError(
+			'compilation_artifact_digest_mismatch',
+			`Compilation artifact is empty: ${compilationId}`
+		);
+	}
+	const sha256 = await sha256File(outputPath);
+	if (sha256 !== evidence.sha256 || bytes !== evidence.byteLength) {
+		throw new MediaStudioMcpError(
+			'compilation_artifact_digest_mismatch',
+			`Compilation artifact does not match its promoted digest evidence: ${compilationId}`
+		);
+	}
+	return {
+		artifactUri: `media-studio://compilations/${compilationId}/output.mp4`,
+		byteLength: evidence.byteLength,
+		sha256: evidence.sha256
+	};
+}
+
 export function createNativeCompilationRenderPort(
 	options: NativeCompilationRenderOptions
 ): MediaCompilationRenderPort {
@@ -163,11 +238,7 @@ export function createNativeCompilationRenderPort(
 						'The compilation identity is already bound to a different render plan'
 					);
 				}
-				return {
-					artifactUri: `media-studio://compilations/${plan.compilationId}/output.mp4`,
-					byteLength: statSync(outputPath).size,
-					sha256: await sha256File(outputPath)
-				};
+				return await verifyPersistedArtifact(destination, outputPath, plan.compilationId);
 			}
 
 			const inputs = plan.segments.map((segment) => safeInputPath(segment.filePath, sourceRoots));
@@ -273,6 +344,15 @@ export function createNativeCompilationRenderPort(
 					encoding: 'utf8',
 					mode: 0o600
 				});
+				// Bind the promoted bytes to their digest in a dedicated evidence
+				// file so every replay can prove the artifact is the promoted one.
+				// The digest deliberately never rides render-plan.json: that file is
+				// compared byte-for-byte to the request for idempotency.
+				writeFileSync(
+					join(work, 'artifact-evidence.json'),
+					canonicalJson({ byteLength: stats.size, sha256: await sha256File(workOutput) }),
+					{ encoding: 'utf8', mode: 0o600 }
+				);
 				mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
 				try {
 					renameSync(work, destination);
@@ -290,11 +370,7 @@ export function createNativeCompilationRenderPort(
 						);
 					}
 				}
-				return {
-					artifactUri: `media-studio://compilations/${plan.compilationId}/output.mp4`,
-					byteLength: statSync(outputPath).size,
-					sha256: await sha256File(outputPath)
-				};
+				return await verifyPersistedArtifact(destination, outputPath, plan.compilationId);
 			} finally {
 				rmSync(work, { recursive: true, force: true });
 			}

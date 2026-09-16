@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+	appendFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	unlinkSync
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -81,6 +89,29 @@ function plan(root: string, includeLabel = true): MediaCompilationRenderPlan {
 	};
 }
 
+function singleSegmentPlan(root: string): MediaCompilationRenderPlan {
+	return {
+		compilationId: `media-compilation-${'b'.repeat(32)}`,
+		projectId: 'project-one',
+		title: 'Single cut',
+		transitionType: 'fade',
+		transitionDurationSeconds: 0,
+		totalDurationSeconds: 2,
+		segments: [
+			{
+				index: 0,
+				id: 'one',
+				title: 'One',
+				creatorDid: 'did:example:one',
+				filePath: join(root, 'one.mp4'),
+				startTime: 0,
+				endTime: 2,
+				durationSeconds: 2
+			}
+		]
+	};
+}
+
 afterEach(() => {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -139,6 +170,56 @@ describe.skipIf(!ffmpegAvailable)('native MCP compilation renderer', () => {
 		await renderer.render(input);
 		await expect(renderer.render({ ...input, title: 'Changed cut' })).rejects.toMatchObject({
 			code: 'idempotency_conflict'
+		});
+	}, 60_000);
+
+	it('refuses a replay whose promoted artifact no longer matches its digest evidence', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'media-studio-native-compilation-'));
+		roots.push(root);
+		const inbox = join(root, 'inbox');
+		const artifacts = join(root, 'artifacts');
+		mkdirSync(inbox);
+		renderSource(join(inbox, 'one.mp4'), 'green', 520);
+		const renderer = createNativeCompilationRenderPort({
+			artifactRoot: artifacts,
+			sourceRoots: [inbox],
+			width: 320,
+			height: 180,
+			frameRate: 12,
+			timeoutMs: 30_000
+		});
+		const input = singleSegmentPlan(inbox);
+		const first = await renderer.render(input);
+		const output = join(artifacts, 'compilations', input.compilationId, 'output.mp4');
+		expect(readFileSync(output).byteLength).toBe(first.byteLength);
+		appendFileSync(output, Buffer.from('tamper'));
+		await expect(renderer.render(input)).rejects.toMatchObject({
+			code: 'compilation_artifact_digest_mismatch'
+		});
+	}, 60_000);
+
+	it('refuses a replay when the promoted artifact evidence is missing', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'media-studio-native-compilation-'));
+		roots.push(root);
+		const inbox = join(root, 'inbox');
+		const artifacts = join(root, 'artifacts');
+		mkdirSync(inbox);
+		renderSource(join(inbox, 'one.mp4'), 'yellow', 700);
+		const renderer = createNativeCompilationRenderPort({
+			artifactRoot: artifacts,
+			sourceRoots: [inbox],
+			width: 320,
+			height: 180,
+			frameRate: 12,
+			timeoutMs: 30_000
+		});
+		const input = singleSegmentPlan(inbox);
+		await renderer.render(input);
+		const evidence = join(artifacts, 'compilations', input.compilationId, 'artifact-evidence.json');
+		expect(existsSync(evidence)).toBe(true);
+		unlinkSync(evidence);
+		await expect(renderer.render(input)).rejects.toMatchObject({
+			code: 'compilation_artifact_incomplete'
 		});
 	}, 60_000);
 });

@@ -422,6 +422,21 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					}
 				}
 			}
+			// The Operator owns every boundary. An omitted transition is never
+			// silently substituted with a default crossfade: when more than one
+			// segment is joined, the caller must name either a top-level
+			// transitionType or an explicit transitionToNext on every boundary.
+			// A single-segment compilation has no boundary to describe.
+			if (
+				segments.length > 1 &&
+				input.transitionType === undefined &&
+				segments.slice(0, -1).some((segment) => !segment.transitionToNext)
+			) {
+				throw new MediaStudioMcpError(
+					'invalid_request',
+					`A multi-segment compilation must name its transition explicitly: pass transitionType (${MEDIA_COMPILATION_TRANSITIONS.join(', ')}) or a transitionToNext on every segment boundary; the MCP never substitutes a transition the Operator did not choose`
+				);
+			}
 			for (let index = 1; index < segments.length; index += 1) {
 				const boundaryDuration =
 					segments[index - 1].transitionToNext?.durationSeconds ?? transitionDuration;

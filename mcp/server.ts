@@ -5,6 +5,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 
 import { createLocalSqliteControlPlaneStore } from '../src/lib/server/local-sqlite/node.ts';
 import { parseSourceRoots } from '../src/lib/server/local-sqlite/source-roots.ts';
+import { verifyPackagedBoldFont } from '../src/lib/server/quality/packaged-fonts-node.ts';
 import { requireSourceSha } from '../src/lib/server/source-version.ts';
 import { createMediaStudioMcpApplication } from './media-studio.ts';
 import { createNativeCompilationRenderPort } from './native-compilation-render.ts';
@@ -65,9 +66,10 @@ const application = createMediaStudioMcpApplication({
 					artifactRoot,
 					sourceRoots,
 					ffmpegPath: process.env.MEDIA_STUDIO_FFMPEG_PATH ?? 'ffmpeg',
-					fontFile:
+					fontFile: verifyPackagedBoldFont(
 						process.env.MEDIA_STUDIO_COMPILATION_FONT_FILE ??
-						resolve(root, 'static/fonts/inter-700-normal.ttf')
+							resolve(root, 'static/fonts/inter-700-normal.ttf')
+					)
 				})
 			}
 		: {})
