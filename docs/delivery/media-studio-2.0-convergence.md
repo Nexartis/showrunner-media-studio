@@ -11,6 +11,7 @@ One AIMVS Media Studio creates bumpers and micro-dramas, applies reusable channe
 3. Deterministic native-ffmpeg render adapter in the supervised quality sidecar. Browser/Wasm rendering remains an evaluated future adapter, not an installed RC runtime.
 4. Intake, batch queue, watched-folder adapter, captions, and append-only revision review. Native ffmpeg progress and ETA are now machine-readable, restart-safe in SQLite, and visible during fixture finishing.
 5. Migration proof, dev deployment, end-to-end approval/RIC handoff, and donor retirement.
+6. MCP production composition: rooted source admission, deterministic multi-video rendering, segment labels, per-boundary transitions, restart-safe plan binding, and explicit Showrunner handoff seams.
 
 ## Acceptance
 
@@ -20,6 +21,9 @@ One AIMVS Media Studio creates bumpers and micro-dramas, applies reusable channe
 - Preview geometry and rendered placement agree for landscape and vertical outputs.
 - QC measures the post-finishing artifact; approval and RIC receipts bind its digest.
 - Every donor capability is mapped to a tested destination before the donor repository is marked retired and archived.
+- The Operator controls segment order, titles/bylines, and each transition; the MCP never silently substitutes a creative decision.
+- A compilation cannot report completion until a non-empty artifact exists and its SHA-256 digest is returned.
+- Reusing a compilation identity with changed creative input refuses across MCP restarts.
 
 ## Implemented evidence
 
@@ -43,3 +47,5 @@ One AIMVS Media Studio creates bumpers and micro-dramas, applies reusable channe
 - Candidate feedback is an immutable, digest-bound event stream with donor-compatible `needs-work`, `use-source`, and `deferred` decisions. Needs-work feedback requires actionable notes; optional reason codes and timecodes survive restart, and idempotency keys make network replay safe.
 - Reprocessing requires a Needs-work event, the same project, the next brief revision, and changed creative bytes. The successor job ID is deterministic, the original intake provenance is preserved, and explicit lineage binds the parent job and feedback event. Source-backed revisions reuse the exact verified content-addressed raw object and source digest; they never re-read the mutable inbox path or synthesize replacement footage.
 - SQLite migration 8 permits immutable MP4 and QuickTime raw custody while keeping delivery masters MP4. Project export/import preserves each artifact's media type and byte digest.
+- The MCP server now binds the native compilation port whenever absolute source roots are configured. It renders real video and audio with atomic artifact promotion, content digest evidence, operator-authored lower labels, and per-boundary `circleopen`, `smoothleft`, `fade`, `fadeblack`, `wipeleft`, `slideleft`, or `pixelize` transitions. Integration tests execute FFmpeg, replay the exact artifact, and refuse an idempotency identity rebound.
+- The cross-product MCP contract is authority-preserving: Showrunner owns assignment/download and playlist/broadcaster records; Media Studio owns branding, creative composition, finishing, QC, and approval; RIC/Registry owns immutable media identity. Live review/receipt publication remains locked until Sentinel/RIC service-principal authority is bound, and no interactive-session or static-token bypass is accepted.

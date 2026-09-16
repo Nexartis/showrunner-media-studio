@@ -23,8 +23,26 @@ export interface MutationContext {
 	expectedProjectRevision?: number;
 }
 
-export const MEDIA_COMPILATION_TRANSITIONS = ['circleopen', 'smoothleft', 'fade'] as const;
+export const MEDIA_COMPILATION_TRANSITIONS = [
+	'circleopen',
+	'smoothleft',
+	'fade',
+	'fadeblack',
+	'wipeleft',
+	'slideleft',
+	'pixelize'
+] as const;
 export type MediaCompilationTransitionType = (typeof MEDIA_COMPILATION_TRANSITIONS)[number];
+
+export interface MediaCompilationTransitionInput {
+	type: MediaCompilationTransitionType;
+	durationSeconds: number;
+}
+
+export interface MediaCompilationLabelInput {
+	headline: string;
+	byline?: string;
+}
 
 export interface MediaCompilationSegmentInput {
 	id: string;
@@ -32,6 +50,8 @@ export interface MediaCompilationSegmentInput {
 	creatorDid: string;
 	durationSeconds: number;
 	filePath?: string;
+	label?: MediaCompilationLabelInput;
+	transitionToNext?: MediaCompilationTransitionInput;
 }
 
 export interface MediaCompilationPlanSegment {
@@ -43,6 +63,8 @@ export interface MediaCompilationPlanSegment {
 	startTime: number;
 	endTime: number;
 	durationSeconds: number;
+	label?: MediaCompilationLabelInput;
+	transitionToNext?: MediaCompilationTransitionInput;
 }
 
 export interface MediaCompilationRenderPlan {
@@ -360,15 +382,57 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			// A cross-transition cannot outlast the shorter of the two segments it
 			// joins, so an over-long request refuses instead of being silently
 			// clamped into a transition the timeline cannot express.
+			for (let index = 0; index < segments.length; index += 1) {
+				const segment = segments[index];
+				if (segment.label) {
+					if (!segment.label.headline.trim()) {
+						throw new MediaStudioMcpError(
+							'invalid_request',
+							`segments[${index}].label.headline is required`
+						);
+					}
+					if (segment.label.headline.length > 160 || (segment.label.byline?.length ?? 0) > 160) {
+						throw new MediaStudioMcpError(
+							'invalid_request',
+							`segments[${index}].label fields must not exceed 160 characters`
+						);
+					}
+				}
+				if (segment.transitionToNext) {
+					if (index === segments.length - 1) {
+						throw new MediaStudioMcpError(
+							'invalid_request',
+							`segments[${index}].transitionToNext has no following segment`
+						);
+					}
+					if (!MEDIA_COMPILATION_TRANSITIONS.includes(segment.transitionToNext.type)) {
+						throw new MediaStudioMcpError(
+							'invalid_request',
+							`segments[${index}].transitionToNext.type is not supported`
+						);
+					}
+					if (
+						!Number.isFinite(segment.transitionToNext.durationSeconds) ||
+						segment.transitionToNext.durationSeconds <= 0
+					) {
+						throw new MediaStudioMcpError(
+							'invalid_request',
+							`segments[${index}].transitionToNext.durationSeconds must be positive`
+						);
+					}
+				}
+			}
 			for (let index = 1; index < segments.length; index += 1) {
+				const boundaryDuration =
+					segments[index - 1].transitionToNext?.durationSeconds ?? transitionDuration;
 				const available = Math.min(
 					segments[index - 1].durationSeconds,
 					segments[index].durationSeconds
 				);
-				if (transitionDuration > available) {
+				if (boundaryDuration > available) {
 					throw new MediaStudioMcpError(
 						'invalid_request',
-						`transitionDuration ${transitionDuration}s exceeds the ${available}s available between segments[${index - 1}] and segments[${index}]`
+						`transition duration ${boundaryDuration}s exceeds the ${available}s available between segments[${index - 1}] and segments[${index}]`
 					);
 				}
 			}
@@ -384,7 +448,9 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					title: segment.title,
 					creatorDid: segment.creatorDid,
 					durationSeconds: segment.durationSeconds,
-					filePath: segment.filePath
+					filePath: segment.filePath,
+					label: segment.label,
+					transitionToNext: segment.transitionToNext
 				}))
 			});
 			const binding = compilationBindings.get(input.idempotencyKey);
@@ -401,7 +467,11 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			// Calculate cumulative timecodes and transition offsets
 			let cumulative = 0;
 			const planSegments: MediaCompilationPlanSegment[] = segments.map((segment, index) => {
-				const start = index === 0 ? 0 : Math.max(0, cumulative - transitionDuration);
+				const priorTransitionDuration =
+					index === 0
+						? 0
+						: (segments[index - 1].transitionToNext?.durationSeconds ?? transitionDuration);
+				const start = index === 0 ? 0 : Math.max(0, cumulative - priorTransitionDuration);
 				const end = start + segment.durationSeconds;
 				cumulative = end;
 				return {
@@ -412,7 +482,16 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					filePath: segment.filePath as string,
 					startTime: parseFloat(start.toFixed(3)),
 					endTime: parseFloat(end.toFixed(3)),
-					durationSeconds: segment.durationSeconds
+					durationSeconds: segment.durationSeconds,
+					...(segment.label ? { label: segment.label } : {}),
+					...(index < segments.length - 1
+						? {
+								transitionToNext: segment.transitionToNext ?? {
+									type: transitionType as MediaCompilationTransitionType,
+									durationSeconds: transitionDuration
+								}
+							}
+						: {})
 				};
 			});
 			const totalDurationSeconds =
@@ -448,6 +527,9 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				}),
 				correlationId: input.correlationId,
 				transition: { type: transitionType, durationSeconds: transitionDuration },
+				transitions: planSegments
+					.filter((segment) => segment.transitionToNext)
+					.map((segment) => segment.transitionToNext),
 				totalDurationSeconds,
 				segments: planSegments,
 				evidencePath: artifact.artifactUri,

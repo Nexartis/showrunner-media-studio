@@ -655,6 +655,60 @@ describe('Media Studio MCP application', () => {
 		store.close();
 	});
 
+	it('preserves operator-authored labels and per-boundary transitions in the render plan', async () => {
+		let captured: MediaCompilationRenderPlan | undefined;
+		const operatorPort: MediaCompilationRenderPort = {
+			async render(plan) {
+				captured = plan;
+				return {
+					artifactUri: `media-studio://compilations/${plan.compilationId}/output.mp4`,
+					byteLength: 10,
+					sha256: 'd'.repeat(64)
+				};
+			}
+		};
+		const { application, store } = harness('dev-avatar-one', undefined, operatorPort);
+		const { projectId } = application.mediaProjectCreate({
+			idempotencyKey: 'proj-operator-cut',
+			correlationId: 'cid-operator-cut',
+			name: 'Operator cut'
+		});
+		const result = await application.mediaCompilationRender({
+			idempotencyKey: 'render-operator-cut',
+			correlationId: 'cid-operator-cut',
+			projectId,
+			transitionType: 'fade',
+			transitionDuration: 1,
+			segments: [
+				{
+					id: 'one',
+					title: 'One',
+					creatorDid: 'did:example:one',
+					durationSeconds: 6,
+					filePath: '/inbox/one.mp4',
+					label: { headline: 'One', byline: 'Artist One' },
+					transitionToNext: { type: 'pixelize', durationSeconds: 0.5 }
+				},
+				{
+					id: 'two',
+					title: 'Two',
+					creatorDid: 'did:example:two',
+					durationSeconds: 6,
+					filePath: '/inbox/two.mp4'
+				}
+			]
+		});
+		expect(result).toMatchObject({
+			totalDurationSeconds: 11.5,
+			transitions: [{ type: 'pixelize', durationSeconds: 0.5 }]
+		});
+		expect(captured?.segments[0]).toMatchObject({
+			label: { headline: 'One', byline: 'Artist One' },
+			transitionToNext: { type: 'pixelize', durationSeconds: 0.5 }
+		});
+		store.close();
+	});
+
 	it('refuses an unadvertised transition type and a transition longer than its segments', async () => {
 		const { application, store } = harness('dev-avatar-one', undefined, renderPort);
 		const { projectId } = application.mediaProjectCreate({

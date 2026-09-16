@@ -1,0 +1,294 @@
+import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+	createReadStream,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync
+} from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+
+import {
+	MediaStudioMcpError,
+	type MediaCompilationRenderArtifact,
+	type MediaCompilationRenderPlan,
+	type MediaCompilationRenderPort
+} from './media-studio.ts';
+
+export interface NativeCompilationRenderOptions {
+	artifactRoot: string;
+	sourceRoots: readonly string[];
+	ffmpegPath?: string;
+	fontFile?: string;
+	width?: number;
+	height?: number;
+	frameRate?: number;
+	timeoutMs?: number;
+}
+
+function canonicalJson(value: unknown): string {
+	if (value === null || typeof value !== 'object') return JSON.stringify(value);
+	if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+	return `{${Object.entries(value as Record<string, unknown>)
+		.filter(([, child]) => child !== undefined)
+		.sort(([left], [right]) => left.localeCompare(right))
+		.map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`)
+		.join(',')}}`;
+}
+
+async function sha256File(path: string): Promise<string> {
+	const hash = createHash('sha256');
+	for await (const chunk of createReadStream(path)) hash.update(chunk);
+	return hash.digest('hex');
+}
+
+function isInside(root: string, candidate: string): boolean {
+	const child = relative(root, candidate);
+	return child === '' || (!child.startsWith('..') && !isAbsolute(child));
+}
+
+function safeInputPath(path: string, sourceRoots: readonly string[]): string {
+	const absolute = resolve(path);
+	if (!existsSync(absolute) || !lstatSync(absolute).isFile()) {
+		throw new MediaStudioMcpError('compilation_source_missing', `Source is not a file: ${path}`);
+	}
+	const canonical = realpathSync(absolute);
+	if (!sourceRoots.some((root) => isInside(root, canonical))) {
+		throw new MediaStudioMcpError(
+			'compilation_source_outside_root',
+			`Source is outside configured intake roots: ${path}`
+		);
+	}
+	return canonical;
+}
+
+function filterPath(path: string): string {
+	return path.replaceAll('\\', '\\\\').replaceAll(':', '\\:').replaceAll("'", "\\'");
+}
+
+function runFfmpeg(command: string, args: readonly string[], timeoutMs: number): Promise<void> {
+	return new Promise((resolvePromise, reject) => {
+		const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+		let stderr = '';
+		const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+		child.stderr.on('data', (chunk: Buffer) => {
+			stderr = `${stderr}${chunk.toString()}`.slice(-16_384);
+		});
+		child.once('error', (error) => {
+			clearTimeout(timer);
+			reject(
+				new MediaStudioMcpError(
+					'compilation_renderer_unavailable',
+					`Native renderer could not start: ${error.message}`,
+					true
+				)
+			);
+		});
+		child.once('exit', (code, signal) => {
+			clearTimeout(timer);
+			if (code === 0) resolvePromise();
+			else {
+				reject(
+					new MediaStudioMcpError(
+						'compilation_render_failed',
+						`Native renderer failed (${signal ?? code ?? 'unknown'}): ${stderr || 'no diagnostic'}`,
+						true
+					)
+				);
+			}
+		});
+	});
+}
+
+function assertDimension(value: number, name: string): number {
+	if (!Number.isSafeInteger(value) || value < 64 || value > 7680 || value % 2 !== 0) {
+		throw new Error(`${name}_must_be_an_even_integer_between_64_and_7680`);
+	}
+	return value;
+}
+
+export function createNativeCompilationRenderPort(
+	options: NativeCompilationRenderOptions
+): MediaCompilationRenderPort {
+	const artifactRoot = resolve(options.artifactRoot);
+	const sourceRoots = options.sourceRoots.map((root) => realpathSync(resolve(root)));
+	if (sourceRoots.length === 0) throw new Error('compilation_source_roots_required');
+	const ffmpegPath = options.ffmpegPath ?? 'ffmpeg';
+	const width = assertDimension(options.width ?? 1920, 'compilation_width');
+	const height = assertDimension(options.height ?? 1080, 'compilation_height');
+	const frameRate = options.frameRate ?? 30;
+	if (!Number.isSafeInteger(frameRate) || frameRate < 1 || frameRate > 120) {
+		throw new Error('compilation_frame_rate_must_be_between_1_and_120');
+	}
+	const timeoutMs = options.timeoutMs ?? 3_600_000;
+	mkdirSync(artifactRoot, { recursive: true, mode: 0o700 });
+
+	return {
+		async render(plan: MediaCompilationRenderPlan): Promise<MediaCompilationRenderArtifact> {
+			if (!/^media-compilation-[a-f0-9]{32}$/u.test(plan.compilationId)) {
+				throw new MediaStudioMcpError('invalid_request', 'Invalid compilation identity');
+			}
+			if (plan.segments.length === 0) {
+				throw new MediaStudioMcpError('invalid_request', 'Compilation has no segments');
+			}
+			const requestJson = canonicalJson(plan);
+			const destination = join(artifactRoot, 'compilations', plan.compilationId);
+			const outputPath = join(destination, 'output.mp4');
+			const manifestPath = join(destination, 'render-plan.json');
+			if (existsSync(destination)) {
+				if (!existsSync(outputPath) || !existsSync(manifestPath)) {
+					throw new MediaStudioMcpError(
+						'compilation_artifact_incomplete',
+						`Existing compilation is incomplete: ${plan.compilationId}`
+					);
+				}
+				if (readFileSync(manifestPath, 'utf8') !== requestJson) {
+					throw new MediaStudioMcpError(
+						'idempotency_conflict',
+						'The compilation identity is already bound to a different render plan'
+					);
+				}
+				return {
+					artifactUri: `media-studio://compilations/${plan.compilationId}/output.mp4`,
+					byteLength: statSync(outputPath).size,
+					sha256: await sha256File(outputPath)
+				};
+			}
+
+			const inputs = plan.segments.map((segment) => safeInputPath(segment.filePath, sourceRoots));
+			const work = `${destination}.work-${process.pid}-${randomUUID()}`;
+			mkdirSync(work, { recursive: true, mode: 0o700 });
+			try {
+				const args: string[] = ['-nostdin', '-hide_banner', '-loglevel', 'error'];
+				for (const input of inputs) args.push('-i', input);
+
+				const filters: string[] = [];
+				for (const segment of plan.segments) {
+					const videoInput = `[${segment.index}:v]`;
+					const normalizedVideo = `v${segment.index}`;
+					const base = [
+						`trim=duration=${segment.durationSeconds}`,
+						'setpts=PTS-STARTPTS',
+						`fps=${frameRate}`,
+						`scale=${width}:${height}:force_original_aspect_ratio=decrease`,
+						`pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
+						'setsar=1',
+						'format=yuv420p'
+					];
+					if (segment.label) {
+						if (!options.fontFile) {
+							throw new MediaStudioMcpError(
+								'compilation_label_font_required',
+								'A configured font file is required for compilation labels'
+							);
+						}
+						const fontFile = safeInputPath(options.fontFile, [
+							realpathSync(dirname(options.fontFile))
+						]);
+						const labelPath = join(work, `label-${segment.index}.txt`);
+						writeFileSync(
+							labelPath,
+							`${segment.label.headline}${segment.label.byline ? `\n${segment.label.byline}` : ''}`,
+							{ encoding: 'utf8', mode: 0o600 }
+						);
+						base.push(
+							`drawtext=fontfile='${filterPath(fontFile)}':textfile='${filterPath(labelPath)}':fontcolor=white:fontsize=56:line_spacing=12:box=1:boxcolor=black@0.68:boxborderw=22:x=(w-text_w)/2:y=h-text_h-80`
+						);
+					}
+					filters.push(`${videoInput}${base.join(',')}[${normalizedVideo}]`);
+					filters.push(
+						`[${segment.index}:a]atrim=duration=${segment.durationSeconds},asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a${segment.index}]`
+					);
+				}
+
+				let video = 'v0';
+				let audio = 'a0';
+				let compositeDuration = plan.segments[0].durationSeconds;
+				for (let index = 1; index < plan.segments.length; index += 1) {
+					const transition = plan.segments[index - 1].transitionToNext;
+					if (!transition) throw new Error('compilation_transition_plan_missing');
+					const nextVideo = `vx${index}`;
+					const nextAudio = `ax${index}`;
+					const offset = Math.max(0, compositeDuration - transition.durationSeconds);
+					filters.push(
+						`[${video}][v${index}]xfade=transition=${transition.type}:duration=${transition.durationSeconds}:offset=${offset.toFixed(3)}[${nextVideo}]`
+					);
+					filters.push(
+						`[${audio}][a${index}]acrossfade=d=${transition.durationSeconds}:c1=tri:c2=tri[${nextAudio}]`
+					);
+					video = nextVideo;
+					audio = nextAudio;
+					compositeDuration += plan.segments[index].durationSeconds - transition.durationSeconds;
+				}
+
+				const workOutput = join(work, 'output.mp4');
+				args.push(
+					'-filter_complex',
+					filters.join(';'),
+					'-map',
+					`[${video}]`,
+					'-map',
+					`[${audio}]`,
+					'-c:v',
+					'libx264',
+					'-preset',
+					'medium',
+					'-crf',
+					'18',
+					'-c:a',
+					'aac',
+					'-b:a',
+					'192k',
+					'-movflags',
+					'+faststart',
+					'-threads',
+					'1',
+					'-y',
+					workOutput
+				);
+				await runFfmpeg(ffmpegPath, args, timeoutMs);
+				const stats = statSync(workOutput);
+				if (!stats.isFile() || stats.size === 0) {
+					throw new MediaStudioMcpError(
+						'compilation_artifact_empty',
+						'Native renderer produced no artifact'
+					);
+				}
+				writeFileSync(join(work, 'render-plan.json'), requestJson, {
+					encoding: 'utf8',
+					mode: 0o600
+				});
+				mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
+				try {
+					renameSync(work, destination);
+				} catch (error) {
+					const code = (error as NodeJS.ErrnoException).code;
+					if (code !== 'EEXIST' && code !== 'ENOTEMPTY') throw error;
+					if (
+						!existsSync(outputPath) ||
+						!existsSync(manifestPath) ||
+						readFileSync(manifestPath, 'utf8') !== requestJson
+					) {
+						throw new MediaStudioMcpError(
+							'idempotency_conflict',
+							'A concurrent render bound the compilation identity to different evidence'
+						);
+					}
+				}
+				return {
+					artifactUri: `media-studio://compilations/${plan.compilationId}/output.mp4`,
+					byteLength: statSync(outputPath).size,
+					sha256: await sha256File(outputPath)
+				};
+			} finally {
+				rmSync(work, { recursive: true, force: true });
+			}
+		}
+	};
+}
