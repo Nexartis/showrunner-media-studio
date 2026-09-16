@@ -12,6 +12,7 @@ path = [
   "docs/**",
   "assets/**",
   "public/**",
+  "static/**",
   "static/fonts/README.md",
   ".github/**",
   "scripts/**",
