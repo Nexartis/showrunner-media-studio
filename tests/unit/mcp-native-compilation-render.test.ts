@@ -10,6 +10,8 @@ import { createNativeCompilationRenderPort } from '../../mcp/native-compilation-
 
 const roots: string[] = [];
 const ffmpegAvailable = spawnSync('ffmpeg', ['-version']).status === 0;
+const drawtextAvailable =
+	ffmpegAvailable && spawnSync('ffmpeg', ['-hide_banner', '-filters']).stdout?.includes('drawtext');
 
 function renderSource(path: string, color: string, frequency: number): void {
 	const result = spawnSync(
@@ -44,7 +46,7 @@ function renderSource(path: string, color: string, frequency: number): void {
 	if (result.status !== 0) throw new Error(`source_render_failed:${result.stderr}`);
 }
 
-function plan(root: string): MediaCompilationRenderPlan {
+function plan(root: string, includeLabel = true): MediaCompilationRenderPlan {
 	return {
 		compilationId: `media-compilation-${'a'.repeat(32)}`,
 		projectId: 'project-one',
@@ -62,7 +64,7 @@ function plan(root: string): MediaCompilationRenderPlan {
 				startTime: 0,
 				endTime: 2,
 				durationSeconds: 2,
-				label: { headline: 'One', byline: 'Artist One' },
+				...(includeLabel ? { label: { headline: 'One', byline: 'Artist One' } } : {}),
 				transitionToNext: { type: 'wipeleft', durationSeconds: 0.5 }
 			},
 			{
@@ -84,34 +86,38 @@ afterEach(() => {
 });
 
 describe.skipIf(!ffmpegAvailable)('native MCP compilation renderer', () => {
-	it('renders labels and operator-selected transitions, then replays exact bytes', async () => {
-		const root = mkdtempSync(join(tmpdir(), 'media-studio-native-compilation-'));
-		roots.push(root);
-		const inbox = join(root, 'inbox');
-		const artifacts = join(root, 'artifacts');
-		mkdirSync(inbox);
-		renderSource(join(inbox, 'one.mp4'), 'red', 440);
-		renderSource(join(inbox, 'two.mp4'), 'blue', 660);
-		const renderer = createNativeCompilationRenderPort({
-			artifactRoot: artifacts,
-			sourceRoots: [inbox],
-			fontFile: join(process.cwd(), 'static/fonts/inter-700-normal.ttf'),
-			width: 320,
-			height: 180,
-			frameRate: 12,
-			timeoutMs: 30_000
-		});
-		const input = plan(inbox);
-		const first = await renderer.render(input);
-		const replay = await renderer.render(input);
-		const output = join(artifacts, 'compilations', input.compilationId, 'output.mp4');
-		const manifest = join(artifacts, 'compilations', input.compilationId, 'render-plan.json');
-		expect(existsSync(output)).toBe(true);
-		expect(existsSync(manifest)).toBe(true);
-		expect(readFileSync(output).byteLength).toBeGreaterThan(0);
-		expect(first).toEqual(replay);
-		expect(first.sha256).toMatch(/^[a-f0-9]{64}$/u);
-	}, 60_000);
+	it.skipIf(!drawtextAvailable)(
+		'renders labels and operator-selected transitions, then replays exact bytes',
+		async () => {
+			const root = mkdtempSync(join(tmpdir(), 'media-studio-native-compilation-'));
+			roots.push(root);
+			const inbox = join(root, 'inbox');
+			const artifacts = join(root, 'artifacts');
+			mkdirSync(inbox);
+			renderSource(join(inbox, 'one.mp4'), 'red', 440);
+			renderSource(join(inbox, 'two.mp4'), 'blue', 660);
+			const renderer = createNativeCompilationRenderPort({
+				artifactRoot: artifacts,
+				sourceRoots: [inbox],
+				fontFile: join(process.cwd(), 'static/fonts/inter-700-normal.ttf'),
+				width: 320,
+				height: 180,
+				frameRate: 12,
+				timeoutMs: 30_000
+			});
+			const input = plan(inbox);
+			const first = await renderer.render(input);
+			const replay = await renderer.render(input);
+			const output = join(artifacts, 'compilations', input.compilationId, 'output.mp4');
+			const manifest = join(artifacts, 'compilations', input.compilationId, 'render-plan.json');
+			expect(existsSync(output)).toBe(true);
+			expect(existsSync(manifest)).toBe(true);
+			expect(readFileSync(output).byteLength).toBeGreaterThan(0);
+			expect(first).toEqual(replay);
+			expect(first.sha256).toMatch(/^[a-f0-9]{64}$/u);
+		},
+		60_000
+	);
 
 	it('refuses an idempotency identity rebound to a changed plan', async () => {
 		const root = mkdtempSync(join(tmpdir(), 'media-studio-native-compilation-'));
@@ -129,7 +135,7 @@ describe.skipIf(!ffmpegAvailable)('native MCP compilation renderer', () => {
 			frameRate: 12,
 			timeoutMs: 30_000
 		});
-		const input = plan(inbox);
+		const input = plan(inbox, false);
 		await renderer.render(input);
 		await expect(renderer.render({ ...input, title: 'Changed cut' })).rejects.toMatchObject({
 			code: 'idempotency_conflict'

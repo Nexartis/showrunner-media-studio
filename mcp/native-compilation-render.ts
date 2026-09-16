@@ -94,6 +94,15 @@ function runFfmpeg(command: string, args: readonly string[], timeoutMs: number):
 			clearTimeout(timer);
 			if (code === 0) resolvePromise();
 			else {
+				if (stderr.includes("No such filter: 'drawtext'")) {
+					reject(
+						new MediaStudioMcpError(
+							'compilation_label_filter_unavailable',
+							'This FFmpeg runtime does not include the drawtext filter required for labels'
+						)
+					);
+					return;
+				}
 				reject(
 					new MediaStudioMcpError(
 						'compilation_render_failed',
