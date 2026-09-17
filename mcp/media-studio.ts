@@ -45,6 +45,8 @@ export interface MediaCompilationTransitionInput {
 export interface MediaCompilationLabelInput {
 	headline: string;
 	byline?: string;
+	position?: 'bottom-left' | 'center' | 'bottom-right' | 'top-left';
+	isPremiere?: boolean;
 }
 
 export interface MediaCompilationSegmentInput {

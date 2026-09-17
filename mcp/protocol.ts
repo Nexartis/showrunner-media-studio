@@ -139,7 +139,9 @@ export function createMediaStudioMcpServer(options: {
 							label: z
 								.object({
 									headline: z.string().min(1).max(160),
-									byline: z.string().max(160).optional()
+									byline: z.string().max(160).optional(),
+									position: z.enum(['bottom-left', 'center', 'bottom-right', 'top-left']).optional(),
+									isPremiere: z.boolean().optional()
 								})
 								.optional(),
 							transitionToNext: z
