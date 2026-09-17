@@ -277,9 +277,24 @@ export function createNativeCompilationRenderPort(
 							`${segment.label.headline}${segment.label.byline ? `\n${segment.label.byline}` : ''}`,
 							{ encoding: 'utf8', mode: 0o600 }
 						);
+						let posExpr = 'x=96:y=h-text_h-96';
+						if (segment.label.position === 'center') {
+							posExpr = 'x=(w-text_w)/2:y=h-text_h-96';
+						} else if (segment.label.position === 'bottom-right') {
+							posExpr = 'x=w-text_w-96:y=h-text_h-96';
+						} else if (segment.label.position === 'top-left') {
+							posExpr = 'x=96:y=96';
+						}
 						base.push(
-							`drawtext=fontfile='${filterPath(fontFile)}':textfile='${filterPath(labelPath)}':fontcolor=white:fontsize=56:line_spacing=12:box=1:boxcolor=black@0.68:boxborderw=22:x=(w-text_w)/2:y=h-text_h-80`
+							`drawtext=fontfile='${filterPath(fontFile)}':textfile='${filterPath(labelPath)}':fontcolor=white:fontsize=52:line_spacing=14:box=1:boxcolor=#0f172a@0.80:boxborderw=24:${posExpr}`
 						);
+						if (segment.label.isPremiere) {
+							const premierePath = join(work, `premiere-${segment.index}.txt`);
+							writeFileSync(premierePath, 'WORLD PREMIERE', { encoding: 'utf8', mode: 0o600 });
+							base.push(
+								`drawtext=fontfile='${filterPath(fontFile)}':textfile='${filterPath(premierePath)}':fontcolor=#fbbf24:fontsize=32:box=1:boxcolor=#0f172a@0.85:boxborderw=16:x=96:y=96`
+							);
+						}
 					}
 					filters.push(`${videoInput}${base.join(',')}[${normalizedVideo}]`);
 					filters.push(

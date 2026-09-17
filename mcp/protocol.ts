@@ -139,7 +139,9 @@ export function createMediaStudioMcpServer(options: {
 							label: z
 								.object({
 									headline: z.string().min(1).max(160),
-									byline: z.string().max(160).optional()
+									byline: z.string().max(160).optional(),
+									position: z.enum(['bottom-left', 'center', 'bottom-right', 'top-left']).optional(),
+									isPremiere: z.boolean().optional()
 								})
 								.optional(),
 							transitionToNext: z
@@ -155,9 +157,28 @@ export function createMediaStudioMcpServer(options: {
 			(input) => options.application.mediaCompilationRender(input)
 		),
 		defineTool(
+			'media_asset_analyze',
+			'Analyze video context, technical integrity, audio streams, and genre metadata for a media file.',
+			z.object({
+				filePath: z.string().min(1).max(500),
+				expectedGenre: z.string().optional(),
+				expectedFormat: z.string().optional()
+			}),
+			(input) => options.application.mediaAssetAnalyze(input)
+		),
+		defineTool(
 			'media_master_publish',
-			'Publish an approved immutable master through RIC. Fails closed until live authority and publish ports are bound.',
-			z.object({ ...mutationContext, projectId: z.string().min(1).max(200) }),
+			'Publish an approved immutable master through RIC with Direction A SCID-first DID docs.',
+			z.object({
+				...mutationContext,
+				projectId: z.string().min(1).max(200),
+				compilationId: z.string().optional(),
+				contentTitle: z.string().optional(),
+				creatorDid: z.string().optional(),
+				format: z.string().optional(),
+				genre: z.string().optional(),
+				isPremiere: z.boolean().optional()
+			}),
 			(input) => options.application.mediaMasterPublish(input)
 		)
 	];

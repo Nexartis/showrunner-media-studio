@@ -899,4 +899,43 @@ describe('Media Studio MCP application', () => {
 		);
 		store.close();
 	});
+
+	it('publishes approved master with Direction A SCID-first DIDs when publishPort is bound', async () => {
+		const { store } = harness();
+		const publishPort = {
+			async publish(input: any) {
+				return {
+					status: 'published',
+					projectId: input.projectId,
+					contentDid: 'did:webvh:scid123:dev.ocmeregistry.com:content:upload-test',
+					mediaDid: 'did:webvh:scid123:dev.ocmeregistry.com:media:upload-test',
+					splitsheetDid: 'did:webvh:scid123:dev.ocmeregistry.com:splitsheet:upload-test',
+					provenance: { format: 'music_video', genre: 'Synthwave', isPremiere: true }
+				};
+			}
+		};
+		const application = createMediaStudioMcpApplication({
+			store,
+			sourceSha,
+			tenantRef: 'aimvs-tenant-1',
+			publishPort
+		});
+		expect(application.mediaCapabilitiesGet().tools.media_master_publish).toBe('available');
+		const result = await application.mediaMasterPublish({
+			idempotencyKey: 'publish-two',
+			correlationId: 'corr-two',
+			projectId: 'project-one',
+			contentTitle: 'Neon Waves',
+			format: 'music_video',
+			genre: 'Synthwave',
+			isPremiere: true
+		});
+		expect(result).toMatchObject({
+			status: 'published',
+			projectId: 'project-one',
+			contentDid: expect.stringContaining('did:webvh:'),
+			provenance: { format: 'music_video', genre: 'Synthwave', isPremiere: true }
+		});
+		store.close();
+	});
 });

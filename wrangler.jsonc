@@ -101,6 +101,62 @@
 				},
 				{ "binding": "RIC_GATEWAY", "service": "the-registry-interface-cube-gateway-dev" }
 			]
+		},
+		"prod": {
+			"name": "musicvideoshow-media-studio-prod",
+			"version_metadata": { "binding": "CF_VERSION_METADATA" },
+			"assets": { "binding": "ASSETS", "directory": ".svelte-kit/cloudflare" },
+			"images": { "binding": "IMAGES" },
+			"routes": [{ "pattern": "studio.musicvideoshow.ai", "custom_domain": true }],
+			"vars": {
+				"ENVIRONMENT": "prod",
+				"MEDIA_STUDIO_RUNTIME": "cloudflare",
+				"MEDIA_STUDIO_TENANT_REF": "musicvideoshow",
+				"SITE_NAME": "The AI Music Video Show Media Studio",
+				"VITE_BASE_URL": "https://studio.musicvideoshow.ai",
+				"SENTINEL_API_URL": "https://sentinel.ocmeregistry.com",
+				"VITE_SENTINEL_API_URL": "https://sentinel.ocmeregistry.com",
+				"RIC_GATEWAY_URL": "https://gateway.theric.link",
+				"ASSET_BROKER_BASE_URL": "https://studio-assets.musicvideoshow.ai",
+				"MEDIA_ASSET_CAPABILITY_TTL_SECONDS": "300",
+				"KRAKEN_URL": "wss://kraken.helixpods.ai",
+				"KRAKEN_API_URL": "https://kraken.helixpods.ai",
+				"KRAKEN_APP_ID": "musicvideoshow-media-studio",
+				"MAX_DAILY_SPEND_USD": "0",
+				"SEEDANCE_USD_PER_MILLION_COMPLETION_TOKENS": "0",
+				"SEEDANCE_PRICING_VERSION": "unconfigured",
+				"HLS_CANARY_ENABLED": "false",
+				"PLATFORM_AUTHORITY_PATH": "/authority",
+				"PLATFORM_APPROVALS_PATH": "/approvals",
+				"PLATFORM_TEAM_ASSET_PATH": "/team-assets",
+				"PLATFORM_EFFECTS_MODE": "live"
+			},
+			"d1_databases": [
+				{
+					"binding": "STUDIO_DB",
+					"database_name": "musicvideoshow-media-studio-prod-db",
+					"database_id": "b8199e5e-d60f-4042-bdca-1156c91f66c8"
+				}
+			],
+			"r2_buckets": [
+				{ "binding": "STUDIO_MEDIA", "bucket_name": "musicvideoshow-media-studio-prod-media" }
+			],
+			"queues": {
+				"producers": [
+					{ "binding": "GENERATION_QUEUE", "queue": "musicvideoshow-media-studio-prod-generation" }
+				]
+			},
+			"services": [
+				{
+					"binding": "AUTHORITY_GATEWAY",
+					"service": "the-registry-interface-cube-gateway"
+				},
+				{
+					"binding": "APPROVALS_GATEWAY",
+					"service": "the-registry-interface-cube-gateway"
+				},
+				{ "binding": "RIC_GATEWAY", "service": "the-registry-interface-cube-gateway" }
+			]
 		}
 	}
 }
