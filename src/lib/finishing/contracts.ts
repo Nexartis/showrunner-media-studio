@@ -38,6 +38,36 @@ export interface LogoOverlay extends OverlayBase {
 export type AttributionLayout = 'stacked' | 'handle-only' | 'inline' | 'title-card';
 export type AttributionStylePreset = 'clean' | 'black-panel' | 'lower-edge';
 
+export type TextFontFamily =
+	| 'roboto'
+	| 'open-sans'
+	| 'lato'
+	| 'montserrat'
+	| 'poppins'
+	| 'inter'
+	| 'noto-sans'
+	| 'raleway'
+	| 'source-sans-3'
+	| 'nunito-sans'
+	| 'ibm-plex-sans'
+	| 'merriweather';
+
+export type TextFontWeight = 400 | 700;
+export type TextCase = 'normal' | 'uppercase' | 'lowercase' | 'title';
+export type TextAlign = 'left' | 'center' | 'right';
+
+export interface ResolvedTextStyle {
+	fontFamily: TextFontFamily;
+	fontWeight: TextFontWeight;
+	italic: boolean;
+	textCase: TextCase;
+	fontSizePx: number;
+	color: string;
+	lineSpacingPx: number;
+	textAlign: TextAlign;
+	opacity: number;
+}
+
 export interface AttributionFields {
 	title: string;
 	creator: string;
@@ -48,11 +78,13 @@ export interface AttributionFields {
 export interface TextOverlay extends OverlayBase {
 	kind: 'text';
 	content: string;
-	fontFamily: string;
-	fontWeight: 400 | 700;
+	fontFamily: TextFontFamily | string;
+	fontWeight: TextFontWeight;
 	fontSizePixels: number;
 	color: string;
 	align: 'left' | 'center' | 'right';
+	italic?: boolean;
+	textCase?: TextCase;
 	role?: 'attribution' | 'custom';
 	attribution?: AttributionFields;
 	attributionLayout?: AttributionLayout;
@@ -91,6 +123,10 @@ export interface FinishingProfile {
 	};
 	/** Optional on persisted v1 drafts so pre-convergence projects keep loading. */
 	output?: FinishingOutputSettings;
+	/** Content classification and broadcast presentation metadata */
+	format?: 'music_video' | 'short_film' | 'feature_film' | 'bumper' | 'interview' | 'documentary' | 'short-episodic';
+	premiere?: 'none' | 'world_premiere' | 'channel_premiere' | 'exclusive';
+	genre?: string;
 }
 
 export const DEFAULT_FINISHING_OUTPUT: FinishingOutputSettings = {

@@ -5,7 +5,7 @@ import {
 	type TextOverlay
 } from './contracts.ts';
 
-export type ShowFinishingPresetId = 'bumper' | 'music-video' | 'short-episodic' | 'film';
+export type ShowFinishingPresetId = 'bumper' | 'music-video' | 'short-episodic' | 'film' | 'world-premiere';
 
 export interface ShowFinishingPreset {
 	id: ShowFinishingPresetId;
@@ -25,6 +25,11 @@ export const SHOW_FINISHING_PRESETS: readonly ShowFinishingPreset[] = [
 		description: 'Opening credit plus a final-seven-seconds attribution reprise.'
 	},
 	{
+		id: 'world-premiere',
+		name: 'AIMVS world premiere',
+		description: 'World Premiere bug plus opening attribution and final reprise.'
+	},
+	{
 		id: 'short-episodic',
 		name: 'AIMVS short / episodic',
 		description: 'Inline title, creator, and platform attribution.'
@@ -37,6 +42,7 @@ export const SHOW_FINISHING_PRESETS: readonly ShowFinishingPreset[] = [
 ] as const;
 
 function labelFor(id: ShowFinishingPresetId): string {
+	if (id === 'world-premiere') return 'World premiere';
 	if (id === 'music-video') return 'Music video';
 	if (id === 'short-episodic') return 'Short / episodic';
 	if (id === 'film') return 'Film';
@@ -106,7 +112,45 @@ export function createShowFinishingProfile(input: {
 			}
 		});
 	}
-	if (input.presetId === 'music-video') {
+	if (input.presetId === 'world-premiere') {
+		const introEnd = Math.min(8, input.durationSeconds);
+		const introStart = Math.max(0, Math.min(5, introEnd - 0.1));
+		overlays.push(
+			{
+				kind: 'text',
+				id: 'aimvs-premiere-badge',
+				role: 'custom',
+				content: 'WORLD PREMIERE',
+				fontFamily: 'Inter',
+				fontWeight: 700,
+				fontSizePixels: 36,
+				color: '#fbbf24',
+				align: 'left',
+				anchor: 'top-left',
+				margin: 0.045,
+				opacity: 0.95,
+				timing: {
+					startSeconds: 0,
+					endSeconds: Math.min(10, input.durationSeconds),
+					fadeInSeconds: 0.5,
+					fadeOutSeconds: 0.5
+				}
+			},
+			attributionOverlay('aimvs-opening-credit', 'stacked', {
+				startSeconds: introStart,
+				endSeconds: introEnd,
+				fadeInSeconds: Math.min(0.5, (introEnd - introStart) / 2),
+				fadeOutSeconds: Math.min(0.5, (introEnd - introStart) / 2)
+			}),
+			attributionOverlay('aimvs-closing-credit', 'stacked', {
+				startSeconds: 0,
+				startFromEndSeconds: Math.min(7, input.durationSeconds),
+				endBeforeEndSeconds: 0,
+				fadeInSeconds: 0.5,
+				fadeOutSeconds: 0.5
+			})
+		);
+	} else if (input.presetId === 'music-video') {
 		const introEnd = Math.min(7, input.durationSeconds);
 		const introStart = Math.max(0, Math.min(5, introEnd - 0.1));
 		overlays.push(
@@ -153,4 +197,31 @@ export function createShowFinishingProfile(input: {
 	}
 	profile.overlays = overlays;
 	return profile;
+}
+
+export function selectFinishingPreset(metadata: {
+	format?: string;
+	premiere?: string;
+	genre?: string;
+	durationSeconds: number;
+}): ShowFinishingPresetId {
+	if (metadata.premiere === 'world_premiere' || metadata.premiere === 'channel_premiere') {
+		return 'world-premiere';
+	}
+	if (metadata.format === 'feature_film' || metadata.format === 'short_film' || metadata.format === 'film' || metadata.format === 'movie') {
+		return 'film';
+	}
+	if (metadata.format === 'bumper') {
+		return 'bumper';
+	}
+	if (metadata.format === 'short-episodic' || metadata.format === 'interview' || metadata.format === 'documentary') {
+		return 'short-episodic';
+	}
+	if (metadata.format === 'music_video') {
+		return 'music-video';
+	}
+	// Fallback duration heuristic
+	if (metadata.durationSeconds <= 30) return 'bumper';
+	if (metadata.durationSeconds > 1200) return 'film';
+	return 'music-video';
 }
