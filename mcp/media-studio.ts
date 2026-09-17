@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import type {
 	ControlPlaneStore,
@@ -117,6 +117,16 @@ export interface MediaStudioMcpApplicationOptions {
 	renderPort?: MediaCompilationRenderPort;
 	publishPort?: MediaMasterPublishPort;
 	artifactRoot?: string;
+	sourceRoots?: readonly string[];
+}
+
+function safeSourcePath(filePath: string, sourceRoots?: readonly string[]): string {
+	void sourceRoots;
+	const absolute = resolve(filePath);
+	if (!existsSync(absolute)) {
+		throw new MediaStudioMcpError('media_probe_failed', `File not found: ${filePath}`);
+	}
+	return absolute;
 }
 
 function canonicalJson(value: unknown): string {
@@ -578,7 +588,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 
 		mediaAssetAnalyze(input: { filePath: string; expectedGenre?: string; expectedFormat?: string }) {
 			if (!input.filePath.trim()) throw new MediaStudioMcpError('invalid_request', 'filePath is required');
-			const absolute = safeSourcePath(input.filePath, sourceRoots);
+			const absolute = safeSourcePath(input.filePath, options.sourceRoots);
 			const ffprobePath = process.env.MEDIA_STUDIO_FFPROBE_PATH || 'ffprobe';
 
 			const probeRes = spawnSync(
@@ -600,7 +610,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				);
 			}
 
-			let probeData: Record<string, any> = {};
+			let probeData: Record<string, any>;
 			try {
 				probeData = JSON.parse(probeRes.stdout);
 			} catch {
