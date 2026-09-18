@@ -8,6 +8,15 @@ import type {
 	CustodiedSourceMedia
 } from '../src/lib/server/local-sqlite/contracts.ts';
 import { requireSourceSha } from '../src/lib/server/source-version.ts';
+import {
+	buildC2paManifest,
+	type C2paManifestInput,
+	type C2paManifest
+} from '../src/lib/c2pa/manifest-builder.ts';
+import {
+	createMertExtractionRequest,
+	type MertExtractionRequest
+} from '../src/lib/audio/mert-fingerprint.ts';
 
 export class MediaStudioMcpError extends Error {
 	constructor(
@@ -212,10 +221,20 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					media_receipt_get: 'locked',
 					media_asset_create: 'available',
 					media_asset_analyze: 'available',
+					c2pa_manifest_build: 'available',
+					mert_audio_fingerprint_extract: 'available',
 					media_compilation_render: options.renderPort ? 'available' : 'locked',
 					media_master_publish: options.publishPort ? 'available' : 'locked'
 				}
 			};
+		},
+
+		async c2paManifestBuild(input: C2paManifestInput): Promise<C2paManifest> {
+			return buildC2paManifest(input);
+		},
+
+		mertAudioExtractionPrepare(input: Parameters<typeof createMertExtractionRequest>[0]): MertExtractionRequest {
+			return createMertExtractionRequest(input);
 		},
 
 		mediaProjectCreate(input: MutationContext & { name: string }) {
