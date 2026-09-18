@@ -36,7 +36,7 @@
 		"cf:typegen:quality": "wrangler types workers/quality/worker-configuration.d.ts --config wrangler.quality.jsonc --env dev --env-interface QualityEnv",
 		"cf:typegen": "pnpm run cf:typegen:web && pnpm run cf:typegen:generation && pnpm run cf:typegen:quality",
 		"test:unit": "vitest run --passWithNoTests",
-		"test:desktop": "deno test -A desktop/test/",
+		"test:desktop": "node scripts/run-desktop-tests.mjs",
 		"test:worker": "vitest run --config vitest.worker.config.ts --passWithNoTests",
 		"test:mcp": "vitest run tests/unit/mcp-media-studio.test.ts",
 		"test:mcp:flow": "tsx scripts/test-mcp-compilation-flow.mjs",
