@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+import { execSync, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import sharp from 'sharp';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..');
+const STATIC = path.join(ROOT, 'static');
+const ASSETS = path.join(STATIC, 'assets');
+const DESKTOP = path.join(ROOT, 'desktop');
+
+const SOURCE_CHANNEL_LOGO = path.join(ASSETS, 'channel-logo.png');
+const MASTER_ICON_1024 = path.join(ASSETS, 'app-icon-1024.png');
+const OUT_ICNS = path.join(DESKTOP, 'AppIcon.icns');
+const STATIC_ICNS = path.join(ASSETS, 'AppIcon.icns');
+
+export async function generateMasterAppIcon(outputPath = MASTER_ICON_1024) {
+	if (!existsSync(SOURCE_CHANNEL_LOGO)) {
+		throw new Error(`source_logo_missing: ${SOURCE_CHANNEL_LOGO}`);
+	}
+
+	const size = 1024;
+	const padding = 100;
+	const squircleSize = size - padding * 2; // 824x824
+	const radius = 185;
+
+	// Precision Apple-standard squircle with broadcast obsidian & coral/violet rim
+	const squircleSvg = Buffer.from(`
+    <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <radialGradient id="studioGlow" cx="50%" cy="40%" r="60%">
+          <stop offset="0%" stop-color="#241938" stop-opacity="0.9"/>
+          <stop offset="60%" stop-color="#121018" stop-opacity="0.95"/>
+          <stop offset="100%" stop-color="#09090b" stop-opacity="1"/>
+        </radialGradient>
+        <linearGradient id="rimGlow" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#ff582d" stop-opacity="0.8"/>
+          <stop offset="35%" stop-color="#c4b5fd" stop-opacity="0.6"/>
+          <stop offset="70%" stop-color="#8b5cf6" stop-opacity="0.5"/>
+          <stop offset="100%" stop-color="#27272a" stop-opacity="0.9"/>
+        </linearGradient>
+        <linearGradient id="innerShine" x1="50%" y1="0%" x2="50%" y2="100%">
+          <stop offset="0%" stop-color="#ffffff" stop-opacity="0.12"/>
+          <stop offset="30%" stop-color="#ffffff" stop-opacity="0.02"/>
+          <stop offset="100%" stop-color="#000000" stop-opacity="0.4"/>
+        </linearGradient>
+        <filter id="subtleDrop" x="-10%" y="-10%" width="120%" height="120%">
+          <feDropShadow dx="0" dy="16" stdDeviation="24" flood-color="#000000" flood-opacity="0.65"/>
+        </filter>
+      </defs>
+      <!-- Base macOS squircle container -->
+      <rect x="${padding}" y="${padding}" width="${squircleSize}" height="${squircleSize}" rx="${radius}" ry="${radius}" fill="url(#studioGlow)" stroke="url(#rimGlow)" stroke-width="7" filter="url(#subtleDrop)"/>
+      <rect x="${padding + 3}" y="${padding + 3}" width="${squircleSize - 6}" height="${squircleSize - 6}" rx="${radius - 2}" ry="${radius - 2}" fill="url(#innerShine)"/>
+    </svg>
+  `);
+
+	// Scale the broadcast channel emblem to fit with optical balance inside the squircle
+	const emblemSize = 580;
+	const emblemBuffer = await sharp(SOURCE_CHANNEL_LOGO)
+		.resize(emblemSize, emblemSize, {
+			fit: 'contain',
+			background: { r: 0, g: 0, b: 0, alpha: 0 }
+		})
+		.png()
+		.toBuffer();
+
+	// Composite the squircle with the emblem
+	await sharp(squircleSvg)
+		.composite([
+			{
+				input: emblemBuffer,
+				top: Math.round((size - emblemSize) / 2),
+				left: Math.round((size - emblemSize) / 2)
+			}
+		])
+		.png({ compressionLevel: 9 })
+		.toFile(outputPath);
+
+	return outputPath;
+}
+
+export async function generateWebIcons(masterPng = MASTER_ICON_1024) {
+	// 1. Favicon 48x48
+	await sharp(masterPng)
+		.resize(48, 48, { fit: 'contain' })
+		.png()
+		.toFile(path.join(STATIC, 'favicon.png'));
+
+	// 2. Favicon 32x32 & 16x16
+	await sharp(masterPng)
+		.resize(32, 32, { fit: 'contain' })
+		.png()
+		.toFile(path.join(STATIC, 'favicon-32x32.png'));
+	await sharp(masterPng)
+		.resize(16, 16, { fit: 'contain' })
+		.png()
+		.toFile(path.join(STATIC, 'favicon-16x16.png'));
+
+	// 3. Apple Touch Icon 180x180 (Apple HIG: no alpha)
+	await sharp(masterPng)
+		.resize(180, 180, { fit: 'cover' })
+		.flatten({ background: '#09090b' })
+		.png()
+		.toFile(path.join(STATIC, 'apple-touch-icon.png'));
+}
+
+export async function generateMacOsIcns(masterPng = MASTER_ICON_1024) {
+	const iconutilProbe = spawnSync('which', ['iconutil'], { stdio: 'ignore' });
+	if (iconutilProbe.status !== 0) {
+		console.warn('[build-icons] iconutil not available; skipping .icns compilation');
+		return null;
+	}
+
+	const tmpDir = path.join(os.tmpdir(), `showrunner-iconset-${Date.now()}`);
+	const iconsetDir = path.join(tmpDir, 'AppIcon.iconset');
+	mkdirSync(iconsetDir, { recursive: true });
+
+	const iconMap = [
+		{ name: 'icon_16x16.png', size: 16 },
+		{ name: 'icon_16x16@2x.png', size: 32 },
+		{ name: 'icon_32x32.png', size: 32 },
+		{ name: 'icon_32x32@2x.png', size: 64 },
+		{ name: 'icon_128x128.png', size: 128 },
+		{ name: 'icon_128x128@2x.png', size: 256 },
+		{ name: 'icon_256x256.png', size: 256 },
+		{ name: 'icon_256x256@2x.png', size: 512 },
+		{ name: 'icon_512x512.png', size: 512 },
+		{ name: 'icon_512x512@2x.png', size: 1024 }
+	];
+
+	for (const item of iconMap) {
+		await sharp(masterPng)
+			.resize(item.size, item.size)
+			.png()
+			.toFile(path.join(iconsetDir, item.name));
+	}
+
+	const tmpIcns = path.join(tmpDir, 'AppIcon.icns');
+	execSync(`iconutil -c icns "${iconsetDir}" -o "${tmpIcns}"`, { stdio: 'pipe' });
+
+	// Copy to destinations
+	copyFileSync(tmpIcns, OUT_ICNS);
+	copyFileSync(tmpIcns, STATIC_ICNS);
+
+	// Also update existing .app bundles
+	const targetAppBundles = [
+		path.join(DESKTOP, 'Showrunner-MediaStudio.app'),
+		path.join(ROOT, 'Showrunner-MediaStudio.app'),
+		path.join(ROOT, 'AIMVS-MediaStudio.app'),
+		path.join(ROOT, 'desktop.app'),
+		path.join('/Applications', 'Showrunner-MediaStudio.app'),
+		path.join(process.env.HOME || '', 'Applications', 'Showrunner-MediaStudio.app')
+	];
+
+	for (const appBundle of targetAppBundles) {
+		if (existsSync(appBundle)) {
+			const resDir = path.join(appBundle, 'Contents', 'Resources');
+			mkdirSync(resDir, { recursive: true });
+			copyFileSync(tmpIcns, path.join(resDir, 'AppIcon.icns'));
+			copyFileSync(masterPng, path.join(resDir, 'AppIcon.png'));
+			copyFileSync(masterPng, path.join(resDir, 'app.png'));
+
+			// Update Info.plist
+			const plistPath = path.join(appBundle, 'Contents', 'Info.plist');
+			if (existsSync(plistPath)) {
+				try {
+					execSync(
+						`/usr/libexec/PlistBuddy -c "Set :CFBundleIconFile 'AppIcon'" "${plistPath}" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string 'AppIcon'" "${plistPath}" 2>/dev/null || true`,
+						{ stdio: 'ignore' }
+					);
+				} catch {
+					// PlistPlistBuddy fallback
+				}
+			}
+		}
+	}
+
+	rmSync(tmpDir, { recursive: true, force: true });
+	return OUT_ICNS;
+}
+
+async function main() {
+	console.log('=== Building Showrunner Media Studio Icons ===');
+	console.log('Source mark:', SOURCE_CHANNEL_LOGO);
+
+	const master = await generateMasterAppIcon();
+	console.log('✓ Master 1024x1024 app icon:', master, `(${statSync(master).size} bytes)`);
+
+	await generateWebIcons(master);
+	console.log('✓ Web favicon & apple-touch-icon set generated');
+
+	const icns = await generateMacOsIcns(master);
+	if (icns) {
+		console.log('✓ macOS native AppIcon.icns generated:', icns, `(${statSync(icns).size} bytes)`);
+	}
+
+	console.log('=== Icon generation complete! ===');
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+	main().catch((err) => {
+		console.error('build-icons failed:', err);
+		process.exit(1);
+	});
+}

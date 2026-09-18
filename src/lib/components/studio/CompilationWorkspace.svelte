@@ -29,7 +29,8 @@
 		muted: boolean;
 	}
 
-	export type SmartMixMode = 'broadcast-prime' | 'fast-teaser' | 'ambient-flow' | 'premiere-showcase';
+	export type SmartMixMode =
+		'broadcast-prime' | 'fast-teaser' | 'ambient-flow' | 'premiere-showcase';
 </script>
 
 <script lang="ts">
@@ -59,7 +60,8 @@
 			handleColor: '#ffffff',
 			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:paradox',
 			durationSeconds: 8,
-			filePath: '../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-1-exact-match-zarthion.mp4',
+			filePath:
+				'../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-1-exact-match-zarthion.mp4',
 			color: '#1e293b',
 			transitionToNext: { type: 'dissolve', durationSeconds: 0.75 }
 		},
@@ -71,7 +73,8 @@
 			handleColor: '#38bdf8',
 			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:nahplaya',
 			durationSeconds: 8,
-			filePath: '../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-2-clarity-two-tone-drippy.mp4',
+			filePath:
+				'../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-2-clarity-two-tone-drippy.mp4',
 			color: '#0f172a',
 			transitionToNext: { type: 'smoothleft', durationSeconds: 0.75 }
 		},
@@ -83,7 +86,8 @@
 			handleColor: '#ffffff',
 			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:saints-of-the-sage',
 			durationSeconds: 8,
-			filePath: '../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-3-soft-vignette-saints.mp4',
+			filePath:
+				'../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-3-soft-vignette-saints.mp4',
 			color: '#1e1b4b',
 			isPremiere: true,
 			transitionToNext: { type: 'circlecrop', durationSeconds: 0.75 }
@@ -96,7 +100,8 @@
 			handleColor: '#cbd5e1',
 			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:mindaltmusic',
 			durationSeconds: 8,
-			filePath: '../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-4-studio-metadata-horizon.mp4',
+			filePath:
+				'../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-4-studio-metadata-horizon.mp4',
 			color: '#311042',
 			transitionToNext: { type: 'radial', durationSeconds: 0.75 }
 		},
@@ -108,7 +113,8 @@
 			handleColor: '#ffffff',
 			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:spartanaiart',
 			durationSeconds: 8,
-			filePath: '../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-5-broadcast-dynamic-revolting.mp4',
+			filePath:
+				'../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-5-broadcast-dynamic-revolting.mp4',
 			color: '#18181b'
 		}
 	];
@@ -212,6 +218,7 @@
 		splitSheet?: {
 			allocations: Array<{ creatorName: string; percentage: number; role: string }>;
 			isBalanced: boolean;
+			totalPercentage?: number;
 		};
 	}
 
@@ -421,10 +428,20 @@
 				durationSeconds: 8.0,
 				handleColor: i % 2 === 0 ? '#ffffff' : '#38bdf8',
 				isPremiere: i === 2,
-				transitionToNext: i < clips.length - 1 ? {
-					type: (['dissolve', 'smoothleft', 'circlecrop', 'radial'] as MediaCompilationTransitionType[])[i % 4],
-					durationSeconds: 0.75
-				} : undefined
+				transitionToNext:
+					i < clips.length - 1
+						? {
+								type: (
+									[
+										'dissolve',
+										'smoothleft',
+										'circlecrop',
+										'radial'
+									] as MediaCompilationTransitionType[]
+								)[i % 4],
+								durationSeconds: 0.75
+							}
+						: undefined
 			}));
 			stationBugColor = 'coral';
 			stationBugPosition = 'top-right';
@@ -432,17 +449,29 @@
 			autoDucking = true;
 			duckingAmountDb = -14;
 			loudnessNormalize = true;
-			showToast('⚡ Applied "Broadcast Prime" 1-Button Mix: 8s cuts, dynamic transitions & coral bug');
+			showToast(
+				'⚡ Applied "Broadcast Prime" 1-Button Mix: 8s cuts, dynamic transitions & coral bug'
+			);
 		} else if (mode === 'fast-teaser') {
 			clips = clips.map((c, i) => ({
 				...c,
 				durationSeconds: 5.5,
 				handleColor: '#38bdf8',
 				isPremiere: i === 0 || i === 2,
-				transitionToNext: i < clips.length - 1 ? {
-					type: (['wipeleft', 'smoothleft', 'circleopen', 'fade'] as MediaCompilationTransitionType[])[i % 4],
-					durationSeconds: 0.60
-				} : undefined
+				transitionToNext:
+					i < clips.length - 1
+						? {
+								type: (
+									[
+										'wipeleft',
+										'smoothleft',
+										'circleopen',
+										'fade'
+									] as MediaCompilationTransitionType[]
+								)[i % 4],
+								durationSeconds: 0.6
+							}
+						: undefined
 			}));
 			stationBugColor = 'coral';
 			stationBugPosition = 'top-right';
@@ -450,34 +479,46 @@
 			autoDucking = true;
 			duckingAmountDb = -16;
 			loudnessNormalize = true;
-			showToast('⚡ Applied "Fast-Cut Teaser" 1-Button Mix: 5.5s high-energy cuts & cyan typography');
+			showToast(
+				'⚡ Applied "Fast-Cut Teaser" 1-Button Mix: 5.5s high-energy cuts & cyan typography'
+			);
 		} else if (mode === 'ambient-flow') {
 			clips = clips.map((c, i) => ({
 				...c,
 				durationSeconds: 12.0,
 				handleColor: '#cbd5e1',
 				isPremiere: false,
-				transitionToNext: i < clips.length - 1 ? {
-					type: 'dissolve' as MediaCompilationTransitionType,
-					durationSeconds: 1.0
-				} : undefined
+				transitionToNext:
+					i < clips.length - 1
+						? {
+								type: 'dissolve' as MediaCompilationTransitionType,
+								durationSeconds: 1.0
+							}
+						: undefined
 			}));
 			stationBugColor = 'white';
 			stationBugPosition = 'top-right';
 			showVignette = true;
 			autoDucking = false;
 			loudnessNormalize = true;
-			showToast('⚡ Applied "Ambient Flow" 1-Button Mix: 12s cuts, smooth crossfades & soft vignette');
+			showToast(
+				'⚡ Applied "Ambient Flow" 1-Button Mix: 12s cuts, smooth crossfades & soft vignette'
+			);
 		} else if (mode === 'premiere-showcase') {
 			clips = clips.map((c, i) => ({
 				...c,
 				durationSeconds: 8.0,
 				handleColor: '#fbbf24',
 				isPremiere: true,
-				transitionToNext: i < clips.length - 1 ? {
-					type: (['circlecrop', 'smoothleft', 'radial', 'fade'] as MediaCompilationTransitionType[])[i % 4],
-					durationSeconds: 0.75
-				} : undefined
+				transitionToNext:
+					i < clips.length - 1
+						? {
+								type: (
+									['circlecrop', 'smoothleft', 'radial', 'fade'] as MediaCompilationTransitionType[]
+								)[i % 4],
+								durationSeconds: 0.75
+							}
+						: undefined
 			}));
 			stationBugColor = 'coral';
 			stationBugPosition = 'top-left';
@@ -485,7 +526,9 @@
 			autoDucking = true;
 			duckingAmountDb = -14;
 			loudnessNormalize = true;
-			showToast('⚡ Applied "Premiere Showcase" 1-Button Mix: Gold badges & creator highlight styling');
+			showToast(
+				'⚡ Applied "Premiere Showcase" 1-Button Mix: Gold badges & creator highlight styling'
+			);
 		}
 		currentTime = 0;
 	}
@@ -561,7 +604,8 @@
 		if (index >= clips.length - 1) return;
 		const currentType = clips[index].transitionToNext?.type ?? 'dissolve';
 		const curIdx = MEDIA_COMPILATION_TRANSITIONS.indexOf(currentType);
-		const nextType = MEDIA_COMPILATION_TRANSITIONS[(curIdx + 1) % MEDIA_COMPILATION_TRANSITIONS.length];
+		const nextType =
+			MEDIA_COMPILATION_TRANSITIONS[(curIdx + 1) % MEDIA_COMPILATION_TRANSITIONS.length];
 		clips[index].transitionToNext = {
 			type: nextType,
 			durationSeconds: clips[index].transitionToNext?.durationSeconds ?? 0.75
@@ -598,11 +642,14 @@
 			);
 			showToast(`Set all transitions to "${t}" (${dur}s)`);
 		} else if (action.type === 'set_audio_ducking') {
-			if (action.payload?.autoDucking !== undefined) autoDucking = Boolean(action.payload.autoDucking);
-			if (typeof action.payload?.duckingAmountDb === 'number') duckingAmountDb = action.payload.duckingAmountDb;
+			if (action.payload?.autoDucking !== undefined)
+				autoDucking = Boolean(action.payload.autoDucking);
+			if (typeof action.payload?.duckingAmountDb === 'number')
+				duckingAmountDb = action.payload.duckingAmountDb;
 			showToast(`Audio ducking: ${autoDucking ? 'ON' : 'OFF'} (${duckingAmountDb}dB)`);
 		} else if (action.type === 'set_loudness_normalize') {
-			if (action.payload?.enabled !== undefined) loudnessNormalize = Boolean(action.payload.enabled);
+			if (action.payload?.enabled !== undefined)
+				loudnessNormalize = Boolean(action.payload.enabled);
 			showToast(`Loudness normalization: ${loudnessNormalize ? 'ON (-14 LUFS)' : 'OFF'}`);
 		} else if (action.type === 'select_clip' && typeof action.payload?.clipIndex === 'number') {
 			const idx = action.payload.clipIndex as number;
@@ -744,7 +791,7 @@
 					filePath: t.filePath!,
 					role: t.role,
 					volume: t.volume,
-					duckMusic: t.duckMusic
+					duckMusic: Boolean(autoDucking && t.duckMusic)
 				})),
 			segments: planSegments
 		};
@@ -861,18 +908,36 @@
 				<span class="badge-icon">🎬</span>
 				<div>
 					<h1>SHOWRUNNER COMPILATION WORKSTATION</h1>
-					<p class="subtitle">Showrunner Media Studio · Multi-Track NLE · 1-Button iPod Mix · VideoToolbox HW</p>
+					<p class="subtitle">
+						Showrunner Media Studio · Multi-Track NLE · 1-Button iPod Mix · VideoToolbox HW
+					</p>
 				</div>
 			</div>
 
 			<!-- Operator Workspace Navigation Switcher -->
 			<nav class="operator-nav-switcher" aria-label="Media Studio Views">
-				<a href={resolve('/')} class="nav-switch-btn" title="Return to Showrunner Command Center">🛰️ Showrunner</a>
-				<span class="nav-switch-btn active" title="Current View: Compilation Workstation">🎬 Compilation</span>
-				<a href="{resolve('/')}?station=downloads" class="nav-switch-btn" title="Go to Downloads Manager">⬇️ Downloads</a>
-				<a href="{resolve('/')}?station=team" class="nav-switch-btn" title="Go to Team Management">👥 Team</a>
-				<a href="{resolve('/')}?station=splitsheets" class="nav-switch-btn" title="Go to Split Sheets">📜 Split Sheets</a>
-				<a href={resolve('/review')} class="nav-switch-btn" title="Go to Media Review Queue">📋 Review Queue</a>
+				<a href={resolve('/')} class="nav-switch-btn" title="Return to Showrunner Command Center"
+					>🛰️ Showrunner</a
+				>
+				<span class="nav-switch-btn active" title="Current View: Compilation Workstation"
+					>🎬 Compilation</span
+				>
+				<a
+					href="{resolve('/')}?station=downloads"
+					class="nav-switch-btn"
+					title="Go to Downloads Manager">⬇️ Downloads</a
+				>
+				<a href="{resolve('/')}?station=team" class="nav-switch-btn" title="Go to Team Management"
+					>👥 Team</a
+				>
+				<a
+					href="{resolve('/')}?station=splitsheets"
+					class="nav-switch-btn"
+					title="Go to Split Sheets">📜 Split Sheets</a
+				>
+				<a href={resolve('/review')} class="nav-switch-btn" title="Go to Media Review Queue"
+					>📋 Review Queue</a
+				>
 			</nav>
 		{/if}
 
@@ -918,10 +983,20 @@
 				</button>
 			</div>
 			<div class="smart-actions">
-				<button type="button" class="action-pill" onclick={shuffleClips} title="Shuffle sequence order">
+				<button
+					type="button"
+					class="action-pill"
+					onclick={shuffleClips}
+					title="Shuffle sequence order"
+				>
 					🎲 Shuffle
 				</button>
-				<button type="button" class="action-pill" onclick={autoChoreograph} title="Auto-choreograph transitions">
+				<button
+					type="button"
+					class="action-pill"
+					onclick={autoChoreograph}
+					title="Auto-choreograph transitions"
+				>
 					✨ Auto-Transitions
 				</button>
 			</div>
@@ -1013,10 +1088,13 @@
 						<!-- Ambient Flow Backdrop (Visible when video paused or transparent) -->
 						<div
 							class="ambient-glow"
-							style="background: radial-gradient(circle at center, {activeClip?.clip.color ?? '#38bdf8'} 0%, transparent 70%);"
+							style="background: radial-gradient(circle at center, {activeClip?.clip.color ??
+								'#38bdf8'} 0%, transparent 70%);"
 						></div>
 						<div class="video-meta-center">
-							<span class="clip-counter">SEGMENT {(activeClip?.index ?? 0) + 1} OF {clips.length}</span>
+							<span class="clip-counter"
+								>SEGMENT {(activeClip?.index ?? 0) + 1} OF {clips.length}</span
+							>
 							<h2 class="preview-clip-title">{activeClip?.clip.title ?? 'No clip selected'}</h2>
 							<p class="preview-clip-artist">{activeClip?.clip.artist ?? ''}</p>
 						</div>
@@ -1087,7 +1165,10 @@
 					<!-- Transition Overlay Graphic -->
 					{#if activeClip?.inTransition}
 						<div class="transition-pill-banner">
-							<span>⚡ TRANSITION: {activeClip.transition?.type.toUpperCase()} ({activeClip.transition?.durationSeconds}s) ➔ {activeClip.nextClip?.title}</span>
+							<span
+								>⚡ TRANSITION: {activeClip.transition?.type.toUpperCase()} ({activeClip.transition
+									?.durationSeconds}s) ➔ {activeClip.nextClip?.title}</span
+							>
 						</div>
 					{/if}
 
@@ -1106,21 +1187,46 @@
 				<!-- Playback Transport Controls -->
 				<div class="transport-bar">
 					<div class="transport-buttons">
-						<button class="transport-btn" onclick={() => (currentTime = Math.max(0, currentTime - 5))} title="Rewind 5s">⏪ -5s</button>
-						<button class="transport-btn" onclick={() => (currentTime = Math.max(0, currentTime - 1))} title="Step back 1s">◀</button>
+						<button
+							class="transport-btn"
+							onclick={() => (currentTime = Math.max(0, currentTime - 5))}
+							title="Rewind 5s">⏪ -5s</button
+						>
+						<button
+							class="transport-btn"
+							onclick={() => (currentTime = Math.max(0, currentTime - 1))}
+							title="Step back 1s">◀</button
+						>
 						<button class="transport-btn play-btn" onclick={togglePlay} title="Play/Pause (Space)">
 							{isPlaying ? '⏸ PAUSE' : '▶ PLAY'}
 						</button>
-						<button class="transport-btn" onclick={() => (currentTime = Math.min(totalDuration, currentTime + 1))} title="Step forward 1s">▶</button>
-						<button class="transport-btn" onclick={() => (currentTime = Math.min(totalDuration, currentTime + 5))} title="Forward 5s">+5s ⏩</button>
-						<button class="transport-btn" onclick={() => (currentTime = 0)} title="Jump to start">⏮ 00:00</button>
+						<button
+							class="transport-btn"
+							onclick={() => (currentTime = Math.min(totalDuration, currentTime + 1))}
+							title="Step forward 1s">▶</button
+						>
+						<button
+							class="transport-btn"
+							onclick={() => (currentTime = Math.min(totalDuration, currentTime + 5))}
+							title="Forward 5s">+5s ⏩</button
+						>
+						<button class="transport-btn" onclick={() => (currentTime = 0)} title="Jump to start"
+							>⏮ 00:00</button
+						>
 					</div>
 
 					<!-- Audio VU Meter & Ducking Indicator -->
 					<div class="audio-vu-meter">
 						<span class="vu-label">A1 MASTER</span>
 						<div class="vu-bars">
-							<span class="vu-bar" style="width: {isPlaying ? (autoDucking && activeClip?.index === 1 ? '40%' : '85%') : '0%'};"></span>
+							<span
+								class="vu-bar"
+								style="width: {isPlaying
+									? autoDucking && activeClip?.index === 1
+										? '40%'
+										: '85%'
+									: '0%'};"
+							></span>
 						</div>
 						{#if autoDucking && activeClip?.index === 1}
 							<span class="ducking-badge">DUCKED -14dB</span>
@@ -1149,14 +1255,20 @@
 
 				<!-- Render Live Progress Banner -->
 				{#if isRendering || renderStage}
-					<div class="render-status-panel" class:success={renderResult?.ok} class:error={renderError}>
+					<div
+						class="render-status-panel"
+						class:success={renderResult?.ok}
+						class:error={renderError}
+					>
 						<div class="progress-bar-container">
 							<div class="progress-fill" style="width: {renderProgress}%;"></div>
 						</div>
 						<div class="render-stage-text">
 							<span>{renderStage}</span>
 							{#if renderResult?.ok}
-								<span class="mono-badge">{renderResult.sha256.slice(0, 16)}... ({renderResult.encoder})</span>
+								<span class="mono-badge"
+									>{renderResult.sha256.slice(0, 16)}... ({renderResult.encoder})</span
+								>
 							{/if}
 						</div>
 						{#if renderResult?.ok}
@@ -1182,10 +1294,18 @@
 		<!-- Right: Layer & Style Inspector -->
 		<aside class="inspector-section">
 			<div class="inspector-tabs">
-				<button class:active={activeLayer === 'V3'} onclick={() => (activeLayer = 'V3')}>V3: Typography</button>
-				<button class:active={activeLayer === 'V4'} onclick={() => (activeLayer = 'V4')}>V4: Station Bug</button>
-				<button class:active={activeLayer === 'A2'} onclick={() => (activeLayer = 'A2')}>A2: Audio DSP</button>
-				<button class:active={activeLayer === 'V1'} onclick={() => (activeLayer = 'V1')}>V1: Engine</button>
+				<button class:active={activeLayer === 'V3'} onclick={() => (activeLayer = 'V3')}
+					>V3: Typography</button
+				>
+				<button class:active={activeLayer === 'V4'} onclick={() => (activeLayer = 'V4')}
+					>V4: Station Bug</button
+				>
+				<button class:active={activeLayer === 'A2'} onclick={() => (activeLayer = 'A2')}
+					>A2: Audio DSP</button
+				>
+				<button class:active={activeLayer === 'V1'} onclick={() => (activeLayer = 'V1')}
+					>V1: Engine</button
+				>
 			</div>
 
 			<div class="inspector-content">
@@ -1212,11 +1332,36 @@
 						<div class="color-palette">
 							<span class="field-label">Social Accent Color</span>
 							<div class="swatches">
-								<button class="swatch" aria-label="Pure White" style="background:#ffffff" onclick={() => (selectedClip.handleColor = '#ffffff')}></button>
-								<button class="swatch" aria-label="Electric Cyan" style="background:#38bdf8" onclick={() => (selectedClip.handleColor = '#38bdf8')}></button>
-								<button class="swatch" aria-label="Slate Grey" style="background:#cbd5e1" onclick={() => (selectedClip.handleColor = '#cbd5e1')}></button>
-								<button class="swatch" aria-label="Station Coral" style="background:#ff6b81" onclick={() => (selectedClip.handleColor = '#ff6b81')}></button>
-								<button class="swatch" aria-label="Gold Premiere" style="background:#fbbf24" onclick={() => (selectedClip.handleColor = '#fbbf24')}></button>
+								<button
+									class="swatch"
+									aria-label="Pure White"
+									style="background:#ffffff"
+									onclick={() => (selectedClip.handleColor = '#ffffff')}
+								></button>
+								<button
+									class="swatch"
+									aria-label="Electric Cyan"
+									style="background:#38bdf8"
+									onclick={() => (selectedClip.handleColor = '#38bdf8')}
+								></button>
+								<button
+									class="swatch"
+									aria-label="Slate Grey"
+									style="background:#cbd5e1"
+									onclick={() => (selectedClip.handleColor = '#cbd5e1')}
+								></button>
+								<button
+									class="swatch"
+									aria-label="Station Coral"
+									style="background:#ff6b81"
+									onclick={() => (selectedClip.handleColor = '#ff6b81')}
+								></button>
+								<button
+									class="swatch"
+									aria-label="Gold Premiere"
+									style="background:#fbbf24"
+									onclick={() => (selectedClip.handleColor = '#fbbf24')}
+								></button>
 							</div>
 						</div>
 
@@ -1229,7 +1374,13 @@
 							<h4>Segment Timing & Trim</h4>
 							<label>
 								Duration Seconds: {selectedClip.durationSeconds}s
-								<input type="range" min="3" max="20" step="0.5" bind:value={selectedClip.durationSeconds} />
+								<input
+									type="range"
+									min="3"
+									max="20"
+									step="0.5"
+									bind:value={selectedClip.durationSeconds}
+								/>
 							</label>
 						</div>
 
@@ -1246,7 +1397,13 @@
 								</label>
 								<label>
 									Overlap Duration: {selectedClip.transitionToNext.durationSeconds}s
-									<input type="range" min="0.25" max="1.5" step="0.25" bind:value={selectedClip.transitionToNext.durationSeconds} />
+									<input
+										type="range"
+										min="0.25"
+										max="1.5"
+										step="0.25"
+										bind:value={selectedClip.transitionToNext.durationSeconds}
+									/>
 								</label>
 							</div>
 						{/if}
@@ -1288,7 +1445,9 @@
 							<input type="checkbox" bind:checked={autoDucking} />
 							<span>Enable Sidechain Compression</span>
 						</label>
-						<p class="hint-text">Automatically attenuates video music bed whenever speech is detected on A2.</p>
+						<p class="hint-text">
+							Automatically attenuates video music bed whenever speech is detected on A2.
+						</p>
 						<label>
 							Ducking Attenuation Depth: {duckingAmountDb} dB
 							<input type="range" min="-24" max="-6" bind:value={duckingAmountDb} />
@@ -1310,7 +1469,9 @@
 						<label>
 							Video Encoder
 							<select bind:value={encoderType}>
-								<option value="mac-hardware-h264">Apple Silicon VideoToolbox H.264 (8-10x Speed)</option>
+								<option value="mac-hardware-h264"
+									>Apple Silicon VideoToolbox H.264 (8-10x Speed)</option
+								>
 								<option value="prores">Apple VideoToolbox ProRes 422 HQ (Broadcast Master)</option>
 								<option value="software-h264">Software libx264 (CPU Fallback)</option>
 							</select>
@@ -1388,7 +1549,9 @@
 				</div>
 				<div class="track-lane">
 					<div class="track-block bug-block" style="width: 100%;">
-						<span>ai™ {stationBugColor === 'coral' ? 'Coral' : 'White'} Logo Bug ({stationBugPosition})</span>
+						<span
+							>ai™ {stationBugColor === 'coral' ? 'Coral' : 'White'} Logo Bug ({stationBugPosition})</span
+						>
 					</div>
 				</div>
 			</div>
@@ -1429,7 +1592,8 @@
 						<div
 							class="track-block video-block"
 							class:selected={selectedClipId === clip.id}
-							style="width: {(clip.durationSeconds / totalDuration) * 100}%; background-color: {clip.color};"
+							style="width: {(clip.durationSeconds / totalDuration) *
+								100}%; background-color: {clip.color};"
 						>
 							<button type="button" class="video-block-inner" onclick={() => jumpToClip(i)}>
 								<span class="clip-num">0{i + 1}</span>
@@ -1473,7 +1637,8 @@
 							<button
 								type="button"
 								class="transition-indicator"
-								title="Click to cycle transition: {clip.transitionToNext.type} ({clip.transitionToNext.durationSeconds}s)"
+								title="Click to cycle transition: {clip.transitionToNext.type} ({clip
+									.transitionToNext.durationSeconds}s)"
 								onclick={(e) => {
 									e.stopPropagation();
 									cycleTransition(i);
@@ -1532,17 +1697,15 @@
 				if (e.key === 'Escape') exportDialogOpen = false;
 			}}
 		>
-			<div
-				class="modal-card"
-				role="document"
-			>
+			<div class="modal-card" role="document">
 				<div class="modal-header">
 					<h2>Deterministic RenderPlan Preview</h2>
 					<button class="close-btn" onclick={() => (exportDialogOpen = false)}>✕</button>
 				</div>
 				<div class="modal-body">
 					<p class="modal-description">
-						This deterministic compilation plan complies with <code>media_compilation_render</code> and will be dispatched directly to the native Apple Silicon VideoToolbox hardware render port.
+						This deterministic compilation plan complies with <code>media_compilation_render</code> and
+						will be dispatched directly to the native Apple Silicon VideoToolbox hardware render port.
 					</p>
 					<pre class="json-code"><code>{exportedPlanJson}</code></pre>
 				</div>
@@ -1611,7 +1774,9 @@
 							<span class="meta-label">BROADCAST MASTER METRICS</span>
 							<div class="meta-tags">
 								<span class="metric-tag">⏱️ {selectedMaster.durationSeconds}s Total</span>
-								<span class="metric-tag">💾 {(selectedMaster.byteLength / (1024 * 1024)).toFixed(1)} MB</span>
+								<span class="metric-tag"
+									>💾 {(selectedMaster.byteLength / (1024 * 1024)).toFixed(1)} MB</span
+								>
 								<span class="metric-tag">⚡ M4 VideoToolbox HW</span>
 								<span class="metric-tag">📻 -14 LUFS Normalized</span>
 							</div>
@@ -1626,9 +1791,13 @@
 						</div>
 						{#if selectedMaster.splitSheet}
 							<div class="meta-item full-width">
-								<span class="meta-label">W3C ROYALTY SPLIT ALLOCATIONS (100% BALANCED)</span>
+								<span class="meta-label"
+									>W3C ROYALTY SPLIT ALLOCATIONS {selectedMaster.splitSheet.isBalanced
+										? '(100% BALANCED)'
+										: `(${selectedMaster.splitSheet.totalPercentage ?? 100}% TOTAL)`}</span
+								>
 								<div class="splits-row">
-									{#each selectedMaster.splitSheet.allocations as alloc (alloc.creatorName ?? alloc.percentage)}
+									{#each selectedMaster.splitSheet.allocations as alloc (alloc.creatorName + (alloc.role ?? alloc.percentage))}
 										<div class="split-pill">
 											<span class="split-name">{alloc.creatorName}</span>
 											<span class="split-pct">{alloc.percentage}%</span>
@@ -1701,8 +1870,14 @@
 	}
 
 	@keyframes toastSlide {
-		from { opacity: 0; transform: translate(-50%, -10px); }
-		to { opacity: 1; transform: translate(-50%, 0); }
+		from {
+			opacity: 0;
+			transform: translate(-50%, -10px);
+		}
+		to {
+			opacity: 1;
+			transform: translate(-50%, 0);
+		}
 	}
 
 	.studio-header {
@@ -2557,7 +2732,9 @@
 		cursor: pointer;
 		position: relative;
 		overflow: hidden;
-		transition: border-color 0.15s, box-shadow 0.15s;
+		transition:
+			border-color 0.15s,
+			box-shadow 0.15s;
 	}
 
 	.track-block.selected {
@@ -2645,7 +2822,9 @@
 		white-space: nowrap;
 		margin: 0 2px;
 		z-index: 5;
-		transition: transform 0.15s, background 0.15s;
+		transition:
+			transform 0.15s,
+			background 0.15s;
 	}
 
 	.transition-indicator:hover {

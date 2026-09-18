@@ -215,7 +215,10 @@
 		const fromUrl = readStationFromUrl();
 		if (fromUrl) {
 			currentStation = fromUrl;
-		} else if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('project')) {
+		} else if (
+			typeof window !== 'undefined' &&
+			new URLSearchParams(window.location.search).has('project')
+		) {
 			currentStation = 'studio';
 		} else {
 			currentStation = isValidStation(initialStation) ? initialStation : 'command';
@@ -290,7 +293,7 @@
 				}}
 			>
 				<div class="brand-avatar" aria-hidden="true">
-					<span class="brand-icon">🎬</span>
+					<img src="/assets/channel-logo.png" alt="Showrunner Logo" class="brand-logo-img" />
 				</div>
 				<div class="brand-text">
 					<div class="brand-headline">
@@ -439,15 +442,18 @@
 		height: 34px;
 		flex-shrink: 0;
 		border-radius: var(--radius-lg);
-		background: linear-gradient(135deg, var(--color-accent-interactive), var(--color-brand-primary));
+		background: linear-gradient(135deg, var(--color-accent-portfolio), var(--color-brand-primary));
 		display: flex;
 		align-items: center;
 		justify-content: center;
 		box-shadow: var(--shadow-sm);
+		overflow: hidden;
 	}
 
-	.brand-icon {
-		font-size: 18px;
+	.brand-logo-img {
+		width: 24px;
+		height: 24px;
+		object-fit: contain;
 	}
 
 	.brand-text {

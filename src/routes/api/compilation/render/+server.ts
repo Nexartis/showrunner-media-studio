@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { env } from '$env/dynamic/private';
-import { resolveMediaRoots } from '$lib/server/media-boundary';
 import type { RequestHandler } from './$types';
+import { env } from '$env/dynamic/private';
+import { isLocalRuntime } from '$lib/config/runtime';
+import { resolveMediaRoots } from '$lib/server/media-boundary';
 import {
 	createNativeCompilationRenderPort,
 	type NativeCompilationRenderOptions
@@ -22,6 +23,21 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 
 		const cwd = process.cwd();
 		const runtime = { ...env, ...(platform?.env ?? {}) } as Record<string, unknown>;
+
+		if (!isLocalRuntime(runtime)) {
+			return new Response(
+				JSON.stringify({
+					ok: false,
+					error: 'native_compilation_unsupported_on_edge',
+					message: 'Native hardware compilation requires local desktop or sidecar runtime.'
+				}),
+				{
+					status: 501,
+					headers: { 'content-type': 'application/json' }
+				}
+			);
+		}
+
 		const { artifactRoot, roots: sourceRoots } = resolveMediaRoots(runtime);
 		mkdirSync(artifactRoot, { recursive: true });
 

@@ -5,6 +5,7 @@
 	"type": "module",
 	"scripts": {
 		"dev": "vite dev",
+		"build:icons": "node scripts/build-icons.mjs",
 		"desktop:dev": "deno task --config desktop/deno.json dev",
 		"desktop:start": "deno task --config desktop/deno.json start",
 		"desktop:install": "bash scripts/install-desktop.sh",
@@ -35,7 +36,7 @@
 		"cf:typegen:quality": "wrangler types workers/quality/worker-configuration.d.ts --config wrangler.quality.jsonc --env dev --env-interface QualityEnv",
 		"cf:typegen": "pnpm run cf:typegen:web && pnpm run cf:typegen:generation && pnpm run cf:typegen:quality",
 		"test:unit": "vitest run --passWithNoTests",
-		"test:desktop": "deno test -A desktop/test/",
+		"test:desktop": "node scripts/run-desktop-tests.mjs",
 		"test:worker": "vitest run --config vitest.worker.config.ts --passWithNoTests",
 		"test:mcp": "vitest run tests/unit/mcp-media-studio.test.ts",
 		"test:mcp:flow": "tsx scripts/test-mcp-compilation-flow.mjs",
@@ -58,9 +59,10 @@
 		"check:startup:generation": "wrangler check startup --outfile dist-ci/generation/startup.cpuprofile --args='--config wrangler.generation.jsonc --env dev'",
 		"check:startup:assets": "wrangler check startup --outfile dist-ci/assets/startup.cpuprofile --args='--config wrangler.assets.jsonc --env dev'",
 		"check:startup:quality": "wrangler check startup --outfile dist-ci/quality/startup.cpuprofile --args='--config wrangler.quality.jsonc --env dev --containers-rollout none'",
-		"validate:foundation": "pnpm run lint && pnpm run check && node scripts/design-token-gate.mjs && pnpm run test:unit && pnpm run build && pnpm run test:fleet-conformance",
+		"validate:foundation": "pnpm run lint && pnpm run check && node scripts/design-token-gate.mjs && pnpm run test:unit && pnpm run test:desktop && pnpm run build && pnpm run test:fleet-conformance",
 		"validate": "pnpm run validate:foundation && pnpm run cf:typegen && pnpm run test:worker && pnpm run deploy:dry-run:web && pnpm run deploy:dry-run:generation && pnpm run deploy:dry-run:assets && pnpm run deploy:dry-run:quality && pnpm run check:startup:web && pnpm run check:startup:generation && pnpm run check:startup:assets && pnpm run check:startup:quality && pnpm run security:audit && pnpm run security:secrets",
-		"license:check": "node scripts/license-gate.mjs", "design:tokens": "node scripts/design-token-gate.mjs"
+		"license:check": "node scripts/license-gate.mjs",
+		"design:tokens": "node scripts/design-token-gate.mjs"
 	},
 	"dependencies": {
 		"@cloudflare/containers": "0.3.7",

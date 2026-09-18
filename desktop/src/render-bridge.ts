@@ -1,6 +1,22 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
+import { resolve } from "node:path";
+
+const ALLOWED_TRANSITIONS = new Set([
+  "circleopen", "circleclose", "circlecrop", "dissolve", "smoothleft",
+  "smoothright", "smoothup", "smoothdown", "fade", "fadeblack", "fadewhite",
+  "wipeleft", "wiperight", "wipeup", "wipedown", "slideleft", "slideright",
+  "slideup", "slidedown", "pixelize", "radial", "hblur"
+]);
+
+function escapeDrawText(text: string): string {
+  return text
+    .replace(/\\/g, "\\\\")
+    .replace(/'/g, "'\\''")
+    .replace(/:/g, "\\:")
+    .replace(/%/g, "\\%");
+}
 
 export interface NativeRenderRequest {
   compilationId: string;
@@ -54,6 +70,41 @@ export async function executeNativeCompilation(
     };
   }
 
+  const absoluteOut = resolve(req.outputPath);
+  if (!/\.(mp4|mov|mkv)$/i.test(absoluteOut)) {
+    return {
+      ok: false,
+      compilationId: req.compilationId,
+      outputPath: req.outputPath,
+      byteLength: 0,
+      sha256: "",
+      durationSeconds: 0,
+      encoderUsed: "none",
+      error: "invalid_output_extension",
+    };
+  }
+
+  const allowedOutRoots = [
+    resolve(Deno.cwd(), ".media-studio"),
+    resolve(Deno.cwd(), "showrunner-uploads"),
+    resolve(Deno.cwd(), "dist"),
+    resolve(Deno.env.get("TMPDIR") ?? "/tmp"),
+    resolve(Deno.cwd()),
+  ];
+  const isContained = allowedOutRoots.some((root) => absoluteOut.startsWith(root));
+  if (!isContained) {
+    return {
+      ok: false,
+      compilationId: req.compilationId,
+      outputPath: req.outputPath,
+      byteLength: 0,
+      sha256: "",
+      durationSeconds: 0,
+      encoderUsed: "none",
+      error: "output_path_outside_allowed_roots",
+    };
+  }
+
   const inputs: string[] = [];
   for (const seg of req.segments) {
     if (!existsSync(seg.filePath)) {
@@ -66,6 +117,18 @@ export async function executeNativeCompilation(
         durationSeconds: 0,
         encoderUsed: "none",
         error: `segment_file_not_found: ${seg.filePath}`,
+      };
+    }
+    if (typeof seg.durationSeconds !== "number" || !Number.isFinite(seg.durationSeconds) || seg.durationSeconds <= 0) {
+      return {
+        ok: false,
+        compilationId: req.compilationId,
+        outputPath: req.outputPath,
+        byteLength: 0,
+        sha256: "",
+        durationSeconds: 0,
+        encoderUsed: "none",
+        error: `invalid_segment_duration: ${seg.durationSeconds}`,
       };
     }
     inputs.push(seg.filePath);
@@ -95,12 +158,13 @@ export async function executeNativeCompilation(
     ];
 
     if (fontFile && existsSync(fontFile)) {
-      const headline = seg.title.replace(/'/g, "\\'").replace(/:/g, "\\:");
-      const byline = `${seg.artist ?? ""} ${seg.handle ?? ""}`.trim().replace(/'/g, "\\'").replace(/:/g, "\\:");
+      const headline = escapeDrawText(seg.title);
+      const rawByline = `${seg.artist ?? ""} ${seg.handle ?? ""}`.trim();
       vBase.push(
         `drawtext=fontfile='${fontFile}':text='${headline}':fontcolor=white:fontsize=48:x=64:y=h-180:shadowcolor=black@0.65:shadowx=2:shadowy=2`,
       );
-      if (byline) {
+      if (rawByline) {
+        const byline = escapeDrawText(rawByline);
         vBase.push(
           `drawtext=fontfile='${fontFile}':text='${byline}':fontcolor=white:fontsize=40:x=64:y=h-120:shadowcolor=black@0.65:shadowx=2:shadowy=2`,
         );
@@ -123,6 +187,30 @@ export async function executeNativeCompilation(
       type: "dissolve",
       durationSeconds: 0.75,
     };
+    if (!ALLOWED_TRANSITIONS.has(transition.type)) {
+      return {
+        ok: false,
+        compilationId: req.compilationId,
+        outputPath: req.outputPath,
+        byteLength: 0,
+        sha256: "",
+        durationSeconds: 0,
+        encoderUsed: "none",
+        error: `unsupported_transition_type: ${transition.type}`,
+      };
+    }
+    if (typeof transition.durationSeconds !== "number" || !Number.isFinite(transition.durationSeconds) || transition.durationSeconds <= 0) {
+      return {
+        ok: false,
+        compilationId: req.compilationId,
+        outputPath: req.outputPath,
+        byteLength: 0,
+        sha256: "",
+        durationSeconds: 0,
+        encoderUsed: "none",
+        error: `invalid_transition_duration: ${transition.durationSeconds}`,
+      };
+    }
     const nextV = `vx${i}`;
     const nextA = `ax${i}`;
     const offset = Math.max(0, compositeDuration - transition.durationSeconds);
@@ -221,15 +309,26 @@ export async function executeNativeCompilation(
   }
 
   const stat = statSync(req.outputPath);
-  const fileBytes = await Deno.readFile(req.outputPath);
-  const hash = createHash("sha256").update(fileBytes).digest("hex");
+  const file = await Deno.open(req.outputPath, { read: true });
+  const hash = createHash("sha256");
+  const buf = new Uint8Array(64 * 1024);
+  try {
+    while (true) {
+      const bytesRead = await file.read(buf);
+      if (bytesRead === null || bytesRead === 0) break;
+      hash.update(buf.subarray(0, bytesRead));
+    }
+  } finally {
+    file.close();
+  }
+  const sha256 = hash.digest("hex");
 
   return {
     ok: true,
     compilationId: req.compilationId,
     outputPath: req.outputPath,
     byteLength: stat.size,
-    sha256: hash,
+    sha256: sha256,
     durationSeconds: parseFloat(compositeDuration.toFixed(3)),
     encoderUsed: encoder,
   };

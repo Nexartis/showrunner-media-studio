@@ -70,8 +70,41 @@ export function createDesktopHandler(options: ServerOptions): (req: Request) => 
       return Response.redirect(options.studioOrigin, 302);
     }
 
+    // 2c. Static Assets direct service when workspaceRoot is available
+    if (
+      options.workspaceRoot &&
+      (url.pathname.startsWith("/assets/") ||
+        url.pathname === "/favicon.png" ||
+        url.pathname === "/apple-touch-icon.png" ||
+        url.pathname === "/favicon.svg")
+    ) {
+      try {
+        const filePath = `${options.workspaceRoot}/static${url.pathname}`;
+        const fileData = await Deno.readFile(filePath);
+        const contentType = url.pathname.endsWith(".svg")
+          ? "image/svg+xml"
+          : url.pathname.endsWith(".png")
+          ? "image/png"
+          : "application/octet-stream";
+        return new Response(fileData, {
+          headers: {
+            "content-type": contentType,
+            "cache-control": "public, max-age=3600",
+          },
+        });
+      } catch {
+        // Fall through to proxy or error
+      }
+    }
+
     // 3. Reverse Proxy to Media Studio SvelteKit instance
-    const targetUrl = new URL(url.pathname + url.search, options.studioOrigin);
+    if (url.pathname.startsWith("//") || url.pathname.includes("\\")) {
+      return new Response("Invalid request path", { status: 400 });
+    }
+    const originUrl = new URL(options.studioOrigin);
+    const targetUrl = new URL(originUrl.origin);
+    targetUrl.pathname = url.pathname;
+    targetUrl.search = url.search;
     try {
       const headers = new Headers(req.headers);
       headers.set("x-forwarded-host", url.host);
@@ -97,32 +130,79 @@ export function createDesktopHandler(options: ServerOptions): (req: Request) => 
         headers: resHeaders,
       });
     } catch {
-      // Fallback: If Studio backend isn't running yet, render clean launchpad
+      // Fallback: If API call, return structured JSON
+      if (url.pathname.startsWith("/api/")) {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            error: "studio_backend_offline",
+            targetOrigin: options.studioOrigin,
+            message: "Media Studio backend is offline or starting up.",
+          }),
+          { status: 503, headers: { "content-type": "application/json" } }
+        );
+      }
+
+      // Branded Launchpad HTML with automatic reconnection polling
       return new Response(
         `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Showrunner Media Studio · Desktop Launchpad</title>
+  <title>Showrunner Media Studio · Connecting...</title>
   <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #09090b; color: #f4f4f5; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
-    .card { background: #18181b; border: 1px solid #27272a; border-radius: 12px; padding: 32px; max-width: 500px; text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
-    h1 { font-size: 1.3rem; margin-top: 0; color: #ffffff; }
-    p { font-size: 0.9rem; color: #a1a1aa; line-height: 1.5; }
-    code { background: #27272a; padding: 2px 6px; border-radius: 4px; color: #38bdf8; font-family: monospace; }
-    .status { margin-top: 20px; display: inline-flex; align-items: center; gap: 8px; font-size: 0.8rem; color: #f59e0b; }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; }
-    .btn { display: inline-block; margin-top: 20px; background: #8b5cf6; color: white; padding: 8px 16px; border-radius: 6px; text-decoration: none; font-size: 0.85rem; font-weight: 600; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #09090b; color: #f4f4f5; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
+    .card { background: #121018; border: 1px solid #27272a; border-radius: 16px; padding: 40px; max-width: 520px; text-align: center; box-shadow: 0 20px 50px rgba(0,0,0,0.7); }
+    .logo { width: 72px; height: 72px; margin: 0 auto 20px; border-radius: 16px; background: linear-gradient(135deg, #ff582d, #8b5cf6); padding: 4px; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 20px rgba(255,88,45,0.3); }
+    .logo img { width: 56px; height: 56px; object-fit: contain; }
+    h1 { font-size: 1.25rem; font-weight: 700; margin: 0 0 6px; color: #ffffff; letter-spacing: 0.05em; }
+    .sub { font-size: 0.75rem; font-weight: 600; color: #ff582d; letter-spacing: 0.1em; text-transform: uppercase; margin-bottom: 24px; }
+    p { font-size: 0.88rem; color: #a1a1aa; line-height: 1.6; margin: 8px 0; }
+    code { background: #18181b; border: 1px solid #27272a; padding: 3px 8px; border-radius: 6px; color: #38bdf8; font-family: ui-monospace, monospace; font-size: 0.85rem; }
+    .status { margin-top: 24px; padding: 12px; border-radius: 8px; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3); display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 0.82rem; color: #fbbf24; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #fbbf24; animation: pulse 1.4s infinite; }
+    @keyframes pulse { 0% { opacity: 0.4; transform: scale(0.9); } 50% { opacity: 1; transform: scale(1.1); } 100% { opacity: 0.4; transform: scale(0.9); } }
+    .actions { margin-top: 24px; display: flex; gap: 12px; justify-content: center; }
+    .btn { display: inline-flex; align-items: center; gap: 6px; background: #8b5cf6; color: white; padding: 9px 18px; border-radius: 8px; text-decoration: none; font-size: 0.85rem; font-weight: 600; transition: background 0.15s; }
+    .btn:hover { background: #7c3aed; }
   </style>
 </head>
 <body>
   <div class="card">
-    <h1>Showrunner Media Studio Workstation</h1>
-    <p>The desktop container is active, but the frontend server at <code>${options.studioOrigin}</code> is starting up.</p>
-    <p>Run <code>pnpm run dev</code> inside <code>musicvideoshow-media-studio</code> to start the Svelte 5 studio workstation.</p>
-    <div class="status"><span class="dot"></span> Waiting for studio origin...</div>
-    <div><a href="javascript:location.reload()" class="btn">↻ Refresh Window</a></div>
+    <div class="logo">
+      <img src="/assets/channel-logo.png" alt="Showrunner" onerror="this.style.display='none'" />
+    </div>
+    <h1>SHOWRUNNER MEDIA STUDIO</h1>
+    <div class="sub">The AI Music Video Show · Desktop Workstation</div>
+    <p>Desktop container is active. Connecting to the broadcast runtime at <code>${options.studioOrigin}</code>...</p>
+    <p>To start the local workstation, run:<br><code>pnpm run sidecar:start</code> or <code>pnpm run dev</code></p>
+    <div class="status">
+      <span class="dot"></span>
+      <span id="status-text">Attempting auto-reconnection...</span>
+    </div>
+    <div class="actions">
+      <a href="javascript:location.reload()" class="btn">↻ Refresh Now</a>
+    </div>
   </div>
+  <script>
+    async function checkBackend() {
+      try {
+        const res = await fetch('/health', { cache: 'no-cache' });
+        if (res.ok) {
+          const data = await res.json();
+          const probe = await fetch('/', { method: 'HEAD', cache: 'no-cache' });
+          if (probe.status < 500) {
+            const st = document.getElementById('status-text');
+            if (st) st.textContent = 'Connected! Reloading...';
+            location.reload();
+            return;
+          }
+        }
+      } catch {}
+      setTimeout(checkBackend, 1200);
+    }
+    setTimeout(checkBackend, 1000);
+  </script>
 </body>
 </html>`,
         {

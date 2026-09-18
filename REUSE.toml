@@ -35,6 +35,8 @@ path = [
   "**/*.yaml",
   "**/*.yml",
   "**/*.lock",
+  "**/*.icns",
+  "**/*.png",
   ".dev.vars.example",
   ".env.example",
   ".gitignore",

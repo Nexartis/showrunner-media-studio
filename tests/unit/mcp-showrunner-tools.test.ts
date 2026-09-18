@@ -74,6 +74,31 @@ describe('Showrunner MCP Tools & Split Sheet Engine', () => {
 		expect(didDocs.contentDid).toContain('did:webvh:');
 		expect(didDocs.mediaDid).toContain(':media:neon-prime-compilation');
 		expect(didDocs.splitsheetDid).toContain(':splitsheet:neon-prime-compilation');
+
+		// Edge case: durations that previously caused rounding overflow > 100%
+		const oddSegments = [
+			{ creatorDid: 'did:webvh:1:creator:c1', durationSeconds: 68.6, creatorName: 'C1' },
+			{ creatorDid: 'did:webvh:2:creator:c2', durationSeconds: 26.3, creatorName: 'C2' },
+			{ creatorDid: 'did:webvh:3:creator:c3', durationSeconds: 0.8, creatorName: 'C3' }
+		];
+		const oddResult = computeCompilationSplitSheet(oddSegments, { showrunnerFeePercent: 10, mode: 'pro-rata' });
+		expect(oddResult.isBalanced).toBe(true);
+		expect(oddResult.totalPercentage).toBe(100);
+
+		// Edge case: 20 clips equal distribution
+		const twentyClips = Array.from({ length: 20 }, (_, i) => ({
+			creatorDid: `did:webvh:${i}:creator:c${i}`,
+			durationSeconds: 10,
+			creatorName: `Creator ${i}`
+		}));
+		const twentyResult = computeCompilationSplitSheet(twentyClips, { showrunnerFeePercent: 10, mode: 'equal' });
+		expect(twentyResult.isBalanced).toBe(true);
+		expect(twentyResult.totalPercentage).toBe(100);
+
+		// Unique SCIDs when sha256 is omitted
+		const didA = mintCompilationDidDocuments('media-compilation-aaa', 'Alpha');
+		const didB = mintCompilationDidDocuments('media-compilation-bbb', 'Beta');
+		expect(didA.scid).not.toBe(didB.scid);
 	});
 
 	it('invokes showrunner_content_list, showrunner_team_manage, and showrunner_download_batch over MCP transport', async () => {
