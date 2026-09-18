@@ -366,7 +366,7 @@ export function createNativeCompilationRenderPort(
 					let currentAudio = audio;
 					let trackCounter = 0;
 					for (const track of audioTrackInputs) {
-						const trackNormalized = `at_${track.id}`;
+						const trackNormalized = `at_${track.id.replace(/[^a-zA-Z0-9_]/g, '_')}`;
 						filters.push(
 							`[${track.inputIdx}:a]atrim=duration=${compositeDuration.toFixed(3)},asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[${trackNormalized}]`
 						);
