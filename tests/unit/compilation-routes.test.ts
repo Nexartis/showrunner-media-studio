@@ -68,4 +68,23 @@ describe('compilation API routes', () => {
 		expect(data.ok).toBe(true);
 		expect(Array.isArray(data.compilations)).toBe(true);
 	});
+
+	it('render route POST returns 501 when invoked on non-local edge runtime', async () => {
+		const request = new Request('http://localhost/api/compilation/render', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				compilationId: 'comp-edge',
+				segments: [{ filePath: '/tmp/test.mp4', durationSeconds: 10 }]
+			})
+		});
+		const response = await postRender({
+			request,
+			platform: { env: { MEDIA_STUDIO_RUNTIME: 'cloudflare', ENVIRONMENT: 'production' } }
+		} as any);
+		expect(response.status).toBe(501);
+		const data = await response.json();
+		expect(data.ok).toBe(false);
+		expect(data.error).toBe('native_compilation_unsupported_on_edge');
+	});
 });

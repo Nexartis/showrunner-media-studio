@@ -29,6 +29,14 @@ Deno.test("probeHttpOrigin returns false for unreachable port", async () => {
   assertEquals(isUp, false);
 });
 
+Deno.test("desktop server rejects protocol-relative SSRF paths", async () => {
+  const handler = createDesktopHandler({
+    studioOrigin: "http://127.0.0.1:5173",
+  });
+  const res = await handler(new Request("http://127.0.0.1:5180//169.254.169.254/latest/meta-data"));
+  assertEquals(res.status, 400);
+});
+
 Deno.test("executeNativeCompilation refuses empty segments with classified error", async () => {
   const res = await executeNativeCompilation({
     compilationId: "test-empty",

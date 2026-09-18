@@ -71,7 +71,13 @@ export function createDesktopHandler(options: ServerOptions): (req: Request) => 
     }
 
     // 3. Reverse Proxy to Media Studio SvelteKit instance
-    const targetUrl = new URL(url.pathname + url.search, options.studioOrigin);
+    if (url.pathname.startsWith("//") || url.pathname.includes("\\")) {
+      return new Response("Invalid request path", { status: 400 });
+    }
+    const originUrl = new URL(options.studioOrigin);
+    const targetUrl = new URL(originUrl.origin);
+    targetUrl.pathname = url.pathname;
+    targetUrl.search = url.search;
     try {
       const headers = new Headers(req.headers);
       headers.set("x-forwarded-host", url.host);

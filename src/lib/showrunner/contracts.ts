@@ -229,38 +229,67 @@ export function computeCompilationSplitSheet(
 		};
 	}
 
-	let runningTotal = showrunnerFee;
-	uniqueCreators.forEach((creator, idx) => {
-		const isLast = idx === uniqueCreators.length - 1;
-		let share: number;
+	// Largest-Remainder (Hamilton) Method to guarantee exact 100% sum
+	const n = uniqueCreators.length;
+	const atLeastOne = distributablePercent >= n;
+	const pool = atLeastOne ? distributablePercent - n : distributablePercent;
 
-		if (isLast) {
-			// Absorb rounding residue on the last contributor so sum is exactly 100%
-			share = Math.max(1, 100 - runningTotal);
-		} else if (mode === 'equal') {
-			share = Math.round(distributablePercent / uniqueCreators.length);
-		} else {
-			// Pro-rata based on duration
-			const ratio = creator.totalDuration / Math.max(0.1, grandTotalDuration);
-			share = Math.round(distributablePercent * ratio);
-		}
-
-		runningTotal += share;
-		allocations.push({
-			creatorEmail: creator.email,
-			creatorName: creator.name,
-			creatorDid: creator.did,
-			percentage: share,
-			role: 'collaborator'
-		});
+	const rawShares = uniqueCreators.map((creator, i) => {
+		const ratio = mode === 'equal'
+			? 1 / n
+			: creator.totalDuration / Math.max(0.1, grandTotalDuration);
+		const exact = ratio * pool;
+		const floor = Math.floor(exact);
+		return {
+			creator,
+			index: i,
+			ratio,
+			exact,
+			floor,
+			remainder: exact - floor,
+			allocated: (atLeastOne ? 1 : 0) + floor
+		};
 	});
 
-	// Guarantee exact 100% sum
-	const totalSum = allocations.reduce((sum, a) => sum + a.percentage, 0);
-	if (totalSum !== 100 && allocations.length > 0) {
-		const diff = 100 - totalSum;
-		const targetIndex = allocations.length - 1;
-		allocations[targetIndex].percentage = Math.max(1, allocations[targetIndex].percentage + diff);
+	let allocatedSum = rawShares.reduce((s, r) => s + r.allocated, 0);
+	let deficit = distributablePercent - allocatedSum;
+
+	if (deficit > 0) {
+		// Distribute remainder +1 to highest fractional parts
+		const sorted = [...rawShares].sort((a, b) => b.remainder - a.remainder);
+		for (let i = 0; i < deficit && i < sorted.length; i++) {
+			sorted[i].allocated += 1;
+		}
+	} else if (deficit < 0) {
+		const sorted = [...rawShares].sort((a, b) => a.remainder - b.remainder);
+		for (let i = 0; i < Math.abs(deficit) && i < sorted.length; i++) {
+			if (sorted[i].allocated > 1) {
+				sorted[i].allocated -= 1;
+			}
+		}
+	}
+
+	for (const item of rawShares) {
+		allocations.push({
+			creatorEmail: item.creator.email,
+			creatorName: item.creator.name,
+			creatorDid: item.creator.did,
+			percentage: item.allocated,
+			role: 'collaborator'
+		});
+	}
+
+	// Final verification and absorption of any leftover rounding on largest allocation
+	const intermediateSum = allocations.reduce((sum, a) => sum + a.percentage, 0);
+	if (intermediateSum !== 100 && allocations.length > 0) {
+		const diff = 100 - intermediateSum;
+		let maxIdx = 0;
+		for (let i = 1; i < allocations.length; i++) {
+			if (allocations[i].percentage > allocations[maxIdx].percentage) {
+				maxIdx = i;
+			}
+		}
+		allocations[maxIdx].percentage += diff;
 	}
 
 	const finalSum = allocations.reduce((sum, a) => sum + a.percentage, 0);
@@ -271,6 +300,22 @@ export function computeCompilationSplitSheet(
 		totalPercentage: finalSum,
 		totalAllocatedPercentage: finalSum
 	};
+}
+
+function hashStringToHex(str: string): string {
+	let h1 = 0xdeadbeef, h2 = 0x41c64e6d;
+	for (let i = 0, ch; i < str.length; i++) {
+		ch = str.charCodeAt(i);
+		h1 = Math.imul(h1 ^ ch, 2654435761);
+		h2 = Math.imul(h2 ^ ch, 1597334677);
+	}
+	h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
+	h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+	h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
+	h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+	const hex1 = (h1 >>> 0).toString(16).padStart(8, '0');
+	const hex2 = (h2 >>> 0).toString(16).padStart(8, '0');
+	return hex1 + hex2;
 }
 
 /**
@@ -291,7 +336,7 @@ export function mintCompilationDidDocuments(
 	registryDomain: string;
 } {
 	const registryDomain = options.registryDomain || 'prod.ocmeregistry.com';
-	const scid = options.sha256 ? options.sha256.slice(0, 16) : compilationId.slice(0, 16).replace(/[^a-z0-9]/gi, '0');
+	const scid = options.sha256 ? options.sha256.slice(0, 16) : hashStringToHex(compilationId);
 	const slug = title
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, '-')

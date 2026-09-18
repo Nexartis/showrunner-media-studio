@@ -212,6 +212,7 @@
 		splitSheet?: {
 			allocations: Array<{ creatorName: string; percentage: number; role: string }>;
 			isBalanced: boolean;
+			totalPercentage?: number;
 		};
 	}
 
@@ -744,7 +745,7 @@
 					filePath: t.filePath!,
 					role: t.role,
 					volume: t.volume,
-					duckMusic: t.duckMusic
+					duckMusic: Boolean(autoDucking && t.duckMusic)
 				})),
 			segments: planSegments
 		};
@@ -1626,7 +1627,7 @@
 						</div>
 						{#if selectedMaster.splitSheet}
 							<div class="meta-item full-width">
-								<span class="meta-label">W3C ROYALTY SPLIT ALLOCATIONS (100% BALANCED)</span>
+								<span class="meta-label">W3C ROYALTY SPLIT ALLOCATIONS {selectedMaster.splitSheet.isBalanced ? '(100% BALANCED)' : `(${selectedMaster.splitSheet.totalPercentage ?? 100}% TOTAL)`}</span>
 								<div class="splits-row">
 									{#each selectedMaster.splitSheet.allocations as alloc (alloc.creatorName ?? alloc.percentage)}
 										<div class="split-pill">

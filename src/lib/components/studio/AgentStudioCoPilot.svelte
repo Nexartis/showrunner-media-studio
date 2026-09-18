@@ -190,6 +190,19 @@
 	function copyJson(obj: unknown): void {
 		navigator.clipboard.writeText(JSON.stringify(obj, null, 2));
 	}
+
+	function formatMessageText(text: string): string {
+		const escaped = text
+			.replace(/&/g, '&amp;')
+			.replace(/</g, '&lt;')
+			.replace(/>/g, '&gt;')
+			.replace(/"/g, '&quot;')
+			.replace(/'/g, '&#39;');
+		return escaped
+			.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+			.replace(/\*(.*?)\*/g, '<em>$1</em>')
+			.replace(/\n/g, '<br/>');
+	}
 </script>
 
 {#if isOpen}
@@ -337,7 +350,7 @@
 					<!-- Layer 1 Text Body (Default) -->
 					<div class="bubble-text">
 						<!-- eslint-disable-next-line svelte/no-at-html-tags -->
-						{@html msg.text.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>').replace(/\*(.*?)\*/g, '<em>$1</em>').replace(/\n/g, '<br/>')}
+						{@html formatMessageText(msg.text)}
 					</div>
 
 					<!-- Layer 2 Directorial & Technical Specs -->
