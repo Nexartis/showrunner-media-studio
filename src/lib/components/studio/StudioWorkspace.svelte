@@ -29,6 +29,7 @@
 	} from '$lib/local';
 	import GenerationStatus from './GenerationStatus.svelte';
 	import FinishingWorkspace from './FinishingWorkspace.svelte';
+	import CompilationWorkspace from './CompilationWorkspace.svelte';
 	import {
 		composeStudioPrompt,
 		MAX_STUDIO_DURATION_SECONDS,
@@ -43,7 +44,7 @@
 		type StudioGenerationMode
 	} from './generation-mode';
 
-	type Section = 'brief' | 'direction' | 'references' | 'finishing';
+	type Section = 'brief' | 'direction' | 'references' | 'finishing' | 'compilation';
 	type SaveState = 'loading' | 'saved' | 'saving' | 'error';
 	type ReviewState = 'not_started' | 'approved' | 'rejected';
 	type HandoffState = 'not_ready' | 'ready' | 'sending' | 'visible' | 'error';
@@ -99,6 +100,13 @@
 			}))
 		};
 	}
+
+	interface Props {
+		onNavigateStation?: (station: string) => void;
+		embedded?: boolean;
+	}
+
+	let { onNavigateStation, embedded = false }: Props = $props();
 
 	let draft = $state<StudioDraft>(initialDraft());
 	let section = $state<Section>('brief');
@@ -1710,34 +1718,94 @@
 	</div>
 {:else}
 	<div class="studio-shell">
-		<header class="topbar">
-			<a class="brand" href={resolve('/')} aria-label="Media Studio home">
-				<span class="brand-mark" aria-hidden="true">M</span>
-				<span><strong>MEDIA STUDIO</strong><small>THE AI MUSIC VIDEO SHOW</small></span>
-			</a>
-			<div class="topbar-center" aria-label="Current project">
-				<span class="eyebrow">ACTIVE PROJECT</span>
-				<strong>{draft.projectName}</strong>
+		{#if !embedded}
+			<header class="topbar">
+				<a class="brand" href={resolve('/')} aria-label="Media Studio home">
+					<span class="brand-mark" aria-hidden="true">M</span>
+					<span><strong>MEDIA STUDIO</strong><small>THE AI MUSIC VIDEO SHOW</small></span>
+				</a>
+				<div class="topbar-center" aria-label="Current project">
+					<span class="eyebrow">ACTIVE PROJECT</span>
+					<strong>{draft.projectName}</strong>
+				</div>
+				<div class="system-state">
+					<nav class="operator-nav-switcher" aria-label="Media Studio Views">
+						<span class="nav-switch-btn active" title="Current View: Production Control Studio">🎛️ Studio</span>
+						<button
+							type="button"
+							class="nav-switch-btn"
+							onclick={() =>
+								onNavigateStation
+									? onNavigateStation('compilation')
+									: (window.location.href = resolve('/studio/compilation'))}
+							title="Go to Compilation Workstation"
+						>
+							🎬 Compilation
+						</button>
+						<button
+							type="button"
+							class="nav-switch-btn"
+							onclick={() =>
+								onNavigateStation
+									? onNavigateStation('command')
+									: (window.location.href = resolve('/studio/showrunner'))}
+							title="Go to Showrunner Portal"
+						>
+							🛰️ Showrunner
+						</button>
+						<button
+							type="button"
+							class="nav-switch-btn"
+							onclick={() =>
+								onNavigateStation
+									? onNavigateStation('review')
+									: (window.location.href = resolve('/review'))}
+							title="Go to Media Review Queue"
+						>
+							📋 Review Queue
+						</button>
+					</nav>
+					<span
+						class="save-dot"
+						class:saving={saveState === 'saving'}
+						class:error={saveState === 'error'}
+					></span>
+					<span
+						>{saveState === 'saved'
+							? `Saved · ${persistenceMode === 'host-sqlite' ? 'Host SQLite' : 'Browser vault'}`
+							: saveState === 'saving'
+								? 'Saving…'
+								: saveState === 'error'
+									? 'Storage unavailable · generation locked'
+									: 'Opening storage…'}</span
+					>
+				</div>
+			</header>
+		{:else}
+			<div class="embedded-studio-toolbar">
+				<div class="embedded-project-info">
+					<span class="eyebrow">ACTIVE CLIP DRAFT:</span>
+					<strong>{draft.projectName}</strong>
+					<span class="kind-tag">{draft.projectKind}</span>
+				</div>
+				<div class="embedded-storage-status">
+					<span
+						class="save-dot"
+						class:saving={saveState === 'saving'}
+						class:error={saveState === 'error'}
+					></span>
+					<span
+						>{saveState === 'saved'
+							? `Saved · ${persistenceMode === 'host-sqlite' ? 'Host SQLite' : 'Browser vault'}`
+							: saveState === 'saving'
+								? 'Saving…'
+								: saveState === 'error'
+									? 'Storage unavailable · generation locked'
+									: 'Opening storage…'}</span
+					>
+				</div>
 			</div>
-			<div class="system-state">
-				<a class="review-queue-link compact" href={resolve('/review')}>Review queue</a>
-				<span
-					class="save-dot"
-					class:saving={saveState === 'saving'}
-					class:error={saveState === 'error'}
-				></span>
-				<span
-					>{saveState === 'saved'
-						? `Saved · ${persistenceMode === 'host-sqlite' ? 'Host SQLite' : 'Browser vault'}`
-						: saveState === 'saving'
-							? 'Saving…'
-							: saveState === 'error'
-								? 'Storage unavailable · generation locked'
-								: 'Opening storage…'}</span
-				>
-				<Badge status="success">Local-first</Badge>
-			</div>
-		</header>
+		{/if}
 
 		<main>
 			<section
@@ -1821,6 +1889,12 @@
 							role="tab"
 							aria-selected={section === 'finishing'}
 							>Finish <span>{draft.finishing?.overlays.length ?? 0}</span></button
+						>
+						<button
+							class:active={section === 'compilation'}
+							onclick={() => (section = 'compilation')}
+							role="tab"
+							aria-selected={section === 'compilation'}>Compilation</button
 						>
 					</div>
 
@@ -2074,6 +2148,8 @@
 								>+ Add reference slot</Button
 							>
 						</div>
+					{:else if section === 'compilation'}
+						<CompilationWorkspace />
 					{:else}
 						<FinishingWorkspace
 							profile={draft.finishing ?? createDefaultFinishingProfile()}
@@ -2514,6 +2590,47 @@
 		top: 0;
 		z-index: 20;
 		backdrop-filter: blur(16px);
+	}
+
+	.embedded-studio-toolbar {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		padding: 8px clamp(1rem, 2vw, 2rem);
+		background: #0d1117;
+		border-bottom: 1px solid #1e293b;
+		gap: 16px;
+	}
+
+	.embedded-project-info {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		font-size: 13px;
+	}
+
+	.embedded-project-info .eyebrow {
+		font-size: 10px;
+		color: #64748b;
+		letter-spacing: 0.05em;
+	}
+
+	.kind-tag {
+		font-size: 10px;
+		font-weight: 700;
+		background: rgba(56, 189, 248, 0.15);
+		color: #38bdf8;
+		padding: 2px 6px;
+		border-radius: 4px;
+		text-transform: uppercase;
+	}
+
+	.embedded-storage-status {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		font-size: 12px;
+		color: #94a3b8;
 	}
 	.brand {
 		display: flex;

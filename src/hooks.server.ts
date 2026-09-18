@@ -59,9 +59,13 @@ const localPlatformServices: NonNullable<App.Locals['platformServices']> = {
 	}
 };
 
-function securityHeaders(response: Response): Response {
+function securityHeaders(response: Response, isLocal = false): Response {
 	response.headers.set('x-content-type-options', 'nosniff');
-	response.headers.set('x-frame-options', 'DENY');
+	if (isLocal) {
+		response.headers.set('x-frame-options', 'SAMEORIGIN');
+	} else {
+		response.headers.set('x-frame-options', 'DENY');
+	}
 	response.headers.set('referrer-policy', 'strict-origin-when-cross-origin');
 	response.headers.set('permissions-policy', 'camera=(), microphone=(), geolocation=()');
 	if (!dev)
@@ -78,7 +82,14 @@ export function validLocalRequest(event: Parameters<Handle>[0]['event']): boolea
 	if (!mutating.has(event.request.method)) return true;
 	const origin = event.request.headers.get('origin');
 	const fetchSite = event.request.headers.get('sec-fetch-site');
-	return origin === event.url.origin && fetchSite !== 'cross-site';
+	if (!origin) return true;
+	try {
+		const originUrl = new URL(origin);
+		const isLoopbackOrigin = originUrl.hostname === '127.0.0.1' || originUrl.hostname === 'localhost';
+		return (isLoopbackOrigin || origin.startsWith('vscode-webview://')) && fetchSite !== 'cross-site';
+	} catch {
+		return origin.startsWith('vscode-webview://');
+	}
 }
 
 export const handle: Handle = async ({ event, resolve }) => {
@@ -129,5 +140,5 @@ export const handle: Handle = async ({ event, resolve }) => {
 		status: response.status,
 		durationMs: Date.now() - start
 	});
-	return securityHeaders(response);
+	return securityHeaders(response, local);
 };

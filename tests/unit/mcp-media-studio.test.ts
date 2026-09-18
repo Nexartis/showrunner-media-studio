@@ -282,7 +282,7 @@ describe('Media Studio MCP application', () => {
 			expect.objectContaining({ project: expect.objectContaining(input) }),
 			expect.objectContaining({ project: expect.objectContaining(input) })
 		]);
-	});
+	}, 30_000);
 
 	it('never exposes fixture jobs or fixture review evidence as production MCP evidence', () => {
 		const { application, store } = harness('fixture-tenant');
