@@ -373,11 +373,14 @@ export function createNativeCompilationRenderPort(
 						if (track.duckMusic) {
 							const ducked = `aduck_${trackCounter}`;
 							const mixed = `amix_${trackCounter}`;
+							const sc = `${trackNormalized}_sc`;
+							const mixIn = `${trackNormalized}_mix`;
+							filters.push(`[${trackNormalized}]asplit=2[${sc}][${mixIn}]`);
 							filters.push(
-								`[${currentAudio}][${trackNormalized}]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=300[${ducked}]`
+								`[${currentAudio}][${sc}]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=300[${ducked}]`
 							);
 							filters.push(
-								`[${ducked}][${trackNormalized}]amix=inputs=2:weights=1 1[${mixed}]`
+								`[${ducked}][${mixIn}]amix=inputs=2:weights=1 1[${mixed}]`
 							);
 							currentAudio = mixed;
 							trackCounter += 1;
