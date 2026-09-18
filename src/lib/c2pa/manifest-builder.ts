@@ -221,8 +221,12 @@ export function parseBmffBoxes(bytes: Uint8Array, offset = 0, end?: number, dept
 			// Box extends to the end of the enclosing range.
 			size = limit - cursor;
 		}
-		const uuid = type === 'uuid' ? bytes.slice(cursor + 8, cursor + 24) : undefined;
-		if (uuid) headerSize = 24;
+		const uuidOffset = cursor + headerSize;
+		const uuid =
+			type === 'uuid' && uuidOffset + 16 <= limit
+				? bytes.slice(uuidOffset, uuidOffset + 16)
+				: undefined;
+		if (uuid) headerSize += 16;
 		if (size < headerSize || cursor + size > limit) {
 			throw new C2paError(
 				`BMFF box '${type}' at offset ${cursor} declares size ${size}, which exceeds the asset`,

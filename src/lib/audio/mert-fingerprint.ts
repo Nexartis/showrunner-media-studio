@@ -131,10 +131,17 @@ export function validateMertEmbedding(
 		out[i] = component;
 		magnitude += component * component;
 	}
-	if (Math.sqrt(magnitude) === 0) {
+	const norm = Math.sqrt(magnitude);
+	if (norm === 0) {
 		throw new MertError(
 			'MERT embedding is the zero vector — refusing (it would match every other zero vector)',
 			MertErrorCode.ZERO_VECTOR
+		);
+	}
+	if (!Number.isFinite(norm)) {
+		throw new MertError(
+			'MERT embedding magnitude overflowed or is non-finite',
+			MertErrorCode.NON_FINITE_COMPONENT
 		);
 	}
 	return out;
@@ -146,6 +153,12 @@ export function l2Normalize(vector: readonly number[]): number[] {
 	let sumOfSquares = 0;
 	for (const component of validated) sumOfSquares += component * component;
 	const magnitude = Math.sqrt(sumOfSquares);
+	if (!Number.isFinite(magnitude) || magnitude === 0) {
+		throw new MertError(
+			'Cannot normalize vector with non-finite or zero magnitude',
+			MertErrorCode.NON_FINITE_COMPONENT
+		);
+	}
 	return validated.map((component) => component / magnitude);
 }
 
@@ -168,10 +181,10 @@ export function cosineSimilarity(left: readonly number[], right: readonly number
 		normB += b[i] * b[i];
 	}
 	const denominator = Math.sqrt(normA) * Math.sqrt(normB);
-	if (denominator === 0) {
+	if (denominator === 0 || !Number.isFinite(denominator) || !Number.isFinite(dot)) {
 		throw new MertError(
-			'Cosine similarity is undefined for a zero vector',
-			MertErrorCode.ZERO_VECTOR
+			'Cosine similarity is undefined for zero or non-finite vectors',
+			denominator === 0 ? MertErrorCode.ZERO_VECTOR : MertErrorCode.NON_FINITE_COMPONENT
 		);
 	}
 	// Clamp for floating-point excursions just outside [-1, 1].
@@ -282,13 +295,13 @@ export function createMertExtractionRequest(input: {
 	const sampleRateHz = input.sampleRateHz ?? 24000;
 	const windowSeconds = input.windowSeconds ?? 10;
 	const hopFraction = input.hopFraction ?? 0.5;
-	if (!(sampleRateHz > 0)) {
-		throw new MertError('sampleRateHz must be positive', MertErrorCode.INVALID_REQUEST);
+	if (typeof sampleRateHz !== 'number' || !Number.isFinite(sampleRateHz) || sampleRateHz <= 0) {
+		throw new MertError('sampleRateHz must be a positive finite number', MertErrorCode.INVALID_REQUEST);
 	}
-	if (!(windowSeconds > 0)) {
-		throw new MertError('windowSeconds must be positive', MertErrorCode.INVALID_REQUEST);
+	if (typeof windowSeconds !== 'number' || !Number.isFinite(windowSeconds) || windowSeconds <= 0) {
+		throw new MertError('windowSeconds must be a positive finite number', MertErrorCode.INVALID_REQUEST);
 	}
-	if (!(hopFraction > 0 && hopFraction <= 1)) {
+	if (typeof hopFraction !== 'number' || !Number.isFinite(hopFraction) || hopFraction <= 0 || hopFraction > 1) {
 		throw new MertError('hopFraction must be in (0, 1]', MertErrorCode.INVALID_REQUEST);
 	}
 	return {

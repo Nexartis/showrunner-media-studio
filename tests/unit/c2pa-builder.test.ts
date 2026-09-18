@@ -147,6 +147,26 @@ describe('ISO-BMFF box walking', () => {
 		new DataView(broken.buffer).setUint32(0, 4096, false);
 		expect(() => parseBmffBoxes(broken)).toThrow(C2paError);
 	});
+
+	it('correctly parses a largesize uuid box (size32 === 1) with 32-byte header', () => {
+		const testUuid = new Uint8Array(16).fill(0xee);
+		const payload = new Uint8Array([10, 20, 30, 40]);
+		const totalSize = 32 + payload.length; // 8 (head) + 8 (largeSize) + 16 (uuid) + payload
+		const box = new Uint8Array(totalSize);
+		const view = new DataView(box.buffer);
+		view.setUint32(0, 1, false); // size32 = 1 indicates 64-bit largesize
+		for (let i = 0; i < 4; i += 1) box[4 + i] = 'uuid'.charCodeAt(i);
+		view.setBigUint64(8, BigInt(totalSize), false);
+		box.set(testUuid, 16);
+		box.set(payload, 32);
+
+		const parsed = parseBmffBoxes(box);
+		expect(parsed).toHaveLength(1);
+		expect(parsed[0].type).toBe('uuid');
+		expect(parsed[0].size).toBe(totalSize);
+		expect(parsed[0].headerSize).toBe(32);
+		expect(parsed[0].uuid && hex(parsed[0].uuid)).toBe(hex(testUuid));
+	});
 });
 
 describe('C2PA 2.4 hard binding', () => {
@@ -325,6 +345,10 @@ describe('MERT 256-dim embedding contract', () => {
 		} catch (error) {
 			expect((error as MertError).code).toBe(MertErrorCode.ZERO_VECTOR);
 		}
+		// Overflow magnitude (e.g. 1e200 components) must be refused as non-finite
+		expect(() =>
+			validateMertEmbedding(new Array(MERT_EMBEDDING_DIM).fill(1e200))
+		).toThrow(MertError);
 	});
 
 	it('L2-normalizes to unit length and is idempotent', () => {
@@ -409,6 +433,15 @@ describe('MERT extraction request/response contract', () => {
 		expect(() => createMertExtractionRequest({ assetLocator: 'x', hopFraction: 2 })).toThrow(
 			MertError
 		);
+		expect(() =>
+			createMertExtractionRequest({ assetLocator: 'x', sampleRateHz: Infinity })
+		).toThrow(MertError);
+		expect(() =>
+			createMertExtractionRequest({ assetLocator: 'x', windowSeconds: Infinity })
+		).toThrow(MertError);
+		expect(() =>
+			createMertExtractionRequest({ assetLocator: 'x', hopFraction: Infinity })
+		).toThrow(MertError);
 	});
 
 	it('parses a valid untrusted response', () => {
