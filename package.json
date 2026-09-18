@@ -5,6 +5,7 @@
 	"type": "module",
 	"scripts": {
 		"dev": "vite dev",
+		"build:icons": "node scripts/build-icons.mjs",
 		"desktop:dev": "deno task --config desktop/deno.json dev",
 		"desktop:start": "deno task --config desktop/deno.json start",
 		"desktop:install": "bash scripts/install-desktop.sh",

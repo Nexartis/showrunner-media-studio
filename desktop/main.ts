@@ -51,6 +51,8 @@ async function main(): Promise<void> {
       `[showrunner-desktop] running in headless serve mode (open ${appUrl} in browser or launch with 'deno task dev')`,
     );
   }
+
+  await server.finished;
 }
 
 if (import.meta.main) {
