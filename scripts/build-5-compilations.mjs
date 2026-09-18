@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { resolve, join } from 'node:path';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { writeFileSync } from 'node:fs';
 import { createNativeCompilationRenderPort } from '../mcp/native-compilation-render.ts';
 import { computeCompilationSplitSheet, mintCompilationDidDocuments } from '../src/lib/showrunner/contracts.ts';
 

@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { readdirSync, existsSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const baseDir = '/Users/aimvc-base-station/NEXARTIS/AIMVC-BaseStation';
 const testDir = resolve(baseDir, '_WORKSPACE-DOCS/aimvs-test-run-20260917');
 const showrunnerUploads = join(testDir, 'showrunner-uploads');
-const variationsDir = join(testDir, 'variations');
 
 const files = [
   { id: 1, name: '1-explorer-of-zarthion-paradox.mp4', variation: 'variation-1-exact-match-zarthion.mp4', artist: 'Paradox', title: 'The Explorer Of Zarthion', genre: 'Cyberpunk / Synthwave' },
@@ -20,10 +18,9 @@ console.log('================ DEEP CONTENT ANALYSIS OF THIS WEEK\'S UPLOADS ====
 
 for (const f of files) {
   const fullPath = join(showrunnerUploads, f.name);
-  const varPath = join(variationsDir, f.variation);
   
   // Audio loudness probe (EBU R128)
-  const loudProbe = spawnSync('ffmpeg', [
+  spawnSync('ffmpeg', [
     '-nostdin', '-hide_banner',
     '-i', fullPath,
     '-t', '30',

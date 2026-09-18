@@ -22,6 +22,7 @@ coverage/
 
 .sidecar/
 .media-studio/
+.media-studio/*.db
 showrunner-uploads/
 
 .codesearch.db/

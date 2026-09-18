@@ -1628,7 +1628,7 @@
 							<div class="meta-item full-width">
 								<span class="meta-label">W3C ROYALTY SPLIT ALLOCATIONS (100% BALANCED)</span>
 								<div class="splits-row">
-									{#each selectedMaster.splitSheet.allocations as alloc}
+									{#each selectedMaster.splitSheet.allocations as alloc (alloc.creatorName ?? alloc.percentage)}
 										<div class="split-pill">
 											<span class="split-name">{alloc.creatorName}</span>
 											<span class="split-pct">{alloc.percentage}%</span>
