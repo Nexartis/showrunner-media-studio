@@ -34,6 +34,7 @@ path = [
   "**/*.ts",
   "**/*.yaml",
   "**/*.yml",
+  "**/*.lock",
   ".dev.vars.example",
   ".env.example",
   ".gitignore",
