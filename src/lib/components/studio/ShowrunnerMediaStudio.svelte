@@ -27,76 +27,229 @@
 
 	let { initialStation = 'command' }: Props = $props();
 
-	let currentStation = $state<ShowrunnerStation>('command');
-
-	const VALID_STATIONS: ShowrunnerStation[] = [
-		'command',
-		'compilation',
-		'studio',
-		'intake',
-		'downloads',
-		'team',
-		'splitsheets',
-		'review',
-		'roadmap',
-		'settings'
-	];
-
-	function isValidStation(st: string): st is ShowrunnerStation {
-		return VALID_STATIONS.includes(st as ShowrunnerStation);
+	interface StationDef {
+		id: ShowrunnerStation;
+		label: string;
+		glyph: string;
+		title: string;
+		hotkey: string;
 	}
 
-	$effect(() => {
-		if (initialStation && isValidStation(initialStation)) {
-			currentStation = initialStation;
+	/**
+	 * The station registry — the single source of truth for order, labels,
+	 * hotkeys and the Alt+N mapping. The nav, the keyboard handler and the
+	 * deep-link validator all read this; adding a station is one row.
+	 */
+	const STATIONS: StationDef[] = [
+		{
+			id: 'command',
+			label: 'Command',
+			glyph: '🛰️',
+			title: 'Showrunner Command Hub & Submissions',
+			hotkey: 'Alt+1'
+		},
+		{
+			id: 'compilation',
+			label: 'Compilation NLE',
+			glyph: '🎬',
+			title: 'Multi-Track NLE Compilation Timeline & Canvas',
+			hotkey: 'Alt+2'
+		},
+		{
+			id: 'studio',
+			label: 'Clip Studio',
+			glyph: '🎛️',
+			title: 'Clip Generator & Creative Brief Production Studio',
+			hotkey: 'Alt+3'
+		},
+		{
+			id: 'intake',
+			label: 'Intake & QC',
+			glyph: '📥',
+			title: 'Media Intake & Technical ffprobe QC',
+			hotkey: 'Alt+4'
+		},
+		{
+			id: 'downloads',
+			label: 'Downloads',
+			glyph: '⬇️',
+			title: 'Durable Download Queue & Metadata Packages',
+			hotkey: 'Alt+5'
+		},
+		{
+			id: 'team',
+			label: 'Team',
+			glyph: '👥',
+			title: 'Producer Team & Review Workload Balancing',
+			hotkey: 'Alt+6'
+		},
+		{
+			id: 'splitsheets',
+			label: 'Split Sheets',
+			glyph: '⚖️',
+			title: 'Automated W3C did:webvh Royalty Split Sheets',
+			hotkey: 'Alt+7'
+		},
+		{
+			id: 'review',
+			label: 'Review Queue',
+			glyph: '📋',
+			title: 'Durable Rights & Quality Review Queue',
+			hotkey: 'Alt+8'
+		},
+		{
+			id: 'roadmap',
+			label: 'Roadmap',
+			glyph: '🗺️',
+			title: 'Engineering & Product Roadmap Review Board (Horizons 1–4)',
+			hotkey: 'Alt+9'
+		},
+		{
+			id: 'settings',
+			label: 'Settings',
+			glyph: '⚙️',
+			title: 'Operator Preferences & macOS Desktop Levers',
+			hotkey: 'Alt+0'
+		}
+	];
+
+	const STATION_BY_HOTKEY = new Map<string, ShowrunnerStation>(
+		STATIONS.map((station, index) => [String((index + 1) % 10), station.id])
+	);
+
+	function isValidStation(value: string): value is ShowrunnerStation {
+		return STATIONS.some((station) => station.id === value);
+	}
+
+	let currentStation = $state<ShowrunnerStation>('command');
+
+	/**
+	 * Local runtime health. Rendered as the header status cluster, so it must
+	 * reflect a real probe — never a decorative always-green badge.
+	 */
+	interface RuntimeHealth {
+		state: 'checking' | 'ok' | 'degraded' | 'offline';
+		runtime?: string;
+		environment?: string;
+		platform?: string;
+		hardwareAcceleration?: 'videotoolbox' | 'software' | 'unknown';
+		checkedAt?: string;
+	}
+
+	let health = $state<RuntimeHealth>({ state: 'checking' });
+
+	const HEALTH_LABEL: Record<RuntimeHealth['state'], string> = {
+		checking: 'CHECKING RUNTIME',
+		ok: 'LOCAL-FIRST ONLINE',
+		degraded: 'RUNTIME DEGRADED',
+		offline: 'RUNTIME OFFLINE'
+	};
+
+	let accelerationLabel = $derived.by(() => {
+		switch (health.hardwareAcceleration) {
+			case 'videotoolbox':
+				return { text: 'VIDEOTOOLBOX HW', title: 'Apple VideoToolbox hardware encoding available' };
+			case 'software':
+				return { text: 'SOFTWARE ENCODE', title: 'No hardware encoder on this host — libx264' };
+			default:
+				return { text: 'ENCODER UNKNOWN', title: 'Encoder capability not yet reported' };
 		}
 	});
 
-	function syncFromUrl(): void {
-		if (typeof window === 'undefined') return;
-		const params = new URLSearchParams(window.location.search);
-		const stationParam = params.get('station');
-		if (stationParam && isValidStation(stationParam)) {
-			currentStation = stationParam;
-		} else if (params.has('project')) {
-			currentStation = 'studio';
-		} else {
-			currentStation = 'command';
+	async function probeHealth(signal: AbortSignal): Promise<void> {
+		try {
+			const response = await fetch('/api/health', {
+				headers: { accept: 'application/json' },
+				signal
+			});
+			if (!response.ok) {
+				health = { state: 'degraded' };
+				return;
+			}
+			const body = (await response.json()) as {
+				data?: {
+					runtime?: string;
+					environment?: string;
+					checkedAt?: string;
+					capabilities?: {
+						platform?: string;
+						hardwareAcceleration?: RuntimeHealth['hardwareAcceleration'];
+					};
+				};
+			};
+			health = {
+				state: 'ok',
+				runtime: body.data?.runtime,
+				environment: body.data?.environment,
+				checkedAt: body.data?.checkedAt,
+				platform: body.data?.capabilities?.platform,
+				hardwareAcceleration: body.data?.capabilities?.hardwareAcceleration
+			};
+		} catch (error) {
+			if (error instanceof DOMException && error.name === 'AbortError') return;
+			health = { state: 'offline' };
 		}
 	}
 
-	function handleGlobalKeys(e: KeyboardEvent): void {
+	function readStationFromUrl(): ShowrunnerStation | null {
+		if (typeof window === 'undefined') return null;
+		const params = new URLSearchParams(window.location.search);
+		const stationParam = params.get('station');
+		if (stationParam && isValidStation(stationParam)) return stationParam;
+		const protocolTarget = params.get('url') || params.get('protocol') || params.get('uri');
+		if (protocolTarget) {
+			try {
+				const parsed = new URL(protocolTarget);
+				if (parsed.protocol === 'showrunner:' || parsed.protocol === 'aimvs:') {
+					const targetStation = parsed.host || parsed.pathname.replace(/^\//, '');
+					if (targetStation && isValidStation(targetStation)) return targetStation;
+				}
+			} catch {
+				// invalid URL target
+			}
+		}
+		return null;
+	}
+
+	function syncFromUrl(): void {
+		const fromUrl = readStationFromUrl();
+		if (fromUrl) {
+			currentStation = fromUrl;
+		} else if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('project')) {
+			currentStation = 'studio';
+		} else {
+			currentStation = isValidStation(initialStation) ? initialStation : 'command';
+		}
+	}
+
+	function handleGlobalKeys(event: KeyboardEvent): void {
+		const target = event.target as HTMLElement | null;
 		if (
-			e.target instanceof HTMLInputElement ||
-			e.target instanceof HTMLTextAreaElement ||
-			e.target instanceof HTMLSelectElement
+			target instanceof HTMLInputElement ||
+			target instanceof HTMLTextAreaElement ||
+			target instanceof HTMLSelectElement ||
+			target?.isContentEditable
 		) {
 			return;
 		}
-		if (e.altKey && !e.ctrlKey && !e.metaKey) {
-			const map: Record<string, ShowrunnerStation> = {
-				'1': 'command',
-				'2': 'compilation',
-				'3': 'studio',
-				'4': 'intake',
-				'5': 'downloads',
-				'6': 'team',
-				'7': 'splitsheets',
-				'8': 'review',
-				'9': 'roadmap',
-				'0': 'settings'
-			};
-			if (map[e.key]) {
-				e.preventDefault();
-				setStation(map[e.key]);
-			}
+		// Station switching is Alt-only and must not fire while another
+		// modifier is engaged (⌘/Ctrl+digit belongs to the host OS/browser).
+		if (!event.altKey || event.ctrlKey || event.metaKey) return;
+		const station = STATION_BY_HOTKEY.get(event.key);
+		if (station) {
+			event.preventDefault();
+			setStation(station);
 		}
 	}
+
+	let healthAbort: AbortController | undefined;
 
 	onMount(() => {
 		syncFromUrl();
 		window.addEventListener('popstate', syncFromUrl);
 		window.addEventListener('keydown', handleGlobalKeys);
+		healthAbort = new AbortController();
+		void probeHealth(healthAbort.signal);
 	});
 
 	onDestroy(() => {
@@ -104,19 +257,23 @@
 			window.removeEventListener('popstate', syncFromUrl);
 			window.removeEventListener('keydown', handleGlobalKeys);
 		}
+		healthAbort?.abort();
 	});
 
+	/**
+	 * Station changes push a real history entry so the operator's back/forward
+	 * gestures walk the stations they actually visited.
+	 */
 	function setStation(station: ShowrunnerStation): void {
 		currentStation = station;
-		if (typeof window !== 'undefined') {
-			const url = new URL(window.location.href);
-			if (station === 'command') {
-				url.searchParams.delete('station');
-			} else {
-				url.searchParams.set('station', station);
-			}
-			window.history.replaceState({}, '', url.toString());
+		if (typeof window === 'undefined') return;
+		const url = new URL(window.location.href);
+		if (station === 'command') {
+			url.searchParams.delete('station');
+		} else {
+			url.searchParams.set('station', station);
 		}
+		window.history.pushState({ station }, '', url.toString());
 	}
 </script>
 
@@ -124,8 +281,15 @@
 	<!-- Unified Desktop Command Header -->
 	<header class="master-header">
 		<div class="brand-block">
-			<a href={resolve('/')} class="brand-link" onclick={(e) => { e.preventDefault(); setStation('command'); }}>
-				<div class="brand-avatar">
+			<a
+				href={resolve('/')}
+				class="brand-link"
+				onclick={(event) => {
+					event.preventDefault();
+					setStation('command');
+				}}
+			>
+				<div class="brand-avatar" aria-hidden="true">
 					<span class="brand-icon">🎬</span>
 				</div>
 				<div class="brand-text">
@@ -139,118 +303,36 @@
 		</div>
 
 		<!-- Master Station Switcher -->
-		<nav class="master-station-nav" aria-label="Showrunner Workstation Stations">
-			<button
-				type="button"
-				class="station-nav-btn"
-				class:active={currentStation === 'command'}
-				onclick={() => setStation('command')}
-				title="Showrunner Command Hub & Submissions (Alt+1)"
-			>
-				<span class="btn-icon">🛰️</span>
-				<span class="btn-text">Command</span>
-			</button>
-			<button
-				type="button"
-				class="station-nav-btn"
-				class:active={currentStation === 'compilation'}
-				onclick={() => setStation('compilation')}
-				title="Multi-Track NLE Compilation Timeline & Canvas (Alt+2)"
-			>
-				<span class="btn-icon">🎬</span>
-				<span class="btn-text">Compilation NLE</span>
-			</button>
-			<button
-				type="button"
-				class="station-nav-btn"
-				class:active={currentStation === 'studio'}
-				onclick={() => setStation('studio')}
-				title="Clip Generator & Creative Brief Production Studio (Alt+3)"
-			>
-				<span class="btn-icon">🎛️</span>
-				<span class="btn-text">Clip Studio</span>
-			</button>
-			<button
-				type="button"
-				class="station-nav-btn"
-				class:active={currentStation === 'intake'}
-				onclick={() => setStation('intake')}
-				title="Media Intake & Technical ffprobe QC (Alt+4)"
-			>
-				<span class="btn-icon">📥</span>
-				<span class="btn-text">Intake & QC</span>
-			</button>
-			<button
-				type="button"
-				class="station-nav-btn"
-				class:active={currentStation === 'downloads'}
-				onclick={() => setStation('downloads')}
-				title="Durable Download Queue & Metadata Packages (Alt+5)"
-			>
-				<span class="btn-icon">⬇️</span>
-				<span class="btn-text">Downloads</span>
-			</button>
-			<button
-				type="button"
-				class="station-nav-btn"
-				class:active={currentStation === 'team'}
-				onclick={() => setStation('team')}
-				title="Producer Team & Review Workload Balancing (Alt+6)"
-			>
-				<span class="btn-icon">👥</span>
-				<span class="btn-text">Team</span>
-			</button>
-			<button
-				type="button"
-				class="station-nav-btn"
-				class:active={currentStation === 'splitsheets'}
-				onclick={() => setStation('splitsheets')}
-				title="Automated W3C did:webvh Royalty Split Sheets (Alt+7)"
-			>
-				<span class="btn-icon">⚖️</span>
-				<span class="btn-text">Split Sheets</span>
-			</button>
-			<button
-				type="button"
-				class="station-nav-btn"
-				class:active={currentStation === 'review'}
-				onclick={() => setStation('review')}
-				title="Durable Rights & Quality Review Queue (Alt+8)"
-			>
-				<span class="btn-icon">📋</span>
-				<span class="btn-text">Review Queue</span>
-			</button>
-			<button
-				type="button"
-				class="station-nav-btn"
-				class:active={currentStation === 'roadmap'}
-				onclick={() => setStation('roadmap')}
-				title="Engineering & Product Roadmap Review Board (Horizons 1–4) (Alt+9)"
-			>
-				<span class="btn-icon">🗺️</span>
-				<span class="btn-text">Roadmap</span>
-			</button>
-			<button
-				type="button"
-				class="station-nav-btn"
-				class:active={currentStation === 'settings'}
-				onclick={() => setStation('settings')}
-				title="Showrunner Operator Preferences & macOS Desktop Levers (Alt+0)"
-			>
-				<span class="btn-icon">⚙️</span>
-				<span class="btn-text">Settings</span>
-			</button>
+		<nav class="master-station-nav" aria-label="Showrunner workstation stations">
+			{#each STATIONS as station (station.id)}
+				<button
+					type="button"
+					class="station-nav-btn"
+					class:active={currentStation === station.id}
+					aria-current={currentStation === station.id ? 'page' : undefined}
+					aria-keyshortcuts={station.hotkey}
+					onclick={() => setStation(station.id)}
+					title={`${station.title} (${station.hotkey})`}
+				>
+					<span class="btn-icon" aria-hidden="true">{station.glyph}</span>
+					<span class="btn-text">{station.label}</span>
+				</button>
+			{/each}
 		</nav>
 
-		<!-- System State & Hardware Status -->
-		<div class="system-status-cluster">
+		<!-- System State & Hardware Status — probed, never asserted -->
+		<div class="system-status-cluster" aria-live="polite" aria-atomic="true">
 			<div class="status-pill-group">
-				<span class="status-indicator online">
-					<span class="pulse-dot"></span>
-					LOCAL-FIRST ONLINE
+				<span class="status-indicator {health.state}">
+					<span class="pulse-dot" aria-hidden="true"></span>
+					{HEALTH_LABEL[health.state]}
 				</span>
-				<span class="hardware-pill" title="Apple Silicon VideoToolbox Hardware Encoding Active">
-					⚡ VIDEOTOOLBOX M4
+				<span
+					class="hardware-pill"
+					class:unknown={health.hardwareAcceleration !== 'videotoolbox'}
+					title={accelerationLabel.title}
+				>
+					{accelerationLabel.text}
 				</span>
 			</div>
 		</div>
@@ -315,13 +397,14 @@
 </div>
 
 <style>
+	/* Palette is token-only. `scripts/design-token-gate.mjs` pins raw-hex debt. */
 	.showrunner-media-studio-app {
 		display: flex;
 		flex-direction: column;
 		height: 100vh;
-		background: #070a12;
-		color: #e2e8f0;
-		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+		background: var(--color-surface-bg);
+		color: var(--color-text-secondary);
+		font-family: var(--font-sans);
 		overflow: hidden;
 	}
 
@@ -329,16 +412,17 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		padding: 10px 20px;
-		background: #0b0f19;
-		border-bottom: 1px solid #1e293b;
+		padding: 10px 16px;
+		background: var(--color-surface-sunken);
+		border-bottom: 1px solid var(--color-border-subtle);
 		flex-shrink: 0;
-		gap: 16px;
+		gap: 12px;
 	}
 
 	.brand-block {
 		display: flex;
 		align-items: center;
+		min-width: 0;
 	}
 
 	.brand-link {
@@ -347,17 +431,19 @@
 		gap: 12px;
 		text-decoration: none;
 		color: inherit;
+		min-width: 0;
 	}
 
 	.brand-avatar {
 		width: 34px;
 		height: 34px;
-		border-radius: 8px;
-		background: linear-gradient(135deg, #0284c7, #8b5cf6);
+		flex-shrink: 0;
+		border-radius: var(--radius-lg);
+		background: linear-gradient(135deg, var(--color-accent-interactive), var(--color-brand-primary));
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		box-shadow: 0 0 12px rgba(2, 132, 199, 0.4);
+		box-shadow: var(--shadow-sm);
 	}
 
 	.brand-icon {
@@ -368,6 +454,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
+		min-width: 0;
 	}
 
 	.brand-headline {
@@ -377,36 +464,41 @@
 	}
 
 	.brand-title {
-		font-size: 13px;
-		font-weight: 800;
-		letter-spacing: 0.08em;
-		color: #f8fafc;
+		font-size: var(--text-sm);
+		font-weight: var(--weight-bold);
+		letter-spacing: var(--tracking-wide);
+		color: var(--color-text-primary);
+		white-space: nowrap;
 	}
 
 	.brand-badge {
-		font-size: 9px;
-		font-weight: 800;
-		background: rgba(56, 189, 248, 0.2);
-		color: #38bdf8;
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-bold);
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
 		padding: 1px 6px;
-		border-radius: 4px;
-		letter-spacing: 0.05em;
+		border-radius: var(--radius-sm);
+		letter-spacing: var(--tracking-wide);
+		white-space: nowrap;
 	}
 
 	.brand-sub {
-		font-size: 10px;
-		font-weight: 600;
-		color: #64748b;
-		letter-spacing: 0.04em;
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-semibold);
+		color: var(--color-text-faint);
+		letter-spacing: var(--tracking-wide);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 
 	/* Master Station Switcher */
 	.master-station-nav {
 		display: flex;
-		background: #121827;
+		background: var(--color-surface-card);
 		padding: 3px;
-		border-radius: var(--radius-lg, 8px);
-		border: 1px solid #1e293b;
+		border-radius: var(--radius-lg);
+		border: 1px solid var(--color-border-subtle);
 		gap: 3px;
 		overflow-x: auto;
 		max-width: 100%;
@@ -423,36 +515,40 @@
 		gap: 6px;
 		background: transparent;
 		border: 1px solid transparent;
-		color: #94a3b8;
-		font-size: 12px;
-		font-weight: 600;
+		color: var(--color-text-muted);
+		font-family: var(--font-sans);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
 		padding: 6px 12px;
-		border-radius: var(--radius-md, 6px);
+		border-radius: var(--radius-md);
 		cursor: pointer;
-		transition: all 0.15s ease;
 		white-space: nowrap;
 		user-select: none;
+		transition:
+			background var(--duration-base) var(--ease-standard),
+			color var(--duration-base) var(--ease-standard),
+			border-color var(--duration-base) var(--ease-standard);
 	}
 
 	.station-nav-btn:hover {
-		color: #f1f5f9;
-		background: #1e293b;
+		color: var(--color-text-primary);
+		background: var(--color-surface-overlay);
 	}
 
 	.station-nav-btn:focus-visible {
-		outline: 2px solid #38bdf8;
+		outline: var(--focus-ring-width) solid var(--focus-ring-color);
 		outline-offset: 1px;
 	}
 
-	.station-nav-btn.active {
-		color: #38bdf8;
-		background: rgba(56, 189, 248, 0.15);
-		border-color: rgba(56, 189, 248, 0.4);
-		box-shadow: 0 0 10px rgba(56, 189, 248, 0.2);
+	.station-nav-btn.active,
+	.station-nav-btn[aria-current='page'] {
+		color: var(--color-accent-interactive);
+		background: var(--color-accent-interactive-soft);
+		border-color: var(--color-accent-interactive-border);
 	}
 
 	.btn-icon {
-		font-size: 14px;
+		font-size: var(--text-sm);
 	}
 
 	/* System Status Cluster */
@@ -460,6 +556,7 @@
 		display: flex;
 		align-items: center;
 		gap: 12px;
+		flex-shrink: 0;
 	}
 
 	.status-pill-group {
@@ -472,39 +569,76 @@
 		display: flex;
 		align-items: center;
 		gap: 6px;
-		font-size: 10px;
-		font-family: 'JetBrains Mono', monospace;
-		font-weight: 700;
+		font-size: var(--text-2xs);
+		font-family: var(--font-mono);
+		font-weight: var(--weight-bold);
 		padding: 4px 8px;
-		border-radius: 6px;
-		background: rgba(16, 185, 129, 0.15);
-		color: #34d399;
-		border: 1px solid rgba(16, 185, 129, 0.3);
+		border-radius: var(--radius-md);
+		white-space: nowrap;
+	}
+
+	.status-indicator.checking,
+	.status-indicator.degraded {
+		background: var(--color-status-warn-soft);
+		color: var(--color-status-warn);
+		border: 1px solid var(--color-status-warn-border);
+	}
+
+	.status-indicator.ok {
+		background: var(--color-status-ok-soft);
+		color: var(--color-status-ok);
+		border: 1px solid var(--color-status-ok-border);
+	}
+
+	.status-indicator.offline {
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
+		border: 1px solid var(--color-status-danger-border);
+	}
+
+	.status-indicator.offline .pulse-dot,
+	.status-indicator.degraded .pulse-dot {
+		background: currentColor;
+		box-shadow: none;
+		animation: none;
 	}
 
 	.pulse-dot {
 		width: 6px;
 		height: 6px;
-		border-radius: 50%;
-		background: #34d399;
-		box-shadow: 0 0 8px #34d399;
-		animation: pulse 2s infinite;
+		border-radius: var(--radius-full);
+		background: var(--color-status-ok);
+		box-shadow: 0 0 8px var(--color-status-ok);
+		animation: pulse 2s var(--ease-standard) infinite;
 	}
 
 	@keyframes pulse {
-		0%, 100% { opacity: 1; transform: scale(1); }
-		50% { opacity: 0.4; transform: scale(0.85); }
+		0%,
+		100% {
+			opacity: 1;
+			transform: scale(1);
+		}
+		50% {
+			opacity: 0.4;
+			transform: scale(0.85);
+		}
 	}
 
 	.hardware-pill {
-		font-size: 10px;
-		font-family: 'JetBrains Mono', monospace;
-		font-weight: 700;
+		font-size: var(--text-2xs);
+		font-family: var(--font-mono);
+		font-weight: var(--weight-bold);
 		padding: 4px 8px;
-		border-radius: 6px;
-		background: #1e293b;
-		color: #cbd5e1;
-		border: 1px solid #334155;
+		border-radius: var(--radius-md);
+		background: var(--color-surface-card);
+		color: var(--color-text-secondary);
+		border: 1px solid var(--color-border-strong);
+		white-space: nowrap;
+	}
+
+	.hardware-pill.unknown {
+		color: var(--color-text-faint);
+		border-color: var(--color-border-subtle);
 	}
 
 	.master-viewport {
@@ -513,5 +647,32 @@
 		position: relative;
 		display: flex;
 		flex-direction: column;
+	}
+
+	/* Narrow / mobile: the nav owns its own horizontal scroll, branding yields. */
+	@media (max-width: 900px) {
+		.brand-sub {
+			display: none;
+		}
+		.master-header {
+			flex-wrap: wrap;
+		}
+		.master-station-nav {
+			order: 3;
+			width: 100%;
+		}
+	}
+
+	@media (max-width: 640px) {
+		.brand-title {
+			font-size: var(--text-xs);
+		}
+		.brand-badge,
+		.btn-text {
+			display: none;
+		}
+		.station-nav-btn {
+			padding: 6px 9px;
+		}
 	}
 </style>

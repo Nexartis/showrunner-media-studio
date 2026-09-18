@@ -50,8 +50,11 @@ export function fontFileName(
 	return `${fontStyleId(style)}.ttf`;
 }
 
-export function fontCssFamily(fontFamily: TextFontFamily): string {
-	return `'BL ${FONT_FAMILIES.find((font) => font.id === fontFamily)?.label ?? 'Roboto'}', 'BL Noto Sans Thai', sans-serif`;
+export function fontCssFamily(fontFamily: TextFontFamily | string): string {
+	const matched = FONT_FAMILIES.find(
+		(font) => font.id === fontFamily || font.label.toLowerCase() === String(fontFamily).toLowerCase()
+	);
+	return `'BL ${matched?.label ?? 'Inter'}', 'BL Noto Sans Thai', sans-serif`;
 }
 
 /** 12 families × regular/bold × roman/italic = 48 packaged text styles. */

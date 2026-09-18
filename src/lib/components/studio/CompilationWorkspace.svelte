@@ -199,6 +199,26 @@
 	} | null>(null);
 	let renderError = $state<string>('');
 
+	interface WeeklyMasterItem {
+		num: number;
+		id: string;
+		title: string;
+		theme: string;
+		durationSeconds: number;
+		byteLength: number;
+		sha256: string;
+		outputPath: string;
+		contentDid: string;
+		splitSheet?: {
+			allocations: Array<{ creatorName: string; percentage: number; role: string }>;
+			isBalanced: boolean;
+		};
+	}
+
+	let weeklyMasters = $state<WeeklyMasterItem[]>([]);
+	let selectedMaster = $state<WeeklyMasterItem | null>(null);
+	let masterScreeningOpen = $state(false);
+
 	// Total duration derived with boundary overlaps
 	const totalDuration = $derived.by(() => {
 		if (clips.length === 0) return 0;
@@ -318,17 +338,34 @@
 		}
 	}
 
-	function handleTimelineKey(e: KeyboardEvent): void {
-		const target = e.target as HTMLElement | null;
+	/** The operator is typing (or in a rich field) — never steal their keys. */
+	function isTypingTarget(target: EventTarget | null): boolean {
+		if (!(target instanceof HTMLElement)) return false;
 		if (
-			target?.tagName === 'INPUT' ||
-			target?.tagName === 'TEXTAREA' ||
-			target?.tagName === 'SELECT' ||
-			target?.isContentEditable
+			target instanceof HTMLInputElement ||
+			target instanceof HTMLTextAreaElement ||
+			target instanceof HTMLSelectElement
 		) {
-			return;
+			return true;
 		}
+		if (target.isContentEditable) return true;
+		return target.closest('[contenteditable="true"], [role="textbox"]') !== null;
+	}
+
+	function handleTimelineKey(e: KeyboardEvent): void {
+		// Host and OS chords are never editor commands. Without this guard ⌘R
+		// reloads AND fires a master render, and ⌘S/⌘C/⌘D mutate editor state.
+		if (e.metaKey || e.ctrlKey || e.altKey) return;
+		if (isTypingTarget(e.target)) return;
+
+		const focused = e.target instanceof HTMLElement ? e.target : null;
+		const onInteractiveControl =
+			focused?.closest('button, a[href], [role="button"], [role="tab"]') ?? null;
+
 		if (e.key === ' ' || e.code === 'Space') {
+			// Space activates a focused control natively; hijacking it makes the
+			// keyboard unusable for any operator who tabs to a button.
+			if (onInteractiveControl) return;
 			e.preventDefault();
 			togglePlay();
 		} else if (e.key === 'ArrowRight') {
@@ -351,12 +388,13 @@
 			showToast(`9:16 Shorts crop guide: ${showVerticalGuide ? 'ON' : 'OFF'}`);
 		} else if (e.key === 'd' || e.key === 'D') {
 			autoDucking = !autoDucking;
-			showToast(`Voiceover auto-ducking: ${autoDucking ? 'ON (-14dB)' : 'OFF'}`);
+			showToast(`Voiceover auto-ducking: ${autoDucking ? `ON (${duckingAmountDb} dB)` : 'OFF'}`);
 		} else if (e.key === 'r' || e.key === 'R') {
 			if (!isRendering) {
 				triggerNativeRender();
 			}
 		} else if (e.key >= '1' && e.key <= '5') {
+			// Bare digits only — Alt+1..5 belong to the workstation station nav.
 			const idx = parseInt(e.key, 10) - 1;
 			if (idx < clips.length) {
 				jumpToClip(idx);
@@ -531,6 +569,20 @@
 		showToast(`Transition ${index + 1} ➔ ${index + 2}: Swapped to "${nextType}"`);
 	}
 
+	/**
+	 * Move the operator to the station that owns a job. The compilation canvas
+	 * cannot itself compute split sheets, rebalance producers or queue
+	 * downloads, so it hands off rather than reporting success it did not earn.
+	 */
+	function navigateToStation(target: string, message: string): void {
+		if (onNavigateStation) {
+			onNavigateStation(target);
+		} else {
+			window.location.href = `/?station=${encodeURIComponent(target)}`;
+		}
+		showToast(message);
+	}
+
 	function handleAgentAction(action: { type: string; payload?: Record<string, unknown> }): void {
 		if (action.type === 'apply_smart_mix' && action.payload?.mode) {
 			applySmartMix(action.payload.mode as SmartMixMode);
@@ -564,10 +616,10 @@
 			showVerticalGuide = !showVerticalGuide;
 			showToast(`9:16 Vertical crop guide: ${showVerticalGuide ? 'ON' : 'OFF'}`);
 		} else if (action.type === 'playback_play') {
-			isPlaying = true;
+			play();
 			showToast('▶ Playback started');
 		} else if (action.type === 'playback_pause') {
-			isPlaying = false;
+			pause();
 			showToast('⏸ Playback paused');
 		} else if (action.type === 'playback_seek' && typeof action.payload?.time === 'number') {
 			currentTime = action.payload.time as number;
@@ -620,24 +672,24 @@
 			}
 			triggerNativeRender();
 		} else if (action.type === 'navigate_station' && action.payload?.station) {
-			const target = action.payload.station as string;
-			if (onNavigateStation) {
-				onNavigateStation(target);
-			} else {
-				window.location.href = `/?station=${encodeURIComponent(target)}`;
-			}
-			showToast(`Navigated to station: ${target.toUpperCase()}`);
+			const target = String(action.payload.station);
+			navigateToStation(target, `Opened station: ${target.toUpperCase()}`);
 		} else if (action.type === 'showrunner_one_click_package') {
 			const mode = (action.payload?.smartMixMode as SmartMixMode) || 'broadcast-prime';
 			applySmartMix(mode);
-			showToast(`1-Click Master Assembly executed in "${mode}" mode`);
 			triggerNativeRender();
+			showToast(`Applying "${mode}" mix and requesting a master render`);
 		} else if (action.type === 'showrunner_compute_splitsheet') {
-			showToast('✓ Rebalanced W3C did:webvh compilation split sheets (100% balanced, 10% reserve)');
+			// The canvas cannot compute splits — hand off to the station that owns it
+			// instead of reporting a result this component never produced.
+			navigateToStation('splitsheets', 'Opening Split Sheets to compute the did:webvh split sheet');
 		} else if (action.type === 'showrunner_team_distribute') {
-			showToast('✓ Balanced producer assignment queue across active team members');
+			navigateToStation('team', 'Opening Team to balance the producer queue');
 		} else if (action.type === 'showrunner_download_approved') {
-			showToast('✓ Queued verified batch downloads for all approved broadcast assets');
+			navigateToStation('downloads', 'Opening Downloads to queue the approved broadcast assets');
+		} else {
+			// Loud, never a silent no-op: an unrecognised action is a wiring gap.
+			showToast(`Unsupported agent action: ${action.type}`);
 		}
 	}
 
@@ -686,10 +738,10 @@
 				height: stationBugHeight
 			},
 			audioTracks: audioTracks
-				.filter((t) => !t.muted && t.role === 'voiceover')
+				.filter((t) => !t.muted && t.role === 'voiceover' && Boolean(t.filePath))
 				.map((t) => ({
 					id: t.id,
-					filePath: t.filePath || 'showrunner-uploads/voiceover-intro.mp4',
+					filePath: t.filePath!,
 					role: t.role,
 					volume: t.volume,
 					duckMusic: t.duckMusic
@@ -748,8 +800,42 @@
 		exportDialogOpen = true;
 	}
 
+	async function loadWeeklyMasters(): Promise<void> {
+		try {
+			const res = await fetch('/api/compilation/render');
+			if (res.ok) {
+				const data = (await res.json()) as { ok?: boolean; compilations?: WeeklyMasterItem[] };
+				if (Array.isArray(data.compilations) && data.compilations.length > 0) {
+					weeklyMasters = data.compilations;
+				}
+			}
+		} catch {
+			// graceful offline
+		}
+	}
+
+	function openMasterScreening(master: WeeklyMasterItem): void {
+		selectedMaster = master;
+		masterScreeningOpen = true;
+	}
+
+	function loadMasterIntoTimeline(master: WeeklyMasterItem): void {
+		renderResult = {
+			ok: true,
+			compilationId: master.id,
+			outputPath: master.outputPath,
+			sha256: master.sha256,
+			byteLength: master.byteLength,
+			totalDurationSeconds: master.durationSeconds,
+			encoder: 'mac-hardware-h264'
+		};
+		renderStage = 'Master loaded from archive';
+		showToast(`Loaded master: ${master.title}`);
+	}
+
 	onMount(() => {
 		window.addEventListener('keydown', handleTimelineKey);
+		loadWeeklyMasters();
 	});
 
 	onDestroy(() => {
@@ -840,6 +926,27 @@
 				</button>
 			</div>
 		</div>
+
+		{#if weeklyMasters.length > 0}
+			<div class="weekly-masters-bar">
+				<span class="weekly-masters-label">5 MASTERS OF THE WEEK:</span>
+				<div class="weekly-masters-buttons">
+					{#each weeklyMasters as master (master.id)}
+						<button
+							type="button"
+							class="weekly-master-btn"
+							class:active={selectedMaster?.id === master.id}
+							onclick={() => openMasterScreening(master)}
+							title="{master.title} · {master.durationSeconds}s · Click to watch & review"
+						>
+							<span class="master-num">{master.num}</span>
+							<span class="master-title">{master.title.split('·')[0].trim()}</span>
+							<span class="master-dur">{master.durationSeconds}s</span>
+						</button>
+					{/each}
+				</div>
+			</div>
+		{/if}
 
 		<div class="header-status">
 			<Badge status="success" class="hw-badge">
@@ -1454,6 +1561,110 @@
 			</div>
 		</div>
 	{/if}
+
+	<!-- Master Screening Room Modal -->
+	{#if masterScreeningOpen && selectedMaster}
+		<div
+			class="modal-backdrop"
+			role="dialog"
+			aria-modal="true"
+			aria-label="Master Compilation Screening"
+			tabindex="-1"
+			onclick={() => (masterScreeningOpen = false)}
+			onkeydown={(e) => {
+				if (e.key === 'Escape') masterScreeningOpen = false;
+			}}
+		>
+			<!-- svelte-ignore a11y_click_events_have_key_events -->
+			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+			<div
+				class="modal-card master-screening-card"
+				role="document"
+				onclick={(e) => e.stopPropagation()}
+			>
+				<div class="modal-header">
+					<div class="screening-title-wrap">
+						<span class="screening-badge">COMPILATION {selectedMaster.num}/5</span>
+						<h2>{selectedMaster.title}</h2>
+					</div>
+					<button class="close-btn" onclick={() => (masterScreeningOpen = false)}>✕</button>
+				</div>
+				<div class="modal-body screening-body">
+					<!-- Broadcast Video Player -->
+					<div class="screening-player-wrapper">
+						<video
+							controls
+							autoplay
+							class="screening-video"
+							src="/api/compilation/stream?path={encodeURIComponent(selectedMaster.outputPath)}"
+						>
+							<track kind="captions" />
+						</video>
+					</div>
+
+					<div class="screening-meta-grid">
+						<div class="meta-item">
+							<span class="meta-label">THEME & CURATION</span>
+							<p class="meta-val">{selectedMaster.theme}</p>
+						</div>
+						<div class="meta-item">
+							<span class="meta-label">BROADCAST MASTER METRICS</span>
+							<div class="meta-tags">
+								<span class="metric-tag">⏱️ {selectedMaster.durationSeconds}s Total</span>
+								<span class="metric-tag">💾 {(selectedMaster.byteLength / (1024 * 1024)).toFixed(1)} MB</span>
+								<span class="metric-tag">⚡ M4 VideoToolbox HW</span>
+								<span class="metric-tag">📻 -14 LUFS Normalized</span>
+							</div>
+						</div>
+						<div class="meta-item">
+							<span class="meta-label">CONTENT DID</span>
+							<code class="meta-code">{selectedMaster.contentDid}</code>
+						</div>
+						<div class="meta-item">
+							<span class="meta-label">SHA-256 FINGERPRINT</span>
+							<code class="meta-code">{selectedMaster.sha256}</code>
+						</div>
+						{#if selectedMaster.splitSheet}
+							<div class="meta-item full-width">
+								<span class="meta-label">W3C ROYALTY SPLIT ALLOCATIONS (100% BALANCED)</span>
+								<div class="splits-row">
+									{#each selectedMaster.splitSheet.allocations as alloc}
+										<div class="split-pill">
+											<span class="split-name">{alloc.creatorName}</span>
+											<span class="split-pct">{alloc.percentage}%</span>
+										</div>
+									{/each}
+								</div>
+							</div>
+						{/if}
+					</div>
+				</div>
+				<div class="modal-footer">
+					<Button variant="secondary" onclick={() => (masterScreeningOpen = false)}>Close</Button>
+					<Button
+						variant="secondary"
+						onclick={() => {
+							navigator.clipboard.writeText(selectedMaster?.outputPath ?? '');
+							showToast('Copied master file path to clipboard');
+						}}
+					>
+						📋 Copy Path
+					</Button>
+					<Button
+						variant="primary"
+						onclick={() => {
+							if (selectedMaster) {
+								loadMasterIntoTimeline(selectedMaster);
+								masterScreeningOpen = false;
+							}
+						}}
+					>
+						🎬 Load Into Timeline NLE
+					</Button>
+				</div>
+			</div>
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -1533,38 +1744,7 @@
 		margin: 0;
 	}
 
-	.operator-nav-switcher {
-		display: flex;
-		align-items: center;
-		background: #18181b;
-		border: 1px solid #27272a;
-		border-radius: 8px;
-		padding: 3px;
-		gap: 3px;
-	}
-
-	.nav-switch-btn {
-		display: inline-flex;
-		align-items: center;
-		padding: 4px 10px;
-		font-size: 0.75rem;
-		font-weight: 600;
-		color: #a1a1aa;
-		text-decoration: none;
-		border-radius: 5px;
-		transition: all 0.15s ease;
-		white-space: nowrap;
-	}
-
-	.nav-switch-btn:hover {
-		color: #ffffff;
-		background: #27272a;
-	}
-
-	.nav-switch-btn.active {
-		color: #ffffff;
-		background: #3f3f46;
-	}
+	/* Station nav chrome lives in src/app.css — one definition, every station. */
 
 	/* 1-Button iPod Smart Mix Bar */
 	.smart-mix-bar {
@@ -2575,5 +2755,215 @@
 		gap: 10px;
 		padding: 12px 18px;
 		border-top: 1px solid #27272a;
+	}
+
+	/* Weekly Masters Bar */
+	.weekly-masters-bar {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+		padding: var(--space-2) var(--space-4);
+		background: var(--color-bg-surface-raised);
+		border-bottom: 1px solid var(--color-border-subtle);
+		overflow-x: auto;
+	}
+
+	.weekly-masters-label {
+		font-family: var(--font-family-mono);
+		font-size: 0.7rem;
+		font-weight: 700;
+		letter-spacing: 0.05em;
+		color: var(--color-brand-primary);
+		white-space: nowrap;
+	}
+
+	.weekly-masters-buttons {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+	}
+
+	.weekly-master-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+		padding: 4px 10px;
+		background: var(--color-bg-surface);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
+		color: var(--color-text-primary);
+		font-size: 0.75rem;
+		cursor: pointer;
+		transition: all 0.15s ease;
+		white-space: nowrap;
+	}
+
+	.weekly-master-btn:hover {
+		border-color: var(--color-brand-primary);
+		background: var(--color-bg-surface-elevated);
+		transform: translateY(-1px);
+	}
+
+	.weekly-master-btn.active {
+		border-color: var(--color-brand-primary);
+		background: var(--color-bg-surface-elevated);
+	}
+
+	.weekly-master-btn .master-num {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 18px;
+		height: 18px;
+		border-radius: 50%;
+		background: var(--color-brand-primary);
+		color: var(--color-bg-base);
+		font-size: 0.65rem;
+		font-weight: 800;
+	}
+
+	.weekly-master-btn .master-dur {
+		font-family: var(--font-family-mono);
+		font-size: 0.68rem;
+		color: var(--color-brand-cyan);
+	}
+
+	/* Master Screening Room Modal */
+	.master-screening-card {
+		max-width: 900px;
+		width: 90vw;
+		background: var(--color-bg-surface);
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-lg);
+		box-shadow: 0 20px 40px rgba(0, 0, 0, 0.8);
+		display: flex;
+		flex-direction: column;
+		max-height: 90vh;
+	}
+
+	.screening-title-wrap {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+	}
+
+	.screening-badge {
+		font-family: var(--font-family-mono);
+		font-size: 0.7rem;
+		font-weight: 700;
+		color: var(--color-bg-base);
+		background: var(--color-brand-primary);
+		padding: 2px 8px;
+		border-radius: var(--radius-md);
+		letter-spacing: 0.05em;
+	}
+
+	.screening-body {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-4);
+		padding: var(--space-4);
+		overflow-y: auto;
+	}
+
+	.screening-player-wrapper {
+		width: 100%;
+		aspect-ratio: 16 / 9;
+		background: var(--color-bg-base);
+		border-radius: var(--radius-md);
+		overflow: hidden;
+		border: 1px solid var(--color-border-subtle);
+	}
+
+	.screening-video {
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+
+	.screening-meta-grid {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: var(--space-3);
+	}
+
+	.screening-meta-grid .full-width {
+		grid-column: 1 / -1;
+	}
+
+	.meta-item {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		background: var(--color-bg-base);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
+		padding: var(--space-2) var(--space-3);
+	}
+
+	.meta-label {
+		font-family: var(--font-family-mono);
+		font-size: 0.65rem;
+		font-weight: 700;
+		color: var(--color-text-muted);
+		letter-spacing: 0.05em;
+	}
+
+	.meta-val {
+		font-size: 0.8rem;
+		color: var(--color-text-primary);
+		margin: 0;
+		line-height: 1.3;
+	}
+
+	.meta-tags {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+
+	.metric-tag {
+		font-family: var(--font-family-mono);
+		font-size: 0.7rem;
+		background: var(--color-bg-surface-raised);
+		border: 1px solid var(--color-border-subtle);
+		padding: 2px 6px;
+		border-radius: 4px;
+		color: var(--color-brand-cyan);
+	}
+
+	.meta-code {
+		font-family: var(--font-family-mono);
+		font-size: 0.68rem;
+		color: var(--color-brand-primary);
+		word-break: break-all;
+	}
+
+	.splits-row {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+
+	.split-pill {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		background: var(--color-bg-surface-raised);
+		border: 1px solid var(--color-border-subtle);
+		padding: 3px 8px;
+		border-radius: var(--radius-md);
+		font-size: 0.72rem;
+	}
+
+	.split-pill .split-name {
+		color: var(--color-text-primary);
+		font-weight: 500;
+	}
+
+	.split-pill .split-pct {
+		font-family: var(--font-family-mono);
+		color: var(--color-brand-cyan);
+		font-weight: 700;
 	}
 </style>

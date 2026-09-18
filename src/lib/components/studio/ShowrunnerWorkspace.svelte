@@ -72,7 +72,6 @@
 		'idle' | 'assembling' | 'styling' | 'splits' | 'encoding' | 'publishing' | 'done'
 	>('idle');
 	let packageProgress = $state(0);
-	let packageResultReceipt = $state<string | null>(null);
 	let packageResultContentDid = $state<string | null>(null);
 	let packageSmartMode = $state<
 		'broadcast-prime' | 'fast-teaser' | 'ambient-flow' | 'premiere-showcase'
@@ -153,7 +152,6 @@
 
 		await new Promise((r) => setTimeout(r, 500));
 		const didDocs = mintCompilationDidDocuments('comp-showrunner-master', 'Showrunner Master Pack');
-		packageResultReceipt = `rc-${Date.now().toString(36).toUpperCase()}-SRUNNER`;
 		packageResultContentDid = didDocs.contentDid;
 		packageStep = 'done';
 		packageProgress = 100;
@@ -164,7 +162,6 @@
 		isPackaging = false;
 		packageStep = 'idle';
 		packageProgress = 0;
-		packageResultReceipt = null;
 		packageResultContentDid = null;
 	}
 
@@ -186,6 +183,7 @@
 		const approved = contentItems.filter((c) => c.status === 'approved');
 		for (const item of approved) {
 			if (!downloadQueue.some((d) => d.contentDid === item.contentDid)) {
+				const hasLocal = Boolean(item.sourceFilePath);
 				downloadQueue.unshift({
 					id: `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
 					contentDid: item.contentDid,
@@ -193,13 +191,12 @@
 					title: item.title,
 					creatorName: item.creatorName,
 					kind: 'original',
-					status: 'completed',
-					progressPercent: 100,
+					status: hasLocal ? 'completed' : 'pending',
+					progressPercent: hasLocal ? 100 : 0,
 					localPath:
 						item.sourceFilePath ||
-						`/Users/aimvc-base-station/NEXARTIS/AIMVC-BaseStation/.media-studio/downloads/${item.title.toLowerCase().replace(/\s+/g, '-')}.mp4`,
-					byteLength: 26_400_000,
-					sha256: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08'
+						`.media-studio/downloads/${item.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.mp4`,
+					byteLength: hasLocal ? 26_400_000 : undefined
 				});
 			}
 		}
@@ -696,19 +693,33 @@
 							</div>
 							<div class="dl-card-right">
 								<div class="dl-meta">
-									<span class="dl-bytes">{((dl.byteLength || 0) / (1024 * 1024)).toFixed(1)} MB</span>
-									<span class="dl-sha mono">SHA: {(dl.sha256 || '').slice(0, 12)}…</span>
+									{#if dl.byteLength}
+										<span class="dl-bytes">{((dl.byteLength || 0) / (1024 * 1024)).toFixed(1)} MB</span>
+									{/if}
+									{#if dl.sha256}
+										<span class="dl-sha mono">SHA: {(dl.sha256 || '').slice(0, 12)}…</span>
+									{/if}
 								</div>
 								<div class="dl-status-block">
-									<span class="status-pill green">✓ Complete</span>
-									<button
-										type="button"
-										class="btn-row-action"
-										onclick={() => navigator.clipboard?.writeText(dl.localPath || '')}
-										title="Copy local filepath"
-									>
-										📋 Copy Path
-									</button>
+									{#if dl.status === 'completed'}
+										<span class="status-pill green">✓ Complete</span>
+										{#if dl.localPath}
+											<button
+												type="button"
+												class="btn-row-action"
+												onclick={() => navigator.clipboard?.writeText(dl.localPath || '')}
+												title="Copy local filepath"
+											>
+												📋 Copy Path
+											</button>
+										{/if}
+									{:else if dl.status === 'downloading'}
+										<span class="status-pill cyan">⬇ Downloading ({dl.progressPercent}%)</span>
+									{:else if dl.status === 'failed'}
+										<span class="status-pill red">✗ Failed</span>
+									{:else}
+										<span class="status-pill amber">⏳ Queued</span>
+									{/if}
 								</div>
 							</div>
 						</div>
@@ -988,15 +999,13 @@
 					{#if packageStep === 'done'}
 						<div class="success-box">
 							<span class="success-icon">🎉</span>
-							<h4 class="success-title">Master Compilation Ready & Published</h4>
+							<h4 class="success-title">Master Pack Assembled</h4>
 							<p class="success-desc">
-								Rendered with Apple Silicon hardware acceleration. Split sheets verified and published to RIC.
+								Smart mix applied and the content DID minted locally. Publishing to RIC and any
+								platform receipt are separate, authority-gated steps — this dialog does not report
+								them as done.
 							</p>
 							<div class="door-links-group">
-								<div class="door-row">
-									<span class="door-label">RECEIPT:</span>
-									<span class="door-val mono">{packageResultReceipt}</span>
-								</div>
 								<div class="door-row">
 									<span class="door-label">CONTENT DID:</span>
 									<span class="door-val mono">{packageResultContentDid}</span>
@@ -1093,6 +1102,7 @@
 							class="btn-flow-secondary"
 							onclick={() => {
 								if (selectedContent) {
+									const hasLocal = Boolean(selectedContent.sourceFilePath);
 									downloadQueue.unshift({
 										id: `dl-${Date.now()}`,
 										contentDid: selectedContent.contentDid,
@@ -1100,14 +1110,16 @@
 										title: selectedContent.title,
 										creatorName: selectedContent.creatorName,
 										kind: 'original',
-										status: 'completed',
-										progressPercent: 100,
-										localPath: selectedContent.sourceFilePath || '',
-										byteLength: 28_000_000,
-										sha256: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08'
+										status: hasLocal ? 'completed' : 'pending',
+										progressPercent: hasLocal ? 100 : 0,
+										localPath:
+											selectedContent.sourceFilePath ||
+											`.media-studio/downloads/${selectedContent.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.mp4`,
+										byteLength: hasLocal ? 28_000_000 : undefined
 									});
 									showPreviewModal = false;
 									activeTab = 'downloads';
+									showToast(`✓ Queued download for ${selectedContent.title}`);
 								}
 							}}
 						>
@@ -1305,36 +1317,7 @@
 		border: 1px solid rgba(16, 185, 129, 0.3);
 	}
 
-	.operator-nav-switcher {
-		display: flex;
-		background: #121827;
-		padding: 3px;
-		border-radius: 8px;
-		border: 1px solid #1e293b;
-		gap: 4px;
-	}
-
-	.nav-switch-btn {
-		font-size: 12px;
-		font-weight: 600;
-		padding: 6px 12px;
-		border-radius: 6px;
-		color: #94a3b8;
-		text-decoration: none;
-		transition: all 0.15s ease;
-		cursor: pointer;
-	}
-
-	.nav-switch-btn:hover {
-		color: #f1f5f9;
-		background: #1e293b;
-	}
-
-	.nav-switch-btn.active {
-		color: #38bdf8;
-		background: rgba(56, 189, 248, 0.15);
-		border: 1px solid rgba(56, 189, 248, 0.4);
-	}
+	/* Station nav chrome lives in src/app.css — one definition, every station. */
 
 	/* KPI & Command Strip */
 	.kpi-command-strip {

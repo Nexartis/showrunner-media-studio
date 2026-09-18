@@ -5,6 +5,34 @@ import type { RequestHandler } from './$types';
 
 const SERVICE = 'musicvideoshow-media-studio';
 
+/**
+ * Host platform + encoder capability.
+ *
+ * Honest by construction: this reports only what the process can actually
+ * prove. The browser UI must never claim hardware acceleration it cannot
+ * demonstrate, so an unknown host reports `unknown` rather than guessing
+ * (`audit-agentic-ui`: "Honest trust states").
+ */
+function resolveCapabilities(runtime: Record<string, unknown>): {
+	platform: string;
+	hardwareAcceleration: 'videotoolbox' | 'software' | 'unknown';
+} {
+	// Worker isolate: no reliable host signal reaches this process.
+	const onWorkerRuntime = runtime.MEDIA_STUDIO_RUNTIME === 'cloudflare';
+	if (onWorkerRuntime) {
+		return { platform: 'cloudflare', hardwareAcceleration: 'unknown' };
+	}
+	// `process` is absent in Workers — guard before touching it.
+	if (typeof process === 'undefined' || typeof process.platform !== 'string') {
+		return { platform: 'unknown', hardwareAcceleration: 'unknown' };
+	}
+	const platform = process.platform;
+	return {
+		platform,
+		hardwareAcceleration: platform === 'darwin' ? 'videotoolbox' : 'software'
+	};
+}
+
 export const GET: RequestHandler = ({ locals, request, platform }) => {
 	const runtime = { ...env, ...(platform?.env ?? {}) } as Record<string, unknown>;
 	const expected =
@@ -25,7 +53,10 @@ export const GET: RequestHandler = ({ locals, request, platform }) => {
 			ownership: expected && supplied === expected ? 'confirmed' : 'unclaimed',
 			version: sourceVersion.deploymentId,
 			sourceSha: sourceVersion.sourceSha,
-			sourceStatus: sourceVersion.sourceStatus
+			sourceStatus: sourceVersion.sourceStatus,
+			// Source timestamp for data-age display; never the render time.
+			checkedAt: new Date().toISOString(),
+			capabilities: resolveCapabilities(runtime)
 		},
 		locals.requestId
 	);

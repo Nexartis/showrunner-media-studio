@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { GET as getStream } from '../../src/routes/api/compilation/stream/+server';
-import { POST as postRender } from '../../src/routes/api/compilation/render/+server';
+import { POST as postRender, GET as getRender } from '../../src/routes/api/compilation/render/+server';
 
 const tempDirs: string[] = [];
 
@@ -59,5 +59,13 @@ describe('compilation API routes', () => {
 		expect(response.status).toBe(400);
 		const data = await response.json();
 		expect(data.ok).toBe(false);
+	});
+
+	it('render route GET returns 200 with compilations list', async () => {
+		const response = await getRender({ platform: {} } as any);
+		expect(response.status).toBe(200);
+		const data = await response.json();
+		expect(data.ok).toBe(true);
+		expect(Array.isArray(data.compilations)).toBe(true);
 	});
 });

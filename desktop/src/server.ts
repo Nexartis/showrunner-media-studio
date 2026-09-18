@@ -46,6 +46,30 @@ export function createDesktopHandler(options: ServerOptions): (req: Request) => 
       }
     }
 
+    // 2b. Protocol Deep-Link Handler (showrunner:// and aimvs://)
+    if (url.pathname === "/open" || url.pathname === "/protocol") {
+      const rawTarget = url.searchParams.get("url") || url.searchParams.get("uri");
+      if (rawTarget) {
+        try {
+          const parsed = new URL(rawTarget);
+          if (parsed.protocol === "showrunner:" || parsed.protocol === "aimvs:") {
+            const station = parsed.host || parsed.pathname.replace(/^\//, "");
+            const redirectUrl = new URL(options.studioOrigin);
+            if (station) {
+              redirectUrl.searchParams.set("station", station);
+            }
+            parsed.searchParams.forEach((val, key) => {
+              redirectUrl.searchParams.set(key, val);
+            });
+            return Response.redirect(redirectUrl.toString(), 302);
+          }
+        } catch {
+          // ignore parse error
+        }
+      }
+      return Response.redirect(options.studioOrigin, 302);
+    }
+
     // 3. Reverse Proxy to Media Studio SvelteKit instance
     const targetUrl = new URL(url.pathname + url.search, options.studioOrigin);
     try {
@@ -79,7 +103,7 @@ export function createDesktopHandler(options: ServerOptions): (req: Request) => 
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>AIMVS Media Studio · Desktop Launchpad</title>
+  <title>Showrunner Media Studio · Desktop Launchpad</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #09090b; color: #f4f4f5; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
     .card { background: #18181b; border: 1px solid #27272a; border-radius: 12px; padding: 32px; max-width: 500px; text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
@@ -93,7 +117,7 @@ export function createDesktopHandler(options: ServerOptions): (req: Request) => 
 </head>
 <body>
   <div class="card">
-    <h1>AIMVS Media Studio Workstation</h1>
+    <h1>Showrunner Media Studio Workstation</h1>
     <p>The desktop container is active, but the frontend server at <code>${options.studioOrigin}</code> is starting up.</p>
     <p>Run <code>pnpm run dev</code> inside <code>musicvideoshow-media-studio</code> to start the Svelte 5 studio workstation.</p>
     <div class="status"><span class="dot"></span> Waiting for studio origin...</div>

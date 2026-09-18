@@ -50,7 +50,8 @@ if (healthResponse && healthBody) {
 	checks.push([
 		'service identity',
 		healthBody?.data?.service === 'musicvideoshow-media-studio' ||
-			healthBody?.data?.service === 'showrunner-media-studio'
+			healthBody?.data?.service === 'showrunner-media-studio',
+		healthBody?.data?.service ? `service=${healthBody.data.service}` : 'service_identity_missing'
 	]);
 	checks.push(['local runtime', healthBody?.data?.runtime === 'local']);
 } else {

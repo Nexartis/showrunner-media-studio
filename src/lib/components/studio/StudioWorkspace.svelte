@@ -1160,45 +1160,76 @@
 </script>
 
 <svelte:head>
-	<title>Production control · AI Music Video Show Media Studio</title>
+	{#if !embedded}
+		<title>Production Control · Showrunner Media Studio</title>
+	{/if}
 </svelte:head>
 
 {#if minimalInterface}
-	<div class="focus-shell">
-		<header class="focus-header">
-			<a class="focus-brand" href={resolve('/')} aria-label="Media Studio home">
-				<span aria-hidden="true">M</span>
-				<strong>Media Studio</strong>
-			</a>
-			<div class="focus-actions">
-				<a class="review-queue-link" href={resolve('/review')}>Review queue</a>
-				<span class="save-state" class:error={saveState === 'error'}>
-					{saveState === 'saved'
-						? 'Saved'
-						: saveState === 'saving'
-							? 'Saving…'
-							: saveState === 'error'
-								? 'Not saved'
-								: 'Opening…'}
-				</span>
-				<button
-					class="share-button"
-					type="button"
-					onclick={collaborationReadyToShare ? shareWorkspace : retryCollaboration}
-					disabled={shareBusy || collaborationState.status === 'connecting'}
-					aria-label={collaborationReadyToShare
-						? `Share this workspace with collaborators · ${collaborationState.collaboratorCount} here`
-						: 'Connect shared editing'}
-				>
-					<span
-						class="collaboration-dot"
-						class:connected={collaborationReadyToShare}
-						aria-hidden="true"
-					></span>
-					{collaborationActionLabel}
-				</button>
+	<div class="focus-shell" class:embedded>
+		{#if !embedded}
+			<header class="focus-header">
+				<a class="focus-brand" href={resolve('/')} aria-label="Media Studio home">
+					<span aria-hidden="true">🎬</span>
+					<strong>Showrunner Media Studio</strong>
+				</a>
+				<div class="focus-actions">
+					<a class="review-queue-link" href={resolve('/review')}>Review queue</a>
+					<span class="save-state" class:error={saveState === 'error'}>
+						{saveState === 'saved'
+							? 'Saved'
+							: saveState === 'saving'
+								? 'Saving…'
+								: saveState === 'error'
+									? 'Not saved'
+									: 'Opening…'}
+					</span>
+					<button
+						class="share-button"
+						type="button"
+						onclick={collaborationReadyToShare ? shareWorkspace : retryCollaboration}
+						disabled={shareBusy || collaborationState.status === 'connecting'}
+						aria-label={collaborationReadyToShare
+							? `Share this workspace with collaborators · ${collaborationState.collaboratorCount} here`
+							: 'Connect shared editing'}
+					>
+						<span
+							class="collaboration-dot"
+							class:connected={collaborationReadyToShare}
+							aria-hidden="true"
+						></span>
+						{collaborationActionLabel}
+					</button>
+				</div>
+			</header>
+		{:else}
+			<div class="embedded-studio-toolbar">
+				<div class="embedded-project-info">
+					<span class="eyebrow">ACTIVE CLIP DRAFT:</span>
+					<strong>{draft.projectName}</strong>
+					<span class="kind-tag">{draft.projectKind}</span>
+				</div>
+				<div class="embedded-actions">
+					<span class="save-state" class:error={saveState === 'error'}>
+						{saveState === 'saved'
+							? 'Saved'
+							: saveState === 'saving'
+								? 'Saving…'
+								: saveState === 'error'
+									? 'Not saved'
+									: 'Opening…'}
+					</span>
+					<button
+						type="button"
+						class="btn-view-mode"
+						onclick={() => (minimalInterface = false)}
+						title="Switch to full production console"
+					>
+						🎛️ Full Console
+					</button>
+				</div>
 			</div>
-		</header>
+		{/if}
 
 		<main class="focus-main">
 			{#if shareMessage}<p class="share-message" aria-live="polite">{shareMessage}</p>{/if}
@@ -1803,6 +1834,16 @@
 									? 'Storage unavailable · generation locked'
 									: 'Opening storage…'}</span
 					>
+				</div>
+				<div class="embedded-view-toggle">
+					<button
+						type="button"
+						class="btn-view-mode"
+						onclick={() => (minimalInterface = true)}
+						title="Switch to streamlined focus view"
+					>
+						🎯 Focus View
+					</button>
 				</div>
 			</div>
 		{/if}
@@ -2867,7 +2908,7 @@
 	}
 	.tabs {
 		display: grid;
-		grid-template-columns: repeat(3, 1fr);
+		grid-template-columns: repeat(5, 1fr);
 		border-bottom: 1px solid #29272f;
 		margin-bottom: 1rem;
 	}
@@ -3875,6 +3916,41 @@
 		background: #08080b;
 		color: #f7f5fa;
 		font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+	}
+	.focus-shell.embedded {
+		min-height: auto;
+		background: transparent;
+	}
+	.embedded-actions {
+		display: flex;
+		align-items: center;
+		gap: 0.8rem;
+	}
+	.embedded-view-toggle {
+		margin-left: auto;
+		display: flex;
+		align-items: center;
+	}
+	.btn-view-mode {
+		background: var(--color-surface-card);
+		border: 1px solid var(--color-border-subtle);
+		color: var(--color-text-secondary);
+		border-radius: var(--radius-md);
+		padding: 4px 10px;
+		font-size: var(--text-xs);
+		font-weight: var(--weight-medium);
+		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		transition:
+			background var(--duration-base) var(--ease-standard),
+			color var(--duration-base) var(--ease-standard);
+	}
+	.btn-view-mode:hover {
+		background: var(--color-surface-overlay);
+		color: var(--color-text-primary);
+		border-color: var(--color-border-strong);
 	}
 	.focus-header {
 		position: sticky;

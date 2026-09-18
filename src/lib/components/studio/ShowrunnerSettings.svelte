@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 
 	interface Props {
 		onNavigateStation?: (station: string) => void;
@@ -36,13 +36,20 @@
 
 	let saveStatus = $state<'saved' | 'saving' | 'dirty'>('saved');
 	let toastMessage = $state<string | null>(null);
+	let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
 	function showToast(msg: string) {
+		if (toastTimer) clearTimeout(toastTimer);
 		toastMessage = msg;
-		setTimeout(() => {
+		toastTimer = setTimeout(() => {
 			toastMessage = null;
+			toastTimer = undefined;
 		}, 3000);
 	}
+
+	onDestroy(() => {
+		if (toastTimer) clearTimeout(toastTimer);
+	});
 
 	function saveSettings() {
 		saveStatus = 'saving';
@@ -118,11 +125,19 @@
 					if (data.globalHotkey !== undefined) globalHotkey = data.globalHotkey;
 					if (data.launchOnStartup !== undefined) launchOnStartup = data.launchOnStartup;
 					if (data.videoEncoder !== undefined) videoEncoder = data.videoEncoder;
+					if (data.safeGuides !== undefined) safeGuides = data.safeGuides;
+					if (data.verticalGuide !== undefined) verticalGuide = data.verticalGuide;
+					if (data.bottomVignette !== undefined) bottomVignette = data.bottomVignette;
 					if (data.loudnessTarget !== undefined) loudnessTarget = data.loudnessTarget;
 					if (data.duckingAmount !== undefined) duckingAmount = data.duckingAmount;
+					if (data.sampleRate !== undefined) sampleRate = data.sampleRate;
+					if (data.registryDomain !== undefined) registryDomain = data.registryDomain;
 					if (data.showrunnerDid !== undefined) showrunnerDid = data.showrunnerDid;
 					if (data.splitMode !== undefined) splitMode = data.splitMode;
 					if (data.curatorReservePercent !== undefined) curatorReservePercent = data.curatorReservePercent;
+					if (data.autoPublishRic !== undefined) autoPublishRic = data.autoPublishRic;
+					if (data.stationBugPos !== undefined) stationBugPos = data.stationBugPos;
+					if (data.stationBugHeight !== undefined) stationBugHeight = data.stationBugHeight;
 				} catch {
 					// Fallback to defaults
 				}
@@ -134,7 +149,7 @@
 <div class="settings-viewport">
 	<!-- Toast Notification -->
 	{#if toastMessage}
-		<div class="settings-toast" role="status">
+		<div class="studio-toast" role="status">
 			<span>{toastMessage}</span>
 		</div>
 	{/if}
@@ -296,6 +311,43 @@
 					</div>
 					<input type="checkbox" bind:checked={safeGuides} onchange={saveSettings} />
 				</label>
+
+				<label class="toggle-row">
+					<div class="toggle-info">
+						<span class="toggle-label">9:16 Vertical Safe Area Overlay</span>
+						<span class="toggle-sub">Projects vertical social boundaries (TikTok / Reels / Shorts) over widescreen masters.</span>
+					</div>
+					<input type="checkbox" bind:checked={verticalGuide} onchange={saveSettings} />
+				</label>
+
+				<label class="toggle-row">
+					<div class="toggle-info">
+						<span class="toggle-label">Lower-Third Contrast Vignette</span>
+						<span class="toggle-sub">Applies subtle darkening to the lower edge for caption readability over bright footage.</span>
+					</div>
+					<input type="checkbox" bind:checked={bottomVignette} onchange={saveSettings} />
+				</label>
+
+				<div class="field-row">
+					<span class="field-label">Station Logo Bug Position</span>
+					<select class="settings-select" bind:value={stationBugPos} onchange={saveSettings}>
+						<option value="top-right">Top-Right (Standard Broadcast · Default)</option>
+						<option value="top-left">Top-Left</option>
+					</select>
+				</div>
+
+				<div class="field-row">
+					<span class="field-label">Station Bug Render Height (px)</span>
+					<input
+						type="number"
+						class="settings-input mono"
+						min="32"
+						max="128"
+						step="4"
+						bind:value={stationBugHeight}
+						onchange={saveSettings}
+					/>
+				</div>
 			</div>
 		</section>
 
@@ -381,32 +433,12 @@
 	.settings-viewport {
 		flex: 1;
 		overflow-y: auto;
-		background: #070a12;
-		color: #e2e8f0;
+		background: var(--color-surface-bg);
+		color: var(--color-text-secondary);
 		padding: 24px;
 		display: flex;
 		flex-direction: column;
 		gap: 24px;
-	}
-
-	.settings-toast {
-		position: fixed;
-		bottom: 24px;
-		right: 24px;
-		background: #10b981;
-		color: #042f2e;
-		font-weight: 700;
-		font-size: 13px;
-		padding: 10px 18px;
-		border-radius: 8px;
-		box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
-		z-index: 100;
-		animation: slideUp 0.2s ease-out;
-	}
-
-	@keyframes slideUp {
-		from { opacity: 0; transform: translateY(10px); }
-		to { opacity: 1; transform: translateY(0); }
 	}
 
 	.settings-header {
@@ -414,7 +446,7 @@
 		align-items: flex-start;
 		justify-content: space-between;
 		padding-bottom: 20px;
-		border-bottom: 1px solid #1e293b;
+		border-bottom: 1px solid var(--color-border-subtle);
 	}
 
 	.brand-tag-row {
@@ -425,30 +457,30 @@
 	}
 
 	.brand-eyebrow {
-		font-size: 11px;
-		font-weight: 800;
-		letter-spacing: 0.1em;
-		color: #38bdf8;
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-bold);
+		letter-spacing: var(--tracking-wide);
+		color: var(--color-accent-interactive);
 	}
 
 	.live-dot {
 		width: 6px;
 		height: 6px;
-		border-radius: 50%;
-		background: #10b981;
-		box-shadow: 0 0 6px #10b981;
+		border-radius: var(--radius-full);
+		background: var(--color-status-ok);
+		box-shadow: 0 0 6px var(--color-status-ok-border);
 	}
 
 	.settings-title {
-		font-size: 20px;
-		font-weight: 800;
-		color: #f8fafc;
+		font-size: var(--text-xl);
+		font-weight: var(--weight-bold);
+		color: var(--color-text-primary);
 		margin: 0 0 6px;
 	}
 
 	.settings-sub {
-		font-size: 13px;
-		color: #94a3b8;
+		font-size: var(--text-sm);
+		color: var(--color-text-muted);
 		margin: 0;
 		max-width: 720px;
 	}
@@ -459,36 +491,37 @@
 	}
 
 	.btn-primary {
-		background: #0284c7;
-		color: #ffffff;
+		background: var(--color-accent-interactive);
+		color: var(--color-text-inverse);
 		border: none;
-		border-radius: 6px;
-		font-size: 12px;
-		font-weight: 700;
+		border-radius: var(--radius-md);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-bold);
 		padding: 8px 16px;
 		cursor: pointer;
-		transition: background 0.15s;
+		transition: background var(--duration-base) var(--ease-standard);
 	}
 
 	.btn-primary:hover {
-		background: #0369a1;
+		background: var(--color-brand-accent);
 	}
 
 	.btn-secondary {
-		background: #1e293b;
-		color: #cbd5e1;
-		border: 1px solid #334155;
-		border-radius: 6px;
-		font-size: 12px;
-		font-weight: 600;
+		background: var(--color-surface-card);
+		color: var(--color-text-secondary);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
 		padding: 8px 14px;
 		cursor: pointer;
-		transition: all 0.15s;
+		transition: all var(--duration-base) var(--ease-standard);
 	}
 
 	.btn-secondary:hover {
-		background: #334155;
-		color: #ffffff;
+		background: var(--color-surface-overlay);
+		color: var(--color-text-primary);
+		border-color: var(--color-border-strong);
 	}
 
 	.settings-content-grid {
@@ -498,9 +531,9 @@
 	}
 
 	.settings-card {
-		background: #0f172a;
-		border: 1px solid #1e293b;
-		border-radius: 10px;
+		background: var(--color-surface-card);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-xl);
 		padding: 20px;
 		display: flex;
 		flex-direction: column;
@@ -518,15 +551,15 @@
 	}
 
 	.card-title {
-		font-size: 15px;
-		font-weight: 800;
-		color: #f1f5f9;
+		font-size: var(--text-base);
+		font-weight: var(--weight-bold);
+		color: var(--color-text-primary);
 		margin: 0 0 2px;
 	}
 
 	.card-desc {
-		font-size: 11px;
-		color: #64748b;
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
 		margin: 0;
 	}
 
@@ -543,7 +576,7 @@
 		gap: 16px;
 		cursor: pointer;
 		padding: 6px 0;
-		border-bottom: 1px solid #141d2f;
+		border-bottom: 1px solid var(--color-border-subtle);
 	}
 
 	.toggle-info {
@@ -553,20 +586,20 @@
 	}
 
 	.toggle-label {
-		font-size: 13px;
-		font-weight: 600;
-		color: #e2e8f0;
+		font-size: var(--text-sm);
+		font-weight: var(--weight-semibold);
+		color: var(--color-text-secondary);
 	}
 
 	.toggle-sub {
-		font-size: 11px;
-		color: #64748b;
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
 	}
 
 	input[type="checkbox"] {
 		width: 18px;
 		height: 18px;
-		accent-color: #0284c7;
+		accent-color: var(--color-accent-interactive);
 		cursor: pointer;
 	}
 
@@ -577,19 +610,23 @@
 	}
 
 	.field-label {
-		font-size: 12px;
-		font-weight: 600;
-		color: #94a3b8;
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+		color: var(--color-text-muted);
 	}
 
 	.settings-select, .settings-input {
-		background: #121827;
-		border: 1px solid #334155;
-		color: #f8fafc;
-		border-radius: 6px;
+		background: var(--color-surface-inset);
+		border: 1px solid var(--color-border-subtle);
+		color: var(--color-text-primary);
+		border-radius: var(--radius-md);
 		padding: 8px 12px;
-		font-size: 12px;
+		font-size: var(--text-xs);
 		outline: none;
+	}
+
+	.settings-select:focus, .settings-input:focus {
+		border-color: var(--color-accent-interactive);
 	}
 
 	.radio-cards-grid {
@@ -599,23 +636,23 @@
 	}
 
 	.radio-card {
-		background: #121827;
-		border: 1px solid #1e293b;
-		border-radius: 8px;
+		background: var(--color-surface-inset);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
 		padding: 10px 14px;
 		text-align: left;
 		cursor: pointer;
-		transition: all 0.15s;
+		transition: all var(--duration-base) var(--ease-standard);
 	}
 
 	.radio-card:hover {
-		border-color: #334155;
-		background: #162032;
+		border-color: var(--color-border-strong);
+		background: var(--color-surface-raised);
 	}
 
 	.radio-card.selected {
-		border-color: #0284c7;
-		background: rgba(2, 132, 199, 0.1);
+		border-color: var(--color-accent-interactive);
+		background: var(--color-accent-interactive-soft);
 	}
 
 	.radio-card-header {
@@ -626,28 +663,28 @@
 	}
 
 	.radio-title {
-		font-size: 13px;
-		font-weight: 700;
-		color: #f1f5f9;
+		font-size: var(--text-sm);
+		font-weight: var(--weight-bold);
+		color: var(--color-text-primary);
 	}
 
 	.radio-sub {
-		font-size: 11px;
-		color: #64748b;
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
 		margin: 0;
 	}
 
 	.badge-mini {
-		font-size: 9px;
-		font-weight: 800;
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-bold);
 		padding: 1px 6px;
-		border-radius: 3px;
+		border-radius: var(--radius-sm);
 		text-transform: uppercase;
 	}
 
-	.badge-mini.green { background: rgba(16, 185, 129, 0.2); color: #34d399; }
-	.badge-mini.cyan { background: rgba(56, 189, 248, 0.2); color: #38bdf8; }
-	.badge-mini.gray { background: #1e293b; color: #94a3b8; }
+	.badge-mini.green { background: var(--color-status-ok-soft); color: var(--color-status-ok); }
+	.badge-mini.cyan { background: var(--color-accent-interactive-soft); color: var(--color-accent-interactive); }
+	.badge-mini.gray { background: var(--color-surface-raised); color: var(--color-text-muted); }
 
 	.range-row {
 		display: flex;
@@ -657,13 +694,13 @@
 
 	input[type="range"] {
 		flex: 1;
-		accent-color: #0284c7;
+		accent-color: var(--color-accent-interactive);
 	}
 
 	.range-val {
-		font-size: 13px;
-		font-weight: 700;
-		color: #38bdf8;
+		font-size: var(--text-sm);
+		font-weight: var(--weight-bold);
+		color: var(--color-accent-interactive);
 		width: 40px;
 	}
 
@@ -674,24 +711,24 @@
 	}
 
 	.btn-chip {
-		background: #162032;
-		border: 1px solid #334155;
-		color: #cbd5e1;
-		font-size: 11px;
-		font-weight: 600;
+		background: var(--color-surface-card);
+		border: 1px solid var(--color-border-subtle);
+		color: var(--color-text-secondary);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-semibold);
 		padding: 6px 12px;
-		border-radius: 6px;
+		border-radius: var(--radius-md);
 		cursor: pointer;
-		transition: all 0.15s;
+		transition: all var(--duration-base) var(--ease-standard);
 	}
 
 	.btn-chip:hover {
-		background: #1e293b;
-		color: #ffffff;
-		border-color: #475569;
+		background: var(--color-surface-overlay);
+		color: var(--color-text-primary);
+		border-color: var(--color-border-strong);
 	}
 
 	.mono {
-		font-family: 'JetBrains Mono', monospace;
+		font-family: var(--font-mono);
 	}
 </style>

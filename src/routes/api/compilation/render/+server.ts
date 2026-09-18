@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { env } from '$env/dynamic/private';
+import { resolveMediaRoots } from '$lib/server/media-boundary';
 import type { RequestHandler } from './$types';
 import {
 	createNativeCompilationRenderPort,
@@ -8,7 +10,7 @@ import {
 } from '../../../../../mcp/native-compilation-render.ts';
 import type { MediaCompilationRenderPlan } from '$lib/media/compilation';
 
-export const POST: RequestHandler = async ({ request }) => {
+export const POST: RequestHandler = async ({ request, platform }) => {
 	try {
 		const plan = (await request.json()) as MediaCompilationRenderPlan;
 		if (!plan || !plan.compilationId || !plan.segments || plan.segments.length === 0) {
@@ -19,27 +21,17 @@ export const POST: RequestHandler = async ({ request }) => {
 		}
 
 		const cwd = process.cwd();
-		const workspaceRoot = resolve(cwd, '..');
-		const artifactRoot = resolve(
-			workspaceRoot,
-			'_WORKSPACE-DOCS/aimvs-test-run-20260917/compilation-live'
-		);
+		const runtime = { ...env, ...(platform?.env ?? {}) } as Record<string, unknown>;
+		const { artifactRoot, roots: sourceRoots } = resolveMediaRoots(runtime);
 		mkdirSync(artifactRoot, { recursive: true });
 
+		// The render font ships with this repo. Never a retired donor checkout:
+		// a cross-repo path silently changes the burned master's typography.
 		const fontFileCandidates = [
 			resolve(cwd, 'static/fonts/inter-700-normal.ttf'),
-			resolve(workspaceRoot, 'musicvideoshow-media-studio/static/fonts/inter-700-normal.ttf'),
-			resolve(workspaceRoot, 'nexartis-brand-labeler/assets/fonts/Inter-Bold.ttf')
+			resolve(cwd, 'static/fonts/inter-400-normal.ttf')
 		];
 		const fontFile = fontFileCandidates.find((f) => existsSync(f));
-
-		const sourceRoots = [
-			resolve(cwd, 'static'),
-			resolve(cwd, 'showrunner-uploads'),
-			resolve(workspaceRoot, '_WORKSPACE-DOCS'),
-			resolve(workspaceRoot, 'musicvideoshow-media-studio'),
-			workspaceRoot
-		];
 
 		const rendererOptions: NativeCompilationRenderOptions = {
 			artifactRoot,
@@ -79,4 +71,29 @@ export const POST: RequestHandler = async ({ request }) => {
 			headers: { 'content-type': 'application/json' }
 		});
 	}
+};
+
+export const GET: RequestHandler = async ({ platform }) => {
+	const runtime = { ...env, ...(platform?.env ?? {}) } as Record<string, unknown>;
+	const { artifactRoot } = resolveMediaRoots(runtime);
+	const manifestPath = resolve(artifactRoot, 'weekly-compilations-manifest.json');
+	if (existsSync(manifestPath)) {
+		try {
+			const data = JSON.parse(readFileSync(manifestPath, 'utf8'));
+			return new Response(JSON.stringify({ ok: true, compilations: data }), {
+				status: 200,
+				headers: { 'content-type': 'application/json' }
+			});
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			return new Response(JSON.stringify({ ok: false, error: message }), {
+				status: 500,
+				headers: { 'content-type': 'application/json' }
+			});
+		}
+	}
+	return new Response(JSON.stringify({ ok: true, compilations: [] }), {
+		status: 200,
+		headers: { 'content-type': 'application/json' }
+	});
 };

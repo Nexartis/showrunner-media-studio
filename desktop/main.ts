@@ -23,7 +23,7 @@ async function main(): Promise<void> {
   const handler = createDesktopHandler({
     studioOrigin: attach.origin,
     workspaceRoot,
-    fontFile: `${workspaceRoot}/nexartis-brand-labeler/assets/fonts/Inter-Bold.ttf`,
+    fontFile: `${workspaceRoot}/static/fonts/inter-700-normal.ttf`,
   });
 
   const server = Deno.serve(
