@@ -128,6 +128,26 @@ export function createMediaStudioMcpServer(options: {
 				title: z.string().optional(),
 				transitionType: z.enum(MEDIA_COMPILATION_TRANSITIONS).optional(),
 				transitionDuration: z.number().positive().optional(),
+				encoder: z.enum(['software-h264', 'mac-hardware-h264', 'prores']).optional(),
+				loudnessNormalize: z.boolean().optional(),
+				stationBug: z
+					.object({
+						filePath: z.string().min(1),
+						position: z.enum(['top-right', 'top-left', 'bottom-right', 'bottom-left']).optional(),
+						height: z.number().positive().optional()
+					})
+					.optional(),
+				audioTracks: z
+					.array(
+						z.object({
+							id: z.string().min(1),
+							filePath: z.string().min(1),
+							role: z.enum(['voiceover', 'music', 'sfx', 'ambience']),
+							volume: z.number().min(0).max(2).optional(),
+							duckMusic: z.boolean().optional()
+						})
+					)
+					.optional(),
 				segments: z
 					.array(
 						z.object({
@@ -166,25 +186,106 @@ export function createMediaStudioMcpServer(options: {
 			}),
 			(input) => options.application.mediaAssetAnalyze(input)
 		),
-		defineTool(
-			'media_master_publish',
-			'Publish an approved immutable master through RIC with Direction A SCID-first DID docs.',
-			z.object({
-				...mutationContext,
-				projectId: z.string().min(1).max(200),
-				compilationId: z.string().optional(),
-				contentTitle: z.string().optional(),
-				creatorDid: z.string().optional(),
-				format: z.string().optional(),
-				genre: z.string().optional(),
-				isPremiere: z.boolean().optional()
-			}),
-			(input) => options.application.mediaMasterPublish(input)
-		)
+			defineTool(
+				'media_master_publish',
+				'Publish an approved immutable master through RIC with Direction A SCID-first DID docs.',
+				z.object({
+					...mutationContext,
+					projectId: z.string().min(1).max(200),
+					compilationId: z.string().optional(),
+					contentTitle: z.string().optional(),
+					creatorDid: z.string().optional(),
+					format: z.string().optional(),
+					genre: z.string().optional(),
+					isPremiere: z.boolean().optional()
+				}),
+				(input) => options.application.mediaMasterPublish(input)
+			),
+			defineTool(
+				'showrunner_content_list',
+				'Query ingested and reviewed content items in Showrunner with status, genre, assignment, and search filters.',
+				z.object({
+					status: z
+						.enum(['draft', 'pending_review', 'approved', 'rejected', 'published', 'all'])
+						.optional(),
+					genre: z.string().optional(),
+					assignedTo: z.string().optional(),
+					searchQuery: z.string().optional(),
+					limit: z.number().int().positive().max(200).optional()
+				}),
+				(input) => options.application.showrunnerContentList(input)
+			),
+			defineTool(
+				'showrunner_download_batch',
+				'Queue a batch download of source or branded media files along with license and DID metadata bundles.',
+				z.object({
+					...mutationContext,
+					contentDids: z.array(z.string().min(1)).min(1),
+					kind: z.enum(['original', 'branded', 'preview', 'metadata_bundle']).optional(),
+					includeMetadataText: z.boolean().optional()
+				}),
+				(input) => options.application.showrunnerDownloadBatch(input)
+			),
+			defineTool(
+				'showrunner_team_manage',
+				'Inspect team members, reassign content submissions, or auto-distribute workload across reviewers.',
+				z.object({
+					...mutationContext,
+					action: z.enum(['list', 'assign', 'unassign', 'auto_distribute']),
+					contentDid: z.string().optional(),
+					memberId: z.string().optional(),
+					genreAffinity: z.boolean().optional()
+				}),
+				(input) => options.application.showrunnerTeamManage(input)
+			),
+			defineTool(
+				'showrunner_splitsheet_compute',
+				'Compute normalized W3C did:webvh royalty split sheets for compilation segments automatically (100% balanced, pro-rata or equal shares).',
+				z.object({
+					compilationTitle: z.string().optional(),
+					showrunnerFeePercent: z.number().min(0).max(100).optional(),
+					mode: z.enum(['pro-rata', 'equal']).optional(),
+					segments: z
+						.array(
+							z.object({
+								creatorDid: z.string().optional(),
+								creatorName: z.string().optional(),
+								creatorEmail: z.string().optional(),
+								durationSeconds: z.number().positive(),
+								title: z.string().optional()
+							})
+						)
+						.min(1)
+				}),
+				(input) => options.application.showrunnerSplitsheetCompute(input)
+			),
+			defineTool(
+				'showrunner_one_click_package',
+				'Execute 1-click end-to-end Showrunner package: smart mix styling, hardware/software render, automated split sheet calculation, and W3C did:webvh publishing receipt.',
+				z.object({
+					...mutationContext,
+					projectId: z.string().min(1).max(200),
+					title: z.string().min(1).max(200),
+					smartMixMode: z.enum([
+						'broadcast-prime',
+						'fast-teaser',
+						'ambient-flow',
+						'premiere-showcase'
+					]),
+					encoder: z.enum(['software-h264', 'mac-hardware-h264', 'prores']).optional(),
+					loudnessNormalize: z.boolean().optional(),
+					stationBugEnabled: z.boolean().optional(),
+					splitSheetMode: z
+						.enum(['pro-rata-duration', 'equal-shares', 'showrunner-curator-split'])
+						.optional(),
+					autoPublishRic: z.boolean().optional()
+				}),
+				(input) => options.application.showrunnerOneClickPackage(input)
+			)
 	];
 	const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
 	const server = new Server(
-		{ name: 'musicvideoshow-media-studio', version: '1.0.0' },
+		{ name: 'showrunner-media-studio', version: '1.0.0' },
 		{ capabilities: { tools: {} } }
 	);
 

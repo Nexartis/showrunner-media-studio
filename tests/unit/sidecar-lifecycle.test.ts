@@ -112,7 +112,7 @@ describe('sidecar lifecycle stop safety', () => {
 					MEDIA_STUDIO_SIDECAR_STATE_PATH: statePath,
 					MEDIA_STUDIO_SIDECAR_LOG_PATH: join(root, 'sidecar.log'),
 					MEDIA_STUDIO_PORT: '65530',
-					MEDIA_STUDIO_STARTUP_PROBE_ATTEMPTS: '2'
+					MEDIA_STUDIO_STARTUP_PROBE_ATTEMPTS: '8'
 				}
 			})
 		).rejects.toThrow('Sidecar did not become healthy');

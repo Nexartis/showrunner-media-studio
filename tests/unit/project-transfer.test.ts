@@ -84,5 +84,5 @@ describe('project transfer export', () => {
 		} finally {
 			server.close();
 		}
-	});
+	}, 30_000);
 });

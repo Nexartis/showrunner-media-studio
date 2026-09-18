@@ -242,6 +242,34 @@ export function createNativeCompilationRenderPort(
 			}
 
 			const inputs = plan.segments.map((segment) => safeInputPath(segment.filePath, sourceRoots));
+			let stationBugInputIdx: number | null = null;
+			if (plan.stationBug?.filePath) {
+				stationBugInputIdx = inputs.length;
+				inputs.push(safeInputPath(plan.stationBug.filePath, sourceRoots));
+			}
+
+			interface ResolvedAudioTrackInput {
+				id: string;
+				inputIdx: number;
+				role: string;
+				volume?: number;
+				duckMusic?: boolean;
+			}
+			const audioTrackInputs: ResolvedAudioTrackInput[] = [];
+			if (plan.audioTracks && plan.audioTracks.length > 0) {
+				for (const track of plan.audioTracks) {
+					const inputIdx = inputs.length;
+					inputs.push(safeInputPath(track.filePath, sourceRoots));
+					audioTrackInputs.push({
+						id: track.id,
+						inputIdx,
+						role: track.role,
+						volume: track.volume,
+						duckMusic: track.duckMusic
+					});
+				}
+			}
+
 			const work = `${destination}.work-${process.pid}-${randomUUID()}`;
 			mkdirSync(work, { recursive: true, mode: 0o700 });
 			try {
@@ -322,6 +350,68 @@ export function createNativeCompilationRenderPort(
 					compositeDuration += plan.segments[index].durationSeconds - transition.durationSeconds;
 				}
 
+				if (stationBugInputIdx !== null && plan.stationBug) {
+					const bugPos = plan.stationBug.position ?? 'top-right';
+					let overlayExpr = 'x=W-w-64:y=48';
+					if (bugPos === 'top-left') overlayExpr = 'x=64:y=48';
+					else if (bugPos === 'bottom-right') overlayExpr = 'x=W-w-64:y=H-h-48';
+					else if (bugPos === 'bottom-left') overlayExpr = 'x=64:y=H-h-48';
+					const bugHeight = plan.stationBug.height ?? 70;
+					filters.push(`[${stationBugInputIdx}:v]scale=-1:${bugHeight}[sbug]`);
+					filters.push(`[${video}][sbug]overlay=${overlayExpr}[vbug]`);
+					video = 'vbug';
+				}
+
+				if (audioTrackInputs.length > 0) {
+					let currentAudio = audio;
+					let trackCounter = 0;
+					for (const track of audioTrackInputs) {
+						const trackNormalized = `at_${track.id}`;
+						filters.push(
+							`[${track.inputIdx}:a]atrim=duration=${compositeDuration.toFixed(3)},asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[${trackNormalized}]`
+						);
+						if (track.duckMusic) {
+							const ducked = `aduck_${trackCounter}`;
+							const mixed = `amix_${trackCounter}`;
+							filters.push(
+								`[${currentAudio}][${trackNormalized}]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=300[${ducked}]`
+							);
+							filters.push(
+								`[${ducked}][${trackNormalized}]amix=inputs=2:weights=1 1[${mixed}]`
+							);
+							currentAudio = mixed;
+							trackCounter += 1;
+						} else {
+							const mixed = `amix_${trackCounter}`;
+							const vol = track.volume ?? 1;
+							filters.push(
+								`[${currentAudio}][${trackNormalized}]amix=inputs=2:weights=1 ${vol}[${mixed}]`
+							);
+							currentAudio = mixed;
+							trackCounter += 1;
+						}
+					}
+					audio = currentAudio;
+				}
+
+				if (plan.loudnessNormalize) {
+					filters.push(`[${audio}]loudnorm=I=-14:TP=-2:LRA=7[aloud]`);
+					audio = 'aloud';
+				}
+
+				const encoder = plan.encoder ?? 'software-h264';
+				let vcodecArgs: string[];
+				if (encoder === 'mac-hardware-h264' && process.platform === 'darwin') {
+					vcodecArgs = ['-c:v', 'h264_videotoolbox', '-b:v', '14M'];
+				} else if (encoder === 'prores') {
+					vcodecArgs =
+						process.platform === 'darwin'
+							? ['-c:v', 'prores_videotoolbox', '-profile:v', '3']
+							: ['-c:v', 'prores_aw', '-profile:v', '3'];
+				} else {
+					vcodecArgs = ['-c:v', 'libx264', '-preset', 'medium', '-crf', '18'];
+				}
+
 				const workOutput = join(work, 'output.mp4');
 				args.push(
 					'-filter_complex',
@@ -330,12 +420,7 @@ export function createNativeCompilationRenderPort(
 					`[${video}]`,
 					'-map',
 					`[${audio}]`,
-					'-c:v',
-					'libx264',
-					'-preset',
-					'medium',
-					'-crf',
-					'18',
+					...vcodecArgs,
 					'-c:a',
 					'aac',
 					'-b:a',

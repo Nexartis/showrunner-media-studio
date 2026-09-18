@@ -12,6 +12,13 @@
 	} from '$lib/review-queue/contracts';
 	import { Badge, Button } from '$lib/components/ui';
 
+	interface Props {
+		onNavigateStation?: (station: string) => void;
+		embedded?: boolean;
+	}
+
+	let { onNavigateStation, embedded = false }: Props = $props();
+
 	let items = $state<ReviewQueueItem[]>([]);
 	let selectedId = $state('');
 	let filter = $state<ReviewQueueFilter>('all');
@@ -191,18 +198,77 @@
 	/>
 </svelte:head>
 
-<main class="review-shell">
-	<header class="review-header">
-		<div>
-			<p class="eyebrow">AIMVS MEDIA STUDIO · ATTENTION QUEUE</p>
-			<h1>Processed candidate review</h1>
-			<p>
-				Compare the source with the finished master, preserve feedback history, and approve exact
-				bytes.
-			</p>
-		</div>
-		<a class="studio-link" href={resolve('/')}>Return to Studio</a>
-	</header>
+<main class="review-shell" class:embedded>
+	{#if !embedded}
+		<header class="review-header">
+			<div>
+				<p class="eyebrow">SHOWRUNNER MEDIA STUDIO · ATTENTION QUEUE</p>
+				<h1>Processed candidate review</h1>
+				<p>
+					Compare the source with the finished master, preserve feedback history, and approve exact
+					bytes.
+				</p>
+			</div>
+			<nav class="operator-nav-switcher" aria-label="Media Studio Views">
+				<button
+					type="button"
+					class="nav-switch-btn"
+					onclick={() =>
+						onNavigateStation
+							? onNavigateStation('command')
+							: (window.location.href = resolve('/'))}
+					title="Return to Showrunner Command Center"
+				>
+					🛰️ Showrunner
+				</button>
+				<button
+					type="button"
+					class="nav-switch-btn"
+					onclick={() =>
+						onNavigateStation
+							? onNavigateStation('compilation')
+							: (window.location.href = resolve('/studio/compilation'))}
+					title="Go to Compilation Workstation"
+				>
+					🎬 Compilation
+				</button>
+				<button
+					type="button"
+					class="nav-switch-btn"
+					onclick={() =>
+						onNavigateStation
+							? onNavigateStation('downloads')
+							: (window.location.href = `${resolve('/')}?station=downloads`)}
+					title="Go to Downloads Manager"
+				>
+					⬇️ Downloads
+				</button>
+				<button
+					type="button"
+					class="nav-switch-btn"
+					onclick={() =>
+						onNavigateStation
+							? onNavigateStation('team')
+							: (window.location.href = `${resolve('/')}?station=team`)}
+					title="Go to Team Management"
+				>
+					👥 Team
+				</button>
+				<button
+					type="button"
+					class="nav-switch-btn"
+					onclick={() =>
+						onNavigateStation
+							? onNavigateStation('splitsheets')
+							: (window.location.href = `${resolve('/')}?station=splitsheets`)}
+					title="Go to Split Sheets"
+				>
+					📜 Split Sheets
+				</button>
+				<span class="nav-switch-btn active" title="Current View: Media Review Queue">📋 Review Queue</span>
+			</nav>
+		</header>
+	{/if}
 
 	<section class="summary" aria-label="Queue summary">
 		<div><strong>{items.length}</strong><span>Candidates</span></div>
@@ -384,6 +450,12 @@
 		background:
 			radial-gradient(circle at 15% 0%, rgba(168, 255, 130, 0.1), transparent 30rem), #080a0f;
 	}
+	.review-shell.embedded {
+		min-height: auto;
+		padding: 1.25rem 1.75rem 3rem 1.75rem;
+		height: 100%;
+		overflow-y: auto;
+	}
 	.review-header,
 	.summary,
 	.review-workspace,
@@ -417,7 +489,6 @@
 		font-weight: 800;
 		letter-spacing: 0.15em;
 	}
-	.studio-link,
 	.revise-link {
 		border: 1px solid #454b57;
 		border-radius: 999px;

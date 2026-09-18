@@ -222,4 +222,92 @@ describe.skipIf(!ffmpegAvailable)('native MCP compilation renderer', () => {
 			code: 'compilation_artifact_incomplete'
 		});
 	}, 60_000);
+
+	it('renders a compilation with station bug, audio ducking, and loudness normalization', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'media-studio-native-compilation-'));
+		roots.push(root);
+		const inbox = join(root, 'inbox');
+		const artifacts = join(root, 'artifacts');
+		mkdirSync(inbox);
+		renderSource(join(inbox, 'one.mp4'), 'blue', 440);
+		renderSource(join(inbox, 'two.mp4'), 'green', 880);
+		// Create a test bug image
+		const bugPath = join(inbox, 'bug.png');
+		spawnSync('ffmpeg', [
+			'-nostdin',
+			'-f',
+			'lavfi',
+			'-i',
+			'color=c=red:size=40x40:rate=1:duration=1',
+			'-vframes',
+			'1',
+			'-y',
+			bugPath
+		]);
+		// Create a test voiceover audio file
+		const voicePath = join(inbox, 'voice.mp4');
+		renderSource(voicePath, 'black', 1200);
+
+		const renderer = createNativeCompilationRenderPort({
+			artifactRoot: artifacts,
+			sourceRoots: [inbox],
+			width: 320,
+			height: 180,
+			frameRate: 12,
+			timeoutMs: 30_000
+		});
+
+		const multiPlan: MediaCompilationRenderPlan = {
+			compilationId: `media-compilation-${'c'.repeat(32)}`,
+			projectId: 'project-one',
+			title: 'Multi-layer Master Cut',
+			transitionType: 'circlecrop',
+			transitionDurationSeconds: 0.5,
+			totalDurationSeconds: 3.5,
+			encoder: 'mac-hardware-h264',
+			loudnessNormalize: true,
+			stationBug: {
+				filePath: bugPath,
+				position: 'top-right',
+				height: 32
+			},
+			audioTracks: [
+				{
+					id: 'voice-1',
+					filePath: voicePath,
+					role: 'voiceover',
+					duckMusic: true
+				}
+			],
+			segments: [
+				{
+					index: 0,
+					id: 'one',
+					title: 'Segment 1',
+					creatorDid: 'did:example:one',
+					filePath: join(inbox, 'one.mp4'),
+					startTime: 0,
+					endTime: 2,
+					durationSeconds: 2,
+					transitionToNext: { type: 'circlecrop', durationSeconds: 0.5 }
+				},
+				{
+					index: 1,
+					id: 'two',
+					title: 'Segment 2',
+					creatorDid: 'did:example:two',
+					filePath: join(inbox, 'two.mp4'),
+					startTime: 1.5,
+					endTime: 3.5,
+					durationSeconds: 2
+				}
+			]
+		};
+
+		const artifact = await renderer.render(multiPlan);
+		expect(artifact.byteLength).toBeGreaterThan(0);
+		expect(artifact.sha256).toMatch(/^[0-9a-f]{64}$/);
+		const output = join(artifacts, 'compilations', multiPlan.compilationId, 'output.mp4');
+		expect(existsSync(output)).toBe(true);
+	}, 60_000);
 });
