@@ -96,26 +96,53 @@ fi
 BIN_DIR="$HOME/.local/bin"
 mkdir -p "$BIN_DIR"
 CLI_LAUNCHER="$BIN_DIR/showrunner-studio"
-cat << 'EOF' > "$CLI_LAUNCHER"
+cat << EOF > "$CLI_LAUNCHER"
 #!/usr/bin/env bash
 # Showrunner Media Studio CLI Launcher
 set -euo pipefail
 
+REPO_DIR="$REPO_ROOT"
 APP_PATH="/Applications/Showrunner-MediaStudio.app"
-if [ ! -d "$APP_PATH" ]; then
-    APP_PATH="$HOME/Applications/Showrunner-MediaStudio.app"
+if [ ! -d "\$APP_PATH" ]; then
+    APP_PATH="\$HOME/Applications/Showrunner-MediaStudio.app"
 fi
 
-if [ ! -d "$APP_PATH" ]; then
-    echo "Error: Showrunner-MediaStudio.app not found in /Applications or $HOME/Applications."
+if [ ! -d "\$APP_PATH" ]; then
+    echo "Error: Showrunner-MediaStudio.app not found in /Applications or \$HOME/Applications."
     echo "Please run: pnpm run desktop:install"
     exit 1
 fi
 
-if [ "${1:-}" != "" ]; then
-    open -a "$APP_PATH" --args "$@"
+# Command handlers
+if [ "\${1:-}" == "--status" ]; then
+    echo "=== Showrunner Media Studio Status ==="
+    echo "Desktop App: \$APP_PATH"
+    if [ -f "\$REPO_DIR/scripts/sidecar-lifecycle.mjs" ]; then
+        node "\$REPO_DIR/scripts/sidecar-lifecycle.mjs" status || true
+    fi
+    exit 0
+elif [ "\${1:-}" == "--stop" ]; then
+    pkill -f "Showrunner-MediaStudio" 2>/dev/null || true
+    pkill -f "laufey_webview" 2>/dev/null || true
+    if [ -f "\$REPO_DIR/scripts/sidecar-lifecycle.mjs" ]; then
+        node "\$REPO_DIR/scripts/sidecar-lifecycle.mjs" stop || true
+    fi
+    echo "Showrunner Media Studio and sidecar stopped."
+    exit 0
+fi
+
+# Ensure backend sidecar is running if repository is present
+if [ -f "\$REPO_DIR/scripts/sidecar-lifecycle.mjs" ]; then
+    if ! curl -s -m 1 "http://127.0.0.1:5176/api/health" >/dev/null 2>&1 && ! curl -s -m 1 "http://127.0.0.1:5173/" >/dev/null 2>&1; then
+        echo "[showrunner-studio] Starting Media Studio sidecar backend..."
+        node "\$REPO_DIR/scripts/sidecar-lifecycle.mjs" start || true
+    fi
+fi
+
+if [ "\${1:-}" != "" ]; then
+    open -a "\$APP_PATH" --args "\$@"
 else
-    open -a "$APP_PATH"
+    open -a "\$APP_PATH"
 fi
 EOF
 chmod +x "$CLI_LAUNCHER"

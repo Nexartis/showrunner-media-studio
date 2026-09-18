@@ -215,7 +215,10 @@
 		const fromUrl = readStationFromUrl();
 		if (fromUrl) {
 			currentStation = fromUrl;
-		} else if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('project')) {
+		} else if (
+			typeof window !== 'undefined' &&
+			new URLSearchParams(window.location.search).has('project')
+		) {
 			currentStation = 'studio';
 		} else {
 			currentStation = isValidStation(initialStation) ? initialStation : 'command';

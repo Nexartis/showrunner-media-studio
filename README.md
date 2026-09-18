@@ -48,3 +48,15 @@ labels, and an optional transition choice for each boundary. It returns the
 immutable artifact digest and replays the same artifact for the same identity.
 Publication into RIC and Showrunner remains a separate authority-gated step;
 the Studio never writes their databases or object stores directly.
+
+## Desktop Application & Installation
+
+The desktop workstation is powered by Deno Desktop Native with Apple Silicon
+VideoToolbox hardware acceleration and an embedded native reverse proxy (port 5180).
+
+- Build branding & app icons: `pnpm run build:icons`
+- Install desktop application: `pnpm run desktop:install`
+- Launch via CLI: `showrunner-studio` (installed to `~/.local/bin/showrunner-studio`)
+- Supported protocol schemes: `showrunner://` and `aimvs://`
+- Uninstall desktop application: `pnpm run desktop:uninstall` (add `--purge` to clear runtime caches)
+- Native desktop test suite: `pnpm run test:desktop`

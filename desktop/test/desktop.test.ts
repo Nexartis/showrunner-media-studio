@@ -46,3 +46,51 @@ Deno.test("executeNativeCompilation refuses empty segments with classified error
   assertEquals(res.ok, false);
   assertEquals(res.error, "no_segments_provided");
 });
+
+Deno.test("desktop server serves branded launchpad HTML when backend is offline", async () => {
+  const handler = createDesktopHandler({
+    studioOrigin: "http://127.0.0.1:59998",
+  });
+  const res = await handler(new Request("http://127.0.0.1:5180/"));
+  assertEquals(res.status, 200);
+  const text = await res.text();
+  assert(text.includes("SHOWRUNNER MEDIA STUDIO"));
+  assert(text.includes("Attempting auto-reconnection"));
+});
+
+Deno.test("desktop server returns 503 JSON for /api requests when backend is offline", async () => {
+  const handler = createDesktopHandler({
+    studioOrigin: "http://127.0.0.1:59998",
+  });
+  const res = await handler(new Request("http://127.0.0.1:5180/api/projects"));
+  assertEquals(res.status, 503);
+  const data = await res.json();
+  assertEquals(data.ok, false);
+  assertEquals(data.error, "studio_backend_offline");
+});
+
+Deno.test("desktop server handles showrunner:// and aimvs:// protocol deep links", async () => {
+  const handler = createDesktopHandler({
+    studioOrigin: "http://127.0.0.1:5173",
+  });
+  const res = await handler(
+    new Request("http://127.0.0.1:5180/open?url=showrunner://compilation"),
+  );
+  assertEquals(res.status, 302);
+  const loc = res.headers.get("location");
+  assert(loc !== null);
+  assert(loc?.includes("station=compilation"));
+});
+
+Deno.test("desktop server serves static assets directly from workspaceRoot", async () => {
+  const workspaceRoot = Deno.cwd().endsWith("/desktop")
+    ? Deno.cwd().replace(/\/desktop$/, "")
+    : Deno.cwd();
+  const handler = createDesktopHandler({
+    studioOrigin: "http://127.0.0.1:59998",
+    workspaceRoot,
+  });
+  const res = await handler(new Request("http://127.0.0.1:5180/favicon.png"));
+  assertEquals(res.status, 200);
+  assertEquals(res.headers.get("content-type"), "image/png");
+});

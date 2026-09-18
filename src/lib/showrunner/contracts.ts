@@ -113,7 +113,7 @@ export interface ShowrunnerOneClickPackageResult {
 
 /**
  * Automatically computes normalized split sheet allocations for a compilation.
- * 
+ *
  * Rules:
  * 1. Allocations sum to exactly 100%.
  * 2. Deduplicates contributing creators across multiple segments by creatorDid / creatorEmail.
@@ -235,9 +235,8 @@ export function computeCompilationSplitSheet(
 	const pool = atLeastOne ? distributablePercent - n : distributablePercent;
 
 	const rawShares = uniqueCreators.map((creator, i) => {
-		const ratio = mode === 'equal'
-			? 1 / n
-			: creator.totalDuration / Math.max(0.1, grandTotalDuration);
+		const ratio =
+			mode === 'equal' ? 1 / n : creator.totalDuration / Math.max(0.1, grandTotalDuration);
 		const exact = ratio * pool;
 		const floor = Math.floor(exact);
 		return {
@@ -251,8 +250,8 @@ export function computeCompilationSplitSheet(
 		};
 	});
 
-	let allocatedSum = rawShares.reduce((s, r) => s + r.allocated, 0);
-	let deficit = distributablePercent - allocatedSum;
+	const allocatedSum = rawShares.reduce((s, r) => s + r.allocated, 0);
+	const deficit = distributablePercent - allocatedSum;
 
 	if (deficit > 0) {
 		// Distribute remainder +1 to highest fractional parts
@@ -303,7 +302,8 @@ export function computeCompilationSplitSheet(
 }
 
 function hashStringToHex(str: string): string {
-	let h1 = 0xdeadbeef, h2 = 0x41c64e6d;
+	let h1 = 0xdeadbeef,
+		h2 = 0x41c64e6d;
 	for (let i = 0, ch; i < str.length; i++) {
 		ch = str.charCodeAt(i);
 		h1 = Math.imul(h1 ^ ch, 2654435761);
@@ -337,10 +337,11 @@ export function mintCompilationDidDocuments(
 } {
 	const registryDomain = options.registryDomain || 'prod.ocmeregistry.com';
 	const scid = options.sha256 ? options.sha256.slice(0, 16) : hashStringToHex(compilationId);
-	const slug = title
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, '-')
-		.replace(/^-|-$/g, '') || 'compilation-master';
+	const slug =
+		title
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, '-')
+			.replace(/^-|-$/g, '') || 'compilation-master';
 
 	return {
 		contentDid: `did:webvh:${scid}:${registryDomain}:content:${slug}`,
