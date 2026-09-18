@@ -281,6 +281,72 @@ export function createMediaStudioMcpServer(options: {
 					autoPublishRic: z.boolean().optional()
 				}),
 				(input) => options.application.showrunnerOneClickPackage(input)
+			),
+			defineTool(
+				'c2pa_manifest_build',
+				'Build a C2PA dual-binding manifest for a media asset with cryptographic hard and soft bindings.',
+				z.object({
+					assetLocator: z.string().min(1),
+					assetBytesBase64: z.string().min(1).optional(),
+					filePath: z.string().min(1).optional(),
+					manifestBoxUuid: z.string().optional(),
+					softBinding: z.object({
+						resolutionUri: z.string().min(1),
+						algorithm: z.string().min(1),
+						value: z.string().min(1)
+					}),
+					claimGenerator: z.string().min(1),
+					createdAt: z.string().min(1).optional(),
+					title: z.string().optional()
+				}),
+				async (input) => {
+					let assetBytes: Uint8Array;
+					if (input.assetBytesBase64) {
+						assetBytes = Uint8Array.from(Buffer.from(input.assetBytesBase64, 'base64'));
+					} else if (input.filePath) {
+						const { readFileSync } = await import('node:fs');
+						assetBytes = Uint8Array.from(readFileSync(input.filePath));
+					} else {
+						throw new MediaStudioMcpError(
+							'invalid_request',
+							'Either assetBytesBase64 or filePath is required'
+						);
+					}
+					let manifestBoxUuid: Uint8Array | undefined;
+					if (input.manifestBoxUuid) {
+						const cleaned = input.manifestBoxUuid.replace(/-/g, '');
+						if (/^[0-9a-fA-F]{32}$/.test(cleaned)) {
+							manifestBoxUuid = Uint8Array.from(Buffer.from(cleaned, 'hex'));
+						} else {
+							manifestBoxUuid = Uint8Array.from(Buffer.from(input.manifestBoxUuid, 'base64'));
+						}
+					}
+					const result = await options.application.c2paManifestBuild({
+						assetLocator: input.assetLocator,
+						assetBytes,
+						manifestBoxUuid,
+						softBinding: input.softBinding,
+						claimGenerator: input.claimGenerator,
+						createdAt: input.createdAt ?? new Date().toISOString(),
+						title: input.title
+					});
+					return {
+						...result,
+						claimCborBase64: Buffer.from(result.claimCbor).toString('base64')
+					};
+				}
+			),
+			defineTool(
+				'mert_audio_fingerprint_extract',
+				'Prepare an off-edge MERT neural audio fingerprint extraction request with pinned model and pooling configuration.',
+				z.object({
+					assetLocator: z.string().min(1),
+					sampleRateHz: z.number().int().positive().optional(),
+					windowSeconds: z.number().positive().optional(),
+					hopFraction: z.number().positive().max(1).optional(),
+					pooling: z.enum(['mean', 'max', 'cls']).optional()
+				}),
+				(input) => options.application.mertAudioExtractionPrepare(input)
 			)
 	];
 	const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));

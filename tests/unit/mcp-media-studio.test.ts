@@ -938,4 +938,77 @@ describe('Media Studio MCP application', () => {
 		});
 		store.close();
 	});
+
+	it('registers and invokes c2pa_manifest_build and mert_audio_fingerprint_extract MCP tools', async () => {
+		const { application, store } = harness();
+		const server = createMediaStudioMcpServer({ application, sourceSha });
+		const client = new Client({ name: 'media-studio-c2pa-mert-test', version: '1.0.0' });
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+		const toolsList = await client.listTools();
+		const toolNames = toolsList.tools.map((t) => t.name);
+		expect(toolNames).toContain('c2pa_manifest_build');
+		expect(toolNames).toContain('mert_audio_fingerprint_extract');
+
+		// Invoke mert_audio_fingerprint_extract
+		const mertResult = CallToolResultSchema.parse(
+			await client.callTool({
+				name: 'mert_audio_fingerprint_extract',
+				arguments: { assetLocator: 'media://sha256/test-locator' }
+			})
+		);
+		expect(mertResult.isError).toBeFalsy();
+		const mertPayload = JSON.parse(
+			mertResult.content[0]?.type === 'text' ? mertResult.content[0].text : '{}'
+		);
+		expect(mertPayload).toMatchObject({
+			ok: true,
+			sourceSha,
+			schemaVersion: 'mert-extraction/v1',
+			assetLocator: 'media://sha256/test-locator',
+			sampleRateHz: 24000,
+			model: 'm-a-p/MERT-v1-95M'
+		});
+
+		// Invoke c2pa_manifest_build with a synthetic asset
+		const ftypBox = new Uint8Array([0, 0, 0, 16, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0]);
+		const mdatBox = new Uint8Array([0, 0, 0, 16, 0x6d, 0x64, 0x61, 0x74, 1, 2, 3, 4, 5, 6, 7, 8]);
+		const dummyAsset = new Uint8Array(ftypBox.length + mdatBox.length);
+		dummyAsset.set(ftypBox, 0);
+		dummyAsset.set(mdatBox, ftypBox.length);
+
+		const c2paResult = CallToolResultSchema.parse(
+			await client.callTool({
+				name: 'c2pa_manifest_build',
+				arguments: {
+					assetLocator: 'media://sha256/test-asset',
+					assetBytesBase64: Buffer.from(dummyAsset).toString('base64'),
+					softBinding: {
+						resolutionUri: 'https://dev.ocmeregistry.com/api/v1/provenance/resolve',
+						algorithm: 'mert-256',
+						value: 'mert:dummy'
+					},
+					claimGenerator: 'TestStudio/1.0',
+					title: 'Test C2PA Asset'
+				}
+			})
+		);
+		expect(c2paResult.isError).toBeFalsy();
+		const c2paPayload = JSON.parse(
+			c2paResult.content[0]?.type === 'text' ? c2paResult.content[0].text : '{}'
+		);
+		expect(c2paPayload).toMatchObject({
+			ok: true,
+			sourceSha,
+			claim: expect.objectContaining({
+				claim_generator: 'TestStudio/1.0'
+			}),
+			claimDigest: expect.stringMatching(/^[0-9a-f]{64}$/)
+		});
+
+		await client.close();
+		await server.close();
+		store.close();
+	});
 });

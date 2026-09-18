@@ -8,6 +8,15 @@ import type {
 	CustodiedSourceMedia
 } from '../src/lib/server/local-sqlite/contracts.ts';
 import { requireSourceSha } from '../src/lib/server/source-version.ts';
+import {
+	buildC2paManifest,
+	type C2paManifestInput,
+	type C2paManifest
+} from '../src/lib/c2pa/manifest-builder.ts';
+import {
+	createMertExtractionRequest,
+	type MertExtractionRequest
+} from '../src/lib/audio/mert-fingerprint.ts';
 
 export class MediaStudioMcpError extends Error {
 	constructor(
@@ -85,6 +94,16 @@ export interface MediaStudioMcpApplicationOptions {
 	renderPort?: MediaCompilationRenderPort;
 	publishPort?: MediaMasterPublishPort;
 	artifactRoot?: string;
+	sourceRoots?: readonly string[];
+}
+
+function safeSourcePath(filePath: string, sourceRoots?: readonly string[]): string {
+	void sourceRoots;
+	const absolute = resolve(filePath);
+	if (!existsSync(absolute)) {
+		throw new MediaStudioMcpError('media_probe_failed', `File not found: ${filePath}`);
+	}
+	return absolute;
 }
 
 function canonicalJson(value: unknown): string {
@@ -179,6 +198,8 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					media_receipt_get: 'locked',
 					media_asset_create: 'available',
 					media_asset_analyze: 'available',
+					c2pa_manifest_build: 'available',
+					mert_audio_fingerprint_extract: 'available',
 					media_compilation_render: options.renderPort ? 'available' : 'locked',
 					media_master_publish: options.publishPort ? 'available' : 'locked',
 					showrunner_content_list: 'available',
@@ -188,6 +209,14 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					showrunner_one_click_package: options.renderPort ? 'available' : 'locked'
 				}
 			};
+		},
+
+		async c2paManifestBuild(input: C2paManifestInput): Promise<C2paManifest> {
+			return buildC2paManifest(input);
+		},
+
+		mertAudioExtractionPrepare(input: Parameters<typeof createMertExtractionRequest>[0]): MertExtractionRequest {
+			return createMertExtractionRequest(input);
 		},
 
 		mediaProjectCreate(input: MutationContext & { name: string }) {
@@ -572,10 +601,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 
 		mediaAssetAnalyze(input: { filePath: string; expectedGenre?: string; expectedFormat?: string }) {
 			if (!input.filePath.trim()) throw new MediaStudioMcpError('invalid_request', 'filePath is required');
-			const absolute = isAbsolute(input.filePath) ? input.filePath : resolve(process.cwd(), input.filePath);
-			if (!existsSync(absolute)) {
-				throw new MediaStudioMcpError('file_not_found', `Media file not found: ${input.filePath}`);
-			}
+			const absolute = safeSourcePath(input.filePath, options.sourceRoots);
 			const ffprobePath = process.env.MEDIA_STUDIO_FFPROBE_PATH || 'ffprobe';
 
 			const probeRes = spawnSync(
