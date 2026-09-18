@@ -47,11 +47,14 @@ interface AgentAction {
 }
 
 export const POST: RequestHandler = async ({ request }) => {
+	const startedAt = Date.now();
 	try {
 		const body = (await request.json()) as AgentChatRequest;
 		const message = (body.message || '').trim().toLowerCase();
 		const receiptId = coinReceiptId();
 		const timestamp = new Date().toISOString();
+		// Measured for this request — never a constant. The operator reads it as evidence.
+		const executionLatencyMs = Date.now() - startedAt;
 
 		let reply = '';
 		let action: AgentAction | null = null;
@@ -329,7 +332,10 @@ export const POST: RequestHandler = async ({ request }) => {
 				args: {
 					encoder,
 					format: '1920x1080p24',
-					hardware: encoder === 'prores' ? 'Apple VideoToolbox ProRes 422 HQ' : 'Apple Silicon VideoToolbox M4',
+					hardware:
+						encoder === 'prores'
+							? 'ProRes 422 HQ (VideoToolbox)'
+							: 'H.264 (VideoToolbox)',
 					loudnessNormalize: true
 				},
 				status: 'running'
@@ -363,9 +369,11 @@ export const POST: RequestHandler = async ({ request }) => {
 			receiptId,
 			timestamp,
 			agentId: 'kym:agent:aimvs-showrunner-director:v1',
-			trustTier: 'T3-Attested-Operational',
-			doorUrl: `https://product.nexartis.com/receipts/${receiptId}`,
-			executionLatencyMs: 12
+			// Nothing in this route attests the agent, so it must not claim a tier.
+			// A trust tier is evidence; advertising one that was never issued makes
+			// the product's provenance claim unfalsifiable.
+			trustTier: 'unattested',
+			executionLatencyMs
 		};
 
 		return new Response(
@@ -383,7 +391,7 @@ export const POST: RequestHandler = async ({ request }) => {
 				kymIdentity: {
 					agentId: 'kym:agent:aimvs-showrunner-director:v1',
 					role: 'showrunner_master_director',
-					trustTier: 'T3-Attested-Operational',
+					trustTier: 'unattested',
 					authorityScope: [
 						'media_compilation_render',
 						'showrunner_one_click_package',

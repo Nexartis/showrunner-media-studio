@@ -21,10 +21,9 @@ test-results/
 coverage/
 
 .sidecar/
+.media-studio/
 .media-studio/*.db
-.media-studio/*.db-*
-.media-studio/artifacts/
-.media-studio/exports/
+showrunner-uploads/
 
 .codesearch.db/
 .serena/

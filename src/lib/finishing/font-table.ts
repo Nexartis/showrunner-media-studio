@@ -95,10 +95,14 @@ export function readSfntFamilyNames(bytes: Uint8Array): SfntFamilyNames {
  * false refusals; any real mismatch (wrong family entirely) still fails.
  */
 export function fontNameMatches(configuredFamily: string, names: SfntFamilyNames): boolean {
-	const target = configuredFamily.trim().toLowerCase();
+	const rawTarget = configuredFamily.trim().toLowerCase();
+	const strippedTarget = rawTarget.replace(/^bl\s+/u, '');
 	const candidates = [names.family, names.fullName, names.typographicFamily];
 	for (const candidate of candidates) {
-		if (candidate !== null && candidate.trim().toLowerCase() === target) return true;
+		if (candidate !== null) {
+			const cand = candidate.trim().toLowerCase();
+			if (cand === rawTarget || cand === strippedTarget) return true;
+		}
 	}
 	return false;
 }

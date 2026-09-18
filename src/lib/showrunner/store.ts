@@ -55,7 +55,7 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 		assignedTo: 'tm-1',
 		thumbnailUrl: '/static/assets/ai-logo-coral.png',
 		previewUrl: '/api/local/intake/source/stream?path=variations/variation-1-exact-match-zarthion.mp4',
-		sourceFilePath: '../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-1-exact-match-zarthion.mp4',
+		sourceFilePath: '.media-studio/intake/variations/variation-1-exact-match-zarthion.mp4',
 		splitSheet: {
 			allocations: [
 				{
@@ -90,7 +90,7 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 		assignedTo: 'tm-2',
 		thumbnailUrl: '/static/assets/ai-logo-coral.png',
 		previewUrl: '/api/local/intake/source/stream?path=variations/variation-2-clarity-two-tone-drippy.mp4',
-		sourceFilePath: '../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-2-clarity-two-tone-drippy.mp4',
+		sourceFilePath: '.media-studio/intake/variations/variation-2-clarity-two-tone-drippy.mp4',
 		splitSheet: {
 			allocations: [
 				{
@@ -118,42 +118,42 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 		assignedTo: 'tm-3',
 		thumbnailUrl: '/static/assets/ai-logo-coral.png',
 		previewUrl: '/api/local/intake/source/stream?path=variations/variation-3-soft-vignette-saints.mp4',
-		sourceFilePath: '../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-3-soft-vignette-saints.mp4',
+		sourceFilePath: '.media-studio/intake/variations/variation-3-soft-vignette-saints.mp4',
 		splitSheet: {
 			allocations: [
 				{
-					creatorEmail: 'sage@saintsofthesage.band',
-					creatorName: 'Saints Of The Sage',
-					creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:saints-of-the-sage',
-					percentage: 60,
+					creatorEmail: 'allthesaints@neoncross.audio',
+					creatorName: 'All The Saints',
+					creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:allthesaints',
+					percentage: 90,
 					role: 'primary'
 				},
 				{
-					creatorEmail: 'animator@saintsofthesage.band',
-					creatorName: 'Sage Art Studio',
+					creatorEmail: 'producer@neoncross.audio',
+					creatorName: 'Neon Cross Mastering',
 					creatorDid: null,
-					percentage: 40,
+					percentage: 10,
 					role: 'collaborator'
 				}
 			]
 		},
-		createdAt: '2026-09-17T04:10:00.000Z'
+		createdAt: '2026-09-17T03:50:00.000Z'
 	},
 	{
-		contentDid: 'did:webvh:scid004horizon:prod.ocmeregistry.com:content:horizon-unwritten',
-		mediaDid: 'did:webvh:scid004horizon:prod.ocmeregistry.com:media:horizon-unwritten',
-		title: 'Horizon Unwritten',
+		contentDid: 'did:webvh:scid004horizon:prod.ocmeregistry.com:content:horizon',
+		mediaDid: 'did:webvh:scid004horizon:prod.ocmeregistry.com:media:horizon',
+		title: 'Neon Horizon',
 		creatorName: 'MindAltMusic',
 		creatorEmail: 'connect@mindaltmusic.com',
 		creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:mindaltmusic',
 		durationSeconds: 165,
-		genre: 'Electronic / Ambient',
+		genre: 'Synthpop / Ambient',
 		format: 'music_video',
 		status: 'approved',
-		assignedTo: 'tm-1',
+		assignedTo: 'tm-2',
 		thumbnailUrl: '/static/assets/ai-logo-coral.png',
 		previewUrl: '/api/local/intake/source/stream?path=variations/variation-4-studio-metadata-horizon.mp4',
-		sourceFilePath: '../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-4-studio-metadata-horizon.mp4',
+		sourceFilePath: '.media-studio/intake/variations/variation-4-studio-metadata-horizon.mp4',
 		splitSheet: {
 			allocations: [
 				{
@@ -181,7 +181,7 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 		assignedTo: null,
 		thumbnailUrl: '/static/assets/ai-logo-coral.png',
 		previewUrl: '/api/local/intake/source/stream?path=variations/variation-5-broadcast-dynamic-revolting.mp4',
-		sourceFilePath: '../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-5-broadcast-dynamic-revolting.mp4',
+		sourceFilePath: '.media-studio/intake/variations/variation-5-broadcast-dynamic-revolting.mp4',
 		splitSheet: {
 			allocations: [
 				{
@@ -214,9 +214,8 @@ export const INITIAL_DOWNLOAD_QUEUE: ShowrunnerDownloadQueueItem[] = [
 		kind: 'original',
 		status: 'completed',
 		progressPercent: 100,
-		localPath: '/Users/aimvc-base-station/NEXARTIS/AIMVC-BaseStation/_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-1-exact-match-zarthion.mp4',
-		byteLength: 28419200,
-		sha256: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08'
+		localPath: '.media-studio/downloads/the-explorer-of-zarthion.mp4',
+		byteLength: 28419200
 	},
 	{
 		id: 'dl-2',
@@ -227,8 +226,7 @@ export const INITIAL_DOWNLOAD_QUEUE: ShowrunnerDownloadQueueItem[] = [
 		kind: 'branded',
 		status: 'completed',
 		progressPercent: 100,
-		localPath: '/Users/aimvc-base-station/NEXARTIS/AIMVC-BaseStation/_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-2-clarity-two-tone-drippy.mp4',
-		byteLength: 21950400,
-		sha256: '5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8'
+		localPath: '.media-studio/downloads/drippy.mp4',
+		byteLength: 21950400
 	}
 ];

@@ -93,7 +93,7 @@ export function createShowFinishingProfile(input: {
 	profile.name = `AIMVS ${label}`;
 	profile.output = {
 		...profile.output!,
-		metadataComment: `Finished by AIMVS Media Studio — ${label}`
+		metadataComment: `Finished by Showrunner Media Studio — ${label}`
 	};
 	const overlays: FinishingOverlay[] = [];
 	if (input.logoAssetId) {

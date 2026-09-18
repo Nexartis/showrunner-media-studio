@@ -6,14 +6,46 @@
 
 ## What this repo is
 
-- <one line: purpose>. Owner: <product owner>. Lifecycle: <experimental|production|deprecated>.
+- The local-first CubiCube production sidecar and broadcast compilation
+  workstation for The AI Music Video Show (AIMVS). It takes a rights-cleared
+  creative brief to an approved, broadcast-ready master with durable cost,
+  provenance, QC, and approval evidence.
+- Product owner: `tony-nexartis`. Lifecycle: `production` (`we_own_prod: true`).
+- Boundary: the Studio owns creative projects, generation requests, candidate
+  versions, local media custody, finishing, review and execution receipts. It
+  does **not** own identity, Registry content truth, Showrunner programming,
+  BroadcastCubi schedules, Kraken membership or playback evidence. The approved
+  handoff is `Media Studio → RIC/Registry → Showrunner Assets → HLS → BroadcastCubi`.
+- Surfaces: SvelteKit web app + four Workers (`wrangler{,.generation,.assets,.quality}.jsonc`;
+  the quality Worker is container-image based and needs Docker to deploy locally)
+  + an MCP control plane (`pnpm mcp`) + a Deno desktop sidecar (`desktop/`).
 
 ## Commands (non-inferable)
 
-- install: `<command>`
-- test:unit: `<command>`
-- test:e2e: `<command>`
-- validate: `<command>`
+- install: `pnpm install --frozen-lockfile`
+- test:unit: `pnpm run test:unit`
+- test:e2e: `pnpm run test:e2e`
+- validate: `pnpm run validate`
+- local doctor: `pnpm run doctor:local` (needs the dev server up on 5173 or 5176)
+
+## Non-obvious contracts
+
+- **Design tokens are law.** `src/lib/styles/tokens.css` is the only palette and
+  shape vocabulary; operator surfaces must not add raw hex. `node scripts/design-token-gate.mjs`
+  pins the current per-component raw-hex count and refuses any increase.
+- **Station nav chrome lives once**, in `src/app.css` (`.operator-nav-switcher` /
+  `.nav-switch-btn`). Never redefine those classes inside a component — a scoped
+  override re-fragments the palette so the same control looks different per station.
+- **Media containment is one boundary.** `src/lib/server/media-boundary.ts` defines
+  which files the sidecar may read or write. Intake roots come from
+  `MEDIA_STUDIO_SOURCE_ROOTS_JSON` (absolute paths). Without a configured root,
+  rendering stays visibly locked rather than falling back to a broad path.
+- **Never claim evidence the code did not produce.** No fabricated receipts, trust
+  tiers, latency figures or "verified"/"live" badges over static data. A trust
+  badge must read a real field; a "queued" action must not render as "done".
+- **Fonts:** the UI `Inter` face is `static/fonts/fonts-ui.css`; the burned-in
+  caption/overlay catalog is `static/fonts/fonts.css` (`BL <Family>`). Both must be
+  linked from `src/app.html` or the finishing preview will not match the render.
 
 ## License
 
@@ -27,4 +59,5 @@
 
 ## Pointers
 
-- Docs: `docs/` · Decisions: `docs/adr/` (or the workspace ADR log)
+- Docs: `docs/` · Decisions: `docs/decisions/` · Architecture: `docs/architecture/media-studio-2.0.md`
+- Readme contract: `README.md` (runtime origins, MCP env, product boundary)

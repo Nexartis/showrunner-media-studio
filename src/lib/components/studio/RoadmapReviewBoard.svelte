@@ -348,7 +348,11 @@
 				type="button"
 				class="action-btn primary"
 				onclick={() => {
-					showToast('Attested roadmap audit: 16 milestones verified against system architecture canon');
+					// A local board summary. Attestation is a signed platform act and
+					// this button does not perform one, so it must not say it did.
+					showToast(
+						`Board review: ${totalMilestones} milestones across 4 horizons · ${shippedCount} shipped`
+					);
 				}}
 			>
 				<span class="btn-icon">🛡️</span>

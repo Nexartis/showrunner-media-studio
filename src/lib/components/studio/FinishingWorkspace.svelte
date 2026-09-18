@@ -1,9 +1,12 @@
 <script lang="ts">
 	import {
+		FONT_FAMILIES,
+		FONT_WEIGHTS,
 		SAFE_AREA_GUIDES,
 		SHOW_FINISHING_PRESETS,
 		createShowFinishingProfile,
 		finishingOverlayText,
+		fontCssFamily,
 		normalizeFinishingProfile,
 		resolveOverlayTiming,
 		safeAreaGuide,
@@ -265,7 +268,7 @@
 						>
 							{#if overlay.kind === 'text'}
 								<span
-									style={`font-family:${overlay.fontFamily};font-size:${Math.max(11, overlay.fontSizePixels / 3)}px;color:${overlay.color};font-weight:${overlay.fontWeight};text-align:${overlay.align}`}
+									style={`font-family:${fontCssFamily(overlay.fontFamily)};font-size:${Math.max(11, overlay.fontSizePixels / 3)}px;color:${overlay.color};font-weight:${overlay.fontWeight};text-align:${overlay.align}`}
 									>{finishingOverlayText(overlay)}</span
 								>
 							{:else if logoPreview(overlay.assetId)}
@@ -451,6 +454,33 @@
 												if (item.kind === 'text') item.color = event.currentTarget.value;
 											})}
 									/></label
+								>
+								<label
+									>Font<select
+										value={overlay.fontFamily}
+										onchange={(event) =>
+											updateOverlay(overlay.id, (item) => {
+												if (item.kind === 'text') item.fontFamily = event.currentTarget.value;
+											})}
+									>
+										{#each FONT_FAMILIES as font (font.id)}
+											<option value={font.label}>{font.label}</option>
+										{/each}
+									</select></label
+								>
+								<label
+									>Weight<select
+										value={overlay.fontWeight}
+										onchange={(event) =>
+											updateOverlay(overlay.id, (item) => {
+												if (item.kind === 'text')
+													item.fontWeight = Number(event.currentTarget.value) as 400 | 700;
+											})}
+									>
+										{#each FONT_WEIGHTS as weight (weight.value)}
+											<option value={weight.value}>{weight.label}</option>
+										{/each}
+									</select></label
 								>
 							{/if}
 							<label
@@ -661,10 +691,10 @@
 <style>
 	.finishing-workspace {
 		border: 1px solid rgba(160, 128, 255, 0.22);
-		border-radius: 22px;
+		border-radius: var(--radius-2xl);
 		padding: 1.25rem;
 		background: rgba(15, 12, 29, 0.72);
-		color: #f6f3ff;
+		color: var(--color-text-primary);
 	}
 	.finishing-heading,
 	.control-row,
@@ -676,21 +706,21 @@
 		align-items: center;
 	}
 	.finishing-heading span {
-		color: #a98cff;
-		font-size: 0.7rem;
-		font-weight: 800;
-		letter-spacing: 0.14em;
+		color: var(--color-brand-accent);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-bold);
+		letter-spacing: var(--tracking-wide);
 	}
 	.finishing-heading h2 {
 		margin: 0.2rem 0;
-		font-size: 1.2rem;
+		font-size: var(--text-lg);
 	}
 	.finishing-heading p,
 	.guide-note,
 	.capability-note {
 		margin: 0;
-		color: #b9b2c9;
-		font-size: 0.78rem;
+		color: var(--color-text-secondary);
+		font-size: var(--text-xs);
 	}
 	.finishing-grid {
 		display: grid;
@@ -701,8 +731,8 @@
 	.finishing-preview {
 		position: relative;
 		overflow: hidden;
-		border-radius: 15px;
-		background: radial-gradient(circle at 50% 45%, #6e35b9 0, #241343 30%, #08070c 72%);
+		border-radius: var(--radius-xl);
+		background: radial-gradient(circle at 50% 45%, var(--color-brand-primary) 0, var(--color-surface-sunken) 40%, var(--color-surface-bg) 75%);
 		max-height: 430px;
 		margin-inline: auto;
 		width: 100%;
@@ -711,12 +741,12 @@
 		position: absolute;
 		inset: 18%;
 		border: 1px solid rgba(191, 157, 255, 0.34);
-		border-radius: 50%;
+		border-radius: var(--radius-full);
 		box-shadow: 0 0 70px rgba(137, 70, 255, 0.35);
 	}
 	.safe-area {
 		position: absolute;
-		border: 1px dashed #f5b83d;
+		border: 1px dashed var(--color-status-warn);
 		pointer-events: none;
 	}
 	.overlay {
@@ -753,9 +783,9 @@
 		inset: auto 0.65rem 0.5rem;
 		display: flex;
 		justify-content: space-between;
-		color: #cfc7db;
-		font-size: 0.62rem;
-		letter-spacing: 0.06em;
+		color: var(--color-text-secondary);
+		font-size: var(--text-2xs);
+		letter-spacing: var(--tracking-wide);
 	}
 	.timeline {
 		display: grid;
@@ -763,7 +793,7 @@
 		align-items: center;
 		gap: 0.7rem;
 		margin-top: 0.65rem;
-		font-size: 0.72rem;
+		font-size: var(--text-xs);
 	}
 	.timeline input {
 		width: 100%;
@@ -785,8 +815,8 @@
 		display: grid;
 		gap: 0.3rem;
 		flex: 1;
-		color: #c8c1d5;
-		font-size: 0.72rem;
+		color: var(--color-text-secondary);
+		font-size: var(--text-xs);
 		min-width: 120px;
 	}
 	select,
@@ -794,22 +824,22 @@
 	.layer-fields input:not([type='range']) {
 		width: 100%;
 		box-sizing: border-box;
-		border: 1px solid rgba(255, 255, 255, 0.14);
-		border-radius: 8px;
-		background: #15111f;
-		color: #f8f5ff;
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-card);
+		color: var(--color-text-primary);
 		padding: 0.55rem;
 	}
 	button {
 		border: 1px solid rgba(178, 142, 255, 0.35);
-		border-radius: 9px;
+		border-radius: var(--radius-md);
 		padding: 0.5rem 0.7rem;
 		background: rgba(124, 77, 255, 0.14);
-		color: #eee8ff;
+		color: var(--color-text-primary);
 		cursor: pointer;
 	}
 	button:hover {
-		border-color: #aa84ff;
+		border-color: var(--color-brand-accent);
 	}
 	.action-row {
 		justify-content: flex-start;
@@ -822,20 +852,20 @@
 		align-items: end;
 		padding: 0.75rem;
 		border: 1px solid rgba(169, 140, 255, 0.22);
-		border-radius: 11px;
+		border-radius: var(--radius-lg);
 		background: rgba(124, 77, 255, 0.07);
 	}
 	.preset-row label {
 		display: grid;
 		gap: 0.3rem;
-		color: #c8c1d5;
-		font-size: 0.72rem;
+		color: var(--color-text-secondary);
+		font-size: var(--text-xs);
 	}
 	.preset-row p {
 		grid-column: 1 / -1;
 		margin: 0;
-		color: #9f96ae;
-		font-size: 0.7rem;
+		color: var(--color-text-muted);
+		font-size: var(--text-xs);
 	}
 	.layers {
 		display: grid;
@@ -843,8 +873,8 @@
 	}
 	.layers details,
 	.delivery-controls {
-		border: 1px solid rgba(255, 255, 255, 0.1);
-		border-radius: 11px;
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
 		padding: 0.65rem;
 		background: rgba(255, 255, 255, 0.025);
 	}
@@ -857,8 +887,8 @@
 		gap: 1rem;
 	}
 	.layers summary span {
-		color: #938aa2;
-		font-size: 0.68rem;
+		color: var(--color-text-muted);
+		font-size: var(--text-2xs);
 	}
 	.layer-fields {
 		display: grid;
@@ -871,14 +901,14 @@
 	}
 	.layer-actions {
 		margin-top: 0.65rem;
-		font-size: 0.68rem;
-		color: #938aa2;
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
 	}
 	.layer-actions button:last-child {
-		color: #f0a6b5;
+		color: var(--color-status-danger);
 	}
 	.delivery-controls summary {
-		font-weight: 700;
+		font-weight: var(--weight-bold);
 		margin-bottom: 0.7rem;
 	}
 	.check {
@@ -886,8 +916,8 @@
 		gap: 0.5rem;
 		align-items: center;
 		margin-top: 0.55rem;
-		color: #c8c1d5;
-		font-size: 0.76rem;
+		color: var(--color-text-secondary);
+		font-size: var(--text-xs);
 	}
 	@media (max-width: 820px) {
 		.finishing-grid {

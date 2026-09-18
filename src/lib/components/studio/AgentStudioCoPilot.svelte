@@ -1,6 +1,5 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
 	import { Button } from '$lib/components/ui';
 
 	export type OaeiDepth = 'L1' | 'L2' | 'L3';
@@ -55,43 +54,22 @@
 	// OAEI Depth Mode: L1 (Outcome), L2 (Directorial Specs), L3 (Cryptographic Forensics & Receipts)
 	let activeDepth = $state<OaeiDepth>('L1');
 
-	// Simulated live audio DSP VU meter
-	let vuPeak = $state(0.72);
-	let vuTimer: number | null = null;
-
-	onMount(() => {
-		vuTimer = window.setInterval(() => {
-			if (canvasState.isPlaying) {
-				vuPeak = 0.65 + Math.random() * 0.3;
-			} else {
-				vuPeak = 0.05 + Math.random() * 0.08;
-			}
-		}, 150);
-	});
-
-	onDestroy(() => {
-		if (vuTimer) clearInterval(vuTimer);
-	});
+	// No audio analysis runs in this component, so there is no meter to show.
+	// A fabricated meter is worse than none — the operator would read a random
+	// number as measured loudness. Transport state is real, so it is shown instead.
+	let isPlaying = $derived(Boolean(canvasState.isPlaying));
 
 	let messages = $state<ChatMessage[]>([
 		{
 			id: 'msg-init',
 			sender: 'agent',
-			text: 'Welcome Operator! I am your native **AI Master Director & Flow Co-Pilot**, integrated directly into the Media Studio compilation canvas.\n\nI have real-time access to all your videos, transitions, station branding, and the Apple Silicon VideoToolbox hardware render engine. How would you like to direct this reel?',
+			text: 'Welcome Operator! I am your **AI Master Director & Flow Co-Pilot**, wired into the Media Studio compilation canvas.\n\nI drive the canvas you are looking at — clips, transitions, station branding, guides and the render request. Capability and encoder state are reported by the runtime, never assumed. How would you like to direct this reel?',
 			timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-			receiptId: 'rc-06G8MAAJC82C01B6JZY034FM7R',
-			layer1: 'AI Master Director initialized with real-time Apple Silicon VideoToolbox and multi-track NLE control.',
+			layer1: 'Director Co-Pilot ready.',
 			layer2: {
 				action: 'system_ready',
-				tool: 'media_capabilities_get',
-				payload: { hardware: 'videotoolbox_m4', maxTracks: 4, audioStandard: 'ebu_r128' }
-			},
-			layer3: {
-				receiptId: 'rc-06G8MAAJC82C01B6JZY034FM7R',
-				agentId: 'kym:agent:aimvs-showrunner-director:v1',
-				trustTier: 'T3-Attested-Operational',
-				doorUrl: 'https://product.nexartis.com/receipts/rc-06G8MAAJC82C01B6JZY034FM7R',
-				executionLatencyMs: 14
+				tool: 'none',
+				payload: {}
 			},
 			picker: {
 				question: 'Quick Directorial Starters:',
@@ -222,11 +200,15 @@
 				<span class="bot-avatar">🤖</span>
 				<div>
 					<div class="agent-name">AI Master Director</div>
-					<div class="agent-meta">ABI Chat SDK · VideoToolbox HW · Port 5180</div>
+					<div class="agent-meta">Director Co-Pilot · Canvas Control</div>
 				</div>
 			</div>
 			<div class="header-tools">
-				<span class="status-dot green" title="Local-First Live"></span>
+				<span
+					class="status-dot"
+					class:green={isPlaying}
+					title={isPlaying ? 'Canvas transport: playing' : 'Canvas transport: paused'}
+				></span>
 				{#if onClose}
 					<button type="button" class="close-drawer-btn" onclick={onClose} title="Close Co-Pilot">✕</button>
 				{/if}
@@ -267,15 +249,13 @@
 			</div>
 		</div>
 
-		<!-- Live Broadcast Audio DSP VU Monitor -->
-		<div class="audio-dsp-monitor" aria-label="Broadcast audio DSP status">
+		<!-- Transport state. This panel has no audio analysis, so it reports the
+		     one thing it actually knows rather than a simulated meter. -->
+		<div class="audio-dsp-monitor" aria-label="Transport and audio status">
 			<div class="dsp-metric-group">
-				<span class="dsp-title">BROADCAST DSP</span>
+				<span class="dsp-title">TRANSPORT</span>
 				<div class="vu-visualizer">
-					<div class="vu-bar-track">
-						<div class="vu-bar-fill" style="width: {Math.min(100, vuPeak * 100)}%;"></div>
-					</div>
-					<span class="vu-db-text">{(vuPeak * -18).toFixed(1)} dBTP</span>
+					<span class="vu-db-text">{isPlaying ? 'PLAYING' : 'PAUSED'}</span>
 				</div>
 			</div>
 
@@ -339,9 +319,9 @@
 				type="button"
 				class="transport-mini-btn render-fast-btn"
 				onclick={() => onAction && onAction({ type: 'render_master', payload: { encoder: 'mac-hardware-h264' } })}
-				title="Trigger Apple Silicon Hardware Render"
+				title="Request a master render"
 			>
-				⚡ M4 Render
+				⚡ Render Master
 			</button>
 		</div>
 
@@ -372,18 +352,19 @@
 									<span class="s-label">Action:</span>
 									<span class="s-value">{msg.layer2.action}</span>
 								</div>
-								<div class="spec-item">
-									<span class="s-label">Hardware:</span>
-									<span class="s-value">Apple Silicon M4</span>
-								</div>
-								<div class="spec-item">
-									<span class="s-label">Loudness:</span>
-									<span class="s-value">-14.0 LUFS EBU R128</span>
-								</div>
-								<div class="spec-item">
-									<span class="s-label">Ducking:</span>
-									<span class="s-value">-16 dB Attenuation</span>
-								</div>
+								<!-- Only what the message actually carries. No canned spec sheet. -->
+								{#each Object.entries(msg.layer2.payload ?? {}) as [key, value] (key)}
+									<div class="spec-item">
+										<span class="s-label">{key}:</span>
+										<span class="s-value">{String(value)}</span>
+									</div>
+								{/each}
+								{#if msg.layer2.tool && msg.layer2.tool !== 'none'}
+									<div class="spec-item">
+										<span class="s-label">Tool:</span>
+										<span class="s-value">{msg.layer2.tool}</span>
+									</div>
+								{/if}
 							</div>
 						</div>
 					{/if}
@@ -429,9 +410,15 @@
 
 							{#if activeDepth === 'L3'}
 								<div class="layer3-forensic-meta">
-									<span class="meta-tag">KYM: T3-Attested</span>
-									<span class="meta-tag">Latency: 14ms</span>
-									<span class="meta-tag">DID: webvh</span>
+									{#if msg.layer3?.agentId}
+										<span class="meta-tag">KYM: {msg.layer3.agentId}</span>
+									{/if}
+									{#if msg.layer3?.trustTier}
+										<span class="meta-tag">Trust: {msg.layer3.trustTier}</span>
+									{/if}
+									{#if typeof msg.layer3?.executionLatencyMs === 'number'}
+										<span class="meta-tag">Latency: {msg.layer3.executionLatencyMs}ms</span>
+									{/if}
 								</div>
 							{/if}
 						</div>
@@ -664,26 +651,12 @@
 		gap: 6px;
 	}
 
-	.vu-bar-track {
-		width: 70px;
-		height: 6px;
-		background: #1a1e29;
-		border-radius: 3px;
-		overflow: hidden;
-	}
-
-	.vu-bar-fill {
-		height: 100%;
-		background: linear-gradient(90deg, #10b981 60%, #f59e0b 80%, #ef4444 100%);
-		transition: width 0.1s ease;
-	}
-
 	.vu-db-text {
 		font-family: var(--font-mono);
 		font-size: 0.62rem;
 		color: #a1a1aa;
 		font-weight: 600;
-		width: 50px;
+		width: 62px;
 	}
 
 	.dsp-badges {

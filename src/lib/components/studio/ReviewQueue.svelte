@@ -191,11 +191,13 @@
 </script>
 
 <svelte:head>
-	<title>Review queue · AIMVS Media Studio</title>
-	<meta
-		name="description"
-		content="Review source and finished media, record append-only feedback, and continue revisions."
-	/>
+	{#if !embedded}
+		<title>Review Queue · Showrunner Media Studio</title>
+		<meta
+			name="description"
+			content="Review source and finished media, record append-only feedback, and continue revisions."
+		/>
+	{/if}
 </svelte:head>
 
 <main class="review-shell" class:embedded>
@@ -433,22 +435,16 @@
 <style>
 	:global(body) {
 		margin: 0;
-		background: #080a0f;
-		color: #f7f7f4;
-		font-family:
-			Inter,
-			ui-sans-serif,
-			system-ui,
-			-apple-system,
-			BlinkMacSystemFont,
-			'Segoe UI',
-			sans-serif;
+		background: var(--color-surface-bg);
+		color: var(--color-text-primary);
+		font-family: var(--font-sans);
 	}
 	.review-shell {
 		min-height: 100vh;
 		padding: clamp(1rem, 3vw, 2.5rem);
 		background:
-			radial-gradient(circle at 15% 0%, rgba(168, 255, 130, 0.1), transparent 30rem), #080a0f;
+			radial-gradient(circle at 15% 0%, var(--color-accent-signal-soft), transparent 30rem),
+			var(--color-surface-bg);
 	}
 	.review-shell.embedded {
 		min-height: auto;
@@ -484,16 +480,16 @@
 	}
 	.eyebrow {
 		margin-bottom: 0.5rem;
-		color: #a8ff82;
-		font-size: 0.72rem;
-		font-weight: 800;
-		letter-spacing: 0.15em;
+		color: var(--color-accent-signal);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-bold);
+		letter-spacing: var(--tracking-wide);
 	}
 	.revise-link {
-		border: 1px solid #454b57;
-		border-radius: 999px;
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-full);
 		padding: 0.7rem 1rem;
-		color: #f7f7f4;
+		color: var(--color-text-primary);
 		text-decoration: none;
 	}
 	.summary {
@@ -501,9 +497,9 @@
 		gap: 0.75rem;
 		margin: 2rem 0 1rem;
 		padding: 1rem;
-		border: 1px solid #252a35;
-		border-radius: 1rem;
-		background: #11141b;
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-xl);
+		background: var(--color-surface-card);
 		flex-wrap: wrap;
 	}
 	.summary > div {
@@ -514,14 +510,14 @@
 		display: block;
 	}
 	.summary strong {
-		font-size: 1.35rem;
+		font-size: var(--text-xl);
 	}
 	.summary span,
 	.queue span,
 	.candidate-heading p,
 	.history span {
-		color: #aeb4bf;
-		font-size: 0.82rem;
+		color: var(--color-text-muted);
+		font-size: var(--text-sm);
 	}
 	.summary label {
 		margin-left: auto;
@@ -531,9 +527,9 @@
 	.review-controls textarea {
 		box-sizing: border-box;
 		width: 100%;
-		border: 1px solid #343a46;
-		border-radius: 0.65rem;
-		background: #090c12;
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-inset);
 		color: inherit;
 		padding: 0.65rem;
 	}
@@ -563,24 +559,24 @@
 		gap: 0.35rem;
 		margin-bottom: 0.55rem;
 		padding: 0.9rem;
-		border: 1px solid #252a35;
-		border-radius: 0.85rem;
-		background: #11141b;
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface-card);
 		color: inherit;
 		text-align: left;
 		cursor: pointer;
 	}
 	.queue button.active {
-		border-color: #a8ff82;
-		background: #172018;
+		border-color: var(--color-accent-signal);
+		background: var(--color-accent-signal-soft);
 	}
 	.candidate {
 		flex: 1;
 		min-width: 0;
 		padding: clamp(1rem, 2vw, 1.5rem);
-		border: 1px solid #252a35;
-		border-radius: 1rem;
-		background: #11141b;
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-xl);
+		background: var(--color-surface-card);
 	}
 	.media-compare {
 		gap: 0.75rem;
@@ -595,37 +591,37 @@
 		box-sizing: border-box;
 		width: 100%;
 		aspect-ratio: 16 / 9;
-		border-radius: 0.75rem;
-		background: #020305;
+		border-radius: var(--radius-lg);
+		background: var(--color-surface-sunken);
 	}
 	.media-empty {
 		display: grid;
 		place-items: center;
 		padding: 1rem;
-		color: #8c93a0;
+		color: var(--color-text-muted);
 		text-align: center;
 	}
 	code {
 		display: block;
 		margin-top: 0.4rem;
 		overflow: hidden;
-		color: #8c93a0;
-		font-size: 0.68rem;
+		color: var(--color-text-muted);
+		font-size: var(--text-2xs);
 		text-overflow: ellipsis;
 	}
 	.review-controls,
 	.history {
 		margin-top: 1rem;
 		padding: 1rem;
-		border: 1px solid #252a35;
-		border-radius: 0.85rem;
-		background: #0c0f15;
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface-raised);
 	}
 	.review-controls label {
 		display: grid;
 		gap: 0.35rem;
-		color: #c9ced6;
-		font-size: 0.82rem;
+		color: var(--color-text-secondary);
+		font-size: var(--text-sm);
 	}
 	.field-row,
 	.actions {
@@ -651,14 +647,14 @@
 	}
 	.empty {
 		padding: 2rem;
-		border: 1px dashed #343a46;
-		border-radius: 1rem;
-		color: #aeb4bf;
+		border: 1px dashed var(--color-border-subtle);
+		border-radius: var(--radius-xl);
+		color: var(--color-text-muted);
 		text-align: center;
 	}
 	.announcement {
 		margin-top: 1rem;
-		color: #cfd4dc;
+		color: var(--color-text-secondary);
 	}
 	@media (max-width: 800px) {
 		.review-header,
