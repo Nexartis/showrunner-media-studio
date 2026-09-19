@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { mkdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createMediaStudioMcpApplication } from '../mcp/media-studio.ts';
@@ -7,12 +7,43 @@ import { createNativeCompilationRenderPort } from '../mcp/native-compilation-ren
 import { createLocalSqliteControlPlaneStore } from '../src/lib/server/local-sqlite/node.ts';
 
 const cwd = process.cwd();
-const workspaceRoot = resolve(cwd, '..');
-const testRunDir = resolve(workspaceRoot, '_WORKSPACE-DOCS/aimvs-test-run-20260917');
-const varDir = join(testRunDir, 'variations');
-const uploadsDir = join(testRunDir, 'showrunner-uploads');
-const artifactDir = join(testRunDir, 'compilation-flow-horizon');
+const artifactDir = resolve(cwd, '.media-studio/test-artifacts/mcp-flow');
+const varDir = resolve(cwd, '.media-studio/fixtures');
 mkdirSync(artifactDir, { recursive: true });
+mkdirSync(varDir, { recursive: true });
+
+// Ensure synthetic test clips exist for repeatable tests
+const sampleFiles = [
+	'variation-1-exact-match-zarthion.mp4',
+	'variation-2-clarity-two-tone-drippy.mp4',
+	'variation-3-soft-vignette-saints.mp4',
+	'variation-4-studio-metadata-horizon.mp4',
+	'variation-5-broadcast-dynamic-revolting.mp4'
+];
+
+for (let i = 0; i < sampleFiles.length; i++) {
+	const p = join(varDir, sampleFiles[i]);
+	if (!existsSync(p)) {
+		spawnSync('ffmpeg', [
+			'-y',
+			'-v',
+			'error',
+			'-f',
+			'lavfi',
+			'-i',
+			'testsrc=duration=8:size=1920x1080:rate=24',
+			'-f',
+			'lavfi',
+			'-i',
+			`sine=frequency=${440 + i * 110}:duration=8`,
+			'-c:v',
+			'libx264',
+			'-c:a',
+			'aac',
+			p
+		]);
+	}
+}
 
 console.log('=== STEP 1: INITIALIZING MEDIA STUDIO MCP CONTROL PLANE ===');
 const dbPath = join(artifactDir, 'control-plane.db');
@@ -21,13 +52,13 @@ const store = createLocalSqliteControlPlaneStore({
 	artifactRoot: artifactDir,
 	ffmpegPath: 'ffmpeg',
 	ffprobePath: 'ffprobe',
-	sourceRoots: [varDir, uploadsDir, join(cwd, 'static'), join(cwd, 'static/assets')]
+	sourceRoots: [varDir, join(cwd, 'static'), join(cwd, 'static/assets')]
 });
 
 const fontFile = resolve(cwd, 'static/fonts/inter-700-normal.ttf');
 const renderer = createNativeCompilationRenderPort({
 	artifactRoot: artifactDir,
-	sourceRoots: [varDir, uploadsDir, join(cwd, 'static'), join(cwd, 'static/assets')],
+	sourceRoots: [varDir, join(cwd, 'static'), join(cwd, 'static/assets')],
 	fontFile,
 	width: 1920,
 	height: 1080,

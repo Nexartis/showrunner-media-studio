@@ -11,6 +11,46 @@ export function createDesktopHandler(options: ServerOptions): (req: Request) => 
   return async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
 
+    // Host header verification for DNS rebinding protection
+    const hostHeader = req.headers.get("host");
+    if (hostHeader) {
+      const hostname = hostHeader.split(":")[0]?.toLowerCase();
+      if (hostname && hostname !== "127.0.0.1" && hostname !== "localhost" && hostname !== "[::1]") {
+        return new Response("Invalid host header", { status: 403 });
+      }
+    }
+
+    // Origin header verification for CSRF/cross-origin protection
+    const originHeader = req.headers.get("origin");
+    if (originHeader) {
+      try {
+        const originUrl = new URL(originHeader);
+        const originHost = originUrl.hostname.toLowerCase();
+        const allowedOrigin =
+          originHost === "127.0.0.1" ||
+          originHost === "localhost" ||
+          originUrl.origin === new URL(options.studioOrigin).origin;
+        if (!allowedOrigin) {
+          return new Response("Forbidden origin", { status: 403 });
+        }
+      } catch {
+        return new Response("Malformed origin header", { status: 400 });
+      }
+    }
+
+    // CORS preflight handling
+    if (req.method === "OPTIONS") {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          "access-control-allow-origin": originHeader || "*",
+          "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+          "access-control-allow-headers": "content-type, authorization, x-requested-with",
+          "access-control-max-age": "86400",
+        },
+      });
+    }
+
     // 1. Health Probe
     if (url.pathname === "/health") {
       return new Response(

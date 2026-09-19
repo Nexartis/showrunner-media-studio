@@ -94,3 +94,37 @@ Deno.test("desktop server serves static assets directly from workspaceRoot", asy
   assertEquals(res.status, 200);
   assertEquals(res.headers.get("content-type"), "image/png");
 });
+
+Deno.test("desktop server rejects external host header for DNS rebinding protection", async () => {
+  const handler = createDesktopHandler({
+    studioOrigin: "http://127.0.0.1:5173",
+  });
+  const res = await handler(
+    new Request("http://127.0.0.1:5180/health", {
+      headers: { host: "attacker.com" },
+    }),
+  );
+  assertEquals(res.status, 403);
+});
+
+Deno.test("desktop server rejects foreign untrusted origin header", async () => {
+  const handler = createDesktopHandler({
+    studioOrigin: "http://127.0.0.1:5173",
+  });
+  const res = await handler(
+    new Request("http://127.0.0.1:5180/health", {
+      headers: { origin: "https://evil.example.com" },
+    }),
+  );
+  assertEquals(res.status, 403);
+});
+
+Deno.test("executeNativeCompilation refuses output paths with forbidden shape", async () => {
+  const res = await executeNativeCompilation({
+    compilationId: "test-forbidden",
+    outputPath: `${Deno.cwd()}/src/malicious.mp4`,
+    segments: [{ filePath: "/tmp/fake.mp4", durationSeconds: 5, title: "Test" }],
+  });
+  assertEquals(res.ok, false);
+  assertEquals(res.error, "output_path_forbidden_shape");
+});

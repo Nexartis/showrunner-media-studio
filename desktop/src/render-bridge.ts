@@ -10,6 +10,31 @@ const ALLOWED_TRANSITIONS = new Set([
   "slideup", "slidedown", "pixelize", "radial", "hblur"
 ]);
 
+const FORBIDDEN_SEGMENTS = new Set([
+  ".git",
+  ".env",
+  ".serena",
+  ".ozzydev",
+  ".svelte-kit",
+  ".wrangler",
+  "node_modules",
+  "src",
+  "desktop",
+]);
+
+function hasForbiddenShape(canonical: string): boolean {
+  const segments = canonical.split(/[/\\]+/);
+  for (const segment of segments) {
+    if (FORBIDDEN_SEGMENTS.has(segment)) return true;
+    const lower = segment.toLowerCase();
+    if (lower === ".env" || lower.startsWith(".env.")) return true;
+    if (lower.endsWith(".pem") || lower.endsWith(".key")) return true;
+    if (lower === "id_rsa" || lower === "id_ed25519") return true;
+    if (lower.endsWith(".sqlite") || lower.endsWith(".sqlite3")) return true;
+  }
+  return false;
+}
+
 function escapeDrawText(text: string): string {
   return text
     .replace(/\\/g, "\\\\")
@@ -84,12 +109,24 @@ export async function executeNativeCompilation(
     };
   }
 
+  if (hasForbiddenShape(absoluteOut)) {
+    return {
+      ok: false,
+      compilationId: req.compilationId,
+      outputPath: req.outputPath,
+      byteLength: 0,
+      sha256: "",
+      durationSeconds: 0,
+      encoderUsed: "none",
+      error: "output_path_forbidden_shape",
+    };
+  }
+
   const allowedOutRoots = [
     resolve(Deno.cwd(), ".media-studio"),
     resolve(Deno.cwd(), "showrunner-uploads"),
     resolve(Deno.cwd(), "dist"),
     resolve(Deno.env.get("TMPDIR") ?? "/tmp"),
-    resolve(Deno.cwd()),
   ];
   const isContained = allowedOutRoots.some((root) => absoluteOut.startsWith(root));
   if (!isContained) {
@@ -117,6 +154,18 @@ export async function executeNativeCompilation(
         durationSeconds: 0,
         encoderUsed: "none",
         error: `segment_file_not_found: ${seg.filePath}`,
+      };
+    }
+    if (hasForbiddenShape(resolve(seg.filePath))) {
+      return {
+        ok: false,
+        compilationId: req.compilationId,
+        outputPath: req.outputPath,
+        byteLength: 0,
+        sha256: "",
+        durationSeconds: 0,
+        encoderUsed: "none",
+        error: `segment_file_forbidden_shape: ${seg.filePath}`,
       };
     }
     if (typeof seg.durationSeconds !== "number" || !Number.isFinite(seg.durationSeconds) || seg.durationSeconds <= 0) {
