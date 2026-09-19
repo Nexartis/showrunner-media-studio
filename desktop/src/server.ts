@@ -1,21 +1,48 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { executeNativeCompilation, type NativeRenderRequest } from "./render-bridge.ts";
+import {
+  createNativeRenderPolicy,
+  executeNativeCompilation,
+  type NativeRenderRequest,
+} from "./render-bridge.ts";
 
 export interface ServerOptions {
   studioOrigin: string;
+  desktopOrigin?: string;
   workspaceRoot?: string;
   fontFile?: string;
 }
 
-export function createDesktopHandler(options: ServerOptions): (req: Request) => Promise<Response> {
+function loopbackOriginForPort(origin: URL, port: string): boolean {
+  const hostname = origin.hostname.toLowerCase();
+  return (
+    (hostname === "127.0.0.1" || hostname === "localhost" ||
+      hostname === "[::1]") &&
+    origin.port === port
+  );
+}
+
+export function createDesktopHandler(
+  options: ServerOptions,
+): (req: Request) => Promise<Response> {
+  const studioOrigin = new URL(options.studioOrigin).origin;
+  const desktopOrigin = new URL(
+    options.desktopOrigin ?? "http://127.0.0.1:5180",
+  );
+  const desktopPort = desktopOrigin.port;
+
   return async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
 
     // Host header verification for DNS rebinding protection
     const hostHeader = req.headers.get("host");
     if (hostHeader) {
-      const hostname = hostHeader.split(":")[0]?.toLowerCase();
-      if (hostname && hostname !== "127.0.0.1" && hostname !== "localhost" && hostname !== "[::1]") {
+      let requestedHost: URL;
+      try {
+        requestedHost = new URL(`http://${hostHeader}`);
+      } catch {
+        return new Response("Malformed host header", { status: 400 });
+      }
+      if (!loopbackOriginForPort(requestedHost, desktopPort)) {
         return new Response("Invalid host header", { status: 403 });
       }
     }
@@ -25,11 +52,8 @@ export function createDesktopHandler(options: ServerOptions): (req: Request) => 
     if (originHeader) {
       try {
         const originUrl = new URL(originHeader);
-        const originHost = originUrl.hostname.toLowerCase();
-        const allowedOrigin =
-          originHost === "127.0.0.1" ||
-          originHost === "localhost" ||
-          originUrl.origin === new URL(options.studioOrigin).origin;
+        const allowedOrigin = originUrl.origin === studioOrigin ||
+          loopbackOriginForPort(originUrl, desktopPort);
         if (!allowedOrigin) {
           return new Response("Forbidden origin", { status: 403 });
         }
@@ -40,14 +64,18 @@ export function createDesktopHandler(options: ServerOptions): (req: Request) => 
 
     // CORS preflight handling
     if (req.method === "OPTIONS") {
+      const headers = new Headers({
+        "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+        "access-control-allow-headers":
+          "content-type, authorization, x-requested-with",
+        "access-control-max-age": "86400",
+      });
+      if (originHeader) {
+        headers.set("access-control-allow-origin", originHeader);
+      }
       return new Response(null, {
         status: 204,
-        headers: {
-          "access-control-allow-origin": originHeader || "*",
-          "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
-          "access-control-allow-headers": "content-type, authorization, x-requested-with",
-          "access-control-max-age": "86400",
-        },
+        headers,
       });
     }
 
@@ -67,10 +95,16 @@ export function createDesktopHandler(options: ServerOptions): (req: Request) => 
     }
 
     // 2. Hardware Compilation Execution Bridge
-    if (url.pathname === "/api/compilation/native-render" && req.method === "POST") {
+    if (
+      url.pathname === "/api/compilation/native-render" && req.method === "POST"
+    ) {
       try {
         const body = (await req.json()) as NativeRenderRequest;
-        const result = await executeNativeCompilation(body, options.fontFile);
+        const result = await executeNativeCompilation(
+          body,
+          options.fontFile,
+          createNativeRenderPolicy(options.workspaceRoot),
+        );
         return new Response(JSON.stringify(result), {
           status: result.ok ? 200 : 400,
           headers: { "content-type": "application/json" },
@@ -88,11 +122,14 @@ export function createDesktopHandler(options: ServerOptions): (req: Request) => 
 
     // 2b. Protocol Deep-Link Handler (showrunner:// and aimvs://)
     if (url.pathname === "/open" || url.pathname === "/protocol") {
-      const rawTarget = url.searchParams.get("url") || url.searchParams.get("uri");
+      const rawTarget = url.searchParams.get("url") ||
+        url.searchParams.get("uri");
       if (rawTarget) {
         try {
           const parsed = new URL(rawTarget);
-          if (parsed.protocol === "showrunner:" || parsed.protocol === "aimvs:") {
+          if (
+            parsed.protocol === "showrunner:" || parsed.protocol === "aimvs:"
+          ) {
             const station = parsed.host || parsed.pathname.replace(/^\//, "");
             const redirectUrl = new URL(options.studioOrigin);
             if (station) {
@@ -153,7 +190,9 @@ export function createDesktopHandler(options: ServerOptions): (req: Request) => 
       const proxyReq = new Request(targetUrl.toString(), {
         method: req.method,
         headers,
-        body: (req.method === "GET" || req.method === "HEAD") ? undefined : req.body,
+        body: (req.method === "GET" || req.method === "HEAD")
+          ? undefined
+          : req.body,
         redirect: "manual",
       });
 
@@ -161,7 +200,7 @@ export function createDesktopHandler(options: ServerOptions): (req: Request) => 
       const resHeaders = new Headers(proxyRes.headers);
       resHeaders.set(
         "content-security-policy",
-        "default-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; frame-ancestors 'self' vscode-webview: http://127.0.0.1:* http://localhost:*; img-src 'self' blob: data:; media-src 'self' blob: data:; connect-src 'self' http://127.0.0.1:* http://localhost:* wss://kraken-dev.helixpods.ai"
+        "default-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; frame-ancestors 'self' vscode-webview: http://127.0.0.1:* http://localhost:*; img-src 'self' blob: data:; media-src 'self' blob: data:; connect-src 'self' http://127.0.0.1:* http://localhost:* wss://kraken-dev.helixpods.ai",
       );
       resHeaders.set("x-frame-options", "SAMEORIGIN");
       return new Response(proxyRes.body, {
@@ -179,7 +218,7 @@ export function createDesktopHandler(options: ServerOptions): (req: Request) => 
             targetOrigin: options.studioOrigin,
             message: "Media Studio backend is offline or starting up.",
           }),
-          { status: 503, headers: { "content-type": "application/json" } }
+          { status: 503, headers: { "content-type": "application/json" } },
         );
       }
 
