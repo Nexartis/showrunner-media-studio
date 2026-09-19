@@ -1,14 +1,148 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { createHash } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 
 const ALLOWED_TRANSITIONS = new Set([
-  "circleopen", "circleclose", "circlecrop", "dissolve", "smoothleft",
-  "smoothright", "smoothup", "smoothdown", "fade", "fadeblack", "fadewhite",
-  "wipeleft", "wiperight", "wipeup", "wipedown", "slideleft", "slideright",
-  "slideup", "slidedown", "pixelize", "radial", "hblur"
+  "circleopen",
+  "circleclose",
+  "circlecrop",
+  "dissolve",
+  "smoothleft",
+  "smoothright",
+  "smoothup",
+  "smoothdown",
+  "fade",
+  "fadeblack",
+  "fadewhite",
+  "wipeleft",
+  "wiperight",
+  "wipeup",
+  "wipedown",
+  "slideleft",
+  "slideright",
+  "slideup",
+  "slidedown",
+  "pixelize",
+  "radial",
+  "hblur",
 ]);
+
+const FORBIDDEN_SEGMENTS = new Set([
+  ".git",
+  ".env",
+  ".serena",
+  ".ozzydev",
+  ".svelte-kit",
+  ".wrangler",
+  "node_modules",
+]);
+
+function hasForbiddenShape(canonical: string): boolean {
+  const segments = canonical.split(/[/\\]+/);
+  for (const segment of segments) {
+    if (FORBIDDEN_SEGMENTS.has(segment)) return true;
+    const lower = segment.toLowerCase();
+    if (lower === ".env" || lower.startsWith(".env.")) return true;
+    if (lower.endsWith(".pem") || lower.endsWith(".key")) return true;
+    if (lower === "id_rsa" || lower === "id_ed25519") return true;
+    if (lower.endsWith(".sqlite") || lower.endsWith(".sqlite3")) return true;
+  }
+  return false;
+}
+
+export interface NativeRenderPolicy {
+  outputRoots: string[];
+  sourceRoots: string[];
+}
+
+function parseConfiguredSourceRoots(raw: string | undefined): string[] {
+  if (!raw) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("source_media_roots_invalid");
+  }
+  if (
+    !Array.isArray(parsed) ||
+    parsed.some((root) =>
+      typeof root !== "string" || !isAbsolute(root) || root.includes("\0")
+    )
+  ) {
+    throw new Error("source_media_roots_invalid");
+  }
+  return [...new Set(parsed.map((root) => resolve(root)))];
+}
+
+export function createNativeRenderPolicy(
+  workspaceRoot = Deno.cwd(),
+): NativeRenderPolicy {
+  const configuredArtifactRoot = Deno.env.get("MEDIA_STUDIO_ARTIFACT_ROOT");
+  const artifactRoot =
+    configuredArtifactRoot && isAbsolute(configuredArtifactRoot)
+      ? resolve(configuredArtifactRoot)
+      : resolve(workspaceRoot, ".media-studio", "artifacts");
+  const tempRoot = resolve(Deno.env.get("TMPDIR") ?? "/tmp");
+  const outputRoots = [
+    artifactRoot,
+    resolve(workspaceRoot, "showrunner-uploads"),
+    tempRoot,
+  ];
+  const sourceRoots = [
+    ...parseConfiguredSourceRoots(
+      Deno.env.get("MEDIA_STUDIO_SOURCE_ROOTS_JSON"),
+    ),
+    ...outputRoots,
+    resolve(workspaceRoot, "static"),
+  ];
+  return {
+    outputRoots: [...new Set(outputRoots)],
+    sourceRoots: [...new Set(sourceRoots)],
+  };
+}
+
+function canonicalize(target: string): string {
+  const absolute = resolve(target);
+  try {
+    return realpathSync(absolute);
+  } catch {
+    const suffix: string[] = [];
+    let cursor = absolute;
+    while (!existsSync(cursor)) {
+      const parent = dirname(cursor);
+      if (parent === cursor) return absolute;
+      suffix.unshift(basename(cursor));
+      cursor = parent;
+    }
+    return resolve(realpathSync(cursor), ...suffix);
+  }
+}
+
+function containedRelative(
+  candidate: string,
+  roots: string[],
+): { canonical: string; relativePath: string } | null {
+  const canonical = canonicalize(candidate);
+  for (const root of roots) {
+    const relativePath = relative(canonicalize(root), canonical);
+    if (
+      relativePath === "" ||
+      (relativePath !== ".." && !relativePath.startsWith(`..${sep}`) &&
+        !isAbsolute(relativePath))
+    ) {
+      return { canonical, relativePath };
+    }
+  }
+  return null;
+}
 
 function escapeDrawText(text: string): string {
   return text
@@ -56,6 +190,7 @@ export interface NativeRenderResponse {
 export async function executeNativeCompilation(
   req: NativeRenderRequest,
   fontFile?: string,
+  policy: NativeRenderPolicy = createNativeRenderPolicy(),
 ): Promise<NativeRenderResponse> {
   if (!req.segments || req.segments.length === 0) {
     return {
@@ -84,15 +219,8 @@ export async function executeNativeCompilation(
     };
   }
 
-  const allowedOutRoots = [
-    resolve(Deno.cwd(), ".media-studio"),
-    resolve(Deno.cwd(), "showrunner-uploads"),
-    resolve(Deno.cwd(), "dist"),
-    resolve(Deno.env.get("TMPDIR") ?? "/tmp"),
-    resolve(Deno.cwd()),
-  ];
-  const isContained = allowedOutRoots.some((root) => absoluteOut.startsWith(root));
-  if (!isContained) {
+  const containedOutput = containedRelative(absoluteOut, policy.outputRoots);
+  if (!containedOutput) {
     return {
       ok: false,
       compilationId: req.compilationId,
@@ -102,6 +230,19 @@ export async function executeNativeCompilation(
       durationSeconds: 0,
       encoderUsed: "none",
       error: "output_path_outside_allowed_roots",
+    };
+  }
+
+  if (hasForbiddenShape(containedOutput.relativePath)) {
+    return {
+      ok: false,
+      compilationId: req.compilationId,
+      outputPath: req.outputPath,
+      byteLength: 0,
+      sha256: "",
+      durationSeconds: 0,
+      encoderUsed: "none",
+      error: "output_path_forbidden_shape",
     };
   }
 
@@ -119,7 +260,35 @@ export async function executeNativeCompilation(
         error: `segment_file_not_found: ${seg.filePath}`,
       };
     }
-    if (typeof seg.durationSeconds !== "number" || !Number.isFinite(seg.durationSeconds) || seg.durationSeconds <= 0) {
+    const containedSource = containedRelative(seg.filePath, policy.sourceRoots);
+    if (!containedSource) {
+      return {
+        ok: false,
+        compilationId: req.compilationId,
+        outputPath: req.outputPath,
+        byteLength: 0,
+        sha256: "",
+        durationSeconds: 0,
+        encoderUsed: "none",
+        error: `segment_file_outside_allowed_roots: ${seg.filePath}`,
+      };
+    }
+    if (hasForbiddenShape(containedSource.relativePath)) {
+      return {
+        ok: false,
+        compilationId: req.compilationId,
+        outputPath: req.outputPath,
+        byteLength: 0,
+        sha256: "",
+        durationSeconds: 0,
+        encoderUsed: "none",
+        error: `segment_file_forbidden_shape: ${seg.filePath}`,
+      };
+    }
+    if (
+      typeof seg.durationSeconds !== "number" ||
+      !Number.isFinite(seg.durationSeconds) || seg.durationSeconds <= 0
+    ) {
       return {
         ok: false,
         compilationId: req.compilationId,
@@ -131,13 +300,30 @@ export async function executeNativeCompilation(
         error: `invalid_segment_duration: ${seg.durationSeconds}`,
       };
     }
-    inputs.push(seg.filePath);
+    inputs.push(containedSource.canonical);
   }
 
   let bugInputIdx: number | null = null;
   if (req.stationBug?.filePath && existsSync(req.stationBug.filePath)) {
+    const containedBug = containedRelative(
+      req.stationBug.filePath,
+      policy.sourceRoots,
+    );
+    if (!containedBug || hasForbiddenShape(containedBug.relativePath)) {
+      return {
+        ok: false,
+        compilationId: req.compilationId,
+        outputPath: req.outputPath,
+        byteLength: 0,
+        sha256: "",
+        durationSeconds: 0,
+        encoderUsed: "none",
+        error:
+          `station_bug_file_outside_allowed_roots: ${req.stationBug.filePath}`,
+      };
+    }
     bugInputIdx = inputs.length;
-    inputs.push(req.stationBug.filePath);
+    inputs.push(containedBug.canonical);
   }
 
   const filters: string[] = [];
@@ -199,7 +385,11 @@ export async function executeNativeCompilation(
         error: `unsupported_transition_type: ${transition.type}`,
       };
     }
-    if (typeof transition.durationSeconds !== "number" || !Number.isFinite(transition.durationSeconds) || transition.durationSeconds <= 0) {
+    if (
+      typeof transition.durationSeconds !== "number" ||
+      !Number.isFinite(transition.durationSeconds) ||
+      transition.durationSeconds <= 0
+    ) {
       return {
         ok: false,
         compilationId: req.compilationId,
@@ -216,7 +406,9 @@ export async function executeNativeCompilation(
     const offset = Math.max(0, compositeDuration - transition.durationSeconds);
 
     filters.push(
-      `[${video}][v${i}]xfade=transition=${transition.type}:duration=${transition.durationSeconds}:offset=${offset.toFixed(3)}[${nextV}]`,
+      `[${video}][v${i}]xfade=transition=${transition.type}:duration=${transition.durationSeconds}:offset=${
+        offset.toFixed(3)
+      }[${nextV}]`,
     );
     filters.push(
       `[${audio}][a${i}]acrossfade=d=${transition.durationSeconds}:c1=tri:c2=tri[${nextA}]`,
@@ -224,7 +416,8 @@ export async function executeNativeCompilation(
 
     video = nextV;
     audio = nextA;
-    compositeDuration += req.segments[i].durationSeconds - transition.durationSeconds;
+    compositeDuration += req.segments[i].durationSeconds -
+      transition.durationSeconds;
   }
 
   // Station bug overlay
@@ -282,7 +475,7 @@ export async function executeNativeCompilation(
     "-movflags",
     "+faststart",
     "-y",
-    req.outputPath,
+    containedOutput.canonical,
   );
 
   const command = new Deno.Command("ffmpeg", {
@@ -308,8 +501,8 @@ export async function executeNativeCompilation(
     };
   }
 
-  const stat = statSync(req.outputPath);
-  const file = await Deno.open(req.outputPath, { read: true });
+  const stat = statSync(containedOutput.canonical);
+  const file = await Deno.open(containedOutput.canonical, { read: true });
   const hash = createHash("sha256");
   const buf = new Uint8Array(64 * 1024);
   try {
@@ -326,7 +519,7 @@ export async function executeNativeCompilation(
   return {
     ok: true,
     compilationId: req.compilationId,
-    outputPath: req.outputPath,
+    outputPath: containedOutput.canonical,
     byteLength: stat.size,
     sha256: sha256,
     durationSeconds: parseFloat(compositeDuration.toFixed(3)),
