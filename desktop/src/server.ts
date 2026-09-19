@@ -81,6 +81,10 @@ export function createDesktopHandler(
 
     // 1. Health Probe
     if (url.pathname === "/health") {
+      const headers = new Headers({ "content-type": "application/json" });
+      if (originHeader) {
+        headers.set("access-control-allow-origin", originHeader);
+      }
       return new Response(
         JSON.stringify({
           ok: true,
@@ -90,7 +94,7 @@ export function createDesktopHandler(
           videotoolbox_accelerated: Deno.build.os === "darwin",
           targetOrigin: options.studioOrigin,
         }),
-        { headers: { "content-type": "application/json" } },
+        { headers },
       );
     }
 
@@ -98,6 +102,10 @@ export function createDesktopHandler(
     if (
       url.pathname === "/api/compilation/native-render" && req.method === "POST"
     ) {
+      const headers = new Headers({ "content-type": "application/json" });
+      if (originHeader) {
+        headers.set("access-control-allow-origin", originHeader);
+      }
       try {
         const body = (await req.json()) as NativeRenderRequest;
         const result = await executeNativeCompilation(
@@ -107,7 +115,7 @@ export function createDesktopHandler(
         );
         return new Response(JSON.stringify(result), {
           status: result.ok ? 200 : 400,
-          headers: { "content-type": "application/json" },
+          headers,
         });
       } catch (err) {
         return new Response(
@@ -115,7 +123,7 @@ export function createDesktopHandler(
             ok: false,
             error: err instanceof Error ? err.message : String(err),
           }),
-          { status: 500, headers: { "content-type": "application/json" } },
+          { status: 500, headers },
         );
       }
     }

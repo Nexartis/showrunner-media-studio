@@ -152,6 +152,25 @@ Deno.test("desktop server allows the exact configured Studio origin", async () =
     res.headers.get("access-control-allow-origin"),
     "http://127.0.0.1:5173",
   );
+
+  const postRes = await handler(
+    new Request("http://127.0.0.1:5180/api/compilation/native-render", {
+      method: "POST",
+      headers: {
+        origin: "http://127.0.0.1:5173",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        compilationId: "test-cors",
+        outputPath: "/tmp/test.mp4",
+        segments: [],
+      }),
+    }),
+  );
+  assertEquals(
+    postRes.headers.get("access-control-allow-origin"),
+    "http://127.0.0.1:5173",
+  );
 });
 
 Deno.test("executeNativeCompilation refuses output paths with forbidden shape", async () => {
