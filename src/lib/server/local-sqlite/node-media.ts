@@ -2,14 +2,21 @@ import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import {
 	chmodSync,
+	closeSync,
+	copyFileSync,
 	existsSync,
 	mkdirSync,
+	openSync,
 	readFileSync,
+	readSync,
 	renameSync,
 	rmSync,
-	statSync
+	statSync,
+	writeFileSync
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+
+import type { SourceCustodyEvidence } from '../../intake/contracts.ts';
 
 import type {
 	CustodiedArtifact,
@@ -18,12 +25,36 @@ import type {
 	QualityFinding,
 	QualityReport
 } from '../../media/contracts.ts';
+import { CHANNEL_BUMPER_PROFILE_V1 } from '../../media/contracts.ts';
 import {
 	buildDerivativeManifest,
 	buildFinishingManifest,
 	inspectDeliveryBumper,
+	inspectImportedSource,
 	inspectRawSeedanceBumper
 } from '../../media/qc.ts';
+import {
+	canonicalFinishingSnapshot,
+	compileFinishingRenderPlan,
+	createDefaultFinishingProfile,
+	normalizeFinishingProfile,
+	type FinishingProfile as StudioFinishingProfile
+} from '../../finishing/index.ts';
+import {
+	compileNativeFinishingCommand,
+	type LoudnessMeasurement
+} from '../quality/native-finishing.ts';
+import {
+	createFinishingProgressTracker,
+	type FinishingProgressSample
+} from '../quality/progress.ts';
+import {
+	buildAssDocument,
+	buildCaptionExtractArgs,
+	buildCaptionTranscriptionArgs,
+	dropEmptySrtCues,
+	parseSrt
+} from '../quality/captions.ts';
 
 const MAX_PROCESS_OUTPUT_BYTES = 2 * 1024 * 1024;
 
@@ -37,6 +68,21 @@ export interface FixturePipelineOptions {
 	timeoutMs?: number;
 	sourceWidth?: number;
 	sourceHeight?: number;
+	finishing?: StudioFinishingProfile;
+	logoFiles?: Readonly<Record<string, string>>;
+	fontFiles?: Readonly<Record<string, string>>;
+	hardwareH264Available?: boolean;
+	captionsAssFile?: string;
+	captionsFontsDirectory?: string;
+	whisperPath?: string;
+	whisperModelPaths?: Partial<Record<'base' | 'small', string>>;
+	/** Legacy base-model path retained for existing local configurations. */
+	whisperModelPath?: string;
+	captionsFontFile?: string;
+	captionsFontFamily?: string;
+	onProgress?: (sample: FinishingProgressSample) => void;
+	sourceArtifact?: PipelineArtifact;
+	sourceEvidence?: SourceCustodyEvidence;
 }
 
 export interface PipelineArtifact {
@@ -44,7 +90,7 @@ export interface PipelineArtifact {
 	privateLocator: string;
 	sha256: string;
 	byteLength: number;
-	mediaType: 'video/mp4';
+	mediaType: SourceCustodyEvidence['sourceMediaType'];
 	probe: MediaProbe;
 }
 
@@ -56,6 +102,15 @@ export interface FixturePipelineResult {
 	provenance: Record<string, unknown>;
 	findings: readonly QualityFinding[];
 	passed: boolean;
+}
+
+export function resolveCaptionModelPath(
+	options: Pick<FixturePipelineOptions, 'whisperModelPath' | 'whisperModelPaths'>,
+	model: 'base' | 'small'
+): string | undefined {
+	return (
+		options.whisperModelPaths?.[model] ?? (model === 'base' ? options.whisperModelPath : undefined)
+	);
 }
 
 export class FixturePipelineError extends Error {
@@ -88,19 +143,33 @@ export function sha256Text(value: string): string {
 	return createHash('sha256').update(value).digest('hex');
 }
 
-function sha256File(path: string): string {
-	return createHash('sha256').update(readFileSync(path)).digest('hex');
+export function sha256File(path: string): string {
+	const hash = createHash('sha256');
+	const descriptor = openSync(path, 'r');
+	const buffer = Buffer.allocUnsafe(1024 * 1024);
+	try {
+		let bytesRead = 0;
+		do {
+			bytesRead = readSync(descriptor, buffer, 0, buffer.byteLength, null);
+			if (bytesRead > 0) hash.update(buffer.subarray(0, bytesRead));
+		} while (bytesRead > 0);
+	} finally {
+		closeSync(descriptor);
+	}
+	return hash.digest('hex');
 }
 
 async function runProcess(
 	command: string,
 	args: readonly string[],
-	timeoutMs: number
+	timeoutMs: number,
+	onStdoutLine?: (line: string) => void
 ): Promise<{ stdout: string; stderr: string }> {
 	return new Promise((resolve, reject) => {
 		const child = spawn(command, [...args], { stdio: ['ignore', 'pipe', 'pipe'] });
 		let stdout = '';
 		let stderr = '';
+		let stdoutLineBuffer = '';
 		let exceeded = false;
 		const append = (current: string, chunk: Buffer): string => {
 			const next = current + chunk.toString('utf8');
@@ -113,6 +182,12 @@ async function runProcess(
 		};
 		child.stdout.on('data', (chunk: Buffer) => {
 			stdout = append(stdout, chunk);
+			if (onStdoutLine) {
+				stdoutLineBuffer += chunk.toString('utf8');
+				const lines = stdoutLineBuffer.split('\n');
+				stdoutLineBuffer = lines.pop() ?? '';
+				for (const line of lines) onStdoutLine(line);
+			}
 		});
 		child.stderr.on('data', (chunk: Buffer) => {
 			stderr = append(stderr, chunk);
@@ -124,6 +199,7 @@ async function runProcess(
 		});
 		child.once('close', (code, signal) => {
 			clearTimeout(timer);
+			if (onStdoutLine && stdoutLineBuffer) onStdoutLine(stdoutLineBuffer);
 			if (code === 0 && !exceeded) return resolve({ stdout, stderr });
 			const detail = exceeded
 				? 'process output exceeded limit'
@@ -133,6 +209,106 @@ async function runProcess(
 			reject(new Error(`${command} ${detail}: ${stderr.slice(-2_000)}`));
 		});
 	});
+}
+
+async function prepareGeneratedCaptions(input: {
+	ffmpegPath: string;
+	whisperPath: string;
+	modelPath: string | undefined;
+	fontFile: string | undefined;
+	fontFamily: string;
+	rawPath: string;
+	directory: string;
+	width: number;
+	height: number;
+	timeoutMs: number;
+}): Promise<{
+	assFile: string;
+	fontsDirectory: string;
+	evidence: Record<string, unknown>;
+}> {
+	if (!input.modelPath) throw new Error('finishing_captions_model_required');
+	if (!existsSync(input.modelPath)) throw new Error('finishing_captions_model_missing');
+	if (!input.fontFile) throw new Error('finishing_captions_font_required');
+	if (!existsSync(input.fontFile)) throw new Error('finishing_captions_font_missing');
+
+	let filters: { stdout: string; stderr: string };
+	try {
+		filters = await runProcess(input.ffmpegPath, ['-hide_banner', '-filters'], input.timeoutMs);
+	} catch {
+		throw new Error('finishing_captions_filter_probe_failed');
+	}
+	if (!/\bass\s+V->V\b/u.test(`${filters.stdout}\n${filters.stderr}`))
+		throw new Error('finishing_captions_ass_filter_unavailable');
+	try {
+		await runProcess(input.whisperPath, ['-h'], input.timeoutMs);
+	} catch {
+		throw new Error('finishing_captions_whisper_unavailable');
+	}
+
+	const wavFile = join(input.directory, '.captions.wav');
+	const outputPrefix = join(input.directory, 'captions');
+	const srtFile = `${outputPrefix}.srt`;
+	const assFile = join(input.directory, 'captions.ass');
+	const fontsDirectory = join(input.directory, 'caption-fonts');
+	try {
+		await runProcess(
+			input.ffmpegPath,
+			buildCaptionExtractArgs(input.rawPath, wavFile),
+			input.timeoutMs
+		);
+	} catch {
+		throw new Error('finishing_captions_audio_extract_failed');
+	}
+	try {
+		await runProcess(
+			input.whisperPath,
+			buildCaptionTranscriptionArgs({
+				modelFile: input.modelPath,
+				wavFile,
+				outputPrefix
+			}),
+			input.timeoutMs
+		);
+	} catch {
+		throw new Error('finishing_captions_transcription_failed');
+	} finally {
+		rmSync(wavFile, { force: true });
+	}
+	if (!existsSync(srtFile)) throw new Error('finishing_captions_srt_missing');
+	const normalized = dropEmptySrtCues(readFileSync(srtFile, 'utf8'));
+	const cues = parseSrt(normalized.srt);
+	writeFileSync(srtFile, `${normalized.srt.trim()}\n`, { mode: 0o400 });
+	chmodSync(srtFile, 0o400);
+	writeFileSync(
+		assFile,
+		buildAssDocument({
+			cues,
+			width: input.width,
+			height: input.height,
+			fontFamily: input.fontFamily
+		}),
+		{ mode: 0o400 }
+	);
+	chmodSync(assFile, 0o400);
+	mkdirSync(fontsDirectory, { recursive: true, mode: 0o700 });
+	const stagedFont = join(fontsDirectory, basename(input.fontFile));
+	copyFileSync(input.fontFile, stagedFont);
+	chmodSync(stagedFont, 0o400);
+	return {
+		assFile,
+		fontsDirectory,
+		evidence: {
+			schema: 'aimvs-media-captions/v1',
+			engine: 'whisper.cpp',
+			cueCount: cues.length,
+			emptyCuesDropped: normalized.dropped,
+			modelSha256: sha256File(input.modelPath),
+			fontSha256: sha256File(stagedFont),
+			srtSha256: sha256File(srtFile),
+			assSha256: sha256File(assFile)
+		}
+	};
 }
 
 function rational(value: unknown): number {
@@ -150,10 +326,30 @@ function bitDepth(pixelFormat: string, raw: unknown): number {
 	return 8;
 }
 
+function atomOffset(path: string, atom: string): number {
+	const descriptor = openSync(path, 'r');
+	const needle = Buffer.from(atom);
+	const chunk = Buffer.allocUnsafe(64 * 1024);
+	let carry = Buffer.alloc(0);
+	let offset = 0;
+	try {
+		for (;;) {
+			const bytesRead = readSync(descriptor, chunk, 0, chunk.byteLength, null);
+			if (bytesRead === 0) return -1;
+			const bytes = Buffer.concat([carry, chunk.subarray(0, bytesRead)]);
+			const found = bytes.indexOf(needle);
+			if (found >= 0) return offset - carry.byteLength + found;
+			carry = Buffer.from(bytes.subarray(Math.max(0, bytes.byteLength - (needle.byteLength - 1))));
+			offset += bytesRead;
+		}
+	} finally {
+		closeSync(descriptor);
+	}
+}
+
 function hasFastStart(path: string): boolean {
-	const bytes = readFileSync(path);
-	const moov = bytes.indexOf(Buffer.from('moov'));
-	const mdat = bytes.indexOf(Buffer.from('mdat'));
+	const moov = atomOffset(path, 'moov');
+	const mdat = atomOffset(path, 'mdat');
 	return moov >= 0 && mdat >= 0 && moov < mdat;
 }
 
@@ -180,16 +376,26 @@ async function measureLoudness(ffmpegPath: string, path: string, timeoutMs: numb
 	const report = JSON.parse(stderr.slice(start, end + 1)) as {
 		input_i?: string;
 		input_tp?: string;
+		input_lra?: string;
+		input_thresh?: string;
+		target_offset?: string;
 	};
 	const loudnessLufs = Number(report.input_i);
 	const truePeakDbtp = Number(report.input_tp);
-	if (!Number.isFinite(loudnessLufs) || !Number.isFinite(truePeakDbtp)) {
+	const loudness: LoudnessMeasurement = {
+		input_i: loudnessLufs,
+		input_tp: truePeakDbtp,
+		input_lra: Number(report.input_lra),
+		input_thresh: Number(report.input_thresh),
+		target_offset: Number(report.target_offset)
+	};
+	if (Object.values(loudness).some((value) => !Number.isFinite(value))) {
 		throw new Error('ffmpeg_loudness_evidence_invalid');
 	}
-	return { loudnessLufs, truePeakDbtp };
+	return { loudnessLufs, truePeakDbtp, loudness };
 }
 
-async function probeMedia(
+export async function probeMedia(
 	ffprobePath: string,
 	ffmpegPath: string,
 	path: string,
@@ -220,7 +426,7 @@ async function probeMedia(
 	}
 	const pixelFormat = String(video.pix_fmt ?? '');
 	const durationSeconds = Number(parsed.format?.duration ?? video.duration);
-	const loudness = includeLoudness ? await measureLoudness(ffmpegPath, path, timeoutMs) : undefined;
+	const measured = includeLoudness ? await measureLoudness(ffmpegPath, path, timeoutMs) : undefined;
 	return {
 		container: 'mp4',
 		videoCodec: codec,
@@ -231,7 +437,9 @@ async function probeMedia(
 		framesPerSecond: rational(video.avg_frame_rate ?? video.r_frame_rate),
 		durationSeconds,
 		audioCodec: audioCodec === 'aac' ? 'aac' : 'pcm',
-		...(loudness ?? {}),
+		...(measured
+			? { loudnessLufs: measured.loudnessLufs, truePeakDbtp: measured.truePeakDbtp }
+			: {}),
 		fastStart: hasFastStart(path)
 	};
 }
@@ -279,8 +487,11 @@ export async function runFixtureMediaPipeline(
 	const rawTemp = join(directory, '.raw.tmp.mp4');
 	const deliveryTemp = join(directory, '.delivery.tmp.mp4');
 	mkdirSync(directory, { recursive: true, mode: 0o700 });
-	if (existsSync(rawPath) || existsSync(deliveryPath)) {
+	if ((!options.sourceArtifact && existsSync(rawPath)) || existsSync(deliveryPath)) {
 		throw new Error('fixture_artifact_already_exists');
+	}
+	if (options.sourceArtifact && !options.sourceEvidence) {
+		throw new Error('fixture_source_evidence_required');
 	}
 	try {
 		const [ffmpegVersion, ffprobeVersion] = await Promise.all([
@@ -291,68 +502,95 @@ export async function runFixtureMediaPipeline(
 			ffmpeg: ffmpegVersion.stdout.split('\n')[0]?.trim(),
 			ffprobe: ffprobeVersion.stdout.split('\n')[0]?.trim()
 		};
-		const fixtureRecipeSha256 = sha256Text(
-			canonicalJson({
-				schema: 'media-studio-local-fixture-recipe/v1',
-				video: { source: 'testsrc2', width, height, framesPerSecond: 24 },
-				audio: { source: 'sine', frequencyHz: 440, sampleRateHz: 48_000 },
-				durationSeconds: options.durationSeconds,
-				encoding: { video: 'libx265-main10-ultrafast', audio: 'aac-192k', fastStart: true }
-			})
-		);
-		await runProcess(
-			ffmpegPath,
-			[
-				'-nostdin',
-				'-hide_banner',
-				'-loglevel',
-				'error',
-				'-f',
-				'lavfi',
-				'-i',
-				`testsrc2=size=${width}x${height}:rate=24:duration=${options.durationSeconds}`,
-				'-f',
-				'lavfi',
-				'-i',
-				`sine=frequency=440:sample_rate=48000:duration=${options.durationSeconds}`,
-				'-map_metadata',
-				'-1',
-				'-c:v',
-				'libx265',
-				'-preset',
-				'ultrafast',
-				'-pix_fmt',
-				'yuv420p10le',
-				'-x265-params',
-				'log-level=error:repeat-headers=1',
-				'-tag:v',
-				'hvc1',
-				'-c:a',
-				'aac',
-				'-b:a',
-				'192k',
-				'-shortest',
-				'-movflags',
-				'+faststart',
-				'-y',
-				rawTemp
-			],
-			timeoutMs
-		);
-		renameSync(rawTemp, rawPath);
-		chmodSync(rawPath, 0o400);
-		const rawProbe = await probeMedia(ffprobePath, ffmpegPath, rawPath, timeoutMs, false);
-		const raw = artifact(rawPath, 'raw', rawProbe);
-		const rawFindings = inspectRawSeedanceBumper(rawProbe);
+		let fixtureRecipeSha256: string | undefined;
+		let raw: PipelineArtifact;
+		let rawFindings: readonly QualityFinding[];
+		if (options.sourceArtifact) {
+			const currentSize = statSync(options.sourceArtifact.privateLocator).size;
+			const currentSha256 = sha256File(options.sourceArtifact.privateLocator);
+			if (
+				currentSize !== options.sourceArtifact.byteLength ||
+				currentSha256 !== options.sourceArtifact.sha256
+			) {
+				throw new Error('fixture_source_custody_mismatch');
+			}
+			const rawProbe = await probeMedia(
+				ffprobePath,
+				ffmpegPath,
+				options.sourceArtifact.privateLocator,
+				timeoutMs,
+				false
+			);
+			raw = { ...options.sourceArtifact, probe: rawProbe };
+			rawFindings = inspectImportedSource(rawProbe);
+		} else {
+			fixtureRecipeSha256 = sha256Text(
+				canonicalJson({
+					schema: 'media-studio-local-fixture-recipe/v1',
+					video: { source: 'testsrc2', width, height, framesPerSecond: 24 },
+					audio: { source: 'sine', frequencyHz: 440, sampleRateHz: 48_000 },
+					durationSeconds: options.durationSeconds,
+					encoding: { video: 'libx265-main10-ultrafast', audio: 'aac-192k', fastStart: true }
+				})
+			);
+			await runProcess(
+				ffmpegPath,
+				[
+					'-nostdin',
+					'-hide_banner',
+					'-loglevel',
+					'error',
+					'-f',
+					'lavfi',
+					'-i',
+					`testsrc2=size=${width}x${height}:rate=24:duration=${options.durationSeconds}`,
+					'-f',
+					'lavfi',
+					'-i',
+					`sine=frequency=440:sample_rate=48000:duration=${options.durationSeconds}`,
+					'-map_metadata',
+					'-1',
+					'-c:v',
+					'libx265',
+					'-preset',
+					'ultrafast',
+					'-pix_fmt',
+					'yuv420p10le',
+					'-x265-params',
+					'log-level=error:repeat-headers=1',
+					'-tag:v',
+					'hvc1',
+					'-c:a',
+					'aac',
+					'-b:a',
+					'192k',
+					'-shortest',
+					'-movflags',
+					'+faststart',
+					'-y',
+					rawTemp
+				],
+				timeoutMs
+			);
+			renameSync(rawTemp, rawPath);
+			chmodSync(rawPath, 0o400);
+			const rawProbe = await probeMedia(ffprobePath, ffmpegPath, rawPath, timeoutMs, false);
+			raw = artifact(rawPath, 'raw', rawProbe);
+			rawFindings = inspectRawSeedanceBumper(rawProbe);
+		}
+		const rawProbe = raw.probe;
+		const inputPath = raw.privateLocator;
+		const sourceProvenance = options.sourceArtifact
+			? { source: 'custodied-source', sourceEvidence: options.sourceEvidence }
+			: { source: 'deterministic-local-fixture', fixtureRecipeSha256 };
 		if (rawFindings.some((finding) => finding.severity === 'blocker')) {
 			const report = qualityReport(raw.sha256, rawFindings);
 			const provenance = {
 				schema: 'media-studio-provenance/v1',
 				jobId: options.jobId,
-				source: 'deterministic-local-fixture',
+				...sourceProvenance,
 				rawSha256: raw.sha256,
 				qualityReportSha256: sha256Text(canonicalJson(report)),
-				fixtureRecipeSha256,
 				tools,
 				createdAt: options.createdAt
 			};
@@ -372,28 +610,111 @@ export async function runFixtureMediaPipeline(
 			privateLocator: raw.privateLocator,
 			probe: raw.probe
 		};
+		const finishingProfile = normalizeFinishingProfile(
+			options.finishing ?? createDefaultFinishingProfile()
+		);
+		const renderPlan = compileFinishingRenderPlan({
+			profile: finishingProfile,
+			durationSeconds: options.durationSeconds,
+			engine: 'native-ffmpeg'
+		});
+		const renderPlanSha256 = sha256Text(canonicalJson(renderPlan));
+		let captionsAssFile = options.captionsAssFile;
+		let captionsFontsDirectory = options.captionsFontsDirectory;
+		let captionsEvidence: Record<string, unknown> | undefined;
+		if (renderPlan.captions.enabled && !captionsAssFile) {
+			const prepared = await prepareGeneratedCaptions({
+				ffmpegPath,
+				whisperPath: options.whisperPath ?? 'whisper-cli',
+				modelPath: resolveCaptionModelPath(options, renderPlan.captions.model),
+				fontFile: options.captionsFontFile,
+				fontFamily: options.captionsFontFamily ?? 'Inter',
+				rawPath: inputPath,
+				directory,
+				width: renderPlan.frame.width ?? rawProbe.width,
+				height: renderPlan.frame.height ?? rawProbe.height,
+				timeoutMs
+			});
+			captionsAssFile = prepared.assFile;
+			captionsFontsDirectory = prepared.fontsDirectory;
+			captionsEvidence = prepared.evidence;
+		}
+		const progress = createFinishingProgressTracker({
+			durationUs: options.durationSeconds * 1_000_000
+		});
+		const observeProgress = (line: string) => {
+			const sample = progress.ingest(line);
+			if (sample) options.onProgress?.(sample);
+		};
 		const baseFinishingManifest = buildFinishingManifest({
 			source,
 			createdAt: options.createdAt
 		});
-		const finishingCommand = [...baseFinishingManifest.command];
-		finishingCommand.splice(3, 0, '-loglevel', 'error');
-		const preset = finishingCommand.indexOf('slow');
-		if (preset >= 0) finishingCommand[preset] = 'veryfast';
-		const output = finishingCommand.indexOf('OUTPUT');
-		if (output < 0) throw new Error('fixture_finishing_output_missing');
-		finishingCommand.splice(output, 0, '-threads', '1', '-y');
-		const finishingManifest: FinishingManifest = {
-			...baseFinishingManifest,
-			command: finishingCommand
-		};
-		await runProcess(
-			ffmpegPath,
-			finishingCommand
-				.slice(1)
-				.map((value) => (value === 'INPUT' ? rawPath : value === 'OUTPUT' ? deliveryTemp : value)),
-			timeoutMs
-		);
+		let finishingManifest: FinishingManifest;
+		if (
+			canonicalFinishingSnapshot(finishingProfile) ===
+			canonicalFinishingSnapshot(createDefaultFinishingProfile())
+		) {
+			const finishingCommand = [...baseFinishingManifest.command];
+			finishingCommand.splice(3, 0, '-loglevel', 'error');
+			finishingCommand.splice(5, 0, '-progress', 'pipe:1', '-nostats');
+			const preset = finishingCommand.indexOf('slow');
+			if (preset >= 0) finishingCommand[preset] = 'veryfast';
+			const output = finishingCommand.indexOf('OUTPUT');
+			if (output < 0) throw new Error('fixture_finishing_output_missing');
+			finishingCommand.splice(output, 0, '-threads', '1', '-y');
+			finishingManifest = { ...baseFinishingManifest, command: finishingCommand };
+			await runProcess(
+				ffmpegPath,
+				finishingCommand
+					.slice(1)
+					.map((value) =>
+						value === 'INPUT' ? inputPath : value === 'OUTPUT' ? deliveryTemp : value
+					),
+				timeoutMs,
+				observeProgress
+			);
+		} else {
+			const loudness = renderPlan.audio.normalize
+				? (await measureLoudness(ffmpegPath, inputPath, timeoutMs)).loudness
+				: undefined;
+			const command = compileNativeFinishingCommand(renderPlan, {
+				inputFile: inputPath,
+				outputFile: deliveryTemp,
+				mainDimensions: { width: rawProbe.width, height: rawProbe.height },
+				logoFiles: options.logoFiles,
+				fontFiles: options.fontFiles,
+				hardwareH264Available: options.hardwareH264Available,
+				...(loudness ? { loudness } : {}),
+				...(captionsAssFile ? { captionsAssFile } : {}),
+				...(captionsFontsDirectory ? { captionsFontsDirectory } : {})
+			});
+			const manifestCommand = compileNativeFinishingCommand(renderPlan, {
+				inputFile: 'INPUT',
+				outputFile: 'OUTPUT',
+				mainDimensions: { width: rawProbe.width, height: rawProbe.height },
+				logoFiles: Object.fromEntries(
+					renderPlan.overlays
+						.filter((overlay) => overlay.kind === 'logo')
+						.map((overlay, index) => [overlay.assetId, `LOGO_${index}`])
+				),
+				fontFiles: Object.fromEntries(
+					Object.keys(options.fontFiles ?? {})
+						.sort()
+						.map((key, index) => [key, `FONT_${index}.ttf`])
+				),
+				hardwareH264Available: options.hardwareH264Available,
+				...(loudness ? { loudness } : {}),
+				...(captionsAssFile ? { captionsAssFile: 'CAPTIONS.ass' } : {}),
+				...(captionsFontsDirectory ? { captionsFontsDirectory: 'CAPTION_FONTS' } : {})
+			});
+			finishingManifest = {
+				...baseFinishingManifest,
+				profileId: finishingProfile.id,
+				command: ['ffmpeg', ...manifestCommand.args]
+			};
+			await runProcess(ffmpegPath, command.args, timeoutMs, observeProgress);
+		}
 		renameSync(deliveryTemp, deliveryPath);
 		chmodSync(deliveryPath, 0o400);
 		const deliveryProbe = await probeMedia(ffprobePath, ffmpegPath, deliveryPath, timeoutMs, true);
@@ -405,6 +726,11 @@ export async function runFixtureMediaPipeline(
 				byteLength: delivery.byteLength,
 				privateLocator: delivery.privateLocator,
 				probe: delivery.probe
+			},
+			profile: {
+				...CHANNEL_BUMPER_PROFILE_V1,
+				width: renderPlan.frame.width ?? CHANNEL_BUMPER_PROFILE_V1.width,
+				height: renderPlan.frame.height ?? CHANNEL_BUMPER_PROFILE_V1.height
 			}
 		});
 		const findings = [...rawFindings, ...deliveryReport.findings];
@@ -427,15 +753,17 @@ export async function runFixtureMediaPipeline(
 		const provenance = {
 			schema: 'media-studio-provenance/v1',
 			jobId: options.jobId,
-			source: 'deterministic-local-fixture',
+			...sourceProvenance,
 			rawSha256: raw.sha256,
 			deliverySha256: delivery.sha256,
 			finishingManifestSha256,
+			renderPlan,
+			renderPlanSha256,
 			derivativeManifest,
 			derivativeManifestSha256,
 			qualityReportSha256,
-			fixtureRecipeSha256,
 			tools,
+			...(captionsEvidence ? { captions: captionsEvidence } : {}),
 			createdAt: options.createdAt
 		};
 		return {

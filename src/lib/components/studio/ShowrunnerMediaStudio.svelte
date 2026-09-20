@@ -1,0 +1,684 @@
+<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<script lang="ts">
+	import { onDestroy, onMount } from 'svelte';
+	import { resolve } from '$app/paths';
+	import CompilationWorkspace from './CompilationWorkspace.svelte';
+	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
+	import StudioWorkspace from './StudioWorkspace.svelte';
+	import ReviewQueue from './ReviewQueue.svelte';
+	import ShowrunnerSettings from './ShowrunnerSettings.svelte';
+	import RoadmapReviewBoard from './RoadmapReviewBoard.svelte';
+
+	export type ShowrunnerStation =
+		| 'command'
+		| 'compilation'
+		| 'studio'
+		| 'intake'
+		| 'downloads'
+		| 'team'
+		| 'splitsheets'
+		| 'review'
+		| 'roadmap'
+		| 'settings';
+
+	interface Props {
+		initialStation?: ShowrunnerStation;
+	}
+
+	let { initialStation = 'command' }: Props = $props();
+
+	interface StationDef {
+		id: ShowrunnerStation;
+		label: string;
+		glyph: string;
+		title: string;
+		hotkey: string;
+	}
+
+	/**
+	 * The station registry — the single source of truth for order, labels,
+	 * hotkeys and the Alt+N mapping. The nav, the keyboard handler and the
+	 * deep-link validator all read this; adding a station is one row.
+	 */
+	const STATIONS: StationDef[] = [
+		{
+			id: 'command',
+			label: 'Command',
+			glyph: '🛰️',
+			title: 'Showrunner Command Hub & Submissions',
+			hotkey: 'Alt+1'
+		},
+		{
+			id: 'compilation',
+			label: 'Compilation NLE',
+			glyph: '🎬',
+			title: 'Multi-Track NLE Compilation Timeline & Canvas',
+			hotkey: 'Alt+2'
+		},
+		{
+			id: 'studio',
+			label: 'Clip Studio',
+			glyph: '🎛️',
+			title: 'Clip Generator & Creative Brief Production Studio',
+			hotkey: 'Alt+3'
+		},
+		{
+			id: 'intake',
+			label: 'Intake & QC',
+			glyph: '📥',
+			title: 'Media Intake & Technical ffprobe QC',
+			hotkey: 'Alt+4'
+		},
+		{
+			id: 'downloads',
+			label: 'Downloads',
+			glyph: '⬇️',
+			title: 'Durable Download Queue & Metadata Packages',
+			hotkey: 'Alt+5'
+		},
+		{
+			id: 'team',
+			label: 'Team',
+			glyph: '👥',
+			title: 'Producer Team & Review Workload Balancing',
+			hotkey: 'Alt+6'
+		},
+		{
+			id: 'splitsheets',
+			label: 'Split Sheets',
+			glyph: '⚖️',
+			title: 'Automated W3C did:webvh Royalty Split Sheets',
+			hotkey: 'Alt+7'
+		},
+		{
+			id: 'review',
+			label: 'Review Queue',
+			glyph: '📋',
+			title: 'Durable Rights & Quality Review Queue',
+			hotkey: 'Alt+8'
+		},
+		{
+			id: 'roadmap',
+			label: 'Roadmap',
+			glyph: '🗺️',
+			title: 'Engineering & Product Roadmap Review Board (Horizons 1–4)',
+			hotkey: 'Alt+9'
+		},
+		{
+			id: 'settings',
+			label: 'Settings',
+			glyph: '⚙️',
+			title: 'Operator Preferences & macOS Desktop Levers',
+			hotkey: 'Alt+0'
+		}
+	];
+
+	const STATION_BY_HOTKEY = new Map<string, ShowrunnerStation>(
+		STATIONS.map((station, index) => [String((index + 1) % 10), station.id])
+	);
+
+	function isValidStation(value: string): value is ShowrunnerStation {
+		return STATIONS.some((station) => station.id === value);
+	}
+
+	let currentStation = $state<ShowrunnerStation>('command');
+
+	/**
+	 * Local runtime health. Rendered as the header status cluster, so it must
+	 * reflect a real probe — never a decorative always-green badge.
+	 */
+	interface RuntimeHealth {
+		state: 'checking' | 'ok' | 'degraded' | 'offline';
+		runtime?: string;
+		environment?: string;
+		platform?: string;
+		hardwareAcceleration?: 'videotoolbox' | 'software' | 'unknown';
+		checkedAt?: string;
+	}
+
+	let health = $state<RuntimeHealth>({ state: 'checking' });
+
+	const HEALTH_LABEL: Record<RuntimeHealth['state'], string> = {
+		checking: 'CHECKING RUNTIME',
+		ok: 'LOCAL-FIRST ONLINE',
+		degraded: 'RUNTIME DEGRADED',
+		offline: 'RUNTIME OFFLINE'
+	};
+
+	let accelerationLabel = $derived.by(() => {
+		switch (health.hardwareAcceleration) {
+			case 'videotoolbox':
+				return { text: 'VIDEOTOOLBOX HW', title: 'Apple VideoToolbox hardware encoding available' };
+			case 'software':
+				return { text: 'SOFTWARE ENCODE', title: 'No hardware encoder on this host — libx264' };
+			default:
+				return { text: 'ENCODER UNKNOWN', title: 'Encoder capability not yet reported' };
+		}
+	});
+
+	async function probeHealth(signal: AbortSignal): Promise<void> {
+		try {
+			const response = await fetch('/api/health', {
+				headers: { accept: 'application/json' },
+				signal
+			});
+			if (!response.ok) {
+				health = { state: 'degraded' };
+				return;
+			}
+			const body = (await response.json()) as {
+				data?: {
+					runtime?: string;
+					environment?: string;
+					checkedAt?: string;
+					capabilities?: {
+						platform?: string;
+						hardwareAcceleration?: RuntimeHealth['hardwareAcceleration'];
+					};
+				};
+			};
+			health = {
+				state: 'ok',
+				runtime: body.data?.runtime,
+				environment: body.data?.environment,
+				checkedAt: body.data?.checkedAt,
+				platform: body.data?.capabilities?.platform,
+				hardwareAcceleration: body.data?.capabilities?.hardwareAcceleration
+			};
+		} catch (error) {
+			if (error instanceof DOMException && error.name === 'AbortError') return;
+			health = { state: 'offline' };
+		}
+	}
+
+	function readStationFromUrl(): ShowrunnerStation | null {
+		if (typeof window === 'undefined') return null;
+		const params = new URLSearchParams(window.location.search);
+		const stationParam = params.get('station');
+		if (stationParam && isValidStation(stationParam)) return stationParam;
+		const protocolTarget = params.get('url') || params.get('protocol') || params.get('uri');
+		if (protocolTarget) {
+			try {
+				const parsed = new URL(protocolTarget);
+				if (parsed.protocol === 'showrunner:' || parsed.protocol === 'aimvs:') {
+					const targetStation = parsed.host || parsed.pathname.replace(/^\//, '');
+					if (targetStation && isValidStation(targetStation)) return targetStation;
+				}
+			} catch {
+				// invalid URL target
+			}
+		}
+		return null;
+	}
+
+	function syncFromUrl(): void {
+		const fromUrl = readStationFromUrl();
+		if (fromUrl) {
+			currentStation = fromUrl;
+		} else if (
+			typeof window !== 'undefined' &&
+			new URLSearchParams(window.location.search).has('project')
+		) {
+			currentStation = 'studio';
+		} else {
+			currentStation = isValidStation(initialStation) ? initialStation : 'command';
+		}
+	}
+
+	function handleGlobalKeys(event: KeyboardEvent): void {
+		const target = event.target as HTMLElement | null;
+		if (
+			target instanceof HTMLInputElement ||
+			target instanceof HTMLTextAreaElement ||
+			target instanceof HTMLSelectElement ||
+			target?.isContentEditable
+		) {
+			return;
+		}
+		// Station switching is Alt-only and must not fire while another
+		// modifier is engaged (⌘/Ctrl+digit belongs to the host OS/browser).
+		if (!event.altKey || event.ctrlKey || event.metaKey) return;
+		const station = STATION_BY_HOTKEY.get(event.key);
+		if (station) {
+			event.preventDefault();
+			setStation(station);
+		}
+	}
+
+	let healthAbort: AbortController | undefined;
+
+	onMount(() => {
+		syncFromUrl();
+		window.addEventListener('popstate', syncFromUrl);
+		window.addEventListener('keydown', handleGlobalKeys);
+		healthAbort = new AbortController();
+		void probeHealth(healthAbort.signal);
+	});
+
+	onDestroy(() => {
+		if (typeof window !== 'undefined') {
+			window.removeEventListener('popstate', syncFromUrl);
+			window.removeEventListener('keydown', handleGlobalKeys);
+		}
+		healthAbort?.abort();
+	});
+
+	/**
+	 * Station changes push a real history entry so the operator's back/forward
+	 * gestures walk the stations they actually visited.
+	 */
+	function setStation(station: ShowrunnerStation): void {
+		currentStation = station;
+		if (typeof window === 'undefined') return;
+		const url = new URL(window.location.href);
+		if (station === 'command') {
+			url.searchParams.delete('station');
+		} else {
+			url.searchParams.set('station', station);
+		}
+		window.history.pushState({ station }, '', url.toString());
+	}
+</script>
+
+<div class="showrunner-media-studio-app">
+	<!-- Unified Desktop Command Header -->
+	<header class="master-header">
+		<div class="brand-block">
+			<a
+				href={resolve('/')}
+				class="brand-link"
+				onclick={(event) => {
+					event.preventDefault();
+					setStation('command');
+				}}
+			>
+				<div class="brand-avatar" aria-hidden="true">
+					<img src="/assets/channel-logo.png" alt="Showrunner Logo" class="brand-logo-img" />
+				</div>
+				<div class="brand-text">
+					<div class="brand-headline">
+						<span class="brand-title">SHOWRUNNER MEDIA STUDIO</span>
+						<span class="brand-badge">DESKTOP WORKSTATION</span>
+					</div>
+					<span class="brand-sub">THE AI MUSIC VIDEO SHOW · BROADCAST MASTER ENGINE</span>
+				</div>
+			</a>
+		</div>
+
+		<!-- Master Station Switcher -->
+		<nav class="master-station-nav" aria-label="Showrunner workstation stations">
+			{#each STATIONS as station (station.id)}
+				<button
+					type="button"
+					class="station-nav-btn"
+					class:active={currentStation === station.id}
+					aria-current={currentStation === station.id ? 'page' : undefined}
+					aria-keyshortcuts={station.hotkey}
+					onclick={() => setStation(station.id)}
+					title={`${station.title} (${station.hotkey})`}
+				>
+					<span class="btn-icon" aria-hidden="true">{station.glyph}</span>
+					<span class="btn-text">{station.label}</span>
+				</button>
+			{/each}
+		</nav>
+
+		<!-- System State & Hardware Status — probed, never asserted -->
+		<div class="system-status-cluster" aria-live="polite" aria-atomic="true">
+			<div class="status-pill-group">
+				<span class="status-indicator {health.state}">
+					<span class="pulse-dot" aria-hidden="true"></span>
+					{HEALTH_LABEL[health.state]}
+				</span>
+				<span
+					class="hardware-pill"
+					class:unknown={health.hardwareAcceleration !== 'videotoolbox'}
+					title={accelerationLabel.title}
+				>
+					{accelerationLabel.text}
+				</span>
+			</div>
+		</div>
+	</header>
+
+	<!-- Master Viewport Area -->
+	<main class="master-viewport">
+		{#if currentStation === 'command'}
+			<ShowrunnerWorkspace
+				initialTab="submissions"
+				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+				embedded={true}
+			/>
+		{:else if currentStation === 'compilation'}
+			<CompilationWorkspace
+				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+				embedded={true}
+			/>
+		{:else if currentStation === 'studio'}
+			<StudioWorkspace
+				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+				embedded={true}
+			/>
+		{:else if currentStation === 'intake'}
+			<ShowrunnerWorkspace
+				initialTab="ingest"
+				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+				embedded={true}
+			/>
+		{:else if currentStation === 'downloads'}
+			<ShowrunnerWorkspace
+				initialTab="downloads"
+				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+				embedded={true}
+			/>
+		{:else if currentStation === 'team'}
+			<ShowrunnerWorkspace
+				initialTab="team"
+				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+				embedded={true}
+			/>
+		{:else if currentStation === 'splitsheets'}
+			<ShowrunnerWorkspace
+				initialTab="splitsheets"
+				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+				embedded={true}
+			/>
+		{:else if currentStation === 'review'}
+			<ReviewQueue
+				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+				embedded={true}
+			/>
+		{:else if currentStation === 'roadmap'}
+			<RoadmapReviewBoard onNavigateStation={(st) => setStation(st as ShowrunnerStation)} />
+		{:else if currentStation === 'settings'}
+			<ShowrunnerSettings
+				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+				embedded={true}
+			/>
+		{/if}
+	</main>
+</div>
+
+<style>
+	/* Palette is token-only. `scripts/design-token-gate.mjs` pins raw-hex debt. */
+	.showrunner-media-studio-app {
+		display: flex;
+		flex-direction: column;
+		height: 100vh;
+		background: var(--color-surface-bg);
+		color: var(--color-text-secondary);
+		font-family: var(--font-sans);
+		overflow: hidden;
+	}
+
+	.master-header {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		padding: 10px 16px;
+		background: var(--color-surface-sunken);
+		border-bottom: 1px solid var(--color-border-subtle);
+		flex-shrink: 0;
+		gap: 12px;
+	}
+
+	.brand-block {
+		display: flex;
+		align-items: center;
+		min-width: 0;
+	}
+
+	.brand-link {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		text-decoration: none;
+		color: inherit;
+		min-width: 0;
+	}
+
+	.brand-avatar {
+		width: 34px;
+		height: 34px;
+		flex-shrink: 0;
+		border-radius: var(--radius-lg);
+		background: linear-gradient(135deg, var(--color-accent-portfolio), var(--color-brand-primary));
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		box-shadow: var(--shadow-sm);
+		overflow: hidden;
+	}
+
+	.brand-logo-img {
+		width: 24px;
+		height: 24px;
+		object-fit: contain;
+	}
+
+	.brand-text {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		min-width: 0;
+	}
+
+	.brand-headline {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+
+	.brand-title {
+		font-size: var(--text-sm);
+		font-weight: var(--weight-bold);
+		letter-spacing: var(--tracking-wide);
+		color: var(--color-text-primary);
+		white-space: nowrap;
+	}
+
+	.brand-badge {
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-bold);
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
+		padding: 1px 6px;
+		border-radius: var(--radius-sm);
+		letter-spacing: var(--tracking-wide);
+		white-space: nowrap;
+	}
+
+	.brand-sub {
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-semibold);
+		color: var(--color-text-faint);
+		letter-spacing: var(--tracking-wide);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	/* Master Station Switcher */
+	.master-station-nav {
+		display: flex;
+		background: var(--color-surface-card);
+		padding: 3px;
+		border-radius: var(--radius-lg);
+		border: 1px solid var(--color-border-subtle);
+		gap: 3px;
+		overflow-x: auto;
+		max-width: 100%;
+		scrollbar-width: none;
+	}
+
+	.master-station-nav::-webkit-scrollbar {
+		display: none;
+	}
+
+	.station-nav-btn {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		background: transparent;
+		border: 1px solid transparent;
+		color: var(--color-text-muted);
+		font-family: var(--font-sans);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+		padding: 6px 12px;
+		border-radius: var(--radius-md);
+		cursor: pointer;
+		white-space: nowrap;
+		user-select: none;
+		transition:
+			background var(--duration-base) var(--ease-standard),
+			color var(--duration-base) var(--ease-standard),
+			border-color var(--duration-base) var(--ease-standard);
+	}
+
+	.station-nav-btn:hover {
+		color: var(--color-text-primary);
+		background: var(--color-surface-overlay);
+	}
+
+	.station-nav-btn:focus-visible {
+		outline: var(--focus-ring-width) solid var(--focus-ring-color);
+		outline-offset: 1px;
+	}
+
+	.station-nav-btn.active,
+	.station-nav-btn[aria-current='page'] {
+		color: var(--color-accent-interactive);
+		background: var(--color-accent-interactive-soft);
+		border-color: var(--color-accent-interactive-border);
+	}
+
+	.btn-icon {
+		font-size: var(--text-sm);
+	}
+
+	/* System Status Cluster */
+	.system-status-cluster {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		flex-shrink: 0;
+	}
+
+	.status-pill-group {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+
+	.status-indicator {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		font-size: var(--text-2xs);
+		font-family: var(--font-mono);
+		font-weight: var(--weight-bold);
+		padding: 4px 8px;
+		border-radius: var(--radius-md);
+		white-space: nowrap;
+	}
+
+	.status-indicator.checking,
+	.status-indicator.degraded {
+		background: var(--color-status-warn-soft);
+		color: var(--color-status-warn);
+		border: 1px solid var(--color-status-warn-border);
+	}
+
+	.status-indicator.ok {
+		background: var(--color-status-ok-soft);
+		color: var(--color-status-ok);
+		border: 1px solid var(--color-status-ok-border);
+	}
+
+	.status-indicator.offline {
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
+		border: 1px solid var(--color-status-danger-border);
+	}
+
+	.status-indicator.offline .pulse-dot,
+	.status-indicator.degraded .pulse-dot {
+		background: currentColor;
+		box-shadow: none;
+		animation: none;
+	}
+
+	.pulse-dot {
+		width: 6px;
+		height: 6px;
+		border-radius: var(--radius-full);
+		background: var(--color-status-ok);
+		box-shadow: 0 0 8px var(--color-status-ok);
+		animation: pulse 2s var(--ease-standard) infinite;
+	}
+
+	@keyframes pulse {
+		0%,
+		100% {
+			opacity: 1;
+			transform: scale(1);
+		}
+		50% {
+			opacity: 0.4;
+			transform: scale(0.85);
+		}
+	}
+
+	.hardware-pill {
+		font-size: var(--text-2xs);
+		font-family: var(--font-mono);
+		font-weight: var(--weight-bold);
+		padding: 4px 8px;
+		border-radius: var(--radius-md);
+		background: var(--color-surface-card);
+		color: var(--color-text-secondary);
+		border: 1px solid var(--color-border-strong);
+		white-space: nowrap;
+	}
+
+	.hardware-pill.unknown {
+		color: var(--color-text-faint);
+		border-color: var(--color-border-subtle);
+	}
+
+	.master-viewport {
+		flex: 1;
+		overflow: hidden;
+		position: relative;
+		display: flex;
+		flex-direction: column;
+	}
+
+	/* Narrow / mobile: the nav owns its own horizontal scroll, branding yields. */
+	@media (max-width: 900px) {
+		.brand-sub {
+			display: none;
+		}
+		.master-header {
+			flex-wrap: wrap;
+		}
+		.master-station-nav {
+			order: 3;
+			width: 100%;
+		}
+	}
+
+	@media (max-width: 640px) {
+		.brand-title {
+			font-size: var(--text-xs);
+		}
+		.brand-badge,
+		.btn-text {
+			display: none;
+		}
+		.station-nav-btn {
+			padding: 6px 9px;
+		}
+	}
+</style>

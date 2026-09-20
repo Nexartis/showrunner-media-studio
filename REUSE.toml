@@ -1,0 +1,59 @@
+# REUSE.toml — bulk license/copyright declarations (REUSE v3.3).
+# Owner: nexartis-ozzydev/bin/ozzydev-license-scaffold.mjs (regenerate on new
+# file classes; a new extension or extensionless path is NOT auto-covered, the
+# license gate will flag it). Path classes that cannot carry an inline comment
+# are declared here; files that CAN carry a header SHOULD declare it inline:
+#   SPDX-FileCopyrightText: 2026 Nexartis, LLC
+#   SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+version = 1
+
+[[annotations]]
+path = [
+  "docs/**",
+  "assets/**",
+  "public/**",
+  "static/**",
+  "static/fonts/README.md",
+  ".github/**",
+  "scripts/**",
+  "LICENSES/**",
+  "LICENSE",
+  "NOTICE",
+  "REUSE.toml",
+  "THIRD-PARTY-NOTICES.md",
+  "**/*.css",
+  "**/*.html",
+  "**/*.js",
+  "**/*.json",
+  "**/*.jsonc",
+  "**/*.md",
+  "**/*.mjs",
+  "**/*.py",
+  "**/*.sql",
+  "**/*.svelte",
+  "**/*.ts",
+  "**/*.yaml",
+  "**/*.yml",
+  "**/*.lock",
+  "**/*.icns",
+  "**/*.png",
+  ".dev.vars.example",
+  ".env.example",
+  ".gitignore",
+  ".mcp.json",
+  ".node-version",
+  ".npmrc",
+  ".prettierignore",
+  ".prettierrc",
+  "workers/quality/Dockerfile"
+]
+SPDX-FileCopyrightText = "2026 Nexartis, LLC"
+SPDX-License-Identifier = "LicenseRef-Nexartis-Proprietary"
+
+[[annotations]]
+path = [
+  "static/fonts/*.ttf",
+  "static/fonts/licenses/**"
+]
+SPDX-FileCopyrightText = "2020 The Inter Project Authors"
+SPDX-License-Identifier = "OFL-1.1"

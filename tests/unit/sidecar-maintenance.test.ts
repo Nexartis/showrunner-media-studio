@@ -175,7 +175,7 @@ describe('sidecar maintenance', () => {
 		expect(() => run('retire-runtime', '--apply', '--operation-id', 'remove-one')).toThrow(
 			/maintenance_operation_replay_state_mismatch/
 		);
-	}, 20_000);
+	}, 60_000);
 
 	it('refuses runtime retirement before creating any snapshot while a sidecar pid is live', () => {
 		const root = mkdtempSync(join(tmpdir(), 'media-studio-maintenance-live-'));

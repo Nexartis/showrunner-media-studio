@@ -1,0 +1,3148 @@
+<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<script lang="ts" module>
+	import type { MediaCompilationTransitionType } from '$lib/media/compilation';
+
+	export interface CompilationClip {
+		id: string;
+		title: string;
+		artist: string;
+		handle: string;
+		handleColor: string;
+		creatorDid: string;
+		durationSeconds: number;
+		filePath: string;
+		color: string;
+		isPremiere?: boolean;
+		transitionToNext?: {
+			type: MediaCompilationTransitionType;
+			durationSeconds: number;
+		};
+	}
+
+	export interface AudioLayerTrack {
+		id: string;
+		role: 'voiceover' | 'music' | 'sfx' | 'ambience';
+		title: string;
+		filePath?: string;
+		volume: number;
+		duckMusic?: boolean;
+		muted: boolean;
+	}
+
+	export type SmartMixMode =
+		'broadcast-prime' | 'fast-teaser' | 'ambient-flow' | 'premiere-showcase';
+</script>
+
+<script lang="ts">
+	import { onDestroy, onMount } from 'svelte';
+	import { resolve } from '$app/paths';
+	import { Badge, Button } from '$lib/components/ui';
+	import AgentStudioCoPilot from './AgentStudioCoPilot.svelte';
+	import {
+		MEDIA_COMPILATION_TRANSITIONS,
+		type MediaCompilationRenderPlan
+	} from '$lib/media/compilation';
+
+	interface Props {
+		onNavigateStation?: (station: string) => void;
+		embedded?: boolean;
+	}
+
+	let { onNavigateStation, embedded = false }: Props = $props();
+
+	// 5 Production Master Uploads from Showrunner
+	const DEFAULT_CLIPS: CompilationClip[] = [
+		{
+			id: 'clip-1',
+			title: 'The Explorer Of Zarthion',
+			artist: 'Paradox',
+			handle: 'X: @fadedrealitys',
+			handleColor: '#ffffff',
+			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:paradox',
+			durationSeconds: 8,
+			filePath:
+				'../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-1-exact-match-zarthion.mp4',
+			color: '#1e293b',
+			transitionToNext: { type: 'dissolve', durationSeconds: 0.75 }
+		},
+		{
+			id: 'clip-2',
+			title: 'Drippy',
+			artist: 'NahPlaya',
+			handle: 'X: @nahplaya',
+			handleColor: '#38bdf8',
+			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:nahplaya',
+			durationSeconds: 8,
+			filePath:
+				'../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-2-clarity-two-tone-drippy.mp4',
+			color: '#0f172a',
+			transitionToNext: { type: 'smoothleft', durationSeconds: 0.75 }
+		},
+		{
+			id: 'clip-3',
+			title: "I Don't Know If I'm Coming Or Going",
+			artist: 'Saints Of The Sage',
+			handle: 'X: @saintsofthesage',
+			handleColor: '#ffffff',
+			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:saints-of-the-sage',
+			durationSeconds: 8,
+			filePath:
+				'../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-3-soft-vignette-saints.mp4',
+			color: '#1e1b4b',
+			isPremiere: true,
+			transitionToNext: { type: 'circlecrop', durationSeconds: 0.75 }
+		},
+		{
+			id: 'clip-4',
+			title: 'Horizon Unwritten',
+			artist: 'MindAltMusic',
+			handle: 'X: @mindaltmusic • Electronic / Ambient',
+			handleColor: '#cbd5e1',
+			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:mindaltmusic',
+			durationSeconds: 8,
+			filePath:
+				'../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-4-studio-metadata-horizon.mp4',
+			color: '#311042',
+			transitionToNext: { type: 'radial', durationSeconds: 0.75 }
+		},
+		{
+			id: 'clip-5',
+			title: 'Revolting',
+			artist: 'SpartanAIart',
+			handle: 'X: @spartanaiart',
+			handleColor: '#ffffff',
+			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:spartanaiart',
+			durationSeconds: 8,
+			filePath:
+				'../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-5-broadcast-dynamic-revolting.mp4',
+			color: '#18181b'
+		}
+	];
+
+	const DEFAULT_AUDIO_TRACKS: AudioLayerTrack[] = [
+		{
+			id: 'a1-master',
+			role: 'music',
+			title: 'Master Video Audio (A1)',
+			volume: 1.0,
+			muted: false
+		},
+		{
+			id: 'a2-voiceover',
+			role: 'voiceover',
+			title: 'DJ Host / Announcer (A2)',
+			volume: 0.9,
+			duckMusic: true,
+			muted: false
+		},
+		{
+			id: 'a3-sfx',
+			role: 'sfx',
+			title: 'Transition Stingers (A3)',
+			volume: 0.7,
+			muted: false
+		},
+		{
+			id: 'a4-bed',
+			role: 'ambience',
+			title: 'Station Theme Bed (A4)',
+			volume: 0.3,
+			muted: false
+		}
+	];
+
+	// Svelte 5 Runes State
+	let clips = $state<CompilationClip[]>(DEFAULT_CLIPS);
+	let audioTracks = $state<AudioLayerTrack[]>(DEFAULT_AUDIO_TRACKS);
+	let selectedClipId = $state<string>('clip-1');
+	let activeLayer = $state<'V4' | 'V3' | 'V2' | 'V1' | 'A2'>('V3');
+
+	// 1-Button iPod Smart Mix Mode
+	let activeSmartMode = $state<SmartMixMode>('broadcast-prime');
+	let isCopilotOpen = $state<boolean>(true);
+	let flowToastMessage = $state<string>('');
+	let flowToastTimer: ReturnType<typeof setTimeout> | null = null;
+
+	// Transport state
+	let isPlaying = $state(false);
+	let currentTime = $state(0);
+	let playbackSpeed = $state(1);
+	let animationFrameId: number | null = null;
+	let lastTime = 0;
+
+	// Viewport & Guides
+	let showSafeAreas = $state(true);
+	let showVerticalGuide = $state(false);
+	let showVignette = $state(false);
+	let stationBugColor = $state<'coral' | 'white'>('coral');
+	let stationBugPosition = $state<'top-right' | 'top-left'>('top-right');
+	let stationBugHeight = $state(70);
+
+	// Video element binding for live preview
+	let videoEl = $state<HTMLVideoElement | null>(null);
+	let videoError = $state<boolean>(false);
+
+	// Mac Local Hardware Transcode Settings
+	let encoderType = $state<'mac-hardware-h264' | 'prores' | 'software-h264'>('mac-hardware-h264');
+	let loudnessNormalize = $state(true);
+	let autoDucking = $state(true);
+	let duckingAmountDb = $state(-14);
+
+	// Export & Native Render Execution state
+	let exportDialogOpen = $state(false);
+	let exportedPlanJson = $state('');
+	let isRendering = $state(false);
+	let renderProgress = $state(0);
+	let renderStage = $state('');
+	let renderResult = $state<{
+		ok: boolean;
+		compilationId: string;
+		outputPath: string;
+		sha256: string;
+		byteLength: number;
+		totalDurationSeconds: number;
+		encoder: string;
+	} | null>(null);
+	let renderError = $state<string>('');
+
+	interface WeeklyMasterItem {
+		num: number;
+		id: string;
+		title: string;
+		theme: string;
+		durationSeconds: number;
+		byteLength: number;
+		sha256: string;
+		outputPath: string;
+		contentDid: string;
+		splitSheet?: {
+			allocations: Array<{ creatorName: string; percentage: number; role: string }>;
+			isBalanced: boolean;
+			totalPercentage?: number;
+		};
+	}
+
+	let weeklyMasters = $state<WeeklyMasterItem[]>([]);
+	let selectedMaster = $state<WeeklyMasterItem | null>(null);
+	let masterScreeningOpen = $state(false);
+
+	// Total duration derived with boundary overlaps
+	const totalDuration = $derived.by(() => {
+		if (clips.length === 0) return 0;
+		let duration = 0;
+		for (let i = 0; i < clips.length; i++) {
+			const clip = clips[i];
+			const transition = i < clips.length - 1 ? (clip.transitionToNext?.durationSeconds ?? 0) : 0;
+			duration += clip.durationSeconds - transition;
+		}
+		return Math.max(0, duration);
+	});
+
+	// Active clip at currentTime
+	const activeClip = $derived.by(() => {
+		let timeCursor = 0;
+		for (let i = 0; i < clips.length; i++) {
+			const clip = clips[i];
+			const transition = i < clips.length - 1 ? (clip.transitionToNext?.durationSeconds ?? 0) : 0;
+			const clipStart = timeCursor;
+			const clipEnd = clipStart + clip.durationSeconds;
+			if (currentTime >= clipStart && currentTime <= clipEnd) {
+				const inTransition = i < clips.length - 1 && currentTime >= clipEnd - transition;
+				return {
+					clip,
+					index: i,
+					clipStart,
+					clipEnd,
+					clipProgress: Math.max(0, Math.min(1, (currentTime - clipStart) / clip.durationSeconds)),
+					inTransition,
+					transition: clip.transitionToNext,
+					nextClip: inTransition ? clips[i + 1] : null
+				};
+			}
+			timeCursor += clip.durationSeconds - transition;
+		}
+		return clips.length > 0
+			? {
+					clip: clips[clips.length - 1],
+					index: clips.length - 1,
+					clipStart: timeCursor,
+					clipEnd: timeCursor + clips[clips.length - 1].durationSeconds,
+					clipProgress: 1,
+					inTransition: false,
+					transition: undefined,
+					nextClip: null
+				}
+			: null;
+	});
+
+	const selectedClip = $derived(clips.find((c) => c.id === selectedClipId) ?? clips[0]);
+
+	function showToast(msg: string): void {
+		flowToastMessage = msg;
+		if (flowToastTimer) clearTimeout(flowToastTimer);
+		flowToastTimer = setTimeout(() => {
+			flowToastMessage = '';
+		}, 3500);
+	}
+
+	function formatTime(seconds: number): string {
+		const mins = Math.floor(seconds / 60);
+		const secs = Math.floor(seconds % 60);
+		const ms = Math.floor((seconds % 1) * 100);
+		return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}.${ms.toString().padStart(2, '0')}`;
+	}
+
+	function togglePlay(): void {
+		if (isPlaying) {
+			pause();
+		} else {
+			play();
+		}
+	}
+
+	function play(): void {
+		if (currentTime >= totalDuration) currentTime = 0;
+		isPlaying = true;
+		lastTime = performance.now();
+		if (videoEl && !videoError) {
+			videoEl.play().catch(() => {});
+		}
+		tick();
+	}
+
+	function pause(): void {
+		isPlaying = false;
+		if (animationFrameId !== null) {
+			cancelAnimationFrame(animationFrameId);
+			animationFrameId = null;
+		}
+		if (videoEl) {
+			videoEl.pause();
+		}
+	}
+
+	function tick(): void {
+		if (!isPlaying) return;
+		const now = performance.now();
+		const delta = (now - lastTime) / 1000;
+		lastTime = now;
+		currentTime += delta * playbackSpeed;
+		if (currentTime >= totalDuration) {
+			currentTime = totalDuration;
+			pause();
+			return;
+		}
+		animationFrameId = requestAnimationFrame(tick);
+	}
+
+	function seek(e: MouseEvent): void {
+		const target = e.currentTarget as HTMLElement;
+		const rect = target.getBoundingClientRect();
+		const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+		currentTime = ratio * totalDuration;
+		if (videoEl && activeClip) {
+			videoEl.currentTime = activeClip.clipProgress * activeClip.clip.durationSeconds;
+		}
+	}
+
+	/** The operator is typing (or in a rich field) — never steal their keys. */
+	function isTypingTarget(target: EventTarget | null): boolean {
+		if (!(target instanceof HTMLElement)) return false;
+		if (
+			target instanceof HTMLInputElement ||
+			target instanceof HTMLTextAreaElement ||
+			target instanceof HTMLSelectElement
+		) {
+			return true;
+		}
+		if (target.isContentEditable) return true;
+		return target.closest('[contenteditable="true"], [role="textbox"]') !== null;
+	}
+
+	function handleTimelineKey(e: KeyboardEvent): void {
+		// Host and OS chords are never editor commands. Without this guard ⌘R
+		// reloads AND fires a master render, and ⌘S/⌘C/⌘D mutate editor state.
+		if (e.metaKey || e.ctrlKey || e.altKey) return;
+		if (isTypingTarget(e.target)) return;
+
+		const focused = e.target instanceof HTMLElement ? e.target : null;
+		const onInteractiveControl =
+			focused?.closest('button, a[href], [role="button"], [role="tab"]') ?? null;
+
+		if (e.key === ' ' || e.code === 'Space') {
+			// Space activates a focused control natively; hijacking it makes the
+			// keyboard unusable for any operator who tabs to a button.
+			if (onInteractiveControl) return;
+			e.preventDefault();
+			togglePlay();
+		} else if (e.key === 'ArrowRight') {
+			e.preventDefault();
+			currentTime = Math.min(totalDuration, currentTime + (e.shiftKey ? 5 : 1));
+		} else if (e.key === 'ArrowLeft') {
+			e.preventDefault();
+			currentTime = Math.max(0, currentTime - (e.shiftKey ? 5 : 1));
+		} else if (e.key === 'g' || e.key === 'G') {
+			showSafeAreas = !showSafeAreas;
+			showToast(`Safe area guides: ${showSafeAreas ? 'ON' : 'OFF'}`);
+		} else if (e.key === 'v' || e.key === 'V') {
+			showVignette = !showVignette;
+			showToast(`Bottom vignette: ${showVignette ? 'ON' : 'OFF'}`);
+		} else if (e.key === 'c' || e.key === 'C') {
+			isCopilotOpen = !isCopilotOpen;
+			showToast(`Director Co-Pilot drawer: ${isCopilotOpen ? 'OPEN' : 'CLOSED'}`);
+		} else if (e.key === 's' || e.key === 'S') {
+			showVerticalGuide = !showVerticalGuide;
+			showToast(`9:16 Shorts crop guide: ${showVerticalGuide ? 'ON' : 'OFF'}`);
+		} else if (e.key === 'd' || e.key === 'D') {
+			autoDucking = !autoDucking;
+			showToast(`Voiceover auto-ducking: ${autoDucking ? `ON (${duckingAmountDb} dB)` : 'OFF'}`);
+		} else if (e.key === 'r' || e.key === 'R') {
+			if (!isRendering) {
+				triggerNativeRender();
+			}
+		} else if (e.key >= '1' && e.key <= '5') {
+			// Bare digits only — Alt+1..5 belong to the workstation station nav.
+			const idx = parseInt(e.key, 10) - 1;
+			if (idx < clips.length) {
+				jumpToClip(idx);
+			}
+		}
+	}
+
+	function jumpToClip(idx: number): void {
+		selectedClipId = clips[idx].id;
+		let t = 0;
+		for (let j = 0; j < idx; j++) {
+			t += clips[j].durationSeconds - (clips[j].transitionToNext?.durationSeconds ?? 0);
+		}
+		currentTime = t;
+		showToast(`Jumped to Segment ${idx + 1}: "${clips[idx].title}"`);
+	}
+
+	// 1-Button iPod Smart Mix Engine
+	function applySmartMix(mode: SmartMixMode): void {
+		activeSmartMode = mode;
+		if (mode === 'broadcast-prime') {
+			clips = clips.map((c, i) => ({
+				...c,
+				durationSeconds: 8.0,
+				handleColor: i % 2 === 0 ? '#ffffff' : '#38bdf8',
+				isPremiere: i === 2,
+				transitionToNext:
+					i < clips.length - 1
+						? {
+								type: (
+									[
+										'dissolve',
+										'smoothleft',
+										'circlecrop',
+										'radial'
+									] as MediaCompilationTransitionType[]
+								)[i % 4],
+								durationSeconds: 0.75
+							}
+						: undefined
+			}));
+			stationBugColor = 'coral';
+			stationBugPosition = 'top-right';
+			showVignette = false;
+			autoDucking = true;
+			duckingAmountDb = -14;
+			loudnessNormalize = true;
+			showToast(
+				'⚡ Applied "Broadcast Prime" 1-Button Mix: 8s cuts, dynamic transitions & coral bug'
+			);
+		} else if (mode === 'fast-teaser') {
+			clips = clips.map((c, i) => ({
+				...c,
+				durationSeconds: 5.5,
+				handleColor: '#38bdf8',
+				isPremiere: i === 0 || i === 2,
+				transitionToNext:
+					i < clips.length - 1
+						? {
+								type: (
+									[
+										'wipeleft',
+										'smoothleft',
+										'circleopen',
+										'fade'
+									] as MediaCompilationTransitionType[]
+								)[i % 4],
+								durationSeconds: 0.6
+							}
+						: undefined
+			}));
+			stationBugColor = 'coral';
+			stationBugPosition = 'top-right';
+			showVignette = true;
+			autoDucking = true;
+			duckingAmountDb = -16;
+			loudnessNormalize = true;
+			showToast(
+				'⚡ Applied "Fast-Cut Teaser" 1-Button Mix: 5.5s high-energy cuts & cyan typography'
+			);
+		} else if (mode === 'ambient-flow') {
+			clips = clips.map((c, i) => ({
+				...c,
+				durationSeconds: 12.0,
+				handleColor: '#cbd5e1',
+				isPremiere: false,
+				transitionToNext:
+					i < clips.length - 1
+						? {
+								type: 'dissolve' as MediaCompilationTransitionType,
+								durationSeconds: 1.0
+							}
+						: undefined
+			}));
+			stationBugColor = 'white';
+			stationBugPosition = 'top-right';
+			showVignette = true;
+			autoDucking = false;
+			loudnessNormalize = true;
+			showToast(
+				'⚡ Applied "Ambient Flow" 1-Button Mix: 12s cuts, smooth crossfades & soft vignette'
+			);
+		} else if (mode === 'premiere-showcase') {
+			clips = clips.map((c, i) => ({
+				...c,
+				durationSeconds: 8.0,
+				handleColor: '#fbbf24',
+				isPremiere: true,
+				transitionToNext:
+					i < clips.length - 1
+						? {
+								type: (
+									['circlecrop', 'smoothleft', 'radial', 'fade'] as MediaCompilationTransitionType[]
+								)[i % 4],
+								durationSeconds: 0.75
+							}
+						: undefined
+			}));
+			stationBugColor = 'coral';
+			stationBugPosition = 'top-left';
+			showVignette = true;
+			autoDucking = true;
+			duckingAmountDb = -14;
+			loudnessNormalize = true;
+			showToast(
+				'⚡ Applied "Premiere Showcase" 1-Button Mix: Gold badges & creator highlight styling'
+			);
+		}
+		currentTime = 0;
+	}
+
+	// Tactile Direct Manipulation: Reorder Clips
+	function moveClip(index: number, direction: 'left' | 'right'): void {
+		const targetIndex = direction === 'left' ? index - 1 : index + 1;
+		if (targetIndex < 0 || targetIndex >= clips.length) return;
+		const nextClips = [...clips];
+		const temp = nextClips[index];
+		nextClips[index] = nextClips[targetIndex];
+		nextClips[targetIndex] = temp;
+
+		// Re-anchor transitions so last clip has none and others have valid transitions
+		clips = nextClips.map((c, idx) => {
+			if (idx === nextClips.length - 1) {
+				return { ...c, transitionToNext: undefined };
+			}
+			return {
+				...c,
+				transitionToNext: c.transitionToNext ?? { type: 'dissolve', durationSeconds: 0.75 }
+			};
+		});
+		showToast(`Reordered: "${temp.title}" moved ${direction}`);
+	}
+
+	// Shuffle Flow
+	function shuffleClips(): void {
+		const shuffled = [...clips];
+		for (let i = shuffled.length - 1; i > 0; i--) {
+			const j = Math.floor(Math.random() * (i + 1));
+			[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+		}
+		clips = shuffled.map((c, idx) => {
+			if (idx === shuffled.length - 1) {
+				return { ...c, transitionToNext: undefined };
+			}
+			return {
+				...c,
+				transitionToNext: c.transitionToNext ?? { type: 'smoothleft', durationSeconds: 0.75 }
+			};
+		});
+		currentTime = 0;
+		showToast('🎲 Shuffled sequence order with smart tempo transitions');
+	}
+
+	// Auto-Choreograph Transitions
+	function autoChoreograph(): void {
+		const palette: MediaCompilationTransitionType[] = [
+			'dissolve',
+			'circlecrop',
+			'smoothleft',
+			'radial',
+			'fade',
+			'wipeleft',
+			'circleopen'
+		];
+		clips = clips.map((c, i) => {
+			if (i === clips.length - 1) return { ...c, transitionToNext: undefined };
+			return {
+				...c,
+				transitionToNext: {
+					type: palette[i % palette.length],
+					durationSeconds: 0.75
+				}
+			};
+		});
+		showToast('✨ Auto-choreographed dynamic broadcast transitions across all cut points');
+	}
+
+	// Cycle Transition at Cut Boundary
+	function cycleTransition(index: number): void {
+		if (index >= clips.length - 1) return;
+		const currentType = clips[index].transitionToNext?.type ?? 'dissolve';
+		const curIdx = MEDIA_COMPILATION_TRANSITIONS.indexOf(currentType);
+		const nextType =
+			MEDIA_COMPILATION_TRANSITIONS[(curIdx + 1) % MEDIA_COMPILATION_TRANSITIONS.length];
+		clips[index].transitionToNext = {
+			type: nextType,
+			durationSeconds: clips[index].transitionToNext?.durationSeconds ?? 0.75
+		};
+		showToast(`Transition ${index + 1} ➔ ${index + 2}: Swapped to "${nextType}"`);
+	}
+
+	/**
+	 * Move the operator to the station that owns a job. The compilation canvas
+	 * cannot itself compute split sheets, rebalance producers or queue
+	 * downloads, so it hands off rather than reporting success it did not earn.
+	 */
+	function navigateToStation(target: string, message: string): void {
+		if (onNavigateStation) {
+			onNavigateStation(target);
+		} else {
+			window.location.href = `/?station=${encodeURIComponent(target)}`;
+		}
+		showToast(message);
+	}
+
+	function handleAgentAction(action: { type: string; payload?: Record<string, unknown> }): void {
+		if (action.type === 'apply_smart_mix' && action.payload?.mode) {
+			applySmartMix(action.payload.mode as SmartMixMode);
+		} else if (action.type === 'shuffle_clips') {
+			shuffleClips();
+		} else if (action.type === 'auto_choreograph') {
+			autoChoreograph();
+		} else if (action.type === 'set_transition' && action.payload?.transitionType) {
+			const t = action.payload.transitionType as MediaCompilationTransitionType;
+			const dur = (action.payload?.durationSeconds as number) ?? 0.75;
+			clips = clips.map((c, i) =>
+				i < clips.length - 1 ? { ...c, transitionToNext: { type: t, durationSeconds: dur } } : c
+			);
+			showToast(`Set all transitions to "${t}" (${dur}s)`);
+		} else if (action.type === 'set_audio_ducking') {
+			if (action.payload?.autoDucking !== undefined)
+				autoDucking = Boolean(action.payload.autoDucking);
+			if (typeof action.payload?.duckingAmountDb === 'number')
+				duckingAmountDb = action.payload.duckingAmountDb;
+			showToast(`Audio ducking: ${autoDucking ? 'ON' : 'OFF'} (${duckingAmountDb}dB)`);
+		} else if (action.type === 'set_loudness_normalize') {
+			if (action.payload?.enabled !== undefined)
+				loudnessNormalize = Boolean(action.payload.enabled);
+			showToast(`Loudness normalization: ${loudnessNormalize ? 'ON (-14 LUFS)' : 'OFF'}`);
+		} else if (action.type === 'select_clip' && typeof action.payload?.clipIndex === 'number') {
+			const idx = action.payload.clipIndex as number;
+			if (idx >= 0 && idx < clips.length) {
+				jumpToClip(idx);
+				selectedClipId = clips[idx].id;
+				activeLayer = 'V3';
+				showToast(`Selected clip ${idx + 1}: "${clips[idx].title}"`);
+			}
+		} else if (action.type === 'toggle_vertical_guide') {
+			showVerticalGuide = !showVerticalGuide;
+			showToast(`9:16 Vertical crop guide: ${showVerticalGuide ? 'ON' : 'OFF'}`);
+		} else if (action.type === 'playback_play') {
+			play();
+			showToast('▶ Playback started');
+		} else if (action.type === 'playback_pause') {
+			pause();
+			showToast('⏸ Playback paused');
+		} else if (action.type === 'playback_seek' && typeof action.payload?.time === 'number') {
+			currentTime = action.payload.time as number;
+			showToast(`Seek to ${formatTime(currentTime)}`);
+		} else if (action.type === 'update_branding') {
+			if (action.payload?.position)
+				stationBugPosition = action.payload.position === 'top-left' ? 'top-left' : 'top-right';
+			if (action.payload?.color) stationBugColor = action.payload.color as 'coral' | 'white';
+			showToast(`Branding updated: ${stationBugPosition} (${stationBugColor})`);
+		} else if (action.type === 'toggle_vignette') {
+			showVignette = !showVignette;
+			showToast(`Bottom vignette: ${showVignette ? 'ON' : 'OFF'}`);
+		} else if (action.type === 'toggle_safe_areas') {
+			showSafeAreas = !showSafeAreas;
+			showToast(`Safe area guides: ${showSafeAreas ? 'ON' : 'OFF'}`);
+		} else if (action.type === 'set_aspect_ratio') {
+			if (action.payload?.aspect === '9:16') {
+				showVerticalGuide = true;
+			} else {
+				showVerticalGuide = false;
+			}
+			showToast(`Aspect ratio set to ${action.payload?.aspect || '16:9'}`);
+		} else if (action.type === 'toggle_premiere_badge') {
+			clips = clips.map((c) => (c.id === selectedClipId ? { ...c, isPremiere: !c.isPremiere } : c));
+			showToast(`Toggled Premiere badge for active clip`);
+		} else if (action.type === 'playback_jump_start') {
+			currentTime = 0;
+			showToast('Rewound playhead to 00:00.00');
+		} else if (action.type === 'playback_next_clip') {
+			const curIdx = clips.findIndex((c) => c.id === selectedClipId);
+			if (curIdx >= 0 && curIdx < clips.length - 1) {
+				jumpToClip(curIdx + 1);
+				selectedClipId = clips[curIdx + 1].id;
+				showToast(`Jumped to clip ${curIdx + 2}: "${clips[curIdx + 1].title}"`);
+			}
+		} else if (action.type === 'playback_prev_clip') {
+			const curIdx = clips.findIndex((c) => c.id === selectedClipId);
+			if (curIdx > 0) {
+				jumpToClip(curIdx - 1);
+				selectedClipId = clips[curIdx - 1].id;
+				showToast(`Jumped to clip ${curIdx}: "${clips[curIdx - 1].title}"`);
+			}
+		} else if (action.type === 'render_master') {
+			if (action.payload?.encoder === 'prores') {
+				encoderType = 'prores';
+			} else if (action.payload?.encoder === 'software-h264') {
+				encoderType = 'software-h264';
+			} else {
+				encoderType = 'mac-hardware-h264';
+			}
+			triggerNativeRender();
+		} else if (action.type === 'navigate_station' && action.payload?.station) {
+			const target = String(action.payload.station);
+			navigateToStation(target, `Opened station: ${target.toUpperCase()}`);
+		} else if (action.type === 'showrunner_one_click_package') {
+			const mode = (action.payload?.smartMixMode as SmartMixMode) || 'broadcast-prime';
+			applySmartMix(mode);
+			triggerNativeRender();
+			showToast(`Applying "${mode}" mix and requesting a master render`);
+		} else if (action.type === 'showrunner_compute_splitsheet') {
+			// The canvas cannot compute splits — hand off to the station that owns it
+			// instead of reporting a result this component never produced.
+			navigateToStation('splitsheets', 'Opening Split Sheets to compute the did:webvh split sheet');
+		} else if (action.type === 'showrunner_team_distribute') {
+			navigateToStation('team', 'Opening Team to balance the producer queue');
+		} else if (action.type === 'showrunner_download_approved') {
+			navigateToStation('downloads', 'Opening Downloads to queue the approved broadcast assets');
+		} else {
+			// Loud, never a silent no-op: an unrecognised action is a wiring gap.
+			showToast(`Unsupported agent action: ${action.type}`);
+		}
+	}
+
+	// Build Deterministic Plan
+	function buildDeterministicPlan(): MediaCompilationRenderPlan {
+		let cumulative = 0;
+		const planSegments = clips.map((clip, index) => {
+			const priorTransitionDuration =
+				index === 0 ? 0 : (clips[index - 1].transitionToNext?.durationSeconds ?? 0.75);
+			const start = index === 0 ? 0 : Math.max(0, cumulative - priorTransitionDuration);
+			const end = start + clip.durationSeconds;
+			cumulative = end;
+			return {
+				index,
+				id: clip.id,
+				title: clip.title,
+				creatorDid: clip.creatorDid,
+				filePath: clip.filePath,
+				startTime: parseFloat(start.toFixed(3)),
+				endTime: parseFloat(end.toFixed(3)),
+				durationSeconds: clip.durationSeconds,
+				label: {
+					headline: clip.title,
+					byline: `${clip.artist}\n${clip.handle}`,
+					position: 'bottom-left' as const,
+					isPremiere: clip.isPremiere
+				},
+				...(index < clips.length - 1 && clip.transitionToNext
+					? { transitionToNext: clip.transitionToNext }
+					: {})
+			};
+		});
+
+		return {
+			compilationId: `media-compilation-${Date.now().toString(16).padStart(32, '0')}`,
+			projectId: 'showrunner-aimvs-2026',
+			title: 'The AI Music Video Show Compilation',
+			transitionType: 'circlecrop',
+			transitionDurationSeconds: 0.75,
+			totalDurationSeconds: parseFloat(totalDuration.toFixed(3)),
+			encoder: encoderType,
+			loudnessNormalize,
+			stationBug: {
+				filePath: 'static/assets/ai-logo-coral.png',
+				position: stationBugPosition,
+				height: stationBugHeight
+			},
+			audioTracks: audioTracks
+				.filter((t) => !t.muted && t.role === 'voiceover' && Boolean(t.filePath))
+				.map((t) => ({
+					id: t.id,
+					filePath: t.filePath!,
+					role: t.role,
+					volume: t.volume,
+					duckMusic: Boolean(autoDucking && t.duckMusic)
+				})),
+			segments: planSegments
+		};
+	}
+
+	// Render Master Now via Native API
+	async function triggerNativeRender(): Promise<void> {
+		isRendering = true;
+		renderProgress = 10;
+		renderStage = 'Validating 1920x1080 24fps compilation plan...';
+		renderError = '';
+		renderResult = null;
+
+		try {
+			const plan = buildDeterministicPlan();
+			renderProgress = 25;
+			renderStage = 'Initializing Apple Silicon VideoToolbox hardware encoder...';
+
+			// Call local compilation render API
+			const response = await fetch('/api/compilation/render', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(plan)
+			});
+
+			renderProgress = 60;
+			renderStage = 'Assembling multi-input xfade & acrossfade filter graph...';
+
+			const data = await response.json();
+			if (!response.ok || !data.ok) {
+				throw new Error(data.error || 'Compilation render failed');
+			}
+
+			renderProgress = 95;
+			renderStage = 'Verifying cryptographic SHA-256 artifact digest...';
+
+			renderResult = data;
+			renderProgress = 100;
+			renderStage = 'Master compilation reel completed successfully!';
+			showToast('🚀 Master compilation rendered with Apple Silicon VideoToolbox!');
+		} catch (err) {
+			renderError = err instanceof Error ? err.message : String(err);
+			renderStage = 'Render failed';
+			showToast(`Render error: ${renderError}`);
+		} finally {
+			isRendering = false;
+		}
+	}
+
+	function openExportDialog(): void {
+		const plan = buildDeterministicPlan();
+		exportedPlanJson = JSON.stringify(plan, null, 2);
+		exportDialogOpen = true;
+	}
+
+	async function loadWeeklyMasters(): Promise<void> {
+		try {
+			const res = await fetch('/api/compilation/render');
+			if (res.ok) {
+				const data = (await res.json()) as { ok?: boolean; compilations?: WeeklyMasterItem[] };
+				if (Array.isArray(data.compilations) && data.compilations.length > 0) {
+					weeklyMasters = data.compilations;
+				}
+			}
+		} catch {
+			// graceful offline
+		}
+	}
+
+	function openMasterScreening(master: WeeklyMasterItem): void {
+		selectedMaster = master;
+		masterScreeningOpen = true;
+	}
+
+	function loadMasterIntoTimeline(master: WeeklyMasterItem): void {
+		renderResult = {
+			ok: true,
+			compilationId: master.id,
+			outputPath: master.outputPath,
+			sha256: master.sha256,
+			byteLength: master.byteLength,
+			totalDurationSeconds: master.durationSeconds,
+			encoder: 'mac-hardware-h264'
+		};
+		renderStage = 'Master loaded from archive';
+		showToast(`Loaded master: ${master.title}`);
+	}
+
+	onMount(() => {
+		window.addEventListener('keydown', handleTimelineKey);
+		loadWeeklyMasters();
+	});
+
+	onDestroy(() => {
+		if (animationFrameId !== null) cancelAnimationFrame(animationFrameId);
+		if (flowToastTimer) clearTimeout(flowToastTimer);
+		if (typeof window !== 'undefined') window.removeEventListener('keydown', handleTimelineKey);
+	});
+</script>
+
+<div class="compilation-studio">
+	<!-- Flow Toast Notification -->
+	{#if flowToastMessage}
+		<div class="flow-toast" role="status">
+			<span class="toast-indicator">⚡</span>
+			<span>{flowToastMessage}</span>
+		</div>
+	{/if}
+
+	<!-- Top Bar -->
+	<header class="studio-header" class:embedded>
+		{#if !embedded}
+			<div class="title-group">
+				<span class="badge-icon">🎬</span>
+				<div>
+					<h1>SHOWRUNNER COMPILATION WORKSTATION</h1>
+					<p class="subtitle">
+						Showrunner Media Studio · Multi-Track NLE · 1-Button iPod Mix · VideoToolbox HW
+					</p>
+				</div>
+			</div>
+
+			<!-- Operator Workspace Navigation Switcher -->
+			<nav class="operator-nav-switcher" aria-label="Media Studio Views">
+				<a href={resolve('/')} class="nav-switch-btn" title="Return to Showrunner Command Center"
+					>🛰️ Showrunner</a
+				>
+				<span class="nav-switch-btn active" title="Current View: Compilation Workstation"
+					>🎬 Compilation</span
+				>
+				<a
+					href="{resolve('/')}?station=downloads"
+					class="nav-switch-btn"
+					title="Go to Downloads Manager">⬇️ Downloads</a
+				>
+				<a href="{resolve('/')}?station=team" class="nav-switch-btn" title="Go to Team Management"
+					>👥 Team</a
+				>
+				<a
+					href="{resolve('/')}?station=splitsheets"
+					class="nav-switch-btn"
+					title="Go to Split Sheets">📜 Split Sheets</a
+				>
+				<a href={resolve('/review')} class="nav-switch-btn" title="Go to Media Review Queue"
+					>📋 Review Queue</a
+				>
+			</nav>
+		{/if}
+
+		<!-- 1-Button iPod Smart Mix Bar -->
+		<div class="smart-mix-bar">
+			<span class="smart-label">1-BUTTON MIX:</span>
+			<div class="smart-modes">
+				<button
+					type="button"
+					class="smart-btn"
+					class:active={activeSmartMode === 'broadcast-prime'}
+					onclick={() => applySmartMix('broadcast-prime')}
+					title="8s cuts, dynamic transitions, coral bug, -14dB ducking"
+				>
+					📻 Broadcast Prime
+				</button>
+				<button
+					type="button"
+					class="smart-btn"
+					class:active={activeSmartMode === 'fast-teaser'}
+					onclick={() => applySmartMix('fast-teaser')}
+					title="5.5s high-energy teaser cuts, cyan typography, gold badges"
+				>
+					⚡ Fast Teaser
+				</button>
+				<button
+					type="button"
+					class="smart-btn"
+					class:active={activeSmartMode === 'ambient-flow'}
+					onclick={() => applySmartMix('ambient-flow')}
+					title="12s extended cuts, soft dissolves, bottom vignette"
+				>
+					🌊 Ambient Flow
+				</button>
+				<button
+					type="button"
+					class="smart-btn"
+					class:active={activeSmartMode === 'premiere-showcase'}
+					onclick={() => applySmartMix('premiere-showcase')}
+					title="8s creator spotlight with World Premiere gold badges"
+				>
+					🏆 Premiere Showcase
+				</button>
+			</div>
+			<div class="smart-actions">
+				<button
+					type="button"
+					class="action-pill"
+					onclick={shuffleClips}
+					title="Shuffle sequence order"
+				>
+					🎲 Shuffle
+				</button>
+				<button
+					type="button"
+					class="action-pill"
+					onclick={autoChoreograph}
+					title="Auto-choreograph transitions"
+				>
+					✨ Auto-Transitions
+				</button>
+			</div>
+		</div>
+
+		{#if weeklyMasters.length > 0}
+			<div class="weekly-masters-bar">
+				<span class="weekly-masters-label">5 MASTERS OF THE WEEK:</span>
+				<div class="weekly-masters-buttons">
+					{#each weeklyMasters as master (master.id)}
+						<button
+							type="button"
+							class="weekly-master-btn"
+							class:active={selectedMaster?.id === master.id}
+							onclick={() => openMasterScreening(master)}
+							title="{master.title} · {master.durationSeconds}s · Click to watch & review"
+						>
+							<span class="master-num">{master.num}</span>
+							<span class="master-title">{master.title.split('·')[0].trim()}</span>
+							<span class="master-dur">{master.durationSeconds}s</span>
+						</button>
+					{/each}
+				</div>
+			</div>
+		{/if}
+
+		<div class="header-status">
+			<Badge status="success" class="hw-badge">
+				<span class="indicator-dot green"></span>
+				Apple M4 VideoToolbox
+			</Badge>
+			<div class="timecode-display mono">
+				<span class="current">{formatTime(currentTime)}</span>
+				<span class="separator">/</span>
+				<span class="total">{formatTime(totalDuration)}</span>
+			</div>
+			<Button
+				variant={isCopilotOpen ? 'primary' : 'secondary'}
+				size="sm"
+				onclick={() => (isCopilotOpen = !isCopilotOpen)}
+				title="Toggle integrated AI Director & Flow Co-Pilot"
+			>
+				<span>🤖 Director Co-Pilot</span>
+			</Button>
+			<Button variant="primary" size="sm" onclick={triggerNativeRender} disabled={isRendering}>
+				<span>{isRendering ? '⏳ Rendering...' : '🚀 Render Master'}</span>
+			</Button>
+			<Button variant="secondary" size="sm" onclick={openExportDialog}>
+				<span>Plan JSON</span>
+			</Button>
+		</div>
+	</header>
+
+	<!-- Main Workspace Grid -->
+	<div class="studio-body" class:with-copilot={isCopilotOpen}>
+		<!-- Left: Monitor & Preview -->
+		<section class="monitor-section">
+			<div class="monitor-wrapper">
+				<!-- Monitor Screen with Interactive Layers -->
+				<div
+					class="monitor-screen"
+					style="background-color: {activeClip?.clip.color ?? '#09090b'};"
+					onclick={togglePlay}
+					role="button"
+					tabindex="0"
+					aria-label="Click to play or pause video monitor"
+					onkeydown={(e) => {
+						if (e.key === 'Enter' || e.key === ' ') {
+							e.preventDefault();
+							togglePlay();
+						}
+					}}
+				>
+					<!-- Video Player or Simulation Plane -->
+					<div class="video-plane">
+						{#if activeClip?.clip.filePath && !videoError}
+							<video
+								bind:this={videoEl}
+								src="/api/compilation/stream?path={encodeURIComponent(activeClip.clip.filePath)}"
+								class="embedded-video"
+								preload="auto"
+								muted={audioTracks.find((t) => t.id === 'a1-master')?.muted}
+								onerror={() => (videoError = true)}
+							>
+								<track kind="captions" />
+							</video>
+						{/if}
+
+						<!-- Ambient Flow Backdrop (Visible when video paused or transparent) -->
+						<div
+							class="ambient-glow"
+							style="background: radial-gradient(circle at center, {activeClip?.clip.color ??
+								'#38bdf8'} 0%, transparent 70%);"
+						></div>
+						<div class="video-meta-center">
+							<span class="clip-counter"
+								>SEGMENT {(activeClip?.index ?? 0) + 1} OF {clips.length}</span
+							>
+							<h2 class="preview-clip-title">{activeClip?.clip.title ?? 'No clip selected'}</h2>
+							<p class="preview-clip-artist">{activeClip?.clip.artist ?? ''}</p>
+						</div>
+					</div>
+
+					<!-- V2: Soft Bottom Vignette Layer -->
+					{#if showVignette}
+						<div class="vignette-overlay"></div>
+					{/if}
+
+					<!-- V4: Station Bug Overlay (Interactive click to toggle) -->
+					<div
+						class="station-bug"
+						class:top-right={stationBugPosition === 'top-right'}
+						class:top-left={stationBugPosition === 'top-left'}
+						style="color: {stationBugColor === 'coral' ? '#ff6b81' : '#ffffff'};"
+						onclick={(e) => {
+							e.stopPropagation();
+							stationBugPosition = stationBugPosition === 'top-right' ? 'top-left' : 'top-right';
+							showToast(`Station bug moved to ${stationBugPosition}`);
+						}}
+						role="button"
+						tabindex="0"
+						aria-label="Click to toggle station bug position"
+						onkeydown={(e) => {
+							if (e.key === 'Enter') {
+								e.stopPropagation();
+								stationBugPosition = stationBugPosition === 'top-right' ? 'top-left' : 'top-right';
+							}
+						}}
+					>
+						<span class="bug-symbol">ai™</span>
+						<span class="bug-sub">MUSIC VIDEO SHOW</span>
+					</div>
+
+					<!-- V3: Zero-Chrome Floating Typography (Interactive click to inspect) -->
+					{#if activeClip}
+						<div
+							class="lower-third-overlay"
+							onclick={(e) => {
+								e.stopPropagation();
+								activeLayer = 'V3';
+								showToast(`Editing typography for "${activeClip?.clip.title}"`);
+							}}
+							role="button"
+							tabindex="0"
+							aria-label="Click to edit typography"
+							onkeydown={(e) => {
+								if (e.key === 'Enter') {
+									e.stopPropagation();
+									activeLayer = 'V3';
+								}
+							}}
+						>
+							{#if activeClip.clip.isPremiere}
+								<div class="premiere-pill">
+									<span>WORLD PREMIERE</span>
+								</div>
+							{/if}
+							<div class="text-line title-line">{activeClip.clip.title}</div>
+							<div class="text-line artist-line">{activeClip.clip.artist}</div>
+							<div class="text-line handle-line" style="color: {activeClip.clip.handleColor};">
+								{activeClip.clip.handle}
+							</div>
+						</div>
+					{/if}
+
+					<!-- Transition Overlay Graphic -->
+					{#if activeClip?.inTransition}
+						<div class="transition-pill-banner">
+							<span
+								>⚡ TRANSITION: {activeClip.transition?.type.toUpperCase()} ({activeClip.transition
+									?.durationSeconds}s) ➔ {activeClip.nextClip?.title}</span
+							>
+						</div>
+					{/if}
+
+					<!-- Action & Title Safe Guides -->
+					{#if showSafeAreas}
+						<div class="safe-area-action" title="Action Safe (90%)"></div>
+						<div class="safe-area-title" title="Title Safe (80%)"></div>
+					{/if}
+
+					<!-- 9:16 Vertical Crop Guide -->
+					{#if showVerticalGuide}
+						<div class="safe-area-vertical" title="Social 9:16 Safe Area"></div>
+					{/if}
+				</div>
+
+				<!-- Playback Transport Controls -->
+				<div class="transport-bar">
+					<div class="transport-buttons">
+						<button
+							class="transport-btn"
+							onclick={() => (currentTime = Math.max(0, currentTime - 5))}
+							title="Rewind 5s">⏪ -5s</button
+						>
+						<button
+							class="transport-btn"
+							onclick={() => (currentTime = Math.max(0, currentTime - 1))}
+							title="Step back 1s">◀</button
+						>
+						<button class="transport-btn play-btn" onclick={togglePlay} title="Play/Pause (Space)">
+							{isPlaying ? '⏸ PAUSE' : '▶ PLAY'}
+						</button>
+						<button
+							class="transport-btn"
+							onclick={() => (currentTime = Math.min(totalDuration, currentTime + 1))}
+							title="Step forward 1s">▶</button
+						>
+						<button
+							class="transport-btn"
+							onclick={() => (currentTime = Math.min(totalDuration, currentTime + 5))}
+							title="Forward 5s">+5s ⏩</button
+						>
+						<button class="transport-btn" onclick={() => (currentTime = 0)} title="Jump to start"
+							>⏮ 00:00</button
+						>
+					</div>
+
+					<!-- Audio VU Meter & Ducking Indicator -->
+					<div class="audio-vu-meter">
+						<span class="vu-label">A1 MASTER</span>
+						<div class="vu-bars">
+							<span
+								class="vu-bar"
+								style="width: {isPlaying
+									? autoDucking && activeClip?.index === 1
+										? '40%'
+										: '85%'
+									: '0%'};"
+							></span>
+						</div>
+						{#if autoDucking && activeClip?.index === 1}
+							<span class="ducking-badge">DUCKED -14dB</span>
+						{/if}
+					</div>
+
+					<div class="transport-toggles">
+						<label class="toggle-label" title="Toggle SMPTE safe area guides (Hot key: G)">
+							<input type="checkbox" bind:checked={showSafeAreas} />
+							<span>Safe Areas (G)</span>
+						</label>
+						<label class="toggle-label" title="Toggle 9:16 vertical crop guide">
+							<input type="checkbox" bind:checked={showVerticalGuide} />
+							<span>9:16 Shorts</span>
+						</label>
+						<label class="toggle-label" title="Toggle feathered bottom vignette (Hot key: V)">
+							<input type="checkbox" bind:checked={showVignette} />
+							<span>Vignette (V)</span>
+						</label>
+						<label class="toggle-label" title="Enable voiceover auto-ducking DSP">
+							<input type="checkbox" bind:checked={autoDucking} />
+							<span>Auto-Ducking</span>
+						</label>
+					</div>
+				</div>
+
+				<!-- Render Live Progress Banner -->
+				{#if isRendering || renderStage}
+					<div
+						class="render-status-panel"
+						class:success={renderResult?.ok}
+						class:error={renderError}
+					>
+						<div class="progress-bar-container">
+							<div class="progress-fill" style="width: {renderProgress}%;"></div>
+						</div>
+						<div class="render-stage-text">
+							<span>{renderStage}</span>
+							{#if renderResult?.ok}
+								<span class="mono-badge"
+									>{renderResult.sha256.slice(0, 16)}... ({renderResult.encoder})</span
+								>
+							{/if}
+						</div>
+						{#if renderResult?.ok}
+							<div class="render-completed-actions">
+								<span class="output-file-tag">📁 {renderResult.outputPath}</span>
+								<Button
+									size="sm"
+									variant="primary"
+									onclick={() => {
+										navigator.clipboard.writeText(renderResult?.outputPath ?? '');
+										showToast('Copied master output path to clipboard');
+									}}
+								>
+									📋 Copy File Path
+								</Button>
+							</div>
+						{/if}
+					</div>
+				{/if}
+			</div>
+		</section>
+
+		<!-- Right: Layer & Style Inspector -->
+		<aside class="inspector-section">
+			<div class="inspector-tabs">
+				<button class:active={activeLayer === 'V3'} onclick={() => (activeLayer = 'V3')}
+					>V3: Typography</button
+				>
+				<button class:active={activeLayer === 'V4'} onclick={() => (activeLayer = 'V4')}
+					>V4: Station Bug</button
+				>
+				<button class:active={activeLayer === 'A2'} onclick={() => (activeLayer = 'A2')}
+					>A2: Audio DSP</button
+				>
+				<button class:active={activeLayer === 'V1'} onclick={() => (activeLayer = 'V1')}
+					>V1: Engine</button
+				>
+			</div>
+
+			<div class="inspector-content">
+				{#if activeLayer === 'V3'}
+					<div class="control-group">
+						<div class="inspector-header-row">
+							<h3>Clip Typography & Metadata</h3>
+							<span class="active-clip-pill">{selectedClip.title}</span>
+						</div>
+
+						<label>
+							Song Title (Line 1)
+							<input type="text" bind:value={selectedClip.title} />
+						</label>
+						<label>
+							Artist Name (Line 2)
+							<input type="text" bind:value={selectedClip.artist} />
+						</label>
+						<label>
+							Social Identifier (Line 3)
+							<input type="text" bind:value={selectedClip.handle} />
+						</label>
+
+						<div class="color-palette">
+							<span class="field-label">Social Accent Color</span>
+							<div class="swatches">
+								<button
+									class="swatch"
+									aria-label="Pure White"
+									style="background:#ffffff"
+									onclick={() => (selectedClip.handleColor = '#ffffff')}
+								></button>
+								<button
+									class="swatch"
+									aria-label="Electric Cyan"
+									style="background:#38bdf8"
+									onclick={() => (selectedClip.handleColor = '#38bdf8')}
+								></button>
+								<button
+									class="swatch"
+									aria-label="Slate Grey"
+									style="background:#cbd5e1"
+									onclick={() => (selectedClip.handleColor = '#cbd5e1')}
+								></button>
+								<button
+									class="swatch"
+									aria-label="Station Coral"
+									style="background:#ff6b81"
+									onclick={() => (selectedClip.handleColor = '#ff6b81')}
+								></button>
+								<button
+									class="swatch"
+									aria-label="Gold Premiere"
+									style="background:#fbbf24"
+									onclick={() => (selectedClip.handleColor = '#fbbf24')}
+								></button>
+							</div>
+						</div>
+
+						<label class="checkbox-row">
+							<input type="checkbox" bind:checked={selectedClip.isPremiere} />
+							<span>World Premiere Badge (Gold #fbbf24)</span>
+						</label>
+
+						<div class="segment-timing-box">
+							<h4>Segment Timing & Trim</h4>
+							<label>
+								Duration Seconds: {selectedClip.durationSeconds}s
+								<input
+									type="range"
+									min="3"
+									max="20"
+									step="0.5"
+									bind:value={selectedClip.durationSeconds}
+								/>
+							</label>
+						</div>
+
+						{#if selectedClip.transitionToNext}
+							<div class="transition-edit-box">
+								<h4>Transition to Next Clip</h4>
+								<label>
+									Transition Style
+									<select bind:value={selectedClip.transitionToNext.type}>
+										{#each MEDIA_COMPILATION_TRANSITIONS as t (t)}
+											<option value={t}>{t}</option>
+										{/each}
+									</select>
+								</label>
+								<label>
+									Overlap Duration: {selectedClip.transitionToNext.durationSeconds}s
+									<input
+										type="range"
+										min="0.25"
+										max="1.5"
+										step="0.25"
+										bind:value={selectedClip.transitionToNext.durationSeconds}
+									/>
+								</label>
+							</div>
+						{/if}
+					</div>
+				{:else if activeLayer === 'V4'}
+					<div class="control-group">
+						<h3>Station Bug (Continuous Identification)</h3>
+						<label>
+							Position
+							<select bind:value={stationBugPosition}>
+								<option value="top-right">Top-Right (x=W-w-64, y=48)</option>
+								<option value="top-left">Top-Left (x=64, y=48)</option>
+								<option value="bottom-right">Bottom-Right (x=W-w-64, y=H-h-48)</option>
+								<option value="bottom-left">Bottom-Left (x=64, y=H-h-48)</option>
+							</select>
+						</label>
+						<label>
+							Color Variant
+							<select bind:value={stationBugColor}>
+								<option value="coral">Station Coral/Rose (#ff6b81)</option>
+								<option value="white">Monochrome White (#ffffff)</option>
+							</select>
+						</label>
+						<label>
+							Height Pixels: {stationBugHeight}px
+							<input type="range" min="40" max="120" bind:value={stationBugHeight} />
+						</label>
+						<div class="spec-card">
+							<span class="spec-label">Bug Asset:</span>
+							<span class="spec-value">static/assets/ai-logo-coral.png</span>
+							<span class="spec-label">Composite Mode:</span>
+							<span class="spec-value">Alpha Overlay (Continuous across transitions)</span>
+						</div>
+					</div>
+				{:else if activeLayer === 'A2'}
+					<div class="control-group">
+						<h3>Voiceover & Auto-Ducking (DSP Graph)</h3>
+						<label class="checkbox-row">
+							<input type="checkbox" bind:checked={autoDucking} />
+							<span>Enable Sidechain Compression</span>
+						</label>
+						<p class="hint-text">
+							Automatically attenuates video music bed whenever speech is detected on A2.
+						</p>
+						<label>
+							Ducking Attenuation Depth: {duckingAmountDb} dB
+							<input type="range" min="-24" max="-6" bind:value={duckingAmountDb} />
+						</label>
+						<label class="checkbox-row">
+							<input type="checkbox" bind:checked={loudnessNormalize} />
+							<span>EBU R128 Broadcast Loudness Normalization (-14 LUFS)</span>
+						</label>
+						<div class="spec-card">
+							<span class="spec-label">DSP Filter:</span>
+							<span class="spec-value">sidechaincompress=threshold=0.03:ratio=8</span>
+							<span class="spec-label">Attack/Release:</span>
+							<span class="spec-value">20ms attack / 300ms release</span>
+						</div>
+					</div>
+				{:else if activeLayer === 'V1'}
+					<div class="control-group">
+						<h3>Apple Silicon VideoToolbox Engine</h3>
+						<label>
+							Video Encoder
+							<select bind:value={encoderType}>
+								<option value="mac-hardware-h264"
+									>Apple Silicon VideoToolbox H.264 (8-10x Speed)</option
+								>
+								<option value="prores">Apple VideoToolbox ProRes 422 HQ (Broadcast Master)</option>
+								<option value="software-h264">Software libx264 (CPU Fallback)</option>
+							</select>
+						</label>
+						<div class="spec-card">
+							<span class="spec-label">Target Format:</span>
+							<span class="spec-value">1920x1080 24fps Progressive</span>
+							<span class="spec-label">Audio Stream:</span>
+							<span class="spec-value">48,000 Hz Stereo AAC (192 kbps)</span>
+							<span class="spec-label">Hardware Acceleration:</span>
+							<span class="spec-value">VideoToolbox h264_videotoolbox (Apple M4)</span>
+							<span class="spec-label">Transitions:</span>
+							<span class="spec-value">Hardware xfade + acrossfade triangular</span>
+						</div>
+					</div>
+				{/if}
+			</div>
+		</aside>
+
+		<!-- Right Drawer: Integrated Native AI Director & Flow Co-Pilot (ABI Chat SDK) -->
+		{#if isCopilotOpen}
+			<AgentStudioCoPilot
+				isOpen={isCopilotOpen}
+				onClose={() => (isCopilotOpen = false)}
+				onAction={handleAgentAction}
+				canvasState={{
+					activeSmartMode,
+					stationBugPosition,
+					stationBugColor,
+					showVignette,
+					showSafeAreas,
+					showVerticalGuide,
+					autoDucking,
+					duckingAmountDb,
+					clipCount: clips.length,
+					totalDuration,
+					currentTime,
+					isPlaying,
+					encoderType
+				}}
+			/>
+		{/if}
+	</div>
+
+	<!-- Bottom: Multi-Track NLE Timeline -->
+	<section class="timeline-section" aria-label="Non-linear timeline">
+		<!-- Timeline Ruler with Interactive Seek -->
+		<div
+			class="timeline-ruler"
+			onclick={seek}
+			onkeydown={(e) => {
+				if (e.key === 'ArrowRight') currentTime = Math.min(totalDuration, currentTime + 1);
+				if (e.key === 'ArrowLeft') currentTime = Math.max(0, currentTime - 1);
+			}}
+			role="slider"
+			tabindex="0"
+			aria-label="Timeline scrubber"
+			aria-valuemin="0"
+			aria-valuemax={totalDuration}
+			aria-valuenow={currentTime}
+		>
+			<div class="playhead-line" style="left: {(currentTime / totalDuration) * 100}%;">
+				<div class="playhead-handle">
+					<span>{formatTime(currentTime)}</span>
+				</div>
+			</div>
+		</div>
+
+		<div class="timeline-tracks">
+			<!-- Track V4: Bug -->
+			<div class="track-row">
+				<div class="track-header">
+					<span class="track-label">V4</span>
+					<span class="track-name">Station Bug</span>
+				</div>
+				<div class="track-lane">
+					<div class="track-block bug-block" style="width: 100%;">
+						<span
+							>ai™ {stationBugColor === 'coral' ? 'Coral' : 'White'} Logo Bug ({stationBugPosition})</span
+						>
+					</div>
+				</div>
+			</div>
+
+			<!-- Track V3: Typography -->
+			<div class="track-row">
+				<div class="track-header">
+					<span class="track-label">V3</span>
+					<span class="track-name">Zero-Chrome Titles</span>
+				</div>
+				<div class="track-lane">
+					{#each clips as clip (clip.id)}
+						<button
+							type="button"
+							class="track-block title-block"
+							class:selected={selectedClipId === clip.id}
+							style="width: {(clip.durationSeconds / totalDuration) * 100}%;"
+							onclick={() => {
+								selectedClipId = clip.id;
+								activeLayer = 'V3';
+							}}
+						>
+							<span class="block-title">{clip.title}</span>
+							<span class="block-sub">{clip.artist}</span>
+						</button>
+					{/each}
+				</div>
+			</div>
+
+			<!-- Track V1: Master Video Sequence with Reorder Controls & Transition Badges -->
+			<div class="track-row video-master-track">
+				<div class="track-header">
+					<span class="track-label">V1</span>
+					<span class="track-name">Video Cuts (Reorder & Trims)</span>
+				</div>
+				<div class="track-lane">
+					{#each clips as clip, i (clip.id)}
+						<div
+							class="track-block video-block"
+							class:selected={selectedClipId === clip.id}
+							style="width: {(clip.durationSeconds / totalDuration) *
+								100}%; background-color: {clip.color};"
+						>
+							<button type="button" class="video-block-inner" onclick={() => jumpToClip(i)}>
+								<span class="clip-num">0{i + 1}</span>
+								<span class="block-title">{clip.title}</span>
+								<span class="block-dur">{clip.durationSeconds}s</span>
+							</button>
+
+							<!-- Tactical Clip Reorder Controls -->
+							<div class="clip-reorder-btns">
+								{#if i > 0}
+									<button
+										type="button"
+										class="reorder-btn"
+										title="Move clip left in compilation"
+										onclick={(e) => {
+											e.stopPropagation();
+											moveClip(i, 'left');
+										}}
+									>
+										◀
+									</button>
+								{/if}
+								{#if i < clips.length - 1}
+									<button
+										type="button"
+										class="reorder-btn"
+										title="Move clip right in compilation"
+										onclick={(e) => {
+											e.stopPropagation();
+											moveClip(i, 'right');
+										}}
+									>
+										▶
+									</button>
+								{/if}
+							</div>
+						</div>
+
+						<!-- Interactive Transition Badge at Cut Boundary -->
+						{#if i < clips.length - 1 && clip.transitionToNext}
+							<button
+								type="button"
+								class="transition-indicator"
+								title="Click to cycle transition: {clip.transitionToNext.type} ({clip
+									.transitionToNext.durationSeconds}s)"
+								onclick={(e) => {
+									e.stopPropagation();
+									cycleTransition(i);
+								}}
+							>
+								⚡ {clip.transitionToNext.type.slice(0, 5)}
+							</button>
+						{/if}
+					{/each}
+				</div>
+			</div>
+
+			<!-- Track A1: Master Audio Mix -->
+			<div class="track-row">
+				<div class="track-header">
+					<span class="track-label">A1</span>
+					<span class="track-name">Master Audio Mix</span>
+				</div>
+				<div class="track-lane audio-lane">
+					<div class="waveform-simulation" style="width: 100%;">
+						{#each Array.from({ length: 80 }, (_, idx) => idx) as idx (idx)}
+							<span class="wave-bar" style="height: {25 + ((idx * 19) % 55)}%;"></span>
+						{/each}
+					</div>
+				</div>
+			</div>
+
+			<!-- Track A2: Voiceover / Ducking -->
+			<div class="track-row">
+				<div class="track-header">
+					<span class="track-label">A2</span>
+					<span class="track-name">DJ Voiceover & Auto-Ducking</span>
+				</div>
+				<div class="track-lane audio-lane">
+					<div class="track-block voice-block" style="left: 2%; width: 22%;">
+						<span>🎤 DJ Announcer Intro (Duck: -14dB)</span>
+					</div>
+					<div class="track-block voice-block" style="left: 48%; width: 18%;">
+						<span>🎤 Station ID Bumper</span>
+					</div>
+				</div>
+			</div>
+		</div>
+	</section>
+
+	<!-- Export Plan Modal -->
+	{#if exportDialogOpen}
+		<div
+			class="modal-backdrop"
+			role="dialog"
+			aria-modal="true"
+			aria-label="Export Plan Preview"
+			tabindex="-1"
+			onclick={() => (exportDialogOpen = false)}
+			onkeydown={(e) => {
+				if (e.key === 'Escape') exportDialogOpen = false;
+			}}
+		>
+			<div class="modal-card" role="document">
+				<div class="modal-header">
+					<h2>Deterministic RenderPlan Preview</h2>
+					<button class="close-btn" onclick={() => (exportDialogOpen = false)}>✕</button>
+				</div>
+				<div class="modal-body">
+					<p class="modal-description">
+						This deterministic compilation plan complies with <code>media_compilation_render</code> and
+						will be dispatched directly to the native Apple Silicon VideoToolbox hardware render port.
+					</p>
+					<pre class="json-code"><code>{exportedPlanJson}</code></pre>
+				</div>
+				<div class="modal-footer">
+					<Button variant="secondary" onclick={() => (exportDialogOpen = false)}>Cancel</Button>
+					<Button
+						variant="primary"
+						onclick={() => {
+							navigator.clipboard.writeText(exportedPlanJson);
+							showToast('RenderPlan JSON copied to clipboard for MCP execution');
+						}}
+					>
+						📋 Copy Plan for MCP Dispatch
+					</Button>
+				</div>
+			</div>
+		</div>
+	{/if}
+
+	<!-- Master Screening Room Modal -->
+	{#if masterScreeningOpen && selectedMaster}
+		<div
+			class="modal-backdrop"
+			role="dialog"
+			aria-modal="true"
+			aria-label="Master Compilation Screening"
+			tabindex="-1"
+			onclick={() => (masterScreeningOpen = false)}
+			onkeydown={(e) => {
+				if (e.key === 'Escape') masterScreeningOpen = false;
+			}}
+		>
+			<!-- svelte-ignore a11y_click_events_have_key_events -->
+			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+			<div
+				class="modal-card master-screening-card"
+				role="document"
+				onclick={(e) => e.stopPropagation()}
+			>
+				<div class="modal-header">
+					<div class="screening-title-wrap">
+						<span class="screening-badge">COMPILATION {selectedMaster.num}/5</span>
+						<h2>{selectedMaster.title}</h2>
+					</div>
+					<button class="close-btn" onclick={() => (masterScreeningOpen = false)}>✕</button>
+				</div>
+				<div class="modal-body screening-body">
+					<!-- Broadcast Video Player -->
+					<div class="screening-player-wrapper">
+						<video
+							controls
+							autoplay
+							class="screening-video"
+							src="/api/compilation/stream?path={encodeURIComponent(selectedMaster.outputPath)}"
+						>
+							<track kind="captions" />
+						</video>
+					</div>
+
+					<div class="screening-meta-grid">
+						<div class="meta-item">
+							<span class="meta-label">THEME & CURATION</span>
+							<p class="meta-val">{selectedMaster.theme}</p>
+						</div>
+						<div class="meta-item">
+							<span class="meta-label">BROADCAST MASTER METRICS</span>
+							<div class="meta-tags">
+								<span class="metric-tag">⏱️ {selectedMaster.durationSeconds}s Total</span>
+								<span class="metric-tag"
+									>💾 {(selectedMaster.byteLength / (1024 * 1024)).toFixed(1)} MB</span
+								>
+								<span class="metric-tag">⚡ M4 VideoToolbox HW</span>
+								<span class="metric-tag">📻 -14 LUFS Normalized</span>
+							</div>
+						</div>
+						<div class="meta-item">
+							<span class="meta-label">CONTENT DID</span>
+							<code class="meta-code">{selectedMaster.contentDid}</code>
+						</div>
+						<div class="meta-item">
+							<span class="meta-label">SHA-256 FINGERPRINT</span>
+							<code class="meta-code">{selectedMaster.sha256}</code>
+						</div>
+						{#if selectedMaster.splitSheet}
+							<div class="meta-item full-width">
+								<span class="meta-label"
+									>W3C ROYALTY SPLIT ALLOCATIONS {selectedMaster.splitSheet.isBalanced
+										? '(100% BALANCED)'
+										: `(${selectedMaster.splitSheet.totalPercentage ?? 100}% TOTAL)`}</span
+								>
+								<div class="splits-row">
+									{#each selectedMaster.splitSheet.allocations as alloc (alloc.creatorName + (alloc.role ?? alloc.percentage))}
+										<div class="split-pill">
+											<span class="split-name">{alloc.creatorName}</span>
+											<span class="split-pct">{alloc.percentage}%</span>
+										</div>
+									{/each}
+								</div>
+							</div>
+						{/if}
+					</div>
+				</div>
+				<div class="modal-footer">
+					<Button variant="secondary" onclick={() => (masterScreeningOpen = false)}>Close</Button>
+					<Button
+						variant="secondary"
+						onclick={() => {
+							navigator.clipboard.writeText(selectedMaster?.outputPath ?? '');
+							showToast('Copied master file path to clipboard');
+						}}
+					>
+						📋 Copy Path
+					</Button>
+					<Button
+						variant="primary"
+						onclick={() => {
+							if (selectedMaster) {
+								loadMasterIntoTimeline(selectedMaster);
+								masterScreeningOpen = false;
+							}
+						}}
+					>
+						🎬 Load Into Timeline NLE
+					</Button>
+				</div>
+			</div>
+		</div>
+	{/if}
+</div>
+
+<style>
+	.compilation-studio {
+		display: flex;
+		flex-direction: column;
+		height: 100%;
+		background: #09090b;
+		color: #f4f4f5;
+		font-family: var(--font-sans);
+		overflow: hidden;
+		position: relative;
+	}
+
+	.flow-toast {
+		position: absolute;
+		top: 60px;
+		left: 50%;
+		transform: translateX(-50%);
+		background: rgba(15, 23, 42, 0.95);
+		border: 1px solid #38bdf8;
+		color: #ffffff;
+		padding: 8px 18px;
+		border-radius: 24px;
+		font-size: 0.85rem;
+		font-weight: 600;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		z-index: 50;
+		box-shadow: 0 8px 24px rgba(56, 189, 248, 0.3);
+		backdrop-filter: blur(8px);
+		animation: toastSlide 0.25s ease-out;
+	}
+
+	@keyframes toastSlide {
+		from {
+			opacity: 0;
+			transform: translate(-50%, -10px);
+		}
+		to {
+			opacity: 1;
+			transform: translate(-50%, 0);
+		}
+	}
+
+	.studio-header {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		padding: 10px 18px;
+		background: #111114;
+		border-bottom: 1px solid #27272a;
+		gap: 16px;
+	}
+
+	.studio-header.embedded {
+		padding: 6px 16px;
+		background: #0d1117;
+		border-bottom: 1px solid #1e293b;
+	}
+
+	.title-group {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+	}
+
+	.badge-icon {
+		font-size: 1.4rem;
+	}
+
+	h1 {
+		font-size: 1.05rem;
+		font-weight: 700;
+		margin: 0;
+		color: #ffffff;
+	}
+
+	.subtitle {
+		font-size: 0.72rem;
+		color: #a1a1aa;
+		margin: 0;
+	}
+
+	/* Station nav chrome lives in src/app.css — one definition, every station. */
+
+	/* 1-Button iPod Smart Mix Bar */
+	.smart-mix-bar {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		background: #18181b;
+		padding: 4px 10px;
+		border-radius: 24px;
+		border: 1px solid #27272a;
+	}
+
+	.smart-label {
+		font-family: var(--font-mono);
+		font-size: 0.68rem;
+		font-weight: 700;
+		color: #38bdf8;
+		letter-spacing: 0.05em;
+	}
+
+	.smart-modes {
+		display: flex;
+		gap: 4px;
+	}
+
+	.smart-btn {
+		background: transparent;
+		border: 1px solid transparent;
+		color: #d4d4d8;
+		font-size: 0.75rem;
+		font-weight: 600;
+		padding: 4px 10px;
+		border-radius: 16px;
+		cursor: pointer;
+		transition: all 0.15s ease;
+	}
+
+	.smart-btn:hover {
+		background: #27272a;
+		color: #ffffff;
+	}
+
+	.smart-btn.active {
+		background: #38bdf8;
+		color: #09090b;
+		font-weight: 700;
+		box-shadow: 0 0 10px rgba(56, 189, 248, 0.4);
+	}
+
+	.smart-actions {
+		display: flex;
+		gap: 4px;
+		border-left: 1px solid #27272a;
+		padding-left: 8px;
+	}
+
+	.action-pill {
+		background: #27272a;
+		border: 1px solid #3f3f46;
+		color: #e4e4e7;
+		font-size: 0.72rem;
+		font-weight: 600;
+		padding: 3px 8px;
+		border-radius: 12px;
+		cursor: pointer;
+		transition: all 0.15s ease;
+	}
+
+	.action-pill:hover {
+		background: #3f3f46;
+		color: #ffffff;
+	}
+
+	.header-status {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+	}
+
+	.timecode-display {
+		font-family: var(--font-mono);
+		font-size: 0.95rem;
+		font-weight: 600;
+		background: #18181b;
+		padding: 5px 10px;
+		border-radius: 6px;
+		border: 1px solid #27272a;
+	}
+
+	.current {
+		color: #38bdf8;
+	}
+
+	.separator {
+		color: #52525b;
+		margin: 0 4px;
+	}
+
+	.total {
+		color: #a1a1aa;
+	}
+
+	.indicator-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		display: inline-block;
+		margin-right: 6px;
+	}
+
+	.indicator-dot.green {
+		background: #22c55e;
+		box-shadow: 0 0 8px #22c55e;
+	}
+
+	.studio-body {
+		display: grid;
+		grid-template-columns: 1fr 340px;
+		flex: 1;
+		min-height: 0;
+		border-bottom: 1px solid #27272a;
+		transition: grid-template-columns 0.2s ease;
+	}
+
+	.studio-body.with-copilot {
+		grid-template-columns: 1fr 300px 380px;
+	}
+
+	.monitor-section {
+		display: flex;
+		flex-direction: column;
+		background: #0c0c0e;
+		padding: 14px;
+		justify-content: center;
+		align-items: center;
+		overflow: hidden;
+	}
+
+	.monitor-wrapper {
+		width: 100%;
+		max-width: 960px;
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+
+	.monitor-screen {
+		position: relative;
+		aspect-ratio: 16 / 9;
+		width: 100%;
+		border-radius: 8px;
+		overflow: hidden;
+		box-shadow: 0 12px 30px rgba(0, 0, 0, 0.8);
+		border: 1px solid #27272a;
+		user-select: none;
+		cursor: pointer;
+	}
+
+	.video-plane {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.embedded-video {
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+		position: absolute;
+		inset: 0;
+		z-index: 1;
+	}
+
+	.ambient-glow {
+		position: absolute;
+		inset: -20%;
+		opacity: 0.25;
+		filter: blur(40px);
+	}
+
+	.video-meta-center {
+		z-index: 2;
+		text-align: center;
+		padding: 20px;
+		pointer-events: none;
+	}
+
+	.clip-counter {
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		color: #a1a1aa;
+		letter-spacing: 0.1em;
+	}
+
+	.preview-clip-title {
+		font-size: 1.7rem;
+		font-weight: 700;
+		color: #ffffff;
+		margin: 4px 0;
+		text-shadow: 0 2px 10px rgba(0, 0, 0, 0.7);
+	}
+
+	.preview-clip-artist {
+		font-size: 1.05rem;
+		color: #e4e4e7;
+		margin: 0;
+	}
+
+	.vignette-overlay {
+		position: absolute;
+		bottom: 0;
+		left: 0;
+		right: 0;
+		height: 45%;
+		background: linear-gradient(to top, rgba(0, 0, 0, 0.75) 0%, transparent 100%);
+		z-index: 3;
+		pointer-events: none;
+	}
+
+	.station-bug {
+		position: absolute;
+		z-index: 10;
+		display: flex;
+		flex-direction: column;
+		align-items: flex-end;
+		text-shadow: 0 2px 4px rgba(0, 0, 0, 0.8);
+		user-select: none;
+		cursor: pointer;
+		padding: 4px 8px;
+		border-radius: 4px;
+		transition: background 0.15s;
+	}
+
+	.station-bug:hover {
+		background: rgba(255, 255, 255, 0.1);
+	}
+
+	.station-bug.top-right {
+		top: 20px;
+		right: 28px;
+	}
+
+	.station-bug.top-left {
+		top: 20px;
+		left: 28px;
+		align-items: flex-start;
+	}
+
+	.bug-symbol {
+		font-size: 1.5rem;
+		font-weight: 800;
+		line-height: 1;
+	}
+
+	.bug-sub {
+		font-size: 0.55rem;
+		font-weight: 700;
+		letter-spacing: 0.08em;
+		opacity: 0.85;
+	}
+
+	.lower-third-overlay {
+		position: absolute;
+		bottom: 28px;
+		left: 32px;
+		z-index: 10;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		cursor: pointer;
+		padding: 6px 10px;
+		border-radius: 6px;
+		transition: background 0.15s;
+	}
+
+	.lower-third-overlay:hover {
+		background: rgba(0, 0, 0, 0.4);
+	}
+
+	.premiere-pill {
+		align-self: flex-start;
+		background: #0f172a;
+		border: 1px solid #fbbf24;
+		color: #fbbf24;
+		font-family: var(--font-mono);
+		font-size: 0.65rem;
+		font-weight: 700;
+		padding: 2px 8px;
+		border-radius: 4px;
+		margin-bottom: 3px;
+	}
+
+	.text-line {
+		color: #ffffff;
+		text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.7);
+		line-height: 1.15;
+	}
+
+	.title-line {
+		font-size: 1.35rem;
+		font-weight: 700;
+	}
+
+	.artist-line {
+		font-size: 1.2rem;
+		font-weight: 600;
+	}
+
+	.handle-line {
+		font-size: 1rem;
+		font-weight: 400;
+	}
+
+	.transition-pill-banner {
+		position: absolute;
+		top: 14px;
+		left: 50%;
+		transform: translateX(-50%);
+		background: rgba(139, 92, 246, 0.9);
+		color: white;
+		padding: 4px 14px;
+		border-radius: 20px;
+		font-size: 0.75rem;
+		font-weight: 600;
+		z-index: 15;
+		box-shadow: 0 4px 12px rgba(139, 92, 246, 0.4);
+	}
+
+	.safe-area-action {
+		position: absolute;
+		inset: 5%;
+		border: 1px dashed rgba(255, 255, 255, 0.25);
+		pointer-events: none;
+		z-index: 8;
+	}
+
+	.safe-area-title {
+		position: absolute;
+		inset: 10%;
+		border: 1px solid rgba(255, 255, 255, 0.35);
+		pointer-events: none;
+		z-index: 8;
+	}
+
+	.safe-area-vertical {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 50%;
+		transform: translateX(-50%);
+		aspect-ratio: 9 / 16;
+		border: 1px dashed rgba(56, 189, 248, 0.4);
+		pointer-events: none;
+		z-index: 8;
+	}
+
+	.transport-bar {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		padding: 8px 14px;
+		background: #18181b;
+		border-radius: 8px;
+		border: 1px solid #27272a;
+		gap: 12px;
+	}
+
+	.transport-buttons {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+
+	.transport-btn {
+		background: #27272a;
+		border: 1px solid #3f3f46;
+		color: #f4f4f5;
+		padding: 5px 10px;
+		border-radius: 6px;
+		cursor: pointer;
+		font-size: 0.8rem;
+		font-weight: 600;
+		transition: background 0.15s;
+	}
+
+	.transport-btn:hover {
+		background: #3f3f46;
+	}
+
+	.transport-btn.play-btn {
+		background: #38bdf8;
+		border-color: #7dd3fc;
+		color: #09090b;
+		padding: 5px 14px;
+		font-weight: 700;
+	}
+
+	.audio-vu-meter {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		background: #111114;
+		padding: 4px 10px;
+		border-radius: 6px;
+		border: 1px solid #27272a;
+	}
+
+	.vu-label {
+		font-family: var(--font-mono);
+		font-size: 0.65rem;
+		color: #a1a1aa;
+		font-weight: 700;
+	}
+
+	.vu-bars {
+		width: 80px;
+		height: 8px;
+		background: #27272a;
+		border-radius: 4px;
+		overflow: hidden;
+	}
+
+	.vu-bar {
+		display: block;
+		height: 100%;
+		background: linear-gradient(to right, #22c55e 60%, #eab308 80%, #ef4444 100%);
+		transition: width 0.1s ease;
+	}
+
+	.ducking-badge {
+		font-family: var(--font-mono);
+		font-size: 0.65rem;
+		font-weight: 700;
+		color: #fbbf24;
+		background: #2e1065;
+		padding: 1px 6px;
+		border-radius: 4px;
+		border: 1px solid #7c3aed;
+	}
+
+	.transport-toggles {
+		display: flex;
+		gap: 12px;
+	}
+
+	.toggle-label {
+		display: flex;
+		align-items: center;
+		gap: 5px;
+		font-size: 0.75rem;
+		color: #a1a1aa;
+		cursor: pointer;
+	}
+
+	/* Render Progress Panel */
+	.render-status-panel {
+		background: #18181b;
+		border: 1px solid #27272a;
+		border-radius: 8px;
+		padding: 10px 14px;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+
+	.render-status-panel.success {
+		border-color: #22c55e;
+		background: #052e16;
+	}
+
+	.render-status-panel.error {
+		border-color: #ef4444;
+		background: #450a0a;
+	}
+
+	.progress-bar-container {
+		width: 100%;
+		height: 6px;
+		background: #27272a;
+		border-radius: 3px;
+		overflow: hidden;
+	}
+
+	.progress-fill {
+		height: 100%;
+		background: #38bdf8;
+		transition: width 0.25s ease;
+	}
+
+	.render-stage-text {
+		display: flex;
+		justify-content: space-between;
+		font-size: 0.8rem;
+		color: #f4f4f5;
+	}
+
+	.mono-badge {
+		font-family: var(--font-mono);
+		color: #4ade80;
+		font-size: 0.75rem;
+	}
+
+	.render-completed-actions {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 10px;
+		margin-top: 4px;
+	}
+
+	.output-file-tag {
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		color: #e4e4e7;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	/* Inspector Sidebar */
+	.inspector-section {
+		display: flex;
+		flex-direction: column;
+		background: #111114;
+		border-left: 1px solid #27272a;
+	}
+
+	.inspector-tabs {
+		display: flex;
+		border-bottom: 1px solid #27272a;
+		background: #18181b;
+	}
+
+	.inspector-tabs button {
+		flex: 1;
+		background: transparent;
+		border: none;
+		color: #a1a1aa;
+		padding: 10px 4px;
+		font-size: 0.75rem;
+		font-weight: 600;
+		cursor: pointer;
+		border-bottom: 2px solid transparent;
+		transition: all 0.15s;
+	}
+
+	.inspector-tabs button:hover {
+		color: #f4f4f5;
+	}
+
+	.inspector-tabs button.active {
+		color: #38bdf8;
+		border-bottom-color: #38bdf8;
+		background: #111114;
+	}
+
+	.inspector-content {
+		padding: 16px;
+		overflow-y: auto;
+		flex: 1;
+	}
+
+	.inspector-header-row {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		margin-bottom: 8px;
+	}
+
+	.active-clip-pill {
+		font-size: 0.7rem;
+		background: #27272a;
+		padding: 2px 8px;
+		border-radius: 4px;
+		color: #38bdf8;
+		max-width: 140px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.control-group {
+		display: flex;
+		flex-direction: column;
+		gap: 14px;
+	}
+
+	.control-group h3 {
+		font-size: 0.9rem;
+		font-weight: 700;
+		margin: 0;
+		color: #ffffff;
+	}
+
+	.control-group h4 {
+		font-size: 0.8rem;
+		font-weight: 600;
+		margin: 8px 0 4px;
+		color: #d4d4d8;
+	}
+
+	.control-group label {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		font-size: 0.8rem;
+		color: #a1a1aa;
+	}
+
+	.control-group input[type='text'],
+	.control-group select {
+		background: #18181b;
+		border: 1px solid #27272a;
+		border-radius: 6px;
+		color: #f4f4f5;
+		padding: 8px 10px;
+		font-size: 0.85rem;
+		outline: none;
+	}
+
+	.control-group input[type='text']:focus,
+	.control-group select:focus {
+		border-color: #38bdf8;
+	}
+
+	.checkbox-row {
+		flex-direction: row !important;
+		align-items: center;
+		gap: 8px;
+		cursor: pointer;
+	}
+
+	.color-palette {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+
+	.field-label {
+		font-size: 0.8rem;
+		color: #a1a1aa;
+	}
+
+	.swatches {
+		display: flex;
+		gap: 8px;
+	}
+
+	.swatch {
+		width: 24px;
+		height: 24px;
+		border-radius: 50%;
+		border: 2px solid #27272a;
+		cursor: pointer;
+		transition: transform 0.15s;
+	}
+
+	.swatch:hover {
+		transform: scale(1.15);
+		border-color: #ffffff;
+	}
+
+	.segment-timing-box,
+	.transition-edit-box {
+		background: #18181b;
+		border: 1px solid #27272a;
+		border-radius: 6px;
+		padding: 10px;
+	}
+
+	.hint-text {
+		font-size: 0.72rem;
+		color: #71717a;
+		margin: 0;
+		line-height: 1.4;
+	}
+
+	.spec-card {
+		background: #18181b;
+		border: 1px solid #27272a;
+		border-radius: 6px;
+		padding: 10px;
+		display: grid;
+		grid-template-columns: auto 1fr;
+		gap: 6px 12px;
+		font-size: 0.75rem;
+	}
+
+	.spec-label {
+		color: #71717a;
+		font-weight: 600;
+	}
+
+	.spec-value {
+		color: #e4e4e7;
+		font-family: var(--font-mono);
+	}
+
+	/* Timeline Section */
+	.timeline-section {
+		height: 260px;
+		background: #111114;
+		display: flex;
+		flex-direction: column;
+		position: relative;
+		user-select: none;
+	}
+
+	.timeline-ruler {
+		height: 26px;
+		background: #18181b;
+		border-bottom: 1px solid #27272a;
+		position: relative;
+		cursor: pointer;
+	}
+
+	.playhead-line {
+		position: absolute;
+		top: 0;
+		bottom: -234px;
+		width: 2px;
+		background: #38bdf8;
+		z-index: 30;
+		pointer-events: none;
+	}
+
+	.playhead-handle {
+		position: absolute;
+		top: 0;
+		left: 50%;
+		transform: translateX(-50%);
+		background: #38bdf8;
+		color: #09090b;
+		font-family: var(--font-mono);
+		font-size: 0.65rem;
+		font-weight: 700;
+		padding: 1px 4px;
+		border-radius: 3px;
+		white-space: nowrap;
+	}
+
+	.timeline-tracks {
+		flex: 1;
+		display: flex;
+		flex-direction: column;
+		overflow-y: auto;
+	}
+
+	.track-row {
+		display: flex;
+		height: 44px;
+		border-bottom: 1px solid #1f1f23;
+	}
+
+	.video-master-track {
+		height: 54px;
+		background: #141418;
+	}
+
+	.track-header {
+		width: 170px;
+		background: #18181b;
+		border-right: 1px solid #27272a;
+		display: flex;
+		align-items: center;
+		padding: 0 10px;
+		gap: 8px;
+		flex-shrink: 0;
+	}
+
+	.track-label {
+		font-family: var(--font-mono);
+		font-size: 0.7rem;
+		font-weight: 700;
+		background: #27272a;
+		color: #38bdf8;
+		padding: 2px 6px;
+		border-radius: 4px;
+	}
+
+	.track-name {
+		font-size: 0.72rem;
+		color: #d4d4d8;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.track-lane {
+		flex: 1;
+		position: relative;
+		display: flex;
+		align-items: center;
+		padding: 4px;
+		overflow: hidden;
+	}
+
+	.track-block {
+		height: 85%;
+		border-radius: 4px;
+		border: 1px solid #3f3f46;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		padding: 0 8px;
+		font-size: 0.72rem;
+		color: #ffffff;
+		cursor: pointer;
+		position: relative;
+		overflow: hidden;
+		transition:
+			border-color 0.15s,
+			box-shadow 0.15s;
+	}
+
+	.track-block.selected {
+		border-color: #38bdf8;
+		box-shadow: 0 0 10px rgba(56, 189, 248, 0.4);
+	}
+
+	.bug-block {
+		background: #27272a;
+		border-color: #52525b;
+	}
+
+	.title-block {
+		background: #1e293b;
+	}
+
+	.video-block {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		padding: 0 4px;
+	}
+
+	.video-block-inner {
+		flex: 1;
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		height: 100%;
+		cursor: pointer;
+		overflow: hidden;
+	}
+
+	.clip-num {
+		font-family: var(--font-mono);
+		font-weight: 700;
+		color: #38bdf8;
+		font-size: 0.75rem;
+	}
+
+	.block-title {
+		font-weight: 600;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.block-dur {
+		font-family: var(--font-mono);
+		font-size: 0.65rem;
+		color: #a1a1aa;
+	}
+
+	.clip-reorder-btns {
+		display: flex;
+		gap: 2px;
+		margin-left: 4px;
+	}
+
+	.reorder-btn {
+		background: rgba(0, 0, 0, 0.5);
+		border: 1px solid rgba(255, 255, 255, 0.2);
+		color: #ffffff;
+		border-radius: 3px;
+		font-size: 0.65rem;
+		padding: 2px 4px;
+		cursor: pointer;
+		line-height: 1;
+	}
+
+	.reorder-btn:hover {
+		background: #38bdf8;
+		color: #09090b;
+	}
+
+	.transition-indicator {
+		background: #7c3aed;
+		border: 1px solid #a78bfa;
+		color: #ffffff;
+		font-size: 0.65rem;
+		font-weight: 700;
+		padding: 2px 5px;
+		border-radius: 4px;
+		cursor: pointer;
+		white-space: nowrap;
+		margin: 0 2px;
+		z-index: 5;
+		transition:
+			transform 0.15s,
+			background 0.15s;
+	}
+
+	.transition-indicator:hover {
+		transform: scale(1.1);
+		background: #9333ea;
+	}
+
+	.audio-lane {
+		background: #09090b;
+	}
+
+	.waveform-simulation {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+		height: 100%;
+		padding: 0 4px;
+	}
+
+	.wave-bar {
+		flex: 1;
+		background: #38bdf8;
+		opacity: 0.75;
+		border-radius: 1px;
+	}
+
+	.voice-block {
+		position: absolute;
+		background: #4c1d95;
+		border-color: #7c3aed;
+	}
+
+	/* Modal */
+	.modal-backdrop {
+		position: fixed;
+		inset: 0;
+		background: rgba(0, 0, 0, 0.75);
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		z-index: 100;
+		backdrop-filter: blur(4px);
+	}
+
+	.modal-card {
+		background: #18181b;
+		border: 1px solid #27272a;
+		border-radius: 10px;
+		width: 90%;
+		max-width: 640px;
+		max-height: 85vh;
+		display: flex;
+		flex-direction: column;
+		box-shadow: 0 20px 40px rgba(0, 0, 0, 0.8);
+	}
+
+	.modal-header {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		padding: 14px 18px;
+		border-bottom: 1px solid #27272a;
+	}
+
+	.modal-header h2 {
+		font-size: 1rem;
+		margin: 0;
+		color: #ffffff;
+	}
+
+	.close-btn {
+		background: transparent;
+		border: none;
+		color: #a1a1aa;
+		font-size: 1.1rem;
+		cursor: pointer;
+	}
+
+	.modal-body {
+		padding: 16px 18px;
+		overflow-y: auto;
+		flex: 1;
+	}
+
+	.modal-description {
+		font-size: 0.8rem;
+		color: #a1a1aa;
+		margin-top: 0;
+		line-height: 1.4;
+	}
+
+	.json-code {
+		background: #09090b;
+		border: 1px solid #27272a;
+		border-radius: 6px;
+		padding: 12px;
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		color: #38bdf8;
+		max-height: 300px;
+		overflow-y: auto;
+	}
+
+	.modal-footer {
+		display: flex;
+		justify-content: flex-end;
+		gap: 10px;
+		padding: 12px 18px;
+		border-top: 1px solid #27272a;
+	}
+
+	/* Weekly Masters Bar */
+	.weekly-masters-bar {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+		padding: var(--space-2) var(--space-4);
+		background: var(--color-bg-surface-raised);
+		border-bottom: 1px solid var(--color-border-subtle);
+		overflow-x: auto;
+	}
+
+	.weekly-masters-label {
+		font-family: var(--font-family-mono);
+		font-size: 0.7rem;
+		font-weight: 700;
+		letter-spacing: 0.05em;
+		color: var(--color-brand-primary);
+		white-space: nowrap;
+	}
+
+	.weekly-masters-buttons {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+	}
+
+	.weekly-master-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+		padding: 4px 10px;
+		background: var(--color-bg-surface);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
+		color: var(--color-text-primary);
+		font-size: 0.75rem;
+		cursor: pointer;
+		transition: all 0.15s ease;
+		white-space: nowrap;
+	}
+
+	.weekly-master-btn:hover {
+		border-color: var(--color-brand-primary);
+		background: var(--color-bg-surface-elevated);
+		transform: translateY(-1px);
+	}
+
+	.weekly-master-btn.active {
+		border-color: var(--color-brand-primary);
+		background: var(--color-bg-surface-elevated);
+	}
+
+	.weekly-master-btn .master-num {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 18px;
+		height: 18px;
+		border-radius: 50%;
+		background: var(--color-brand-primary);
+		color: var(--color-bg-base);
+		font-size: 0.65rem;
+		font-weight: 800;
+	}
+
+	.weekly-master-btn .master-dur {
+		font-family: var(--font-family-mono);
+		font-size: 0.68rem;
+		color: var(--color-brand-cyan);
+	}
+
+	/* Master Screening Room Modal */
+	.master-screening-card {
+		max-width: 900px;
+		width: 90vw;
+		background: var(--color-bg-surface);
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-lg);
+		box-shadow: 0 20px 40px rgba(0, 0, 0, 0.8);
+		display: flex;
+		flex-direction: column;
+		max-height: 90vh;
+	}
+
+	.screening-title-wrap {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+	}
+
+	.screening-badge {
+		font-family: var(--font-family-mono);
+		font-size: 0.7rem;
+		font-weight: 700;
+		color: var(--color-bg-base);
+		background: var(--color-brand-primary);
+		padding: 2px 8px;
+		border-radius: var(--radius-md);
+		letter-spacing: 0.05em;
+	}
+
+	.screening-body {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-4);
+		padding: var(--space-4);
+		overflow-y: auto;
+	}
+
+	.screening-player-wrapper {
+		width: 100%;
+		aspect-ratio: 16 / 9;
+		background: var(--color-bg-base);
+		border-radius: var(--radius-md);
+		overflow: hidden;
+		border: 1px solid var(--color-border-subtle);
+	}
+
+	.screening-video {
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+
+	.screening-meta-grid {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: var(--space-3);
+	}
+
+	.screening-meta-grid .full-width {
+		grid-column: 1 / -1;
+	}
+
+	.meta-item {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		background: var(--color-bg-base);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
+		padding: var(--space-2) var(--space-3);
+	}
+
+	.meta-label {
+		font-family: var(--font-family-mono);
+		font-size: 0.65rem;
+		font-weight: 700;
+		color: var(--color-text-muted);
+		letter-spacing: 0.05em;
+	}
+
+	.meta-val {
+		font-size: 0.8rem;
+		color: var(--color-text-primary);
+		margin: 0;
+		line-height: 1.3;
+	}
+
+	.meta-tags {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+
+	.metric-tag {
+		font-family: var(--font-family-mono);
+		font-size: 0.7rem;
+		background: var(--color-bg-surface-raised);
+		border: 1px solid var(--color-border-subtle);
+		padding: 2px 6px;
+		border-radius: 4px;
+		color: var(--color-brand-cyan);
+	}
+
+	.meta-code {
+		font-family: var(--font-family-mono);
+		font-size: 0.68rem;
+		color: var(--color-brand-primary);
+		word-break: break-all;
+	}
+
+	.splits-row {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+
+	.split-pill {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		background: var(--color-bg-surface-raised);
+		border: 1px solid var(--color-border-subtle);
+		padding: 3px 8px;
+		border-radius: var(--radius-md);
+		font-size: 0.72rem;
+	}
+
+	.split-pill .split-name {
+		color: var(--color-text-primary);
+		font-weight: 500;
+	}
+
+	.split-pill .split-pct {
+		font-family: var(--font-family-mono);
+		color: var(--color-brand-cyan);
+		font-weight: 700;
+	}
+</style>

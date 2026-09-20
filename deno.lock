@@ -1,0 +1,71 @@
+{
+  "version": "5",
+  "specifiers": {
+    "jsr:@std/assert@*": "1.0.19",
+    "jsr:@std/internal@^1.0.12": "1.0.14"
+  },
+  "jsr": {
+    "@std/assert@1.0.19": {
+      "integrity": "eaada96ee120cb980bc47e040f82814d786fe8162ecc53c91d8df60b8755991e",
+      "dependencies": [
+        "jsr:@std/internal"
+      ]
+    },
+    "@std/internal@1.0.14": {
+      "integrity": "291516b3d4c35024d6ffbc0a9df5bf4c64116e05b50012cf846710152d2ffdf7"
+    }
+  },
+  "workspace": {
+    "packageJson": {
+      "dependencies": [
+        "npm:@axe-core/playwright@4.13.0",
+        "npm:@cloudflare/containers@0.3.7",
+        "npm:@cloudflare/vitest-pool-workers@0.22.0",
+        "npm:@cloudflare/workers-types@5.20260823.1",
+        "npm:@eslint/compat@2.1.0",
+        "npm:@eslint/js@10.0.1",
+        "npm:@modelcontextprotocol/sdk@1.30.0",
+        "npm:@nexartis/agent-events@1.1.0",
+        "npm:@nexartis/authority-contracts@1.0.0",
+        "npm:@nexartis/hls-encoder-sdk@0.5.0",
+        "npm:@nexartis/kraken-sdk@2.1.1",
+        "npm:@nexartis/owner-preferences@1.0.1",
+        "npm:@nexartis/receipts@1.1.0",
+        "npm:@nexartis/ric-sdk@3.21.0",
+        "npm:@nexartis/sentinel-sdk@1.7.0",
+        "npm:@nexartis/trust-contracts@1.0.0",
+        "npm:@playwright/test@1.62.1",
+        "npm:@sveltejs/adapter-cloudflare@7.2.9",
+        "npm:@sveltejs/kit@2.70.3",
+        "npm:@sveltejs/vite-plugin-svelte@7.3.0",
+        "npm:@tailwindcss/vite@4.3.3",
+        "npm:@types/better-sqlite3@9.6.0",
+        "npm:@types/node@22.20.1",
+        "npm:better-sqlite3@13.0.3",
+        "npm:clsx@2.1.1",
+        "npm:dexie@4.4.5",
+        "npm:eslint-config-prettier@10.1.8",
+        "npm:eslint-plugin-svelte@3.23.0",
+        "npm:eslint@10.9.1",
+        "npm:fake-indexeddb@6.2.5",
+        "npm:globals@16.3.0",
+        "npm:prettier-plugin-svelte@4.1.1",
+        "npm:prettier@3.9.6",
+        "npm:sharp@0.35.4",
+        "npm:svelte-check@4.7.6",
+        "npm:svelte@5.57.0",
+        "npm:tailwind-merge@3.6.0",
+        "npm:tailwindcss@4.3.3",
+        "npm:tsx@4.22.0",
+        "npm:typescript-eslint@8.68.0",
+        "npm:typescript@5.9.3",
+        "npm:vite@8.2.2",
+        "npm:vitest@4.1.11",
+        "npm:wrangler@4.125.0",
+        "npm:y-websocket@3.1.0",
+        "npm:yjs@13.6.32",
+        "npm:zod@4.4.3"
+      ]
+    }
+  }
+}

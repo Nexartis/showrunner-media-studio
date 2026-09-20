@@ -5,10 +5,10 @@
 </script>
 
 <svelte:head>
-	<title>The AI Music Video Show Media Studio</title>
+	<title>Showrunner Media Studio · The AI Music Video Show</title>
 	<meta
 		name="description"
-		content="Local-first production studio for AI Music Video Channel media."
+		content="Next-generation broadcast workstation for The Showrunner: compilation NLE, 1-click flows, downloads, team, and W3C did:webvh split sheets."
 	/>
 </svelte:head>
 

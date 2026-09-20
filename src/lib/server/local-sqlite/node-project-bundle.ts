@@ -68,6 +68,8 @@ const TABLE_COLUMNS = {
 		'credential_state',
 		'poll_count',
 		'recovery_note',
+		'progress',
+		'eta_seconds',
 		'created_at',
 		'updated_at',
 		'failure_reason'
@@ -186,13 +188,15 @@ function exportLocalProjectBundleSnapshot(input: {
 		) {
 			throw new Error('project_bundle_artifact_invalid');
 		}
+		const mediaType = row.media_type as LocalProjectArtifactBundle['mediaType'];
+		const extension = mediaType === 'video/quicktime' ? 'mov' : 'mp4';
 		return {
-			path: `artifacts/${String(row.job_id)}/${String(row.role)}.mp4`,
+			path: `artifacts/${String(row.job_id)}/${String(row.role)}.${extension}`,
 			jobId: String(row.job_id),
 			role: row.role as 'raw' | 'delivery',
 			sha256: String(row.sha256),
 			byteLength: Number(row.byte_length),
-			mediaType: 'video/mp4',
+			mediaType,
 			base64: bytes.toString('base64')
 		};
 	});
@@ -294,7 +298,8 @@ export function importLocalProjectBundle(input: {
 		for (const artifact of payload.artifacts) {
 			const destinationRoot = join(input.artifactRoot, artifact.jobId);
 			if (existsSync(destinationRoot)) throw new Error('project_import_would_overwrite');
-			const stagePath = join(stageRoot, artifact.jobId, `${artifact.role}.mp4`);
+			const extension = artifact.mediaType === 'video/quicktime' ? 'mov' : 'mp4';
+			const stagePath = join(stageRoot, artifact.jobId, `${artifact.role}.${extension}`);
 			mkdirSync(dirname(stagePath), { recursive: true, mode: 0o700 });
 			writeFileSync(stagePath, Buffer.from(artifact.base64, 'base64'), { mode: 0o600 });
 		}
@@ -323,14 +328,31 @@ export function importLocalProjectBundle(input: {
 				insertRows(input.database, 'project_specs', payload.projectSpecs);
 				insertRows(input.database, 'outbox', payload.outbox);
 				insertRows(input.database, 'fixture_generation_specs', payload.fixtureSpecs);
-				insertRows(input.database, 'fixture_generation_jobs', payload.fixtureJobs);
+				insertRows(
+					input.database,
+					'fixture_generation_jobs',
+					payload.fixtureJobs.map((row) => ({
+						...row,
+						progress:
+							typeof row.progress === 'number'
+								? row.progress
+								: ['ready_for_review', 'approved', 'rejected'].includes(String(row.state))
+									? 1
+									: 0,
+						eta_seconds: typeof row.eta_seconds === 'number' ? row.eta_seconds : null
+					}))
+				);
 				insertRows(input.database, 'fixture_generation_state_revisions', payload.fixtureRevisions);
 				insertRows(
 					input.database,
 					'fixture_media_artifacts',
 					payload.mediaArtifacts.map((row) => ({
 						...row,
-						private_locator: join(input.artifactRoot, String(row.job_id), `${String(row.role)}.mp4`)
+						private_locator: join(
+							input.artifactRoot,
+							String(row.job_id),
+							`${String(row.role)}.${row.media_type === 'video/quicktime' ? 'mov' : 'mp4'}`
+						)
 					}))
 				);
 				insertRows(input.database, 'fixture_media_evidence', payload.mediaEvidence);

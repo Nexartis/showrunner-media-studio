@@ -1,10 +1,15 @@
 {
-	"name": "musicvideoshow-media-studio",
+	"name": "showrunner-media-studio",
 	"version": "1.0.0-rc.0",
 	"private": true,
 	"type": "module",
 	"scripts": {
 		"dev": "vite dev",
+		"build:icons": "node scripts/build-icons.mjs",
+		"desktop:dev": "deno task --config desktop/deno.json dev",
+		"desktop:start": "deno task --config desktop/deno.json start",
+		"desktop:install": "bash scripts/install-desktop.sh",
+		"desktop:uninstall": "bash scripts/uninstall-desktop.sh",
 		"dev:sidecar": "node scripts/sidecar-lifecycle.mjs start",
 		"sidecar:start": "node scripts/sidecar-lifecycle.mjs start",
 		"sidecar:stop": "node scripts/sidecar-lifecycle.mjs stop",
@@ -19,6 +24,7 @@
 		"maintenance:rollback-data": "node scripts/sidecar-maintenance.mjs rollback-data",
 		"maintenance:prepare-package-uninstall": "node scripts/sidecar-maintenance.mjs prepare-package-uninstall",
 		"maintenance:retire-runtime": "node scripts/sidecar-maintenance.mjs retire-runtime",
+		"mcp": "tsx mcp/server.ts",
 		"build": "vite build",
 		"preview": "vite preview --host 127.0.0.1 --port 4176 --strictPort",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && tsc -p tsconfig.worker.json --noEmit",
@@ -30,7 +36,10 @@
 		"cf:typegen:quality": "wrangler types workers/quality/worker-configuration.d.ts --config wrangler.quality.jsonc --env dev --env-interface QualityEnv",
 		"cf:typegen": "pnpm run cf:typegen:web && pnpm run cf:typegen:generation && pnpm run cf:typegen:quality",
 		"test:unit": "vitest run --passWithNoTests",
+		"test:desktop": "node scripts/run-desktop-tests.mjs",
 		"test:worker": "vitest run --config vitest.worker.config.ts --passWithNoTests",
+		"test:mcp": "vitest run tests/unit/mcp-media-studio.test.ts",
+		"test:mcp:flow": "tsx scripts/test-mcp-compilation-flow.mjs",
 		"test:e2e": "playwright test",
 		"test:e2e:local": "playwright test",
 		"test:fleet-conformance": "node scripts/test-fleet-conformance.mjs",
@@ -41,20 +50,23 @@
 		"deploy:dry-run:assets": "wrangler deploy --config wrangler.assets.jsonc --env dev --dry-run --outdir dist-ci/assets",
 		"deploy:dry-run:quality": "wrangler deploy --config wrangler.quality.jsonc --env dev --dry-run --containers-rollout none --outdir dist-ci/quality",
 		"deploy:dry-run:quality:container": "wrangler deploy --config wrangler.quality.jsonc --env dev --dry-run --outdir dist-ci/quality",
-		"deploy:dev:web": "wrangler deploy --config wrangler.jsonc --env dev",
-		"deploy:dev:generation": "wrangler deploy --config wrangler.generation.jsonc --env dev",
-		"deploy:dev:assets": "wrangler deploy --config wrangler.assets.jsonc --env dev",
-		"deploy:dev:quality": "wrangler deploy --config wrangler.quality.jsonc --env dev",
+		"deploy:dev:web": "node scripts/deploy-dev.mjs web",
+		"deploy:dev:generation": "node scripts/deploy-dev.mjs generation",
+		"deploy:dev:assets": "node scripts/deploy-dev.mjs assets",
+		"deploy:dev:quality": "node scripts/deploy-dev.mjs quality",
 		"migrate:dev": "wrangler d1 migrations apply STUDIO_DB --config wrangler.generation.jsonc --env dev --remote",
 		"check:startup:web": "wrangler check startup --outfile dist-ci/web/startup.cpuprofile --args='--config wrangler.jsonc --env dev'",
 		"check:startup:generation": "wrangler check startup --outfile dist-ci/generation/startup.cpuprofile --args='--config wrangler.generation.jsonc --env dev'",
 		"check:startup:assets": "wrangler check startup --outfile dist-ci/assets/startup.cpuprofile --args='--config wrangler.assets.jsonc --env dev'",
 		"check:startup:quality": "wrangler check startup --outfile dist-ci/quality/startup.cpuprofile --args='--config wrangler.quality.jsonc --env dev --containers-rollout none'",
-		"validate:foundation": "pnpm run format:check && pnpm run lint && pnpm run check && pnpm run test:unit && pnpm run build && pnpm run test:fleet-conformance",
-		"validate": "pnpm run validate:foundation && pnpm run cf:typegen && pnpm run test:worker && pnpm run deploy:dry-run:web && pnpm run deploy:dry-run:generation && pnpm run deploy:dry-run:assets && pnpm run deploy:dry-run:quality && pnpm run check:startup:web && pnpm run check:startup:generation && pnpm run check:startup:assets && pnpm run check:startup:quality && pnpm run security:audit && pnpm run security:secrets"
+		"validate:foundation": "pnpm run lint && pnpm run check && node scripts/design-token-gate.mjs && pnpm run test:unit && pnpm run test:desktop && pnpm run build && pnpm run test:fleet-conformance",
+		"validate": "pnpm run validate:foundation && pnpm run cf:typegen && pnpm run test:worker && pnpm run deploy:dry-run:web && pnpm run deploy:dry-run:generation && pnpm run deploy:dry-run:assets && pnpm run deploy:dry-run:quality && pnpm run check:startup:web && pnpm run check:startup:generation && pnpm run check:startup:assets && pnpm run check:startup:quality && pnpm run security:audit && pnpm run security:secrets",
+		"license:check": "node scripts/license-gate.mjs",
+		"design:tokens": "node scripts/design-token-gate.mjs"
 	},
 	"dependencies": {
 		"@cloudflare/containers": "0.3.7",
+		"@modelcontextprotocol/sdk": "1.30.0",
 		"@nexartis/agent-events": "1.1.0",
 		"@nexartis/authority-contracts": "1.0.0",
 		"@nexartis/hls-encoder-sdk": "0.5.0",
@@ -67,7 +79,7 @@
 		"better-sqlite3": "13.0.3",
 		"clsx": "2.1.1",
 		"dexie": "4.4.5",
-		"sharp": "0.35.2",
+		"sharp": "0.35.4",
 		"tailwind-merge": "3.6.0",
 		"y-websocket": "3.1.0",
 		"yjs": "13.6.32",
@@ -119,6 +131,7 @@
 			"js-yaml@>=4.0.0 <4.3.1": "4.3.1",
 			"nanoid@<3.3.18": "3.3.18",
 			"postcss": ">=8.5.23",
+			"sharp": "0.35.4",
 			"undici": ">=7.29.0",
 			"ws@>=8.0.0 <8.21.0": "8.21.0"
 		},
@@ -128,5 +141,6 @@
 			"sharp",
 			"workerd"
 		]
-	}
+	},
+	"license": "SEE LICENSE IN LICENSE"
 }

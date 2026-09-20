@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { createLocalSqliteControlPlaneStore } from '$lib/server/local-sqlite/node';
 import { canonicalJson, sha256Text } from '$lib/server/local-sqlite/node-media';
+import { createDefaultFinishingProfile } from '$lib/finishing';
 import { GET as getGeneration } from '../../src/routes/api/generations/[id]/+server';
 import { POST as decideCandidate } from '../../src/routes/api/approvals/+server';
 import { POST as registerCandidate } from '../../src/routes/api/register/+server';
@@ -82,6 +83,13 @@ describe('local fixture generation restart bridge', () => {
 		const path = join(root, 'control-plane.db');
 		const first = createLocalSqliteControlPlaneStore({ path });
 		stores.push(first);
+		const finishing = createDefaultFinishingProfile();
+		finishing.video.brightness = 0.05;
+		finishing.output = {
+			...finishing.output!,
+			normalizeAudio: true,
+			metadataTitle: 'Durable channel ident'
+		};
 		const submitted = await submitGeneration(
 			localEvent(first, '/api/generations', {
 				method: 'POST',
@@ -92,6 +100,7 @@ describe('local fixture generation restart bridge', () => {
 					briefRevision: 2,
 					prompt: 'A rights-cleared violet signal resolves into the durable channel ident.',
 					output: { resolution: '1080p', aspectRatio: '16:9', durationSeconds: 8 },
+					finishing,
 					referencesRightsComplete: true,
 					spendApproval: { approved: true, amountUsd: 0, currency: 'USD' }
 				})
@@ -116,6 +125,8 @@ describe('local fixture generation restart bridge', () => {
 						id: jobId,
 						projectId: 'channel-bumper-restart',
 						status: 'queued',
+						finishing,
+						progress: 0,
 						pollCount: 0
 					}
 				]
@@ -142,6 +153,7 @@ describe('local fixture generation restart bridge', () => {
 					id: jobId,
 					status: 'ready_for_review',
 					pollCount: 1,
+					progress: 1,
 					quality: { status: 'passed' }
 				}
 			}
@@ -158,6 +170,8 @@ describe('local fixture generation restart bridge', () => {
 				successor: { sha256: string };
 			};
 			derivativeManifestSha256: string;
+			renderPlan: { schema: string; profileSnapshot: string; audio: { normalize: boolean } };
+			renderPlanSha256: string;
 		};
 		expect(persistedProvenance.derivativeManifest).toMatchObject({
 			signedC2paClaim: false,
@@ -167,6 +181,13 @@ describe('local fixture generation restart bridge', () => {
 		expect(persistedProvenance.deliverySha256).toBe(delivery.sha256);
 		expect(persistedProvenance.derivativeManifestSha256).toBe(
 			sha256Text(canonicalJson(persistedProvenance.derivativeManifest))
+		);
+		expect(persistedProvenance.renderPlan).toMatchObject({
+			schema: 'aimvs-media-render-plan/v1',
+			audio: { normalize: true }
+		});
+		expect(persistedProvenance.renderPlanSha256).toBe(
+			sha256Text(canonicalJson(persistedProvenance.renderPlan))
 		);
 		expect(
 			statSync(restarted.getFixtureMediaArtifact(jobId, 'raw')!.privateLocator).mode & 0o777

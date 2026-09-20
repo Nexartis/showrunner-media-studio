@@ -1,0 +1,18 @@
+{
+  "schema": "nexartis-design-token-pins/v1",
+  "note": "Raw hex-literal ceiling per studio component. Lower by paying debt down; never raise without a recorded reason.",
+  "updatedAt": "2026-09-18",
+  "total": 774,
+  "files": {
+    "AgentStudioCoPilot.svelte": 111,
+    "CompilationWorkspace.svelte": 174,
+    "FinishingWorkspace.svelte": 2,
+    "GenerationStatus.svelte": 0,
+    "ReviewQueue.svelte": 0,
+    "RoadmapReviewBoard.svelte": 108,
+    "ShowrunnerMediaStudio.svelte": 0,
+    "ShowrunnerSettings.svelte": 0,
+    "ShowrunnerWorkspace.svelte": 165,
+    "StudioWorkspace.svelte": 214
+  }
+}

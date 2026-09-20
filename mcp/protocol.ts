@@ -1,0 +1,396 @@
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import {
+	CallToolRequestSchema,
+	ListToolsRequestSchema,
+	type CallToolResult,
+	type Tool
+} from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
+
+import {
+	MEDIA_COMPILATION_TRANSITIONS,
+	MediaStudioMcpError,
+	type MediaStudioMcpApplication
+} from './media-studio.ts';
+
+interface SourceBoundTool {
+	name: string;
+	description: string;
+	inputSchema: Tool['inputSchema'];
+	parseAndInvoke(input: unknown): Promise<unknown>;
+}
+
+function defineTool<Schema extends z.ZodType>(
+	name: string,
+	description: string,
+	schema: Schema,
+	handler: (input: z.output<Schema>) => unknown
+): SourceBoundTool {
+	return {
+		name,
+		description,
+		inputSchema: z.toJSONSchema(schema) as Tool['inputSchema'],
+		async parseAndInvoke(input) {
+			const parsed = await schema.safeParseAsync(input ?? {});
+			if (!parsed.success) {
+				throw new MediaStudioMcpError(
+					'invalid_request',
+					`Input validation error: ${z.prettifyError(parsed.error)}`
+				);
+			}
+			return handler(parsed.data);
+		}
+	};
+}
+
+function sourceBoundError(sourceSha: string, error: unknown): CallToolResult {
+	const normalized =
+		error instanceof MediaStudioMcpError
+			? error
+			: new MediaStudioMcpError(
+					'internal_error',
+					error instanceof Error ? error.message : String(error)
+				);
+	return {
+		content: [
+			{
+				type: 'text',
+				text: JSON.stringify({
+					ok: false,
+					sourceSha,
+					error: {
+						code: normalized.code,
+						message: normalized.message,
+						retryable: normalized.retryable
+					}
+				})
+			}
+		],
+		isError: true
+	};
+}
+
+export function createMediaStudioMcpServer(options: {
+	application: MediaStudioMcpApplication;
+	sourceSha: string;
+}) {
+	const mutationContext = {
+		idempotencyKey: z.string().min(1).max(200),
+		correlationId: z.string().min(1).max(200),
+		expectedProjectRevision: z.number().int().nonnegative().optional()
+	};
+	const tools = [
+		defineTool(
+			'media_capabilities_get',
+			'Return installed Media Studio production adapters, locks, and the exact source commit. Never returns secrets.',
+			z.object({}),
+			() => options.application.mediaCapabilitiesGet()
+		),
+		defineTool(
+			'media_project_create',
+			'Create or replay one creative project in the process-bound tenant using the canonical Studio control plane.',
+			z.object({ ...mutationContext, name: z.string().min(1).max(200) }),
+			(input) => options.application.mediaProjectCreate(input)
+		),
+		defineTool(
+			'media_job_status',
+			'Read one durable production generation or finishing job in the process-bound tenant.',
+			z.object({ jobId: z.string().min(1).max(200) }),
+			(input) => options.application.mediaJobStatus(input)
+		),
+		defineTool(
+			'media_review_status',
+			'Read digest-bound quality, approval, and RIC handoff evidence. Fails closed until the production review adapter is bound.',
+			z.object({ jobId: z.string().min(1).max(200) }),
+			(input) => options.application.mediaReviewStatus(input)
+		),
+		defineTool(
+			'media_receipt_get',
+			'Read approval and RIC handoff receipts. Fails closed until the production receipt adapter is bound.',
+			z.object({
+				jobId: z.string().min(1).max(200),
+				receiptId: z.string().min(1).max(200).optional()
+			}),
+			(input) => options.application.mediaReceiptGet(input)
+		),
+		defineTool(
+			'media_asset_create',
+			'Admit a rights-cleared source asset from a path inside a configured intake root into verified, content-addressed custody. Provider-bound generation stays locked.',
+			z.object({ ...mutationContext, sourcePath: z.string().min(1).max(4096) }),
+			(input) => options.application.mediaAssetCreate(input)
+		),
+		defineTool(
+			'media_compilation_render',
+			'Render a deterministic multi-segment compilation with operator-authored labels and per-boundary transitions. Fails closed until the durable render port is bound: a compilation is never reported completed without a backing artifact.',
+			z.object({
+				...mutationContext,
+				projectId: z.string().min(1).max(200),
+				title: z.string().optional(),
+				transitionType: z.enum(MEDIA_COMPILATION_TRANSITIONS).optional(),
+				transitionDuration: z.number().positive().optional(),
+				encoder: z.enum(['software-h264', 'mac-hardware-h264', 'prores']).optional(),
+				loudnessNormalize: z.boolean().optional(),
+				stationBug: z
+					.object({
+						filePath: z.string().min(1),
+						position: z.enum(['top-right', 'top-left', 'bottom-right', 'bottom-left']).optional(),
+						height: z.number().positive().optional()
+					})
+					.optional(),
+				audioTracks: z
+					.array(
+						z.object({
+							id: z.string().min(1),
+							filePath: z.string().min(1),
+							role: z.enum(['voiceover', 'music', 'sfx', 'ambience']),
+							volume: z.number().min(0).max(2).optional(),
+							duckMusic: z.boolean().optional()
+						})
+					)
+					.optional(),
+				segments: z
+					.array(
+						z.object({
+							id: z.string().min(1),
+							title: z.string().min(1),
+							creatorDid: z.string().min(1),
+							durationSeconds: z.number().positive(),
+							filePath: z.string().min(1),
+							label: z
+								.object({
+									headline: z.string().min(1).max(160),
+									byline: z.string().max(160).optional(),
+									position: z.enum(['bottom-left', 'center', 'bottom-right', 'top-left']).optional(),
+									isPremiere: z.boolean().optional()
+								})
+								.optional(),
+							transitionToNext: z
+								.object({
+									type: z.enum(MEDIA_COMPILATION_TRANSITIONS),
+									durationSeconds: z.number().positive()
+								})
+								.optional()
+						})
+					)
+					.min(1)
+			}),
+			(input) => options.application.mediaCompilationRender(input)
+		),
+		defineTool(
+			'media_asset_analyze',
+			'Analyze video context, technical integrity, audio streams, and genre metadata for a media file.',
+			z.object({
+				filePath: z.string().min(1).max(500),
+				expectedGenre: z.string().optional(),
+				expectedFormat: z.string().optional()
+			}),
+			(input) => options.application.mediaAssetAnalyze(input)
+		),
+			defineTool(
+				'media_master_publish',
+				'Publish an approved immutable master through RIC with Direction A SCID-first DID docs.',
+				z.object({
+					...mutationContext,
+					projectId: z.string().min(1).max(200),
+					compilationId: z.string().optional(),
+					contentTitle: z.string().optional(),
+					creatorDid: z.string().optional(),
+					format: z.string().optional(),
+					genre: z.string().optional(),
+					isPremiere: z.boolean().optional()
+				}),
+				(input) => options.application.mediaMasterPublish(input)
+			),
+			defineTool(
+				'showrunner_content_list',
+				'Query ingested and reviewed content items in Showrunner with status, genre, assignment, and search filters.',
+				z.object({
+					status: z
+						.enum(['draft', 'pending_review', 'approved', 'rejected', 'published', 'all'])
+						.optional(),
+					genre: z.string().optional(),
+					assignedTo: z.string().optional(),
+					searchQuery: z.string().optional(),
+					limit: z.number().int().positive().max(200).optional()
+				}),
+				(input) => options.application.showrunnerContentList(input)
+			),
+			defineTool(
+				'showrunner_download_batch',
+				'Queue a batch download of source or branded media files along with license and DID metadata bundles.',
+				z.object({
+					...mutationContext,
+					contentDids: z.array(z.string().min(1)).min(1),
+					kind: z.enum(['original', 'branded', 'preview', 'metadata_bundle']).optional(),
+					includeMetadataText: z.boolean().optional()
+				}),
+				(input) => options.application.showrunnerDownloadBatch(input)
+			),
+			defineTool(
+				'showrunner_team_manage',
+				'Inspect team members, reassign content submissions, or auto-distribute workload across reviewers.',
+				z.object({
+					...mutationContext,
+					action: z.enum(['list', 'assign', 'unassign', 'auto_distribute']),
+					contentDid: z.string().optional(),
+					memberId: z.string().optional(),
+					genreAffinity: z.boolean().optional()
+				}),
+				(input) => options.application.showrunnerTeamManage(input)
+			),
+			defineTool(
+				'showrunner_splitsheet_compute',
+				'Compute normalized W3C did:webvh royalty split sheets for compilation segments automatically (100% balanced, pro-rata or equal shares).',
+				z.object({
+					compilationTitle: z.string().optional(),
+					showrunnerFeePercent: z.number().min(0).max(100).optional(),
+					mode: z.enum(['pro-rata', 'equal']).optional(),
+					segments: z
+						.array(
+							z.object({
+								creatorDid: z.string().optional(),
+								creatorName: z.string().optional(),
+								creatorEmail: z.string().optional(),
+								durationSeconds: z.number().positive(),
+								title: z.string().optional()
+							})
+						)
+						.min(1)
+				}),
+				(input) => options.application.showrunnerSplitsheetCompute(input)
+			),
+			defineTool(
+				'showrunner_one_click_package',
+				'Execute 1-click end-to-end Showrunner package: smart mix styling, hardware/software render, automated split sheet calculation, and W3C did:webvh publishing receipt.',
+				z.object({
+					...mutationContext,
+					projectId: z.string().min(1).max(200),
+					title: z.string().min(1).max(200),
+					smartMixMode: z.enum([
+						'broadcast-prime',
+						'fast-teaser',
+						'ambient-flow',
+						'premiere-showcase'
+					]),
+					encoder: z.enum(['software-h264', 'mac-hardware-h264', 'prores']).optional(),
+					loudnessNormalize: z.boolean().optional(),
+					stationBugEnabled: z.boolean().optional(),
+					splitSheetMode: z
+						.enum(['pro-rata-duration', 'equal-shares', 'showrunner-curator-split'])
+						.optional(),
+					autoPublishRic: z.boolean().optional()
+				}),
+				(input) => options.application.showrunnerOneClickPackage(input)
+			),
+			defineTool(
+				'c2pa_manifest_build',
+				'Build a C2PA dual-binding manifest for a media asset with cryptographic hard and soft bindings.',
+				z.object({
+					assetLocator: z.string().min(1),
+					assetBytesBase64: z.string().min(1).optional(),
+					filePath: z.string().min(1).optional(),
+					manifestBoxUuid: z.string().optional(),
+					softBinding: z.object({
+						resolutionUri: z.string().min(1),
+						algorithm: z.string().min(1),
+						value: z.string().min(1)
+					}),
+					claimGenerator: z.string().min(1),
+					createdAt: z.string().min(1).optional(),
+					title: z.string().optional()
+				}),
+				async (input) => {
+					let assetBytes: Uint8Array;
+					if (input.assetBytesBase64) {
+						assetBytes = Uint8Array.from(Buffer.from(input.assetBytesBase64, 'base64'));
+					} else if (input.filePath) {
+						const { readFileSync } = await import('node:fs');
+						assetBytes = Uint8Array.from(readFileSync(input.filePath));
+					} else {
+						throw new MediaStudioMcpError(
+							'invalid_request',
+							'Either assetBytesBase64 or filePath is required'
+						);
+					}
+					let manifestBoxUuid: Uint8Array | undefined;
+					if (input.manifestBoxUuid) {
+						const cleaned = input.manifestBoxUuid.replace(/-/g, '');
+						if (/^[0-9a-fA-F]{32}$/.test(cleaned)) {
+							manifestBoxUuid = Uint8Array.from(Buffer.from(cleaned, 'hex'));
+						} else {
+							manifestBoxUuid = Uint8Array.from(Buffer.from(input.manifestBoxUuid, 'base64'));
+						}
+					}
+					const result = await options.application.c2paManifestBuild({
+						assetLocator: input.assetLocator,
+						assetBytes,
+						manifestBoxUuid,
+						softBinding: input.softBinding,
+						claimGenerator: input.claimGenerator,
+						createdAt: input.createdAt ?? new Date().toISOString(),
+						title: input.title
+					});
+					return {
+						...result,
+						claimCborBase64: Buffer.from(result.claimCbor).toString('base64')
+					};
+				}
+			),
+			defineTool(
+				'mert_audio_fingerprint_extract',
+				'Prepare an off-edge MERT neural audio fingerprint extraction request with pinned model and pooling configuration.',
+				z.object({
+					assetLocator: z.string().min(1),
+					sampleRateHz: z.number().int().positive().optional(),
+					windowSeconds: z.number().positive().optional(),
+					hopFraction: z.number().positive().max(1).optional(),
+					pooling: z.enum(['mean', 'max', 'cls']).optional()
+				}),
+				(input) => options.application.mertAudioExtractionPrepare(input)
+			)
+	];
+	const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
+	const server = new Server(
+		{ name: 'showrunner-media-studio', version: '1.0.0' },
+		{ capabilities: { tools: {} } }
+	);
+
+	server.setRequestHandler(ListToolsRequestSchema, () => ({
+		tools: tools.map(({ name, description, inputSchema }) => ({
+			name,
+			description,
+			inputSchema
+		}))
+	}));
+	server.setRequestHandler(CallToolRequestSchema, async (request) => {
+		try {
+			if (request.params.task) {
+				throw new MediaStudioMcpError(
+					'invalid_request',
+					'Task-augmented tool calls are not supported'
+				);
+			}
+			const tool = toolsByName.get(request.params.name);
+			if (!tool) {
+				throw new MediaStudioMcpError('invalid_request', `Tool not found: ${request.params.name}`);
+			}
+			const payload = await tool.parseAndInvoke(request.params.arguments);
+			return {
+				content: [
+					{
+						type: 'text',
+						text: JSON.stringify({
+							ok: true,
+							sourceSha: options.sourceSha,
+							...(payload as Record<string, unknown>)
+						})
+					}
+				]
+			};
+		} catch (error) {
+			return sourceBoundError(options.sourceSha, error);
+		}
+	});
+
+	return server;
+}

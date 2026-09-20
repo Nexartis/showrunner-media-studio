@@ -20,5 +20,7 @@ export function parseRuntimeConfig(source: Record<string, unknown>): RuntimeConf
 }
 
 export function isLocalRuntime(source: Record<string, unknown>): boolean {
-	return source.MEDIA_STUDIO_RUNTIME === 'local' && source.ENVIRONMENT === 'local';
+	const runtime = (source.MEDIA_STUDIO_RUNTIME as string) ?? 'local';
+	const env = (source.ENVIRONMENT as string) ?? 'local';
+	return runtime === 'local' && env === 'local';
 }

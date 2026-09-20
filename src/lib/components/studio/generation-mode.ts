@@ -2,6 +2,12 @@ import type { StudioDraft } from '$lib/local';
 import type { CloudGenerationSubmission } from '$lib/server/generation/cloud-admission';
 import type { GenerationState } from '$lib/server/generation';
 import { composeStudioPrompt, parseApproximatePromptStagePlan } from './prompt-composer';
+import {
+	canonicalFinishingSnapshot,
+	createDefaultFinishingProfile,
+	normalizeFinishingProfile,
+	type FinishingProfile
+} from '$lib/finishing';
 
 export type StudioGenerationMode = 'fixture' | 'live';
 
@@ -35,6 +41,8 @@ export interface StudioGenerationJob {
 	actualCostUsd?: number;
 	credentialState?: string;
 	recoveryNote?: string;
+	progress?: number;
+	etaSeconds?: number;
 	reviewState?: 'not_started' | 'approved' | 'rejected';
 	handoffState?: 'not_ready' | 'ready' | 'sending' | 'visible' | 'error';
 	deliveryArtifact?: {
@@ -81,6 +89,7 @@ export interface FixtureGenerationSubmission {
 		aspectRatio: '16:9';
 		durationSeconds: number;
 	};
+	finishing: FinishingProfile;
 	referencesRightsComplete: boolean;
 	spendApproval: { approved: true; amountUsd: 0; currency: 'USD' };
 	simulate?: 'submission_unknown';
@@ -126,6 +135,7 @@ export async function buildGenerationSubmission(input: {
 	approvedMaxUsd: number;
 	simulateUnknown?: boolean;
 }): Promise<FixtureGenerationSubmission | LiveGenerationSubmission> {
+	canonicalFinishingSnapshot(input.draft.finishing ?? createDefaultFinishingProfile());
 	const parsedStagePlan = parseApproximatePromptStagePlan(input.draft.timingBeats);
 	let exactPrompt = composeStudioPrompt({
 		durationSeconds: input.draft.durationSeconds,
@@ -157,6 +167,9 @@ export async function buildGenerationSubmission(input: {
 			.join('; ')}.`;
 	}
 	if (input.mode === 'fixture') {
+		const finishing = normalizeFinishingProfile(
+			input.draft.finishing ?? createDefaultFinishingProfile()
+		);
 		return {
 			mode: 'fixture',
 			projectId: input.draft.id,
@@ -167,6 +180,7 @@ export async function buildGenerationSubmission(input: {
 				aspectRatio: input.draft.aspectRatio,
 				durationSeconds: input.draft.durationSeconds
 			},
+			finishing,
 			referencesRightsComplete: input.referencesRightsComplete,
 			spendApproval: { approved: true, amountUsd: 0, currency: 'USD' },
 			...(input.simulateUnknown ? { simulate: 'submission_unknown' as const } : {})

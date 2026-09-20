@@ -1,7 +1,16 @@
 import process from 'node:process';
 import { spawnSync } from 'node:child_process';
 
-const url = 'http://127.0.0.1:5176/api/health';
+const candidateOrigins = [
+	process.env.MEDIA_STUDIO_ORIGIN,
+	process.env.MEDIA_STUDIO_PORT ? `http://127.0.0.1:${process.env.MEDIA_STUDIO_PORT}` : null,
+	process.env.MEDIA_STUDIO_PORT ? `http://localhost:${process.env.MEDIA_STUDIO_PORT}` : null,
+	'http://localhost:5173',
+	'http://127.0.0.1:5173',
+	'http://localhost:5176',
+	'http://127.0.0.1:5176'
+].filter(Boolean);
+
 const checks = [];
 for (const [name, executable] of [
 	['ffmpeg media runtime', process.env.MEDIA_STUDIO_FFMPEG_PATH ?? 'ffmpeg'],
@@ -18,14 +27,35 @@ for (const [name, executable] of [
 				: `local_media_dependency_unusable:${executable}`
 	]);
 }
-try {
-	const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(1500) });
-	const body = await response.json();
-	checks.push(['loopback health', response.ok]);
-	checks.push(['service identity', body?.data?.service === 'musicvideoshow-media-studio']);
-	checks.push(['local runtime', body?.data?.runtime === 'local']);
-} catch (error) {
-	checks.push(['loopback health', false, error instanceof Error ? error.message : String(error)]);
+
+let healthResponse = null;
+let healthBody = null;
+let healthError = null;
+
+for (const origin of candidateOrigins) {
+	try {
+		const res = await fetch(`${origin}/api/health`, { redirect: 'error', signal: AbortSignal.timeout(1500) });
+		if (res.ok) {
+			healthResponse = res;
+			healthBody = await res.json();
+			break;
+		}
+	} catch (err) {
+		healthError = err;
+	}
+}
+
+if (healthResponse && healthBody) {
+	checks.push(['loopback health', healthResponse.ok]);
+	checks.push([
+		'service identity',
+		healthBody?.data?.service === 'musicvideoshow-media-studio' ||
+			healthBody?.data?.service === 'showrunner-media-studio',
+		healthBody?.data?.service ? `service=${healthBody.data.service}` : 'service_identity_missing'
+	]);
+	checks.push(['local runtime', healthBody?.data?.runtime === 'local']);
+} else {
+	checks.push(['loopback health', false, healthError instanceof Error ? healthError.message : String(healthError)]);
 }
 for (const [name, passed, detail] of checks)
 	console.log(`${passed ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
