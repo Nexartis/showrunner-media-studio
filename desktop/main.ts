@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import type {} from './src/deno-desktop.d.ts';
+import { join } from 'node:path';
 import { resolveStudioOrigin } from './src/attach.ts';
 import { createDesktopHandler } from './src/server.ts';
 
@@ -23,7 +24,7 @@ async function main(): Promise<void> {
 	const handler = createDesktopHandler({
 		studioOrigin: attach.origin,
 		workspaceRoot,
-		fontFile: `${workspaceRoot}/static/fonts/inter-700-normal.ttf`
+		fontFile: join(workspaceRoot, 'static', 'fonts', 'inter-700-normal.ttf')
 	});
 
 	const server = Deno.serve(

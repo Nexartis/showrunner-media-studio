@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { resolve } from 'node:path';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, existsSync } from 'node:fs';
 import { createNativeCompilationRenderPort } from '../mcp/native-compilation-render.ts';
 import {
 	computeCompilationSplitSheet,
@@ -16,7 +16,7 @@ const sourceRoots = [
 	resolve(root, 'static'),
 	'/Users/aimvc-base-station/NEXARTIS/AIMVC-BaseStation/_WORKSPACE-DOCS/aimvs-test-run-20260917/variations',
 	'/Users/aimvc-base-station/NEXARTIS/AIMVC-BaseStation/_WORKSPACE-DOCS/aimvs-test-run-20260917/showrunner-uploads'
-];
+].filter(existsSync);
 
 const fontFile = resolve(root, 'static/fonts/inter-700-normal.ttf');
 const stationBugFile = resolve(root, 'static/assets/ai-logo-coral.png');

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+import { join } from "node:path";
 import {
   createNativeRenderPolicy,
   executeNativeCompilation,
@@ -12,13 +13,18 @@ export interface ServerOptions {
   fontFile?: string;
 }
 
-function loopbackOriginForPort(origin: URL, port: string): boolean {
-  const hostname = origin.hostname.toLowerCase();
-  return (
-    (hostname === "127.0.0.1" || hostname === "localhost" ||
-      hostname === "[::1]") &&
-    origin.port === port
-  );
+function isLoopback(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === "127.0.0.1" || h === "localhost" || h === "[::1]";
+}
+
+function loopbackOriginForPort(origin: URL, port?: string, alternatePort?: string): boolean {
+  if (!isLoopback(origin.hostname)) return false;
+  const p = origin.port;
+  if (!p) return true;
+  if (port && p === port) return true;
+  if (alternatePort && p === alternatePort) return true;
+  return false;
 }
 
 export function createDesktopHandler(
@@ -42,7 +48,7 @@ export function createDesktopHandler(
       } catch {
         return new Response("Malformed host header", { status: 400 });
       }
-      if (!loopbackOriginForPort(requestedHost, desktopPort)) {
+      if (!loopbackOriginForPort(requestedHost, desktopPort, url.port)) {
         return new Response("Invalid host header", { status: 403 });
       }
     }
@@ -53,7 +59,7 @@ export function createDesktopHandler(
       try {
         const originUrl = new URL(originHeader);
         const allowedOrigin = originUrl.origin === studioOrigin ||
-          loopbackOriginForPort(originUrl, desktopPort);
+          loopbackOriginForPort(originUrl, desktopPort, url.port);
         if (!allowedOrigin) {
           return new Response("Forbidden origin", { status: 403 });
         }
@@ -164,7 +170,7 @@ export function createDesktopHandler(
         url.pathname === "/favicon.svg")
     ) {
       try {
-        const filePath = `${options.workspaceRoot}/static${url.pathname}`;
+        const filePath = join(options.workspaceRoot, "static", url.pathname);
         const fileData = await Deno.readFile(filePath);
         const contentType = url.pathname.endsWith(".svg")
           ? "image/svg+xml"
