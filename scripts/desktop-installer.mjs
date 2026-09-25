@@ -31,7 +31,7 @@ async function handleMac(action) {
 		run('bash', [join(REPO_ROOT, 'scripts/install-desktop.sh')]);
 	} else if (action === 'uninstall') {
 		console.log('[desktop-installer] Running macOS uninstall script...');
-		run('bash', [join(REPO_ROOT, 'scripts/uninstall-desktop.sh')]);
+		run('bash', [join(REPO_ROOT, 'scripts/uninstall-desktop.sh'), ...process.argv.slice(3)]);
 	} else if (action === 'status') {
 		const app1 = '/Applications/Showrunner-MediaStudio.app';
 		const app2 = join(homedir(), 'Applications/Showrunner-MediaStudio.app');
@@ -45,7 +45,8 @@ async function handleMac(action) {
 async function handleWindows(action) {
 	const psScript = action === 'uninstall' ? 'scripts/uninstall-desktop.ps1' : 'scripts/install-desktop.ps1';
 	console.log(`[desktop-installer] Running Windows PowerShell script: ${psScript}...`);
-	run('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(REPO_ROOT, psScript)]);
+	const extraArgs = process.argv.slice(3).map(arg => arg.toLowerCase() === '--purge' ? '-Purge' : arg);
+	run('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(REPO_ROOT, psScript), ...extraArgs]);
 }
 
 async function handleLinux(action) {
@@ -116,6 +117,10 @@ StartupWMClass=showrunner-mediastudio
 		console.log('[desktop-installer] Uninstalling Linux desktop integration...');
 		if (existsSync(desktopFile)) rmSync(desktopFile, { force: true });
 		if (existsSync(destBinary)) rmSync(destBinary, { force: true });
+		if (process.argv.slice(3).some((arg) => arg.toLowerCase() === '--purge' || arg.toLowerCase() === '-purge')) {
+			const configDir = join(homedir(), '.config/showrunner-mediastudio');
+			if (existsSync(configDir)) rmSync(configDir, { recursive: true, force: true });
+		}
 		console.log('✓ Linux uninstall complete.');
 	}
 }

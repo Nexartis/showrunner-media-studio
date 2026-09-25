@@ -45,8 +45,15 @@ async function main(): Promise<void> {
 	// Adopt implicit window when running under `deno desktop`
 	if (typeof Deno.BrowserWindow === 'function') {
 		const win = new Deno.BrowserWindow({ ...WINDOW_CONFIG });
-		await win.navigate(appUrl);
-		console.log(`[showrunner-desktop] native desktop window created and navigated to ${appUrl}`);
+		let targetUrl = appUrl;
+		const protocolArg = Deno.args.find(
+			(arg) => arg.startsWith('showrunner://') || arg.startsWith('aimvs://')
+		);
+		if (protocolArg) {
+			targetUrl = `http://127.0.0.1:${activePort}/open?url=${encodeURIComponent(protocolArg)}`;
+		}
+		await win.navigate(targetUrl);
+		console.log(`[showrunner-desktop] native desktop window created and navigated to ${targetUrl}`);
 	} else {
 		console.log(
 			`[showrunner-desktop] running in headless serve mode (open ${appUrl} in browser or launch with 'deno task dev')`

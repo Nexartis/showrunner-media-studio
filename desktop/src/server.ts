@@ -20,8 +20,7 @@ function isLoopback(hostname: string): boolean {
 
 function loopbackOriginForPort(origin: URL, port?: string, alternatePort?: string): boolean {
   if (!isLoopback(origin.hostname)) return false;
-  const p = origin.port;
-  if (!p) return true;
+  const p = origin.port || (origin.protocol === "https:" ? "443" : "80");
   if (port && p === port) return true;
   if (alternatePort && p === alternatePort) return true;
   return false;
