@@ -157,6 +157,10 @@ export interface NativeRenderRequest {
   outputPath: string;
   encoder?: "mac-hardware-h264" | "prores" | "software-h264";
   loudnessNormalize?: boolean;
+  targetLufs?: number;
+  targetStandard?: "streaming" | "broadcast-tv";
+  aspectRatio?: "16:9" | "9:16" | "1:1";
+  reframeMode?: "center-crop" | "fit-pad";
   stationBug?: {
     filePath: string;
     position?: "top-right" | "top-left" | "bottom-right" | "bottom-left";
@@ -327,18 +331,30 @@ export async function executeNativeCompilation(
   }
 
   const filters: string[] = [];
-  const width = 1920;
-  const height = 1080;
+  let width = 1920;
+  let height = 1080;
+  if (req.aspectRatio === "9:16") {
+    width = 1080;
+    height = 1920;
+  } else if (req.aspectRatio === "1:1") {
+    width = 1080;
+    height = 1080;
+  }
   const frameRate = 24;
+  const reframeMode = req.reframeMode ??
+    (req.aspectRatio === "9:16" || req.aspectRatio === "1:1" ? "center-crop" : "fit-pad");
 
   // Segment normalization
   req.segments.forEach((seg, i) => {
+    const scaleFilter = reframeMode === "center-crop"
+      ? `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}`
+      : `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`;
+
     const vBase = [
       `trim=duration=${seg.durationSeconds}`,
       "setpts=PTS-STARTPTS",
       `fps=${frameRate}`,
-      `scale=${width}:${height}:force_original_aspect_ratio=decrease`,
-      `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
+      scaleFilter,
       "setsar=1",
       "format=yuv420p",
     ];
@@ -432,7 +448,8 @@ export async function executeNativeCompilation(
 
   // Loudness normalization
   if (req.loudnessNormalize) {
-    filters.push(`[${audio}]loudnorm=I=-14:TP=-2:LRA=7[aloud]`);
+    const targetI = req.targetLufs ?? (req.targetStandard === "broadcast-tv" ? -23 : -14);
+    filters.push(`[${audio}]loudnorm=I=${targetI}:TP=-2:LRA=7[aloud]`);
     audio = "aloud";
   }
 

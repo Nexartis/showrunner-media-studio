@@ -353,6 +353,10 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				segments?: readonly MediaCompilationSegmentInput[];
 				encoder?: 'software-h264' | 'mac-hardware-h264' | 'prores';
 				loudnessNormalize?: boolean;
+				targetLufs?: number;
+				targetStandard?: 'streaming' | 'broadcast-tv';
+				aspectRatio?: '16:9' | '9:16' | '1:1';
+				reframeMode?: 'center-crop' | 'fit-pad';
 				stationBug?: MediaCompilationStationBugInput;
 				audioTracks?: readonly MediaCompilationAudioTrackInput[];
 			}
@@ -564,6 +568,10 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				segments: planSegments,
 				...(input.encoder ? { encoder: input.encoder } : {}),
 				...(input.loudnessNormalize !== undefined ? { loudnessNormalize: input.loudnessNormalize } : {}),
+				...(input.targetLufs !== undefined ? { targetLufs: input.targetLufs } : {}),
+				...(input.targetStandard ? { targetStandard: input.targetStandard } : {}),
+				...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}),
+				...(input.reframeMode ? { reframeMode: input.reframeMode } : {}),
 				...(input.stationBug ? { stationBug: input.stationBug } : {}),
 				...(input.audioTracks ? { audioTracks: input.audioTracks } : {})
 			};
@@ -1100,6 +1108,9 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					segments: planSegments,
 					encoder: input.encoder ?? 'mac-hardware-h264',
 					loudnessNormalize: input.loudnessNormalize ?? true,
+					...(input.targetLufs !== undefined ? { targetLufs: input.targetLufs } : {}),
+					...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}),
+					...(input.reframeMode ? { reframeMode: input.reframeMode } : {}),
 					...(input.stationBugEnabled !== false
 						? {
 								stationBug: {

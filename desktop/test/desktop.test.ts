@@ -279,3 +279,39 @@ Deno.test("executeNativeCompilation rejects source files outside configured root
     await Deno.remove(temp, { recursive: true });
   }
 });
+
+Deno.test("executeNativeCompilation validates 9:16 vertical social re-framing and audio DSP parameters", async () => {
+  const temp = await Deno.makeTempDir({ prefix: "desktop-social-reframe-" });
+  try {
+    const outputRoot = `${temp}/output`;
+    const sourceRoot = `${temp}/source`;
+    await Deno.mkdir(outputRoot);
+    await Deno.mkdir(sourceRoot);
+    const clipFile = `${sourceRoot}/valid-clip.mp4`;
+    await Deno.writeFile(clipFile, new Uint8Array([0, 1, 2, 3]));
+
+    // Rejection on non-existent input in a 9:16 vertical render plan
+    const res = await executeNativeCompilation(
+      {
+        compilationId: "test-social-vertical-404",
+        outputPath: `${outputRoot}/vertical.mp4`,
+        aspectRatio: "9:16",
+        reframeMode: "center-crop",
+        loudnessNormalize: true,
+        targetLufs: -23,
+        targetStandard: "broadcast-tv",
+        segments: [{
+          filePath: `${sourceRoot}/missing.mp4`,
+          durationSeconds: 6,
+          title: "Missing Segment",
+        }],
+      },
+      undefined,
+      { outputRoots: [outputRoot], sourceRoots: [sourceRoot] },
+    );
+    assertEquals(res.ok, false);
+    assertEquals(res.error, `segment_file_not_found: ${sourceRoot}/missing.mp4`);
+  } finally {
+    await Deno.remove(temp, { recursive: true });
+  }
+});

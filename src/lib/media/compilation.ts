@@ -92,6 +92,12 @@ export interface MediaCompilationRenderPlan {
 	segments: readonly MediaCompilationPlanSegment[];
 	encoder?: 'software-h264' | 'mac-hardware-h264' | 'prores';
 	loudnessNormalize?: boolean;
+	targetLufs?: number;
+	targetStandard?: 'streaming' | 'broadcast-tv';
+	aspectRatio?: '16:9' | '9:16' | '1:1';
+	reframeMode?: 'center-crop' | 'fit-pad';
+	width?: number;
+	height?: number;
 	stationBug?: MediaCompilationStationBugInput;
 	audioTracks?: readonly MediaCompilationAudioTrackInput[];
 }

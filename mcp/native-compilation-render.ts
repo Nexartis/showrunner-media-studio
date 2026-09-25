@@ -276,16 +276,36 @@ export function createNativeCompilationRenderPort(
 				const args: string[] = ['-nostdin', '-hide_banner', '-loglevel', 'error'];
 				for (const input of inputs) args.push('-i', input);
 
+				let renderWidth = width;
+				let renderHeight = height;
+				if (plan.aspectRatio === '9:16') {
+					renderWidth = 1080;
+					renderHeight = 1920;
+				} else if (plan.aspectRatio === '1:1') {
+					renderWidth = 1080;
+					renderHeight = 1080;
+				} else if (plan.width && plan.height) {
+					renderWidth = plan.width;
+					renderHeight = plan.height;
+				}
+				const reframeMode =
+					plan.reframeMode ??
+					(plan.aspectRatio === '9:16' || plan.aspectRatio === '1:1' ? 'center-crop' : 'fit-pad');
+
 				const filters: string[] = [];
 				for (const segment of plan.segments) {
 					const videoInput = `[${segment.index}:v]`;
 					const normalizedVideo = `v${segment.index}`;
+					const scaleFilter =
+						reframeMode === 'center-crop'
+							? `scale=${renderWidth}:${renderHeight}:force_original_aspect_ratio=increase,crop=${renderWidth}:${renderHeight}`
+							: `scale=${renderWidth}:${renderHeight}:force_original_aspect_ratio=decrease,pad=${renderWidth}:${renderHeight}:(ow-iw)/2:(oh-ih)/2:black`;
+
 					const base = [
 						`trim=duration=${segment.durationSeconds}`,
 						'setpts=PTS-STARTPTS',
 						`fps=${frameRate}`,
-						`scale=${width}:${height}:force_original_aspect_ratio=decrease`,
-						`pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black`,
+						scaleFilter,
 						'setsar=1',
 						'format=yuv420p'
 					];
@@ -398,7 +418,8 @@ export function createNativeCompilationRenderPort(
 				}
 
 				if (plan.loudnessNormalize) {
-					filters.push(`[${audio}]loudnorm=I=-14:TP=-2:LRA=7[aloud]`);
+					const targetI = plan.targetLufs ?? (plan.targetStandard === 'broadcast-tv' ? -23 : -14);
+					filters.push(`[${audio}]loudnorm=I=${targetI}:TP=-2:LRA=7[aloud]`);
 					audio = 'aloud';
 				}
 

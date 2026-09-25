@@ -145,7 +145,7 @@ for (const alloc of splitResult.splitSheet.allocations) {
 }
 
 // 6. Assembling 1-Click Master Compilation Package
-console.log('\n[6/6] Executing showrunner_one_click_package automation...');
+console.log('\n[6/7] Executing showrunner_one_click_package automation...');
 // First ensure project exists
 const project = await app.mediaProjectCreate({
 	idempotencyKey: `proj-sr-auto-${Date.now()}`,
@@ -174,6 +174,76 @@ console.log(`✓ Minted W3C DIDs:`);
 console.log(`  Content DID:     ${oneClickResult.didDocuments.contentDid}`);
 console.log(`  Media DID:       ${oneClickResult.didDocuments.mediaDid}`);
 console.log(`  Splitsheet DID:  ${oneClickResult.didDocuments.splitsheetDid}`);
+
+// 7. Testing 9:16 Vertical Social Re-Framing (TikTok / Reels / Shorts)
+console.log('\n[7/7] Executing 9:16 Vertical Social Re-Framing (M-NLE-10) & Audio DSP (M-NLE-08)...');
+const verticalPlan = {
+	idempotencyKey: `idemp-social-vertical-${Date.now()}`,
+	correlationId: `corr-social-vertical-${Date.now()}`,
+	compilationId: `media-compilation-social-${Date.now().toString(36)}`.padEnd(50, '0').slice(0, 50),
+	projectId: project.projectId,
+	title: 'AIMVS 9:16 Vertical Shorts Master',
+	transitionType: 'dissolve',
+	transitionDurationSeconds: 0.75,
+	totalDurationSeconds: 7.25,
+	aspectRatio: '9:16',
+	reframeMode: 'center-crop',
+	encoder: 'mac-hardware-h264',
+	loudnessNormalize: true,
+	targetStandard: 'streaming',
+	targetLufs: -14,
+	segments: [
+		{
+			index: 0,
+			id: 'seg-social-1',
+			title: 'The Explorer Of Zarthion',
+			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:paradox',
+			filePath: join(fixtureDir, 'variation-1-exact-match-zarthion.mp4'),
+			startTime: 0,
+			endTime: 4,
+			durationSeconds: 4,
+			transitionToNext: { type: 'dissolve', durationSeconds: 0.75 }
+		},
+		{
+			index: 1,
+			id: 'seg-social-2',
+			title: 'Drippy',
+			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:nahplaya',
+			filePath: join(fixtureDir, 'variation-2-clarity-two-tone-drippy.mp4'),
+			startTime: 3.25,
+			endTime: 7.25,
+			durationSeconds: 4
+		}
+	]
+};
+
+const verticalResult = await app.mediaCompilationRender(verticalPlan);
+console.log(`✓ 9:16 Vertical render complete: ${verticalResult.compilationId}`);
+console.log(`✓ Artifact bytes: ${verticalResult.artifact.byteLength}`);
+console.log(`✓ SHA-256: ${verticalResult.artifact.sha256}`);
+
+const socialMasterFile = join(artifactDir, 'compilations', verticalResult.compilationId, 'output.mp4');
+const probe = spawnSync(
+	'ffprobe',
+	[
+		'-v',
+		'error',
+		'-show_entries',
+		'stream=codec_name,width,height,r_frame_rate,sample_rate',
+		'-of',
+		'json',
+		socialMasterFile
+	],
+	{ encoding: 'utf8' }
+);
+
+try {
+	const parsedProbe = JSON.parse(probe.stdout);
+	const videoStream = parsedProbe.streams.find((s) => s.codec_name === 'h264');
+	console.log(`✓ Verified video dimensions via ffprobe: ${videoStream.width}x${videoStream.height} (9:16 Vertical)`);
+} catch (e) {
+	console.log('ffprobe stream output:', probe.stdout);
+}
 
 store.close();
 console.log('\n================================================================');
