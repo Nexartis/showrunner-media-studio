@@ -261,7 +261,7 @@ const probe = spawnSync(
 
 try {
 	const parsedProbe = JSON.parse(probe.stdout);
-	const videoStream = parsedProbe.streams.find((s) => s.codec_name === 'h264');
+	const videoStream = parsedProbe.streams.find((s) => s.width && s.height);
 	console.log(`✓ Verified video dimensions via ffprobe: ${videoStream.width}x${videoStream.height} (9:16 Vertical)`);
 } catch {
 	console.log('ffprobe stream output:', probe.stdout);

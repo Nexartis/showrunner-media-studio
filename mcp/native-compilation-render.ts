@@ -278,15 +278,15 @@ export function createNativeCompilationRenderPort(
 
 				let renderWidth = width;
 				let renderHeight = height;
-				if (plan.aspectRatio === '9:16') {
-					renderWidth = 1080;
-					renderHeight = 1920;
-				} else if (plan.aspectRatio === '1:1') {
-					renderWidth = 1080;
-					renderHeight = 1080;
-				} else if (plan.width && plan.height) {
+				if (plan.width && plan.height) {
 					renderWidth = plan.width;
 					renderHeight = plan.height;
+				} else if (plan.aspectRatio === '9:16') {
+					renderWidth = width < height ? width : 1080;
+					renderHeight = height > width ? height : 1920;
+				} else if (plan.aspectRatio === '1:1') {
+					renderWidth = width === height ? width : 1080;
+					renderHeight = renderWidth;
 				}
 				const reframeMode =
 					plan.reframeMode ??
