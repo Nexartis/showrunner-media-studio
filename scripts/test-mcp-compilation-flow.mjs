@@ -213,7 +213,11 @@ try {
 			...compilationPlan,
 			idempotencyKey: 'idemp-horizon-render-fallback-001',
 			correlationId: 'corr-horizon-render-fallback-001',
-			segments: compilationPlan.segments.map(({ label, ...rest }) => rest)
+			segments: compilationPlan.segments.map((segment) => {
+				const rest = { ...segment };
+				delete rest.label;
+				return rest;
+			})
 		};
 		compilationResult = await app.mediaCompilationRender(fallbackPlan);
 	} else {

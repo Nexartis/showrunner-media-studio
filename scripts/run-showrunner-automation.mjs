@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
-import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createMediaStudioMcpApplication } from '../mcp/media-studio.ts';
 import { createNativeCompilationRenderPort } from '../mcp/native-compilation-render.ts';
 import { createLocalSqliteControlPlaneStore } from '../src/lib/server/local-sqlite/node.ts';
-import {
-	computeCompilationSplitSheet,
-	mintCompilationDidDocuments
-} from '../src/lib/showrunner/contracts.ts';
 
 const cwd = process.cwd();
 const artifactDir = resolve(cwd, '.media-studio/test-artifacts/showrunner-automation');

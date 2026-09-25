@@ -1123,7 +1123,11 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					) {
 						const fallbackPlan: MediaCompilationRenderPlan = {
 							...renderPlan,
-							segments: renderPlan.segments.map(({ label: _label, ...rest }) => rest)
+							segments: renderPlan.segments.map((segment) => {
+								const rest = { ...segment };
+								delete rest.label;
+								return rest;
+							})
 						};
 						artifact = await options.renderPort.render(fallbackPlan);
 					} else {
