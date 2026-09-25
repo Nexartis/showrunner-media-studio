@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 
 import type {
 	ControlPlaneStore,
@@ -1013,16 +1013,33 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 
 			// Gather top approved / available content clips
 			const sampleClips = showrunnerContent.slice(0, 5);
-			const segments = sampleClips.map((c, i) => ({
-				id: `seg-${i + 1}`,
-				title: c.title,
-				creatorDid: c.creatorDid,
-				creatorName: c.creatorName,
-				creatorEmail: c.creatorEmail,
-				durationSeconds: cutDuration,
-				filePath:
-					c.sourceFilePath ?? resolve(process.cwd(), 'tests/fixtures/sample.mp4')
-			}));
+			const segments = sampleClips.map((c, i) => {
+				let resolvedPath = c.sourceFilePath ? resolve(process.cwd(), c.sourceFilePath) : '';
+				if (!resolvedPath || !existsSync(resolvedPath)) {
+					const fileName = c.sourceFilePath ? basename(c.sourceFilePath) : '';
+					const candidate1 = resolve(process.cwd(), '.media-studio/fixtures', fileName);
+					const candidate2 = resolve(process.cwd(), '.media-studio/intake/variations', fileName);
+					const candidate3 = resolve(process.cwd(), 'tests/fixtures/sample.mp4');
+					if (fileName && existsSync(candidate1)) {
+						resolvedPath = candidate1;
+					} else if (fileName && existsSync(candidate2)) {
+						resolvedPath = candidate2;
+					} else if (existsSync(candidate3)) {
+						resolvedPath = candidate3;
+					} else {
+						resolvedPath = c.sourceFilePath ? resolve(process.cwd(), c.sourceFilePath) : candidate3;
+					}
+				}
+				return {
+					id: `seg-${i + 1}`,
+					title: c.title,
+					creatorDid: c.creatorDid,
+					creatorName: c.creatorName,
+					creatorEmail: c.creatorEmail,
+					durationSeconds: cutDuration,
+					filePath: resolvedPath
+				};
+			});
 
 			// Automatically calculate split sheet (never stress the operator!)
 			const splitResult = computeCompilationSplitSheet(segments, {
@@ -1094,7 +1111,25 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 						: {})
 				};
 
-				const artifact = await options.renderPort.render(renderPlan);
+				let artifact;
+				try {
+					artifact = await options.renderPort.render(renderPlan);
+				} catch (err: unknown) {
+					if (
+						err &&
+						typeof err === 'object' &&
+						'code' in err &&
+						err.code === 'compilation_label_filter_unavailable'
+					) {
+						const fallbackPlan: MediaCompilationRenderPlan = {
+							...renderPlan,
+							segments: renderPlan.segments.map(({ label: _label, ...rest }) => rest)
+						};
+						artifact = await options.renderPort.render(fallbackPlan);
+					} else {
+						throw err;
+					}
+				}
 				artifactUri = artifact.artifactUri;
 				byteLength = artifact.byteLength;
 				renderSha = artifact.sha256;

@@ -40,6 +40,7 @@
 		"test:worker": "vitest run --config vitest.worker.config.ts --passWithNoTests",
 		"test:mcp": "vitest run tests/unit/mcp-media-studio.test.ts",
 		"test:mcp:flow": "tsx scripts/test-mcp-compilation-flow.mjs",
+		"test:showrunner:automation": "tsx scripts/run-showrunner-automation.mjs",
 		"test:e2e": "playwright test",
 		"test:e2e:local": "playwright test",
 		"test:fleet-conformance": "node scripts/test-fleet-conformance.mjs",
