@@ -83,6 +83,9 @@ export interface ShowrunnerOneClickPackageParams {
 	smartMixMode: 'broadcast-prime' | 'fast-teaser' | 'ambient-flow' | 'premiere-showcase';
 	encoder?: 'software-h264' | 'mac-hardware-h264' | 'prores';
 	loudnessNormalize?: boolean;
+	targetLufs?: number;
+	aspectRatio?: '16:9' | '9:16' | '1:1';
+	reframeMode?: 'center-crop' | 'fit-pad';
 	stationBugEnabled?: boolean;
 	splitSheetMode?: 'pro-rata-duration' | 'equal-shares' | 'showrunner-curator-split';
 	autoPublishRic?: boolean;
@@ -92,6 +95,8 @@ export interface ShowrunnerOneClickPackageResult {
 	compilationId: string;
 	receiptId: string;
 	status: 'completed' | 'published';
+	degraded?: boolean;
+	degradationReason?: string;
 	renderArtifactUri?: string;
 	renderByteLength?: number;
 	renderSha256?: string;

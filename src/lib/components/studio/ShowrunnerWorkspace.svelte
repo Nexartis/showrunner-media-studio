@@ -302,7 +302,7 @@
 					<span class="live-pulse"></span>
 					<span class="station-brand">SHOWRUNNER MEDIA STUDIO</span>
 					<span class="divider">/</span>
-					<span class="station-title">THE SHOWRUNNER PORTAL</span>
+					<h1 class="station-title">THE SHOWRUNNER PORTAL</h1>
 				</div>
 				<div class="hardware-tags">
 					<span class="hw-tag accelerated">⚡ APPLE SILICON VIDEOTOOLBOX ACCELERATED</span>
