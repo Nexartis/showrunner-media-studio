@@ -95,6 +95,8 @@ export interface ShowrunnerOneClickPackageResult {
 	compilationId: string;
 	receiptId: string;
 	status: 'completed' | 'published';
+	degraded?: boolean;
+	degradationReason?: string;
 	renderArtifactUri?: string;
 	renderByteLength?: number;
 	renderSha256?: string;

@@ -11,18 +11,23 @@ import { createLocalSqliteControlPlaneStore } from '../src/lib/server/local-sqli
 const cwd = process.cwd();
 const artifactDir = resolve(cwd, '.media-studio/test-artifacts/showrunner-automation');
 const fixtureDir = resolve(cwd, '.media-studio/fixtures');
+const intakeDir = resolve(cwd, '.media-studio/intake/variations');
 mkdirSync(artifactDir, { recursive: true });
 mkdirSync(fixtureDir, { recursive: true });
+mkdirSync(intakeDir, { recursive: true });
 
 // Ensure synthetic test clips exist for repeatable tests
 const sampleFiles = [
 	'variation-1-exact-match-zarthion.mp4',
 	'variation-2-clarity-two-tone-drippy.mp4',
-	'variation-3-soft-vignette-saints.mp4'
+	'variation-3-soft-vignette-saints.mp4',
+	'variation-4-studio-metadata-horizon.mp4',
+	'variation-5-broadcast-dynamic-revolting.mp4'
 ];
 
 for (let i = 0; i < sampleFiles.length; i++) {
 	const p = join(fixtureDir, sampleFiles[i]);
+	const pIntake = join(intakeDir, sampleFiles[i]);
 	if (!existsSync(p)) {
 		spawnSync('ffmpeg', [
 			'-y',
@@ -43,6 +48,9 @@ for (let i = 0; i < sampleFiles.length; i++) {
 			p
 		]);
 	}
+	if (!existsSync(pIntake) && existsSync(p)) {
+		spawnSync('cp', [p, pIntake]);
+	}
 }
 
 console.log('================================================================');
@@ -52,18 +60,19 @@ console.log('================================================================');
 // 1. Initializing Control Plane Store & Render Port
 console.log('\n[1/6] Initializing Showrunner Media Studio MCP Control Plane...');
 const dbPath = join(artifactDir, 'control-plane.db');
+const sourceRoots = [fixtureDir, intakeDir, join(cwd, 'static'), join(cwd, 'static/assets')];
 const store = createLocalSqliteControlPlaneStore({
 	path: dbPath,
 	artifactRoot: artifactDir,
 	ffmpegPath: 'ffmpeg',
 	ffprobePath: 'ffprobe',
-	sourceRoots: [fixtureDir, join(cwd, 'static'), join(cwd, 'static/assets')]
+	sourceRoots
 });
 
 const fontFile = resolve(cwd, 'static/fonts/inter-700-normal.ttf');
 const renderer = createNativeCompilationRenderPort({
 	artifactRoot: artifactDir,
-	sourceRoots: [fixtureDir, join(cwd, 'static'), join(cwd, 'static/assets')],
+	sourceRoots,
 	fontFile,
 	width: 1920,
 	height: 1080,
@@ -175,6 +184,19 @@ console.log(`  Content DID:     ${oneClickResult.didDocuments.contentDid}`);
 console.log(`  Media DID:       ${oneClickResult.didDocuments.mediaDid}`);
 console.log(`  Splitsheet DID:  ${oneClickResult.didDocuments.splitsheetDid}`);
 
+if (!oneClickResult.status || (oneClickResult.status !== 'completed' && oneClickResult.status !== 'published')) {
+	throw new Error(`Assertion failed: expected status completed or published, got ${oneClickResult.status}`);
+}
+if (!oneClickResult.splitSheet?.isBalanced || oneClickResult.splitSheet.totalPercentage !== 100) {
+	throw new Error(`Assertion failed: unbalanced split sheet: ${JSON.stringify(oneClickResult.splitSheet)}`);
+}
+if (!oneClickResult.didDocuments?.contentDid || !oneClickResult.didDocuments?.mediaDid) {
+	throw new Error(`Assertion failed: missing minted DIDs`);
+}
+if (!oneClickResult.compilationId || !oneClickResult.receiptId) {
+	throw new Error(`Assertion failed: missing compilation or receipt ID`);
+}
+
 // 7. Testing 9:16 Vertical Social Re-Framing (TikTok / Reels / Shorts)
 console.log('\n[7/7] Executing 9:16 Vertical Social Re-Framing (M-NLE-10) & Audio DSP (M-NLE-08)...');
 const verticalPlan = {
@@ -241,7 +263,7 @@ try {
 	const parsedProbe = JSON.parse(probe.stdout);
 	const videoStream = parsedProbe.streams.find((s) => s.codec_name === 'h264');
 	console.log(`✓ Verified video dimensions via ffprobe: ${videoStream.width}x${videoStream.height} (9:16 Vertical)`);
-} catch (e) {
+} catch {
 	console.log('ffprobe stream output:', probe.stdout);
 }
 

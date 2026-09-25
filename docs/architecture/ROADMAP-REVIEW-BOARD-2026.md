@@ -87,5 +87,5 @@ All engineering additions must satisfy:
 1. **Svelte Check & TypeScript Parity:** `pnpm run check` ➔ 0 errors, 0 warnings.
 2. **License Compliance:** `node scripts/license-gate.mjs` ➔ 0 uncovered files.
 3. **Desktop Native Tests:** `pnpm run test:desktop` ➔ 100% pass on macOS.
-4. **MCP Protocol Suite:** `pnpm test:mcp` & `pnpm test:mcp:flow` ➔ All tools pass input validation and return cryptographically signed receipts.
+4. **MCP Protocol Suite:** `pnpm test:mcp` & `pnpm test:mcp:flow` ➔ All tools pass input validation and return deterministic audit receipts.
 5. **No Silent Deletion & No Hidden Fallbacks:** Refusal-is-the-signal; loud classified error handling.

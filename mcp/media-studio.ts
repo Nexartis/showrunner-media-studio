@@ -1027,15 +1027,15 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					const fileName = c.sourceFilePath ? basename(c.sourceFilePath) : '';
 					const candidate1 = resolve(process.cwd(), '.media-studio/fixtures', fileName);
 					const candidate2 = resolve(process.cwd(), '.media-studio/intake/variations', fileName);
-					const candidate3 = resolve(process.cwd(), 'tests/fixtures/sample.mp4');
 					if (fileName && existsSync(candidate1)) {
 						resolvedPath = candidate1;
 					} else if (fileName && existsSync(candidate2)) {
 						resolvedPath = candidate2;
-					} else if (existsSync(candidate3)) {
-						resolvedPath = candidate3;
 					} else {
-						resolvedPath = c.sourceFilePath ? resolve(process.cwd(), c.sourceFilePath) : candidate3;
+						throw new MediaStudioMcpError(
+							'compilation_source_missing',
+							`Source file for segment "${c.title}" is missing or unreadable: ${c.sourceFilePath}`
+						);
 					}
 				}
 				return {
@@ -1064,6 +1064,8 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			let artifactUri: string | undefined;
 			let byteLength: number | undefined;
 			let renderSha: string | undefined;
+			let degraded = false;
+			let degradationReason: string | undefined;
 
 			// If renderPort is present, execute hardware or software render
 			if (options.renderPort) {
@@ -1132,6 +1134,9 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 						'code' in err &&
 						err.code === 'compilation_label_filter_unavailable'
 					) {
+						degraded = true;
+						degradationReason =
+							'compilation_label_filter_unavailable: labels removed due to missing drawtext filter';
 						const fallbackPlan: MediaCompilationRenderPlan = {
 							...renderPlan,
 							segments: renderPlan.segments.map((segment) => {
@@ -1166,6 +1171,8 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				compilationId,
 				receiptId,
 				status: options.publishPort && input.autoPublishRic !== false ? 'published' : 'completed',
+				degraded,
+				degradationReason,
 				renderArtifactUri: artifactUri,
 				renderByteLength: byteLength,
 				renderSha256: renderSha,
