@@ -57,20 +57,22 @@ export interface BroadcastReceiptInput {
 	signedAt: string;
 }
 
+export interface BroadcastApproval {
+	signer: string;
+	policy: string;
+	scope: string;
+	signedAt: string;
+	artifactSha256: string;
+}
+
 export interface BroadcastReceipt {
 	status: BroadcastReceiptStatus;
 	artifactSha256: string;
 	target: LoudnessTarget;
 	measured: { integratedLufs: number; truePeakDbtp: number };
 	limits: LoudnessLimits;
-	approval: {
-		signer: string;
-		policy: string;
-		scope: string;
-		signedAt: string;
-		artifactSha256: string;
-	};
-	allowedClaims: ['signed-by-declared-key'];
+	approval: BroadcastApproval | null;
+	allowedClaims: readonly ['declared-signer-name'] | readonly [];
 	refusedClaims: readonly ForbiddenClaimWord[];
 }
 
@@ -84,20 +86,32 @@ export function buildBroadcastReceipt(input: BroadcastReceiptInput): BroadcastRe
 	if (!input.signer.trim() || !input.policy.trim() || !input.scope.trim() || !input.signedAt.trim()) {
 		throw new Error('approval_fields_missing');
 	}
+	const signedAt = assertIsoSignedAt(input.signedAt);
 	assertHonestClaimLanguage(
-		[input.signer, input.policy, input.scope, input.target].join(' ')
+		[input.signer, input.policy, input.scope, input.target, signedAt].join(' ')
 	);
 	if (!Number.isFinite(input.integratedLufs) || !Number.isFinite(input.truePeakDbtp)) {
 		throw new Error('loudness_measurement_invalid');
 	}
 
-	const limits = LOUDNESS_LIMITS[input.target];
+	const limits = freezeLimits(input.target);
 	const loudnessOk =
 		Math.abs(input.integratedLufs - limits.integratedLufs) <= limits.toleranceLu;
 	const peakOk = input.truePeakDbtp <= limits.truePeakDbtp;
+	const status: BroadcastReceiptStatus = loudnessOk && peakOk ? 'pass' : 'fail';
+	const approval =
+		status === 'pass'
+			? {
+					signer: input.signer.trim(),
+					policy: input.policy.trim(),
+					scope: input.scope.trim(),
+					signedAt,
+					artifactSha256
+				}
+			: null;
 
 	return {
-		status: loudnessOk && peakOk ? 'pass' : 'fail',
+		status,
 		artifactSha256,
 		target: input.target,
 		measured: {
@@ -105,14 +119,27 @@ export function buildBroadcastReceipt(input: BroadcastReceiptInput): BroadcastRe
 			truePeakDbtp: input.truePeakDbtp
 		},
 		limits,
-		approval: {
-			signer: input.signer.trim(),
-			policy: input.policy.trim(),
-			scope: input.scope.trim(),
-			signedAt: input.signedAt.trim(),
-			artifactSha256
-		},
-		allowedClaims: ['signed-by-declared-key'],
+		approval,
+		allowedClaims: approval ? ['declared-signer-name'] : [],
 		refusedClaims: FORBIDDEN_CLAIM_WORDS
+	};
+}
+
+const ISO_SIGNED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+
+function assertIsoSignedAt(value: string): string {
+	const signedAt = value.trim();
+	if (!ISO_SIGNED_AT.test(signedAt) || !Number.isFinite(Date.parse(signedAt))) {
+		throw new Error('signed_at_invalid');
+	}
+	return signedAt;
+}
+
+function freezeLimits(target: LoudnessTarget): LoudnessLimits {
+	const source = LOUDNESS_LIMITS[target];
+	return {
+		integratedLufs: source.integratedLufs,
+		toleranceLu: source.toleranceLu,
+		truePeakDbtp: source.truePeakDbtp
 	};
 }

@@ -23,16 +23,27 @@ describe('buildBroadcastReceipt', () => {
 	it('passes a measured EBU R128 master and refuses registry language', () => {
 		const receipt = buildBroadcastReceipt(base);
 		expect(receipt.status).toBe('pass');
-		expect(receipt.approval.artifactSha256).toBe(HASH);
-		expect(receipt.allowedClaims).toEqual(['signed-by-declared-key']);
+		expect(receipt.approval?.artifactSha256).toBe(HASH);
+		expect(receipt.allowedClaims).toEqual(['declared-signer-name']);
 		expect(receipt.refusedClaims).toEqual(['published', 'registered', 'paid', 'trusted']);
 		expect(JSON.stringify(receipt.approval)).not.toMatch(/published|registered|paid|trusted/i);
 	});
 
-	it('fails when integrated loudness is outside tolerance', () => {
+	it('fails when integrated loudness is outside tolerance and withholds approval', () => {
 		const receipt = buildBroadcastReceipt({ ...base, integratedLufs: -18 });
 		expect(receipt.status).toBe('fail');
 		expect(receipt.artifactSha256).toBe(HASH);
+		expect(receipt.approval).toBeNull();
+		expect(receipt.allowedClaims).toEqual([]);
+	});
+
+	it('refuses a non-ISO signedAt and does not share the limits table', () => {
+		expect(() => buildBroadcastReceipt({ ...base, signedAt: 'not-a-date' })).toThrow(
+			'signed_at_invalid'
+		);
+		const receipt = buildBroadcastReceipt(base);
+		receipt.limits.integratedLufs = 0;
+		expect(buildBroadcastReceipt(base).limits.integratedLufs).toBe(-23);
 	});
 
 	it('fails ATSC A/85 when true peak exceeds -2 dBTP', () => {
