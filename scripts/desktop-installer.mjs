@@ -12,8 +12,13 @@ const REPO_ROOT = resolve(SCRIPT_DIR, '..');
 
 const action = process.argv[2]?.toLowerCase() || 'install';
 
+/**
+ * @param {string} platform
+ * @param {Record<string, string | undefined>} [env]
+ */
 export function distributionClaim(platform, env = {}) {
 	const claimSigned = env.AIMVS_CLAIM_SIGNED === '1';
+	/** @param {unknown} value */
 	const present = (value) => typeof value === 'string' && value.trim().length > 0;
 	if (platform === 'linux') {
 		return { status: 'script_only', code: 'linux_package_unshipped', signed: false, notarized: false };
@@ -45,6 +50,11 @@ export function distributionClaim(platform, env = {}) {
 	return { status: 'refused', code: 'unsupported_platform', signed: false, notarized: false };
 }
 
+/**
+ * @param {string} cmd
+ * @param {string[]} args
+ * @param {import('node:child_process').SpawnSyncOptions} [options]
+ */
 function run(cmd, args, options = {}) {
 	const res = spawnSync(cmd, args, {
 		stdio: 'inherit',
@@ -58,6 +68,7 @@ function run(cmd, args, options = {}) {
 	return res;
 }
 
+/** @param {string} action */
 async function handleMac(action) {
 	if (action === 'install') {
 		console.log('[desktop-installer] Running macOS install script...');
@@ -75,6 +86,7 @@ async function handleMac(action) {
 	}
 }
 
+/** @param {string} action */
 async function handleWindows(action) {
 	const psScript = action === 'uninstall' ? 'scripts/uninstall-desktop.ps1' : 'scripts/install-desktop.ps1';
 	console.log(`[desktop-installer] Running Windows PowerShell script: ${psScript}...`);
@@ -82,6 +94,7 @@ async function handleWindows(action) {
 	run('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(REPO_ROOT, psScript), ...extraArgs]);
 }
 
+/** @param {string} action */
 async function handleLinux(action) {
 	const appsDir = join(homedir(), '.local/share/applications');
 	const desktopFile = join(appsDir, 'showrunner-mediastudio.desktop');
