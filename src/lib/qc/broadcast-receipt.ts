@@ -54,7 +54,8 @@ export interface BroadcastReceiptInput {
 	signer: string;
 	policy: string;
 	scope: string;
-	signedAt: string;
+	/** ISO-8601 UTC instant of a declared signature. Omit for unsigned local QC. */
+	signedAt?: string;
 }
 
 export interface BroadcastApproval {
@@ -83,24 +84,23 @@ export function buildBroadcastReceipt(input: BroadcastReceiptInput): BroadcastRe
 	if (!SHA256_HEX.test(artifactSha256)) {
 		throw new Error('artifact_sha256_invalid');
 	}
-	if (!input.signer.trim() || !input.policy.trim() || !input.scope.trim() || !input.signedAt.trim()) {
+	if (!input.signer.trim() || !input.policy.trim() || !input.scope.trim()) {
 		throw new Error('approval_fields_missing');
 	}
-	const signedAt = assertIsoSignedAt(input.signedAt);
+	const signedAt = input.signedAt === undefined ? null : assertIsoSignedAt(input.signedAt);
 	assertHonestClaimLanguage(
-		[input.signer, input.policy, input.scope, input.target, signedAt].join(' ')
+		[input.signer, input.policy, input.scope, input.target, signedAt ?? ''].join(' ')
 	);
 	if (!Number.isFinite(input.integratedLufs) || !Number.isFinite(input.truePeakDbtp)) {
 		throw new Error('loudness_measurement_invalid');
 	}
 
 	const limits = freezeLimits(input.target);
-	const loudnessOk =
-		Math.abs(input.integratedLufs - limits.integratedLufs) <= limits.toleranceLu;
+	const loudnessOk = Math.abs(input.integratedLufs - limits.integratedLufs) <= limits.toleranceLu;
 	const peakOk = input.truePeakDbtp <= limits.truePeakDbtp;
 	const status: BroadcastReceiptStatus = loudnessOk && peakOk ? 'pass' : 'fail';
 	const approval =
-		status === 'pass'
+		status === 'pass' && signedAt !== null
 			? {
 					signer: input.signer.trim(),
 					policy: input.policy.trim(),

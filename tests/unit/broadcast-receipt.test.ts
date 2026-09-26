@@ -46,6 +46,14 @@ describe('buildBroadcastReceipt', () => {
 		expect(buildBroadcastReceipt(base).limits.integratedLufs).toBe(-23);
 	});
 
+	it('emits no approval for unsigned local QC', () => {
+		const { signedAt: _omitted, ...unsigned } = base;
+		const receipt = buildBroadcastReceipt(unsigned);
+		expect(receipt.status).toBe('pass');
+		expect(receipt.approval).toBeNull();
+		expect(receipt.allowedClaims).toEqual([]);
+	});
+
 	it('fails ATSC A/85 when true peak exceeds -2 dBTP', () => {
 		const receipt = buildBroadcastReceipt({
 			...base,

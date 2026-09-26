@@ -283,7 +283,6 @@ function deliveryBroadcastReceipt(
 		target: 'atsc-a85',
 		signer: 'media-studio-qc',
 		policy: profile.id,
-		scope: 'delivery-bumper',
-		signedAt: 'local-qc'
+		scope: 'delivery-bumper'
 	});
 }
