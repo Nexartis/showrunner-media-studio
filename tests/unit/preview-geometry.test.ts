@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+	clearExplicitPlacement,
 	overlayAxisExplicit,
 	overlayOpacityAtTime,
 	overlayPositionAtTime,
@@ -101,6 +102,36 @@ describe('finishing preview geometry', () => {
 		expect(() => placeDraggedOverlayAxis(logo(), 'x', 1.2, 0)).toThrow(
 			'finishing_drag_point_invalid'
 		);
+	});
+
+	it('multiplies overlapping logo fades and keeps text on the minimum', () => {
+		const timing = { startSeconds: 0, endSeconds: 10, fadeInSeconds: 6, fadeOutSeconds: 6 };
+		expect(overlayOpacityAtTime(logo({ opacity: 1, timing }), 5, 10)).toBeCloseTo(
+			(5 / 6) * (5 / 6)
+		);
+		expect(
+			overlayOpacityAtTime(
+				{
+					kind: 'text',
+					opacity: 1,
+					timing
+				},
+				5,
+				10
+			)
+		).toBeCloseTo(5 / 6);
+	});
+
+	it('clears keyframes when the operator picks an anchor', () => {
+		const overlay = logo({
+			x: 0.2,
+			y: 0.3,
+			keyframes: [{ timeSeconds: 1, x: 0.4, y: 0.5 }]
+		});
+		clearExplicitPlacement(overlay);
+		expect(overlay.x).toBeUndefined();
+		expect(overlay.y).toBeUndefined();
+		expect(overlay.keyframes).toBeUndefined();
 	});
 
 	it('writes a keyframe holding the untouched axis at the playhead', () => {

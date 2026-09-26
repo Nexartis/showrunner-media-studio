@@ -9,6 +9,7 @@
 		fontCssFamily,
 		normalizeFinishingProfile,
 		overlayAxisExplicit,
+		clearExplicitPlacement,
 		overlayOpacityAtTime,
 		overlayPositionAtTime,
 		placeDraggedOverlay,
@@ -583,8 +584,7 @@
 									onchange={(event) =>
 										updateOverlay(overlay.id, (item) => {
 											item.anchor = event.currentTarget.value as FinishingOverlay['anchor'];
-											delete item.x;
-											delete item.y;
+											clearExplicitPlacement(item);
 										})}
 									><option value="top-left">Top left</option><option value="top-right"
 										>Top right</option
