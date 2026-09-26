@@ -91,6 +91,46 @@ describe('native finishing adapter', () => {
 		expect(command.args).toContain('/media/channel-mark.png');
 	});
 
+	it('resolves an italic drawtext face by its italic key and never falls back to roman', () => {
+		const profile = createDefaultFinishingProfile();
+		profile.overlays = [
+			{
+				kind: 'text',
+				id: 'italic-title',
+				content: 'Italic',
+				fontFamily: 'Roboto',
+				fontWeight: 700,
+				italic: true,
+				fontSizePixels: 72,
+				color: '#ffffff',
+				align: 'center',
+				stylePreset: 'black-panel',
+				anchor: 'bottom-left',
+				margin: 0.08,
+				opacity: 1,
+				timing: { startSeconds: 0, endSeconds: 8, fadeInSeconds: 0, fadeOutSeconds: 0 }
+			}
+		];
+		const plan = compileFinishingRenderPlan({
+			profile,
+			durationSeconds: 8,
+			engine: 'native-ffmpeg'
+		});
+
+		const italic = compileNativeFinishingCommand(plan, {
+			...runtime,
+			fontFiles: { 'Roboto:700:italic': 'roboto-700-italic.ttf' }
+		});
+		expect(italic.filterComplex).toContain('drawtext=fontfile=roboto-700-italic.ttf');
+
+		expect(() =>
+			compileNativeFinishingCommand(plan, {
+				...runtime,
+				fontFiles: { 'Roboto:700': 'roboto-700-normal.ttf' }
+			})
+		).toThrow(/finishing_font_asset_missing:Roboto:700:italic/);
+	});
+
 	it('refuses missing sidecar capabilities instead of degrading output', () => {
 		const captions = createDefaultFinishingProfile();
 		captions.output = { ...captions.output!, autoCaptions: true };

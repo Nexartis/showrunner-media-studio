@@ -1,14 +1,23 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { createDefaultFinishingProfile } from '$lib/finishing';
+import { FONT_FAMILIES, createDefaultFinishingProfile } from '$lib/finishing';
 import { createLocalSqliteControlPlaneStore } from '$lib/server/local-sqlite/node';
 import { loadPackagedFontAssets } from '$lib/server/quality/packaged-fonts-node';
 
 const roots: string[] = [];
+const packagedFontRoot = resolve(process.cwd(), 'static', 'fonts');
+
+function clonePackagedFonts(): string {
+	const root = mkdtempSync(join(tmpdir(), 'media-studio-packaged-fonts-'));
+	roots.push(root);
+	cpSync(packagedFontRoot, root, { recursive: true });
+	return root;
+}
+
 const ffmpegWithDrawtext = /\bdrawtext\b/u.test(
 	spawnSync('ffmpeg', ['-hide_banner', '-filters'], { encoding: 'utf8' }).stdout ?? ''
 );
@@ -18,15 +27,58 @@ afterEach(() => {
 });
 
 describe('packaged finishing fonts', () => {
-	it('loads only the pinned Inter files and refuses digest drift', () => {
-		const fonts = loadPackagedFontAssets(resolve(process.cwd(), 'static', 'fonts'));
-		expect(fonts.fontFiles).toEqual({
-			Inter: expect.stringMatching(/inter-400-normal\.ttf$/u),
-			'Inter:400': expect.stringMatching(/inter-400-normal\.ttf$/u),
-			'Inter:700': expect.stringMatching(/inter-700-normal\.ttf$/u)
-		});
+	it('pins all 48 packaged faces under catalog-label keys', () => {
+		const fonts = loadPackagedFontAssets(packagedFontRoot);
+		const expectedKeys = FONT_FAMILIES.flatMap((family) => [
+			family.label,
+			`${family.label}:400`,
+			`${family.label}:700`,
+			`${family.label}:400:italic`,
+			`${family.label}:700:italic`
+		]);
+		expect(Object.keys(fonts.fontFiles).sort()).toEqual(expectedKeys.sort());
+		expect(Object.keys(fonts.fontFiles)).toHaveLength(60);
+
+		for (const family of FONT_FAMILIES) {
+			const regular = fonts.fontFiles[family.label];
+			expect(regular).toMatch(new RegExp(`${family.id}-400-normal\\.ttf$`, 'u'));
+			expect(fonts.fontFiles[`${family.label}:400`]).toBe(regular);
+			expect(fonts.fontFiles[`${family.label}:700`]).toMatch(
+				new RegExp(`${family.id}-700-normal\\.ttf$`, 'u')
+			);
+			expect(fonts.fontFiles[`${family.label}:400:italic`]).toMatch(
+				new RegExp(`${family.id}-400-italic\\.ttf$`, 'u')
+			);
+			expect(fonts.fontFiles[`${family.label}:700:italic`]).toMatch(
+				new RegExp(`${family.id}-700-italic\\.ttf$`, 'u')
+			);
+		}
+
 		expect(fonts.captionsFontFile).toBe(fonts.fontFiles['Inter:400']);
 		expect(fonts.captionsFontFamily).toBe('Inter');
+	});
+
+	it('keeps the Noto Sans Thai fallback out of the editor catalog', () => {
+		const fonts = loadPackagedFontAssets(packagedFontRoot);
+		expect(FONT_FAMILIES).toHaveLength(12);
+		expect(Object.values(fonts.fontFiles).some((path) => path.endsWith('noto-sans-thai-variable.ttf'))).toBe(
+			false
+		);
+	});
+
+	it('refuses a digest drift by name', () => {
+		const root = clonePackagedFonts();
+		const victim = join(root, 'roboto-400-normal.ttf');
+		writeFileSync(victim, Buffer.concat([readFileSync(victim), Buffer.from([0x00])]));
+		expect(() => loadPackagedFontAssets(root)).toThrow(
+			'packaged_font_digest_mismatch:roboto-400-normal.ttf'
+		);
+	});
+
+	it('refuses a missing packaged face by name', () => {
+		const root = clonePackagedFonts();
+		rmSync(join(root, 'lato-400-italic.ttf'));
+		expect(() => loadPackagedFontAssets(root)).toThrow('packaged_font_invalid:lato-400-italic.ttf');
 	});
 
 	it.skipIf(!ffmpegWithDrawtext)(
@@ -78,8 +130,11 @@ describe('packaged finishing fonts', () => {
 			const ready = await store.processFixtureGenerationJob(job.id);
 			expect(ready.status, JSON.stringify(ready.quality?.findings)).toBe('ready_for_review');
 			expect(ready.deliveryArtifact?.sha256).not.toBe(ready.rawArtifact?.sha256);
+			const sortedFontKeys = Object.keys(fonts.fontFiles).sort();
+			const boldFontToken = `FONT_${sortedFontKeys.indexOf('Inter:700')}.ttf`;
+			expect(sortedFontKeys.indexOf('Inter:700')).toBeGreaterThanOrEqual(0);
 			expect(ready.quality?.finishingManifest?.command.join(' ')).toContain(
-				'drawtext=fontfile=FONT_2.ttf'
+				`drawtext=fontfile=${boldFontToken}`
 			);
 			store.close();
 		},
