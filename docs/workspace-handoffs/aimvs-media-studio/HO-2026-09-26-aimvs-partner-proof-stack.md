@@ -26,8 +26,8 @@
     {
       "id": "T3",
       "name": "MCP inspect tool returns the QC receipt and still refuses publish",
-      "status": "PENDING",
-      "evidence": null,
+      "status": "VERIFIED",
+      "evidence": "media_broadcast_inspect returns buildBroadcastReceipt. media_master_publish returns registry_roundtrip_missing and ignores a port that would mint did:webvh. vitest tests/unit/mcp-media-studio.test.ts 24/24.",
       "blocked_reason": null
     },
     {
@@ -48,9 +48,8 @@
   "next": [
     "Mint a fresh session. Do not source .ozzydev/session-env.sh as authority. Regenerate §0a and diff it.",
     "Join occupancy 01M3E726AAKZEGF1DKMCA2PWGN on Nexartis/musicvideoshow-media-studio branch trinity/aimvs-partner-proof. Do not open a second PR to dev. Do not merge.",
-    "Fetch origin/trinity/aimvs-partner-proof. Expected tip 2ff769a39 until this handover commit lands.",
-    "Add an MCP inspect path that returns buildBroadcastReceipt and still returns registry_roundtrip_missing on publish. Stack it on PR #23.",
-    "Leave notarization refused until APPLE_DEVELOPER_ID is present. Leave H3 and H4 deferred."
+    "Fetch origin/trinity/aimvs-partner-proof. T3 inspect is on this PR head. Do not redo it.",
+    "Leave notarization refused until APPLE_DEVELOPER_ID is present. Leave H3 and H4 deferred. Do not merge."
   ]
 }
 ```
@@ -88,7 +87,7 @@ You are a contributor on PR #23. Never steal lead. Never merge. Never open a sec
 
 AIMVS stays a partner proof. `musicvideoshow-media-studio` is the Nexartis-operated workstation, not a portfolio SKU.
 
-- PR #23 tip before this handover commit: `2ff769a39`. Honesty docs plus the wired installer, QC receipt, and C2PA language guard.
+- PR #23 carries the inspect slice on top of `1c53baf`. `media_broadcast_inspect` returns `buildBroadcastReceipt`. Publish stays `registry_roundtrip_missing`.
 - PR #52 tip: `f288427d6`. One portfolio sentence.
 - Registry publish stays `registry_roundtrip_missing`. A local `did:webvh` string is not a DID.
 - Desktop distribution is an unsigned local bundle. `AIMVS_CLAIM_SIGNED=1` without `APPLE_DEVELOPER_ID` or `WINDOWS_SIGNER` refuses. Linux stays script-only.
@@ -99,4 +98,4 @@ A sibling session heartbeat in this cubicle (`nee-nde-pristine`, carrier pid 756
 
 ## Next product slice
 
-One MCP inspect path on PR #23: return `buildBroadcastReceipt` for a measured artifact, and keep publish refused. Do not add a publish tool. Do not start notarization, RIC, ABR, CRDT, or Kokoro.
+T3 is done. Do not add a publish tool. Do not start notarization, RIC, ABR, CRDT, or Kokoro. Notarization stays refused until `APPLE_DEVELOPER_ID` or `WINDOWS_SIGNER` exists.

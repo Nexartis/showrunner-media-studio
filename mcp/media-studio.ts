@@ -17,6 +17,11 @@ import {
 	createMertExtractionRequest,
 	type MertExtractionRequest
 } from '../src/lib/audio/mert-fingerprint.ts';
+import {
+	buildBroadcastReceipt,
+	ClaimLanguageError,
+	type BroadcastReceiptInput
+} from '../src/lib/qc/broadcast-receipt.ts';
 
 export class MediaStudioMcpError extends Error {
 	constructor(
@@ -200,8 +205,9 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					media_asset_analyze: 'available',
 					c2pa_manifest_build: 'available',
 					mert_audio_fingerprint_extract: 'available',
+					media_broadcast_inspect: 'available',
 					media_compilation_render: options.renderPort ? 'available' : 'locked',
-					media_master_publish: options.publishPort ? 'available' : 'locked',
+					media_master_publish: 'refused',
 					showrunner_content_list: 'available',
 					showrunner_download_batch: 'available',
 					showrunner_team_manage: 'available',
@@ -215,7 +221,9 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			return buildC2paManifest(input);
 		},
 
-		mertAudioExtractionPrepare(input: Parameters<typeof createMertExtractionRequest>[0]): MertExtractionRequest {
+		mertAudioExtractionPrepare(
+			input: Parameters<typeof createMertExtractionRequest>[0]
+		): MertExtractionRequest {
 			return createMertExtractionRequest(input);
 		},
 
@@ -567,7 +575,9 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				totalDurationSeconds,
 				segments: planSegments,
 				...(input.encoder ? { encoder: input.encoder } : {}),
-				...(input.loudnessNormalize !== undefined ? { loudnessNormalize: input.loudnessNormalize } : {}),
+				...(input.loudnessNormalize !== undefined
+					? { loudnessNormalize: input.loudnessNormalize }
+					: {}),
 				...(input.targetLufs !== undefined ? { targetLufs: input.targetLufs } : {}),
 				...(input.targetStandard ? { targetStandard: input.targetStandard } : {}),
 				...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}),
@@ -607,20 +617,19 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			return result;
 		},
 
-		mediaAssetAnalyze(input: { filePath: string; expectedGenre?: string; expectedFormat?: string }) {
-			if (!input.filePath.trim()) throw new MediaStudioMcpError('invalid_request', 'filePath is required');
+		mediaAssetAnalyze(input: {
+			filePath: string;
+			expectedGenre?: string;
+			expectedFormat?: string;
+		}) {
+			if (!input.filePath.trim())
+				throw new MediaStudioMcpError('invalid_request', 'filePath is required');
 			const absolute = safeSourcePath(input.filePath, options.sourceRoots);
 			const ffprobePath = process.env.MEDIA_STUDIO_FFPROBE_PATH || 'ffprobe';
 
 			const probeRes = spawnSync(
 				ffprobePath,
-				[
-					'-v', 'quiet',
-					'-print_format', 'json',
-					'-show_format',
-					'-show_streams',
-					absolute
-				],
+				['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', absolute],
 				{ encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }
 			);
 
@@ -699,20 +708,42 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			};
 		},
 
-		mediaMasterPublish(input: MutationContext & {
-			projectId: string;
-			compilationId?: string;
-			contentTitle?: string;
-			creatorDid?: string;
-			format?: string;
-			genre?: string;
-			isPremiere?: boolean;
-		}) {
-			assertMutationContext(input);
-			if (!options.publishPort) {
-				unavailable('media_master_publish');
+		mediaBroadcastInspect(input: BroadcastReceiptInput) {
+			try {
+				return buildBroadcastReceipt(input);
+			} catch (error) {
+				if (error instanceof ClaimLanguageError) {
+					throw new MediaStudioMcpError(error.code, error.message);
+				}
+				if (
+					error instanceof Error &&
+					(error.message === 'artifact_sha256_invalid' ||
+						error.message === 'approval_fields_missing' ||
+						error.message === 'signed_at_invalid' ||
+						error.message === 'loudness_measurement_invalid')
+				) {
+					throw new MediaStudioMcpError(error.message, error.message);
+				}
+				throw error;
 			}
-			return options.publishPort.publish(input);
+		},
+
+		mediaMasterPublish(
+			input: MutationContext & {
+				projectId: string;
+				compilationId?: string;
+				contentTitle?: string;
+				creatorDid?: string;
+				format?: string;
+				genre?: string;
+				isPremiere?: boolean;
+			}
+		) {
+			assertMutationContext(input);
+			void options.publishPort;
+			return createRicMasterPublishPort({
+				artifactRoot: options.artifactRoot ?? ''
+			}).publish(input);
 		},
 
 		showrunnerContentList(
