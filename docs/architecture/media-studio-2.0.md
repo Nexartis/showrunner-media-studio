@@ -28,7 +28,7 @@ The Studio follows one durable loop: observe a locally recoverable project, plan
 | Append-only review decisions and revision lineage                  | existing candidate review plus receipt ledger             |
 | Batch queue, progress, crash recovery                              | existing durable outbox/workflow with finishing job kinds |
 
-`nexartis-brand-labeler` is archived. Donor drag geometry, full typography, and editable fades remain migration rows, not claimed parity.
+`nexartis-brand-labeler` is archived. Donor drag geometry and editable fades are operator-authored on the finishing preview. Full typography is not claimed parity: per-line styles and text case remain unmigrated.
 
 ## Agent OS and Cubicle 2.0 alignment
 
