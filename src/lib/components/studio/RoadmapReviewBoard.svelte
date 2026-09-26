@@ -151,7 +151,7 @@
 			domain: 'nle',
 			status: 'active',
 			priority: 'P1',
-			description: 'Dynamic lower-third broadcast overlays with 48 packaged open-source fonts, Premiere neon badges, SMPTE 90% action-safe and 80% title-safe guides.',
+			description: '12 catalog families and 48 style files are digest-pinned. A missing or drifted face refuses. Premiere badges and SMPTE safe-area guides exist. Donor drag geometry and editable fades are not claimed parity.',
 			deliverables: ['font-table.ts', 'safe-areas.ts', 'dynamic drawtext filterchains'],
 			verificationCommand: 'pnpm vitest run tests/unit/packaged-fonts.test.ts',
 			targetStation: 'compilation'

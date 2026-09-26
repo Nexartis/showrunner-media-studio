@@ -55,7 +55,7 @@ The AI Music Video Show (AIMVS) operates on the core thesis:
 | :--- | :--- | :--- | :--- | :--- |
 | **M-AGT-07** | Agent OS Director Co-Pilot (ABI Chat SDK Real-Time Canvas) | Agent OS | `ACTIVE` | Bidirectional canvas steering, batched pickers, voice DSP controls, timeline seek & clip triggers |
 | **M-NLE-08** | Broadcast Audio DSP: EBU R128 & ITU-R BS.1770-4 Normalization | NLE Engine | `SHIPPED` | `-14.0 LUFS` online streaming / `-23.0 LUFS` EBU R128 TV, sidechain ducking (-14dB to -18dB) |
-| **M-NLE-09** | 48-Font Typographical Suite & Broadcast Premiere Badges | NLE Engine | `ACTIVE` | SMPTE 90% action-safe & 80% title-safe guides, dynamic lower-thirds, Premiere badges |
+| **M-NLE-09** | 48-Font Typographical Suite & Broadcast Premiere Badges | NLE Engine | `ACTIVE` | 12 families / 48 style files digest-pinned (#25). Missing or drifted face refuses. Donor drag geometry and editable fades are not parity. Safe-area guides and premiere badges already exist. |
 | **M-NLE-10** | Multi-Aspect Social Re-Framing (9:16 Vertical & 1:1 Square) | NLE Engine | `SHIPPED` | Center-cut action safe overlays, dynamic 1080x1920 & 1080x1080 export for TikTok / Reels / Shorts |
 | **M-DSK-11** | Automated Local Intake QC & Rights Attribution Verification | Desktop | `SHIPPED` | Watched folder intake daemon, ffprobe media inspection, SHA-256 integrity verification |
 | **M-AUT-12** | Showrunner Automated Workflow Suite & E2E Verification | Automation | `SHIPPED` | 1-Click packaging, team auto-distribution, batch download queue, Playwright E2E coverage |
