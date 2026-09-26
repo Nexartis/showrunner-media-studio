@@ -32,7 +32,7 @@ The AI Music Video Show (AIMVS) operates on the core thesis:
 │ • VideoToolbox M4   │ • 48-Font Typography │ • Kokoro MLX VJ  │ • Autonomous RIC │
 │ • MCP Production    │ • 9:16 Social Reframe│ • R2 Multi-part  │   Settlements    │
 │ • Multi-Track NLE   │ • Automated Local QC │ • Live Collab    │ • Multi-Restream │
-│ • did:webvh Splits  │ • OAEI L1-L3 Depth   │ • Voiceover Duck │ • Sponsor Dynamic│
+│ • Publish refused   │ • Signed install gap │ • Voiceover Duck │ • Sponsor Dynamic│
 └─────────────────────┴──────────────────────┴──────────────────┴──────────────────┘
 ```
 
@@ -41,11 +41,11 @@ The AI Music Video Show (AIMVS) operates on the core thesis:
 | Milestone Code | Milestone Title | Domain | Status | Verification & Evidence |
 | :--- | :--- | :--- | :--- | :--- |
 | **M-BRD-01** | Showrunner Media Studio Rebranding & AIMVS Broadcast Core | Desktop | `SHIPPED` | `pnpm run check && pnpm run build` (`rc-06G8MAAJC82C01B6JZY034FM7R`) |
-| **M-DSK-02** | macOS Deno Desktop Container & Native Bundle (`Showrunner-MediaStudio.app`) | Desktop | `SHIPPED` | `pnpm run test:desktop` (`rc-06GAWPK5EQVMZRJ8H0SM6T4CH4`) |
+| **M-DSK-02** | macOS Deno Desktop local bundle only. Not notarized, not auto-updating | Desktop | `LOCAL_BUNDLE` | `pnpm run test:desktop`. No codesign or stapler evidence |
 | **M-NLE-03** | Apple Silicon VideoToolbox Hardware Acceleration (H.264 & ProRes) | NLE Engine | `SHIPPED` | `pnpm vitest run tests/unit/mcp-native-compilation-render.test.ts` |
-| **M-MCP-04** | Production Model Context Protocol (MCP) Server Suite (11 tools) | Agent OS | `SHIPPED` | `pnpm test:mcp` (23 passed) & `pnpm test:mcp:flow` |
+| **M-MCP-04** | Production Model Context Protocol (MCP) Server Suite (16 tools). Publish stays human | Agent OS | `SHIPPED` | `mcp/protocol.ts` `defineTool` count. Publish returns `registry_roundtrip_missing` |
 | **M-NLE-05** | Multi-Track NLE Timeline with Dynamic Transition Shaders | NLE Engine | `SHIPPED` | `pnpm vitest run tests/unit/compilation-routes.test.ts` |
-| **M-ROY-06** | W3C `did:webvh` Verifiable Split Sheets Engine (100% Balanced) | Royalties | `SHIPPED` | `pnpm vitest run tests/unit/mcp-showrunner-tools.test.ts` |
+| **M-ROY-06** | W3C `did:webvh` split sheets | Royalties | `REFUSED` | PR #22. A `did:webvh` requires a published `did.jsonl`. Local mint is not a DID |
 
 ---
 

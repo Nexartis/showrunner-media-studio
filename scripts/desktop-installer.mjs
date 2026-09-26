@@ -12,6 +12,49 @@ const REPO_ROOT = resolve(SCRIPT_DIR, '..');
 
 const action = process.argv[2]?.toLowerCase() || 'install';
 
+/**
+ * @param {string} platform
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function distributionClaim(platform, env = {}) {
+	const claimSigned = env.AIMVS_CLAIM_SIGNED === '1';
+	/** @param {unknown} value */
+	const present = (value) => typeof value === 'string' && value.trim().length > 0;
+	if (platform === 'linux') {
+		return { status: 'script_only', code: 'linux_package_unshipped', signed: false, notarized: false };
+	}
+	if (platform === 'darwin') {
+		const ready = present(env.APPLE_DEVELOPER_ID);
+		if (claimSigned && !ready) {
+			return { status: 'refused', code: 'notarize_identity_missing', signed: false, notarized: false };
+		}
+		return {
+			status: ready ? 'ready_to_sign' : 'unsigned_local_bundle',
+			code: ready ? 'ready_to_sign' : 'notarize_identity_missing',
+			signed: false,
+			notarized: false
+		};
+	}
+	if (platform === 'win32') {
+		const ready = present(env.WINDOWS_SIGNER);
+		if (claimSigned && !ready) {
+			return { status: 'refused', code: 'windows_signer_missing', signed: false, notarized: false };
+		}
+		return {
+			status: ready ? 'ready_to_sign' : 'unsigned_local_bundle',
+			code: ready ? 'ready_to_sign' : 'windows_signer_missing',
+			signed: false,
+			notarized: false
+		};
+	}
+	return { status: 'refused', code: 'unsupported_platform', signed: false, notarized: false };
+}
+
+/**
+ * @param {string} cmd
+ * @param {string[]} args
+ * @param {import('node:child_process').SpawnSyncOptions} [options]
+ */
 function run(cmd, args, options = {}) {
 	const res = spawnSync(cmd, args, {
 		stdio: 'inherit',
@@ -25,6 +68,7 @@ function run(cmd, args, options = {}) {
 	return res;
 }
 
+/** @param {string} action */
 async function handleMac(action) {
 	if (action === 'install') {
 		console.log('[desktop-installer] Running macOS install script...');
@@ -42,6 +86,7 @@ async function handleMac(action) {
 	}
 }
 
+/** @param {string} action */
 async function handleWindows(action) {
 	const psScript = action === 'uninstall' ? 'scripts/uninstall-desktop.ps1' : 'scripts/install-desktop.ps1';
 	console.log(`[desktop-installer] Running Windows PowerShell script: ${psScript}...`);
@@ -49,6 +94,7 @@ async function handleWindows(action) {
 	run('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(REPO_ROOT, psScript), ...extraArgs]);
 }
 
+/** @param {string} action */
 async function handleLinux(action) {
 	const appsDir = join(homedir(), '.local/share/applications');
 	const desktopFile = join(appsDir, 'showrunner-mediastudio.desktop');
@@ -129,6 +175,13 @@ async function main() {
 	const currentPlatform = platform();
 	console.log(`=== Showrunner Media Studio Desktop Installer (${action}) ===`);
 	console.log(`Platform: ${currentPlatform}`);
+	const claim = distributionClaim(currentPlatform, process.env);
+	console.log(
+		`[desktop-installer] distribution=${claim.code} signed=${claim.signed} notarized=${claim.notarized}`
+	);
+	if (claim.status === 'refused') {
+		throw new Error(claim.code);
+	}
 
 	if (currentPlatform === 'darwin') {
 		await handleMac(action);
@@ -141,7 +194,11 @@ async function main() {
 	}
 }
 
-main().catch((err) => {
-	console.error('[desktop-installer] Error:', err.message);
-	process.exit(1);
-});
+const invokedDirectly =
+	process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
+if (invokedDirectly) {
+	main().catch((err) => {
+		console.error('[desktop-installer] Error:', err.message);
+		process.exit(1);
+	});
+}

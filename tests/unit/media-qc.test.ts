@@ -119,6 +119,9 @@ describe('bumper media quality', () => {
 		expect(report.profileId).toBe(CHANNEL_BUMPER_PROFILE_V1.id);
 		expect(report.passed).toBe(true);
 		expect(report.findings).toEqual([]);
+		expect(report.broadcastReceipt?.status).toBe('pass');
+		expect(report.broadcastReceipt?.artifactSha256).toBe(delivery.sha256);
+		expect(report.broadcastReceipt?.refusedClaims).toContain('published');
 	});
 
 	it('accepts exactly 30 seconds and blocks an over-limit container', () => {
