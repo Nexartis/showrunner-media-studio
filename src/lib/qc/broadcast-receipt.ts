@@ -36,9 +36,13 @@ export class ClaimLanguageError extends Error {
 	}
 }
 
+function containsClaimWord(text: string, word: string): boolean {
+	return new RegExp(`(?:^|[^a-z])${word}(?:[^a-z]|$)`).test(text);
+}
+
 export function forbiddenClaimWord(text: string): ForbiddenClaimWord | null {
 	const lower = text.toLowerCase();
-	return FORBIDDEN_CLAIM_WORDS.find((word) => lower.includes(word)) ?? null;
+	return FORBIDDEN_CLAIM_WORDS.find((word) => containsClaimWord(lower, word)) ?? null;
 }
 
 export function assertHonestClaimLanguage(text: string): void {
@@ -56,6 +60,8 @@ export interface BroadcastReceiptInput {
 	scope: string;
 	/** ISO-8601 UTC instant of a declared signature. Omit for unsigned local QC. */
 	signedAt?: string;
+	/** Judged limits. Omit to use the named target table. */
+	limits?: LoudnessLimits;
 }
 
 export interface BroadcastApproval {
@@ -95,7 +101,7 @@ export function buildBroadcastReceipt(input: BroadcastReceiptInput): BroadcastRe
 		throw new Error('loudness_measurement_invalid');
 	}
 
-	const limits = freezeLimits(input.target);
+	const limits = input.limits ? { ...input.limits } : freezeLimits(input.target);
 	const loudnessOk = Math.abs(input.integratedLufs - limits.integratedLufs) <= limits.toleranceLu;
 	const peakOk = input.truePeakDbtp <= limits.truePeakDbtp;
 	const status: BroadcastReceiptStatus = loudnessOk && peakOk ? 'pass' : 'fail';

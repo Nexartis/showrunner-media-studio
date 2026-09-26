@@ -114,6 +114,15 @@ describe('bumper media quality', () => {
 		).toThrow('derivative_bytes_unchanged');
 	});
 
+	it('does not attach a passing receipt when delivery QC failed', () => {
+		const report = inspectDeliveryBumper({
+			artifact: { ...delivery, probe: { ...delivery.probe, fastStart: false } }
+		});
+		expect(report.passed).toBe(false);
+		expect(report.broadcastReceipt?.status).toBe('fail');
+		expect(report.broadcastReceipt?.approval).toBeNull();
+	});
+
 	it('passes a channel-profile delivery artifact', () => {
 		const report = inspectDeliveryBumper({ artifact: delivery });
 		expect(report.profileId).toBe(CHANNEL_BUMPER_PROFILE_V1.id);

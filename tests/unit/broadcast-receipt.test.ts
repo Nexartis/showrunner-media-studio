@@ -73,9 +73,14 @@ describe('buildBroadcastReceipt', () => {
 
 	it('refuses claim language that says published, registered, paid, or trusted', () => {
 		expect(forbiddenClaimWord('this master is published')).toBe('published');
+		expect(forbiddenClaimWord('unpublished master')).toBeNull();
+		expect(forbiddenClaimWord('unregistered cut')).toBeNull();
+		expect(forbiddenClaimWord('unpaid score')).toBeNull();
+		expect(forbiddenClaimWord('distrusted signals')).toBeNull();
 		expect(() => buildBroadcastReceipt({ ...base, policy: 'registered master' })).toThrow(
 			ClaimLanguageError
 		);
+		expect(() => buildBroadcastReceipt({ ...base, policy: 'unpublished master' })).not.toThrow();
 	});
 
 	it('refuses a non-sha256 artifact hash', () => {

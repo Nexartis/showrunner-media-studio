@@ -3,8 +3,18 @@ import { describe, expect, it } from 'vitest';
 import { planDesktopDistribution } from '../../src/lib/distribution/desktop-distribute';
 
 describe('planDesktopDistribution', () => {
-	it('refuses a mac plan without a Developer ID and does not claim notarization', () => {
+	it('allows an unsigned local Mac bundle and does not claim notarization', () => {
 		const plan = planDesktopDistribution({ platform: 'darwin' });
+		expect(plan).toMatchObject({
+			status: 'unsigned_local_bundle',
+			code: 'notarize_identity_missing',
+			signed: false,
+			notarized: false
+		});
+	});
+
+	it('refuses a signed Mac claim without a Developer ID', () => {
+		const plan = planDesktopDistribution({ platform: 'darwin', claimSigned: true });
 		expect(plan).toMatchObject({
 			status: 'refused',
 			code: 'notarize_identity_missing',
@@ -24,8 +34,9 @@ describe('planDesktopDistribution', () => {
 		expect(plan.steps).toEqual(['codesign Developer ID', 'notarytool submit', 'stapler staple']);
 	});
 
-	it('refuses an unsigned Windows installer and marks auto-update unsupported', () => {
+	it('allows an unsigned Windows bundle and marks auto-update unsupported', () => {
 		const plan = planDesktopDistribution({ platform: 'win32' });
+		expect(plan.status).toBe('unsigned_local_bundle');
 		expect(plan.code).toBe('windows_signer_missing');
 		expect(plan.autoUpdate).toBe('unsupported');
 		expect(plan.signed).toBe(false);

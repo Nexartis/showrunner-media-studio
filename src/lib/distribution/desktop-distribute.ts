@@ -6,6 +6,8 @@
  * until a package exists.
  */
 
+import { distributionClaim } from './distribution-claim.mjs';
+
 export type DesktopPlatform = 'darwin' | 'win32' | 'linux';
 
 export type DistributionCode =
@@ -18,11 +20,12 @@ export interface DistributionPlanInput {
 	platform: DesktopPlatform;
 	developerId?: string;
 	windowsSigner?: string;
+	claimSigned?: boolean;
 }
 
 export interface DistributionPlan {
 	platform: DesktopPlatform;
-	status: 'refused' | 'ready_to_sign' | 'script_only';
+	status: 'refused' | 'ready_to_sign' | 'script_only' | 'unsigned_local_bundle';
 	code: DistributionCode;
 	signed: false;
 	notarized: false;
@@ -31,71 +34,37 @@ export interface DistributionPlan {
 	steps: string[];
 }
 
-function present(value: string | undefined): boolean {
-	return typeof value === 'string' && value.trim().length > 0;
-}
-
 export function planDesktopDistribution(input: DistributionPlanInput): DistributionPlan {
-	if (input.platform === 'linux') {
-		return {
-			platform: 'linux',
-			status: 'script_only',
-			code: 'linux_package_unshipped',
-			signed: false,
-			notarized: false,
-			packageClaim: 'refused',
-			autoUpdate: 'named_gap',
-			steps: ['build local binary', 'install script and desktop entry']
-		};
-	}
-
-	if (input.platform === 'darwin' && !present(input.developerId)) {
-		return {
-			platform: 'darwin',
-			status: 'refused',
-			code: 'notarize_identity_missing',
-			signed: false,
-			notarized: false,
-			packageClaim: 'unsigned_local_bundle',
-			autoUpdate: 'named_gap',
-			steps: []
-		};
-	}
-
-	if (input.platform === 'win32' && !present(input.windowsSigner)) {
-		return {
-			platform: 'win32',
-			status: 'refused',
-			code: 'windows_signer_missing',
-			signed: false,
-			notarized: false,
-			packageClaim: 'unsigned_local_bundle',
-			autoUpdate: 'unsupported',
-			steps: []
-		};
-	}
-
-	if (input.platform === 'darwin') {
-		return {
-			platform: 'darwin',
-			status: 'ready_to_sign',
-			code: 'ready_to_sign',
-			signed: false,
-			notarized: false,
-			packageClaim: 'unsigned_local_bundle',
-			autoUpdate: 'named_gap',
-			steps: ['codesign Developer ID', 'notarytool submit', 'stapler staple']
-		};
-	}
-
+	const claim = distributionClaim(input.platform, {
+		AIMVS_CLAIM_SIGNED: input.claimSigned ? '1' : undefined,
+		APPLE_DEVELOPER_ID: input.developerId,
+		WINDOWS_SIGNER: input.windowsSigner
+	}) as {
+		status: DistributionPlan['status'];
+		code: DistributionCode | 'unsupported_platform';
+		signed: false;
+		notarized: false;
+	};
+	const code: DistributionCode =
+		claim.code === 'unsupported_platform' ? 'notarize_identity_missing' : claim.code;
 	return {
-		platform: 'win32',
-		status: 'ready_to_sign',
-		code: 'ready_to_sign',
+		platform: input.platform,
+		status: claim.status,
+		code,
 		signed: false,
 		notarized: false,
-		packageClaim: 'unsigned_local_bundle',
-		autoUpdate: 'unsupported',
-		steps: ['sign installer', 'do not claim SmartScreen reputation']
+		packageClaim: claim.status === 'script_only' ? 'refused' : 'unsigned_local_bundle',
+		autoUpdate: input.platform === 'win32' ? 'unsupported' : 'named_gap',
+		steps: stepsFor(input.platform, claim.status)
 	};
+}
+
+function stepsFor(platform: DesktopPlatform, status: DistributionPlan['status']): string[] {
+	if (status !== 'ready_to_sign') {
+		return platform === 'linux' ? ['build local binary', 'install script and desktop entry'] : [];
+	}
+	if (platform === 'darwin') {
+		return ['codesign Developer ID', 'notarytool submit', 'stapler staple'];
+	}
+	return ['sign installer', 'do not claim SmartScreen reputation'];
 }

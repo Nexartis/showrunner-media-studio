@@ -1,4 +1,10 @@
-import { buildBroadcastReceipt, type BroadcastReceipt } from '../qc/broadcast-receipt.ts';
+import {
+	buildBroadcastReceipt,
+	LOUDNESS_LIMITS,
+	type BroadcastReceipt,
+	type LoudnessLimits,
+	type LoudnessTarget
+} from '../qc/broadcast-receipt.ts';
 import {
 	CHANNEL_BUMPER_PROFILE_V1,
 	type CustodiedArtifact,
@@ -258,6 +264,11 @@ export function inspectDeliveryBumper(options: {
 	}
 
 	const passed = findings.every((item) => item.severity !== 'blocker');
+	const measured = deliveryBroadcastReceipt(options.artifact, profile);
+	const broadcastReceipt =
+		measured && !passed
+			? { ...measured, status: 'fail' as const, approval: null, allowedClaims: [] as const }
+			: measured;
 	return {
 		schema: 'media-studio-quality-report/v1',
 		profileId: profile.id,
@@ -265,7 +276,7 @@ export function inspectDeliveryBumper(options: {
 		artifactSha256: options.artifact.sha256,
 		passed,
 		findings,
-		broadcastReceipt: deliveryBroadcastReceipt(options.artifact, profile)
+		broadcastReceipt
 	};
 }
 
@@ -276,13 +287,31 @@ function deliveryBroadcastReceipt(
 	const { loudnessLufs, truePeakDbtp } = artifact.probe;
 	if (loudnessLufs === undefined || truePeakDbtp === undefined) return null;
 	if (!SHA256_HEX.test(artifact.sha256)) return null;
+	const limits: LoudnessLimits = {
+		integratedLufs: profile.targetLoudnessLufs,
+		toleranceLu: profile.loudnessToleranceLu,
+		truePeakDbtp: profile.maxTruePeakDbtp
+	};
 	return buildBroadcastReceipt({
 		artifactSha256: artifact.sha256,
 		integratedLufs: loudnessLufs,
 		truePeakDbtp,
-		target: 'atsc-a85',
+		target: namedLoudnessTarget(limits),
 		signer: 'media-studio-qc',
 		policy: profile.id,
-		scope: 'delivery-bumper'
+		scope: 'delivery-bumper',
+		limits
 	});
+}
+
+function namedLoudnessTarget(limits: LoudnessLimits): LoudnessTarget {
+	const match = (Object.keys(LOUDNESS_LIMITS) as LoudnessTarget[]).find((key) => {
+		const row = LOUDNESS_LIMITS[key];
+		return (
+			row.integratedLufs === limits.integratedLufs &&
+			row.toleranceLu === limits.toleranceLu &&
+			row.truePeakDbtp === limits.truePeakDbtp
+		);
+	});
+	return match ?? 'atsc-a85';
 }
