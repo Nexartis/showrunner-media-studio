@@ -47,8 +47,15 @@ describe('buildBroadcastReceipt', () => {
 	});
 
 	it('emits no approval for unsigned local QC', () => {
-		const { signedAt: _omitted, ...unsigned } = base;
-		const receipt = buildBroadcastReceipt(unsigned);
+		const receipt = buildBroadcastReceipt({
+			artifactSha256: HASH,
+			integratedLufs: -23,
+			truePeakDbtp: -1.2,
+			target: 'ebu-r128-tv',
+			signer: 'showrunner-desk',
+			policy: 'ebu-r128-tv',
+			scope: 'bumper-master'
+		});
 		expect(receipt.status).toBe('pass');
 		expect(receipt.approval).toBeNull();
 		expect(receipt.allowedClaims).toEqual([]);
