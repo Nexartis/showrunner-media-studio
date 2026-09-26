@@ -1,0 +1,118 @@
+/**
+ * Local broadcast QC and approval receipt.
+ *
+ * A receipt binds a measured loudness result to an artifact hash and a named
+ * signer. It is not a registry publish, a payment proof, or a trust verdict.
+ */
+
+export const FORBIDDEN_CLAIM_WORDS = ['published', 'registered', 'paid', 'trusted'] as const;
+
+export type ForbiddenClaimWord = (typeof FORBIDDEN_CLAIM_WORDS)[number];
+
+export type LoudnessTarget = 'ebu-r128-tv' | 'atsc-a85' | 'streaming-14';
+
+export type BroadcastReceiptStatus = 'pass' | 'fail';
+
+export interface LoudnessLimits {
+	integratedLufs: number;
+	toleranceLu: number;
+	truePeakDbtp: number;
+}
+
+export const LOUDNESS_LIMITS: Record<LoudnessTarget, LoudnessLimits> = {
+	'ebu-r128-tv': { integratedLufs: -23, toleranceLu: 1, truePeakDbtp: -1 },
+	'atsc-a85': { integratedLufs: -24, toleranceLu: 2, truePeakDbtp: -2 },
+	'streaming-14': { integratedLufs: -14, toleranceLu: 1, truePeakDbtp: -1 }
+};
+
+export class ClaimLanguageError extends Error {
+	readonly code = 'claim_language_refused';
+	readonly word: ForbiddenClaimWord;
+
+	constructor(word: ForbiddenClaimWord) {
+		super(`claim_language_refused:${word}`);
+		this.name = 'ClaimLanguageError';
+		this.word = word;
+	}
+}
+
+export function forbiddenClaimWord(text: string): ForbiddenClaimWord | null {
+	const lower = text.toLowerCase();
+	return FORBIDDEN_CLAIM_WORDS.find((word) => lower.includes(word)) ?? null;
+}
+
+export function assertHonestClaimLanguage(text: string): void {
+	const word = forbiddenClaimWord(text);
+	if (word) throw new ClaimLanguageError(word);
+}
+
+export interface BroadcastReceiptInput {
+	artifactSha256: string;
+	integratedLufs: number;
+	truePeakDbtp: number;
+	target: LoudnessTarget;
+	signer: string;
+	policy: string;
+	scope: string;
+	signedAt: string;
+}
+
+export interface BroadcastReceipt {
+	status: BroadcastReceiptStatus;
+	artifactSha256: string;
+	target: LoudnessTarget;
+	measured: { integratedLufs: number; truePeakDbtp: number };
+	limits: LoudnessLimits;
+	approval: {
+		signer: string;
+		policy: string;
+		scope: string;
+		signedAt: string;
+		artifactSha256: string;
+	};
+	allowedClaims: ['signed-by-declared-key'];
+	refusedClaims: readonly ForbiddenClaimWord[];
+}
+
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+export function buildBroadcastReceipt(input: BroadcastReceiptInput): BroadcastReceipt {
+	const artifactSha256 = input.artifactSha256.trim().toLowerCase();
+	if (!SHA256_HEX.test(artifactSha256)) {
+		throw new Error('artifact_sha256_invalid');
+	}
+	if (!input.signer.trim() || !input.policy.trim() || !input.scope.trim() || !input.signedAt.trim()) {
+		throw new Error('approval_fields_missing');
+	}
+	assertHonestClaimLanguage(
+		[input.signer, input.policy, input.scope, input.target].join(' ')
+	);
+	if (!Number.isFinite(input.integratedLufs) || !Number.isFinite(input.truePeakDbtp)) {
+		throw new Error('loudness_measurement_invalid');
+	}
+
+	const limits = LOUDNESS_LIMITS[input.target];
+	const loudnessOk =
+		Math.abs(input.integratedLufs - limits.integratedLufs) <= limits.toleranceLu;
+	const peakOk = input.truePeakDbtp <= limits.truePeakDbtp;
+
+	return {
+		status: loudnessOk && peakOk ? 'pass' : 'fail',
+		artifactSha256,
+		target: input.target,
+		measured: {
+			integratedLufs: input.integratedLufs,
+			truePeakDbtp: input.truePeakDbtp
+		},
+		limits,
+		approval: {
+			signer: input.signer.trim(),
+			policy: input.policy.trim(),
+			scope: input.scope.trim(),
+			signedAt: input.signedAt.trim(),
+			artifactSha256
+		},
+		allowedClaims: ['signed-by-declared-key'],
+		refusedClaims: FORBIDDEN_CLAIM_WORDS
+	};
+}

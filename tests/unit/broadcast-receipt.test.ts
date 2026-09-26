@@ -1,0 +1,60 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+	ClaimLanguageError,
+	buildBroadcastReceipt,
+	forbiddenClaimWord
+} from '../../src/lib/qc/broadcast-receipt';
+
+const HASH = 'a'.repeat(64);
+
+const base = {
+	artifactSha256: HASH,
+	integratedLufs: -23,
+	truePeakDbtp: -1.2,
+	target: 'ebu-r128-tv' as const,
+	signer: 'showrunner-desk',
+	policy: 'ebu-r128-tv',
+	scope: 'bumper-master',
+	signedAt: '2026-09-26T00:00:00Z'
+};
+
+describe('buildBroadcastReceipt', () => {
+	it('passes a measured EBU R128 master and refuses registry language', () => {
+		const receipt = buildBroadcastReceipt(base);
+		expect(receipt.status).toBe('pass');
+		expect(receipt.approval.artifactSha256).toBe(HASH);
+		expect(receipt.allowedClaims).toEqual(['signed-by-declared-key']);
+		expect(receipt.refusedClaims).toEqual(['published', 'registered', 'paid', 'trusted']);
+		expect(JSON.stringify(receipt.approval)).not.toMatch(/published|registered|paid|trusted/i);
+	});
+
+	it('fails when integrated loudness is outside tolerance', () => {
+		const receipt = buildBroadcastReceipt({ ...base, integratedLufs: -18 });
+		expect(receipt.status).toBe('fail');
+		expect(receipt.artifactSha256).toBe(HASH);
+	});
+
+	it('fails ATSC A/85 when true peak exceeds -2 dBTP', () => {
+		const receipt = buildBroadcastReceipt({
+			...base,
+			target: 'atsc-a85',
+			integratedLufs: -24,
+			truePeakDbtp: -1
+		});
+		expect(receipt.status).toBe('fail');
+	});
+
+	it('refuses claim language that says published, registered, paid, or trusted', () => {
+		expect(forbiddenClaimWord('this master is published')).toBe('published');
+		expect(() => buildBroadcastReceipt({ ...base, policy: 'registered master' })).toThrow(
+			ClaimLanguageError
+		);
+	});
+
+	it('refuses a non-sha256 artifact hash', () => {
+		expect(() => buildBroadcastReceipt({ ...base, artifactSha256: 'not-a-hash' })).toThrow(
+			'artifact_sha256_invalid'
+		);
+	});
+});

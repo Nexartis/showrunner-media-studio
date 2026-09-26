@@ -5,7 +5,7 @@ Music Video Show. Its first complete workflow turns a rights-cleared creative
 brief into an approved, broadcast-ready channel bumper with durable cost,
 provenance, quality-control, and approval evidence.
 
-Status: active development for a merge-ready pull request to `dev`.
+Status: on `dev` at `4d72dfd`. Partner proof workstation, not a portfolio SKU. Registry publish stays refused until a real RIC roundtrip.
 
 ## Product boundary
 
