@@ -72,11 +72,11 @@ export const POST: RequestHandler = async ({ request }) => {
 					encoder: 'mac-hardware-h264',
 					loudnessNormalize: true,
 					splitSheetMode: 'pro-rata-duration',
-					autoPublishRic: true
+					autoPublishRic: false
 				},
 				status: 'completed'
 			};
-			reply = `Triggered **Showrunner 1-Click Master Assembly & RIC Publishing** (Mode: **${mode}**). Auto-choreographed cuts, computed 100% balanced W3C \`did:webvh\` split sheets, executed Apple Silicon VideoToolbox render, and registered publication receipt on RIC.`;
+			reply = `Triggered **Showrunner 1-Click Master Assembly** (Mode: **${mode}**). Render and split sheet only. Registry publish is refused until a roundtrip is bound — no DID and no publication receipt.`;
 		} else if (message.includes('distribute') || message.includes('assign team') || message.includes('workload')) {
 			action = { type: 'showrunner_team_distribute' };
 			toolCall = {

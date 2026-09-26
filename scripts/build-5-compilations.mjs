@@ -269,7 +269,7 @@ for (const spec of COMPILATION_SPECS) {
 		byteLength: artifact.byteLength,
 		sha256: artifact.sha256,
 		outputPath: resolve(artifactRoot, 'compilations', spec.id, 'output.mp4'),
-		contentDid: didDocs.contentDid,
+		contentDid: didDocs.contentDid ?? didDocs.status,
 		splitSheet
 	});
 }

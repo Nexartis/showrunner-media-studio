@@ -786,7 +786,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				const match = showrunnerContent.find((c) => c.contentDid === did);
 				const title = match?.title ?? 'Media Download';
 				const creatorName = match?.creatorName ?? 'Creator';
-				const mediaDid = match?.mediaDid ?? `did:webvh:placeholder:media:${did.split(':').pop()}`;
+				const mediaDid = match?.mediaDid ?? 'registry_did_unresolved';
 				const itemId = stableId('dl-item', { batchId, did });
 
 				const localArtifactPath =
@@ -995,6 +995,12 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			input: MutationContext & ShowrunnerOneClickPackageParams
 		): Promise<ShowrunnerOneClickPackageResult> {
 			assertMutationContext(input);
+			if (input.autoPublishRic) {
+				throw new MediaStudioMcpError(
+					'registry_roundtrip_missing',
+					'Media Studio does not publish to the registry and does not mint DIDs. autoPublishRic is refused until a registry roundtrip is bound.'
+				);
+			}
 			if (!input.projectId?.trim()) {
 				throw new MediaStudioMcpError('invalid_request', 'projectId is required');
 			}
