@@ -151,7 +151,7 @@
 			domain: 'nle',
 			status: 'active',
 			priority: 'P1',
-			description: '12 catalog families and 48 style files are digest-pinned. A missing or drifted face refuses. Premiere badges and SMPTE safe-area guides exist. Donor drag geometry and editable fades are not claimed parity.',
+			description: '12 catalog families and 48 style files are digest-pinned. A missing or drifted face refuses. Pointer drag writes a 0..1 center point, and fade in/out are operator fields. Per-line styles and text case are not migrated. This is not typography parity.',
 			deliverables: ['font-table.ts', 'safe-areas.ts', 'dynamic drawtext filterchains'],
 			verificationCommand: 'pnpm vitest run tests/unit/packaged-fonts.test.ts',
 			targetStation: 'compilation'
