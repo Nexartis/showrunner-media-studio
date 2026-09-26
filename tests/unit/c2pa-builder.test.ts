@@ -242,6 +242,20 @@ describe('C2PA 2.4 dual-binding manifest assembly', () => {
 		});
 	}
 
+	it('refuses a title that claims the manifest is published', async () => {
+		await expect(
+			buildC2paManifest({
+				assetLocator: 'media://sha256/' + 'b'.repeat(64),
+				assetBytes: ASSET,
+				manifestBoxUuid: MANIFEST_UUID,
+				softBinding: SOFT_BINDING,
+				claimGenerator: 'OCMECreatorCubicle/1.0',
+				createdAt: '2026-09-17T00:00:00Z',
+				title: 'published master'
+			})
+		).rejects.toMatchObject({ code: C2paErrorCode.CLAIM_LANGUAGE_REFUSED });
+	});
+
 	it('emits BOTH bindings (dual binding is mandatory)', async () => {
 		const manifest = await build();
 		expect(Object.keys(manifest.assertions)).toContain(BMFF_HASH_LABEL);

@@ -24,8 +24,11 @@
  * digest it commits to.
  */
 
+import { assertHonestClaimLanguage } from '../qc/broadcast-receipt.ts';
+
 /** Classified C2PA refusals — loud, stable codes, never silent. */
 export const C2paErrorCode = {
+	CLAIM_LANGUAGE_REFUSED: 'c2pa_claim_language_refused',
 	INVALID_ASSET: 'c2pa_invalid_asset',
 	INVALID_BMFF: 'c2pa_invalid_bmff',
 	MISSING_DUAL_BINDING: 'c2pa_missing_dual_binding',
@@ -428,6 +431,18 @@ export async function buildC2paManifest(input: C2paManifestInput): Promise<C2paM
 	}
 	if (!input.claimGenerator) {
 		throw new C2paError('A claim generator is required', C2paErrorCode.MISSING_DUAL_BINDING);
+	}
+	try {
+		assertHonestClaimLanguage(
+			[input.claimGenerator, input.assetLocator, input.title ?? '', input.softBinding.resolutionUri].join(
+				' '
+			)
+		);
+	} catch {
+		throw new C2paError(
+			'Claim language refused: a manifest is not published, registered, paid, or trusted',
+			C2paErrorCode.CLAIM_LANGUAGE_REFUSED
+		);
 	}
 
 	const boxes = parseBmffBoxes(input.assetBytes);
