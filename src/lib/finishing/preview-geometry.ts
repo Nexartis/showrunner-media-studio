@@ -48,8 +48,13 @@ export function overlayPositionAtTime(
 	return fallback;
 }
 
+function fadeFactor(elapsed: number, duration: number): number {
+	if (duration <= 0) return 1;
+	return Math.max(0, Math.min(1, elapsed / duration));
+}
+
 export function overlayOpacityAtTime(
-	overlay: Pick<FinishingOverlay, 'opacity' | 'timing'>,
+	overlay: Pick<FinishingOverlay, 'kind' | 'opacity' | 'timing'>,
 	timeSeconds: number,
 	durationSeconds: number
 ): number {
@@ -57,14 +62,24 @@ export function overlayOpacityAtTime(
 	const timing = resolveOverlayTiming(overlay.timing, durationSeconds);
 	const endSeconds = timing.endSeconds ?? durationSeconds;
 	if (timeSeconds < timing.startSeconds || timeSeconds > endSeconds) return 0;
-	let transition = 1;
-	if (timing.fadeInSeconds > 0) {
-		transition = Math.min(transition, (timeSeconds - timing.startSeconds) / timing.fadeInSeconds);
-	}
-	if (timing.fadeOutSeconds > 0) {
-		transition = Math.min(transition, (endSeconds - timeSeconds) / timing.fadeOutSeconds);
-	}
-	return overlay.opacity * Math.max(0, Math.min(1, transition));
+	const fadeIn =
+		timing.fadeInSeconds > 0
+			? fadeFactor(timeSeconds - timing.startSeconds, timing.fadeInSeconds)
+			: 1;
+	const fadeOut =
+		timing.fadeOutSeconds > 0 ? fadeFactor(endSeconds - timeSeconds, timing.fadeOutSeconds) : 1;
+	const transition = overlay.kind === 'logo' ? fadeIn * fadeOut : Math.min(fadeIn, fadeOut);
+	return overlay.opacity * transition;
+}
+
+export function clearExplicitPlacement(overlay: {
+	x?: number;
+	y?: number;
+	keyframes?: OverlayKeyframe[];
+}): void {
+	delete overlay.x;
+	delete overlay.y;
+	delete overlay.keyframes;
 }
 
 export function pointerFraction(client: number, origin: number, size: number): number | undefined {
