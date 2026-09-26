@@ -8,9 +8,11 @@
 		finishingOverlayText,
 		fontCssFamily,
 		normalizeFinishingProfile,
+		overlayAxisExplicit,
 		overlayOpacityAtTime,
 		overlayPositionAtTime,
 		placeDraggedOverlay,
+		placeDraggedOverlayAxis,
 		pointerFraction,
 		resolveOverlayTiming,
 		safeAreaGuide,
@@ -172,6 +174,15 @@
 		});
 	}
 
+	function placeOverlayAxis(id: string, axis: 'x' | 'y', value: number): void {
+		updateOverlay(id, (overlay) => {
+			const placed = placeDraggedOverlayAxis(overlay, axis, value, playhead);
+			if ('keyframes' in placed) overlay.keyframes = placed.keyframes;
+			else if ('x' in placed) overlay.x = placed.x;
+			else overlay.y = placed.y;
+		});
+	}
+
 	function dragOverlay(event: PointerEvent, id: string): void {
 		if (!previewElement) return;
 		event.preventDefault();
@@ -194,15 +205,23 @@
 		if (!overlay) return;
 		const step = event.shiftKey ? 0.05 : 0.01;
 		const position = overlayPositionAtTime(overlay, playhead);
-		let x = position.x;
-		let y = position.y;
-		if (event.key === 'ArrowLeft') x -= step;
-		else if (event.key === 'ArrowRight') x += step;
-		else if (event.key === 'ArrowUp') y -= step;
-		else if (event.key === 'ArrowDown') y += step;
-		else return;
+		let axis: 'x' | 'y';
+		let value: number;
+		if (event.key === 'ArrowLeft') {
+			axis = 'x';
+			value = position.x - step;
+		} else if (event.key === 'ArrowRight') {
+			axis = 'x';
+			value = position.x + step;
+		} else if (event.key === 'ArrowUp') {
+			axis = 'y';
+			value = position.y - step;
+		} else if (event.key === 'ArrowDown') {
+			axis = 'y';
+			value = position.y + step;
+		} else return;
 		event.preventDefault();
-		placeOverlay(id, Math.max(0, Math.min(1, x)), Math.max(0, Math.min(1, y)));
+		placeOverlayAxis(id, axis, Math.max(0, Math.min(1, value)));
 	}
 
 	function readNonNegative(value: string): number | undefined {
@@ -268,24 +287,22 @@
 	function overlayStyle(overlay: FinishingOverlay): string {
 		const opacity = overlayOpacityAtTime(overlay, playhead, durationSeconds);
 		const rotation = `rotate(${overlay.rotationDegrees ?? 0}deg)`;
-		const dragged =
-			(overlay.x !== undefined && overlay.y !== undefined) || (overlay.keyframes?.length ?? 0) > 0;
-		if (dragged) {
-			const position = overlayPositionAtTime(overlay, playhead);
-			return `left:${position.x * 100}%;top:${position.y * 100}%;opacity:${opacity};transform:translate(-50%,-50%) ${rotation}`;
-		}
-		const point = overlayPositionAtTime(overlay, playhead);
-		const translateX = overlay.anchor.includes('left')
-			? '0%'
-			: overlay.anchor.includes('right')
-				? '-100%'
-				: '-50%';
-		const translateY = overlay.anchor.includes('top')
-			? '0%'
-			: overlay.anchor.includes('bottom')
-				? '-100%'
-				: '-50%';
-		return `left:${point.x * 100}%;top:${point.y * 100}%;opacity:${opacity};transform:translate(${translateX},${translateY}) ${rotation}`;
+		const position = overlayPositionAtTime(overlay, playhead);
+		const translateX = overlayAxisExplicit(overlay, 'x')
+			? '-50%'
+			: overlay.anchor.includes('left')
+				? '0%'
+				: overlay.anchor.includes('right')
+					? '-100%'
+					: '-50%';
+		const translateY = overlayAxisExplicit(overlay, 'y')
+			? '-50%'
+			: overlay.anchor.includes('top')
+				? '0%'
+				: overlay.anchor.includes('bottom')
+					? '-100%'
+					: '-50%';
+		return `left:${position.x * 100}%;top:${position.y * 100}%;opacity:${opacity};transform:translate(${translateX},${translateY}) ${rotation}`;
 	}
 
 	function logoPreview(assetId: string): string | undefined {
@@ -587,7 +604,7 @@
 									oninput={(event) => {
 										const x = readUnitPercent(event.currentTarget.value);
 										if (x === undefined) return;
-										placeOverlay(overlay.id, x, overlayPositionAtTime(overlay, playhead).y);
+										placeOverlayAxis(overlay.id, 'x', x);
 									}}
 								/></label
 							>
@@ -602,7 +619,7 @@
 									oninput={(event) => {
 										const y = readUnitPercent(event.currentTarget.value);
 										if (y === undefined) return;
-										placeOverlay(overlay.id, overlayPositionAtTime(overlay, playhead).x, y);
+										placeOverlayAxis(overlay.id, 'y', y);
 									}}
 								/></label
 							>

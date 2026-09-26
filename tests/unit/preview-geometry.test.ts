@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+	overlayAxisExplicit,
 	overlayOpacityAtTime,
 	overlayPositionAtTime,
 	placeDraggedOverlay,
+	placeDraggedOverlayAxis,
 	pointerFraction,
 	type LogoOverlay
 } from '$lib/finishing';
@@ -34,9 +36,21 @@ describe('finishing preview geometry', () => {
 		expect(overlayPositionAtTime(overlay, 12)).toEqual({ x: 0.9, y: 0.6 });
 	});
 
-	it('uses the anchor point until a drag writes both axes', () => {
+	it('resolves each missing axis from the anchor independently', () => {
 		expect(overlayPositionAtTime(logo(), 0)).toEqual({ x: 0.96, y: 0.04 });
+		expect(overlayPositionAtTime(logo({ x: 0.2 }), 0)).toEqual({ x: 0.2, y: 0.04 });
+		expect(overlayPositionAtTime(logo({ y: 0.8 }), 0)).toEqual({ x: 0.96, y: 0.8 });
 		expect(overlayPositionAtTime(logo({ x: 0.2, y: 0.3 }), 0)).toEqual({ x: 0.2, y: 0.3 });
+	});
+
+	it('tracks which axes carry an explicit point', () => {
+		expect(overlayAxisExplicit(logo(), 'x')).toBe(false);
+		expect(overlayAxisExplicit(logo(), 'y')).toBe(false);
+		expect(overlayAxisExplicit(logo({ x: 0.4 }), 'x')).toBe(true);
+		expect(overlayAxisExplicit(logo({ x: 0.4 }), 'y')).toBe(false);
+		expect(
+			overlayAxisExplicit(logo({ keyframes: [{ timeSeconds: 0, x: 0.1, y: 0.2 }] }), 'y')
+		).toBe(true);
 	});
 
 	it('scales preview opacity by the editable fade', () => {
@@ -79,5 +93,29 @@ describe('finishing preview geometry', () => {
 			]
 		});
 		expect(() => placeDraggedOverlay(logo(), 1.2, 0.2, 0)).toThrow('finishing_drag_point_invalid');
+	});
+
+	it('edits one axis without converting the other from its anchor', () => {
+		expect(placeDraggedOverlayAxis(logo(), 'x', 0.3, 0)).toEqual({ x: 0.3 });
+		expect(placeDraggedOverlayAxis(logo({ x: 0.2 }), 'y', 0.7, 0)).toEqual({ y: 0.7 });
+		expect(() => placeDraggedOverlayAxis(logo(), 'x', 1.2, 0)).toThrow(
+			'finishing_drag_point_invalid'
+		);
+	});
+
+	it('writes a keyframe holding the untouched axis at the playhead', () => {
+		const overlay = logo({
+			keyframes: [
+				{ timeSeconds: 0, x: 0.1, y: 0.2 },
+				{ timeSeconds: 10, x: 0.9, y: 0.6 }
+			]
+		});
+		expect(placeDraggedOverlayAxis(overlay, 'x', 0.7, 5)).toEqual({
+			keyframes: [
+				{ timeSeconds: 0, x: 0.1, y: 0.2 },
+				{ timeSeconds: 5, x: 0.7, y: 0.4 },
+				{ timeSeconds: 10, x: 0.9, y: 0.6 }
+			]
+		});
 	});
 });

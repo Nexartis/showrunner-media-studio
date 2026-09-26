@@ -12,14 +12,19 @@ export function anchorPoint(anchor: OverlayAnchor, margin: number): { x: number;
 	};
 }
 
+export function overlayAxisExplicit(
+	overlay: Pick<FinishingOverlay, 'x' | 'y' | 'keyframes'>,
+	axis: 'x' | 'y'
+): boolean {
+	return (overlay.keyframes?.length ?? 0) > 0 || overlay[axis] !== undefined;
+}
+
 export function overlayPositionAtTime(
 	overlay: Pick<FinishingOverlay, 'x' | 'y' | 'anchor' | 'margin' | 'keyframes'>,
 	timeSeconds: number
 ): { x: number; y: number } {
-	const fallback =
-		overlay.x !== undefined && overlay.y !== undefined
-			? { x: overlay.x, y: overlay.y }
-			: anchorPoint(overlay.anchor, overlay.margin);
+	const anchor = anchorPoint(overlay.anchor, overlay.margin);
+	const fallback = { x: overlay.x ?? anchor.x, y: overlay.y ?? anchor.y };
 	const frames = [...(overlay.keyframes ?? [])].sort(
 		(left, right) => left.timeSeconds - right.timeSeconds
 	);
@@ -68,26 +73,55 @@ export function pointerFraction(client: number, origin: number, size: number): n
 	return Math.max(0, Math.min(1, (client - origin) / size));
 }
 
+function keyframeAt(
+	keyframes: OverlayKeyframe[] | undefined,
+	point: { x: number; y: number },
+	playhead: number
+): OverlayKeyframe[] {
+	const timeSeconds = Math.round(playhead * 10) / 10;
+	return [
+		...(keyframes ?? []).filter((frame) => Math.abs(frame.timeSeconds - timeSeconds) > 0.04),
+		{ timeSeconds, x: point.x, y: point.y }
+	].sort((left, right) => left.timeSeconds - right.timeSeconds);
+}
+
+function assertDragPoint(value: number): void {
+	if (!Number.isFinite(value) || value < 0 || value > 1)
+		throw new Error('finishing_drag_point_invalid');
+}
+
+function assertDragPlayhead(playhead: number): void {
+	if (!Number.isFinite(playhead) || playhead < 0)
+		throw new Error('finishing_drag_playhead_invalid');
+}
+
 export function placeDraggedOverlay(
 	overlay: Pick<FinishingOverlay, 'keyframes'>,
 	x: number,
 	y: number,
 	playhead: number
 ): { x: number; y: number } | { keyframes: OverlayKeyframe[] } {
-	if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1 || y < 0 || y > 1)
-		throw new Error('finishing_drag_point_invalid');
+	assertDragPoint(x);
+	assertDragPoint(y);
 	if ((overlay.keyframes?.length ?? 0) > 0) {
-		if (!Number.isFinite(playhead) || playhead < 0)
-			throw new Error('finishing_drag_playhead_invalid');
-		const timeSeconds = Math.round(playhead * 10) / 10;
-		return {
-			keyframes: [
-				...(overlay.keyframes ?? []).filter(
-					(frame) => Math.abs(frame.timeSeconds - timeSeconds) > 0.04
-				),
-				{ timeSeconds, x, y }
-			].sort((left, right) => left.timeSeconds - right.timeSeconds)
-		};
+		assertDragPlayhead(playhead);
+		return { keyframes: keyframeAt(overlay.keyframes, { x, y }, playhead) };
 	}
 	return { x, y };
+}
+
+export function placeDraggedOverlayAxis(
+	overlay: Pick<FinishingOverlay, 'x' | 'y' | 'anchor' | 'margin' | 'keyframes'>,
+	axis: 'x' | 'y',
+	value: number,
+	playhead: number
+): { x: number } | { y: number } | { keyframes: OverlayKeyframe[] } {
+	assertDragPoint(value);
+	if ((overlay.keyframes?.length ?? 0) > 0) {
+		assertDragPlayhead(playhead);
+		const current = overlayPositionAtTime(overlay, playhead);
+		const point = axis === 'x' ? { x: value, y: current.y } : { x: current.x, y: value };
+		return { keyframes: keyframeAt(overlay.keyframes, point, playhead) };
+	}
+	return axis === 'x' ? { x: value } : { y: value };
 }
