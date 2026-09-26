@@ -307,13 +307,16 @@ export type RegistryDidDocuments = {
 };
 
 export function mintCompilationDidDocuments(
-	_compilationId: string,
-	_title: string,
-	_options: {
+	compilationId: string,
+	title: string,
+	options: {
 		registryDomain?: string;
 		sha256?: string;
 	} = {}
 ): RegistryDidDocuments {
+	void compilationId;
+	void title;
+	void options;
 	return {
 		status: 'registry_did_unresolved',
 		code: 'registry_did_unresolved'

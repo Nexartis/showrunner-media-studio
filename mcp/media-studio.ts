@@ -1188,11 +1188,12 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 	};
 }
 
-export function createRicMasterPublishPort(_options: {
+export function createRicMasterPublishPort(options: {
 	artifactRoot: string;
 	tenantRef?: string;
 	registryDomain?: string;
 }): MediaMasterPublishPort {
+	void options;
 	return {
 		async publish(input) {
 			return {
