@@ -52,7 +52,7 @@
     "Mint a fresh session. Do not source .ozzydev/session-env.sh as authority.",
     "Join the open PR from this handover. Do not open a second PR to dev. Do not merge.",
     "Next unblocked product row is donor drag geometry and editable fades. Do not claim parity. Do not start notarization, RIC, ABR, CRDT, or Kokoro.",
-    "The roadmap board does not contain a 16 MCP tools sentence. protocol.ts registers 10 media_* tools including media_broadcast_inspect. Do not invent a count."
+    "Roadmap board M-MCP-04 still says 16 tools. protocol.ts has 17 defineTool calls, 10 of them media_* including media_broadcast_inspect. Do not treat either number as parity and do not invent a third count. Reconcile the board count in a later slice."
   ]
 }
 ```
