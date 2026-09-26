@@ -244,8 +244,11 @@ export function compileNativeFinishingCommand(
 			);
 		} else {
 			if (overlay.rotationDegrees) throw new Error('finishing_text_rotation_unsupported');
-			const fontKey = `${overlay.fontFamily}:${overlay.fontWeight}`;
-			const fontFile = runtime.fontFiles?.[fontKey] ?? runtime.fontFiles?.[overlay.fontFamily];
+			const italicSuffix = overlay.italic ? ':italic' : '';
+			const fontKey = `${overlay.fontFamily}:${overlay.fontWeight}${italicSuffix}`;
+			const fontFile =
+				runtime.fontFiles?.[fontKey] ??
+				(overlay.italic ? undefined : runtime.fontFiles?.[overlay.fontFamily]);
 			if (!fontFile) throw new Error(`finishing_font_asset_missing:${fontKey}`);
 			stages.push(
 				`[${previous}]drawtext=fontfile=${escapeFilterPath(fontFile)}:` +

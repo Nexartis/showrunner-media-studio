@@ -268,7 +268,7 @@
 						>
 							{#if overlay.kind === 'text'}
 								<span
-									style={`font-family:${fontCssFamily(overlay.fontFamily)};font-size:${Math.max(11, overlay.fontSizePixels / 3)}px;color:${overlay.color};font-weight:${overlay.fontWeight};text-align:${overlay.align}`}
+									style={`font-family:${fontCssFamily(overlay.fontFamily)};font-size:${Math.max(11, overlay.fontSizePixels / 3)}px;color:${overlay.color};font-weight:${overlay.fontWeight};font-style:${overlay.italic ? 'italic' : 'normal'};text-align:${overlay.align}`}
 									>{finishingOverlayText(overlay)}</span
 								>
 							{:else if logoPreview(overlay.assetId)}
@@ -481,6 +481,16 @@
 											<option value={weight.value}>{weight.label}</option>
 										{/each}
 									</select></label
+								>
+								<label
+									>Italic<input
+										type="checkbox"
+										checked={overlay.italic ?? false}
+										onchange={(event) =>
+											updateOverlay(overlay.id, (item) => {
+												if (item.kind === 'text') item.italic = event.currentTarget.checked;
+											})}
+									/></label
 								>
 							{/if}
 							<label
