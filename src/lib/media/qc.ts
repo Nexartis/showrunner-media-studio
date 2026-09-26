@@ -3,7 +3,8 @@ import {
 	LOUDNESS_LIMITS,
 	type BroadcastReceipt,
 	type LoudnessLimits,
-	type LoudnessTarget
+	type LoudnessTarget,
+	type NamedLoudnessTarget
 } from '../qc/broadcast-receipt.ts';
 import {
 	CHANNEL_BUMPER_PROFILE_V1,
@@ -305,7 +306,7 @@ function deliveryBroadcastReceipt(
 }
 
 function namedLoudnessTarget(limits: LoudnessLimits): LoudnessTarget {
-	const match = (Object.keys(LOUDNESS_LIMITS) as LoudnessTarget[]).find((key) => {
+	const match = (Object.keys(LOUDNESS_LIMITS) as NamedLoudnessTarget[]).find((key) => {
 		const row = LOUDNESS_LIMITS[key];
 		return (
 			row.integratedLufs === limits.integratedLufs &&
