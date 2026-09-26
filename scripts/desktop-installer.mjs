@@ -6,49 +6,14 @@ import { existsSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { homedir, platform } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { distributionClaim } from '../src/lib/distribution/distribution-claim.mjs';
+
+export { distributionClaim };
 
 const SCRIPT_DIR = fileURLToPath(new URL('.', import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '..');
 
 const action = process.argv[2]?.toLowerCase() || 'install';
-
-/**
- * @param {string} platform
- * @param {Record<string, string | undefined>} [env]
- */
-export function distributionClaim(platform, env = {}) {
-	const claimSigned = env.AIMVS_CLAIM_SIGNED === '1';
-	/** @param {unknown} value */
-	const present = (value) => typeof value === 'string' && value.trim().length > 0;
-	if (platform === 'linux') {
-		return { status: 'script_only', code: 'linux_package_unshipped', signed: false, notarized: false };
-	}
-	if (platform === 'darwin') {
-		const ready = present(env.APPLE_DEVELOPER_ID);
-		if (claimSigned && !ready) {
-			return { status: 'refused', code: 'notarize_identity_missing', signed: false, notarized: false };
-		}
-		return {
-			status: ready ? 'ready_to_sign' : 'unsigned_local_bundle',
-			code: ready ? 'ready_to_sign' : 'notarize_identity_missing',
-			signed: false,
-			notarized: false
-		};
-	}
-	if (platform === 'win32') {
-		const ready = present(env.WINDOWS_SIGNER);
-		if (claimSigned && !ready) {
-			return { status: 'refused', code: 'windows_signer_missing', signed: false, notarized: false };
-		}
-		return {
-			status: ready ? 'ready_to_sign' : 'unsigned_local_bundle',
-			code: ready ? 'ready_to_sign' : 'windows_signer_missing',
-			signed: false,
-			notarized: false
-		};
-	}
-	return { status: 'refused', code: 'unsupported_platform', signed: false, notarized: false };
-}
 
 /**
  * @param {string} cmd
@@ -82,16 +47,29 @@ async function handleMac(action) {
 		const installed = existsSync(app1) ? app1 : existsSync(app2) ? app2 : null;
 		console.log('=== Showrunner Media Studio Desktop Status (macOS) ===');
 		console.log('Application Bundle:', installed || 'Not installed');
-		console.log('CLI Launcher:', existsSync(join(homedir(), '.local/bin/showrunner-studio')) ? 'Present' : 'Not installed');
+		console.log(
+			'CLI Launcher:',
+			existsSync(join(homedir(), '.local/bin/showrunner-studio')) ? 'Present' : 'Not installed'
+		);
 	}
 }
 
 /** @param {string} action */
 async function handleWindows(action) {
-	const psScript = action === 'uninstall' ? 'scripts/uninstall-desktop.ps1' : 'scripts/install-desktop.ps1';
+	const psScript =
+		action === 'uninstall' ? 'scripts/uninstall-desktop.ps1' : 'scripts/install-desktop.ps1';
 	console.log(`[desktop-installer] Running Windows PowerShell script: ${psScript}...`);
-	const extraArgs = process.argv.slice(3).map(arg => arg.toLowerCase() === '--purge' ? '-Purge' : arg);
-	run('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(REPO_ROOT, psScript), ...extraArgs]);
+	const extraArgs = process.argv
+		.slice(3)
+		.map((arg) => (arg.toLowerCase() === '--purge' ? '-Purge' : arg));
+	run('powershell', [
+		'-NoProfile',
+		'-ExecutionPolicy',
+		'Bypass',
+		'-File',
+		join(REPO_ROOT, psScript),
+		...extraArgs
+	]);
 }
 
 /** @param {string} action */
@@ -110,20 +88,24 @@ async function handleLinux(action) {
 		run('pnpm', ['run', 'build']);
 
 		// 3. Compile Deno Desktop
-		run('deno', [
-			'desktop',
-			'--backend',
-			'webview',
-			'--no-check',
-			'-o',
-			'Showrunner-MediaStudio',
-			'--allow-net',
-			'--allow-read',
-			'--allow-write',
-			'--allow-env',
-			'--allow-run=ffmpeg,ffprobe',
-			'main.ts'
-		], { cwd: join(REPO_ROOT, 'desktop') });
+		run(
+			'deno',
+			[
+				'desktop',
+				'--backend',
+				'webview',
+				'--no-check',
+				'-o',
+				'Showrunner-MediaStudio',
+				'--allow-net',
+				'--allow-read',
+				'--allow-write',
+				'--allow-env',
+				'--allow-run=ffmpeg,ffprobe',
+				'main.ts'
+			],
+			{ cwd: join(REPO_ROOT, 'desktop') }
+		);
 
 		// 4. Install binary
 		mkdirSync(binDir, { recursive: true });
@@ -153,8 +135,16 @@ StartupWMClass=showrunner-mediastudio
 			spawnSync('xdg-desktop-menu', ['install', desktopFile]);
 		}
 		if (existsSync('/usr/bin/xdg-mime')) {
-			spawnSync('xdg-mime', ['default', 'showrunner-mediastudio.desktop', 'x-scheme-handler/showrunner']);
-			spawnSync('xdg-mime', ['default', 'showrunner-mediastudio.desktop', 'x-scheme-handler/aimvs']);
+			spawnSync('xdg-mime', [
+				'default',
+				'showrunner-mediastudio.desktop',
+				'x-scheme-handler/showrunner'
+			]);
+			spawnSync('xdg-mime', [
+				'default',
+				'showrunner-mediastudio.desktop',
+				'x-scheme-handler/aimvs'
+			]);
 		}
 
 		console.log(`✓ Linux installation complete: ${destBinary}`);
@@ -163,7 +153,11 @@ StartupWMClass=showrunner-mediastudio
 		console.log('[desktop-installer] Uninstalling Linux desktop integration...');
 		if (existsSync(desktopFile)) rmSync(desktopFile, { force: true });
 		if (existsSync(destBinary)) rmSync(destBinary, { force: true });
-		if (process.argv.slice(3).some((arg) => arg.toLowerCase() === '--purge' || arg.toLowerCase() === '-purge')) {
+		if (
+			process.argv
+				.slice(3)
+				.some((arg) => arg.toLowerCase() === '--purge' || arg.toLowerCase() === '-purge')
+		) {
 			const configDir = join(homedir(), '.config/showrunner-mediastudio');
 			if (existsSync(configDir)) rmSync(configDir, { recursive: true, force: true });
 		}
