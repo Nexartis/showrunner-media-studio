@@ -261,7 +261,7 @@ export function createMediaStudioMcpServer(options: {
 			),
 			defineTool(
 				'showrunner_one_click_package',
-				'Execute 1-click end-to-end Showrunner package: smart mix styling, hardware/software render, automated split sheet calculation, and W3C did:webvh publishing receipt.',
+				'Execute 1-click Showrunner package: smart mix styling, render, and split sheet. Registry publish is refused until a roundtrip is bound. Does not mint DIDs or publication receipts.',
 				z.object({
 					...mutationContext,
 					projectId: z.string().min(1).max(200),

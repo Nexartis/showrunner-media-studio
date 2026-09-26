@@ -246,7 +246,6 @@ for (const spec of COMPILATION_SPECS) {
 		mode: 'pro-rata'
 	});
 
-	// Mint DIDs
 	const didDocs = mintCompilationDidDocuments(spec.id, spec.title, {
 		sha256: artifact.sha256
 	});
@@ -259,7 +258,7 @@ for (const spec of COMPILATION_SPECS) {
 	console.log(`  SHA-256: ${artifact.sha256}`);
 	console.log(`  Duration: ${totalDurationSeconds}s`);
 	console.log(`  Split Sheet: 100% Balanced across ${splitSheet.allocations.length} participants`);
-	console.log(`  Content DID: ${didDocs.contentDid}`);
+	console.log(`  Content DID: ${didDocs.status}`);
 
 	results.push({
 		num: spec.num,
@@ -270,7 +269,7 @@ for (const spec of COMPILATION_SPECS) {
 		byteLength: artifact.byteLength,
 		sha256: artifact.sha256,
 		outputPath: resolve(artifactRoot, 'compilations', spec.id, 'output.mp4'),
-		contentDid: didDocs.contentDid,
+		contentDid: didDocs.contentDid ?? didDocs.status,
 		splitSheet
 	});
 }

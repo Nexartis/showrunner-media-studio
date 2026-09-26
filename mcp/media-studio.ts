@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 
 import type {
@@ -786,7 +786,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				const match = showrunnerContent.find((c) => c.contentDid === did);
 				const title = match?.title ?? 'Media Download';
 				const creatorName = match?.creatorName ?? 'Creator';
-				const mediaDid = match?.mediaDid ?? `did:webvh:placeholder:media:${did.split(':').pop()}`;
+				const mediaDid = match?.mediaDid ?? 'registry_did_unresolved';
 				const itemId = stableId('dl-item', { batchId, did });
 
 				const localArtifactPath =
@@ -985,6 +985,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				compilationTitle: title,
 				splitSheet: splitResult,
 				didDocuments: didDocs,
+				identity: didDocs.code,
 				observedAt: now(),
 				sourceSha
 			};
@@ -994,6 +995,12 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			input: MutationContext & ShowrunnerOneClickPackageParams
 		): Promise<ShowrunnerOneClickPackageResult> {
 			assertMutationContext(input);
+			if (input.autoPublishRic) {
+				throw new MediaStudioMcpError(
+					'registry_roundtrip_missing',
+					'Media Studio does not publish to the registry and does not mint DIDs. autoPublishRic is refused until a registry roundtrip is bound.'
+				);
+			}
 			if (!input.projectId?.trim()) {
 				throw new MediaStudioMcpError('invalid_request', 'projectId is required');
 			}
@@ -1172,7 +1179,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			return {
 				compilationId,
 				receiptId,
-				status: options.publishPort && input.autoPublishRic !== false ? 'published' : 'completed',
+				status: 'completed',
 				degraded,
 				degradationReason,
 				renderArtifactUri: artifactUri,
@@ -1181,8 +1188,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				encoderUsed: input.encoder ?? 'mac-hardware-h264',
 				durationSeconds: totalDuration,
 				splitSheet: splitResult,
-				didDocuments: didDocs,
-				publishedAt: now()
+				didDocuments: didDocs
 			};
 		}
 	};
@@ -1193,72 +1199,15 @@ export function createRicMasterPublishPort(options: {
 	tenantRef?: string;
 	registryDomain?: string;
 }): MediaMasterPublishPort {
+	void options;
 	return {
 		async publish(input) {
-			const tenantRef = options.tenantRef || 'aimvs-studio-admin';
-			const compilationId = input.compilationId || stableId('compilation', {
-				tenantRef,
-				idempotencyKey: input.idempotencyKey
-			});
-
-			const artifactDir = join(options.artifactRoot, compilationId);
-			const evidencePath = join(artifactDir, 'artifact-evidence.json');
-			const masterMp4Path = join(artifactDir, 'compilation.mp4');
-
-			let sha256 = '';
-			let byteLength = 0;
-			if (existsSync(evidencePath)) {
-				try {
-					const evidence = JSON.parse(readFileSync(evidencePath, 'utf8'));
-					sha256 = evidence.sha256;
-					byteLength = evidence.byteLength;
-				} catch {
-					// Fallback to hashing directly
-				}
-			}
-
-			if (!sha256 && existsSync(masterMp4Path)) {
-				const bytes = readFileSync(masterMp4Path);
-				sha256 = createHash('sha256').update(bytes).digest('hex');
-				byteLength = bytes.byteLength;
-			}
-
-			const contentSlug = (input.contentTitle || 'master')
-				.toLowerCase()
-				.replace(/[^a-z0-9]+/g, '-')
-				.replace(/^-|-$/g, '') || 'untitled';
-			const scidPlaceholder = sha256 ? sha256.slice(0, 16) : 'master0000000000';
-
-			const registryDomain = options.registryDomain || process.env.OCME_REGISTRY_DOMAIN || 'dev.ocmeregistry.com';
-			const contentDid = `did:webvh:${scidPlaceholder}:${registryDomain}:content:upload-${contentSlug}`;
-			const mediaDid = `did:webvh:${scidPlaceholder}:${registryDomain}:media:upload-${contentSlug}`;
-			const splitsheetDid = `did:webvh:${scidPlaceholder}:${registryDomain}:splitsheet:upload-${contentSlug}`;
-
-			const receiptId = stableId('media-publish-receipt', {
-				tenantRef,
-				idempotencyKey: input.idempotencyKey,
-				effect: 'ric-publish'
-			});
-
 			return {
-				status: 'published',
-				receiptId,
+				status: 'refused',
+				code: 'registry_roundtrip_missing',
 				projectId: input.projectId,
-				compilationId,
-				contentDid,
-				mediaDid,
-				splitsheetDid,
-				artifact: {
-					sha256: sha256 || 'pending_final_encode',
-					byteLength,
-					artifactUri: existsSync(masterMp4Path) ? `file://${masterMp4Path}` : undefined
-				},
-				provenance: {
-					format: input.format || 'music_video',
-					genre: input.genre || 'Electronic',
-					isPremiere: Boolean(input.isPremiere),
-					publishedAt: new Date().toISOString()
-				}
+				message:
+					'Media Studio does not publish to the registry and does not mint DIDs. Bind a registry roundtrip before reporting published.'
 			};
 		}
 	};
