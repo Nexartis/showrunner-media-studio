@@ -127,4 +127,51 @@ describe('buildAttributionIndex', () => {
 		const error = refusal([{ ...contiguousSegments[0], startTime: 0, endTime: 0 }]);
 		expect(error.code).toBe('invalid_span');
 	});
+
+	it('refuses a plan whose last segment leaves an unattributed tail', () => {
+		const segments = contiguousSegments.map((segment) => ({ ...segment }));
+		const mismatched: MediaCompilationRenderPlan = {
+			...plan(segments),
+			totalDurationSeconds: 4
+		};
+		let thrown: AttributionIndexError | null = null;
+		try {
+			buildAttributionIndex(mismatched);
+		} catch (error) {
+			thrown = error as AttributionIndexError;
+		}
+		expect(thrown).toBeInstanceOf(AttributionIndexError);
+		expect(thrown?.code).toBe('gap');
+	});
+
+	it('refuses a plan whose last segment extends past the compilation', () => {
+		const segments = contiguousSegments.map((segment) => ({ ...segment }));
+		const mismatched: MediaCompilationRenderPlan = {
+			...plan(segments),
+			totalDurationSeconds: 3
+		};
+		let thrown: AttributionIndexError | null = null;
+		try {
+			buildAttributionIndex(mismatched);
+		} catch (error) {
+			thrown = error as AttributionIndexError;
+		}
+		expect(thrown).toBeInstanceOf(AttributionIndexError);
+		expect(thrown?.code).toBe('invalid_span');
+	});
+
+	it('accepts an overlap that the builder produced by rounding to milliseconds', () => {
+		const segments: MediaCompilationRenderPlan['segments'] = [
+			{
+				...contiguousSegments[0],
+				startTime: 0,
+				endTime: 1.235,
+				durationSeconds: 1.2346,
+				transitionToNext: { type: 'fade', durationSeconds: 0.2344 }
+			},
+			{ ...contiguousSegments[1], startTime: 1, endTime: 2 }
+		];
+		const index = buildAttributionIndex(plan(segments));
+		expect(index.segments).toHaveLength(2);
+	});
 });
