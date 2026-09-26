@@ -179,10 +179,7 @@ console.log(`✓ Receipt ID: ${oneClickResult.receiptId}`);
 console.log(`✓ Compilation ID: ${oneClickResult.compilationId}`);
 console.log(`✓ Duration: ${oneClickResult.durationSeconds}s`);
 console.log(`✓ Split Sheet Balance: ${oneClickResult.splitSheet.isBalanced} (${oneClickResult.splitSheet.totalPercentage}%)`);
-console.log(`✓ Minted W3C DIDs:`);
-console.log(`  Content DID:     ${oneClickResult.didDocuments.contentDid}`);
-console.log(`  Media DID:       ${oneClickResult.didDocuments.mediaDid}`);
-console.log(`  Splitsheet DID:  ${oneClickResult.didDocuments.splitsheetDid}`);
+console.log(`✓ Registry identity: ${oneClickResult.didDocuments.status}`);
 
 if (!oneClickResult.status || (oneClickResult.status !== 'completed' && oneClickResult.status !== 'published')) {
 	throw new Error(`Assertion failed: expected status completed or published, got ${oneClickResult.status}`);
@@ -190,8 +187,11 @@ if (!oneClickResult.status || (oneClickResult.status !== 'completed' && oneClick
 if (!oneClickResult.splitSheet?.isBalanced || oneClickResult.splitSheet.totalPercentage !== 100) {
 	throw new Error(`Assertion failed: unbalanced split sheet: ${JSON.stringify(oneClickResult.splitSheet)}`);
 }
-if (!oneClickResult.didDocuments?.contentDid || !oneClickResult.didDocuments?.mediaDid) {
-	throw new Error(`Assertion failed: missing minted DIDs`);
+if (oneClickResult.didDocuments?.status !== 'registry_did_unresolved') {
+	throw new Error(`Assertion failed: local mint must not issue registry DIDs`);
+}
+if (oneClickResult.status === 'published') {
+	throw new Error(`Assertion failed: one-click must not report published without a registry roundtrip`);
 }
 if (!oneClickResult.compilationId || !oneClickResult.receiptId) {
 	throw new Error(`Assertion failed: missing compilation or receipt ID`);

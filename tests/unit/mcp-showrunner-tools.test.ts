@@ -71,9 +71,9 @@ describe('Showrunner MCP Tools & Split Sheet Engine', () => {
 		expect(proRata.allocations[0].role).toBe('primary');
 
 		const didDocs = mintCompilationDidDocuments('comp-1234', 'Neon Prime Compilation');
-		expect(didDocs.contentDid).toContain('did:webvh:');
-		expect(didDocs.mediaDid).toContain(':media:neon-prime-compilation');
-		expect(didDocs.splitsheetDid).toContain(':splitsheet:neon-prime-compilation');
+		expect(didDocs.status).toBe('registry_did_unresolved');
+		expect(didDocs.code).toBe('registry_did_unresolved');
+		expect(JSON.stringify(didDocs)).not.toContain('did:webvh:');
 
 		// Edge case: durations that previously caused rounding overflow > 100%
 		const oddSegments = [
@@ -95,10 +95,13 @@ describe('Showrunner MCP Tools & Split Sheet Engine', () => {
 		expect(twentyResult.isBalanced).toBe(true);
 		expect(twentyResult.totalPercentage).toBe(100);
 
-		// Unique SCIDs when sha256 is omitted
-		const didA = mintCompilationDidDocuments('media-compilation-aaa', 'Alpha');
+		const didA = mintCompilationDidDocuments('media-compilation-aaa', 'Alpha', {
+			sha256: 'abc',
+			registryDomain: 'prod.ocmeregistry.com'
+		});
 		const didB = mintCompilationDidDocuments('media-compilation-bbb', 'Beta');
-		expect(didA.scid).not.toBe(didB.scid);
+		expect(didA).toEqual(didB);
+		expect(JSON.stringify(didA)).not.toContain('prod.ocmeregistry.com');
 	});
 
 	it('invokes showrunner_content_list, showrunner_team_manage, and showrunner_download_batch over MCP transport', async () => {
@@ -202,7 +205,9 @@ describe('Showrunner MCP Tools & Split Sheet Engine', () => {
 		expect(oneClickData.ok).toBe(true);
 		expect(oneClickData.status).toBe('completed');
 		expect(oneClickData.splitSheet.isBalanced).toBe(true);
-		expect(oneClickData.didDocuments.contentDid).toContain('did:webvh:');
+		expect(oneClickData.status).not.toBe('published');
+		expect(oneClickData.didDocuments.status).toBe('registry_did_unresolved');
+		expect(JSON.stringify(oneClickData.didDocuments)).not.toContain('did:webvh:');
 
 		await client.close();
 	});
