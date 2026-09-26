@@ -9,7 +9,8 @@ export const FORBIDDEN_CLAIM_WORDS = ['published', 'registered', 'paid', 'truste
 
 export type ForbiddenClaimWord = (typeof FORBIDDEN_CLAIM_WORDS)[number];
 
-export type LoudnessTarget = 'ebu-r128-tv' | 'atsc-a85' | 'streaming-14';
+export type NamedLoudnessTarget = 'ebu-r128-tv' | 'atsc-a85' | 'streaming-14';
+export type LoudnessTarget = NamedLoudnessTarget | 'custom';
 
 export type BroadcastReceiptStatus = 'pass' | 'fail';
 
@@ -19,7 +20,7 @@ export interface LoudnessLimits {
 	truePeakDbtp: number;
 }
 
-export const LOUDNESS_LIMITS: Record<LoudnessTarget, LoudnessLimits> = {
+export const LOUDNESS_LIMITS: Record<NamedLoudnessTarget, LoudnessLimits> = {
 	'ebu-r128-tv': { integratedLufs: -23, toleranceLu: 1, truePeakDbtp: -1 },
 	'atsc-a85': { integratedLufs: -24, toleranceLu: 2, truePeakDbtp: -2 },
 	'streaming-14': { integratedLufs: -14, toleranceLu: 1, truePeakDbtp: -1 }
@@ -142,6 +143,9 @@ function assertIsoSignedAt(value: string): string {
 }
 
 function freezeLimits(target: LoudnessTarget): LoudnessLimits {
+	if (target === 'custom') {
+		throw new Error('custom_limits_required');
+	}
 	const source = LOUDNESS_LIMITS[target];
 	return {
 		integratedLufs: source.integratedLufs,

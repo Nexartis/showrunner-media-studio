@@ -123,6 +123,21 @@ describe('bumper media quality', () => {
 		expect(report.broadcastReceipt?.approval).toBeNull();
 	});
 
+	it('does not label a custom loudness profile as ATSC A/85', () => {
+		const report = inspectDeliveryBumper({
+			artifact: delivery,
+			profile: {
+				...CHANNEL_BUMPER_PROFILE_V1,
+				id: 'custom-20',
+				targetLoudnessLufs: -20,
+				loudnessToleranceLu: 1,
+				maxTruePeakDbtp: -1
+			}
+		});
+		expect(report.broadcastReceipt?.target).toBe('custom');
+		expect(report.broadcastReceipt?.limits.integratedLufs).toBe(-20);
+	});
+
 	it('passes a channel-profile delivery artifact', () => {
 		const report = inspectDeliveryBumper({ artifact: delivery });
 		expect(report.profileId).toBe(CHANNEL_BUMPER_PROFILE_V1.id);

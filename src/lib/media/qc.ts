@@ -313,5 +313,5 @@ function namedLoudnessTarget(limits: LoudnessLimits): LoudnessTarget {
 			row.truePeakDbtp === limits.truePeakDbtp
 		);
 	});
-	return match ?? 'atsc-a85';
+	return match ?? 'custom';
 }
