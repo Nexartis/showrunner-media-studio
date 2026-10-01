@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { execSync, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -182,6 +182,64 @@ export async function generateMacOsIcns(masterPng = MASTER_ICON_1024) {
 	return OUT_ICNS;
 }
 
+export async function generateWindowsIco(masterPng = MASTER_ICON_1024) {
+	// Standard Windows icon dimensions: 16, 24, 32, 48, 64, 128, 256
+	const sizes = [16, 24, 32, 48, 64, 128, 256];
+	const imageBuffers = [];
+
+	for (const size of sizes) {
+		const buf = await sharp(masterPng)
+			.resize(size, size, { fit: 'contain' })
+			.png()
+			.toBuffer();
+		imageBuffers.push({ size, buffer: buf });
+	}
+
+	// Calculate total file size and offsets
+	// Header: 6 bytes
+	// Directory: 16 bytes * sizes.length
+	let currentOffset = 6 + 16 * sizes.length;
+	const dirEntries = [];
+
+	for (const item of imageBuffers) {
+		const entry = Buffer.alloc(16);
+		// width & height: 256 is represented as 0 in ICO format
+		entry.writeUInt8(item.size === 256 ? 0 : item.size, 0);
+		entry.writeUInt8(item.size === 256 ? 0 : item.size, 1);
+		entry.writeUInt8(0, 2); // color count (0 = no color palette)
+		entry.writeUInt8(0, 3); // reserved
+		entry.writeUInt16LE(1, 4); // color planes
+		entry.writeUInt16LE(32, 6); // bits per pixel
+		entry.writeUInt32LE(item.buffer.length, 8); // image data size
+		entry.writeUInt32LE(currentOffset, 12); // image data offset
+		dirEntries.push(entry);
+		currentOffset += item.buffer.length;
+	}
+
+	const header = Buffer.alloc(6);
+	header.writeUInt16LE(0, 0); // reserved
+	header.writeUInt16LE(1, 2); // image type (1 = icon)
+	header.writeUInt16LE(sizes.length, 4); // number of images
+
+	const icoBuffer = Buffer.concat([
+		header,
+		...dirEntries,
+		...imageBuffers.map((item) => item.buffer)
+	]);
+
+	const outIcoDesktop = path.join(DESKTOP, 'AppIcon.ico');
+	const outIcoAssets = path.join(ASSETS, 'AppIcon.ico');
+	const outFaviconIco = path.join(STATIC, 'favicon.ico');
+
+	mkdirSync(DESKTOP, { recursive: true });
+	mkdirSync(ASSETS, { recursive: true });
+	writeFileSync(outIcoDesktop, icoBuffer);
+	writeFileSync(outIcoAssets, icoBuffer);
+	writeFileSync(outFaviconIco, icoBuffer);
+
+	return outIcoDesktop;
+}
+
 async function main() {
 	console.log('=== Building Showrunner Media Studio Icons ===');
 	console.log('Source mark:', SOURCE_CHANNEL_LOGO);
@@ -195,6 +253,11 @@ async function main() {
 	const icns = await generateMacOsIcns(master);
 	if (icns) {
 		console.log('✓ macOS native AppIcon.icns generated:', icns, `(${statSync(icns).size} bytes)`);
+	}
+
+	const ico = await generateWindowsIco(master);
+	if (ico) {
+		console.log('✓ Windows / PC native AppIcon.ico generated:', ico, `(${statSync(ico).size} bytes)`);
 	}
 
 	console.log('=== Icon generation complete! ===');

@@ -1,6 +1,6 @@
 # AIMVS Media Studio 2.0 architecture
 
-Status: accepted for implementation on `feat/media-studio-2.0-convergence`.
+Status: current on `origin/dev` `43e65fa` (PR #26, 2026-09-26). AIMVS remains a partner proof environment. This repo is the Nexartis-operated workstation, not a portfolio SKU. Registry publish is refused (`registry_roundtrip_missing`) until a real RIC roundtrip exists. A local `did:webvh` string is not a DID. Desktop distribution is an unsigned local bundle until Developer ID notarization (macOS) or a Windows signer is present. Linux is script-only.
 
 ## Product decision
 
@@ -28,7 +28,7 @@ The Studio follows one durable loop: observe a locally recoverable project, plan
 | Append-only review decisions and revision lineage                  | existing candidate review plus receipt ledger             |
 | Batch queue, progress, crash recovery                              | existing durable outbox/workflow with finishing job kinds |
 
-The donor is not archived until each row has code, tests, and an origin readback in this repository.
+`nexartis-brand-labeler` is archived. Donor drag geometry and editable fades are operator-authored on the finishing preview. Full typography is not claimed parity: per-line styles and text case remain unmigrated.
 
 ## Agent OS and Cubicle 2.0 alignment
 

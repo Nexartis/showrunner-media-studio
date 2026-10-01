@@ -160,7 +160,9 @@ export function createMediaStudioMcpServer(options: {
 								.object({
 									headline: z.string().min(1).max(160),
 									byline: z.string().max(160).optional(),
-									position: z.enum(['bottom-left', 'center', 'bottom-right', 'top-left']).optional(),
+									position: z
+										.enum(['bottom-left', 'center', 'bottom-right', 'top-left'])
+										.optional(),
 									isPremiere: z.boolean().optional()
 								})
 								.optional(),
@@ -186,168 +188,183 @@ export function createMediaStudioMcpServer(options: {
 			}),
 			(input) => options.application.mediaAssetAnalyze(input)
 		),
-			defineTool(
-				'media_master_publish',
-				'Publish an approved immutable master through RIC with Direction A SCID-first DID docs.',
-				z.object({
-					...mutationContext,
-					projectId: z.string().min(1).max(200),
-					compilationId: z.string().optional(),
-					contentTitle: z.string().optional(),
-					creatorDid: z.string().optional(),
-					format: z.string().optional(),
-					genre: z.string().optional(),
-					isPremiere: z.boolean().optional()
+		defineTool(
+			'media_broadcast_inspect',
+			'Return a local broadcast QC receipt for one measured artifact. This is not a registry publish. Publish stays refused.',
+			z.object({
+				artifactSha256: z.string().min(1).max(128),
+				integratedLufs: z.number(),
+				truePeakDbtp: z.number(),
+				target: z.enum(['ebu-r128-tv', 'atsc-a85', 'streaming-14']),
+				signer: z.string().min(1).max(200),
+				policy: z.string().min(1).max(200),
+				scope: z.string().min(1).max(200),
+				signedAt: z.string().min(1).max(40)
+			}),
+			(input) => options.application.mediaBroadcastInspect(input)
+		),
+		defineTool(
+			'media_master_publish',
+			'Refuse registry publish. Returns registry_roundtrip_missing until a real RIC roundtrip is bound. Does not mint DIDs.',
+			z.object({
+				...mutationContext,
+				projectId: z.string().min(1).max(200),
+				compilationId: z.string().optional(),
+				contentTitle: z.string().optional(),
+				creatorDid: z.string().optional(),
+				format: z.string().optional(),
+				genre: z.string().optional(),
+				isPremiere: z.boolean().optional()
+			}),
+			(input) => options.application.mediaMasterPublish(input)
+		),
+		defineTool(
+			'showrunner_content_list',
+			'Query ingested and reviewed content items in Showrunner with status, genre, assignment, and search filters.',
+			z.object({
+				status: z
+					.enum(['draft', 'pending_review', 'approved', 'rejected', 'published', 'all'])
+					.optional(),
+				genre: z.string().optional(),
+				assignedTo: z.string().optional(),
+				searchQuery: z.string().optional(),
+				limit: z.number().int().positive().max(200).optional()
+			}),
+			(input) => options.application.showrunnerContentList(input)
+		),
+		defineTool(
+			'showrunner_download_batch',
+			'Queue a batch download of source or branded media files along with license and DID metadata bundles.',
+			z.object({
+				...mutationContext,
+				contentDids: z.array(z.string().min(1)).min(1),
+				kind: z.enum(['original', 'branded', 'preview', 'metadata_bundle']).optional(),
+				includeMetadataText: z.boolean().optional()
+			}),
+			(input) => options.application.showrunnerDownloadBatch(input)
+		),
+		defineTool(
+			'showrunner_team_manage',
+			'Inspect team members, reassign content submissions, or auto-distribute workload across reviewers.',
+			z.object({
+				...mutationContext,
+				action: z.enum(['list', 'assign', 'unassign', 'auto_distribute']),
+				contentDid: z.string().optional(),
+				memberId: z.string().optional(),
+				genreAffinity: z.boolean().optional()
+			}),
+			(input) => options.application.showrunnerTeamManage(input)
+		),
+		defineTool(
+			'showrunner_splitsheet_compute',
+			'Compute normalized W3C did:webvh royalty split sheets for compilation segments automatically (100% balanced, pro-rata or equal shares).',
+			z.object({
+				compilationTitle: z.string().optional(),
+				showrunnerFeePercent: z.number().min(0).max(100).optional(),
+				mode: z.enum(['pro-rata', 'equal']).optional(),
+				segments: z
+					.array(
+						z.object({
+							creatorDid: z.string().optional(),
+							creatorName: z.string().optional(),
+							creatorEmail: z.string().optional(),
+							durationSeconds: z.number().positive(),
+							title: z.string().optional()
+						})
+					)
+					.min(1)
+			}),
+			(input) => options.application.showrunnerSplitsheetCompute(input)
+		),
+		defineTool(
+			'showrunner_one_click_package',
+			'Execute 1-click Showrunner package: smart mix styling, render, and split sheet. Registry publish is refused until a roundtrip is bound. Does not mint DIDs or publication receipts.',
+			z.object({
+				...mutationContext,
+				projectId: z.string().min(1).max(200),
+				title: z.string().min(1).max(200),
+				smartMixMode: z.enum([
+					'broadcast-prime',
+					'fast-teaser',
+					'ambient-flow',
+					'premiere-showcase'
+				]),
+				encoder: z.enum(['software-h264', 'mac-hardware-h264', 'prores']).optional(),
+				loudnessNormalize: z.boolean().optional(),
+				stationBugEnabled: z.boolean().optional(),
+				splitSheetMode: z
+					.enum(['pro-rata-duration', 'equal-shares', 'showrunner-curator-split'])
+					.optional(),
+				autoPublishRic: z.boolean().optional()
+			}),
+			(input) => options.application.showrunnerOneClickPackage(input)
+		),
+		defineTool(
+			'c2pa_manifest_build',
+			'Build a C2PA dual-binding manifest for a media asset with cryptographic hard and soft bindings.',
+			z.object({
+				assetLocator: z.string().min(1),
+				assetBytesBase64: z.string().min(1).optional(),
+				filePath: z.string().min(1).optional(),
+				manifestBoxUuid: z.string().optional(),
+				softBinding: z.object({
+					resolutionUri: z.string().min(1),
+					algorithm: z.string().min(1),
+					value: z.string().min(1)
 				}),
-				(input) => options.application.mediaMasterPublish(input)
-			),
-			defineTool(
-				'showrunner_content_list',
-				'Query ingested and reviewed content items in Showrunner with status, genre, assignment, and search filters.',
-				z.object({
-					status: z
-						.enum(['draft', 'pending_review', 'approved', 'rejected', 'published', 'all'])
-						.optional(),
-					genre: z.string().optional(),
-					assignedTo: z.string().optional(),
-					searchQuery: z.string().optional(),
-					limit: z.number().int().positive().max(200).optional()
-				}),
-				(input) => options.application.showrunnerContentList(input)
-			),
-			defineTool(
-				'showrunner_download_batch',
-				'Queue a batch download of source or branded media files along with license and DID metadata bundles.',
-				z.object({
-					...mutationContext,
-					contentDids: z.array(z.string().min(1)).min(1),
-					kind: z.enum(['original', 'branded', 'preview', 'metadata_bundle']).optional(),
-					includeMetadataText: z.boolean().optional()
-				}),
-				(input) => options.application.showrunnerDownloadBatch(input)
-			),
-			defineTool(
-				'showrunner_team_manage',
-				'Inspect team members, reassign content submissions, or auto-distribute workload across reviewers.',
-				z.object({
-					...mutationContext,
-					action: z.enum(['list', 'assign', 'unassign', 'auto_distribute']),
-					contentDid: z.string().optional(),
-					memberId: z.string().optional(),
-					genreAffinity: z.boolean().optional()
-				}),
-				(input) => options.application.showrunnerTeamManage(input)
-			),
-			defineTool(
-				'showrunner_splitsheet_compute',
-				'Compute normalized W3C did:webvh royalty split sheets for compilation segments automatically (100% balanced, pro-rata or equal shares).',
-				z.object({
-					compilationTitle: z.string().optional(),
-					showrunnerFeePercent: z.number().min(0).max(100).optional(),
-					mode: z.enum(['pro-rata', 'equal']).optional(),
-					segments: z
-						.array(
-							z.object({
-								creatorDid: z.string().optional(),
-								creatorName: z.string().optional(),
-								creatorEmail: z.string().optional(),
-								durationSeconds: z.number().positive(),
-								title: z.string().optional()
-							})
-						)
-						.min(1)
-				}),
-				(input) => options.application.showrunnerSplitsheetCompute(input)
-			),
-			defineTool(
-				'showrunner_one_click_package',
-				'Execute 1-click end-to-end Showrunner package: smart mix styling, hardware/software render, automated split sheet calculation, and W3C did:webvh publishing receipt.',
-				z.object({
-					...mutationContext,
-					projectId: z.string().min(1).max(200),
-					title: z.string().min(1).max(200),
-					smartMixMode: z.enum([
-						'broadcast-prime',
-						'fast-teaser',
-						'ambient-flow',
-						'premiere-showcase'
-					]),
-					encoder: z.enum(['software-h264', 'mac-hardware-h264', 'prores']).optional(),
-					loudnessNormalize: z.boolean().optional(),
-					stationBugEnabled: z.boolean().optional(),
-					splitSheetMode: z
-						.enum(['pro-rata-duration', 'equal-shares', 'showrunner-curator-split'])
-						.optional(),
-					autoPublishRic: z.boolean().optional()
-				}),
-				(input) => options.application.showrunnerOneClickPackage(input)
-			),
-			defineTool(
-				'c2pa_manifest_build',
-				'Build a C2PA dual-binding manifest for a media asset with cryptographic hard and soft bindings.',
-				z.object({
-					assetLocator: z.string().min(1),
-					assetBytesBase64: z.string().min(1).optional(),
-					filePath: z.string().min(1).optional(),
-					manifestBoxUuid: z.string().optional(),
-					softBinding: z.object({
-						resolutionUri: z.string().min(1),
-						algorithm: z.string().min(1),
-						value: z.string().min(1)
-					}),
-					claimGenerator: z.string().min(1),
-					createdAt: z.string().min(1).optional(),
-					title: z.string().optional()
-				}),
-				async (input) => {
-					let assetBytes: Uint8Array;
-					if (input.assetBytesBase64) {
-						assetBytes = Uint8Array.from(Buffer.from(input.assetBytesBase64, 'base64'));
-					} else if (input.filePath) {
-						const { readFileSync } = await import('node:fs');
-						assetBytes = Uint8Array.from(readFileSync(input.filePath));
-					} else {
-						throw new MediaStudioMcpError(
-							'invalid_request',
-							'Either assetBytesBase64 or filePath is required'
-						);
-					}
-					let manifestBoxUuid: Uint8Array | undefined;
-					if (input.manifestBoxUuid) {
-						const cleaned = input.manifestBoxUuid.replace(/-/g, '');
-						if (/^[0-9a-fA-F]{32}$/.test(cleaned)) {
-							manifestBoxUuid = Uint8Array.from(Buffer.from(cleaned, 'hex'));
-						} else {
-							manifestBoxUuid = Uint8Array.from(Buffer.from(input.manifestBoxUuid, 'base64'));
-						}
-					}
-					const result = await options.application.c2paManifestBuild({
-						assetLocator: input.assetLocator,
-						assetBytes,
-						manifestBoxUuid,
-						softBinding: input.softBinding,
-						claimGenerator: input.claimGenerator,
-						createdAt: input.createdAt ?? new Date().toISOString(),
-						title: input.title
-					});
-					return {
-						...result,
-						claimCborBase64: Buffer.from(result.claimCbor).toString('base64')
-					};
+				claimGenerator: z.string().min(1),
+				createdAt: z.string().min(1).optional(),
+				title: z.string().optional()
+			}),
+			async (input) => {
+				let assetBytes: Uint8Array;
+				if (input.assetBytesBase64) {
+					assetBytes = Uint8Array.from(Buffer.from(input.assetBytesBase64, 'base64'));
+				} else if (input.filePath) {
+					const { readFileSync } = await import('node:fs');
+					assetBytes = Uint8Array.from(readFileSync(input.filePath));
+				} else {
+					throw new MediaStudioMcpError(
+						'invalid_request',
+						'Either assetBytesBase64 or filePath is required'
+					);
 				}
-			),
-			defineTool(
-				'mert_audio_fingerprint_extract',
-				'Prepare an off-edge MERT neural audio fingerprint extraction request with pinned model and pooling configuration.',
-				z.object({
-					assetLocator: z.string().min(1),
-					sampleRateHz: z.number().int().positive().optional(),
-					windowSeconds: z.number().positive().optional(),
-					hopFraction: z.number().positive().max(1).optional(),
-					pooling: z.enum(['mean', 'max', 'cls']).optional()
-				}),
-				(input) => options.application.mertAudioExtractionPrepare(input)
-			)
+				let manifestBoxUuid: Uint8Array | undefined;
+				if (input.manifestBoxUuid) {
+					const cleaned = input.manifestBoxUuid.replace(/-/g, '');
+					if (/^[0-9a-fA-F]{32}$/.test(cleaned)) {
+						manifestBoxUuid = Uint8Array.from(Buffer.from(cleaned, 'hex'));
+					} else {
+						manifestBoxUuid = Uint8Array.from(Buffer.from(input.manifestBoxUuid, 'base64'));
+					}
+				}
+				const result = await options.application.c2paManifestBuild({
+					assetLocator: input.assetLocator,
+					assetBytes,
+					manifestBoxUuid,
+					softBinding: input.softBinding,
+					claimGenerator: input.claimGenerator,
+					createdAt: input.createdAt ?? new Date().toISOString(),
+					title: input.title
+				});
+				return {
+					...result,
+					claimCborBase64: Buffer.from(result.claimCbor).toString('base64')
+				};
+			}
+		),
+		defineTool(
+			'mert_audio_fingerprint_extract',
+			'Prepare an off-edge MERT neural audio fingerprint extraction request with pinned model and pooling configuration.',
+			z.object({
+				assetLocator: z.string().min(1),
+				sampleRateHz: z.number().int().positive().optional(),
+				windowSeconds: z.number().positive().optional(),
+				hopFraction: z.number().positive().max(1).optional(),
+				pooling: z.enum(['mean', 'max', 'cls']).optional()
+			}),
+			(input) => options.application.mertAudioExtractionPrepare(input)
+		)
 	];
 	const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
 	const server = new Server(

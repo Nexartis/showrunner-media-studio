@@ -6,8 +6,7 @@
 		type ShowrunnerContentItem,
 		type ShowrunnerTeamMember,
 		type ShowrunnerDownloadQueueItem,
-		computeCompilationSplitSheet,
-		mintCompilationDidDocuments
+		computeCompilationSplitSheet
 	} from '$lib/showrunner/contracts';
 	import {
 		INITIAL_SHOWRUNNER_CONTENT,
@@ -151,11 +150,10 @@
 		packageProgress = 95;
 
 		await new Promise((r) => setTimeout(r, 500));
-		const didDocs = mintCompilationDidDocuments('comp-showrunner-master', 'Showrunner Master Pack');
-		packageResultContentDid = didDocs.contentDid;
+		packageResultContentDid = null;
 		packageStep = 'done';
 		packageProgress = 100;
-		showToast('🚀 Showrunner Master Pack assembled and published to RIC!');
+		showToast('Showrunner Master Pack assembled locally. Registry identity is unresolved — not published.');
 	}
 
 	function resetPackageModal() {
@@ -302,7 +300,7 @@
 					<span class="live-pulse"></span>
 					<span class="station-brand">SHOWRUNNER MEDIA STUDIO</span>
 					<span class="divider">/</span>
-					<span class="station-title">THE SHOWRUNNER PORTAL</span>
+					<h1 class="station-title">THE SHOWRUNNER PORTAL</h1>
 				</div>
 				<div class="hardware-tags">
 					<span class="hw-tag accelerated">⚡ APPLE SILICON VIDEOTOOLBOX ACCELERATED</span>
@@ -988,7 +986,7 @@
 						</div>
 						<div class="stepper-step" class:done={packageProgress >= 100}>
 							<span class="step-num">5</span>
-							<span class="step-text">RIC Published</span>
+							<span class="step-text">Identity unresolved</span>
 						</div>
 					</div>
 
@@ -1001,14 +999,13 @@
 							<span class="success-icon">🎉</span>
 							<h4 class="success-title">Master Pack Assembled</h4>
 							<p class="success-desc">
-								Smart mix applied and the content DID minted locally. Publishing to RIC and any
-								platform receipt are separate, authority-gated steps — this dialog does not report
-								them as done.
+								Smart mix applied locally. Registry identity is unresolved. This dialog does not
+								mint a DID and does not report a registry publish.
 							</p>
 							<div class="door-links-group">
 								<div class="door-row">
 									<span class="door-label">CONTENT DID:</span>
-									<span class="door-val mono">{packageResultContentDid}</span>
+									<span class="door-val mono">{packageResultContentDid ?? 'registry_did_unresolved'}</span>
 								</div>
 							</div>
 							<div class="modal-footer">

@@ -114,11 +114,38 @@ describe('bumper media quality', () => {
 		).toThrow('derivative_bytes_unchanged');
 	});
 
+	it('does not attach a passing receipt when delivery QC failed', () => {
+		const report = inspectDeliveryBumper({
+			artifact: { ...delivery, probe: { ...delivery.probe, fastStart: false } }
+		});
+		expect(report.passed).toBe(false);
+		expect(report.broadcastReceipt?.status).toBe('fail');
+		expect(report.broadcastReceipt?.approval).toBeNull();
+	});
+
+	it('does not label a custom loudness profile as ATSC A/85', () => {
+		const report = inspectDeliveryBumper({
+			artifact: delivery,
+			profile: {
+				...CHANNEL_BUMPER_PROFILE_V1,
+				id: 'custom-20',
+				targetLoudnessLufs: -20,
+				loudnessToleranceLu: 1,
+				maxTruePeakDbtp: -1
+			}
+		});
+		expect(report.broadcastReceipt?.target).toBe('custom');
+		expect(report.broadcastReceipt?.limits.integratedLufs).toBe(-20);
+	});
+
 	it('passes a channel-profile delivery artifact', () => {
 		const report = inspectDeliveryBumper({ artifact: delivery });
 		expect(report.profileId).toBe(CHANNEL_BUMPER_PROFILE_V1.id);
 		expect(report.passed).toBe(true);
 		expect(report.findings).toEqual([]);
+		expect(report.broadcastReceipt?.status).toBe('pass');
+		expect(report.broadcastReceipt?.artifactSha256).toBe(delivery.sha256);
+		expect(report.broadcastReceipt?.refusedClaims).toContain('published');
 	});
 
 	it('accepts exactly 30 seconds and blocks an over-limit container', () => {

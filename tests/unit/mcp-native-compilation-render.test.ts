@@ -310,4 +310,69 @@ describe.skipIf(!ffmpegAvailable)('native MCP compilation renderer', () => {
 		const output = join(artifacts, 'compilations', multiPlan.compilationId, 'output.mp4');
 		expect(existsSync(output)).toBe(true);
 	}, 60_000);
+
+	it('renders 9:16 vertical social re-framed compilation with center-crop and EBU R128 TV target (-23 LUFS)', async () => {
+		if (!ffmpegAvailable) return;
+		const root = mkdtempSync(join(tmpdir(), 'media-studio-vertical-'));
+		roots.push(root);
+		const inbox = join(root, 'inbox');
+		const artifacts = join(root, 'artifacts');
+		mkdirSync(inbox, { recursive: true });
+		mkdirSync(artifacts, { recursive: true });
+
+		renderSource(join(inbox, 'one.mp4'), 'blue', 440);
+		renderSource(join(inbox, 'two.mp4'), 'purple', 554);
+
+		const renderer = createNativeCompilationRenderPort({
+			artifactRoot: artifacts,
+			sourceRoots: [inbox],
+			width: 180,
+			height: 320,
+			frameRate: 12,
+			timeoutMs: 30_000
+		});
+
+		const verticalPlan: MediaCompilationRenderPlan = {
+			compilationId: `media-compilation-${'d'.repeat(32)}`,
+			projectId: 'project-social',
+			title: 'TikTok / Shorts Vertical Master',
+			transitionType: 'dissolve',
+			transitionDurationSeconds: 0.5,
+			totalDurationSeconds: 3.5,
+			aspectRatio: '9:16',
+			reframeMode: 'center-crop',
+			loudnessNormalize: true,
+			targetStandard: 'broadcast-tv',
+			targetLufs: -23,
+			segments: [
+				{
+					index: 0,
+					id: 'one',
+					title: 'Segment 1',
+					creatorDid: 'did:example:one',
+					filePath: join(inbox, 'one.mp4'),
+					startTime: 0,
+					endTime: 2,
+					durationSeconds: 2,
+					transitionToNext: { type: 'dissolve', durationSeconds: 0.5 }
+				},
+				{
+					index: 1,
+					id: 'two',
+					title: 'Segment 2',
+					creatorDid: 'did:example:two',
+					filePath: join(inbox, 'two.mp4'),
+					startTime: 1.5,
+					endTime: 3.5,
+					durationSeconds: 2
+				}
+			]
+		};
+
+		const artifact = await renderer.render(verticalPlan);
+		expect(artifact.byteLength).toBeGreaterThan(0);
+		expect(artifact.sha256).toMatch(/^[0-9a-f]{64}$/);
+		const output = join(artifacts, 'compilations', verticalPlan.compilationId, 'output.mp4');
+		expect(existsSync(output)).toBe(true);
+	}, 60_000);
 });

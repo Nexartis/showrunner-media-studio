@@ -1,4 +1,12 @@
 import {
+	buildBroadcastReceipt,
+	LOUDNESS_LIMITS,
+	type BroadcastReceipt,
+	type LoudnessLimits,
+	type LoudnessTarget,
+	type NamedLoudnessTarget
+} from '../qc/broadcast-receipt.ts';
+import {
 	CHANNEL_BUMPER_PROFILE_V1,
 	type CustodiedArtifact,
 	type DerivativeManifest,
@@ -209,7 +217,7 @@ export function buildDerivativeManifest(options: {
 export function inspectDeliveryBumper(options: {
 	artifact: CustodiedArtifact;
 	profile?: FinishingProfile;
-}): QualityReport {
+}): QualityReport & { broadcastReceipt: BroadcastReceipt | null } {
 	validateCustodiedArtifact(options.artifact);
 	const profile = options.profile ?? CHANNEL_BUMPER_PROFILE_V1;
 	const probe = options.artifact.probe;
@@ -256,12 +264,55 @@ export function inspectDeliveryBumper(options: {
 		findings.push(finding('fast_start', 'MP4 fast-start packaging is required.'));
 	}
 
+	const passed = findings.every((item) => item.severity !== 'blocker');
+	const measured = deliveryBroadcastReceipt(options.artifact, profile);
+	const broadcastReceipt =
+		measured && !passed
+			? { ...measured, status: 'fail' as const, approval: null, allowedClaims: [] as const }
+			: measured;
 	return {
 		schema: 'media-studio-quality-report/v1',
 		profileId: profile.id,
 		profileRevision: profile.revision,
 		artifactSha256: options.artifact.sha256,
-		passed: findings.every((item) => item.severity !== 'blocker'),
-		findings
+		passed,
+		findings,
+		broadcastReceipt
 	};
+}
+
+function deliveryBroadcastReceipt(
+	artifact: CustodiedArtifact,
+	profile: FinishingProfile
+): BroadcastReceipt | null {
+	const { loudnessLufs, truePeakDbtp } = artifact.probe;
+	if (loudnessLufs === undefined || truePeakDbtp === undefined) return null;
+	if (!SHA256_HEX.test(artifact.sha256)) return null;
+	const limits: LoudnessLimits = {
+		integratedLufs: profile.targetLoudnessLufs,
+		toleranceLu: profile.loudnessToleranceLu,
+		truePeakDbtp: profile.maxTruePeakDbtp
+	};
+	return buildBroadcastReceipt({
+		artifactSha256: artifact.sha256,
+		integratedLufs: loudnessLufs,
+		truePeakDbtp,
+		target: namedLoudnessTarget(limits),
+		signer: 'media-studio-qc',
+		policy: profile.id,
+		scope: 'delivery-bumper',
+		limits
+	});
+}
+
+function namedLoudnessTarget(limits: LoudnessLimits): LoudnessTarget {
+	const match = (Object.keys(LOUDNESS_LIMITS) as NamedLoudnessTarget[]).find((key) => {
+		const row = LOUDNESS_LIMITS[key];
+		return (
+			row.integratedLufs === limits.integratedLufs &&
+			row.toleranceLu === limits.toleranceLu &&
+			row.truePeakDbtp === limits.truePeakDbtp
+		);
+	});
+	return match ?? 'custom';
 }

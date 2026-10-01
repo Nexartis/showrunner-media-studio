@@ -83,6 +83,9 @@ export interface ShowrunnerOneClickPackageParams {
 	smartMixMode: 'broadcast-prime' | 'fast-teaser' | 'ambient-flow' | 'premiere-showcase';
 	encoder?: 'software-h264' | 'mac-hardware-h264' | 'prores';
 	loudnessNormalize?: boolean;
+	targetLufs?: number;
+	aspectRatio?: '16:9' | '9:16' | '1:1';
+	reframeMode?: 'center-crop' | 'fit-pad';
 	stationBugEnabled?: boolean;
 	splitSheetMode?: 'pro-rata-duration' | 'equal-shares' | 'showrunner-curator-split';
 	autoPublishRic?: boolean;
@@ -92,6 +95,8 @@ export interface ShowrunnerOneClickPackageResult {
 	compilationId: string;
 	receiptId: string;
 	status: 'completed' | 'published';
+	degraded?: boolean;
+	degradationReason?: string;
 	renderArtifactUri?: string;
 	renderByteLength?: number;
 	renderSha256?: string;
@@ -102,13 +107,8 @@ export interface ShowrunnerOneClickPackageResult {
 		totalAllocatedPercentage: number;
 		isBalanced: boolean;
 	};
-	didDocuments: {
-		contentDid: string;
-		mediaDid: string;
-		splitsheetDid: string;
-		scid: string;
-	};
-	publishedAt: string;
+	didDocuments: RegistryDidDocuments;
+	publishedAt?: string;
 }
 
 /**
@@ -301,26 +301,11 @@ export function computeCompilationSplitSheet(
 	};
 }
 
-function hashStringToHex(str: string): string {
-	let h1 = 0xdeadbeef,
-		h2 = 0x41c64e6d;
-	for (let i = 0, ch; i < str.length; i++) {
-		ch = str.charCodeAt(i);
-		h1 = Math.imul(h1 ^ ch, 2654435761);
-		h2 = Math.imul(h2 ^ ch, 1597334677);
-	}
-	h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
-	h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-	h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
-	h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-	const hex1 = (h1 >>> 0).toString(16).padStart(8, '0');
-	const hex2 = (h2 >>> 0).toString(16).padStart(8, '0');
-	return hex1 + hex2;
-}
+export type RegistryDidDocuments = {
+	status: 'registry_did_unresolved';
+	code: 'registry_did_unresolved';
+};
 
-/**
- * Mints canonical W3C did:webvh identifiers and document references for a compilation.
- */
 export function mintCompilationDidDocuments(
 	compilationId: string,
 	title: string,
@@ -328,26 +313,12 @@ export function mintCompilationDidDocuments(
 		registryDomain?: string;
 		sha256?: string;
 	} = {}
-): {
-	contentDid: string;
-	mediaDid: string;
-	splitsheetDid: string;
-	scid: string;
-	registryDomain: string;
-} {
-	const registryDomain = options.registryDomain || 'prod.ocmeregistry.com';
-	const scid = options.sha256 ? options.sha256.slice(0, 16) : hashStringToHex(compilationId);
-	const slug =
-		title
-			.toLowerCase()
-			.replace(/[^a-z0-9]+/g, '-')
-			.replace(/^-|-$/g, '') || 'compilation-master';
-
+): RegistryDidDocuments {
+	void compilationId;
+	void title;
+	void options;
 	return {
-		contentDid: `did:webvh:${scid}:${registryDomain}:content:${slug}`,
-		mediaDid: `did:webvh:${scid}:${registryDomain}:media:${slug}`,
-		splitsheetDid: `did:webvh:${scid}:${registryDomain}:splitsheet:${slug}`,
-		scid,
-		registryDomain
+		status: 'registry_did_unresolved',
+		code: 'registry_did_unresolved'
 	};
 }

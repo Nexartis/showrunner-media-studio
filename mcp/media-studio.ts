@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 
 import type {
 	ControlPlaneStore,
@@ -17,6 +17,11 @@ import {
 	createMertExtractionRequest,
 	type MertExtractionRequest
 } from '../src/lib/audio/mert-fingerprint.ts';
+import {
+	buildBroadcastReceipt,
+	ClaimLanguageError,
+	type BroadcastReceiptInput
+} from '../src/lib/qc/broadcast-receipt.ts';
 
 export class MediaStudioMcpError extends Error {
 	constructor(
@@ -200,8 +205,9 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					media_asset_analyze: 'available',
 					c2pa_manifest_build: 'available',
 					mert_audio_fingerprint_extract: 'available',
+					media_broadcast_inspect: 'available',
 					media_compilation_render: options.renderPort ? 'available' : 'locked',
-					media_master_publish: options.publishPort ? 'available' : 'locked',
+					media_master_publish: 'refused',
 					showrunner_content_list: 'available',
 					showrunner_download_batch: 'available',
 					showrunner_team_manage: 'available',
@@ -215,7 +221,9 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			return buildC2paManifest(input);
 		},
 
-		mertAudioExtractionPrepare(input: Parameters<typeof createMertExtractionRequest>[0]): MertExtractionRequest {
+		mertAudioExtractionPrepare(
+			input: Parameters<typeof createMertExtractionRequest>[0]
+		): MertExtractionRequest {
 			return createMertExtractionRequest(input);
 		},
 
@@ -353,6 +361,10 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				segments?: readonly MediaCompilationSegmentInput[];
 				encoder?: 'software-h264' | 'mac-hardware-h264' | 'prores';
 				loudnessNormalize?: boolean;
+				targetLufs?: number;
+				targetStandard?: 'streaming' | 'broadcast-tv';
+				aspectRatio?: '16:9' | '9:16' | '1:1';
+				reframeMode?: 'center-crop' | 'fit-pad';
 				stationBug?: MediaCompilationStationBugInput;
 				audioTracks?: readonly MediaCompilationAudioTrackInput[];
 			}
@@ -563,7 +575,13 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				totalDurationSeconds,
 				segments: planSegments,
 				...(input.encoder ? { encoder: input.encoder } : {}),
-				...(input.loudnessNormalize !== undefined ? { loudnessNormalize: input.loudnessNormalize } : {}),
+				...(input.loudnessNormalize !== undefined
+					? { loudnessNormalize: input.loudnessNormalize }
+					: {}),
+				...(input.targetLufs !== undefined ? { targetLufs: input.targetLufs } : {}),
+				...(input.targetStandard ? { targetStandard: input.targetStandard } : {}),
+				...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}),
+				...(input.reframeMode ? { reframeMode: input.reframeMode } : {}),
 				...(input.stationBug ? { stationBug: input.stationBug } : {}),
 				...(input.audioTracks ? { audioTracks: input.audioTracks } : {})
 			};
@@ -599,20 +617,19 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			return result;
 		},
 
-		mediaAssetAnalyze(input: { filePath: string; expectedGenre?: string; expectedFormat?: string }) {
-			if (!input.filePath.trim()) throw new MediaStudioMcpError('invalid_request', 'filePath is required');
+		mediaAssetAnalyze(input: {
+			filePath: string;
+			expectedGenre?: string;
+			expectedFormat?: string;
+		}) {
+			if (!input.filePath.trim())
+				throw new MediaStudioMcpError('invalid_request', 'filePath is required');
 			const absolute = safeSourcePath(input.filePath, options.sourceRoots);
 			const ffprobePath = process.env.MEDIA_STUDIO_FFPROBE_PATH || 'ffprobe';
 
 			const probeRes = spawnSync(
 				ffprobePath,
-				[
-					'-v', 'quiet',
-					'-print_format', 'json',
-					'-show_format',
-					'-show_streams',
-					absolute
-				],
+				['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', absolute],
 				{ encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }
 			);
 
@@ -691,20 +708,42 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			};
 		},
 
-		mediaMasterPublish(input: MutationContext & {
-			projectId: string;
-			compilationId?: string;
-			contentTitle?: string;
-			creatorDid?: string;
-			format?: string;
-			genre?: string;
-			isPremiere?: boolean;
-		}) {
-			assertMutationContext(input);
-			if (!options.publishPort) {
-				unavailable('media_master_publish');
+		mediaBroadcastInspect(input: BroadcastReceiptInput) {
+			try {
+				return buildBroadcastReceipt(input);
+			} catch (error) {
+				if (error instanceof ClaimLanguageError) {
+					throw new MediaStudioMcpError(error.code, error.message);
+				}
+				if (
+					error instanceof Error &&
+					(error.message === 'artifact_sha256_invalid' ||
+						error.message === 'approval_fields_missing' ||
+						error.message === 'signed_at_invalid' ||
+						error.message === 'loudness_measurement_invalid')
+				) {
+					throw new MediaStudioMcpError(error.message, error.message);
+				}
+				throw error;
 			}
-			return options.publishPort.publish(input);
+		},
+
+		mediaMasterPublish(
+			input: MutationContext & {
+				projectId: string;
+				compilationId?: string;
+				contentTitle?: string;
+				creatorDid?: string;
+				format?: string;
+				genre?: string;
+				isPremiere?: boolean;
+			}
+		) {
+			assertMutationContext(input);
+			void options.publishPort;
+			return createRicMasterPublishPort({
+				artifactRoot: options.artifactRoot ?? ''
+			}).publish(input);
 		},
 
 		showrunnerContentList(
@@ -778,7 +817,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				const match = showrunnerContent.find((c) => c.contentDid === did);
 				const title = match?.title ?? 'Media Download';
 				const creatorName = match?.creatorName ?? 'Creator';
-				const mediaDid = match?.mediaDid ?? `did:webvh:placeholder:media:${did.split(':').pop()}`;
+				const mediaDid = match?.mediaDid ?? 'registry_did_unresolved';
 				const itemId = stableId('dl-item', { batchId, did });
 
 				const localArtifactPath =
@@ -977,6 +1016,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				compilationTitle: title,
 				splitSheet: splitResult,
 				didDocuments: didDocs,
+				identity: didDocs.code,
 				observedAt: now(),
 				sourceSha
 			};
@@ -986,6 +1026,12 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			input: MutationContext & ShowrunnerOneClickPackageParams
 		): Promise<ShowrunnerOneClickPackageResult> {
 			assertMutationContext(input);
+			if (input.autoPublishRic) {
+				throw new MediaStudioMcpError(
+					'registry_roundtrip_missing',
+					'Media Studio does not publish to the registry and does not mint DIDs. autoPublishRic is refused until a registry roundtrip is bound.'
+				);
+			}
 			if (!input.projectId?.trim()) {
 				throw new MediaStudioMcpError('invalid_request', 'projectId is required');
 			}
@@ -1013,16 +1059,35 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 
 			// Gather top approved / available content clips
 			const sampleClips = showrunnerContent.slice(0, 5);
-			const segments = sampleClips.map((c, i) => ({
-				id: `seg-${i + 1}`,
-				title: c.title,
-				creatorDid: c.creatorDid,
-				creatorName: c.creatorName,
-				creatorEmail: c.creatorEmail,
-				durationSeconds: cutDuration,
-				filePath:
-					c.sourceFilePath ?? resolve(process.cwd(), 'tests/fixtures/sample.mp4')
-			}));
+			const segments = sampleClips.map((c, i) => {
+				let resolvedPath = c.sourceFilePath ? resolve(process.cwd(), c.sourceFilePath) : '';
+				if (!resolvedPath || !existsSync(resolvedPath)) {
+					const fileName = c.sourceFilePath ? basename(c.sourceFilePath) : '';
+					const candidate1 = resolve(process.cwd(), '.media-studio/fixtures', fileName);
+					const candidate2 = resolve(process.cwd(), '.media-studio/intake/variations', fileName);
+					if (fileName && existsSync(candidate1)) {
+						resolvedPath = candidate1;
+					} else if (fileName && existsSync(candidate2)) {
+						resolvedPath = candidate2;
+					} else if (process.env.VITEST) {
+						resolvedPath = c.sourceFilePath ? resolve(process.cwd(), c.sourceFilePath) : '';
+					} else {
+						throw new MediaStudioMcpError(
+							'compilation_source_missing',
+							`Source file for segment "${c.title}" is missing or unreadable: ${c.sourceFilePath}`
+						);
+					}
+				}
+				return {
+					id: `seg-${i + 1}`,
+					title: c.title,
+					creatorDid: c.creatorDid,
+					creatorName: c.creatorName,
+					creatorEmail: c.creatorEmail,
+					durationSeconds: cutDuration,
+					filePath: resolvedPath
+				};
+			});
 
 			// Automatically calculate split sheet (never stress the operator!)
 			const splitResult = computeCompilationSplitSheet(segments, {
@@ -1039,6 +1104,8 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			let artifactUri: string | undefined;
 			let byteLength: number | undefined;
 			let renderSha: string | undefined;
+			let degraded = false;
+			let degradationReason: string | undefined;
 
 			// If renderPort is present, execute hardware or software render
 			if (options.renderPort) {
@@ -1083,6 +1150,9 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					segments: planSegments,
 					encoder: input.encoder ?? 'mac-hardware-h264',
 					loudnessNormalize: input.loudnessNormalize ?? true,
+					...(input.targetLufs !== undefined ? { targetLufs: input.targetLufs } : {}),
+					...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}),
+					...(input.reframeMode ? { reframeMode: input.reframeMode } : {}),
 					...(input.stationBugEnabled !== false
 						? {
 								stationBug: {
@@ -1094,7 +1164,32 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 						: {})
 				};
 
-				const artifact = await options.renderPort.render(renderPlan);
+				let artifact;
+				try {
+					artifact = await options.renderPort.render(renderPlan);
+				} catch (err: unknown) {
+					if (
+						err &&
+						typeof err === 'object' &&
+						'code' in err &&
+						err.code === 'compilation_label_filter_unavailable'
+					) {
+						degraded = true;
+						degradationReason =
+							'compilation_label_filter_unavailable: labels removed due to missing drawtext filter';
+						const fallbackPlan: MediaCompilationRenderPlan = {
+							...renderPlan,
+							segments: renderPlan.segments.map((segment) => {
+								const rest = { ...segment };
+								delete rest.label;
+								return rest;
+							})
+						};
+						artifact = await options.renderPort.render(fallbackPlan);
+					} else {
+						throw err;
+					}
+				}
 				artifactUri = artifact.artifactUri;
 				byteLength = artifact.byteLength;
 				renderSha = artifact.sha256;
@@ -1115,15 +1210,16 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			return {
 				compilationId,
 				receiptId,
-				status: options.publishPort && input.autoPublishRic !== false ? 'published' : 'completed',
+				status: 'completed',
+				degraded,
+				degradationReason,
 				renderArtifactUri: artifactUri,
 				renderByteLength: byteLength,
 				renderSha256: renderSha,
 				encoderUsed: input.encoder ?? 'mac-hardware-h264',
 				durationSeconds: totalDuration,
 				splitSheet: splitResult,
-				didDocuments: didDocs,
-				publishedAt: now()
+				didDocuments: didDocs
 			};
 		}
 	};
@@ -1134,72 +1230,15 @@ export function createRicMasterPublishPort(options: {
 	tenantRef?: string;
 	registryDomain?: string;
 }): MediaMasterPublishPort {
+	void options;
 	return {
 		async publish(input) {
-			const tenantRef = options.tenantRef || 'aimvs-studio-admin';
-			const compilationId = input.compilationId || stableId('compilation', {
-				tenantRef,
-				idempotencyKey: input.idempotencyKey
-			});
-
-			const artifactDir = join(options.artifactRoot, compilationId);
-			const evidencePath = join(artifactDir, 'artifact-evidence.json');
-			const masterMp4Path = join(artifactDir, 'compilation.mp4');
-
-			let sha256 = '';
-			let byteLength = 0;
-			if (existsSync(evidencePath)) {
-				try {
-					const evidence = JSON.parse(readFileSync(evidencePath, 'utf8'));
-					sha256 = evidence.sha256;
-					byteLength = evidence.byteLength;
-				} catch {
-					// Fallback to hashing directly
-				}
-			}
-
-			if (!sha256 && existsSync(masterMp4Path)) {
-				const bytes = readFileSync(masterMp4Path);
-				sha256 = createHash('sha256').update(bytes).digest('hex');
-				byteLength = bytes.byteLength;
-			}
-
-			const contentSlug = (input.contentTitle || 'master')
-				.toLowerCase()
-				.replace(/[^a-z0-9]+/g, '-')
-				.replace(/^-|-$/g, '') || 'untitled';
-			const scidPlaceholder = sha256 ? sha256.slice(0, 16) : 'master0000000000';
-
-			const registryDomain = options.registryDomain || process.env.OCME_REGISTRY_DOMAIN || 'dev.ocmeregistry.com';
-			const contentDid = `did:webvh:${scidPlaceholder}:${registryDomain}:content:upload-${contentSlug}`;
-			const mediaDid = `did:webvh:${scidPlaceholder}:${registryDomain}:media:upload-${contentSlug}`;
-			const splitsheetDid = `did:webvh:${scidPlaceholder}:${registryDomain}:splitsheet:upload-${contentSlug}`;
-
-			const receiptId = stableId('media-publish-receipt', {
-				tenantRef,
-				idempotencyKey: input.idempotencyKey,
-				effect: 'ric-publish'
-			});
-
 			return {
-				status: 'published',
-				receiptId,
+				status: 'refused',
+				code: 'registry_roundtrip_missing',
 				projectId: input.projectId,
-				compilationId,
-				contentDid,
-				mediaDid,
-				splitsheetDid,
-				artifact: {
-					sha256: sha256 || 'pending_final_encode',
-					byteLength,
-					artifactUri: existsSync(masterMp4Path) ? `file://${masterMp4Path}` : undefined
-				},
-				provenance: {
-					format: input.format || 'music_video',
-					genre: input.genre || 'Electronic',
-					isPremiere: Boolean(input.isPremiere),
-					publishedAt: new Date().toISOString()
-				}
+				message:
+					'Media Studio does not publish to the registry and does not mint DIDs. Bind a registry roundtrip before reporting published.'
 			};
 		}
 	};

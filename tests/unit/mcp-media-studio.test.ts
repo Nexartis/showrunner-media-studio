@@ -176,7 +176,7 @@ describe('Media Studio MCP application', () => {
 				media_review_status: 'locked',
 				media_receipt_get: 'locked',
 				media_asset_create: 'available',
-				media_master_publish: 'locked'
+				media_master_publish: 'refused'
 			}
 		});
 		store.close();
@@ -883,34 +883,50 @@ describe('Media Studio MCP application', () => {
 		store.close();
 	});
 
-	it('returns a named refusal instead of faking an unbound production effect', () => {
+	it('inspect returns the QC receipt and publish stays registry_roundtrip_missing', async () => {
 		const { application, store } = harness();
-		expect(() =>
-			application.mediaMasterPublish({
-				idempotencyKey: 'publish-one',
-				correlationId: 'avatar-run-week-1',
-				projectId: 'project-one'
-			})
-		).toThrowError(
-			expect.objectContaining<Partial<MediaStudioMcpError>>({
-				code: 'production_adapter_unavailable',
-				retryable: false
-			})
-		);
+		const measured = {
+			artifactSha256: 'a'.repeat(64),
+			integratedLufs: -23,
+			truePeakDbtp: -1.2,
+			target: 'ebu-r128-tv' as const,
+			signer: 'showrunner-desk',
+			policy: 'ebu-r128-tv',
+			scope: 'bumper-master',
+			signedAt: '2026-09-26T00:00:00Z'
+		};
+		expect(application.mediaBroadcastInspect(measured)).toMatchObject({
+			status: 'pass',
+			artifactSha256: measured.artifactSha256,
+			allowedClaims: ['declared-signer-name'],
+			refusedClaims: ['published', 'registered', 'paid', 'trusted']
+		});
+		expect(application.mediaCapabilitiesGet().tools).toMatchObject({
+			media_broadcast_inspect: 'available',
+			media_master_publish: 'refused'
+		});
+		const refused = await application.mediaMasterPublish({
+			idempotencyKey: 'publish-one',
+			correlationId: 'avatar-run-week-1',
+			projectId: 'project-one'
+		});
+		expect(refused).toMatchObject({
+			status: 'refused',
+			code: 'registry_roundtrip_missing',
+			projectId: 'project-one'
+		});
+		expect(refused).not.toHaveProperty('contentDid');
 		store.close();
 	});
 
-	it('publishes approved master with Direction A SCID-first DIDs when publishPort is bound', async () => {
+	it('refuses publish even when a port would claim a DID was minted', async () => {
 		const { store } = harness();
 		const publishPort = {
-			async publish(input: any) {
+			async publish(input: { projectId: string }) {
 				return {
 					status: 'published',
 					projectId: input.projectId,
-					contentDid: 'did:webvh:scid123:dev.ocmeregistry.com:content:upload-test',
-					mediaDid: 'did:webvh:scid123:dev.ocmeregistry.com:media:upload-test',
-					splitsheetDid: 'did:webvh:scid123:dev.ocmeregistry.com:splitsheet:upload-test',
-					provenance: { format: 'music_video', genre: 'Synthwave', isPremiere: true }
+					contentDid: 'did:webvh:scid123:dev.ocmeregistry.com:content:upload-test'
 				};
 			}
 		};
@@ -920,22 +936,80 @@ describe('Media Studio MCP application', () => {
 			tenantRef: 'aimvs-tenant-1',
 			publishPort
 		});
-		expect(application.mediaCapabilitiesGet().tools.media_master_publish).toBe('available');
 		const result = await application.mediaMasterPublish({
 			idempotencyKey: 'publish-two',
 			correlationId: 'corr-two',
-			projectId: 'project-one',
-			contentTitle: 'Neon Waves',
-			format: 'music_video',
-			genre: 'Synthwave',
-			isPremiere: true
+			projectId: 'project-one'
 		});
 		expect(result).toMatchObject({
-			status: 'published',
-			projectId: 'project-one',
-			contentDid: expect.stringContaining('did:webvh:'),
-			provenance: { format: 'music_video', genre: 'Synthwave', isPremiere: true }
+			status: 'refused',
+			code: 'registry_roundtrip_missing',
+			projectId: 'project-one'
 		});
+		expect(JSON.stringify(result)).not.toContain('did:webvh');
+		store.close();
+	});
+
+	it('MCP inspect returns the receipt and publish still refuses', async () => {
+		const { application, store } = harness();
+		const server = createMediaStudioMcpServer({ application, sourceSha });
+		const client = new Client({ name: 'media-studio-inspect-test', version: '1.0.0' });
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+		const names = (await client.listTools()).tools.map((tool) => tool.name);
+		expect(names).toContain('media_broadcast_inspect');
+		expect(names.filter((name) => name.includes('publish'))).toEqual(['media_master_publish']);
+
+		const inspected = CallToolResultSchema.parse(
+			await client.callTool({
+				name: 'media_broadcast_inspect',
+				arguments: {
+					artifactSha256: 'b'.repeat(64),
+					integratedLufs: -23,
+					truePeakDbtp: -1.2,
+					target: 'ebu-r128-tv',
+					signer: 'showrunner-desk',
+					policy: 'ebu-r128-tv',
+					scope: 'bumper-master',
+					signedAt: '2026-09-26T00:00:00Z'
+				}
+			})
+		);
+		const receipt = JSON.parse(
+			inspected.content[0]?.type === 'text' ? inspected.content[0].text : '{}'
+		);
+		expect(inspected.isError).toBeFalsy();
+		expect(receipt).toMatchObject({
+			ok: true,
+			status: 'pass',
+			artifactSha256: 'b'.repeat(64),
+			refusedClaims: ['published', 'registered', 'paid', 'trusted']
+		});
+
+		const published = CallToolResultSchema.parse(
+			await client.callTool({
+				name: 'media_master_publish',
+				arguments: {
+					idempotencyKey: 'publish-inspect',
+					correlationId: 'inspect-still-refuses',
+					projectId: 'project-one'
+				}
+			})
+		);
+		const refusal = JSON.parse(
+			published.content[0]?.type === 'text' ? published.content[0].text : '{}'
+		);
+		expect(published.isError).toBeFalsy();
+		expect(refusal).toMatchObject({
+			ok: true,
+			status: 'refused',
+			code: 'registry_roundtrip_missing',
+			projectId: 'project-one'
+		});
+		expect(JSON.stringify(refusal)).not.toContain('did:webvh');
+
+		await client.close();
+		await server.close();
 		store.close();
 	});
 
@@ -972,7 +1046,9 @@ describe('Media Studio MCP application', () => {
 		});
 
 		// Invoke c2pa_manifest_build with a synthetic asset
-		const ftypBox = new Uint8Array([0, 0, 0, 16, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0]);
+		const ftypBox = new Uint8Array([
+			0, 0, 0, 16, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0
+		]);
 		const mdatBox = new Uint8Array([0, 0, 0, 16, 0x6d, 0x64, 0x61, 0x74, 1, 2, 3, 4, 5, 6, 7, 8]);
 		const dummyAsset = new Uint8Array(ftypBox.length + mdatBox.length);
 		dummyAsset.set(ftypBox, 0);

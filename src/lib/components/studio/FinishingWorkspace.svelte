@@ -8,6 +8,13 @@
 		finishingOverlayText,
 		fontCssFamily,
 		normalizeFinishingProfile,
+		overlayAxisExplicit,
+		clearExplicitPlacement,
+		overlayOpacityAtTime,
+		overlayPositionAtTime,
+		placeDraggedOverlay,
+		placeDraggedOverlayAxis,
+		pointerFraction,
 		resolveOverlayTiming,
 		safeAreaGuide,
 		safeAreaStyle,
@@ -42,6 +49,8 @@
 
 	let playhead = $state(0);
 	let selectedPreset = $state<ShowFinishingPresetId>('music-video');
+	let draggingId = $state<string | undefined>();
+	let previewElement: HTMLDivElement | undefined;
 	const normalized = $derived(normalizeFinishingProfile(profile));
 	const guide = $derived(safeAreaGuide(normalized.safeArea));
 	const previewAspect = $derived(
@@ -155,6 +164,80 @@
 		change((next) => (next.overlays = next.overlays.filter((overlay) => overlay.id !== id)));
 	}
 
+	function placeOverlay(id: string, x: number, y: number): void {
+		updateOverlay(id, (overlay) => {
+			const placed = placeDraggedOverlay(overlay, x, y, playhead);
+			if ('keyframes' in placed) overlay.keyframes = placed.keyframes;
+			else {
+				overlay.x = placed.x;
+				overlay.y = placed.y;
+			}
+		});
+	}
+
+	function placeOverlayAxis(id: string, axis: 'x' | 'y', value: number): void {
+		updateOverlay(id, (overlay) => {
+			const placed = placeDraggedOverlayAxis(overlay, axis, value, playhead);
+			if ('keyframes' in placed) overlay.keyframes = placed.keyframes;
+			else if ('x' in placed) overlay.x = placed.x;
+			else overlay.y = placed.y;
+		});
+	}
+
+	function dragOverlay(event: PointerEvent, id: string): void {
+		if (!previewElement) return;
+		event.preventDefault();
+		draggingId = id;
+		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+		moveOverlay(event, id);
+	}
+
+	function moveOverlay(event: PointerEvent, id: string): void {
+		if (draggingId !== id || !previewElement) return;
+		const rect = previewElement.getBoundingClientRect();
+		const x = pointerFraction(event.clientX, rect.left, rect.width);
+		const y = pointerFraction(event.clientY, rect.top, rect.height);
+		if (x === undefined || y === undefined) return;
+		placeOverlay(id, x, y);
+	}
+
+	function nudgeOverlay(event: KeyboardEvent, id: string): void {
+		const overlay = normalized.overlays.find((item) => item.id === id);
+		if (!overlay) return;
+		const step = event.shiftKey ? 0.05 : 0.01;
+		const position = overlayPositionAtTime(overlay, playhead);
+		let axis: 'x' | 'y';
+		let value: number;
+		if (event.key === 'ArrowLeft') {
+			axis = 'x';
+			value = position.x - step;
+		} else if (event.key === 'ArrowRight') {
+			axis = 'x';
+			value = position.x + step;
+		} else if (event.key === 'ArrowUp') {
+			axis = 'y';
+			value = position.y - step;
+		} else if (event.key === 'ArrowDown') {
+			axis = 'y';
+			value = position.y + step;
+		} else return;
+		event.preventDefault();
+		placeOverlayAxis(id, axis, Math.max(0, Math.min(1, value)));
+	}
+
+	function readNonNegative(value: string): number | undefined {
+		if (value.trim() === '') return undefined;
+		const parsed = Number(value);
+		if (!Number.isFinite(parsed) || parsed < 0) return undefined;
+		return parsed;
+	}
+
+	function readUnitPercent(value: string): number | undefined {
+		const parsed = readNonNegative(value);
+		if (parsed === undefined || parsed > 100) return undefined;
+		return parsed / 100;
+	}
+
 	function addKeyframe(id: string): void {
 		updateOverlay(id, (overlay) => {
 			overlay.keyframes = [
@@ -203,31 +286,24 @@
 	}
 
 	function overlayStyle(overlay: FinishingOverlay): string {
-		const x =
-			overlay.x ??
-			(overlay.anchor.includes('left')
-				? overlay.margin
+		const opacity = overlayOpacityAtTime(overlay, playhead, durationSeconds);
+		const rotation = `rotate(${overlay.rotationDegrees ?? 0}deg)`;
+		const position = overlayPositionAtTime(overlay, playhead);
+		const translateX = overlayAxisExplicit(overlay, 'x')
+			? '-50%'
+			: overlay.anchor.includes('left')
+				? '0%'
 				: overlay.anchor.includes('right')
-					? 1 - overlay.margin
-					: 0.5);
-		const y =
-			overlay.y ??
-			(overlay.anchor.includes('top')
-				? overlay.margin
+					? '-100%'
+					: '-50%';
+		const translateY = overlayAxisExplicit(overlay, 'y')
+			? '-50%'
+			: overlay.anchor.includes('top')
+				? '0%'
 				: overlay.anchor.includes('bottom')
-					? 1 - overlay.margin
-					: 0.5);
-		const translateX = overlay.anchor.includes('left')
-			? '0%'
-			: overlay.anchor.includes('right')
-				? '-100%'
-				: '-50%';
-		const translateY = overlay.anchor.includes('top')
-			? '0%'
-			: overlay.anchor.includes('bottom')
-				? '-100%'
-				: '-50%';
-		return `left:${x * 100}%;top:${y * 100}%;opacity:${overlay.opacity};transform:translate(${translateX},${translateY}) rotate(${overlay.rotationDegrees ?? 0}deg)`;
+					? '-100%'
+					: '-50%';
+		return `left:${position.x * 100}%;top:${position.y * 100}%;opacity:${opacity};transform:translate(${translateX},${translateY}) ${rotation}`;
 	}
 
 	function logoPreview(assetId: string): string | undefined {
@@ -247,7 +323,7 @@
 
 	<div class="finishing-grid">
 		<div class="preview-column">
-			<div class="finishing-preview" style:aspect-ratio={previewAspect}>
+			<div class="finishing-preview" style:aspect-ratio={previewAspect} bind:this={previewElement}>
 				<div class="preview-signal" aria-hidden="true"></div>
 				{#if normalized.safeArea !== 'none'}
 					<div
@@ -259,16 +335,25 @@
 				{/if}
 				{#each normalized.overlays as overlay (overlay.id)}
 					{#if overlayVisible(overlay)}
-						<div
+						<button
+							type="button"
 							class:logo={overlay.kind === 'logo'}
 							class:panel={overlay.kind === 'text' && overlay.stylePreset === 'black-panel'}
 							class:lower-edge={overlay.kind === 'text' && overlay.stylePreset === 'lower-edge'}
+							class:dragging={draggingId === overlay.id}
 							class="overlay"
+							data-testid="draggable-overlay-{overlay.id}"
+							aria-label="Move overlay"
 							style={overlayStyle(overlay)}
+							onpointerdown={(event) => dragOverlay(event, overlay.id)}
+							onpointermove={(event) => moveOverlay(event, overlay.id)}
+							onpointerup={() => (draggingId = undefined)}
+							onpointercancel={() => (draggingId = undefined)}
+							onkeydown={(event) => nudgeOverlay(event, overlay.id)}
 						>
 							{#if overlay.kind === 'text'}
 								<span
-									style={`font-family:${fontCssFamily(overlay.fontFamily)};font-size:${Math.max(11, overlay.fontSizePixels / 3)}px;color:${overlay.color};font-weight:${overlay.fontWeight};text-align:${overlay.align}`}
+									style={`font-family:${fontCssFamily(overlay.fontFamily)};font-size:${Math.max(11, overlay.fontSizePixels / 3)}px;color:${overlay.color};font-weight:${overlay.fontWeight};font-style:${overlay.italic ? 'italic' : 'normal'};text-align:${overlay.align}`}
 									>{finishingOverlayText(overlay)}</span
 								>
 							{:else if logoPreview(overlay.assetId)}
@@ -280,7 +365,7 @@
 							{:else}
 								<span class="logo-chip">LOGO · {overlay.assetId}</span>
 							{/if}
-						</div>
+						</button>
 					{/if}
 				{/each}
 				<div class="preview-caption">
@@ -482,22 +567,93 @@
 										{/each}
 									</select></label
 								>
+								<label
+									>Italic<input
+										type="checkbox"
+										checked={overlay.italic ?? false}
+										onchange={(event) =>
+											updateOverlay(overlay.id, (item) => {
+												if (item.kind === 'text') item.italic = event.currentTarget.checked;
+											})}
+									/></label
+								>
 							{/if}
 							<label
 								>Position<select
 									value={overlay.anchor}
 									onchange={(event) =>
-										updateOverlay(
-											overlay.id,
-											(item) =>
-												(item.anchor = event.currentTarget.value as FinishingOverlay['anchor'])
-										)}
+										updateOverlay(overlay.id, (item) => {
+											item.anchor = event.currentTarget.value as FinishingOverlay['anchor'];
+											clearExplicitPlacement(item);
+										})}
 									><option value="top-left">Top left</option><option value="top-right"
 										>Top right</option
 									><option value="center">Center</option><option value="bottom-left"
 										>Bottom left</option
 									><option value="bottom-right">Bottom right</option></select
 								></label
+							>
+							<label
+								>X %<input
+									data-testid="overlay-x-{overlay.id}"
+									type="number"
+									min="0"
+									max="100"
+									step="1"
+									value={Math.round(overlayPositionAtTime(overlay, playhead).x * 100)}
+									oninput={(event) => {
+										const x = readUnitPercent(event.currentTarget.value);
+										if (x === undefined) return;
+										placeOverlayAxis(overlay.id, 'x', x);
+									}}
+								/></label
+							>
+							<label
+								>Y %<input
+									data-testid="overlay-y-{overlay.id}"
+									type="number"
+									min="0"
+									max="100"
+									step="1"
+									value={Math.round(overlayPositionAtTime(overlay, playhead).y * 100)}
+									oninput={(event) => {
+										const y = readUnitPercent(event.currentTarget.value);
+										if (y === undefined) return;
+										placeOverlayAxis(overlay.id, 'y', y);
+									}}
+								/></label
+							>
+							<label
+								>Fade in<input
+									data-testid="overlay-fade-in-{overlay.id}"
+									type="number"
+									min="0"
+									step="0.1"
+									value={overlay.timing.fadeInSeconds}
+									oninput={(event) => {
+										const fadeInSeconds = readNonNegative(event.currentTarget.value);
+										if (fadeInSeconds === undefined) return;
+										updateOverlay(overlay.id, (item) => {
+											item.timing.fadeInSeconds = fadeInSeconds;
+										});
+									}}
+								/></label
+							>
+							<label
+								>Fade out<input
+									data-testid="overlay-fade-out-{overlay.id}"
+									type="number"
+									min="0"
+									step="0.1"
+									value={overlay.timing.fadeOutSeconds}
+									oninput={(event) => {
+										const fadeOutSeconds = readNonNegative(event.currentTarget.value);
+										if (fadeOutSeconds === undefined) return;
+										updateOverlay(overlay.id, (item) => {
+											item.timing.fadeOutSeconds = fadeOutSeconds;
+										});
+									}}
+								/></label
 							>
 							<label
 								>Opacity<input
@@ -732,7 +888,12 @@
 		position: relative;
 		overflow: hidden;
 		border-radius: var(--radius-xl);
-		background: radial-gradient(circle at 50% 45%, var(--color-brand-primary) 0, var(--color-surface-sunken) 40%, var(--color-surface-bg) 75%);
+		background: radial-gradient(
+			circle at 50% 45%,
+			var(--color-brand-primary) 0,
+			var(--color-surface-sunken) 40%,
+			var(--color-surface-bg) 75%
+		);
 		max-height: 430px;
 		margin-inline: auto;
 		width: 100%;
@@ -754,6 +915,18 @@
 		max-width: 82%;
 		z-index: 2;
 		white-space: pre-wrap;
+		cursor: grab;
+		touch-action: none;
+		border: 0;
+		padding: 0;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		text-align: inherit;
+	}
+	.overlay.dragging {
+		z-index: 3;
+		cursor: grabbing;
 	}
 	.overlay.panel {
 		padding: 0.5rem 0.65rem;
