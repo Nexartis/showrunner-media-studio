@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
 // Isolated wire fixture: never imports, saves, or changes the operator's weekly database.
-async function openHeldFixture(page: Page): Promise<void> {
+async function openHeldFixture(page: Page, twoSources = false): Promise<void> {
 	const sha = 'a'.repeat(64);
 	const title = 'QA isolated weekly draft';
 	const projectId = 'qa-held-draft';
@@ -38,7 +38,18 @@ async function openHeldFixture(page: Page): Promise<void> {
 						schemaVersion: 1,
 						state: 'draft',
 						title,
-						clips: [clip],
+						clips: twoSources
+							? [
+									clip,
+									{
+										...clip,
+										id: 'qa-clip-2',
+										contentDid: 'qa:second-content',
+										title: 'QA second source',
+										filePath: '/e2e/second.mp4'
+									}
+								]
+							: [clip],
 						audioTracks: [],
 						encoder: 'software-h264',
 						loudnessNormalize: false,
@@ -247,6 +258,101 @@ test('default Director passes accessibility checks including text contrast', asy
 		.withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
 		.analyze();
 	expect(audit.violations).toEqual([]);
+});
+
+test('Director refuses demo-only source branding edits in a saved weekly draft', async ({
+	page
+}) => {
+	await openHeldFixture(page);
+	const source = await page.locator('.monitor-screen video').getAttribute('src');
+	for (const message of ['Move logo left', 'Toggle vignette', 'Toggle premiere badge']) {
+		const response = page.waitForResponse(
+			(res) => res.url().endsWith('/api/agent/chat') && res.request().method() === 'POST'
+		);
+		await page.getByLabel('Director request').fill(message);
+		await page.getByRole('button', { name: 'Send', exact: true }).click();
+		await response;
+		await expect(page.getByLabel('Director request')).toBeEnabled();
+		await expect(
+			page
+				.getByRole('status')
+				.filter({ hasText: 'Logo, vignette and premiere-label edits are not applied' })
+		).toBeVisible();
+		await expect(page.getByRole('status').filter({ hasText: 'Revision 2 · Saved' })).toBeVisible();
+		await expect(
+			page.getByText('1 review holds · Saved. Final export requires your approval.')
+		).toBeVisible();
+		await expect(page.locator('.monitor-screen video')).toHaveAttribute('src', source!);
+		await expect(page.locator('.station-bug, .lower-third-overlay, .premiere-badge')).toHaveCount(
+			0
+		);
+		await expect(
+			page.getByText(/Branding updated:|Bottom vignette:|Toggled Premiere badge/)
+		).toHaveCount(0);
+		await expect(
+			page
+				.getByLabel('Saved compilation drafts')
+				.getByRole('button', { name: 'Save draft', exact: true })
+		).toBeDisabled();
+	}
+	await page.getByRole('slider', { name: 'Timeline scrubber' }).press('v');
+	await expect(page.getByText(/Bottom vignette:/)).toHaveCount(0);
+});
+
+test('pending playback cannot change a different source or restart after unmount', async ({
+	page
+}) => {
+	// Suppress the fixture's deliberate media error only for this async race
+	// test. Play is a controlled promise; no actual media is played or saved.
+	await page.addInitScript(() => {
+		const state = window as typeof window & {
+			qaPlay?: { resolve: () => void; reject: () => void };
+			qaTicks?: number;
+		};
+		const add = HTMLMediaElement.prototype.addEventListener;
+		HTMLMediaElement.prototype.addEventListener = function (type, listener, options) {
+			if (type !== 'error') add.call(this, type, listener, options);
+		};
+		HTMLMediaElement.prototype.play = function () {
+			return new Promise<void>((resolve, reject) => {
+				state.qaPlay = { resolve, reject: () => reject(new Error('QA delayed play rejection')) };
+			});
+		};
+		const frame = window.requestAnimationFrame.bind(window);
+		state.qaTicks = 0;
+		window.requestAnimationFrame = (callback) => {
+			if (callback.name === 'tick') state.qaTicks!++;
+			return frame(callback);
+		};
+	});
+	await openHeldFixture(page, true);
+	const scrubber = page.getByRole('slider', { name: 'Timeline scrubber' });
+	const play = page.getByRole('button', { name: 'Play', exact: true });
+	await play.click();
+	await scrubber.press('End');
+	for (let i = 0; i < 5; i++) await scrubber.press('Shift+ArrowLeft');
+	await expect(scrubber).toHaveAttribute('aria-valuenow', '215');
+	await page.evaluate(() =>
+		(window as typeof window & { qaPlay: { resolve: () => void } }).qaPlay.resolve()
+	);
+	await expect(play).toBeVisible();
+	await expect(scrubber).toHaveAttribute('aria-valuenow', '215');
+	await play.click();
+	await scrubber.press('Home');
+	await page.evaluate(() =>
+		(window as typeof window & { qaPlay: { reject: () => void } }).qaPlay.reject()
+	);
+	await expect(play).toBeVisible();
+	await expect(page.getByText(/Playback could not start/)).toHaveCount(0);
+	await play.click();
+	await page.getByRole('button', { name: 'Command', exact: true }).click();
+	await expect(scrubber).toHaveCount(0);
+	await page.evaluate(() =>
+		(window as typeof window & { qaPlay: { resolve: () => void } }).qaPlay.resolve()
+	);
+	expect(await page.evaluate(() => (window as typeof window & { qaTicks: number }).qaTicks)).toBe(
+		0
+	);
 });
 
 test('Director rejects malformed replies and blocks duplicate picker requests while busy', async ({

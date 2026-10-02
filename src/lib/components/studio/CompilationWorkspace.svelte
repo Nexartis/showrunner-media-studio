@@ -455,6 +455,7 @@
 	let currentSourcePath = $derived(activeClip?.clip.filePath ?? '');
 	$effect(() => {
 		void currentSourcePath;
+		playbackGeneration++;
 		videoError = false;
 		playbackError = '';
 	});
@@ -497,15 +498,16 @@
 		}
 		if (currentTime >= totalDuration) currentTime = 0;
 		const generation = ++playbackGeneration;
+		const source = videoEl;
 		try {
-			await videoEl.play();
-			if (generation !== playbackGeneration) return;
+			await source.play();
+			if (generation !== playbackGeneration || source !== videoEl) return;
 			playbackError = '';
 			isPlaying = true;
 			lastTime = performance.now();
 			tick();
 		} catch {
-			if (generation === playbackGeneration)
+			if (generation === playbackGeneration && source === videoEl)
 				failPlayback('Playback could not start. Reload the preview, then try Play again.');
 		}
 	}
@@ -588,8 +590,7 @@
 			showSafeAreas = !showSafeAreas;
 			showToast(`Safe area guides: ${showSafeAreas ? 'ON' : 'OFF'}`);
 		} else if (e.key === 'v' || e.key === 'V') {
-			showVignette = !showVignette;
-			showToast(`Bottom vignette: ${showVignette ? 'ON' : 'OFF'}`);
+			handleAgentAction({ type: 'toggle_vignette' });
 		} else if (e.key === 'c' || e.key === 'C') {
 			isCopilotOpen = !isCopilotOpen;
 			showToast(`Director Co-Pilot drawer: ${isCopilotOpen ? 'OPEN' : 'CLOSED'}`);
@@ -840,6 +841,15 @@
 	}
 
 	function handleAgentAction(action: { type: string; payload?: Record<string, unknown> }): void {
+		if (
+			loadedDraft &&
+			['update_branding', 'toggle_vignette', 'toggle_premiere_badge'].includes(action.type)
+		) {
+			showToast(
+				'Source branding is preserved. Logo, vignette and premiere-label edits are not applied to saved weekly sources. Use AIMVS finishing for source changes.'
+			);
+			return;
+		}
 		if (action.type === 'list_compilation_drafts') {
 			refreshDraftList()
 				.then(() => showToast(`${draftList.length} saved drafts available in the draft selector.`))
@@ -1046,7 +1056,7 @@
 		try {
 			const plan = buildDeterministicPlan();
 			renderProgress = 25;
-			renderStage = 'Initializing Apple Silicon VideoToolbox hardware encoder...';
+			renderStage = 'Waiting for the requested encoder...';
 
 			// Call local compilation render API
 			const response = await fetch('/api/compilation/render', {
@@ -1069,7 +1079,7 @@
 			renderResult = data;
 			renderProgress = 100;
 			renderStage = 'Master compilation reel completed successfully!';
-			showToast('🚀 Master compilation rendered with Apple Silicon VideoToolbox!');
+			showToast('Demo render returned successfully. Inspect the artifact evidence.');
 		} catch (err) {
 			renderError = err instanceof Error ? err.message : String(err);
 			renderStage = 'Render failed';
@@ -1140,7 +1150,7 @@
 	});
 
 	onDestroy(() => {
-		if (animationFrameId !== null) cancelAnimationFrame(animationFrameId);
+		pause();
 		if (flowToastTimer) clearTimeout(flowToastTimer);
 		if (typeof window !== 'undefined') window.removeEventListener('keydown', handleTimelineKey);
 		if (typeof window !== 'undefined') window.removeEventListener('beforeunload', warnUnsaved);
@@ -1199,9 +1209,7 @@
 				<span class="badge-icon">🎬</span>
 				<div>
 					<h1>SHOWRUNNER COMPILATION WORKSTATION</h1>
-					<p class="subtitle">
-						Showrunner Media Studio · Multi-Track NLE · 1-Button iPod Mix · VideoToolbox HW
-					</p>
+					<p class="subtitle">Source preview · Draft editing</p>
 				</div>
 			</div>
 
@@ -1825,7 +1833,7 @@
 								>See Runtime details; selection is not a capability probe.</span
 							>
 							<span class="spec-label">Transitions:</span>
-							<span class="spec-value">Hardware xfade + acrossfade triangular</span>
+							<span class="spec-value">xfade + acrossfade (planned)</span>
 						</div>
 					</div>
 				{/if}
