@@ -13,6 +13,8 @@ minimumReleaseAgeExclude:
   - cookie
   - devalue
   - esbuild
+  - fast-uri
+  - ip-address
   - js-yaml
   - nanoid@3.3.18
   - postcss
