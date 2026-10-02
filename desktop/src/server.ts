@@ -18,7 +18,11 @@ function isLoopback(hostname: string): boolean {
   return h === "127.0.0.1" || h === "localhost" || h === "[::1]";
 }
 
-function loopbackOriginForPort(origin: URL, port?: string, alternatePort?: string): boolean {
+function loopbackOriginForPort(
+  origin: URL,
+  port?: string,
+  alternatePort?: string,
+): boolean {
   if (!isLoopback(origin.hostname)) return false;
   const p = origin.port || (origin.protocol === "https:" ? "443" : "80");
   if (port && p === port) return true;
@@ -195,6 +199,41 @@ export function createDesktopHandler(
     const targetUrl = new URL(originUrl.origin);
     targetUrl.pathname = url.pathname;
     targetUrl.search = url.search;
+    // A fetch response cannot relay upgraded sockets. Vite's disconnected
+    // client otherwise repeatedly reloads the native window after its ping.
+    if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+      const protocol = req.headers.get("sec-websocket-protocol");
+      if (
+        !isLoopback(originUrl.hostname) ||
+        (protocol !== "vite-hmr" && protocol !== "vite-ping")
+      ) {
+        return new Response("Unsupported desktop socket", { status: 403 });
+      }
+      targetUrl.protocol = originUrl.protocol === "https:" ? "wss:" : "ws:";
+      const upstream = new WebSocket(targetUrl, protocol);
+      const { socket, response } = Deno.upgradeWebSocket(req, { protocol });
+      const pending: (string | ArrayBuffer)[] = [];
+      const send = (destination: WebSocket, data: string | ArrayBuffer) => {
+        if (destination.readyState === WebSocket.OPEN) destination.send(data);
+      };
+      const close = (destination: WebSocket) => {
+        if (destination.readyState < WebSocket.CLOSING) destination.close();
+      };
+      socket.binaryType = upstream.binaryType = "arraybuffer";
+      socket.onmessage = (event) => {
+        if (upstream.readyState === WebSocket.CONNECTING) {
+          pending.push(event.data);
+        } else send(upstream, event.data);
+      };
+      upstream.onopen = () => {
+        if (socket.readyState >= WebSocket.CLOSING) close(upstream);
+        else for (const data of pending.splice(0)) send(upstream, data);
+      };
+      upstream.onmessage = (event) => send(socket, event.data);
+      socket.onclose = socket.onerror = () => close(upstream);
+      upstream.onclose = upstream.onerror = () => close(socket);
+      return response;
+    }
     try {
       const headers = new Headers(req.headers);
       headers.set("x-forwarded-host", url.host);
@@ -213,7 +252,7 @@ export function createDesktopHandler(
       const resHeaders = new Headers(proxyRes.headers);
       resHeaders.set(
         "content-security-policy",
-        "default-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; frame-ancestors 'self' vscode-webview: http://127.0.0.1:* http://localhost:*; img-src 'self' blob: data:; media-src 'self' blob: data:; connect-src 'self' http://127.0.0.1:* http://localhost:* wss://kraken-dev.helixpods.ai",
+        "default-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; frame-ancestors 'self' vscode-webview: http://127.0.0.1:* http://localhost:*; img-src 'self' blob: data:; media-src 'self' blob: data:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* wss://kraken-dev.helixpods.ai",
       );
       resHeaders.set("x-frame-options", "SAMEORIGIN");
       return new Response(proxyRes.body, {

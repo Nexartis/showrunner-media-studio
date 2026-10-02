@@ -483,5 +483,38 @@ BEFORE DELETE ON fixture_media_artifacts BEGIN
   SELECT RAISE(ABORT, 'fixture media artifacts are immutable');
 END;
 `
+	},
+	{
+		version: 9,
+		name: 'reversible-spec-history-v9',
+		requiresForeignKeysOff: true,
+		sql: `
+-- Equal content at a later revision is an editorial undo, not a duplicate
+-- identity. Retain every prior spec ID and every job's foreign-key target.
+DROP TRIGGER project_specs_immutable_update;
+DROP TRIGGER project_specs_immutable_delete;
+CREATE TABLE project_specs_v9 (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  revision INTEGER NOT NULL CHECK (revision >= 1),
+  schema_name TEXT NOT NULL,
+  spec_json TEXT NOT NULL,
+  spec_sha256 TEXT NOT NULL CHECK (length(spec_sha256) = 64),
+  created_at TEXT NOT NULL,
+  UNIQUE(project_id, revision)
+) STRICT;
+INSERT INTO project_specs_v9 SELECT * FROM project_specs;
+DROP TABLE project_specs;
+ALTER TABLE project_specs_v9 RENAME TO project_specs;
+CREATE INDEX project_specs_digest_idx ON project_specs(project_id, spec_sha256);
+CREATE TRIGGER project_specs_immutable_update
+BEFORE UPDATE ON project_specs BEGIN
+  SELECT RAISE(ABORT, 'project specs are immutable');
+END;
+CREATE TRIGGER project_specs_immutable_delete
+BEFORE DELETE ON project_specs BEGIN
+  SELECT RAISE(ABORT, 'project specs are immutable');
+END;
+`
 	}
 ];

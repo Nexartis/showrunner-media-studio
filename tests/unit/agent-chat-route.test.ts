@@ -15,7 +15,8 @@ describe('agent chat route', () => {
 		expect(data.ok).toBe(true);
 		expect(data.action?.type).toBe('apply_smart_mix');
 		expect(data.action?.payload?.mode).toBe('broadcast-prime');
-		expect(data.receiptId).toMatch(/^rc-/);
+		expect(data.requestId).toMatch(/^rc-/);
+		expect(data.receiptId).toBeUndefined();
 		expect(data.toolCall?.name).toBe('apply_smart_mix');
 	});
 
@@ -142,9 +143,8 @@ describe('agent chat route', () => {
 		expect(response.status).toBe(200);
 		const data = await response.json();
 		expect(data.ok).toBe(true);
-		expect(data.action?.type).toBe('render_master');
-		expect(data.action?.payload?.encoder).toBe('prores');
-		expect(data.toolCall?.name).toBe('media_compilation_render');
+		expect(data.action?.type).toBe('request_export_review');
+		expect(data.toolCall).toBeNull();
 	});
 
 	it('returns interactive picker for ambiguous or greeting message', async () => {
@@ -171,13 +171,12 @@ describe('agent chat route', () => {
 		expect(response.status).toBe(200);
 		expect(response.headers.get('x-kym-agent-id')).toBe('kym:agent:aimvs-showrunner-director:v1');
 		expect(response.headers.get('x-kym-agent-role')).toBe('showrunner_master_director');
-		expect(response.headers.get('x-ozzydev-door-receipt')).toMatch(/^https:\/\/product\.nexartis\.com\/receipts\/rc-/);
+		expect(response.headers.get('x-ozzydev-door-receipt')).toBeNull();
 
 		const data = await response.json();
 		expect(data.ok).toBe(true);
-		expect(data.action?.type).toBe('showrunner_one_click_package');
-		expect(data.action?.payload?.smartMixMode).toBe('broadcast-prime');
-		expect(data.toolCall?.name).toBe('showrunner_one_click_package');
+		expect(data.action?.type).toBe('request_export_review');
+		expect(data.toolCall).toBeNull();
 		expect(data.kymIdentity?.agentId).toBe('kym:agent:aimvs-showrunner-director:v1');
 		expect(data.doors?.showrunnerPortal).toBe('/studio/showrunner');
 	});
@@ -220,7 +219,8 @@ describe('agent chat route', () => {
 		expect(data.action?.payload?.station).toBe('roadmap');
 		expect(data.layer1).toBeDefined();
 		expect(data.layer2?.action).toBe('navigate_station');
-		expect(data.layer3?.receiptId).toMatch(/^rc-/);
+		expect(data.layer3?.requestId).toMatch(/^rc-/);
+		expect(data.layer3?.receiptId).toBeUndefined();
 	});
 
 	it('handles clip studio station navigation directive', async () => {

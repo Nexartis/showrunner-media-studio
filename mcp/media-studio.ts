@@ -9,6 +9,10 @@ import type {
 } from '../src/lib/server/local-sqlite/contracts.ts';
 import { requireSourceSha } from '../src/lib/server/source-version.ts';
 import {
+	createCompilationDraftService,
+	CompilationDraftError
+} from '../src/lib/server/compilation-drafts.ts';
+import {
 	buildC2paManifest,
 	type C2paManifestInput,
 	type C2paManifest
@@ -171,6 +175,16 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 		);
 	}
 	const now = options.now ?? (() => new Date().toISOString());
+	const drafts = createCompilationDraftService(options.store, tenantRef, options.sourceRoots ?? []);
+	function draftOperation<T>(operation: () => T): T {
+		try {
+			return operation();
+		} catch (error) {
+			if (error instanceof CompilationDraftError)
+				throw new MediaStudioMcpError(error.code, error.message);
+			throw error;
+		}
+	}
 	const computeBoundSplitSheet = (
 		segments: Parameters<typeof computeCompilationSplitSheet>[0],
 		settings: Omit<Parameters<typeof computeCompilationSplitSheet>[1], 'showrunnerIdentity'>
@@ -225,6 +239,19 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 	}
 
 	return {
+		mediaCompilationDraftList() {
+			return draftOperation(() => ({ drafts: drafts.list() }));
+		},
+		mediaCompilationDraftGet(input: { projectId: string }) {
+			return draftOperation(() => drafts.get(input.projectId));
+		},
+		mediaCompilationDraftSave(input: {
+			projectId: string;
+			expectedRevision: number;
+			draft: unknown;
+		}) {
+			return draftOperation(() => drafts.save(input));
+		},
 		mediaCapabilitiesGet() {
 			return {
 				service: 'showrunner-media-studio',
@@ -234,6 +261,9 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				storage: { controlPlane: 'canonical-sqlite', duplicateStore: false },
 				productionMutations: options.renderPort ? 'render-port-bound' : 'locked',
 				tools: {
+					media_compilation_draft_list: 'available',
+					media_compilation_draft_get: 'available',
+					media_compilation_draft_save: 'available',
 					media_project_create: 'available',
 					media_job_status: 'available',
 					media_review_status: 'locked',

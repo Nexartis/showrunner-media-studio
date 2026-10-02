@@ -1,6 +1,7 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 
 import { isResponse, localApiError, requireLocalControlPlane } from '../_control-plane';
+import { COMPILATION_DRAFT_SCHEMA, compilationDraftSchema } from '$lib/compilation/draft';
 
 const ID = /^[a-z0-9](?:[a-z0-9_-]{0,126}[a-z0-9])?$/;
 
@@ -41,6 +42,15 @@ export const PUT: RequestHandler = async (event) => {
 	if (project && project.tenantRef !== context.tenantRef) {
 		return localApiError('local_draft_tenant_mismatch', 403, 'Project belongs to another tenant');
 	}
+	const previous = context.store.getLatestSpec(projectId);
+	if (previous?.schema === COMPILATION_DRAFT_SCHEMA)
+		return localApiError(
+			'compilation_draft_revision_required',
+			409,
+			'Use the typed compilation endpoint with an expected revision; generic draft writes cannot replace an existing compilation'
+		);
+	if (schema === COMPILATION_DRAFT_SCHEMA && !compilationDraftSchema.safeParse(body.spec).success)
+		return localApiError('compilation_draft_invalid', 400, 'Invalid compilation draft');
 	project ??= context.store.createProject({ id: projectId, tenantRef: context.tenantRef, name });
 	const spec = context.store.appendImmutableSpec({ projectId, schema, spec: body.spec });
 	return json({ ok: true, project, spec }, { status: 201 });
