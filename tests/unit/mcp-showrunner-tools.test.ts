@@ -6,9 +6,35 @@ import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 
 import { createMediaStudioMcpApplication } from '../../mcp/media-studio.ts';
 import { createMediaStudioMcpServer } from '../../mcp/protocol.ts';
-import { computeCompilationSplitSheet, mintCompilationDidDocuments } from '../../src/lib/showrunner/contracts.ts';
+import {
+	computeCompilationSplitSheet,
+	mintCompilationDidDocuments
+} from '../../src/lib/showrunner/contracts.ts';
 
 const sourceSha = 'b'.repeat(40);
+const showrunnerIdentity = {
+	actorId: 'sentinel:showrunner-operator',
+	email: 'operator@musicvideoshow.ai',
+	did: 'did:webvh:dev.ocmeregistry.com:showrunner:aimvs',
+	tenantRef: 'tenant-prime',
+	displayName: 'AIMVS Showrunner',
+	verification: {
+		source: 'ocme-showrunner-membership' as const,
+		bindingId: 'ocme-membership:aimvs:showrunner-operator',
+		verifiedAt: '2026-10-02T00:00:00.000Z'
+	}
+};
+
+function verifiedCreator(creatorDid: string, creatorEmail: string) {
+	return {
+		status: 'verified' as const,
+		source: 'ocme-registry-binding' as const,
+		bindingId: `ocme-creator:${creatorDid}`,
+		subjectDid: creatorDid,
+		email: creatorEmail,
+		verifiedAt: '2026-10-02T00:00:00.000Z'
+	};
+}
 
 function createTestHarness() {
 	const mockStore = {
@@ -19,7 +45,10 @@ function createTestHarness() {
 			return null;
 		},
 		createProjectIdempotently() {
-			return { project: { id: 'proj-showrunner', tenantRef: 'tenant-prime', name: 'Showrunner Special' }, created: true };
+			return {
+				project: { id: 'proj-showrunner', tenantRef: 'tenant-prime', name: 'Showrunner Special' },
+				created: true
+			};
 		},
 		getJob() {
 			return null;
@@ -48,6 +77,7 @@ function createTestHarness() {
 		store: mockStore,
 		sourceSha,
 		tenantRef: 'tenant-prime',
+		showrunnerIdentity,
 		renderPort: mockRenderPort,
 		now: () => '2026-09-17T06:00:00.000Z'
 	});
@@ -59,11 +89,30 @@ function createTestHarness() {
 describe('Showrunner MCP Tools & Split Sheet Engine', () => {
 	it('pure split sheet calculation guarantees 100% sum and W3C DID documents', () => {
 		const segments = [
-			{ creatorDid: 'did:webvh:123:creator:alice', durationSeconds: 60, creatorName: 'Alice' },
-			{ creatorDid: 'did:webvh:456:creator:bob', durationSeconds: 40, creatorName: 'Bob' }
+			{
+				creatorDid: 'did:webvh:123:creator:alice',
+				creatorEmail: 'alice@example.test',
+				creatorIdentityEvidence: verifiedCreator(
+					'did:webvh:123:creator:alice',
+					'alice@example.test'
+				),
+				durationSeconds: 60,
+				creatorName: 'Alice'
+			},
+			{
+				creatorDid: 'did:webvh:456:creator:bob',
+				creatorEmail: 'bob@example.test',
+				creatorIdentityEvidence: verifiedCreator('did:webvh:456:creator:bob', 'bob@example.test'),
+				durationSeconds: 40,
+				creatorName: 'Bob'
+			}
 		];
 
-		const proRata = computeCompilationSplitSheet(segments, { showrunnerFeePercent: 10, mode: 'pro-rata' });
+		const proRata = computeCompilationSplitSheet(segments, {
+			showrunnerIdentity,
+			showrunnerFeePercent: 10,
+			mode: 'pro-rata'
+		});
 		expect(proRata.isBalanced).toBe(true);
 		expect(proRata.totalPercentage).toBe(100);
 		expect(proRata.allocations.length).toBe(3); // Showrunner + Alice + Bob
@@ -77,21 +126,52 @@ describe('Showrunner MCP Tools & Split Sheet Engine', () => {
 
 		// Edge case: durations that previously caused rounding overflow > 100%
 		const oddSegments = [
-			{ creatorDid: 'did:webvh:1:creator:c1', durationSeconds: 68.6, creatorName: 'C1' },
-			{ creatorDid: 'did:webvh:2:creator:c2', durationSeconds: 26.3, creatorName: 'C2' },
-			{ creatorDid: 'did:webvh:3:creator:c3', durationSeconds: 0.8, creatorName: 'C3' }
+			{
+				creatorDid: 'did:webvh:1:creator:c1',
+				creatorEmail: 'c1@example.test',
+				creatorIdentityEvidence: verifiedCreator('did:webvh:1:creator:c1', 'c1@example.test'),
+				durationSeconds: 68.6,
+				creatorName: 'C1'
+			},
+			{
+				creatorDid: 'did:webvh:2:creator:c2',
+				creatorEmail: 'c2@example.test',
+				creatorIdentityEvidence: verifiedCreator('did:webvh:2:creator:c2', 'c2@example.test'),
+				durationSeconds: 26.3,
+				creatorName: 'C2'
+			},
+			{
+				creatorDid: 'did:webvh:3:creator:c3',
+				creatorEmail: 'c3@example.test',
+				creatorIdentityEvidence: verifiedCreator('did:webvh:3:creator:c3', 'c3@example.test'),
+				durationSeconds: 0.8,
+				creatorName: 'C3'
+			}
 		];
-		const oddResult = computeCompilationSplitSheet(oddSegments, { showrunnerFeePercent: 10, mode: 'pro-rata' });
+		const oddResult = computeCompilationSplitSheet(oddSegments, {
+			showrunnerIdentity,
+			showrunnerFeePercent: 10,
+			mode: 'pro-rata'
+		});
 		expect(oddResult.isBalanced).toBe(true);
 		expect(oddResult.totalPercentage).toBe(100);
 
 		// Edge case: 20 clips equal distribution
 		const twentyClips = Array.from({ length: 20 }, (_, i) => ({
 			creatorDid: `did:webvh:${i}:creator:c${i}`,
+			creatorEmail: `c${i}@example.test`,
+			creatorIdentityEvidence: verifiedCreator(
+				`did:webvh:${i}:creator:c${i}`,
+				`c${i}@example.test`
+			),
 			durationSeconds: 10,
 			creatorName: `Creator ${i}`
 		}));
-		const twentyResult = computeCompilationSplitSheet(twentyClips, { showrunnerFeePercent: 10, mode: 'equal' });
+		const twentyResult = computeCompilationSplitSheet(twentyClips, {
+			showrunnerIdentity,
+			showrunnerFeePercent: 10,
+			mode: 'equal'
+		});
 		expect(twentyResult.isBalanced).toBe(true);
 		expect(twentyResult.totalPercentage).toBe(100);
 
@@ -102,6 +182,46 @@ describe('Showrunner MCP Tools & Split Sheet Engine', () => {
 		const didB = mintCompilationDidDocuments('media-compilation-bbb', 'Beta');
 		expect(didA).toEqual(didB);
 		expect(JSON.stringify(didA)).not.toContain('prod.ocmeregistry.com');
+	});
+
+	it('refuses missing or conflicting split-sheet identities without fabricating fallbacks', () => {
+		const segment = {
+			creatorDid: 'did:webvh:dev.ocmeregistry.com:creator:alice',
+			creatorEmail: 'alice@example.test',
+			creatorIdentityEvidence: verifiedCreator(
+				'did:webvh:dev.ocmeregistry.com:creator:alice',
+				'alice@example.test'
+			),
+			durationSeconds: 60,
+			creatorName: 'Alice'
+		};
+		expect(() => computeCompilationSplitSheet([segment])).toThrow(
+			'An authoritative OCME Showrunner membership binding is required'
+		);
+		expect(() =>
+			computeCompilationSplitSheet(
+				[segment, { ...segment, creatorEmail: 'other@example.test', durationSeconds: 30 }],
+				{ showrunnerIdentity }
+			)
+		).toThrow('Creator identity evidence does not match');
+		expect(() =>
+			computeCompilationSplitSheet([{ creatorDid: segment.creatorDid, durationSeconds: 60 }], {
+				showrunnerIdentity
+			})
+		).toThrow('Creator email is required');
+		expect(() =>
+			computeCompilationSplitSheet(
+				[
+					{
+						creatorDid: segment.creatorDid,
+						creatorEmail: segment.creatorEmail,
+						durationSeconds: 60,
+						creatorName: 'Typed-only creator'
+					}
+				],
+				{ showrunnerIdentity }
+			)
+		).toThrow('Authoritative OCME creator identity evidence is required');
 	});
 
 	it('invokes showrunner_content_list, showrunner_team_manage, and showrunner_download_batch over MCP transport', async () => {
@@ -123,7 +243,9 @@ describe('Showrunner MCP Tools & Split Sheet Engine', () => {
 			})
 		);
 		expect(listRes.isError).toBeFalsy();
-		const listData = JSON.parse(listRes.content[0].type === 'text' ? listRes.content[0].text : '{}');
+		const listData = JSON.parse(
+			listRes.content[0].type === 'text' ? listRes.content[0].text : '{}'
+		);
 		expect(listData.ok).toBe(true);
 		expect(listData.items.length).toBeGreaterThan(0);
 		expect(listData.items[0]).toHaveProperty('contentDid');
@@ -159,7 +281,9 @@ describe('Showrunner MCP Tools & Split Sheet Engine', () => {
 			})
 		);
 		expect(teamRes.isError).toBeFalsy();
-		const teamData = JSON.parse(teamRes.content[0].type === 'text' ? teamRes.content[0].text : '{}');
+		const teamData = JSON.parse(
+			teamRes.content[0].type === 'text' ? teamRes.content[0].text : '{}'
+		);
 		expect(teamData.ok).toBe(true);
 		expect(teamData.action).toBe('auto_distributed');
 
@@ -172,17 +296,30 @@ describe('Showrunner MCP Tools & Split Sheet Engine', () => {
 					showrunnerFeePercent: 15,
 					mode: 'pro-rata',
 					segments: [
-						{ creatorDid: 'did:webvh:1:creator:one', durationSeconds: 120, creatorName: 'Artist One' },
-						{ creatorDid: 'did:webvh:2:creator:two', durationSeconds: 60, creatorName: 'Artist Two' }
+						{
+							creatorDid: 'did:webvh:1:creator:one',
+							creatorEmail: 'one@example.test',
+							durationSeconds: 120,
+							creatorName: 'Artist One'
+						},
+						{
+							creatorDid: 'did:webvh:2:creator:two',
+							creatorEmail: 'two@example.test',
+							durationSeconds: 60,
+							creatorName: 'Artist Two'
+						}
 					]
 				}
 			})
 		);
-		expect(splitRes.isError).toBeFalsy();
-		const splitData = JSON.parse(splitRes.content[0].type === 'text' ? splitRes.content[0].text : '{}');
-		expect(splitData.ok).toBe(true);
-		expect(splitData.splitSheet.isBalanced).toBe(true);
-		expect(splitData.splitSheet.totalPercentage).toBe(100);
+		expect(splitRes.isError).toBe(true);
+		const splitData = JSON.parse(
+			splitRes.content[0].type === 'text' ? splitRes.content[0].text : '{}'
+		);
+		expect(splitData).toMatchObject({
+			ok: false,
+			error: { code: 'creator_identity_unverified', retryable: false }
+		});
 
 		// 5. 1-Click Package
 		const oneClickRes = CallToolResultSchema.parse(
@@ -200,14 +337,14 @@ describe('Showrunner MCP Tools & Split Sheet Engine', () => {
 				}
 			})
 		);
-		expect(oneClickRes.isError).toBeFalsy();
-		const oneClickData = JSON.parse(oneClickRes.content[0].type === 'text' ? oneClickRes.content[0].text : '{}');
-		expect(oneClickData.ok).toBe(true);
-		expect(oneClickData.status).toBe('completed');
-		expect(oneClickData.splitSheet.isBalanced).toBe(true);
-		expect(oneClickData.status).not.toBe('published');
-		expect(oneClickData.didDocuments.status).toBe('registry_did_unresolved');
-		expect(JSON.stringify(oneClickData.didDocuments)).not.toContain('did:webvh:');
+		expect(oneClickRes.isError).toBe(true);
+		const oneClickData = JSON.parse(
+			oneClickRes.content[0].type === 'text' ? oneClickRes.content[0].text : '{}'
+		);
+		expect(oneClickData).toMatchObject({
+			ok: false,
+			error: { code: 'creator_identity_unverified', retryable: false }
+		});
 
 		await client.close();
 	});

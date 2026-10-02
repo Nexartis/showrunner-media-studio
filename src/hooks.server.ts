@@ -85,8 +85,11 @@ export function validLocalRequest(event: Parameters<Handle>[0]['event']): boolea
 	if (!origin) return true;
 	try {
 		const originUrl = new URL(origin);
-		const isLoopbackOrigin = originUrl.hostname === '127.0.0.1' || originUrl.hostname === 'localhost';
-		return (isLoopbackOrigin || origin.startsWith('vscode-webview://')) && fetchSite !== 'cross-site';
+		const isLoopbackOrigin =
+			originUrl.hostname === '127.0.0.1' || originUrl.hostname === 'localhost';
+		return (
+			(isLoopbackOrigin || origin.startsWith('vscode-webview://')) && fetchSite !== 'cross-site'
+		);
 	} catch {
 		return origin.startsWith('vscode-webview://');
 	}

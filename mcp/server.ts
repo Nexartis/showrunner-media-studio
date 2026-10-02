@@ -7,7 +7,10 @@ import { createLocalSqliteControlPlaneStore } from '../src/lib/server/local-sqli
 import { parseSourceRoots } from '../src/lib/server/local-sqlite/source-roots.ts';
 import { verifyPackagedBoldFont } from '../src/lib/server/quality/packaged-fonts-node.ts';
 import { requireSourceSha } from '../src/lib/server/source-version.ts';
-import { createMediaStudioMcpApplication } from './media-studio.ts';
+import {
+	createMediaStudioMcpApplication,
+	resolveMcpShowrunnerIdentityFromEnvironment
+} from './media-studio.ts';
 import { createNativeCompilationRenderPort } from './native-compilation-render.ts';
 import { createMediaStudioMcpServer } from './protocol.ts';
 
@@ -49,6 +52,7 @@ if (!tenantRef) throw new Error('tenant_context_required');
 const artifactRoot =
 	process.env.MEDIA_STUDIO_ARTIFACT_ROOT ?? resolve(root, '.media-studio/artifacts');
 const sourceRoots = parseSourceRoots(process.env.MEDIA_STUDIO_SOURCE_ROOTS_JSON);
+const showrunnerIdentity = resolveMcpShowrunnerIdentityFromEnvironment(process.env);
 const store = createLocalSqliteControlPlaneStore({
 	path: process.env.MEDIA_STUDIO_DB_PATH ?? resolve(root, '.media-studio/control-plane.db'),
 	artifactRoot,
@@ -60,6 +64,7 @@ const application = createMediaStudioMcpApplication({
 	store,
 	sourceSha,
 	tenantRef,
+	...(showrunnerIdentity ? { showrunnerIdentity } : {}),
 	...(sourceRoots.length > 0
 		? {
 				renderPort: createNativeCompilationRenderPort({

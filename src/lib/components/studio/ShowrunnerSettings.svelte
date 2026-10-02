@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
+	import { page } from '$app/state';
 
 	interface Props {
 		onNavigateStation?: (station: string) => void;
@@ -26,10 +27,9 @@
 	let sampleRate = $state('48,000 Hz');
 
 	let registryDomain = $state('prod.ocmeregistry.com');
-	let showrunnerDid = $state('did:webvh:prod.ocmeregistry.com:showrunner:aimvs-prime');
 	let splitMode = $state<'pro-rata' | 'equal'>('pro-rata');
 	let curatorReservePercent = $state(10);
-	let autoPublishRic = $state(true);
+	let autoPublishRic = $state(false);
 
 	let stationBugPos = $state<'top-right' | 'top-left'>('top-right');
 	let stationBugHeight = $state(56);
@@ -37,6 +37,7 @@
 	let saveStatus = $state<'saved' | 'saving' | 'dirty'>('saved');
 	let toastMessage = $state<string | null>(null);
 	let toastTimer: ReturnType<typeof setTimeout> | undefined;
+	const showrunnerIdentity = $derived(page.data.showrunnerIdentity);
 
 	function showToast(msg: string) {
 		if (toastTimer) clearTimeout(toastTimer);
@@ -68,7 +69,6 @@
 				duckingAmount,
 				sampleRate,
 				registryDomain,
-				showrunnerDid,
 				splitMode,
 				curatorReservePercent,
 				autoPublishRic,
@@ -76,6 +76,7 @@
 				stationBugHeight
 			};
 			localStorage.setItem('showrunner_studio_prefs', JSON.stringify(payload));
+			window.dispatchEvent(new CustomEvent('showrunner-settings-updated', { detail: payload }));
 		}
 		setTimeout(() => {
 			saveStatus = 'saved';
@@ -97,10 +98,9 @@
 		duckingAmount = '-14 dB';
 		sampleRate = '48,000 Hz';
 		registryDomain = 'prod.ocmeregistry.com';
-		showrunnerDid = 'did:webvh:prod.ocmeregistry.com:showrunner:aimvs-prime';
 		splitMode = 'pro-rata';
 		curatorReservePercent = 10;
-		autoPublishRic = true;
+		autoPublishRic = false;
 		stationBugPos = 'top-right';
 		stationBugHeight = 56;
 		saveSettings();
@@ -132,10 +132,10 @@
 					if (data.duckingAmount !== undefined) duckingAmount = data.duckingAmount;
 					if (data.sampleRate !== undefined) sampleRate = data.sampleRate;
 					if (data.registryDomain !== undefined) registryDomain = data.registryDomain;
-					if (data.showrunnerDid !== undefined) showrunnerDid = data.showrunnerDid;
 					if (data.splitMode !== undefined) splitMode = data.splitMode;
-					if (data.curatorReservePercent !== undefined) curatorReservePercent = data.curatorReservePercent;
-					if (data.autoPublishRic !== undefined) autoPublishRic = data.autoPublishRic;
+					if (data.curatorReservePercent !== undefined)
+						curatorReservePercent = data.curatorReservePercent;
+					autoPublishRic = false;
 					if (data.stationBugPos !== undefined) stationBugPos = data.stationBugPos;
 					if (data.stationBugHeight !== undefined) stationBugHeight = data.stationBugHeight;
 				} catch {
@@ -164,14 +164,13 @@
 			{/if}
 			<h1 class="settings-title">Showrunner Operator Preferences & Engine Configuration</h1>
 			<p class="settings-sub">
-				Configure native macOS integrations, hardware encoding, broadcast audio DSP, and W3C did:webvh royalty split engines.
+				Configure native macOS integrations, hardware encoding, broadcast audio DSP, and W3C
+				did:webvh royalty split engines.
 			</p>
 		</div>
 
 		<div class="settings-header-actions">
-			<button type="button" class="btn-secondary" onclick={resetDefaults}>
-				Reset Defaults
-			</button>
+			<button type="button" class="btn-secondary" onclick={resetDefaults}> Reset Defaults </button>
 			<button type="button" class="btn-primary" onclick={saveSettings}>
 				{saveStatus === 'saving' ? 'Applying…' : '✓ Save Preferences'}
 			</button>
@@ -185,7 +184,9 @@
 				<span class="card-icon">🖥️</span>
 				<div>
 					<h2 class="card-title">macOS Desktop & System Integration</h2>
-					<p class="card-desc">Operating system hooks, menu bar extra, App Chooser, and URL scheme handlers.</p>
+					<p class="card-desc">
+						Operating system hooks, menu bar extra, App Chooser, and URL scheme handlers.
+					</p>
 				</div>
 			</div>
 
@@ -193,7 +194,10 @@
 				<label class="toggle-row">
 					<div class="toggle-info">
 						<span class="toggle-label">Show in Mac Menu Bar (Status Extra)</span>
-						<span class="toggle-sub">Places the 🎬 Showrunner quick icon in the macOS top status bar for instant canvas summon.</span>
+						<span class="toggle-sub"
+							>Places the 🎬 Showrunner quick icon in the macOS top status bar for instant canvas
+							summon.</span
+						>
 					</div>
 					<input type="checkbox" bind:checked={menuBarIcon} onchange={saveSettings} />
 				</label>
@@ -201,15 +205,22 @@
 				<label class="toggle-row">
 					<div class="toggle-info">
 						<span class="toggle-label">Keep in macOS Dock & App Chooser</span>
-						<span class="toggle-sub">Shows Showrunner Media Studio in Cmd+Tab and maintains an active icon in the Dock.</span>
+						<span class="toggle-sub"
+							>Shows Showrunner Media Studio in Cmd+Tab and maintains an active icon in the Dock.</span
+						>
 					</div>
 					<input type="checkbox" bind:checked={dockShortcut} onchange={saveSettings} />
 				</label>
 
 				<label class="toggle-row">
 					<div class="toggle-info">
-						<span class="toggle-label">Register Custom Protocol Handlers (`showrunner://` & `aimvs://`)</span>
-						<span class="toggle-sub">Allows external web links, terminal scripts, and the Matrix to trigger Showrunner compilation workflows directly.</span>
+						<span class="toggle-label"
+							>Register Custom Protocol Handlers (`showrunner://` & `aimvs://`)</span
+						>
+						<span class="toggle-sub"
+							>Allows external web links, terminal scripts, and the Matrix to trigger Showrunner
+							compilation workflows directly.</span
+						>
 					</div>
 					<input type="checkbox" bind:checked={protocolHandler} onchange={saveSettings} />
 				</label>
@@ -217,7 +228,9 @@
 				<label class="toggle-row">
 					<div class="toggle-info">
 						<span class="toggle-label">Global Summon Hotkey (`Cmd+Shift+S`)</span>
-						<span class="toggle-sub">Press Cmd+Shift+S anywhere in macOS to focus the Showrunner Workstation.</span>
+						<span class="toggle-sub"
+							>Press Cmd+Shift+S anywhere in macOS to focus the Showrunner Workstation.</span
+						>
 					</div>
 					<input type="checkbox" bind:checked={globalHotkey} onchange={saveSettings} />
 				</label>
@@ -225,7 +238,10 @@
 				<label class="toggle-row">
 					<div class="toggle-info">
 						<span class="toggle-label">Launch on macOS Startup</span>
-						<span class="toggle-sub">Automatically launch Showrunner Media Studio background service when logging into your Mac.</span>
+						<span class="toggle-sub"
+							>Automatically launch Showrunner Media Studio background service when logging into
+							your Mac.</span
+						>
 					</div>
 					<input type="checkbox" bind:checked={launchOnStartup} onchange={saveSettings} />
 				</label>
@@ -235,7 +251,11 @@
 				<button type="button" class="btn-chip" onclick={copyProtocolLink}>
 					📋 Copy Protocol Link (`showrunner://`)
 				</button>
-				<button type="button" class="btn-chip" onclick={() => showToast('📌 Dock shortcut refreshed in macOS Launch Services')}>
+				<button
+					type="button"
+					class="btn-chip"
+					onclick={() => showToast('📌 Dock shortcut refreshed in macOS Launch Services')}
+				>
 					📌 Refresh Dock Icon
 				</button>
 				{#if onNavigateStation}
@@ -255,7 +275,9 @@
 				<span class="card-icon">⚡</span>
 				<div>
 					<h2 class="card-title">Hardware Acceleration & Render Engine</h2>
-					<p class="card-desc">Apple Silicon VideoToolbox M4 integration, broadcast framerates, and color pipeline.</p>
+					<p class="card-desc">
+						Apple Silicon VideoToolbox M4 integration, broadcast framerates, and color pipeline.
+					</p>
 				</div>
 			</div>
 
@@ -267,39 +289,56 @@
 							type="button"
 							class="radio-card"
 							class:selected={videoEncoder === 'mac-hardware-h264'}
-							onclick={() => { videoEncoder = 'mac-hardware-h264'; saveSettings(); }}
+							onclick={() => {
+								videoEncoder = 'mac-hardware-h264';
+								saveSettings();
+							}}
 						>
 							<div class="radio-card-header">
 								<span class="radio-title">Apple Silicon VideoToolbox</span>
 								<span class="badge-mini green">RECOMMENDED</span>
 							</div>
-							<p class="radio-sub">Hardware H.264 1080p24 with zero CPU thermal throttling and 15x real-time compilation speeds.</p>
+							<p class="radio-sub">
+								Hardware H.264 1080p24 with zero CPU thermal throttling and 15x real-time
+								compilation speeds.
+							</p>
 						</button>
 
 						<button
 							type="button"
 							class="radio-card"
 							class:selected={videoEncoder === 'prores'}
-							onclick={() => { videoEncoder = 'prores'; saveSettings(); }}
+							onclick={() => {
+								videoEncoder = 'prores';
+								saveSettings();
+							}}
 						>
 							<div class="radio-card-header">
 								<span class="radio-title">Apple ProRes 422 HQ</span>
 								<span class="badge-mini cyan">BROADCAST MASTER</span>
 							</div>
-							<p class="radio-sub">Uncompressed 10-bit broadcast archival master for linear TV, Apple TV, and Roku transcoding.</p>
+							<p class="radio-sub">
+								Uncompressed 10-bit broadcast archival master for linear TV, Apple TV, and Roku
+								transcoding.
+							</p>
 						</button>
 
 						<button
 							type="button"
 							class="radio-card"
 							class:selected={videoEncoder === 'software-h264'}
-							onclick={() => { videoEncoder = 'software-h264'; saveSettings(); }}
+							onclick={() => {
+								videoEncoder = 'software-h264';
+								saveSettings();
+							}}
 						>
 							<div class="radio-card-header">
 								<span class="radio-title">Software libx264</span>
 								<span class="badge-mini gray">CPU FALLBACK</span>
 							</div>
-							<p class="radio-sub">Software encoder fallback when hardware codecs are bound by other processes.</p>
+							<p class="radio-sub">
+								Software encoder fallback when hardware codecs are bound by other processes.
+							</p>
 						</button>
 					</div>
 				</div>
@@ -307,7 +346,9 @@
 				<label class="toggle-row">
 					<div class="toggle-info">
 						<span class="toggle-label">SMPTE Title & Action Safe Guides</span>
-						<span class="toggle-sub">Displays broadcast 90% action-safe and 80% title-safe guides on monitor canvas.</span>
+						<span class="toggle-sub"
+							>Displays broadcast 90% action-safe and 80% title-safe guides on monitor canvas.</span
+						>
 					</div>
 					<input type="checkbox" bind:checked={safeGuides} onchange={saveSettings} />
 				</label>
@@ -315,7 +356,10 @@
 				<label class="toggle-row">
 					<div class="toggle-info">
 						<span class="toggle-label">9:16 Vertical Safe Area Overlay</span>
-						<span class="toggle-sub">Projects vertical social boundaries (TikTok / Reels / Shorts) over widescreen masters.</span>
+						<span class="toggle-sub"
+							>Projects vertical social boundaries (TikTok / Reels / Shorts) over widescreen
+							masters.</span
+						>
 					</div>
 					<input type="checkbox" bind:checked={verticalGuide} onchange={saveSettings} />
 				</label>
@@ -323,7 +367,10 @@
 				<label class="toggle-row">
 					<div class="toggle-info">
 						<span class="toggle-label">Lower-Third Contrast Vignette</span>
-						<span class="toggle-sub">Applies subtle darkening to the lower edge for caption readability over bright footage.</span>
+						<span class="toggle-sub"
+							>Applies subtle darkening to the lower edge for caption readability over bright
+							footage.</span
+						>
 					</div>
 					<input type="checkbox" bind:checked={bottomVignette} onchange={saveSettings} />
 				</label>
@@ -357,7 +404,9 @@
 				<span class="card-icon">📻</span>
 				<div>
 					<h2 class="card-title">Broadcast Audio DSP & Loudness</h2>
-					<p class="card-desc">Loudness compliance, sidechain speech attenuation, and true peak protection.</p>
+					<p class="card-desc">
+						Loudness compliance, sidechain speech attenuation, and true peak protection.
+					</p>
 				</div>
 			</div>
 
@@ -394,35 +443,79 @@
 				<span class="card-icon">📜</span>
 				<div>
 					<h2 class="card-title">OCME Registry & Royalty Split Engine</h2>
-					<p class="card-desc">Automated W3C did:webvh document minting and pro-rata duration calculation.</p>
+					<p class="card-desc">
+						OCME-bound W3C did:webvh attribution and duration-based allocation. Configuration alone
+						is never identity evidence.
+					</p>
 				</div>
 			</div>
 
 			<div class="options-list">
 				<div class="field-row">
 					<span class="field-label">OCME Registry Domain</span>
-					<input type="text" class="settings-input mono" bind:value={registryDomain} onchange={saveSettings} />
+					<input
+						type="text"
+						class="settings-input mono"
+						bind:value={registryDomain}
+						onchange={saveSettings}
+					/>
 				</div>
 
 				<div class="field-row">
 					<span class="field-label">Showrunner Curator DID</span>
-					<input type="text" class="settings-input mono" bind:value={showrunnerDid} onchange={saveSettings} />
+					<input
+						type="text"
+						class="settings-input mono"
+						value={showrunnerIdentity?.status === 'resolved'
+							? showrunnerIdentity.identity.did
+							: (showrunnerIdentity?.code ?? 'showrunner_identity_required')}
+						readonly
+					/>
+				</div>
+
+				<div class="field-row">
+					<span class="field-label">OCME-Verified Operator</span>
+					<input
+						type="text"
+						class="settings-input mono"
+						value={showrunnerIdentity?.status === 'resolved'
+							? showrunnerIdentity.identity.email
+							: 'Identity unavailable'}
+						readonly
+					/>
+				</div>
+
+				<div class="field-row">
+					<span class="field-label">Creator Allocation Mode</span>
+					<select class="settings-input" bind:value={splitMode} onchange={saveSettings}>
+						<option value="pro-rata">Pro-rata by airtime</option>
+						<option value="equal">Equal shares</option>
+					</select>
 				</div>
 
 				<div class="field-row">
 					<span class="field-label">Showrunner Reserve Share (%)</span>
 					<div class="range-row">
-						<input type="range" min="0" max="30" step="1" bind:value={curatorReservePercent} onchange={saveSettings} />
+						<input
+							type="range"
+							min="0"
+							max="30"
+							step="1"
+							bind:value={curatorReservePercent}
+							onchange={saveSettings}
+						/>
 						<span class="range-val mono">{curatorReservePercent}%</span>
 					</div>
 				</div>
 
 				<label class="toggle-row">
 					<div class="toggle-info">
-						<span class="toggle-label">Auto-Publish to RIC on 1-Click Package</span>
-						<span class="toggle-sub">Mint W3C DID document and register signed publication receipt directly with the Registry Gateway.</span>
+						<span class="toggle-label">Auto-Publish to RIC on 1-Click Package (Unavailable)</span>
+						<span class="toggle-sub"
+							>Registry publication remains locked until a verified Registry roundtrip is bound.</span
+						>
 					</div>
-					<input type="checkbox" bind:checked={autoPublishRic} onchange={saveSettings} />
+					<input type="checkbox" bind:checked={autoPublishRic} disabled />
 				</label>
 			</div>
 		</section>
@@ -596,7 +689,7 @@
 		color: var(--color-text-muted);
 	}
 
-	input[type="checkbox"] {
+	input[type='checkbox'] {
 		width: 18px;
 		height: 18px;
 		accent-color: var(--color-accent-interactive);
@@ -615,7 +708,8 @@
 		color: var(--color-text-muted);
 	}
 
-	.settings-select, .settings-input {
+	.settings-select,
+	.settings-input {
 		background: var(--color-surface-inset);
 		border: 1px solid var(--color-border-subtle);
 		color: var(--color-text-primary);
@@ -625,7 +719,8 @@
 		outline: none;
 	}
 
-	.settings-select:focus, .settings-input:focus {
+	.settings-select:focus,
+	.settings-input:focus {
 		border-color: var(--color-accent-interactive);
 	}
 
@@ -682,9 +777,18 @@
 		text-transform: uppercase;
 	}
 
-	.badge-mini.green { background: var(--color-status-ok-soft); color: var(--color-status-ok); }
-	.badge-mini.cyan { background: var(--color-accent-interactive-soft); color: var(--color-accent-interactive); }
-	.badge-mini.gray { background: var(--color-surface-raised); color: var(--color-text-muted); }
+	.badge-mini.green {
+		background: var(--color-status-ok-soft);
+		color: var(--color-status-ok);
+	}
+	.badge-mini.cyan {
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
+	}
+	.badge-mini.gray {
+		background: var(--color-surface-raised);
+		color: var(--color-text-muted);
+	}
 
 	.range-row {
 		display: flex;
@@ -692,7 +796,7 @@
 		gap: 12px;
 	}
 
-	input[type="range"] {
+	input[type='range'] {
 		flex: 1;
 		accent-color: var(--color-accent-interactive);
 	}
