@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import {
@@ -288,11 +288,11 @@
 	onMount(() => {
 		readSplitPreferences();
 		window.addEventListener('showrunner-settings-updated', handleSettingsUpdated);
-	});
 
-	onDestroy(() => {
-		if (toastTimer) clearTimeout(toastTimer);
-		window.removeEventListener('showrunner-settings-updated', handleSettingsUpdated);
+		return () => {
+			if (toastTimer) clearTimeout(toastTimer);
+			window.removeEventListener('showrunner-settings-updated', handleSettingsUpdated);
+		};
 	});
 </script>
 
