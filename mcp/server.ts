@@ -64,6 +64,7 @@ const application = createMediaStudioMcpApplication({
 	store,
 	sourceSha,
 	tenantRef,
+	sourceRoots,
 	...(showrunnerIdentity ? { showrunnerIdentity } : {}),
 	...(sourceRoots.length > 0
 		? {

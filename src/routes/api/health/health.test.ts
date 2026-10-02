@@ -42,6 +42,23 @@ describe('health endpoint', () => {
 		});
 	});
 
+	it('uses the configured local source instead of Miniflare development metadata', async () => {
+		const sourceSha = 'e'.repeat(40);
+		const response = await GET({
+			request: new Request('http://127.0.0.1:5176/api/health'),
+			locals: { requestId: 'local-source' },
+			platform: {
+				env: {
+					MEDIA_STUDIO_RUNTIME: 'local',
+					MEDIA_STUDIO_SOURCE_SHA: sourceSha,
+					CF_VERSION_METADATA: { id: 'random-development-version' }
+				}
+			}
+		} as never);
+		const body = await response.json();
+		expect(body.data).toMatchObject({ version: 'local', sourceSha, sourceStatus: 'verified' });
+	});
+
 	it('fails source verification when a stale configured SHA conflicts with the deployment tag', async () => {
 		const response = await GET({
 			request: new Request('https://studio-dev.musicvideoshow.ai/api/health'),

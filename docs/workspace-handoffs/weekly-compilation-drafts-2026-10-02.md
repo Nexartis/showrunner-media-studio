@@ -19,13 +19,16 @@ The desktop proxy permits loopback-only live-update sockets and relays Vite HMR 
 - The weekly-draft browser test passed on desktop and mobile layouts, loading actual persisted weekly drafts rather than substituting demo media.
 - Native QA saved a reversed first pair as revision 2 and reopened it. Restoring the original order exposed the old unique-content constraint; migration 9 permits equal content at a new revision while retaining immutable spec IDs and foreign-key targets.
 - The real database was backed up before migration. All 42 existing spec records compared byte-for-byte equal afterward; foreign-key check had no violations. Draft 1 then saved and reopened as revision 3 with original SHA-256 `2f7c6000bd3a92ff4c4f96abd34ed63907ddfdaa87740854269795a03e7feff8`. All eight holds persisted; other weekly drafts were untouched.
-- MCP application-level lifecycle tests passed. Clean-HEAD stdio qualification is a separate check, not asserted by this initial handoff.
+- MCP application-level lifecycle tests passed. Clean-HEAD stdio qualification found the entry point omitted the configured intake roots when constructing the draft service; the entry point now passes the same roots to both editing and rendering. Transport requalification is a separate check, not asserted by this initial handoff.
+- Native source video playback was visually verified. Health reporting now distinguishes explicit local runtime source configuration from random Miniflare development version metadata; deployed Worker tag verification remains strict.
 
 ## Broadcast holds remain explicit
 
 Existing branded sources are preserved, not asserted to match the approved finishing treatment. Three originals still require branding/labeling inside AIMVS Media Studio. Creator/social/title evidence and exact-format clearance remain held across all 41 videos. In particular, the existing branded copy of **The Blessing Goes with You** burns **The Long Ripening**; its original is selected instead and remains finishing-held. No rights approval, registry clearance, master export or publication was performed.
 
 The week's source inventory and custody/evidence reports are local operator media under `Downloads/This Weeks Show`, outside this source repository. No creator personal data or media payload is checked into the repair PR.
+
+Identity-provider gap is separate from editing persistence: `src/routes/+layout.server.ts` requests `locals.platformServices.showrunnerIdentityBinding.resolveBinding`, but the inspected local/cloud provider construction in `src/hooks.server.ts` and `src/lib/server/platform-service-adapters.ts` supplies no such resolver. The existing path fails closed. No operational alternate membership binding was found in this checkout; environment labels and a successful local save are not OCME identity or Avatar acceptance evidence. This repair does not fabricate that provider or clear the resulting identity/registry holds.
 
 ## Authority and recovery
 
