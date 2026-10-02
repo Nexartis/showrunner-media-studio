@@ -750,12 +750,29 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		projectId: string;
 		schema: string;
 		spec: unknown;
+		expectedRevision?: number;
+		replayIfUnchanged?: boolean;
 	}): ImmutableSpecRecord {
 		const id = input.id ?? this.idFactory();
 		const json = canonicalJson(input.spec);
 		const digest = sha256(json);
 		return this.database
 			.transaction(() => {
+				const latest = this.getLatestSpec(input.projectId);
+				const currentRevision = latest?.revision ?? 0;
+				if (
+					input.expectedRevision !== undefined &&
+					(!Number.isSafeInteger(input.expectedRevision) ||
+						input.expectedRevision < 0 ||
+						input.expectedRevision > currentRevision)
+				) {
+					throw new ControlPlaneConflictError('expected_project_revision_mismatch');
+				}
+				if (input.replayIfUnchanged && latest?.sha256 === digest && latest.schema === input.schema)
+					return latest;
+				if (input.expectedRevision !== undefined && input.expectedRevision !== currentRevision) {
+					throw new ControlPlaneConflictError('expected_project_revision_mismatch');
+				}
 				const revision =
 					(this.database
 						.prepare<[string], { revision: number | null }>(
@@ -783,6 +800,18 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 			)
 			.get(projectId);
 		return row ? specFromRow(row) : undefined;
+	}
+
+	listLatestSpecs(tenantRef: string, schema: string): ImmutableSpecRecord[] {
+		return this.database
+			.prepare<[string, string], SpecRow>(
+				`SELECT s.* FROM project_specs s JOIN projects p ON p.id = s.project_id
+			 WHERE p.tenant_ref = ? AND s.schema_name = ? AND s.revision =
+			 (SELECT MAX(revision) FROM project_specs WHERE project_id = s.project_id)
+			 ORDER BY s.created_at DESC, s.project_id`
+			)
+			.all(tenantRef, schema)
+			.map(specFromRow);
 	}
 
 	createJob(input: {

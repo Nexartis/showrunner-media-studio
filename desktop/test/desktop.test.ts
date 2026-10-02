@@ -74,6 +74,27 @@ Deno.test("desktop server returns 503 JSON for /api requests when backend is off
   assertEquals(data.error, "studio_backend_offline");
 });
 
+Deno.test("desktop proxy permits loopback HMR sockets without permitting arbitrary remote sockets", async () => {
+  const server = Deno.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    onListen: () => {},
+  }, () => new Response("local studio"));
+  try {
+    const handler = createDesktopHandler({
+      studioOrigin: `http://127.0.0.1:${server.addr.port}`,
+    });
+    const response = await handler(new Request("http://127.0.0.1:5180/"));
+    const policy = response.headers.get("content-security-policy")!;
+    assert(policy.includes("ws://127.0.0.1:*"));
+    assert(policy.includes("ws://localhost:*"));
+    assert(!policy.includes("ws://*"));
+    await response.text();
+  } finally {
+    await server.shutdown();
+  }
+});
+
 Deno.test("desktop server handles showrunner:// and aimvs:// protocol deep links", async () => {
   const handler = createDesktopHandler({
     studioOrigin: "http://127.0.0.1:5173",
@@ -85,6 +106,75 @@ Deno.test("desktop server handles showrunner:// and aimvs:// protocol deep links
   const loc = res.headers.get("location");
   assert(loc !== null);
   assert(loc?.includes("station=compilation"));
+});
+
+Deno.test("desktop proxy relays local HMR messages in both directions", async () => {
+  const upstreamSockets: WebSocket[] = [];
+  const studio = Deno.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    onListen: () => {},
+  }, (req) => {
+    const { socket, response } = Deno.upgradeWebSocket(req, {
+      protocol: "vite-hmr",
+    });
+    upstreamSockets.push(socket);
+    socket.onmessage = (event) => socket.send(`echo:${event.data}`);
+    return response;
+  });
+  const desktop = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen: () => {} },
+    createDesktopHandler({
+      studioOrigin: `http://127.0.0.1:${studio.addr.port}`,
+    }),
+  );
+  const client = new WebSocket(
+    `ws://127.0.0.1:${desktop.addr.port}/?token=test`,
+    "vite-hmr",
+  );
+  try {
+    const result = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("HMR relay timed out")),
+        3000,
+      );
+      client.onopen = () => client.send("saved-draft-remains-open");
+      client.onmessage = (event) => {
+        clearTimeout(timer);
+        resolve(event.data);
+      };
+      client.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error("HMR relay failed"));
+      };
+    });
+    assertEquals(result, "echo:saved-draft-remains-open");
+  } finally {
+    const closed = new Promise<void>((resolve) => {
+      client.onclose = () => resolve();
+    });
+    client.close();
+    await closed;
+    for (const socket of upstreamSockets) socket.close();
+    await desktop.shutdown();
+    await studio.shutdown();
+  }
+});
+
+Deno.test("desktop proxy refuses unrecognized socket protocols and non-loopback upstreams", async () => {
+  for (const studioOrigin of ["http://127.0.0.1:5173", "https://example.com"]) {
+    const response = await createDesktopHandler({ studioOrigin })(
+      new Request("http://127.0.0.1:5180/", {
+        headers: {
+          upgrade: "websocket",
+          "sec-websocket-protocol": studioOrigin.includes("example")
+            ? "vite-hmr"
+            : "arbitrary",
+        },
+      }),
+    );
+    assertEquals(response.status, 403);
+  }
 });
 
 Deno.test("desktop server serves static assets directly from workspaceRoot", async () => {
@@ -310,7 +400,10 @@ Deno.test("executeNativeCompilation validates 9:16 vertical social re-framing an
       { outputRoots: [outputRoot], sourceRoots: [sourceRoot] },
     );
     assertEquals(res.ok, false);
-    assertEquals(res.error, `segment_file_not_found: ${sourceRoot}/missing.mp4`);
+    assertEquals(
+      res.error,
+      `segment_file_not_found: ${sourceRoot}/missing.mp4`,
+    );
   } finally {
     await Deno.remove(temp, { recursive: true });
   }

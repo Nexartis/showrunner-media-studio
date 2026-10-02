@@ -18,26 +18,18 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 		await expect(page.locator('.kpi-card', { hasText: 'SUBMISSIONS' })).toBeVisible();
 		await expect(page.locator('.kpi-card', { hasText: 'PENDING REVIEW' })).toBeVisible();
 		await expect(page.locator('.kpi-card', { hasText: 'DOWNLOAD QUEUE' })).toBeVisible();
-		await expect(page.locator('.kpi-card', { hasText: 'SPLIT SHEETS' })).toContainText('100%');
+		await expect(page.locator('.kpi-card', { hasText: 'SPLIT SHEETS' })).toContainText('LOCKED');
+		await expect(page.locator('.kpi-card', { hasText: 'SPLIT SHEETS' })).toContainText(
+			'Awaiting OCME identity evidence'
+		);
 		await expect(page.locator('.kpi-card', { hasText: 'TEAM CAPACITY' })).toBeVisible();
 
-		// 3. 1-Click Smart Mode Selector
-		const primeMode = page.locator('.mode-chip', { hasText: 'Prime' });
-		const teaserMode = page.locator('.mode-chip', { hasText: 'Teaser' });
-		const ambientMode = page.locator('.mode-chip', { hasText: 'Ambient' });
-		const showcaseMode = page.locator('.mode-chip', { hasText: 'Showcase' });
-
-		await expect(primeMode).toBeVisible();
-		await expect(primeMode).toHaveClass(/active/);
-		await expect(teaserMode).toBeVisible();
-		await expect(ambientMode).toBeVisible();
-		await expect(showcaseMode).toBeVisible();
-
-		await teaserMode.click();
-		await expect(teaserMode).toHaveClass(/active/);
-
-		const oneClickBtn = page.getByRole('button', { name: /1-Click Package & Publish/ });
-		await expect(oneClickBtn).toBeVisible();
+		// 3. Real compilation workflow entry point — no simulated packaging claim
+		await expect(page.locator('.one-click-bar')).toContainText('REAL OPERATOR WORKFLOW');
+		await expect(
+			page.getByRole('button', { name: /Open Real Compilation Workstation/ })
+		).toBeVisible();
+		await expect(page.getByRole('button', { name: /1-Click Package & Publish/ })).toHaveCount(0);
 
 		// 4. Submissions filtering & search
 		const searchInput = page.locator('input[placeholder*="Search by title"]');
@@ -58,10 +50,13 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 		await dlTabBtn.click();
 		await expect(page.locator('.downloads-list')).toBeVisible();
 
-		// 7. Split Sheets Tab & 100% Balanced Proof
+		// 7. Split Sheets remain locked until authoritative identity evidence exists
 		const splitsTabBtn = page.locator('.showrunner-tabs .tab-btn', { hasText: 'Split Sheets' });
 		await splitsTabBtn.click();
-		await expect(page.locator('.panel-section')).toContainText('100%');
+		await expect(page.locator('.panel-section')).toContainText('LOCKED');
+		await expect(page.locator('.panel-section')).toContainText(
+			'Resolve authoritative OCME Showrunner and Creator identity bindings'
+		);
 
 		// 8. Ingest Tab
 		const ingestTabBtn = page.locator('.showrunner-tabs .tab-btn', { hasText: 'Intake' });

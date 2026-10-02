@@ -185,11 +185,14 @@ export interface ControlPlaneStore {
 		created: boolean;
 	};
 	getProject(projectId: string): ProjectRecord | undefined;
+	listLatestSpecs(tenantRef: string, schema: string): ImmutableSpecRecord[];
 	appendImmutableSpec(input: {
 		id?: string;
 		projectId: string;
 		schema: string;
 		spec: unknown;
+		expectedRevision?: number;
+		replayIfUnchanged?: boolean;
 	}): ImmutableSpecRecord;
 	getLatestSpec(projectId: string): ImmutableSpecRecord | undefined;
 	createJob(input: {

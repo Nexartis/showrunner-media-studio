@@ -239,12 +239,33 @@ for (const spec of COMPILATION_SPECS) {
 	const artifact = await renderer.render(plan);
 	const elapsed = ((performance.now() - t0) / 1000).toFixed(2);
 
-	// Compute split sheets
-	const splitSheet = computeCompilationSplitSheet(segments, {
-		showrunnerName: 'The Showrunner',
-		showrunnerFeePercent: 10,
-		mode: 'pro-rata'
-	});
+	// Compute split sheets. The fail-closed contract requires an authoritative
+	// OCME Showrunner membership binding plus verified per-creator identity
+	// evidence. This offline demo has neither and must not fabricate one, so a
+	// missing binding is reported and skipped rather than thrown.
+	let splitSheet = null;
+	try {
+		splitSheet = computeCompilationSplitSheet(
+			segments.map((segment) => ({
+				creatorDid: segment.creatorDid,
+				durationSeconds: segment.durationSeconds,
+				title: segment.title
+			})),
+			{ showrunnerFeePercent: 10, mode: 'pro-rata' }
+		);
+	} catch (error) {
+		if (
+			error?.code === 'showrunner_identity_required' ||
+			error?.code === 'creator_identity_required' ||
+			error?.code === 'creator_identity_unverified'
+		) {
+			console.log(
+				`  Split Sheet: skipped — ${error.code} (verified OCME identity binding required; fail-closed)`
+			);
+		} else {
+			throw error;
+		}
+	}
 
 	const didDocs = mintCompilationDidDocuments(spec.id, spec.title, {
 		sha256: artifact.sha256
@@ -257,7 +278,9 @@ for (const spec of COMPILATION_SPECS) {
 	);
 	console.log(`  SHA-256: ${artifact.sha256}`);
 	console.log(`  Duration: ${totalDurationSeconds}s`);
-	console.log(`  Split Sheet: 100% Balanced across ${splitSheet.allocations.length} participants`);
+	if (splitSheet) {
+		console.log(`  Split Sheet: 100% Balanced across ${splitSheet.allocations.length} participants`);
+	}
 	console.log(`  Content DID: ${didDocs.status}`);
 
 	results.push({

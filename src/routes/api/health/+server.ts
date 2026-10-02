@@ -40,9 +40,16 @@ export const GET: RequestHandler = ({ locals, request, platform }) => {
 			? runtime.MEDIA_STUDIO_SIDECAR_NONCE
 			: undefined;
 	const supplied = request.headers.get('x-sidecar-nonce');
+	const hostname = new URL(request.url).hostname;
+	const localRequest = ['127.0.0.1', 'localhost', '[::1]'].includes(hostname);
 	const sourceVersion = resolveSourceVersion({
 		configuredSourceSha: runtime.MEDIA_STUDIO_SOURCE_SHA,
-		cloudflareVersion: platform?.env?.CF_VERSION_METADATA
+		// Local Vite uses Miniflare bindings too, but its random development
+		// metadata is not a deployed Worker version and has no source tag.
+		cloudflareVersion:
+			runtime.MEDIA_STUDIO_RUNTIME === 'local' && localRequest
+				? undefined
+				: platform?.env?.CF_VERSION_METADATA
 	});
 	return apiOk(
 		{

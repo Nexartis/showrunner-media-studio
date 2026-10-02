@@ -81,6 +81,28 @@ export function createMediaStudioMcpServer(options: {
 	};
 	const tools = [
 		defineTool(
+			'media_compilation_draft_list',
+			'List saved editable compilation drafts in the process-bound tenant. This is not broadcast approval.',
+			z.object({}),
+			() => options.application.mediaCompilationDraftList()
+		),
+		defineTool(
+			'media_compilation_draft_get',
+			'Read one canonical immutable draft revision, credits, source references and review holds.',
+			z.object({ projectId: z.string().min(1).max(200) }),
+			(input) => options.application.mediaCompilationDraftGet(input)
+		),
+		defineTool(
+			'media_compilation_draft_save',
+			'Save draft edits with atomic revision fencing. Preserves custody and review holds; does not render, approve or publish.',
+			z.object({
+				projectId: z.string().min(1).max(200),
+				expectedRevision: z.number().int().nonnegative(),
+				draft: z.unknown()
+			}),
+			(input) => options.application.mediaCompilationDraftSave(input)
+		),
+		defineTool(
 			'media_capabilities_get',
 			'Return installed Media Studio production adapters, locks, and the exact source commit. Never returns secrets.',
 			z.object({}),
@@ -267,7 +289,7 @@ export function createMediaStudioMcpServer(options: {
 						z.object({
 							creatorDid: z.string().optional(),
 							creatorName: z.string().optional(),
-							creatorEmail: z.string().optional(),
+							creatorEmail: z.string().min(3).max(320),
 							durationSeconds: z.number().positive(),
 							title: z.string().optional()
 						})

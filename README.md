@@ -43,6 +43,13 @@ locked. `MEDIA_STUDIO_ARTIFACT_ROOT`, `MEDIA_STUDIO_FFMPEG_PATH`, and
 `MEDIA_STUDIO_COMPILATION_FONT_FILE` may override the managed artifact folder,
 FFmpeg binary, and bundled Inter label font.
 
+Split-sheet and one-click package tools are identity-locked until the server is
+given an authoritative OCME Showrunner membership binding for the authenticated
+actor and tenant. Environment variables and local sidecar declarations are not
+accepted as identity evidence. Creator email and DID text entered by an operator
+remain unverified declarations until a Registry binding is returned. Missing or
+mismatched evidence refuses calculation instead of inventing an identity.
+
 The composition tool accepts ordered media segments, optional title/byline
 labels, and an optional transition choice for each boundary. It returns the
 immutable artifact digest and replays the same artifact for the same identity.

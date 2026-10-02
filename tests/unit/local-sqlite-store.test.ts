@@ -87,7 +87,7 @@ describe('local SQLite control plane', () => {
 			store.database
 				.prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM schema_migrations')
 				.get()?.count
-		).toBe(8);
+		).toBe(SQLITE_MIGRATIONS.length);
 		expect(
 			store.database
 				.prepare<[], { count: number }>(
@@ -101,7 +101,7 @@ describe('local SQLite control plane', () => {
 			reopened.database
 				.prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM schema_migrations')
 				.get()?.count
-		).toBe(8);
+		).toBe(SQLITE_MIGRATIONS.length);
 		reopened.close();
 	});
 
@@ -177,7 +177,7 @@ CREATE TABLE schema_migrations (
 			upgraded.database
 				.prepare<[], { count: number }>('SELECT COUNT(*) AS count FROM schema_migrations')
 				.get()?.count
-		).toBe(8);
+		).toBe(SQLITE_MIGRATIONS.length);
 		expect(
 			upgraded.database
 				.prepare<[string], { sha256: string; media_type: string }>(
@@ -197,6 +197,50 @@ CREATE TABLE schema_migrations (
 				.prepare("UPDATE fixture_media_artifacts SET media_type = 'video/quicktime' WHERE id = ?")
 				.run('artifact-v7')
 		).toThrow(/fixture media artifacts are immutable/);
+		upgraded.close();
+	});
+
+	it('upgrades populated v8 spec history while preserving job references and immutable rows', () => {
+		const root = mkdtempSync(join(tmpdir(), 'media-studio-sqlite-v8-'));
+		roots.push(root);
+		const path = join(root, 'control-plane.db');
+		const database = new Database(path);
+		database.exec(
+			'CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL) STRICT'
+		);
+		for (const migration of SQLITE_MIGRATIONS.filter((candidate) => candidate.version <= 8)) {
+			database.exec(migration.sql);
+			database
+				.prepare('INSERT INTO schema_migrations VALUES (?, ?, ?)')
+				.run(migration.version, migration.name, 'before');
+		}
+		database
+			.prepare('INSERT INTO projects VALUES (?, ?, ?, ?, ?)')
+			.run('project-v8', 'local', 'Before', 'before', 'before');
+		database
+			.prepare('INSERT INTO project_specs VALUES (?, ?, ?, ?, ?, ?, ?)')
+			.run('spec-v8', 'project-v8', 1, 'draft/v1', '{"title":"Before"}', digest, 'before');
+		database
+			.prepare(
+				'INSERT INTO generation_jobs(id, project_id, spec_id, state, state_revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+			)
+			.run('job-v8', 'project-v8', 'spec-v8', 'queued', 0, 'before', 'before');
+		const original = database.prepare('SELECT * FROM project_specs').get();
+		database.close();
+		const upgraded = createLocalSqliteControlPlaneStore({ path });
+		expect(upgraded.database.prepare('SELECT * FROM project_specs').get()).toEqual(original);
+		expect(
+			upgraded.database.prepare('SELECT spec_id FROM generation_jobs WHERE id = ?').get('job-v8')
+		).toEqual({ spec_id: 'spec-v8' });
+		expect(upgraded.database.pragma('foreign_key_check')).toEqual([]);
+		expect(() =>
+			upgraded.database.prepare('DELETE FROM project_specs WHERE id = ?').run('spec-v8')
+		).toThrow('project specs are immutable');
+		expect(() =>
+			upgraded.database
+				.prepare('UPDATE project_specs SET revision = 99 WHERE id = ?')
+				.run('spec-v8')
+		).toThrow('project specs are immutable');
 		upgraded.close();
 	});
 

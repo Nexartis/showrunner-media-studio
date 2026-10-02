@@ -23,22 +23,18 @@
 		...restProps
 	}: Props = $props();
 
-	const baseStyles = `inline-flex items-center justify-center gap-2 font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:opacity-50 disabled:cursor-not-allowed`;
+	const baseStyles = 'studio-button';
 	const variantStyles: Record<Variant, string> = {
-		primary:
-			'bg-linear-to-r from-indigo-600 to-purple-600 text-white hover:shadow-lg hover:-translate-y-0.5 active:scale-[0.98]',
-		secondary:
-			'bg-zinc-800 text-zinc-300 border border-zinc-700 hover:bg-zinc-700 hover:text-white active:scale-[0.98]',
-		ghost: 'bg-transparent text-zinc-400 hover:bg-zinc-800 hover:text-white active:scale-[0.98]',
-		danger:
-			'bg-red-500/15 text-red-400 border border-red-500/30 hover:bg-red-500/25 active:scale-[0.98]',
-		success:
-			'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25 active:scale-[0.98]'
+		primary: 'primary',
+		secondary: 'secondary',
+		ghost: 'ghost',
+		danger: 'danger',
+		success: 'success'
 	};
 	const sizeStyles: Record<Size, string> = {
-		sm: 'px-3 py-1.5 text-xs rounded-lg',
-		md: 'px-4 py-2 text-sm rounded-xl',
-		lg: 'px-6 py-3 text-base rounded-2xl'
+		sm: 'sm',
+		md: 'md',
+		lg: 'lg'
 	};
 </script>
 
@@ -47,6 +43,64 @@
 	disabled={disabled || loading}
 	{...restProps}
 >
-	{#if loading}<span class="animate-spin" aria-hidden="true">⏳</span>{/if}
+	{#if loading}<span aria-hidden="true">…</span>{/if}
 	{@render children()}
 </button>
+
+<style>
+	.studio-button {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.5rem;
+		min-height: 44px;
+		padding: 0.5rem 1rem;
+		font-weight: var(--weight-medium);
+		font-size: var(--text-sm);
+		border: 1px solid transparent;
+		border-radius: var(--radius-md);
+		cursor: pointer;
+	}
+	.primary {
+		background: var(--color-accent-interactive);
+		color: var(--color-text-inverse);
+	}
+	.secondary {
+		background: var(--color-surface-raised);
+		color: var(--color-text-secondary);
+		border-color: var(--color-border-strong);
+	}
+	.ghost {
+		background: transparent;
+		color: var(--color-text-secondary);
+	}
+	.danger {
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
+		border-color: var(--color-status-danger-border);
+	}
+	.success {
+		background: var(--color-status-ok-soft);
+		color: var(--color-status-ok);
+		border-color: var(--color-status-ok-border);
+	}
+	.sm {
+		padding-inline: 0.75rem;
+		font-size: var(--text-xs);
+	}
+	.lg {
+		padding: 0.75rem 1.5rem;
+		font-size: var(--text-base);
+	}
+	button:hover:not(:disabled) {
+		filter: brightness(1.12);
+	}
+	button:disabled {
+		opacity: 0.5;
+		cursor: not-allowed;
+	}
+	button:focus-visible {
+		outline: var(--focus-ring-width) solid var(--focus-ring-color);
+		outline-offset: var(--focus-ring-offset);
+	}
+</style>

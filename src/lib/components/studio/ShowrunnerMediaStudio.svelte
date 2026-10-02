@@ -30,7 +30,6 @@
 	interface StationDef {
 		id: ShowrunnerStation;
 		label: string;
-		glyph: string;
 		title: string;
 		hotkey: string;
 	}
@@ -44,70 +43,60 @@
 		{
 			id: 'command',
 			label: 'Command',
-			glyph: '🛰️',
 			title: 'Showrunner Command Hub & Submissions',
 			hotkey: 'Alt+1'
 		},
 		{
 			id: 'compilation',
 			label: 'Compilation NLE',
-			glyph: '🎬',
 			title: 'Multi-Track NLE Compilation Timeline & Canvas',
 			hotkey: 'Alt+2'
 		},
 		{
 			id: 'studio',
 			label: 'Clip Studio',
-			glyph: '🎛️',
 			title: 'Clip Generator & Creative Brief Production Studio',
 			hotkey: 'Alt+3'
 		},
 		{
 			id: 'intake',
 			label: 'Intake & QC',
-			glyph: '📥',
 			title: 'Media Intake & Technical ffprobe QC',
 			hotkey: 'Alt+4'
 		},
 		{
 			id: 'downloads',
 			label: 'Downloads',
-			glyph: '⬇️',
 			title: 'Durable Download Queue & Metadata Packages',
 			hotkey: 'Alt+5'
 		},
 		{
 			id: 'team',
 			label: 'Team',
-			glyph: '👥',
 			title: 'Producer Team & Review Workload Balancing',
 			hotkey: 'Alt+6'
 		},
 		{
 			id: 'splitsheets',
 			label: 'Split Sheets',
-			glyph: '⚖️',
 			title: 'Automated W3C did:webvh Royalty Split Sheets',
 			hotkey: 'Alt+7'
 		},
 		{
 			id: 'review',
 			label: 'Review Queue',
-			glyph: '📋',
 			title: 'Durable Rights & Quality Review Queue',
 			hotkey: 'Alt+8'
 		},
 		{
 			id: 'roadmap',
 			label: 'Roadmap',
-			glyph: '🗺️',
 			title: 'Engineering & Product Roadmap Review Board (Horizons 1–4)',
 			hotkey: 'Alt+9'
 		},
 		{
 			id: 'settings',
 			label: 'Settings',
-			glyph: '⚙️',
 			title: 'Operator Preferences & macOS Desktop Levers',
 			hotkey: 'Alt+0'
 		}
@@ -122,6 +111,23 @@
 	}
 
 	let currentStation = $state<ShowrunnerStation>('command');
+	let compilationDraftState = $state({ dirty: false, busy: false });
+	let stationNotice = $state('');
+	let admittedUrl = '';
+	function admitStation(station: ShowrunnerStation): boolean {
+		if (currentStation !== 'compilation' || station === 'compilation') return true;
+		if (compilationDraftState.busy) {
+			stationNotice = 'Wait for the draft operation to finish before changing stations.';
+			return false;
+		}
+		if (compilationDraftState.dirty && !window.confirm('Leave with unsaved draft edits?')) {
+			stationNotice = 'Stayed on the compilation. Your unsaved edits are preserved.';
+			return false;
+		}
+		compilationDraftState = { dirty: false, busy: false };
+		stationNotice = '';
+		return true;
+	}
 
 	/**
 	 * Local runtime health. Rendered as the header status cluster, so it must
@@ -139,10 +145,10 @@
 	let health = $state<RuntimeHealth>({ state: 'checking' });
 
 	const HEALTH_LABEL: Record<RuntimeHealth['state'], string> = {
-		checking: 'CHECKING RUNTIME',
-		ok: 'LOCAL-FIRST ONLINE',
-		degraded: 'RUNTIME DEGRADED',
-		offline: 'RUNTIME OFFLINE'
+		checking: 'Checking runtime',
+		ok: 'Runtime checked',
+		degraded: 'Runtime needs attention',
+		offline: 'Runtime unavailable'
 	};
 
 	let accelerationLabel = $derived.by(() => {
@@ -177,6 +183,10 @@
 					};
 				};
 			};
+			if (!body.data || typeof body.data.runtime !== 'string' || !body.data.checkedAt) {
+				health = { state: 'degraded' };
+				return;
+			}
 			health = {
 				state: 'ok',
 				runtime: body.data?.runtime,
@@ -213,6 +223,15 @@
 
 	function syncFromUrl(): void {
 		const fromUrl = readStationFromUrl();
+		const requested =
+			fromUrl ??
+			(typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('project')
+				? 'studio'
+				: initialStation);
+		if (!admitStation(requested)) {
+			if (admittedUrl) window.history.replaceState(window.history.state, '', admittedUrl);
+			return;
+		}
 		if (fromUrl) {
 			currentStation = fromUrl;
 		} else if (
@@ -223,9 +242,11 @@
 		} else {
 			currentStation = isValidStation(initialStation) ? initialStation : 'command';
 		}
+		if (typeof window !== 'undefined') admittedUrl = window.location.href;
 	}
 
 	function handleGlobalKeys(event: KeyboardEvent): void {
+		if (document.querySelector('dialog[open]')) return;
 		const target = event.target as HTMLElement | null;
 		if (
 			target instanceof HTMLInputElement ||
@@ -268,6 +289,7 @@
 	 * gestures walk the stations they actually visited.
 	 */
 	function setStation(station: ShowrunnerStation): void {
+		if (!admitStation(station)) return;
 		currentStation = station;
 		if (typeof window === 'undefined') return;
 		const url = new URL(window.location.href);
@@ -277,6 +299,7 @@
 			url.searchParams.set('station', station);
 		}
 		window.history.pushState({ station }, '', url.toString());
+		admittedUrl = url.toString();
 	}
 </script>
 
@@ -297,10 +320,8 @@
 				</div>
 				<div class="brand-text">
 					<div class="brand-headline">
-						<span class="brand-title">SHOWRUNNER MEDIA STUDIO</span>
-						<span class="brand-badge">DESKTOP WORKSTATION</span>
+						<span class="brand-title">Media Studio</span>
 					</div>
-					<span class="brand-sub">THE AI MUSIC VIDEO SHOW · BROADCAST MASTER ENGINE</span>
 				</div>
 			</a>
 		</div>
@@ -314,10 +335,10 @@
 					class:active={currentStation === station.id}
 					aria-current={currentStation === station.id ? 'page' : undefined}
 					aria-keyshortcuts={station.hotkey}
+					aria-label={station.label}
 					onclick={() => setStation(station.id)}
 					title={`${station.title} (${station.hotkey})`}
 				>
-					<span class="btn-icon" aria-hidden="true">{station.glyph}</span>
 					<span class="btn-text">{station.label}</span>
 				</button>
 			{/each}
@@ -330,16 +351,20 @@
 					<span class="pulse-dot" aria-hidden="true"></span>
 					{HEALTH_LABEL[health.state]}
 				</span>
-				<span
-					class="hardware-pill"
-					class:unknown={health.hardwareAcceleration !== 'videotoolbox'}
-					title={accelerationLabel.title}
-				>
-					{accelerationLabel.text}
-				</span>
+				<details class="runtime-details">
+					<summary>Runtime</summary><span
+						class="hardware-pill"
+						class:unknown={health.hardwareAcceleration !== 'videotoolbox'}
+						title={accelerationLabel.title}
+					>
+						{accelerationLabel.text}
+					</span>
+					<p>Last checked: {health.checkedAt ?? 'Not yet reported'}</p>
+				</details>
 			</div>
 		</div>
 	</header>
+	{#if stationNotice}<p class="station-notice" role="status">{stationNotice}</p>{/if}
 
 	<!-- Master Viewport Area -->
 	<main class="master-viewport">
@@ -351,6 +376,7 @@
 			/>
 		{:else if currentStation === 'compilation'}
 			<CompilationWorkspace
+				onDraftStateChange={(state) => (compilationDraftState = state)}
 				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
 				embedded={true}
 			/>
@@ -400,6 +426,13 @@
 </div>
 
 <style>
+	.station-notice {
+		margin: 0;
+		padding: 0.5rem 1rem;
+		color: var(--color-status-warn);
+		background: var(--color-status-warn-soft);
+		font-size: var(--text-sm);
+	}
 	/* Palette is token-only. `scripts/design-token-gate.mjs` pins raw-hex debt. */
 	.showrunner-media-studio-app {
 		display: flex;
@@ -442,11 +475,10 @@
 		height: 34px;
 		flex-shrink: 0;
 		border-radius: var(--radius-lg);
-		background: linear-gradient(135deg, var(--color-accent-portfolio), var(--color-brand-primary));
+		background: var(--color-surface-card);
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		box-shadow: var(--shadow-sm);
 		overflow: hidden;
 	}
 
@@ -477,27 +509,6 @@
 		white-space: nowrap;
 	}
 
-	.brand-badge {
-		font-size: var(--text-2xs);
-		font-weight: var(--weight-bold);
-		background: var(--color-accent-interactive-soft);
-		color: var(--color-accent-interactive);
-		padding: 1px 6px;
-		border-radius: var(--radius-sm);
-		letter-spacing: var(--tracking-wide);
-		white-space: nowrap;
-	}
-
-	.brand-sub {
-		font-size: var(--text-2xs);
-		font-weight: var(--weight-semibold);
-		color: var(--color-text-faint);
-		letter-spacing: var(--tracking-wide);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-
 	/* Master Station Switcher */
 	.master-station-nav {
 		display: flex;
@@ -516,6 +527,7 @@
 	}
 
 	.station-nav-btn {
+		min-height: 44px;
 		display: flex;
 		align-items: center;
 		gap: 6px;
@@ -525,7 +537,7 @@
 		font-family: var(--font-sans);
 		font-size: var(--text-xs);
 		font-weight: var(--weight-semibold);
-		padding: 6px 12px;
+		padding: 6px 10px;
 		border-radius: var(--radius-md);
 		cursor: pointer;
 		white-space: nowrap;
@@ -553,8 +565,24 @@
 		border-color: var(--color-accent-interactive-border);
 	}
 
-	.btn-icon {
-		font-size: var(--text-sm);
+	.runtime-details {
+		position: relative;
+		font-size: var(--text-xs);
+	}
+	.runtime-details summary {
+		cursor: pointer;
+		min-height: 44px;
+		display: flex;
+		align-items: center;
+		color: var(--color-text-secondary);
+	}
+	.runtime-details[open] {
+		padding: 0.5rem;
+		background: var(--color-surface-card);
+	}
+	.runtime-details p {
+		margin: 0.5rem 0 0;
+		font-size: var(--text-xs);
 	}
 
 	/* System Status Cluster */
@@ -614,8 +642,6 @@
 		height: 6px;
 		border-radius: var(--radius-full);
 		background: var(--color-status-ok);
-		box-shadow: 0 0 8px var(--color-status-ok);
-		animation: pulse 2s var(--ease-standard) infinite;
 	}
 
 	@keyframes pulse {
@@ -657,9 +683,6 @@
 
 	/* Narrow / mobile: the nav owns its own horizontal scroll, branding yields. */
 	@media (max-width: 900px) {
-		.brand-sub {
-			display: none;
-		}
 		.master-header {
 			flex-wrap: wrap;
 		}
@@ -672,10 +695,6 @@
 	@media (max-width: 640px) {
 		.brand-title {
 			font-size: var(--text-xs);
-		}
-		.brand-badge,
-		.btn-text {
-			display: none;
 		}
 		.station-nav-btn {
 			padding: 6px 9px;

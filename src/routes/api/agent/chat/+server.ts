@@ -21,6 +21,10 @@ interface AgentChatRequest {
 
 interface AgentAction {
 	type:
+		| 'list_compilation_drafts'
+		| 'load_compilation_draft'
+		| 'save_compilation_draft'
+		| 'request_export_review'
 		| 'apply_smart_mix'
 		| 'shuffle_clips'
 		| 'auto_choreograph'
@@ -58,12 +62,55 @@ export const POST: RequestHandler = async ({ request }) => {
 
 		let reply = '';
 		let action: AgentAction | null = null;
-		let toolCall: { name: string; args: Record<string, unknown>; status: 'completed' | 'running' } | null = null;
-		let picker: { question: string; options: Array<{ id: string; label: string; description: string }> } | null = null;
+		let toolCall: {
+			name: string;
+			args: Record<string, unknown>;
+			status: 'completed' | 'running';
+		} | null = null;
+		let picker: {
+			question: string;
+			options: Array<{ id: string; label: string; description: string }>;
+		} | null = null;
 
 		// 1. Showrunner 1-Click Operations & High-Level Package Directives
-		if (message.includes('package') || message.includes('1-click') || message.includes('one click') || message.includes('publish ric')) {
-			const mode = message.includes('teaser') ? 'fast-teaser' : message.includes('ambient') ? 'ambient-flow' : message.includes('showcase') ? 'premiere-showcase' : 'broadcast-prime';
+		const readOnly =
+			/\b(?:do not|don't|dont|never|without|must not)\b|\bno\s+(?:render|export|publish|changes?)\b|\b(?:capabilities|capability|explain|describe)\b|^(?:what|how|can|could|would|is|are)\b/.test(
+				message
+			);
+		if (readOnly) {
+			reply =
+				'Read-only response: no editing, rendering, export, approval or publication was requested. Saved weekly drafts can be listed, loaded and saved; credits and source holds remain visible. Final export is operator-owned.';
+		} else if (/\b(?:list|show)\b.*\bdrafts?\b/.test(message)) {
+			action = { type: 'list_compilation_drafts' };
+			reply = 'Requested the saved draft list. The canvas will report the result.';
+		} else if (/\b(?:load|open)\b.*\bdraft\b/.test(message)) {
+			const number = message.match(/\bdraft\s+(\d+)\b/);
+			action = {
+				type: 'load_compilation_draft',
+				payload: { draftIndex: Math.max(0, Number(number?.[1] ?? 1) - 1) }
+			};
+			reply = 'Requested a saved weekly draft. Unsaved edits require confirmation before loading.';
+		} else if (/\bsave\b.*\bdraft\b/.test(message)) {
+			action = { type: 'save_compilation_draft' };
+			reply =
+				'Requested a revision-checked draft save. The canvas will report success or a conflict; this is not approval or export.';
+		} else if (/\b(?:render|export|master|package|publish)\b|1-click|one click/.test(message)) {
+			action = { type: 'request_export_review' };
+			reply =
+				'No render or export started. Final export requires explicit operator review and resolved holds.';
+		} else if (
+			message.includes('package') ||
+			message.includes('1-click') ||
+			message.includes('one click') ||
+			message.includes('publish ric')
+		) {
+			const mode = message.includes('teaser')
+				? 'fast-teaser'
+				: message.includes('ambient')
+					? 'ambient-flow'
+					: message.includes('showcase')
+						? 'premiere-showcase'
+						: 'broadcast-prime';
 			action = { type: 'showrunner_one_click_package', payload: { smartMixMode: mode } };
 			toolCall = {
 				name: 'showrunner_one_click_package',
@@ -77,7 +124,11 @@ export const POST: RequestHandler = async ({ request }) => {
 				status: 'completed'
 			};
 			reply = `Triggered **Showrunner 1-Click Master Assembly** (Mode: **${mode}**). Render and split sheet only. Registry publish is refused until a roundtrip is bound — no DID and no publication receipt.`;
-		} else if (message.includes('distribute') || message.includes('assign team') || message.includes('workload')) {
+		} else if (
+			message.includes('distribute') ||
+			message.includes('assign team') ||
+			message.includes('workload')
+		) {
 			action = { type: 'showrunner_team_distribute' };
 			toolCall = {
 				name: 'showrunner_team_manage',
@@ -93,7 +144,13 @@ export const POST: RequestHandler = async ({ request }) => {
 				status: 'completed'
 			};
 			reply = `Queued batch downloads for all approved broadcast assets with SHA-256 verification and license metadata packages.`;
-		} else if (message.includes('rebalance') || message.includes('compute split') || message.includes('calculate split') || (message.includes('split') && !message.includes('sheet')) || message.includes('royalty')) {
+		} else if (
+			message.includes('rebalance') ||
+			message.includes('compute split') ||
+			message.includes('calculate split') ||
+			(message.includes('split') && !message.includes('sheet')) ||
+			message.includes('royalty')
+		) {
 			action = { type: 'showrunner_compute_splitsheet' };
 			toolCall = {
 				name: 'showrunner_splitsheet_compute',
@@ -112,7 +169,11 @@ export const POST: RequestHandler = async ({ request }) => {
 				status: 'completed'
 			};
 			reply = `Applied **Broadcast Prime** 1-Button Mix. All 5 segments set to 8.0s with alternating circlecrop/dissolve transitions, coral station bug top-right, and -14dB voiceover ducking.`;
-		} else if (message.includes('teaser') || message.includes('fast-cut') || (message.includes('fast') && message.includes('cut'))) {
+		} else if (
+			message.includes('teaser') ||
+			message.includes('fast-cut') ||
+			(message.includes('fast') && message.includes('cut'))
+		) {
 			action = { type: 'apply_smart_mix', payload: { mode: 'fast-teaser' } };
 			toolCall = {
 				name: 'apply_smart_mix',
@@ -120,7 +181,11 @@ export const POST: RequestHandler = async ({ request }) => {
 				status: 'completed'
 			};
 			reply = `Applied **Fast-Cut Teaser** mode. Paced to 5.5s high-energy cuts with wipeleft/smoothleft transitions and electric cyan social identifiers.`;
-		} else if (message.includes('ambient') || message.includes('chill') || message.includes('flow')) {
+		} else if (
+			message.includes('ambient') ||
+			message.includes('chill') ||
+			message.includes('flow')
+		) {
 			action = { type: 'apply_smart_mix', payload: { mode: 'ambient-flow' } };
 			toolCall = {
 				name: 'apply_smart_mix',
@@ -146,14 +211,22 @@ export const POST: RequestHandler = async ({ request }) => {
 		else if (message.includes('duck')) {
 			const dbMatch = message.match(/-?(\d+)/);
 			const dbValue = dbMatch ? -Math.abs(parseInt(dbMatch[1], 10)) : -16;
-			action = { type: 'set_audio_ducking', payload: { autoDucking: true, duckingAmountDb: dbValue } };
+			action = {
+				type: 'set_audio_ducking',
+				payload: { autoDucking: true, duckingAmountDb: dbValue }
+			};
 			toolCall = {
 				name: 'configure_audio_ducking',
 				args: { autoDucking: true, duckingAmountDb: dbValue, threshold: 0.03, ratio: 8 },
 				status: 'completed'
 			};
 			reply = `Configured **A2 Sidechain Voiceover Ducking** to **${dbValue}dB** attenuation. Video bed music will automatically duck when speech is active.`;
-		} else if (message.includes('loudness') || message.includes('normalize') || message.includes('r128') || message.includes('lufs')) {
+		} else if (
+			message.includes('loudness') ||
+			message.includes('normalize') ||
+			message.includes('r128') ||
+			message.includes('lufs')
+		) {
 			const enabled = !message.includes('off') && !message.includes('disable');
 			action = { type: 'set_loudness_normalize', payload: { enabled } };
 			toolCall = {
@@ -178,15 +251,40 @@ export const POST: RequestHandler = async ({ request }) => {
 		}
 
 		// 4. Transitions
-		else if (message.includes('circlecrop') || message.includes('circleclose') || message.includes('circleopen') || message.includes('dissolve') || message.includes('smoothleft') || message.includes('smoothright') || message.includes('radial') || message.includes('fade') || message.includes('wipeleft') || message.includes('pixelize')) {
+		else if (
+			message.includes('circlecrop') ||
+			message.includes('circleclose') ||
+			message.includes('circleopen') ||
+			message.includes('dissolve') ||
+			message.includes('smoothleft') ||
+			message.includes('smoothright') ||
+			message.includes('radial') ||
+			message.includes('fade') ||
+			message.includes('wipeleft') ||
+			message.includes('pixelize')
+		) {
 			let tType = 'dissolve';
-			for (const t of ['circlecrop', 'circleclose', 'circleopen', 'dissolve', 'smoothleft', 'smoothright', 'radial', 'fade', 'wipeleft', 'pixelize']) {
+			for (const t of [
+				'circlecrop',
+				'circleclose',
+				'circleopen',
+				'dissolve',
+				'smoothleft',
+				'smoothright',
+				'radial',
+				'fade',
+				'wipeleft',
+				'pixelize'
+			]) {
 				if (message.includes(t)) {
 					tType = t;
 					break;
 				}
 			}
-			action = { type: 'set_transition', payload: { transitionType: tType, durationSeconds: 0.75 } };
+			action = {
+				type: 'set_transition',
+				payload: { transitionType: tType, durationSeconds: 0.75 }
+			};
 			toolCall = {
 				name: 'set_global_transition',
 				args: { type: tType, durationSeconds: 0.75 },
@@ -229,11 +327,18 @@ export const POST: RequestHandler = async ({ request }) => {
 			};
 			reply = `Toggled feathered bottom vignette layer to guarantee typography readability over bright footage.`;
 		} else if (message.includes('aspect') || message.includes('reframe')) {
-			const aspect = message.includes('vertical') || message.includes('9:16') || message.includes('shorts') ? '9:16' : '16:9';
+			const aspect =
+				message.includes('vertical') || message.includes('9:16') || message.includes('shorts')
+					? '9:16'
+					: '16:9';
 			action = { type: 'set_aspect_ratio', payload: { aspect } };
 			toolCall = { name: 'set_aspect_ratio', args: { aspect }, status: 'completed' };
 			reply = `Configured canvas re-framing for **${aspect}** (${aspect === '9:16' ? 'TikTok / Reels / Shorts Vertical Safe' : '16:9 Broadcast Master'}).`;
-		} else if (message.includes('shorts') || message.includes('9:16') || message.includes('vertical')) {
+		} else if (
+			message.includes('shorts') ||
+			message.includes('9:16') ||
+			message.includes('vertical')
+		) {
 			action = { type: 'toggle_vertical_guide' };
 			toolCall = {
 				name: 'toggle_9_16_crop_overlay',
@@ -266,7 +371,11 @@ export const POST: RequestHandler = async ({ request }) => {
 		}
 
 		// 7. Playback Transport
-		else if (message === 'play' || message.includes('start playback') || message.includes('resume')) {
+		else if (
+			message === 'play' ||
+			message.includes('start playback') ||
+			message.includes('resume')
+		) {
 			action = { type: 'playback_play' };
 			toolCall = { name: 'transport_play', args: {}, status: 'completed' };
 			reply = `Starting playback from current playhead position.`;
@@ -274,7 +383,11 @@ export const POST: RequestHandler = async ({ request }) => {
 			action = { type: 'playback_pause' };
 			toolCall = { name: 'transport_pause', args: {}, status: 'completed' };
 			reply = `Paused playback.`;
-		} else if (message.includes('rewind') || message.includes('jump start') || message.includes('beginning')) {
+		} else if (
+			message.includes('rewind') ||
+			message.includes('jump start') ||
+			message.includes('beginning')
+		) {
 			action = { type: 'playback_seek', payload: { time: 0 } };
 			toolCall = { name: 'transport_seek', args: { timeSeconds: 0 }, status: 'completed' };
 			reply = `Rewound playhead to **00:00.00**.`;
@@ -299,19 +412,39 @@ export const POST: RequestHandler = async ({ request }) => {
 			reply = `Navigating to **Media Intake & Technical ffprobe QC** station.`;
 		} else if (message.includes('split') && message.includes('sheet')) {
 			action = { type: 'navigate_station', payload: { station: 'splitsheets' } };
-			toolCall = { name: 'station_navigate', args: { station: 'splitsheets' }, status: 'completed' };
+			toolCall = {
+				name: 'station_navigate',
+				args: { station: 'splitsheets' },
+				status: 'completed'
+			};
 			reply = `Navigating to **W3C did:webvh Split Sheets** station.`;
-		} else if (message.includes('studio') || message.includes('clip studio') || message.includes('generator')) {
+		} else if (
+			message.includes('studio') ||
+			message.includes('clip studio') ||
+			message.includes('generator')
+		) {
 			action = { type: 'navigate_station', payload: { station: 'studio' } };
 			toolCall = { name: 'station_navigate', args: { station: 'studio' }, status: 'completed' };
 			reply = `Navigating to **Clip Production Studio & AI Generator** station.`;
-		} else if (message.includes('command') || message.includes('portal') || message.includes('submissions')) {
+		} else if (
+			message.includes('command') ||
+			message.includes('portal') ||
+			message.includes('submissions')
+		) {
 			action = { type: 'navigate_station', payload: { station: 'command' } };
 			toolCall = { name: 'station_navigate', args: { station: 'command' }, status: 'completed' };
 			reply = `Navigating to **Showrunner Command Hub & Submissions** station.`;
-		} else if (message.includes('compilation') || message.includes('timeline') || message.includes('nle')) {
+		} else if (
+			message.includes('compilation') ||
+			message.includes('timeline') ||
+			message.includes('nle')
+		) {
 			action = { type: 'navigate_station', payload: { station: 'compilation' } };
-			toolCall = { name: 'station_navigate', args: { station: 'compilation' }, status: 'completed' };
+			toolCall = {
+				name: 'station_navigate',
+				args: { station: 'compilation' },
+				status: 'completed'
+			};
 			reply = `Navigating to **Compilation NLE Workstation** station.`;
 		} else if (message.includes('team') || message.includes('producer')) {
 			action = { type: 'navigate_station', payload: { station: 'team' } };
@@ -324,7 +457,11 @@ export const POST: RequestHandler = async ({ request }) => {
 		}
 
 		// 9. Render Master Compilation
-		else if (message.includes('render') || message.includes('export') || message.includes('master')) {
+		else if (
+			message.includes('render') ||
+			message.includes('export') ||
+			message.includes('master')
+		) {
 			const encoder = message.includes('prores') ? 'prores' : 'mac-hardware-h264';
 			action = { type: 'render_master', payload: { encoder } };
 			toolCall = {
@@ -332,10 +469,7 @@ export const POST: RequestHandler = async ({ request }) => {
 				args: {
 					encoder,
 					format: '1920x1080p24',
-					hardware:
-						encoder === 'prores'
-							? 'ProRes 422 HQ (VideoToolbox)'
-							: 'H.264 (VideoToolbox)',
+					hardware: encoder === 'prores' ? 'ProRes 422 HQ (VideoToolbox)' : 'H.264 (VideoToolbox)',
 					loudnessNormalize: true
 				},
 				status: 'running'
@@ -349,15 +483,40 @@ export const POST: RequestHandler = async ({ request }) => {
 			picker = {
 				question: 'What direction would you like to take this reel?',
 				options: [
-					{ id: 'opt-prime', label: '📻 Broadcast Prime', description: '8s cuts, dynamic circlecrop/dissolve, coral logo' },
-					{ id: 'opt-one-click', label: '🚀 1-Click Package', description: 'Auto-mix, VideoToolbox render, split sheets & RIC publish' },
-					{ id: 'opt-roadmap', label: '🗺️ Open Roadmap', description: 'Inspect Horizons 1–4 engineering milestone board' },
-					{ id: 'opt-duck', label: '🦆 Ducking -16dB', description: 'Set A2 sidechain speech attenuation' },
-					{ id: 'opt-render', label: '⚡ Render Master Now', description: 'Compile 1080p24 master via VideoToolbox hardware' }
+					{
+						id: 'opt-prime',
+						label: '📻 Broadcast Prime',
+						description: '8s cuts, dynamic circlecrop/dissolve, coral logo'
+					},
+					{
+						id: 'opt-one-click',
+						label: '🚀 1-Click Package',
+						description: 'Auto-mix, VideoToolbox render, split sheets & RIC publish'
+					},
+					{
+						id: 'opt-roadmap',
+						label: '🗺️ Open Roadmap',
+						description: 'Inspect Horizons 1–4 engineering milestone board'
+					},
+					{
+						id: 'opt-duck',
+						label: '🦆 Ducking -16dB',
+						description: 'Set A2 sidechain speech attenuation'
+					},
+					{
+						id: 'opt-render',
+						label: '⚡ Render Master Now',
+						description: 'Compile 1080p24 master via VideoToolbox hardware'
+					}
 				]
 			};
 		}
 
+		// This endpoint proposes canvas operations. It never executes a tool and
+		// cannot mint a signed receipt or report an operation as completed.
+		if (toolCall) {
+			reply = `Requested canvas operation: ${toolCall.name}. The canvas must report its actual result; no server-side tool execution, approval or publication occurred.`;
+		}
 		const layer1 = reply;
 		const layer2 = {
 			action: action?.type || 'informational',
@@ -366,7 +525,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			stateSnapshot: body.state || {}
 		};
 		const layer3 = {
-			receiptId,
+			requestId: receiptId,
 			timestamp,
 			agentId: 'kym:agent:aimvs-showrunner-director:v1',
 			// Nothing in this route attests the agent, so it must not claim a tier.
@@ -381,9 +540,9 @@ export const POST: RequestHandler = async ({ request }) => {
 				ok: true,
 				reply,
 				action,
-				toolCall,
+				toolCall: toolCall ? { ...toolCall, status: 'proposed' } : null,
 				picker,
-				receiptId,
+				requestId: receiptId,
 				timestamp,
 				layer1,
 				layer2,
@@ -392,14 +551,9 @@ export const POST: RequestHandler = async ({ request }) => {
 					agentId: 'kym:agent:aimvs-showrunner-director:v1',
 					role: 'showrunner_master_director',
 					trustTier: 'unattested',
-					authorityScope: [
-						'media_compilation_render',
-						'showrunner_one_click_package',
-						'showrunner_splitsheet_compute'
-					]
+					authorityScope: ['canvas-operation-proposals']
 				},
 				doors: {
-					receipt: `https://product.nexartis.com/receipts/${receiptId}`,
 					showrunnerPortal: '/studio/showrunner',
 					compilationWorkstation: '/studio/compilation'
 				}
@@ -409,8 +563,7 @@ export const POST: RequestHandler = async ({ request }) => {
 				headers: {
 					'content-type': 'application/json',
 					'x-kym-agent-id': 'kym:agent:aimvs-showrunner-director:v1',
-					'x-kym-agent-role': 'showrunner_master_director',
-					'x-ozzydev-door-receipt': `https://product.nexartis.com/receipts/${receiptId}`
+					'x-kym-agent-role': 'showrunner_master_director'
 				}
 			}
 		);
