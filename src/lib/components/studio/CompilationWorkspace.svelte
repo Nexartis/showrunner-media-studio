@@ -12,6 +12,10 @@
 		durationSeconds: number;
 		filePath: string;
 		color: string;
+		sourceDurationSeconds?: number;
+		overlayPolicy?: 'preserve-source';
+		holdReasons?: string[];
+		sourceKind?: 'existing-approved' | 'original';
 		isPremiere?: boolean;
 		transitionToNext?: {
 			type: MediaCompilationTransitionType;
@@ -36,6 +40,12 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { resolve } from '$app/paths';
+	import { beforeNavigate } from '$app/navigation';
+	import {
+		compilationDraftSchema,
+		type CompilationDraft,
+		type CompilationDraftClip
+	} from '$lib/compilation/draft';
 	import { Badge, Button } from '$lib/components/ui';
 	import AgentStudioCoPilot from './AgentStudioCoPilot.svelte';
 	import {
@@ -152,9 +162,130 @@
 	];
 
 	// Svelte 5 Runes State
-	let clips = $state<CompilationClip[]>(DEFAULT_CLIPS);
-	let audioTracks = $state<AudioLayerTrack[]>(DEFAULT_AUDIO_TRACKS);
-	let selectedClipId = $state<string>('clip-1');
+	let clips = $state<CompilationClip[]>([]);
+	let audioTracks = $state<AudioLayerTrack[]>([]);
+	let selectedClipId = $state<string>('');
+	let projectId = $state('');
+	let draftTitle = $state('');
+	let loadedDraft = $state<CompilationDraft | null>(null);
+	let draftRevision = $state(0);
+	let draftSha256 = $state('');
+	let savedSnapshot = $state('');
+	let draftError = $state('');
+	let draftBusy = $state(false);
+	let draftList = $state<
+		Array<{
+			projectId: string;
+			title: string;
+			revision: number;
+			clipCount: number;
+			durationSeconds: number;
+			holdCount: number;
+		}>
+	>([]);
+	function currentDraft(): CompilationDraft | null {
+		return loadedDraft
+			? {
+					...loadedDraft,
+					title: draftTitle,
+					clips: clips as CompilationDraftClip[],
+					audioTracks: audioTracks
+						.filter((t) => t.filePath)
+						.map((t) => ({ ...t, filePath: t.filePath! })),
+					encoder: encoderType,
+					loudnessNormalize
+				}
+			: null;
+	}
+	const draftDirty = $derived(
+		Boolean(loadedDraft) && JSON.stringify(currentDraft()) !== savedSnapshot
+	);
+	const reviewHoldCount = $derived(clips.filter((c) => c.holdReasons?.length).length);
+	function installDraft(data: {
+		draft: unknown;
+		record: { projectId: string; revision: number; sha256: string };
+	}): void {
+		const draft = compilationDraftSchema.parse(data.draft);
+		pause();
+		loadedDraft = draft;
+		projectId = data.record.projectId;
+		draftTitle = draft.title;
+		draftRevision = data.record.revision;
+		draftSha256 = data.record.sha256;
+		clips = draft.clips;
+		audioTracks = draft.audioTracks.map((t) => ({
+			...t,
+			title: t.title ?? t.role,
+			muted: t.muted ?? false
+		}));
+		encoderType = draft.encoder;
+		loudnessNormalize = draft.loudnessNormalize;
+		selectedClipId = clips[0]?.id ?? '';
+		currentTime = 0;
+		videoError = false;
+		renderResult = null;
+		renderStage = '';
+		savedSnapshot = JSON.stringify(currentDraft());
+		const url = new URL(window.location.href);
+		url.searchParams.set('projectId', projectId);
+		window.history.replaceState(window.history.state, '', url);
+	}
+	async function refreshDraftList(): Promise<void> {
+		const response = await fetch('/api/local/compilations');
+		const data = await response.json();
+		if (!response.ok || !data.ok) throw new Error(data.message ?? 'Saved drafts unavailable');
+		draftList = data.drafts.sort((a: { title: string }, b: { title: string }) =>
+			a.title.localeCompare(b.title)
+		);
+	}
+	async function loadDraft(id: string): Promise<void> {
+		if (!id || draftBusy) return;
+		if (draftDirty && !window.confirm('Discard unsaved draft edits and reload?')) return;
+		draftBusy = true;
+		draftError = '';
+		try {
+			const response = await fetch(`/api/local/compilations?projectId=${encodeURIComponent(id)}`);
+			const data = await response.json();
+			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Draft load failed');
+			installDraft(data);
+			showToast(`Loaded ${draftTitle} · revision ${draftRevision}. Review holds remain.`);
+		} catch (error) {
+			draftError = error instanceof Error ? error.message : String(error);
+		} finally {
+			draftBusy = false;
+		}
+	}
+	async function saveDraft(): Promise<void> {
+		if (!loadedDraft || draftBusy) return;
+		draftBusy = true;
+		draftError = '';
+		try {
+			const draft = compilationDraftSchema.parse(currentDraft());
+			const response = await fetch('/api/local/compilations', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ projectId, expectedRevision: draftRevision, draft })
+			});
+			const data = await response.json();
+			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Draft save failed');
+			installDraft(data);
+			await refreshDraftList();
+			showToast(`Saved revision ${draftRevision}. No approval or export performed.`);
+		} catch (error) {
+			draftError = error instanceof Error ? error.message : String(error);
+		} finally {
+			draftBusy = false;
+		}
+	}
+	function warnUnsaved(event: BeforeUnloadEvent): void {
+		if (draftDirty) {
+			event.preventDefault();
+			event.returnValue = '';
+		}
+	}
+	beforeNavigate((navigation) => {
+		if (draftDirty && !window.confirm('Leave with unsaved draft edits?')) navigation.cancel();
+	});
 	let activeLayer = $state<'V4' | 'V3' | 'V2' | 'V1' | 'A2'>('V3');
 
 	// 1-Button iPod Smart Mix Mode
@@ -301,6 +432,7 @@
 	}
 
 	function play(): void {
+		if (!clips.length) return;
 		if (currentTime >= totalDuration) currentTime = 0;
 		isPlaying = true;
 		lastTime = performance.now();
@@ -397,9 +529,7 @@
 			autoDucking = !autoDucking;
 			showToast(`Voiceover auto-ducking: ${autoDucking ? `ON (${duckingAmountDb} dB)` : 'OFF'}`);
 		} else if (e.key === 'r' || e.key === 'R') {
-			if (!isRendering) {
-				triggerNativeRender();
-			}
+			showToast('Export requires an explicit operator review; no keyboard-triggered render.');
 		} else if (e.key >= '1' && e.key <= '5') {
 			// Bare digits only — Alt+1..5 belong to the workstation station nav.
 			const idx = parseInt(e.key, 10) - 1;
@@ -421,6 +551,12 @@
 
 	// 1-Button iPod Smart Mix Engine
 	function applySmartMix(mode: SmartMixMode): void {
+		if (loadedDraft) {
+			showToast(
+				'Weekly draft protected: full-length sources and existing branding are preserved. Edit timing or transitions explicitly.'
+			);
+			return;
+		}
 		activeSmartMode = mode;
 		if (mode === 'broadcast-prime') {
 			clips = clips.map((c, i) => ({
@@ -619,6 +755,11 @@
 	 * downloads, so it hands off rather than reporting success it did not earn.
 	 */
 	function navigateToStation(target: string, message: string): void {
+		if (target === 'compilation') {
+			showToast('Compilation workspace is already open.');
+			return;
+		}
+		if (draftDirty && !window.confirm('Leave with unsaved draft edits?')) return;
 		if (onNavigateStation) {
 			onNavigateStation(target);
 		} else {
@@ -628,7 +769,21 @@
 	}
 
 	function handleAgentAction(action: { type: string; payload?: Record<string, unknown> }): void {
-		if (action.type === 'apply_smart_mix' && action.payload?.mode) {
+		if (action.type === 'list_compilation_drafts') {
+			refreshDraftList()
+				.then(() => showToast(`${draftList.length} saved drafts available in the draft selector.`))
+				.catch((error) => {
+					draftError = String(error);
+				});
+		} else if (action.type === 'load_compilation_draft') {
+			const index = Number(action.payload?.draftIndex ?? 0);
+			if (draftList[index]) void loadDraft(draftList[index].projectId);
+			else showToast('Requested saved draft is unavailable. Use the draft selector.');
+		} else if (action.type === 'save_compilation_draft') {
+			void saveDraft();
+		} else if (action.type === 'request_export_review') {
+			showToast('Final export remains operator-owned. Review holds must be resolved first.');
+		} else if (action.type === 'apply_smart_mix' && action.payload?.mode) {
 			applySmartMix(action.payload.mode as SmartMixMode);
 		} else if (action.type === 'shuffle_clips') {
 			shuffleClips();
@@ -717,15 +872,12 @@
 			} else {
 				encoderType = 'mac-hardware-h264';
 			}
-			triggerNativeRender();
+			showToast('No agent-triggered final export. Use operator export review.');
 		} else if (action.type === 'navigate_station' && action.payload?.station) {
 			const target = String(action.payload.station);
 			navigateToStation(target, `Opened station: ${target.toUpperCase()}`);
 		} else if (action.type === 'showrunner_one_click_package') {
-			const mode = (action.payload?.smartMixMode as SmartMixMode) || 'broadcast-prime';
-			applySmartMix(mode);
-			triggerNativeRender();
-			showToast(`Applying "${mode}" mix and requesting a master render`);
+			showToast('Packaging cannot approve or export this weekly draft. Operator review required.');
 		} else if (action.type === 'showrunner_compute_splitsheet') {
 			// The canvas cannot compute splits — hand off to the station that owns it
 			// instead of reporting a result this component never produced.
@@ -745,7 +897,7 @@
 		let cumulative = 0;
 		const planSegments = clips.map((clip, index) => {
 			const priorTransitionDuration =
-				index === 0 ? 0 : (clips[index - 1].transitionToNext?.durationSeconds ?? 0.75);
+				index === 0 ? 0 : (clips[index - 1].transitionToNext?.durationSeconds ?? 0);
 			const start = index === 0 ? 0 : Math.max(0, cumulative - priorTransitionDuration);
 			const end = start + clip.durationSeconds;
 			cumulative = end;
@@ -758,12 +910,16 @@
 				startTime: parseFloat(start.toFixed(3)),
 				endTime: parseFloat(end.toFixed(3)),
 				durationSeconds: clip.durationSeconds,
-				label: {
-					headline: clip.title,
-					byline: `${clip.artist}\n${clip.handle}`,
-					position: 'bottom-left' as const,
-					isPremiere: clip.isPremiere
-				},
+				...(clip.overlayPolicy === 'preserve-source'
+					? {}
+					: {
+							label: {
+								headline: clip.title,
+								byline: `${clip.artist}\n${clip.handle}`,
+								position: 'bottom-left' as const,
+								isPremiere: clip.isPremiere
+							}
+						}),
 				...(index < clips.length - 1 && clip.transitionToNext
 					? { transitionToNext: clip.transitionToNext }
 					: {})
@@ -772,18 +928,22 @@
 
 		return {
 			compilationId: `media-compilation-${Date.now().toString(16).padStart(32, '0')}`,
-			projectId: 'showrunner-aimvs-2026',
-			title: 'The AI Music Video Show Compilation',
+			projectId: projectId || 'explicit-demo',
+			title: draftTitle || 'Demo compilation — not broadcast cleared',
 			transitionType: 'circlecrop',
 			transitionDurationSeconds: 0.75,
 			totalDurationSeconds: parseFloat(totalDuration.toFixed(3)),
 			encoder: encoderType,
 			loudnessNormalize,
-			stationBug: {
-				filePath: 'static/assets/ai-logo-coral.png',
-				position: stationBugPosition,
-				height: stationBugHeight
-			},
+			...(loadedDraft
+				? {}
+				: {
+						stationBug: {
+							filePath: 'static/assets/ai-logo-coral.png',
+							position: stationBugPosition,
+							height: stationBugHeight
+						}
+					}),
 			audioTracks: audioTracks
 				.filter((t) => !t.muted && t.role === 'voiceover' && Boolean(t.filePath))
 				.map((t) => ({
@@ -799,6 +959,13 @@
 
 	// Render Master Now via Native API
 	async function triggerNativeRender(): Promise<void> {
+		if (loadedDraft || !clips.length) {
+			showToast(
+				`Final export held: ${reviewHoldCount} videos require operator review. No render started.`
+			);
+			return;
+		}
+		if (!window.confirm('Render this explicit demo? This is not a final weekly export.')) return;
 		isRendering = true;
 		renderProgress = 10;
 		renderStage = 'Validating 1920x1080 24fps compilation plan...';
@@ -882,13 +1049,30 @@
 
 	onMount(() => {
 		window.addEventListener('keydown', handleTimelineKey);
-		loadWeeklyMasters();
+		window.addEventListener('beforeunload', warnUnsaved);
+		if (new URL(window.location.href).searchParams.get('demo') === '1') {
+			clips = DEFAULT_CLIPS;
+			audioTracks = DEFAULT_AUDIO_TRACKS;
+			selectedClipId = clips[0].id;
+			loadWeeklyMasters();
+		} else {
+			refreshDraftList()
+				.then(() => {
+					const id =
+						new URL(window.location.href).searchParams.get('projectId') ?? draftList[0]?.projectId;
+					if (id) return loadDraft(id);
+				})
+				.catch((error) => {
+					draftError = String(error);
+				});
+		}
 	});
 
 	onDestroy(() => {
 		if (animationFrameId !== null) cancelAnimationFrame(animationFrameId);
 		if (flowToastTimer) clearTimeout(flowToastTimer);
 		if (typeof window !== 'undefined') window.removeEventListener('keydown', handleTimelineKey);
+		if (typeof window !== 'undefined') window.removeEventListener('beforeunload', warnUnsaved);
 	});
 </script>
 
@@ -903,6 +1087,42 @@
 
 	<!-- Top Bar -->
 	<header class="studio-header" class:embedded>
+		<section class="saved-draft-controls" aria-label="Saved compilation drafts">
+			<label
+				>Saved weekly draft
+				<select
+					value={projectId}
+					disabled={draftBusy}
+					onchange={(event) => {
+						void loadDraft(event.currentTarget.value);
+					}}
+				>
+					<option value="">Choose a saved draft</option>
+					{#each draftList as item (item.projectId)}<option value={item.projectId}
+							>{item.title} · {item.clipCount} videos</option
+						>{/each}
+				</select>
+			</label>
+			{#if loadedDraft}
+				<label>Draft title<input aria-label="Draft title" bind:value={draftTitle} /></label>
+				<Button onclick={saveDraft} disabled={draftBusy || !draftDirty}>Save draft</Button>
+				<Button variant="secondary" onclick={() => loadDraft(projectId)} disabled={draftBusy}
+					>Reload saved draft</Button
+				>
+				<p role="status">
+					Revision {draftRevision} · {draftDirty ? 'Unsaved edits' : 'Saved'} · {clips.length} videos
+					· {formatTime(totalDuration)} · {reviewHoldCount} review holds. Not broadcast cleared.
+				</p>
+				<details>
+					<summary>Saved draft evidence (L3)</summary>
+					<p>
+						Canonical SQLite revision {draftRevision}; SHA-256 {draftSha256}. This digest is not an
+						approval receipt.
+					</p>
+				</details>
+			{:else}<p>No weekly draft loaded. Demo footage is never substituted.</p>{/if}
+			{#if draftError}<p role="alert">{draftError}</p>{/if}
+		</section>
 		{#if !embedded}
 			<div class="title-group">
 				<span class="badge-icon">🎬</span>
@@ -1042,7 +1262,13 @@
 				<span>🤖 Director Co-Pilot</span>
 			</Button>
 			<Button variant="primary" size="sm" onclick={triggerNativeRender} disabled={isRendering}>
-				<span>{isRendering ? '⏳ Rendering...' : '🚀 Render Master'}</span>
+				<span
+					>{isRendering
+						? 'Rendering...'
+						: loadedDraft
+							? 'Final export — review held'
+							: 'Render demo'}</span
+				>
 			</Button>
 			<Button variant="secondary" size="sm" onclick={openExportDialog}>
 				<span>Plan JSON</span>
@@ -1091,47 +1317,50 @@
 							style="background: radial-gradient(circle at center, {activeClip?.clip.color ??
 								'#38bdf8'} 0%, transparent 70%);"
 						></div>
-						<div class="video-meta-center">
-							<span class="clip-counter"
-								>SEGMENT {(activeClip?.index ?? 0) + 1} OF {clips.length}</span
-							>
-							<h2 class="preview-clip-title">{activeClip?.clip.title ?? 'No clip selected'}</h2>
-							<p class="preview-clip-artist">{activeClip?.clip.artist ?? ''}</p>
-						</div>
+						{#if !loadedDraft}<div class="video-meta-center">
+								<span class="clip-counter"
+									>SEGMENT {(activeClip?.index ?? 0) + 1} OF {clips.length}</span
+								>
+								<h2 class="preview-clip-title">{activeClip?.clip.title ?? 'No clip selected'}</h2>
+								<p class="preview-clip-artist">{activeClip?.clip.artist ?? ''}</p>
+							</div>{/if}
 					</div>
 
 					<!-- V2: Soft Bottom Vignette Layer -->
-					{#if showVignette}
+					{#if showVignette && !loadedDraft}
 						<div class="vignette-overlay"></div>
 					{/if}
 
 					<!-- V4: Station Bug Overlay (Interactive click to toggle) -->
-					<div
-						class="station-bug"
-						class:top-right={stationBugPosition === 'top-right'}
-						class:top-left={stationBugPosition === 'top-left'}
-						style="color: {stationBugColor === 'coral' ? '#ff6b81' : '#ffffff'};"
-						onclick={(e) => {
-							e.stopPropagation();
-							stationBugPosition = stationBugPosition === 'top-right' ? 'top-left' : 'top-right';
-							showToast(`Station bug moved to ${stationBugPosition}`);
-						}}
-						role="button"
-						tabindex="0"
-						aria-label="Click to toggle station bug position"
-						onkeydown={(e) => {
-							if (e.key === 'Enter') {
+					{#if !loadedDraft}
+						<div
+							class="station-bug"
+							class:top-right={stationBugPosition === 'top-right'}
+							class:top-left={stationBugPosition === 'top-left'}
+							style="color: {stationBugColor === 'coral' ? '#ff6b81' : '#ffffff'};"
+							onclick={(e) => {
 								e.stopPropagation();
 								stationBugPosition = stationBugPosition === 'top-right' ? 'top-left' : 'top-right';
-							}
-						}}
-					>
-						<span class="bug-symbol">ai™</span>
-						<span class="bug-sub">MUSIC VIDEO SHOW</span>
-					</div>
+								showToast(`Station bug moved to ${stationBugPosition}`);
+							}}
+							role="button"
+							tabindex="0"
+							aria-label="Click to toggle station bug position"
+							onkeydown={(e) => {
+								if (e.key === 'Enter') {
+									e.stopPropagation();
+									stationBugPosition =
+										stationBugPosition === 'top-right' ? 'top-left' : 'top-right';
+								}
+							}}
+						>
+							<span class="bug-symbol">ai™</span>
+							<span class="bug-sub">MUSIC VIDEO SHOW</span>
+						</div>
+					{/if}
 
 					<!-- V3: Zero-Chrome Floating Typography (Interactive click to inspect) -->
-					{#if activeClip}
+					{#if activeClip && activeClip.clip.overlayPolicy !== 'preserve-source'}
 						<div
 							class="lower-third-overlay"
 							onclick={(e) => {
@@ -1309,12 +1538,26 @@
 			</div>
 
 			<div class="inspector-content">
-				{#if activeLayer === 'V3'}
+				{#if activeLayer === 'V3' && selectedClip}
 					<div class="control-group">
 						<div class="inspector-header-row">
 							<h3>Clip Typography & Metadata</h3>
 							<span class="active-clip-pill">{selectedClip.title}</span>
 						</div>
+						{#if selectedClip.holdReasons?.length}
+							<p>
+								Review held · {selectedClip.sourceKind === 'original'
+									? 'Original source — Studio finishing required'
+									: 'Existing branded source — overlays preserved'}
+							</p>
+							<ul>
+								{#each selectedClip.holdReasons as reason, index (index)}<li>{reason}</li>{/each}
+							</ul>
+							<p>
+								Credit edits below are draft candidates. They do not update labels already burned
+								into the source.
+							</p>
+						{/if}
 
 						<label>
 							Song Title (Line 1)
@@ -1366,7 +1609,13 @@
 						</div>
 
 						<label class="checkbox-row">
-							<input type="checkbox" bind:checked={selectedClip.isPremiere} />
+							<input
+								type="checkbox"
+								checked={selectedClip.isPremiere ?? false}
+								onchange={(event) => {
+									selectedClip.isPremiere = event.currentTarget.checked;
+								}}
+							/>
 							<span>World Premiere Badge (Gold #fbbf24)</span>
 						</label>
 
@@ -1375,10 +1624,10 @@
 							<label>
 								Duration Seconds: {selectedClip.durationSeconds}s
 								<input
-									type="range"
-									min="3"
-									max="20"
-									step="0.5"
+									type="number"
+									min="0.001"
+									max={selectedClip.sourceDurationSeconds ?? 20}
+									step="0.001"
 									bind:value={selectedClip.durationSeconds}
 								/>
 							</label>
@@ -1510,7 +1759,13 @@
 					totalDuration,
 					currentTime,
 					isPlaying,
-					encoderType
+					encoderType,
+					projectId,
+					draftTitle,
+					draftRevision,
+					draftSha256,
+					draftDirty,
+					reviewHoldCount
 				}}
 			/>
 		{/if}
@@ -1550,7 +1805,9 @@
 				<div class="track-lane">
 					<div class="track-block bug-block" style="width: 100%;">
 						<span
-							>ai™ {stationBugColor === 'coral' ? 'Coral' : 'White'} Logo Bug ({stationBugPosition})</span
+							>{loadedDraft
+								? 'Source branding preserved — no additional logo or labels. Originals remain finishing-held.'
+								: `ai™ ${stationBugColor === 'coral' ? 'Coral' : 'White'} Logo Bug (${stationBugPosition})`}</span
 						>
 					</div>
 				</div>
@@ -1560,7 +1817,9 @@
 			<div class="track-row">
 				<div class="track-header">
 					<span class="track-label">V3</span>
-					<span class="track-name">Zero-Chrome Titles</span>
+					<span class="track-name"
+						>{loadedDraft ? 'Credit review candidates' : 'Zero-Chrome Titles'}</span
+					>
 				</div>
 				<div class="track-lane">
 					{#each clips as clip (clip.id)}
@@ -1658,11 +1917,15 @@
 					<span class="track-name">Master Audio Mix</span>
 				</div>
 				<div class="track-lane audio-lane">
-					<div class="waveform-simulation" style="width: 100%;">
-						{#each Array.from({ length: 80 }, (_, idx) => idx) as idx (idx)}
-							<span class="wave-bar" style="height: {25 + ((idx * 19) % 55)}%;"></span>
-						{/each}
-					</div>
+					{#if loadedDraft}<span
+							>Original source audio preserved. No waveform analysis or additional audio claimed.</span
+						>{:else}
+						<div class="waveform-simulation" style="width: 100%;">
+							{#each Array.from({ length: 80 }, (_, idx) => idx) as idx (idx)}
+								<span class="wave-bar" style="height: {25 + ((idx * 19) % 55)}%;"></span>
+							{/each}
+						</div>
+					{/if}
 				</div>
 			</div>
 
@@ -1673,12 +1936,16 @@
 					<span class="track-name">DJ Voiceover & Auto-Ducking</span>
 				</div>
 				<div class="track-lane audio-lane">
-					<div class="track-block voice-block" style="left: 2%; width: 22%;">
-						<span>🎤 DJ Announcer Intro (Duck: -14dB)</span>
-					</div>
-					<div class="track-block voice-block" style="left: 48%; width: 18%;">
-						<span>🎤 Station ID Bumper</span>
-					</div>
+					{#if loadedDraft}<span
+							>{audioTracks.length} additional audio tracks. No placeholder announcer or station bumper.</span
+						>{:else}
+						<div class="track-block voice-block" style="left: 2%; width: 22%;">
+							<span>🎤 DJ Announcer Intro (Duck: -14dB)</span>
+						</div>
+						<div class="track-block voice-block" style="left: 48%; width: 18%;">
+							<span>🎤 Station ID Bumper</span>
+						</div>
+					{/if}
 				</div>
 			</div>
 		</div>
@@ -1837,14 +2104,55 @@
 </div>
 
 <style>
+	.saved-draft-controls {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.75rem;
+		width: 100%;
+		padding: 0.75rem;
+		background: var(--color-surface-card);
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-md);
+	}
+	.saved-draft-controls label {
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+		max-width: 100%;
+		font-size: var(--text-xs);
+	}
+	.saved-draft-controls select,
+	.saved-draft-controls input {
+		background: var(--color-surface-inset);
+		color: var(--color-text-primary);
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-sm);
+		padding: 0.4rem;
+		max-width: 100%;
+	}
+	.saved-draft-controls input {
+		width: 26rem;
+	}
+	.saved-draft-controls p {
+		width: 100%;
+		margin: 0;
+		color: var(--color-text-secondary);
+		font-size: var(--text-sm);
+	}
+	.saved-draft-controls details {
+		width: 100%;
+		overflow-wrap: anywhere;
+	}
 	.compilation-studio {
 		display: flex;
 		flex-direction: column;
 		height: 100%;
+		min-height: 0;
 		background: #09090b;
 		color: #f4f4f5;
 		font-family: var(--font-sans);
-		overflow: hidden;
+		overflow: auto;
 		position: relative;
 	}
 
@@ -1882,12 +2190,14 @@
 
 	.studio-header {
 		display: flex;
+		flex-wrap: wrap;
 		justify-content: space-between;
 		align-items: center;
 		padding: 10px 18px;
 		background: #111114;
 		border-bottom: 1px solid #27272a;
 		gap: 16px;
+		flex-shrink: 0;
 	}
 
 	.studio-header.embedded {
@@ -2037,15 +2347,16 @@
 
 	.studio-body {
 		display: grid;
-		grid-template-columns: 1fr 340px;
+		grid-template-columns: minmax(0, 1fr) 340px;
+		grid-template-rows: minmax(0, 1fr);
 		flex: 1;
-		min-height: 0;
+		min-height: 480px;
 		border-bottom: 1px solid #27272a;
 		transition: grid-template-columns 0.2s ease;
 	}
 
 	.studio-body.with-copilot {
-		grid-template-columns: 1fr 300px 380px;
+		grid-template-columns: minmax(0, 1fr) 300px 380px;
 	}
 
 	.monitor-section {
@@ -2056,6 +2367,8 @@
 		justify-content: center;
 		align-items: center;
 		overflow: hidden;
+		min-width: 0;
+		min-height: 0;
 	}
 
 	.monitor-wrapper {
@@ -2064,6 +2377,9 @@
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
+		height: 100%;
+		max-height: 100%;
+		min-height: 0;
 	}
 
 	.monitor-screen {
@@ -2076,6 +2392,8 @@
 		border: 1px solid #27272a;
 		user-select: none;
 		cursor: pointer;
+		flex: 1;
+		min-height: 0;
 	}
 
 	.video-plane {
@@ -2447,6 +2765,9 @@
 		flex-direction: column;
 		background: #111114;
 		border-left: 1px solid #27272a;
+		min-width: 0;
+		min-height: 0;
+		overflow: hidden;
 	}
 
 	.inspector-tabs {
@@ -2482,6 +2803,7 @@
 		padding: 16px;
 		overflow-y: auto;
 		flex: 1;
+		min-height: 0;
 	}
 
 	.inspector-header-row {
@@ -2623,6 +2945,7 @@
 	/* Timeline Section */
 	.timeline-section {
 		height: 260px;
+		flex-shrink: 0;
 		background: #111114;
 		display: flex;
 		flex-direction: column;
@@ -3116,6 +3439,25 @@
 		font-size: 0.68rem;
 		color: var(--color-brand-primary);
 		word-break: break-all;
+	}
+
+	@media (max-width: 1000px) {
+		.studio-body,
+		.studio-body.with-copilot {
+			grid-template-columns: minmax(0, 1fr);
+			grid-template-rows: 360px 360px;
+			grid-auto-rows: 480px;
+			flex: none;
+		}
+		.smart-mix-bar,
+		.smart-modes,
+		.header-status,
+		.transport-bar,
+		.transport-buttons,
+		.transport-toggles {
+			flex-wrap: wrap;
+			max-width: 100%;
+		}
 	}
 
 	.splits-row {

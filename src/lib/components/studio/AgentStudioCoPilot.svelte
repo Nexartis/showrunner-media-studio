@@ -34,7 +34,7 @@
 		toolCall?: {
 			name: string;
 			args: Record<string, unknown>;
-			status: 'completed' | 'running';
+			status: 'completed' | 'running' | 'proposed';
 		};
 		picker?: {
 			question: string;
@@ -63,7 +63,7 @@
 		{
 			id: 'msg-init',
 			sender: 'agent',
-			text: 'Welcome Operator! I am your **AI Master Director & Flow Co-Pilot**, wired into the Media Studio compilation canvas.\n\nI drive the canvas you are looking at — clips, transitions, station branding, guides and the render request. Capability and encoder state are reported by the runtime, never assumed. How would you like to direct this reel?',
+			text: 'Media Studio draft controls are ready. List, load and save weekly drafts, select clips, and edit sequence or transitions. Source branding and review holds are preserved. Final approval and export remain with the operator.',
 			timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
 			layer1: 'Director Co-Pilot ready.',
 			layer2: {
@@ -74,10 +74,26 @@
 			picker: {
 				question: 'Quick Directorial Starters:',
 				options: [
-					{ id: 'opt-prime', label: '📻 Broadcast Prime', description: '8s cuts, dynamic circlecrop/dissolve, coral logo' },
-					{ id: 'opt-teaser', label: '⚡ Fast-Cut Teaser', description: '5.5s rapid cuts with electric cyan typography' },
-					{ id: 'opt-roadmap', label: '🗺️ Open Roadmap', description: 'Inspect Horizons 1–4 engineering milestone board' },
-					{ id: 'opt-render', label: '🚀 Render Master Now', description: 'Compile 1080p24 master via VideoToolbox hardware' }
+					{
+						id: 'opt-list',
+						label: 'List saved drafts',
+						description: 'Show canonical weekly draft choices'
+					},
+					{
+						id: 'opt-load',
+						label: 'Load draft 1',
+						description: 'Open full-length sources with review holds'
+					},
+					{
+						id: 'opt-save',
+						label: 'Save draft',
+						description: 'Save a new immutable revision, not an approval'
+					},
+					{
+						id: 'opt-help',
+						label: 'Show capabilities',
+						description: 'Read-only; no render or export'
+					}
 				]
 			}
 		}
@@ -179,9 +195,15 @@
 			} else if (option.id === 'opt-render') {
 				onAction({ type: 'render_master', payload: { encoder: 'mac-hardware-h264' } });
 			} else if (option.id === 'opt-duck') {
-				onAction({ type: 'set_audio_ducking', payload: { autoDucking: true, duckingAmountDb: -16 } });
+				onAction({
+					type: 'set_audio_ducking',
+					payload: { autoDucking: true, duckingAmountDb: -16 }
+				});
 			} else if (option.id === 'opt-one-click') {
-				onAction({ type: 'showrunner_one_click_package', payload: { smartMixMode: 'broadcast-prime' } });
+				onAction({
+					type: 'showrunner_one_click_package',
+					payload: { smartMixMode: 'broadcast-prime' }
+				});
 			}
 		}
 		sendMessage(option.label);
@@ -223,7 +245,9 @@
 					title={isPlaying ? 'Canvas transport: playing' : 'Canvas transport: paused'}
 				></span>
 				{#if onClose}
-					<button type="button" class="close-drawer-btn" onclick={onClose} title="Close Co-Pilot">✕</button>
+					<button type="button" class="close-drawer-btn" onclick={onClose} title="Close Co-Pilot"
+						>✕</button
+					>
 				{/if}
 			</div>
 		</div>
@@ -264,6 +288,26 @@
 
 		<!-- Transport state. This panel has no audio analysis, so it reports the
 		     one thing it actually knows rather than a simulated meter. -->
+		{#if canvasState.projectId}
+			<section class="draft-context" aria-label="Current draft evidence">
+				{#if activeDepth === 'L1'}<p>
+						{String(canvasState.draftTitle)} · {String(canvasState.reviewHoldCount)} review holds · {canvasState.draftDirty
+							? 'Unsaved edits'
+							: 'Saved'}. Final approval/export remain operator-owned.
+					</p>
+				{:else if activeDepth === 'L2'}<p>
+						{String(canvasState.clipCount)} full-length/explicitly trimmed videos · {Number(
+							canvasState.totalDuration
+						).toFixed(2)} seconds · source branding preserved. This monitor previews sources, not rendered
+						transitions.
+					</p>
+				{:else}<p>
+						Canonical SQLite revision {String(canvasState.draftRevision)} · SHA-256 {String(
+							canvasState.draftSha256
+						)}. Saved-spec digest, not a signed approval receipt.
+					</p>{/if}
+			</section>
+		{/if}
 		<div class="audio-dsp-monitor" aria-label="Transport and audio status">
 			<div class="dsp-metric-group">
 				<span class="dsp-title">TRANSPORT</span>
@@ -277,7 +321,12 @@
 					type="button"
 					class="dsp-badge"
 					class:active={Boolean(canvasState.loudnessNormalize)}
-					onclick={() => onAction && onAction({ type: 'set_loudness_normalize', payload: { enabled: !canvasState.loudnessNormalize } })}
+					onclick={() =>
+						onAction &&
+						onAction({
+							type: 'set_loudness_normalize',
+							payload: { enabled: !canvasState.loudnessNormalize }
+						})}
 					title="Toggle ITU-R BS.1770-4 / EBU R128 Loudness Normalization"
 				>
 					🔊 -14 LUFS
@@ -286,7 +335,12 @@
 					type="button"
 					class="dsp-badge"
 					class:active={Boolean(canvasState.autoDucking)}
-					onclick={() => onAction && onAction({ type: 'set_audio_ducking', payload: { autoDucking: !canvasState.autoDucking, duckingAmountDb: -16 } })}
+					onclick={() =>
+						onAction &&
+						onAction({
+							type: 'set_audio_ducking',
+							payload: { autoDucking: !canvasState.autoDucking, duckingAmountDb: -16 }
+						})}
 					title="Toggle Voiceover Sidechain Ducking"
 				>
 					🦆 {canvasState.duckingAmountDb || -16}dB Duck
@@ -307,7 +361,9 @@
 			<button
 				type="button"
 				class="transport-mini-btn play-btn"
-				onclick={() => onAction && onAction({ type: canvasState.isPlaying ? 'playback_pause' : 'playback_play' })}
+				onclick={() =>
+					onAction &&
+					onAction({ type: canvasState.isPlaying ? 'playback_pause' : 'playback_play' })}
 				title={canvasState.isPlaying ? 'Pause Playback' : 'Start Playback'}
 			>
 				{canvasState.isPlaying ? '⏸' : '▶'}
@@ -331,7 +387,9 @@
 			<button
 				type="button"
 				class="transport-mini-btn render-fast-btn"
-				onclick={() => onAction && onAction({ type: 'render_master', payload: { encoder: 'mac-hardware-h264' } })}
+				onclick={() =>
+					onAction &&
+					onAction({ type: 'render_master', payload: { encoder: 'mac-hardware-h264' } })}
 				title="Request a master render"
 			>
 				⚡ Render Master
@@ -341,7 +399,11 @@
 		<!-- Chat Body / Messages -->
 		<div class="copilot-body" bind:this={chatContainer}>
 			{#each messages as msg (msg.id)}
-				<div class="message-bubble" class:user={msg.sender === 'user'} class:agent={msg.sender === 'agent'}>
+				<div
+					class="message-bubble"
+					class:user={msg.sender === 'user'}
+					class:agent={msg.sender === 'agent'}
+				>
 					<div class="bubble-meta">
 						<span class="sender-tag">{msg.sender === 'agent' ? 'DIRECTOR' : 'OPERATOR'}</span>
 						<span class="time-tag">{msg.timestamp}</span>
@@ -389,7 +451,11 @@
 								<span class="tool-icon">⚙️</span>
 								<span class="tool-name">{msg.toolCall.name}</span>
 								<span class="tool-status" class:running={msg.toolCall.status === 'running'}>
-									{msg.toolCall.status === 'running' ? 'RUNNING...' : 'COMPLETED'}
+									{msg.toolCall.status === 'running'
+										? 'RUNNING...'
+										: msg.toolCall.status === 'proposed'
+											? 'PROPOSED — NOT EXECUTED'
+											: 'COMPLETED'}
 								</span>
 								<button
 									type="button"
@@ -401,7 +467,9 @@
 								</button>
 							</div>
 							{#if activeDepth === 'L2' || activeDepth === 'L3'}
-								<pre class="tool-args-preview"><code>{JSON.stringify(msg.toolCall.args, null, 2)}</code></pre>
+								<pre class="tool-args-preview"><code
+										>{JSON.stringify(msg.toolCall.args, null, 2)}</code
+									></pre>
 							{/if}
 						</div>
 					{/if}
@@ -443,11 +511,7 @@
 							<div class="picker-question">{msg.picker.question}</div>
 							<div class="picker-options">
 								{#each msg.picker.options as opt (opt.id)}
-									<button
-										type="button"
-										class="picker-btn"
-										onclick={() => handlePickerChoice(opt)}
-									>
+									<button type="button" class="picker-btn" onclick={() => handlePickerChoice(opt)}>
 										<span class="picker-btn-title">{opt.label}</span>
 										<span class="picker-btn-desc">{opt.description}</span>
 									</button>
@@ -470,20 +534,58 @@
 
 		<!-- Quick Suggestion Chips -->
 		<div class="chips-bar">
-			<button type="button" class="chip" onclick={() => sendMessage('Apply broadcast prime')}>📻 Prime</button>
-			<button type="button" class="chip" onclick={() => sendMessage('Fast teaser')}>⚡ Teaser</button>
-			<button type="button" class="chip" onclick={() => sendMessage('Ambient flow')}>🌊 Ambient</button>
-			<button type="button" class="chip" onclick={() => sendMessage('Premiere showcase')}>🏆 Showcase</button>
-			<button type="button" class="chip showrunner-chip" onclick={() => sendMessage('Showrunner 1-click package')}>🛰️ 1-Click Pkg</button>
-			<button type="button" class="chip showrunner-chip" onclick={() => sendMessage('Auto-distribute workload to team')}>👥 Auto-Assign</button>
-			<button type="button" class="chip showrunner-chip" onclick={() => sendMessage('Batch download approved')}>⬇️ Downloads</button>
-			<button type="button" class="chip showrunner-chip" onclick={() => sendMessage('Rebalance split sheets')}>📜 Splits</button>
-			<button type="button" class="chip" onclick={() => sendMessage('Shuffle clips')}>🎲 Shuffle</button>
-			<button type="button" class="chip" onclick={() => sendMessage('Auto choreograph transitions')}>✨ Transitions</button>
-			<button type="button" class="chip" onclick={() => sendMessage('Ducking -16dB')}>🦆 Duck -16dB</button>
-			<button type="button" class="chip" onclick={() => sendMessage('Toggle 9:16 shorts')}>📱 9:16 Shorts</button>
-			<button type="button" class="chip roadmap-chip" onclick={() => sendMessage('Open roadmap')}>🗺️ Roadmap</button>
-			<button type="button" class="chip render-chip" onclick={() => sendMessage('Render master now')}>🚀 Render</button>
+			<button type="button" class="chip" onclick={() => sendMessage('Apply broadcast prime')}
+				>📻 Prime</button
+			>
+			<button type="button" class="chip" onclick={() => sendMessage('Fast teaser')}
+				>⚡ Teaser</button
+			>
+			<button type="button" class="chip" onclick={() => sendMessage('Ambient flow')}
+				>🌊 Ambient</button
+			>
+			<button type="button" class="chip" onclick={() => sendMessage('Premiere showcase')}
+				>🏆 Showcase</button
+			>
+			<button
+				type="button"
+				class="chip showrunner-chip"
+				onclick={() => sendMessage('Showrunner 1-click package')}>🛰️ 1-Click Pkg</button
+			>
+			<button
+				type="button"
+				class="chip showrunner-chip"
+				onclick={() => sendMessage('Auto-distribute workload to team')}>👥 Auto-Assign</button
+			>
+			<button
+				type="button"
+				class="chip showrunner-chip"
+				onclick={() => sendMessage('Batch download approved')}>⬇️ Downloads</button
+			>
+			<button
+				type="button"
+				class="chip showrunner-chip"
+				onclick={() => sendMessage('Rebalance split sheets')}>📜 Splits</button
+			>
+			<button type="button" class="chip" onclick={() => sendMessage('Shuffle clips')}
+				>🎲 Shuffle</button
+			>
+			<button type="button" class="chip" onclick={() => sendMessage('Auto choreograph transitions')}
+				>✨ Transitions</button
+			>
+			<button type="button" class="chip" onclick={() => sendMessage('Ducking -16dB')}
+				>🦆 Duck -16dB</button
+			>
+			<button type="button" class="chip" onclick={() => sendMessage('Toggle 9:16 shorts')}
+				>📱 9:16 Shorts</button
+			>
+			<button type="button" class="chip roadmap-chip" onclick={() => sendMessage('Open roadmap')}
+				>🗺️ Roadmap</button
+			>
+			<button
+				type="button"
+				class="chip render-chip"
+				onclick={() => sendMessage('Render master now')}>🚀 Render</button
+			>
 		</div>
 
 		<!-- Command Bar -->
@@ -513,7 +615,10 @@
 	.copilot-drawer {
 		display: flex;
 		flex-direction: column;
-		width: 410px;
+		width: 100%;
+		min-width: 0;
+		min-height: 0;
+		overflow: hidden;
 		background: #0b0d14;
 		border-left: 1px solid #1f2430;
 		height: 100%;
@@ -635,6 +740,17 @@
 	}
 
 	/* Audio DSP Monitor */
+	.draft-context {
+		padding: 8px 14px;
+		font-size: 0.75rem;
+		line-height: 1.4;
+		overflow-wrap: anywhere;
+	}
+
+	.draft-context p {
+		margin: 0;
+	}
+
 	.audio-dsp-monitor {
 		display: flex;
 		align-items: center;
@@ -754,6 +870,7 @@
 	/* Body & Messages */
 	.copilot-body {
 		flex: 1;
+		min-height: 0;
 		padding: 14px;
 		overflow-y: auto;
 		display: flex;
@@ -1127,6 +1244,7 @@
 
 	.input-form input {
 		flex: 1;
+		min-width: 0;
 		background: #090a0f;
 		border: 1px solid #272c3d;
 		border-radius: 6px;
