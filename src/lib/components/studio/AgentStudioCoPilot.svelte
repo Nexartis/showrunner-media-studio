@@ -615,7 +615,10 @@
 	.copilot-drawer {
 		display: flex;
 		flex-direction: column;
-		width: 410px;
+		width: 100%;
+		min-width: 0;
+		min-height: 0;
+		overflow: hidden;
 		background: #0b0d14;
 		border-left: 1px solid #1f2430;
 		height: 100%;
@@ -737,6 +740,17 @@
 	}
 
 	/* Audio DSP Monitor */
+	.draft-context {
+		padding: 8px 14px;
+		font-size: 0.75rem;
+		line-height: 1.4;
+		overflow-wrap: anywhere;
+	}
+
+	.draft-context p {
+		margin: 0;
+	}
+
 	.audio-dsp-monitor {
 		display: flex;
 		align-items: center;
@@ -856,6 +870,7 @@
 	/* Body & Messages */
 	.copilot-body {
 		flex: 1;
+		min-height: 0;
 		padding: 14px;
 		overflow-y: auto;
 		display: flex;
@@ -1229,6 +1244,7 @@
 
 	.input-form input {
 		flex: 1;
+		min-width: 0;
 		background: #090a0f;
 		border: 1px solid #272c3d;
 		border-radius: 6px;

@@ -2148,10 +2148,11 @@
 		display: flex;
 		flex-direction: column;
 		height: 100%;
+		min-height: 0;
 		background: #09090b;
 		color: #f4f4f5;
 		font-family: var(--font-sans);
-		overflow: hidden;
+		overflow: auto;
 		position: relative;
 	}
 
@@ -2196,6 +2197,7 @@
 		background: #111114;
 		border-bottom: 1px solid #27272a;
 		gap: 16px;
+		flex-shrink: 0;
 	}
 
 	.studio-header.embedded {
@@ -2345,15 +2347,16 @@
 
 	.studio-body {
 		display: grid;
-		grid-template-columns: 1fr 340px;
+		grid-template-columns: minmax(0, 1fr) 340px;
+		grid-template-rows: minmax(0, 1fr);
 		flex: 1;
-		min-height: 0;
+		min-height: 480px;
 		border-bottom: 1px solid #27272a;
 		transition: grid-template-columns 0.2s ease;
 	}
 
 	.studio-body.with-copilot {
-		grid-template-columns: 1fr 300px 380px;
+		grid-template-columns: minmax(0, 1fr) 300px 380px;
 	}
 
 	.monitor-section {
@@ -2364,6 +2367,8 @@
 		justify-content: center;
 		align-items: center;
 		overflow: hidden;
+		min-width: 0;
+		min-height: 0;
 	}
 
 	.monitor-wrapper {
@@ -2372,6 +2377,9 @@
 		display: flex;
 		flex-direction: column;
 		gap: 10px;
+		height: 100%;
+		max-height: 100%;
+		min-height: 0;
 	}
 
 	.monitor-screen {
@@ -2384,6 +2392,8 @@
 		border: 1px solid #27272a;
 		user-select: none;
 		cursor: pointer;
+		flex: 1;
+		min-height: 0;
 	}
 
 	.video-plane {
@@ -2755,6 +2765,9 @@
 		flex-direction: column;
 		background: #111114;
 		border-left: 1px solid #27272a;
+		min-width: 0;
+		min-height: 0;
+		overflow: hidden;
 	}
 
 	.inspector-tabs {
@@ -2790,6 +2803,7 @@
 		padding: 16px;
 		overflow-y: auto;
 		flex: 1;
+		min-height: 0;
 	}
 
 	.inspector-header-row {
@@ -2931,6 +2945,7 @@
 	/* Timeline Section */
 	.timeline-section {
 		height: 260px;
+		flex-shrink: 0;
 		background: #111114;
 		display: flex;
 		flex-direction: column;
@@ -3424,6 +3439,25 @@
 		font-size: 0.68rem;
 		color: var(--color-brand-primary);
 		word-break: break-all;
+	}
+
+	@media (max-width: 1000px) {
+		.studio-body,
+		.studio-body.with-copilot {
+			grid-template-columns: minmax(0, 1fr);
+			grid-template-rows: 360px 360px;
+			grid-auto-rows: 480px;
+			flex: none;
+		}
+		.smart-mix-bar,
+		.smart-modes,
+		.header-status,
+		.transport-bar,
+		.transport-buttons,
+		.transport-toggles {
+			flex-wrap: wrap;
+			max-width: 100%;
+		}
 	}
 
 	.splits-row {
