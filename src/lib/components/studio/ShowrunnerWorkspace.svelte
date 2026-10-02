@@ -1,12 +1,14 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onMount } from 'svelte';
+	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import {
 		type ShowrunnerContentItem,
 		type ShowrunnerTeamMember,
 		type ShowrunnerDownloadQueueItem,
-		computeCompilationSplitSheet
+		computeCompilationSplitSheet,
+		SplitSheetIdentityError
 	} from '$lib/showrunner/contracts';
 	import {
 		INITIAL_SHOWRUNNER_CONTENT,
@@ -65,20 +67,11 @@
 	let showPreviewModal = $state(false);
 	let showSplitsModal = $state(false);
 
-	// 1-Click Packaging State
-	let isPackaging = $state(false);
-	let packageStep = $state<
-		'idle' | 'assembling' | 'styling' | 'splits' | 'encoding' | 'publishing' | 'done'
-	>('idle');
-	let packageProgress = $state(0);
-	let packageResultContentDid = $state<string | null>(null);
-	let packageSmartMode = $state<
-		'broadcast-prime' | 'fast-teaser' | 'ambient-flow' | 'premiere-showcase'
-	>('broadcast-prime');
-
 	// Ingest state
 	let ingestTitle = $state('');
 	let ingestArtist = $state('');
+	let ingestCreatorEmail = $state('');
+	let ingestCreatorDid = $state('');
 	let ingestGenre = $state('Cyberpunk / Synthwave');
 	let ingestAnalyzing = $state(false);
 	let ingestAnalysisResult = $state<{
@@ -90,16 +83,64 @@
 	} | null>(null);
 
 	// Split Sheet Global Calculation State
-	const activeCompilationSplit = $derived(
-		computeCompilationSplitSheet(
-			contentItems.filter((c) => c.status === 'approved'),
-			{
-				showrunnerName: 'The Showrunner',
-				showrunnerFeePercent: 10,
-				mode: 'pro-rata'
-			}
-		)
-	);
+	let splitMode = $state<'pro-rata' | 'equal'>('pro-rata');
+	let curatorReservePercent = $state(10);
+
+	function applySplitPreferences(value: unknown): void {
+		if (!value || typeof value !== 'object') return;
+		const data = value as Record<string, unknown>;
+		if (data.splitMode === 'pro-rata' || data.splitMode === 'equal') splitMode = data.splitMode;
+		if (
+			typeof data.curatorReservePercent === 'number' &&
+			Number.isFinite(data.curatorReservePercent) &&
+			data.curatorReservePercent >= 0 &&
+			data.curatorReservePercent <= 30
+		) {
+			curatorReservePercent = data.curatorReservePercent;
+		}
+	}
+
+	function readSplitPreferences(): void {
+		const saved = localStorage.getItem('showrunner_studio_prefs');
+		if (!saved) return;
+		try {
+			applySplitPreferences(JSON.parse(saved));
+		} catch {
+			// Invalid browser preferences never replace server-resolved identity.
+		}
+	}
+
+	function handleSettingsUpdated(event: Event): void {
+		applySplitPreferences((event as CustomEvent<unknown>).detail);
+	}
+
+	const activeCompilationSplit = $derived.by(() => {
+		const identityState = page.data.showrunnerIdentity;
+		if (!identityState || identityState.status !== 'resolved') {
+			return {
+				status: 'unavailable' as const,
+				code: identityState?.code ?? 'showrunner_identity_required'
+			};
+		}
+		try {
+			return {
+				status: 'resolved' as const,
+				value: computeCompilationSplitSheet(
+					contentItems.filter((c) => c.status === 'approved'),
+					{
+						showrunnerIdentity: identityState.identity,
+						showrunnerFeePercent: curatorReservePercent,
+						mode: splitMode
+					}
+				)
+			};
+		} catch (error) {
+			return {
+				status: 'unavailable' as const,
+				code: error instanceof SplitSheetIdentityError ? error.code : 'split_sheet_identity_invalid'
+			};
+		}
+	});
 
 	// Filtered Content List
 	const filteredContent = $derived(
@@ -127,40 +168,15 @@
 		downloadQueue.filter((d) => d.status === 'downloading' || d.status === 'pending').length
 	);
 
-	// 1-Click Operations
-	async function runOneClickPackage() {
-		isPackaging = true;
-		packageStep = 'assembling';
-		packageProgress = 15;
-
-		await new Promise((r) => setTimeout(r, 600));
-		packageStep = 'styling';
-		packageProgress = 35;
-
-		await new Promise((r) => setTimeout(r, 600));
-		packageStep = 'splits';
-		packageProgress = 55;
-
-		await new Promise((r) => setTimeout(r, 700));
-		packageStep = 'encoding';
-		packageProgress = 80;
-
-		await new Promise((r) => setTimeout(r, 800));
-		packageStep = 'publishing';
-		packageProgress = 95;
-
-		await new Promise((r) => setTimeout(r, 500));
-		packageResultContentDid = null;
-		packageStep = 'done';
-		packageProgress = 100;
-		showToast('Showrunner Master Pack assembled locally. Registry identity is unresolved — not published.');
-	}
-
-	function resetPackageModal() {
-		isPackaging = false;
-		packageStep = 'idle';
-		packageProgress = 0;
-		packageResultContentDid = null;
+	// Packaging is a real native render operation, never a progress animation.
+	// Hand the operator to the existing compilation workstation, whose render
+	// action calls /api/compilation/render and returns artifact digest evidence.
+	function openCompilationWorkstation() {
+		if (onNavigateStation) {
+			onNavigateStation('compilation');
+			return;
+		}
+		window.location.href = resolve('/studio/compilation');
 	}
 
 	function autoDistributeWorkload() {
@@ -181,7 +197,6 @@
 		const approved = contentItems.filter((c) => c.status === 'approved');
 		for (const item of approved) {
 			if (!downloadQueue.some((d) => d.contentDid === item.contentDid)) {
-				const hasLocal = Boolean(item.sourceFilePath);
 				downloadQueue.unshift({
 					id: `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
 					contentDid: item.contentDid,
@@ -189,17 +204,13 @@
 					title: item.title,
 					creatorName: item.creatorName,
 					kind: 'original',
-					status: hasLocal ? 'completed' : 'pending',
-					progressPercent: hasLocal ? 100 : 0,
-					localPath:
-						item.sourceFilePath ||
-						`.media-studio/downloads/${item.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.mp4`,
-					byteLength: hasLocal ? 26_400_000 : undefined
+					status: 'pending',
+					progressPercent: 0
 				});
 			}
 		}
 		activeTab = 'downloads';
-		showToast('✓ Queued verified batch downloads for approved broadcasts');
+		showToast('Queued approved records. Transfer and custody verification are still pending.');
 	}
 
 	function handleAssignChange(contentDid: string, memberId: string | null) {
@@ -237,49 +248,51 @@
 	}
 
 	function finalizeUpload() {
-		if (!ingestTitle.trim() || !ingestArtist.trim()) return;
+		if (
+			!ingestTitle.trim() ||
+			!ingestArtist.trim() ||
+			!ingestCreatorEmail.trim().includes('@') ||
+			!ingestCreatorDid.trim().startsWith('did:')
+		)
+			return;
 		const slug = ingestTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-		const newDid = `did:webvh:scid${Date.now().toString(36)}:prod.ocmeregistry.com:content:${slug}`;
-		const newMediaDid = `did:webvh:scid${Date.now().toString(36)}:prod.ocmeregistry.com:media:${slug}`;
+		const localId = crypto.randomUUID();
 
 		contentItems.unshift({
-			contentDid: newDid,
-			mediaDid: newMediaDid,
+			contentDid: `local:content:${localId}`,
+			mediaDid: `local:media:${localId}`,
 			title: ingestTitle.trim(),
 			creatorName: ingestArtist.trim(),
-			creatorEmail: `${slug}@creators.ocme.org`,
-			creatorDid: `did:webvh:prod.ocmeregistry.com:creator:${slug}`,
+			creatorEmail: ingestCreatorEmail.trim().toLowerCase(),
+			creatorDid: ingestCreatorDid.trim(),
 			durationSeconds: 175,
 			genre: ingestGenre,
 			format: 'music_video',
-			status: 'approved',
+			status: 'pending_review',
 			assignedTo: teamMembers[0]?.id || null,
 			thumbnailUrl: '/assets/ai-logo-coral.png',
 			previewUrl: null,
 			sourceFilePath: `/Users/aimvc-base-station/NEXARTIS/AIMVC-BaseStation/.media-studio/intake/${slug}.mp4`,
-			splitSheet: {
-				allocations: [
-					{
-						creatorEmail: `${slug}@creators.ocme.org`,
-						creatorName: ingestArtist.trim(),
-						creatorDid: `did:webvh:prod.ocmeregistry.com:creator:${slug}`,
-						percentage: 100,
-						role: 'primary'
-					}
-				]
-			},
 			createdAt: new Date().toISOString()
 		});
 
 		ingestTitle = '';
 		ingestArtist = '';
+		ingestCreatorEmail = '';
+		ingestCreatorDid = '';
 		ingestAnalysisResult = null;
 		activeTab = 'submissions';
-		showToast('✓ Submission uploaded and queued for review');
+		showToast('Submission admitted as unverified metadata. Registry identity binding is required.');
 	}
 
-	onDestroy(() => {
-		if (toastTimer) clearTimeout(toastTimer);
+	onMount(() => {
+		readSplitPreferences();
+		window.addEventListener('showrunner-settings-updated', handleSettingsUpdated);
+
+		return () => {
+			if (toastTimer) clearTimeout(toastTimer);
+			window.removeEventListener('showrunner-settings-updated', handleSettingsUpdated);
+		};
 	});
 </script>
 
@@ -386,7 +399,7 @@
 		</header>
 	{/if}
 
-	<!-- KPI Banner & 1-Click Operations Strip -->
+	<!-- KPI Banner & Operator Workflow Strip -->
 	<section class="kpi-command-strip">
 		<div class="kpi-grid">
 			<div class="kpi-card">
@@ -406,64 +419,40 @@
 			</div>
 			<div class="kpi-card">
 				<span class="kpi-label">SPLIT SHEETS</span>
-				<span class="kpi-value green">100%</span>
-				<span class="kpi-sub">Balanced · Automated</span>
+				<span class="kpi-value" class:green={activeCompilationSplit.status === 'resolved'}>
+					{activeCompilationSplit.status === 'resolved' ? '100%' : 'LOCKED'}
+				</span>
+				<span class="kpi-sub">
+					{activeCompilationSplit.status === 'resolved'
+						? 'Identity-bound · Balanced'
+						: 'Awaiting OCME identity evidence'}
+				</span>
 			</div>
 			<div class="kpi-card">
 				<span class="kpi-label">TEAM CAPACITY</span>
-				<span class="kpi-value">{teamMembers.filter((m) => m.status === 'active').length} / {teamMembers.length}</span>
+				<span class="kpi-value"
+					>{teamMembers.filter((m) => m.status === 'active').length} / {teamMembers.length}</span
+				>
 				<span class="kpi-sub">Active Producers</span>
 			</div>
 		</div>
 
-		<!-- 1-Click Action Buttons -->
+		<!-- Operator workflow actions -->
 		<div class="one-click-bar">
 			<div class="one-click-left">
-				<span class="one-click-title">1-CLICK SHOWRUNNER FLOW:</span>
-				<div class="smart-mode-selector">
-					<button
-						type="button"
-						class="mode-chip"
-						class:active={packageSmartMode === 'broadcast-prime'}
-						onclick={() => (packageSmartMode = 'broadcast-prime')}
-					>
-						📻 Prime
-					</button>
-					<button
-						type="button"
-						class="mode-chip"
-						class:active={packageSmartMode === 'fast-teaser'}
-						onclick={() => (packageSmartMode = 'fast-teaser')}
-					>
-						⚡ Teaser
-					</button>
-					<button
-						type="button"
-						class="mode-chip"
-						class:active={packageSmartMode === 'ambient-flow'}
-						onclick={() => (packageSmartMode = 'ambient-flow')}
-					>
-						🌊 Ambient
-					</button>
-					<button
-						type="button"
-						class="mode-chip"
-						class:active={packageSmartMode === 'premiere-showcase'}
-						onclick={() => (packageSmartMode = 'premiere-showcase')}
-					>
-						🏆 Showcase
-					</button>
-				</div>
+				<span class="one-click-title">REAL OPERATOR WORKFLOW:</span>
+				<span class="panel-subheading">Render locally, verify artifact evidence, then publish.</span
+				>
 			</div>
 
 			<div class="one-click-actions">
 				<button
 					type="button"
 					class="btn-flow-primary"
-					onclick={runOneClickPackage}
-					title="Ingest, pace, split sheet, render via VideoToolbox, and publish to RIC in 1 click"
+					onclick={openCompilationWorkstation}
+					title="Open the native compilation workstation for a real render with artifact evidence"
 				>
-					🚀 1-Click Package & Publish
+					🎬 Open Real Compilation Workstation
 				</button>
 				<button
 					type="button"
@@ -671,7 +660,8 @@
 				<div class="panel-header-row">
 					<h2 class="panel-heading">Durable Download Manager</h2>
 					<span class="panel-subheading">
-						Same-origin proxy stream with SHA-256 verification and automatic metadata packages (.json & .txt).
+						Same-origin proxy stream with SHA-256 verification and automatic metadata packages
+						(.json & .txt).
 					</span>
 				</div>
 
@@ -692,7 +682,9 @@
 							<div class="dl-card-right">
 								<div class="dl-meta">
 									{#if dl.byteLength}
-										<span class="dl-bytes">{((dl.byteLength || 0) / (1024 * 1024)).toFixed(1)} MB</span>
+										<span class="dl-bytes"
+											>{((dl.byteLength || 0) / (1024 * 1024)).toFixed(1)} MB</span
+										>
 									{/if}
 									{#if dl.sha256}
 										<span class="dl-sha mono">SHA: {(dl.sha256 || '').slice(0, 12)}…</span>
@@ -732,7 +724,8 @@
 				<div class="panel-header-row">
 					<h2 class="panel-heading">Intake & Video Analysis Workstation</h2>
 					<span class="panel-subheading">
-						Admit source assets directly into content-addressed local custody with broadcast standard validation.
+						Admit source assets directly into content-addressed local custody with broadcast
+						standard validation.
 					</span>
 				</div>
 
@@ -760,6 +753,26 @@
 							/>
 						</div>
 						<div class="form-group">
+							<label for="creator-email">Declared Creator Email (Unverified)</label>
+							<input
+								id="creator-email"
+								type="email"
+								class="text-input"
+								placeholder="creator@example.com"
+								bind:value={ingestCreatorEmail}
+							/>
+						</div>
+						<div class="form-group">
+							<label for="creator-did">Declared Creator DID (Unverified)</label>
+							<input
+								id="creator-did"
+								type="text"
+								class="text-input mono"
+								placeholder="did:webvh:…:creator:…"
+								bind:value={ingestCreatorDid}
+							/>
+						</div>
+						<div class="form-group">
 							<label for="genre-select">Musical Genre / Aesthetic</label>
 							<select id="genre-select" class="select-input" bind:value={ingestGenre}>
 								<option value="Cyberpunk / Synthwave">Cyberpunk / Synthwave</option>
@@ -780,7 +793,13 @@
 								{ingestAnalyzing ? 'Analyzing via ffprobe…' : '🔍 Analyze Technical Quality'}
 							</button>
 							{#if ingestAnalysisResult}
-								<button type="button" class="btn-flow-secondary green" onclick={finalizeUpload}>
+								<button
+									type="button"
+									class="btn-flow-secondary green"
+									disabled={!ingestCreatorEmail.trim().includes('@') ||
+										!ingestCreatorDid.trim().startsWith('did:')}
+									onclick={finalizeUpload}
+								>
 									✓ Admit into Showrunner Library
 								</button>
 							{/if}
@@ -801,7 +820,9 @@
 								</div>
 								<div class="result-row">
 									<span class="res-label">Audio Sample Rate:</span>
-									<span class="res-val green">{ingestAnalysisResult.audioSampleRate} Hz (Broadcast Grade)</span>
+									<span class="res-val green"
+										>{ingestAnalysisResult.audioSampleRate} Hz (Broadcast Grade)</span
+									>
 								</div>
 								<div class="result-row">
 									<span class="res-label">Broadcast Compliance:</span>
@@ -809,13 +830,16 @@
 								</div>
 								<div class="result-row">
 									<span class="res-label">Split Sheet Generation:</span>
-									<span class="res-val cyan">Auto-Mint W3C did:webvh</span>
+									<span class="res-val cyan">Locked pending OCME identity verification</span>
 								</div>
 							</div>
 						{:else}
 							<div class="empty-analysis-state">
 								<span class="empty-icon">📹</span>
-								<p>Fill out the source metadata and click "Analyze Technical Quality" to verify compliance.</p>
+								<p>
+									Fill out the source metadata and click "Analyze Technical Quality" to verify
+									compliance.
+								</p>
 							</div>
 						{/if}
 					</div>
@@ -829,7 +853,8 @@
 				<div class="panel-header-row">
 					<h2 class="panel-heading">Production Team & Review Load</h2>
 					<span class="panel-subheading">
-						Manage directors, editors, and curators with real-time assignment counters and workload balancing.
+						Manage directors, editors, and curators with real-time assignment counters and workload
+						balancing.
 					</span>
 				</div>
 
@@ -884,7 +909,8 @@
 				<div class="panel-header-row">
 					<h2 class="panel-heading">Automated W3C did:webvh Compilation Split Sheets</h2>
 					<span class="panel-subheading">
-						Allocations are continuously computed from segment duration ratios in the background. The operator never calculates percentages manually.
+						Allocations are continuously computed from segment duration ratios in the background.
+						The operator never calculates percentages manually.
 					</span>
 				</div>
 
@@ -895,15 +921,24 @@
 							<div>
 								<h3 class="banner-title">Compilation Pro-Rata Royalty Engine</h3>
 								<p class="banner-desc">
-									10% Showrunner Curator Reserve · 90% Pro-rata distributed to contributing creators based on airtime.
+									{curatorReservePercent}% Showrunner Curator Reserve · {100 -
+										curatorReservePercent}% {splitMode === 'pro-rata'
+										? 'pro-rata by airtime'
+										: 'equal-share'} creator allocation.
 								</p>
 							</div>
 						</div>
 						<div class="banner-right">
-							<span class="allocation-badge">
-								Total: {activeCompilationSplit.totalPercentage}%
-								({activeCompilationSplit.isBalanced ? 'BALANCED' : 'UNBALANCED'})
-							</span>
+							{#if activeCompilationSplit.status === 'resolved'}
+								<span class="allocation-badge">
+									Total: {activeCompilationSplit.value.totalPercentage}% ({activeCompilationSplit
+										.value.isBalanced
+										? 'BALANCED'
+										: 'UNBALANCED'})
+								</span>
+							{:else}
+								<span class="allocation-badge">LOCKED · {activeCompilationSplit.code}</span>
+							{/if}
 						</div>
 					</div>
 
@@ -919,36 +954,42 @@
 								</tr>
 							</thead>
 							<tbody>
-								{#each activeCompilationSplit.allocations as alloc (alloc.creatorEmail + alloc.role)}
+								{#if activeCompilationSplit.status === 'resolved'}
+									{#each activeCompilationSplit.value.allocations as alloc (alloc.creatorEmail + alloc.role)}
+										<tr>
+											<td>
+												<div class="creator-cell">
+													<span class="creator-name">{alloc.creatorName}</span>
+													<span class="creator-email">{alloc.creatorEmail}</span>
+												</div>
+											</td>
+											<td>
+												<span class="role-pill" class:primary={alloc.role === 'primary'}>
+													{alloc.role}
+												</span>
+											</td>
+											<td class="mono-time">
+												{alloc.creatorDid || 'Will mint at publishing'}
+											</td>
+											<td class="percentage-cell">
+												<div class="percentage-bar-wrapper">
+													<div class="percentage-bar-fill" style="width: {alloc.percentage}%"></div>
+													<span class="percentage-text">{alloc.percentage}%</span>
+												</div>
+											</td>
+											<td>
+												<span class="status-pill green">OCME identity-bound</span>
+											</td>
+										</tr>
+									{/each}
+								{:else}
 									<tr>
-										<td>
-											<div class="creator-cell">
-												<span class="creator-name">{alloc.creatorName}</span>
-												<span class="creator-email">{alloc.creatorEmail}</span>
-											</div>
-										</td>
-										<td>
-											<span class="role-pill" class:primary={alloc.role === 'primary'}>
-												{alloc.role}
-											</span>
-										</td>
-										<td class="mono-time">
-											{alloc.creatorDid || 'Will mint at publishing'}
-										</td>
-										<td class="percentage-cell">
-											<div class="percentage-bar-wrapper">
-												<div
-													class="percentage-bar-fill"
-													style="width: {alloc.percentage}%"
-												></div>
-												<span class="percentage-text">{alloc.percentage}%</span>
-											</div>
-										</td>
-										<td>
-											<span class="status-pill green">Verified Ready</span>
-										</td>
+										<td colspan="5"
+											>Resolve authoritative OCME Showrunner and Creator identity bindings before
+											calculating allocations.</td
+										>
 									</tr>
-								{/each}
+								{/if}
 							</tbody>
 						</table>
 					</div>
@@ -956,74 +997,6 @@
 			</section>
 		{/if}
 	</main>
-
-	<!-- 1-Click Packaging Modal -->
-	{#if isPackaging}
-		<div class="modal-backdrop">
-			<div class="package-modal-card">
-				<div class="modal-header">
-					<h3 class="modal-title">Showrunner 1-Click Master Assembly</h3>
-					<span class="modal-tag">MODE: {packageSmartMode.toUpperCase()}</span>
-				</div>
-
-				<div class="modal-body">
-					<div class="stepper-track">
-						<div class="stepper-step" class:done={packageProgress >= 15}>
-							<span class="step-num">1</span>
-							<span class="step-text">Assembling Clips</span>
-						</div>
-						<div class="stepper-step" class:done={packageProgress >= 35}>
-							<span class="step-num">2</span>
-							<span class="step-text">Smart Mix Pacing</span>
-						</div>
-						<div class="stepper-step" class:done={packageProgress >= 55}>
-							<span class="step-num">3</span>
-							<span class="step-text">W3C Split Sheets</span>
-						</div>
-						<div class="stepper-step" class:done={packageProgress >= 80}>
-							<span class="step-num">4</span>
-							<span class="step-text">VideoToolbox Render</span>
-						</div>
-						<div class="stepper-step" class:done={packageProgress >= 100}>
-							<span class="step-num">5</span>
-							<span class="step-text">Identity unresolved</span>
-						</div>
-					</div>
-
-					<div class="package-progress-bar">
-						<div class="bar-fill" style="width: {packageProgress}%"></div>
-					</div>
-
-					{#if packageStep === 'done'}
-						<div class="success-box">
-							<span class="success-icon">🎉</span>
-							<h4 class="success-title">Master Pack Assembled</h4>
-							<p class="success-desc">
-								Smart mix applied locally. Registry identity is unresolved. This dialog does not
-								mint a DID and does not report a registry publish.
-							</p>
-							<div class="door-links-group">
-								<div class="door-row">
-									<span class="door-label">CONTENT DID:</span>
-									<span class="door-val mono">{packageResultContentDid ?? 'registry_did_unresolved'}</span>
-								</div>
-							</div>
-							<div class="modal-footer">
-								<button type="button" class="btn-flow-primary" onclick={resetPackageModal}>
-									Close & Return to Station
-								</button>
-							</div>
-						</div>
-					{:else}
-						<div class="packaging-spinner-status">
-							<span class="spinner-pulse"></span>
-							<span>Current Operation: {packageStep.toUpperCase()}…</span>
-						</div>
-					{/if}
-				</div>
-			</div>
-		</div>
-	{/if}
 
 	<!-- Video Inspect Modal -->
 	{#if showPreviewModal && selectedContent}
@@ -1055,7 +1028,9 @@
 							<video
 								controls
 								preload="metadata"
-								src="/api/compilation/stream?path={encodeURIComponent(selectedContent.sourceFilePath)}"
+								src="/api/compilation/stream?path={encodeURIComponent(
+									selectedContent.sourceFilePath
+								)}"
 								class="modal-video-player"
 							>
 								<track kind="captions" />
@@ -1161,7 +1136,8 @@
 				</div>
 				<div class="modal-body">
 					<p class="panel-subheading">
-						Allocations registered for this work. Royalty flows automatically route to creators' DIDs upon playout.
+						Allocations registered for this work. Royalty flows automatically route to creators'
+						DIDs upon playout.
 					</p>
 
 					<div class="allocations-table-container">
@@ -1202,7 +1178,9 @@
 							class="btn-flow-secondary"
 							onclick={() => {
 								if (selectedContent?.splitSheet) {
-									navigator.clipboard?.writeText(JSON.stringify(selectedContent.splitSheet, null, 2));
+									navigator.clipboard?.writeText(
+										JSON.stringify(selectedContent.splitSheet, null, 2)
+									);
 									showToast('✓ Copied W3C did:webvh Split Sheet JSON to clipboard');
 								}
 							}}
@@ -1230,7 +1208,8 @@
 		height: 100vh;
 		background: #070a12;
 		color: #e2e8f0;
-		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+		font-family:
+			-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
 		overflow: hidden;
 	}
 
@@ -1266,8 +1245,15 @@
 	}
 
 	@keyframes pulse {
-		0%, 100% { opacity: 1; transform: scale(1); }
-		50% { opacity: 0.4; transform: scale(0.9); }
+		0%,
+		100% {
+			opacity: 1;
+			transform: scale(1);
+		}
+		50% {
+			opacity: 0.4;
+			transform: scale(0.9);
+		}
 	}
 
 	.station-brand {
@@ -1356,9 +1342,15 @@
 		font-family: 'JetBrains Mono', monospace;
 	}
 
-	.kpi-value.amber { color: #f59e0b; }
-	.kpi-value.cyan { color: #38bdf8; }
-	.kpi-value.green { color: #10b981; }
+	.kpi-value.amber {
+		color: #f59e0b;
+	}
+	.kpi-value.cyan {
+		color: #38bdf8;
+	}
+	.kpi-value.green {
+		color: #10b981;
+	}
 
 	.kpi-sub {
 		font-size: 11px;
@@ -1386,34 +1378,6 @@
 		font-weight: 800;
 		color: #cbd5e1;
 		letter-spacing: 0.05em;
-	}
-
-	.smart-mode-selector {
-		display: flex;
-		gap: 6px;
-	}
-
-	.mode-chip {
-		background: #0f172a;
-		border: 1px solid #334155;
-		color: #94a3b8;
-		font-size: 11px;
-		font-weight: 600;
-		padding: 4px 10px;
-		border-radius: 6px;
-		cursor: pointer;
-		transition: all 0.15s;
-	}
-
-	.mode-chip:hover {
-		color: #e2e8f0;
-		border-color: #475569;
-	}
-
-	.mode-chip.active {
-		background: rgba(56, 189, 248, 0.2);
-		color: #38bdf8;
-		border-color: #38bdf8;
 	}
 
 	.one-click-actions {
@@ -1810,7 +1774,8 @@
 		gap: 20px;
 	}
 
-	.ingest-form-card, .ingest-analysis-card {
+	.ingest-form-card,
+	.ingest-analysis-card {
 		background: #0f172a;
 		border: 1px solid #1e293b;
 		border-radius: 8px;
@@ -1879,8 +1844,12 @@
 		font-weight: 600;
 	}
 
-	.res-val.green { color: #34d399; }
-	.res-val.cyan { color: #38bdf8; }
+	.res-val.green {
+		color: #34d399;
+	}
+	.res-val.cyan {
+		color: #38bdf8;
+	}
 
 	.empty-analysis-state {
 		display: flex;
@@ -2087,7 +2056,7 @@
 		z-index: 50;
 	}
 
-	.package-modal-card, .preview-modal-card {
+	.preview-modal-card {
 		background: #0f172a;
 		border: 1px solid #334155;
 		border-radius: 10px;
@@ -2113,15 +2082,6 @@
 		margin: 0;
 	}
 
-	.modal-tag {
-		font-size: 10px;
-		font-weight: 700;
-		color: #38bdf8;
-		background: rgba(56, 189, 248, 0.15);
-		padding: 2px 6px;
-		border-radius: 4px;
-	}
-
 	.btn-close {
 		background: transparent;
 		border: none;
@@ -2135,123 +2095,6 @@
 		display: flex;
 		flex-direction: column;
 		gap: 16px;
-	}
-
-	.stepper-track {
-		display: flex;
-		justify-content: space-between;
-	}
-
-	.stepper-step {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 4px;
-		color: #64748b;
-		font-size: 10px;
-	}
-
-	.stepper-step.done {
-		color: #38bdf8;
-	}
-
-	.step-num {
-		width: 22px;
-		height: 22px;
-		border-radius: 50%;
-		background: #1e293b;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		font-weight: 700;
-	}
-
-	.stepper-step.done .step-num {
-		background: #0284c7;
-		color: #ffffff;
-	}
-
-	.package-progress-bar {
-		height: 6px;
-		background: #1e293b;
-		border-radius: 3px;
-		overflow: hidden;
-	}
-
-	.bar-fill {
-		height: 100%;
-		background: linear-gradient(90deg, #0284c7, #10b981);
-		transition: width 0.3s ease;
-	}
-
-	.packaging-spinner-status {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 10px;
-		font-size: 12px;
-		color: #94a3b8;
-	}
-
-	.spinner-pulse {
-		width: 10px;
-		height: 10px;
-		border-radius: 50%;
-		background: #38bdf8;
-		animation: pulse 1s infinite;
-	}
-
-	.success-box {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		text-align: center;
-		gap: 8px;
-		padding: 10px;
-	}
-
-	.success-icon {
-		font-size: 36px;
-	}
-
-	.success-title {
-		font-size: 16px;
-		font-weight: 800;
-		color: #f1f5f9;
-		margin: 0;
-	}
-
-	.success-desc {
-		font-size: 12px;
-		color: #94a3b8;
-		margin: 0;
-	}
-
-	.door-links-group {
-		width: 100%;
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
-		background: #121827;
-		border: 1px solid #1e293b;
-		border-radius: 6px;
-		padding: 10px;
-		margin: 10px 0;
-	}
-
-	.door-row {
-		display: flex;
-		justify-content: space-between;
-		font-size: 11px;
-	}
-
-	.door-label {
-		color: #64748b;
-		font-weight: 700;
-	}
-
-	.door-val {
-		color: #38bdf8;
 	}
 
 	.preview-meta-grid {
@@ -2325,7 +2168,9 @@
 		transform: translateX(-50%);
 		background: rgba(15, 23, 42, 0.95);
 		border: 1px solid rgba(56, 189, 248, 0.4);
-		box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 0 20px rgba(56, 189, 248, 0.25);
+		box-shadow:
+			0 10px 30px rgba(0, 0, 0, 0.5),
+			0 0 20px rgba(56, 189, 248, 0.25);
 		backdrop-filter: blur(12px);
 		color: #f8fafc;
 		padding: 10px 20px;

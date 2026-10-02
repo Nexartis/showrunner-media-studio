@@ -50,6 +50,8 @@ import {
 import {
 	computeCompilationSplitSheet,
 	mintCompilationDidDocuments,
+	SplitSheetIdentityError,
+	type VerifiedShowrunnerIdentity,
 	type ShowrunnerContentItem,
 	type ShowrunnerTeamMember,
 	type ShowrunnerDownloadQueueItem,
@@ -100,6 +102,19 @@ export interface MediaStudioMcpApplicationOptions {
 	publishPort?: MediaMasterPublishPort;
 	artifactRoot?: string;
 	sourceRoots?: readonly string[];
+	showrunnerIdentity?: VerifiedShowrunnerIdentity;
+}
+
+/**
+ * Process environment is deployment configuration, not authenticated identity
+ * evidence. Keep this boundary explicit so an AUTH_SOURCE=sentinel label can
+ * never manufacture a verified Showrunner principal for MCP split tools.
+ */
+export function resolveMcpShowrunnerIdentityFromEnvironment(
+	_environment: Record<string, string | undefined>
+): undefined {
+	void _environment;
+	return undefined;
 }
 
 function safeSourcePath(filePath: string, sourceRoots?: readonly string[]): string {
@@ -156,6 +171,28 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 		);
 	}
 	const now = options.now ?? (() => new Date().toISOString());
+	const computeBoundSplitSheet = (
+		segments: Parameters<typeof computeCompilationSplitSheet>[0],
+		settings: Omit<Parameters<typeof computeCompilationSplitSheet>[1], 'showrunnerIdentity'>
+	) => {
+		try {
+			if (options.showrunnerIdentity?.tenantRef !== tenantRef) {
+				throw new SplitSheetIdentityError(
+					'showrunner_identity_mismatch',
+					'Verified Showrunner identity is not bound to this MCP tenant'
+				);
+			}
+			return computeCompilationSplitSheet(segments, {
+				...settings,
+				showrunnerIdentity: options.showrunnerIdentity
+			});
+		} catch (error) {
+			if (error instanceof SplitSheetIdentityError) {
+				throw new MediaStudioMcpError(error.code, error.message);
+			}
+			throw error;
+		}
+	};
 	// One idempotency key admits exactly one source asset for the lifetime of
 	// this process-bound application: reuse with identical content replays the
 	// original receipt, reuse with different content refuses. The key is
@@ -211,8 +248,8 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					showrunner_content_list: 'available',
 					showrunner_download_batch: 'available',
 					showrunner_team_manage: 'available',
-					showrunner_splitsheet_compute: 'available',
-					showrunner_one_click_package: options.renderPort ? 'available' : 'locked'
+					showrunner_splitsheet_compute: 'locked',
+					showrunner_one_click_package: 'locked'
 				}
 			};
 		},
@@ -1004,7 +1041,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			}
 
 			const title = input.compilationTitle?.trim() || 'Showrunner Master Compilation';
-			const splitResult = computeCompilationSplitSheet(input.segments, {
+			const splitResult = computeBoundSplitSheet(input.segments, {
 				showrunnerFeePercent: input.showrunnerFeePercent ?? 10,
 				mode: input.mode ?? 'pro-rata'
 			});
@@ -1084,13 +1121,14 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					creatorDid: c.creatorDid,
 					creatorName: c.creatorName,
 					creatorEmail: c.creatorEmail,
+					creatorIdentityEvidence: c.creatorIdentityEvidence,
 					durationSeconds: cutDuration,
 					filePath: resolvedPath
 				};
 			});
 
 			// Automatically calculate split sheet (never stress the operator!)
-			const splitResult = computeCompilationSplitSheet(segments, {
+			const splitResult = computeBoundSplitSheet(segments, {
 				showrunnerFeePercent: 10,
 				mode: input.splitSheetMode === 'equal-shares' ? 'equal' : 'pro-rata'
 			});

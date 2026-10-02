@@ -31,6 +31,17 @@ import { createLocalSqliteControlPlaneStore } from '../../src/lib/server/local-s
 const roots: string[] = [];
 const sourceSha = 'a'.repeat(40);
 const ffmpegAvailable = spawnSync('ffmpeg', ['-version']).status === 0;
+const showrunnerIdentity = {
+	actorId: 'local-sidecar-operator',
+	email: 'operator@musicvideoshow.ai',
+	did: 'did:webvh:dev.ocmeregistry.com:showrunner:aimvs',
+	tenantRef: 'dev-avatar-one',
+	verification: {
+		source: 'ocme-showrunner-membership' as const,
+		bindingId: 'ocme-membership:aimvs:operator',
+		verifiedAt: '2026-10-02T00:00:00.000Z'
+	}
+};
 
 async function waitForFile(path: string): Promise<void> {
 	const deadline = Date.now() + 10_000;
@@ -126,6 +137,7 @@ function harness(
 			store,
 			sourceSha,
 			tenantRef,
+			showrunnerIdentity,
 			now: () => '2026-09-13T00:00:00.000Z',
 			...(renderPort ? { renderPort } : {})
 		})

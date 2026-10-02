@@ -267,7 +267,7 @@ export function createMediaStudioMcpServer(options: {
 						z.object({
 							creatorDid: z.string().optional(),
 							creatorName: z.string().optional(),
-							creatorEmail: z.string().optional(),
+							creatorEmail: z.string().min(3).max(320),
 							durationSeconds: z.number().positive(),
 							title: z.string().optional()
 						})

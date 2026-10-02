@@ -2,6 +2,47 @@
 
 export type SplitSheetCreditRole = 'primary' | 'collaborator' | 'featured';
 
+export interface VerifiedShowrunnerIdentity {
+	actorId: string;
+	email: string;
+	did: string;
+	tenantRef: string;
+	displayName?: string;
+	verification: {
+		source: 'ocme-showrunner-membership';
+		bindingId: string;
+		verifiedAt: string;
+	};
+}
+
+export type ShowrunnerIdentityState =
+	| { status: 'resolved'; identity: VerifiedShowrunnerIdentity }
+	| {
+			status: 'unavailable';
+			code:
+				| 'showrunner_authentication_required'
+				| 'showrunner_identity_binding_unavailable'
+				| 'showrunner_identity_binding_invalid'
+				| 'showrunner_identity_mismatch';
+	  };
+
+export type SplitSheetIdentityErrorCode =
+	| 'showrunner_identity_required'
+	| 'showrunner_identity_mismatch'
+	| 'creator_identity_required'
+	| 'creator_identity_unverified'
+	| 'creator_identity_mismatch';
+
+export class SplitSheetIdentityError extends Error {
+	constructor(
+		readonly code: SplitSheetIdentityErrorCode,
+		message: string
+	) {
+		super(message);
+		this.name = 'SplitSheetIdentityError';
+	}
+}
+
 export interface SplitSheetCreditItem {
 	creatorEmail: string;
 	creatorName?: string;
@@ -11,6 +52,15 @@ export interface SplitSheetCreditItem {
 	role: SplitSheetCreditRole;
 }
 
+export interface VerifiedCreatorIdentityEvidence {
+	status: 'verified';
+	source: 'ocme-registry-binding';
+	bindingId: string;
+	subjectDid: string;
+	email: string;
+	verifiedAt: string;
+}
+
 export interface ShowrunnerContentItem {
 	contentDid: string;
 	mediaDid: string;
@@ -18,6 +68,7 @@ export interface ShowrunnerContentItem {
 	creatorName: string;
 	creatorEmail: string;
 	creatorDid: string;
+	creatorIdentityEvidence?: VerifiedCreatorIdentityEvidence;
 	durationSeconds: number;
 	genre: string;
 	format: string;
@@ -129,11 +180,10 @@ export function computeCompilationSplitSheet(
 		title?: string;
 		creatorName?: string;
 		creatorEmail?: string;
+		creatorIdentityEvidence?: VerifiedCreatorIdentityEvidence;
 	}>,
 	options: {
-		showrunnerEmail?: string;
-		showrunnerName?: string;
-		showrunnerDid?: string;
+		showrunnerIdentity?: VerifiedShowrunnerIdentity;
 		showrunnerFeePercent?: number;
 		mode?: 'pro-rata' | 'equal';
 	} = {}
@@ -142,22 +192,26 @@ export function computeCompilationSplitSheet(
 	isBalanced: boolean;
 	totalPercentage: number;
 	totalAllocatedPercentage: number;
+	showrunnerIdentity: VerifiedShowrunnerIdentity;
 } {
+	const showrunnerIdentity = normalizeShowrunnerIdentity(options.showrunnerIdentity);
 	if (segments.length === 0) {
-		const showrunnerEmail = options.showrunnerEmail || 'showrunner@musicvideoshow.ai';
 		return {
 			allocations: [
 				{
-					creatorEmail: showrunnerEmail,
-					creatorName: options.showrunnerName || 'The Showrunner',
-					creatorDid: options.showrunnerDid || null,
+					creatorEmail: showrunnerIdentity.email,
+					...(showrunnerIdentity.displayName
+						? { creatorName: showrunnerIdentity.displayName }
+						: {}),
+					creatorDid: showrunnerIdentity.did,
 					percentage: 100,
 					role: 'primary'
 				}
 			],
 			isBalanced: true,
 			totalPercentage: 100,
-			totalAllocatedPercentage: 100
+			totalAllocatedPercentage: 100,
+			showrunnerIdentity
 		};
 	}
 
@@ -165,7 +219,9 @@ export function computeCompilationSplitSheet(
 	const distributablePercent = 100 - showrunnerFee;
 	const mode = options.mode ?? 'pro-rata';
 
-	// Group duration and metadata by creator identifier
+	// Group duration and metadata by canonical creator identity. Email is a
+	// required Registry split-sheet coordinate; it must never be fabricated
+	// from a DID or array position.
 	const creatorsMap = new Map<
 		string,
 		{
@@ -175,33 +231,46 @@ export function computeCompilationSplitSheet(
 			totalDuration: number;
 		}
 	>();
+	const creatorKeyByDid = new Map<string, string>();
+	const creatorKeyByEmail = new Map<string, string>();
 
 	let grandTotalDuration = 0;
 	for (const segment of segments) {
 		const duration = Math.max(0.1, segment.durationSeconds);
 		grandTotalDuration += duration;
-
-		const key =
-			segment.creatorDid?.trim() ||
-			segment.creatorEmail?.trim() ||
-			segment.creatorName?.trim() ||
-			'unknown-creator';
+		const did = segment.creatorDid?.trim() || null;
+		const email = normalizeRequiredEmail(segment.creatorEmail, segment.title);
+		assertVerifiedCreatorIdentity(segment.creatorIdentityEvidence, did, email, segment.title);
+		const didKey = did ? creatorKeyByDid.get(did) : undefined;
+		const emailKey = creatorKeyByEmail.get(email);
+		if (didKey && emailKey && didKey !== emailKey) {
+			throw new SplitSheetIdentityError(
+				'creator_identity_mismatch',
+				`Creator DID and email resolve to different contributors for ${segment.title ?? email}`
+			);
+		}
+		const key = didKey ?? emailKey ?? did ?? email;
 
 		const existing = creatorsMap.get(key);
 		if (existing) {
+			if (existing.email !== email || (existing.did && did && existing.did !== did)) {
+				throw new SplitSheetIdentityError(
+					'creator_identity_mismatch',
+					`Conflicting creator identity for ${segment.title ?? email}`
+				);
+			}
+			if (!existing.did && did) existing.did = did;
 			existing.totalDuration += duration;
 		} else {
 			creatorsMap.set(key, {
-				did: segment.creatorDid?.trim() || null,
+				did,
 				name: segment.creatorName?.trim() || 'Contributing Artist',
-				email:
-					segment.creatorEmail?.trim() ||
-					(segment.creatorDid?.startsWith('did:webvh:')
-						? `${segment.creatorDid.split(':').pop()}@creators.ocme.org`
-						: `creator-${creatorsMap.size + 1}@creators.ocme.org`),
+				email,
 				totalDuration: duration
 			});
 		}
+		creatorKeyByEmail.set(email, key);
+		if (did) creatorKeyByDid.set(did, key);
 	}
 
 	const uniqueCreators = Array.from(creatorsMap.values());
@@ -209,9 +278,9 @@ export function computeCompilationSplitSheet(
 
 	if (showrunnerFee > 0) {
 		allocations.push({
-			creatorEmail: options.showrunnerEmail || 'showrunner@musicvideoshow.ai',
-			creatorName: options.showrunnerName || 'The Showrunner',
-			creatorDid: options.showrunnerDid || 'did:webvh:prod.ocmeregistry.com:showrunner:aimvs-prime',
+			creatorEmail: showrunnerIdentity.email,
+			...(showrunnerIdentity.displayName ? { creatorName: showrunnerIdentity.displayName } : {}),
+			creatorDid: showrunnerIdentity.did,
 			percentage: showrunnerFee,
 			role: 'primary'
 		});
@@ -225,7 +294,8 @@ export function computeCompilationSplitSheet(
 			allocations,
 			isBalanced: true,
 			totalPercentage: 100,
-			totalAllocatedPercentage: 100
+			totalAllocatedPercentage: 100,
+			showrunnerIdentity
 		};
 	}
 
@@ -297,7 +367,84 @@ export function computeCompilationSplitSheet(
 		allocations,
 		isBalanced: finalSum === 100,
 		totalPercentage: finalSum,
-		totalAllocatedPercentage: finalSum
+		totalAllocatedPercentage: finalSum,
+		showrunnerIdentity
+	};
+}
+
+function normalizeRequiredEmail(value: string | undefined, title?: string): string {
+	const email = value?.trim().toLowerCase() ?? '';
+	if (!email || !email.includes('@')) {
+		throw new SplitSheetIdentityError(
+			'creator_identity_required',
+			`Creator email is required for ${title?.trim() || 'every compilation segment'}`
+		);
+	}
+	return email;
+}
+
+function assertVerifiedCreatorIdentity(
+	evidence: VerifiedCreatorIdentityEvidence | undefined,
+	did: string | null,
+	email: string,
+	title?: string
+): void {
+	if (
+		!evidence ||
+		evidence.status !== 'verified' ||
+		evidence.source !== 'ocme-registry-binding' ||
+		!evidence.bindingId.trim() ||
+		!Number.isFinite(Date.parse(evidence.verifiedAt))
+	) {
+		throw new SplitSheetIdentityError(
+			'creator_identity_unverified',
+			`Authoritative OCME creator identity evidence is required for ${title?.trim() || email}`
+		);
+	}
+	if (!did || evidence.subjectDid.trim() !== did || evidence.email.trim().toLowerCase() !== email) {
+		throw new SplitSheetIdentityError(
+			'creator_identity_mismatch',
+			`Creator identity evidence does not match the declared DID and email for ${title?.trim() || email}`
+		);
+	}
+}
+
+function normalizeShowrunnerIdentity(
+	identity: VerifiedShowrunnerIdentity | undefined
+): VerifiedShowrunnerIdentity {
+	const actorId = identity?.actorId.trim() ?? '';
+	const email = identity?.email.trim().toLowerCase() ?? '';
+	const did = identity?.did.trim() ?? '';
+	const tenantRef = identity?.tenantRef.trim() ?? '';
+	const bindingId = identity?.verification.bindingId.trim() ?? '';
+	const verifiedAt = identity?.verification.verifiedAt.trim() ?? '';
+	if (
+		!actorId ||
+		!email ||
+		!email.includes('@') ||
+		!did.startsWith('did:') ||
+		!tenantRef ||
+		!bindingId ||
+		!Number.isFinite(Date.parse(verifiedAt)) ||
+		!identity ||
+		identity.verification.source !== 'ocme-showrunner-membership'
+	) {
+		throw new SplitSheetIdentityError(
+			'showrunner_identity_required',
+			'An authoritative OCME Showrunner membership binding is required to compute a split sheet'
+		);
+	}
+	return {
+		actorId,
+		email,
+		did,
+		tenantRef,
+		...(identity.displayName?.trim() ? { displayName: identity.displayName.trim() } : {}),
+		verification: {
+			source: 'ocme-showrunner-membership',
+			bindingId,
+			verifiedAt
+		}
 	};
 }
 
