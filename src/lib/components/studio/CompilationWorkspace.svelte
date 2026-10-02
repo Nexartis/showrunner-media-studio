@@ -46,7 +46,8 @@
 		type CompilationDraft,
 		type CompilationDraftClip
 	} from '$lib/compilation/draft';
-	import { Badge, Button } from '$lib/components/ui';
+	import { Button } from '$lib/components/ui';
+	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import AgentStudioCoPilot from './AgentStudioCoPilot.svelte';
 	import {
 		MEDIA_COMPILATION_TRANSITIONS,
@@ -55,10 +56,11 @@
 
 	interface Props {
 		onNavigateStation?: (station: string) => void;
+		onDraftStateChange?: (state: { dirty: boolean; busy: boolean }) => void;
 		embedded?: boolean;
 	}
 
-	let { onNavigateStation, embedded = false }: Props = $props();
+	let { onNavigateStation, onDraftStateChange, embedded = false }: Props = $props();
 
 	// 5 Production Master Uploads from Showrunner
 	const DEFAULT_CLIPS: CompilationClip[] = [
@@ -201,6 +203,7 @@
 		Boolean(loadedDraft) && JSON.stringify(currentDraft()) !== savedSnapshot
 	);
 	const reviewHoldCount = $derived(clips.filter((c) => c.holdReasons?.length).length);
+	$effect(() => onDraftStateChange?.({ dirty: draftDirty, busy: draftBusy }));
 	function installDraft(data: {
 		draft: unknown;
 		record: { projectId: string; revision: number; sha256: string };
@@ -312,6 +315,48 @@
 	// Video element binding for live preview
 	let videoEl = $state<HTMLVideoElement | null>(null);
 	let videoError = $state<boolean>(false);
+	let playbackError = $state('');
+	let playbackGeneration = 0;
+	function failPlayback(message: string): void {
+		pause();
+		playbackError = message;
+	}
+	function reloadPreview(): void {
+		pause();
+		videoError = false;
+		playbackError = '';
+		videoEl?.load();
+	}
+	function openModal(node: HTMLDialogElement): { destroy: () => void } {
+		const previousFocus = document.activeElement;
+		node.showModal();
+		const containFocus = (event: KeyboardEvent): void => {
+			if (event.key !== 'Tab') return;
+			const controls = Array.from(
+				node.querySelectorAll<HTMLElement>(
+					'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]'
+				)
+			).filter((el) => el.getClientRects().length);
+			const first = controls[0];
+			const last = controls.at(-1);
+			if (event.shiftKey && document.activeElement === first) {
+				event.preventDefault();
+				last?.focus();
+			} else if (!event.shiftKey && document.activeElement === last) {
+				event.preventDefault();
+				first?.focus();
+			}
+		};
+		node.addEventListener('keydown', containFocus);
+		return {
+			destroy: () => {
+				node.removeEventListener('keydown', containFocus);
+				node.close();
+				if (previousFocus instanceof HTMLElement && previousFocus.isConnected)
+					previousFocus.focus();
+			}
+		};
+	}
 
 	// Mac Local Hardware Transcode Settings
 	let encoderType = $state<'mac-hardware-h264' | 'prores' | 'software-h264'>('mac-hardware-h264');
@@ -407,6 +452,19 @@
 	});
 
 	const selectedClip = $derived(clips.find((c) => c.id === selectedClipId) ?? clips[0]);
+	let currentSourcePath = $derived(activeClip?.clip.filePath ?? '');
+	$effect(() => {
+		void currentSourcePath;
+		videoError = false;
+		playbackError = '';
+	});
+	$effect(() => {
+		if (!isPlaying && videoEl && activeClip && !videoError) {
+			const target = activeClip.clipProgress * activeClip.clip.durationSeconds;
+			if (Number.isFinite(target) && Math.abs(videoEl.currentTime - target) > 0.1)
+				videoEl.currentTime = target;
+		}
+	});
 
 	function showToast(msg: string): void {
 		flowToastMessage = msg;
@@ -431,18 +489,29 @@
 		}
 	}
 
-	function play(): void {
+	async function play(): Promise<void> {
 		if (!clips.length) return;
-		if (currentTime >= totalDuration) currentTime = 0;
-		isPlaying = true;
-		lastTime = performance.now();
-		if (videoEl && !videoError) {
-			videoEl.play().catch(() => {});
+		if (videoError || !videoEl) {
+			failPlayback('Source unavailable. Reload the preview or check the local source file.');
+			return;
 		}
-		tick();
+		if (currentTime >= totalDuration) currentTime = 0;
+		const generation = ++playbackGeneration;
+		try {
+			await videoEl.play();
+			if (generation !== playbackGeneration) return;
+			playbackError = '';
+			isPlaying = true;
+			lastTime = performance.now();
+			tick();
+		} catch {
+			if (generation === playbackGeneration)
+				failPlayback('Playback could not start. Reload the preview, then try Play again.');
+		}
 	}
 
 	function pause(): void {
+		playbackGeneration++;
 		isPlaying = false;
 		if (animationFrameId !== null) {
 			cancelAnimationFrame(animationFrameId);
@@ -492,6 +561,7 @@
 	}
 
 	function handleTimelineKey(e: KeyboardEvent): void {
+		if (e.defaultPrevented || exportDialogOpen || masterScreeningOpen) return;
 		// Host and OS chords are never editor commands. Without this guard ⌘R
 		// reloads AND fires a master render, and ⌘S/⌘C/⌘D mutate editor state.
 		if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -500,6 +570,7 @@
 		const focused = e.target instanceof HTMLElement ? e.target : null;
 		const onInteractiveControl =
 			focused?.closest('button, a[href], [role="button"], [role="tab"]') ?? null;
+		if (onInteractiveControl) return;
 
 		if (e.key === ' ' || e.code === 'Space') {
 			// Space activates a focused control natively; hijacking it makes the
@@ -1080,7 +1151,6 @@
 	<!-- Flow Toast Notification -->
 	{#if flowToastMessage}
 		<div class="flow-toast" role="status">
-			<span class="toast-indicator">⚡</span>
 			<span>{flowToastMessage}</span>
 		</div>
 	{/if}
@@ -1106,19 +1176,20 @@
 			{#if loadedDraft}
 				<label>Draft title<input aria-label="Draft title" bind:value={draftTitle} /></label>
 				<Button onclick={saveDraft} disabled={draftBusy || !draftDirty}>Save draft</Button>
-				<Button variant="secondary" onclick={() => loadDraft(projectId)} disabled={draftBusy}
-					>Reload saved draft</Button
+				<Button variant="ghost" onclick={() => loadDraft(projectId)} disabled={draftBusy}
+					>Reload</Button
 				>
 				<p role="status">
 					Revision {draftRevision} · {draftDirty ? 'Unsaved edits' : 'Saved'} · {clips.length} videos
-					· {formatTime(totalDuration)} · {reviewHoldCount} review holds. Not broadcast cleared.
+					· {formatTime(totalDuration)} · {reviewHoldCount} review holds · Not broadcast cleared.
 				</p>
-				<details>
+				<details class="draft-evidence">
 					<summary>Saved draft evidence (L3)</summary>
 					<p>
 						Canonical SQLite revision {draftRevision}; SHA-256 {draftSha256}. This digest is not an
 						approval receipt.
 					</p>
+					<Button variant="ghost" size="sm" onclick={openExportDialog}>Plan JSON</Button>
 				</details>
 			{:else}<p>No weekly draft loaded. Demo footage is never substituted.</p>{/if}
 			{#if draftError}<p role="alert">{draftError}</p>{/if}
@@ -1162,65 +1233,67 @@
 		{/if}
 
 		<!-- 1-Button iPod Smart Mix Bar -->
-		<div class="smart-mix-bar">
-			<span class="smart-label">1-BUTTON MIX:</span>
-			<div class="smart-modes">
-				<button
-					type="button"
-					class="smart-btn"
-					class:active={activeSmartMode === 'broadcast-prime'}
-					onclick={() => applySmartMix('broadcast-prime')}
-					title="8s cuts, dynamic transitions, coral bug, -14dB ducking"
-				>
-					📻 Broadcast Prime
-				</button>
-				<button
-					type="button"
-					class="smart-btn"
-					class:active={activeSmartMode === 'fast-teaser'}
-					onclick={() => applySmartMix('fast-teaser')}
-					title="5.5s high-energy teaser cuts, cyan typography, gold badges"
-				>
-					⚡ Fast Teaser
-				</button>
-				<button
-					type="button"
-					class="smart-btn"
-					class:active={activeSmartMode === 'ambient-flow'}
-					onclick={() => applySmartMix('ambient-flow')}
-					title="12s extended cuts, soft dissolves, bottom vignette"
-				>
-					🌊 Ambient Flow
-				</button>
-				<button
-					type="button"
-					class="smart-btn"
-					class:active={activeSmartMode === 'premiere-showcase'}
-					onclick={() => applySmartMix('premiere-showcase')}
-					title="8s creator spotlight with World Premiere gold badges"
-				>
-					🏆 Premiere Showcase
-				</button>
+		{#if !loadedDraft && clips.length > 0}
+			<div class="smart-mix-bar">
+				<span class="smart-label">1-BUTTON MIX:</span>
+				<div class="smart-modes">
+					<button
+						type="button"
+						class="smart-btn"
+						class:active={activeSmartMode === 'broadcast-prime'}
+						onclick={() => applySmartMix('broadcast-prime')}
+						title="8s cuts, dynamic transitions, coral bug, -14dB ducking"
+					>
+						📻 Broadcast Prime
+					</button>
+					<button
+						type="button"
+						class="smart-btn"
+						class:active={activeSmartMode === 'fast-teaser'}
+						onclick={() => applySmartMix('fast-teaser')}
+						title="5.5s high-energy teaser cuts, cyan typography, gold badges"
+					>
+						⚡ Fast Teaser
+					</button>
+					<button
+						type="button"
+						class="smart-btn"
+						class:active={activeSmartMode === 'ambient-flow'}
+						onclick={() => applySmartMix('ambient-flow')}
+						title="12s extended cuts, soft dissolves, bottom vignette"
+					>
+						🌊 Ambient Flow
+					</button>
+					<button
+						type="button"
+						class="smart-btn"
+						class:active={activeSmartMode === 'premiere-showcase'}
+						onclick={() => applySmartMix('premiere-showcase')}
+						title="8s creator spotlight with World Premiere gold badges"
+					>
+						🏆 Premiere Showcase
+					</button>
+				</div>
+				<div class="smart-actions">
+					<button
+						type="button"
+						class="action-pill"
+						onclick={shuffleClips}
+						title="Shuffle sequence order"
+					>
+						🎲 Shuffle
+					</button>
+					<button
+						type="button"
+						class="action-pill"
+						onclick={autoChoreograph}
+						title="Auto-choreograph transitions"
+					>
+						✨ Auto-Transitions
+					</button>
+				</div>
 			</div>
-			<div class="smart-actions">
-				<button
-					type="button"
-					class="action-pill"
-					onclick={shuffleClips}
-					title="Shuffle sequence order"
-				>
-					🎲 Shuffle
-				</button>
-				<button
-					type="button"
-					class="action-pill"
-					onclick={autoChoreograph}
-					title="Auto-choreograph transitions"
-				>
-					✨ Auto-Transitions
-				</button>
-			</div>
-		</div>
+		{/if}
 
 		{#if weeklyMasters.length > 0}
 			<div class="weekly-masters-bar">
@@ -1244,35 +1317,26 @@
 		{/if}
 
 		<div class="header-status">
-			<Badge status="success" class="hw-badge">
-				<span class="indicator-dot green"></span>
-				Apple M4 VideoToolbox
-			</Badge>
 			<div class="timecode-display mono">
 				<span class="current">{formatTime(currentTime)}</span>
 				<span class="separator">/</span>
 				<span class="total">{formatTime(totalDuration)}</span>
 			</div>
 			<Button
-				variant={isCopilotOpen ? 'primary' : 'secondary'}
+				variant="ghost"
+				aria-pressed={isCopilotOpen}
 				size="sm"
 				onclick={() => (isCopilotOpen = !isCopilotOpen)}
 				title="Toggle integrated AI Director & Flow Co-Pilot"
 			>
-				<span>🤖 Director Co-Pilot</span>
+				<span>Director</span>
 			</Button>
-			<Button variant="primary" size="sm" onclick={triggerNativeRender} disabled={isRendering}>
-				<span
-					>{isRendering
-						? 'Rendering...'
-						: loadedDraft
-							? 'Final export — review held'
-							: 'Render demo'}</span
-				>
+			<Button variant="secondary" size="sm" onclick={triggerNativeRender} disabled={isRendering}>
+				<span>{isRendering ? 'Rendering...' : loadedDraft ? 'Review export' : 'Render demo'}</span>
 			</Button>
-			<Button variant="secondary" size="sm" onclick={openExportDialog}>
-				<span>Plan JSON</span>
-			</Button>
+			{#if !loadedDraft}<Button variant="ghost" size="sm" onclick={openExportDialog}>
+					<span>Plan JSON</span>
+				</Button>{/if}
 		</div>
 	</header>
 
@@ -1298,17 +1362,37 @@
 				>
 					<!-- Video Player or Simulation Plane -->
 					<div class="video-plane">
-						{#if activeClip?.clip.filePath && !videoError}
-							<video
-								bind:this={videoEl}
-								src="/api/compilation/stream?path={encodeURIComponent(activeClip.clip.filePath)}"
-								class="embedded-video"
-								preload="auto"
-								muted={audioTracks.find((t) => t.id === 'a1-master')?.muted}
-								onerror={() => (videoError = true)}
-							>
-								<track kind="captions" />
-							</video>
+						{#if activeClip?.clip.filePath}
+							{#key activeClip.clip.filePath}
+								<video
+									bind:this={videoEl}
+									src="/api/compilation/stream?path={encodeURIComponent(activeClip.clip.filePath)}"
+									class="embedded-video"
+									preload="auto"
+									muted={audioTracks.find((t) => t.id === 'a1-master')?.muted}
+									onerror={() => {
+										videoError = true;
+										failPlayback(
+											'Source unavailable. Check the local source file, then reload the preview.'
+										);
+									}}
+									onloadedmetadata={() => {
+										if (!videoEl || !activeClip) return;
+										videoEl.currentTime = activeClip.clipProgress * activeClip.clip.durationSeconds;
+										const generation = playbackGeneration;
+										const source = videoEl;
+										if (isPlaying)
+											void videoEl.play().catch(() => {
+												if (generation === playbackGeneration && source === videoEl)
+													failPlayback(
+														'Next source could not start. Reload the preview, then try Play again.'
+													);
+											});
+									}}
+								>
+									<track kind="captions" />
+								</video>
+							{/key}
 						{/if}
 
 						<!-- Ambient Flow Backdrop (Visible when video paused or transparent) -->
@@ -1412,6 +1496,10 @@
 						<div class="safe-area-vertical" title="Social 9:16 Safe Area"></div>
 					{/if}
 				</div>
+				{#if playbackError}<div class="source-error" role="alert">
+						<p>{playbackError}</p>
+						<Button variant="secondary" size="sm" onclick={reloadPreview}>Reload preview</Button>
+					</div>{/if}
 
 				<!-- Playback Transport Controls -->
 				<div class="transport-bar">
@@ -1419,67 +1507,57 @@
 						<button
 							class="transport-btn"
 							onclick={() => (currentTime = Math.max(0, currentTime - 5))}
-							title="Rewind 5s">⏪ -5s</button
+							title="Rewind 5s"
+							aria-label="Rewind 5 seconds"><StudioIcon name="back" /> -5s</button
 						>
 						<button
 							class="transport-btn"
 							onclick={() => (currentTime = Math.max(0, currentTime - 1))}
-							title="Step back 1s">◀</button
+							title="Step back 1s"
+							aria-label="Step back 1 second"><StudioIcon name="back" /></button
 						>
 						<button class="transport-btn play-btn" onclick={togglePlay} title="Play/Pause (Space)">
-							{isPlaying ? '⏸ PAUSE' : '▶ PLAY'}
+							<StudioIcon name={isPlaying ? 'pause' : 'play'} />
+							{isPlaying ? 'Pause' : 'Play'}
 						</button>
 						<button
 							class="transport-btn"
 							onclick={() => (currentTime = Math.min(totalDuration, currentTime + 1))}
-							title="Step forward 1s">▶</button
+							title="Step forward 1s"
+							aria-label="Step forward 1 second"><StudioIcon name="forward" /></button
 						>
 						<button
 							class="transport-btn"
 							onclick={() => (currentTime = Math.min(totalDuration, currentTime + 5))}
-							title="Forward 5s">+5s ⏩</button
+							title="Forward 5s"
+							aria-label="Forward 5 seconds">+5s <StudioIcon name="forward" /></button
 						>
 						<button class="transport-btn" onclick={() => (currentTime = 0)} title="Jump to start"
-							>⏮ 00:00</button
+							><StudioIcon name="start" /> Start</button
 						>
 					</div>
 
-					<!-- Audio VU Meter & Ducking Indicator -->
-					<div class="audio-vu-meter">
-						<span class="vu-label">A1 MASTER</span>
-						<div class="vu-bars">
-							<span
-								class="vu-bar"
-								style="width: {isPlaying
-									? autoDucking && activeClip?.index === 1
-										? '40%'
-										: '85%'
-									: '0%'};"
-							></span>
+					<details class="preview-options">
+						<summary>Preview options</summary>
+						<div class="transport-toggles">
+							<label class="toggle-label" title="Toggle SMPTE safe area guides (Hot key: G)">
+								<input type="checkbox" bind:checked={showSafeAreas} />
+								<span>Safe Areas (G)</span>
+							</label>
+							<label class="toggle-label" title="Toggle 9:16 vertical crop guide">
+								<input type="checkbox" bind:checked={showVerticalGuide} />
+								<span>9:16 Shorts</span>
+							</label>
+							<label class="toggle-label" title="Toggle feathered bottom vignette (Hot key: V)">
+								<input type="checkbox" bind:checked={showVignette} />
+								<span>Vignette (V)</span>
+							</label>
+							<label class="toggle-label" title="Enable voiceover auto-ducking DSP">
+								<input type="checkbox" bind:checked={autoDucking} />
+								<span>Auto-Ducking</span>
+							</label>
 						</div>
-						{#if autoDucking && activeClip?.index === 1}
-							<span class="ducking-badge">DUCKED -14dB</span>
-						{/if}
-					</div>
-
-					<div class="transport-toggles">
-						<label class="toggle-label" title="Toggle SMPTE safe area guides (Hot key: G)">
-							<input type="checkbox" bind:checked={showSafeAreas} />
-							<span>Safe Areas (G)</span>
-						</label>
-						<label class="toggle-label" title="Toggle 9:16 vertical crop guide">
-							<input type="checkbox" bind:checked={showVerticalGuide} />
-							<span>9:16 Shorts</span>
-						</label>
-						<label class="toggle-label" title="Toggle feathered bottom vignette (Hot key: V)">
-							<input type="checkbox" bind:checked={showVignette} />
-							<span>Vignette (V)</span>
-						</label>
-						<label class="toggle-label" title="Enable voiceover auto-ducking DSP">
-							<input type="checkbox" bind:checked={autoDucking} />
-							<span>Auto-Ducking</span>
-						</label>
-					</div>
+					</details>
 				</div>
 
 				<!-- Render Live Progress Banner -->
@@ -1523,17 +1601,25 @@
 		<!-- Right: Layer & Style Inspector -->
 		<aside class="inspector-section">
 			<div class="inspector-tabs">
-				<button class:active={activeLayer === 'V3'} onclick={() => (activeLayer = 'V3')}
-					>V3: Typography</button
+				<button
+					class:active={activeLayer === 'V3'}
+					aria-pressed={activeLayer === 'V3'}
+					onclick={() => (activeLayer = 'V3')}>Credits</button
 				>
-				<button class:active={activeLayer === 'V4'} onclick={() => (activeLayer = 'V4')}
-					>V4: Station Bug</button
+				<button
+					class:active={activeLayer === 'V4'}
+					aria-pressed={activeLayer === 'V4'}
+					onclick={() => (activeLayer = 'V4')}>Branding</button
 				>
-				<button class:active={activeLayer === 'A2'} onclick={() => (activeLayer = 'A2')}
-					>A2: Audio DSP</button
+				<button
+					class:active={activeLayer === 'A2'}
+					aria-pressed={activeLayer === 'A2'}
+					onclick={() => (activeLayer = 'A2')}>Audio</button
 				>
-				<button class:active={activeLayer === 'V1'} onclick={() => (activeLayer = 'V1')}
-					>V1: Engine</button
+				<button
+					class:active={activeLayer === 'V1'}
+					aria-pressed={activeLayer === 'V1'}
+					onclick={() => (activeLayer = 'V1')}>Output</button
 				>
 			</div>
 
@@ -1541,22 +1627,22 @@
 				{#if activeLayer === 'V3' && selectedClip}
 					<div class="control-group">
 						<div class="inspector-header-row">
-							<h3>Clip Typography & Metadata</h3>
+							<h3>Credits</h3>
 							<span class="active-clip-pill">{selectedClip.title}</span>
 						</div>
 						{#if selectedClip.holdReasons?.length}
 							<p>
 								Review held · {selectedClip.sourceKind === 'original'
-									? 'Original source — Studio finishing required'
-									: 'Existing branded source — overlays preserved'}
+									? 'Studio finishing required'
+									: 'Source branding preserved'}
 							</p>
-							<ul>
-								{#each selectedClip.holdReasons as reason, index (index)}<li>{reason}</li>{/each}
-							</ul>
-							<p>
-								Credit edits below are draft candidates. They do not update labels already burned
-								into the source.
-							</p>
+							<details class="review-details">
+								<summary>Why review is held</summary>
+								<ul>
+									{#each selectedClip.holdReasons as reason, index (index)}<li>{reason}</li>{/each}
+								</ul>
+							</details>
+							<p>Credit edits are draft notes, not changes to existing source labels.</p>
 						{/if}
 
 						<label>
@@ -1572,52 +1658,52 @@
 							<input type="text" bind:value={selectedClip.handle} />
 						</label>
 
-						<div class="color-palette">
-							<span class="field-label">Social Accent Color</span>
-							<div class="swatches">
-								<button
-									class="swatch"
-									aria-label="Pure White"
-									style="background:#ffffff"
-									onclick={() => (selectedClip.handleColor = '#ffffff')}
-								></button>
-								<button
-									class="swatch"
-									aria-label="Electric Cyan"
-									style="background:#38bdf8"
-									onclick={() => (selectedClip.handleColor = '#38bdf8')}
-								></button>
-								<button
-									class="swatch"
-									aria-label="Slate Grey"
-									style="background:#cbd5e1"
-									onclick={() => (selectedClip.handleColor = '#cbd5e1')}
-								></button>
-								<button
-									class="swatch"
-									aria-label="Station Coral"
-									style="background:#ff6b81"
-									onclick={() => (selectedClip.handleColor = '#ff6b81')}
-								></button>
-								<button
-									class="swatch"
-									aria-label="Gold Premiere"
-									style="background:#fbbf24"
-									onclick={() => (selectedClip.handleColor = '#fbbf24')}
-								></button>
+						{#if !loadedDraft}<div class="color-palette">
+								<span class="field-label">Social Accent Color</span>
+								<div class="swatches">
+									<button
+										class="swatch"
+										aria-label="Pure White"
+										style="background:#ffffff"
+										onclick={() => (selectedClip.handleColor = '#ffffff')}
+									></button>
+									<button
+										class="swatch"
+										aria-label="Electric Cyan"
+										style="background:#38bdf8"
+										onclick={() => (selectedClip.handleColor = '#38bdf8')}
+									></button>
+									<button
+										class="swatch"
+										aria-label="Slate Grey"
+										style="background:#cbd5e1"
+										onclick={() => (selectedClip.handleColor = '#cbd5e1')}
+									></button>
+									<button
+										class="swatch"
+										aria-label="Station Coral"
+										style="background:#ff6b81"
+										onclick={() => (selectedClip.handleColor = '#ff6b81')}
+									></button>
+									<button
+										class="swatch"
+										aria-label="Gold Premiere"
+										style="background:#fbbf24"
+										onclick={() => (selectedClip.handleColor = '#fbbf24')}
+									></button>
+								</div>
 							</div>
-						</div>
 
-						<label class="checkbox-row">
-							<input
-								type="checkbox"
-								checked={selectedClip.isPremiere ?? false}
-								onchange={(event) => {
-									selectedClip.isPremiere = event.currentTarget.checked;
-								}}
-							/>
-							<span>World Premiere Badge (Gold #fbbf24)</span>
-						</label>
+							<label class="checkbox-row">
+								<input
+									type="checkbox"
+									checked={selectedClip.isPremiere ?? false}
+									onchange={(event) => {
+										selectedClip.isPremiere = event.currentTarget.checked;
+									}}
+								/>
+								<span>World Premiere Badge (Gold #fbbf24)</span>
+							</label>{/if}
 
 						<div class="segment-timing-box">
 							<h4>Segment Timing & Trim</h4>
@@ -1660,32 +1746,38 @@
 				{:else if activeLayer === 'V4'}
 					<div class="control-group">
 						<h3>Station Bug (Continuous Identification)</h3>
-						<label>
-							Position
-							<select bind:value={stationBugPosition}>
-								<option value="top-right">Top-Right (x=W-w-64, y=48)</option>
-								<option value="top-left">Top-Left (x=64, y=48)</option>
-								<option value="bottom-right">Bottom-Right (x=W-w-64, y=H-h-48)</option>
-								<option value="bottom-left">Bottom-Left (x=64, y=H-h-48)</option>
-							</select>
-						</label>
-						<label>
-							Color Variant
-							<select bind:value={stationBugColor}>
-								<option value="coral">Station Coral/Rose (#ff6b81)</option>
-								<option value="white">Monochrome White (#ffffff)</option>
-							</select>
-						</label>
-						<label>
-							Height Pixels: {stationBugHeight}px
-							<input type="range" min="40" max="120" bind:value={stationBugHeight} />
-						</label>
-						<div class="spec-card">
-							<span class="spec-label">Bug Asset:</span>
-							<span class="spec-value">static/assets/ai-logo-coral.png</span>
-							<span class="spec-label">Composite Mode:</span>
-							<span class="spec-value">Alpha Overlay (Continuous across transitions)</span>
-						</div>
+						{#if loadedDraft}<p>
+								Source branding is preserved. To change the animated logo or labels, finish the clip
+								in Media Studio before replacing its source. This draft does not add another
+								overlay.
+							</p>{:else}
+							<label>
+								Position
+								<select bind:value={stationBugPosition}>
+									<option value="top-right">Top-Right (x=W-w-64, y=48)</option>
+									<option value="top-left">Top-Left (x=64, y=48)</option>
+									<option value="bottom-right">Bottom-Right (x=W-w-64, y=H-h-48)</option>
+									<option value="bottom-left">Bottom-Left (x=64, y=H-h-48)</option>
+								</select>
+							</label>
+							<label>
+								Color Variant
+								<select bind:value={stationBugColor}>
+									<option value="coral">Station Coral/Rose (#ff6b81)</option>
+									<option value="white">Monochrome White (#ffffff)</option>
+								</select>
+							</label>
+							<label>
+								Height Pixels: {stationBugHeight}px
+								<input type="range" min="40" max="120" bind:value={stationBugHeight} />
+							</label>
+							<div class="spec-card">
+								<span class="spec-label">Bug Asset:</span>
+								<span class="spec-value">static/assets/ai-logo-coral.png</span>
+								<span class="spec-label">Composite Mode:</span>
+								<span class="spec-value">Alpha Overlay (Continuous across transitions)</span>
+							</div>
+						{/if}
 					</div>
 				{:else if activeLayer === 'A2'}
 					<div class="control-group">
@@ -1714,13 +1806,11 @@
 					</div>
 				{:else if activeLayer === 'V1'}
 					<div class="control-group">
-						<h3>Apple Silicon VideoToolbox Engine</h3>
+						<h3>Output configuration</h3>
 						<label>
 							Video Encoder
 							<select bind:value={encoderType}>
-								<option value="mac-hardware-h264"
-									>Apple Silicon VideoToolbox H.264 (8-10x Speed)</option
-								>
+								<option value="mac-hardware-h264">VideoToolbox H.264 (requested encoder)</option>
 								<option value="prores">Apple VideoToolbox ProRes 422 HQ (Broadcast Master)</option>
 								<option value="software-h264">Software libx264 (CPU Fallback)</option>
 							</select>
@@ -1730,8 +1820,10 @@
 							<span class="spec-value">1920x1080 24fps Progressive</span>
 							<span class="spec-label">Audio Stream:</span>
 							<span class="spec-value">48,000 Hz Stereo AAC (192 kbps)</span>
-							<span class="spec-label">Hardware Acceleration:</span>
-							<span class="spec-value">VideoToolbox h264_videotoolbox (Apple M4)</span>
+							<span class="spec-label">Capability:</span>
+							<span class="spec-value"
+								>See Runtime details; selection is not a capability probe.</span
+							>
 							<span class="spec-label">Transitions:</span>
 							<span class="spec-value">Hardware xfade + acrossfade triangular</span>
 						</div>
@@ -1754,6 +1846,7 @@
 					showSafeAreas,
 					showVerticalGuide,
 					autoDucking,
+					loudnessNormalize,
 					duckingAmountDb,
 					clipCount: clips.length,
 					totalDuration,
@@ -1778,8 +1871,15 @@
 			class="timeline-ruler"
 			onclick={seek}
 			onkeydown={(e) => {
-				if (e.key === 'ArrowRight') currentTime = Math.min(totalDuration, currentTime + 1);
-				if (e.key === 'ArrowLeft') currentTime = Math.max(0, currentTime - 1);
+				if (e.metaKey || e.ctrlKey || e.altKey) return;
+				if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
+				e.preventDefault();
+				e.stopPropagation();
+				if (e.key === 'ArrowRight')
+					currentTime = Math.min(totalDuration, currentTime + (e.shiftKey ? 5 : 1));
+				if (e.key === 'ArrowLeft') currentTime = Math.max(0, currentTime - (e.shiftKey ? 5 : 1));
+				if (e.key === 'Home') currentTime = 0;
+				if (e.key === 'End') currentTime = totalDuration;
 			}}
 			role="slider"
 			tabindex="0"
@@ -1787,6 +1887,7 @@
 			aria-valuemin="0"
 			aria-valuemax={totalDuration}
 			aria-valuenow={currentTime}
+			aria-valuetext={`${formatTime(currentTime)} of ${formatTime(totalDuration)}`}
 		>
 			<div class="playhead-line" style="left: {(currentTime / totalDuration) * 100}%;">
 				<div class="playhead-handle">
@@ -1867,12 +1968,13 @@
 										type="button"
 										class="reorder-btn"
 										title="Move clip left in compilation"
+										aria-label={`Move ${clip.title} earlier`}
 										onclick={(e) => {
 											e.stopPropagation();
 											moveClip(i, 'left');
 										}}
 									>
-										◀
+										<StudioIcon name="back" size={12} />
 									</button>
 								{/if}
 								{#if i < clips.length - 1}
@@ -1880,12 +1982,13 @@
 										type="button"
 										class="reorder-btn"
 										title="Move clip right in compilation"
+										aria-label={`Move ${clip.title} later`}
 										onclick={(e) => {
 											e.stopPropagation();
 											moveClip(i, 'right');
 										}}
 									>
-										▶
+										<StudioIcon name="forward" size={12} />
 									</button>
 								{/if}
 							</div>
@@ -1896,6 +1999,7 @@
 							<button
 								type="button"
 								class="transition-indicator"
+								aria-label={`Change transition after ${clip.title}: ${clip.transitionToNext.type}`}
 								title="Click to cycle transition: {clip.transitionToNext.type} ({clip
 									.transitionToNext.durationSeconds}s)"
 								onclick={(e) => {
@@ -1903,7 +2007,7 @@
 									cycleTransition(i);
 								}}
 							>
-								⚡ {clip.transitionToNext.type.slice(0, 5)}
+								{clip.transitionToNext.type.slice(0, 5)}
 							</button>
 						{/if}
 					{/each}
@@ -1953,26 +2057,27 @@
 
 	<!-- Export Plan Modal -->
 	{#if exportDialogOpen}
-		<div
+		<dialog
 			class="modal-backdrop"
-			role="dialog"
-			aria-modal="true"
+			use:openModal
 			aria-label="Export Plan Preview"
-			tabindex="-1"
-			onclick={() => (exportDialogOpen = false)}
-			onkeydown={(e) => {
-				if (e.key === 'Escape') exportDialogOpen = false;
+			oncancel={() => (exportDialogOpen = false)}
+			onclick={(e) => {
+				if (e.target === e.currentTarget) exportDialogOpen = false;
 			}}
 		>
 			<div class="modal-card" role="document">
 				<div class="modal-header">
 					<h2>Deterministic RenderPlan Preview</h2>
-					<button class="close-btn" onclick={() => (exportDialogOpen = false)}>✕</button>
+					<button
+						class="close-btn"
+						aria-label="Close plan preview"
+						onclick={() => (exportDialogOpen = false)}><StudioIcon name="close" /></button
+					>
 				</div>
 				<div class="modal-body">
 					<p class="modal-description">
-						This deterministic compilation plan complies with <code>media_compilation_render</code> and
-						will be dispatched directly to the native Apple Silicon VideoToolbox hardware render port.
+						Inspection only. Copying this plan does not execute it or clear any review hold.
 					</p>
 					<pre class="json-code"><code>{exportedPlanJson}</code></pre>
 				</div>
@@ -1989,20 +2094,18 @@
 					</Button>
 				</div>
 			</div>
-		</div>
+		</dialog>
 	{/if}
 
 	<!-- Master Screening Room Modal -->
 	{#if masterScreeningOpen && selectedMaster}
-		<div
+		<dialog
 			class="modal-backdrop"
-			role="dialog"
-			aria-modal="true"
+			use:openModal
 			aria-label="Master Compilation Screening"
-			tabindex="-1"
-			onclick={() => (masterScreeningOpen = false)}
-			onkeydown={(e) => {
-				if (e.key === 'Escape') masterScreeningOpen = false;
+			oncancel={() => (masterScreeningOpen = false)}
+			onclick={(e) => {
+				if (e.target === e.currentTarget) masterScreeningOpen = false;
 			}}
 		>
 			<!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -2017,7 +2120,11 @@
 						<span class="screening-badge">COMPILATION {selectedMaster.num}/5</span>
 						<h2>{selectedMaster.title}</h2>
 					</div>
-					<button class="close-btn" onclick={() => (masterScreeningOpen = false)}>✕</button>
+					<button
+						class="close-btn"
+						aria-label="Close master screening"
+						onclick={() => (masterScreeningOpen = false)}><StudioIcon name="close" /></button
+					>
 				</div>
 				<div class="modal-body screening-body">
 					<!-- Broadcast Video Player -->
@@ -2044,8 +2151,6 @@
 								<span class="metric-tag"
 									>💾 {(selectedMaster.byteLength / (1024 * 1024)).toFixed(1)} MB</span
 								>
-								<span class="metric-tag">⚡ M4 VideoToolbox HW</span>
-								<span class="metric-tag">📻 -14 LUFS Normalized</span>
 							</div>
 						</div>
 						<div class="meta-item">
@@ -2099,7 +2204,7 @@
 					</Button>
 				</div>
 			</div>
-		</div>
+		</dialog>
 	{/if}
 </div>
 
@@ -2108,11 +2213,11 @@
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.75rem;
+		gap: 0.5rem;
 		width: 100%;
-		padding: 0.75rem;
+		padding: 0.5rem;
 		background: var(--color-surface-card);
-		border: 1px solid var(--color-border-strong);
+		border: 0;
 		border-radius: var(--radius-md);
 	}
 	.saved-draft-controls label {
@@ -2124,6 +2229,7 @@
 	}
 	.saved-draft-controls select,
 	.saved-draft-controls input {
+		min-height: 44px;
 		background: var(--color-surface-inset);
 		color: var(--color-text-primary);
 		border: 1px solid var(--color-border-strong);
@@ -2132,7 +2238,7 @@
 		max-width: 100%;
 	}
 	.saved-draft-controls input {
-		width: 26rem;
+		width: 18rem;
 	}
 	.saved-draft-controls p {
 		width: 100%;
@@ -2141,8 +2247,39 @@
 		font-size: var(--text-sm);
 	}
 	.saved-draft-controls details {
-		width: 100%;
+		font-size: var(--text-xs);
 		overflow-wrap: anywhere;
+	}
+	.source-error {
+		padding: 0.5rem 0.75rem;
+		background: var(--color-status-danger-soft);
+		border: 1px solid var(--color-status-danger-border);
+		color: var(--color-status-danger);
+		font-size: var(--text-sm);
+	}
+	.source-error p {
+		margin: 0 0 0.5rem;
+	}
+	.preview-options {
+		font-size: var(--text-xs);
+		position: relative;
+	}
+	.preview-options summary {
+		min-height: 44px;
+		display: flex;
+		align-items: center;
+		cursor: pointer;
+	}
+	.preview-options .transport-toggles {
+		flex-wrap: wrap;
+		padding: 0.5rem;
+	}
+	.review-details {
+		font-size: var(--text-sm);
+	}
+	.review-details summary {
+		cursor: pointer;
+		padding-block: 0.5rem;
 	}
 	.compilation-studio {
 		display: flex;
@@ -2330,19 +2467,6 @@
 
 	.total {
 		color: #a1a1aa;
-	}
-
-	.indicator-dot {
-		width: 8px;
-		height: 8px;
-		border-radius: 50%;
-		display: inline-block;
-		margin-right: 6px;
-	}
-
-	.indicator-dot.green {
-		background: #22c55e;
-		box-shadow: 0 0 8px #22c55e;
 	}
 
 	.studio-body {
@@ -2614,6 +2738,10 @@
 	}
 
 	.transport-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.25rem;
 		background: #27272a;
 		border: 1px solid #3f3f46;
 		color: #f4f4f5;
@@ -2635,49 +2763,6 @@
 		color: #09090b;
 		padding: 5px 14px;
 		font-weight: 700;
-	}
-
-	.audio-vu-meter {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		background: #111114;
-		padding: 4px 10px;
-		border-radius: 6px;
-		border: 1px solid #27272a;
-	}
-
-	.vu-label {
-		font-family: var(--font-mono);
-		font-size: 0.65rem;
-		color: #a1a1aa;
-		font-weight: 700;
-	}
-
-	.vu-bars {
-		width: 80px;
-		height: 8px;
-		background: #27272a;
-		border-radius: 4px;
-		overflow: hidden;
-	}
-
-	.vu-bar {
-		display: block;
-		height: 100%;
-		background: linear-gradient(to right, #22c55e 60%, #eab308 80%, #ef4444 100%);
-		transition: width 0.1s ease;
-	}
-
-	.ducking-badge {
-		font-family: var(--font-mono);
-		font-size: 0.65rem;
-		font-weight: 700;
-		color: #fbbf24;
-		background: #2e1065;
-		padding: 1px 6px;
-		border-radius: 4px;
-		border: 1px solid #7c3aed;
 	}
 
 	.transport-toggles {
@@ -2804,6 +2889,12 @@
 		overflow-y: auto;
 		flex: 1;
 		min-height: 0;
+	}
+	.inspector-content p {
+		margin: 0.5rem 0;
+		font-size: var(--text-sm);
+		line-height: var(--leading-normal);
+		color: var(--color-text-secondary);
 	}
 
 	.inspector-header-row {
@@ -3134,9 +3225,9 @@
 	}
 
 	.transition-indicator {
-		background: #7c3aed;
-		border: 1px solid #a78bfa;
-		color: #ffffff;
+		background: var(--color-surface-raised);
+		border: 1px solid var(--color-border-strong);
+		color: var(--color-text-secondary);
 		font-size: 0.65rem;
 		font-weight: 700;
 		padding: 2px 5px;
@@ -3184,12 +3275,26 @@
 	.modal-backdrop {
 		position: fixed;
 		inset: 0;
-		background: rgba(0, 0, 0, 0.75);
+		margin: auto;
+		padding: 0;
+		width: min(90vw, 960px);
+		max-height: 90vh;
+		border: 0;
+		background: transparent;
 		display: flex;
 		align-items: center;
 		justify-content: center;
 		z-index: 100;
-		backdrop-filter: blur(4px);
+	}
+	.modal-backdrop::backdrop {
+		background: var(--color-surface-bg);
+		opacity: 0.85;
+	}
+	.transport-btn,
+	.inspector-tabs button,
+	.close-btn {
+		min-height: 44px;
+		min-width: 44px;
 	}
 
 	.modal-card {

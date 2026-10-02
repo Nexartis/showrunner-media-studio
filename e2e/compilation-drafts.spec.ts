@@ -1,5 +1,60 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+
+// Isolated wire fixture: never imports, saves, or changes the operator's weekly database.
+async function openHeldFixture(page: Page): Promise<void> {
+	const sha = 'a'.repeat(64);
+	const title = 'QA isolated weekly draft';
+	const projectId = 'qa-held-draft';
+	const clip = {
+		id: 'qa-clip',
+		contentDid: 'qa:content',
+		title: 'QA source',
+		artist: 'QA creator',
+		creatorDid: 'qa:creator',
+		handle: '',
+		handleColor: '#ffffff',
+		color: '#09090b',
+		durationSeconds: 120,
+		sourceDurationSeconds: 120,
+		filePath: '/e2e/source.mp4',
+		sourceSha256: sha,
+		originalFilePath: '/e2e/source.mp4',
+		originalSha256: sha,
+		sourceKind: 'existing-approved',
+		overlayPolicy: 'preserve-source',
+		reviewStatus: 'hold',
+		holdReasons: ['Creator identity requires review'],
+		metadataEvidence: {}
+	};
+	await page.route('**/api/local/compilations**', async (route) => {
+		expect(route.request().method()).toBe('GET');
+		const body = new URL(route.request().url()).searchParams.has('projectId')
+			? {
+					ok: true,
+					record: { projectId, revision: 2, sha256: sha },
+					draft: {
+						schemaVersion: 1,
+						state: 'draft',
+						title,
+						clips: [clip],
+						audioTracks: [],
+						encoder: 'software-h264',
+						loudnessNormalize: false,
+						brandingPolicy: 'preserve-source',
+						note: 'Isolated UI fixture'
+					}
+				}
+			: { ok: true, drafts: [{ projectId, title, revision: 2, sha256: sha, clipCount: 1 }] };
+		await route.fulfill({ json: body });
+	});
+	await page.route('**/api/compilation/stream**', (route) =>
+		route.fulfill({ status: 404, body: 'QA source unavailable' })
+	);
+	await page.goto(`/?station=compilation&projectId=${projectId}`);
+	await expect(page.getByLabel('Draft title', { exact: true })).toHaveValue(title);
+}
 
 test('preview, inspector and Director stay inside their rows above the timeline', async ({
 	page
@@ -59,7 +114,11 @@ test('saved weekly draft opens full-length sources and export intent remains non
 	});
 	await page.goto(`/?station=compilation&projectId=${draft.projectId}`);
 	await expect(page.getByLabel('Draft title', { exact: true })).toHaveValue(draft.title);
-	await expect(page.getByRole('button', { name: 'Save draft', exact: true })).toBeDisabled();
+	await expect(
+		page
+			.getByLabel('Saved compilation drafts')
+			.getByRole('button', { name: 'Save draft', exact: true })
+	).toBeDisabled();
 	await expect(
 		page.getByRole('status').filter({ hasText: `Revision ${draft.revision} · Saved` })
 	).toBeVisible();
@@ -70,14 +129,149 @@ test('saved weekly draft opens full-length sources and export intent remains non
 	await expect(page.locator('.station-bug')).toHaveCount(0);
 	await expect(page.locator('.lower-third-overlay')).toHaveCount(0);
 	expect((await page.locator('.copilot-body').boundingBox())!.height).toBeGreaterThan(100);
-	await page
-		.getByRole('button', { name: 'Show capabilities Read-only; no render or export' })
-		.click();
+	await page.getByRole('button', { name: 'Show capabilities', exact: true }).click();
 	await expect(page.getByText(/Read-only response: no editing, rendering/)).toBeVisible();
-	await page.getByRole('button', { name: 'Final export — review held', exact: true }).click();
+	await page.getByRole('button', { name: 'Review export', exact: true }).click();
 	await expect(page.getByRole('status').filter({ hasText: 'Final export held:' })).toBeVisible();
 	expect(renderRequests).toBe(0);
 	await page.reload();
 	await expect(page.getByLabel('Draft title', { exact: true })).toHaveValue(draft.title);
-	await expect(page.getByRole('button', { name: 'Save draft', exact: true })).toBeDisabled();
+	await expect(
+		page
+			.getByLabel('Saved compilation drafts')
+			.getByRole('button', { name: 'Save draft', exact: true })
+	).toBeDisabled();
+});
+
+test('held fixture has honest status and a quiet default Director view', async ({ page }) => {
+	await openHeldFixture(page);
+	await expect(page.getByRole('status').filter({ hasText: '1 review holds' })).toBeVisible();
+	await expect(page.locator('.smart-mix-bar, .vu-bar, .hw-badge, .tool-call-block')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Outcome', exact: true })).toHaveAttribute(
+		'aria-pressed',
+		'true'
+	);
+	await expect(page.getByLabel('Director request')).toBeVisible();
+	await expect(page.locator('.mini-transport-bar')).toHaveCount(0);
+	await page.getByRole('button', { name: 'Evidence', exact: true }).click();
+	await expect(page.getByRole('button', { name: 'Evidence', exact: true })).toHaveAttribute(
+		'aria-pressed',
+		'true'
+	);
+	await expect(page.getByText(/Saved-spec digest, not a signed approval receipt/)).toBeVisible();
+	await page.getByRole('button', { name: 'Outcome', exact: true }).click();
+	await page.getByRole('button', { name: 'Review export', exact: true }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'No render started' })).toBeVisible();
+});
+
+test('scrubber moves exactly once and plan dialog contains and restores focus', async ({
+	page
+}) => {
+	await openHeldFixture(page);
+	const scrubber = page.getByRole('slider', { name: 'Timeline scrubber' });
+	await scrubber.focus();
+	await page.keyboard.press('ArrowRight');
+	await expect(scrubber).toHaveAttribute('aria-valuenow', '1');
+	await page.keyboard.press('Shift+ArrowRight');
+	await expect(scrubber).toHaveAttribute('aria-valuenow', '6');
+	await page.keyboard.press('End');
+	await expect(scrubber).toHaveAttribute('aria-valuenow', '120');
+	await page.keyboard.press('Home');
+	await expect(scrubber).toHaveAttribute('aria-valuenow', '0');
+	await page.getByText('Saved draft evidence (L3)', { exact: true }).click();
+	const plan = page.getByRole('button', { name: 'Plan JSON', exact: true });
+	await plan.click();
+	const dialog = page.getByRole('dialog', { name: 'Export Plan Preview' });
+	await expect(dialog).toBeVisible();
+	await page.keyboard.press('ArrowRight');
+	await expect(scrubber).toHaveAttribute('aria-valuenow', '0');
+	for (let i = 0; i < 5; i++) {
+		await page.keyboard.press('Tab');
+		expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+	}
+	await page.keyboard.press('Escape');
+	await expect(dialog).toHaveCount(0);
+	await expect(plan).toBeFocused();
+});
+
+test('source failure is visible and leaves the transport paused', async ({ page }) => {
+	await openHeldFixture(page);
+	await expect(page.getByRole('alert').filter({ hasText: 'Source unavailable' })).toBeVisible();
+	await page.getByRole('button', { name: 'Play', exact: true }).click();
+	await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+	await expect(page.getByRole('slider', { name: 'Timeline scrubber' })).toHaveAttribute(
+		'aria-valuenow',
+		'0'
+	);
+	await expect(page.getByRole('button', { name: 'Reload preview', exact: true })).toBeVisible();
+});
+
+test('declining shell navigation preserves unsaved draft edits', async ({ page }) => {
+	await openHeldFixture(page);
+	await page.getByLabel('Draft title', { exact: true }).fill('QA unsaved edit');
+	page.on('dialog', (dialog) => dialog.dismiss());
+	await page.getByRole('button', { name: 'Command', exact: true }).click();
+	await expect(page.getByLabel('Draft title', { exact: true })).toHaveValue('QA unsaved edit');
+	await expect(
+		page.getByRole('status').filter({ hasText: 'Your unsaved edits are preserved' })
+	).toBeVisible();
+	await page.getByLabel('Saved weekly draft').focus();
+	await page.keyboard.press('Tab');
+	await page.getByRole('button', { name: 'Compilation NLE', exact: true }).focus();
+	await page.keyboard.press('Alt+1');
+	await expect(page.getByLabel('Draft title', { exact: true })).toHaveValue('QA unsaved edit');
+	await page.getByRole('link', { name: 'Media Studio', exact: true }).click();
+	await expect(page.getByLabel('Draft title', { exact: true })).toHaveValue('QA unsaved edit');
+});
+
+test('Director audio configuration reflects and toggles real normalization state', async ({
+	page
+}) => {
+	await openHeldFixture(page);
+	await page.getByRole('button', { name: 'Details', exact: true }).click();
+	const normalize = page.getByRole('button', { name: 'Normalize target', exact: true });
+	await expect(normalize).toHaveAttribute('aria-pressed', 'false');
+	await normalize.click();
+	await expect(normalize).toHaveAttribute('aria-pressed', 'true');
+	await normalize.click();
+	await expect(normalize).toHaveAttribute('aria-pressed', 'false');
+	await page.getByRole('button', { name: 'Branding', exact: true }).click();
+	await expect(page.getByText(/Source branding is preserved/)).toBeVisible();
+	await expect(page.getByLabel('Color Variant')).toHaveCount(0);
+});
+
+test('default Director passes accessibility checks including text contrast', async ({ page }) => {
+	await openHeldFixture(page);
+	const audit = await new AxeBuilder({ page })
+		.include('.copilot-drawer')
+		.withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+		.analyze();
+	expect(audit.violations).toEqual([]);
+});
+
+test('Director rejects malformed replies and blocks duplicate picker requests while busy', async ({
+	page
+}) => {
+	await openHeldFixture(page);
+	let requests = 0;
+	let release!: () => void;
+	const waiting = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route('**/api/agent/chat', async (route) => {
+		requests++;
+		await waiting;
+		await route.fulfill({
+			status: 503,
+			json: { ok: true, reply: 'Saved', action: { type: 'save_compilation_draft' } }
+		});
+	});
+	await page.getByRole('button', { name: 'Show capabilities', exact: true }).click();
+	await expect(page.getByRole('button', { name: 'Save draft', exact: true }).last()).toBeDisabled();
+	await expect(page.getByLabel('Director request')).toBeDisabled();
+	release();
+	await expect(page.getByText(/Request not applied \(director_http_503\)/)).toBeVisible();
+	expect(requests).toBe(1);
+	await expect(page.getByLabel('Director request')).toBeEnabled();
+	await expect(page.getByRole('status').filter({ hasText: 'Revision 2 · Saved' })).toBeVisible();
 });
