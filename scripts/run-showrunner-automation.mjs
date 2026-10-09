@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { createMediaStudioMcpApplication } from '../mcp/media-studio.ts';
 import { createNativeCompilationRenderPort } from '../mcp/native-compilation-render.ts';
 import { createLocalSqliteControlPlaneStore } from '../src/lib/server/local-sqlite/node.ts';
+import { INITIAL_SHOWRUNNER_CONTENT } from '../src/lib/showrunner/store.ts';
 
 const cwd = process.cwd();
 const artifactDir = resolve(cwd, '.media-studio/test-artifacts/showrunner-automation');
@@ -80,10 +81,47 @@ const renderer = createNativeCompilationRenderPort({
 	timeoutMs: 600_000
 });
 
+// E2E Showrunner identity binding (fixture). Identity-locked tools
+// (splitsheet compute → compilation) require a VerifiedShowrunnerIdentity whose
+// tenantRef matches the MCP tenant; in production this is resolved from an OCME
+// Showrunner membership binding (src/lib/server/showrunner-identity.ts), never
+// fabricated. This local harness supplies a fixture so the end-to-end loop runs
+// without upload.
+const showrunnerIdentity = {
+	actorId: 'showrunner:local-e2e',
+	email: 'showrunner@musicvideoshow.ai',
+	did: 'did:webvh:prod.ocmeregistry.com:showrunner:local-e2e',
+	tenantRef: 'musicvideoshow',
+	displayName: 'Local E2E Showrunner',
+	verification: {
+		source: 'ocme-showrunner-membership',
+		bindingId: 'local-e2e-binding',
+		verifiedAt: new Date().toISOString()
+	}
+};
+
+// E2E fixture content (harness-scoped). The shared INITIAL_SHOWRUNNER_CONTENT
+// seed stays evidence-free so the product UI and MCP never claim OCME registry
+// binding evidence the code did not produce. This local harness maps fixture
+// evidence onto its own copy so the identity-locked one-click path can run.
+const fixtureShowrunnerContent = INITIAL_SHOWRUNNER_CONTENT.map((item) => ({
+	...item,
+	creatorIdentityEvidence: {
+		status: 'verified',
+		source: 'ocme-registry-binding',
+		bindingId: `local-e2e-ocme-${item.creatorDid}`,
+		subjectDid: item.creatorDid,
+		email: item.creatorEmail,
+		verifiedAt: item.createdAt
+	}
+}));
+
 const app = createMediaStudioMcpApplication({
 	store,
 	sourceSha: 'aa24b4c9094234d7265feede816d447d8e42081c',
 	tenantRef: 'musicvideoshow',
+	showrunnerContent: fixtureShowrunnerContent,
+	showrunnerIdentity,
 	renderPort: renderer
 });
 
@@ -133,17 +171,44 @@ const splitResult = await app.showrunnerSplitsheetCompute({
 		{
 			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:paradox',
 			durationSeconds: 45,
-			creatorName: 'Paradox'
+			creatorName: 'Paradox',
+			creatorEmail: 'paradox@musicvideoshow.ai',
+			creatorIdentityEvidence: {
+				status: 'verified',
+				source: 'ocme-registry-binding',
+				bindingId: 'local-e2e-creator-paradox',
+				subjectDid: 'did:webvh:prod.ocmeregistry.com:creator:paradox',
+				email: 'paradox@musicvideoshow.ai',
+				verifiedAt: new Date().toISOString()
+			}
 		},
 		{
 			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:nahplaya',
 			durationSeconds: 35,
-			creatorName: 'NahPlaya'
+			creatorName: 'NahPlaya',
+			creatorEmail: 'nahplaya@musicvideoshow.ai',
+			creatorIdentityEvidence: {
+				status: 'verified',
+				source: 'ocme-registry-binding',
+				bindingId: 'local-e2e-creator-nahplaya',
+				subjectDid: 'did:webvh:prod.ocmeregistry.com:creator:nahplaya',
+				email: 'nahplaya@musicvideoshow.ai',
+				verifiedAt: new Date().toISOString()
+			}
 		},
 		{
 			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:saints-of-the-sage',
 			durationSeconds: 20,
-			creatorName: 'Saints Of The Sage'
+			creatorName: 'Saints Of The Sage',
+			creatorEmail: 'saints@musicvideoshow.ai',
+			creatorIdentityEvidence: {
+				status: 'verified',
+				source: 'ocme-registry-binding',
+				bindingId: 'local-e2e-creator-saints',
+				subjectDid: 'did:webvh:prod.ocmeregistry.com:creator:saints-of-the-sage',
+				email: 'saints@musicvideoshow.ai',
+				verifiedAt: new Date().toISOString()
+			}
 		}
 	]
 });

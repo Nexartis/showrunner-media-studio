@@ -106,6 +106,11 @@ export interface MediaStudioMcpApplicationOptions {
 	publishPort?: MediaMasterPublishPort;
 	artifactRoot?: string;
 	sourceRoots?: readonly string[];
+	// Content source seam. Production resolves content from the registry; the
+	// local E2E harness injects fixture content that carries OCME creator
+	// identity evidence. Defaults to the shared seed, which must never claim
+	// evidence the code did not produce.
+	showrunnerContent?: readonly ShowrunnerContentItem[];
 	showrunnerIdentity?: VerifiedShowrunnerIdentity;
 }
 
@@ -222,7 +227,9 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 		{ requestDigest: string; result: Record<string, unknown> }
 	>();
 
-	const showrunnerContent: ShowrunnerContentItem[] = INITIAL_SHOWRUNNER_CONTENT.map((item) => ({
+	const showrunnerContent: ShowrunnerContentItem[] = (
+		options.showrunnerContent ?? INITIAL_SHOWRUNNER_CONTENT
+	).map((item) => ({
 		...item,
 		splitSheet: item.splitSheet ? { allocations: [...item.splitSheet.allocations] } : undefined
 	}));
