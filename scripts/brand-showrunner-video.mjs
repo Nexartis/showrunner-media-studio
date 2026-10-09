@@ -53,13 +53,18 @@ export function titleFromFileName(fileName) {
 		.trim();
 }
 
-/** Deterministic delivery path for a source/template pair (idempotent re-runs). */
+/**
+ * Deterministic delivery path for a source/template pair (idempotent re-runs).
+ * `variantId` is an optional stable disambiguator so two sources that share a
+ * basename (e.g. from different directories) do not resolve to one output.
+ */
 export function brandedOutputPath(options) {
 	const source = resolve(cwd, options.source);
 	const presetId = options.presetId ?? 'music-video';
 	const outDir = resolve(cwd, options.outDir ?? '.media-studio/branded');
 	const stem = basename(source, extname(source));
-	return resolve(outDir, `${stem}__${presetId}.mp4`);
+	const variant = options.variantId ? `__${options.variantId}` : '';
+	return resolve(outDir, `${stem}${variant}__${presetId}.mp4`);
 }
 
 /**
@@ -79,7 +84,12 @@ export function brandVideo(options) {
 		: resolve(cwd, 'static/fonts/inter-700-normal.ttf');
 	const outDir = resolve(cwd, options.outDir ?? '.media-studio/branded');
 	mkdirSync(outDir, { recursive: true });
-	const outputFile = brandedOutputPath({ source, outDir, presetId });
+	const outputFile = brandedOutputPath({
+		source,
+		outDir,
+		presetId,
+		variantId: options.variantId
+	});
 
 	const probe = probeVideo(source);
 	const profile = createShowFinishingProfile({
