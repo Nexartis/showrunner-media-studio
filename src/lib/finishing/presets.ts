@@ -1,5 +1,6 @@
 import {
 	createDefaultFinishingProfile,
+	type AttributionFields,
 	type FinishingOverlay,
 	type FinishingProfile,
 	type TextOverlay
@@ -84,6 +85,9 @@ export function createShowFinishingProfile(input: {
 	presetId: ShowFinishingPresetId;
 	durationSeconds: number;
 	logoAssetId?: string;
+	// Real credit for automated branding. Any omitted field keeps the template
+	// placeholder, so the operator surface still starts from editable defaults.
+	attribution?: Partial<AttributionFields>;
 }): FinishingProfile {
 	if (!Number.isFinite(input.durationSeconds) || input.durationSeconds <= 0)
 		throw new Error('finishing_duration_invalid');
@@ -195,7 +199,13 @@ export function createShowFinishingProfile(input: {
 			)
 		);
 	}
-	profile.overlays = overlays;
+	profile.overlays = input.attribution
+		? overlays.map((overlay) =>
+				overlay.kind === 'text' && overlay.role === 'attribution' && overlay.attribution
+					? { ...overlay, attribution: { ...overlay.attribution, ...input.attribution } }
+					: overlay
+			)
+		: overlays;
 	return profile;
 }
 

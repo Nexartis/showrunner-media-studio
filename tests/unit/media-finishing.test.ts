@@ -181,6 +181,29 @@ describe('media finishing contract', () => {
 		expect(closing?.kind === 'text' ? closing.content : '').toContain('VIDEO TITLE');
 	});
 
+	it('applies real attribution to show presets while keeping placeholders for unset fields', () => {
+		const profile = createShowFinishingProfile({
+			presetId: 'music-video',
+			durationSeconds: 30,
+			attribution: { title: 'My Absurd Trip to Work', creator: 'Paradox', handles: '@aimvshow' }
+		});
+		const plan = compileFinishingRenderPlan({
+			profile,
+			durationSeconds: 30,
+			engine: 'native-ffmpeg'
+		});
+		const opening = plan.overlays.find((overlay) => overlay.id === 'aimvs-opening-credit');
+		const closing = plan.overlays.find((overlay) => overlay.id === 'aimvs-closing-credit');
+		for (const overlay of [opening, closing]) {
+			const content = overlay?.kind === 'text' ? overlay.content : '';
+			expect(content).toContain('My Absurd Trip to Work');
+			expect(content).toContain('Paradox');
+			expect(content).toContain('IG: @aimvshow');
+		}
+		// Platform is not supplied, so the template placeholder survives.
+		expect(opening?.kind === 'text' ? opening.content : '').toContain('IG:');
+	});
+
 	it('reports browser-renderer limitations without silently degrading the plan', () => {
 		const profile = createDefaultFinishingProfile();
 		profile.output = { ...profile.output!, autoCaptions: true, fit: 'blur' };
