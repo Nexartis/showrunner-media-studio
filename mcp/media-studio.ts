@@ -106,6 +106,11 @@ export interface MediaStudioMcpApplicationOptions {
 	publishPort?: MediaMasterPublishPort;
 	artifactRoot?: string;
 	sourceRoots?: readonly string[];
+	// Content source seam. Production resolves content from the registry; the
+	// local E2E harness injects fixture content that carries OCME creator
+	// identity evidence. Defaults to the shared seed, which must never claim
+	// evidence the code did not produce.
+	showrunnerContent?: readonly ShowrunnerContentItem[];
 	showrunnerIdentity?: VerifiedShowrunnerIdentity;
 }
 
@@ -222,7 +227,9 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 		{ requestDigest: string; result: Record<string, unknown> }
 	>();
 
-	const showrunnerContent: ShowrunnerContentItem[] = INITIAL_SHOWRUNNER_CONTENT.map((item) => ({
+	const showrunnerContent: ShowrunnerContentItem[] = (
+		options.showrunnerContent ?? INITIAL_SHOWRUNNER_CONTENT
+	).map((item) => ({
 		...item,
 		splitSheet: item.splitSheet ? { allocations: [...item.splitSheet.allocations] } : undefined
 	}));
@@ -1105,6 +1112,17 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			const project = options.store.getProject(input.projectId);
 			if (!project || project.tenantRef !== tenantRef) {
 				throw new MediaStudioMcpError('project_not_found', `Project not found: ${input.projectId}`);
+			}
+
+			// Injected content is the sole source of package segments. An empty
+			// set builds no segments, which would either dereference an empty
+			// render plan (planSegments[-1].endTime) or mint a zero-duration
+			// "completed" receipt, so refuse it before any package work.
+			if (showrunnerContent.length === 0) {
+				throw new MediaStudioMcpError(
+					'invalid_request',
+					'At least one usable Showrunner content item is required to package a compilation'
+				);
 			}
 
 			const smartMode = input.smartMixMode;
