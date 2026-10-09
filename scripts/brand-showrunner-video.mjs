@@ -53,6 +53,15 @@ export function titleFromFileName(fileName) {
 		.trim();
 }
 
+/** Deterministic delivery path for a source/template pair (idempotent re-runs). */
+export function brandedOutputPath(options) {
+	const source = resolve(cwd, options.source);
+	const presetId = options.presetId ?? 'music-video';
+	const outDir = resolve(cwd, options.outDir ?? '.media-studio/branded');
+	const stem = basename(source, extname(source));
+	return resolve(outDir, `${stem}__${presetId}.mp4`);
+}
+
 /**
  * Render one source video through the AIMVS finishing template.
  * Returns the delivery path, its digest, and the template's overlay ids.
@@ -70,6 +79,7 @@ export function brandVideo(options) {
 		: resolve(cwd, 'static/fonts/inter-700-normal.ttf');
 	const outDir = resolve(cwd, options.outDir ?? '.media-studio/branded');
 	mkdirSync(outDir, { recursive: true });
+	const outputFile = brandedOutputPath({ source, outDir, presetId });
 
 	const probe = probeVideo(source);
 	const profile = createShowFinishingProfile({
@@ -85,8 +95,6 @@ export function brandVideo(options) {
 		durationSeconds: probe.durationSeconds,
 		engine: 'native-ffmpeg'
 	});
-	const stem = basename(source, extname(source));
-	const outputFile = resolve(outDir, `${stem}__${presetId}.mp4`);
 	const compiled = compileNativeFinishingCommand(plan, {
 		inputFile: source,
 		outputFile,

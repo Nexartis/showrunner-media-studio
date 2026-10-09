@@ -9,7 +9,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { brandVideo } from './brand-showrunner-video.mjs';
+import { brandVideo, brandedOutputPath } from './brand-showrunner-video.mjs';
 
 const cwd = process.cwd();
 
@@ -33,10 +33,12 @@ function parseArgs(argv) {
 const args = parseArgs(process.argv.slice(2));
 if (!args.manifest) {
 	console.error(
-		'usage: tsx scripts/brand-showrunner-batch.mjs --manifest <entries.json> [--out <dir>] [--preset music-video] [--platform IG] [--handle @aimvshow] [--results <file>]'
+		'usage: tsx scripts/brand-showrunner-batch.mjs --manifest <entries.json> [--out <dir>] [--preset music-video] [--platform IG] [--handle @aimvshow] [--results <file>] [--force]'
 	);
 	process.exit(2);
 }
+
+const force = args.force === 'true';
 
 const manifestPath = resolve(cwd, args.manifest);
 const entries = JSON.parse(readFileSync(manifestPath, 'utf8'));
@@ -55,6 +57,21 @@ for (const [index, entry] of entries.entries()) {
 		failed += 1;
 		results.push({ ...entry, status: 'skipped', reason: 'source_not_found' });
 		console.error(`${label} SKIP ${entry.title ?? entry.source} (source_not_found)`);
+		continue;
+	}
+	const existing = brandedOutputPath({
+		source: entry.source,
+		outDir,
+		presetId: args.preset ?? entry.preset
+	});
+	if (!force && existsSync(existing)) {
+		ok += 1;
+		results.push({ ...entry, status: 'already_branded', outputFile: existing });
+		console.log(`${label} = ${existing.split('/').pop()} (already branded)`);
+		writeFileSync(
+			resultsPath,
+			JSON.stringify({ startedAt, updatedAt: new Date().toISOString(), ok, failed, results }, null, 2)
+		);
 		continue;
 	}
 	try {
