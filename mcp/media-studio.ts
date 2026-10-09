@@ -1114,6 +1114,17 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				throw new MediaStudioMcpError('project_not_found', `Project not found: ${input.projectId}`);
 			}
 
+			// Injected content is the sole source of package segments. An empty
+			// set builds no segments, which would either dereference an empty
+			// render plan (planSegments[-1].endTime) or mint a zero-duration
+			// "completed" receipt, so refuse it before any package work.
+			if (showrunnerContent.length === 0) {
+				throw new MediaStudioMcpError(
+					'invalid_request',
+					'At least one usable Showrunner content item is required to package a compilation'
+				);
+			}
+
 			const smartMode = input.smartMixMode;
 			let cutDuration = 8.0;
 			let transitionType: MediaCompilationTransitionType = 'circlecrop';
