@@ -1,6 +1,7 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 
 import { platformGuardResponse, requireSentinelActor } from '$lib/auth/platform-guards';
+import { SAFE_SEGMENT_PATTERN } from '$lib/server/safe-segment';
 import {
 	inspectReferenceImage,
 	MAX_REFERENCE_IMAGE_BYTES,
@@ -12,8 +13,6 @@ import {
 	sha256Hex,
 	StudioProjectAccessError
 } from '$lib/server/studio-project-access';
-
-const PROJECT_ID = /^[a-z0-9](?:[a-z0-9_-]{0,126}[a-z0-9])?$/;
 
 type CloudReferenceRow = {
 	asset_id: string;
@@ -30,7 +29,7 @@ export const POST: RequestHandler = async (event) => {
 		const actor = requireSentinelActor(event.locals.user);
 		const tenantRef = event.locals.tenantRef;
 		const projectId = event.params.projectId ?? '';
-		if (!tenantRef || !PROJECT_ID.test(projectId)) {
+		if (!tenantRef || !SAFE_SEGMENT_PATTERN.test(projectId)) {
 			return problem('reference_project_invalid', 400, 'Project is invalid');
 		}
 		const declaredLength = Number(event.request.headers.get('content-length'));
@@ -187,7 +186,7 @@ export const GET: RequestHandler = async (event) => {
 		const actor = requireSentinelActor(event.locals.user);
 		const tenantRef = event.locals.tenantRef;
 		const projectId = event.params.projectId ?? '';
-		if (!tenantRef || !PROJECT_ID.test(projectId))
+		if (!tenantRef || !SAFE_SEGMENT_PATTERN.test(projectId))
 			return problem('reference_project_invalid', 400, 'Project is invalid');
 		if (actor.id === 'local-sidecar-operator') return json({ ok: true, assets: [] });
 		const db = event.platform?.env.STUDIO_DB;
@@ -225,5 +224,5 @@ export const GET: RequestHandler = async (event) => {
 };
 
 function problem(errorClass: string, status: number, message: string): Response {
-	return json({ ok: false, error_class: errorClass, message }, { status });
+	return json({ ok: false, error: errorClass, error_class: errorClass, message }, { status });
 }

@@ -40,7 +40,7 @@
 	>
 		<span>Director</span>
 	</Button>
-	<Button variant="secondary" size="sm" onclick={onPrimaryAction} disabled={isRendering}>
+	<Button variant="primary" size="sm" onclick={onPrimaryAction} disabled={isRendering}>
 		<span>{isRendering ? 'Rendering...' : loadedDraft ? 'Final review' : 'Render demo'}</span>
 	</Button>
 	{#if !loadedDraft}<Button variant="ghost" size="sm" onclick={onOpenExport}>

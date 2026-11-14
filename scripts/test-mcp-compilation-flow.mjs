@@ -235,12 +235,39 @@ console.log('Master file path:', masterFile);
 console.log('Master file size:', statSync(masterFile).size, 'bytes');
 
 console.log('=== STEP 6: VERIFYING MASTER MEDIA STREAMS WITH FFPROBE ===');
-const probe = spawnSync('ffprobe', [
-	'-v', 'error',
-	'-show_entries', 'format=duration,size,bit_rate:stream=codec_name,width,height,r_frame_rate,sample_rate',
-	'-of', 'json',
-	masterFile
-], { encoding: 'utf8' });
+const probe = spawnSync(
+	'ffprobe',
+	[
+		'-v',
+		'error',
+		'-show_entries',
+		'format=duration,size,bit_rate:stream=codec_name,width,height,r_frame_rate,sample_rate',
+		'-of',
+		'json',
+		masterFile
+	],
+	{ encoding: 'utf8' }
+);
+if (probe.status !== 0) {
+	throw new Error(
+		`mcp_flow_ffprobe_failed: ${probe.stderr || probe.error?.message || probe.status}`
+	);
+}
+let probeJson;
+try {
+	probeJson = JSON.parse(probe.stdout);
+} catch {
+	throw new Error('mcp_flow_ffprobe_json_invalid');
+}
+const videoStream = Array.isArray(probeJson.streams)
+	? probeJson.streams.find((stream) => stream.width > 0 && stream.height > 0)
+	: undefined;
+const audioStream = Array.isArray(probeJson.streams)
+	? probeJson.streams.find((stream) => stream.codec_type === 'audio')
+	: undefined;
+if (!videoStream || !audioStream) {
+	throw new Error('mcp_flow_master_streams_missing');
+}
 console.log('FFprobe Stream Verification:', probe.stdout);
 
 store.close();

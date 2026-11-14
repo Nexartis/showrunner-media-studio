@@ -53,10 +53,18 @@ export const POST: RequestHandler = async (event) => {
 	try {
 		const plan = (await event.request.json()) as MediaCompilationRenderPlan;
 		if (!plan || !plan.compilationId || !plan.segments || plan.segments.length === 0) {
-			return new Response(JSON.stringify({ ok: false, error: 'invalid_render_plan' }), {
-				status: 400,
-				headers: JSON_HEADERS
-			});
+			return new Response(
+				JSON.stringify({
+					ok: false,
+					error: 'invalid_render_plan',
+					error_class: 'invalid_render_plan',
+					message: 'A render plan needs a compilation id and at least one segment.'
+				}),
+				{
+					status: 400,
+					headers: JSON_HEADERS
+				}
+			);
 		}
 
 		const cwd = process.cwd();

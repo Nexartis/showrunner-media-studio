@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, writeFileSync, rmSync } from 'node:fs';
 import { homedir, platform } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -129,7 +129,9 @@ Categories=AudioVideo;Video;AudioVideoEditing;
 MimeType=x-scheme-handler/showrunner;x-scheme-handler/aimvs;
 StartupWMClass=showrunner-mediastudio
 `;
-		writeFileSync(desktopFile, content, 'utf8');
+		const desktopTemp = `${desktopFile}.${process.pid}.tmp`;
+		writeFileSync(desktopTemp, content, 'utf8');
+		renameSync(desktopTemp, desktopFile);
 
 		if (existsSync('/usr/bin/xdg-desktop-menu')) {
 			spawnSync('xdg-desktop-menu', ['install', desktopFile]);

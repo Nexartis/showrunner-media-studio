@@ -99,7 +99,7 @@ describe('local streamed source-media intake', () => {
 		expect(response.status).toBe(400);
 		expect(await response.json()).toMatchObject({
 			ok: false,
-			error: { code: 'source_media_type_unsupported' }
+			error: 'source_media_type_unsupported'
 		});
 	});
 
@@ -113,7 +113,7 @@ describe('local streamed source-media intake', () => {
 		expect(response.status).toBe(400);
 		expect(await response.json()).toMatchObject({
 			ok: false,
-			error: { code: 'source_media_file_name_invalid' }
+			error: 'source_media_file_name_invalid'
 		});
 	});
 

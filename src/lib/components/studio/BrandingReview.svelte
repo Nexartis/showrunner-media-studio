@@ -69,9 +69,7 @@
 	}
 
 	function rememberBaseline(rows: BrandingReviewItem[]): void {
-		baseline = Object.fromEntries(
-			rows.map((item) => [item.sourceSha256, editableSignature(item)])
-		);
+		baseline = Object.fromEntries(rows.map((item) => [item.sourceSha256, editableSignature(item)]));
 	}
 
 	const visible = $derived.by(() => {
@@ -91,6 +89,18 @@
 		});
 	});
 	const selectedItem = $derived(items.find((item) => item.sourceSha256 === selectedSha) ?? null);
+	const filterCounts = $derived.by(() => {
+		const count = (matcher: (item: BrandingReviewItem) => boolean) => items.filter(matcher).length;
+		return {
+			all: items.length,
+			review: count((item) => ['pending', 'needs_correction', 'held'].includes(item.decision)),
+			approved: count((item) => item.decision === 'approved'),
+			verified: count((item) => item.researchStatus === 'verified'),
+			needs_review: count((item) => item.researchStatus === 'needs_review'),
+			unverified: count((item) => item.researchStatus === 'unverified'),
+			test: count((item) => item.isTest)
+		} satisfies Record<Filter, number>;
+	});
 	const realItems = $derived(items.filter((item) => !item.isTest));
 	const readyCount = $derived(
 		realItems.filter(
@@ -385,7 +395,7 @@
 				{validating ? 'Validating…' : `Validate ${selected.size || 'all'}`}
 			</Button>
 			<Button
-				variant="secondary"
+				variant="primary"
 				size="sm"
 				onclick={() => void approveValidated()}
 				disabled={validating || !realItems.length}
@@ -393,7 +403,7 @@
 				Approve validated
 			</Button>
 			<Button
-				variant="primary"
+				variant="secondary"
 				size="sm"
 				onclick={() => void rebrand()}
 				disabled={validating || !realItems.some((item) => item.decision === 'approved')}
@@ -408,6 +418,11 @@
 		<span>
 			{readyCount} of {realItems.length} incoming labels approved · {summary.verified} research verified
 			· {summary.needsReview} need research review · {summary.unverified} unverified
+		</span>
+		<span class="verdict-next">
+			Next: {ready
+				? 'Re-brand the approved labels to produce branded copies.'
+				: 'Approve validated labels; validate with SIGNAL first where research is missing.'}
 		</span>
 		<span class="root-line"
 			>Intake: {root || 'not configured'} · Manifest: {manifestPath ?? 'filename proposals'}</span
@@ -426,6 +441,9 @@
 				onclick={() => (filter = option.id)}
 			>
 				{option.label}
+				<span class="filter-count" class:zero={filterCounts[option.id] === 0}
+					>{filterCounts[option.id]}</span
+				>
 			</button>
 		{/each}
 		<input
@@ -438,6 +456,10 @@
 		/>
 		<Button variant="ghost" size="sm" onclick={selectAllVisible}>Select visible</Button>
 	</div>
+
+	{#if !loading && items.length > 0 && visible.length !== items.length}
+		<p class="showing">Showing {visible.length} of {items.length} incoming videos</p>
+	{/if}
 
 	{#if loading}
 		<p class="empty">Scanning the configured intake root…</p>
@@ -708,7 +730,7 @@
 						/>
 					</label>
 					<Button
-						variant="primary"
+						variant="secondary"
 						size="sm"
 						onclick={() => void saveItem(selectedItem, 'approved')}
 						disabled={savingSha === selectedItem.sourceSha256}
@@ -800,6 +822,10 @@
 		border-color: var(--color-status-warn-border);
 		background: var(--color-status-warn-soft);
 	}
+	.verdict-next {
+		color: var(--color-text-secondary);
+		font-size: var(--text-xs);
+	}
 	.filters {
 		gap: 0.35rem;
 	}
@@ -812,6 +838,21 @@
 		font: inherit;
 		font-size: var(--text-xs);
 		cursor: pointer;
+	}
+	.filter-count {
+		margin-left: 0.35rem;
+		color: var(--color-text-muted);
+		font-family: var(--font-mono);
+		font-size: var(--text-2xs);
+	}
+	.filter-count.zero {
+		color: var(--color-text-muted);
+		font-weight: 500;
+	}
+	.showing {
+		margin: 0;
+		color: var(--color-text-muted);
+		font-size: var(--text-xs);
 	}
 	.filter.active {
 		border-color: var(--color-accent-interactive-border);

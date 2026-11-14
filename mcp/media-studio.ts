@@ -1,12 +1,16 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 
 import type {
 	ControlPlaneStore,
 	CustodiedSourceMedia
 } from '../src/lib/server/local-sqlite/contracts.ts';
+import {
+	ControlPlaneConflictError,
+	ControlPlaneNotFoundError
+} from '../src/lib/server/local-sqlite/errors.ts';
 import { requireSourceSha } from '../src/lib/server/source-version.ts';
 import {
 	createCompilationDraftService,
@@ -30,7 +34,8 @@ import {
 	validateBrandingReviews,
 	requestResearchTopic,
 	startRebrandJob,
-	readRebrandJob
+	readRebrandJob,
+	listRebrandJobs
 } from '../src/lib/server/branding-service.ts';
 import {
 	buildC2paManifest,
@@ -46,6 +51,10 @@ import {
 	ClaimLanguageError,
 	type BroadcastReceiptInput
 } from '../src/lib/qc/broadcast-receipt.ts';
+import {
+	latestReviewEvent,
+	type ReviewQueueItem
+} from '../src/lib/review-queue/contracts.ts';
 
 export class MediaStudioMcpError extends Error {
 	constructor(
@@ -296,6 +305,32 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 		);
 	}
 
+	// Encoder support changes at most with the ffmpeg binary, so one bounded
+	// probe is cached for the life of this process-bound application. An
+	// unprovable host reports `unknown`, never an assumed hardware encoder.
+	let encoderProbe: 'videotoolbox' | 'software' | 'unknown' | null = null;
+	function resolveEncoderCapability(): 'videotoolbox' | 'software' | 'unknown' {
+		if (encoderProbe !== null) return encoderProbe;
+		try {
+			const ffmpegPath = process.env.MEDIA_STUDIO_FFMPEG_PATH || 'ffmpeg';
+			const probe = spawnSync(ffmpegPath, ['-hide_banner', '-encoders'], {
+				encoding: 'utf8',
+				timeout: 1500
+			});
+			const hasVideoToolbox =
+				probe.status === 0 && /\bh264_videotoolbox\b/u.test(probe.stdout ?? '');
+			encoderProbe =
+				process.platform === 'darwin'
+					? hasVideoToolbox
+						? 'videotoolbox'
+						: 'unknown'
+					: 'software';
+		} catch {
+			encoderProbe = 'unknown';
+		}
+		return encoderProbe;
+	}
+
 	return {
 		mediaCompilationDraftList() {
 			return draftOperation(() => ({ drafts: drafts.list() }));
@@ -471,6 +506,27 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 		mediaBrandingJobStatus(input: { jobId: string }) {
 			return readRebrandJob(input.jobId);
 		},
+		mediaBrandingJobList() {
+			return {
+				jobs: listRebrandJobs(),
+				observedAt: now(),
+				sourceSha
+			};
+		},
+		mediaHealthGet() {
+			return {
+				service: 'showrunner-media-studio',
+				contract: 'media-studio-mcp/v1',
+				sourceSha,
+				runtime: process.env.MEDIA_STUDIO_RUNTIME ?? 'local',
+				environment: process.env.NODE_ENV ?? 'unknown',
+				checkedAt: now(),
+				capabilities: {
+					platform: process.platform,
+					hardwareAcceleration: resolveEncoderCapability()
+				}
+			};
+		},
 		mediaCapabilitiesGet() {
 			return {
 				service: 'showrunner-media-studio',
@@ -493,9 +549,15 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					media_branding_research_topic_create: 'available',
 					media_branding_rebrand: 'available',
 					media_branding_job_status: 'available',
+					media_branding_job_list: 'available',
+					media_health_get: 'available',
 					media_project_create: 'available',
 					media_job_status: 'available',
+					media_outbox_list: 'available',
+					media_outbox_claim: 'available',
+					media_outbox_transition: 'available',
 					media_review_status: 'locked',
+					media_review_queue_list: 'available',
 					media_receipt_get: 'locked',
 					media_asset_create: 'available',
 					media_asset_analyze: 'available',
@@ -507,8 +569,9 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					showrunner_content_list: 'available',
 					showrunner_download_batch: 'available',
 					showrunner_team_manage: 'available',
-					showrunner_splitsheet_compute: 'locked',
-					showrunner_one_click_package: 'locked'
+					showrunner_splitsheet_compute: options.showrunnerIdentity ? 'available' : 'locked',
+					showrunner_one_click_package:
+						options.showrunnerIdentity && options.renderPort ? 'available' : 'locked'
 				}
 			};
 		},
@@ -586,9 +649,78 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			};
 		},
 
+		mediaOutboxList(input: { aggregateId?: string; limit?: number }) {
+			const limit =
+				input.limit === undefined ? undefined : Math.min(Math.max(input.limit, 1), 250);
+			return {
+				entries: options.store.listOutbox({
+					...(input.aggregateId ? { aggregateId: input.aggregateId } : {}),
+					...(limit !== undefined ? { limit } : {})
+				}),
+				observedAt: now(),
+				sourceSha
+			};
+		},
+		mediaOutboxClaim(input: { aggregateId: string }) {
+			// One claim is one dispatch attempt. The caller owns the resulting
+			// in_flight entry and must transition it explicitly; nothing here
+			// sends a provider request or retries a prior attempt.
+			return {
+				entry: options.store.claimNextOutbox(input.aggregateId) ?? null,
+				observedAt: now(),
+				sourceSha
+			};
+		},
+		mediaOutboxTransition(input: {
+			entryId: string;
+			action: 'acknowledge' | 'submission_unknown' | 'fail';
+			providerJobId?: string;
+			reason?: string;
+		}) {
+			if (input.action !== 'acknowledge' && !input.reason?.trim()) {
+				throw new MediaStudioMcpError(
+					'invalid_request',
+					`${input.action} requires a reason`
+				);
+			}
+			try {
+				const entry =
+					input.action === 'acknowledge'
+						? options.store.acknowledgeOutbox(input.entryId, input.providerJobId)
+						: input.action === 'submission_unknown'
+							? options.store.markOutboxSubmissionUnknown(input.entryId, input.reason as string)
+							: options.store.markOutboxFailed(input.entryId, input.reason as string);
+				return { entry, observedAt: now(), sourceSha };
+			} catch (error) {
+				if (error instanceof ControlPlaneNotFoundError)
+					throw new MediaStudioMcpError('outbox_entry_not_found', error.message);
+				if (error instanceof ControlPlaneConflictError)
+					throw new MediaStudioMcpError('outbox_transition_refused', error.message, false);
+				throw error;
+			}
+		},
+
 		mediaReviewStatus(input: { jobId: string }): never {
 			void input;
 			return unavailable('media_review_status');
+		},
+
+		mediaReviewQueueList(input: { projectId?: string } = {}) {
+			const items: ReviewQueueItem[] = options.store
+				.listFixtureGenerationJobs(input.projectId)
+				.map((job) => {
+					const reviewHistory = options.store.listFixtureReviewEvents(job.id);
+					const latestReview = latestReviewEvent(reviewHistory);
+					const evidence = options.store.getFixtureReviewEvidence(job.id);
+					return {
+						job,
+						reviewHistory,
+						...(latestReview ? { latestReview } : {}),
+						...(evidence?.approval ? { approval: evidence.approval } : {}),
+						...(evidence?.handoff ? { handoff: evidence.handoff } : {})
+					};
+				});
+			return { items, observedAt: now(), sourceSha };
 		},
 
 		mediaReceiptGet(input: { jobId: string; receiptId?: string }): never {
@@ -1120,12 +1252,9 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				const mediaDid = match?.mediaDid ?? 'registry_did_unresolved';
 				const itemId = stableId('dl-item', { batchId, did });
 
-				const localArtifactPath =
-					match?.sourceFilePath ??
-					join(
-						options.artifactRoot ?? resolve(process.cwd(), '.media-studio/artifacts'),
-						`${did.split(':').pop()}.mp4`
-					);
+				// No transfer, custody check, or byte measurement runs here, so the
+				// item stays pending with no artifact digest. A later real transfer
+				// is the only thing that may mark it completed.
 				const item: ShowrunnerDownloadQueueItem = {
 					id: itemId,
 					contentDid: did,
@@ -1133,11 +1262,8 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					title,
 					creatorName,
 					kind,
-					status: 'completed',
-					progressPercent: 100,
-					localPath: localArtifactPath,
-					byteLength: 24_500_000,
-					sha256: digest({ did, kind, batchId })
+					status: 'pending',
+					progressPercent: 0
 				};
 				queuedItems.push(item);
 				showrunnerDownloads.unshift(item);
@@ -1152,7 +1278,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			return {
 				batchId,
 				receiptId,
-				status: 'completed',
+				status: 'pending',
 				itemCount: queuedItems.length,
 				items: queuedItems,
 				includeMetadataText: Boolean(input.includeMetadataText),
@@ -1326,6 +1452,13 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			input: MutationContext & ShowrunnerOneClickPackageParams
 		): Promise<ShowrunnerOneClickPackageResult> {
 			assertMutationContext(input);
+			// The capabilities map advertises this tool as locked unless both the
+			// verified Showrunner identity and the durable render port are bound,
+			// so the handler fails closed for the same conditions rather than
+			// returning a metadata-only "completed" package.
+			if (!options.showrunnerIdentity || !options.renderPort) {
+				unavailable('showrunner_one_click_package');
+			}
 			if (input.autoPublishRic) {
 				throw new MediaStudioMcpError(
 					'registry_roundtrip_missing',

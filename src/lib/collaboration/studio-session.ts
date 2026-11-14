@@ -4,6 +4,7 @@ import * as Y from 'yjs';
 import { parseMediaStudioRoomId } from './kraken-room';
 import { MEDIA_STUDIO_YJS_KEYS } from './revision-snapshot';
 import type { StudioReference } from '$lib/local';
+import { CONTENT_COLOR_SIGNAL } from '$lib/studio/content-colors';
 
 export type StudioCollaborationStatus =
 	'connecting' | 'connected' | 'offline' | 'revoked' | 'blocked';
@@ -313,7 +314,7 @@ export class StudioCollaborationController {
 		this.#presence = options.presence ?? {
 			userId: 'studio-collaborator',
 			name: 'Studio collaborator',
-			color: '#c9ff4a'
+			color: CONTENT_COLOR_SIGNAL
 		};
 		this.#initial = options.initial;
 		// Room state is authoritative on first join. Defaults are seeded only after an empty-room check.

@@ -125,9 +125,9 @@ suite green.
 ```text
 pnpm run check                     0 errors, 0 warnings
 pnpm run lint                      clean
-node scripts/design-token-gate.mjs 0 raw hex (63 files pinned), clean
-pnpm run test:unit                 81 files / 480 tests
-pnpm run test:mcp                  27/27
+node scripts/design-token-gate.mjs 0 raw hex (70 files pinned) + boot-splash drift check, clean
+pnpm run test:unit                 84 files / 493 tests
+pnpm run test:mcp                  28/28 (35 tools)
 pnpm run test:worker               36/36
 pnpm run test:desktop              21 passed
 pnpm exec playwright test          46 passed, 2 skipped

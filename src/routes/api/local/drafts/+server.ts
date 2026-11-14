@@ -1,15 +1,14 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 
 import { isResponse, localApiError, requireLocalControlPlane } from '../_control-plane';
+import { SAFE_SEGMENT_PATTERN } from '$lib/server/safe-segment';
 import { COMPILATION_DRAFT_SCHEMA, compilationDraftSchema } from '$lib/compilation/draft';
-
-const ID = /^[a-z0-9](?:[a-z0-9_-]{0,126}[a-z0-9])?$/;
 
 export const GET: RequestHandler = (event) => {
 	const context = requireLocalControlPlane(event);
 	if (isResponse(context)) return context;
 	const projectId = event.url.searchParams.get('projectId') ?? '';
-	if (!ID.test(projectId))
+	if (!SAFE_SEGMENT_PATTERN.test(projectId))
 		return localApiError('local_draft_project_invalid', 400, 'Project ID is invalid');
 	const project = context.store.getProject(projectId);
 	if (!project) return json({ ok: true, project: null, spec: null });
@@ -31,7 +30,7 @@ export const PUT: RequestHandler = async (event) => {
 	const projectId = typeof body.projectId === 'string' ? body.projectId : '';
 	const name = typeof body.name === 'string' ? body.name.trim() : '';
 	const schema = typeof body.schema === 'string' ? body.schema.trim() : '';
-	if (!ID.test(projectId) || !name || !schema || !Object.hasOwn(body, 'spec')) {
+	if (!SAFE_SEGMENT_PATTERN.test(projectId) || !name || !schema || !Object.hasOwn(body, 'spec')) {
 		return localApiError(
 			'local_draft_request_invalid',
 			400,

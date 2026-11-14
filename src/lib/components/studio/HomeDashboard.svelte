@@ -1,17 +1,19 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { SvelteDate } from 'svelte/reactivity';
 	import { Button } from '$lib/components/ui';
-	import {
-		evaluateFinalReview,
-		type FinalReviewReadiness
-	} from '$lib/compilation/final-review';
+	import { evaluateFinalReview, type FinalReviewReadiness } from '$lib/compilation/final-review';
 	import type { CompilationDraft } from '$lib/compilation/draft';
 	import { formatDuration } from '$lib/studio/shared';
 
 	interface Props {
-		onNavigateStation?: (station: string) => void;
+		onNavigateStation?: (
+			station: string,
+			options?: { projectId?: string; finalReview?: boolean }
+		) => void;
 	}
 	let { onNavigateStation }: Props = $props();
 
@@ -131,7 +133,7 @@
 					fetch('/api/branding/review').then((response) => response.json()),
 					fetch('/api/local/compilations').then((response) => response.json()),
 					fetch('/api/branding/rebrand').then((response) => response.json()),
-					fetch('/api/health').then((response) => response.json()),
+					fetch('/api/health').then((response) => (response.ok ? response.json() : null)),
 					fetch('/api/compilation/final-wheel/latest').then((response) => response.json())
 				]);
 			if (brandResult.status === 'fulfilled' && brandResult.value?.ok) {
@@ -140,7 +142,8 @@
 				root = brandResult.value.root ?? '';
 				manifestPath = brandResult.value.manifestPath ?? null;
 			} else {
-				error = 'The branding review could not be loaded. Intake and research cards may be incomplete.';
+				error =
+					'The branding review could not be loaded. Intake and research cards may be incomplete.';
 			}
 			if (draftResult.status === 'fulfilled' && draftResult.value?.ok) {
 				drafts = draftResult.value.drafts ?? [];
@@ -151,13 +154,19 @@
 			if (wheelResult.status === 'fulfilled' && wheelResult.value?.ok) {
 				latestWheel = wheelResult.value.wheel ?? null;
 			}
-			if (healthResult.status === 'fulfilled' && healthResult.value?.data) {
-				const data = healthResult.value.data as {
-					runtime?: string;
-					environment?: string;
-					checkedAt?: string;
-					capabilities?: { hardwareAcceleration?: string };
-				};
+			const healthData =
+				healthResult.status === 'fulfilled'
+					? (healthResult.value?.data as
+							| {
+									runtime?: string;
+									environment?: string;
+									checkedAt?: string;
+									capabilities?: { hardwareAcceleration?: string };
+							  }
+							| undefined)
+					: undefined;
+			if (typeof healthData?.runtime === 'string' && healthData.checkedAt) {
+				const data = healthData;
 				health = {
 					state: 'ok',
 					runtime: data.runtime,
@@ -194,18 +203,24 @@
 			navigate('compilation');
 			return;
 		}
-		window.location.assign(
-			`/?station=compilation&projectId=${encodeURIComponent(currentRecord.projectId)}&finalReview=1`
-		);
+		const target = `/?station=compilation&projectId=${encodeURIComponent(currentRecord.projectId)}&finalReview=1`;
+		if (onNavigateStation) {
+			onNavigateStation('compilation', {
+				projectId: currentRecord.projectId,
+				finalReview: true
+			});
+			return;
+		}
+		void goto(resolve(target as '/'));
 	}
 
 	const wheelRecorded = $derived(
 		Boolean(
 			latestWheel?.artifact &&
-				(latestWheel.artifact.artifactUri ||
-					latestWheel.artifact.sha256 ||
-					latestWheel.artifact.byteLength != null ||
-					latestWheel.artifact.totalDurationSeconds != null)
+			(latestWheel.artifact.artifactUri ||
+				latestWheel.artifact.sha256 ||
+				latestWheel.artifact.byteLength != null ||
+				latestWheel.artifact.totalDurationSeconds != null)
 		)
 	);
 
@@ -228,7 +243,9 @@
 		{
 			number: '01',
 			label: 'Intake',
-			detail: realItems.length ? `${realItems.length} videos received` : 'Waiting for this week’s intake',
+			detail: realItems.length
+				? `${realItems.length} videos received`
+				: 'Waiting for this week’s intake',
 			state: realItems.length ? 'done' : 'waiting',
 			action: 'Intake',
 			station: 'intake'
@@ -290,9 +307,10 @@
 
 	const nextActions = $derived([
 		{
-			label: brandSummary?.pending || brandSummary?.needsCorrection
-				? `Review ${realItems.length} incoming labels`
-				: 'Confirm label approvals',
+			label:
+				brandSummary?.pending || brandSummary?.needsCorrection
+					? `Review ${realItems.length} incoming labels`
+					: 'Confirm label approvals',
 			detail: `${brandSummary?.needsReview ?? 0} need research review · ${brandSummary?.unverified ?? 0} unverified`,
 			station: 'branding'
 		},
@@ -337,8 +355,8 @@
 				<p class="eyebrow">AI MUSIC VIDEO SHOW · WEEKLY PRODUCTION</p>
 				<h1>Every video. One broadcast. Ready to air.</h1>
 				<p class="lede">
-					One production desk for intake, SIGNAL-validated labels, the compilation,
-					Operator/Curator sign-off and the OCME playlist.
+					One production desk for intake, SIGNAL-validated labels, the compilation, Operator/Curator
+					sign-off and the OCME playlist.
 				</p>
 				<div class="hero-actions">
 					<Button variant="primary" onclick={() => navigate('branding')}>
@@ -388,9 +406,14 @@
 					{#if currentDraft}
 						<div class="show-metrics">
 							<div><strong>{currentDraft.clips.length}</strong> <span>videos</span></div>
-							<div><strong>{formatDuration(drafts[0]?.durationSeconds ?? 0)}</strong> <span>runtime</span></div>
+							<div>
+								<strong>{formatDuration(drafts[0]?.durationSeconds ?? 0)}</strong>
+								<span>runtime</span>
+							</div>
 							<div><strong>{currentDraftHolds}</strong> <span>holds</span></div>
-							<div><strong>{readyForFinal ? 'Ready' : 'Held'}</strong> <span>final review</span></div>
+							<div>
+								<strong>{readyForFinal ? 'Ready' : 'Held'}</strong> <span>final review</span>
+							</div>
 						</div>
 						<div class="show-footer">
 							<span class="hint">Source branding is preserved in the wheel.</span>
@@ -414,7 +437,9 @@
 						{#each nextActions as action (action.label)}
 							<button type="button" class="action-row" onclick={() => openAction(action)}>
 								<span class="action-index"></span>
-								<span class="action-copy"><strong>{action.label}</strong><span>{action.detail}</span></span>
+								<span class="action-copy"
+									><strong>{action.label}</strong><span>{action.detail}</span></span
+								>
 								<span class="action-arrow" aria-hidden="true">→</span>
 							</button>
 						{/each}
@@ -427,12 +452,17 @@
 						<div class="activity-row">
 							<div>
 								<strong>Re-brand job {latestJob.id}</strong>
-								<span>{latestJob.status} · {latestJob.completed ?? 0}/{latestJob.itemCount} branded</span>
+								<span
+									>{latestJob.status} · {latestJob.completed ?? 0}/{latestJob.itemCount} branded</span
+								>
 							</div>
 							<progress value={latestJob.progress ?? 0} max="1"></progress>
 						</div>
 					{:else}
-						<p class="empty-copy">No re-brand job has run yet. Approved labels can be re-branded from the curator screen.</p>
+						<p class="empty-copy">
+							No re-brand job has run yet. Approved labels can be re-branded from the curator
+							screen.
+						</p>
 					{/if}
 					<div class="activity-row">
 						<div>
@@ -462,11 +492,14 @@
 						<div>
 							<strong>SIGNAL research</strong>
 							<span>
-								{brandSummary?.verified ?? 0} verified · {brandSummary?.needsReview ?? 0} need review ·
+								{brandSummary?.verified ?? 0} verified · {brandSummary?.needsReview ?? 0} need review
+								·
 								{brandSummary?.unverified ?? 0} unverified
 							</span>
 						</div>
-						<Button variant="ghost" size="sm" onclick={() => navigate('branding')}>Open labels</Button>
+						<Button variant="ghost" size="sm" onclick={() => navigate('branding')}
+							>Open labels</Button
+						>
 					</div>
 				</section>
 			</div>
@@ -476,13 +509,28 @@
 					<div class="card-heading"><h2>Readiness</h2></div>
 					<div class="readiness-row">
 						<span class="status-dot {health.state}"></span>
-						<div><strong>{health.state === 'ok' ? 'Media Studio ready' : 'Media Studio ' + health.state}</strong>
-							<span>{health.hardwareAcceleration ?? 'encoder not reported'}</span></div>
+						<div>
+							<strong
+								>{health.state === 'ok'
+									? 'Media Studio ready'
+									: 'Media Studio ' + health.state}</strong
+							>
+							<span>{health.hardwareAcceleration ?? 'encoder not reported'}</span>
+						</div>
 					</div>
 					<dl class="detail-list">
-						<div><dt>Intake</dt><dd>{root || 'Not configured'}</dd></div>
-						<div><dt>Manifest</dt><dd>{manifestPath ?? 'Filename proposals'}</dd></div>
-						<div><dt>Research review</dt><dd>{researchReviewed} of {realItems.length} labels have a dossier</dd></div>
+						<div>
+							<dt>Intake</dt>
+							<dd>{root || 'Not configured'}</dd>
+						</div>
+						<div>
+							<dt>Manifest</dt>
+							<dd>{manifestPath ?? 'Filename proposals'}</dd>
+						</div>
+						<div>
+							<dt>Research review</dt>
+							<dd>{researchReviewed} of {realItems.length} labels have a dossier</dd>
+						</div>
 					</dl>
 				</section>
 
@@ -501,10 +549,24 @@
 				<section class="home-card" aria-label="Production guide">
 					<div class="card-heading"><h2>How to use this desk</h2></div>
 					<ol class="guide-list">
-						<li><strong>Review labels</strong><span>Validate titles and creators with SIGNAL, then approve.</span></li>
-						<li><strong>Build the compilation</strong><span>Open the NLE and place the approved branded videos.</span></li>
-						<li><strong>Sign off</strong><span>Resolve holds, tune transitions/audio, and approve as Operator and Curator.</span></li>
-						<li><strong>Finalize</strong><span>Render the wheel and hand off the OCME playlist.</span></li>
+						<li>
+							<strong>Review labels</strong><span
+								>Validate titles and creators with SIGNAL, then approve.</span
+							>
+						</li>
+						<li>
+							<strong>Build the compilation</strong><span
+								>Open the NLE and place the approved branded videos.</span
+							>
+						</li>
+						<li>
+							<strong>Sign off</strong><span
+								>Resolve holds, tune transitions/audio, and approve as Operator and Curator.</span
+							>
+						</li>
+						<li>
+							<strong>Finalize</strong><span>Render the wheel and hand off the OCME playlist.</span>
+						</li>
 					</ol>
 				</section>
 			</aside>

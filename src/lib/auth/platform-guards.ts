@@ -236,7 +236,7 @@ export function authorizeGenerationSubmission(input: {
 export function platformGuardResponse(error: unknown): Response {
 	if (error instanceof PlatformGuardError) {
 		return Response.json(
-			{ ok: false, error_class: error.code, message: error.message },
+			{ ok: false, error: error.code, error_class: error.code, message: error.message },
 			{ status: error.status }
 		);
 	}

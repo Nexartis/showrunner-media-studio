@@ -210,7 +210,8 @@ describe('local source-media intake', () => {
 		const response = await postSource(event(store, payload(linked)));
 		expect(response.status).toBe(400);
 		expect(await response.json()).toMatchObject({
-			error: { code: 'source_media_regular_file_required' }
+			ok: false,
+			error: 'source_media_regular_file_required'
 		});
 		expect(store.listFixtureGenerationJobs()).toHaveLength(0);
 	});
@@ -258,7 +259,8 @@ describe('local source-media intake', () => {
 			const conflict = await postSource(event(first, payload(sourcePath)));
 			expect(conflict.status).toBe(409);
 			expect(await conflict.json()).toMatchObject({
-				error: { code: 'intake_idempotency_conflict' }
+				ok: false,
+				error: 'intake_idempotency_conflict'
 			});
 			rmSync(sourcePath);
 			first.close();

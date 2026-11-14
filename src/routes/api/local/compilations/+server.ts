@@ -48,9 +48,5 @@ export const PUT: RequestHandler = async (event) => {
 function failure(error: unknown) {
 	if (error instanceof CompilationDraftError)
 		return localApiError(error.code, error.status, error.message);
-	return localApiError(
-		'compilation_draft_failed',
-		400,
-		error instanceof Error ? error.message : 'Draft operation failed'
-	);
+	return localApiError('compilation_draft_failed', 400, 'The draft operation was refused.');
 }

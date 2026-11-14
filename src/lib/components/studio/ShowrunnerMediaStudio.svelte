@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
+	import { pushState, replaceState } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import CompilationWorkspace from './CompilationWorkspace.svelte';
 	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
@@ -219,13 +220,20 @@
 
 	function syncFromUrl(): void {
 		const fromUrl = readStationFromUrl();
+		const rawStation =
+			typeof window !== 'undefined'
+				? new URLSearchParams(window.location.search).get('station')
+				: null;
+		if (rawStation && !isValidStation(rawStation)) {
+			stationNotice = `Unknown station “${rawStation}”. Showing Home.`;
+		}
 		const requested =
 			fromUrl ??
 			(typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('project')
 				? 'studio'
 				: initialStation);
 		if (!admitStation(requested)) {
-			if (admittedUrl) window.history.replaceState(window.history.state, '', admittedUrl);
+			if (admittedUrl) replaceState(resolve(`/${admittedUrl}` as '/'), {});
 			return;
 		}
 		if (fromUrl) {
@@ -238,7 +246,7 @@
 		} else {
 			currentStation = isValidStation(initialStation) ? initialStation : DEFAULT_STATION;
 		}
-		if (typeof window !== 'undefined') admittedUrl = window.location.href;
+		if (typeof window !== 'undefined') admittedUrl = window.location.search;
 	}
 
 	function handleGlobalKeys(event: KeyboardEvent): void {
@@ -287,9 +295,14 @@
 
 	/**
 	 * Station changes push a real history entry so the operator's back/forward
-	 * gestures walk the stations they actually visited.
+	 * gestures walk the stations they actually visited. Deep-link extras (a
+	 * project + final-review intent) ride the same SPA history entry so the
+	 * station swap never reloads the document.
 	 */
-	function setStation(station: ShowrunnerStation): void {
+	function setStation(
+		station: ShowrunnerStation,
+		options: { projectId?: string; finalReview?: boolean } = {}
+	): void {
 		if (!admitStation(station)) return;
 		currentStation = station;
 		if (typeof window === 'undefined') return;
@@ -299,8 +312,10 @@
 		} else {
 			url.searchParams.set('station', station);
 		}
-		window.history.pushState({ station }, '', url.toString());
-		admittedUrl = url.toString();
+		if (options.projectId) url.searchParams.set('projectId', options.projectId);
+		if (options.finalReview) url.searchParams.set('finalReview', '1');
+		pushState(resolve(`/${url.search}` as '/'), { station });
+		admittedUrl = url.search;
 	}
 </script>
 
@@ -387,7 +402,9 @@
 	<!-- Master Viewport Area -->
 	<main class="master-viewport" aria-label="Active station">
 		{#if currentStation === 'home'}
-			<HomeDashboard onNavigateStation={(st) => setStation(st as ShowrunnerStation)} />
+			<HomeDashboard
+				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+			/>
 		{:else if currentStation === 'command'}
 			<ShowrunnerWorkspace
 				initialTab="submissions"
@@ -666,7 +683,6 @@
 	.status-indicator.degraded .pulse-dot {
 		background: currentColor;
 		box-shadow: none;
-		animation: none;
 	}
 
 	.pulse-dot {
@@ -674,18 +690,6 @@
 		height: 6px;
 		border-radius: var(--radius-full);
 		background: var(--color-status-ok);
-	}
-
-	@keyframes pulse {
-		0%,
-		100% {
-			opacity: 1;
-			transform: scale(1);
-		}
-		50% {
-			opacity: 0.4;
-			transform: scale(0.85);
-		}
 	}
 
 	.hardware-pill {
@@ -730,6 +734,12 @@
 		}
 		.station-nav-btn {
 			padding: 6px 9px;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.station-nav-btn {
+			transition: none;
 		}
 	}
 </style>

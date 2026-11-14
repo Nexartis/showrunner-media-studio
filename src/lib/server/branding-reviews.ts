@@ -3,21 +3,12 @@ import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import Database from 'better-sqlite3';
 
-export const BRANDING_RESEARCH_STATUSES = [
-	'pending',
-	'verified',
-	'needs_review',
-	'unverified',
-	'unavailable'
-] as const;
+import { RESEARCH_VALIDATION_STATUSES } from './research-validation';
+
+export const BRANDING_RESEARCH_STATUSES = ['pending', ...RESEARCH_VALIDATION_STATUSES] as const;
 export type BrandingResearchStatus = (typeof BRANDING_RESEARCH_STATUSES)[number];
 
-export const BRANDING_DECISIONS = [
-	'pending',
-	'approved',
-	'needs_correction',
-	'held'
-] as const;
+export const BRANDING_DECISIONS = ['pending', 'approved', 'needs_correction', 'held'] as const;
 export type BrandingDecision = (typeof BRANDING_DECISIONS)[number];
 
 export interface BrandingReviewRecord {

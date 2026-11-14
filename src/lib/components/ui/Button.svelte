@@ -41,6 +41,7 @@
 <button
 	class={cn(baseStyles, variantStyles[variant], sizeStyles[size], className)}
 	disabled={disabled || loading}
+	aria-busy={loading ? 'true' : undefined}
 	{...restProps}
 >
 	{#if loading}<span aria-hidden="true">…</span>{/if}
@@ -60,10 +61,16 @@
 		border: 1px solid transparent;
 		border-radius: var(--radius-md);
 		cursor: pointer;
+		transition:
+			background-color var(--duration-fast) var(--ease-standard),
+			border-color var(--duration-fast) var(--ease-standard),
+			color var(--duration-fast) var(--ease-standard),
+			filter var(--duration-fast) var(--ease-standard),
+			opacity var(--duration-fast) var(--ease-standard);
 	}
 	.primary {
 		background: var(--color-accent-interactive);
-		color: var(--color-text-inverse);
+		color: var(--color-text-on-accent);
 	}
 	.secondary {
 		background: var(--color-surface-raised);
@@ -95,12 +102,21 @@
 	button:hover:not(:disabled) {
 		filter: brightness(1.12);
 	}
+	/* Disabled is not colour-only: dimmed weight, no elevation, a pointer cue,
+	   and the native disabled/aria-busy semantics announce the state. */
 	button:disabled {
 		opacity: 0.5;
+		filter: grayscale(1) saturate(0.6);
+		box-shadow: none;
 		cursor: not-allowed;
 	}
 	button:focus-visible {
 		outline: var(--focus-ring-width) solid var(--focus-ring-color);
 		outline-offset: var(--focus-ring-offset);
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.studio-button {
+			transition: none;
+		}
 	}
 </style>

@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { execSync, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +24,23 @@ const SOURCE_CHANNEL_LOGO = path.join(ASSETS, 'channel-logo.png');
 const MASTER_ICON_1024 = path.join(ASSETS, 'app-icon-1024.png');
 const OUT_ICNS = path.join(DESKTOP, 'AppIcon.icns');
 const STATIC_ICNS = path.join(ASSETS, 'AppIcon.icns');
+
+/**
+ * Publish a generated binary atomically (NEE-P-ATOMIC): a killed build leaves
+ * the previous icon in place, never a truncated PNG/ICO.
+ */
+async function toFileAtomic(pipeline, target) {
+	const temp = `${target}.${process.pid}.tmp`;
+	await pipeline.toFile(temp);
+	renameSync(temp, target);
+	return target;
+}
+
+function copyAtomic(source, target) {
+	const temp = `${target}.${process.pid}.tmp`;
+	copyFileSync(source, temp);
+	renameSync(temp, target);
+}
 
 export async function generateMasterAppIcon(outputPath = MASTER_ICON_1024) {
 	if (!existsSync(SOURCE_CHANNEL_LOGO)) {
@@ -68,43 +93,44 @@ export async function generateMasterAppIcon(outputPath = MASTER_ICON_1024) {
 		.toBuffer();
 
 	// Composite the squircle with the emblem
-	await sharp(squircleSvg)
-		.composite([
-			{
-				input: emblemBuffer,
-				top: Math.round((size - emblemSize) / 2),
-				left: Math.round((size - emblemSize) / 2)
-			}
-		])
-		.png({ compressionLevel: 9 })
-		.toFile(outputPath);
+	await toFileAtomic(
+		sharp(squircleSvg)
+			.composite([
+				{
+					input: emblemBuffer,
+					top: Math.round((size - emblemSize) / 2),
+					left: Math.round((size - emblemSize) / 2)
+				}
+			])
+			.png({ compressionLevel: 9 }),
+		outputPath
+	);
 
 	return outputPath;
 }
 
 export async function generateWebIcons(masterPng = MASTER_ICON_1024) {
 	// 1. Favicon 48x48
-	await sharp(masterPng)
-		.resize(48, 48, { fit: 'contain' })
-		.png()
-		.toFile(path.join(STATIC, 'favicon.png'));
+	await toFileAtomic(
+		sharp(masterPng).resize(48, 48, { fit: 'contain' }).png(),
+		path.join(STATIC, 'favicon.png')
+	);
 
 	// 2. Favicon 32x32 & 16x16
-	await sharp(masterPng)
-		.resize(32, 32, { fit: 'contain' })
-		.png()
-		.toFile(path.join(STATIC, 'favicon-32x32.png'));
-	await sharp(masterPng)
-		.resize(16, 16, { fit: 'contain' })
-		.png()
-		.toFile(path.join(STATIC, 'favicon-16x16.png'));
+	await toFileAtomic(
+		sharp(masterPng).resize(32, 32, { fit: 'contain' }).png(),
+		path.join(STATIC, 'favicon-32x32.png')
+	);
+	await toFileAtomic(
+		sharp(masterPng).resize(16, 16, { fit: 'contain' }).png(),
+		path.join(STATIC, 'favicon-16x16.png')
+	);
 
 	// 3. Apple Touch Icon 180x180 (Apple HIG: no alpha)
-	await sharp(masterPng)
-		.resize(180, 180, { fit: 'cover' })
-		.flatten({ background: '#09090b' })
-		.png()
-		.toFile(path.join(STATIC, 'apple-touch-icon.png'));
+	await toFileAtomic(
+		sharp(masterPng).resize(180, 180, { fit: 'cover' }).flatten({ background: '#09090b' }).png(),
+		path.join(STATIC, 'apple-touch-icon.png')
+	);
 }
 
 export async function generateMacOsIcns(masterPng = MASTER_ICON_1024) {
@@ -142,8 +168,8 @@ export async function generateMacOsIcns(masterPng = MASTER_ICON_1024) {
 	execSync(`iconutil -c icns "${iconsetDir}" -o "${tmpIcns}"`, { stdio: 'pipe' });
 
 	// Copy to destinations
-	copyFileSync(tmpIcns, OUT_ICNS);
-	copyFileSync(tmpIcns, STATIC_ICNS);
+	copyAtomic(tmpIcns, OUT_ICNS);
+	copyAtomic(tmpIcns, STATIC_ICNS);
 
 	// Also update existing .app bundles
 	const targetAppBundles = [
@@ -159,9 +185,9 @@ export async function generateMacOsIcns(masterPng = MASTER_ICON_1024) {
 		if (existsSync(appBundle)) {
 			const resDir = path.join(appBundle, 'Contents', 'Resources');
 			mkdirSync(resDir, { recursive: true });
-			copyFileSync(tmpIcns, path.join(resDir, 'AppIcon.icns'));
-			copyFileSync(masterPng, path.join(resDir, 'AppIcon.png'));
-			copyFileSync(masterPng, path.join(resDir, 'app.png'));
+			copyAtomic(tmpIcns, path.join(resDir, 'AppIcon.icns'));
+			copyAtomic(masterPng, path.join(resDir, 'AppIcon.png'));
+			copyAtomic(masterPng, path.join(resDir, 'app.png'));
 
 			// Update Info.plist
 			const plistPath = path.join(appBundle, 'Contents', 'Info.plist');
@@ -188,10 +214,7 @@ export async function generateWindowsIco(masterPng = MASTER_ICON_1024) {
 	const imageBuffers = [];
 
 	for (const size of sizes) {
-		const buf = await sharp(masterPng)
-			.resize(size, size, { fit: 'contain' })
-			.png()
-			.toBuffer();
+		const buf = await sharp(masterPng).resize(size, size, { fit: 'contain' }).png().toBuffer();
 		imageBuffers.push({ size, buffer: buf });
 	}
 
@@ -233,9 +256,11 @@ export async function generateWindowsIco(masterPng = MASTER_ICON_1024) {
 
 	mkdirSync(DESKTOP, { recursive: true });
 	mkdirSync(ASSETS, { recursive: true });
-	writeFileSync(outIcoDesktop, icoBuffer);
-	writeFileSync(outIcoAssets, icoBuffer);
-	writeFileSync(outFaviconIco, icoBuffer);
+	for (const target of [outIcoDesktop, outIcoAssets, outFaviconIco]) {
+		const temp = `${target}.${process.pid}.tmp`;
+		writeFileSync(temp, icoBuffer);
+		renameSync(temp, target);
+	}
 
 	return outIcoDesktop;
 }
@@ -257,7 +282,11 @@ async function main() {
 
 	const ico = await generateWindowsIco(master);
 	if (ico) {
-		console.log('✓ Windows / PC native AppIcon.ico generated:', ico, `(${statSync(ico).size} bytes)`);
+		console.log(
+			'✓ Windows / PC native AppIcon.ico generated:',
+			ico,
+			`(${statSync(ico).size} bytes)`
+		);
 	}
 
 	console.log('=== Icon generation complete! ===');

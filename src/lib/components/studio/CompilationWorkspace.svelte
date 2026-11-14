@@ -39,7 +39,8 @@
 
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
-	import { beforeNavigate } from '$app/navigation';
+	import { beforeNavigate, goto, replaceState } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import {
 		compilationDraftSchema,
 		type CompilationDraft,
@@ -264,7 +265,7 @@
 		savedSnapshot = JSON.stringify(currentDraft());
 		const url = new URL(window.location.href);
 		url.searchParams.set('projectId', projectId);
-		window.history.replaceState(window.history.state, '', url);
+		replaceState(resolve(`/${url.search}` as '/'), {});
 		if (url.searchParams.get('finalReview') === '1') finalReviewOpen = true;
 	}
 	function setFinalReviewOpen(next: boolean): void {
@@ -272,7 +273,7 @@
 		const url = new URL(window.location.href);
 		if (next) url.searchParams.set('finalReview', '1');
 		else url.searchParams.delete('finalReview');
-		window.history.replaceState(window.history.state, '', url);
+		replaceState(resolve(`/${url.search}` as '/'), {});
 	}
 	async function refreshDraftList(): Promise<void> {
 		const response = await fetch('/api/local/compilations');
@@ -910,7 +911,7 @@
 		if (onNavigateStation) {
 			onNavigateStation(target);
 		} else {
-			window.location.href = `/?station=${encodeURIComponent(target)}`;
+			void goto(resolve(`/?station=${encodeURIComponent(target)}` as '/'));
 		}
 		showToast(message);
 	}
@@ -1913,6 +1914,15 @@
 		.compilation-studio :global(.transport-toggles) {
 			flex-wrap: wrap;
 			max-width: 100%;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.flow-toast {
+			animation: none;
+		}
+		.studio-body {
+			transition: none;
 		}
 	}
 </style>

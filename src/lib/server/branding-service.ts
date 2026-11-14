@@ -14,6 +14,7 @@ import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { checkContainment, resolveMediaRoots, type MediaRoots } from './media-boundary';
+import { logger } from './logger';
 import {
 	BrandingReviewError,
 	openBrandingReviewStore,
@@ -60,6 +61,12 @@ export interface BrandingReviewList {
 export interface RebrandJob {
 	id: string;
 	status: 'running' | 'completed' | 'failed';
+	/**
+	 * Deterministic identity of the approved-label set that produced this job.
+	 * A retry of the same set replays the existing job instead of spawning a
+	 * second batch (NEE-P-IDEMPOTENT).
+	 */
+	requestKey?: string;
 	itemCount: number;
 	manifestPath: string;
 	outDir: string;
@@ -318,13 +325,54 @@ function safeJobId(): string {
 }
 
 function jobsRoot(): string {
-	return resolve(process.cwd(), '.media-studio/branding-jobs');
+	const configured = process.env.MEDIA_STUDIO_BRANDING_JOBS_ROOT;
+	return configured ? resolve(configured) : resolve(process.cwd(), '.media-studio/branding-jobs');
+}
+
+/**
+ * Identity of a re-brand request: the exact approved label rows and their
+ * review revisions. Changing an approval or its research status is new work;
+ * retrying the same set is a replay.
+ */
+function rebrandRequestKey(rows: BrandingReviewRecord[]): string {
+	const identity = rows
+		.map((row) => ({
+			sourceSha256: row.sourceSha256,
+			updatedAt: row.updatedAt,
+			decision: row.decision,
+			researchStatus: row.researchStatus
+		}))
+		.sort((a, b) => a.sourceSha256.localeCompare(b.sourceSha256));
+	return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+}
+
+function findReplayableRebrandJob(requestKey: string): RebrandJob | null {
+	const root = jobsRoot();
+	if (!existsSync(root)) return null;
+	const candidates: RebrandJob[] = [];
+	for (const name of readdirSync(root)) {
+		if (!name.startsWith('brand-')) continue;
+		const jobPath = join(root, name, 'job.json');
+		if (!existsSync(jobPath)) continue;
+		try {
+			const job = JSON.parse(readFileSync(jobPath, 'utf8')) as RebrandJob;
+			if (job.requestKey !== requestKey || job.status === 'failed') continue;
+			candidates.push(readRebrandJob(job.id));
+		} catch {
+			// A malformed job record cannot prove identity; a new job is created.
+		}
+	}
+	return candidates.sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null;
+}
+
+function writeJsonAtomic(path: string, value: unknown): void {
+	const temp = `${path}.${process.pid}.tmp`;
+	writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+	renameSync(temp, path);
 }
 
 function writeJobRecord(jobPath: string, job: RebrandJob): void {
-	const temp = `${jobPath}.${process.pid}.tmp`;
-	writeFileSync(temp, `${JSON.stringify(job, null, 2)}\n`, { mode: 0o600 });
-	renameSync(temp, jobPath);
+	writeJsonAtomic(jobPath, job);
 }
 
 function persistJobOutcome(
@@ -336,6 +384,7 @@ function persistJobOutcome(
 	try {
 		current = JSON.parse(readFileSync(jobPath, 'utf8')) as RebrandJob;
 	} catch {
+		logger.warn('branding_job_record_unreadable', { jobPath });
 		return;
 	}
 	if (onlyIfRunning && current.status !== 'running') return;
@@ -356,8 +405,10 @@ export function startRebrandJob(
 		: store.list();
 	const approved = selected.filter((row) => row.decision === 'approved');
 	if (!approved.length) {
-		throw new Error(
-			'no_approved_branding: approve at least one research-reviewed label before re-branding'
+		throw new BrandingReviewError(
+			'no_approved_branding',
+			'Approve at least one research-reviewed label before re-branding.',
+			422
 		);
 	}
 	// Approval does not outlive the research that justified it: a row approved
@@ -371,6 +422,9 @@ export function startRebrandJob(
 			422
 		);
 	}
+	const requestKey = rebrandRequestKey(approved);
+	const replay = findReplayableRebrandJob(requestKey);
+	if (replay) return replay;
 	const id = safeJobId();
 	const dir = join(jobsRoot(), id);
 	mkdirSync(dir, { recursive: true });
@@ -389,10 +443,11 @@ export function startRebrandJob(
 			preset: 'music-video'
 		}))
 		.sort((a, b) => a.source.localeCompare(b.source));
-	writeFileSync(manifestPath, `${JSON.stringify(entries, null, 2)}\n`, { mode: 0o600 });
+	writeJsonAtomic(manifestPath, entries);
 	const job: RebrandJob = {
 		id,
 		status: 'running',
+		requestKey,
 		itemCount: entries.length,
 		manifestPath,
 		outDir,
@@ -493,6 +548,7 @@ export function listRebrandJobs(): RebrandJob[] {
 			try {
 				return readRebrandJob(name);
 			} catch {
+				// One unreadable job record must not hide the rest of the history.
 				return null;
 			}
 		})

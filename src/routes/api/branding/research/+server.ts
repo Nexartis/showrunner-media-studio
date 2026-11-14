@@ -63,6 +63,16 @@ export const POST: RequestHandler = async (event) => {
 			);
 		}
 		const message = error instanceof Error ? error.message : String(error);
-		return json({ ok: false, error: 'research_topic_failed', message }, { status: 502 });
+		// The upstream reader can embed request URLs; the class is the operator
+		// contract and the detail stays in the server log.
+		console.error('[branding/research] research_topic_failed', { message });
+		return json(
+			{
+				ok: false,
+				error: 'research_topic_failed',
+				message: 'The SIGNAL research topic could not be created.'
+			},
+			{ status: 502 }
+		);
 	}
 };

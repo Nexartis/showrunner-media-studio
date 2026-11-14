@@ -14,7 +14,7 @@
 		children,
 		...restProps
 	}: Props = $props();
-	const baseStyles = 'rounded-xl border transition-all duration-200';
+	const baseStyles = 'rounded-xl border transition-all duration-200 motion-reduce:transition-none';
 	const variantStyles = {
 		default: 'bg-zinc-900/60 border-zinc-800',
 		interactive:
@@ -26,7 +26,17 @@
 
 <div
 	class={cn(baseStyles, variantStyles[variant], paddingStyles[padding], className)}
+	class:interactive={variant === 'interactive'}
 	{...restProps}
 >
 	{@render children()}
 </div>
+
+<style>
+	/* An interactive card is a focusable surface: it keeps the same visible
+	   token ring as Button. Reduced motion is handled by motion-reduce. */
+	.interactive:focus-visible {
+		outline: var(--focus-ring-width) solid var(--focus-ring-color);
+		outline-offset: var(--focus-ring-offset);
+	}
+</style>

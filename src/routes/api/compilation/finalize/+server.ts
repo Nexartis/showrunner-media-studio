@@ -12,6 +12,7 @@ import {
 	evaluateFinalReview
 } from '$lib/compilation/final-review';
 import { createCompilationDraftService } from '$lib/server/compilation-drafts';
+import { logger } from '$lib/server/logger';
 import { resolveMediaRoots } from '$lib/server/media-boundary';
 import { requireLocalControlPlane } from '../../local/_control-plane';
 import {
@@ -130,8 +131,7 @@ export const POST: RequestHandler = async (event) => {
 						ok: false,
 						error: 'finalization_source_missing',
 						message: `Source media is missing for ${clip.id}.`,
-						clipId: clip.id,
-						filePath: clip.filePath
+						clipId: clip.id
 					},
 					{ status: 422 }
 				);
@@ -144,8 +144,7 @@ export const POST: RequestHandler = async (event) => {
 						ok: false,
 						error: 'finalization_source_missing',
 						message: `Audio source is missing for ${audio.id}.`,
-						audioId: audio.id,
-						filePath: audio.filePath
+						audioId: audio.id
 					},
 					{ status: 422 }
 				);
@@ -226,7 +225,18 @@ export const POST: RequestHandler = async (event) => {
 			}
 		});
 	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		return json({ ok: false, error: 'finalization_failed', message }, { status: 500 });
+		// Renderer and filesystem messages embed intake paths; never place them
+		// on the wire. The class plus the server log is the operator contract.
+		logger.error('compilation_finalize_failed', {
+			reason: error instanceof Error ? error.message : String(error)
+		});
+		return json(
+			{
+				ok: false,
+				error: 'finalization_failed',
+				message: 'The final wheel could not be rendered.'
+			},
+			{ status: 500 }
+		);
 	}
 };

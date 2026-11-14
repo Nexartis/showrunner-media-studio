@@ -8,6 +8,7 @@ const hoisted = vi.hoisted(() => ({
 	artifactRoot: '',
 	plans: [] as Array<{ compilationId: string }>,
 	finalReview: { playlist: { title: 'Gold Hour' } },
+	renderError: null as Error | null,
 	renderModule: `${process.cwd()}/mcp/native-compilation-render.ts`,
 	controlPlaneModule: `${process.cwd()}/src/routes/api/local/_control-plane.ts`
 }));
@@ -51,6 +52,7 @@ vi.mock('$lib/compilation/final-review', () => ({
 vi.mock(hoisted.renderModule, () => ({
 	createNativeCompilationRenderPort: () => ({
 		async render(plan: { compilationId: string }) {
+			if (hoisted.renderError) throw hoisted.renderError;
 			hoisted.plans.push(plan);
 			return {
 				artifactUri: `file:///${plan.compilationId}/output.mp4`,
@@ -74,6 +76,7 @@ beforeEach(() => {
 	roots.push(root);
 	hoisted.artifactRoot = root;
 	hoisted.plans.splice(0);
+	hoisted.renderError = null;
 });
 
 afterEach(() => {
@@ -131,5 +134,19 @@ describe('compilation finalize route', () => {
 		expect(response.status).not.toBe(500);
 		expect(body.ok).toBe(true);
 		expect(body.error).toBeUndefined();
+	});
+
+	it('classifies a renderer failure without leaking host paths', async () => {
+		hoisted.renderError = new Error(
+			'ffmpeg failed: /Users/operator/private/intake/clip.mp4 is unreadable'
+		);
+		const response = await POST(finalizeEvent());
+		const body = (await response.json()) as { ok: boolean; error: string; message: string };
+
+		expect(response.status).toBe(500);
+		expect(body.ok).toBe(false);
+		expect(body.error).toBe('finalization_failed');
+		expect(body.message).toBe('The final wheel could not be rendered.');
+		expect(JSON.stringify(body)).not.toContain('/Users/operator');
 	});
 });

@@ -35,9 +35,47 @@
 	let stationBugHeight = $state(56);
 
 	let saveStatus = $state<'saved' | 'saving' | 'dirty'>('saved');
+	let hydrated = $state(false);
+	let loadNotice = $state('');
 	let toastMessage = $state<string | null>(null);
 	let toastTimer: ReturnType<typeof setTimeout> | undefined;
 	const showrunnerIdentity = $derived(page.data.showrunnerIdentity);
+	const verdict = $derived.by(() => {
+		if (!hydrated)
+			return {
+				label: 'CHECKING PREFERENCES',
+				detail: 'Reading this browser preference store…',
+				next: 'Change a setting, then Save Preferences.',
+				tone: 'checking'
+			};
+		if (loadNotice)
+			return {
+				label: 'PREFERENCES DEGRADED',
+				detail: 'Stored preferences were not loaded; defaults are shown.',
+				next: 'Save Preferences to write a verified value.',
+				tone: 'blocked'
+			};
+		if (saveStatus === 'saving')
+			return {
+				label: 'SAVING PREFERENCES',
+				detail: 'Writing to this browser preference store…',
+				next: 'Wait for the verified read-back.',
+				tone: 'checking'
+			};
+		if (saveStatus === 'dirty')
+			return {
+				label: 'SAVE FAILED',
+				detail: 'The last write was not verified; nothing else changed.',
+				next: 'Save Preferences to retry the write.',
+				tone: 'blocked'
+			};
+		return {
+			label: 'SETTINGS READY',
+			detail: 'Preferences were read back from this browser store.',
+			next: 'Change a setting, then Save Preferences.',
+			tone: 'ready'
+		};
+	});
 
 	function showToast(msg: string) {
 		if (toastTimer) clearTimeout(toastTimer);
@@ -141,35 +179,44 @@
 	}
 
 	onMount(() => {
-		if (typeof window !== 'undefined') {
-			const saved = localStorage.getItem(PREFERENCES_KEY);
-			if (saved) {
-				try {
-					const data = JSON.parse(saved);
-					if (data.menuBarIcon !== undefined) menuBarIcon = data.menuBarIcon;
-					if (data.dockShortcut !== undefined) dockShortcut = data.dockShortcut;
-					if (data.protocolHandler !== undefined) protocolHandler = data.protocolHandler;
-					if (data.globalHotkey !== undefined) globalHotkey = data.globalHotkey;
-					if (data.launchOnStartup !== undefined) launchOnStartup = data.launchOnStartup;
-					if (data.videoEncoder !== undefined) videoEncoder = data.videoEncoder;
-					if (data.safeGuides !== undefined) safeGuides = data.safeGuides;
-					if (data.verticalGuide !== undefined) verticalGuide = data.verticalGuide;
-					if (data.bottomVignette !== undefined) bottomVignette = data.bottomVignette;
-					if (data.loudnessTarget !== undefined) loudnessTarget = data.loudnessTarget;
-					if (data.duckingAmount !== undefined) duckingAmount = data.duckingAmount;
-					if (data.sampleRate !== undefined) sampleRate = data.sampleRate;
-					if (data.registryDomain !== undefined) registryDomain = data.registryDomain;
-					if (data.splitMode !== undefined) splitMode = data.splitMode;
-					if (data.curatorReservePercent !== undefined)
-						curatorReservePercent = data.curatorReservePercent;
-					autoPublishRic = false;
-					if (data.stationBugPos !== undefined) stationBugPos = data.stationBugPos;
-					if (data.stationBugHeight !== undefined) stationBugHeight = data.stationBugHeight;
-				} catch {
-					// Fallback to defaults
-				}
+		if (typeof window === 'undefined') return;
+		let saved: string | null;
+		try {
+			saved = localStorage.getItem(PREFERENCES_KEY);
+		} catch {
+			loadNotice =
+				'preferences_unreadable — this browser refused the preference store read; defaults are shown and nothing was changed.';
+			hydrated = true;
+			return;
+		}
+		if (saved) {
+			try {
+				const data = JSON.parse(saved);
+				if (data.menuBarIcon !== undefined) menuBarIcon = data.menuBarIcon;
+				if (data.dockShortcut !== undefined) dockShortcut = data.dockShortcut;
+				if (data.protocolHandler !== undefined) protocolHandler = data.protocolHandler;
+				if (data.globalHotkey !== undefined) globalHotkey = data.globalHotkey;
+				if (data.launchOnStartup !== undefined) launchOnStartup = data.launchOnStartup;
+				if (data.videoEncoder !== undefined) videoEncoder = data.videoEncoder;
+				if (data.safeGuides !== undefined) safeGuides = data.safeGuides;
+				if (data.verticalGuide !== undefined) verticalGuide = data.verticalGuide;
+				if (data.bottomVignette !== undefined) bottomVignette = data.bottomVignette;
+				if (data.loudnessTarget !== undefined) loudnessTarget = data.loudnessTarget;
+				if (data.duckingAmount !== undefined) duckingAmount = data.duckingAmount;
+				if (data.sampleRate !== undefined) sampleRate = data.sampleRate;
+				if (data.registryDomain !== undefined) registryDomain = data.registryDomain;
+				if (data.splitMode !== undefined) splitMode = data.splitMode;
+				if (data.curatorReservePercent !== undefined)
+					curatorReservePercent = data.curatorReservePercent;
+				autoPublishRic = false;
+				if (data.stationBugPos !== undefined) stationBugPos = data.stationBugPos;
+				if (data.stationBugHeight !== undefined) stationBugHeight = data.stationBugHeight;
+			} catch {
+				loadNotice =
+					'preferences_load_failed — the stored preferences could not be parsed; defaults are shown and nothing was changed.';
 			}
 		}
+		hydrated = true;
 	});
 </script>
 
@@ -186,7 +233,6 @@
 			{#if !embedded}
 				<div class="brand-tag-row">
 					<span class="brand-eyebrow">THE AI MUSIC VIDEO SHOW · AIMVS LLC</span>
-					<span class="live-dot"></span>
 				</div>
 			{/if}
 			<h1 class="settings-title">Showrunner Operator Preferences & Engine Configuration</h1>
@@ -204,6 +250,21 @@
 		</div>
 	</header>
 
+	<div
+		class="verdict"
+		class:ready={verdict.tone === 'ready'}
+		class:blocked={verdict.tone === 'blocked'}
+		role="status"
+	>
+		<strong>{verdict.label}</strong>
+		<span>{verdict.detail}</span>
+		<span class="verdict-next">
+			Next: {verdict.next} · 0 native desktop integrations active in this build.
+		</span>
+	</div>
+
+	{#if loadNotice}<p class="prefs-error" role="alert">{loadNotice}</p>{/if}
+
 	<div class="settings-content-grid">
 		<!-- Section 1: macOS System Integration -->
 		<section class="settings-card">
@@ -217,7 +278,7 @@
 				</div>
 			</div>
 
-			<p class="card-unavailable" role="note">
+			<p class="card-unavailable" id="native-unavailable" role="note">
 				Native macOS integrations are unavailable in this build: the desktop host exposes no
 				menu-bar, dock, protocol, hotkey, or login-item bridge, so these toggles are disabled and
 				are never applied.
@@ -232,7 +293,7 @@
 							summon.</span
 						>
 					</div>
-					<input type="checkbox" bind:checked={menuBarIcon} disabled />
+					<input type="checkbox" checked={false} disabled aria-describedby="native-unavailable" />
 				</label>
 
 				<label class="toggle-row disabled">
@@ -242,7 +303,7 @@
 							>Shows Showrunner Media Studio in Cmd+Tab and maintains an active icon in the Dock.</span
 						>
 					</div>
-					<input type="checkbox" bind:checked={dockShortcut} disabled />
+					<input type="checkbox" checked={false} disabled aria-describedby="native-unavailable" />
 				</label>
 
 				<label class="toggle-row disabled">
@@ -255,7 +316,7 @@
 							compilation workflows directly.</span
 						>
 					</div>
-					<input type="checkbox" bind:checked={protocolHandler} disabled />
+					<input type="checkbox" checked={false} disabled aria-describedby="native-unavailable" />
 				</label>
 
 				<label class="toggle-row disabled">
@@ -265,7 +326,7 @@
 							>Press Cmd+Shift+S anywhere in macOS to focus the Showrunner Workstation.</span
 						>
 					</div>
-					<input type="checkbox" bind:checked={globalHotkey} disabled />
+					<input type="checkbox" checked={false} disabled aria-describedby="native-unavailable" />
 				</label>
 
 				<label class="toggle-row disabled">
@@ -276,7 +337,7 @@
 							your Mac.</span
 						>
 					</div>
-					<input type="checkbox" bind:checked={launchOnStartup} disabled />
+					<input type="checkbox" checked={false} disabled aria-describedby="native-unavailable" />
 				</label>
 			</div>
 
@@ -625,12 +686,44 @@
 		color: var(--color-accent-interactive);
 	}
 
-	.live-dot {
-		width: 6px;
-		height: 6px;
-		border-radius: var(--radius-full);
-		background: var(--color-status-ok);
-		box-shadow: 0 0 6px var(--color-status-ok-border);
+	.verdict {
+		display: grid;
+		gap: 0.2rem;
+		margin-top: -8px;
+		padding: 0.65rem 0.85rem;
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface-sunken);
+	}
+
+	.verdict.ready {
+		border-color: var(--color-status-ok-border);
+		background: var(--color-status-ok-soft);
+	}
+
+	.verdict.blocked {
+		border-color: var(--color-status-warn-border);
+		background: var(--color-status-warn-soft);
+	}
+
+	.verdict strong {
+		font-size: var(--text-sm);
+		letter-spacing: var(--tracking-wide);
+	}
+
+	.verdict span {
+		color: var(--color-text-secondary);
+		font-size: var(--text-xs);
+	}
+
+	.prefs-error {
+		margin: 0;
+		padding: 0.6rem 0.8rem;
+		border: 1px solid var(--color-status-danger-border);
+		border-radius: var(--radius-md);
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
+		font-size: var(--text-sm);
 	}
 
 	.settings-title {
@@ -923,5 +1016,14 @@
 
 	.mono {
 		font-family: var(--font-mono);
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.btn-primary,
+		.btn-secondary,
+		.radio-card,
+		.btn-chip {
+			transition: none;
+		}
 	}
 </style>

@@ -1,5 +1,6 @@
 import type { RequestHandler } from './$types';
 
+import { logger } from '$lib/server/logger';
 import { isResponse, localApiError, requireLocalControlPlane } from '../../../_control-plane';
 
 export const GET: RequestHandler = async (event) => {
@@ -21,6 +22,10 @@ export const GET: RequestHandler = async (event) => {
 		if (error instanceof Error && error.message === 'project_not_found') {
 			return localApiError('project_not_found', 404, 'Project was not found');
 		}
-		throw error;
+		logger.error('project_export_failed', {
+			projectId: event.params.projectId,
+			reason: error instanceof Error ? error.message : 'unknown'
+		});
+		return localApiError('project_export_failed', 500, 'Project export could not be completed.');
 	}
 };

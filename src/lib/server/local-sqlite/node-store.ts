@@ -296,6 +296,17 @@ function sha256(value: string | Uint8Array): string {
 	return createHash('sha256').update(value).digest('hex');
 }
 
+/**
+ * Media GETs stream bytes on success, so a failure must still be a classified
+ * JSON refusal rather than a bare text body (NEE-P-CONSISTENT).
+ */
+function mediaRefusal(errorClass: string, message: string, status: number): Response {
+	return Response.json(
+		{ ok: false, error: errorClass, error_class: errorClass, message },
+		{ status, headers: { 'cache-control': 'no-store' } }
+	);
+}
+
 export function deriveFixtureHandoffIdentifiers(input: {
 	jobId: string;
 	artifactId: string;
@@ -2049,15 +2060,20 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 
 	serveFixtureMedia(jobId: string, role: 'raw' | 'delivery', rangeHeader?: string): Response {
 		const artifact = this.getFixtureMediaArtifact(jobId, role);
-		if (!artifact) return new Response('Media not found', { status: 404 });
+		if (!artifact)
+			return mediaRefusal('media_not_found', 'The media artifact does not exist.', 404);
 		let bytes: Buffer;
 		try {
 			bytes = readFileSync(artifact.privateLocator);
 		} catch {
-			return new Response('Media unavailable', { status: 410 });
+			return mediaRefusal('media_unavailable', 'The media artifact is unavailable.', 410);
 		}
 		if (bytes.byteLength !== artifact.byteLength || sha256(bytes) !== artifact.sha256) {
-			return new Response('Media custody mismatch', { status: 409 });
+			return mediaRefusal(
+				'media_custody_mismatch',
+				'The media bytes do not match their custody evidence.',
+				409
+			);
 		}
 		const headers = new Headers({
 			'accept-ranges': 'bytes',
@@ -2374,12 +2390,22 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 
 	serveReferenceAsset(projectId: string, assetId: string): Response {
 		const asset = this.getReferenceAsset(projectId, assetId);
-		if (!asset) return new Response('Reference not found', { status: 404 });
-		const bytes = readFileSync(asset.privateLocator);
-		if (sha256(bytes) !== asset.sha256) {
-			return new Response('Reference integrity check failed', { status: 409 });
+		if (!asset)
+			return mediaRefusal('reference_not_found', 'The reference image does not exist.', 404);
+		let bytes: Buffer;
+		try {
+			bytes = readFileSync(asset.privateLocator);
+		} catch {
+			return mediaRefusal('reference_unavailable', 'The reference image is unavailable.', 410);
 		}
-		return new Response(bytes, {
+		if (sha256(bytes) !== asset.sha256) {
+			return mediaRefusal(
+				'reference_integrity_mismatch',
+				'The reference bytes do not match their custody digest.',
+				409
+			);
+		}
+		return new Response(new Uint8Array(bytes), {
 			headers: {
 				'content-type': asset.mediaType,
 				'content-length': String(asset.byteLength),

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { resolve } from 'node:path';
-import { writeFileSync, existsSync } from 'node:fs';
+import { writeFileSync, renameSync, existsSync } from 'node:fs';
 import { createNativeCompilationRenderPort } from '../mcp/native-compilation-render.ts';
 import {
 	computeCompilationSplitSheet,
@@ -279,7 +279,9 @@ for (const spec of COMPILATION_SPECS) {
 	console.log(`  SHA-256: ${artifact.sha256}`);
 	console.log(`  Duration: ${totalDurationSeconds}s`);
 	if (splitSheet) {
-		console.log(`  Split Sheet: 100% Balanced across ${splitSheet.allocations.length} participants`);
+		console.log(
+			`  Split Sheet: 100% Balanced across ${splitSheet.allocations.length} participants`
+		);
 	}
 	console.log(`  Content DID: ${didDocs.status}`);
 
@@ -301,8 +303,7 @@ console.log('\n================================================================'
 console.log('ALL 5 COMPILATIONS RENDERED AND VERIFIED SUCCESSFULLY!');
 console.log('================================================================\n');
 
-writeFileSync(
-	resolve(artifactRoot, 'weekly-compilations-manifest.json'),
-	JSON.stringify(results, null, 2),
-	'utf8'
-);
+const manifestPath = resolve(artifactRoot, 'weekly-compilations-manifest.json');
+const manifestTemp = `${manifestPath}.${process.pid}.tmp`;
+writeFileSync(manifestTemp, JSON.stringify(results, null, 2), 'utf8');
+renameSync(manifestTemp, manifestPath);

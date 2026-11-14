@@ -14,8 +14,14 @@
 		label: string;
 		description: string;
 		hotkey?: string;
+		/** A same-app route. Route actions navigate; otherwise the id is a station. */
+		route?: string;
 	}
-	const ACTIONS: Action[] = [
+	/**
+	 * Keyboard order is the array order: the nine stations keep Alt+1..9, then
+	 * the global actions follow. Every route below resolves to a real door.
+	 */
+	const STATION_ACTIONS: Action[] = [
 		{ id: 'home', label: 'Home', description: 'Weekly production overview and next actions', hotkey: 'Alt+1' },
 		{ id: 'branding', label: 'Branding Review', description: 'Review labels and SIGNAL research', hotkey: 'Alt+2' },
 		{ id: 'compilation', label: 'Compilation', description: 'Open the weekly compilation NLE', hotkey: 'Alt+3' },
@@ -26,6 +32,27 @@
 		{ id: 'studio', label: 'Clip Studio', description: 'Generate a new clip or bumper', hotkey: 'Alt+8' },
 		{ id: 'settings', label: 'Settings', description: 'Operator preferences and render engine', hotkey: 'Alt+9' }
 	];
+	const GLOBAL_ACTIONS: Action[] = [
+		{
+			id: 'action:final-review',
+			label: 'Open Final Review',
+			description: 'Jump to the final review for the current weekly compilation',
+			route: '/?station=compilation&finalReview=1'
+		},
+		{
+			id: 'action:reload-intake',
+			label: 'Reload Intake',
+			description: 'Open the intake station and pick up incoming media',
+			route: '/?station=intake'
+		},
+		{
+			id: 'action:compilation-nle',
+			label: 'Open Compilation NLE',
+			description: 'Open the multi-track compilation timeline and canvas',
+			route: '/?station=compilation'
+		}
+	];
+	const ACTIONS: Action[] = [...STATION_ACTIONS, ...GLOBAL_ACTIONS];
 
 	let dialogEl = $state<HTMLDialogElement | null>(null);
 	let inputEl = $state<HTMLInputElement | null>(null);
@@ -48,9 +75,15 @@
 		void tick().then(() => inputEl?.focus());
 	});
 
-	function choose(id: string): void {
-		onSelect(id);
+	function choose(action: Action): void {
 		onClose();
+		if (action.route) {
+			// Full navigation keeps the station reader, the draft loader and the
+			// final-review URL flag in one code path (the same door the Home card uses).
+			if (typeof window !== 'undefined') window.location.assign(action.route);
+			return;
+		}
+		onSelect(action.id);
 	}
 
 	function onKeydown(event: KeyboardEvent): void {
@@ -71,7 +104,7 @@
 		}
 		if (event.key === 'Enter' && filtered[active]) {
 			event.preventDefault();
-			choose(filtered[active].id);
+			choose(filtered[active]);
 		}
 	}
 </script>
@@ -109,7 +142,7 @@
 						type="button"
 						class:active={index === active}
 						onmouseenter={() => (active = index)}
-						onclick={() => choose(action.id)}
+						onclick={() => choose(action)}
 					>
 						<span class="action-copy">
 							<strong>{action.label}</strong>

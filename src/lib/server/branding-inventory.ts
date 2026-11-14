@@ -66,6 +66,8 @@ function loadHashCache(): Record<string, HashCacheEntry> {
 		const parsed = JSON.parse(readFileSync(path, 'utf8'));
 		return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
 	} catch {
+		// The hash cache is derived state; a missing or corrupt cache costs a
+		// re-hash and must never block the label inventory.
 		return {};
 	}
 }
@@ -296,6 +298,8 @@ function findBrandedPath(root: string, fileName: string): string | null {
 	try {
 		entries = readdirSync(root, { withFileTypes: true });
 	} catch {
+		// An unreadable intake root yields no prior branded output; the review row
+		// still renders from the source file and the curator sees `branded: false`.
 		return null;
 	}
 	for (const entry of entries) {

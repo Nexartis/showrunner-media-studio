@@ -170,6 +170,8 @@ function qualityDocuments(
 			provenanceJson: envelope.provenanceJson
 		};
 	} catch {
+		// Stored evidence that cannot be parsed proves nothing; the caller treats
+		// `undefined` as "no evidence" and refuses the dependent transition.
 		return undefined;
 	}
 }

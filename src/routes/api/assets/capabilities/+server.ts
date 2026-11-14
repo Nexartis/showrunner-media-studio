@@ -23,7 +23,7 @@ interface AssetCapabilityEnv extends App.Env {
 
 function failure(status: number, errorClass: string, message: string): Response {
 	return Response.json(
-		{ ok: false, error_class: errorClass, message },
+		{ ok: false, error: errorClass, error_class: errorClass, message },
 		{ status, headers: { 'cache-control': 'no-store' } }
 	);
 }

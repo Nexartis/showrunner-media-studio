@@ -86,5 +86,5 @@ async function optionalJsonObject(request: Request): Promise<Record<string, unkn
 }
 
 function problem(errorClass: string, status: number, message: string): Response {
-	return json({ ok: false, error_class: errorClass, message }, { status });
+	return json({ ok: false, error: errorClass, error_class: errorClass, message }, { status });
 }

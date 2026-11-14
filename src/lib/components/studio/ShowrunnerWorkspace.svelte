@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import {
@@ -220,7 +221,7 @@
 			onNavigateStation('compilation');
 			return;
 		}
-		window.location.href = `${resolve('/')}?station=compilation`;
+		void goto(resolve('/?station=compilation'));
 	}
 
 	function autoDistributeWorkload() {
@@ -493,7 +494,7 @@
 
 	.showrunner-station-shell :global(.btn-flow-primary) {
 		background: var(--color-accent-interactive);
-		color: var(--color-text-inverse);
+		color: var(--color-text-on-accent);
 		border: none;
 		border-radius: 6px;
 		font-size: 12px;
@@ -595,5 +596,12 @@
 		clip: rect(0, 0, 0, 0);
 		white-space: nowrap;
 		border: 0;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.showrunner-station-shell :global(.btn-flow-primary),
+		.showrunner-station-shell :global(.btn-flow-secondary) {
+			transition: none;
+		}
 	}
 </style>

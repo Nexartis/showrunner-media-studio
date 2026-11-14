@@ -204,8 +204,75 @@ describe('Media Studio MCP application', () => {
 		const registered = (await client.listTools()).tools.map((tool) => tool.name).sort();
 		const declared = Object.keys(application.mediaCapabilitiesGet().tools).sort();
 		expect(registered).toEqual(declared);
-		expect(registered).toHaveLength(29);
+		expect(registered).toHaveLength(35);
 		expect(registered).toContain('media_capabilities_get');
+		expect(registered).toContain('media_health_get');
+		expect(registered).toContain('media_branding_job_list');
+		expect(registered).toContain('media_review_queue_list');
+		expect(registered).toContain('media_outbox_list');
+		expect(registered).toContain('media_outbox_claim');
+		expect(registered).toContain('media_outbox_transition');
+
+		await client.close();
+		await server.close();
+		store.close();
+	});
+
+	it('exposes outbox claim/transition and an honest runtime health probe', async () => {
+		const { application, store } = harness();
+		const server = createMediaStudioMcpServer({ application, sourceSha });
+		const client = new Client({ name: 'media-studio-outbox-test', version: '1.0.0' });
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+		async function call(name: string, args: Record<string, unknown>) {
+			const result = CallToolResultSchema.parse(
+				await client.callTool({ name, arguments: args })
+			);
+			return JSON.parse(result.content[0]?.type === 'text' ? result.content[0].text : '{}');
+		}
+
+		const health = await call('media_health_get', {});
+		expect(health).toMatchObject({ ok: true, sourceSha, contract: 'media-studio-mcp/v1' });
+		expect(typeof health.capabilities.platform).toBe('string');
+		expect(['videotoolbox', 'software', 'unknown']).toContain(
+			health.capabilities.hardwareAcceleration
+		);
+
+		const queue = await call('media_review_queue_list', {});
+		expect(Array.isArray(queue.items)).toBe(true);
+
+		const entry = store.enqueueOutbox({
+			kind: 'generation.dispatch',
+			aggregateType: 'project',
+			aggregateId: 'proj-outbox',
+			idempotencyKey: 'outbox-test-1',
+			payload: { step: 'admit' }
+		});
+		const list = await call('media_outbox_list', { aggregateId: 'proj-outbox' });
+		expect(list.entries.map((row: { id: string }) => row.id)).toContain(entry.id);
+
+		const claim = await call('media_outbox_claim', { aggregateId: 'proj-outbox' });
+		expect(claim.entry).toMatchObject({ id: entry.id, status: 'in_flight' });
+
+		const ack = await call('media_outbox_transition', {
+			entryId: entry.id,
+			action: 'acknowledge',
+			providerJobId: 'job-1'
+		});
+		expect(ack.entry).toMatchObject({
+			id: entry.id,
+			status: 'acknowledged',
+			providerJobId: 'job-1'
+		});
+
+		const failedWithoutReason = CallToolResultSchema.parse(
+			await client.callTool({
+				name: 'media_outbox_transition',
+				arguments: { entryId: entry.id, action: 'fail' }
+			})
+		);
+		expect(failedWithoutReason.isError).toBe(true);
 
 		await client.close();
 		await server.close();

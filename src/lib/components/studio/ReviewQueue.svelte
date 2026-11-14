@@ -25,6 +25,7 @@
 	let latestBatchOnly = $state(false);
 	let loading = $state(true);
 	let working = $state(false);
+	let loadError = $state('');
 	let notes = $state('');
 	let reasonCode = $state('brand-fit');
 	let timecodeText = $state('');
@@ -32,7 +33,7 @@
 
 	const visibleItems = $derived(filterReviewQueue(items, filter, latestBatchOnly));
 	const selected = $derived(
-		visibleItems.find((item) => item.job.id === selectedId) ?? visibleItems[0] ?? items[0]
+		visibleItems.find((item) => item.job.id === selectedId) ?? visibleItems[0] ?? null
 	);
 	const readyCount = $derived(items.filter((item) => reviewQueueState(item) === 'ready').length);
 	const attentionCount = $derived(
@@ -41,6 +42,27 @@
 	const processingCount = $derived(
 		items.filter((item) => reviewQueueState(item) === 'processing').length
 	);
+	const verdict = $derived.by(() => {
+		if (loading && items.length === 0)
+			return { label: 'CHECKING QUEUE', next: 'Loading the durable queue…' };
+		if (loadError && items.length === 0)
+			return {
+				label: 'QUEUE UNAVAILABLE',
+				next: 'Retry once the local control plane is reachable.'
+			};
+		if (items.length === 0)
+			return {
+				label: 'NO CANDIDATES',
+				next: 'Import or generate a source in Studio, then finish it.'
+			};
+		if (readyCount > 0)
+			return { label: 'REVIEW REQUIRED', next: 'Accept or reject the top ready candidate.' };
+		if (attentionCount > 0)
+			return { label: 'CHANGES NEEDED', next: 'Resolve the candidates marked Needs work.' };
+		if (processingCount > 0)
+			return { label: 'PROCESSING', next: 'Wait for processing to finish, then review.' };
+		return { label: 'QUEUE CLEAR', next: 'No candidate needs an operator decision.' };
+	});
 
 	$effect(() => {
 		const resolved = selected;
@@ -64,8 +86,10 @@
 			if (!response.ok || !Array.isArray(body.data?.items))
 				throw new Error(errorMessage(body, 'The review action did not complete.'));
 			items = body.data.items;
+			loadError = '';
 		} catch (error) {
-			announcement = error instanceof Error ? error.message : 'The review queue is unavailable.';
+			loadError = error instanceof Error ? error.message : 'The review queue is unavailable.';
+			announcement = loadError;
 		} finally {
 			loading = false;
 		}
@@ -122,8 +146,7 @@
 				}
 			);
 			const body = await response.json();
-			if (!response.ok)
-				throw new Error(errorMessage(body, 'The review action did not complete.'));
+			if (!response.ok) throw new Error(errorMessage(body, 'The review action did not complete.'));
 			announcement =
 				decision === 'needs-work'
 					? 'Needs-work feedback is saved without overwriting candidate history.'
@@ -155,8 +178,7 @@
 				})
 			});
 			const body = await response.json();
-			if (!response.ok)
-				throw new Error(errorMessage(body, 'The review action did not complete.'));
+			if (!response.ok) throw new Error(errorMessage(body, 'The review action did not complete.'));
 			announcement = 'The exact delivery digest is approved and preserved in the queue.';
 			await load(false);
 		} catch (error) {
@@ -204,15 +226,40 @@
 					bytes.
 				</p>
 			</div>
-			
 		</header>
 	{/if}
 
+	<div
+		class="verdict"
+		class:ready={verdict.label === 'QUEUE CLEAR'}
+		class:blocked={verdict.label === 'REVIEW REQUIRED' ||
+			verdict.label === 'CHANGES NEEDED' ||
+			verdict.label === 'QUEUE UNAVAILABLE'}
+		role="status"
+	>
+		<strong>{verdict.label}</strong>
+		<span class="verdict-stats">
+			<span class:zero={items.length === 0}>{items.length} candidates</span> ·
+			<span class:zero={readyCount === 0}>{readyCount} ready</span> ·
+			<span class:zero={attentionCount === 0}>{attentionCount} need work</span> ·
+			<span class:zero={processingCount === 0}>{processingCount} processing</span>
+		</span>
+		<span class="verdict-next">Next: {verdict.next}</span>
+	</div>
+
+	{#if loadError}<p class="load-error" role="alert">{loadError}</p>{/if}
+
 	<section class="summary" aria-label="Queue summary">
-		<div><strong>{items.length}</strong><span>Candidates</span></div>
-		<div><strong>{readyCount}</strong><span>Ready</span></div>
-		<div><strong>{attentionCount}</strong><span>Needs work</span></div>
-		<div><strong>{processingCount}</strong><span>Processing</span></div>
+		<div class:zero={items.length === 0}>
+			<strong>{items.length}</strong><span>Candidates</span>
+		</div>
+		<div class:zero={readyCount === 0}><strong>{readyCount}</strong><span>Ready</span></div>
+		<div class:zero={attentionCount === 0}>
+			<strong>{attentionCount}</strong><span>Needs work</span>
+		</div>
+		<div class:zero={processingCount === 0}>
+			<strong>{processingCount}</strong><span>Processing</span>
+		</div>
 		<label>
 			<span>Show</span>
 			<select bind:value={filter}>
@@ -232,14 +279,22 @@
 		</label>
 	</section>
 
-	{#if loading}
+	{#if loading && items.length === 0}
 		<p class="empty" aria-live="polite">Loading the durable queue…</p>
 	{:else if items.length === 0}
-		<section class="empty">
-			<h2>No processed candidates yet</h2>
-			<p>Import or generate a rights-cleared source in Studio, then return here after finishing.</p>
-		</section>
+		{#if !loadError}
+			<section class="empty">
+				<h2>No processed candidates yet</h2>
+				<p>
+					Import or generate a rights-cleared source in Studio, then return here after finishing.
+				</p>
+			</section>
+		{/if}
 	{:else}
+		<p class="showing">
+			Showing {visibleItems.length} of {items.length} candidates
+			{#if filter !== 'all' || latestBatchOnly}· filtered view{/if}
+		</p>
 		<div class="review-workspace">
 			<aside class="queue" aria-label="Candidate queue">
 				{#each visibleItems as item (item.job.id)}
@@ -323,7 +378,7 @@
 								onclick={() => void recordReview('deferred')}>Defer</Button
 							>
 							<Button
-								variant="success"
+								variant="primary"
 								disabled={working || !selected.job.deliveryArtifact || Boolean(selected.approval)}
 								onclick={() => void approve()}>Approve exact master</Button
 							>
@@ -437,6 +492,54 @@
 		border-radius: var(--radius-xl);
 		background: var(--color-surface-card);
 		flex-wrap: wrap;
+	}
+	.verdict {
+		display: grid;
+		gap: 0.2rem;
+		margin-top: 1rem;
+		padding: 0.7rem 0.9rem;
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface-sunken);
+	}
+	.verdict.ready {
+		border-color: var(--color-status-ok-border);
+		background: var(--color-status-ok-soft);
+	}
+	.verdict.blocked {
+		border-color: var(--color-status-warn-border);
+		background: var(--color-status-warn-soft);
+	}
+	.verdict strong {
+		font-size: var(--text-sm);
+		letter-spacing: var(--tracking-wide);
+	}
+	.verdict-stats,
+	.verdict-next {
+		color: var(--color-text-secondary);
+		font-size: var(--text-xs);
+	}
+	.zero {
+		color: var(--color-text-muted);
+		font-weight: 500;
+	}
+	.summary .zero strong,
+	.summary .zero span {
+		color: var(--color-text-muted);
+	}
+	.load-error {
+		margin: 0.75rem 0 0;
+		padding: 0.6rem 0.8rem;
+		border: 1px solid var(--color-status-danger-border);
+		border-radius: var(--radius-md);
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
+		font-size: var(--text-sm);
+	}
+	.showing {
+		margin: 0.25rem 0 0.75rem;
+		color: var(--color-text-muted);
+		font-size: var(--text-xs);
 	}
 	.summary > div {
 		min-width: 7rem;

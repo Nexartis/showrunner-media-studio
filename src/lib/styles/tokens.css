@@ -83,6 +83,8 @@
 	--color-text-muted: #a1a1aa;
 	--color-text-faint: #71717a;
 	--color-text-inverse: #09090b;
+	/* Dark ink on a filled accent (interactive/signal). */
+	--color-text-on-accent: #09090b;
 
 	/* ── 6. Brand & operator accents ─────────────────────────────────────── */
 	--color-brand-primary: #8b5cf6; /* declared brand violet */

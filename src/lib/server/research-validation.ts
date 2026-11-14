@@ -1,5 +1,16 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-export type ResearchValidationStatus = 'verified' | 'needs_review' | 'unverified' | 'unavailable';
+
+/**
+ * The SIGNAL research outcome vocabulary. Branding review states extend this
+ * with `pending`; one owner prevents the two unions drifting apart.
+ */
+export const RESEARCH_VALIDATION_STATUSES = [
+	'verified',
+	'needs_review',
+	'unverified',
+	'unavailable'
+] as const;
+export type ResearchValidationStatus = (typeof RESEARCH_VALIDATION_STATUSES)[number];
 
 export interface ResearchDossier {
 	slug: string;

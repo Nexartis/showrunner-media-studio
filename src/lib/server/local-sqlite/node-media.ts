@@ -278,10 +278,13 @@ async function prepareGeneratedCaptions(input: {
 	if (!existsSync(srtFile)) throw new Error('finishing_captions_srt_missing');
 	const normalized = dropEmptySrtCues(readFileSync(srtFile, 'utf8'));
 	const cues = parseSrt(normalized.srt);
-	writeFileSync(srtFile, `${normalized.srt.trim()}\n`, { mode: 0o400 });
+	const srtTemp = `${srtFile}.${process.pid}.tmp`;
+	writeFileSync(srtTemp, `${normalized.srt.trim()}\n`, { mode: 0o400 });
+	renameSync(srtTemp, srtFile);
 	chmodSync(srtFile, 0o400);
+	const assTemp = `${assFile}.${process.pid}.tmp`;
 	writeFileSync(
-		assFile,
+		assTemp,
 		buildAssDocument({
 			cues,
 			width: input.width,
@@ -290,6 +293,7 @@ async function prepareGeneratedCaptions(input: {
 		}),
 		{ mode: 0o400 }
 	);
+	renameSync(assTemp, assFile);
 	chmodSync(assFile, 0o400);
 	mkdirSync(fontsDirectory, { recursive: true, mode: 0o700 });
 	const stagedFont = join(fontsDirectory, basename(input.fontFile));

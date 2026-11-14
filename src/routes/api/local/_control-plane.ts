@@ -1,6 +1,7 @@
 import { env } from '$env/dynamic/private';
 import { json, type RequestEvent } from '@sveltejs/kit';
 
+import { refusalBody } from '$lib/server/api-response';
 import type { ControlPlaneStore } from '$lib/server/local-sqlite';
 
 interface LocalControlPlaneLocals {
@@ -15,7 +16,7 @@ export type LocalControlPlaneContext = {
 };
 
 export function localApiError(errorClass: string, status: number, message: string): Response {
-	return json({ ok: false, error_class: errorClass, message }, { status });
+	return json(refusalBody(errorClass, message), { status });
 }
 
 export function requireLocalControlPlane(event: RequestEvent): LocalControlPlaneContext | Response {

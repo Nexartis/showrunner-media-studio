@@ -13,6 +13,7 @@ import {
 	type MediaStudioMcpApplication
 } from './media-studio.ts';
 import { compilationDraftSchema, finalReviewSchema } from '../src/lib/compilation/draft.ts';
+import { BRANDING_DECISIONS } from '../src/lib/server/branding-reviews.ts';
 
 interface SourceBoundTool {
 	name: string;
@@ -89,7 +90,7 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'media_compilation_draft_get',
-			'Read one canonical immutable draft revision, credits, source references and review holds.',
+			'Read one canonical immutable draft revision, credits, source references and review holds. Read-only; does not claim, lock, or save the draft.',
 			z.object({ projectId: z.string().min(1).max(200) }),
 			(input) => options.application.mediaCompilationDraftGet(input)
 		),
@@ -147,7 +148,7 @@ export function createMediaStudioMcpServer(options: {
 				handle: z.string().max(160).optional(),
 				platform: z.string().max(40).optional(),
 				template: z.string().max(120).optional(),
-				decision: z.enum(['pending', 'approved', 'needs_correction', 'held']).optional(),
+				decision: z.enum(BRANDING_DECISIONS).optional(),
 				note: z.string().max(2000).optional(),
 				reviewerName: z.string().max(120).optional(),
 				expectedUpdatedAt: z.string().nullable().optional()
@@ -181,15 +182,27 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'media_branding_job_status',
-			'Read one durable re-brand job: progress, completed/failed counts, output folder and log tail.',
+			'Read one durable re-brand job: progress, completed/failed counts, output folder and log tail. Read-only; does not start, retry, or cancel the job.',
 			z.object({ jobId: z.string().min(1).max(200) }),
 			(input) => options.application.mediaBrandingJobStatus(input)
 		),
 		defineTool(
+			'media_branding_job_list',
+			'List durable re-brand jobs newest-first with status and progress. Read-only; never starts, retries, or cancels a job.',
+			z.object({}),
+			() => options.application.mediaBrandingJobList()
+		),
+		defineTool(
 			'media_capabilities_get',
-			'Return installed Media Studio production adapters, locks, and the exact source commit. Never returns secrets.',
+			'Return installed Media Studio production adapters, tool availability, locks, and the exact source commit. Never returns secrets.',
 			z.object({}),
 			() => options.application.mediaCapabilitiesGet()
+		),
+		defineTool(
+			'media_health_get',
+			'Probe the local Media Studio runtime: source commit, platform, ffmpeg encoder capability and a checked-at timestamp. Reports `unknown` rather than guessing; never returns secrets and never claims hardware acceleration it cannot measure.',
+			z.object({}),
+			() => options.application.mediaHealthGet()
 		),
 		defineTool(
 			'media_project_create',
@@ -199,15 +212,47 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'media_job_status',
-			'Read one durable production generation or finishing job in the process-bound tenant.',
+			'Read one durable production generation or finishing job in the process-bound tenant. Read-only; returns tenant-scoped state, never provider secrets.',
 			z.object({ jobId: z.string().min(1).max(200) }),
 			(input) => options.application.mediaJobStatus(input)
+		),
+		defineTool(
+			'media_outbox_list',
+			'List durable outbox entries oldest-first, optionally scoped to one aggregate. Read-only; never claims or re-dispatches an entry.',
+			z.object({
+				aggregateId: z.string().min(1).max(200).optional(),
+				limit: z.number().int().min(1).max(250).optional()
+			}),
+			(input) => options.application.mediaOutboxList(input)
+		),
+		defineTool(
+			'media_outbox_claim',
+			'Claim the next pending outbox entry for one aggregate as a single dispatch attempt, moving it to in_flight. Sends no provider request and never retries a prior attempt; transition the claimed entry explicitly.',
+			z.object({ aggregateId: z.string().min(1).max(200) }),
+			(input) => options.application.mediaOutboxClaim(input)
+		),
+		defineTool(
+			'media_outbox_transition',
+			'Acknowledge, mark submission_unknown, or fail one claimed outbox entry. Acknowledged evidence is immutable; submission_unknown and fail require a reason. Never sends a provider request or re-dispatches.',
+			z.object({
+				entryId: z.string().min(1).max(200),
+				action: z.enum(['acknowledge', 'submission_unknown', 'fail']),
+				providerJobId: z.string().min(1).max(200).optional(),
+				reason: z.string().min(1).max(2000).optional()
+			}),
+			(input) => options.application.mediaOutboxTransition(input)
 		),
 		defineTool(
 			'media_review_status',
 			'Read digest-bound quality, approval, and RIC handoff evidence. Fails closed until the production review adapter is bound.',
 			z.object({ jobId: z.string().min(1).max(200) }),
 			(input) => options.application.mediaReviewStatus(input)
+		),
+		defineTool(
+			'media_review_queue_list',
+			'List the durable local review queue: generation jobs with review history, latest decision, approval and handoff evidence, optionally scoped to one project. Read-only; it does not record a review or approve a candidate.',
+			z.object({ projectId: z.string().min(1).max(200).optional() }),
+			(input) => options.application.mediaReviewQueueList(input)
 		),
 		defineTool(
 			'media_receipt_get',
@@ -220,7 +265,7 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'media_asset_create',
-			'Admit a rights-cleared source asset from a path inside a configured intake root into verified, content-addressed custody. Provider-bound generation stays locked.',
+			'Admit a rights-cleared source asset from a path inside a configured intake root into verified, content-addressed custody. Admits custody only; it does not generate, render, approve, or publish. Provider-bound generation stays locked.',
 			z.object({ ...mutationContext, sourcePath: z.string().min(1).max(4096) }),
 			(input) => options.application.mediaAssetCreate(input)
 		),
@@ -285,7 +330,7 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'media_asset_analyze',
-			'Analyze video context, technical integrity, audio streams, and genre metadata for a media file.',
+			'Analyze video context, technical integrity, audio streams, and genre metadata for a media file with a read-only ffprobe. It does not transcode, approve, or publish.',
 			z.object({
 				filePath: z.string().min(1).max(500),
 				expectedGenre: z.string().optional(),
@@ -325,7 +370,7 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'showrunner_content_list',
-			'Query ingested and reviewed content items in Showrunner with status, genre, assignment, and search filters.',
+			'Query the injected Showrunner snapshot bound to this MCP process with status, genre, assignment, and search filters. It does not open a live Showrunner session and never invents a record.',
 			z.object({
 				status: z
 					.enum(['draft', 'pending_review', 'approved', 'rejected', 'published', 'all'])
@@ -339,7 +384,7 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'showrunner_download_batch',
-			'Queue a batch download of source or branded media files along with license and DID metadata bundles.',
+			'Queue a batch download of source or branded media files from the injected Showrunner snapshot. Performs no live transfer, upload, or custody verification: every item stays pending with no artifact digest. Never publishes or mints DIDs.',
 			z.object({
 				...mutationContext,
 				contentDids: z.array(z.string().min(1)).min(1),
@@ -350,7 +395,7 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'showrunner_team_manage',
-			'Inspect team members, reassign content submissions, or auto-distribute workload across reviewers.',
+			'Inspect team members, reassign content submissions, or auto-distribute workload across reviewers in the injected Showrunner snapshot. It does not call a live Showrunner session or send notifications.',
 			z.object({
 				...mutationContext,
 				action: z.enum(['list', 'assign', 'unassign', 'auto_distribute']),
@@ -362,7 +407,7 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'showrunner_splitsheet_compute',
-			'Compute normalized W3C did:webvh royalty split sheets for compilation segments automatically (100% balanced, pro-rata or equal shares).',
+			'Compute normalized W3C did:webvh royalty split sheets for compilation segments automatically (100% balanced, pro-rata or equal shares). Requires a verified Showrunner identity bound to this MCP tenant and verified OCME creator identity evidence per segment; otherwise refuses showrunner_identity_required, showrunner_identity_mismatch, or creator_identity_unverified. Does not publish or pay.',
 			z.object({
 				compilationTitle: z.string().optional(),
 				showrunnerFeePercent: z.number().min(0).max(100).optional(),
@@ -383,7 +428,7 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'showrunner_one_click_package',
-			'Execute 1-click Showrunner package: smart mix styling, render, and split sheet. Registry publish is refused until a roundtrip is bound. Does not mint DIDs or publication receipts.',
+			'Execute 1-click Showrunner package: smart mix styling, render, and split sheet. Requires both a verified Showrunner identity and a bound durable render port; otherwise it fails closed as locked. Registry publish is refused until a roundtrip is bound. Does not mint DIDs or publication receipts.',
 			z.object({
 				...mutationContext,
 				projectId: z.string().min(1).max(200),
@@ -406,7 +451,7 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'c2pa_manifest_build',
-			'Build a C2PA dual-binding manifest for a media asset with cryptographic hard and soft bindings.',
+			'Build a C2PA dual-binding manifest for a media asset with cryptographic hard and soft bindings. Builds the manifest only; it does not sign with an external trust anchor or publish.',
 			z.object({
 				assetLocator: z.string().min(1),
 				assetBytesBase64: z.string().min(1).optional(),

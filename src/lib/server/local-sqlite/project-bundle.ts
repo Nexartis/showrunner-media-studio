@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 
+import { isSafeSegment, REFERENCE_ASSET_ID_PATTERN } from '../safe-segment.ts';
+
 export const LOCAL_PROJECT_BUNDLE_SCHEMA = 'media-studio-local-project/v2' as const;
 
 export interface LocalProjectArtifactBundle {
@@ -124,7 +126,7 @@ export function assertSafeProjectBundle(bundle: LocalProjectBundleV1): void {
 	for (const artifact of bundle.payload.referenceArtifacts) {
 		const extension = artifact.mediaType === 'image/png' ? 'png' : 'jpg';
 		if (
-			!/^ref-[a-f0-9]{32}$/.test(artifact.assetId) ||
+			!REFERENCE_ASSET_ID_PATTERN.test(artifact.assetId) ||
 			artifact.path !== `references/${artifact.assetId}.${extension}` ||
 			paths.has(artifact.path) ||
 			!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(artifact.base64)
@@ -455,8 +457,4 @@ function artifactMatches(
 		field(artifact, 'job_id') === jobId &&
 		(role === undefined || field(artifact, 'role') === role)
 	);
-}
-
-function isSafeSegment(value: string): boolean {
-	return /^[a-z0-9](?:[a-z0-9_-]{0,126}[a-z0-9])?$/.test(value);
 }

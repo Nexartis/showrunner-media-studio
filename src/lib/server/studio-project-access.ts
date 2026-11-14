@@ -41,7 +41,7 @@ export function resolveStudioProjectAccess(input: {
 	});
 }
 
-const PROJECT_ID = /^[a-z0-9](?:[a-z0-9_-]{0,126}[a-z0-9])?$/;
+import { SAFE_SEGMENT_PATTERN } from './safe-segment.ts';
 
 export class StudioProjectAccessError extends Error {
 	constructor(
@@ -65,7 +65,7 @@ export async function authorizeStudioProject(input: {
 	actorId: string;
 	allowCreate?: false;
 }): Promise<StudioProjectAccess> {
-	if (!PROJECT_ID.test(input.projectId)) {
+	if (!SAFE_SEGMENT_PATTERN.test(input.projectId)) {
 		throw new StudioProjectAccessError('studio_project_invalid', 400, 'Project ID is invalid');
 	}
 	const member = await input.db
@@ -163,7 +163,7 @@ export async function createLinkedStudioProject(input: {
 		);
 	}
 	if (
-		!PROJECT_ID.test(input.episodeId) ||
+		!SAFE_SEGMENT_PATTERN.test(input.episodeId) ||
 		!Number.isSafeInteger(input.clipNumber) ||
 		input.clipNumber < 1 ||
 		input.clipNumber > 10_000

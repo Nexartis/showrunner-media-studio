@@ -2,6 +2,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { fetchLiveShowrunnerCommand } from '$lib/server/showrunner-live';
+import { logger } from '$lib/server/logger';
 import { requireLocalControlPlane } from '../../local/_control-plane';
 
 export const GET: RequestHandler = async (event) => {
@@ -14,13 +15,18 @@ export const GET: RequestHandler = async (event) => {
 		// depending on a code string.
 		return json({ ok: result.source === 'live', live: result.source === 'live', ...result });
 	} catch (error) {
+		logger.warn('showrunner_command_failed', {
+			reason: error instanceof Error ? error.name : 'unknown'
+		});
 		return json(
 			{
 				ok: false,
 				live: false,
 				source: 'preview',
 				code: 'showrunner_unreachable',
-				message: error instanceof Error ? error.message : 'Showrunner request failed.',
+				error: 'showrunner_unreachable',
+				error_class: 'showrunner_unreachable',
+				message: 'The live Showrunner command could not be read.',
 				items: [],
 				teamPreview: true,
 				checkedAt: new Date().toISOString()
