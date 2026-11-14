@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { env } from '$env/dynamic/private';
 import { json, type RequestHandler } from '@sveltejs/kit';
@@ -18,6 +18,12 @@ import {
 	createNativeCompilationRenderPort,
 	type NativeCompilationRenderOptions
 } from '../../../../../mcp/native-compilation-render.ts';
+
+function writeJsonAtomic(path: string, value: unknown): void {
+	const temporary = `${path}.${process.pid}.tmp`;
+	writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+	renameSync(temporary, path);
+}
 
 export const POST: RequestHandler = async (event) => {
 	const context = requireLocalControlPlane(event);
@@ -69,19 +75,41 @@ export const POST: RequestHandler = async (event) => {
 			);
 		}
 
-		const candidateReview = body.finalReview ?? current.draft.finalReview;
-		const parsed = finalReviewSchema.safeParse(candidateReview);
-		if (!parsed.success) {
+		const persistedReview = finalReviewSchema.safeParse(current.draft.finalReview);
+		if (!persistedReview.success) {
 			return json(
 				{
 					ok: false,
-					error: 'final_review_invalid',
-					message: parsed.error.message
+					error: 'final_review_not_persisted',
+					message: 'Save the final review on the draft revision before exporting.'
 				},
-				{ status: 422 }
+				{ status: 409 }
 			);
 		}
-		const review = parsed.data;
+		if (body.finalReview !== undefined) {
+			const submitted = finalReviewSchema.safeParse(body.finalReview);
+			if (!submitted.success) {
+				return json(
+					{
+						ok: false,
+						error: 'final_review_invalid',
+						message: submitted.error.message
+					},
+					{ status: 422 }
+				);
+			}
+			if (JSON.stringify(submitted.data) !== JSON.stringify(persistedReview.data)) {
+				return json(
+					{
+						ok: false,
+						error: 'final_review_stale',
+						message: 'The submitted review differs from the saved draft review. Save and reload.'
+					},
+					{ status: 409 }
+				);
+			}
+		}
+		const review = persistedReview.data;
 		const readiness = evaluateFinalReview(current.draft, review);
 		if (!readiness.ready) {
 			return json(
@@ -170,27 +198,17 @@ export const POST: RequestHandler = async (event) => {
 		const artifactDir = resolve(artifactRoot, 'compilations', compilationId);
 		mkdirSync(artifactDir, { recursive: true });
 		const handoffPath = resolve(artifactDir, 'showrunner-playlist-handoff.json');
-		writeFileSync(
-			resolve(artifactDir, 'final-wheel.json'),
-			`${JSON.stringify(
-				{
-					schema: 'aimvs-final-wheel/v1',
-					projectId: body.projectId,
-					revision: current.record.revision,
-					finalizedAt: new Date().toISOString(),
-					draftSha256: current.record.sha256,
-					artifact: finalArtifact,
-					readiness,
-					review
-				},
-				null,
-				2
-			)}\n`,
-			{ mode: 0o600 }
-		);
-		writeFileSync(handoffPath, `${JSON.stringify(playlistHandoff, null, 2)}\n`, {
-			mode: 0o600
+		writeJsonAtomic(resolve(artifactDir, 'final-wheel.json'), {
+			schema: 'aimvs-final-wheel/v1',
+			projectId: body.projectId,
+			revision: current.record.revision,
+			finalizedAt: new Date().toISOString(),
+			draftSha256: current.record.sha256,
+			artifact: finalArtifact,
+			readiness,
+			review
 		});
+		writeJsonAtomic(handoffPath, playlistHandoff);
 
 		return json({
 			ok: true,

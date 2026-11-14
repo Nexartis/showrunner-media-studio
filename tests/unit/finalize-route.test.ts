@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const hoisted = vi.hoisted(() => ({
 	artifactRoot: '',
 	plans: [] as Array<{ compilationId: string }>,
+	finalReview: { playlist: { title: 'Gold Hour' } },
 	renderModule: `${process.cwd()}/mcp/native-compilation-render.ts`,
 	controlPlaneModule: `${process.cwd()}/src/routes/api/local/_control-plane.ts`
 }));
@@ -23,7 +24,7 @@ vi.mock('$lib/server/compilation-drafts', () => ({
 	createCompilationDraftService: () => ({
 		get: () => ({
 			record: { revision: 3, sha256: 'b'.repeat(64) },
-			draft: { clips: [], audioTracks: [], finalReview: {} }
+			draft: { clips: [], audioTracks: [], finalReview: hoisted.finalReview }
 		})
 	})
 }));
@@ -86,7 +87,7 @@ function finalizeEvent() {
 		body: JSON.stringify({
 			projectId: 'project-gold-hour',
 			expectedRevision: 3,
-			finalReview: { playlist: { title: 'Gold Hour' } }
+			finalReview: hoisted.finalReview
 		})
 	});
 	return {
@@ -106,6 +107,21 @@ describe('compilation finalize route', () => {
 		expect(body.error).not.toBe('finalization_failed');
 		expect(hoisted.plans).toHaveLength(1);
 		expect(hoisted.plans[0].compilationId).toMatch(/^media-compilation-[a-f0-9]{32}$/);
+	});
+
+	it('refuses a review that differs from the saved draft review', async () => {
+		const event = finalizeEvent();
+		const body = await event.request.json();
+		const request = new Request('http://127.0.0.1/api/compilation/finalize', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ ...body, finalReview: { playlist: { title: 'Other' } } })
+		});
+		const response = await POST({ ...event, request, url: new URL(request.url) });
+		const payload = (await response.json()) as { error?: string };
+		expect(response.status).toBe(409);
+		expect(payload.error).toBe('final_review_stale');
+		expect(hoisted.plans).toHaveLength(0);
 	});
 
 	it('does not fail finalization on an identity-shape error', async () => {
