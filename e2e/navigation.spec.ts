@@ -35,7 +35,9 @@ test('legacy routes resolve to the canonical station URLs', async ({ page }) => 
 	await expect(page.getByRole('heading', { name: 'Processed candidate review' })).toBeVisible();
 
 	await page.goto('/studio/compilation');
-	await expect(page.getByRole('button', { name: 'Final review' })).toBeVisible();
+	await expect(page).toHaveURL(/[?&]station=compilation\b/);
+	await expect(page.getByLabel('Saved weekly draft')).toBeVisible();
+	await expect(page.locator('.monitor-screen')).toBeVisible();
 });
 
 test('command palette searches and opens a station', async ({ page }) => {
