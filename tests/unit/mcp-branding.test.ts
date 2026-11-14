@@ -120,6 +120,50 @@ describe('branding tools over the Media Studio MCP wire', () => {
 		store.close();
 	});
 
+	it('classifies an approval over unvalidated SIGNAL research', async () => {
+		const { root, application, store } = fixture();
+		const source = join(root, 'Cadence - Static.mp4');
+		writeFileSync(source, 'not a real video');
+		const sourceSha = createHash('sha256').update(readFileSync(source)).digest('hex');
+		const branding = openBrandingReviewStore(process.env.MEDIA_STUDIO_BRANDING_DB_PATH as string);
+		const record = branding.upsert({
+			sourceSha256: sourceSha,
+			sourcePath: source,
+			title: 'Static',
+			artist: 'Cadence',
+			handle: 'X: @cadence',
+			platform: 'X',
+			template: 'aimvs-music-video-v1',
+			decision: 'pending',
+			note: '',
+			reviewerName: 'Curator',
+			researchStatus: 'unverified',
+			research: { status: 'unverified' }
+		});
+		branding.close();
+
+		const { client, server } = await connect(application);
+		const refused = await call(client, 'media_branding_review_save', {
+			sourceSha256: sourceSha,
+			sourcePath: source,
+			title: 'Static',
+			artist: 'Cadence',
+			handle: 'X: @cadence',
+			decision: 'approved',
+			reviewerName: 'Curator',
+			expectedUpdatedAt: record.updatedAt
+		});
+		expect(refused.isError).toBe(true);
+		expect(refused.payload.error).toMatchObject({
+			code: 'branding_research_validation_required',
+			retryable: false
+		});
+
+		await client.close();
+		await server.close();
+		store.close();
+	});
+
 	it('requires confirm before creating a SIGNAL research topic', async () => {
 		const { application, store } = fixture();
 		const { client, server } = await connect(application);

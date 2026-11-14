@@ -11,6 +11,7 @@
 		type ReviewQueueItem
 	} from '$lib/review-queue/contracts';
 	import { Badge, Button } from '$lib/components/ui';
+	import { errorMessage } from '$lib/studio/shared';
 
 	interface Props {
 		embedded?: boolean;
@@ -41,26 +42,16 @@
 		items.filter((item) => reviewQueueState(item) === 'processing').length
 	);
 
+	$effect(() => {
+		const resolved = selected;
+		if (resolved && resolved.job.id !== selectedId) choose(resolved);
+	});
+
 	onMount(() => {
 		void load();
 		const timer = window.setInterval(() => void load(false), 5_000);
 		return () => window.clearInterval(timer);
 	});
-
-	function errorMessage(value: unknown): string {
-		if (!value || typeof value !== 'object') return 'The review action did not complete.';
-		const body = value as {
-			error?: { message?: string };
-			message?: string;
-			error_class?: string;
-		};
-		return (
-			body.error?.message ??
-			body.message ??
-			body.error_class ??
-			'The review action did not complete.'
-		);
-	}
 
 	async function load(showLoading = true): Promise<void> {
 		if (showLoading) loading = true;
@@ -70,9 +61,9 @@
 				data?: { items?: ReviewQueueItem[] };
 				error?: { message?: string };
 			};
-			if (!response.ok || !Array.isArray(body.data?.items)) throw new Error(errorMessage(body));
+			if (!response.ok || !Array.isArray(body.data?.items))
+				throw new Error(errorMessage(body, 'The review action did not complete.'));
 			items = body.data.items;
-			if (!selectedId && items[0]) choose(items[0]);
 		} catch (error) {
 			announcement = error instanceof Error ? error.message : 'The review queue is unavailable.';
 		} finally {
@@ -131,7 +122,8 @@
 				}
 			);
 			const body = await response.json();
-			if (!response.ok) throw new Error(errorMessage(body));
+			if (!response.ok)
+				throw new Error(errorMessage(body, 'The review action did not complete.'));
 			announcement =
 				decision === 'needs-work'
 					? 'Needs-work feedback is saved without overwriting candidate history.'
@@ -163,7 +155,8 @@
 				})
 			});
 			const body = await response.json();
-			if (!response.ok) throw new Error(errorMessage(body));
+			if (!response.ok)
+				throw new Error(errorMessage(body, 'The review action did not complete.'));
 			announcement = 'The exact delivery digest is approved and preserved in the queue.';
 			await load(false);
 		} catch (error) {

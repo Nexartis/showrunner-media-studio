@@ -4,7 +4,8 @@
 
 	interface RenderResult {
 		ok: boolean;
-		outputPath: string;
+		artifactUri?: string;
+		outputPath?: string;
 		sha256: string;
 		encoder: string;
 	}
@@ -38,8 +39,14 @@
 		</div>
 		{#if renderResult?.ok}
 			<div class="render-completed-actions">
-				<span class="output-file-tag">📁 {renderResult.outputPath}</span>
-				<Button size="sm" variant="primary" onclick={onCopyPath}>📋 Copy File Path</Button>
+				{#if renderResult.artifactUri ?? renderResult.outputPath}
+					<span class="output-file-tag"
+						>📁 {renderResult.artifactUri ?? renderResult.outputPath}</span
+					>
+					<Button size="sm" variant="primary" onclick={onCopyPath}>📋 Copy Artifact URI</Button>
+				{:else}
+					<span class="output-file-tag">Artifact URI unavailable for this render.</span>
+				{/if}
 			</div>
 		{/if}
 	</div>

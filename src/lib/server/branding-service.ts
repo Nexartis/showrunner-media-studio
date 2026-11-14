@@ -10,7 +10,7 @@ import {
 	statSync,
 	writeFileSync
 } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { checkContainment, resolveMediaRoots, type MediaRoots } from './media-boundary';
@@ -72,6 +72,57 @@ export interface RebrandJob {
 	progress?: number;
 	logTail?: string;
 	error?: string;
+}
+
+/**
+ * Approval is only permitted once SIGNAL produced a usable research result.
+ * The same predicate gates both the save path and the re-brand job so a row
+ * that was approved with stale research cannot start a batch.
+ */
+const APPROVAL_RESEARCH_STATUSES = new Set<BrandingResearchStatus>(['verified', 'needs_review']);
+
+/**
+ * Client projection: drop every absolute filesystem path. The intake root and
+ * manifest become names, and each item path becomes root-relative so the
+ * unchanged curators screen can send it straight back to the save route.
+ */
+function relativeToRoot(root: string, target: string): string {
+	const rel = relative(root, target);
+	if (rel === '') return basename(target);
+	if (rel.startsWith('..') || isAbsolute(rel)) return basename(target);
+	return rel;
+}
+
+export function projectBrandingReviewList(list: BrandingReviewList): BrandingReviewList {
+	return {
+		...list,
+		root: basename(list.root),
+		manifestPath: list.manifestPath ? basename(list.manifestPath) : null,
+		items: list.items.map((item) => ({
+			...item,
+			filePath: relativeToRoot(list.root, item.filePath),
+			brandedPath: item.brandedPath ? relativeToRoot(list.root, item.brandedPath) : null
+		}))
+	};
+}
+
+/**
+ * Client projection for a re-brand job: the durable job record keeps absolute
+ * paths, the wire shape carries names only. `outDir` stays the field the
+ * curators screen prints and copies.
+ */
+export function projectBrandingReviewRecord(record: BrandingReviewRecord): BrandingReviewRecord {
+	return { ...record, sourcePath: basename(record.sourcePath) };
+}
+
+export function projectRebrandJob(job: RebrandJob): RebrandJob {
+	return {
+		...job,
+		manifestPath: basename(job.manifestPath),
+		outDir: basename(job.outDir),
+		resultsPath: basename(job.resultsPath),
+		logPath: basename(job.logPath)
+	};
 }
 
 let storeSingleton: BrandingReviewStore | null = null;
@@ -160,7 +211,13 @@ export function saveBrandingReview(
 	}
 ) {
 	const mediaRoots = resolveMediaRoots(runtime);
-	const containment = checkContainment(input.sourcePath, mediaRoots.roots);
+	// The review list projects `filePath` root-relative (never absolute), so a
+	// save arrives with a relative name; resolve it against the same intake root
+	// before the containment check. Absolute callers (MCP) still pass through.
+	const sourcePath = isAbsolute(input.sourcePath)
+		? input.sourcePath
+		: resolve(incomingRoot(mediaRoots), input.sourcePath);
+	const containment = checkContainment(sourcePath, mediaRoots.roots);
 	if (!containment.allowed) {
 		throw new BrandingReviewError(
 			'branding_source_outside_media_roots',
@@ -190,9 +247,17 @@ export function saveBrandingReview(
 			409
 		);
 	}
+	const researchStatus = existing?.researchStatus ?? 'pending';
+	if (input.decision === 'approved' && !APPROVAL_RESEARCH_STATUSES.has(researchStatus)) {
+		throw new BrandingReviewError(
+			'branding_research_validation_required',
+			'Validate the label with SIGNAL before approving it',
+			422
+		);
+	}
 	return store.upsert({
 		...input,
-		researchStatus: existing?.researchStatus ?? 'pending',
+		researchStatus,
 		research: existing?.research ?? {}
 	});
 }
@@ -295,6 +360,17 @@ export function startRebrandJob(
 			'no_approved_branding: approve at least one research-reviewed label before re-branding'
 		);
 	}
+	// Approval does not outlive the research that justified it: a row approved
+	// while verified can be re-validated to unverified/unavailable. Re-assert
+	// the gate at job start so stale approval cannot reach the batch.
+	const ineligible = approved.filter((row) => !APPROVAL_RESEARCH_STATUSES.has(row.researchStatus));
+	if (ineligible.length > 0) {
+		throw new BrandingReviewError(
+			'branding_research_validation_required',
+			'Re-validate every approved label with SIGNAL before re-branding',
+			422
+		);
+	}
 	const id = safeJobId();
 	const dir = join(jobsRoot(), id);
 	mkdirSync(dir, { recursive: true });
@@ -369,7 +445,7 @@ export function startRebrandJob(
 	});
 	child.unref();
 	closeSync(logFd);
-	return job;
+	return projectRebrandJob(job);
 }
 
 export function readRebrandJob(id: string): RebrandJob {
@@ -405,7 +481,7 @@ export function readRebrandJob(id: string): RebrandJob {
 	} catch {
 		job.logTail = '';
 	}
-	return job;
+	return projectRebrandJob(job);
 }
 
 export function listRebrandJobs(): RebrandJob[] {

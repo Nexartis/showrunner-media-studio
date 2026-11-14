@@ -140,6 +140,46 @@ describe('Media Studio MCP final review and export', () => {
 		store.close();
 	});
 
+	it('declares the real final review shape and refuses invalid input as invalid_request', async () => {
+		const { application, store } = fixture();
+		const server = createMediaStudioMcpServer({ application, sourceSha: 'b'.repeat(40) });
+		const client = new Client({ name: 'media-final-review-schema', version: '1.0.0' });
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+		const saveTool = (await client.listTools()).tools.find(
+			(tool) => tool.name === 'media_compilation_final_review_save'
+		);
+		const schema = saveTool?.inputSchema as { properties?: Record<string, unknown> };
+		const finalReview = schema.properties?.finalReview as
+			| { type?: string; properties?: Record<string, unknown> }
+			| undefined;
+		expect(finalReview?.type).toBe('object');
+		expect(finalReview?.properties).toHaveProperty('schemaVersion');
+		expect(finalReview?.properties).toHaveProperty('operator');
+		expect(finalReview?.properties).toHaveProperty('curator');
+
+		const invalid = CallToolResultSchema.parse(
+			await client.callTool({
+				name: 'media_compilation_final_review_save',
+				arguments: {
+					projectId: 'weekly-final',
+					expectedRevision: 1,
+					finalReview: { schemaVersion: 2 }
+				}
+			})
+		);
+		const payload = JSON.parse(
+			invalid.content[0]?.type === 'text' ? invalid.content[0].text : '{}'
+		);
+		expect(invalid.isError).toBe(true);
+		expect(payload.error).toMatchObject({ code: 'invalid_request', retryable: false });
+
+		await client.close();
+		await server.close();
+		store.close();
+	});
+
 	it('refuses finalization without confirm:true', async () => {
 		const { application, draft, record, store } = fixture();
 		await expect(

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 
 import type {
@@ -13,9 +13,12 @@ import {
 	CompilationDraftError
 } from '../src/lib/server/compilation-drafts.ts';
 import {
+	compilationDraftSchema,
 	finalReviewSchema,
 	type FinalReview
 } from '../src/lib/compilation/draft.ts';
+import { checkContainment, resolveMediaRoots } from '../src/lib/server/media-boundary.ts';
+import { BrandingReviewError } from '../src/lib/server/branding-reviews.ts';
 import {
 	buildFinalPlan,
 	buildPlaylistHandoff,
@@ -143,15 +146,6 @@ export function resolveMcpShowrunnerIdentityFromEnvironment(
 	return undefined;
 }
 
-function safeSourcePath(filePath: string, sourceRoots?: readonly string[]): string {
-	void sourceRoots;
-	const absolute = resolve(filePath);
-	if (!existsSync(absolute)) {
-		throw new MediaStudioMcpError('media_probe_failed', `File not found: ${filePath}`);
-	}
-	return absolute;
-}
-
 function canonicalJson(value: unknown): string {
 	if (value === null || typeof value !== 'object') return JSON.stringify(value);
 	if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
@@ -202,11 +196,47 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 		MEDIA_STUDIO_SOURCE_ROOTS_JSON: JSON.stringify(options.sourceRoots ?? []),
 		...(options.artifactRoot ? { MEDIA_STUDIO_ARTIFACT_ROOT: options.artifactRoot } : {})
 	};
+	// One media boundary for every read this MCP performs: the same
+	// `resolveMediaRoots`/`checkContainment` pair the renderer, the draft
+	// service and the branding service enforce. Never a broad-path fallback.
+	const mediaRoots = resolveMediaRoots(brandingRuntime).roots;
+	function safeSourcePath(filePath: string): string {
+		const verdict = checkContainment(filePath, [...mediaRoots]);
+		if (verdict.allowed && statSync(verdict.canonical).isFile()) return verdict.canonical;
+		if (verdict.allowed) {
+			throw new MediaStudioMcpError(
+				'media_source_not_a_file',
+				`Media source is not a regular file: ${filePath}`
+			);
+		}
+		if (verdict.reason === 'file_not_found') {
+			throw new MediaStudioMcpError('media_source_not_found', `File not found: ${filePath}`);
+		}
+		if (verdict.reason.startsWith('forbidden_')) {
+			throw new MediaStudioMcpError(
+				'media_source_forbidden',
+				`Media source is forbidden by the media boundary: ${filePath} (${verdict.reason})`
+			);
+		}
+		throw new MediaStudioMcpError(
+			'media_source_outside_roots',
+			`Media source is outside the configured media roots: ${filePath} (${verdict.reason})`
+		);
+	}
 	function draftOperation<T>(operation: () => T): T {
 		try {
 			return operation();
 		} catch (error) {
 			if (error instanceof CompilationDraftError)
+				throw new MediaStudioMcpError(error.code, error.message);
+			throw error;
+		}
+	}
+	function brandingOperation<T>(operation: () => T): T {
+		try {
+			return operation();
+		} catch (error) {
+			if (error instanceof BrandingReviewError)
 				throw new MediaStudioMcpError(error.code, error.message);
 			throw error;
 		}
@@ -278,7 +308,11 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			expectedRevision: number;
 			draft: unknown;
 		}) {
-			return draftOperation(() => drafts.save(input));
+			const parsed = compilationDraftSchema.safeParse(input.draft);
+			if (!parsed.success) {
+				throw new MediaStudioMcpError('invalid_request', `Draft is invalid: ${parsed.error.message}`);
+			}
+			return draftOperation(() => drafts.save({ ...input, draft: parsed.data }));
 		},
 		mediaCompilationFinalReviewGet(input: { projectId: string }) {
 			return draftOperation(() => {
@@ -305,16 +339,22 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 						409
 					);
 				}
-				const review = finalReviewSchema.parse(input.finalReview);
+				const review = finalReviewSchema.safeParse(input.finalReview);
+				if (!review.success) {
+					throw new MediaStudioMcpError(
+						'invalid_request',
+						`finalReview is invalid: ${review.error.message}`
+					);
+				}
 				const saved = drafts.save({
 					projectId: input.projectId,
 					expectedRevision: input.expectedRevision,
-					draft: { ...current.draft, finalReview: review }
+					draft: { ...current.draft, finalReview: review.data }
 				});
 				return {
 					...saved,
-					review,
-					readiness: evaluateFinalReview(saved.draft, review)
+					review: review.data,
+					readiness: evaluateFinalReview(saved.draft, review.data)
 				};
 			});
 		},
@@ -383,7 +423,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					status: 'handoff_ready',
 					requires: ['showrunner_session'],
 					message:
-						'The wheel is rendered. Run showrunner_save_compilation with the handoff, then link the wheel with showrunner_upload_media.'
+						'The wheel is rendered. Take the playlistHandoff into a live Showrunner session to save the compilation and upload/link the wheel. Media Studio registers no Showrunner save or upload tool, so this is a human/external gate.'
 				}
 			};
 		},
@@ -391,7 +431,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			return listBrandingReviews(brandingRuntime);
 		},
 		mediaBrandingReviewSave(input: Parameters<typeof saveBrandingReview>[1]) {
-			return saveBrandingReview(brandingRuntime, input);
+			return brandingOperation(() => saveBrandingReview(brandingRuntime, input));
 		},
 		async mediaBrandingValidate(input: { sourceShas?: string[] }) {
 			return validateBrandingReviews(brandingRuntime, input.sourceShas);
@@ -416,7 +456,17 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					'Starting a re-brand job requires confirm:true after label approval'
 				);
 			}
-			return startRebrandJob(brandingRuntime, input.sourceShas);
+			try {
+				return startRebrandJob(brandingRuntime, input.sourceShas);
+			} catch (error) {
+				if (error instanceof BrandingReviewError) {
+					throw new MediaStudioMcpError(error.code, error.message);
+				}
+				if (error instanceof Error && error.message.startsWith('no_approved_branding')) {
+					throw new MediaStudioMcpError('no_approved_branding', error.message);
+				}
+				throw error;
+			}
 		},
 		mediaBrandingJobStatus(input: { jobId: string }) {
 			return readRebrandJob(input.jobId);
@@ -430,6 +480,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				storage: { controlPlane: 'canonical-sqlite', duplicateStore: false },
 				productionMutations: options.renderPort ? 'render-port-bound' : 'locked',
 				tools: {
+					media_capabilities_get: 'available',
 					media_compilation_draft_list: 'available',
 					media_compilation_draft_get: 'available',
 					media_compilation_draft_save: 'available',
@@ -464,6 +515,10 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 
 		async c2paManifestBuild(input: C2paManifestInput): Promise<C2paManifest> {
 			return buildC2paManifest(input);
+		},
+
+		readContainedMediaSource(filePath: string): Uint8Array {
+			return Uint8Array.from(readFileSync(safeSourcePath(filePath)));
 		},
 
 		mertAudioExtractionPrepare(
@@ -869,7 +924,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 		}) {
 			if (!input.filePath.trim())
 				throw new MediaStudioMcpError('invalid_request', 'filePath is required');
-			const absolute = safeSourcePath(input.filePath, options.sourceRoots);
+			const absolute = safeSourcePath(input.filePath);
 			const ffprobePath = process.env.MEDIA_STUDIO_FFPROBE_PATH || 'ffprobe';
 
 			const probeRes = spawnSync(

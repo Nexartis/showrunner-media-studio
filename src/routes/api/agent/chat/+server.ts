@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { coinReceiptId } from '@nexartis/receipts';
+import { z } from 'zod';
 import type { RequestHandler } from './$types';
+import { requireLocalControlPlane } from '../../local/_control-plane';
+
+const agentChatSchema = z.object({
+	message: z.string().trim().min(1).max(4000),
+	sessionId: z.string().max(200).optional(),
+	state: z.record(z.string(), z.unknown()).optional()
+});
 
 interface AgentChatRequest {
 	message: string;
@@ -50,11 +58,25 @@ interface AgentAction {
 	payload?: Record<string, unknown>;
 }
 
-export const POST: RequestHandler = async ({ request }) => {
+export const POST: RequestHandler = async (event) => {
+	const context = requireLocalControlPlane(event);
+	if (context instanceof Response) return context;
+
 	const startedAt = Date.now();
+	const parsed = agentChatSchema.safeParse(await event.request.json().catch(() => null));
+	if (!parsed.success) {
+		return new Response(
+			JSON.stringify({
+				ok: false,
+				error: 'chat_request_invalid',
+				message: 'A chat request needs a message string.'
+			}),
+			{ status: 400, headers: { 'content-type': 'application/json' } }
+		);
+	}
+	const body = parsed.data as AgentChatRequest;
 	try {
-		const body = (await request.json()) as AgentChatRequest;
-		const message = (body.message || '').trim().toLowerCase();
+		const message = body.message.trim().toLowerCase();
 		const receiptId = coinReceiptId();
 		const timestamp = new Date().toISOString();
 		// Measured for this request — never a constant. The operator reads it as evidence.
@@ -562,11 +584,17 @@ export const POST: RequestHandler = async ({ request }) => {
 				}
 			}
 		);
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		return new Response(JSON.stringify({ ok: false, error: message }), {
-			status: 500,
-			headers: { 'content-type': 'application/json' }
-		});
+	} catch {
+		return new Response(
+			JSON.stringify({
+				ok: false,
+				error: 'chat_failed',
+				message: 'The chat request could not be processed.'
+			}),
+			{
+				status: 500,
+				headers: { 'content-type': 'application/json' }
+			}
+		);
 	}
 };

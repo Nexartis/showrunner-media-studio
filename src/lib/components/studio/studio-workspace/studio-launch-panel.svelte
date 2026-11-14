@@ -63,7 +63,7 @@
 	}: Props = $props();
 </script>
 
-<aside class="panel launch-panel" aria-labelledby="launch-heading">
+<aside class="launch-panel" aria-labelledby="launch-heading">
 	<div class="panel-heading">
 		<div>
 			<span class="step-number">03</span>

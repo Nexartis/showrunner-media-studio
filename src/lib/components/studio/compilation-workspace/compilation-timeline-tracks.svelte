@@ -74,7 +74,7 @@
 					type="button"
 					class="track-block title-block"
 					class:selected={selectedClipId === clip.id}
-					style="width: {(clip.durationSeconds / totalDuration) * 100}%;"
+					style="width: {totalDuration > 0 ? (clip.durationSeconds / totalDuration) * 100 : 0}%;"
 					onclick={() => {
 						selectedClipId = clip.id;
 						onSelectLayer('V3');
@@ -98,11 +98,12 @@
 				<div
 					class="track-block video-block"
 					class:selected={selectedClipId === clip.id}
-					style="width: {(clip.durationSeconds / totalDuration) *
-						100}%; background-color: {clip.color};"
+					style="width: {totalDuration > 0
+						? (clip.durationSeconds / totalDuration) * 100
+						: 0}%; background-color: {clip.color};"
 				>
 					<button type="button" class="video-block-inner" onclick={() => onJumpToClip(i)}>
-						<span class="clip-num">0{i + 1}</span>
+						<span class="clip-num">{String(i + 1).padStart(2, '0')}</span>
 						<span class="block-title">{clip.title}</span>
 						<span class="block-dur">{clip.durationSeconds}s</span>
 					</button>
@@ -164,13 +165,18 @@
 	<div class="track-row">
 		<div class="track-header">
 			<span class="track-label">A1</span>
-			<span class="track-name">Master Audio Mix</span>
+			<span class="track-name">Master Audio Mix · Waveform preview</span>
 		</div>
 		<div class="track-lane audio-lane">
 			{#if loadedDraft}<span
 					>Original source audio preserved. No waveform analysis or additional audio claimed.</span
 				>{:else}
-				<div class="waveform-simulation" style="width: 100%;">
+				<div
+					class="waveform-simulation"
+					role="img"
+					aria-label="Synthetic waveform preview; the audio mix has not been analyzed"
+					style="width: 100%;"
+				>
 					{#each Array.from({ length: 80 }, (_, idx) => idx) as idx (idx)}
 						<span class="wave-bar" style="height: {25 + ((idx * 19) % 55)}%;"></span>
 					{/each}
@@ -315,6 +321,14 @@
 
 	.block-title {
 		font-weight: 600;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.block-sub {
+		font-size: 0.65rem;
+		color: var(--color-text-muted);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;

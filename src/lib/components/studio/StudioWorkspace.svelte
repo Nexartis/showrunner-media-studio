@@ -6,6 +6,7 @@
 	import { page } from '$app/state';
 
 	import { CONTENT_COLOR_SIGNAL } from '$lib/studio/content-colors';
+	import { errorMessage } from '$lib/studio/shared';
 	import {
 		createDefaultFinishingProfile,
 		normalizeFinishingProfile,
@@ -300,18 +301,6 @@
 		spendApproved = false;
 		spendApprovalFingerprint = '';
 		announcement = 'Finishing changed. Review and approve the exact request again.';
-	}
-
-	function errorMessage(value: unknown): string {
-		if (!value || typeof value !== 'object') return 'The Studio could not complete that action.';
-		const candidate = value as {
-			message?: string;
-			error?: { message?: string };
-			error_class?: string;
-		};
-		return (
-			candidate.error?.message ?? candidate.message ?? candidate.error_class ?? 'Action failed.'
-		);
 	}
 
 	type CreativeField = Exclude<StudioProposalField, 'references'>;
@@ -987,7 +976,8 @@
 				message?: string;
 				error?: { message?: string };
 			};
-			if (!response.ok || !body.data?.job) throw new Error(errorMessage(body));
+			if (!response.ok || !body.data?.job)
+				throw new Error(errorMessage(body, 'The Studio could not complete that action.'));
 			job = body.data.job;
 			if (job.status === 'submission_unknown') {
 				await store.markSubmissionUnknown(
@@ -1129,7 +1119,10 @@
 					}
 				})
 			});
-			if (!response.ok) throw new Error(errorMessage(await response.json()));
+			if (!response.ok)
+				throw new Error(
+					errorMessage(await response.json(), 'The Studio could not complete that action.')
+				);
 			await store.acknowledge(outbox.id);
 			reviewState = decision === 'approve' ? 'approved' : 'rejected';
 			handoffState = decision === 'approve' ? 'ready' : 'not_ready';
@@ -1176,7 +1169,10 @@
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({ jobId: job.id })
 			});
-			if (!response.ok) throw new Error(errorMessage(await response.json()));
+			if (!response.ok)
+				throw new Error(
+					errorMessage(await response.json(), 'The Studio could not complete that action.')
+				);
 			await store.acknowledge(outbox.id);
 			handoffState = 'visible';
 			announcement =
@@ -1591,12 +1587,13 @@
 	.readiness.ready {
 		color: var(--color-status-ok);
 	}
-	:global(.launch-button) {
+	.studio-shell :global(.launch-button),
+	.focus-shell :global(.launch-button) {
 		width: 100%;
-		background: var(--color-accent-signal) !important;
-		color: var(--color-text-inverse) !important;
-		font-weight: 900 !important;
-		border-radius: 0.55rem !important;
+		background: var(--color-accent-signal);
+		color: var(--color-text-inverse);
+		font-weight: 900;
+		border-radius: 0.55rem;
 		box-shadow: 0 0.6rem 2rem rgba(201, 255, 74, 0.12);
 	}
 	footer {
@@ -1702,7 +1699,7 @@
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {
-		.focus-shell * {
+		.focus-shell :global(*) {
 			scroll-behavior: auto !important;
 			transition: none !important;
 			animation: none !important;

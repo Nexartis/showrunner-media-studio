@@ -194,6 +194,103 @@ describe('Media Studio MCP application', () => {
 		store.close();
 	});
 
+	it('registers exactly the tools declared in the capabilities map', async () => {
+		const { application, store } = harness();
+		const server = createMediaStudioMcpServer({ application, sourceSha });
+		const client = new Client({ name: 'media-studio-registry-test', version: '1.0.0' });
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+		const registered = (await client.listTools()).tools.map((tool) => tool.name).sort();
+		const declared = Object.keys(application.mediaCapabilitiesGet().tools).sort();
+		expect(registered).toEqual(declared);
+		expect(registered).toHaveLength(29);
+		expect(registered).toContain('media_capabilities_get');
+
+		await client.close();
+		await server.close();
+		store.close();
+	});
+
+	it('refuses media probes and C2PA file reads outside the media boundary', async () => {
+		const { application, store } = harness();
+		expect(() => application.mediaAssetAnalyze({ filePath: '/etc/passwd' })).toThrowError(
+			expect.objectContaining<Partial<MediaStudioMcpError>>({
+				code: 'media_source_outside_roots'
+			})
+		);
+
+		const forbiddenRoot = mkdtempSync(join(tmpdir(), 'media-studio-mcp-forbidden-'));
+		roots.push(forbiddenRoot);
+		const envFile = join(forbiddenRoot, '.env');
+		writeFileSync(envFile, 'SECRET=1');
+		expect(() => application.mediaAssetAnalyze({ filePath: envFile })).toThrowError(
+			expect.objectContaining<Partial<MediaStudioMcpError>>({ code: 'media_source_forbidden' })
+		);
+
+		const server = createMediaStudioMcpServer({ application, sourceSha });
+		const client = new Client({ name: 'media-studio-containment-test', version: '1.0.0' });
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+		const c2pa = CallToolResultSchema.parse(
+			await client.callTool({
+				name: 'c2pa_manifest_build',
+				arguments: {
+					assetLocator: 'media://sha256/outside',
+					filePath: '/etc/passwd',
+					softBinding: {
+						resolutionUri: 'https://example.test/resolve',
+						algorithm: 'mert-256',
+						value: 'mert:test'
+					},
+					claimGenerator: 'TestStudio/1.0'
+				}
+			})
+		);
+		const payload = JSON.parse(c2pa.content[0]?.type === 'text' ? c2pa.content[0].text : '{}');
+		expect(c2pa.isError).toBe(true);
+		expect(payload.error).toMatchObject({ code: 'media_source_outside_roots', retryable: false });
+
+		await client.close();
+		await server.close();
+		store.close();
+	});
+
+	it('declares the real draft shape and refuses an invalid draft as invalid_request', async () => {
+		const { application, store } = harness();
+		const server = createMediaStudioMcpServer({ application, sourceSha });
+		const client = new Client({ name: 'media-studio-draft-schema-test', version: '1.0.0' });
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+
+		const draftTool = (await client.listTools()).tools.find(
+			(tool) => tool.name === 'media_compilation_draft_save'
+		);
+		const schema = draftTool?.inputSchema as { properties?: Record<string, unknown> };
+		const draftProperty = schema.properties?.draft as
+			| { type?: string; properties?: Record<string, unknown> }
+			| undefined;
+		expect(draftProperty?.type).toBe('object');
+		expect(draftProperty?.properties).toHaveProperty('clips');
+		expect(draftProperty?.properties).toHaveProperty('title');
+
+		const invalid = CallToolResultSchema.parse(
+			await client.callTool({
+				name: 'media_compilation_draft_save',
+				arguments: { projectId: 'weekly', expectedRevision: 0, draft: {} }
+			})
+		);
+		const payload = JSON.parse(
+			invalid.content[0]?.type === 'text' ? invalid.content[0].text : '{}'
+		);
+		expect(invalid.isError).toBe(true);
+		expect(payload.error).toMatchObject({ code: 'invalid_request', retryable: false });
+
+		await client.close();
+		await server.close();
+		store.close();
+	});
+
 	it('creates exactly one project for an idempotency key and replays the same receipt', () => {
 		const { application, store } = harness();
 		const input = {

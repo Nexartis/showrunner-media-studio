@@ -447,7 +447,8 @@
 	let renderResult = $state<{
 		ok: boolean;
 		compilationId: string;
-		outputPath: string;
+		artifactUri?: string;
+		outputPath?: string;
 		sha256: string;
 		byteLength: number;
 		totalDurationSeconds: number;
@@ -1237,6 +1238,8 @@
 </script>
 
 <div class="compilation-studio">
+	{#if embedded}<h1 class="sr-only">Compilation workstation</h1>{/if}
+
 	<!-- Flow Toast Notification -->
 	{#if flowToastMessage}
 		<div class="flow-toast" role="status">
@@ -1403,8 +1406,13 @@
 					{renderResult}
 					{renderError}
 					onCopyPath={() => {
-						navigator.clipboard.writeText(renderResult?.outputPath ?? '');
-						showToast('Copied master output path to clipboard');
+						const uri = renderResult?.artifactUri ?? renderResult?.outputPath;
+						if (!uri) {
+							showToast('No artifact URI is available to copy.');
+							return;
+						}
+						void navigator.clipboard.writeText(uri);
+						showToast('Copied master artifact URI to clipboard');
 					}}
 				/>
 			</div>
@@ -1412,6 +1420,7 @@
 
 		<!-- Right: Layer & Style Inspector -->
 		<aside class="inspector-section">
+			<h2 class="sr-only">Clip inspector</h2>
 			<CompilationInspectorTabs bind:activeLayer />
 
 			<div class="inspector-content">
@@ -1524,6 +1533,18 @@
 </div>
 
 <style>
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		padding: 0;
+		margin: -1px;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
+		border: 0;
+	}
+
 	.source-error {
 		padding: 0.5rem 0.75rem;
 		background: var(--color-status-danger-soft);

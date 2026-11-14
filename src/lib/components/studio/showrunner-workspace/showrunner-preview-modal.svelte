@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
+	import { openModal } from '$lib/studio/modal-focus';
 	import type { ShowrunnerContentItem } from '$lib/showrunner/contracts';
 
 	interface Props {
@@ -14,90 +15,93 @@
 
 {#if open && item}
 	{@const content = item}
-	<div
-		class="modal-backdrop"
-		role="presentation"
-		onclick={onClose}
-		onkeydown={(e) => {
-			if (e.key === 'Escape') onClose();
+	<dialog
+		class="modal-dialog"
+		aria-labelledby="showrunner-preview-title"
+		use:openModal
+		oncancel={(e) => {
+			e.preventDefault();
+			onClose();
+		}}
+		onclick={(e) => {
+			if (e.target === e.currentTarget) onClose();
 		}}
 	>
-		<div
-			class="preview-modal-card"
-			role="dialog"
-			aria-modal="true"
-			tabindex="-1"
-			onclick={(e) => e.stopPropagation()}
-			onkeydown={(e) => e.stopPropagation()}
-		>
-			<div class="modal-header">
-				<h3 class="modal-title">{content.title}</h3>
-				<button type="button" class="btn-close" onclick={onClose}> ✕ </button>
+		<div class="modal-header">
+			<h3 class="modal-title" id="showrunner-preview-title">{content.title}</h3>
+			<button type="button" class="btn-close" onclick={onClose}> ✕ </button>
+		</div>
+		<div class="modal-body">
+			{#if content.sourceFilePath}
+				<div class="modal-video-preview">
+					<video
+						controls
+						preload="metadata"
+						src="/api/compilation/stream?path={encodeURIComponent(content.sourceFilePath)}"
+						class="modal-video-player"
+					>
+						<track kind="captions" />
+					</video>
+				</div>
+			{/if}
+
+			<div class="preview-meta-grid">
+				<div class="meta-item">
+					<span class="meta-label">ARTIST / CREATOR</span>
+					<span class="meta-value">{content.creatorName}</span>
+				</div>
+				<div class="meta-item">
+					<span class="meta-label">GENRE</span>
+					<span class="meta-value">{content.genre}</span>
+				</div>
+				<div class="meta-item">
+					<span class="meta-label">DURATION</span>
+					<span class="meta-value">{content.durationSeconds}s</span>
+				</div>
+				<div class="meta-item">
+					<span class="meta-label">STATUS</span>
+					<span class="meta-value">{content.status}</span>
+				</div>
 			</div>
-			<div class="modal-body">
-				{#if content.sourceFilePath}
-					<div class="modal-video-preview">
-						<video
-							controls
-							preload="metadata"
-							src="/api/compilation/stream?path={encodeURIComponent(content.sourceFilePath)}"
-							class="modal-video-player"
-						>
-							<track kind="captions" />
-						</video>
-					</div>
-				{/if}
 
-				<div class="preview-meta-grid">
-					<div class="meta-item">
-						<span class="meta-label">ARTIST / CREATOR</span>
-						<span class="meta-value">{content.creatorName}</span>
-					</div>
-					<div class="meta-item">
-						<span class="meta-label">GENRE</span>
-						<span class="meta-value">{content.genre}</span>
-					</div>
-					<div class="meta-item">
-						<span class="meta-label">DURATION</span>
-						<span class="meta-value">{content.durationSeconds}s</span>
-					</div>
-					<div class="meta-item">
-						<span class="meta-label">STATUS</span>
-						<span class="meta-value">{content.status}</span>
-					</div>
+			<div class="did-box">
+				<div class="did-row">
+					<span class="did-badge">CONTENT DID</span>
+					<span class="did-string mono">{content.contentDid}</span>
 				</div>
+				<div class="did-row">
+					<span class="did-badge">MEDIA DID</span>
+					<span class="did-string mono">{content.mediaDid}</span>
+				</div>
+			</div>
 
-				<div class="did-box">
-					<div class="did-row">
-						<span class="did-badge">CONTENT DID</span>
-						<span class="did-string mono">{content.contentDid}</span>
-					</div>
-					<div class="did-row">
-						<span class="did-badge">MEDIA DID</span>
-						<span class="did-string mono">{content.mediaDid}</span>
-					</div>
-				</div>
-
-				<div class="modal-actions-bar">
-					<button type="button" class="btn-flow-secondary" onclick={() => onQueueDownload(content)}>
-						⬇️ Queue Download with Metadata
-					</button>
-					<button type="button" class="btn-flow-primary" onclick={onClose}> Done </button>
-				</div>
+			<div class="modal-actions-bar">
+				<button type="button" class="btn-flow-secondary" onclick={() => onQueueDownload(content)}>
+					⬇️ Queue Download with Metadata
+				</button>
+				<button type="button" class="btn-flow-primary" onclick={onClose}> Done </button>
 			</div>
 		</div>
-	</div>
+	</dialog>
 {/if}
 
 <style>
-	.preview-modal-card {
+	.modal-dialog {
 		background: var(--color-surface-bg);
 		border: 1px solid var(--color-border-strong);
 		border-radius: 10px;
 		width: 580px;
 		max-width: 90vw;
+		max-height: 90vh;
+		padding: 0;
+		color: var(--color-text-secondary);
 		box-shadow: 0 20px 40px rgba(0, 0, 0, 0.8);
 		overflow: hidden;
+	}
+
+	.modal-dialog::backdrop {
+		background: rgba(0, 0, 0, 0.75);
+		backdrop-filter: blur(4px);
 	}
 
 	.modal-title {
@@ -125,7 +129,7 @@
 	.meta-label {
 		font-size: 9px;
 		font-weight: 700;
-		color: var(--color-text-faint);
+		color: var(--color-text-muted);
 	}
 
 	.meta-value {

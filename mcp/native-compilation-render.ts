@@ -53,6 +53,21 @@ function isInside(root: string, candidate: string): boolean {
 	return child === '' || (!child.startsWith('..') && !isAbsolute(child));
 }
 
+/**
+ * A configured intake root is a boundary, not a promise that the directory
+ * exists. `resolveMediaRoots` deliberately keeps an absent default such as
+ * `showrunner-uploads` in the list so a later intake lands inside the boundary;
+ * canonicalising it must not turn that into a hard ENOENT at construction.
+ */
+function canonicalizeRoot(root: string): string {
+	const absolute = resolve(root);
+	try {
+		return realpathSync(absolute);
+	} catch {
+		return absolute;
+	}
+}
+
 function safeInputPath(path: string, sourceRoots: readonly string[]): string {
 	const absolute = resolve(path);
 	if (!existsSync(absolute) || !lstatSync(absolute).isFile()) {
@@ -201,7 +216,7 @@ export function createNativeCompilationRenderPort(
 	options: NativeCompilationRenderOptions
 ): MediaCompilationRenderPort {
 	const artifactRoot = resolve(options.artifactRoot);
-	const sourceRoots = options.sourceRoots.map((root) => realpathSync(resolve(root)));
+	const sourceRoots = options.sourceRoots.map(canonicalizeRoot);
 	if (sourceRoots.length === 0) throw new Error('compilation_source_roots_required');
 	const ffmpegPath = options.ffmpegPath ?? 'ffmpeg';
 	const width = assertDimension(options.width ?? 1920, 'compilation_width');

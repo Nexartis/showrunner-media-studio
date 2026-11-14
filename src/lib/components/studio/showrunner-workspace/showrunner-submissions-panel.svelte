@@ -33,16 +33,17 @@
 			<input
 				type="text"
 				class="search-input"
+				aria-label="Search submissions by title, artist, genre, or DID"
 				placeholder="Search by title, artist, genre, or DID..."
 				bind:value={searchQuery}
 			/>
-			<select class="select-input" bind:value={statusFilter}>
+			<select class="select-input" aria-label="Filter by status" bind:value={statusFilter}>
 				<option value="all">All Statuses</option>
 				<option value="approved">Approved for Broadcast</option>
 				<option value="pending_review">Pending Review</option>
 				<option value="published">Published on RIC</option>
 			</select>
-			<select class="select-input" bind:value={genreFilter}>
+			<select class="select-input" aria-label="Filter by genre" bind:value={genreFilter}>
 				<option value="all">All Genres</option>
 				<option value="Cyberpunk">Cyberpunk / Synthwave</option>
 				<option value="Hip-Hop">Hip-Hop / Bass</option>
@@ -107,6 +108,7 @@
 						<td>
 							<select
 								class="assign-select"
+								aria-label={`Assign ${item.title} to a producer`}
 								value={item.assignedTo || ''}
 								onchange={(e) =>
 									onAssignChange(item.contentDid, (e.target as HTMLSelectElement).value || null)}
@@ -181,7 +183,7 @@
 
 	.toolbar-stats {
 		font-size: 12px;
-		color: var(--color-text-faint);
+		color: var(--color-text-muted);
 	}
 
 	.table-container {
@@ -200,7 +202,7 @@
 
 	.data-table th {
 		background: var(--color-surface-inset);
-		color: var(--color-text-faint);
+		color: var(--color-text-muted);
 		font-weight: 700;
 		padding: 12px 14px;
 		border-bottom: 1px solid var(--color-surface-raised);
@@ -229,7 +231,7 @@
 	.did-code-sub {
 		font-size: 10px;
 		font-family: 'JetBrains Mono', monospace;
-		color: var(--color-text-faint);
+		color: var(--color-text-muted);
 	}
 
 	.creator-cell {
@@ -245,7 +247,7 @@
 
 	.creator-email {
 		font-size: 10px;
-		color: var(--color-text-faint);
+		color: var(--color-text-muted);
 	}
 
 	.genre-pill {

@@ -128,7 +128,8 @@
 		font-size: 10px;
 		font-weight: 700;
 		letter-spacing: 0.08em;
-		color: var(--color-text-faint);
+		/* --color-text-muted on --color-surface-inset = 7.35:1 (axe color-contrast). */
+		color: var(--color-text-muted);
 	}
 
 	.kpi-value {

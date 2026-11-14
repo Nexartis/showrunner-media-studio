@@ -9,11 +9,15 @@ export const GET: RequestHandler = async (event) => {
 	if (context instanceof Response) return context;
 	try {
 		const result = await fetchLiveShowrunnerCommand();
-		return json({ ok: true, ...result });
+		// A preview fallback is not a successful live read. `ok` is the honest
+		// success flag; `live` lets the shell show the connected state without
+		// depending on a code string.
+		return json({ ok: result.source === 'live', live: result.source === 'live', ...result });
 	} catch (error) {
 		return json(
 			{
 				ok: false,
+				live: false,
 				source: 'preview',
 				code: 'showrunner_unreachable',
 				message: error instanceof Error ? error.message : 'Showrunner request failed.',

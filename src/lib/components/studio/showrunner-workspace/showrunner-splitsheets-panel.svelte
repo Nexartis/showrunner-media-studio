@@ -173,7 +173,7 @@
 
 	.data-table th {
 		background: var(--color-surface-inset);
-		color: var(--color-text-faint);
+		color: var(--color-text-muted);
 		font-weight: 700;
 		padding: 12px 14px;
 		border-bottom: 1px solid var(--color-surface-raised);
@@ -201,7 +201,7 @@
 
 	.creator-email {
 		font-size: 10px;
-		color: var(--color-text-faint);
+		color: var(--color-text-muted);
 	}
 
 	.mono-time {

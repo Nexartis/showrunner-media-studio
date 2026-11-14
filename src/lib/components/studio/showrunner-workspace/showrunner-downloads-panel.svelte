@@ -130,7 +130,7 @@
 
 	.dl-path {
 		font-size: 10px;
-		color: var(--color-text-faint);
+		color: var(--color-text-muted);
 	}
 
 	.dl-card-right {
@@ -155,7 +155,7 @@
 
 	.dl-sha {
 		font-size: 10px;
-		color: var(--color-text-faint);
+		color: var(--color-text-muted);
 	}
 
 	.dl-status-block {

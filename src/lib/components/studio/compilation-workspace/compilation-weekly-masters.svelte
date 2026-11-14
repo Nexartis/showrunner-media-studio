@@ -111,6 +111,13 @@
 		font-weight: 800;
 	}
 
+	.weekly-master-btn .master-title {
+		max-width: 18ch;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
 	.weekly-master-btn .master-dur {
 		font-family: var(--font-family-mono);
 		font-size: 0.68rem;

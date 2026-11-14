@@ -44,8 +44,17 @@ export const GET: RequestHandler = ({ locals, platform }) => {
 
 export const POST: RequestHandler = async (event) => {
 	const { request, locals, platform } = event;
+	let body: Record<string, unknown>;
 	try {
-		const body = (await request.json()) as Record<string, unknown>;
+		const parsed = await request.json().catch(() => null);
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+			return hlsCanaryInvalid('The canary command must be a JSON object.');
+		}
+		body = parsed as Record<string, unknown>;
+	} catch {
+		return hlsCanaryInvalid('The canary command must be a JSON object.');
+	}
+	try {
 		const outputSha256 = typeof body.outputSha256 === 'string' ? body.outputSha256 : '';
 		if (!SHA256.test(outputSha256)) {
 			return json({ ok: false, error_class: 'hls_canary_invalid' }, { status: 400 });

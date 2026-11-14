@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
+	import { openModal } from '$lib/studio/modal-focus';
 	import type { ShowrunnerContentItem } from '$lib/showrunner/contracts';
 
 	interface Props {
@@ -14,84 +15,89 @@
 
 {#if open && item}
 	{@const content = item}
-	<div
-		class="modal-backdrop"
-		role="presentation"
-		onclick={onClose}
-		onkeydown={(e) => {
-			if (e.key === 'Escape') onClose();
+	<dialog
+		class="modal-dialog"
+		aria-labelledby="showrunner-splits-title"
+		use:openModal
+		oncancel={(e) => {
+			e.preventDefault();
+			onClose();
+		}}
+		onclick={(e) => {
+			if (e.target === e.currentTarget) onClose();
 		}}
 	>
-		<div
-			class="preview-modal-card"
-			role="dialog"
-			aria-modal="true"
-			tabindex="-1"
-			onclick={(e) => e.stopPropagation()}
-			onkeydown={(e) => e.stopPropagation()}
-		>
-			<div class="modal-header">
-				<h3 class="modal-title">Split Sheet Details · {content.title}</h3>
-				<button type="button" class="btn-close" onclick={onClose}> ✕ </button>
-			</div>
-			<div class="modal-body">
-				<p class="panel-subheading">
-					Allocations registered for this work. Royalty flows automatically route to creators' DIDs
-					upon playout.
-				</p>
+		<div class="modal-header">
+			<h3 class="modal-title" id="showrunner-splits-title">
+				Split Sheet Details · {content.title}
+			</h3>
+			<button type="button" class="btn-close" onclick={onClose}> ✕ </button>
+		</div>
+		<div class="modal-body">
+			<p class="panel-subheading">
+				Allocations registered for this work. Royalty flows automatically route to creators' DIDs
+				upon playout.
+			</p>
 
-				<div class="allocations-table-container">
-					<table class="data-table">
-						<thead>
+			<div class="allocations-table-container">
+				<table class="data-table">
+					<thead>
+						<tr>
+							<th>Participant</th>
+							<th>Role</th>
+							<th>Percentage</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each content.splitSheet?.allocations ?? [] as alloc (alloc.creatorEmail + alloc.role)}
 							<tr>
-								<th>Participant</th>
-								<th>Role</th>
-								<th>Percentage</th>
+								<td>
+									<div class="creator-cell">
+										<span class="creator-name">{alloc.creatorName}</span>
+										<span class="creator-email">{alloc.creatorEmail}</span>
+									</div>
+								</td>
+								<td>
+									<span class="role-pill" class:primary={alloc.role === 'primary'}>
+										{alloc.role}
+									</span>
+								</td>
+								<td class="percentage-cell">
+									<span class="percentage-text">{alloc.percentage}%</span>
+								</td>
 							</tr>
-						</thead>
-						<tbody>
-							{#each content.splitSheet?.allocations ?? [] as alloc (alloc.creatorEmail + alloc.role)}
-								<tr>
-									<td>
-										<div class="creator-cell">
-											<span class="creator-name">{alloc.creatorName}</span>
-											<span class="creator-email">{alloc.creatorEmail}</span>
-										</div>
-									</td>
-									<td>
-										<span class="role-pill" class:primary={alloc.role === 'primary'}>
-											{alloc.role}
-										</span>
-									</td>
-									<td class="percentage-cell">
-										<span class="percentage-text">{alloc.percentage}%</span>
-									</td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				</div>
+						{/each}
+					</tbody>
+				</table>
+			</div>
 
-				<div class="modal-actions-bar">
-					<button type="button" class="btn-flow-secondary" onclick={() => onCopy(content)}>
-						📋 Copy Split Sheet JSON
-					</button>
-					<button type="button" class="btn-flow-primary" onclick={onClose}> Close </button>
-				</div>
+			<div class="modal-actions-bar">
+				<button type="button" class="btn-flow-secondary" onclick={() => onCopy(content)}>
+					📋 Copy Split Sheet JSON
+				</button>
+				<button type="button" class="btn-flow-primary" onclick={onClose}> Close </button>
 			</div>
 		</div>
-	</div>
+	</dialog>
 {/if}
 
 <style>
-	.preview-modal-card {
+	.modal-dialog {
 		background: var(--color-surface-bg);
 		border: 1px solid var(--color-border-strong);
 		border-radius: 10px;
 		width: 580px;
 		max-width: 90vw;
+		max-height: 90vh;
+		padding: 0;
+		color: var(--color-text-secondary);
 		box-shadow: 0 20px 40px rgba(0, 0, 0, 0.8);
 		overflow: hidden;
+	}
+
+	.modal-dialog::backdrop {
+		background: rgba(0, 0, 0, 0.75);
+		backdrop-filter: blur(4px);
 	}
 
 	.modal-title {
@@ -110,7 +116,7 @@
 
 	.data-table th {
 		background: var(--color-surface-inset);
-		color: var(--color-text-faint);
+		color: var(--color-text-muted);
 		font-weight: 700;
 		padding: 12px 14px;
 		border-bottom: 1px solid var(--color-surface-raised);
@@ -138,7 +144,7 @@
 
 	.creator-email {
 		font-size: 10px;
-		color: var(--color-text-faint);
+		color: var(--color-text-muted);
 	}
 
 	.percentage-text {

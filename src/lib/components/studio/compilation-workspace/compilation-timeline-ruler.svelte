@@ -33,7 +33,10 @@
 	aria-valuenow={currentTime}
 	aria-valuetext={`${formatTime(currentTime)} of ${formatTime(totalDuration)}`}
 >
-	<div class="playhead-line" style="left: {(currentTime / totalDuration) * 100}%;">
+	<div
+		class="playhead-line"
+		style="left: {totalDuration > 0 ? (currentTime / totalDuration) * 100 : 0}%;"
+	>
 		<div class="playhead-handle">
 			<span>{formatTime(currentTime)}</span>
 		</div>

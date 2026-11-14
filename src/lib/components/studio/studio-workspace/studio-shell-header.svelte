@@ -195,7 +195,7 @@
 	}
 	.embedded-project-info .eyebrow {
 		font-size: 10px;
-		color: var(--color-text-faint);
+		color: var(--color-text-muted);
 		letter-spacing: 0.05em;
 	}
 	.eyebrow {

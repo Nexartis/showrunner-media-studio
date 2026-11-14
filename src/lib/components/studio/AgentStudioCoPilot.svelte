@@ -157,6 +157,8 @@
 					layer1: data.layer1,
 					layer2: data.layer2,
 					layer3: data.layer3,
+					receiptId: data.requestId ?? data.layer3?.requestId,
+					kymIdentity: data.kymIdentity,
 					toolCall: data.toolCall ?? undefined,
 					picker: data.picker ?? undefined
 				};
@@ -496,11 +498,15 @@
 
 							{#if activeDepth === 'L3'}
 								<div class="layer3-forensic-meta">
-									{#if msg.layer3?.agentId}
-										<span class="meta-tag">KYM: {msg.layer3.agentId}</span>
+									{#if msg.layer3?.agentId ?? msg.kymIdentity?.agentId}
+										<span class="meta-tag"
+											>KYM: {msg.layer3?.agentId ?? msg.kymIdentity?.agentId}</span
+										>
 									{/if}
-									{#if msg.layer3?.trustTier}
-										<span class="meta-tag">Trust: {msg.layer3.trustTier}</span>
+									{#if msg.layer3?.trustTier ?? msg.kymIdentity?.trustTier}
+										<span class="meta-tag"
+											>Trust: {msg.layer3?.trustTier ?? msg.kymIdentity?.trustTier}</span
+										>
 									{/if}
 									{#if typeof msg.layer3?.executionLatencyMs === 'number'}
 										<span class="meta-tag">Latency: {msg.layer3.executionLatencyMs}ms</span>

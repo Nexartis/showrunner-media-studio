@@ -12,6 +12,7 @@ import {
 	MediaStudioMcpError,
 	type MediaStudioMcpApplication
 } from './media-studio.ts';
+import { compilationDraftSchema, finalReviewSchema } from '../src/lib/compilation/draft.ts';
 
 interface SourceBoundTool {
 	name: string;
@@ -98,7 +99,7 @@ export function createMediaStudioMcpServer(options: {
 			z.object({
 				projectId: z.string().min(1).max(200),
 				expectedRevision: z.number().int().nonnegative(),
-				draft: z.unknown()
+				draft: compilationDraftSchema
 			}),
 			(input) => options.application.mediaCompilationDraftSave(input)
 		),
@@ -114,7 +115,7 @@ export function createMediaStudioMcpServer(options: {
 			z.object({
 				projectId: z.string().min(1).max(200),
 				expectedRevision: z.number().int().nonnegative(),
-				finalReview: z.unknown()
+				finalReview: finalReviewSchema
 			}),
 			(input) => options.application.mediaCompilationFinalReviewSave(input)
 		),
@@ -124,7 +125,7 @@ export function createMediaStudioMcpServer(options: {
 			z.object({
 				projectId: z.string().min(1).max(200),
 				expectedRevision: z.number().int().nonnegative(),
-				finalReview: z.unknown().optional(),
+				finalReview: finalReviewSchema.optional(),
 				confirm: z.boolean().default(false)
 			}),
 			(input) => options.application.mediaCompilationFinalize(input)
@@ -137,7 +138,7 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'media_branding_review_save',
-			'Save a curator label correction and decision with optimistic concurrency. Approval requires a completed SIGNAL validation (verified or needs_review).',
+			'Save a curator label correction and decision with optimistic concurrency. Approving a label requires SIGNAL research status verified or needs_review; approving unvalidated research refuses with branding_research_validation_required.',
 			z.object({
 				sourceSha256: z.string().min(1).max(128),
 				sourcePath: z.string().min(1).max(4096),
@@ -171,7 +172,7 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'media_branding_rebrand',
-			'Start the approved-label re-brand job. Requires confirm:true and at least one approved, research-reviewed label.',
+			'Start the re-brand job for approved labels whose SIGNAL research is still verified or needs_review. Requires confirm:true; refuses with no_approved_branding when no selected label is approved and branding_research_validation_required when an approved label needs re-validation.',
 			z.object({
 				sourceShas: z.array(z.string()).optional(),
 				confirm: z.boolean().default(false)
@@ -425,8 +426,7 @@ export function createMediaStudioMcpServer(options: {
 				if (input.assetBytesBase64) {
 					assetBytes = Uint8Array.from(Buffer.from(input.assetBytesBase64, 'base64'));
 				} else if (input.filePath) {
-					const { readFileSync } = await import('node:fs');
-					assetBytes = Uint8Array.from(readFileSync(input.filePath));
+					assetBytes = options.application.readContainedMediaSource(input.filePath);
 				} else {
 					throw new MediaStudioMcpError(
 						'invalid_request',
@@ -470,6 +470,18 @@ export function createMediaStudioMcpServer(options: {
 			(input) => options.application.mertAudioExtractionPrepare(input)
 		)
 	];
+	// The capabilities map is the wire-visible registry of this control plane:
+	// it must name exactly the tools this server registers, no more, no fewer.
+	const registeredToolNames = tools.map((tool) => tool.name).sort();
+	const declaredToolNames = Object.keys(options.application.mediaCapabilitiesGet().tools).sort();
+	if (
+		registeredToolNames.length !== declaredToolNames.length ||
+		registeredToolNames.some((name, index) => name !== declaredToolNames[index])
+	) {
+		throw new Error(
+			`media_studio_capability_registry_mismatch: registered=[${registeredToolNames.join(',')}] declared=[${declaredToolNames.join(',')}]`
+		);
+	}
 	const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
 	const server = new Server(
 		{ name: 'showrunner-media-studio', version: '1.0.0' },

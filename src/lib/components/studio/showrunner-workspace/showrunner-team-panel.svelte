@@ -115,7 +115,7 @@
 
 	.member-email {
 		font-size: 11px;
-		color: var(--color-text-faint);
+		color: var(--color-text-muted);
 	}
 
 	.workload-meter {

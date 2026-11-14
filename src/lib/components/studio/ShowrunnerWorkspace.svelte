@@ -122,14 +122,9 @@
 	let ingestCreatorEmail = $state('');
 	let ingestCreatorDid = $state('');
 	let ingestGenre = $state('Cyberpunk / Synthwave');
-	let ingestAnalyzing = $state(false);
-	let ingestAnalysisResult = $state<{
-		resolution: string;
-		fps: number;
-		audioSampleRate: number;
-		broadcastReady: boolean;
-		issues: string[];
-	} | null>(null);
+	type IngestNotice = { code: string; message: string };
+	let ingestAnalysisNotice = $state<IngestNotice | null>(null);
+	let intakeNotice = $state<IngestNotice | null>(null);
 
 	// Split Sheet Global Calculation State
 	let splitMode = $state<'pro-rata' | 'equal'>('pro-rata');
@@ -296,7 +291,8 @@
 	}
 
 	function queueDownloadFromPreview(item: ShowrunnerContentItem) {
-		const hasLocal = Boolean(item.sourceFilePath);
+		// No transfer runs here, so nothing may be marked complete. A later real
+		// transfer sets completed together with real byteLength + sha256 custody.
 		downloadQueue.unshift({
 			id: `dl-${Date.now()}`,
 			contentDid: item.contentDid,
@@ -304,16 +300,12 @@
 			title: item.title,
 			creatorName: item.creatorName,
 			kind: 'original',
-			status: hasLocal ? 'completed' : 'pending',
-			progressPercent: hasLocal ? 100 : 0,
-			localPath:
-				item.sourceFilePath ||
-				`.media-studio/downloads/${item.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.mp4`,
-			byteLength: hasLocal ? 28_000_000 : undefined
+			status: 'pending',
+			progressPercent: 0
 		});
 		showPreviewModal = false;
 		activeTab = 'downloads';
-		showToast(`✓ Queued download for ${item.title}`);
+		showToast(`Queued download for ${item.title} — transfer and custody verification pending.`);
 	}
 
 	function copySplitSheet(item: ShowrunnerContentItem) {
@@ -322,21 +314,16 @@
 		showToast('✓ Copied W3C did:webvh Split Sheet JSON to clipboard');
 	}
 
-	function simulateIngestAnalysis() {
+	function analyzeIngestSource() {
 		if (!ingestTitle.trim() || !ingestArtist.trim()) return;
-		ingestAnalyzing = true;
-		ingestAnalysisResult = null;
-
-		setTimeout(() => {
-			ingestAnalyzing = false;
-			ingestAnalysisResult = {
-				resolution: '1920x1080 (16:9 Broadcast Standard)',
-				fps: 24,
-				audioSampleRate: 48000,
-				broadcastReady: true,
-				issues: []
-			};
-		}, 800);
+		// No source is selected and no probe route exists in this build. Refuse
+		// with a classified state rather than inventing measurements.
+		ingestAnalysisNotice = {
+			code: 'technical_probe_unavailable',
+			message:
+				'No technical QC was measured. This build has no source file selected and no probe service wired; admit a source through the local intake API to measure it.'
+		};
+		showToast('technical_probe_unavailable — no measurements were produced.');
 	}
 
 	function finalizeUpload() {
@@ -347,34 +334,14 @@
 			!ingestCreatorDid.trim().startsWith('did:')
 		)
 			return;
-		const slug = ingestTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-		const localId = crypto.randomUUID();
-
-		contentItems.unshift({
-			contentDid: `local:content:${localId}`,
-			mediaDid: `local:media:${localId}`,
-			title: ingestTitle.trim(),
-			creatorName: ingestArtist.trim(),
-			creatorEmail: ingestCreatorEmail.trim().toLowerCase(),
-			creatorDid: ingestCreatorDid.trim(),
-			durationSeconds: 175,
-			genre: ingestGenre,
-			format: 'music_video',
-			status: 'pending_review',
-			assignedTo: teamMembers[0]?.id || null,
-			thumbnailUrl: '/assets/ai-logo-coral.png',
-			previewUrl: null,
-			sourceFilePath: `/Users/aimvc-base-station/NEXARTIS/AIMVC-BaseStation/.media-studio/intake/${slug}.mp4`,
-			createdAt: new Date().toISOString()
-		});
-
-		ingestTitle = '';
-		ingestArtist = '';
-		ingestCreatorEmail = '';
-		ingestCreatorDid = '';
-		ingestAnalysisResult = null;
-		activeTab = 'submissions';
-		showToast('Submission admitted as unverified metadata. Registry identity binding is required.');
+		// The intake route requires a real sourcePath plus a local control-plane
+		// request; this form has neither. Refuse loudly, never fake a record.
+		intakeNotice = {
+			code: 'intake_record_not_created',
+			message:
+				'No submission was created. Durable admission requires the local intake API (/api/local/intake/source) with a selected source file; this form holds declared metadata only.'
+		};
+		showToast('intake_record_not_created — submission was not admitted.');
 	}
 
 	onMount(() => {
@@ -450,9 +417,9 @@
 				bind:ingestCreatorEmail
 				bind:ingestCreatorDid
 				bind:ingestGenre
-				{ingestAnalyzing}
-				{ingestAnalysisResult}
-				onAnalyze={simulateIngestAnalysis}
+				{ingestAnalysisNotice}
+				{intakeNotice}
+				onAnalyze={analyzeIngestSource}
 				onFinalize={finalizeUpload}
 			/>
 		{/if}
@@ -520,12 +487,13 @@
 
 	.showrunner-station-shell :global(.panel-subheading) {
 		font-size: 12px;
-		color: var(--color-text-faint);
+		/* --color-text-muted clears 4.5:1 over every station surface it renders on. */
+		color: var(--color-text-muted);
 	}
 
 	.showrunner-station-shell :global(.btn-flow-primary) {
 		background: var(--color-accent-interactive);
-		color: var(--color-text-primary);
+		color: var(--color-text-inverse);
 		border: none;
 		border-radius: 6px;
 		font-size: 12px;
@@ -559,17 +527,6 @@
 		background: rgba(16, 185, 129, 0.2);
 		color: var(--color-status-ok);
 		border-color: var(--color-status-ok);
-	}
-
-	.showrunner-station-shell :global(.modal-backdrop) {
-		position: fixed;
-		inset: 0;
-		background: rgba(0, 0, 0, 0.75);
-		backdrop-filter: blur(4px);
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		z-index: 50;
 	}
 
 	.showrunner-station-shell :global(.modal-header) {

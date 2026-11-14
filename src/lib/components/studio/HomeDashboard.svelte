@@ -8,6 +8,7 @@
 		type FinalReviewReadiness
 	} from '$lib/compilation/final-review';
 	import type { CompilationDraft } from '$lib/compilation/draft';
+	import { formatDuration } from '$lib/studio/shared';
 
 	interface Props {
 		onNavigateStation?: (station: string) => void;
@@ -59,8 +60,19 @@
 		projectId?: string;
 		revision?: number;
 		finalizedAt?: string;
-		artifact?: { outputPath?: string; sha256?: string; totalDurationSeconds?: number };
-		handoffPath?: string;
+		artifact?: {
+			artifactUri?: string | null;
+			sha256?: string | null;
+			byteLength?: number | null;
+			totalDurationSeconds?: number | null;
+		} | null;
+		review?: {
+			schemaVersion?: number | null;
+			playlistTitle?: string | null;
+			genre?: string | null;
+			operatorDecision?: string | null;
+			curatorDecision?: string | null;
+		} | null;
 	}
 	interface Health {
 		state: 'checking' | 'ok' | 'degraded' | 'offline';
@@ -187,23 +199,37 @@
 		);
 	}
 
-	function formatDuration(seconds: number): string {
-		const total = Math.max(0, Math.round(seconds));
-		const mins = Math.floor(total / 60);
-		const secs = total % 60;
-		return `${mins}:${String(secs).padStart(2, '0')}`;
-	}
+	const wheelRecorded = $derived(
+		Boolean(
+			latestWheel?.artifact &&
+				(latestWheel.artifact.artifactUri ||
+					latestWheel.artifact.sha256 ||
+					latestWheel.artifact.byteLength != null ||
+					latestWheel.artifact.totalDurationSeconds != null)
+		)
+	);
 
-	function stageState(stage: 'done' | 'active' | 'blocked' | 'waiting'): string {
-		return stage;
-	}
+	const wheelArtifactLabel = $derived.by(() => {
+		if (!latestWheel) return null;
+		if (!wheelRecorded) return 'artifact evidence pending';
+		return latestWheel.artifact?.artifactUri ?? 'artifact recorded';
+	});
+
+	const wheelReviewLabel = $derived.by(() => {
+		const review = latestWheel?.review;
+		if (!review) return null;
+		const parts = [review.playlistTitle, review.operatorDecision, review.curatorDecision].filter(
+			(part): part is string => Boolean(part)
+		);
+		return parts.length ? parts.join(' · ') : null;
+	});
 
 	const stages = $derived([
 		{
 			number: '01',
 			label: 'Intake',
 			detail: realItems.length ? `${realItems.length} videos received` : 'Waiting for this week’s intake',
-			state: stageState(realItems.length ? 'done' : 'waiting'),
+			state: realItems.length ? 'done' : 'waiting',
 			action: 'Intake',
 			station: 'intake'
 		},
@@ -213,13 +239,12 @@
 			detail: brandSummary
 				? `${brandSummary.approved}/${realItems.length} approved · ${brandSummary.needsReview} need review`
 				: 'Awaiting intake',
-			state: stageState(
+			state:
 				realItems.length && brandSummary?.approved === realItems.length
 					? 'done'
 					: realItems.length
 						? 'active'
-						: 'waiting'
-			),
+						: 'waiting',
 			action: 'Branding Review',
 			station: 'branding'
 		},
@@ -229,7 +254,7 @@
 			detail: currentDraft
 				? `${currentDraft.clips.length} clips · ${formatDuration(drafts[0]?.durationSeconds ?? 0)}`
 				: 'No draft opened',
-			state: stageState(currentDraft ? 'active' : 'waiting'),
+			state: currentDraft ? 'active' : 'waiting',
 			action: 'Compilation',
 			station: 'compilation'
 		},
@@ -241,7 +266,7 @@
 				: currentDraft
 					? `${currentDraftHolds} holds · sign-off pending`
 					: 'Waiting for a compilation draft',
-			state: stageState(readyForFinal ? 'done' : currentDraft ? 'blocked' : 'waiting'),
+			state: readyForFinal ? 'done' : currentDraft ? 'blocked' : 'waiting',
 			action: 'Final review',
 			station: 'compilation',
 			finalReview: true
@@ -250,11 +275,13 @@
 			number: '05',
 			label: 'OCME playlist',
 			detail: latestWheel
-				? `Wheel exported ${latestWheel.finalizedAt?.slice(0, 10) ?? 'recently'} · handoff ready`
+				? `Wheel exported ${latestWheel.finalizedAt?.slice(0, 10) ?? 'recently'} · ${
+						wheelRecorded ? 'artifact recorded' : 'artifact evidence pending'
+					}`
 				: readyForFinal
 					? 'Ready to finalize and queue'
 					: 'Blocked until final review is ready',
-			state: stageState(readyForFinal ? 'active' : 'waiting'),
+			state: readyForFinal ? 'active' : 'waiting',
 			action: 'Finalize',
 			station: 'compilation',
 			finalReview: true
@@ -417,7 +444,18 @@
 							</span>
 						</div>
 						{#if latestWheel}
-							<span class="mono">{latestWheel.artifact?.outputPath ?? latestWheel.handoffPath ?? 'artifact recorded'}</span>
+							<span class="mono">{wheelArtifactLabel}</span>
+							{#if latestWheel.artifact?.totalDurationSeconds != null}
+								<span class="mono">
+									{formatDuration(latestWheel.artifact.totalDurationSeconds)}
+									{#if latestWheel.artifact.byteLength != null}
+										· {latestWheel.artifact.byteLength} B
+									{/if}
+								</span>
+							{/if}
+							{#if wheelReviewLabel}
+								<span class="mono">{wheelReviewLabel}</span>
+							{/if}
 						{/if}
 					</div>
 					<div class="activity-row">

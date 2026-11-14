@@ -9,6 +9,7 @@
 		finishingOverlayText,
 		fontCssFamily,
 		normalizeFinishingProfile,
+		keyframeAt,
 		overlayAxisExplicit,
 		clearExplicitPlacement,
 		overlayOpacityAtTime,
@@ -241,10 +242,8 @@
 
 	function addKeyframe(id: string): void {
 		updateOverlay(id, (overlay) => {
-			overlay.keyframes = [
-				...(overlay.keyframes ?? []).filter((keyframe) => keyframe.timeSeconds !== playhead),
-				{ timeSeconds: playhead, x: overlay.x ?? 0.5, y: overlay.y ?? 0.5 }
-			].sort((left, right) => left.timeSeconds - right.timeSeconds);
+			const position = overlayPositionAtTime(overlay, playhead);
+			overlay.keyframes = keyframeAt(overlay.keyframes, position, playhead);
 		});
 	}
 

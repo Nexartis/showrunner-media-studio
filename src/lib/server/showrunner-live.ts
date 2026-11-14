@@ -146,7 +146,7 @@ export function mapLiveCommand(
 				format: content.genre === 'music_video' ? 'music_video' : (content.genre ?? 'music_video'),
 				status: statusFor(assignment),
 				assignedTo: assignment?.assignedTo ?? content.assignedTo ?? null,
-				thumbnailUrl: content.thumbnailUrl ?? '/static/assets/ai-logo-coral.png',
+				thumbnailUrl: content.thumbnailUrl ?? '/assets/ai-logo-coral.png',
 				createdAt: createdAt(content.createdAt)
 			} satisfies ShowrunnerContentItem;
 		});

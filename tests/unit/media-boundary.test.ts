@@ -109,4 +109,17 @@ describe('media containment boundary', () => {
 		const { artifactRoot } = resolveMediaRoots({ MEDIA_STUDIO_ARTIFACT_ROOT: 'relative/path' });
 		expect(artifactRoot.endsWith(join('.media-studio', 'artifacts'))).toBe(true);
 	});
+
+	it('emits an absent configured root as an absolute boundary without touching the disk', () => {
+		const missing = join(sandbox(), 'not-created-yet');
+		const { roots } = resolveMediaRoots({
+			MEDIA_STUDIO_SOURCE_ROOTS_JSON: JSON.stringify([missing])
+		});
+		expect(roots).toContain(resolve(missing));
+	});
+
+	it('keeps the default showrunner-uploads root even when the directory is absent', () => {
+		const { roots } = resolveMediaRoots({});
+		expect(roots).toContain(resolve(process.cwd(), 'showrunner-uploads'));
+	});
 });

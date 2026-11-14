@@ -52,36 +52,61 @@
 		if (toastTimer) clearTimeout(toastTimer);
 	});
 
+	const PREFERENCES_KEY = 'showrunner_studio_prefs';
+
+	function preferencesVerified(expected: Record<string, unknown>, raw: string | null): boolean {
+		if (raw === null) return false;
+		try {
+			const parsed = JSON.parse(raw) as Record<string, unknown>;
+			return Object.entries(expected).every(([key, value]) => parsed[key] === value);
+		} catch {
+			return false;
+		}
+	}
+
 	function saveSettings() {
 		saveStatus = 'saving';
-		if (typeof window !== 'undefined') {
-			const payload = {
-				menuBarIcon,
-				dockShortcut,
-				protocolHandler,
-				globalHotkey,
-				launchOnStartup,
-				videoEncoder,
-				safeGuides,
-				verticalGuide,
-				bottomVignette,
-				loudnessTarget,
-				duckingAmount,
-				sampleRate,
-				registryDomain,
-				splitMode,
-				curatorReservePercent,
-				autoPublishRic,
-				stationBugPos,
-				stationBugHeight
-			};
-			localStorage.setItem('showrunner_studio_prefs', JSON.stringify(payload));
-			window.dispatchEvent(new CustomEvent('showrunner-settings-updated', { detail: payload }));
+		if (typeof window === 'undefined') {
+			saveStatus = 'dirty';
+			return;
 		}
-		setTimeout(() => {
-			saveStatus = 'saved';
-			showToast('✓ Preferences saved & applied to Showrunner Workstation');
-		}, 300);
+		const payload = {
+			menuBarIcon,
+			dockShortcut,
+			protocolHandler,
+			globalHotkey,
+			launchOnStartup,
+			videoEncoder,
+			safeGuides,
+			verticalGuide,
+			bottomVignette,
+			loudnessTarget,
+			duckingAmount,
+			sampleRate,
+			registryDomain,
+			splitMode,
+			curatorReservePercent,
+			autoPublishRic,
+			stationBugPos,
+			stationBugHeight
+		};
+		try {
+			localStorage.setItem(PREFERENCES_KEY, JSON.stringify(payload));
+		} catch {
+			saveStatus = 'dirty';
+			showToast('preferences_save_failed — the browser store rejected the write; nothing changed.');
+			return;
+		}
+		if (!preferencesVerified(payload, localStorage.getItem(PREFERENCES_KEY))) {
+			saveStatus = 'dirty';
+			showToast('preferences_save_unverified — the write could not be read back.');
+			return;
+		}
+		window.dispatchEvent(new CustomEvent('showrunner-settings-updated', { detail: payload }));
+		saveStatus = 'saved';
+		showToast(
+			'✓ Preferences saved to this browser. Native macOS integrations are unavailable in this build.'
+		);
 	}
 
 	function resetDefaults() {
@@ -109,13 +134,15 @@
 	function copyProtocolLink() {
 		if (typeof navigator !== 'undefined' && navigator.clipboard) {
 			navigator.clipboard.writeText('showrunner://compilation');
-			showToast('📋 Protocol deep link copied: showrunner://compilation');
+			showToast(
+				'📋 Copied showrunner://compilation — this build does not register the protocol handler.'
+			);
 		}
 	}
 
 	onMount(() => {
 		if (typeof window !== 'undefined') {
-			const saved = localStorage.getItem('showrunner_studio_prefs');
+			const saved = localStorage.getItem(PREFERENCES_KEY);
 			if (saved) {
 				try {
 					const data = JSON.parse(saved);
@@ -190,8 +217,14 @@
 				</div>
 			</div>
 
+			<p class="card-unavailable" role="note">
+				Native macOS integrations are unavailable in this build: the desktop host exposes no
+				menu-bar, dock, protocol, hotkey, or login-item bridge, so these toggles are disabled and
+				are never applied.
+			</p>
+
 			<div class="options-list">
-				<label class="toggle-row">
+				<label class="toggle-row disabled">
 					<div class="toggle-info">
 						<span class="toggle-label">Show in Mac Menu Bar (Status Extra)</span>
 						<span class="toggle-sub"
@@ -199,20 +232,20 @@
 							summon.</span
 						>
 					</div>
-					<input type="checkbox" bind:checked={menuBarIcon} onchange={saveSettings} />
+					<input type="checkbox" bind:checked={menuBarIcon} disabled />
 				</label>
 
-				<label class="toggle-row">
+				<label class="toggle-row disabled">
 					<div class="toggle-info">
 						<span class="toggle-label">Keep in macOS Dock & App Chooser</span>
 						<span class="toggle-sub"
 							>Shows Showrunner Media Studio in Cmd+Tab and maintains an active icon in the Dock.</span
 						>
 					</div>
-					<input type="checkbox" bind:checked={dockShortcut} onchange={saveSettings} />
+					<input type="checkbox" bind:checked={dockShortcut} disabled />
 				</label>
 
-				<label class="toggle-row">
+				<label class="toggle-row disabled">
 					<div class="toggle-info">
 						<span class="toggle-label"
 							>Register Custom Protocol Handlers (`showrunner://` & `aimvs://`)</span
@@ -222,20 +255,20 @@
 							compilation workflows directly.</span
 						>
 					</div>
-					<input type="checkbox" bind:checked={protocolHandler} onchange={saveSettings} />
+					<input type="checkbox" bind:checked={protocolHandler} disabled />
 				</label>
 
-				<label class="toggle-row">
+				<label class="toggle-row disabled">
 					<div class="toggle-info">
 						<span class="toggle-label">Global Summon Hotkey (`Cmd+Shift+S`)</span>
 						<span class="toggle-sub"
 							>Press Cmd+Shift+S anywhere in macOS to focus the Showrunner Workstation.</span
 						>
 					</div>
-					<input type="checkbox" bind:checked={globalHotkey} onchange={saveSettings} />
+					<input type="checkbox" bind:checked={globalHotkey} disabled />
 				</label>
 
-				<label class="toggle-row">
+				<label class="toggle-row disabled">
 					<div class="toggle-info">
 						<span class="toggle-label">Launch on macOS Startup</span>
 						<span class="toggle-sub"
@@ -243,7 +276,7 @@
 							your Mac.</span
 						>
 					</div>
-					<input type="checkbox" bind:checked={launchOnStartup} onchange={saveSettings} />
+					<input type="checkbox" bind:checked={launchOnStartup} disabled />
 				</label>
 			</div>
 
@@ -254,9 +287,10 @@
 				<button
 					type="button"
 					class="btn-chip"
-					onclick={() => showToast('📌 Dock shortcut refreshed in macOS Launch Services')}
+					disabled
+					title="Unavailable in this build: the desktop host exposes no Dock/Launch Services bridge."
 				>
-					📌 Refresh Dock Icon
+					📌 Refresh Dock Icon (Unavailable)
 				</button>
 				{#if onNavigateStation}
 					<button type="button" class="btn-chip" onclick={() => onNavigateStation('compilation')}>
@@ -376,16 +410,22 @@
 				</label>
 
 				<div class="field-row">
-					<span class="field-label">Station Logo Bug Position</span>
-					<select class="settings-select" bind:value={stationBugPos} onchange={saveSettings}>
+					<label class="field-label" for="station-bug-pos">Station Logo Bug Position</label>
+					<select
+						id="station-bug-pos"
+						class="settings-select"
+						bind:value={stationBugPos}
+						onchange={saveSettings}
+					>
 						<option value="top-right">Top-Right (Standard Broadcast · Default)</option>
 						<option value="top-left">Top-Left</option>
 					</select>
 				</div>
 
 				<div class="field-row">
-					<span class="field-label">Station Bug Render Height (px)</span>
+					<label class="field-label" for="station-bug-height">Station Bug Render Height (px)</label>
 					<input
+						id="station-bug-height"
 						type="number"
 						class="settings-input mono"
 						min="32"
@@ -412,8 +452,13 @@
 
 			<div class="options-list">
 				<div class="field-row">
-					<span class="field-label">Target Loudness Normalization</span>
-					<select class="settings-select" bind:value={loudnessTarget} onchange={saveSettings}>
+					<label class="field-label" for="loudness-target">Target Loudness Normalization</label>
+					<select
+						id="loudness-target"
+						class="settings-select"
+						bind:value={loudnessTarget}
+						onchange={saveSettings}
+					>
 						<option value="-14.0 LUFS">-14.0 LUFS (Online & Streaming Master · Default)</option>
 						<option value="-16.0 LUFS">-16.0 LUFS (Podcast & Mobile Standard)</option>
 						<option value="-23.0 LUFS">-23.0 LUFS (EBU R128 Linear Television Broadcast)</option>
@@ -422,8 +467,15 @@
 				</div>
 
 				<div class="field-row">
-					<span class="field-label">Default Voiceover Ducking Attenuation</span>
-					<select class="settings-select" bind:value={duckingAmount} onchange={saveSettings}>
+					<label class="field-label" for="ducking-amount"
+						>Default Voiceover Ducking Attenuation</label
+					>
+					<select
+						id="ducking-amount"
+						class="settings-select"
+						bind:value={duckingAmount}
+						onchange={saveSettings}
+					>
 						<option value="-14 dB">-14 dB (Balanced Speech Clarity · Recommended)</option>
 						<option value="-18 dB">-18 dB (Aggressive Hip-Hop / Heavy Bass Cut)</option>
 						<option value="-12 dB">-12 dB (Subtle Ambient / Acoustic Ducking)</option>
@@ -431,8 +483,14 @@
 				</div>
 
 				<div class="field-row">
-					<span class="field-label">Audio Sample Rate</span>
-					<input type="text" class="settings-input mono" bind:value={sampleRate} readonly />
+					<label class="field-label" for="audio-sample-rate">Audio Sample Rate</label>
+					<input
+						id="audio-sample-rate"
+						type="text"
+						class="settings-input mono"
+						bind:value={sampleRate}
+						readonly
+					/>
 				</div>
 			</div>
 		</section>
@@ -452,8 +510,9 @@
 
 			<div class="options-list">
 				<div class="field-row">
-					<span class="field-label">OCME Registry Domain</span>
+					<label class="field-label" for="registry-domain">OCME Registry Domain</label>
 					<input
+						id="registry-domain"
 						type="text"
 						class="settings-input mono"
 						bind:value={registryDomain}
@@ -462,8 +521,9 @@
 				</div>
 
 				<div class="field-row">
-					<span class="field-label">Showrunner Curator DID</span>
+					<label class="field-label" for="showrunner-curator-did">Showrunner Curator DID</label>
 					<input
+						id="showrunner-curator-did"
 						type="text"
 						class="settings-input mono"
 						value={showrunnerIdentity?.status === 'resolved'
@@ -474,8 +534,9 @@
 				</div>
 
 				<div class="field-row">
-					<span class="field-label">OCME-Verified Operator</span>
+					<label class="field-label" for="ocme-verified-operator">OCME-Verified Operator</label>
 					<input
+						id="ocme-verified-operator"
 						type="text"
 						class="settings-input mono"
 						value={showrunnerIdentity?.status === 'resolved'
@@ -486,17 +547,25 @@
 				</div>
 
 				<div class="field-row">
-					<span class="field-label">Creator Allocation Mode</span>
-					<select class="settings-input" bind:value={splitMode} onchange={saveSettings}>
+					<label class="field-label" for="creator-allocation-mode">Creator Allocation Mode</label>
+					<select
+						id="creator-allocation-mode"
+						class="settings-input"
+						bind:value={splitMode}
+						onchange={saveSettings}
+					>
 						<option value="pro-rata">Pro-rata by airtime</option>
 						<option value="equal">Equal shares</option>
 					</select>
 				</div>
 
 				<div class="field-row">
-					<span class="field-label">Showrunner Reserve Share (%)</span>
+					<label class="field-label" for="showrunner-reserve-share"
+						>Showrunner Reserve Share (%)</label
+					>
 					<div class="range-row">
 						<input
+							id="showrunner-reserve-share"
 							type="range"
 							min="0"
 							max="30"
@@ -662,6 +731,16 @@
 		gap: 14px;
 	}
 
+	.card-unavailable {
+		margin: 0;
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+		background: var(--color-surface-inset);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
+		padding: 8px 10px;
+	}
+
 	.toggle-row {
 		display: flex;
 		align-items: center;
@@ -670,6 +749,11 @@
 		cursor: pointer;
 		padding: 6px 0;
 		border-bottom: 1px solid var(--color-border-subtle);
+	}
+
+	.toggle-row.disabled {
+		opacity: 0.65;
+		cursor: not-allowed;
 	}
 
 	.toggle-info {
@@ -826,10 +910,15 @@
 		transition: all var(--duration-base) var(--ease-standard);
 	}
 
-	.btn-chip:hover {
+	.btn-chip:hover:not(:disabled) {
 		background: var(--color-surface-overlay);
 		color: var(--color-text-primary);
 		border-color: var(--color-border-strong);
+	}
+
+	.btn-chip:disabled {
+		opacity: 0.6;
+		cursor: not-allowed;
 	}
 
 	.mono {

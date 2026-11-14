@@ -2,6 +2,19 @@
 import { describe, expect, it } from 'vitest';
 import { POST } from '../../src/routes/api/agent/chat/+server';
 
+function localEvent(request: Request) {
+	return {
+		request,
+		url: new URL(request.url),
+		platform: { env: { MEDIA_STUDIO_RUNTIME: 'local', ENVIRONMENT: 'local' } },
+		locals: {
+			user: { isAuthenticated: true, id: 'local-sidecar-operator', roles: ['owner'] },
+			tenantRef: 'local-musicvideoshow',
+			platformServices: { localControlPlane: {} }
+		}
+	} as never;
+}
+
 describe('agent chat route', () => {
 	it('handles broadcast prime directive and returns action', async () => {
 		const request = new Request('http://localhost/api/agent/chat', {
@@ -9,7 +22,7 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'Apply broadcast prime' })
 		});
-		const response = await POST({ request } as any);
+		const response = await POST(localEvent(request));
 		expect(response.status).toBe(200);
 		const data = await response.json();
 		expect(data.ok).toBe(true);
@@ -26,7 +39,7 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'Shuffle clips' })
 		});
-		const response = await POST({ request } as any);
+		const response = await POST(localEvent(request));
 		expect(response.status).toBe(200);
 		const data = await response.json();
 		expect(data.ok).toBe(true);
@@ -39,7 +52,7 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'Set voiceover ducking to -18dB' })
 		});
-		const response = await POST({ request } as any);
+		const response = await POST(localEvent(request));
 		expect(response.status).toBe(200);
 		const data = await response.json();
 		expect(data.ok).toBe(true);
@@ -54,7 +67,7 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'Enable EBU R128 loudness normalization' })
 		});
-		const response = await POST({ request } as any);
+		const response = await POST(localEvent(request));
 		expect(response.status).toBe(200);
 		const data = await response.json();
 		expect(data.ok).toBe(true);
@@ -68,7 +81,7 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'Set circlecrop transitions' })
 		});
-		const response = await POST({ request } as any);
+		const response = await POST(localEvent(request));
 		expect(response.status).toBe(200);
 		const data = await response.json();
 		expect(data.ok).toBe(true);
@@ -82,7 +95,7 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'Select clip 3' })
 		});
-		const response = await POST({ request } as any);
+		const response = await POST(localEvent(request));
 		expect(response.status).toBe(200);
 		const data = await response.json();
 		expect(data.ok).toBe(true);
@@ -96,7 +109,7 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'Toggle 9:16 vertical shorts guide' })
 		});
-		const response = await POST({ request } as any);
+		const response = await POST(localEvent(request));
 		expect(response.status).toBe(200);
 		const data = await response.json();
 		expect(data.ok).toBe(true);
@@ -109,7 +122,7 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'play' })
 		});
-		const resPlay = await POST({ request: requestPlay } as any);
+		const resPlay = await POST(localEvent(requestPlay));
 		const dataPlay = await resPlay.json();
 		expect(dataPlay.action?.type).toBe('playback_play');
 
@@ -118,7 +131,7 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'pause' })
 		});
-		const resPause = await POST({ request: requestPause } as any);
+		const resPause = await POST(localEvent(requestPause));
 		const dataPause = await resPause.json();
 		expect(dataPause.action?.type).toBe('playback_pause');
 
@@ -127,7 +140,7 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'rewind to beginning' })
 		});
-		const resRewind = await POST({ request: requestRewind } as any);
+		const resRewind = await POST(localEvent(requestRewind));
 		const dataRewind = await resRewind.json();
 		expect(dataRewind.action?.type).toBe('playback_seek');
 		expect(dataRewind.action?.payload?.time).toBe(0);
@@ -139,7 +152,7 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'Render master now via ProRes' })
 		});
-		const response = await POST({ request } as any);
+		const response = await POST(localEvent(request));
 		expect(response.status).toBe(200);
 		const data = await response.json();
 		expect(data.ok).toBe(true);
@@ -153,7 +166,7 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'Hello, what can you do?' })
 		});
-		const response = await POST({ request } as any);
+		const response = await POST(localEvent(request));
 		expect(response.status).toBe(200);
 		const data = await response.json();
 		expect(data.ok).toBe(true);
@@ -167,7 +180,7 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'Run 1-click package in broadcast prime mode' })
 		});
-		const response = await POST({ request } as any);
+		const response = await POST(localEvent(request));
 		expect(response.status).toBe(200);
 		expect(response.headers.get('x-kym-agent-id')).toBe('kym:agent:aimvs-showrunner-director:v1');
 		expect(response.headers.get('x-kym-agent-role')).toBe('showrunner_master_director');
@@ -188,7 +201,7 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'Auto-distribute workload across team' })
 		});
-		const resTeam = await POST({ request: reqTeam } as any);
+		const resTeam = await POST(localEvent(reqTeam));
 		const dataTeam = await resTeam.json();
 		expect(dataTeam.ok).toBe(true);
 		expect(dataTeam.action?.type).toBe('showrunner_team_distribute');
@@ -199,7 +212,7 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'Rebalance split sheets' })
 		});
-		const resSplits = await POST({ request: reqSplits } as any);
+		const resSplits = await POST(localEvent(reqSplits));
 		const dataSplits = await resSplits.json();
 		expect(dataSplits.ok).toBe(true);
 		expect(dataSplits.action?.type).toBe('showrunner_compute_splitsheet');
@@ -211,7 +224,7 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'Open branding review labels' })
 		});
-		const response = await POST({ request } as any);
+		const response = await POST(localEvent(request));
 		expect(response.status).toBe(200);
 		const data = await response.json();
 		expect(data.ok).toBe(true);
@@ -229,7 +242,7 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'Open clip studio generator' })
 		});
-		const response = await POST({ request } as any);
+		const response = await POST(localEvent(request));
 		expect(response.status).toBe(200);
 		const data = await response.json();
 		expect(data.ok).toBe(true);
@@ -243,7 +256,7 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'Open submissions portal' })
 		});
-		const response = await POST({ request } as any);
+		const response = await POST(localEvent(request));
 		expect(response.status).toBe(200);
 		const data = await response.json();
 		expect(data.ok).toBe(true);
@@ -257,7 +270,7 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'Reframe aspect ratio to vertical 9:16' })
 		});
-		const response = await POST({ request } as any);
+		const response = await POST(localEvent(request));
 		expect(response.status).toBe(200);
 		const data = await response.json();
 		expect(data.ok).toBe(true);
@@ -271,10 +284,52 @@ describe('agent chat route', () => {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ message: 'Toggle premiere badge on this clip' })
 		});
-		const response = await POST({ request } as any);
+		const response = await POST(localEvent(request));
 		expect(response.status).toBe(200);
 		const data = await response.json();
 		expect(data.ok).toBe(true);
 		expect(data.action?.type).toBe('toggle_premiere_badge');
+	});
+});
+
+describe('agent chat request validation', () => {
+	it('refuses a non-string message with a classified 400', async () => {
+		const request = new Request('http://localhost/api/agent/chat', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ message: 123 })
+		});
+		const response = await POST(localEvent(request));
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({ ok: false, error: 'chat_request_invalid' });
+	});
+
+	it('refuses malformed JSON without leaking internals', async () => {
+		const request = new Request('http://localhost/api/agent/chat', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: '{not json'
+		});
+		const response = await POST(localEvent(request));
+		expect(response.status).toBe(400);
+		const data = await response.json();
+		expect(data).toMatchObject({ ok: false, error: 'chat_request_invalid' });
+		expect(JSON.stringify(data)).not.toContain('Unexpected');
+	});
+
+	it('refuses a non-local caller before parsing the body', async () => {
+		const request = new Request('https://studio.example/api/agent/chat', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ message: 'hi' })
+		});
+		const response = await POST({
+			request,
+			url: new URL(request.url),
+			platform: { env: { MEDIA_STUDIO_RUNTIME: 'cloudflare' } },
+			locals: {}
+		} as never);
+		expect(response.status).toBe(503);
+		expect(await response.json()).toMatchObject({ ok: false, error_class: 'local_sqlite_unavailable' });
 	});
 });

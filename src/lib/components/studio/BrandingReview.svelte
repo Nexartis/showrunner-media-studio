@@ -4,6 +4,7 @@
 	import { SvelteSet } from 'svelte/reactivity';
 	import { Button } from '$lib/components/ui';
 	import type { BrandingReviewItem, RebrandJob } from '$lib/server/branding-service';
+	import { formatDuration } from '$lib/studio/shared';
 
 	interface Props {
 		embedded?: boolean;
@@ -49,9 +50,29 @@
 	let researchSha = $state('');
 	let researchLinks = $state<Record<string, string>>({});
 	let job = $state<RebrandJob | null>(null);
-	let jobTimer: ReturnType<typeof setInterval> | null = null;
+	let jobTimer: ReturnType<typeof setTimeout> | null = null;
 	let toast = $state('');
 	let toastTimer: ReturnType<typeof setTimeout> | null = null;
+	let baseline = $state<Record<string, string>>({});
+
+	function editableSignature(item: BrandingReviewItem): string {
+		return JSON.stringify([
+			item.label.title,
+			item.label.artist,
+			item.label.handle,
+			item.label.platform,
+			item.label.template,
+			item.decision,
+			item.note,
+			item.reviewerName
+		]);
+	}
+
+	function rememberBaseline(rows: BrandingReviewItem[]): void {
+		baseline = Object.fromEntries(
+			rows.map((item) => [item.sourceSha256, editableSignature(item)])
+		);
+	}
 
 	const visible = $derived.by(() => {
 		const needle = search.trim().toLowerCase();
@@ -78,12 +99,15 @@
 		).length
 	);
 	const ready = $derived(realItems.length > 0 && readyCount === realItems.length);
+	const dirtyRows = $derived(
+		items.filter((item) => baseline[item.sourceSha256] !== editableSignature(item))
+	);
 
 	onMount(() => {
 		void load();
 	});
 	onDestroy(() => {
-		if (jobTimer) clearInterval(jobTimer);
+		if (jobTimer) clearTimeout(jobTimer);
 		if (toastTimer) clearTimeout(toastTimer);
 	});
 
@@ -94,6 +118,10 @@
 	}
 
 	async function load(): Promise<void> {
+		if (dirtyRows.length > 0) {
+			error = 'unsaved_label_edits: save or discard your edits before reloading the intake.';
+			return;
+		}
 		loading = true;
 		error = '';
 		try {
@@ -104,6 +132,7 @@
 			root = data.root;
 			manifestPath = data.manifestPath;
 			summary = data.summary;
+			rememberBaseline(items);
 			if (!selectedSha && items[0]) selectedSha = items[0].sourceSha256;
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : String(cause);
@@ -159,11 +188,14 @@
 			});
 			const data = await response.json();
 			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Label save refused');
-			items = items.map((row) =>
+			const nextItems = items.map((row) =>
 				row.sourceSha256 === item.sourceSha256
 					? { ...row, saved: true, decision: data.saved.decision, updatedAt: data.saved.updatedAt }
 					: row
 			);
+			items = nextItems;
+			const savedRow = nextItems.find((row) => row.sourceSha256 === item.sourceSha256);
+			if (savedRow) baseline = { ...baseline, [item.sourceSha256]: editableSignature(savedRow) };
 			showToast('Label saved.');
 			return true;
 		} catch (cause) {
@@ -181,6 +213,10 @@
 	}
 
 	async function validateMany(shas?: string[]): Promise<void> {
+		if (dirtyRows.length > 0) {
+			error = 'unsaved_label_edits: save or discard your edits before validating.';
+			return;
+		}
 		validating = true;
 		error = '';
 		try {
@@ -193,6 +229,7 @@
 			if (!response.ok || !data.ok) throw new Error(data.message ?? 'SIGNAL validation failed');
 			items = data.items;
 			summary = data.summary;
+			rememberBaseline(items);
 			showToast('SIGNAL research validation refreshed.');
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : String(cause);
@@ -237,19 +274,20 @@
 	async function approveValidated(): Promise<void> {
 		validating = true;
 		try {
-			let approved = 0;
+			const alreadyApproved = realItems.filter((item) => item.decision === 'approved').length;
+			let approvedNow = 0;
 			let failed = 0;
 			for (const item of realItems) {
 				if (item.decision === 'approved') continue;
 				if (!['verified', 'needs_review'].includes(item.researchStatus)) continue;
 				setDecision(item, 'approved');
-				if (await saveItem({ ...item, decision: 'approved' }, 'approved')) approved += 1;
+				if (await saveItem({ ...item, decision: 'approved' }, 'approved')) approvedNow += 1;
 				else failed += 1;
 			}
 			showToast(
 				failed
-					? `Approved ${approved} labels; ${failed} failed — review the error and retry.`
-					: `Approved ${approved} validated labels.`
+					? `${alreadyApproved} already approved / ${approvedNow} approved now; ${failed} failed — review the error and retry.`
+					: `${alreadyApproved} already approved / ${approvedNow} approved now.`
 			);
 		} finally {
 			validating = false;
@@ -275,38 +313,35 @@
 	}
 
 	function pollJob(): void {
-		if (jobTimer) clearInterval(jobTimer);
-		jobTimer = setInterval(async () => {
-			if (!job?.id) return;
+		if (jobTimer) clearTimeout(jobTimer);
+		const activeId = job?.id;
+		if (!activeId) return;
+		const schedule = () => {
+			jobTimer = setTimeout(tick, 2000);
+		};
+		const tick = async () => {
+			if (job?.id !== activeId) return;
+			let keepPolling = true;
 			try {
-				const response = await fetch(`/api/branding/jobs/${encodeURIComponent(job.id)}`);
+				const response = await fetch(`/api/branding/jobs/${encodeURIComponent(activeId)}`);
 				const data = await response.json();
-				if (data.ok) {
+				if (data.ok && data.job && job?.id === activeId) {
 					job = data.job;
-					if (job?.status !== 'running') {
-						if (jobTimer) {
-							clearInterval(jobTimer);
-							jobTimer = null;
-						}
-					}
+					keepPolling = data.job.status === 'running';
 				}
 			} catch {
 				// Keep the last durable job evidence; the next poll retries.
 			}
-		}, 2000);
+			if (keepPolling && job?.id === activeId) schedule();
+			else jobTimer = null;
+		};
+		schedule();
 	}
 
 	function openDossier(item: BrandingReviewItem): void {
 		if (item.research?.dossier?.href) {
 			window.open(item.research.dossier.href, '_blank', 'noopener,noreferrer');
 		}
-	}
-
-	function formatDuration(seconds: number | null): string {
-		if (!seconds) return '—';
-		const mins = Math.floor(seconds / 60);
-		const secs = Math.round(seconds % 60);
-		return `${mins}:${String(secs).padStart(2, '0')}`;
 	}
 
 	function statusClass(status: string): string {

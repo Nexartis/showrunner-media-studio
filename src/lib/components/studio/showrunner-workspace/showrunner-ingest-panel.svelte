@@ -1,12 +1,6 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
-	type IngestAnalysisResult = {
-		resolution: string;
-		fps: number;
-		audioSampleRate: number;
-		broadcastReady: boolean;
-		issues: string[];
-	};
+	type IngestNotice = { code: string; message: string };
 
 	interface Props {
 		ingestTitle: string;
@@ -14,8 +8,8 @@
 		ingestCreatorEmail: string;
 		ingestCreatorDid: string;
 		ingestGenre: string;
-		ingestAnalyzing: boolean;
-		ingestAnalysisResult: IngestAnalysisResult | null;
+		ingestAnalysisNotice: IngestNotice | null;
+		intakeNotice: IngestNotice | null;
 		onAnalyze: () => void;
 		onFinalize: () => void;
 	}
@@ -26,8 +20,8 @@
 		ingestCreatorEmail = $bindable(''),
 		ingestCreatorDid = $bindable(''),
 		ingestGenre = $bindable('Cyberpunk / Synthwave'),
-		ingestAnalyzing,
-		ingestAnalysisResult,
+		ingestAnalysisNotice,
+		intakeNotice,
 		onAnalyze,
 		onFinalize
 	}: Props = $props();
@@ -37,8 +31,8 @@
 	<div class="panel-header-row">
 		<h2 class="panel-heading">Intake & Video Analysis Workstation</h2>
 		<span class="panel-subheading">
-			Admit source assets directly into content-addressed local custody with broadcast standard
-			validation.
+			Declare source metadata for the local intake workflow. Technical QC and durable admission
+			require the local intake API; this build neither measures nor persists a submission.
 		</span>
 	</div>
 
@@ -100,57 +94,43 @@
 				<button
 					type="button"
 					class="btn-flow-primary"
-					disabled={ingestAnalyzing || !ingestTitle.trim() || !ingestArtist.trim()}
+					disabled={!ingestTitle.trim() || !ingestArtist.trim()}
 					onclick={onAnalyze}
 				>
-					{ingestAnalyzing ? 'Analyzing via ffprobe…' : '🔍 Analyze Technical Quality'}
+					🔍 Analyze Technical Quality
 				</button>
-				{#if ingestAnalysisResult}
-					<button
-						type="button"
-						class="btn-flow-secondary green"
-						disabled={!ingestCreatorEmail.trim().includes('@') ||
-							!ingestCreatorDid.trim().startsWith('did:')}
-						onclick={onFinalize}
-					>
-						✓ Admit into Showrunner Library
-					</button>
-				{/if}
+				<button
+					type="button"
+					class="btn-flow-secondary green"
+					disabled={!ingestCreatorEmail.trim().includes('@') ||
+						!ingestCreatorDid.trim().startsWith('did:')}
+					onclick={onFinalize}
+				>
+					✓ Admit into Showrunner Library
+				</button>
 			</div>
+
+			{#if intakeNotice}
+				<div class="ingest-notice" role="alert">
+					<span class="ingest-notice-code mono">{intakeNotice.code}</span>
+					<p>{intakeNotice.message}</p>
+				</div>
+			{/if}
 		</div>
 
 		<div class="ingest-analysis-card">
 			<h3 class="card-subtitle">Quality & Broadcast Compliance</h3>
-			{#if ingestAnalysisResult}
-				<div class="analysis-results">
-					<div class="result-row">
-						<span class="res-label">Video Format:</span>
-						<span class="res-val green">{ingestAnalysisResult.resolution}</span>
-					</div>
-					<div class="result-row">
-						<span class="res-label">Framerate:</span>
-						<span class="res-val green">{ingestAnalysisResult.fps} fps (Cine standard)</span>
-					</div>
-					<div class="result-row">
-						<span class="res-label">Audio Sample Rate:</span>
-						<span class="res-val green"
-							>{ingestAnalysisResult.audioSampleRate} Hz (Broadcast Grade)</span
-						>
-					</div>
-					<div class="result-row">
-						<span class="res-label">Broadcast Compliance:</span>
-						<span class="status-pill green">PASS - AIR READY</span>
-					</div>
-					<div class="result-row">
-						<span class="res-label">Split Sheet Generation:</span>
-						<span class="res-val cyan">Locked pending OCME identity verification</span>
-					</div>
+			{#if ingestAnalysisNotice}
+				<div class="analysis-unavailable" role="alert">
+					<span class="analysis-unavailable-code mono">{ingestAnalysisNotice.code}</span>
+					<p>{ingestAnalysisNotice.message}</p>
 				</div>
 			{:else}
 				<div class="empty-analysis-state">
 					<span class="empty-icon">📹</span>
 					<p>
-						Fill out the source metadata and click "Analyze Technical Quality" to verify compliance.
+						No technical measurements have been taken. This build has no probe service, so it will
+						never present invented resolution, framerate, or loudness results.
 					</p>
 				</div>
 			{/if}
@@ -219,48 +199,29 @@
 		margin-top: 10px;
 	}
 
-	.analysis-results {
+	.analysis-unavailable,
+	.ingest-notice {
 		display: flex;
 		flex-direction: column;
-		gap: 10px;
-		background: var(--color-surface-inset);
-		padding: 12px;
+		gap: 6px;
+		background: var(--color-status-warn-soft);
+		border: 1px solid var(--color-status-warn-border);
 		border-radius: 6px;
+		padding: 12px;
 	}
 
-	.result-row {
-		display: flex;
-		justify-content: space-between;
+	.analysis-unavailable p,
+	.ingest-notice p {
+		margin: 0;
 		font-size: 12px;
-		border-bottom: 1px solid var(--color-surface-raised);
-		padding-bottom: 6px;
+		color: var(--color-text-secondary);
 	}
 
-	.res-label {
-		color: var(--color-text-muted);
-	}
-
-	.res-val {
-		font-weight: 600;
-	}
-
-	.res-val.green {
-		color: var(--color-status-ok);
-	}
-	.res-val.cyan {
-		color: var(--color-accent-interactive);
-	}
-
-	.status-pill {
+	.analysis-unavailable-code,
+	.ingest-notice-code {
 		font-size: 11px;
-		font-weight: 600;
-		padding: 3px 8px;
-		border-radius: 4px;
-	}
-
-	.status-pill.green {
-		background: rgba(16, 185, 129, 0.15);
-		color: var(--color-status-ok);
+		font-weight: 700;
+		color: var(--color-status-warn);
 	}
 
 	.empty-analysis-state {
@@ -269,7 +230,7 @@
 		align-items: center;
 		justify-content: center;
 		height: 180px;
-		color: var(--color-text-faint);
+		color: var(--color-text-muted);
 		text-align: center;
 		gap: 8px;
 	}

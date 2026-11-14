@@ -3,6 +3,19 @@ import { describe, expect, it } from 'vitest';
 import { readDirectorReply } from '../../src/lib/agent/client';
 import { POST } from '../../src/routes/api/agent/chat/+server';
 
+function localEvent(request: Request) {
+	return {
+		request,
+		url: new URL(request.url),
+		platform: { env: { MEDIA_STUDIO_RUNTIME: 'local', ENVIRONMENT: 'local' } },
+		locals: {
+			user: { isAuthenticated: true, id: 'local-sidecar-operator', roles: ['owner'] },
+			tenantRef: 'local-musicvideoshow',
+			platformServices: { localControlPlane: {} }
+		}
+	} as never;
+}
+
 describe('Director client boundary', () => {
 	it.each([400, 401, 409, 500])(
 		'rejects HTTP %s even with a success-shaped action',
@@ -65,7 +78,7 @@ describe('Director client boundary', () => {
 			method: 'POST',
 			body: JSON.stringify({ message })
 		});
-		const reply = await readDirectorReply(await POST({ request } as never));
+		const reply = await readDirectorReply(await POST(localEvent(request)));
 		expect(reply.ok).toBe(true);
 	});
 });

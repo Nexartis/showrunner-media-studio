@@ -1,9 +1,33 @@
+import { spawnSync } from 'node:child_process';
 import { env } from '$env/dynamic/private';
 import { apiOk } from '$lib/server/api-response';
 import { resolveSourceVersion } from '$lib/server/source-version';
 import type { RequestHandler } from './$types';
 
 const SERVICE = 'musicvideoshow-media-studio';
+
+/**
+ * Encoder support changes at most with the binary, so one probe is cached for
+ * the process. `spawnSync` is bounded: a missing or hung ffmpeg must report
+ * `unknown`, never block the health route.
+ */
+let videoToolboxSupport: boolean | null = null;
+
+function probeVideoToolbox(): boolean {
+	if (videoToolboxSupport !== null) return videoToolboxSupport;
+	try {
+		const ffmpeg = process.env.MEDIA_STUDIO_FFMPEG_PATH ?? 'ffmpeg';
+		const result = spawnSync(ffmpeg, ['-hide_banner', '-encoders'], {
+			encoding: 'utf8',
+			timeout: 1500
+		});
+		videoToolboxSupport =
+			result.status === 0 && /\bh264_videotoolbox\b/u.test(result.stdout ?? '');
+	} catch {
+		videoToolboxSupport = false;
+	}
+	return videoToolboxSupport;
+}
 
 /**
  * Host platform + encoder capability.
@@ -29,7 +53,10 @@ function resolveCapabilities(runtime: Record<string, unknown>): {
 	const platform = process.platform;
 	return {
 		platform,
-		hardwareAcceleration: platform === 'darwin' ? 'videotoolbox' : 'software'
+		// A darwin host name is not evidence that VideoToolbox is compiled into
+		// the FFmpeg on PATH. Only the encoder probe may claim it.
+		hardwareAcceleration:
+			platform === 'darwin' ? (probeVideoToolbox() ? 'videotoolbox' : 'unknown') : 'software'
 	};
 }
 

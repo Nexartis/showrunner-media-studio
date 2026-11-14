@@ -332,6 +332,7 @@
 								{index + 1} · {clip.title} → {localClips[index + 1]?.title}
 							</span>
 							<select
+								aria-label={`Transition after ${clip.title}`}
 								value={clip.transitionToNext?.type ?? 'dissolve'}
 								onchange={(event) => updateTransition(index, { type: event.currentTarget.value })}
 							>
@@ -343,6 +344,7 @@
 								<span>seconds</span>
 								<input
 									type="number"
+									aria-label={`Transition duration after ${clip.title} in seconds`}
 									min="0.1"
 									max="10"
 									step="0.05"

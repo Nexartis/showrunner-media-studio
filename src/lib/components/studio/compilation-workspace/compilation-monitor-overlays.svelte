@@ -64,10 +64,10 @@
 		tabindex="0"
 		aria-label="Click to toggle station bug position"
 		onkeydown={(e) => {
-			if (e.key === 'Enter') {
-				e.stopPropagation();
-				stationBugPosition = stationBugPosition === 'top-right' ? 'top-left' : 'top-right';
-			}
+			if (e.key !== 'Enter' && e.key !== ' ') return;
+			e.preventDefault();
+			e.stopPropagation();
+			stationBugPosition = stationBugPosition === 'top-right' ? 'top-left' : 'top-right';
 		}}
 	>
 		<span class="bug-symbol">ai™</span>
@@ -88,10 +88,10 @@
 		tabindex="0"
 		aria-label="Click to edit typography"
 		onkeydown={(e) => {
-			if (e.key === 'Enter') {
-				e.stopPropagation();
-				onSelectLayer('V3');
-			}
+			if (e.key !== 'Enter' && e.key !== ' ') return;
+			e.preventDefault();
+			e.stopPropagation();
+			onSelectLayer('V3');
 		}}
 	>
 		{#if activeClip.clip.isPremiere}
@@ -158,6 +158,12 @@
 		background: rgba(255, 255, 255, 0.1);
 	}
 
+	.station-bug:focus-visible {
+		outline: 2px solid var(--color-accent-interactive);
+		outline-offset: 2px;
+		background: rgba(255, 255, 255, 0.1);
+	}
+
 	.station-bug.top-right {
 		top: 20px;
 		right: 28px;
@@ -197,6 +203,12 @@
 	}
 
 	.lower-third-overlay:hover {
+		background: rgba(0, 0, 0, 0.4);
+	}
+
+	.lower-third-overlay:focus-visible {
+		outline: 2px solid var(--color-accent-interactive);
+		outline-offset: 2px;
 		background: rgba(0, 0, 0, 0.4);
 	}
 

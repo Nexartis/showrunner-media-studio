@@ -5,6 +5,19 @@ import type {
 	ShowrunnerDownloadQueueItem
 } from './contracts';
 
+/**
+ * Preview fixtures only. These records are never custody or QC evidence: the
+ * workspace banner labels them as preview data, and nothing here is measured.
+ *
+ * Preview URLs must be GET-served by the range-capable stream route; the intake
+ * upload route is POST-only and would answer 405 to a <video> element.
+ */
+const PREVIEW_STREAM_ROUTE = '/api/compilation/stream';
+
+function previewStreamUrl(sourceFilePath: string): string {
+	return `${PREVIEW_STREAM_ROUTE}?path=${encodeURIComponent(sourceFilePath)}`;
+}
+
 export const INITIAL_TEAM_MEMBERS: ShowrunnerTeamMember[] = [
 	{
 		id: 'tm-1',
@@ -53,8 +66,10 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 		format: 'music_video',
 		status: 'approved',
 		assignedTo: 'tm-1',
-		thumbnailUrl: '/static/assets/ai-logo-coral.png',
-		previewUrl: '/api/local/intake/source/stream?path=variations/variation-1-exact-match-zarthion.mp4',
+		thumbnailUrl: '/assets/ai-logo-coral.png',
+		previewUrl: previewStreamUrl(
+			'.media-studio/intake/variations/variation-1-exact-match-zarthion.mp4'
+		),
 		sourceFilePath: '.media-studio/intake/variations/variation-1-exact-match-zarthion.mp4',
 		splitSheet: {
 			allocations: [
@@ -88,8 +103,10 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 		format: 'music_video',
 		status: 'approved',
 		assignedTo: 'tm-2',
-		thumbnailUrl: '/static/assets/ai-logo-coral.png',
-		previewUrl: '/api/local/intake/source/stream?path=variations/variation-2-clarity-two-tone-drippy.mp4',
+		thumbnailUrl: '/assets/ai-logo-coral.png',
+		previewUrl: previewStreamUrl(
+			'.media-studio/intake/variations/variation-2-clarity-two-tone-drippy.mp4'
+		),
 		sourceFilePath: '.media-studio/intake/variations/variation-2-clarity-two-tone-drippy.mp4',
 		splitSheet: {
 			allocations: [
@@ -105,8 +122,10 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 		createdAt: '2026-09-17T03:30:00.000Z'
 	},
 	{
-		contentDid: 'did:webvh:scid003saints:prod.ocmeregistry.com:content:i-dont-know-if-im-coming-or-going',
-		mediaDid: 'did:webvh:scid003saints:prod.ocmeregistry.com:media:i-dont-know-if-im-coming-or-going',
+		contentDid:
+			'did:webvh:scid003saints:prod.ocmeregistry.com:content:i-dont-know-if-im-coming-or-going',
+		mediaDid:
+			'did:webvh:scid003saints:prod.ocmeregistry.com:media:i-dont-know-if-im-coming-or-going',
 		title: "I Don't Know If I'm Coming Or Going",
 		creatorName: 'Saints Of The Sage',
 		creatorEmail: 'sage@saintsofthesage.band',
@@ -116,8 +135,10 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 		format: 'music_video',
 		status: 'pending_review',
 		assignedTo: 'tm-3',
-		thumbnailUrl: '/static/assets/ai-logo-coral.png',
-		previewUrl: '/api/local/intake/source/stream?path=variations/variation-3-soft-vignette-saints.mp4',
+		thumbnailUrl: '/assets/ai-logo-coral.png',
+		previewUrl: previewStreamUrl(
+			'.media-studio/intake/variations/variation-3-soft-vignette-saints.mp4'
+		),
 		sourceFilePath: '.media-studio/intake/variations/variation-3-soft-vignette-saints.mp4',
 		splitSheet: {
 			allocations: [
@@ -151,8 +172,10 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 		format: 'music_video',
 		status: 'approved',
 		assignedTo: 'tm-2',
-		thumbnailUrl: '/static/assets/ai-logo-coral.png',
-		previewUrl: '/api/local/intake/source/stream?path=variations/variation-4-studio-metadata-horizon.mp4',
+		thumbnailUrl: '/assets/ai-logo-coral.png',
+		previewUrl: previewStreamUrl(
+			'.media-studio/intake/variations/variation-4-studio-metadata-horizon.mp4'
+		),
 		sourceFilePath: '.media-studio/intake/variations/variation-4-studio-metadata-horizon.mp4',
 		splitSheet: {
 			allocations: [
@@ -179,8 +202,10 @@ export const INITIAL_SHOWRUNNER_CONTENT: ShowrunnerContentItem[] = [
 		format: 'music_video',
 		status: 'pending_review',
 		assignedTo: null,
-		thumbnailUrl: '/static/assets/ai-logo-coral.png',
-		previewUrl: '/api/local/intake/source/stream?path=variations/variation-5-broadcast-dynamic-revolting.mp4',
+		thumbnailUrl: '/assets/ai-logo-coral.png',
+		previewUrl: previewStreamUrl(
+			'.media-studio/intake/variations/variation-5-broadcast-dynamic-revolting.mp4'
+		),
 		sourceFilePath: '.media-studio/intake/variations/variation-5-broadcast-dynamic-revolting.mp4',
 		splitSheet: {
 			allocations: [
@@ -212,10 +237,8 @@ export const INITIAL_DOWNLOAD_QUEUE: ShowrunnerDownloadQueueItem[] = [
 		title: 'The Explorer Of Zarthion',
 		creatorName: 'Paradox',
 		kind: 'original',
-		status: 'completed',
-		progressPercent: 100,
-		localPath: '.media-studio/downloads/the-explorer-of-zarthion.mp4',
-		byteLength: 28419200
+		status: 'pending',
+		progressPercent: 0
 	},
 	{
 		id: 'dl-2',
@@ -224,9 +247,7 @@ export const INITIAL_DOWNLOAD_QUEUE: ShowrunnerDownloadQueueItem[] = [
 		title: 'Drippy',
 		creatorName: 'NahPlaya',
 		kind: 'branded',
-		status: 'completed',
-		progressPercent: 100,
-		localPath: '.media-studio/downloads/drippy.mp4',
-		byteLength: 21950400
+		status: 'pending',
+		progressPercent: 0
 	}
 ];
