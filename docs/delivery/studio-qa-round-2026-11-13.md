@@ -141,3 +141,19 @@ axe station sweep                  9 desktop + 3 mobile, 0 violations, 0 overflo
 
 Screenshots: `_WORKSPACE-DOCS/qa-sweep-*-desktop.png`, `qa-sweep-*-mobile.png`,
 `qa-home-2026-11-13.png`, `qa-compilation-2026-11-13.png`.
+
+## Post-fix regression found by running the shipped harnesses
+
+Both real-render harnesses were re-run end to end after the containment fixes:
+
+- `pnpm run test:mcp:flow` failed with `media_source_outside_roots` for its own
+  fixture directory: `scripts/test-mcp-compilation-flow.mjs` built the MCP
+  application without `sourceRoots`/`artifactRoot`, so it had only been passing
+  because `safeSourcePath` was a no-op. Wiring the boundary fixed the harness
+  and it now completes a **32.0 s 1920×1080 h264/aac master** through the real
+  renderer.
+- `scripts/run-showrunner-automation.mjs` had the same omission; wired and
+  re-run, producing a verified **1080×1920 (9:16) master** with SHA-256.
+
+Both are proof that the render path works with a real ffmpeg, which the mocked
+e2e cannot show.

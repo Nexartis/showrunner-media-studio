@@ -120,6 +120,8 @@ const app = createMediaStudioMcpApplication({
 	store,
 	sourceSha: 'aa24b4c9094234d7265feede816d447d8e42081c',
 	tenantRef: 'musicvideoshow',
+	artifactRoot: artifactDir,
+	sourceRoots,
 	showrunnerContent: fixtureShowrunnerContent,
 	showrunnerIdentity,
 	renderPort: renderer
