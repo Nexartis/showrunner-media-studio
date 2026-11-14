@@ -39,7 +39,11 @@ test('legacy routes resolve to the canonical station URLs', async ({ page }) => 
 	await expect(
 		page.getByRole('combobox', { name: 'Saved compilation draft', exact: true })
 	).toBeVisible();
-	await expect(page.locator('.monitor-screen')).toBeVisible();
+	// The station must mount whether or not a draft exists in this environment:
+	// CI starts with an empty control-plane database, a developer desk may not.
+	await expect(
+		page.locator('.monitor-screen, [aria-label="No compilation draft"]').first()
+	).toBeVisible();
 });
 
 test('command palette searches and opens a station', async ({ page }) => {
