@@ -53,9 +53,11 @@ interface ManifestEntry {
 	template?: string;
 }
 
-
 function hashCachePath(): string {
-	return process.env.MEDIA_STUDIO_BRANDING_HASH_CACHE ?? resolve(process.cwd(), '.media-studio/branding-hashes.json');
+	return (
+		process.env.MEDIA_STUDIO_BRANDING_HASH_CACHE ??
+		resolve(process.cwd(), '.media-studio/branding-hashes.json')
+	);
 }
 
 function loadHashCache(): Record<string, HashCacheEntry> {
@@ -76,9 +78,19 @@ function saveHashCache(cache: Record<string, HashCacheEntry>): void {
 	renameSync(temp, path);
 }
 
-function contentSha(filePath: string, size: number, mtimeMs: number, cache: Record<string, HashCacheEntry>): string {
+function contentSha(
+	filePath: string,
+	size: number,
+	mtimeMs: number,
+	cache: Record<string, HashCacheEntry>
+): string {
 	const cached = cache[filePath];
-	if (cached && cached.size === size && cached.mtimeMs === mtimeMs && /^[a-f0-9]{64}$/.test(cached.sha256)) {
+	if (
+		cached &&
+		cached.size === size &&
+		cached.mtimeMs === mtimeMs &&
+		/^[a-f0-9]{64}$/.test(cached.sha256)
+	) {
 		return cached.sha256;
 	}
 	const sha256 = createHash('sha256').update(readFileSync(filePath)).digest('hex');
@@ -107,7 +119,11 @@ function loadManifest(root: string): {
 	if (!path) return { path, byName, byPath };
 	try {
 		const parsed = JSON.parse(readFileSync(path, 'utf8'));
-		const entries = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.entries) ? parsed.entries : [];
+		const entries = Array.isArray(parsed)
+			? parsed
+			: Array.isArray(parsed?.entries)
+				? parsed.entries
+				: [];
 		for (const entry of entries as ManifestEntry[]) {
 			if (!entry || typeof entry.source !== 'string') continue;
 			byPath.set(entry.source, entry);
@@ -179,13 +195,39 @@ function labelFor(
 	return inferLabel(fileName);
 }
 
-function probe(filePath: string): {
+interface ProbeResult {
 	durationSeconds: number | null;
 	width: number | null;
 	height: number | null;
 	codec: string | null;
 	error: string | null;
-} {
+}
+
+interface ProbeCacheEntry extends ProbeResult {
+	size: number;
+	mtimeMs: number;
+}
+
+const MAX_PROBE_CACHE_ENTRIES = 500;
+const probeCache = new Map<string, ProbeCacheEntry>();
+
+export function clearBrandingProbeCache(): void {
+	probeCache.clear();
+}
+
+function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
+	const cached = probeCache.get(filePath);
+	if (cached && cached.size === size && cached.mtimeMs === mtimeMs) {
+		probeCache.delete(filePath);
+		probeCache.set(filePath, cached);
+		return {
+			durationSeconds: cached.durationSeconds,
+			width: cached.width,
+			height: cached.height,
+			codec: cached.codec,
+			error: cached.error
+		};
+	}
 	const result = spawnSync(
 		'ffprobe',
 		[
@@ -199,38 +241,53 @@ function probe(filePath: string): {
 		],
 		{ encoding: 'utf8', timeout: 20_000 }
 	);
+	let probeResult: ProbeResult;
 	if (result.status !== 0) {
-		return {
+		probeResult = {
 			durationSeconds: null,
 			width: null,
 			height: null,
 			codec: null,
 			error: result.stderr?.trim().slice(0, 400) || 'probe_failed'
 		};
+	} else {
+		try {
+			const parsed = JSON.parse(result.stdout) as {
+				format?: { duration?: string };
+				streams?: Array<{
+					codec_type?: string;
+					codec_name?: string;
+					width?: number;
+					height?: number;
+				}>;
+			};
+			const video = parsed.streams?.find((stream) => stream.codec_type === 'video');
+			const duration = Number(parsed.format?.duration);
+			probeResult = {
+				durationSeconds: Number.isFinite(duration) && duration > 0 ? duration : null,
+				width: video?.width ?? null,
+				height: video?.height ?? null,
+				codec: video?.codec_name ?? null,
+				error: null
+			};
+		} catch {
+			probeResult = {
+				durationSeconds: null,
+				width: null,
+				height: null,
+				codec: null,
+				error: 'probe_json_invalid'
+			};
+		}
 	}
-	try {
-		const parsed = JSON.parse(result.stdout) as {
-			format?: { duration?: string };
-			streams?: Array<{ codec_type?: string; codec_name?: string; width?: number; height?: number }>;
-		};
-		const video = parsed.streams?.find((stream) => stream.codec_type === 'video');
-		const duration = Number(parsed.format?.duration);
-		return {
-			durationSeconds: Number.isFinite(duration) && duration > 0 ? duration : null,
-			width: video?.width ?? null,
-			height: video?.height ?? null,
-			codec: video?.codec_name ?? null,
-			error: null
-		};
-	} catch {
-		return {
-			durationSeconds: null,
-			width: null,
-			height: null,
-			codec: null,
-			error: 'probe_json_invalid'
-		};
+	probeCache.delete(filePath);
+	while (probeCache.size >= MAX_PROBE_CACHE_ENTRIES) {
+		const oldest = probeCache.keys().next();
+		if (oldest.done) break;
+		probeCache.delete(oldest.value);
 	}
+	probeCache.set(filePath, { ...probeResult, size, mtimeMs });
+	return probeResult;
 }
 
 function findBrandedPath(root: string, fileName: string): string | null {
@@ -264,7 +321,16 @@ export function scanIncomingVideos(root: string): {
 	const items = entries.map((entry) => {
 		const filePath = join(root, entry.name);
 		const stat = statSync(filePath);
-		const probeResult = stat.size > 0 ? probe(filePath) : { durationSeconds: null, width: null, height: null, codec: null, error: 'zero_byte_source' };
+		const probeResult =
+			stat.size > 0
+				? probe(filePath, stat.size, stat.mtimeMs)
+				: {
+						durationSeconds: null,
+						width: null,
+						height: null,
+						codec: null,
+						error: 'zero_byte_source'
+					};
 		const before = hashCache[filePath];
 		const hash = contentSha(filePath, stat.size, stat.mtimeMs, hashCache);
 		if (!before || before.sha256 !== hash) hashCacheDirty = true;

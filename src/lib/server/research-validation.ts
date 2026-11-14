@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-export type ResearchValidationStatus =
-	| 'verified'
-	| 'needs_review'
-	| 'unverified'
-	| 'unavailable';
+export type ResearchValidationStatus = 'verified' | 'needs_review' | 'unverified' | 'unavailable';
 
 export interface ResearchDossier {
 	slug: string;
@@ -51,7 +47,21 @@ interface CacheEntry {
 }
 
 const CACHE_TTL_MS = 60_000;
+const MAX_CACHE_ENTRIES = 512;
 const cache = new Map<string, CacheEntry>();
+
+function cacheSet(key: string, value: ResearchValidation, ttlMs: number): void {
+	const now = Date.now();
+	for (const [cachedKey, entry] of cache) {
+		if (entry.expires <= now) cache.delete(cachedKey);
+	}
+	while (cache.size >= MAX_CACHE_ENTRIES) {
+		const oldest = cache.keys().next();
+		if (oldest.done) break;
+		cache.delete(oldest.value);
+	}
+	cache.set(key, { value, expires: now + ttlMs });
+}
 
 export class ResearchValidationError extends Error {
 	constructor(
@@ -128,7 +138,6 @@ function conflictNotes(body: string): string[] {
 		.slice(0, 4);
 }
 
-
 const GENERIC_ARTISTS = new Set([
 	'aimvs creator',
 	'aimvs',
@@ -174,7 +183,9 @@ function scoreDoc(hit: SearchHit, artist: string, title: string): number {
 	const haystack = `${hit.title ?? ''} ${hit.excerpt ?? ''}`.toLowerCase();
 	const artistMatch = artist ? haystack.includes(artist.toLowerCase()) : false;
 	const titleMatch = title ? haystack.includes(title.toLowerCase()) : false;
-	return (artistMatch ? 2 : 0) + (titleMatch ? 2 : 0) + (hit.research_status === 'verified' ? 1 : 0);
+	return (
+		(artistMatch ? 2 : 0) + (titleMatch ? 2 : 0) + (hit.research_status === 'verified' ? 1 : 0)
+	);
 }
 
 async function queryHits(query: string): Promise<SearchHit[]> {
@@ -182,7 +193,11 @@ async function queryHits(query: string): Promise<SearchHit[]> {
 		`${baseUrl()}/api/search?q=${encodeURIComponent(query)}&limit=6`
 	);
 	if (!payload.ok || !Array.isArray(payload.hits)) {
-		throw new ResearchValidationError('research_response_invalid', 'SIGNAL search returned no usable hits', 502);
+		throw new ResearchValidationError(
+			'research_response_invalid',
+			'SIGNAL search returned no usable hits',
+			502
+		);
 	}
 	return payload.hits;
 }
@@ -210,7 +225,7 @@ export async function validateLabel(input: ResearchValidationInput): Promise<Res
 			checkedAt,
 			errorClass: error instanceof ResearchValidationError ? error.code : 'research_unreachable'
 		};
-		cache.set(cacheKey, { value: failure, expires: Date.now() + 10_000 });
+		cacheSet(cacheKey, failure, 10_000);
 		return failure;
 	}
 
@@ -231,7 +246,7 @@ export async function validateLabel(input: ResearchValidationInput): Promise<Res
 			checkedAt,
 			...(topicHit?.href ? { topicHref: `${baseUrl()}${topicHit.href}` } : {})
 		};
-		cache.set(cacheKey, { value: result, expires: Date.now() + CACHE_TTL_MS });
+		cacheSet(cacheKey, result, CACHE_TTL_MS);
 		return result;
 	}
 
@@ -258,7 +273,7 @@ export async function validateLabel(input: ResearchValidationInput): Promise<Res
 			checkedAt,
 			...(topicHit?.href ? { topicHref: `${baseUrl()}${topicHit.href}` } : {})
 		};
-		cache.set(cacheKey, { value: result, expires: Date.now() + CACHE_TTL_MS });
+		cacheSet(cacheKey, result, CACHE_TTL_MS);
 		return result;
 	}
 	const exactTitle = match.titleMatch;
@@ -281,7 +296,7 @@ export async function validateLabel(input: ResearchValidationInput): Promise<Res
 		excerpt: cleanLine(body).slice(0, 600),
 		checkedAt
 	};
-	cache.set(cacheKey, { value: result, expires: Date.now() + CACHE_TTL_MS });
+	cacheSet(cacheKey, result, CACHE_TTL_MS);
 	return result;
 }
 
@@ -308,7 +323,11 @@ export async function createResearchTopic(input: {
 }): Promise<{ topicId: string; href: string }> {
 	const subject = input.subject.trim();
 	if (!subject) {
-		throw new ResearchValidationError('research_subject_required', 'A creator subject is required', 422);
+		throw new ResearchValidationError(
+			'research_subject_required',
+			'A creator subject is required',
+			422
+		);
 	}
 	const response = await fetch(`${baseUrl()}/api/monster/topics`, {
 		method: 'POST',

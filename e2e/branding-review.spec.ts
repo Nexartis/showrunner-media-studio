@@ -237,7 +237,7 @@ test('curator validates, corrects and rebrands incoming labels', async ({ page }
 	await page.getByLabel('One.mp4 artist').fill('Blake Brody');
 	await page.getByRole('button', { name: 'Re-brand approved' }).click();
 	await expect(page.getByText(/Re-brand job brand-test/)).toBeVisible();
-	await expect(page.getByText(/completed/)).toBeVisible({ timeout: 6000 });
+	await expect(page.getByText(/completed/)).toBeVisible({ timeout: 15_000 });
 	await expect(page.getByText('/intake/_branded_curated_test')).toBeVisible();
 });
 

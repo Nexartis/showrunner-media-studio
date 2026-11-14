@@ -8,7 +8,7 @@ import { resolveArtifactRoot } from '$lib/server/media-boundary';
 import { requireLocalControlPlane } from '../../../local/_control-plane';
 
 interface WheelRecord extends Record<string, unknown> {
-	handoffPath: string;
+	handoffPath: string | null;
 	mtime: string;
 }
 
@@ -27,9 +27,13 @@ export const GET: RequestHandler = (event) => {
 			if (!existsSync(path)) continue;
 			try {
 				const parsed = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+				const artifact = parsed.artifact as { outputPath?: unknown } | undefined;
+				const outputPath = typeof artifact?.outputPath === 'string' ? artifact.outputPath : null;
+				if (!outputPath || !existsSync(outputPath)) continue;
+				const handoffPath = join(compilations, entry.name, 'showrunner-playlist-handoff.json');
 				candidates.push({
 					...parsed,
-					handoffPath: join(compilations, entry.name, 'showrunner-playlist-handoff.json'),
+					handoffPath: existsSync(handoffPath) ? handoffPath : null,
 					mtime: statSync(path).mtime.toISOString()
 				});
 			} catch {

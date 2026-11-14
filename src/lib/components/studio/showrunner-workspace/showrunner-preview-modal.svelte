@@ -1,0 +1,182 @@
+<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<script lang="ts">
+	import type { ShowrunnerContentItem } from '$lib/showrunner/contracts';
+
+	interface Props {
+		open: boolean;
+		item: ShowrunnerContentItem | null;
+		onClose: () => void;
+		onQueueDownload: (item: ShowrunnerContentItem) => void;
+	}
+
+	let { open, item, onClose, onQueueDownload }: Props = $props();
+</script>
+
+{#if open && item}
+	{@const content = item}
+	<div
+		class="modal-backdrop"
+		role="presentation"
+		onclick={onClose}
+		onkeydown={(e) => {
+			if (e.key === 'Escape') onClose();
+		}}
+	>
+		<div
+			class="preview-modal-card"
+			role="dialog"
+			aria-modal="true"
+			tabindex="-1"
+			onclick={(e) => e.stopPropagation()}
+			onkeydown={(e) => e.stopPropagation()}
+		>
+			<div class="modal-header">
+				<h3 class="modal-title">{content.title}</h3>
+				<button type="button" class="btn-close" onclick={onClose}> ✕ </button>
+			</div>
+			<div class="modal-body">
+				{#if content.sourceFilePath}
+					<div class="modal-video-preview">
+						<video
+							controls
+							preload="metadata"
+							src="/api/compilation/stream?path={encodeURIComponent(content.sourceFilePath)}"
+							class="modal-video-player"
+						>
+							<track kind="captions" />
+						</video>
+					</div>
+				{/if}
+
+				<div class="preview-meta-grid">
+					<div class="meta-item">
+						<span class="meta-label">ARTIST / CREATOR</span>
+						<span class="meta-value">{content.creatorName}</span>
+					</div>
+					<div class="meta-item">
+						<span class="meta-label">GENRE</span>
+						<span class="meta-value">{content.genre}</span>
+					</div>
+					<div class="meta-item">
+						<span class="meta-label">DURATION</span>
+						<span class="meta-value">{content.durationSeconds}s</span>
+					</div>
+					<div class="meta-item">
+						<span class="meta-label">STATUS</span>
+						<span class="meta-value">{content.status}</span>
+					</div>
+				</div>
+
+				<div class="did-box">
+					<div class="did-row">
+						<span class="did-badge">CONTENT DID</span>
+						<span class="did-string mono">{content.contentDid}</span>
+					</div>
+					<div class="did-row">
+						<span class="did-badge">MEDIA DID</span>
+						<span class="did-string mono">{content.mediaDid}</span>
+					</div>
+				</div>
+
+				<div class="modal-actions-bar">
+					<button type="button" class="btn-flow-secondary" onclick={() => onQueueDownload(content)}>
+						⬇️ Queue Download with Metadata
+					</button>
+					<button type="button" class="btn-flow-primary" onclick={onClose}> Done </button>
+				</div>
+			</div>
+		</div>
+	</div>
+{/if}
+
+<style>
+	.preview-modal-card {
+		background: var(--color-surface-bg);
+		border: 1px solid var(--color-border-strong);
+		border-radius: 10px;
+		width: 580px;
+		max-width: 90vw;
+		box-shadow: 0 20px 40px rgba(0, 0, 0, 0.8);
+		overflow: hidden;
+	}
+
+	.modal-title {
+		font-size: 15px;
+		font-weight: 800;
+		color: var(--color-text-primary);
+		margin: 0;
+	}
+
+	.preview-meta-grid {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 10px;
+	}
+
+	.meta-item {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		background: var(--color-surface-inset);
+		padding: 8px 12px;
+		border-radius: 6px;
+	}
+
+	.meta-label {
+		font-size: 9px;
+		font-weight: 700;
+		color: var(--color-text-faint);
+	}
+
+	.meta-value {
+		font-size: 12px;
+		font-weight: 600;
+		color: var(--color-text-primary);
+	}
+
+	.did-box {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		background: var(--color-surface-inset);
+		padding: 10px;
+		border-radius: 6px;
+	}
+
+	.did-row {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+
+	.did-badge {
+		font-size: 9px;
+		font-weight: 700;
+		color: var(--color-text-muted);
+	}
+
+	.did-string {
+		font-size: 11px;
+		color: var(--color-accent-interactive);
+		word-break: break-all;
+	}
+
+	.modal-video-preview {
+		margin-bottom: 16px;
+		border-radius: 8px;
+		overflow: hidden;
+		background: var(--color-surface-bg);
+		border: 1px solid var(--color-surface-raised);
+		aspect-ratio: 16 / 9;
+		max-height: 280px;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.modal-video-player {
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+</style>

@@ -61,7 +61,8 @@ export const POST: RequestHandler = async (event) => {
 				{
 					ok: false,
 					error: 'draft_changed_elsewhere',
-					message: 'This draft changed after the review opened. Reload the draft and review it again.',
+					message:
+						'This draft changed after the review opened. Reload the draft and review it again.',
 					currentRevision: current.record.revision
 				},
 				{ status: 409 }
@@ -133,7 +134,7 @@ export const POST: RequestHandler = async (event) => {
 				})
 			)
 			.digest('hex')
-			.slice(0, 20)}`;
+			.slice(0, 32)}`;
 		const plan = buildFinalPlan(current.draft, review, compilationId, body.projectId);
 
 		mkdirSync(artifactRoot, { recursive: true });
@@ -208,9 +209,6 @@ export const POST: RequestHandler = async (event) => {
 		});
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		return json(
-			{ ok: false, error: 'finalization_failed', message },
-			{ status: 500 }
-		);
+		return json({ ok: false, error: 'finalization_failed', message }, { status: 500 });
 	}
 };

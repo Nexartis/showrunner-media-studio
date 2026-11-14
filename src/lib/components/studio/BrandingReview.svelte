@@ -56,14 +56,17 @@
 	const visible = $derived.by(() => {
 		const needle = search.trim().toLowerCase();
 		return items.filter((item) => {
-			if (filter === 'review' && !['pending', 'needs_correction', 'held'].includes(item.decision)) return false;
+			if (filter === 'review' && !['pending', 'needs_correction', 'held'].includes(item.decision))
+				return false;
 			if (filter === 'approved' && item.decision !== 'approved') return false;
 			if (filter === 'verified' && item.researchStatus !== 'verified') return false;
 			if (filter === 'needs_review' && item.researchStatus !== 'needs_review') return false;
 			if (filter === 'unverified' && item.researchStatus !== 'unverified') return false;
 			if (filter === 'test' && !item.isTest) return false;
 			if (!needle) return true;
-			return `${item.fileName} ${item.label.title} ${item.label.artist}`.toLowerCase().includes(needle);
+			return `${item.fileName} ${item.label.title} ${item.label.artist}`
+				.toLowerCase()
+				.includes(needle);
 		});
 	});
 	const selectedItem = $derived(items.find((item) => item.sourceSha256 === selectedSha) ?? null);
@@ -71,8 +74,7 @@
 	const readyCount = $derived(
 		realItems.filter(
 			(item) =>
-				item.decision === 'approved' &&
-				['verified', 'needs_review'].includes(item.researchStatus)
+				item.decision === 'approved' && ['verified', 'needs_review'].includes(item.researchStatus)
 		).length
 	);
 	const ready = $derived(realItems.length > 0 && readyCount === realItems.length);
@@ -215,7 +217,11 @@
 			const response = await fetch('/api/branding/research', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ subject: item.label.artist, featuredWork: item.label.title })
+				body: JSON.stringify({
+					subject: item.label.artist,
+					featuredWork: item.label.title,
+					confirm: true
+				})
 			});
 			const data = await response.json();
 			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Research topic refused');
@@ -362,13 +368,15 @@
 		</div>
 	</header>
 
-	<div class="verdict" class:ready={ready} class:blocked={!ready} role="status">
+	<div class="verdict" class:ready class:blocked={!ready} role="status">
 		<strong>{ready ? 'READY FOR FINISHING' : 'REVIEW IN PROGRESS'}</strong>
 		<span>
-			{readyCount} of {realItems.length} incoming labels approved · {summary.verified} research
-			verified · {summary.needsReview} need research review · {summary.unverified} unverified
+			{readyCount} of {realItems.length} incoming labels approved · {summary.verified} research verified
+			· {summary.needsReview} need research review · {summary.unverified} unverified
 		</span>
-		<span class="root-line">Intake: {root || 'not configured'} · Manifest: {manifestPath ?? 'filename proposals'}</span>
+		<span class="root-line"
+			>Intake: {root || 'not configured'} · Manifest: {manifestPath ?? 'filename proposals'}</span
+		>
 	</div>
 
 	{#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -446,7 +454,8 @@
 										<div>
 											<strong>{item.fileName}</strong>
 											<span>
-												{formatDuration(item.durationSeconds)} · {item.width ?? '?'}×{item.height ?? '?'}
+												{formatDuration(item.durationSeconds)} · {item.width ?? '?'}×{item.height ??
+													'?'}
 												· {item.codec ?? 'unknown'}
 											</span>
 											{#if item.probeError}<span class="probe">{item.probeError}</span>{/if}
@@ -503,7 +512,9 @@
 												{item.research.dossier.title}
 											</button>
 											<span class="source-count">
-												{item.research.sources.length} source{item.research.sources.length === 1 ? '' : 's'}
+												{item.research.sources.length} source{item.research.sources.length === 1
+													? ''
+													: 's'}
 											</span>
 										{:else if item.research?.sources?.length}
 											<span class="source-count">{item.research.sources.length} source(s)</span>
@@ -528,7 +539,11 @@
 													class="link"
 													onclick={(event) => {
 														event.stopPropagation();
-														window.open(researchLinks[item.sourceSha256], '_blank', 'noopener,noreferrer');
+														window.open(
+															researchLinks[item.sourceSha256],
+															'_blank',
+															'noopener,noreferrer'
+														);
 													}}
 												>
 													Open topic
@@ -586,7 +601,9 @@
 										{savingSha === item.sourceSha256 ? 'Saving…' : 'Save'}
 									</Button>
 									<span class="saved-line">
-										{item.saved ? `Saved ${item.updatedAt?.slice(0, 16).replace('T', ' ')}` : 'Unsaved edits'}
+										{item.saved
+											? `Saved ${item.updatedAt?.slice(0, 16).replace('T', ' ')}`
+											: 'Unsaved edits'}
 									</span>
 								</td>
 							</tr>

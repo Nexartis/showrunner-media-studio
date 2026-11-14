@@ -26,7 +26,7 @@
  */
 
 import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
-import { join, dirname, relative } from 'node:path';
+import { join, dirname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -48,11 +48,19 @@ function countHex(source) {
 function collect() {
 	const counts = {};
 	if (!existsSync(COMPONENT_DIR)) return counts;
-	for (const entry of readdirSync(COMPONENT_DIR)) {
-		if (!entry.endsWith('.svelte')) continue;
-		const source = readFileSync(join(COMPONENT_DIR, entry), 'utf8');
-		counts[entry] = countHex(source);
-	}
+	const walk = (directory) => {
+		for (const entry of readdirSync(directory, { withFileTypes: true })) {
+			const full = join(directory, entry.name);
+			if (entry.isDirectory()) {
+				walk(full);
+				continue;
+			}
+			if (!entry.name.endsWith('.svelte')) continue;
+			const key = relative(COMPONENT_DIR, full).split(sep).join('/');
+			counts[key] = countHex(readFileSync(full, 'utf8'));
+		}
+	};
+	walk(COMPONENT_DIR);
 	return counts;
 }
 

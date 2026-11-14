@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import {
+	closeSync,
+	existsSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	readdirSync,
+	renameSync,
+	statSync,
+	writeFileSync
+} from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { checkContainment, resolveMediaRoots, type MediaRoots } from './media-boundary';
 import {
-	checkContainment,
-	resolveMediaRoots,
-	type MediaRoots
-} from './media-boundary';
-import {
+	BrandingReviewError,
 	openBrandingReviewStore,
 	type BrandingDecision,
 	type BrandingResearchStatus,
@@ -64,6 +71,7 @@ export interface RebrandJob {
 	failed?: number;
 	progress?: number;
 	logTail?: string;
+	error?: string;
 }
 
 let storeSingleton: BrandingReviewStore | null = null;
@@ -154,14 +162,33 @@ export function saveBrandingReview(
 	const mediaRoots = resolveMediaRoots(runtime);
 	const containment = checkContainment(input.sourcePath, mediaRoots.roots);
 	if (!containment.allowed) {
-		throw new Error(`branding_source_outside_media_roots:${containment.reason}`);
+		throw new BrandingReviewError(
+			'branding_source_outside_media_roots',
+			`The branding source is outside the media roots: ${containment.reason}`,
+			422
+		);
+	}
+	const actualSha256 = createHash('sha256')
+		.update(readFileSync(containment.canonical))
+		.digest('hex');
+	if (actualSha256 !== input.sourceSha256) {
+		throw new BrandingReviewError(
+			'branding_source_sha_mismatch',
+			'sourceSha256 does not match the current contents of sourcePath; reload the inventory before saving.',
+			422
+		);
 	}
 	const store = brandingStore();
 	const existing = store.get(input.sourceSha256);
-	if (input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== null) {
-		if (existing && existing.updatedAt !== input.expectedUpdatedAt) {
-			throw new Error('branding_review_stale: this label changed after you opened it; reload before saving');
-		}
+	if (
+		existing &&
+		(typeof input.expectedUpdatedAt !== 'string' || input.expectedUpdatedAt !== existing.updatedAt)
+	) {
+		throw new BrandingReviewError(
+			'branding_review_stale',
+			'This label changed after you opened it; reload before saving.',
+			409
+		);
 	}
 	return store.upsert({
 		...input,
@@ -218,12 +245,36 @@ export async function requestResearchTopic(input: {
 }
 
 function safeJobId(): string {
-	const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
+	const stamp = new Date()
+		.toISOString()
+		.replace(/[-:.TZ]/g, '')
+		.slice(0, 14);
 	return `brand-${stamp}-${randomBytes(3).toString('hex')}`;
 }
 
 function jobsRoot(): string {
 	return resolve(process.cwd(), '.media-studio/branding-jobs');
+}
+
+function writeJobRecord(jobPath: string, job: RebrandJob): void {
+	const temp = `${jobPath}.${process.pid}.tmp`;
+	writeFileSync(temp, `${JSON.stringify(job, null, 2)}\n`, { mode: 0o600 });
+	renameSync(temp, jobPath);
+}
+
+function persistJobOutcome(
+	jobPath: string,
+	patch: Partial<RebrandJob>,
+	onlyIfRunning = false
+): void {
+	let current: RebrandJob;
+	try {
+		current = JSON.parse(readFileSync(jobPath, 'utf8')) as RebrandJob;
+	} catch {
+		return;
+	}
+	if (onlyIfRunning && current.status !== 'running') return;
+	writeJobRecord(jobPath, { ...current, ...patch });
 }
 
 export function startRebrandJob(
@@ -234,7 +285,9 @@ export function startRebrandJob(
 	const root = incomingRoot(mediaRoots);
 	const store = brandingStore();
 	const selected = sourceShas?.length
-		? sourceShas.map((sha) => store.get(sha)).filter((row): row is BrandingReviewRecord => Boolean(row))
+		? sourceShas
+				.map((sha) => store.get(sha))
+				.filter((row): row is BrandingReviewRecord => Boolean(row))
 		: store.list();
 	const approved = selected.filter((row) => row.decision === 'approved');
 	if (!approved.length) {
@@ -255,8 +308,8 @@ export function startRebrandJob(
 			source: row.sourcePath,
 			title: row.title,
 			creator: row.artist,
-			handles: row.handle.replace(/^X:\s*/, ''),
-			platform: row.platform,
+			handles: row.handle.replace(/^X:\s*/, '') || '@aimvshow',
+			platform: row.platform || 'X',
 			preset: 'music-video'
 		}))
 		.sort((a, b) => a.source.localeCompare(b.source));
@@ -271,7 +324,7 @@ export function startRebrandJob(
 		logPath,
 		startedAt: new Date().toISOString()
 	};
-	writeFileSync(jobPath, `${JSON.stringify(job, null, 2)}\n`, { mode: 0o600 });
+	writeJobRecord(jobPath, job);
 
 	const logFd = openSync(logPath, 'a');
 	const child = spawn(
@@ -284,10 +337,6 @@ export function startRebrandJob(
 			manifestPath,
 			'--out',
 			outDir,
-			'--platform',
-			approved[0]?.platform ?? 'X',
-			'--handle',
-			'@aimvshow',
 			'--results',
 			resultsPath
 		],
@@ -297,6 +346,27 @@ export function startRebrandJob(
 			stdio: ['ignore', logFd, logFd]
 		}
 	);
+	child.on('error', (error) => {
+		persistJobOutcome(jobPath, {
+			status: 'failed',
+			completedAt: new Date().toISOString(),
+			error: `branding_job_spawn_failed: ${error.message}`
+		});
+	});
+	child.on('exit', (code, signal) => {
+		if (code === 0 && !signal) return;
+		persistJobOutcome(
+			jobPath,
+			{
+				status: 'failed',
+				completedAt: new Date().toISOString(),
+				error: signal
+					? `branding_job_signaled: ${signal}`
+					: `branding_job_exited: ${code ?? 'unknown'}`
+			},
+			true
+		);
+	});
 	child.unref();
 	closeSync(logFd);
 	return job;
@@ -316,7 +386,9 @@ export function readRebrandJob(id: string): RebrandJob {
 				failed?: number;
 				results?: unknown[];
 			};
-			const completed = Number(results.ok ?? (Array.isArray(results.results) ? results.results.length : 0));
+			const completed = Number(
+				results.ok ?? (Array.isArray(results.results) ? results.results.length : 0)
+			);
 			const failed = Number(results.failed ?? 0);
 			job.completed = completed;
 			job.failed = failed;

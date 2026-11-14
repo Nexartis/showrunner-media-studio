@@ -32,6 +32,24 @@
 	import GenerationStatus from './GenerationStatus.svelte';
 	import FinishingWorkspace from './FinishingWorkspace.svelte';
 	import CompilationWorkspace from './CompilationWorkspace.svelte';
+	import StudioBriefTab from './studio-workspace/studio-brief-tab.svelte';
+	import StudioBriefTabs from './studio-workspace/studio-brief-tabs.svelte';
+	import StudioCollaborationBar from './studio-workspace/studio-collaboration-bar.svelte';
+	import StudioConsoleFooter from './studio-workspace/studio-console-footer.svelte';
+	import StudioConsoleTopbar from './studio-workspace/studio-console-topbar.svelte';
+	import StudioCreatePanel from './studio-workspace/studio-create-panel.svelte';
+	import StudioEpisodeBar from './studio-workspace/studio-episode-bar.svelte';
+	import StudioFocusIntro from './studio-workspace/studio-focus-intro.svelte';
+	import StudioFocusPreview from './studio-workspace/studio-focus-preview.svelte';
+	import StudioGenerationProgress from './studio-workspace/studio-generation-progress.svelte';
+	import StudioPageIntro from './studio-workspace/studio-page-intro.svelte';
+	import StudioReferenceTray from './studio-workspace/studio-reference-tray.svelte';
+	import StudioReviewFlow from './studio-workspace/studio-review-flow.svelte';
+	import StudioReviewGrid from './studio-workspace/studio-review-grid.svelte';
+	import StudioRightsTab from './studio-workspace/studio-rights-tab.svelte';
+	import StudioShellHeader from './studio-workspace/studio-shell-header.svelte';
+	import StudioStagePanel from './studio-workspace/studio-stage-panel.svelte';
+	import StudioSystemStatus from './studio-workspace/studio-system-status.svelte';
 	import {
 		composeStudioPrompt,
 		MAX_STUDIO_DURATION_SECONDS,
@@ -1168,270 +1186,65 @@
 
 {#if minimalInterface}
 	<div class="focus-shell" class:embedded>
-		{#if !embedded}
-			<header class="focus-header">
-				<a class="focus-brand" href={resolve('/')} aria-label="Media Studio home">
-					<span aria-hidden="true">🎬</span>
-					<strong>Showrunner Media Studio</strong>
-				</a>
-				<div class="focus-actions">
-					<a class="review-queue-link" href={resolve('/review')}>Review queue</a>
-					<span class="save-state" class:error={saveState === 'error'}>
-						{saveState === 'saved'
-							? 'Saved'
-							: saveState === 'saving'
-								? 'Saving…'
-								: saveState === 'error'
-									? 'Not saved'
-									: 'Opening…'}
-					</span>
-					<button
-						class="share-button"
-						type="button"
-						onclick={collaborationReadyToShare ? shareWorkspace : retryCollaboration}
-						disabled={shareBusy || collaborationState.status === 'connecting'}
-						aria-label={collaborationReadyToShare
-							? `Share this workspace with collaborators · ${collaborationState.collaboratorCount} here`
-							: 'Connect shared editing'}
-					>
-						<span
-							class="collaboration-dot"
-							class:connected={collaborationReadyToShare}
-							aria-hidden="true"
-						></span>
-						{collaborationActionLabel}
-					</button>
-				</div>
-			</header>
-		{:else}
-			<div class="embedded-studio-toolbar">
-				<div class="embedded-project-info">
-					<span class="eyebrow">ACTIVE CLIP DRAFT:</span>
-					<strong>{draft.projectName}</strong>
-					<span class="kind-tag">{draft.projectKind}</span>
-				</div>
-				<div class="embedded-actions">
-					<span class="save-state" class:error={saveState === 'error'}>
-						{saveState === 'saved'
-							? 'Saved'
-							: saveState === 'saving'
-								? 'Saving…'
-								: saveState === 'error'
-									? 'Not saved'
-									: 'Opening…'}
-					</span>
-					<button
-						type="button"
-						class="btn-view-mode"
-						onclick={() => (minimalInterface = false)}
-						title="Switch to full production console"
-					>
-						🎛️ Full Console
-					</button>
-				</div>
-			</div>
-		{/if}
+		<StudioShellHeader
+			{embedded}
+			projectName={draft.projectName}
+			projectKind={draft.projectKind}
+			{saveState}
+			{shareBusy}
+			collaborationStatus={collaborationState.status}
+			collaboratorCount={collaborationState.collaboratorCount}
+			{collaborationReadyToShare}
+			{collaborationActionLabel}
+			{shareWorkspace}
+			{retryCollaboration}
+			openConsole={() => (minimalInterface = false)}
+		/>
 
-		<svelte:element this={embedded ? 'section' : 'main'} class="focus-main" aria-label="Clip studio">
+		<svelte:element
+			this={embedded ? 'section' : 'main'}
+			class="focus-main"
+			aria-label="Clip studio"
+		>
 			{#if shareMessage}<p class="share-message" aria-live="polite">{shareMessage}</p>{/if}
 
-			<section class="focus-intro" aria-labelledby="studio-title">
-				<div class="kind-switch" aria-label="What are you making?">
-					<button
-						type="button"
-						disabled={!hydrated}
-						aria-pressed={(draft.projectKind ?? 'bumper') === 'bumper'}
-						class:active={(draft.projectKind ?? 'bumper') === 'bumper'}
-						onclick={() => setProjectKind('bumper')}>Bumper</button
-					>
-					<button
-						type="button"
-						disabled={!hydrated}
-						aria-pressed={draft.projectKind === 'micro_drama'}
-						class:active={draft.projectKind === 'micro_drama'}
-						onclick={() => setProjectKind('micro_drama')}>Micro-drama</button
-					>
-				</div>
-				<h1 id="studio-title">Create your next clip</h1>
-				<p>
-					{draft.projectKind === 'micro_drama'
-						? 'Build an episode one clear 30-second moment at a time.'
-						: 'Make a short channel moment with one clear visual idea.'}
-				</p>
-			</section>
+			<StudioFocusIntro projectKind={draft.projectKind} {hydrated} {setProjectKind} />
 
 			{#if draft.projectKind === 'micro_drama'}
-				<section class="episode-bar" aria-label="Episode clips">
-					<div>
-						<span>EPISODE</span>
-						<input
-							aria-label="Episode title"
-							value={draft.episodeTitle ?? ''}
-							oninput={(event) => setCollaborativeField('episodeTitle', event.currentTarget.value)}
-							placeholder="Untitled micro-drama"
-						/>
-					</div>
-					<nav aria-label="Clip sequence">
-						{#each draft.clipSequence ?? [] as clip (clip.id)}
-							<a
-								class:active={clip.id === draft.id}
-								aria-current={clip.id === draft.id ? 'page' : undefined}
-								href={resolve(`/?project=${encodeURIComponent(clip.id)}`)}>Clip {clip.clipNumber}</a
-							>
-						{/each}
-						<button type="button" onclick={addNextClip} disabled={busy || !hydrated}
-							>+ Next clip</button
-						>
-					</nav>
-				</section>
+				<StudioEpisodeBar
+					episodeTitle={draft.episodeTitle ?? ''}
+					clips={draft.clipSequence ?? []}
+					currentId={draft.id}
+					{busy}
+					{hydrated}
+					setEpisodeTitle={(value) => setCollaborativeField('episodeTitle', value)}
+					{addNextClip}
+				/>
 			{/if}
 
 			<section class="creative-card">
-				<div class="focus-preview" aria-label="Clip preview">
-					{#if candidateReady && job?.deliveryArtifact}
-						<video
-							controls
-							muted
-							preload="metadata"
-							src={job.deliveryArtifact.mediaUrl}
-							aria-label="Measured generation delivery candidate"
-						></video>
-						<span>MEASURED DELIVERY · QC PASSED</span>
-					{:else}
-						<div class="preview-glow" aria-hidden="true"></div>
-						<p>
-							<strong
-								>{draft.projectKind === 'micro_drama'
-									? `CLIP ${draft.clipNumber ?? 1}`
-									: 'BUMPER'}</strong
-							><span>{draft.durationSeconds} seconds</span>
-						</p>
-					{/if}
-				</div>
+				<StudioFocusPreview
+					{candidateReady}
+					hasDelivery={Boolean(job?.deliveryArtifact)}
+					mediaUrl={job?.deliveryArtifact?.mediaUrl}
+					projectKind={draft.projectKind}
+					clipNumber={draft.clipNumber}
+					durationSeconds={draft.durationSeconds}
+					prompt={draft.prompt}
+					completionPercent={promptComposition.analysis.completionPercent}
+					setPrompt={(value) => setCollaborativeField('prompt', value)}
+				/>
 
-				<label class="main-prompt">
-					<span>What happens in this clip?</span>
-					<textarea
-						rows="4"
-						value={draft.prompt}
-						oninput={(event) => setCollaborativeField('prompt', event.currentTarget.value)}
-						placeholder="Describe one visible action and its clear end state."></textarea>
-					<small
-						>{promptComposition.analysis.completionPercent}% ready · Seedance works best with
-						observable actions, not abstract adjectives.</small
-					>
-				</label>
-
-				<section class="reference-tray" aria-labelledby="references-title">
-					<div class="section-heading">
-						<div>
-							<h2 id="references-title">Characters & artwork</h2>
-							<p>Add a character, logo, location, style, or prop.</p>
-						</div>
-						<span>{draft.references.length}/30</span>
-					</div>
-					<div class="upload-row">
-						<label>
-							<span>Use as</span>
-							<select bind:value={referenceUse} aria-label="Reference purpose">
-								<option value="character">Character</option>
-								<option value="logo">Logo</option>
-								<option value="location">Location</option>
-								<option value="style">Style</option>
-								<option value="prop">Prop</option>
-								<option value="other">Other</option>
-							</select>
-						</label>
-						<label class="upload-button">
-							<input
-								type="file"
-								accept="image/png,image/jpeg,.png,.jpg,.jpeg"
-								onchange={uploadReference}
-								disabled={uploadBusy || draft.references.length >= 30}
-							/>
-							<span>{uploadBusy ? 'Uploading…' : 'Add PNG or JPEG'}</span>
-						</label>
-					</div>
-					{#if draft.references.length > 0}
-						<div class="reference-grid">
-							{#each draft.references as reference (reference.id)}
-								<article class="reference-tile">
-									{#if reference.previewUrl}<img src={reference.previewUrl} alt="" />{:else}<div
-											class="reference-placeholder"
-										>
-											{reference.kind}
-										</div>{/if}
-									<div>
-										<strong>{reference.name}</strong>
-										{#if reference.kind === 'image'}
-											<label class="reference-role">
-												<span>Use as</span>
-												<select
-													aria-label={`Use ${reference.name} as`}
-													value={reference.use ?? 'other'}
-													onchange={(event) =>
-														setReferenceUse(
-															reference.id,
-															event.currentTarget.value as StudioReferenceUse
-														)}
-												>
-													<option value="character">Character</option>
-													<option value="logo">Logo</option>
-													<option value="location">Location</option>
-													<option value="style">Style</option>
-													<option value="prop">Prop</option>
-													<option value="other">Other</option>
-												</select>
-											</label>
-										{:else}
-											<span>{reference.kind}</span>
-										{/if}
-									</div>
-									<details>
-										<summary
-											>{referenceRightsAreComplete(reference)
-												? 'Rights cleared'
-												: 'Confirm rights'}</summary
-										>
-										<label class="rights-basis">
-											<span>Rights basis</span>
-											<select
-												aria-label={`Rights basis for ${reference.name}`}
-												value={reference.rights.ownership}
-												onchange={(event) =>
-													setReferenceOwnership(
-														reference.id,
-														event.currentTarget.value as 'owned' | 'licensed' | 'pending'
-													)}
-											>
-												<option value="pending">Choose…</option>
-												<option value="owned">Owned by us</option>
-												<option value="licensed">Licensed for use</option>
-											</select>
-										</label>
-										<label class="rights-check">
-											<input
-												type="checkbox"
-												checked={referenceRightsAreComplete(reference)}
-												disabled={reference.rights.ownership === 'pending'}
-												onchange={(event) =>
-													setReferenceClearance(reference.id, event.currentTarget.checked)}
-											/>
-											<span
-												>{reference.rights.ownership === 'licensed'
-													? 'I confirm our license covers worldwide use and provider processing.'
-													: 'I confirm we may use this owned image worldwide and send it to the provider.'}</span
-											>
-										</label>
-										<button type="button" onclick={() => removeReference(reference.id)}
-											>Remove</button
-										>
-									</details>
-								</article>
-							{/each}
-						</div>
-					{/if}
-				</section>
+				<StudioReferenceTray
+					references={draft.references}
+					bind:referenceUse
+					{uploadBusy}
+					{uploadReference}
+					{setReferenceUse}
+					{setReferenceOwnership}
+					{setReferenceClearance}
+					{removeReference}
+				/>
 
 				<FinishingWorkspace
 					profile={draft.finishing ?? createDefaultFinishingProfile()}
@@ -1603,143 +1416,59 @@
 					</div>
 				{/if}
 
-				<section class="create-panel" aria-labelledby="create-title">
-					<div class="section-heading">
-						<div>
-							<h2 id="create-title">Review & create</h2>
-							<p>
-								{briefReady
-									? 'Your exact request is ready.'
-									: 'Complete the highlighted direction and rights.'}
-							</p>
-						</div>
-						<strong>{isFixtureMode ? '$0' : approvedSpendLabel}</strong>
-					</div>
-					{#if generationMode === 'live' && !generationAvailability?.realSpendLocked}
-						<label
-							>Maximum spend in USD<input
-								type="number"
-								min="0.01"
-								max={generationAvailability?.spendCeilingUsd}
-								step="0.01"
-								bind:value={approvedMaxUsd}
-							/></label
-						>
-					{/if}
-					<label class="focus-approval"
-						><input
-							type="checkbox"
-							aria-label={isFixtureMode
-								? 'I approve one $0 fixture generation'
-								: `I approve up to ${approvedSpendLabel} for one live generation`}
-							checked={spendApproved}
-							disabled={!generationReady || !promptComposition.analysis.ready}
-							onchange={(event) => setSpendApproval(event.currentTarget.checked)}
-						/><span
-							>{isFixtureMode
-								? 'Approve one $0 test generation'
-								: `Approve up to ${approvedSpendLabel} for this exact request`}</span
-						></label
-					>
-					<Button
-						size="lg"
-						class="launch-button"
-						disabled={!briefReady ||
-							!spendApproved ||
-							busy ||
-							saveState !== 'saved' ||
-							!generationReady}
-						onclick={() => submitGeneration(false)}
-						>{busy
-							? 'Working…'
-							: isFixtureMode
-								? 'Create fixture candidate · $0'
-								: generationAvailability?.realSpendLocked
-									? 'Live generation locked'
-									: 'Create live candidate'}</Button
-					>
-				</section>
+				<StudioCreatePanel
+					{briefReady}
+					{isFixtureMode}
+					{approvedSpendLabel}
+					bind:approvedMaxUsd
+					liveSpendUnlocked={generationMode === 'live' && !generationAvailability?.realSpendLocked}
+					spendCeilingUsd={generationAvailability?.spendCeilingUsd}
+					{spendApproved}
+					{generationReady}
+					promptReady={promptComposition.analysis.ready}
+					{busy}
+					{saveState}
+					realSpendLocked={generationAvailability?.realSpendLocked}
+					{setSpendApproval}
+					submitGeneration={() => submitGeneration(false)}
+				/>
 
 				{#if job}
-					<section class="progress-card" aria-live="polite">
-						<div><span>Current generation</span><GenerationStatus state={job.status} /></div>
-						{#if hasActiveGenerationProgress(job)}
-							<div class="generation-progress">
-								<progress
-									max="1"
-									value={job.progress ?? 0}
-									aria-label="Generation finishing progress"
-								></progress>
-								<span>{generationProgressCopy(job)}</span>
-							</div>
-						{/if}
-						{#if showRecovery && isFixtureMode}<Button
-								variant="secondary"
-								size="sm"
-								onclick={reconcileUnknown}
-								disabled={busy}>Find original job</Button
-							>{:else if !['ready_for_review', 'cancelled', 'failed', 'expired'].includes(job.status)}<Button
-								variant="secondary"
-								size="sm"
-								onclick={checkProgress}
-								disabled={busy}>Check progress</Button
-							>{/if}{#if canCancel}<Button
-								variant="ghost"
-								size="sm"
-								onclick={cancelJob}
-								disabled={busy}>Cancel queued generation</Button
-							>{/if}
-					</section>
+					<StudioGenerationProgress
+						jobStatus={job.status}
+						activeProgress={hasActiveGenerationProgress(job)}
+						progressValue={job.progress ?? 0}
+						progressCopy={generationProgressCopy(job)}
+						{showRecovery}
+						{isFixtureMode}
+						{canCancel}
+						{busy}
+						{reconcileUnknown}
+						{checkProgress}
+						{cancelJob}
+					/>
 				{/if}
 			</section>
 
 			{#if candidateReady}
-				<section class="review-flow" aria-label="Candidate review and handoff">
-					<div>
-						<h2>Quality check</h2>
-						<Badge status={qcPassed ? 'success' : 'pending'}
-							>{qcPassed ? 'Passed' : 'Waiting'}</Badge
-						>
-					</div>
-					<ul>
-						{#each qcChecks as check (check.label)}<li class:passed={check.passed}>
-								<span>{check.passed ? '✓' : '·'}</span>{check.label}
-							</li>{/each}
-					</ul>
-					<div class="review-actions">
-						<Button
-							variant="success"
-							disabled={!qcPassed || busy}
-							onclick={() => decideCandidate('approve')}>Approve exact candidate</Button
-						><Button
-							variant="danger"
-							disabled={!qcPassed || busy}
-							onclick={() => decideCandidate('reject')}>Reject</Button
-						>
-					</div>
-					{#if reviewState === 'approved'}<div class="handoff-row">
-							<Badge status="success">Approved</Badge><Button
-								disabled={busy || handoffState === 'visible'}
-								onclick={handoffToRic}
-								>{handoffState === 'visible' ? 'Visible' : 'Hand off approved master'}</Button
-							>
-						</div>{/if}
-				</section>
+				<StudioReviewFlow
+					{qcPassed}
+					{qcChecks}
+					{busy}
+					{reviewState}
+					{handoffState}
+					{decideCandidate}
+					{handoffToRic}
+				/>
 			{/if}
 
-			<details class="system-details">
-				<summary>Studio status</summary>
-				<p>
-					{persistenceMode === 'host-sqlite' ? 'Host SQLite journal' : 'Browser vault'} · restart recovery
-					{recovery.submissionUnknown === 0 ? 'clear' : 'needs review'} · {generationMode ===
-					'fixture'
-						? 'fixture mode'
-						: 'live mode'}
-				</p>
-				<button type="button" onclick={() => (minimalInterface = false)}
-					>Open full production console</button
-				>
-			</details>
+			<StudioSystemStatus
+				{persistenceMode}
+				recoverySubmissionUnknown={recovery.submissionUnknown}
+				{generationMode}
+				openConsole={() => (minimalInterface = false)}
+			/>
+
 			<footer>
 				<span><i></i> Foundation online</span><span
 					>Sentinel · Kraken · RIC · Authority · Receipts</span
@@ -1750,113 +1479,23 @@
 	</div>
 {:else}
 	<div class="studio-shell">
-		{#if !embedded}
-			<header class="topbar">
-				<a class="brand" href={resolve('/')} aria-label="Media Studio home">
-					<span class="brand-mark" aria-hidden="true">M</span>
-					<span><strong>MEDIA STUDIO</strong><small>THE AI MUSIC VIDEO SHOW</small></span>
-				</a>
-				<div class="topbar-center" aria-label="Current project">
-					<span class="eyebrow">ACTIVE PROJECT</span>
-					<strong>{draft.projectName}</strong>
-				</div>
-				<div class="system-state">
-					
-					<span
-						class="save-dot"
-						class:saving={saveState === 'saving'}
-						class:error={saveState === 'error'}
-					></span>
-					<span
-						>{saveState === 'saved'
-							? `Saved · ${persistenceMode === 'host-sqlite' ? 'Host SQLite' : 'Browser vault'}`
-							: saveState === 'saving'
-								? 'Saving…'
-								: saveState === 'error'
-									? 'Storage unavailable · generation locked'
-									: 'Opening storage…'}</span
-					>
-				</div>
-			</header>
-		{:else}
-			<div class="embedded-studio-toolbar">
-				<div class="embedded-project-info">
-					<span class="eyebrow">ACTIVE CLIP DRAFT:</span>
-					<strong>{draft.projectName}</strong>
-					<span class="kind-tag">{draft.projectKind}</span>
-				</div>
-				<div class="embedded-storage-status">
-					<span
-						class="save-dot"
-						class:saving={saveState === 'saving'}
-						class:error={saveState === 'error'}
-					></span>
-					<span
-						>{saveState === 'saved'
-							? `Saved · ${persistenceMode === 'host-sqlite' ? 'Host SQLite' : 'Browser vault'}`
-							: saveState === 'saving'
-								? 'Saving…'
-								: saveState === 'error'
-									? 'Storage unavailable · generation locked'
-									: 'Opening storage…'}</span
-					>
-				</div>
-				<div class="embedded-view-toggle">
-					<button
-						type="button"
-						class="btn-view-mode"
-						onclick={() => (minimalInterface = true)}
-						title="Switch to streamlined focus view"
-					>
-						🎯 Focus View
-					</button>
-				</div>
-			</div>
-		{/if}
+		<StudioConsoleTopbar
+			{embedded}
+			projectName={draft.projectName}
+			projectKind={draft.projectKind}
+			{saveState}
+			{persistenceMode}
+			openFocus={() => (minimalInterface = true)}
+		/>
 
 		<svelte:element this={embedded ? 'section' : 'main'} aria-label="Clip studio">
-			<section
-				class="collaboration-bar"
-				class:connected={collaborationState.status === 'connected'}
-				class:attention={['revoked', 'blocked'].includes(collaborationState.status)}
-				aria-label="Shared proposal status"
-				aria-live="polite"
-			>
-				<div>
-					<span class="collaboration-dot" aria-hidden="true"></span>
-					<strong
-						>{collaborationState.status === 'connected'
-							? 'Shared proposal connected'
-							: collaborationState.status === 'connecting'
-								? 'Connecting shared proposal'
-								: collaborationState.status === 'offline'
-									? 'Working offline'
-									: collaborationState.status === 'revoked'
-										? 'Shared access revoked'
-										: 'Shared editing setup required'}</strong
-					>
-					<span>{collaborationState.detail}</span>
-				</div>
-				<span class="proposal-boundary"
-					>Prompt + storyboard only · production truth stays locked</span
-				>
-				{#if ['offline', 'revoked', 'blocked'].includes(collaborationState.status)}
-					<button type="button" onclick={retryCollaboration}>Try shared editing again</button>
-				{/if}
-			</section>
+			<StudioCollaborationBar
+				status={collaborationState.status}
+				detail={collaborationState.detail}
+				{retryCollaboration}
+			/>
 
-			<section class="page-intro" aria-labelledby="studio-title">
-				<div>
-					<p class="eyebrow accent">
-						BUMPER WORKSPACE · {generationMode === 'live' ? 'LIVE MODE' : 'FIXTURE MODE'}
-					</p>
-					<h1 id="studio-title">Production control for every bumper</h1>
-					<p>Shape the brief, prove the rights, generate once, and hand off an approved master.</p>
-				</div>
-				<div class="profile-chip">
-					<span>CHANNEL PROFILE</span><strong>1080p · 16:9 · 24 fps · up to 30s</strong>
-				</div>
-			</section>
+			<StudioPageIntro {generationMode} />
 
 			<div class="workspace-grid" class:direction-mode={section === 'direction'}>
 				<section class="panel brief-panel" aria-labelledby="brief-heading">
@@ -1870,51 +1509,18 @@
 						>
 					</div>
 
-					<div class="tabs" role="tablist" aria-label="Brief sections">
-						<button
-							class:active={section === 'brief'}
-							onclick={() => (section = 'brief')}
-							role="tab"
-							aria-selected={section === 'brief'}>Brief</button
-						>
-						<button
-							class:active={section === 'direction'}
-							onclick={() => (section = 'direction')}
-							role="tab"
-							aria-selected={section === 'direction'}>Prompt</button
-						>
-						<button
-							class:active={section === 'references'}
-							onclick={() => (section = 'references')}
-							role="tab"
-							aria-selected={section === 'references'}
-							>Rights <span>{draft.references.length}</span></button
-						>
-						<button
-							class:active={section === 'finishing'}
-							onclick={() => (section = 'finishing')}
-							role="tab"
-							aria-selected={section === 'finishing'}
-							>Finish <span>{draft.finishing?.overlays.length ?? 0}</span></button
-						>
-						<button
-							class:active={section === 'compilation'}
-							onclick={() => (section = 'compilation')}
-							role="tab"
-							aria-selected={section === 'compilation'}>Compilation</button
-						>
-					</div>
+					<StudioBriefTabs
+						bind:section
+						referenceCount={draft.references.length}
+						overlayCount={draft.finishing?.overlays.length ?? 0}
+					/>
 
 					{#if section === 'brief'}
-						<div class="form-stack" role="tabpanel">
-							<label>Project name<input bind:value={draft.projectName} /></label>
-							<label>Bumper purpose<textarea rows="3" bind:value={draft.purpose}></textarea></label>
-							<label
-								>Creative brief<textarea rows="5" bind:value={draft.brief}></textarea><small
-									>What must the audience feel and recognize?</small
-								></label
-							>
-						</div>
+						<StudioBriefTab
+							bind:projectName={draft.projectName}
+							bind:purpose={draft.purpose}
+							bind:brief={draft.brief}
+						/>
 					{:else if section === 'direction'}
 						<div class="director-shell" role="tabpanel">
 							<div class="director-intro">
@@ -2107,54 +1713,12 @@
 							{/if}
 						</div>
 					{:else if section === 'references'}
-						<div class="reference-stack" role="tabpanel">
-							{#each draft.references as reference (reference.id)}
-								<article class="reference-card">
-									<div class="reference-title">
-										<span class="file-type">{reference.kind}</span>
-										<div>
-											<strong>{reference.name}</strong><small>{reference.sourceLabel}</small>
-										</div>
-									</div>
-									<div class="reference-meta">
-										<span>{reference.rights.ownership}</span><span
-											>{reference.rights.territory}</span
-										>
-									</div>
-									<label
-										>Rights basis<select
-											aria-label={`Rights basis for ${reference.name}`}
-											value={reference.rights.ownership}
-											onchange={(event) =>
-												setReferenceOwnership(
-													reference.id,
-													event.currentTarget.value as 'owned' | 'licensed' | 'pending'
-												)}
-										>
-											<option value="pending">Choose…</option>
-											<option value="owned">Owned by us</option>
-											<option value="licensed">Licensed for use</option>
-										</select></label
-									>
-									<label class="check-row"
-										><input
-											type="checkbox"
-											checked={referenceRightsAreComplete(reference)}
-											disabled={reference.rights.ownership === 'pending'}
-											onchange={(event) =>
-												setReferenceClearance(reference.id, event.currentTarget.checked)}
-										/><span
-											><strong>Worldwide use & provider processing cleared</strong><small
-												>Trademark, likeness, voice, territory, and disclosure</small
-											></span
-										></label
-									>
-								</article>
-							{/each}
-							<Button variant="secondary" size="sm" onclick={addReferenceSlot}
-								>+ Add reference slot</Button
-							>
-						</div>
+						<StudioRightsTab
+							references={draft.references}
+							{setReferenceOwnership}
+							{setReferenceClearance}
+							{addReferenceSlot}
+						/>
 					{:else if section === 'compilation'}
 						<CompilationWorkspace />
 					{:else}
@@ -2176,117 +1740,20 @@
 					{/if}
 				</section>
 
-				<section class="panel stage-panel" aria-labelledby="candidate-heading">
-					<div class="panel-heading">
-						<div>
-							<span class="step-number">02</span>
-							<h2 id="candidate-heading">Candidate monitor</h2>
-						</div>
-						{#if job}<GenerationStatus state={job.status} />{:else}<Badge
-								>Awaiting {generationMode === 'fixture' ? 'fixture' : 'generation'}</Badge
-							>{/if}
-					</div>
-
-					<div class="candidate-frame" aria-label="Generation candidate preview">
-						{#if candidateReady && job?.deliveryArtifact}
-							<video
-								controls
-								muted
-								preload="metadata"
-								src={job.deliveryArtifact.mediaUrl}
-								aria-label="Measured generation delivery candidate"
-							></video>
-							<div class="timecode">
-								<span>MEASURED DELIVERY · QC PASSED</span><span
-									>{(job.deliveryArtifact.byteLength / 1_000_000).toFixed(1)} MB</span
-								>
-							</div>
-						{:else}
-							<div class="frame-grid"></div>
-							<div class="signal signal-one"></div>
-							<div class="signal signal-two"></div>
-							<div class="channel-ident" aria-hidden="true">
-								<span>THE AI</span><strong>MUSIC VIDEO</strong><span>CHANNEL</span>
-							</div>
-							<div class="timecode">
-								<span>PREVIEW PLACEHOLDER</span><span>MEDIA NOT READY</span>
-							</div>
-						{/if}
-					</div>
-
-					{#if !candidateReady}
-						<div class="transport" aria-label="Candidate controls">
-							<button class="play" aria-label="Candidate preview locked" disabled
-								>Preview locked</button
-							>
-						</div>
-					{/if}
-
-					<div class="spec-row" aria-label="Output specification">
-						<label
-							>Resolution<select
-								value={draft.resolution}
-								onchange={(event) => setCollaborativeField('resolution', event.currentTarget.value)}
-								><option value="1080p">1080p · 10-bit raw</option></select
-							></label
-						>
-						<label
-							>Frame<select
-								value={draft.aspectRatio}
-								onchange={(event) =>
-									setCollaborativeField('aspectRatio', event.currentTarget.value)}
-								><option value="16:9">16:9 · landscape</option></select
-							></label
-						>
-						<div class="duration-control">
-							<div><span>Duration</span><output>{draft.durationSeconds} seconds</output></div>
-							<input
-								type="range"
-								min={MIN_STUDIO_DURATION_SECONDS}
-								max={MAX_STUDIO_DURATION_SECONDS}
-								step="1"
-								value={draft.durationSeconds}
-								oninput={(event) => setDuration(Number(event.currentTarget.value))}
-								aria-label="Bumper duration in seconds"
-							/>
-							<div class="duration-presets" aria-label="Duration presets">
-								{#each [8, 12, 15, 20, 30] as seconds (seconds)}
-									<button
-										type="button"
-										class:active={draft.durationSeconds === seconds}
-										onclick={() => setDuration(seconds)}
-										>{seconds === 30 ? 'MAX · 30s' : `${seconds}s`}</button
-									>
-								{/each}
-							</div>
-							<small>
-								{draft.durationSeconds === 30
-									? 'Maximum Seedance 2.5 bumper length selected.'
-									: 'Every whole second from 8 through 30 is supported.'}
-							</small>
-						</div>
-					</div>
-
-					<div class="timeline" aria-label={`${draft.durationSeconds} second pacing map`}>
-						{#if promptStages.length > 0}
-							<div class="timeline-stages">
-								{#each promptStages as stage, index (`${stage.startSeconds}-${stage.endSeconds}-${stage.direction}`)}
-									<div
-										class={`stage-tone-${(index % 3) + 1}`}
-										style={`flex: ${Math.max(stage.endSeconds - stage.startSeconds, 1)}`}
-									>
-										<span>{stage.startSeconds}–{stage.endSeconds}s</span>
-										<strong>{stage.direction}</strong>
-									</div>
-								{/each}
-							</div>
-						{:else}
-							<p class="timeline-empty">
-								Add consecutive timing ranges in Prompt to map the pacing.
-							</p>
-						{/if}
-					</div>
-				</section>
+				<StudioStagePanel
+					jobStatus={job?.status ?? null}
+					{generationMode}
+					{candidateReady}
+					hasDelivery={Boolean(job?.deliveryArtifact)}
+					mediaUrl={job?.deliveryArtifact?.mediaUrl}
+					byteLength={job?.deliveryArtifact?.byteLength}
+					resolution={draft.resolution}
+					aspectRatio={draft.aspectRatio}
+					durationSeconds={draft.durationSeconds}
+					stages={promptStages}
+					{setCollaborativeField}
+					{setDuration}
+				/>
 
 				<aside class="panel launch-panel" aria-labelledby="launch-heading">
 					<div class="panel-heading">
@@ -2462,111 +1929,22 @@
 				</aside>
 			</div>
 
-			<section class="review-grid" aria-label="Candidate review and handoff">
-				<article class="panel review-card">
-					<div class="panel-heading">
-						<div>
-							<span class="step-number">04</span>
-							<h2>Quality control</h2>
-						</div>
-						<Badge status={qcPassed ? 'success' : 'pending'}
-							>{qcPassed ? 'Passed' : 'Waiting'}</Badge
-						>
-					</div>
-					<ul class="qc-list">
-						{#each qcChecks as check (check.label)}<li class:passed={check.passed}>
-								<span>{check.passed ? '✓' : '·'}</span>{check.label}
-							</li>{/each}
-					</ul>
-					<p class="fine-print">
-						Raw 1080p output is preserved; the delivery master is separately finished to the channel
-						profile.
-					</p>
-				</article>
+			<StudioReviewGrid
+				{qcPassed}
+				{qcChecks}
+				{reviewState}
+				{handoffState}
+				{busy}
+				{decideCandidate}
+				{handoffToRic}
+			/>
 
-				<article class="panel review-card">
-					<div class="panel-heading">
-						<div>
-							<span class="step-number">05</span>
-							<h2>Human decision</h2>
-						</div>
-						<Badge
-							status={reviewState === 'approved'
-								? 'success'
-								: reviewState === 'rejected'
-									? 'error'
-									: 'default'}
-							>{reviewState === 'approved'
-								? 'Approved'
-								: reviewState === 'rejected'
-									? 'Rejected'
-									: 'Required'}</Badge
-						>
-					</div>
-					<p>Review brand fit, rights, channel suitability, and the exact output digest.</p>
-					<div class="decision-actions">
-						<Button
-							variant="success"
-							disabled={!qcPassed || busy}
-							onclick={() => decideCandidate('approve')}>Approve exact candidate</Button
-						><Button
-							variant="danger"
-							disabled={!qcPassed || busy}
-							onclick={() => decideCandidate('reject')}>Reject</Button
-						>
-					</div>
-					<p class="fine-print">
-						Any byte-changing edit invalidates this decision and creates a successor version.
-					</p>
-				</article>
-
-				<article class="panel review-card ric-card">
-					<div class="panel-heading">
-						<div>
-							<span class="step-number">06</span>
-							<h2>RIC handoff</h2>
-						</div>
-						<Badge
-							status={handoffState === 'visible'
-								? 'success'
-								: handoffState === 'error'
-									? 'error'
-									: 'default'}
-							>{handoffState === 'visible'
-								? 'Visible'
-								: handoffState === 'sending'
-									? 'Sending'
-									: 'Not sent'}</Badge
-						>
-					</div>
-					<p>Register the approved master as a team asset for Showrunner visibility.</p>
-					<div class="handoff-path">
-						<span>Studio custody</span><i>→</i><span>RIC</span><i>→</i><span>Showrunner</span>
-					</div>
-					<Button disabled={handoffState !== 'ready' || busy} onclick={handoffToRic}
-						>{handoffState === 'sending'
-							? 'Handing off…'
-							: handoffState === 'visible'
-								? 'Candidate visible'
-								: 'Hand off approved master'}</Button
-					>
-					<p class="fine-print">Registration never schedules or airs the bumper.</p>
-				</article>
-			</section>
-
-			<footer>
-				<span><i></i> Foundation online · 127.0.0.1:5176</span><span
-					>{generationMode === 'live'
-						? generationAvailability?.realSpendLocked
-							? 'Live mode · spend locked by server configuration'
-							: `Live mode · explicit ${approvedSpendLabel} maximum required`
-						: 'Fixture mode · real provider locked'} · {persistenceMode === 'host-sqlite'
-						? 'host SQLite journal active'
-						: persistenceMode === 'browser-indexeddb'
-							? 'browser journal active'
-							: 'journal unavailable'}</span
-				>
-			</footer>
+			<StudioConsoleFooter
+				{generationMode}
+				realSpendLocked={generationAvailability?.realSpendLocked}
+				{approvedSpendLabel}
+				{persistenceMode}
+			/>
 		</svelte:element>
 
 		<div class="sr-only" aria-live="polite">{announcement}</div>
@@ -2581,105 +1959,9 @@
 		min-height: 100vh;
 		color: var(--color-text-primary);
 		background:
-			radial-gradient(circle at 72% 0%, rgba(119, 68, 255, 0.13), transparent 30rem), var(--color-surface-bg);
+			radial-gradient(circle at 72% 0%, rgba(119, 68, 255, 0.13), transparent 30rem),
+			var(--color-surface-bg);
 		font-family: Inter, ui-sans-serif, system-ui, sans-serif;
-	}
-	.topbar {
-		min-height: 66px;
-		display: grid;
-		grid-template-columns: 1fr minmax(18rem, 0.8fr) 1fr;
-		align-items: center;
-		gap: 1.5rem;
-		padding: 0.7rem clamp(1rem, 3vw, 2.5rem);
-		border-bottom: 1px solid var(--color-surface-overlay);
-		background: rgba(10, 10, 12, 0.92);
-		position: sticky;
-		top: 0;
-		z-index: 20;
-		backdrop-filter: blur(16px);
-	}
-
-	.embedded-studio-toolbar {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		padding: 8px clamp(1rem, 2vw, 2rem);
-		background: var(--color-surface-sunken);
-		border-bottom: 1px solid var(--color-surface-raised);
-		gap: 16px;
-	}
-
-	.embedded-project-info {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		font-size: 13px;
-	}
-
-	.embedded-project-info .eyebrow {
-		font-size: 10px;
-		color: var(--color-text-faint);
-		letter-spacing: 0.05em;
-	}
-
-	.kind-tag {
-		font-size: 10px;
-		font-weight: 700;
-		background: rgba(56, 189, 248, 0.15);
-		color: var(--color-accent-interactive);
-		padding: 2px 6px;
-		border-radius: 4px;
-		text-transform: uppercase;
-	}
-
-	.embedded-storage-status {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		font-size: 12px;
-		color: var(--color-text-muted);
-	}
-	.brand {
-		display: flex;
-		align-items: center;
-		gap: 0.72rem;
-		text-decoration: none;
-	}
-	.brand-mark {
-		display: grid;
-		place-items: center;
-		width: 2.35rem;
-		height: 2.35rem;
-		border-radius: 0.65rem;
-		color: var(--color-surface-bg);
-		background: var(--color-accent-signal);
-		font-weight: 950;
-		box-shadow: 0 0 2rem rgba(201, 255, 74, 0.18);
-	}
-	.brand strong,
-	.brand small {
-		display: block;
-	}
-	.brand strong {
-		font-size: 0.82rem;
-		letter-spacing: 0.16em;
-	}
-	.brand small {
-		color: var(--color-text-muted);
-		font-size: 0.58rem;
-		letter-spacing: 0.12em;
-		margin-top: 0.13rem;
-	}
-	.topbar-center {
-		text-align: center;
-		min-width: 0;
-	}
-	.topbar-center strong {
-		display: block;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-size: 0.82rem;
 	}
 	.eyebrow {
 		color: var(--color-text-muted);
@@ -2690,77 +1972,11 @@
 	.eyebrow.accent {
 		color: var(--color-accent-signal);
 	}
-	.system-state {
-		display: flex;
-		justify-content: flex-end;
-		align-items: center;
-		gap: 0.6rem;
-		color: var(--color-text-muted);
-		font-size: 0.72rem;
-	}
-	.save-dot {
-		width: 0.45rem;
-		height: 0.45rem;
-		border-radius: 50%;
-		background: var(--color-status-ok);
-		box-shadow: 0 0 0.8rem rgba(85, 217, 144, 0.6);
-	}
-	.save-dot.saving {
-		background: var(--color-status-warn);
-	}
-	.save-dot.error {
-		background: var(--color-status-danger);
-	}
 	main {
 		width: min(100% - 2rem, 1560px);
 		margin: 0 auto;
 		padding: 1.7rem 0 2.5rem;
 	}
-	.collaboration-bar {
-		display: flex;
-		align-items: center;
-		gap: 0.8rem;
-		margin-bottom: 1rem;
-		padding: 0.7rem 0.85rem;
-		border: 1px solid var(--color-surface-raised);
-		border-radius: 0.65rem;
-		background: var(--color-surface-inset);
-		color: var(--color-text-muted);
-		font-size: 0.65rem;
-	}
-	.collaboration-bar > div {
-		display: grid;
-		grid-template-columns: auto 1fr;
-		align-items: center;
-		gap: 0.15rem 0.5rem;
-		min-width: 0;
-	}
-	.collaboration-bar strong {
-		color: var(--color-text-secondary);
-	}
-	.collaboration-bar > div > span:last-child {
-		grid-column: 2;
-	}
-	.collaboration-dot {
-		grid-row: 1 / 3;
-		width: 0.48rem;
-		height: 0.48rem;
-		border-radius: 50%;
-		background: var(--color-status-warn);
-	}
-	.collaboration-bar.connected .collaboration-dot {
-		background: var(--color-status-ok);
-		box-shadow: 0 0 0.7rem rgba(85, 217, 144, 0.5);
-	}
-	.collaboration-bar.attention .collaboration-dot {
-		background: var(--color-status-danger);
-	}
-	.proposal-boundary {
-		margin-left: auto;
-		white-space: nowrap;
-		color: var(--color-text-muted);
-	}
-	.collaboration-bar button,
 	.conflict-cue button {
 		border: 1px solid var(--color-border-strong);
 		border-radius: 0.4rem;
@@ -2771,45 +1987,9 @@
 		font-weight: 750;
 		cursor: pointer;
 	}
-	.collaboration-bar button:focus-visible,
 	.conflict-cue button:focus-visible {
 		outline: 2px solid var(--color-accent-signal);
 		outline-offset: 2px;
-	}
-	.page-intro {
-		display: flex;
-		justify-content: space-between;
-		align-items: flex-end;
-		gap: 2rem;
-		margin-bottom: 1.35rem;
-	}
-	h1 {
-		margin: 0.25rem 0 0.2rem;
-		font-size: clamp(1.55rem, 2.5vw, 2.45rem);
-		letter-spacing: -0.035em;
-	}
-	.page-intro p:last-child {
-		color: var(--color-text-muted);
-		margin: 0;
-		font-size: 0.88rem;
-	}
-	.profile-chip {
-		display: flex;
-		flex-direction: column;
-		gap: 0.2rem;
-		padding: 0.72rem 0.9rem;
-		border: 1px solid var(--color-surface-raised);
-		border-radius: 0.65rem;
-		background: var(--color-surface-inset);
-	}
-	.profile-chip span {
-		color: var(--color-text-muted);
-		font-size: 0.56rem;
-		letter-spacing: 0.16em;
-		font-weight: 800;
-	}
-	.profile-chip strong {
-		font-size: 0.76rem;
 	}
 	.workspace-grid {
 		display: grid;
@@ -2828,7 +2008,6 @@
 		box-shadow: inset 0 1px rgba(255, 255, 255, 0.025);
 	}
 	.brief-panel,
-	.stage-panel,
 	.launch-panel {
 		min-height: 610px;
 		padding: 1.05rem;
@@ -2871,50 +2050,6 @@
 	}
 	.readiness.ready {
 		color: var(--color-status-ok);
-	}
-	.tabs {
-		display: grid;
-		grid-template-columns: repeat(5, 1fr);
-		border-bottom: 1px solid var(--color-surface-overlay);
-		margin-bottom: 1rem;
-	}
-	.tabs button {
-		border: 0;
-		border-bottom: 2px solid transparent;
-		background: transparent;
-		color: var(--color-text-muted);
-		padding: 0.65rem 0.2rem;
-		cursor: pointer;
-		font-size: 0.7rem;
-		font-weight: 700;
-	}
-	.tabs button.active {
-		color: var(--color-text-primary);
-		border-color: var(--color-accent-signal);
-	}
-	.tabs span {
-		margin-left: 0.2rem;
-		color: var(--color-accent-signal);
-	}
-	.form-stack,
-	.reference-stack {
-		display: flex;
-		flex-direction: column;
-		gap: 0.85rem;
-	}
-	.form-stack label,
-	.spec-row label {
-		display: flex;
-		flex-direction: column;
-		gap: 0.38rem;
-		color: var(--color-text-muted);
-		font-size: 0.66rem;
-		font-weight: 750;
-		letter-spacing: 0.03em;
-	}
-	.form-stack small {
-		color: var(--color-text-faint);
-		font-weight: 500;
 	}
 	.director-shell {
 		display: flex;
@@ -3229,8 +2364,7 @@
 		white-space: nowrap;
 	}
 	input,
-	textarea,
-	select {
+	textarea {
 		width: 100%;
 		border: 1px solid var(--color-border-strong);
 		border-radius: 0.55rem;
@@ -3242,72 +2376,20 @@
 		resize: vertical;
 	}
 	input:hover,
-	textarea:hover,
-	select:hover {
+	textarea:hover {
 		border-color: var(--color-border-strong);
 	}
 	input:focus,
-	textarea:focus,
-	select:focus {
+	textarea:focus {
 		border-color: var(--color-accent-signal);
 		outline: 2px solid rgba(201, 255, 74, 0.12);
 	}
-	.reference-card {
-		padding: 0.75rem;
-		background: var(--color-surface-bg);
-		border: 1px solid var(--color-border-strong);
-		border-radius: 0.65rem;
-	}
-	.reference-title {
-		display: flex;
-		gap: 0.65rem;
-		align-items: center;
-	}
-	.reference-title strong,
-	.reference-title small {
-		display: block;
-	}
-	.reference-title strong {
-		font-size: 0.73rem;
-	}
-	.reference-title small {
-		color: var(--color-text-faint);
-		font-size: 0.62rem;
-		margin-top: 0.15rem;
-	}
-	.file-type {
-		display: grid;
-		place-items: center;
-		min-width: 2.6rem;
-		height: 2rem;
-		border-radius: 0.4rem;
-		background: var(--color-surface-overlay);
-		color: var(--color-brand-accent);
-		font-size: 0.55rem;
-		text-transform: uppercase;
-		font-weight: 900;
-	}
-	.reference-meta {
-		display: flex;
-		gap: 0.4rem;
-		margin: 0.65rem 0;
-	}
-	.reference-meta span {
-		padding: 0.18rem 0.35rem;
-		background: var(--color-surface-card);
-		color: var(--color-text-muted);
-		border-radius: 0.25rem;
-		font-size: 0.55rem;
-		text-transform: uppercase;
-	}
-	.check-row,
 	.spend-approval {
 		display: flex;
 		gap: 0.55rem;
 		align-items: flex-start;
 		cursor: pointer;
 	}
-	.check-row input,
 	.spend-approval input {
 		width: 1rem;
 		height: 1rem;
@@ -3315,242 +2397,15 @@
 		flex: none;
 		margin-top: 0.08rem;
 	}
-	.check-row strong,
-	.check-row small,
 	.spend-approval strong,
 	.spend-approval small {
 		display: block;
 	}
-	.check-row strong {
-		font-size: 0.65rem;
-	}
-	.check-row small,
 	.spend-approval small {
 		color: var(--color-text-muted);
 		font-size: 0.57rem;
 		line-height: 1.4;
 		margin-top: 0.12rem;
-	}
-	.stage-panel {
-		display: flex;
-		flex-direction: column;
-	}
-	.candidate-frame {
-		aspect-ratio: 16/9;
-		min-height: 280px;
-		position: relative;
-		overflow: hidden;
-		border: 1px solid var(--color-border-strong);
-		border-radius: 0.55rem;
-		background: radial-gradient(circle at 50% 42%, var(--color-brand-primary) 0, var(--color-surface-bg) 33%, var(--color-surface-bg) 72%);
-		box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.35);
-	}
-	.candidate-frame video {
-		display: block;
-		width: 100%;
-		height: 100%;
-		object-fit: contain;
-		background: var(--color-surface-bg);
-	}
-	.frame-grid {
-		position: absolute;
-		inset: 0;
-		opacity: 0.16;
-		background-image:
-			linear-gradient(rgba(255, 255, 255, 0.16) 1px, transparent 1px),
-			linear-gradient(90deg, rgba(255, 255, 255, 0.16) 1px, transparent 1px);
-		background-size: 10% 10%;
-		mask-image: linear-gradient(to bottom, transparent, black 30%, black 70%, transparent);
-	}
-	.signal {
-		position: absolute;
-		left: 50%;
-		top: 50%;
-		border: 1px solid rgba(201, 255, 74, 0.42);
-		border-radius: 50%;
-		transform: translate(-50%, -50%);
-	}
-	.signal-one {
-		width: 62%;
-		aspect-ratio: 1;
-		box-shadow:
-			0 0 5rem rgba(154, 71, 255, 0.34),
-			inset 0 0 3rem rgba(201, 255, 74, 0.09);
-	}
-	.signal-two {
-		width: 38%;
-		aspect-ratio: 1;
-		border-color: rgba(205, 182, 255, 0.55);
-	}
-	.channel-ident {
-		position: absolute;
-		inset: 0;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		text-align: center;
-		text-shadow: 0 0 2rem rgba(255, 255, 255, 0.22);
-	}
-	.channel-ident span {
-		font-size: clamp(0.58rem, 1vw, 0.78rem);
-		letter-spacing: 0.42em;
-		color: var(--color-accent-signal);
-		font-weight: 900;
-	}
-	.channel-ident strong {
-		font-size: clamp(1.15rem, 2.8vw, 2.45rem);
-		line-height: 0.95;
-		letter-spacing: -0.04em;
-		margin: 0.3rem 0;
-	}
-	.timecode {
-		position: absolute;
-		left: 0.75rem;
-		right: 0.75rem;
-		bottom: 0.6rem;
-		display: flex;
-		justify-content: space-between;
-		color: rgba(255, 255, 255, 0.6);
-		font-size: 0.5rem;
-		letter-spacing: 0.13em;
-	}
-	.transport {
-		display: grid;
-		grid-template-columns: 1fr;
-		gap: 0.45rem;
-		margin: 0.65rem 0;
-	}
-	.transport button {
-		border: 1px solid var(--color-surface-raised);
-		color: var(--color-text-muted);
-		background: var(--color-surface-inset);
-		border-radius: 0.4rem;
-		min-height: 2rem;
-		font-size: 0.62rem;
-	}
-	.transport .play {
-		color: var(--color-text-primary);
-		font-weight: 700;
-	}
-	.transport button:disabled {
-		opacity: 0.45;
-	}
-	.spec-row {
-		display: grid;
-		grid-template-columns: repeat(2, 1fr);
-		gap: 0.55rem;
-	}
-	.spec-row select {
-		padding: 0.5rem;
-		font-size: 0.66rem;
-	}
-	.duration-control {
-		grid-column: 1 / -1;
-		display: flex;
-		flex-direction: column;
-		gap: 0.5rem;
-		padding: 0.7rem;
-		border: 1px solid var(--color-surface-raised);
-		border-radius: 0.62rem;
-		background: var(--color-surface-bg);
-	}
-	.duration-control > div:first-child {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		color: var(--color-text-muted);
-		font-size: 0.62rem;
-		font-weight: 750;
-	}
-	.duration-control output {
-		color: var(--color-accent-signal);
-		font-size: 0.72rem;
-		font-weight: 850;
-	}
-	.duration-control input[type='range'] {
-		height: 0.34rem;
-		padding: 0;
-		border: 0;
-		accent-color: var(--color-accent-signal);
-		cursor: pointer;
-	}
-	.duration-presets {
-		display: flex;
-		gap: 0.35rem;
-		flex-wrap: wrap;
-	}
-	.duration-presets button {
-		flex: 1 1 auto;
-		min-width: 2.8rem;
-		border: 1px solid var(--color-border-strong);
-		border-radius: 0.36rem;
-		background: var(--color-surface-inset);
-		color: var(--color-text-secondary);
-		padding: 0.34rem 0.42rem;
-		font-size: 0.55rem;
-		font-weight: 800;
-		cursor: pointer;
-	}
-	.duration-presets button.active {
-		border-color: rgba(201, 255, 74, 0.45);
-		background: rgba(201, 255, 74, 0.09);
-		color: var(--color-accent-signal);
-	}
-	.duration-control small {
-		color: var(--color-text-muted);
-		font-size: 0.54rem;
-	}
-	.timeline {
-		margin-top: auto;
-		padding-top: 0.85rem;
-	}
-	.timeline-stages {
-		display: flex;
-		gap: 0.18rem;
-		min-height: 3.5rem;
-	}
-	.timeline-stages > div {
-		display: flex;
-		min-width: 0;
-		flex-direction: column;
-		justify-content: space-between;
-		gap: 0.28rem;
-		padding: 0.48rem;
-		border-radius: 0.42rem;
-		background: rgba(110, 55, 185, 0.18);
-		border-top: 0.28rem solid var(--color-brand-primary);
-	}
-	.timeline-stages > div.stage-tone-1 {
-		background: rgba(201, 255, 74, 0.07);
-		border-color: var(--color-accent-signal);
-	}
-	.timeline-stages > div.stage-tone-3 {
-		background: rgba(181, 141, 255, 0.11);
-		border-color: var(--color-brand-accent);
-	}
-	.timeline-stages span {
-		color: var(--color-text-secondary);
-		font-size: 0.5rem;
-		font-weight: 800;
-	}
-	.timeline-stages strong {
-		display: -webkit-box;
-		overflow: hidden;
-		-webkit-box-orient: vertical;
-		-webkit-line-clamp: 2;
-		line-clamp: 2;
-		color: var(--color-text-secondary);
-		font-size: 0.54rem;
-		line-height: 1.35;
-	}
-	.timeline-empty {
-		margin: 0;
-		padding: 0.65rem;
-		border: 1px dashed var(--color-border-strong);
-		border-radius: 0.5rem;
-		color: var(--color-text-muted);
-		font-size: 0.58rem;
 	}
 	.mode-card {
 		border: 1px solid var(--color-border-strong);
@@ -3671,85 +2526,6 @@
 	.recovery-summary strong {
 		color: var(--color-text-secondary);
 	}
-	.review-grid {
-		display: grid;
-		grid-template-columns: repeat(3, 1fr);
-		gap: 0.8rem;
-		margin-top: 0.8rem;
-	}
-	.review-card {
-		padding: 1rem;
-		min-height: 225px;
-		display: flex;
-		flex-direction: column;
-	}
-	.review-card > p {
-		color: var(--color-text-muted);
-		font-size: 0.7rem;
-		line-height: 1.55;
-	}
-	.qc-list {
-		list-style: none;
-		margin: 0;
-		padding: 0;
-		display: grid;
-		grid-template-columns: 1fr 1fr;
-		gap: 0.42rem;
-	}
-	.qc-list li {
-		display: flex;
-		align-items: center;
-		gap: 0.4rem;
-		color: var(--color-text-muted);
-		font-size: 0.64rem;
-	}
-	.qc-list li span {
-		display: grid;
-		place-items: center;
-		width: 1rem;
-		height: 1rem;
-		border: 1px solid var(--color-border-strong);
-		border-radius: 50%;
-	}
-	.qc-list li.passed {
-		color: var(--color-accent-signal);
-	}
-	.qc-list li.passed span {
-		border-color: rgba(201, 255, 74, 0.4);
-		background: rgba(201, 255, 74, 0.08);
-	}
-	.fine-print {
-		margin-top: auto !important;
-		color: var(--color-text-faint) !important;
-		font-size: 0.58rem !important;
-	}
-	.decision-actions {
-		display: flex;
-		gap: 0.5rem;
-		flex-wrap: wrap;
-		margin-top: 0.6rem;
-	}
-	.handoff-path {
-		display: flex;
-		align-items: center;
-		gap: 0.4rem;
-		margin: 0.7rem 0;
-	}
-	.handoff-path span {
-		border: 1px solid var(--color-surface-raised);
-		border-radius: 0.35rem;
-		padding: 0.35rem 0.45rem;
-		color: var(--color-text-secondary);
-		background: var(--color-surface-bg);
-		font-size: 0.58rem;
-	}
-	.handoff-path i {
-		color: var(--color-accent-signal);
-		font-style: normal;
-	}
-	.ric-card :global(button) {
-		width: 100%;
-	}
 	footer {
 		display: flex;
 		justify-content: space-between;
@@ -3795,35 +2571,11 @@
 		.launch-panel .recovery-summary {
 			grid-column: 1 / -1;
 		}
-		.review-grid {
-			grid-template-columns: 1fr 1fr;
-		}
-		.ric-card {
-			grid-column: 1 / -1;
-		}
 	}
 	@media (max-width: 780px) {
-		.topbar {
-			grid-template-columns: 1fr auto;
-		}
-		.topbar-center {
-			display: none;
-		}
-		.system-state > span:not(.save-dot) {
-			display: none;
-		}
 		main {
 			width: min(100% - 1rem, 1560px);
 			padding-top: 1rem;
-		}
-		.collaboration-bar {
-			align-items: flex-start;
-			flex-wrap: wrap;
-		}
-		.proposal-boundary {
-			width: 100%;
-			margin-left: 1rem;
-			white-space: normal;
 		}
 		.conflict-cue {
 			align-items: flex-start;
@@ -3832,14 +2584,8 @@
 		.conflict-cue button {
 			margin-left: 0;
 		}
-		.page-intro {
-			align-items: flex-start;
-			flex-direction: column;
-			gap: 0.8rem;
-		}
 		.workspace-grid,
-		.workspace-grid.direction-mode,
-		.review-grid {
+		.workspace-grid.direction-mode {
 			grid-template-columns: 1fr;
 		}
 		.director-intro {
@@ -3851,25 +2597,12 @@
 			grid-template-columns: 1fr;
 		}
 		.brief-panel,
-		.stage-panel,
 		.launch-panel {
 			min-height: auto;
 		}
 		.launch-panel {
 			display: flex;
 			flex-direction: column;
-		}
-		.ric-card {
-			grid-column: auto;
-		}
-		.candidate-frame {
-			min-height: 0;
-		}
-		.spec-row {
-			grid-template-columns: 1fr;
-		}
-		.qc-list {
-			grid-template-columns: 1fr;
 		}
 		footer {
 			flex-direction: column;
@@ -3887,120 +2620,6 @@
 		min-height: auto;
 		background: transparent;
 	}
-	.embedded-actions {
-		display: flex;
-		align-items: center;
-		gap: 0.8rem;
-	}
-	.embedded-view-toggle {
-		margin-left: auto;
-		display: flex;
-		align-items: center;
-	}
-	.btn-view-mode {
-		background: var(--color-surface-card);
-		border: 1px solid var(--color-border-subtle);
-		color: var(--color-text-secondary);
-		border-radius: var(--radius-md);
-		padding: 4px 10px;
-		font-size: var(--text-xs);
-		font-weight: var(--weight-medium);
-		cursor: pointer;
-		display: inline-flex;
-		align-items: center;
-		gap: 5px;
-		transition:
-			background var(--duration-base) var(--ease-standard),
-			color var(--duration-base) var(--ease-standard);
-	}
-	.btn-view-mode:hover {
-		background: var(--color-surface-overlay);
-		color: var(--color-text-primary);
-		border-color: var(--color-border-strong);
-	}
-	.focus-header {
-		position: sticky;
-		top: 0;
-		z-index: 20;
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		min-height: 64px;
-		padding: 0.6rem max(1rem, calc((100vw - 880px) / 2));
-		border-bottom: 1px solid var(--color-border-subtle);
-		background: rgba(8, 8, 11, 0.94);
-		backdrop-filter: blur(18px);
-	}
-	.focus-brand,
-	.focus-actions {
-		display: flex;
-		align-items: center;
-		gap: 0.7rem;
-	}
-	.focus-brand {
-		color: inherit;
-		font-size: 1rem;
-		text-decoration: none;
-	}
-	.focus-brand > span {
-		display: grid;
-		place-items: center;
-		width: 40px;
-		height: 40px;
-		border-radius: 12px;
-		background: var(--color-accent-signal);
-		color: var(--color-text-inverse);
-		font-weight: 900;
-	}
-	.save-state {
-		color: var(--color-status-ok);
-		font-size: 0.875rem;
-	}
-	.save-state.error {
-		color: var(--color-status-danger);
-	}
-	.review-queue-link,
-	.share-button,
-	.episode-bar button,
-	.episode-bar a,
-	.quiet-button,
-	.system-details button,
-	.reference-tile details button {
-		min-height: 44px;
-		border: 1px solid var(--color-border-strong);
-		border-radius: 10px;
-		background: var(--color-surface-card);
-		color: var(--color-text-primary);
-		padding: 0.65rem 0.9rem;
-		font-size: 0.875rem;
-		font-weight: 700;
-		cursor: pointer;
-	}
-	.review-queue-link {
-		display: inline-flex;
-		align-items: center;
-		min-height: 44px;
-		box-sizing: border-box;
-		text-decoration: none;
-	}
-	.review-queue-link.compact {
-		min-height: 36px;
-		padding: 0.45rem 0.7rem;
-		font-size: 0.72rem;
-	}
-	.share-button {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.5rem;
-	}
-	.share-button .collaboration-dot {
-		flex: 0 0 auto;
-		background: var(--color-status-warn);
-	}
-	.share-button .collaboration-dot.connected {
-		background: var(--color-status-ok);
-		box-shadow: 0 0 0.7rem rgba(88, 217, 149, 0.38);
-	}
 	.focus-main {
 		width: min(100% - 2rem, 880px);
 		margin: 0 auto;
@@ -4011,155 +2630,15 @@
 		color: var(--color-text-muted);
 		font-size: 0.875rem;
 	}
-	.focus-intro {
-		padding: 2rem 0 1.4rem;
-		text-align: center;
-	}
-	.kind-switch {
-		display: inline-grid;
-		grid-template-columns: 1fr 1fr;
-		padding: 4px;
-		border: 1px solid var(--color-border-strong);
-		border-radius: 14px;
-		background: var(--color-surface-inset);
-	}
-	.kind-switch button {
-		min-width: 132px;
-		min-height: 44px;
-		border: 0;
-		border-radius: 10px;
-		background: transparent;
-		color: var(--color-text-muted);
-		font-size: 0.94rem;
-		font-weight: 750;
-		cursor: pointer;
-	}
-	.kind-switch button.active {
-		background: var(--color-text-primary);
-		color: var(--color-text-inverse);
-	}
-	.focus-intro h1 {
-		margin: 1.1rem 0 0.45rem;
-		font-size: clamp(2rem, 6vw, 3.3rem);
-		letter-spacing: -0.055em;
-	}
-	.focus-intro p {
-		margin: 0;
-		color: var(--color-text-muted);
-		font-size: 1rem;
-		line-height: 1.55;
-	}
-	.episode-bar,
-	.creative-card,
-	.review-flow {
+	.creative-card {
 		border: 1px solid var(--color-border-strong);
 		border-radius: 18px;
 		background: var(--color-surface-inset);
 		box-shadow: 0 18px 70px rgba(0, 0, 0, 0.28);
-	}
-	.episode-bar {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 1rem;
-		margin-bottom: 1rem;
-		padding: 0.85rem;
-	}
-	.episode-bar > div {
-		min-width: 0;
-	}
-	.episode-bar > div > span {
-		display: block;
-		color: var(--color-text-muted);
-		font-size: 0.75rem;
-		font-weight: 800;
-		letter-spacing: 0.1em;
-	}
-	.episode-bar input {
-		border: 0;
-		background: transparent;
-		padding: 0.25rem 0;
-		font-size: 1rem;
-		font-weight: 750;
-	}
-	.episode-bar nav {
-		display: flex;
-		gap: 0.45rem;
-		flex-wrap: wrap;
-		justify-content: flex-end;
-	}
-	.episode-bar a {
-		display: grid;
-		place-items: center;
-		min-width: 70px;
-		text-decoration: none;
-	}
-	.episode-bar a.active {
-		border-color: var(--color-accent-signal);
-		color: var(--color-accent-signal);
-	}
-	.creative-card {
 		padding: clamp(1rem, 3vw, 1.5rem);
 	}
-	.focus-preview {
-		position: relative;
-		display: grid;
-		place-items: center;
-		aspect-ratio: 16/9;
-		overflow: hidden;
-		border: 1px solid var(--color-border-strong);
-		border-radius: 14px;
-		background: radial-gradient(circle at 50% 45%, var(--color-brand-primary), var(--color-surface-bg) 34%, var(--color-surface-bg) 75%);
-	}
-	.focus-preview video {
-		width: 100%;
-		height: 100%;
-		object-fit: contain;
-	}
-	.focus-preview > span {
-		position: absolute;
-		left: 1rem;
-		bottom: 0.75rem;
-		font-size: 0.75rem;
-		letter-spacing: 0.08em;
-	}
-	.preview-glow {
-		position: absolute;
-		width: 35%;
-		aspect-ratio: 1;
-		border: 1px solid rgba(201, 255, 74, 0.5);
-		border-radius: 50%;
-		box-shadow: 0 0 80px rgba(176, 85, 255, 0.45);
-	}
-	.focus-preview p {
-		position: relative;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 0.35rem;
-		margin: 0;
-	}
-	.focus-preview p strong {
-		font-size: clamp(1.4rem, 5vw, 2.8rem);
-		letter-spacing: 0.12em;
-	}
-	.focus-preview p span {
-		color: var(--color-accent-signal);
-		font-size: 0.9rem;
-	}
-	.main-prompt {
-		display: flex;
-		flex-direction: column;
-		gap: 0.55rem;
-		margin-top: 1.35rem;
-	}
-	.main-prompt > span {
-		font-size: 1.25rem;
-		font-weight: 800;
-	}
 	.focus-shell input,
-	.focus-shell textarea,
-	.focus-shell select {
+	.focus-shell textarea {
 		width: 100%;
 		min-height: 44px;
 		border: 1px solid var(--color-border-strong);
@@ -4175,175 +2654,12 @@
 	}
 	.focus-shell input:focus-visible,
 	.focus-shell textarea:focus-visible,
-	.focus-shell select:focus-visible,
 	.focus-shell button:focus-visible,
-	.focus-shell a:focus-visible,
 	.focus-shell summary:focus-visible {
 		outline: 3px solid var(--color-accent-signal);
 		outline-offset: 3px;
 	}
-	.main-prompt small,
-	.section-heading p,
-	.direction-drawer small {
-		color: var(--color-text-muted);
-		font-size: 0.875rem;
-		line-height: 1.5;
-	}
-	.reference-tray {
-		margin-top: 1.5rem;
-		padding-top: 1.3rem;
-		border-top: 1px solid var(--color-border-subtle);
-	}
-	.section-heading {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 1rem;
-	}
-	.section-heading h2,
-	.section-heading p {
-		margin: 0;
-	}
-	.section-heading h2 {
-		font-size: 1.05rem;
-	}
-	.section-heading > span,
-	.section-heading > strong {
-		color: var(--color-accent-signal);
-		font-size: 0.95rem;
-	}
-	.upload-row {
-		display: grid;
-		grid-template-columns: minmax(150px, 0.35fr) 1fr;
-		gap: 0.65rem;
-		margin-top: 0.8rem;
-	}
-	.upload-row > label:first-child,
-	.drawer-fields label,
-	.create-panel > label {
-		display: flex;
-		flex-direction: column;
-		gap: 0.4rem;
-		color: var(--color-text-muted);
-		font-size: 0.875rem;
-		font-weight: 700;
-	}
-	.upload-button {
-		position: relative;
-		display: grid;
-		place-items: end stretch;
-		cursor: pointer;
-	}
-	.upload-button input {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		overflow: hidden;
-		opacity: 0;
-	}
-	.upload-button span {
-		display: grid;
-		place-items: center;
-		min-height: 48px;
-		border: 1px dashed var(--color-border-strong);
-		border-radius: 10px;
-		color: var(--color-text-primary);
-		font-size: 0.95rem;
-		font-weight: 750;
-	}
-	.upload-button:focus-within span {
-		outline: 3px solid var(--color-accent-signal);
-		outline-offset: 3px;
-	}
-	.reference-grid {
-		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-		gap: 0.7rem;
-		margin-top: 0.9rem;
-	}
-	.reference-tile {
-		overflow: hidden;
-		border: 1px solid var(--color-surface-raised);
-		border-radius: 12px;
-		background: var(--color-surface-sunken);
-	}
-	.reference-tile > img,
-	.reference-placeholder {
-		width: 100%;
-		aspect-ratio: 16/10;
-		object-fit: cover;
-		background: var(--color-surface-raised);
-	}
-	.reference-placeholder {
-		display: grid;
-		place-items: center;
-		color: var(--color-brand-accent);
-		text-transform: uppercase;
-	}
-	.reference-tile > div:not(.reference-placeholder) {
-		display: flex;
-		flex-direction: column;
-		gap: 0.2rem;
-		padding: 0.65rem;
-	}
-	.reference-tile strong {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-size: 0.9rem;
-	}
-	.reference-tile span {
-		color: var(--color-text-muted);
-		font-size: 0.82rem;
-		text-transform: capitalize;
-	}
-	.reference-role {
-		display: grid;
-		grid-template-columns: auto minmax(0, 1fr);
-		align-items: center;
-		gap: 0.5rem;
-		margin-top: 0.35rem;
-	}
-	.reference-role select {
-		min-height: 44px;
-		padding-block: 0.45rem;
-		font-size: 0.875rem;
-	}
-	.rights-basis {
-		display: flex;
-		flex-direction: column;
-		gap: 0.35rem;
-		margin-bottom: 0.75rem;
-		font-size: 0.875rem;
-		font-weight: 700;
-	}
-	.reference-tile details {
-		border-top: 1px solid var(--color-border-subtle);
-		padding: 0.65rem;
-	}
-	.reference-tile summary {
-		min-height: 44px;
-		cursor: pointer;
-		font-size: 0.875rem;
-		font-weight: 700;
-	}
-	.rights-check,
-	.focus-approval {
-		display: flex !important;
-		flex-direction: row !important;
-		align-items: flex-start;
-		gap: 0.7rem !important;
-	}
-	.rights-check input,
-	.focus-approval input {
-		width: 22px;
-		height: 22px;
-		min-height: 22px;
-		flex: none;
-		accent-color: var(--color-accent-signal);
-	}
-	.direction-drawer,
-	.system-details {
+	.direction-drawer {
 		margin-top: 1rem;
 		border: 1px solid var(--color-surface-raised);
 		border-radius: 12px;
@@ -4372,6 +2688,14 @@
 		flex-direction: column;
 		gap: 1rem;
 		padding: 0 0.9rem 1rem;
+	}
+	.drawer-fields label {
+		display: flex;
+		flex-direction: column;
+		gap: 0.4rem;
+		color: var(--color-text-muted);
+		font-size: 0.875rem;
+		font-weight: 700;
 	}
 	.two-fields {
 		display: grid;
@@ -4410,6 +2734,22 @@
 		color: var(--color-text-muted);
 		font-size: 0.875rem;
 	}
+	.quiet-button {
+		min-height: 44px;
+		border: 1px solid var(--color-border-strong);
+		border-radius: 10px;
+		background: var(--color-surface-card);
+		color: var(--color-text-primary);
+		padding: 0.65rem 0.9rem;
+		font-size: 0.875rem;
+		font-weight: 700;
+		cursor: pointer;
+	}
+	.direction-drawer small {
+		color: var(--color-text-muted);
+		font-size: 0.875rem;
+		line-height: 1.5;
+	}
 	.focus-issues {
 		display: flex;
 		flex-direction: column;
@@ -4423,40 +2763,6 @@
 		font-size: 0.875rem;
 		line-height: 1.45;
 	}
-	.create-panel,
-	.progress-card {
-		margin-top: 1rem;
-		padding: 1rem;
-		border: 1px solid rgba(201, 255, 74, 0.25);
-		border-radius: 12px;
-		background: rgba(201, 255, 74, 0.035);
-	}
-	.create-panel {
-		display: flex;
-		flex-direction: column;
-		gap: 0.85rem;
-	}
-	.focus-approval {
-		min-height: 44px;
-		cursor: pointer;
-	}
-	.focus-approval span {
-		font-size: 0.95rem;
-		font-weight: 700;
-	}
-	.progress-card {
-		display: flex;
-		align-items: center;
-		gap: 0.7rem;
-		flex-wrap: wrap;
-	}
-	.progress-card > div {
-		display: flex;
-		align-items: center;
-		gap: 0.6rem;
-		margin-right: auto;
-	}
-	.progress-card .generation-progress,
 	.job-card .generation-progress {
 		display: grid;
 		grid-template-columns: minmax(8rem, 1fr) auto;
@@ -4473,82 +2779,16 @@
 		font-size: 0.72rem;
 		white-space: nowrap;
 	}
-	.review-flow {
-		margin-top: 1rem;
-		padding: 1.2rem;
-	}
-	.review-flow > div:first-child,
-	.handoff-row {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.8rem;
-	}
-	.review-flow h2 {
-		margin: 0;
-	}
-	.review-flow ul {
-		display: grid;
-		grid-template-columns: 1fr 1fr;
-		gap: 0.6rem;
-		padding: 0;
-		list-style: none;
-	}
-	.review-flow li {
-		display: flex;
-		gap: 0.45rem;
-		color: var(--color-text-muted);
-		font-size: 0.875rem;
-	}
-	.review-flow li.passed {
-		color: var(--color-status-ok);
-	}
-	.review-actions {
-		display: flex;
-		gap: 0.7rem;
-		flex-wrap: wrap;
-		margin: 1rem 0;
-	}
-	.system-details {
-		padding: 0.8rem 1rem;
-		color: var(--color-text-muted);
-		font-size: 0.875rem;
-	}
-	.system-details summary {
-		min-height: 44px;
-		color: var(--color-text-muted);
-		font-weight: 700;
-		cursor: pointer;
-	}
 	.focus-main > footer {
 		color: var(--color-text-muted);
 		font-size: 0.875rem;
 	}
 	@media (max-width: 680px) {
-		.focus-header {
-			padding-inline: 0.75rem;
-		}
-		.save-state {
-			font-size: 0.78rem;
-		}
 		.focus-main {
 			width: min(100% - 1rem, 880px);
 		}
-		.episode-bar,
-		.episode-bar nav {
-			align-items: flex-start;
-			flex-direction: column;
-		}
-		.upload-row,
-		.two-fields,
-		.review-flow ul {
+		.two-fields {
 			grid-template-columns: 1fr;
-		}
-		.kind-switch {
-			width: 100%;
-		}
-		.kind-switch button {
-			min-width: 0;
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {

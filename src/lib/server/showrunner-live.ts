@@ -5,7 +5,11 @@ import type { ShowrunnerContentItem } from '$lib/showrunner/contracts';
 export interface LiveCommandResult {
 	source: 'live' | 'preview';
 	items: ShowrunnerContentItem[];
-	code?: 'showrunner_auth_required' | 'showrunner_unreachable' | 'showrunner_response_invalid';
+	code?:
+		| 'showrunner_auth_required'
+		| 'showrunner_state_unreadable'
+		| 'showrunner_unreachable'
+		| 'showrunner_response_invalid';
 	message?: string;
 	checkedAt: string;
 	teamPreview: boolean;
@@ -35,24 +39,44 @@ function baseUrl(): string {
 	return (process.env.SHOWRUNNER_BASE_URL ?? 'https://musicvideoshow.ai').replace(/\/$/, '');
 }
 
-function cookieHeader(): string | null {
+type CookieResolution =
+	{ state: 'ok'; header: string } | { state: 'unset' } | { state: 'unreadable'; message: string };
+
+function resolveCookieHeader(): CookieResolution {
 	const direct = process.env.SHOWRUNNER_COOKIE_HEADER?.trim();
-	if (direct) return direct;
+	if (direct) return { state: 'ok', header: direct };
 	const state = process.env.SHOWRUNNER_STORAGE_STATE?.trim();
-	if (!state) return null;
+	if (!state) return { state: 'unset' };
 	try {
-		const parsed = JSON.parse(
-			state.startsWith('{') ? state : readFileSync(existsSync(state) ? state : '', 'utf8')
-		) as { cookies?: Array<{ name?: string; value?: string }> };
+		if (!state.startsWith('{') && !existsSync(state)) {
+			return {
+				state: 'unreadable',
+				message: `SHOWRUNNER_STORAGE_STATE points at a file that does not exist: ${state}`
+			};
+		}
+		const parsed = JSON.parse(state.startsWith('{') ? state : readFileSync(state, 'utf8')) as {
+			cookies?: Array<{ name?: string; value?: string }>;
+		};
 		const cookies = (parsed.cookies ?? [])
 			.filter(
 				(cookie): cookie is { name: string; value: string } =>
 					typeof cookie.name === 'string' && typeof cookie.value === 'string'
 			)
 			.map((cookie) => `${cookie.name}=${cookie.value}`);
-		return cookies.length ? cookies.join('; ') : null;
-	} catch {
-		return null;
+		if (!cookies.length) {
+			return {
+				state: 'unreadable',
+				message: 'SHOWRUNNER_STORAGE_STATE contains no usable cookies.'
+			};
+		}
+		return { state: 'ok', header: cookies.join('; ') };
+	} catch (error) {
+		return {
+			state: 'unreadable',
+			message: `SHOWRUNNER_STORAGE_STATE could not be read: ${
+				error instanceof Error ? error.message : String(error)
+			}`
+		};
 	}
 }
 
@@ -129,14 +153,17 @@ export function mapLiveCommand(
 }
 
 export async function fetchLiveShowrunnerCommand(): Promise<LiveCommandResult> {
-	const cookie = cookieHeader();
-	if (!cookie) {
+	const resolution = resolveCookieHeader();
+	if (resolution.state === 'unset') {
 		return preview(
 			'showrunner_auth_required',
 			'Connect a Showrunner session (SHOWRUNNER_STORAGE_STATE or SHOWRUNNER_COOKIE_HEADER) to load live submissions.'
 		);
 	}
-	const headers = { accept: 'application/json', cookie };
+	if (resolution.state === 'unreadable') {
+		return preview('showrunner_state_unreadable', resolution.message);
+	}
+	const headers = { accept: 'application/json', cookie: resolution.header };
 	try {
 		const [contentResponse, assignmentResponse] = await Promise.all([
 			fetch(`${baseUrl()}/api/showrunner/content/list?limit=200`, {
@@ -148,7 +175,10 @@ export async function fetchLiveShowrunnerCommand(): Promise<LiveCommandResult> {
 				signal: AbortSignal.timeout(8000)
 			})
 		]);
-		if ([401, 403].includes(contentResponse.status) || [401, 403].includes(assignmentResponse.status)) {
+		if (
+			[401, 403].includes(contentResponse.status) ||
+			[401, 403].includes(assignmentResponse.status)
+		) {
 			return preview(
 				'showrunner_auth_required',
 				'The Showrunner session is no longer authorized. Sign in again to load live submissions.'
@@ -160,7 +190,10 @@ export async function fetchLiveShowrunnerCommand(): Promise<LiveCommandResult> {
 				`Showrunner content returned HTTP ${contentResponse.status}.`
 			);
 		}
-		const contentBody = (await contentResponse.json()) as { success?: boolean; data?: LiveContent[] };
+		const contentBody = (await contentResponse.json()) as {
+			success?: boolean;
+			data?: LiveContent[];
+		};
 		const assignmentBody = assignmentResponse.ok
 			? ((await assignmentResponse.json()) as { success?: boolean; data?: LiveAssignment[] })
 			: { success: false, data: [] };

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 // The validator is a plain ESM CLI script, deliberately dependency-free.
 import { validateHandoff } from '../../scripts/playlist-handoff.mjs';
@@ -11,8 +13,8 @@ afterEach(() => {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function fixture() {
-	const root = mkdtempSync(join(tmpdir(), 'handoff-'));
+function fixture(prefix = 'handoff-') {
+	const root = mkdtempSync(join(tmpdir(), prefix));
 	roots.push(root);
 	const wheel = join(root, 'wheel.mp4');
 	writeFileSync(wheel, 'not a real video');
@@ -51,25 +53,64 @@ describe('OCME playlist handoff validation', () => {
 	});
 
 	it('refuses a gap in the playlist order', () => {
-		const { handoff } = fixture();
+		const { handoff, root } = fixture();
 		handoff.saveCompilation.items[1].order = 3;
-		expect(validateHandoff(handoff).errors).toContain('item_1_order_invalid');
+		expect(validateHandoff(handoff, { uploadRoots: [root] }).errors).toContain(
+			'item_1_order_invalid'
+		);
 	});
 
 	it('refuses a non-approved playlist and a missing wheel', () => {
-		const { handoff, wheel } = fixture();
+		const { handoff, wheel, root } = fixture();
 		handoff.saveCompilation.status = 'pending_approval';
 		rmSync(wheel);
-		const result = validateHandoff(handoff);
+		const result = validateHandoff(handoff, { uploadRoots: [root] });
 		expect(result.errors).toEqual(
 			expect.arrayContaining(['playlist_status_not_approved', 'wheel_file_missing'])
 		);
 	});
 
-	it('warns when the wheel is outside the Showrunner upload roots', () => {
+	it('fails closed when the Showrunner upload roots are unset', () => {
+		const { handoff } = fixture();
+		const result = validateHandoff(handoff);
+		expect(result.valid).toBe(false);
+		expect(result.errors).toContain('showrunner_upload_roots_unconfigured');
+	});
+
+	it('fails closed when the wheel is outside the Showrunner upload roots', () => {
 		const { handoff } = fixture();
 		const result = validateHandoff(handoff, { uploadRoots: ['/definitely/not/here'] });
-		expect(result.valid).toBe(true);
-		expect(result.warnings).toContain('wheel_outside_showrunner_upload_roots');
+		expect(result.valid).toBe(false);
+		expect(result.errors).toContain('wheel_outside_showrunner_upload_roots');
+	});
+
+	it('refuses a symlink that escapes the configured upload root', () => {
+		const { handoff, root } = fixture();
+		const outside = mkdtempSync(join(tmpdir(), 'handoff-outside-'));
+		roots.push(outside);
+		const outsideWheel = join(outside, 'wheel.mp4');
+		writeFileSync(outsideWheel, 'not a real video');
+		const link = join(root, 'linked-wheel.mp4');
+		symlinkSync(outsideWheel, link);
+		handoff.wheelUpload.filePath = link;
+
+		const result = validateHandoff(handoff, { uploadRoots: [root] });
+		expect(result.valid).toBe(false);
+		expect(result.errors).toContain('wheel_outside_showrunner_upload_roots');
+	});
+
+	it('runs main() when the handoff path contains spaces', () => {
+		const { handoff, root } = fixture('handoff space-');
+		const handoffPath = join(root, 'handoff file.json');
+		writeFileSync(handoffPath, JSON.stringify(handoff));
+		const script = fileURLToPath(new URL('../../scripts/playlist-handoff.mjs', import.meta.url));
+
+		const run = spawnSync(process.execPath, [script, '--handoff', handoffPath, '--json'], {
+			encoding: 'utf8',
+			env: { ...process.env, SHOWRUNNER_UPLOAD_ROOTS: root }
+		});
+
+		expect(run.status).toBe(0);
+		expect(JSON.parse(run.stdout).valid).toBe(true);
 	});
 });

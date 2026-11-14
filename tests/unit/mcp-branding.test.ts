@@ -7,9 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-	createMediaStudioMcpApplication
-} from '../../mcp/media-studio.ts';
+import { createMediaStudioMcpApplication } from '../../mcp/media-studio.ts';
 import { createMediaStudioMcpServer } from '../../mcp/protocol.ts';
 import { createLocalSqliteControlPlaneStore } from '../../src/lib/server/local-sqlite/node.ts';
 import { closeBrandingStore } from '../../src/lib/server/branding-service.ts';
@@ -113,7 +111,7 @@ describe('branding tools over the Media Studio MCP wire', () => {
 			handle: 'X: @blakebrody',
 			decision: 'approved',
 			reviewerName: 'Curator',
-			expectedUpdatedAt: null
+			expectedUpdatedAt: item.updatedAt
 		});
 		expect(saved.isError).toBeFalsy();
 		expect(saved.payload.decision).toBe('approved');
