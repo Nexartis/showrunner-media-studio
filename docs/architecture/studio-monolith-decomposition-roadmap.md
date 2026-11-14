@@ -119,3 +119,28 @@ pnpm run build
 pnpm run validate:foundation
 node scripts/license-gate.mjs
 ```
+
+## Execution record — 2026-11-13
+
+Phase 0, Phase 1 and Phase 2 all landed in one wave on
+`feat/media-studio-refactor-train`, four disjoint lanes in parallel.
+
+| Component | Before | After | Children |
+| --- | ---: | ---: | ---: |
+| `StudioWorkspace.svelte` | 4561 | **1711** | 21 |
+| `CompilationWorkspace.svelte` | 3698 | **1897** | 17 |
+| `ShowrunnerWorkspace.svelte` | 2222 | **642** | 12 |
+
+- Phase 2 used explicit props/callbacks on the live `draft` proxy rather than a
+  state factory; the factory was not needed once the three authoring panels were
+  the only remaining consumers, and avoiding it removed a class of SSR-singleton
+  risk. The roadmap's factory step is therefore superseded by this record.
+- `CompilationWorkspace` keeps the monitor `<video>` plane and playback effects
+  in the parent permanently (documented seam), not as unfinished work.
+- The design-token gate now walks child component directories (63 files pinned
+  at 0), so a child cannot reintroduce palette drift unnoticed.
+
+Final gate: `check` 0/0, `lint` clean, unit 78 files / 458 tests, MCP 24/24,
+Playwright 46 passed / 2 skipped, build pass, fleet conformance PASS,
+design tokens 0, license 507 tracked / 0 uncovered.
+

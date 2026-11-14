@@ -5,7 +5,6 @@
 
 	import { page } from '$app/state';
 
-	import { Badge, Button } from '$lib/components/ui';
 	import { CONTENT_COLOR_SIGNAL } from '$lib/studio/content-colors';
 	import {
 		createDefaultFinishingProfile,
@@ -29,7 +28,6 @@
 		type StudioClipLink,
 		type StudioReferenceUse
 	} from '$lib/local';
-	import GenerationStatus from './GenerationStatus.svelte';
 	import FinishingWorkspace from './FinishingWorkspace.svelte';
 	import CompilationWorkspace from './CompilationWorkspace.svelte';
 	import StudioBriefTab from './studio-workspace/studio-brief-tab.svelte';
@@ -38,10 +36,13 @@
 	import StudioConsoleFooter from './studio-workspace/studio-console-footer.svelte';
 	import StudioConsoleTopbar from './studio-workspace/studio-console-topbar.svelte';
 	import StudioCreatePanel from './studio-workspace/studio-create-panel.svelte';
+	import StudioDirectionDrawer from './studio-workspace/studio-direction-drawer.svelte';
+	import StudioDirectionEditor from './studio-workspace/studio-direction-editor.svelte';
 	import StudioEpisodeBar from './studio-workspace/studio-episode-bar.svelte';
 	import StudioFocusIntro from './studio-workspace/studio-focus-intro.svelte';
 	import StudioFocusPreview from './studio-workspace/studio-focus-preview.svelte';
 	import StudioGenerationProgress from './studio-workspace/studio-generation-progress.svelte';
+	import StudioLaunchPanel from './studio-workspace/studio-launch-panel.svelte';
 	import StudioPageIntro from './studio-workspace/studio-page-intro.svelte';
 	import StudioReferenceTray from './studio-workspace/studio-reference-tray.svelte';
 	import StudioReviewFlow from './studio-workspace/studio-review-flow.svelte';
@@ -430,6 +431,18 @@
 	function setSpendApproval(checked: boolean): void {
 		spendApproved = checked;
 		spendApprovalFingerprint = checked ? generationFingerprint : '';
+	}
+
+	function setDraftField(
+		field: 'settingStyle' | 'cameraDirection' | 'audioDirection' | 'negativeConstraints',
+		value: string
+	): void {
+		draft[field] = value;
+	}
+
+	function acknowledgeConflicts(): void {
+		collaboration?.acknowledgeConflicts();
+		collaborationState = collaboration?.state ?? collaborationState;
 	}
 
 	async function retryCollaboration(): Promise<void> {
@@ -1262,138 +1275,16 @@
 					onchange={setFinishingProfile}
 				/>
 
-				<details class="direction-drawer">
-					<summary
-						><span
-							><strong>Direct the details</strong><small
-								>Camera, sound, timing, continuity, and exact prompt</small
-							></span
-						><span>Optional</span></summary
-					>
-					<div class="drawer-fields">
-						<label
-							>Project name<input
-								value={draft.projectName}
-								oninput={(event) => setCollaborativeField('projectName', event.currentTarget.value)}
-							/></label
-						>
-						<label
-							>Purpose<textarea
-								rows="2"
-								value={draft.purpose}
-								oninput={(event) => setCollaborativeField('purpose', event.currentTarget.value)}
-							></textarea></label
-						>
-						<label
-							>Creative brief<textarea
-								rows="3"
-								value={draft.brief}
-								oninput={(event) => setCollaborativeField('brief', event.currentTarget.value)}
-							></textarea></label
-						>
-						{#if draft.projectKind === 'micro_drama'}
-							<label
-								>Episode continuity<textarea
-									rows="4"
-									value={draft.continuityNotes ?? ''}
-									oninput={(event) =>
-										setCollaborativeField('continuityNotes', event.currentTarget.value)}
-									placeholder="Character identity, wardrobe, location, props, voices, and the prior end state."
-								></textarea></label
-							>
-						{/if}
-						<div class="two-fields">
-							<label
-								>Setting & style<textarea
-									rows="3"
-									value={draft.settingStyle ?? ''}
-									oninput={(event) =>
-										setCollaborativeField('settingStyle', event.currentTarget.value)}
-								></textarea></label
-							>
-							<label
-								>Camera & cuts<textarea
-									rows="3"
-									value={draft.cameraDirection ?? ''}
-									oninput={(event) =>
-										setCollaborativeField('cameraDirection', event.currentTarget.value)}
-								></textarea></label
-							>
-						</div>
-						<label
-							>Sound & dialogue<textarea
-								rows="3"
-								value={draft.audioDirection ?? ''}
-								oninput={(event) =>
-									setCollaborativeField('audioDirection', event.currentTarget.value)}
-							></textarea></label
-						>
-						<label
-							>Stage plan<textarea
-								rows="4"
-								aria-label="Stage plan"
-								value={draft.timingBeats}
-								oninput={(event) => setCollaborativeField('storyboard', event.currentTarget.value)}
-							></textarea></label
-						>
-						<button class="quiet-button" type="button" onclick={applyThirtySecondScaffold}
-							>Build a 30s arc</button
-						>
-						<label
-							>Keep consistent & exclude<textarea
-								rows="3"
-								value={draft.negativeConstraints}
-								oninput={(event) =>
-									setCollaborativeField('negativeConstraints', event.currentTarget.value)}
-							></textarea></label
-						>
-						{#if draft.projectKind !== 'micro_drama'}
-							<fieldset class="duration-field">
-								<legend>Duration</legend>{#each [8, 12, 15, 20, 30] as seconds (seconds)}<button
-										type="button"
-										class:active={draft.durationSeconds === seconds}
-										onclick={() => setDuration(seconds)}>{seconds}s</button
-									>{/each}<span
-									>{draft.durationSeconds === 30
-										? 'Maximum Seedance 2.5 length.'
-										: `${draft.durationSeconds} seconds selected.`}</span
-								>
-							</fieldset>
-						{:else}<p class="locked-duration">
-								Micro-drama clips are fixed at the maximum 30 seconds.
-							</p>{/if}
-
-						{#if !draft.advancedPromptEnabled}
-							<button class="quiet-button" type="button" onclick={enableAdvancedPrompt}
-								>Edit exact Seedance prompt</button
-							>
-						{:else}
-							<label
-								>Exact Seedance prompt<textarea
-									rows="12"
-									value={draft.advancedPromptOverride ?? ''}
-									oninput={(event) =>
-										setCollaborativeField('advancedPromptOverride', event.currentTarget.value)}
-								></textarea></label
-							>
-							<button class="quiet-button" type="button" onclick={disableAdvancedPrompt}
-								>Return to guided prompt</button
-							>
-						{/if}
-						<details class="exact-prompt">
-							<summary
-								><span
-									><strong>Exact request</strong><small
-										>Seedance 2.5 · {draft.durationSeconds}s</small
-									></span
-								><span>{promptWordCount} words</span></summary
-							>
-							<div class="prompt-scroll">
-								<pre>{promptComposition.prompt}</pre>
-							</div>
-						</details>
-					</div>
-				</details>
+				<StudioDirectionDrawer
+					{draft}
+					prompt={promptComposition.prompt}
+					{promptWordCount}
+					{setCollaborativeField}
+					{setDuration}
+					{applyThirtySecondScaffold}
+					{enableAdvancedPrompt}
+					{disableAdvancedPrompt}
+				/>
 
 				{#if promptComposition.analysis.issues.length > 0}
 					<div class="focus-issues" role="alert" aria-label="Prompt directions to correct">
@@ -1406,13 +1297,7 @@
 					<div class="focus-issues" role="alert">
 						<span
 							>Shared edits merged in {collaborationState.conflicts.join(', ')}. Please review them.</span
-						><button
-							type="button"
-							onclick={() => {
-								collaboration?.acknowledgeConflicts();
-								collaborationState = collaboration?.state ?? collaborationState;
-							}}>Reviewed</button
-						>
+						><button type="button" onclick={acknowledgeConflicts}>Reviewed</button>
 					</div>
 				{/if}
 
@@ -1522,196 +1407,19 @@
 							bind:brief={draft.brief}
 						/>
 					{:else if section === 'direction'}
-						<div class="director-shell" role="tabpanel">
-							<div class="director-intro">
-								<div>
-									<span class="eyebrow accent">SEEDANCE 2.5 DIRECTOR</span>
-									<strong>Direct the shot, not a bag of keywords.</strong>
-									<p>
-										Start with one visible event. Add only the scene, camera, sound, and continuity
-										decisions that change the result.
-									</p>
-								</div>
-								<div class="capability-pills" aria-label="Seedance 2.5 capabilities">
-									<span>8–30s bumper</span><span>Native audio</span><span>Approximate timing</span>
-								</div>
-							</div>
-
-							<div class="prompt-meter" aria-label="Prompt readiness">
-								<div>
-									<strong>{promptComposition.analysis.completionPercent}% directed</strong>
-									<span
-										>{promptComposition.analysis.ready
-											? 'Ready to review as one exact provider prompt'
-											: 'Complete the highlighted direction before generation'}</span
-									>
-								</div>
-								<div class="meter-track" aria-hidden="true">
-									<span style={`width: ${promptComposition.analysis.completionPercent}%`}></span>
-								</div>
-							</div>
-
-							{#if !draft.advancedPromptEnabled}
-								<div class="prompt-fields">
-									<label class="prompt-field primary-field">
-										<span><b>1</b> Subject + visible action <em>Required</em></span>
-										<textarea
-											rows="4"
-											value={draft.prompt}
-											oninput={(event) =>
-												setCollaborativeField('prompt', event.currentTarget.value)}></textarea>
-										<small
-											>Who or what changes on screen, and what is the observable end state?</small
-										>
-									</label>
-
-									<div class="prompt-field-grid">
-										<label class="prompt-field">
-											<span><b>2</b> Setting + visual style</span>
-											<textarea
-												rows="3"
-												value={draft.settingStyle ?? ''}
-												oninput={(event) => (draft.settingStyle = event.currentTarget.value)}
-											></textarea>
-											<small
-												>Environment, light, color, material, and only useful style choices.</small
-											>
-										</label>
-										<label class="prompt-field">
-											<span><b>3</b> Camera + cuts</span>
-											<textarea
-												rows="3"
-												value={draft.cameraDirection ?? ''}
-												oninput={(event) => (draft.cameraDirection = event.currentTarget.value)}
-											></textarea>
-											<small>Shot size, movement, transition, and final framing.</small>
-										</label>
-									</div>
-
-									<label class="prompt-field">
-										<span><b>4</b> Sound + dialogue</span>
-										<textarea
-											rows="3"
-											value={draft.audioDirection ?? ''}
-											oninput={(event) => (draft.audioDirection = event.currentTarget.value)}
-										></textarea>
-										<small>
-											Use (music), &lt;sound or ambience&gt;, and {'{dialogue}'} only when the distinction
-											matters.
-										</small>
-									</label>
-
-									<label class="prompt-field stage-field">
-										<span
-											><b>5</b> Stage plan
-											{#if draft.durationSeconds > 12}<em>Required above 12s</em>{/if}</span
-										>
-										<textarea
-											rows="4"
-											value={draft.timingBeats}
-											oninput={(event) =>
-												setCollaborativeField('storyboard', event.currentTarget.value)}></textarea>
-										<div class="stage-helper">
-											<small>
-												Use consecutive ranges such as 0–8s. Give each stage one change and one
-												visible end state; timing guides pacing rather than exact frames.
-											</small>
-											<button type="button" onclick={applyThirtySecondScaffold}
-												>Build a 30s arc</button
-											>
-										</div>
-									</label>
-
-									<label class="prompt-field">
-										<span><b>6</b> Keep consistent + exclude</span>
-										<textarea rows="3" bind:value={draft.negativeConstraints}></textarea>
-										<small>
-											Lock identity, count, palette, prop ownership, screen direction, and anything
-											that must not appear.
-										</small>
-									</label>
-								</div>
-							{:else}
-								<div class="advanced-editor">
-									<div>
-										<span class="eyebrow">ADVANCED EXACT PROMPT</span>
-										<strong>This text goes to Seedance without another rewrite.</strong>
-									</div>
-									<textarea
-										rows="16"
-										value={draft.advancedPromptOverride ?? ''}
-										oninput={(event) =>
-											setCollaborativeField('advancedPromptOverride', event.currentTarget.value)}
-									></textarea>
-									<button type="button" onclick={disableAdvancedPrompt}
-										>Return to guided builder</button
-									>
-								</div>
-							{/if}
-
-							<div class="prompt-checklist" aria-label="Prompt quality checklist">
-								{#each promptComposition.analysis.checklist as item (item.id)}
-									<div
-										class:complete={item.status === 'complete'}
-										class:invalid={item.status === 'invalid'}
-									>
-										<span aria-hidden="true">{item.status === 'complete' ? '✓' : '·'}</span>
-										<strong>{item.label}</strong>
-									</div>
-								{/each}
-							</div>
-
-							{#if promptComposition.analysis.issues.length > 0}
-								<div class="prompt-issues" role="alert" aria-label="Prompt directions to correct">
-									{#each promptComposition.analysis.issues as issue (`${issue.code}-${issue.stageIndex ?? 'all'}-${issue.message}`)}
-										<span>{issue.message}</span>
-									{/each}
-								</div>
-							{/if}
-
-							<details class="exact-prompt">
-								<summary>
-									<span
-										><strong>Exact Seedance request</strong><small
-											>Review before approving spend</small
-										></span
-									>
-									<span class:warning={promptWordCount > 1000}>{promptWordCount} words</span>
-								</summary>
-								<div class="prompt-scroll">
-									<pre>{promptComposition.prompt}</pre>
-								</div>
-								<p>
-									Output settings stay in the controls below; the prompt carries only creative
-									direction. Aim below 1,000 English words.
-								</p>
-							</details>
-
-							{#if !draft.advancedPromptEnabled}
-								<button class="advanced-toggle" type="button" onclick={enableAdvancedPrompt}
-									>Edit exact prompt instead</button
-								>
-							{/if}
-
-							{#if collaborationState.conflicts.length > 0}
-								<div class="conflict-cue" role="alert">
-									<div>
-										<strong>Merged wording needs a quick review</strong>
-										<span
-											>Offline and shared edits met in {collaborationState.conflicts.join(' and ')}.
-											The merged proposal is saved; no production decision changed.</span
-										>
-									</div>
-									<button
-										type="button"
-										onclick={() => {
-											collaboration?.acknowledgeConflicts();
-											collaborationState = collaboration?.state ?? collaborationState;
-										}}>Review complete</button
-									>
-								</div>
-							{/if}
-						</div>
+						<StudioDirectionEditor
+							{draft}
+							prompt={promptComposition.prompt}
+							{promptWordCount}
+							analysis={promptComposition.analysis}
+							conflicts={collaborationState.conflicts}
+							{setCollaborativeField}
+							{setDraftField}
+							{applyThirtySecondScaffold}
+							{enableAdvancedPrompt}
+							{disableAdvancedPrompt}
+							{acknowledgeConflicts}
+						/>
 					{:else if section === 'references'}
 						<StudioRightsTab
 							references={draft.references}
@@ -1755,178 +1463,34 @@
 					{setDuration}
 				/>
 
-				<aside class="panel launch-panel" aria-labelledby="launch-heading">
-					<div class="panel-heading">
-						<div>
-							<span class="step-number">03</span>
-							<h2 id="launch-heading">Generate</h2>
-						</div>
-					</div>
-					<div class="mode-card">
-						<div>
-							<span class="mode-light" class:locked={generationAvailability?.realSpendLocked}
-							></span><strong
-								>{generationMode === 'live'
-									? 'Cloudflare live mode'
-									: generationMode === 'fixture'
-										? 'Fixture mode'
-										: 'Reading generation mode'}</strong
-							>
-						</div>
-						<Badge
-							status={generationAvailability?.realSpendLocked && !isFixtureMode ? 'error' : 'info'}
-							>{generationMode === 'live'
-								? generationAvailability?.realSpendLocked
-									? 'Misconfigured'
-									: 'Server validated'
-								: 'No credential'}</Badge
-						>
-						<p>
-							{generationMode === 'live'
-								? generationAvailability?.realSpendLocked
-									? 'Live generation is locked. Server-side spend, pricing, storage, and queue configuration must all be ready.'
-									: 'Submits this exact revision to the live provider workflow after explicit maximum-spend approval.'
-								: 'Exercises the complete workflow without contacting a media provider.'}
-						</p>
-					</div>
-					<div class="quote">
-						<div>
-							<span>{isFixtureMode ? 'Estimated spend' : 'Approved maximum'}</span><strong
-								>{isFixtureMode ? '$0.00' : approvedSpendLabel}</strong
-							>
-						</div>
-						<div>
-							<span>Provider credential</span><strong
-								>{generationMode === 'live' ? 'Validated at execution' : 'Not configured'}</strong
-							>
-						</div>
-						<div>
-							<span>Real API spend</span><strong
-								class:locked={generationAvailability?.realSpendLocked || isFixtureMode}
-								>{generationMode === 'live' && !generationAvailability?.realSpendLocked
-									? 'Explicit approval required'
-									: generationMode === 'live'
-										? 'Locked · misconfigured'
-										: 'Locked'}</strong
-							>
-						</div>
-					</div>
-					<details class="launch-request">
-						<summary>
-							<span
-								><strong>Exact request</strong><small>Seedance 2.5 · {draft.durationSeconds}s</small
-								></span
-							>
-							<span class:ready={promptComposition.analysis.ready}
-								>{promptComposition.analysis.ready ? 'Ready' : 'Needs direction'}</span
-							>
-						</summary>
-						<div class="prompt-scroll">
-							<pre>{promptComposition.prompt}</pre>
-						</div>
-						<button type="button" onclick={() => (section = 'direction')}
-							>Edit prompt direction</button
-						>
-					</details>
-					{#if generationMode === 'live' && !generationAvailability?.realSpendLocked}
-						<label class="live-spend-field" for="approved-max-usd">
-							<span>Maximum approved spend · USD</span>
-							<input
-								id="approved-max-usd"
-								type="number"
-								min="0.01"
-								max={generationAvailability?.spendCeilingUsd}
-								step="0.01"
-								bind:value={approvedMaxUsd}
-							/>
-							<small>This is a hard ceiling for this request, not a quoted final cost.</small>
-						</label>
-					{/if}
-					<label class="spend-approval"
-						><input
-							type="checkbox"
-							checked={spendApproved}
-							disabled={!generationReady || !promptComposition.analysis.ready}
-							onchange={(event) => setSpendApproval(event.currentTarget.checked)}
-						/><span
-							><strong
-								>{isFixtureMode
-									? 'I approve one $0 fixture generation'
-									: `I approve up to ${approvedSpendLabel} for one live generation`}</strong
-							><small
-								>This approval covers this exact brief revision and output specification.</small
-							></span
-						></label
-					>
-					<Button
-						size="lg"
-						class="launch-button"
-						disabled={!briefReady ||
-							!spendApproved ||
-							busy ||
-							saveState !== 'saved' ||
-							!generationReady}
-						onclick={() => submitGeneration(false)}
-						>{busy
-							? 'Working…'
-							: isFixtureMode
-								? 'Create fixture candidate · $0'
-								: generationAvailability?.realSpendLocked
-									? 'Live generation locked'
-									: 'Create live candidate'}</Button
-					>
-					{#if isFixtureMode}
-						<Button
-							variant="ghost"
-							size="sm"
-							disabled={!briefReady || !spendApproved || busy}
-							onclick={() => submitGeneration(true)}>Test response-unknown recovery</Button
-						>
-					{/if}
-
-					{#if job}
-						<div class="job-card" aria-live="polite">
-							<div><span>Current job</span><GenerationStatus state={job.status} /></div>
-							<code>{job.id}</code>
-							{#if hasActiveGenerationProgress(job)}
-								<div class="generation-progress">
-									<progress
-										max="1"
-										value={job.progress ?? 0}
-										aria-label="Generation finishing progress"
-									></progress>
-									<span>{generationProgressCopy(job)}</span>
-								</div>
-							{/if}
-							{#if showRecovery}<p class="warning-copy">
-									The request may have reached the provider. The Studio will inspect it and will not
-									retry automatically.
-								</p>
-								{#if isFixtureMode}<Button
-										variant="secondary"
-										size="sm"
-										onclick={reconcileUnknown}
-										disabled={busy}>Find original job</Button
-									>{/if}
-							{:else if !['ready_for_review', 'cancelled', 'failed', 'expired'].includes(job.status)}<Button
-									variant="secondary"
-									size="sm"
-									onclick={checkProgress}
-									disabled={busy}>Check progress</Button
-								>{/if}
-							{#if canCancel}<Button variant="ghost" size="sm" onclick={cancelJob} disabled={busy}
-									>Cancel queued generation</Button
-								>{/if}
-						</div>
-					{/if}
-					<div class="recovery-summary">
-						<span>Restart recovery</span><strong
-							>{recovery.submissionUnknown === 0
-								? 'Clear'
-								: `${recovery.submissionUnknown} needs review`}</strong
-						>
-					</div>
-				</aside>
+				<StudioLaunchPanel
+					{job}
+					{generationMode}
+					realSpendLocked={generationAvailability?.realSpendLocked}
+					spendCeilingUsd={generationAvailability?.spendCeilingUsd}
+					{isFixtureMode}
+					{approvedSpendLabel}
+					promptReady={promptComposition.analysis.ready}
+					prompt={promptComposition.prompt}
+					durationSeconds={draft.durationSeconds}
+					{generationReady}
+					{briefReady}
+					{spendApproved}
+					{busy}
+					{saveState}
+					activeProgress={job ? hasActiveGenerationProgress(job) : false}
+					progressCopy={job ? generationProgressCopy(job) : ''}
+					{showRecovery}
+					{canCancel}
+					recoveryUnknown={recovery.submissionUnknown}
+					bind:approvedMaxUsd
+					{setSpendApproval}
+					{submitGeneration}
+					{checkProgress}
+					{cancelJob}
+					{reconcileUnknown}
+					openDirection={() => (section = 'direction')}
+				/>
 			</div>
 
 			<StudioReviewGrid
@@ -1963,33 +1527,10 @@
 			var(--color-surface-bg);
 		font-family: Inter, ui-sans-serif, system-ui, sans-serif;
 	}
-	.eyebrow {
-		color: var(--color-text-muted);
-		font-size: 0.6rem;
-		font-weight: 800;
-		letter-spacing: 0.16em;
-	}
-	.eyebrow.accent {
-		color: var(--color-accent-signal);
-	}
 	main {
 		width: min(100% - 2rem, 1560px);
 		margin: 0 auto;
 		padding: 1.7rem 0 2.5rem;
-	}
-	.conflict-cue button {
-		border: 1px solid var(--color-border-strong);
-		border-radius: 0.4rem;
-		background: transparent;
-		color: var(--color-text-secondary);
-		padding: 0.42rem 0.6rem;
-		font: inherit;
-		font-weight: 750;
-		cursor: pointer;
-	}
-	.conflict-cue button:focus-visible {
-		outline: 2px solid var(--color-accent-signal);
-		outline-offset: 2px;
 	}
 	.workspace-grid {
 		display: grid;
@@ -2007,8 +1548,7 @@
 		background: linear-gradient(155deg, rgba(23, 22, 27, 0.98), rgba(14, 14, 17, 0.98));
 		box-shadow: inset 0 1px rgba(255, 255, 255, 0.025);
 	}
-	.brief-panel,
-	.launch-panel {
+	.brief-panel {
 		min-height: 610px;
 		padding: 1.05rem;
 	}
@@ -2051,429 +1591,6 @@
 	.readiness.ready {
 		color: var(--color-status-ok);
 	}
-	.director-shell {
-		display: flex;
-		flex-direction: column;
-		gap: 0.8rem;
-	}
-	.director-intro {
-		display: flex;
-		justify-content: space-between;
-		gap: 1rem;
-		padding: 0.9rem;
-		border: 1px solid rgba(181, 141, 255, 0.24);
-		border-radius: 0.7rem;
-		background: linear-gradient(135deg, rgba(108, 54, 181, 0.16), rgba(201, 255, 74, 0.035));
-	}
-	.director-intro > div:first-child {
-		display: flex;
-		flex-direction: column;
-		gap: 0.28rem;
-	}
-	.director-intro strong {
-		font-size: 0.9rem;
-	}
-	.director-intro p {
-		max-width: 42rem;
-		margin: 0;
-		color: var(--color-text-muted);
-		font-size: 0.67rem;
-		line-height: 1.5;
-	}
-	.capability-pills {
-		display: flex;
-		align-items: flex-start;
-		justify-content: flex-end;
-		gap: 0.35rem;
-		flex-wrap: wrap;
-	}
-	.capability-pills span {
-		white-space: nowrap;
-		padding: 0.28rem 0.42rem;
-		border: 1px solid var(--color-border-strong);
-		border-radius: 999px;
-		color: var(--color-text-secondary);
-		background: rgba(8, 8, 10, 0.42);
-		font-size: 0.55rem;
-		font-weight: 750;
-	}
-	.prompt-meter {
-		display: grid;
-		grid-template-columns: auto minmax(120px, 0.7fr);
-		align-items: center;
-		gap: 0.85rem;
-		padding: 0.65rem 0.75rem;
-		border: 1px solid var(--color-border-strong);
-		border-radius: 0.6rem;
-		background: var(--color-surface-bg);
-	}
-	.prompt-meter > div:first-child {
-		display: flex;
-		flex-direction: column;
-		gap: 0.15rem;
-	}
-	.prompt-meter strong {
-		font-size: 0.7rem;
-	}
-	.prompt-meter span {
-		color: var(--color-text-muted);
-		font-size: 0.56rem;
-	}
-	.meter-track {
-		height: 0.38rem;
-		overflow: hidden;
-		border-radius: 999px;
-		background: var(--color-surface-card);
-	}
-	.meter-track span {
-		display: block;
-		height: 100%;
-		min-width: 0.2rem;
-		border-radius: inherit;
-		background: linear-gradient(90deg, var(--color-brand-primary), var(--color-accent-signal));
-		transition: width 180ms ease;
-	}
-	.prompt-fields {
-		display: flex;
-		flex-direction: column;
-		gap: 0.68rem;
-	}
-	.prompt-field-grid {
-		display: grid;
-		grid-template-columns: 1fr 1fr;
-		gap: 0.68rem;
-	}
-	.prompt-field {
-		display: flex;
-		flex-direction: column;
-		gap: 0.35rem;
-		padding: 0.7rem;
-		border: 1px solid var(--color-border-strong);
-		border-radius: 0.65rem;
-		background: rgba(11, 11, 14, 0.76);
-		color: var(--color-text-muted);
-		font-size: 0.65rem;
-		font-weight: 700;
-	}
-	.prompt-field.primary-field {
-		border-color: rgba(201, 255, 74, 0.22);
-	}
-	.prompt-field > span {
-		display: flex;
-		align-items: center;
-		gap: 0.4rem;
-	}
-	.prompt-field b {
-		display: grid;
-		place-items: center;
-		width: 1.3rem;
-		height: 1.3rem;
-		border-radius: 50%;
-		background: rgba(201, 255, 74, 0.08);
-		color: var(--color-accent-signal);
-		font-size: 0.56rem;
-	}
-	.prompt-field em {
-		margin-left: auto;
-		color: var(--color-accent-signal);
-		font-size: 0.5rem;
-		font-style: normal;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
-	}
-	.prompt-field small,
-	.stage-helper small {
-		color: var(--color-text-muted);
-		font-size: 0.56rem;
-		font-weight: 500;
-		line-height: 1.45;
-	}
-	.stage-helper {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.75rem;
-	}
-	.stage-helper button,
-	.advanced-toggle,
-	.advanced-editor button,
-	.launch-request button {
-		border: 1px solid var(--color-border-strong);
-		border-radius: 0.4rem;
-		background: var(--color-surface-card);
-		color: var(--color-brand-accent);
-		padding: 0.4rem 0.55rem;
-		font-size: 0.57rem;
-		font-weight: 750;
-		cursor: pointer;
-	}
-	.stage-helper button {
-		white-space: nowrap;
-		border-color: rgba(201, 255, 74, 0.28);
-		color: var(--color-accent-signal);
-	}
-	.prompt-checklist {
-		display: flex;
-		gap: 0.35rem;
-		flex-wrap: wrap;
-	}
-	.prompt-checklist div {
-		display: flex;
-		align-items: center;
-		gap: 0.25rem;
-		padding: 0.28rem 0.38rem;
-		border: 1px solid var(--color-surface-raised);
-		border-radius: 999px;
-		color: var(--color-text-muted);
-		font-size: 0.52rem;
-	}
-	.prompt-checklist div.complete {
-		border-color: rgba(85, 217, 144, 0.28);
-		color: var(--color-status-ok);
-	}
-	.prompt-checklist div.invalid {
-		border-color: rgba(255, 95, 116, 0.35);
-		color: var(--color-status-danger);
-	}
-	.prompt-issues {
-		display: flex;
-		flex-direction: column;
-		gap: 0.28rem;
-		padding: 0.62rem 0.7rem;
-		border: 1px solid rgba(255, 95, 116, 0.35);
-		border-radius: 0.55rem;
-		background: rgba(255, 95, 116, 0.07);
-		color: var(--color-status-danger);
-		font-size: 0.57rem;
-		line-height: 1.45;
-	}
-	.exact-prompt,
-	.launch-request {
-		border: 1px solid var(--color-surface-raised);
-		border-radius: 0.6rem;
-		background: var(--color-surface-bg);
-		overflow: hidden;
-	}
-	.exact-prompt summary,
-	.launch-request summary {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.7rem;
-		padding: 0.65rem 0.72rem;
-		cursor: pointer;
-		list-style: none;
-	}
-	.exact-prompt summary span:first-child,
-	.launch-request summary span:first-child {
-		display: flex;
-		flex-direction: column;
-		gap: 0.08rem;
-	}
-	.exact-prompt summary strong,
-	.launch-request summary strong {
-		font-size: 0.67rem;
-	}
-	.exact-prompt summary small,
-	.launch-request summary small {
-		color: var(--color-text-muted);
-		font-size: 0.54rem;
-	}
-	.exact-prompt summary > span:last-child,
-	.launch-request summary > span:last-child {
-		color: var(--color-status-ok);
-		font-size: 0.56rem;
-		font-weight: 800;
-	}
-	.exact-prompt summary > span.warning,
-	.launch-request summary > span:not(.ready) {
-		color: var(--color-status-warn);
-	}
-	.exact-prompt pre,
-	.launch-request pre {
-		margin: 0;
-		padding: 0.75rem;
-		overflow: visible;
-		border-top: 1px solid var(--color-border-subtle);
-		white-space: pre-wrap;
-		color: var(--color-text-secondary);
-		font:
-			0.58rem/1.55 ui-monospace,
-			SFMono-Regular,
-			Menlo,
-			monospace;
-	}
-	.prompt-scroll {
-		max-width: 100%;
-	}
-	.exact-prompt p {
-		margin: 0;
-		padding: 0 0.75rem 0.7rem;
-		color: var(--color-text-faint);
-		font-size: 0.54rem;
-		line-height: 1.45;
-	}
-	.advanced-toggle {
-		align-self: flex-start;
-	}
-	.advanced-editor {
-		display: flex;
-		flex-direction: column;
-		gap: 0.65rem;
-		padding: 0.8rem;
-		border: 1px solid rgba(181, 141, 255, 0.28);
-		border-radius: 0.65rem;
-		background: rgba(87, 42, 139, 0.08);
-	}
-	.advanced-editor > div {
-		display: flex;
-		flex-direction: column;
-		gap: 0.2rem;
-	}
-	.advanced-editor strong {
-		font-size: 0.7rem;
-	}
-	.advanced-editor button {
-		align-self: flex-start;
-	}
-	.conflict-cue {
-		display: flex;
-		align-items: center;
-		gap: 0.7rem;
-		padding: 0.7rem;
-		border: 1px solid rgba(244, 201, 93, 0.4);
-		border-radius: 0.55rem;
-		background: rgba(244, 201, 93, 0.08);
-	}
-	.conflict-cue div {
-		display: flex;
-		flex-direction: column;
-		gap: 0.2rem;
-	}
-	.conflict-cue strong {
-		color: var(--color-status-warn);
-		font-size: 0.68rem;
-	}
-	.conflict-cue span {
-		color: var(--color-text-muted);
-		font-size: 0.6rem;
-		line-height: 1.45;
-	}
-	.conflict-cue button {
-		margin-left: auto;
-		white-space: nowrap;
-	}
-	input,
-	textarea {
-		width: 100%;
-		border: 1px solid var(--color-border-strong);
-		border-radius: 0.55rem;
-		background: var(--color-surface-bg);
-		color: var(--color-text-primary);
-		padding: 0.65rem 0.7rem;
-		font-size: 0.76rem;
-		line-height: 1.5;
-		resize: vertical;
-	}
-	input:hover,
-	textarea:hover {
-		border-color: var(--color-border-strong);
-	}
-	input:focus,
-	textarea:focus {
-		border-color: var(--color-accent-signal);
-		outline: 2px solid rgba(201, 255, 74, 0.12);
-	}
-	.spend-approval {
-		display: flex;
-		gap: 0.55rem;
-		align-items: flex-start;
-		cursor: pointer;
-	}
-	.spend-approval input {
-		width: 1rem;
-		height: 1rem;
-		accent-color: var(--color-accent-signal);
-		flex: none;
-		margin-top: 0.08rem;
-	}
-	.spend-approval strong,
-	.spend-approval small {
-		display: block;
-	}
-	.spend-approval small {
-		color: var(--color-text-muted);
-		font-size: 0.57rem;
-		line-height: 1.4;
-		margin-top: 0.12rem;
-	}
-	.mode-card {
-		border: 1px solid var(--color-border-strong);
-		border-radius: 0.65rem;
-		background: linear-gradient(135deg, rgba(91, 51, 137, 0.18), rgba(13, 13, 16, 0.7));
-		padding: 0.8rem;
-	}
-	.mode-card > div {
-		display: flex;
-		align-items: center;
-		gap: 0.45rem;
-	}
-	.mode-card p {
-		color: var(--color-text-muted);
-		font-size: 0.65rem;
-		line-height: 1.5;
-		margin: 0.6rem 0 0;
-	}
-	.mode-light {
-		width: 0.52rem;
-		height: 0.52rem;
-		background: var(--color-accent-signal);
-		border-radius: 50%;
-		box-shadow: 0 0 0.8rem var(--color-accent-signal);
-	}
-	.quote {
-		margin: 1rem 0;
-		border-top: 1px solid var(--color-border-subtle);
-		border-bottom: 1px solid var(--color-border-subtle);
-	}
-	.quote div {
-		display: flex;
-		justify-content: space-between;
-		padding: 0.65rem 0;
-		border-bottom: 1px solid var(--color-border-subtle);
-		font-size: 0.68rem;
-	}
-	.quote div:last-child {
-		border: 0;
-	}
-	.quote span {
-		color: var(--color-text-muted);
-	}
-	.quote strong {
-		font-size: 0.7rem;
-	}
-	.quote strong.locked {
-		color: var(--color-status-warn);
-	}
-	.launch-request {
-		margin: -0.25rem 0 0.8rem;
-	}
-	.launch-request pre {
-		max-height: 9rem;
-	}
-	.launch-request button {
-		margin: 0.55rem 0.65rem 0.65rem;
-	}
-	.spend-approval {
-		padding: 0.75rem;
-		border: 1px solid rgba(201, 255, 74, 0.18);
-		border-radius: 0.6rem;
-		background: rgba(201, 255, 74, 0.035);
-		margin-bottom: 0.75rem;
-	}
-	.spend-approval strong {
-		font-size: 0.68rem;
-	}
 	:global(.launch-button) {
 		width: 100%;
 		background: var(--color-accent-signal) !important;
@@ -2481,50 +1598,6 @@
 		font-weight: 900 !important;
 		border-radius: 0.55rem !important;
 		box-shadow: 0 0.6rem 2rem rgba(201, 255, 74, 0.12);
-	}
-	.launch-panel > :global(button) {
-		width: 100%;
-		margin-top: 0.38rem;
-	}
-	.job-card {
-		margin-top: 0.8rem;
-		padding: 0.7rem;
-		border: 1px solid var(--color-border-strong);
-		border-radius: 0.6rem;
-		background: var(--color-surface-bg);
-	}
-	.job-card > div {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.5rem;
-	}
-	.job-card span {
-		color: var(--color-text-muted);
-		font-size: 0.6rem;
-	}
-	.job-card code {
-		display: block;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		color: var(--color-text-muted);
-		font-size: 0.57rem;
-		padding: 0.45rem 0;
-	}
-	.warning-copy {
-		color: var(--color-status-warn);
-		font-size: 0.62rem;
-		line-height: 1.5;
-	}
-	.recovery-summary {
-		margin-top: 0.8rem;
-		display: flex;
-		justify-content: space-between;
-		color: var(--color-text-muted);
-		font-size: 0.6rem;
-	}
-	.recovery-summary strong {
-		color: var(--color-text-secondary);
 	}
 	footer {
 		display: flex;
@@ -2560,49 +1633,18 @@
 		.workspace-grid.direction-mode {
 			grid-template-columns: minmax(360px, 1fr) minmax(420px, 1fr);
 		}
-		.launch-panel {
-			grid-column: 1 / -1;
-			min-height: auto;
-			display: grid;
-			grid-template-columns: 1fr 1fr;
-			gap: 0.8rem 1.2rem;
-		}
-		.launch-panel .panel-heading,
-		.launch-panel .recovery-summary {
-			grid-column: 1 / -1;
-		}
 	}
 	@media (max-width: 780px) {
 		main {
 			width: min(100% - 1rem, 1560px);
 			padding-top: 1rem;
 		}
-		.conflict-cue {
-			align-items: flex-start;
-			flex-direction: column;
-		}
-		.conflict-cue button {
-			margin-left: 0;
-		}
 		.workspace-grid,
 		.workspace-grid.direction-mode {
 			grid-template-columns: 1fr;
 		}
-		.director-intro {
-			align-items: flex-start;
-			flex-direction: column;
-		}
-		.prompt-field-grid,
-		.prompt-meter {
-			grid-template-columns: 1fr;
-		}
-		.brief-panel,
-		.launch-panel {
+		.brief-panel {
 			min-height: auto;
-		}
-		.launch-panel {
-			display: flex;
-			flex-direction: column;
 		}
 		footer {
 			flex-direction: column;
@@ -2637,119 +1679,6 @@
 		box-shadow: 0 18px 70px rgba(0, 0, 0, 0.28);
 		padding: clamp(1rem, 3vw, 1.5rem);
 	}
-	.focus-shell input,
-	.focus-shell textarea {
-		width: 100%;
-		min-height: 44px;
-		border: 1px solid var(--color-border-strong);
-		border-radius: 10px;
-		background: var(--color-surface-bg);
-		color: var(--color-text-primary);
-		padding: 0.75rem;
-		font-size: 1rem;
-		line-height: 1.5;
-	}
-	.focus-shell textarea {
-		resize: vertical;
-	}
-	.focus-shell input:focus-visible,
-	.focus-shell textarea:focus-visible,
-	.focus-shell button:focus-visible,
-	.focus-shell summary:focus-visible {
-		outline: 3px solid var(--color-accent-signal);
-		outline-offset: 3px;
-	}
-	.direction-drawer {
-		margin-top: 1rem;
-		border: 1px solid var(--color-surface-raised);
-		border-radius: 12px;
-		background: var(--color-surface-sunken);
-	}
-	.direction-drawer > summary {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		min-height: 64px;
-		padding: 0.75rem 0.9rem;
-		cursor: pointer;
-		list-style: none;
-	}
-	.direction-drawer summary span:first-child {
-		display: flex;
-		flex-direction: column;
-		gap: 0.15rem;
-	}
-	.direction-drawer summary > span:last-child {
-		color: var(--color-text-muted);
-		font-size: 0.82rem;
-	}
-	.drawer-fields {
-		display: flex;
-		flex-direction: column;
-		gap: 1rem;
-		padding: 0 0.9rem 1rem;
-	}
-	.drawer-fields label {
-		display: flex;
-		flex-direction: column;
-		gap: 0.4rem;
-		color: var(--color-text-muted);
-		font-size: 0.875rem;
-		font-weight: 700;
-	}
-	.two-fields {
-		display: grid;
-		grid-template-columns: 1fr 1fr;
-		gap: 0.8rem;
-	}
-	.duration-field {
-		display: flex;
-		align-items: center;
-		gap: 0.45rem;
-		flex-wrap: wrap;
-		border: 0;
-		padding: 0;
-	}
-	.duration-field legend {
-		width: 100%;
-		margin-bottom: 0.35rem;
-		font-size: 0.875rem;
-		font-weight: 700;
-	}
-	.duration-field button {
-		min-width: 56px;
-		min-height: 44px;
-		border: 1px solid var(--color-border-strong);
-		border-radius: 9px;
-		background: var(--color-surface-card);
-		color: var(--color-text-secondary);
-		font-size: 0.9rem;
-	}
-	.duration-field button.active {
-		border-color: var(--color-accent-signal);
-		color: var(--color-accent-signal);
-	}
-	.duration-field span,
-	.locked-duration {
-		color: var(--color-text-muted);
-		font-size: 0.875rem;
-	}
-	.quiet-button {
-		min-height: 44px;
-		border: 1px solid var(--color-border-strong);
-		border-radius: 10px;
-		background: var(--color-surface-card);
-		color: var(--color-text-primary);
-		padding: 0.65rem 0.9rem;
-		font-size: 0.875rem;
-		font-weight: 700;
-		cursor: pointer;
-	}
-	.direction-drawer small {
-		color: var(--color-text-muted);
-		font-size: 0.875rem;
-		line-height: 1.5;
-	}
 	.focus-issues {
 		display: flex;
 		flex-direction: column;
@@ -2763,22 +1692,6 @@
 		font-size: 0.875rem;
 		line-height: 1.45;
 	}
-	.job-card .generation-progress {
-		display: grid;
-		grid-template-columns: minmax(8rem, 1fr) auto;
-		align-items: center;
-		gap: 0.55rem;
-		width: 100%;
-	}
-	.generation-progress progress {
-		width: 100%;
-		accent-color: var(--color-accent-signal);
-	}
-	.generation-progress span {
-		color: var(--color-text-secondary);
-		font-size: 0.72rem;
-		white-space: nowrap;
-	}
 	.focus-main > footer {
 		color: var(--color-text-muted);
 		font-size: 0.875rem;
@@ -2786,9 +1699,6 @@
 	@media (max-width: 680px) {
 		.focus-main {
 			width: min(100% - 1rem, 880px);
-		}
-		.two-fields {
-			grid-template-columns: 1fr;
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {
