@@ -140,6 +140,6 @@ Phase 0, Phase 1 and Phase 2 all landed in one wave on
 - The design-token gate now walks child component directories (63 files pinned
   at 0), so a child cannot reintroduce palette drift unnoticed.
 
-Final gate: `check` 0/0, `lint` clean, unit 78 files / 458 tests, MCP 24/24,
+Final gate: `check` 0/0, `lint` clean, unit 78 files / 459 tests, MCP 24/24,
 Playwright 46 passed / 2 skipped, build pass, fleet conformance PASS,
 design tokens 0, license 507 tracked / 0 uncovered.

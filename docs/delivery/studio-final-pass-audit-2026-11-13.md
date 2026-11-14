@@ -67,7 +67,9 @@ node scripts/license-gate.mjs      456 tracked / 0 uncovered
    a hard-coded `--handle @aimvshow`.
 10. `finalize/+server.ts:71-83,172-192` — submitted `finalReview` may differ
     from the persisted one and is written as approval evidence; JSON writes are
-    non-atomic.
+    non-atomic. **Fixed:** a differing review is `409 final_review_stale`, a
+    missing saved review is `409 final_review_not_persisted`, and both JSON
+    artifacts are written temp+rename.
 11. `final-wheel/latest/+server.ts:32` — returns a `handoffPath` without an
     existence check.
 12. `research-validation.ts:54` — TTL cache never evicts.
