@@ -8,6 +8,11 @@ import {
 
 const HASH = 'a'.repeat(64);
 
+const probeEvidence = {
+	artifactSha256: HASH,
+	measuredAt: '2026-09-26T00:00:01Z'
+};
+
 const base = {
 	artifactSha256: HASH,
 	integratedLufs: -23,
@@ -20,9 +25,12 @@ const base = {
 };
 
 describe('buildBroadcastReceipt', () => {
-	it('passes a measured EBU R128 master and refuses registry language', () => {
+	it('passes a caller-declared EBU R128 master and refuses registry language', () => {
 		const receipt = buildBroadcastReceipt(base);
 		expect(receipt.status).toBe('pass');
+		expect(receipt.declared).toEqual({ integratedLufs: -23, truePeakDbtp: -1.2 });
+		expect(receipt.measurementSource).toBe('caller-declared');
+		expect(receipt).not.toHaveProperty('measured');
 		expect(receipt.approval?.artifactSha256).toBe(HASH);
 		expect(receipt.allowedClaims).toEqual(['declared-signer-name']);
 		expect(receipt.refusedClaims).toEqual(['published', 'registered', 'paid', 'trusted']);
@@ -32,6 +40,8 @@ describe('buildBroadcastReceipt', () => {
 	it('fails when integrated loudness is outside tolerance and withholds approval', () => {
 		const receipt = buildBroadcastReceipt({ ...base, integratedLufs: -18 });
 		expect(receipt.status).toBe('fail');
+		expect(receipt.declared.integratedLufs).toBe(-18);
+		expect(receipt.measurementSource).toBe('caller-declared');
 		expect(receipt.artifactSha256).toBe(HASH);
 		expect(receipt.approval).toBeNull();
 		expect(receipt.allowedClaims).toEqual([]);
@@ -57,6 +67,7 @@ describe('buildBroadcastReceipt', () => {
 			scope: 'bumper-master'
 		});
 		expect(receipt.status).toBe('pass');
+		expect(receipt.measurementSource).toBe('caller-declared');
 		expect(receipt.approval).toBeNull();
 		expect(receipt.allowedClaims).toEqual([]);
 	});
@@ -87,5 +98,52 @@ describe('buildBroadcastReceipt', () => {
 		expect(() => buildBroadcastReceipt({ ...base, artifactSha256: 'not-a-hash' })).toThrow(
 			'artifact_sha256_invalid'
 		);
+	});
+
+	it('refuses probed provenance without an in-process witness', () => {
+		expect(() =>
+			buildBroadcastReceipt({ ...base, measurementSource: 'probed' })
+		).toThrow('probe_evidence_missing');
+	});
+
+	it('refuses probed evidence bound to a different artifact', () => {
+		expect(() =>
+			buildBroadcastReceipt({
+				...base,
+				measurementSource: 'probed',
+				probeEvidence: { ...probeEvidence, artifactSha256: 'b'.repeat(64) }
+			})
+		).toThrow('probe_evidence_missing');
+	});
+
+	it('refuses probed evidence with a non-ISO measurement instant', () => {
+		expect(() =>
+			buildBroadcastReceipt({
+				...base,
+				measurementSource: 'probed',
+				probeEvidence: { ...probeEvidence, measuredAt: 'not-a-date' }
+			})
+		).toThrow('probe_evidence_missing');
+	});
+
+	it('keeps approval semantics when the probe witness matches the artifact', () => {
+		const receipt = buildBroadcastReceipt({
+			...base,
+			measurementSource: 'probed',
+			probeEvidence
+		});
+		expect(receipt.status).toBe('pass');
+		expect(receipt.measurementSource).toBe('probed');
+		expect(receipt.probeEvidence).toEqual(probeEvidence);
+		expect(receipt.probedValues).toEqual({ integratedLufs: -23, truePeakDbtp: -1.2 });
+		expect(receipt.approval?.artifactSha256).toBe(HASH);
+		expect(receipt.allowedClaims).toEqual(['declared-signer-name']);
+	});
+
+	it('keeps caller-declared as the evidence-free default', () => {
+		const receipt = buildBroadcastReceipt(base);
+		expect(receipt.measurementSource).toBe('caller-declared');
+		expect(receipt).not.toHaveProperty('probeEvidence');
+		expect(receipt).not.toHaveProperty('probedValues');
 	});
 });

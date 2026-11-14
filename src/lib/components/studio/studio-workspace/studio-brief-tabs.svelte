@@ -11,36 +11,36 @@
 	let { section = $bindable('brief'), referenceCount, overlayCount }: Props = $props();
 </script>
 
-<div class="tabs" role="tablist" aria-label="Brief sections">
+<div class="tabs" role="group" aria-label="Brief sections">
 	<button
+		type="button"
 		class:active={section === 'brief'}
 		onclick={() => (section = 'brief')}
-		role="tab"
-		aria-selected={section === 'brief'}>Brief</button
+		aria-pressed={section === 'brief'}>Brief</button
 	>
 	<button
+		type="button"
 		class:active={section === 'direction'}
 		onclick={() => (section = 'direction')}
-		role="tab"
-		aria-selected={section === 'direction'}>Prompt</button
+		aria-pressed={section === 'direction'}>Prompt</button
 	>
 	<button
+		type="button"
 		class:active={section === 'references'}
 		onclick={() => (section = 'references')}
-		role="tab"
-		aria-selected={section === 'references'}>Rights <span>{referenceCount}</span></button
+		aria-pressed={section === 'references'}>Rights <span>{referenceCount}</span></button
 	>
 	<button
+		type="button"
 		class:active={section === 'finishing'}
 		onclick={() => (section = 'finishing')}
-		role="tab"
-		aria-selected={section === 'finishing'}>Finish <span>{overlayCount}</span></button
+		aria-pressed={section === 'finishing'}>Finish <span>{overlayCount}</span></button
 	>
 	<button
+		type="button"
 		class:active={section === 'compilation'}
 		onclick={() => (section = 'compilation')}
-		role="tab"
-		aria-selected={section === 'compilation'}>Compilation</button
+		aria-pressed={section === 'compilation'}>Compilation</button
 	>
 </div>
 

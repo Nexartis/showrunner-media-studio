@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { replaceState } from '$app/navigation';
+	import { goto, replaceState } from '$app/navigation';
 	import { resolve } from '$app/paths';
 
 	import { page } from '$app/state';
@@ -165,6 +165,20 @@
 	let minimalInterface = $state(true);
 	let lastBumperDuration = $state(MIN_STUDIO_DURATION_SECONDS);
 	let lastSavedFingerprint = '';
+	type RuntimeStatus = 'checking' | 'online' | 'unavailable';
+	let runtimeStatus = $state<RuntimeStatus>('checking');
+	let runtimeOrigin = $state('this runtime');
+
+	async function probeRuntime(): Promise<void> {
+		runtimeOrigin = typeof window === 'undefined' ? 'this runtime' : window.location.host;
+		try {
+			const response = await fetch('/api/health', { headers: { accept: 'application/json' } });
+			const body = (await response.json()) as { data?: { status?: string } };
+			runtimeStatus = response.ok && body.data?.status === 'ok' ? 'online' : 'unavailable';
+		} catch {
+			runtimeStatus = 'unavailable';
+		}
+	}
 
 	const parsedPromptStagePlan = $derived(parseApproximatePromptStagePlan(draft.timingBeats));
 	const promptComposition = $derived(
@@ -220,7 +234,6 @@
 			job.deliveryArtifact !== undefined &&
 			job.quality?.status === 'passed'
 	);
-	const qcPassed = $derived(candidateReady && rightsReady);
 	const canCancel = $derived(job?.status === 'queued');
 	const showRecovery = $derived(job?.status === 'submission_unknown');
 	const isFixtureMode = $derived(generationMode === 'fixture');
@@ -268,6 +281,11 @@
 		{ label: 'Delivery QC evidence passed', passed: job?.quality?.status === 'passed' },
 		{ label: 'Reference rights snapshot complete', passed: rightsReady }
 	]);
+
+	// The single review/approval gate: measured delivery evidence plus every
+	// probe/QC/rights row rendered beneath it. `qcChecks` is the source of truth
+	// so the badge, the approve button, and the stage panels cannot disagree.
+	const allQcChecksPassed = $derived(candidateReady && qcChecks.every((check) => check.passed));
 
 	function editableFingerprint(value: StudioDraft): string {
 		return JSON.stringify({
@@ -465,8 +483,113 @@
 		return restored;
 	}
 
+	let sessionActive = false;
+
+	async function openCollaboration(): Promise<void> {
+		collaboration?.destroy();
+		collaboration = new StudioCollaborationController({
+			projectId: draft.id,
+			initial: {
+				projectKind: draft.projectKind,
+				episodeId: draft.episodeId,
+				episodeTitle: draft.episodeTitle,
+				clipNumber: String(draft.clipNumber ?? 1),
+				clipSequence: JSON.stringify(draft.clipSequence ?? []),
+				projectName: draft.projectName,
+				purpose: draft.purpose,
+				brief: draft.brief,
+				prompt: draft.prompt,
+				durationSeconds: String(draft.durationSeconds),
+				resolution: draft.resolution,
+				aspectRatio: draft.aspectRatio,
+				settingStyle: draft.settingStyle,
+				cameraDirection: draft.cameraDirection,
+				audioDirection: draft.audioDirection,
+				storyboard: draft.timingBeats,
+				negativeConstraints: draft.negativeConstraints,
+				continuityNotes: draft.continuityNotes,
+				advancedPromptEnabled: String(draft.advancedPromptEnabled === true),
+				advancedPromptOverride: draft.advancedPromptOverride ?? '',
+				references: draft.references
+			},
+			presence: { userId: 'local-operator', name: 'You', color: CONTENT_COLOR_SIGNAL }
+		});
+		collaboration.onStateChange((state) => {
+			if (sessionActive) collaborationState = state;
+		});
+		collaboration.proposal.onChange((proposal) => {
+			if (!sessionActive) return;
+			if (proposal.projectKind === 'bumper' || proposal.projectKind === 'micro_drama') {
+				draft.projectKind = proposal.projectKind;
+			}
+			const remoteDuration = Number(proposal.durationSeconds);
+			if (
+				Number.isSafeInteger(remoteDuration) &&
+				remoteDuration >= MIN_STUDIO_DURATION_SECONDS &&
+				remoteDuration <= MAX_STUDIO_DURATION_SECONDS
+			) {
+				draft.durationSeconds =
+					proposal.projectKind === 'micro_drama' ? MAX_STUDIO_DURATION_SECONDS : remoteDuration;
+				if (proposal.projectKind === 'bumper') lastBumperDuration = remoteDuration;
+			}
+			if (proposal.resolution === '1080p') draft.resolution = proposal.resolution;
+			if (proposal.aspectRatio === '16:9') draft.aspectRatio = proposal.aspectRatio;
+			if (proposal.episodeId !== draft.episodeId) draft.episodeId = proposal.episodeId;
+			if (proposal.episodeTitle !== draft.episodeTitle) draft.episodeTitle = proposal.episodeTitle;
+			const remoteClipNumber = Number(proposal.clipNumber);
+			if (Number.isSafeInteger(remoteClipNumber) && remoteClipNumber > 0)
+				draft.clipNumber = remoteClipNumber;
+			try {
+				const remoteSequence = JSON.parse(proposal.clipSequence) as StudioClipLink[];
+				if (Array.isArray(remoteSequence) && remoteSequence.length > 0)
+					draft.clipSequence = remoteSequence;
+			} catch {
+				// Keep the last valid episode graph while another collaborator is editing.
+			}
+			if (proposal.projectName !== draft.projectName) draft.projectName = proposal.projectName;
+			if (proposal.purpose !== draft.purpose) draft.purpose = proposal.purpose;
+			if (proposal.brief !== draft.brief) draft.brief = proposal.brief;
+			if (proposal.prompt !== draft.prompt) draft.prompt = proposal.prompt;
+			if (proposal.settingStyle !== draft.settingStyle) draft.settingStyle = proposal.settingStyle;
+			if (proposal.cameraDirection !== draft.cameraDirection)
+				draft.cameraDirection = proposal.cameraDirection;
+			if (proposal.audioDirection !== draft.audioDirection)
+				draft.audioDirection = proposal.audioDirection;
+			if (proposal.storyboard !== draft.timingBeats) draft.timingBeats = proposal.storyboard;
+			if (proposal.negativeConstraints !== draft.negativeConstraints)
+				draft.negativeConstraints = proposal.negativeConstraints;
+			if (proposal.continuityNotes !== draft.continuityNotes)
+				draft.continuityNotes = proposal.continuityNotes;
+			draft.advancedPromptEnabled = proposal.advancedPromptEnabled === 'true';
+			if (proposal.advancedPromptOverride !== draft.advancedPromptOverride)
+				draft.advancedPromptOverride = proposal.advancedPromptOverride;
+			if (JSON.stringify(proposal.references) !== JSON.stringify(draft.references))
+				draft.references = proposal.references;
+			collaborationState = collaboration?.state ?? collaborationState;
+		});
+		await collaboration.open();
+	}
+
+	function activateDraft(nextDraft: StudioDraft): void {
+		draft = normalizeDraft(nextDraft);
+		section = 'brief';
+		saveState = 'saved';
+		hydrated = true;
+		reviewState = 'not_started';
+		handoffState = 'not_ready';
+		job = null;
+		recovery = { pending: 0, submissionUnknown: 0, acknowledged: 0, failed: 0 };
+		spendApproved = false;
+		spendApprovalFingerprint = '';
+		if (draft.projectKind === 'bumper') lastBumperDuration = draft.durationSeconds;
+		lastSavedFingerprint = editableFingerprint(draft);
+		announcement = `Clip ${draft.clipNumber ?? 1} is ready for direction.`;
+		void openCollaboration();
+	}
+
 	onMount(() => {
-		let active = true;
+		sessionActive = true;
+		void probeRuntime();
 		const local = new ResilientStudioStore();
 		store = local;
 		void (async () => {
@@ -483,7 +606,7 @@
 						}
 					);
 					if (!response.ok) throw new Error('This collaboration invite is invalid or expired.');
-					replaceState(resolve(`/?project=${encodeURIComponent(draft.id)}`), {});
+					if (!embedded) replaceState(resolve(`/?project=${encodeURIComponent(draft.id)}`), {});
 				}
 				const projectResponse = requestedProject
 					? await fetch(`/api/projects?projectId=${encodeURIComponent(requestedProject)}`)
@@ -507,14 +630,15 @@
 									title: draft.projectName
 								}
 							];
-					replaceState(resolve(`/?project=${encodeURIComponent(projectBody.projectId)}`), {});
+					if (!embedded)
+						replaceState(resolve(`/?project=${encodeURIComponent(projectBody.projectId)}`), {});
 				}
 				await local.open();
 				persistenceMode = local.mode;
 				const openJournal = async () => {
 					recovery = await local.recoverInterrupted(draft.id);
 					const restored = await local.loadDraft(draft.id);
-					if (!active) return;
+					if (!sessionActive) return;
 					if (restored) {
 						draft = normalizeDraft(restored);
 						announcement = 'Your last local draft was restored.';
@@ -551,89 +675,7 @@
 				lastSavedFingerprint = editableFingerprint(draft);
 				saveState = 'saved';
 				hydrated = true;
-				collaboration = new StudioCollaborationController({
-					projectId: draft.id,
-					initial: {
-						projectKind: draft.projectKind,
-						episodeId: draft.episodeId,
-						episodeTitle: draft.episodeTitle,
-						clipNumber: String(draft.clipNumber ?? 1),
-						clipSequence: JSON.stringify(draft.clipSequence ?? []),
-						projectName: draft.projectName,
-						purpose: draft.purpose,
-						brief: draft.brief,
-						prompt: draft.prompt,
-						durationSeconds: String(draft.durationSeconds),
-						resolution: draft.resolution,
-						aspectRatio: draft.aspectRatio,
-						settingStyle: draft.settingStyle,
-						cameraDirection: draft.cameraDirection,
-						audioDirection: draft.audioDirection,
-						storyboard: draft.timingBeats,
-						negativeConstraints: draft.negativeConstraints,
-						continuityNotes: draft.continuityNotes,
-						advancedPromptEnabled: String(draft.advancedPromptEnabled === true),
-						advancedPromptOverride: draft.advancedPromptOverride ?? '',
-						references: draft.references
-					},
-					presence: { userId: 'local-operator', name: 'You', color: CONTENT_COLOR_SIGNAL }
-				});
-				collaboration.onStateChange((state) => {
-					if (active) collaborationState = state;
-				});
-				collaboration.proposal.onChange((proposal) => {
-					if (!active) return;
-					if (proposal.projectKind === 'bumper' || proposal.projectKind === 'micro_drama') {
-						draft.projectKind = proposal.projectKind;
-					}
-					const remoteDuration = Number(proposal.durationSeconds);
-					if (
-						Number.isSafeInteger(remoteDuration) &&
-						remoteDuration >= MIN_STUDIO_DURATION_SECONDS &&
-						remoteDuration <= MAX_STUDIO_DURATION_SECONDS
-					) {
-						draft.durationSeconds =
-							proposal.projectKind === 'micro_drama' ? MAX_STUDIO_DURATION_SECONDS : remoteDuration;
-						if (proposal.projectKind === 'bumper') lastBumperDuration = remoteDuration;
-					}
-					if (proposal.resolution === '1080p') draft.resolution = proposal.resolution;
-					if (proposal.aspectRatio === '16:9') draft.aspectRatio = proposal.aspectRatio;
-					if (proposal.episodeId !== draft.episodeId) draft.episodeId = proposal.episodeId;
-					if (proposal.episodeTitle !== draft.episodeTitle)
-						draft.episodeTitle = proposal.episodeTitle;
-					const remoteClipNumber = Number(proposal.clipNumber);
-					if (Number.isSafeInteger(remoteClipNumber) && remoteClipNumber > 0)
-						draft.clipNumber = remoteClipNumber;
-					try {
-						const remoteSequence = JSON.parse(proposal.clipSequence) as StudioClipLink[];
-						if (Array.isArray(remoteSequence) && remoteSequence.length > 0)
-							draft.clipSequence = remoteSequence;
-					} catch {
-						// Keep the last valid episode graph while another collaborator is editing.
-					}
-					if (proposal.projectName !== draft.projectName) draft.projectName = proposal.projectName;
-					if (proposal.purpose !== draft.purpose) draft.purpose = proposal.purpose;
-					if (proposal.brief !== draft.brief) draft.brief = proposal.brief;
-					if (proposal.prompt !== draft.prompt) draft.prompt = proposal.prompt;
-					if (proposal.settingStyle !== draft.settingStyle)
-						draft.settingStyle = proposal.settingStyle;
-					if (proposal.cameraDirection !== draft.cameraDirection)
-						draft.cameraDirection = proposal.cameraDirection;
-					if (proposal.audioDirection !== draft.audioDirection)
-						draft.audioDirection = proposal.audioDirection;
-					if (proposal.storyboard !== draft.timingBeats) draft.timingBeats = proposal.storyboard;
-					if (proposal.negativeConstraints !== draft.negativeConstraints)
-						draft.negativeConstraints = proposal.negativeConstraints;
-					if (proposal.continuityNotes !== draft.continuityNotes)
-						draft.continuityNotes = proposal.continuityNotes;
-					draft.advancedPromptEnabled = proposal.advancedPromptEnabled === 'true';
-					if (proposal.advancedPromptOverride !== draft.advancedPromptOverride)
-						draft.advancedPromptOverride = proposal.advancedPromptOverride;
-					if (JSON.stringify(proposal.references) !== JSON.stringify(draft.references))
-						draft.references = proposal.references;
-					collaborationState = collaboration?.state ?? collaborationState;
-				});
-				await collaboration.open();
+				await openCollaboration();
 			} catch (error) {
 				console.warn('studio.initialization.failed', error);
 				persistenceMode = 'unavailable';
@@ -642,7 +684,7 @@
 			}
 		})();
 		return () => {
-			active = false;
+			sessionActive = false;
 			collaboration?.destroy();
 			collaboration = null;
 			local.close();
@@ -902,7 +944,9 @@
 				updatedAt: now
 			};
 			await store.saveDraft(JSON.parse(JSON.stringify(nextDraft)) as StudioDraft, 0);
-			location.assign(`/?project=${encodeURIComponent(nextId)}`);
+			activateDraft(nextDraft);
+			if (!embedded) await goto(resolve(`/?project=${encodeURIComponent(nextId)}` as '/'));
+			busy = false;
 		} catch (error) {
 			hydrated = true;
 			announcement = error instanceof Error ? error.message : 'The next clip could not be created.';
@@ -1085,7 +1129,7 @@
 	}
 
 	async function decideCandidate(decision: 'approve' | 'reject'): Promise<void> {
-		if (!store || !qcPassed || !job || busy) return;
+		if (!store || !allQcChecksPassed || !job || busy) return;
 		busy = true;
 		const outputSha256 = job.deliveryArtifact?.sha256;
 		if (!outputSha256) {
@@ -1234,6 +1278,7 @@
 			<section class="creative-card">
 				<StudioFocusPreview
 					{candidateReady}
+					qcPassed={allQcChecksPassed}
 					hasDelivery={Boolean(job?.deliveryArtifact)}
 					mediaUrl={job?.deliveryArtifact?.mediaUrl}
 					projectKind={draft.projectKind}
@@ -1333,7 +1378,7 @@
 
 			{#if candidateReady}
 				<StudioReviewFlow
-					{qcPassed}
+					qcPassed={allQcChecksPassed}
 					{qcChecks}
 					{busy}
 					{reviewState}
@@ -1351,9 +1396,15 @@
 			/>
 
 			<footer>
-				<span><i></i> Foundation online</span><span
-					>Sentinel · Kraken · RIC · Authority · Receipts</span
+				<span
+					><i class:offline={runtimeStatus === 'unavailable'}></i>
+					{runtimeStatus === 'online'
+						? 'Runtime checked'
+						: runtimeStatus === 'checking'
+							? 'Checking runtime'
+							: 'Runtime status unavailable'}</span
 				>
+				<span>{runtimeOrigin}</span>
 			</footer>
 			<p class="sr-only" aria-live="polite">{announcement}</p>
 		</svelte:element>
@@ -1376,7 +1427,7 @@
 				{retryCollaboration}
 			/>
 
-			<StudioPageIntro {generationMode} />
+			<StudioPageIntro {generationMode} projectKind={draft.projectKind} />
 
 			<div class="workspace-grid" class:direction-mode={section === 'direction'}>
 				<section class="panel brief-panel" aria-labelledby="brief-heading">
@@ -1448,6 +1499,7 @@
 					jobStatus={job?.status ?? null}
 					{generationMode}
 					{candidateReady}
+					qcPassed={allQcChecksPassed}
 					hasDelivery={Boolean(job?.deliveryArtifact)}
 					mediaUrl={job?.deliveryArtifact?.mediaUrl}
 					byteLength={job?.deliveryArtifact?.byteLength}
@@ -1490,7 +1542,7 @@
 			</div>
 
 			<StudioReviewGrid
-				{qcPassed}
+				qcPassed={allQcChecksPassed}
 				{qcChecks}
 				{reviewState}
 				{handoffState}
@@ -1504,6 +1556,8 @@
 				realSpendLocked={generationAvailability?.realSpendLocked}
 				{approvedSpendLabel}
 				{persistenceMode}
+				{runtimeStatus}
+				{runtimeOrigin}
 			/>
 		</svelte:element>
 
@@ -1603,6 +1657,9 @@
 		color: var(--color-text-faint);
 		font-size: 0.6rem;
 		padding: 1.2rem 0.2rem 0;
+	}
+	footer i.offline {
+		background: var(--color-status-warn);
 	}
 	footer i {
 		display: inline-block;

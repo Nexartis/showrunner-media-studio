@@ -35,6 +35,18 @@ if (dirty) {
 	throw new Error('dirty_worktree_refuses_exact_source_deploy');
 }
 
+// Deploy precondition: the configuration guard must pass before any wrangler
+// call. Every current target deploys to `dev`; a production deploy must run the
+// `deploy:prod:guard` verb (`--env prod`), which refuses on a shared D1 id.
+try {
+	execFileSync(process.execPath, ['scripts/config-verify.mjs', '--env', 'dev'], {
+		cwd: root,
+		stdio: 'inherit'
+	});
+} catch {
+	throw new Error('config_verify_deploy_gate_failed');
+}
+
 if (target === 'web') {
 	execFileSync('pnpm', ['run', 'build'], { cwd: root, stdio: 'inherit' });
 }

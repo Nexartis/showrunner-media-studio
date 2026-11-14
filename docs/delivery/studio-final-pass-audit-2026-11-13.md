@@ -2,6 +2,11 @@
 
 # Media Studio final-pass independent audit — 2026-11-13
 
+> **HISTORICAL BASELINE — SUPERSEDED 2026-11-14.** The counts and verdicts in
+> this record were measured during that round and are kept as history. They are
+> **not current state**. The current measured baseline and the remaining gaps
+> live in [studio-independent-audit-2026-11-14.md](studio-independent-audit-2026-11-14.md).
+
 Scope: commit `79a9f24` (final UI/UX pass) on `feat/media-studio-refactor-train`.
 Method: independent read-only audit lane against the live tree, plus a full baseline gate run.
 

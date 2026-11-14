@@ -16,12 +16,15 @@
 		MEDIA_COMPILATION_TRANSITIONS,
 		type MediaCompilationTransitionType
 	} from '$lib/media/compilation';
+	import { resolve } from '$app/paths';
 	import { Button } from '$lib/components/ui';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 
 	interface FinalizeResult {
 		ok: boolean;
+		compilationId?: string;
 		artifact?: {
+			artifactUri?: string;
 			outputPath: string;
 			sha256: string;
 			byteLength: number;
@@ -33,6 +36,18 @@
 		playlist?: { status: string; requires: string[]; message: string };
 		error?: string;
 		message?: string;
+	}
+
+	interface FinalWheelEvidence {
+		projectId?: string | null;
+		compilationId?: string | null;
+		finalizedAt?: string | null;
+		artifact?: {
+			artifactUri?: string | null;
+			sha256?: string | null;
+			byteLength?: number | null;
+			totalDurationSeconds?: number | null;
+		} | null;
 	}
 
 	interface Props {
@@ -75,11 +90,13 @@
 	let actionBusy = $state(false);
 	let error = $state('');
 	let result = $state<FinalizeResult | null>(null);
+	// The final-wheel evidence for this project, independent of the in-session
+	// finalize result. Once a wheel exists the Open/Download control stays
+	// available even if the result state was cleared by a remount.
+	let persistedWheel = $state<FinalWheelEvidence | null>(null);
 
 	const localDraft = $derived<CompilationDraft>({ ...draft, clips: localClips });
-	const readiness = $derived(
-		localReview ? evaluateFinalReview(localDraft, localReview) : null
-	);
+	const readiness = $derived(localReview ? evaluateFinalReview(localDraft, localReview) : null);
 	const unresolvedHolds = $derived(
 		localReview
 			? localDraft.clips.flatMap((clip) =>
@@ -113,7 +130,10 @@
 		localReview = { ...localReview, ...patch };
 	}
 
-	function patchApproval(role: 'operator' | 'curator', patch: Partial<FinalReview['operator']>): void {
+	function patchApproval(
+		role: 'operator' | 'curator',
+		patch: Partial<FinalReview['operator']>
+	): void {
 		if (!localReview) return;
 		const current = localReview[role];
 		const next = { ...current, ...patch };
@@ -131,12 +151,157 @@
 		};
 	}
 
+	/**
+	 * A delivery standard is a pair: the named standard and the numeric LUFS
+	 * target the renderer reads. Writing only `targetStandard` left the render at
+	 * -14 LUFS for a broadcast selection, so both move together here.
+	 */
+	function setDeliveryStandard(standard: 'streaming' | 'broadcast-tv'): void {
+		patchMastering({
+			targetStandard: standard,
+			targetLufs: standard === 'broadcast-tv' ? -23 : -14
+		});
+	}
+
+	function basename(value: string | undefined | null): string {
+		if (!value) return '';
+		const parts = value.split(/[\\/]/u).filter(Boolean);
+		return parts.at(-1) ?? value;
+	}
+
+	function humanizeBytes(bytes: number): string {
+		if (!Number.isFinite(bytes) || bytes < 0) return 'size unavailable';
+		if (bytes < 1024) return `${bytes} B`;
+		if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+		if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+		return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+	}
+
+	const truePeak = $derived(localReview?.audioMastering.truePeakDbtp ?? -2);
+	const truePeakValid = $derived(Number.isFinite(truePeak) && truePeak >= -6 && truePeak <= 0);
+	const wheelPath = $derived(result?.artifact?.outputPath ?? '');
+	const wheelName = $derived(basename(wheelPath) || 'master.mp4');
+	const wheelStreamHref = $derived(
+		wheelPath ? `/api/compilation/stream?path=${encodeURIComponent(wheelPath)}` : ''
+	);
+	const handoffName = $derived(basename(result?.handoffPath ?? ''));
+	let copyStatus = $state('');
+
+	/** The artifact route keys on compilationId; the compiled URI carries it. */
+	function compilationIdFrom(uri: string | null | undefined): string | null {
+		if (!uri) return null;
+		return uri.match(/media-compilation-[a-f0-9]{32}/u)?.[0] ?? null;
+	}
+
+	function wheelArtifactHref(compilationId: string | null): string {
+		return compilationId
+			? `/api/compilation/final-wheel/artifact?compilationId=${encodeURIComponent(compilationId)}`
+			: '';
+	}
+
+	const resultCompilationId = $derived(
+		result?.compilationId ?? compilationIdFrom(result?.artifact?.artifactUri)
+	);
+	const resultWheelHref = $derived(wheelArtifactHref(resultCompilationId) || wheelStreamHref);
+	const persistedCompilationId = $derived(
+		persistedWheel?.compilationId ?? compilationIdFrom(persistedWheel?.artifact?.artifactUri)
+	);
+	const persistedWheelName = $derived(
+		basename(persistedWheel?.artifact?.artifactUri) || 'master.mp4'
+	);
+	const persistedWheelHref = $derived(wheelArtifactHref(persistedCompilationId));
+
+	const PLAYLIST_STATUS_LABEL: Record<string, string> = {
+		handoff_ready: 'Handoff ready',
+		pending: 'Pending',
+		blocked: 'Blocked'
+	};
+	const PLAYLIST_REQUIREMENT_LABEL: Record<string, string> = {
+		showrunner_session: 'Showrunner session'
+	};
+
+	function playlistStatusLabel(status: string | undefined): string {
+		if (!status) return 'Unknown';
+		return PLAYLIST_STATUS_LABEL[status] ?? status.replaceAll('_', ' ');
+	}
+
+	function playlistRequirementLabel(requirement: string): string {
+		return PLAYLIST_REQUIREMENT_LABEL[requirement] ?? requirement.replaceAll('_', ' ');
+	}
+
+	const playlistRequirements = $derived(
+		(result?.playlist?.requires ?? []).map(playlistRequirementLabel)
+	);
+
+	function blockedRequirementCopy(requirements: string[]): string {
+		return requirements.length > 0
+			? requirements.join(', ')
+			: 'the operator to open a Showrunner session';
+	}
+
+	const playlistStatusDetail = $derived.by(() => {
+		const status = result?.playlist?.status;
+		if (playlistRequirements.length > 0) {
+			return `requires ${playlistRequirements.join(', ')}`;
+		}
+		if (status === 'handoff_ready') return '';
+		if (status === 'pending') return 'waiting on the Showrunner session';
+		return 'open a Showrunner session to continue';
+	});
+
+	const handoffHeadline = $derived.by(() => {
+		const status = result?.playlist?.status;
+		if (status === 'handoff_ready') {
+			return 'Master wheel rendered · OCME playlist handoff ready';
+		}
+		if (status === 'pending') {
+			return playlistRequirements.length > 0
+				? `Master wheel rendered · OCME playlist handoff pending · waiting on ${playlistRequirements.join(', ')}`
+				: 'Master wheel rendered · OCME playlist handoff pending';
+		}
+		return `Master wheel rendered · OCME playlist handoff blocked · requires ${blockedRequirementCopy(playlistRequirements)}`;
+	});
+
+	$effect(() => {
+		if (!open || !projectId) return;
+		const controller = new AbortController();
+		fetch(`/api/compilation/final-wheel/latest?projectId=${encodeURIComponent(projectId)}`, {
+			signal: controller.signal
+		})
+			.then(async (response) => {
+				const data = (await response.json()) as {
+					ok?: boolean;
+					wheel?: FinalWheelEvidence | null;
+				};
+				if (!response.ok || data.ok === false) throw new Error('final wheel lookup failed');
+				persistedWheel = data.wheel ?? null;
+			})
+			.catch(() => {
+				if (controller.signal.aborted) return;
+				persistedWheel = null;
+			});
+		return () => controller.abort();
+	});
+
+	async function copyPath(value: string, label: string): Promise<void> {
+		if (!value) return;
+		try {
+			await navigator.clipboard.writeText(value);
+			copyStatus = `${label} path copied.`;
+		} catch {
+			copyStatus = `${label} path could not be copied; select and copy it manually.`;
+		}
+	}
+
 	function patchPlaylist(patch: Partial<FinalReview['playlist']>): void {
 		if (!localReview) return;
 		localReview = { ...localReview, playlist: { ...localReview.playlist, ...patch } };
 	}
 
-	function updateTransition(index: number, patch: { type?: string; durationSeconds?: number }): void {
+	function updateTransition(
+		index: number,
+		patch: { type?: string; durationSeconds?: number }
+	): void {
 		const next = localClips.map((clip, clipIndex) => {
 			if (clipIndex !== index) return clip;
 			const current = clip.transitionToNext ?? {
@@ -219,9 +384,9 @@
 		<header class="final-review-header">
 			<div>
 				<p class="eyebrow">FINAL REVIEW · PROJECT {projectId} · REVISION {revision}</p>
-				<h2>Operator and Curator sign-off</h2>
+				<h2>Final Sign-off</h2>
 				<p class="lede">
-					Review transitions, overlays, mastering and the OCME playlist before the wheel is
+					Review transitions, overlays, mastering and the OCME playlist before the master wheel is
 					exported. Nothing is published from this screen.
 				</p>
 			</div>
@@ -255,7 +420,7 @@
 
 		<div class="final-review-grid">
 			<section class="card" aria-label="Approvals">
-				<h3>1 · Sign-off</h3>
+				<h3>1 · Final Sign-off</h3>
 				<div class="approval-grid">
 					{#each ROLES as role (role)}
 						<label class="field">
@@ -295,10 +460,10 @@
 			</section>
 
 			<section class="card" aria-label="Review holds">
-				<h3>2 · Holds</h3>
+				<h3>2 · Review Holds</h3>
 				<p class="hint">
-					Every source hold must be explicitly resolved. Resolving a hold records who cleared
-					it; it never rewrites the source media.
+					Every source hold must be explicitly resolved. Resolving a hold records who cleared it; it
+					never rewrites the source media.
 				</p>
 				{#if unresolvedHolds.length === 0}
 					<p class="ok-line">All source holds are resolved.</p>
@@ -395,10 +560,7 @@
 										showPremiere: true
 									}),
 									position: event.currentTarget.value as
-										| 'bottom-left'
-										| 'center'
-										| 'bottom-right'
-										| 'top-left'
+										'bottom-left' | 'center' | 'bottom-right' | 'top-left'
 								}
 							})}
 					>
@@ -453,20 +615,24 @@
 							min="-6"
 							max="0"
 							step="0.1"
-							value={localReview?.audioMastering.truePeakDbtp ?? -1}
+							aria-invalid={truePeakValid ? undefined : 'true'}
+							aria-describedby="true-peak-hint"
+							value={truePeak}
 							oninput={(event) =>
 								patchMastering({ truePeakDbtp: Number(event.currentTarget.value) })}
 						/>
 					</label>
 				</div>
+				<p id="true-peak-hint" class="hint" class:error-hint={!truePeakValid}>
+					True peak must stay between -6 and 0 dBTP; the server renderer carries the true-peak
+					limit.
+				</p>
 				<label class="field">
 					<span>Delivery standard</span>
 					<select
 						value={localReview?.audioMastering.targetStandard ?? 'streaming'}
 						onchange={(event) =>
-							patchMastering({
-								targetStandard: event.currentTarget.value as 'streaming' | 'broadcast-tv'
-							})}
+							setDeliveryStandard(event.currentTarget.value as 'streaming' | 'broadcast-tv')}
 					>
 						<option value="streaming">Streaming (-14 LUFS)</option>
 						<option value="broadcast-tv">Broadcast TV (-23 LUFS)</option>
@@ -479,9 +645,7 @@
 						onchange={(event) =>
 							patchMastering({
 								encoder: event.currentTarget.value as
-									| 'mac-hardware-h264'
-									| 'software-h264'
-									| 'prores'
+									'mac-hardware-h264' | 'software-h264' | 'prores'
 							})}
 					>
 						<option value="mac-hardware-h264">Apple VideoToolbox H.264</option>
@@ -522,11 +686,12 @@
 						onchange={(event) =>
 							patchPlaylist({ publishToBroadcaster: event.currentTarget.checked })}
 					/>
-					<span>Publish approved HLS-ready playlist to the broadcaster</span>
+					<span>Request broadcaster publication in the OCME handoff (executed by Showrunner)</span>
 				</label>
 				<p class="hint">
-					The wheel is rendered locally. The handoff creates the OCME playlist with ordered
-					items; the wheel is linked only after the playlist returns its id and DID.
+					This records the request only. The master wheel is rendered locally; the handoff creates
+					the OCME playlist with ordered items, and the master wheel is linked only after the
+					playlist returns its id and DID.
 				</p>
 			</section>
 		</div>
@@ -536,35 +701,95 @@
 		{/if}
 		{#if result?.ok}
 			<div class="result" role="status">
-				<strong>Wheel rendered · playlist handoff ready</strong>
+				<strong>{handoffHeadline}</strong>
+				<div class="artifact-identity">
+					<span class="mono artifact-name">{wheelName}</span>
+					<span class="mono">SHA-256 {result.artifact?.sha256}</span>
+					{#if result.artifact?.byteLength != null}
+						<span class="mono">{humanizeBytes(result.artifact.byteLength)}</span>
+					{/if}
+				</div>
+				<div class="artifact-actions">
+					{#if resultWheelHref}
+						<a
+							class="artifact-link"
+							href={resolve(resultWheelHref as '/')}
+							target="_blank"
+							rel="noreferrer"
+						>
+							Open master wheel
+						</a>
+						<a class="artifact-link" href={resolve(resultWheelHref as '/')} download={wheelName}
+							>Download wheel</a
+						>
+						<Button variant="ghost" size="sm" onclick={() => void copyPath(wheelPath, 'Master')}
+							>Copy absolute path</Button
+						>
+					{:else}
+						<span class="hint">The renderer returned no streamable artifact path.</span>
+					{/if}
+				</div>
 				<p>
-					{result.artifact?.outputPath}
-				</p>
-				<p class="mono">SHA-256 {result.artifact?.sha256}</p>
-				<p>
-					Playlist status: <strong>{result.playlist?.status}</strong> · requires
-					{result.playlist?.requires.join(', ')}
+					Playlist status: <strong>{playlistStatusLabel(result.playlist?.status)}</strong
+					>{#if playlistStatusDetail}
+						· {playlistStatusDetail}{/if}
 				</p>
 				{#if result.handoffPath}
-					<Button variant="secondary" size="sm" onclick={copyHandoff}>
-						Copy playlist handoff JSON
-					</Button>
-					<span class="mono handoff-path">{result.handoffPath}</span>
+					<div class="artifact-actions">
+						<Button variant="secondary" size="sm" onclick={copyHandoff}>
+							Copy playlist handoff JSON
+						</Button>
+						<span class="mono artifact-name"
+							>{handoffName || 'showrunner-playlist-handoff.json'}</span
+						>
+						<Button
+							variant="ghost"
+							size="sm"
+							onclick={() => void copyPath(result?.handoffPath ?? '', 'Handoff')}>Copy path</Button
+						>
+					</div>
 				{/if}
+				{#if copyStatus}<span class="hint" role="status">{copyStatus}</span>{/if}
+			</div>
+		{:else if persistedWheelHref}
+			<div class="result result-persisted" role="status">
+				<strong>Master wheel available for this compilation</strong>
+				<div class="artifact-identity">
+					<span class="mono artifact-name">{persistedWheelName}</span>
+					{#if persistedWheel?.artifact?.sha256}
+						<span class="mono">SHA-256 {persistedWheel.artifact.sha256}</span>
+					{/if}
+					{#if persistedWheel?.finalizedAt}
+						<span class="mono">{persistedWheel.finalizedAt.slice(0, 10)}</span>
+					{/if}
+				</div>
+				<div class="artifact-actions">
+					<a
+						class="artifact-link"
+						href={resolve(persistedWheelHref as '/')}
+						target="_blank"
+						rel="noreferrer"
+					>
+						Open master wheel
+					</a>
+					<a
+						class="artifact-link"
+						href={resolve(persistedWheelHref as '/')}
+						download={persistedWheelName}>Download wheel</a
+					>
+				</div>
 			</div>
 		{/if}
 
 		<footer class="final-review-footer">
 			<Button variant="secondary" onclick={close}>Close</Button>
-			<Button variant="secondary" onclick={save} disabled={busy || actionBusy}>
-				Save review
-			</Button>
+			<Button variant="secondary" onclick={save} disabled={busy || actionBusy}>Save review</Button>
 			<Button
 				variant="primary"
 				onclick={finalize}
 				disabled={busy || actionBusy || !readiness?.ready}
 			>
-				{actionBusy ? 'Finalizing...' : 'Finalize and queue OCME playlist'}
+				{actionBusy ? 'Finalizing...' : 'Finalize and prepare OCME handoff'}
 			</Button>
 		</footer>
 	</div>
@@ -602,8 +827,7 @@
 		font-size: var(--text-2xl);
 	}
 	.eyebrow,
-	.hint,
-	.handoff-path {
+	.hint {
 		color: var(--color-text-muted);
 		font-size: var(--text-xs);
 	}
@@ -754,6 +978,33 @@
 		font-family: var(--font-mono);
 		font-size: var(--text-2xs);
 		word-break: break-all;
+	}
+	.artifact-identity,
+	.artifact-actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem;
+	}
+	.artifact-name {
+		font-weight: var(--weight-semibold);
+	}
+	.artifact-link {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		padding: 0.35rem 0.8rem;
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-md);
+		color: var(--color-text-primary);
+		font-size: var(--text-xs);
+		text-decoration: none;
+	}
+	.artifact-link:hover {
+		border-color: var(--color-accent-interactive);
+	}
+	.error-hint {
+		color: var(--color-status-danger);
 	}
 	.final-review-footer {
 		justify-content: flex-end;

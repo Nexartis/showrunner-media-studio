@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { goto } from '$app/navigation';
+	import { goto, pushState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import {
@@ -29,7 +29,11 @@
 	import ShowrunnerPreviewModal from './showrunner-workspace/showrunner-preview-modal.svelte';
 	import ShowrunnerSplitsModal from './showrunner-workspace/showrunner-splits-modal.svelte';
 
-	type ShowrunnerTab = 'submissions' | 'downloads' | 'ingest' | 'team' | 'splitsheets';
+	const SHOWRUNNER_TABS = ['submissions', 'downloads', 'ingest', 'team', 'splitsheets'] as const;
+	type ShowrunnerTab = (typeof SHOWRUNNER_TABS)[number];
+	function isShowrunnerTab(value: string | null): value is ShowrunnerTab {
+		return value !== null && (SHOWRUNNER_TABS as readonly string[]).includes(value);
+	}
 
 	interface Props {
 		initialTab?: ShowrunnerTab;
@@ -51,14 +55,32 @@
 		}, 3000);
 	}
 
-	// State
+	// State — the tab is a URL param so back/forward and deep links work.
+	function readTabFromUrl(): ShowrunnerTab {
+		if (typeof window === 'undefined') return initialTab;
+		const raw = new URLSearchParams(window.location.search).get('tab');
+		return isShowrunnerTab(raw) ? raw : initialTab;
+	}
+
 	let activeTab = $state<ShowrunnerTab>('submissions');
 
-	$effect(() => {
-		if (initialTab) {
-			activeTab = initialTab;
-		}
-	});
+	function syncTabFromUrl(): void {
+		activeTab = readTabFromUrl();
+	}
+
+	/**
+	 * Tab selection writes one SPA history entry. `?station=intake&tab=downloads`
+	 * and the Downloads station both resolve to the same view.
+	 */
+	function selectTab(tab: ShowrunnerTab): void {
+		if (!isShowrunnerTab(tab) || tab === activeTab) return;
+		activeTab = tab;
+		if (typeof window === 'undefined') return;
+		const url = new URL(window.location.href);
+		if (tab === 'submissions') url.searchParams.delete('tab');
+		else url.searchParams.set('tab', tab);
+		pushState(resolve(`/${url.search}` as '/'), { tab });
+	}
 	let contentItems = $state<ShowrunnerContentItem[]>(
 		INITIAL_SHOWRUNNER_CONTENT.map((item) => ({
 			...item,
@@ -123,9 +145,13 @@
 	let ingestCreatorEmail = $state('');
 	let ingestCreatorDid = $state('');
 	let ingestGenre = $state('Cyberpunk / Synthwave');
+	let ingestFile = $state<File | null>(null);
+	let intakeBusy = $state(false);
 	type IngestNotice = { code: string; message: string };
 	let ingestAnalysisNotice = $state<IngestNotice | null>(null);
 	let intakeNotice = $state<IngestNotice | null>(null);
+	let intakeBrandingReady = $state<boolean | null>(null);
+	let intakeBrandingError = $state<string | null>(null);
 
 	// Split Sheet Global Calculation State
 	let splitMode = $state<'pro-rata' | 'equal'>('pro-rata');
@@ -187,12 +213,17 @@
 		}
 	});
 
+	const genreOptions = $derived(
+		[...new Set(contentItems.map((item) => item.genre.trim()).filter(Boolean))].sort((a, b) =>
+			a.localeCompare(b)
+		)
+	);
+
 	// Filtered Content List
 	const filteredContent = $derived(
 		contentItems.filter((item) => {
 			if (statusFilter !== 'all' && item.status !== statusFilter) return false;
-			if (genreFilter !== 'all' && !item.genre.toLowerCase().includes(genreFilter.toLowerCase()))
-				return false;
+			if (genreFilter !== 'all' && item.genre !== genreFilter) return false;
 			if (searchQuery.trim()) {
 				const q = searchQuery.toLowerCase();
 				return (
@@ -224,6 +255,14 @@
 		void goto(resolve('/?station=compilation'));
 	}
 
+	function openLabelReview() {
+		if (onNavigateStation) {
+			onNavigateStation('branding');
+			return;
+		}
+		void goto(resolve('/?station=branding'));
+	}
+
 	function autoDistributeWorkload() {
 		const unassigned = contentItems.filter((c) => !c.assignedTo);
 		const activeMembers = teamMembers.filter((m) => m.status === 'active');
@@ -235,11 +274,12 @@
 			item.assignedTo = chosen.id;
 			chosen.assignedCount += 1;
 		}
-		showToast('✓ Auto-distributed submissions across active producers');
+		showToast('Preview distribution (not saved) — assignments stay in this view only.');
 	}
 
 	function queueDownloadAllApproved() {
 		const approved = contentItems.filter((c) => c.status === 'approved');
+		let added = 0;
 		for (const item of approved) {
 			if (!downloadQueue.some((d) => d.contentDid === item.contentDid)) {
 				downloadQueue.unshift({
@@ -252,10 +292,15 @@
 					status: 'pending',
 					progressPercent: 0
 				});
+				added += 1;
 			}
 		}
-		activeTab = 'downloads';
-		showToast('Queued approved records. Transfer and custody verification are still pending.');
+		selectTab('downloads');
+		showToast(
+			added > 0
+				? `Queued ${added} approved ${added === 1 ? 'record' : 'records'} for preview. Nothing is transferred.`
+				: 'No new records were queued — the approved records are already in the preview queue.'
+		);
 	}
 
 	function handleAssignChange(contentDid: string, memberId: string | null) {
@@ -305,29 +350,51 @@
 			progressPercent: 0
 		});
 		showPreviewModal = false;
-		activeTab = 'downloads';
-		showToast(`Queued download for ${item.title} — transfer and custody verification pending.`);
+		selectTab('downloads');
+		showToast(`Queued ${item.title} for preview. Nothing is transferred.`);
 	}
 
 	function copySplitSheet(item: ShowrunnerContentItem) {
 		if (!item.splitSheet) return;
 		navigator.clipboard?.writeText(JSON.stringify(item.splitSheet, null, 2));
-		showToast('✓ Copied W3C did:webvh Split Sheet JSON to clipboard');
+		showToast('Copied split allocations JSON to clipboard.');
 	}
 
 	function analyzeIngestSource() {
 		if (!ingestTitle.trim() || !ingestArtist.trim()) return;
-		// No source is selected and no probe route exists in this build. Refuse
-		// with a classified state rather than inventing measurements.
+		// Measurements come only from the custody route's ffprobe evidence.
 		ingestAnalysisNotice = {
-			code: 'technical_probe_unavailable',
-			message:
-				'No technical QC was measured. This build has no source file selected and no probe service wired; admit a source through the local intake API to measure it.'
+			code: 'technical_probe_requires_source',
+			message: ingestFile
+				? 'Admit the selected source to measure it. The intake API returns real ffprobe evidence after custody; this panel never invents resolution, framerate or loudness.'
+				: 'Select a source media file, then admit it. Technical QC is measured by the intake custody route, never estimated in the browser.'
 		};
-		showToast('technical_probe_unavailable — no measurements were produced.');
+		showToast('technical_probe_requires_source — no measurements were produced.');
 	}
 
-	function finalizeUpload() {
+	async function sha256Hex(file: File): Promise<string | undefined> {
+		if (typeof crypto === 'undefined' || !crypto.subtle) return undefined;
+		try {
+			const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+			return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+		} catch {
+			return undefined;
+		}
+	}
+
+	function formatBytes(bytes: number): string {
+		if (bytes < 1024) return `${bytes} B`;
+		if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+		return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+	}
+
+	interface IntakeRefusal {
+		code: string;
+		message: string;
+	}
+
+	async function finalizeUpload(): Promise<void> {
+		if (intakeBusy) return;
 		if (
 			!ingestTitle.trim() ||
 			!ingestArtist.trim() ||
@@ -335,22 +402,111 @@
 			!ingestCreatorDid.trim().startsWith('did:')
 		)
 			return;
-		// The intake route requires a real sourcePath plus a local control-plane
-		// request; this form has neither. Refuse loudly, never fake a record.
+		if (!ingestFile) {
+			intakeNotice = {
+				code: 'intake_source_required',
+				message:
+					'No source file was chosen. Select the media file to stream it to the local intake custody route; metadata alone is never admitted.'
+			};
+			showToast('intake_source_required — choose a source file.');
+			return;
+		}
+		const file = ingestFile;
+		intakeBusy = true;
+		intakeBrandingReady = null;
+		intakeBrandingError = null;
 		intakeNotice = {
-			code: 'intake_record_not_created',
-			message:
-				'No submission was created. Durable admission requires the local intake API (/api/local/intake/source) with a selected source file; this form holds declared metadata only.'
+			code: 'intake_uploading',
+			message: `Streaming ${file.name} (${formatBytes(file.size)}) to the local intake custody route…`
 		};
-		showToast('intake_record_not_created — submission was not admitted.');
+		try {
+			const sha256 = await sha256Hex(file);
+			if (!sha256) {
+				intakeNotice = {
+					code: 'intake_digest_unavailable',
+					message:
+						'The browser could not compute the SHA-256 custody digest, so the source was not admitted.'
+				};
+				return;
+			}
+			const headers: Record<string, string> = {
+				'content-type': file.type || 'application/octet-stream',
+				'x-source-file-name': file.name,
+				'x-source-sha256': sha256
+			};
+			const response = await fetch('/api/local/intake/source/stream', {
+				method: 'POST',
+				headers,
+				body: file
+			});
+			const body = (await response.json()) as {
+				ok?: boolean;
+				data?: {
+					sourceFileName: string;
+					sourceSha256: string;
+					sourceByteLength: number;
+					brandingReady?: boolean;
+					brandingErrorClass?: string;
+					probe?: { width?: number; height?: number; framesPerSecond?: number };
+				};
+				error?: string;
+				message?: string;
+			};
+			if (!response.ok || !body.data) {
+				const refusal = new Error(
+					body.message ?? 'The source was refused before custody.'
+				) as Error & IntakeRefusal;
+				refusal.code = body.error ?? `intake_http_${response.status}`;
+				throw refusal;
+			}
+			const admitted = body.data;
+			const probe = admitted.probe;
+			intakeBrandingReady = admitted.brandingReady !== false;
+			intakeBrandingError = admitted.brandingErrorClass ?? null;
+			const probeCopy =
+				probe?.width && probe?.height
+					? ` · ${probe.width}×${probe.height}${probe.framesPerSecond ? ` ${probe.framesPerSecond}fps` : ''}`
+					: '';
+			intakeNotice = {
+				code: 'intake_source_admitted',
+				message: `Admitted ${admitted.sourceFileName} · ${formatBytes(admitted.sourceByteLength)} · SHA-256 ${admitted.sourceSha256.slice(0, 12)}…${probeCopy}. ${
+					admitted.brandingReady === false
+						? `Label Review is not linked (${admitted.brandingErrorClass ?? 'incoming_root_unavailable'}).`
+						: 'Ready for Label Review.'
+				} Metadata fields remain declared, not verified.`
+			};
+			showToast(`intake_source_admitted — ${admitted.sourceFileName}`);
+		} catch (error) {
+			const classified = error as Error & Partial<IntakeRefusal>;
+			intakeBrandingReady = null;
+			intakeBrandingError = null;
+			intakeNotice = {
+				code: classified.code ?? 'intake_transport_failed',
+				message: classified.message ?? 'The source could not be admitted.'
+			};
+			showToast(`${intakeNotice.code} — source was not admitted.`);
+		} finally {
+			intakeBusy = false;
+		}
 	}
 
 	onMount(() => {
 		readSplitPreferences();
+		const rawTab = new URLSearchParams(window.location.search).get('tab');
+		if (rawTab && !isShowrunnerTab(rawTab)) {
+			// An unknown tab is never a view. Clean it without a navigation; the
+			// station stays put and the default tab is shown.
+			const url = new URL(window.location.href);
+			url.searchParams.delete('tab');
+			window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+		}
+		activeTab = readTabFromUrl();
+		window.addEventListener('popstate', syncTabFromUrl);
 		window.addEventListener('showrunner-settings-updated', handleSettingsUpdated);
 
 		return () => {
 			if (toastTimer) clearTimeout(toastTimer);
+			window.removeEventListener('popstate', syncTabFromUrl);
 			window.removeEventListener('showrunner-settings-updated', handleSettingsUpdated);
 		};
 	});
@@ -373,6 +529,12 @@
 		downloadCount={downloadQueue.length}
 		{activeDownloadsCount}
 		splitResolved={activeCompilationSplit.status === 'resolved'}
+		splitTotalPercentage={activeCompilationSplit.status === 'resolved'
+			? activeCompilationSplit.value.totalPercentage
+			: null}
+		splitBalanced={activeCompilationSplit.status === 'resolved'
+			? activeCompilationSplit.value.isBalanced
+			: false}
 		activeMemberCount={teamMembers.filter((m) => m.status === 'active').length}
 		teamCount={teamMembers.length}
 		onOpenCompilation={openCompilationWorkstation}
@@ -382,7 +544,8 @@
 
 	<!-- Main Navigation Tabs -->
 	<ShowrunnerTabs
-		bind:activeTab
+		{activeTab}
+		onSelect={selectTab}
 		contentCount={contentItems.length}
 		downloadCount={downloadQueue.length}
 		teamCount={teamMembers.length}
@@ -399,6 +562,7 @@
 				bind:searchQuery
 				bind:statusFilter
 				bind:genreFilter
+				genres={genreOptions}
 				onAssignChange={handleAssignChange}
 				onInspect={inspectContent}
 				onOpenSplits={inspectSplits}
@@ -407,7 +571,11 @@
 
 		<!-- 2. DOWNLOAD MANAGER -->
 		{#if activeTab === 'downloads'}
-			<ShowrunnerDownloadsPanel {downloadQueue} />
+			<ShowrunnerDownloadsPanel
+				{downloadQueue}
+				{commandSource}
+				onQueueApproved={queueDownloadAllApproved}
+			/>
 		{/if}
 
 		<!-- 3. INTAKE & FAST UPLOAD -->
@@ -418,11 +586,35 @@
 				bind:ingestCreatorEmail
 				bind:ingestCreatorDid
 				bind:ingestGenre
+				bind:ingestFile
+				{intakeBusy}
 				{ingestAnalysisNotice}
 				{intakeNotice}
 				onAnalyze={analyzeIngestSource}
 				onFinalize={finalizeUpload}
 			/>
+			{#if intakeBrandingReady !== null}
+				<div class="label-review-handoff">
+					{#if intakeBrandingReady}
+						<button type="button" class="btn-flow-primary" onclick={openLabelReview}>
+							Open Label Review
+						</button>
+					{:else}
+						<button
+							type="button"
+							class="btn-flow-primary"
+							disabled
+							aria-describedby="label-review-unavailable"
+						>
+							Open Label Review
+						</button>
+						<span id="label-review-unavailable" class="label-review-reason">
+							Label Review is unavailable: the custody route reported {intakeBrandingError ??
+								'incoming_root_unavailable'}.
+						</span>
+					{/if}
+				</div>
+			{/if}
 		{/if}
 
 		<!-- 4. TEAM & ASSIGNMENTS -->
@@ -584,6 +776,22 @@
 		flex: 1;
 		overflow-y: auto;
 		padding: 20px;
+	}
+
+	.label-review-handoff {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		margin-top: 12px;
+		padding: 12px 14px;
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface-card);
+	}
+
+	.label-review-reason {
+		font-size: var(--text-xs);
+		color: var(--color-text-muted);
 	}
 
 	.sr-only {

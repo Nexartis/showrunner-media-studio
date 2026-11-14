@@ -8,6 +8,8 @@
 		ingestCreatorEmail: string;
 		ingestCreatorDid: string;
 		ingestGenre: string;
+		ingestFile: File | null;
+		intakeBusy: boolean;
 		ingestAnalysisNotice: IngestNotice | null;
 		intakeNotice: IngestNotice | null;
 		onAnalyze: () => void;
@@ -20,6 +22,8 @@
 		ingestCreatorEmail = $bindable(''),
 		ingestCreatorDid = $bindable(''),
 		ingestGenre = $bindable('Cyberpunk / Synthwave'),
+		ingestFile = $bindable<File | null>(null),
+		intakeBusy,
 		ingestAnalysisNotice,
 		intakeNotice,
 		onAnalyze,
@@ -31,8 +35,9 @@
 	<div class="panel-header-row">
 		<h2 class="panel-heading">Intake & Video Analysis Workstation</h2>
 		<span class="panel-subheading">
-			Declare source metadata for the local intake workflow. Technical QC and durable admission
-			require the local intake API; this build neither measures nor persists a submission.
+			Select the source media file and declare metadata. The local intake custody route streams the
+			file, measures it with ffprobe, and returns real custody evidence; declared metadata stays
+			unverified.
 		</span>
 	</div>
 
@@ -80,6 +85,28 @@
 				/>
 			</div>
 			<div class="form-group">
+				<label for="source-file">Source Media File (video/mp4 or video/quicktime)</label>
+				<input
+					id="source-file"
+					type="file"
+					class="text-input file-input"
+					accept="video/mp4,video/quicktime,.mp4,.mov"
+					onchange={(event) => {
+						const input = event.currentTarget;
+						ingestFile = input.files?.[0] ?? null;
+					}}
+				/>
+				{#if ingestFile}
+					<span class="file-summary mono">
+						{ingestFile.name} · {(ingestFile.size / (1024 * 1024)).toFixed(1)} MB
+					</span>
+				{:else}
+					<span class="file-summary">
+						No file selected. Admission is refused without a source file.
+					</span>
+				{/if}
+			</div>
+			<div class="form-group">
 				<label for="genre-select">Musical Genre / Aesthetic</label>
 				<select id="genre-select" class="select-input" bind:value={ingestGenre}>
 					<option value="Cyberpunk / Synthwave">Cyberpunk / Synthwave</option>
@@ -94,19 +121,20 @@
 				<button
 					type="button"
 					class="btn-flow-primary"
-					disabled={!ingestTitle.trim() || !ingestArtist.trim()}
+					disabled={intakeBusy || !ingestTitle.trim() || !ingestArtist.trim()}
 					onclick={onAnalyze}
 				>
-					🔍 Analyze Technical Quality
+					🔍 How technical QC works
 				</button>
 				<button
 					type="button"
 					class="btn-flow-secondary green"
-					disabled={!ingestCreatorEmail.trim().includes('@') ||
+					disabled={intakeBusy ||
+						!ingestCreatorEmail.trim().includes('@') ||
 						!ingestCreatorDid.trim().startsWith('did:')}
 					onclick={onFinalize}
 				>
-					✓ Admit into Showrunner Library
+					{intakeBusy ? 'Admitting source…' : '✓ Admit source to local custody'}
 				</button>
 			</div>
 
@@ -129,8 +157,9 @@
 				<div class="empty-analysis-state">
 					<span class="empty-icon">📹</span>
 					<p>
-						No technical measurements have been taken. This build has no probe service, so it will
-						never present invented resolution, framerate, or loudness results.
+						No technical measurements have been taken. Select a source and admit it; the custody
+						route returns measured ffprobe evidence or a classified refusal — never invented
+						results.
 					</p>
 				</div>
 			{/if}
@@ -173,6 +202,16 @@
 		font-size: 11px;
 		font-weight: 600;
 		color: var(--color-text-muted);
+	}
+
+	.file-input {
+		padding: 6px;
+	}
+
+	.file-summary {
+		font-size: 11px;
+		color: var(--color-text-muted);
+		word-break: break-all;
 	}
 
 	.text-input {

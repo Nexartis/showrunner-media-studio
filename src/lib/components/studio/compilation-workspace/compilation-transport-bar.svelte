@@ -61,7 +61,7 @@
 	</div>
 
 	<details class="preview-options">
-		<summary>Preview options</summary>
+		<summary>Preview-only overlays</summary>
 		<div class="transport-toggles">
 			<label class="toggle-label" title="Toggle SMPTE safe area guides (Hot key: G)">
 				<input type="checkbox" bind:checked={showSafeAreas} />
@@ -71,13 +71,19 @@
 				<input type="checkbox" bind:checked={showVerticalGuide} />
 				<span>9:16 Shorts</span>
 			</label>
-			<label class="toggle-label" title="Toggle feathered bottom vignette (Hot key: V)">
+			<label
+				class="toggle-label"
+				title="Preview-only feathered bottom vignette; it is not burned into the master (Hot key: V)"
+			>
 				<input type="checkbox" bind:checked={showVignette} />
-				<span>Vignette (V)</span>
+				<span>Vignette · preview (V)</span>
 			</label>
-			<label class="toggle-label" title="Enable voiceover auto-ducking DSP">
+			<label
+				class="toggle-label"
+				title="Preview-only auto-ducking toggle; Final Review owns the render audio values"
+			>
 				<input type="checkbox" bind:checked={autoDucking} />
-				<span>Auto-Ducking</span>
+				<span>Auto-ducking · preview</span>
 			</label>
 		</div>
 	</details>

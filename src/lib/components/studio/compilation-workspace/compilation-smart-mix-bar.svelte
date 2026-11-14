@@ -20,7 +20,7 @@
 			class="smart-btn"
 			class:active={activeSmartMode === 'broadcast-prime'}
 			onclick={() => onApply('broadcast-prime')}
-			title="8s cuts, dynamic transitions, coral bug, -14dB ducking"
+			title="8s cuts, dynamic transitions, coral bug"
 		>
 			📻 Broadcast Prime
 		</button>
@@ -29,7 +29,7 @@
 			class="smart-btn"
 			class:active={activeSmartMode === 'fast-teaser'}
 			onclick={() => onApply('fast-teaser')}
-			title="5.5s high-energy teaser cuts, cyan typography, gold badges"
+			title="5.5s high-energy teaser cuts with World Premiere badges"
 		>
 			⚡ Fast Teaser
 		</button>
@@ -38,7 +38,7 @@
 			class="smart-btn"
 			class:active={activeSmartMode === 'ambient-flow'}
 			onclick={() => onApply('ambient-flow')}
-			title="12s extended cuts, soft dissolves, bottom vignette"
+			title="12s extended cuts, soft dissolves, preview vignette"
 		>
 			🌊 Ambient Flow
 		</button>
@@ -47,7 +47,7 @@
 			class="smart-btn"
 			class:active={activeSmartMode === 'premiere-showcase'}
 			onclick={() => onApply('premiere-showcase')}
-			title="8s creator spotlight with World Premiere gold badges"
+			title="8s creator spotlight with World Premiere badges"
 		>
 			🏆 Premiere Showcase
 		</button>

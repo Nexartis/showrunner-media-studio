@@ -73,6 +73,13 @@ export interface ReferenceAssetRecord {
 	createdAt: string;
 }
 
+export interface ReferenceImageNormalization {
+	bytes: Uint8Array;
+	mediaType: 'image/png' | 'image/jpeg';
+	width: number;
+	height: number;
+}
+
 export type OutboxState =
 	'pending' | 'in_flight' | 'submission_unknown' | 'acknowledged' | 'failed';
 
@@ -178,6 +185,10 @@ export interface FixtureReviewEvidence {
 }
 
 export interface ControlPlaneStore {
+	/** Root every artifact and source-custody file is written beneath. */
+	readonly artifactRoot: string;
+	/** Operator-configured intake roots (absolute) custody may read from. */
+	readonly sourceRoots: readonly string[];
 	close(): void;
 	createProject(input: { id?: string; tenantRef: string; name: string }): ProjectRecord;
 	createProjectIdempotently(input: { id: string; tenantRef: string; name: string }): {
@@ -242,7 +253,11 @@ export interface ControlPlaneStore {
 		recoveredEntryIds: string[];
 		summary: OutboxRecoverySummary;
 	};
-	custodyLocalSourceMedia(input: { sourcePath: string }): Promise<CustodiedSourceMedia>;
+	custodyLocalSourceMedia(input: {
+		sourcePath: string;
+		expectedSha256?: string;
+		expectedByteLength?: number;
+	}): Promise<CustodiedSourceMedia>;
 	custodyRemoteSourceMedia(input: {
 		chunks: AsyncIterable<Uint8Array>;
 		sourceFileName: string;
@@ -267,6 +282,10 @@ export interface ControlPlaneStore {
 		sourceMedia?: CustodiedSourceMedia;
 	}): DurableFixtureGenerationJob;
 	listFixtureGenerationJobs(projectId?: string): DurableFixtureGenerationJob[];
+	listFixtureGenerationJobsForTenant(
+		tenantRef: string,
+		projectId?: string
+	): DurableFixtureGenerationJob[];
 	getFixtureGenerationJob(id: string): DurableFixtureGenerationJob | undefined;
 	observeFixtureGenerationJob(id: string): DurableFixtureGenerationJob | undefined;
 	cancelFixtureGenerationJob(
@@ -320,13 +339,19 @@ export interface ControlPlaneStore {
 		byteLength: number;
 		mediaType: string;
 	}): CustodyRecord;
+	normalizeReferenceImage(
+		bytes: Uint8Array,
+		declaredMediaType: string
+	): Promise<ReferenceImageNormalization>;
 	saveReferenceImage(input: {
 		projectId: string;
 		bytes: Uint8Array;
 		declaredMediaType: string;
 		createdBy: string;
+		expectedSha256?: string;
 	}): Promise<ReferenceAssetRecord>;
 	getReferenceAsset(projectId: string, assetId: string): ReferenceAssetRecord | undefined;
+	listReferenceAssets(projectId: string): ReferenceAssetRecord[];
 	serveReferenceAsset(projectId: string, assetId: string): Response;
 	recordApprovalAndReceipt(input: {
 		approvalId?: string;

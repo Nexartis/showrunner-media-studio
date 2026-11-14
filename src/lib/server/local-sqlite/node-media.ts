@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import {
 	chmodSync,
@@ -8,6 +8,7 @@ import {
 	mkdirSync,
 	openSync,
 	readFileSync,
+	readdirSync,
 	readSync,
 	renameSync,
 	rmSync,
@@ -488,9 +489,20 @@ export async function runFixtureMediaPipeline(
 	const directory = join(options.artifactRoot, options.jobId);
 	const rawPath = join(directory, 'raw.mp4');
 	const deliveryPath = join(directory, 'delivery.mp4');
-	const rawTemp = join(directory, '.raw.tmp.mp4');
-	const deliveryTemp = join(directory, '.delivery.tmp.mp4');
+	// Unique per attempt: two callers must never write the same temp file.
+	const rawTemp = join(directory, `.raw.${randomUUID()}.tmp.mp4`);
+	const deliveryTemp = join(directory, `.delivery.${randomUUID()}.tmp.mp4`);
 	mkdirSync(directory, { recursive: true, mode: 0o700 });
+	// A crashed attempt can leave temp bytes behind; a fresh attempt owns the
+	// job (the queued->running claim is exclusive) and clears them.
+	for (const name of readdirSync(directory)) {
+		if (
+			(name.startsWith('.raw.') || name.startsWith('.delivery.')) &&
+			name.endsWith('.tmp.mp4')
+		) {
+			rmSync(join(directory, name), { force: true });
+		}
+	}
 	if ((!options.sourceArtifact && existsSync(rawPath)) || existsSync(deliveryPath)) {
 		throw new Error('fixture_artifact_already_exists');
 	}

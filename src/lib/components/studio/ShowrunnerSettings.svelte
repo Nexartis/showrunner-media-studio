@@ -36,6 +36,7 @@
 
 	let saveStatus = $state<'saved' | 'saving' | 'dirty'>('saved');
 	let hydrated = $state(false);
+	let preferencesReadBack = $state(false);
 	let loadNotice = $state('');
 	let toastMessage = $state<string | null>(null);
 	let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -68,6 +69,13 @@
 				detail: 'The last write was not verified; nothing else changed.',
 				next: 'Save Preferences to retry the write.',
 				tone: 'blocked'
+			};
+		if (!preferencesReadBack)
+			return {
+				label: 'DEFAULTS',
+				detail: 'No stored preferences in this browser; defaults are shown.',
+				next: 'Change a setting, then Save Preferences.',
+				tone: 'checking'
 			};
 		return {
 			label: 'SETTINGS READY',
@@ -141,9 +149,10 @@
 			return;
 		}
 		window.dispatchEvent(new CustomEvent('showrunner-settings-updated', { detail: payload }));
+		preferencesReadBack = true;
 		saveStatus = 'saved';
 		showToast(
-			'✓ Preferences saved to this browser. Native macOS integrations are unavailable in this build.'
+			'✓ Preferences saved to this browser store. Native macOS integrations are unavailable in this build.'
 		);
 	}
 
@@ -171,10 +180,18 @@
 
 	function copyProtocolLink() {
 		if (typeof navigator !== 'undefined' && navigator.clipboard) {
-			navigator.clipboard.writeText('showrunner://compilation');
-			showToast(
-				'📋 Copied showrunner://compilation — this build does not register the protocol handler.'
-			);
+			void navigator.clipboard
+				.writeText('showrunner://compilation')
+				.then(() =>
+					showToast(
+						'Copied showrunner://compilation. Protocol handlers are registered by the desktop installer, not by this browser preference.'
+					)
+				)
+				.catch(() =>
+					showToast(
+						'The protocol URI could not be copied. Select showrunner://compilation and copy it manually.'
+					)
+				);
 		}
 	}
 
@@ -211,6 +228,7 @@
 				autoPublishRic = false;
 				if (data.stationBugPos !== undefined) stationBugPos = data.stationBugPos;
 				if (data.stationBugHeight !== undefined) stationBugHeight = data.stationBugHeight;
+				preferencesReadBack = true;
 			} catch {
 				loadNotice =
 					'preferences_load_failed — the stored preferences could not be parsed; defaults are shown and nothing was changed.';
@@ -235,17 +253,18 @@
 					<span class="brand-eyebrow">THE AI MUSIC VIDEO SHOW · AIMVS LLC</span>
 				</div>
 			{/if}
-			<h1 class="settings-title">Showrunner Operator Preferences & Engine Configuration</h1>
+			<h1 class="settings-title">Showrunner Operator Preferences</h1>
 			<p class="settings-sub">
-				Configure native macOS integrations, hardware encoding, broadcast audio DSP, and W3C
-				did:webvh royalty split engines.
+				Browser-saved preferences for this workstation. Native macOS desktop hooks are unavailable
+				in this build; encoder, loudness and royalty settings are recorded here but owned by the
+				compilation draft, the final review and the server-side split engine.
 			</p>
 		</div>
 
 		<div class="settings-header-actions">
 			<button type="button" class="btn-secondary" onclick={resetDefaults}> Reset Defaults </button>
 			<button type="button" class="btn-primary" onclick={saveSettings}>
-				{saveStatus === 'saving' ? 'Applying…' : '✓ Save Preferences'}
+				{saveStatus === 'saving' ? 'Saving…' : '✓ Save Preferences'}
 			</button>
 		</div>
 	</header>
@@ -271,26 +290,26 @@
 			<div class="card-header">
 				<span class="card-icon">🖥️</span>
 				<div>
-					<h2 class="card-title">macOS Desktop & System Integration</h2>
+					<h2 class="card-title">macOS Desktop Hooks (Unavailable)</h2>
 					<p class="card-desc">
-						Operating system hooks, menu bar extra, App Chooser, and URL scheme handlers.
+						Menu bar extra, Dock, app switcher, login item and URL scheme registration.
 					</p>
 				</div>
 			</div>
 
 			<p class="card-unavailable" id="native-unavailable" role="note">
 				Native macOS integrations are unavailable in this build: the desktop host exposes no
-				menu-bar, dock, protocol, hotkey, or login-item bridge, so these toggles are disabled and
-				are never applied.
+				menu-bar, Dock, protocol, hotkey, or login-item bridge, so these toggles are disabled and
+				are never applied. Protocol handlers are registered by the desktop installer, not toggleable
+				here.
 			</p>
 
 			<div class="options-list">
 				<label class="toggle-row disabled">
 					<div class="toggle-info">
-						<span class="toggle-label">Show in Mac Menu Bar (Status Extra)</span>
+						<span class="toggle-label">Show in menu bar extra</span>
 						<span class="toggle-sub"
-							>Places the 🎬 Showrunner quick icon in the macOS top status bar for instant canvas
-							summon.</span
+							>Places the Showrunner quick icon in the macOS menu bar for instant canvas summon.</span
 						>
 					</div>
 					<input type="checkbox" checked={false} disabled aria-describedby="native-unavailable" />
@@ -298,9 +317,10 @@
 
 				<label class="toggle-row disabled">
 					<div class="toggle-info">
-						<span class="toggle-label">Keep in macOS Dock & App Chooser</span>
+						<span class="toggle-label">Keep in Dock and app switcher</span>
 						<span class="toggle-sub"
-							>Shows Showrunner Media Studio in Cmd+Tab and maintains an active icon in the Dock.</span
+							>Shows Showrunner Media Studio in the app switcher (⌘-Tab) and keeps an active icon in
+							the Dock.</span
 						>
 					</div>
 					<input type="checkbox" checked={false} disabled aria-describedby="native-unavailable" />
@@ -308,22 +328,12 @@
 
 				<label class="toggle-row disabled">
 					<div class="toggle-info">
-						<span class="toggle-label"
-							>Register Custom Protocol Handlers (`showrunner://` & `aimvs://`)</span
-						>
+						<span class="toggle-label">
+							Register protocol handlers (<code>showrunner://</code> and <code>aimvs://</code>)
+						</span>
 						<span class="toggle-sub"
-							>Allows external web links, terminal scripts, and the Matrix to trigger Showrunner
-							compilation workflows directly.</span
-						>
-					</div>
-					<input type="checkbox" checked={false} disabled aria-describedby="native-unavailable" />
-				</label>
-
-				<label class="toggle-row disabled">
-					<div class="toggle-info">
-						<span class="toggle-label">Global Summon Hotkey (`Cmd+Shift+S`)</span>
-						<span class="toggle-sub"
-							>Press Cmd+Shift+S anywhere in macOS to focus the Showrunner Workstation.</span
+							>External links and terminal scripts can open the workstation only after the desktop
+							installer registers the scheme.</span
 						>
 					</div>
 					<input type="checkbox" checked={false} disabled aria-describedby="native-unavailable" />
@@ -331,10 +341,19 @@
 
 				<label class="toggle-row disabled">
 					<div class="toggle-info">
-						<span class="toggle-label">Launch on macOS Startup</span>
+						<span class="toggle-label">Global summon hotkey (⌘⇧S)</span>
 						<span class="toggle-sub"
-							>Automatically launch Showrunner Media Studio background service when logging into
-							your Mac.</span
+							>Press ⌘⇧S anywhere in macOS to focus the Showrunner workstation.</span
+						>
+					</div>
+					<input type="checkbox" checked={false} disabled aria-describedby="native-unavailable" />
+				</label>
+
+				<label class="toggle-row disabled">
+					<div class="toggle-info">
+						<span class="toggle-label">Launch at login</span>
+						<span class="toggle-sub"
+							>Automatically launch the Showrunner background service when logging in.</span
 						>
 					</div>
 					<input type="checkbox" checked={false} disabled aria-describedby="native-unavailable" />
@@ -343,15 +362,15 @@
 
 			<div class="card-actions-bar">
 				<button type="button" class="btn-chip" onclick={copyProtocolLink}>
-					📋 Copy Protocol Link (`showrunner://`)
+					Copy protocol URI (<code>showrunner://</code>)
 				</button>
 				<button
 					type="button"
 					class="btn-chip"
 					disabled
-					title="Unavailable in this build: the desktop host exposes no Dock/Launch Services bridge."
+					title="Unavailable in this build: the desktop host exposes no Dock or Launch Services bridge."
 				>
-					📌 Refresh Dock Icon (Unavailable)
+					Refresh Dock icon (unavailable)
 				</button>
 				{#if onNavigateStation}
 					<button type="button" class="btn-chip" onclick={() => onNavigateStation('compilation')}>
@@ -364,38 +383,43 @@
 			</div>
 		</section>
 
-		<!-- Section 2: Hardware & VideoToolbox Encoding Engine -->
+		<!-- Section 2: Render defaults (recorded, not yet applied) -->
 		<section class="settings-card">
 			<div class="card-header">
 				<span class="card-icon">⚡</span>
 				<div>
-					<h2 class="card-title">Hardware Acceleration & Render Engine</h2>
+					<h2 class="card-title">Render Defaults (Not Yet Applied)</h2>
 					<p class="card-desc">
-						Apple Silicon VideoToolbox M4 integration, broadcast framerates, and color pipeline.
+						Encoder and guide preferences recorded for future sessions. The saved compilation draft
+						and the final review own the render plan today.
 					</p>
 				</div>
 			</div>
 
+			<p class="card-unavailable" id="render-defaults-note" role="note">
+				Defaults for new sessions (not yet applied to renders). The encoder is chosen in the
+				compilation draft and final review; safe-area, vertical and vignette overlays are
+				preview-only and are not burned into the master. Change the encoder in the Compilation
+				station or the Final Review dialog.
+			</p>
+
 			<div class="options-list">
 				<div class="field-row">
-					<span class="field-label">Active Video Encoder</span>
+					<span class="field-label">Encoder Preference (recorded, not applied)</span>
 					<div class="radio-cards-grid">
 						<button
 							type="button"
 							class="radio-card"
 							class:selected={videoEncoder === 'mac-hardware-h264'}
-							onclick={() => {
-								videoEncoder = 'mac-hardware-h264';
-								saveSettings();
-							}}
+							disabled
+							title="Recorded preference only: the render plan is owned by the saved draft and final review."
 						>
 							<div class="radio-card-header">
-								<span class="radio-title">Apple Silicon VideoToolbox</span>
-								<span class="badge-mini green">RECOMMENDED</span>
+								<span class="radio-title">VideoToolbox H.264</span>
+								<span class="badge-mini green">PREFERRED</span>
 							</div>
 							<p class="radio-sub">
-								Hardware H.264 1080p24 with zero CPU thermal throttling and 15x real-time
-								compilation speeds.
+								Used only when the host FFmpeg probe reports VideoToolbox at render time.
 							</p>
 						</button>
 
@@ -403,18 +427,15 @@
 							type="button"
 							class="radio-card"
 							class:selected={videoEncoder === 'prores'}
-							onclick={() => {
-								videoEncoder = 'prores';
-								saveSettings();
-							}}
+							disabled
+							title="Recorded preference only: the render plan is owned by the saved draft and final review."
 						>
 							<div class="radio-card-header">
-								<span class="radio-title">Apple ProRes 422 HQ</span>
-								<span class="badge-mini cyan">BROADCAST MASTER</span>
+								<span class="radio-title">ProRes 422 HQ</span>
+								<span class="badge-mini cyan">ARCHIVAL MASTER</span>
 							</div>
 							<p class="radio-sub">
-								Uncompressed 10-bit broadcast archival master for linear TV, Apple TV, and Roku
-								transcoding.
+								ProRes 422 HQ (10-bit) archival master for broadcast and library transcoding.
 							</p>
 						</button>
 
@@ -422,69 +443,61 @@
 							type="button"
 							class="radio-card"
 							class:selected={videoEncoder === 'software-h264'}
-							onclick={() => {
-								videoEncoder = 'software-h264';
-								saveSettings();
-							}}
+							disabled
+							title="Recorded preference only: the render plan is owned by the saved draft and final review."
 						>
 							<div class="radio-card-header">
 								<span class="radio-title">Software libx264</span>
 								<span class="badge-mini gray">CPU FALLBACK</span>
 							</div>
 							<p class="radio-sub">
-								Software encoder fallback when hardware codecs are bound by other processes.
+								Software fallback when the host reports no usable hardware encoder.
 							</p>
 						</button>
 					</div>
 				</div>
 
-				<label class="toggle-row">
+				<label class="toggle-row disabled">
 					<div class="toggle-info">
-						<span class="toggle-label">SMPTE Title & Action Safe Guides</span>
+						<span class="toggle-label">SMPTE title and action safe guides (preview-only)</span>
 						<span class="toggle-sub"
-							>Displays broadcast 90% action-safe and 80% title-safe guides on monitor canvas.</span
+							>Displays 90% action-safe and 80% title-safe guides on the monitor canvas only.</span
 						>
 					</div>
-					<input type="checkbox" bind:checked={safeGuides} onchange={saveSettings} />
+					<input type="checkbox" checked={false} disabled aria-describedby="render-defaults-note" />
 				</label>
 
-				<label class="toggle-row">
+				<label class="toggle-row disabled">
 					<div class="toggle-info">
-						<span class="toggle-label">9:16 Vertical Safe Area Overlay</span>
+						<span class="toggle-label">9:16 vertical safe-area overlay (preview-only)</span>
 						<span class="toggle-sub"
-							>Projects vertical social boundaries (TikTok / Reels / Shorts) over widescreen
-							masters.</span
+							>Projects vertical social boundaries over the widescreen preview only.</span
 						>
 					</div>
-					<input type="checkbox" bind:checked={verticalGuide} onchange={saveSettings} />
+					<input type="checkbox" checked={false} disabled aria-describedby="render-defaults-note" />
 				</label>
 
-				<label class="toggle-row">
+				<label class="toggle-row disabled">
 					<div class="toggle-info">
-						<span class="toggle-label">Lower-Third Contrast Vignette</span>
+						<span class="toggle-label">Lower-third contrast vignette (preview-only)</span>
 						<span class="toggle-sub"
-							>Applies subtle darkening to the lower edge for caption readability over bright
-							footage.</span
+							>Darkens the lower preview edge for caption readability; it is not rendered into the
+							master.</span
 						>
 					</div>
-					<input type="checkbox" bind:checked={bottomVignette} onchange={saveSettings} />
+					<input type="checkbox" checked={false} disabled aria-describedby="render-defaults-note" />
 				</label>
 
 				<div class="field-row">
-					<label class="field-label" for="station-bug-pos">Station Logo Bug Position</label>
-					<select
-						id="station-bug-pos"
-						class="settings-select"
-						bind:value={stationBugPos}
-						onchange={saveSettings}
-					>
-						<option value="top-right">Top-Right (Standard Broadcast · Default)</option>
-						<option value="top-left">Top-Left</option>
+					<label class="field-label" for="station-bug-pos">Station bug position default</label>
+					<select id="station-bug-pos" class="settings-select" disabled>
+						<option value="top-right">Top-right (standard broadcast · default)</option>
+						<option value="top-left">Top-left</option>
 					</select>
 				</div>
 
 				<div class="field-row">
-					<label class="field-label" for="station-bug-height">Station Bug Render Height (px)</label>
+					<label class="field-label" for="station-bug-height">Station bug render height (px)</label>
 					<input
 						id="station-bug-height"
 						type="number"
@@ -492,59 +505,58 @@
 						min="32"
 						max="128"
 						step="4"
-						bind:value={stationBugHeight}
-						onchange={saveSettings}
+						value={stationBugHeight}
+						disabled
 					/>
 				</div>
 			</div>
 		</section>
 
-		<!-- Section 3: Broadcast Audio DSP & EBU R128 Normalization -->
+		<!-- Section 3: Audio DSP defaults (recorded, not yet applied) -->
 		<section class="settings-card">
 			<div class="card-header">
 				<span class="card-icon">📻</span>
 				<div>
-					<h2 class="card-title">Broadcast Audio DSP & Loudness</h2>
+					<h2 class="card-title">Audio DSP Defaults (Not Yet Applied)</h2>
 					<p class="card-desc">
-						Loudness compliance, sidechain speech attenuation, and true peak protection.
+						Loudness and ducking preferences recorded for future sessions. The final review owns the
+						mastering target and the renderer applies a fixed ducking curve.
 					</p>
 				</div>
 			</div>
 
+			<p class="card-unavailable" id="audio-defaults-note" role="note">
+				Defaults for new sessions (not yet applied to renders). Choose the loudness target and
+				normalization in the Final Review dialog; ducking depth is fixed by the renderer (sidechain
+				threshold 0.03, ratio 8, 20 ms attack, 300 ms release).
+			</p>
+
 			<div class="options-list">
 				<div class="field-row">
-					<label class="field-label" for="loudness-target">Target Loudness Normalization</label>
-					<select
-						id="loudness-target"
-						class="settings-select"
-						bind:value={loudnessTarget}
-						onchange={saveSettings}
+					<label class="field-label" for="loudness-target"
+						>Target loudness default (recorded, not applied)</label
 					>
-						<option value="-14.0 LUFS">-14.0 LUFS (Online & Streaming Master · Default)</option>
-						<option value="-16.0 LUFS">-16.0 LUFS (Podcast & Mobile Standard)</option>
-						<option value="-23.0 LUFS">-23.0 LUFS (EBU R128 Linear Television Broadcast)</option>
-						<option value="-24.0 LUFS">-24.0 LUFS (ATSC A/85 US TV Standard)</option>
+					<select id="loudness-target" class="settings-select" disabled>
+						<option value="-14.0 LUFS">-14.0 LUFS (streaming default)</option>
+						<option value="-16.0 LUFS">-16.0 LUFS (podcast and mobile)</option>
+						<option value="-23.0 LUFS">-23.0 LUFS (EBU R128 linear television)</option>
+						<option value="-24.0 LUFS">-24.0 LUFS (ATSC A/85 US television)</option>
 					</select>
 				</div>
 
 				<div class="field-row">
 					<label class="field-label" for="ducking-amount"
-						>Default Voiceover Ducking Attenuation</label
+						>Voiceover ducking depth default (renderer fixed)</label
 					>
-					<select
-						id="ducking-amount"
-						class="settings-select"
-						bind:value={duckingAmount}
-						onchange={saveSettings}
-					>
-						<option value="-14 dB">-14 dB (Balanced Speech Clarity · Recommended)</option>
-						<option value="-18 dB">-18 dB (Aggressive Hip-Hop / Heavy Bass Cut)</option>
-						<option value="-12 dB">-12 dB (Subtle Ambient / Acoustic Ducking)</option>
+					<select id="ducking-amount" class="settings-select" disabled>
+						<option value="-14 dB">-14 dB (renderer default)</option>
+						<option value="-18 dB">-18 dB (preference only)</option>
+						<option value="-12 dB">-12 dB (preference only)</option>
 					</select>
 				</div>
 
 				<div class="field-row">
-					<label class="field-label" for="audio-sample-rate">Audio Sample Rate</label>
+					<label class="field-label" for="audio-sample-rate">Audio sample rate</label>
 					<input
 						id="audio-sample-rate"
 						type="text"
@@ -563,7 +575,7 @@
 				<div>
 					<h2 class="card-title">OCME Registry & Royalty Split Engine</h2>
 					<p class="card-desc">
-						OCME-bound W3C did:webvh attribution and duration-based allocation. Configuration alone
+						OCME-bound did:webvh DID method attribution and duration-based allocation. Configuration alone
 						is never identity evidence.
 					</p>
 				</div>
@@ -571,13 +583,15 @@
 
 			<div class="options-list">
 				<div class="field-row">
-					<label class="field-label" for="registry-domain">OCME Registry Domain</label>
+					<label class="field-label" for="registry-domain"
+						>OCME Registry Domain (server-configured)</label
+					>
 					<input
 						id="registry-domain"
 						type="text"
 						class="settings-input mono"
 						bind:value={registryDomain}
-						onchange={saveSettings}
+						readonly
 					/>
 				</div>
 

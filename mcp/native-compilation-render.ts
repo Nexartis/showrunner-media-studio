@@ -137,6 +137,19 @@ function assertDimension(value: number, name: string): number {
 	return value;
 }
 
+/**
+ * The loudness stage is one expression so the tested filter and the rendered
+ * filter cannot drift. `targetLufs` keeps precedence; the true peak defaults to
+ * -2 dBTP when the plan carries none (the prior broadcast mastering target).
+ */
+export function loudnormFilter(
+	plan: Pick<MediaCompilationRenderPlan, 'targetLufs' | 'truePeakDbtp' | 'targetStandard'>
+): string {
+	const targetI = plan.targetLufs ?? (plan.targetStandard === 'broadcast-tv' ? -23 : -14);
+	const truePeak = plan.truePeakDbtp ?? -2;
+	return `loudnorm=I=${targetI}:TP=${truePeak}:LRA=7`;
+}
+
 interface PersistedArtifactEvidence {
 	sha256: string;
 	byteLength: number;
@@ -236,6 +249,38 @@ export function createNativeCompilationRenderPort(
 			if (plan.segments.length === 0) {
 				throw new MediaStudioMcpError('invalid_request', 'Compilation has no segments');
 			}
+			if (
+				plan.truePeakDbtp !== undefined &&
+				(!Number.isFinite(plan.truePeakDbtp) || plan.truePeakDbtp < -6 || plan.truePeakDbtp > 0)
+			) {
+				throw new MediaStudioMcpError(
+					'invalid_request',
+					'truePeakDbtp must be between -6 and 0 dBTP'
+				);
+			}
+			// A lone plan dimension is ambiguous: it is neither a full override
+			// nor an aspect-ratio derivation, so it silently loses the other axis.
+			// Refuse it before any filesystem work rather than guessing.
+			const planHasWidth = plan.width !== undefined;
+			const planHasHeight = plan.height !== undefined;
+			if (planHasWidth !== planHasHeight) {
+				throw new MediaStudioMcpError(
+					'invalid_request',
+					'Compilation width and height must be provided together'
+				);
+			}
+			let renderWidth = width;
+			let renderHeight = height;
+			if (plan.width !== undefined && plan.height !== undefined) {
+				renderWidth = assertDimension(plan.width, 'compilation_width');
+				renderHeight = assertDimension(plan.height, 'compilation_height');
+			} else if (plan.aspectRatio === '9:16') {
+				renderWidth = width < height ? width : 1080;
+				renderHeight = height > width ? height : 1920;
+			} else if (plan.aspectRatio === '1:1') {
+				renderWidth = width === height ? width : 1080;
+				renderHeight = renderWidth;
+			}
 			const requestJson = canonicalJson(plan);
 			const destination = join(artifactRoot, 'compilations', plan.compilationId);
 			const outputPath = join(destination, 'output.mp4');
@@ -273,6 +318,8 @@ export function createNativeCompilationRenderPort(
 			const audioTrackInputs: ResolvedAudioTrackInput[] = [];
 			if (plan.audioTracks && plan.audioTracks.length > 0) {
 				for (const track of plan.audioTracks) {
+					// A muted draft track is custody intent, never a silent mix.
+					if ((track as { muted?: boolean }).muted === true) continue;
 					const inputIdx = inputs.length;
 					inputs.push(safeInputPath(track.filePath, sourceRoots));
 					audioTrackInputs.push({
@@ -291,18 +338,6 @@ export function createNativeCompilationRenderPort(
 				const args: string[] = ['-nostdin', '-hide_banner', '-loglevel', 'error'];
 				for (const input of inputs) args.push('-i', input);
 
-				let renderWidth = width;
-				let renderHeight = height;
-				if (plan.width && plan.height) {
-					renderWidth = plan.width;
-					renderHeight = plan.height;
-				} else if (plan.aspectRatio === '9:16') {
-					renderWidth = width < height ? width : 1080;
-					renderHeight = height > width ? height : 1920;
-				} else if (plan.aspectRatio === '1:1') {
-					renderWidth = width === height ? width : 1080;
-					renderHeight = renderWidth;
-				}
 				const reframeMode =
 					plan.reframeMode ??
 					(plan.aspectRatio === '9:16' || plan.aspectRatio === '1:1' ? 'center-crop' : 'fit-pad');
@@ -433,8 +468,7 @@ export function createNativeCompilationRenderPort(
 				}
 
 				if (plan.loudnessNormalize) {
-					const targetI = plan.targetLufs ?? (plan.targetStandard === 'broadcast-tv' ? -23 : -14);
-					filters.push(`[${audio}]loudnorm=I=${targetI}:TP=-2:LRA=7[aloud]`);
+					filters.push(`[${audio}]${loudnormFilter(plan)}[aloud]`);
 					audio = 'aloud';
 				}
 

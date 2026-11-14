@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -132,12 +133,14 @@ function harness(
 		...(sourceRoots ? { sourceRoots: [...sourceRoots] } : {})
 	});
 	return {
+		root,
 		store,
 		application: createMediaStudioMcpApplication({
 			store,
 			sourceSha,
 			tenantRef,
 			showrunnerIdentity,
+			artifactRoot: join(root, 'artifacts'),
 			now: () => '2026-09-13T00:00:00.000Z',
 			...(renderPort ? { renderPort } : {})
 		})
@@ -204,17 +207,73 @@ describe('Media Studio MCP application', () => {
 		const registered = (await client.listTools()).tools.map((tool) => tool.name).sort();
 		const declared = Object.keys(application.mediaCapabilitiesGet().tools).sort();
 		expect(registered).toEqual(declared);
-		expect(registered).toHaveLength(35);
+		expect(registered).toHaveLength(36);
 		expect(registered).toContain('media_capabilities_get');
 		expect(registered).toContain('media_health_get');
+		expect(registered).toContain('media_evidence_get');
 		expect(registered).toContain('media_branding_job_list');
 		expect(registered).toContain('media_review_queue_list');
 		expect(registered).toContain('media_outbox_list');
 		expect(registered).toContain('media_outbox_claim');
 		expect(registered).toContain('media_outbox_transition');
 
+		// The broadcast receipt is caller-declared: the tool description must not
+		// present the values as measured by a probe.
+		const inspectTool = (await client.listTools()).tools.find(
+			(tool) => tool.name === 'media_broadcast_inspect'
+		);
+		expect(inspectTool?.description).not.toContain('measured');
+		expect(inspectTool?.description).toContain('caller-declared');
+		expect(inspectTool?.description).toContain('No artifact probe');
+
 		await client.close();
 		await server.close();
+		store.close();
+	});
+
+	it('resolves evidence through the artifact root and local store, and refuses escapees', async () => {
+		const { application, root, store } = harness();
+		const { projectId } = application.mediaProjectCreate({
+			idempotencyKey: 'proj-evidence',
+			correlationId: 'cid-evidence',
+			name: 'Evidence project'
+		});
+		const projectEvidence = await application.mediaEvidenceGet({
+			uri: `media-studio://projects/${projectId}`
+		});
+		expect(projectEvidence).toMatchObject({
+			kind: 'project',
+			uri: `media-studio://projects/${projectId}`,
+			record: { projectId, name: 'Evidence project' }
+		});
+
+		const compilationId = `media-compilation-${'a'.repeat(32)}`;
+		const wheelDir = join(root, 'artifacts', 'compilations', compilationId);
+		mkdirSync(wheelDir, { recursive: true });
+		const wheelPath = join(wheelDir, 'final-wheel.json');
+		writeFileSync(wheelPath, '{"schema":"aimvs-final-wheel/v1"}');
+		const wheel = await application.mediaEvidenceGet({
+			uri: `media-studio://compilations/${compilationId}/final-wheel.json`
+		});
+		expect(wheel).toMatchObject({
+			kind: 'compilation-wheel-evidence',
+			byteLength: readFileSync(wheelPath).byteLength,
+			sha256: sha256(wheelPath)
+		});
+		expect(wheel.containedPath).toEqual(expect.any(String));
+		expect(String(wheel.containedPath)).toMatch(
+			new RegExp(`compilations/${compilationId}/final-wheel\\.json$`, 'u')
+		);
+		expect(existsSync(String(wheel.containedPath))).toBe(true);
+
+		// An unsafe id never composes a path.
+		await expect(
+			application.mediaEvidenceGet({ uri: 'media-studio://projects/..%2Fescape' })
+		).rejects.toMatchObject({ code: 'evidence_uri_invalid' });
+		// A valid-shaped but unknown record is classified, never fabricated.
+		await expect(
+			application.mediaEvidenceGet({ uri: 'media-studio://jobs/missing-job' })
+		).rejects.toMatchObject({ code: 'evidence_not_found' });
 		store.close();
 	});
 
@@ -320,6 +379,59 @@ describe('Media Studio MCP application', () => {
 
 		await client.close();
 		await server.close();
+		store.close();
+	});
+
+	it('classifies heuristically and never invents a genre', () => {
+		const { application, root, store } = harness();
+		const mediaPath = join(root, 'clean-1080p.mp4');
+		writeFileSync(mediaPath, 'probe-fixture');
+		const probeScript = join(root, 'fake-ffprobe.mjs');
+		const probeJson = JSON.stringify({
+			format: { duration: '120.000000' },
+			streams: [
+				{
+					codec_type: 'video',
+					codec_name: 'h264',
+					width: 1920,
+					height: 1080,
+					r_frame_rate: '24/1',
+					bit_rate: '8000000'
+				},
+				{
+					codec_type: 'audio',
+					codec_name: 'aac',
+					sample_rate: '48000',
+					channels: 2,
+					bit_rate: '192000'
+				}
+			]
+		});
+		writeFileSync(
+			probeScript,
+			`#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(probeJson)});\n`
+		);
+		chmodSync(probeScript, 0o755);
+		const previousProbe = process.env.MEDIA_STUDIO_FFPROBE_PATH;
+		process.env.MEDIA_STUDIO_FFPROBE_PATH = probeScript;
+		try {
+			const analysis = application.mediaAssetAnalyze({ filePath: mediaPath });
+			expect(analysis.status).toBe('structurally_ok');
+			expect(analysis.compliance).toMatchObject({ structural1080p: true });
+			expect(analysis.classification).toMatchObject({
+				classificationBasis: 'heuristic',
+				suggestedGenre: null
+			});
+			// An expected genre is echoed as the caller's input, never invented.
+			const declared = application.mediaAssetAnalyze({
+				filePath: mediaPath,
+				expectedGenre: 'Soul'
+			});
+			expect(declared.classification.suggestedGenre).toBe('Soul');
+		} finally {
+			if (previousProbe === undefined) delete process.env.MEDIA_STUDIO_FFPROBE_PATH;
+			else process.env.MEDIA_STUDIO_FFPROBE_PATH = previousProbe;
+		}
 		store.close();
 	});
 
@@ -1009,6 +1121,251 @@ describe('Media Studio MCP application', () => {
 		store.close();
 	});
 
+	it('carries mastering, aspect, and audio fields from the MCP wire into the render plan', async () => {
+		let captured: MediaCompilationRenderPlan | undefined;
+		const capturePort: MediaCompilationRenderPort = {
+			async render(plan) {
+				captured = plan;
+				return {
+					artifactUri: `media-studio://compilations/${plan.compilationId}/output.mp4`,
+					byteLength: 2048,
+					sha256: 'e'.repeat(64)
+				};
+			}
+		};
+		const { application, store } = harness('dev-avatar-one', undefined, capturePort);
+		const server = createMediaStudioMcpServer({ application, sourceSha });
+		const client = new Client({ name: 'media-studio-render-wire', version: '1.0.0' });
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+		const { projectId } = application.mediaProjectCreate({
+			idempotencyKey: 'proj-render-wire',
+			correlationId: 'cid-render-wire',
+			name: 'Render wire project'
+		});
+
+		const result = CallToolResultSchema.parse(
+			await client.callTool({
+				name: 'media_compilation_render',
+				arguments: {
+					idempotencyKey: 'render-wire',
+					correlationId: 'cid-render-wire',
+					projectId,
+					transitionType: 'fade',
+					transitionDuration: 0.5,
+					targetLufs: -23,
+					truePeakDbtp: -2,
+					targetStandard: 'broadcast-tv',
+					aspectRatio: '9:16',
+					reframeMode: 'center-crop',
+					stationBug: { filePath: '/inbox/bug.png', position: 'top-right', height: 64 },
+					audioTracks: [
+						{ id: 'vo', filePath: '/inbox/vo.mp4', role: 'voiceover', volume: 1, duckMusic: true }
+					],
+					segments: [
+						{
+							id: 'one',
+							title: 'One',
+							creatorDid: 'did:example:one',
+							durationSeconds: 6,
+							filePath: '/inbox/one.mp4',
+							transitionToNext: { type: 'fade', durationSeconds: 0.5 }
+						},
+						{
+							id: 'two',
+							title: 'Two',
+							creatorDid: 'did:example:two',
+							durationSeconds: 6,
+							filePath: '/inbox/two.mp4'
+						}
+					]
+				}
+			})
+		);
+		const payload = JSON.parse(
+			result.content[0]?.type === 'text' ? result.content[0].text : '{}'
+		);
+		expect(result.isError).toBeFalsy();
+		expect(payload).toMatchObject({ ok: true });
+		expect(captured).toMatchObject({
+			targetLufs: -23,
+			truePeakDbtp: -2,
+			targetStandard: 'broadcast-tv',
+			aspectRatio: '9:16',
+			reframeMode: 'center-crop',
+			stationBug: { filePath: '/inbox/bug.png', height: 64 },
+			audioTracks: [
+				{ id: 'vo', filePath: '/inbox/vo.mp4', role: 'voiceover', volume: 1, duckMusic: true }
+			]
+		});
+
+		await client.close();
+		await server.close();
+		store.close();
+	});
+
+	it('refuses wire plans HTTP rejects: no implicit boundary and no full-length boundary transition', async () => {
+		const { application, store } = harness('dev-avatar-one', undefined, renderPort);
+		const server = createMediaStudioMcpServer({ application, sourceSha });
+		const client = new Client({ name: 'media-studio-render-wire-parity', version: '1.0.0' });
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+		const { projectId } = application.mediaProjectCreate({
+			idempotencyKey: 'proj-render-parity',
+			correlationId: 'cid-render-parity',
+			name: 'Render parity project'
+		});
+		const segments = [
+			{
+				id: 'one',
+				title: 'One',
+				creatorDid: 'did:example:one',
+				durationSeconds: 2,
+				filePath: '/inbox/one.mp4'
+			},
+			{
+				id: 'two',
+				title: 'Two',
+				creatorDid: 'did:example:two',
+				durationSeconds: 2,
+				filePath: '/inbox/two.mp4'
+			}
+		];
+		async function call(args: Record<string, unknown>) {
+			const result = CallToolResultSchema.parse(
+				await client.callTool({ name: 'media_compilation_render', arguments: args })
+			);
+			const payload = JSON.parse(
+				result.content[0]?.type === 'text' ? result.content[0].text : '{}'
+			);
+			return { result, payload };
+		}
+
+		// A top-level transitionType alone is not an explicit boundary: the HTTP
+		// plan schema refuses this shape, so the MCP wire must too.
+		const topLevelOnly = await call({
+			idempotencyKey: 'render-parity-top',
+			correlationId: 'cid-render-parity',
+			projectId,
+			transitionType: 'fade',
+			transitionDuration: 0.5,
+			segments
+		});
+		expect(topLevelOnly.result.isError).toBe(true);
+		expect(topLevelOnly.payload.error).toMatchObject({ code: 'invalid_request' });
+		expect(topLevelOnly.payload.error.message).toContain('explicit transition');
+
+		// A boundary transition as long as the available segment duration is
+		// equally inexpressible.
+		const equalBoundary = await call({
+			idempotencyKey: 'render-parity-equal',
+			correlationId: 'cid-render-parity',
+			projectId,
+			segments: [
+				{ ...segments[0], transitionToNext: { type: 'fade', durationSeconds: 2 } },
+				segments[1]
+			]
+		});
+		expect(equalBoundary.result.isError).toBe(true);
+		expect(equalBoundary.payload.error).toMatchObject({ code: 'invalid_request' });
+
+		const valid = await call({
+			idempotencyKey: 'render-parity-valid',
+			correlationId: 'cid-render-parity',
+			projectId,
+			segments: [
+				{ ...segments[0], transitionToNext: { type: 'fade', durationSeconds: 0.5 } },
+				segments[1]
+			]
+		});
+		expect(valid.result.isError).toBeFalsy();
+		expect(valid.payload).toMatchObject({ ok: true, status: 'completed' });
+
+		await client.close();
+		await server.close();
+		store.close();
+	});
+
+	it('refuses a 201-segment plan and a malicious transition at the MCP wire', async () => {
+		const { application, store } = harness('dev-avatar-one', undefined, renderPort);
+		const server = createMediaStudioMcpServer({ application, sourceSha });
+		const client = new Client({ name: 'media-studio-render-bounds', version: '1.0.0' });
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+		const { projectId } = application.mediaProjectCreate({
+			idempotencyKey: 'proj-render-bounds',
+			correlationId: 'cid-render-bounds',
+			name: 'Render bounds project'
+		});
+		const segments = Array.from({ length: 201 }, (_, index) => ({
+			id: `seg-${index}`,
+			title: `Segment ${index}`,
+			creatorDid: 'did:example:one',
+			durationSeconds: 2,
+			filePath: `/inbox/${index}.mp4`
+		}));
+
+		const oversized = CallToolResultSchema.parse(
+			await client.callTool({
+				name: 'media_compilation_render',
+				arguments: {
+					idempotencyKey: 'render-201',
+					correlationId: 'cid-render-bounds',
+					projectId,
+					segments
+				}
+			})
+		);
+		const oversizedPayload = JSON.parse(
+			oversized.content[0]?.type === 'text' ? oversized.content[0].text : '{}'
+		);
+		expect(oversized.isError).toBe(true);
+		expect(oversizedPayload).toMatchObject({
+			ok: false,
+			error: { code: 'invalid_request' }
+		});
+
+		const malicious = CallToolResultSchema.parse(
+			await client.callTool({
+				name: 'media_compilation_render',
+				arguments: {
+					idempotencyKey: 'render-malicious',
+					correlationId: 'cid-render-bounds',
+					projectId,
+					transitionType: 'dissolve; rm -rf /',
+					segments: segments.slice(0, 2)
+				}
+			})
+		);
+		const maliciousPayload = JSON.parse(
+			malicious.content[0]?.type === 'text' ? malicious.content[0].text : '{}'
+		);
+		expect(malicious.isError).toBe(true);
+		expect(maliciousPayload).toMatchObject({
+			ok: false,
+			error: { code: 'invalid_request' }
+		});
+		expect(maliciousPayload.error.message).toContain('transitionType');
+
+		const oddBug = CallToolResultSchema.parse(
+			await client.callTool({
+				name: 'media_compilation_render',
+				arguments: {
+					idempotencyKey: 'render-odd-bug',
+					correlationId: 'cid-render-bounds',
+					projectId,
+					stationBug: { filePath: '/inbox/bug.png', height: 65 },
+					segments: segments.slice(0, 1)
+				}
+			})
+		);
+		expect(oddBug.isError).toBe(true);
+
+		await client.close();
+		await server.close();
+		store.close();
+	});
+
 	it('binds one compilation to an idempotency key: identical input replays, changed input conflicts', async () => {
 		const { application, store } = harness('dev-avatar-one', undefined, renderPort);
 		const { projectId } = application.mediaProjectCreate({
@@ -1061,7 +1418,7 @@ describe('Media Studio MCP application', () => {
 
 	it('inspect returns the QC receipt and publish stays registry_roundtrip_missing', async () => {
 		const { application, store } = harness();
-		const measured = {
+		const declaredInput = {
 			artifactSha256: 'a'.repeat(64),
 			integratedLufs: -23,
 			truePeakDbtp: -1.2,
@@ -1071,12 +1428,18 @@ describe('Media Studio MCP application', () => {
 			scope: 'bumper-master',
 			signedAt: '2026-09-26T00:00:00Z'
 		};
-		expect(application.mediaBroadcastInspect(measured)).toMatchObject({
+		const receipt = application.mediaBroadcastInspect(declaredInput);
+		expect(receipt).toMatchObject({
 			status: 'pass',
-			artifactSha256: measured.artifactSha256,
+			artifactSha256: declaredInput.artifactSha256,
+			declared: { integratedLufs: -23, truePeakDbtp: -1.2 },
+			measurementSource: 'caller-declared',
 			allowedClaims: ['declared-signer-name'],
 			refusedClaims: ['published', 'registered', 'paid', 'trusted']
 		});
+		// A tool caller declared these values; the receipt must never claim a
+		// probe it did not run.
+		expect(receipt).not.toHaveProperty('probedValues');
 		expect(application.mediaCapabilitiesGet().tools).toMatchObject({
 			media_broadcast_inspect: 'available',
 			media_master_publish: 'refused'

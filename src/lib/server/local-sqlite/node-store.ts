@@ -2,9 +2,10 @@ import Database from 'better-sqlite3';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import sharp from 'sharp';
+import sharp, { type Metadata } from 'sharp';
 
 import { transitionGenerationState, type GenerationState } from '../generation/state.ts';
+import { ReferenceImageError } from '../reference-image.ts';
 import type {
 	ControlPlaneStore,
 	CustodiedSourceMedia,
@@ -20,7 +21,8 @@ import type {
 	OutboxRecoverySummary,
 	OutboxState,
 	ProjectRecord,
-	ReferenceAssetRecord
+	ReferenceAssetRecord,
+	ReferenceImageNormalization
 } from './contracts.ts';
 import {
 	canonicalJson as canonicalMediaJson,
@@ -38,7 +40,7 @@ import {
 } from './errors.ts';
 import { SQLITE_MIGRATIONS } from './schema.ts';
 import { exportLocalProjectBundle, importLocalProjectBundle } from './node-project-bundle.ts';
-import type { LocalProjectBundleV1 } from './project-bundle.ts';
+import { fixtureReviewEventSha256, type LocalProjectBundleV1 } from './project-bundle.ts';
 import { isBumperDurationSeconds } from '../../media/contracts.ts';
 import {
 	createDefaultFinishingProfile,
@@ -296,6 +298,104 @@ function sha256(value: string | Uint8Array): string {
 	return createHash('sha256').update(value).digest('hex');
 }
 
+export interface NormalizedReferenceImage extends ReferenceImageNormalization {
+	bytes: Buffer;
+}
+
+/**
+ * The one reference-image normalisation (EXIF rotate + deterministic re-encode).
+ *
+ * Authority must bind to the bytes actually stored, so the route normalises
+ * with this helper, hashes the result, and authorises on that digest. The store
+ * then re-runs the same deterministic pipeline on the submitted bytes and
+ * asserts the digest matches the authorised one before persisting.
+ */
+export async function normalizeReferenceImage(
+	bytes: Uint8Array,
+	declaredMediaType: string
+): Promise<NormalizedReferenceImage> {
+	if (bytes.byteLength === 0 || bytes.byteLength > 20_000_000) {
+		throw new ReferenceImageError(
+			'reference_image_size_invalid',
+			'Reference image must be between 1 byte and 20 MB'
+		);
+	}
+	if (declaredMediaType !== 'image/png' && declaredMediaType !== 'image/jpeg') {
+		throw new ReferenceImageError(
+			'reference_image_type_invalid',
+			'Only PNG and JPEG reference images are supported'
+		);
+	}
+	let metadata: Metadata;
+	try {
+		metadata = await sharp(Buffer.from(bytes), {
+			failOn: 'error',
+			limitInputPixels: 36_000_000,
+			sequentialRead: true
+		}).metadata();
+	} catch {
+		throw new ReferenceImageError(
+			'reference_image_invalid',
+			'The selected image is truncated or cannot be decoded safely'
+		);
+	}
+	const detectedMediaType =
+		metadata.format === 'png' ? 'image/png' : metadata.format === 'jpeg' ? 'image/jpeg' : null;
+	if (!detectedMediaType || detectedMediaType !== declaredMediaType) {
+		throw new ReferenceImageError(
+			'reference_image_type_mismatch',
+			'Reference image type does not match its decoded bytes'
+		);
+	}
+	const width = metadata.width ?? 0;
+	const height = metadata.height ?? 0;
+	const ratio = width / height;
+	if (
+		width < 300 ||
+		width > 6000 ||
+		height < 300 ||
+		height > 6000 ||
+		ratio < 0.4 ||
+		ratio > 2.5
+	) {
+		throw new ReferenceImageError(
+			'reference_image_dimensions_invalid',
+			'Reference image must be 300–6000px per side with an aspect ratio from 0.4 to 2.5'
+		);
+	}
+	const image = sharp(Buffer.from(bytes), {
+		failOn: 'error',
+		limitInputPixels: 36_000_000,
+		sequentialRead: true
+	}).rotate();
+	try {
+		const normalized =
+			detectedMediaType === 'image/png'
+				? await image.png({ compressionLevel: 9 }).toBuffer()
+				: await image.jpeg({ quality: 95, mozjpeg: true }).toBuffer();
+		return { bytes: normalized, mediaType: detectedMediaType, width, height };
+	} catch {
+		throw new ReferenceImageError(
+			'reference_image_invalid',
+			'The selected image is truncated or cannot be decoded safely'
+		);
+	}
+}
+
+/**
+ * The project bundle only understands project-scoped outbox effects
+ * (`aggregate_type = 'project'`). Legacy callers wrote `studio-project`; v10
+ * canonicalized existing rows once, so new writes must canonicalize at the door
+ * or they re-drift and break export relationship validation.
+ */
+function canonicalOutboxAggregateType(value: string): string {
+	if (value === 'studio-project') return 'project';
+	if (value !== 'project') {
+		throw new ControlPlaneConflictError(`outbox_aggregate_type_unsupported: ${value}`);
+	}
+	return value;
+}
+
 /**
  * Media GETs stream bytes on success, so a failure must still be a classified
  * JSON refusal rather than a bare text body (NEE-P-CONSISTENT).
@@ -521,8 +621,8 @@ export class LocalSqliteControlPlaneStore implements ControlPlaneStore {
 	readonly database: Database.Database;
 	private readonly clock: () => Date;
 	private readonly idFactory: () => string;
-	private readonly artifactRoot: string;
-	private readonly sourceRoots: readonly string[];
+	readonly artifactRoot: string;
+	readonly sourceRoots: readonly string[];
 	private readonly maxSourceBytes: number | undefined;
 	private readonly mediaOptions: Pick<
 		LocalSqliteStoreOptions,
@@ -1100,41 +1200,46 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		if (/(submit|create)/i.test(input.kind) && /(provider|generation|paid)/i.test(input.kind)) {
 			throw new PaidSubmissionOutboxForbiddenError(input.kind);
 		}
+		const aggregateType = canonicalOutboxAggregateType(input.aggregateType);
 		const payloadJson = canonicalJson(input.payload);
-		const existing = this.database
-			.prepare<[string], OutboxRow>('SELECT * FROM outbox WHERE idempotency_key = ?')
-			.get(input.idempotencyKey);
-		if (existing) {
-			if (
-				existing.kind !== input.kind ||
-				existing.aggregate_type !== input.aggregateType ||
-				existing.aggregate_id !== input.aggregateId ||
-				existing.payload_json !== payloadJson
-			) {
-				throw new IdempotencyConflictError(input.idempotencyKey);
-			}
-			return outboxFromRow(existing);
-		}
-		const id = input.id ?? this.idFactory();
-		const now = this.now();
-		this.database
-			.prepare(
-				"INSERT INTO outbox(id, kind, aggregate_type, aggregate_id, idempotency_key, payload_json, status, delivery_state, attempts, available_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', 'pending', 0, ?, ?, ?)"
-			)
-			.run(
-				id,
-				input.kind,
-				input.aggregateType,
-				input.aggregateId,
-				input.idempotencyKey,
-				payloadJson,
-				input.availableAt ?? now,
-				now,
-				now
-			);
-		return outboxFromRow(
-			this.database.prepare<[string], OutboxRow>('SELECT * FROM outbox WHERE id = ?').get(id)!
-		);
+		return this.database
+			.transaction(() => {
+				const existing = this.database
+					.prepare<[string], OutboxRow>('SELECT * FROM outbox WHERE idempotency_key = ?')
+					.get(input.idempotencyKey);
+				if (existing) {
+					if (
+						existing.kind !== input.kind ||
+						existing.aggregate_type !== aggregateType ||
+						existing.aggregate_id !== input.aggregateId ||
+						existing.payload_json !== payloadJson
+					) {
+						throw new IdempotencyConflictError(input.idempotencyKey);
+					}
+					return outboxFromRow(existing);
+				}
+				const id = input.id ?? this.idFactory();
+				const now = this.now();
+				this.database
+					.prepare(
+						"INSERT INTO outbox(id, kind, aggregate_type, aggregate_id, idempotency_key, payload_json, status, delivery_state, attempts, available_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', 'pending', 0, ?, ?, ?)"
+					)
+					.run(
+						id,
+						input.kind,
+						aggregateType,
+						input.aggregateId,
+						input.idempotencyKey,
+						payloadJson,
+						input.availableAt ?? now,
+						now,
+						now
+					);
+				return outboxFromRow(
+					this.database.prepare<[string], OutboxRow>('SELECT * FROM outbox WHERE id = ?').get(id)!
+				);
+			})
+			.immediate();
 	}
 
 	listPendingOutbox(limit = 100): OutboxRecord[] {
@@ -1332,7 +1437,11 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 			.get(id);
 	}
 
-	async custodyLocalSourceMedia(input: { sourcePath: string }): Promise<CustodiedSourceMedia> {
+	async custodyLocalSourceMedia(input: {
+		sourcePath: string;
+		expectedSha256?: string;
+		expectedByteLength?: number;
+	}): Promise<CustodiedSourceMedia> {
 		return custodyLocalSourceMediaFile({
 			sourcePath: input.sourcePath,
 			sourceRoots: this.sourceRoots,
@@ -1340,7 +1449,13 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 			ffmpegPath: this.mediaOptions.ffmpegPath ?? 'ffmpeg',
 			ffprobePath: this.mediaOptions.ffprobePath ?? 'ffprobe',
 			timeoutMs: this.mediaOptions.mediaProcessTimeoutMs ?? 120_000,
-			...(this.maxSourceBytes === undefined ? {} : { maxBytes: this.maxSourceBytes })
+			...(this.maxSourceBytes === undefined ? {} : { maxBytes: this.maxSourceBytes }),
+			...(input.expectedSha256 === undefined
+				? {}
+				: { expectedSha256: input.expectedSha256 }),
+			...(input.expectedByteLength === undefined
+				? {}
+				: { expectedByteLength: input.expectedByteLength })
 		});
 	}
 
@@ -1534,6 +1649,30 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 						`${FIXTURE_GENERATION_SELECT} ORDER BY jobs.created_at DESC`
 					)
 					.all();
+		return rows.map((row) => this.fixtureJobFromRow(row));
+	}
+
+	/**
+	 * The operator review queue is a cross-project projection, so an unfiltered
+	 * read must still be scoped to the caller's tenant. Jobs carry only
+	 * `project_id`; the tenant lives on `projects`, so join it rather than
+	 * trusting a client-supplied tenant.
+	 */
+	listFixtureGenerationJobsForTenant(
+		tenantRef: string,
+		projectId?: string
+	): DurableFixtureGenerationJob[] {
+		const rows = projectId
+			? this.database
+					.prepare<[string, string], FixtureGenerationRow>(
+						`${FIXTURE_GENERATION_SELECT} JOIN projects ON projects.id = jobs.project_id WHERE projects.tenant_ref = ? AND jobs.project_id = ? ORDER BY jobs.created_at DESC`
+					)
+					.all(tenantRef, projectId)
+			: this.database
+					.prepare<[string], FixtureGenerationRow>(
+						`${FIXTURE_GENERATION_SELECT} JOIN projects ON projects.id = jobs.project_id WHERE projects.tenant_ref = ? ORDER BY jobs.created_at DESC`
+					)
+					.all(tenantRef);
 		return rows.map((row) => this.fixtureJobFromRow(row));
 	}
 
@@ -1760,16 +1899,83 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		);
 	}
 
+	/**
+	 * Atomically claim a queued job for this attempt.
+	 *
+	 * A read-then-transition pair lets two callers both observe `queued` and
+	 * run the same fixed temp files concurrently, which truncates the delivery.
+	 * The CAS (state = 'queued' AND state_revision = ?) admits exactly one
+	 * caller; the loser re-reads and returns the settled/running job.
+	 */
+	private claimFixtureGenerationForProcessing(id: string): {
+		claimed: boolean;
+		job: DurableFixtureGenerationJob;
+	} {
+		return this.database
+			.transaction(() => {
+				const current = this.requireFixtureGenerationRow(id);
+				if (current.state !== 'queued') {
+					return { claimed: false, job: this.fixtureJobFromRow(current) };
+				}
+				const transition = transitionGenerationState(
+					{
+						state: current.state,
+						revision: current.state_revision,
+						changedAt: current.updated_at
+					},
+					'running',
+					{ at: this.clock(), reason: 'fixture_media_generation_started' }
+				);
+				const changed = this.database
+					.prepare(
+						"UPDATE fixture_generation_jobs SET state = ?, state_revision = ?, failure_reason = NULL, updated_at = ? WHERE id = ? AND state = 'queued' AND state_revision = ?"
+					)
+					.run(
+						transition.state,
+						transition.revision,
+						transition.changedAt,
+						id,
+						current.state_revision
+					);
+				if (changed.changes !== 1) {
+					return {
+						claimed: false,
+						job: this.fixtureJobFromRow(this.requireFixtureGenerationRow(id))
+					};
+				}
+				this.database
+					.prepare(
+						'INSERT INTO fixture_generation_state_revisions(job_id, revision, state, changed_at, reason) VALUES (?, ?, ?, ?, ?)'
+					)
+					.run(
+						id,
+						transition.revision,
+						transition.state,
+						transition.changedAt,
+						'fixture_media_generation_started'
+					);
+				return {
+					claimed: true,
+					job: this.fixtureJobFromRow(this.requireFixtureGenerationRow(id))
+				};
+			})
+			.immediate();
+	}
+
 	async processFixtureGenerationJob(id: string): Promise<DurableFixtureGenerationJob> {
-		const existing = this.getFixtureGenerationJob(id);
-		if (!existing) throw new ControlPlaneNotFoundError('fixture generation job', id);
-		if (existing.status === 'ready_for_review' || existing.status === 'approved') return existing;
-		if (existing.status !== 'queued') return existing;
-		const sourceEvidence = existing.intake ? sourceCustodyEvidence(existing.intake) : undefined;
-		if (sourceEvidence && !existing.rawArtifact) {
+		const initial = this.getFixtureGenerationJob(id);
+		if (!initial) throw new ControlPlaneNotFoundError('fixture generation job', id);
+		if (initial.status !== 'queued') return initial;
+		const initialSourceEvidence = initial.intake
+			? sourceCustodyEvidence(initial.intake)
+			: undefined;
+		if (initialSourceEvidence && !initial.rawArtifact) {
 			throw new ControlPlaneConflictError('Source job is missing immutable raw custody');
 		}
-		this.transitionFixtureGeneration(id, 'running', 'fixture_media_generation_started');
+		const claim = this.claimFixtureGenerationForProcessing(id);
+		const existing = claim.job;
+		if (!claim.claimed) return existing;
+		const sourceEvidence = existing.intake ? sourceCustodyEvidence(existing.intake) : undefined;
 		try {
 			const result = await runFixtureMediaPipeline({
 				artifactRoot: this.artifactRoot,
@@ -2003,8 +2209,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 				}
 				const id = input.id ?? `fixture-review-${this.idFactory()}`;
 				const createdAt = this.now();
-				const eventPayload = {
-					schema: 'aimvs-media-review-event/v1',
+				const eventSha256 = fixtureReviewEventSha256({
 					id,
 					idempotencyKey: input.idempotencyKey,
 					jobId: evidence.job.id,
@@ -2017,8 +2222,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 					actorId: input.actorId,
 					authorityDecisionId: input.authorityDecisionId,
 					createdAt
-				};
-				const eventSha256 = sha256(canonicalJson(eventPayload));
+				});
 				this.database
 					.prepare(
 						'INSERT INTO fixture_review_events(id, idempotency_key, job_id, project_id, output_sha256, decision, notes, reason_code, timecode_sec, actor_id, authority_decision_id, event_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
@@ -2286,53 +2490,36 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 			.immediate();
 	}
 
+	normalizeReferenceImage(
+		bytes: Uint8Array,
+		declaredMediaType: string
+	): Promise<ReferenceImageNormalization> {
+		return normalizeReferenceImage(bytes, declaredMediaType);
+	}
+
 	async saveReferenceImage(input: {
 		projectId: string;
 		bytes: Uint8Array;
 		declaredMediaType: string;
 		createdBy: string;
+		expectedSha256?: string;
 	}): Promise<ReferenceAssetRecord> {
 		if (!this.getProject(input.projectId))
 			throw new ControlPlaneNotFoundError('project', input.projectId);
-		if (input.bytes.byteLength === 0 || input.bytes.byteLength > 20_000_000) {
-			throw new ControlPlaneConflictError('Reference image must be between 1 byte and 20 MB');
-		}
-		if (input.declaredMediaType !== 'image/png' && input.declaredMediaType !== 'image/jpeg') {
-			throw new ControlPlaneConflictError('Only PNG and JPEG reference images are supported');
-		}
-
-		const image = sharp(Buffer.from(input.bytes), {
-			failOn: 'error',
-			limitInputPixels: 36_000_000,
-			sequentialRead: true
-		}).rotate();
-		const metadata = await image.metadata();
-		const detectedMediaType =
-			metadata.format === 'png' ? 'image/png' : metadata.format === 'jpeg' ? 'image/jpeg' : null;
-		if (!detectedMediaType || detectedMediaType !== input.declaredMediaType) {
-			throw new ControlPlaneConflictError('Reference image type does not match its decoded bytes');
-		}
-		const width = metadata.width ?? 0;
-		const height = metadata.height ?? 0;
-		const ratio = width / height;
-		if (
-			width < 300 ||
-			width > 6000 ||
-			height < 300 ||
-			height > 6000 ||
-			ratio < 0.4 ||
-			ratio > 2.5
-		) {
-			throw new ControlPlaneConflictError(
-				'Reference image must be 300–6000px per side with an aspect ratio from 0.4 to 2.5'
+		const normalizedImage = await normalizeReferenceImage(input.bytes, input.declaredMediaType);
+		const normalized = normalizedImage.bytes;
+		const { mediaType: detectedMediaType, width, height } = normalizedImage;
+		const digest = sha256(normalized);
+		// Authority bound the submitted-to-normalised digest before custody. The
+		// store re-runs the same deterministic pipeline; if the bytes it would
+		// persist differ from the authorised digest, refuse rather than store an
+		// unauthorised asset.
+		if (input.expectedSha256 !== undefined && input.expectedSha256 !== digest) {
+			throw new ReferenceImageError(
+				'reference_image_authority_mismatch',
+				'The normalised reference bytes do not match the authorised digest'
 			);
 		}
-
-		const normalized =
-			detectedMediaType === 'image/png'
-				? await image.png({ compressionLevel: 9 }).toBuffer()
-				: await image.jpeg({ quality: 95, mozjpeg: true }).toBuffer();
-		const digest = sha256(normalized);
 		// Reference ids are scoped to a project while the local table's primary key is global.
 		// Including the project prevents identical artwork in parallel projects from colliding.
 		const assetId = `ref-${sha256(`${input.projectId}\0${digest}`).slice(0, 32)}`;
@@ -2386,6 +2573,15 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 			)
 			.get(projectId, assetId);
 		return row ? referenceAssetFromRow(row) : undefined;
+	}
+
+	listReferenceAssets(projectId: string): ReferenceAssetRecord[] {
+		return this.database
+			.prepare<[string], ReferenceAssetRow>(
+				'SELECT * FROM reference_assets WHERE project_id = ? ORDER BY created_at'
+			)
+			.all(projectId)
+			.map(referenceAssetFromRow);
 	}
 
 	serveReferenceAsset(projectId: string, assetId: string): Response {

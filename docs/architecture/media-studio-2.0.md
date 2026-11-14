@@ -1,6 +1,6 @@
 # AIMVS Media Studio 2.0 architecture
 
-Status: current on `origin/dev` `43e65fa` (PR #26, 2026-09-26). AIMVS remains a partner proof environment. This repo is the Nexartis-operated workstation, not a portfolio SKU. Registry publish is refused (`registry_roundtrip_missing`) until a real RIC roundtrip exists. A local `did:webvh` string is not a DID. Desktop distribution is an unsigned local bundle until Developer ID notarization (macOS) or a Windows signer is present. Linux is script-only.
+Status: current on the open PR [#44](https://github.com/Nexartis/musicvideoshow-media-studio/pull/44) branch (`feat/media-studio-refactor-train` → `dev`), 2026-11-14. The branch is the status pin; a fixed commit SHA goes stale between merges. AIMVS remains a partner proof environment. This repo is the Nexartis-operated workstation, not a portfolio SKU. Registry publish is refused (`registry_roundtrip_missing`) until a real RIC roundtrip exists. A local `did:webvh` string is not a DID. Desktop distribution is an unsigned local bundle until Developer ID notarization (macOS) or a Windows signer is present. Linux is script-only.
 
 ## Product decision
 

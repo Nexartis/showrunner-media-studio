@@ -4,10 +4,7 @@ import { expect, test, type Page } from '@playwright/test';
 const shaOne = 'a'.repeat(64);
 const shaTwo = 'b'.repeat(64);
 
-function item(
-	overrides: Record<string, unknown> = {},
-	index = 0
-): Record<string, unknown> {
+function item(overrides: Record<string, unknown> = {}, index = 0): Record<string, unknown> {
 	const name = index === 0 ? 'One.mp4' : 'Two.mp4';
 	return {
 		sourceSha256: index === 0 ? shaOne : shaTwo,
@@ -218,13 +215,13 @@ async function installRoutes(page: Page) {
 test('curator validates, corrects and rebrands incoming labels', async ({ page }) => {
 	const { validationRequests } = await installRoutes(page);
 	await page.goto('/?station=branding');
-	await expect(page.getByRole('heading', { name: 'Label review' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Label Review' })).toBeVisible();
 	await expect(page.getByRole('status').filter({ hasText: 'REVIEW IN PROGRESS' })).toBeVisible();
 	await expect(page.getByLabel('One.mp4 title')).toHaveValue('Gold Hour');
-	await expect(page.getByText('verified', { exact: true }).first()).toBeVisible();
+	await expect(page.getByText('Verified', { exact: true }).first()).toBeVisible();
 
 	await page.getByRole('button', { name: 'Validate all' }).click();
-	await expect(page.getByText('needs_review', { exact: true }).first()).toBeVisible();
+	await expect(page.getByText('Needs review', { exact: true }).first()).toBeVisible();
 	expect(validationRequests).toHaveLength(1);
 
 	await page.getByLabel('One.mp4 decision').selectOption('approved');
@@ -235,7 +232,7 @@ test('curator validates, corrects and rebrands incoming labels', async ({ page }
 	await expect(page.getByText('Label saved.')).toBeVisible();
 
 	await page.getByLabel('One.mp4 artist').fill('Blake Brody');
-	await page.getByRole('button', { name: 'Re-brand approved' }).click();
+	await page.getByRole('button', { name: /Re-brand all approved/ }).click();
 	await expect(page.getByText(/Re-brand job brand-test/)).toBeVisible();
 	await expect(page.getByText(/completed/)).toBeVisible({ timeout: 15_000 });
 	await expect(page.getByText('/intake/_branded_curated_test')).toBeVisible();

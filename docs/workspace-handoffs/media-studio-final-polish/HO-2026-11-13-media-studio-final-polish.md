@@ -23,7 +23,7 @@ Read in this order:
 1. `docs/delivery/studio-final-polish-2026-11-13.md` — this round.
 2. `docs/delivery/studio-qa-round-2026-11-13.md` — the QA round before it.
 3. `docs/delivery/studio-final-pass-audit-2026-11-13.md` — the independent audit.
-4. `docs/architecture/studio-monolith-decomposition-roadmap.md` — the refactor.
+4. `docs/delivery/studio-monolith-decomposition-2026-11-13.md` — the refactor execution record.
 
 Anything that disagrees with the code is stale; the code wins.
 
@@ -53,7 +53,7 @@ verify command on wake and diff every line (W1).
 | id  | task                                                              | status | evidence                                                                                     |
 | --- | ----------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------- |
 | T1  | Independent audit of the final pass                               | done   | `docs/delivery/studio-final-pass-audit-2026-11-13.md`                                        |
-| T2  | Monolith decomposition (3 components, 50 children)                | done   | 4561→1711, 3698→1897, 2222→642; `docs/architecture/studio-monolith-decomposition-roadmap.md` |
+| T2  | Monolith decomposition (3 components, 50 children)                | done   | 4561→1759, 3698→2036, 2222→741 (2026-11-14); `docs/delivery/studio-monolith-decomposition-2026-11-13.md` |
 | T3  | Full QA round (routes, MCP, a11y, CSS, honesty)                   | done   | `docs/delivery/studio-qa-round-2026-11-13.md`; axe 9+3 clean                                 |
 | T4  | NDE operator surfaces (BLUF, honest badges, 1-button, no reloads) | done   | `docs/delivery/studio-final-polish-2026-11-13.md` §NDE                                       |
 | T5  | NDE design-system gate (repo-wide tokens, boot-splash drift)      | done   | token gate 0 / 70 files + boot-splash assertion; `tests/unit/design-token-gate.test.ts`      |

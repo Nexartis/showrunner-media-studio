@@ -8,7 +8,19 @@ import {
 	parseIntakeLineage,
 	parseIntakeProvenance
 } from '$lib/intake/batch';
+import { env } from '$env/dynamic/private';
 import { apiError, apiOk } from '$lib/server/api-response';
+import { resolveIncomingRoot } from '$lib/server/branding-service';
+import { resolveMediaRoots } from '$lib/server/media-boundary';
+import {
+	admitSourceMediaToIncoming,
+	inspectLocalSourceMedia,
+	SourceMediaError
+} from '$lib/server/intake/source-media-node';
+import {
+	classifiedFilesystemRefusal,
+	classifiedSourceMediaRefusal
+} from '$lib/server/local-request-guard';
 import { isResponse, requireLocalControlPlane } from '../../_control-plane';
 import { createFixtureJob, parseFixtureSubmission } from '../../../generations/fixture-store';
 
@@ -43,8 +55,23 @@ export const POST: RequestHandler = async (event) => {
 		};
 		const initialProvenance = parseIntakeProvenance(body.provenance);
 		const lineage = body.lineage === undefined ? undefined : parseIntakeLineage(body.lineage);
+		// Inspect the exact source bytes WITHOUT writing, then authorize the
+		// submission bound to that evidence. Custody re-verifies the same
+		// digest and size, so authority covers the bytes the job records — not
+		// only the declared submission metadata.
+		const inspection = inspectLocalSourceMedia(body.sourcePath, context.store.sourceRoots);
+		const declaredDigest = await fixtureSourceSubmissionDigest(submission, inspection);
+		const { actor, decision } = await authorizeResolvedPlatformAction({
+			actor: event.locals.user,
+			resolver: event.locals.platformServices?.authority,
+			action: 'media-studio.ingest-source',
+			riskClasses: ['sensitive', 'egress'],
+			resource: { kind: 'media-source-sha256', digest: declaredDigest }
+		});
 		const sourceMedia = await context.store.custodyLocalSourceMedia({
-			sourcePath: body.sourcePath
+			sourcePath: body.sourcePath,
+			expectedSha256: inspection.sourceSha256,
+			expectedByteLength: inspection.sourceByteLength
 		});
 		const provenance = parseIntakeProvenance({
 			...initialProvenance,
@@ -54,13 +81,13 @@ export const POST: RequestHandler = async (event) => {
 			sourceFileName: sourceMedia.sourceFileName
 		});
 		const specDigest = await fixtureSourceSubmissionDigest(submission, sourceMedia);
-		const { actor, decision } = await authorizeResolvedPlatformAction({
-			actor: event.locals.user,
-			resolver: event.locals.platformServices?.authority,
-			action: 'media-studio.ingest-source',
-			riskClasses: ['sensitive', 'egress'],
-			resource: { kind: 'generation-spec-sha256', digest: specDigest }
-		});
+		if (specDigest !== declaredDigest) {
+			throw new SourceMediaError(
+				'source_media_changed_after_authorization',
+				409,
+				'Custody produced bytes that do not match the digest authority evaluated'
+			);
+		}
 		const batchDigest = await intakeSha256({
 			schema: 'aimvs-media-source-admission/v1',
 			provenance,
@@ -82,9 +109,34 @@ export const POST: RequestHandler = async (event) => {
 					sourceMedia
 				})
 		});
-		return apiOk({ ...admitted, realSpendLocked: true, autoRetry: false }, id, {
-			status: admitted.receipt.createdCount > 0 ? 201 : 200
+		const incoming = admitSourceMediaToIncoming({
+			sourceMedia,
+			incomingRoot: resolveIncomingRoot(
+				resolveMediaRoots({
+					...env,
+					MEDIA_STUDIO_ARTIFACT_ROOT: context.store.artifactRoot,
+					MEDIA_STUDIO_SOURCE_ROOTS_JSON: JSON.stringify(context.store.sourceRoots),
+					...(event.platform?.env ?? {})
+				})
+			)
 		});
+		return apiOk(
+			{
+				...admitted,
+				realSpendLocked: true,
+				autoRetry: false,
+				incomingPath: incoming.incomingPath,
+				brandingReady: incoming.brandingReady,
+				...(incoming.brandingErrorClass
+					? {
+							brandingErrorClass: incoming.brandingErrorClass,
+							brandingErrorMessage: incoming.brandingErrorMessage
+						}
+					: {})
+			},
+			id,
+			{ status: admitted.receipt.createdCount > 0 ? 201 : 200 }
+		);
 	} catch (error) {
 		if (error instanceof SyntaxError) {
 			return apiError('source_media_request_invalid', 'Source intake JSON is malformed.', id, 400);
@@ -95,6 +147,19 @@ export const POST: RequestHandler = async (event) => {
 				'An intake key already identifies different source bytes or immutable work.',
 				id,
 				409
+			);
+		}
+		const classified = classifiedSourceMediaRefusal(error);
+		if (classified) {
+			return apiError(classified.errorClass, classified.message, id, classified.status);
+		}
+		const fsError = classifiedFilesystemRefusal(error);
+		if (fsError) {
+			return apiError(
+				fsError.errorClass,
+				'The source media path could not be read.',
+				id,
+				fsError.status
 			);
 		}
 		if (

@@ -64,7 +64,12 @@ async function openHeldFixture(page: Page, twoSources = false): Promise<void> {
 		route.fulfill({ status: 404, body: 'QA source unavailable' })
 	);
 	await page.goto(`/?station=compilation&projectId=${projectId}`);
-	if (!(await page.getByLabel('Draft title', { exact: true }).isVisible().catch(() => false))) {
+	if (
+		!(await page
+			.getByLabel('Draft title', { exact: true })
+			.isVisible()
+			.catch(() => false))
+	) {
 		await page.getByRole('button', { name: 'Compilation', exact: true }).click();
 	}
 	await expect(page.getByLabel('Draft title', { exact: true })).toHaveValue(title, {
@@ -164,7 +169,7 @@ test('saved weekly draft opens full-length sources and export intent remains non
 
 test('held fixture has honest status and a quiet default Director view', async ({ page }) => {
 	await openHeldFixture(page);
-	await expect(page.getByRole('status').filter({ hasText: '1 review holds' })).toBeVisible();
+	await expect(page.getByRole('status').filter({ hasText: '1 clip with holds' })).toBeVisible();
 	await expect(page.locator('.smart-mix-bar, .vu-bar, .hw-badge, .tool-call-block')).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'Outcome', exact: true })).toHaveAttribute(
 		'aria-pressed',
@@ -238,7 +243,7 @@ test('declining shell navigation preserves unsaved draft edits', async ({ page }
 	await expect(
 		page.getByRole('status').filter({ hasText: 'Your unsaved edits are preserved' })
 	).toBeVisible();
-	await page.getByLabel('Saved weekly draft').focus();
+	await page.getByRole('combobox', { name: 'Saved compilation draft', exact: true }).focus();
 	await page.keyboard.press('Tab');
 	await page.getByRole('button', { name: 'Compilation', exact: true }).focus();
 	await page.keyboard.press('Alt+1');
@@ -292,7 +297,7 @@ test('Director refuses demo-only source branding edits in a saved weekly draft',
 		).toBeVisible();
 		await expect(page.getByRole('status').filter({ hasText: 'Revision 2 · Saved' })).toBeVisible();
 		await expect(
-			page.getByText('1 review holds · Saved. Final export requires your approval.')
+			page.getByText(/1 clip with holds · Saved\. Final export requires your approval\./)
 		).toBeVisible();
 		await expect(page.locator('.monitor-screen video')).toHaveAttribute('src', source!);
 		await expect(page.locator('.station-bug, .lower-third-overlay, .premiere-badge')).toHaveCount(

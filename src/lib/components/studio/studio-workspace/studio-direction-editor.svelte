@@ -36,7 +36,7 @@
 	}: Props = $props();
 </script>
 
-<div class="director-shell" role="tabpanel">
+<div class="director-shell">
 	<div class="director-intro">
 		<div>
 			<span class="eyebrow accent">SEEDANCE 2.5 DIRECTOR</span>

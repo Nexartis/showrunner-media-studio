@@ -17,8 +17,8 @@
   BroadcastCubi schedules, Kraken membership or playback evidence. The approved
   handoff is `Media Studio → RIC/Registry → Showrunner Assets → HLS → BroadcastCubi`.
 - Surfaces: SvelteKit web app + four Workers (`wrangler{,.generation,.assets,.quality}.jsonc`;
-  the quality Worker is container-image based and needs Docker to deploy locally)
-  + an MCP control plane (`pnpm mcp`) + a Deno desktop sidecar (`desktop/`).
+  the quality Worker is container-image based and needs Docker to deploy locally),
+  plus an MCP control plane (`pnpm mcp`) and a Deno desktop sidecar (`desktop/`).
 
 ## Commands (non-inferable)
 
@@ -26,6 +26,7 @@
 - test:unit: `pnpm run test:unit`
 - test:e2e: `pnpm run test:e2e`
 - validate: `pnpm run validate`
+- config guard: `pnpm run config:verify` (D1 isolation + Worker-manifest parity; the prod deploy gate is `pnpm run config:verify:deploy`)
 - local doctor: `pnpm run doctor:local` (needs the dev server up on 5173 or 5176)
 
 ## Non-obvious contracts

@@ -15,6 +15,7 @@
 		jobStatus: StudioGenerationJob['status'] | null;
 		generationMode: 'fixture' | 'live' | 'loading';
 		candidateReady: boolean;
+		qcPassed: boolean;
 		hasDelivery: boolean;
 		mediaUrl: string | undefined;
 		byteLength: number | undefined;
@@ -30,6 +31,7 @@
 		jobStatus,
 		generationMode,
 		candidateReady,
+		qcPassed,
 		hasDelivery,
 		mediaUrl,
 		byteLength,
@@ -63,7 +65,7 @@
 				aria-label="Measured generation delivery candidate"
 			></video>
 			<div class="timecode">
-				<span>MEASURED DELIVERY · QC PASSED</span><span
+				<span>{qcPassed ? 'MEASURED DELIVERY · QC PASSED' : 'DELIVERY CANDIDATE · QC INCOMPLETE'}</span><span
 					>{((byteLength ?? 0) / 1_000_000).toFixed(1)} MB</span
 				>
 			</div>
@@ -91,7 +93,7 @@
 			>Resolution<select
 				value={resolution}
 				onchange={(event) => setCollaborativeField('resolution', event.currentTarget.value)}
-				><option value="1080p">1080p · 10-bit raw</option></select
+				><option value="1080p">1080p · H.264 · yuv420p (8-bit)</option></select
 			></label
 		>
 		<label

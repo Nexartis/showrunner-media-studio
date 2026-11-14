@@ -292,16 +292,15 @@ async function decisionResponse(
 	inspection?: MediaQualityInspection,
 	inspector?: { id: string; version: string }
 ): Promise<Response> {
-	return Response.json(
-		await responseBody({
-			request,
-			status,
-			reasonCode,
-			recordedAt: new Date().toISOString(),
-			...(inspection ? { inspection } : {}),
-			...(inspector ? { inspector } : {})
-		})
-	);
+	const body = await responseBody({
+		request,
+		status,
+		reasonCode,
+		recordedAt: new Date().toISOString(),
+		...(inspection ? { inspection } : {}),
+		...(inspector ? { inspector } : {})
+	});
+	return Response.json(body, { status: status === 'unavailable' ? 503 : 422 });
 }
 
 export async function handleQualityRequest(
@@ -366,6 +365,12 @@ export async function handleQualityRequest(
 		return decisionResponse(parsed, 'unavailable', 'quality_inspector_unavailable');
 	}
 	if (!containerResponse.ok) {
+		// Inspector overload/outage is an availability problem, not a verdict
+		// about the media. Only 4xx responses (and evidence mismatch below) are
+		// content failures.
+		if (containerResponse.status === 429 || containerResponse.status >= 500) {
+			return decisionResponse(parsed, 'unavailable', 'media_quality_service_unavailable');
+		}
 		return decisionResponse(parsed, 'failed', `quality_inspector_http_${containerResponse.status}`);
 	}
 	let inspected: ContainerInspection | undefined;

@@ -107,6 +107,19 @@ function assertRecord(input: BrandingReviewInput): void {
 	}
 }
 
+/**
+ * `updated_at` is the compare-and-set token. Millisecond-resolution ISO
+ * timestamps can repeat when two writes land in the same tick, which would let
+ * a stale revision compare equal to the newest write. Advance monotonically.
+ */
+export function nextUpdatedAt(previous: string | undefined): string {
+	const now = Date.now();
+	const previousMs = previous ? Date.parse(previous) : Number.NaN;
+	return new Date(
+		Number.isFinite(previousMs) && previousMs >= now ? previousMs + 1 : now
+	).toISOString();
+}
+
 export function openBrandingReviewStore(
 	path = process.env.MEDIA_STUDIO_BRANDING_DB_PATH ??
 		resolve(process.cwd(), '.media-studio/branding-reviews.db')
@@ -202,6 +215,48 @@ export function openBrandingReviewStore(
 			const saved = getRecord(input.sourceSha256);
 			if (!saved) throw new BrandingReviewError('branding_review_not_saved', 'Review did not persist');
 			return saved;
+		},
+		/**
+		 * Research-only compare-and-set. `validateBrandingReviews` is advisory:
+		 * it must never overwrite a newer saved label, so it writes only the
+		 * research columns and only while the row still carries the revision it
+		 * read. A stale token returns null (skip that row, keep validating the
+		 * rest) instead of throwing.
+		 */
+		compareAndSetResearch(input: {
+			sourceSha256: string;
+			expectedUpdatedAt: string;
+			researchStatus: BrandingResearchStatus;
+			research: unknown;
+		}): BrandingReviewRecord | null {
+			if (!BRANDING_RESEARCH_STATUSES.includes(input.researchStatus)) {
+				throw new BrandingReviewError('branding_research_status_invalid', 'Unknown research status');
+			}
+			const research_json = JSON.stringify(input.research ?? {});
+			const write = db.transaction((): string | null => {
+				const current = db
+					.prepare('SELECT updated_at FROM branding_reviews WHERE source_sha256 = ?')
+					.get(input.sourceSha256) as { updated_at: string } | undefined;
+				if (!current || current.updated_at !== input.expectedUpdatedAt) return null;
+				const updated_at = nextUpdatedAt(current.updated_at);
+				const result = db
+					.prepare(
+						`UPDATE branding_reviews SET
+						  research_status = @research_status, research_json = @research_json,
+						  updated_at = @updated_at
+						 WHERE source_sha256 = @source_sha256 AND updated_at = @expected_updated_at`
+					)
+					.run({
+						source_sha256: input.sourceSha256,
+						research_status: input.researchStatus,
+						research_json,
+						updated_at,
+						expected_updated_at: current.updated_at
+					});
+				return result.changes === 1 ? updated_at : null;
+			});
+			const updatedAt = write.immediate();
+			return updatedAt ? getRecord(input.sourceSha256) : null;
 		},
 		close(): void {
 			db.close();

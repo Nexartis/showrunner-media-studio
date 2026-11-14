@@ -29,6 +29,16 @@
 	}
 
 	let { master, onClose, onToast, onLoadInto }: Props = $props();
+
+	const splitAllocations = $derived(master.splitSheet?.allocations ?? []);
+	const splitTotal = $derived.by(() => {
+		if (typeof master.splitSheet?.totalPercentage === 'number')
+			return master.splitSheet.totalPercentage;
+		return splitAllocations.reduce((sum, allocation) => sum + allocation.percentage, 0);
+	});
+	const masterFileName = $derived(
+		master.outputPath.split(/[\\/]/u).filter(Boolean).at(-1) ?? 'master.mp4'
+	);
 </script>
 
 <!-- Master Screening Room Modal -->
@@ -50,7 +60,7 @@
 	>
 		<div class="modal-header">
 			<div class="screening-title-wrap">
-				<span class="screening-badge">COMPILATION {master.num}/5</span>
+				<span class="screening-badge">COMPILATION {master.num}</span>
 				<h2>{master.title}</h2>
 			</div>
 			<button class="close-btn" aria-label="Close master screening" onclick={onClose}
@@ -93,12 +103,12 @@
 				{#if master.splitSheet}
 					<div class="meta-item full-width">
 						<span class="meta-label"
-							>W3C ROYALTY SPLIT ALLOCATIONS {master.splitSheet.isBalanced
-								? '(100% BALANCED)'
-								: `(${master.splitSheet.totalPercentage ?? 100}% TOTAL)`}</span
+							>W3C ROYALTY SPLIT ALLOCATIONS ({splitTotal}% TOTAL{master.splitSheet.isBalanced
+								? ' · BALANCED'
+								: ''})</span
 						>
 						<div class="splits-row">
-							{#each master.splitSheet.allocations as alloc (alloc.creatorName + (alloc.role ?? alloc.percentage))}
+							{#each splitAllocations as alloc (alloc.creatorName + (alloc.role ?? alloc.percentage))}
 								<div class="split-pill">
 									<span class="split-name">{alloc.creatorName}</span>
 									<span class="split-pct">{alloc.percentage}%</span>
@@ -114,14 +124,13 @@
 			<Button
 				variant="secondary"
 				onclick={() => {
-					navigator.clipboard.writeText(master.outputPath);
-					onToast('Copied master file path to clipboard');
+					void navigator.clipboard.writeText(master.outputPath);
+					onToast(`Copied master path (${masterFileName}) to clipboard`);
 				}}
 			>
-				📋 Copy Path
+				📋 Copy path
 			</Button>
-			<Button variant="primary" onclick={() => onLoadInto(master)}>🎬 Load Into Timeline NLE</Button
-			>
+			<Button variant="primary" onclick={() => onLoadInto(master)}>🎬 Show master artifact</Button>
 		</div>
 	</div>
 </dialog>
@@ -131,7 +140,7 @@
 	.master-screening-card {
 		max-width: 900px;
 		width: 90vw;
-		background: var(--color-bg-surface);
+		background: var(--color-surface-card);
 		border: 1px solid var(--color-border-strong);
 		border-radius: var(--radius-lg);
 		box-shadow: 0 20px 40px rgba(0, 0, 0, 0.8);
@@ -143,14 +152,14 @@
 	.screening-title-wrap {
 		display: flex;
 		align-items: center;
-		gap: var(--space-3);
+		gap: 0.75rem;
 	}
 
 	.screening-badge {
-		font-family: var(--font-family-mono);
+		font-family: var(--font-mono);
 		font-size: 0.7rem;
 		font-weight: 700;
-		color: var(--color-bg-base);
+		color: var(--color-text-inverse);
 		background: var(--color-brand-primary);
 		padding: 2px 8px;
 		border-radius: var(--radius-md);
@@ -160,15 +169,15 @@
 	.screening-body {
 		display: flex;
 		flex-direction: column;
-		gap: var(--space-4);
-		padding: var(--space-4);
+		gap: 1rem;
+		padding: 1rem;
 		overflow-y: auto;
 	}
 
 	.screening-player-wrapper {
 		width: 100%;
 		aspect-ratio: 16 / 9;
-		background: var(--color-bg-base);
+		background: var(--color-surface-sunken);
 		border-radius: var(--radius-md);
 		overflow: hidden;
 		border: 1px solid var(--color-border-subtle);
@@ -183,7 +192,7 @@
 	.screening-meta-grid {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
-		gap: var(--space-3);
+		gap: 0.75rem;
 	}
 
 	.screening-meta-grid .full-width {
@@ -194,14 +203,14 @@
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
-		background: var(--color-bg-base);
+		background: var(--color-surface-inset);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-md);
-		padding: var(--space-2) var(--space-3);
+		padding: 0.5rem 0.75rem;
 	}
 
 	.meta-label {
-		font-family: var(--font-family-mono);
+		font-family: var(--font-mono);
 		font-size: 0.65rem;
 		font-weight: 700;
 		color: var(--color-text-muted);
@@ -222,17 +231,17 @@
 	}
 
 	.metric-tag {
-		font-family: var(--font-family-mono);
+		font-family: var(--font-mono);
 		font-size: 0.7rem;
-		background: var(--color-bg-surface-raised);
+		background: var(--color-surface-raised);
 		border: 1px solid var(--color-border-subtle);
 		padding: 2px 6px;
 		border-radius: 4px;
-		color: var(--color-brand-cyan);
+		color: var(--color-accent-interactive);
 	}
 
 	.meta-code {
-		font-family: var(--font-family-mono);
+		font-family: var(--font-mono);
 		font-size: 0.68rem;
 		color: var(--color-brand-primary);
 		word-break: break-all;
@@ -248,7 +257,7 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
-		background: var(--color-bg-surface-raised);
+		background: var(--color-surface-raised);
 		border: 1px solid var(--color-border-subtle);
 		padding: 3px 8px;
 		border-radius: var(--radius-md);
@@ -261,8 +270,8 @@
 	}
 
 	.split-pill .split-pct {
-		font-family: var(--font-family-mono);
-		color: var(--color-brand-cyan);
+		font-family: var(--font-mono);
+		color: var(--color-accent-interactive);
 		font-weight: 700;
 	}
 </style>

@@ -4,13 +4,18 @@ import { resolve } from 'node:path';
 import type { RequestHandler } from './$types';
 import { env } from '$env/dynamic/private';
 import { isLocalRuntime } from '$lib/config/runtime';
+import { refusalBody } from '$lib/server/api-response';
+import {
+	MAX_LOCAL_JSON_BYTES,
+	RequestBodyError,
+	readBoundedJson
+} from '$lib/server/local-request-guard';
 import { resolveMediaRoots } from '$lib/server/media-boundary';
 import { MediaStudioMcpError } from '../../../../../mcp/media-studio.ts';
-import {
-	createNativeCompilationRenderPort,
-	type NativeCompilationRenderOptions
-} from '../../../../../mcp/native-compilation-render.ts';
+import { createNativeCompilationRenderPort } from '../../../../../mcp/native-compilation-render.ts';
 import type { MediaCompilationRenderPlan } from '$lib/media/compilation';
+import { parseMediaCompilationRenderPlan } from '$lib/media/compilation';
+import { resolveFinalizeRendererOptions } from '$lib/compilation/render-options';
 import { requireLocalControlPlane } from '../../local/_control-plane';
 
 const JSON_HEADERS = { 'content-type': 'application/json' } as const;
@@ -38,33 +43,39 @@ function renderFailure(error: unknown): Response {
 	const message = (code && SAFE_RENDER_MESSAGES[code]) ?? 'The native render failed.';
 	return new Response(
 		JSON.stringify({
-			ok: false,
-			error: 'render_failed',
-			...(code ? { error_class: code } : {}),
-			message
+			...refusalBody('render_failed', message),
+			// Keep the narrower renderer class when there is one; `render_failed`
+			// itself is the class when the failure is not an MCP-classified error.
+			error_class: code ?? 'render_failed'
 		}),
 		{ status: 500, headers: JSON_HEADERS }
 	);
+}
+
+function invalidPlan(message: string): Response {
+	return new Response(JSON.stringify(refusalBody('invalid_render_plan', message)), {
+		status: 400,
+		headers: JSON_HEADERS
+	});
+}
+
+function bodyTooLarge(error: RequestBodyError): Response {
+	return new Response(JSON.stringify(refusalBody(error.errorClass, error.message)), {
+		status: error.status,
+		headers: JSON_HEADERS
+	});
 }
 
 export const POST: RequestHandler = async (event) => {
 	const context = requireLocalControlPlane(event);
 	if (context instanceof Response) return context;
 	try {
-		const plan = (await event.request.json()) as MediaCompilationRenderPlan;
-		if (!plan || !plan.compilationId || !plan.segments || plan.segments.length === 0) {
-			return new Response(
-				JSON.stringify({
-					ok: false,
-					error: 'invalid_render_plan',
-					error_class: 'invalid_render_plan',
-					message: 'A render plan needs a compilation id and at least one segment.'
-				}),
-				{
-					status: 400,
-					headers: JSON_HEADERS
-				}
-			);
+		let body: unknown;
+		try {
+			body = await readBoundedJson(event.request, MAX_LOCAL_JSON_BYTES);
+		} catch (error) {
+			if (error instanceof RequestBodyError) return bodyTooLarge(error);
+			return invalidPlan('The render plan is not valid JSON.');
 		}
 
 		const cwd = process.cwd();
@@ -73,9 +84,10 @@ export const POST: RequestHandler = async (event) => {
 		if (!isLocalRuntime(runtime)) {
 			return new Response(
 				JSON.stringify({
-					ok: false,
-					error: 'native_compilation_unsupported_on_edge',
-					message: 'Native hardware compilation requires local desktop or sidecar runtime.'
+					...refusalBody(
+						'native_compilation_unsupported_on_edge',
+						'Native hardware compilation requires local desktop or sidecar runtime.'
+					)
 				}),
 				{
 					status: 501,
@@ -84,26 +96,25 @@ export const POST: RequestHandler = async (event) => {
 			);
 		}
 
+		// The renderer interpolates these fields into an ffmpeg filtergraph, so
+		// untrusted JSON is parsed strictly before any renderer call.
+		const parsed = parseMediaCompilationRenderPlan(body);
+		if (!parsed.success) return invalidPlan(`The render plan is invalid: ${parsed.message}`);
+		const plan: MediaCompilationRenderPlan = parsed.plan;
+
 		const { artifactRoot, roots: sourceRoots } = resolveMediaRoots(runtime);
 		mkdirSync(artifactRoot, { recursive: true });
 
 		// The render font ships with this repo. Never a retired donor checkout:
 		// a cross-repo path silently changes the burned master's typography.
-		const fontFileCandidates = [
-			resolve(cwd, 'static/fonts/inter-700-normal.ttf'),
-			resolve(cwd, 'static/fonts/inter-400-normal.ttf')
-		];
-		const fontFile = fontFileCandidates.find((f) => existsSync(f));
-
-		const rendererOptions: NativeCompilationRenderOptions = {
+		// The raster, frame rate, timeout, and font ladder come from the ONE
+		// resolver both finalize transports use, so the three paths cannot drift.
+		const rendererOptions = resolveFinalizeRendererOptions({
 			artifactRoot,
 			sourceRoots,
-			...(fontFile ? { fontFile } : {}),
-			width: 1920,
-			height: 1080,
-			frameRate: 24,
-			timeoutMs: 600_000
-		};
+			fontFile: resolve(cwd, 'static/fonts/inter-700-normal.ttf'),
+			fontFileFallback: resolve(cwd, 'static/fonts/inter-400-normal.ttf')
+		});
 
 		const renderer = createNativeCompilationRenderPort(rendererOptions);
 		const artifact = await renderer.render(plan);
@@ -148,11 +159,9 @@ export const GET: RequestHandler = async (event) => {
 		});
 	} catch {
 		return new Response(
-			JSON.stringify({
-				ok: false,
-				error: 'render_manifest_unreadable',
-				message: 'The weekly compilation manifest is unreadable.'
-			}),
+			JSON.stringify(
+				refusalBody('render_manifest_unreadable', 'The weekly compilation manifest is unreadable.')
+			),
 			{ status: 500, headers: JSON_HEADERS }
 		);
 	}

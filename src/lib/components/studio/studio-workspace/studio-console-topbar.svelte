@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import { projectKindLabel } from './studio-kind';
 
 	import type { StudioPersistenceMode } from '$lib/local';
 
@@ -49,7 +50,7 @@
 		<div class="embedded-project-info">
 			<span class="eyebrow">ACTIVE CLIP DRAFT:</span>
 			<strong>{projectName}</strong>
-			<span class="kind-tag">{projectKind}</span>
+			<span class="kind-tag">{projectKindLabel(projectKind)}</span>
 		</div>
 		<div class="embedded-storage-status">
 			<span

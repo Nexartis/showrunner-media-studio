@@ -1,10 +1,81 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import {
 	compilationDuration,
+	finalReviewSchema,
 	type CompilationDraft,
 	type FinalReview
 } from './draft';
-import type { MediaCompilationRenderPlan } from '../media/compilation';
+import type {
+	MediaCompilationAudioTrackInput,
+	MediaCompilationRenderPlan
+} from '../media/compilation';
+
+/**
+ * Structural equality for schema-parsed review values. This module is
+ * imported by the browser as well as the server, so it must not depend on
+ * node:util (a Node-only builtin).
+ */
+function structurallyEqual(a: unknown, b: unknown): boolean {
+	if (a === b) return true;
+	if (typeof a !== typeof b || a === null || b === null) return false;
+	if (Array.isArray(a) || Array.isArray(b)) {
+		if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+		return a.every((item, index) => structurallyEqual(item, b[index]));
+	}
+	if (typeof a === 'object') {
+		const left = a as Record<string, unknown>;
+		const right = b as Record<string, unknown>;
+		const leftKeys = Object.keys(left).filter((key) => left[key] !== undefined);
+		const rightKeys = Object.keys(right).filter((key) => right[key] !== undefined);
+		if (leftKeys.length !== rightKeys.length) return false;
+		return leftKeys.every(
+			(key) => Object.hasOwn(right, key) && structurallyEqual(left[key], right[key])
+		);
+	}
+	return false;
+}
+
+export type PersistedFinalReviewResolution =
+	| { ok: true; review: FinalReview }
+	| {
+			ok: false;
+			code: 'final_review_not_persisted' | 'final_review_invalid' | 'final_review_stale';
+			message: string;
+	  };
+
+/**
+ * One resolution rule for every export path. An export never accepts a review
+ * the draft did not persist, and a submitted review must equal the persisted
+ * one exactly. HTTP and the MCP control plane both call this so they cannot
+ * drift.
+ */
+export function resolvePersistedFinalReview(
+	persisted: unknown,
+	submitted?: unknown
+): PersistedFinalReviewResolution {
+	const stored = finalReviewSchema.safeParse(persisted);
+	if (!stored.success) {
+		return {
+			ok: false,
+			code: 'final_review_not_persisted',
+			message: 'Save the final review on the draft revision before exporting.'
+		};
+	}
+	if (submitted !== undefined) {
+		const parsed = finalReviewSchema.safeParse(submitted);
+		if (!parsed.success) {
+			return { ok: false, code: 'final_review_invalid', message: parsed.error.message };
+		}
+		if (!structurallyEqual(parsed.data, stored.data)) {
+			return {
+				ok: false,
+				code: 'final_review_stale',
+				message: 'The submitted review differs from the saved draft review. Save and reload.'
+			};
+		}
+	}
+	return { ok: true, review: stored.data };
+}
 
 export interface FinalReviewBlocker {
 	code:
@@ -17,10 +88,28 @@ export interface FinalReviewBlocker {
 		| 'transition_invalid'
 		| 'playlist_title_required'
 		| 'audio_target_invalid'
+		| 'finalization_source_digest_unrecorded'
 		| 'no_clips';
 	message: string;
 	clipId?: string;
+	audioId?: string;
 	reason?: string;
+}
+
+export type AudioSourceDigestVerdict = 'ok' | 'unrecorded' | 'mismatch';
+
+/**
+ * One custody rule for audio sources. A track with no recorded digest can
+ * never finalize on existence alone; a recorded digest must equal the bytes on
+ * disk. `actualSha256` is omitted when the caller has only checked existence.
+ */
+export function audioSourceDigestVerdict(
+	track: { sourceSha256?: string },
+	actualSha256?: string
+): AudioSourceDigestVerdict {
+	if (!track.sourceSha256) return 'unrecorded';
+	if (actualSha256 === undefined) return 'ok';
+	return actualSha256 === track.sourceSha256 ? 'ok' : 'mismatch';
 }
 
 export interface FinalReviewReadiness {
@@ -97,7 +186,7 @@ export function createBlankFinalReview(draft: CompilationDraft): FinalReview {
 			loudnessNormalize: draft.loudnessNormalize,
 			targetLufs: -14,
 			targetStandard: 'streaming',
-			truePeakDbtp: -1,
+			truePeakDbtp: -2,
 			encoder: draft.encoder
 		},
 		overlays: {
@@ -144,6 +233,15 @@ export function evaluateFinalReview(
 	const blockers: FinalReviewBlocker[] = [];
 	if (!draft.clips.length) {
 		blockers.push({ code: 'no_clips', message: 'The compilation has no clips.' });
+	}
+	for (const track of draft.audioTracks) {
+		if (audioSourceDigestVerdict(track) === 'unrecorded') {
+			blockers.push({
+				code: 'finalization_source_digest_unrecorded',
+				message: `Audio source ${track.id} has no recorded custody digest. Re-save the draft before final export.`,
+				audioId: track.id
+			});
+		}
 	}
 	if (!review) {
 		blockers.push({
@@ -285,6 +383,18 @@ export function buildFinalPlan(
 		};
 	});
 
+	// `muted` is draft-only custody intent, not part of the shared render-plan
+	// interface yet; the native renderer honours it structurally when present.
+	type PlanAudioTrack = MediaCompilationAudioTrackInput & { muted?: boolean };
+	const audioTracks: PlanAudioTrack[] = draft.audioTracks.map((track) => ({
+		id: track.id,
+		filePath: track.filePath,
+		role: track.role,
+		volume: track.volume,
+		...(track.muted !== undefined ? { muted: track.muted } : {}),
+		...(track.duckMusic !== undefined ? { duckMusic: track.duckMusic } : {})
+	}));
+
 	return {
 		compilationId,
 		projectId,
@@ -295,7 +405,9 @@ export function buildFinalPlan(
 		encoder: review.audioMastering.encoder,
 		loudnessNormalize: review.audioMastering.loudnessNormalize,
 		targetLufs: review.audioMastering.targetLufs,
+		truePeakDbtp: review.audioMastering.truePeakDbtp,
 		targetStandard: review.audioMastering.targetStandard,
+		...(audioTracks.length > 0 ? { audioTracks } : {}),
 		segments
 	};
 }
@@ -342,9 +454,9 @@ export function buildPlaylistHandoff(
 			idempotencyKey: `${idempotencyKey}-wheel`
 		},
 		steps: [
-			'Call showrunner_save_compilation with saveCompilation; it matches the rundown and saves the OCME playlist.',
-			'Read playlistId and playlistDid from the saveCompilation response.',
-			'Call showrunner_upload_media with wheelUpload, substituting the returned playlistId and playlistDid.',
+			'Open a Showrunner session and save the playlist handoff (saveCompilation); it matches the rundown and saves the OCME playlist.',
+			'Read playlistId and playlistDid from the saved playlist handoff response.',
+			'In the same Showrunner session, upload the wheel with wheelUpload, substituting the returned playlistId and playlistDid.',
 			'If publishToBroadcaster is true, the same saveCompilation call publishes the approved HLS-ready program to its channel.'
 		]
 	};

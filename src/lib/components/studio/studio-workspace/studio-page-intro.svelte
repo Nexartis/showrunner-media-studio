@@ -1,18 +1,29 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
+	import type { StudioProjectKind } from '$lib/local/contracts';
+
 	interface Props {
 		generationMode: 'fixture' | 'live' | 'loading';
+		projectKind?: StudioProjectKind;
 	}
 
-	let { generationMode }: Props = $props();
+	let { generationMode, projectKind }: Props = $props();
+
+	const isMicroDrama = $derived(projectKind === 'micro_drama');
 </script>
 
 <section class="page-intro" aria-labelledby="studio-title">
 	<div>
 		<p class="eyebrow accent">
-			BUMPER WORKSPACE · {generationMode === 'live' ? 'LIVE MODE' : 'FIXTURE MODE'}
+			{isMicroDrama ? 'MICRO-DRAMA WORKSPACE' : 'BUMPER WORKSPACE'} · {generationMode === 'live'
+				? 'LIVE MODE'
+				: 'FIXTURE MODE'}
 		</p>
-		<h1 id="studio-title">Production control for every bumper</h1>
+		<h1 id="studio-title">
+			{isMicroDrama
+				? 'Production control for every micro-drama clip'
+				: 'Production control for every bumper'}
+		</h1>
 		<p>Shape the brief, prove the rights, generate once, and hand off an approved master.</p>
 	</div>
 	<div class="profile-chip">

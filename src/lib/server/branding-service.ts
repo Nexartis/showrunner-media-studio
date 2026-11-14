@@ -13,10 +13,13 @@ import {
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
+import Database from 'better-sqlite3';
 import { checkContainment, resolveMediaRoots, type MediaRoots } from './media-boundary';
 import { logger } from './logger';
 import {
+	BRANDING_DECISIONS,
 	BrandingReviewError,
+	nextUpdatedAt,
 	openBrandingReviewStore,
 	type BrandingDecision,
 	type BrandingResearchStatus,
@@ -134,6 +137,160 @@ export function projectRebrandJob(job: RebrandJob): RebrandJob {
 
 let storeSingleton: BrandingReviewStore | null = null;
 
+function brandingDatabasePath(): string {
+	return (
+		process.env.MEDIA_STUDIO_BRANDING_DB_PATH ??
+		resolve(process.cwd(), '.media-studio/branding-reviews.db')
+	);
+}
+
+function staleReviewError(): BrandingReviewError {
+	return new BrandingReviewError(
+		'branding_review_stale',
+		'This label changed after you opened it; reload before saving.',
+		409
+	);
+}
+
+function assertCasInput(input: {
+	sourceSha256: string;
+	sourcePath: string;
+	title: string;
+	artist: string;
+	handle?: string;
+	decision?: BrandingDecision;
+}): void {
+	if (!/^[a-f0-9]{64}$/.test(input.sourceSha256)) {
+		throw new BrandingReviewError(
+			'branding_source_sha_invalid',
+			'sourceSha256 must be 64 hex characters'
+		);
+	}
+	if (!input.sourcePath.trim()) {
+		throw new BrandingReviewError('branding_source_path_required', 'sourcePath is required');
+	}
+	if (!input.title.trim()) {
+		throw new BrandingReviewError('branding_title_required', 'A label title is required');
+	}
+	if (!input.artist.trim()) {
+		throw new BrandingReviewError('branding_artist_required', 'A label artist is required');
+	}
+	if (input.decision && !BRANDING_DECISIONS.includes(input.decision)) {
+		throw new BrandingReviewError('branding_decision_invalid', 'Unknown branding decision');
+	}
+	if (input.handle && !/^X: @[A-Za-z0-9_]{1,15}$/.test(input.handle)) {
+		throw new BrandingReviewError(
+			'branding_handle_invalid',
+			'Use X: @handle or leave the handle blank for review'
+		);
+	}
+}
+
+/**
+ * Atomic compare-and-set. The store's `get` + `upsert` was a TOCTOU: a second
+ * writer could change the row between the revision check and the write. This
+ * runs the revision check and the write in ONE `BEGIN IMMEDIATE` transaction
+ * on the same database file (WAL), so the `updated_at = expected` guard is the
+ * write's own WHERE clause. The store remains the reader/projection owner.
+ */
+function compareAndSetBrandingReview(input: {
+	sourceSha256: string;
+	sourcePath: string;
+	title: string;
+	artist: string;
+	handle?: string;
+	platform?: string;
+	template?: string;
+	decision?: BrandingDecision;
+	note?: string;
+	reviewerName?: string;
+	expectedUpdatedAt?: string | null;
+}): BrandingReviewRecord {
+	assertCasInput(input);
+	const db = new Database(brandingDatabasePath());
+	db.pragma('busy_timeout = 5000');
+	try {
+		const write = db.transaction(() => {
+			const current = db
+				.prepare(
+					'SELECT updated_at, research_status, research_json FROM branding_reviews WHERE source_sha256 = ?'
+				)
+				.get(input.sourceSha256) as
+				| { updated_at: string; research_status: BrandingResearchStatus; research_json: string }
+				| undefined;
+			if (
+				current &&
+				(typeof input.expectedUpdatedAt !== 'string' ||
+					input.expectedUpdatedAt !== current.updated_at)
+			) {
+				throw staleReviewError();
+			}
+			const researchStatus = current?.research_status ?? 'pending';
+			if (input.decision === 'approved' && !APPROVAL_RESEARCH_STATUSES.has(researchStatus)) {
+				throw new BrandingReviewError(
+					'branding_research_validation_required',
+					'Validate the label with SIGNAL before approving it',
+					422
+				);
+			}
+			let research: string = current?.research_json ?? '{}';
+			try {
+				const parsed = JSON.parse(research) as unknown;
+				if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) research = '{}';
+			} catch {
+				research = '{"corrupt":true}';
+			}
+			const values = {
+				source_sha256: input.sourceSha256,
+				source_path: input.sourcePath,
+				title: input.title.trim(),
+				artist: input.artist.trim(),
+				handle: input.handle?.trim() ?? '',
+				platform: input.platform?.trim() || 'X',
+				template: input.template?.trim() || 'aimvs-music-video-v1',
+				decision: input.decision ?? 'pending',
+				note: input.note?.slice(0, 2000) ?? '',
+				reviewer_name: input.reviewerName?.trim().slice(0, 120) ?? '',
+				research_status: researchStatus,
+				research_json: research,
+				updated_at: nextUpdatedAt(current?.updated_at)
+			};
+			if (current) {
+				const result = db
+					.prepare(
+						`UPDATE branding_reviews SET
+						  source_path = @source_path, title = @title, artist = @artist,
+						  handle = @handle, platform = @platform, template = @template,
+						  decision = @decision, note = @note, reviewer_name = @reviewer_name,
+						  research_status = @research_status, research_json = @research_json,
+						  updated_at = @updated_at
+						 WHERE source_sha256 = @source_sha256 AND updated_at = @expected_updated_at`
+					)
+					.run({ ...values, expected_updated_at: current.updated_at });
+				if (result.changes !== 1) throw staleReviewError();
+			} else {
+				db.prepare(
+					`INSERT INTO branding_reviews (
+					  source_sha256, source_path, title, artist, handle, platform, template,
+					  decision, note, reviewer_name, research_status, research_json, updated_at
+					) VALUES (
+					  @source_sha256, @source_path, @title, @artist, @handle, @platform, @template,
+					  @decision, @note, @reviewer_name, @research_status, @research_json, @updated_at
+					)`
+				).run(values);
+			}
+		});
+		write.immediate();
+		const saved = brandingStore().get(input.sourceSha256);
+		if (!saved) {
+			throw new BrandingReviewError('branding_review_not_saved', 'Review did not persist');
+		}
+		return saved;
+	} finally {
+		db.close();
+	}
+}
+
 export function brandingStore(): BrandingReviewStore {
 	if (!storeSingleton) storeSingleton = openBrandingReviewStore();
 	return storeSingleton;
@@ -144,7 +301,13 @@ export function closeBrandingStore(): void {
 	storeSingleton = null;
 }
 
-function incomingRoot(roots: MediaRoots): string {
+/**
+ * THE default incoming-root rule. Branding Review scanning and source intake
+ * carry-over both call this, so an admitted source lands exactly where review
+ * looks. A configured MEDIA_STUDIO_INCOMING_ROOT always wins; otherwise the
+ * first non-static, non-branded media root, then the artifact root, then cwd.
+ */
+export function resolveIncomingRoot(roots: MediaRoots): string {
 	const configured = process.env.MEDIA_STUDIO_INCOMING_ROOT;
 	if (configured && configured.trim()) return resolve(configured);
 	const candidate = roots.roots.find((root) => {
@@ -153,6 +316,10 @@ function incomingRoot(roots: MediaRoots): string {
 		return !segments.includes('static') && !name.startsWith('_branded');
 	});
 	return candidate ?? roots.roots[0] ?? process.cwd();
+}
+
+function incomingRoot(roots: MediaRoots): string {
+	return resolveIncomingRoot(roots);
 }
 
 function itemFrom(
@@ -242,31 +409,10 @@ export function saveBrandingReview(
 			422
 		);
 	}
-	const store = brandingStore();
-	const existing = store.get(input.sourceSha256);
-	if (
-		existing &&
-		(typeof input.expectedUpdatedAt !== 'string' || input.expectedUpdatedAt !== existing.updatedAt)
-	) {
-		throw new BrandingReviewError(
-			'branding_review_stale',
-			'This label changed after you opened it; reload before saving.',
-			409
-		);
-	}
-	const researchStatus = existing?.researchStatus ?? 'pending';
-	if (input.decision === 'approved' && !APPROVAL_RESEARCH_STATUSES.has(researchStatus)) {
-		throw new BrandingReviewError(
-			'branding_research_validation_required',
-			'Validate the label with SIGNAL before approving it',
-			422
-		);
-	}
-	return store.upsert({
-		...input,
-		researchStatus,
-		research: existing?.research ?? {}
-	});
+	// Ensure the singleton (and its schema) exists before opening the CAS
+	// connection; the CAS itself owns the revision check and the write.
+	brandingStore();
+	return compareAndSetBrandingReview(input);
 }
 
 export async function validateBrandingReviews(
@@ -280,28 +426,57 @@ export async function validateBrandingReviews(
 	const selected = inventory.items.filter((item) =>
 		sourceShas?.length ? sourceShas.includes(item.sourceSha256) : !item.isTest
 	);
+	// Validate the label that will actually be written. A curator-corrected row
+	// differs from the manifest proposal, so validating `item.label` would attach
+	// research about the manifest text to the corrected label.
+	const targets = selected.map((item) => {
+		const saved = store.get(item.sourceSha256);
+		return {
+			item,
+			saved,
+			label: {
+				title: saved?.title ?? item.label.title,
+				artist: saved?.artist ?? item.label.artist,
+				handle: saved?.handle ?? item.label.handle
+			}
+		};
+	});
 	const validations = await validateLabels(
-		selected.map((item) => ({
-			title: item.label.title,
-			artist: item.label.artist,
-			handle: item.label.handle
-		})),
+		targets.map((target) => target.label),
 		6
 	);
-	selected.forEach((item, index) => {
+	targets.forEach(({ item, saved, label }, index) => {
 		const valid = validations[index];
-		const saved = store.get(item.sourceSha256);
-		store.upsert({
+		if (!saved) {
+			// No curator row yet: record the proposal with the research about it.
+			store.upsert({
+				sourceSha256: item.sourceSha256,
+				sourcePath: item.filePath,
+				title: item.label.title,
+				artist: item.label.artist,
+				handle: item.label.handle,
+				platform: item.label.platform,
+				template: item.label.template,
+				decision: 'pending',
+				note: '',
+				reviewerName: '',
+				researchStatus: valid.status,
+				research: valid
+			});
+			return;
+		}
+		// Research evidence belongs to the triple it was researched for. Never
+		// attach it to a row whose label differs from the validated one.
+		const sameTriple =
+			label.title === saved.title &&
+			label.artist === saved.artist &&
+			label.handle === saved.handle;
+		if (!sameTriple) return;
+		// Research-only CAS: a concurrent save between the read above and this
+		// write wins, and the advisory validation skips the row.
+		store.compareAndSetResearch({
 			sourceSha256: item.sourceSha256,
-			sourcePath: item.filePath,
-			title: saved?.title ?? item.label.title,
-			artist: saved?.artist ?? item.label.artist,
-			handle: saved?.handle ?? item.label.handle,
-			platform: saved?.platform ?? item.label.platform,
-			template: saved?.template ?? item.label.template,
-			decision: saved?.decision ?? 'pending',
-			note: saved?.note ?? '',
-			reviewerName: saved?.reviewerName ?? '',
+			expectedUpdatedAt: saved.updatedAt,
 			researchStatus: valid.status,
 			research: valid
 		});
@@ -422,6 +597,27 @@ export function startRebrandJob(
 			422
 		);
 	}
+	// Approval does not outlive the boundary either: a source that sits outside
+	// the configured media roots must never reach the batch manifest. Containment
+	// is checked against the same path the child opens, and only the canonical
+	// realpath is allowed downstream — the raw stored string is never written to
+	// the manifest (a relative path resolves against the child's cwd, and an
+	// absolute path skips symlink canonicalisation).
+	const canonicalSources = new Map<string, string>();
+	const outsideRoots = approved.find((row) => {
+		const candidate = isAbsolute(row.sourcePath) ? row.sourcePath : resolve(root, row.sourcePath);
+		const containment = checkContainment(candidate, mediaRoots.roots);
+		if (!containment.allowed || !containment.canonical) return true;
+		canonicalSources.set(row.sourceSha256, containment.canonical);
+		return false;
+	});
+	if (outsideRoots) {
+		throw new BrandingReviewError(
+			'branding_source_outside_media_roots',
+			`The branding source is outside the media roots: ${outsideRoots.sourcePath}`,
+			422
+		);
+	}
 	const requestKey = rebrandRequestKey(approved);
 	const replay = findReplayableRebrandJob(requestKey);
 	if (replay) return replay;
@@ -434,14 +630,24 @@ export function startRebrandJob(
 	const jobPath = join(dir, 'job.json');
 	const outDir = join(root, `_branded_curated_${id.slice(6)}`);
 	const entries = approved
-		.map((row) => ({
-			source: row.sourcePath,
-			title: row.title,
-			creator: row.artist,
-			handles: row.handle.replace(/^X:\s*/, '') || '@aimvshow',
-			platform: row.platform || 'X',
-			preset: 'music-video'
-		}))
+		.map((row) => {
+			const canonicalSource = canonicalSources.get(row.sourceSha256);
+			if (!canonicalSource) {
+				throw new BrandingReviewError(
+					'branding_source_outside_media_roots',
+					`The branding source has no contained canonical path: ${row.sourcePath}`,
+					422
+				);
+			}
+			return {
+				source: canonicalSource,
+				title: row.title,
+				creator: row.artist,
+				handles: row.handle.replace(/^X:\s*/, '') || '@aimvshow',
+				platform: row.platform || 'X',
+				preset: 'music-video'
+			};
+		})
 		.sort((a, b) => a.source.localeCompare(b.source));
 	writeJsonAtomic(manifestPath, entries);
 	const job: RebrandJob = {
@@ -485,7 +691,16 @@ export function startRebrandJob(
 		});
 	});
 	child.on('exit', (code, signal) => {
-		if (code === 0 && !signal) return;
+		if (code === 0 && !signal) {
+			// A clean child exit is terminal even if the results projection is
+			// unreadable, so a replay cannot leave the durable record 'running'.
+			persistJobOutcome(
+				jobPath,
+				{ status: 'completed', completedAt: new Date().toISOString() },
+				true
+			);
+			return;
+		}
 		persistJobOutcome(
 			jobPath,
 			{
@@ -509,6 +724,7 @@ export function readRebrandJob(id: string): RebrandJob {
 	const jobPath = join(dir, 'job.json');
 	if (!existsSync(jobPath)) throw new Error('branding_job_not_found');
 	const job = JSON.parse(readFileSync(jobPath, 'utf8')) as RebrandJob;
+	const recordedStatus = job.status;
 	const resultsPath = join(dir, 'results.json');
 	if (existsSync(resultsPath)) {
 		try {
@@ -524,8 +740,28 @@ export function readRebrandJob(id: string): RebrandJob {
 			job.completed = completed;
 			job.failed = failed;
 			job.progress = job.itemCount ? Math.min(1, completed / job.itemCount) : 0;
-			job.status = failed === 0 && completed >= job.itemCount ? 'completed' : 'failed';
-			job.completedAt = statSync(resultsPath).mtime.toISOString();
+			if (failed > 0) {
+				// A failure inside an in-flight batch is partial progress, not a
+				// verdict: a single early skip would otherwise mark the job failed
+				// and let findReplayableRebrandJob spawn a second concurrent batch.
+				// Terminal failure requires every item to be accounted for (or a
+				// job.json that is already terminal).
+				if (recordedStatus === 'running' && completed + failed < job.itemCount) {
+					job.status = 'running';
+					delete job.completedAt;
+				} else {
+					job.status = 'failed';
+					job.completedAt = statSync(resultsPath).mtime.toISOString();
+				}
+			} else if (completed >= job.itemCount) {
+				job.status = 'completed';
+				job.completedAt = statSync(resultsPath).mtime.toISOString();
+			} else if (recordedStatus === 'running') {
+				// Partially-written results while the child still runs are progress,
+				// not a verdict. Only a terminal job.json (spawn error/exit) is final.
+				job.status = 'running';
+				delete job.completedAt;
+			}
 		} catch {
 			// Keep the running state; the log remains the evidence while the result is written.
 		}

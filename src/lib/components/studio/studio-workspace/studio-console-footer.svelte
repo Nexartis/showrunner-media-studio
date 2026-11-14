@@ -7,13 +7,29 @@
 		realSpendLocked: boolean | undefined;
 		approvedSpendLabel: string;
 		persistenceMode: StudioPersistenceMode;
+		runtimeStatus: 'checking' | 'online' | 'unavailable';
+		runtimeOrigin: string;
 	}
 
-	let { generationMode, realSpendLocked, approvedSpendLabel, persistenceMode }: Props = $props();
+	let {
+		generationMode,
+		realSpendLocked,
+		approvedSpendLabel,
+		persistenceMode,
+		runtimeStatus,
+		runtimeOrigin
+	}: Props = $props();
 </script>
 
 <footer>
-	<span><i></i> Foundation online · 127.0.0.1:5176</span><span
+	<span
+		><i class:offline={runtimeStatus === 'unavailable'}></i>
+		{runtimeStatus === 'online'
+			? 'Runtime checked'
+			: runtimeStatus === 'checking'
+				? 'Checking runtime'
+				: 'Runtime status unavailable'} · {runtimeOrigin}</span
+	><span
 		>{generationMode === 'live'
 			? realSpendLocked
 				? 'Live mode · spend locked by server configuration'
@@ -34,6 +50,9 @@
 		color: var(--color-text-faint);
 		font-size: 0.6rem;
 		padding: 1.2rem 0.2rem 0;
+	}
+	footer i.offline {
+		background: var(--color-status-warn);
 	}
 	footer i {
 		display: inline-block;

@@ -46,7 +46,8 @@ export interface AuthorityRequirement {
 
 export type AuthorityProtectedResource =
 	| { kind: 'media-output-sha256'; digest: string }
-	| { kind: 'generation-spec-sha256'; digest: string };
+	| { kind: 'generation-spec-sha256'; digest: string }
+	| { kind: 'media-source-sha256'; digest: string };
 
 export interface ServerAuthorityDecisionResolver {
 	resolveDecision(input: {

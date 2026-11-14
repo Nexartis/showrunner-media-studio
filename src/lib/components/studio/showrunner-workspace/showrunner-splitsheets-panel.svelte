@@ -24,10 +24,11 @@
 
 <section class="panel-section">
 	<div class="panel-header-row">
-		<h2 class="panel-heading">Automated W3C did:webvh Compilation Split Sheets</h2>
+		<h2 class="panel-heading">Compilation Split Sheets</h2>
 		<span class="panel-subheading">
-			Allocations are continuously computed from segment duration ratios in the background. The
-			operator never calculates percentages manually.
+			Split allocations for this work. No payout or playout routing is performed by Media Studio.
+			Percentages are computed from segment duration ratios; a creator without a bound DID is shown
+			as unbound, never minted here.
 		</span>
 	</div>
 
@@ -36,7 +37,7 @@
 			<div class="banner-left">
 				<span class="banner-icon">⚖️</span>
 				<div>
-					<h3 class="banner-title">Compilation Pro-Rata Royalty Engine</h3>
+					<h3 class="banner-title">Compilation Split Allocation</h3>
 					<p class="banner-desc">
 						{curatorReservePercent}% Showrunner Curator Reserve · {100 - curatorReservePercent}% {splitMode ===
 						'pro-rata'
@@ -67,7 +68,7 @@
 						<th>Role</th>
 						<th>DID Reference</th>
 						<th>Share Percentage</th>
-						<th>Payout Status</th>
+						<th>Identity evidence</th>
 					</tr>
 				</thead>
 				<tbody>
@@ -86,7 +87,7 @@
 									</span>
 								</td>
 								<td class="mono-time">
-									{alloc.creatorDid || 'Will mint at publishing'}
+									{alloc.creatorDid || 'Creator DID not bound'}
 								</td>
 								<td class="percentage-cell">
 									<div class="percentage-bar-wrapper">
@@ -95,7 +96,11 @@
 									</div>
 								</td>
 								<td>
-									<span class="status-pill green">OCME identity-bound</span>
+									{#if alloc.creatorDid}
+										<span class="status-pill green">Creator DID bound</span>
+									{:else}
+										<span class="status-pill amber">Creator DID not bound</span>
+									{/if}
 								</td>
 							</tr>
 						{/each}
@@ -254,5 +259,10 @@
 	.status-pill.green {
 		background: rgba(16, 185, 129, 0.15);
 		color: var(--color-status-ok);
+	}
+
+	.status-pill.amber {
+		background: var(--color-status-warn-soft);
+		color: var(--color-status-warn);
 	}
 </style>

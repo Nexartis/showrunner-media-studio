@@ -1,21 +1,363 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import process from "node:process";
+import { probeHttpOrigin } from "./attach.ts";
 import {
   createNativeRenderPolicy,
   executeNativeCompilation,
   type NativeRenderRequest,
 } from "./render-bridge.ts";
 
+export type HardwareAcceleration = "videotoolbox" | "software" | "unknown";
+
+export const DESKTOP_SERVICE_ID = "showrunner-media-studio-desktop";
+
+/** How long a resolved studio origin is trusted before it is re-probed. */
+const ORIGIN_RETRY_BACKOFF_MS = 1500;
+
 export interface ServerOptions {
   studioOrigin: string;
   desktopOrigin?: string;
   workspaceRoot?: string;
   fontFile?: string;
+  /**
+   * Encoder capability probe. Omitted means the capability is genuinely
+   * unknown — never inferred from the platform string.
+   */
+  probeHardwareAcceleration?:
+    | (() => Promise<HardwareAcceleration> | HardwareAcceleration)
+    | undefined;
+  /**
+   * Re-resolves the studio origin so a sidecar that starts *after* the desktop
+   * container is still picked up. Called on a backoff, never per request.
+   */
+  resolveStudioOrigin?:
+    | (() => Promise<string | null | undefined> | string | null | undefined)
+    | undefined;
+}
+
+/**
+ * Reports encoder capability by asking FFmpeg itself. A missing/hung binary is
+ * `unknown`: the platform string is not evidence that VideoToolbox exists.
+ */
+export async function probeHardwareAcceleration(
+  ffmpegPath = Deno.env.get("MEDIA_STUDIO_FFMPEG_PATH") ?? "ffmpeg",
+  timeoutMs = 1500,
+): Promise<HardwareAcceleration> {
+  try {
+    const child = new Deno.Command(ffmpegPath, {
+      args: ["-hide_banner", "-encoders"],
+      stdout: "piped",
+      stderr: "null",
+    }).spawn();
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Process already exited.
+      }
+    }, timeoutMs);
+    try {
+      const { code, stdout } = await child.output();
+      if (code !== 0) return "unknown";
+      const encoders = new TextDecoder().decode(stdout);
+      return /\bh264_videotoolbox\b/u.test(encoders) ? "videotoolbox" : "software";
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // Binary absent, not executable, or probe timed out.
+    return "unknown";
+  }
+}
+
+/** Encoder support changes at most with the binary: one probe per process. */
+export function createHardwareAccelerationProbe(
+  probe: () => Promise<HardwareAcceleration> = () => probeHardwareAcceleration(),
+): () => Promise<HardwareAcceleration> {
+  let cached: HardwareAcceleration | null = null;
+  return async () => {
+    if (cached === null) cached = await probe();
+    return cached;
+  };
+}
+
+export interface DesktopInstanceLock {
+  service: string;
+  pid: number;
+  port: number;
+  checkout: string;
+  startedAt: string;
+}
+
+export type DesktopInstanceVerdict =
+  | { status: "acquired" }
+  | { status: "existing"; pid?: number; port: number }
+  | { status: "stale"; pid: number }
+  | { status: "port_in_use"; port: number };
+
+export type ProcessLiveness = "alive" | "dead" | "unknown";
+
+export function desktopLockPath(workspaceRoot: string): string {
+  return join(workspaceRoot, ".ozzydev", "media-studio-desktop.lock.json");
+}
+
+/**
+ * `process.kill(pid, 0)` is liveness only, never a signal delivery. Deno gates
+ * signals behind `--allow-run`, so a restricted allowlist answers `unknown`
+ * (cannot prove death) instead of pretending the holder is dead.
+ */
+export function classifyProcessLiveness(pid: number): ProcessLiveness {
+  if (!Number.isSafeInteger(pid) || pid < 1) return "dead";
+  try {
+    process.kill(pid, 0);
+    return "alive";
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code;
+    if (code === "EPERM") return "alive";
+    if (code === "ESRCH") return "dead";
+    return "unknown";
+  }
+}
+
+export function isProcessAlive(pid: number): boolean {
+  return classifyProcessLiveness(pid) === "alive";
+}
+
+/** Proves the holder is THIS desktop server by its health identity. */
+export async function probeDesktopInstanceHealth(
+  port: number,
+  timeoutMs = 800,
+): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/health`, {
+      signal: controller.signal,
+    });
+    if (!res.ok) return false;
+    const body = await res.json();
+    return body?.service === DESKTOP_SERVICE_ID;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Pure ownership classification: a lock whose pid is still alive is the
+ * existing instance; a dead pid is stale and may be reclaimed.
+ */
+export function classifyDesktopInstance(
+  lock: Partial<DesktopInstanceLock> | null,
+  port: number,
+  isAlive: (pid: number) => boolean = isProcessAlive,
+): DesktopInstanceVerdict {
+  if (!lock || !Number.isSafeInteger(lock.pid) || (lock.pid ?? 0) < 1) {
+    return { status: "acquired" };
+  }
+  const pid = lock.pid as number;
+  if (!isAlive(pid)) return { status: "stale", pid };
+  return { status: "existing", pid, port: lock.port ?? port };
+}
+
+export async function probePortInUse(
+  port: number,
+  hostname = "127.0.0.1",
+  timeoutMs = 400,
+): Promise<boolean> {
+  const pending = Deno.connect({ hostname, port, transport: "tcp" });
+  const timeout = new Promise<null>((resolve) =>
+    setTimeout(() => resolve(null), timeoutMs)
+  );
+  try {
+    const connection = await Promise.race([pending, timeout]);
+    if (!connection) {
+      pending.then((conn) => {
+        try {
+          conn.close();
+        } catch {
+          // Already gone.
+        }
+      }).catch(() => {});
+      return false;
+    }
+    connection.close();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readDesktopLock(
+  lockPath: string,
+): Promise<Partial<DesktopInstanceLock> | null> {
+  try {
+    return JSON.parse(await Deno.readTextFile(lockPath));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Claims the single-instance lock before `Deno.serve`. Ownership is proven by
+ * the holder's `/health` identity first (a pid alone is not proof, and Deno
+ * cannot always signal it); a live pid + a held port is the fallback. A proven
+ * holder is reported so the second launch exits cleanly instead of dying on
+ * `AddrInUse`.
+ */
+export async function acquireDesktopInstanceLock(options: {
+  lockPath: string;
+  port: number;
+  checkout: string;
+  pid?: number;
+  isAlive?: (pid: number) => boolean;
+  liveness?: (pid: number) => ProcessLiveness;
+  portInUse?: (port: number) => Promise<boolean>;
+  instanceResponding?: (port: number) => Promise<boolean>;
+}): Promise<DesktopInstanceVerdict> {
+  const lock = await readDesktopLock(options.lockPath);
+  const portInUse = options.portInUse ?? probePortInUse;
+  const instanceResponding = options.instanceResponding ??
+    probeDesktopInstanceHealth;
+  const livenessOf = options.liveness ??
+    (options.isAlive
+      ? (pid: number) => (options.isAlive!(pid) ? "alive" : "dead")
+      : classifyProcessLiveness);
+
+  const healthPort = Number.isSafeInteger(lock?.port) && (lock?.port ?? 0) > 0
+    ? (lock!.port as number)
+    : options.port;
+  const identityConfirmed = await instanceResponding(healthPort);
+  if (identityConfirmed) {
+    return { status: "existing", pid: lock?.pid, port: healthPort };
+  }
+
+  if (lock && Number.isSafeInteger(lock.pid) && (lock.pid as number) > 0) {
+    const holderPid = lock.pid as number;
+    const state = livenessOf(holderPid);
+    const holderPortHeld = healthPort === options.port
+      ? await portInUse(options.port)
+      : await portInUse(healthPort);
+    if (state === "alive" && holderPortHeld) {
+      return { status: "existing", pid: holderPid, port: healthPort };
+    }
+    if (state === "unknown" && holderPortHeld) {
+      // Cannot prove the holder is dead: never steal its port.
+      return { status: "port_in_use", port: options.port };
+    }
+    await Deno.remove(options.lockPath).catch(() => {});
+  }
+
+  if (await portInUse(options.port)) {
+    return { status: "port_in_use", port: options.port };
+  }
+  const state: DesktopInstanceLock = {
+    service: DESKTOP_SERVICE_ID,
+    pid: options.pid ?? process.pid,
+    port: options.port,
+    checkout: options.checkout,
+    startedAt: new Date().toISOString(),
+  };
+  const dir = dirname(options.lockPath);
+  await Deno.mkdir(dir, { recursive: true, mode: 0o700 });
+  const temp = `${options.lockPath}.${state.pid}.tmp`;
+  await Deno.writeTextFile(temp, `${JSON.stringify(state, null, 2)}\n`, {
+    mode: 0o600,
+  });
+  await Deno.rename(temp, options.lockPath);
+  return { status: "acquired" };
+}
+
+/** Removes the lock only when this process is recorded as its owner. */
+export async function releaseDesktopInstanceLock(
+  lockPath: string,
+  pid: number = process.pid,
+): Promise<boolean> {
+  const lock = await readDesktopLock(lockPath);
+  if (!lock || lock.pid !== pid) return false;
+  await Deno.remove(lockPath).catch(() => {});
+  return true;
+}
+
+/** Best-effort: bring an already-running desktop window back to the front. */
+export async function focusExistingDesktopWindow(
+  appName = "Showrunner Media Studio",
+): Promise<boolean> {
+  if (Deno.build.os !== "darwin") return false;
+  try {
+    const { code } = await new Deno.Command("osascript", {
+      args: ["-e", `tell application "${appName}" to activate`],
+      stdout: "null",
+      stderr: "null",
+    }).output();
+    return code === 0;
+  } catch {
+    return false;
+  }
 }
 
 function isLoopback(hostname: string): boolean {
   const h = hostname.toLowerCase();
   return h === "127.0.0.1" || h === "localhost" || h === "[::1]";
+}
+
+export type DesktopOriginErrorClass =
+  | "desktop_studio_origin_invalid"
+  | "desktop_studio_origin_not_loopback"
+  | "desktop_studio_origin_port_invalid";
+
+/** A classified refusal of a studio/proxy origin that is not the local studio. */
+export class DesktopOriginError extends Error {
+  constructor(
+    readonly errorClass: DesktopOriginErrorClass,
+    message: string,
+  ) {
+    super(message);
+    this.name = "DesktopOriginError";
+  }
+}
+
+function effectivePort(origin: URL): string {
+  return origin.port || (origin.protocol === "https:" ? "443" : "80");
+}
+
+/**
+ * The desktop proxy forwards to the local Studio only. `MEDIA_STUDIO_ORIGIN`
+ * (and every re-resolved candidate) must therefore be an http(s) loopback
+ * origin on the studio port — never an off-box host and never the desktop's own
+ * port.
+ */
+function parseStudioOrigin(value: string, expectedPort?: string): URL {
+  let origin: URL;
+  try {
+    origin = new URL(value);
+  } catch {
+    throw new DesktopOriginError(
+      "desktop_studio_origin_invalid",
+      `Studio origin is not a valid URL: ${value}`,
+    );
+  }
+  if (origin.protocol !== "http:" && origin.protocol !== "https:") {
+    throw new DesktopOriginError(
+      "desktop_studio_origin_invalid",
+      `Studio origin must use http or https: ${value}`,
+    );
+  }
+  if (!isLoopback(origin.hostname)) {
+    throw new DesktopOriginError(
+      "desktop_studio_origin_not_loopback",
+      `Studio origin must stay on loopback: ${value}`,
+    );
+  }
+  if (expectedPort && effectivePort(origin) !== expectedPort) {
+    throw new DesktopOriginError(
+      "desktop_studio_origin_port_invalid",
+      `Studio origin must stay on port ${expectedPort}: ${value}`,
+    );
+  }
+  return origin;
 }
 
 function loopbackOriginForPort(
@@ -33,17 +375,93 @@ function loopbackOriginForPort(
 export function createDesktopHandler(
   options: ServerOptions,
 ): (req: Request) => Promise<Response> {
-  const studioOrigin = new URL(options.studioOrigin).origin;
+  // Mutable: the studio may start after the desktop container, so the origin
+  // is re-resolved on a backoff instead of being frozen at boot. Both the
+  // configured origin and every re-resolved candidate are validated: loopback
+  // only, on the studio port.
+  const configuredStudioOrigin = parseStudioOrigin(options.studioOrigin);
+  const studioPort = effectivePort(configuredStudioOrigin);
+  let studioOrigin = configuredStudioOrigin.origin;
   const desktopOrigin = new URL(
     options.desktopOrigin ?? "http://127.0.0.1:5180",
   );
   const desktopPort = desktopOrigin.port;
+  if (studioOrigin === desktopOrigin.origin) {
+    throw new DesktopOriginError(
+      "desktop_studio_origin_port_invalid",
+      `Studio origin must not target the desktop port: ${studioOrigin}`,
+    );
+  }
+  const probeAcceleration = options.probeHardwareAcceleration;
+  let lastResolveAt = 0;
+  let resolutionInFlight: Promise<void> | null = null;
+  let originRefusal: DesktopOriginError | null = null;
+
+  const refreshStudioOrigin = (force = false): Promise<void> => {
+    const resolver = options.resolveStudioOrigin;
+    if (!resolver) return Promise.resolve();
+    const now = Date.now();
+    if (!force && now - lastResolveAt < ORIGIN_RETRY_BACKOFF_MS) {
+      return resolutionInFlight ?? Promise.resolve();
+    }
+    if (resolutionInFlight) return resolutionInFlight;
+    lastResolveAt = now;
+    resolutionInFlight = (async () => {
+      try {
+        let next: string | null | undefined;
+        try {
+          next = await resolver();
+        } catch {
+          // Keep the last known origin; readiness stays false.
+          return;
+        }
+        if (!next) return;
+        try {
+          studioOrigin = parseStudioOrigin(next, studioPort).origin;
+          originRefusal = null;
+        } catch (error) {
+          // A non-loopback / wrong-port candidate is refused: never adopt it,
+          // and surface the classified refusal on the status surfaces.
+          if (error instanceof DesktopOriginError) originRefusal = error;
+        }
+      } finally {
+        resolutionInFlight = null;
+      }
+    })();
+    return resolutionInFlight;
+  };
+
+  const jsonResponse = (
+    body: unknown,
+    status: number,
+    originHeader: string | null,
+  ): Response => {
+    const headers = new Headers({
+      "content-type": "application/json",
+      "cache-control": "no-store",
+    });
+    if (originHeader) {
+      headers.set("access-control-allow-origin", originHeader);
+    }
+    return new Response(JSON.stringify(body), { status, headers });
+  };
 
   return async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
 
-    // Host header verification for DNS rebinding protection
+    // Host header verification for DNS rebinding protection. HTTP/1.x always
+    // carries Host; a request without one cannot prove it reached loopback and
+    // would otherwise skip this guard entirely. HTTP/2 authority is surfaced
+    // as the host header by the runtime, but honour an explicit 2.x version
+    // where the runtime exposes it.
     const hostHeader = req.headers.get("host");
+    if (!hostHeader) {
+      const httpVersion = (req as Request & { httpVersion?: string })
+        .httpVersion;
+      if (httpVersion?.startsWith("2") !== true) {
+        return new Response("Missing host header", { status: 403 });
+      }
+    }
     if (hostHeader) {
       let requestedHost: URL;
       try {
@@ -88,22 +506,62 @@ export function createDesktopHandler(
       });
     }
 
-    // 1. Health Probe
+    // 1. Health Probe — capability is proven by the encoder probe, never the
+    // platform string. No probe configured means `unknown`, not "enabled".
     if (url.pathname === "/health") {
-      const headers = new Headers({ "content-type": "application/json" });
-      if (originHeader) {
-        headers.set("access-control-allow-origin", originHeader);
+      let acceleration: HardwareAcceleration = "unknown";
+      if (probeAcceleration) {
+        try {
+          acceleration = await probeAcceleration();
+        } catch {
+          acceleration = "unknown";
+        }
       }
-      return new Response(
-        JSON.stringify({
+      return jsonResponse(
+        {
           ok: true,
-          service: "showrunner-media-studio-desktop",
+          service: DESKTOP_SERVICE_ID,
           platform: Deno.build.os,
           arch: Deno.build.arch,
-          videotoolbox_accelerated: Deno.build.os === "darwin",
-          targetOrigin: options.studioOrigin,
-        }),
-        { headers },
+          hardwareAcceleration: acceleration,
+          videotoolbox_accelerated: acceleration === "videotoolbox",
+          targetOrigin: studioOrigin,
+          ...(originRefusal
+            ? {
+              originRefusal: {
+                errorClass: originRefusal.errorClass,
+                message: originRefusal.message,
+              },
+            }
+            : {}),
+        },
+        200,
+        originHeader,
+      );
+    }
+
+    // 1b. Studio readiness — the launchpad polls this instead of probing its
+    // own 200 response, which is what caused the infinite reload loop.
+    if (url.pathname === "/__desktop/studio-status") {
+      await refreshStudioOrigin();
+      const ready = await probeHttpOrigin(studioOrigin, 1200);
+      return jsonResponse(
+        {
+          ok: true,
+          service: DESKTOP_SERVICE_ID,
+          ready,
+          targetOrigin: studioOrigin,
+          ...(originRefusal
+            ? {
+              originRefusal: {
+                errorClass: originRefusal.errorClass,
+                message: originRefusal.message,
+              },
+            }
+            : {}),
+        },
+        200,
+        originHeader,
       );
     }
 
@@ -148,7 +606,7 @@ export function createDesktopHandler(
             parsed.protocol === "showrunner:" || parsed.protocol === "aimvs:"
           ) {
             const station = parsed.host || parsed.pathname.replace(/^\//, "");
-            const redirectUrl = new URL(options.studioOrigin);
+            const redirectUrl = new URL(studioOrigin);
             if (station) {
               redirectUrl.searchParams.set("station", station);
             }
@@ -161,7 +619,7 @@ export function createDesktopHandler(
           // ignore parse error
         }
       }
-      return Response.redirect(options.studioOrigin, 302);
+      return Response.redirect(studioOrigin, 302);
     }
 
     // 2c. Static Assets direct service when workspaceRoot is available
@@ -195,7 +653,10 @@ export function createDesktopHandler(
     if (url.pathname.startsWith("//") || url.pathname.includes("\\")) {
       return new Response("Invalid request path", { status: 400 });
     }
-    const originUrl = new URL(options.studioOrigin);
+    // Pick up a sidecar that started after boot (backoff-gated, never a
+    // per-request probe storm).
+    await refreshStudioOrigin();
+    const originUrl = new URL(studioOrigin);
     const targetUrl = new URL(originUrl.origin);
     targetUrl.pathname = url.pathname;
     targetUrl.search = url.search;
@@ -234,12 +695,12 @@ export function createDesktopHandler(
       upstream.onclose = upstream.onerror = () => close(socket);
       return response;
     }
-    try {
+    const buildProxyResponse = async (target: URL): Promise<Response> => {
       const headers = new Headers(req.headers);
       headers.set("x-forwarded-host", url.host);
       headers.set("x-forwarded-proto", url.protocol.replace(":", ""));
 
-      const proxyReq = new Request(targetUrl.toString(), {
+      const proxyReq = new Request(target.toString(), {
         method: req.method,
         headers,
         body: (req.method === "GET" || req.method === "HEAD")
@@ -260,27 +721,50 @@ export function createDesktopHandler(
         statusText: proxyRes.statusText,
         headers: resHeaders,
       });
+    };
+
+    try {
+      return await buildProxyResponse(targetUrl);
     } catch {
+      // The sidecar may have started since the last resolution: re-resolve
+      // immediately and retry once. Only bodyless requests can be replayed.
+      if (req.method === "GET" || req.method === "HEAD") {
+        await refreshStudioOrigin(true);
+        if (studioOrigin !== originUrl.origin) {
+          try {
+            const retryUrl = new URL(studioOrigin);
+            retryUrl.pathname = url.pathname;
+            retryUrl.search = url.search;
+            return await buildProxyResponse(retryUrl);
+          } catch {
+            // Fall through to the launchpad.
+          }
+        }
+      }
+
       // Fallback: If API call, return structured JSON
       if (url.pathname.startsWith("/api/")) {
         return new Response(
           JSON.stringify({
             ok: false,
             error: "studio_backend_offline",
-            targetOrigin: options.studioOrigin,
+            targetOrigin: studioOrigin,
             message: "Media Studio backend is offline or starting up.",
           }),
           { status: 503, headers: { "content-type": "application/json" } },
         );
       }
 
-      // Branded Launchpad HTML with automatic reconnection polling
+      // Branded launchpad. It marks itself as a fallback and reloads ONLY when
+      // /__desktop/studio-status reports the upstream studio is actually
+      // ready — never on its own 200. Polling backs off and then stays slow.
       return new Response(
         `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Showrunner Media Studio · Connecting...</title>
+  <meta name="showrunner-launchpad" content="waiting-for-studio" />
+  <title>Showrunner Media Studio · Waiting for studio</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #09090b; color: #f4f4f5; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
     .card { background: #121018; border: 1px solid #27272a; border-radius: 16px; padding: 40px; max-width: 520px; text-align: center; box-shadow: 0 20px 50px rgba(0,0,0,0.7); }
@@ -298,47 +782,64 @@ export function createDesktopHandler(
     .btn:hover { background: #7c3aed; }
   </style>
 </head>
-<body>
+<body data-showrunner-launchpad="waiting-for-studio">
   <div class="card">
     <div class="logo">
       <img src="/assets/channel-logo.png" alt="Showrunner" onerror="this.style.display='none'" />
     </div>
     <h1>SHOWRUNNER MEDIA STUDIO</h1>
     <div class="sub">The AI Music Video Show · Desktop Workstation</div>
-    <p>Desktop container is active. Connecting to the broadcast runtime at <code>${options.studioOrigin}</code>...</p>
+    <p>Desktop container is active. Waiting for studio at <code>${studioOrigin}</code>.</p>
     <p>To start the local workstation, run:<br><code>pnpm run sidecar:start</code> or <code>pnpm run dev</code></p>
     <div class="status">
       <span class="dot"></span>
-      <span id="status-text">Attempting auto-reconnection...</span>
+      <span id="status-text">Waiting for studio to start...</span>
     </div>
     <div class="actions">
       <a href="javascript:location.reload()" class="btn">↻ Refresh Now</a>
     </div>
   </div>
   <script>
-    async function checkBackend() {
-      try {
-        const res = await fetch('/health', { cache: 'no-cache' });
-        if (res.ok) {
-          const data = await res.json();
-          const probe = await fetch('/', { method: 'HEAD', cache: 'no-cache' });
-          if (probe.status < 500) {
-            const st = document.getElementById('status-text');
-            if (st) st.textContent = 'Connected! Reloading...';
-            location.reload();
-            return;
+    (function () {
+      var SLOW_AFTER = 12;
+      var attempts = 0;
+      var statusEl = document.getElementById('status-text');
+      function setStatus(text) { if (statusEl) statusEl.textContent = text; }
+      async function poll() {
+        try {
+          var res = await fetch('/__desktop/studio-status', { cache: 'no-cache' });
+          if (res.ok) {
+            var data = await res.json();
+            if (data.ready === true) {
+              setStatus('Studio is up. Reloading...');
+              location.reload();
+              return;
+            }
+            if (data.targetOrigin) {
+              setStatus(attempts < SLOW_AFTER
+                ? 'Waiting for studio at ' + data.targetOrigin + ' (attempt ' + (attempts + 1) + ')...'
+                : 'Still waiting for studio at ' + data.targetOrigin + '. Start it with pnpm run sidecar:start, then refresh.');
+            }
           }
-        }
-      } catch {}
-      setTimeout(checkBackend, 1200);
-    }
-    setTimeout(checkBackend, 1000);
+        } catch (err) {}
+        attempts += 1;
+        var delay = attempts < SLOW_AFTER
+          ? Math.min(1000 * Math.pow(1.4, attempts), 9000)
+          : 15000;
+        setTimeout(poll, delay);
+      }
+      setTimeout(poll, 800);
+    })();
   </script>
 </body>
 </html>`,
         {
           status: 200,
-          headers: { "content-type": "text/html; charset=utf-8" },
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "no-store",
+            "x-showrunner-launchpad": "waiting-for-studio",
+          },
         },
       );
     }

@@ -7,7 +7,7 @@
 		artifactUri?: string;
 		outputPath?: string;
 		sha256: string;
-		encoder: string;
+		encoder?: string;
 	}
 
 	interface Props {
@@ -21,6 +21,9 @@
 
 	let { isRendering, renderStage, renderProgress, renderResult, renderError, onCopyPath }: Props =
 		$props();
+
+	const artifactRef = $derived(renderResult?.artifactUri ?? renderResult?.outputPath ?? '');
+	const artifactName = $derived(artifactRef.split(/[\\/]/u).filter(Boolean).at(-1) ?? artifactRef);
 </script>
 
 <!-- Render Live Progress Banner -->
@@ -33,17 +36,17 @@
 			<span>{renderStage}</span>
 			{#if renderResult?.ok}
 				<span class="mono-badge"
-					>{renderResult.sha256.slice(0, 16)}... ({renderResult.encoder})</span
+					>{renderResult.sha256.slice(0, 16)}...{renderResult.encoder
+						? ` (${renderResult.encoder})`
+						: ''}</span
 				>
 			{/if}
 		</div>
 		{#if renderResult?.ok}
 			<div class="render-completed-actions">
-				{#if renderResult.artifactUri ?? renderResult.outputPath}
-					<span class="output-file-tag"
-						>📁 {renderResult.artifactUri ?? renderResult.outputPath}</span
-					>
-					<Button size="sm" variant="primary" onclick={onCopyPath}>📋 Copy Artifact URI</Button>
+				{#if artifactRef}
+					<span class="output-file-tag" title={artifactRef}>📁 {artifactName}</span>
+					<Button size="sm" variant="primary" onclick={onCopyPath}>📋 Copy artifact path</Button>
 				{:else}
 					<span class="output-file-tag">Artifact URI unavailable for this render.</span>
 				{/if}

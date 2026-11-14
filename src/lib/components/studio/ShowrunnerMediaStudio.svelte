@@ -1,17 +1,10 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
-<script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
-	import { pushState, replaceState } from '$app/navigation';
-	import { resolve } from '$app/paths';
-	import CompilationWorkspace from './CompilationWorkspace.svelte';
-	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
-	import StudioWorkspace from './StudioWorkspace.svelte';
-	import ReviewQueue from './ReviewQueue.svelte';
-	import BrandingReview from './BrandingReview.svelte';
-	import HomeDashboard from './HomeDashboard.svelte';
-	import CommandPalette from './CommandPalette.svelte';
-	import ShowrunnerSettings from './ShowrunnerSettings.svelte';
-
+<script module lang="ts">
+	/**
+	 * The station registry — the single source of truth for order, labels,
+	 * hotkeys and the Alt+N mapping. The nav, the keyboard handler, the
+	 * deep-link validator and other operator surfaces (HomeDashboard) read it.
+	 */
 	export type ShowrunnerStation =
 		| 'home'
 		| 'command'
@@ -23,26 +16,14 @@
 		| 'review'
 		| 'settings';
 
-	interface Props {
-		initialStation?: ShowrunnerStation;
-	}
-
-	const DEFAULT_STATION: ShowrunnerStation = 'home';
-	let { initialStation = DEFAULT_STATION }: Props = $props();
-
-	interface StationDef {
+	export interface ShowrunnerStationDef {
 		id: ShowrunnerStation;
 		label: string;
 		title: string;
 		hotkey: string;
 	}
 
-	/**
-	 * The station registry — the single source of truth for order, labels,
-	 * hotkeys and the Alt+N mapping. The nav, the keyboard handler and the
-	 * deep-link validator all read this; adding a station is one row.
-	 */
-	const STATIONS: StationDef[] = [
+	export const STATIONS: ShowrunnerStationDef[] = [
 		{
 			id: 'home',
 			label: 'Home',
@@ -70,7 +51,7 @@
 		{
 			id: 'downloads',
 			label: 'Downloads',
-			title: 'Durable Download Queue & Metadata Packages',
+			title: 'Download Queue (Showrunner transfer not configured)',
 			hotkey: 'Alt+5'
 		},
 		{
@@ -98,30 +79,85 @@
 			hotkey: 'Alt+9'
 		}
 	];
-	const STATION_BY_HOTKEY = new Map<string, ShowrunnerStation>(
-		STATIONS.map((station) => [station.hotkey.replace(/^Alt\+/, '').toLowerCase(), station.id])
+
+	/** KeyboardEvent.code → station. Option+digit yields ¡™£… on macOS, so the
+	 * physical code is the only reliable selector. Numpad codes are accepted. */
+	export const STATION_BY_CODE = new Map<string, ShowrunnerStation>(
+		STATIONS.flatMap((station) => {
+			const digit = station.hotkey.replace(/^Alt\+/, '');
+			return [
+				[`Digit${digit}`, station.id] as [string, ShowrunnerStation],
+				[`Numpad${digit}`, station.id] as [string, ShowrunnerStation]
+			];
+		})
 	);
 
-	function isValidStation(value: string): value is ShowrunnerStation {
+	export function isShowrunnerStation(value: string): value is ShowrunnerStation {
 		return STATIONS.some((station) => station.id === value);
 	}
+
+	export const SHOWRUNNER_TAB_IDS = [
+		'submissions',
+		'downloads',
+		'ingest',
+		'team',
+		'splitsheets'
+	] as const;
+	export type ShowrunnerTabId = (typeof SHOWRUNNER_TAB_IDS)[number];
+	export function isShowrunnerTab(value: string): value is ShowrunnerTabId {
+		return (SHOWRUNNER_TAB_IDS as readonly string[]).includes(value);
+	}
+</script>
+
+<script lang="ts">
+	import { onDestroy, onMount } from 'svelte';
+	import { pushState } from '$app/navigation';
+	import { resolve } from '$app/paths';
+	import CompilationWorkspace from './CompilationWorkspace.svelte';
+	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
+	import StudioWorkspace from './StudioWorkspace.svelte';
+	import ReviewQueue from './ReviewQueue.svelte';
+	import BrandingReview from './BrandingReview.svelte';
+	import HomeDashboard from './HomeDashboard.svelte';
+	import CommandPalette from './CommandPalette.svelte';
+	import ShowrunnerSettings from './ShowrunnerSettings.svelte';
+
+	interface Props {
+		initialStation?: ShowrunnerStation;
+	}
+
+	const DEFAULT_STATION: ShowrunnerStation = 'home';
+	let { initialStation = DEFAULT_STATION }: Props = $props();
 
 	let currentStation = $state<ShowrunnerStation>(DEFAULT_STATION);
 	let paletteOpen = $state(false);
 	let compilationDraftState = $state({ dirty: false, busy: false });
+	let brandingDraftState = $state({ dirty: false, busy: false });
 	let stationNotice = $state('');
 	let admittedUrl = '';
 	function admitStation(station: ShowrunnerStation): boolean {
-		if (currentStation !== 'compilation' || station === 'compilation') return true;
-		if (compilationDraftState.busy) {
-			stationNotice = 'Wait for the draft operation to finish before changing stations.';
+		if (currentStation === station) return true;
+		const leavingCompilation = currentStation === 'compilation';
+		const leavingBranding = currentStation === 'branding';
+		if (!leavingCompilation && !leavingBranding) return true;
+		const draftState = leavingCompilation ? compilationDraftState : brandingDraftState;
+		if (draftState.busy) {
+			stationNotice = 'Wait for the current operation to finish before changing stations.';
 			return false;
 		}
-		if (compilationDraftState.dirty && !window.confirm('Leave with unsaved draft edits?')) {
-			stationNotice = 'Stayed on the compilation. Your unsaved edits are preserved.';
+		if (
+			draftState.dirty &&
+			!window.confirm(
+				leavingCompilation ? 'Leave with unsaved draft edits?' : 'Leave with unsaved label edits?'
+			)
+		) {
+			stationNotice = leavingCompilation
+				? 'Stayed on the compilation. Your unsaved edits are preserved.'
+				: 'Stayed on the label review. Your unsaved edits are preserved.';
 			return false;
 		}
-		compilationDraftState = { dirty: false, busy: false };
+		if (leavingCompilation) compilationDraftState = { dirty: false, busy: false };
+		if (leavingBranding) brandingDraftState = { dirty: false, busy: false };
 		stationNotice = '';
 		return true;
 	}
@@ -202,14 +238,14 @@
 		if (typeof window === 'undefined') return null;
 		const params = new URLSearchParams(window.location.search);
 		const stationParam = params.get('station');
-		if (stationParam && isValidStation(stationParam)) return stationParam;
+		if (stationParam && isShowrunnerStation(stationParam)) return stationParam;
 		const protocolTarget = params.get('url') || params.get('protocol') || params.get('uri');
 		if (protocolTarget) {
 			try {
 				const parsed = new URL(protocolTarget);
 				if (parsed.protocol === 'showrunner:' || parsed.protocol === 'aimvs:') {
 					const targetStation = parsed.host || parsed.pathname.replace(/^\//, '');
-					if (targetStation && isValidStation(targetStation)) return targetStation;
+					if (targetStation && isShowrunnerStation(targetStation)) return targetStation;
 				}
 			} catch {
 				// invalid URL target
@@ -218,35 +254,63 @@
 		return null;
 	}
 
+	/** Remove station/deep-link params that no longer describe a real door. */
+	function cleanStationUrl(): string {
+		const url = new URL(window.location.href);
+		for (const key of ['station', 'url', 'protocol', 'uri']) url.searchParams.delete(key);
+		return resolve(`/${url.search}` as '/');
+	}
+
+	/**
+	 * URL cleanup must not abort mount. A native replace is the safe primitive
+	 * here: the target is a dynamic path with query params, which typed SvelteKit
+	 * route resolution cannot express, and the invalid station is not a router
+	 * destination we ever want to reload.
+	 */
+	function replaceUrlSafely(path: string): void {
+		window.setTimeout(() => {
+			window.history.replaceState(null, '', path);
+		}, 0);
+	}
+
+	function stationLabel(station: ShowrunnerStation): string {
+		return STATIONS.find((entry) => entry.id === station)?.label ?? 'Home';
+	}
+
 	function syncFromUrl(): void {
+		const params = new URLSearchParams(window.location.search);
+		const rawStation = params.get('station');
 		const fromUrl = readStationFromUrl();
-		const rawStation =
-			typeof window !== 'undefined'
-				? new URLSearchParams(window.location.search).get('station')
-				: null;
-		if (rawStation && !isValidStation(rawStation)) {
-			stationNotice = `Unknown station “${rawStation}”. Showing Home.`;
-		}
+		const unknownStation = rawStation && !isShowrunnerStation(rawStation) ? rawStation : null;
+		if (unknownStation) replaceUrlSafely(cleanStationUrl());
 		const requested =
 			fromUrl ??
-			(typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('project')
+			(params.has('project')
 				? 'studio'
-				: initialStation);
+				: unknownStation
+					? DEFAULT_STATION
+					: isShowrunnerStation(initialStation)
+						? initialStation
+						: DEFAULT_STATION);
 		if (!admitStation(requested)) {
-			if (admittedUrl) replaceState(resolve(`/${admittedUrl}` as '/'), {});
+			if (admittedUrl) replaceUrlSafely(resolve(`/${admittedUrl}` as '/'));
 			return;
 		}
 		if (fromUrl) {
 			currentStation = fromUrl;
-		} else if (
-			typeof window !== 'undefined' &&
-			new URLSearchParams(window.location.search).has('project')
-		) {
+		} else if (params.has('project')) {
 			currentStation = 'studio';
+		} else if (unknownStation) {
+			currentStation = DEFAULT_STATION;
 		} else {
-			currentStation = isValidStation(initialStation) ? initialStation : DEFAULT_STATION;
+			currentStation = isShowrunnerStation(initialStation) ? initialStation : DEFAULT_STATION;
 		}
-		if (typeof window !== 'undefined') admittedUrl = window.location.search;
+		if (unknownStation) {
+			stationNotice = `Unknown station “${unknownStation}”. Showing ${stationLabel(currentStation)}.`;
+		} else {
+			stationNotice = '';
+		}
+		if (typeof window !== 'undefined') admittedUrl = unknownStation ? '' : window.location.search;
 	}
 
 	function handleGlobalKeys(event: KeyboardEvent): void {
@@ -268,7 +332,9 @@
 		// Station switching is Alt-only and must not fire while another
 		// modifier is engaged (⌘/Ctrl+digit belongs to the host OS/browser).
 		if (!event.altKey || event.ctrlKey || event.metaKey) return;
-		const station = STATION_BY_HOTKEY.get(event.key.toLowerCase());
+		// Use the physical key code: macOS Option+digit produces ¡™£… as
+		// event.key, so key lookup silently never matches.
+		const station = STATION_BY_CODE.get(event.code);
 		if (station) {
 			event.preventDefault();
 			setStation(station);
@@ -278,6 +344,10 @@
 	let healthAbort: AbortController | undefined;
 
 	onMount(() => {
+		// Test sentinel: a full document reload increments this counter. SPA
+		// station/tab changes must leave it untouched (no-full-reload invariant).
+		const bootWindow = window as Window & { __studioBoots?: number };
+		bootWindow.__studioBoots = (bootWindow.__studioBoots ?? 0) + 1;
 		syncFromUrl();
 		window.addEventListener('popstate', syncFromUrl);
 		window.addEventListener('keydown', handleGlobalKeys);
@@ -293,17 +363,52 @@
 		healthAbort?.abort();
 	});
 
+	function activeProjectId(): string | undefined {
+		if (typeof window === 'undefined') return undefined;
+		const params = new URLSearchParams(window.location.search);
+		return params.get('projectId') ?? params.get('project') ?? undefined;
+	}
+
 	/**
 	 * Station changes push a real history entry so the operator's back/forward
 	 * gestures walk the stations they actually visited. Deep-link extras (a
 	 * project + final-review intent) ride the same SPA history entry so the
 	 * station swap never reloads the document.
 	 */
+	const STATION_ALIASES: Record<
+		string,
+		{ station: ShowrunnerStation; tab?: string; label: string }
+	> = {
+		splitsheets: { station: 'command', tab: 'splitsheets', label: 'Split Sheets tab' },
+		team: { station: 'command', tab: 'team', label: 'Team tab' }
+	};
+
 	function setStation(
 		station: ShowrunnerStation,
-		options: { projectId?: string; finalReview?: boolean } = {}
+		options: {
+			projectId?: string;
+			finalReview?: boolean;
+			tab?: string;
+		} = {}
 	): void {
+		// Runtime-validate: another surface (agent action, legacy link) can emit
+		// a tab name that is not a station. Map legacy doors, otherwise fall back
+		// to Command with a visible notice instead of a blank viewport.
+		let fallbackNotice = '';
+		const rawStation = station as string;
+		if (!isShowrunnerStation(rawStation)) {
+			const alias = STATION_ALIASES[rawStation];
+			if (alias) {
+				station = alias.station;
+				options = { ...options, tab: alias.tab };
+				fallbackNotice = `“${rawStation}” is a tab, not a station. Showing Command → ${alias.label}.`;
+			} else {
+				station = 'command';
+				fallbackNotice = `Unknown station “${rawStation}”. Showing Command.`;
+			}
+		}
 		if (!admitStation(station)) return;
+		stationNotice = fallbackNotice;
 		currentStation = station;
 		if (typeof window === 'undefined') return;
 		const url = new URL(window.location.href);
@@ -312,8 +417,16 @@
 		} else {
 			url.searchParams.set('station', station);
 		}
+		// Downloads and Intake are real stations that map to one workspace tab.
+		// A validated tab override (agent / palette) is honoured on Command.
+		if (station === 'downloads') url.searchParams.set('tab', 'downloads');
+		else if (station === 'intake') url.searchParams.set('tab', 'ingest');
+		else if (station === 'command' && options.tab && isShowrunnerTab(options.tab))
+			url.searchParams.set('tab', options.tab);
+		else url.searchParams.delete('tab');
 		if (options.projectId) url.searchParams.set('projectId', options.projectId);
 		if (options.finalReview) url.searchParams.set('finalReview', '1');
+		else url.searchParams.delete('finalReview');
 		pushState(resolve(`/${url.search}` as '/'), { station });
 		admittedUrl = url.search;
 	}
@@ -394,8 +507,13 @@
 	<CommandPalette
 		open={paletteOpen}
 		onClose={() => (paletteOpen = false)}
-		onSelect={(id) => {
-			if (isValidStation(id)) setStation(id);
+		onNavigate={(intent) => {
+			const station = isShowrunnerStation(intent.station) ? intent.station : 'command';
+			setStation(station, {
+				finalReview: intent.finalReview,
+				projectId: intent.finalReview ? activeProjectId() : intent.projectId,
+				tab: intent.tab
+			});
 		}}
 	/>
 
@@ -414,7 +532,7 @@
 		{:else if currentStation === 'compilation'}
 			<CompilationWorkspace
 				onDraftStateChange={(state) => (compilationDraftState = state)}
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
 				embedded={true}
 			/>
 		{:else if currentStation === 'studio'}
@@ -427,6 +545,7 @@
 			/>
 		{:else if currentStation === 'branding'}
 			<BrandingReview
+				onDraftStateChange={(state) => (brandingDraftState = state)}
 				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
 				embedded={true}
 			/>

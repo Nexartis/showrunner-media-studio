@@ -33,6 +33,7 @@ export type GenerationFailureClass =
 	| 'reference_asset_unavailable'
 	| 'live_spend_ceiling_zero'
 	| 'approved_spend_invalid'
+	| 'generation_cost_exceeds_approval'
 	| 'provider_call_already_started'
 	| 'provider_submission_unknown'
 	| 'provider_submission_rejected'

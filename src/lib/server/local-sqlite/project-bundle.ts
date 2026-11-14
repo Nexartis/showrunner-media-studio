@@ -30,6 +30,7 @@ export interface LocalProjectBundlePayload {
 	fixtureSpecs: Record<string, unknown>[];
 	fixtureJobs: Record<string, unknown>[];
 	fixtureRevisions: Record<string, unknown>[];
+	reviewEvents?: Record<string, unknown>[];
 	mediaArtifacts: Record<string, unknown>[];
 	mediaEvidence: Record<string, unknown>[];
 	approvals: Record<string, unknown>[];
@@ -64,6 +65,47 @@ function sha256Text(value: string): string {
 
 export function localProjectPayloadSha256(payload: LocalProjectBundlePayload): string {
 	return createHash('sha256').update(canonicalJson(payload)).digest('hex');
+}
+
+export interface FixtureReviewEventDigestInput {
+	id: string;
+	idempotencyKey: string;
+	jobId: string;
+	projectId: string;
+	outputSha256: string;
+	decision: string;
+	notes: string;
+	reasonCode?: string | null;
+	timecodeSec?: number | null;
+	actorId: string;
+	authorityDecisionId: string;
+	createdAt: string;
+}
+
+/**
+ * The one canonical `aimvs-media-review-event/v1` payload digest. The store writer
+ * and the bundle verifier both call this so a copied or tampered `event_sha256`
+ * cannot import.
+ */
+export function fixtureReviewEventSha256(event: FixtureReviewEventDigestInput): string {
+	const payload = {
+		schema: 'aimvs-media-review-event/v1',
+		id: event.id,
+		idempotencyKey: event.idempotencyKey,
+		jobId: event.jobId,
+		projectId: event.projectId,
+		outputSha256: event.outputSha256,
+		decision: event.decision,
+		notes: event.notes,
+		...(event.reasonCode ? { reasonCode: event.reasonCode } : {}),
+		...(event.timecodeSec === undefined || event.timecodeSec === null
+			? {}
+			: { timecodeSec: event.timecodeSec }),
+		actorId: event.actorId,
+		authorityDecisionId: event.authorityDecisionId,
+		createdAt: event.createdAt
+	};
+	return sha256Text(canonicalJson(payload));
 }
 
 export function assertSafeProjectBundle(bundle: LocalProjectBundleV1): void {
@@ -156,6 +198,45 @@ function assertProjectBundleRelationships(bundle: LocalProjectBundleV1): void {
 	const projectId = bundle.projectId;
 	const jobIds = uniqueFieldSet(payload.fixtureJobs, 'id');
 	const specJobIds = uniqueFieldSet(payload.fixtureSpecs, 'job_id');
+	const reviewEvents = payload.reviewEvents ?? [];
+	uniqueRowsById(reviewEvents, 'id');
+	// A review event's `output_sha256` must name the artifact it reviewed.
+	const jobArtifactShas = new Map<string, Set<string>>();
+	for (const artifact of payload.mediaArtifacts) {
+		const jobId = field(artifact, 'job_id');
+		const shas = jobArtifactShas.get(jobId) ?? new Set<string>();
+		shas.add(field(artifact, 'sha256'));
+		jobArtifactShas.set(jobId, shas);
+	}
+	for (const row of reviewEvents) {
+		if (
+			field(row, 'event_sha256') !==
+			fixtureReviewEventSha256({
+				id: field(row, 'id'),
+				idempotencyKey: field(row, 'idempotency_key'),
+				jobId: field(row, 'job_id'),
+				projectId: field(row, 'project_id'),
+				outputSha256: field(row, 'output_sha256'),
+				decision: field(row, 'decision'),
+				notes: field(row, 'notes'),
+				reasonCode: optionalField(row, 'reason_code'),
+				timecodeSec: optionalNumberField(row, 'timecode_sec'),
+				actorId: field(row, 'actor_id'),
+				authorityDecisionId: field(row, 'authority_decision_id'),
+				createdAt: field(row, 'created_at')
+			})
+		) {
+			throw new Error('project_bundle_digest_invalid');
+		}
+		const artifactShas = jobArtifactShas.get(field(row, 'job_id'));
+		const outputSha256 = field(row, 'output_sha256');
+		// A job with artifacts must bind the event to one of them. A job with no
+		// artifacts (a review on a fixture that never produced media) carries no
+		// binding to check, including an empty digest.
+		if (artifactShas && artifactShas.size > 0 && !artifactShas.has(outputSha256)) {
+			throw new Error('project_bundle_relationship_invalid');
+		}
+	}
 	const mediaArtifacts = uniqueRowsById(payload.mediaArtifacts, 'id');
 	const mediaEvidence = uniqueRowsById(payload.mediaEvidence, 'job_id');
 	const approvals = uniqueRowsById(payload.approvals, 'id');
@@ -189,6 +270,9 @@ function assertProjectBundleRelationships(bundle: LocalProjectBundleV1): void {
 		) ||
 		!sameSet(jobIds, specJobIds) ||
 		payload.fixtureRevisions.some((row) => !jobIds.has(field(row, 'job_id'))) ||
+		reviewEvents.some(
+			(row) => field(row, 'project_id') !== projectId || !jobIds.has(field(row, 'job_id'))
+		) ||
 		payload.mediaArtifacts.some((row) => !jobIds.has(field(row, 'job_id'))) ||
 		payload.mediaEvidence.some((row) => !jobIds.has(field(row, 'job_id'))) ||
 		payload.approvals.some((row) => !jobIds.has(field(row, 'job_id'))) ||
@@ -420,6 +504,11 @@ function field(row: object, key: string): string {
 function optionalField(row: object, key: string): string | null {
 	const value = Reflect.get(row, key);
 	return value === null || value === undefined ? null : typeof value === 'string' ? value : '';
+}
+
+function optionalNumberField(row: object, key: string): number | null {
+	const value = Reflect.get(row, key);
+	return value === null || value === undefined ? null : typeof value === 'number' ? value : NaN;
 }
 
 function uniqueFieldSet(records: readonly object[], key: string): Set<string> {

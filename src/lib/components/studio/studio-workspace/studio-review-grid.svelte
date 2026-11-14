@@ -21,6 +21,16 @@
 		decideCandidate,
 		handoffToRic
 	}: Props = $props();
+
+	const passedCount = $derived(qcChecks.filter((check) => check.passed).length);
+	const failingChecks = $derived(
+		qcChecks.filter((check) => !check.passed).map((check) => check.label)
+	);
+	const approveReason = $derived(
+		failingChecks.length > 0
+			? `Approval requires: ${failingChecks.join('; ')}.`
+			: 'Approval requires measured delivery evidence for this exact candidate.'
+	);
 </script>
 
 <section class="review-grid" aria-label="Candidate review and handoff">
@@ -30,7 +40,9 @@
 				<span class="step-number">04</span>
 				<h2>Quality control</h2>
 			</div>
-			<Badge status={qcPassed ? 'success' : 'pending'}>{qcPassed ? 'Passed' : 'Waiting'}</Badge>
+			<Badge status={qcPassed ? 'success' : 'pending'}
+				>{qcPassed ? 'Passed' : `Incomplete · ${passedCount}/${qcChecks.length}`}</Badge
+			>
 		</div>
 		<ul class="qc-list">
 			{#each qcChecks as check (check.label)}<li class:passed={check.passed}>
@@ -67,6 +79,7 @@
 			<Button
 				variant="success"
 				disabled={!qcPassed || busy}
+				aria-describedby={qcPassed ? undefined : 'review-grid-approve-reason'}
 				onclick={() => decideCandidate('approve')}>Approve exact candidate</Button
 			><Button
 				variant="danger"
@@ -74,6 +87,9 @@
 				onclick={() => decideCandidate('reject')}>Reject</Button
 			>
 		</div>
+		{#if !qcPassed}
+			<p id="review-grid-approve-reason" class="approve-reason" role="note">{approveReason}</p>
+		{/if}
 		<p class="fine-print">
 			Any byte-changing edit invalidates this decision and creates a successor version.
 		</p>
@@ -92,7 +108,7 @@
 						? 'error'
 						: 'default'}
 				>{handoffState === 'visible'
-					? 'Visible'
+					? 'Visible (local projection)'
 					: handoffState === 'sending'
 						? 'Sending'
 						: 'Not sent'}</Badge
@@ -207,6 +223,11 @@
 		gap: 0.5rem;
 		flex-wrap: wrap;
 		margin-top: 0.6rem;
+	}
+	.approve-reason {
+		margin: 0.6rem 0 0;
+		color: var(--color-status-warn);
+		font-size: 0.68rem;
 	}
 	.handoff-path {
 		display: flex;

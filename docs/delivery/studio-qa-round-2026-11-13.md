@@ -2,6 +2,11 @@
 
 # Media Studio QA round — 2026-11-13
 
+> **HISTORICAL BASELINE — SUPERSEDED 2026-11-14.** The counts and verdicts in
+> this record were measured during that round and are kept as history. They are
+> **not current state**. The current measured baseline and the remaining gaps
+> live in [studio-independent-audit-2026-11-14.md](studio-independent-audit-2026-11-14.md).
+
 Scope: the whole app after the refactor train, not just the three decomposed
 components. Three independent audit lanes (CSS fidelity, remaining-component
 defects, route/MCP contract), a live station sweep in Chromium (9 stations at

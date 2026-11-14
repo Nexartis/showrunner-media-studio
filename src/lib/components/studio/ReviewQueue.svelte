@@ -1,8 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { resolve } from '$app/paths';
 
-	import type { FixtureReviewDecision } from '$lib/intake/contracts';
+	import type { FixtureReviewDecision, FixtureSubmission } from '$lib/intake/contracts';
 	import {
 		filterReviewQueue,
 		reviewQueueLabel,
@@ -30,10 +29,14 @@
 	let reasonCode = $state('brand-fit');
 	let timecodeText = $state('');
 	let announcement = $state('Opening the durable review queue.');
+	let revisionBusy = $state(false);
 
 	const visibleItems = $derived(filterReviewQueue(items, filter, latestBatchOnly));
 	const selected = $derived(
 		visibleItems.find((item) => item.job.id === selectedId) ?? visibleItems[0] ?? null
+	);
+	const selectedFeedback = $derived(
+		selected?.latestReview?.decision === 'needs-work' ? selected.latestReview : null
 	);
 	const readyCount = $derived(items.filter((item) => reviewQueueState(item) === 'ready').length);
 	const attentionCount = $derived(
@@ -188,6 +191,74 @@
 		}
 	}
 
+	/**
+	 * Create a successor revision from the selected Needs-work feedback. The
+	 * creative change is the feedback note appended to the prompt, so the server
+	 * can prove the revision is new work rather than a re-run.
+	 */
+	async function createRevision(): Promise<void> {
+		if (!selected || revisionBusy) return;
+		const feedback = selectedFeedback;
+		if (!feedback) {
+			announcement = 'Record Needs work feedback with a note before creating a revision.';
+			return;
+		}
+		const submission: FixtureSubmission = {
+			mode: 'fixture',
+			projectId: selected.job.projectId,
+			briefRevision: selected.job.briefRevision + 1,
+			prompt:
+				`${selected.job.prompt}\n\nRevision ${selected.job.briefRevision + 1} instructions: ${feedback.notes}`.trim(),
+			output: {
+				resolution: selected.job.resolution,
+				aspectRatio: selected.job.aspectRatio,
+				durationSeconds: selected.job.durationSeconds
+			},
+			finishing: selected.job.finishing,
+			referencesRightsComplete: true,
+			spendApproval: { approved: true, amountUsd: 0, currency: 'USD' }
+		};
+		revisionBusy = true;
+		try {
+			const response = await fetch(
+				`/api/local/generations/${encodeURIComponent(selected.job.id)}/revisions`,
+				{
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ submission, feedbackId: feedback.id })
+				}
+			);
+			const body = (await response.json()) as {
+				data?: { job?: { id?: string }; duplicate?: boolean };
+				message?: string;
+			};
+			if (!response.ok) throw new Error(errorMessage(body, 'The revision could not be created.'));
+			announcement = body.data?.duplicate
+				? 'That revision already exists; the existing candidate is shown in the queue.'
+				: `Revision created${body.data?.job?.id ? ` (${body.data.job.id.slice(0, 16)}…)` : ''}. It returns to the queue when processed.`;
+			await load(false);
+		} catch (error) {
+			announcement = error instanceof Error ? error.message : 'The revision could not be created.';
+		} finally {
+			revisionBusy = false;
+		}
+	}
+
+	const SOURCE_SYSTEM_LABEL: Record<string, string> = {
+		showrunner: 'Showrunner',
+		upload: 'Upload',
+		'watched-folder': 'Watched folder'
+	};
+
+	function sourceSystemLabel(value: string | undefined): string {
+		return value ? (SOURCE_SYSTEM_LABEL[value] ?? value.replaceAll('_', ' ')) : 'Studio generation';
+	}
+
+	function decisionLabel(decision: string): string {
+		const spaced = decision.replaceAll('-', ' ');
+		return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+	}
+
 	function title(item: ReviewQueueItem): string {
 		return item.job.intake?.title ?? `Candidate ${item.job.id.slice(0, 12)}`;
 	}
@@ -215,12 +286,12 @@
 </svelte:head>
 
 <section class="review-shell" class:embedded aria-label="Review queue">
-	{#if embedded}<h1 class="sr-only">Processed candidate review</h1>{/if}
+	{#if embedded}<h1 class="sr-only">Candidate Review</h1>{/if}
 	{#if !embedded}
 		<header class="review-header">
 			<div>
 				<p class="eyebrow">SHOWRUNNER MEDIA STUDIO · ATTENTION QUEUE</p>
-				<h1>Processed candidate review</h1>
+				<h1>Candidate Review</h1>
 				<p>
 					Compare the source with the finished master, preserve feedback history, and approve exact
 					bytes.
@@ -316,7 +387,7 @@
 				<section class="candidate" aria-label="Selected candidate review">
 					<div class="candidate-heading">
 						<div>
-							<p class="eyebrow">{selected.job.intake?.sourceSystem ?? 'studio generation'}</p>
+							<p class="eyebrow">{sourceSystemLabel(selected.job.intake?.sourceSystem)}</p>
 							<h2>{title(selected)}</h2>
 							<p>
 								Revision {selected.job.lineage?.version ?? selected.job.briefRevision} ·
@@ -382,11 +453,16 @@
 								disabled={working || !selected.job.deliveryArtifact || Boolean(selected.approval)}
 								onclick={() => void approve()}>Approve exact master</Button
 							>
-							<a
-								class="revise-link"
-								href={resolve(`/?project=${encodeURIComponent(selected.job.projectId)}`)}
-								>Open project to revise</a
+							<Button
+								variant="secondary"
+								disabled={working || revisionBusy || !selectedFeedback}
+								title={selectedFeedback
+									? 'Create a successor revision from the selected Needs-work feedback'
+									: 'Record Needs work feedback with a note first'}
+								onclick={() => void createRevision()}
 							>
+								{revisionBusy ? 'Creating revision…' : 'Create revision'}
+							</Button>
 						</div>
 					</div>
 
@@ -406,7 +482,7 @@
 								{/if}
 								{#each [...selected.reviewHistory].reverse() as event (event.id)}
 									<li>
-										<strong>{event.decision.replace('-', ' ')}</strong>
+										<strong>{decisionLabel(event.decision)}</strong>
 										<span>{new Date(event.createdAt).toLocaleString()}</span>
 										{#if event.timecodeSec !== undefined}<span>@ {event.timecodeSec}s</span>{/if}
 										{#if event.notes}<p>{event.notes}</p>{/if}
@@ -475,13 +551,6 @@
 		font-size: var(--text-2xs);
 		font-weight: var(--weight-bold);
 		letter-spacing: var(--tracking-wide);
-	}
-	.revise-link {
-		border: 1px solid var(--color-border-strong);
-		border-radius: var(--radius-full);
-		padding: 0.7rem 1rem;
-		color: var(--color-text-primary);
-		text-decoration: none;
 	}
 	.summary {
 		align-items: end;

@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
+	import { beforeNavigate } from '$app/navigation';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { Button } from '$lib/components/ui';
 	import type { BrandingReviewItem, RebrandJob } from '$lib/server/branding-service';
@@ -9,8 +10,13 @@
 	interface Props {
 		embedded?: boolean;
 		onNavigateStation?: (station: string) => void;
+		onDraftStateChange?: (state: { dirty: boolean; busy: boolean }) => void;
 	}
-	let { embedded = false, onNavigateStation }: Props = $props();
+	let {
+		embedded = false,
+		onNavigateStation,
+		onDraftStateChange
+	}: Props = $props();
 
 	type Filter = 'all' | 'review' | 'approved' | 'verified' | 'needs_review' | 'unverified' | 'test';
 	const FILTERS: Array<{ id: Filter; label: string }> = [
@@ -22,6 +28,53 @@
 		{ id: 'unverified', label: 'Unverified' },
 		{ id: 'test', label: 'Test files' }
 	];
+
+	const RESEARCH_READY = new Set(['verified', 'needs_review']);
+	const RESEARCH_STATUS_LABEL: Record<string, string> = {
+		pending: 'Not validated',
+		verified: 'Verified',
+		needs_review: 'Needs review',
+		unverified: 'Unverified',
+		unavailable: 'Unavailable'
+	};
+	const RESEARCH_LINKS_KEY = 'branding_research_links_v1';
+
+	function researchLabel(status: string): string {
+		return RESEARCH_STATUS_LABEL[status] ?? status.replaceAll('_', ' ');
+	}
+
+	function sourceCountLabel(count: number): string {
+		return `${count} ${count === 1 ? 'source' : 'sources'}`;
+	}
+
+	function researchReady(status: string): boolean {
+		return RESEARCH_READY.has(status);
+	}
+
+	function readResearchLinks(): Record<string, string> {
+		if (typeof window === 'undefined') return {};
+		try {
+			const raw = window.localStorage.getItem(RESEARCH_LINKS_KEY);
+			if (!raw) return {};
+			const parsed = JSON.parse(raw) as Record<string, unknown>;
+			return Object.fromEntries(
+				Object.entries(parsed).filter(
+					(entry): entry is [string, string] => typeof entry[1] === 'string'
+				)
+			);
+		} catch {
+			return {};
+		}
+	}
+
+	function persistResearchLinks(links: Record<string, string>): void {
+		if (typeof window === 'undefined') return;
+		try {
+			window.localStorage.setItem(RESEARCH_LINKS_KEY, JSON.stringify(links));
+		} catch {
+			// A rejected browser write leaves the link for this session only.
+		}
+	}
 
 	let items = $state<BrandingReviewItem[]>([]);
 	let root = $state('');
@@ -108,17 +161,50 @@
 				item.decision === 'approved' && ['verified', 'needs_review'].includes(item.researchStatus)
 		).length
 	);
-	const ready = $derived(realItems.length > 0 && readyCount === realItems.length);
 	const dirtyRows = $derived(
 		items.filter((item) => baseline[item.sourceSha256] !== editableSignature(item))
 	);
+	const busy = $derived(Boolean(savingSha || validating || validatingSha || researchSha));
+	// Unsaved edits are never ready: the banner cannot claim readiness while a
+	// local decision is not on the intake record.
+	const ready = $derived(
+		realItems.length > 0 && readyCount === realItems.length && dirtyRows.length === 0
+	);
+	$effect(() => onDraftStateChange?.({ dirty: dirtyRows.length > 0, busy }));
+
+	beforeNavigate((navigation) => {
+		if (dirtyRows.length > 0 && !window.confirm('Leave with unsaved label edits?')) {
+			navigation.cancel();
+		}
+	});
+	const selectedResearchReady = $derived(
+		selectedItem ? researchReady(selectedItem.researchStatus) : false
+	);
+	const approvedRealCount = $derived(
+		realItems.filter((item) => item.decision === 'approved').length
+	);
+	const rebrandLabel = $derived(
+		selected.size
+			? `Re-brand selected (${selected.size})`
+			: `Re-brand all approved (${approvedRealCount})`
+	);
+
+	function warnUnsaved(event: BeforeUnloadEvent): void {
+		if (dirtyRows.length > 0) {
+			event.preventDefault();
+			event.returnValue = '';
+		}
+	}
 
 	onMount(() => {
+		researchLinks = readResearchLinks();
+		window.addEventListener('beforeunload', warnUnsaved);
 		void load();
 	});
 	onDestroy(() => {
 		if (jobTimer) clearTimeout(jobTimer);
 		if (toastTimer) clearTimeout(toastTimer);
+		if (typeof window !== 'undefined') window.removeEventListener('beforeunload', warnUnsaved);
 	});
 
 	function showToast(message: string): void {
@@ -210,6 +296,12 @@
 			return true;
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : String(cause);
+			const durable = savedDecision(item);
+			items = items.map((row) =>
+				row.sourceSha256 === item.sourceSha256
+					? { ...row, decision: durable, saved: false }
+					: row
+			);
 			return false;
 		} finally {
 			savingSha = '';
@@ -218,8 +310,20 @@
 
 	function setDecision(item: BrandingReviewItem, decision: BrandingReviewItem['decision']): void {
 		items = items.map((row) =>
-			row.sourceSha256 === item.sourceSha256 ? { ...row, decision } : row
+			row.sourceSha256 === item.sourceSha256 ? { ...row, decision, saved: false } : row
 		);
+	}
+
+	/** The durable decision recorded at the last load/save, from the baseline signature. */
+	function savedDecision(item: BrandingReviewItem): BrandingReviewItem['decision'] {
+		const signature = baseline[item.sourceSha256];
+		if (!signature) return item.decision;
+		try {
+			const parsed = JSON.parse(signature) as unknown[];
+			return (parsed[5] as BrandingReviewItem['decision']) ?? item.decision;
+		} catch {
+			return item.decision;
+		}
 	}
 
 	async function validateMany(shas?: string[]): Promise<void> {
@@ -272,8 +376,10 @@
 			});
 			const data = await response.json();
 			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Research topic refused');
-			researchLinks = { ...researchLinks, [item.sourceSha256]: data.href };
-			showToast('SIGNAL research topic created.');
+			const nextLinks = { ...researchLinks, [item.sourceSha256]: data.href };
+			researchLinks = nextLinks;
+			persistResearchLinks(nextLinks);
+			showToast('SIGNAL research topic created. The topic link is kept for this intake row.');
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : String(cause);
 		} finally {
@@ -368,7 +474,7 @@
 	<header class="branding-header">
 		<div>
 			<p class="eyebrow">CURATOR STATION · INCOMING BRANDING & LABELS</p>
-			<h1>Label review</h1>
+			<h1>Label Review</h1>
 			<p class="lede">
 				Every incoming video carries a proposed title, artist and handle. Validate the label with
 				the SIGNAL research record, correct it here, then approve it for finishing.
@@ -408,7 +514,7 @@
 				onclick={() => void rebrand()}
 				disabled={validating || !realItems.some((item) => item.decision === 'approved')}
 			>
-				Re-brand approved
+				{rebrandLabel}
 			</Button>
 		</div>
 	</header>
@@ -488,7 +594,7 @@
 								class:selected={selectedSha === item.sourceSha256}
 								class:test={item.isTest}
 								tabindex="0"
-								aria-selected={selectedSha === item.sourceSha256}
+								aria-current={selectedSha === item.sourceSha256 ? 'true' : undefined}
 								onclick={() => (selectedSha = item.sourceSha256)}
 								onkeydown={(event) => {
 									if (event.key !== 'Enter' && event.key !== ' ') return;
@@ -555,7 +661,7 @@
 								<td>
 									<div class="research-cell">
 										<span class="badge {statusClass(item.researchStatus)}">
-											{item.researchStatus === 'pending' ? 'Not validated' : item.researchStatus}
+											{researchLabel(item.researchStatus)}
 										</span>
 										{#if item.research?.dossier}
 											<button
@@ -569,12 +675,12 @@
 												{item.research.dossier.title}
 											</button>
 											<span class="source-count">
-												{item.research.sources.length} source{item.research.sources.length === 1
-													? ''
-													: 's'}
+												{sourceCountLabel(item.research.sources.length)}
 											</span>
 										{:else if item.research?.sources?.length}
-											<span class="source-count">{item.research.sources.length} source(s)</span>
+											<span class="source-count"
+												>{sourceCountLabel(item.research.sources.length)}</span
+											>
 										{:else}
 											<span class="source-count">No dossier match</span>
 										{/if}
@@ -675,7 +781,7 @@
 					<p class="evidence-artist">{selectedItem.label.artist}</p>
 					<div class="evidence-meta">
 						<span class="badge {statusClass(selectedItem.researchStatus)}">
-							{selectedItem.researchStatus}
+							{researchLabel(selectedItem.researchStatus)}
 						</span>
 						<span>{selectedItem.research?.researchStatus ?? 'No SIGNAL status'}</span>
 					</div>
@@ -729,11 +835,26 @@
 								updateField(selectedItem.sourceSha256, 'reviewerName', event.currentTarget.value)}
 						/>
 					</label>
+					{#if !selectedResearchReady}
+						<p class="approval-block" role="note">
+							Approval is blocked until SIGNAL research is verified or needs review. Current status: {researchLabel(
+								selectedItem.researchStatus
+							)}.
+						</p>
+						<Button
+							variant="secondary"
+							size="sm"
+							onclick={() => void validateItem(selectedItem)}
+							disabled={validatingSha === selectedItem.sourceSha256}
+						>
+							{validatingSha === selectedItem.sourceSha256 ? 'Checking…' : 'Validate with SIGNAL'}
+						</Button>
+					{/if}
 					<Button
 						variant="secondary"
 						size="sm"
 						onclick={() => void saveItem(selectedItem, 'approved')}
-						disabled={savingSha === selectedItem.sourceSha256}
+						disabled={savingSha === selectedItem.sourceSha256 || !selectedResearchReady}
 					>
 						Approve this label
 					</Button>
@@ -1086,6 +1207,14 @@
 		border: 1px solid var(--color-accent-interactive-border);
 		border-radius: var(--radius-md);
 		padding: 0.4rem 0.65rem;
+		font-size: var(--text-xs);
+	}
+	.approval-block {
+		margin: 0;
+		padding: 0.45rem 0.6rem;
+		border-radius: var(--radius-md);
+		background: var(--color-status-warn-soft);
+		color: var(--color-status-warn);
 		font-size: var(--text-xs);
 	}
 	.empty {

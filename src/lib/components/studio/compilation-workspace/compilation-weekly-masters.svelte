@@ -27,7 +27,9 @@
 </script>
 
 <div class="weekly-masters-bar">
-	<span class="weekly-masters-label">5 MASTERS OF THE WEEK:</span>
+	<span class="weekly-masters-label"
+		>{masters.length} {masters.length === 1 ? 'MASTER' : 'MASTERS'} THIS WEEK:</span
+	>
 	<div class="weekly-masters-buttons">
 		{#each masters as master (master.id)}
 			<button
@@ -50,15 +52,15 @@
 	.weekly-masters-bar {
 		display: flex;
 		align-items: center;
-		gap: var(--space-3);
-		padding: var(--space-2) var(--space-4);
-		background: var(--color-bg-surface-raised);
+		gap: 0.75rem;
+		padding: 0.5rem 1rem;
+		background: var(--color-surface-raised);
 		border-bottom: 1px solid var(--color-border-subtle);
 		overflow-x: auto;
 	}
 
 	.weekly-masters-label {
-		font-family: var(--font-family-mono);
+		font-family: var(--font-mono);
 		font-size: 0.7rem;
 		font-weight: 700;
 		letter-spacing: 0.05em;
@@ -69,15 +71,15 @@
 	.weekly-masters-buttons {
 		display: flex;
 		align-items: center;
-		gap: var(--space-2);
+		gap: 0.5rem;
 	}
 
 	.weekly-master-btn {
 		display: inline-flex;
 		align-items: center;
-		gap: var(--space-2);
+		gap: 0.5rem;
 		padding: 4px 10px;
-		background: var(--color-bg-surface);
+		background: var(--color-surface-card);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-md);
 		color: var(--color-text-primary);
@@ -89,13 +91,13 @@
 
 	.weekly-master-btn:hover {
 		border-color: var(--color-brand-primary);
-		background: var(--color-bg-surface-elevated);
+		background: var(--color-surface-overlay);
 		transform: translateY(-1px);
 	}
 
 	.weekly-master-btn.active {
 		border-color: var(--color-brand-primary);
-		background: var(--color-bg-surface-elevated);
+		background: var(--color-surface-overlay);
 	}
 
 	.weekly-master-btn .master-num {
@@ -106,7 +108,7 @@
 		height: 18px;
 		border-radius: 50%;
 		background: var(--color-brand-primary);
-		color: var(--color-bg-base);
+		color: var(--color-text-inverse);
 		font-size: 0.65rem;
 		font-weight: 800;
 	}
@@ -119,8 +121,8 @@
 	}
 
 	.weekly-master-btn .master-dur {
-		font-family: var(--font-family-mono);
+		font-family: var(--font-mono);
 		font-size: 0.68rem;
-		color: var(--color-brand-cyan);
+		color: var(--color-accent-interactive);
 	}
 </style>

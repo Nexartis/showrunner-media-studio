@@ -35,8 +35,8 @@
 		</div>
 		<div class="modal-body">
 			<p class="panel-subheading">
-				Allocations registered for this work. Royalty flows automatically route to creators' DIDs
-				upon playout.
+				Split allocations for this work. No payout or playout routing is performed by Media Studio.
+				A creator without a bound DID shows as unbound; Media Studio never mints one.
 			</p>
 
 			<div class="allocations-table-container">

@@ -7,14 +7,10 @@
 		contentCount: number;
 		downloadCount: number;
 		teamCount: number;
+		onSelect: (tab: ShowrunnerTab) => void;
 	}
 
-	let {
-		activeTab = $bindable('submissions'),
-		contentCount,
-		downloadCount,
-		teamCount
-	}: Props = $props();
+	let { activeTab, contentCount, downloadCount, teamCount, onSelect }: Props = $props();
 </script>
 
 <nav class="showrunner-tabs" aria-label="Showrunner Sections">
@@ -22,7 +18,8 @@
 		type="button"
 		class="tab-btn"
 		class:active={activeTab === 'submissions'}
-		onclick={() => (activeTab = 'submissions')}
+		aria-pressed={activeTab === 'submissions'}
+		onclick={() => onSelect('submissions')}
 	>
 		📥 Submissions & Media ({contentCount})
 	</button>
@@ -30,7 +27,8 @@
 		type="button"
 		class="tab-btn"
 		class:active={activeTab === 'downloads'}
-		onclick={() => (activeTab = 'downloads')}
+		aria-pressed={activeTab === 'downloads'}
+		onclick={() => onSelect('downloads')}
 	>
 		⬇️ Download Manager ({downloadCount})
 	</button>
@@ -38,7 +36,8 @@
 		type="button"
 		class="tab-btn"
 		class:active={activeTab === 'ingest'}
-		onclick={() => (activeTab = 'ingest')}
+		aria-pressed={activeTab === 'ingest'}
+		onclick={() => onSelect('ingest')}
 	>
 		⬆️ Intake & Fast Upload
 	</button>
@@ -46,7 +45,8 @@
 		type="button"
 		class="tab-btn"
 		class:active={activeTab === 'team'}
-		onclick={() => (activeTab = 'team')}
+		aria-pressed={activeTab === 'team'}
+		onclick={() => onSelect('team')}
 	>
 		👥 Team & Assignments ({teamCount})
 	</button>
@@ -54,7 +54,8 @@
 		type="button"
 		class="tab-btn"
 		class:active={activeTab === 'splitsheets'}
-		onclick={() => (activeTab = 'splitsheets')}
+		aria-pressed={activeTab === 'splitsheets'}
+		onclick={() => onSelect('splitsheets')}
 	>
 		📜 Split Sheets & DIDs (Auto)
 	</button>

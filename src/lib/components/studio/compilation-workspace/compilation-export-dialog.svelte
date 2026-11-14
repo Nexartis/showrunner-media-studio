@@ -41,11 +41,11 @@
 			<Button
 				variant="primary"
 				onclick={() => {
-					navigator.clipboard.writeText(exportedPlanJson);
-					onToast('RenderPlan JSON copied to clipboard for MCP execution');
+					void navigator.clipboard.writeText(exportedPlanJson);
+					onToast('RenderPlan JSON copied. Nothing was executed and no hold was cleared.');
 				}}
 			>
-				📋 Copy Plan for MCP Dispatch
+				📋 Copy plan JSON
 			</Button>
 		</div>
 	</div>

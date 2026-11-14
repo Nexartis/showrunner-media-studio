@@ -4,6 +4,7 @@
 
 	interface Props {
 		candidateReady: boolean;
+		qcPassed: boolean;
 		hasDelivery: boolean;
 		mediaUrl: string | undefined;
 		projectKind: StudioProjectKind | undefined;
@@ -16,6 +17,7 @@
 
 	let {
 		candidateReady,
+		qcPassed,
 		hasDelivery,
 		mediaUrl,
 		projectKind,
@@ -36,7 +38,7 @@
 			src={mediaUrl}
 			aria-label="Measured generation delivery candidate"
 		></video>
-		<span>MEASURED DELIVERY · QC PASSED</span>
+		<span>{qcPassed ? 'MEASURED DELIVERY · QC PASSED' : 'DELIVERY CANDIDATE · QC INCOMPLETE'}</span>
 	{:else}
 		<div class="preview-glow" aria-hidden="true"></div>
 		<p>

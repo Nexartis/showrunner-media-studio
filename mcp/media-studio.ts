@@ -22,12 +22,19 @@ import {
 	type FinalReview
 } from '../src/lib/compilation/draft.ts';
 import { checkContainment, resolveMediaRoots } from '../src/lib/server/media-boundary.ts';
+import { SAFE_SEGMENT_PATTERN } from '../src/lib/server/safe-segment.ts';
 import { BrandingReviewError } from '../src/lib/server/branding-reviews.ts';
 import {
 	buildFinalPlan,
 	buildPlaylistHandoff,
-	evaluateFinalReview
+	evaluateFinalReview,
+	resolvePersistedFinalReview
 } from '../src/lib/compilation/final-review.ts';
+import {
+	compilationId as deriveCompilationId,
+	sha256File,
+	writeFinalWheelArtifacts
+} from '../src/lib/compilation/final-wheel-artifacts.ts';
 import {
 	listBrandingReviews,
 	saveBrandingReview,
@@ -69,6 +76,7 @@ export class MediaStudioMcpError extends Error {
 
 import {
 	MEDIA_COMPILATION_TRANSITIONS,
+	parseMediaCompilationRenderPlan,
 	type MediaCompilationTransitionType,
 	type MutationContext,
 	type MediaCompilationStationBugInput,
@@ -208,7 +216,11 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 	// One media boundary for every read this MCP performs: the same
 	// `resolveMediaRoots`/`checkContainment` pair the renderer, the draft
 	// service and the branding service enforce. Never a broad-path fallback.
-	const mediaRoots = resolveMediaRoots(brandingRuntime).roots;
+	const mediaBoundary = resolveMediaRoots(brandingRuntime);
+	const mediaRoots = mediaBoundary.roots;
+	// One artifact root for every artifact write and every evidence read, so an
+	// MCP-rendered wheel and an evidence lookup always agree on the location.
+	const artifactRoot = options.artifactRoot ?? resolve(process.cwd(), '.media-studio/artifacts');
 	function safeSourcePath(filePath: string): string {
 		const verdict = checkContainment(filePath, [...mediaRoots]);
 		if (verdict.allowed && statSync(verdict.canonical).isFile()) return verdict.canonical;
@@ -232,6 +244,123 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			`Media source is outside the configured media roots: ${filePath} (${verdict.reason})`
 		);
 	}
+	const EVIDENCE_URI =
+		/^media-studio:\/\/(compilations|projects|jobs|assets)\/([^/]+)(?:\/([^/]+))?$/u;
+	const EVIDENCE_ARTIFACTS = new Set(['output.mp4', 'final-wheel.json']);
+	function evidenceNotFound(uri: string): never {
+		throw new MediaStudioMcpError('evidence_not_found', `No evidence at ${uri}`);
+	}
+	/**
+	 * Resolve one `media-studio://` evidence URI. File evidence is read only
+	 * through the configured artifact root with containment proven on the
+	 * resolved path; record evidence is read from the process-bound local
+	 * store, collapsing missing and foreign-tenant records into one answer.
+	 */
+	async function resolveEvidence(uri: string): Promise<Record<string, unknown>> {
+		const trimmed = uri.trim();
+		const match = EVIDENCE_URI.exec(trimmed);
+		if (!match) {
+			throw new MediaStudioMcpError('evidence_uri_invalid', `Unsupported evidence URI: ${uri}`);
+		}
+		const kind = match[1];
+		const id = match[2];
+		const tail = match[3];
+		if (!SAFE_SEGMENT_PATTERN.test(id)) {
+			throw new MediaStudioMcpError(
+				'evidence_uri_invalid',
+				`Evidence ids must match the safe segment pattern: ${id}`
+			);
+		}
+		if (kind === 'compilations') {
+			if (tail === undefined || !EVIDENCE_ARTIFACTS.has(tail)) {
+				throw new MediaStudioMcpError(
+					'evidence_uri_invalid',
+					`Compilation evidence must name output.mp4 or final-wheel.json: ${uri}`
+				);
+			}
+			const candidate = resolve(artifactRoot, 'compilations', id, tail);
+			// Composed from a configured root and a safe id, but prove containment
+			// anyway: evidence is never read outside the artifact root.
+			const verdict = checkContainment(candidate, [artifactRoot]);
+			if (!verdict.allowed) {
+				if (verdict.reason === 'file_not_found') evidenceNotFound(trimmed);
+				throw new MediaStudioMcpError(
+					'evidence_outside_roots',
+					`Evidence is outside the configured artifact root: ${verdict.reason}`
+				);
+			}
+			const stat = statSync(verdict.canonical);
+			const sha256 = await sha256File(verdict.canonical);
+			if (tail === 'final-wheel.json') {
+				return {
+					kind: 'compilation-wheel-evidence',
+					uri: trimmed,
+					containedPath: verdict.canonical,
+					sha256,
+					byteLength: stat.size
+				};
+			}
+			return {
+				kind: 'compilation-artifact',
+				uri: trimmed,
+				sha256,
+				byteLength: stat.size
+			};
+		}
+		if (tail !== undefined) {
+			throw new MediaStudioMcpError(
+				'evidence_uri_invalid',
+				`${kind} evidence does not take a path segment: ${uri}`
+			);
+		}
+		if (kind === 'projects') {
+			const project = options.store.getProject(id);
+			if (!project || project.tenantRef !== tenantRef) evidenceNotFound(trimmed);
+			return {
+				kind: 'project',
+				uri: trimmed,
+				record: {
+					projectId: project.id,
+					name: project.name,
+					createdAt: project.createdAt,
+					updatedAt: project.updatedAt
+				}
+			};
+		}
+		if (kind === 'jobs') {
+			const job = options.store.getJob(id);
+			const project = job ? options.store.getProject(job.projectId) : undefined;
+			// Missing, orphaned and foreign-tenant jobs collapse into one answer so
+			// this verb cannot probe canonical job ids across tenants.
+			if (!job || !project || project.tenantRef !== tenantRef) evidenceNotFound(trimmed);
+			return {
+				kind: 'job',
+				uri: trimmed,
+				record: {
+					jobId: job.id,
+					projectId: job.projectId,
+					state: job.state,
+					createdAt: job.createdAt,
+					updatedAt: job.updatedAt
+				}
+			};
+		}
+		for (const idempotencyKey of assetBindings.keys()) {
+			if (stableId('media-asset', { tenantRef, idempotencyKey }) !== id) continue;
+			const binding = assetBindings.get(idempotencyKey);
+			if (!binding) break;
+			return {
+				kind: 'asset',
+				uri: trimmed,
+				record: {
+					assetId: id,
+					sourceSha256: binding.sourceSha256,
+					createdAt: binding.createdAt
+				}
+			};
+		}
+		evidenceNotFound(trimmed);
+	}
 	function draftOperation<T>(operation: () => T): T {
 		try {
 			return operation();
@@ -239,6 +368,33 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			if (error instanceof CompilationDraftError)
 				throw new MediaStudioMcpError(error.code, error.message);
 			throw error;
+		}
+	}
+	async function assertSourceDigest(
+		path: string,
+		expected: string | undefined,
+		subject: string
+	): Promise<void> {
+		if (!existsSync(path)) {
+			throw new MediaStudioMcpError(
+				'compilation_source_missing',
+				`Source media is missing: ${subject}`
+			);
+		}
+		let actual: string;
+		try {
+			actual = await sha256File(path);
+		} catch {
+			throw new MediaStudioMcpError(
+				'compilation_source_missing',
+				`Source media is unreadable: ${subject}`
+			);
+		}
+		if (expected !== undefined && actual !== expected) {
+			throw new MediaStudioMcpError(
+				'finalization_source_digest_mismatch',
+				`Source media changed after the draft was saved: ${subject}`
+			);
 		}
 	}
 	function brandingOperation<T>(operation: () => T): T {
@@ -413,12 +569,17 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					'Draft changed elsewhere. Reload before finalizing.'
 				);
 			}
-			const candidate = input.finalReview ?? current.draft.finalReview;
-			const parsed = finalReviewSchema.safeParse(candidate);
-			if (!parsed.success) {
-				throw new MediaStudioMcpError('final_review_invalid', parsed.error.message);
+			// The export uses the review the draft persisted. A caller-supplied
+			// review is only a consistency check: it must parse and equal the
+			// stored one, exactly as the HTTP export requires.
+			const resolution = resolvePersistedFinalReview(
+				current.draft.finalReview,
+				input.finalReview
+			);
+			if (!resolution.ok) {
+				throw new MediaStudioMcpError(resolution.code, resolution.message);
 			}
-			const review: FinalReview = parsed.data;
+			const review: FinalReview = resolution.review;
 			const readiness = evaluateFinalReview(current.draft, review);
 			if (!readiness.ready) {
 				throw new MediaStudioMcpError(
@@ -426,14 +587,39 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					readiness.blockers.map((blocker) => blocker.message).join('; ')
 				);
 			}
-			const compilationId = stableId('media-compilation', {
-				projectId: input.projectId,
-				draftSha256: current.record.sha256,
+			for (const clip of current.draft.clips) {
+				await assertSourceDigest(clip.filePath, clip.sourceSha256, clip.id);
+				if (clip.originalFilePath) {
+					await assertSourceDigest(
+						clip.originalFilePath,
+						clip.originalSha256,
+						`${clip.id} (original)`
+					);
+				}
+			}
+			for (const audio of current.draft.audioTracks) {
+				const rawSha = (audio as Record<string, unknown>).sourceSha256;
+				const expected = typeof rawSha === 'string' ? rawSha : undefined;
+				await assertSourceDigest(audio.filePath, expected, audio.id);
+			}
+			const compilationId = deriveCompilationId(
+				input.projectId,
+				current.record.sha256,
 				review
-			});
+			);
 			const plan = buildFinalPlan(current.draft, review, compilationId, input.projectId);
-			const artifact = await options.renderPort.render(plan);
-			const artifactRoot = options.artifactRoot ?? resolve(process.cwd(), '.media-studio/artifacts');
+			// The renderer interpolates plan fields into an ffmpeg filtergraph, so
+			// the built plan is parsed through the same schema `/render` uses
+			// before any renderer work. A plan HTTP refuses is refused here too,
+			// and the renderer is never called with an out-of-schema plan.
+			const parsedPlan = parseMediaCompilationRenderPlan(plan);
+			if (!parsedPlan.success) {
+				throw new MediaStudioMcpError(
+					'final_plan_invalid',
+					`The final render plan is invalid: ${parsedPlan.message}`
+				);
+			}
+			const artifact = await options.renderPort.render(parsedPlan.plan);
 			const outputPath = resolve(artifactRoot, 'compilations', compilationId, 'output.mp4');
 			const finalArtifact = {
 				artifactUri: artifact.artifactUri,
@@ -442,18 +628,34 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				byteLength: artifact.byteLength,
 				totalDurationSeconds: plan.totalDurationSeconds
 			};
+			const playlistHandoff = buildPlaylistHandoff(
+				current.draft,
+				finalArtifact,
+				review,
+				input.projectId
+			);
+			// One writer for both transports, so an MCP-rendered wheel is visible
+			// to Home exactly like an HTTP-rendered one.
+			const { handoffPath } = writeFinalWheelArtifacts({
+				artifactRoot,
+				compilationId,
+				projectId: input.projectId,
+				revision: current.record.revision,
+				draftSha256: current.record.sha256,
+				artifact: finalArtifact,
+				readiness,
+				review,
+				playlistHandoff
+			});
 			return {
 				ok: true,
 				projectId: input.projectId,
+				compilationId,
 				revision: current.record.revision,
 				artifact: finalArtifact,
 				readiness,
-				playlistHandoff: buildPlaylistHandoff(
-					current.draft,
-					finalArtifact,
-					review,
-					input.projectId
-				),
+				playlistHandoff,
+				handoffPath,
 				playlist: {
 					status: 'handoff_ready',
 					requires: ['showrunner_session'],
@@ -559,6 +761,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					media_review_status: 'locked',
 					media_review_queue_list: 'available',
 					media_receipt_get: 'locked',
+					media_evidence_get: 'available',
 					media_asset_create: 'available',
 					media_asset_analyze: 'available',
 					c2pa_manifest_build: 'available',
@@ -728,6 +931,13 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			return unavailable('media_receipt_get');
 		},
 
+		async mediaEvidenceGet(input: { uri: string }) {
+			if (!input.uri?.trim()) {
+				throw new MediaStudioMcpError('invalid_request', 'uri is required');
+			}
+			return resolveEvidence(input.uri);
+		},
+
 		async mediaAssetCreate(input: MutationContext & { sourcePath: string }) {
 			assertMutationContext(input);
 			if (typeof input.sourcePath !== 'string' || !input.sourcePath.trim()) {
@@ -794,9 +1004,12 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				encoder?: 'software-h264' | 'mac-hardware-h264' | 'prores';
 				loudnessNormalize?: boolean;
 				targetLufs?: number;
+				truePeakDbtp?: number;
 				targetStandard?: 'streaming' | 'broadcast-tv';
 				aspectRatio?: '16:9' | '9:16' | '1:1';
 				reframeMode?: 'center-crop' | 'fit-pad';
+				width?: number;
+				height?: number;
 				stationBug?: MediaCompilationStationBugInput;
 				audioTracks?: readonly MediaCompilationAudioTrackInput[];
 			}
@@ -832,6 +1045,15 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				throw new MediaStudioMcpError(
 					'invalid_request',
 					'at least one segment is required to render a compilation'
+				);
+			}
+			if (
+				input.truePeakDbtp !== undefined &&
+				(!Number.isFinite(input.truePeakDbtp) || input.truePeakDbtp < -6 || input.truePeakDbtp > 0)
+			) {
+				throw new MediaStudioMcpError(
+					'invalid_request',
+					'truePeakDbtp must be between -6 and 0 dBTP'
 				);
 			}
 			segments.forEach((segment, index) => {
@@ -1011,9 +1233,12 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					? { loudnessNormalize: input.loudnessNormalize }
 					: {}),
 				...(input.targetLufs !== undefined ? { targetLufs: input.targetLufs } : {}),
+				...(input.truePeakDbtp !== undefined ? { truePeakDbtp: input.truePeakDbtp } : {}),
 				...(input.targetStandard ? { targetStandard: input.targetStandard } : {}),
 				...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}),
 				...(input.reframeMode ? { reframeMode: input.reframeMode } : {}),
+				...(input.width !== undefined ? { width: input.width } : {}),
+				...(input.height !== undefined ? { height: input.height } : {}),
 				...(input.stationBug ? { stationBug: input.stationBug } : {}),
 				...(input.audioTracks ? { audioTracks: input.audioTracks } : {})
 			};
@@ -1107,11 +1332,11 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			else if (durationSeconds > 1200) inferredFormat = 'feature_film';
 
 			const isClean1080p = width >= 1920 && height >= 1080;
-			const isCleanBroadcast = integrityIssues.length === 0 && isClean1080p;
+			const isStructurally1080p = integrityIssues.length === 0 && isClean1080p;
 
 			return {
 				filePath: input.filePath,
-				status: integrityIssues.length === 0 ? 'verified' : 'flagged',
+				status: integrityIssues.length === 0 ? 'structurally_ok' : 'flagged',
 				durationSeconds,
 				video: {
 					width,
@@ -1128,14 +1353,15 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					bitrate: audioStream?.bit_rate ? parseInt(audioStream.bit_rate, 10) : undefined
 				},
 				compliance: {
-					broadcastReady: isCleanBroadcast,
+					structural1080p: isStructurally1080p,
 					standardSampleRate: audioSampleRate === 48000 || audioSampleRate === 44100,
 					issues: integrityIssues
 				},
 				classification: {
 					inferredFormat,
-					suggestedGenre: input.expectedGenre || 'Electronic',
-					premiereCandidate: durationSeconds > 60 && isCleanBroadcast
+					suggestedGenre: input.expectedGenre ?? null,
+					classificationBasis: 'heuristic',
+					premiereCandidate: durationSeconds > 60 && isStructurally1080p
 				}
 			};
 		},

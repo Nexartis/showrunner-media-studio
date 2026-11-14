@@ -66,7 +66,7 @@
 		{
 			id: 'msg-init',
 			sender: 'agent',
-			text: 'Preview and edit your weekly draft here. Source branding and review holds stay intact. You approve the final export.',
+			text: 'Preview and edit your compilation draft here. Source branding and review holds stay intact. You approve the final export.',
 			timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
 			layer1: 'Director Co-Pilot ready.',
 			layer2: {
@@ -80,7 +80,7 @@
 					{
 						id: 'opt-list',
 						label: 'List saved drafts',
-						description: 'Show canonical weekly draft choices'
+						description: 'Show canonical compilation draft choices'
 					},
 					{
 						id: 'opt-load',
@@ -284,9 +284,9 @@
 		{#if canvasState.projectId}
 			<section class="draft-context" aria-label="Current draft evidence">
 				{#if activeDepth === 'L1'}<p>
-						{String(canvasState.reviewHoldCount)} review holds · {canvasState.draftDirty
-							? 'Unsaved edits'
-							: 'Saved'}. Final export requires your approval.
+						{`${String(canvasState.reviewHoldCount)} ${
+							Number(canvasState.reviewHoldCount) === 1 ? 'clip with holds' : 'clips with holds'
+						} · ${canvasState.draftDirty ? 'Unsaved edits' : 'Saved'}. Final export requires your approval.`}
 					</p>
 				{:else if activeDepth === 'L2'}<p>
 						{String(canvasState.clipCount)} full-length/explicitly trimmed videos · {Number(
@@ -341,7 +341,7 @@
 							})}
 						title="Toggle Voiceover Sidechain Ducking"
 					>
-						Duck {canvasState.duckingAmountDb ?? -16} dB
+						Ducking {canvasState.autoDucking ? 'on' : 'off'} (depth fixed)
 					</button>
 				</div>
 			</div>
@@ -470,7 +470,8 @@
 									type="button"
 									class="copy-tool-btn"
 									onclick={() => copyJson(msg.toolCall?.args)}
-									title="Copy Tool Input JSON"
+									title="Copy tool input JSON"
+									aria-label="Copy tool input JSON"
 								>
 									<StudioIcon name="copy" />
 								</button>
@@ -572,22 +573,26 @@
 				<button
 					type="button"
 					class="chip showrunner-chip"
-					onclick={() => sendMessage('Showrunner 1-click package')}>🛰️ 1-Click Pkg</button
+					title="1-Click Package is operator-owned; the Director cannot package or export"
+					onclick={() => sendMessage('Showrunner 1-click package')}>🛰️ 1-Click Package</button
 				>
 				<button
 					type="button"
 					class="chip showrunner-chip"
-					onclick={() => sendMessage('Auto-distribute workload to team')}>👥 Auto-Assign</button
+					title="Opens the Command station; the Director cannot assign work"
+					onclick={() => sendMessage('Auto-distribute workload to team')}>👥 Command</button
 				>
 				<button
 					type="button"
 					class="chip showrunner-chip"
+					title="Opens the Downloads station; the Director cannot queue downloads"
 					onclick={() => sendMessage('Batch download approved')}>⬇️ Downloads</button
 				>
 				<button
 					type="button"
 					class="chip showrunner-chip"
-					onclick={() => sendMessage('Rebalance split sheets')}>📜 Splits</button
+					title="Opens the Command station; splits are not computed here"
+					onclick={() => sendMessage('Rebalance split sheets')}>📜 Command</button
 				>
 				<button type="button" class="chip" onclick={() => sendMessage('Shuffle clips')}
 					>🎲 Shuffle</button
@@ -606,6 +611,7 @@
 				<button
 					type="button"
 					class="chip render-chip"
+					title="Render and export stay operator-owned"
 					onclick={() => sendMessage('Explain export review holds')}>Review export</button
 				>
 			</div>
@@ -1230,7 +1236,6 @@
 	.chip.showrunner-chip:hover {
 		background: var(--color-surface-overlay);
 	}
-
 
 	.chip.render-chip {
 		border-color: var(--color-accent-interactive);

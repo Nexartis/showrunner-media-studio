@@ -13,7 +13,11 @@ function requestId(): string {
 export const GET: RequestHandler = async (event) => {
 	const context = requireLocalControlPlane(event);
 	if (isResponse(context)) return context;
-	if (!context.store.getFixtureGenerationJob(event.params.id)) {
+	const job = context.store.getFixtureGenerationJob(event.params.id);
+	// Legacy fixture jobs may predate a project row; when the project exists it
+	// must belong to this local tenant, or the job is not addressable.
+	const project = job ? context.store.getProject(job.projectId) : undefined;
+	if (!job || (project && project.tenantRef !== context.tenantRef)) {
 		return apiError(
 			'generation_not_found',
 			'No fixture generation has that identifier.',
@@ -29,6 +33,11 @@ export const POST: RequestHandler = async (event) => {
 	try {
 		const context = requireLocalControlPlane(event);
 		if (isResponse(context)) return context;
+		const job = context.store.getFixtureGenerationJob(event.params.id);
+		const project = job ? context.store.getProject(job.projectId) : undefined;
+		if (!job || (project && project.tenantRef !== context.tenantRef)) {
+			return apiError('generation_not_found', 'No fixture generation has that identifier.', id, 404);
+		}
 		const evidence = context.store.getFixtureReviewEvidence(event.params.id);
 		if (!evidence) {
 			return apiError(

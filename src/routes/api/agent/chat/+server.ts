@@ -2,6 +2,12 @@
 import { coinReceiptId } from '@nexartis/receipts';
 import { z } from 'zod';
 import type { RequestHandler } from './$types';
+import { refusalBody } from '$lib/server/api-response';
+import {
+	MAX_LOCAL_JSON_BYTES,
+	RequestBodyError,
+	readBoundedJson
+} from '$lib/server/local-request-guard';
 import { requireLocalControlPlane } from '../../local/_control-plane';
 
 const agentChatSchema = z.object({
@@ -63,14 +69,25 @@ export const POST: RequestHandler = async (event) => {
 	if (context instanceof Response) return context;
 
 	const startedAt = Date.now();
-	const parsed = agentChatSchema.safeParse(await event.request.json().catch(() => null));
+	let raw: unknown;
+	try {
+		raw = await readBoundedJson(event.request, MAX_LOCAL_JSON_BYTES);
+	} catch (error) {
+		if (error instanceof RequestBodyError) {
+			return new Response(JSON.stringify(refusalBody(error.errorClass, error.message)), {
+				status: error.status,
+				headers: { 'content-type': 'application/json' }
+			});
+		}
+		return new Response(
+			JSON.stringify(refusalBody('chat_request_invalid', 'A chat request needs a message string.')),
+			{ status: 400, headers: { 'content-type': 'application/json' } }
+		);
+	}
+	const parsed = agentChatSchema.safeParse(raw);
 	if (!parsed.success) {
 		return new Response(
-			JSON.stringify({
-				ok: false,
-				error: 'chat_request_invalid',
-				message: 'A chat request needs a message string.'
-			}),
+			JSON.stringify(refusalBody('chat_request_invalid', 'A chat request needs a message string.')),
 			{ status: 400, headers: { 'content-type': 'application/json' } }
 		);
 	}
@@ -157,7 +174,7 @@ export const POST: RequestHandler = async (event) => {
 				args: { action: 'auto_distribute', balanceLoad: true },
 				status: 'completed'
 			};
-			reply = `Auto-distributed all unassigned submissions across active team members using workload balancing. Updated producer queues.`;
+			reply = `Requested preview workload distribution across active team members. The workspace must report the actual assignment result.`;
 		} else if (message.includes('download approved') || message.includes('batch download')) {
 			action = { type: 'showrunner_download_approved' };
 			toolCall = {
@@ -165,7 +182,7 @@ export const POST: RequestHandler = async (event) => {
 				args: { kind: 'original', includeMetadataText: true },
 				status: 'completed'
 			};
-			reply = `Queued batch downloads for all approved broadcast assets with SHA-256 verification and license metadata packages.`;
+			reply = `Added approved records to the preview download queue. No transfer is configured, so no bytes were fetched and no SHA-256 custody or metadata package exists.`;
 		} else if (
 			message.includes('rebalance') ||
 			message.includes('compute split') ||
@@ -179,7 +196,7 @@ export const POST: RequestHandler = async (event) => {
 				args: { mode: 'pro-rata', showrunnerFeePercent: 10 },
 				status: 'completed'
 			};
-			reply = `Recomputed compilation split sheets. Verified **100% balanced allocation** with 10% Showrunner reserve and pro-rata contributor shares. Minted W3C \`did:webvh\` document references.`;
+			reply = `Computed split allocations only. Media Studio performs no payout or playout routing and mints no DIDs; creators without bound identity evidence stay unbound.`;
 		}
 
 		// 2. Smart Mix Presets
@@ -433,13 +450,16 @@ export const POST: RequestHandler = async (event) => {
 			toolCall = { name: 'station_navigate', args: { station: 'intake' }, status: 'completed' };
 			reply = `Navigating to **Media Intake & Technical ffprobe QC** station.`;
 		} else if (message.includes('split') && message.includes('sheet')) {
-			action = { type: 'navigate_station', payload: { station: 'splitsheets' } };
+			action = {
+				type: 'navigate_station',
+				payload: { station: 'command', tab: 'splitsheets' }
+			};
 			toolCall = {
 				name: 'station_navigate',
-				args: { station: 'splitsheets' },
+				args: { station: 'command', tab: 'splitsheets' },
 				status: 'completed'
 			};
-			reply = `Navigating to **W3C did:webvh Split Sheets** station.`;
+			reply = `Opening **Command → Split Sheets**. Media Studio shows split allocations only; no payout, playout routing, or DID minting.`;
 		} else if (
 			message.includes('studio') ||
 			message.includes('clip studio') ||
@@ -469,13 +489,20 @@ export const POST: RequestHandler = async (event) => {
 			};
 			reply = `Navigating to **Compilation NLE Workstation** station.`;
 		} else if (message.includes('team') || message.includes('producer')) {
-			action = { type: 'navigate_station', payload: { station: 'team' } };
-			toolCall = { name: 'station_navigate', args: { station: 'team' }, status: 'completed' };
-			reply = `Navigating to **Producer Team Workload** station.`;
+			action = {
+				type: 'navigate_station',
+				payload: { station: 'command', tab: 'team' }
+			};
+			toolCall = {
+				name: 'station_navigate',
+				args: { station: 'command', tab: 'team' },
+				status: 'completed'
+			};
+			reply = `Opening **Command → Team & Assignments**.`;
 		} else if (message.includes('download')) {
 			action = { type: 'navigate_station', payload: { station: 'downloads' } };
 			toolCall = { name: 'station_navigate', args: { station: 'downloads' }, status: 'completed' };
-			reply = `Navigating to **Durable Download Queue & Packages** station.`;
+			reply = `Opening the **Download queue** station. Showrunner transfer is not configured, so entries stay preview-only.`;
 		}
 
 		// 9. Render Master Compilation
@@ -586,11 +613,7 @@ export const POST: RequestHandler = async (event) => {
 		);
 	} catch {
 		return new Response(
-			JSON.stringify({
-				ok: false,
-				error: 'chat_failed',
-				message: 'The chat request could not be processed.'
-			}),
+			JSON.stringify(refusalBody('chat_failed', 'The chat request could not be processed.')),
 			{
 				status: 500,
 				headers: { 'content-type': 'application/json' }

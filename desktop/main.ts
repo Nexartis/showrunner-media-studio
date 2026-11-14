@@ -2,7 +2,14 @@
 import type {} from './src/deno-desktop.d.ts';
 import { join } from 'node:path';
 import { resolveStudioOrigin } from './src/attach.ts';
-import { createDesktopHandler } from './src/server.ts';
+import {
+	acquireDesktopInstanceLock,
+	createDesktopHandler,
+	createHardwareAccelerationProbe,
+	desktopLockPath,
+	focusExistingDesktopWindow,
+	releaseDesktopInstanceLock
+} from './src/server.ts';
 
 export const WINDOW_CONFIG = {
 	title: 'Showrunner Media Studio · The AI Music Video Show',
@@ -14,33 +21,105 @@ export const DESKTOP_SERVE_PORT = 5180;
 
 async function main(): Promise<void> {
 	const workspaceRoot = Deno.env.get('CUBICLE_WORKSPACE') || Deno.cwd();
+	const lockPath = desktopLockPath(workspaceRoot);
 	console.log(`[showrunner-desktop] booting desktop container from workspace: ${workspaceRoot}`);
+
+	// Single-instance guard: classify before binding so a second launch exits
+	// with a clear message instead of an unclassified AddrInUse.
+	const ownership = await acquireDesktopInstanceLock({
+		lockPath,
+		port: DESKTOP_SERVE_PORT,
+		checkout: workspaceRoot
+	});
+	if (ownership.status === 'existing') {
+		const holder = ownership.pid === undefined ? '' : ` (pid ${ownership.pid})`;
+		console.log(
+			`[showrunner-desktop] already running at http://127.0.0.1:${ownership.port}${holder}; focusing the existing window.`
+		);
+		await focusExistingDesktopWindow();
+		return;
+	}
+	if (ownership.status === 'port_in_use') {
+		console.error(
+			`[showrunner-desktop] desktop_port_in_use: 127.0.0.1:${ownership.port} is held by a process this launch cannot prove it owns. Close the other instance or free the port.`
+		);
+		Deno.exit(1);
+	}
 
 	const attach = await resolveStudioOrigin(workspaceRoot);
 	console.log(
 		`[showrunner-desktop] studio origin resolved: ${attach.origin} (online=${attach.ok})`
 	);
 
+	const probeAcceleration = createHardwareAccelerationProbe();
+	const acceleration = await probeAcceleration();
+	const accelerationLabel = acceleration === 'videotoolbox'
+		? 'Apple VideoToolbox (h264_videotoolbox probe confirmed)'
+		: acceleration === 'software'
+		? 'software (h264_videotoolbox unavailable)'
+		: 'unknown (ffmpeg encoder probe unavailable)';
+
 	const handler = createDesktopHandler({
 		studioOrigin: attach.origin,
 		workspaceRoot,
-		fontFile: join(workspaceRoot, 'static', 'fonts', 'inter-700-normal.ttf')
+		fontFile: join(workspaceRoot, 'static', 'fonts', 'inter-700-normal.ttf'),
+		probeHardwareAcceleration: probeAcceleration,
+		resolveStudioOrigin: async () => (await resolveStudioOrigin(workspaceRoot)).origin
 	});
 
-	const server = Deno.serve(
-		{
-			port: DESKTOP_SERVE_PORT,
-			hostname: '127.0.0.1'
-		},
-		handler
-	);
+	const controller = new AbortController();
+	let server: Deno.HttpServer;
+	try {
+		server = Deno.serve(
+			{
+				port: DESKTOP_SERVE_PORT,
+				hostname: '127.0.0.1',
+				signal: controller.signal
+			},
+			handler
+		);
+	} catch (error) {
+		await releaseDesktopInstanceLock(lockPath);
+		const code = (error as { code?: string } | null)?.code;
+		console.error(
+			`[showrunner-desktop] desktop_port_in_use: cannot bind 127.0.0.1:${DESKTOP_SERVE_PORT}${code ? ` (${code})` : ''}.`
+		);
+		Deno.exit(1);
+	}
 	const activePort = (server.addr as Deno.NetAddr).port;
 
 	const appUrl = `http://127.0.0.1:${activePort}/`;
 	console.log(`[showrunner-desktop] local gateway ready at ${appUrl}`);
-	console.log(
-		`[showrunner-desktop] hardware acceleration: ${Deno.build.os === 'darwin' ? 'Apple Silicon VideoToolbox (Enabled)' : 'Software libx264'}`
-	);
+	console.log(`[showrunner-desktop] hardware acceleration: ${accelerationLabel}`);
+
+	let shuttingDown = false;
+	const shutdown = async (signal: string): Promise<void> => {
+		if (shuttingDown) return;
+		shuttingDown = true;
+		console.log(`[showrunner-desktop] received ${signal}; shutting down`);
+		try {
+			controller.abort();
+		} catch {
+			// Already aborted.
+		}
+		try {
+			await server.shutdown();
+		} catch {
+			// Server already stopped.
+		}
+		await releaseDesktopInstanceLock(lockPath);
+		Deno.exit(0);
+	};
+
+	for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+		try {
+			Deno.addSignalListener(signal, () => {
+				void shutdown(signal);
+			});
+		} catch {
+			// Signal unsupported on this platform (e.g. SIGTERM on Windows).
+		}
+	}
 
 	// Adopt implicit window when running under `deno desktop`
 	if (typeof Deno.BrowserWindow === 'function') {
@@ -60,7 +139,11 @@ async function main(): Promise<void> {
 		);
 	}
 
-	await server.finished;
+	try {
+		await server.finished;
+	} finally {
+		await releaseDesktopInstanceLock(lockPath);
+	}
 }
 
 if (import.meta.main) {

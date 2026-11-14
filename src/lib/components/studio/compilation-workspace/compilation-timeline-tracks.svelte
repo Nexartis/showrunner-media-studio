@@ -19,7 +19,6 @@
 		onSelectLayer: (layer: ActiveLayer) => void;
 		loadedDraft: boolean;
 		totalDuration: number;
-		stationBugColor: 'coral' | 'white';
 		stationBugPosition: 'top-right' | 'top-left';
 		audioTracksCount: number;
 		onJumpToClip: (index: number) => void;
@@ -33,7 +32,6 @@
 		onSelectLayer,
 		loadedDraft,
 		totalDuration,
-		stationBugColor,
 		stationBugPosition,
 		audioTracksCount,
 		onJumpToClip,
@@ -54,7 +52,7 @@
 				<span
 					>{loadedDraft
 						? 'Source branding preserved — no additional logo or labels. Originals remain finishing-held.'
-						: `ai™ ${stationBugColor === 'coral' ? 'Coral' : 'White'} Logo Bug (${stationBugPosition})`}</span
+						: `Coral logo bug (${stationBugPosition})`}</span
 				>
 			</div>
 		</div>
@@ -196,7 +194,7 @@
 					>{audioTracksCount} additional audio tracks. No placeholder announcer or station bumper.</span
 				>{:else}
 				<div class="track-block voice-block" style="left: 2%; width: 22%;">
-					<span>🎤 DJ Announcer Intro (Duck: -14dB)</span>
+					<span>🎤 DJ announcer intro (ducking on/off only)</span>
 				</div>
 				<div class="track-block voice-block" style="left: 48%; width: 18%;">
 					<span>🎤 Station ID Bumper</span>

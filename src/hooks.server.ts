@@ -13,6 +13,37 @@ import { D1CloudReviewControlPlane } from '$lib/server/generation/cloud-review';
 
 const sentinelHandle = createAuthHandle();
 const mutating = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+/**
+ * VS Code webview origins are `vscode-webview://<uuid>` (one per webview, not
+ * a predictable host). Match the exact origin shape and, when an operator
+ * configures them, only the explicitly allowed origins — never a prefix.
+ */
+const VSCODE_WEBVIEW_ORIGIN =
+	/^vscode-webview:\/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+function configuredWebviewOrigins(runtimeEnv: Record<string, unknown>): Set<string> {
+	const raw =
+		typeof runtimeEnv.MEDIA_STUDIO_WEBVIEW_ORIGINS === 'string'
+			? runtimeEnv.MEDIA_STUDIO_WEBVIEW_ORIGINS
+			: typeof privateEnv.MEDIA_STUDIO_WEBVIEW_ORIGINS === 'string'
+				? privateEnv.MEDIA_STUDIO_WEBVIEW_ORIGINS
+				: '';
+	return new Set(
+		raw
+			.split(',')
+			.map((origin) => origin.trim().toLowerCase().replace(/\/$/u, ''))
+			.filter(Boolean)
+	);
+}
+
+function webviewOrigin(originUrl: URL): string {
+	return `${originUrl.protocol}//${originUrl.host}`.toLowerCase();
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+	const host = hostname.toLowerCase();
+	return host === '127.0.0.1' || host === 'localhost';
+}
 const localOperator: NonNullable<App.Locals['user']> = {
 	isAuthenticated: true,
 	id: 'local-sidecar-operator',
@@ -76,23 +107,57 @@ function securityHeaders(response: Response, isLocal = false): Response {
 	return response;
 }
 
-export function validLocalRequest(event: Parameters<Handle>[0]['event']): boolean {
+export function validLocalRequest(
+	event: Parameters<Handle>[0]['event'],
+	runtimeEnv: Record<string, unknown> = {}
+): boolean {
 	const hostname = event.url.hostname;
-	if (hostname !== '127.0.0.1' && hostname !== 'localhost') return false;
+	if (!isLoopbackHostname(hostname)) return false;
 	if (!mutating.has(event.request.method)) return true;
 	const origin = event.request.headers.get('origin');
 	const fetchSite = event.request.headers.get('sec-fetch-site');
-	if (!origin) return true;
+	// A mutating loopback request must carry an Origin, or prove same-origin
+	// with the browser-controlled Sec-Fetch-Site header. Requests with neither
+	// (a bare curl/script) are refused rather than assumed safe.
+	if (!origin) return fetchSite === 'same-origin';
+	if (fetchSite === 'cross-site') return false;
+	let originUrl: URL;
 	try {
-		const originUrl = new URL(origin);
-		const isLoopbackOrigin =
-			originUrl.hostname === '127.0.0.1' || originUrl.hostname === 'localhost';
-		return (
-			(isLoopbackOrigin || origin.startsWith('vscode-webview://')) && fetchSite !== 'cross-site'
-		);
+		originUrl = new URL(origin);
 	} catch {
-		return origin.startsWith('vscode-webview://');
+		return false;
 	}
+	// An Origin header is a scheme + host + port only. `http://evil@host` and
+	// `http://host/path` parse to a matching `.origin`, so refuse userinfo and
+	// any path before comparing. `vscode-webview://<uuid>` carries an empty
+	// pathname; a bare `/` is the normalised form.
+	if (originUrl.username || originUrl.password) return false;
+	if (originUrl.pathname !== '/' && originUrl.pathname !== '') return false;
+	const exactOrigin = webviewOrigin(originUrl);
+	const loopbackOrigin = isLoopbackHostname(originUrl.hostname);
+	const httpOrigin = originUrl.protocol === 'http:' || originUrl.protocol === 'https:';
+	// A loopback origin is only ever http(s); another scheme on loopback is
+	// refused even if an operator configured it.
+	if (loopbackOrigin && !httpOrigin) return false;
+	const configured = configuredWebviewOrigins(runtimeEnv);
+	// An operator-configured origin is an explicit decision, but it is exact:
+	// never a hostname, port, or scheme approximation.
+	if (configured.has(exactOrigin)) return true;
+	if (httpOrigin) {
+		// A loopback HTTP origin is trusted only when it is the EXACT origin
+		// serving this request — scheme, host, and port all match. Accepting a
+		// loopback hostname alone let http://localhost:3000 and non-http schemes
+		// drive mutating routes.
+		return loopbackOrigin && exactOrigin === webviewOrigin(event.url);
+	}
+	// With an allowlist configured the GUID fallback is closed: only the exact
+	// members accepted above may pass.
+	if (configured.size > 0) return false;
+	if (originUrl.protocol !== 'vscode-webview:') return false;
+	// No allowlist configured: accept only a well-formed GUID origin and only
+	// with same-origin fetch metadata. Prefix matches (vscode-webview://evil)
+	// and arbitrary hosts are never accepted.
+	return fetchSite === 'same-origin' && VSCODE_WEBVIEW_ORIGIN.test(exactOrigin);
 }
 
 export const handle: Handle = async ({ event, resolve }) => {
@@ -103,7 +168,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 	>;
 	const local = isLocalRuntime(env);
 
-	if (local && !validLocalRequest(event))
+	if (local && !validLocalRequest(event, env))
 		return new Response('Local sidecar requests must stay on loopback and same-origin.', {
 			status: 403
 		});

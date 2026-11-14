@@ -93,6 +93,10 @@
 					onclick={() => (clip.handleColor = 'var(--color-status-warn)')}
 				></button>
 			</div>
+			<p class="preview-note">
+				Preview-only accent. Burned labels render in the bundled Inter face; the accent color is not
+				part of the render plan.
+			</p>
 		</div>
 
 		<label class="checkbox-row">
@@ -103,7 +107,7 @@
 					clip.isPremiere = event.currentTarget.checked;
 				}}
 			/>
-			<span>World Premiere Badge (Gold var(--color-status-warn))</span>
+			<span>World Premiere badge (gold)</span>
 		</label>{/if}
 
 	<div class="segment-timing-box">
@@ -189,6 +193,12 @@
 
 	.field-label {
 		font-size: 0.8rem;
+		color: var(--color-text-muted);
+	}
+
+	.preview-note {
+		margin: 0;
+		font-size: var(--text-2xs);
 		color: var(--color-text-muted);
 	}
 

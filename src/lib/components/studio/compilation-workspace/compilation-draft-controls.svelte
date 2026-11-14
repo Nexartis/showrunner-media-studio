@@ -25,9 +25,11 @@
 		clipCount: number;
 		totalDurationLabel: string;
 		reviewHoldCount: number;
+		draftListState?: 'idle' | 'loading' | 'ready' | 'error';
 		onLoadDraft: (id: string) => void;
 		onSaveDraft: () => void;
 		onReload: () => void;
+		onRetryDraftList?: () => void;
 		onOpenExport: () => void;
 	}
 
@@ -44,16 +46,18 @@
 		clipCount,
 		totalDurationLabel,
 		reviewHoldCount,
+		draftListState = 'idle',
 		onLoadDraft,
 		onSaveDraft,
 		onReload,
+		onRetryDraftList,
 		onOpenExport
 	}: Props = $props();
 </script>
 
 <section class="saved-draft-controls" aria-label="Saved compilation drafts">
 	<label
-		>Saved weekly draft
+		>Saved compilation draft
 		<select
 			value={projectId}
 			disabled={draftBusy}
@@ -73,7 +77,8 @@
 		<Button variant="ghost" onclick={onReload} disabled={draftBusy}>Reload</Button>
 		<p role="status">
 			Revision {draftRevision} · {draftDirty ? 'Unsaved edits' : 'Saved'} · {clipCount} videos · {totalDurationLabel}
-			· {reviewHoldCount} review holds · Not broadcast cleared.
+			· {reviewHoldCount}
+			{reviewHoldCount === 1 ? 'clip with holds' : 'clips with holds'} · Not broadcast cleared.
 		</p>
 		<details class="draft-evidence">
 			<summary>Saved draft evidence (L3)</summary>
@@ -83,8 +88,29 @@
 			</p>
 			<Button variant="ghost" size="sm" onclick={onOpenExport}>Plan JSON</Button>
 		</details>
-	{:else}<p>No weekly draft loaded. Demo footage is never substituted.</p>{/if}
-	{#if draftError}<p role="alert">{draftError}</p>{/if}
+	{:else}
+		<div class="draft-empty" role="note">
+			<p>
+				No compilation draft exists. Drafts are created by the weekly Showrunner batch or the
+				<code>media_compilation_draft_save</code> MCP tool.
+			</p>
+			{#if draftListState === 'error'}
+				<p class="draft-list-error" role="alert">
+					The saved-draft list could not be loaded{draftError ? `: ${draftError}` : '.'}
+				</p>
+			{/if}
+			{#if onRetryDraftList}
+				<Button
+					variant="secondary"
+					size="sm"
+					onclick={onRetryDraftList}
+					disabled={draftBusy || draftListState === 'loading'}
+					>{draftListState === 'loading' ? 'Retrying…' : 'Retry draft list'}</Button
+				>
+			{/if}
+		</div>
+	{/if}
+	{#if draftError && loadedDraft}<p role="alert">{draftError}</p>{/if}
 </section>
 
 <style>
@@ -128,5 +154,25 @@
 	.saved-draft-controls details {
 		font-size: var(--text-xs);
 		overflow-wrap: anywhere;
+	}
+	.draft-empty {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem;
+		width: 100%;
+		color: var(--color-text-secondary);
+		font-size: var(--text-sm);
+	}
+	.draft-empty p {
+		width: 100%;
+		margin: 0;
+	}
+	.draft-empty code {
+		font-family: var(--font-mono);
+		font-size: var(--text-2xs);
+	}
+	.draft-list-error {
+		color: var(--color-status-danger);
 	}
 </style>

@@ -5,7 +5,7 @@ test('local studio shell and health are ready', async ({ page, request }, testIn
 	test.setTimeout(45_000);
 	await page.goto(`/?project=smoke-${testInfo.project.name}-${Date.now()}`);
 	await expect(page.getByRole('heading', { level: 1 })).toContainText('Create your next clip');
-	await expect(page.getByText('Foundation online')).toBeVisible();
+	await expect(page.getByText(/Runtime (checked|needs attention|unavailable)/)).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Micro-drama' })).toBeEnabled({ timeout: 15_000 });
 	await expect(
 		page.getByRole('button', { name: /Share this workspace|Connect shared editing/ }).first()

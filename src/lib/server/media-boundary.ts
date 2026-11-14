@@ -49,14 +49,31 @@ const FORBIDDEN_SEGMENTS = new Set([
 	'.serena',
 	'.svelte-kit',
 	'.wrangler',
-	'node_modules'
+	'node_modules',
+	// Credential stores: a configured intake root pointed at a home directory
+	// must never serve these, wherever they sit inside it.
+	'.npmrc',
+	'.netrc',
+	'.git-credentials',
+	'.aws',
+	'.ssh',
+	'.docker',
+	'.kube'
 ]);
 
 function hasForbiddenShape(canonical: string): string | null {
 	const segments = canonical.split(/[/\\]+/);
-	for (const segment of segments) {
-		if (FORBIDDEN_SEGMENTS.has(segment)) return `forbidden_segment:${segment}`;
+	for (let index = 0; index < segments.length; index += 1) {
+		const segment = segments[index]!;
+		// APFS/HFS+ are case-insensitive by default: `.GIT` resolves to `.git`,
+		// so the forbidden check must never depend on the on-disk casing.
 		const lower = segment.toLowerCase();
+		if (FORBIDDEN_SEGMENTS.has(lower)) return `forbidden_segment:${segment}`;
+		// GCloud credentials live under `.config/gcloud`; `.config` alone is a
+		// legitimate media-adjacent directory, so match the pair.
+		if (lower === '.config' && segments[index + 1]?.toLowerCase() === 'gcloud') {
+			return `forbidden_segment:${segment}/${segments[index + 1]}`;
+		}
 		if (lower === '.env' || lower.startsWith('.env.')) return 'forbidden_env_file';
 		if (lower.endsWith('.pem') || lower.endsWith('.key')) return 'forbidden_key_file';
 		if (lower === 'id_rsa' || lower === 'id_ed25519') return 'forbidden_private_key';
@@ -92,6 +109,12 @@ export function resolveMediaRoots(runtime: Record<string, unknown> = {}): MediaR
 		resolve(process.cwd(), 'showrunner-uploads'),
 		resolve(tmpdir())
 	]);
+	// The incoming root is where intake links admitted sources for Label Review;
+	// it must be readable by the same boundary that serves and saves them.
+	const incomingRoot = runtime.MEDIA_STUDIO_INCOMING_ROOT;
+	if (typeof incomingRoot === 'string' && incomingRoot.trim().length > 0) {
+		roots.add(resolve(incomingRoot));
+	}
 	try {
 		roots.add(realpathSync(tmpdir()));
 	} catch {

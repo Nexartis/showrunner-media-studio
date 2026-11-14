@@ -4,68 +4,82 @@
 
 	interface Props {
 		downloadQueue: ShowrunnerDownloadQueueItem[];
+		commandSource: 'connecting' | 'live' | 'preview';
+		onQueueApproved: () => void;
 	}
 
-	let { downloadQueue }: Props = $props();
+	let { downloadQueue, commandSource, onQueueApproved }: Props = $props();
 </script>
 
 <section class="panel-section">
 	<div class="panel-header-row">
-		<h2 class="panel-heading">Durable Download Manager</h2>
+		<h2 class="panel-heading">Download queue (Showrunner transfer not configured)</h2>
 		<span class="panel-subheading">
-			Same-origin proxy stream with SHA-256 verification and automatic metadata packages (.json &
-			.txt).
+			No transfer runs in Media Studio. Entries are preview fixtures only: no bytes were fetched, no
+			SHA-256 custody was verified, and no metadata package was produced.
 		</span>
 	</div>
 
-	<div class="downloads-list">
-		{#each downloadQueue as dl (dl.id)}
-			<div class="dl-card">
-				<div class="dl-card-left">
-					<span class="dl-icon">💾</span>
-					<div class="dl-info">
-						<div class="dl-title-row">
-							<span class="dl-title">{dl.title}</span>
-							<span class="dl-kind-badge">{dl.kind}</span>
-						</div>
-						<span class="dl-creator">Creator: {dl.creatorName}</span>
-						<span class="dl-path mono">{dl.localPath}</span>
-					</div>
-				</div>
-				<div class="dl-card-right">
-					<div class="dl-meta">
-						{#if dl.byteLength}
-							<span class="dl-bytes">{((dl.byteLength || 0) / (1024 * 1024)).toFixed(1)} MB</span>
-						{/if}
-						{#if dl.sha256}
-							<span class="dl-sha mono">SHA: {(dl.sha256 || '').slice(0, 12)}…</span>
-						{/if}
-					</div>
-					<div class="dl-status-block">
-						{#if dl.status === 'completed'}
-							<span class="status-pill green">✓ Complete</span>
-							{#if dl.localPath}
-								<button
-									type="button"
-									class="btn-row-action"
-									onclick={() => navigator.clipboard?.writeText(dl.localPath || '')}
-									title="Copy local filepath"
-								>
-									📋 Copy Path
-								</button>
-							{/if}
-						{:else if dl.status === 'downloading'}
-							<span class="status-pill cyan">⬇ Downloading ({dl.progressPercent}%)</span>
-						{:else if dl.status === 'failed'}
-							<span class="status-pill red">✗ Failed</span>
-						{:else}
-							<span class="status-pill amber">⏳ Queued</span>
-						{/if}
-					</div>
-				</div>
+	<p class="preview-queue-note" role="note">
+		Preview queue — nothing is transferred. Entries are added to this view only; no download starts
+		until the Showrunner transfer is wired.
+	</p>
+
+	<p class="download-source-note" class:live={commandSource === 'live'} role="note">
+		{#if commandSource === 'live'}
+			Live submissions are visible, but the Showrunner transfer API is not configured. Queue entries
+			stay preview-only until a real transfer is wired.
+		{:else}
+			Preview data. Queue entries below are fixtures for layout review, never transfer evidence.
+		{/if}
+	</p>
+
+	{#if downloadQueue.length === 0}
+		<div class="downloads-empty" role="status">
+			<span class="empty-icon" aria-hidden="true">📭</span>
+			<div>
+				<strong>No records queued.</strong>
+				<p>
+					Queue approved submissions to review the intended transfer list. No download will start
+					until the Showrunner transfer is configured.
+				</p>
 			</div>
-		{/each}
-	</div>
+			<button type="button" class="btn-row-action" onclick={onQueueApproved}>
+				Queue approved records for preview
+			</button>
+		</div>
+	{:else}
+		<div class="downloads-list">
+			{#each downloadQueue as dl (dl.id)}
+				<div class="dl-card">
+					<div class="dl-card-left">
+						<span class="dl-icon" aria-hidden="true">💾</span>
+						<div class="dl-info">
+							<div class="dl-title-row">
+								<span class="dl-title">{dl.title}</span>
+								<span class="dl-kind-badge">{dl.kind.replaceAll('_', ' ')}</span>
+								<span class="dl-preview-badge">Preview entry</span>
+							</div>
+							<span class="dl-creator">Creator: {dl.creatorName}</span>
+						</div>
+					</div>
+					<div class="dl-card-right">
+						<div class="dl-status-block">
+							{#if dl.status === 'completed'}
+								<span class="status-pill neutral">Preview fixture · no custody</span>
+							{:else if dl.status === 'downloading'}
+								<span class="status-pill neutral">Preview only · no transfer running</span>
+							{:else if dl.status === 'failed'}
+								<span class="status-pill red">Preview fixture · not attempted</span>
+							{:else}
+								<span class="status-pill amber">Queued · not transferred</span>
+							{/if}
+						</div>
+					</div>
+				</div>
+			{/each}
+		</div>
+	{/if}
 </section>
 
 <style>
@@ -81,7 +95,7 @@
 		justify-content: space-between;
 		background: var(--color-surface-bg);
 		border: 1px solid var(--color-surface-raised);
-		border-radius: 8px;
+		border-radius: var(--radius-lg);
 		padding: 12px 16px;
 	}
 
@@ -119,17 +133,12 @@
 		text-transform: uppercase;
 		background: var(--color-surface-raised);
 		padding: 1px 5px;
-		border-radius: 3px;
+		border-radius: var(--radius-sm);
 		color: var(--color-text-muted);
 	}
 
 	.dl-creator {
 		font-size: 11px;
-		color: var(--color-text-muted);
-	}
-
-	.dl-path {
-		font-size: 10px;
 		color: var(--color-text-muted);
 	}
 
@@ -139,51 +148,84 @@
 		gap: 16px;
 	}
 
-	.dl-meta {
-		display: flex;
-		flex-direction: column;
-		align-items: flex-end;
-		gap: 2px;
-	}
-
-	.dl-bytes {
-		font-size: 12px;
-		font-weight: 700;
-		color: var(--color-text-secondary);
-		font-family: 'JetBrains Mono', monospace;
-	}
-
-	.dl-sha {
-		font-size: 10px;
-		color: var(--color-text-muted);
-	}
-
 	.dl-status-block {
 		display: flex;
 		align-items: center;
 		gap: 8px;
 	}
 
+	.dl-preview-badge {
+		font-size: 9px;
+		font-weight: 700;
+		text-transform: uppercase;
+		color: var(--color-status-warn);
+		background: var(--color-status-warn-soft);
+		border: 1px solid var(--color-status-warn-border);
+		padding: 1px 5px;
+		border-radius: var(--radius-sm);
+	}
+
+	.preview-queue-note {
+		margin: 0;
+		color: var(--color-text-muted);
+		font-size: 12px;
+	}
+
+	.download-source-note {
+		margin: 0;
+		padding: 8px 12px;
+		border: 1px solid var(--color-status-warn-border);
+		border-radius: var(--radius-md);
+		background: var(--color-status-warn-soft);
+		color: var(--color-status-warn);
+		font-size: 12px;
+	}
+
+	.download-source-note.live {
+		border-color: var(--color-border-strong);
+		background: var(--color-surface-raised);
+		color: var(--color-text-secondary);
+	}
+
+	.downloads-empty {
+		display: flex;
+		align-items: center;
+		gap: 16px;
+		padding: 20px;
+		border: 1px dashed var(--color-border-strong);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface-bg);
+	}
+
+	.downloads-empty div {
+		flex: 1;
+	}
+
+	.downloads-empty p {
+		margin: 4px 0 0;
+		color: var(--color-text-muted);
+		font-size: 12px;
+	}
+
+	.empty-icon {
+		font-size: 28px;
+	}
+
 	.status-pill {
 		font-size: 11px;
 		font-weight: 600;
 		padding: 3px 8px;
-		border-radius: 4px;
+		border-radius: var(--radius-sm);
 	}
 
-	.status-pill.green {
-		background: rgba(16, 185, 129, 0.15);
-		color: var(--color-status-ok);
+	.status-pill.neutral {
+		background: var(--color-surface-raised);
+		color: var(--color-text-muted);
 	}
 
 	.status-pill.amber {
-		background: rgba(245, 158, 11, 0.15);
+		background: var(--color-status-warn-soft);
 		color: var(--color-status-warn);
-	}
-
-	.status-pill.cyan {
-		background: rgba(56, 189, 248, 0.15);
-		color: var(--color-accent-interactive);
 	}
 
 	.status-pill.red {
@@ -198,7 +240,7 @@
 		font-size: 11px;
 		font-weight: 600;
 		padding: 4px 10px;
-		border-radius: 4px;
+		border-radius: var(--radius-sm);
 		cursor: pointer;
 	}
 

@@ -64,10 +64,14 @@
 		"check:startup:generation": "wrangler check startup --outfile dist-ci/generation/startup.cpuprofile --args='--config wrangler.generation.jsonc --env dev'",
 		"check:startup:assets": "wrangler check startup --outfile dist-ci/assets/startup.cpuprofile --args='--config wrangler.assets.jsonc --env dev'",
 		"check:startup:quality": "wrangler check startup --outfile dist-ci/quality/startup.cpuprofile --args='--config wrangler.quality.jsonc --env dev --containers-rollout none'",
-		"validate:foundation": "pnpm run lint && pnpm run check && node scripts/design-token-gate.mjs && pnpm run test:unit && pnpm run test:desktop && pnpm run build && pnpm run test:fleet-conformance",
+		"validate:foundation": "pnpm run config:verify && pnpm run lint && pnpm run check && node scripts/design-token-gate.mjs && pnpm run test:unit && pnpm run test:desktop && pnpm run build && pnpm run test:fleet-conformance",
 		"validate": "pnpm run validate:foundation && pnpm run cf:typegen && pnpm run test:worker && pnpm run deploy:dry-run:web && pnpm run deploy:dry-run:generation && pnpm run deploy:dry-run:assets && pnpm run deploy:dry-run:quality && pnpm run check:startup:web && pnpm run check:startup:generation && pnpm run check:startup:assets && pnpm run check:startup:quality && pnpm run security:audit && pnpm run security:secrets",
 		"license:check": "node scripts/license-gate.mjs",
 		"design:tokens": "node scripts/design-token-gate.mjs",
+		"config:verify": "node scripts/config-verify.mjs --static",
+		"config:verify:deploy": "node scripts/config-verify.mjs --env prod",
+		"deploy:prod:guard": "node scripts/config-verify.mjs --env prod",
+		"docs:links": "node scripts/docs-link-check.mjs README.md docs/architecture/api-surface.md docs/operations/weekly-broadcast-runbook.md docs/delivery/studio-independent-audit-2026-11-14.md",
 		"handoff:validate": "node scripts/playlist-handoff.mjs"
 	},
 	"dependencies": {

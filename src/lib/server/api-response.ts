@@ -2,11 +2,17 @@
 import { json } from '@sveltejs/kit';
 
 /**
- * The one refusal envelope every HTTP surface returns (NEE-P-CONSISTENT).
+ * The one refusal envelope every migrated HTTP surface returns
+ * (NEE-P-CONSISTENT).
  *
  * `error` is the machine-readable class and `message` is the operator-safe
  * sentence. `error_class` is retained as a compatibility alias for clients
  * written against the earlier dialect; new code reads `error`.
+ *
+ * Scope: the routes migrated in wave 3b — `/api/agent/chat`,
+ * `/api/compilation/**`, `/api/local/drafts`, `/api/local/compilations`, and
+ * the local control plane guard. Pre-existing `/api/branding/*` routes still
+ * return their legacy shapes and are deliberately NOT covered by this claim.
  */
 export interface RefusalBody {
 	ok: false;

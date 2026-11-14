@@ -8,6 +8,7 @@
 		isCopilotOpen: boolean;
 		isRendering: boolean;
 		loadedDraft: boolean;
+		hasTimeline: boolean;
 		onToggleCopilot: () => void;
 		onPrimaryAction: () => void;
 		onOpenExport: () => void;
@@ -19,6 +20,7 @@
 		isCopilotOpen,
 		isRendering,
 		loadedDraft,
+		hasTimeline,
 		onToggleCopilot,
 		onPrimaryAction,
 		onOpenExport
@@ -36,14 +38,18 @@
 		aria-pressed={isCopilotOpen}
 		size="sm"
 		onclick={onToggleCopilot}
-		title="Toggle integrated AI Director & Flow Co-Pilot"
+		title="Toggle the Director draft assistant"
 	>
 		<span>Director</span>
 	</Button>
-	<Button variant="primary" size="sm" onclick={onPrimaryAction} disabled={isRendering}>
-		<span>{isRendering ? 'Rendering...' : loadedDraft ? 'Final review' : 'Render demo'}</span>
-	</Button>
-	{#if !loadedDraft}<Button variant="ghost" size="sm" onclick={onOpenExport}>
+	{#if loadedDraft || hasTimeline}
+		<Button variant="primary" size="sm" onclick={onPrimaryAction} disabled={isRendering}>
+			<span
+				>{isRendering ? 'Rendering…' : loadedDraft ? 'Final review' : 'Render explicit demo'}</span
+			>
+		</Button>
+	{/if}
+	{#if !loadedDraft && hasTimeline}<Button variant="ghost" size="sm" onclick={onOpenExport}>
 			<span>Plan JSON</span>
 		</Button>{/if}
 </div>

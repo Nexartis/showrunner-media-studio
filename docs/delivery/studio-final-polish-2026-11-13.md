@@ -2,6 +2,11 @@
 
 # Media Studio final polish — NDE + NEE — 2026-11-13
 
+> **HISTORICAL BASELINE — SUPERSEDED 2026-11-14.** The counts and verdicts in
+> this record were measured during that round and are kept as history. They are
+> **not current state**. The current measured baseline and the remaining gaps
+> live in [studio-independent-audit-2026-11-14.md](studio-independent-audit-2026-11-14.md).
+
 Final polish round after the QA pass. Four disjoint lanes: NDE operator
 surfaces, NDE design system, NDE dual-plane parity, NEE engineering. Every
 finding is fixed or refuted with evidence.

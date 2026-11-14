@@ -20,8 +20,11 @@ afterEach(() => {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function localEvent(store: ReturnType<typeof createLocalSqliteControlPlaneStore>) {
-	const url = new URL('/api/local/reviews', 'http://127.0.0.1:5176');
+function localEvent(
+	store: ReturnType<typeof createLocalSqliteControlPlaneStore>,
+	path = '/api/local/reviews'
+) {
+	const url = new URL(path, 'http://127.0.0.1:5176');
 	return {
 		url,
 		params: {},
@@ -97,6 +100,7 @@ describe('review queue projection', () => {
 			artifactRoot: join(root, 'artifacts')
 		});
 		stores.push(store);
+		store.createProject({ id: 'review-project', tenantRef: 'local-musicvideoshow', name: 'Review' });
 		store.createFixtureGenerationJob({
 			id: 'fixture-review-queue-one',
 			projectId: 'review-project',
@@ -123,5 +127,42 @@ describe('review queue projection', () => {
 				]
 			}
 		});
+	});
+
+	it('refuses an unsafe projectId before touching the store', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'media-studio-review-queue-invalid-'));
+		roots.push(root);
+		const store = createLocalSqliteControlPlaneStore({
+			path: join(root, 'control-plane.db'),
+			artifactRoot: join(root, 'artifacts')
+		});
+		stores.push(store);
+
+		const response = await getReviewQueue(
+			localEvent(store, '/api/local/reviews?projectId=..%2Fescape')
+		);
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({ ok: false, error: 'review_project_invalid' });
+	});
+
+	it('scopes a known project to the trusted local tenant', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'media-studio-review-queue-tenant-'));
+		roots.push(root);
+		const store = createLocalSqliteControlPlaneStore({
+			path: join(root, 'control-plane.db'),
+			artifactRoot: join(root, 'artifacts')
+		});
+		stores.push(store);
+		store.createProject({
+			id: 'other-tenant-project',
+			tenantRef: 'other-tenant',
+			name: 'Other tenant'
+		});
+
+		const response = await getReviewQueue(
+			localEvent(store, '/api/local/reviews?projectId=other-tenant-project')
+		);
+		expect(response.status).toBe(404);
+		expect(await response.json()).toMatchObject({ ok: false, error: 'review_project_not_found' });
 	});
 });

@@ -7,8 +7,8 @@
 			<h1 class="station-title">THE SHOWRUNNER PORTAL</h1>
 		</div>
 		<div class="hardware-tags">
-			<span class="hw-tag">EBU R128 (-14 LUFS TARGET)</span>
-			<span class="hw-tag">W3C DID:WEBVH</span>
+			<span class="hw-tag">Streaming −14 LUFS · EBU R128 −23 LUFS</span>
+			<span class="hw-tag">did:webvh DID method</span>
 			<span class="hw-tag">LOCAL-FIRST WORKSPACE</span>
 		</div>
 	</div>

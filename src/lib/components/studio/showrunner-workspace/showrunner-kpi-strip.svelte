@@ -7,6 +7,8 @@
 		downloadCount: number;
 		activeDownloadsCount: number;
 		splitResolved: boolean;
+		splitTotalPercentage: number | null;
+		splitBalanced: boolean;
 		activeMemberCount: number;
 		teamCount: number;
 		onOpenCompilation: () => void;
@@ -21,6 +23,8 @@
 		downloadCount,
 		activeDownloadsCount,
 		splitResolved,
+		splitTotalPercentage,
+		splitBalanced,
 		activeMemberCount,
 		teamCount,
 		onOpenCompilation,
@@ -34,31 +38,37 @@
 		<div class="kpi-card">
 			<span class="kpi-label">SUBMISSIONS</span>
 			<span class="kpi-value">{contentCount}</span>
-			<span class="kpi-sub">{approvedCount} cleared for air</span>
+			<span class="kpi-sub">{approvedCount} approved</span>
 		</div>
 		<div class="kpi-card">
 			<span class="kpi-label">PENDING REVIEW</span>
 			<span class="kpi-value amber">{pendingCount}</span>
-			<span class="kpi-sub">awaiting signoff</span>
+			<span class="kpi-sub">awaiting sign-off</span>
 		</div>
 		<div class="kpi-card">
 			<span class="kpi-label">DOWNLOAD QUEUE</span>
 			<span class="kpi-value cyan">{downloadCount}</span>
-			<span class="kpi-sub">{activeDownloadsCount} active transfer</span>
+			<span class="kpi-sub"
+				>{activeDownloadsCount} awaiting
+				{activeDownloadsCount === 1 ? 'transfer' : 'transfers'}</span
+			>
 		</div>
 		<div class="kpi-card">
 			<span class="kpi-label">SPLIT SHEETS</span>
 			<span class="kpi-value" class:green={splitResolved}>
-				{splitResolved ? '100%' : 'LOCKED'}
+				{splitResolved && splitTotalPercentage !== null ? `${splitTotalPercentage}%` : 'LOCKED'}
 			</span>
 			<span class="kpi-sub">
-				{splitResolved ? 'Identity-bound · Balanced' : 'Awaiting OCME identity evidence'}
+				{splitResolved
+					? `Identity-bound · ${splitBalanced ? 'Balanced' : 'Unbalanced'}`
+					: 'Awaiting OCME identity evidence'}
 			</span>
 		</div>
 		<div class="kpi-card">
 			<span class="kpi-label">TEAM CAPACITY</span>
 			<span class="kpi-value">{activeMemberCount} / {teamCount}</span>
-			<span class="kpi-sub">Active Producers</span>
+			<span class="kpi-sub">{activeMemberCount === 1 ? 'Active producer' : 'Active producers'}</span
+			>
 		</div>
 	</div>
 
@@ -84,16 +94,17 @@
 				onclick={onAutoDistribute}
 				title="Evenly distribute unassigned submissions across active team members"
 			>
-				👥 Auto-Distribute
+				👥 Preview Distribution
 			</button>
 			<button
 				type="button"
 				class="btn-flow-secondary"
 				onclick={onQueueDownloadAll}
-				title="Batch queue download of all approved media assets and metadata"
+				title="Add approved records to the preview queue; nothing is transferred"
 			>
-				⬇️ Download Approved ({approvedCount})
+				⬇️ Queue Approved ({approvedCount})
 			</button>
+			<span class="queue-preview-note">Preview queue — nothing is transferred.</span>
 		</div>
 	</div>
 </section>
@@ -179,6 +190,12 @@
 
 	.one-click-actions {
 		display: flex;
+		align-items: center;
 		gap: 8px;
+	}
+
+	.queue-preview-note {
+		font-size: 11px;
+		color: var(--color-text-muted);
 	}
 </style>

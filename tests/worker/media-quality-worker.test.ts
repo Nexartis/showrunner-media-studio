@@ -124,6 +124,54 @@ function serviceResponse(input: {
 	};
 }
 
+function failureEnvelopeResponse(input: {
+	jobId: string;
+	marker: CustodyMarker;
+	httpStatus: number;
+	body?: string;
+}): MediaQualityServicePort {
+	return {
+		async fetch() {
+			if (input.body !== undefined) {
+				return new Response(input.body, { status: input.httpStatus });
+			}
+			const recordedAt = '2026-08-31T23:02:00.000Z';
+			const inspector = { id: 'worker-test-inspector', version: '1.0.0' };
+			const qualityReportJson = JSON.stringify({
+				schema: 'media-studio-technical-quality-report/v1',
+				requestId: `${input.jobId}:${REVISION_SHA256}:${input.marker.sha256}`,
+				status: 'failed',
+				reasonCode: 'corruption_detected',
+				inspector,
+				recordedAt
+			});
+			const provenanceJson = JSON.stringify({
+				schema: 'media-studio-technical-quality-provenance/v1',
+				source: input.marker,
+				qualityReportSha256: await sha256Hex(new TextEncoder().encode(qualityReportJson)),
+				inspector,
+				recordedAt
+			});
+			return Response.json(
+				{
+					schema: MEDIA_QUALITY_RESPONSE_SCHEMA,
+					requestId: `${input.jobId}:${REVISION_SHA256}:${input.marker.sha256}`,
+					status: 'failed',
+					sourceArtifactSha256: input.marker.sha256,
+					qualityReportSha256: await sha256Hex(new TextEncoder().encode(qualityReportJson)),
+					provenanceSha256: await sha256Hex(new TextEncoder().encode(provenanceJson)),
+					qualityReportJson,
+					provenanceJson,
+					inspector,
+					recordedAt,
+					reasonCode: 'corruption_detected'
+				},
+				{ status: input.httpStatus }
+			);
+		}
+	};
+}
+
 async function inspect(input: {
 	jobId: string;
 	marker: CustodyMarker;
@@ -243,6 +291,59 @@ describe('Worker media quality and finishing gate', () => {
 			status: 'failed',
 			failureClass: 'media_quality_evidence_invalid',
 			reasonCode: 'media_quality_evidence_mismatch'
+		});
+	});
+
+	it('maps a 422 failure envelope to a content rejection instead of a service outage', async () => {
+		const jobId = `rejected-422-${crypto.randomUUID()}`;
+		const marker = await persistCustody({ jobId });
+		const decision = await inspect({
+			jobId,
+			marker,
+			service: failureEnvelopeResponse({ jobId, marker, httpStatus: 422 })
+		});
+
+		expect(decision).toMatchObject({
+			status: 'failed',
+			failureClass: 'media_quality_failed',
+			reasonCode: 'corruption_detected'
+		});
+		expect(decision.delivery).toBeUndefined();
+	});
+
+	it('keeps a 503 response classified as unavailable', async () => {
+		const jobId = `unavailable-503-${crypto.randomUUID()}`;
+		const marker = await persistCustody({ jobId });
+		const decision = await inspect({
+			jobId,
+			marker,
+			service: failureEnvelopeResponse({ jobId, marker, httpStatus: 503 })
+		});
+
+		expect(decision).toMatchObject({
+			status: 'unavailable',
+			failureClass: 'media_quality_service_unavailable'
+		});
+	});
+
+	it('fails closed when a 422 body is not a verifiable failure envelope', async () => {
+		const jobId = `opaque-422-${crypto.randomUUID()}`;
+		const marker = await persistCustody({ jobId });
+		const decision = await inspect({
+			jobId,
+			marker,
+			service: failureEnvelopeResponse({
+				jobId,
+				marker,
+				httpStatus: 422,
+				body: 'unstructured rejection'
+			})
+		});
+
+		expect(decision).toMatchObject({
+			status: 'failed',
+			failureClass: 'media_quality_evidence_invalid',
+			reasonCode: 'media_quality_failure_envelope_invalid'
 		});
 	});
 });

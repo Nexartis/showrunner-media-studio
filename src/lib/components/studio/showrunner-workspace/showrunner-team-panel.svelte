@@ -14,10 +14,13 @@
 	<div class="panel-header-row">
 		<h2 class="panel-heading">Production Team & Review Load</h2>
 		<span class="panel-subheading">
-			Manage directors, editors, and curators with real-time assignment counters and workload
-			balancing.
+			Preview assignment counters and workload balancing for directors, editors, and curators.
 		</span>
 	</div>
+
+	<p class="panel-note" role="note">
+		Preview only: assignments and status changes are held in this view and are not persisted.
+	</p>
 
 	<div class="team-grid">
 		{#each teamMembers as member (member.id)}
@@ -58,6 +61,12 @@
 </section>
 
 <style>
+	.panel-note {
+		margin: 0;
+		font-size: 11px;
+		color: var(--color-text-muted);
+	}
+
 	.team-grid {
 		display: grid;
 		grid-template-columns: repeat(4, 1fr);

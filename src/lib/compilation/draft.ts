@@ -43,7 +43,7 @@ export const finalReviewSchema = z.object({
 		loudnessNormalize: z.boolean().default(true),
 		targetLufs: z.number().min(-30).max(-9).default(-14),
 		targetStandard: z.enum(['streaming', 'broadcast-tv']).default('streaming'),
-		truePeakDbtp: z.number().min(-6).max(0).default(-1),
+		truePeakDbtp: z.number().min(-6).max(0).default(-2),
 		encoder: z.enum(['mac-hardware-h264', 'software-h264', 'prores']).default('mac-hardware-h264')
 	}),
 	overlays: z.object({
@@ -124,7 +124,11 @@ export const compilationDraftSchema = z
 					filePath: z.string().min(1),
 					volume: z.number().min(0).max(2),
 					muted: z.boolean().optional(),
-					duckMusic: z.boolean().optional()
+					duckMusic: z.boolean().optional(),
+					// Custody digest recorded when the track is first saved. The
+					// finalize gate refuses an audio source whose digest was never
+					// recorded, so existence alone can never pass.
+					sourceSha256: sha.optional()
 				})
 				.passthrough()
 		),
@@ -164,6 +168,32 @@ export const compilationDraftSchema = z
 	});
 export type CompilationDraft = z.infer<typeof compilationDraftSchema>;
 export type CompilationDraftClip = z.infer<typeof compilationClipSchema>;
+/**
+ * Records custody digests for newly saved audio tracks. The draft module is
+ * shared with the browser, so the caller injects the file digest reader (the
+ * server save path passes its sha256 file helper). An already-recorded digest
+ * is custody evidence and is never overwritten by a later save.
+ */
+export async function recordAudioSourceDigests(
+	draft: CompilationDraft,
+	readDigest: (path: string) => Promise<string>
+): Promise<CompilationDraft> {
+	if (draft.audioTracks.length === 0) return draft;
+	let changed = false;
+	const audioTracks = await Promise.all(
+		draft.audioTracks.map(async (track) => {
+			if (track.sourceSha256 !== undefined) return track;
+			const digest = await readDigest(track.filePath);
+			if (!/^[a-f0-9]{64}$/u.test(digest)) {
+				throw new Error(`audio_source_digest_invalid:${track.id}`);
+			}
+			changed = true;
+			return { ...track, sourceSha256: digest };
+		})
+	);
+	return changed ? { ...draft, audioTracks } : draft;
+}
+
 export function compilationDuration(draft: Pick<CompilationDraft, 'clips'>): number {
 	return draft.clips.reduce(
 		(sum, c, i) =>

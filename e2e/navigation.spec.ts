@@ -32,11 +32,13 @@ test('legacy routes resolve to the canonical station URLs', async ({ page }) => 
 	await expect(page.getByText('SUBMISSIONS', { exact: true })).toBeVisible();
 
 	await page.goto('/review');
-	await expect(page.getByRole('heading', { name: 'Processed candidate review' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Candidate Review' })).toBeVisible();
 
 	await page.goto('/studio/compilation');
 	await expect(page).toHaveURL(/[?&]station=compilation\b/);
-	await expect(page.getByLabel('Saved weekly draft')).toBeVisible();
+	await expect(
+		page.getByRole('combobox', { name: 'Saved compilation draft', exact: true })
+	).toBeVisible();
 	await expect(page.locator('.monitor-screen')).toBeVisible();
 });
 
@@ -52,4 +54,54 @@ test('command palette searches and opens a station', async ({ page }) => {
 	await page.getByLabel('Search stations and actions').fill('branding');
 	await page.keyboard.press('Enter');
 	await expect(page.getByRole('heading', { name: 'Label review' })).toBeVisible();
+});
+
+test('Alt+digit hotkeys use the physical key code on macOS', async ({ page }) => {
+	await page.goto('/');
+	await expect(
+		page.getByRole('heading', { name: 'Every video. One broadcast. Ready to air.' })
+	).toBeVisible({ timeout: 15_000 });
+	// Option+Digit8 yields ¡/™/£… as event.key on macOS; the handler must read
+	// KeyboardEvent.code instead.
+	await page.keyboard.press('Alt+Digit8');
+	await expect(page).toHaveURL(/[?&]station=studio\b/);
+	await expect(
+		page.getByRole('navigation', { name: 'Showrunner workstation stations' }).getByRole('button', {
+			name: 'Clip Studio',
+			exact: true
+		})
+	).toHaveAttribute('aria-current', 'page');
+});
+
+test('command palette actions navigate without a full document reload', async ({ page }) => {
+	let loads = 0;
+	page.on('load', () => {
+		loads += 1;
+	});
+	await page.goto('/');
+	await expect(
+		page.getByRole('heading', { name: 'Every video. One broadcast. Ready to air.' })
+	).toBeVisible({ timeout: 15_000 });
+	const baselineLoads = loads;
+	const baselineBoots = await page.evaluate(
+		() => (window as Window & { __studioBoots?: number }).__studioBoots ?? 0
+	);
+	await page.getByRole('button', { name: 'Open command palette' }).click();
+	await page.getByLabel('Search stations and actions').fill('Open Compilation NLE');
+	await page.keyboard.press('Enter');
+	await expect(page).toHaveURL(/[?&]station=compilation\b/);
+	const afterBoots = await page.evaluate(
+		() => (window as Window & { __studioBoots?: number }).__studioBoots ?? 0
+	);
+	expect(afterBoots).toBe(baselineBoots);
+	expect(loads).toBe(baselineLoads);
+});
+
+test('unknown station falls back to a clean URL and a visible notice', async ({ page }) => {
+	await page.goto('/?station=splitsheets');
+	await expect(page.getByRole('status').filter({ hasText: 'Unknown station' })).toBeVisible();
+	await expect(page).not.toHaveURL(/station=splitsheets/);
+	await expect(
+		page.getByRole('heading', { name: 'Every video. One broadcast. Ready to air.' })
+	).toBeVisible({ timeout: 15_000 });
 });

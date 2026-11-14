@@ -15,6 +15,22 @@ import {
 import { compilationDraftSchema, finalReviewSchema } from '../src/lib/compilation/draft.ts';
 import { BRANDING_DECISIONS } from '../src/lib/server/branding-reviews.ts';
 
+// Mirrors `dimensionSchema` in src/lib/media/compilation.ts: the renderer
+// interpolates dimensions into an ffmpeg filtergraph, so the MCP wire must
+// refuse odd, fractional, and oversized values exactly like HTTP does.
+const renderDimension = z
+	.number()
+	.int()
+	.refine(Number.isSafeInteger, 'dimension must be a safe integer')
+	.min(64, 'dimension must be at least 64')
+	.max(7680, 'dimension must be at most 7680')
+	.refine((value) => value % 2 === 0, 'dimension must be even');
+
+const renderTransition = z.object({
+	type: z.enum(MEDIA_COMPILATION_TRANSITIONS),
+	durationSeconds: z.number().finite().positive().max(3600)
+});
+
 interface SourceBoundTool {
 	name: string;
 	description: string;
@@ -264,6 +280,12 @@ export function createMediaStudioMcpServer(options: {
 			(input) => options.application.mediaReceiptGet(input)
 		),
 		defineTool(
+			'media_evidence_get',
+			'Resolve one media-studio:// evidence URI through the configured artifact root and local store: compilations/<id>/output.mp4, compilations/<id>/final-wheel.json, projects/<id>, jobs/<id>, or assets/<id>. Read-only; never reads outside configured roots and returns evidence_not_found for an unknown record.',
+			z.object({ uri: z.string().min(1).max(4096) }),
+			(input) => options.application.mediaEvidenceGet(input)
+		),
+		defineTool(
 			'media_asset_create',
 			'Admit a rights-cleared source asset from a path inside a configured intake root into verified, content-addressed custody. Admits custody only; it does not generate, render, approve, or publish. Provider-bound generation stays locked.',
 			z.object({ ...mutationContext, sourcePath: z.string().min(1).max(4096) }),
@@ -272,60 +294,107 @@ export function createMediaStudioMcpServer(options: {
 		defineTool(
 			'media_compilation_render',
 			'Render a deterministic multi-segment compilation with operator-authored labels and per-boundary transitions. Fails closed until the durable render port is bound: a compilation is never reported completed without a backing artifact.',
-			z.object({
-				...mutationContext,
-				projectId: z.string().min(1).max(200),
-				title: z.string().optional(),
-				transitionType: z.enum(MEDIA_COMPILATION_TRANSITIONS).optional(),
-				transitionDuration: z.number().positive().optional(),
-				encoder: z.enum(['software-h264', 'mac-hardware-h264', 'prores']).optional(),
-				loudnessNormalize: z.boolean().optional(),
-				stationBug: z
-					.object({
-						filePath: z.string().min(1),
-						position: z.enum(['top-right', 'top-left', 'bottom-right', 'bottom-left']).optional(),
-						height: z.number().positive().optional()
-					})
-					.optional(),
-				audioTracks: z
-					.array(
-						z.object({
-							id: z.string().min(1),
+			z
+				.object({
+					...mutationContext,
+					projectId: z.string().trim().min(1).max(200),
+					title: z.string().trim().min(1).max(300).optional(),
+					transitionType: z.enum(MEDIA_COMPILATION_TRANSITIONS).optional(),
+					transitionDuration: z.number().finite().positive().max(3600).optional(),
+					encoder: z.enum(['software-h264', 'mac-hardware-h264', 'prores']).optional(),
+					loudnessNormalize: z.boolean().optional(),
+					targetLufs: z.number().finite().min(-30).max(-9).optional(),
+					truePeakDbtp: z.number().finite().min(-6).max(0).optional(),
+					targetStandard: z.enum(['streaming', 'broadcast-tv']).optional(),
+					aspectRatio: z.enum(['16:9', '9:16', '1:1']).optional(),
+					reframeMode: z.enum(['center-crop', 'fit-pad']).optional(),
+					width: renderDimension.optional(),
+					height: renderDimension.optional(),
+					stationBug: z
+						.object({
 							filePath: z.string().min(1),
-							role: z.enum(['voiceover', 'music', 'sfx', 'ambience']),
-							volume: z.number().min(0).max(2).optional(),
-							duckMusic: z.boolean().optional()
-						})
-					)
-					.optional(),
-				segments: z
-					.array(
-						z.object({
-							id: z.string().min(1),
-							title: z.string().min(1),
-							creatorDid: z.string().min(1),
-							durationSeconds: z.number().positive(),
-							filePath: z.string().min(1),
-							label: z
-								.object({
-									headline: z.string().min(1).max(160),
-									byline: z.string().max(160).optional(),
-									position: z
-										.enum(['bottom-left', 'center', 'bottom-right', 'top-left'])
-										.optional(),
-									isPremiere: z.boolean().optional()
-								})
-								.optional(),
-							transitionToNext: z
-								.object({
-									type: z.enum(MEDIA_COMPILATION_TRANSITIONS),
-									durationSeconds: z.number().positive()
-								})
+							position: z.enum(['top-right', 'top-left', 'bottom-right', 'bottom-left']).optional(),
+							height: z
+								.number()
+								.int()
+								.min(16)
+								.max(2160)
+								.refine((value) => value % 2 === 0, 'height must be even')
 								.optional()
 						})
-					)
-					.min(1)
-			}),
+						.optional(),
+					audioTracks: z
+						.array(
+							z.object({
+								id: z.string().trim().min(1).max(200),
+								filePath: z.string().min(1),
+								role: z.enum(['voiceover', 'music', 'sfx', 'ambience']),
+								volume: z.number().finite().min(0).max(2).optional(),
+								duckMusic: z.boolean().optional()
+							})
+						)
+						.max(16)
+						.optional(),
+					segments: z
+						.array(
+							z.object({
+								id: z.string().trim().min(1).max(200),
+								title: z.string().trim().min(1).max(200),
+								creatorDid: z.string().trim().min(1).max(500),
+								durationSeconds: z.number().finite().positive().max(86_400),
+								filePath: z.string().min(1),
+								label: z
+									.object({
+										headline: z.string().trim().min(1).max(160),
+										byline: z.string().max(160).optional(),
+										position: z
+											.enum(['bottom-left', 'center', 'bottom-right', 'top-left'])
+											.optional(),
+										isPremiere: z.boolean().optional()
+									})
+									.optional(),
+								transitionToNext: renderTransition.optional()
+							})
+						)
+						.min(1)
+						.max(200)
+				})
+				.superRefine((input, ctx) => {
+					// Mirrors `mediaCompilationRenderPlanSchema` in
+					// src/lib/media/compilation.ts: every boundary names its own
+					// transition, and a transition may not last as long as either
+					// segment it joins. The HTTP plan schema refuses such a plan, so
+					// the MCP wire must refuse it too.
+					input.segments.forEach((segment, position) => {
+						if (position < input.segments.length - 1) {
+							if (!segment.transitionToNext) {
+								ctx.addIssue({
+									code: 'custom',
+									path: ['segments', position, 'transitionToNext'],
+									message: 'Every segment boundary needs an explicit transition'
+								});
+								return;
+							}
+							const next = input.segments[position + 1];
+							if (
+								segment.transitionToNext.durationSeconds >= segment.durationSeconds ||
+								segment.transitionToNext.durationSeconds >= next.durationSeconds
+							) {
+								ctx.addIssue({
+									code: 'custom',
+									path: ['segments', position, 'transitionToNext', 'durationSeconds'],
+									message: 'Transition duration must be shorter than both neighbouring segments'
+								});
+							}
+						} else if (segment.transitionToNext) {
+							ctx.addIssue({
+								code: 'custom',
+								path: ['segments', position, 'transitionToNext'],
+								message: 'The last segment cannot carry a transition'
+							});
+						}
+					});
+				}),
 			(input) => options.application.mediaCompilationRender(input)
 		),
 		defineTool(
@@ -340,7 +409,7 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'media_broadcast_inspect',
-			'Return a local broadcast QC receipt for one measured artifact. This is not a registry publish. Publish stays refused.',
+			'Return a local broadcast QC receipt built from caller-declared loudness values compared against target limits. No artifact probe runs and these values are caller-declared, not probed. This is not a registry publish; publish stays refused.',
 			z.object({
 				artifactSha256: z.string().min(1).max(128),
 				integratedLufs: z.number(),

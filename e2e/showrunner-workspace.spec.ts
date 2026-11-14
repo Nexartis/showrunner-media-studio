@@ -5,12 +5,16 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 
 test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
-	test('renders Showrunner Workspace with stations, KPIs, and automation controls', async ({ page }) => {
+	test('renders Showrunner Workspace with stations, KPIs, and automation controls', async ({
+		page
+	}) => {
 		test.setTimeout(45_000);
 		await page.goto('/studio/showrunner', { waitUntil: 'networkidle' });
 
 		// 1. Single shell navigation and the Command workspace
-		await expect(page.getByRole('banner').getByRole('link', { name: 'Media Studio' })).toBeVisible();
+		await expect(
+			page.getByRole('banner').getByRole('link', { name: 'Media Studio' })
+		).toBeVisible();
 		await expect(
 			page.getByRole('navigation', { name: 'Showrunner workstation stations' })
 		).toBeVisible();
@@ -78,5 +82,90 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 		await expect(
 			page.getByRole('navigation', { name: 'Showrunner workstation stations' })
 		).toBeVisible();
+	});
+
+	test('tab selection is a URL param and back/forward restores the tab', async ({ page }) => {
+		await page.goto('/?station=intake');
+		await expect(page.locator('.ingest-grid')).toBeVisible();
+		await page.locator('.showrunner-tabs .tab-btn', { hasText: 'Team' }).click();
+		await expect(page).toHaveURL(/[?&]tab=team\b/);
+		await expect(page.locator('.team-grid')).toBeVisible();
+		await page.goBack();
+		await expect(page.locator('.ingest-grid')).toBeVisible();
+	});
+
+	test('intake refuses admission when no source file is chosen', async ({ page }) => {
+		await page.goto('/?station=intake');
+		await page.locator('#work-title').fill('Neon Horizon');
+		await page.locator('#artist-name').fill('CyberDreamer');
+		await page.locator('#creator-email').fill('creator@example.com');
+		await page.locator('#creator-did').fill('did:webvh:prod.example.com:creator:demo');
+		await page.getByRole('button', { name: /Admit source to local custody/ }).click();
+		await expect(page.locator('.ingest-notice')).toContainText('intake_source_required');
+	});
+
+	test('intake streams the selected file to the local custody route', async ({ page }) => {
+		let capturedHeaders: Record<string, string> = {};
+		let capturedBody: Buffer | null = null;
+		await page.route('**/api/local/intake/source/stream', async (route) => {
+			const request = route.request();
+			capturedHeaders = request.headers();
+			capturedBody = request.postDataBuffer();
+			await route.fulfill({
+				status: 201,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					ok: true,
+					data: {
+						sourceFileName: 'demo.mp4',
+						sourceSha256: 'a'.repeat(64),
+						sourceByteLength: 12,
+						sourceMediaType: 'video/mp4',
+						probe: { width: 1920, height: 1080, framesPerSecond: 24 }
+					}
+				})
+			});
+		});
+		await page.goto('/?station=intake');
+		await page.locator('#work-title').fill('Neon Horizon');
+		await page.locator('#artist-name').fill('CyberDreamer');
+		await page.locator('#creator-email').fill('creator@example.com');
+		await page.locator('#creator-did').fill('did:webvh:prod.example.com:creator:demo');
+		await page.locator('#source-file').setInputFiles({
+			name: 'demo.mp4',
+			mimeType: 'video/mp4',
+			buffer: Buffer.from('fake-mp4-12')
+		});
+		await page.getByRole('button', { name: /Admit source to local custody/ }).click();
+		await expect(page.locator('.ingest-notice')).toContainText('intake_source_admitted');
+		await expect(page.locator('.ingest-notice')).toContainText('1920×1080 24fps');
+		await expect(page.getByRole('button', { name: 'Open Label Review' })).toBeEnabled();
+		expect(capturedHeaders['x-source-file-name']).toBe('demo.mp4');
+		expect(capturedHeaders['x-source-sha256']).toMatch(/^[a-f0-9]{64}$/);
+		expect(capturedBody?.toString()).toBe('fake-mp4-12');
+	});
+
+	test('downloads station states that no Showrunner transfer is configured', async ({ page }) => {
+		await page.goto('/?station=downloads');
+		await expect(
+			page.getByRole('heading', {
+				name: 'Download queue (Showrunner transfer not configured)'
+			})
+		).toBeVisible();
+		await expect(page.locator('.download-source-note')).toContainText('Preview data');
+		await expect(page.locator('.downloads-list')).toContainText('Preview entry');
+		await expect(page.locator('.downloads-list')).not.toContainText('SHA:');
+	});
+
+	test('submissions show an explicit no-match state with a clear action', async ({ page }) => {
+		await page.goto('/?station=command');
+		const search = page.locator('input[placeholder*="Search by title"]');
+		await expect(search).toBeVisible();
+		await search.fill('no-such-submission-title');
+		await expect(page.locator('.submissions-empty')).toContainText(
+			'No submissions match these filters.'
+		);
+		await page.getByRole('button', { name: 'Clear filters' }).click();
+		await expect(page.locator('.submissions-empty')).toHaveCount(0);
 	});
 });

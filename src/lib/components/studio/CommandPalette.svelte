@@ -2,54 +2,102 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 
+	/** The palette emits navigation intent; the shell owns SPA history. */
+	interface PaletteNavigateIntent {
+		station: string;
+		finalReview?: boolean;
+		projectId?: string;
+		tab?: string;
+	}
+
 	interface Props {
 		open: boolean;
 		onClose: () => void;
-		onSelect: (id: string) => void;
+		onNavigate: (intent: PaletteNavigateIntent) => void;
 	}
-	let { open, onClose, onSelect }: Props = $props();
+	let { open, onClose, onNavigate }: Props = $props();
 
 	interface Action {
 		id: string;
 		label: string;
 		description: string;
 		hotkey?: string;
-		/** A same-app route. Route actions navigate; otherwise the id is a station. */
-		route?: string;
+		/** Stations select directly; global actions carry a door intent. */
+		intent?: PaletteNavigateIntent;
 	}
 	/**
 	 * Keyboard order is the array order: the nine stations keep Alt+1..9, then
-	 * the global actions follow. Every route below resolves to a real door.
+	 * the global actions follow. Every action below resolves to a real door.
 	 */
 	const STATION_ACTIONS: Action[] = [
-		{ id: 'home', label: 'Home', description: 'Weekly production overview and next actions', hotkey: 'Alt+1' },
-		{ id: 'branding', label: 'Branding Review', description: 'Review labels and SIGNAL research', hotkey: 'Alt+2' },
-		{ id: 'compilation', label: 'Compilation', description: 'Open the weekly compilation NLE', hotkey: 'Alt+3' },
+		{
+			id: 'home',
+			label: 'Home',
+			description: 'Weekly production overview and next actions',
+			hotkey: 'Alt+1'
+		},
+		{
+			id: 'branding',
+			label: 'Branding Review',
+			description: 'Review labels and SIGNAL research',
+			hotkey: 'Alt+2'
+		},
+		{
+			id: 'compilation',
+			label: 'Compilation',
+			description: 'Open the weekly compilation NLE',
+			hotkey: 'Alt+3'
+		},
 		{ id: 'intake', label: 'Intake', description: 'Upload and QC incoming media', hotkey: 'Alt+4' },
-		{ id: 'downloads', label: 'Downloads', description: 'Inspect the download queue', hotkey: 'Alt+5' },
-		{ id: 'review', label: 'Review', description: 'Processed candidate review queue', hotkey: 'Alt+6' },
-		{ id: 'command', label: 'Command', description: 'Showrunner submissions and production hub', hotkey: 'Alt+7' },
-		{ id: 'studio', label: 'Clip Studio', description: 'Generate a new clip or bumper', hotkey: 'Alt+8' },
-		{ id: 'settings', label: 'Settings', description: 'Operator preferences and render engine', hotkey: 'Alt+9' }
+		{
+			id: 'downloads',
+			label: 'Downloads',
+			description: 'Inspect the download queue',
+			hotkey: 'Alt+5'
+		},
+		{
+			id: 'review',
+			label: 'Review',
+			description: 'Processed candidate review queue',
+			hotkey: 'Alt+6'
+		},
+		{
+			id: 'command',
+			label: 'Command',
+			description: 'Showrunner submissions and production hub',
+			hotkey: 'Alt+7'
+		},
+		{
+			id: 'studio',
+			label: 'Clip Studio',
+			description: 'Generate a new clip or bumper',
+			hotkey: 'Alt+8'
+		},
+		{
+			id: 'settings',
+			label: 'Settings',
+			description: 'Operator preferences and render engine',
+			hotkey: 'Alt+9'
+		}
 	];
 	const GLOBAL_ACTIONS: Action[] = [
 		{
 			id: 'action:final-review',
 			label: 'Open Final Review',
 			description: 'Jump to the final review for the current weekly compilation',
-			route: '/?station=compilation&finalReview=1'
+			intent: { station: 'compilation', finalReview: true }
 		},
 		{
 			id: 'action:reload-intake',
 			label: 'Reload Intake',
 			description: 'Open the intake station and pick up incoming media',
-			route: '/?station=intake'
+			intent: { station: 'intake' }
 		},
 		{
 			id: 'action:compilation-nle',
 			label: 'Open Compilation NLE',
 			description: 'Open the multi-track compilation timeline and canvas',
-			route: '/?station=compilation'
+			intent: { station: 'compilation' }
 		}
 	];
 	const ACTIONS: Action[] = [...STATION_ACTIONS, ...GLOBAL_ACTIONS];
@@ -77,13 +125,11 @@
 
 	function choose(action: Action): void {
 		onClose();
-		if (action.route) {
-			// Full navigation keeps the station reader, the draft loader and the
-			// final-review URL flag in one code path (the same door the Home card uses).
-			if (typeof window !== 'undefined') window.location.assign(action.route);
+		if (action.intent) {
+			onNavigate(action.intent);
 			return;
 		}
-		onSelect(action.id);
+		onNavigate({ station: action.id });
 	}
 
 	function onKeydown(event: KeyboardEvent): void {
@@ -131,7 +177,7 @@
 					active = 0;
 				}}
 			/>
-			<button type="button" class="close" aria-label="Close command palette" onclick={onClose}>
+			<button type="button" class="close" aria-label="Close (esc)" onclick={onClose}>
 				esc
 			</button>
 		</div>
@@ -200,14 +246,18 @@
 	input {
 		width: 100%;
 		border: 0;
-		outline: 0;
 		background: transparent;
 		color: var(--color-text-primary);
 		font: inherit;
 		font-size: var(--text-sm);
 	}
+	input:focus-visible {
+		outline: var(--focus-ring-width) solid var(--focus-ring-color);
+		outline-offset: var(--focus-ring-offset);
+		border-radius: var(--radius-sm);
+	}
 	input::placeholder {
-		color: var(--color-text-faint);
+		color: var(--color-text-muted);
 	}
 	.palette-actions {
 		max-height: min(26rem, 60vh);

@@ -17,7 +17,7 @@
 		$props();
 </script>
 
-<div class="reference-stack" role="tabpanel">
+<div class="reference-stack">
 	{#each references as reference (reference.id)}
 		<article class="reference-card">
 			<div class="reference-title">

@@ -13,7 +13,7 @@
 	}: Props = $props();
 </script>
 
-<div class="form-stack" role="tabpanel">
+<div class="form-stack">
 	<label>Project name<input bind:value={projectName} /></label>
 	<label>Bumper purpose<textarea rows="3" bind:value={purpose}></textarea></label>
 	<label

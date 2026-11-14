@@ -121,6 +121,7 @@ describe('bumper media quality', () => {
 		expect(report.passed).toBe(false);
 		expect(report.broadcastReceipt?.status).toBe('fail');
 		expect(report.broadcastReceipt?.approval).toBeNull();
+		expect(report.broadcastReceipt?.measurementSource).toBe('probed');
 	});
 
 	it('does not label a custom loudness profile as ATSC A/85', () => {
@@ -146,6 +147,21 @@ describe('bumper media quality', () => {
 		expect(report.broadcastReceipt?.status).toBe('pass');
 		expect(report.broadcastReceipt?.artifactSha256).toBe(delivery.sha256);
 		expect(report.broadcastReceipt?.refusedClaims).toContain('published');
+		// The values come from a genuine ffprobe, so the receipt must report
+		// probed provenance, never caller-declared.
+		expect(report.broadcastReceipt?.measurementSource).toBe('probed');
+		expect(report.broadcastReceipt?.probedValues).toEqual({
+			integratedLufs: -24,
+			truePeakDbtp: -2.4
+		});
+		// Probed provenance carries an in-process witness bound to the exact
+		// delivery digest and a real measurement instant.
+		expect(report.broadcastReceipt?.probeEvidence).toMatchObject({
+			artifactSha256: delivery.sha256
+		});
+		expect(
+			Number.isFinite(Date.parse(report.broadcastReceipt?.probeEvidence?.measuredAt ?? ''))
+		).toBe(true);
 	});
 
 	it('accepts exactly 30 seconds and blocks an over-limit container', () => {

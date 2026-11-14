@@ -135,23 +135,81 @@ test('final review is blocked until both roles approve and every hold is resolve
 	await expect(page.getByRole('button', { name: 'Final review' })).toBeVisible();
 	await page.getByRole('button', { name: 'Final review' }).click();
 
-	await expect(page.getByRole('dialog', { name: 'Final review and export approval' })).toBeVisible();
+	await expect(
+		page.getByRole('dialog', { name: 'Final review and export approval' })
+	).toBeVisible();
 	await expect(page.getByRole('status').filter({ hasText: 'BLOCKED' })).toBeVisible();
 	await expect(
-		page.getByRole('button', { name: 'Finalize and queue OCME playlist' })
+		page.getByRole('button', { name: 'Finalize and prepare OCME handoff' })
 	).toBeDisabled();
 
 	await page.getByLabel('operator decision').selectOption('approved');
 	await page.getByLabel('curator decision').selectOption('approved');
 	await expect(
-		page.getByRole('button', { name: 'Finalize and queue OCME playlist' })
+		page.getByRole('button', { name: 'Finalize and prepare OCME handoff' })
 	).toBeDisabled();
 
 	await page.getByRole('button', { name: 'Resolve as Operator' }).click();
-	await expect(page.getByRole('status').filter({ hasText: 'READY FOR FINAL EXPORT' })).toBeVisible();
 	await expect(
-		page.getByRole('button', { name: 'Finalize and queue OCME playlist' })
+		page.getByRole('status').filter({ hasText: 'READY FOR FINAL EXPORT' })
+	).toBeVisible();
+	await expect(
+		page.getByRole('button', { name: 'Finalize and prepare OCME handoff' })
 	).toBeEnabled();
+});
+
+async function finalizeWithPlaylist(page: Page, playlist: Record<string, unknown>) {
+	await page.route('**/api/compilation/finalize', async (route) => {
+		await route.fulfill({
+			json: {
+				ok: true,
+				projectId,
+				revision: 1,
+				artifact: {
+					outputPath: '/tmp/qa-final/output.mp4',
+					sha256: 'c'.repeat(64),
+					byteLength: 123456,
+					totalDurationSeconds: 30
+				},
+				playlistHandoff: { schema: 'aimvs-showrunner-playlist-handoff/v1' },
+				handoffPath: '/tmp/qa-final/showrunner-playlist-handoff.json',
+				playlist
+			}
+		});
+	});
+}
+
+async function runFinalExport(page: Page) {
+	await page.goto(`/?station=compilation&projectId=${projectId}`);
+	await page.getByRole('button', { name: 'Final review' }).click();
+	await page.getByLabel('operator decision').selectOption('approved');
+	await page.getByLabel('curator decision').selectOption('approved');
+	await page.getByRole('button', { name: 'Resolve as Operator' }).click();
+	await page.getByLabel('Target LUFS').fill('-16');
+	await page.getByRole('button', { name: 'Finalize and prepare OCME handoff' }).click();
+}
+
+test('handoff headline says pending for a pending playlist, not blocked', async ({ page }) => {
+	await installRoutes(page);
+	await finalizeWithPlaylist(page, { status: 'pending', requires: [], message: 'pending' });
+	await runFinalExport(page);
+
+	const result = page.locator('.result[role="status"]');
+	await expect(result).toContainText('OCME playlist handoff pending');
+	await expect(result).not.toContainText('OCME playlist handoff blocked');
+});
+
+test('blocked handoff names a Showrunner session when no requirement is returned', async ({
+	page
+}) => {
+	await installRoutes(page);
+	await finalizeWithPlaylist(page, { status: 'blocked', requires: [], message: 'blocked' });
+	await runFinalExport(page);
+
+	const result = page.locator('.result[role="status"]');
+	await expect(result).toContainText('OCME playlist handoff blocked');
+	await expect(result).toContainText('requires the operator to open a Showrunner session');
+	await expect(result).not.toContainText('requires:');
 });
 
 test('final review saves approvals, renders the wheel and emits the OCME playlist handoff', async ({
@@ -164,12 +222,14 @@ test('final review saves approvals, renders the wheel and emits the OCME playlis
 	await page.getByLabel('curator decision').selectOption('approved');
 	await page.getByRole('button', { name: 'Resolve as Operator' }).click();
 	await page.getByLabel('Target LUFS').fill('-16');
-	await page.getByRole('button', { name: 'Finalize and queue OCME playlist' }).click();
+	await page.getByRole('button', { name: 'Finalize and prepare OCME handoff' }).click();
 
 	await expect(
-		page.getByRole('status').filter({ hasText: 'Wheel rendered · playlist handoff ready' })
+		page
+			.getByRole('status')
+			.filter({ hasText: 'Master wheel rendered · OCME playlist handoff ready' })
 	).toBeVisible();
-	await expect(page.getByText('/tmp/qa-final/output.mp4')).toBeVisible();
+	await expect(page.getByText('output.mp4')).toBeVisible();
 	expect(saves.length).toBeGreaterThanOrEqual(2);
 	expect(saves.at(-1)?.draft).toMatchObject({
 		finalReview: {

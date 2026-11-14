@@ -23,7 +23,6 @@
 		showSafeAreas: boolean;
 		showVerticalGuide: boolean;
 		stationBugPosition: 'top-right' | 'top-left';
-		stationBugColor: 'coral' | 'white';
 		onSelectLayer: (layer: ActiveLayer) => void;
 		onToast: (message: string) => void;
 	}
@@ -35,7 +34,6 @@
 		showSafeAreas,
 		showVerticalGuide,
 		stationBugPosition = $bindable(),
-		stationBugColor,
 		onSelectLayer,
 		onToast
 	}: Props = $props();
@@ -52,9 +50,6 @@
 		class="station-bug"
 		class:top-right={stationBugPosition === 'top-right'}
 		class:top-left={stationBugPosition === 'top-left'}
-		style="color: {stationBugColor === 'coral'
-			? 'var(--color-status-danger)'
-			: 'var(--color-text-primary)'};"
 		onclick={(e) => {
 			e.stopPropagation();
 			stationBugPosition = stationBugPosition === 'top-right' ? 'top-left' : 'top-right';
@@ -146,6 +141,7 @@
 		display: flex;
 		flex-direction: column;
 		align-items: flex-end;
+		color: var(--color-status-danger);
 		text-shadow: 0 2px 4px rgba(0, 0, 0, 0.8);
 		user-select: none;
 		cursor: pointer;

@@ -1,8 +1,9 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 
-# Studio monolith decomposition roadmap — 2026-11-13
+# Studio monolith decomposition — execution record 2026-11-13
 
-Status: execution roadmap for the standing refactor train.
+Status: execution record, updated 2026-11-14 against the `feat/media-studio-refactor-train`
+working tree. The plan phases below are kept as the record of what was executed.
 Inputs: `docs/delivery/studio-final-pass-audit-2026-11-13.md` and an independent
 seam audit of the three components at commit `79a9f24`.
 
@@ -127,9 +128,9 @@ Phase 0, Phase 1 and Phase 2 all landed in one wave on
 
 | Component                     | Before |    After | Children |
 | ----------------------------- | -----: | -------: | -------: |
-| `StudioWorkspace.svelte`      |   4561 | **1711** |       21 |
-| `CompilationWorkspace.svelte` |   3698 | **1897** |       17 |
-| `ShowrunnerWorkspace.svelte`  |   2222 |  **642** |       12 |
+| `StudioWorkspace.svelte`      |   4561 | **1759** |       21 |
+| `CompilationWorkspace.svelte` |   3698 | **2036** |       17 |
+| `ShowrunnerWorkspace.svelte`  |   2222 |  **741** |       12 |
 
 - Phase 2 used explicit props/callbacks on the live `draft` proxy rather than a
   state factory; the factory was not needed once the three authoring panels were
@@ -137,9 +138,14 @@ Phase 0, Phase 1 and Phase 2 all landed in one wave on
   risk. The roadmap's factory step is therefore superseded by this record.
 - `CompilationWorkspace` keeps the monitor `<video>` plane and playback effects
   in the parent permanently (documented seam), not as unfinished work.
-- The design-token gate now walks child component directories (63 files pinned
-  at 0), so a child cannot reintroduce palette drift unnoticed.
+- The design-token gate now walks child component directories (**70 Svelte files
+  pinned at 0** on 2026-11-14), so a child cannot reintroduce palette drift
+  unnoticed.
 
-Final gate: `check` 0/0, `lint` clean, unit 78 files / 459 tests, MCP 24/24,
-Playwright 46 passed / 2 skipped, build pass, fleet conformance PASS,
-design tokens 0, license 507 tracked / 0 uncovered.
+Final gate (re-measured on the 2026-11-14 working tree): `check` 0/0, `lint`
+clean, unit **87 files / 538 tests**, MCP **28/28 (35 tools)**, worker **8 files /
+45 tests**, Playwright 46 passed / 2 skipped (last full run; not re-run in this
+wave), build pass, fleet conformance PASS, design tokens **0 across 70 files**,
+license **522 tracked / 0 uncovered**. The earlier 78/459, 24/24 and 507 figures
+in this file were the state before the final polish and QA rounds and are
+superseded by these numbers.

@@ -4,8 +4,11 @@ import { join } from 'node:path';
 import { env } from '$env/dynamic/private';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { resolveArtifactRoot } from '$lib/server/media-boundary';
+import { refusalBody } from '$lib/server/api-response';
+import { checkContainment, resolveArtifactRoot } from '$lib/server/media-boundary';
 import { requireLocalControlPlane } from '../../../local/_control-plane';
+
+const SHA256_PATTERN = /^[0-9a-f]{64}$/u;
 
 function stringField(value: unknown): string | null {
 	return typeof value === 'string' ? value : null;
@@ -44,6 +47,7 @@ function projectWheel(parsed: Record<string, unknown>): Record<string, unknown> 
 
 	return {
 		schema: stringField(parsed.schema),
+		compilationId: stringField(parsed.compilationId),
 		projectId: stringField(parsed.projectId),
 		revision: numberField(parsed.revision),
 		finalizedAt: stringField(parsed.finalizedAt),
@@ -69,6 +73,7 @@ export const GET: RequestHandler = (event) => {
 	const context = requireLocalControlPlane(event);
 	if (context instanceof Response) return context;
 	try {
+		const projectIdFilter = event.url.searchParams.get('projectId')?.trim() || undefined;
 		const runtime = { ...env, ...(event.platform?.env ?? {}) } as Record<string, unknown>;
 		const artifactRoot = resolveArtifactRoot(runtime);
 		const compilations = join(artifactRoot, 'compilations');
@@ -79,15 +84,52 @@ export const GET: RequestHandler = (event) => {
 			const path = join(compilations, entry.name, 'final-wheel.json');
 			if (!existsSync(path)) continue;
 			try {
-				const parsed = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
-				const artifact = parsed.artifact as { outputPath?: unknown } | undefined;
+				// The record itself must be contained too: a symlinked
+				// `final-wheel.json` can point the whole record outside the tree
+				// even when the artifact path it names would be contained.
+				const recordVerdict = checkContainment(path, [artifactRoot]);
+				if (!recordVerdict.allowed) continue;
+				const parsed = JSON.parse(readFileSync(recordVerdict.canonical, 'utf8')) as Record<
+					string,
+					unknown
+				>;
+				// An optional project filter scopes the newest-wheel lookup without
+				// changing the unfiltered contract existing callers rely on.
+				if (projectIdFilter && parsed.projectId !== projectIdFilter) continue;
+				const artifact = parsed.artifact as
+					{ outputPath?: unknown; sha256?: unknown; byteLength?: unknown } | undefined;
 				const outputPath = typeof artifact?.outputPath === 'string' ? artifact.outputPath : null;
-				// Existence is checked from the on-disk record; the path itself is
-				// never placed on the wire.
-				if (!outputPath || !existsSync(outputPath)) continue;
+				// The on-disk record names an absolute path; it is accepted only
+				// when the same symlink-aware boundary the artifact route uses
+				// contains it. The path itself is never placed on the wire.
+				if (!outputPath) continue;
+				const verdict = checkContainment(outputPath, [artifactRoot]);
+				if (!verdict.allowed) continue;
+				// A record that advertises a broken wheel is not a wheel. The
+				// evidence must name a real 64-hex digest and the file must be
+				// exactly that many bytes, or the candidate is skipped.
+				if (typeof artifact?.sha256 !== 'string' || !SHA256_PATTERN.test(artifact.sha256)) {
+					continue;
+				}
+				if (
+					typeof artifact.byteLength !== 'number' ||
+					!Number.isSafeInteger(artifact.byteLength) ||
+					artifact.byteLength <= 0
+				) {
+					continue;
+				}
+				let size: number;
+				try {
+					const stat = statSync(verdict.canonical);
+					if (!stat.isFile()) continue;
+					size = stat.size;
+				} catch {
+					continue;
+				}
+				if (size !== artifact.byteLength) continue;
 				candidates.push({
 					wheel: projectWheel(parsed),
-					mtime: statSync(path).mtime.toISOString()
+					mtime: statSync(recordVerdict.canonical).mtime.toISOString()
 				});
 			} catch {
 				// A malformed wheel record is skipped; the next export remains visible.
@@ -97,11 +139,7 @@ export const GET: RequestHandler = (event) => {
 		return json({ ok: true, wheel: candidates[0]?.wheel ?? null });
 	} catch {
 		return json(
-			{
-				ok: false,
-				error: 'final_wheel_lookup_failed',
-				message: 'The final wheel record could not be read.'
-			},
+			refusalBody('final_wheel_lookup_failed', 'The final wheel record could not be read.'),
 			{ status: 500 }
 		);
 	}

@@ -3,11 +3,12 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { SvelteDate } from 'svelte/reactivity';
+	import { SvelteDate, SvelteURLSearchParams } from 'svelte/reactivity';
 	import { Button } from '$lib/components/ui';
 	import { evaluateFinalReview, type FinalReviewReadiness } from '$lib/compilation/final-review';
 	import type { CompilationDraft } from '$lib/compilation/draft';
 	import { formatDuration } from '$lib/studio/shared';
+	import type { ShowrunnerStationDef } from './ShowrunnerMediaStudio.svelte';
 
 	interface Props {
 		onNavigateStation?: (
@@ -60,6 +61,7 @@
 	}
 	interface FinalWheel {
 		projectId?: string;
+		compilationId?: string | null;
 		revision?: number;
 		finalizedAt?: string;
 		artifact?: {
@@ -97,16 +99,69 @@
 	let jobs = $state<Job[]>([]);
 	let latestWheel = $state<FinalWheel | null>(null);
 	let health = $state<Health>({ state: 'checking' });
+	// Loaded dynamically: Home renders inside the nav component, so a static
+	// import of that component would be a module cycle at SSR.
+	let navStations = $state<ShowrunnerStationDef[]>([]);
+	type FailureKey = 'branding' | 'drafts' | 'jobs' | 'wheel' | 'health' | 'draftDetail';
+	let failures = $state<Partial<Record<FailureKey, string>>>({});
+	const hasFailure = $derived(Object.keys(failures).length > 0);
+
+	function humanizeBytes(bytes: number | null | undefined): string {
+		if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0)
+			return 'size unavailable';
+		if (bytes < 1024) return `${bytes} B`;
+		if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+		if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+		return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+	}
+
+	function basenameOf(value: string | null | undefined): string {
+		if (!value) return '';
+		return value.split(/[\\/]/u).filter(Boolean).at(-1) ?? value;
+	}
 
 	const realItems = $derived(brandItems.filter((item) => !item.isTest));
+	const approvedReal = $derived(realItems.filter((item) => item.decision === 'approved').length);
+	// Same predicate as Label Review: approved AND (verified or needs review).
+	const labelsDoneCount = $derived(
+		realItems.filter(
+			(item) =>
+				item.decision === 'approved' && ['verified', 'needs_review'].includes(item.researchStatus)
+		).length
+	);
+	const labelsDone = $derived(realItems.length > 0 && labelsDoneCount === realItems.length);
 	const researchReviewed = $derived(
 		realItems.filter((item) => ['verified', 'needs_review'].includes(item.researchStatus)).length
 	);
+	const realVerified = $derived(
+		realItems.filter((item) => item.researchStatus === 'verified').length
+	);
+	const realNeedsReview = $derived(
+		realItems.filter((item) => item.researchStatus === 'needs_review').length
+	);
+	const realUnverified = $derived(
+		realItems.filter((item) => item.researchStatus === 'unverified').length
+	);
 	const readyForFinal = $derived(readiness?.ready ?? false);
-	const currentDraftHolds = $derived(
-		currentDraft?.clips.reduce((sum, clip) => sum + (clip.holdReasons?.length ?? 0), 0) ?? 0
+	const currentDraftHoldClips = $derived(
+		currentDraft?.clips.filter((clip) => (clip.holdReasons?.length ?? 0) > 0).length ?? 0
+	);
+	const activeListItem = $derived(
+		drafts.find((draft) => draft.projectId === currentRecord?.projectId) ?? drafts[0] ?? null
 	);
 	const latestJob = $derived(jobs[0] ?? null);
+	const JOB_STATUS_LABEL: Record<string, string> = {
+		queued: 'Queued',
+		running: 'Running',
+		completed: 'Completed',
+		failed: 'Failed',
+		cancelled: 'Cancelled'
+	};
+
+	function jobStatusLabel(status: string): string {
+		return JOB_STATUS_LABEL[status] ?? status.replaceAll('_', ' ');
+	}
+
 	const weekLabel = $derived.by(() => {
 		const now = new SvelteDate();
 		const day = now.getDay();
@@ -122,41 +177,75 @@
 
 	onMount(() => {
 		void load();
+		void import('./ShowrunnerMediaStudio.svelte')
+			.then((module) => {
+				navStations = module.STATIONS ?? [];
+			})
+			.catch(() => {
+				navStations = [];
+			});
 	});
+
+	type JsonRecord = Record<string, unknown>;
+
+	async function readJson(url: string): Promise<JsonRecord> {
+		const response = await fetch(url);
+		const data = (await response.json().catch(() => ({}))) as JsonRecord;
+		if (!response.ok || data.ok === false) {
+			const message =
+				typeof data.message === 'string'
+					? data.message
+					: `Request failed with HTTP ${response.status}`;
+			throw new Error(message);
+		}
+		return data;
+	}
 
 	async function load(): Promise<void> {
 		loading = true;
 		error = '';
+		failures = {};
 		try {
-			const [brandResult, draftResult, jobResult, healthResult, wheelResult] =
-				await Promise.allSettled([
-					fetch('/api/branding/review').then((response) => response.json()),
-					fetch('/api/local/compilations').then((response) => response.json()),
-					fetch('/api/branding/rebrand').then((response) => response.json()),
-					fetch('/api/health').then((response) => (response.ok ? response.json() : null)),
-					fetch('/api/compilation/final-wheel/latest').then((response) => response.json())
-				]);
-			if (brandResult.status === 'fulfilled' && brandResult.value?.ok) {
-				brandItems = brandResult.value.items ?? [];
-				brandSummary = brandResult.value.summary ?? null;
-				root = brandResult.value.root ?? '';
-				manifestPath = brandResult.value.manifestPath ?? null;
+			const [brandResult, draftResult, jobResult, healthResult] = await Promise.allSettled([
+				readJson('/api/branding/review'),
+				readJson('/api/local/compilations'),
+				readJson('/api/branding/rebrand'),
+				readJson('/api/health')
+			]);
+
+			if (brandResult.status === 'fulfilled') {
+				brandItems = (brandResult.value.items as BrandItem[]) ?? [];
+				brandSummary = (brandResult.value.summary as BrandSummary | null) ?? null;
+				root = typeof brandResult.value.root === 'string' ? brandResult.value.root : '';
+				manifestPath =
+					typeof brandResult.value.manifestPath === 'string'
+						? brandResult.value.manifestPath
+						: null;
 			} else {
-				error =
-					'The branding review could not be loaded. Intake and research cards may be incomplete.';
+				failures.branding = messageOf(brandResult.reason);
+				error = `Label Review unavailable: ${failures.branding}`;
 			}
-			if (draftResult.status === 'fulfilled' && draftResult.value?.ok) {
-				drafts = draftResult.value.drafts ?? [];
+
+			if (draftResult.status === 'fulfilled') {
+				drafts = ((draftResult.value.drafts as DraftListItem[]) ?? []).sort((a, b) =>
+					a.title.localeCompare(b.title)
+				);
+			} else {
+				failures.drafts = messageOf(draftResult.reason);
+				error = error
+					? `${error} Compilation drafts unavailable: ${failures.drafts}`
+					: `Compilation drafts unavailable: ${failures.drafts}`;
 			}
-			if (jobResult.status === 'fulfilled' && jobResult.value?.ok) {
-				jobs = jobResult.value.jobs ?? [];
+
+			if (jobResult.status === 'fulfilled') {
+				jobs = (jobResult.value.jobs as Job[]) ?? [];
+			} else {
+				failures.jobs = messageOf(jobResult.reason);
 			}
-			if (wheelResult.status === 'fulfilled' && wheelResult.value?.ok) {
-				latestWheel = wheelResult.value.wheel ?? null;
-			}
+
 			const healthData =
 				healthResult.status === 'fulfilled'
-					? (healthResult.value?.data as
+					? (healthResult.value.data as
 							| {
 									runtime?: string;
 									environment?: string;
@@ -166,36 +255,83 @@
 							| undefined)
 					: undefined;
 			if (typeof healthData?.runtime === 'string' && healthData.checkedAt) {
-				const data = healthData;
 				health = {
 					state: 'ok',
-					runtime: data.runtime,
-					environment: data.environment,
-					hardwareAcceleration: data.capabilities?.hardwareAcceleration,
-					checkedAt: data.checkedAt
+					runtime: healthData.runtime,
+					environment: healthData.environment,
+					hardwareAcceleration: healthData.capabilities?.hardwareAcceleration,
+					checkedAt: healthData.checkedAt
 				};
 			} else {
 				health = { state: 'offline' };
+				if (healthResult.status === 'rejected') failures.health = messageOf(healthResult.reason);
 			}
-			if (drafts[0]) {
-				const detail = await fetch(
-					`/api/local/compilations?projectId=${encodeURIComponent(drafts[0].projectId)}`
-				).then((response) => response.json());
-				if (detail?.ok && detail.draft) {
-					currentDraft = detail.draft;
-					currentRecord = detail.record;
-					readiness = evaluateFinalReview(detail.draft, detail.draft.finalReview ?? null);
+
+			const requestedProjectId =
+				typeof window !== 'undefined'
+					? new URL(window.location.href).searchParams.get('projectId')
+					: null;
+			const activeProjectId =
+				requestedProjectId && drafts.some((draft) => draft.projectId === requestedProjectId)
+					? requestedProjectId
+					: drafts[0]?.projectId;
+			if (activeProjectId) {
+				try {
+					const detail = await readJson(
+						`/api/local/compilations?projectId=${encodeURIComponent(activeProjectId)}`
+					);
+					if (detail.draft) {
+						currentDraft = detail.draft as CompilationDraft;
+						currentRecord = detail.record as {
+							projectId: string;
+							revision: number;
+							sha256: string;
+						};
+						readiness = evaluateFinalReview(currentDraft, currentDraft.finalReview ?? null);
+					}
+				} catch (cause) {
+					failures.draftDetail = messageOf(cause);
+				}
+			}
+
+			// Only a wheel that belongs to the open compilation is shown. The route
+			// accepts a projectId filter; when it ignores it, the client-side
+			// projectId comparison above still keeps the card honest.
+			latestWheel = null;
+			if (currentRecord) {
+				try {
+					const wheel = await readJson(
+						`/api/compilation/final-wheel/latest?projectId=${encodeURIComponent(currentRecord.projectId)}`
+					);
+					const candidate = (wheel.wheel as FinalWheel | null) ?? null;
+					latestWheel =
+						candidate && (!candidate.projectId || candidate.projectId === currentRecord.projectId)
+							? candidate
+							: null;
+				} catch (cause) {
+					failures.wheel = messageOf(cause);
 				}
 			}
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : String(cause);
+			error = messageOf(cause);
 		} finally {
 			loading = false;
 		}
 	}
 
+	function messageOf(cause: unknown): string {
+		return cause instanceof Error ? cause.message : String(cause);
+	}
+
 	function navigate(station: string): void {
-		onNavigateStation?.(station);
+		const projectId = currentRecord?.projectId;
+		if (onNavigateStation) {
+			onNavigateStation(station, projectId ? { projectId } : undefined);
+			return;
+		}
+		const params = new SvelteURLSearchParams({ station });
+		if (projectId) params.set('projectId', projectId);
+		void goto(resolve(`/?${params.toString()}` as '/'));
 	}
 
 	function openFinalReview(): void {
@@ -203,15 +339,16 @@
 			navigate('compilation');
 			return;
 		}
-		const target = `/?station=compilation&projectId=${encodeURIComponent(currentRecord.projectId)}&finalReview=1`;
+		const projectId = currentRecord.projectId;
 		if (onNavigateStation) {
-			onNavigateStation('compilation', {
-				projectId: currentRecord.projectId,
-				finalReview: true
-			});
+			onNavigateStation('compilation', { projectId, finalReview: true });
 			return;
 		}
-		void goto(resolve(target as '/'));
+		void goto(
+			resolve(
+				`/?station=compilation&projectId=${encodeURIComponent(projectId)}&finalReview=1` as '/'
+			)
+		);
 	}
 
 	const wheelRecorded = $derived(
@@ -230,12 +367,39 @@
 		return latestWheel.artifact?.artifactUri ?? 'artifact recorded';
 	});
 
+	/** The artifact route keys on compilationId; the compiled URI carries it. */
+	function wheelCompilationId(wheel: FinalWheel | null): string | null {
+		if (!wheel) return null;
+		if (wheel.compilationId) return wheel.compilationId;
+		return wheel.artifact?.artifactUri?.match(/media-compilation-[a-f0-9]{32}/u)?.[0] ?? null;
+	}
+
+	const wheelArtifactHref = $derived.by(() => {
+		const compilationId = wheelCompilationId(latestWheel);
+		return compilationId
+			? `/api/compilation/final-wheel/artifact?compilationId=${encodeURIComponent(compilationId)}`
+			: '';
+	});
+	const wheelDownloadName = $derived(
+		basenameOf(latestWheel?.artifact?.artifactUri) || 'master.mp4'
+	);
+
+	function reviewDecisionLabel(role: string, decision: string | null | undefined): string | null {
+		if (!decision) return null;
+		if (decision === 'approved') return `${role} approved`;
+		if (decision === 'needs_work') return `${role} needs work`;
+		if (decision === 'pending') return `${role} pending`;
+		return `${role} ${decision.replaceAll('_', ' ')}`;
+	}
+
 	const wheelReviewLabel = $derived.by(() => {
 		const review = latestWheel?.review;
 		if (!review) return null;
-		const parts = [review.playlistTitle, review.operatorDecision, review.curatorDecision].filter(
-			(part): part is string => Boolean(part)
-		);
+		const parts = [
+			review.playlistTitle,
+			reviewDecisionLabel('Operator', review.operatorDecision),
+			reviewDecisionLabel('Curator', review.curatorDecision)
+		].filter((part): part is string => Boolean(part));
 		return parts.length ? parts.join(' · ') : null;
 	});
 
@@ -243,9 +407,11 @@
 		{
 			number: '01',
 			label: 'Intake',
-			detail: realItems.length
-				? `${realItems.length} videos received`
-				: 'Waiting for this week’s intake',
+			detail: failures.branding
+				? 'Intake summary unavailable'
+				: realItems.length
+					? `${realItems.length} videos received`
+					: 'Waiting for this week’s intake',
 			state: realItems.length ? 'done' : 'waiting',
 			action: 'Intake',
 			station: 'intake'
@@ -253,24 +419,23 @@
 		{
 			number: '02',
 			label: 'Labels & research',
-			detail: brandSummary
-				? `${brandSummary.approved}/${realItems.length} approved · ${brandSummary.needsReview} need review`
-				: 'Awaiting intake',
-			state:
-				realItems.length && brandSummary?.approved === realItems.length
-					? 'done'
-					: realItems.length
-						? 'active'
-						: 'waiting',
-			action: 'Branding Review',
+			detail: failures.branding
+				? 'Label Review unavailable'
+				: brandSummary
+					? `${approvedReal}/${realItems.length} approved · ${realNeedsReview} need review`
+					: 'Awaiting intake',
+			state: labelsDone ? 'done' : realItems.length ? 'active' : 'waiting',
+			action: 'Label Review',
 			station: 'branding'
 		},
 		{
 			number: '03',
 			label: 'Compilation',
 			detail: currentDraft
-				? `${currentDraft.clips.length} clips · ${formatDuration(drafts[0]?.durationSeconds ?? 0)}`
-				: 'No draft opened',
+				? `${currentDraft.clips.length} clips · ${formatDuration(activeListItem?.durationSeconds ?? 0)}`
+				: failures.drafts
+					? 'Compilation drafts unavailable'
+					: 'No compilation draft opened',
 			state: currentDraft ? 'active' : 'waiting',
 			action: 'Compilation',
 			station: 'compilation'
@@ -281,7 +446,7 @@
 			detail: readyForFinal
 				? 'Operator and Curator approved'
 				: currentDraft
-					? `${currentDraftHolds} holds · sign-off pending`
+					? `${currentDraftHoldClips} ${currentDraftHoldClips === 1 ? 'clip with holds' : 'clips with holds'} · Final Sign-off pending`
 					: 'Waiting for a compilation draft',
 			state: readyForFinal ? 'done' : currentDraft ? 'blocked' : 'waiting',
 			action: 'Final review',
@@ -292,16 +457,19 @@
 			number: '05',
 			label: 'OCME playlist',
 			detail: latestWheel
-				? `Wheel exported ${latestWheel.finalizedAt?.slice(0, 10) ?? 'recently'} · ${
+				? `Master wheel exported ${latestWheel.finalizedAt?.slice(0, 10) ?? 'recently'} · ${
 						wheelRecorded ? 'artifact recorded' : 'artifact evidence pending'
 					}`
-				: readyForFinal
-					? 'Ready to finalize and queue'
-					: 'Blocked until final review is ready',
-			state: readyForFinal ? 'active' : 'waiting',
-			action: 'Finalize',
+				: failures.wheel
+					? 'Master wheel lookup unavailable'
+					: readyForFinal
+						? 'Ready to finalize and prepare the OCME handoff'
+						: 'Blocked until Final Sign-off is ready',
+			state: latestWheel ? 'done' : readyForFinal ? 'active' : 'waiting',
+			action: latestWheel ? 'Open master wheel' : 'Finalize',
 			station: 'compilation',
-			finalReview: true
+			finalReview: !latestWheel,
+			...(latestWheel && wheelArtifactHref ? { artifactHref: wheelArtifactHref } : {})
 		}
 	]);
 
@@ -311,29 +479,45 @@
 				brandSummary?.pending || brandSummary?.needsCorrection
 					? `Review ${realItems.length} incoming labels`
 					: 'Confirm label approvals',
-			detail: `${brandSummary?.needsReview ?? 0} need research review · ${brandSummary?.unverified ?? 0} unverified`,
+			detail: `${realNeedsReview} need research review · ${realUnverified} unverified`,
 			station: 'branding'
 		},
 		{
 			label: currentDraft ? 'Open the compilation' : 'Open the compilation NLE',
 			detail: currentDraft
-				? `${currentDraft.clips.length} clips · ${currentDraftHolds} holds`
-				: 'No weekly draft has been opened yet',
+				? `${currentDraft.clips.length} clips · ${currentDraftHoldClips} ${currentDraftHoldClips === 1 ? 'clip with holds' : 'clips with holds'}`
+				: 'No compilation draft has been opened yet',
 			station: 'compilation'
 		},
-		{
-			label: readyForFinal ? 'Finalize and queue the playlist' : 'Open final review',
-			detail: readyForFinal
-				? 'The wheel is cleared for export'
-				: 'Resolve holds and obtain Operator + Curator approval',
-			station: 'compilation',
-			finalReview: true
-		}
+		latestWheel && wheelArtifactHref
+			? {
+					label: 'Open master wheel / OCME handoff',
+					detail: 'The master wheel is rendered; hand the playlist to OCME.',
+					artifactHref: wheelArtifactHref
+				}
+			: {
+					label: readyForFinal
+						? 'Finalize and prepare OCME handoff'
+						: 'Open final review',
+					detail: readyForFinal
+						? 'The master wheel is approved for export'
+						: 'Resolve holds and complete Final Sign-off',
+					station: 'compilation',
+					finalReview: true
+				}
 	]);
 
-	function openAction(action: { station: string; finalReview?: boolean }): void {
+	function openAction(action: {
+		station?: string;
+		finalReview?: boolean;
+		artifactHref?: string;
+	}): void {
+		if (action.artifactHref) {
+			window.open(action.artifactHref, '_blank', 'noopener,noreferrer');
+			return;
+		}
 		if (action.finalReview) openFinalReview();
-		else navigate(action.station);
+		else if (action.station) navigate(action.station);
 	}
 </script>
 
@@ -356,7 +540,7 @@
 				<h1>Every video. One broadcast. Ready to air.</h1>
 				<p class="lede">
 					One production desk for intake, SIGNAL-validated labels, the compilation, Operator/Curator
-					sign-off and the OCME playlist.
+					Final Sign-off and the OCME playlist.
 				</p>
 				<div class="hero-actions">
 					<Button variant="primary" onclick={() => navigate('branding')}>
@@ -369,13 +553,30 @@
 			</div>
 			<div class="hero-week">
 				<span class="week-label">{weekLabel}</span>
-				<strong>{brandSummary?.approved ?? 0} of {realItems.length} labels approved</strong>
+				<strong>
+					{failures.branding
+						? 'Label data unavailable'
+						: `${approvedReal} of ${realItems.length} labels approved`}
+				</strong>
 				<span>{readyForFinal ? 'Ready for final export' : 'Final export held for review'}</span>
 			</div>
 		</header>
 
-		{#if error}
-			<p class="home-error" role="alert">{error}</p>
+		{#if hasFailure}
+			<div class="home-error" role="alert">
+				<p>{error || 'Some Home data could not be loaded.'}</p>
+				<ul class="failure-list">
+					{#if failures.branding}<li>Label Review — {failures.branding}</li>{/if}
+					{#if failures.drafts}<li>Compilation drafts — {failures.drafts}</li>{/if}
+					{#if failures.draftDetail}<li>Current draft detail — {failures.draftDetail}</li>{/if}
+					{#if failures.jobs}<li>Re-brand activity — {failures.jobs}</li>{/if}
+					{#if failures.wheel}<li>Master wheel — {failures.wheel}</li>{/if}
+					{#if failures.health}<li>Runtime health — {failures.health}</li>{/if}
+				</ul>
+				<Button variant="secondary" size="sm" onclick={() => void load()} disabled={loading}
+					>Retry</Button
+				>
+			</div>
 		{/if}
 
 		<ol class="stage-rail" aria-label="Weekly production stages">
@@ -399,7 +600,10 @@
 					<div class="card-heading">
 						<div>
 							<p class="eyebrow">CURRENT SHOW</p>
-							<h2>{currentDraft?.title ?? 'No weekly compilation yet'}</h2>
+							<h2>
+								{currentDraft?.title ??
+									(failures.drafts ? 'Compilation drafts unavailable' : 'No compilation draft yet')}
+							</h2>
 						</div>
 						{#if currentRecord}<span class="revision">REV {currentRecord.revision}</span>{/if}
 					</div>
@@ -407,10 +611,15 @@
 						<div class="show-metrics">
 							<div><strong>{currentDraft.clips.length}</strong> <span>videos</span></div>
 							<div>
-								<strong>{formatDuration(drafts[0]?.durationSeconds ?? 0)}</strong>
+								<strong>{formatDuration(activeListItem?.durationSeconds ?? 0)}</strong>
 								<span>runtime</span>
 							</div>
-							<div><strong>{currentDraftHolds}</strong> <span>holds</span></div>
+							<div>
+								<strong>{currentDraftHoldClips}</strong>
+								<span
+									>{currentDraftHoldClips === 1 ? 'clip with holds' : 'clips with holds'}</span
+								>
+							</div>
 							<div>
 								<strong>{readyForFinal ? 'Ready' : 'Held'}</strong> <span>final review</span>
 							</div>
@@ -418,12 +627,23 @@
 						<div class="show-footer">
 							<span class="hint">Source branding is preserved in the wheel.</span>
 							<Button variant="secondary" size="sm" onclick={openFinalReview}>
-								{readyForFinal ? 'Finalize and queue playlist' : 'Open final review'}
+								{readyForFinal
+									? 'Finalize and prepare OCME handoff'
+									: 'Open final review'}
 							</Button>
 						</div>
+					{:else if failures.drafts}
+						<p class="empty-copy">
+							The compilation draft list could not be loaded: {failures.drafts}
+						</p>
+						<Button variant="secondary" size="sm" onclick={() => void load()} disabled={loading}>
+							Retry
+						</Button>
 					{:else}
 						<p class="empty-copy">
-							Open the Compilation NLE to load this week’s branded videos and build the first draft.
+							No compilation draft exists. Drafts are created by the weekly Showrunner batch or the <code
+								>media_compilation_draft_save</code
+							> MCP tool.
 						</p>
 						<Button variant="secondary" size="sm" onclick={() => navigate('compilation')}>
 							Open Compilation
@@ -453,33 +673,55 @@
 							<div>
 								<strong>Re-brand job {latestJob.id}</strong>
 								<span
-									>{latestJob.status} · {latestJob.completed ?? 0}/{latestJob.itemCount} branded</span
+									>{jobStatusLabel(latestJob.status)} · {latestJob.completed ??
+										0}/{latestJob.itemCount} branded</span
 								>
 							</div>
 							<progress value={latestJob.progress ?? 0} max="1"></progress>
 						</div>
+					{:else if failures.jobs}
+						<p class="empty-copy">Re-brand activity unavailable: {failures.jobs}</p>
 					{:else}
 						<p class="empty-copy">
-							No re-brand job has run yet. Approved labels can be re-branded from the curator
-							screen.
+							No re-brand job has run yet. Approved labels can be re-branded from the Label Review
+							station.
 						</p>
 					{/if}
 					<div class="activity-row">
 						<div>
-							<strong>Final wheel</strong>
+							<strong>Master wheel</strong>
 							<span>
 								{latestWheel
 									? `${latestWheel.finalizedAt?.slice(0, 10) ?? 'exported'} · ${latestWheel.artifact?.sha256?.slice(0, 12) ?? 'sha unavailable'}…`
-									: 'No final wheel exported yet'}
+									: failures.wheel
+										? `Master wheel lookup unavailable: ${failures.wheel}`
+										: currentRecord
+											? 'No master wheel exported for this compilation yet'
+											: 'Open a compilation draft to see its master wheel'}
 							</span>
 						</div>
 						{#if latestWheel}
-							<span class="mono">{wheelArtifactLabel}</span>
+							<span class="mono">{basenameOf(wheelArtifactLabel) || wheelArtifactLabel}</span>
+							{#if wheelArtifactHref}
+								<a
+									class="wheel-artifact-link"
+									href={resolve(wheelArtifactHref as '/')}
+									target="_blank"
+									rel="noreferrer">Open wheel</a
+								>
+								<a
+									class="wheel-artifact-link"
+									href={resolve(
+										`${wheelArtifactHref}${wheelArtifactHref.includes('?') ? '&' : '?'}download=1` as '/'
+									)}
+									download={wheelDownloadName}>Download</a
+								>
+							{/if}
 							{#if latestWheel.artifact?.totalDurationSeconds != null}
 								<span class="mono">
 									{formatDuration(latestWheel.artifact.totalDurationSeconds)}
 									{#if latestWheel.artifact.byteLength != null}
-										· {latestWheel.artifact.byteLength} B
+										· {humanizeBytes(latestWheel.artifact.byteLength)}
 									{/if}
 								</span>
 							{/if}
@@ -492,9 +734,7 @@
 						<div>
 							<strong>SIGNAL research</strong>
 							<span>
-								{brandSummary?.verified ?? 0} verified · {brandSummary?.needsReview ?? 0} need review
-								·
-								{brandSummary?.unverified ?? 0} unverified
+								{realVerified} verified · {realNeedsReview} need review · {realUnverified} unverified
 							</span>
 						</div>
 						<Button variant="ghost" size="sm" onclick={() => navigate('branding')}
@@ -529,7 +769,11 @@
 						</div>
 						<div>
 							<dt>Research review</dt>
-							<dd>{researchReviewed} of {realItems.length} labels have a dossier</dd>
+							<dd>
+								{failures.branding
+									? 'Unavailable'
+									: `${researchReviewed} of ${realItems.length} labels have SIGNAL research`}
+							</dd>
 						</div>
 					</dl>
 				</section>
@@ -537,12 +781,14 @@
 				<section class="home-card shortcuts" aria-label="Keyboard shortcuts">
 					<div class="card-heading"><h2>Keyboard</h2></div>
 					<div class="shortcut-grid">
-						<span><kbd>Alt</kbd><kbd>1</kbd> Home</span>
-						<span><kbd>Alt</kbd><kbd>2</kbd> Branding</span>
-						<span><kbd>Alt</kbd><kbd>3</kbd> Compilation</span>
-						<span><kbd>Alt</kbd><kbd>4</kbd> Intake</span>
-						<span><kbd>Alt</kbd><kbd>5</kbd> Downloads</span>
-						<span><kbd>Alt</kbd><kbd>6</kbd> Review</span>
+						{#each navStations as station (station.id)}
+							<span
+								><kbd>Alt</kbd><kbd>{station.hotkey.replace(/^Alt\+/, '')}</kbd>
+								{station.label}</span
+							>
+						{:else}
+							<span class="shortcut-unavailable">Station shortcuts unavailable.</span>
+						{/each}
 					</div>
 				</section>
 
@@ -560,12 +806,14 @@
 							>
 						</li>
 						<li>
-							<strong>Sign off</strong><span
-								>Resolve holds, tune transitions/audio, and approve as Operator and Curator.</span
+							<strong>Final Sign-off</strong><span
+								>Resolve holds, tune transitions and audio, then approve as Operator and Curator.</span
 							>
 						</li>
 						<li>
-							<strong>Finalize</strong><span>Render the wheel and hand off the OCME playlist.</span>
+							<strong>Finalize</strong><span
+								>Render the master wheel and hand off the OCME playlist.</span
+							>
 						</li>
 					</ol>
 				</section>
@@ -657,6 +905,19 @@
 		background: var(--color-status-warn-soft);
 		color: var(--color-status-warn);
 		font-size: var(--text-sm);
+	}
+	.home-error p {
+		margin: 0 0 0.35rem;
+	}
+	.failure-list {
+		margin: 0 0 0.5rem;
+		padding-left: 1.1rem;
+		display: grid;
+		gap: 0.15rem;
+	}
+	.empty-copy code {
+		font-family: var(--font-mono);
+		font-size: var(--text-2xs);
 	}
 	.stage-rail {
 		display: grid;
@@ -891,6 +1152,20 @@
 		color: var(--color-text-muted);
 		word-break: break-all;
 	}
+	.wheel-artifact-link {
+		display: inline-flex;
+		align-items: center;
+		min-height: 32px;
+		padding: 0.2rem 0.6rem;
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-md);
+		color: var(--color-text-primary);
+		font-size: var(--text-2xs);
+		text-decoration: none;
+	}
+	.wheel-artifact-link:hover {
+		border-color: var(--color-accent-interactive);
+	}
 	.detail-list {
 		display: grid;
 		gap: 0.35rem;
@@ -915,6 +1190,11 @@
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 0.35rem;
+	}
+	.shortcut-unavailable {
+		grid-column: 1 / -1;
+		color: var(--color-text-muted);
+		font-size: var(--text-2xs);
 	}
 	.shortcut-grid span {
 		display: flex;

@@ -1,25 +1,77 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { assert, assertEquals } from "jsr:@std/assert";
+import { assert, assertEquals, assertThrows } from "jsr:@std/assert";
+import { join } from "node:path";
 import { probeHttpOrigin, resolveStudioOrigin } from "../src/attach.ts";
-import { createDesktopHandler } from "../src/server.ts";
+import {
+  acquireDesktopInstanceLock,
+  classifyDesktopInstance,
+  createDesktopHandler,
+  desktopLockPath,
+  probePortInUse,
+  releaseDesktopInstanceLock,
+} from "../src/server.ts";
 import {
   executeNativeCompilation,
   type NativeRenderPolicy,
 } from "../src/render-bridge.ts";
 
-Deno.test("desktop server /health endpoint returns status and hardware acceleration info", async () => {
+/**
+ * Every handler call must carry a Host header, exactly as a real HTTP/1.x
+ * request does. Tests that probe the guard itself construct `new Request`.
+ */
+function localRequest(url: string, init: RequestInit = {}): Request {
+  const headers = new Headers(init.headers);
+  if (!headers.has("host")) headers.set("host", new URL(url).host);
+  return new Request(url, { ...init, headers });
+}
+
+Deno.test("desktop server /health reports unknown acceleration when no encoder probe is configured", async () => {
   const handler = createDesktopHandler({
     studioOrigin: "http://127.0.0.1:5173",
   });
-  const res = await handler(new Request("http://127.0.0.1:5180/health"));
+  const res = await handler(localRequest("http://127.0.0.1:5180/health"));
   assertEquals(res.status, 200);
   const data = await res.json();
   assertEquals(data.ok, true);
   assertEquals(data.service, "showrunner-media-studio-desktop");
   assert(typeof data.platform === "string");
-  if (Deno.build.os === "darwin") {
-    assertEquals(data.videotoolbox_accelerated, true);
-  }
+  // Platform string is never evidence: no probe means unproven.
+  assertEquals(data.hardwareAcceleration, "unknown");
+  assertEquals(data.videotoolbox_accelerated, false);
+});
+
+Deno.test("desktop server /health claims videotoolbox only when the probe confirms it", async () => {
+  const confirmed = createDesktopHandler({
+    studioOrigin: "http://127.0.0.1:5173",
+    probeHardwareAcceleration: () => "videotoolbox",
+  });
+  const confirmedData = await (await confirmed(
+    localRequest("http://127.0.0.1:5180/health"),
+  )).json();
+  assertEquals(confirmedData.hardwareAcceleration, "videotoolbox");
+  assertEquals(confirmedData.videotoolbox_accelerated, true);
+
+  const software = createDesktopHandler({
+    studioOrigin: "http://127.0.0.1:5173",
+    probeHardwareAcceleration: () => "software" as const,
+  });
+  const softwareData = await (await software(
+    localRequest("http://127.0.0.1:5180/health"),
+  )).json();
+  assertEquals(softwareData.hardwareAcceleration, "software");
+  assertEquals(softwareData.videotoolbox_accelerated, false);
+
+  const failing = createDesktopHandler({
+    studioOrigin: "http://127.0.0.1:5173",
+    probeHardwareAcceleration: () => {
+      throw new Error("ffmpeg absent");
+    },
+  });
+  const failingData = await (await failing(
+    localRequest("http://127.0.0.1:5180/health"),
+  )).json();
+  assertEquals(failingData.hardwareAcceleration, "unknown");
+  assertEquals(failingData.videotoolbox_accelerated, false);
 });
 
 Deno.test("resolveStudioOrigin returns candidate origin when server is offline", async () => {
@@ -37,7 +89,7 @@ Deno.test("desktop server rejects protocol-relative SSRF paths", async () => {
     studioOrigin: "http://127.0.0.1:5173",
   });
   const res = await handler(
-    new Request("http://127.0.0.1:5180//169.254.169.254/latest/meta-data"),
+    localRequest("http://127.0.0.1:5180//169.254.169.254/latest/meta-data"),
   );
   assertEquals(res.status, 400);
 });
@@ -52,22 +104,199 @@ Deno.test("executeNativeCompilation refuses empty segments with classified error
   assertEquals(res.error, "no_segments_provided");
 });
 
-Deno.test("desktop server serves branded launchpad HTML when backend is offline", async () => {
+Deno.test("desktop server serves a marked launchpad when the backend is offline", async () => {
   const handler = createDesktopHandler({
     studioOrigin: "http://127.0.0.1:59998",
   });
-  const res = await handler(new Request("http://127.0.0.1:5180/"));
+  const res = await handler(localRequest("http://127.0.0.1:5180/"));
   assertEquals(res.status, 200);
+  // The page is explicitly a fallback, never mistaken for the studio.
+  assertEquals(
+    res.headers.get("x-showrunner-launchpad"),
+    "waiting-for-studio",
+  );
   const text = await res.text();
+  assert(text.includes('data-showrunner-launchpad="waiting-for-studio"'));
   assert(text.includes("SHOWRUNNER MEDIA STUDIO"));
-  assert(text.includes("Attempting auto-reconnection"));
+  assert(text.includes("Waiting for studio"));
+  // Reload is gated on the upstream readiness endpoint, never on a self-probe.
+  assert(text.includes("/__desktop/studio-status"));
+  assert(text.includes("data.ready === true"));
+  assert(!text.includes("probe.status < 500"));
+});
+
+Deno.test("desktop readiness endpoint reports the studio as not ready when offline", async () => {
+  const handler = createDesktopHandler({
+    studioOrigin: "http://127.0.0.1:59998",
+  });
+  const res = await handler(
+    localRequest("http://127.0.0.1:5180/__desktop/studio-status"),
+  );
+  assertEquals(res.status, 200);
+  const data = await res.json();
+  assertEquals(data.ready, false);
+  assertEquals(data.targetOrigin, "http://127.0.0.1:59998");
+});
+
+Deno.test("desktop readiness endpoint re-resolves a later-starting studio origin", async () => {
+  const studio = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen: () => {} },
+    () => new Response("studio up"),
+  );
+  const liveOrigin = `http://127.0.0.1:${studio.addr.port}`;
+  try {
+    let resolved = 0;
+    const handler = createDesktopHandler({
+      // Same studio port, loopback host that may not be reachable yet. The
+      // re-resolved candidate must stay on that port.
+      studioOrigin: `http://localhost:${studio.addr.port}`,
+      resolveStudioOrigin: () => {
+        resolved += 1;
+        return liveOrigin;
+      },
+    });
+    const res = await handler(
+      localRequest("http://127.0.0.1:5180/__desktop/studio-status"),
+    );
+    const data = await res.json();
+    assertEquals(resolved > 0, true);
+    assertEquals(data.ready, true);
+    assertEquals(data.targetOrigin, liveOrigin);
+
+    // A subsequent request is proxied to the newly discovered origin.
+    const proxied = await handler(localRequest("http://127.0.0.1:5180/"));
+    assertEquals(await proxied.text(), "studio up");
+  } finally {
+    await studio.shutdown();
+  }
+});
+
+Deno.test("desktop instance guard classifies live, stale and absent locks", () => {
+  const alive = () => true;
+  const dead = () => false;
+
+  assertEquals(
+    classifyDesktopInstance(null, 5180, alive),
+    { status: "acquired" },
+  );
+  assertEquals(
+    classifyDesktopInstance({ pid: 4242, port: 5180 }, 5180, alive),
+    { status: "existing", pid: 4242, port: 5180 },
+  );
+  assertEquals(
+    classifyDesktopInstance({ pid: 4242, port: 5180 }, 5180, dead),
+    { status: "stale", pid: 4242 },
+  );
+});
+
+Deno.test("desktop instance lock is acquired once and released only by its owner", async () => {
+  const temp = await Deno.makeTempDir({ prefix: "desktop-lock-" });
+  const lockPath = desktopLockPath(temp);
+  try {
+    const first = await acquireDesktopInstanceLock({
+      lockPath,
+      port: 5180,
+      checkout: temp,
+      pid: 4242,
+      isAlive: () => false,
+      portInUse: async () => false,
+      instanceResponding: async () => false,
+    });
+    assertEquals(first, { status: "acquired" });
+
+    // Ownership is proven by the health identity, not the pid alone.
+    const second = await acquireDesktopInstanceLock({
+      lockPath,
+      port: 5180,
+      checkout: temp,
+      pid: 4242,
+      isAlive: () => true,
+      portInUse: async () => false,
+      instanceResponding: async () => true,
+    });
+    assertEquals(second, { status: "existing", pid: 4242, port: 5180 });
+
+    assertEquals(await releaseDesktopInstanceLock(lockPath, 9999), false);
+    assertEquals(await releaseDesktopInstanceLock(lockPath, 4242), true);
+    assertEquals(
+      await Deno.stat(lockPath).then(() => true).catch(() => false),
+      false,
+    );
+  } finally {
+    await Deno.remove(temp, { recursive: true });
+  }
+});
+
+Deno.test("desktop instance lock reclaims a stale lock and refuses an occupied port", async () => {
+  const temp = await Deno.makeTempDir({ prefix: "desktop-lock-stale-" });
+  const lockPath = desktopLockPath(temp);
+  try {
+    await Deno.mkdir(join(temp, ".ozzydev"), { recursive: true });
+    await Deno.writeTextFile(
+      lockPath,
+      JSON.stringify({ service: "showrunner-media-studio-desktop", pid: 1, port: 5180 }),
+    );
+    const reclaimed = await acquireDesktopInstanceLock({
+      lockPath,
+      port: 5180,
+      checkout: temp,
+      pid: 4243,
+      isAlive: () => false,
+      portInUse: async () => false,
+      instanceResponding: async () => false,
+    });
+    assertEquals(reclaimed, { status: "acquired" });
+
+    const occupied = await acquireDesktopInstanceLock({
+      lockPath: join(temp, "free", ".ozzydev", "media-studio-desktop.lock.json"),
+      port: 5180,
+      checkout: temp,
+      pid: 4244,
+      isAlive: () => false,
+      portInUse: async () => true,
+      instanceResponding: async () => false,
+    });
+    assertEquals(occupied, { status: "port_in_use", port: 5180 });
+
+    // Unprovable liveness (Deno signal permission) must never steal a held port.
+    await Deno.mkdir(join(temp, "unknown", ".ozzydev"), { recursive: true });
+    const unknownLock = join(temp, "unknown", ".ozzydev", "media-studio-desktop.lock.json");
+    await Deno.writeTextFile(
+      unknownLock,
+      JSON.stringify({ service: "showrunner-media-studio-desktop", pid: 4245, port: 5180 }),
+    );
+    const unprovable = await acquireDesktopInstanceLock({
+      lockPath: unknownLock,
+      port: 5180,
+      checkout: temp,
+      pid: 4246,
+      liveness: () => "unknown",
+      portInUse: async () => true,
+      instanceResponding: async () => false,
+    });
+    assertEquals(unprovable, { status: "port_in_use", port: 5180 });
+  } finally {
+    await Deno.remove(temp, { recursive: true });
+  }
+});
+
+Deno.test("probePortInUse detects a bound loopback port", async () => {
+  const server = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen: () => {} },
+    () => new Response("ok"),
+  );
+  try {
+    assertEquals(await probePortInUse(server.addr.port), true);
+  } finally {
+    await server.shutdown();
+  }
 });
 
 Deno.test("desktop server returns 503 JSON for /api requests when backend is offline", async () => {
   const handler = createDesktopHandler({
     studioOrigin: "http://127.0.0.1:59998",
   });
-  const res = await handler(new Request("http://127.0.0.1:5180/api/projects"));
+  const res = await handler(localRequest("http://127.0.0.1:5180/api/projects"));
   assertEquals(res.status, 503);
   const data = await res.json();
   assertEquals(data.ok, false);
@@ -84,7 +313,7 @@ Deno.test("desktop proxy permits loopback HMR sockets without permitting arbitra
     const handler = createDesktopHandler({
       studioOrigin: `http://127.0.0.1:${server.addr.port}`,
     });
-    const response = await handler(new Request("http://127.0.0.1:5180/"));
+    const response = await handler(localRequest("http://127.0.0.1:5180/"));
     const policy = response.headers.get("content-security-policy")!;
     assert(policy.includes("ws://127.0.0.1:*"));
     assert(policy.includes("ws://localhost:*"));
@@ -100,7 +329,7 @@ Deno.test("desktop server handles showrunner:// and aimvs:// protocol deep links
     studioOrigin: "http://127.0.0.1:5173",
   });
   const res = await handler(
-    new Request("http://127.0.0.1:5180/open?url=showrunner://compilation"),
+    localRequest("http://127.0.0.1:5180/open?url=showrunner://compilation"),
   );
   assertEquals(res.status, 302);
   const loc = res.headers.get("location");
@@ -161,20 +390,42 @@ Deno.test("desktop proxy relays local HMR messages in both directions", async ()
   }
 });
 
-Deno.test("desktop proxy refuses unrecognized socket protocols and non-loopback upstreams", async () => {
-  for (const studioOrigin of ["http://127.0.0.1:5173", "https://example.com"]) {
-    const response = await createDesktopHandler({ studioOrigin })(
-      new Request("http://127.0.0.1:5180/", {
-        headers: {
-          upgrade: "websocket",
-          "sec-websocket-protocol": studioOrigin.includes("example")
-            ? "vite-hmr"
-            : "arbitrary",
-        },
-      }),
-    );
-    assertEquals(response.status, 403);
-  }
+Deno.test("desktop proxy refuses unrecognized socket protocols", async () => {
+  const response = await createDesktopHandler({
+    studioOrigin: "http://127.0.0.1:5173",
+  })(
+    localRequest("http://127.0.0.1:5180/", {
+      headers: {
+        upgrade: "websocket",
+        "sec-websocket-protocol": "arbitrary",
+      },
+    }),
+  );
+  assertEquals(response.status, 403);
+});
+
+Deno.test("desktop server refuses a non-loopback MEDIA_STUDIO_ORIGIN", () => {
+  const error = assertThrows(() =>
+    createDesktopHandler({ studioOrigin: "https://media.attacker.example" })
+  );
+  assertEquals(
+    (error as { errorClass?: string }).errorClass,
+    "desktop_studio_origin_not_loopback",
+  );
+});
+
+Deno.test("desktop refresh refuses an origin on a different studio port", async () => {
+  const handler = createDesktopHandler({
+    studioOrigin: "http://127.0.0.1:5173",
+    resolveStudioOrigin: () => "http://127.0.0.1:59999",
+  });
+  const res = await handler(
+    localRequest("http://127.0.0.1:5180/__desktop/studio-status"),
+  );
+  const data = await res.json();
+  // The candidate is never adopted; the refusal is classified and visible.
+  assertEquals(data.targetOrigin, "http://127.0.0.1:5173");
+  assertEquals(data.originRefusal.errorClass, "desktop_studio_origin_port_invalid");
 });
 
 Deno.test("desktop server serves static assets directly from workspaceRoot", async () => {
@@ -185,7 +436,7 @@ Deno.test("desktop server serves static assets directly from workspaceRoot", asy
     studioOrigin: "http://127.0.0.1:59998",
     workspaceRoot,
   });
-  const res = await handler(new Request("http://127.0.0.1:5180/favicon.png"));
+  const res = await handler(localRequest("http://127.0.0.1:5180/favicon.png"));
   assertEquals(res.status, 200);
   assertEquals(res.headers.get("content-type"), "image/png");
 });
@@ -195,10 +446,20 @@ Deno.test("desktop server rejects external host header for DNS rebinding protect
     studioOrigin: "http://127.0.0.1:5173",
   });
   const res = await handler(
-    new Request("http://127.0.0.1:5180/health", {
+    localRequest("http://127.0.0.1:5180/health", {
       headers: { host: "attacker.com" },
     }),
   );
+  assertEquals(res.status, 403);
+});
+
+Deno.test("desktop server rejects a request with no host header", async () => {
+  const handler = createDesktopHandler({
+    studioOrigin: "http://127.0.0.1:5173",
+  });
+  // A bare Request carries no Host header. Without it the DNS-rebinding guard
+  // would otherwise be skipped entirely.
+  const res = await handler(new Request("http://127.0.0.1:5180/health"));
   assertEquals(res.status, 403);
 });
 
@@ -207,7 +468,7 @@ Deno.test("desktop server rejects foreign untrusted origin header", async () => 
     studioOrigin: "http://127.0.0.1:5173",
   });
   const res = await handler(
-    new Request("http://127.0.0.1:5180/health", {
+    localRequest("http://127.0.0.1:5180/health", {
       headers: { origin: "https://evil.example.com" },
     }),
   );
@@ -219,7 +480,7 @@ Deno.test("desktop server rejects a different loopback origin port", async () =>
     studioOrigin: "http://127.0.0.1:5173",
   });
   const res = await handler(
-    new Request("http://127.0.0.1:5180/api/compilation/native-render", {
+    localRequest("http://127.0.0.1:5180/api/compilation/native-render", {
       method: "OPTIONS",
       headers: { origin: "http://127.0.0.1:3000" },
     }),
@@ -232,7 +493,7 @@ Deno.test("desktop server allows the exact configured Studio origin", async () =
     studioOrigin: "http://127.0.0.1:5173",
   });
   const res = await handler(
-    new Request("http://127.0.0.1:5180/api/compilation/native-render", {
+    localRequest("http://127.0.0.1:5180/api/compilation/native-render", {
       method: "OPTIONS",
       headers: { origin: "http://127.0.0.1:5173" },
     }),
@@ -244,7 +505,7 @@ Deno.test("desktop server allows the exact configured Studio origin", async () =
   );
 
   const postRes = await handler(
-    new Request("http://127.0.0.1:5180/api/compilation/native-render", {
+    localRequest("http://127.0.0.1:5180/api/compilation/native-render", {
       method: "POST",
       headers: {
         origin: "http://127.0.0.1:5173",

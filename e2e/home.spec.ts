@@ -31,7 +31,11 @@ function brandItem(index: number, approved: boolean, researchStatus: string) {
 
 async function installHomeRoutes(page: Page) {
 	const items = Array.from({ length: 25 }, (_, index) =>
-		brandItem(index + 1, index < 3, index < 3 ? 'verified' : index < 6 ? 'needs_review' : 'unverified')
+		brandItem(
+			index + 1,
+			index < 3,
+			index < 3 ? 'verified' : index < 6 ? 'needs_review' : 'unverified'
+		)
 	);
 	const draft = {
 		schemaVersion: 1,
@@ -145,7 +149,7 @@ test('home summarizes the weekly show and routes into the production flow', asyn
 		'Weekly broadcast draft'
 	);
 	await expect(page.getByRole('region', { name: 'Current weekly compilation' })).toContainText(
-		'1 holds'
+		'1 clip with holds'
 	);
 	await expect(page.getByRole('region', { name: 'Next actions' })).toContainText(
 		'Review 25 incoming labels'
@@ -154,4 +158,45 @@ test('home summarizes the weekly show and routes into the production flow', asyn
 	expect(accessibility.violations).toEqual([]);
 	await page.getByRole('button', { name: 'Review incoming labels' }).click();
 	await expect(page.getByRole('heading', { name: 'Label review' })).toBeVisible();
+});
+
+test('home links a rendered master wheel to the final-wheel artifact route', async ({ page }) => {
+	await installHomeRoutes(page);
+	const compilationId = `media-compilation-${'d'.repeat(32)}`;
+	await page.route('**/api/compilation/final-wheel/latest**', async (route) => {
+		await route.fulfill({
+			json: {
+				ok: true,
+				wheel: {
+					schema: 'aimvs-final-wheel/v1',
+					projectId: 'weekly-home',
+					compilationId,
+					revision: 3,
+					finalizedAt: '2026-11-12T20:00:00.000Z',
+					artifact: {
+						artifactUri: `media-studio://compilations/${compilationId}/output.mp4`,
+						sha256: 'c'.repeat(64),
+						byteLength: 1_234_567,
+						totalDurationSeconds: 30
+					}
+				}
+			}
+		});
+	});
+	await page.goto('/');
+	const stages = page.getByRole('list', { name: 'Weekly production stages' });
+	await expect(stages.getByRole('button', { name: 'Open master wheel' })).toBeVisible();
+	await expect(page.getByRole('region', { name: 'Next actions' })).toContainText(
+		'Open master wheel / OCME handoff'
+	);
+	const activity = page.getByRole('region', { name: 'Latest production activity' });
+	const artifactHref = `/api/compilation/final-wheel/artifact?compilationId=${compilationId}`;
+	await expect(activity.getByRole('link', { name: 'Open wheel' })).toHaveAttribute(
+		'href',
+		artifactHref
+	);
+	await expect(activity.getByRole('link', { name: 'Download' })).toHaveAttribute(
+		'href',
+		`${artifactHref}&download=1`
+	);
 });

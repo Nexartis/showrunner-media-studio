@@ -11,6 +11,18 @@
 	}
 
 	let { open, item, onClose, onQueueDownload }: Props = $props();
+
+	const STATUS_LABELS: Record<ShowrunnerContentItem['status'], string> = {
+		draft: 'Draft',
+		pending_review: 'Pending review',
+		approved: 'Approved',
+		rejected: 'Rejected',
+		published: 'Archived (Showrunner)'
+	};
+
+	function statusLabel(status: string): string {
+		return STATUS_LABELS[status as ShowrunnerContentItem['status']] ?? status.replaceAll('_', ' ');
+	}
 </script>
 
 {#if open && item}
@@ -60,7 +72,7 @@
 				</div>
 				<div class="meta-item">
 					<span class="meta-label">STATUS</span>
-					<span class="meta-value">{content.status}</span>
+					<span class="meta-value">{statusLabel(content.status)}</span>
 				</div>
 			</div>
 
@@ -77,7 +89,7 @@
 
 			<div class="modal-actions-bar">
 				<button type="button" class="btn-flow-secondary" onclick={() => onQueueDownload(content)}>
-					⬇️ Queue Download with Metadata
+					⬇️ Add to preview download queue
 				</button>
 				<button type="button" class="btn-flow-primary" onclick={onClose}> Done </button>
 			</div>

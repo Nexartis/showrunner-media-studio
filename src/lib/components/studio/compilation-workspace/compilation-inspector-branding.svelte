@@ -3,14 +3,12 @@
 	interface Props {
 		loadedDraft: boolean;
 		stationBugPosition: 'top-right' | 'top-left';
-		stationBugColor: 'coral' | 'white';
 		stationBugHeight: number;
 	}
 
 	let {
 		loadedDraft,
 		stationBugPosition = $bindable(),
-		stationBugColor = $bindable(),
 		stationBugHeight = $bindable()
 	}: Props = $props();
 </script>
@@ -24,28 +22,33 @@
 		<label>
 			Position
 			<select bind:value={stationBugPosition}>
-				<option value="top-right">Top-Right (x=W-w-64, y=48)</option>
-				<option value="top-left">Top-Left (x=64, y=48)</option>
-				<option value="bottom-right">Bottom-Right (x=W-w-64, y=H-h-48)</option>
-				<option value="bottom-left">Bottom-Left (x=64, y=H-h-48)</option>
+				<option value="top-right">Top-right (x=W-w-64, y=48)</option>
+				<option value="top-left">Top-left (x=64, y=48)</option>
+				<option value="bottom-right">Bottom-right (x=W-w-64, y=H-h-48)</option>
+				<option value="bottom-left">Bottom-left (x=64, y=H-h-48)</option>
 			</select>
 		</label>
 		<label>
-			Color Variant
-			<select bind:value={stationBugColor}>
-				<option value="coral">Station Coral/Rose (var(--color-status-danger))</option>
-				<option value="white">Monochrome White (var(--color-text-primary))</option>
-			</select>
-		</label>
-		<label>
-			Height Pixels: {stationBugHeight}px
+			Height pixels: {stationBugHeight}px
 			<input type="range" min="40" max="120" bind:value={stationBugHeight} />
 		</label>
+		<p class="bug-note">
+			Color is fixed: the renderer composites the bundled coral bug asset. A color variant is not
+			part of the render plan.
+		</p>
 		<div class="spec-card">
-			<span class="spec-label">Bug Asset:</span>
+			<span class="spec-label">Bug asset:</span>
 			<span class="spec-value">static/assets/ai-logo-coral.png</span>
-			<span class="spec-label">Composite Mode:</span>
-			<span class="spec-value">Alpha Overlay (Continuous across transitions)</span>
+			<span class="spec-label">Composite mode:</span>
+			<span class="spec-value">Alpha overlay (continuous across transitions)</span>
 		</div>
 	{/if}
 </div>
+
+<style>
+	.bug-note {
+		margin: 0;
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+</style>
