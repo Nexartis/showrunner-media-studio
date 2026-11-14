@@ -82,3 +82,15 @@ node scripts/license-gate.mjs      456 tracked / 0 uncovered
 
 The P0/P1 items are fixed in this wave; the cheap P2 items land with them.
 The remainder is ticketed in the roadmap rather than silently deferred.
+
+## CI supply-chain gate (fixed in the same wave)
+
+The first PR run failed `Quality` on `pnpm audit --audit-level=high`:
+43 advisories, 9 high, all pre-existing on `dev`.
+
+Patched: `undici` override 8.10.2 → 8.12.4, `@modelcontextprotocol/sdk`
+1.31.0 → 1.32.0, `zod` 4.4.3 → 4.6.6 (plus a global `zod` override for the
+vitest-pool-workers dev tree), and `body-parser` override 2.3.0 → 2.4.0.
+`pnpm audit --audit-level=high` now exits 0 (23 low/moderate remain).
+Worker tests (36), unit (458), MCP (24), Playwright (46) and build all pass
+on the bumped tree.

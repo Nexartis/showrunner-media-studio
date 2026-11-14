@@ -8,11 +8,11 @@ seam audit of the three components at commit `79a9f24`.
 
 ## Problem
 
-| Component | Lines | Script | Markup | Style |
-| --- | ---: | ---: | ---: | ---: |
-| `StudioWorkspace.svelte` | 4561 | 1161 | 1414 | 1986 |
-| `CompilationWorkspace.svelte` | 3698 | 1252 | 1061 | 1385 |
-| `ShowrunnerWorkspace.svelte` | 2222 | 334 | 844 | 1044 |
+| Component                     | Lines | Script | Markup | Style |
+| ----------------------------- | ----: | -----: | -----: | ----: |
+| `StudioWorkspace.svelte`      |  4561 |   1161 |   1414 |  1986 |
+| `CompilationWorkspace.svelte` |  3698 |   1252 |   1061 |  1385 |
+| `ShowrunnerWorkspace.svelte`  |  2222 |    334 |    844 |  1044 |
 
 Total ~10.5k lines in three files. Every extraction has to move CSS with the
 markup, because Svelte scopes selectors to the component that declares them.
@@ -37,7 +37,7 @@ markup, because Svelte scopes selectors to the component that declares them.
 5. `index.ts` exports stay unchanged; children are imported by relative path.
 6. A selector containing `:global(...)` is exempt from Svelte's unused-CSS
    analysis. Extract `.launch-panel > :global(button)`, `.ric-card
-   :global(button)` and `.focus-shell …:focus-visible` deliberately, never by
+:global(button)` and `.focus-shell …:focus-visible` deliberately, never by
    accident.
 
 ## Phases
@@ -125,11 +125,11 @@ node scripts/license-gate.mjs
 Phase 0, Phase 1 and Phase 2 all landed in one wave on
 `feat/media-studio-refactor-train`, four disjoint lanes in parallel.
 
-| Component | Before | After | Children |
-| --- | ---: | ---: | ---: |
-| `StudioWorkspace.svelte` | 4561 | **1711** | 21 |
-| `CompilationWorkspace.svelte` | 3698 | **1897** | 17 |
-| `ShowrunnerWorkspace.svelte` | 2222 | **642** | 12 |
+| Component                     | Before |    After | Children |
+| ----------------------------- | -----: | -------: | -------: |
+| `StudioWorkspace.svelte`      |   4561 | **1711** |       21 |
+| `CompilationWorkspace.svelte` |   3698 | **1897** |       17 |
+| `ShowrunnerWorkspace.svelte`  |   2222 |  **642** |       12 |
 
 - Phase 2 used explicit props/callbacks on the live `draft` proxy rather than a
   state factory; the factory was not needed once the three authoring panels were
@@ -143,4 +143,3 @@ Phase 0, Phase 1 and Phase 2 all landed in one wave on
 Final gate: `check` 0/0, `lint` clean, unit 78 files / 458 tests, MCP 24/24,
 Playwright 46 passed / 2 skipped, build pass, fleet conformance PASS,
 design tokens 0, license 507 tracked / 0 uncovered.
-
