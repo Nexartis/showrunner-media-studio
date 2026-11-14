@@ -5,7 +5,6 @@ import CompilationWorkspace from '../../src/lib/components/studio/CompilationWor
 import FinishingWorkspace from '../../src/lib/components/studio/FinishingWorkspace.svelte';
 import GenerationStatus from '../../src/lib/components/studio/GenerationStatus.svelte';
 import ReviewQueue from '../../src/lib/components/studio/ReviewQueue.svelte';
-import RoadmapReviewBoard from '../../src/lib/components/studio/RoadmapReviewBoard.svelte';
 import ShowrunnerMediaStudio from '../../src/lib/components/studio/ShowrunnerMediaStudio.svelte';
 import ShowrunnerSettings from '../../src/lib/components/studio/ShowrunnerSettings.svelte';
 import ShowrunnerWorkspace from '../../src/lib/components/studio/ShowrunnerWorkspace.svelte';
@@ -31,14 +30,13 @@ import {
 
 describe('Operator Surfaces & Workstations', () => {
 	describe('Component Compilation & Registration', () => {
-		it('instantiates all 10 studio operator components without compile errors', () => {
+		it('instantiates all 9 studio operator components without compile errors', () => {
 			expect(ShowrunnerMediaStudio).toBeDefined();
 			expect(StudioWorkspace).toBeDefined();
 			expect(ShowrunnerWorkspace).toBeDefined();
 			expect(CompilationWorkspace).toBeDefined();
 			expect(FinishingWorkspace).toBeDefined();
 			expect(ReviewQueue).toBeDefined();
-			expect(RoadmapReviewBoard).toBeDefined();
 			expect(ShowrunnerSettings).toBeDefined();
 			expect(AgentStudioCoPilot).toBeDefined();
 			expect(GenerationStatus).toBeDefined();

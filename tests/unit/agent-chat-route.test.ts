@@ -205,18 +205,18 @@ describe('agent chat route', () => {
 		expect(dataSplits.action?.type).toBe('showrunner_compute_splitsheet');
 	});
 
-	it('handles roadmap station navigation directive', async () => {
+	it('handles branding station navigation directive', async () => {
 		const request = new Request('http://localhost/api/agent/chat', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ message: 'Open roadmap review board' })
+			body: JSON.stringify({ message: 'Open branding review labels' })
 		});
 		const response = await POST({ request } as any);
 		expect(response.status).toBe(200);
 		const data = await response.json();
 		expect(data.ok).toBe(true);
 		expect(data.action?.type).toBe('navigate_station');
-		expect(data.action?.payload?.station).toBe('roadmap');
+		expect(data.action?.payload?.station).toBe('branding');
 		expect(data.layer1).toBeDefined();
 		expect(data.layer2?.action).toBe('navigate_station');
 		expect(data.layer3?.requestId).toMatch(/^rc-/);

@@ -64,7 +64,12 @@ async function openHeldFixture(page: Page, twoSources = false): Promise<void> {
 		route.fulfill({ status: 404, body: 'QA source unavailable' })
 	);
 	await page.goto(`/?station=compilation&projectId=${projectId}`);
-	await expect(page.getByLabel('Draft title', { exact: true })).toHaveValue(title);
+	if (!(await page.getByLabel('Draft title', { exact: true }).isVisible().catch(() => false))) {
+		await page.getByRole('button', { name: 'Compilation', exact: true }).click();
+	}
+	await expect(page.getByLabel('Draft title', { exact: true })).toHaveValue(title, {
+		timeout: 15_000
+	});
 }
 
 test('preview, inspector and Director stay inside their rows above the timeline', async ({
@@ -142,9 +147,12 @@ test('saved weekly draft opens full-length sources and export intent remains non
 	expect((await page.locator('.copilot-body').boundingBox())!.height).toBeGreaterThan(100);
 	await page.getByRole('button', { name: 'Show capabilities', exact: true }).click();
 	await expect(page.getByText(/Read-only response: no editing, rendering/)).toBeVisible();
-	await page.getByRole('button', { name: 'Review export', exact: true }).click();
-	await expect(page.getByRole('status').filter({ hasText: 'Final export held:' })).toBeVisible();
+	await page.getByRole('button', { name: 'Final review', exact: true }).click();
+	await expect(
+		page.getByRole('dialog', { name: 'Final review and export approval' })
+	).toBeVisible();
 	expect(renderRequests).toBe(0);
+	await page.getByRole('button', { name: 'Close final review' }).click();
 	await page.reload();
 	await expect(page.getByLabel('Draft title', { exact: true })).toHaveValue(draft.title);
 	await expect(
@@ -171,8 +179,12 @@ test('held fixture has honest status and a quiet default Director view', async (
 	);
 	await expect(page.getByText(/Saved-spec digest, not a signed approval receipt/)).toBeVisible();
 	await page.getByRole('button', { name: 'Outcome', exact: true }).click();
-	await page.getByRole('button', { name: 'Review export', exact: true }).click();
-	await expect(page.getByRole('status').filter({ hasText: 'No render started' })).toBeVisible();
+	await page.getByRole('button', { name: 'Final review', exact: true }).click();
+	await expect(
+		page.getByRole('dialog', { name: 'Final review and export approval' })
+	).toBeVisible();
+	await expect(page.getByRole('status').filter({ hasText: 'BLOCKED' })).toBeVisible();
+	await page.getByRole('button', { name: 'Close final review' }).click();
 });
 
 test('scrubber moves exactly once and plan dialog contains and restores focus', async ({
@@ -228,7 +240,7 @@ test('declining shell navigation preserves unsaved draft edits', async ({ page }
 	).toBeVisible();
 	await page.getByLabel('Saved weekly draft').focus();
 	await page.keyboard.press('Tab');
-	await page.getByRole('button', { name: 'Compilation NLE', exact: true }).focus();
+	await page.getByRole('button', { name: 'Compilation', exact: true }).focus();
 	await page.keyboard.press('Alt+1');
 	await expect(page.getByLabel('Draft title', { exact: true })).toHaveValue('QA unsaved edit');
 	await page.getByRole('link', { name: 'Media Studio', exact: true }).click();

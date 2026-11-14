@@ -9,10 +9,11 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 		test.setTimeout(45_000);
 		await page.goto('/studio/showrunner', { waitUntil: 'networkidle' });
 
-		// 1. Station branding and hardware badges
-		await expect(page.locator('.station-brand')).toContainText('SHOWRUNNER MEDIA STUDIO');
-		await expect(page.locator('.hardware-tags')).toContainText('APPLE SILICON VIDEOTOOLBOX ACCELERATED');
-		await expect(page.locator('.hardware-tags')).toContainText('W3C DID:WEBVH NATIVE');
+		// 1. Single shell navigation and the Command workspace
+		await expect(page.getByRole('banner').getByRole('link', { name: 'Media Studio' })).toBeVisible();
+		await expect(
+			page.getByRole('navigation', { name: 'Showrunner workstation stations' })
+		).toBeVisible();
 
 		// 2. KPI metrics banner
 		await expect(page.locator('.kpi-card', { hasText: 'SUBMISSIONS' })).toBeVisible();
@@ -73,7 +74,9 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 	test('direct route /showrunner mounts Showrunner Workspace cleanly', async ({ page }) => {
 		test.setTimeout(30_000);
 		await page.goto('/showrunner');
-		await expect(page.locator('.station-brand')).toContainText('SHOWRUNNER MEDIA STUDIO');
-		await expect(page.locator('.hardware-tags')).toContainText('APPLE SILICON VIDEOTOOLBOX ACCELERATED');
+		await expect(page.getByText('SUBMISSIONS', { exact: true })).toBeVisible();
+		await expect(
+			page.getByRole('navigation', { name: 'Showrunner workstation stations' })
+		).toBeVisible();
 	});
 });

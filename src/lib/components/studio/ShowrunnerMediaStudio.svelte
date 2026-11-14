@@ -6,26 +6,28 @@
 	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
 	import StudioWorkspace from './StudioWorkspace.svelte';
 	import ReviewQueue from './ReviewQueue.svelte';
+	import BrandingReview from './BrandingReview.svelte';
+	import HomeDashboard from './HomeDashboard.svelte';
+	import CommandPalette from './CommandPalette.svelte';
 	import ShowrunnerSettings from './ShowrunnerSettings.svelte';
-	import RoadmapReviewBoard from './RoadmapReviewBoard.svelte';
 
 	export type ShowrunnerStation =
+		| 'home'
 		| 'command'
 		| 'compilation'
 		| 'studio'
 		| 'intake'
+		| 'branding'
 		| 'downloads'
-		| 'team'
-		| 'splitsheets'
 		| 'review'
-		| 'roadmap'
 		| 'settings';
 
 	interface Props {
 		initialStation?: ShowrunnerStation;
 	}
 
-	let { initialStation = 'command' }: Props = $props();
+	const DEFAULT_STATION: ShowrunnerStation = 'home';
+	let { initialStation = DEFAULT_STATION }: Props = $props();
 
 	interface StationDef {
 		id: ShowrunnerStation;
@@ -41,26 +43,26 @@
 	 */
 	const STATIONS: StationDef[] = [
 		{
-			id: 'command',
-			label: 'Command',
-			title: 'Showrunner Command Hub & Submissions',
+			id: 'home',
+			label: 'Home',
+			title: 'Weekly Production Home & Next Actions',
 			hotkey: 'Alt+1'
 		},
 		{
-			id: 'compilation',
-			label: 'Compilation NLE',
-			title: 'Multi-Track NLE Compilation Timeline & Canvas',
+			id: 'branding',
+			label: 'Branding Review',
+			title: 'Curator Branding, Labels & SIGNAL Research Validation',
 			hotkey: 'Alt+2'
 		},
 		{
-			id: 'studio',
-			label: 'Clip Studio',
-			title: 'Clip Generator & Creative Brief Production Studio',
+			id: 'compilation',
+			label: 'Compilation',
+			title: 'Multi-Track NLE Compilation Timeline & Canvas',
 			hotkey: 'Alt+3'
 		},
 		{
 			id: 'intake',
-			label: 'Intake & QC',
+			label: 'Intake',
 			title: 'Media Intake & Technical ffprobe QC',
 			hotkey: 'Alt+4'
 		},
@@ -71,46 +73,40 @@
 			hotkey: 'Alt+5'
 		},
 		{
-			id: 'team',
-			label: 'Team',
-			title: 'Producer Team & Review Workload Balancing',
+			id: 'review',
+			label: 'Review',
+			title: 'Durable Rights & Quality Review Queue',
 			hotkey: 'Alt+6'
 		},
 		{
-			id: 'splitsheets',
-			label: 'Split Sheets',
-			title: 'Automated W3C did:webvh Royalty Split Sheets',
+			id: 'command',
+			label: 'Command',
+			title: 'Showrunner Command Hub & Submissions',
 			hotkey: 'Alt+7'
 		},
 		{
-			id: 'review',
-			label: 'Review Queue',
-			title: 'Durable Rights & Quality Review Queue',
+			id: 'studio',
+			label: 'Clip Studio',
+			title: 'Clip Generator & Creative Brief Production Studio',
 			hotkey: 'Alt+8'
-		},
-		{
-			id: 'roadmap',
-			label: 'Roadmap',
-			title: 'Engineering & Product Roadmap Review Board (Horizons 1–4)',
-			hotkey: 'Alt+9'
 		},
 		{
 			id: 'settings',
 			label: 'Settings',
 			title: 'Operator Preferences & macOS Desktop Levers',
-			hotkey: 'Alt+0'
+			hotkey: 'Alt+9'
 		}
 	];
-
 	const STATION_BY_HOTKEY = new Map<string, ShowrunnerStation>(
-		STATIONS.map((station, index) => [String((index + 1) % 10), station.id])
+		STATIONS.map((station) => [station.hotkey.replace(/^Alt\+/, '').toLowerCase(), station.id])
 	);
 
 	function isValidStation(value: string): value is ShowrunnerStation {
 		return STATIONS.some((station) => station.id === value);
 	}
 
-	let currentStation = $state<ShowrunnerStation>('command');
+	let currentStation = $state<ShowrunnerStation>(DEFAULT_STATION);
+	let paletteOpen = $state(false);
 	let compilationDraftState = $state({ dirty: false, busy: false });
 	let stationNotice = $state('');
 	let admittedUrl = '';
@@ -240,13 +236,18 @@
 		) {
 			currentStation = 'studio';
 		} else {
-			currentStation = isValidStation(initialStation) ? initialStation : 'command';
+			currentStation = isValidStation(initialStation) ? initialStation : DEFAULT_STATION;
 		}
 		if (typeof window !== 'undefined') admittedUrl = window.location.href;
 	}
 
 	function handleGlobalKeys(event: KeyboardEvent): void {
 		if (document.querySelector('dialog[open]')) return;
+		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+			event.preventDefault();
+			paletteOpen = true;
+			return;
+		}
 		const target = event.target as HTMLElement | null;
 		if (
 			target instanceof HTMLInputElement ||
@@ -259,7 +260,7 @@
 		// Station switching is Alt-only and must not fire while another
 		// modifier is engaged (⌘/Ctrl+digit belongs to the host OS/browser).
 		if (!event.altKey || event.ctrlKey || event.metaKey) return;
-		const station = STATION_BY_HOTKEY.get(event.key);
+		const station = STATION_BY_HOTKEY.get(event.key.toLowerCase());
 		if (station) {
 			event.preventDefault();
 			setStation(station);
@@ -293,7 +294,7 @@
 		currentStation = station;
 		if (typeof window === 'undefined') return;
 		const url = new URL(window.location.href);
-		if (station === 'command') {
+		if (station === DEFAULT_STATION) {
 			url.searchParams.delete('station');
 		} else {
 			url.searchParams.set('station', station);
@@ -312,7 +313,7 @@
 				class="brand-link"
 				onclick={(event) => {
 					event.preventDefault();
-					setStation('command');
+					setStation('home');
 				}}
 			>
 				<div class="brand-avatar" aria-hidden="true">
@@ -344,6 +345,16 @@
 			{/each}
 		</nav>
 
+		<button
+			type="button"
+			class="palette-trigger"
+			aria-label="Open command palette"
+			onclick={() => (paletteOpen = true)}
+			title="Search stations and actions (⌘K)"
+		>
+			<span>Search</span><kbd>⌘K</kbd>
+		</button>
+
 		<!-- System State & Hardware Status — probed, never asserted -->
 		<div class="system-status-cluster" aria-live="polite" aria-atomic="true">
 			<div class="status-pill-group">
@@ -365,10 +376,19 @@
 		</div>
 	</header>
 	{#if stationNotice}<p class="station-notice" role="status">{stationNotice}</p>{/if}
+	<CommandPalette
+		open={paletteOpen}
+		onClose={() => (paletteOpen = false)}
+		onSelect={(id) => {
+			if (isValidStation(id)) setStation(id);
+		}}
+	/>
 
 	<!-- Master Viewport Area -->
-	<main class="master-viewport">
-		{#if currentStation === 'command'}
+	<main class="master-viewport" aria-label="Active station">
+		{#if currentStation === 'home'}
+			<HomeDashboard onNavigateStation={(st) => setStation(st as ShowrunnerStation)} />
+		{:else if currentStation === 'command'}
 			<ShowrunnerWorkspace
 				initialTab="submissions"
 				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
@@ -381,13 +401,15 @@
 				embedded={true}
 			/>
 		{:else if currentStation === 'studio'}
-			<StudioWorkspace
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
-				embedded={true}
-			/>
+			<StudioWorkspace embedded={true} />
 		{:else if currentStation === 'intake'}
 			<ShowrunnerWorkspace
 				initialTab="ingest"
+				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+				embedded={true}
+			/>
+		{:else if currentStation === 'branding'}
+			<BrandingReview
 				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
 				embedded={true}
 			/>
@@ -397,25 +419,8 @@
 				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
 				embedded={true}
 			/>
-		{:else if currentStation === 'team'}
-			<ShowrunnerWorkspace
-				initialTab="team"
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
-				embedded={true}
-			/>
-		{:else if currentStation === 'splitsheets'}
-			<ShowrunnerWorkspace
-				initialTab="splitsheets"
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
-				embedded={true}
-			/>
 		{:else if currentStation === 'review'}
-			<ReviewQueue
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
-				embedded={true}
-			/>
-		{:else if currentStation === 'roadmap'}
-			<RoadmapReviewBoard onNavigateStation={(st) => setStation(st as ShowrunnerStation)} />
+			<ReviewQueue embedded={true} />
 		{:else if currentStation === 'settings'}
 			<ShowrunnerSettings
 				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
@@ -583,6 +588,33 @@
 	.runtime-details p {
 		margin: 0.5rem 0 0;
 		font-size: var(--text-xs);
+	}
+
+	.palette-trigger {
+		display: flex;
+		align-items: center;
+		gap: 0.35rem;
+		min-height: 44px;
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-card);
+		color: var(--color-text-muted);
+		padding: 0.25rem 0.55rem;
+		font: inherit;
+		font-size: var(--text-xs);
+		cursor: pointer;
+	}
+	.palette-trigger:hover {
+		color: var(--color-text-primary);
+		border-color: var(--color-border-strong);
+	}
+	.palette-trigger kbd {
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-sm);
+		background: var(--color-surface-sunken);
+		padding: 0.05rem 0.25rem;
+		font-family: var(--font-mono);
+		font-size: var(--text-2xs);
 	}
 
 	/* System Status Cluster */

@@ -39,16 +39,28 @@
 
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
-	import { resolve } from '$app/paths';
 	import { beforeNavigate } from '$app/navigation';
 	import {
 		compilationDraftSchema,
 		type CompilationDraft,
-		type CompilationDraftClip
+		type CompilationDraftClip,
+		type FinalReview
 	} from '$lib/compilation/draft';
 	import { Button } from '$lib/components/ui';
+	import {
+		CONTENT_COLOR_WHITE,
+		CONTENT_COLOR_SLATE,
+		CONTENT_COLOR_DEEP,
+		CONTENT_COLOR_INDIGO,
+		CONTENT_COLOR_PLUM,
+		CONTENT_COLOR_CHARCOAL,
+		CONTENT_HANDLE_BLUE,
+		CONTENT_HANDLE_MUTED,
+		CONTENT_HANDLE_WARN
+	} from '$lib/studio/content-colors';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import AgentStudioCoPilot from './AgentStudioCoPilot.svelte';
+	import FinalReviewModal from './FinalReviewModal.svelte';
 	import {
 		MEDIA_COMPILATION_TRANSITIONS,
 		type MediaCompilationRenderPlan
@@ -69,12 +81,12 @@
 			title: 'The Explorer Of Zarthion',
 			artist: 'Paradox',
 			handle: 'X: @fadedrealitys',
-			handleColor: '#ffffff',
+			handleColor: CONTENT_COLOR_WHITE,
 			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:paradox',
 			durationSeconds: 8,
 			filePath:
 				'../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-1-exact-match-zarthion.mp4',
-			color: '#1e293b',
+			color: CONTENT_COLOR_SLATE,
 			transitionToNext: { type: 'dissolve', durationSeconds: 0.75 }
 		},
 		{
@@ -82,12 +94,12 @@
 			title: 'Drippy',
 			artist: 'NahPlaya',
 			handle: 'X: @nahplaya',
-			handleColor: '#38bdf8',
+			handleColor: CONTENT_HANDLE_BLUE,
 			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:nahplaya',
 			durationSeconds: 8,
 			filePath:
 				'../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-2-clarity-two-tone-drippy.mp4',
-			color: '#0f172a',
+			color: CONTENT_COLOR_DEEP,
 			transitionToNext: { type: 'smoothleft', durationSeconds: 0.75 }
 		},
 		{
@@ -95,12 +107,12 @@
 			title: "I Don't Know If I'm Coming Or Going",
 			artist: 'Saints Of The Sage',
 			handle: 'X: @saintsofthesage',
-			handleColor: '#ffffff',
+			handleColor: CONTENT_COLOR_WHITE,
 			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:saints-of-the-sage',
 			durationSeconds: 8,
 			filePath:
 				'../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-3-soft-vignette-saints.mp4',
-			color: '#1e1b4b',
+			color: CONTENT_COLOR_INDIGO,
 			isPremiere: true,
 			transitionToNext: { type: 'circlecrop', durationSeconds: 0.75 }
 		},
@@ -109,12 +121,12 @@
 			title: 'Horizon Unwritten',
 			artist: 'MindAltMusic',
 			handle: 'X: @mindaltmusic • Electronic / Ambient',
-			handleColor: '#cbd5e1',
+			handleColor: CONTENT_HANDLE_MUTED,
 			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:mindaltmusic',
 			durationSeconds: 8,
 			filePath:
 				'../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-4-studio-metadata-horizon.mp4',
-			color: '#311042',
+			color: CONTENT_COLOR_PLUM,
 			transitionToNext: { type: 'radial', durationSeconds: 0.75 }
 		},
 		{
@@ -122,12 +134,12 @@
 			title: 'Revolting',
 			artist: 'SpartanAIart',
 			handle: 'X: @spartanaiart',
-			handleColor: '#ffffff',
+			handleColor: CONTENT_COLOR_WHITE,
 			creatorDid: 'did:webvh:prod.ocmeregistry.com:creator:spartanaiart',
 			durationSeconds: 8,
 			filePath:
 				'../_WORKSPACE-DOCS/aimvs-test-run-20260917/variations/variation-5-broadcast-dynamic-revolting.mp4',
-			color: '#18181b'
+			color: CONTENT_COLOR_CHARCOAL
 		}
 	];
 
@@ -175,6 +187,8 @@
 	let savedSnapshot = $state('');
 	let draftError = $state('');
 	let draftBusy = $state(false);
+	let finalReview = $state<FinalReview | null>(null);
+	let finalReviewOpen = $state(false);
 	let draftList = $state<
 		Array<{
 			projectId: string;
@@ -195,7 +209,8 @@
 						.filter((t) => t.filePath)
 						.map((t) => ({ ...t, filePath: t.filePath! })),
 					encoder: encoderType,
-					loudnessNormalize
+					loudnessNormalize,
+					...(finalReview ? { finalReview } : {})
 				}
 			: null;
 	}
@@ -203,6 +218,7 @@
 		Boolean(loadedDraft) && JSON.stringify(currentDraft()) !== savedSnapshot
 	);
 	const reviewHoldCount = $derived(clips.filter((c) => c.holdReasons?.length).length);
+	const reviewDraft = $derived(currentDraft() ?? loadedDraft);
 	$effect(() => onDraftStateChange?.({ dirty: draftDirty, busy: draftBusy }));
 	function installDraft(data: {
 		draft: unknown;
@@ -223,6 +239,7 @@
 		}));
 		encoderType = draft.encoder;
 		loudnessNormalize = draft.loudnessNormalize;
+		finalReview = draft.finalReview ?? null;
 		selectedClipId = clips[0]?.id ?? '';
 		currentTime = 0;
 		videoError = false;
@@ -231,6 +248,14 @@
 		savedSnapshot = JSON.stringify(currentDraft());
 		const url = new URL(window.location.href);
 		url.searchParams.set('projectId', projectId);
+		window.history.replaceState(window.history.state, '', url);
+		if (url.searchParams.get('finalReview') === '1') finalReviewOpen = true;
+	}
+	function setFinalReviewOpen(next: boolean): void {
+		finalReviewOpen = next;
+		const url = new URL(window.location.href);
+		if (next) url.searchParams.set('finalReview', '1');
+		else url.searchParams.delete('finalReview');
 		window.history.replaceState(window.history.state, '', url);
 	}
 	async function refreshDraftList(): Promise<void> {
@@ -258,24 +283,88 @@
 			draftBusy = false;
 		}
 	}
+	async function persistDraft(): Promise<number> {
+		if (!loadedDraft) throw new Error('No saved draft is loaded.');
+		const draft = compilationDraftSchema.parse(currentDraft());
+		const response = await fetch('/api/local/compilations', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ projectId, expectedRevision: draftRevision, draft })
+		});
+		const data = await response.json();
+		if (!response.ok || !data.ok) throw new Error(data.message ?? 'Draft save failed');
+		installDraft(data);
+		await refreshDraftList();
+		return data.record.revision;
+	}
 	async function saveDraft(): Promise<void> {
 		if (!loadedDraft || draftBusy) return;
 		draftBusy = true;
 		draftError = '';
 		try {
-			const draft = compilationDraftSchema.parse(currentDraft());
-			const response = await fetch('/api/local/compilations', {
-				method: 'PUT',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ projectId, expectedRevision: draftRevision, draft })
-			});
-			const data = await response.json();
-			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Draft save failed');
-			installDraft(data);
-			await refreshDraftList();
-			showToast(`Saved revision ${draftRevision}. No approval or export performed.`);
+			const revision = await persistDraft();
+			showToast(`Saved revision ${revision}. No approval or export performed.`);
 		} catch (error) {
 			draftError = error instanceof Error ? error.message : String(error);
+		} finally {
+			draftBusy = false;
+		}
+	}
+	async function saveFinalReview(review: FinalReview): Promise<void> {
+		if (!loadedDraft) throw new Error('No saved draft is loaded.');
+		finalReview = review;
+		encoderType = review.audioMastering.encoder;
+		loudnessNormalize = review.audioMastering.loudnessNormalize;
+		draftBusy = true;
+		draftError = '';
+		try {
+			const revision = await persistDraft();
+			showToast(`Final review saved at revision ${revision}. No export performed.`);
+		} finally {
+			draftBusy = false;
+		}
+	}
+	async function finalizeFinalReview(review: FinalReview): Promise<{
+		ok: boolean;
+		error?: string;
+		message?: string;
+		artifact?: {
+			outputPath: string;
+			sha256: string;
+			byteLength: number;
+			totalDurationSeconds: number;
+		};
+		playlistHandoff?: unknown;
+		handoffPath?: string;
+		playlist?: { status: string; requires: string[]; message: string };
+	}> {
+		if (!loadedDraft) throw new Error('No saved draft is loaded.');
+		finalReview = review;
+		encoderType = review.audioMastering.encoder;
+		loudnessNormalize = review.audioMastering.loudnessNormalize;
+		draftBusy = true;
+		draftError = '';
+		try {
+			const revision = await persistDraft();
+			const response = await fetch('/api/compilation/finalize', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					projectId,
+					expectedRevision: revision,
+					finalReview: review
+				})
+			});
+			const data = await response.json();
+			if (!response.ok) {
+				return {
+					ok: false,
+					error: data.error ?? 'finalization_failed',
+					message: data.message ?? 'Finalization refused.'
+				};
+			}
+			showToast('Final wheel rendered. Playlist handoff is ready for Showrunner.');
+			return data;
 		} finally {
 			draftBusy = false;
 		}
@@ -634,7 +723,7 @@
 			clips = clips.map((c, i) => ({
 				...c,
 				durationSeconds: 8.0,
-				handleColor: i % 2 === 0 ? '#ffffff' : '#38bdf8',
+				handleColor: i % 2 === 0 ? CONTENT_COLOR_WHITE : CONTENT_HANDLE_BLUE,
 				isPremiere: i === 2,
 				transitionToNext:
 					i < clips.length - 1
@@ -664,7 +753,7 @@
 			clips = clips.map((c, i) => ({
 				...c,
 				durationSeconds: 5.5,
-				handleColor: '#38bdf8',
+				handleColor: CONTENT_HANDLE_BLUE,
 				isPremiere: i === 0 || i === 2,
 				transitionToNext:
 					i < clips.length - 1
@@ -694,7 +783,7 @@
 			clips = clips.map((c, i) => ({
 				...c,
 				durationSeconds: 12.0,
-				handleColor: '#cbd5e1',
+				handleColor: CONTENT_HANDLE_MUTED,
 				isPremiere: false,
 				transitionToNext:
 					i < clips.length - 1
@@ -716,7 +805,7 @@
 			clips = clips.map((c, i) => ({
 				...c,
 				durationSeconds: 8.0,
-				handleColor: '#fbbf24',
+				handleColor: CONTENT_HANDLE_WARN,
 				isPremiere: true,
 				transitionToNext:
 					i < clips.length - 1
@@ -863,7 +952,12 @@
 		} else if (action.type === 'save_compilation_draft') {
 			void saveDraft();
 		} else if (action.type === 'request_export_review') {
-			showToast('Final export remains operator-owned. Review holds must be resolved first.');
+			if (loadedDraft) {
+				setFinalReviewOpen(true);
+				showToast('Final review opened. Operator and Curator sign-off are required.');
+			} else {
+				showToast('Final export remains operator-owned. Load a saved draft first.');
+			}
 		} else if (action.type === 'apply_smart_mix' && action.payload?.mode) {
 			applySmartMix(action.payload.mode as SmartMixMode);
 		} else if (action.type === 'shuffle_clips') {
@@ -1214,30 +1308,7 @@
 			</div>
 
 			<!-- Operator Workspace Navigation Switcher -->
-			<nav class="operator-nav-switcher" aria-label="Media Studio Views">
-				<a href={resolve('/')} class="nav-switch-btn" title="Return to Showrunner Command Center"
-					>🛰️ Showrunner</a
-				>
-				<span class="nav-switch-btn active" title="Current View: Compilation Workstation"
-					>🎬 Compilation</span
-				>
-				<a
-					href="{resolve('/')}?station=downloads"
-					class="nav-switch-btn"
-					title="Go to Downloads Manager">⬇️ Downloads</a
-				>
-				<a href="{resolve('/')}?station=team" class="nav-switch-btn" title="Go to Team Management"
-					>👥 Team</a
-				>
-				<a
-					href="{resolve('/')}?station=splitsheets"
-					class="nav-switch-btn"
-					title="Go to Split Sheets">📜 Split Sheets</a
-				>
-				<a href={resolve('/review')} class="nav-switch-btn" title="Go to Media Review Queue"
-					>📋 Review Queue</a
-				>
-			</nav>
+			
 		{/if}
 
 		<!-- 1-Button iPod Smart Mix Bar -->
@@ -1339,8 +1410,13 @@
 			>
 				<span>Director</span>
 			</Button>
-			<Button variant="secondary" size="sm" onclick={triggerNativeRender} disabled={isRendering}>
-				<span>{isRendering ? 'Rendering...' : loadedDraft ? 'Review export' : 'Render demo'}</span>
+			<Button
+				variant="secondary"
+				size="sm"
+				onclick={() => (loadedDraft ? setFinalReviewOpen(true) : triggerNativeRender())}
+				disabled={isRendering}
+			>
+				<span>{isRendering ? 'Rendering...' : loadedDraft ? 'Final review' : 'Render demo'}</span>
 			</Button>
 			{#if !loadedDraft}<Button variant="ghost" size="sm" onclick={openExportDialog}>
 					<span>Plan JSON</span>
@@ -1356,7 +1432,7 @@
 				<!-- Monitor Screen with Interactive Layers -->
 				<div
 					class="monitor-screen"
-					style="background-color: {activeClip?.clip.color ?? '#09090b'};"
+					style="background-color: {activeClip?.clip.color ?? 'var(--color-surface-bg)'};"
 					onclick={togglePlay}
 					role="button"
 					tabindex="0"
@@ -1407,7 +1483,7 @@
 						<div
 							class="ambient-glow"
 							style="background: radial-gradient(circle at center, {activeClip?.clip.color ??
-								'#38bdf8'} 0%, transparent 70%);"
+								'var(--color-accent-interactive)'} 0%, transparent 70%);"
 						></div>
 						{#if !loadedDraft}<div class="video-meta-center">
 								<span class="clip-counter"
@@ -1429,7 +1505,7 @@
 							class="station-bug"
 							class:top-right={stationBugPosition === 'top-right'}
 							class:top-left={stationBugPosition === 'top-left'}
-							style="color: {stationBugColor === 'coral' ? '#ff6b81' : '#ffffff'};"
+							style="color: {stationBugColor === 'coral' ? 'var(--color-status-danger)' : 'var(--color-text-primary)'};"
 							onclick={(e) => {
 								e.stopPropagation();
 								stationBugPosition = stationBugPosition === 'top-right' ? 'top-left' : 'top-right';
@@ -1672,32 +1748,32 @@
 									<button
 										class="swatch"
 										aria-label="Pure White"
-										style="background:#ffffff"
-										onclick={() => (selectedClip.handleColor = '#ffffff')}
+										style="background:var(--color-text-primary)"
+										onclick={() => (selectedClip.handleColor = 'var(--color-text-primary)')}
 									></button>
 									<button
 										class="swatch"
 										aria-label="Electric Cyan"
-										style="background:#38bdf8"
-										onclick={() => (selectedClip.handleColor = '#38bdf8')}
+										style="background:var(--color-accent-interactive)"
+										onclick={() => (selectedClip.handleColor = 'var(--color-accent-interactive)')}
 									></button>
 									<button
 										class="swatch"
 										aria-label="Slate Grey"
-										style="background:#cbd5e1"
-										onclick={() => (selectedClip.handleColor = '#cbd5e1')}
+										style="background:var(--color-text-secondary)"
+										onclick={() => (selectedClip.handleColor = 'var(--color-text-secondary)')}
 									></button>
 									<button
 										class="swatch"
 										aria-label="Station Coral"
-										style="background:#ff6b81"
-										onclick={() => (selectedClip.handleColor = '#ff6b81')}
+										style="background:var(--color-status-danger)"
+										onclick={() => (selectedClip.handleColor = 'var(--color-status-danger)')}
 									></button>
 									<button
 										class="swatch"
 										aria-label="Gold Premiere"
-										style="background:#fbbf24"
-										onclick={() => (selectedClip.handleColor = '#fbbf24')}
+										style="background:var(--color-status-warn)"
+										onclick={() => (selectedClip.handleColor = 'var(--color-status-warn)')}
 									></button>
 								</div>
 							</div>
@@ -1710,7 +1786,7 @@
 										selectedClip.isPremiere = event.currentTarget.checked;
 									}}
 								/>
-								<span>World Premiere Badge (Gold #fbbf24)</span>
+								<span>World Premiere Badge (Gold var(--color-status-warn))</span>
 							</label>{/if}
 
 						<div class="segment-timing-box">
@@ -1771,8 +1847,8 @@
 							<label>
 								Color Variant
 								<select bind:value={stationBugColor}>
-									<option value="coral">Station Coral/Rose (#ff6b81)</option>
-									<option value="white">Monochrome White (#ffffff)</option>
+									<option value="coral">Station Coral/Rose (var(--color-status-danger))</option>
+									<option value="white">Monochrome White (var(--color-text-primary))</option>
 								</select>
 							</label>
 							<label>
@@ -2214,6 +2290,25 @@
 			</div>
 		</dialog>
 	{/if}
+
+	{#if loadedDraft && reviewDraft}
+		{#key `${projectId}:${finalReviewOpen}`}
+			<FinalReviewModal
+				open={finalReviewOpen}
+				draft={reviewDraft}
+				projectId={projectId}
+				revision={draftRevision}
+				finalReview={finalReview}
+				busy={draftBusy}
+				onClose={() => setFinalReviewOpen(false)}
+				onApplyClips={(next) => {
+					clips = next as unknown as CompilationClip[];
+				}}
+				onSave={saveFinalReview}
+				onFinalize={finalizeFinalReview}
+			/>
+		{/key}
+	{/if}
 </div>
 
 <style>
@@ -2294,8 +2389,8 @@
 		flex-direction: column;
 		height: 100%;
 		min-height: 0;
-		background: #09090b;
-		color: #f4f4f5;
+		background: var(--color-surface-bg);
+		color: var(--color-text-primary);
 		font-family: var(--font-sans);
 		overflow: auto;
 		position: relative;
@@ -2307,8 +2402,8 @@
 		left: 50%;
 		transform: translateX(-50%);
 		background: rgba(15, 23, 42, 0.95);
-		border: 1px solid #38bdf8;
-		color: #ffffff;
+		border: 1px solid var(--color-accent-interactive);
+		color: var(--color-text-primary);
 		padding: 8px 18px;
 		border-radius: 24px;
 		font-size: 0.85rem;
@@ -2339,16 +2434,16 @@
 		justify-content: space-between;
 		align-items: center;
 		padding: 10px 18px;
-		background: #111114;
-		border-bottom: 1px solid #27272a;
+		background: var(--color-surface-inset);
+		border-bottom: 1px solid var(--color-surface-overlay);
 		gap: 16px;
 		flex-shrink: 0;
 	}
 
 	.studio-header.embedded {
 		padding: 6px 16px;
-		background: #0d1117;
-		border-bottom: 1px solid #1e293b;
+		background: var(--color-surface-sunken);
+		border-bottom: 1px solid var(--color-surface-raised);
 	}
 
 	.title-group {
@@ -2365,12 +2460,12 @@
 		font-size: 1.05rem;
 		font-weight: 700;
 		margin: 0;
-		color: #ffffff;
+		color: var(--color-text-primary);
 	}
 
 	.subtitle {
 		font-size: 0.72rem;
-		color: #a1a1aa;
+		color: var(--color-text-muted);
 		margin: 0;
 	}
 
@@ -2381,17 +2476,17 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		background: #18181b;
+		background: var(--color-surface-card);
 		padding: 4px 10px;
 		border-radius: 24px;
-		border: 1px solid #27272a;
+		border: 1px solid var(--color-surface-overlay);
 	}
 
 	.smart-label {
 		font-family: var(--font-mono);
 		font-size: 0.68rem;
 		font-weight: 700;
-		color: #38bdf8;
+		color: var(--color-accent-interactive);
 		letter-spacing: 0.05em;
 	}
 
@@ -2403,7 +2498,7 @@
 	.smart-btn {
 		background: transparent;
 		border: 1px solid transparent;
-		color: #d4d4d8;
+		color: var(--color-text-secondary);
 		font-size: 0.75rem;
 		font-weight: 600;
 		padding: 4px 10px;
@@ -2413,13 +2508,13 @@
 	}
 
 	.smart-btn:hover {
-		background: #27272a;
-		color: #ffffff;
+		background: var(--color-surface-overlay);
+		color: var(--color-text-primary);
 	}
 
 	.smart-btn.active {
-		background: #38bdf8;
-		color: #09090b;
+		background: var(--color-accent-interactive);
+		color: var(--color-surface-bg);
 		font-weight: 700;
 		box-shadow: 0 0 10px rgba(56, 189, 248, 0.4);
 	}
@@ -2427,14 +2522,14 @@
 	.smart-actions {
 		display: flex;
 		gap: 4px;
-		border-left: 1px solid #27272a;
+		border-left: 1px solid var(--color-surface-overlay);
 		padding-left: 8px;
 	}
 
 	.action-pill {
-		background: #27272a;
-		border: 1px solid #3f3f46;
-		color: #e4e4e7;
+		background: var(--color-surface-overlay);
+		border: 1px solid var(--color-border-strong);
+		color: var(--color-text-secondary);
 		font-size: 0.72rem;
 		font-weight: 600;
 		padding: 3px 8px;
@@ -2444,8 +2539,8 @@
 	}
 
 	.action-pill:hover {
-		background: #3f3f46;
-		color: #ffffff;
+		background: var(--color-border-strong);
+		color: var(--color-text-primary);
 	}
 
 	.header-status {
@@ -2458,23 +2553,23 @@
 		font-family: var(--font-mono);
 		font-size: 0.95rem;
 		font-weight: 600;
-		background: #18181b;
+		background: var(--color-surface-card);
 		padding: 5px 10px;
 		border-radius: 6px;
-		border: 1px solid #27272a;
+		border: 1px solid var(--color-surface-overlay);
 	}
 
 	.current {
-		color: #38bdf8;
+		color: var(--color-accent-interactive);
 	}
 
 	.separator {
-		color: #52525b;
+		color: var(--color-text-faint);
 		margin: 0 4px;
 	}
 
 	.total {
-		color: #a1a1aa;
+		color: var(--color-text-muted);
 	}
 
 	.studio-body {
@@ -2483,7 +2578,7 @@
 		grid-template-rows: minmax(0, 1fr);
 		flex: 1;
 		min-height: 480px;
-		border-bottom: 1px solid #27272a;
+		border-bottom: 1px solid var(--color-surface-overlay);
 		transition: grid-template-columns 0.2s ease;
 	}
 
@@ -2494,7 +2589,7 @@
 	.monitor-section {
 		display: flex;
 		flex-direction: column;
-		background: #0c0c0e;
+		background: var(--color-surface-bg);
 		padding: 14px;
 		justify-content: center;
 		align-items: center;
@@ -2521,7 +2616,7 @@
 		border-radius: 8px;
 		overflow: hidden;
 		box-shadow: 0 12px 30px rgba(0, 0, 0, 0.8);
-		border: 1px solid #27272a;
+		border: 1px solid var(--color-surface-overlay);
 		user-select: none;
 		cursor: pointer;
 		flex: 1;
@@ -2562,21 +2657,21 @@
 	.clip-counter {
 		font-family: var(--font-mono);
 		font-size: 0.75rem;
-		color: #a1a1aa;
+		color: var(--color-text-muted);
 		letter-spacing: 0.1em;
 	}
 
 	.preview-clip-title {
 		font-size: 1.7rem;
 		font-weight: 700;
-		color: #ffffff;
+		color: var(--color-text-primary);
 		margin: 4px 0;
 		text-shadow: 0 2px 10px rgba(0, 0, 0, 0.7);
 	}
 
 	.preview-clip-artist {
 		font-size: 1.05rem;
-		color: #e4e4e7;
+		color: var(--color-text-secondary);
 		margin: 0;
 	}
 
@@ -2653,9 +2748,9 @@
 
 	.premiere-pill {
 		align-self: flex-start;
-		background: #0f172a;
-		border: 1px solid #fbbf24;
-		color: #fbbf24;
+		background: var(--color-surface-bg);
+		border: 1px solid var(--color-status-warn);
+		color: var(--color-status-warn);
 		font-family: var(--font-mono);
 		font-size: 0.65rem;
 		font-weight: 700;
@@ -2665,7 +2760,7 @@
 	}
 
 	.text-line {
-		color: #ffffff;
+		color: var(--color-text-primary);
 		text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.7);
 		line-height: 1.15;
 	}
@@ -2733,9 +2828,9 @@
 		justify-content: space-between;
 		align-items: center;
 		padding: 8px 14px;
-		background: #18181b;
+		background: var(--color-surface-card);
 		border-radius: 8px;
-		border: 1px solid #27272a;
+		border: 1px solid var(--color-surface-overlay);
 		gap: 12px;
 	}
 
@@ -2750,9 +2845,9 @@
 		align-items: center;
 		justify-content: center;
 		gap: 0.25rem;
-		background: #27272a;
-		border: 1px solid #3f3f46;
-		color: #f4f4f5;
+		background: var(--color-surface-overlay);
+		border: 1px solid var(--color-border-strong);
+		color: var(--color-text-primary);
 		padding: 5px 10px;
 		border-radius: 6px;
 		cursor: pointer;
@@ -2762,13 +2857,13 @@
 	}
 
 	.transport-btn:hover {
-		background: #3f3f46;
+		background: var(--color-border-strong);
 	}
 
 	.transport-btn.play-btn {
-		background: #38bdf8;
-		border-color: #7dd3fc;
-		color: #09090b;
+		background: var(--color-accent-interactive);
+		border-color: var(--color-accent-interactive);
+		color: var(--color-surface-bg);
 		padding: 5px 14px;
 		font-weight: 700;
 	}
@@ -2783,14 +2878,14 @@
 		align-items: center;
 		gap: 5px;
 		font-size: 0.75rem;
-		color: #a1a1aa;
+		color: var(--color-text-muted);
 		cursor: pointer;
 	}
 
 	/* Render Progress Panel */
 	.render-status-panel {
-		background: #18181b;
-		border: 1px solid #27272a;
+		background: var(--color-surface-card);
+		border: 1px solid var(--color-surface-overlay);
 		border-radius: 8px;
 		padding: 10px 14px;
 		display: flex;
@@ -2799,26 +2894,26 @@
 	}
 
 	.render-status-panel.success {
-		border-color: #22c55e;
-		background: #052e16;
+		border-color: var(--color-status-ok);
+		background: var(--color-status-ok-soft);
 	}
 
 	.render-status-panel.error {
-		border-color: #ef4444;
-		background: #450a0a;
+		border-color: var(--color-status-danger);
+		background: var(--color-status-danger-soft);
 	}
 
 	.progress-bar-container {
 		width: 100%;
 		height: 6px;
-		background: #27272a;
+		background: var(--color-surface-overlay);
 		border-radius: 3px;
 		overflow: hidden;
 	}
 
 	.progress-fill {
 		height: 100%;
-		background: #38bdf8;
+		background: var(--color-accent-interactive);
 		transition: width 0.25s ease;
 	}
 
@@ -2826,12 +2921,12 @@
 		display: flex;
 		justify-content: space-between;
 		font-size: 0.8rem;
-		color: #f4f4f5;
+		color: var(--color-text-primary);
 	}
 
 	.mono-badge {
 		font-family: var(--font-mono);
-		color: #4ade80;
+		color: var(--color-status-ok);
 		font-size: 0.75rem;
 	}
 
@@ -2846,7 +2941,7 @@
 	.output-file-tag {
 		font-family: var(--font-mono);
 		font-size: 0.75rem;
-		color: #e4e4e7;
+		color: var(--color-text-secondary);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -2856,8 +2951,8 @@
 	.inspector-section {
 		display: flex;
 		flex-direction: column;
-		background: #111114;
-		border-left: 1px solid #27272a;
+		background: var(--color-surface-inset);
+		border-left: 1px solid var(--color-surface-overlay);
 		min-width: 0;
 		min-height: 0;
 		overflow: hidden;
@@ -2865,15 +2960,15 @@
 
 	.inspector-tabs {
 		display: flex;
-		border-bottom: 1px solid #27272a;
-		background: #18181b;
+		border-bottom: 1px solid var(--color-surface-overlay);
+		background: var(--color-surface-card);
 	}
 
 	.inspector-tabs button {
 		flex: 1;
 		background: transparent;
 		border: none;
-		color: #a1a1aa;
+		color: var(--color-text-muted);
 		padding: 10px 4px;
 		font-size: 0.75rem;
 		font-weight: 600;
@@ -2883,13 +2978,13 @@
 	}
 
 	.inspector-tabs button:hover {
-		color: #f4f4f5;
+		color: var(--color-text-primary);
 	}
 
 	.inspector-tabs button.active {
-		color: #38bdf8;
-		border-bottom-color: #38bdf8;
-		background: #111114;
+		color: var(--color-accent-interactive);
+		border-bottom-color: var(--color-accent-interactive);
+		background: var(--color-surface-inset);
 	}
 
 	.inspector-content {
@@ -2914,10 +3009,10 @@
 
 	.active-clip-pill {
 		font-size: 0.7rem;
-		background: #27272a;
+		background: var(--color-surface-overlay);
 		padding: 2px 8px;
 		border-radius: 4px;
-		color: #38bdf8;
+		color: var(--color-accent-interactive);
 		max-width: 140px;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -2934,14 +3029,14 @@
 		font-size: 0.9rem;
 		font-weight: 700;
 		margin: 0;
-		color: #ffffff;
+		color: var(--color-text-primary);
 	}
 
 	.control-group h4 {
 		font-size: 0.8rem;
 		font-weight: 600;
 		margin: 8px 0 4px;
-		color: #d4d4d8;
+		color: var(--color-text-secondary);
 	}
 
 	.control-group label {
@@ -2949,15 +3044,15 @@
 		flex-direction: column;
 		gap: 6px;
 		font-size: 0.8rem;
-		color: #a1a1aa;
+		color: var(--color-text-muted);
 	}
 
 	.control-group input[type='text'],
 	.control-group select {
-		background: #18181b;
-		border: 1px solid #27272a;
+		background: var(--color-surface-card);
+		border: 1px solid var(--color-surface-overlay);
 		border-radius: 6px;
-		color: #f4f4f5;
+		color: var(--color-text-primary);
 		padding: 8px 10px;
 		font-size: 0.85rem;
 		outline: none;
@@ -2965,7 +3060,7 @@
 
 	.control-group input[type='text']:focus,
 	.control-group select:focus {
-		border-color: #38bdf8;
+		border-color: var(--color-accent-interactive);
 	}
 
 	.checkbox-row {
@@ -2983,7 +3078,7 @@
 
 	.field-label {
 		font-size: 0.8rem;
-		color: #a1a1aa;
+		color: var(--color-text-muted);
 	}
 
 	.swatches {
@@ -2995,34 +3090,34 @@
 		width: 24px;
 		height: 24px;
 		border-radius: 50%;
-		border: 2px solid #27272a;
+		border: 2px solid var(--color-surface-overlay);
 		cursor: pointer;
 		transition: transform 0.15s;
 	}
 
 	.swatch:hover {
 		transform: scale(1.15);
-		border-color: #ffffff;
+		border-color: var(--color-text-primary);
 	}
 
 	.segment-timing-box,
 	.transition-edit-box {
-		background: #18181b;
-		border: 1px solid #27272a;
+		background: var(--color-surface-card);
+		border: 1px solid var(--color-surface-overlay);
 		border-radius: 6px;
 		padding: 10px;
 	}
 
 	.hint-text {
 		font-size: 0.72rem;
-		color: #71717a;
+		color: var(--color-text-faint);
 		margin: 0;
 		line-height: 1.4;
 	}
 
 	.spec-card {
-		background: #18181b;
-		border: 1px solid #27272a;
+		background: var(--color-surface-card);
+		border: 1px solid var(--color-surface-overlay);
 		border-radius: 6px;
 		padding: 10px;
 		display: grid;
@@ -3032,12 +3127,12 @@
 	}
 
 	.spec-label {
-		color: #71717a;
+		color: var(--color-text-faint);
 		font-weight: 600;
 	}
 
 	.spec-value {
-		color: #e4e4e7;
+		color: var(--color-text-secondary);
 		font-family: var(--font-mono);
 	}
 
@@ -3045,7 +3140,7 @@
 	.timeline-section {
 		height: 260px;
 		flex-shrink: 0;
-		background: #111114;
+		background: var(--color-surface-inset);
 		display: flex;
 		flex-direction: column;
 		position: relative;
@@ -3054,8 +3149,8 @@
 
 	.timeline-ruler {
 		height: 26px;
-		background: #18181b;
-		border-bottom: 1px solid #27272a;
+		background: var(--color-surface-card);
+		border-bottom: 1px solid var(--color-surface-overlay);
 		position: relative;
 		cursor: pointer;
 	}
@@ -3065,7 +3160,7 @@
 		top: 0;
 		bottom: -234px;
 		width: 2px;
-		background: #38bdf8;
+		background: var(--color-accent-interactive);
 		z-index: 30;
 		pointer-events: none;
 	}
@@ -3075,8 +3170,8 @@
 		top: 0;
 		left: 50%;
 		transform: translateX(-50%);
-		background: #38bdf8;
-		color: #09090b;
+		background: var(--color-accent-interactive);
+		color: var(--color-surface-bg);
 		font-family: var(--font-mono);
 		font-size: 0.65rem;
 		font-weight: 700;
@@ -3095,18 +3190,18 @@
 	.track-row {
 		display: flex;
 		height: 44px;
-		border-bottom: 1px solid #1f1f23;
+		border-bottom: 1px solid var(--color-surface-raised);
 	}
 
 	.video-master-track {
 		height: 54px;
-		background: #141418;
+		background: var(--color-surface-inset);
 	}
 
 	.track-header {
 		width: 170px;
-		background: #18181b;
-		border-right: 1px solid #27272a;
+		background: var(--color-surface-card);
+		border-right: 1px solid var(--color-surface-overlay);
 		display: flex;
 		align-items: center;
 		padding: 0 10px;
@@ -3118,15 +3213,15 @@
 		font-family: var(--font-mono);
 		font-size: 0.7rem;
 		font-weight: 700;
-		background: #27272a;
-		color: #38bdf8;
+		background: var(--color-surface-overlay);
+		color: var(--color-accent-interactive);
 		padding: 2px 6px;
 		border-radius: 4px;
 	}
 
 	.track-name {
 		font-size: 0.72rem;
-		color: #d4d4d8;
+		color: var(--color-text-secondary);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -3144,13 +3239,13 @@
 	.track-block {
 		height: 85%;
 		border-radius: 4px;
-		border: 1px solid #3f3f46;
+		border: 1px solid var(--color-border-strong);
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
 		padding: 0 8px;
 		font-size: 0.72rem;
-		color: #ffffff;
+		color: var(--color-text-primary);
 		cursor: pointer;
 		position: relative;
 		overflow: hidden;
@@ -3160,17 +3255,17 @@
 	}
 
 	.track-block.selected {
-		border-color: #38bdf8;
+		border-color: var(--color-accent-interactive);
 		box-shadow: 0 0 10px rgba(56, 189, 248, 0.4);
 	}
 
 	.bug-block {
-		background: #27272a;
-		border-color: #52525b;
+		background: var(--color-surface-overlay);
+		border-color: var(--color-text-faint);
 	}
 
 	.title-block {
-		background: #1e293b;
+		background: var(--color-surface-raised);
 	}
 
 	.video-block {
@@ -3193,7 +3288,7 @@
 	.clip-num {
 		font-family: var(--font-mono);
 		font-weight: 700;
-		color: #38bdf8;
+		color: var(--color-accent-interactive);
 		font-size: 0.75rem;
 	}
 
@@ -3207,7 +3302,7 @@
 	.block-dur {
 		font-family: var(--font-mono);
 		font-size: 0.65rem;
-		color: #a1a1aa;
+		color: var(--color-text-muted);
 	}
 
 	.clip-reorder-btns {
@@ -3219,7 +3314,7 @@
 	.reorder-btn {
 		background: rgba(0, 0, 0, 0.5);
 		border: 1px solid rgba(255, 255, 255, 0.2);
-		color: #ffffff;
+		color: var(--color-text-primary);
 		border-radius: 3px;
 		font-size: 0.65rem;
 		padding: 2px 4px;
@@ -3228,8 +3323,8 @@
 	}
 
 	.reorder-btn:hover {
-		background: #38bdf8;
-		color: #09090b;
+		background: var(--color-accent-interactive);
+		color: var(--color-surface-bg);
 	}
 
 	.transition-indicator {
@@ -3251,11 +3346,11 @@
 
 	.transition-indicator:hover {
 		transform: scale(1.1);
-		background: #9333ea;
+		background: var(--color-brand-primary);
 	}
 
 	.audio-lane {
-		background: #09090b;
+		background: var(--color-surface-bg);
 	}
 
 	.waveform-simulation {
@@ -3268,15 +3363,15 @@
 
 	.wave-bar {
 		flex: 1;
-		background: #38bdf8;
+		background: var(--color-accent-interactive);
 		opacity: 0.75;
 		border-radius: 1px;
 	}
 
 	.voice-block {
 		position: absolute;
-		background: #4c1d95;
-		border-color: #7c3aed;
+		background: var(--color-brand-primary);
+		border-color: var(--color-brand-primary);
 	}
 
 	/* Modal */
@@ -3306,8 +3401,8 @@
 	}
 
 	.modal-card {
-		background: #18181b;
-		border: 1px solid #27272a;
+		background: var(--color-surface-card);
+		border: 1px solid var(--color-surface-overlay);
 		border-radius: 10px;
 		width: 90%;
 		max-width: 640px;
@@ -3322,19 +3417,19 @@
 		justify-content: space-between;
 		align-items: center;
 		padding: 14px 18px;
-		border-bottom: 1px solid #27272a;
+		border-bottom: 1px solid var(--color-surface-overlay);
 	}
 
 	.modal-header h2 {
 		font-size: 1rem;
 		margin: 0;
-		color: #ffffff;
+		color: var(--color-text-primary);
 	}
 
 	.close-btn {
 		background: transparent;
 		border: none;
-		color: #a1a1aa;
+		color: var(--color-text-muted);
 		font-size: 1.1rem;
 		cursor: pointer;
 	}
@@ -3347,19 +3442,19 @@
 
 	.modal-description {
 		font-size: 0.8rem;
-		color: #a1a1aa;
+		color: var(--color-text-muted);
 		margin-top: 0;
 		line-height: 1.4;
 	}
 
 	.json-code {
-		background: #09090b;
-		border: 1px solid #27272a;
+		background: var(--color-surface-bg);
+		border: 1px solid var(--color-surface-overlay);
 		border-radius: 6px;
 		padding: 12px;
 		font-family: var(--font-mono);
 		font-size: 0.75rem;
-		color: #38bdf8;
+		color: var(--color-accent-interactive);
 		max-height: 300px;
 		overflow-y: auto;
 	}
@@ -3369,7 +3464,7 @@
 		justify-content: flex-end;
 		gap: 10px;
 		padding: 12px 18px;
-		border-top: 1px solid #27272a;
+		border-top: 1px solid var(--color-surface-overlay);
 	}
 
 	/* Weekly Masters Bar */

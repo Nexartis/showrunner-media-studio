@@ -13,11 +13,10 @@
 	import { Badge, Button } from '$lib/components/ui';
 
 	interface Props {
-		onNavigateStation?: (station: string) => void;
 		embedded?: boolean;
 	}
 
-	let { onNavigateStation, embedded = false }: Props = $props();
+	let { embedded = false }: Props = $props();
 
 	let items = $state<ReviewQueueItem[]>([]);
 	let selectedId = $state('');
@@ -200,7 +199,8 @@
 	{/if}
 </svelte:head>
 
-<main class="review-shell" class:embedded>
+<section class="review-shell" class:embedded aria-label="Review queue">
+	{#if embedded}<h1 class="sr-only">Processed candidate review</h1>{/if}
 	{#if !embedded}
 		<header class="review-header">
 			<div>
@@ -211,64 +211,7 @@
 					bytes.
 				</p>
 			</div>
-			<nav class="operator-nav-switcher" aria-label="Media Studio Views">
-				<button
-					type="button"
-					class="nav-switch-btn"
-					onclick={() =>
-						onNavigateStation
-							? onNavigateStation('command')
-							: (window.location.href = resolve('/'))}
-					title="Return to Showrunner Command Center"
-				>
-					🛰️ Showrunner
-				</button>
-				<button
-					type="button"
-					class="nav-switch-btn"
-					onclick={() =>
-						onNavigateStation
-							? onNavigateStation('compilation')
-							: (window.location.href = resolve('/studio/compilation'))}
-					title="Go to Compilation Workstation"
-				>
-					🎬 Compilation
-				</button>
-				<button
-					type="button"
-					class="nav-switch-btn"
-					onclick={() =>
-						onNavigateStation
-							? onNavigateStation('downloads')
-							: (window.location.href = `${resolve('/')}?station=downloads`)}
-					title="Go to Downloads Manager"
-				>
-					⬇️ Downloads
-				</button>
-				<button
-					type="button"
-					class="nav-switch-btn"
-					onclick={() =>
-						onNavigateStation
-							? onNavigateStation('team')
-							: (window.location.href = `${resolve('/')}?station=team`)}
-					title="Go to Team Management"
-				>
-					👥 Team
-				</button>
-				<button
-					type="button"
-					class="nav-switch-btn"
-					onclick={() =>
-						onNavigateStation
-							? onNavigateStation('splitsheets')
-							: (window.location.href = `${resolve('/')}?station=splitsheets`)}
-					title="Go to Split Sheets"
-				>
-					📜 Split Sheets
-				</button>
-				<span class="nav-switch-btn active" title="Current View: Media Review Queue">📋 Review Queue</span>
-			</nav>
+			
 		</header>
 	{/if}
 
@@ -430,7 +373,7 @@
 	{/if}
 
 	<p class="announcement" aria-live="polite">{announcement}</p>
-</main>
+</section>
 
 <style>
 	:global(body) {
@@ -670,5 +613,17 @@
 		.summary label {
 			margin-left: 0;
 		}
+	}
+
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		padding: 0;
+		margin: -1px;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
+		border: 0;
 	}
 </style>

@@ -59,9 +59,96 @@
 			}
 		</script>
 
+
+		<style>
+			#studio-boot {
+				position: fixed;
+				inset: 0;
+				z-index: 9999;
+				display: grid;
+				place-items: center;
+				background:
+					radial-gradient(circle at 50% 0%, rgba(56, 189, 248, 0.16), transparent 34rem),
+					#09090b;
+				color: #f4f4f5;
+				font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+				transition: opacity 0.35s ease, visibility 0.35s ease;
+			}
+			#studio-boot.is-leaving {
+				opacity: 0;
+				visibility: hidden;
+				pointer-events: none;
+			}
+			.studio-boot-card {
+				display: grid;
+				justify-items: center;
+				gap: 0.55rem;
+				max-width: 28rem;
+				padding: 2rem;
+				text-align: center;
+			}
+			.studio-boot-logo {
+				width: 42px;
+				height: 42px;
+				object-fit: contain;
+				margin-bottom: 0.4rem;
+			}
+			.studio-boot-kicker {
+				margin: 0;
+				color: #67e8f9;
+				font-size: 0.65rem;
+				font-weight: 700;
+				letter-spacing: 0.12em;
+				text-transform: uppercase;
+			}
+			.studio-boot-title {
+				margin: 0;
+				font-size: 1.45rem;
+				letter-spacing: -0.02em;
+			}
+			.studio-boot-copy {
+				margin: 0;
+				color: #a1a1aa;
+				font-size: 0.8rem;
+				line-height: 1.5;
+			}
+			.studio-boot-bar {
+				width: 12rem;
+				height: 2px;
+				margin-top: 0.8rem;
+				overflow: hidden;
+				border-radius: 999px;
+				background: #27272a;
+			}
+			.studio-boot-bar span {
+				display: block;
+				width: 38%;
+				height: 100%;
+				border-radius: inherit;
+				background: linear-gradient(90deg, #38bdf8, #a78bfa);
+				animation: studioBoot 1.4s ease-in-out infinite;
+			}
+			@keyframes studioBoot {
+				0% { transform: translateX(-110%); }
+				100% { transform: translateX(300%); }
+			}
+			@media (prefers-reduced-motion: reduce) {
+				.studio-boot-bar span { animation: none; width: 100%; }
+			}
+		</style>
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">
+		<div id="studio-boot" aria-hidden="true">
+			<div class="studio-boot-card">
+				<img class="studio-boot-logo" src="%sveltekit.assets%/assets/channel-logo.png" alt="" />
+				<p class="studio-boot-kicker">Showrunner Media Studio</p>
+				<h1 class="studio-boot-title">Preparing your production desk</h1>
+				<p class="studio-boot-copy">Intake, SIGNAL research, compilation and final review in one workspace.</p>
+				<div class="studio-boot-bar" aria-hidden="true"><span></span></div>
+			</div>
+		</div>
+		<noscript><style>#studio-boot { display: none !important; }</style></noscript>
 		<div style="display: contents">%sveltekit.body%</div>
 	</body>
 </html>

@@ -67,7 +67,8 @@
 		"validate:foundation": "pnpm run lint && pnpm run check && node scripts/design-token-gate.mjs && pnpm run test:unit && pnpm run test:desktop && pnpm run build && pnpm run test:fleet-conformance",
 		"validate": "pnpm run validate:foundation && pnpm run cf:typegen && pnpm run test:worker && pnpm run deploy:dry-run:web && pnpm run deploy:dry-run:generation && pnpm run deploy:dry-run:assets && pnpm run deploy:dry-run:quality && pnpm run check:startup:web && pnpm run check:startup:generation && pnpm run check:startup:assets && pnpm run check:startup:quality && pnpm run security:audit && pnpm run security:secrets",
 		"license:check": "node scripts/license-gate.mjs",
-		"design:tokens": "node scripts/design-token-gate.mjs"
+		"design:tokens": "node scripts/design-token-gate.mjs",
+		"handoff:validate": "node scripts/playlist-handoff.mjs"
 	},
 	"dependencies": {
 		"@cloudflare/containers": "0.3.7",

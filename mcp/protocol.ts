@@ -103,6 +103,88 @@ export function createMediaStudioMcpServer(options: {
 			(input) => options.application.mediaCompilationDraftSave(input)
 		),
 		defineTool(
+			'media_compilation_final_review_get',
+			'Read the saved Operator/Curator final review and every blocker that still prevents final export.',
+			z.object({ projectId: z.string().min(1).max(200) }),
+			(input) => options.application.mediaCompilationFinalReviewGet(input)
+		),
+		defineTool(
+			'media_compilation_final_review_save',
+			'Save the Operator/Curator final review, hold resolutions and mastering choices with revision fencing. Does not render or publish.',
+			z.object({
+				projectId: z.string().min(1).max(200),
+				expectedRevision: z.number().int().nonnegative(),
+				finalReview: z.unknown()
+			}),
+			(input) => options.application.mediaCompilationFinalReviewSave(input)
+		),
+		defineTool(
+			'media_compilation_finalize',
+			'Render the approved final wheel and emit the exact OCME playlist handoff. Requires both approvals, every hold resolved and confirm:true. It never publishes.',
+			z.object({
+				projectId: z.string().min(1).max(200),
+				expectedRevision: z.number().int().nonnegative(),
+				finalReview: z.unknown().optional(),
+				confirm: z.boolean().default(false)
+			}),
+			(input) => options.application.mediaCompilationFinalize(input)
+		),
+		defineTool(
+			'media_branding_review_list',
+			'List incoming videos with their proposed titles, artists, handles and the last SIGNAL research validation. Never invents a dossier.',
+			z.object({}),
+			() => options.application.mediaBrandingReviewList()
+		),
+		defineTool(
+			'media_branding_review_save',
+			'Save a curator label correction and decision with optimistic concurrency. Approval requires a completed SIGNAL validation (verified or needs_review).',
+			z.object({
+				sourceSha256: z.string().min(1).max(128),
+				sourcePath: z.string().min(1).max(4096),
+				title: z.string().min(1).max(200),
+				artist: z.string().min(1).max(200),
+				handle: z.string().max(160).optional(),
+				platform: z.string().max(40).optional(),
+				template: z.string().max(120).optional(),
+				decision: z.enum(['pending', 'approved', 'needs_correction', 'held']).optional(),
+				note: z.string().max(2000).optional(),
+				reviewerName: z.string().max(120).optional(),
+				expectedUpdatedAt: z.string().nullable().optional()
+			}),
+			(input) => options.application.mediaBrandingReviewSave(input)
+		),
+		defineTool(
+			'media_branding_validate',
+			'Validate incoming labels against the SIGNAL research corpus and persist the research status, dossier and sources. Uses the configured SIGNAL research URL.',
+			z.object({ sourceShas: z.array(z.string()).optional() }),
+			(input) => options.application.mediaBrandingValidate(input)
+		),
+		defineTool(
+			'media_branding_research_topic_create',
+			'Create a SIGNAL Research Monster topic for a creator or work whose label has no dossier. Requires confirm:true.',
+			z.object({
+				subject: z.string().min(1).max(200),
+				featuredWork: z.string().max(200).optional(),
+				confirm: z.boolean().default(false)
+			}),
+			(input) => options.application.mediaBrandingResearchTopic(input)
+		),
+		defineTool(
+			'media_branding_rebrand',
+			'Start the approved-label re-brand job. Requires confirm:true and at least one approved, research-reviewed label.',
+			z.object({
+				sourceShas: z.array(z.string()).optional(),
+				confirm: z.boolean().default(false)
+			}),
+			(input) => options.application.mediaBrandingRebrand(input)
+		),
+		defineTool(
+			'media_branding_job_status',
+			'Read one durable re-brand job: progress, completed/failed counts, output folder and log tail.',
+			z.object({ jobId: z.string().min(1).max(200) }),
+			(input) => options.application.mediaBrandingJobStatus(input)
+		),
+		defineTool(
 			'media_capabilities_get',
 			'Return installed Media Studio production adapters, locks, and the exact source commit. Never returns secrets.',
 			z.object({}),

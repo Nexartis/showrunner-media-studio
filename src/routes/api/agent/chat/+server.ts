@@ -394,10 +394,10 @@ export const POST: RequestHandler = async ({ request }) => {
 		}
 
 		// 8. Station Navigation Directives
-		else if (message.includes('roadmap') || message.includes('board')) {
-			action = { type: 'navigate_station', payload: { station: 'roadmap' } };
-			toolCall = { name: 'station_navigate', args: { station: 'roadmap' }, status: 'completed' };
-			reply = `Switching workstation to **Roadmap & Strategy Review Board** station.`;
+		else if (message.includes('branding') || message.includes('label')) {
+			action = { type: 'navigate_station', payload: { station: 'branding' } };
+			toolCall = { name: 'station_navigate', args: { station: 'branding' }, status: 'completed' };
+			reply = `Opening **Branding Review** for incoming labels and SIGNAL validation.`;
 		} else if (message.includes('settings') || message.includes('preference')) {
 			action = { type: 'navigate_station', payload: { station: 'settings' } };
 			toolCall = { name: 'station_navigate', args: { station: 'settings' }, status: 'completed' };
@@ -479,7 +479,7 @@ export const POST: RequestHandler = async ({ request }) => {
 
 		// 12. Help / Interactive Chooser
 		else {
-			reply = `I am your **AI Master Director & Flow Co-Pilot**. I have full direct control over the compilation canvas:\n\n- **1-Button Smart Mix**: Ask for *Broadcast Prime*, *Fast Teaser*, *Ambient Flow*, or *Premiere Showcase*.\n- **Showrunner Flows**: Say *"1-Click package"*, *"Auto-distribute workload"*, *"Download approved"*, or *"Check split sheets"*.\n- **Transitions**: Say *"Auto choreograph transitions"*, *"Set circlecrop"*, or *"Set dissolve"*.\n- **Audio DSP**: Say *"Duck -16dB"* or *"Normalize loudness"*.\n- **Sequence**: Say *"Shuffle clips"*, *"Select clip 2"*, or *"Move clip right"*.\n- **Canvas Guides**: Say *"Toggle safe areas"*, *"Toggle 9:16 shorts"*, or *"Move bug to left"*.\n- **Stations**: Say *"Open roadmap"*, *"Open settings"*, *"Open intake"*, or *"Open review queue"*.\n- **Render**: Say *"Render master compilation"* or *"Export ProRes"* to trigger Apple Silicon VideoToolbox export.`;
+			reply = `I am your **AI Master Director & Flow Co-Pilot**. I have full direct control over the compilation canvas:\n\n- **1-Button Smart Mix**: Ask for *Broadcast Prime*, *Fast Teaser*, *Ambient Flow*, or *Premiere Showcase*.\n- **Showrunner Flows**: Say *"1-Click package"*, *"Auto-distribute workload"*, *"Download approved"*, or *"Check split sheets"*.\n- **Transitions**: Say *"Auto choreograph transitions"*, *"Set circlecrop"*, or *"Set dissolve"*.\n- **Audio DSP**: Say *"Duck -16dB"* or *"Normalize loudness"*.\n- **Sequence**: Say *"Shuffle clips"*, *"Select clip 2"*, or *"Move clip right"*.\n- **Canvas Guides**: Say *"Toggle safe areas"*, *"Toggle 9:16 shorts"*, or *"Move bug to left"*.\n- **Stations**: Say *"Open branding review"*, *"Open settings"*, *"Open intake"*, or *"Open review queue"*.\n- **Render**: Say *"Render master compilation"* or *"Export ProRes"* to trigger Apple Silicon VideoToolbox export.`;
 			picker = {
 				question: 'What direction would you like to take this reel?',
 				options: [
@@ -492,11 +492,6 @@ export const POST: RequestHandler = async ({ request }) => {
 						id: 'opt-one-click',
 						label: '🚀 1-Click Package',
 						description: 'Auto-mix, VideoToolbox render, split sheets & RIC publish'
-					},
-					{
-						id: 'opt-roadmap',
-						label: '🗺️ Open Roadmap',
-						description: 'Inspect Horizons 1–4 engineering milestone board'
 					},
 					{
 						id: 'opt-duck',

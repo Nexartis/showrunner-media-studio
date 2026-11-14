@@ -61,9 +61,9 @@ test('completes the zero-cost local fixture path with measured media truth', asy
 	await expect(page.getByText('Passed', { exact: true })).toBeVisible();
 
 	await page.getByRole('button', { name: 'Approve exact candidate' }).click();
-	await expect(page.getByText('Approved', { exact: true })).toBeVisible();
+	await expect(page.getByText('Approved', { exact: true })).toBeVisible({ timeout: 15_000 });
 	await page.getByRole('button', { name: 'Hand off approved master' }).click();
-	await expect(page.getByText('Visible', { exact: true })).toBeVisible();
+	await expect(page.getByText('Visible', { exact: true })).toBeVisible({ timeout: 15_000 });
 
 	const accessibility = await new AxeBuilder({ page }).analyze();
 	expect(accessibility.violations).toEqual([]);

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { CONTENT_COLOR_WHITE } from '$lib/studio/content-colors';
 	import {
 		FONT_FAMILIES,
 		FONT_WEIGHTS,
@@ -77,7 +78,7 @@
 			fontFamily: 'Inter',
 			fontWeight: 700,
 			fontSizePixels: 52,
-			color: '#ffffff',
+			color: CONTENT_COLOR_WHITE,
 			align: 'center',
 			anchor: 'bottom-left',
 			margin: 0.08,
@@ -109,7 +110,7 @@
 			fontFamily: 'Inter',
 			fontWeight: 700,
 			fontSizePixels: 54,
-			color: '#ffffff',
+			color: CONTENT_COLOR_WHITE,
 			align: 'left',
 			anchor: 'bottom-left',
 			margin: 0.045,

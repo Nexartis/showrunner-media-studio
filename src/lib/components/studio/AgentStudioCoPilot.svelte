@@ -597,9 +597,6 @@
 				<button type="button" class="chip" onclick={() => sendMessage('Toggle 9:16 shorts')}
 					>📱 9:16 Shorts</button
 				>
-				<button type="button" class="chip roadmap-chip" onclick={() => sendMessage('Open roadmap')}
-					>🗺️ Roadmap</button
-				>
 				<button
 					type="button"
 					class="chip render-chip"
@@ -1228,10 +1225,6 @@
 		background: var(--color-surface-overlay);
 	}
 
-	.chip.roadmap-chip {
-		border-color: var(--color-accent-interactive);
-		color: var(--color-accent-interactive);
-	}
 
 	.chip.render-chip {
 		border-color: var(--color-accent-interactive);

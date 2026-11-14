@@ -13,6 +13,23 @@ import {
 	CompilationDraftError
 } from '../src/lib/server/compilation-drafts.ts';
 import {
+	finalReviewSchema,
+	type FinalReview
+} from '../src/lib/compilation/draft.ts';
+import {
+	buildFinalPlan,
+	buildPlaylistHandoff,
+	evaluateFinalReview
+} from '../src/lib/compilation/final-review.ts';
+import {
+	listBrandingReviews,
+	saveBrandingReview,
+	validateBrandingReviews,
+	requestResearchTopic,
+	startRebrandJob,
+	readRebrandJob
+} from '../src/lib/server/branding-service.ts';
+import {
 	buildC2paManifest,
 	type C2paManifestInput,
 	type C2paManifest
@@ -181,6 +198,10 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 	}
 	const now = options.now ?? (() => new Date().toISOString());
 	const drafts = createCompilationDraftService(options.store, tenantRef, options.sourceRoots ?? []);
+	const brandingRuntime = {
+		MEDIA_STUDIO_SOURCE_ROOTS_JSON: JSON.stringify(options.sourceRoots ?? []),
+		...(options.artifactRoot ? { MEDIA_STUDIO_ARTIFACT_ROOT: options.artifactRoot } : {})
+	};
 	function draftOperation<T>(operation: () => T): T {
 		try {
 			return operation();
@@ -259,6 +280,147 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 		}) {
 			return draftOperation(() => drafts.save(input));
 		},
+		mediaCompilationFinalReviewGet(input: { projectId: string }) {
+			return draftOperation(() => {
+				const current = drafts.get(input.projectId);
+				const review = current.draft.finalReview ?? null;
+				return {
+					...current,
+					review,
+					readiness: evaluateFinalReview(current.draft, review)
+				};
+			});
+		},
+		mediaCompilationFinalReviewSave(input: {
+			projectId: string;
+			expectedRevision: number;
+			finalReview: unknown;
+		}) {
+			return draftOperation(() => {
+				const current = drafts.get(input.projectId);
+				if (current.record.revision !== input.expectedRevision) {
+					throw new CompilationDraftError(
+						'expected_project_revision_mismatch',
+						'Draft changed elsewhere. Reload before saving; your edits have not been overwritten.',
+						409
+					);
+				}
+				const review = finalReviewSchema.parse(input.finalReview);
+				const saved = drafts.save({
+					projectId: input.projectId,
+					expectedRevision: input.expectedRevision,
+					draft: { ...current.draft, finalReview: review }
+				});
+				return {
+					...saved,
+					review,
+					readiness: evaluateFinalReview(saved.draft, review)
+				};
+			});
+		},
+		async mediaCompilationFinalize(input: {
+			projectId: string;
+			expectedRevision: number;
+			finalReview?: unknown;
+			confirm?: boolean;
+		}) {
+			if (input.confirm !== true) {
+				throw new MediaStudioMcpError(
+					'confirmation_required',
+					'Final export requires an explicit confirm:true after the final review.'
+				);
+			}
+			if (!options.renderPort) unavailable('media_compilation_finalize');
+			const current = draftOperation(() => drafts.get(input.projectId));
+			if (current.record.revision !== input.expectedRevision) {
+				throw new MediaStudioMcpError(
+					'expected_project_revision_mismatch',
+					'Draft changed elsewhere. Reload before finalizing.'
+				);
+			}
+			const candidate = input.finalReview ?? current.draft.finalReview;
+			const parsed = finalReviewSchema.safeParse(candidate);
+			if (!parsed.success) {
+				throw new MediaStudioMcpError('final_review_invalid', parsed.error.message);
+			}
+			const review: FinalReview = parsed.data;
+			const readiness = evaluateFinalReview(current.draft, review);
+			if (!readiness.ready) {
+				throw new MediaStudioMcpError(
+					'final_review_blocked',
+					readiness.blockers.map((blocker) => blocker.message).join('; ')
+				);
+			}
+			const compilationId = stableId('media-compilation', {
+				projectId: input.projectId,
+				draftSha256: current.record.sha256,
+				review
+			});
+			const plan = buildFinalPlan(current.draft, review, compilationId, input.projectId);
+			const artifact = await options.renderPort.render(plan);
+			const artifactRoot = options.artifactRoot ?? resolve(process.cwd(), '.media-studio/artifacts');
+			const outputPath = resolve(artifactRoot, 'compilations', compilationId, 'output.mp4');
+			const finalArtifact = {
+				artifactUri: artifact.artifactUri,
+				outputPath,
+				sha256: artifact.sha256,
+				byteLength: artifact.byteLength,
+				totalDurationSeconds: plan.totalDurationSeconds
+			};
+			return {
+				ok: true,
+				projectId: input.projectId,
+				revision: current.record.revision,
+				artifact: finalArtifact,
+				readiness,
+				playlistHandoff: buildPlaylistHandoff(
+					current.draft,
+					finalArtifact,
+					review,
+					input.projectId
+				),
+				playlist: {
+					status: 'handoff_ready',
+					requires: ['showrunner_session'],
+					message:
+						'The wheel is rendered. Run showrunner_save_compilation with the handoff, then link the wheel with showrunner_upload_media.'
+				}
+			};
+		},
+		mediaBrandingReviewList() {
+			return listBrandingReviews(brandingRuntime);
+		},
+		mediaBrandingReviewSave(input: Parameters<typeof saveBrandingReview>[1]) {
+			return saveBrandingReview(brandingRuntime, input);
+		},
+		async mediaBrandingValidate(input: { sourceShas?: string[] }) {
+			return validateBrandingReviews(brandingRuntime, input.sourceShas);
+		},
+		async mediaBrandingResearchTopic(input: {
+			subject: string;
+			featuredWork?: string;
+			confirm?: boolean;
+		}) {
+			if (input.confirm !== true) {
+				throw new MediaStudioMcpError(
+					'confirmation_required',
+					'Creating a SIGNAL research topic requires confirm:true'
+				);
+			}
+			return requestResearchTopic(input);
+		},
+		mediaBrandingRebrand(input: { sourceShas?: string[]; confirm?: boolean }) {
+			if (input.confirm !== true) {
+				throw new MediaStudioMcpError(
+					'confirmation_required',
+					'Starting a re-brand job requires confirm:true after label approval'
+				);
+			}
+			return startRebrandJob(brandingRuntime, input.sourceShas);
+		},
+		mediaBrandingJobStatus(input: { jobId: string }) {
+			return readRebrandJob(input.jobId);
+		},
 		mediaCapabilitiesGet() {
 			return {
 				service: 'showrunner-media-studio',
@@ -271,6 +433,15 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					media_compilation_draft_list: 'available',
 					media_compilation_draft_get: 'available',
 					media_compilation_draft_save: 'available',
+					media_compilation_final_review_get: 'available',
+					media_compilation_final_review_save: 'available',
+					media_compilation_finalize: options.renderPort ? 'available' : 'locked',
+					media_branding_review_list: 'available',
+					media_branding_review_save: 'available',
+					media_branding_validate: 'available',
+					media_branding_research_topic_create: 'available',
+					media_branding_rebrand: 'available',
+					media_branding_job_status: 'available',
 					media_project_create: 'available',
 					media_job_status: 'available',
 					media_review_status: 'locked',

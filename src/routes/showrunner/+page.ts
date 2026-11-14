@@ -2,6 +2,8 @@
 import { redirect } from '@sveltejs/kit';
 import type { PageLoad } from './$types';
 
-export const load: PageLoad = () => {
-	redirect(307, '/studio/showrunner');
+export const load: PageLoad = ({ url }) => {
+	const params = new URLSearchParams(url.searchParams);
+	params.set('station', 'command');
+	redirect(307, `/?${params.toString()}`);
 };

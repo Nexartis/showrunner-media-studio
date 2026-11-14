@@ -1,7 +1,17 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import '../app.css';
 	import type { Snippet } from 'svelte';
 	let { children }: { children: Snippet } = $props();
+
+	onMount(() => {
+		const boot = document.getElementById('studio-boot');
+		if (!boot) return;
+		requestAnimationFrame(() => {
+			boot.classList.add('is-leaving');
+			window.setTimeout(() => boot.remove(), 420);
+		});
+	});
 </script>
 
 <svelte:head>

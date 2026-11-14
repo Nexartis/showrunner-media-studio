@@ -1,0 +1,1022 @@
+<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<script lang="ts">
+	import { onMount, onDestroy } from 'svelte';
+	import { SvelteSet } from 'svelte/reactivity';
+	import { Button } from '$lib/components/ui';
+	import type { BrandingReviewItem, RebrandJob } from '$lib/server/branding-service';
+
+	interface Props {
+		embedded?: boolean;
+		onNavigateStation?: (station: string) => void;
+	}
+	let { embedded = false, onNavigateStation }: Props = $props();
+
+	type Filter = 'all' | 'review' | 'approved' | 'verified' | 'needs_review' | 'unverified' | 'test';
+	const FILTERS: Array<{ id: Filter; label: string }> = [
+		{ id: 'all', label: 'All incoming' },
+		{ id: 'review', label: 'Needs review' },
+		{ id: 'approved', label: 'Approved' },
+		{ id: 'verified', label: 'Research verified' },
+		{ id: 'needs_review', label: 'Research review' },
+		{ id: 'unverified', label: 'Unverified' },
+		{ id: 'test', label: 'Test files' }
+	];
+
+	let items = $state<BrandingReviewItem[]>([]);
+	let root = $state('');
+	let manifestPath = $state<string | null>(null);
+	let summary = $state({
+		total: 0,
+		approved: 0,
+		pending: 0,
+		needsCorrection: 0,
+		held: 0,
+		verified: 0,
+		needsReview: 0,
+		unverified: 0,
+		unavailable: 0,
+		test: 0
+	});
+	let loading = $state(true);
+	let error = $state('');
+	let filter = $state<Filter>('all');
+	let search = $state('');
+	let selectedSha = $state('');
+	let selected = new SvelteSet<string>();
+	let validating = $state(false);
+	let validatingSha = $state('');
+	let savingSha = $state('');
+	let researchSha = $state('');
+	let researchLinks = $state<Record<string, string>>({});
+	let job = $state<RebrandJob | null>(null);
+	let jobTimer: ReturnType<typeof setInterval> | null = null;
+	let toast = $state('');
+	let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+	const visible = $derived.by(() => {
+		const needle = search.trim().toLowerCase();
+		return items.filter((item) => {
+			if (filter === 'review' && !['pending', 'needs_correction', 'held'].includes(item.decision)) return false;
+			if (filter === 'approved' && item.decision !== 'approved') return false;
+			if (filter === 'verified' && item.researchStatus !== 'verified') return false;
+			if (filter === 'needs_review' && item.researchStatus !== 'needs_review') return false;
+			if (filter === 'unverified' && item.researchStatus !== 'unverified') return false;
+			if (filter === 'test' && !item.isTest) return false;
+			if (!needle) return true;
+			return `${item.fileName} ${item.label.title} ${item.label.artist}`.toLowerCase().includes(needle);
+		});
+	});
+	const selectedItem = $derived(items.find((item) => item.sourceSha256 === selectedSha) ?? null);
+	const realItems = $derived(items.filter((item) => !item.isTest));
+	const readyCount = $derived(
+		realItems.filter(
+			(item) =>
+				item.decision === 'approved' &&
+				['verified', 'needs_review'].includes(item.researchStatus)
+		).length
+	);
+	const ready = $derived(realItems.length > 0 && readyCount === realItems.length);
+
+	onMount(() => {
+		void load();
+	});
+	onDestroy(() => {
+		if (jobTimer) clearInterval(jobTimer);
+		if (toastTimer) clearTimeout(toastTimer);
+	});
+
+	function showToast(message: string): void {
+		toast = message;
+		if (toastTimer) clearTimeout(toastTimer);
+		toastTimer = setTimeout(() => (toast = ''), 3500);
+	}
+
+	async function load(): Promise<void> {
+		loading = true;
+		error = '';
+		try {
+			const response = await fetch('/api/branding/review');
+			const data = await response.json();
+			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Branding review unavailable');
+			items = data.items;
+			root = data.root;
+			manifestPath = data.manifestPath;
+			summary = data.summary;
+			if (!selectedSha && items[0]) selectedSha = items[0].sourceSha256;
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message : String(cause);
+		} finally {
+			loading = false;
+		}
+	}
+
+	function toggleSelected(sha: string): void {
+		if (selected.has(sha)) selected.delete(sha);
+		else selected.add(sha);
+	}
+
+	function selectAllVisible(): void {
+		selected.clear();
+		for (const item of visible) {
+			if (!item.isTest) selected.add(item.sourceSha256);
+		}
+	}
+
+	function updateField(
+		sha: string,
+		field: 'title' | 'artist' | 'handle' | 'platform' | 'note' | 'reviewerName',
+		value: string
+	): void {
+		items = items.map((item) =>
+			item.sourceSha256 === sha
+				? { ...item, saved: false, label: { ...item.label, [field]: value } }
+				: item
+		);
+	}
+
+	async function saveItem(item: BrandingReviewItem, decision = item.decision): Promise<boolean> {
+		savingSha = item.sourceSha256;
+		error = '';
+		try {
+			const response = await fetch('/api/branding/review', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					sourceSha256: item.sourceSha256,
+					sourcePath: item.filePath,
+					title: item.label.title,
+					artist: item.label.artist,
+					handle: item.label.handle,
+					platform: item.label.platform,
+					template: item.label.template,
+					decision,
+					note: item.note,
+					reviewerName: item.reviewerName,
+					expectedUpdatedAt: item.updatedAt
+				})
+			});
+			const data = await response.json();
+			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Label save refused');
+			items = items.map((row) =>
+				row.sourceSha256 === item.sourceSha256
+					? { ...row, saved: true, decision: data.saved.decision, updatedAt: data.saved.updatedAt }
+					: row
+			);
+			showToast('Label saved.');
+			return true;
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message : String(cause);
+			return false;
+		} finally {
+			savingSha = '';
+		}
+	}
+
+	function setDecision(item: BrandingReviewItem, decision: BrandingReviewItem['decision']): void {
+		items = items.map((row) =>
+			row.sourceSha256 === item.sourceSha256 ? { ...row, decision } : row
+		);
+	}
+
+	async function validateMany(shas?: string[]): Promise<void> {
+		validating = true;
+		error = '';
+		try {
+			const response = await fetch('/api/branding/validate', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(shas?.length ? { sourceShas: shas } : {})
+			});
+			const data = await response.json();
+			if (!response.ok || !data.ok) throw new Error(data.message ?? 'SIGNAL validation failed');
+			items = data.items;
+			summary = data.summary;
+			showToast('SIGNAL research validation refreshed.');
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message : String(cause);
+		} finally {
+			validating = false;
+		}
+	}
+
+	async function validateItem(item: BrandingReviewItem): Promise<void> {
+		validatingSha = item.sourceSha256;
+		try {
+			await validateMany([item.sourceSha256]);
+		} finally {
+			validatingSha = '';
+		}
+	}
+
+	async function createResearch(item: BrandingReviewItem): Promise<void> {
+		researchSha = item.sourceSha256;
+		error = '';
+		try {
+			const response = await fetch('/api/branding/research', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ subject: item.label.artist, featuredWork: item.label.title })
+			});
+			const data = await response.json();
+			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Research topic refused');
+			researchLinks = { ...researchLinks, [item.sourceSha256]: data.href };
+			showToast('SIGNAL research topic created.');
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message : String(cause);
+		} finally {
+			researchSha = '';
+		}
+	}
+
+	async function approveValidated(): Promise<void> {
+		validating = true;
+		try {
+			let approved = 0;
+			let failed = 0;
+			for (const item of realItems) {
+				if (item.decision === 'approved') continue;
+				if (!['verified', 'needs_review'].includes(item.researchStatus)) continue;
+				setDecision(item, 'approved');
+				if (await saveItem({ ...item, decision: 'approved' }, 'approved')) approved += 1;
+				else failed += 1;
+			}
+			showToast(
+				failed
+					? `Approved ${approved} labels; ${failed} failed — review the error and retry.`
+					: `Approved ${approved} validated labels.`
+			);
+		} finally {
+			validating = false;
+		}
+	}
+
+	async function rebrand(): Promise<void> {
+		error = '';
+		try {
+			const response = await fetch('/api/branding/rebrand', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ sourceShas: selected.size ? [...selected] : undefined })
+			});
+			const data = await response.json();
+			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Re-brand refused');
+			job = data.job;
+			pollJob();
+			showToast('Re-brand job started.');
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message : String(cause);
+		}
+	}
+
+	function pollJob(): void {
+		if (jobTimer) clearInterval(jobTimer);
+		jobTimer = setInterval(async () => {
+			if (!job?.id) return;
+			try {
+				const response = await fetch(`/api/branding/jobs/${encodeURIComponent(job.id)}`);
+				const data = await response.json();
+				if (data.ok) {
+					job = data.job;
+					if (job?.status !== 'running') {
+						if (jobTimer) {
+							clearInterval(jobTimer);
+							jobTimer = null;
+						}
+					}
+				}
+			} catch {
+				// Keep the last durable job evidence; the next poll retries.
+			}
+		}, 2000);
+	}
+
+	function openDossier(item: BrandingReviewItem): void {
+		if (item.research?.dossier?.href) {
+			window.open(item.research.dossier.href, '_blank', 'noopener,noreferrer');
+		}
+	}
+
+	function formatDuration(seconds: number | null): string {
+		if (!seconds) return '—';
+		const mins = Math.floor(seconds / 60);
+		const secs = Math.round(seconds % 60);
+		return `${mins}:${String(secs).padStart(2, '0')}`;
+	}
+
+	function statusClass(status: string): string {
+		if (status === 'verified') return 'ok';
+		if (status === 'needs_review') return 'warn';
+		if (status === 'unavailable') return 'danger';
+		if (status === 'unverified') return 'muted';
+		return 'neutral';
+	}
+</script>
+
+<div class="branding-review" class:embedded>
+	{#if toast}<div class="toast" role="status">{toast}</div>{/if}
+	<header class="branding-header">
+		<div>
+			<p class="eyebrow">CURATOR STATION · INCOMING BRANDING & LABELS</p>
+			<h1>Label review</h1>
+			<p class="lede">
+				Every incoming video carries a proposed title, artist and handle. Validate the label with
+				the SIGNAL research record, correct it here, then approve it for finishing.
+			</p>
+		</div>
+		<div class="header-actions">
+			<Button variant="secondary" size="sm" onclick={() => void load()} disabled={loading}>
+				Reload intake
+			</Button>
+			<Button
+				variant="ghost"
+				size="sm"
+				onclick={() => onNavigateStation?.('compilation')}
+				disabled={!onNavigateStation}
+			>
+				Open Compilation NLE
+			</Button>
+			<Button
+				variant="secondary"
+				size="sm"
+				onclick={() => void validateMany([...selected])}
+				disabled={validating || (!selected.size && !realItems.length)}
+			>
+				{validating ? 'Validating…' : `Validate ${selected.size || 'all'}`}
+			</Button>
+			<Button
+				variant="secondary"
+				size="sm"
+				onclick={() => void approveValidated()}
+				disabled={validating || !realItems.length}
+			>
+				Approve validated
+			</Button>
+			<Button
+				variant="primary"
+				size="sm"
+				onclick={() => void rebrand()}
+				disabled={validating || !realItems.some((item) => item.decision === 'approved')}
+			>
+				Re-brand approved
+			</Button>
+		</div>
+	</header>
+
+	<div class="verdict" class:ready={ready} class:blocked={!ready} role="status">
+		<strong>{ready ? 'READY FOR FINISHING' : 'REVIEW IN PROGRESS'}</strong>
+		<span>
+			{readyCount} of {realItems.length} incoming labels approved · {summary.verified} research
+			verified · {summary.needsReview} need research review · {summary.unverified} unverified
+		</span>
+		<span class="root-line">Intake: {root || 'not configured'} · Manifest: {manifestPath ?? 'filename proposals'}</span>
+	</div>
+
+	{#if error}<p class="error" role="alert">{error}</p>{/if}
+
+	<div class="filters" aria-label="Branding review filters">
+		{#each FILTERS as option (option.id)}
+			<button
+				type="button"
+				class="filter"
+				class:active={filter === option.id}
+				aria-pressed={filter === option.id}
+				onclick={() => (filter = option.id)}
+			>
+				{option.label}
+			</button>
+		{/each}
+		<input
+			class="search"
+			type="search"
+			placeholder="Search title, artist or file…"
+			aria-label="Search branding review"
+			value={search}
+			oninput={(event) => (search = event.currentTarget.value)}
+		/>
+		<Button variant="ghost" size="sm" onclick={selectAllVisible}>Select visible</Button>
+	</div>
+
+	{#if loading}
+		<p class="empty">Scanning the configured intake root…</p>
+	{:else if items.length === 0}
+		<p class="empty">
+			No incoming videos were found. Point MEDIA_STUDIO_SOURCE_ROOTS_JSON at the weekly intake
+			folder, then reload.
+		</p>
+	{:else}
+		<div class="review-grid">
+			<div class="table-wrap">
+				<table>
+					<thead>
+						<tr>
+							<th scope="col"><span class="sr-only">Select</span></th>
+							<th scope="col">Incoming video</th>
+							<th scope="col">Proposed label</th>
+							<th scope="col">SIGNAL research</th>
+							<th scope="col">Decision</th>
+							<th scope="col">Actions</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each visible as item (item.sourceSha256)}
+							<tr
+								class:selected={selectedSha === item.sourceSha256}
+								class:test={item.isTest}
+								tabindex="0"
+								aria-selected={selectedSha === item.sourceSha256}
+								onclick={() => (selectedSha = item.sourceSha256)}
+								onkeydown={(event) => {
+									if (event.key !== 'Enter' && event.key !== ' ') return;
+									event.preventDefault();
+									selectedSha = item.sourceSha256;
+								}}
+							>
+								<td>
+									<input
+										type="checkbox"
+										aria-label={`Select ${item.fileName}`}
+										checked={selected.has(item.sourceSha256)}
+										onclick={(event) => event.stopPropagation()}
+										onchange={() => toggleSelected(item.sourceSha256)}
+									/>
+								</td>
+								<td>
+									<div class="video-cell">
+										<span class="video-dot" aria-hidden="true"></span>
+										<div>
+											<strong>{item.fileName}</strong>
+											<span>
+												{formatDuration(item.durationSeconds)} · {item.width ?? '?'}×{item.height ?? '?'}
+												· {item.codec ?? 'unknown'}
+											</span>
+											{#if item.probeError}<span class="probe">{item.probeError}</span>{/if}
+											{#if item.brandedPath}<span class="ok-line">Branded copy available</span>{/if}
+										</div>
+									</div>
+								</td>
+								<td>
+									<div class="label-stack">
+										<label class="mini-field">
+											<span>Title</span>
+											<input
+												aria-label={`${item.fileName} title`}
+												value={item.label.title}
+												oninput={(event) =>
+													updateField(item.sourceSha256, 'title', event.currentTarget.value)}
+											/>
+										</label>
+										<label class="mini-field">
+											<span>Artist</span>
+											<input
+												aria-label={`${item.fileName} artist`}
+												value={item.label.artist}
+												oninput={(event) =>
+													updateField(item.sourceSha256, 'artist', event.currentTarget.value)}
+											/>
+										</label>
+										<label class="mini-field">
+											<span>Handle</span>
+											<input
+												aria-label={`${item.fileName} handle`}
+												value={item.label.handle}
+												placeholder="X: @handle or blank"
+												oninput={(event) =>
+													updateField(item.sourceSha256, 'handle', event.currentTarget.value)}
+											/>
+										</label>
+									</div>
+								</td>
+								<td>
+									<div class="research-cell">
+										<span class="badge {statusClass(item.researchStatus)}">
+											{item.researchStatus === 'pending' ? 'Not validated' : item.researchStatus}
+										</span>
+										{#if item.research?.dossier}
+											<button
+												type="button"
+												class="link"
+												onclick={(event) => {
+													event.stopPropagation();
+													openDossier(item);
+												}}
+											>
+												{item.research.dossier.title}
+											</button>
+											<span class="source-count">
+												{item.research.sources.length} source{item.research.sources.length === 1 ? '' : 's'}
+											</span>
+										{:else if item.research?.sources?.length}
+											<span class="source-count">{item.research.sources.length} source(s)</span>
+										{:else}
+											<span class="source-count">No dossier match</span>
+										{/if}
+										<div class="row-actions">
+											<Button
+												variant="ghost"
+												size="sm"
+												onclick={(event) => {
+													event.stopPropagation();
+													void validateItem(item);
+												}}
+												disabled={validatingSha === item.sourceSha256}
+											>
+												{validatingSha === item.sourceSha256 ? 'Checking…' : 'Validate with SIGNAL'}
+											</Button>
+											{#if researchLinks[item.sourceSha256]}
+												<button
+													type="button"
+													class="link"
+													onclick={(event) => {
+														event.stopPropagation();
+														window.open(researchLinks[item.sourceSha256], '_blank', 'noopener,noreferrer');
+													}}
+												>
+													Open topic
+												</button>
+											{:else}
+												<Button
+													variant="ghost"
+													size="sm"
+													onclick={(event) => {
+														event.stopPropagation();
+														void createResearch(item);
+													}}
+													disabled={researchSha === item.sourceSha256}
+												>
+													{researchSha === item.sourceSha256 ? 'Creating…' : 'Research creator'}
+												</Button>
+											{/if}
+										</div>
+									</div>
+								</td>
+								<td>
+									<select
+										aria-label={`${item.fileName} decision`}
+										value={item.decision}
+										onchange={(event) =>
+											setDecision(
+												item,
+												event.currentTarget.value as BrandingReviewItem['decision']
+											)}
+									>
+										<option value="pending">Pending</option>
+										<option value="approved">Approved</option>
+										<option value="needs_correction">Needs correction</option>
+										<option value="held">Held</option>
+									</select>
+									<input
+										class="note"
+										aria-label={`${item.fileName} note`}
+										placeholder="Curator note"
+										value={item.note}
+										oninput={(event) =>
+											updateField(item.sourceSha256, 'note', event.currentTarget.value)}
+									/>
+								</td>
+								<td>
+									<Button
+										variant="secondary"
+										size="sm"
+										onclick={(event) => {
+											event.stopPropagation();
+											void saveItem(item);
+										}}
+										disabled={savingSha === item.sourceSha256}
+									>
+										{savingSha === item.sourceSha256 ? 'Saving…' : 'Save'}
+									</Button>
+									<span class="saved-line">
+										{item.saved ? `Saved ${item.updatedAt?.slice(0, 16).replace('T', ' ')}` : 'Unsaved edits'}
+									</span>
+								</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+
+			{#if selectedItem}
+				<aside class="evidence" aria-label="Research evidence">
+					<h2>{selectedItem.label.title}</h2>
+					<p class="evidence-artist">{selectedItem.label.artist}</p>
+					<div class="evidence-meta">
+						<span class="badge {statusClass(selectedItem.researchStatus)}">
+							{selectedItem.researchStatus}
+						</span>
+						<span>{selectedItem.research?.researchStatus ?? 'No SIGNAL status'}</span>
+					</div>
+					{#if selectedItem.research?.dossier}
+						<Button variant="secondary" size="sm" onclick={() => openDossier(selectedItem)}>
+							Open SIGNAL dossier
+						</Button>
+					{/if}
+					{#if selectedItem.research?.conflictNotes?.length}
+						<div class="conflicts">
+							<h3>Conflicts and open questions</h3>
+							<ul>
+								{#each selectedItem.research.conflictNotes as note (note)}
+									<li>{note}</li>
+								{/each}
+							</ul>
+						</div>
+					{/if}
+					{#if selectedItem.research?.sources?.length}
+						<div class="sources">
+							<h3>Sources</h3>
+							<ul>
+								{#each selectedItem.research.sources as source (source.url)}
+									<li>
+										<button
+											type="button"
+											class="link"
+											onclick={() => window.open(source.url, '_blank', 'noopener,noreferrer')}
+										>
+											{source.label || source.url}
+										</button>
+									</li>
+								{/each}
+							</ul>
+						</div>
+					{:else}
+						<p class="hint">
+							No usable source list yet. Validate with SIGNAL or create a research topic before
+							approving this label.
+						</p>
+					{/if}
+					{#if selectedItem.research?.excerpt}
+						<p class="excerpt">{selectedItem.research.excerpt}</p>
+					{/if}
+					<label class="mini-field">
+						<span>Reviewer name</span>
+						<input
+							aria-label="Reviewer name"
+							value={selectedItem.reviewerName}
+							oninput={(event) =>
+								updateField(selectedItem.sourceSha256, 'reviewerName', event.currentTarget.value)}
+						/>
+					</label>
+					<Button
+						variant="primary"
+						size="sm"
+						onclick={() => void saveItem(selectedItem, 'approved')}
+						disabled={savingSha === selectedItem.sourceSha256}
+					>
+						Approve this label
+					</Button>
+				</aside>
+			{/if}
+		</div>
+	{/if}
+
+	{#if job}
+		<section class="job" aria-label="Re-brand job">
+			<h2>Re-brand job {job.id}</h2>
+			<p>
+				{job.status} · {job.completed ?? 0}/{job.itemCount} branded
+				{job.failed ? `· ${job.failed} failed` : ''}
+			</p>
+			<progress value={job.progress ?? 0} max="1"></progress>
+			<p class="mono">{job.outDir}</p>
+			{#if job.status !== 'running'}
+				<Button
+					variant="secondary"
+					size="sm"
+					onclick={() => navigator.clipboard.writeText(job?.outDir ?? '')}
+				>
+					Copy output folder
+				</Button>
+			{/if}
+		</section>
+	{/if}
+</div>
+
+<style>
+	.branding-review {
+		display: grid;
+		gap: 0.9rem;
+		padding: 1rem;
+		color: var(--color-text-primary);
+	}
+	.branding-review.embedded {
+		padding: 0.9rem 1.2rem 1.4rem;
+	}
+	.branding-header,
+	.header-actions,
+	.filters,
+	.row-actions,
+	.evidence-meta {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		flex-wrap: wrap;
+	}
+	.branding-header {
+		justify-content: space-between;
+		align-items: flex-start;
+	}
+	.branding-header h1 {
+		margin: 0.1rem 0;
+		font-size: var(--text-3xl);
+	}
+	.eyebrow,
+	.lede,
+	.hint,
+	.root-line,
+	.saved-line,
+	.source-count,
+	.evidence-artist {
+		color: var(--color-text-muted);
+		font-size: var(--text-xs);
+	}
+	.lede {
+		max-width: 75ch;
+		color: var(--color-text-secondary);
+	}
+	.verdict {
+		display: grid;
+		gap: 0.25rem;
+		padding: 0.65rem 0.8rem;
+		border-radius: var(--radius-lg);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-sunken);
+	}
+	.verdict.ready {
+		border-color: var(--color-status-ok-border);
+		background: var(--color-status-ok-soft);
+	}
+	.verdict.blocked {
+		border-color: var(--color-status-warn-border);
+		background: var(--color-status-warn-soft);
+	}
+	.filters {
+		gap: 0.35rem;
+	}
+	.filter {
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-card);
+		color: var(--color-text-secondary);
+		border-radius: var(--radius-full);
+		padding: 0.25rem 0.65rem;
+		font: inherit;
+		font-size: var(--text-xs);
+		cursor: pointer;
+	}
+	.filter.active {
+		border-color: var(--color-accent-interactive-border);
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-text-primary);
+	}
+	.search {
+		margin-left: auto;
+		min-width: 16rem;
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-inset);
+		color: var(--color-text-primary);
+		padding: 0.35rem 0.5rem;
+		font: inherit;
+	}
+	.review-grid {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 22rem;
+		gap: 0.8rem;
+		align-items: start;
+	}
+	.table-wrap {
+		overflow: auto;
+		max-height: 65vh;
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface-card);
+	}
+	table {
+		width: 100%;
+		border-collapse: collapse;
+		font-size: var(--text-xs);
+	}
+	th,
+	td {
+		text-align: left;
+		vertical-align: top;
+		padding: 0.55rem;
+		border-bottom: 1px solid var(--color-border-subtle);
+	}
+	th {
+		position: sticky;
+		top: 0;
+		z-index: 1;
+		background: var(--color-surface-raised);
+		color: var(--color-text-muted);
+		font-weight: var(--weight-semibold);
+	}
+	tbody tr {
+		cursor: pointer;
+	}
+	tbody tr:hover,
+	tbody tr.selected {
+		background: var(--color-surface-overlay);
+	}
+	tbody tr.test {
+		opacity: 0.55;
+	}
+	.video-cell {
+		display: flex;
+		gap: 0.5rem;
+		min-width: 15rem;
+	}
+	.video-cell strong {
+		display: block;
+		font-weight: var(--weight-medium);
+		overflow-wrap: anywhere;
+	}
+	.video-dot {
+		width: 0.65rem;
+		height: 0.65rem;
+		margin-top: 0.3rem;
+		border-radius: var(--radius-full);
+		background: var(--color-accent-interactive);
+		flex: none;
+	}
+	.probe,
+	.error {
+		color: var(--color-status-danger);
+	}
+	.ok-line {
+		color: var(--color-status-ok);
+	}
+	.label-stack {
+		display: grid;
+		gap: 0.3rem;
+		min-width: 16rem;
+	}
+	.mini-field {
+		display: grid;
+		gap: 0.15rem;
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+	.mini-field input,
+	.note,
+	select {
+		width: 100%;
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-sm);
+		background: var(--color-surface-inset);
+		color: var(--color-text-primary);
+		padding: 0.3rem 0.4rem;
+		font: inherit;
+	}
+	.note {
+		margin-top: 0.3rem;
+	}
+	.research-cell {
+		display: grid;
+		gap: 0.25rem;
+		min-width: 13rem;
+	}
+	.badge {
+		justify-self: start;
+		border-radius: var(--radius-full);
+		padding: 0.12rem 0.5rem;
+		font-size: var(--text-2xs);
+		text-transform: uppercase;
+		letter-spacing: var(--tracking-wide);
+		border: 1px solid var(--color-border-strong);
+	}
+	.badge.ok {
+		color: var(--color-status-ok);
+		background: var(--color-status-ok-soft);
+		border-color: var(--color-status-ok-border);
+	}
+	.badge.warn {
+		color: var(--color-status-warn);
+		background: var(--color-status-warn-soft);
+		border-color: var(--color-status-warn-border);
+	}
+	.badge.danger {
+		color: var(--color-status-danger);
+		background: var(--color-status-danger-soft);
+		border-color: var(--color-status-danger-border);
+	}
+	.badge.muted,
+	.badge.neutral {
+		color: var(--color-text-muted);
+		background: var(--color-surface-inset);
+	}
+	.link {
+		border: 0;
+		background: transparent;
+		color: var(--color-accent-interactive);
+		font: inherit;
+		font-size: var(--text-xs);
+		text-align: left;
+		padding: 0;
+		cursor: pointer;
+		text-decoration: underline;
+	}
+	.evidence {
+		display: grid;
+		gap: 0.5rem;
+		position: sticky;
+		top: 0.5rem;
+		padding: 0.8rem;
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface-card);
+		max-height: 65vh;
+		overflow: auto;
+	}
+	.evidence h2 {
+		margin: 0;
+		font-size: var(--text-lg);
+	}
+	.evidence h3 {
+		margin: 0 0 0.2rem;
+		font-size: var(--text-xs);
+		color: var(--color-text-muted);
+		text-transform: uppercase;
+		letter-spacing: var(--tracking-wide);
+	}
+	.conflicts ul,
+	.sources ul {
+		margin: 0;
+		padding-left: 1rem;
+		color: var(--color-text-secondary);
+		font-size: var(--text-xs);
+		display: grid;
+		gap: 0.3rem;
+	}
+	.sources .link {
+		color: var(--color-accent-interactive);
+	}
+	.excerpt {
+		font-size: var(--text-xs);
+		color: var(--color-text-secondary);
+		max-height: 10rem;
+		overflow: auto;
+	}
+	.job {
+		display: grid;
+		gap: 0.35rem;
+		padding: 0.75rem;
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface-card);
+	}
+	.job h2 {
+		margin: 0;
+		font-size: var(--text-md);
+	}
+	progress {
+		width: 100%;
+		height: 0.5rem;
+		accent-color: var(--color-accent-interactive);
+	}
+	.mono {
+		font-family: var(--font-mono);
+		font-size: var(--text-2xs);
+		word-break: break-all;
+		color: var(--color-text-muted);
+	}
+	.error {
+		background: var(--color-status-danger-soft);
+		border: 1px solid var(--color-status-danger-border);
+		border-radius: var(--radius-md);
+		padding: 0.5rem;
+	}
+	.toast {
+		position: sticky;
+		top: 0.5rem;
+		z-index: 2;
+		justify-self: end;
+		background: var(--color-surface-raised);
+		border: 1px solid var(--color-accent-interactive-border);
+		border-radius: var(--radius-md);
+		padding: 0.4rem 0.65rem;
+		font-size: var(--text-xs);
+	}
+	.empty {
+		color: var(--color-text-muted);
+		padding: 1rem;
+	}
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		padding: 0;
+		margin: -1px;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
+		border: 0;
+	}
+	@media (max-width: 1100px) {
+		.review-grid {
+			grid-template-columns: 1fr;
+		}
+		.evidence {
+			position: static;
+			max-height: none;
+		}
+	}
+</style>
