@@ -1,13 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 
-import { resolveFinalizeRendererOptions } from '../src/lib/compilation/render-options.ts';
+import {
+	resolveFinalizeRendererEnvironment,
+	resolveFinalizeRendererOptions
+} from '../src/lib/compilation/render-options.ts';
 import { createLocalSqliteControlPlaneStore } from '../src/lib/server/local-sqlite/node.ts';
 import { parseSourceRoots } from '../src/lib/server/local-sqlite/source-roots.ts';
-import { verifyPackagedBoldFont } from '../src/lib/server/quality/packaged-fonts-node.ts';
 import { requireSourceSha } from '../src/lib/server/source-version.ts';
 import {
 	createMediaStudioMcpApplication,
@@ -55,15 +56,10 @@ const artifactRoot =
 	process.env.MEDIA_STUDIO_ARTIFACT_ROOT ?? resolve(root, '.media-studio/artifacts');
 const sourceRoots = parseSourceRoots(process.env.MEDIA_STUDIO_SOURCE_ROOTS_JSON);
 const showrunnerIdentity = resolveMcpShowrunnerIdentityFromEnvironment(process.env);
-// The label font ladder is the same one the HTTP finalize route uses. The
-// packaged bold face is digest-verified when present (a swapped font must still
-// refuse loud); a missing bold face falls back to the regular face.
-const labelBoldFont =
-	process.env.MEDIA_STUDIO_COMPILATION_FONT_FILE ??
-	resolve(root, 'static/fonts/inter-700-normal.ttf');
-const labelBoldFontFile = existsSync(labelBoldFont)
-	? verifyPackagedBoldFont(labelBoldFont)
-	: undefined;
+// The label font ladder, ffmpeg path, and packaged-bold digest check are the
+// exact ones HTTP finalize and `/render` use, so identical inputs bind the same
+// font bytes on every transport.
+const rendererEnvironment = resolveFinalizeRendererEnvironment(process.env, root);
 const store = createLocalSqliteControlPlaneStore({
 	path: process.env.MEDIA_STUDIO_DB_PATH ?? resolve(root, '.media-studio/control-plane.db'),
 	artifactRoot,
@@ -81,12 +77,12 @@ const application = createMediaStudioMcpApplication({
 	...(sourceRoots.length > 0
 		? {
 				renderPort: createNativeCompilationRenderPort(
+					// No plan duration here: the shared port derives a per-plan
+					// timeout inside `render()`.
 					resolveFinalizeRendererOptions({
 						artifactRoot,
 						sourceRoots,
-						ffmpegPath: process.env.MEDIA_STUDIO_FFMPEG_PATH ?? 'ffmpeg',
-						...(labelBoldFontFile !== undefined ? { fontFile: labelBoldFontFile } : {}),
-						fontFileFallback: resolve(root, 'static/fonts/inter-400-normal.ttf')
+						...rendererEnvironment
 					})
 				)
 			}

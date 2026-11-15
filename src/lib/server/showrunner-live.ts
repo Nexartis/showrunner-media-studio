@@ -4,15 +4,28 @@ import type { ShowrunnerContentItem } from '$lib/showrunner/contracts';
 
 export interface LiveCommandResult {
 	source: 'live' | 'preview';
+	/** How the request authenticated. A cloud read is always `bearer`. */
+	transport: 'bearer' | 'cookie' | 'none';
 	items: ShowrunnerContentItem[];
 	code?:
 		| 'showrunner_auth_required'
 		| 'showrunner_state_unreadable'
 		| 'showrunner_unreachable'
+		| 'showrunner_unresolved'
 		| 'showrunner_response_invalid';
 	message?: string;
 	checkedAt: string;
 	teamPreview: boolean;
+}
+
+export interface LiveCommandOptions {
+	/** `cloud` requires a bearer and never sends a cookie. */
+	mode?: 'local' | 'cloud';
+	/** The resolved plane's Showrunner base URL. Never a client-supplied URL. */
+	baseUrl?: string | null;
+	/** The caller's Sentinel bearer (cloud only). */
+	accessToken?: string | null;
+	fetchFn?: typeof fetch;
 }
 
 interface LiveContent {
@@ -35,14 +48,66 @@ interface LiveAssignment {
 	status?: string;
 }
 
-function baseUrl(): string {
-	return (process.env.SHOWRUNNER_BASE_URL ?? 'https://musicvideoshow.ai').replace(/\/$/, '');
+interface BaseResolution {
+	state: 'ok';
+	baseUrl: string;
+	host: string;
+}
+
+function resolveBaseUrl(
+	options: LiveCommandOptions
+): BaseResolution | { state: 'invalid'; message: string } {
+	const raw = (options.baseUrl ?? process.env.SHOWRUNNER_BASE_URL ?? '').trim();
+	if (!raw) {
+		return {
+			state: 'invalid',
+			message: 'The selected Showrunner plane has no resolved base URL.'
+		};
+	}
+	let url: URL;
+	try {
+		url = new URL(raw);
+	} catch {
+		return { state: 'invalid', message: 'The Showrunner base URL is not an absolute URL.' };
+	}
+	if (url.username || url.password || url.search || url.hash) {
+		return {
+			state: 'invalid',
+			message: 'The Showrunner base URL must not carry userinfo, a query, or a fragment.'
+		};
+	}
+	const loopback =
+		url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]';
+	if (url.protocol !== 'https:' && !(loopback && url.protocol === 'http:')) {
+		return { state: 'invalid', message: 'The Showrunner base URL must use https.' };
+	}
+	const baseUrl = `${url.origin}${url.pathname}`.replace(/\/+$/u, '');
+	return { state: 'ok', baseUrl, host: url.hostname.toLowerCase() };
 }
 
 type CookieResolution =
 	{ state: 'ok'; header: string } | { state: 'unset' } | { state: 'unreadable'; message: string };
 
-function resolveCookieHeader(): CookieResolution {
+interface StoredCookie {
+	name?: string;
+	value?: string;
+	domain?: string;
+	expires?: number;
+}
+
+function domainMatches(domain: string, host: string): boolean {
+	const normalized = domain.trim().toLowerCase().replace(/^\./u, '');
+	if (!normalized) return true;
+	return host === normalized || host.endsWith(`.${normalized}`);
+}
+
+/**
+ * Local/automation cookie relay. Cloud reads never reach this function: they
+ * send the caller's bearer instead. Cookies are filtered to the Showrunner host
+ * and dropped once expired, so a storage-state file cannot leak a foreign
+ * domain's session.
+ */
+function resolveCookieHeader(showrunnerHost: string): CookieResolution {
 	const direct = process.env.SHOWRUNNER_COOKIE_HEADER?.trim();
 	if (direct) return { state: 'ok', header: direct };
 	const state = process.env.SHOWRUNNER_STORAGE_STATE?.trim();
@@ -55,18 +120,32 @@ function resolveCookieHeader(): CookieResolution {
 			};
 		}
 		const parsed = JSON.parse(state.startsWith('{') ? state : readFileSync(state, 'utf8')) as {
-			cookies?: Array<{ name?: string; value?: string }>;
+			cookies?: StoredCookie[];
 		};
+		const nowSeconds = Date.now() / 1000;
 		const cookies = (parsed.cookies ?? [])
 			.filter(
-				(cookie): cookie is { name: string; value: string } =>
+				(cookie): cookie is StoredCookie & { name: string; value: string } =>
 					typeof cookie.name === 'string' && typeof cookie.value === 'string'
 			)
+			.filter((cookie) => {
+				if (typeof cookie.domain === 'string' && !domainMatches(cookie.domain, showrunnerHost)) {
+					return false;
+				}
+				if (
+					typeof cookie.expires === 'number' &&
+					cookie.expires > 0 &&
+					cookie.expires <= nowSeconds
+				) {
+					return false;
+				}
+				return true;
+			})
 			.map((cookie) => `${cookie.name}=${cookie.value}`);
 		if (!cookies.length) {
 			return {
 				state: 'unreadable',
-				message: 'SHOWRUNNER_STORAGE_STATE contains no usable cookies.'
+				message: 'SHOWRUNNER_STORAGE_STATE contains no usable cookies for this Showrunner.'
 			};
 		}
 		return { state: 'ok', header: cookies.join('; ') };
@@ -80,9 +159,14 @@ function resolveCookieHeader(): CookieResolution {
 	}
 }
 
-function preview(code: LiveCommandResult['code'], message: string): LiveCommandResult {
+function preview(
+	code: LiveCommandResult['code'],
+	message: string,
+	transport: LiveCommandResult['transport'] = 'none'
+): LiveCommandResult {
 	return {
 		source: 'preview',
+		transport,
 		items: [],
 		code,
 		message,
@@ -152,26 +236,57 @@ export function mapLiveCommand(
 		});
 }
 
-export async function fetchLiveShowrunnerCommand(): Promise<LiveCommandResult> {
-	const resolution = resolveCookieHeader();
-	if (resolution.state === 'unset') {
-		return preview(
-			'showrunner_auth_required',
-			'Connect a Showrunner session (SHOWRUNNER_STORAGE_STATE or SHOWRUNNER_COOKIE_HEADER) to load live submissions.'
-		);
+export async function fetchLiveShowrunnerCommand(
+	options: LiveCommandOptions = {}
+): Promise<LiveCommandResult> {
+	const mode = options.mode ?? 'local';
+	const base = resolveBaseUrl(options);
+	if (base.state !== 'ok') {
+		return preview('showrunner_unresolved', base.message);
 	}
-	if (resolution.state === 'unreadable') {
-		return preview('showrunner_state_unreadable', resolution.message);
+
+	let headers: Record<string, string>;
+	let transport: LiveCommandResult['transport'];
+	if (mode === 'cloud') {
+		const token = options.accessToken?.trim() ?? '';
+		if (!token) {
+			return preview(
+				'showrunner_auth_required',
+				'Sign in to read the live Showrunner; no bearer token is available.',
+				'none'
+			);
+		}
+		headers = { accept: 'application/json', authorization: `Bearer ${token}` };
+		transport = 'bearer';
+	} else {
+		const resolution = resolveCookieHeader(base.host);
+		if (resolution.state === 'unset') {
+			return preview(
+				'showrunner_auth_required',
+				'Connect a Showrunner session (SHOWRUNNER_STORAGE_STATE or SHOWRUNNER_COOKIE_HEADER) to load live submissions.',
+				'none'
+			);
+		}
+		if (resolution.state === 'unreadable') {
+			return preview('showrunner_state_unreadable', resolution.message, 'none');
+		}
+		headers = { accept: 'application/json', cookie: resolution.header };
+		transport = 'cookie';
 	}
-	const headers = { accept: 'application/json', cookie: resolution.header };
+
+	const fetchFn = options.fetchFn ?? fetch;
 	try {
 		const [contentResponse, assignmentResponse] = await Promise.all([
-			fetch(`${baseUrl()}/api/showrunner/content/list?limit=200`, {
+			fetchFn(`${base.baseUrl}/api/showrunner/content/list?limit=200`, {
 				headers,
+				redirect: 'error',
+				cache: 'no-store',
 				signal: AbortSignal.timeout(8000)
 			}),
-			fetch(`${baseUrl()}/api/showrunner/assignments?limit=200`, {
+			fetchFn(`${base.baseUrl}/api/showrunner/assignments?limit=200`, {
 				headers,
+				redirect: 'error',
+				cache: 'no-store',
 				signal: AbortSignal.timeout(8000)
 			})
 		]);
@@ -181,13 +296,15 @@ export async function fetchLiveShowrunnerCommand(): Promise<LiveCommandResult> {
 		) {
 			return preview(
 				'showrunner_auth_required',
-				'The Showrunner session is no longer authorized. Sign in again to load live submissions.'
+				'The Showrunner session is no longer authorized. Sign in again to load live submissions.',
+				transport
 			);
 		}
 		if (!contentResponse.ok) {
 			return preview(
 				'showrunner_unreachable',
-				`Showrunner content returned HTTP ${contentResponse.status}.`
+				`Showrunner content returned HTTP ${contentResponse.status}.`,
+				transport
 			);
 		}
 		const contentBody = (await contentResponse.json()) as {
@@ -200,11 +317,13 @@ export async function fetchLiveShowrunnerCommand(): Promise<LiveCommandResult> {
 		if (!contentBody.success || !Array.isArray(contentBody.data)) {
 			return preview(
 				'showrunner_response_invalid',
-				'Showrunner content returned an unusable response.'
+				'Showrunner content returned an unusable response.',
+				transport
 			);
 		}
 		return {
 			source: 'live',
+			transport,
 			items: mapLiveCommand(contentBody.data, assignmentBody.data ?? []),
 			checkedAt: new Date().toISOString(),
 			teamPreview: true
@@ -212,7 +331,8 @@ export async function fetchLiveShowrunnerCommand(): Promise<LiveCommandResult> {
 	} catch (error) {
 		return preview(
 			'showrunner_unreachable',
-			error instanceof Error ? error.message : 'Showrunner request failed.'
+			error instanceof Error ? error.message : 'Showrunner request failed.',
+			transport
 		);
 	}
 }

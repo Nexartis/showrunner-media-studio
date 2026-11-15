@@ -22,6 +22,12 @@
  *     wrangler configs, and its `service` name is reconciled with the
  *     `package.json` name (either identical, or recorded explicitly as
  *     `package_name`).
+ *  5. Every environment of the web Worker (the config that declares the remote
+ *     plane) carries the four remote-plane variables: `SENTINEL_API_URL`,
+ *     `SENTINEL_JWKS_URL`, `SHOWRUNNER_BASE_URL`, `RIC_GATEWAY_URL`. A missing
+ *     value refuses `required_vars_missing`.
+ *  6. A `feature` deployment maps to the DEV plane and never to prod. A prod
+ *     origin in a feature section refuses `feature_remote_plane_not_dev`.
  *
  * Modes:
  *
@@ -47,9 +53,26 @@ export const CLASS_D1_SHARED = 'd1_database_id_shared';
 export const CLASS_CONFIG_UNPARSABLE = 'config_unparsable';
 export const CLASS_RELEASE_MANIFEST_DRIFT = 'release_manifest_drift';
 export const CLASS_PACKAGE_RECONCILIATION_MISSING = 'package_reconciliation_missing';
+export const CLASS_REQUIRED_VARS_MISSING = 'required_vars_missing';
+export const CLASS_FEATURE_REMOTE_PLANE_NOT_DEV = 'feature_remote_plane_not_dev';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const ENV_ORDER = ['local', 'dev', 'prod'];
+const ENV_ORDER = ['local', 'feature', 'dev', 'prod'];
+
+/** The four variables that define the Studio's remote plane. */
+const REQUIRED_REMOTE_VARS = [
+	'SENTINEL_API_URL',
+	'SENTINEL_JWKS_URL',
+	'SHOWRUNNER_BASE_URL',
+	'RIC_GATEWAY_URL'
+];
+
+/** The dev plane origins a `feature` deployment is allowed to use. */
+const DEV_PLANE_ORIGINS = new Set([
+	'https://dev-sentinel.ocmeregistry.com',
+	'https://gateway-dev.theric.link',
+	'https://dev.musicvideoshow.ai'
+]);
 
 /** Remove `//` and block comments outside string literals, then trailing commas. */
 export function parseJsonc(text) {
@@ -187,6 +210,85 @@ function workerNames(configPath, config) {
 	return names;
 }
 
+/** The web Worker is the config that owns the remote-plane contract. */
+function isRemotePlaneConfig(config) {
+	const vars = config?.vars;
+	return Boolean(
+		vars && typeof vars === 'object' && typeof vars.SENTINEL_API_URL === 'string'
+	);
+}
+
+function envSections(config) {
+	const sections = [{ env: 'local', vars: config.vars ?? {} }];
+	for (const [envName, section] of Object.entries(config.env ?? {})) {
+		sections.push({ env: envName, vars: section?.vars ?? {} });
+	}
+	return sections;
+}
+
+function urlOrigin(value) {
+	try {
+		return new URL(String(value)).origin;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Required remote-plane variables + the feature→dev plane rule, per env.
+ * Only configs that declare the remote-plane contract are checked, so the
+ * generation/quality/assets Workers (which have no Sentinel surface) are not
+ * asked for vars they do not own.
+ */
+function remotePlaneFindings(file, config) {
+	const findings = [];
+	if (!isRemotePlaneConfig(config)) return findings;
+	for (const { env, vars } of envSections(config)) {
+		const missing = REQUIRED_REMOTE_VARS.filter(
+			(key) => typeof vars[key] !== 'string' || !vars[key].trim()
+		);
+		if (missing.length > 0) {
+			findings.push({
+				class: CLASS_REQUIRED_VARS_MISSING,
+				severity: 'critical',
+				file,
+				env,
+				variables: missing,
+				message: `${env} is missing required remote-plane variable(s): ${missing.join(', ')}`
+			});
+		}
+
+		const featureSection = env === 'feature' || vars.ENVIRONMENT === 'feature';
+		if (!featureSection) continue;
+		if (env === 'feature' && vars.ENVIRONMENT !== 'feature') {
+			findings.push({
+				class: CLASS_FEATURE_REMOTE_PLANE_NOT_DEV,
+				severity: 'critical',
+				file,
+				env,
+				message: 'env.feature must declare ENVIRONMENT=feature'
+			});
+		}
+		for (const key of REQUIRED_REMOTE_VARS) {
+			const value = vars[key];
+			if (typeof value !== 'string' || !value.trim()) continue;
+			const origin = urlOrigin(value);
+			if (!origin || !DEV_PLANE_ORIGINS.has(origin)) {
+				findings.push({
+					class: CLASS_FEATURE_REMOTE_PLANE_NOT_DEV,
+					severity: 'critical',
+					file,
+					env,
+					variable: key,
+					origin,
+					message: `feature deployment ${key} origin ${origin ?? '(unparseable)'} is not on the dev plane; feature must never use prod`
+				});
+			}
+		}
+	}
+	return findings;
+}
+
 /** Candidate shared ids for a prod row: local + dev from every config. */
 function nonProdIds(rows) {
 	const ids = new Set();
@@ -200,6 +302,7 @@ function nonProdIds(rows) {
 export function verify({ root = REPO_ROOT, mode = 'static', env = null } = {}) {
 	const findings = [];
 	const configs = [];
+	const parsedConfigs = [];
 	const rows = [];
 	const workers = [];
 
@@ -229,8 +332,13 @@ export function verify({ root = REPO_ROOT, mode = 'static', env = null } = {}) {
 			continue;
 		}
 		configs.push({ file, name: String(config.name ?? ''), envs: Object.keys(config.env ?? {}) });
+		parsedConfigs.push({ file, config });
 		rows.push(...d1Rows(file, config));
 		workers.push(...workerNames(file, config));
+	}
+
+	for (const { file, config } of parsedConfigs) {
+		findings.push(...remotePlaneFindings(file, config));
 	}
 
 	const parsingFailed = findings.some((f) => f.class === CLASS_CONFIG_UNPARSABLE);
@@ -337,7 +445,11 @@ export function verify({ root = REPO_ROOT, mode = 'static', env = null } = {}) {
 	}
 
 	const structural = findings.filter(
-		(f) => f.class === CLASS_CONFIG_UNPARSABLE || f.class === CLASS_RELEASE_MANIFEST_DRIFT
+		(f) =>
+			f.class === CLASS_CONFIG_UNPARSABLE ||
+			f.class === CLASS_RELEASE_MANIFEST_DRIFT ||
+			f.class === CLASS_REQUIRED_VARS_MISSING ||
+			f.class === CLASS_FEATURE_REMOTE_PLANE_NOT_DEV
 	);
 	const reconciliation = findings.filter((f) => f.class === CLASS_PACKAGE_RECONCILIATION_MISSING);
 	const deployBlocked = d1Blocked;
@@ -424,7 +536,7 @@ function main(argv) {
 
 	if (argv.includes('--help') || argv.includes('-h')) {
 		console.log(
-			'usage: node scripts/config-verify.mjs [--static] [--env <local|dev|prod>] [--json]'
+			'usage: node scripts/config-verify.mjs [--static] [--env <local|feature|dev|prod>] [--json]'
 		);
 		process.exit(0);
 	}

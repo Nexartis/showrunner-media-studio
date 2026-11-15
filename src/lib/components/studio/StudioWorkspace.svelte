@@ -52,6 +52,8 @@
 	import StudioShellHeader from './studio-workspace/studio-shell-header.svelte';
 	import StudioStagePanel from './studio-workspace/studio-stage-panel.svelte';
 	import StudioSystemStatus from './studio-workspace/studio-system-status.svelte';
+	import EnvironmentSwitcher from './auth/EnvironmentSwitcher.svelte';
+	import type { DeploymentStudioEnv, SelectedStudioEnv } from './auth/types';
 	import {
 		composeStudioPrompt,
 		MAX_STUDIO_DURATION_SECONDS,
@@ -125,9 +127,22 @@
 
 	interface Props {
 		embedded?: boolean;
+		/** Environment plane from the layout load; the badge is SSR from this. */
+		studioEnv?: SelectedStudioEnv;
+		deploymentEnv?: DeploymentStudioEnv;
+		authenticated?: boolean;
+		userEmail?: string | null;
 	}
 
-	let { embedded = false }: Props = $props();
+	let {
+		embedded = false,
+		studioEnv = 'local',
+		deploymentEnv = studioEnv,
+		authenticated = studioEnv === 'local',
+		userEmail = null
+	}: Props = $props();
+
+	let switcherOpen = $state(false);
 
 	let draft = $state<StudioDraft>(initialDraft());
 	let section = $state<Section>('brief');
@@ -1252,6 +1267,11 @@
 			{shareWorkspace}
 			{retryCollaboration}
 			openConsole={() => (minimalInterface = false)}
+			{studioEnv}
+			{deploymentEnv}
+			{authenticated}
+			{userEmail}
+			onSwitch={() => (switcherOpen = true)}
 		/>
 
 		<svelte:element
@@ -1418,6 +1438,11 @@
 			{saveState}
 			{persistenceMode}
 			openFocus={() => (minimalInterface = true)}
+			{studioEnv}
+			{deploymentEnv}
+			{authenticated}
+			{userEmail}
+			onSwitchEnvironment={() => (switcherOpen = true)}
 		/>
 
 		<svelte:element this={embedded ? 'section' : 'main'} aria-label="Clip studio">
@@ -1563,6 +1588,16 @@
 
 		<div class="sr-only" aria-live="polite">{announcement}</div>
 	</div>
+{/if}
+
+{#if studioEnv !== 'local'}
+	<EnvironmentSwitcher
+		open={switcherOpen}
+		current={studioEnv === 'prod' ? 'prod' : 'dev'}
+		{deploymentEnv}
+		{authenticated}
+		onClose={() => (switcherOpen = false)}
+	/>
 {/if}
 
 <style>

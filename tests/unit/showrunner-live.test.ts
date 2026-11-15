@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-	fetchLiveShowrunnerCommand,
-	mapLiveCommand
-} from '../../src/lib/server/showrunner-live';
+import { fetchLiveShowrunnerCommand, mapLiveCommand } from '../../src/lib/server/showrunner-live';
 
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -54,14 +51,105 @@ describe('Showrunner live command adapter', () => {
 		expect(items[0].status).toBe('pending_review');
 	});
 
-	it('returns a preview with auth_required when no session is configured', async () => {
+	it('returns a preview with showrunner_unresolved when no base URL is resolved', async () => {
 		const result = await fetchLiveShowrunnerCommand();
 		expect(result).toMatchObject({
 			source: 'preview',
-			code: 'showrunner_auth_required',
+			transport: 'none',
+			code: 'showrunner_unresolved',
 			items: [],
 			teamPreview: true
 		});
+	});
+
+	it('returns auth_required when the resolved local base URL has no session', async () => {
+		process.env.SHOWRUNNER_BASE_URL = 'https://showrunner.test';
+		const result = await fetchLiveShowrunnerCommand({ mode: 'local' });
+		expect(result).toMatchObject({
+			source: 'preview',
+			transport: 'none',
+			code: 'showrunner_auth_required'
+		});
+	});
+
+	it('cloud reads send the caller bearer and never a cookie', async () => {
+		process.env.SHOWRUNNER_COOKIE_HEADER = 'session=must-not-be-used';
+		process.env.SHOWRUNNER_BASE_URL = 'https://showrunner.test';
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ success: true, data: [content] }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				})
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ success: true, data: [] }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				})
+			);
+		vi.stubGlobal('fetch', fetchMock);
+		const result = await fetchLiveShowrunnerCommand({
+			mode: 'cloud',
+			baseUrl: 'https://showrunner.test',
+			accessToken: 'caller-bearer'
+		});
+		expect(result.source).toBe('live');
+		expect(result.transport).toBe('bearer');
+		const init = fetchMock.mock.calls[0][1] as RequestInit;
+		expect(init.headers).toMatchObject({ authorization: 'Bearer caller-bearer' });
+		expect((init.headers as Record<string, string>).cookie).toBeUndefined();
+		expect(init.redirect).toBe('error');
+	});
+
+	it('cloud refuses to read without a bearer', async () => {
+		const fetchMock = vi.fn();
+		vi.stubGlobal('fetch', fetchMock);
+		const result = await fetchLiveShowrunnerCommand({
+			mode: 'cloud',
+			baseUrl: 'https://showrunner.test',
+			accessToken: null
+		});
+		expect(result).toMatchObject({
+			source: 'preview',
+			transport: 'none',
+			code: 'showrunner_auth_required'
+		});
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it('filters storage-state cookies by host and expiry', async () => {
+		const future = Math.floor(Date.now() / 1000) + 3600;
+		process.env.SHOWRUNNER_STORAGE_STATE = JSON.stringify({
+			cookies: [
+				{ name: 'session', value: 'ok', domain: '.showrunner.test', expires: future },
+				{ name: 'foreign', value: 'x', domain: 'evil.test', expires: future },
+				{ name: 'expired', value: 'x', domain: 'showrunner.test', expires: 1 }
+			]
+		});
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ success: true, data: [] }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				})
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ success: true, data: [] }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				})
+			);
+		vi.stubGlobal('fetch', fetchMock);
+		const result = await fetchLiveShowrunnerCommand({
+			mode: 'local',
+			baseUrl: 'https://showrunner.test'
+		});
+		expect(result.source).toBe('live');
+		const init = fetchMock.mock.calls[0][1] as RequestInit;
+		expect((init.headers as Record<string, string>).cookie).toBe('session=ok');
 	});
 
 	it('returns live items when a session and content API are available', async () => {
@@ -99,6 +187,7 @@ describe('Showrunner live command adapter', () => {
 
 	it('treats an unauthorized content response as an auth gate', async () => {
 		process.env.SHOWRUNNER_COOKIE_HEADER = 'session=expired';
+		process.env.SHOWRUNNER_BASE_URL = 'https://showrunner.test';
 		vi.stubGlobal(
 			'fetch',
 			vi.fn().mockResolvedValue(

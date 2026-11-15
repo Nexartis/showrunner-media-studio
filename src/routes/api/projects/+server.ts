@@ -1,11 +1,14 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 
 import { platformGuardResponse, requireSentinelActor } from '$lib/auth/platform-guards';
+import { RequestBodyError, readBoundedBytes } from '$lib/server/local-request-guard';
 import {
 	authorizeStudioProject,
 	createStudioProject,
 	StudioProjectAccessError
 } from '$lib/server/studio-project-access';
+
+const MAX_PROJECT_REQUEST_BYTES = 16_384;
 
 export const GET: RequestHandler = async (event) => {
 	try {
@@ -63,6 +66,8 @@ export const POST: RequestHandler = async (event) => {
 			{ status: 201, headers: { 'cache-control': 'no-store, max-age=0' } }
 		);
 	} catch (error) {
+		if (error instanceof RequestBodyError)
+			return problem('studio_project_invalid', 413, 'Request is too large');
 		if (error instanceof SyntaxError)
 			return problem('studio_project_invalid', 400, 'Request must be JSON');
 		if (error instanceof StudioProjectAccessError)
@@ -72,11 +77,8 @@ export const POST: RequestHandler = async (event) => {
 };
 
 async function optionalJsonObject(request: Request): Promise<Record<string, unknown>> {
-	const contentLength = Number(request.headers.get('content-length') ?? '0');
-	if (Number.isFinite(contentLength) && contentLength > 16_384) {
-		throw new StudioProjectAccessError('studio_project_invalid', 413, 'Request is too large');
-	}
-	const text = await request.text();
+	const bytes = await readBoundedBytes(request, MAX_PROJECT_REQUEST_BYTES);
+	const text = new TextDecoder().decode(bytes);
 	if (!text.trim()) return {};
 	const value = JSON.parse(text) as unknown;
 	if (!value || typeof value !== 'object' || Array.isArray(value)) {

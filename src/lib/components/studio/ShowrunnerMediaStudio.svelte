@@ -110,7 +110,7 @@
 </script>
 
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import { pushState } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import CompilationWorkspace from './CompilationWorkspace.svelte';
@@ -121,13 +121,68 @@
 	import HomeDashboard from './HomeDashboard.svelte';
 	import CommandPalette from './CommandPalette.svelte';
 	import ShowrunnerSettings from './ShowrunnerSettings.svelte';
+	import EnvironmentBadge from './auth/EnvironmentBadge.svelte';
+	import EnvironmentSwitcher from './auth/EnvironmentSwitcher.svelte';
+	import SignInPanel from './auth/SignInPanel.svelte';
+	import ShowrunnerBadge from './auth/ShowrunnerBadge.svelte';
+	import ShowrunnerPicker from './auth/ShowrunnerPicker.svelte';
+	import { envBadgeLabel } from './auth/environment';
+	import type { DeploymentStudioEnv, SelectedStudioEnv, SelectionView } from './auth/types';
 
 	interface Props {
 		initialStation?: ShowrunnerStation;
+		/** Resolved environment from the layout load (SSR value, no flash). */
+		studioEnv?: SelectedStudioEnv;
+		deploymentEnv?: DeploymentStudioEnv;
+		authenticated?: boolean;
+		userEmail?: string | null;
+		/** The server-owned selection (cookie), never an address. */
+		selection?: { did: string; slug: string; siteDid: string } | null;
 	}
 
 	const DEFAULT_STATION: ShowrunnerStation = 'home';
-	let { initialStation = DEFAULT_STATION }: Props = $props();
+	let {
+		initialStation = DEFAULT_STATION,
+		studioEnv = 'local',
+		deploymentEnv = studioEnv,
+		authenticated = studioEnv === 'local',
+		userEmail = null,
+		selection = null
+	}: Props = $props();
+
+	const remote = $derived(studioEnv !== 'local');
+	const envLabel = $derived(envBadgeLabel(studioEnv));
+	let selected = $state<SelectionView | null>(
+		untrack(() => (selection ? { ...selection, name: selection.slug } : null))
+	);
+	let switcherOpen = $state(false);
+	let pickerOpen = $state(false);
+	let pickerAutoOpened = false;
+
+	async function resolveSelectionName(): Promise<void> {
+		if (!selection || !remote) return;
+		try {
+			const response = await fetch('/api/showrunners', { headers: { accept: 'application/json' } });
+			if (!response.ok) return;
+			const body = (await response.json()) as {
+				showrunners?: Array<{ did: string; name: string }>;
+			};
+			const match = body.showrunners?.find((row) => row.did === selection.did);
+			if (match?.name) {
+				selected = { ...selection, name: match.name };
+			}
+		} catch {
+			// The slug remains the honest fallback; the picker refreshes the row.
+		}
+	}
+
+	/** Open the picker once when Command is first visited with no selection. */
+	function maybeAutoOpenPicker(station: ShowrunnerStation): void {
+		if (station !== 'command' || !remote || !authenticated) return;
+		if (selected || pickerAutoOpened) return;
+		pickerAutoOpened = true;
+		pickerOpen = true;
+	}
 
 	let currentStation = $state<ShowrunnerStation>(DEFAULT_STATION);
 	let paletteOpen = $state(false);
@@ -310,6 +365,7 @@
 		} else {
 			stationNotice = '';
 		}
+		maybeAutoOpenPicker(currentStation);
 		if (typeof window !== 'undefined') admittedUrl = unknownStation ? '' : window.location.search;
 	}
 
@@ -353,6 +409,7 @@
 		window.addEventListener('keydown', handleGlobalKeys);
 		healthAbort = new AbortController();
 		void probeHealth(healthAbort.signal);
+		void resolveSelectionName();
 	});
 
 	onDestroy(() => {
@@ -410,6 +467,7 @@
 		if (!admitStation(station)) return;
 		stationNotice = fallbackNotice;
 		currentStation = station;
+		maybeAutoOpenPicker(station);
 		if (typeof window === 'undefined') return;
 		const url = new URL(window.location.href);
 		if (station === DEFAULT_STATION) {
@@ -453,6 +511,13 @@
 					</div>
 				</div>
 			</a>
+			<EnvironmentBadge
+				{studioEnv}
+				{deploymentEnv}
+				{authenticated}
+				{userEmail}
+				onSwitch={() => (switcherOpen = true)}
+			/>
 		</div>
 
 		<!-- Master Station Switcher -->
@@ -482,6 +547,14 @@
 		>
 			<span>Search</span><kbd>⌘K</kbd>
 		</button>
+
+		{#if remote && authenticated}
+			<ShowrunnerBadge
+				name={selected?.name ?? null}
+				{envLabel}
+				onOpen={() => (pickerOpen = true)}
+			/>
+		{/if}
 
 		<!-- System State & Hardware Status — probed, never asserted -->
 		<div class="system-status-cluster" aria-live="polite" aria-atomic="true">
@@ -524,11 +597,21 @@
 				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
 			/>
 		{:else if currentStation === 'command'}
-			<ShowrunnerWorkspace
-				initialTab="submissions"
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
-				embedded={true}
-			/>
+			{#if !authenticated}
+				<SignInPanel {studioEnv} redirectTo="/?station=command" />
+			{:else}
+				{#if remote}
+					<p class="read-only-banner" role="status" data-testid="read-only-banner">
+						Release 1 is read-only — Showrunner writes are closed
+						(<code>write_path_not_open</code>). Reads use your signed-in session.
+					</p>
+				{/if}
+				<ShowrunnerWorkspace
+					initialTab="submissions"
+					onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+					embedded={true}
+				/>
+			{/if}
 		{:else if currentStation === 'compilation'}
 			<CompilationWorkspace
 				onDraftStateChange={(state) => (compilationDraftState = state)}
@@ -564,6 +647,32 @@
 			/>
 		{/if}
 	</main>
+
+	{#if remote}
+		<EnvironmentSwitcher
+			open={switcherOpen}
+			current={studioEnv === 'prod' ? 'prod' : 'dev'}
+			{deploymentEnv}
+			{authenticated}
+			onClose={() => (switcherOpen = false)}
+		/>
+	{/if}
+	<ShowrunnerPicker
+		open={pickerOpen}
+		{studioEnv}
+		{authenticated}
+		preselectedDid={selected?.did ?? null}
+		onClose={() => (pickerOpen = false)}
+		onSelected={(choice) => {
+			selected = choice;
+			pickerOpen = false;
+		}}
+		onSwitchEnvironment={() => {
+			pickerOpen = false;
+			switcherOpen = true;
+		}}
+		onSignedOut={() => window.location.assign('/api/auth/logout')}
+	/>
 </div>
 
 <style>
@@ -599,7 +708,21 @@
 	.brand-block {
 		display: flex;
 		align-items: center;
+		gap: 10px;
 		min-width: 0;
+	}
+
+	.read-only-banner {
+		margin: 0;
+		padding: 0.45rem 1rem;
+		background: var(--color-status-warn-soft);
+		border-bottom: 1px solid var(--color-status-warn-border);
+		color: var(--color-status-warn);
+		font-size: var(--text-xs);
+	}
+	.read-only-banner code {
+		font-family: var(--font-mono);
+		font-size: var(--text-2xs);
 	}
 
 	.brand-link {

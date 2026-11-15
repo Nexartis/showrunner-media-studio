@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import EnvironmentBadge from '../auth/EnvironmentBadge.svelte';
+	import type { DeploymentStudioEnv, SelectedStudioEnv } from '../auth/types';
 	import { projectKindLabel } from './studio-kind';
 
 	import type { StudioPersistenceMode } from '$lib/local';
@@ -12,10 +14,26 @@
 		saveState: 'loading' | 'saved' | 'saving' | 'error';
 		persistenceMode: StudioPersistenceMode;
 		openFocus: () => void;
+		studioEnv?: SelectedStudioEnv;
+		deploymentEnv?: DeploymentStudioEnv;
+		authenticated?: boolean;
+		userEmail?: string | null;
+		onSwitchEnvironment?: () => void;
 	}
 
-	let { embedded, projectName, projectKind, saveState, persistenceMode, openFocus }: Props =
-		$props();
+	let {
+		embedded,
+		projectName,
+		projectKind,
+		saveState,
+		persistenceMode,
+		openFocus,
+		studioEnv = 'local',
+		deploymentEnv = studioEnv,
+		authenticated = studioEnv === 'local',
+		userEmail = null,
+		onSwitchEnvironment
+	}: Props = $props();
 </script>
 
 {#if !embedded}
@@ -29,6 +47,13 @@
 			<strong>{projectName}</strong>
 		</div>
 		<div class="system-state">
+			<EnvironmentBadge
+				{studioEnv}
+				{deploymentEnv}
+				{authenticated}
+				{userEmail}
+				onSwitch={onSwitchEnvironment}
+			/>
 			<span
 				class="save-dot"
 				class:saving={saveState === 'saving'}

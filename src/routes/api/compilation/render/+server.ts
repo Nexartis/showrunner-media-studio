@@ -15,7 +15,10 @@ import { MediaStudioMcpError } from '../../../../../mcp/media-studio.ts';
 import { createNativeCompilationRenderPort } from '../../../../../mcp/native-compilation-render.ts';
 import type { MediaCompilationRenderPlan } from '$lib/media/compilation';
 import { parseMediaCompilationRenderPlan } from '$lib/media/compilation';
-import { resolveFinalizeRendererOptions } from '$lib/compilation/render-options';
+import {
+	resolveFinalizeRendererEnvironment,
+	resolveFinalizeRendererOptions
+} from '$lib/compilation/render-options';
 import { requireLocalControlPlane } from '../../local/_control-plane';
 
 const JSON_HEADERS = { 'content-type': 'application/json' } as const;
@@ -78,7 +81,6 @@ export const POST: RequestHandler = async (event) => {
 			return invalidPlan('The render plan is not valid JSON.');
 		}
 
-		const cwd = process.cwd();
 		const runtime = { ...env, ...(event.platform?.env ?? {}) } as Record<string, unknown>;
 
 		if (!isLocalRuntime(runtime)) {
@@ -107,13 +109,14 @@ export const POST: RequestHandler = async (event) => {
 
 		// The render font ships with this repo. Never a retired donor checkout:
 		// a cross-repo path silently changes the burned master's typography.
-		// The raster, frame rate, timeout, and font ladder come from the ONE
-		// resolver both finalize transports use, so the three paths cannot drift.
+		// The raster, frame rate, timeout, font ladder, and packaged-font digest
+		// check come from the ONE resolver all three transports use, so they
+		// cannot drift. The plan duration gives the render a proportional budget.
 		const rendererOptions = resolveFinalizeRendererOptions({
 			artifactRoot,
 			sourceRoots,
-			fontFile: resolve(cwd, 'static/fonts/inter-700-normal.ttf'),
-			fontFileFallback: resolve(cwd, 'static/fonts/inter-400-normal.ttf')
+			...resolveFinalizeRendererEnvironment(process.env, process.cwd()),
+			totalDurationSeconds: plan.totalDurationSeconds
 		});
 
 		const renderer = createNativeCompilationRenderPort(rendererOptions);

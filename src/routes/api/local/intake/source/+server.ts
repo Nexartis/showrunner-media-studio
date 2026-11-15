@@ -19,7 +19,10 @@ import {
 } from '$lib/server/intake/source-media-node';
 import {
 	classifiedFilesystemRefusal,
-	classifiedSourceMediaRefusal
+	classifiedSourceMediaRefusal,
+	MAX_LOCAL_JSON_BYTES,
+	RequestBodyError,
+	readBoundedJson
 } from '$lib/server/local-request-guard';
 import { isResponse, requireLocalControlPlane } from '../../_control-plane';
 import { createFixtureJob, parseFixtureSubmission } from '../../../generations/fixture-store';
@@ -37,7 +40,7 @@ export const POST: RequestHandler = async (event) => {
 	try {
 		const context = requireLocalControlPlane(event);
 		if (isResponse(context)) return context;
-		const body = await event.request.json();
+		const body = await readBoundedJson(event.request, MAX_LOCAL_JSON_BYTES);
 		if (!isRecord(body) || typeof body.sourcePath !== 'string') {
 			throw new Error('source_media_request_invalid');
 		}
@@ -138,6 +141,9 @@ export const POST: RequestHandler = async (event) => {
 			{ status: admitted.receipt.createdCount > 0 ? 201 : 200 }
 		);
 	} catch (error) {
+		if (error instanceof RequestBodyError) {
+			return apiError(error.errorClass, error.message, id, error.status);
+		}
 		if (error instanceof SyntaxError) {
 			return apiError('source_media_request_invalid', 'Source intake JSON is malformed.', id, 400);
 		}

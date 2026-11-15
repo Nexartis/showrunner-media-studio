@@ -14,6 +14,7 @@ import {
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
+import { finalizeTimeoutMs } from '../src/lib/compilation/render-options.ts';
 import {
 	MediaStudioMcpError,
 	type MediaCompilationRenderArtifact,
@@ -30,6 +31,18 @@ export interface NativeCompilationRenderOptions {
 	height?: number;
 	frameRate?: number;
 	timeoutMs?: number;
+}
+
+/**
+ * The wall-clock budget for one render. An explicit `timeoutMs` always wins;
+ * otherwise the budget tracks the plan so a shared long-lived port (MCP) gets a
+ * proportional timeout per plan instead of one fixed ceiling for every render.
+ */
+export function renderTimeoutMs(
+	options: Pick<NativeCompilationRenderOptions, 'timeoutMs'>,
+	plan: Pick<MediaCompilationRenderPlan, 'totalDurationSeconds'>
+): number {
+	return options.timeoutMs ?? finalizeTimeoutMs(plan.totalDurationSeconds);
 }
 
 function canonicalJson(value: unknown): string {
@@ -238,7 +251,6 @@ export function createNativeCompilationRenderPort(
 	if (!Number.isSafeInteger(frameRate) || frameRate < 1 || frameRate > 120) {
 		throw new Error('compilation_frame_rate_must_be_between_1_and_120');
 	}
-	const timeoutMs = options.timeoutMs ?? 3_600_000;
 	mkdirSync(artifactRoot, { recursive: true, mode: 0o700 });
 
 	return {
@@ -505,7 +517,7 @@ export function createNativeCompilationRenderPort(
 					'-y',
 					workOutput
 				);
-				await runFfmpeg(ffmpegPath, args, timeoutMs);
+				await runFfmpeg(ffmpegPath, args, renderTimeoutMs(options, plan));
 				const stats = statSync(workOutput);
 				if (!stats.isFile() || stats.size === 0) {
 					throw new MediaStudioMcpError(

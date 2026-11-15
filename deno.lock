@@ -32,7 +32,6 @@
         "npm:@nexartis/owner-preferences@1.0.1",
         "npm:@nexartis/receipts@1.1.0",
         "npm:@nexartis/ric-sdk@3.21.0",
-        "npm:@nexartis/sentinel-sdk@1.7.0",
         "npm:@nexartis/trust-contracts@1.0.0",
         "npm:@playwright/test@1.62.1",
         "npm:@sveltejs/adapter-cloudflare@7.2.9",

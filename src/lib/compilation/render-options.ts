@@ -2,6 +2,7 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+import { verifyPackagedBoldFont } from '../server/quality/packaged-fonts-node.ts';
 import type { NativeCompilationRenderOptions } from '../../../mcp/native-compilation-render.ts';
 
 /** The one frame rate for every operator-facing final wheel master. */
@@ -40,14 +41,17 @@ export function finalizeTimeoutMs(totalDurationSeconds: number): number {
 }
 
 /**
- * The ONE environment contract for finalize renderer inputs. HTTP finalize and
- * MCP finalize must read the exact same variable names with the exact same
- * defaults, or one compilationId can produce different bytes per transport:
+ * The ONE environment contract for finalize renderer inputs. HTTP finalize,
+ * `/render`, and MCP finalize must read the exact same variable names with the
+ * exact same defaults, or one compilationId can produce different bytes per
+ * transport:
  * - `MEDIA_STUDIO_FFMPEG_PATH` (default `ffmpeg`)
  * - `MEDIA_STUDIO_COMPILATION_FONT_FILE` (default `static/fonts/inter-700-normal.ttf`)
  *
- * The regular Inter face is the label fallback. Read env through this helper
- * on every transport rather than re-deriving the names locally.
+ * The regular Inter face is the label fallback. The DEFAULT packaged bold face
+ * is digest-verified here; an explicit override is honoured exactly as given.
+ * Read env through this helper on every transport rather than re-deriving the
+ * names locally.
  */
 export interface FinalizeRendererEnvironment {
 	ffmpegPath: string;
@@ -59,11 +63,20 @@ export function resolveFinalizeRendererEnvironment(
 	environment: Readonly<Record<string, string | undefined>>,
 	cwd: string
 ): FinalizeRendererEnvironment {
+	const configuredFont = environment.MEDIA_STUDIO_COMPILATION_FONT_FILE;
+	const packagedBoldFont = resolve(cwd, 'static/fonts/inter-700-normal.ttf');
+	// A tampered packaged bold face refuses identically on every transport; a
+	// missing one stays absent so the label ladder falls back to the regular
+	// face exactly as it did before. An explicit override is never re-pinned.
+	const fontFile =
+		configuredFont !== undefined
+			? configuredFont
+			: existsSync(packagedBoldFont)
+				? verifyPackagedBoldFont(packagedBoldFont)
+				: packagedBoldFont;
 	return {
 		ffmpegPath: environment.MEDIA_STUDIO_FFMPEG_PATH ?? 'ffmpeg',
-		fontFile:
-			environment.MEDIA_STUDIO_COMPILATION_FONT_FILE ??
-			resolve(cwd, 'static/fonts/inter-700-normal.ttf'),
+		fontFile,
 		fontFileFallback: resolve(cwd, 'static/fonts/inter-400-normal.ttf')
 	};
 }
@@ -76,8 +89,8 @@ export interface FinalizeRendererOptionInput {
 	fontFileFallback?: string;
 	/**
 	 * The parsed plan duration. Callers that hold the plan must pass it so the
-	 * timeout is proportional; a caller without a plan (a long-lived MCP port)
-	 * gets the hard ceiling, never the ten-minute floor.
+	 * timeout is proportional. When omitted, `timeoutMs` is omitted too and the
+	 * renderer derives it per plan inside `render()`.
 	 */
 	totalDurationSeconds?: number;
 }
@@ -94,9 +107,11 @@ export function resolveFinalizeRendererOptions(
 	const fontFile = [input.fontFile, input.fontFileFallback].find(
 		(candidate): candidate is string => candidate !== undefined && existsSync(candidate)
 	);
+	// With no plan duration the timeout is omitted, not pinned to the ceiling:
+	// a long-lived port then derives it per plan inside `render()`.
 	const timeoutMs =
 		input.totalDurationSeconds === undefined
-			? FINALIZE_RENDER_TIMEOUT_CEILING_MS
+			? undefined
 			: finalizeTimeoutMs(input.totalDurationSeconds);
 	return Object.freeze({
 		artifactRoot: input.artifactRoot,
@@ -106,6 +121,6 @@ export function resolveFinalizeRendererOptions(
 		width: FINALIZE_RENDER_DIMENSIONS.width,
 		height: FINALIZE_RENDER_DIMENSIONS.height,
 		frameRate: FINALIZE_RENDER_FRAME_RATE,
-		timeoutMs
+		...(timeoutMs !== undefined ? { timeoutMs } : {})
 	});
 }

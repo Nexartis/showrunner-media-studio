@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -13,7 +13,10 @@ import {
 	resolveFinalizeRendererEnvironment,
 	resolveFinalizeRendererOptions
 } from '../../src/lib/compilation/render-options';
-import { createNativeCompilationRenderPort } from '../../mcp/native-compilation-render.ts';
+import {
+	createNativeCompilationRenderPort,
+	renderTimeoutMs
+} from '../../mcp/native-compilation-render.ts';
 import type { MediaCompilationRenderPlan } from '../../mcp/media-studio.ts';
 
 const roots: string[] = [];
@@ -46,12 +49,17 @@ describe('finalize renderer options', () => {
 			sourceRoots: [root],
 			width: 1920,
 			height: 1080,
-			frameRate: 24,
-			timeoutMs: FINALIZE_RENDER_TIMEOUT_CEILING_MS
+			frameRate: 24
 		});
 		expect(Object.isFrozen(options)).toBe(true);
 		expect('ffmpegPath' in options).toBe(false);
 		expect('fontFile' in options).toBe(false);
+		// A long-lived port (MCP) gets its budget per plan inside render().
+		expect('timeoutMs' in options).toBe(false);
+		expect(renderTimeoutMs(options, { totalDurationSeconds: 2 })).toBe(
+			FINALIZE_RENDER_TIMEOUT_FLOOR_MS
+		);
+		expect(renderTimeoutMs(options, { totalDurationSeconds: 600 })).toBe(900_000);
 	});
 
 	it('bounds the timeout proportionally when the plan duration is known', () => {
@@ -155,7 +163,7 @@ describe('finalize renderer options', () => {
 		});
 	});
 
-	it('parity: the env helper matches the MCP env derivation exactly', () => {
+	it('parity: every transport reads env through the same helper', () => {
 		const root = scratch();
 		const bold = join(root, 'inter-700-normal.ttf');
 		writeFileSync(bold, 'bold');
@@ -164,17 +172,10 @@ describe('finalize renderer options', () => {
 			MEDIA_STUDIO_COMPILATION_FONT_FILE: bold
 		};
 
-		// HTTP finalize reads env through the shared helper.
+		// HTTP finalize, `/render`, and MCP all call this helper — the explicit
+		// override is honoured as given, even though it is not the packaged face.
 		const httpInputs = resolveFinalizeRendererEnvironment(environment, root);
-		// MCP finalize re-derives the same names/defaults locally; this is the
-		// expression `mcp/server.ts` passes today.
-		const mcpInputs = {
-			ffmpegPath: environment.MEDIA_STUDIO_FFMPEG_PATH ?? 'ffmpeg',
-			fontFile:
-				environment.MEDIA_STUDIO_COMPILATION_FONT_FILE ??
-				resolve(root, 'static/fonts/inter-700-normal.ttf'),
-			fontFileFallback: resolve(root, 'static/fonts/inter-400-normal.ttf')
-		};
+		const mcpInputs = resolveFinalizeRendererEnvironment(environment, root);
 
 		expect(httpInputs).toEqual(mcpInputs);
 		const httpOptions = resolveFinalizeRendererOptions({
@@ -204,6 +205,33 @@ describe('finalize renderer options', () => {
 			fontFile: resolve(root, 'static/fonts/inter-700-normal.ttf'),
 			fontFileFallback: resolve(root, 'static/fonts/inter-400-normal.ttf')
 		});
+	});
+
+	it('verifies the default packaged bold face to one shared path', () => {
+		const root = scratch();
+		const packaged = join(root, 'static/fonts');
+		mkdirSync(packaged, { recursive: true });
+		const bold = join(packaged, 'inter-700-normal.ttf');
+		copyFileSync(join(process.cwd(), 'static/fonts/inter-700-normal.ttf'), bold);
+
+		const environment = resolveFinalizeRendererEnvironment({}, root);
+
+		expect(environment.fontFile).toBe(realpathSync(bold));
+		expect(environment.fontFileFallback).toBe(resolve(root, 'static/fonts/inter-400-normal.ttf'));
+	});
+
+	it('refuses a tampered packaged bold face identically on every transport', () => {
+		const root = scratch();
+		const packaged = join(root, 'static/fonts');
+		mkdirSync(packaged, { recursive: true });
+		writeFileSync(join(packaged, 'inter-700-normal.ttf'), 'tampered');
+
+		// HTTP finalize, `/render`, and MCP all delegate to this helper, so the
+		// same swapped face refuses on each transport rather than silently
+		// changing the burned master's typography.
+		expect(() => resolveFinalizeRendererEnvironment({}, root)).toThrow(
+			/packaged_font_digest_mismatch/u
+		);
 	});
 });
 

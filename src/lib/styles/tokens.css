@@ -99,6 +99,13 @@
 	/* OCME portfolio accent (external identity, og/theme). */
 	--color-accent-portfolio: #ff582d;
 
+	/* Environment plane badge — PROD only. DEV uses --color-accent-interactive,
+	   LOCAL uses the muted text ladder. AA (>= 4.5:1) on the surface ladder and
+	   on the soft wash, which is this hue at 16% over --color-surface-bg. */
+	--color-env-prod: #fdba74;
+	--color-env-prod-soft: rgba(251, 146, 60, 0.16);
+	--color-env-prod-border: rgba(251, 146, 60, 0.45);
+
 	/* ── 7. Status role tokens ───────────────────────────────────────────── */
 	--color-status-ok: #34d399;
 	--color-status-ok-soft: rgba(16, 185, 129, 0.15);
@@ -123,6 +130,8 @@
 	--ease-standard: cubic-bezier(0.2, 0, 0, 1);
 
 	/* ── 10. Layering ────────────────────────────────────────────────────── */
+	/* The one modal scrim wash (dialog::backdrop). */
+	--color-surface-scrim: rgba(9, 9, 11, 0.72);
 	--z-base: 0;
 	--z-sticky: 10;
 	--z-drawer: 40;

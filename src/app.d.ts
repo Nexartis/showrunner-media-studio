@@ -26,6 +26,16 @@ declare global {
 				roles: string[];
 			} | null;
 			accessToken: string | null;
+			/**
+			 * Resolved deployment label (`local` | `feature` | `dev` | `prod`).
+			 * Optional in the type so unit fixtures that build a partial locals
+			 * object stay honest; the server handle always sets it.
+			 */
+			deploymentEnv?: 'local' | 'feature' | 'dev' | 'prod';
+			/** Resolved remote plane (`local` | `dev` | `prod`). */
+			studioEnv?: 'local' | 'dev' | 'prod';
+			/** How the request authenticated, when it did. */
+			authSource?: 'bearer' | 'session-cookie' | 'test';
 			tenantRef?: string;
 			platformServices?: {
 				showrunnerIdentityBinding?: ShowrunnerIdentityBindingResolver;
@@ -100,8 +110,10 @@ declare global {
 			VITE_BASE_URL?: string;
 			BASE_URL?: string;
 			SENTINEL_API_URL?: string;
+			SENTINEL_JWKS_URL?: string;
 			VITE_SENTINEL_API_URL?: string;
 			RIC_GATEWAY_URL?: string;
+			SHOWRUNNER_BASE_URL?: string;
 			KRAKEN_URL?: string;
 			KRAKEN_API_URL?: string;
 			KRAKEN_APP_ID?: string;

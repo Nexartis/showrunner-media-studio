@@ -13,10 +13,12 @@ import { spawnSync } from 'node:child_process';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { FINALIZE_RENDER_TIMEOUT_FLOOR_MS } from '../../src/lib/compilation/render-options';
 import type { MediaCompilationRenderPlan } from '../../mcp/media-studio.ts';
 import {
 	createNativeCompilationRenderPort,
-	loudnormFilter
+	loudnormFilter,
+	renderTimeoutMs
 } from '../../mcp/native-compilation-render.ts';
 
 const roots: string[] = [];
@@ -117,6 +119,24 @@ function singleSegmentPlan(root: string): MediaCompilationRenderPlan {
 
 afterEach(() => {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+describe('native renderer per-plan timeout', () => {
+	it('gives a long plan a longer timeout than a short plan when the port is shared', () => {
+		const sharedPortOptions = {};
+
+		expect(renderTimeoutMs(sharedPortOptions, { totalDurationSeconds: 2 })).toBe(
+			FINALIZE_RENDER_TIMEOUT_FLOOR_MS
+		);
+		expect(renderTimeoutMs(sharedPortOptions, { totalDurationSeconds: 600 })).toBe(900_000);
+		expect(renderTimeoutMs(sharedPortOptions, { totalDurationSeconds: 600 })).toBeGreaterThan(
+			renderTimeoutMs(sharedPortOptions, { totalDurationSeconds: 2 })
+		);
+	});
+
+	it('keeps an explicit timeout ahead of the plan-derived one', () => {
+		expect(renderTimeoutMs({ timeoutMs: 30_000 }, { totalDurationSeconds: 600 })).toBe(30_000);
+	});
 });
 
 describe.skipIf(!ffmpegAvailable)('native MCP compilation renderer', () => {

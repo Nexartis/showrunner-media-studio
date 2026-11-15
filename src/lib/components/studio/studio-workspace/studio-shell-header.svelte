@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import EnvironmentBadge from '../auth/EnvironmentBadge.svelte';
+	import type { DeploymentStudioEnv, SelectedStudioEnv } from '../auth/types';
 	import { projectKindLabel } from './studio-kind';
 
 	interface Props {
@@ -16,6 +18,11 @@
 		shareWorkspace: () => void;
 		retryCollaboration: () => void;
 		openConsole: () => void;
+		studioEnv?: SelectedStudioEnv;
+		deploymentEnv?: DeploymentStudioEnv;
+		authenticated?: boolean;
+		userEmail?: string | null;
+		onSwitch?: () => void;
 	}
 
 	let {
@@ -30,7 +37,12 @@
 		collaborationActionLabel,
 		shareWorkspace,
 		retryCollaboration,
-		openConsole
+		openConsole,
+		studioEnv = 'local',
+		deploymentEnv = studioEnv,
+		authenticated = studioEnv === 'local',
+		userEmail = null,
+		onSwitch
 	}: Props = $props();
 </script>
 
@@ -41,6 +53,7 @@
 			<strong>Showrunner Media Studio</strong>
 		</a>
 		<div class="focus-actions">
+			<EnvironmentBadge {studioEnv} {deploymentEnv} {authenticated} {userEmail} {onSwitch} />
 			<a class="review-queue-link" href={resolve('/review')}>Review queue</a>
 			<span class="save-state" class:error={saveState === 'error'}>
 				{saveState === 'saved'

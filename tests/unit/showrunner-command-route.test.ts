@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { POST as switchEnv } from '../../src/routes/api/studio-env/+server';
+import {
+	DELETE as deleteCommand,
+	GET as getCommand,
+	PATCH as patchCommand,
+	POST as postCommand,
+	PUT as putCommand
+} from '../../src/routes/api/showrunner/command/+server';
+import { serializeSelection } from '../../src/lib/server/showrunner-selection';
+
+const selection = {
+	did: 'did:webvh:showrunner:gold-hour',
+	slug: 'gold-hour',
+	siteDid: 'did:webvh:site:gold-hour'
+};
+
+const bindingPayload = {
+	ok: true,
+	schemaVersion: 'showrunner-session-binding/1',
+	authenticated: true,
+	actorId: 'actor-1',
+	sub: 'sub-1',
+	email: 'actor@example.com',
+	did: selection.did,
+	siteDid: selection.siteDid,
+	role: 'member',
+	membershipStatus: 'active',
+	ownerFallback: false,
+	resolvedAt: '2026-11-14T00:00:00.000Z',
+	source: 'sentinel-validate'
+};
+
+const content = {
+	did: 'did:webvh:content:gold-hour',
+	title: 'Gold Hour',
+	creatorName: 'Blake Brody',
+	creatorEmail: 'blake@example.com',
+	creatorDid: 'did:webvh:creator:blake',
+	durationSeconds: 145,
+	genre: 'music_video',
+	mediaIds: JSON.stringify(['did:webvh:media:gold-hour']),
+	createdAt: '2026-11-12T20:00:00.000Z'
+};
+
+function jsonResponse(body: unknown, status = 200): Response {
+	return new Response(JSON.stringify(body), {
+		status,
+		headers: { 'content-type': 'application/json' }
+	});
+}
+
+afterEach(() => {
+	delete process.env.SHOWRUNNER_BASE_URL;
+	delete process.env.SHOWRUNNER_COOKIE_HEADER;
+	delete process.env.SHOWRUNNER_STORAGE_STATE;
+	vi.unstubAllGlobals();
+});
+
+interface CookieOp {
+	type: 'set' | 'delete';
+	name: string;
+	value?: string;
+	path?: string;
+}
+
+function cookieJar(ops: CookieOp[], cookieValue: string | null = null) {
+	return {
+		get: (name: string) => (name === 'studio_showrunner_v1' ? cookieValue : null),
+		set: (name: string, value: string) => ops.push({ type: 'set', name, value }),
+		delete: (name: string, options?: { path?: string }) =>
+			ops.push({ type: 'delete', name, path: options?.path })
+	};
+}
+
+function localEvent(url = 'http://localhost/api/showrunner/command') {
+	const request = new Request(url);
+	return {
+		request,
+		url: new URL(request.url),
+		platform: { env: { MEDIA_STUDIO_RUNTIME: 'local', ENVIRONMENT: 'local' } },
+		locals: {
+			requestId: 'req-local',
+			user: {
+				isAuthenticated: true,
+				id: 'local-sidecar-operator',
+				email: 'local-operator@localhost.invalid',
+				roles: ['owner']
+			},
+			tenantRef: 'local-musicvideoshow',
+			authSource: 'test',
+			deploymentEnv: 'local',
+			studioEnv: 'local',
+			platformServices: { localControlPlane: {} }
+		},
+		cookies: cookieJar([]),
+		fetch: undefined
+	} as never;
+}
+
+function cloudEvent(overrides: {
+	authSource?: 'bearer' | 'session-cookie' | 'test';
+	accessToken?: string | null;
+	deploymentEnv?: 'local' | 'feature' | 'dev' | 'prod';
+	studioEnv?: 'local' | 'dev' | 'prod';
+	cookie?: string | null;
+	fetch?: typeof fetch;
+}) {
+	const request = new Request('https://studio.example/api/showrunner/command');
+	return {
+		request,
+		url: new URL(request.url),
+		platform: { env: { MEDIA_STUDIO_RUNTIME: 'cloudflare', ENVIRONMENT: 'dev' } },
+		locals: {
+			requestId: 'req-cloud',
+			deploymentEnv: overrides.deploymentEnv ?? 'dev',
+			studioEnv: overrides.studioEnv ?? 'dev',
+			authSource: overrides.authSource ?? 'bearer',
+			accessToken: overrides.accessToken === undefined ? 'token' : overrides.accessToken,
+			user: { isAuthenticated: true, id: 'actor-1', email: 'actor@example.com', roles: [] }
+		},
+		cookies: cookieJar([], overrides.cookie ?? null),
+		fetch: overrides.fetch
+	} as never;
+}
+
+function liveFetch(binding: unknown): typeof fetch {
+	return vi.fn(async (input: RequestInfo | URL) => {
+		const url = String(input);
+		if (url.endsWith('/api/session-binding')) return jsonResponse(binding);
+		if (url.includes('/api/showrunner/content/list')) {
+			return jsonResponse({ success: true, data: [content] });
+		}
+		if (url.includes('/api/showrunner/assignments')) {
+			return jsonResponse({ success: true, data: [] });
+		}
+		return new Response('not found', { status: 404 });
+	}) as unknown as typeof fetch;
+}
+
+describe('GET /api/showrunner/command', () => {
+	it('keeps the loopback control-plane gate in local', async () => {
+		const response = await getCommand(localEvent('https://studio.example/api/showrunner/command'));
+		expect(response.status).toBe(503);
+		expect(await response.json()).toMatchObject({ ok: false, error: 'local_sqlite_unavailable' });
+	});
+
+	it('returns an honest preview when local has no resolved Showrunner URL', async () => {
+		const response = await getCommand(localEvent());
+		expect(response.status).toBe(200);
+		const body = await response.json();
+		expect(body).toMatchObject({
+			ok: false,
+			live: false,
+			source: 'preview',
+			code: 'showrunner_unresolved'
+		});
+	});
+
+	it('requires a bearer in cloud', async () => {
+		const response = await getCommand(
+			cloudEvent({ authSource: 'session-cookie', accessToken: null })
+		);
+		expect(response.status).toBe(401);
+		expect(await response.json()).toMatchObject({ ok: false, error: 'authentication_required' });
+	});
+
+	it('refuses a cross-environment data-plane read', async () => {
+		const response = await getCommand(cloudEvent({ deploymentEnv: 'dev', studioEnv: 'prod' }));
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			ok: false,
+			error: 'cross_env_dataplane_refused'
+		});
+	});
+
+	it('requires a selection', async () => {
+		const response = await getCommand(cloudEvent({}));
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({ ok: false, error: 'showrunner_unselected' });
+	});
+
+	it('refuses a selection that does not match the binding', async () => {
+		const other = { ...bindingPayload, did: 'did:webvh:showrunner:other' };
+		const response = await getCommand(
+			cloudEvent({ cookie: serializeSelection(selection), fetch: liveFetch(other) })
+		);
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			ok: false,
+			error: 'selection_binding_mismatch'
+		});
+	});
+
+	it('refuses a matching selection with no membership', async () => {
+		const none = {
+			...bindingPayload,
+			membershipStatus: 'none',
+			role: null,
+			ownerFallback: false
+		};
+		const response = await getCommand(
+			cloudEvent({ cookie: serializeSelection(selection), fetch: liveFetch(none) })
+		);
+		expect(response.status).toBe(403);
+		expect(await response.json()).toMatchObject({ ok: false, error: 'membership_denied' });
+	});
+
+	it('reads live with the bearer after the selection matches', async () => {
+		const response = await getCommand(
+			cloudEvent({
+				cookie: serializeSelection(selection),
+				fetch: liveFetch(bindingPayload)
+			})
+		);
+		expect(response.status).toBe(200);
+		expect(response.headers.get('cache-control')).toBe('no-store');
+		const body = await response.json();
+		expect(body).toMatchObject({ ok: true, live: true, source: 'live', transport: 'bearer' });
+		expect(body.items[0]).toMatchObject({ contentDid: content.did, title: 'Gold Hour' });
+	});
+
+	it.each([
+		['POST', postCommand],
+		['PUT', putCommand],
+		['PATCH', patchCommand],
+		['DELETE', deleteCommand]
+	] as const)('closes the %s write path with a classified reason', async (_method, handler) => {
+		const response = await handler(cloudEvent({}));
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			ok: false,
+			error: 'write_path_not_open',
+			reason: 'release_1_read_only'
+		});
+	});
+});
+
+function envEvent(options: {
+	env?: string;
+	rawBody?: string;
+	deploymentEnv?: 'local' | 'feature' | 'dev' | 'prod';
+	origin?: string;
+	cookieOps?: CookieOp[];
+}) {
+	const body = options.rawBody ?? JSON.stringify({ env: options.env ?? 'dev' });
+	const headers: Record<string, string> = { 'content-type': 'application/json' };
+	if (options.origin) headers.origin = options.origin;
+	const request = new Request('https://studio.example/api/studio-env', {
+		method: 'POST',
+		headers,
+		body
+	});
+	const ops = options.cookieOps ?? [];
+	return {
+		request,
+		url: new URL(request.url),
+		platform: { env: { MEDIA_STUDIO_RUNTIME: 'cloudflare', ENVIRONMENT: 'dev' } },
+		locals: {
+			requestId: 'req-env',
+			deploymentEnv: options.deploymentEnv ?? 'dev',
+			studioEnv: 'dev',
+			user: { isAuthenticated: true, id: 'actor-1', email: 'actor@example.com', roles: [] }
+		},
+		cookies: cookieJar(ops),
+		fetch: undefined
+	} as never;
+}
+
+describe('POST /api/studio-env', () => {
+	it('refuses an unknown environment with no cookie change', async () => {
+		const ops: CookieOp[] = [];
+		const response = await switchEnv(envEvent({ env: 'staging', cookieOps: ops }));
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({ ok: false, error: 'env_unknown' });
+		expect(ops).toEqual([]);
+	});
+
+	it('refuses a feature deployment selecting prod without a cookie change', async () => {
+		const ops: CookieOp[] = [];
+		const response = await switchEnv(
+			envEvent({ env: 'prod', deploymentEnv: 'feature', cookieOps: ops })
+		);
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({ ok: false, error: 'env_unsupported' });
+		expect(ops).toEqual([]);
+	});
+
+	it('refuses a local deployment', async () => {
+		const ops: CookieOp[] = [];
+		const response = await switchEnv(
+			envEvent({ env: 'prod', deploymentEnv: 'local', cookieOps: ops })
+		);
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({ ok: false, error: 'env_unsupported' });
+		expect(ops).toEqual([]);
+	});
+
+	it('refuses a cross-origin switch before any cookie change', async () => {
+		const ops: CookieOp[] = [];
+		const response = await switchEnv(
+			envEvent({ env: 'prod', origin: 'https://evil.example', cookieOps: ops })
+		);
+		expect(response.status).toBe(403);
+		expect(await response.json()).toMatchObject({ ok: false, error: 'origin_mismatch' });
+		expect(ops).toEqual([]);
+	});
+
+	it('clears auth, selection, and env-scoped state before setting studio_env_v1', async () => {
+		const ops: CookieOp[] = [];
+		const response = await switchEnv(envEvent({ env: 'prod', cookieOps: ops }));
+		expect(response.status).toBe(200);
+		expect(response.headers.get('cache-control')).toBe('no-store');
+		expect(await response.json()).toEqual({ ok: true, env: 'prod' });
+
+		const last = ops.at(-1);
+		expect(last).toEqual({ type: 'set', name: 'studio_env_v1', value: 'prod' });
+		expect(ops.every((op, index) => index === ops.length - 1 || op.type === 'delete')).toBe(true);
+
+		const deleted = new Set(ops.filter((op) => op.type === 'delete').map((op) => op.name));
+		expect(deleted).toContain('access_token');
+		expect(deleted).toContain('refresh_token');
+		expect(deleted).toContain('studio_showrunner_v1');
+	});
+
+	it('refuses malformed JSON without a cookie change', async () => {
+		const ops: CookieOp[] = [];
+		const response = await switchEnv(envEvent({ rawBody: '{not json', cookieOps: ops }));
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({ ok: false, error: 'env_request_invalid' });
+		expect(ops).toEqual([]);
+	});
+});

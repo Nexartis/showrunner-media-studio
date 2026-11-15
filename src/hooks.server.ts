@@ -6,12 +6,20 @@ import { isLocalRuntime } from '$lib/config/runtime';
 import { getLocalControlPlaneStore } from '$lib/server/local-sqlite/host';
 import { logger } from '$lib/server/logger';
 import {
+	STUDIO_ENV_COOKIE,
+	isStudioEnvError,
+	resolveDeploymentEnv,
+	resolveRemotePlane,
+	resolveSelectedEnv,
+	type RemotePlane,
+	type StudioEnv
+} from '$lib/server/studio-env';
+import {
 	createCloudPlatformServices,
 	platformGatewayConfiguration
 } from '$lib/server/platform-service-adapters';
 import { D1CloudReviewControlPlane } from '$lib/server/generation/cloud-review';
 
-const sentinelHandle = createAuthHandle();
 const mutating = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 /**
  * VS Code webview origins are `vscode-webview://<uuid>` (one per webview, not
@@ -160,21 +168,69 @@ export function validLocalRequest(
 	return fetchSite === 'same-origin' && VSCODE_WEBVIEW_ORIGIN.test(exactOrigin);
 }
 
+function studioEnvRefusal(error: unknown): Response {
+	const code = isStudioEnvError(error) ? error.code : 'env_unsupported';
+	return new Response(
+		JSON.stringify({
+			error: code,
+			message: error instanceof Error ? error.message : String(error)
+		}),
+		{ status: 500, headers: { 'content-type': 'application/json' } }
+	);
+}
+
+function resolveBaseUrl(event: Parameters<Handle>[0]['event'], env: Record<string, unknown>): string {
+	const configured =
+		(typeof env.VITE_BASE_URL === 'string' && env.VITE_BASE_URL.trim()) ||
+		(typeof env.BASE_URL === 'string' && env.BASE_URL.trim());
+	return configured || event.url.origin;
+}
+
 export const handle: Handle = async ({ event, resolve }) => {
 	event.locals.requestId = event.request.headers.get('x-request-id') ?? crypto.randomUUID();
-	const env = { ...(dev ? privateEnv : {}), ...(event.platform?.env ?? {}) } as Record<
-		string,
-		unknown
-	>;
+	// In the Vite dev server the per-process env is the deployment's own env;
+	// it must win so three planes can run side by side. A built Worker is
+	// `dev === false` and reads only its platform bindings.
+	const platformEnv = (event.platform?.env ?? {}) as Record<string, unknown>;
+	const env = (dev ? { ...platformEnv, ...privateEnv } : platformEnv) as Record<string, unknown>;
+	// The local bypass predicate is EXACT: both flags must say local. Never
+	// widen it — a cloud runtime that claims `ENVIRONMENT=local` is a
+	// configuration error and refuses below.
 	const local = isLocalRuntime(env);
 
 	if (local && !validLocalRequest(event, env))
 		return new Response('Local sidecar requests must stay on loopback and same-origin.', {
 			status: 403
 		});
+
+	let deploymentEnv: StudioEnv;
+	let studioEnv: ReturnType<typeof resolveSelectedEnv>;
+	try {
+		deploymentEnv = resolveDeploymentEnv(env);
+		try {
+			studioEnv = resolveSelectedEnv(event.cookies.get(STUDIO_ENV_COOKIE), deploymentEnv);
+		} catch (error) {
+			if (isStudioEnvError(error) && error.code === 'env_unknown') {
+				// A client-controlled cookie can be junk. Clear it and use the
+				// deployment's own plane; never fetch an unknown plane.
+				event.cookies.delete(STUDIO_ENV_COOKIE, { path: '/' });
+				studioEnv = resolveSelectedEnv(null, deploymentEnv);
+			} else {
+				throw error;
+			}
+		}
+	} catch (error) {
+		return studioEnvRefusal(error);
+	}
+
+	event.locals.deploymentEnv = deploymentEnv;
+	event.locals.studioEnv = studioEnv;
+
 	if (local) {
 		event.locals.user = localOperator;
 		event.locals.accessToken = null;
+		// Local is the synthetic operator path — no Sentinel call, ever.
+		event.locals.authSource = 'test';
 		event.locals.tenantRef =
 			typeof env.MEDIA_STUDIO_TENANT_REF === 'string'
 				? env.MEDIA_STUDIO_TENANT_REF
@@ -199,7 +255,25 @@ export const handle: Handle = async ({ event, resolve }) => {
 	}
 
 	const start = Date.now();
-	const response = local ? await resolve(event) : await sentinelHandle({ event, resolve });
+	let response: Response;
+	if (local) {
+		response = await resolve(event);
+	} else {
+		let plane: RemotePlane;
+		try {
+			plane = resolveRemotePlane(studioEnv, deploymentEnv, env);
+		} catch (error) {
+			return studioEnvRefusal(error);
+		}
+		// Construct the auth handle PER REQUEST with the selected plane's explicit
+		// hosts. No module singleton, and platform.env is never mutated.
+		const authHandle = createAuthHandle({
+			apiUrl: plane.sentinelApiUrl,
+			jwksUrl: plane.sentinelJwksUrl,
+			baseUrl: resolveBaseUrl(event, env)
+		});
+		response = await authHandle({ event, resolve });
+	}
 	response.headers.set('x-request-id', event.locals.requestId);
 	logger.info('request.complete', {
 		requestId: event.locals.requestId,
