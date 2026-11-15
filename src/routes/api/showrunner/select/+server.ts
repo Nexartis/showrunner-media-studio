@@ -10,12 +10,19 @@ import {
 	bindingProvenance,
 	crossEnvDataplaneRefusal,
 	fetchShowrunnerBinding,
+	fetchShowrunnerCatalog,
 	planeOrigins,
 	resolvePlaneForLocals,
 	runtimeEnvForEvent
 } from '$lib/server/showrunner-binding';
 import {
-	resolveSelection,
+	fetchShowrunnerDirectory,
+	mergeShowrunnerDirectory,
+	resolveShowrunnerSite
+} from '$lib/server/showrunner-directory';
+import {
+	clearLegacySelection,
+	isShowrunnerDid,
 	SELECTION_COOKIE_OPTIONS,
 	selectionMatchesBinding,
 	serializeSelection,
@@ -27,6 +34,7 @@ import type { RemotePlane } from '$lib/server/studio-env';
 
 const MAX_SELECT_BODY_BYTES = 2048;
 const NO_STORE = { 'cache-control': 'no-store' } as const;
+const ADDRESS_KEYS = new Set(['siteOrigin', 'origin', 'url']);
 
 function failure(
 	errorClass: string,
@@ -47,20 +55,24 @@ function boundedString(value: unknown): string {
 /**
  * POST /api/showrunner/select
  *
- * Body: `{ did, slug, siteDid }`. The selection is an operator choice, never an
- * address: the server re-reads the tenant binding for the resolved plane and
- * refuses unless the named Showrunner is exactly the bound one. The client's
- * `siteDid` is never trusted for routing — it is only compared.
+ * Body: `{ did, siteSlug? }`. The selection is an operator choice, never an
+ * address: the server re-reads the gateway directory for the resolved plane,
+ * derives and validates the chosen site's origin, and probes the tenant binding
+ * at that origin. A supplied address in the body is refused; the client's
+ * `siteSlug` is honoured only when it belongs to this Showrunner.
  *
  * Refusals:
  *   - `authentication_required` (401) — no bearer;
  *   - `cross_env_dataplane_refused` (409) — a dev deployment on the prod plane;
- *   - `showrunner_selection_invalid` (400) — malformed identifiers;
- *   - `selection_binding_mismatch` (409) — not the bound Showrunner;
+ *   - `showrunner_selection_invalid` (400) — malformed identifiers/address;
+ *   - `showrunner_unresolved` (409) — not an active Showrunner in this env;
+ *   - `site_address_missing` / `site_address_invalid` (409) — no usable site;
+ *   - `selection_binding_mismatch` (409) — the probe answers for another site;
  *   - `membership_denied` (403) — bound, but the caller is not a member.
  */
 export const POST: RequestHandler = async (event) => {
 	const runtime = runtimeEnvForEvent(event);
+
 	if (isLocalRuntime(runtime)) {
 		return failure(
 			'showrunner_binding_unavailable',
@@ -78,8 +90,7 @@ export const POST: RequestHandler = async (event) => {
 	// cookie with the same JWKS it uses for a bearer token. `test` never reaches
 	// these routes outside the local synthetic path.
 	const verifiedSession =
-		event.locals.authSource === 'bearer' ||
-		event.locals.authSource === 'session-cookie';
+		event.locals.authSource === 'bearer' || event.locals.authSource === 'session-cookie';
 	if (!verifiedSession || !accessToken) {
 		return failure(
 			'authentication_required',
@@ -106,6 +117,8 @@ export const POST: RequestHandler = async (event) => {
 		);
 	}
 
+	clearLegacySelection(event.cookies);
+
 	let body: unknown;
 	try {
 		body = await readBoundedJson(event.request, MAX_SELECT_BODY_BYTES);
@@ -113,35 +126,79 @@ export const POST: RequestHandler = async (event) => {
 		return failure(
 			'showrunner_selection_invalid',
 			400,
-			'Provide {"did","slug","siteDid"} as JSON.'
+			'Provide {"did","siteSlug"} as JSON.'
 		);
 	}
 	if (!body || typeof body !== 'object' || Array.isArray(body)) {
 		return failure('showrunner_selection_invalid', 400, 'The selection body must be an object.');
 	}
 	const record = body as Record<string, unknown>;
-	const candidate = {
-		did: boundedString(record.did),
-		slug: boundedString(record.slug),
-		siteDid: boundedString(record.siteDid)
-	};
+	for (const key of ADDRESS_KEYS) {
+		if (key in record) {
+			return failure(
+				'showrunner_selection_invalid',
+				400,
+				'The selection body must not carry a site address.'
+			);
+		}
+	}
+	const did = boundedString(record.did);
+	if (!isShowrunnerDid(did)) {
+		return failure('showrunner_selection_invalid', 400, 'The selection did must be a DID.');
+	}
+	const requestedSiteSlug = boundedString(record.siteSlug);
 
-	let selection: ShowrunnerSelection;
-	try {
-		const serialized = serializeSelection(candidate);
-		const parsed = resolveSelection(serialized);
-		if (!parsed) throw new ShowrunnerSelectionError('showrunner_selection_invalid', 'Empty selection.');
-		selection = parsed;
-	} catch (error) {
-		if (!(error instanceof ShowrunnerSelectionError)) throw error;
-		return failure('showrunner_selection_invalid', 400, error.message);
+	const allowedOrigins = planeOrigins(plane);
+	const fetchFn = event.fetch ?? fetch;
+	const [directoryResult, catalogResult] = await Promise.all([
+		fetchShowrunnerDirectory({
+			baseUrl: plane.ricGatewayUrl,
+			accessToken,
+			fetchFn,
+			allowedOrigins
+		}),
+		fetchShowrunnerCatalog({
+			baseUrl: plane.ricGatewayUrl,
+			accessToken,
+			fetchFn,
+			allowedOrigins
+		})
+	]);
+	if (!directoryResult.ok) {
+		logger.warn('showrunner_directory_failed', {
+			class: directoryResult.class,
+			status: directoryResult.status
+		});
+		return failure(directoryResult.class, directoryResult.status, directoryResult.message);
+	}
+	if (!catalogResult.ok) {
+		logger.warn('showrunner_catalog_failed', {
+			class: catalogResult.class,
+			status: catalogResult.status
+		});
+		return failure(catalogResult.class, catalogResult.status, catalogResult.message);
+	}
+
+	const merged = mergeShowrunnerDirectory(directoryResult.rows, catalogResult.rows);
+	const entry = merged.showrunners.find((row) => row.did === did);
+	if (!entry) {
+		return failure(
+			'showrunner_unresolved',
+			409,
+			'The selected Showrunner is not in this environment directory.'
+		);
+	}
+
+	const site = resolveShowrunnerSite(entry, requestedSiteSlug);
+	if (!site.ok) {
+		return failure(site.class, 409, site.message);
 	}
 
 	const binding = await fetchShowrunnerBinding({
-		baseUrl: plane.showrunnerBaseUrl,
+		baseUrl: site.site.siteOrigin,
 		accessToken,
-		fetchFn: event.fetch ?? fetch,
-		allowedOrigins: planeOrigins(plane)
+		fetchFn,
+		allowedOrigins: [site.site.siteOrigin]
 	});
 	if (!binding.ok) {
 		logger.warn('showrunner_selection_binding_failed', {
@@ -160,7 +217,26 @@ export const POST: RequestHandler = async (event) => {
 		);
 	}
 
-	if (!selectionMatchesBinding(selection, binding.binding)) {
+	let selection: ShowrunnerSelection;
+	try {
+		selection = {
+			did: entry.did,
+			slug: entry.slug
+		};
+		serializeSelection(selection);
+	} catch (error) {
+		if (!(error instanceof ShowrunnerSelectionError)) throw error;
+		return failure('showrunner_selection_invalid', 400, error.message);
+	}
+
+	if (binding.binding.siteDid !== site.site.siteDid) {
+		return failure(
+			'selection_binding_mismatch',
+			409,
+			'The live binding answered for a different site than the one selected.'
+		);
+	}
+	if (!selectionMatchesBinding(selection, binding.binding, site.site.siteDid)) {
 		return failure(
 			'selection_binding_mismatch',
 			409,
@@ -185,7 +261,16 @@ export const POST: RequestHandler = async (event) => {
 	});
 
 	return json(
-		{ ok: true, selection, binding: binding.binding },
+		{
+			ok: true,
+			selection,
+			site: {
+				siteDid: site.site.siteDid,
+				siteSlug: site.site.siteSlug,
+				siteOrigin: site.site.siteOrigin
+			},
+			binding: binding.binding
+		},
 		{ headers: NO_STORE }
 	);
 };

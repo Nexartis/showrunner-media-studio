@@ -14,6 +14,13 @@ import {
 	runtimeEnvForEvent
 } from '$lib/server/showrunner-binding';
 import {
+	directoryEntryFromSites,
+	fetchShowrunnerDirectory,
+	resolveShowrunnerSite
+} from '$lib/server/showrunner-directory';
+import {
+	clearLegacySelection,
+	clearSelection,
 	resolveSelection,
 	selectionMatchesBinding,
 	STUDIO_SHOWRUNNER_COOKIE,
@@ -56,9 +63,9 @@ function writeClosed(): Response {
  * GET /api/showrunner/command
  *
  * Local keeps the loopback control-plane gate and the labelled preview/live
- * relay. Cloud requires the caller's bearer and a selection that matches the
- * live tenant binding; reads use the resolved plane's Showrunner base URL and
- * never fall back to a cookie.
+ * relay. Cloud requires the caller's bearer and a selection; the site is
+ * re-resolved from the gateway directory and the probe/live reads use that
+ * validated origin. Cloud never falls back to `SHOWRUNNER_BASE_URL`.
  */
 export const GET: RequestHandler = async (event) => {
 	const runtime = runtimeEnvForEvent(event);
@@ -102,8 +109,7 @@ export const GET: RequestHandler = async (event) => {
 	// cookie with the same JWKS it uses for a bearer token. `test` never reaches
 	// these routes outside the local synthetic path.
 	const verifiedSession =
-		event.locals.authSource === 'bearer' ||
-		event.locals.authSource === 'session-cookie';
+		event.locals.authSource === 'bearer' || event.locals.authSource === 'session-cookie';
 	if (!verifiedSession || !accessToken) {
 		return failure(
 			'authentication_required',
@@ -130,13 +136,15 @@ export const GET: RequestHandler = async (event) => {
 		);
 	}
 
+	clearLegacySelection(event.cookies);
+
 	let selection: ShowrunnerSelection | null;
 	try {
 		selection = resolveSelection(event.cookies.get(STUDIO_SHOWRUNNER_COOKIE));
 	} catch (error) {
-		event.cookies.delete(STUDIO_SHOWRUNNER_COOKIE, { path: '/' });
+		clearSelection(event.cookies);
 		if (!(error instanceof ShowrunnerSelectionError)) throw error;
-		selection = null;
+		return failure('showrunner_selection_invalid', 400, error.message);
 	}
 	if (!selection) {
 		return failure(
@@ -146,11 +154,39 @@ export const GET: RequestHandler = async (event) => {
 		);
 	}
 
-	const binding = await fetchShowrunnerBinding({
-		baseUrl: plane.showrunnerBaseUrl,
+	const allowedOrigins = planeOrigins(plane);
+	const fetchFn = event.fetch ?? fetch;
+	const directory = await fetchShowrunnerDirectory({
+		baseUrl: plane.ricGatewayUrl,
 		accessToken,
-		fetchFn: event.fetch ?? fetch,
-		allowedOrigins: planeOrigins(plane)
+		fetchFn,
+		allowedOrigins
+	});
+	if (!directory.ok) {
+		logger.warn('showrunner_directory_failed', {
+			class: directory.class,
+			status: directory.status
+		});
+		return failure(directory.class, directory.status, directory.message);
+	}
+	const entry = directoryEntryFromSites(directory.rows, selection.did);
+	if (!entry) {
+		return failure(
+			'showrunner_unresolved',
+			409,
+			'The selected Showrunner is not in this environment directory.'
+		);
+	}
+	const site = resolveShowrunnerSite(entry, event.url.searchParams.get('siteSlug'));
+	if (!site.ok) {
+		return failure(site.class, 409, site.message);
+	}
+
+	const binding = await fetchShowrunnerBinding({
+		baseUrl: site.site.siteOrigin,
+		accessToken,
+		fetchFn,
+		allowedOrigins: [site.site.siteOrigin]
 	});
 	if (!binding.ok) {
 		logger.warn('showrunner_command_binding_failed', {
@@ -169,7 +205,7 @@ export const GET: RequestHandler = async (event) => {
 		);
 	}
 
-	if (!selectionMatchesBinding(selection, binding.binding)) {
+	if (!selectionMatchesBinding(selection, binding.binding, site.site.siteDid)) {
 		return failure(
 			'selection_binding_mismatch',
 			409,
@@ -187,9 +223,9 @@ export const GET: RequestHandler = async (event) => {
 	try {
 		const result = await fetchLiveShowrunnerCommand({
 			mode: 'cloud',
-			baseUrl: plane.showrunnerBaseUrl,
+			baseUrl: site.site.siteOrigin,
 			accessToken,
-			fetchFn: event.fetch ?? fetch
+			fetchFn
 		});
 		return json(
 			{ ok: result.source === 'live', live: result.source === 'live', ...result },

@@ -126,8 +126,14 @@
 	import SignInPanel from './auth/SignInPanel.svelte';
 	import ShowrunnerBadge from './auth/ShowrunnerBadge.svelte';
 	import ShowrunnerPicker from './auth/ShowrunnerPicker.svelte';
-	import { envBadgeLabel } from './auth/environment';
-	import type { DeploymentStudioEnv, SelectedStudioEnv, SelectionView } from './auth/types';
+	import { envBadgeLabel, hasSiteStep, siteLabelFor, sortSitesDomainFirst } from './auth/environment';
+	import type {
+		DeploymentStudioEnv,
+		SelectedStudioEnv,
+		SelectionView,
+		ShowrunnerSite,
+		StudioSelection
+	} from './auth/types';
 
 	interface Props {
 		initialStation?: ShowrunnerStation;
@@ -136,8 +142,8 @@
 		deploymentEnv?: DeploymentStudioEnv;
 		authenticated?: boolean;
 		userEmail?: string | null;
-		/** The server-owned selection (cookie), never an address. */
-		selection?: { did: string; slug: string; siteDid: string } | null;
+		/** The server-owned selection (cookie v2: did + slug), never an address. */
+		selection?: StudioSelection | null;
 	}
 
 	const DEFAULT_STATION: ShowrunnerStation = 'home';
@@ -153,27 +159,98 @@
 	const remote = $derived(studioEnv !== 'local');
 	const envLabel = $derived(envBadgeLabel(studioEnv));
 	let selected = $state<SelectionView | null>(
-		untrack(() => (selection ? { ...selection, name: selection.slug } : null))
+		untrack(() =>
+			selection
+				? {
+						did: selection.did,
+						slug: selection.slug,
+						name: selection.slug,
+						siteSlug: selection.siteSlug ?? null,
+						siteLabel: selection.siteLabel ?? null
+					}
+				: null
+		)
 	);
 	let switcherOpen = $state(false);
 	let pickerOpen = $state(false);
 	let pickerAutoOpened = false;
+
+	interface CatalogSiteHint {
+		siteDid?: string;
+		siteSlug?: string;
+		name?: string;
+		domain?: string;
+		siteOrigin?: string;
+		addressState?: string;
+		status?: string;
+	}
+
+	interface CatalogRowHint {
+		did: string;
+		slug?: string;
+		name?: string;
+		sites?: CatalogSiteHint[];
+	}
+
+	/** Active sites only; a leaked archived row is never a display or a target. */
+	function readSites(row: CatalogRowHint): ShowrunnerSite[] {
+		return (Array.isArray(row.sites) ? row.sites : [])
+			.filter((site) => site.status !== 'archived')
+			.map((site) => ({
+				siteDid: site.siteDid ?? '',
+				siteSlug: site.siteSlug ?? '',
+				name: site.name ?? '',
+				domain: site.domain ?? '',
+				siteOrigin: site.siteOrigin ?? '',
+				addressState:
+					site.addressState === 'ready' || site.addressState === 'invalid'
+						? site.addressState
+						: 'missing'
+			}));
+	}
+
+	/**
+	 * The site label for the badge. The selection cookie carries no site; the
+	 * server re-resolves the primary site on every read (domain-first), so the
+	 * domain-first ready site is the honest default when no site hint is present.
+	 */
+	function resolvedSiteLabel(row: CatalogRowHint, current: StudioSelection): string | null {
+		const sites = readSites(row);
+		if (!hasSiteStep({ sites })) return null;
+		if (current.siteSlug) {
+			const match = sites.find((site) => site.siteSlug === current.siteSlug);
+			if (match) return siteLabelFor({ sites }, match);
+		}
+		const primary = sortSitesDomainFirst(sites.filter((site) => site.addressState === 'ready'))[0];
+		return primary ? siteLabelFor({ sites }, primary) : null;
+	}
 
 	async function resolveSelectionName(): Promise<void> {
 		if (!selection || !remote) return;
 		try {
 			const response = await fetch('/api/showrunners', { headers: { accept: 'application/json' } });
 			if (!response.ok) return;
-			const body = (await response.json()) as {
-				showrunners?: Array<{ did: string; name: string }>;
-			};
+			const body = (await response.json()) as { showrunners?: CatalogRowHint[] };
 			const match = body.showrunners?.find((row) => row.did === selection.did);
-			if (match?.name) {
-				selected = { ...selection, name: match.name };
+			if (match) {
+				selected = {
+					did: selection.did,
+					slug: selection.slug,
+					name: match.name || selection.slug,
+					siteSlug: selection.siteSlug ?? null,
+					siteLabel: resolvedSiteLabel(match, selection)
+				};
 			}
 		} catch {
 			// The slug remains the honest fallback; the picker refreshes the row.
 		}
+	}
+
+	function focusBadge(): void {
+		if (typeof document === 'undefined') return;
+		requestAnimationFrame(() => {
+			document.getElementById('showrunner-badge-button')?.focus();
+		});
 	}
 
 	/** Open the picker once when Command is first visited with no selection. */
@@ -551,6 +628,7 @@
 		{#if remote && authenticated}
 			<ShowrunnerBadge
 				name={selected?.name ?? null}
+				siteLabel={selected?.siteLabel ?? null}
 				{envLabel}
 				onOpen={() => (pickerOpen = true)}
 			/>
@@ -662,10 +740,12 @@
 		{studioEnv}
 		{authenticated}
 		preselectedDid={selected?.did ?? null}
-		onClose={() => (pickerOpen = false)}
+		onClose={() => {
+			pickerOpen = false;
+			focusBadge();
+		}}
 		onSelected={(choice) => {
 			selected = choice;
-			pickerOpen = false;
 		}}
 		onSwitchEnvironment={() => {
 			pickerOpen = false;

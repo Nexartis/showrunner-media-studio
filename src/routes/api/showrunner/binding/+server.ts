@@ -13,6 +13,20 @@ import {
 	resolvePlaneForLocals,
 	runtimeEnvForEvent
 } from '$lib/server/showrunner-binding';
+import {
+	directoryEntryFromSites,
+	fetchShowrunnerDirectory,
+	resolveShowrunnerSite
+} from '$lib/server/showrunner-directory';
+import {
+	clearLegacySelection,
+	clearSelection,
+	resolveSelection,
+	selectionMatchesBinding,
+	ShowrunnerSelectionError,
+	STUDIO_SHOWRUNNER_COOKIE,
+	type ShowrunnerSelection
+} from '$lib/server/showrunner-selection';
 
 const NO_STORE = { 'cache-control': 'no-store' } as const;
 
@@ -31,12 +45,14 @@ function failure(
 /**
  * GET /api/showrunner/binding
  *
- * Bearer-only proxy to the tenant's `showrunner-session-binding/1` receiver.
- * The token and the actor email never enter a log line; the response is
- * `no-store` and carries no token.
+ * Bearer-only proxy to the selected Showrunner's `showrunner-session-binding/1`
+ * receiver. The selection (showrunner DID + slug) is re-resolved through the
+ * gateway directory on every read; the site origin is derived and validated,
+ * never stored. The token and the actor email never enter a log line.
  */
 export const GET: RequestHandler = async (event) => {
 	const runtime = runtimeEnvForEvent(event);
+
 	if (isLocalRuntime(runtime)) {
 		return failure(
 			'showrunner_binding_unavailable',
@@ -54,8 +70,7 @@ export const GET: RequestHandler = async (event) => {
 	// cookie with the same JWKS it uses for a bearer token. `test` never reaches
 	// these routes outside the local synthetic path.
 	const verifiedSession =
-		event.locals.authSource === 'bearer' ||
-		event.locals.authSource === 'session-cookie';
+		event.locals.authSource === 'bearer' || event.locals.authSource === 'session-cookie';
 	if (!verifiedSession || !accessToken) {
 		return failure(
 			'authentication_required',
@@ -82,11 +97,57 @@ export const GET: RequestHandler = async (event) => {
 		);
 	}
 
-	const result = await fetchShowrunnerBinding({
-		baseUrl: plane.showrunnerBaseUrl,
+	clearLegacySelection(event.cookies);
+
+	let selection: ShowrunnerSelection | null;
+	try {
+		selection = resolveSelection(event.cookies.get(STUDIO_SHOWRUNNER_COOKIE));
+	} catch (error) {
+		clearSelection(event.cookies);
+		if (!(error instanceof ShowrunnerSelectionError)) throw error;
+		return failure('showrunner_selection_invalid', 400, error.message);
+	}
+	if (!selection) {
+		return failure(
+			'showrunner_unselected',
+			409,
+			'Select a Showrunner before checking its binding.'
+		);
+	}
+
+	const allowedOrigins = planeOrigins(plane);
+	const fetchFn = event.fetch ?? fetch;
+	const directory = await fetchShowrunnerDirectory({
+		baseUrl: plane.ricGatewayUrl,
 		accessToken,
-		fetchFn: event.fetch ?? fetch,
-		allowedOrigins: planeOrigins(plane)
+		fetchFn,
+		allowedOrigins
+	});
+	if (!directory.ok) {
+		logger.warn('showrunner_directory_failed', {
+			class: directory.class,
+			status: directory.status
+		});
+		return failure(directory.class, directory.status, directory.message);
+	}
+	const entry = directoryEntryFromSites(directory.rows, selection.did);
+	if (!entry) {
+		return failure(
+			'showrunner_unresolved',
+			409,
+			'The selected Showrunner is not in this environment directory.'
+		);
+	}
+	const site = resolveShowrunnerSite(entry, event.url.searchParams.get('siteSlug'));
+	if (!site.ok) {
+		return failure(site.class, 409, site.message);
+	}
+
+	const result = await fetchShowrunnerBinding({
+		baseUrl: site.site.siteOrigin,
+		accessToken,
+		fetchFn,
+		allowedOrigins: [site.site.siteOrigin]
 	});
 
 	if (!result.ok) {
@@ -102,6 +163,14 @@ export const GET: RequestHandler = async (event) => {
 				checkedAt: result.checkedAt
 			},
 			{ status: result.status, headers: NO_STORE }
+		);
+	}
+
+	if (!selectionMatchesBinding(selection, result.binding, site.site.siteDid)) {
+		return failure(
+			'selection_binding_mismatch',
+			409,
+			'The selected Showrunner does not match the signed-in tenant binding.'
 		);
 	}
 

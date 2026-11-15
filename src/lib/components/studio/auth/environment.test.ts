@@ -7,15 +7,34 @@ import {
 	emptyCatalogMessage,
 	envBadgeAriaLabel,
 	envBadgeLabel,
+	failureChip,
 	filterShowrunners,
 	formatCheckedAt,
-	provenanceChip,
+	hasSiteStep,
+	isMembershipDenial,
+	membershipChip,
+	PICKER_COPY,
 	probeClassCopy,
+	provenanceChip,
+	readySites,
+	siteLabelFor,
+	siteToken,
 	sortShowrunners,
+	sortSitesDomainFirst,
 	SIGN_IN_COPY,
 	SWITCHER_COPY
 } from './environment';
-import type { ShowrunnerRow } from './types';
+import type { ShowrunnerRow, ShowrunnerSite } from './types';
+
+const site = (overrides: Partial<ShowrunnerSite>): ShowrunnerSite => ({
+	siteDid: 'did:webvh:registry:showrunner:gold-hour:site:main',
+	siteSlug: 'main',
+	name: 'Main Site',
+	domain: 'gold-hour.showrunner.link',
+	siteOrigin: 'https://gold-hour.showrunner.link',
+	addressState: 'ready',
+	...overrides
+});
 
 const row = (overrides: Partial<ShowrunnerRow>): ShowrunnerRow => ({
 	did: 'did:webvh:showrunner:gold-hour',
@@ -23,7 +42,9 @@ const row = (overrides: Partial<ShowrunnerRow>): ShowrunnerRow => ({
 	name: 'Gold Hour',
 	description: '',
 	logoUrl: null,
-	provenance: 'unreachable',
+	sites: [],
+	addressable: false,
+	provenance: 'listed',
 	...overrides
 });
 
@@ -46,7 +67,9 @@ describe('environment badge', () => {
 			envBadgeAriaLabel({ studioEnv: 'dev', deploymentEnv: 'feature', authenticated: false })
 		).toBe('Development (feature deployment, dev plane) · signed out');
 	});
+});
 
+describe('sign-in and environment-switch copy', () => {
 	it('carries the exact sign-in copy', () => {
 		expect(SIGN_IN_COPY.title).toBe('Sign in for Showrunner');
 		expect(SIGN_IN_COPY.body('DEV')).toBe(
@@ -56,56 +79,91 @@ describe('environment badge', () => {
 		expect(SIGN_IN_COPY.primary).toBe('Email me a sign-in link');
 	});
 
-	it('carries the exact switcher boundary copy', () => {
+	it('lists what the switch clears and keeps, and names the target catalog', () => {
 		expect(SWITCHER_COPY.title).toBe('Switch environment');
+		expect(SWITCHER_COPY.cleared).toEqual(['session', 'Showrunner selection', 'site']);
+		expect(SWITCHER_COPY.kept).toEqual(['local projects on this machine']);
+		expect(SWITCHER_COPY.targetCatalog).toBe(
+			'The target plane has its own Showrunner catalog.'
+		);
 		expect(SWITCHER_COPY.boundary).toBe(
-			'Your session and Showrunner selection will be cleared; local projects stay on this machine.'
+			'Cleared: session, Showrunner selection and site. Kept: local projects on this machine. The target plane has its own Showrunner catalog.'
 		);
 		expect(SWITCHER_COPY.typedConfirmation).toBe('Type prod to confirm');
 	});
 });
 
-describe('provenance chips', () => {
-	it('renders the five exact values and never upgrades an owner', () => {
-		expect(provenanceChip(row({ provenance: 'unreachable' }), undefined)).toEqual({
-			label: 'Not reachable from this studio',
+describe('list-render provenance chips', () => {
+	it('renders exactly two list values and never probes', () => {
+		expect(
+			provenanceChip({ provenance: 'selectable', addressable: true })
+		).toEqual({
+			label: 'Membership not checked',
 			tone: 'muted',
+			selectable: true
+		});
+		expect(provenanceChip({ provenance: 'listed', addressable: false })).toEqual({
+			label: 'No public address',
+			tone: 'warn',
 			selectable: false
 		});
-		expect(provenanceChip(row({ provenance: 'listed' }), undefined)).toEqual({
-			label: 'Not checked',
-			tone: 'muted',
+		// A selectable row without addresses is never selectable.
+		expect(provenanceChip({ provenance: 'selectable', addressable: false })).toMatchObject({
+			label: 'No public address',
 			selectable: false
 		});
-		expect(provenanceChip(row({ provenance: 'none' }), undefined)).toEqual({
-			label: 'Not a member',
-			tone: 'danger',
-			selectable: false
+	});
+
+	it('carries the domainless reason and never offers a retry on that row', () => {
+		expect(PICKER_COPY.noAddressReason).toBe(
+			'This Showrunner has no active site with a public address, so Studio cannot operate it. Its owner must add a custom domain in the Registry.'
+		);
+	});
+});
+
+describe('membership chips after a probe', () => {
+	const base = {
+		membershipStatus: 'active' as const,
+		ownerFallback: false,
+		role: 'member',
+		resolvedAt: '2026-11-14T23:46:00.000Z'
+	};
+
+	it('renders member, owner and non-member exactly', () => {
+		expect(membershipChip(base)).toEqual({
+			label: 'Member · checked 23:46 UTC',
+			tone: 'ok',
+			selectable: true
 		});
-		expect(provenanceChip(row({ provenance: 'owner' }), undefined)).toEqual({
+		expect(membershipChip({ ...base, ownerFallback: true, role: 'owner' })).toEqual({
 			label: 'Site owner',
 			tone: 'ok',
 			selectable: true
 		});
-		const member = provenanceChip(row({ provenance: 'member' }), '2026-11-14T23:46:00.000Z');
-		expect(member.label).toBe('Member · checked 23:46 UTC');
-		expect(member.selectable).toBe(true);
+		expect(membershipChip({ ...base, membershipStatus: 'none', role: null })).toEqual({
+			label: 'Not a member',
+			tone: 'danger',
+			selectable: false
+		});
 	});
 
-	it('renders a probe failure as its class, never as "Not a member"', () => {
-		const chip = provenanceChip(
-			row({ provenance: 'listed', probeClass: 'probe_error' }),
-			undefined
-		);
-		expect(chip.label).toBe(
-			"Couldn't check — Showrunner did not respond. (probe_error)"
-		);
+	it('keeps the raw class in the title and out of the visible failure label', () => {
+		const chip = failureChip('probe_error');
+		expect(chip.label).toBe("Couldn't check — Showrunner did not respond");
+		expect(chip.rawClass).toBe('probe_error');
+		expect(chip.label).not.toContain('probe_error');
 		expect(chip.selectable).toBe(false);
-		expect(chip.label).not.toBe('Not a member');
 		expect(probeClassCopy('showrunner_binding_unavailable')).toBe(
 			'Showrunner has no binding endpoint'
 		);
+		expect(probeClassCopy('site_address_missing')).toBe('the site has no public address');
 		expect(probeClassCopy('not_a_known_class')).toBe('the check failed');
+	});
+
+	it('treats membership_denied as a definitive answer, not a check failure', () => {
+		expect(isMembershipDenial('membership_denied')).toBe(true);
+		expect(isMembershipDenial('probe_error')).toBe(false);
+		expect(failureChip('membership_denied').label).toBe("Couldn't check — no membership");
 	});
 
 	it('formats a strict timestamp in UTC and never invents one', () => {
@@ -115,20 +173,73 @@ describe('provenance chips', () => {
 	});
 });
 
+describe('sites and the site step', () => {
+	it('derives siteLabel as unique name, else slug, else domain', () => {
+		const sites = [
+			site({ siteSlug: 'main', name: 'Main', domain: 'main.showrunner.link' }),
+			site({ siteSlug: 'rehearsal', name: 'Rehearsal', domain: 'rehearsal.showrunner.link' })
+		];
+		expect(siteLabelFor({ sites }, sites[0])).toBe('Main');
+		const duplicated = [
+			site({ siteSlug: 'alpha', name: 'Shared', domain: 'alpha.link' }),
+			site({ siteSlug: 'beta', name: 'Shared', domain: 'beta.link' })
+		];
+		expect(siteLabelFor({ sites: duplicated }, duplicated[1])).toBe('beta');
+		expect(siteLabelFor({ sites }, site({ siteSlug: '', name: '', domain: 'only.link' }))).toBe(
+			'only.link'
+		);
+	});
+
+	it('renders the compact site token', () => {
+		expect(siteToken({ sites: [site({})] })).toBe('1 site · gold-hour.showrunner.link');
+		expect(siteToken({ sites: [site({}), site({ siteSlug: 'two' })] })).toBe('2 sites');
+		expect(siteToken({ sites: [] })).toBe('No active site');
+		expect(siteToken({ sites: [site({ domain: '' })] })).toBe('1 site · no public address');
+	});
+
+	it('uses the site step only when more than one ready site exists', () => {
+		expect(hasSiteStep({ sites: [site({})] })).toBe(false);
+		expect(hasSiteStep({ sites: [site({}), site({ siteSlug: 'two' })] })).toBe(true);
+		expect(
+			hasSiteStep({
+				sites: [site({}), site({ siteSlug: 'two', addressState: 'missing', domain: '' })]
+			})
+		).toBe(false);
+		expect(readySites({ sites: [site({}), site({ siteSlug: 'two', addressState: 'invalid' })] })).toHaveLength(
+			1
+		);
+	});
+
+	it('orders sites domain-first', () => {
+		const ordered = sortSitesDomainFirst([
+			site({ siteSlug: 'missing', name: 'Zulu', domain: '', addressState: 'missing' }),
+			site({ siteSlug: 'ready-no-domain', name: 'Alpha', domain: '' }),
+			site({ siteSlug: 'ready-domain', name: 'Bravo', domain: 'bravo.showrunner.link' })
+		]);
+		expect(ordered.map((entry) => entry.siteSlug)).toEqual([
+			'ready-domain',
+			'ready-no-domain',
+			'missing'
+		]);
+	});
+});
+
 describe('catalog ordering, search and coverage', () => {
 	const rows: ShowrunnerRow[] = [
 		row({ did: 'did:webvh:showrunner:zeta', slug: 'zeta', name: 'Zeta', provenance: 'listed' }),
-		row({ did: 'did:webvh:showrunner:alpha', slug: 'alpha', name: 'alpha', provenance: 'member' }),
-		row({ did: 'did:webvh:showrunner:beta', slug: 'beta', name: 'Beta', provenance: 'none' })
+		row({
+			did: 'did:webvh:showrunner:alpha',
+			slug: 'alpha',
+			name: 'alpha',
+			sites: [site({})],
+			addressable: true,
+			provenance: 'selectable'
+		}),
+		row({ did: 'did:webvh:showrunner:beta', slug: 'beta', name: 'Beta', provenance: 'listed' })
 	];
 
 	it('sorts deterministically by name, then slug, then DID', () => {
-		expect(sortShowrunners(rows).map((entry) => entry.slug)).toEqual([
-			'alpha',
-			'beta',
-			'zeta'
-		]);
-		// Sorting is total and repeatable for 100 rows.
+		expect(sortShowrunners(rows).map((entry) => entry.slug)).toEqual(['alpha', 'beta', 'zeta']);
 		const hundred = Array.from({ length: 100 }, (_, index) =>
 			row({
 				did: `did:webvh:showrunner:${String(index).padStart(3, '0')}`,
@@ -149,26 +260,17 @@ describe('catalog ordering, search and coverage', () => {
 		expect(filterShowrunners(rows, '   ')).toHaveLength(3);
 	});
 
-	it('uses the served note plus counts and disclaims complete coverage', () => {
+	it('uses the served note plus addressable/listed counts and disclaims coverage', () => {
 		const summary = coverageSummary(
-			'Membership is verified live only for the bound Showrunner.',
-			{
-				total: 3,
-				bound: 1,
-				reachable: 1,
-				member: 1,
-				none: 0,
-				owner: 0,
-				listed: 0,
-				unreachable: 2
-			},
-			3,
-			2
+			'The directory is active-only.',
+			{ total: 7, addressable: 3, listed: 4 },
+			7,
+			5
 		);
-		expect(summary).toContain('Membership is verified live only for the bound Showrunner.');
-		expect(summary).toContain('Showing 2 of 3.');
-		expect(summary).toContain('bound 1');
-		expect(summary).toContain('unreachable 2');
+		expect(summary).toContain('The directory is active-only.');
+		expect(summary).toContain('Showing 5 of 7.');
+		expect(summary).toContain('addressable 3');
+		expect(summary).toContain('listed 4');
 		expect(summary).toContain('This list does not establish complete coverage.');
 	});
 
@@ -235,7 +337,6 @@ describe('design tokens', () => {
 		const bg = css.match(/--color-surface-bg:\s*(#[0-9a-f]{6})/iu)?.[1] ?? '#09090b';
 		expect(contrast('#fdba74', bg)).toBeGreaterThanOrEqual(4.5);
 
-		// The soft wash over the app canvas, as rendered behind the PROD text.
 		const softOver = (channelValue: number, base: number): number =>
 			Math.round(0.16 * channelValue + 0.84 * base);
 		const blended = `#${[softOver(251, 9), softOver(146, 9), softOver(60, 11)]

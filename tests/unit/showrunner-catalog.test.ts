@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { describe, expect, it, vi } from 'vitest';
-import {
-	fetchShowrunnerCatalog,
-	localPreviewCatalog,
-	mapCatalogRows,
-	type CatalogGatewayRow,
-	type ShowrunnerBindingResult,
-	type ShowrunnerSessionBinding
-} from '../../src/lib/server/showrunner-binding';
-import { serializeSelection } from '../../src/lib/server/showrunner-selection';
+import type { CatalogGatewayRow } from '../../src/lib/server/showrunner-binding';
+import type { DirectorySiteRow } from '../../src/lib/server/showrunner-directory';
 import { GET as getCatalog } from '../../src/routes/api/showrunners/+server';
 
-const rows: CatalogGatewayRow[] = [
+const gatewayOrigin = 'https://gateway-dev.theric.link';
+
+const names: CatalogGatewayRow[] = [
 	{
 		did: 'did:webvh:showrunner:gold-hour',
 		slug: 'gold-hour',
@@ -20,44 +15,52 @@ const rows: CatalogGatewayRow[] = [
 		logoUrl: null
 	},
 	{
-		did: 'did:webvh:showrunner:other',
-		slug: 'other',
-		name: 'Other Showrunner',
-		description: 'Catalog-only row',
-		logoUrl: 'https://cdn.example.com/other.png'
+		did: 'did:webvh:showrunner:aurora',
+		slug: 'aurora',
+		name: 'Aurora',
+		description: 'Addressless showrunner',
+		logoUrl: null
 	}
 ];
 
-const selection = {
-	did: rows[0].did,
-	slug: rows[0].slug,
-	siteDid: 'did:webvh:site:gold-hour'
-};
-
-const bindingPayload: ShowrunnerSessionBinding = {
-	ok: true,
-	schemaVersion: 'showrunner-session-binding/1',
-	authenticated: true,
-	actorId: 'actor-1',
-	sub: 'sub-1',
-	email: 'actor@example.com',
-	did: rows[0].did,
-	siteDid: selection.siteDid,
-	role: 'member',
-	membershipStatus: 'active',
-	ownerFallback: false,
-	resolvedAt: '2026-11-14T00:00:00.000Z',
-	source: 'sentinel-validate'
-};
-
-function bindingSuccess(
-	overrides: Partial<ShowrunnerSessionBinding> = {}
-): ShowrunnerBindingResult {
+function site(overrides: Partial<DirectorySiteRow>): DirectorySiteRow {
 	return {
-		ok: true,
-		status: 200,
-		binding: { ...bindingPayload, ...overrides },
-		checkedAt: '2026-11-14T00:00:00.000Z'
+		siteDid: 'did:webvh:site:gold-hour:dev',
+		showrunnerDid: 'did:webvh:showrunner:gold-hour',
+		showrunnerSlug: 'gold-hour',
+		siteSlug: 'dev',
+		name: 'Gold Hour Dev',
+		characterBadgeName: null,
+		characterBadgeLabel: null,
+		domain: 'gold.example.com',
+		status: 'active',
+		...overrides
+	};
+}
+
+const sites: DirectorySiteRow[] = [
+	site({}),
+	site({
+		siteDid: 'did:webvh:site:aurora:dev',
+		showrunnerDid: 'did:webvh:showrunner:aurora',
+		showrunnerSlug: 'aurora',
+		siteSlug: 'dev',
+		name: 'Aurora Dev',
+		domain: null
+	})
+];
+
+function wireSite(row: DirectorySiteRow) {
+	return {
+		site_did: row.siteDid,
+		showrunner_did: row.showrunnerDid,
+		showrunner_slug: row.showrunnerSlug,
+		site_slug: row.siteSlug,
+		name: row.name,
+		character_badge_name: row.characterBadgeName,
+		character_badge_label: row.characterBadgeLabel,
+		domain: row.domain,
+		status: row.status
 	};
 }
 
@@ -68,180 +71,41 @@ function jsonResponse(body: unknown, status = 200): Response {
 	});
 }
 
-describe('mapCatalogRows provenance', () => {
-	it('marks the bound row as member and every other row unreachable', () => {
-		const mapped = mapCatalogRows({
-			rows,
-			binding: bindingSuccess(),
-			selection: null
-		});
-		expect(mapped.showrunners.map((row) => row.provenance)).toEqual(['member', 'unreachable']);
-		expect(mapped.coverage).toMatchObject({
-			total: 2,
-			bound: 1,
-			reachable: 1,
-			member: 1,
-			unreachable: 1
-		});
-		expect(mapped.boundDid).toBe(rows[0].did);
-	});
+function gatewayFetch(overrides: { sitesStatus?: number; catalogStatus?: number } = {}) {
+	return vi.fn(async (input: RequestInfo | URL) => {
+		const url = String(input);
+		if (url.endsWith('/api/sites')) {
+			return overrides.sitesStatus
+				? jsonResponse({ success: false }, overrides.sitesStatus)
+				: jsonResponse({ success: true, data: { sites: sites.map(wireSite), total: sites.length } });
+		}
+		if (url.endsWith('/api/showrunners')) {
+			return overrides.catalogStatus
+				? jsonResponse({ success: false }, overrides.catalogStatus)
+				: jsonResponse({ success: true, data: { showrunners: names, total: names.length } });
+		}
+		throw new Error(`unexpected fetch ${url}`);
+	}) as unknown as typeof fetch;
+}
 
-	it('maps an owner fallback to owner, never member', () => {
-		const mapped = mapCatalogRows({
-			rows,
-			binding: bindingSuccess({ role: 'member', ownerFallback: true }),
-			selection: null
-		});
-		expect(mapped.showrunners[0].provenance).toBe('owner');
-		expect(mapped.coverage.owner).toBe(1);
-		expect(mapped.coverage.member).toBe(0);
-	});
-
-	it('maps a non-member binding to none', () => {
-		const mapped = mapCatalogRows({
-			rows,
-			binding: bindingSuccess({
-				membershipStatus: 'none',
-				role: null,
-				ownerFallback: false
-			}),
-			selection
-		});
-		expect(mapped.showrunners[0].provenance).toBe('none');
-		expect(mapped.coverage.none).toBe(1);
-		expect(mapped.coverage.reachable).toBe(0);
-	});
-
-	it('keeps the bound row listed with the probe class when the probe fails', () => {
-		const mapped = mapCatalogRows({
-			rows,
-			binding: {
-				ok: false,
-				class: 'showrunner_binding_unavailable',
-				code: 'showrunner_binding_unavailable',
-				status: 404,
-				message: 'receiver absent',
-				subReason: 'receiver_absent',
-				checkedAt: '2026-11-14T00:00:00.000Z'
-			},
-			selection
-		});
-		expect(mapped.showrunners[0]).toMatchObject({
-			provenance: 'listed',
-			probeClass: 'showrunner_binding_unavailable'
-		});
-		expect(mapped.showrunners[1].provenance).toBe('unreachable');
-		expect(mapped.showrunners.some((row) => row.provenance === 'none')).toBe(false);
-		expect(mapped.probe).toMatchObject({
-			status: 'failed',
-			class: 'showrunner_binding_unavailable'
-		});
-		expect(mapped.note).toContain('not confirmed');
-	});
-
-	it('marks the selected row listed when no probe ran', () => {
-		const mapped = mapCatalogRows({ rows, binding: null, selection });
-		expect(mapped.showrunners[0].provenance).toBe('listed');
-		expect(mapped.showrunners[1].provenance).toBe('unreachable');
-		expect(mapped.probe.status).toBe('not_probed');
-		expect(mapped.note).toContain('was not probed');
-	});
-
-	it('marks every row unreachable when neither a binding nor a selection names one', () => {
-		const mapped = mapCatalogRows({ rows, binding: null, selection: null });
-		expect(mapped.showrunners.every((row) => row.provenance === 'unreachable')).toBe(true);
-		expect(mapped.coverage.bound).toBe(0);
-	});
-});
-
-describe('local preview catalog', () => {
-	it('is never a live membership claim', () => {
-		const catalog = localPreviewCatalog();
-		expect(catalog.showrunners).toHaveLength(1);
-		expect(catalog.showrunners[0].provenance).toBe('listed');
-		expect(catalog.probe.status).toBe('not_probed');
-		expect(catalog.note).toContain('preview');
-	});
-});
-
-describe('fetchShowrunnerCatalog', () => {
-	const baseUrl = 'https://gateway.test';
-	const allowedOrigins = ['https://gateway.test'];
-
-	it('parses the gateway contract and sends the bearer', async () => {
-		const fetchFn = vi
-			.fn()
-			.mockResolvedValue(
-				jsonResponse({ success: true, data: { showrunners: rows, total: 2 } })
-			) as unknown as typeof fetch;
-		const result = await fetchShowrunnerCatalog({
-			baseUrl,
-			accessToken: 'token',
-			fetchFn,
-			allowedOrigins
-		});
-		expect(result).toMatchObject({ ok: true, total: 2 });
-		if (!result.ok) throw new Error('expected success');
-		expect(result.rows).toHaveLength(2);
-		expect(fetchFn).toHaveBeenCalledWith(
-			'https://gateway.test/api/showrunners',
-			expect.objectContaining({
-				redirect: 'error',
-				cache: 'no-store',
-				headers: expect.objectContaining({ authorization: 'Bearer token' })
-			})
-		);
-	});
-
-	it.each([
-		[401, 'authentication_required', 401],
-		[403, 'catalog_forbidden', 403],
-		[500, 'catalog_error', 502]
-	] as const)('maps HTTP %s to %s', async (upstream, errorClass, status) => {
-		const result = await fetchShowrunnerCatalog({
-			baseUrl,
-			accessToken: 'token',
-			fetchFn: vi
-				.fn()
-				.mockResolvedValue(jsonResponse({ success: false }, upstream)) as unknown as typeof fetch
-		});
-		expect(result).toMatchObject({ ok: false, class: errorClass, status });
-	});
-
-	it('maps a network failure to catalog_unreachable', async () => {
-		const result = await fetchShowrunnerCatalog({
-			baseUrl,
-			accessToken: 'token',
-			fetchFn: vi.fn().mockRejectedValue(new Error('offline')) as unknown as typeof fetch
-		});
-		expect(result).toMatchObject({ ok: false, class: 'catalog_unreachable', status: 502 });
-	});
-
-	it('refuses an invalid row instead of silently dropping it', async () => {
-		const result = await fetchShowrunnerCatalog({
-			baseUrl,
-			accessToken: 'token',
-			fetchFn: vi.fn().mockResolvedValue(
-				jsonResponse({
-					success: true,
-					data: { showrunners: [{ did: rows[0].did, slug: '', name: 'broken' }], total: 1 }
-				})
-			) as unknown as typeof fetch
-		});
-		expect(result).toMatchObject({ ok: false, class: 'catalog_error', status: 502 });
-	});
-});
+interface CookieOp {
+	type: 'set' | 'delete';
+	name: string;
+	value?: string;
+	options?: Record<string, unknown>;
+}
 
 function catalogEvent(overrides: {
 	authSource?: 'bearer' | 'session-cookie' | 'test';
 	accessToken?: string | null;
 	deploymentEnv?: 'local' | 'feature' | 'dev' | 'prod';
 	studioEnv?: 'local' | 'dev' | 'prod';
-	cookie?: string | null;
 	fetch?: typeof fetch;
 	env?: Record<string, unknown>;
+	cookieOps?: CookieOp[];
 }) {
 	const request = new Request('https://studio.example/api/showrunners');
+	const ops = overrides.cookieOps ?? [];
 	return {
 		request,
 		url: new URL(request.url),
@@ -257,26 +121,16 @@ function catalogEvent(overrides: {
 			user: { isAuthenticated: true, id: 'actor-1', email: 'actor@example.com', roles: [] }
 		},
 		cookies: {
-			get: (name: string) => (name === 'studio_showrunner_v1' ? (overrides.cookie ?? null) : null),
+			get: () => null,
 			set: () => undefined,
-			delete: () => undefined
+			delete: (name: string, options?: Record<string, unknown>) =>
+				ops.push({ type: 'delete', name, options })
 		},
 		fetch: overrides.fetch
 	} as never;
 }
 
-function catalogFetch(bindingResponse: Response) {
-	return vi.fn(async (input: RequestInfo | URL) => {
-		const url = String(input);
-		if (url.endsWith('/api/showrunners')) {
-			return jsonResponse({ success: true, data: { showrunners: rows, total: 2 } });
-		}
-		if (url.endsWith('/api/session-binding')) return bindingResponse;
-		return new Response('not found', { status: 404 });
-	}) as unknown as typeof fetch;
-}
-
-describe('GET /api/showrunners', () => {
+describe('GET /api/showrunners (v2 directory)', () => {
 	it('returns the labeled local preview', async () => {
 		const response = await getCatalog(
 			catalogEvent({
@@ -292,10 +146,17 @@ describe('GET /api/showrunners', () => {
 		expect(body).toMatchObject({
 			ok: true,
 			source: 'preview',
-			catalogSource: 'local_preview',
-			env: 'local'
+			env: 'local',
+			total: 1,
+			coverage: { total: 1, addressable: 0, listed: 1 }
 		});
-		expect(body.showrunners[0].provenance).toBe('listed');
+		expect(body.showrunners[0]).toMatchObject({
+			slug: 'local',
+			sites: [],
+			addressable: false,
+			provenance: 'listed'
+		});
+		expect(body).not.toHaveProperty('probe');
 	});
 
 	it('requires a bearer in cloud', async () => {
@@ -306,60 +167,84 @@ describe('GET /api/showrunners', () => {
 		expect(await response.json()).toMatchObject({ ok: false, error: 'authentication_required' });
 	});
 
-	it('maps a gateway 403 to catalog_forbidden', async () => {
-		const response = await getCatalog(
-			catalogEvent({
-				fetch: vi
-					.fn()
-					.mockResolvedValue(jsonResponse({ success: false }, 403)) as unknown as typeof fetch
-			})
-		);
-		expect(response.status).toBe(403);
-		expect(await response.json()).toMatchObject({ ok: false, error: 'catalog_forbidden' });
-	});
-
-	it('returns live rows with member/unreachable provenance and no-store', async () => {
-		const response = await getCatalog(
-			catalogEvent({
-				cookie: serializeSelection(selection),
-				fetch: catalogFetch(jsonResponse(bindingPayload))
-			})
-		);
+	it('returns the merged directory and never probes a site origin', async () => {
+		const fetchFn = gatewayFetch();
+		const response = await getCatalog(catalogEvent({ fetch: fetchFn }));
 		expect(response.status).toBe(200);
 		expect(response.headers.get('cache-control')).toBe('no-store');
 		const body = await response.json();
 		expect(body).toMatchObject({
 			ok: true,
 			source: 'live',
-			catalogSource: 'gateway',
-			total: 2
+			env: 'dev',
+			total: 2,
+			coverage: { total: 2, addressable: 1, listed: 1 }
 		});
-		expect(body.showrunners.map((row: { provenance: string }) => row.provenance)).toEqual([
-			'member',
-			'unreachable'
-		]);
-		expect(body.coverage).toMatchObject({ bound: 1, member: 1, unreachable: 1 });
+		expect(body.showrunners).toHaveLength(2);
+		expect(body.showrunners[0]).toMatchObject({
+			slug: 'aurora',
+			addressable: false,
+			provenance: 'listed',
+			sites: [
+				{
+					siteSlug: 'dev',
+					domain: null,
+					siteOrigin: null,
+					addressState: 'missing'
+				}
+			]
+		});
+		expect(body.showrunners[1]).toMatchObject({
+			slug: 'gold-hour',
+			addressable: true,
+			provenance: 'selectable',
+			sites: [
+				{
+					siteSlug: 'dev',
+					domain: 'gold.example.com',
+					siteOrigin: 'https://gold.example.com',
+					addressState: 'ready'
+				}
+			]
+		});
+		// v2 list shape: no probe, no catalogSource.
+		expect(body).not.toHaveProperty('probe');
+		expect(body).not.toHaveProperty('catalogSource');
+
+		const calls = (fetchFn as unknown as { mock: { calls: [RequestInfo | URL][] } }).mock.calls;
+		expect(calls).toHaveLength(2);
+		const origins = calls.map((call) => new URL(String(call[0])).origin);
+		expect(new Set(origins)).toEqual(new Set([gatewayOrigin]));
+		expect(origins.some((origin) => origin === 'https://gold.example.com')).toBe(false);
+		expect(
+			calls.some((call) => String(call[0]).includes('/api/session-binding'))
+		).toBe(false);
 	});
 
-	it('keeps a failed probe as listed with its class, never none', async () => {
+	it('clears the retired v1 selection cookie on read', async () => {
+		const ops: CookieOp[] = [];
+		await getCatalog(catalogEvent({ fetch: gatewayFetch(), cookieOps: ops }));
+		expect(ops).toContainEqual({
+			type: 'delete',
+			name: 'studio_showrunner_v1',
+			options: { path: '/' }
+		});
+	});
+
+	it('maps a gateway directory 403 to directory_forbidden', async () => {
+		const response = await getCatalog(catalogEvent({ fetch: gatewayFetch({ sitesStatus: 403 }) }));
+		expect(response.status).toBe(403);
+		expect(await response.json()).toMatchObject({
+			ok: false,
+			error: 'directory_forbidden'
+		});
+	});
+
+	it('maps a gateway names 403 to catalog_forbidden', async () => {
 		const response = await getCatalog(
-			catalogEvent({
-				cookie: serializeSelection(selection),
-				fetch: catalogFetch(jsonResponse({ ok: false }, 404))
-			})
+			catalogEvent({ fetch: gatewayFetch({ catalogStatus: 403 }) })
 		);
-		expect(response.status).toBe(200);
-		const body = await response.json();
-		expect(body.showrunners[0]).toMatchObject({
-			provenance: 'listed',
-			probeClass: 'showrunner_binding_unavailable'
-		});
-		expect(body.showrunners.some((row: { provenance: string }) => row.provenance === 'none')).toBe(
-			false
-		);
-		expect(body.probe).toMatchObject({
-			status: 'failed',
-			class: 'showrunner_binding_unavailable'
-		});
+		expect(response.status).toBe(403);
+		expect(await response.json()).toMatchObject({ ok: false, error: 'catalog_forbidden' });
 	});
 });

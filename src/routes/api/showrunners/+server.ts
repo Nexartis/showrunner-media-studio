@@ -7,20 +7,17 @@ import { refusalBody } from '$lib/server/api-response';
 import { logger } from '$lib/server/logger';
 import type { RemotePlane } from '$lib/server/studio-env';
 import {
-	fetchShowrunnerBinding,
 	fetchShowrunnerCatalog,
-	localPreviewCatalog,
-	mapCatalogRows,
 	planeOrigins,
 	resolvePlaneForLocals,
 	runtimeEnvForEvent
 } from '$lib/server/showrunner-binding';
 import {
-	resolveSelection,
-	STUDIO_SHOWRUNNER_COOKIE,
-	ShowrunnerSelectionError,
-	type ShowrunnerSelection
-} from '$lib/server/showrunner-selection';
+	fetchShowrunnerDirectory,
+	localPreviewDirectory,
+	mergeShowrunnerDirectory
+} from '$lib/server/showrunner-directory';
+import { clearLegacySelection } from '$lib/server/showrunner-selection';
 
 const NO_STORE = { 'cache-control': 'no-store' } as const;
 
@@ -29,28 +26,31 @@ function failure(errorClass: string, status: number, message: string): Response 
 }
 
 /**
- * GET /api/showrunners
+ * GET /api/showrunners (v2)
  *
- * Local: the honest preview catalog (`source: 'preview'`).
- * Cloud: the selected environment's RIC gateway catalog, bearer-only, with
- * provenance attached. Only the bound Showrunner is reachable from this build;
- * every other row is `unreachable`, never a fabricated membership.
+ * Local: the honest preview directory (`source: 'preview'`).
+ * Cloud: one selected-env `/api/sites` directory read plus the gateway names,
+ * merged by Showrunner DID (then slug). Every active Showrunner is listed; a row
+ * is `selectable` only when it has a validated public HTTPS site origin.
+ *
+ * NO PROBE happens here. Membership is checked on selection, never during list
+ * render — the route never contacts a site origin.
  */
 export const GET: RequestHandler = async (event) => {
 	const runtime = runtimeEnvForEvent(event);
+
 	if (isLocalRuntime(runtime)) {
-		const catalog = localPreviewCatalog();
+		clearLegacySelection(event.cookies);
+		const directory = localPreviewDirectory();
 		return json(
 			{
 				ok: true,
 				source: 'preview',
-				catalogSource: 'local_preview',
 				env: 'local',
-				showrunners: catalog.showrunners,
-				total: catalog.coverage.total,
-				coverage: catalog.coverage,
-				probe: catalog.probe,
-				note: catalog.note
+				showrunners: directory.showrunners,
+				total: directory.coverage.total,
+				coverage: directory.coverage,
+				note: directory.note
 			},
 			{ headers: NO_STORE }
 		);
@@ -61,15 +61,16 @@ export const GET: RequestHandler = async (event) => {
 	// cookie with the same JWKS it uses for a bearer token. `test` never reaches
 	// these routes outside the local synthetic path.
 	const verifiedSession =
-		event.locals.authSource === 'bearer' ||
-		event.locals.authSource === 'session-cookie';
+		event.locals.authSource === 'bearer' || event.locals.authSource === 'session-cookie';
 	if (!verifiedSession || !accessToken) {
 		return failure(
 			'authentication_required',
 			401,
-			'Sign in with a bearer token to read the Showrunner catalog.'
+			'Sign in with a bearer token to read the Showrunner directory.'
 		);
 	}
+
+	clearLegacySelection(event.cookies);
 
 	let plane: RemotePlane | null;
 	try {
@@ -90,12 +91,28 @@ export const GET: RequestHandler = async (event) => {
 	}
 
 	const allowedOrigins = planeOrigins(plane);
-	const catalogResult = await fetchShowrunnerCatalog({
-		baseUrl: plane.ricGatewayUrl,
-		accessToken,
-		fetchFn: event.fetch ?? fetch,
-		allowedOrigins
-	});
+	const fetchFn = event.fetch ?? fetch;
+	const [directoryResult, catalogResult] = await Promise.all([
+		fetchShowrunnerDirectory({
+			baseUrl: plane.ricGatewayUrl,
+			accessToken,
+			fetchFn,
+			allowedOrigins
+		}),
+		fetchShowrunnerCatalog({
+			baseUrl: plane.ricGatewayUrl,
+			accessToken,
+			fetchFn,
+			allowedOrigins
+		})
+	]);
+	if (!directoryResult.ok) {
+		logger.warn('showrunner_directory_failed', {
+			class: directoryResult.class,
+			status: directoryResult.status
+		});
+		return failure(directoryResult.class, directoryResult.status, directoryResult.message);
+	}
 	if (!catalogResult.ok) {
 		logger.warn('showrunner_catalog_failed', {
 			class: catalogResult.class,
@@ -104,43 +121,24 @@ export const GET: RequestHandler = async (event) => {
 		return failure(catalogResult.class, catalogResult.status, catalogResult.message);
 	}
 
-	let selection: ShowrunnerSelection | null = null;
-	try {
-		selection = resolveSelection(event.cookies.get(STUDIO_SHOWRUNNER_COOKIE));
-	} catch (error) {
-		// A tampered selection is cleared; the catalog read itself is safe.
-		event.cookies.delete(STUDIO_SHOWRUNNER_COOKIE, { path: '/' });
-		if (!(error instanceof ShowrunnerSelectionError)) throw error;
-	}
+	const merged = mergeShowrunnerDirectory(directoryResult.rows, catalogResult.rows);
 
-	// The binding probe runs against the same resolved plane. A failed probe is
-	// data (the bound row reads `listed` with the class), never a catalog error.
-	const binding = await fetchShowrunnerBinding({
-		baseUrl: plane.showrunnerBaseUrl,
-		accessToken,
-		fetchFn: event.fetch ?? fetch,
-		allowedOrigins
-	});
-	const mapped = mapCatalogRows({ rows: catalogResult.rows, binding, selection });
-
-	logger.info('showrunner_catalog_read', {
+	logger.info('showrunner_directory_read', {
 		env: event.locals.studioEnv ?? 'unknown',
-		rows: mapped.showrunners.length,
-		probe: mapped.probe.status,
-		probeClass: mapped.probe.class ?? null
+		showrunners: merged.coverage.total,
+		addressable: merged.coverage.addressable,
+		sites: directoryResult.rows.length
 	});
 
 	return json(
 		{
 			ok: true,
 			source: 'live',
-			catalogSource: 'gateway',
 			env: event.locals.studioEnv ?? null,
-			showrunners: mapped.showrunners,
-			total: catalogResult.total,
-			coverage: mapped.coverage,
-			probe: mapped.probe,
-			note: mapped.note
+			showrunners: merged.showrunners,
+			total: merged.coverage.total,
+			coverage: merged.coverage,
+			note: merged.note
 		},
 		{ headers: NO_STORE }
 	);

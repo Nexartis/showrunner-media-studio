@@ -1,24 +1,35 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
+	import { tick } from 'svelte';
 	import {
 		coverageSummary,
 		emptyCatalogMessage,
 		envBadgeLabel,
+		failureChip,
 		filterShowrunners,
+		hasSiteStep,
+		isMembershipDenial,
+		membershipChip,
+		PICKER_COPY,
 		provenanceChip,
-		sortShowrunners
+		readySites,
+		siteLabelFor,
+		siteToken,
+		sortShowrunners,
+		sortSitesDomainFirst,
+		type ProvenanceChip
 	} from './environment';
 	import { openModal } from './modal';
 	import type {
-		BindingResponse,
-		BindingSuccess,
 		CatalogFailure,
-		CatalogResponse,
 		CatalogSuccess,
+		SelectFailure,
+		SelectResponse,
 		SelectedStudioEnv,
 		SelectionView,
-		SelectResponse,
-		ShowrunnerRow
+		ShowrunnerRow,
+		ShowrunnerSite,
+		SiteAddressState
 	} from './types';
 
 	interface Props {
@@ -47,68 +58,113 @@
 	const isLocal = $derived(studioEnv === 'local');
 
 	let catalog = $state<CatalogSuccess | null>(null);
-	let binding = $state<BindingSuccess | null>(null);
-	let bindingError = $state('');
 	let loading = $state(false);
 	let loadError = $state<CatalogFailure | null>(null);
 	let query = $state('');
+	let step = $state<'showrunner' | 'site'>('showrunner');
 	let selectedDid = $state<string | null>(null);
-	let selecting = $state(false);
-	let selectError = $state('');
+	let siteSlug = $state<string | null>(null);
+	let probeState = $state<'idle' | 'checking' | 'resolved' | 'failed'>('idle');
+	let checkedChip = $state<ProvenanceChip | null>(null);
+	let checkingSiteLabel = $state('');
+	let retryTarget = $state<{ did: string; siteSlug: string | null } | null>(null);
+	let rowListEl = $state<HTMLFieldSetElement | null>(null);
+	let siteListEl = $state<HTMLFieldSetElement | null>(null);
 	let requestSeq = 0;
 
+	const probing = $derived(probeState === 'checking');
 	const ordered = $derived(sortShowrunners(catalog?.showrunners ?? []));
 	const filtered = $derived(filterShowrunners(ordered, query));
-	const checkedAt = $derived(catalog?.probe.checkedAt);
+	const currentRow = $derived(
+		selectedDid ? (ordered.find((row) => row.did === selectedDid) ?? null) : null
+	);
+	const currentSites = $derived(currentRow ? sortSitesDomainFirst(currentRow.sites) : []);
 
-	function chipFor(row: ShowrunnerRow) {
-		return provenanceChip(row, checkedAt);
+	const coverageText = $derived.by(() => {
+		if (loading) return 'Reading the Showrunner catalog…';
+		if (loadError) return 'Coverage unavailable — the catalog could not be read.';
+		if (!catalog) return PICKER_COPY.coverageUnavailable;
+		return coverageSummary(catalog.note, catalog.coverage, catalog.total, filtered.length);
+	});
+
+	function text(value: unknown): string {
+		return typeof value === 'string' ? value : '';
+	}
+
+	function addressState(value: unknown): SiteAddressState {
+		if (value === 'ready' || value === 'missing' || value === 'invalid') return value;
+		return 'missing';
+	}
+
+	/** Archived sites never appear in the picker, even if a directory leaks one. */
+	function normalizeSite(raw: unknown): ShowrunnerSite | null {
+		if (!raw || typeof raw !== 'object') return null;
+		const record = raw as Record<string, unknown>;
+		if (record.status === 'archived') return null;
+		return {
+			siteDid: text(record.siteDid),
+			siteSlug: text(record.siteSlug),
+			name: text(record.name),
+			domain: text(record.domain),
+			siteOrigin: text(record.siteOrigin),
+			addressState: addressState(record.addressState)
+		};
+	}
+
+	/**
+	 * The server contract is authoritative. A row that arrives without the new
+	 * directory fields is rendered as addressless (honest: no public address),
+	 * never as selectable and never probed.
+	 */
+	function normalizeRow(raw: unknown): ShowrunnerRow {
+		const record = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+		const sites = Array.isArray(record.sites)
+			? record.sites.map(normalizeSite).filter((site): site is ShowrunnerSite => site !== null)
+			: [];
+		const addressable = record.addressable === true || sites.some((site) => site.addressState === 'ready');
+		const provenance = record.provenance === 'selectable' && addressable ? 'selectable' : 'listed';
+		return {
+			did: text(record.did),
+			slug: text(record.slug),
+			name: text(record.name) || text(record.slug),
+			description: text(record.description),
+			logoUrl: typeof record.logoUrl === 'string' ? record.logoUrl : null,
+			sites,
+			addressable,
+			provenance
+		};
 	}
 
 	async function load(): Promise<void> {
 		const seq = ++requestSeq;
 		loading = true;
 		loadError = null;
-		selectError = '';
-		bindingError = '';
-		binding = null;
 		try {
-			const [catalogResponse, bindingResponse] = await Promise.all([
-				fetch('/api/showrunners', { headers: { accept: 'application/json' } }),
-				isLocal
-					? Promise.resolve(null)
-					: fetch('/api/showrunner/binding', { headers: { accept: 'application/json' } })
-			]);
+			const response = await fetch('/api/showrunners', { headers: { accept: 'application/json' } });
+			const body = (await response.json()) as CatalogSuccess | CatalogFailure;
 			if (seq !== requestSeq) return;
-			const catalogBody = (await catalogResponse.json()) as CatalogResponse;
-			if (!catalogResponse.ok || catalogBody.ok !== true) {
-				const failure = catalogBody as CatalogFailure;
+			if (!response.ok || body.ok !== true) {
+				const failure = body as CatalogFailure;
 				loadError = {
 					ok: false,
 					error: failure.error ?? 'catalog_error',
 					message: failure.message ?? 'The Showrunner catalog could not be read.',
-					status: catalogResponse.status
+					status: response.status
 				};
 				catalog = null;
 				return;
 			}
-			catalog = catalogBody;
-			if (bindingResponse) {
-				const bindingBody = (await bindingResponse.json()) as BindingResponse;
-				if (bindingResponse.ok && bindingBody.ok === true) {
-					binding = bindingBody;
-				} else {
-					const failure = bindingBody as { error?: string; class?: string };
-					bindingError = failure.error ?? failure.class ?? 'binding_unavailable';
-				}
-			}
-			const selectable = sortShowrunners(catalogBody.showrunners).filter((row) =>
-				provenanceChip(row, catalogBody.probe.checkedAt).selectable
-			);
-			const preferred = preselectedDid
-				? selectable.find((row) => row.did === preselectedDid)
-				: undefined;
-			selectedDid = preferred?.did ?? selectable[0]?.did ?? null;
+			const rows = Array.isArray(body.showrunners) ? body.showrunners.map(normalizeRow) : [];
+			catalog = {
+				ok: true,
+				source: body.source ?? 'live',
+				env: body.env ?? null,
+				showrunners: rows,
+				total: typeof body.total === 'number' ? body.total : rows.length,
+				coverage: body.coverage ?? { total: rows.length, addressable: 0, listed: rows.length },
+				note: body.note ?? 'The active Showrunner directory was read.',
+				catalogSource: body.catalogSource
+			};
 		} catch {
 			if (seq === requestSeq) {
 				loadError = {
@@ -124,60 +180,164 @@
 	}
 
 	$effect(() => {
-		if (open) void load();
+		if (!open) return;
+		step = 'showrunner';
+		selectedDid = null;
+		siteSlug = null;
+		query = '';
+		resetProbe();
+		void load();
 	});
 
-	async function select(): Promise<void> {
-		if (!catalog || !selectedDid || selecting) return;
-		const row = ordered.find((candidate) => candidate.did === selectedDid);
-		if (!row || !chipFor(row).selectable) return;
-		if (!binding?.siteDid) {
-			selectError =
-				'The live binding is not available yet. Retry the check before selecting a Showrunner.';
+	$effect(() => {
+		if (!open) return;
+		if (step === 'site') void focusFirstSite();
+	});
+
+	function resetProbe(): void {
+		probeState = 'idle';
+		checkedChip = null;
+		checkingSiteLabel = '';
+		retryTarget = null;
+	}
+
+	function chooseShowrunner(row: ShowrunnerRow): void {
+		if (probing || !provenanceChip(row).selectable) return;
+		selectedDid = row.did;
+		resetProbe();
+		const ready = readySites(row);
+		if (ready.length === 1) {
+			siteSlug = ready[0].siteSlug;
+			void runSelect(row, ready[0]);
 			return;
 		}
-		selecting = true;
-		selectError = '';
+		if (ready.length > 1) {
+			siteSlug = null;
+			step = 'site';
+			return;
+		}
+		// A selectable row with no ready site is inconsistent; report it honestly.
+		applyFailure('site_address_missing');
+	}
+
+	function chooseSite(site: ShowrunnerSite): void {
+		const row = currentRow;
+		if (!row || probing || site.addressState !== 'ready') return;
+		siteSlug = site.siteSlug;
+		void runSelect(row, site);
+	}
+
+	function siteFor(row: ShowrunnerRow, slug: string | null): ShowrunnerSite | undefined {
+		const ready = readySites(row);
+		if (slug) {
+			const match = row.sites.find((site) => site.siteSlug === slug);
+			if (match) return match;
+		}
+		return ready[0];
+	}
+
+	function applyFailure(probeClass: string): void {
+		probeState = 'failed';
+		if (isMembershipDenial(probeClass)) {
+			checkedChip = { label: PICKER_COPY.notMember, tone: 'danger', selectable: false, rawClass: probeClass };
+			retryTarget = null;
+			return;
+		}
+		checkedChip = failureChip(probeClass);
+		retryTarget = selectedDid
+			? { did: selectedDid, siteSlug: siteSlug ?? null }
+			: null;
+	}
+
+	async function runSelect(row: ShowrunnerRow, site: ShowrunnerSite): Promise<void> {
+		probeState = 'checking';
+		checkedChip = null;
+		retryTarget = null;
+		checkingSiteLabel = siteLabelFor(row, site);
 		try {
 			const response = await fetch('/api/showrunner/select', {
 				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ did: row.did, slug: row.slug, siteDid: binding.siteDid })
+				headers: { 'content-type': 'application/json', accept: 'application/json' },
+				body: JSON.stringify({ did: row.did, ...(site.siteSlug ? { siteSlug: site.siteSlug } : {}) })
 			});
 			const body = (await response.json()) as SelectResponse;
 			if (!response.ok || body.ok !== true) {
-				const failure = body as { error?: string; message?: string };
-				selectError = `${failure.error ?? 'selection_failed'}: ${
-					failure.message ?? 'The selection was refused.'
-				}`;
+				const failure = body as SelectFailure;
+				applyFailure(failure.probe_class ?? failure.error ?? 'probe_error');
 				return;
 			}
-			onSelected({
-				did: row.did,
-				slug: row.slug,
-				siteDid: binding.siteDid,
-				name: row.name
-			});
+			const chip = membershipChip(body.binding);
+			checkedChip = chip;
+			probeState = 'resolved';
+			checkingSiteLabel = '';
+			const resolvedSite = row.sites.find((entry) => entry.siteSlug === body.site.siteSlug) ?? site;
+			if (chip.selectable) {
+				onSelected({
+					did: row.did,
+					slug: row.slug,
+					name: row.name,
+					siteSlug: body.site.siteSlug,
+					siteLabel: hasSiteStep(row) ? siteLabelFor(row, resolvedSite) : null
+				});
+			}
 		} catch {
-			selectError = 'The selection could not be saved. Try again.';
-		} finally {
-			selecting = false;
+			applyFailure('probe_error');
 		}
+	}
+
+	function retry(): void {
+		if (probing || !retryTarget) return;
+		const row = ordered.find((candidate) => candidate.did === retryTarget?.did);
+		if (!row) return;
+		const site = siteFor(row, retryTarget.siteSlug);
+		if (!site) return;
+		void runSelect(row, site);
+	}
+
+	function back(): void {
+		if (probing) return;
+		step = 'showrunner';
+		selectedDid = null;
+		siteSlug = null;
+		resetProbe();
+		void focusFirstRow();
+	}
+
+	async function focusFirstRow(): Promise<void> {
+		await tick();
+		rowListEl?.querySelector<HTMLInputElement>('input[type="radio"]')?.focus();
+	}
+
+	async function focusFirstSite(): Promise<void> {
+		await tick();
+		siteListEl?.querySelector<HTMLInputElement>('input[type="radio"]')?.focus();
+	}
+
+	function rowChip(row: ShowrunnerRow): ProvenanceChip {
+		if (selectedDid === row.did && checkedChip) return checkedChip;
+		return provenanceChip(row);
+	}
+
+	function siteChip(site: ShowrunnerSite): ProvenanceChip | null {
+		if (siteSlug === site.siteSlug && checkedChip) return checkedChip;
+		return null;
+	}
+
+	function isRetryShowrunner(did: string): boolean {
+		return retryTarget?.did === did;
+	}
+
+	function isRetrySite(did: string, slug: string): boolean {
+		return retryTarget?.did === did && retryTarget.siteSlug === slug;
 	}
 
 	function onDialogClose(): void {
 		if (open) onClose();
 	}
 
-	const currentRow = $derived(
-		selectedDid ? (ordered.find((row) => row.did === selectedDid) ?? null) : null
-	);
-	const canSubmit = $derived(
-		Boolean(currentRow) &&
-			Boolean(binding?.siteDid) &&
-			Boolean(currentRow && chipFor(currentRow).selectable) &&
-			!selecting
-	);
+	function reasonId(prefix: string, value: string): string {
+		return `${prefix}-${value.replace(/[^a-zA-Z0-9_-]/gu, '-')}`;
+	}
 </script>
 
 <dialog
@@ -194,8 +354,8 @@
 	<div class="picker-body">
 		<header class="picker-head">
 			<div>
-				<p class="eyebrow">Showrunner</p>
-				<h2 id="showrunner-picker-title">Choose the Showrunner to work in</h2>
+				<p class="eyebrow">{PICKER_COPY.eyebrow}</p>
+				<h2 id="showrunner-picker-title">{PICKER_COPY.title}</h2>
 			</div>
 			<span class="env-tag">{envLabel}</span>
 		</header>
@@ -219,20 +379,12 @@
 			</div>
 		{/if}
 
-		{#if bindingError}
-			<div class="state warn" role="status" data-testid="binding-error">
-				<p>
-					Couldn't verify the live binding ({bindingError}). Selecting a Showrunner stays closed
-					until the check succeeds.
-				</p>
-				<button type="button" class="btn-secondary" onclick={() => void load()}>Retry check</button>
-			</div>
-		{/if}
-
 		{#if catalog}
 			{#if catalog.showrunners.length === 0}
 				<div class="state empty" data-testid="picker-empty">
-					<p>{emptyCatalogMessage(catalog.catalogSource)}</p>
+					<p>{emptyCatalogMessage(
+							catalog.catalogSource ?? (catalog.source === 'preview' ? 'local_preview' : 'gateway')
+						)}</p>
 					<div class="empty-actions">
 						<button type="button" class="btn-secondary" onclick={() => void load()}>Retry</button>
 						{#if !isLocal}
@@ -245,13 +397,13 @@
 						{/if}
 					</div>
 				</div>
-			{:else}
+			{:else if step === 'showrunner'}
 				<div class="toolbar">
 					<label class="search">
-						<span class="sr-only">Search Showrunners</span>
+						<span class="sr-only">{PICKER_COPY.searchLabel}</span>
 						<input
 							type="search"
-							placeholder="Search name, slug or DID"
+							placeholder={PICKER_COPY.searchPlaceholder}
 							bind:value={query}
 							data-testid="picker-search"
 						/>
@@ -264,24 +416,37 @@
 				{#if filtered.length === 0}
 					<p class="state" role="status">No Showrunner matches that search.</p>
 				{:else}
-					<fieldset class="rows">
+					<fieldset class="rows" bind:this={rowListEl}>
 						<legend class="sr-only">Showrunner catalog</legend>
 						{#each filtered as row (row.did)}
-							{@const chip = chipFor(row)}
+							{@const chip = rowChip(row)}
+							{@const selectable = provenanceChip(row).selectable}
+							{@const blockedReasonId = reasonId('showrunner-reason', row.did)}
 							<div
 								class="row"
 								class:selected={selectedDid === row.did}
+								class:current={row.did === preselectedDid}
 								data-testid="showrunner-row"
 								data-provenance={row.provenance}
-								data-selectable={chip.selectable}
+								data-selectable={selectable}
 							>
 								<label class="row-main">
 									<input
 										type="radio"
 										name="showrunner"
 										value={row.did}
-										bind:group={selectedDid}
-										disabled={!chip.selectable}
+										checked={selectedDid === row.did}
+										aria-disabled={!selectable}
+										aria-describedby={!selectable ? blockedReasonId : undefined}
+										disabled={probing}
+										onchange={(event) => {
+											if (selectable) {
+												chooseShowrunner(row);
+											} else {
+												(event.currentTarget as HTMLInputElement).checked =
+													selectedDid === row.did;
+											}
+										}}
 									/>
 									<span class="row-text">
 										<span class="row-name">{row.name}</span>
@@ -289,23 +454,32 @@
 											<span class="slug">{row.slug}</span>
 											<span class="did" title={row.did}>{row.did}</span>
 										</span>
+										<span class="row-site" data-testid="site-token">{siteToken(row)}</span>
 										{#if row.description}
 											<span class="row-description">{row.description}</span>
+										{/if}
+										{#if !selectable}
+											<span class="blocked-reason" id={blockedReasonId}
+												>{PICKER_COPY.noAddressReason}</span
+											>
 										{/if}
 									</span>
 								</label>
 								<span class="row-status">
-									<span class="chip {chip.tone}" data-testid="provenance-chip"
-										>{chip.label}</span
+									<span
+										class="chip {chip.tone}"
+										title={chip.rawClass ?? chip.label}
+										data-testid="provenance-chip">{chip.label}</span
 									>
-									{#if row.provenance === 'listed' && row.probeClass}
+									{#if isRetryShowrunner(row.did)}
 										<button
 											type="button"
 											class="retry"
-											onclick={() => void load()}
+											data-testid="probe-retry"
+											onclick={() => retry()}
 											aria-label="Retry the membership check"
 										>
-											Retry
+											{PICKER_COPY.retry}
 										</button>
 									{/if}
 								</span>
@@ -314,27 +488,119 @@
 					</fieldset>
 				{/if}
 
-				<p class="coverage" id="showrunner-picker-coverage" data-testid="picker-coverage">
-					{coverageSummary(catalog.note, catalog.coverage, catalog.total, filtered.length)}
-				</p>
-			{/if}
-		{/if}
+				{#if probing}
+					<p class="state checking" role="status" data-testid="picker-checking">
+						{PICKER_COPY.checking(checkingSiteLabel)}
+					</p>
+				{/if}
 
-		{#if selectError}
-			<p class="state error" role="alert" data-testid="selection-error">{selectError}</p>
+				{#if !probing && retryTarget && checkedChip?.rawClass}
+					<p class="state warn" role="status" data-testid="picker-check-failed">
+						{PICKER_COPY.failedTitle}
+					</p>
+				{/if}
+			{:else if step === 'site' && currentRow}
+				<header class="site-head">
+					<div>
+						<p class="eyebrow">{currentRow.name}</p>
+						<h3>{PICKER_COPY.siteStepTitle}</h3>
+						<p class="site-body">{PICKER_COPY.siteStepBody}</p>
+					</div>
+					<button
+						type="button"
+						class="btn-secondary"
+						data-testid="site-back"
+						onclick={() => back()}
+						disabled={probing}
+					>
+						{PICKER_COPY.back}
+					</button>
+				</header>
+
+				<fieldset class="rows" bind:this={siteListEl}>
+					<legend class="sr-only">Sites</legend>
+					{#each currentSites as site (site.siteDid || site.siteSlug)}
+						{@const ready = site.addressState === 'ready'}
+						{@const siteState = siteChip(site)}
+						{@const blockedReasonId = reasonId('site-reason', site.siteSlug || site.siteDid)}
+						<div class="row" data-testid="site-row" data-address-state={site.addressState}>
+							<label class="row-main">
+								<input
+									type="radio"
+									name="site"
+									value={site.siteSlug}
+									checked={siteSlug === site.siteSlug}
+									aria-disabled={!ready}
+									aria-describedby={!ready ? blockedReasonId : undefined}
+									disabled={probing}
+									onchange={(event) => {
+										if (ready) {
+											chooseSite(site);
+										} else {
+											(event.currentTarget as HTMLInputElement).checked =
+												siteSlug === site.siteSlug;
+										}
+									}}
+								/>
+								<span class="row-text">
+									<span class="row-name">{site.name || site.siteSlug}</span>
+									<span class="row-meta">
+										<span class="slug">{site.siteSlug}</span>
+										<span class="domain">{site.domain || '—'}</span>
+									</span>
+									{#if !ready}
+										<span class="blocked-reason" id={blockedReasonId}>
+											{PICKER_COPY.noPublicAddress}
+										</span>
+									{/if}
+								</span>
+							</label>
+							<span class="row-status">
+								{#if siteState}
+									<span
+										class="chip {siteState.tone}"
+										title={siteState.rawClass ?? siteState.label}
+										data-testid="provenance-chip">{siteState.label}</span
+									>
+									{#if isRetrySite(currentRow.did, site.siteSlug)}
+										<button
+											type="button"
+											class="retry"
+											data-testid="probe-retry"
+											onclick={() => retry()}
+											aria-label="Retry the membership check"
+										>
+											{PICKER_COPY.retry}
+										</button>
+									{/if}
+								{:else}
+									<span class="chip {ready ? 'ok' : 'warn'}" data-testid="site-chip">
+										{ready ? PICKER_COPY.ready : PICKER_COPY.noPublicAddress}
+									</span>
+								{/if}
+							</span>
+						</div>
+					{/each}
+				</fieldset>
+
+				{#if probing}
+					<p class="state checking" role="status" data-testid="picker-checking">
+						{PICKER_COPY.checking(checkingSiteLabel)}
+					</p>
+				{/if}
+			{/if}
+
+			<p class="coverage" id="showrunner-picker-coverage" data-testid="picker-coverage">
+				{coverageText}
+			</p>
+		{:else}
+			<p class="coverage" id="showrunner-picker-coverage" data-testid="picker-coverage">
+				{coverageText}
+			</p>
 		{/if}
 
 		<div class="picker-actions">
-			<button type="button" class="btn-secondary" onclick={onClose}>Close</button>
-			<button
-				type="button"
-				class="btn-primary"
-				data-testid="picker-select"
-				onclick={() => void select()}
-				disabled={!canSubmit}
-			>
-				{selecting ? 'Selecting…' : 'Use this Showrunner'}
-			</button>
+			<button type="button" class="btn-secondary" onclick={onClose}>{PICKER_COPY.close}</button>
 		</div>
 	</div>
 </dialog>
@@ -380,6 +646,11 @@
 		color: var(--color-text-primary);
 		font-size: var(--text-lg);
 	}
+	h3 {
+		margin: 0.2rem 0 0.3rem;
+		color: var(--color-text-primary);
+		font-size: var(--text-md);
+	}
 	.env-tag {
 		padding: 0.15rem 0.45rem;
 		border: 1px solid var(--color-border-subtle);
@@ -409,6 +680,11 @@
 	}
 	.state p {
 		margin: 0 0 0.35rem;
+	}
+	.state.checking {
+		border-color: var(--color-accent-interactive-border);
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
 	}
 	.state.error {
 		border-color: var(--color-status-danger-border);
@@ -517,6 +793,10 @@
 	.slug {
 		color: var(--color-text-secondary);
 	}
+	.domain {
+		color: var(--color-text-muted);
+		font-family: var(--font-mono);
+	}
 	.did {
 		color: var(--color-text-muted);
 		font-family: var(--font-mono);
@@ -525,9 +805,19 @@
 		white-space: nowrap;
 		max-width: 26rem;
 	}
+	.row-site {
+		color: var(--color-text-muted);
+		font-size: var(--text-2xs);
+		font-family: var(--font-mono);
+	}
 	.row-description {
 		color: var(--color-text-muted);
 		font-size: var(--text-2xs);
+	}
+	.blocked-reason {
+		color: var(--color-text-muted);
+		font-size: var(--text-2xs);
+		line-height: var(--leading-normal);
 	}
 	.row-status {
 		display: flex;
@@ -536,11 +826,19 @@
 		flex-shrink: 0;
 	}
 	.chip {
+		display: -webkit-box;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+		-webkit-box-orient: vertical;
+		overflow: hidden;
+		max-width: 12rem;
+		text-align: right;
 		padding: 0.15rem 0.45rem;
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-full);
 		font-size: var(--text-2xs);
-		white-space: nowrap;
+		white-space: normal;
+		overflow-wrap: anywhere;
 	}
 	.chip.ok {
 		border-color: var(--color-status-ok-border);
@@ -570,6 +868,18 @@
 		font-size: var(--text-2xs);
 		cursor: pointer;
 	}
+	.site-head {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: 1rem;
+	}
+	.site-body {
+		margin: 0;
+		color: var(--color-text-secondary);
+		font-size: var(--text-xs);
+		line-height: var(--leading-normal);
+	}
 	.coverage {
 		margin: 0;
 		color: var(--color-text-muted);
@@ -580,7 +890,8 @@
 		justify-content: flex-end;
 	}
 	.picker-actions button,
-	.state button {
+	.state button,
+	.site-head button {
 		min-height: 40px;
 		padding: 0.45rem 0.85rem;
 		border-radius: var(--radius-md);
@@ -598,12 +909,14 @@
 		background: var(--color-accent-interactive-soft);
 		color: var(--color-accent-interactive);
 	}
-	.picker-actions button:disabled {
+	.picker-actions button:disabled,
+	.site-head button:disabled {
 		opacity: 0.5;
 		cursor: not-allowed;
 	}
 	.picker-actions button:focus-visible,
 	.state button:focus-visible,
+	.site-head button:focus-visible,
 	.retry:focus-visible {
 		outline: var(--focus-ring-width) solid var(--focus-ring-color);
 		outline-offset: var(--focus-ring-offset);

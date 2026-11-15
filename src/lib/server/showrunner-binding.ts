@@ -50,6 +50,21 @@ export interface ShowrunnerSessionBinding {
 export const SHOWRUNNER_BINDING_TIMEOUT_MS = 5_000;
 export const SHOWRUNNER_CATALOG_TIMEOUT_MS = 8_000;
 
+/** A remote contract body is a small JSON document; never materialize a flood. */
+export const SHOWRUNNER_REMOTE_BODY_MAX_BYTES = 256 * 1024;
+
+async function readBoundedJsonBody(response: Response, maxBytes: number): Promise<unknown> {
+	const declared = response.headers.get('content-length');
+	if (declared !== null && /^\d+$/u.test(declared.trim()) && Number(declared) > maxBytes) {
+		throw new Error('response body too large');
+	}
+	const text = await response.text();
+	if (new TextEncoder().encode(text).byteLength > maxBytes) {
+		throw new Error('response body too large');
+	}
+	return JSON.parse(text) as unknown;
+}
+
 /** Wire-contract bounds. */
 const ID_MAX_CHARS = 200;
 const EMAIL_MAX_CHARS = 320;
@@ -390,12 +405,12 @@ export async function fetchShowrunnerBinding(
 
 	let payload: unknown;
 	try {
-		payload = await response.json();
+		payload = await readBoundedJsonBody(response, SHOWRUNNER_REMOTE_BODY_MAX_BYTES);
 	} catch {
 		return failure(
 			'showrunner_binding_contract_mismatch',
 			502,
-			'The Showrunner receiver returned a body that is not JSON.'
+			'The Showrunner receiver returned a body that is not a bounded JSON document.'
 		);
 	}
 	try {
@@ -574,12 +589,12 @@ export async function fetchShowrunnerCatalog(
 
 	let payload: unknown;
 	try {
-		payload = await response.json();
+		payload = await readBoundedJsonBody(response, SHOWRUNNER_REMOTE_BODY_MAX_BYTES);
 	} catch {
 		return catalogFailure(
 			'catalog_error',
 			502,
-			'The RIC gateway returned a body that is not JSON.'
+			'The RIC gateway returned a body that is not a bounded JSON document.'
 		);
 	}
 	if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {

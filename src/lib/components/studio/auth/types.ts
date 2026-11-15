@@ -11,16 +11,23 @@ export type SelectedStudioEnv = 'local' | 'dev' | 'prod';
 /** The deployment label (layout `deploymentEnv`). */
 export type DeploymentStudioEnv = 'local' | 'feature' | 'dev' | 'prod';
 
-/** A selection as the picker reports it back to the shell. */
-export interface SelectionView {
-	did: string;
-	slug: string;
+/**
+ * A site as the publish-safe directory reports it. Archived sites never reach
+ * this shape — the directory is active-only.
+ */
+export type SiteAddressState = 'ready' | 'missing' | 'invalid';
+
+export interface ShowrunnerSite {
 	siteDid: string;
+	siteSlug: string;
 	name: string;
+	domain: string;
+	siteOrigin: string;
+	addressState: SiteAddressState;
 }
 
-/** Provenance values served by `GET /api/showrunners`. */
-export type ShowrunnerProvenance = 'unreachable' | 'listed' | 'member' | 'none' | 'owner';
+/** List-render provenance. Membership is never probed during list render. */
+export type ShowrunnerProvenance = 'selectable' | 'listed';
 
 export interface ShowrunnerRow {
 	did: string;
@@ -28,37 +35,27 @@ export interface ShowrunnerRow {
 	name: string;
 	description: string;
 	logoUrl: string | null;
+	sites: ShowrunnerSite[];
+	addressable: boolean;
 	provenance: ShowrunnerProvenance;
-	probeClass?: string;
 }
 
 export interface CatalogCoverage {
 	total: number;
-	bound: number;
-	reachable: number;
-	member: number;
-	none: number;
-	owner: number;
+	addressable: number;
 	listed: number;
-	unreachable: number;
-}
-
-export interface CatalogProbe {
-	status: 'ok' | 'failed' | 'not_probed';
-	class?: string;
-	checkedAt?: string;
 }
 
 export interface CatalogSuccess {
 	ok: true;
-	source: 'live' | 'preview';
-	catalogSource: string;
+	source: string;
 	env: string | null;
 	showrunners: ShowrunnerRow[];
 	total: number;
 	coverage: CatalogCoverage;
-	probe: CatalogProbe;
 	note: string;
+	/** Present on the local preview plane; never an address. */
+	catalogSource?: string;
 }
 
 export interface CatalogFailure {
@@ -98,9 +95,32 @@ export interface BindingFailure {
 
 export type BindingResponse = BindingSuccess | BindingFailure;
 
+/**
+ * A selection as the picker reports it back to the shell. The server cookie is
+ * `{did, slug}` only — `siteSlug`/`siteLabel` are ephemeral display hints, never
+ * an address.
+ */
+export interface SelectionView {
+	did: string;
+	slug: string;
+	name: string;
+	siteSlug?: string | null;
+	siteLabel?: string | null;
+}
+
+/** The server-owned selection (cookie v2) plus display hints. */
+export interface StudioSelection {
+	did: string;
+	slug: string;
+	siteDid?: string | null;
+	siteSlug?: string | null;
+	siteLabel?: string | null;
+}
+
 export interface SelectSuccess {
 	ok: true;
-	selection: { did: string; slug: string; siteDid: string };
+	selection: { did: string; slug: string };
+	site: { siteDid: string; siteSlug: string; siteOrigin: string };
 	binding: BindingSuccess;
 }
 
@@ -109,6 +129,7 @@ export interface SelectFailure {
 	error: string;
 	message: string;
 	status?: number;
+	probe_class?: string;
 }
 
 export type SelectResponse = SelectSuccess | SelectFailure;

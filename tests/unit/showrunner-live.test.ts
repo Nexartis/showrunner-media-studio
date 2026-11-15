@@ -92,7 +92,7 @@ describe('Showrunner live command adapter', () => {
 		vi.stubGlobal('fetch', fetchMock);
 		const result = await fetchLiveShowrunnerCommand({
 			mode: 'cloud',
-			baseUrl: 'https://showrunner.test',
+			baseUrl: 'https://showrunner.example.com',
 			accessToken: 'caller-bearer'
 		});
 		expect(result.source).toBe('live');
@@ -101,6 +101,71 @@ describe('Showrunner live command adapter', () => {
 		expect(init.headers).toMatchObject({ authorization: 'Bearer caller-bearer' });
 		expect((init.headers as Record<string, string>).cookie).toBeUndefined();
 		expect(init.redirect).toBe('error');
+	});
+
+	it('cloud never falls back to SHOWRUNNER_BASE_URL', async () => {
+		process.env.SHOWRUNNER_BASE_URL = 'https://showrunner.test';
+		const fetchMock = vi.fn();
+		vi.stubGlobal('fetch', fetchMock);
+		const result = await fetchLiveShowrunnerCommand({
+			mode: 'cloud',
+			accessToken: 'caller-bearer'
+		});
+		expect(result).toMatchObject({
+			source: 'preview',
+			transport: 'none',
+			code: 'showrunner_unresolved'
+		});
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		'http://showrunner.test',
+		'https://127.0.0.1',
+		'https://showrunner.test:8443',
+		'https://user:pass@showrunner.test',
+		'https://localhost'
+	])('cloud refuses the untrusted origin %s before any fetch', async (baseUrl) => {
+		const fetchMock = vi.fn();
+		vi.stubGlobal('fetch', fetchMock);
+		const result = await fetchLiveShowrunnerCommand({
+			mode: 'cloud',
+			baseUrl,
+			accessToken: 'caller-bearer'
+		});
+		expect(result).toMatchObject({
+			source: 'preview',
+			transport: 'none',
+			code: 'showrunner_unresolved'
+		});
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it('cloud uses the explicit resolved site origin', async () => {
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ success: true, data: [content] }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				})
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ success: true, data: [] }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				})
+			);
+		vi.stubGlobal('fetch', fetchMock);
+		const result = await fetchLiveShowrunnerCommand({
+			mode: 'cloud',
+			baseUrl: 'https://gold.example.com',
+			accessToken: 'caller-bearer'
+		});
+		expect(result.source).toBe('live');
+		expect(fetchMock.mock.calls[0][0]).toBe(
+			'https://gold.example.com/api/showrunner/content/list?limit=200'
+		);
 	});
 
 	it('cloud refuses to read without a bearer', async () => {

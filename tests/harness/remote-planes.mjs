@@ -307,6 +307,26 @@ async function handlePlane(req, res, ctx, plane, rest, pathname) {
 		return;
 	}
 
+	if (req.method === 'GET' && rest === '/gateway/api/sites') {
+		// Publish-safe site directory: one addressed site per catalog row. The
+		// studio's picker UI intercepts its own /api/showrunners call in the
+		// state specs; this route exists so the server path and the harness
+		// probe agree on a contract shape.
+		const sites = CATALOG[plane].map((row, index) => ({
+			site_did: `${row.did}:site:${index === 0 ? 'main' : `s${index + 1}`}`,
+			showrunner_did: row.did,
+			showrunner_slug: row.slug,
+			site_slug: index === 0 ? 'main' : `s${index + 1}`,
+			name: index === 0 ? `${row.name} Main` : `${row.name} Site ${index + 1}`,
+			character_badge_name: null,
+			character_badge_label: null,
+			domain: index === 0 ? (plane === 'dev' ? 'dev.showrunner.link' : 'musicvideoshow.ai') : null,
+			status: 'active'
+		}));
+		send(res, ctx, 200, { success: true, data: { sites, total: sites.length } });
+		return;
+	}
+
 	if (req.method === 'GET' && rest === '/showrunner/api/session-binding') {
 		const token = bearer(req);
 		if (!token) {

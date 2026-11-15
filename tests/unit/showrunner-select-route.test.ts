@@ -6,11 +6,44 @@ import {
 	STUDIO_SHOWRUNNER_COOKIE
 } from '../../src/lib/server/showrunner-selection';
 
-const selection = {
-	did: 'did:webvh:showrunner:gold-hour',
-	slug: 'gold-hour',
-	siteDid: 'did:webvh:site:gold-hour'
-};
+const did = 'did:webvh:showrunner:gold-hour';
+const devSiteDid = 'did:webvh:site:gold-hour:dev';
+const wwwSiteDid = 'did:webvh:site:gold-hour:www';
+
+const names = [
+	{
+		did,
+		slug: 'gold-hour',
+		name: 'Gold Hour',
+		description: 'Bound showrunner',
+		logoUrl: null
+	}
+];
+
+function site(overrides: Record<string, unknown> = {}) {
+	return {
+		site_did: devSiteDid,
+		showrunner_did: did,
+		showrunner_slug: 'gold-hour',
+		site_slug: 'dev',
+		name: 'Gold Hour Dev',
+		character_badge_name: null,
+		character_badge_label: null,
+		domain: 'gold.example.com',
+		status: 'active',
+		...overrides
+	};
+}
+
+const sites = [
+	site(),
+	site({
+		site_did: wwwSiteDid,
+		site_slug: 'www',
+		name: 'Gold Hour WWW',
+		domain: 'www.gold.example.com'
+	})
+];
 
 const bindingPayload = {
 	ok: true,
@@ -19,8 +52,8 @@ const bindingPayload = {
 	actorId: 'actor-1',
 	sub: 'sub-1',
 	email: 'actor@example.com',
-	did: selection.did,
-	siteDid: selection.siteDid,
+	did,
+	siteDid: devSiteDid,
 	role: 'member',
 	membershipStatus: 'active',
 	ownerFallback: false,
@@ -35,11 +68,26 @@ function jsonResponse(body: unknown, status = 200): Response {
 	});
 }
 
-function bindingFetch(binding: unknown = bindingPayload): typeof fetch {
+function directoryResponse(rows: unknown[] = sites): Response {
+	return jsonResponse({ success: true, data: { sites: rows, total: rows.length } });
+}
+
+function selectFetch(options: {
+	binding?: unknown;
+	sites?: unknown[];
+	catalog?: unknown[];
+} = {}) {
 	return vi.fn(async (input: RequestInfo | URL) => {
 		const url = String(input);
-		if (url.endsWith('/api/session-binding')) return jsonResponse(binding);
-		return new Response('not found', { status: 404 });
+		if (url.endsWith('/api/sites')) return directoryResponse(options.sites ?? sites);
+		if (url.endsWith('/api/showrunners')) {
+			const rows = options.catalog ?? names;
+			return jsonResponse({ success: true, data: { showrunners: rows, total: rows.length } });
+		}
+		if (url.endsWith('/api/session-binding')) {
+			return jsonResponse(options.binding ?? bindingPayload);
+		}
+		throw new Error(`unexpected fetch ${url}`);
 	}) as unknown as typeof fetch;
 }
 
@@ -70,8 +118,7 @@ function cloudEvent(overrides: {
 	fetch?: typeof fetch;
 	cookieOps?: CookieOp[];
 }) {
-	const rawBody =
-		overrides.rawBody ?? JSON.stringify(overrides.body ?? { ...selection, extra: 'ignored' });
+	const rawBody = overrides.rawBody ?? JSON.stringify(overrides.body ?? { did });
 	const request = new Request('https://studio.example/api/showrunner/select', {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
@@ -99,7 +146,7 @@ function localEvent() {
 	const request = new Request('http://localhost/api/showrunner/select', {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify(selection)
+		body: JSON.stringify({ did })
 	});
 	return {
 		request,
@@ -158,42 +205,9 @@ describe('POST /api/showrunner/select', () => {
 		expect(ops).toEqual([]);
 	});
 
-	it('refuses a selection that does not match the re-read binding', async () => {
-		const ops: CookieOp[] = [];
-		const other = { ...bindingPayload, did: 'did:webvh:showrunner:other' };
+	it('refuses a malformed DID', async () => {
 		const response = await selectShowrunner(
-			cloudEvent({ fetch: bindingFetch(other), cookieOps: ops })
-		);
-		expect(response.status).toBe(409);
-		expect(await response.json()).toMatchObject({
-			ok: false,
-			error: 'selection_binding_mismatch'
-		});
-		expect(ops).toEqual([]);
-	});
-
-	it('refuses a matching binding with no membership', async () => {
-		const ops: CookieOp[] = [];
-		const none = {
-			...bindingPayload,
-			membershipStatus: 'none',
-			role: null,
-			ownerFallback: false
-		};
-		const response = await selectShowrunner(
-			cloudEvent({ fetch: bindingFetch(none), cookieOps: ops })
-		);
-		expect(response.status).toBe(403);
-		expect(await response.json()).toMatchObject({ ok: false, error: 'membership_denied' });
-		expect(ops).toEqual([]);
-	});
-
-	it('refuses malformed identifiers', async () => {
-		const response = await selectShowrunner(
-			cloudEvent({
-				body: { ...selection, slug: 'https://attacker.example' },
-				fetch: bindingFetch()
-			})
+			cloudEvent({ body: { did: 'https://attacker.example' } })
 		);
 		expect(response.status).toBe(400);
 		expect(await response.json()).toMatchObject({
@@ -202,26 +216,80 @@ describe('POST /api/showrunner/select', () => {
 		});
 	});
 
-	it('sets the httpOnly selection cookie and returns the binding on success', async () => {
-		const ops: CookieOp[] = [];
+	it('refuses a body carrying a site address', async () => {
 		const response = await selectShowrunner(
-			cloudEvent({ fetch: bindingFetch(), cookieOps: ops })
+			cloudEvent({ body: { did, siteOrigin: 'https://attacker.example' } })
 		);
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({
+			ok: false,
+			error: 'showrunner_selection_invalid'
+		});
+	});
+
+	it('refuses a Showrunner that is not in the directory', async () => {
+		const response = await selectShowrunner(
+			cloudEvent({ fetch: selectFetch({ sites: [], catalog: [] }) })
+		);
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			ok: false,
+			error: 'showrunner_unresolved'
+		});
+	});
+
+	it('refuses a Showrunner with no ready site', async () => {
+		const response = await selectShowrunner(
+			cloudEvent({ fetch: selectFetch({ sites: [site({ domain: null })] }) })
+		);
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			ok: false,
+			error: 'site_address_missing'
+		});
+	});
+
+	it('refuses a Showrunner whose sites are all invalid', async () => {
+		const response = await selectShowrunner(
+			cloudEvent({ fetch: selectFetch({ sites: [site({ domain: '127.0.0.1' })] }) })
+		);
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			ok: false,
+			error: 'site_address_invalid'
+		});
+	});
+
+	it('resolves domain-first and probes only that site origin', async () => {
+		const ops: CookieOp[] = [];
+		const fetchFn = selectFetch();
+		const response = await selectShowrunner(cloudEvent({ fetch: fetchFn, cookieOps: ops }));
 		expect(response.status).toBe(200);
 		expect(response.headers.get('cache-control')).toBe('no-store');
-
+		expect(fetchFn).toHaveBeenCalledWith(
+			'https://gold.example.com/api/session-binding',
+			expect.objectContaining({
+				headers: expect.objectContaining({ authorization: 'Bearer token' })
+			})
+		);
 		const body = await response.json();
 		expect(body).toMatchObject({
 			ok: true,
-			selection,
-			binding: { did: selection.did, siteDid: selection.siteDid, membershipStatus: 'active' }
+			selection: { did, slug: 'gold-hour' },
+			site: {
+				siteDid: devSiteDid,
+				siteSlug: 'dev',
+				siteOrigin: 'https://gold.example.com'
+			},
+			binding: { did, siteDid: devSiteDid, membershipStatus: 'active' }
 		});
 		expect(body).not.toHaveProperty('accessToken');
 
 		const set = ops.find((op) => op.type === 'set');
-		expect(set).toBeDefined();
 		expect(set?.name).toBe(STUDIO_SHOWRUNNER_COOKIE);
-		expect(resolveSelection(set?.value)).toEqual(selection);
+		expect(resolveSelection(set?.value)).toEqual({ did, slug: 'gold-hour' });
+		expect(set?.value).not.toContain('siteDid');
+		expect(set?.value).not.toContain('origin');
 		expect(set?.options).toMatchObject({
 			path: '/',
 			httpOnly: true,
@@ -230,17 +298,109 @@ describe('POST /api/showrunner/select', () => {
 		});
 	});
 
+	it('honours a valid siteSlug that belongs to the Showrunner', async () => {
+		const fetchFn = selectFetch({
+			binding: { ...bindingPayload, siteDid: wwwSiteDid }
+		});
+		const response = await selectShowrunner(
+			cloudEvent({ body: { did, siteSlug: 'www' }, fetch: fetchFn })
+		);
+		expect(response.status).toBe(200);
+		expect(fetchFn).toHaveBeenCalledWith(
+			'https://www.gold.example.com/api/session-binding',
+			expect.anything()
+		);
+		expect(await response.json()).toMatchObject({
+			ok: true,
+			site: { siteDid: wwwSiteDid, siteSlug: 'www', siteOrigin: 'https://www.gold.example.com' }
+		});
+	});
+
+	it('refuses an unknown siteSlug', async () => {
+		const ops: CookieOp[] = [];
+		const response = await selectShowrunner(
+			cloudEvent({ body: { did, siteSlug: 'nope' }, fetch: selectFetch(), cookieOps: ops })
+		);
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			ok: false,
+			error: 'site_address_missing'
+		});
+		expect(ops.filter((op) => op.type === 'set')).toEqual([]);
+	});
+
+	it('refuses a probe that answered for another site', async () => {
+		const ops: CookieOp[] = [];
+		const response = await selectShowrunner(
+			cloudEvent({
+				fetch: selectFetch({
+					binding: { ...bindingPayload, siteDid: 'did:webvh:site:other' }
+				}),
+				cookieOps: ops
+			})
+		);
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			ok: false,
+			error: 'selection_binding_mismatch'
+		});
+		expect(ops.filter((op) => op.type === 'set')).toEqual([]);
+	});
+
+	it('refuses a binding for another Showrunner', async () => {
+		const response = await selectShowrunner(
+			cloudEvent({
+				fetch: selectFetch({
+					binding: { ...bindingPayload, did: 'did:webvh:showrunner:other' }
+				})
+			})
+		);
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			ok: false,
+			error: 'selection_binding_mismatch'
+		});
+	});
+
+	it('refuses a matching binding with no membership', async () => {
+		const ops: CookieOp[] = [];
+		const response = await selectShowrunner(
+			cloudEvent({
+				fetch: selectFetch({
+					binding: {
+						...bindingPayload,
+						membershipStatus: 'none',
+						role: null,
+						ownerFallback: false
+					}
+				}),
+				cookieOps: ops
+			})
+		);
+		expect(response.status).toBe(403);
+		expect(await response.json()).toMatchObject({ ok: false, error: 'membership_denied' });
+		expect(ops.filter((op) => op.type === 'set')).toEqual([]);
+	});
+
 	it('surfaces a failed binding probe as its class, never a selection', async () => {
 		const ops: CookieOp[] = [];
-		const fetchFn = vi.fn(async () =>
-			jsonResponse({ error: 'unauthorized' }, 401)
-		) as unknown as typeof fetch;
+		const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.endsWith('/api/sites')) return directoryResponse();
+			if (url.endsWith('/api/showrunners')) {
+				return jsonResponse({ success: true, data: { showrunners: names, total: 1 } });
+			}
+			if (url.endsWith('/api/session-binding')) {
+				return jsonResponse({ error: 'unauthorized' }, 401);
+			}
+			throw new Error(`unexpected fetch ${url}`);
+		}) as unknown as typeof fetch;
 		const response = await selectShowrunner(cloudEvent({ fetch: fetchFn, cookieOps: ops }));
 		expect(response.status).toBe(401);
 		expect(await response.json()).toMatchObject({
 			ok: false,
 			error: 'binding_authentication_required'
 		});
-		expect(ops).toEqual([]);
+		expect(ops.filter((op) => op.type === 'set')).toEqual([]);
 	});
 });

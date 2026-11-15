@@ -12,9 +12,10 @@ import { serializeSelection } from '../../src/lib/server/showrunner-selection';
 
 const selection = {
 	did: 'did:webvh:showrunner:gold-hour',
-	slug: 'gold-hour',
-	siteDid: 'did:webvh:site:gold-hour'
+	slug: 'gold-hour'
 };
+const siteDid = 'did:webvh:site:gold-hour';
+const siteOrigin = 'https://gold.example.com';
 
 const bindingPayload = {
 	ok: true,
@@ -24,7 +25,7 @@ const bindingPayload = {
 	sub: 'sub-1',
 	email: 'actor@example.com',
 	did: selection.did,
-	siteDid: selection.siteDid,
+	siteDid,
 	role: 'member',
 	membershipStatus: 'active',
 	ownerFallback: false,
@@ -67,7 +68,7 @@ interface CookieOp {
 
 function cookieJar(ops: CookieOp[], cookieValue: string | null = null) {
 	return {
-		get: (name: string) => (name === 'studio_showrunner_v1' ? cookieValue : null),
+		get: (name: string) => (name === 'studio_showrunner_v2' ? cookieValue : null),
 		set: (name: string, value: string) => ops.push({ type: 'set', name, value }),
 		delete: (name: string, options?: { path?: string }) =>
 			ops.push({ type: 'delete', name, path: options?.path })
@@ -125,17 +126,40 @@ function cloudEvent(overrides: {
 	} as never;
 }
 
+function directoryResponse(): Response {
+	return jsonResponse({
+		success: true,
+		data: {
+			sites: [
+				{
+					site_did: siteDid,
+					showrunner_did: selection.did,
+					showrunner_slug: selection.slug,
+					site_slug: 'dev',
+					name: 'Gold Hour Dev',
+					character_badge_name: null,
+					character_badge_label: null,
+					domain: 'gold.example.com',
+					status: 'active'
+				}
+			],
+			total: 1
+		}
+	});
+}
+
 function liveFetch(binding: unknown): typeof fetch {
 	return vi.fn(async (input: RequestInfo | URL) => {
 		const url = String(input);
+		if (url.endsWith('/api/sites')) return directoryResponse();
 		if (url.endsWith('/api/session-binding')) return jsonResponse(binding);
-		if (url.includes('/api/showrunner/content/list')) {
+		if (url.startsWith(`${siteOrigin}/api/showrunner/content/list`)) {
 			return jsonResponse({ success: true, data: [content] });
 		}
-		if (url.includes('/api/showrunner/assignments')) {
+		if (url.startsWith(`${siteOrigin}/api/showrunner/assignments`)) {
 			return jsonResponse({ success: true, data: [] });
 		}
-		return new Response('not found', { status: 404 });
+		throw new Error(`unexpected fetch ${url}`);
 	}) as unknown as typeof fetch;
 }
 
@@ -207,11 +231,12 @@ describe('GET /api/showrunner/command', () => {
 		expect(await response.json()).toMatchObject({ ok: false, error: 'membership_denied' });
 	});
 
-	it('reads live with the bearer after the selection matches', async () => {
+	it('reads live with the bearer from the directory-resolved site origin', async () => {
+		const fetchFn = liveFetch(bindingPayload);
 		const response = await getCommand(
 			cloudEvent({
 				cookie: serializeSelection(selection),
-				fetch: liveFetch(bindingPayload)
+				fetch: fetchFn
 			})
 		);
 		expect(response.status).toBe(200);
@@ -219,6 +244,16 @@ describe('GET /api/showrunner/command', () => {
 		const body = await response.json();
 		expect(body).toMatchObject({ ok: true, live: true, source: 'live', transport: 'bearer' });
 		expect(body.items[0]).toMatchObject({ contentDid: content.did, title: 'Gold Hour' });
+
+		const calls = (fetchFn as unknown as { mock: { calls: [RequestInfo | URL][] } }).mock.calls;
+		const liveCalls = calls.filter((call) =>
+			String(call[0]).includes('/api/showrunner/')
+		);
+		expect(liveCalls.length).toBeGreaterThan(0);
+		expect(
+			liveCalls.every((call) => String(call[0]).startsWith(`${siteOrigin}/`))
+		).toBe(true);
+		expect(calls.some((call) => String(call[0]).includes('/api/sites'))).toBe(true);
 	});
 
 	it.each([

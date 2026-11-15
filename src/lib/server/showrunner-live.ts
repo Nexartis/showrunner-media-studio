@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { existsSync, readFileSync } from 'node:fs';
 import type { ShowrunnerContentItem } from '$lib/showrunner/contracts';
+import { readBoundedJsonResponse, validateSiteOrigin } from './showrunner-directory';
 
 export interface LiveCommandResult {
 	source: 'live' | 'preview';
@@ -57,12 +58,23 @@ interface BaseResolution {
 function resolveBaseUrl(
 	options: LiveCommandOptions
 ): BaseResolution | { state: 'invalid'; message: string } {
-	const raw = (options.baseUrl ?? process.env.SHOWRUNNER_BASE_URL ?? '').trim();
+	const cloud = options.mode === 'cloud';
+	const explicit = typeof options.baseUrl === 'string' ? options.baseUrl.trim() : '';
+	// Cloud NEVER falls back to deployment configuration: the base URL is the
+	// directory-resolved site origin, validated before the first byte. The
+	// labelled `SHOWRUNNER_BASE_URL` fallback is local/automation only.
+	const fallback = cloud ? '' : (process.env.SHOWRUNNER_BASE_URL ?? '').trim();
+	const raw = explicit || fallback;
 	if (!raw) {
 		return {
 			state: 'invalid',
 			message: 'The selected Showrunner plane has no resolved base URL.'
 		};
+	}
+	if (cloud) {
+		const validated = validateSiteOrigin(raw);
+		if (!validated.ok) return { state: 'invalid', message: validated.message };
+		return { state: 'ok', baseUrl: validated.origin, host: validated.host };
 	}
 	let url: URL;
 	try {
@@ -240,6 +252,15 @@ export async function fetchLiveShowrunnerCommand(
 	options: LiveCommandOptions = {}
 ): Promise<LiveCommandResult> {
 	const mode = options.mode ?? 'local';
+	// Authentication is the first cloud gate: never resolve (or reject) a site
+	// origin before we know the caller even has a bearer.
+	if (mode === 'cloud' && !(options.accessToken?.trim() ?? '')) {
+		return preview(
+			'showrunner_auth_required',
+			'Sign in to read the live Showrunner; no bearer token is available.',
+			'none'
+		);
+	}
 	const base = resolveBaseUrl(options);
 	if (base.state !== 'ok') {
 		return preview('showrunner_unresolved', base.message);
@@ -249,13 +270,6 @@ export async function fetchLiveShowrunnerCommand(
 	let transport: LiveCommandResult['transport'];
 	if (mode === 'cloud') {
 		const token = options.accessToken?.trim() ?? '';
-		if (!token) {
-			return preview(
-				'showrunner_auth_required',
-				'Sign in to read the live Showrunner; no bearer token is available.',
-				'none'
-			);
-		}
 		headers = { accept: 'application/json', authorization: `Bearer ${token}` };
 		transport = 'bearer';
 	} else {
@@ -307,12 +321,18 @@ export async function fetchLiveShowrunnerCommand(
 				transport
 			);
 		}
-		const contentBody = (await contentResponse.json()) as {
+		const contentBody = (await readBoundedJsonResponse(
+			contentResponse,
+			256 * 1024
+		)) as {
 			success?: boolean;
 			data?: LiveContent[];
 		};
 		const assignmentBody = assignmentResponse.ok
-			? ((await assignmentResponse.json()) as { success?: boolean; data?: LiveAssignment[] })
+			? ((await readBoundedJsonResponse(assignmentResponse, 256 * 1024)) as {
+					success?: boolean;
+					data?: LiveAssignment[];
+				})
 			: { success: false, data: [] };
 		if (!contentBody.success || !Array.isArray(contentBody.data)) {
 			return preview(
