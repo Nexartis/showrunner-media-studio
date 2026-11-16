@@ -38,6 +38,7 @@ path = [
   "**/*.icns",
   "**/*.ico",
   "**/*.png",
+  "**/*.plist",
   "**/*.ps1",
   ".dev.vars.example",
   ".env.example",

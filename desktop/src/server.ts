@@ -372,6 +372,48 @@ function loopbackOriginForPort(
   return false;
 }
 
+/**
+ * Proxy request bodies must carry an explicit length upstream: a streamed
+ * body has no Content-Length and strict parsers answer 411. Bounded bodies are
+ * therefore buffered. A body with no declared length (chunked) is buffered
+ * under the same ceiling rather than streamed, and the ceiling is enforced
+ * while reading so an unbounded client cannot exhaust the desktop process.
+ * Returns null when the ceiling is crossed.
+ */
+async function readBoundedBody(
+  stream: ReadableStream<Uint8Array>,
+  maxBytes: number,
+): Promise<ArrayBuffer | null> {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  const reader = stream.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Stream already released by cancel().
+    }
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out.buffer;
+}
+
 export function createDesktopHandler(
   options: ServerOptions,
 ): (req: Request) => Promise<Response> {
@@ -719,17 +761,35 @@ export function createDesktopHandler(
 
       // A streamed body loses Content-Length at the upstream, which makes
       // strict parsers answer 411. Buffer bounded bodies (reference images,
-      // JSON) and preserve the length; only large media streams, with duplex
-      // set and the original length kept when the client supplied one.
+      // JSON) and preserve the length; only a body DECLARED above the ceiling
+      // streams, with duplex set. A chunked body (nothing declared) is
+      // buffered under the same ceiling, because streaming it reproduces the
+      // 411 on every mutating call; crossing the ceiling is a loud 413, never
+      // an unbounded buffer.
+      const MAX_BUFFERED_BODY_BYTES = 64 * 1024 * 1024;
       const hasBody = req.method !== "GET" && req.method !== "HEAD";
       let body: BodyInit | undefined;
       if (hasBody) {
         const declared = Number(req.headers.get("content-length") ?? "0");
-        if (Number.isFinite(declared) && declared > 0 && declared <= 64 * 1024 * 1024) {
-          body = await req.arrayBuffer();
-          headers.set("content-length", String(body.byteLength));
-        } else {
+        const streams =
+          Number.isFinite(declared) && declared > MAX_BUFFERED_BODY_BYTES;
+        if (streams) {
           body = req.body ?? undefined;
+        } else if (req.body) {
+          const buffered = await readBoundedBody(req.body, MAX_BUFFERED_BODY_BYTES);
+          if (buffered === null) {
+            return new Response(
+              JSON.stringify({
+                ok: false,
+                error: "desktop_request_body_too_large",
+                message:
+                  `request body exceeds the ${MAX_BUFFERED_BODY_BYTES} byte proxy buffer; declare content-length for large media uploads`,
+              }),
+              { status: 413, headers: { "content-type": "application/json" } },
+            );
+          }
+          body = buffered;
+          headers.set("content-length", String(buffered.byteLength));
         }
       }
       const proxyReq = new Request(target.toString(), {

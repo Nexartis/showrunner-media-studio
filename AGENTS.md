@@ -28,6 +28,7 @@
 - validate: `pnpm run validate`
 - config guard: `pnpm run config:verify` (D1 isolation + Worker-manifest parity; the prod deploy gate is `pnpm run config:verify:deploy`)
 - local doctor: `pnpm run doctor:local` (needs the dev server up on 5173 or 5176)
+- desktop package: `pnpm run desktop:package:plan` (compose only) · `pnpm run desktop:package:mac` (sign → notarize → staple → assess) · `--sign-only` proves the signing leg and is NEVER a release
 
 ## Non-obvious contracts
 
@@ -44,6 +45,11 @@
 - **Never claim evidence the code did not produce.** No fabricated receipts, trust
   tiers, latency figures or "verified"/"live" badges over static data. A trust
   badge must read a real field; a "queued" action must not render as "done".
+- **Desktop signing is delegated.** `desktop/package/build-dmg.sh` builds and
+  stages only; every sign/notarize/staple decision is the house seam
+  (`nexartis-ozzydev/bin/ozzydev-artifact-sign.mjs`). Never add a parallel
+  codesign path, never an ad-hoc fallback for a distributable artifact.
+  Runbook: `docs/operations/macos-distribution.md`.
 - **Fonts:** the UI `Inter` face is `static/fonts/fonts-ui.css`; the burned-in
   caption/overlay catalog is `static/fonts/fonts.css` (`BL <Family>`). Both must be
   linked from `src/app.html` or the finishing preview will not match the render.

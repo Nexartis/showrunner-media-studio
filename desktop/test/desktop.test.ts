@@ -510,6 +510,51 @@ Deno.test("desktop proxy presents the studio origin to the upstream for mutating
   }
 });
 
+Deno.test("desktop proxy preserves a length for a chunked body with no content-length", async () => {
+  const seen: { contentLength: string | null; body: string } = {
+    contentLength: null,
+    body: "",
+  };
+  const studio = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen: () => {} },
+    async (req) => {
+      seen.contentLength = req.headers.get("content-length");
+      seen.body = await req.text();
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  );
+  const studioOrigin = `http://127.0.0.1:${studio.addr.port}`;
+  try {
+    const handler = createDesktopHandler({ studioOrigin });
+    const payload = new TextEncoder().encode('{"a":1}');
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(payload);
+        controller.close();
+      },
+    });
+    const res = await handler(
+      localRequest("http://127.0.0.1:5180/api/local/recovery", {
+        method: "POST",
+        headers: {
+          origin: "http://127.0.0.1:5180",
+          "content-type": "application/json",
+        },
+        body,
+        duplex: "half",
+      } as RequestInit),
+    );
+    assertEquals(res.status, 200);
+    assertEquals(seen.contentLength, String(payload.byteLength));
+    assertEquals(seen.body, '{"a":1}');
+  } finally {
+    await studio.shutdown();
+  }
+});
+
 Deno.test("desktop server rejects foreign untrusted origin header", async () => {
   const handler = createDesktopHandler({
     studioOrigin: "http://127.0.0.1:5173",
