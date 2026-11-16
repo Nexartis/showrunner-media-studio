@@ -463,6 +463,53 @@ Deno.test("desktop server rejects a request with no host header", async () => {
   assertEquals(res.status, 403);
 });
 
+Deno.test("desktop proxy presents the studio origin to the upstream for mutating calls", async () => {
+  const seen: {
+    origin: string | null;
+    host: string | null;
+    forwarded: string | null;
+    contentLength: string | null;
+    body: string;
+  } = { origin: null, host: null, forwarded: null, contentLength: null, body: "" };
+  const studio = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen: () => {} },
+    async (req) => {
+      seen.origin = req.headers.get("origin");
+      seen.host = req.headers.get("host");
+      seen.forwarded = req.headers.get("x-forwarded-host");
+      seen.contentLength = req.headers.get("content-length");
+      seen.body = await req.text();
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  );
+  const studioOrigin = `http://127.0.0.1:${studio.addr.port}`;
+  try {
+    const handler = createDesktopHandler({ studioOrigin });
+    const res = await handler(
+      localRequest("http://127.0.0.1:5180/api/local/recovery", {
+        method: "POST",
+        headers: {
+          origin: "http://127.0.0.1:5180",
+          "content-type": "application/json",
+          "content-length": "2",
+        },
+        body: "{}",
+      }),
+    );
+    assertEquals(res.status, 200);
+    assertEquals(seen.origin, studioOrigin);
+    assertEquals(seen.host, `127.0.0.1:${studio.addr.port}`);
+    assertEquals(seen.forwarded, "127.0.0.1:5180");
+    assertEquals(seen.contentLength, "2");
+    assertEquals(seen.body, "{}");
+  } finally {
+    await studio.shutdown();
+  }
+});
+
 Deno.test("desktop server rejects foreign untrusted origin header", async () => {
   const handler = createDesktopHandler({
     studioOrigin: "http://127.0.0.1:5173",

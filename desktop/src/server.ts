@@ -699,15 +699,46 @@ export function createDesktopHandler(
       const headers = new Headers(req.headers);
       headers.set("x-forwarded-host", url.host);
       headers.set("x-forwarded-proto", url.protocol.replace(":", ""));
+      // The Studio is the origin of record for its own CSRF check. The desktop
+      // is a loopback reverse proxy, so present the upstream's origin (and let
+      // fetch set its Host) instead of the desktop window's origin. Without
+      // this every mutating /api/local call is refused by SvelteKit CSRF.
+      headers.set("origin", originUrl.origin);
+      const referer = headers.get("referer");
+      if (referer) {
+        try {
+          const rewritten = new URL(referer);
+          rewritten.protocol = originUrl.protocol;
+          rewritten.host = originUrl.host;
+          headers.set("referer", rewritten.toString());
+        } catch {
+          headers.delete("referer");
+        }
+      }
+      headers.delete("host");
 
+      // A streamed body loses Content-Length at the upstream, which makes
+      // strict parsers answer 411. Buffer bounded bodies (reference images,
+      // JSON) and preserve the length; only large media streams, with duplex
+      // set and the original length kept when the client supplied one.
+      const hasBody = req.method !== "GET" && req.method !== "HEAD";
+      let body: BodyInit | undefined;
+      if (hasBody) {
+        const declared = Number(req.headers.get("content-length") ?? "0");
+        if (Number.isFinite(declared) && declared > 0 && declared <= 64 * 1024 * 1024) {
+          body = await req.arrayBuffer();
+          headers.set("content-length", String(body.byteLength));
+        } else {
+          body = req.body ?? undefined;
+        }
+      }
       const proxyReq = new Request(target.toString(), {
         method: req.method,
         headers,
-        body: (req.method === "GET" || req.method === "HEAD")
-          ? undefined
-          : req.body,
+        body,
         redirect: "manual",
-      });
+        ...(hasBody ? { duplex: "half" } : {}),
+      } as RequestInit);
 
       const proxyRes = await fetch(proxyReq);
       const resHeaders = new Headers(proxyRes.headers);

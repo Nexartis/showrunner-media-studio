@@ -38,3 +38,6 @@ Thumbs.db
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 *.cpuprofile
+
+# Desktop container runtime state (instance lock, ports)
+.ozzydev/
