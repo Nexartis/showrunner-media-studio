@@ -44,6 +44,36 @@ Artifacts land in `desktop/dist/` (gitignored):
   `signed`/`notarized`/`stapled`/`distributable` booleans plus the refusal and
   remedy when a leg was skipped
 
+## The app carries its own Studio runtime
+
+A signed shell is useless on a Mac that has never run pnpm. The DMG therefore
+ships the Studio itself:
+
+- `scripts/desktop-runtime.mjs` builds the **adapter-node** shape
+  (`STUDIO_ADAPTER=node`, selected in `svelte.config.js`) with `ssr.noExternal`
+  so every JS dependency is bundled, then assembles
+  `desktop/package/runtime/` = `build/` + `static/fonts` + a flat `node_modules`
+  holding only the two native addons kept external (`sharp`, `better-sqlite3`,
+  plus their resolvable deps). `--verify` boots it and proves
+  `/api/health` **and** a SQLite-backed local route.
+- `desktop/package/build-dmg.sh` stages that tree at
+  `Contents/Resources/StudioRuntime`, copies `node` beside it, and signs **every
+  Mach-O** in it with the Developer ID identity. The node binary gets the
+  `allow-jit` entitlement: hardened runtime without it kills V8 at startup
+  (SIGTRAP, exit 133 — measured).
+- `desktop/src/runtime.ts` starts the shipped runtime on
+  `127.0.0.1:5191` (data in `~/Library/Application Support/Showrunner Media
+  Studio`) when no local Studio answers, and stops it on quit. A dev server on
+  5173/5176 still wins, so developers keep their HMR workflow.
+- The local control plane is initialised **in the server** for this shape:
+  `src/lib/server/local-sqlite/runtime-host.ts` (the single option home, also
+  used by the Vite dev plugin) is called from `hooks.server.ts` only when
+  `MEDIA_STUDIO_DESKTOP_RUNTIME=1`, so the deployed Workers build is untouched.
+
+`ffmpeg`/`ffprobe` are still host tools (Homebrew paths by default, overridable
+with `MEDIA_STUDIO_FFMPEG_PATH` / `MEDIA_STUDIO_FFPROBE_PATH`); without them the
+app renders software-only rather than claiming hardware acceleration.
+
 ## Credentials are account-level, per-app is just a rebuild
 
 The Developer ID identity and the notary profile are account-scoped and stable.
@@ -95,6 +125,9 @@ archive and the `.dmg` and validates both staples. A green run ends with
 | `ms_package_deno_absent` | `deno` not on PATH | `env-doctor` skill |
 | `ms_package_app_absent` | the build produced no bundle | read the `deno task build` output above it |
 | `notarization_rejected` (seam) | notary HTTP failure — 403 agreement, invalid identity class, or rejected content | read the seam's message; the 403 case is the account gate above |
+| `desktop_runtime_native_absent` | a native addon is missing from the checkout | `pnpm install --frozen-lockfile` |
+| `desktop_runtime_verify_failed` | the assembled runtime answers health but not a local route | the control plane never opened; check `MEDIA_STUDIO_DESKTOP_RUNTIME` and the font dir |
+| `ms_package_runtime_absent` | the runtime stage produced no `build/index.js` | read the `desktop-runtime` output above it |
 | `staple_failed` / `spctl_rejected` (seam) | ticket not issued, or Gatekeeper refuses the shape | staple only `.app`/`.pkg`/`.dmg`; assess with the shape-correct `--type` |
 
 ## Windows and Linux

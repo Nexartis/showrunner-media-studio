@@ -1,4 +1,4 @@
-import { dev } from '$app/environment';
+import { building, dev } from '$app/environment';
 import { env as privateEnv } from '$env/dynamic/private';
 import type { Handle } from '@sveltejs/kit';
 import { createAuthHandle } from '$lib/auth/hooks';
@@ -19,6 +19,18 @@ import {
 	platformGatewayConfiguration
 } from '$lib/server/platform-service-adapters';
 import { D1CloudReviewControlPlane } from '$lib/server/generation/cloud-review';
+
+// The shipped desktop runtime has no Vite dev server, and the dev plugin is the
+// only other place that wires the local control plane. Initialise it here when
+// the desktop shell asks for it, BEFORE any request can reach a local route.
+// `building` is a compile-time constant, so the Workers build never evaluates
+// this branch; the desktop shell sets MEDIA_STUDIO_DESKTOP_RUNTIME=1.
+if (!building && privateEnv.MEDIA_STUDIO_DESKTOP_RUNTIME === '1') {
+	const { ensureLocalControlPlaneRuntime } = await import(
+		'$lib/server/local-sqlite/runtime-host'
+	);
+	ensureLocalControlPlaneRuntime();
+}
 
 const mutating = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 /**

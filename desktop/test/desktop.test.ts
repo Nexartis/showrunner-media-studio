@@ -10,6 +10,7 @@ import {
   probePortInUse,
   releaseDesktopInstanceLock,
 } from "../src/server.ts";
+import { BUNDLED_STUDIO_PORT, planBundledRuntime } from "../src/runtime.ts";
 import {
   executeNativeCompilation,
   type NativeRenderPolicy,
@@ -760,4 +761,22 @@ Deno.test("executeNativeCompilation validates 9:16 vertical social re-framing an
   } finally {
     await Deno.remove(temp, { recursive: true });
   }
+});
+
+Deno.test("planBundledRuntime finds the shipped runtime and refuses a bundle without one", () => {
+  const root = Deno.makeTempDirSync();
+  const contents = join(root, "Showrunner.app", "Contents");
+  Deno.mkdirSync(join(contents, "MacOS"), { recursive: true });
+  Deno.mkdirSync(join(contents, "Resources", "StudioRuntime", "build"), { recursive: true });
+  Deno.writeTextFileSync(join(contents, "Resources", "StudioRuntime", "node"), "");
+  Deno.writeTextFileSync(join(contents, "Resources", "StudioRuntime", "build", "index.js"), "");
+
+  const plan = planBundledRuntime(join(contents, "MacOS", "laufey_webview"));
+  assert(plan !== null, "runtime should be discovered inside the bundle");
+  assertEquals(plan?.port, BUNDLED_STUDIO_PORT);
+  assertEquals(plan?.runtimeRoot, join(contents, "Resources", "StudioRuntime"));
+  assert(plan?.dataDir.endsWith(join("Library", "Application Support", "Showrunner Media Studio")));
+
+  // A checkout (no Contents/Frameworks) is never mistaken for shipped bytes.
+  assertEquals(planBundledRuntime(join(root, "bin", "deno")), null);
 });

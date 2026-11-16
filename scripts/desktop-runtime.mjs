@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// Copyright (c) 2026 Nexartis, LLC. All rights reserved.
+//
+// Assemble the SELF-CONTAINED Studio runtime that ships inside
+// Showrunner-MediaStudio.app: the adapter-node build, the packaged fonts, and a
+// flat node_modules holding ONLY the two native addons the server keeps
+// external (they cannot be bundled). Every other JS dependency is bundled into
+// build/ by `ssr.noExternal`.
+//
+// Usage: node scripts/desktop-runtime.mjs [--verify] [--out <dir>]
+//   --verify  boot the assembled runtime on a loopback port and prove /api/health
+//             AND a SQLite-backed local route (the control plane really opened)
+//
+// exit: 0 ok · 2 usage · 3 classified refusal
+import { spawn, spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const OUT = process.argv.includes('--out')
+	? resolve(process.argv[process.argv.indexOf('--out') + 1])
+	: join(REPO, 'desktop', 'package', 'runtime');
+const VERIFY = process.argv.includes('--verify');
+
+// The exact set the built server keeps external. Anything added here must also
+// be listed in vite.config.ts `ssr.external` for the node target, or the build
+// will bundle it and its native binding will fail to resolve.
+const NATIVE_PACKAGES = ['better-sqlite3', 'sharp'];
+
+function fail(code, message, remedy) {
+	console.error(`desktop-runtime: ${code}: ${message}`);
+	if (remedy) console.error(`  remedy: ${remedy}`);
+	process.exit(3);
+}
+
+function dirSize(path) {
+	let total = 0;
+	for (const entry of readdirSync(path)) {
+		const full = join(path, entry);
+		const stat = statSync(full);
+		total += stat.isDirectory() ? dirSize(full) : stat.size;
+	}
+	return total;
+}
+
+console.log('== build (adapter-node, bundled deps) ==');
+const build = spawnSync('pnpm', ['run', 'build'], {
+	cwd: REPO,
+	stdio: 'inherit',
+	env: { ...process.env, STUDIO_ADAPTER: 'node' }
+});
+if (build.status !== 0) fail('desktop_runtime_build_failed', `pnpm run build exited ${build.status}`);
+
+const BUILD = join(REPO, 'build');
+if (!existsSync(join(BUILD, 'index.js'))) {
+	fail('desktop_runtime_build_absent', `expected ${BUILD}/index.js`, 'check the adapter selection');
+}
+
+console.log(`== stage ${OUT} ==`);
+rmSync(OUT, { recursive: true, force: true });
+mkdirSync(OUT, { recursive: true });
+cpSync(BUILD, join(OUT, 'build'), { recursive: true });
+for (const fonts of ['static/fonts']) {
+	const src = join(REPO, fonts);
+	if (existsSync(src)) cpSync(src, join(OUT, fonts), { recursive: true });
+}
+
+// Flat node_modules for the native addons. pnpm's store is symlinked, so every
+// copy dereferences (a symlink inside the bundle would dangle on a target Mac),
+// and each package's own resolvable dependencies come with it — a native addon
+// resolves its binding through its own dependency graph, not through ours.
+const MODULES = join(OUT, 'node_modules');
+mkdirSync(MODULES, { recursive: true });
+const copied = [];
+const seen = new Set();
+
+function copyPackage(name, fromDir) {
+	if (seen.has(name)) return;
+	seen.add(name);
+	cpSync(fromDir, join(MODULES, name), { recursive: true, dereference: true });
+	copied.push(name);
+	let pkg;
+	try {
+		pkg = JSON.parse(readFileSync(join(fromDir, 'package.json'), 'utf8'));
+	} catch {
+		return;
+	}
+	const deps = [
+		...Object.keys(pkg.dependencies ?? {}),
+		...Object.keys(pkg.optionalDependencies ?? {})
+	];
+	for (const dep of deps) {
+		const depDir = packageDir(fromDir, dep);
+		if (depDir) copyPackage(dep, depDir);
+	}
+}
+
+/**
+ * Resolve a package's directory. `pkg/package.json` is not always exported, so
+ * fall back to resolving the entry point and walking up to the owning manifest.
+ */
+function packageDir(fromDir, name) {
+	const require = createRequire(join(fromDir, 'package.json'));
+	// Some packages expose `./package` instead of `./package.json`.
+	for (const subpath of ['package.json', 'package']) {
+		try {
+			return dirname(require.resolve(`${name}/${subpath}`));
+		} catch {
+			/* try the next subpath, then the entry point */
+		}
+	}
+	let entry;
+	try {
+		entry = require.resolve(name);
+	} catch {
+		return null;
+	}
+	let dir = dirname(entry);
+	while (dir !== dirname(dir)) {
+		const manifest = join(dir, 'package.json');
+		if (existsSync(manifest)) {
+			try {
+				if (JSON.parse(readFileSync(manifest, 'utf8')).name === name) return dir;
+			} catch {
+				/* keep walking */
+			}
+		}
+		dir = dirname(dir);
+	}
+	return null;
+}
+
+for (const name of NATIVE_PACKAGES) {
+	const dir = packageDir(REPO, name);
+	if (!dir) fail('desktop_runtime_native_absent', `missing package ${name}`);
+	copyPackage(name, dir);
+}
+
+const manager = {
+	schema: 'showrunner-media-studio-runtime/v1',
+	entry: 'build/index.js',
+	node: process.version,
+	platform: `${process.platform}-${process.arch}`,
+	nativePackages: copied,
+	bytes: dirSize(OUT),
+	recordedAt: new Date().toISOString()
+};
+console.log(`assembled ${OUT} (${(manager.bytes / 1024 / 1024).toFixed(1)} MiB)`);
+console.log(JSON.stringify(manager, null, 2));
+
+if (!VERIFY) process.exit(0);
+
+// --- self-verification: boot it, prove a SQLite-backed route answers ---------
+const port = 5197;
+const dataDir = join(OUT, '.verify-data');
+rmSync(dataDir, { recursive: true, force: true });
+mkdirSync(dataDir, { recursive: true });
+
+const child = spawn(process.execPath, [join(OUT, 'build', 'index.js')], {
+	cwd: dataDir,
+	env: {
+		...process.env,
+		PORT: String(port),
+		HOST: '127.0.0.1',
+		ORIGIN: `http://127.0.0.1:${port}`,
+		MEDIA_STUDIO_DESKTOP_RUNTIME: '1',
+		MEDIA_STUDIO_RUNTIME: 'local',
+		ENVIRONMENT: 'local',
+		MEDIA_STUDIO_DB_PATH: join(dataDir, 'control-plane.db'),
+		MEDIA_STUDIO_FONT_DIR: join(OUT, 'static', 'fonts'),
+		MEDIA_STUDIO_ARTIFACT_ROOT: join(dataDir, 'artifacts')
+	},
+	stdio: ['ignore', 'pipe', 'pipe']
+});
+let log = '';
+child.stdout.on('data', (d) => (log += d));
+child.stderr.on('data', (d) => (log += d));
+
+const probe = async (path) => {
+	for (let i = 0; i < 60; i += 1) {
+		try {
+			const res = await fetch(`http://127.0.0.1:${port}${path}`);
+			if (res.status !== 0) return res.status;
+		} catch {
+			/* not up yet */
+		}
+		await new Promise((r) => setTimeout(r, 250));
+	}
+	return 0;
+};
+
+const health = await probe('/api/health');
+const local = health ? await probe('/api/local/drafts?projectId=runtime-probe') : 0;
+child.kill('SIGTERM');
+await new Promise((r) => setTimeout(r, 500));
+rmSync(dataDir, { recursive: true, force: true });
+
+if (health !== 200 || local !== 200) {
+	console.error(log.split('\n').slice(-15).join('\n'));
+	fail(
+		'desktop_runtime_verify_failed',
+		`/api/health=${health} /api/local/drafts=${local}`,
+		'a local route answering 503 means the control plane never opened; read the log above'
+	);
+}
+console.log(`verified: /api/health=${health} /api/local/drafts=${local} (control plane opened)`);

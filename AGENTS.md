@@ -50,6 +50,12 @@
   (`nexartis-ozzydev/bin/ozzydev-artifact-sign.mjs`). Never add a parallel
   codesign path, never an ad-hoc fallback for a distributable artifact.
   Runbook: `docs/operations/macos-distribution.md`.
+- **The desktop bundle carries its own Studio.** The DMG ships a self-contained
+  Node runtime (`Contents/Resources/StudioRuntime`, assembled by
+  `scripts/desktop-runtime.mjs`); `hooks.server.ts` boots the local control plane
+  only when `MEDIA_STUDIO_DESKTOP_RUNTIME=1`, so the Workers build is untouched.
+  Native addons stay external in the node build (`ssr.external`), and the node
+  binary must carry `allow-jit` or hardened runtime kills it at launch.
 - **Fonts:** the UI `Inter` face is `static/fonts/fonts-ui.css`; the burned-in
   caption/overlay catalog is `static/fonts/fonts.css` (`BL <Family>`). Both must be
   linked from `src/app.html` or the finishing preview will not match the render.

@@ -3,6 +3,11 @@ import type {} from './src/deno-desktop.d.ts';
 import { join } from 'node:path';
 import { resolveStudioOrigin } from './src/attach.ts';
 import {
+	planBundledRuntime,
+	startBundledStudio,
+	type BundledRuntimeHandle
+} from './src/runtime.ts';
+import {
 	acquireDesktopInstanceLock,
 	createDesktopHandler,
 	createHardwareAccelerationProbe,
@@ -46,10 +51,25 @@ async function main(): Promise<void> {
 		Deno.exit(1);
 	}
 
-	const attach = await resolveStudioOrigin(workspaceRoot);
+	let attach = await resolveStudioOrigin(workspaceRoot);
 	console.log(
 		`[showrunner-desktop] studio origin resolved: ${attach.origin} (online=${attach.ok})`
 	);
+	// A machine that has never run pnpm has no local Studio: start the runtime
+	// that ships inside the bundle, then attach to it.
+	let bundled: BundledRuntimeHandle | null = null;
+	if (!attach.ok) {
+		const plan = planBundledRuntime();
+		if (!plan) {
+			console.log('[showrunner-desktop] bundled_runtime_absent: no StudioRuntime in this bundle');
+		} else {
+			bundled = await startBundledStudio(plan);
+			if (bundled) {
+				attach = { ok: true, origin: bundled.origin, isDev: false };
+				console.log(`[showrunner-desktop] bundled studio runtime ready at ${attach.origin}`);
+			}
+		}
+	}
 
 	const probeAcceleration = createHardwareAccelerationProbe();
 	const acceleration = await probeAcceleration();
@@ -64,7 +84,8 @@ async function main(): Promise<void> {
 		workspaceRoot,
 		fontFile: join(workspaceRoot, 'static', 'fonts', 'inter-700-normal.ttf'),
 		probeHardwareAcceleration: probeAcceleration,
-		resolveStudioOrigin: async () => (await resolveStudioOrigin(workspaceRoot)).origin
+		resolveStudioOrigin: async () =>
+			bundled?.origin ?? (await resolveStudioOrigin(workspaceRoot)).origin
 	});
 
 	const controller = new AbortController();
@@ -107,6 +128,7 @@ async function main(): Promise<void> {
 		} catch {
 			// Server already stopped.
 		}
+		bundled?.stop();
 		await releaseDesktopInstanceLock(lockPath);
 		Deno.exit(0);
 	};

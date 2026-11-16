@@ -1,11 +1,22 @@
-import adapter from '@sveltejs/adapter-cloudflare';
+import adapterCloudflare from '@sveltejs/adapter-cloudflare';
+import adapterNode from '@sveltejs/adapter-node';
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
+
+// Two runtime targets, one app. The Cloudflare adapter is the deployed shape
+// (four Workers). The Node adapter is the DESKTOP shape: the bundled Studio
+// runtime that ships inside Showrunner-MediaStudio.app (a self-contained
+// server, no pnpm on the target machine). Selecting it is explicit —
+// `STUDIO_ADAPTER=node pnpm run build`, wired through `pnpm run
+// build:desktop-runtime` — so a local build can never silently ship the wrong
+// runtime shape into the deployed artifact.
+const target = process.env.STUDIO_ADAPTER === 'node' ? 'node' : 'cloudflare';
+const adapter = target === 'node' ? adapterNode({ out: 'build' }) : adapterCloudflare();
 
 /** @type {import('@sveltejs/kit').Config} */
 const config = {
 	preprocess: vitePreprocess(),
 	kit: {
-		adapter: adapter(),
+		adapter,
 		csp: {
 			mode: 'auto',
 			directives: {

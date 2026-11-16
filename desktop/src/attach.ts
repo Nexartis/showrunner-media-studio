@@ -47,6 +47,8 @@ export async function resolveStudioOrigin(workspaceRoot?: string): Promise<Studi
   // 3. Standard Vite / SvelteKit dev & preview defaults
   candidates.push("http://127.0.0.1:5173");
   candidates.push("http://127.0.0.1:5176");
+  // The bundled Studio runtime (Contents/Frameworks/StudioRuntime) binds here.
+  candidates.push("http://127.0.0.1:5191");
   candidates.push("http://127.0.0.1:4173");
   candidates.push("http://127.0.0.1:4176");
   candidates.push("http://localhost:5173");

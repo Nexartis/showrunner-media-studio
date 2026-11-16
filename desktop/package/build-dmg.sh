@@ -158,6 +158,47 @@ NUM_VERSION="${VERSION%%-*}"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${NUM_VERSION}" "${APP}/Contents/Info.plist"
 printf 'bundle version set to %s (repo version %s)\n' "${NUM_VERSION}" "${VERSION}"
 
+# --- 1b. the bundled Studio runtime (self-contained Node server) ------------
+# The app must work on a Mac that has never run pnpm: the server, its bundled
+# dependencies and the two native addons ship inside the bundle. The tree is a
+# Node distribution, not a framework, so it lives under Contents/Resources and
+# this script signs every Mach-O inside it explicitly (the house nested-signer
+# only walks standard nested-code locations). The notary service scans ALL
+# Mach-O in the bundle, so an unsigned addon here would reject the whole app.
+printf '\n== bundled studio runtime ==\n'
+(cd "${REPO_DIR}" && node scripts/desktop-runtime.mjs)
+RUNTIME_SRC="${SCRIPT_DIR}/runtime"
+RUNTIME_DEST="${APP}/Contents/Resources/StudioRuntime"
+[ -x "${RUNTIME_SRC}/build/index.js" ] || [ -f "${RUNTIME_SRC}/build/index.js" ] || \
+	refuse "ms_package_runtime_absent" "scripts/desktop-runtime.mjs produced no build/index.js in ${RUNTIME_SRC}"
+mkdir -p "${APP}/Contents/Resources"
+rm -rf "${RUNTIME_DEST}"
+ditto "${RUNTIME_SRC}" "${RUNTIME_DEST}"
+NODE_BIN="$(command -v node)"
+[ -n "${NODE_BIN}" ] || refuse "ms_package_node_absent" "node is not on PATH"
+ditto "${NODE_BIN}" "${RUNTIME_DEST}/node"
+chmod +x "${RUNTIME_DEST}/node"
+printf 'runtime staged: %s (%s)\n' "${RUNTIME_DEST}" "$(du -sh "${RUNTIME_DEST}" | awk '{print $1}')"
+
+# Every Mach-O in the runtime is signed with the SAME identity, inside-out, with
+# the hardened runtime and a secure timestamp. The node binary is a V8 host and
+# NEEDS the allow-jit entitlement: hardened runtime without it kills the process
+# with SIGTRAP at startup (measured: exit 133). The native addons get none.
+runtime_signed=0
+while IFS= read -r -d '' candidate; do
+	if file -b "${candidate}" | grep -q "Mach-O"; then
+		if [ "$(basename "${candidate}")" = "node" ]; then
+			codesign --force --options runtime --timestamp --sign "${APPLE_SIGNING_IDENTITY}" \
+				--entitlements "${ENTITLEMENTS}" "${candidate}"
+		else
+			codesign --force --options runtime --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${candidate}"
+		fi
+		runtime_signed=$((runtime_signed + 1))
+	fi
+done < <(find "${RUNTIME_DEST}" -type f -print0)
+[ "${runtime_signed}" -gt 0 ] || refuse "ms_package_runtime_unsigned" "no Mach-O component found in ${RUNTIME_DEST}; the node binary or the native addons are missing"
+printf 'runtime Mach-O signed: %s component(s)\n' "${runtime_signed}"
+
 mkdir -p "${DIST_DIR}"
 
 
