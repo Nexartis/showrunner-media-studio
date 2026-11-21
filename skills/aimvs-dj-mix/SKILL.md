@@ -61,6 +61,11 @@ local port or tool count is not runtime authority.
   durable jobs before retrying. Queued, unknown, failed and ready-for-review are
   different outcomes; a playable candidate requires local verified media custody.
 
+For a local editorial camera move, use `media_dj_mix_still_motion_create` or
+`/dj-mix-motion` with an admitted still, exact frames/fps/raster, movement and
+source attribution. Preserve its `editorial-motion` lineage and inspect the
+candidate before placement. This route uses local FFmpeg compute.
+
 ## Continue, place and export
 
 - First-image conditioning carries one still. A registered first/last-frame

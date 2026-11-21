@@ -1,3 +1,4 @@
+import { djMixStillMotionRequestSchema } from '../src/lib/server/dj-mix-still-motion.ts';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import {
 	CallToolRequestSchema,
@@ -163,6 +164,12 @@ export function createMediaStudioMcpServer(options: {
 			(input) => options.application.mediaDjMixStoryPlace(input)
 		),
 		defineTool(
+			'media_dj_mix_still_motion_create',
+			'Render a local editorial pan/zoom over an admitted still. Returns an exact-frame silent candidate with immutable source attribution and motion provenance. Uses local FFmpeg with no provider charge.',
+			djMixStillMotionRequestSchema,
+			(input) => options.application.mediaDjMixStillMotionCreate(input)
+		),
+		defineTool(
 			'media_dj_mix_continuity_extract',
 			'Extract a clean source frame from a custodied video for continuation. Records the parent hash and exact frame; does not claim motion continuity or submit generation.',
 			djMixContinuityRequestSchema,
@@ -170,7 +177,7 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'media_dj_mix_provenance_get',
-			'Read and verify an immutable generation or frame-extraction provenance record and its output bytes.',
+			'Read and verify an immutable generation, frame-extraction or editorial-motion provenance record and its output bytes.',
 			z.object({ id: z.string().regex(/^prov-[a-f0-9]{64}$/) }).strict(),
 			(input) => options.application.mediaDjMixProvenanceGet(input)
 		),

@@ -174,3 +174,15 @@ declines station navigation and verifies both retained edits and local recovery.
 It exposed a nonreactive mount flag that prevented recovery persistence; the
 mount flag is now reactive. All DJ API calls in this test are intercepted and
 mutation attempts refuse, so the operator library is untouched.
+
+## Local editorial still motion
+
+Use `/dj-mix-motion`, `POST /api/local/dj-mix/still-motion`, or
+`media_dj_mix_still_motion_create` to turn an admitted still into a silent local
+camera move. Choose exact frames, 24/25/30 fps, an even raster up to 1920×1080,
+movement settings and source attribution. The operation verifies complete frame
+count and source/output hashes, uses a stable operation ID, and records an
+immutable `editorial-motion` lineage. It uses local FFmpeg compute without a
+provider charge. Importing the candidate into the media bin preserves its full
+length for reviewed placement and export. Its movement describes editorial
+interpolation across the source still.

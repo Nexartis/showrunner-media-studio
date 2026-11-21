@@ -1,3 +1,7 @@
+import {
+	createDjMixStillMotionService,
+	type DjMixStillMotionRequest
+} from '../src/lib/server/dj-mix-still-motion.ts';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -23,6 +27,7 @@ import {
 	computeDjMixSplitSheet,
 	djMixDraftSchema,
 	DjMixSplitSheetError,
+	DjMixDeliverableError,
 	writeDjMixDeliverableSidecars,
 	type DjMixRenderPlan
 } from '../src/lib/dj-mix/index.ts';
@@ -476,6 +481,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			if (
 				error instanceof DjMixDraftError ||
 				error instanceof DjMixSplitSheetError ||
+				error instanceof DjMixDeliverableError ||
 				error instanceof DjMixImportError ||
 				error instanceof LibraryConnectorError ||
 				error instanceof DjMixComfyError ||
@@ -927,6 +933,20 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				}).place(input)
 			);
 		},
+		async mediaDjMixStillMotionCreate(input: DjMixStillMotionRequest) {
+			return djMixOperation(() =>
+				createDjMixStillMotionService({
+					tenantRef,
+					getProvenance: (id) => djMixImportService().getProvenance(id),
+					verifyAsset: (id) => djMixImportService().verifyAsset(id),
+					importAsset: (source) => djMixImportService().importAsset(source),
+					recordEditorialMotionProvenance: (value) =>
+						djMixImportService().recordEditorialMotionProvenance(value),
+					artifactRoot: requireDjMixArtifactRoot(),
+					...djMixMediaTools
+				}).create(input)
+			);
+		},
 		async mediaDjMixContinuityExtract(input: DjMixContinuityRequest) {
 			return djMixOperation(() =>
 				createDjMixContinuityService({
@@ -1180,7 +1200,8 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 							'media_dj_mix_comfy_poll',
 							'media_dj_mix_comfy_cancel'
 						],
-						continuity: 'media_dj_mix_continuity_extract'
+						continuity: 'media_dj_mix_continuity_extract',
+						editorialMotion: 'media_dj_mix_still_motion_create'
 					},
 					submitted: false,
 					approvedForGeneration: false
@@ -1374,6 +1395,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					media_dj_mix_story_compile: 'available',
 					media_dj_mix_story_place: options.artifactRoot ? 'available' : 'locked',
 					media_dj_mix_continuity_extract: options.artifactRoot ? 'available' : 'locked',
+					media_dj_mix_still_motion_create: options.artifactRoot ? 'available' : 'locked',
 					media_dj_mix_provenance_get: options.artifactRoot ? 'available' : 'locked',
 					media_dj_mix_generation_capabilities: 'available',
 					media_dj_mix_production_context: 'available',

@@ -4,7 +4,8 @@ import { createDjMixProvenanceService } from './dj-mix-provenance';
 import type {
 	AssetProvenanceRef,
 	GenerationProvenanceInput,
-	FrameExtractionProvenanceInput
+	FrameExtractionProvenanceInput,
+	EditorialMotionProvenanceInput
 } from '../dj-mix/provenance';
 import { spawn } from 'node:child_process';
 import { createReadStream, createWriteStream } from 'node:fs';
@@ -267,6 +268,10 @@ export function createDjMixImportService(options: DjMixImportOptions) {
 		getProvenance: provenance.get,
 		async recordGenerationProvenance(input: GenerationProvenanceInput) {
 			await provenance.recordGeneration(input);
+			return getAsset(input.assetId);
+		},
+		async recordEditorialMotionProvenance(input: EditorialMotionProvenanceInput) {
+			await provenance.recordEditorialMotion(input);
 			return getAsset(input.assetId);
 		},
 		async recordFrameExtractionProvenance(input: FrameExtractionProvenanceInput) {

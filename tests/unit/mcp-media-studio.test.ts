@@ -207,7 +207,7 @@ describe('Media Studio MCP application', () => {
 		const registered = (await client.listTools()).tools.map((tool) => tool.name).sort();
 		const declared = Object.keys(application.mediaCapabilitiesGet().tools).sort();
 		expect(registered).toEqual(declared);
-		expect(registered).toHaveLength(66);
+		expect(registered).toHaveLength(67);
 		expect(registered).toContain('media_capabilities_get');
 		expect(registered).toContain('media_health_get');
 		expect(registered).toContain('media_evidence_get');

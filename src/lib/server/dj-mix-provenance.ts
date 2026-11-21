@@ -9,7 +9,8 @@ import {
 	type AssetProvenanceRecord,
 	type AssetProvenanceRef,
 	type GenerationProvenanceInput,
-	type FrameExtractionProvenanceInput
+	type FrameExtractionProvenanceInput,
+	type EditorialMotionProvenanceInput
 } from '../dj-mix/provenance';
 import type { DjMixImportedAsset } from './dj-mix-import';
 
@@ -70,6 +71,15 @@ export async function resolveDjMixProvenanceForExport(
 				fail(
 					'dj_mix_provenance_region_mismatch',
 					'Extraction parent identity does not match its bytes.'
+				);
+			for (const origin of parent.parentProvenanceRefs ?? [])
+				await visit(origin, parent.parentSha256, depth + 1);
+		} else if (result.record.kind === 'editorial-motion') {
+			const parent = result.record.motion;
+			if (parent.parentAssetId !== 'asset-' + parent.parentSha256)
+				fail(
+					'dj_mix_provenance_region_mismatch',
+					'Motion parent identity does not match its bytes.'
 				);
 			for (const origin of parent.parentProvenanceRefs ?? [])
 				await visit(origin, parent.parentSha256, depth + 1);
@@ -311,7 +321,37 @@ export function createDjMixProvenanceService(options: {
 				if (parent.sha256 !== result.record.extraction.parentSha256)
 					fail('dj_mix_provenance_asset_changed', 'Continuation parent bytes changed.');
 			}
+			if (result.record.kind === 'editorial-motion') {
+				const parent = await checkedAsset(result.record.motion.parentAssetId);
+				if (parent.sha256 !== result.record.motion.parentSha256)
+					fail('dj_mix_provenance_asset_changed', 'Motion parent bytes changed.');
+			}
 			return result;
+		},
+		async recordEditorialMotion(input: EditorialMotionProvenanceInput) {
+			const asset = await checkedAsset(input.assetId),
+				parent = await checkedAsset(input.parentAssetId);
+			if (
+				asset.kind !== 'video' ||
+				parent.kind !== 'image' ||
+				parent.sha256 !== input.parentSha256 ||
+				asset.width !== input.width ||
+				asset.height !== input.height ||
+				asset.sourceDurationSeconds === undefined ||
+				Math.abs(asset.sourceDurationSeconds - input.frames / input.fps) > 1 / input.fps
+			)
+				fail(
+					'dj_mix_provenance_parent_invalid',
+					'Editorial motion requires an admitted video and matching still image parent.',
+					400
+				);
+			const { assetId, ...motion } = input;
+			return save({
+				schema: 'aimvs-dj-mix-provenance/v1',
+				kind: 'editorial-motion',
+				output: { assetId, sha256: asset.sha256, byteLength: asset.byteLength },
+				motion: { ...motion, parentProvenanceRefs: await refsForAsset(parent) }
+			});
 		},
 		async recordGeneration(input: GenerationProvenanceInput) {
 			const asset = await checkedAsset(input.assetId);
