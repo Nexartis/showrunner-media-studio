@@ -758,6 +758,9 @@ export function createDesktopHandler(
         }
       }
       headers.delete("host");
+      // Let Fetch negotiate the content codings it can decode. Forwarding a
+      // browser-specific list can request codings the proxy does not support.
+      headers.delete("accept-encoding");
 
       // A streamed body loses Content-Length at the upstream, which makes
       // strict parsers answer 411. Buffer bounded bodies (reference images,
@@ -802,6 +805,13 @@ export function createDesktopHandler(
 
       const proxyRes = await fetch(proxyReq);
       const resHeaders = new Headers(proxyRes.headers);
+      const encoding = resHeaders.get("content-encoding")?.trim().toLowerCase();
+      // Deno Fetch advertises and transparently decodes gzip/Brotli. Other
+      // codings remain wire bytes and must retain their encoding and length.
+      if (encoding && /^(gzip|br)$/.test(encoding)) {
+        resHeaders.delete("content-encoding");
+        resHeaders.delete("content-length");
+      }
       resHeaders.set(
         "content-security-policy",
         "default-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; frame-ancestors 'self' vscode-webview: http://127.0.0.1:* http://localhost:*; img-src 'self' blob: data:; media-src 'self' blob: data:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* wss://kraken-dev.helixpods.ai",

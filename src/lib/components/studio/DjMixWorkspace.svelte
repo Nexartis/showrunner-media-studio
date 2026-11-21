@@ -3692,6 +3692,15 @@
 		}
 	}
 	@media (max-width: 850px) {
+		/* Stacked/auto-height rows must measure their preview content. Size
+		 * containment would collapse this flex item to its padding on phones. */
+		.viewer-column {
+			container-type: inline-size;
+			overflow-y: visible;
+		}
+		.preview-stage {
+			width: 100%;
+		}
 		.dj-mix-workspace {
 			overflow: auto;
 		}

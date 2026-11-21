@@ -307,6 +307,20 @@ test('fits and resizes an hour-long recording, keeps annotations candidate and p
 		viewerBounds!.y + viewerBounds!.height + 1
 	);
 
+	// Mobile emulation must also preserve the complete monitor when resized to
+	// the desktop breakpoint; neither viewport may hide content below its viewer.
+	await page.setViewportSize({ width: 1280, height: 720 });
+	await expect
+		.poll(async () => {
+			const screen = await monitor.boundingBox(),
+				viewer = await page.locator('.viewer-column').boundingBox();
+			return screen!.y + screen!.height - (viewer!.y + viewer!.height);
+		})
+		.toBeLessThanOrEqual(1);
+	await expect
+		.poll(() => monitor.evaluate((el) => el.getBoundingClientRect().width))
+		.toBeGreaterThanOrEqual(280);
+
 	// Layout is local, keyboard operable and survives reload without draft edits.
 	const timelineSizer = page.getByRole('separator', { name: 'Resize layer timeline' });
 	const initialHeight = Number(await timelineSizer.getAttribute('aria-valuenow'));

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { assert, assertEquals, assertThrows } from "jsr:@std/assert";
 import { join } from "node:path";
+import { brotliCompressSync, deflateSync, gzipSync, inflateSync } from "node:zlib";
 import { probeHttpOrigin, resolveStudioOrigin } from "../src/attach.ts";
 import {
   acquireDesktopInstanceLock,
@@ -781,4 +782,98 @@ Deno.test("planBundledRuntime finds the shipped runtime and refuses a bundle wit
 
   // A checkout (no Contents/Frameworks) is never mistaken for shipped bytes.
   assertEquals(planBundledRuntime(join(root, "bin", "deno")), null);
+});
+
+// Exercise real upstream Fetch decoding and the second HTTP hop. A mocked
+// Response cannot reproduce the compressed-body/truncated-wire-header failure.
+for (
+  const [encoding, compress] of [
+    ["gzip", gzipSync],
+    ["br", brotliCompressSync],
+    ["deflate", deflateSync],
+  ] as const
+) {
+  Deno.test(`desktop proxy relays complete compiled assets with ${encoding} coding`, async () => {
+    const source = 'export const compiledStudio = "ready";\n'.repeat(200);
+    const compressed = compress(new TextEncoder().encode(source));
+    let requestedEncoding: string | null = null;
+    const upstream = Deno.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      onListen: () => {},
+    }, (req) => {
+      requestedEncoding = req.headers.get("accept-encoding");
+      // Precompressed compiled assets must survive Fetch decoding followed
+      // by a second HTTP hop without a second decode or wire-length truncation.
+      return new Response(compressed, {
+        headers: {
+          "content-type": "text/javascript",
+          "content-encoding": encoding,
+          "content-length": String(compressed.length),
+        },
+      });
+    });
+    const proxy = Deno.serve(
+      { hostname: "127.0.0.1", port: 0, onListen: () => {} },
+      createDesktopHandler({
+        studioOrigin: `http://127.0.0.1:${upstream.addr.port}`,
+      }),
+    );
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${proxy.addr.port}/_app/immutable/entry/compiled.js`,
+      );
+      assertEquals(response.status, 200);
+      if (encoding === "deflate") {
+        assertEquals(response.headers.get("content-encoding"), "deflate");
+        assertEquals(response.headers.get("content-length"), String(compressed.length));
+        assertEquals(inflateSync(new Uint8Array(await response.arrayBuffer())).toString(), source);
+      } else {
+        assertEquals(response.headers.get("content-encoding"), null);
+        assertEquals(await response.text(), source);
+      }
+      assert(String(requestedEncoding).includes("gzip"));
+    } finally {
+      await proxy.shutdown();
+      await upstream.shutdown();
+    }
+  });
+}
+Deno.test("desktop proxy retains uncompressed media range bytes and response metadata", async () => {
+  const upstream = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen: () => {} },
+    () =>
+      new Response(new Uint8Array([1, 2, 3, 4]), {
+        status: 206,
+        headers: {
+          "content-type": "audio/wav",
+          "content-range": "bytes 4-7/12",
+          "accept-ranges": "bytes",
+          "content-length": "4",
+        },
+      }),
+  );
+  const proxy = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen: () => {} },
+    createDesktopHandler({
+      studioOrigin: `http://127.0.0.1:${upstream.addr.port}`,
+    }),
+  );
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${proxy.addr.port}/recording.wav`,
+      { headers: { range: "bytes=4-7" } },
+    );
+    assertEquals(response.status, 206);
+    assertEquals(response.headers.get("content-range"), "bytes 4-7/12");
+    assertEquals(response.headers.get("accept-ranges"), "bytes");
+    assertEquals(response.headers.get("content-length"), "4");
+    assertEquals(
+      new Uint8Array(await response.arrayBuffer()),
+      new Uint8Array([1, 2, 3, 4]),
+    );
+  } finally {
+    await proxy.shutdown();
+    await upstream.shutdown();
+  }
 });
