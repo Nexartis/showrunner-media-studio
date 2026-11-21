@@ -26,7 +26,7 @@
 		normalizeCuts,
 		removeVisual,
 		splitVisual,
-		visualCoverage,
+		scheduledPictureCoverage,
 		previewVisualLayers,
 		timelineLayout,
 		timelineZoomScroll,
@@ -480,19 +480,12 @@
 			record?.revision ??
 			0
 	);
-	const coverage = $derived(visualCoverage(regions, draftDuration));
-	const mediaCoverage = $derived(
-		visualCoverage(
-			regions.filter((region) => region.kind !== 'color' && !!region.filePath && !!region.sha256),
-			draftDuration
-		)
-	);
+	const pictureSchedule = $derived(scheduledPictureCoverage(draft));
+	const mediaCoverage = $derived(pictureSchedule.recording.ratio);
 	const placeholderCoverage = $derived(
-		visualCoverage(
-			regions.filter((region) => region.kind === 'color'),
-			draftDuration
-		)
+		draftDuration > 0 ? pictureSchedule.recording.backgroundOnlySeconds / draftDuration : 0
 	);
+
 	const previewAspect = $derived(
 		draft?.output.preset === 'vertical'
 			? ('9/16' as const)
@@ -1489,7 +1482,14 @@
 					projectId: source.projectId,
 					expectedRevision: source.revision,
 					expectedSha256: source.sha256,
-					...(proof ? { durationLimitSeconds: Math.min(120, draftDuration) } : {})
+					...(proof
+						? {
+								durationLimitSeconds: Math.min(
+									120,
+									productionDuration(draft.production, draftDuration)
+								)
+							}
+						: {})
 				})
 			});
 			renderResult = data;
@@ -1661,9 +1661,8 @@
 		</div>{/if}
 	<div class="readiness" aria-label="Production readiness">
 		<span class:done={!!draft}>1 Recording {draft ? 'imported' : 'needed'}</span><span
-			class:done={mediaCoverage === 1}
-			>2 Media filled {Math.round(mediaCoverage * 100)}%{#if placeholderCoverage > 0}
-				· color placeholders {Math.round(placeholderCoverage * 100)}%{/if}</span
+			>2 Picture time scheduled {Math.round(mediaCoverage * 100)}%{#if placeholderCoverage > 0}
+				· background only {Math.round(placeholderCoverage * 100)}%{/if}</span
 		><span class:done={!!renderResult && renderedProof}>3 Render proof</span><span
 			class:done={!!renderResult && !renderedProof}>4 Full export</span
 		>
@@ -2516,11 +2515,19 @@
 							<dd>{formatTime(draftDuration)}</dd>
 						</div>
 						<div>
-							<dt>Media coverage</dt>
+							<dt>Picture time scheduled · recording</dt>
 							<dd>
-								{Math.round(mediaCoverage * 100)}% · color placeholders {Math.round(
+								{Math.round(mediaCoverage * 100)}% · background only {Math.round(
 									placeholderCoverage * 100
 								)}%
+							</dd>
+						</div>
+						<div>
+							<dt>Picture time scheduled · program</dt>
+							<dd>
+								{formatTime(pictureSchedule.program.scheduledSeconds)} of {formatTime(
+									pictureSchedule.program.durationSeconds
+								)} ({Math.round(pictureSchedule.program.ratio * 100)}%)
 							</dd>
 						</div>
 						<div>
@@ -2530,6 +2537,10 @@
 							</dd>
 						</div>
 					</dl>
+					<p class="hint">
+						Scheduled picture time includes small overlays, logos, transparent assets and fades. It
+						does not certify full-frame coverage or finished visuals. Review the rendered proof.
+					</p>
 					{#if validationIssue}<p class="notice error" role="alert">
 							{validationIssue}
 						</p>{/if}
@@ -2672,9 +2683,8 @@
 			<div class="timeline-heading">
 				<h2>Timeline</h2>
 				<span class="hint"
-					>{regions.length} visual regions · {Math.round(coverage * 100)}% layout · {Math.round(
-						mediaCoverage * 100
-					)}% media filled</span
+					>{regions.length} base regions · {pictureSchedule.enabledProductionClipCount} picture clips
+					· {Math.round(mediaCoverage * 100)}% picture time scheduled</span
 				><label
 					>Zoom<input
 						aria-label="Timeline zoom"

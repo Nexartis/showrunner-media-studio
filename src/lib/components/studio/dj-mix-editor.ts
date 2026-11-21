@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import type { AssetProvenanceRef } from '../../dj-mix/provenance';
-import type { DjMixDraft, DjMixVisualRegion } from '../../dj-mix/contracts';
+import { djMixDuration, type DjMixDraft, type DjMixVisualRegion } from '../../dj-mix/contracts';
+import { productionDuration } from '../../dj-mix/production';
 import { transitionTiming } from '../../dj-mix/transition-timing';
 
 export interface DjMixMediaAsset {
@@ -29,7 +30,10 @@ export function mediaOffsetAt(region: DjMixVisualRegion, time: number, duration?
 	return Math.min(offset, Math.max(0, sourceDuration - 0.001));
 }
 
-export function visualCoverage(regions: DjMixVisualRegion[], duration: number): number {
+export function visualCoverage(
+	regions: readonly Pick<DjMixVisualRegion, 'startSeconds' | 'endSeconds'>[],
+	duration: number
+): number {
 	let end = 0;
 	let covered = 0;
 	for (const region of [...regions].sort((a, b) => a.startSeconds - b.startSeconds)) {
@@ -358,4 +362,50 @@ export function djMixPanelHeight(value: number, available: number, minimum = 150
 		minimum,
 		Math.min(Math.max(minimum, available), Number.isFinite(value) ? value : minimum)
 	);
+}
+
+/** Temporal picture presence, not opaque/full-aperture coverage or approval.
+ * Alpha assets, logos, partial frames and fades still need a rendered proof.
+ */
+export function scheduledPictureCoverage(draft: DjMixDraft | null) {
+	const recordingDuration = draft ? djMixDuration(draft) : 0;
+	const pre = draft?.production?.program.prerollSeconds ?? 0;
+	const duration = productionDuration(draft?.production, recordingDuration);
+	type Interval = { startSeconds: number; endSeconds: number; clock: 'recording' | 'program' };
+	const legacy: Interval[] = (draft?.visual?.regions ?? [])
+		.filter((r) => r.kind !== 'color' && r.filePath && r.sha256)
+		.map((r) => ({ ...r, clock: 'recording' }));
+	const clips = (draft?.production?.videoLayers ?? [])
+		.filter((layer) => layer.enabled)
+		.flatMap((layer) => layer.clips)
+		.filter((clip) => clip.opacity > 0 && clip.filePath && clip.sha256);
+	const intervals: Interval[] = [...legacy, ...clips];
+	function summarize(clock: 'recording' | 'program', limit: number) {
+		const ranges = intervals
+			.map((item) => {
+				const offset = item.clock === clock ? 0 : item.clock === 'recording' ? pre : -pre;
+				return {
+					start: Math.max(0, item.startSeconds + offset),
+					end: Math.min(limit, item.endSeconds + offset)
+				};
+			})
+			.filter((r) => Number.isFinite(r.start) && Number.isFinite(r.end) && r.end > r.start)
+			.sort((a, b) => a.start - b.start);
+		const scheduledSeconds =
+			visualCoverage(
+				ranges.map((range) => ({ startSeconds: range.start, endSeconds: range.end })),
+				limit
+			) * limit;
+		return {
+			durationSeconds: limit,
+			scheduledSeconds,
+			ratio: limit > 0 ? scheduledSeconds / limit : 0,
+			backgroundOnlySeconds: Math.max(0, limit - scheduledSeconds)
+		};
+	}
+	return {
+		recording: summarize('recording', recordingDuration),
+		program: summarize('program', duration),
+		enabledProductionClipCount: clips.length
+	};
 }

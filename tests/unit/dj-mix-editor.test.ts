@@ -8,6 +8,7 @@ import {
 	removeVisual,
 	splitVisual,
 	visualCoverage,
+	scheduledPictureCoverage,
 	previewVisualLayers,
 	timelineLayout,
 	timelineZoomScroll,
@@ -16,7 +17,7 @@ import {
 	djMixPanelHeight,
 	waveformOverviewPoints
 } from '../../src/lib/components/studio/dj-mix-editor';
-import type { DjMixVisualRegion } from '../../src/lib/dj-mix/contracts';
+import { djMixDraftSchema, type DjMixVisualRegion } from '../../src/lib/dj-mix/contracts';
 
 const region = (id: string, startSeconds: number, endSeconds: number): DjMixVisualRegion => ({
 	id,
@@ -173,5 +174,144 @@ describe('shared waveform follow and local layout boundaries', () => {
 		expect(djMixPanelHeight(NaN, 400)).toBe(150);
 		expect(djMixPanelHeight(10000, 400)).toBe(400);
 		expect(djMixPanelHeight(0, 100, 190)).toBe(190);
+	});
+});
+
+describe('scheduled picture time, independent of visual reactivity and base-region layout', () => {
+	function fixture() {
+		return djMixDraftSchema.parse({
+			schemaVersion: 1,
+			state: 'draft',
+			title: 'Schedule fixture',
+			artist: 'QA',
+			audio: {
+				normalize: false,
+				sources: [
+					{
+						id: 'original',
+						filePath: '/fixture.wav',
+						sha256: 'a'.repeat(64),
+						byteLength: 100,
+						durationSeconds: 60,
+						sampleRate: 44100,
+						channels: 2,
+						bitDepth: 16,
+						codec: 'pcm_s16le',
+						startOffsetSeconds: 0
+					}
+				]
+			},
+			tracks: [
+				{ id: 'one', index: 1, startSeconds: 0, endSeconds: 60, title: 'Song', artist: 'QA' }
+			],
+			branding: {},
+			output: {},
+			visual: { regions: [{ id: 'color', startSeconds: 0, endSeconds: 60, kind: 'color' }] },
+			production: { sourceSha256: 'a'.repeat(64) }
+		});
+	}
+	function clip(id: string, start = 0, end = 60) {
+		return {
+			id,
+			clock: 'recording' as const,
+			startSeconds: start,
+			endSeconds: end,
+			kind: 'image' as const,
+			filePath: '/picture.png',
+			sha256: 'b'.repeat(64),
+			byteLength: 100,
+			inSeconds: 0,
+			fit: 'cover' as const,
+			loop: false,
+			x: 0.5,
+			y: 0.5,
+			width: 1,
+			height: 1,
+			opacity: 1,
+			fadeInSeconds: 0,
+			fadeOutSeconds: 0,
+			keyframes: []
+		};
+	}
+	it('counts production pictures above a full-length color base without editing the draft', () => {
+		const draft = fixture();
+		draft.production!.videoLayers.push({
+			id: 'pictures',
+			name: 'Pictures',
+			enabled: true,
+			clips: [clip('main')]
+		});
+		const before = JSON.stringify(draft);
+		expect(scheduledPictureCoverage(draft).recording).toMatchObject({
+			scheduledSeconds: 60,
+			ratio: 1,
+			backgroundOnlySeconds: 0
+		});
+		expect(JSON.stringify(draft)).toBe(before);
+	});
+	it('excludes disabled and zero-opacity clips while counting a small logo only as scheduled presence', () => {
+		const draft = fixture();
+		draft.production!.videoLayers.push(
+			{ id: 'disabled', name: 'Disabled', enabled: false, clips: [clip('off')] },
+			{
+				id: 'visible',
+				name: 'Visible',
+				enabled: true,
+				clips: [
+					{ ...clip('invisible'), opacity: 0 },
+					{ ...clip('logo', 20, 40), width: 0.2, height: 0.2 }
+				]
+			}
+		);
+		expect(scheduledPictureCoverage(draft)).toMatchObject({
+			recording: { scheduledSeconds: 20, backgroundOnlySeconds: 40 },
+			enabledProductionClipCount: 1
+		});
+	});
+	it('unions overlapping fades without double counting scheduled time', () => {
+		const draft = fixture();
+		draft.production!.videoLayers.push({
+			id: 'fades',
+			name: 'Fades',
+			enabled: true,
+			clips: [
+				{ ...clip('a', 0, 20), fadeOutSeconds: 10 },
+				{ ...clip('b', 10, 30), fadeInSeconds: 10 }
+			]
+		});
+		expect(scheduledPictureCoverage(draft).recording.scheduledSeconds).toBe(30);
+	});
+	it('maps pre/post roll separately from the unchanged recording clock', () => {
+		const draft = fixture();
+		draft.production!.program = { prerollSeconds: 10, postrollSeconds: 5 };
+		draft.production!.videoLayers.push({
+			id: 'program',
+			name: 'Program',
+			enabled: true,
+			clips: [
+				{ ...clip('opening', 0, 10), clock: 'program' },
+				clip('recording'),
+				{ ...clip('closing', 70, 75), clock: 'program' }
+			]
+		});
+		expect(scheduledPictureCoverage(draft)).toMatchObject({
+			recording: { scheduledSeconds: 60, ratio: 1 },
+			program: { scheduledSeconds: 75, durationSeconds: 75, ratio: 1 }
+		});
+	});
+	it('clips program pictures crossing recording zero and handles an empty project', () => {
+		const draft = fixture();
+		draft.production!.program.prerollSeconds = 10;
+		draft.production!.videoLayers.push({
+			id: 'cross',
+			name: 'Cross',
+			enabled: true,
+			clips: [{ ...clip('crossing', 8, 14), clock: 'program' }]
+		});
+		expect(scheduledPictureCoverage(draft)).toMatchObject({
+			recording: { scheduledSeconds: 4 },
+			program: { scheduledSeconds: 6 }
+		});
+		expect(scheduledPictureCoverage(null).recording.ratio).toBe(0);
 	});
 });

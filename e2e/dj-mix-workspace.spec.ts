@@ -646,9 +646,22 @@ test('previews production clocks, layer keyframes and Web Audio gain plus duckin
 		}
 	});
 	const mutations: string[] = [];
+	const renderRequests: Array<{
+		durationLimitSeconds: number;
+		expectedRevision: number;
+		expectedSha256: string;
+	}> = [];
 	await page.route('**/api/local/dj-mix**', async (route) => {
 		const req = route.request(),
 			url = new URL(req.url());
+		if (new URL(req.url()).pathname.endsWith('/render') && req.method() === 'POST') {
+			renderRequests.push(req.postDataJSON());
+			await route.fulfill({
+				status: 409,
+				json: { ok: false, message: 'Isolated render request inspected; no rendering performed.' }
+			});
+			return;
+		}
 		if (req.method() !== 'GET') {
 			mutations.push(req.method());
 			await route.fulfill({ status: 409, json: { ok: false } });
@@ -684,6 +697,30 @@ test('previews production clocks, layer keyframes and Web Audio gain plus duckin
 	await page.goto('/?station=dj-mix');
 	await page.getByLabel('DJ MIX', { exact: true }).selectOption(projectId);
 	await page.getByRole('button', { name: 'Open', exact: true }).click();
+	await page
+		.getByRole('group', { name: 'Inspector panels' })
+		.getByRole('button', { name: 'Production', exact: true })
+		.click();
+	await page
+		.getByRole('navigation', { name: 'Production tools' })
+		.getByRole('button', { name: 'Program', exact: true })
+		.click();
+
+	await expect(page.getByLabel('Production readiness', { exact: true })).toContainText(
+		'Picture time scheduled 17%'
+	);
+	// The fixture picture is half-frame and translucent: scheduled time is not full-frame coverage.
+	await page
+		.getByRole('group', { name: 'Inspector panels' })
+		.getByRole('button', { name: 'Export', exact: true })
+		.click();
+	await expect(page.getByText('Picture time scheduled · program', { exact: true })).toBeVisible();
+	await expect(
+		page.getByText(
+			'Scheduled picture time includes small overlays, logos, transparent assets and fades.',
+			{ exact: false }
+		)
+	).toBeVisible();
 	await page
 		.getByRole('group', { name: 'Inspector panels' })
 		.getByRole('button', { name: 'Production', exact: true })
@@ -745,6 +782,18 @@ test('previews production clocks, layer keyframes and Web Audio gain plus duckin
 	});
 	await page.getByRole('button', { name: 'Preview closing', exact: true }).click();
 	await expect(page.getByText('Post-roll / 01:00.0', { exact: true })).toBeVisible();
+
+	await page
+		.getByRole('group', { name: 'Inspector panels' })
+		.getByRole('button', { name: 'Export', exact: true })
+		.click();
+	await page.getByRole('button', { name: 'Save & make 2-minute proof', exact: true }).click();
+	await expect.poll(() => renderRequests.length).toBe(1);
+	expect(renderRequests[0]).toMatchObject({
+		durationLimitSeconds: 75,
+		expectedRevision: 2,
+		expectedSha256: sha256
+	});
 	expect(mutations).toEqual([]);
 	await expect(page.getByText('r2 · Saved', { exact: true })).toBeVisible();
 });
