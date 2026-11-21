@@ -102,9 +102,18 @@ ships the Studio itself:
   used by the Vite dev plugin) is called from `hooks.server.ts` only when
   `MEDIA_STUDIO_DESKTOP_RUNTIME=1`, so the deployed Workers build is untouched.
 
-`ffmpeg`/`ffprobe` are still host tools (Homebrew paths by default, overridable
-with `MEDIA_STUDIO_FFMPEG_PATH` / `MEDIA_STUDIO_FFPROBE_PATH`); without them the
-app renders software-only rather than claiming hardware acceleration.
+`ffmpeg`/`ffprobe` remain host tools, selected with
+`MEDIA_STUDIO_FFMPEG_PATH` / `MEDIA_STUDIO_FFPROBE_PATH`. Text overlays require
+an FFmpeg build with the `drawtext` filter. On macOS, `brew install ffmpeg-full`
+provides the required font libraries; it is keg-only, so select
+`$(brew --prefix ffmpeg-full)/bin/ffmpeg` and its adjacent `ffprobe` explicitly
+or prepend that directory to PATH. The plain Homebrew `ffmpeg` bottle may omit
+`drawtext`. CI installs the full formula on macOS and verifies the filter and
+probe on both macOS and Linux before rendering tests.
+
+Missing executables or filters produce a render failure. Hardware encoder
+availability is a separate capability; choose software encoding explicitly when
+appropriate. Software encoding still requires working media tools.
 
 ## Credentials are account-level, per-app is just a rebuild
 
