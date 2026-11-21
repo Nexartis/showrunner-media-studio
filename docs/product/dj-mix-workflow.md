@@ -129,9 +129,9 @@ preflight. The general image-to-video bridge reported configured execution
 without an execution proof. Read current capabilities rather than reusing this
 snapshot as readiness authority.
 
-The integrated source exposes 66 tools: the DJ mix interfaces, including a
-separate narration/callout audio-asset importer and revision-fenced production
-context reader, coexist with compilation final review/finalize, branding, health
+The integrated source exposes 67 tools. The DJ mix interfaces include narration
+import, a revision-fenced production context reader and editorial still motion.
+The inventory also includes compilation review and finalization, branding, health
 and durable outbox controls.
 An in-memory MCP inventory regression verifies exact agreement with the
 capability map. This source inventory does not mean an already-running 48-tool

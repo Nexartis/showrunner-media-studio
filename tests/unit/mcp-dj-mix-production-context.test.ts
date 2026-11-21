@@ -94,7 +94,8 @@ it('exposes fenced read-only context, honest provider/reference status, stable d
 		expect(JSON.stringify(first.context)).not.toContain(root);
 		expect(service.get('context-test').record).toEqual(saved.record);
 		const names = new Set((await client.listTools()).tools.map((t) => t.name));
-		expect(names.size).toBe(66);
+		expect(names.size).toBe(67);
+		expect(names.has('media_dj_mix_still_motion_create')).toBe(true);
 		for (const value of Object.values(first.executionApis))
 			for (const name of Array.isArray(value) ? value : [value])
 				expect(names.has(name), name).toBe(true);
