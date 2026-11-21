@@ -4,9 +4,13 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import { isResponse, localApiError, requireLocalControlPlane } from '../_control-plane';
 import { createDjMixDraftService, DjMixDraftError } from '$lib/server/dj-mix-drafts';
 import { resolveMediaRoots } from '$lib/server/media-boundary';
-import { analyzeLocalAudio, readAudioAnalysis } from '$lib/server/audio-analysis/service';
+import {
+	analyzeLocalAudio,
+	readAudioAnalysis,
+	readCachedAudioAnalysisForSource
+} from '$lib/server/audio-analysis/service';
 
-export const GET: RequestHandler = (event) => {
+export const GET: RequestHandler = async (event) => {
 	const context = requireLocalControlPlane(event);
 	if (isResponse(context)) return context;
 	try {
@@ -15,9 +19,33 @@ export const GET: RequestHandler = (event) => {
 			...event.platform?.env
 		});
 		const projectId = event.url.searchParams.get('projectId') ?? '';
-		const { draft } = createDjMixDraftService(context.store, context.tenantRef, roots).get(
+		const { draft, record } = createDjMixDraftService(context.store, context.tenantRef, roots).get(
 			projectId
 		);
+		if (!event.url.searchParams.get('id')) {
+			if (draft.audio.sources.length !== 1)
+				return localApiError(
+					'audio_analysis_single_master_required',
+					400,
+					'Choose one continuous recording to read cached waveform features.'
+				);
+			const source = draft.audio.sources[0],
+				analysis = await readCachedAudioAnalysisForSource({
+					sourcePath: source.filePath,
+					sourceSha256: source.sha256,
+					sourceRoots: roots,
+					artifactRoot,
+					durationSeconds: source.durationSeconds
+				});
+			return json({
+				ok: true,
+				available: analysis !== null,
+				analysis,
+				sourceSha256: source.sha256,
+				sourceRevision: record,
+				resolution: 'coarse_full_recording_0.1_second_features'
+			});
+		}
 		const analysis = readAudioAnalysis(artifactRoot, event.url.searchParams.get('id') ?? '');
 		if (!draft.audio.sources.some((source) => source.sha256 === analysis.sourceSha256))
 			return localApiError(

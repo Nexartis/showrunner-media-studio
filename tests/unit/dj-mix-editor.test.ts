@@ -8,7 +8,13 @@ import {
 	removeVisual,
 	splitVisual,
 	visualCoverage,
-	previewVisualLayers
+	previewVisualLayers,
+	timelineLayout,
+	timelineZoomScroll,
+	timelineTicks,
+	timelineFollowScroll,
+	djMixPanelHeight,
+	waveformOverviewPoints
 } from '../../src/lib/components/studio/dj-mix-editor';
 import type { DjMixVisualRegion } from '../../src/lib/dj-mix/contracts';
 
@@ -25,6 +31,39 @@ const region = (id: string, startSeconds: number, endSeconds: number): DjMixVisu
 	fit: 'cover',
 	loop: true,
 	card: 'none'
+});
+
+describe('DJ editor timeline viewport', () => {
+	it('fits the entire 62-minute recording at every viewport size', () => {
+		for (const width of [320, 1024, 2560]) {
+			const fit = timelineLayout(3752.530431, width, 1);
+			expect(fit.width).toBe(width);
+			expect(fit.pixelsPerSecond * 3752.530431).toBeCloseTo(width);
+			expect(timelineZoomScroll(3752.530431, width, 12, 1, width * 8, 3000)).toBe(0);
+		}
+	});
+	it('keeps a visible playhead anchored while zooming and clamps scroll bounds', () => {
+		expect(timelineZoomScroll(100, 1000, 1, 2, 0, 25)).toBe(250);
+		expect(timelineZoomScroll(100, 1000, 2, 4, 1000, 0)).toBe(2500);
+		expect(timelineLayout(100, 0, Infinity)).toMatchObject({ width: 1, zoom: 1 });
+	});
+	it('keeps time labels sparse and includes the exact recording endpoint', () => {
+		const ticks = timelineTicks(3752.530431, 1000);
+		expect(ticks[0]).toBe(0);
+		expect(ticks.at(-1)).toBe(3752.530431);
+		expect(ticks.length).toBeLessThan(14);
+		expect(timelineTicks(0, 1000)).toEqual([0]);
+	});
+	it('includes transient extrema and the final waveform bin rather than stride dropping', () => {
+		const bins: [number, number][] = Array.from({ length: 10 }, () => [0, 0]);
+		bins[3] = [-0.9, 0.8];
+		bins[9] = [-0.7, 1];
+		const points = waveformOverviewPoints(bins, 2);
+		expect(points).toContain('0.00,6');
+		expect(points).toContain('0.00,40');
+		expect(points).toContain('1000.00,2');
+		expect(waveformOverviewPoints([])).toBe('');
+	});
 });
 
 describe('DJ editor timing and region commands', () => {
@@ -116,5 +155,23 @@ describe('aligned fade preview source clocks', () => {
 		expect(splitVisual([region('a', 0, 1)], 'a', 1 / 30, 'b', 30)[0].endSeconds).toBeCloseTo(
 			1 / 30
 		);
+	});
+});
+
+describe('shared waveform follow and local layout boundaries', () => {
+	it('pages only outside the safe viewport and clamps at recording ends', () => {
+		expect(timelineFollowScroll(100, 1000, 10, 2000, 25)).toBe(2000);
+		expect(timelineFollowScroll(100, 1000, 10, 2000, 35)).toBe(3350);
+		expect(timelineFollowScroll(100, 1000, 10, 9000, 100)).toBe(9000);
+		expect(timelineFollowScroll(100, 1000, 1, 0, 90)).toBe(0);
+		expect(timelineFollowScroll(100, 1000, 10, 2000, -5)).toBe(2000);
+	});
+	it('allows a two-second linked window on an hour recording without fabricating detail', () => {
+		expect(timelineLayout(3752.530431, 1000, 3752.530431 / 2).zoom).toBeCloseTo(1876.2652155);
+	});
+	it('bounds corrupt and oversize local panel preferences', () => {
+		expect(djMixPanelHeight(NaN, 400)).toBe(150);
+		expect(djMixPanelHeight(10000, 400)).toBe(400);
+		expect(djMixPanelHeight(0, 100, 190)).toBe(190);
 	});
 });

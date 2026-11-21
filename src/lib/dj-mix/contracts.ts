@@ -5,6 +5,7 @@ import { musicalTimingSchema } from './musical-timing.ts';
 import { storyPlanSchema } from './story.ts';
 import { assetProvenanceRefSchema } from './provenance.ts';
 import { transitionTiming } from './transition-timing.ts';
+import { djMixProductionSchema, productionIssues } from './production.ts';
 
 import type { MediaCompilationTransitionType } from '../media/compilation';
 
@@ -200,6 +201,7 @@ export const djMixDraftSchema = z
 		tracks: z.array(djMixTrackSchema).min(1).max(500),
 		visualRecipeDefaults: visualRecipeSchema.optional(),
 		musicalTiming: musicalTimingSchema.optional(),
+		production: djMixProductionSchema.optional(),
 		storyPlan: storyPlanSchema.optional(),
 		visual: z
 			.object({
@@ -244,6 +246,13 @@ export const djMixDraftSchema = z
 		note: z.string().max(4000).default('')
 	})
 	.superRefine((draft, ctx) => {
+		if (draft.production)
+			for (const issue of productionIssues(draft.production, draft))
+				ctx.addIssue({
+					code: 'custom',
+					path: ['production', ...issue.path],
+					message: issue.message
+				});
 		const sourceIds = new Set<string>();
 		let expectedOffset = 0;
 		draft.audio.sources.forEach((source, index) => {

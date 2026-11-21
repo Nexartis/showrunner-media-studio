@@ -256,6 +256,12 @@ export function createMediaStudioMcpServer(options: {
 			() => options.application.mediaDjMixAssetList()
 		),
 		defineTool(
+			'media_dj_mix_audio_asset_import',
+			'Admit a root-contained additional sound or callout into the audio bin without replacing the continuous recording. Hashes and probes immutable custody.',
+			z.object({ sourcePath: z.string().min(1) }),
+			(input) => options.application.mediaDjMixAudioAssetImport(input)
+		),
+		defineTool(
 			'media_dj_mix_audio_analyze',
 			'Measure waveform, RMS energy, spectral bands and energy-rise onsets from the saved recording. Does not infer lyrics or a beat grid and does not modify the draft.',
 			z.object({ projectId: z.string().min(1), expectedRevision: z.number().int().positive() }),
@@ -276,6 +282,21 @@ export function createMediaStudioMcpServer(options: {
 				endSeconds: z.number().finite().positive()
 			}),
 			(input) => options.application.mediaDjMixAudioDetail(input)
+		),
+		defineTool(
+			'media_dj_mix_production_context',
+			'Read the exact saved recording/chapter/source-lyric/design/reference context and live API readiness. Candidate timing remains unreviewed; does not quote, submit, approve, or mutate.',
+			z
+				.object({
+					projectId: z.string().min(1).max(200),
+					expectedRevision: z.number().int().positive(),
+					expectedSha256: z.string().regex(/^[a-f0-9]{64}$/),
+					chapterOffset: z.number().int().min(0).optional(),
+					chapterLimit: z.number().int().min(1).max(50).optional(),
+					includeSourceText: z.boolean().optional()
+				})
+				.strict(),
+			(input) => options.application.mediaDjMixProductionContext(input)
 		),
 		defineTool(
 			'media_dj_mix_generation_capabilities',

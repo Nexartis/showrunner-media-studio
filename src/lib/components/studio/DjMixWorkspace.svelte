@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { resolve } from '$app/paths';
 	import { Button } from '$lib/components/ui';
@@ -28,12 +28,27 @@
 		splitVisual,
 		visualCoverage,
 		previewVisualLayers,
+		timelineLayout,
+		timelineZoomScroll,
+		timelineFollowScroll,
+		djMixPanelHeight,
+		timelineTicks,
+		waveformOverviewPoints,
 		type PreviewVisualLayer,
 		type DjMixMediaAsset
 	} from './dj-mix-editor';
 	import PreviewMonitor from './PreviewMonitor.svelte';
 	import TrackVisualRecipePanel from './TrackVisualRecipePanel.svelte';
 	import DjMixStoryPanel from './DjMixStoryPanel.svelte';
+	import DjMixProductionPanel from './DjMixProductionPanel.svelte';
+	import {
+		productionProgramSeconds,
+		productionDuration,
+		productionPosition,
+		productionOpacity,
+		productionDuckDb,
+		type ProductionAudioClip
+	} from '$lib/dj-mix/production';
 	import type { SavedDjMixStoryCompilation } from '$lib/server/dj-mix-story';
 	import TimelineRuler from './TimelineRuler.svelte';
 	import DjMixAudioDetail from './DjMixAudioDetail.svelte';
@@ -114,7 +129,9 @@
 	let assetError = $state('');
 	let selectedAssetId = $state('');
 	let selectedRegionId = $state('');
-	let inspectorTab = $state<'region' | 'project' | 'story' | 'motion' | 'export'>('region');
+	let inspectorTab = $state<'region' | 'project' | 'story' | 'motion' | 'production' | 'export'>(
+		'region'
+	);
 	let storyMotionTrackId = $state('');
 	let storyHandoff = $state<{
 		compiled: SavedDjMixStoryCompilation;
@@ -156,11 +173,198 @@
 	let previewPlaying = $state(false);
 	let previewError = $state<string | null>(null);
 	let previewAudioEl = $state<HTMLAudioElement | null>(null);
+	let audioContext: AudioContext | null = null;
+	const audioGains = new WeakMap<HTMLMediaElement, GainNode>();
+	const productionAudioNodes = new SvelteMap<HTMLAudioElement, ProductionAudioClip>();
+	const pendingAudioPlays = new WeakSet<HTMLAudioElement>();
+	const programTime = $derived(
+		draft?.production ? productionProgramSeconds(draft.production, previewTime) : previewTime
+	);
+	const previewStart = $derived(-(draft?.production?.program.prerollSeconds ?? 0));
+	const productionPictures = $derived.by(() => {
+		if (!draft?.production) return [];
+		return draft.production.videoLayers
+			.filter((layer) => layer.enabled)
+			.flatMap((layer) => layer.clips)
+			.map((clip) => {
+				const clock = clip.clock === 'program' ? programTime : previewTime;
+				const timeOrigin =
+					clip.startSeconds -
+					(clip.clock === 'program' ? draft!.production!.program.prerollSeconds : 0);
+				return {
+					clip,
+					position: productionPosition(clip, clock),
+					opacity: productionOpacity(clip, clock),
+					playback: {
+						region: {
+							...clip,
+							startSeconds: timeOrigin,
+							endSeconds: timeOrigin + clip.endSeconds - clip.startSeconds,
+							card: 'none' as const
+						},
+						opacity: productionOpacity(clip, clock),
+						timeOrigin
+					}
+				};
+			})
+			.filter((item) => item.opacity > 0);
+	});
+	const productionTexts = $derived(
+		(draft?.production?.textOverlays ?? [])
+			.map((clip) => {
+				const clock = clip.clock === 'program' ? programTime : previewTime;
+				return {
+					clip,
+					position: productionPosition(clip, clock),
+					opacity: productionOpacity(clip, clock)
+				};
+			})
+			.filter((item) => item.opacity > 0)
+	);
+	const productionLyrics = $derived(
+		(draft?.production?.lyricsEnabled === false ? [] : (draft?.production?.lyrics ?? [])).filter(
+			(line) => previewTime >= line.startSeconds && previewTime < line.endSeconds
+		)
+	);
+	const productionAudioClips = $derived(
+		(draft?.production?.audioLayers ?? [])
+			.filter((layer) => layer.enabled)
+			.flatMap((layer) => layer.clips)
+			.filter((clip) => {
+				const clock = clip.clock === 'program' ? programTime : previewTime;
+				return clock >= clip.startSeconds - 1 && clock < clip.endSeconds + 0.25;
+			})
+	);
 	const previewVideos = new SvelteMap<HTMLVideoElement, PreviewVisualLayer>();
 	let clockFrame: number | null = null;
 	let playGeneration = 0;
 	const pendingVideoPlays = new WeakMap<HTMLVideoElement, Promise<void>>();
 	let timelineZoom = $state(1);
+	let timelineScroll = $state<HTMLDivElement>();
+	let timelineViewportWidth = $state(1);
+	let timelineScrollLeft = $state(0);
+	let zoomSequence = 0;
+	let followPlayback = $state(false);
+	let detailsOpen = $state(false);
+	let timelineHeight = $state(250);
+	let detailHeight = $state(230);
+	let workspaceHeight = $state(700);
+	const actualDetailHeight = $derived(djMixPanelHeight(detailHeight, workspaceHeight * 0.42));
+	const actualTimelineHeight = $derived(
+		djMixPanelHeight(
+			timelineHeight,
+			workspaceHeight - (detailsOpen ? actualDetailHeight : 0) - 180,
+			190
+		)
+	);
+	function saveLayout(): void {
+		try {
+			localStorage.setItem(
+				'aimvs:dj-layout:v1',
+				JSON.stringify({ timelineHeight, detailHeight, followPlayback })
+			);
+		} catch {
+			say('Panel sizes could not be saved on this device.', true);
+		}
+	}
+	function resetLayout(): void {
+		timelineHeight = 250;
+		detailHeight = 230;
+		followPlayback = false;
+		saveLayout();
+	}
+	function resizePanel(event: PointerEvent, panel: 'timeline' | 'detail'): void {
+		event.preventDefault();
+		const handle = event.currentTarget as HTMLElement;
+		const startY = event.clientY,
+			initial = panel === 'timeline' ? actualTimelineHeight : actualDetailHeight;
+		handle.setPointerCapture(event.pointerId);
+		const move = (next: PointerEvent) => {
+			const value = djMixPanelHeight(
+				initial + startY - next.clientY,
+				workspaceHeight * 0.65,
+				panel === 'timeline' ? 190 : 150
+			);
+			if (panel === 'timeline') timelineHeight = value;
+			else detailHeight = value;
+		};
+		const end = () => {
+			handle.removeEventListener('pointermove', move);
+			handle.removeEventListener('pointerup', end);
+			handle.removeEventListener('pointercancel', end);
+			saveLayout();
+		};
+		handle.addEventListener('pointermove', move);
+		handle.addEventListener('pointerup', end);
+		handle.addEventListener('pointercancel', end);
+	}
+	function resizePanelKey(event: KeyboardEvent, panel: 'timeline' | 'detail'): void {
+		if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+		event.preventDefault();
+		event.stopPropagation();
+		const initial = panel === 'timeline' ? actualTimelineHeight : actualDetailHeight;
+		const min = panel === 'timeline' ? 190 : 150;
+		const next =
+			event.key === 'Home'
+				? min
+				: event.key === 'End'
+					? workspaceHeight * 0.65
+					: initial + (event.key === 'ArrowUp' ? 20 : -20);
+		if (panel === 'timeline') timelineHeight = djMixPanelHeight(next, workspaceHeight * 0.65, min);
+		else detailHeight = djMixPanelHeight(next, workspaceHeight * 0.65, min);
+		saveLayout();
+	}
+	async function setSharedWindow(start: number, end: number): Promise<void> {
+		followPlayback = false;
+		saveLayout();
+		const span = Math.max(draftDuration / 2048, Math.min(draftDuration, end - start));
+		timelineZoom = draftDuration / span;
+		await tick();
+		if (timelineScroll) {
+			timelineScroll.scrollLeft = Math.max(0, start) * timelineGeometry.pixelsPerSecond;
+			timelineScrollLeft = timelineScroll.scrollLeft;
+		}
+	}
+	$effect(() => {
+		if (!followPlayback || !previewPlaying || !timelineScroll) return;
+		const left = timelineFollowScroll(
+			draftDuration,
+			timelineViewportWidth,
+			timelineZoom,
+			timelineScrollLeft,
+			previewTime
+		);
+		if (Math.abs(left - timelineScrollLeft) > 1) {
+			timelineScroll.scrollLeft = left;
+			timelineScrollLeft = timelineScroll.scrollLeft;
+		}
+	});
+
+	async function setTimelineZoom(value: number): Promise<void> {
+		const sequence = ++zoomSequence;
+		const left = timelineZoomScroll(
+			draftDuration,
+			timelineViewportWidth,
+			timelineZoom,
+			value,
+			timelineScroll?.scrollLeft ?? 0,
+			previewTime
+		);
+		timelineZoom = timelineLayout(draftDuration, timelineViewportWidth, value).zoom;
+		await tick();
+		if (sequence === zoomSequence && timelineScroll) {
+			timelineScroll.scrollLeft = left;
+			timelineScrollLeft = timelineScroll.scrollLeft;
+		}
+	}
+	function centerTimeline(): void {
+		if (!timelineScroll) return;
+		timelineScroll.scrollLeft = Math.max(
+			0,
+			previewTime * timelineGeometry.pixelsPerSecond - timelineViewportWidth / 2
+		);
+		timelineScrollLeft = timelineScroll.scrollLeft;
+	}
 	let analysis = $state<AudioFeatureArtifact | null>(null);
 	let analysisError = $state('');
 	let generationCapabilities = $state<GenerationCapabilities | null>(null);
@@ -193,6 +397,18 @@
 		const last = draft?.audio.sources.at(-1);
 		return last ? last.startOffsetSeconds + last.durationSeconds : 0;
 	});
+	const timelineGeometry = $derived(
+		timelineLayout(draftDuration, timelineViewportWidth, timelineZoom)
+	);
+	const timelineTimeTicks = $derived(timelineTicks(draftDuration, timelineGeometry.width));
+	const visibleRecordingStart = $derived(
+		timelineGeometry.pixelsPerSecond ? timelineScrollLeft / timelineGeometry.pixelsPerSecond : 0
+	);
+	const visibleRecordingEnd = $derived(
+		Math.min(draftDuration, visibleRecordingStart + draftDuration / timelineGeometry.zoom)
+	);
+
+	const previewEnd = $derived(draftDuration + (draft?.production?.program.postrollSeconds ?? 0));
 	const regions = $derived(draft?.visual?.regions ?? []);
 	const selectedRegion = $derived(regions.find((region) => region.id === selectedRegionId) ?? null);
 	const selectedAsset = $derived(assets.find((asset) => asset.id === selectedAssetId) ?? null);
@@ -259,6 +475,11 @@
 		draft?.audio.sources.length === 1 ? draft.audio.sources[0] : null
 	);
 	const draftDirty = $derived(Boolean(draft && record && JSON.stringify(draft) !== savedSnapshot));
+	const externalSavedRevision = $derived(
+		draftList.find((item) => item.projectId === record?.projectId)?.revision ??
+			record?.revision ??
+			0
+	);
 	const coverage = $derived(visualCoverage(regions, draftDuration));
 	const mediaCoverage = $derived(
 		visualCoverage(
@@ -297,19 +518,12 @@
 		const result = djMixDraftSchema.safeParse(draft);
 		return result.success ? '' : (result.error.issues[0]?.message ?? 'Draft is invalid');
 	});
-	const waveformPoints = $derived.by(() => {
-		if (!analysis?.waveform.length) return '';
-		const values = analysis.waveform;
-		const stride = Math.max(1, Math.ceil(values.length / 900));
-		return values
-			.filter((_, index) => index % stride === 0)
-			.map(
-				([min, max], index, all) =>
-					`${(index / Math.max(1, all.length - 1)) * 1000},${22 - max * 20} ${(index / Math.max(1, all.length - 1)) * 1000},${22 - min * 20}`
-			)
-			.join(' ');
-	});
-
+	const waveformPoints = $derived(
+		waveformOverviewPoints(
+			analysis?.waveform ?? [],
+			Math.min(12000, Math.max(900, timelineGeometry.width))
+		)
+	);
 	function say(message: string, error = false): void {
 		statusMessage = message;
 		statusError = error;
@@ -696,6 +910,7 @@
 			recovery = null;
 			renderResult = null;
 			analysis = null;
+			void setTimelineZoom(1);
 		}
 	}
 	async function loadDraft(projectId: string): Promise<void> {
@@ -730,6 +945,13 @@
 	}
 	async function saveDraft(): Promise<boolean> {
 		if (!draft || !record || busy) return false;
+		if (externalSavedRevision > record.revision) {
+			say(
+				'A newer saved revision is available. Your local edits are preserved; review the saved revision before saving.',
+				true
+			);
+			return false;
+		}
 		const parsed = djMixDraftSchema.safeParse(draft);
 		if (!parsed.success) {
 			say(parsed.error.issues[0]?.message ?? 'Draft is invalid', true);
@@ -845,10 +1067,84 @@
 		}
 	}
 
+	function setAudioGain(node: HTMLMediaElement, db: number): void {
+		if (!audioContext) return;
+		let gain = audioGains.get(node);
+		if (!gain) {
+			const source = audioContext.createMediaElementSource(node);
+			gain = audioContext.createGain();
+			source.connect(gain);
+			gain.connect(audioContext.destination);
+			audioGains.set(node, gain);
+		}
+		gain.gain.setValueAtTime(10 ** (db / 20), audioContext.currentTime);
+	}
+	function syncProductionAudio(force = false): void {
+		if (previewAudioEl && draft?.production)
+			setAudioGain(previewAudioEl, productionDuckDb(draft.production, programTime));
+		else if (previewAudioEl) setAudioGain(previewAudioEl, 0);
+		for (const [node, clip] of productionAudioNodes) {
+			const clock = clip.clock === 'program' ? programTime : previewTime;
+			if (clock < clip.startSeconds || clock >= clip.endSeconds) {
+				node.pause();
+				continue;
+			}
+			const target = clip.inSeconds + clock - clip.startSeconds;
+			if (node.readyState && Math.abs(node.currentTime - target) > (force ? 0.001 : 0.12))
+				node.currentTime = target;
+			const envelope = productionOpacity(clip, clock);
+			setAudioGain(node, envelope > 0 ? clip.gainDb + 20 * Math.log10(envelope) : -120);
+			if (previewPlaying && node.readyState && node.paused && !pendingAudioPlays.has(node)) {
+				pendingAudioPlays.add(node);
+				void node
+					.play()
+					.then(() => {
+						if (!previewPlaying || !productionAudioNodes.has(node)) node.pause();
+					})
+					.catch(() => {
+						if (previewPlaying && productionAudioNodes.has(node)) {
+							pausePreview();
+							previewError = 'An audio layer could not play. Check its source before exporting.';
+						}
+					})
+					.finally(() => pendingAudioPlays.delete(node));
+			} else if (!previewPlaying) node.pause();
+		}
+	}
+	function productionAudio(node: HTMLAudioElement, clip: ProductionAudioClip) {
+		productionAudioNodes.set(node, clip);
+		const ready = () => syncProductionAudio(true);
+		node.addEventListener('loadedmetadata', ready);
+		return {
+			update(next: ProductionAudioClip) {
+				productionAudioNodes.set(node, next);
+				syncProductionAudio();
+			},
+			destroy() {
+				node.pause();
+				audioGains.get(node)?.disconnect();
+				productionAudioNodes.delete(node);
+				node.removeEventListener('loadedmetadata', ready);
+			}
+		};
+	}
 	function seekPreview(seconds: number): void {
-		previewTime = Math.max(0, Math.min(draftDuration, Number.isFinite(seconds) ? seconds : 0));
-		if (previewAudioEl) previewAudioEl.currentTime = previewTime;
+		previewTime = Math.max(
+			previewStart,
+			Math.min(previewEnd, Number.isFinite(seconds) ? seconds : 0)
+		);
+		if (previewAudioEl) {
+			if (previewTime >= 0 && previewTime < draftDuration) {
+				previewAudioEl.currentTime = previewTime;
+				if (previewPlaying)
+					void previewAudioEl.play().catch(() => {
+						pausePreview();
+						previewError = 'Recording preview could not continue.';
+					});
+			} else previewAudioEl.pause();
+		}
 		syncVideo(undefined, true);
+		syncProductionAudio(true);
 	}
 	function syncVideo(node?: HTMLVideoElement, force = false): void {
 		for (const [video, layer] of previewVideos) {
@@ -930,6 +1226,7 @@
 		playGeneration++;
 		stopClock();
 		previewAudioEl?.pause();
+		for (const node of productionAudioNodes.keys()) node.pause();
 		for (const video of previewVideos.keys()) video.pause();
 	}
 	async function togglePreviewPlay(): Promise<void> {
@@ -939,11 +1236,14 @@
 		}
 		if (!draft || !draftDuration) return;
 		previewError = null;
-		if (previewTime >= draftDuration) seekPreview(0);
+		if (previewTime >= previewEnd) seekPreview(previewStart);
 		const generation = ++playGeneration;
 		previewPlaying = true;
 		try {
-			if (previewAudioEl) {
+			audioContext ??= new AudioContext();
+			await audioContext.resume();
+			syncProductionAudio(true);
+			if (previewAudioEl && previewTime >= 0 && previewTime < draftDuration) {
 				previewAudioEl.currentTime = previewTime;
 				await previewAudioEl.play();
 				if (!previewPlaying || generation !== playGeneration) {
@@ -958,13 +1258,29 @@
 			let stamp = performance.now();
 			const step = (now: number) => {
 				if (!previewPlaying || generation !== playGeneration) return;
+				const previous = previewTime;
+				const recordingClock =
+					previewAudioEl &&
+					previous >= 0 &&
+					previous < draftDuration &&
+					!previewAudioEl.paused &&
+					!previewAudioEl.ended;
 				previewTime = Math.min(
-					draftDuration,
-					previewAudioEl ? previewAudioEl.currentTime : previewTime + (now - stamp) / 1000
+					previewEnd,
+					recordingClock ? previewAudioEl!.currentTime : previous + (now - stamp) / 1000
 				);
+				if (previous < 0 && previewTime >= 0 && previewAudioEl) {
+					previewAudioEl.currentTime = previewTime;
+					void previewAudioEl.play().catch(() => {
+						pausePreview();
+						previewError = 'Recording could not start after pre-roll.';
+					});
+				}
+				if (previewTime >= draftDuration) previewAudioEl?.pause();
 				stamp = now;
 				syncVideo();
-				if (previewTime >= draftDuration) {
+				syncProductionAudio();
+				if (previewTime >= previewEnd) {
 					pausePreview();
 					return;
 				}
@@ -982,13 +1298,18 @@
 	}
 	async function loadAnalysis(): Promise<void> {
 		const binding = draft?.visual?.reactivity;
-		if (!binding || !record) return;
+		if (!record || !draft) return;
 		const project = record.projectId;
+		const sourceSha = draft.audio.sources[0]?.sha256;
 		try {
 			const data = await request(
-				`/api/local/audio-analysis?projectId=${encodeURIComponent(project)}&id=${encodeURIComponent(binding.analysisId)}`
+				`/api/local/audio-analysis?projectId=${encodeURIComponent(project)}${binding ? `&id=${encodeURIComponent(binding.analysisId)}` : ''}`
 			);
-			if (record?.projectId === project) analysis = data.analysis;
+			if (record?.projectId === project && draft?.audio.sources[0]?.sha256 === sourceSha) {
+				if (data.analysis && data.analysis.sourceSha256 !== sourceSha)
+					throw Error('Measured waveform does not match the recording.');
+				analysis = data.analysis ?? null;
+			}
 		} catch (error) {
 			analysisError = error instanceof Error ? error.message : String(error);
 		}
@@ -1052,6 +1373,13 @@
 	}
 	async function quoteGeneration(): Promise<void> {
 		if (!record || !selectedAsset || !generationCapabilities?.available || generationBusy) return;
+		if (
+			draft?.production?.designContext &&
+			draft.production.designContext.generationRoute.provider !== 'fal'
+		) {
+			generationError = 'Choose fal in Context to use the fal video controls.';
+			return;
+		}
 		if (draftDirty && !(await saveDraft())) return;
 		generationBusy = true;
 		generationError = '';
@@ -1076,6 +1404,13 @@
 		}
 	}
 	async function submitGeneration(): Promise<void> {
+		if (
+			draft?.production?.designContext &&
+			draft.production.designContext.generationRoute.provider !== 'fal'
+		) {
+			generationError = 'Choose fal in Context to use the fal video controls.';
+			return;
+		}
 		if (!validQuote() || !generationQuote || generationBusy) {
 			generationError = 'Request a current base estimate for these settings before generating.';
 			return;
@@ -1185,6 +1520,14 @@
 	}
 	function handleKeys(event: KeyboardEvent): void {
 		if (
+			followPlayback &&
+			(event.target as HTMLElement)?.closest?.('.timeline-scroll') &&
+			['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)
+		) {
+			followPlayback = false;
+			saveLayout();
+		}
+		if (
 			!(event.ctrlKey || event.metaKey) ||
 			/INPUT|TEXTAREA|SELECT/.test((event.target as HTMLElement)?.tagName)
 		)
@@ -1230,13 +1573,28 @@
 		}
 	});
 	onMount(() => {
+		try {
+			const layout = JSON.parse(localStorage.getItem('aimvs:dj-layout:v1') ?? 'null');
+			if (layout) {
+				timelineHeight = djMixPanelHeight(layout.timelineHeight, 600, 190);
+				detailHeight = djMixPanelHeight(layout.detailHeight, 600);
+				followPlayback = layout.followPlayback === true;
+			}
+		} catch {
+			say('Saved panel sizes were invalid; default layout restored.', true);
+		}
 		mounted = true;
 		void refreshDraftList();
 		void refreshAssets();
 		void refreshGeneration();
+		const revisionPoll = setInterval(() => {
+			if (!busy && !renderBusy) void refreshDraftList();
+		}, 15000);
 		return () => {
+			clearInterval(revisionPoll);
 			mounted = false;
 			pausePreview();
+			void audioContext?.close();
 			if (pollTimer) clearTimeout(pollTimer);
 			onDraftStateChange?.({ dirty: false, busy: false });
 		};
@@ -1244,7 +1602,7 @@
 </script>
 
 <svelte:window onbeforeunload={beforeUnload} onkeydown={handleKeys} />
-<div class="dj-mix-workspace" class:embedded>
+<div class="dj-mix-workspace" class:embedded bind:clientHeight={workspaceHeight}>
 	<header class="project-bar">
 		<div class="project-picker">
 			<label for="dj-project">DJ MIX</label><select
@@ -1273,11 +1631,22 @@
 			><Button
 				size="sm"
 				onclick={() => void saveDraft()}
-				disabled={!draftDirty || busy || renderBusy}>Save</Button
+				disabled={!draftDirty ||
+					busy ||
+					renderBusy ||
+					externalSavedRevision > (record?.revision ?? 0)}>Save</Button
 			>
 		</div>
 	</header>
 	{#if listError}<p class="notice error" role="alert">{listError}</p>{/if}
+	{#if record && externalSavedRevision > record.revision}<div class="notice recovery" role="status">
+			Saved revision {externalSavedRevision} is available. Your loaded revision {record.revision},
+			local edits and playback are preserved.<Button
+				size="sm"
+				variant="ghost"
+				onclick={() => void loadDraft(record!.projectId)}>Review saved revision</Button
+			>
+		</div>{/if}
 	{#if recovery}<div class="notice recovery" role="status">
 			Local edits retained from {recovery.savedAt}, based on revision {recovery.baseRevision}.<Button
 				size="sm"
@@ -1474,6 +1843,34 @@
 									></div>{/if}
 							</div>
 						{/each}
+						{#each productionPictures as item (item.clip.id)}<div
+								class="production-picture"
+								style:left={`${item.position.x * 100}%`}
+								style:top={`${item.position.y * 100}%`}
+								style:width={`${item.clip.width * 100}%`}
+								style:height={`${item.clip.height * 100}%`}
+								style:opacity={item.opacity}
+							>
+								{#if item.clip.kind === 'video'}<video
+										use:previewVideo={item.playback}
+										class="preview-media"
+										class:contain={item.clip.fit === 'contain'}
+										src={mediaStreamUrl(item.clip.filePath)}
+										muted
+										loop={item.clip.loop}
+										playsinline
+										preload="auto"
+										onerror={() => {
+											pausePreview();
+											previewError = 'Picture layer unavailable.';
+										}}><track kind="captions" /></video
+									>{:else}<img
+										class="preview-media"
+										class:contain={item.clip.fit === 'contain'}
+										src={mediaStreamUrl(item.clip.filePath)}
+										alt="Production layer"
+									/>{/if}
+							</div>{/each}
 					{/snippet}
 					{#snippet overlays()}{#if reactiveOpacity > 0}<div
 								class="reactive-plane"
@@ -1488,27 +1885,66 @@
 								{#each brandingLinesForTrack(activeTrack) as line, index (index)}<span
 										class:lead={index === 0}>{line}</span
 									>{/each}
-							</div>{/if}{/snippet}
+							</div>{/if}
+						<div class="production-overlays">
+							{#each productionTexts as item (item.clip.id)}<div
+									class="production-text"
+									style:left={`${item.position.x * 100}%`}
+									style:top={`${item.position.y * 100}%`}
+									style:opacity={item.opacity}
+									style:color={item.clip.color}
+									style:font-size={`${(item.clip.fontSize / (draft?.output.width ?? 1920)) * 100}cqw`}
+								>
+									{item.clip.text}
+								</div>{/each}
+							{#each productionLyrics as line (line.id)}<div
+									class="production-caption"
+									style:font-size={`${(Math.max(12, Math.round(((draft?.output.height ?? 1080) * 48) / 1080)) / (draft?.output.width ?? 1920)) * 100}cqw`}
+								>
+									<span>{line.sourceText}</span><span>{line.translatedText}</span
+									>{#if line.review === 'candidate'}<small
+											>Candidate timing and translation · review required</small
+										>{/if}
+								</div>{/each}
+						</div>{/snippet}
 				</PreviewMonitor>{#if singleAudioSource}<audio
 						bind:this={previewAudioEl}
 						src={mediaStreamUrl(singleAudioSource.filePath)}
 						preload="metadata"
-						onended={pausePreview}
+						onended={() => {
+							if (!(draft?.production?.program.postrollSeconds ?? 0)) pausePreview();
+						}}
 						onerror={() => {
 							pausePreview();
 							previewError = 'Recording unavailable. Check the admitted source file.';
 						}}
 					></audio>{/if}
+				{#each productionAudioClips as clip (clip.id)}<audio
+						use:productionAudio={clip}
+						src={mediaStreamUrl(clip.filePath)}
+						preload="metadata"
+						onerror={() => {
+							pausePreview();
+							previewError = 'Audio layer unavailable. Check its admitted source.';
+						}}
+					></audio>{/each}
 			</div>
 			<div class="transport">
-				<button onclick={() => seekPreview(0)} disabled={!draft} aria-label="Jump to start"
-					>|←</button
+				<button
+					onclick={() => seekPreview(previewStart)}
+					disabled={!draft}
+					aria-label="Jump to start">|←</button
 				><button onclick={() => seekPreview(previewTime - 5)} disabled={!draft}>−5s</button><button
 					class="play"
 					onclick={() => void togglePreviewPlay()}
 					disabled={!draft}>{previewPlaying ? 'Pause' : 'Play'}</button
 				><button onclick={() => seekPreview(previewTime + 5)} disabled={!draft}>+5s</button><output
-					class="mono">{formatTime(previewTime)} / {formatTime(draftDuration)}</output
+					class="mono"
+					>{previewTime < 0
+						? 'Pre-roll'
+						: previewTime >= draftDuration && previewEnd > draftDuration
+							? 'Post-roll'
+							: formatTime(previewTime)} / {formatTime(draftDuration)}</output
 				><button onclick={() => (inspectorTab = 'export')} disabled={!draft}>Proof / Export</button>
 			</div>
 			<p class="preview-note">
@@ -1531,7 +1967,7 @@
 
 		<aside class="inspector" aria-label="Context inspector">
 			<div class="inspector-tabs" role="group" aria-label="Inspector panels">
-				{#each ['region', 'project', 'story', 'motion', 'export'] as tab (tab)}<button
+				{#each ['region', 'project', 'story', 'motion', 'production', 'export'] as tab (tab)}<button
 						class:chosen={inspectorTab === tab}
 						aria-pressed={inspectorTab === tab}
 						onclick={() => (inspectorTab = tab as typeof inspectorTab)}
@@ -1735,6 +2171,15 @@
 								selectedRegionId = regions[0]?.id ?? '';
 							}}>Add full-length region</Button
 						>{/if}{/if}
+			{:else if inspectorTab === 'production'}
+				{#if draft}<DjMixProductionPanel
+						{draft}
+						timeSeconds={previewTime}
+						{assets}
+						disabled={busy || renderBusy || importBusy}
+						onEdit={edit}
+						onSeek={seekPreview}
+					/>{:else}<p class="hint">Open a recording to add layers and review notes.</p>{/if}
 			{:else if inspectorTab === 'project'}<h2>Project &amp; soundtrack</h2>
 				{#if draft}<label
 						>Title<input
@@ -1912,9 +2357,15 @@
 							}}
 						/>{/key}{/if}
 				<details>
-					<summary>Cloud image-to-video candidates</summary>
+					<summary>fal cloud image-to-video candidates</summary>
 					<section>
-						<h3>Seed → motion candidate</h3>
+						<h3>fal · seed → motion candidate</h3>
+						{#if draft?.production?.designContext?.generationRoute.provider && draft.production.designContext.generationRoute.provider !== 'fal'}<p
+								class="notice"
+							>
+								This panel submits through fal. The Context provider choice does not reroute these
+								controls. Choose fal in Context or use the selected provider’s dedicated tools.
+							</p>{/if}
 						<p class="hint">
 							{selectedAsset?.kind === 'image'
 								? selectedAsset.label
@@ -1950,7 +2401,12 @@
 								size="sm"
 								variant="ghost"
 								onclick={() => void quoteGeneration()}
-								disabled={!record || selectedAsset?.kind !== 'image' || generationBusy || busy}
+								disabled={!record ||
+									selectedAsset?.kind !== 'image' ||
+									generationBusy ||
+									busy ||
+									(!!draft?.production?.designContext &&
+										draft.production.designContext.generationRoute.provider !== 'fal')}
 								>Get base estimate</Button
 							>{#if generationQuote}<p class="hint">
 									Base estimate: {generationQuote.currency}
@@ -1961,7 +2417,12 @@
 								</p>{/if}<Button
 								size="sm"
 								onclick={() => void submitGeneration()}
-								disabled={!validQuote() || generationBusy || busy}>Generate candidate</Button
+								disabled={!validQuote() ||
+									generationBusy ||
+									busy ||
+									(!!draft?.production?.designContext &&
+										draft.production.designContext.generationRoute.provider !== 'fal')}
+								>Generate fal candidate</Button
 							>{:else}<p class="notice">
 								{generationCapabilities?.reason === 'generation_bridge_unbound'
 									? 'Connect a video provider to generate motion here.'
@@ -2142,24 +2603,72 @@
 		</aside>
 	</div>
 	{#if draft && record && singleAudioSource}
-		<DjMixAudioDetail
-			projectId={record.projectId}
-			source={singleAudioSource}
-			currentTime={previewTime}
-			fps={draft.output.fps}
-			normalize={draft.audio.normalize}
-			analysisLabel={analysis
-				? `${analysis.engine} · ${analysis.hopSeconds * 1000} ms overview windows`
-				: 'Not measured'}
-			onSeek={seekPreview}
-			onAddSegment={addTimingSegment}
-			onAddMarker={addTimingMarker}
-			{timingRows}
-			{timingPoints}
-			onRemoveTiming={removeTiming}
-		/>
+		{#if detailsOpen}<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (Focusable separator implements the WAI-ARIA window splitter pattern.) -->
+			<div
+				class="panel-splitter"
+				role="separator"
+				tabindex="0"
+				aria-label="Resize detailed audio panel"
+				aria-orientation="horizontal"
+				aria-valuemin={150}
+				aria-valuemax={Math.round(workspaceHeight * 0.65)}
+				aria-valuenow={Math.round(actualDetailHeight)}
+				onpointerdown={(e) => resizePanel(e, 'detail')}
+				onkeydown={(e) => resizePanelKey(e, 'detail')}
+			></div>{/if}
+		<details
+			class="audio-tools"
+			bind:open={detailsOpen}
+			style:height={detailsOpen ? `${actualDetailHeight}px` : undefined}
+		>
+			<summary>Detailed audio &amp; confirmed musical timing</summary>
+			<DjMixAudioDetail
+				visible={detailsOpen}
+				linkedStart={visibleRecordingStart}
+				linkedEnd={visibleRecordingEnd}
+				overview={analysis?.waveform ?? []}
+				{followPlayback}
+				onFollowChange={(value) => {
+					followPlayback = value;
+					saveLayout();
+				}}
+				onWindowChange={(start, end) => void setSharedWindow(start, end)}
+				onCenter={centerTimeline}
+				projectId={record.projectId}
+				source={singleAudioSource}
+				currentTime={Math.max(0, Math.min(draftDuration, previewTime))}
+				fps={draft.output.fps}
+				normalize={draft.audio.normalize}
+				analysisLabel={analysis
+					? `${analysis.engine} · ${analysis.hopSeconds * 1000} ms overview windows`
+					: 'Not measured'}
+				onSeek={seekPreview}
+				onAddSegment={addTimingSegment}
+				onAddMarker={addTimingMarker}
+				{timingRows}
+				{timingPoints}
+				onRemoveTiming={removeTiming}
+			/>
+		</details>
 	{/if}
-	{#if draft}<section class="timeline" aria-label="DJ mix timeline">
+	{#if draft}<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (Focusable separator implements the WAI-ARIA window splitter pattern.) -->
+		<div
+			class="panel-splitter"
+			role="separator"
+			tabindex="0"
+			aria-label="Resize layer timeline"
+			aria-orientation="horizontal"
+			aria-valuemin={190}
+			aria-valuemax={Math.round(workspaceHeight * 0.65)}
+			aria-valuenow={Math.round(actualTimelineHeight)}
+			onpointerdown={(e) => resizePanel(e, 'timeline')}
+			onkeydown={(e) => resizePanelKey(e, 'timeline')}
+		></div>
+		<section
+			class="timeline"
+			aria-label="DJ mix timeline"
+			style:height={`${actualTimelineHeight}px`}
+		>
 			<div class="timeline-heading">
 				<h2>Timeline</h2>
 				<span class="hint"
@@ -2171,22 +2680,80 @@
 						aria-label="Timeline zoom"
 						type="range"
 						min="1"
-						max="12"
-						step="1"
-						bind:value={timelineZoom}
+						max={Math.max(64, timelineZoom)}
+						step="0.25"
+						value={timelineZoom}
+						oninput={(event) => void setTimelineZoom(Number(event.currentTarget.value))}
 					/></label
-				><Button
-					size="sm"
-					variant="ghost"
-					onclick={() => {
-						timelineZoom = 1;
-					}}>Fit full mix</Button
+				><Button size="sm" variant="ghost" onclick={() => void setTimelineZoom(1)}
+					>Fit full mix</Button
 				>
 			</div>
-			<div class="timeline-scroll">
-				<div class="timeline-inner" style:min-width={`${timelineZoom * 100}%`}>
+			<div class="timeline-context">
+				<span
+					>Recording clock · {formatTime(visibleRecordingStart)}–{formatTime(visibleRecordingEnd)} of
+					{formatTime(draftDuration)}</span
+				>
+				{#if draft.production}<span
+						>Program {formatTime(productionProgramSeconds(draft.production, previewTime))} / {formatTime(
+							productionDuration(draft.production, draftDuration)
+						)}</span
+					>{/if}
+				<Button size="sm" variant="ghost" onclick={() => (inspectorTab = 'production')}
+					>Mark this moment</Button
+				>
+				<Button size="sm" variant="ghost" onclick={centerTimeline}>Show playhead</Button>
+				<label class="follow-toggle"
+					><input
+						type="checkbox"
+						checked={followPlayback}
+						onchange={(e) => {
+							followPlayback = e.currentTarget.checked;
+							saveLayout();
+						}}
+					/>Follow playback</label
+				>
+				<Button size="sm" variant="ghost" onclick={resetLayout}>Reset panel sizes</Button>
+				{#if !analysis}<Button
+						size="sm"
+						variant="ghost"
+						onclick={() => void analyzeAudio()}
+						disabled={analysisBusy || busy}
+						>{analysisBusy ? 'Measuring waveform…' : 'Measure full waveform'}</Button
+					>{/if}
+			</div>
+			{#if analysisError}<p class="notice error" role="alert">{analysisError}</p>{/if}
+			<div
+				class="timeline-scroll"
+				bind:this={timelineScroll}
+				bind:clientWidth={timelineViewportWidth}
+				onscroll={() => (timelineScrollLeft = timelineScroll!.scrollLeft)}
+				onwheel={() => {
+					if (followPlayback) {
+						followPlayback = false;
+						saveLayout();
+					}
+				}}
+				onpointerdown={() => {
+					if (followPlayback) {
+						followPlayback = false;
+						saveLayout();
+					}
+				}}
+				role="group"
+				aria-label="Shared waveform and layer viewport"
+			>
+				<div class="timeline-inner" style:width={`${timelineGeometry.width}px`}>
+					<div class="time-ticks" aria-label="Recording time ruler">
+						{#each timelineTimeTicks as seconds, index (seconds)}<span
+								class:first={index === 0}
+								class:last={index === timelineTimeTicks.length - 1}
+								style:left={`${draftDuration ? (seconds / draftDuration) * 100 : 0}%`}
+								>{formatTime(seconds)}</span
+							>{/each}
+					</div>
 					<TimelineRuler
-						currentTime={previewTime}
+						currentTime={Math.max(0, Math.min(draftDuration, previewTime))}
 						duration={draftDuration}
 						fps={draft.output.fps}
 						{formatTime}
@@ -2201,7 +2768,15 @@
 								>{formatTime(draftDuration)} recording · analyze audio for measured waveform</span
 							>{/if}
 					</div>
-					<div class="region-strip" role="group" aria-label="Visual regions">
+					<div
+						class="region-strip"
+						class:empty={!regions.length}
+						role="group"
+						aria-label="Visual regions"
+					>
+						{#if !regions.length}<span class="empty-lane"
+								>No picture regions yet · select media or add a production layer</span
+							>{/if}
 						{#each regions as region, index (region.id)}<button
 								type="button"
 								class="region-block"
@@ -2226,12 +2801,33 @@
 							style:left={`${draftDuration ? (previewTime / draftDuration) * 100 : 0}%`}
 						></div>
 					</div>
+					{#if draft.production?.annotations.length}<div
+							class="annotation-lane"
+							aria-label="Candidate and confirmed review notes"
+						>
+							{#each draft.production.annotations as note (note.id)}<button
+									class:confirmed={note.review === 'confirmed'}
+									style:left={`${((note.clock === 'program' ? note.startSeconds - draft.production.program.prerollSeconds : note.startSeconds) / draftDuration) * 100}%`}
+									title={`${note.review} ${note.kind}: ${note.text}`}
+									aria-label={`${note.review} ${note.kind} note: ${note.text}`}
+									onclick={() => {
+										seekPreview(
+											note.clock === 'program'
+												? note.startSeconds - draft!.production!.program.prerollSeconds
+												: note.startSeconds
+										);
+										inspectorTab = 'production';
+									}}>◆</button
+								>{/each}
+						</div>{/if}
 					<div class="track-markers">
 						{#each draft.tracks as track (track.id)}<button
 								style:left={`${(track.startSeconds / draftDuration) * 100}%`}
-								title={`${track.index}. ${track.title}`}
+								style:width={`${((track.endSeconds - track.startSeconds) / draftDuration) * 100}%`}
+								title={`${track.index}. ${track.title} · ${formatTime(track.startSeconds)}–${formatTime(track.endSeconds)} · editorial chapter`}
 								onclick={() => seekPreview(track.startSeconds)}
-								>{track.index} · {track.title}</button
+								>{track.index}{#if (timelineGeometry.width * (track.endSeconds - track.startSeconds)) / draftDuration > 85}
+									· {track.title}{/if}</button
 							>{/each}
 					</div>
 				</div>
@@ -2307,6 +2903,43 @@
 </div>
 
 <style>
+	.production-picture {
+		position: absolute;
+		transform: translate(-50%, -50%);
+		overflow: hidden;
+	}
+	.production-overlays {
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
+		container-type: inline-size;
+	}
+	.production-text,
+	.production-caption {
+		position: absolute;
+		transform: translate(-50%, -50%);
+		white-space: pre-line;
+		text-align: center;
+		font-family: 'Inter', sans-serif;
+		font-weight: 700;
+		line-height: 1.2;
+		text-shadow: 0 2px 4px var(--color-surface-bg);
+		max-width: 90%;
+	}
+	.production-caption {
+		left: 50%;
+		bottom: 12%;
+		transform: translateX(-50%);
+		color: var(--color-text-primary);
+	}
+	.production-caption span,
+	.production-caption small {
+		display: block;
+	}
+	.production-caption small {
+		font-size: 0.55em;
+		color: var(--color-accent-signal);
+	}
 	.preview-layer {
 		position: absolute;
 		inset: 0;
@@ -2356,7 +2989,15 @@
 		letter-spacing: var(--tracking-wide);
 		color: var(--color-text-muted);
 	}
+	.project-picker {
+		flex: 1 1 32rem;
+		min-width: 0;
+		flex-wrap: nowrap;
+	}
 	.project-picker select {
+		width: auto;
+		flex: 1 1 14rem;
+		min-width: 7rem;
 		max-width: 24rem;
 	}
 	.save-state {
@@ -2570,6 +3211,33 @@
 	.asset-selection video {
 		width: 100%;
 	}
+	.panel-splitter {
+		position: relative;
+		z-index: 3;
+		height: 8px;
+		min-height: 8px;
+		flex: 0 0 8px;
+		cursor: row-resize;
+		touch-action: none;
+		background: var(--color-surface-elevated);
+		border-block: 1px solid var(--color-border-subtle);
+	}
+	.panel-splitter:hover,
+	.panel-splitter:focus-visible {
+		background: var(--color-accent-interactive);
+		outline: 2px solid var(--color-accent-interactive);
+		outline-offset: -2px;
+	}
+	.follow-toggle {
+		display: flex;
+		flex-direction: row;
+		align-items: center;
+		gap: 0.35rem;
+		margin: 0;
+	}
+	.follow-toggle input {
+		min-height: 0;
+	}
 	.viewer-column {
 		container-type: size;
 		min-width: 0;
@@ -2584,7 +3252,7 @@
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
-		margin-bottom: 0.4rem;
+		margin-bottom: 0.2rem;
 		gap: 0.5rem;
 	}
 	.viewer-heading p {
@@ -2593,7 +3261,7 @@
 		margin-top: 0.25rem;
 	}
 	.preview-stage {
-		width: min(100%, max(8rem, calc((100cqh - 9rem) * 16 / 9)));
+		width: min(100%, max(18rem, calc((100cqh - 7rem) * 16 / 9)));
 		flex: 0 0 auto;
 		max-width: 960px;
 		margin: 0 auto;
@@ -2702,6 +3370,7 @@
 	}
 	.inspector-tabs {
 		display: flex;
+		flex-wrap: wrap;
 		gap: 0.2rem;
 		margin-bottom: 0.8rem;
 	}
@@ -2772,6 +3441,8 @@
 	}
 	.timeline {
 		flex: 0 0 auto;
+		box-sizing: border-box;
+		overflow-y: auto;
 		padding: 0.65rem 0.85rem 0.85rem;
 		background: var(--color-surface-sunken);
 		border-top: 1px solid var(--color-border-strong);
@@ -2785,6 +3456,14 @@
 	.timeline-heading h2 {
 		margin: 0;
 	}
+	.timeline-heading :global(button.studio-button),
+	.timeline-context :global(button.studio-button) {
+		min-height: 28px;
+		padding: 0.25rem 0.5rem;
+	}
+	.timeline-context {
+		min-height: 28px;
+	}
 	.timeline-heading label {
 		flex-direction: row;
 		align-items: center;
@@ -2794,9 +3473,56 @@
 	.timeline-heading input {
 		min-height: 28px;
 	}
-	.timeline-scroll {
-		overflow-x: auto;
+	.audio-tools {
+		flex: 0 0 auto;
+		min-height: 0;
+		overflow: auto;
+		border-top: 1px solid var(--color-border-subtle);
 	}
+	.audio-tools > summary {
+		padding: 0.55rem 0.85rem;
+		cursor: pointer;
+		font-size: var(--text-xs);
+		color: var(--color-text-muted);
+	}
+	.timeline-context {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.65rem;
+		font-size: var(--text-xs);
+		color: var(--color-text-muted);
+		margin-bottom: 0.4rem;
+	}
+	.timeline-scroll {
+		width: 100%;
+		min-width: 0;
+		overflow-x: auto;
+		overscroll-behavior-x: contain;
+		scrollbar-gutter: stable;
+	}
+	.time-ticks {
+		position: relative;
+		height: 24px;
+		color: var(--color-text-muted);
+		font-family: var(--font-mono);
+		font-size: var(--text-2xs);
+		border-bottom: 1px solid var(--color-border-subtle);
+	}
+	.time-ticks span {
+		position: absolute;
+		transform: translateX(-50%);
+		white-space: nowrap;
+		border-left: 1px solid var(--color-border-subtle);
+		padding-left: 0.25rem;
+	}
+	.time-ticks .first {
+		transform: none;
+	}
+	.time-ticks .last {
+		transform: translateX(-100%);
+	}
+
 	.timeline-inner {
 		position: relative;
 	}
@@ -2832,6 +3558,15 @@
 		position: relative;
 		border: 1px solid var(--color-border-subtle);
 		background: var(--color-surface-inset);
+	}
+	.region-strip.empty {
+		height: 30px;
+	}
+	.empty-lane {
+		font-size: var(--text-2xs);
+		color: var(--color-text-faint);
+		padding: 0.45rem;
+		display: block;
 	}
 	.region-block {
 		height: 100%;
@@ -2882,6 +3617,25 @@
 		background: var(--color-accent-signal);
 		pointer-events: none;
 	}
+	.annotation-lane {
+		height: 24px;
+		position: relative;
+		border-top: 1px solid var(--color-border-subtle);
+		overflow: hidden;
+	}
+	.annotation-lane button {
+		position: absolute;
+		top: 0;
+		padding: 0 0.2rem;
+		transform: translateX(-50%);
+		color: var(--color-accent-signal);
+		border: 0;
+		background: transparent;
+		font-size: var(--text-sm);
+	}
+	.annotation-lane .confirmed {
+		color: var(--color-status-success);
+	}
 	.track-markers {
 		height: 27px;
 		position: relative;
@@ -2896,7 +3650,8 @@
 		padding: 0.35rem;
 		color: var(--color-text-muted);
 		background: transparent;
-		max-width: 9rem;
+		min-width: 0;
+		text-align: left;
 		overflow: hidden;
 		white-space: nowrap;
 		text-overflow: ellipsis;

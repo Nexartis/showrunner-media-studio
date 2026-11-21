@@ -13,6 +13,7 @@ import {
 } from './contracts.ts';
 import { compileDjMixFinishingPlan } from './finishing-profile.ts';
 import type { FinishingOverlay, FinishingProfile } from '../finishing/contracts.ts';
+import { productionDuration, type DjMixProduction } from './production.ts';
 
 export const DJ_MIX_RENDER_PLAN_SCHEMA = 'aimvs-dj-mix-render-plan/v1';
 
@@ -26,6 +27,12 @@ export interface DjMixRenderPlan {
 	artist: string;
 	storyPlan?: DjMixDraft['storyPlan'];
 	durationSeconds: number;
+	production?: DjMixProduction;
+	clock?: {
+		recordingDurationSeconds: number;
+		recordingZeroProgramSeconds: number;
+		programDurationSeconds: number;
+	};
 	audio: {
 		joinMode: 'concat' | 'crossfade';
 		normalize?: boolean;
@@ -130,6 +137,14 @@ export function compileDjMixRenderPlan(
 	const parsed = djMixDraftSchema.parse(draft);
 	const branding = compileDjMixBranding(parsed);
 	const finishing = compileDjMixFinishingPlan(parsed);
+	const preroll = parsed.production?.program.prerollSeconds ?? 0;
+	if (parsed.production) {
+		for (const overlay of finishing.overlays) {
+			overlay.timing.startSeconds += preroll;
+			if (overlay.timing.endSeconds !== undefined) overlay.timing.endSeconds += preroll;
+			for (const frame of overlay.keyframes ?? []) frame.timeSeconds += preroll;
+		}
+	}
 	const mixId = options.mixId === undefined ? deriveMixId(parsed) : assertMixId(options.mixId);
 	const loudnessTargetLufs =
 		parsed.audio.targetStandard === 'broadcast-tv' ? -23 : parsed.audio.loudnessTargetLufs;
@@ -226,7 +241,17 @@ export function compileDjMixRenderPlan(
 		title: parsed.title,
 		artist: parsed.artist,
 		...(parsed.storyPlan ? { storyPlan: parsed.storyPlan } : {}),
-		durationSeconds: djMixDuration(parsed),
+		durationSeconds: productionDuration(parsed.production, djMixDuration(parsed)),
+		...(parsed.production
+			? {
+					production: parsed.production,
+					clock: {
+						recordingDurationSeconds: djMixDuration(parsed),
+						recordingZeroProgramSeconds: preroll,
+						programDurationSeconds: productionDuration(parsed.production, djMixDuration(parsed))
+					}
+				}
+			: {}),
 		audio: {
 			joinMode: parsed.audio.joinMode,
 			normalize: parsed.audio.normalize,
@@ -263,11 +288,15 @@ export function compileDjMixRenderPlan(
 			finishing,
 			...(parsed.visual?.reactivity ? { reactivity: parsed.visual.reactivity } : {})
 		},
-		overlays,
+		overlays: overlays.map((overlay) => ({
+			...overlay,
+			startSeconds: overlay.startSeconds + preroll,
+			endSeconds: overlay.endSeconds + preroll
+		})),
 		chapters: (parsed.output.chapters ? parsed.tracks : []).map((track) => ({
 			index: track.index,
-			startSeconds: track.startSeconds,
-			endSeconds: track.endSeconds,
+			startSeconds: track.startSeconds + preroll,
+			endSeconds: track.endSeconds + preroll,
 			title: `${track.index}. ${track.artist} — ${track.title}`
 		})),
 		output: {

@@ -8,7 +8,8 @@ import { describe, expect, it } from 'vitest';
 import {
 	analyzeLocalAudio,
 	audioAnalysisPath,
-	readAudioAnalysis
+	readAudioAnalysis,
+	readCachedAudioAnalysisForSource
 } from '../../src/lib/server/audio-analysis/service.ts';
 const available = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
 describe.skipIf(!available)('actual PCM analysis custody', () => {
@@ -34,7 +35,14 @@ describe.skipIf(!available)('actual PCM analysis custody', () => {
 				sourceRoots: [root],
 				artifactRoot: root
 			};
+			expect(await readCachedAudioAnalysisForSource({ ...input, durationSeconds: 1 })).toBeNull();
 			const first = await analyzeLocalAudio(input);
+			expect(await readCachedAudioAnalysisForSource({ ...input, durationSeconds: 1 })).toEqual(
+				first
+			);
+			await expect(
+				readCachedAudioAnalysisForSource({ ...input, durationSeconds: 2 })
+			).rejects.toThrow('audio_analysis_source_clock_mismatch');
 			expect(first.durationSeconds).toBeCloseTo(1, 2);
 			expect(first.frames[5].rms).toBeGreaterThan(0);
 			expect(await analyzeLocalAudio(input)).toEqual(first);
@@ -43,6 +51,9 @@ describe.skipIf(!available)('actual PCM analysis custody', () => {
 			writeFileSync(path, JSON.stringify(changed));
 			expect(() => readAudioAnalysis(root, first.id)).toThrow('audio_analysis_integrity_mismatch');
 			writeFileSync(source, 'changed');
+			await expect(
+				readCachedAudioAnalysisForSource({ ...input, durationSeconds: 1 })
+			).rejects.toThrow('audio_analysis_source_hash_mismatch');
 			await expect(analyzeLocalAudio(input)).rejects.toThrow('audio_analysis_source_hash_mismatch');
 		} finally {
 			rmSync(root, { recursive: true, force: true });

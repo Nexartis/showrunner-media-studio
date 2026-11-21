@@ -101,6 +101,20 @@ export function createDjMixComfyProjectService(options: DjMixComfyProjectOptions
 				'Save and recompile the current project before generating.',
 				409
 			);
+		const selected = saved.draft.production?.designContext?.generationRoute;
+		const route = selected?.provider ?? 'unselected';
+		if (route !== 'unselected' && route !== 'comfy')
+			fail(
+				'generation_route_mismatch',
+				'This endpoint uses Comfy. Use the explicitly selected provider bridge instead.',
+				409
+			);
+		if (selected?.workflowId && selected.workflowId !== input.workflowId)
+			fail(
+				'generation_workflow_mismatch',
+				'The requested workflow differs from the saved design selection.',
+				409
+			);
 		const hasStory =
 			input.storyBeatId !== undefined ||
 			input.storyCompiledSha256 !== undefined ||
@@ -168,6 +182,12 @@ export function createDjMixComfyProjectService(options: DjMixComfyProjectOptions
 			fail(
 				'comfy_workflow_not_registered',
 				'The selected workflow version is not registered.',
+				409
+			);
+		if (selected?.modelId && selected.modelId !== workflow.modelId)
+			fail(
+				'generation_model_mismatch',
+				'The workflow model differs from the saved design selection.',
 				409
 			);
 		if (recipe.workflowSha256 && recipe.workflowSha256 !== workflow.workflowSha256)

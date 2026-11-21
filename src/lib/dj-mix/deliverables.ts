@@ -10,6 +10,7 @@ import {
 	type DjMixSplitSheetOptions
 } from './split-sheet.ts';
 import { DJ_MIX_SPLIT_SHEET_SCHEMA, djMixDuration, type DjMixDraft } from './contracts.ts';
+import { productionDuration } from './production.ts';
 
 export const DJ_MIX_TRACKLIST_SCHEMA = 'aimvs-dj-mix-tracklist/v1';
 export const DJ_MIX_DELIVERABLES_SCHEMA = 'aimvs-dj-mix-deliverables/v1';
@@ -19,10 +20,13 @@ export interface DjMixTracklistFile {
 	title: string;
 	artist: string;
 	durationSeconds: number;
+	clock?: { recordingZeroProgramSeconds: number; programDurationSeconds: number };
 	tracks: Array<{
 		index: number;
 		startSeconds: number;
 		endSeconds: number;
+		programStartSeconds?: number;
+		programEndSeconds?: number;
 		artist: string;
 		title: string;
 		label: string;
@@ -65,10 +69,24 @@ function compileTracklist(draft: DjMixDraft): DjMixTracklistFile {
 		title: draft.title,
 		artist: draft.artist,
 		durationSeconds: djMixDuration(draft),
+		...(draft.production
+			? {
+					clock: {
+						recordingZeroProgramSeconds: draft.production.program.prerollSeconds,
+						programDurationSeconds: productionDuration(draft.production, djMixDuration(draft))
+					}
+				}
+			: {}),
 		tracks: draft.tracks.map((track) => ({
 			index: track.index,
 			startSeconds: track.startSeconds,
 			endSeconds: track.endSeconds,
+			...(draft.production
+				? {
+						programStartSeconds: track.startSeconds + draft.production.program.prerollSeconds,
+						programEndSeconds: track.endSeconds + draft.production.program.prerollSeconds
+					}
+				: {}),
 			artist: track.artist,
 			title: track.title,
 			label: track.label,
@@ -97,7 +115,7 @@ export function compileDjMixYoutubeDescription(
 	lines.push('Tracklist:');
 	for (const track of draft.tracks) {
 		lines.push(
-			`${formatDjMixTimestamp(track.startSeconds)} ${track.artist} — ${track.title}${
+			`${formatDjMixTimestamp(track.startSeconds + (draft.production?.program.prerollSeconds ?? 0))} ${track.artist} — ${track.title}${
 				track.label ? ` [${track.label}]` : ''
 			}`
 		);
@@ -164,7 +182,7 @@ export function compileDjMixDeliverables(
 		schema: DJ_MIX_DELIVERABLES_SCHEMA,
 		title: draft.title,
 		artist: draft.artist,
-		durationSeconds: djMixDuration(draft),
+		durationSeconds: productionDuration(draft.production, djMixDuration(draft)),
 		splitSheet,
 		branding,
 		tracklist: compileTracklist(draft),

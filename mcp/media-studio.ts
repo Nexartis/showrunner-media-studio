@@ -28,6 +28,12 @@ import {
 } from '../src/lib/dj-mix/index.ts';
 import { createDjMixImportService, DjMixImportError } from '../src/lib/server/dj-mix-import.ts';
 import {
+	compileDjMixProductionContext,
+	type ProductionContextOptions
+} from '../src/lib/dj-mix/production-context.ts';
+import { librarySnapshotSha256 } from '../src/lib/server/library-connector.ts';
+import { createDjMixAudioAssetService } from '../src/lib/server/dj-mix-audio-assets.ts';
+import {
 	createDjMixGenerationService,
 	type DjMixGenerationBridge,
 	type DjMixShotRequest
@@ -975,6 +981,16 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 		async mediaDjMixAssetImport(input: { sourcePath: string }) {
 			return djMixOperation(async () => ({ asset: await djMixImportService().importAsset(input) }));
 		},
+		async mediaDjMixAudioAssetImport(input: { sourcePath: string }) {
+			return djMixOperation(async () => ({
+				asset: await createDjMixAudioAssetService({
+					tenantRef,
+					artifactRoot: requireDjMixArtifactRoot(),
+					sourceRoots: options.sourceRoots ?? [],
+					...djMixMediaTools
+				}).importAsset(input)
+			}));
+		},
 		async mediaDjMixAssetList() {
 			return djMixOperation(async () => ({ assets: await djMixImportService().listAssets() }));
 		},
@@ -1044,6 +1060,131 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					endSeconds: input.endSeconds
 				});
 				return { detail };
+			});
+		},
+		async mediaDjMixProductionContext(
+			input: {
+				projectId: string;
+				expectedRevision: number;
+				expectedSha256: string;
+			} & ProductionContextOptions
+		) {
+			return djMixOperation(async () => {
+				const saved = boundDjMix(input, true),
+					context = compileDjMixProductionContext(saved.draft, input);
+				const [provider, comfy] = await Promise.allSettled([
+					Promise.resolve().then(() => djMixGenerationService().capabilities()),
+					Promise.resolve().then(() => comfyProjectService().capabilities())
+				]);
+				const references = await Promise.all(
+					(saved.draft.production?.designContext?.references ?? []).map(async (ref) => {
+						try {
+							const asset = await djMixImportService().verifyAsset(ref.assetId);
+							if (asset.sha256 !== ref.sha256)
+								throw new DjMixImportError('reference_hash_mismatch', 'Reference digest mismatch');
+							return {
+								assetId: ref.assetId,
+								sha256: ref.sha256,
+								selected: ref.selected,
+								status: 'custody_verified' as const,
+								kind: asset.kind,
+								width: asset.width,
+								height: asset.height
+							};
+						} catch (error) {
+							return {
+								assetId: ref.assetId,
+								sha256: ref.sha256,
+								selected: ref.selected,
+								status: 'unavailable' as const,
+								code: error instanceof DjMixImportError ? error.code : 'reference_probe_failed'
+							};
+						}
+					})
+				);
+				const snapshots = saved.draft.tracks.map((track) => ({
+					chapterId: track.id,
+					status: track.libraryTrackRef
+						? librarySnapshotSha256(track.libraryTrackRef.snapshot) ===
+							track.libraryTrackRef.snapshotSha256
+							? 'verified'
+							: 'mismatch'
+						: 'missing'
+				}));
+				return {
+					context,
+					sourceRevision: saved.record,
+					contextSha256: digest({ sourceRevision: saved.record, context }),
+					sourceSnapshots: snapshots,
+					referenceAssets: references,
+					capabilities: {
+						fal:
+							provider.status === 'fulfilled'
+								? { ...provider.value, lane: 'aimvs_fal', executionVerified: false }
+								: {
+										available: false,
+										reason: 'capability_probe_failed',
+										lane: 'aimvs_fal',
+										executionVerified: false
+									},
+						comfy:
+							comfy.status === 'fulfilled'
+								? { ...comfy.value, executionVerified: false }
+								: {
+										runtime: {
+											configured: false,
+											reachable: false,
+											reason: 'capability_probe_failed'
+										},
+										workflows: [],
+										executionVerified: false
+									},
+						aethr: {
+							lane: 'external_connected_service',
+							status: 'not_probed_by_aimvs',
+							available: null,
+							requiresExternalCapabilityRead: true,
+							localAssetIdsAreProviderUploads: false,
+							instruction:
+								'Read the connected Aethr tools or configured Solunaria Aethr bridge. Confirm account, catalogue, seed upload and quote independently; AIMVS fal tools do not spend an Aethr account.'
+						}
+					},
+					issues: [
+						...context.issues,
+						...references
+							.filter((r) => r.selected && r.status !== 'custody_verified')
+							.map(() => ({
+								code: 'selected_reference_unavailable',
+								message: 'A selected reference failed bin custody verification.'
+							})),
+						...snapshots
+							.filter((s) => s.status !== 'verified')
+							.map((s) => ({
+								code: 'source_snapshot_' + s.status,
+								message: 'A chapter source snapshot is missing or does not match its saved digest.'
+							}))
+					],
+					executionApis: {
+						context: 'media_dj_mix_production_context',
+						story: 'media_dj_mix_story_compile',
+						fal: [
+							'media_dj_mix_generation_quote',
+							'media_dj_mix_generation_submit',
+							'media_dj_mix_generation_get'
+						],
+						comfy: [
+							'media_dj_mix_comfy_capabilities',
+							'media_dj_mix_comfy_compile',
+							'media_dj_mix_comfy_submit',
+							'media_dj_mix_comfy_jobs',
+							'media_dj_mix_comfy_poll',
+							'media_dj_mix_comfy_cancel'
+						],
+						continuity: 'media_dj_mix_continuity_extract'
+					},
+					submitted: false,
+					approvedForGeneration: false
+				};
 			});
 		},
 		async mediaDjMixGenerationCapabilities() {
@@ -1225,6 +1366,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 							: 'locked',
 					media_dj_mix_audio_import: options.artifactRoot ? 'available' : 'locked',
 					media_dj_mix_asset_import: options.artifactRoot ? 'available' : 'locked',
+					media_dj_mix_audio_asset_import: options.artifactRoot ? 'available' : 'locked',
 					media_dj_mix_asset_list: options.artifactRoot ? 'available' : 'locked',
 					media_dj_mix_audio_analyze: options.artifactRoot ? 'available' : 'locked',
 					media_dj_mix_audio_analysis_get: options.artifactRoot ? 'available' : 'locked',
@@ -1234,6 +1376,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					media_dj_mix_continuity_extract: options.artifactRoot ? 'available' : 'locked',
 					media_dj_mix_provenance_get: options.artifactRoot ? 'available' : 'locked',
 					media_dj_mix_generation_capabilities: 'available',
+					media_dj_mix_production_context: 'available',
 					media_dj_mix_generation_quote: options.djMixGenerationBridge ? 'available' : 'locked',
 					media_dj_mix_generation_submit: options.djMixGenerationBridge ? 'available' : 'locked',
 					media_dj_mix_generation_get: options.djMixGenerationBridge ? 'available' : 'locked',

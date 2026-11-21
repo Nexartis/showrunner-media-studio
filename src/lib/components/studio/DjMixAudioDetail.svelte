@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { waveformOverviewPoints } from './dj-mix-editor';
 	import { validateAudioDetail, type AudioDetail } from '$lib/dj-mix/audio-detail';
 	import type { DjMixAudioSource } from '$lib/dj-mix/contracts';
 	interface SegmentInput {
@@ -12,6 +13,14 @@
 		phraseBars: number;
 	}
 	interface Props {
+		visible: boolean;
+		linkedStart: number;
+		linkedEnd: number;
+		overview: [number, number][];
+		followPlayback: boolean;
+		onFollowChange: (value: boolean) => void;
+		onWindowChange: (start: number, end: number) => void;
+		onCenter: () => void;
 		projectId: string;
 		source: DjMixAudioSource;
 		currentTime: number;
@@ -26,6 +35,14 @@
 		onRemoveTiming: (id: string) => void;
 	}
 	let {
+		visible,
+		linkedStart,
+		linkedEnd,
+		overview,
+		followPlayback,
+		onFollowChange,
+		onWindowChange,
+		onCenter,
 		projectId,
 		source,
 		currentTime,
@@ -39,7 +56,7 @@
 		timingPoints = [],
 		onRemoveTiming
 	}: Props = $props();
-	let expanded = $state(false),
+	let expanded = $state(true),
 		detail = $state<AudioDetail | null>(null),
 		loading = $state(false),
 		error = $state('');
@@ -57,7 +74,30 @@
 		markerLabel = $state(''),
 		markerConfirmed = $state(false);
 	const sourceIdentity = $derived(`${projectId}:${source.sha256}`);
-	const windowEnd = $derived(Math.min(source.durationSeconds, windowStart + windowSeconds));
+
+	const windowEnd = $derived(linkedEnd);
+	const sharedLength = $derived(Math.max(0.01, linkedEnd - linkedStart));
+	const overviewPoints = $derived.by(() => {
+		const from = Math.floor((linkedStart / source.durationSeconds) * overview.length);
+		const until = Math.min(
+			overview.length,
+			Math.ceil((linkedEnd / source.durationSeconds) * overview.length)
+		);
+		return waveformOverviewPoints(overview.slice(from, until), 1600);
+	});
+	$effect(() => {
+		const start = linkedStart,
+			end = linkedEnd,
+			identity = sourceIdentity;
+		void identity;
+		windowStart = start;
+		windowSeconds = end - start;
+		sequence++;
+		detail = null;
+		if (!visible || !expanded || end - start > 120.001) return;
+		const timer = setTimeout(() => void loadWindow(), 350);
+		return () => clearTimeout(timer);
+	});
 	const waveform = $derived.by(() => {
 		if (!detail?.waveform.length) return '';
 		const bins = detail.waveform,
@@ -136,12 +176,13 @@
 		}
 	}
 	function centerWindow() {
-		windowStart = Math.max(
-			0,
-			Math.min(source.durationSeconds - windowSeconds, currentTime - windowSeconds / 2)
-		);
-		void loadWindow();
+		onCenter();
 	}
+	function changeWindowLength(length: number) {
+		const start = Math.max(0, Math.min(source.durationSeconds - length, linkedStart));
+		onWindowChange(start, Math.min(source.durationSeconds, start + length));
+	}
+
 	function seekDetail(event: MouseEvent) {
 		if (!detail) return;
 		const rect =
@@ -242,7 +283,7 @@
 	ontoggle={(event) => {
 		const open = event.currentTarget.open;
 		expanded = open;
-		if (open && !detail && !loading) centerWindow();
+		if (open && !detail && !loading && sharedLength <= 120) void loadWindow();
 	}}
 >
 	<summary>Audio details &amp; musical timing</summary>
@@ -266,12 +307,17 @@
 		<span>Frame {Math.round(currentTime * fps)} · {fps} fps</span>
 
 		<label
-			>Window length<select bind:value={windowSeconds}
-				><option value={2}>2 seconds</option><option value={5}>5 seconds</option><option value={10}
-					>10 seconds</option
-				><option value={30}>30 seconds</option><option value={60}>60 seconds</option><option
-					value={120}>120 seconds</option
-				></select
+			>Shared window<select
+				aria-label="Shared audio window length"
+				value={sharedLength <= 120 ? Math.round(sharedLength) : 0}
+				onchange={(e) => {
+					const length = Number(e.currentTarget.value);
+					changeWindowLength(length || source.durationSeconds);
+				}}
+				><option value={0}>Full mix / timeline zoom</option><option value={2}>2 seconds</option
+				><option value={5}>5 seconds</option><option value={10}>10 seconds</option><option
+					value={30}>30 seconds</option
+				><option value={60}>60 seconds</option><option value={120}>120 seconds</option></select
 			></label
 		>
 		<label
@@ -280,15 +326,45 @@
 				min="0"
 				max={Math.max(0, source.durationSeconds - 0.01)}
 				step="0.01"
-				bind:value={windowStart}
+				value={linkedStart.toFixed(3)}
+				onchange={(e) =>
+					onWindowChange(
+						Number(e.currentTarget.value),
+						Number(e.currentTarget.value) + sharedLength
+					)}
 			/></label
 		>
 		<button onclick={centerWindow} disabled={loading}>Center on playhead</button><button
 			onclick={() => void loadWindow()}
-			disabled={loading || windowEnd <= windowStart}
+			disabled={loading || windowEnd <= windowStart || sharedLength > 120}
 			>{loading ? 'Measuring…' : 'Measure window'}</button
 		>
+
+		<label
+			><input
+				type="checkbox"
+				checked={followPlayback}
+				onchange={(e) => onFollowChange(e.currentTarget.checked)}
+			/>Follow playback in both views</label
+		>
 	</div>
+	<p class="measurement" aria-label="Shared waveform viewport">
+		Recording {linkedStart.toFixed(3)}–{linkedEnd.toFixed(3)} s · linked to layer timeline
+	</p>
+	{#if sharedLength > 120}
+		{#if overviewPoints}<div class="waveform" aria-label="Linked measured recording overview">
+				<svg viewBox="0 0 1000 44" preserveAspectRatio="none" aria-hidden="true"
+					><polyline class="wave" points={overviewPoints} /></svg
+				>{#if currentTime >= linkedStart && currentTime <= linkedEnd}<span
+						class="head"
+						style:left={`${((currentTime - linkedStart) / sharedLength) * 100}%`}
+					></span>{/if}
+			</div>{/if}
+		<p>
+			Full recording overview. Zoom to 120 seconds or less for detailed energy and timing
+			measurements.
+		</p>
+	{/if}
 	{#if detail}
 		<div
 			class="waveform"
@@ -488,14 +564,14 @@
 	.audio-detail {
 		flex: 0 1 auto;
 		min-height: 2.75rem;
-		max-height: 35vh;
+		max-height: none;
 		overflow-y: auto;
 		overscroll-behavior: contain;
-		margin: 0.25rem 0.75rem;
-		padding: 0.65rem;
+		margin: 0;
+		padding: 0.65rem 0.85rem;
 		background: var(--color-surface-card);
-		border: 1px solid var(--color-border-subtle);
-		border-radius: var(--radius-lg);
+		border: 0;
+		border-radius: var(--radius-none);
 		color: var(--color-text-primary);
 	}
 	.advanced {

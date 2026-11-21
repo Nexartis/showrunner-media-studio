@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync
+} from 'node:fs';
 import { join } from 'node:path';
 import {
 	AUDIO_FEATURE_ENGINE,
@@ -31,6 +39,44 @@ export function readAudioAnalysis(artifactRoot: string, id: string): AudioAnalys
 		throw new Error('audio_analysis_integrity_mismatch');
 	return analysis;
 }
+export function audioAnalysisId(sourceSha256: string): string {
+	if (!/^[a-f0-9]{64}$/.test(sourceSha256)) throw new Error('audio_analysis_source_hash_invalid');
+	return createHash('sha256')
+		.update(
+			canonicalJson({
+				engine: AUDIO_FEATURE_ENGINE,
+				sourceSha256,
+				sampleRate: ANALYSIS_SAMPLE_RATE,
+				hopSeconds: 0.1
+			})
+		)
+		.digest('hex');
+}
+/** Read existing full-recording coarse features; never starts analysis or enables reactivity. */
+export async function readCachedAudioAnalysisForSource(input: {
+	sourcePath: string;
+	sourceSha256: string;
+	sourceRoots: readonly string[];
+	artifactRoot: string;
+	durationSeconds: number;
+}): Promise<AudioAnalysis | null> {
+	const id = audioAnalysisId(input.sourceSha256),
+		verdict = checkContainment(input.sourcePath, [...input.sourceRoots]);
+	if (!verdict.allowed) throw new Error('audio_analysis_source_refused');
+	if ((await sha256File(verdict.canonical)) !== input.sourceSha256)
+		throw new Error('audio_analysis_source_hash_mismatch');
+	const path = audioAnalysisPath(input.artifactRoot, id);
+	if (!existsSync(path)) return null;
+	if (!lstatSync(path).isFile()) throw new Error('audio_analysis_cache_not_regular');
+	const analysis = readAudioAnalysis(input.artifactRoot, id);
+	if (
+		analysis.sourceSha256 !== input.sourceSha256 ||
+		!Number.isFinite(input.durationSeconds) ||
+		Math.abs(analysis.durationSeconds - input.durationSeconds) > 0.1
+	)
+		throw new Error('audio_analysis_source_clock_mismatch');
+	return analysis;
+}
 const active = new Map<string, Promise<AudioAnalysis>>();
 export async function analyzeLocalAudio(input: {
 	sourcePath: string;
@@ -46,16 +92,7 @@ export async function analyzeLocalAudio(input: {
 	if (!verdict.allowed) throw new Error('audio_analysis_source_refused');
 	if ((await sha256File(verdict.canonical)) !== input.sourceSha256)
 		throw new Error('audio_analysis_source_hash_mismatch');
-	const id = createHash('sha256')
-		.update(
-			canonicalJson({
-				engine: AUDIO_FEATURE_ENGINE,
-				sourceSha256: input.sourceSha256,
-				sampleRate: ANALYSIS_SAMPLE_RATE,
-				hopSeconds: 0.1
-			})
-		)
-		.digest('hex');
+	const id = audioAnalysisId(input.sourceSha256);
 	const path = audioAnalysisPath(input.artifactRoot, id);
 	if (existsSync(path)) return readAudioAnalysis(input.artifactRoot, id);
 	const key = path;

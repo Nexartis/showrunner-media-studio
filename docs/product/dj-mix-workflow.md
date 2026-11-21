@@ -129,14 +129,36 @@ preflight. The general image-to-video bridge reported configured execution
 without an execution proof. Read current capabilities rather than reusing this
 snapshot as readiness authority.
 
-The integrated source exposes 64 tools: the DJ mix interfaces coexist with
-compilation final review/finalize, branding, health and durable outbox controls.
+The integrated source exposes 66 tools: the DJ mix interfaces, including a
+separate narration/callout audio-asset importer and revision-fenced production
+context reader, coexist with compilation final review/finalize, branding, health
+and durable outbox controls.
 An in-memory MCP inventory regression verifies exact agreement with the
 capability map. This source inventory does not mean an already-running 48-tool
 host process has installed the successor; verify its source SHA separately.
 
+Optional [production layers](dj-mix-production.md) add ordered picture and audio
+tracks, explicit music ducking, text credits, source-bound bilingual lyric pairs
+and recording/program clocks around the continuous mix. Existing drafts remain
+compatible. Fit full mix restores the whole recording, including its quiet tail.
+The master recording has its own waveform lane. Expanded audio detail shares the
+layer timeline's time window; windows over 120 seconds use the measured overview.
+Optional Follow playback pages the view during playback without seeking; manual
+panning suspends it. Vertical resize handles and Reset panel sizes adapt the panels to
+reviewing sound, picture or layers. Layout preferences are local, not draft edits.
+External saved revisions are surfaced before a stale editor can overwrite them.
+
+The Context tab stores characters, visual style, recurring motifs, chapter
+intentions and an explicit generation route. Read the same saved material through
+`media_dj_mix_production_context` with `expectedRevision` and `expectedSha256`.
+Candidate lyrics and design direction remain distinguishable from confirmed
+material. Aethr account access is checked through its connected tools or the
+configured Solunaria bridge; AIMVS fal and Comfy availability do not prove Aethr
+account access or an approved generation. See the production contract for limits.
+
 Automatic song recognition, confirmed beat/downbeat/phrase detection, lyric
-alignment, stem separation and native multi-frame temporal extension are absent.
+alignment, stem separation and native multi-frame temporal extension are not
+built into the application. Separate local analysis can supply review candidates.
 Exact musical timing, long-form creative continuity and the full output remain
 review work. During a live DJ recording, audit with read-only probes and isolated
 fixtures; defer audio-device changes, playback, USB mutation and production

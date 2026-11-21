@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { isAbsolute } from 'node:path';
-import { statSync } from 'node:fs';
+import { statSync, lstatSync } from 'node:fs';
 import {
 	DJ_MIX_DRAFT_SCHEMA,
 	djMixDraftSchema,
@@ -98,6 +98,29 @@ function assertAudioCustody(previous: DjMixDraft, next: DjMixDraft): void {
 	}
 }
 
+function assertProductionSources(draft: DjMixDraft, roots: readonly string[]): void {
+	if (!draft.production) return;
+	for (const source of [
+		...draft.production.videoLayers.flatMap((layer) => layer.clips),
+		...draft.production.audioLayers.flatMap((layer) => layer.clips)
+	]) {
+		let allowed: boolean;
+		try {
+			allowed =
+				isAbsolute(source.filePath) &&
+				checkContainment(source.filePath, [...roots]).allowed &&
+				lstatSync(source.filePath).isFile();
+		} catch {
+			allowed = false;
+		}
+		if (!allowed)
+			throw new DjMixDraftError(
+				'dj_mix_production_source_refused',
+				'Production assets must be regular files inside the configured media roots.'
+			);
+	}
+}
+
 export function createDjMixDraftService(
 	store: ControlPlaneStore,
 	tenantRef: string,
@@ -173,6 +196,7 @@ export function createDjMixDraftService(
 					: undefined;
 
 			assertAudioSources(draft, roots);
+			assertProductionSources(draft, roots);
 			// Audio custody is immutable across edits; tracks and branding are not custody.
 			if (previous) assertAudioCustody(previous.draft, draft);
 

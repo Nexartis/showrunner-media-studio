@@ -108,6 +108,20 @@ export function createDjMixGenerationService(options: {
 				'Project changed. Reload before requesting generation.',
 				409
 			);
+		const selected = saved.draft.production?.designContext?.generationRoute;
+		const route = selected?.provider ?? 'unselected';
+		if (route !== 'unselected' && route !== 'fal')
+			throw new DjMixImportError(
+				'generation_route_mismatch',
+				'This endpoint uses the configured fal lane. Use the explicitly selected provider bridge instead.',
+				409
+			);
+		if (selected?.modelId && selected.modelId !== input.modelId)
+			throw new DjMixImportError(
+				'generation_model_mismatch',
+				'The requested model differs from the saved design selection.',
+				409
+			);
 		const capability = await capabilities();
 		if (!capability.available)
 			throw new DjMixImportError(

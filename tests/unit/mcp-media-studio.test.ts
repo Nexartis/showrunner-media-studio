@@ -207,7 +207,7 @@ describe('Media Studio MCP application', () => {
 		const registered = (await client.listTools()).tools.map((tool) => tool.name).sort();
 		const declared = Object.keys(application.mediaCapabilitiesGet().tools).sort();
 		expect(registered).toEqual(declared);
-		expect(registered).toHaveLength(64);
+		expect(registered).toHaveLength(66);
 		expect(registered).toContain('media_capabilities_get');
 		expect(registered).toContain('media_health_get');
 		expect(registered).toContain('media_evidence_get');
@@ -285,9 +285,7 @@ describe('Media Studio MCP application', () => {
 		await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
 		async function call(name: string, args: Record<string, unknown>) {
-			const result = CallToolResultSchema.parse(
-				await client.callTool({ name, arguments: args })
-			);
+			const result = CallToolResultSchema.parse(await client.callTool({ name, arguments: args }));
 			return JSON.parse(result.content[0]?.type === 'text' ? result.content[0].text : '{}');
 		}
 
@@ -447,8 +445,7 @@ describe('Media Studio MCP application', () => {
 		);
 		const schema = draftTool?.inputSchema as { properties?: Record<string, unknown> };
 		const draftProperty = schema.properties?.draft as
-			| { type?: string; properties?: Record<string, unknown> }
-			| undefined;
+			{ type?: string; properties?: Record<string, unknown> } | undefined;
 		expect(draftProperty?.type).toBe('object');
 		expect(draftProperty?.properties).toHaveProperty('clips');
 		expect(draftProperty?.properties).toHaveProperty('title');
@@ -1182,9 +1179,7 @@ describe('Media Studio MCP application', () => {
 				}
 			})
 		);
-		const payload = JSON.parse(
-			result.content[0]?.type === 'text' ? result.content[0].text : '{}'
-		);
+		const payload = JSON.parse(result.content[0]?.type === 'text' ? result.content[0].text : '{}');
 		expect(result.isError).toBeFalsy();
 		expect(payload).toMatchObject({ ok: true });
 		expect(captured).toMatchObject({

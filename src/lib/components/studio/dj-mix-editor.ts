@@ -262,3 +262,100 @@ export function previewVisualLayers(
 	);
 	return i < 0 ? [] : [{ region: regions[i], timeOrigin: origin(i), opacity: 1 }];
 }
+
+/** A fitted timeline is exactly the viewport width, including hour-long recordings. */
+export function timelineLayout(duration: number, viewportWidth: number, zoom = 1) {
+	const safeDuration = Number.isFinite(duration) ? Math.max(0, duration) : 0;
+	const viewport = Number.isFinite(viewportWidth) ? Math.max(1, viewportWidth) : 1;
+	const safeZoom = Number.isFinite(zoom) ? Math.max(1, Math.min(2048, zoom)) : 1;
+	const width = viewport * safeZoom;
+	return {
+		width,
+		viewport,
+		zoom: safeZoom,
+		pixelsPerSecond: safeDuration > 0 ? width / safeDuration : 0
+	};
+}
+
+/** Keep the visible playhead anchored while zooming; otherwise anchor viewport center. */
+export function timelineZoomScroll(
+	duration: number,
+	viewport: number,
+	oldZoom: number,
+	nextZoom: number,
+	scrollLeft: number,
+	playhead: number
+) {
+	const previous = timelineLayout(duration, viewport, oldZoom);
+	const next = timelineLayout(duration, viewport, nextZoom);
+	if (duration <= 0 || next.zoom === 1) return 0;
+	const left = Math.max(0, Math.min(previous.width - previous.viewport, scrollLeft));
+	const playheadX = Math.max(0, Math.min(duration, playhead)) * previous.pixelsPerSecond;
+	const anchor =
+		playheadX >= left && playheadX <= left + previous.viewport
+			? playheadX
+			: left + previous.viewport / 2;
+	const screenX = anchor - left;
+	return Math.max(
+		0,
+		Math.min(next.width - next.viewport, (anchor / previous.width) * next.width - screenX)
+	);
+}
+
+/** Adaptive ticks leave enough room for timecodes and always show the recording end. */
+export function timelineTicks(duration: number, width: number): number[] {
+	if (!(duration > 0) || !Number.isFinite(duration)) return [0];
+	const wanted = duration / Math.max(1, Math.floor(width / 100));
+	const intervals = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200];
+	const step = intervals.find((value) => value >= wanted) ?? Math.ceil(wanted / 3600) * 3600;
+	const ticks: number[] = [0];
+	for (let value = step; value < duration && ticks.length < 500; value += step) {
+		if (((duration - value) / duration) * width >= 82) ticks.push(value);
+	}
+	ticks.push(duration);
+	return ticks;
+}
+
+/** Bucket extrema preserve short transients and the final sample in the overview. */
+export function waveformOverviewPoints(values: [number, number][], points = 900): string {
+	if (!values.length) return '';
+	const count = Math.min(values.length, Math.max(2, Math.floor(points)));
+	const output: string[] = [];
+	for (let index = 0; index < count; index++) {
+		const from = Math.floor((index * values.length) / count);
+		const until = Math.floor(((index + 1) * values.length) / count);
+		let min = 0,
+			max = 0;
+		for (let bin = from; bin < until; bin++) {
+			if (Number.isFinite(values[bin][0])) min = Math.min(min, values[bin][0]);
+			if (Number.isFinite(values[bin][1])) max = Math.max(max, values[bin][1]);
+		}
+		const x = ((index / Math.max(1, count - 1)) * 1000).toFixed(2);
+		output.push(`${x},${22 - max * 20} ${x},${22 - min * 20}`);
+	}
+	return output.join(' ');
+}
+
+/** Page only when the playing cursor reaches the edge; this never changes playback time. */
+export function timelineFollowScroll(
+	duration: number,
+	viewport: number,
+	zoom: number,
+	scrollLeft: number,
+	playhead: number
+): number {
+	const layout = timelineLayout(duration, viewport, zoom);
+	const left = Math.max(0, Math.min(layout.width - layout.viewport, scrollLeft));
+	if (layout.zoom === 1 || !Number.isFinite(playhead) || playhead < 0 || playhead > duration)
+		return left;
+	const x = playhead * layout.pixelsPerSecond;
+	if (x >= left + layout.viewport * 0.08 && x <= left + layout.viewport * 0.92) return left;
+	return Math.max(0, Math.min(layout.width - layout.viewport, x - layout.viewport * 0.15));
+}
+/** Local layout preferences are bounded and never become project edits. */
+export function djMixPanelHeight(value: number, available: number, minimum = 150): number {
+	return Math.max(
+		minimum,
+		Math.min(Math.max(minimum, available), Number.isFinite(value) ? value : minimum)
+	);
+}

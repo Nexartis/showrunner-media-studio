@@ -20,6 +20,13 @@ import { compileOverlayStages } from '../src/lib/server/quality/native-finishing
 import type { DjMixRenderPlan } from '../src/lib/dj-mix/render-plan.ts';
 import { transitionTiming } from '../src/lib/dj-mix/transition-timing.ts';
 import { audioEncoderArgs, buildAudioBus } from './filter-graph.ts';
+import { djMixProductionSchema, productionIssues } from '../src/lib/dj-mix/production.ts';
+import {
+	productionAudioGraph,
+	productionVideoGraph,
+	productionTextOverlays,
+	productionCaptionsAss
+} from './dj-mix-production-graph.ts';
 import { canonicalJson, isInside, sha256File, filterPath } from './render-core.ts';
 import { readAudioAnalysis } from '../src/lib/server/audio-analysis/service.ts';
 import {
@@ -374,6 +381,46 @@ export async function renderNativeDjMix(
 	const ffmpegPath = options.ffmpegPath ?? 'ffmpeg';
 	const timeoutMs = options.timeoutMs ?? 3_600_000;
 	const duration = renderedDuration(plan, options.durationLimitSeconds);
+	const production = plan.production ? djMixProductionSchema.parse(plan.production) : undefined;
+	if (
+		production &&
+		(plan.audio.sources.length !== 1 ||
+			plan.audio.sources[0].sha256 !== production.sourceSha256 ||
+			plan.audio.sources[0].startOffsetSeconds !== 0 ||
+			!plan.clock ||
+			plan.clock.recordingZeroProgramSeconds !== production.program.prerollSeconds ||
+			plan.clock.programDurationSeconds !== plan.durationSeconds ||
+			Math.abs(plan.clock.recordingDurationSeconds - plan.audio.sources[0].durationSeconds) >
+				0.000001 ||
+			Math.abs(
+				plan.durationSeconds -
+					plan.audio.sources[0].durationSeconds -
+					production.program.prerollSeconds -
+					production.program.postrollSeconds
+			) > 0.000001)
+	)
+		throw new DjMixRenderError(
+			'dj_mix_production_clock_invalid',
+			'Production clock must bind the unchanged recording and explicit program padding.'
+		);
+	if (production) {
+		// Exact library snapshot bindings are validated when compiling the source draft.
+		const issues = productionIssues(
+			production,
+			{ audio: plan.audio, tracks: [] },
+			{ verifyLyricBindings: false, verifyChapterBindings: false }
+		);
+		if (issues.length)
+			throw new DjMixRenderError(
+				'dj_mix_production_invalid',
+				issues.map((issue) => issue.message).join('; ')
+			);
+	}
+	if (production?.lyricsEnabled && production.lyrics.some((line) => line.review !== 'confirmed'))
+		throw new DjMixRenderError(
+			'dj_mix_production_lyrics_review_required',
+			'Review both audible timing and authored translation for every lyric line before final rendering.'
+		);
 
 	if (plan.audio.joinMode !== 'concat') {
 		throw new DjMixRenderError(
@@ -446,6 +493,20 @@ export async function renderNativeDjMix(
 	const stationBugInputIndex = stationBugPath === null ? null : inputCursor++;
 	const needsColorBase = plan.video.visualRegions.length === 0;
 	const colorInputIndex = needsColorBase ? inputCursor++ : -1;
+	const productionVideoInputs = (
+		production?.videoLayers.filter((layer) => layer.enabled).flatMap((layer) => layer.clips) ?? []
+	).map((clip) => ({
+		clip,
+		inputIndex: inputCursor++,
+		path: safeSourcePath(clip.filePath, sourceRoots, `Production visual ${clip.id}`)
+	}));
+	const productionAudioInputs = (
+		production?.audioLayers.filter((layer) => layer.enabled).flatMap((layer) => layer.clips) ?? []
+	).map((clip) => ({
+		clip,
+		inputIndex: inputCursor++,
+		path: safeSourcePath(clip.filePath, sourceRoots, `Production audio ${clip.id}`)
+	}));
 	const fontFile = resolveFont(options.fontFile);
 	const fontSha256 = await sha256File(fontFile);
 	const stationBugSha256 = stationBugPath ? await sha256File(stationBugPath) : null;
@@ -453,6 +514,8 @@ export async function renderNativeDjMix(
 	const validateInputs = async () => {
 		await verifyInput(fontFile, fontSha256);
 		if (stationBugPath && stationBugSha256) await verifyInput(stationBugPath, stationBugSha256);
+		for (const input of [...productionVideoInputs, ...productionAudioInputs])
+			await verifyInput(input.path, input.clip.sha256, input.clip.byteLength);
 		for (let i = 0; i < audioInputs.length; i += 1)
 			await verifyInput(
 				audioInputs[i],
@@ -471,7 +534,57 @@ export async function renderNativeDjMix(
 	};
 
 	await validateInputs();
-	const hasProvenance = plan.video.visualRegions.some((region) => region.provenanceRefs?.length);
+	for (const { clip, path } of [...productionVideoInputs, ...productionAudioInputs]) {
+		const probe = spawnSync(
+			options.ffprobePath ?? 'ffprobe',
+			['-v', 'error', '-show_streams', '-show_format', '-of', 'json', path],
+			{ encoding: 'utf8', timeout: 30_000, maxBuffer: 2 * 1024 * 1024 }
+		);
+		if (probe.status !== 0)
+			throw new DjMixRenderError(
+				'dj_mix_production_probe_failed',
+				'Production media could not be probed.'
+			);
+		let parsed: {
+			streams?: Array<{ codec_type?: string; duration?: string }>;
+			format?: { duration?: string };
+		};
+		try {
+			parsed = JSON.parse(probe.stdout);
+		} catch {
+			throw new DjMixRenderError(
+				'dj_mix_production_probe_failed',
+				'Production media probe returned invalid JSON.'
+			);
+		}
+		const kind = 'kind' in clip ? 'video' : 'audio';
+		const stream = parsed.streams?.find((stream) => stream.codec_type === kind);
+		if (!stream)
+			throw new DjMixRenderError(
+				'dj_mix_production_stream_missing',
+				`Production source has no ${kind} stream.`
+			);
+		if ('kind' in clip && clip.kind === 'image') continue;
+		const measured = Number(parsed.format?.duration ?? stream.duration);
+		if (
+			!Number.isFinite(measured) ||
+			measured <= 0 ||
+			clip.sourceDurationSeconds === undefined ||
+			Math.abs(measured - clip.sourceDurationSeconds) > 0.1 ||
+			clip.inSeconds >= measured ||
+			(!('loop' in clip && clip.loop) &&
+				clip.inSeconds + clip.endSeconds - clip.startSeconds > measured + 0.025)
+		)
+			throw new DjMixRenderError(
+				'dj_mix_production_source_range_invalid',
+				'Production timing exceeds the measured source duration.'
+			);
+	}
+	const provenanceRegions = [
+		...plan.video.visualRegions,
+		...productionVideoInputs.map(({ clip }) => clip)
+	];
+	const hasProvenance = provenanceRegions.some((region) => region.provenanceRefs?.length);
 	let provenanceJson: string | undefined;
 	if (hasProvenance) {
 		if (!options.readProvenance)
@@ -480,7 +593,7 @@ export async function renderNativeDjMix(
 				'A custody-bound provenance reader is required for these visual regions.'
 			);
 		provenanceJson = canonicalJson(
-			await resolveDjMixProvenanceForExport(plan.video.visualRegions, options.readProvenance)
+			await resolveDjMixProvenanceForExport(provenanceRegions, options.readProvenance)
 		);
 	}
 	const provenanceSha256 =
@@ -572,6 +685,12 @@ export async function renderNativeDjMix(
 			targetStandard: plan.audio.targetStandard
 		});
 		filters.push(...audioBus.filters);
+		let audioLabel = audioBus.outLabel;
+		if (production) {
+			const stages = productionAudioGraph(production, productionAudioInputs, audioLabel, duration);
+			filters.push(...stages.filters);
+			audioLabel = stages.outLabel;
+		}
 		if (needsColorBase) filters.push(`[${colorInputIndex}:v]format=yuv420p[vbase]`);
 
 		let videoLabel = 'vbase';
@@ -662,6 +781,24 @@ export async function renderNativeDjMix(
 			videoLabel = 'vvisual';
 		}
 
+		if (production && !needsColorBase) {
+			filters.push(
+				`[${videoLabel}]tpad=start_mode=add:start_duration=${production.program.prerollSeconds}:stop_mode=add:stop_duration=${production.program.postrollSeconds}:color=${plan.video.background.color}[vprogram]`
+			);
+			videoLabel = 'vprogram';
+		}
+		if (production) {
+			const stages = productionVideoGraph(
+				production,
+				productionVideoInputs,
+				videoLabel,
+				plan.video.width,
+				plan.video.height,
+				plan.video.fps
+			);
+			filters.push(...stages.filters);
+			videoLabel = stages.outLabel;
+		}
 		if (plan.video.stationBug && stationBugInputIndex !== null) {
 			const bug = plan.video.stationBug;
 			const position =
@@ -685,7 +822,7 @@ export async function renderNativeDjMix(
 			const commands = envelope
 				.map(
 					(opacity, index) =>
-						`${formatSeconds(index * analysis.hopSeconds)} drawbox@reactive color ${reactiveColor}@${opacity.toFixed(6)};`
+						`${formatSeconds(index * analysis.hopSeconds + (production?.program.prerollSeconds ?? 0))} drawbox@reactive color ${reactiveColor}@${opacity.toFixed(6)};`
 				)
 				.join('\n');
 			const commandPath = join(work, 'reactive-commands.txt');
@@ -697,12 +834,22 @@ export async function renderNativeDjMix(
 		}
 
 		const overlayStages = compileOverlayStages(
-			plan.video.finishing.overlays,
+			[...plan.video.finishing.overlays, ...(production ? productionTextOverlays(production) : [])],
 			{ fontFiles: { 'Inter:700': fontFile }, frameWidth: plan.video.width },
 			videoLabel
 		);
 		filters.push(...overlayStages.filters);
-		if (overlayStages.outLabel !== 'vout') {
+		if (production?.lyricsEnabled && production.lyrics.length) {
+			const captionsPath = join(work, 'bilingual-lyrics.ass');
+			writeFileSync(
+				captionsPath,
+				productionCaptionsAss(production, plan.video.width, plan.video.height),
+				{ encoding: 'utf8', mode: 0o600 }
+			);
+			filters.push(
+				`[${overlayStages.outLabel}]subtitles=filename='${filterPath(captionsPath)}':fontsdir='${filterPath(dirname(fontFile))}'[vout]`
+			);
+		} else if (overlayStages.outLabel !== 'vout') {
 			filters.push(`[${overlayStages.outLabel}]null[vout]`);
 		}
 
@@ -761,6 +908,12 @@ export async function renderNativeDjMix(
 				)}:r=${String(plan.video.fps)}`
 			);
 		}
+		for (const input of productionVideoInputs) {
+			if (input.clip.kind === 'image') args.push('-loop', '1', '-i', input.path);
+			else if (input.clip.loop) args.push('-stream_loop', '-1', '-i', input.path);
+			else args.push('-i', input.path);
+		}
+		for (const input of productionAudioInputs) args.push('-i', input.path);
 		if (chaptersPath !== null) args.push('-i', chaptersPath);
 
 		const useHardware =
@@ -781,7 +934,7 @@ export async function renderNativeDjMix(
 			'-map',
 			'[vout]',
 			'-map',
-			`[${audioBus.outLabel}]`,
+			`[${audioLabel}]`,
 			'-t',
 			formatSeconds(duration)
 		);

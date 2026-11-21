@@ -88,6 +88,46 @@ local port or tool count is not runtime authority.
   approval and broadcast approval are distinct. The final upload/publication
   follows the user's explicit scope.
 
+## Layered production and full-mix review
+
+Read the [production layer contract](../../docs/product/dj-mix-production.md)
+when adding narration, credits, bilingual lyrics or picture overlays. Use the
+optional source-hash-bound `draft.production` and the existing revision-fenced
+save; there is no separate production store. Import additional audio with
+`media_dj_mix_audio_asset_import`, retaining its returned custody hash and duration.
+Keep the recording unchanged; gain, fades and recording ducking are explicit.
+
+Recording times remain stable when preroll/postroll is added. Only program
+compilation applies the preroll offset. Use Fit full mix to restore the complete
+recording view, then zoom or capture a candidate note, mood change, transition or
+performance event at the playhead. A review annotation is not a confirmed beat.
+Keep the master waveform visible as the timing anchor. Expanded detail and layers
+share the same time window; wider-than-120-second views use the measured overview.
+Use optional Follow playback for playback navigation, manual pan to suspend it,
+and the vertical splitters/Reset panel sizes for the task. These are local view choices.
+If another session saved a newer draft, preserve local edits and playback while
+reviewing the newer revision; do not overwrite it from an older schema.
+
+Bind lyric originals to the exact linked source version and metadata snapshot;
+authored translations are separate fields with the opposite language per line.
+Empty metadata is unknown, and neighboring bilingual source lines need not be
+translations. Candidate lyric events are review material. Mark `review: confirmed`
+only after checking sung words, performed timing and translation together; final
+rendering refuses enabled unconfirmed lyric events. Turn `lyricsEnabled` off to
+retain candidates while exporting clean video. Keep ASR evidence and uncertainty.
+Credit actual used tools, assets and contributions without inventing endorsement
+or financial shares. Verify a bounded layered proof before a full export.
+
+Save the user's character, style, motif and chapter direction in `designContext`.
+Read `media_dj_mix_production_context` against the exact saved revision/digest,
+page chapters as needed and inspect truncation/review flags. Keep a loose, playful
+story separate from literal lyric illustration unless the user requests otherwise.
+Choose an explicit generation route per intended work: Aethr account/catalogue
+reads use the connected Aethr service or configured Solunaria bridge; AIMVS fal
+and Comfy tools remain distinct execution lanes. Verify actual reference custody,
+provider upload, supported options and quote rather than inferring readiness from
+a saved design choice. The context reader never authorizes or starts generation.
+
 ## Runtime integrity and failures
 
 Package clean committed source or an explicitly recorded immutable checkpoint;
