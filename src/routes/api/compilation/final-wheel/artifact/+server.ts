@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, createReadStream, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Readable } from 'node:stream';
-import { env } from '$env/dynamic/private';
+import * as env from '$app/env/private';
 import type { RequestHandler } from './$types';
 import { checkContainment, resolveArtifactRoot } from '$lib/server/media-boundary';
 import { SAFE_SEGMENT_PATTERN } from '$lib/server/safe-segment';

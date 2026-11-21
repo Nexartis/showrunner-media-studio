@@ -6,6 +6,16 @@ import {
 	type Tool
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { visualRecipeSchema } from '../src/lib/dj-mix/visual-recipe.ts';
+import { djMixContinuityRequestSchema } from '../src/lib/server/dj-mix-continuity.ts';
+import {
+	djMixStoryCompileRequestSchema,
+	djMixStoryPlaceRequestSchema
+} from '../src/lib/server/dj-mix-story.ts';
+import {
+	djMixComfyRequestSchema,
+	djMixComfySubmitSchema
+} from '../src/lib/server/dj-mix-comfy-project.ts';
 
 import {
 	MEDIA_COMPILATION_TRANSITIONS,
@@ -88,6 +98,18 @@ function sourceBoundError(sourceSha: string, error: unknown): CallToolResult {
 	};
 }
 
+const djMixShotSchema = z.object({
+	projectId: z.string().min(1),
+	expectedRevision: z.number().int().positive(),
+	seedAssetId: z.string().min(1),
+	modelId: z.string().min(1),
+	prompt: z.string().min(1).max(10000),
+	durationSeconds: z.number().positive(),
+	resolution: z.string().min(1),
+	operationId: z.string().min(1).max(200),
+	quoteId: z.string().optional()
+});
+
 export function createMediaStudioMcpServer(options: {
 	application: MediaStudioMcpApplication;
 	sourceSha: string;
@@ -98,6 +120,95 @@ export function createMediaStudioMcpServer(options: {
 		expectedProjectRevision: z.number().int().nonnegative().optional()
 	};
 	const tools = [
+		defineTool(
+			'media_library_list',
+			'Read and search the live local music library. Returns exact track/version hashes and pinned source music metadata; does not auto-link or infer cue times.',
+			z
+				.object({
+					query: z.string().max(1000).optional(),
+					trackId: z.string().max(300).optional(),
+					versionId: z.string().max(300).optional()
+				})
+				.strict(),
+			(input) => options.application.mediaLibraryList(input)
+		),
+		defineTool(
+			'media_library_visual_recipe_save',
+			'Save or explicitly clear separate reusable visual recipe metadata on the canonical library track using its exact source revision. Preserves original music prompt and provenance.',
+			z
+				.object({
+					trackId: z.string().min(1).max(300),
+					expectedRevision: z.number().int().nonnegative(),
+					recipe: visualRecipeSchema.nullable()
+				})
+				.strict(),
+			(input) => options.application.mediaLibraryVisualRecipeSave(input)
+		),
+		defineTool(
+			'media_dj_mix_comfy_capabilities',
+			'Check configured Comfy runtime and registered workflow/node/model readiness. Unavailable runtime or requirements remain explicit.',
+			z.object({}).strict(),
+			() => options.application.mediaDjMixComfyCapabilities()
+		),
+		defineTool(
+			'media_dj_mix_story_compile',
+			'Compile the saved audio-bound story into source-context prompts, confirmed cue locks, exact export-frame targets and readiness issues. Returns an immutable digest; does not submit video generation.',
+			djMixStoryCompileRequestSchema,
+			(input) => options.application.mediaDjMixStoryCompile(input)
+		),
+		defineTool(
+			'media_dj_mix_story_place',
+			'Place a verified completed story candidate at its frozen audio range. Preserves the audio master; refuses stale script, timing or provenance. Revision-fenced; never stretches or loops video.',
+			djMixStoryPlaceRequestSchema,
+			(input) => options.application.mediaDjMixStoryPlace(input)
+		),
+		defineTool(
+			'media_dj_mix_continuity_extract',
+			'Extract a clean source frame from a custodied video for continuation. Records the parent hash and exact frame; does not claim motion continuity or submit generation.',
+			djMixContinuityRequestSchema,
+			(input) => options.application.mediaDjMixContinuityExtract(input)
+		),
+		defineTool(
+			'media_dj_mix_provenance_get',
+			'Read and verify an immutable generation or frame-extraction provenance record and its output bytes.',
+			z.object({ id: z.string().regex(/^prov-[a-f0-9]{64}$/) }).strict(),
+			(input) => options.application.mediaDjMixProvenanceGet(input)
+		),
+		defineTool(
+			'media_dj_mix_comfy_compile',
+			'Compile a pinned saved track recipe, exact project revision, verified seed and registered workflow into a deterministic digest. Unknown metadata bindings block; does not submit compute.',
+			djMixComfyRequestSchema,
+			(input) => options.application.mediaDjMixComfyCompile(input)
+		),
+		defineTool(
+			'media_dj_mix_comfy_submit',
+			'Submit exactly the compiled digest with stable operation ID and explicit acknowledgement of unquoted compute cost. Asynchronous; never auto-selects or inserts output.',
+			djMixComfySubmitSchema,
+			(input) => options.application.mediaDjMixComfySubmit(input)
+		),
+		defineTool(
+			'media_dj_mix_comfy_jobs',
+			'List durable Comfy jobs owned by a project in the process-bound tenant.',
+			z.object({ projectId: z.string().min(1).max(128) }).strict(),
+			(input) => options.application.mediaDjMixComfyJobs(input)
+		),
+		defineTool(
+			'media_dj_mix_comfy_poll',
+			'Reconcile one owned workflow job and admit verified output to the local media bin. Does not insert a candidate into the timeline.',
+			z
+				.object({ projectId: z.string().min(1).max(128), jobId: z.string().min(1).max(200) })
+				.strict(),
+			(input) => options.application.mediaDjMixComfyPoll(input)
+		),
+		defineTool(
+			'media_dj_mix_comfy_cancel',
+			'Request supported cancellation of an owned workflow job. Cancellation is not a refund or proof that compute stopped.',
+			z
+				.object({ projectId: z.string().min(1).max(128), jobId: z.string().min(1).max(200) })
+				.strict(),
+			(input) => options.application.mediaDjMixComfyCancel(input)
+		),
+
 		defineTool(
 			'media_compilation_draft_list',
 			'List saved editable compilation drafts in the process-bound tenant. This is not broadcast approval.',
@@ -119,6 +230,143 @@ export function createMediaStudioMcpServer(options: {
 				draft: compilationDraftSchema
 			}),
 			(input) => options.application.mediaCompilationDraftSave(input)
+		),
+
+		defineTool(
+			'media_dj_mix_audio_import',
+			'Import one root-contained continuous recording into a new editable DJ mix project. Probes and hashes media; never replaces an existing project.',
+			z.object({
+				projectId: z.string().min(1).max(128),
+				title: z.string().min(1).max(200),
+				artist: z.string().min(1).max(200),
+				sourcePath: z.string().min(1)
+			}),
+			(input) => options.application.mediaDjMixAudioImport(input)
+		),
+		defineTool(
+			'media_dj_mix_asset_import',
+			'Import and hash a root-contained image or video into the local media bin.',
+			z.object({ sourcePath: z.string().min(1) }),
+			(input) => options.application.mediaDjMixAssetImport(input)
+		),
+		defineTool(
+			'media_dj_mix_asset_list',
+			'List custodied local media bin assets for the bound tenant.',
+			z.object({}),
+			() => options.application.mediaDjMixAssetList()
+		),
+		defineTool(
+			'media_dj_mix_audio_analyze',
+			'Measure waveform, RMS energy, spectral bands and energy-rise onsets from the saved recording. Does not infer lyrics or a beat grid and does not modify the draft.',
+			z.object({ projectId: z.string().min(1), expectedRevision: z.number().int().positive() }),
+			(input) => options.application.mediaDjMixAudioAnalyze(input)
+		),
+		defineTool(
+			'media_dj_mix_audio_analysis_get',
+			'Read an integrity-checked feature artifact associated with this project recording.',
+			z.object({ projectId: z.string().min(1), analysisId: z.string().regex(/^[a-f0-9]{64}$/) }),
+			(input) => options.application.mediaDjMixAudioAnalysisGet(input)
+		),
+		defineTool(
+			'media_dj_mix_audio_detail',
+			'Measure a bounded recording window at 10 ms resolution with source-bound waveform, energy bands and onset candidates. Does not infer beats or confirm musical structure; does not modify audio or draft.',
+			z.object({
+				projectId: z.string().min(1),
+				startSeconds: z.number().finite().nonnegative(),
+				endSeconds: z.number().finite().positive()
+			}),
+			(input) => options.application.mediaDjMixAudioDetail(input)
+		),
+		defineTool(
+			'media_dj_mix_generation_capabilities',
+			'Read actual live image-to-video model availability and supported settings. An unconfigured provider is reported unavailable.',
+			z.object({}),
+			() => options.application.mediaDjMixGenerationCapabilities()
+		),
+		defineTool(
+			'media_dj_mix_generation_quote',
+			'Quote one seed-image shot against a saved draft revision using the authenticated generation bridge.',
+			djMixShotSchema,
+			(input) => options.application.mediaDjMixGenerationQuote(input)
+		),
+		defineTool(
+			'media_dj_mix_generation_submit',
+			'Submit a previously quoted seed-image shot with a stable operation id. Returns a durable job; never claims a playable result before local media custody.',
+			djMixShotSchema.extend({ quoteId: z.string().min(1) }),
+			(input) => options.application.mediaDjMixGenerationSubmit(input)
+		),
+		defineTool(
+			'media_dj_mix_generation_get',
+			'Poll a project-scoped durable generation job; a completed asset can be inserted into the draft through media_dj_mix_draft_save.',
+			z.object({ projectId: z.string().min(1), jobId: z.string().min(1) }),
+			(input) => options.application.mediaDjMixGenerationGet(input)
+		),
+		defineTool(
+			'media_dj_mix_draft_list',
+			'List saved editable DJ mix drafts in the process-bound tenant with revision and duration. This is not broadcast approval.',
+			z.object({}),
+			() => options.application.mediaDjMixDraftList()
+		),
+		defineTool(
+			'media_dj_mix_draft_get',
+			'Read one canonical immutable DJ mix draft revision with its project and source references.',
+			z.object({ projectId: z.string().min(1).max(200) }),
+			(input) => options.application.mediaDjMixDraftGet(input)
+		),
+		defineTool(
+			'media_dj_mix_draft_save',
+			'Save DJ mix draft edits with atomic revision fencing. Audio source custody is immutable and is never replaced by draft editing.',
+			z.object({
+				projectId: z.string().min(1).max(200),
+				expectedRevision: z.number().int().nonnegative(),
+				draft: z.unknown()
+			}),
+			(input) => options.application.mediaDjMixDraftSave(input)
+		),
+		defineTool(
+			'media_dj_mix_compile',
+			'Compile a saved DJ mix draft into its render plan, split sheet, branding, tracklist and YouTube description. Does not render, approve or publish.',
+			z.object({
+				projectId: z.string().min(1).max(200),
+				expectedRevision: z.number().int().positive().optional(),
+				expectedSha256: z
+					.string()
+					.regex(/^[a-f0-9]{64}$/)
+					.optional(),
+				mixId: z
+					.string()
+					.regex(/^[a-z0-9][a-z0-9-]{2,80}$/)
+					.optional(),
+				showrunnerFeePercent: z.number().min(0).max(100).optional()
+			}),
+			(input) => options.application.mediaDjMixCompile(input)
+		),
+		defineTool(
+			'media_dj_mix_split_sheet',
+			'Compute the declared royalty split sheet for one DJ mix draft. Refuses when a track has no declared splits rather than inventing them.',
+			z.object({
+				projectId: z.string().min(1).max(200),
+				showrunnerFeePercent: z.number().min(0).max(100).optional()
+			}),
+			(input) => options.application.mediaDjMixSplitSheet(input)
+		),
+		defineTool(
+			'media_dj_mix_render',
+			'Render one DJ mix draft and write its split sheet, branding, tracklist and YouTube description sidecars. Fails closed until the DJ mix render port is bound: a render is never reported complete without a backing artifact.',
+			z.object({
+				projectId: z.string().min(1).max(200),
+				expectedRevision: z.number().int().positive(),
+				expectedSha256: z.string().regex(/^[a-f0-9]{64}$/),
+				mixId: z
+					.string()
+					.regex(/^[a-z0-9][a-z0-9-]{2,80}$/)
+					.optional(),
+				showrunnerFeePercent: z.number().min(0).max(100).optional(),
+				durationLimitSeconds: z.number().positive().optional(),
+				encoder: z.enum(['mac-hardware-h264', 'software-h264']).optional(),
+				videoBitrate: z.string().max(32).optional()
+			}),
+			(input) => options.application.mediaDjMixRender(input)
 		),
 		defineTool(
 			'media_compilation_final_review_get',

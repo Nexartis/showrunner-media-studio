@@ -1,3 +1,4 @@
+import { mergeDefinedRuntimeEnv } from '$lib/config/runtime';
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 /**
  * Magic-link landing.
@@ -5,15 +6,11 @@
  * SDK 1.10 `handleMagicLink()` builds its client from `platform.env`, so this
  * implementation uses `SentinelClient` directly with the selected plane.
  */
-import { env as privateEnv } from '$env/dynamic/private';
+import * as privateEnv from '$app/env/private';
 import { redirect, type RequestEvent } from '@sveltejs/kit';
 import { SentinelClient } from '@nexartis/sentinel-sdk/core';
 import { setSessionCookies } from '@nexartis/sentinel-sdk/sveltekit';
-import {
-	STUDIO_ENV_COOKIE,
-	isStudioEnvError,
-	resolveStudioContext
-} from '$lib/server/studio-env';
+import { STUDIO_ENV_COOKIE, isStudioEnvError, resolveStudioContext } from '$lib/server/studio-env';
 import type { PageServerLoad } from './$types';
 
 function runtimeEnv(event: RequestEvent): Record<string, unknown> {
@@ -21,9 +18,9 @@ function runtimeEnv(event: RequestEvent): Record<string, unknown> {
 	// three-plane harness can point at a loopback stub. Built Workers never
 	// take this path and read only their platform bindings.
 	const platformEnv = (event.platform?.env ?? {}) as Record<string, unknown>;
-	return (import.meta.env.DEV
-		? { ...platformEnv, ...privateEnv }
-		: platformEnv) as Record<string, unknown>;
+	return (
+		import.meta.env.DEV ? mergeDefinedRuntimeEnv(platformEnv, privateEnv) : platformEnv
+	) as Record<string, unknown>;
 }
 
 function baseUrl(event: RequestEvent, runtime: Record<string, unknown>): string {
@@ -101,7 +98,11 @@ export const load: PageServerLoad = async (event) => {
 	} catch {
 		throw redirect(302, '/auth?error=claim_failed');
 	}
-	if (!(claimed.code === 0 || claimed.success === true) || !claimed.access_token || !claimed.refresh_token) {
+	if (
+		!(claimed.code === 0 || claimed.success === true) ||
+		!claimed.access_token ||
+		!claimed.refresh_token
+	) {
 		throw redirect(302, '/auth?error=no_tokens');
 	}
 

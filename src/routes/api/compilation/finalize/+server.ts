@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { env } from '$env/dynamic/private';
+import * as env from '$app/env/private';
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { isLocalRuntime } from '$lib/config/runtime';
 import {

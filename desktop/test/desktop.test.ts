@@ -142,7 +142,9 @@ Deno.test("desktop readiness endpoint reports the studio as not ready when offli
 Deno.test("desktop readiness endpoint re-resolves a later-starting studio origin", async () => {
   const studio = Deno.serve(
     { hostname: "127.0.0.1", port: 0, onListen: () => {} },
-    () => new Response("studio up"),
+    (request) => new URL(request.url).pathname === "/api/health"
+      ? Response.json({ok: true, data: {service: "musicvideoshow-media-studio", status: "ok"}})
+      : new Response("studio up"),
   );
   const liveOrigin = `http://127.0.0.1:${studio.addr.port}`;
   try {

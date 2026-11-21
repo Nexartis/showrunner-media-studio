@@ -1,8 +1,8 @@
-import { building, dev } from '$app/environment';
-import { env as privateEnv } from '$env/dynamic/private';
-import type { Handle } from '@sveltejs/kit';
+import { building, dev } from '$app/env';
+import * as privateEnv from '$app/env/private';
+import type { Handle } from '@sveltejs/kit/hooks';
 import { createAuthHandle } from '$lib/auth/hooks';
-import { isLocalRuntime } from '$lib/config/runtime';
+import { isLocalRuntime, mergeDefinedRuntimeEnv } from '$lib/config/runtime';
 import { getLocalControlPlaneStore } from '$lib/server/local-sqlite/host';
 import { logger } from '$lib/server/logger';
 import {
@@ -19,6 +19,8 @@ import {
 	platformGatewayConfiguration
 } from '$lib/server/platform-service-adapters';
 import { D1CloudReviewControlPlane } from '$lib/server/generation/cloud-review';
+import { readPlatformBindings } from '$studio/platform-bindings';
+import { attachPlatformBindings } from '$lib/server/platform-bindings';
 
 // The shipped desktop runtime has no Vite dev server, and the dev plugin is the
 // only other place that wires the local control plane. Initialise it here when
@@ -26,9 +28,7 @@ import { D1CloudReviewControlPlane } from '$lib/server/generation/cloud-review';
 // `building` is a compile-time constant, so the Workers build never evaluates
 // this branch; the desktop shell sets MEDIA_STUDIO_DESKTOP_RUNTIME=1.
 if (!building && privateEnv.MEDIA_STUDIO_DESKTOP_RUNTIME === '1') {
-	const { ensureLocalControlPlaneRuntime } = await import(
-		'$lib/server/local-sqlite/runtime-host'
-	);
+	const { ensureLocalControlPlaneRuntime } = await import('$lib/server/local-sqlite/runtime-host');
 	ensureLocalControlPlaneRuntime();
 }
 
@@ -191,7 +191,10 @@ function studioEnvRefusal(error: unknown): Response {
 	);
 }
 
-function resolveBaseUrl(event: Parameters<Handle>[0]['event'], env: Record<string, unknown>): string {
+function resolveBaseUrl(
+	event: Parameters<Handle>[0]['event'],
+	env: Record<string, unknown>
+): string {
 	const configured =
 		(typeof env.VITE_BASE_URL === 'string' && env.VITE_BASE_URL.trim()) ||
 		(typeof env.BASE_URL === 'string' && env.BASE_URL.trim());
@@ -203,8 +206,14 @@ export const handle: Handle = async ({ event, resolve }) => {
 	// In the Vite dev server the per-process env is the deployment's own env;
 	// it must win so three planes can run side by side. A built Worker is
 	// `dev === false` and reads only its platform bindings.
-	const platformEnv = (event.platform?.env ?? {}) as Record<string, unknown>;
-	const env = (dev ? { ...platformEnv, ...privateEnv } : platformEnv) as Record<string, unknown>;
+	const platformEnv = attachPlatformBindings(event, readPlatformBindings()) as Record<
+		string,
+		unknown
+	>;
+	const env = (dev ? mergeDefinedRuntimeEnv(platformEnv, privateEnv) : platformEnv) as Record<
+		string,
+		unknown
+	>;
 	// The local bypass predicate is EXACT: both flags must say local. Never
 	// widen it — a cloud runtime that claims `ENVIRONMENT=local` is a
 	// configuration error and refuses below.

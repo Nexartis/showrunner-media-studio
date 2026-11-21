@@ -1,10 +1,15 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 
 import { isResponse, localApiError, requireLocalControlPlane } from '../_control-plane';
-import { MAX_LOCAL_JSON_BYTES, RequestBodyError, readBoundedJson } from '$lib/server/local-request-guard';
+import {
+	MAX_LOCAL_JSON_BYTES,
+	RequestBodyError,
+	readBoundedJson
+} from '$lib/server/local-request-guard';
 import { SAFE_SEGMENT_PATTERN } from '$lib/server/safe-segment';
 import { ControlPlaneConflictError } from '$lib/server/local-sqlite/errors';
 import { COMPILATION_DRAFT_SCHEMA } from '$lib/compilation/draft';
+import { DJ_MIX_DRAFT_SCHEMA } from '$lib/dj-mix/contracts';
 
 const COMPILATION_DRAFT_SCHEMA_PREFIX = COMPILATION_DRAFT_SCHEMA.slice(
 	0,
@@ -75,11 +80,29 @@ export const PUT: RequestHandler = async (event) => {
 	if (project && project.tenantRef !== context.tenantRef) {
 		return localApiError('local_draft_tenant_mismatch', 403, 'Project belongs to another tenant');
 	}
+	const previous = context.store.getLatestSpec(projectId);
+	if (
+		previous &&
+		[COMPILATION_DRAFT_SCHEMA, DJ_MIX_DRAFT_SCHEMA].includes(previous.schema) &&
+		normalizeSchema(schema) !== normalizeSchema(previous.schema)
+	)
+		return localApiError(
+			'project_draft_kind_conflict',
+			409,
+			`Project ${projectId} holds a ${previous.schema} draft and cannot be saved as ${schema}`
+		);
 	if (normalizeSchema(schema).startsWith(COMPILATION_DRAFT_SCHEMA_PREFIX))
 		return localApiError(
 			'compilation_draft_revision_required',
 			409,
 			'Use the typed compilation endpoint with an expected revision; generic draft writes cannot create or replace a compilation draft'
+		);
+	const djMixSchemaPrefix = DJ_MIX_DRAFT_SCHEMA.slice(0, DJ_MIX_DRAFT_SCHEMA.lastIndexOf('/') + 1);
+	if (normalizeSchema(schema).startsWith(djMixSchemaPrefix))
+		return localApiError(
+			'dj_mix_draft_revision_required',
+			409,
+			'Use the typed DJ mix endpoint with an expected revision; generic draft writes cannot create or replace a DJ mix draft'
 		);
 	project ??= context.store.createProject({ id: projectId, tenantRef: context.tenantRef, name });
 	try {

@@ -1,0 +1,103 @@
+---
+name: aimvs-dj-mix
+description: Operate recorded DJ mix videos in AIMVS Media Studio through MCP or its editor, with reviewed musical timing, source context, continuity, provenance and verified exports.
+---
+
+<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+
+# AIMVS DJ mix
+
+Read the [current workflow contract](../../docs/product/dj-mix-workflow.md) for
+operator/MCP sequencing, recovery and technical limits. Start from the user's
+actual project and running editor origin with `?station=dj-mix`; a remembered
+local port or tool count is not runtime authority.
+
+## Establish the recording and source context
+
+- Read `media_capabilities_get` and list saved drafts before editing. Verify the
+  actual tool inventory and returned source SHA. Installing a runtime and
+  refreshing the host connection are separate outcomes. A stale schema must
+  not save a draft carrying fields that it does not understand.
+- Import a completed continuous recording as a new project. The recording hash
+  and clock remain authoritative; draft editing does not replace audio custody.
+  Preserve recorded levels unless the user chooses normalization. During live
+  recording, use read-only probes and isolated fixtures while preserving active
+  audio devices, playback and USB state.
+- Bind actual library track/version metadata with `media_library_list`. Keep
+  original music prompts, lyrics, generation provenance and arrangement review
+  separate from reusable visual recipes. Preserve source revision, audio version
+  and snapshot digests. The played master and its original generation can have
+  different hashes. Historical metadata with unavailable audio does not admit
+  those missing bytes or authorize a substitute.
+- Read measured waveform, energy and onsets for listening review. A detailed
+  audio window is bounded to 120 seconds with a 10 ms analysis hop. Measurements
+  do not establish song identity, beat/downbeat, lyrics, instruments or sections.
+  Confirm manual cues/tempo anchors against the recording; candidate annotations
+  do not become snap targets or verified arrangement reviews.
+
+## Plan and generate
+
+- Follow the user's creative brief and selected references. Preserve intentional
+  diffusion morphing and recognizable subjects when requested. Keep proposed
+  story/timing distinct from reviewed musical structure; never invent lyrics,
+  source identities or confirmed cues to remove a readiness issue.
+- Save explicit scene/Story edits against `expectedRevision`. Preserve neighboring
+  boundaries and continuous coverage when rearranging regions. Keep dirty edits
+  and local recovery on conflicts; re-read before reconciling stale content.
+- `media_dj_mix_story_compile` immediately validates source context, confirmed
+  cue locks, prompts and nearest export frames. Its digest fences the saved
+  script and timing; it does not queue GPU work. Partial readiness does not
+  prove that the entire recording has a reviewed story.
+- Read `media_dj_mix_comfy_capabilities` for registered workflow graphs, exact
+  node/model readiness and allowed settings. Compile the saved revision, seeds,
+  recipe and optional Story binding with `media_dj_mix_comfy_compile`. Review
+  the resolved prompt and immutable digest before submitting compute.
+- Obtain cost authorization within the user's existing scope. Comfy submission
+  requires `acceptUnquotedCost:true`; a subscription or configured account is
+  not proof of zero cost. The separate quoted generation bridge requires its
+  exact shot quote and approved amount/settings. Never bypass a quote/cap by
+  switching to another route or ask for credentials in chat.
+- Reuse stable operation IDs after an uncertain submission. Inspect project-owned
+  durable jobs before retrying. Queued, unknown, failed and ready-for-review are
+  different outcomes; a playable candidate requires local verified media custody.
+
+## Continue, place and export
+
+- First-image conditioning carries one still. A registered first/last-frame
+  workflow conditions two endpoints without guaranteeing exact endpoints,
+  identity or motion. Clean-frame relay uses `media_dj_mix_continuity_extract`
+  to retain the parent hash and actual source frame/PTS before overlays; inspect
+  that frame before reusing it. It does not carry multi-frame latent history.
+- Timed prompt travel is workflow-specific. Current registered LTX adapters use
+  one narrative prompt and reject unsupported timed schedules. Longer passages
+  require reviewed continuations and editorial assembly.
+- Place reviewed completed Story candidates with `media_dj_mix_story_place`
+  against the current revision. It verifies script, context, provenance and the
+  frozen audio range. It uses the clip once; do not stretch or loop a short
+  candidate to imply a completed long passage.
+- Preserve output-bound `provenanceRefs` with retained sources and clear them
+  when replacing a source. Verify immutable records and output bytes using
+  `media_dj_mix_provenance_get`. Legacy assets do not acquire invented history.
+- Re-read the saved draft before rendering. Pass exact `expectedRevision` and
+  `expectedSha256`; make a bounded proof before a full export. Proof and full
+  requests need distinct effective render identities. Check sidecars and
+  referenced provenance before accepting cache reuse or export completion.
+- Verify actual duration, raster, frame rate, codecs, complete decode, source
+  clocks, representative joins and soundtrack alignment. Preserve unresolved
+  royalty allocations rather than inventing shares. Technical checks, creative
+  approval and broadcast approval are distinct. The final upload/publication
+  follows the user's explicit scope.
+
+## Runtime integrity and failures
+
+Package clean committed source or an explicitly recorded immutable checkpoint;
+keep its manifest and exact source SHA. Do not disable source guards, broaden
+intake roots or expose credentials to browser code. Machine-only launcher,
+provider settings and credential locations belong in protected local runtime
+references, not this portable skill.
+
+Audio custody/cache/decoder failures retain their `audio_analysis_*` or
+`audio_detail_*` classification through MCP. Investigate source drift or invalid
+artifacts before retrying; rewriting evidence or choosing another recording
+does not recover the original identity. Reconcile the same durable operation
+when rendering/generation outcomes are ambiguous.

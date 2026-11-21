@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { env } from '$env/dynamic/private';
+import * as env from '$app/env/private';
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { isResponse, localApiError, requireLocalControlPlane } from '../_control-plane';
 import { MAX_LOCAL_JSON_BYTES, RequestBodyError, readBoundedJson } from '$lib/server/local-request-guard';

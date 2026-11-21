@@ -1,3 +1,4 @@
+import { mergeDefinedRuntimeEnv } from '$lib/config/runtime';
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 /**
  * Auth API routes.
@@ -8,7 +9,7 @@
  * to the selected remote plane. That is what lets one deployment serve a dev
  * session and a prod session without mutating `platform.env`.
  */
-import { env as privateEnv } from '$env/dynamic/private';
+import * as privateEnv from '$app/env/private';
 import { json, redirect, type RequestEvent, type RequestHandler } from '@sveltejs/kit';
 import { SentinelClient } from '@nexartis/sentinel-sdk/core';
 import {
@@ -44,9 +45,9 @@ function runtimeEnv(event: RequestEvent): Record<string, unknown> {
 	// three-plane harness can point at a loopback stub. Built Workers never
 	// take this path and read only their platform bindings.
 	const platformEnv = (event.platform?.env ?? {}) as Record<string, unknown>;
-	return (import.meta.env.DEV
-		? { ...platformEnv, ...privateEnv }
-		: platformEnv) as Record<string, unknown>;
+	return (
+		import.meta.env.DEV ? mergeDefinedRuntimeEnv(platformEnv, privateEnv) : platformEnv
+	) as Record<string, unknown>;
 }
 
 function baseUrl(event: RequestEvent, runtime: Record<string, unknown>): string {
@@ -102,7 +103,11 @@ function envErrorResponse(error: unknown): Response {
 	const code = isStudioEnvError(error) ? error.code : 'env_unsupported';
 	const status = code === 'env_unknown' ? 400 : 500;
 	return json(
-		{ success: false, error: code, message: error instanceof Error ? error.message : String(error) },
+		{
+			success: false,
+			error: code,
+			message: error instanceof Error ? error.message : String(error)
+		},
 		{ status }
 	);
 }
@@ -215,10 +220,17 @@ async function handlePoll(event: RequestEvent, auth: ResolvedAuth): Promise<Resp
 function postClaimRedirect(event: RequestEvent, runtime: Record<string, unknown>): string {
 	const requested = event.cookies.get('login_redirect_to');
 	event.cookies.delete('login_redirect_to', { path: '/' });
-	return safeRedirectPath(requested, safeRedirectPath(envString(runtime, 'SENTINEL_POST_AUTH_REDIRECT'), '/'));
+	return safeRedirectPath(
+		requested,
+		safeRedirectPath(envString(runtime, 'SENTINEL_POST_AUTH_REDIRECT'), '/')
+	);
 }
 
-async function handleClaim(event: RequestEvent, auth: ResolvedAuth, method: string): Promise<Response> {
+async function handleClaim(
+	event: RequestEvent,
+	auth: ResolvedAuth,
+	method: string
+): Promise<Response> {
 	const transactionId = event.cookies.get('claim_transaction_id');
 	const clientToken = event.cookies.get('login_client_token');
 	const rememberMe = event.cookies.get('login_remember_me') === 'true';
@@ -315,7 +327,8 @@ async function handleRegister(event: RequestEvent, auth: ResolvedAuth): Promise<
 	}
 	return json({
 		success: true,
-		message: 'If this email is not already registered, you will receive a verification link shortly.'
+		message:
+			'If this email is not already registered, you will receive a verification link shortly.'
 	});
 }
 

@@ -3,6 +3,7 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import { resolve } from 'node:path';
 import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
+import studioConfig from './studio.config.ts';
 
 import { admitWatchedFolderSources } from './src/lib/server/intake/source-media-node.ts';
 import { createWatchedFolderSupervisor } from './src/lib/server/intake/watched-folder-node.ts';
@@ -54,15 +55,14 @@ function localControlPlaneHost(): Plugin {
 		name: 'media-studio-local-control-plane',
 		apply: 'serve',
 		async configureServer(server) {
-			const runtime = process.env.MEDIA_STUDIO_RUNTIME ?? 'local';
+			const runtime = String(process.env.MEDIA_STUDIO_RUNTIME ?? 'local');
 			if (runtime !== 'local') return;
 			const watchedBinding = parseWatchedFolderBinding(process.env.MEDIA_STUDIO_WATCH_BINDING_JSON);
 			// This Node-only module is loaded by Vite's local host lifecycle, never by an app/Worker module.
 			const { createLocalSqliteControlPlaneStore } =
 				await import('./src/lib/server/local-sqlite/node.ts');
-			const { localControlPlaneStoreOptions } = await import(
-				'./src/lib/server/local-sqlite/runtime-host.ts'
-			);
+			const { localControlPlaneStoreOptions } =
+				await import('./src/lib/server/local-sqlite/runtime-host.ts');
 			const lease = acquireLocalControlPlaneStore(() =>
 				createLocalSqliteControlPlaneStore(
 					localControlPlaneStoreOptions(
@@ -102,8 +102,18 @@ function localControlPlaneHost(): Plugin {
 	};
 }
 
-export default defineConfig({
-	plugins: [localControlPlaneHost(), tailwindcss(), sveltekit()],
+export default defineConfig(({ command }) => ({
+	plugins: [localControlPlaneHost(), tailwindcss(), sveltekit(studioConfig)],
+	resolve: {
+		alias: {
+			$lib: resolve('src/lib'),
+			'$studio/platform-bindings': resolve(
+				command === 'build' && process.env.STUDIO_ADAPTER !== 'node'
+					? 'src/lib/server/platform-bindings.cloudflare.ts'
+					: 'src/lib/server/platform-bindings.local.ts'
+			)
+		}
+	},
 	// Desktop runtime build: bundle every JS dependency into the server output so
 	// the artifact needs no node_modules on the target machine. Only native
 	// addons stay external (they cannot be bundled) and ship beside the build.
@@ -112,7 +122,13 @@ export default defineConfig({
 				// Bundle every JS dependency, but keep the two NATIVE addons external:
 				// bundling them breaks their own binding resolution. They ship as a
 				// small flat node_modules beside the build (scripts/desktop-runtime.mjs).
-				ssr: { noExternal: true, external: ['sharp', 'better-sqlite3'] }
+				// adapter-node 6 uses the array form when deciding which production
+				// dependencies stay external. A boolean would leave JS dependencies
+				// outside the self-contained desktop runtime.
+				ssr: {
+					noExternal: [/^(?!sharp$|better-sqlite3$).+/],
+					external: ['sharp', 'better-sqlite3']
+				}
 			}
 		: {}),
 	server: { watch: { ignored: ['**/.media-studio/**'] } },
@@ -127,4 +143,4 @@ export default defineConfig({
 		],
 		exclude: ['src/**/*.svelte.{test,spec}.{js,ts}']
 	}
-});
+}));

@@ -86,8 +86,8 @@ declare global {
 		}
 		interface Platform {
 			env: Env;
-			ctx: ExecutionContext;
-			caches: CacheStorage;
+			ctx?: ExecutionContext;
+			caches?: CacheStorage;
 		}
 		interface Env {
 			ASSETS?: Fetcher;

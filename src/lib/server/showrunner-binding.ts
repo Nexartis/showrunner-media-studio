@@ -1,3 +1,4 @@
+import { mergeDefinedRuntimeEnv } from '../config/runtime';
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 /**
  * The one client for the Showrunner remote plane.
@@ -17,7 +18,7 @@
  * cached; the proxy route sets `Cache-Control: no-store`, and a `present`
  * binding is re-probed on every selection read.
  */
-import { env as privateEnv } from '$env/dynamic/private';
+import * as privateEnv from '$app/env/private';
 import {
 	PLANE_ORIGINS,
 	resolveRemotePlane,
@@ -796,14 +797,15 @@ export function crossEnvDataplaneRefusal(
 export function runtimeEnvForEvent(event: {
 	platform?: { env?: unknown };
 }): Record<string, unknown> {
-	const platformEnv =
-		event.platform?.env && typeof event.platform.env === 'object' ? event.platform.env : {};
+	const platformEnv = (
+		event.platform?.env && typeof event.platform.env === 'object' ? event.platform.env : {}
+	) as Record<string, unknown>;
 	// Dev parity with hooks: the Vite dev server's per-process env wins so the
 	// three-plane harness can point at a loopback stub. Built Workers never
 	// take this path.
-	return (import.meta.env.DEV
-		? { ...platformEnv, ...privateEnv }
-		: platformEnv) as Record<string, unknown>;
+	return (
+		import.meta.env.DEV ? mergeDefinedRuntimeEnv(platformEnv, privateEnv) : platformEnv
+	) as Record<string, unknown>;
 }
 
 /**

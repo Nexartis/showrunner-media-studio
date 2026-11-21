@@ -2,7 +2,7 @@
 import { createReadStream, statSync } from 'node:fs';
 import { extname, isAbsolute, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
-import { env } from '$env/dynamic/private';
+import * as env from '$app/env/private';
 import { refusalBody } from '$lib/server/api-response';
 import { checkContainment, resolveMediaRoots } from '$lib/server/media-boundary';
 import type { RequestHandler } from './$types';
@@ -16,7 +16,18 @@ const CONTENT_TYPES: Record<string, string> = {
 	'.mov': 'video/quicktime',
 	'.m4v': 'video/x-m4v',
 	'.json': 'application/json',
-	'.txt': 'text/plain'
+	'.txt': 'text/plain',
+	'.wav': 'audio/wav',
+	'.aif': 'audio/aiff',
+	'.aiff': 'audio/aiff',
+	'.flac': 'audio/flac',
+	'.mp3': 'audio/mpeg',
+	'.m4a': 'audio/mp4',
+	'.png': 'image/png',
+	'.jpg': 'image/jpeg',
+	'.jpeg': 'image/jpeg',
+	'.webp': 'image/webp',
+	'.gif': 'image/gif'
 };
 
 function contentTypeFor(path: string): string {
@@ -103,7 +114,11 @@ export const GET: RequestHandler = async (event) => {
 	if (!target) {
 		// Report the class, never the resolved filesystem path of a denial.
 		const verdict = checkContainment(candidates[0], roots);
-		return refuse(404, 'file_not_found_or_forbidden', verdict.allowed ? 'not_found' : verdict.reason);
+		return refuse(
+			404,
+			'file_not_found_or_forbidden',
+			verdict.allowed ? 'not_found' : verdict.reason
+		);
 	}
 
 	let stat: ReturnType<typeof statSync>;

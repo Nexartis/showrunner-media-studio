@@ -1,3 +1,4 @@
+import { mergeDefinedRuntimeEnv } from '$lib/config/runtime';
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 /**
  * Email verification landing.
@@ -5,15 +6,11 @@
  * SDK 1.10 `handleVerifyEmail()` builds its client from `platform.env`, so this
  * implementation uses `SentinelClient` directly with the selected plane.
  */
-import { env as privateEnv } from '$env/dynamic/private';
+import * as privateEnv from '$app/env/private';
 import { redirect, type RequestEvent } from '@sveltejs/kit';
 import { SentinelClient } from '@nexartis/sentinel-sdk/core';
 import { COOKIE_NAMES, COOKIE_OPTIONS } from '@nexartis/sentinel-sdk/sveltekit';
-import {
-	STUDIO_ENV_COOKIE,
-	isStudioEnvError,
-	resolveStudioContext
-} from '$lib/server/studio-env';
+import { STUDIO_ENV_COOKIE, isStudioEnvError, resolveStudioContext } from '$lib/server/studio-env';
 import type { PageServerLoad } from './$types';
 
 function runtimeEnv(event: RequestEvent): Record<string, unknown> {
@@ -21,9 +18,9 @@ function runtimeEnv(event: RequestEvent): Record<string, unknown> {
 	// three-plane harness can point at a loopback stub. Built Workers never
 	// take this path and read only their platform bindings.
 	const platformEnv = (event.platform?.env ?? {}) as Record<string, unknown>;
-	return (import.meta.env.DEV
-		? { ...platformEnv, ...privateEnv }
-		: platformEnv) as Record<string, unknown>;
+	return (
+		import.meta.env.DEV ? mergeDefinedRuntimeEnv(platformEnv, privateEnv) : platformEnv
+	) as Record<string, unknown>;
 }
 
 function baseUrl(event: RequestEvent, runtime: Record<string, unknown>): string {
@@ -77,7 +74,11 @@ export const load: PageServerLoad = async (event) => {
 	}
 
 	if (result.access_token && result.refresh_token) {
-		event.cookies.set(COOKIE_NAMES.VERIFY_ACCESS_TOKEN, result.access_token, COOKIE_OPTIONS.VERIFY_TOKEN);
+		event.cookies.set(
+			COOKIE_NAMES.VERIFY_ACCESS_TOKEN,
+			result.access_token,
+			COOKIE_OPTIONS.VERIFY_TOKEN
+		);
 		event.cookies.set(
 			COOKIE_NAMES.VERIFY_REFRESH_TOKEN,
 			result.refresh_token,

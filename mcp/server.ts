@@ -10,11 +10,14 @@ import {
 import { createLocalSqliteControlPlaneStore } from '../src/lib/server/local-sqlite/node.ts';
 import { parseSourceRoots } from '../src/lib/server/local-sqlite/source-roots.ts';
 import { requireSourceSha } from '../src/lib/server/source-version.ts';
+import { createDjMixImportService } from '../src/lib/server/dj-mix-import.ts';
+import { configuredDjMixProviderBridge } from '../src/lib/server/dj-mix-provider-bridge.ts';
 import {
 	createMediaStudioMcpApplication,
 	resolveMcpShowrunnerIdentityFromEnvironment
 } from './media-studio.ts';
 import { createNativeCompilationRenderPort } from './native-compilation-render.ts';
+import { renderNativeDjMix } from './native-dj-mix-render.ts';
 import { createMediaStudioMcpServer } from './protocol.ts';
 
 function resolveLocalSourceSha(): string {
@@ -67,8 +70,28 @@ const store = createLocalSqliteControlPlaneStore({
 	ffprobePath: process.env.MEDIA_STUDIO_FFPROBE_PATH ?? 'ffprobe',
 	sourceRoots
 });
+const settingsRoot =
+	process.env.MEDIA_STUDIO_SETTINGS_ROOT ?? resolve(root, '.media-studio/provider-settings');
+const djMixImports = createDjMixImportService({
+	store,
+	tenantRef,
+	artifactRoot,
+	sourceRoots,
+	ffmpegPath: rendererEnvironment.ffmpegPath,
+	ffprobePath: process.env.MEDIA_STUDIO_FFPROBE_PATH
+});
+const djMixGenerationBridge = configuredDjMixProviderBridge({
+	runtime: process.env,
+	artifactRoot,
+	localTenantRef: tenantRef,
+	settingsRoot,
+	importAsset: (source) => djMixImports.importAsset(source)
+});
 const application = createMediaStudioMcpApplication({
 	store,
+	environment: process.env,
+	settingsRoot,
+	djMixGenerationBridge,
 	sourceSha,
 	tenantRef,
 	artifactRoot,
@@ -84,7 +107,17 @@ const application = createMediaStudioMcpApplication({
 						sourceRoots,
 						...rendererEnvironment
 					})
-				)
+				),
+				djMixRenderPort: (plan, options) =>
+					renderNativeDjMix(plan, {
+						...options,
+						readProvenance: djMixImports.getProvenance,
+						artifactRoot,
+						sourceRoots,
+						ffmpegPath: rendererEnvironment.ffmpegPath,
+						ffprobePath: process.env.MEDIA_STUDIO_FFPROBE_PATH,
+						fontFile: rendererEnvironment.fontFile
+					})
 			}
 		: {})
 });

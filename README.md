@@ -26,7 +26,8 @@ The approved handoff is:
 
 ## Runtime
 
-- Local sidecar: `http://127.0.0.1:5176`
+- Local sidecar default: `http://127.0.0.1:5176`
+- This DJ workstation: `http://127.0.0.1:5276/?station=dj-mix` (explicit `MEDIA_STUDIO_PORT=5276`)
 - Development UI/API: `https://studio-dev.musicvideoshow.ai`
 - Development asset broker: `https://studio-assets-dev.musicvideoshow.ai`
 - Production hostname reserved, not deployed: `studio.musicvideoshow.ai`.
@@ -39,6 +40,7 @@ See:
 - [Media Studio 2.0 and MCP production architecture](docs/architecture/media-studio-2.0.md)
 - [API surface](docs/architecture/api-surface.md)
 - [Bumper product contract](docs/product/bumper-workflow-v1.md)
+- [Recorded DJ mix workflow and MCP contract](docs/product/dj-mix-workflow.md)
 - [Version 1 acceptance contract](docs/delivery/v1-acceptance-contract.md)
 - [Architecture decision](docs/decisions/ADR-001-media-studio-boundaries.md)
 - [Weekly broadcast runbook](docs/operations/weekly-broadcast-runbook.md)
@@ -96,7 +98,8 @@ distinct production database exists. See
 
 ## Local MCP production adapter
 
-`pnpm mcp` exposes the Studio control plane over MCP (35 registered tools). Set
+`pnpm mcp` exposes the Studio control plane over MCP. Use `tools/list` and `media_capabilities_get` from the running process
+to verify its exact tool inventory and source commit. Set
 `MEDIA_STUDIO_TENANT_REF` and configure `MEDIA_STUDIO_SOURCE_ROOTS_JSON` as a
 JSON array of absolute intake folders. With at least one intake root, the MCP
 binds the native compilation renderer; without one, rendering remains visibly
@@ -116,6 +119,14 @@ labels, and an optional transition choice for each boundary. It returns the
 immutable artifact digest and replays the same artifact for the same identity.
 Publication into RIC and Showrunner remains a separate authority-gated step;
 the Studio never writes their databases or object stores directly.
+
+The DJ Mix station (`Alt+0`) preserves a single continuous recording as its
+master clock. Its MCP tools cover measured audio features, reviewed cue timing,
+source-bound Story compilation, Comfy generation, clean-frame continuation,
+provenance, revision-fenced placement and verified export. Set
+`MEDIA_STUDIO_LIBRARY_URL` to the existing Solunaria local app to resolve exact
+track versions and original music context. Generation requires its own explicit
+cost authorization; importing or reviewing a recording does not spend credits.
 
 ## Desktop Application & Installation
 

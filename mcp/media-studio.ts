@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { basename, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import type {
 	ControlPlaneStore,
@@ -16,6 +16,46 @@ import {
 	createCompilationDraftService,
 	CompilationDraftError
 } from '../src/lib/server/compilation-drafts.ts';
+import { createDjMixDraftService, DjMixDraftError } from '../src/lib/server/dj-mix-drafts.ts';
+import {
+	compileDjMixDeliverables,
+	compileDjMixRenderPlan,
+	computeDjMixSplitSheet,
+	djMixDraftSchema,
+	DjMixSplitSheetError,
+	writeDjMixDeliverableSidecars,
+	type DjMixRenderPlan
+} from '../src/lib/dj-mix/index.ts';
+import { createDjMixImportService, DjMixImportError } from '../src/lib/server/dj-mix-import.ts';
+import {
+	createDjMixGenerationService,
+	type DjMixGenerationBridge,
+	type DjMixShotRequest
+} from '../src/lib/server/dj-mix-generation.ts';
+import { analyzeLocalAudio, readAudioAnalysis } from '../src/lib/server/audio-analysis/service.ts';
+import { analyzeLocalAudioDetail } from '../src/lib/server/audio-analysis/detail.ts';
+import {
+	createLibraryConnector,
+	LibraryConnectorError
+} from '../src/lib/server/library-connector.ts';
+import type { VisualRecipe } from '../src/lib/dj-mix/visual-recipe.ts';
+import {
+	createDjMixComfyProjectService,
+	type DjMixComfyRequest
+} from '../src/lib/server/dj-mix-comfy-project.ts';
+import { DjMixComfyError } from '../src/lib/server/dj-mix-comfy.ts';
+import {
+	createDjMixStoryService,
+	createDjMixStoryPlacementService,
+	type DjMixStoryPlaceRequest
+} from '../src/lib/server/dj-mix-story.ts';
+import {
+	createDjMixContinuityService,
+	type DjMixContinuityRequest
+} from '../src/lib/server/dj-mix-continuity.ts';
+import { DjMixProvenanceError } from '../src/lib/server/dj-mix-provenance.ts';
+
+import type { DjMixRenderArtifact } from './native-dj-mix-render.ts';
 import {
 	compilationDraftSchema,
 	finalReviewSchema,
@@ -58,10 +98,7 @@ import {
 	ClaimLanguageError,
 	type BroadcastReceiptInput
 } from '../src/lib/qc/broadcast-receipt.ts';
-import {
-	latestReviewEvent,
-	type ReviewQueueItem
-} from '../src/lib/review-queue/contracts.ts';
+import { latestReviewEvent, type ReviewQueueItem } from '../src/lib/review-queue/contracts.ts';
 
 export class MediaStudioMcpError extends Error {
 	constructor(
@@ -141,6 +178,21 @@ export interface MediaStudioMcpApplicationOptions {
 	now?: () => string;
 	renderPort?: MediaCompilationRenderPort;
 	publishPort?: MediaMasterPublishPort;
+	djMixRenderPort?: (
+		plan: DjMixRenderPlan,
+		options: {
+			artifactRoot: string;
+			sourceRoots: readonly string[];
+			fontFile?: string;
+			timeoutMs?: number;
+			durationLimitSeconds?: number;
+		}
+	) => Promise<DjMixRenderArtifact>;
+	djMixGenerationBridge?: DjMixGenerationBridge;
+	djMixComfyProjectService?: ReturnType<typeof createDjMixComfyProjectService>;
+	libraryConnector?: ReturnType<typeof createLibraryConnector>;
+	environment?: Record<string, unknown>;
+	settingsRoot?: string;
 	artifactRoot?: string;
 	sourceRoots?: readonly string[];
 	// Content source seam. Production resolves content from the registry; the
@@ -406,6 +458,120 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			throw error;
 		}
 	}
+	let djMixDrafts: ReturnType<typeof createDjMixDraftService> | undefined;
+	function djMixDraftService() {
+		djMixDrafts ??= createDjMixDraftService(options.store, tenantRef, options.sourceRoots ?? []);
+		return djMixDrafts;
+	}
+	async function djMixOperation<T>(operation: () => T | Promise<T>): Promise<T> {
+		try {
+			return await operation();
+		} catch (error) {
+			if (
+				error instanceof DjMixDraftError ||
+				error instanceof DjMixSplitSheetError ||
+				error instanceof DjMixImportError ||
+				error instanceof LibraryConnectorError ||
+				error instanceof DjMixComfyError ||
+				error instanceof DjMixProvenanceError
+			)
+				throw new MediaStudioMcpError(error.code, error.message, false);
+			// Audio services classify custody, cache and decoder failures in their message.
+			// Preserve that class through MCP instead of hiding it as internal_error.
+			const audioCode =
+				error instanceof Error
+					? /^(audio_(?:analysis|detail)_[a-z_]+)(?::|$)/.exec(error.message)?.[1]
+					: undefined;
+			if (audioCode && error instanceof Error)
+				throw new MediaStudioMcpError(audioCode, error.message, false);
+			throw error;
+		}
+	}
+
+	function requireDjMixArtifactRoot() {
+		if (!options.artifactRoot)
+			throw new MediaStudioMcpError(
+				'dj_mix_artifact_root_unbound',
+				'Configure the local artifact root before importing or analyzing media'
+			);
+		return options.artifactRoot;
+	}
+	const mediaEnvironment = options.environment ?? process.env;
+	const djMixMediaTools = {
+		ffmpegPath:
+			typeof mediaEnvironment.MEDIA_STUDIO_FFMPEG_PATH === 'string'
+				? mediaEnvironment.MEDIA_STUDIO_FFMPEG_PATH
+				: undefined,
+		ffprobePath:
+			typeof mediaEnvironment.MEDIA_STUDIO_FFPROBE_PATH === 'string'
+				? mediaEnvironment.MEDIA_STUDIO_FFPROBE_PATH
+				: undefined
+	};
+	let djMixImports: ReturnType<typeof createDjMixImportService> | undefined;
+	function djMixImportService() {
+		djMixImports ??= createDjMixImportService({
+			store: options.store,
+			tenantRef,
+			artifactRoot: requireDjMixArtifactRoot(),
+			sourceRoots: options.sourceRoots ?? [],
+			...djMixMediaTools
+		});
+		return djMixImports;
+	}
+	function djMixGenerationService() {
+		return createDjMixGenerationService({
+			store: options.store,
+			tenantRef,
+			sourceRoots: options.sourceRoots ?? [],
+			verifyAsset: (id) => djMixImportService().verifyAsset(id),
+			bridge: options.djMixGenerationBridge
+		});
+	}
+	let comfyProject: ReturnType<typeof createDjMixComfyProjectService> | undefined =
+		options.djMixComfyProjectService;
+	function comfyProjectService() {
+		comfyProject ??= createDjMixComfyProjectService({
+			store: options.store,
+			tenantRef,
+			sourceRoots: options.sourceRoots ?? [],
+			artifactRoot: requireDjMixArtifactRoot(),
+			settingsRoot:
+				options.settingsRoot ?? join(process.cwd(), '.media-studio', 'provider-settings'),
+			environment: options.environment ?? process.env,
+			verifyAsset: (id) => djMixImportService().verifyAsset(id),
+			importAsset: (source) => djMixImportService().importAsset(source),
+			recordGenerationProvenance: (input) => djMixImportService().recordGenerationProvenance(input),
+			getProvenance: (id) => djMixImportService().getProvenance(id)
+		});
+		return comfyProject;
+	}
+	let libraryConnector = options.libraryConnector;
+	function libraryService() {
+		libraryConnector ??= createLibraryConnector({
+			environment: options.environment ?? process.env
+		});
+		return libraryConnector;
+	}
+	function boundDjMix(
+		input: { projectId: string; expectedRevision?: number; expectedSha256?: string },
+		requireFence = false
+	) {
+		const saved = djMixDraftService().get(input.projectId);
+		if (requireFence && (!Number.isSafeInteger(input.expectedRevision) || !input.expectedSha256))
+			throw new MediaStudioMcpError(
+				'dj_mix_render_revision_required',
+				'Read the saved draft and provide its exact revision and sha256 before rendering'
+			);
+		if (
+			(input.expectedRevision !== undefined && input.expectedRevision !== saved.record.revision) ||
+			(input.expectedSha256 !== undefined && input.expectedSha256 !== saved.record.sha256)
+		)
+			throw new MediaStudioMcpError(
+				'expected_project_revision_mismatch',
+				'The draft changed. Read and review the current revision before continuing'
+			);
+		return saved;
+	}
 	const computeBoundSplitSheet = (
 		segments: Parameters<typeof computeCompilationSplitSheet>[0],
 		settings: Omit<Parameters<typeof computeCompilationSplitSheet>[1], 'showrunnerIdentity'>
@@ -476,11 +642,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			const hasVideoToolbox =
 				probe.status === 0 && /\bh264_videotoolbox\b/u.test(probe.stdout ?? '');
 			encoderProbe =
-				process.platform === 'darwin'
-					? hasVideoToolbox
-						? 'videotoolbox'
-						: 'unknown'
-					: 'software';
+				process.platform === 'darwin' ? (hasVideoToolbox ? 'videotoolbox' : 'unknown') : 'software';
 		} catch {
 			encoderProbe = 'unknown';
 		}
@@ -501,7 +663,10 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 		}) {
 			const parsed = compilationDraftSchema.safeParse(input.draft);
 			if (!parsed.success) {
-				throw new MediaStudioMcpError('invalid_request', `Draft is invalid: ${parsed.error.message}`);
+				throw new MediaStudioMcpError(
+					'invalid_request',
+					`Draft is invalid: ${parsed.error.message}`
+				);
 			}
 			return draftOperation(() => drafts.save({ ...input, draft: parsed.data }));
 		},
@@ -572,10 +737,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			// The export uses the review the draft persisted. A caller-supplied
 			// review is only a consistency check: it must parse and equal the
 			// stored one, exactly as the HTTP export requires.
-			const resolution = resolvePersistedFinalReview(
-				current.draft.finalReview,
-				input.finalReview
-			);
+			const resolution = resolvePersistedFinalReview(current.draft.finalReview, input.finalReview);
 			if (!resolution.ok) {
 				throw new MediaStudioMcpError(resolution.code, resolution.message);
 			}
@@ -602,11 +764,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				const expected = typeof rawSha === 'string' ? rawSha : undefined;
 				await assertSourceDigest(audio.filePath, expected, audio.id);
 			}
-			const compilationId = deriveCompilationId(
-				input.projectId,
-				current.record.sha256,
-				review
-			);
+			const compilationId = deriveCompilationId(input.projectId, current.record.sha256, review);
 			const plan = buildFinalPlan(current.draft, review, compilationId, input.projectId);
 			// The renderer interpolates plan fields into an ffmpeg filtergraph, so
 			// the built plan is parsed through the same schema `/render` uses
@@ -729,6 +887,300 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				}
 			};
 		},
+
+		async mediaLibraryList(input: { query?: string; trackId?: string; versionId?: string } = {}) {
+			return djMixOperation(() => libraryService().list(input));
+		},
+		async mediaLibraryVisualRecipeSave(input: {
+			trackId: string;
+			expectedRevision: number;
+			recipe: VisualRecipe | null;
+		}) {
+			return djMixOperation(() => libraryService().saveRecipe(input));
+		},
+		async mediaDjMixComfyCapabilities() {
+			return djMixOperation(() => comfyProjectService().capabilities());
+		},
+		async mediaDjMixStoryCompile(input: { projectId: string; expectedRevision: number }) {
+			return djMixOperation(() => ({
+				compiled: createDjMixStoryService({
+					store: options.store,
+					tenantRef,
+					sourceRoots: options.sourceRoots ?? []
+				}).compile(input)
+			}));
+		},
+		async mediaDjMixStoryPlace(input: DjMixStoryPlaceRequest) {
+			return djMixOperation(() =>
+				createDjMixStoryPlacementService({
+					store: options.store,
+					tenantRef,
+					sourceRoots: options.sourceRoots ?? [],
+					imports: djMixImportService(),
+					listJobs: comfyProjectService().list
+				}).place(input)
+			);
+		},
+		async mediaDjMixContinuityExtract(input: DjMixContinuityRequest) {
+			return djMixOperation(() =>
+				createDjMixContinuityService({
+					verifyAsset: (id) => djMixImportService().verifyAsset(id),
+					importAsset: (source) => djMixImportService().importAsset(source),
+					recordFrameExtractionProvenance: (value) =>
+						djMixImportService().recordFrameExtractionProvenance(value),
+					sourceRoots: options.sourceRoots ?? [],
+					artifactRoot: requireDjMixArtifactRoot(),
+					...djMixMediaTools
+				}).extract(input)
+			);
+		},
+		async mediaDjMixProvenanceGet(input: { id: string }) {
+			return djMixOperation(() => djMixImportService().getProvenance(input.id));
+		},
+		async mediaDjMixComfyCompile(input: DjMixComfyRequest) {
+			return djMixOperation(async () => ({ compiled: await comfyProjectService().compile(input) }));
+		},
+		async mediaDjMixComfySubmit(
+			input: DjMixComfyRequest & {
+				operationId: string;
+				compiledDigest: string;
+				acceptUnquotedCost: true;
+			}
+		) {
+			return djMixOperation(async () => ({ job: await comfyProjectService().submit(input) }));
+		},
+		async mediaDjMixComfyJobs(input: { projectId: string }) {
+			return djMixOperation(async () => ({ jobs: await comfyProjectService().list(input) }));
+		},
+		async mediaDjMixComfyPoll(input: { projectId: string; jobId: string }) {
+			return djMixOperation(async () => ({ job: await comfyProjectService().poll(input) }));
+		},
+		async mediaDjMixComfyCancel(input: { projectId: string; jobId: string }) {
+			return djMixOperation(async () => ({ job: await comfyProjectService().cancel(input) }));
+		},
+		async mediaDjMixAudioImport(input: {
+			projectId: string;
+			title: string;
+			artist: string;
+			sourcePath: string;
+		}) {
+			return djMixOperation(() =>
+				djMixImportService().importAudio({
+					...input,
+					expectedRevision: 0,
+					source: { sourcePath: input.sourcePath }
+				})
+			);
+		},
+		async mediaDjMixAssetImport(input: { sourcePath: string }) {
+			return djMixOperation(async () => ({ asset: await djMixImportService().importAsset(input) }));
+		},
+		async mediaDjMixAssetList() {
+			return djMixOperation(async () => ({ assets: await djMixImportService().listAssets() }));
+		},
+		async mediaDjMixAudioAnalyze(input: { projectId: string; expectedRevision: number }) {
+			return djMixOperation(async () => {
+				const { draft, record } = boundDjMix(input);
+				if (draft.audio.sources.length !== 1)
+					throw new MediaStudioMcpError(
+						'audio_analysis_continuous_mix_required',
+						'Analyze one continuous DJ recording'
+					);
+				const source = draft.audio.sources[0];
+				const analysis = await analyzeLocalAudio({
+					sourcePath: source.filePath,
+					sourceSha256: source.sha256,
+					sourceRoots: options.sourceRoots ?? [],
+					ffmpegPath: djMixMediaTools.ffmpegPath,
+					artifactRoot: requireDjMixArtifactRoot()
+				});
+				return { record, analysis };
+			});
+		},
+		async mediaDjMixAudioAnalysisGet(input: { projectId: string; analysisId: string }) {
+			return djMixOperation(() => {
+				const { draft } = boundDjMix(input);
+				const analysis = readAudioAnalysis(requireDjMixArtifactRoot(), input.analysisId);
+				if (!draft.audio.sources.some((source) => source.sha256 === analysis.sourceSha256))
+					throw new MediaStudioMcpError(
+						'audio_analysis_project_mismatch',
+						'Analysis does not belong to this recording'
+					);
+				return { analysis };
+			});
+		},
+		async mediaDjMixAudioDetail(input: {
+			projectId: string;
+			startSeconds: number;
+			endSeconds: number;
+		}) {
+			return djMixOperation(async () => {
+				const { draft } = boundDjMix(input);
+				if (draft.audio.sources.length !== 1 || draft.audio.sources[0].startOffsetSeconds !== 0)
+					throw new MediaStudioMcpError(
+						'audio_detail_single_master_required',
+						'Detail requires one continuous recorded master starting at zero'
+					);
+				const source = draft.audio.sources[0];
+				if (
+					!Number.isFinite(input.startSeconds) ||
+					!Number.isFinite(input.endSeconds) ||
+					input.startSeconds < 0 ||
+					input.endSeconds <= input.startSeconds ||
+					input.endSeconds > source.durationSeconds ||
+					input.endSeconds - input.startSeconds > 120
+				)
+					throw new MediaStudioMcpError(
+						'audio_detail_range_invalid',
+						'Choose a range within the recording of up to 120 seconds'
+					);
+				const detail = await analyzeLocalAudioDetail({
+					sourcePath: source.filePath,
+					sourceSha256: source.sha256,
+					sourceRoots: options.sourceRoots ?? [],
+					ffmpegPath: djMixMediaTools.ffmpegPath,
+					artifactRoot: requireDjMixArtifactRoot(),
+					startSeconds: input.startSeconds,
+					endSeconds: input.endSeconds
+				});
+				return { detail };
+			});
+		},
+		async mediaDjMixGenerationCapabilities() {
+			return djMixOperation(() => djMixGenerationService().capabilities());
+		},
+		async mediaDjMixGenerationQuote(input: DjMixShotRequest) {
+			return djMixOperation(async () => ({ quote: await djMixGenerationService().quote(input) }));
+		},
+		async mediaDjMixGenerationSubmit(input: DjMixShotRequest) {
+			return djMixOperation(async () => ({ job: await djMixGenerationService().submit(input) }));
+		},
+		async mediaDjMixGenerationGet(input: { projectId: string; jobId: string }) {
+			return djMixOperation(async () => ({ job: await djMixGenerationService().get(input) }));
+		},
+		async mediaDjMixDraftList() {
+			return djMixOperation(() => ({ drafts: djMixDraftService().list() }));
+		},
+		async mediaDjMixDraftGet(input: { projectId: string }) {
+			return djMixOperation(() => djMixDraftService().get(input.projectId));
+		},
+		async mediaDjMixDraftSave(input: {
+			projectId: string;
+			expectedRevision: number;
+			draft: unknown;
+		}) {
+			return djMixOperation(() => djMixDraftService().save(input));
+		},
+		async mediaDjMixCompile(input: {
+			projectId: string;
+			expectedRevision?: number;
+			expectedSha256?: string;
+			mixId?: string;
+			showrunnerFeePercent?: number;
+		}) {
+			return djMixOperation(() => {
+				const { draft, record } = boundDjMix(input);
+				const bundle = compileDjMixDeliverables(draft, {
+					...(input.showrunnerFeePercent === undefined
+						? {}
+						: { showrunnerFeePercent: input.showrunnerFeePercent })
+				});
+				const plan = compileDjMixRenderPlan(draft, {
+					...(input.mixId === undefined ? {} : { mixId: input.mixId }),
+					sourceRevision: record
+				});
+				return {
+					draft,
+					record,
+					splitSheet: bundle.splitSheet,
+					branding: bundle.branding,
+					tracklist: bundle.tracklist,
+					youtubeDescription: bundle.youtubeDescription,
+					plan
+				};
+			});
+		},
+		async mediaDjMixSplitSheet(input: { projectId: string; showrunnerFeePercent?: number }) {
+			return djMixOperation(() => {
+				const { draft } = djMixDraftService().get(input.projectId);
+				const splitSheet = computeDjMixSplitSheet(
+					draft,
+					input.showrunnerFeePercent === undefined
+						? {}
+						: { showrunnerFeePercent: input.showrunnerFeePercent }
+				);
+				return { splitSheet };
+			});
+		},
+		async mediaDjMixRender(input: {
+			projectId: string;
+			expectedRevision?: number;
+			expectedSha256?: string;
+			mixId?: string;
+			showrunnerFeePercent?: number;
+			durationLimitSeconds?: number;
+			encoder?: 'mac-hardware-h264' | 'software-h264';
+			videoBitrate?: string;
+		}) {
+			return djMixOperation(async () => {
+				const renderPort = options.djMixRenderPort;
+				const artifactRoot = options.artifactRoot;
+				const sourceRoots = options.sourceRoots ?? [];
+				if (!renderPort || !artifactRoot || sourceRoots.length === 0) {
+					throw new MediaStudioMcpError(
+						'dj_mix_render_port_unbound',
+						'The DJ mix render port is not bound: bind djMixRenderPort, artifactRoot and at least one source root before rendering',
+						false
+					);
+				}
+				const { draft, record } = boundDjMix(input, true);
+				const renderDraft =
+					input.encoder === undefined && input.videoBitrate === undefined
+						? draft
+						: djMixDraftSchema.parse({
+								...draft,
+								output: {
+									...draft.output,
+									...(input.encoder === undefined ? {} : { encoder: input.encoder }),
+									...(input.videoBitrate === undefined ? {} : { videoBitrate: input.videoBitrate })
+								}
+							});
+				const bundle = compileDjMixDeliverables(renderDraft, {
+					...(input.showrunnerFeePercent === undefined
+						? {}
+						: { showrunnerFeePercent: input.showrunnerFeePercent })
+				});
+				const plan = compileDjMixRenderPlan(renderDraft, {
+					...(input.mixId === undefined ? {} : { mixId: input.mixId }),
+					sourceRevision: record
+				});
+				const artifact = await renderPort(plan, {
+					artifactRoot,
+					sourceRoots,
+					fontFile:
+						process.env.MEDIA_STUDIO_COMPILATION_FONT_FILE ??
+						resolve(process.cwd(), 'static/fonts/inter-700-normal.ttf'),
+					timeoutMs: 3_600_000,
+					durationLimitSeconds: input.durationLimitSeconds
+				});
+				if (!artifact.outputPath?.trim() || !artifact.sha256?.trim() || artifact.byteLength <= 0) {
+					throw new MediaStudioMcpError(
+						'dj_mix_render_artifact_missing',
+						'The DJ mix render port returned no artifact path or digest; a render is never reported complete without one',
+						false
+					);
+				}
+				const sidecars = writeDjMixDeliverableSidecars(bundle, dirname(artifact.outputPath));
+				return {
+					artifact,
+					sidecars,
+					splitSheet: bundle.splitSheet,
+					branding: bundle.branding,
+					tracklist: bundle.tracklist,
+					youtubeDescription: bundle.youtubeDescription
+				};
+			});
+		},
 		mediaCapabilitiesGet() {
 			return {
 				service: 'showrunner-media-studio',
@@ -753,6 +1205,49 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					media_branding_job_status: 'available',
 					media_branding_job_list: 'available',
 					media_health_get: 'available',
+					media_library_list: 'available',
+					media_library_visual_recipe_save: 'available',
+					media_dj_mix_comfy_capabilities:
+						options.artifactRoot || options.djMixComfyProjectService ? 'available' : 'locked',
+					media_dj_mix_comfy_compile:
+						options.artifactRoot || options.djMixComfyProjectService ? 'available' : 'locked',
+					media_dj_mix_comfy_submit:
+						options.artifactRoot || options.djMixComfyProjectService
+							? 'runtime-readiness-required'
+							: 'locked',
+					media_dj_mix_comfy_jobs:
+						options.artifactRoot || options.djMixComfyProjectService ? 'available' : 'locked',
+					media_dj_mix_comfy_poll:
+						options.artifactRoot || options.djMixComfyProjectService ? 'available' : 'locked',
+					media_dj_mix_comfy_cancel:
+						options.artifactRoot || options.djMixComfyProjectService
+							? 'runtime-readiness-required'
+							: 'locked',
+					media_dj_mix_audio_import: options.artifactRoot ? 'available' : 'locked',
+					media_dj_mix_asset_import: options.artifactRoot ? 'available' : 'locked',
+					media_dj_mix_asset_list: options.artifactRoot ? 'available' : 'locked',
+					media_dj_mix_audio_analyze: options.artifactRoot ? 'available' : 'locked',
+					media_dj_mix_audio_analysis_get: options.artifactRoot ? 'available' : 'locked',
+					media_dj_mix_audio_detail: options.artifactRoot ? 'available' : 'locked',
+					media_dj_mix_story_compile: 'available',
+					media_dj_mix_story_place: options.artifactRoot ? 'available' : 'locked',
+					media_dj_mix_continuity_extract: options.artifactRoot ? 'available' : 'locked',
+					media_dj_mix_provenance_get: options.artifactRoot ? 'available' : 'locked',
+					media_dj_mix_generation_capabilities: 'available',
+					media_dj_mix_generation_quote: options.djMixGenerationBridge ? 'available' : 'locked',
+					media_dj_mix_generation_submit: options.djMixGenerationBridge ? 'available' : 'locked',
+					media_dj_mix_generation_get: options.djMixGenerationBridge ? 'available' : 'locked',
+					media_dj_mix_draft_list: 'available',
+					media_dj_mix_draft_get: 'available',
+					media_dj_mix_draft_save: 'available',
+					media_dj_mix_compile: 'available',
+					media_dj_mix_split_sheet: 'available',
+					media_dj_mix_render:
+						options.djMixRenderPort &&
+						options.artifactRoot &&
+						(options.sourceRoots?.length ?? 0) > 0
+							? 'available'
+							: 'locked',
 					media_project_create: 'available',
 					media_job_status: 'available',
 					media_outbox_list: 'available',
@@ -853,8 +1348,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 		},
 
 		mediaOutboxList(input: { aggregateId?: string; limit?: number }) {
-			const limit =
-				input.limit === undefined ? undefined : Math.min(Math.max(input.limit, 1), 250);
+			const limit = input.limit === undefined ? undefined : Math.min(Math.max(input.limit, 1), 250);
 			return {
 				entries: options.store.listOutbox({
 					...(input.aggregateId ? { aggregateId: input.aggregateId } : {}),
@@ -881,10 +1375,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 			reason?: string;
 		}) {
 			if (input.action !== 'acknowledge' && !input.reason?.trim()) {
-				throw new MediaStudioMcpError(
-					'invalid_request',
-					`${input.action} requires a reason`
-				);
+				throw new MediaStudioMcpError('invalid_request', `${input.action} requires a reason`);
 			}
 			try {
 				const entry =

@@ -4,10 +4,21 @@
  * This is deliberately pure: the supervised sidecar resolves/probes assets and
  * capabilities, then executes the returned argument vector without a shell.
  */
-import type { FinishingOverlay, OverlayKeyframe } from '../../finishing/contracts.ts';
+import type { BarOverlay, FinishingOverlay, OverlayKeyframe } from '../../finishing/contracts.ts';
 import type { FinishingRenderPlan } from '../../finishing/render-plan.ts';
 
-type ResolvedFinishingOverlay = FinishingRenderPlan['overlays'][number];
+type StagedOverlay = FinishingOverlay & { endSeconds?: number };
+
+export interface OverlayStageRuntime {
+	logoFiles?: Record<string, string>;
+	fontFiles?: Record<string, string>;
+	frameWidth?: number;
+}
+
+export interface CompiledOverlayStages {
+	filters: string[];
+	outLabel: string;
+}
 
 export interface LoudnessMeasurement {
 	input_i: number;
@@ -119,11 +130,18 @@ function position(
 	return `(${frame}-${item})/2`;
 }
 
-function enabled(overlay: ResolvedFinishingOverlay): string {
-	return `:enable=between(t\\,${fmt(overlay.timing.startSeconds)}\\,${fmt(overlay.endSeconds)})`;
+function enabled(overlay: StagedOverlay): string {
+	return `:enable=between(t\\,${fmt(overlay.timing.startSeconds)}\\,${fmt(overlayEndSeconds(overlay))})`;
 }
 
-function textAlpha(overlay: ResolvedFinishingOverlay): string {
+function overlayEndSeconds(overlay: StagedOverlay): number {
+	const end = overlay.endSeconds ?? overlay.timing.endSeconds;
+	if (end === undefined) throw new Error('finishing_overlay_end_required');
+	return end;
+}
+
+function textAlpha(overlay: StagedOverlay): string {
+	const endSeconds = overlayEndSeconds(overlay);
 	const transitions: string[] = [];
 	if (overlay.timing.fadeInSeconds > 0) {
 		transitions.push(
@@ -132,7 +150,7 @@ function textAlpha(overlay: ResolvedFinishingOverlay): string {
 	}
 	if (overlay.timing.fadeOutSeconds > 0) {
 		transitions.push(
-			`if(gt(t\\,${fmt(overlay.endSeconds - overlay.timing.fadeOutSeconds)})\\,(${fmt(overlay.endSeconds)}-t)/${fmt(overlay.timing.fadeOutSeconds)}\\,1)`
+			`if(gt(t\\,${fmt(endSeconds - overlay.timing.fadeOutSeconds)})\\,(${fmt(endSeconds)}-t)/${fmt(overlay.timing.fadeOutSeconds)}\\,1)`
 		);
 	}
 	const transition =
@@ -141,14 +159,15 @@ function textAlpha(overlay: ResolvedFinishingOverlay): string {
 	return `:alpha='${overlay.opacity === 1 ? transition : `${fmt(overlay.opacity)}*(${transition})`}'`;
 }
 
-function textPanel(overlay: ResolvedFinishingOverlay): string {
+function textPanel(overlay: StagedOverlay): string {
 	if (overlay.kind !== 'text') return '';
 	if (overlay.stylePreset === 'black-panel') return ':box=1:boxcolor=black@0.78:boxborderw=18';
 	if (overlay.stylePreset === 'lower-edge') return ':box=1:boxcolor=black@0.52:boxborderw=8';
 	return '';
 }
 
-function logoFade(overlay: ResolvedFinishingOverlay): string {
+function logoFade(overlay: StagedOverlay): string {
+	const endSeconds = overlayEndSeconds(overlay);
 	const filters: string[] = [];
 	if (overlay.timing.fadeInSeconds > 0)
 		filters.push(
@@ -156,9 +175,87 @@ function logoFade(overlay: ResolvedFinishingOverlay): string {
 		);
 	if (overlay.timing.fadeOutSeconds > 0)
 		filters.push(
-			`fade=t=out:st=${fmt(overlay.endSeconds - overlay.timing.fadeOutSeconds)}:d=${fmt(overlay.timing.fadeOutSeconds)}:alpha=1`
+			`fade=t=out:st=${fmt(endSeconds - overlay.timing.fadeOutSeconds)}:d=${fmt(overlay.timing.fadeOutSeconds)}:alpha=1`
 		);
 	return filters.length ? `,${filters.join(',')}` : '';
+}
+
+function barPosition(
+	overlay: BarOverlay,
+	axis: 'x' | 'y',
+	frame: 'iw' | 'ih',
+	size: 'w' | 'h'
+): string {
+	const explicit = overlay[axis];
+	if (explicit !== undefined) return `${fmt(explicit)}*${frame}`;
+	const margin = `${fmt(overlay.margin)}*${frame}`;
+	if (axis === 'x') {
+		if (overlay.anchor.includes('left')) return margin;
+		if (overlay.anchor.includes('right')) return `${frame}-${size}-${margin}`;
+	} else {
+		if (overlay.anchor.includes('top')) return margin;
+		if (overlay.anchor.includes('bottom')) return `${frame}-${size}-${margin}`;
+	}
+	return `(${frame}-${size})/2`;
+}
+
+function barStage(overlay: BarOverlay, previous: string, output: string): string {
+	const endSeconds = overlayEndSeconds(overlay);
+	return (
+		`[${previous}]drawbox=x=${barPosition(overlay, 'x', 'iw', 'w')}:` +
+		`y=${barPosition(overlay, 'y', 'ih', 'h')}:w=${fmt(overlay.width)}:h=${fmt(overlay.height)}:` +
+		`color=${normalizedColor(overlay.color)}@${fmt(overlay.opacity)}:t=fill:` +
+		`enable='between(t,${fmt(overlay.timing.startSeconds)},${fmt(endSeconds)})'[${output}]`
+	);
+}
+
+export function compileOverlayStages(
+	overlays: readonly FinishingOverlay[],
+	runtime: OverlayStageRuntime,
+	inputLabel: string
+): CompiledOverlayStages {
+	if (!inputLabel.trim()) throw new Error('finishing_overlay_input_label_required');
+	const filters: string[] = [];
+	let previous = inputLabel;
+	let logoIndex = 0;
+	for (const [index, overlay] of overlays.entries()) {
+		const output = `layer${index}`;
+		if (overlay.kind === 'logo') {
+			const stream = logoIndex + 1;
+			logoIndex += 1;
+			if (runtime.frameWidth === undefined) throw new Error('finishing_logo_frame_width_required');
+			const targetWidth = Math.max(1, Math.round(runtime.frameWidth * overlay.width));
+			const rotation = overlay.rotationDegrees
+				? `,rotate=${fmt(overlay.rotationDegrees)}*PI/180:ow=rotw(iw):oh=roth(ih):c=none`
+				: '';
+			filters.push(
+				`[${stream}:v]loop=loop=-1:size=1:start=0,setpts=N/25/TB,scale=${targetWidth}:-2,` +
+					`format=rgba${rotation},colorchannelmixer=aa=${fmt(overlay.opacity)}${logoFade(overlay)}[logo${index}]`
+			);
+			filters.push(
+				`[${previous}][logo${index}]overlay=${position(overlay, 'x', 'W', 'w')}:` +
+					`${position(overlay, 'y', 'H', 'h')}:shortest=1${enabled(overlay)}[${output}]`
+			);
+		} else if (overlay.kind === 'bar') {
+			filters.push(barStage(overlay, previous, output));
+		} else {
+			if (overlay.rotationDegrees) throw new Error('finishing_text_rotation_unsupported');
+			const italicSuffix = overlay.italic ? ':italic' : '';
+			const fontKey = `${overlay.fontFamily}:${overlay.fontWeight}${italicSuffix}`;
+			const fontFile =
+				runtime.fontFiles?.[fontKey] ??
+				(overlay.italic ? undefined : runtime.fontFiles?.[overlay.fontFamily]);
+			if (!fontFile) throw new Error(`finishing_font_asset_missing:${fontKey}`);
+			filters.push(
+				`[${previous}]drawtext=fontfile=${escapeFilterPath(fontFile)}:` +
+					`text=${escapeDrawtext(overlay.content)}:fontsize=${fmt(overlay.fontSizePixels)}:` +
+					`fontcolor=${normalizedColor(overlay.color)}${textPanel(overlay)}:x=${position(overlay, 'x', 'w', 'tw')}:` +
+					`y=${position(overlay, 'y', 'h', 'th')}${textAlpha(overlay)}${enabled(overlay)}[${output}]`
+			);
+		}
+		previous = output;
+	}
+	return { filters, outLabel: previous };
 }
 
 function assertDimensions(value: { width: number; height: number }): void {
@@ -223,42 +320,17 @@ export function compileNativeFinishingCommand(
 		previous = 'framed';
 	}
 
-	let logoIndex = 0;
-	for (const [index, overlay] of plan.overlays.entries()) {
-		const output = `layer${index}`;
-		if (overlay.kind === 'logo') {
-			const stream = logoIndex + 1;
-			logoIndex += 1;
-			const frameWidth = plan.frame.width ?? runtime.mainDimensions.width;
-			const targetWidth = Math.max(1, Math.round(frameWidth * overlay.width));
-			const rotation = overlay.rotationDegrees
-				? `,rotate=${fmt(overlay.rotationDegrees)}*PI/180:ow=rotw(iw):oh=roth(ih):c=none`
-				: '';
-			stages.push(
-				`[${stream}:v]loop=loop=-1:size=1:start=0,setpts=N/25/TB,scale=${targetWidth}:-2,` +
-					`format=rgba${rotation},colorchannelmixer=aa=${fmt(overlay.opacity)}${logoFade(overlay)}[logo${index}]`
-			);
-			stages.push(
-				`[${previous}][logo${index}]overlay=${position(overlay, 'x', 'W', 'w')}:` +
-					`${position(overlay, 'y', 'H', 'h')}:shortest=1${enabled(overlay)}[${output}]`
-			);
-		} else {
-			if (overlay.rotationDegrees) throw new Error('finishing_text_rotation_unsupported');
-			const italicSuffix = overlay.italic ? ':italic' : '';
-			const fontKey = `${overlay.fontFamily}:${overlay.fontWeight}${italicSuffix}`;
-			const fontFile =
-				runtime.fontFiles?.[fontKey] ??
-				(overlay.italic ? undefined : runtime.fontFiles?.[overlay.fontFamily]);
-			if (!fontFile) throw new Error(`finishing_font_asset_missing:${fontKey}`);
-			stages.push(
-				`[${previous}]drawtext=fontfile=${escapeFilterPath(fontFile)}:` +
-					`text=${escapeDrawtext(overlay.content)}:fontsize=${fmt(overlay.fontSizePixels)}:` +
-					`fontcolor=${normalizedColor(overlay.color)}${textPanel(overlay)}:x=${position(overlay, 'x', 'w', 'tw')}:` +
-					`y=${position(overlay, 'y', 'h', 'th')}${textAlpha(overlay)}${enabled(overlay)}[${output}]`
-			);
-		}
-		previous = output;
-	}
+	const overlayStages = compileOverlayStages(
+		plan.overlays,
+		{
+			logoFiles: runtime.logoFiles,
+			fontFiles: runtime.fontFiles,
+			frameWidth: plan.frame.width ?? runtime.mainDimensions.width
+		},
+		previous
+	);
+	stages.push(...overlayStages.filters);
+	previous = overlayStages.outLabel;
 
 	if (plan.captions.enabled) {
 		const fontDirectory = runtime.captionsFontsDirectory

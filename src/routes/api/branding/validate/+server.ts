@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { env } from '$env/dynamic/private';
+import * as env from '$app/env/private';
 import { json } from '@sveltejs/kit';
 import { z } from 'zod';
 import type { RequestHandler } from './$types';

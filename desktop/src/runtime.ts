@@ -9,6 +9,7 @@
 // Nothing here invents a studio: it either finds the shipped runtime or reports
 // `bundled_runtime_absent` and the launchpad keeps its honest "waiting" face.
 import { dirname, join } from "node:path";
+import { probeHttpOrigin } from "./attach.ts";
 
 export const BUNDLED_STUDIO_PORT = 5191;
 const RUNTIME_DIR_NAME = "StudioRuntime";
@@ -57,18 +58,6 @@ export interface BundledRuntimeHandle {
 	stop(): void;
 }
 
-async function probe(origin: string, timeoutMs = 1000): Promise<boolean> {
-	try {
-		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), timeoutMs);
-		const res = await fetch(`${origin}/api/health`, { signal: controller.signal });
-		clearTimeout(timer);
-		return res.ok;
-	} catch {
-		return false;
-	}
-}
-
 /**
  * Start the shipped runtime and wait for its health endpoint. Returns null when
  * there is no runtime in the bundle or it fails to become healthy — the caller
@@ -79,7 +68,7 @@ export async function startBundledStudio(
 	timeoutMs = 45_000
 ): Promise<BundledRuntimeHandle | null> {
 	const origin = `http://127.0.0.1:${plan.port}`;
-	if (await probe(origin)) {
+	if (await probeHttpOrigin(origin, 1000)) {
 		// Something already answers on the runtime port; attach to it, never spawn
 		// a second server on the same port.
 		return { origin, stop: () => {} };
@@ -121,7 +110,7 @@ export async function startBundledStudio(
 
 	const started = Date.now();
 	while (Date.now() - started < timeoutMs) {
-		if (await probe(origin)) {
+		if (await probeHttpOrigin(origin, 1000)) {
 			return {
 				origin,
 				stop() {

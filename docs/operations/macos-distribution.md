@@ -44,13 +44,34 @@ Artifacts land in `desktop/dist/` (gitignored):
   `signed`/`notarized`/`stapled`/`distributable` booleans plus the refusal and
   remedy when a leg was skipped
 
+## Local development installation
+
+`pnpm run desktop:install:mac` builds and stages the local bundle before replacing
+its installed name. It refuses replacement while an executable inside that exact
+bundle is running. Close it normally, then rerun installation. The new bundle is
+prepared on the destination volume; rename replacement preserves the prior bundle
+at the printed `.backup-…` path and restores it if the final rename fails. This is
+not a crash-atomic directory exchange; retain the backup until the new app works.
+
+The generated CLI's `--stop` and the uninstaller signal only reverified executable
+paths contained in the exact installed bundle. They do not match arbitrary
+`laufey_webview`, Deno or desktop command names. A process inventory failure or a
+stop timeout refuses the operation. Uninstall archives the stopped bundle at its
+printed `.uninstalled-…` path; explicit `--purge` still removes runtime caches/state.
+The launcher passes the installed source workspace through LaunchServices using
+`--env CUBICLE_WORKSPACE=…`; an explicit `MEDIA_STUDIO_ORIGIN` is forwarded with
+its own `--env`. Quoted argument arrays preserve paths and app arguments. This
+avoids treating Finder's working directory as the checkout or losing an explicit
+local Studio origin. Local installation does not establish Developer ID signing
+or notarization.
+
 ## The app carries its own Studio runtime
 
 A signed shell is useless on a Mac that has never run pnpm. The DMG therefore
 ships the Studio itself:
 
 - `scripts/desktop-runtime.mjs` builds the **adapter-node** shape
-  (`STUDIO_ADAPTER=node`, selected in `svelte.config.js`) with `ssr.noExternal`
+  (`STUDIO_ADAPTER=node`, selected in `studio.config.ts`) with `ssr.noExternal`
   so every JS dependency is bundled, then assembles
   `desktop/package/runtime/` = `build/` + `static/fonts` + a flat `node_modules`
   holding only the two native addons kept external (`sharp`, `better-sqlite3`,

@@ -1,0 +1,154 @@
+# Recorded DJ mix workflow
+
+The DJ mix station turns one completed continuous recording into a reviewed video
+and delivery sidecars. The recording is the master clock. The Studio owns local
+custody, saved drafts, measured audio features, Story compilation, generation
+requests, candidate placement, rendering and provenance. Music creation, Ardour
+mastering and DJ USB management remain separate upstream operations.
+
+## Source and runtime
+
+Open the DJ mix station at the running local app origin with
+`?station=dj-mix`. Check `media_capabilities_get` and the actual tool inventory
+before using MCP. The returned `sourceSha` identifies the immutable server
+source; installing a successor and refreshing the host connection are separate
+steps. A dirty checkout cannot be presented as an exact clean commit.
+
+Configure a process-bound tenant and explicit absolute intake roots using
+`MEDIA_STUDIO_TENANT_REF` and `MEDIA_STUDIO_SOURCE_ROOTS_JSON`. Keep existing
+media and provider settings in their managed locations. Missing roots, render
+ports, provider configuration or workflow requirements remain explicit failures.
+Credentials belong in protected server settings, never drafts or browser code.
+
+Import a finished recording with `media_dj_mix_audio_import`. Import creates a
+new project and hashes/probes the source. Draft edits cannot replace that audio
+custody. New imports and drafts without a normalization choice default to
+`audio.normalize: false`. The renderer applies loudness processing only for an
+explicit `true`; it retains an earlier saved `true` choice rather than changing
+an existing revision. Review that choice on older projects. Original recording
+bytes and native sample rate remain preserved in custody; the MP4 soundtrack is
+a separate 48 kHz stereo AAC delivery encode. Copying an actively written recorder
+file is not a verified complete recording.
+
+## Operator and MCP sequence
+
+1. Read the saved draft and exact revision. Import approved seed images/videos
+   into the media bin. Link actual library track/version records with
+   `media_library_list`; a metadata link does not identify a song in the mix.
+2. Retain original music prompts, lyrics and generation provenance separately
+   from visual recipes. Pin the version/hash, source revision and snapshot
+   digest. The played Ozone master and its original generation source can have
+   different hashes. Historical metadata can be available while its original
+   audio is unavailable; keep that warning.
+3. Measure the recording with `media_dj_mix_audio_analyze`, or request a bounded
+   window of at most 120 seconds with `media_dj_mix_audio_detail`. Detailed
+   windows have a 10 ms analysis hop. Waveform, energy bands and onsets support
+   listening review; they do not establish beats, downbeats, lyrics or sections.
+4. Confirm musical cues/tempo anchors against the recording. Save the Story
+   plan and source-bound track context using the current draft schema and
+   `expectedRevision`. Candidate annotations stay outside confirmed snapping.
+   Arrangement reviews apply only to their bound audio version.
+5. Call `media_dj_mix_story_compile` for immediate text/frame validation. Inspect
+   each beat's readiness, prompt, cue locks and export-frame rounding. A ready
+   beat does not establish full-recording coverage.
+6. Read `media_dj_mix_comfy_capabilities`. Compile the exact saved revision,
+   registered workflow/settings, admitted seed and Story digest with
+   `media_dj_mix_comfy_compile`. Endpoint bridges require a workflow that
+   supports an admitted ending seed. Review the compiled digest before compute.
+7. Submit an authorized request with a stable operation ID and explicit
+   acknowledgement of unquoted compute cost. Inspect project-owned jobs after
+   reconnect or an uncertain response; reuse the operation identity instead of
+   submitting a duplicate. Provider configuration or subscriptions alone do not
+   establish spending authority or zero cost.
+8. Review the completed locally admitted candidate. For continuation,
+   `media_dj_mix_continuity_extract` decodes a clean source frame and binds the
+   parent hash/frame/PTS. Inspect it before using it as the next seed.
+9. Place reviewed Story candidates with `media_dj_mix_story_place` against the
+   current revision. Placement verifies frozen script, context, source and range,
+   splices only that range and preserves retained source clocks. It uses a clip
+   once; a short clip does not automatically fill a long passage.
+10. Re-read the draft, then render using its exact `expectedRevision` and
+    `expectedSha256`. Use a bounded proof before the full film. Proof and full
+    requests have distinct effective render identities.
+
+The quoted image-to-video bridge is a separate generation route. Read
+`media_dj_mix_generation_capabilities`, request the exact shot quote, review the
+amount/settings, then submit the approved quote with the same operation ID.
+Its provider availability is independent from Comfy readiness.
+
+## Continuity, delivery and recovery
+
+First-image conditioning carries a still and narrative prompt. Registered
+first/last-frame conditioning supplies two endpoints; it does not guarantee
+pixel-exact endpoints, identity or motion continuity. Clean-frame relay carries
+one decoded still rather than a multi-frame latent history. Prompt travel is
+workflow-specific: current LTX adapters reject unsupported timed schedules.
+Long diffusion passages require reviewed continuations and editorial assembly.
+
+Generated media and extracted frames carry output-bound provenance references.
+Preserve references when retaining their source; clear them when replacing it.
+`media_dj_mix_provenance_get` verifies immutable records and admitted output
+bytes. Legacy media without recorded provenance remains usable legacy media.
+
+Exports retain `render-plan.json`, `generation-provenance.json`, the split sheet,
+branding, tracklist and YouTube description. Portable provenance preserves music
+context and hashes while redacting private paths and secrets. The renderer
+checks referenced provenance before fresh render or cache reuse. Audio, visual,
+font and station-bug inputs are hash checked before and after fresh rendering;
+changed resources refuse promotion. Output checks include both the container
+clock and the audio stream duration, so a film cannot pass merely because its
+picture continues after the soundtrack ends. Render identities include the
+verification generation to exclude older, less strictly checked cache entries.
+Declared royalty shares are required; missing shares are never inferred.
+
+MCP audio failures preserve the audio service's classification, including
+`audio_analysis_source_hash_mismatch`, `audio_detail_source_hash_mismatch` and
+invalid/integrity cache errors. Investigate changed source bytes or evidence
+before retrying. Re-importing, rewriting evidence or silently choosing another
+recording is not recovery of the original identity.
+
+Verify the actual output's duration, dimensions, frame rate, codecs, complete
+decode, source clocks and representative opening/joins/loud/closing passages.
+Compare decoded soundtrack alignment against the recording. Technical checks,
+creative listening/viewing acceptance and broadcast approval are distinct.
+Registry publication remains refused until its real roundtrip is bound.
+
+## Verification and current limits
+
+The 20 November 2026 REC003 continuity exercise produced two real LTX-2.5
+first/last-frame candidates and a 10-second 1080p export. Its corrected proof
+passed complete decode and five audio windows with zero measured sample lag;
+a hard-cut frame-loss defect and preview handoff race were fixed during that
+exercise. This demonstrates a bounded pipeline proof, not an hour-long film.
+
+A 21 November 2026 read-only host probe returned source
+`82c3bca8053e493b9373a12ad430a35e5f1b2909`, 48 tools and the Story,
+continuity, provenance and audio-detail interfaces. Comfy's configured cloud
+runtime was reachable and all three registered workflows passed node/model
+preflight. The general image-to-video bridge reported configured execution
+without an execution proof. Read current capabilities rather than reusing this
+snapshot as readiness authority.
+
+The integrated source exposes 64 tools: the DJ mix interfaces coexist with
+compilation final review/finalize, branding, health and durable outbox controls.
+An in-memory MCP inventory regression verifies exact agreement with the
+capability map. This source inventory does not mean an already-running 48-tool
+host process has installed the successor; verify its source SHA separately.
+
+Automatic song recognition, confirmed beat/downbeat/phrase detection, lyric
+alignment, stem separation and native multi-frame temporal extension are absent.
+Exact musical timing, long-form creative continuity and the full output remain
+review work. During a live DJ recording, audit with read-only probes and isolated
+fixtures; defer audio-device changes, playback, USB mutation and production
+generation until their intended production step.
+
+Relevant implementation checks include `mcp-dj-mix*.test.ts`,
+`dj-mix-story.test.ts`, `dj-mix-continuity.test.ts`,
+`dj-mix-provenance.test.ts` and the real FFmpeg render regressions. Tests use
+isolated fixtures; they do not approve source music or new provider spend.
+
+The isolated DJ browser regression opens a saved recording, changes its title,
+declines station navigation and verifies both retained edits and local recovery.
+It exposed a nonreactive mount flag that prevented recovery persistence; the
+mount flag is now reactive. All DJ API calls in this test are intercepted and
+mutation attempts refuse, so the operator library is untouched.

@@ -7,29 +7,26 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 echo "=== Showrunner Media Studio Desktop Uninstaller ==="
 
-# 1. Terminate running instances
-echo "--- Step 1/4: Terminating active application & sidecar instances ---"
-pkill -f "Showrunner-MediaStudio" 2>/dev/null || true
-pkill -f "laufey_webview" 2>/dev/null || true
-pkill -f "desktop/main.ts" 2>/dev/null || true
-
-# Stop sidecar if running from repository
+# 1. Stop only exact installed app executables; never match arbitrary webviews.
+echo "--- Step 1/4: Stopping owned application and sidecar instances ---"
+for APP_PATH in "/Applications/Showrunner-MediaStudio.app" "$HOME/Applications/Showrunner-MediaStudio.app"; do
+    if [ -d "$APP_PATH" ]; then
+        node "$SCRIPT_DIR/desktop-app-lifecycle.mjs" stop "$APP_PATH"
+    fi
+done
 if [ -f "$REPO_ROOT/scripts/sidecar-lifecycle.mjs" ]; then
-    node "$REPO_ROOT/scripts/sidecar-lifecycle.mjs" stop 2>/dev/null || true
+    node "$REPO_ROOT/scripts/sidecar-lifecycle.mjs" stop
 fi
-sleep 1
 
-# 2. Remove application bundles
-echo "--- Step 2/4: Removing installed application bundles ---"
+# 2. Preserve each removed bundle outside its registered .app name.
+echo "--- Step 2/4: Archiving installed application bundles ---"
 REMOVED_COUNT=0
 for APP_PATH in "/Applications/Showrunner-MediaStudio.app" "$HOME/Applications/Showrunner-MediaStudio.app"; do
     if [ -d "$APP_PATH" ]; then
-        echo "Removing installed bundle at $APP_PATH..."
-        rm -rf "$APP_PATH"
+        node "$SCRIPT_DIR/desktop-app-lifecycle.mjs" archive "$APP_PATH"
         REMOVED_COUNT=$((REMOVED_COUNT + 1))
     fi
 done
-
 if [ "$REMOVED_COUNT" -eq 0 ]; then
     echo "No installed application bundles found in /Applications or $HOME/Applications."
 fi

@@ -2,6 +2,7 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { page } from '$app/state';
+	import ProviderSettingsPanel from './ProviderSettingsPanel.svelte';
 
 	interface Props {
 		onNavigateStation?: (station: string) => void;
@@ -283,6 +284,8 @@
 	</div>
 
 	{#if loadNotice}<p class="prefs-error" role="alert">{loadNotice}</p>{/if}
+
+	<ProviderSettingsPanel {onNavigateStation} />
 
 	<div class="settings-content-grid">
 		<!-- Section 1: macOS System Integration -->
@@ -575,8 +578,8 @@
 				<div>
 					<h2 class="card-title">OCME Registry & Royalty Split Engine</h2>
 					<p class="card-desc">
-						OCME-bound did:webvh DID method attribution and duration-based allocation. Configuration alone
-						is never identity evidence.
+						OCME-bound did:webvh DID method attribution and duration-based allocation. Configuration
+						alone is never identity evidence.
 					</p>
 				</div>
 			</div>

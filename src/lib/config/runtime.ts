@@ -24,3 +24,14 @@ export function isLocalRuntime(source: Record<string, unknown>): boolean {
 	const env = (source.ENVIRONMENT as string) ?? 'local';
 	return runtime === 'local' && env === 'local';
 }
+
+/** Explicit optional exports must not erase real platform bindings with undefined. */
+export function mergeDefinedRuntimeEnv(
+	platform: Readonly<Record<string, unknown>>,
+	overrides: Readonly<Record<string, unknown>>
+): Record<string, unknown> {
+	return {
+		...platform,
+		...Object.fromEntries(Object.entries(overrides).filter(([, value]) => value !== undefined))
+	};
+}

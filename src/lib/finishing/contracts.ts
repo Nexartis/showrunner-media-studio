@@ -33,6 +33,16 @@ export interface LogoOverlay extends OverlayBase {
 	kind: 'logo';
 	assetId: string;
 	width: number;
+	role?: 'logo' | 'artwork' | 'qr';
+	height?: number;
+}
+
+export interface BarOverlay extends OverlayBase {
+	kind: 'bar';
+	width: number;
+	height: number;
+	color: string;
+	assetId: string;
 }
 
 export type AttributionLayout = 'stacked' | 'handle-only' | 'inline' | 'title-card';
@@ -91,7 +101,7 @@ export interface TextOverlay extends OverlayBase {
 	stylePreset?: AttributionStylePreset;
 }
 
-export type FinishingOverlay = LogoOverlay | TextOverlay;
+export type FinishingOverlay = LogoOverlay | TextOverlay | BarOverlay;
 
 export type FinishingOutputPreset = 'source' | 'vertical' | 'square' | 'landscape';
 export type FinishingOutputFit = 'pad' | 'blur';
@@ -108,10 +118,32 @@ export interface FinishingOutputSettings {
 	metadataComment?: string;
 }
 
+export interface FinishingFrameProfile {
+	width: number;
+	height: number;
+	fps: number;
+}
+
+export interface FinishingLoudnessProfile {
+	targetLufs: number;
+	toleranceLu: number;
+	maxTruePeakDb: number;
+	standard?: 'broadcast-tv' | 'streaming';
+}
+
+export interface FinishingSafeInsets {
+	titleSafe: number;
+	actionSafe: number;
+}
+
 export interface FinishingProfile {
 	schema: 'aimvs-media-finishing/v1';
 	id: string;
 	name: string;
+	revision?: string;
+	frame?: FinishingFrameProfile;
+	loudness?: FinishingLoudnessProfile;
+	safeInsets?: FinishingSafeInsets;
 	safeArea: 'broadcast' | 'tiktok' | 'reels' | 'shorts' | 'none';
 	overlays: FinishingOverlay[];
 	video: {
@@ -164,7 +196,10 @@ export function normalizeFinishingProfile(profile: FinishingProfile): FinishingP
 				: {})
 		})),
 		video: { ...profile.video },
-		output: { ...DEFAULT_FINISHING_OUTPUT, ...profile.output }
+		output: { ...DEFAULT_FINISHING_OUTPUT, ...profile.output },
+		...(profile.frame ? { frame: { ...profile.frame } } : {}),
+		...(profile.loudness ? { loudness: { ...profile.loudness } } : {}),
+		...(profile.safeInsets ? { safeInsets: { ...profile.safeInsets } } : {})
 	};
 }
 
@@ -243,6 +278,32 @@ export function validateFinishingProfile(profile: FinishingProfile): string[] {
 		errors.push('output encoder is invalid');
 	if (!['base', 'small'].includes(normalized.output!.captionsModel))
 		errors.push('captions model is invalid');
+	if (profile.revision !== undefined && !profile.revision.trim())
+		errors.push('profile revision must be non-empty when set');
+	if (profile.frame !== undefined) {
+		if (!Number.isSafeInteger(profile.frame.width) || profile.frame.width <= 0)
+			errors.push('frame width must be a positive integer');
+		if (!Number.isSafeInteger(profile.frame.height) || profile.frame.height <= 0)
+			errors.push('frame height must be a positive integer');
+		if (!Number.isSafeInteger(profile.frame.fps) || !inRange(profile.frame.fps, 1, 240))
+			errors.push('frame fps must be within 1..240');
+	}
+	if (profile.loudness !== undefined) {
+		if (!inRange(profile.loudness.targetLufs, -70, 0))
+			errors.push('loudness target must be within -70..0');
+		if (!inRange(profile.loudness.toleranceLu, 0, 20))
+			errors.push('loudness tolerance must be within 0..20');
+		if (!inRange(profile.loudness.maxTruePeakDb, -60, 0))
+			errors.push('max true peak must be within -60..0');
+	}
+	if (profile.safeInsets !== undefined) {
+		if (!inRange(profile.safeInsets.titleSafe, 0, 1))
+			errors.push('title-safe inset must be within 0..1');
+		if (!inRange(profile.safeInsets.actionSafe, 0, 1))
+			errors.push('action-safe inset must be within 0..1');
+		if (profile.safeInsets.titleSafe > profile.safeInsets.actionSafe)
+			errors.push('title-safe inset must not exceed action-safe inset');
+	}
 	const ids = new Set<string>();
 	profile.overlays.forEach((overlay, index) => {
 		if (!overlay.id.trim()) errors.push(`overlay ${index}: id is required`);
@@ -294,6 +355,20 @@ export function validateFinishingProfile(profile: FinishingProfile): string[] {
 			errors.push(`overlay ${index}: end time precedes start time`);
 		if (overlay.kind === 'logo' && (!overlay.assetId.trim() || !inRange(overlay.width, 0.001, 1)))
 			errors.push(`overlay ${index}: invalid logo`);
+		if (
+			overlay.kind === 'logo' &&
+			overlay.role !== undefined &&
+			!['logo', 'artwork', 'qr'].includes(overlay.role)
+		)
+			errors.push(`overlay ${index}: invalid logo role`);
+		if (overlay.kind === 'bar') {
+			if (!Number.isFinite(overlay.width) || overlay.width <= 0)
+				errors.push(`overlay ${index}: bar width must be positive`);
+			if (!Number.isFinite(overlay.height) || overlay.height <= 0)
+				errors.push(`overlay ${index}: bar height must be positive`);
+			else if (!inRange(overlay.height, 16, 480))
+				errors.push(`overlay ${index}: bar height must be within 16..480`);
+		}
 		if (overlay.kind === 'text') {
 			if (!finishingOverlayText(overlay).trim() || overlay.fontSizePixels < 1)
 				errors.push(`overlay ${index}: invalid text`);

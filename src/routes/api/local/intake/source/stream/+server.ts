@@ -1,7 +1,7 @@
 import type { RequestHandler } from './$types';
 
 import { authorizeResolvedPlatformAction, platformGuardResponse } from '$lib/auth/platform-guards';
-import { env } from '$env/dynamic/private';
+import * as env from '$app/env/private';
 import { apiError, apiOk } from '$lib/server/api-response';
 import { resolveIncomingRoot } from '$lib/server/branding-service';
 import { resolveMediaRoots } from '$lib/server/media-boundary';

@@ -22,6 +22,29 @@ export class CompilationDraftError extends Error {
 		super(message);
 	}
 }
+
+/**
+ * A project is bound to the first draft kind it holds. Revision numbers are
+ * per project, so appending a different schema would silently hide the prior
+ * kind from its own `get`/`list` view.
+ */
+export function findProjectDraftKindConflict(
+	store: Pick<ControlPlaneStore, 'getLatestSpec'>,
+	projectId: string,
+	requestedSchema: string
+): { existingSchema: string; requestedSchema: string } | undefined {
+	const latest = store.getLatestSpec(projectId);
+	if (!latest || latest.schema === requestedSchema) return undefined;
+	return { existingSchema: latest.schema, requestedSchema };
+}
+
+export function projectDraftKindConflictMessage(
+	projectId: string,
+	conflict: { existingSchema: string; requestedSchema: string }
+): string {
+	return `Project ${projectId} holds a ${conflict.existingSchema} draft and cannot be saved as ${conflict.requestedSchema}`;
+}
+
 export function createCompilationDraftService(
 	store: ControlPlaneStore,
 	tenantRef: string,
@@ -124,10 +147,7 @@ export function createCompilationDraftService(
 		};
 	}
 
-	function createAtRevisionZero(
-		projectId: string,
-		draft: CompilationDraft
-	) {
+	function createAtRevisionZero(projectId: string, draft: CompilationDraft) {
 		const existing = store.getProject(projectId);
 		if (existing && existing.tenantRef !== tenantRef)
 			throw new CompilationDraftError(
@@ -196,11 +216,26 @@ export function createCompilationDraftService(
 			if (!parsed.success)
 				throw new CompilationDraftError('compilation_draft_invalid', parsed.error.message);
 			const draft = parsed.data;
+			const project = store.getProject(input.projectId);
+			if (project && project.tenantRef !== tenantRef)
+				throw new CompilationDraftError(
+					'compilation_draft_tenant_mismatch',
+					'Draft belongs to another tenant',
+					403
+				);
+			const conflict = findProjectDraftKindConflict(
+				store,
+				input.projectId,
+				COMPILATION_DRAFT_SCHEMA
+			);
+			if (conflict)
+				throw new CompilationDraftError(
+					'project_draft_kind_conflict',
+					projectDraftKindConflictMessage(input.projectId, conflict),
+					409
+				);
 
-			// Revision 0 is the create signal. A caller that has never seen this
-			// project creates it idempotently and appends revision 1; a caller
-			// whose project already carries a draft gets a conflict instead of an
-			// untracked overwrite.
+			// Revision zero creates once or replays the exact same custody-bound draft.
 			if (input.expectedRevision === 0) return createAtRevisionZero(input.projectId, draft);
 
 			const previous = get(input.projectId);

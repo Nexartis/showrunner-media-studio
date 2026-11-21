@@ -41,28 +41,25 @@ fi
 DEST_APP="$TARGET_DIR/Showrunner-MediaStudio.app"
 
 echo "--- Step 4/6: Installing application to $DEST_APP ---"
-# Stop existing running instance if any
-pkill -f "Showrunner-MediaStudio" 2>/dev/null || true
-pkill -f "laufey_webview" 2>/dev/null || true
-sleep 1
-
-# Copy application bundle
-rm -rf "$DEST_APP"
-cp -R "$APP_BUNDLE" "$DEST_APP"
-chmod -R 755 "$DEST_APP"
+# Replacement refuses a running target; unrelated native webviews are never signalled.
+node "$SCRIPT_DIR/desktop-app-lifecycle.mjs" check-stopped "$DEST_APP"
+STAGING_DIR="$(mktemp -d "$TARGET_DIR/.showrunner-install.XXXXXX")"
+trap 'rm -rf "$STAGING_DIR"' EXIT
+STAGED_APP="$STAGING_DIR/Showrunner-MediaStudio.app"
+cp -R "$APP_BUNDLE" "$STAGED_APP"
 
 # Copy branding icon assets
-mkdir -p "$DEST_APP/Contents/Resources"
+mkdir -p "$STAGED_APP/Contents/Resources"
 if [ -f "$REPO_ROOT/desktop/AppIcon.icns" ]; then
-    cp "$REPO_ROOT/desktop/AppIcon.icns" "$DEST_APP/Contents/Resources/AppIcon.icns"
+    cp "$REPO_ROOT/desktop/AppIcon.icns" "$STAGED_APP/Contents/Resources/AppIcon.icns"
 fi
 if [ -f "$REPO_ROOT/static/assets/app-icon-1024.png" ]; then
-    cp "$REPO_ROOT/static/assets/app-icon-1024.png" "$DEST_APP/Contents/Resources/AppIcon.png"
-    cp "$REPO_ROOT/static/assets/app-icon-1024.png" "$DEST_APP/Contents/Resources/app.png"
+    cp "$REPO_ROOT/static/assets/app-icon-1024.png" "$STAGED_APP/Contents/Resources/AppIcon.png"
+    cp "$REPO_ROOT/static/assets/app-icon-1024.png" "$STAGED_APP/Contents/Resources/app.png"
 fi
 
 # 5. Enhance Info.plist with custom URL schemes, AppIcon, and Display Name
-INFO_PLIST="$DEST_APP/Contents/Info.plist"
+INFO_PLIST="$STAGED_APP/Contents/Info.plist"
 if [ -f "$INFO_PLIST" ]; then
     echo "--- Step 5/6: Configuring Info.plist (AppIcon, Display Name, URL schemes) ---"
     /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName 'Showrunner Media Studio'" "$INFO_PLIST" 2>/dev/null || \
@@ -82,8 +79,19 @@ if [ -f "$INFO_PLIST" ]; then
     /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:1 string 'aimvs'" "$INFO_PLIST" 2>/dev/null || true
 fi
 
+# Read back required metadata before the staged bundle can replace the old app.
+for PLIST_KEY in CFBundleDisplayName CFBundleIdentifier CFBundleIconFile CFBundleURLTypes:0:CFBundleURLSchemes:0 CFBundleURLTypes:0:CFBundleURLSchemes:1; do
+    /usr/libexec/PlistBuddy -c "Print :$PLIST_KEY" "$INFO_PLIST" >/dev/null
+done
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INFO_PLIST")" = "com.nexartis.showrunner-media-studio" ]
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$INFO_PLIST")" = "showrunner" ]
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:1' "$INFO_PLIST")" = "aimvs" ]
+
 # Touch app bundle to invalidate Finder/Dock icon cache
-touch "$DEST_APP"
+touch "$STAGED_APP"
+
+# Same-volume rename retains the prior app and rolls back a failed replacement.
+node "$SCRIPT_DIR/desktop-app-lifecycle.mjs" replace "$STAGED_APP" "$DEST_APP"
 
 # 6. Refresh macOS Launch Services & Create CLI Launcher
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
@@ -96,16 +104,15 @@ fi
 BIN_DIR="$HOME/.local/bin"
 mkdir -p "$BIN_DIR"
 CLI_LAUNCHER="$BIN_DIR/showrunner-studio"
+REPO_ROOT_QUOTED="$(printf '%q' "$REPO_ROOT")"
+DEST_APP_QUOTED="$(printf '%q' "$DEST_APP")"
 cat << EOF > "$CLI_LAUNCHER"
 #!/usr/bin/env bash
 # Showrunner Media Studio CLI Launcher
 set -euo pipefail
 
-REPO_DIR="$REPO_ROOT"
-APP_PATH="/Applications/Showrunner-MediaStudio.app"
-if [ ! -d "\$APP_PATH" ]; then
-    APP_PATH="\$HOME/Applications/Showrunner-MediaStudio.app"
-fi
+REPO_DIR=$REPO_ROOT_QUOTED
+APP_PATH=$DEST_APP_QUOTED
 
 if [ ! -d "\$APP_PATH" ]; then
     echo "Error: Showrunner-MediaStudio.app not found in /Applications or \$HOME/Applications."
@@ -122,28 +129,30 @@ if [ "\${1:-}" == "--status" ]; then
     fi
     exit 0
 elif [ "\${1:-}" == "--stop" ]; then
-    pkill -f "Showrunner-MediaStudio" 2>/dev/null || true
-    pkill -f "laufey_webview" 2>/dev/null || true
+    node "\$REPO_DIR/scripts/desktop-app-lifecycle.mjs" stop "\$APP_PATH"
     if [ -f "\$REPO_DIR/scripts/sidecar-lifecycle.mjs" ]; then
-        node "\$REPO_DIR/scripts/sidecar-lifecycle.mjs" stop || true
+        node "\$REPO_DIR/scripts/sidecar-lifecycle.mjs" stop
     fi
     echo "Showrunner Media Studio and sidecar stopped."
     exit 0
 fi
 
-# Ensure backend sidecar is running if repository is present
-if [ -f "\$REPO_DIR/scripts/sidecar-lifecycle.mjs" ]; then
-    if ! curl -s -m 1 "http://127.0.0.1:5176/api/health" >/dev/null 2>&1 && ! curl -s -m 1 "http://127.0.0.1:5173/" >/dev/null 2>&1; then
-        echo "[showrunner-studio] Starting Media Studio sidecar backend..."
-        node "\$REPO_DIR/scripts/sidecar-lifecycle.mjs" start || true
-    fi
+# The lifecycle owner validates service identity and process ownership itself.
+# An explicit studio origin is attached by the desktop's identity-aware probe.
+if [ -f "\$REPO_DIR/scripts/sidecar-lifecycle.mjs" ] && [ -z "\${MEDIA_STUDIO_ORIGIN:-}" ]; then
+    echo "[showrunner-studio] Ensuring the owned Media Studio sidecar backend..."
+    node "\$REPO_DIR/scripts/sidecar-lifecycle.mjs" start
 fi
 
-if [ "\${1:-}" != "" ]; then
-    open -a "\$APP_PATH" --args "\$@"
-else
-    open -a "\$APP_PATH"
+# LaunchServices does not inherit arbitrary shell environment variables.
+OPEN_ARGS=(-a "\$APP_PATH" --env "CUBICLE_WORKSPACE=\$REPO_DIR")
+if [ -n "\${MEDIA_STUDIO_ORIGIN:-}" ]; then
+    OPEN_ARGS+=(--env "MEDIA_STUDIO_ORIGIN=\$MEDIA_STUDIO_ORIGIN")
 fi
+if [ "\$#" -gt 0 ]; then
+    OPEN_ARGS+=(--args "\$@")
+fi
+open "\${OPEN_ARGS[@]}"
 EOF
 chmod +x "$CLI_LAUNCHER"
 

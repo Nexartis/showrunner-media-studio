@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { env } from '$env/dynamic/private';
+import * as env from '$app/env/private';
 import { apiOk } from '$lib/server/api-response';
 import { resolveSourceVersion } from '$lib/server/source-version';
 import type { RequestHandler } from './$types';
