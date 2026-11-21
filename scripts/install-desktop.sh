@@ -5,6 +5,19 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+# Local installation uses the same signing owner as distribution, in explicit
+# credential-free ad-hoc mode. Resolve it before spending time on a build.
+SIGNING_WORKSPACE="${OZZYDEV_WORKSPACE_ROOT:-${CUBICLE_WORKSPACE:-}}"
+if [ -z "$SIGNING_WORKSPACE" ]; then
+    echo "desktop_signing_workspace_required: export OZZYDEV_WORKSPACE_ROOT to the cubicle root" >&2
+    exit 3
+fi
+SIGN_TOOL="$SIGNING_WORKSPACE/nexartis-ozzydev/bin/ozzydev-artifact-sign.mjs"
+if [ ! -f "$SIGN_TOOL" ]; then
+    echo "desktop_signer_unavailable: canonical signer not found at $SIGN_TOOL" >&2
+    exit 3
+fi
+
 echo "=== Showrunner Media Studio Desktop Installer ==="
 echo "Target Platform: macOS Apple Silicon / Intel"
 echo "Repository Root: $REPO_ROOT"
@@ -89,6 +102,14 @@ done
 
 # Touch app bundle to invalidate Finder/Dock icon cache
 touch "$STAGED_APP"
+
+# Seal the final local bundle only after all metadata and resource edits.
+SIGN_RECEIPT_DIR="$REPO_ROOT/.media-studio/install-receipts"
+mkdir -p "$SIGN_RECEIPT_DIR"
+SIGN_RECEIPT="$(mktemp "$SIGN_RECEIPT_DIR/local-sign-XXXXXXXX")"
+node "$SIGN_TOOL" --artifact "$STAGED_APP" --ad-hoc --json > "$SIGN_RECEIPT"
+/usr/bin/codesign --verify --deep --strict --verbose=2 "$STAGED_APP"
+echo "Local ad-hoc signature verified; not notarized or distributable. Receipt: $SIGN_RECEIPT"
 
 # Same-volume rename retains the prior app and rolls back a failed replacement.
 node "$SCRIPT_DIR/desktop-app-lifecycle.mjs" replace "$STAGED_APP" "$DEST_APP"

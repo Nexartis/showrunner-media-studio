@@ -8,8 +8,8 @@ import { describe, it, expect } from 'vitest';
 import { createDjMixContinuityService } from '../../src/lib/server/dj-mix-continuity.ts';
 import type { DjMixImportedAsset, DjMixImportSource } from '../../src/lib/server/dj-mix-import.ts';
 import type { FrameExtractionProvenanceInput } from '../../src/lib/dj-mix/provenance.ts';
-const ffmpeg = '/opt/homebrew/bin/ffmpeg',
-	ffprobe = '/opt/homebrew/bin/ffprobe';
+const ffmpeg = process.env.MEDIA_STUDIO_FFMPEG_PATH ?? 'ffmpeg',
+	ffprobe = process.env.MEDIA_STUDIO_FFPROBE_PATH ?? 'ffprobe';
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 async function fixture() {
 	const root = await mkdtemp(join(tmpdir(), 'aimvs-continuity-'));

@@ -2,6 +2,8 @@ import {
 	mkdtempSync,
 	mkdirSync,
 	chmodSync,
+	copyFileSync,
+	readdirSync,
 	readFileSync,
 	renameSync,
 	rmSync,
@@ -169,3 +171,82 @@ describe('generated native CLI launch', () => {
 		}
 	});
 });
+
+const signingWorkspace = process.env.OZZYDEV_WORKSPACE_ROOT ?? process.env.CUBICLE_WORKSPACE;
+const houseSigner = signingWorkspace
+	? join(signingWorkspace, 'nexartis-ozzydev/bin/ozzydev-artifact-sign.mjs')
+	: '';
+describe.skipIf(process.platform !== 'darwin' || !existsSync(houseSigner))(
+	'local installer signature promotion',
+	() => {
+		function finalization() {
+			const installer = readFileSync(join(process.cwd(), 'scripts/install-desktop.sh'), 'utf8');
+			const begin = installer.indexOf('# Seal the final local bundle');
+			const end = installer.indexOf('# 6. Refresh macOS Launch Services', begin);
+			expect(begin).toBeGreaterThan(0);
+			expect(end).toBeGreaterThan(begin);
+			return installer.slice(begin, end);
+		}
+		it('reseals final metadata through the house signer before replacing the installed bundle', () => {
+			const { root, old, staged } = fixture();
+			const plist = join(staged, 'Contents/Info.plist');
+			const info =
+				'<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Studio</string><key>CFBundleIdentifier</key><string>com.nexartis.fixture</string><key>CFBundleDisplayName</key><string>Before</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>';
+			writeFileSync(plist, info);
+			copyFileSync('/usr/bin/true', join(staged, 'Contents/MacOS/Studio'));
+			const signed = spawnSync(
+				process.execPath,
+				[houseSigner, '--artifact', staged, '--ad-hoc', '--json'],
+				{ encoding: 'utf8' }
+			);
+			expect(signed.status, signed.stderr + signed.stdout).toBe(0);
+			writeFileSync(plist, info.replace('Before', 'After'));
+			expect(
+				spawnSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', staged]).status
+			).not.toBe(0);
+			const result = spawnSync('bash', ['-ec', finalization()], {
+				env: {
+					...process.env,
+					REPO_ROOT: root,
+					SCRIPT_DIR: join(process.cwd(), 'scripts'),
+					SIGN_TOOL: houseSigner,
+					STAGED_APP: staged,
+					DEST_APP: old
+				},
+				encoding: 'utf8'
+			});
+			expect(result.status, result.stderr + result.stdout).toBe(0);
+			expect(spawnSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', old]).status).toBe(
+				0
+			);
+			expect(readFileSync(join(old, 'Contents/Info.plist'), 'utf8')).toContain('After');
+			const receipts = readdirSync(join(root, '.media-studio/install-receipts'));
+			expect(receipts).toHaveLength(1);
+			expect(
+				JSON.parse(readFileSync(join(root, '.media-studio/install-receipts', receipts[0]), 'utf8'))
+					.ok
+			).toBe(true);
+			expect(readdirSync(root).some((name) => name.startsWith('Installed.app.backup-'))).toBe(true);
+		}, 30000);
+		it('keeps the installed bundle intact when the canonical signer refuses staged code', () => {
+			const { root, old, staged } = fixture();
+			const result = spawnSync('bash', ['-ec', finalization()], {
+				env: {
+					...process.env,
+					REPO_ROOT: root,
+					SCRIPT_DIR: join(process.cwd(), 'scripts'),
+					SIGN_TOOL: houseSigner,
+					STAGED_APP: staged,
+					DEST_APP: old
+				},
+				encoding: 'utf8'
+			});
+			expect(result.status).not.toBe(0);
+			expect(readFileSync(join(old, 'Contents/MacOS/Studio'), 'utf8')).toBe('old');
+			expect(existsSync(staged)).toBe(true);
+			expect(readdirSync(root).some((name) => name.startsWith('Installed.app.backup-'))).toBe(
+				false
+			);
+		}, 30000);
+	}
+);

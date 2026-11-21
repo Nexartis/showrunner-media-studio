@@ -53,6 +53,17 @@ prepared on the destination volume; rename replacement preserves the prior bundl
 at the printed `.backup-…` path and restores it if the final rename fails. This is
 not a crash-atomic directory exchange; retain the backup until the new app works.
 
+Set `OZZYDEV_WORKSPACE_ROOT` to the cubicle root before local installation (the
+house convention also accepts `CUBICLE_WORKSPACE`). The installer requires the
+canonical `nexartis-ozzydev/bin/ozzydev-artifact-sign.mjs` there. After its final
+Info.plist/icon edits, it delegates an explicit `--ad-hoc --json` reseal to that
+signer, then requires deep/strict signature verification before replacement.
+This repairs the Deno build's signature, which those edits invalidate. Signing
+failure leaves the prior installed bundle untouched. Receipts stay outside the
+sealed app under `.media-studio/install-receipts/` in the source checkout.
+No account credentials, notarization or distribution claim are part of this
+local mode; distributable packages still use the Developer ID/notary lane below.
+
 The generated CLI's `--stop` and the uninstaller signal only reverified executable
 paths contained in the exact installed bundle. They do not match arbitrary
 `laufey_webview`, Deno or desktop command names. A process inventory failure or a

@@ -8,13 +8,14 @@ import { spawnSync } from 'node:child_process';
 import { analyzeLocalAudioDetail } from '../../src/lib/server/audio-analysis/detail.ts';
 import { validateAudioDetail } from '../../src/lib/dj-mix/audio-detail.ts';
 
+const ffmpeg = process.env.MEDIA_STUDIO_FFMPEG_PATH ?? 'ffmpeg';
 const root = mkdtempSync(join(tmpdir(), 'aimvs-detail-'));
 let serial = 0;
 function fixture() {
 	const dir = join(root, String(serial++));
 	mkdirSync(dir);
 	const sourcePath = join(dir, 'source.wav');
-	const run = spawnSync('/opt/homebrew/bin/ffmpeg', [
+	const run = spawnSync(ffmpeg, [
 		'-v',
 		'error',
 		'-f',
@@ -35,7 +36,7 @@ function fixture() {
 		artifactRoot: dir,
 		startSeconds: 0.05,
 		endSeconds: 0.25,
-		ffmpegPath: '/opt/homebrew/bin/ffmpeg'
+		ffmpegPath: ffmpeg
 	};
 }
 function fake(dir: string, contents: string) {

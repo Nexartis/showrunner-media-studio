@@ -134,7 +134,7 @@ The desktop workstation is powered by Deno Desktop Native with Apple Silicon
 VideoToolbox hardware acceleration and an embedded native reverse proxy (port 5180).
 
 - Build branding & app icons: `pnpm run build:icons`
-- Install desktop application: `pnpm run desktop:install`
+- Install desktop application: `pnpm run desktop:install` (macOS requires the cubicle root and canonical house signer; see [local installation](docs/operations/macos-distribution.md#local-development-installation)).
 - Launch via CLI: `showrunner-studio` (installed to `~/.local/bin/showrunner-studio`)
 - Supported protocol schemes: `showrunner://` and `aimvs://`
 - Uninstall desktop application: `pnpm run desktop:uninstall` (add `--purge` to clear runtime caches)
