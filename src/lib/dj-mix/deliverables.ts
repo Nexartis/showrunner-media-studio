@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import {
+	mkdirSync,
+	writeFileSync,
+	readFileSync,
+	lstatSync,
+	readdirSync,
+	mkdtempSync,
+	openSync,
+	closeSync,
+	fsyncSync,
+	renameSync,
+	rmSync
+} from 'node:fs';
+import { join, resolve } from 'node:path';
 
 import { compileDjMixBranding, type DjMixBrandingPlan } from './branding.ts';
 import {
@@ -190,20 +203,127 @@ export function compileDjMixDeliverables(
 	};
 }
 
+export class DjMixDeliverableError extends Error {
+	readonly code = 'dj_mix_delivery_idempotency_conflict';
+	readonly status = 409;
+	constructor(message: string) {
+		super(message);
+		this.name = 'DjMixDeliverableError';
+	}
+}
+/**
+ * Atomically publish one immutable metadata set alongside a rendered artifact.
+ * Public map keys/basenames are unchanged; new sets live in deliverables/.
+ * Complete legacy root-level sets replay in place without modification.
+ */
 export function writeDjMixDeliverableSidecars(
 	bundle: DjMixDeliverableBundle,
 	outputDir: string
 ): Record<string, string> {
-	mkdirSync(outputDir, { recursive: true });
-	const files: Record<string, string> = {
-		'split-sheet.json': join(outputDir, 'split-sheet.json'),
-		'branding.json': join(outputDir, 'branding.json'),
-		'tracklist.json': join(outputDir, 'tracklist.json'),
-		'youtube-description.txt': join(outputDir, 'youtube-description.txt')
+	const root = resolve(outputDir);
+	const contents: Record<string, string> = {
+		'split-sheet.json': JSON.stringify(bundle.splitSheet, null, 2) + '\n',
+		'branding.json': JSON.stringify(bundle.branding, null, 2) + '\n',
+		'tracklist.json': JSON.stringify(bundle.tracklist, null, 2) + '\n',
+		'youtube-description.txt': bundle.youtubeDescription
 	};
-	writeFileSync(files['split-sheet.json'], `${JSON.stringify(bundle.splitSheet, null, 2)}\n`);
-	writeFileSync(files['branding.json'], `${JSON.stringify(bundle.branding, null, 2)}\n`);
-	writeFileSync(files['tracklist.json'], `${JSON.stringify(bundle.tracklist, null, 2)}\n`);
-	writeFileSync(files['youtube-description.txt'], bundle.youtubeDescription);
-	return files;
+	const names = Object.keys(contents);
+	const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+	const fileEvidence = Object.fromEntries(
+		names.map((name) => [
+			name,
+			{ sha256: digest(contents[name]), byteLength: Buffer.byteLength(contents[name]) }
+		])
+	);
+	const manifest =
+		JSON.stringify(
+			{
+				schema: 'aimvs-dj-mix-delivery-manifest/v1',
+				sha256: digest(JSON.stringify(fileEvidence)),
+				files: fileEvidence
+			},
+			null,
+			2
+		) + '\n';
+	const packageDir = join(root, 'deliverables'),
+		manifestName = 'delivery-manifest.json';
+	const conflict = (message: string): never => {
+		throw new DjMixDeliverableError(message);
+	};
+	function present(path: string): boolean {
+		try {
+			lstatSync(path);
+			return true;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+			throw error;
+		}
+	}
+	function regular(path: string): boolean {
+		try {
+			return lstatSync(path).isFile();
+		} catch {
+			return false;
+		}
+	}
+	function paths(directory: string) {
+		return Object.fromEntries(names.map((name) => [name, join(directory, name)]));
+	}
+	function verify(directory: string, packaged: boolean): Record<string, string> {
+		const info = lstatSync(directory);
+		if (!info.isDirectory() || info.isSymbolicLink())
+			conflict('Delivery directory must be a regular directory.');
+		for (const name of names)
+			if (
+				!regular(join(directory, name)) ||
+				readFileSync(join(directory, name), 'utf8') !== contents[name]
+			)
+				conflict('Delivery sidecar is missing or differs from its immutable bundle: ' + name);
+		if (packaged) {
+			if (
+				!regular(join(directory, manifestName)) ||
+				readFileSync(join(directory, manifestName), 'utf8') !== manifest
+			)
+				conflict('Delivery manifest does not match the requested bundle.');
+			const actual = readdirSync(directory).sort(),
+				expected = [...names, manifestName].sort();
+			if (JSON.stringify(actual) !== JSON.stringify(expected))
+				conflict('Delivery package contains unexpected files.');
+		}
+		return paths(directory);
+	}
+	mkdirSync(root, { recursive: true, mode: 0o700 });
+	const rootInfo = lstatSync(root);
+	if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink())
+		conflict('Delivery root must be a regular directory.');
+	const legacy = names.some((name) => present(join(root, name)));
+	if (legacy) {
+		if (present(packageDir)) conflict('Both legacy sidecars and a delivery package exist.');
+		return verify(root, false);
+	}
+	if (present(packageDir)) return verify(packageDir, true);
+	const work = mkdtempSync(join(root, '.deliverables-'));
+	function write(name: string, body: string) {
+		const fd = openSync(join(work, name), 'wx', 0o600);
+		try {
+			writeFileSync(fd, body, { encoding: 'utf8' });
+			fsyncSync(fd);
+		} finally {
+			closeSync(fd);
+		}
+	}
+	try {
+		for (const name of names) write(name, contents[name]);
+		write(manifestName, manifest);
+		try {
+			renameSync(work, packageDir);
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code !== 'EEXIST' && code !== 'ENOTEMPTY') throw error;
+			// Another publisher won. It must have published precisely this bundle.
+		}
+		return verify(packageDir, true);
+	} finally {
+		rmSync(work, { recursive: true, force: true });
+	}
 }

@@ -5,7 +5,11 @@ import { dirname, isAbsolute, relative, resolve } from 'node:path';
 
 import { isResponse, localApiError, requireLocalControlPlane } from '../../_control-plane';
 import { djMixDraftSchema, type DjMixDraft } from '$lib/dj-mix/contracts';
-import { compileDjMixDeliverables, writeDjMixDeliverableSidecars } from '$lib/dj-mix/deliverables';
+import {
+	compileDjMixDeliverables,
+	writeDjMixDeliverableSidecars,
+	DjMixDeliverableError
+} from '$lib/dj-mix/deliverables';
 import { compileDjMixRenderPlan } from '$lib/dj-mix/render-plan';
 import { DjMixSplitSheetError } from '$lib/dj-mix/split-sheet';
 import { createDjMixDraftService, DjMixDraftError } from '$lib/server/dj-mix-drafts';
@@ -142,6 +146,14 @@ export const POST: RequestHandler = async (event) => {
 			readProvenance: imports.getProvenance,
 			artifactRoot,
 			sourceRoots: roots,
+			ffmpegPath:
+				typeof runtime.MEDIA_STUDIO_FFMPEG_PATH === 'string'
+					? runtime.MEDIA_STUDIO_FFMPEG_PATH
+					: undefined,
+			ffprobePath:
+				typeof runtime.MEDIA_STUDIO_FFPROBE_PATH === 'string'
+					? runtime.MEDIA_STUDIO_FFPROBE_PATH
+					: undefined,
 			fontFile: resolve(process.cwd(), 'static/fonts/inter-700-normal.ttf'),
 			timeoutMs: 3_600_000,
 			durationLimitSeconds
@@ -180,6 +192,8 @@ export const POST: RequestHandler = async (event) => {
 };
 
 function failure(error: unknown) {
+	if (error instanceof DjMixDeliverableError)
+		return localApiError(error.code, error.status, error.message);
 	if (error instanceof DjMixProvenanceError)
 		return localApiError(error.code, error.status, error.message);
 	if (error instanceof DjMixRenderError) return localApiError(error.code, 409, error.message);
