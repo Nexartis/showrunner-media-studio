@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createMediaStudioMcpApplication } from '../mcp/media-studio.ts';
@@ -7,10 +8,14 @@ import { createNativeCompilationRenderPort } from '../mcp/native-compilation-ren
 import { createLocalSqliteControlPlaneStore } from '../src/lib/server/local-sqlite/node.ts';
 
 const cwd = process.cwd();
-const artifactDir = resolve(cwd, '.media-studio/test-artifacts/mcp-flow');
-const varDir = resolve(cwd, '.media-studio/fixtures');
-mkdirSync(artifactDir, { recursive: true });
-mkdirSync(varDir, { recursive: true });
+// The media boundary intentionally refuses paths under a cubicle's .ozzydev
+// scratch worktree. Keep every smoke run's media and SQLite state isolated.
+const runDir = mkdtempSync(join(tmpdir(), 'aimvs-mcp-flow-'));
+const artifactDir = join(runDir, 'artifacts');
+const varDir = join(runDir, 'fixtures');
+mkdirSync(artifactDir);
+mkdirSync(varDir);
+console.log('Smoke run directory:', runDir);
 
 // Ensure synthetic test clips exist for repeatable tests
 const sampleFiles = [
@@ -23,8 +28,9 @@ const sampleFiles = [
 
 for (let i = 0; i < sampleFiles.length; i++) {
 	const p = join(varDir, sampleFiles[i]);
-	if (!existsSync(p)) {
-		spawnSync('ffmpeg', [
+	const fixture = spawnSync(
+		'ffmpeg',
+		[
 			'-y',
 			'-v',
 			'error',
@@ -41,7 +47,13 @@ for (let i = 0; i < sampleFiles.length; i++) {
 			'-c:a',
 			'aac',
 			p
-		]);
+		],
+		{ encoding: 'utf8' }
+	);
+	if (fixture.status !== 0) {
+		throw new Error(
+			`mcp_flow_fixture_failed: ${sampleFiles[i]} · ${fixture.stderr || fixture.error?.message || fixture.status}`
+		);
 	}
 }
 
@@ -241,7 +253,7 @@ const probe = spawnSync(
 		'-v',
 		'error',
 		'-show_entries',
-		'format=duration,size,bit_rate:stream=codec_name,width,height,r_frame_rate,sample_rate',
+		'format=duration,size,bit_rate:stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate',
 		'-of',
 		'json',
 		masterFile
@@ -260,13 +272,15 @@ try {
 	throw new Error('mcp_flow_ffprobe_json_invalid');
 }
 const videoStream = Array.isArray(probeJson.streams)
-	? probeJson.streams.find((stream) => stream.width > 0 && stream.height > 0)
+	? probeJson.streams.find(
+			(stream) => stream.codec_type === 'video' && stream.width > 0 && stream.height > 0
+		)
 	: undefined;
 const audioStream = Array.isArray(probeJson.streams)
 	? probeJson.streams.find((stream) => stream.codec_type === 'audio')
 	: undefined;
-if (!videoStream || !audioStream) {
-	throw new Error('mcp_flow_master_streams_missing');
+if (videoStream?.codec_name !== 'h264' || audioStream?.codec_name !== 'aac') {
+	throw new Error('mcp_flow_master_streams_invalid: expected H.264 video and AAC audio');
 }
 console.log('FFprobe Stream Verification:', probe.stdout);
 
