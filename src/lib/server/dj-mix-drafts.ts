@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { isAbsolute } from 'node:path';
 import { statSync, lstatSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import {
 	DJ_MIX_DRAFT_SCHEMA,
 	djMixDraftSchema,
@@ -96,6 +97,37 @@ function assertAudioCustody(previous: DjMixDraft, next: DjMixDraft): void {
 			if (source[key] !== prior[key]) throw refuse();
 		}
 	}
+}
+
+function assertEncodedAssembly(draft: DjMixDraft, roots: readonly string[]): void {
+	const assembly = draft.encodedAssembly;
+	if (!assembly) return;
+	for (const source of [assembly.editEvidence, assembly.soundtrack, ...assembly.parts]) {
+		if (!isAbsolute(source.filePath) || !checkContainment(source.filePath, [...roots]).allowed)
+			throw new DjMixDraftError(
+				'dj_mix_assembly_source_refused',
+				'Encoded assembly source is outside the configured media roots.'
+			);
+		try {
+			if (lstatSync(source.filePath).isFile()) continue;
+		} catch {
+			// Refuse paths that disappeared before the draft was saved.
+		}
+		throw new DjMixDraftError(
+			'dj_mix_assembly_source_refused',
+			'Encoded assembly sources must be regular files.'
+		);
+	}
+}
+
+function assertDraftCustody(previous: DjMixDraft, next: DjMixDraft): void {
+	assertAudioCustody(previous, next);
+	if (previous.encodedAssembly && !isDeepStrictEqual(previous, next))
+		throw new DjMixDraftError(
+			'dj_mix_assembly_immutable',
+			'An encoded assembly revision is locked. Create a new project for an edited assembly.',
+			409
+		);
 }
 
 function assertProductionSources(draft: DjMixDraft, roots: readonly string[]): void {
@@ -197,8 +229,9 @@ export function createDjMixDraftService(
 
 			assertAudioSources(draft, roots);
 			assertProductionSources(draft, roots);
+			assertEncodedAssembly(draft, roots);
 			// Audio custody is immutable across edits; tracks and branding are not custody.
-			if (previous) assertAudioCustody(previous.draft, draft);
+			if (previous) assertDraftCustody(previous.draft, draft);
 
 			if (!project) {
 				// Two first-saves race on the same project id; create idempotently and
@@ -230,7 +263,7 @@ export function createDjMixDraftService(
 					const raced = store.getLatestSpec(input.projectId);
 					if (raced?.schema === DJ_MIX_DRAFT_SCHEMA) {
 						previous = { record: raced, draft: djMixDraftSchema.parse(raced.spec) };
-						assertAudioCustody(previous.draft, draft);
+						assertDraftCustody(previous.draft, draft);
 					}
 				}
 			}

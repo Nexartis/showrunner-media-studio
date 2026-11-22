@@ -19,6 +19,7 @@ import { dirname, join, resolve } from 'node:path';
 import { compileOverlayStages } from '../src/lib/server/quality/native-finishing.ts';
 import type { DjMixRenderPlan } from '../src/lib/dj-mix/render-plan.ts';
 import { transitionTiming } from '../src/lib/dj-mix/transition-timing.ts';
+import { renderDjMixEncodedAssembly } from './dj-mix-encoded-assembly.ts';
 import { audioEncoderArgs, buildAudioBus } from './filter-graph.ts';
 import { djMixProductionSchema, productionIssues } from '../src/lib/dj-mix/production.ts';
 import {
@@ -377,6 +378,13 @@ export async function renderNativeDjMix(
 			`Mix id must match ${MIX_ID_PATTERN.source}: ${String(plan.mixId)}`
 		);
 	}
+	if (plan.encodedAssembly)
+		return renderDjMixEncodedAssembly(
+			plan,
+			plan.encodedAssembly,
+			options,
+			(code, message, retryable) => new DjMixRenderError(code, message, retryable)
+		);
 	const artifactRoot = resolve(options.artifactRoot);
 	const ffmpegPath = options.ffmpegPath ?? 'ffmpeg';
 	const timeoutMs = options.timeoutMs ?? 3_600_000;

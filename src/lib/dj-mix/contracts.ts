@@ -5,6 +5,7 @@ import { musicalTimingSchema } from './musical-timing.ts';
 import { storyPlanSchema } from './story.ts';
 import { assetProvenanceRefSchema } from './provenance.ts';
 import { transitionTiming } from './transition-timing.ts';
+import { encodedAssemblySchema } from './encoded-assembly.ts';
 import { djMixProductionSchema, productionIssues } from './production.ts';
 
 import type { MediaCompilationTransitionType } from '../media/compilation';
@@ -203,6 +204,7 @@ export const djMixDraftSchema = z
 		musicalTiming: musicalTimingSchema.optional(),
 		production: djMixProductionSchema.optional(),
 		storyPlan: storyPlanSchema.optional(),
+		encodedAssembly: encodedAssemblySchema.optional(),
 		visual: z
 			.object({
 				background: z
@@ -274,6 +276,24 @@ export const djMixDraftSchema = z
 			expectedOffset += source.durationSeconds;
 		});
 		const duration = expectedOffset;
+		const assembly = draft.encodedAssembly;
+		if (
+			assembly &&
+			(draft.audio.sources.length !== 1 ||
+				assembly.programAudioSha256 !== draft.audio.sources[0]?.sha256 ||
+				draft.audio.normalize ||
+				draft.audio.joinMode !== 'concat' ||
+				draft.output.fps !== assembly.fps ||
+				Math.abs(duration - assembly.frameCount / assembly.fps) > 1 / assembly.fps ||
+				(draft.production?.program.prerollSeconds ?? 0) !== 0 ||
+				(draft.production?.program.postrollSeconds ?? 0) !== 0)
+		)
+			ctx.addIssue({
+				code: 'custom',
+				path: ['encodedAssembly'],
+				message:
+					'Encoded assembly must bind the complete, unnormalized saved program audio and frame clock.'
+			});
 		if (
 			draft.storyPlan &&
 			(draft.audio.sources.length !== 1 ||

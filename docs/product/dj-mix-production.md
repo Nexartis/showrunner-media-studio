@@ -133,6 +133,27 @@ chosen route before submitting work.
    allocations. Creative review, technical QC and broadcast authorization are
    separate outcomes.
 
+## Replaying the finished encoded assembly
+
+A finished edit can be saved in a separate DJ mix draft with an
+`encodedAssembly` binding. It pins the source project revision, program WAV
+digest, edit evidence, ordered picture-only H.264 parts with integer frame
+ranges, and a donor containing the finished AAC stream and MP4 chapters.
+The picture and soundtrack must be available as individually verified local
+inputs. The complete delivered film is the output of this operation.
+
+Save the derivative with the ordinary revision-fenced draft service. Render its
+full saved revision through the DJ Mix export endpoint or
+`media_dj_mix_render`. The assembler copies the encoded streams and verifies
+every picture timestamp, AAC packet payload and timing, chapter metadata, and
+full-file decode before promotion. An optional expected output digest makes
+container byte equality a regression gate. Repeating the saved render request
+verifies both input and promoted artifact digests before returning it.
+
+The saved assembly is a locked replay of authored picture parts. To revise
+effects, source handles, titles or timing, edit the source project and prepare
+a new set of parts. Drafts without this binding keep their editable render path.
+
 ## Limits
 
 These are bounded production lanes, not a replacement for a full DAW or NLE.

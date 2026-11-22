@@ -1477,7 +1477,8 @@
 			schedulePoll();
 	}
 	async function renderMix(proof: boolean): Promise<void> {
-		if (!draft || !record || renderBusy || busy || importBusy) return;
+		if (!draft || !record || renderBusy || busy || importBusy || (proof && draft.encodedAssembly))
+			return;
 		if (draftDirty && !(await saveDraft())) return;
 		const source = record!;
 		renderBusy = true;
@@ -2656,10 +2657,18 @@
 							</dd>
 						</div>
 					</dl>
-					<p class="hint">
-						Scheduled picture time includes small overlays, logos, transparent assets and fades. It
-						does not certify full-frame coverage or finished visuals. Review the rendered proof.
-					</p>
+					{#if draft.encodedAssembly}
+						<p class="hint">
+							This saved assembly replays {draft.encodedAssembly.parts.length} finished picture parts
+							in a full export. The editor preview shows the source edit. Review the exported assembly
+							for the finished picture.
+						</p>
+					{:else}
+						<p class="hint">
+							Scheduled picture time includes small overlays, logos, transparent assets and fades.
+							Review the rendered proof for full-frame coverage.
+						</p>
+					{/if}
 					{#if validationIssue}<p class="notice error" role="alert">
 							{validationIssue}
 						</p>{/if}
@@ -2667,8 +2676,11 @@
 						<Button
 							size="sm"
 							onclick={() => void renderMix(true)}
-							disabled={busy || renderBusy || importBusy || !!validationIssue}
-							>Save &amp; make 2-minute proof</Button
+							disabled={busy ||
+								renderBusy ||
+								importBusy ||
+								!!validationIssue ||
+								!!draft.encodedAssembly}>Save &amp; make 2-minute proof</Button
 						><Button
 							size="sm"
 							onclick={() => void renderMix(false)}

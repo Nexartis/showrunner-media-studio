@@ -26,6 +26,7 @@ export interface DjMixRenderPlan {
 	title: string;
 	artist: string;
 	storyPlan?: DjMixDraft['storyPlan'];
+	encodedAssembly?: DjMixDraft['encodedAssembly'];
 	durationSeconds: number;
 	production?: DjMixProduction;
 	clock?: {
@@ -241,6 +242,7 @@ export function compileDjMixRenderPlan(
 		title: parsed.title,
 		artist: parsed.artist,
 		...(parsed.storyPlan ? { storyPlan: parsed.storyPlan } : {}),
+		...(parsed.encodedAssembly ? { encodedAssembly: parsed.encodedAssembly } : {}),
 		durationSeconds: productionDuration(parsed.production, djMixDuration(parsed)),
 		...(parsed.production
 			? {
