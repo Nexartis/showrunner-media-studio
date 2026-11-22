@@ -106,6 +106,15 @@ from the last frame actually used by the edit, with native sampling and programm
 frame rate recorded explicitly. Preserve the raw generation parent when an
 authored cut or verified display derivative changes the selected picture.
 
+For scene and internal shot joins, use **Production → Transitions** or the
+revision-bound production-context transition page. Inspect the actual ending
+and beginning frames and distinguish the intended treatment from the footage.
+Record the story and timing reason for any deliberately abrupt cut. Before
+smoothing, verify the two moving source handles and compare a bounded
+before/after proof at the same programme frame and soundtrack position. A
+one-sided grade or blur is not an overlap. Keep unconfirmed musical timing
+visible and out of snap targets.
+
 ## Layered production and full-mix review
 
 Read the [production layer contract](../../docs/product/dj-mix-production.md)

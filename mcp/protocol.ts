@@ -328,7 +328,7 @@ export function createMediaStudioMcpServer(options: {
 		),
 		defineTool(
 			'media_dj_mix_production_context',
-			'Read the exact saved recording/chapter/source-lyric/design/reference context and live API readiness. Candidate timing remains unreviewed; does not quote, submit, approve, or mutate.',
+			'Read the exact saved recording/chapter/source-lyric/design/reference context and live API readiness. Optionally page planned picture joins and confirmed timing. Candidate timing remains unreviewed; does not quote, submit, approve, or mutate.',
 			z
 				.object({
 					projectId: z.string().min(1).max(200),
@@ -339,7 +339,10 @@ export function createMediaStudioMcpServer(options: {
 					includeSourceText: z.boolean().optional(),
 					annotationScope: z.enum(['project', 'chapters']).optional(),
 					annotationOffset: z.number().int().nonnegative().optional(),
-					annotationLimit: z.number().int().min(1).max(256).optional()
+					annotationLimit: z.number().int().min(1).max(256).optional(),
+					includeTransitionReview: z.boolean().optional(),
+					transitionOffset: z.number().int().nonnegative().optional(),
+					transitionLimit: z.number().int().min(1).max(256).optional()
 				})
 				.strict(),
 			(input) => options.application.mediaDjMixProductionContext(input)

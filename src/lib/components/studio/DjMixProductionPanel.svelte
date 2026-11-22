@@ -15,6 +15,7 @@
 	} from '$lib/dj-mix/production';
 	import type { DjMixMediaAsset } from './dj-mix-editor';
 	import { compileDjMixProductionContext } from '$lib/dj-mix/production-context';
+	import DjMixTransitionReview from './DjMixTransitionReview.svelte';
 	interface Props {
 		draft: DjMixDraft;
 		timeSeconds: number;
@@ -24,7 +25,9 @@
 		onSeek: (seconds: number) => void;
 	}
 	let { draft, timeSeconds, assets, disabled = false, onEdit, onSeek }: Props = $props();
-	let tab = $state<'notes' | 'layers' | 'text' | 'lyrics' | 'program' | 'context'>('notes');
+	let tab = $state<'notes' | 'transitions' | 'layers' | 'text' | 'lyrics' | 'program' | 'context'>(
+		'notes'
+	);
 	let noteKind = $state<'note' | 'mood' | 'transition' | 'performance'>('note');
 	let noteText = $state('');
 	let noteFilter = $state('all');
@@ -46,6 +49,7 @@
 	const filteredNotes = $derived(
 		[...production.annotations]
 			.filter((note) => {
+				if (note.transitionIntent) return false;
 				const vocal = note.kind === 'note' && /^Vocal candidate/i.test(note.text);
 				const matchesKind =
 					noteFilter === 'all' ||
@@ -265,7 +269,7 @@
 
 <section class="production-panel" aria-label="Production layers and review notes">
 	<nav class="panel-tabs" aria-label="Production tools">
-		{#each ['notes', 'layers', 'text', 'lyrics', 'program', 'context'] as name (name)}<button
+		{#each ['notes', 'transitions', 'layers', 'text', 'lyrics', 'program', 'context'] as name (name)}<button
 				class:chosen={tab === name}
 				aria-pressed={tab === name}
 				onclick={() => (tab = name as typeof tab)}
@@ -283,7 +287,9 @@
 	</p>
 	{#if error}<p role="alert">{error}</p>{/if}
 	<fieldset {disabled}>
-		{#if tab === 'notes'}
+		{#if tab === 'transitions'}
+			<DjMixTransitionReview {draft} {onSeek} onUpdate={update} />
+		{:else if tab === 'notes'}
 			<h2>Mark a moment</h2>
 			<p class="hint">
 				Capture a mood change, rough transition or live stop/start. Notes are candidates until you

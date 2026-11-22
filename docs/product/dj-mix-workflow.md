@@ -78,6 +78,42 @@ Its provider availability is independent from Comfy readiness.
 
 ## Long-form motion and review
 
+### Picture joins and editorial intent
+
+Open **Production → Transitions** to inspect frame-quantized planned picture
+joins. Picking a join seeks the preview to that frame. The panel shows the
+dominant picture before and after, the scheduled transition window, and the
+nearest confirmed beat, bar and phrase when a reviewed recording grid covers it.
+A planned join is review evidence. Inspect the finished pixels and soundtrack
+before accepting it.
+
+For agent review, call `media_dj_mix_production_context` with the exact saved
+revision and digest, `includeTransitionReview: true`, and follow
+`transitionReview.nextOffset` with `transitionOffset` and `transitionLimit`.
+Use the picture custody digests and provenance references to retrieve exact
+generation prompts. Keep that provenance separate from chapter music prompts,
+intended story direction and observed picture.
+
+The local typed draft endpoint accepts up to 2 MiB of JSON. Keep measured
+waveforms, bulk beat candidates, encoded comparisons, and complete prompt
+receipts in their referenced artifacts. The draft carries the editorial
+decisions, clocks and source bindings used to reproduce the review.
+
+Record why an abrupt cut is deliberate. Save the chosen technique and its story
+and musical rationale as a transition decision. A candidate decision calls for
+review. A confirmed decision documents an editor's choice. A changed source or
+placement invalidates that binding and makes the decision available for rebinding.
+Generic transition notes remain available for observations without a picture join.
+
+Check both actual source handles before scheduling an overlap. A fade or optical
+treatment confined to one side cannot mix the outgoing and incoming pictures.
+For an off-timeline compositor, preserve the exact programme frame count, title
+and cue placement, and soundtrack by using admitted handles around the boundary.
+Review bounded before/after exports and record the used source intervals, overlap
+duration, target frame and proof hash. Keep candidate beat/phrase estimates
+distinct from confirmed timing. If the audio was repaired or already assembled
+with preroll, bind its exact digest and map clocks before comparing frames.
+
 Freeze the chosen programme audio and its relation to original recording time,
 repair edits and preroll/postroll. Keep programme frame ranges, source in/out
 frames and audio sample ranges explicit. A native 24 fps candidate and a 30 fps

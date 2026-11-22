@@ -2,6 +2,7 @@
 import { djMixDuration, type DjMixDraft } from './contracts.ts';
 import { productionDuration, productionProgramSeconds } from './production.ts';
 import { compileDjMixMotionCoverage } from './motion-coverage.ts';
+import { compileDjMixTransitionReview } from './transition-review.ts';
 export interface ProductionContextOptions {
 	chapterOffset?: number;
 	chapterLimit?: number;
@@ -9,6 +10,9 @@ export interface ProductionContextOptions {
 	annotationScope?: 'project' | 'chapters';
 	annotationOffset?: number;
 	annotationLimit?: number;
+	includeTransitionReview?: boolean;
+	transitionOffset?: number;
+	transitionLimit?: number;
 }
 /** Read-only editorial context; never infers words/cues, grants approval, or submits jobs. */
 export function compileDjMixProductionContext(
@@ -144,6 +148,12 @@ export function compileDjMixProductionContext(
 				: null
 		})),
 		motionCoverage: compileDjMixMotionCoverage(draft),
+		...(options.includeTransitionReview && {
+			transitionReview: compileDjMixTransitionReview(draft, {
+				offset: options.transitionOffset,
+				limit: options.transitionLimit
+			})
+		}),
 		designContext: design ?? null,
 		story: draft.storyPlan
 			? {

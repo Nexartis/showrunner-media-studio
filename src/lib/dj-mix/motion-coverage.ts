@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { djMixDuration, type DjMixDraft } from './contracts.ts';
-import { productionDuration, productionProgramSeconds } from './production.ts';
+import {
+	isOpaqueFullFrameProductionClip,
+	productionDuration,
+	productionProgramSeconds
+} from './production.ts';
 
 type Range = { startFrame: number; endFrameExclusive: number };
 type SourceSpan = Range & {
@@ -104,23 +108,11 @@ export function compileDjMixMotionCoverage(draft: DjMixDraft) {
 		if (!layer.enabled) continue;
 		for (const clip of layer.clips) {
 			if (clip.kind !== 'video') continue;
-			const fullFrame =
-				clip.fit === 'cover' &&
-				clip.width >= 1 &&
-				clip.height >= 1 &&
-				Math.abs(clip.x - 0.5) <= (clip.width - 1) / 2 &&
-				Math.abs(clip.y - 0.5) <= (clip.height - 1) / 2 &&
-				clip.opacity === 1 &&
-				clip.keyframes.every(
-					(point) =>
-						Math.abs(point.x - 0.5) <= (clip.width - 1) / 2 &&
-						Math.abs(point.y - 0.5) <= (clip.height - 1) / 2
-				);
 			video(
 				clip,
 				productionProgramSeconds(production!, clip.startSeconds, clip.clock),
 				layer.id,
-				fullFrame
+				isOpaqueFullFrameProductionClip(clip)
 			);
 		}
 	}

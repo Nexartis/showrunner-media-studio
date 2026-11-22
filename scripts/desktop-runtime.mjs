@@ -21,8 +21,10 @@ import {
 	mkdirSync,
 	readFileSync,
 	readdirSync,
+	renameSync,
 	rmSync,
-	statSync
+	statSync,
+	writeFileSync
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
@@ -75,6 +77,13 @@ console.log(`== stage ${OUT} ==`);
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
 cpSync(BUILD, join(OUT, 'build'), { recursive: true });
+// Apply the local JSON budget before adapter-node evaluates its body reader.
+// Preserve build/index.js as the launch entry for existing desktop installs.
+renameSync(join(OUT, 'build', 'index.js'), join(OUT, 'build', 'server.js'));
+writeFileSync(
+	join(OUT, 'build', 'index.js'),
+	"// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary\nprocess.env.BODY_SIZE_LIMIT ??= '2M';\nawait import('./server.js');\n"
+);
 for (const fonts of ['static/fonts']) {
 	const src = join(REPO, fonts);
 	if (existsSync(src)) cpSync(src, join(OUT, fonts), { recursive: true });
@@ -178,9 +187,8 @@ const dataDir = join(OUT, '.verify-data');
 rmSync(dataDir, { recursive: true, force: true });
 mkdirSync(dataDir, { recursive: true });
 
-const child = spawn(process.execPath, [join(OUT, 'build', 'index.js')], {
-	cwd: dataDir,
-	env: {
+function startVerification(bodySizeLimit) {
+	const env = {
 		...process.env,
 		PORT: String(port),
 		HOST: host,
@@ -192,15 +200,19 @@ const child = spawn(process.execPath, [join(OUT, 'build', 'index.js')], {
 		MEDIA_STUDIO_DB_PATH: join(dataDir, 'control-plane.db'),
 		MEDIA_STUDIO_FONT_DIR: join(OUT, 'static', 'fonts'),
 		MEDIA_STUDIO_ARTIFACT_ROOT: join(dataDir, 'artifacts')
-	},
-	stdio: ['ignore', 'pipe', 'pipe']
-});
+	};
+	// Exercise the packaged default independently of the invoking shell.
+	delete env.BODY_SIZE_LIMIT;
+	if (bodySizeLimit) env.BODY_SIZE_LIMIT = bodySizeLimit;
+	return spawn(process.execPath, [join(OUT, 'build', 'index.js')], {
+		cwd: dataDir,
+		env,
+		stdio: ['ignore', 'pipe', 'pipe']
+	});
+}
+let child;
 let log = '';
 const appendLog = (data) => (log = (log + data).slice(-12000));
-child.stdout.on('data', appendLog);
-child.stderr.on('data', appendLog);
-child.on('error', appendLog);
-const closed = new Promise((done) => child.once('close', done));
 const probe = (path) =>
 	fetch(origin + path, {
 		headers: { 'x-sidecar-nonce': nonce },
@@ -208,7 +220,7 @@ const probe = (path) =>
 		signal: AbortSignal.timeout(1500)
 	});
 
-async function verify() {
+async function verify(bodySizeLimit) {
 	for (let i = 0; i < 60 && child.exitCode === null && child.signalCode === null; i += 1) {
 		const response = await probe('/api/health').catch(() => null);
 		if (response) {
@@ -228,6 +240,27 @@ async function verify() {
 			if (!local.ok || draft.ok !== true || draft.project !== null || draft.spec !== null) {
 				throw new Error(`Isolated SQLite read failed (HTTP ${local.status})`);
 			}
+			for (const bytes of [600 * 1024, 1200 * 1024]) {
+				const result = await fetch(origin + '/api/local/dj-mix', {
+					method: 'PUT',
+					headers: { origin, 'content-type': 'application/json' },
+					body: JSON.stringify({ padding: 'x'.repeat(bytes) }),
+					signal: AbortSignal.timeout(5000)
+				});
+				const payload = await result.json();
+				const overrideRefuses = bodySizeLimit && bytes > 1024 * 1024;
+				if (overrideRefuses) {
+					if (
+						![400, 413].includes(result.status) ||
+						payload.error === 'dj_mix_draft_request_invalid'
+					)
+						throw new Error('Packaged BODY_SIZE_LIMIT override was not enforced');
+				} else if (result.status !== 400 || payload.error !== 'dj_mix_draft_request_invalid') {
+					throw new Error(
+						`Large structured draft did not reach typed validation (HTTP ${result.status})`
+					);
+				}
+			}
 			return;
 		}
 		await setTimeout(250);
@@ -236,22 +269,30 @@ async function verify() {
 }
 
 let verificationError;
-try {
-	await verify();
-} catch (error) {
-	verificationError = error;
-} finally {
-	child.kill('SIGTERM');
-	const stopped = await Promise.race([
-		closed.then(() => true),
-		setTimeout(2500, false, { ref: false })
-	]);
-	if (!stopped) {
-		child.kill('SIGKILL');
-		await closed;
+for (const bodySizeLimit of [undefined, '1M']) {
+	child = startVerification(bodySizeLimit);
+	child.stdout.on('data', appendLog);
+	child.stderr.on('data', appendLog);
+	child.on('error', appendLog);
+	const closed = new Promise((done) => child.once('close', done));
+	try {
+		await verify(bodySizeLimit);
+	} catch (error) {
+		verificationError = error;
+	} finally {
+		child.kill('SIGTERM');
+		const stopped = await Promise.race([
+			closed.then(() => true),
+			setTimeout(2500, false, { ref: false })
+		]);
+		if (!stopped) {
+			child.kill('SIGKILL');
+			await closed;
+		}
 	}
-	rmSync(dataDir, { recursive: true, force: true });
+	if (verificationError) break;
 }
+rmSync(dataDir, { recursive: true, force: true });
 if (verificationError) {
 	console.error(log.split('\n').slice(-15).join('\n'));
 	fail(
@@ -260,4 +301,6 @@ if (verificationError) {
 		'a local route answering 503 means the control plane never opened; read the log above'
 	);
 }
-console.log(`verified: owned loopback process on ${origin} opened an isolated control plane`);
+console.log(
+	`verified: owned loopback process on ${origin} opened an isolated control plane; large JSON default and explicit body cap verified`
+);

@@ -309,6 +309,14 @@ export const PINNED = {
 		rawBoxShadow: 0,
 		total: 0
 	},
+	'src/lib/components/studio/DjMixTransitionReview.svelte': {
+		hex: 0,
+		colorFunctions: 0,
+		namedColors: 0,
+		rawBorderRadius: 0,
+		rawBoxShadow: 0,
+		total: 0
+	},
 	'src/lib/components/studio/DjMixWorkspace.svelte': {
 		hex: 0,
 		colorFunctions: 0,

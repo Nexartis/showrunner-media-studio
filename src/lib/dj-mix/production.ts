@@ -152,6 +152,40 @@ export type ProductionDesignContext = z.infer<typeof productionDesignContextSche
 export function createProductionDesignContext(): ProductionDesignContext {
 	return productionDesignContextSchema.parse({});
 }
+export const productionTransitionTreatments = [
+	'cut',
+	'match-cut',
+	'dissolve',
+	'diffusion-bridge',
+	'fade-through'
+] as const;
+const productionAnnotationSchema = z
+	.object({
+		id,
+		kind: z.enum(['note', 'mood', 'transition', 'performance']),
+		clock: productionClockSchema.default('recording'),
+		startSeconds: seconds,
+		endSeconds: z.number().finite().positive().optional(),
+		text: z.string().trim().min(1).max(4000),
+		review: z.enum(['candidate', 'confirmed']).default('candidate'),
+		transitionIntent: z
+			.object({
+				binding: z.string().min(1).max(2048),
+				treatment: z.enum(productionTransitionTreatments)
+			})
+			.strict()
+			.optional()
+	})
+	.strict()
+	.refine(
+		(note) =>
+			!note.transitionIntent ||
+			(note.kind === 'transition' && note.clock === 'program' && note.endSeconds === undefined),
+		{
+			path: ['transitionIntent'],
+			message: 'A transition decision must identify a program-clock point'
+		}
+	);
 export const djMixProductionSchema = z
 	.object({
 		sourceSha256: hash,
@@ -192,22 +226,7 @@ export const djMixProductionSchema = z
 		lyrics: z.array(productionLyricSchema).max(2048).default([]),
 		lyricsEnabled: z.boolean().default(true),
 		designContext: productionDesignContextSchema.optional(),
-		annotations: z
-			.array(
-				z
-					.object({
-						id,
-						kind: z.enum(['note', 'mood', 'transition', 'performance']),
-						clock: productionClockSchema.default('recording'),
-						startSeconds: seconds,
-						endSeconds: z.number().finite().positive().optional(),
-						text: z.string().trim().min(1).max(4000),
-						review: z.enum(['candidate', 'confirmed']).default('candidate')
-					})
-					.strict()
-			)
-			.max(4096)
-			.default([])
+		annotations: z.array(productionAnnotationSchema).max(4096).default([])
 	})
 	.strict();
 export type DjMixProduction = z.infer<typeof djMixProductionSchema>;
@@ -216,6 +235,20 @@ export type ProductionAudioClip = z.infer<typeof productionAudioClipSchema>;
 export type ProductionText = z.infer<typeof productionTextSchema>;
 export type ProductionLyric = z.infer<typeof productionLyricSchema>;
 export type ProductionClock = z.infer<typeof productionClockSchema>;
+
+/** Conservative geometry shared by picture coverage and transition review. */
+export function isOpaqueFullFrameProductionClip(clip: ProductionVideoClip): boolean {
+	const coversFrame = ({ x, y }: Pick<ProductionVideoClip, 'x' | 'y'>) =>
+		Math.abs(x - 0.5) <= (clip.width - 1) / 2 && Math.abs(y - 0.5) <= (clip.height - 1) / 2;
+	return (
+		clip.fit === 'cover' &&
+		clip.width >= 1 &&
+		clip.height >= 1 &&
+		clip.opacity === 1 &&
+		coversFrame(clip) &&
+		clip.keyframes.every(coversFrame)
+	);
+}
 
 export interface ProductionContext {
 	audio: {

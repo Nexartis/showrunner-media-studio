@@ -89,6 +89,8 @@ export async function startBundledStudio(
 				PORT: String(plan.port),
 				HOST: "127.0.0.1",
 				ORIGIN: origin,
+				// Match the typed local JSON route budget; adapter-node otherwise defaults to 512 KiB.
+				BODY_SIZE_LIMIT: Deno.env.get("BODY_SIZE_LIMIT") ?? "2M",
 				ENVIRONMENT: "local",
 				MEDIA_STUDIO_RUNTIME: "local",
 				MEDIA_STUDIO_DESKTOP_RUNTIME: "1",
