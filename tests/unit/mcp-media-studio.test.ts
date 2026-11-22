@@ -207,7 +207,13 @@ describe('Media Studio MCP application', () => {
 		const registered = (await client.listTools()).tools.map((tool) => tool.name).sort();
 		const declared = Object.keys(application.mediaCapabilitiesGet().tools).sort();
 		expect(registered).toEqual(declared);
-		expect(registered).toHaveLength(67);
+		expect(registered).toHaveLength(72);
+		const publishingList = await client.callTool({ name: 'media_publishing_list', arguments: {} });
+		expect(publishingList).toMatchObject({
+			content: [{ type: 'text', text: expect.stringContaining('"releases":[]') }]
+		});
+		expect(registered).toContain('media_publishing_prepare_handoff');
+		expect(registered).toContain('media_publishing_record_launch_check');
 		expect(registered).toContain('media_capabilities_get');
 		expect(registered).toContain('media_health_get');
 		expect(registered).toContain('media_evidence_get');
@@ -1492,7 +1498,7 @@ describe('Media Studio MCP application', () => {
 		await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 		const names = (await client.listTools()).tools.map((tool) => tool.name);
 		expect(names).toContain('media_broadcast_inspect');
-		expect(names.filter((name) => name.includes('publish'))).toEqual(['media_master_publish']);
+		expect(names.filter((name) => name.endsWith('_publish'))).toEqual(['media_master_publish']);
 
 		const inspected = CallToolResultSchema.parse(
 			await client.callTool({

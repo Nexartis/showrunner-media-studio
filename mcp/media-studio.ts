@@ -111,6 +111,12 @@ import {
 } from '../src/lib/qc/broadcast-receipt.ts';
 import { latestReviewEvent, type ReviewQueueItem } from '../src/lib/review-queue/contracts.ts';
 
+import {
+	createPublishingReleaseService,
+	PublishingReleaseError
+} from '../src/lib/server/publishing-release.ts';
+import type { PublishingDestination } from '../src/lib/publishing/delivery.ts';
+
 export class MediaStudioMcpError extends Error {
 	constructor(
 		readonly code: string,
@@ -281,6 +287,16 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 	// service and the branding service enforce. Never a broad-path fallback.
 	const mediaBoundary = resolveMediaRoots(brandingRuntime);
 	const mediaRoots = mediaBoundary.roots;
+	const publishing = createPublishingReleaseService(options.store, tenantRef, mediaRoots);
+	async function publishingOperation<T>(run: () => T) {
+		try {
+			return await run();
+		} catch (error) {
+			if (error instanceof PublishingReleaseError)
+				throw new MediaStudioMcpError(error.code, error.message);
+			throw error;
+		}
+	}
 	// One artifact root for every artifact write and every evidence read, so an
 	// MCP-rendered wheel and an evidence lookup always agree on the location.
 	const artifactRoot = options.artifactRoot ?? resolve(process.cwd(), '.media-studio/artifacts');
@@ -662,6 +678,23 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 	}
 
 	return {
+		mediaPublishingList() {
+			return publishingOperation(() => ({ releases: publishing.list() }));
+		},
+		mediaPublishingGet(input: { projectId: string }) {
+			return publishingOperation(() => publishing.get(input.projectId));
+		},
+		mediaPublishingDestination(input: { projectId: string; destination: PublishingDestination }) {
+			return publishingOperation(() =>
+				publishing.destinationPlan(input.projectId, input.destination)
+			);
+		},
+		mediaPublishingPrepareHandoff(input: unknown) {
+			return publishingOperation(() => publishing.prepareHandoff(input));
+		},
+		mediaPublishingRecordLaunchCheck(input: unknown) {
+			return publishingOperation(() => publishing.recordLaunchEvidence(input));
+		},
 		mediaCompilationDraftList() {
 			return draftOperation(() => ({ drafts: drafts.list() }));
 		},
@@ -1353,6 +1386,11 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				productionMutations: options.renderPort ? 'render-port-bound' : 'locked',
 				tools: {
 					media_capabilities_get: 'available',
+					media_publishing_list: 'available',
+					media_publishing_get: 'available',
+					media_publishing_destination: 'available',
+					media_publishing_prepare_handoff: 'available',
+					media_publishing_record_launch_check: 'available',
 					media_compilation_draft_list: 'available',
 					media_compilation_draft_get: 'available',
 					media_compilation_draft_save: 'available',

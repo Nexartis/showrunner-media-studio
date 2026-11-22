@@ -365,6 +365,22 @@ export const PINNED = {
 		rawBoxShadow: 0,
 		total: 0
 	},
+	'src/lib/components/studio/PublishingDelivery.svelte': {
+		hex: 0,
+		colorFunctions: 0,
+		namedColors: 0,
+		rawBorderRadius: 0,
+		rawBoxShadow: 0,
+		total: 0
+	},
+	'src/lib/components/studio/PublishingWorkspace.svelte': {
+		hex: 0,
+		colorFunctions: 0,
+		namedColors: 0,
+		rawBorderRadius: 0,
+		rawBoxShadow: 0,
+		total: 0
+	},
 	'src/lib/components/studio/ReviewQueue.svelte': {
 		hex: 0,
 		colorFunctions: 0,

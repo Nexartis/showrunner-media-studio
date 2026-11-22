@@ -70,6 +70,7 @@ export const variables = defineEnvVars({
 	MEDIA_STUDIO_SIDECAR_STATE_PATH: { schema: optional },
 	MEDIA_STUDIO_SNAPSHOT_DIR: { schema: optional },
 	MEDIA_STUDIO_SOURCE_ROOTS_JSON: { schema: optional },
+	MEDIA_STUDIO_AETHR_CLIENT_PATH: { schema: optional },
 	MEDIA_STUDIO_SOURCE_SHA: { schema: optional },
 	MEDIA_STUDIO_SOURCE_TREE_SHA256: { schema: optional },
 	MEDIA_STUDIO_STARTUP_PROBE_ATTEMPTS: { schema: optional },

@@ -25,6 +25,11 @@ import {
 } from './media-studio.ts';
 import { compilationDraftSchema, finalReviewSchema } from '../src/lib/compilation/draft.ts';
 import { BRANDING_DECISIONS } from '../src/lib/server/branding-reviews.ts';
+import {
+	publishingDestinationSchema,
+	publishingHandoffRequest,
+	publishingLaunchRecordRequest
+} from '../src/lib/publishing/delivery.ts';
 
 // Mirrors `dimensionSchema` in src/lib/media/compilation.ts: the renderer
 // interpolates dimensions into an ffmpeg filtergraph, so the MCP wire must
@@ -120,7 +125,38 @@ export function createMediaStudioMcpServer(options: {
 		correlationId: z.string().min(1).max(200),
 		expectedProjectRevision: z.number().int().nonnegative().optional()
 	};
+	const publishingProject = publishingLaunchRecordRequest.shape.projectId;
 	const tools = [
+		defineTool(
+			'media_publishing_list',
+			'List saved publishing releases and their review progress for this tenant.',
+			z.strictObject({}),
+			() => options.application.mediaPublishingList()
+		),
+		defineTool(
+			'media_publishing_get',
+			'Read the saved release revision, reviewed masters and operator-reported launch evidence.',
+			z.strictObject({ projectId: publishingProject }),
+			(input) => options.application.mediaPublishingGet(input)
+		),
+		defineTool(
+			'media_publishing_destination',
+			'Show delivery options and review blockers for one release and destination. Performs no upload.',
+			z.strictObject({ projectId: publishingProject, destination: publishingDestinationSchema }),
+			(input) => options.application.mediaPublishingDestination(input)
+		),
+		defineTool(
+			'media_publishing_prepare_handoff',
+			'Verify the exact saved revision and local master and artwork bytes, then return destination-scoped metadata. Performs no upload.',
+			publishingHandoffRequest,
+			(input) => options.application.mediaPublishingPrepareHandoff(input)
+		),
+		defineTool(
+			'media_publishing_record_launch_check',
+			'Record a specific observed Aethr or channel launch check against its saved release revision. Use only after observing the event or receiving the operator’s evidence. Performs no provider mutation.',
+			publishingLaunchRecordRequest,
+			(input) => options.application.mediaPublishingRecordLaunchCheck(input)
+		),
 		defineTool(
 			'media_library_list',
 			'Read and search the live local music library. Returns exact track/version hashes and pinned source music metadata; does not auto-link or infer cue times.',

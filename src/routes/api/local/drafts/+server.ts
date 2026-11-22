@@ -10,6 +10,7 @@ import { SAFE_SEGMENT_PATTERN } from '$lib/server/safe-segment';
 import { ControlPlaneConflictError } from '$lib/server/local-sqlite/errors';
 import { COMPILATION_DRAFT_SCHEMA } from '$lib/compilation/draft';
 import { DJ_MIX_DRAFT_SCHEMA } from '$lib/dj-mix/contracts';
+import { PUBLISHING_DRAFT_SCHEMA } from '$lib/publishing/release';
 
 const COMPILATION_DRAFT_SCHEMA_PREFIX = COMPILATION_DRAFT_SCHEMA.slice(
 	0,
@@ -83,7 +84,9 @@ export const PUT: RequestHandler = async (event) => {
 	const previous = context.store.getLatestSpec(projectId);
 	if (
 		previous &&
-		[COMPILATION_DRAFT_SCHEMA, DJ_MIX_DRAFT_SCHEMA].includes(previous.schema) &&
+		[COMPILATION_DRAFT_SCHEMA, DJ_MIX_DRAFT_SCHEMA, PUBLISHING_DRAFT_SCHEMA].includes(
+			previous.schema
+		) &&
 		normalizeSchema(schema) !== normalizeSchema(previous.schema)
 	)
 		return localApiError(
@@ -103,6 +106,16 @@ export const PUT: RequestHandler = async (event) => {
 			'dj_mix_draft_revision_required',
 			409,
 			'Use the typed DJ mix endpoint with an expected revision; generic draft writes cannot create or replace a DJ mix draft'
+		);
+	const publishingPrefix = PUBLISHING_DRAFT_SCHEMA.slice(
+		0,
+		PUBLISHING_DRAFT_SCHEMA.lastIndexOf('/') + 1
+	);
+	if (normalizeSchema(schema).startsWith(publishingPrefix))
+		return localApiError(
+			'publishing_revision_required',
+			409,
+			'Use the typed Publishing endpoint with a verified package and expected revision.'
 		);
 	project ??= context.store.createProject({ id: projectId, tenantRef: context.tenantRef, name });
 	try {

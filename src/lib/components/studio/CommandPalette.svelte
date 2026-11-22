@@ -48,6 +48,11 @@
 			description: 'Open the weekly compilation NLE',
 			hotkey: 'Alt+3'
 		},
+		{
+			id: 'publishing',
+			label: 'Publishing',
+			description: 'Review an album and prepare its publisher handoff'
+		},
 		{ id: 'intake', label: 'Intake', description: 'Upload and QC incoming media', hotkey: 'Alt+4' },
 		{
 			id: 'downloads',
@@ -177,9 +182,7 @@
 					active = 0;
 				}}
 			/>
-			<button type="button" class="close" aria-label="Close (esc)" onclick={onClose}>
-				esc
-			</button>
+			<button type="button" class="close" aria-label="Close (esc)" onclick={onClose}> esc </button>
 		</div>
 		<ul id="command-palette-actions" class="palette-actions" aria-label="Actions">
 			{#each filtered as action, index (action.id)}

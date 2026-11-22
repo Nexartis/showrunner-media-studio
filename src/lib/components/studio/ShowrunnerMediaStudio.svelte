@@ -10,6 +10,7 @@
 		| 'command'
 		| 'compilation'
 		| 'dj-mix'
+		| 'publishing'
 		| 'studio'
 		| 'intake'
 		| 'branding'
@@ -48,6 +49,12 @@
 			label: 'DJ Mix',
 			title: 'Recorded mix, reviewed Story, motion and verified export',
 			hotkey: 'Alt+0'
+		},
+		{
+			id: 'publishing',
+			label: 'Publishing',
+			title: 'Release artwork, metadata and guided publisher handoff',
+			hotkey: ''
 		},
 		{
 			id: 'intake',
@@ -91,6 +98,7 @@
 	 * physical code is the only reliable selector. Numpad codes are accepted. */
 	export const STATION_BY_CODE = new Map<string, ShowrunnerStation>(
 		STATIONS.flatMap((station) => {
+			if (!station.hotkey) return [];
 			const digit = station.hotkey.replace(/^Alt\+/, '');
 			return [
 				[`Digit${digit}`, station.id] as [string, ShowrunnerStation],
@@ -122,6 +130,7 @@
 	import { resolve } from '$app/paths';
 	import CompilationWorkspace from './CompilationWorkspace.svelte';
 	import DjMixWorkspace from './DjMixWorkspace.svelte';
+	import PublishingWorkspace from './PublishingWorkspace.svelte';
 	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
 	import StudioWorkspace from './StudioWorkspace.svelte';
 	import ReviewQueue from './ReviewQueue.svelte';
@@ -279,6 +288,7 @@
 	let compilationDraftState = $state({ dirty: false, busy: false });
 	let brandingDraftState = $state({ dirty: false, busy: false });
 	let djMixDraftState = $state({ dirty: false, busy: false });
+	let publishingDraftState = $state({ dirty: false, busy: false });
 	let stationNotice = $state('');
 	let admittedUrl = '';
 	function admitStation(station: ShowrunnerStation): boolean {
@@ -286,12 +296,15 @@
 		const leavingCompilation = currentStation === 'compilation';
 		const leavingBranding = currentStation === 'branding';
 		const leavingDjMix = currentStation === 'dj-mix';
-		if (!leavingCompilation && !leavingBranding && !leavingDjMix) return true;
-		const draftState = leavingDjMix
-			? djMixDraftState
-			: leavingCompilation
-				? compilationDraftState
-				: brandingDraftState;
+		const leavingPublishing = currentStation === 'publishing';
+		if (!leavingCompilation && !leavingBranding && !leavingDjMix && !leavingPublishing) return true;
+		const draftState = leavingPublishing
+			? publishingDraftState
+			: leavingDjMix
+				? djMixDraftState
+				: leavingCompilation
+					? compilationDraftState
+					: brandingDraftState;
 		if (draftState.busy) {
 			stationNotice = 'Wait for the current operation to finish before changing stations.';
 			return false;
@@ -308,6 +321,7 @@
 		if (leavingCompilation) compilationDraftState = { dirty: false, busy: false };
 		if (leavingBranding) brandingDraftState = { dirty: false, busy: false };
 		if (leavingDjMix) djMixDraftState = { dirty: false, busy: false };
+		if (leavingPublishing) publishingDraftState = { dirty: false, busy: false };
 		stationNotice = '';
 		return true;
 	}
@@ -720,6 +734,8 @@
 				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
 				embedded={true}
 			/>
+		{:else if currentStation === 'publishing'}
+			<PublishingWorkspace onDraftStateChange={(state) => (publishingDraftState = state)} />
 		{:else if currentStation === 'studio'}
 			<StudioWorkspace embedded={true} />
 		{:else if currentStation === 'intake'}
