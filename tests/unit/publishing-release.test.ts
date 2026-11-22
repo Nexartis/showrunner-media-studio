@@ -384,7 +384,7 @@ describe('publishing release preparation', () => {
 					source: { ...track.source, masterSha256: 'b'.repeat(64) }
 				}))
 			},
-			{ ...release, accessToken: 'rejected-test-field' }
+			{ ...release, accessToken: 'fixture-invalid-import-token' }
 		]) {
 			writePackage(invalid);
 			await expect(service.importPackage({ packagePath, expectedRevision: 0 })).rejects.toThrow();
