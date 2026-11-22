@@ -89,7 +89,9 @@ test('reviews draft and rendered output fullscreen with Escape and focus restora
 	const viewer = page.getByRole('main', { name: 'DJ mix preview', exact: true });
 	await expect(viewer).toHaveClass(/preview-expanded/);
 	if (nativeFullscreen) {
-		await expect.poll(() => viewer.evaluate((node) => document.fullscreenElement === node)).toBe(true);
+		await expect
+			.poll(() => viewer.evaluate((node) => document.fullscreenElement === node))
+			.toBe(true);
 	}
 	const screen = viewer.locator('.monitor-screen');
 	const dimensions = await screen.boundingBox();
