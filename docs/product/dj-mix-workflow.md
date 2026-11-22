@@ -76,6 +76,65 @@ The quoted image-to-video bridge is a separate generation route. Read
 amount/settings, then submit the approved quote with the same operation ID.
 Its provider availability is independent from Comfy readiness.
 
+## Long-form motion and review
+
+Freeze the chosen programme audio and its relation to original recording time,
+repair edits and preroll/postroll. Keep programme frame ranges, source in/out
+frames and audio sample ranges explicit. A native 24 fps candidate and a 30 fps
+programme have different frame indexes even when playback speed is unchanged.
+Select the clean relay seed from the last frame actually used by the edit.
+When a useful prefix is shorter than the generated output, retain the complete
+source and bound its approval to the selected range. Inspect that interval
+before allowing the next candidate to use its seed.
+
+Use a source coverage ledger while building a long film. Each main-picture range
+names its selected video, source hash, source offset and intended action. Preserve
+unfilled ranges visibly in the draft and refuse a claimed continuous-motion
+export until the requested range is covered. Credits can hold over restrained
+motion when the brief calls for it. Source generation, source coverage, finishing
+and the actual encoded movie each need their own evidence.
+
+Review all scene entrances as compositions, then inspect first, middle, last and
+suspect frames in the delivered interval. Distinct hashes can still depict the
+same scene. Perceptual similarity and motion measurements help choose where to
+look, while actual images determine whether a scene advances the story and
+preserves the intended performer. Check hands, instruments, clothing, accessories,
+frame edges and model-invented overlays at sufficient size. Small changes in
+an interface or a quiet coast can require localized motion inspection.
+
+Keep one owner for each generation interval and use stable provider identities.
+Parallel workers need atomic unique temporary files and a shared update lock or
+equivalent serialized ledger transaction. Rendering the same immutable scene
+from two callers also needs one output owner. Separate queue latency, execution
+latency and review wait so concurrency decisions use the measured bottleneck.
+Account exhaustion or an explicit provider refusal requires reconciliation and
+a new authorized route decision. Accepted output and its provenance survive a
+later provider failure.
+
+When repeated long continuations change a performer or dissolve an instrument,
+reduce the next request to a supported short native duration or make a new
+motivated camera cut. A repair prompt should express one physical action and
+the actual last clean view. Check that generic scene directions do not append a
+conflicting reveal or performer instruction. Keep rejected outputs and their
+children excluded. A new source, a display crop and an editorial cut preserve
+different histories, so record the actual operation and exact selected hash.
+
+Apply long title holds as explicit programme ranges with consistent fades.
+Inspect the encoded title after its prior expiry as well as near its entrance.
+Place reactive camera/light treatment beneath typography and bind it to measured
+audio evidence. Review diffusion or optical bridges on both sides of the actual
+cut. Preserve the musical clock while verifying that the selected treatment
+keeps the action moving.
+
+For a full release, freeze the exact source timeline before scene rendering and
+audit that same snapshot. Check complete source decode, repeated source ranges,
+possible still holds and resets, then decode the complete encoded movie. Inspect
+representative joins, sustained instrument actions, character exits, title holds
+and opening/closing sequences. Compare decoded audio against the frozen
+programme across the film. A native project containing the correct sources can
+still have finishing steps implemented outside its current renderer. Describe
+those steps honestly and retain their render plan and verification receipts.
+
 ## Continuity, delivery and recovery
 
 First-image conditioning carries a still and narrative prompt. Registered
@@ -119,7 +178,18 @@ The 20 November 2026 REC003 continuity exercise produced two real LTX-2.5
 first/last-frame candidates and a 10-second 1080p export. Its corrected proof
 passed complete decode and five audio windows with zero measured sample lag;
 a hard-cut frame-loss defect and preview handoff race were fixed during that
-exercise. This demonstrates a bounded pipeline proof, not an hour-long film.
+exercise. That exercise demonstrates a bounded pipeline proof.
+
+The 21 November REC004 Solunaria production completed a 116,915-frame film at
+30 fps, 1920×1080 and 3,897.166667 seconds using 419 distinct video sources
+across 93 scenes. All 25 track credits held for 600 programme frames. Its
+immutable render packet recorded complete decoding, 74 decoded audio
+comparisons, title-picture checks at 2 and 17 seconds into every hold and
+116,886 sliding one-second motion windows. The native source timeline was
+independently saved and read back at revision 18. Detailed reactive finishing
+used a private scene renderer and its own receipts. This proves the recorded
+production and its source import; inspect current capabilities before assuming
+that every finishing step is exposed by the next installed runtime.
 
 A 21 November 2026 read-only host probe returned source
 `82c3bca8053e493b9373a12ad430a35e5f1b2909`, 48 tools and the Story,

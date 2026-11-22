@@ -13,9 +13,21 @@
 //
 // exit: 0 ok · 2 usage · 3 classified refusal
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import {
+	cpSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	readdirSync,
+	rmSync,
+	statSync
+} from 'node:fs';
 import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -51,7 +63,8 @@ const build = spawnSync('pnpm', ['run', 'build'], {
 	stdio: 'inherit',
 	env: { ...process.env, STUDIO_ADAPTER: 'node' }
 });
-if (build.status !== 0) fail('desktop_runtime_build_failed', `pnpm run build exited ${build.status}`);
+if (build.status !== 0)
+	fail('desktop_runtime_build_failed', `pnpm run build exited ${build.status}`);
 
 const BUILD = join(REPO, 'build');
 if (!existsSync(join(BUILD, 'index.js'))) {
@@ -153,7 +166,14 @@ console.log(JSON.stringify(manager, null, 2));
 if (!VERIFY) process.exit(0);
 
 // --- self-verification: boot it, prove a SQLite-backed route answers ---------
-const port = 5197;
+const host = '127.0.0.1';
+const reservation = createServer();
+reservation.listen(0, host);
+await once(reservation, 'listening');
+const { port } = reservation.address();
+await new Promise((done, reject) => reservation.close((error) => (error ? reject(error) : done())));
+const origin = `http://${host}:${port}`;
+const nonce = randomUUID();
 const dataDir = join(OUT, '.verify-data');
 rmSync(dataDir, { recursive: true, force: true });
 mkdirSync(dataDir, { recursive: true });
@@ -163,10 +183,11 @@ const child = spawn(process.execPath, [join(OUT, 'build', 'index.js')], {
 	env: {
 		...process.env,
 		PORT: String(port),
-		HOST: '127.0.0.1',
-		ORIGIN: `http://127.0.0.1:${port}`,
+		HOST: host,
+		ORIGIN: origin,
 		MEDIA_STUDIO_DESKTOP_RUNTIME: '1',
 		MEDIA_STUDIO_RUNTIME: 'local',
+		MEDIA_STUDIO_SIDECAR_NONCE: nonce,
 		ENVIRONMENT: 'local',
 		MEDIA_STUDIO_DB_PATH: join(dataDir, 'control-plane.db'),
 		MEDIA_STUDIO_FONT_DIR: join(OUT, 'static', 'fonts'),
@@ -175,34 +196,68 @@ const child = spawn(process.execPath, [join(OUT, 'build', 'index.js')], {
 	stdio: ['ignore', 'pipe', 'pipe']
 });
 let log = '';
-child.stdout.on('data', (d) => (log += d));
-child.stderr.on('data', (d) => (log += d));
+const appendLog = (data) => (log = (log + data).slice(-12000));
+child.stdout.on('data', appendLog);
+child.stderr.on('data', appendLog);
+child.on('error', appendLog);
+const closed = new Promise((done) => child.once('close', done));
+const probe = (path) =>
+	fetch(origin + path, {
+		headers: { 'x-sidecar-nonce': nonce },
+		redirect: 'error',
+		signal: AbortSignal.timeout(1500)
+	});
 
-const probe = async (path) => {
-	for (let i = 0; i < 60; i += 1) {
-		try {
-			const res = await fetch(`http://127.0.0.1:${port}${path}`);
-			if (res.status !== 0) return res.status;
-		} catch {
-			/* not up yet */
+async function verify() {
+	for (let i = 0; i < 60 && child.exitCode === null && child.signalCode === null; i += 1) {
+		const response = await probe('/api/health').catch(() => null);
+		if (response) {
+			const { ok, data } = await response.json();
+			if (
+				!response.ok ||
+				!ok ||
+				data?.service !== 'musicvideoshow-media-studio' ||
+				data?.ownership !== 'confirmed'
+			) {
+				throw new Error(
+					`Loopback health did not confirm the assembled process (HTTP ${response.status})`
+				);
+			}
+			const local = await probe('/api/local/drafts?projectId=runtime-probe');
+			const draft = await local.json();
+			if (!local.ok || draft.ok !== true || draft.project !== null || draft.spec !== null) {
+				throw new Error(`Isolated SQLite read failed (HTTP ${local.status})`);
+			}
+			return;
 		}
-		await new Promise((r) => setTimeout(r, 250));
+		await setTimeout(250);
 	}
-	return 0;
-};
+	throw new Error('Assembled process did not answer loopback health');
+}
 
-const health = await probe('/api/health');
-const local = health ? await probe('/api/local/drafts?projectId=runtime-probe') : 0;
-child.kill('SIGTERM');
-await new Promise((r) => setTimeout(r, 500));
-rmSync(dataDir, { recursive: true, force: true });
-
-if (health !== 200 || local !== 200) {
+let verificationError;
+try {
+	await verify();
+} catch (error) {
+	verificationError = error;
+} finally {
+	child.kill('SIGTERM');
+	const stopped = await Promise.race([
+		closed.then(() => true),
+		setTimeout(2500, false, { ref: false })
+	]);
+	if (!stopped) {
+		child.kill('SIGKILL');
+		await closed;
+	}
+	rmSync(dataDir, { recursive: true, force: true });
+}
+if (verificationError) {
 	console.error(log.split('\n').slice(-15).join('\n'));
 	fail(
 		'desktop_runtime_verify_failed',
-		`/api/health=${health} /api/local/drafts=${local}`,
+		verificationError.message,
 		'a local route answering 503 means the control plane never opened; read the log above'
 	);
 }
-console.log(`verified: /api/health=${health} /api/local/drafts=${local} (control plane opened)`);
+console.log(`verified: owned loopback process on ${origin} opened an isolated control plane`);

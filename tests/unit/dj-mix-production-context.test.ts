@@ -101,3 +101,126 @@ it('validates chapter references and exact reference-asset hashes independently 
 	];
 	expect(djMixDraftSchema.safeParse(d).success).toBe(false);
 });
+
+it('pages scoped annotation lineage after global truncation without changing clock boundaries', () => {
+	const draft = fixture();
+	draft.production!.program.prerollSeconds = 8;
+	draft.production!.annotations = [
+		...Array.from({ length: 260 }, (_, index) => ({
+			id: 'early-' + index,
+			kind: 'note' as const,
+			clock: 'recording' as const,
+			startSeconds: 5,
+			text: 'Early source lineage',
+			review: 'candidate' as const
+		})),
+		{
+			id: 'late',
+			kind: 'note',
+			clock: 'recording',
+			startSeconds: 35,
+			text: 'Late source lineage',
+			review: 'candidate'
+		},
+		{
+			id: 'programme-early',
+			kind: 'note',
+			clock: 'program',
+			startSeconds: 35,
+			text: 'Programme earlier chapter',
+			review: 'candidate'
+		},
+		{
+			id: 'boundary',
+			kind: 'note',
+			clock: 'recording',
+			startSeconds: 30,
+			text: 'Point on shared cut',
+			review: 'candidate'
+		},
+		{
+			id: 'crossing',
+			kind: 'note',
+			clock: 'recording',
+			startSeconds: 29,
+			endSeconds: 31,
+			text: 'Crosses the cut',
+			review: 'candidate'
+		}
+	];
+	const before = JSON.stringify(draft);
+	const project = compileDjMixProductionContext(draft);
+	expect(project.annotations).toMatchObject({
+		scope: 'project',
+		total: 264,
+		matchingScope: 264,
+		offset: 0,
+		limit: 256,
+		hasMore: true,
+		nextOffset: 256,
+		truncated: true
+	});
+	expect(project.annotations.items).toHaveLength(256);
+	expect(project.annotations.items.some((note) => note.id === 'late')).toBe(false);
+	const page = compileDjMixProductionContext(draft, { annotationOffset: 256, annotationLimit: 4 });
+	expect(page.annotations.items.map((note) => note.id)).toEqual([
+		'early-256',
+		'early-257',
+		'early-258',
+		'early-259'
+	]);
+	expect(page.annotations.nextOffset).toBe(260);
+	const tail = compileDjMixProductionContext(draft, { annotationOffset: 260 });
+	expect(tail.annotations.items.map((note) => note.id)).toEqual([
+		'late',
+		'programme-early',
+		'boundary',
+		'crossing'
+	]);
+	expect(tail.annotations).toMatchObject({ hasMore: false, nextOffset: null });
+	const late = compileDjMixProductionContext(draft, {
+		chapterOffset: 1,
+		chapterLimit: 1,
+		annotationScope: 'chapters'
+	});
+	expect(late.annotations).toMatchObject({ matchingScope: 3, truncated: false });
+	expect(late.annotations.items.map((note) => note.id)).toEqual(['late', 'boundary', 'crossing']);
+	expect(late.chapters[0].programStartSeconds).toBe(38);
+	const scoped = compileDjMixProductionContext(draft, {
+		chapterOffset: 1,
+		chapterLimit: 1,
+		annotationScope: 'chapters',
+		annotationOffset: 1,
+		annotationLimit: 1
+	});
+	expect(scoped.annotations.items.map((note) => note.id)).toEqual(['boundary']);
+	expect(scoped.annotations.nextOffset).toBe(2);
+	const early = compileDjMixProductionContext(draft, {
+		chapterLimit: 1,
+		annotationScope: 'chapters'
+	});
+	expect(early.annotations.matchingScope).toBe(262);
+	const empty = compileDjMixProductionContext(draft, {
+		chapterOffset: 2,
+		annotationScope: 'chapters'
+	});
+	expect(empty.annotations).toMatchObject({
+		matchingScope: 0,
+		items: [],
+		hasMore: false,
+		truncated: false
+	});
+	for (const annotationOffset of [-1, 0.5, Number.NaN, Number.POSITIVE_INFINITY])
+		expect(() => compileDjMixProductionContext(draft, { annotationOffset })).toThrow(
+			/annotation_page_invalid/
+		);
+	for (const annotationLimit of [0, 257, 0.5, Number.NaN])
+		expect(() => compileDjMixProductionContext(draft, { annotationLimit })).toThrow(
+			/annotation_page_invalid/
+		);
+	expect(() =>
+		compileDjMixProductionContext(draft, { annotationScope: 'invalid' as never })
+	).toThrow(/annotation_scope_invalid/);
+	expect(JSON.stringify(draft)).toBe(before);
+	expect(project.motionCoverage.review.contentMotionVerified).toBe(false);
+});

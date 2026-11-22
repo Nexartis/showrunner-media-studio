@@ -336,7 +336,10 @@ export function createMediaStudioMcpServer(options: {
 					expectedSha256: z.string().regex(/^[a-f0-9]{64}$/),
 					chapterOffset: z.number().int().min(0).optional(),
 					chapterLimit: z.number().int().min(1).max(50).optional(),
-					includeSourceText: z.boolean().optional()
+					includeSourceText: z.boolean().optional(),
+					annotationScope: z.enum(['project', 'chapters']).optional(),
+					annotationOffset: z.number().int().nonnegative().optional(),
+					annotationLimit: z.number().int().min(1).max(256).optional()
 				})
 				.strict(),
 			(input) => options.application.mediaDjMixProductionContext(input)

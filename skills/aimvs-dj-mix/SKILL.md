@@ -61,6 +61,13 @@ local port or tool count is not runtime authority.
   durable jobs before retrying. Queued, unknown, failed and ready-for-review are
   different outcomes; a playable candidate requires local verified media custody.
 
+For a long programme, read the workflow contract's long-form coverage and
+generation guidance. Plan distinct visual actions before opening more compute.
+Inspect the actual last used frame and a candidate's delivered interval for
+identity drift, unintended holds, recurring compositions and edge artifacts.
+After a repeated failure, change the shot or supported native duration and
+verify a bounded candidate before extending its descendants.
+
 For a local editorial camera move, use `media_dj_mix_still_motion_create` or
 `/dj-mix-motion` with an admitted still, exact frames/fps/raster, movement and
 source attribution. Preserve its `editorial-motion` lineage and inspect the
@@ -92,6 +99,12 @@ candidate before placement. This route uses local FFmpeg compute.
   royalty allocations rather than inventing shares. Technical checks, creative
   approval and broadcast approval are distinct. The final upload/publication
   follows the user's explicit scope.
+
+Keep a clip's generated extent separate from its placed extent. A reviewed safe
+prefix can retain the complete immutable output while using fewer frames. Relay
+from the last frame actually used by the edit, with native sampling and programme
+frame rate recorded explicitly. Preserve the raw generation parent when an
+authored cut or verified display derivative changes the selected picture.
 
 ## Layered production and full-mix review
 
@@ -140,6 +153,14 @@ keep its manifest and exact source SHA. Do not disable source guards, broaden
 intake roots or expose credentials to browser code. Machine-only launcher,
 provider settings and credential locations belong in protected local runtime
 references, not this portable skill.
+
+The optional [standalone MCP helper](scripts/call-mcp.mjs) reads the installed
+skill's machine-only `references/runtime.json` and uses its absolute `launcher`
+and `sourceRoot`. The launcher verifies source and loads protected server
+configuration. Use `node scripts/call-mcp.mjs media_capabilities_get` and
+`node scripts/call-mcp.mjs list` to inspect that process. Pass tool arguments in
+a JSON object file. Verify the attached host and Studio separately before
+claiming that they use the same release.
 
 Audio custody/cache/decoder failures retain their `audio_analysis_*` or
 `audio_detail_*` classification through MCP. Investigate source drift or invalid

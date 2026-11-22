@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { djMixDuration, type DjMixDraft } from './contracts.ts';
-import { productionDuration } from './production.ts';
+import { productionDuration, productionProgramSeconds } from './production.ts';
+import { compileDjMixMotionCoverage } from './motion-coverage.ts';
 export interface ProductionContextOptions {
 	chapterOffset?: number;
 	chapterLimit?: number;
 	includeSourceText?: boolean;
+	annotationScope?: 'project' | 'chapters';
+	annotationOffset?: number;
+	annotationLimit?: number;
 }
 /** Read-only editorial context; never infers words/cues, grants approval, or submits jobs. */
 export function compileDjMixProductionContext(
@@ -21,6 +25,19 @@ export function compileDjMixProductionContext(
 		limit > 50
 	)
 		throw new Error('production_context_page_invalid');
+	const annotationScope = options.annotationScope ?? 'project';
+	if (annotationScope !== 'project' && annotationScope !== 'chapters')
+		throw new Error('production_context_annotation_scope_invalid');
+	const annotationOffset = options.annotationOffset ?? 0;
+	const annotationLimit = options.annotationLimit ?? 256;
+	if (
+		!Number.isSafeInteger(annotationOffset) ||
+		annotationOffset < 0 ||
+		!Number.isSafeInteger(annotationLimit) ||
+		annotationLimit < 1 ||
+		annotationLimit > 256
+	)
+		throw new Error('production_context_annotation_page_invalid');
 	const design = draft.production?.designContext,
 		pre = draft.production?.program.prerollSeconds ?? 0;
 	const tracks = draft.tracks.slice(offset, offset + limit),
@@ -55,6 +72,22 @@ export function compileDjMixProductionContext(
 			message: 'No saved story beats; do not invent shots or confirmed cue locks.'
 		});
 	const pageLyrics = lyrics.filter((l) => ids.has(l.trackId));
+	const scopedNotes =
+		annotationScope === 'project'
+			? notes
+			: notes.filter((note) => {
+					const start = productionProgramSeconds(draft.production!, note.startSeconds, note.clock);
+					const end =
+						note.endSeconds === undefined
+							? start
+							: productionProgramSeconds(draft.production!, note.endSeconds, note.clock);
+					return tracks.some((track) => {
+						const lo = track.startSeconds + pre,
+							hi = track.endSeconds + pre;
+						return end === start ? lo <= start && start < hi : start < hi && end > lo;
+					});
+				});
+
 	const raw = {
 		schema: 'aimvs-dj-mix-production-context/v1' as const,
 		title: draft.title,
@@ -110,6 +143,7 @@ export function compileDjMixProductionContext(
 					}
 				: null
 		})),
+		motionCoverage: compileDjMixMotionCoverage(draft),
 		designContext: design ?? null,
 		story: draft.storyPlan
 			? {
@@ -134,9 +168,17 @@ export function compileDjMixProductionContext(
 			total: notes.length,
 			candidate: notes.filter((n) => n.review === 'candidate').length,
 			confirmed: notes.filter((n) => n.review === 'confirmed').length,
-			items: notes.slice(0, 256),
-			limit: 256,
-			truncated: notes.length > 256
+			scope: annotationScope,
+			matchingScope: scopedNotes.length,
+			offset: annotationOffset,
+			items: scopedNotes.slice(annotationOffset, annotationOffset + annotationLimit),
+			limit: annotationLimit,
+			hasMore: annotationOffset + annotationLimit < scopedNotes.length,
+			nextOffset:
+				annotationOffset + annotationLimit < scopedNotes.length
+					? annotationOffset + annotationLimit
+					: null,
+			truncated: annotationOffset > 0 || scopedNotes.length > annotationLimit
 		},
 		musicalTiming: draft.musicalTiming
 			? {

@@ -33,6 +33,14 @@ it('exposes fenced read-only context, honest provider/reference status, stable d
 			selected: true
 		}
 	];
+	p.annotations = Array.from({ length: 270 }, (_, index) => ({
+		id: 'source-note-' + index,
+		kind: 'note',
+		clock: 'recording',
+		startSeconds: 20,
+		text: 'Source detail ' + index,
+		review: 'candidate'
+	}));
 	const d = djMixDraftSchema.parse({
 		schemaVersion: 1,
 		state: 'draft',
@@ -107,6 +115,39 @@ it('exposes fenced read-only context, honest provider/reference status, stable d
 			arguments: request
 		});
 		expect(wire.isError).not.toBe(true);
+		const paged = await client.callTool({
+			name: 'media_dj_mix_production_context',
+			arguments: {
+				...request,
+				annotationScope: 'chapters',
+				annotationOffset: 256,
+				annotationLimit: 20
+			}
+		});
+		expect(paged.isError).not.toBe(true);
+		const payload = JSON.parse((paged.content as Array<{ text: string }>)[0].text);
+		expect(payload.context.annotations).toMatchObject({
+			scope: 'chapters',
+			offset: 256,
+			matchingScope: 270,
+			hasMore: false,
+			nextOffset: null
+		});
+		expect(payload.context.annotations.items.map((note: { id: string }) => note.id)).toEqual(
+			Array.from({ length: 14 }, (_, index) => 'source-note-' + (index + 256))
+		);
+		for (const invalid of [
+			{ annotationLimit: 257 },
+			{ annotationOffset: -1 },
+			{ annotationScope: 'all' },
+			{ unregisteredOption: true }
+		]) {
+			const refused = await client.callTool({
+				name: 'media_dj_mix_production_context',
+				arguments: { ...request, ...invalid }
+			});
+			expect(refused.isError).toBe(true);
+		}
 	} finally {
 		await client.close();
 		await server.close();

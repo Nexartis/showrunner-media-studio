@@ -140,7 +140,11 @@
 	} | null>(null);
 	const storyHandoffCurrent = $derived(
 		storyHandoff?.inputKey ===
-			JSON.stringify({ projectId: record?.projectId, revision: record?.revision, draft })
+			JSON.stringify({
+				projectId: record?.projectId,
+				revision: record?.revision,
+				draft
+			})
 			? storyHandoff
 			: null
 	);
@@ -148,7 +152,11 @@
 		if (
 			storyHandoff &&
 			storyHandoff.inputKey !==
-				JSON.stringify({ projectId: record?.projectId, revision: record?.revision, draft })
+				JSON.stringify({
+					projectId: record?.projectId,
+					revision: record?.revision,
+					draft
+				})
 		)
 			storyHandoff = null;
 	});
@@ -173,6 +181,12 @@
 	let previewPlaying = $state(false);
 	let previewError = $state<string | null>(null);
 	let previewAudioEl = $state<HTMLAudioElement | null>(null);
+	let draftViewer = $state<HTMLElement | null>(null);
+	let outputViewer = $state<HTMLDivElement | null>(null);
+	let outputVideo = $state<HTMLVideoElement | null>(null);
+	let fullscreenPreview = $state<'draft' | 'output' | null>(null);
+	let fullscreenNotice = $state('');
+	let previewReturnFocus: HTMLElement | null = null;
 	let audioContext: AudioContext | null = null;
 	const audioGains = new WeakMap<HTMLMediaElement, GainNode>();
 	const productionAudioNodes = new SvelteMap<HTMLAudioElement, ProductionAudioClip>();
@@ -1518,7 +1532,85 @@
 			event.returnValue = '';
 		}
 	}
+	function fullscreenNode(): HTMLElement | null {
+		return fullscreenPreview === 'draft'
+			? draftViewer
+			: fullscreenPreview === 'output'
+				? outputViewer
+				: null;
+	}
+	function finishFullscreen(): void {
+		fullscreenPreview = null;
+		fullscreenNotice = '';
+		previewReturnFocus?.focus();
+		previewReturnFocus = null;
+	}
+	async function closeFullscreenPreview(): Promise<void> {
+		if (document.fullscreenElement === fullscreenNode()) {
+			await document.exitFullscreen();
+		} else finishFullscreen();
+	}
+	async function openFullscreenPreview(mode: 'draft' | 'output', event: MouseEvent): Promise<void> {
+		if (fullscreenPreview === mode) {
+			await closeFullscreenPreview();
+			return;
+		}
+		previewReturnFocus = event.currentTarget as HTMLElement;
+		if (mode === 'output') {
+			pausePreview();
+			showOutput = true;
+		} else outputVideo?.pause();
+		fullscreenPreview = mode;
+		fullscreenNotice = '';
+		await tick();
+		const node = fullscreenNode();
+		if (!node) return;
+		node.focus();
+		if (document.fullscreenEnabled && node.requestFullscreen) {
+			try {
+				await node.requestFullscreen();
+				return;
+			} catch {
+				fullscreenNotice = 'Browser fullscreen was unavailable. Preview fills the Studio window.';
+			}
+		} else {
+			fullscreenNotice = 'Preview fills the Studio window. Press Escape to return.';
+		}
+	}
+	function syncFullscreenPreview(): void {
+		if (fullscreenPreview && !document.fullscreenElement && !fullscreenNotice) finishFullscreen();
+	}
 	function handleKeys(event: KeyboardEvent): void {
+		const viewer = fullscreenNode();
+		if (viewer) {
+			if (event.key === 'Escape') {
+				event.preventDefault();
+				void closeFullscreenPreview();
+				return;
+			}
+			if (event.key === 'Tab') {
+				const controls = Array.from(
+					viewer.querySelectorAll<HTMLElement>(
+						'button:not(:disabled), [href], input:not(:disabled), video[controls], [tabindex="0"]'
+					)
+				).filter((control) => control.getClientRects().length > 0);
+				const first = controls[0];
+				const last = controls.at(-1);
+				if (
+					event.shiftKey &&
+					(document.activeElement === first || document.activeElement === viewer)
+				) {
+					event.preventDefault();
+					last?.focus();
+				} else if (
+					!event.shiftKey &&
+					(document.activeElement === last || document.activeElement === viewer)
+				) {
+					event.preventDefault();
+					first?.focus();
+				}
+			}
+		}
 		if (
 			followPlayback &&
 			(event.target as HTMLElement)?.closest?.('.timeline-scroll') &&
@@ -1602,6 +1694,7 @@
 </script>
 
 <svelte:window onbeforeunload={beforeUnload} onkeydown={handleKeys} />
+<svelte:document onfullscreenchange={syncFullscreenPreview} />
 <div class="dj-mix-workspace" class:embedded bind:clientHeight={workspaceHeight}>
 	<header class="project-bar">
 		<div class="project-picker">
@@ -1786,7 +1879,18 @@
 				</div>{/if}
 		</aside>
 
-		<main class="viewer-column">
+		<main
+			class="viewer-column"
+			class:preview-expanded={fullscreenPreview === 'draft'}
+			style:--preview-ratio={previewAspect === '9/16'
+				? 9 / 16
+				: previewAspect === '1/1'
+					? 1
+					: 16 / 9}
+			bind:this={draftViewer}
+			tabindex="-1"
+			aria-label="DJ mix preview"
+		>
 			<div class="viewer-heading">
 				<div>
 					<h1>{draft?.title ?? 'Build your DJ mix video'}</h1>
@@ -1796,8 +1900,17 @@
 							: 'Import the continuous recording, arrange visuals, then make a proof.'}
 					</p>
 				</div>
-				<span class="mono">{previewAspect.replace('/', ':')}</span>
+				<Button
+					size="sm"
+					variant="ghost"
+					disabled={!draft}
+					onclick={(event) => void openFullscreenPreview('draft', event)}
+					>{fullscreenPreview === 'draft' ? 'Exit fullscreen' : 'Fullscreen preview'}</Button
+				>
 			</div>
+			{#if fullscreenPreview === 'draft' && fullscreenNotice}
+				<p class="fullscreen-notice" role="status">{fullscreenNotice}</p>
+			{/if}
 			<div class="preview-stage">
 				<PreviewMonitor
 					aspectRatio={previewAspect}
@@ -1944,7 +2057,13 @@
 						: previewTime >= draftDuration && previewEnd > draftDuration
 							? 'Post-roll'
 							: formatTime(previewTime)} / {formatTime(draftDuration)}</output
-				><button onclick={() => (inspectorTab = 'export')} disabled={!draft}>Proof / Export</button>
+				><button
+					onclick={() => {
+						inspectorTab = 'export';
+						if (fullscreenPreview) void closeFullscreenPreview();
+					}}
+					disabled={!draft}>Proof / Export</button
+				>
 			</div>
 			<p class="preview-note">
 				{previewPlaying ? 'Playing' : 'Paused'} · Draft preview. Verify transitions and title placement
@@ -2572,8 +2691,8 @@
 								)}
 							</p>
 							<div class="button-grid">
-								<Button size="sm" onclick={() => (showOutput = !showOutput)}
-									>{showOutput ? 'Close output player' : 'Play rendered output'}</Button
+								<Button size="sm" onclick={(event) => void openFullscreenPreview('output', event)}
+									>Review rendered output</Button
 								><a
 									class="download"
 									href={resolve(
@@ -2582,14 +2701,36 @@
 									download>Download MP4</a
 								>
 							</div>
-							{#if showOutput}<video
-									class="output-video"
-									controls
-									playsinline
-									preload="metadata"
-									src={mediaStreamUrl(renderResult.artifact.outputPath)}
-									><track kind="captions" /></video
-								>{/if}
+							{#if showOutput}<div
+									class="output-viewer"
+									class:preview-expanded={fullscreenPreview === 'output'}
+									bind:this={outputViewer}
+									tabindex="-1"
+									role="region"
+									aria-label="Rendered output preview"
+								>
+									{#if fullscreenPreview === 'output'}<div class="output-preview-toolbar">
+											<strong>{renderedProof ? 'Rendered proof' : 'Rendered full mix'}</strong>
+											<Button
+												size="sm"
+												variant="ghost"
+												onclick={() => void closeFullscreenPreview()}>Exit fullscreen</Button
+											>
+										</div>{/if}
+									{#if fullscreenPreview === 'output' && fullscreenNotice}
+										<p class="fullscreen-notice" role="status">
+											{fullscreenNotice}
+										</p>
+									{/if}<video
+										class="output-video"
+										bind:this={outputVideo}
+										controls
+										playsinline
+										preload="metadata"
+										src={mediaStreamUrl(renderResult.artifact.outputPath)}
+										><track kind="captions" /></video
+									>
+								</div>{/if}
 							<details>
 								<summary>Artifact &amp; sidecars</summary><code class="path"
 									>{renderResult.artifact.outputPath}</code
@@ -2683,8 +2824,8 @@
 			<div class="timeline-heading">
 				<h2>Timeline</h2>
 				<span class="hint"
-					>{regions.length} base regions · {pictureSchedule.enabledProductionClipCount} picture clips
-					· {Math.round(mediaCoverage * 100)}% picture time scheduled</span
+					>{regions.length} base regions · {pictureSchedule.enabledProductionClipCount}
+					picture clips · {Math.round(mediaCoverage * 100)}% picture time scheduled</span
 				><label
 					>Zoom<input
 						aria-label="Timeline zoom"
@@ -2732,7 +2873,9 @@
 						>{analysisBusy ? 'Measuring waveform…' : 'Measure full waveform'}</Button
 					>{/if}
 			</div>
-			{#if analysisError}<p class="notice error" role="alert">{analysisError}</p>{/if}
+			{#if analysisError}<p class="notice error" role="alert">
+					{analysisError}
+				</p>{/if}
 			<div
 				class="timeline-scroll"
 				bind:this={timelineScroll}
@@ -3271,7 +3414,7 @@
 		margin-top: 0.25rem;
 	}
 	.preview-stage {
-		width: min(100%, max(18rem, calc((100cqh - 7rem) * 16 / 9)));
+		width: min(100%, max(18rem, calc((100cqh - 7rem) * var(--preview-ratio, 1.777778))));
 		flex: 0 0 auto;
 		max-width: 960px;
 		margin: 0 auto;
@@ -3448,6 +3591,55 @@
 	}
 	.output-video {
 		width: 100%;
+	}
+	.output-preview-toolbar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
+	}
+	.preview-expanded {
+		position: fixed;
+		inset: 0;
+		z-index: 100;
+		box-sizing: border-box;
+		width: 100vw;
+		height: 100dvh;
+		padding: 1rem;
+		margin: 0;
+		background: var(--color-surface-sunken);
+		display: flex;
+		flex-direction: column;
+		overflow: auto;
+	}
+	.viewer-column.preview-expanded {
+		container-type: size;
+	}
+	.preview-expanded .viewer-heading,
+	.preview-expanded .transport,
+	.preview-expanded .output-preview-toolbar {
+		flex: 0 0 auto;
+	}
+	.preview-expanded .preview-stage {
+		width: min(100%, calc((100cqh - 9rem) * var(--preview-ratio, 1.777778)));
+		max-width: none;
+		margin-block: auto;
+	}
+	.preview-expanded :global(.monitor-wrapper) {
+		max-width: none;
+	}
+	.preview-expanded .output-video {
+		flex: 1 1 auto;
+		min-height: 0;
+		object-fit: contain;
+	}
+	.preview-expanded .preview-note {
+		display: none;
+	}
+	.fullscreen-notice {
+		font-size: var(--text-xs);
+		color: var(--color-text-muted);
+		margin: 0.25rem 0;
 	}
 	.timeline {
 		flex: 0 0 auto;

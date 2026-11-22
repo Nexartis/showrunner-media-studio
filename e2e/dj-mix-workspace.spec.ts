@@ -2,6 +2,137 @@
 import { expect, test } from '@playwright/test';
 import { djMixDraftSchema } from '../src/lib/dj-mix/contracts';
 
+test('reviews draft and rendered output fullscreen with Escape and focus restoration', async ({
+	page
+}) => {
+	const projectId = 'qa-dj-fullscreen';
+	const sha256 = 'f'.repeat(64);
+	const draft = djMixDraftSchema.parse({
+		schemaVersion: 1,
+		state: 'draft',
+		title: 'Fullscreen review fixture',
+		artist: 'QA',
+		audio: {
+			normalize: false,
+			sources: [
+				{
+					id: 'recording',
+					filePath: '/e2e/fullscreen.wav',
+					sha256,
+					byteLength: 100,
+					durationSeconds: 60,
+					sampleRate: 48000,
+					channels: 2,
+					bitDepth: 24,
+					codec: 'pcm_s24le',
+					startOffsetSeconds: 0
+				}
+			]
+		},
+		tracks: [
+			{ id: 'track', index: 1, startSeconds: 0, endSeconds: 60, title: 'Fixture', artist: 'QA' }
+		],
+		branding: {},
+		output: { preset: 'vertical', width: 1080, height: 1920 }
+	});
+	const writes: string[] = [];
+	await page.route('**/api/local/dj-mix**', async (route) => {
+		const url = new URL(route.request().url());
+		if (route.request().method() !== 'GET') {
+			writes.push(url.pathname);
+			await route.fulfill({
+				json: {
+					ok: true,
+					artifact: {
+						outputPath: '/e2e/fullscreen.mp4',
+						artifactUri: 'file:///e2e/fullscreen.mp4',
+						sha256,
+						byteLength: 200,
+						durationSeconds: 60
+					}
+				}
+			});
+			return;
+		}
+		await route.fulfill({
+			json: url.pathname.endsWith('/assets')
+				? { ok: true, assets: [] }
+				: url.pathname.endsWith('/generation')
+					? { ok: true, available: false, models: [], reason: 'isolated_fixture' }
+					: url.searchParams.has('projectId')
+						? { ok: true, draft, record: { projectId, revision: 1, sha256 } }
+						: {
+								ok: true,
+								drafts: [
+									{
+										projectId,
+										revision: 1,
+										sha256,
+										title: draft.title,
+										artist: draft.artist,
+										trackCount: 1,
+										durationSeconds: 60
+									}
+								]
+							}
+		});
+	});
+	await page.route('**/api/compilation/stream**', (route) =>
+		route.fulfill({ status: 404, body: 'isolated fixture' })
+	);
+	await page.goto('/?station=dj-mix');
+	await page.getByLabel('DJ MIX', { exact: true }).selectOption(projectId);
+	await page.getByRole('button', { name: 'Open', exact: true }).click();
+	const expand = page.getByRole('button', { name: 'Fullscreen preview', exact: true });
+	const nativeFullscreen = await page.evaluate(() => document.fullscreenEnabled);
+	await expand.click();
+	const viewer = page.getByRole('main', { name: 'DJ mix preview', exact: true });
+	await expect(viewer).toHaveClass(/preview-expanded/);
+	if (nativeFullscreen) {
+		await expect.poll(() => viewer.evaluate((node) => document.fullscreenElement === node)).toBe(true);
+	}
+	const screen = viewer.locator('.monitor-screen');
+	const dimensions = await screen.boundingBox();
+	expect(dimensions!.height).toBeGreaterThan(300);
+	expect(dimensions!.width / dimensions!.height).toBeCloseTo(9 / 16, 1);
+	await page.getByRole('button', { name: 'Exit fullscreen', exact: true }).click();
+	await expect(viewer).not.toHaveClass(/preview-expanded/);
+	await expect(expand).toBeFocused();
+
+	// The desktop WebView may not expose browser fullscreen. Its expanded
+	// viewport must still trap focus and restore the same editor/playhead.
+	await page.evaluate(() =>
+		Object.defineProperty(document, 'fullscreenEnabled', {
+			configurable: true,
+			get: () => false
+		})
+	);
+	await expand.click();
+	await expect(viewer).toHaveClass(/preview-expanded/);
+	await expect(viewer.locator('.fullscreen-notice')).toContainText('Studio window');
+	await page.keyboard.press('Shift+Tab');
+	await expect(viewer.getByRole('button', { name: 'Proof / Export', exact: true })).toBeFocused();
+	await page.keyboard.press('Tab');
+	await expect(page.getByRole('button', { name: 'Exit fullscreen', exact: true })).toBeFocused();
+	await page.keyboard.press('Escape');
+	await expect(viewer).not.toHaveClass(/preview-expanded/);
+	await expect(expand).toBeFocused();
+	expect(writes).toEqual([]);
+
+	await page.getByRole('button', { name: 'Proof / Export', exact: true }).click();
+	await page.getByRole('button', { name: 'Save & make 2-minute proof', exact: true }).click();
+	await page.getByRole('button', { name: 'Review rendered output', exact: true }).click();
+	const output = page.getByRole('region', { name: 'Rendered output preview', exact: true });
+	await expect(output).toHaveClass(/preview-expanded/);
+	await expect(output.locator('video')).toHaveAttribute('src', /fullscreen\.mp4/);
+	await page.keyboard.press('Escape');
+	await expect(output).not.toHaveClass(/preview-expanded/);
+	await expect(
+		page.getByRole('button', { name: 'Review rendered output', exact: true })
+	).toBeFocused();
+	expect(writes).toHaveLength(1);
+});
+
 // Wire-only fixture: all DJ API requests are intercepted; production data is never changed.
 test('opens a saved DJ recording and preserves unsaved edits when station navigation is declined', async ({
 	page
