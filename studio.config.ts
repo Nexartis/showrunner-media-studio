@@ -15,7 +15,14 @@ const adapter = target === 'node' ? adapterNode({ out: 'build' }) : adapterCloud
 
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 
+const authHarnessPlane = process.env.MEDIA_STUDIO_AUTH_HARNESS_PLANE;
+if (authHarnessPlane && !['local', 'dev', 'prod'].includes(authHarnessPlane)) {
+	throw new Error('auth_harness_plane_invalid');
+}
+
 const config: Config = {
+	// Concurrent harness servers must never share generated environment modules.
+	...(authHarnessPlane ? { outDir: `.svelte-kit/auth-harness-${authHarnessPlane}` } : {}),
 	preprocess: vitePreprocess(),
 
 	adapter,

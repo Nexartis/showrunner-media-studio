@@ -220,13 +220,13 @@ export function createMediaStudioMcpServer(options: {
 		defineTool(
 			'media_dj_mix_comfy_compile',
 			'Compile a pinned saved track recipe, exact project revision, verified seed and registered workflow into a deterministic digest. Unknown metadata bindings block; does not submit compute.',
-			djMixComfyRequestSchema,
+			djMixComfyRequestSchema.strict(),
 			(input) => options.application.mediaDjMixComfyCompile(input)
 		),
 		defineTool(
 			'media_dj_mix_comfy_submit',
 			'Submit exactly the compiled digest with stable operation ID and explicit acknowledgement of unquoted compute cost. Asynchronous; never auto-selects or inserts output.',
-			djMixComfySubmitSchema,
+			djMixComfySubmitSchema.strict(),
 			(input) => options.application.mediaDjMixComfySubmit(input)
 		),
 		defineTool(

@@ -189,3 +189,80 @@ describe('MCP local library and Comfy project adapters', () => {
 		}
 	});
 });
+
+describe('Comfy wire input contract', () => {
+	it.each([
+		['audioConditioning', { sourceSha256: 'd'.repeat(64) }],
+		['overlap', { frames: 8 }],
+		['historyFrames', 16]
+	])('refuses unsupported %s before delegation', async (key, value) => {
+		const { application, comfy } = setup();
+		const server = createMediaStudioMcpServer({ application, sourceSha: 'c'.repeat(40) });
+		const client = new Client({ name: 'strict-fixture', version: '1' });
+		const [a, b] = InMemoryTransport.createLinkedPair();
+		await server.connect(b);
+		await client.connect(a);
+		try {
+			for (const tool of ['media_dj_mix_comfy_compile', 'media_dj_mix_comfy_submit']) {
+				const args = {
+					...request,
+					...(tool.endsWith('submit')
+						? {
+								operationId: 'stable-op',
+								compiledDigest: 'a'.repeat(64),
+								acceptUnquotedCost: true
+							}
+						: {}),
+					[key]: value
+				};
+				const result = await client.callTool({ name: tool, arguments: args });
+				expect(result.isError).toBe(true);
+				expect(body(result).error.code).toBe('invalid_request');
+			}
+			expect(comfy.compile).not.toHaveBeenCalled();
+			expect(comfy.submit).not.toHaveBeenCalled();
+		} finally {
+			await client.close();
+			await server.close();
+		}
+	});
+
+	it('preserves supported optional controls through compile and submit', async () => {
+		const { application, comfy } = setup();
+		const server = createMediaStudioMcpServer({ application, sourceSha: 'c'.repeat(40) });
+		const client = new Client({ name: 'supported-fixture', version: '1' });
+		const [a, b] = InMemoryTransport.createLinkedPair();
+		await server.connect(b);
+		await client.connect(a);
+		const compile = {
+			...request,
+			endSeedAssetId: 'end-seed',
+			storyBeatId: 'arrival',
+			storyCompiledSha256: 'e'.repeat(64),
+			storyOffsetSeconds: 2.5
+		};
+		const submit = {
+			...compile,
+			operationId: 'stable-supported-operation',
+			compiledDigest: 'a'.repeat(64),
+			acceptUnquotedCost: true
+		};
+		try {
+			const compiled = await client.callTool({
+				name: 'media_dj_mix_comfy_compile',
+				arguments: compile
+			});
+			expect(compiled.isError).not.toBe(true);
+			expect(comfy.compile).toHaveBeenCalledWith(compile);
+			const submitted = await client.callTool({
+				name: 'media_dj_mix_comfy_submit',
+				arguments: submit
+			});
+			expect(submitted.isError).not.toBe(true);
+			expect(comfy.submit).toHaveBeenCalledWith(submit);
+		} finally {
+			await client.close();
+			await server.close();
+		}
+	});
+});

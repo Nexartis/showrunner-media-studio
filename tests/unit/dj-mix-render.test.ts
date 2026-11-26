@@ -29,6 +29,28 @@ import { renderNativeDjMix } from '../../mcp/native-dj-mix-render.ts';
 const ffmpegAvailable = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
 const ffprobeAvailable = spawnSync('ffprobe', ['-version'], { stdio: 'ignore' }).status === 0;
 const fontFile = join(process.cwd(), 'static/fonts/inter-700-normal.ttf');
+const deliveryEncoders: Array<'software-h264' | 'mac-hardware-h264'> = ['software-h264'];
+if (
+	process.platform === 'darwin' &&
+	spawnSync(
+		'ffmpeg',
+		[
+			'-v',
+			'error',
+			'-f',
+			'lavfi',
+			'-i',
+			'color=s=64x64:d=0.1',
+			'-c:v',
+			'h264_videotoolbox',
+			'-f',
+			'null',
+			'-'
+		],
+		{ stdio: 'ignore', timeout: 10_000 }
+	).status === 0
+)
+	deliveryEncoders.push('mac-hardware-h264');
 
 const roots: string[] = [];
 
@@ -537,71 +559,157 @@ describe.skipIf(!ffmpegAvailable || !ffprobeAvailable)('renderNativeDjMix', () =
 		});
 	}, 60000);
 
-	it('renders a two-source mix with chapters, overlay and watermark', async () => {
-		const plan = compileDjMixRenderPlan(makeDraft());
-		const artifactRoot = join(fixtureRoot, 'artifacts-render');
-		const artifact = await renderNativeDjMix(plan, {
-			artifactRoot,
-			sourceRoots: [sourceRoot],
-			fontFile,
-			durationLimitSeconds: 2,
-			timeoutMs: 60_000
-		});
+	it.each(deliveryEncoders)(
+		'renders explicit delivery color, chapters, overlay and watermark with %s',
+		async (encoder) => {
+			const draft = makeDraft();
+			draft.output.encoder = encoder;
+			const plan = compileDjMixRenderPlan(draft);
+			const artifactRoot = join(fixtureRoot, `artifacts-render-${encoder}`);
+			const artifact = await renderNativeDjMix(plan, {
+				artifactRoot,
+				sourceRoots: [sourceRoot],
+				fontFile,
+				durationLimitSeconds: 2,
+				timeoutMs: 60_000
+			});
 
-		const destination = dirname(artifact.outputPath);
-		const outputPath = join(destination, 'output.mp4');
-		const planPath = join(destination, 'render-plan.json');
-		const evidencePath = join(destination, 'artifact-evidence.json');
+			const destination = dirname(artifact.outputPath);
+			const outputPath = join(destination, 'output.mp4');
+			const planPath = join(destination, 'render-plan.json');
+			const evidencePath = join(destination, 'artifact-evidence.json');
 
-		expect(artifact.artifactUri).toBe(
-			`media-studio://dj-mixes/${basename(destination)}/output.mp4`
+			expect(artifact.artifactUri).toBe(
+				`media-studio://dj-mixes/${basename(destination)}/output.mp4`
+			);
+			expect(artifact.outputPath).toBe(outputPath);
+			expect(artifact.planPath).toBe(planPath);
+			expect(artifact.durationSeconds).toBe(2);
+			expect(existsSync(outputPath)).toBe(true);
+			expect(statSync(outputPath).size).toBeGreaterThan(0);
+			expect(artifact.byteLength).toBe(statSync(outputPath).size);
+			expect(artifact.sha256).toBe(sha256Hex(outputPath));
+			expect(artifact.sha256).toMatch(/^[a-f0-9]{64}$/u);
+
+			expect(existsSync(planPath)).toBe(true);
+			expect(existsSync(evidencePath)).toBe(true);
+			expect(JSON.parse(readFileSync(planPath, 'utf8'))).toEqual(plan);
+			expect(JSON.parse(readFileSync(evidencePath, 'utf8'))).toMatchObject({
+				byteLength: artifact.byteLength,
+				sha256: artifact.sha256
+			});
+			// The plan file is canonical JSON: compact, deterministic bytes.
+			expect(readFileSync(planPath, 'utf8')).toContain('"schema":"aimvs-dj-mix-render-plan/v1"');
+
+			const probe = spawnSync(
+				'ffprobe',
+				[
+					'-v',
+					'error',
+					'-show_entries',
+					'stream=codec_type,sample_rate,pix_fmt,color_range,color_space,color_transfer,color_primaries:format=duration',
+					'-show_chapters',
+					'-of',
+					'json',
+					outputPath
+				],
+				{ encoding: 'utf8', timeout: 30_000 }
+			);
+			expect(probe.status).toBe(0);
+			const probed = JSON.parse(probe.stdout) as {
+				streams: Array<{
+					codec_type: string;
+					sample_rate?: string;
+					pix_fmt?: string;
+					color_range?: string;
+					color_space?: string;
+					color_transfer?: string;
+					color_primaries?: string;
+				}>;
+				format: { duration: string };
+				chapters?: unknown[];
+			};
+			expect(probed.streams.filter((stream) => stream.codec_type === 'video')).toHaveLength(1);
+			const audioStreams = probed.streams.filter((stream) => stream.codec_type === 'audio');
+			expect(audioStreams).toHaveLength(1);
+			expect(audioStreams[0]?.sample_rate).toBe('48000');
+			expect(Number(probed.format.duration)).toBeGreaterThan(1.5);
+			expect(Number(probed.format.duration)).toBeLessThan(2.3);
+			expect(probed.chapters).toHaveLength(2);
+			expect(probed.streams.find((stream) => stream.codec_type === 'video')).toMatchObject({
+				pix_fmt: 'yuv420p',
+				color_range: 'tv',
+				color_space: 'bt709',
+				color_transfer: 'bt709',
+				color_primaries: 'bt709'
+			});
+		},
+		60_000
+	);
+
+	it('exports only compiled chapters when an admitted source contains unrelated chapters', async () => {
+		const sourceMetadata = join(sourceRoot, 'source-chapters.txt');
+		const chapteredAudio = join(sourceRoot, 'source-chapters.m4a');
+		writeFileSync(
+			sourceMetadata,
+			';FFMETADATA1\ntitle=Unrelated original\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=Foreign source chapter\n'
 		);
-		expect(artifact.outputPath).toBe(outputPath);
-		expect(artifact.planPath).toBe(planPath);
-		expect(artifact.durationSeconds).toBe(2);
-		expect(existsSync(outputPath)).toBe(true);
-		expect(statSync(outputPath).size).toBeGreaterThan(0);
-		expect(artifact.byteLength).toBe(statSync(outputPath).size);
-		expect(artifact.sha256).toBe(sha256Hex(outputPath));
-		expect(artifact.sha256).toMatch(/^[a-f0-9]{64}$/u);
-
-		expect(existsSync(planPath)).toBe(true);
-		expect(existsSync(evidencePath)).toBe(true);
-		expect(JSON.parse(readFileSync(planPath, 'utf8'))).toEqual(plan);
-		expect(JSON.parse(readFileSync(evidencePath, 'utf8'))).toMatchObject({
-			byteLength: artifact.byteLength,
-			sha256: artifact.sha256
-		});
-		// The plan file is canonical JSON: compact, deterministic bytes.
-		expect(readFileSync(planPath, 'utf8')).toContain('"schema":"aimvs-dj-mix-render-plan/v1"');
-
-		const probe = spawnSync(
-			'ffprobe',
+		const prepared = spawnSync(
+			'ffmpeg',
 			[
 				'-v',
 				'error',
-				'-show_entries',
-				'stream=codec_type,sample_rate:format=duration',
-				'-show_chapters',
-				'-of',
-				'json',
-				outputPath
+				'-i',
+				join(sourceRoot, 'part-one.wav'),
+				'-i',
+				sourceMetadata,
+				'-map',
+				'0:a:0',
+				'-map_metadata',
+				'1',
+				'-map_chapters',
+				'1',
+				'-c:a',
+				'aac',
+				'-y',
+				chapteredAudio
 			],
 			{ encoding: 'utf8', timeout: 30_000 }
 		);
-		expect(probe.status).toBe(0);
-		const probed = JSON.parse(probe.stdout) as {
-			streams: Array<{ codec_type: string; sample_rate?: string }>;
-			format: { duration: string };
-			chapters?: unknown[];
+		expect(prepared.status, prepared.stderr).toBe(0);
+		const inputProbe = spawnSync(
+			'ffprobe',
+			['-v', 'error', '-show_chapters', '-of', 'json', chapteredAudio],
+			{ encoding: 'utf8', timeout: 30_000 }
+		);
+		expect(JSON.parse(inputProbe.stdout).chapters).toHaveLength(1);
+		const draft = makeDraft();
+		draft.audio.sources[0] = {
+			...audioSource('chaptered-audio', chapteredAudio, 0),
+			codec: 'aac',
+			bitDepth: 0
 		};
-		expect(probed.streams.filter((stream) => stream.codec_type === 'video')).toHaveLength(1);
-		const audioStreams = probed.streams.filter((stream) => stream.codec_type === 'audio');
-		expect(audioStreams).toHaveLength(1);
-		expect(audioStreams[0]?.sample_rate).toBe('48000');
-		expect(Number(probed.format.duration)).toBeGreaterThan(1.5);
-		expect(Number(probed.format.duration)).toBeLessThan(2.3);
-		expect(probed.chapters).toHaveLength(2);
+		draft.output.chapters = false;
+		const plan = compileDjMixRenderPlan(draft, { mixId: 'chapter-authority' });
+		const artifact = await renderNativeDjMix(plan, {
+			artifactRoot: join(fixtureRoot, 'chapter-authority'),
+			sourceRoots: [sourceRoot],
+			fontFile,
+			timeoutMs: 60_000
+		});
+		const outputProbe = spawnSync(
+			'ffprobe',
+			['-v', 'error', '-show_chapters', '-show_format', '-of', 'json', artifact.outputPath],
+			{ encoding: 'utf8', timeout: 30_000 }
+		);
+		expect(outputProbe.status).toBe(0);
+		const outputMetadata = JSON.parse(outputProbe.stdout);
+		expect(outputMetadata.chapters).toEqual([]);
+		expect(outputMetadata.format.tags.title).toBeUndefined();
+		expect(sha256Hex(chapteredAudio)).toBe(plan.audio.sources[0].sha256);
+		expect(
+			JSON.parse(readFileSync(join(dirname(artifact.outputPath), 'render-request.json'), 'utf8'))
+		).toHaveProperty('deliveryProfileVersion', 1);
 	}, 60_000);
 
 	it('replays the exact spec and gives changed creative state a distinct artifact', async () => {
@@ -660,6 +768,89 @@ describe.skipIf(!ffmpegAvailable || !ffprobeAvailable)('renderNativeDjMix', () =
 			code: 'dj_mix_render_source_hash_mismatch'
 		});
 	}, 60000);
+
+	it('converts full-range SDR samples to limited range before tagging the delivery', async () => {
+		const fullRange = join(sourceRoot, 'full-range.mkv');
+		const generated = spawnSync(
+			'ffmpeg',
+			[
+				'-v',
+				'error',
+				'-f',
+				'lavfi',
+				'-i',
+				"nullsrc=s=320x180:r=10:d=1,format=yuv444p,geq=lum='if(lt(X,W/2),0,255)':cb=128:cr=128",
+				'-c:v',
+				'ffv1',
+				'-color_range',
+				'pc',
+				'-colorspace',
+				'bt709',
+				'-color_primaries',
+				'bt709',
+				'-color_trc',
+				'bt709',
+				'-y',
+				fullRange
+			],
+			{ encoding: 'utf8', timeout: 30_000 }
+		);
+		expect(generated.status, generated.stderr).toBe(0);
+		const draft = makeDraft();
+		draft.audio.sources = [draft.audio.sources[0]];
+		draft.tracks = [draft.tracks[0]];
+		draft.branding.watermark = false;
+		draft.visual = {
+			regions: [
+				{
+					id: 'full-range-sdr',
+					kind: 'video',
+					filePath: fullRange,
+					sha256: sha256Hex(fullRange),
+					byteLength: statSync(fullRange).size,
+					sourceDurationSeconds: 1,
+					startSeconds: 0,
+					endSeconds: 1,
+					inSeconds: 0,
+					fit: 'cover',
+					loop: false,
+					card: 'none'
+				}
+			]
+		};
+		const plan = compileDjMixRenderPlan(draft, { mixId: 'full-range-delivery' });
+		plan.video.finishing.overlays = [];
+		const artifact = await renderNativeDjMix(plan, {
+			artifactRoot: join(fixtureRoot, 'full-range-delivery'),
+			sourceRoots: [sourceRoot],
+			fontFile,
+			timeoutMs: 60_000
+		});
+		const samples = spawnSync('ffmpeg', [
+			'-v',
+			'error',
+			'-ss',
+			'0.5',
+			'-i',
+			artifact.outputPath,
+			'-map',
+			'0:v:0',
+			'-frames:v',
+			'1',
+			'-pix_fmt',
+			'yuv420p',
+			'-f',
+			'rawvideo',
+			'-'
+		]);
+		expect(samples.status).toBe(0);
+		const black = samples.stdout[90 * 320 + 40];
+		const white = samples.stdout[90 * 320 + 280];
+		expect(black).toBeGreaterThanOrEqual(14);
+		expect(black).toBeLessThanOrEqual(18);
+		expect(white).toBeGreaterThanOrEqual(233);
+		expect(white).toBeLessThanOrEqual(237);
+	}, 60_000);
 
 	it('renders the same measured amber envelope used in preview', async () => {
 		const draft = makeDraft();

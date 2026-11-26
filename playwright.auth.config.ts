@@ -18,20 +18,16 @@
  * servers use `--strictPort`, and the stub exits with `port_in_use` on
  * EADDRINUSE. A busy port is a loud startup failure, never a silent rebind.
  *
- * Why `CLOUDFLARE_ENV` is present beside the per-server env:
- * in `vite dev` the Cloudflare adapter emulates `event.platform.env` from
- * `wrangler.jsonc` (`getPlatformProxy`), and `hooks.server.ts` composes
- * `{ ...$env/dynamic/private, ...event.platform.env }` — so the platform layer
- * wins. `CLOUDFLARE_ENV=dev|prod` selects the matching wrangler environment,
- * which is what makes the dev/prod servers actually resolve to dev/prod.
+ * Each Vite process selects its deployment environment through its own env
+ * and, for cloud planes, `CLOUDFLARE_ENV`. `MEDIA_STUDIO_AUTH_HARNESS_PLANE`
+ * also selects an isolated SvelteKit output directory in studio.config.ts.
+ * SvelteKit writes development env values into generated modules, so sharing
+ * those files lets the last server startup overwrite the other planes.
  *
- * Why the loopback Sentinel / RIC / Showrunner values are inert today:
- * they are carried in `$env/dynamic/private` exactly as the harness contract
- * specifies, but the platform layer shadows them, and `studio-env.ts` refuses
- * non-https / non-allowlisted origins. The stub is therefore exercised at the
- * plane boundary by the spec's direct requests; when the test-only plane
- * allowance lands, the app will reach the same stub through this env with no
- * config change here. Documented, not hidden.
+ * The loopback Sentinel / RIC / Showrunner values reach the shared stub through
+ * studio-env.ts's existing import.meta.env.DEV allowance. The app→stub test
+ * exercises login, claim and directory requests through the real app routes.
+ * Built deployments retain the HTTPS and plane-origin validation.
  */
 import { defineConfig, devices } from '@playwright/test';
 
@@ -52,6 +48,7 @@ const VITE = 'pnpm exec vite dev --host 127.0.0.1';
 function cloudPlaneEnv(plane, origin, tenantRef) {
 	return {
 		CLOUDFLARE_ENV: plane,
+		MEDIA_STUDIO_AUTH_HARNESS_PLANE: plane,
 		ENVIRONMENT: plane,
 		MEDIA_STUDIO_RUNTIME: 'cloudflare',
 		MEDIA_STUDIO_TENANT_REF: tenantRef,
@@ -87,6 +84,7 @@ export default defineConfig({
 			reuseExistingServer: false,
 			timeout: 120_000,
 			env: {
+				MEDIA_STUDIO_AUTH_HARNESS_PLANE: 'local',
 				ENVIRONMENT: 'local',
 				MEDIA_STUDIO_RUNTIME: 'local',
 				MEDIA_STUDIO_TENANT_REF: 'local-musicvideoshow',

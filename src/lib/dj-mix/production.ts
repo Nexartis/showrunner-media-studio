@@ -44,7 +44,17 @@ export const productionVideoClipSchema = z
 		keyframes: z.array(keyframe).max(64).default([]),
 		provenanceRefs: z.array(assetProvenanceRefSchema).max(32).optional()
 	})
-	.strict();
+	.strict()
+	.superRefine((clip, context) => {
+		clip.provenanceRefs?.forEach((ref, index) => {
+			if (ref.outputSha256 !== clip.sha256)
+				context.addIssue({
+					code: 'custom',
+					path: ['provenanceRefs', index, 'outputSha256'],
+					message: 'Provenance must bind to this clip’s exact asset SHA256'
+				});
+		});
+	});
 export const productionAudioClipSchema = z
 	.object({
 		...timed,

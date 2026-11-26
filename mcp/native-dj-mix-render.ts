@@ -109,6 +109,17 @@ function probeRenderedOutput(
 	const durationSeconds = Number(probe.format?.duration);
 	const audioDurationSeconds = Number(audio?.duration);
 	if (
+		video?.pix_fmt !== 'yuv420p' ||
+		video?.color_range !== 'tv' ||
+		video?.color_space !== 'bt709' ||
+		video?.color_transfer !== 'bt709' ||
+		video?.color_primaries !== 'bt709'
+	)
+		throw new DjMixRenderError(
+			'dj_mix_render_color_mismatch',
+			'Output must be limited-range BT.709 SDR with explicit color primaries and transfer'
+		);
+	if (
 		!Number.isFinite(durationSeconds) ||
 		durationSeconds <= 0 ||
 		Math.abs(durationSeconds - expectedDuration) > Math.max(0.15, 2 / plan.video.fps) ||
@@ -638,6 +649,8 @@ export async function renderNativeDjMix(
 		schema: 'aimvs-dj-mix-render-request/v2',
 		// Do not replay artifacts promoted before audio-clock/resource verification.
 		verificationVersion: 2,
+		// Bind explicit SDR color and chapter authority into native-render replay identity.
+		deliveryProfileVersion: 1,
 		...(provenanceSha256 ? { provenanceSha256 } : {}),
 		rendererVersion: hasHardCuts
 			? 4
@@ -861,6 +874,12 @@ export async function renderNativeDjMix(
 			filters.push(`[${overlayStages.outLabel}]null[vout]`);
 		}
 
+		// The compositor's SDR working space is BT.709. Convert the final samples
+		// to limited-range delivery before describing that range in the encoder.
+		filters.push(
+			'[vout]scale=in_range=auto:out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709[vdelivery]'
+		);
+
 		const renderedChapters = plan.chapters
 			.map((chapter) => ({
 				title: chapter.title,
@@ -940,29 +959,34 @@ export async function renderNativeDjMix(
 			'-/filter_complex',
 			filterScriptPath,
 			'-map',
-			'[vout]',
+			'[vdelivery]',
 			'-map',
 			`[${audioLabel}]`,
 			'-t',
 			formatSeconds(duration)
 		);
-		if (chapterInputIndex !== null) {
-			args.push(
-				'-map_metadata',
-				String(chapterInputIndex),
-				'-map_chapters',
-				String(chapterInputIndex)
-			);
-		}
+		// Only the compiled programme owns chapters; source files may carry unrelated ones.
+		args.push('-map_metadata', '-1', '-map_chapters', String(chapterInputIndex ?? -1));
 		args.push(
 			...videoCodecArgs,
+			'-color_primaries',
+			'bt709',
+			'-color_trc',
+			'bt709',
+			'-colorspace',
+			'bt709',
+			'-color_range',
+			'tv',
+			// VideoToolbox can omit the VUI transfer/primaries despite codec options.
+			'-bsf:v',
+			'h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0',
 			...audioEncoderArgs(),
 			'-c:a',
 			'aac',
 			'-b:a',
 			'192k',
 			'-movflags',
-			'+faststart',
+			'+faststart+write_colr',
 			'-y',
 			workOutput
 		);

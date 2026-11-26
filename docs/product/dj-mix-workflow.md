@@ -171,6 +171,23 @@ programme across the film. A native project containing the correct sources can
 still have finishing steps implemented outside its current renderer. Describe
 those steps honestly and retain their render plan and verification receipts.
 
+## SDR export color and chapter authority
+
+The native renderer composites SDR sources and graphics in its BT.709 working
+space. Prepare HDR and wide-gamut sources as reviewed SDR assets before placing
+them. At delivery, the renderer converts the final picture samples to limited
+range and writes BT.709 matrix, primaries and transfer metadata into both H.264
+and its MP4 container. Output readback verifies those fields with the raster,
+duration and 48 kHz stereo soundtrack.
+
+The compiled programme owns chapter titles and intervals. Native exports map
+only their generated chapter metadata. A programme with chapters disabled emits
+a chapterless film even when an admitted source contains chapters or a title.
+The delivery profile participates in the native render identity, so an earlier
+export keeps its existing custody while a request using this profile produces a
+new verified artifact. Verified encoded-assembly replay retains its exact
+approved encoded video and uses its separate assembly verification contract.
+
 ## Continuity, delivery and recovery
 
 First-image conditioning carries a still and narrative prompt. Registered
