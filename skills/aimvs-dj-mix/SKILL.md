@@ -12,6 +12,18 @@ operator/MCP sequencing, recovery and technical limits. Start from the user's
 actual project and running editor origin with `?station=dj-mix`; a remembered
 local port or tool count is not runtime authority.
 
+## DJ Sets broadcast wheels
+
+When the task names the standalone DJ Sets editor or broadcast wheels, use the
+[weekly broadcast runbook](../../docs/operations/weekly-broadcast-runbook.md).
+Inspect the saved order, programming audit, and last-render evidence separately.
+Operator selections and removals control the lineup. Draft gaps stay visible.
+Never blend promos, append a fragment of another spot, or reuse footage across
+the lineup. One cue is one standalone source. Audition and document every
+generated spot and any approved single-source interval. Require an exact clock,
+a clean audit, and Operator direction before writing or rendering. Use the
+standalone DJ Sets MCP described in the runbook for these files.
+
 ## Establish the recording and source context
 
 - Read `media_capabilities_get` and list saved drafts before editing. Verify the

@@ -673,6 +673,7 @@
 				>
 					Review renders…
 				</button>
+				<button id="programmingAudit" class="btn ghost">Programming audit</button>
 				<button id="save" class="btn primary">Save order</button>
 				<button id="render" class="btn">Render…</button>
 			</div>
@@ -781,7 +782,7 @@
 				return programById.get(compId)?.plan;
 			}
 			function hydrateComp(comp) {
-				comp.items = (planFor(comp.id)?.editableItems ?? comp.items ??
+				comp.items = (comp.items ?? planFor(comp.id)?.editableItems ??
 					(comp.clipIds || []).map((id) => ({ id, kind: kindOf(id) }))).slice();
 				syncClipIds(comp);
 				if (typeof comp.title !== 'string') comp.title = '';
@@ -991,6 +992,12 @@
 								'Player'
 							)
 						)
+					);
+					if (catalog.programmeMedia?.bookends?.[comp.id]) top.querySelector('.head-actions').append(
+						el('button', {
+							class: 'btn small', 'aria-label': 'Change opening and sign-off for ' + (comp.title || comp.name),
+							onclick: (event) => { event.stopPropagation(); openBookends(comp); }
+						}, 'Opening & sign-off')
 					);
 					const readyForDelivery = programById.get(comp.id);
 					if (readyForDelivery?.matchesRender && readyForDelivery.broadcastMaster) top.querySelector('.head-actions').append(el('button', { class: 'btn small', disabled: deliveryRequests.has(comp.id), 'aria-label': 'Prepare delivery for ' + (comp.title || comp.name), onclick: (event) => { event.stopPropagation(); void prepareDelivery(comp.id); } }, deliveryRequests.has(comp.id) ? 'Preparing…' : 'Prepare delivery'));
@@ -1878,6 +1885,73 @@
 				}
 			}
 
+			function openBookends(comp) {
+				const assigned = comp.bookends ?? catalog.programmeMedia.bookends[comp.id];
+				const stationAssets = catalog.items
+					.filter(({ id, kind, sha256 }) => kind === 'bumper' && /^[a-f0-9]{64}$/u.test(sha256) &&
+						!catalog.programmeMedia.premiereIds.includes(id))
+					.sort((left, right) => left.name.localeCompare(right.name));
+				const choices = (label, selected) => el('select', { 'aria-label': label },
+					...stationAssets.map((item) => el('option', { value: item.id, selected: item.id === selected },
+						`${item.name} · ${Number(item.durationSeconds).toFixed(2)}s`)));
+				const intro = choices('Opening source', assigned.intro);
+				const end = choices('Sign-off source', assigned.end);
+				const apply = el('button', { class: 'btn primary' }, 'Apply to draft');
+				apply.addEventListener('click', () => {
+					if (!intro.value || !end.value || intro.value === end.value) {
+						status('Choose two distinct station sources.', 'bad');
+						return;
+					}
+					const itemIds = new Set(comp.items.map(({ id }) => id));
+					if (itemIds.has(intro.value) || itemIds.has(end.value)) {
+						status('Remove the selected opening or sign-off from the running order first.', 'bad');
+						return;
+					}
+					comp.bookends = { intro: intro.value, end: end.value };
+					closeModal();
+					markDirty(comp.id);
+					status('Opening and sign-off changed · Save order to apply');
+				});
+				openModal({
+					title: 'Opening and sign-off',
+					body: [
+						el('p', { class: 'hint' }, 'Each selection plays as one complete spot. Any remaining clock gap stays visible.'),
+						el('label', {}, 'Opening ', intro), el('label', {}, 'Sign-off ', end)
+					],
+					actions: [apply]
+				});
+			}
+
+			const expectedDigests = (ids, byComp) => Object.fromEntries(ids.map((id) => [id, byComp.get(id)?.plan?.digest]));
+
+			async function openProgrammingAudit() {
+				try {
+					const response = await fetch('/api/programming-audit');
+					if (!response.ok) throw new Error(`HTTP ${response.status}`);
+					const report = await response.json();
+					const showName = (id) => compById(id)?.title || compById(id)?.name || id;
+					const rows = [
+						...report.planRefusals.map(({ compId, message }) => el('li', {}, `${showName(compId)}: ${message}`)),
+						...report.issues.map(({ compIds, message, code }) =>
+							el('li', {}, `${compIds.map(showName).join(' / ')}: ${message || code}`))
+					];
+					openModal({
+						title: 'Programming audit',
+						body: [
+							el('p', { class: 'hint' }, `Saved revision ${report.revision}. Each station cue must be a standalone spot. Resolve repeated sources, hidden cuts, and clock gaps before rendering.`),
+							rows.length ? el('ul', { 'aria-label': 'Programming findings' }, ...rows) : el('p', {}, 'No programming blocks were found.'),
+							el('p', {}, el('a', { href: '/api/programming-audit', target: '_blank', rel: 'noopener' }, 'Source cuts and exact audit data'),
+								' · ', el('a', { href: '/api/operator-actions', target: '_blank', rel: 'noopener' }, 'Agent action catalog'))
+						],
+						actions: []
+					});
+				} catch (error) {
+					status(`Programming audit unavailable: ${error.message}`, 'bad');
+				}
+			}
+
+			document.getElementById('programmingAudit').addEventListener('click', openProgrammingAudit);
+
 			async function fetchPlan() {
 				const response = await fetch('/api/plan');
 				if (!response.ok) throw new Error('plan_unavailable');
@@ -2016,6 +2090,7 @@
 							body: JSON.stringify({
 								revision: state.revision,
 								comps,
+								expectedDigests: expectedDigests([...selected], statusById),
 								audio: audioInput.checked,
 								video: videoInput.checked,
 								target: targetInput.value
@@ -2121,7 +2196,7 @@
 						const response = await fetch('/api/render', {
 							method: 'POST',
 							headers: { 'content-type': 'application/json' },
-							body: JSON.stringify({ revision: state.revision, comps, audio: false, video: false })
+							body: JSON.stringify({ revision: state.revision, comps, expectedDigests: expectedDigests(comps, statusById), audio: false, video: false })
 						});
 						const body = await response.json();
 						if (!response.ok || !body.ok) throw new Error(body.error || 'finalize_failed');

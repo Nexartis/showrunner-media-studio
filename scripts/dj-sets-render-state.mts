@@ -7,13 +7,8 @@ import { promisify } from 'node:util';
 import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-	compileProgram,
-	type Program,
-	type ProgramMedia,
-	type ProgramPlan,
-	type ProgrammingInputs
-} from './dj-sets-program.mts';
+import type { Program, ProgramMedia, ProgramPlan } from './dj-sets-program.mts';
+import { readSavedProduction } from './dj-sets-production-gate.mts';
 import {
 	acquireProductionLock,
 	pruneSegments,
@@ -38,13 +33,8 @@ const arg = (flag: string) => {
 	return position < 0 ? undefined : process.argv[position + 1];
 };
 
-async function readJson<T>(file: string, optional = false): Promise<T> {
-	try {
-		return JSON.parse(await readFile(file, 'utf8')) as T;
-	} catch (error) {
-		if (optional && (error as NodeJS.ErrnoException).code === 'ENOENT') return null as T;
-		throw error;
-	}
+async function readJson<T>(file: string): Promise<T> {
+	return JSON.parse(await readFile(file, 'utf8')) as T;
 }
 
 async function ffmpeg(args: string[]): Promise<void> {
@@ -391,15 +381,12 @@ async function main(): Promise<void> {
 	if (!/^comp-\d{2}$/u.test(compId)) throw new Error('usage: --comp comp-NN');
 	const release = await acquireProductionLock(join(OUT, compId));
 	try {
-		const [catalog, state, manifest, metadata] = await Promise.all([
-			readJson<ProgrammingInputs['catalog']>(join(OUT, 'catalog-v2.json')),
-			readJson<{ comps: Program[] }>(join(OUT, 'state-v2.json')),
-			readJson<ProgrammingInputs['manifest']>(join(OUT, 'manifest-v2.json'), true),
-			readJson<ProgrammingInputs['metadata']>(join(dirname(OUT), 'showrunner-metadata.json'), true)
-		]);
-		const comp = state.comps.find((entry) => entry.id === compId);
-		if (!comp) throw new Error(`comp_not_in_state: ${compId}`);
-		const plan = compileProgram(comp, { catalog, manifest, metadata });
+		const production = await readSavedProduction(OUT);
+		const expectedRevision = arg('--revision');
+		if (expectedRevision !== undefined && Number(expectedRevision) !== production.state.revision)
+			throw new Error('state_revision_mismatch');
+		const { comp, plan } = production.requirePlan(compId);
+		const { catalog } = production;
 		const expected = arg('--plan-digest');
 		if (expected && expected !== plan.digest)
 			throw new Error('render_plan_changed: reopen the editor and review the current order');

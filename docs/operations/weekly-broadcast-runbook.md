@@ -15,25 +15,66 @@ leave space for the opening, 0.1-second pauses and the short station sign-off.
 Apply the existing 0.5-second fades at the joins. Move whole videos between
 shows if a slot is over.
 
-Use Rotate bumpers to draft interludes after alternating runs of two and three
-videos. The rotation starts with recent station assets and reaches into the
-archive about every fourth interlude when available. Vary the first archive
-slot across shows so shorter shows get a turn. A World Premiere ident
-belongs immediately before its premiere. Keep new releases together on the
-premiere show and repeat a music video only if the operator explicitly
-changes that policy. Audition the station clips, retire time-sensitive promos
-and review any adjacent bumpers before saving.
+The Operator owns the running order and the clock. A draft may be short while
+the Operator is selecting media. Close the gap with expressly placed footage
+or an Operator-approved slot change before rendering a replacement wheel.
+Keep music videos whole. Keep already-aired material out of a new lineup
+when the Operator removes it. Never add it back to fill the clock.
 
-Keep the opening short and make the last 15–30 seconds part of the show's
-look. For spare time use a cleared station promo or a reviewed generated
-asset at a chapter break. Import generated results as dated source assets
-with their provider and workflow evidence, then fit them on the same clock.
-Keep three distinct, cleared premiere idents at the same frame count. Rotate
-them in playlist order, with a per-premiere override during editorial review.
-Use the final motion assets for the opening, intermissions and sign-off before
-asking for the running-order approval. Verify every source plays in the pop-out
-and keep its content hash with the saved plan. Keep any browser compatibility
-conversion as the source for both review and rendering.
+- Give every opening, bumper, sponsor promo, premiere ident, and sign-off its
+  own cue. One station cue uses one source and one continuous window. Never
+  stitch several spots into one file or append a few seconds of another promo
+  to make a cue fit. Keep music and station audio separate. Use the programmed
+  fades to black and silence between sources. Never crossfade the two sources.
+- Do not repeat footage within a show or across the same broadcast lineup.
+  Compare the original source hashes for derivatives and the content DIDs for
+  music as well as the catalog filenames. Different cuts of one spot still
+  reuse its footage. If a premiere needs an ident, place a distinct approved
+  ident immediately before the correct video. Resolve collisions in the saved
+  lineup before rendering. The rotation action proposes an order for review.
+- Use a short opening and a deliberate sign-off. Choose an interlude at a
+  programme break for narrative or station context. If an authorized source
+  trim is needed, record its original source hash, exact start, output frames,
+  and resulting file hash. A single-source interval can be approved on that
+  exact derivative. Approval never permits a composite.
+- Generate each original ident or promo as a standalone deliverable with a
+  brief for its role, duration, station typography and mark, audio and tone.
+  Retain provider, workflow, rights, and source evidence. Review the full
+  picture and audio, including the first and last frames, titles and spelling,
+  clarity at playout size, loudness and peak, crop and cadence, and its join
+  with neighboring cues. The Operator decides whether it is fit to use.
+- Run **Programming audit** in the editor before a render. It surfaces source
+  cuts recorded in the asset's JSON evidence and reports hidden composites,
+  unreviewed windows, and repeat sources. Original stock without a derivative
+  sidecar still needs a whole-spot audition. File hashes alone cannot tell you
+  what appears in the frame. For a fail, re-fit the exact order and review
+  **Current order** before creating a new candidate. Legacy masters remain
+  available in **Last render** for comparison.
+
+Source evidence is a JSON file next to the conformed spot, sharing its base
+name. Record `sha256`, `frameCount`, and `sourceCuts` with the source `path`,
+`sha256`, `sourceStartSeconds`, and `outputFrames`. Set `reviewedWindow: true`
+only after the Operator accepts that exact single-source derivative. Never
+fabricate the evidence or reuse a derivative after changing its cut recipe.
+
+### Operator and agent controls
+
+The editor's **Programming audit** opens the same report as
+`GET /api/programming-audit`. Its agent action catalog is
+`GET /api/operator-actions`. The standalone DJ Sets MCP uses the editor's
+actual saved lineup, independently of the Studio SQLite DJ mix projects.
+
+```bash
+DJ_SETS_EDITOR_URL=http://127.0.0.1:8089 node scripts/dj-sets-mcp.mjs
+```
+
+The seven tools inspect, audit, preview, save one compilation, render, read a
+render job, and prepare a local delivery package. Read or preview first. Send
+the proposed order to the Operator for direction before a save. The write tools
+require explicit confirmation and the saved revision. Render additionally
+requires the exact current plan digest. Browser and direct render/mastering
+commands enforce the same programming rules. An upload, broadcaster
+attachment, or scheduled slot is a separate downstream action.
 
 When an edit replaces, reorders or retitles programme material, recheck the
 frame clock and any on-screen title or next-video announcement before export.

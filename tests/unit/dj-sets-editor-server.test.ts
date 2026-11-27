@@ -103,4 +103,43 @@ describe('DJ Sets editor isolated HTTP boundary', () => {
 	it('serves canonical shared UI resources', async () => {
 		for (const path of ['/tokens.css', '/dj-sets-ui.css', '/dj-sets-ui.js']) expect((await fetch(base + path)).status).toBe(200);
 	});
+	it('surfaces baked station cuts and refuses render before creating any job', async () => {
+		const bumperPath = join(out, 'snowball.mp4');
+		await writeFile(bumperPath, 'fixture');
+		await writeFile(join(out, 'snowball.json'), JSON.stringify({
+			sha256: 'c'.repeat(64), frameCount: 450,
+			sourceCuts: [
+				{ path: 'snowball.mov', sha256: 'd'.repeat(64), sourceStartSeconds: 0, outputFrames: 360 },
+				{ path: 'unrequested-promo.mp4', sha256: 'e'.repeat(64), sourceStartSeconds: 1.3, outputFrames: 90 }
+			]
+		}));
+		await writeFile(join(out, 'next.json'), JSON.stringify({ items: [
+			...catalog.items, { id: 'snowball', kind: 'bumper', name: 'Snowball opener', path: bumperPath, sha256: 'c'.repeat(64), durationSeconds: 15 }
+		] }));
+		await rename(join(out, 'next.json'), join(out, 'catalog-v2.json'));
+		const state = await (await fetch(base + '/api/state')).json();
+		expect((await json('/api/state', { ...state, comps: [{
+			...state.comps[0], items: [{ id: 'snowball', kind: 'bumper' }, { id: 'clip-1', kind: 'clip' }]
+		}] })).status).toBe(200);
+		const audited = await (await fetch(base + '/api/programming-audit')).json();
+		expect(audited.issues).toEqual(expect.arrayContaining([
+			expect.objectContaining({ code: 'station_composite_forbidden', compIds: ['comp-01'] })
+		]));
+		expect(audited.assets.find(({ id }: { id: string }) => id === 'snowball').sourceCuts).toHaveLength(2);
+		const plan = await (await fetch(base + '/api/plan')).json();
+		const post = (body: object) => fetch(base + '/api/render', {
+			method: 'POST', headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(body)
+		});
+		const unfenced = await post({ comps: ['comp-01'], revision: plan.revision });
+		expect(unfenced.status).toBe(400);
+		expect((await unfenced.json()).error).toBe('render_plan_digest_required');
+		const stale = await post({ comps: ['comp-01'], revision: plan.revision, expectedDigests: { 'comp-01': 'f'.repeat(64) } });
+		expect(stale.status).toBe(409);
+		expect((await stale.json()).error).toBe('render_plan_changed');
+		const refused = await post({ comps: ['comp-01'], revision: plan.revision, expectedDigests: { 'comp-01': plan.comps[0].plan.digest } });
+		expect(refused.status).toBe(409);
+		expect(await refused.json()).toMatchObject({ error: 'programming_audit_failed' });
+		expect((await fetch(base + '/api/operator-actions').then((r) => r.json())).actions).toHaveLength(7);
+	});
 });

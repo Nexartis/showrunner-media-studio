@@ -11,10 +11,12 @@ import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { tsImport } from 'tsx/esm/api';
 
-const { compileProgram, isProgramTargetMinutes } = await tsImport('./dj-sets-program.mts', import.meta.url);
+const { auditProgramming, compileProgram, isProgramTargetMinutes } = await tsImport('./dj-sets-program.mts', import.meta.url);
 import { createReadStream, readFileSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, open, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { prepareProgrammingInputs } from './dj-sets-data-cache.mjs';
+import { loadStationEvidence } from './dj-sets-station-evidence.mjs';
+import { DJ_SETS_OPERATOR_ACTIONS } from './dj-sets-mcp.mjs';
 import { DeliveryPackageError, prepareDeliveryPackage } from './dj-sets-delivery-package.mjs';
 import { spawn } from 'node:child_process';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
@@ -363,6 +365,12 @@ function normalizeComp(comp, catalog, { preview = false } = {}) {
 	}
 	const clipIds = items.filter(({ kind }) => kind === 'clip').map(({ id }) => id);
 	if (new Set(clipIds).size !== clipIds.length) throw new Error('duplicate_program_video');
+	const bookends = comp.bookends;
+	if (bookends !== undefined && (!bookends || typeof bookends !== 'object' ||
+		!catalog.programmeMedia || typeof bookends.intro !== 'string' || typeof bookends.end !== 'string' ||
+		bookends.intro === bookends.end || lookup.get(bookends.intro) !== 'bumper' || lookup.get(bookends.end) !== 'bumper')) {
+		throw new Error('invalid_station_bookends');
+	}
 	const choices = comp.premiereChoices;
 	if (choices !== undefined && (!choices || typeof choices !== 'object' || Array.isArray(choices))) {
 		throw new Error('invalid_premiere_choices');
@@ -375,6 +383,7 @@ function normalizeComp(comp, catalog, { preview = false } = {}) {
 		id: comp.id, name: comp.name, title: cleanTitle(comp.title), targetMinutes: comp.targetMinutes, clipIds,
 		...(comp.items ? { items: items.map(({ id, kind }) => ({ id, kind })) } : {}),
 		...(Object.keys(premiereChoices).length ? { premiereChoices } : {}),
+		...(bookends ? { bookends: { intro: bookends.intro, end: bookends.end } } : {}),
 		...(preview && comp.rotateBumpers === true ? { rotateBumpers: true } : {})
 	};
 }
@@ -453,6 +462,20 @@ async function readMaster(compId, rendered, target = 'broadcast') {
 	};
 }
 
+async function auditStateProgramming(state, inputs, plans = null) {
+	const rows = state.comps.map((draft) => ({
+		compId: draft.id,
+		draft,
+		...(plans?.get(draft.id) ?? currentPlan(draft, inputs))
+	}));
+	const provenance = await loadStationEvidence(inputs.catalog, state.comps, rows.map(({ plan }) => plan), readJson);
+	const audit = auditProgramming(rows, { ...inputs, provenance });
+	const planRefusals = rows.filter(({ refusal }) => refusal).map(({ compId, refusal }) => ({ compId, ...refusal }));
+	return { ...audit, ok: audit.ok && !planRefusals.length, revision: state.revision, planRefusals };
+}
+
+const blockersFor = (audit, comps) => audit.issues.filter(({ compIds }) => compIds.some((id) => comps.includes(id)));
+
 async function planStatus() {
 	const [state, inputs] = await Promise.all([readJson(STATE_FILE), programmingInputs()]);
 	const comps = await Promise.all(state.comps.map(async (comp) => {
@@ -471,7 +494,8 @@ async function planStatus() {
 			over: ['compilation_over_target', 'compilation_clip_exceeds_target'].includes(refusal?.code)
 		};
 	}));
-	return { schema: 'aimvs-editor-plan-status/v1', revision: state.revision, fps: 30, reviewOnly: REVIEW_ONLY, approvalPending: APPROVAL_PENDING, comps };
+	const programming = await auditStateProgramming(state, inputs, new Map(comps.map(({ compId, plan, refusal }) => [compId, { plan, refusal }])));
+	return { schema: 'aimvs-editor-plan-status/v1', revision: state.revision, fps: 30, reviewOnly: REVIEW_ONLY, approvalPending: APPROVAL_PENDING, comps, programming };
 }
 
 let stateWrite = Promise.resolve();
@@ -529,11 +553,11 @@ function carryAudioMix(previous, plan) {
 
 const RENDER_JOB_SCHEMA = 'aimvs-render-job/v1';
 
-function renderSteps(compId, { audio, video, target, digest, reuseRender = false, reuseMaster = false }) {
+function renderSteps(compId, { audio, video, target, digest, revision, reuseRender = false, reuseMaster = false }) {
 	const steps = reuseRender ? [] : [
 		{
 			command: process.execPath,
-			args: ['--import', 'tsx', join(REPO, 'scripts', 'dj-sets-render-state.mts'), '--comp', compId, '--plan-digest', digest],
+			args: ['--import', 'tsx', join(REPO, 'scripts', 'dj-sets-render-state.mts'), '--comp', compId, '--plan-digest', digest, '--revision', String(revision)],
 			display: `npx tsx scripts/dj-sets-render-state.mts --comp ${compId}`
 		}
 	];
@@ -547,6 +571,7 @@ function renderSteps(compId, { audio, video, target, digest, reuseRender = false
 				'--comp',
 				compId,
 				'--plan-digest', digest,
+				'--revision', String(revision),
 				'--target',
 				target,
 				'--video',
@@ -664,6 +689,13 @@ async function main() {
 					const result = await saveState(body);
 					return json(res, result.status, result.body);
 				}
+				if (pathname === '/api/programming-audit' && method === 'GET') {
+					const [state, inputs] = await Promise.all([readJson(STATE_FILE), programmingInputs()]);
+					return json(res, 200, await auditStateProgramming(state, inputs));
+				}
+				if (pathname === '/api/operator-actions' && method === 'GET') {
+					return json(res, 200, { schema: 'aimvs-dj-sets-operator-actions/v1', actions: DJ_SETS_OPERATOR_ACTIONS });
+				}
 				if (pathname === '/api/plan' && method === 'GET') {
 					return json(res, 200, await planStatus());
 				}
@@ -722,6 +754,11 @@ async function main() {
 						return json(res, 409, { ok: false, error: 'delivery_master_not_current', message: 'Render and master the saved running order for broadcast first.' });
 					}
 					try {
+						const issues = blockersFor(await auditStateProgramming(state, inputs), [compId]);
+						if (issues.length) return json(res, 409, {
+							ok: false, error: 'programming_audit_failed',
+							message: 'Resolve the station programming findings before preparing this wheel.', issues
+						});
 						const result = await prepareDeliveryPackage({
 							out: OUT, compId, revision, correctionsRevision: corrected.revision,
 							plan: current.plan, catalog: inputs.catalog, corrections: corrected.entries, master
@@ -750,6 +787,9 @@ async function main() {
 					if (invalid.length)
 						return json(res, 400, { ok: false, error: 'invalid_comp', comps: invalid });
 					const [state, inputs] = await Promise.all([readJson(STATE_FILE), programmingInputs()]);
+					if (body.dryRun !== true && !Number.isSafeInteger(body.revision)) {
+						return json(res, 400, { ok: false, error: 'render_revision_required' });
+					}
 					if (body.revision !== undefined && body.revision !== state.revision) {
 						return json(res, 409, { ok: false, error: 'state_revision_mismatch' });
 					}
@@ -761,6 +801,19 @@ async function main() {
 					const refused = [...plans].filter(([, info]) => !info.plan).map(([compId, info]) =>
 						({ compId, ...info.refusal }));
 					if (refused.length) return json(res, 422, { ok: false, error: 'render_plan_refused', refused });
+					const expected = body.expectedDigests;
+					if (body.dryRun !== true || expected !== undefined) {
+						if (!expected || comps.some((id) => !/^[a-f0-9]{64}$/u.test(expected[id]))) {
+							return json(res, 400, { ok: false, error: 'render_plan_digest_required' });
+						}
+						const changed = comps.filter((id) => expected[id] !== plans.get(id).plan.digest);
+						if (changed.length) return json(res, 409, { ok: false, error: 'render_plan_changed', comps: changed });
+					}
+					const issues = blockersFor(await auditStateProgramming(state, inputs, plans), comps);
+					if (issues.length) return json(res, 409, {
+						ok: false, error: 'programming_audit_failed',
+						message: 'Resolve the station programming findings before rendering.', issues
+					});
 					const audio = body?.audio === true;
 					const video = body?.video === true;
 					const target = body?.target === 'publication' ? 'publication' : 'broadcast';
@@ -772,7 +825,7 @@ async function main() {
 						const reuseMaster = master?.bound && (!video || master.videoMode === 'reencode');
 						return {
 							compId, audioMix: carryAudioMix(previous, plan),
-							steps: renderSteps(compId, { audio, video, target, digest: plan.digest, reuseRender, reuseMaster }).map((step) => ({
+							steps: renderSteps(compId, { audio, video, target, digest: plan.digest, revision: state.revision, reuseRender, reuseMaster }).map((step) => ({
 								compId, command: step.command, args: step.args, display: step.display
 							}))
 						};

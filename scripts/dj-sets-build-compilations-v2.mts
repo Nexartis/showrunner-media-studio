@@ -328,6 +328,22 @@ async function renderComp(index: number, plan: CompilationFitPlan, byId: Map<str
 
 async function main() {
 	const args = new Set(process.argv.slice(2));
+	// This seed builder writes plans and manifest even in --plan-only mode.
+	// Production edits must use the Operator's saved order and programming audit.
+	try {
+		const catalog = JSON.parse(await readFile(join(OUT, 'catalog-v2.json'), 'utf8')) as {
+			programmeMedia?: unknown;
+		};
+		if (catalog.programmeMedia !== undefined) {
+			throw new Error(
+				'production_seed_builder_refused: this output contains production station assignments. ' +
+				'Use scripts/dj-sets-render-state.mts --comp comp-NN for the saved Operator order. ' +
+				'For seed/proposal planning, choose a separate fresh DJ_SETS_OUT.'
+			);
+		}
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+	}
 	await mkdir(PLANS, { recursive: true });
 	const [collection, bumpers] = await Promise.all([probeAll(COLLECTION), probeAll(BUMPERS)]);
 	const METADATA = join(REPO, '.media-studio', 'artifacts', 'showrunner-metadata.json');

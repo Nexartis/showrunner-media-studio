@@ -14,6 +14,7 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { acquireProductionLock } from './dj-sets-render-cache.mts';
+import { readSavedProduction } from './dj-sets-production-gate.mts';
 
 const run = promisify(execFile);
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -271,13 +272,15 @@ async function main() {
 	if (!(targetName in TARGETS)) throw new Error(`unknown --target ${targetName}`);
 	const videoMode = (arg('--video') ?? 'copy') as 'copy' | 'reencode';
 	if (!['copy', 'reencode'].includes(videoMode)) throw new Error(`unknown --video ${videoMode}`);
-	const state = JSON.parse(await readFile(join(OUT, 'state-v2.json'), 'utf8')) as {
-		comps: { id: string; name?: string; title?: string }[];
-	};
+	const production = await readSavedProduction(OUT);
+	const expectedRevision = arg('--revision');
+	if (expectedRevision !== undefined && Number(expectedRevision) !== production.state.revision)
+		throw new Error('state_revision_mismatch');
 	const only = arg('--comp');
-	const comps = only ? state.comps.filter((comp) => comp.id === only) : state.comps;
+	const selections = only ? [only] : production.state.comps.map(({ id }) => id);
+	const comps = selections.map((id) => production.requirePlan(id));
 	const report: unknown[] = [];
-	for (const comp of comps) {
+	for (const { comp, plan } of comps) {
 		if (!/^comp-\d{2}$/u.test(comp.id)) throw new Error('master_compilation_id_invalid');
 		const release = await acquireProductionLock(join(OUT, comp.id));
 		try {
@@ -291,7 +294,7 @@ async function main() {
 			) as RenderEvidence;
 			if (!evidence.planDigest || evidence.fps < 1 || evidence.targetFrames < 1)
 				throw new Error('master_render_evidence_missing');
-			if (arg('--plan-digest') && arg('--plan-digest') !== evidence.planDigest)
+			if (plan.digest !== evidence.planDigest || (arg('--plan-digest') && arg('--plan-digest') !== plan.digest))
 				throw new Error('master_render_plan_changed');
 			const result = await masterOne(input, output, title, targetName, videoMode, evidence);
 			report.push({

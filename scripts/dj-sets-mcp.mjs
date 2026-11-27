@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { pathToFileURL } from 'node:url';
+import { z } from 'zod';
+
+const compId = z.string().regex(/^comp-\d{2}$/u);
+const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const digest = z.string().regex(/^[a-f0-9]{64}$/u);
+const schemas = {
+	dj_sets_inspect: z.object({ compId: compId.optional() }).strict(),
+	dj_sets_programming_audit: z.object({}).strict(),
+	dj_sets_preview: z.object({ compilation: z.record(z.string(), z.unknown()) }).strict(),
+	dj_sets_save_compilation: z.object({
+		confirm: z.literal(true), expectedRevision: revision,
+		compilation: z.record(z.string(), z.unknown())
+	}).strict(),
+	dj_sets_render: z.object({
+		confirm: z.literal(true), expectedRevision: revision, compId,
+		expectedDigest: digest, audio: z.boolean().default(true),
+		video: z.boolean().default(false), target: z.enum(['broadcast', 'publication']).default('broadcast')
+	}).strict(),
+	dj_sets_render_status: z.object({ log: z.string().regex(/^render-jobs\/[0-9T-Z-]+-[0-9a-f-]{36}\.log$/u) }).strict(),
+	dj_sets_prepare_delivery: z.object({ confirm: z.literal(true), expectedRevision: revision, compId }).strict()
+};
+const descriptions = {
+	dj_sets_inspect: 'Read the standalone DJ Sets saved revision, current plan and last render. Use compId to inspect one show.',
+	dj_sets_programming_audit: 'Read source roles, programming issues and prepared source composition. Does not approve or modify programming.',
+	dj_sets_preview: 'Compile a proposed compilation without saving it. Review every ordered cue and source window before requesting a save.',
+	dj_sets_save_compilation: 'Save exactly one Operator-directed compilation against expectedRevision. Requires explicit confirm:true. Other shows are preserved.',
+	dj_sets_render: 'Render one saved compilation at expectedRevision and expectedDigest. Requires Operator direction and confirm:true. Returns a job to poll.',
+	dj_sets_render_status: 'Read the durable status of the exact render job returned by dj_sets_render.',
+	dj_sets_prepare_delivery: 'Prepare a versioned local broadcast master and cue sheet at expectedRevision. Requires confirm:true. Returns local delivery paths.'
+};
+/** Structured Operator/Agent action catalogue shared by MCP and the editor HTTP surface. */
+export const DJ_SETS_OPERATOR_ACTIONS = Object.entries(schemas).map(([name, schema]) => ({
+	name,
+	description: descriptions[/** @type {keyof typeof descriptions} */ (name)],
+	inputSchema: z.toJSONSchema(schema, { io: 'input' }),
+	annotations: {
+		readOnlyHint: ['dj_sets_inspect', 'dj_sets_programming_audit', 'dj_sets_preview', 'dj_sets_render_status'].includes(name),
+		destructiveHint: false,
+		openWorldHint: false
+	}
+}));
+
+/** @param {string} value */
+export function localEditorOrigin(value) {
+	const url = new URL(value);
+	if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
+		url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+		throw new Error('dj_sets_editor_origin_invalid');
+	}
+	return url.origin;
+}
+
+/** @param {string} origin @param {typeof fetch} [transport] */
+export function createDjSetsAgentService(origin, transport = fetch) {
+	const base = localEditorOrigin(origin);
+	/** @param {string} route @param {'GET'|'POST'|'PUT'} [method] @param {unknown} [body] */
+	async function request(route, method = 'GET', body) {
+		const response = await transport(base + route, {
+			method, redirect: 'error', signal: AbortSignal.timeout(180_000),
+			headers: { 'content-type': 'application/json', origin: base },
+			...(body === undefined ? {} : { body: JSON.stringify(body) })
+		});
+		const value = await response.json();
+		if (!response.ok) {
+			const error = new Error(value.message || value.error || 'dj_sets_request_failed');
+			Object.assign(error, { code: value.error, status: response.status, details: value });
+			throw error;
+		}
+		return value;
+	}
+	/** @param {number} expectedRevision */
+	async function readExpectedState(expectedRevision) {
+		const state = await request('/api/state');
+		if (state.revision !== expectedRevision) throw new Error('state_revision_mismatch');
+		return state;
+	}
+	/** @param {string} name @param {unknown} args */
+	async function invoke(name, args) {
+		switch (name) {
+			case 'dj_sets_inspect': {
+				const input = schemas.dj_sets_inspect.parse(args);
+				const [state, plan] = await Promise.all([request('/api/state'), request('/api/plan')]);
+				if (state.revision !== plan.revision) throw new Error('state_revision_mismatch');
+				if (!input.compId) return { state, plan };
+				const compilation = state.comps.find((/** @type {{id:string}} */ comp) => comp.id === input.compId);
+				const status = plan.comps.find((/** @type {{compId:string}} */ comp) => comp.compId === input.compId);
+				if (!compilation || !status) throw new Error('comp_not_in_state');
+				return { revision: state.revision, compilation, status };
+			}
+			case 'dj_sets_programming_audit':
+				schemas.dj_sets_programming_audit.parse(args);
+				return request('/api/programming-audit');
+			case 'dj_sets_preview': {
+				const input = schemas.dj_sets_preview.parse(args);
+				return request('/api/plan', 'POST', input.compilation);
+			}
+			case 'dj_sets_save_compilation': {
+				const input = schemas.dj_sets_save_compilation.parse(args);
+				const id = compId.parse(input.compilation.id);
+				const state = await readExpectedState(input.expectedRevision);
+				if (!state.comps.some((/** @type {{id:string}} */ comp) => comp.id === id)) throw new Error('comp_not_in_state');
+				return request('/api/state', 'PUT', {
+					revision: input.expectedRevision,
+					comps: state.comps.map((/** @type {{id:string}} */ comp) => comp.id === id ? input.compilation : comp)
+				});
+			}
+			case 'dj_sets_render': {
+				const input = schemas.dj_sets_render.parse(args);
+				return request('/api/render', 'POST', {
+					revision: input.expectedRevision, comps: [input.compId],
+					expectedDigests: { [input.compId]: input.expectedDigest },
+					audio: input.audio, video: input.video, target: input.target
+				});
+			}
+			case 'dj_sets_render_status': {
+				const input = schemas.dj_sets_render_status.parse(args);
+				return request('/api/render-job?' + new URLSearchParams({ log: input.log }));
+			}
+			case 'dj_sets_prepare_delivery': {
+				const input = schemas.dj_sets_prepare_delivery.parse(args);
+				return request('/api/delivery-package', 'POST', {
+					compId: input.compId, revision: input.expectedRevision
+				});
+			}
+			default:
+				throw new Error('dj_sets_tool_unknown');
+		}
+	}
+	return { invoke };
+}
+
+/** @param {ReturnType<typeof createDjSetsAgentService>} service */
+export function createDjSetsMcpServer(service) {
+	const server = new Server({ name: 'aimvs-dj-sets', version: '1.0.0' }, { capabilities: { tools: {} } });
+	server.setRequestHandler(ListToolsRequestSchema, async () => ({
+		tools: DJ_SETS_OPERATOR_ACTIONS.map(({ inputSchema, ...action }) => ({
+			...action, inputSchema: /** @type {{type:'object', [key:string]:unknown}} */ (inputSchema)
+		}))
+	}));
+	server.setRequestHandler(CallToolRequestSchema, async (request) => {
+		try {
+			if (request.params.task) throw new Error('task_augmented_calls_unsupported');
+			const value = await service.invoke(request.params.name, request.params.arguments ?? {});
+			return { content: [{ type: 'text', text: JSON.stringify(value) }] };
+		} catch (error) {
+			const failure = error instanceof Error ? error : new Error(String(error));
+			return { isError: true, content: [{ type: 'text', text: JSON.stringify({
+				error: failure.message, ...('details' in failure ? { details: failure.details } : {})
+			}) }] };
+		}
+	});
+	return server;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+	const origin = process.env.DJ_SETS_EDITOR_URL || 'http://127.0.0.1:8089';
+	const server = createDjSetsMcpServer(createDjSetsAgentService(origin));
+	await server.connect(new StdioServerTransport());
+}

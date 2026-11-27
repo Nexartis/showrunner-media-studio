@@ -59,7 +59,9 @@ const inputSchema = z.object({
 	endBumperId: z.string().optional(),
 	broadcast: z.object({
 		showId: z.string().regex(/^comp-\d{2}$/u),
-		items: z.array(z.object({ id: z.string(), kind: z.enum(['clip', 'bumper']) })).optional()
+		items: z.array(z.object({ id: z.string(), kind: z.enum(['clip', 'bumper']) })).optional(),
+		introSeconds: finite.refine((value) => value > 0, 'must be positive').optional(),
+		endSeconds: finite.refine((value) => value > 0, 'must be positive').optional()
 	}).optional()
 });
 
@@ -114,6 +116,7 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 	const frameCounts = [
 		input.targetSeconds, input.pauseSeconds, input.fadeSeconds,
 		input.generatedMinSeconds, input.generatedMaxSeconds,
+		input.broadcast?.introSeconds ?? 0, input.broadcast?.endSeconds ?? 0,
 		...input.clips.map(({ durationSeconds }) => durationSeconds),
 		...input.bumpers.map(({ durationSeconds }) => durationSeconds)
 	].map((seconds) => Math.round(seconds * input.fps));
@@ -124,7 +127,7 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 	const targetFrames = Math.round(input.targetSeconds * input.fps);
 	const pauseFrames = Math.round(input.pauseSeconds * input.fps);
 	const fadeFrames = Math.round(input.fadeSeconds * input.fps);
-	const minGenerated = Math.max(1, Math.round(input.generatedMinSeconds * input.fps));
+	const minGenerated = Math.max(1, Math.round((input.broadcast?.introSeconds ?? input.generatedMinSeconds) * input.fps));
 	const maxGenerated = Math.max(minGenerated, Math.round(input.generatedMaxSeconds * input.fps));
 	if (targetFrames < 1) refusal('compilation_fit_invalid_input', 'Target is shorter than one frame');
 	if (input.clips.length === 0) refusal('compilation_empty', 'No clips selected for this compilation');
@@ -233,7 +236,7 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 	// The branded intro occupies the head; trailing bumpers are trimmed only if
 	// the intro would fall below its minimum length.
 	const usedFrames = () => sumItems() + pauseFrames * (items.length - 1);
-	const endFrames = input.broadcast ? 15 * input.fps : 0;
+	const endFrames = input.broadcast ? Math.round((input.broadcast.endSeconds ?? 15) * input.fps) : 0;
 	const reservedFrames = pauseFrames + (endFrames ? endFrames + pauseFrames : 0);
 	const generatedFrames = () => targetFrames - usedFrames() - reservedFrames;
 	if (legacy && usedFrames() > targetFrames) {
@@ -294,6 +297,11 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 	const pause = () => add('pause', 'pause', pauseFrames);
 	if (input.broadcast) {
 		const { showId } = input.broadcast;
+		if (input.broadcast.introSeconds !== undefined && generated !== minGenerated) {
+			throw Object.assign(new Error(`The saved order is ${(generated - minGenerated) / input.fps}s short of its target. Add approved programming or shorten the slot.`), {
+				code: 'programming_clock_gap', detail: { missingFrames: generated - minGenerated, fps: input.fps, targetFrames }
+			});
+		}
 		const fill = generated > maxGenerated ? generated - minGenerated - pauseFrames : 0;
 		const intro = fill > 0 ? minGenerated : generated;
 		add('generated', `${showId}-intro`, intro, 'intro');
