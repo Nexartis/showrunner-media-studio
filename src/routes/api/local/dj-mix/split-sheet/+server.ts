@@ -13,6 +13,8 @@ import {
 	readBoundedJson,
 	RequestBodyError
 } from '$lib/server/local-request-guard';
+import { deliverySplitSignature } from '$lib/server/showrunner-delivery/did-gate';
+import { VideoDidBindingError } from '$lib/did/video-did-binding';
 
 function runtimeEnv(event: RequestEvent): Record<string, unknown> {
 	const nodeEnv = typeof process !== 'undefined' ? process.env : {};
@@ -74,10 +76,7 @@ export const POST: RequestHandler = async (event) => {
 		const { roots } = resolveMediaRoots(runtimeEnv(event));
 		const service = createDjMixDraftService(context.store, context.tenantRef, roots);
 		const { draft, record } = service.get(input.projectId);
-		if (
-			input.expectedRevision !== undefined &&
-			record.revision !== input.expectedRevision
-		)
+		if (input.expectedRevision !== undefined && record.revision !== input.expectedRevision)
 			return localApiError(
 				'expected_project_revision_mismatch',
 				409,
@@ -96,15 +95,23 @@ export const POST: RequestHandler = async (event) => {
 			sha256: record.sha256,
 			splitSheet: bundle.splitSheet,
 			csv: bundle.splitSheetCsv,
-			registryShares: bundle.registryShares
+			registryShares: bundle.registryShares,
+			didBinding: {
+				contract: 'ocme-video-did-binding/v1',
+				splitSheetSignature: deliverySplitSignature(bundle.splitSheet),
+				state: bundle.splitSheet.status
+			}
 		});
 	} catch (error) {
 		if (error instanceof DjMixDraftError)
 			return localApiError(error.code, error.status, error.message);
-		if (error instanceof DjMixSplitSheetError)
-			return localApiError(error.code, 400, error.message);
+		if (error instanceof DjMixSplitSheetError) return localApiError(error.code, 400, error.message);
 		if (error instanceof DjSetsSplitExportError)
 			return localApiError(error.code, 409, error.message);
+		if (error instanceof VideoDidBindingError) {
+			const code = error.refusals[0]?.code ?? 'did_doc_invalid';
+			return localApiError(code, 409, error.message);
+		}
 		return localApiError(
 			'dj_sets_split_export_failed',
 			400,

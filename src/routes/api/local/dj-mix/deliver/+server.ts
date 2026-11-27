@@ -25,16 +25,25 @@ import {
 	lookupDjSetsDeliveryReceipt,
 	missingDeliveryEnv
 } from '$lib/server/showrunner-delivery/dj-sets-delivery';
+import { VideoDidBindingError } from '$lib/did/video-did-binding';
 
 const splitSheetDoor = (event: RequestEvent) =>
 	event.url.pathname.split('/').slice(0, -1).join('/') + '/split-sheet';
 
 function runtimeEnv(event: RequestEvent): Record<string, string | undefined> {
 	const nodeEnv = typeof process !== 'undefined' ? process.env : {};
-	return { ...env, ...nodeEnv, ...event.platform?.env } as unknown as Record<string, string | undefined>;
+	return { ...env, ...nodeEnv, ...event.platform?.env } as unknown as Record<
+		string,
+		string | undefined
+	>;
 }
 
-function refuse(code: string, status: number, message: string, extra: Record<string, unknown> = {}) {
+function refuse(
+	code: string,
+	status: number,
+	message: string,
+	extra: Record<string, unknown> = {}
+) {
 	return json({ ...refusalBody(code, message), ...extra }, { status });
 }
 
@@ -59,19 +68,19 @@ function portStatus(code: DeliveryPortErrorCode): number {
 }
 
 function failure(error: unknown): Response {
-	if (error instanceof DjSetsDeliveryError)
-		return refuse(error.code, error.status, error.message);
-	if (error instanceof DjSetsSplitExportError)
-		return refuse(error.code, 409, error.message);
-	if (error instanceof DjMixDraftError)
-		return refuse(error.code, error.status, error.message);
-	if (error instanceof DjMixSplitSheetError)
-		return refuse(error.code, 400, error.message);
+	if (error instanceof VideoDidBindingError) {
+		const code = error.refusals[0]?.code ?? 'did_doc_invalid';
+		return refuse(code, code === 'did_doc_missing' ? 404 : 409, error.message, {
+			refusals: error.refusals
+		});
+	}
+	if (error instanceof DjSetsDeliveryError) return refuse(error.code, error.status, error.message);
+	if (error instanceof DjSetsSplitExportError) return refuse(error.code, 409, error.message);
+	if (error instanceof DjMixDraftError) return refuse(error.code, error.status, error.message);
+	if (error instanceof DjMixSplitSheetError) return refuse(error.code, 400, error.message);
 	if (error instanceof DeliveryPortError)
 		return refuse(error.code, portStatus(error.code), error.message, {
-			...(error.details.missingEnv === undefined
-				? {}
-				: { missingEnv: error.details.missingEnv })
+			...(error.details.missingEnv === undefined ? {} : { missingEnv: error.details.missingEnv })
 		});
 	return refuse(
 		'dj_sets_delivery_failed',
@@ -110,6 +119,10 @@ export const POST: RequestHandler = async (event) => {
 		artifactSha256?: unknown;
 		showrunnerFeePercent?: unknown;
 		transferBytes?: unknown;
+		contentDid?: unknown;
+		creatorDid?: unknown;
+		mediaDid?: unknown;
+		label?: unknown;
 	};
 	if (typeof input?.projectId !== 'string' || input.projectId.trim().length === 0)
 		return refuse('dj_sets_delivery_request_invalid', 400, 'projectId is required');
@@ -152,6 +165,16 @@ export const POST: RequestHandler = async (event) => {
 			'showrunnerFeePercent must be a number between 0 and 100.'
 		);
 
+	for (const [field, value] of [
+		['contentDid', input.contentDid],
+		['creatorDid', input.creatorDid],
+		['mediaDid', input.mediaDid],
+		['label', input.label]
+	] as const) {
+		if (value !== undefined && (typeof value !== 'string' || value.trim().length === 0))
+			return refuse('dj_sets_delivery_request_invalid', 400, `${field} must be a non-empty string`);
+	}
+
 	try {
 		const runtime = runtimeEnv(event);
 		const { artifactRoot, roots } = resolveMediaRoots(runtime);
@@ -182,6 +205,11 @@ export const POST: RequestHandler = async (event) => {
 			projectId: record.projectId,
 			revision: record.revision,
 			splitSheet: bundle.splitSheet,
+			artifactRoot,
+			...(input.contentDid === undefined ? {} : { contentDid: input.contentDid as string }),
+			...(input.creatorDid === undefined ? {} : { creatorDid: input.creatorDid as string }),
+			...(input.mediaDid === undefined ? {} : { mediaDid: input.mediaDid as string }),
+			...(input.label === undefined ? {} : { label: input.label as string }),
 			...(input.transferBytes === false ? { transferBytes: false } : {})
 		});
 		return json({
@@ -207,8 +235,7 @@ export const GET: RequestHandler = async (event) => {
 		return refuse(
 			'dj_sets_delivery_receipt_required',
 			400,
-			'Provide idempotencyKey or receiptId. Split-sheet export lives at ' +
-				splitSheetDoor(event)
+			'Provide idempotencyKey or receiptId. Split-sheet export lives at ' + splitSheetDoor(event)
 		);
 	try {
 		const receipt = await lookupDjSetsDeliveryReceipt({

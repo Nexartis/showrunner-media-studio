@@ -14,7 +14,10 @@ import {
 	compileRegistrySharesFile,
 	compileSplitSheetCsv
 } from '../../src/lib/dj-mix/split-sheet-export.ts';
-import { DELIVERY_ENV_NAMES, DeliveryPortError } from '../../src/lib/server/showrunner-delivery/port.ts';
+import {
+	DELIVERY_ENV_NAMES,
+	DeliveryPortError
+} from '../../src/lib/server/showrunner-delivery/port.ts';
 import {
 	djSetsUploadIdempotencyKey,
 	deliverDjSet,
@@ -64,9 +67,7 @@ function draft() {
 
 function threeWayDraft() {
 	const value = draft();
-	value.tracks[0].splits = [
-		{ creatorName: 'Aster', role: 'artist', sharePercent: 100 }
-	];
+	value.tracks[0].splits = [{ creatorName: 'Aster', role: 'artist', sharePercent: 100 }];
 	value.tracks[1].splits = [
 		{ creatorName: 'Aster', role: 'producer', sharePercent: 33.3333 },
 		{ creatorName: 'Borealis', role: 'artist', sharePercent: 33.3333 },
@@ -165,8 +166,16 @@ describe('DJ Sets delivery lane', () => {
 	afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 	it('derives the same idempotency key for retries of the same artifact', () => {
-		const a = djSetsUploadIdempotencyKey({ projectId: 'p', revision: 3, artifactSha256: artifactSha });
-		const b = djSetsUploadIdempotencyKey({ projectId: 'p', revision: 3, artifactSha256: artifactSha });
+		const a = djSetsUploadIdempotencyKey({
+			projectId: 'p',
+			revision: 3,
+			artifactSha256: artifactSha
+		});
+		const b = djSetsUploadIdempotencyKey({
+			projectId: 'p',
+			revision: 3,
+			artifactSha256: artifactSha
+		});
 		expect(a).toBe(b);
 		expect(a).toBe(`dj-sets-upload:p:r3:${artifactSha.slice(0, 16)}`);
 	});
@@ -250,6 +259,65 @@ describe('DJ Sets delivery lane', () => {
 		expect(result.registryShares.totalIntegerShares).toBe(100);
 		expect(result.receipt?.status).toBe('done');
 	});
+
+	it('generates a verifiable DID binding and refuses split drift before the port', async () => {
+		const bundle = compileDjMixDeliverables(threeWayDraft());
+		const makePort = () => ({
+			requestUpload: vi.fn(async (input: { idempotencyKey: string }) => ({
+				ticketId: 'ticket-1',
+				idempotencyKey: input.idempotencyKey,
+				targetUrl: 'https://uploads.test/ticket-1',
+				draftDid: 'dj-sets:p:r1',
+				expiresAt: '2030-01-01T00:00:00.000Z'
+			})),
+			poll: vi.fn(async () => ({
+				id: 'rcpt-1',
+				kind: 'upload' as const,
+				idempotencyKey: 'k',
+				status: 'done' as const,
+				at: '2026-11-26T00:00:00.000Z'
+			})),
+			receipt: vi.fn(),
+			downloadBatch: vi.fn()
+		});
+		const port = makePort();
+		const result = await deliverDjSet({
+			env: {},
+			artifactPath,
+			artifactSha256: artifactSha,
+			projectId: 'p',
+			revision: 1,
+			splitSheet: bundle.splitSheet,
+			port,
+			transferBytes: false
+		});
+		expect(result.didBinding.state).toBe('pending');
+		expect(result.didBinding.digest).toMatch(/^sha256:[a-f0-9]{64}$/);
+		expect(port.requestUpload).toHaveBeenCalledTimes(1);
+
+		const changed = {
+			...bundle.splitSheet,
+			entries: bundle.splitSheet.entries.map((entry, index) =>
+				index === 0 ? { ...entry, creatorName: `${entry.creatorName} (renamed)` } : entry
+			)
+		};
+		const secondPort = makePort();
+		await expect(
+			deliverDjSet({
+				env: {},
+				artifactPath,
+				artifactSha256: artifactSha,
+				projectId: 'p',
+				revision: 1,
+				splitSheet: changed,
+				port: secondPort,
+				transferBytes: false
+			})
+		).rejects.toMatchObject({
+			refusals: [expect.objectContaining({ code: 'did_doc_split_mismatch' })]
+		});
+		expect(secondPort.requestUpload).not.toHaveBeenCalled();
+	});
 });
 
 describe('DJ Sets finalize routes', () => {
@@ -284,7 +352,11 @@ describe('DJ Sets finalize routes', () => {
 		vi.unstubAllGlobals();
 	});
 
-	function event(path: string, body: Record<string, unknown> = {}, config: Record<string, string> = {}) {
+	function event(
+		path: string,
+		body: Record<string, unknown> = {},
+		config: Record<string, string> = {}
+	) {
 		const url = new URL(`http://127.0.0.1${path}`);
 		return {
 			url,

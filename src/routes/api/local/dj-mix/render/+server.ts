@@ -16,6 +16,8 @@ import { createDjMixDraftService, DjMixDraftError } from '$lib/server/dj-mix-dra
 import { resolveMediaRoots } from '$lib/server/media-boundary';
 import { createDjMixImportService } from '$lib/server/dj-mix-import';
 import { DjMixProvenanceError } from '$lib/server/dj-mix-provenance';
+import { ensureVideoBinding } from '$lib/server/showrunner-delivery/did-gate';
+import { VideoDidBindingError } from '$lib/did/video-did-binding';
 import { DjMixRenderError, renderNativeDjMix } from '../../../../../../mcp/native-dj-mix-render.ts';
 
 type Encoder = 'mac-hardware-h264' | 'software-h264';
@@ -177,6 +179,21 @@ export const POST: RequestHandler = async (event) => {
 				'Render returned a path outside the configured artifact root'
 			);
 		}
+		// The binding is generated as soon as the artifact digest is known. An
+		// unresolved split sheet cannot produce a binding (no allocations); the
+		// response says so explicitly and delivery will refuse it.
+		const didBinding =
+			bundle.splitSheet.status === 'declared' && bundle.splitSheet.balanced
+				? await ensureVideoBinding({
+						artifactPath: artifact.outputPath,
+						artifactSha256: artifact.sha256,
+						projectId: record.projectId,
+						revision: record.revision,
+						splitSheet: bundle.splitSheet,
+						...(renderDraft.branding.labelName ? { label: renderDraft.branding.labelName } : {}),
+						artifactRoot
+					})
+				: { state: 'pending_split' as const, digest: null, path: null, effect: 'none' as const };
 		const sidecars = writeDjMixDeliverableSidecars(bundle, dirname(artifact.outputPath));
 		if (Object.values(sidecars).some((path) => !isWithin(artifactRoot, path))) {
 			return localApiError(
@@ -190,6 +207,7 @@ export const POST: RequestHandler = async (event) => {
 			artifact,
 			sidecars,
 			splitSheet: bundle.splitSheet,
+			didBinding,
 			branding: bundle.branding,
 			tracklist: bundle.tracklist,
 			youtubeDescription: bundle.youtubeDescription
@@ -200,6 +218,10 @@ export const POST: RequestHandler = async (event) => {
 };
 
 function failure(error: unknown) {
+	if (error instanceof VideoDidBindingError) {
+		const code = error.refusals[0]?.code ?? 'did_doc_invalid';
+		return localApiError(code, code === 'did_doc_missing' ? 404 : 409, error.message);
+	}
 	if (error instanceof DjMixDeliverableError)
 		return localApiError(error.code, error.status, error.message);
 	if (error instanceof DjMixProvenanceError)

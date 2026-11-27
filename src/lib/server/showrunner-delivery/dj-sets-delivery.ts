@@ -11,6 +11,8 @@ import {
 import type { DeliverableSplitSheet } from '../../dj-mix/split-sheet-export.ts';
 import type { DeliveryPort, TransferReceipt, UploadTicket } from './contracts.ts';
 import { DeliveryPortError, createDeliveryPort, DELIVERY_ENV_NAMES } from './port.ts';
+import { ensureVideoBinding, type DeliveryVideoBindingResult } from './did-gate.ts';
+import type { VideoDidRefusalCode } from '../../did/video-did-binding.ts';
 
 /**
  * DJ Sets -> Showrunner delivery lane.
@@ -30,7 +32,8 @@ export const DJ_SETS_ARTIFACT_CONTENT_TYPE = 'video/mp4';
 export type DjSetsDeliveryErrorCode =
 	| 'dj_sets_delivery_artifact_missing'
 	| 'dj_sets_delivery_artifact_digest_mismatch'
-	| 'dj_sets_delivery_upload_failed';
+	| 'dj_sets_delivery_upload_failed'
+	| VideoDidRefusalCode;
 
 export class DjSetsDeliveryError extends Error {
 	readonly code: DjSetsDeliveryErrorCode;
@@ -57,10 +60,19 @@ export interface DjSetsDeliveryOptions {
 	revision: number;
 	splitSheet: DeliverableSplitSheet;
 	artifactSha256?: string;
+	/** Label carried into the video DID binding (draft branding). */
+	label?: string;
+	/** Registry identities, when known; the binding is `pending` without both. */
+	contentDid?: string | null;
+	creatorDid?: string | null;
+	mediaDid?: string | null;
+	/** Defaults to the artifact's own directory. */
+	artifactRoot?: string;
 	/** Injected for tests; the live lane always builds the real port. */
 	port?: DeliveryPort;
 	/** Test seam: a fake port can skip the browser-side byte transfer. */
 	transferBytes?: boolean;
+	now?: () => Date;
 }
 
 export interface DjSetsDeliveryResult {
@@ -71,6 +83,7 @@ export interface DjSetsDeliveryResult {
 	splitSheet: DeliverableSplitSheet;
 	registryShares: DjSetsRegistrySharesFile;
 	artifact: DjSetsDeliveryArtifact;
+	didBinding: DeliveryVideoBindingResult;
 }
 
 /** Deterministic, retry-safe upload key: same project+revision+bytes => same key. */
@@ -116,7 +129,10 @@ function isReceiptNotFound(error: unknown): boolean {
 	);
 }
 
-async function pollQuietly(port: DeliveryPort, idempotencyKey: string): Promise<TransferReceipt | null> {
+async function pollQuietly(
+	port: DeliveryPort,
+	idempotencyKey: string
+): Promise<TransferReceipt | null> {
 	try {
 		return await port.poll({ idempotencyKey });
 	} catch (error) {
@@ -164,6 +180,22 @@ export async function deliverDjSet(options: DjSetsDeliveryOptions): Promise<DjSe
 		);
 	}
 
+	// The DID binding gate runs before any network call: the bytes on disk, the
+	// split sheet and the draft revision must all describe ONE video.
+	const didBinding = await ensureVideoBinding({
+		artifactPath: options.artifactPath,
+		artifactSha256: artifact.sha256,
+		projectId: options.projectId,
+		revision: options.revision,
+		splitSheet: options.splitSheet,
+		...(options.label === undefined ? {} : { label: options.label }),
+		...(options.contentDid === undefined ? {} : { contentDid: options.contentDid }),
+		...(options.creatorDid === undefined ? {} : { creatorDid: options.creatorDid }),
+		...(options.mediaDid === undefined ? {} : { mediaDid: options.mediaDid }),
+		...(options.artifactRoot === undefined ? {} : { artifactRoot: options.artifactRoot }),
+		...(options.now === undefined ? {} : { now: options.now })
+	});
+
 	const port =
 		options.port ??
 		createDeliveryPort({
@@ -206,7 +238,8 @@ export async function deliverDjSet(options: DjSetsDeliveryOptions): Promise<DjSe
 		receipt: await pollQuietly(port, idempotencyKey),
 		splitSheet: options.splitSheet,
 		registryShares: compileRegistrySharesFile(options.splitSheet),
-		artifact
+		artifact,
+		didBinding
 	};
 }
 
