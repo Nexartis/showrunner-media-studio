@@ -9,18 +9,16 @@ external Showrunner / broadcast systems, not here.
 
 ## Programming the broadcast clock
 
-Set **Runtime** to the Operator’s chosen length, such as `9:12.8` or `47:30`.
-The editor resolves it to the nearest frame at 30 fps. The saved sequence and
-compiler drive both Current order and the draft render. Preserve every video
-and leave space for the opening, 0.1-second pauses and the short station sign-off.
-Apply the existing 0.5-second fades at the joins. Move whole videos between
-shows if a slot is over.
+The Operator chooses the running order and length through the selected cues.
+The editor derives **Runtime** from their complete durations, the actual opening
+and sign-off, and the 0.1-second pauses at 30 fps. It accepts compilations of any
+length this order produces. The saved sequence and compiler drive both Current
+order and the draft render. Apply the existing 0.5-second fades at the joins.
 
-The Operator owns the running order and the clock. A draft may be short while
-the Operator is selecting media. Close the gap with expressly placed footage
-or an Operator-approved slot change before rendering a replacement wheel.
-Keep music videos whole. Keep already-aired material out of a new lineup
-when the Operator removes it. Never add it back to fill the clock.
+Keep music videos and station spots whole. To change the length, add, remove or
+reorder approved cues at the Operator’s direction. Keep already-aired material
+out of a new lineup when the Operator removes it. Legacy `targetMinutes` values
+can remain in saved data as metadata. Compilation runtime comes from the order.
 
 - Give every opening, bumper, sponsor promo, premiere ident, and sign-off its
   own cue. One station cue uses one source and one continuous window. Never
@@ -70,9 +68,10 @@ DJ_SETS_EDITOR_URL=http://127.0.0.1:8089 node scripts/dj-sets-mcp.mjs
 ```
 
 The seven tools inspect, audit, preview, save one compilation, render, read a
-render job, and prepare a local delivery package. For preview and save, pass the
-chosen runtime as numeric `compilation.targetMinutes`, including fractional
-minutes. Read or preview first. Send
+render job, and prepare a local delivery package. Preview and save accept the
+selected order without a target runtime. Inspect `runtimeSeconds` in plan status
+for the derived duration. Legacy `compilation.targetMinutes` is optional numeric
+metadata and does not change the selected cues. Read or preview first. Send
 the proposed order to the Operator for direction before a save. The write tools
 require explicit confirmation and the saved revision. Render additionally
 requires the exact current plan digest. Browser and direct render/mastering

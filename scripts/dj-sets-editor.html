@@ -91,10 +91,6 @@
 			.comp.active {
 				border-color: var(--color-accent-interactive-border);
 			}
-			.comp.over {
-				border-color: var(--bad);
-				box-shadow: 0 0 0 1px rgba(255, 107, 107, 0.25);
-			}
 			.comp > header {
 				padding: 10px 12px;
 				cursor: pointer;
@@ -119,21 +115,11 @@
 				margin-top: 7px;
 				flex-wrap: wrap;
 			}
-			.comp .target {
-				width: 11ch;
-				font-variant-numeric: tabular-nums;
-				margin: 0;
-				padding: 4px 8px;
-				font-size: 12px;
-				background: var(--bg);
-				border: 1px solid var(--line-strong);
-				border-radius: 7px;
-			}
 			.meta {
 				font-size: 12px;
 				color: var(--muted);
 			}
-			.meta.over {
+			.meta.bad {
 				color: var(--bad);
 				font-weight: 700;
 			}
@@ -729,7 +715,7 @@
 
 		<script src="/dj-sets-ui.js"></script>
 		<script type="module">
-			import { DJ_SETS_FPS, formatRuntime, parseRuntimeMinutes, targetFramesForMinutes } from '/dj-sets-runtime.mjs';
+			import { formatRuntime } from '/dj-sets-runtime.mjs';
 
 			const { readMeta, needsReview, safetyTone, searchText, debounce, storage, keyboardActivate, PAGE_SIZE, pager, openDialog, closeDialog } = window.DjSetsUI;
 			const requestedComp = new URLSearchParams(location.search).get('comp');
@@ -877,15 +863,6 @@
 				effCache.set(item.id, merged);
 				return merged;
 			}
-			function usedSeconds(comp) {
-				const clips = comp.items.filter((entry) => entry.kind === 'clip');
-				const sum = clips.reduce(
-					(total, entry) => total + (effective(itemById(entry.id))?.durationSeconds || 0),
-					0
-				);
-				return sum + 0.1 * Math.max(0, clips.length - 1);
-			}
-
 			async function load() {
 				const [stateBody, catalogBody, correctionsBody, plans] = await Promise.all(
 					['/api/state', '/api/catalog', '/api/corrections', '/api/plan'].map(async (url) => {
@@ -935,13 +912,10 @@
 				const root = document.getElementById('comps');
 				root.replaceChildren();
 				for (const comp of state.comps) {
-					const targetSeconds = targetFramesForMinutes(comp.targetMinutes) / DJ_SETS_FPS;
-					const used = usedSeconds(comp);
-					const over = used > targetSeconds;
 					const clipCount = comp.items.filter((entry) => entry.kind === 'clip').length;
 					const edited = dirty.has(comp.id);
 					const card = el('div', {
-						'data-comp-id': comp.id, class: `comp${comp.id === activeComp ? ' active' : ''}${over ? ' over' : ''}`
+						'data-comp-id': comp.id, class: `comp${comp.id === activeComp ? ' active' : ''}`
 					});
 					const head = el('header', {
 						tabindex: 0, role: 'button', 'aria-label': 'Select ' + comp.name, 'aria-pressed': String(comp.id === activeComp), onkeydown: keyboardActivate,
@@ -1018,35 +992,16 @@
 						},
 						onchange: () => { markDirty(comp.id, { repaint: false }); status('Title changed · Save order to apply'); }
 					});
-					const target = el('input', {
-						class: 'target',
-						type: 'text',
-						value: formatRuntime(targetSeconds),
-						title: 'Runtime in minutes and seconds, such as 9:12.8',
-						'aria-label': `${comp.name} target runtime`,
-						onchange: (event) => setTarget(comp.id, event.target),
-						onkeydown: (event) => {
-							if (event.key === 'Enter') {
-								event.stopPropagation();
-								event.target.blur();
-							}
-						}
-					});
 					const info = programById.get(comp.id);
 					const planning = planRequests.has(comp.id);
 					const plan = planning ? null : info?.plan;
 					const refusal = planning ? null : info?.refusal;
-					const overflowFrames = refusal?.detail?.overflowFrames ??
-						(refusal?.detail?.clipFrames - refusal?.detail?.targetFrames);
-					const isOver = !planning && (overflowFrames > 0 || (!plan && !refusal && over));
-					const fill = plan?.segments.find((entry) => entry.role === 'fill');
-					const meta = el('div', { class: `meta ${isOver || refusal ? 'over' : 'ok'}` },
-						planning ? 'Calculating timeline…' :
-							isOver ? `OVER by ${fmt(overflowFrames > 0 ? overflowFrames / 30 : used - targetSeconds)} · move an item out` :
-							refusal ? refusal.message :
-							plan ? `fits ${formatRuntime(plan.targetFrames / plan.fps)}${fill ? ` · intermission ${fmt(fill.durationSeconds)} to review` : ''}` :
-							'Timeline unavailable');
-					head.append(top, el('div', { class: 'head-bottom' }, titleInput, el('label', {}, 'Runtime ', target), meta));
+					const meta = el('div', {
+						class: `meta ${refusal ? 'bad' : 'ok'}`,
+						'aria-label': `${comp.name} runtime`, 'aria-live': 'polite'
+					}, planning ? 'Calculating timeline…' : refusal ? refusal.message :
+						plan ? `Runtime ${formatRuntime(plan.totalFrames / plan.fps)}` : 'Timeline unavailable');
+					head.append(top, el('div', { class: 'head-bottom' }, titleInput, meta));
 					head.addEventListener('dragover', (event) => event.preventDefault());
 					head.addEventListener('drop', (event) => dropAt(event, comp.id, comp.items.length));
 					card.append(head);
@@ -1291,22 +1246,6 @@
 				const fragment = document.createDocumentFragment();
 				fragment.append(row, details);
 				return fragment;
-			}
-
-			function setTarget(compId, input) {
-				const comp = compById(compId);
-				if (!comp) return;
-				const minutes = parseRuntimeMinutes(input.value);
-				if (minutes === null) {
-					status('Enter a positive runtime, such as 9:12.8.', 'bad');
-					input.value = formatRuntime(comp.targetMinutes * 60);
-					return;
-				}
-				input.value = formatRuntime(minutes * 60);
-				if (minutes !== comp.targetMinutes) {
-					comp.targetMinutes = minutes;
-					markDirty(compId);
-				}
 			}
 
 			async function rotateBumpers(comp, button) {
@@ -1925,7 +1864,7 @@
 				openModal({
 					title: 'Opening and sign-off',
 					body: [
-						el('p', { class: 'hint' }, 'Each selection plays as one complete spot. Any remaining clock gap stays visible.'),
+						el('p', { class: 'hint' }, 'Each selection plays as one complete spot and contributes its full length to the runtime.'),
 						el('label', {}, 'Opening ', intro), el('label', {}, 'Sign-off ', end)
 					],
 					actions: [apply]
@@ -1948,7 +1887,7 @@
 					openModal({
 						title: 'Programming audit',
 						body: [
-							el('p', { class: 'hint' }, `Saved revision ${report.revision}. Each station cue must be a standalone spot. Resolve repeated sources, hidden cuts, and clock gaps before rendering.`),
+							el('p', { class: 'hint' }, `Saved revision ${report.revision}. Each station cue must be a standalone spot. Resolve repeated sources and hidden cuts before rendering.`),
 							rows.length ? el('ul', { 'aria-label': 'Programming findings' }, ...rows) : el('p', {}, 'No programming blocks were found.'),
 							el('p', {}, el('a', { href: '/api/programming-audit', target: '_blank', rel: 'noopener' }, 'Source cuts and exact audit data'),
 								' · ', el('a', { href: '/api/operator-actions', target: '_blank', rel: 'noopener' }, 'Agent action catalog'))
@@ -2055,15 +1994,15 @@
 						input.checked ? selected.add(comp.id) : selected.delete(comp.id);
 						submitLabel();
 					});
-					const detail = info
-						? `${plural(comp.clipIds.length, 'clip')} · ${plural(comp.items.filter(({ kind }) => kind === 'bumper').length, 'bumper')} · ${formatRuntime(info.targetSeconds)} target · ${
+					const detail = info?.refusal?.message ?? (info
+						? `${plural(comp.clipIds.length, 'clip')} · ${plural(comp.items.filter(({ kind }) => kind === 'bumper').length, 'bumper')} · ${formatRuntime(info.runtimeSeconds)} runtime · ${
 								info.rendered
 									? info.exact === true
 										? 'rendered · exact'
 										: 'rendered'
 									: 'not rendered'
 							}`
-						: 'not planned';
+						: 'Timeline unavailable');
 					return el(
 						'label',
 						{ class: 'row', 'data-comp': comp.id },
@@ -2148,11 +2087,7 @@
 				});
 			}
 
-			/**
-			 * Finalize — re-plan every manually edited compilation to its exact
-			 * target and report exact/over. Over comps are listed and excluded
-			 * from the render (the planner refuses them until an item moves out).
-			 */
+			/** Review saved running orders and render the programmes with valid plans. */
 			async function openFinalizeDialog() {
 				if (dirty.size && !(await save())) return;
 				let plan;
@@ -2167,13 +2102,7 @@
 				const renderable = edited.filter((comp) => statusById.get(comp.id)?.planned);
 				const rows = edited.map((comp) => {
 					const info = statusById.get(comp.id);
-					const over = info?.over === true;
-					const measured =
-						info?.exact === true
-							? 'measured exact'
-							: info?.exact === false
-								? 'measured off target'
-								: 'not measured yet';
+					const measured = info?.rendered ? 'earlier render available' : 'awaiting first render';
 					return el(
 						'div',
 						{ class: 'row', 'data-comp': comp.id },
@@ -2183,10 +2112,10 @@
 							el('span', { class: 'name' }, comp.title || comp.name),
 							el(
 								'span',
-								{ class: `sub${over ? ' bad' : ' good'}` },
-								over
-									? `OVER by ${fmt((info?.usedSeconds || 0) - (info?.targetSeconds || 0))} — the planner refuses; move an item out`
-									: `fits ${fmt(info?.usedSeconds)} of ${formatRuntime(info?.targetSeconds)} → exact ${formatRuntime(info?.targetSeconds)} · fill ${fmt(info?.fillSeconds)} · ${measured}`
+								{ class: `sub${info?.refusal ? ' bad' : ' good'}` },
+								info?.refusal?.message ?? (info?.plan
+									? `Runtime ${formatRuntime(info.runtimeSeconds)} · ${measured}`
+									: 'Timeline unavailable')
 							)
 						)
 					);
@@ -2231,9 +2160,7 @@
 							'p',
 							{ class: 'hint' },
 							edited.length
-								? `${plural(edited.length, 'manually edited compilation')} will be re-planned to ${
-										edited.length === 1 ? 'its' : 'their'
-									} exact target.`
+								? `${plural(edited.length, 'manually edited compilation')} will be rendered from the saved running order.`
 								: 'Every compilation matches the last compiled plan — nothing to finalize.'
 						),
 						...rows,
@@ -2241,7 +2168,7 @@
 							? el(
 									'p',
 									{ class: 'hint' },
-									`${plural(edited.length - renderable.length, 'compilation')} over target will not render.`
+									`${plural(edited.length - renderable.length, 'compilation')} require attention to the planning issues shown above.`
 								)
 							: null
 					].filter(Boolean),

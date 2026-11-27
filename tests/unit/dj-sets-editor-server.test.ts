@@ -60,19 +60,27 @@ describe('DJ Sets editor isolated HTTP boundary', () => {
 		expect(replies.map((r) => r.status).sort()).toEqual([200, 409]);
 		expect((await (await fetch(base + '/api/state')).json()).revision).toBe(2);
 	});
-	it('previews and saves an off-grid runtime on the nearest frame', async () => {
+	it('derives runtime from whole selected cues and preserves optional legacy target metadata', async () => {
 		const state = await (await fetch(base + '/api/state')).json();
 		const comp = { ...state.comps[0], targetMinutes: 47.349 / 60 };
 		const preview = await fetch(base + '/api/plan', {
 			method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(comp)
 		});
 		expect(preview.status).toBe(200);
-		expect((await preview.json()).plan).toMatchObject({ targetFrames: 1420, totalFrames: 1420 });
+		expect((await preview.json()).plan).toMatchObject({ targetFrames: 300, totalFrames: 300 });
 		expect((await json('/api/state', { ...state, comps: [comp] })).status).toBe(200);
 		const saved = await (await fetch(base + '/api/state')).json();
 		expect(saved.comps[0].targetMinutes).toBe(1420 / 1800);
-		expect((await (await fetch(base + '/api/plan')).json()).comps[0].targetSeconds).toBe(1420 / 30);
-		const invalid = await json('/api/state', { ...saved, comps: [{ ...comp, targetMinutes: '30' }] });
+		expect((await (await fetch(base + '/api/plan')).json()).comps[0]).toMatchObject({
+			runtimeSeconds: 10, targetSeconds: 10, fillSeconds: 0, over: false
+		});
+		const withoutTarget = { ...saved.comps[0] };
+		delete withoutTarget.targetMinutes;
+		expect((await json('/api/state', { ...saved, comps: [withoutTarget] })).status).toBe(200);
+		const untargeted = await (await fetch(base + '/api/state')).json();
+		expect(untargeted.comps[0]).not.toHaveProperty('targetMinutes');
+		expect((await (await fetch(base + '/api/plan')).json()).comps[0].runtimeSeconds).toBe(10);
+		const invalid = await json('/api/state', { ...untargeted, comps: [{ ...comp, targetMinutes: '30' }] });
 		expect(invalid.status).toBe(400);
 		expect(await invalid.json()).toMatchObject({ error: 'invalid_target_runtime' });
 	});

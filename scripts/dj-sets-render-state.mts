@@ -71,26 +71,13 @@ async function renderSegment(options: {
 	const seconds = segment.frameCount / fps;
 	const fade = Math.min(fadeFrames / fps, seconds / 2);
 	const endFade = seconds - fade;
-	const font = '/System/Library/Fonts/Helvetica.ttc';
-	const card = 'card' in segment ? segment.card : undefined;
-	if (!media && !card) throw new Error(`render_source_missing: ${segment.id}`);
-	const input = media
-		? ['-i', media.path]
-		: ['-f', 'lavfi', '-i', `color=c=${card?.color}:s=${WIDTH}x${HEIGHT}:r=${fps}`];
-	const hasAudio =
-		media &&
-		(media.hasAudio ??
-			(await probeStreams<{ codec_type: string }>(media.path)).some(
-				(stream) => stream.codec_type === 'audio'
-			));
+	if (!media) throw new Error(`render_source_missing: ${segment.id}`);
+	const input = ['-i', media.path];
+	const hasAudio = media.hasAudio ??
+		(await probeStreams<{ codec_type: string }>(media.path)).some(
+			(stream) => stream.codec_type === 'audio'
+		);
 	if (!hasAudio) input.push('-f', 'lavfi', '-i', `anullsrc=r=${SAMPLE_RATE}:cl=stereo`);
-	const cardText = card
-		? [
-				`drawbox=x=iw*0.1:y=ih*0.23:w=iw*0.8:h=ih*0.005:color=white@0.65:t=fill`,
-				`drawtext=fontfile=${font}:text='${card.heading}':fontcolor=white:fontsize=${Math.max(14, Math.round(HEIGHT * 0.065))}:x=(w-tw)/2:y=h*0.42`,
-				`drawtext=fontfile=${font}:text='${card.subheading}':fontcolor=white@0.82:fontsize=${Math.max(14, Math.round(HEIGHT * 0.034))}:x=(w-tw)/2:y=h*0.55`
-			]
-		: [];
 	const video = [
 		'setpts=PTS-STARTPTS',
 		`fps=${fps}`,
@@ -98,9 +85,6 @@ async function renderSegment(options: {
 		`pad=${WIDTH}:${HEIGHT}:(ow-iw)/2:(oh-ih)/2`,
 		'setsar=1',
 		'format=yuv420p',
-		...cardText,
-		`tpad=stop_mode=clone:stop_duration=${seconds}`,
-		`trim=end_frame=${segment.frameCount}`,
 		`fade=t=in:d=${fade}`,
 		`fade=t=out:st=${endFade}:d=${fade}`,
 		...(pauseFrames ? [`tpad=stop_mode=add:stop=${pauseFrames}`] : [])
@@ -141,8 +125,6 @@ async function renderSegment(options: {
 		'0',
 		'-video_track_timescale',
 		String(fps),
-		'-frames:v',
-		String(frames),
 		videoPath,
 		'-map',
 		'[a]',
@@ -154,6 +136,19 @@ async function renderSegment(options: {
 		'2',
 		audioPath
 	]);
+	const [videoStreams, audioStreams] = await Promise.all([
+		probeStreams<{ codec_type: string; nb_frames: string }>(videoPath),
+		probeStreams<{ codec_type: string; duration_ts: number; time_base: string }>(audioPath)
+	]);
+	const videoStream = videoStreams.find((stream) => stream.codec_type === 'video');
+	const audioStream = audioStreams.find((stream) => stream.codec_type === 'audio');
+	if (Number(videoStream?.nb_frames) !== frames ||
+		audioStream?.time_base !== `1/${SAMPLE_RATE}` ||
+		audioStream.duration_ts !== Math.round(frames * SAMPLE_RATE / fps)) {
+		throw new Error(`render_source_clock_mismatch: ${JSON.stringify({
+			id: segment.id, expectedFrames: frames, video: videoStream, audio: audioStream
+		})}`);
+	}
 }
 
 function concatEntry(file: string, seconds: number): string {
@@ -169,12 +164,10 @@ export async function renderComp(
 	mix?: AudioMix
 ): Promise<string> {
 	if (mix && mix.planDigest !== plan.digest) throw new Error('render_audio_mix_plan_changed');
-	const production = 'productionMedia' in plan && plan.productionMedia;
-	if (production) {
-		if (plan.segments.some(({ kind }) => kind === 'generated')) {
-			throw new Error('review_video_missing: cannot render a programme with a placeholder');
-		}
+	if (plan.segments.some(({ kind }) => kind === 'generated')) {
+		throw new Error('review_video_missing: cannot render a programme with a placeholder');
 	}
+	const production = 'productionMedia' in plan && plan.productionMedia;
 	const usedMedia = new Set(
 		plan.segments.filter(({ kind }) => kind === 'clip' || kind === 'bumper').map(({ id }) => id)
 	);

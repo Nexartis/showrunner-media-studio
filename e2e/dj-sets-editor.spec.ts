@@ -31,10 +31,6 @@ function firstComp(page: Page) {
 	return page.locator('#comps .comp').first();
 }
 
-function targetSelect(page: Page) {
-	return firstComp(page).locator('input.target');
-}
-
 test.describe('DJ Sets editor (live :8089 server)', () => {
 	test('moves row 1 onto row 2 with the available pointer controls', async ({ page, isMobile }) => {
 		await openEditor(page);
@@ -68,29 +64,28 @@ test.describe('DJ Sets editor (live :8089 server)', () => {
 		).toBeVisible();
 	});
 
-	test('previews Operator-selected runtimes and rejects an invalid clock', async ({ page }) => {
+	test('derives runtime from whole cues and pauses while editing the draft', async ({ page }) => {
 		await openEditor(page);
-		const target = targetSelect(page);
-		const enterTarget = async (value: string) => {
-			await target.fill(value);
-			await target.press('Tab');
-		};
-		const previewAt = async (value: string, frames: number) => {
-			const response = page.waitForResponse((result) =>
-				result.url().endsWith('/api/plan') && result.request().method() === 'POST');
-			await enterTarget(value);
-			const result = await response;
-			expect(result.status()).toBe(200);
-			expect(Math.round(result.request().postDataJSON().targetMinutes * 1800)).toBe(frames);
-			await expect(target).toHaveValue(value);
-		};
-
-		await previewAt('45:17.2', 81516);
-		await previewAt('9:12.8', 16584);
-		await expect(firstComp(page).locator('.meta.over')).toContainText('OVER by');
-		await enterTarget('0:00');
-		await expect(target).toHaveValue('9:12.8');
-		await expect(page.locator('#status')).toContainText('Enter a positive runtime');
+		const compId = await firstComp(page).getAttribute('data-comp-id');
+		const beforeState = await (await page.request.get(STATE_URL)).json();
+		const plans = await (await page.request.get(new URL('/api/plan', EDITOR_URL).toString())).json();
+		const before = plans.comps.find((entry: { compId: string }) => entry.compId === compId).plan;
+		const removeIndex = before.editableItems.findIndex((item: { kind: string }) => item.kind === 'bumper');
+		expect(removeIndex).toBeGreaterThanOrEqual(0);
+		const removable = before.editableItems[removeIndex];
+		const cue = before.segments.find((entry: { id: string }) => entry.id === removable.id);
+		const row = firstComp(page).locator('.track[draggable="true"]').nth(removeIndex);
+		const response = page.waitForResponse((result) =>
+			result.url().endsWith('/api/plan') && result.request().method() === 'POST');
+		await row.getByRole('button', { name: /^Remove / }).click();
+		const preview = await (await response).json();
+		expect(preview.refusal).toBeNull();
+		expect(preview.plan.totalFrames).toBe(before.totalFrames - cue.frameCount - before.pauseFrames);
+		expect(preview.plan.segments.some((entry: { kind: string }) => entry.kind === 'generated')).toBe(false);
+		await expect(firstComp(page).locator('input.target')).toHaveCount(0);
+		await expect(firstComp(page).locator('.meta')).toContainText('Runtime');
+		const afterState = await (await page.request.get(STATE_URL)).json();
+		expect(afterState).toEqual(beforeState);
 	});
 });
 

@@ -19,6 +19,28 @@ function plan(compId: string, id: string, kind: 'clip' | 'bumper', frames: numbe
 	return { compId, plan: { fps: 30, segments: [{ id, kind, frameCount: frames, startFrame: 0, durationSeconds: frames / 30 }] } };
 }
 describe('operator programming audit', () => {
+	it('renders the whole saved order with its own runtime regardless of the old target', () => {
+		const state = inputs();
+		state.catalog.items.push(
+			{ id: 'ident', kind: 'bumper', name: 'Premiere ident', path: '/ident.mp4', sha256: 'd'.repeat(64), durationSeconds: 5 }
+		);
+		state.catalog.programmeMedia = {
+			premiereIds: ['ident'], bookends: { 'comp-02': { intro: 'intro', end: 'snow', allowIntroCut: true } }
+		};
+		state.metadata = { items: { music: { premiere: true } } };
+		const comp = { id: 'comp-02', name: 'Winter', clipIds: ['music'] };
+		const natural = compileProgram(comp, state);
+		expect(natural).toEqual(compileProgram({ ...comp, targetMinutes: 1 }, state));
+		expect(natural).toEqual(compileProgram({ ...comp, targetMinutes: 180 }, state));
+		expect(natural.targetFrames).toBe(2769);
+		expect(natural.totalFrames).toBe(2769);
+		expect(natural.generatedSeconds).toBe(0);
+		expect(natural.segments.map(({ id, frameCount }) => [id, frameCount])).toEqual([
+			['intro', 450], ['pause', 3], ['ident', 150], ['pause', 3], ['music', 1800], ['pause', 3], ['snow', 360]
+		]);
+		expect(natural.editableItems).toEqual([{ id: 'music', kind: 'clip' }]);
+	});
+
 	it('uses the exact explicit twelve-second opener and refuses any residual clock', () => {
 		const request = { targetSeconds: 120, fps: 30, clips: [{ id: 'music', durationSeconds: 95.8 }],
 			broadcast: { showId: 'comp-02', items: [{ id: 'music', kind: 'clip' as const }], introSeconds: 12, endSeconds: 12 } };

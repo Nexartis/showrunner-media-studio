@@ -100,17 +100,20 @@ function asNumber(value: unknown): number | undefined {
 }
 
 /**
- * Fresh ffprobe duration pass. Technical metadata is only emitted when a named
- * source tier proves it; the scan never invents width/height/fps from here.
+ * Use the exact video stream clock. The container can include an audio tail.
+ * Descriptive metadata still comes from the named source tiers.
  */
 async function duration(path: string): Promise<number> {
 	const { stdout } = await run(
 		'ffprobe',
-		['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', path],
+		['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=duration_ts,time_base', '-of', 'json', path],
 		{ maxBuffer: 1024 * 1024, encoding: 'utf8' }
 	);
-	const seconds = asNumber(stdout.trim());
-	if (seconds === undefined || seconds <= 0) throw new Error('probe_duration_invalid');
+	const { streams } = JSON.parse(stdout) as { streams?: { duration_ts?: number; time_base?: string }[] };
+	const video = streams?.[0];
+	const [numerator, denominator] = (video?.time_base ?? '').split('/').map(Number);
+	const seconds = (asNumber(video?.duration_ts) ?? 0) * numerator / denominator;
+	if (!Number.isFinite(seconds) || seconds <= 0) throw new Error('probe_video_duration_invalid');
 	return seconds;
 }
 

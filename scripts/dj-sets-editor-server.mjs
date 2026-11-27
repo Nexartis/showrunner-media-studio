@@ -355,7 +355,7 @@ const cleanTitle = (value) => (typeof value === 'string' ? value.trim().slice(0,
 
 function normalizeComp(comp, catalog, { preview = false } = {}) {
 	if (!comp || !/^comp-\d{2}$/u.test(comp.id) || typeof comp.name !== 'string') throw new Error('invalid_comp');
-	const targetFrames = targetFramesForMinutes(comp.targetMinutes);
+	const targetFrames = comp.targetMinutes === undefined ? undefined : targetFramesForMinutes(comp.targetMinutes);
 	if (targetFrames === null) throw new Error('invalid_target_runtime');
 	let lookup = catalogKinds.get(catalog);
 	if (!lookup) {
@@ -384,8 +384,8 @@ function normalizeComp(comp, catalog, { preview = false } = {}) {
 		throw new Error('invalid_premiere_choice');
 	}
 	return {
-		id: comp.id, name: comp.name, title: cleanTitle(comp.title),
-		targetMinutes: targetFrames / (DJ_SETS_FPS * 60), clipIds,
+		id: comp.id, name: comp.name, title: cleanTitle(comp.title), clipIds,
+		...(targetFrames === undefined ? {} : { targetMinutes: targetFrames / (DJ_SETS_FPS * 60) }),
 		...(comp.items ? { items: items.map(({ id, kind }) => ({ id, kind })) } : {}),
 		...(Object.keys(premiereChoices).length ? { premiereChoices } : {}),
 		...(bookends ? { bookends: { intro: bookends.intro, end: bookends.end } } : {}),
@@ -488,15 +488,16 @@ async function planStatus() {
 		const previous = await readRenderedPlan(comp.id);
 		const { rendered, plan: renderedPlan } = previous;
 		const master = await readMaster(comp.id, previous);
+		const runtimeSeconds = plan ? plan.totalFrames / plan.fps : null;
 		return {
 			compId: comp.id, name: comp.name, title: cleanTitle(comp.title),
-			targetSeconds: targetFramesForMinutes(comp.targetMinutes) / DJ_SETS_FPS, plan, refusal, rendered, renderedPlan,
+			runtimeSeconds, targetSeconds: runtimeSeconds, plan, refusal, rendered, renderedPlan,
 			broadcastMaster: master && { integratedLufs: master.integratedLufs, truePeakDbtp: master.truePeakDbtp },
 			matchesRender: Boolean(plan && plan.digest === renderedPlan?.digest),
 			planned: Boolean(plan), exact: renderedPlan ? renderedPlan.totalFrames === renderedPlan.targetFrames : null,
 			usedSeconds: plan?.sourceSeconds ?? (refusal?.detail.usedFrames ?? 0) / 30,
-			fillSeconds: plan?.segments.find((segment) => segment.role === 'fill')?.durationSeconds ?? 0,
-			over: ['compilation_over_target', 'compilation_clip_exceeds_target'].includes(refusal?.code)
+			fillSeconds: 0,
+			over: false
 		};
 	}));
 	const programming = await auditStateProgramming(state, inputs, new Map(comps.map(({ compId, plan, refusal }) => [compId, { plan, refusal }])));

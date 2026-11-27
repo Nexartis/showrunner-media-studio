@@ -10,23 +10,6 @@ export function targetFramesForMinutes(minutes) {
 	return Number.isSafeInteger(frames) && frames > 0 ? frames : null;
 }
 
-/** @param {string} text */
-export function parseRuntimeMinutes(text) {
-	const value = text.trim();
-	let minutes;
-	if (/^(?:\d+(?:\.\d*)?|\.\d+)$/u.test(value)) {
-		minutes = Number(value);
-	} else {
-		const time = /^(?:(\d+):([0-5]\d)|(\d+)):([0-5]\d(?:\.\d+)?)$/u.exec(value);
-		if (!time) return null;
-		const [, hours, hourMinutes, totalMinutes, seconds] = time;
-		minutes = hours === undefined ? Number(totalMinutes) : Number(hours) * 60 + Number(hourMinutes);
-		minutes += Number(seconds) / 60;
-	}
-	const frames = targetFramesForMinutes(minutes);
-	return frames === null ? null : frames / FRAMES_PER_MINUTE;
-}
-
 /** @param {number} seconds */
 export function formatRuntime(seconds) {
 	const frames = targetFramesForMinutes(seconds / 60);

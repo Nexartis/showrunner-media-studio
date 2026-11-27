@@ -17,10 +17,12 @@ local port or tool count is not runtime authority.
 When the task names the standalone DJ Sets editor or broadcast wheels, use the
 [weekly broadcast runbook](../../docs/operations/weekly-broadcast-runbook.md).
 Inspect the saved order, programming audit, and last-render evidence separately.
-Operator selections and removals control the lineup. Draft gaps stay visible.
+Operator selections and removals control the lineup and its length. Derive the
+runtime from whole selected cues, actual bookends, and pauses. Legacy
+`targetMinutes` is optional metadata. Never add footage to meet that old target.
 Never blend promos, append a fragment of another spot, or reuse footage across
 the lineup. One cue is one standalone source. Audition and document every
-generated spot and any approved single-source interval. Require an exact clock,
+generated spot and any approved single-source interval. Verify the derived clock,
 a clean audit, and Operator direction before writing or rendering. Use the
 standalone DJ Sets MCP described in the runbook for these files.
 

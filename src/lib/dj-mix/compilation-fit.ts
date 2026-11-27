@@ -8,7 +8,7 @@
  *  - The World Premiere bumper immediately before a premiere.
  *  - A short show-specific sign-off in broadcast layouts.
  *  - Mostly newest bumpers (repeatable); every ~4th interlude back-catalog.
- *  - Exact Operator-selected target with whole source clips.
+ *  - Whole source cues in the saved order. Fixed targets serve proposal planners.
  *  - 0.1 s pause between segments; 0.5 s fade in/out.
  */
 import { z } from 'zod';
@@ -41,7 +41,7 @@ const itemSchema = z.object({
 	durationSeconds: finite.refine((value) => value > 0, 'must be positive')
 });
 const inputSchema = z.object({
-	targetSeconds: finite.refine((value) => value > 0, 'must be positive'),
+	targetSeconds: finite.refine((value) => value > 0, 'must be positive').optional(),
 	fps: z.number().int().min(1).max(240),
 	clips: z.array(itemSchema),
 	bumpers: z.array(itemSchema).optional().default([]),
@@ -60,6 +60,7 @@ const inputSchema = z.object({
 	broadcast: z.object({
 		showId: z.string().regex(/^comp-\d{2}$/u),
 		items: z.array(z.object({ id: z.string(), kind: z.enum(['clip', 'bumper']) })).optional(),
+		bookends: z.object({ intro: itemSchema, end: itemSchema }).optional(),
 		introSeconds: finite.refine((value) => value > 0, 'must be positive').optional(),
 		endSeconds: finite.refine((value) => value > 0, 'must be positive').optional()
 	}).optional()
@@ -113,8 +114,14 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 		});
 	}
 	const input = parsed.data;
+	const natural = input.targetSeconds === undefined;
+	const bookends = input.broadcast?.bookends;
+	if (natural && !input.broadcast) {
+		refusal('compilation_fit_invalid_input', 'A proposal outside the broadcast editor requires a target.');
+	}
 	const frameCounts = [
-		input.targetSeconds, input.pauseSeconds, input.fadeSeconds,
+		input.targetSeconds ?? 0, input.pauseSeconds, input.fadeSeconds,
+		bookends?.intro.durationSeconds ?? 0, bookends?.end.durationSeconds ?? 0,
 		input.generatedMinSeconds, input.generatedMaxSeconds,
 		input.broadcast?.introSeconds ?? 0, input.broadcast?.endSeconds ?? 0,
 		...input.clips.map(({ durationSeconds }) => durationSeconds),
@@ -124,12 +131,12 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 		!Number.isSafeInteger(frameCounts.reduce((sum, frames) => sum + frames, 0))) {
 		refusal('compilation_fit_invalid_input', 'Frame counts exceed the safe integer clock.');
 	}
-	const targetFrames = Math.round(input.targetSeconds * input.fps);
+	let targetFrames = Math.round((input.targetSeconds ?? 0) * input.fps);
 	const pauseFrames = Math.round(input.pauseSeconds * input.fps);
 	const fadeFrames = Math.round(input.fadeSeconds * input.fps);
 	const minGenerated = Math.max(1, Math.round((input.broadcast?.introSeconds ?? input.generatedMinSeconds) * input.fps));
 	const maxGenerated = Math.max(minGenerated, Math.round(input.generatedMaxSeconds * input.fps));
-	if (targetFrames < 1) refusal('compilation_fit_invalid_input', 'Target is shorter than one frame');
+	if (!natural && targetFrames < 1) refusal('compilation_fit_invalid_input', 'Target is shorter than one frame');
 	if (input.clips.length === 0) refusal('compilation_empty', 'No clips selected for this compilation');
 
 	const clipFrames = input.clips.map((clip) => ({
@@ -137,7 +144,7 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 		frames: Math.max(1, Math.round(clip.durationSeconds * input.fps))
 	}));
 	for (const clip of clipFrames) {
-		if (clip.frames > targetFrames) {
+		if (!natural && clip.frames > targetFrames) {
 			refusal(
 				'compilation_clip_exceeds_target',
 				`Clip ${clip.id} is longer than the target and cannot be cut.`,
@@ -245,9 +252,9 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 		});
 	}
 
-	let generated = generatedFrames();
+	let generated = natural ? 0 : generatedFrames();
 	const warnings: string[] = [];
-	while (!legacy && generated < minGenerated) {
+	while (!natural && !legacy && generated < minGenerated) {
 		let dropIndex = -1;
 		for (let index = items.length - 1; index >= 0; index -= 1) {
 			const item = items[index];
@@ -295,7 +302,24 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 		if (kind === 'clip' || kind === 'bumper') sourceFrames += frameCount;
 	};
 	const pause = () => add('pause', 'pause', pauseFrames);
-	if (input.broadcast) {
+	if (natural) {
+		if (bookends) {
+			add('bumper', bookends.intro.id, Math.max(1, Math.round(bookends.intro.durationSeconds * input.fps)), 'intro');
+			pause();
+		}
+		for (const [index, item] of items.entries()) {
+			if (index > 0) pause();
+			add(item.kind, item.id, item.frames);
+		}
+		if (bookends) {
+			pause();
+			add('bumper', bookends.end.id, Math.max(1, Math.round(bookends.end.durationSeconds * input.fps)), 'end');
+		}
+		if (!Number.isSafeInteger(total) || total < 1) {
+			refusal('compilation_fit_invalid_input', 'The programmed order does not fit the frame counter.');
+		}
+		targetFrames = total;
+	} else if (input.broadcast) {
 		const { showId } = input.broadcast;
 		if (input.broadcast.introSeconds !== undefined && generated !== minGenerated) {
 			throw Object.assign(new Error(`The saved order is ${(generated - minGenerated) / input.fps}s short of its target. Add approved programming or shorten the slot.`), {

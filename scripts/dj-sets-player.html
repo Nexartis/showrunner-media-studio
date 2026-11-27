@@ -994,7 +994,7 @@
 				document.getElementById('listTitle').textContent = plan?.title ??
 					state.comps.find((entry) => entry.id === activeComp)?.name ?? 'Compilation';
 				document.getElementById('listMeta').textContent = plan
-					? `${compTracks.length} items · ${fmt(plan.totalFrames / plan.fps)}`
+					? `${compTracks.length} items · ${formatRuntime(plan.totalFrames / plan.fps)}`
 					: compTracks.length ? `${compTracks.length} items · timeline unavailable` : '';
 				updateTransport();
 			}
@@ -1123,7 +1123,7 @@
 						? el('span', { class: `chip ${info.matchesRender ? 'good' : 'warn'}` },
 							info.matchesRender ? 'Matches current order' : 'Earlier order')
 						: null,
-					plan ? el('span', { class: 'chip' }, `${formatRuntime(plan.targetFrames / plan.fps)} target`) : null,
+					plan ? el('span', { class: 'chip' }, `${formatRuntime(plan.totalFrames / plan.fps)} runtime`) : null,
 					sourceMode === 'rendered' && info?.exact && plan
 						? el('span', { class: 'chip good' }, 'Frame exact') : null
 				].filter(Boolean));
@@ -1136,7 +1136,7 @@
 				if (!track) {
 					document.getElementById('nowTitle').textContent = comp?.name || 'Compilation';
 					document.getElementById('nowSub').textContent =
-						`${formatRuntime(info?.targetSeconds ?? comp?.targetMinutes * 60)} ${sourceMode === 'playlist' ? 'current order preview' : 'rendered draft'}`;
+						`${formatRuntime(plan ? plan.totalFrames / plan.fps : sourceMode === 'playlist' ? info?.runtimeSeconds : NaN)} ${sourceMode === 'playlist' ? 'current order preview' : 'rendered draft'}`;
 					return;
 				}
 				if (sourceMode === 'playlist' && track.pinned && track.premiereClipId) {
@@ -1384,14 +1384,14 @@
 				const offset = mode === 'comp' && sourceMode === 'playlist' ? compTracks[selectedTrack]?.startSeconds ?? 0 : 0;
 				const current = formatFrame(offset + video.currentTime);
 				const plan = sourceMode === 'playlist' && mode === 'comp' ? programById.get(activeComp)?.plan : null;
-				const total = plan ? formatFrame(plan.targetFrames / plan.fps)
+				const total = plan ? formatFrame(plan.totalFrames / plan.fps)
 					: formatFrame(Number.isFinite(video.duration) ? video.duration : null);
 				document.getElementById('nowTime').textContent = `${current} / ${total}`;
 			});
 			video.addEventListener('loadedmetadata', () => {
 				const plan = mode === 'comp' && sourceMode === 'playlist' ? programById.get(activeComp)?.plan : null;
 				const start = plan ? compTracks[selectedTrack]?.startSeconds ?? 0 : 0;
-				const total = plan ? plan.targetFrames / plan.fps : Number.isFinite(video.duration) ? video.duration : null;
+				const total = plan ? plan.totalFrames / plan.fps : Number.isFinite(video.duration) ? video.duration : null;
 				document.getElementById('nowTime').textContent = `${formatFrame(start)} / ${formatFrame(total)}`;
 				if (pendingSeek !== null) {
 					video.currentTime = pendingSeek;
