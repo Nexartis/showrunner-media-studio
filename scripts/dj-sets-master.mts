@@ -76,7 +76,7 @@ type RenderEvidence = {
 	planDigest: string;
 	fps: number;
 	targetFrames: number;
-	pcm?: { path: string; samples: number; sampleRate: number };
+	pcm?: { path: string; samples: number; sampleRate: number; bytes?: number; mtimeMs?: number };
 	audioMix?: Record<string, number>;
 	artifact?: { bytes: number; mtimeMs: number };
 };
@@ -107,7 +107,8 @@ async function masterOne(
 	title: string,
 	targetName: TargetName,
 	videoMode: 'copy' | 'reencode',
-	evidence: RenderEvidence
+	evidence: RenderEvidence,
+	verifyCurrent: () => Promise<void>
 ) {
 	const target = TARGETS[targetName];
 	const renderInfo = await stat(input);
@@ -127,7 +128,12 @@ async function masterOne(
 	const rate = 48_000;
 	const samples = (evidence.targetFrames * rate) / evidence.fps;
 	const sound = evidence.pcm ? join(dirname(input), 'programme-audio.wav') : input;
+	const soundInfo = await stat(sound);
 	if (evidence.pcm) {
+		if ((evidence.pcm.bytes !== undefined && soundInfo.size !== evidence.pcm.bytes) ||
+			(evidence.pcm.mtimeMs !== undefined && soundInfo.mtimeMs !== evidence.pcm.mtimeMs)) {
+			throw new Error('master_pcm_artifact_changed');
+		}
 		const [pcm] = await readStreams(sound);
 		if (
 			evidence.pcm.path !== basename(sound) ||
@@ -241,6 +247,13 @@ async function masterOne(
 		) {
 			throw new Error('master_render_artifact_changed');
 		}
+		const soundAfter = await stat(sound);
+		if (soundAfter.dev !== soundInfo.dev || soundAfter.ino !== soundInfo.ino ||
+			soundAfter.size !== soundInfo.size || soundAfter.mtimeMs !== soundInfo.mtimeMs ||
+			soundAfter.ctimeMs !== soundInfo.ctimeMs) {
+			throw new Error('master_pcm_artifact_changed');
+		}
+		await verifyCurrent();
 		await rename(temporary, output);
 		return {
 			output,
@@ -280,10 +293,31 @@ async function main() {
 	const selections = only ? [only] : production.state.comps.map(({ id }) => id);
 	const comps = selections.map((id) => production.requirePlan(id));
 	const report: unknown[] = [];
-	for (const { comp, plan } of comps) {
-		if (!/^comp-\d{2}$/u.test(comp.id)) throw new Error('master_compilation_id_invalid');
-		const release = await acquireProductionLock(join(OUT, comp.id));
+	const writeReport = async (name: string, entries: unknown[]) => {
+		const destination = join(OUT, name);
+		const temporary = `${destination}.${process.pid}.tmp`;
 		try {
+			await writeFile(temporary, JSON.stringify({
+				schema: 'aimvs-mastering-report/v1', target: TARGETS[targetName],
+				video: videoMode, comps: entries
+			}, null, 2) + '\n');
+			await rename(temporary, destination);
+		} finally {
+			await rm(temporary, { force: true });
+		}
+	};
+	for (const requested of comps) {
+		if (!/^comp-\d{2}$/u.test(requested.comp.id)) throw new Error('master_compilation_id_invalid');
+		const release = await acquireProductionLock(join(OUT, requested.comp.id));
+		try {
+			const readCurrent = async () => {
+				const current = await readSavedProduction(OUT);
+				if (current.state.revision !== production.state.revision) throw new Error('state_revision_mismatch');
+				const selected = current.requirePlan(requested.comp.id);
+				if (selected.plan.digest !== requested.plan.digest) throw new Error('master_render_plan_changed');
+				return selected;
+			};
+			const { comp, plan } = await readCurrent();
 			const input = join(OUT, comp.id, `dj-sets-${comp.id}-v2.mp4`);
 			const suffix = targetName === 'publication' ? 'mastered' : `mastered-${targetName}`;
 			const output = join(OUT, comp.id, `dj-sets-${comp.id}-${suffix}.mp4`);
@@ -296,13 +330,13 @@ async function main() {
 				throw new Error('master_render_evidence_missing');
 			if (plan.digest !== evidence.planDigest || (arg('--plan-digest') && arg('--plan-digest') !== plan.digest))
 				throw new Error('master_render_plan_changed');
-			const result = await masterOne(input, output, title, targetName, videoMode, evidence);
-			report.push({
-				comp: comp.id,
-				title,
-				...result,
+			const result = await masterOne(input, output, title, targetName, videoMode, evidence, async () => { await readCurrent(); });
+			const entry = {
+				comp: comp.id, title, ...result,
 				seconds: Math.round((Date.now() - started) / 1000)
-			});
+			};
+			await writeReport(`mastering-report-${targetName}-${comp.id}.json`, [entry]);
+			report.push(entry);
 			console.log(
 				`${comp.id}: ${basename(output)} target=${targetName} verified I=${result.verified_i} TP=${result.verified_tp} (${Math.round((Date.now() - started) / 1000)}s)`
 			);
@@ -313,19 +347,7 @@ async function main() {
 	await mkdir(OUT, { recursive: true });
 	if (!report.length) throw new Error('master_compilation_not_found');
 	const reportName = `mastering-report-${targetName}${only ? `-${only}` : ''}.json`;
-	await writeFile(
-		join(OUT, reportName),
-		JSON.stringify(
-			{
-				schema: 'aimvs-mastering-report/v1',
-				target: TARGETS[targetName],
-				video: videoMode,
-				comps: report
-			},
-			null,
-			2
-		) + '\n'
-	);
+	if (!only) await writeReport(reportName, report);
 	console.log(`report written: ${reportName}`);
 }
 

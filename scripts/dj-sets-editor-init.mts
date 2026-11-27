@@ -204,10 +204,24 @@ async function loadShowrunner(): Promise<ShowrunnerLookupResult> {
 	return { records, files, invalid };
 }
 
+async function existingJson(path: string): Promise<unknown> {
+	try {
+		return JSON.parse(await readFile(path, 'utf8'));
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+		throw error;
+	}
+}
+
 async function main() {
 	await mkdir(OUT, { recursive: true });
 	const catalogOnly = process.argv.includes('--catalog-only');
 	const outputCatalog = join(OUT, 'catalog-v2.json');
+	const outputState = join(OUT, 'state-v2.json');
+	const [existingCatalog, existingState] = await Promise.all([existingJson(outputCatalog), existingJson(outputState)]);
+	if (asRecord(existingCatalog)?.programmeMedia || (!catalogOnly && existingState !== null)) {
+		throw new Error('editor_init_existing_programme: use a separate artifact directory for initialization');
+	}
 	const temporaryCatalog = `${outputCatalog}.${process.pid}.tmp`;
 	const [analysis, inventory, showrunner] = await Promise.all([
 		loadAnalysis(),
@@ -307,7 +321,7 @@ async function main() {
 	}
 	comps.sort((left, right) => left.id.localeCompare(right.id));
 	await writeFile(
-		join(OUT, 'state-v2.json'),
+		outputState,
 		JSON.stringify({ schema: 'aimvs-editor-state/v1', revision: 1, comps }, null, 2) + '\n'
 	);
 	await copyFile(join(REPO, 'scripts', 'dj-sets-editor.html'), join(OUT, 'editor.html'));

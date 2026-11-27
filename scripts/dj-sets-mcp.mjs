@@ -18,7 +18,7 @@ const schemas = {
 		currentBumperId: z.string().min(1).max(4096), replacementId: z.string().min(1).max(4096),
 		confirm: z.literal(true).optional()
 	}).strict(),
-	dj_sets_preview: z.object({ compilation: z.record(z.string(), z.unknown()) }).strict(),
+	dj_sets_preview: z.object({ compilation: z.record(z.string(), z.unknown()), expectedRevision: revision.optional() }).strict(),
 	dj_sets_save_compilation: z.object({
 		confirm: z.literal(true), expectedRevision: revision,
 		compilation: z.record(z.string(), z.unknown())
@@ -29,18 +29,18 @@ const schemas = {
 		video: z.boolean().default(false), target: z.enum(['broadcast', 'publication']).default('broadcast')
 	}).strict(),
 	dj_sets_render_status: z.object({ log: z.string().regex(/^render-jobs\/[0-9T-Z-]+-[0-9a-f-]{36}\.log$/u) }).strict(),
-	dj_sets_prepare_delivery: z.object({ confirm: z.literal(true), expectedRevision: revision, compId }).strict()
+	dj_sets_prepare_delivery: z.object({ confirm: z.literal(true), expectedRevision: revision, expectedDigest: digest.optional(), compId }).strict()
 };
 const descriptions = {
 	dj_sets_inspect: 'Read the standalone DJ Sets saved revision, current plan and last render. Use compId to inspect one show.',
 	dj_sets_programming_audit: 'Read source roles, programming issues and prepared source composition. Does not approve or modify programming.',
 	dj_sets_bumper_options: 'Read replaceable bumper positions and eligible catalog choices for one saved playlist. Position indices are zero-based. Returns the saved revision.',
 	dj_sets_replace_bumper: 'Preview a bumper replacement against a saved revision and expected slot. Only the selected slot changes. The same bumper may appear in other slots. Use confirm:true to save a valid preview.',
-	dj_sets_preview: 'Compile the whole selected cues, actual opening and sign-off, and pauses without saving. Runtime is derived from this order. Legacy compilation.targetMinutes is optional metadata. Review every cue before saving.',
+	dj_sets_preview: 'Preview the whole selected order, its exact runtime, programming findings and delivery metadata without saving. Pass expectedRevision to check against an exact saved lineup.',
 	dj_sets_save_compilation: 'Save exactly one Operator-directed compilation against expectedRevision. Requires explicit confirm:true. Other shows are preserved.',
 	dj_sets_render: 'Render one saved compilation at expectedRevision and expectedDigest. Requires Operator direction and confirm:true. Returns a job to poll.',
 	dj_sets_render_status: 'Read the durable status of the exact render job returned by dj_sets_render.',
-	dj_sets_prepare_delivery: 'Prepare a versioned local broadcast master and cue sheet at expectedRevision. Requires confirm:true. Returns local delivery paths.'
+	dj_sets_prepare_delivery: 'Prepare a versioned local master and cue sheet at expectedRevision. Pass expectedDigest to pin the exact reviewed compilation plan, and confirm:true to write the package.'
 };
 /** Structured Operator/Agent action catalogue shared by MCP and the editor HTTP surface. */
 export const DJ_SETS_OPERATOR_ACTIONS = Object.entries(schemas).map(([name, schema]) => ({
@@ -132,7 +132,7 @@ export function createDjSetsAgentService(origin, transport = fetch) {
 				const items = replacePlaylistBumper(compilation.items, choices, input);
 				const changed = items !== compilation.items;
 				const draft = { ...compilation, items };
-				const preview = await request('/api/plan', 'POST', draft);
+				const preview = await request('/api/plan', 'POST', { ...draft, expectedRevision: input.expectedRevision });
 				if (!input.confirm || !changed || !preview.plan) {
 					return { revision: state.revision, changed, saved: false, compilation: draft, ...preview };
 				}
@@ -144,7 +144,7 @@ export function createDjSetsAgentService(origin, transport = fetch) {
 			}
 			case 'dj_sets_preview': {
 				const input = schemas.dj_sets_preview.parse(args);
-				return request('/api/plan', 'POST', input.compilation);
+				return request('/api/plan', 'POST', { ...input.compilation, expectedRevision: input.expectedRevision });
 			}
 			case 'dj_sets_save_compilation': {
 				const input = schemas.dj_sets_save_compilation.parse(args);
@@ -171,7 +171,7 @@ export function createDjSetsAgentService(origin, transport = fetch) {
 			case 'dj_sets_prepare_delivery': {
 				const input = schemas.dj_sets_prepare_delivery.parse(args);
 				return request('/api/delivery-package', 'POST', {
-					compId: input.compId, revision: input.expectedRevision
+					compId: input.compId, revision: input.expectedRevision, expectedDigest: input.expectedDigest
 				});
 			}
 			default:

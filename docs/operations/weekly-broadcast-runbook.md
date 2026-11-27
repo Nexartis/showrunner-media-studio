@@ -85,9 +85,10 @@ Record technical QC, playlist approval, rights and scheduling evidence.
 
 ## Replacing a DJ Sets wheel close to airtime
 
-1. Open the [DJ Sets editor](http://127.0.0.1:8089/), edit the affected show,
-   then save. Use **Current order** in its player to audition the complete cue
-   list, including the opening, interludes and sign-off.
+1. Open the [DJ Sets editor](http://127.0.0.1:8089/), edit the selected show,
+   then check **Programming audit** for cue and delivery metadata findings.
+   Save the checked order. Use **Current order** in its player to audition the
+   full sequence, including the opening, interludes and sign-off.
 2. Open **Render…**, select the changed show and use the **Broadcast** audio
    profile. Keep picture re-encode off for an ordinary order edit. Unchanged
    segments reuse verified render files, and saved segment gains follow retained
@@ -97,12 +98,14 @@ Record technical QC, playlist approval, rights and scheduling evidence.
    path for upload and the CSV to update the Showrunner playlist. The cue JSON
    preserves the editor revision, master hash, exact frame timings, and ordered
    content and creator DIDs for comparison. The MP4 path stays tied to that
-   version when a later render replaces the current master.
+   version when a later render replaces the current master. Check the package
+   revision, plan digest and master hash before transferring it.
 4. In Showrunner, verify the saved order and Registry DIDs against the cue
    sheet, approve the playlist revision, then replace its wheel with the
    prepared MP4. Confirm the new wheel hash and HLS status before attaching
    it to the broadcaster. Read back the channel attachment and exact wheel
-   version before handing it to the scheduler.
+   version before handing it to the scheduler. Verify this wheel end to end
+   before starting the next one.
 
 The browser flow works with the signed-in Showrunner operator. An installation
 with the machine receiver and Studio service credentials configured can use the

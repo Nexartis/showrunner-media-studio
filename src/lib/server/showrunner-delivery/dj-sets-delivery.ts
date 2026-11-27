@@ -9,7 +9,7 @@ import {
 	type DjSetsRegistrySharesFile
 } from '../../dj-mix/split-sheet-export.ts';
 import type { DeliverableSplitSheet } from '../../dj-mix/split-sheet-export.ts';
-import type { DeliveryPort, SubmitRequest, TransferReceipt, UploadTicket } from './contracts.ts';
+import { transferReceiptSchema, type DeliveryPort, type SubmitRequest, type TransferReceipt, type UploadTicket } from './contracts.ts';
 import { DeliveryPortError, createDeliveryPort, DELIVERY_ENV_NAMES } from './port.ts';
 import {
 	deliverySplitSignature,
@@ -190,10 +190,29 @@ async function pollQuietly(
 	}
 }
 
+function assertArtifactReceipt(
+	receipt: TransferReceipt | null,
+	artifact: DjSetsDeliveryArtifact,
+	requireIdentity = false
+): void {
+	if (!receipt) return;
+	if (
+		(receipt.artifactSha256 !== undefined && receipt.artifactSha256 !== artifact.sha256) ||
+		(receipt.bytes !== undefined && receipt.bytes !== artifact.bytes) ||
+		(requireIdentity && (receipt.artifactSha256 !== artifact.sha256 || receipt.bytes !== artifact.bytes))
+	) {
+		throw new DeliveryPortError(
+			'showrunner_transfer_invalid_response',
+			'Showrunner returned a receipt for different or unverified artifact bytes'
+		);
+	}
+}
+
 async function uploadBytes(
 	fetchImpl: typeof fetch,
 	ticket: UploadTicket,
-	artifact: DjSetsDeliveryArtifact
+	artifact: DjSetsDeliveryArtifact,
+	env: Record<string, string | undefined>
 ): Promise<number> {
 	const measured = measuredFiles.get(artifact);
 	const current = await lstat(artifact.path);
@@ -214,6 +233,11 @@ async function uploadBytes(
 	const capHeaders: Record<string, string> = ticket.uploadToken
 		? { 'x-upload-token': ticket.uploadToken }
 		: {};
+	const receiver = env.SHOWRUNNER_BASE_URL?.trim();
+	const serviceToken = env.SHOWRUNNER_SERVICE_TOKEN?.trim();
+	if (receiver && serviceToken && new URL(ticket.targetUrl).origin === new URL(receiver).origin) {
+		capHeaders.authorization = `Bearer ${serviceToken}`;
+	}
 	const uploadPlan = ticket.uploadPlan;
 	if (blob.size !== artifact.bytes) {
 		throw new DjSetsDeliveryError(
@@ -244,7 +268,7 @@ async function uploadBytes(
 			const partUrl = new URL(ticket.targetUrl);
 			partUrl.searchParams.set('part', String(index + 1));
 			const response = await fetchImpl(partUrl.toString(), {
-				method: 'PUT',
+				method: 'PUT', redirect: 'error',
 				headers: {
 					...capHeaders,
 					'content-type': 'application/octet-stream',
@@ -264,12 +288,21 @@ async function uploadBytes(
 				);
 			}
 			lastStatus = response.status;
+			const receipt = transferReceiptSchema.safeParse(await response.clone().json().catch(() => null));
+			if (receipt.success && receipt.data.kind === 'upload' && receipt.data.stage &&
+				receipt.data.stage !== 'ticketed') {
+				if (receipt.data.idempotencyKey !== ticket.idempotencyKey) {
+					throw new DeliveryPortError('showrunner_transfer_invalid_response', 'Showrunner returned custody for another delivery request');
+				}
+				assertArtifactReceipt(receipt.data, artifact, true);
+				return lastStatus;
+			}
 		}
 		return lastStatus;
 	}
 
 	const response = await fetchImpl(ticket.targetUrl, {
-		method: 'PUT',
+		method: 'PUT', redirect: 'error',
 		headers: { ...capHeaders, 'content-type': DJ_SETS_ARTIFACT_CONTENT_TYPE },
 		body: blob
 	});
@@ -347,16 +380,7 @@ export async function deliverDjSet(options: DjSetsDeliveryOptions): Promise<DjSe
 	// Validate durable custody before retransmitting a wheel on retry. The ticket
 	// request above still checks the playlist and split-sheet identity remotely.
 	let receipt = await pollQuietly(port, idempotencyKey);
-	if (
-		receipt &&
-		((receipt.artifactSha256 !== undefined && receipt.artifactSha256 !== artifact.sha256) ||
-			(receipt.bytes !== undefined && receipt.bytes !== artifact.bytes))
-	) {
-		throw new DeliveryPortError(
-			'showrunner_transfer_invalid_response',
-			'Showrunner returned a receipt for different artifact bytes'
-		);
-	}
+	assertArtifactReceipt(receipt, artifact);
 	const alreadyQueued =
 		receipt?.artifactSha256 === artifact.sha256 &&
 		receipt.bytes === artifact.bytes &&
@@ -373,9 +397,10 @@ export async function deliverDjSet(options: DjSetsDeliveryOptions): Promise<DjSe
 		}
 		upload = {
 			status: 'uploaded',
-			httpStatus: await uploadBytes(runtimeFetch, ticket, artifact)
+			httpStatus: await uploadBytes(runtimeFetch, ticket, artifact, options.env)
 		};
 		receipt = await pollQuietly(port, idempotencyKey);
+		assertArtifactReceipt(receipt, artifact, true);
 	}
 
 	return {
@@ -475,5 +500,12 @@ export async function submitDjSetToBroadcaster(
 		...(options.channelId === undefined ? {} : { channelId: options.channelId })
 	};
 	const receipt = await port.submit(request);
+	assertArtifactReceipt(receipt, artifact, true);
+	if (options.channelId !== undefined && receipt.submission?.channelId !== options.channelId) {
+		throw new DeliveryPortError(
+			'showrunner_transfer_invalid_response',
+			'Showrunner returned a submission for a different broadcaster channel'
+		);
+	}
 	return { idempotencyKey, receipt, artifact, didBinding };
 }

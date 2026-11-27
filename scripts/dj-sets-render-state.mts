@@ -171,15 +171,30 @@ export async function renderComp(
 	const usedMedia = new Set(
 		plan.segments.filter(({ kind }) => kind === 'clip' || kind === 'bumper').map(({ id }) => id)
 	);
+	const sourceWitnesses = new Map<string, string>();
+	const sourceWitness = async (path: string) => {
+		const info = await stat(path);
+		if (!info.isFile()) throw new Error('render_source_not_file');
+		return [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':');
+	};
+	const assertSource = async (id: string) => {
+		const media = byId.get(id);
+		if (!media || sourceWitnesses.get(id) !== await sourceWitness(media.path)) {
+			throw new Error(`render_source_changed: ${id}`);
+		}
+	};
 	for (const id of usedMedia) {
 		const media = byId.get(id);
-		if (!media?.sha256) {
+		if (!media) throw new Error(`render_source_missing: ${id}`);
+		sourceWitnesses.set(id, await sourceWitness(media.path));
+		if (!media.sha256) {
 			if (production) throw new Error(`render_source_hash_missing: ${id}`);
 			continue;
 		}
 		const hash = createHash('sha256');
 		for await (const chunk of createReadStream(media.path)) hash.update(chunk);
 		if (hash.digest('hex') !== media.sha256) throw new Error(`render_source_changed: ${id}`);
+		await assertSource(id);
 	}
 	const dir = join(OUT, comp.id);
 	await mkdir(dir, { recursive: true });
@@ -205,6 +220,7 @@ export async function renderComp(
 			if (!Number.isFinite(gainDb) || gainDb < -24 || gainDb > 8)
 				throw new Error(`render_audio_gain_invalid: ${segment.id}`);
 			const media = byId.get(segment.id);
+			await assertSource(segment.id);
 			const key = media?.sha256
 				? segmentRenderKey({
 						renderer,
@@ -237,6 +253,7 @@ export async function renderComp(
 					videoPath,
 					audioPath
 				});
+				await assertSource(segment.id);
 				rendered += 1;
 				if (key) await saveSegment(cacheRoot, key, videoPath, audioPath);
 			}
@@ -324,6 +341,7 @@ export async function renderComp(
 			);
 		}
 		const { size, mtimeMs } = await stat(draft);
+		const pcmInfo = await stat(pcm);
 		const evidence = {
 			schema: 'aimvs-compilation/v1',
 			compId: comp.id,
@@ -338,7 +356,9 @@ export async function renderComp(
 				path: 'programme-audio.wav',
 				samples: audio.duration_ts,
 				sampleRate: SAMPLE_RATE,
-				format: 'pcm_s24le'
+				format: 'pcm_s24le',
+				bytes: pcmInfo.size,
+				mtimeMs: pcmInfo.mtimeMs
 			},
 			audioMix: mix?.gainByStartFrame ?? {},
 			segmentCache: { reused, rendered },
@@ -357,6 +377,7 @@ export async function renderComp(
 			writeFile(readback, JSON.stringify(evidence, null, 2) + '\n')
 		]);
 		const finalPath = join(dir, `dj-sets-${comp.id}-v2.mp4`);
+		for (const id of usedMedia) await assertSource(id);
 		await rename(draft, finalPath);
 		await rename(pcm, join(dir, 'programme-audio.wav'));
 		await rename(sidecar, join(dir, 'render-plan.json'));

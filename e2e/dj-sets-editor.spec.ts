@@ -198,7 +198,16 @@ test.describe('DJ Sets navigation and local library scale', () => {
     await expect(page.locator('#status')).toContainText('your edits are retained');
   });
 
-  test('selects broadcast mastering and reports a current render without starting a watcher', async ({ page }) => {
+  test('selects only the active eligible show and reports a current render without starting a watcher', async ({ page }) => {
+    await page.route('**/api/plan', async (route) => {
+      if (route.request().method() !== 'GET') return route.continue();
+      const response = await route.fetch();
+      const plan = await response.json();
+      plan.programming = { ok: false, issues: [
+        { compIds: ['comp-02'], message: 'Replace the composite station cue.' }
+      ] };
+      await route.fulfill({ response, json: plan });
+    });
     await openEditor(page);
     let requestBody: Record<string, unknown> | undefined;
     await page.route('**/api/render', async (route) => {
@@ -207,7 +216,10 @@ test.describe('DJ Sets navigation and local library scale', () => {
     });
     await page.locator('#render').click();
     await expect(page.locator('#renderTarget')).toHaveValue('broadcast');
-    await page.locator('#modal input[data-comp]').first().check();
+    await expect(page.locator('#modal input[data-comp]:checked')).toHaveCount(1);
+    await expect(page.locator('#modal input[data-comp="comp-01"]')).toBeChecked();
+    await expect(page.locator('#modal input[data-comp="comp-02"]')).toBeDisabled();
+    await expect(page.locator('#modal')).toContainText('Replace the composite station cue.');
     await page.locator('#renderSubmit').click();
     await expect(page.locator('#status')).toContainText('already current');
     await expect(page.locator('#modal')).toHaveAttribute('aria-hidden', 'true');
@@ -236,22 +248,25 @@ test.describe('DJ Sets navigation and local library scale', () => {
     });
     let requests = 0;
     let saves = 0;
+    let deliveryRequest: Record<string, unknown> | undefined;
     await page.route('**/api/state', async (route) => {
       if (route.request().method() !== 'PUT') return route.continue();
       saves += 1;
       await route.fulfill({ status: 500, json: { ok: false, error: 'unexpected_state_save' } });
     });
     await page.route('**/api/delivery-package', async (route) => {
+      deliveryRequest = route.request().postDataJSON();
       requests += 1;
       if (requests > 1) return route.fulfill({ status: 409, json: { ok: false, error: 'state_revision_mismatch' } });
       await route.fulfill({ json: { ok: true, masterPath: '/fixtures/broadcast.mp4',
-        playlistUrl: '/fixtures/playlist.json', cuesUrl: '/fixtures/cues.csv' } });
+        playlistUrl: '/fixtures/showrunner-import.csv', cuesUrl: '/fixtures/cues.json' } });
     });
     await openEditor(page);
     await page.getByRole('button', { name: /^Prepare delivery for/ }).first().click();
     await expect(page.getByRole('textbox', { name: 'Broadcast master path' })).toHaveValue('/fixtures/broadcast.mp4');
-    await expect(page.getByRole('link', { name: 'Download playlist JSON' })).toHaveAttribute('href', '/fixtures/playlist.json');
-    await expect(page.getByRole('link', { name: 'Download cue sheet CSV' })).toHaveAttribute('href', '/fixtures/cues.csv');
+    await expect(page.getByRole('link', { name: 'Download playlist CSV' })).toHaveAttribute('href', '/fixtures/showrunner-import.csv');
+    await expect(page.getByRole('link', { name: 'Download cue sheet JSON' })).toHaveAttribute('href', '/fixtures/cues.json');
+    expect(deliveryRequest?.expectedDigest).toMatch(/^[a-f0-9]{64}$/u);
     await page.getByRole('button', { name: /^Prepare delivery for/ }).first().click();
     await expect(page.locator('.delivery-result')).toContainText('Delivery package refused (409): state_revision_mismatch');
     expect(requests).toBe(2);

@@ -9,9 +9,39 @@
  *
  *   node scripts/playlist-handoff.mjs --handoff <file> [--json]
  */
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+/** @param {string} path */
+function measureArtifact(path) {
+	const descriptor = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+	try {
+		const before = fstatSync(descriptor);
+		if (!before.isFile()) throw new Error('wheel_file_not_regular');
+		const digest = createHash('sha256');
+		const buffer = Buffer.allocUnsafe(1024 * 1024);
+		let total = 0;
+		let bytes;
+		while ((bytes = readSync(descriptor, buffer, 0, buffer.length, null)) > 0) {
+			digest.update(buffer.subarray(0, bytes));
+			total += bytes;
+		}
+		const after = fstatSync(descriptor);
+		const current = statSync(path);
+		if (
+			total !== before.size || after.size !== before.size ||
+			after.ino !== before.ino || after.dev !== before.dev ||
+			after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs ||
+			current.ino !== before.ino || current.dev !== before.dev || current.size !== before.size ||
+			current.mtimeMs !== before.mtimeMs || current.ctimeMs !== before.ctimeMs
+		) throw new Error('wheel_changed_during_verification');
+		return { sha256: digest.digest('hex'), bytes: total };
+	} finally {
+		closeSync(descriptor);
+	}
+}
 
 /**
  * @param {any} handoff
@@ -91,6 +121,27 @@ export function validateHandoff(handoff, options = {}) {
 					return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 				});
 				if (!inside) add('wheel_outside_showrunner_upload_roots');
+				const artifact = handoff.compilation?.artifact;
+				if (!artifact || typeof artifact.sha256 !== 'string' ||
+					!/^[a-f0-9]{64}$/u.test(artifact.sha256) ||
+					!Number.isSafeInteger(artifact.byteLength) || artifact.byteLength <= 0 ||
+					typeof artifact.outputPath !== 'string' || !artifact.outputPath.trim()) {
+					add('wheel_artifact_evidence_invalid');
+				} else if (inside) {
+					try {
+						if (realpathSync(resolve(artifact.outputPath)) !== actual) {
+							add('wheel_artifact_path_mismatch');
+						} else {
+							const measured = measureArtifact(actual);
+							if (realpathSync(resolve(wheel.filePath)) !== actual) add('wheel_changed_during_verification');
+							if (measured.bytes !== artifact.byteLength) add('wheel_artifact_size_mismatch');
+							if (measured.sha256 !== artifact.sha256) add('wheel_artifact_digest_mismatch');
+						}
+					} catch (error) {
+						add(error instanceof Error && ['wheel_file_not_regular', 'wheel_changed_during_verification'].includes(error.message)
+							? error.message : 'wheel_artifact_verification_failed');
+					}
+				}
 			}
 		}
 	}

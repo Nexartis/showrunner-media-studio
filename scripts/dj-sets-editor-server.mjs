@@ -13,12 +13,13 @@ import { tsImport } from 'tsx/esm/api';
 
 const { auditProgramming, compileProgram } = await tsImport('./dj-sets-program.mts', import.meta.url);
 import { createReadStream, readFileSync, realpathSync, statSync } from 'node:fs';
-import { mkdir, open, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { prepareProgrammingInputs } from './dj-sets-data-cache.mjs';
 import { loadStationEvidence } from './dj-sets-station-evidence.mjs';
+import { inspectRenderJob, recoverActiveJobs } from './dj-sets-job-evidence.mjs';
 import { DJ_SETS_OPERATOR_ACTIONS } from './dj-sets-mcp.mjs';
 import { DJ_SETS_FPS, targetFramesForMinutes } from './dj-sets-runtime.mjs';
-import { DeliveryPackageError, prepareDeliveryPackage } from './dj-sets-delivery-package.mjs';
+import { assessDeliveryPackage, DeliveryPackageError, prepareDeliveryPackage } from './dj-sets-delivery-package.mjs';
 import { spawn } from 'node:child_process';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -482,16 +483,18 @@ async function auditStateProgramming(state, inputs, plans = null) {
 const blockersFor = (audit, comps) => audit.issues.filter(({ compIds }) => compIds.some((id) => comps.includes(id)));
 
 async function planStatus() {
-	const [state, inputs] = await Promise.all([readJson(STATE_FILE), programmingInputs()]);
+	const [state, inputs, corrected] = await Promise.all([readJson(STATE_FILE), programmingInputs(), readCorrections()]);
 	const comps = await Promise.all(state.comps.map(async (comp) => {
 		const { plan, refusal } = currentPlan(comp, inputs);
 		const previous = await readRenderedPlan(comp.id);
 		const { rendered, plan: renderedPlan } = previous;
-		const master = await readMaster(comp.id, previous);
+		const [master, renderJob] = await Promise.all([readMaster(comp.id, previous), activeRender(comp.id)]);
 		const runtimeSeconds = plan ? plan.totalFrames / plan.fps : null;
 		return {
 			compId: comp.id, name: comp.name, title: cleanTitle(comp.title),
 			runtimeSeconds, targetSeconds: runtimeSeconds, plan, refusal, rendered, renderedPlan,
+			deliveryReadiness: assessDeliveryPackage(plan, inputs.catalog, corrected.entries),
+			renderJob,
 			broadcastMaster: master && { integratedLufs: master.integratedLufs, truePeakDbtp: master.truePeakDbtp },
 			matchesRender: Boolean(plan && plan.digest === renderedPlan?.digest),
 			planned: Boolean(plan), exact: renderedPlan ? renderedPlan.totalFrames === renderedPlan.targetFrames : null,
@@ -591,15 +594,15 @@ function renderSteps(compId, { audio, video, target, digest, revision, reuseRend
 
 /**
  * Detached serial runner. One job runs every selected comp in order; a refusal
- * is written to the job log and the remaining comps still run (a comp that is
- * over its target must not block its siblings). Exit is non-zero if any failed.
+ * is written to the job log and the remaining comps still run. Exit is non-zero
+ * if any failed. The runner identity lets a restarted editor recover the job.
  */
 const JOB_RUNNER = `const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const job = JSON.parse(process.argv[1]);
 const log = fs.openSync(job.logFile, 'a');
 const write = (line) => fs.writeSync(log, line + '\\n');
-write('# ' + job.schema + ' ' + job.at + ' comps=' + job.comps.join(','));
+write('# ' + job.schema + ' ' + job.at + ' comps=' + job.comps.join(',') + ' pid=' + process.pid);
 const failed = [];
 const failedRender = new Set();
 for (const step of job.steps) {
@@ -616,7 +619,17 @@ write('# done ' + new Date().toISOString() + (failed.length ? ' failed=' + faile
 process.exit(failed.length ? 1 : 0);
 `;
 
-const activeRenders = new Set();
+const activeRenders = new Map();
+
+async function activeRender(compId) {
+	const current = activeRenders.get(compId);
+	if (!current) return null;
+	if (current.local) return { log: current.log, status: 'running' };
+	const evidence = await inspectRenderJob(join(OUT, current.log));
+	if (evidence.status === 'running') return { log: current.log, status: 'running' };
+	if (activeRenders.get(compId) === current) activeRenders.delete(compId);
+	return null;
+}
 
 function runDetached(job, release) {
 	const child = spawn(process.execPath, ['-e', JOB_RUNNER, JSON.stringify(job)], {
@@ -634,6 +647,7 @@ function runDetached(job, release) {
 }
 
 async function main() {
+	for (const [compId, log] of await recoverActiveJobs(OUT)) activeRenders.set(compId, { log, local: false });
 	http
 		.createServer(async (req, res) => {
 			try {
@@ -707,13 +721,29 @@ async function main() {
 				}
 				if (pathname === '/api/plan' && method === 'POST') {
 					let comp;
-					const inputs = await programmingInputs();
+					let expectedRevision;
+					const [state, inputs, corrected] = await Promise.all([readJson(STATE_FILE), programmingInputs(), readCorrections()]);
 					try {
-						comp = normalizeComp(JSON.parse(await readBody(req)), inputs.catalog, { preview: true });
+						const body = JSON.parse(await readBody(req));
+						comp = normalizeComp(body, inputs.catalog, { preview: true });
+						expectedRevision = body.expectedRevision;
+						if (expectedRevision !== undefined && !Number.isSafeInteger(expectedRevision)) throw new Error('preview_revision_invalid');
 					} catch (error) {
 						return json(res, 400, { ok: false, error: error.message });
 					}
-					return json(res, 200, currentPlan(comp, inputs));
+					if (expectedRevision !== undefined && expectedRevision !== state.revision) {
+						return json(res, 409, { ok: false, error: 'state_revision_mismatch', revision: state.revision });
+					}
+					const preview = currentPlan(comp, inputs);
+					const replacing = state.comps.some(({ id }) => id === comp.id);
+					const comps = replacing ? state.comps.map((saved) => saved.id === comp.id ? comp : saved) : [...state.comps, comp];
+					const audit = await auditStateProgramming({ ...state, comps }, inputs, new Map([[comp.id, preview]]));
+					const issues = blockersFor(audit, [comp.id]);
+					return json(res, 200, {
+						...preview, revision: state.revision,
+						programming: { ok: !preview.refusal && issues.length === 0, issues },
+						deliveryReadiness: assessDeliveryPackage(preview.plan, inputs.catalog, corrected.entries)
+					});
 				}
 				if (pathname === '/api/corrections' && method === 'GET') {
 					return json(res, 200, await readCorrections());
@@ -745,15 +775,21 @@ async function main() {
 					if (!/^comp-\d{2}$/u.test(body?.compId) || !Number.isSafeInteger(body?.revision)) {
 						return json(res, 400, { ok: false, error: 'delivery_package_request_invalid' });
 					}
-					const { compId, revision } = body;
-					if (APPROVAL_PENDING || activeRenders.has(compId)) {
-						return json(res, 409, { ok: false, error: APPROVAL_PENDING ? 'running_order_approval_pending' : 'render_already_running' });
+					const { compId, revision, expectedDigest } = body;
+					if (expectedDigest !== undefined && !/^[a-f0-9]{64}$/u.test(expectedDigest)) {
+						return json(res, 400, { ok: false, error: 'delivery_plan_digest_invalid' });
 					}
+					if (APPROVAL_PENDING) return json(res, 409, { ok: false, error: 'running_order_approval_pending' });
+					const running = await activeRender(compId);
+					if (running) return json(res, 409, { ok: false, error: 'render_already_running', ...running });
 					const [state, inputs, corrected] = await Promise.all([readJson(STATE_FILE), programmingInputs(), readCorrections()]);
 					if (state.revision !== revision) return json(res, 409, { ok: false, error: 'state_revision_mismatch', revision: state.revision });
 					const comp = state.comps.find(({ id }) => id === compId);
 					if (!comp) return json(res, 404, { ok: false, error: 'comp_not_in_state' });
 					const current = currentPlan(comp, inputs);
+					if (expectedDigest !== undefined && expectedDigest !== current.plan?.digest) {
+						return json(res, 409, { ok: false, error: 'delivery_plan_changed' });
+					}
 					const rendered = await readRenderedPlan(compId);
 					const master = await readMaster(compId, rendered);
 					if (!current.plan?.productionMedia || current.plan.digest !== rendered.plan?.digest || !master) {
@@ -769,7 +805,14 @@ async function main() {
 							out: OUT, compId, revision, correctionsRevision: corrected.revision,
 							plan: current.plan, catalog: inputs.catalog, corrections: corrected.entries, master
 						});
-						return json(res, 200, { ok: true, ...result });
+						const [latestState, latestCorrections, latestInputs] = await Promise.all([
+							readJson(STATE_FILE), readCorrections(), programmingInputs()
+						]);
+						if (latestState.revision !== revision || latestCorrections.revision !== corrected.revision ||
+							latestInputs !== inputs) {
+							return json(res, 409, { ok: false, error: 'delivery_revision_changed', revision: latestState.revision });
+						}
+						return json(res, 200, { ok: true, revision, planDigest: current.plan.digest, ...result });
 					} catch (error) {
 						if (!(error instanceof DeliveryPackageError)) throw error;
 						return json(res, 409, { ok: false, error: error.code, message: error.message });
@@ -836,14 +879,24 @@ async function main() {
 							}))
 						};
 					}));
-					if (body?.dryRun === true) return json(res, 200, { ok: true, dryRun: true, jobs });
+					if (body?.dryRun === true) {
+						const { entries } = await readCorrections();
+						const deliveryReadiness = Object.fromEntries(comps.map((id) =>
+							[id, assessDeliveryPackage(plans.get(id).plan, inputs.catalog, entries)]));
+						return json(res, 200, { ok: true, dryRun: true, revision: state.revision, deliveryReadiness, jobs });
+					}
 					if (jobs.every((entry) => entry.steps.length === 0)) return json(res, 200, { ok: true, started: false, current: true, comps });
 					if (APPROVAL_PENDING) return json(res, 409, { ok: false, error: 'running_order_approval_pending' });
 
 					const selectedWork = jobs.filter(({ steps }) => steps.length > 0).map(({ compId }) => compId);
+					await Promise.all(selectedWork.map(activeRender));
 					const busy = selectedWork.filter((compId) => activeRenders.has(compId));
-					if (busy.length) return json(res, 409, { ok: false, error: 'render_already_running', comps: busy });
-					for (const compId of selectedWork) activeRenders.add(compId);
+					if (busy.length) return json(res, 409, {
+						ok: false, error: 'render_already_running', comps: busy,
+						jobs: busy.map((compId) => ({ compId, log: activeRenders.get(compId).log }))
+					});
+					const reservation = { log: null, local: true };
+					for (const compId of selectedWork) activeRenders.set(compId, reservation);
 					const release = () => { for (const compId of selectedWork) activeRenders.delete(compId); };
 					try {
 					const at = new Date().toISOString();
@@ -851,6 +904,7 @@ async function main() {
 					const jobDir = join(OUT, 'render-jobs');
 					await mkdir(jobDir, { recursive: true });
 					const logFile = join(jobDir, `${stamp}-${randomUUID()}.log`);
+					reservation.log = logFile.slice(OUT.length + 1);
 					for (const entry of jobs) {
 						const render = entry.steps.find((step) => step.args.includes(join(REPO, 'scripts', 'dj-sets-render-state.mts')));
 						if (render && Object.keys(entry.audioMix.gainByStartFrame).length) {
@@ -863,6 +917,7 @@ async function main() {
 						schema: RENDER_JOB_SCHEMA,
 						at,
 						comps,
+						activeComps: selectedWork,
 						audio,
 						video,
 						target,
@@ -894,21 +949,8 @@ async function main() {
 					}
 					const logFile = join(OUT, path);
 					if (!realFile(`${logFile}.json`)) return json(res, 404, { ok: false, error: 'render_job_missing' });
-					let log = '';
-					try {
-						const handle = await open(logFile, 'r');
-						try {
-							const size = (await handle.stat()).size;
-							const buffer = Buffer.alloc(Math.min(size, 16 * 1024));
-							const { bytesRead } = await handle.read(buffer, 0, buffer.length, Math.max(0, size - buffer.length));
-							log = buffer.toString('utf8', 0, bytesRead);
-						} finally { await handle.close(); }
-					} catch (error) {
-						if (error.code !== 'ENOENT') throw error;
-					}
-					const done = log.trimEnd().split('\n').at(-1);
-					const status = (done ?? '').startsWith('# done ') ? (done.endsWith(' ok') ? 'complete' : 'failed') : 'running';
-					return json(res, 200, { ok: true, status, detail: status === 'running' ? null : done });
+					const pending = [...activeRenders.values()].some((job) => job.local && job.log === path);
+					return json(res, 200, { ok: true, ...(await inspectRenderJob(logFile, { pending })) });
 				}
 
 				// --- Media -------------------------------------------------

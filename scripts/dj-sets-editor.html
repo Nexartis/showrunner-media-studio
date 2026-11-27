@@ -792,10 +792,11 @@
 				const request = Symbol();
 				planRequests.set(compId, request);
 				fetch('/api/plan', {
-					method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(comp)
+					method: 'POST', headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ ...comp, expectedRevision: state.revision })
 				}).then(async (response) => {
 					const data = await response.json();
-					if (!response.ok) throw new Error(data.error);
+					if (!response.ok) throw new Error(responseMessage(data, 'Timeline update refused'));
 					if (planRequests.get(compId) !== request) return;
 					const info = programById.get(compId) ?? {};
 					programById.set(compId, { ...info, ...data, matchesRender:
@@ -899,6 +900,8 @@
 				render();
 				renderCatalog();
 				if (requestedComp) document.querySelector('.comp.active')?.scrollIntoView({ block: 'start' });
+				const job = programById.get(activeComp)?.renderJob ?? plans.renderJob;
+				if (job?.log && job.status === 'running') watchJob(job.log, 'Render');
 			}
 
 			function buildSafetyOptions() {
@@ -1914,24 +1917,47 @@
 			}
 
 			const expectedDigests = (ids, byComp) => Object.fromEntries(ids.map((id) => [id, byComp.get(id)?.plan?.digest]));
+			const programmingIssues = (report, id) => (report.programming?.issues ?? [])
+				.filter(({ compIds, compId }) => (compIds ?? [compId]).includes(id));
+			const renderBlock = (report, info) => info?.refusal?.message ??
+				programmingIssues(report, info?.compId)[0]?.message ??
+				(info?.renderJob?.status === 'running' ? 'Render already running' :
+					!info?.plan ? 'Timeline unavailable' : null);
+			const responseMessage = (body, fallback) => body.message ||
+				body.issues?.[0]?.message || body.refused?.[0]?.message || body.error || fallback;
 
 			async function openProgrammingAudit() {
 				try {
-					const response = await fetch('/api/programming-audit');
-					if (!response.ok) throw new Error(`HTTP ${response.status}`);
-					const report = await response.json();
-					const showName = (id) => compById(id)?.title || compById(id)?.name || id;
+					const saved = await fetchPlan();
+					const comp = compById(activeComp);
+					let info = saved.comps.find(({ compId }) => compId === activeComp);
+					let issues = programmingIssues(saved, activeComp);
+					if (comp && dirty.has(comp.id)) {
+						const response = await fetch('/api/plan', {
+							method: 'POST', headers: { 'content-type': 'application/json' },
+							body: JSON.stringify({ ...comp, expectedRevision: state.revision })
+						});
+						const preview = await response.json();
+						if (!response.ok) throw new Error(responseMessage(preview, 'Draft audit refused'));
+						info = preview;
+						issues = preview.programming?.issues ?? [];
+					}
+					const title = comp?.title || comp?.name || 'Selected compilation';
 					const rows = [
-						...report.planRefusals.map(({ compId, message }) => el('li', {}, `${showName(compId)}: ${message}`)),
-						...report.issues.map(({ compIds, message, code }) =>
-							el('li', {}, `${compIds.map(showName).join(' / ')}: ${message || code}`))
+						...(info?.refusal ? [el('li', {}, info.refusal.message)] : []),
+						...issues.map(({ message, code }) => el('li', {}, message || code))
 					];
+					const deliveryRows = (info?.deliveryReadiness?.issues ?? [])
+						.map(({ message, code }) => el('li', {}, message || code));
 					openModal({
 						title: 'Programming audit',
 						body: [
-							el('p', { class: 'hint' }, `Saved revision ${report.revision}. Each station cue must be a standalone spot. Resolve unintended source overlap and hidden cuts before rendering.`),
-							rows.length ? el('ul', { 'aria-label': 'Programming findings' }, ...rows) : el('p', {}, 'No programming blocks were found.'),
-							el('p', {}, el('a', { href: '/api/programming-audit', target: '_blank', rel: 'noopener' }, 'Source cuts and exact audit data'),
+							el('p', { class: 'hint' }, `${title} · ${dirty.has(activeComp) ? 'Draft against saved' : 'Saved'} revision ${saved.revision}`),
+							rows.length ? el('ul', { 'aria-label': 'Programming findings' }, ...rows) : el('p', {}, 'Programming checks passed for this compilation.'),
+							deliveryRows.length ? el('section', {}, el('h3', {}, 'Before broadcaster delivery'),
+								el('ul', { 'aria-label': 'Delivery findings' }, ...deliveryRows)) :
+								info?.deliveryReadiness?.ok ? el('p', {}, 'Creator and content identity checks passed.') : null,
+							el('p', {}, el('a', { href: '/api/programming-audit', target: '_blank', rel: 'noopener' }, 'Saved lineup source cuts and audit data'),
 								' · ', el('a', { href: '/api/operator-actions', target: '_blank', rel: 'noopener' }, 'Agent action catalog'))
 						],
 						actions: []
@@ -2005,12 +2031,8 @@
 					return;
 				}
 				const statusById = new Map(plan.comps.map((entry) => [entry.compId, entry]));
-				const selected = new Set(
-					state.comps
-						.filter((comp) => !statusById.get(comp.id)?.matchesRender)
-						.map((comp) => comp.id)
-				);
-				// Current renders remain unselected; select one explicitly to prepare a master.
+				const active = statusById.get(activeComp);
+				const selected = new Set(active && !renderBlock(plan, active) ? [activeComp] : []);
 				const audioInput = el('input', { type: 'checkbox', id: 'renderAudio' });
 				audioInput.checked = selected.size > 0;
 				const videoInput = el('input', { type: 'checkbox', id: 'renderVideo' });
@@ -2030,13 +2052,14 @@
 				};
 				const rows = state.comps.map((comp) => {
 					const info = statusById.get(comp.id);
-					const input = el('input', { type: 'checkbox', 'data-comp': comp.id });
+					const blocked = renderBlock(plan, info);
+					const input = el('input', { type: 'checkbox', 'data-comp': comp.id, disabled: Boolean(blocked) });
 					input.checked = selected.has(comp.id);
 					input.addEventListener('change', () => {
 						input.checked ? selected.add(comp.id) : selected.delete(comp.id);
 						submitLabel();
 					});
-					const detail = info?.refusal?.message ?? (info
+					const detail = blocked ?? (info
 						? `${plural(comp.clipIds.length, 'clip')} · ${plural(comp.items.filter(({ kind }) => kind === 'bumper').length, 'bumper')} · ${formatRuntime(info.runtimeSeconds)} runtime · ${
 								info.rendered
 									? info.exact === true
@@ -2053,7 +2076,7 @@
 							'span',
 							{ class: 'grow' },
 							el('span', { class: 'name' }, comp.title || comp.name),
-							el('span', { class: 'sub' }, detail)
+							el('span', { class: `sub${blocked ? ' bad' : ''}` }, detail)
 						)
 					);
 				});
@@ -2088,7 +2111,7 @@
 							})
 						});
 						const body = await response.json();
-						if (!response.ok || !body.ok) throw new Error(body.error || 'render_failed');
+						if (!response.ok || !body.ok) throw new Error(responseMessage(body, 'Render refused'));
 						if (body.current || body.started === false) { closeModal(); status('Selected compilations are already current · no render needed', 'good'); return; }
 
 						closeModal();
@@ -2141,9 +2164,10 @@
 				}
 				const statusById = new Map(plan.comps.map((entry) => [entry.compId, entry]));
 				const edited = state.comps.filter((comp) => !statusById.get(comp.id)?.matchesRender);
-				const renderable = edited.filter((comp) => statusById.get(comp.id)?.planned);
+				const renderable = edited.filter((comp) => !renderBlock(plan, statusById.get(comp.id)));
 				const rows = edited.map((comp) => {
 					const info = statusById.get(comp.id);
+					const blocked = renderBlock(plan, info);
 					const measured = info?.rendered ? 'earlier render available' : 'awaiting first render';
 					return el(
 						'div',
@@ -2154,8 +2178,8 @@
 							el('span', { class: 'name' }, comp.title || comp.name),
 							el(
 								'span',
-								{ class: `sub${info?.refusal ? ' bad' : ' good'}` },
-								info?.refusal?.message ?? (info?.plan
+								{ class: `sub${blocked ? ' bad' : ' good'}` },
+								blocked ?? (info?.plan
 									? `Runtime ${formatRuntime(info.runtimeSeconds)} · ${measured}`
 									: 'Timeline unavailable')
 							)
@@ -2180,7 +2204,7 @@
 							body: JSON.stringify({ revision: state.revision, comps, expectedDigests: expectedDigests(comps, statusById), audio: false, video: false })
 						});
 						const body = await response.json();
-						if (!response.ok || !body.ok) throw new Error(body.error || 'finalize_failed');
+						if (!response.ok || !body.ok) throw new Error(responseMessage(body, 'Review render refused'));
 						if (body.current || body.started === false) { closeModal(); status('Selected compilations are already current · no render needed', 'good'); return; }
 
 						closeModal();
@@ -2202,7 +2226,7 @@
 							'p',
 							{ class: 'hint' },
 							edited.length
-								? `${plural(edited.length, 'manually edited compilation')} will be rendered from the saved running order.`
+								? `${plural(renderable.length, 'compilation')} can render from the saved running order.`
 								: 'Every compilation matches the last compiled plan — nothing to finalize.'
 						),
 						...rows,
@@ -2224,7 +2248,7 @@
 					try {
 						const response = await fetch(`/api/render-job?${new URLSearchParams({ log })}`);
 						const result = await response.json();
-						if (!response.ok) throw new Error(result.error);
+						if (!response.ok) throw new Error(responseMessage(result, 'Render status unavailable'));
 						if (result.status === 'running') return;
 						clearInterval(watcher);
 						watcher = null;
@@ -2249,7 +2273,7 @@
 				if (result.error) { root.append(el('p', { class: 'bad', role: 'alert' }, result.error)); return root; }
 				root.append(el('strong', { role: 'status' }, 'Delivery package ready'),
 					el('label', {}, 'Broadcast master', el('input', { type: 'text', readonly: true, value: result.masterPath, 'aria-label': 'Broadcast master path', onfocus: (event) => event.target.select() })),
-					el('div', { class: 'actions' }, el('a', { class: 'btn small', href: result.playlistUrl, download: '' }, 'Download playlist JSON'), el('a', { class: 'btn small', href: result.cuesUrl, download: '' }, 'Download cue sheet CSV')),
+					el('div', { class: 'actions' }, el('a', { class: 'btn small', href: result.playlistUrl, download: '' }, result.playlistUrl.endsWith('.csv') ? 'Download playlist CSV' : 'Download playlist JSON'), el('a', { class: 'btn small', href: result.cuesUrl, download: '' }, result.cuesUrl.endsWith('.json') ? 'Download cue sheet JSON' : 'Download cue sheet CSV')),
 					el('span', { class: 'muted' }, 'Ready for Showrunner upload · this action does not publish.'));
 				return root;
 			}
@@ -2263,9 +2287,9 @@
 				render();
 				status('Preparing delivery package…');
 				try {
-					const response = await fetch('/api/delivery-package', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ compId, revision }) });
+					const response = await fetch('/api/delivery-package', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ compId, revision, expectedDigest: digest }) });
 					const body = await response.json();
-					if (!response.ok || !body.ok) throw new Error(`Delivery package refused (${response.status}): ${body.error || 'delivery_package_failed'}`);
+					if (!response.ok || !body.ok) throw new Error(`Delivery package refused (${response.status}): ${responseMessage(body, 'Delivery preparation failed')}`);
 					if (typeof body.masterPath !== 'string' || ![body.playlistUrl, body.cuesUrl].every((url) => typeof url === 'string' && /^\/(?!\/)/.test(url))) throw new Error('Delivery package returned invalid download locations');
 					deliveryResults.set(compId, { ...body, digest });
 					status('Delivery package ready · master and cue sheet prepared', 'good');

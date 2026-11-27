@@ -23,7 +23,8 @@ export class DeliveryPackageError extends Error {
 function buildCueSheet(plan, catalog, corrections) {
 	const items = new Map(catalog.items.map((item) => [item.id, item]));
 	let order = 0;
-	return plan.segments.map(({ id, kind, role, startFrame, frameCount, sourceStartFrame, premiereClipId }) => {
+	const issues = [];
+	const cues = plan.segments.map(({ id, kind, role, startFrame, frameCount, sourceStartFrame, premiereClipId }) => {
 		const item = items.get(id);
 		const correction = Object.hasOwn(corrections, id) && corrections[id]?.sha256 === item?.sha256 && item?.sha256
 			? corrections[id] : null;
@@ -38,15 +39,34 @@ function buildCueSheet(plan, catalog, corrections) {
 		const contentDid = value('contentDid');
 		const creatorDid = value('creatorDid');
 		const creatorName = value('creatorName') || value('artist');
-		if (!mediaDid.test(contentDid) || !mediaDid.test(creatorDid) || !creatorName || correction?.review?.state === 'sent_back') {
-			throw new DeliveryPackageError('delivery_clip_identity_unresolved', 'Resolve the content DID, creator and review status for ' + cue.title + '.');
-		}
+		const missing = [
+			...(!mediaDid.test(contentDid) ? ['content DID'] : []),
+			...(!mediaDid.test(creatorDid) ? ['creator DID'] : []),
+			...(!creatorName ? ['creator name'] : []),
+			...(correction?.review?.state === 'sent_back' ? ['review'] : [])
+		];
+		if (missing.length) issues.push({
+			code: 'delivery_clip_identity_unresolved', id, title: cue.title, missing,
+			message: 'Resolve ' + missing.join(', ') + ' for ' + cue.title + '.'
+		});
 		return {
 			...cue, order: ++order, contentDid, creatorDid, creatorName,
 			handle: value('handle'), genre: value('genre'),
 			premiere: plan.premiereClipIds.includes(id) || Boolean(premiereClipId)
 		};
 	});
+	if (order === 0) issues.push({
+		code: 'delivery_empty_playlist', message: 'The wheel has no music videos.'
+	});
+	return { cues, issues };
+}
+
+export function assessDeliveryPackage(plan, catalog, corrections) {
+	if (!plan?.productionMedia) return {
+		ok: false, issues: [{ code: 'delivery_programme_not_configured', message: 'A planned broadcast programme is required.' }]
+	};
+	const { issues } = buildCueSheet(plan, catalog, corrections);
+	return { ok: issues.length === 0, issues };
 }
 
 async function hash(file) {
@@ -61,9 +81,9 @@ function exactMaster(info, master) {
 }
 
 export async function prepareDeliveryPackage({ out, compId, revision, correctionsRevision, plan, catalog, corrections, master }) {
-	const cues = buildCueSheet(plan, catalog, corrections);
+	const { cues, issues } = buildCueSheet(plan, catalog, corrections);
+	if (issues.length) throw new DeliveryPackageError(issues[0].code, issues[0].message);
 	const entries = cues.filter(({ order }) => order !== undefined);
-	if (!entries.length) throw new DeliveryPackageError('delivery_empty_playlist', 'The wheel has no music videos.');
 	const proof = {
 		schema: 'aimvs-dj-sets-delivery/v1', compId, title: plan.title, editorRevision: revision,
 		correctionsRevision, planDigest: plan.digest, fps: plan.fps, targetFrames: plan.targetFrames,

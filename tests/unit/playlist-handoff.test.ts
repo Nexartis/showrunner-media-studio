@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,6 +24,11 @@ function fixture(prefix = 'handoff-') {
 		wheel,
 		handoff: {
 			schema: 'aimvs-showrunner-playlist-handoff/v1',
+			compilation: { artifact: {
+				outputPath: wheel,
+				sha256: createHash('sha256').update('not a real video').digest('hex'),
+				byteLength: Buffer.byteLength('not a real video')
+			} },
 			saveCompilation: {
 				title: 'AIMVS Weekly Broadcast',
 				status: 'approved',
@@ -50,6 +56,28 @@ describe('OCME playlist handoff validation', () => {
 			errors: [],
 			warnings: []
 		});
+	});
+
+	it('refuses an equal-size wheel replacement after the handoff was emitted', () => {
+		const { handoff, root, wheel } = fixture();
+		writeFileSync(wheel, 'x'.repeat(handoff.compilation.artifact.byteLength));
+		expect(validateHandoff(handoff, { uploadRoots: [root] }).errors).toContain('wheel_artifact_digest_mismatch');
+	});
+
+	it('requires artifact evidence and binds the handoff to its original output path', () => {
+		const { handoff, root } = fixture();
+		const another = join(root, 'another.mp4');
+		writeFileSync(another, 'not a real video');
+		handoff.wheelUpload.filePath = another;
+		expect(validateHandoff(handoff, { uploadRoots: [root] }).errors).toContain('wheel_artifact_path_mismatch');
+		handoff.compilation.artifact.sha256 = '';
+		expect(validateHandoff(handoff, { uploadRoots: [root] }).errors).toContain('wheel_artifact_evidence_invalid');
+	});
+
+	it('refuses a wheel whose size differs from its emitted artifact evidence', () => {
+		const { handoff, root, wheel } = fixture();
+		writeFileSync(wheel, 'short');
+		expect(validateHandoff(handoff, { uploadRoots: [root] }).errors).toContain('wheel_artifact_size_mismatch');
 	});
 
 	it('refuses a gap in the playlist order', () => {

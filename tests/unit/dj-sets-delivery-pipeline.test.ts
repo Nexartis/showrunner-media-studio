@@ -146,6 +146,7 @@ describe('DJ Sets upload → encode → submit receipt contract (fake transport)
 					state = 'encoding';
 					expect(url).toBe('https://uploads.test/ticket-1');
 					expect(headers.get('x-upload-token')).toBe('upload-token-1');
+					expect(headers.get('authorization')).toBeNull();
 					return new Response(JSON.stringify({ ok: true }), {
 						status: 200,
 						headers: { 'content-type': 'application/json' }
@@ -231,6 +232,74 @@ describe('DJ Sets upload → encode → submit receipt contract (fake transport)
 		expect(calls.find((call) => call.method === 'PUT')?.idempotencyKey).toBeNull();
 	});
 
+	it.each([false, true])('authenticates receiver-origin byte uploads with multipart=%s', async (multipart) => {
+		const previousFetch = globalThis.fetch;
+		const put = vi.fn();
+		vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (init?.method === 'PUT') {
+				put();
+				expect(new URL(url).origin).toBe('https://showrunner.test');
+				const headers = new Headers(init.headers);
+				expect(headers.get('authorization')).toBe('Bearer service-token');
+				expect(headers.get('x-upload-token')).toBe('upload-token-1');
+				expect(init.redirect).toBe('error');
+				state = 'encoding';
+				return new Response('{}', { status: 200 });
+			}
+			const response = await previousFetch(input, init);
+			if (url.endsWith('/api/showrunner-delivery/uploads')) {
+				const ticket = await response.json();
+				return new Response(JSON.stringify({
+					...ticket, targetUrl: 'https://showrunner.test/api/showrunner-delivery/uploads/ticket-1',
+					...(multipart ? { uploadPlan: {
+						strategy: 'multipart', partSize: 5, partCount: Math.ceil(Buffer.byteLength('pipeline-master-fixture') / 5)
+					} } : {})
+				}), { status: 200, headers: { 'content-type': 'application/json' } });
+			}
+			return response;
+		}));
+		const result = await deliverDjSet({
+			env: { SHOWRUNNER_BASE_URL: 'https://showrunner.test', SHOWRUNNER_SERVICE_TOKEN: 'service-token' },
+			artifactPath, artifactSha256: artifactSha, projectId: 'p', revision: 1, playlistId: 'playlist-1',
+			splitSheet: compileDjMixDeliverables(draft()).splitSheet
+		});
+		expect(result.upload.status).toBe('uploaded');
+		expect(put).toHaveBeenCalledTimes(multipart ? Math.ceil(Buffer.byteLength('pipeline-master-fixture') / 5) : 1);
+	});
+
+	it('stops remaining multipart PUTs when a retry returns exact durable custody', async () => {
+		const previousFetch = globalThis.fetch;
+		const put = vi.fn();
+		vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (init?.method === 'PUT') {
+				put();
+				state = 'encoding';
+				return new Response(JSON.stringify(receiptBody({ stage: 'encode_queued' })), {
+					status: 200, headers: { 'content-type': 'application/json' }
+				});
+			}
+			const response = await previousFetch(input, init);
+			if (url.endsWith('/api/showrunner-delivery/uploads')) {
+				const ticket = await response.json();
+				return new Response(JSON.stringify({
+					...ticket, uploadPlan: {
+						strategy: 'multipart', partSize: 5, partCount: Math.ceil(Buffer.byteLength('pipeline-master-fixture') / 5)
+					}
+				}), { status: 200, headers: { 'content-type': 'application/json' } });
+			}
+			return response;
+		}));
+		const result = await deliverDjSet({
+			env: { SHOWRUNNER_BASE_URL: 'https://showrunner.test', SHOWRUNNER_SERVICE_TOKEN: 'service-token' },
+			artifactPath, artifactSha256: artifactSha, projectId: 'p', revision: 1, playlistId: 'playlist-1',
+			splitSheet: compileDjMixDeliverables(draft()).splitSheet
+		});
+		expect(put).toHaveBeenCalledTimes(1);
+		expect(result.receipt?.stage).toBe('encoding');
+	});
+
 	it('chunks a large master into sha-verified multipart parts', async () => {
 		const bytes = Buffer.from('0123456789abcdef');
 		writeFileSync(artifactPath, bytes);
@@ -277,7 +346,8 @@ describe('DJ Sets upload → encode → submit receipt contract (fake transport)
 						idempotencyKey: deliveryKey,
 						status: 'pending',
 						at: '2026-11-26T00:00:00.000Z',
-						stage: 'encoding'
+						stage: puts.length ? 'encoding' : 'ticketed',
+						...(puts.length ? { artifactSha256: artifactDigest, bytes: bytes.length } : {})
 					}),
 					{ status: 200, headers: { 'content-type': 'application/json' } }
 				);
@@ -351,6 +421,46 @@ describe('DJ Sets upload → encode → submit receipt contract (fake transport)
 			})
 		).rejects.toMatchObject({ code: 'showrunner_transfer_invalid_response' });
 		expect(calls).toHaveLength(0);
+	});
+
+	it.each(['digest', 'bytes', 'missing'] as const)('refuses a post-upload receipt with %s identity drift', async (drift) => {
+		const port = createFakeDeliveryPort();
+		const options = {
+			env: {}, artifactPath, artifactSha256: artifactSha, projectId: 'p', revision: 1,
+			splitSheet: compileDjMixDeliverables(draft()).splitSheet, port
+		};
+		let reads = 0;
+		port.poll = vi.fn(async () => {
+			reads += 1;
+			return {
+				id: 'receipt', kind: 'upload' as const, idempotencyKey: 'key',
+				status: 'pending' as const, at: '2026-11-26T00:00:00.000Z',
+				...(reads === 1 ? {} : {
+					artifactSha256: drift === 'digest' ? 'f'.repeat(64) : drift === 'missing' ? undefined : artifactSha,
+					bytes: drift === 'bytes' ? 1 : Buffer.byteLength('pipeline-master-fixture')
+				})
+			};
+		});
+		vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+		await expect(deliverDjSet(options)).rejects.toMatchObject({ code: 'showrunner_transfer_invalid_response' });
+		expect(port.poll).toHaveBeenCalledTimes(2);
+	});
+
+	it.each(['digest', 'bytes', 'channel'] as const)('refuses a submitted receipt with %s identity drift', async (drift) => {
+		const port = createFakeDeliveryPort();
+		const options = {
+			env: {}, artifactPath, artifactSha256: artifactSha, projectId: 'p', revision: 1,
+			playlistId: 'playlist-1', channelId: 'channel-test',
+			splitSheet: compileDjMixDeliverables(draft()).splitSheet, port
+		};
+		port.submit = vi.fn(async (request) => ({
+			id: 'receipt', kind: 'upload' as const, idempotencyKey: request.idempotencyKey,
+			status: 'done' as const, stage: 'submitted' as const, at: '2026-11-26T00:00:00.000Z',
+			artifactSha256: drift === 'digest' ? 'f'.repeat(64) : artifactSha,
+			bytes: drift === 'bytes' ? 1 : Buffer.byteLength('pipeline-master-fixture'),
+			submission: { status: 'submitted' as const, channelId: drift === 'channel' ? 'other-channel' : 'channel-test' }
+		}));
+		await expect(submitDjSetToBroadcaster(options)).rejects.toMatchObject({ code: 'showrunner_transfer_invalid_response' });
 	});
 
 	it('rejects incomplete multipart coverage before sending bytes', async () => {
