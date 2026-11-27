@@ -324,3 +324,98 @@ describe('planAssembly determinism and validation', () => {
 		);
 	});
 });
+
+describe('planCompilationSet', () => {
+	it('splits a source longer than the target across comps instead of trimming', async () => {
+		const { planCompilationSet, DJ_SETS_COMPILATION_SET_SCHEMA } = await import(
+			'../../src/lib/dj-mix/assembly.ts'
+		);
+		const set = planCompilationSet({
+			targetSeconds: 1800,
+			fps: 30,
+			fillStrategy: 'generate',
+			minFillSeconds: 0,
+			clips: [
+				{ id: 'long', durationSeconds: 3000, sha256: 'a'.repeat(64) },
+				{ id: 'short', durationSeconds: 600 }
+			]
+		});
+		expect(set.schema).toBe(DJ_SETS_COMPILATION_SET_SCHEMA);
+		expect(set.sourceFrames).toBe((3000 + 600) * 30);
+		expect(set.comps.length).toBeGreaterThanOrEqual(2);
+		for (const comp of set.comps) {
+			expect(comp.plan.trimmedFrames).toBe(0);
+			expect(comp.plan.segments.reduce((sum, segment) => sum + segment.frameCount, 0)).toBe(
+				set.targetFrames
+			);
+		}
+		const splits = set.comps.flatMap((comp) =>
+			comp.plan.segments.filter(
+				(segment) => segment.kind === 'placed' && segment.clipId === 'long'
+			)
+		);
+		expect(splits.length).toBeGreaterThan(1);
+		expect(splits[0]).toMatchObject({ sourceStartFrame: 0, frameCount: set.targetFrames });
+		expect(set.splitClips).toEqual([
+			{ clipId: 'long', pieces: 2, sourceFrames: 3000 * 30 }
+		]);
+		// 90,000 + 18,000 frames is exactly two targets, so there is no tail.
+		expect(set.comps).toHaveLength(2);
+		expect(set.comps.at(-1)?.plan.segments.some((segment) => segment.kind === 'fill')).toBe(false);
+	});
+
+	it('packs short clips into exactly-sized comps and uses generate fill for the tail', async () => {
+		const { planCompilationSet } = await import('../../src/lib/dj-mix/assembly.ts');
+		const set = planCompilationSet({
+			targetSeconds: 60,
+			fps: 30,
+			fillStrategy: 'generate',
+			minFillSeconds: 0,
+			clips: [
+				{ id: 'a', durationSeconds: 30 },
+				{ id: 'b', durationSeconds: 40 },
+				{ id: 'c', durationSeconds: 20 }
+			]
+		});
+		expect(set.comps).toHaveLength(2);
+		const [first, second] = set.comps;
+		expect(first.plan.segments.filter((segment) => segment.kind === 'fill')).toHaveLength(0);
+		const fills = second.plan.segments.filter((segment) => segment.kind === 'fill');
+		// A 30 s tail exceeds one 9.7 s Comfy job, so it becomes several jobs.
+		expect(fills.length).toBeGreaterThan(1);
+		expect(fills[0]).toMatchObject({ strategy: 'generate', jobIndex: 0 });
+		expect(fills.map((segment) => segment.kind === 'fill' && segment.jobIndex)).toEqual(
+			fills.map((_, index) => index)
+		);
+		expect(set.splitClips).toEqual([{ clipId: 'b', pieces: 2, sourceFrames: 40 * 30 }]);
+	});
+
+	it('keeps trim an explicit single-comp path', async () => {
+		const { planCompilationSet } = await import('../../src/lib/dj-mix/assembly.ts');
+		const set = planCompilationSet({
+			targetSeconds: 60,
+			fps: 30,
+			fillStrategy: 'trim',
+			clips: [{ id: 'long', durationSeconds: 90 }]
+		});
+		expect(set.comps).toHaveLength(1);
+		expect(set.comps[0].plan.trimmedFrames).toBe(30 * 30);
+		expect(set.splitClips).toEqual([]);
+	});
+
+	it('refuses a tail smaller than the configured minimum fill', async () => {
+		const { planCompilationSet } = await import('../../src/lib/dj-mix/assembly.ts');
+		expect(() =>
+			planCompilationSet({
+				targetSeconds: 60,
+				fps: 30,
+				fillStrategy: 'generate',
+				minFillSeconds: 5,
+				clips: [
+					{ id: 'a', durationSeconds: 30 },
+					{ id: 'b', durationSeconds: 29 }
+				]
+			})
+		).toThrow(DjSetsAssemblyError);
+	});
+});

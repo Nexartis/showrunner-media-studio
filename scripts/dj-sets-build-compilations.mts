@@ -5,11 +5,19 @@
  *   npx tsx scripts/dj-sets-build-compilations.mts --plan-only
  *   npx tsx scripts/dj-sets-build-compilations.mts --render <index>
  *   npx tsx scripts/dj-sets-build-compilations.mts --render-all [--resume]
+ *   npx tsx scripts/dj-sets-build-compilations.mts --allow-loop-fill --render-all
  *
- * Plan: partition the ordered collection into ~30:00 buckets, use the tested
- * `planAssembly` to reach exact target frames (loop-fill for the tail), then
- * render by normalizing each clip to a common MPEG-TS profile and concat-copying.
- * This is a DRAFT builder; generated (Comfy) fill is the production upgrade.
+ * Plan: `planCompilationSet` distributes the ordered collection across as many
+ * exactly-30:00 comps as it needs. A source longer than the target is SPLIT
+ * across comps (never trimmed); a short tail is closed with a GENERATED fill.
+ * Generated fill requires the Comfy driver:
+ *
+ *   MEDIA_STUDIO_COMFY_BASE_URL=http://127.0.0.1:8188
+ *   MEDIA_STUDIO_COMFY_FILL_WORKFLOW=/path/to/api-workflow.json
+ *
+ * Without that configuration the builder REFUSES
+ * (`dj_sets_fill_generator_unconfigured`) instead of silently looping. Loop
+ * fill remains available only through the explicit `--allow-loop-fill` flag.
  */
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -17,7 +25,16 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { planAssembly } from '../src/lib/dj-mix/assembly.ts';
+import {
+	planCompilationSet,
+	type CompilationSetComp
+} from '../src/lib/dj-mix/assembly.ts';
+import {
+	DjSetsFillError,
+	createLoopFillPort,
+	resolveComfyFillPort,
+	type FillPort
+} from '../src/lib/server/dj-sets-fill.ts';
 
 const run = promisify(execFile);
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -32,6 +49,9 @@ const TARGET_SECONDS = Number(process.env.DJ_SETS_TARGET ?? 1800);
 const FPS = Number(process.env.DJ_SETS_FPS ?? 30);
 const WIDTH = 1280;
 const HEIGHT = 720;
+const FILL_PROMPT =
+	process.env.DJ_SETS_FILL_PROMPT ??
+	'Abstract branded interlude for a DJ set: slow camera drift, stage haze, warm practical lights, no text, no faces.';
 const VIDEO_ARGS = ['-c:v', 'h264_videotoolbox', '-b:v', '3M', '-pix_fmt', 'yuv420p'];
 
 type Clip = { path: string; durationSeconds: number; hasAudio: boolean };
@@ -61,43 +81,26 @@ async function listVideos(dir: string): Promise<string[]> {
 		.sort();
 }
 
-function partition(clipsClip: Clip[]) {
-	const comps: Clip[][] = [];
-	let bucket: Clip[] = [];
-	let sum = 0;
-	for (const c of clipsClip) {
-		if (bucket.length > 0 && sum + c.durationSeconds > TARGET_SECONDS + 0.5) {
-			comps.push(bucket);
-			bucket = [];
-			sum = 0;
-		}
-		bucket.push(c);
-		sum += c.durationSeconds;
-	}
-	if (bucket.length) comps.push(bucket);
-	return comps;
-}
-
-function buildPlan(index: number, clips: Clip[]) {
-	const targetFrames = Math.round(TARGET_SECONDS * FPS);
-	const totalFrames = clips.reduce((sum, c) => sum + Math.round(c.durationSeconds * FPS), 0);
-	const fillStrategy = totalFrames > targetFrames ? 'trim' : 'loop';
-	const assembly = planAssembly({
+function buildPlanSet(clips: Clip[], fillStrategy: 'generate' | 'loop') {
+	return planCompilationSet({
 		targetSeconds: TARGET_SECONDS,
 		fps: FPS,
 		fillStrategy,
 		minFillSeconds: 0,
-		clips: clips.map((c, i) => ({ id: `${index}-${i}-${basename(c.path)}`, durationSeconds: c.durationSeconds }))
+		clips: clips.map((c, i) => ({
+			id: `${i + 1}-${basename(c.path)}`,
+			durationSeconds: c.durationSeconds
+		}))
 	});
-	const byId = new Map(clips.map((c, i) => [`${index}-${i}-${basename(c.path)}`, c]));
-	return { index, assembly, byId };
 }
 
-async function normalizeSegment(clip: Clip, durationSeconds: number, outPath: string) {
-	const args = ['-y', '-i', clip.path];
+async function normalizeSegment(clip: Clip, seconds: number, outPath: string, startSeconds = 0) {
+	const args = ['-y'];
+	if (startSeconds > 0) args.push('-ss', String(startSeconds));
+	args.push('-i', clip.path);
 	if (!clip.hasAudio) args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo');
 	args.push(
-		'-t', String(durationSeconds),
+		'-t', String(seconds),
 		'-vf', `scale=${WIDTH}:${HEIGHT}:force_original_aspect_ratio=decrease,pad=${WIDTH}:${HEIGHT}:(ow-iw)/2:(oh-ih)/2,fps=${FPS},format=yuv420p`,
 		...VIDEO_ARGS,
 		'-c:a', 'aac', '-ar', '48000', '-ac', '2',
@@ -108,33 +111,76 @@ async function normalizeSegment(clip: Clip, durationSeconds: number, outPath: st
 	await run('ffmpeg', args, { maxBuffer: 64 * 1024 * 1024 });
 }
 
-async function renderComp(index: number, clips: Clip[]) {
+async function normalizeLooped(inputPath: string, seconds: number, outPath: string) {
+	await run(
+		'ffmpeg',
+		[
+			'-y', '-stream_loop', '-1', '-i', inputPath,
+			'-t', String(seconds),
+			'-vf', `scale=${WIDTH}:${HEIGHT}:force_original_aspect_ratio=decrease,pad=${WIDTH}:${HEIGHT}:(ow-iw)/2:(oh-ih)/2,fps=${FPS},format=yuv420p`,
+			...VIDEO_ARGS,
+			'-c:a', 'aac', '-ar', '48000', '-ac', '2',
+			'-shortest', '-f', 'mpegts', outPath
+		],
+		{ maxBuffer: 64 * 1024 * 1024 }
+	);
+}
+
+function resolveFillPort(
+	fillPort: FillPort | null,
+	clips: Clip[],
+	compIndex: number
+): FillPort {
+	if (fillPort) return fillPort;
+	const lastClip = clips.at(-1);
+	if (!lastClip) throw new DjSetsFillError('dj_sets_fill_generator_unconfigured', 'No source clip to loop');
+	console.warn(
+		`comp ${compIndex}: LOOP FILL (explicit --allow-loop-fill); generated fill is the production path`
+	);
+	return createLoopFillPort(lastClip.path);
+}
+
+async function renderComp(
+	comp: CompilationSetComp,
+	clips: Clip[],
+	fillPort: FillPort | null
+) {
+	const index = comp.index;
 	const dir = join(OUT, `comp-${String(index).padStart(2, '0')}`);
 	await mkdir(dir, { recursive: true });
-	const { assembly, byId } = buildPlan(index, clips);
+	const byId = new Map(clips.map((c, i) => [`${i + 1}-${basename(c.path)}`, c]));
 	const list: string[] = [];
 	let segN = 0;
-	for (const seg of assembly.segments) {
+	for (const seg of comp.plan.segments) {
 		segN += 1;
 		const out = join(dir, `seg-${String(segN).padStart(3, '0')}.ts`);
+		const seconds = seg.frameCount / FPS;
 		if (seg.kind === 'placed') {
 			const clip = byId.get(seg.clipId);
 			if (!clip) throw new Error(`missing clip ${seg.clipId}`);
-			const seconds = seg.frameCount / FPS;
-			await normalizeSegment(clip, seconds, out);
+			await normalizeSegment(clip, seconds, out, seg.sourceStartFrame / FPS);
+		} else if (seg.strategy === 'loop') {
+			const clip = seg.sourceClipId ? byId.get(seg.sourceClipId) : undefined;
+			if (!clip) throw new Error(`loop fill with no source clip on comp ${index}`);
+			await normalizeLooped(clip.path, seconds, out);
 		} else {
-			const lastClip = byId.get(assembly.segments.filter((s: any) => s.kind === 'placed').at(-1)?.clipId);
-			if (!lastClip) throw new Error('fill with no placed clip');
-			const seconds = seg.frameCount / FPS;
-			const args = [
-				'-y', '-stream_loop', '-1', '-i', lastClip.path,
-				'-t', String(seconds),
-				'-vf', `scale=${WIDTH}:${HEIGHT}:force_original_aspect_ratio=decrease,pad=${WIDTH}:${HEIGHT}:(ow-iw)/2:(oh-ih)/2,fps=${FPS},format=yuv420p`,
-				...VIDEO_ARGS,
-				'-c:a', 'aac', '-ar', '48000', '-ac', '2',
-				'-shortest', '-f', 'mpegts', out
-			];
-			await run('ffmpeg', args, { maxBuffer: 64 * 1024 * 1024 });
+			const port = resolveFillPort(fillPort, clips, index);
+			if (port.provider === 'loop')
+				throw new DjSetsFillError(
+					'dj_sets_fill_generator_unconfigured',
+					'A generate segment requires the Comfy fill driver'
+				);
+			const generated = await port.generate({
+				jobIndex: seg.jobIndex ?? 0,
+				frameCount: seg.frameCount,
+				fps: FPS,
+				width: WIDTH,
+				height: HEIGHT,
+				prompt: FILL_PROMPT
+			});
+			// A generated clip is normalized to the exact planned frames by
+			// looping it into the segment window; the plan still owns exactness.
+			await normalizeLooped(generated.path, seconds, out);
 		}
 		list.push(`file '${out.replace(/'/g, "'\\''")}'`);
 	}
@@ -149,11 +195,13 @@ async function renderComp(index: number, clips: Clip[]) {
 		'-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', finalPath
 	]);
 	const measured = Number(stdout.trim());
-	return { finalPath, measured, assembly };
+	return { finalPath, measured, plan: comp.plan };
 }
 
 async function main() {
 	const args = new Set(process.argv.slice(2));
+	const allowLoopFill = args.has('--allow-loop-fill');
+	const fillStrategy = allowLoopFill ? 'loop' : 'generate';
 	await mkdir(OUT, { recursive: true });
 	await mkdir(PLANS, { recursive: true });
 	const files = await listVideos(SOURCE);
@@ -165,45 +213,85 @@ async function main() {
 			console.error(`skip ${f}: ${(e as Error).message}`);
 		}
 	}
-	const groups = partition(clips);
-	console.log(`source=${SOURCE}\nvideos=${clips.length} comps=${groups.length} target=${TARGET_SECONDS}s`);
-	const manifest: any = { source: SOURCE, targetSeconds: TARGET_SECONDS, fps: FPS, comps: [] };
-	for (let i = 0; i < groups.length; i++) {
-		const index = i + 1;
-		const { assembly } = buildPlan(index, groups[i]);
-		const sumFrames = assembly.segments.reduce((s: number, x: any) => s + x.frameCount, 0);
-		const exact = sumFrames === Math.round(TARGET_SECONDS * FPS);
-		await writeFile(join(PLANS, `comp-${String(index).padStart(2, '0')}.json`), JSON.stringify(assembly, null, 2) + '\n');
-		manifest.comps.push({
-			index, clips: groups[i].length, sourceSeconds: groups[i].reduce((s, c) => s + c.durationSeconds, 0),
-			frames: sumFrames, exact
+	const set = buildPlanSet(clips, fillStrategy);
+	const targetFrames = set.targetFrames;
+	console.log(
+		`source=${SOURCE}\nvideos=${clips.length} comps=${set.comps.length} target=${TARGET_SECONDS}s fill=${fillStrategy}`
+	);
+
+	const manifest: Record<string, unknown> = {
+		source: SOURCE,
+		targetSeconds: TARGET_SECONDS,
+		fps: FPS,
+		schema: set.schema,
+		sourceFrames: set.sourceFrames,
+		fillJobs: set.fillJobs,
+		splitClips: set.splitClips,
+		comps: []
+	};
+	for (const comp of set.comps) {
+		const sumFrames = comp.plan.segments.reduce((sum, segment) => sum + segment.frameCount, 0);
+		const exact = sumFrames === targetFrames;
+		await writeFile(
+			join(PLANS, `comp-${String(comp.index).padStart(2, '0')}.json`),
+			JSON.stringify(comp.plan, null, 2) + '\n'
+		);
+		(manifest.comps as Record<string, unknown>[]).push({
+			index: comp.index,
+			clips: comp.plan.segments.filter((segment) => segment.kind === 'placed').length,
+			sourceSeconds: comp.plan.placedFrames / FPS,
+			frames: sumFrames,
+			exact,
+			fillJobs: comp.plan.fillJobs,
+			trimmedFrames: comp.plan.trimmedFrames
 		});
-		console.log(`comp ${index}: clips=${groups[i].length} src=${manifest.comps.at(-1).sourceSeconds.toFixed(1)}s frames=${sumFrames} exact=${exact}`);
+		console.log(
+			`comp ${comp.index}: placements=${comp.plan.segments.filter((s) => s.kind === 'placed').length} src=${(comp.plan.placedFrames / FPS).toFixed(1)}s frames=${sumFrames} exact=${exact} fillJobs=${comp.plan.fillJobs}`
+		);
 	}
 	await writeFile(join(PLANS, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
 	console.log('plans written to', PLANS);
 
 	if (args.has('--plan-only')) return;
+
+	let fillPort: FillPort | null = null;
+	if (fillStrategy === 'generate') {
+		fillPort = await resolveComfyFillPort({ env: process.env, outputDir: join(OUT, 'fill') });
+		if (!fillPort)
+			throw new DjSetsFillError(
+				'dj_sets_fill_generator_unconfigured',
+				'Generated fill needs MEDIA_STUDIO_COMFY_BASE_URL + MEDIA_STUDIO_COMFY_FILL_WORKFLOW. Pass --allow-loop-fill for a loop-fill draft.'
+			);
+	}
 	if (args.has('--render-all')) {
-		for (const c of manifest.comps) {
-			const finalPath = join(OUT, `comp-${String(c.index).padStart(2, '0')}`, `dj-sets-comp-${String(c.index).padStart(2, '0')}-draft.mp4`);
+		for (const comp of set.comps) {
+			const finalPath = join(
+				OUT,
+				`comp-${String(comp.index).padStart(2, '0')}`,
+				`dj-sets-comp-${String(comp.index).padStart(2, '0')}-draft.mp4`
+			);
 			if (args.has('--resume') && existsSync(finalPath)) {
-				console.log(`comp ${c.index}: exists, skip`);
+				console.log(`comp ${comp.index}: exists, skip`);
 				continue;
 			}
 			const t0 = Date.now();
-			const r = await renderComp(c.index, groups[c.index - 1]);
-			console.log(`comp ${c.index}: rendered ${r.finalPath} measured=${r.measured}s (${((Date.now() - t0) / 1000).toFixed(0)}s)`);
+			const r = await renderComp(comp, clips, fillPort);
+			console.log(
+				`comp ${comp.index}: rendered ${r.finalPath} measured=${r.measured}s (${((Date.now() - t0) / 1000).toFixed(0)}s)`
+			);
 		}
 		return;
 	}
 	const renderArg = process.argv.find((a) => a.startsWith('--render=')) ?? null;
 	if (renderArg) {
 		const index = Number(renderArg.split('=')[1]);
-		if (!(index >= 1 && index <= groups.length)) throw new Error(`bad comp index ${index}`);
+		const comp = set.comps.find((entry) => entry.index === index);
+		if (!comp) throw new Error(`bad comp index ${index}`);
 		const t0 = Date.now();
-		const r = await renderComp(index, groups[index - 1]);
-		console.log(`comp ${index}: rendered ${r.finalPath} measured=${r.measured}s (${((Date.now() - t0) / 1000).toFixed(0)}s)`);
+		const r = await renderComp(comp, clips, fillPort);
+		console.log(
+			`comp ${index}: rendered ${r.finalPath} measured=${r.measured}s (${((Date.now() - t0) / 1000).toFixed(0)}s)`
+		);
 	}
 }
 
