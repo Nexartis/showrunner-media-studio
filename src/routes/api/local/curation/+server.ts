@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import * as env from '$app/env/private';
+import { join } from 'node:path';
 import { json, type RequestEvent, type RequestHandler } from '@sveltejs/kit';
 
 import { isResponse, localApiError, requireLocalControlPlane } from '../_control-plane';
@@ -7,6 +8,7 @@ import { curationQuerySchema, curationSequenceSaveRequestSchema } from '$lib/cur
 import { filterAndSort } from '$lib/curation/query';
 import {
 	CurationInventoryError,
+	createFileInventoryCache,
 	createFileSha256Hasher,
 	createFfprobeProbe,
 	resolveCurationRoots,
@@ -116,6 +118,7 @@ export const GET: RequestHandler = async (event) => {
 			roots,
 			probe: createFfprobeProbe(),
 			hash: createFileSha256Hasher(),
+			cache: createFileInventoryCache(join(artifactRoot, 'curation-inventory-cache.json')),
 			...(analysis ? { analysis } : {})
 		});
 		const result = filterAndSort(inventory.items, query);

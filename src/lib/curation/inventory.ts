@@ -2,8 +2,8 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
-import { basename, extname, isAbsolute, join, resolve } from 'node:path';
+import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 import {
@@ -112,11 +112,24 @@ export interface CurationFileStat {
 export type CurationListDir = (directory: string) => Promise<CurationDirectoryEntry[]>;
 export type CurationStatFile = (filePath: string) => Promise<CurationFileStat>;
 
+export interface CurationInventoryCacheEntry {
+	size: number;
+	mtimeMs: number;
+	probe: CurationProbeResult;
+	sha256?: string;
+}
+
+export interface CurationInventoryCache {
+	load(): Promise<Record<string, CurationInventoryCacheEntry>>;
+	save(entries: Record<string, CurationInventoryCacheEntry>): Promise<void>;
+}
+
 export interface CurationInventoryOptions {
 	roots: readonly string[];
 	probe: CurationProbe;
 	hash?: CurationHasher;
 	analysis?: CurationAnalysis;
+	cache?: CurationInventoryCache;
 	extensions?: readonly string[];
 	maxDepth?: number;
 	maxFiles?: number;
@@ -243,6 +256,46 @@ export function resolveCurationRoots(runtime: Record<string, unknown> = process.
 	return roots;
 }
 
+/**
+ * Persist probed metadata + content digests keyed by absolute path, so a
+ * curation load does not re-probe and re-hash every multi-hundred-MB video.
+ * A record is reused only when the file's size AND mtime are unchanged.
+ */
+export function createFileInventoryCache(
+	path: string,
+	fileSystem: {
+		readFile?: typeof readFile;
+		writeFile?: typeof writeFile;
+		rename?: typeof rename;
+		mkdir?: typeof mkdir;
+	} = {}
+): CurationInventoryCache {
+	const read = fileSystem.readFile ?? readFile;
+	const write = fileSystem.writeFile ?? writeFile;
+	const move = fileSystem.rename ?? rename;
+	const makeDir = fileSystem.mkdir ?? mkdir;
+	return {
+		async load() {
+			try {
+				const raw = await read(path, 'utf8');
+				const parsed = JSON.parse(raw) as { schemaVersion?: number; entries?: unknown };
+				if (parsed?.schemaVersion === 1 && record(parsed.entries)) {
+					return parsed.entries as Record<string, CurationInventoryCacheEntry>;
+				}
+			} catch {
+				// A missing or corrupt cache is a cold scan, never an error.
+			}
+			return {};
+		},
+		async save(entries) {
+			await makeDir(dirname(path), { recursive: true });
+			const temporary = `${path}.${process.pid}.tmp`;
+			await write(temporary, `${JSON.stringify({ schemaVersion: 1, entries }, null, 2)}\n`);
+			await move(temporary, path);
+		}
+	};
+}
+
 export async function scanCurationInventory(
 	options: CurationInventoryOptions
 ): Promise<CurationInventoryResult> {
@@ -260,6 +313,7 @@ export async function scanCurationInventory(
 	const warnings: CurationInventoryWarning[] = [];
 	const items: CurationItem[] = [];
 	const seenPaths = new Set<string>();
+	const cacheEntries = options.cache ? await options.cache.load() : {};
 	let limitWarned = false;
 
 	async function walk(directory: string, depth: number, isRoot = false): Promise<void> {
@@ -310,37 +364,50 @@ export async function scanCurationInventory(
 			}
 			if (!fileStat.isFile) continue;
 
+			const cached = cacheEntries[fullPath];
 			let probe: CurationProbeResult;
-			try {
-				probe = await options.probe(fullPath);
-			} catch (error) {
-				warnings.push({
-					path: fullPath,
-					code: 'curation_probe_failed',
-					message: messageOf(error)
-				});
-				continue;
-			}
-
 			let sha256: string | undefined;
-			if (options.hash) {
+			if (cached && cached.size === fileStat.size && cached.mtimeMs === fileStat.mtimeMs) {
+				probe = cached.probe;
+				sha256 = cached.sha256;
+			} else {
 				try {
-					const digest = (await options.hash(fullPath)).trim().toLowerCase();
-					if (SHA256_PATTERN.test(digest)) {
-						sha256 = digest;
-					} else {
-						warnings.push({
-							path: fullPath,
-							code: 'curation_hash_invalid',
-							message: 'Hasher did not return a lowercase hex sha256 digest'
-						});
-					}
+					probe = await options.probe(fullPath);
 				} catch (error) {
 					warnings.push({
 						path: fullPath,
-						code: 'curation_hash_failed',
+						code: 'curation_probe_failed',
 						message: messageOf(error)
 					});
+					continue;
+				}
+				if (options.hash) {
+					try {
+						const digest = (await options.hash(fullPath)).trim().toLowerCase();
+						if (SHA256_PATTERN.test(digest)) {
+							sha256 = digest;
+						} else {
+							warnings.push({
+								path: fullPath,
+								code: 'curation_hash_invalid',
+								message: 'Hasher did not return a lowercase hex sha256 digest'
+							});
+						}
+					} catch (error) {
+						warnings.push({
+							path: fullPath,
+							code: 'curation_hash_failed',
+							message: messageOf(error)
+						});
+					}
+				}
+				if (options.cache) {
+					cacheEntries[fullPath] = {
+						size: fileStat.size,
+						mtimeMs: fileStat.mtimeMs,
+						probe,
+						...(sha256 ? { sha256 } : {})
+					};
 				}
 			}
 
@@ -400,6 +467,18 @@ export async function scanCurationInventory(
 
 	for (const root of roots) {
 		await walk(root, 0, true);
+	}
+
+	if (options.cache) {
+		const pruned: Record<string, CurationInventoryCacheEntry> = {};
+		for (const [cachedPath, entry] of Object.entries(cacheEntries)) {
+			if (seenPaths.has(cachedPath)) pruned[cachedPath] = entry;
+		}
+		try {
+			await options.cache.save(pruned);
+		} catch {
+			// Cache persistence is an optimisation; a write failure must not fail the scan.
+		}
 	}
 
 	items.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
