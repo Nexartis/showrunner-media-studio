@@ -198,6 +198,12 @@ export const POST: RequestHandler = async (event) => {
 				? {}
 				: { showrunnerFeePercent: input.showrunnerFeePercent as number }
 		);
+		const sourceSha256s = [
+			...draft.audio.sources.map((source) => source.sha256),
+			...(draft.visual?.regions ?? [])
+				.map((region) => region.sha256)
+				.filter((value): value is string => typeof value === 'string')
+		];
 		const delivery = await deliverDjSet({
 			env: runtime,
 			artifactPath: input.artifactPath,
@@ -206,6 +212,7 @@ export const POST: RequestHandler = async (event) => {
 			revision: record.revision,
 			splitSheet: bundle.splitSheet,
 			artifactRoot,
+			sourceSha256s,
 			...(input.contentDid === undefined ? {} : { contentDid: input.contentDid as string }),
 			...(input.creatorDid === undefined ? {} : { creatorDid: input.creatorDid as string }),
 			...(input.mediaDid === undefined ? {} : { mediaDid: input.mediaDid as string }),

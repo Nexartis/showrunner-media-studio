@@ -40,6 +40,8 @@ export interface DeliveryVideoBindingInput {
 	contentDid?: string | null;
 	creatorDid?: string | null;
 	mediaDid?: string | null;
+	/** Source/analysis digests the artifact was composed from. */
+	sourceSha256s?: string[];
 	/** Defaults to the artifact's own directory (durable next to the render). */
 	artifactRoot?: string;
 	now?: () => Date;
@@ -100,7 +102,10 @@ export async function ensureVideoBinding(
 				source: 'render',
 				generatedBy: 'media-studio',
 				generatedAt: now.toISOString(),
-				analysisSha256: input.artifactSha256
+				analysisSha256: input.artifactSha256,
+				...(input.sourceSha256s && input.sourceSha256s.length > 0
+					? { sourceSha256s: input.sourceSha256s }
+					: {})
 			},
 			allocations: expected.allocations
 		});

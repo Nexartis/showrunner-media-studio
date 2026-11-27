@@ -179,6 +179,12 @@ export const POST: RequestHandler = async (event) => {
 				'Render returned a path outside the configured artifact root'
 			);
 		}
+		const sourceSha256s = [
+			...renderDraft.audio.sources.map((source) => source.sha256),
+			...(renderDraft.visual?.regions ?? [])
+				.map((region) => region.sha256)
+				.filter((value): value is string => typeof value === 'string')
+		];
 		// The binding is generated as soon as the artifact digest is known. An
 		// unresolved split sheet cannot produce a binding (no allocations); the
 		// response says so explicitly and delivery will refuse it.
@@ -191,6 +197,7 @@ export const POST: RequestHandler = async (event) => {
 						revision: record.revision,
 						splitSheet: bundle.splitSheet,
 						...(renderDraft.branding.labelName ? { label: renderDraft.branding.labelName } : {}),
+						sourceSha256s,
 						artifactRoot
 					})
 				: { state: 'pending_split' as const, digest: null, path: null, effect: 'none' as const };

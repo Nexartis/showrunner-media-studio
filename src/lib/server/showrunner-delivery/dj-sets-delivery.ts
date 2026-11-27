@@ -66,6 +66,8 @@ export interface DjSetsDeliveryOptions {
 	contentDid?: string | null;
 	creatorDid?: string | null;
 	mediaDid?: string | null;
+	/** Source/analysis digests the artifact was composed from. */
+	sourceSha256s?: string[];
 	/** Defaults to the artifact's own directory. */
 	artifactRoot?: string;
 	/** Injected for tests; the live lane always builds the real port. */
@@ -192,6 +194,7 @@ export async function deliverDjSet(options: DjSetsDeliveryOptions): Promise<DjSe
 		...(options.contentDid === undefined ? {} : { contentDid: options.contentDid }),
 		...(options.creatorDid === undefined ? {} : { creatorDid: options.creatorDid }),
 		...(options.mediaDid === undefined ? {} : { mediaDid: options.mediaDid }),
+		...(options.sourceSha256s === undefined ? {} : { sourceSha256s: options.sourceSha256s }),
 		...(options.artifactRoot === undefined ? {} : { artifactRoot: options.artifactRoot }),
 		...(options.now === undefined ? {} : { now: options.now })
 	});
