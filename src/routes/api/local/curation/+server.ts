@@ -27,7 +27,8 @@ const TEXT_QUERY_PARAMS = ['q', 'sort', 'dir', 'safety', 'genre', 'platform'] as
 const NUMERIC_QUERY_PARAMS = ['limit', 'offset'] as const;
 
 function runtimeEnv(event: RequestEvent): Record<string, unknown> {
-	return { ...env, ...event.platform?.env };
+	const nodeEnv = typeof process !== 'undefined' ? process.env : {};
+	return { ...env, ...nodeEnv, ...event.platform?.env };
 }
 
 function parseCurationQuery(url: URL) {
