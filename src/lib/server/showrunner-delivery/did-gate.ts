@@ -25,6 +25,7 @@ import {
 } from '../../did/video-did-binding.ts';
 import {
 	readVideoDidBindingRecord,
+	videoDidBindingRecordPath,
 	writeVideoDidBindingRecord
 } from '../../did/video-did-binding-store.ts';
 import { compileRegistrySharesFile } from '../../dj-mix/split-sheet-export.ts';
@@ -83,6 +84,7 @@ export async function ensureVideoBinding(
 	const now = input.now?.() ?? new Date();
 	let record = await readVideoDidBindingRecord(artifactRoot, input.artifactSha256);
 	let effect: DeliveryVideoBindingResult['effect'] = 'noop';
+	let path = videoDidBindingRecordPath(artifactRoot, input.artifactSha256);
 
 	if (!record) {
 		record = await buildVideoDidBindingRecord({
@@ -111,6 +113,7 @@ export async function ensureVideoBinding(
 		});
 		const written = await writeVideoDidBindingRecord({ artifactRoot, record });
 		effect = written.effect === 'noop' ? 'created' : written.effect;
+		path = written.path;
 	} else if (record.bindingState === 'pending' && input.contentDid && input.creatorDid) {
 		// Verify the evidence of the pending record first, then rebind identity as
 		// a revision bump (never an in-place edit of the same revision).
@@ -139,6 +142,7 @@ export async function ensureVideoBinding(
 		const written = await writeVideoDidBindingRecord({ artifactRoot, record: rebound });
 		record = rebound;
 		effect = written.effect;
+		path = written.path;
 	}
 
 	const refusals = await verifyVideoDidBindingRecord(record, {
@@ -160,7 +164,7 @@ export async function ensureVideoBinding(
 
 	return {
 		record,
-		path: `${artifactRoot}/did-bindings/${input.artifactSha256}.json`,
+		path,
 		effect,
 		state: record.bindingState,
 		digest: record.bindingDigest
