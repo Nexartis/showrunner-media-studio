@@ -1,5 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
+	import type { Snippet } from 'svelte';
+
 	interface DeliveryItem {
 		label: string;
 		value: string;
@@ -12,6 +14,7 @@
 		onPrimary?: () => void;
 		primaryLabel?: string;
 		disabled?: boolean;
+		children?: Snippet;
 	}
 
 	let {
@@ -20,7 +23,8 @@
 		items,
 		onPrimary,
 		primaryLabel = 'Export',
-		disabled = false
+		disabled = false,
+		children
 	}: Props = $props();
 </script>
 
@@ -43,6 +47,12 @@
 		</dl>
 	{/if}
 
+	{#if children}
+		<div class="delivery-extra">
+			{@render children()}
+		</div>
+	{/if}
+
 	{#if onPrimary}
 		<button type="button" class="delivery-primary" {disabled} onclick={onPrimary}>
 			{primaryLabel}
@@ -62,6 +72,12 @@
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-md);
 		box-shadow: var(--shadow-sm);
+	}
+
+	.delivery-extra {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
 	}
 
 	.delivery-header {

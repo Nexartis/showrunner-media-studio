@@ -4,6 +4,7 @@
 	import { SvelteMap } from 'svelte/reactivity';
 	import { resolve } from '$app/paths';
 	import { Button } from '$lib/components/ui';
+	import { DeliveryPanel } from '$lib/components/shared';
 	import {
 		djMixDraftSchema,
 		DJ_MIX_VISUAL_TRANSITIONS,
@@ -412,6 +413,7 @@
 	let finalizeBusy = $state(false);
 	let finalizeNotice = $state('');
 	let finalizeIsError = $state(false);
+	let finalizeSummary = $state<{ creators: number; registryShares: number } | null>(null);
 	let showOutput = $state(false);
 	let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -1597,6 +1599,12 @@
 			downloadText(finalizeFileName('csv'), data.csv, 'text/csv');
 			const declared = data.splitSheet.status === 'declared';
 			finalizeIsError = !declared;
+			finalizeSummary = declared
+				? {
+						creators: data.splitSheet.entries.length,
+						registryShares: data.registryShares.totalIntegerShares
+					}
+				: null;
 			finalizeNotice = declared
 				? `Split sheet exported: ${data.splitSheet.entries.length} creators, ${data.registryShares.totalIntegerShares} Registry integer shares.`
 				: 'Exported an UNRESOLVED split sheet. Declare every creator split before delivery.';
@@ -2774,6 +2782,15 @@
 							<dt>Duration</dt>
 							<dd>{formatTime(draftDuration)}</dd>
 						</div>
+						{#if (draft.production?.program.prerollSeconds ?? 0) > 0 || (draft.production?.program.postrollSeconds ?? 0) > 0}
+							<div>
+								<dt>Pre-roll / post-roll</dt>
+								<dd>
+									{formatTime(draft.production?.program.prerollSeconds ?? 0)} /
+									{formatTime(draft.production?.program.postrollSeconds ?? 0)}
+								</dd>
+							</div>
+						{/if}
 						<div>
 							<dt>Picture time scheduled · recording</dt>
 							<dd>
@@ -2899,16 +2916,34 @@
 									</p>
 									<code class="path">{path}</code>{/each}
 							</details>
-							<div class="button-grid">
+							<DeliveryPanel
+								title="Finalize"
+								status={renderedProof ? 'Proof' : 'Full export'}
+								items={[
+									{
+										label: 'Split sheet',
+										value: finalizeSummary
+											? `${finalizeSummary.creators} creators · exported`
+											: 'JSON + CSV export'
+									},
+									{
+										label: 'Registry shares',
+										value: finalizeSummary
+											? `${finalizeSummary.registryShares} / 100 integer shares`
+											: 'Hamilton integer pass at delivery'
+									}
+								]}
+								primaryLabel="Deliver to Showrunner"
+								onPrimary={() => void deliverToShowrunner()}
+								disabled={finalizeBusy}
+							>
 								<Button
 									size="sm"
 									variant="ghost"
 									onclick={() => void exportSplitSheet()}
 									disabled={finalizeBusy}>Export split sheet (JSON + CSV)</Button
-								><Button size="sm" onclick={() => void deliverToShowrunner()} disabled={finalizeBusy}
-									>Deliver to Showrunner</Button
 								>
-							</div>
+							</DeliveryPanel>
 							{#if finalizeNotice}<p
 									class="notice"
 									class:error={finalizeIsError}

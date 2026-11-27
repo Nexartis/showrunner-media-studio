@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
-	type Section = 'brief' | 'direction' | 'references' | 'finishing' | 'compilation';
+	type Section = 'brief' | 'direction' | 'references' | 'finishing';
 
 	interface Props {
 		section: Section;
@@ -36,18 +36,12 @@
 		onclick={() => (section = 'finishing')}
 		aria-pressed={section === 'finishing'}>Finish <span>{overlayCount}</span></button
 	>
-	<button
-		type="button"
-		class:active={section === 'compilation'}
-		onclick={() => (section = 'compilation')}
-		aria-pressed={section === 'compilation'}>Compilation</button
-	>
 </div>
 
 <style>
 	.tabs {
 		display: grid;
-		grid-template-columns: repeat(5, 1fr);
+		grid-template-columns: repeat(4, 1fr);
 		border-bottom: 1px solid var(--color-surface-overlay);
 		margin-bottom: 1rem;
 	}

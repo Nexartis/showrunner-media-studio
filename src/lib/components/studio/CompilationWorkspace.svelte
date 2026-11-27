@@ -638,11 +638,8 @@
 		animationFrameId = requestAnimationFrame(tick);
 	}
 
-	function seek(e: MouseEvent): void {
-		const target = e.currentTarget as HTMLElement;
-		const rect = target.getBoundingClientRect();
-		const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-		currentTime = ratio * totalDuration;
+	function seek(seconds: number): void {
+		currentTime = Math.max(0, Math.min(totalDuration, seconds));
 		if (videoEl && activeClip) {
 			videoEl.currentTime = activeClip.clipProgress * activeClip.clip.durationSeconds;
 		}

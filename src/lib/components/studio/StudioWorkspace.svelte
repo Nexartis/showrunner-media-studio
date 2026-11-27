@@ -30,7 +30,6 @@
 		type StudioReferenceUse
 	} from '$lib/local';
 	import FinishingWorkspace from './FinishingWorkspace.svelte';
-	import CompilationWorkspace from './CompilationWorkspace.svelte';
 	import StudioBriefTab from './studio-workspace/studio-brief-tab.svelte';
 	import StudioBriefTabs from './studio-workspace/studio-brief-tabs.svelte';
 	import StudioCollaborationBar from './studio-workspace/studio-collaboration-bar.svelte';
@@ -68,7 +67,7 @@
 		type StudioGenerationMode
 	} from './generation-mode';
 
-	type Section = 'brief' | 'direction' | 'references' | 'finishing' | 'compilation';
+	type Section = 'brief' | 'direction' | 'references' | 'finishing';
 	type SaveState = 'loading' | 'saved' | 'saving' | 'error';
 	type ReviewState = 'not_started' | 'approved' | 'rejected';
 	type HandoffState = 'not_ready' | 'ready' | 'sending' | 'visible' | 'error';
@@ -1499,8 +1498,6 @@
 							{setReferenceClearance}
 							{addReferenceSlot}
 						/>
-					{:else if section === 'compilation'}
-						<CompilationWorkspace />
 					{:else}
 						<FinishingWorkspace
 							profile={draft.finishing ?? createDefaultFinishingProfile()}
