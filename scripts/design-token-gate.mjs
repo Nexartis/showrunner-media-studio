@@ -100,6 +100,7 @@ export const PINNED = {
 	"src/lib/components/studio/compilation-workspace/compilation-transport-bar.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 2, rawBoxShadow: 0, total: 2 },
 	"src/lib/components/studio/compilation-workspace/compilation-weekly-masters.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 1, rawBoxShadow: 0, total: 1 },
 	"src/lib/components/studio/CompilationWorkspace.svelte": { hex: 0, colorFunctions: 5, namedColors: 0, rawBorderRadius: 5, rawBoxShadow: 3, total: 13 },
+	"src/lib/components/studio/CurationWorkspace.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/DjMixAudioDetail.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/DjMixAudioTimeline.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/DjMixProductionPanel.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },

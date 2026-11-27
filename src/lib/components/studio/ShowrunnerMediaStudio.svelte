@@ -9,6 +9,7 @@
 		| 'home'
 		| 'command'
 		| 'compilation'
+		| 'curation'
 		| 'dj-mix'
 		| 'publishing'
 		| 'studio'
@@ -45,9 +46,15 @@
 			hotkey: 'Alt+3'
 		},
 		{
+			id: 'curation',
+			label: 'Curation',
+			title: 'Filter, search, sort and order the week’s clips for compilation',
+			hotkey: ''
+		},
+		{
 			id: 'dj-mix',
-			label: 'DJ Mix',
-			title: 'Recorded mix, reviewed Story, motion and verified export',
+			label: 'DJ Sets',
+			title: 'Audio+video composition: ordered clips, master clock, transitions and verified export',
 			hotkey: 'Alt+0'
 		},
 		{
@@ -129,6 +136,7 @@
 	import { pushState } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import CompilationWorkspace from './CompilationWorkspace.svelte';
+	import CurationWorkspace from './CurationWorkspace.svelte';
 	import DjMixWorkspace from './DjMixWorkspace.svelte';
 	import PublishingWorkspace from './PublishingWorkspace.svelte';
 	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
@@ -728,6 +736,8 @@
 				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
 				embedded={true}
 			/>
+		{:else if currentStation === 'curation'}
+			<CurationWorkspace embedded={true} />
 		{:else if currentStation === 'dj-mix'}
 			<DjMixWorkspace
 				onDraftStateChange={(state) => (djMixDraftState = state)}

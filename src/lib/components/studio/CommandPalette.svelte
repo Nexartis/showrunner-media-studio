@@ -49,6 +49,17 @@
 			hotkey: 'Alt+3'
 		},
 		{
+			id: 'curation',
+			label: 'Curation',
+			description: 'Filter, search, sort and order clips for compilation'
+		},
+		{
+			id: 'dj-mix',
+			label: 'DJ Sets',
+			description: 'Audio+video composition and verified export',
+			hotkey: 'Alt+0'
+		},
+		{
 			id: 'publishing',
 			label: 'Publishing',
 			description: 'Review an album and prepare its publisher handoff'
