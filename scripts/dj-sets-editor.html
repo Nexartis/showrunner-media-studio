@@ -169,11 +169,81 @@
 				text-align: right;
 				font-size: 12px;
 			}
-			.track .bumper-picker {
+			.track .replacement-trigger {
 				flex: none;
-				width: 7.4ch;
-				padding: 3px;
-				font-size: 11px;
+				white-space: nowrap;
+			}
+			.replacement-menu {
+				position: fixed;
+				inset: auto;
+				margin: 0;
+				width: min(34rem, calc(100vw - 24px));
+				max-width: none;
+				box-sizing: border-box;
+				padding: 10px;
+				border: 1px solid var(--line);
+				border-radius: 10px;
+				background: var(--panel);
+				color: var(--text);
+				box-shadow: var(--shadow-lg);
+			}
+			.replacement-menu input {
+				width: 100%;
+				box-sizing: border-box;
+			}
+			.replacement-results {
+				overflow: auto;
+				max-height: var(--results-height, 18rem);
+				margin-top: 6px;
+			}
+			.replacement-option {
+				display: flex;
+				align-items: baseline;
+				justify-content: space-between;
+				gap: 10px;
+				width: 100%;
+				padding: 7px 8px;
+				border: 0;
+				border-radius: 5px;
+				background: transparent;
+				color: inherit;
+				font: inherit;
+				text-align: left;
+				cursor: pointer;
+			}
+			.replacement-option:hover, .replacement-option:focus-visible {
+				background: var(--color-accent-interactive-soft);
+			}
+			.replacement-name {
+				min-width: 0;
+				overflow-wrap: anywhere;
+			}
+			.replacement-artist {
+				display: block;
+				color: var(--muted);
+				font-size: 12px;
+			}
+			.replacement-announcement {
+				position: absolute;
+				width: 1px;
+				height: 1px;
+				overflow: hidden;
+				clip-path: inset(50%);
+			}
+			.replacement-detail, .replacement-empty {
+				color: var(--muted);
+				font-size: 12px;
+			}
+			.replacement-detail {
+				white-space: nowrap;
+			}
+			.bookend-picker {
+				display: grid;
+				gap: 4px;
+			}
+			.bookend-picker .btn {
+				text-align: left;
+				overflow-wrap: anywhere;
 			}
 			.track .title {
 				flex: 1;
@@ -181,6 +251,13 @@
 			}
 			.track .title .name {
 				display: block;
+				max-width: 100%;
+				padding: 0;
+				border: 0;
+				background: none;
+				color: inherit;
+				font: inherit;
+				text-align: left;
 				overflow: hidden;
 				text-overflow: ellipsis;
 				white-space: nowrap;
@@ -721,7 +798,7 @@
 
 		<script src="/dj-sets-ui.js"></script>
 		<script type="module">
-			import { formatRuntime, playlistBumperChoices, replacePlaylistBumper } from '/dj-sets-runtime.mjs';
+			import { formatRuntime, replacementSlot, replaceCompilationItem, searchReplacementChoices, stationReplacementChoices } from '/dj-sets-runtime.mjs';
 
 			const { readMeta, needsReview, safetyTone, searchText, debounce, storage, keyboardActivate, PAGE_SIZE, pager, openDialog, closeDialog } = window.DjSetsUI;
 			const requestedComp = new URLSearchParams(location.search).get('comp');
@@ -829,16 +906,11 @@
 					el('span', { class: 'dur' }, programTime(segment.frameCount / fps)));
 				if (premiere && following?.kind === 'clip') {
 					const clipId = segment.premiereClipId ?? following.id;
-					const choices = plan.premiereBumperIds ?? [plan.premiereBumperId].filter(Boolean);
-					row.append(el('select', {
-						'aria-label': 'Premiere ident for ' + (itemById(following.id)?.name ?? 'video'),
-						onchange: (event) => {
-							comp.premiereChoices = { ...(comp.premiereChoices ?? {}), [clipId]: event.target.value };
-							markDirty(comp.id);
-							render();
-						}
-					}, ...choices.map((id, index) => el('option', { value: id, selected: id === segment.id },
-						itemById(id)?.name ?? `Premiere ident ${index + 1}`))));
+					row.append(compilationPicker(comp, { kind: 'premiere', clipId }, 'premiere ident', 'Replace',
+						itemById(clipId)?.name ?? 'video'));
+				} else if (catalog.programmeMedia && ['intro', 'end'].includes(segment.role)) {
+					const kind = segment.role === 'intro' ? 'opening' : 'signoff';
+					row.append(compilationPicker(comp, { kind }, label.toLowerCase(), 'Replace', item?.name ?? segment.id));
 				}
 				return row;
 			}
@@ -919,7 +991,7 @@
 				document.getElementById('jumpComp').value = activeComp || '';
 				if (activeComp) { const url = new URL(location.href); url.searchParams.set('comp', activeComp); history.replaceState(null, '', url); }
 				const root = document.getElementById('comps');
-				const focused = document.activeElement?.dataset.bumperPicker;
+				const focused = document.activeElement?.dataset.replacementPicker;
 				root.replaceChildren();
 				for (const comp of state.comps) {
 					const clipCount = comp.items.filter((entry) => entry.kind === 'clip').length;
@@ -1030,7 +1102,6 @@
 						list.classList.remove('over');
 						dropAt(event, comp.id, comp.items.length);
 					});
-					const bumperChoices = playlistBumperChoices(catalog, comp);
 					if (plan) {
 						let editableIndex = 0;
 						const sequence = plan.segments.filter((segment) => segment.kind !== 'pause');
@@ -1039,55 +1110,165 @@
 								list.append(fixedRow(segment, plan.fps, comp, plan, sequence[position + 1]));
 							} else {
 								const index = editableIndex++;
-								list.append(trackRow(comp, segment, index, segment.startFrame / plan.fps, true, bumperChoices));
+								list.append(trackRow(comp, segment, index, segment.startFrame / plan.fps, true));
 							}
 						}
 					} else {
-						comp.items.forEach((entry, index) => list.append(trackRow(comp, entry, index, null, false, bumperChoices)));
+						comp.items.forEach((entry, index) => list.append(trackRow(comp, entry, index, null, false)));
 					}
 					card.append(list);
 					root.append(card);
 				}
-				if (focused) root.querySelector(`[data-bumper-picker="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+				if (focused) findPicker(focused)?.focus({ preventScroll: true });
+				if (picker && !picker.trigger.isConnected) {
+					const trigger = findPicker(picker.trigger.dataset.replacementPicker);
+					if (trigger) {
+						picker.trigger = trigger;
+						trigger.setAttribute('aria-expanded', 'true');
+						positionPicker();
+					} else closePicker();
+				}
 			}
 
-			function bumperPicker(comp, item, index, choices) {
-				const alternatives = choices.filter(({ id }) => id !== item.id);
-				const populate = ({ currentTarget: select }) => {
-					if (select.options.length > 1) return;
-					select.append(...alternatives.map((choice) =>
-						el('option', { value: choice.id }, `${choice.name} · ${fmt(choice.durationSeconds)}`)));
-				};
-				return el('select', {
-					class: 'bumper-picker', 'data-bumper-picker': `${comp.id}:${index}`,
-					'aria-label': `Replace bumper: ${item.name}`,
-					title: 'Replace the bumper in this slot',
-					disabled: !alternatives.length,
-					onfocus: populate, onpointerdown: populate,
-					onchange: (event) => {
+			const pickerSearch = el('input', { type: 'search', autocomplete: 'off', 'aria-controls': 'replacement-results' });
+			const pickerResults = el('div', { id: 'replacement-results', class: 'replacement-results' });
+			const pickerAnnounce = el('span', { class: 'replacement-announcement', role: 'status' });
+			const pickerMenu = el('div', { id: 'replacement-menu', class: 'replacement-menu', popover: 'auto', role: 'dialog' },
+				pickerSearch, pickerAnnounce, pickerResults);
+			let picker = null;
+			document.body.append(pickerMenu);
+			const findPicker = (key) => key && document.querySelector(`[data-replacement-picker="${CSS.escape(key)}"]`);
+
+			function positionPicker() {
+				const anchor = picker.trigger.getBoundingClientRect();
+				const width = pickerMenu.offsetWidth;
+				const above = anchor.top - 18;
+				const below = innerHeight - anchor.bottom - 18;
+				const flip = below < 250 && above > below;
+				pickerMenu.style.left = `${Math.max(12, Math.min(anchor.right - width, innerWidth - width - 12))}px`;
+				pickerMenu.style.setProperty('--results-height', `${Math.max(60, Math.min(320, (flip ? above : below) - 54))}px`);
+				pickerMenu.style.top = flip ? 'auto' : `${Math.max(12, anchor.bottom + 6)}px`;
+				pickerMenu.style.bottom = flip ? `${Math.max(12, innerHeight - anchor.top + 6)}px` : 'auto';
+			}
+
+			function closePicker(restore = false) {
+				if (!picker) return;
+				const trigger = picker.trigger;
+				picker = null;
+				trigger.setAttribute('aria-expanded', 'false');
+				if (pickerMenu.matches(':popover-open')) pickerMenu.hidePopover();
+				if (restore) trigger.focus({ preventScroll: true });
+			}
+
+			function renderPickerResults() {
+				const matches = searchReplacementChoices(picker.choices, pickerSearch.value);
+				pickerAnnounce.textContent = `${matches.length} ${matches.length === 1 ? 'result' : 'results'}`;
+				pickerResults.replaceChildren(...matches.map((choice) => el('button', {
+					type: 'button', class: 'replacement-option', onclick: () => {
+						const { select } = picker;
+						closePicker(true);
+						select(choice);
+					}
+				}, el('span', { class: 'replacement-name' }, choice.name,
+					choice.artist ? el('span', { class: 'replacement-artist' }, choice.artist) : null),
+				el('span', { class: 'replacement-detail' }, fmt(choice.durationSeconds)))));
+				if (!matches.length) pickerResults.append(el('div', { class: 'replacement-empty' },
+					pickerSearch.value.trim() ? 'No matching media' : 'No other media available'));
+				pickerResults.scrollTop = 0;
+			}
+
+			pickerMenu.addEventListener('beforetoggle', (event) => {
+				if (event.newState === 'closed' && picker) {
+					picker.trigger.setAttribute('aria-expanded', 'false');
+					picker = null;
+				}
+			});
+			pickerSearch.addEventListener('input', renderPickerResults);
+			pickerMenu.addEventListener('keydown', (event) => {
+				if (event.key === 'Escape') {
+					event.preventDefault();
+					event.stopPropagation();
+					closePicker(true);
+					return;
+				}
+				const inSearch = event.target === pickerSearch;
+				if (!(inSearch ? ['ArrowDown', 'ArrowUp'] : ['ArrowDown', 'ArrowUp', 'Home', 'End']).includes(event.key)) return;
+				const results = [...pickerResults.querySelectorAll('button')];
+				if (!results.length) return;
+				event.preventDefault();
+				const index = results.indexOf(event.target);
+				const next = event.key === 'Home' ? results[0] : event.key === 'End' ? results.at(-1) :
+					event.key === 'ArrowDown' ? results[Math.min(index + 1, results.length - 1)] :
+					inSearch ? results.at(-1) : results[index - 1] ?? pickerSearch;
+				next.focus();
+			});
+			window.addEventListener('resize', () => { if (picker) positionPicker(); });
+			document.addEventListener('scroll', (event) => {
+				if (picker && !pickerMenu.contains(event.target)) positionPicker();
+			}, true);
+
+			function pickerButton({ key, label, text, placeholder, getChoices, select }) {
+				return el('button', {
+					type: 'button', class: 'btn small replacement-trigger', 'data-replacement-picker': key,
+					'aria-label': label, title: label, 'aria-haspopup': 'dialog', 'aria-expanded': 'false',
+					'aria-controls': pickerMenu.id, popovertarget: pickerMenu.id, onclick: (event) => {
+						event.preventDefault();
+						const trigger = event.currentTarget;
+						const wasOpen = picker?.trigger === trigger;
+						closePicker();
+						if (wasOpen) return;
+						const choices = getChoices();
+						if (!choices) return;
+						(trigger.closest('#modal') ?? document.body).append(pickerMenu);
+						picker = { trigger, choices, select };
+						trigger.setAttribute('aria-expanded', 'true');
+						pickerMenu.setAttribute('aria-label', label);
+						pickerSearch.setAttribute('aria-label', placeholder);
+						pickerSearch.placeholder = placeholder;
+						pickerSearch.value = '';
+						renderPickerResults();
+						pickerMenu.showPopover();
+						positionPicker();
+						pickerSearch.focus({ preventScroll: true });
+					}
+				}, `${text} ▾`);
+			}
+
+			function compilationPicker(comp, target, kind, text, name) {
+				let currentId;
+				return pickerButton({
+					key: `${comp.id}:${target.kind}:${target.index ?? target.clipId ?? ''}`,
+					label: `Replace ${kind}: ${name}`, text,
+					placeholder: ({
+						video: 'Search videos', bumper: 'Search bumpers', 'premiere ident': 'Search premiere idents'
+					})[kind] ?? 'Search station videos',
+					getChoices: () => {
+						const slot = replacementSlot(catalog, comp, planFor(comp.id), target, state.comps);
+						currentId = slot?.currentId;
+						return slot?.choices;
+					},
+					select: ({ id }) => {
 						try {
-							const next = replacePlaylistBumper(comp.items, choices, {
-								index, currentBumperId: item.id, replacementId: event.target.value
-							});
-							if (next === comp.items) return;
-							comp.items = next;
+							if (compById(comp.id) !== comp) throw new Error('replacement_slot_changed');
+							const next = replaceCompilationItem(catalog, comp, planFor(comp.id),
+								{ target, currentId, replacementId: id }, state.comps);
+							Object.assign(comp, next);
 							markDirty(comp.id);
 							render();
 							renderCatalog();
-							status('Bumper changed · Save order to apply');
+							status('Replacement queued · Save order to apply');
 						} catch {
-							event.target.value = item.id;
-							status('Bumper selection is no longer available. Choose again.', 'bad');
+							status('This selection is no longer available. Choose again.', 'bad');
 						}
 					}
-				}, el('option', { value: item.id, selected: true }, 'Bumper'));
+				});
 			}
 
-			function trackRow(comp, entry, index, startSeconds, exactStart, bumperChoices) {
+			function trackRow(comp, entry, index, startSeconds, exactStart) {
 				const id = entry.id;
 				const item = itemById(id);
 				const meta = effective(item);
-				const row = el('div', { class: 'track', 'data-index': index, draggable: 'true', tabindex: 0, role: 'button', onkeydown: keyboardActivate, 'aria-label': 'Metadata for ' + (item?.name ?? id) });
+				const row = el('div', { class: 'track', 'data-index': index, draggable: 'true' });
 				row.addEventListener('dragstart', (event) => {
 					dragging = { compId: comp.id, index };
 					catalogDrag = null;
@@ -1114,9 +1295,10 @@
 					'div',
 					{ class: 'title' },
 					el(
-						'span',
+						'button',
 						{
-							class: 'name',
+							class: 'name', type: 'button', 'aria-label': 'Metadata for ' + (item?.name ?? id),
+							onclick: () => openDrawer(id),
 							title: `${item?.name || id} — open metadata`
 						},
 						item?.name || id
@@ -1180,8 +1362,9 @@
 						title: `Safety: ${meta?.safetyStatus || 'unknown'}`
 					}),
 					title,
-					entry.kind === 'bumper' && item ? bumperPicker(comp, item, index, bumperChoices) :
-						el('span', { class: 'chip' }, entry.kind),
+					entry.kind === 'bumper'
+						? compilationPicker(comp, { kind: 'playlist', index }, 'bumper', 'Bumper', item?.name ?? id)
+						: compilationPicker(comp, { kind: 'playlist', index }, 'video', 'Video', item?.name ?? id),
 					flag,
 					el(
 						'span',
@@ -1881,27 +2064,32 @@
 
 			function openBookends(comp) {
 				const assigned = comp.bookends ?? catalog.programmeMedia.bookends[comp.id];
-				const stationAssets = catalog.items
-					.filter(({ id, kind, sha256 }) => kind === 'bumper' && /^[a-f0-9]{64}$/u.test(sha256) &&
-						!catalog.programmeMedia.premiereIds.includes(id))
-					.sort((left, right) => left.name.localeCompare(right.name));
-				const choices = (label, selected) => el('select', { 'aria-label': label },
-					...stationAssets.map((item) => el('option', { value: item.id, selected: item.id === selected },
-						`${item.name} · ${Number(item.durationSeconds).toFixed(2)}s`)));
-				const intro = choices('Opening source', assigned.intro);
-				const end = choices('Sign-off source', assigned.end);
+				const selected = { ...assigned };
+				const field = (role, label) => {
+					const button = pickerButton({
+						label: `Choose ${label.toLowerCase()} source`,
+						text: itemById(selected[role])?.name ?? selected[role],
+						placeholder: 'Search station videos',
+						getChoices: () => stationReplacementChoices(catalog, comp).filter(({ id }) => id !== selected[role]),
+						select: ({ id, name }) => {
+							selected[role] = id;
+							button.textContent = `${name} ▾`;
+						}
+					});
+					return el('div', { class: 'bookend-picker' }, el('span', {}, label), button);
+				};
 				const apply = el('button', { class: 'btn primary' }, 'Apply to draft');
 				apply.addEventListener('click', () => {
-					if (!intro.value || !end.value || intro.value === end.value) {
+					if (selected.intro === selected.end) {
 						status('Choose two distinct station sources.', 'bad');
 						return;
 					}
 					const itemIds = new Set(comp.items.map(({ id }) => id));
-					if (itemIds.has(intro.value) || itemIds.has(end.value)) {
+					if (itemIds.has(selected.intro) || itemIds.has(selected.end)) {
 						status('Remove the selected opening or sign-off from the running order first.', 'bad');
 						return;
 					}
-					comp.bookends = { intro: intro.value, end: end.value };
+					comp.bookends = selected;
 					closeModal();
 					markDirty(comp.id);
 					status('Opening and sign-off changed · Save order to apply');
@@ -1910,7 +2098,7 @@
 					title: 'Opening and sign-off',
 					body: [
 						el('p', { class: 'hint' }, 'Each selection plays as one complete spot and contributes its full length to the runtime.'),
-						el('label', {}, 'Opening ', intro), el('label', {}, 'Sign-off ', end)
+						field('intro', 'Opening'), field('end', 'Sign-off')
 					],
 					actions: [apply]
 				});
@@ -1981,6 +2169,7 @@
 
 			function openModal({ title, body, actions }) {
 				const root = document.getElementById('modal');
+				closePicker();
 				root.replaceChildren(
 					el(
 						'div',
@@ -2010,6 +2199,10 @@
 			}
 			function closeModal() {
 				const root = document.getElementById('modal');
+				if (root.contains(pickerMenu)) {
+					closePicker();
+					document.body.append(pickerMenu);
+				}
 				root.classList.remove('open');
 				root.setAttribute('aria-hidden', 'true');
 				closeDialog(root);
@@ -2349,6 +2542,7 @@
 			});
 			document.addEventListener('keydown', (event) => {
 				if (event.key === 'Escape') {
+					if (picker) { closePicker(true); return; }
 					closeModal();
 					closeDrawer();
 				}

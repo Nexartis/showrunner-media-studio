@@ -4,18 +4,34 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
-import { playlistBumperChoices, replacePlaylistBumper } from './dj-sets-runtime.mjs';
+import { playlistBumperChoices, replaceCompilationItem, replacementSlot, searchReplacementChoices } from './dj-sets-runtime.mjs';
 
 const compId = z.string().regex(/^comp-\d{2}$/u);
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
+const mediaId = z.string().min(1).max(4096);
+const index = z.number().int().nonnegative();
+const target = z.discriminatedUnion('kind', [
+	z.object({ kind: z.literal('playlist'), index }).strict(),
+	z.object({ kind: z.literal('premiere'), clipId: mediaId }).strict(),
+	z.object({ kind: z.literal('opening') }).strict(),
+	z.object({ kind: z.literal('signoff') }).strict()
+]);
 const schemas = {
 	dj_sets_inspect: z.object({ compId: compId.optional() }).strict(),
 	dj_sets_programming_audit: z.object({}).strict(),
 	dj_sets_bumper_options: z.object({ compId }).strict(),
 	dj_sets_replace_bumper: z.object({
-		compId, expectedRevision: revision, index: z.number().int().nonnegative(),
-		currentBumperId: z.string().min(1).max(4096), replacementId: z.string().min(1).max(4096),
+		compId, expectedRevision: revision, index,
+		currentBumperId: mediaId, replacementId: mediaId,
+		confirm: z.literal(true).optional()
+	}).strict(),
+	dj_sets_replacement_options: z.object({
+		compId, target, query: z.string().max(4096).optional(),
+		offset: index.default(0), limit: z.number().int().min(1).max(100).default(50)
+	}).strict(),
+	dj_sets_replace_item: z.object({
+		compId, target, expectedRevision: revision, currentId: mediaId, replacementId: mediaId,
 		confirm: z.literal(true).optional()
 	}).strict(),
 	dj_sets_preview: z.object({ compilation: z.record(z.string(), z.unknown()), expectedRevision: revision.optional() }).strict(),
@@ -36,6 +52,8 @@ const descriptions = {
 	dj_sets_programming_audit: 'Read source roles, programming issues and prepared source composition. Does not approve or modify programming.',
 	dj_sets_bumper_options: 'Read replaceable bumper positions and eligible catalog choices for one saved playlist. Position indices are zero-based. Returns the saved revision.',
 	dj_sets_replace_bumper: 'Preview a bumper replacement against a saved revision and expected slot. Only the selected slot changes. The same bumper may appear in other slots. Use confirm:true to save a valid preview.',
+	dj_sets_replacement_options: 'Search replacement choices for one cue in a saved compilation. Target a zero-based playlist index, a premiere by clip ID, the opening or the sign-off. Returns the current media ID and revision to use for replacement.',
+	dj_sets_replace_item: 'Preview one cue replacement at the expected revision and current media ID. Use confirm:true to save a valid preview. Reusing a bumper changes only the selected cue.',
 	dj_sets_preview: 'Preview the whole selected order, its exact runtime, programming findings and delivery metadata without saving. Pass expectedRevision to check against an exact saved lineup.',
 	dj_sets_save_compilation: 'Save exactly one Operator-directed compilation against expectedRevision. Requires explicit confirm:true. Other shows are preserved.',
 	dj_sets_render: 'Render one saved compilation at expectedRevision and expectedDigest. Requires Operator direction and confirm:true. Returns a job to poll.',
@@ -48,7 +66,7 @@ export const DJ_SETS_OPERATOR_ACTIONS = Object.entries(schemas).map(([name, sche
 	description: descriptions[/** @type {keyof typeof descriptions} */ (name)],
 	inputSchema: z.toJSONSchema(schema, { io: 'input' }),
 	annotations: {
-		readOnlyHint: ['dj_sets_inspect', 'dj_sets_programming_audit', 'dj_sets_bumper_options', 'dj_sets_preview', 'dj_sets_render_status'].includes(name),
+		readOnlyHint: ['dj_sets_inspect', 'dj_sets_programming_audit', 'dj_sets_bumper_options', 'dj_sets_replacement_options', 'dj_sets_preview', 'dj_sets_render_status'].includes(name),
 		destructiveHint: false,
 		openWorldHint: false
 	}
@@ -89,17 +107,46 @@ export function createDjSetsAgentService(origin, transport = fetch) {
 		return state;
 	}
 	/** @param {string} id */
-	async function bumperContext(id) {
+	async function replacementContext(id) {
 		const [state, plans, catalog] = await Promise.all([
 			request('/api/state'), request('/api/plan'), request('/api/catalog')
 		]);
 		if (state.revision !== plans.revision) throw new Error('state_revision_mismatch');
 		const saved = state.comps.find((/** @type {{id:string}} */ comp) => comp.id === id);
 		if (!saved) throw new Error('comp_not_in_state');
-		const plan = plans.comps.find((/** @type {{compId:string}} */ entry) => entry.compId === id)?.plan;
+		const plan = plans.comps.find((/** @type {{compId:string}} */ entry) => entry.compId === id)?.plan ?? null;
 		const items = saved.items ?? plan?.editableItems ?? (saved.clipIds ?? []).map((/** @type {string} */ id) => ({ id, kind: 'clip' }));
 		const compilation = { ...saved, items };
-		return { state, compilation, choices: playlistBumperChoices(catalog, compilation) };
+		return { state, compilation, plan, catalog };
+	}
+
+	/** @param {z.output<typeof schemas.dj_sets_replace_item>} input @param {boolean} [legacyBumper] */
+	async function replaceItem(input, legacyBumper = false) {
+		const { state, compilation, plan, catalog } = await replacementContext(input.compId);
+		if (state.revision !== input.expectedRevision) throw new Error('state_revision_mismatch');
+		if (legacyBumper && (input.target.kind !== 'playlist' || compilation.items[input.target.index]?.kind !== 'bumper')) {
+			throw new Error('bumper_slot_changed');
+		}
+		let draft;
+		try {
+			draft = replaceCompilationItem(catalog, compilation, plan, input, state.comps);
+		} catch (error) {
+			if (legacyBumper && error instanceof Error) {
+				if (error.message === 'replacement_slot_changed') throw new Error('bumper_slot_changed', { cause: error });
+				if (error.message === 'replacement_unavailable') throw new Error('bumper_replacement_unavailable', { cause: error });
+			}
+			throw error;
+		}
+		const changed = draft !== compilation;
+		const preview = await request('/api/plan', 'POST', { ...draft, expectedRevision: input.expectedRevision });
+		if (!input.confirm || !changed || !preview.plan) {
+			return { revision: state.revision, changed, saved: false, compilation: draft, ...preview };
+		}
+		const result = await request('/api/state', 'PUT', {
+			revision: state.revision,
+			comps: state.comps.map((/** @type {{id:string}} */ comp) => comp.id === input.compId ? draft : comp)
+		});
+		return { changed, saved: true, ...result };
 	}
 
 	/** @param {string} name @param {unknown} args */
@@ -120,28 +167,33 @@ export function createDjSetsAgentService(origin, transport = fetch) {
 				return request('/api/programming-audit');
 			case 'dj_sets_bumper_options': {
 				const input = schemas.dj_sets_bumper_options.parse(args);
-				const { state, compilation, choices } = await bumperContext(input.compId);
+				const { state, compilation, catalog, plan } = await replacementContext(input.compId);
 				const slots = compilation.items.flatMap((/** @type {{id:string,kind:string}} */ item, /** @type {number} */ index) =>
 					item.kind === 'bumper' ? [{ index, currentBumperId: item.id }] : []);
+				const choices = playlistBumperChoices(catalog, compilation, plan);
 				return { revision: state.revision, compId: input.compId, slots, choices };
 			}
 			case 'dj_sets_replace_bumper': {
 				const input = schemas.dj_sets_replace_bumper.parse(args);
-				const { state, compilation, choices } = await bumperContext(input.compId);
-				if (state.revision !== input.expectedRevision) throw new Error('state_revision_mismatch');
-				const items = replacePlaylistBumper(compilation.items, choices, input);
-				const changed = items !== compilation.items;
-				const draft = { ...compilation, items };
-				const preview = await request('/api/plan', 'POST', { ...draft, expectedRevision: input.expectedRevision });
-				if (!input.confirm || !changed || !preview.plan) {
-					return { revision: state.revision, changed, saved: false, compilation: draft, ...preview };
-				}
-				const result = await request('/api/state', 'PUT', {
-					revision: state.revision,
-					comps: state.comps.map((/** @type {{id:string}} */ comp) => comp.id === input.compId ? draft : comp)
-				});
-				return { changed, saved: true, ...result };
+				return replaceItem({
+					...input, target: { kind: 'playlist', index: input.index }, currentId: input.currentBumperId
+				}, true);
 			}
+			case 'dj_sets_replacement_options': {
+				const input = schemas.dj_sets_replacement_options.parse(args);
+				const { state, compilation, plan, catalog } = await replacementContext(input.compId);
+				const slot = replacementSlot(catalog, compilation, plan, input.target, state.comps);
+				if (!slot) throw new Error('replacement_slot_changed');
+				const matches = searchReplacementChoices(slot.choices, input.query);
+				const next = input.offset + input.limit;
+				return {
+					revision: state.revision, compId: input.compId, target: input.target, kind: slot.kind,
+					currentId: slot.currentId, total: matches.length, nextOffset: next < matches.length ? next : null,
+					choices: matches.slice(input.offset, next)
+				};
+			}
+			case 'dj_sets_replace_item':
+				return replaceItem(schemas.dj_sets_replace_item.parse(args));
 			case 'dj_sets_preview': {
 				const input = schemas.dj_sets_preview.parse(args);
 				return request('/api/plan', 'POST', { ...input.compilation, expectedRevision: input.expectedRevision });

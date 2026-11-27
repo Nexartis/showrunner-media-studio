@@ -25,9 +25,10 @@ can remain in saved data as metadata. Compilation runtime comes from the order.
   stitch several spots into one file or append a few seconds of another promo
   to make a cue fit. Keep music and station audio separate. Use the programmed
   fades to black and silence between sources. Never crossfade the two sources.
-- The Operator can reuse the same bumper wherever it fits. In the editor,
-  choose a replacement from that row’s **Bumper** menu, or drag the row and use
-  its move buttons to change position. The menu changes just that slot.
+- Open the **Video** or **Bumper** menu on a row to search for a replacement
+  for that slot. Opening, premiere ident and sign-off rows use the same picker.
+  Use drag or the move buttons to change position. The Operator can reuse a
+  bumper in multiple slots. Choose **Save order** to apply the draft.
   Programming audit still checks music reuse and overlapping source material
   in separately cut assets. A premiere ident belongs immediately before its
   video. The rotation action proposes an order for review.
@@ -60,7 +61,10 @@ fabricate the evidence or reuse a derivative after changing its cut recipe.
 
 The editor's **Programming audit** opens the same report as
 `GET /api/programming-audit`. Its agent action catalog is
-`GET /api/operator-actions`. The standalone DJ Sets MCP uses the editor's
+`GET /api/operator-actions`. Use `dj_sets_replacement_options` to search the
+choices for one cue and `dj_sets_replace_item` to preview a replacement.
+Pass the returned revision and current media ID, then use `confirm: true`
+when the Operator directs you to save. The standalone DJ Sets MCP uses the editor's
 actual saved lineup, independently of the Studio SQLite DJ mix projects.
 
 ```bash

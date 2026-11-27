@@ -10,12 +10,17 @@ describe('standalone DJ Sets Operator MCP', () => {
 	let base: string;
 	const requests: Array<{ route: string; method: string; body: Record<string, unknown> }> = [];
 	const bumper = (id: string) => ({ id, name: id, kind: 'bumper', durationSeconds: 15 });
+	const clip = (id: string, name = id) => ({ id, name, kind: 'clip', durationSeconds: 90, artist: 'Café Quasar' });
+	const station = (id: string) => ({ ...bumper(id), sha256: 'a'.repeat(64) });
 	const saved = { revision: 7, comps: [
-		{ id: 'comp-01', title: 'One', items: [bumper('first'), { id: 'video', kind: 'clip' }, bumper('last')] },
-		{ id: 'comp-02', title: 'Two' }
+		{ id: 'comp-01', title: 'One', items: [bumper('first'), clip('video'), bumper('last')], premiereChoices: { video: 'premiere' } },
+		{ id: 'comp-02', title: 'Two', clipIds: ['placed'] }
 	] };
-	const catalog = { items: [...['first', 'last', 'replacement', 'premiere'].map(bumper),
-		{ ...bumper('opening') }], programmeMedia: { premiereIds: ['premiere'], bookends: { 'comp-01': { intro: 'opening', end: 'ending' } } } };
+	const catalog = {
+		items: [...['first', 'last', 'replacement'].map(bumper), ...['opening', 'ending', 'premiere', 'ident-two', 'station'].map(station),
+			clip('video'), clip('long', 'A long and complete video name'), clip('extra'), clip('placed'), { ...clip('flagged'), safety: 'blocked' }],
+		programmeMedia: { premiereIds: ['premiere', 'ident-two'], bookends: { 'comp-01': { intro: 'opening', end: 'ending' } } }
+	};
 	beforeAll(async () => {
 		http = createServer(async (req, res) => {
 			let raw = '';
@@ -89,7 +94,7 @@ describe('standalone DJ Sets Operator MCP', () => {
 		const input = { compId: 'comp-01', expectedRevision: 7, index: 0, currentBumperId: 'first' };
 		await expect(service.invoke('dj_sets_bumper_options', { compId: 'comp-01' })).resolves.toMatchObject({
 			revision: 7, slots: [{ index: 0, currentBumperId: 'first' }, { index: 2, currentBumperId: 'last' }],
-			choices: [{ id: 'first' }, { id: 'last' }, { id: 'replacement' }]
+			choices: [{ id: 'first' }, { id: 'last' }, { id: 'replacement' }, { id: 'station' }]
 		});
 		const start = requests.length;
 		await expect(service.invoke('dj_sets_replace_bumper', { ...input, replacementId: 'last' })).resolves.toMatchObject({
@@ -106,6 +111,52 @@ describe('standalone DJ Sets Operator MCP', () => {
 		});
 	});
 
+	it('searches by media role across titles and artist names, and fences a video replacement', async () => {
+		const service = createDjSetsAgentService(base);
+		const input = { compId: 'comp-01', target: { kind: 'playlist', index: 1 } };
+		await expect(service.invoke('dj_sets_replacement_options', { ...input, query: 'quasar complete cafe' })).resolves.toMatchObject({
+			revision: 7, currentId: 'video', kind: 'clip', total: 1, nextOffset: null, choices: [{ id: 'long' }]
+		});
+		await expect(service.invoke('dj_sets_replacement_options', { ...input, limit: 1 })).resolves.toMatchObject({
+			total: 2, nextOffset: 1, choices: [{ id: 'long' }]
+		});
+		await expect(service.invoke('dj_sets_replacement_options', { ...input, limit: 1, offset: 1 })).resolves.toMatchObject({
+			total: 2, nextOffset: null, choices: [{ id: 'extra' }]
+		});
+		const change = { ...input, expectedRevision: 7, currentId: 'video', replacementId: 'long' };
+		const start = requests.length;
+		await expect(service.invoke('dj_sets_replace_item', { ...change, currentId: 'extra' })).rejects.toThrow('replacement_slot_changed');
+		await expect(service.invoke('dj_sets_replace_item', { ...change, expectedRevision: 6, confirm: true })).rejects.toThrow('state_revision_mismatch');
+		await expect(service.invoke('dj_sets_replace_item', { ...change, replacementId: 'last' })).rejects.toThrow('replacement_unavailable');
+		await expect(service.invoke('dj_sets_replace_item', { ...change, replacementId: 'flagged' })).rejects.toThrow('replacement_unavailable');
+		await expect(service.invoke('dj_sets_replace_item', { ...change, replacementId: 'placed' })).rejects.toThrow('replacement_unavailable');
+		await expect(service.invoke('dj_sets_replace_item', change)).resolves.toMatchObject({
+			saved: false, compilation: { clipIds: ['long'], premiereChoices: {},
+				items: [{ id: 'first' }, { id: 'long' }, { id: 'last' }] }
+		});
+		expect(requests.slice(start).some(({ method }) => method === 'PUT')).toBe(false);
+		await expect(service.invoke('dj_sets_replace_item', { ...change, confirm: true })).resolves.toMatchObject({ saved: true });
+		expect(requests.at(-1)?.body).toMatchObject({ revision: 7, comps: [{ clipIds: ['long'] }, saved.comps[1]] });
+	});
+
+	it('uses the same search and preview contract for premiere idents and bookends', async () => {
+		const service = createDjSetsAgentService(base);
+		const input = { compId: 'comp-01', expectedRevision: 7 };
+		const target = { kind: 'premiere', clipId: 'video' };
+		await expect(service.invoke('dj_sets_replacement_options', { compId: input.compId, target })).resolves.toMatchObject({
+			currentId: 'premiere', choices: [{ id: 'ident-two' }]
+		});
+		await expect(service.invoke('dj_sets_replace_item', {
+			...input, target, currentId: 'premiere', replacementId: 'ident-two'
+		})).resolves.toMatchObject({ saved: false, compilation: { premiereChoices: { video: 'ident-two' }, items: saved.comps[0].items } });
+		await expect(service.invoke('dj_sets_replace_item', {
+			...input, target: { kind: 'opening' }, currentId: 'opening', replacementId: 'ending'
+		})).rejects.toThrow('replacement_unavailable');
+		await expect(service.invoke('dj_sets_replace_item', {
+			...input, target: { kind: 'signoff' }, currentId: 'ending', replacementId: 'station'
+		})).resolves.toMatchObject({ saved: false, compilation: { bookends: { intro: 'opening', end: 'station' } } });
+	});
+
 	it('initializes over real stdio, advertises bumper actions and reads one saved compilation', async () => {
 		const transport = new StdioClientTransport({
 			command: process.execPath, args: ['scripts/dj-sets-mcp.mjs'],
@@ -116,9 +167,9 @@ describe('standalone DJ Sets Operator MCP', () => {
 			await client.connect(transport);
 			const listed = await client.listTools();
 			expect(listed.tools.map(({ name }) => name)).toEqual(expect.arrayContaining([
-				'dj_sets_bumper_options', 'dj_sets_replace_bumper'
+				'dj_sets_bumper_options', 'dj_sets_replace_bumper', 'dj_sets_replacement_options', 'dj_sets_replace_item'
 			]));
-			expect(listed.tools).toHaveLength(9);
+			expect(listed.tools).toHaveLength(11);
 			expect(listed.tools.find(({ name }) => name === 'dj_sets_render')?.inputSchema.required)
 				.toEqual(expect.arrayContaining(['confirm', 'expectedRevision', 'expectedDigest']));
 			const result = await client.callTool({ name: 'dj_sets_inspect', arguments: { compId: 'comp-02' } });
