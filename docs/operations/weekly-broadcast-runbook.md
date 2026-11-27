@@ -9,9 +9,10 @@ external Showrunner / broadcast systems, not here.
 
 ## Programming the broadcast clock
 
-Choose a slot in 30-minute increments. The saved sequence and compiler are the
-timeline for both Current order and the draft render. Preserve every video and
-leave space for the opening, 0.1-second pauses and the short station sign-off.
+Set **Runtime** to the Operator’s chosen length, such as `9:12.8` or `47:30`.
+The editor resolves it to the nearest frame at 30 fps. The saved sequence and
+compiler drive both Current order and the draft render. Preserve every video
+and leave space for the opening, 0.1-second pauses and the short station sign-off.
 Apply the existing 0.5-second fades at the joins. Move whole videos between
 shows if a slot is over.
 
@@ -69,7 +70,9 @@ DJ_SETS_EDITOR_URL=http://127.0.0.1:8089 node scripts/dj-sets-mcp.mjs
 ```
 
 The seven tools inspect, audit, preview, save one compilation, render, read a
-render job, and prepare a local delivery package. Read or preview first. Send
+render job, and prepare a local delivery package. For preview and save, pass the
+chosen runtime as numeric `compilation.targetMinutes`, including fractional
+minutes. Read or preview first. Send
 the proposed order to the Operator for direction before a save. The write tools
 require explicit confirmation and the saved revision. Render additionally
 requires the exact current plan digest. Browser and direct render/mastering

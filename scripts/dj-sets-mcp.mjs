@@ -27,7 +27,7 @@ const schemas = {
 const descriptions = {
 	dj_sets_inspect: 'Read the standalone DJ Sets saved revision, current plan and last render. Use compId to inspect one show.',
 	dj_sets_programming_audit: 'Read source roles, programming issues and prepared source composition. Does not approve or modify programming.',
-	dj_sets_preview: 'Compile a proposed compilation without saving it. Review every ordered cue and source window before requesting a save.',
+	dj_sets_preview: 'Compile a proposed compilation without saving it. Set compilation.targetMinutes to any positive runtime in minutes, including fractional minutes. Review every cue before saving.',
 	dj_sets_save_compilation: 'Save exactly one Operator-directed compilation against expectedRevision. Requires explicit confirm:true. Other shows are preserved.',
 	dj_sets_render: 'Render one saved compilation at expectedRevision and expectedDigest. Requires Operator direction and confirm:true. Returns a job to poll.',
 	dj_sets_render_status: 'Read the durable status of the exact render job returned by dj_sets_render.',

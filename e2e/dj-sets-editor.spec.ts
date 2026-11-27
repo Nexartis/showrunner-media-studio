@@ -68,30 +68,29 @@ test.describe('DJ Sets editor (live :8089 server)', () => {
 		).toBeVisible();
 	});
 
-	test('checks slot fit and refuses a length off the 30-minute clock', async ({ page }) => {
+	test('previews Operator-selected runtimes and rejects an invalid clock', async ({ page }) => {
 		await openEditor(page);
-		const select = targetSelect(page);
-		await expect(select).toHaveAttribute('min', '30');
-		await expect(select).toHaveAttribute('step', '30');
-		const enterTarget = async (minutes: string) => {
-			await select.fill(minutes);
-			await select.press('Tab');
+		const target = targetSelect(page);
+		const enterTarget = async (value: string) => {
+			await target.fill(value);
+			await target.press('Tab');
+		};
+		const previewAt = async (value: string, frames: number) => {
+			const response = page.waitForResponse((result) =>
+				result.url().endsWith('/api/plan') && result.request().method() === 'POST');
+			await enterTarget(value);
+			const result = await response;
+			expect(result.status()).toBe(200);
+			expect(Math.round(result.request().postDataJSON().targetMinutes * 1800)).toBe(frames);
+			await expect(target).toHaveValue(value);
 		};
 
-		const over = firstComp(page).locator('.meta.over');
-		const ok = firstComp(page).locator('.meta.ok');
-		const preview = page.waitForResponse((response) => response.url().endsWith('/api/plan') && response.request().method() === 'POST');
-		await enterTarget('120');
-		const plan = await (await preview).json();
-		if (plan.refusal) await expect(over).toHaveText(plan.refusal.message);
-		else await expect(ok).toHaveText(/fits 120:00/);
-		await enterTarget('45');
-		await expect(select).toHaveValue('120');
-		await expect(page.locator('#status')).toContainText('30-minute increments');
-		await enterTarget('60');
-		await expect(ok).toHaveText(/fits 60:00/);
-		await enterTarget('30');
-		await expect(over).toContainText(/OVER by/);
+		await previewAt('45:17.2', 81516);
+		await previewAt('9:12.8', 16584);
+		await expect(firstComp(page).locator('.meta.over')).toContainText('OVER by');
+		await enterTarget('0:00');
+		await expect(target).toHaveValue('9:12.8');
+		await expect(page.locator('#status')).toContainText('Enter a positive runtime');
 	});
 });
 

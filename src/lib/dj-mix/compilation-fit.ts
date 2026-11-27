@@ -8,7 +8,7 @@
  *  - The World Premiere bumper immediately before a premiere.
  *  - A short show-specific sign-off in broadcast layouts.
  *  - Mostly newest bumpers (repeatable); every ~4th interlude back-catalog.
- *  - EXACT target (30/60/90 min); sources are never cut short.
+ *  - Exact Operator-selected target with whole source clips.
  *  - 0.1 s pause between segments; 0.5 s fade in/out.
  */
 import { z } from 'zod';

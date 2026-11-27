@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import { getProgrammingIndex } from './dj-sets-data-cache.mjs';
+import { DJ_SETS_FPS, targetFramesForMinutes } from './dj-sets-runtime.mjs';
 import { planCompilationFit, type CompilationFitSegment } from '../src/lib/dj-mix/compilation-fit.ts';
 
 
@@ -141,10 +142,6 @@ export function assertProgramming(plans: readonly ProgrammingPlan[], sources: Pr
 	return audit;
 }
 
-export function isProgramTargetMinutes(minutes: number): boolean {
-	return Number.isSafeInteger(minutes * 60 * 30) && minutes >= 30 && minutes % 30 === 0;
-}
-
 export type ProgrammingSourceCut = {
 	path: string;
 	sha256: string;
@@ -225,7 +222,8 @@ export function programItems(comp: Program, legacy: LegacyShow | undefined): Pro
 }
 
 export function compileProgram(comp: Program, sources: ProgrammingInputs) {
-	if (!isProgramTargetMinutes(comp.targetMinutes)) throw new Error('Show length must be in 30-minute increments.');
+	const targetFrames = targetFramesForMinutes(comp.targetMinutes);
+	if (targetFrames === null) throw new Error('Choose a positive runtime that fits the frame clock.');
 	const { catalog, metadata } = sources;
 	const { byId, fixedIds, bumpers, excluded, knownPremieres, legacyByIndex } = getProgrammingIndex(sources);
 	const legacy = legacyByIndex.get(Number(comp.id.slice(5)));
@@ -268,8 +266,8 @@ export function compileProgram(comp: Program, sources: ProgrammingInputs) {
 		return [clipId, id];
 	})) : undefined;
 	const fit = planCompilationFit({
-		targetSeconds: comp.targetMinutes * 60,
-		fps: 30,
+		targetSeconds: targetFrames / DJ_SETS_FPS,
+		fps: DJ_SETS_FPS,
 		clips,
 		bumpers: items ? bumpers : bumpers.filter((item) =>
 			item === premiereBumper || premiereIds.has(item.id) || (/(bumper|aimvs|aimvc)/iu.test(item.name) &&

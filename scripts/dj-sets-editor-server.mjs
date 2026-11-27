@@ -11,12 +11,13 @@ import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { tsImport } from 'tsx/esm/api';
 
-const { auditProgramming, compileProgram, isProgramTargetMinutes } = await tsImport('./dj-sets-program.mts', import.meta.url);
+const { auditProgramming, compileProgram } = await tsImport('./dj-sets-program.mts', import.meta.url);
 import { createReadStream, readFileSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, open, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { prepareProgrammingInputs } from './dj-sets-data-cache.mjs';
 import { loadStationEvidence } from './dj-sets-station-evidence.mjs';
 import { DJ_SETS_OPERATOR_ACTIONS } from './dj-sets-mcp.mjs';
+import { DJ_SETS_FPS, targetFramesForMinutes } from './dj-sets-runtime.mjs';
 import { DeliveryPackageError, prepareDeliveryPackage } from './dj-sets-delivery-package.mjs';
 import { spawn } from 'node:child_process';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
@@ -40,6 +41,7 @@ const EDITOR_PAGE = join(HERE, 'dj-sets-editor.html');
 const PLAYER_PAGE = join(HERE, 'dj-sets-player.html');
 const UI_ASSETS = new Map([
 	['/dj-sets-ui.js', join(HERE, 'dj-sets-ui.js')],
+	['/dj-sets-runtime.mjs', join(HERE, 'dj-sets-runtime.mjs')],
 	['/dj-sets-ui.css', join(HERE, 'dj-sets-ui.css')],
 	['/tokens.css', join(REPO, 'src/lib/styles/tokens.css')]
 ]);
@@ -53,6 +55,7 @@ const TYPES = {
 	'.html': 'text/html; charset=utf-8',
 	'.css': 'text/css; charset=utf-8',
 	'.js': 'text/javascript; charset=utf-8',
+	'.mjs': 'text/javascript; charset=utf-8',
 	'.json': 'application/json',
 	'.csv': 'text/csv; charset=utf-8',
 	'.jpg': 'image/jpeg',
@@ -351,8 +354,9 @@ async function readJson(file) {
 const cleanTitle = (value) => (typeof value === 'string' ? value.trim().slice(0, 200) : '');
 
 function normalizeComp(comp, catalog, { preview = false } = {}) {
-	if (!comp || !/^comp-\d{2}$/u.test(comp.id) || typeof comp.name !== 'string' ||
-		!isProgramTargetMinutes(comp.targetMinutes)) throw new Error('invalid_comp');
+	if (!comp || !/^comp-\d{2}$/u.test(comp.id) || typeof comp.name !== 'string') throw new Error('invalid_comp');
+	const targetFrames = targetFramesForMinutes(comp.targetMinutes);
+	if (targetFrames === null) throw new Error('invalid_target_runtime');
 	let lookup = catalogKinds.get(catalog);
 	if (!lookup) {
 		lookup = new Map(catalog.items.map(({ id, kind }) => [id, kind]));
@@ -380,7 +384,8 @@ function normalizeComp(comp, catalog, { preview = false } = {}) {
 		throw new Error('invalid_premiere_choice');
 	}
 	return {
-		id: comp.id, name: comp.name, title: cleanTitle(comp.title), targetMinutes: comp.targetMinutes, clipIds,
+		id: comp.id, name: comp.name, title: cleanTitle(comp.title),
+		targetMinutes: targetFrames / (DJ_SETS_FPS * 60), clipIds,
 		...(comp.items ? { items: items.map(({ id, kind }) => ({ id, kind })) } : {}),
 		...(Object.keys(premiereChoices).length ? { premiereChoices } : {}),
 		...(bookends ? { bookends: { intro: bookends.intro, end: bookends.end } } : {}),
@@ -485,7 +490,7 @@ async function planStatus() {
 		const master = await readMaster(comp.id, previous);
 		return {
 			compId: comp.id, name: comp.name, title: cleanTitle(comp.title),
-			targetSeconds: comp.targetMinutes * 60, plan, refusal, rendered, renderedPlan,
+			targetSeconds: targetFramesForMinutes(comp.targetMinutes) / DJ_SETS_FPS, plan, refusal, rendered, renderedPlan,
 			broadcastMaster: master && { integratedLufs: master.integratedLufs, truePeakDbtp: master.truePeakDbtp },
 			matchesRender: Boolean(plan && plan.digest === renderedPlan?.digest),
 			planned: Boolean(plan), exact: renderedPlan ? renderedPlan.totalFrames === renderedPlan.targetFrames : null,

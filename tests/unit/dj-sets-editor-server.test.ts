@@ -60,6 +60,22 @@ describe('DJ Sets editor isolated HTTP boundary', () => {
 		expect(replies.map((r) => r.status).sort()).toEqual([200, 409]);
 		expect((await (await fetch(base + '/api/state')).json()).revision).toBe(2);
 	});
+	it('previews and saves an off-grid runtime on the nearest frame', async () => {
+		const state = await (await fetch(base + '/api/state')).json();
+		const comp = { ...state.comps[0], targetMinutes: 47.349 / 60 };
+		const preview = await fetch(base + '/api/plan', {
+			method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(comp)
+		});
+		expect(preview.status).toBe(200);
+		expect((await preview.json()).plan).toMatchObject({ targetFrames: 1420, totalFrames: 1420 });
+		expect((await json('/api/state', { ...state, comps: [comp] })).status).toBe(200);
+		const saved = await (await fetch(base + '/api/state')).json();
+		expect(saved.comps[0].targetMinutes).toBe(1420 / 1800);
+		expect((await (await fetch(base + '/api/plan')).json()).comps[0].targetSeconds).toBe(1420 / 30);
+		const invalid = await json('/api/state', { ...saved, comps: [{ ...comp, targetMinutes: '30' }] });
+		expect(invalid.status).toBe(400);
+		expect(await invalid.json()).toMatchObject({ error: 'invalid_target_runtime' });
+	});
 	it('supports suffix and HEAD ranges and rejects malformed or empty ranges', async () => {
 		const url = base + '/media?path=' + encodeURIComponent(source);
 		const suffix = await fetch(url, { headers: { Range: 'bytes=-3' } });
@@ -101,7 +117,7 @@ describe('DJ Sets editor isolated HTTP boundary', () => {
 		} finally { await rm(external, { recursive: true, force: true }); }
 	});
 	it('serves canonical shared UI resources', async () => {
-		for (const path of ['/tokens.css', '/dj-sets-ui.css', '/dj-sets-ui.js']) expect((await fetch(base + path)).status).toBe(200);
+		for (const path of ['/tokens.css', '/dj-sets-ui.css', '/dj-sets-ui.js', '/dj-sets-runtime.mjs']) expect((await fetch(base + path)).status).toBe(200);
 	});
 	it('surfaces baked station cuts and refuses render before creating any job', async () => {
 		const bumperPath = join(out, 'snowball.mp4');
@@ -119,7 +135,7 @@ describe('DJ Sets editor isolated HTTP boundary', () => {
 		await rename(join(out, 'next.json'), join(out, 'catalog-v2.json'));
 		const state = await (await fetch(base + '/api/state')).json();
 		expect((await json('/api/state', { ...state, comps: [{
-			...state.comps[0], items: [{ id: 'snowball', kind: 'bumper' }, { id: 'clip-1', kind: 'clip' }]
+			...state.comps[0], targetMinutes: 30, items: [{ id: 'snowball', kind: 'bumper' }, { id: 'clip-1', kind: 'clip' }]
 		}] })).status).toBe(200);
 		const audited = await (await fetch(base + '/api/programming-audit')).json();
 		expect(audited.issues).toEqual(expect.arrayContaining([

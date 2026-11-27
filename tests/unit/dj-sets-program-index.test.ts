@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { describe, expect, it } from 'vitest';
 import { compileProgram, type Program, type ProgrammingInputs } from '../../scripts/dj-sets-program.mts';
+import { formatRuntime, parseRuntimeMinutes, targetFramesForMinutes } from '../../scripts/dj-sets-runtime.mjs';
 import { getProgrammingIndex, prepareProgrammingInputs } from '../../scripts/dj-sets-data-cache.mjs';
 import { CompilationFitError, planCompilationFit } from '../../src/lib/dj-mix/compilation-fit.ts';
 
@@ -16,6 +17,21 @@ function inputs(): ProgrammingInputs {
 		metadata: null
 	};
 }
+
+describe('DJ Sets Operator-selected runtime', () => {
+	it.each([
+		['9:12.8', 16584, '9:12.8'],
+		['1:31:17.033', 164311, '91:17.033'],
+		['45', 81000, '45:00'],
+		['0:00.033', 1, '0:00.033']
+	])('round-trips %s to the production frame clock', (value, frames, display) => {
+		expect(targetFramesForMinutes(parseRuntimeMinutes(value))).toBe(frames);
+		expect(formatRuntime(frames / 30)).toBe(display);
+	});
+	it.each(['0', '-12:15', '1:60', '2:1:03', '1e309', '0:00.001'])('rejects invalid runtime %s', (value) => {
+		expect(parseRuntimeMinutes(value)).toBeNull();
+	});
+});
 
 describe('immutable DJ Sets programming input generations', () => {
 	it('preserves the complete plan and digest while sharing one index across previews', () => {

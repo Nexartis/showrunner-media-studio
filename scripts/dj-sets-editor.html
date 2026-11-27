@@ -120,7 +120,8 @@
 				flex-wrap: wrap;
 			}
 			.comp .target {
-				width: 6ch;
+				width: 11ch;
+				font-variant-numeric: tabular-nums;
 				margin: 0;
 				padding: 4px 8px;
 				font-size: 12px;
@@ -727,7 +728,9 @@
 		</aside>
 
 		<script src="/dj-sets-ui.js"></script>
-		<script>
+		<script type="module">
+			import { DJ_SETS_FPS, formatRuntime, parseRuntimeMinutes, targetFramesForMinutes } from '/dj-sets-runtime.mjs';
+
 			const { readMeta, needsReview, safetyTone, searchText, debounce, storage, keyboardActivate, PAGE_SIZE, pager, openDialog, closeDialog } = window.DjSetsUI;
 			const requestedComp = new URLSearchParams(location.search).get('comp');
 			let state = null;
@@ -932,7 +935,7 @@
 				const root = document.getElementById('comps');
 				root.replaceChildren();
 				for (const comp of state.comps) {
-					const targetSeconds = (comp.targetMinutes || 30) * 60;
+					const targetSeconds = targetFramesForMinutes(comp.targetMinutes) / DJ_SETS_FPS;
 					const used = usedSeconds(comp);
 					const over = used > targetSeconds;
 					const clipCount = comp.items.filter((entry) => entry.kind === 'clip').length;
@@ -1017,13 +1020,17 @@
 					});
 					const target = el('input', {
 						class: 'target',
-						type: 'number',
-						min: '30',
-						step: '30',
-						value: comp.targetMinutes,
-						title: 'Show length in 30-minute increments',
-						'aria-label': `${comp.name} target length in minutes`,
-						onchange: (event) => setTarget(comp.id, event.target)
+						type: 'text',
+						value: formatRuntime(targetSeconds),
+						title: 'Runtime in minutes and seconds, such as 9:12.8',
+						'aria-label': `${comp.name} target runtime`,
+						onchange: (event) => setTarget(comp.id, event.target),
+						onkeydown: (event) => {
+							if (event.key === 'Enter') {
+								event.stopPropagation();
+								event.target.blur();
+							}
+						}
 					});
 					const info = programById.get(comp.id);
 					const planning = planRequests.has(comp.id);
@@ -1037,9 +1044,9 @@
 						planning ? 'Calculating timeline…' :
 							isOver ? `OVER by ${fmt(overflowFrames > 0 ? overflowFrames / 30 : used - targetSeconds)} · move an item out` :
 							refusal ? refusal.message :
-							plan ? `fits ${fmt(plan.targetFrames / plan.fps)}${fill ? ` · intermission ${fmt(fill.durationSeconds)} to review` : ''}` :
+							plan ? `fits ${formatRuntime(plan.targetFrames / plan.fps)}${fill ? ` · intermission ${fmt(fill.durationSeconds)} to review` : ''}` :
 							'Timeline unavailable');
-					head.append(top, el('div', { class: 'head-bottom' }, titleInput, el('label', {}, target, ' min'), meta));
+					head.append(top, el('div', { class: 'head-bottom' }, titleInput, el('label', {}, 'Runtime ', target), meta));
 					head.addEventListener('dragover', (event) => event.preventDefault());
 					head.addEventListener('drop', (event) => dropAt(event, comp.id, comp.items.length));
 					card.append(head);
@@ -1289,14 +1296,17 @@
 			function setTarget(compId, input) {
 				const comp = compById(compId);
 				if (!comp) return;
-				const minutes = input.valueAsNumber;
-				if (!input.validity.valid || !Number.isSafeInteger(minutes * 60 * 30)) {
-					status('Show length must be in 30-minute increments.', 'bad');
-					input.value = comp.targetMinutes;
+				const minutes = parseRuntimeMinutes(input.value);
+				if (minutes === null) {
+					status('Enter a positive runtime, such as 9:12.8.', 'bad');
+					input.value = formatRuntime(comp.targetMinutes * 60);
 					return;
 				}
-				comp.targetMinutes = minutes;
-				markDirty(compId);
+				input.value = formatRuntime(minutes * 60);
+				if (minutes !== comp.targetMinutes) {
+					comp.targetMinutes = minutes;
+					markDirty(compId);
+				}
 			}
 
 			async function rotateBumpers(comp, button) {
@@ -2046,7 +2056,7 @@
 						submitLabel();
 					});
 					const detail = info
-						? `${plural(comp.clipIds.length, 'clip')} · ${plural(comp.items.filter(({ kind }) => kind === 'bumper').length, 'bumper')} · ${fmt(info.targetSeconds)} target · ${
+						? `${plural(comp.clipIds.length, 'clip')} · ${plural(comp.items.filter(({ kind }) => kind === 'bumper').length, 'bumper')} · ${formatRuntime(info.targetSeconds)} target · ${
 								info.rendered
 									? info.exact === true
 										? 'rendered · exact'
@@ -2176,7 +2186,7 @@
 								{ class: `sub${over ? ' bad' : ' good'}` },
 								over
 									? `OVER by ${fmt((info?.usedSeconds || 0) - (info?.targetSeconds || 0))} — the planner refuses; move an item out`
-									: `fits ${fmt(info?.usedSeconds)} of ${fmt(info?.targetSeconds)} → exact ${fmt(info?.targetSeconds)} · fill ${fmt(info?.fillSeconds)} · ${measured}`
+									: `fits ${fmt(info?.usedSeconds)} of ${formatRuntime(info?.targetSeconds)} → exact ${formatRuntime(info?.targetSeconds)} · fill ${fmt(info?.fillSeconds)} · ${measured}`
 							)
 						)
 					);

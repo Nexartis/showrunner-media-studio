@@ -296,7 +296,7 @@ async function main() {
 		comps.push({
 			id: name,
 			name: plan.title ?? name.replace('comp-', 'Compilation '),
-			targetMinutes: Math.round((plan.targetFrames ?? 54_000) / ((plan.fps ?? 30) * 60)),
+			targetMinutes: (plan.targetFrames ?? 54_000) / ((plan.fps ?? 30) * 60),
 			clipIds: plan.segments
 				.filter((segment) => segment.kind === 'clip')
 				.map((segment) => segment.id)

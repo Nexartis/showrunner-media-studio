@@ -490,7 +490,9 @@
 		</main>
 
 		<script src="/dj-sets-ui.js"></script>
-		<script>
+		<script type="module">
+			import { formatRuntime } from '/dj-sets-runtime.mjs';
+
 			const { readMeta, needsReview, safetyTone, searchText, debounce, storage, keyboardActivate, PAGE_SIZE, pager, openDialog, closeDialog } = window.DjSetsUI;
 			const params = new URLSearchParams(location.search);
 			const stored = (() => {
@@ -1121,7 +1123,7 @@
 						? el('span', { class: `chip ${info.matchesRender ? 'good' : 'warn'}` },
 							info.matchesRender ? 'Matches current order' : 'Earlier order')
 						: null,
-					plan ? el('span', { class: 'chip' }, `${plan.targetFrames / plan.fps / 60} min target`) : null,
+					plan ? el('span', { class: 'chip' }, `${formatRuntime(plan.targetFrames / plan.fps)} target`) : null,
 					sourceMode === 'rendered' && info?.exact && plan
 						? el('span', { class: 'chip good' }, 'Frame exact') : null
 				].filter(Boolean));
@@ -1134,7 +1136,7 @@
 				if (!track) {
 					document.getElementById('nowTitle').textContent = comp?.name || 'Compilation';
 					document.getElementById('nowSub').textContent =
-						`${comp?.targetMinutes || 30}:00 ${sourceMode === 'playlist' ? 'current order preview' : 'rendered draft'}`;
+						`${formatRuntime(info?.targetSeconds ?? comp?.targetMinutes * 60)} ${sourceMode === 'playlist' ? 'current order preview' : 'rendered draft'}`;
 					return;
 				}
 				if (sourceMode === 'playlist' && track.pinned && track.premiereClipId) {
