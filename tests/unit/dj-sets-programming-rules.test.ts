@@ -111,7 +111,7 @@ describe('operator programming audit', () => {
 		state.provenance.intro = { sha256: 'f'.repeat(64), frameCount: 450, sourceCuts: [] };
 		expect(auditProgramming([plan('comp-02', 'intro', 'bumper', 450)], state).ok).toBe(false);
 	});
-	it('audits a saved draft without inventing a programme clock when its fit is invalid', () => {
+	it('accepts intentional reuse of one bumper and preserves each position in a saved draft', () => {
 		const state = inputs();
 		const audit = auditProgramming([{ compId: 'comp-02', plan: null, draft: {
 			id: 'comp-02', name: 'Winter', targetMinutes: 60, clipIds: ['music'], items: [
@@ -119,6 +119,8 @@ describe('operator programming audit', () => {
 			]
 		} }], state);
 		expect(audit.assets.map(({ startFrame }) => startFrame)).toEqual([null, null, null]);
-		expect(audit.issues[0]).toMatchObject({ code: 'programming_source_repeated', compIds: ['comp-02'] });
+		expect(audit.ok).toBe(true);
+		expect(audit.assets.map(({ id }) => id)).toEqual(['snow', 'music', 'snow']);
+		expect(auditProgramming([plan('comp-01', 'snow', 'bumper', 360), plan('comp-02', 'snow', 'bumper', 360)], state).ok).toBe(true);
 	});
 });

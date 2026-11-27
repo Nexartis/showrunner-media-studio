@@ -123,7 +123,8 @@ export function auditProgramming(plans: readonly ProgrammingPlan[], sources: Pro
 				if (shaPattern.test(original?.sha256 ?? '')) keys.add('sha:' + original?.sha256);
 			}
 			if (segment.kind === 'clip' && media.contentDid) keys.add('content:' + media.contentDid);
-			const previousLocations = [...keys].map((key) => seen.get(key)).filter((value): value is ProgrammingLocation => Boolean(value));
+			const previousLocations = [...keys].map((key) => seen.get(key)).filter((value): value is ProgrammingLocation =>
+				value !== undefined && !(segment.kind === 'bumper' && value.id === segment.id));
 			const previous = previousLocations[0];
 			if (previous) {
 				issues.push({ ...location, compIds: [...new Set([compId, ...previousLocations.map((location) => location.compId)])], code: 'programming_source_repeated', previous,

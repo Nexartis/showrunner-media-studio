@@ -164,6 +164,10 @@ describe('DJ Sets editor isolated HTTP boundary', () => {
 		const refused = await post({ comps: ['comp-01'], revision: plan.revision, expectedDigests: { 'comp-01': plan.comps[0].plan.digest } });
 		expect(refused.status).toBe(409);
 		expect(await refused.json()).toMatchObject({ error: 'programming_audit_failed' });
-		expect((await fetch(base + '/api/operator-actions').then((r) => r.json())).actions).toHaveLength(7);
+		const { actions } = await fetch(base + '/api/operator-actions').then((r) => r.json());
+		expect(actions).toEqual(expect.arrayContaining([
+			expect.objectContaining({ name: 'dj_sets_bumper_options' }),
+			expect.objectContaining({ name: 'dj_sets_replace_bumper' })
+		]));
 	});
 });

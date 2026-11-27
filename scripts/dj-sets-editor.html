@@ -169,6 +169,12 @@
 				text-align: right;
 				font-size: 12px;
 			}
+			.track .bumper-picker {
+				flex: none;
+				width: 7.4ch;
+				padding: 3px;
+				font-size: 11px;
+			}
 			.track .title {
 				flex: 1;
 				min-width: 0;
@@ -715,7 +721,7 @@
 
 		<script src="/dj-sets-ui.js"></script>
 		<script type="module">
-			import { formatRuntime } from '/dj-sets-runtime.mjs';
+			import { formatRuntime, playlistBumperChoices, replacePlaylistBumper } from '/dj-sets-runtime.mjs';
 
 			const { readMeta, needsReview, safetyTone, searchText, debounce, storage, keyboardActivate, PAGE_SIZE, pager, openDialog, closeDialog } = window.DjSetsUI;
 			const requestedComp = new URLSearchParams(location.search).get('comp');
@@ -910,6 +916,7 @@
 				document.getElementById('jumpComp').value = activeComp || '';
 				if (activeComp) { const url = new URL(location.href); url.searchParams.set('comp', activeComp); history.replaceState(null, '', url); }
 				const root = document.getElementById('comps');
+				const focused = document.activeElement?.dataset.bumperPicker;
 				root.replaceChildren();
 				for (const comp of state.comps) {
 					const clipCount = comp.items.filter((entry) => entry.kind === 'clip').length;
@@ -1020,6 +1027,7 @@
 						list.classList.remove('over');
 						dropAt(event, comp.id, comp.items.length);
 					});
+					const bumperChoices = playlistBumperChoices(catalog, comp);
 					if (plan) {
 						let editableIndex = 0;
 						const sequence = plan.segments.filter((segment) => segment.kind !== 'pause');
@@ -1028,18 +1036,51 @@
 								list.append(fixedRow(segment, plan.fps, comp, plan, sequence[position + 1]));
 							} else {
 								const index = editableIndex++;
-								list.append(trackRow(comp, segment, index, segment.startFrame / plan.fps, true));
+								list.append(trackRow(comp, segment, index, segment.startFrame / plan.fps, true, bumperChoices));
 							}
 						}
 					} else {
-						comp.items.forEach((entry, index) => list.append(trackRow(comp, entry, index, null, false)));
+						comp.items.forEach((entry, index) => list.append(trackRow(comp, entry, index, null, false, bumperChoices)));
 					}
 					card.append(list);
 					root.append(card);
 				}
+				if (focused) root.querySelector(`[data-bumper-picker="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 			}
 
-			function trackRow(comp, entry, index, startSeconds, exactStart) {
+			function bumperPicker(comp, item, index, choices) {
+				const alternatives = choices.filter(({ id }) => id !== item.id);
+				const populate = ({ currentTarget: select }) => {
+					if (select.options.length > 1) return;
+					select.append(...alternatives.map((choice) =>
+						el('option', { value: choice.id }, `${choice.name} · ${fmt(choice.durationSeconds)}`)));
+				};
+				return el('select', {
+					class: 'bumper-picker', 'data-bumper-picker': `${comp.id}:${index}`,
+					'aria-label': `Replace bumper: ${item.name}`,
+					title: 'Replace the bumper in this slot',
+					disabled: !alternatives.length,
+					onfocus: populate, onpointerdown: populate,
+					onchange: (event) => {
+						try {
+							const next = replacePlaylistBumper(comp.items, choices, {
+								index, currentBumperId: item.id, replacementId: event.target.value
+							});
+							if (next === comp.items) return;
+							comp.items = next;
+							markDirty(comp.id);
+							render();
+							renderCatalog();
+							status('Bumper changed · Save order to apply');
+						} catch {
+							event.target.value = item.id;
+							status('Bumper selection is no longer available. Choose again.', 'bad');
+						}
+					}
+				}, el('option', { value: item.id, selected: true }, 'Bumper'));
+			}
+
+			function trackRow(comp, entry, index, startSeconds, exactStart, bumperChoices) {
 				const id = entry.id;
 				const item = itemById(id);
 				const meta = effective(item);
@@ -1136,7 +1177,8 @@
 						title: `Safety: ${meta?.safetyStatus || 'unknown'}`
 					}),
 					title,
-					el('span', { class: `chip${entry.kind === 'bumper' ? ' warn' : ''}` }, entry.kind),
+					entry.kind === 'bumper' && item ? bumperPicker(comp, item, index, bumperChoices) :
+						el('span', { class: 'chip' }, entry.kind),
 					flag,
 					el(
 						'span',
@@ -1289,7 +1331,7 @@
 						status('This video is already in the lineup. Drag it from its current show to move it.', 'bad');
 						return;
 					}
-					const existing = to.items.findIndex((item) => item.id === entry.id);
+					const existing = entry.kind === 'clip' ? to.items.findIndex((item) => item.id === entry.id) : -1;
 					if (existing >= 0) to.items.splice(existing, 1);
 					to.items.splice(clamp(index), 0, { id: entry.id, kind: entry.kind });
 					syncClipIds(to);
@@ -1345,7 +1387,7 @@
 				const query = filters.q.toLowerCase();
 				const root = document.getElementById('catalog');
 				const comp = activeComp ? compById(activeComp) : null;
-				const inComp = new Set(comp ? comp.items.map((entry) => entry.id) : []);
+				const inComp = new Set(comp?.clipIds ?? []);
 				const placedElsewhere = new Set(state.comps.filter((show) => show.id !== activeComp).flatMap((show) => show.clipIds));
 				root.replaceChildren();
 				let shown = 0;
@@ -1887,7 +1929,7 @@
 					openModal({
 						title: 'Programming audit',
 						body: [
-							el('p', { class: 'hint' }, `Saved revision ${report.revision}. Each station cue must be a standalone spot. Resolve repeated sources and hidden cuts before rendering.`),
+							el('p', { class: 'hint' }, `Saved revision ${report.revision}. Each station cue must be a standalone spot. Resolve unintended source overlap and hidden cuts before rendering.`),
 							rows.length ? el('ul', { 'aria-label': 'Programming findings' }, ...rows) : el('p', {}, 'No programming blocks were found.'),
 							el('p', {}, el('a', { href: '/api/programming-audit', target: '_blank', rel: 'noopener' }, 'Source cuts and exact audit data'),
 								' · ', el('a', { href: '/api/operator-actions', target: '_blank', rel: 'noopener' }, 'Agent action catalog'))

@@ -25,12 +25,12 @@ can remain in saved data as metadata. Compilation runtime comes from the order.
   stitch several spots into one file or append a few seconds of another promo
   to make a cue fit. Keep music and station audio separate. Use the programmed
   fades to black and silence between sources. Never crossfade the two sources.
-- Do not repeat footage within a show or across the same broadcast lineup.
-  Compare the original source hashes for derivatives and the content DIDs for
-  music as well as the catalog filenames. Different cuts of one spot still
-  reuse its footage. If a premiere needs an ident, place a distinct approved
-  ident immediately before the correct video. Resolve collisions in the saved
-  lineup before rendering. The rotation action proposes an order for review.
+- The Operator can reuse the same bumper wherever it fits. In the editor,
+  choose a replacement from that row’s **Bumper** menu, or drag the row and use
+  its move buttons to change position. The menu changes just that slot.
+  Programming audit still checks music reuse and overlapping source material
+  in separately cut assets. A premiere ident belongs immediately before its
+  video. The rotation action proposes an order for review.
 - Use a short opening and a deliberate sign-off. Choose an interlude at a
   programme break for narrative or station context. If an authorized source
   trim is needed, record its original source hash, exact start, output frames,
