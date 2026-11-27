@@ -142,6 +142,13 @@ export const POST: RequestHandler = async (event) => {
 			sourceRevision: record
 		});
 		const imports = createDjMixImportService({ ...context, artifactRoot, sourceRoots: roots });
+		// Full exports render as resumable segments; a bounded proof renders in
+		// one pass because it is shorter than the chunk window.
+		const chunkSecondsRaw = Number(
+			(runtime as unknown as Record<string, string | undefined>).MEDIA_STUDIO_RENDER_CHUNK_SECONDS
+		);
+		const chunkSeconds =
+			Number.isFinite(chunkSecondsRaw) && chunkSecondsRaw > 0 ? chunkSecondsRaw : 300;
 		const artifact = await renderNativeDjMix(plan, {
 			readProvenance: imports.getProvenance,
 			artifactRoot,
@@ -155,8 +162,9 @@ export const POST: RequestHandler = async (event) => {
 					? runtime.MEDIA_STUDIO_FFPROBE_PATH
 					: undefined,
 			fontFile: resolve(process.cwd(), 'static/fonts/inter-700-normal.ttf'),
-			timeoutMs: 3_600_000,
-			durationLimitSeconds
+			timeoutMs: 21_600_000,
+			durationLimitSeconds,
+			...(durationLimitSeconds === undefined ? { chunkSeconds } : {})
 		});
 		if (
 			!isWithin(artifactRoot, artifact.outputPath) ||

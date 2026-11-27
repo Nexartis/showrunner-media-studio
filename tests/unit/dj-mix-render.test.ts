@@ -384,6 +384,33 @@ describe.skipIf(!ffmpegAvailable || !ffprobeAvailable)('renderNativeDjMix', () =
 		}
 	}, 60000);
 
+	it('renders long-form output as resumable chunks with identity cleaned on success', async () => {
+		const plan = compileDjMixRenderPlan(makeDraft(), { mixId: 'chunked-resume' });
+		const root = join(fixtureRoot, 'chunked-render');
+		const artifact = await renderNativeDjMix(plan, {
+			artifactRoot: root,
+			sourceRoots: [sourceRoot],
+			fontFile,
+			chunkSeconds: 1,
+			timeoutMs: 120000
+		});
+		expect(existsSync(artifact.outputPath)).toBe(true);
+		const measured = Number(
+			spawnSync('ffprobe', [
+				'-v',
+				'error',
+				'-show_entries',
+				'format=duration',
+				'-of',
+				'default=nw=1:nk=1',
+				artifact.outputPath
+			]).stdout.toString().trim()
+		);
+		expect(measured).toBeGreaterThan(1.5);
+		const chunks = readdirSync(join(root, 'dj-mixes'));
+		expect(chunks.some((name) => name.includes('.render-chunks-'))).toBe(false);
+	}, 120000);
+
 	it('refuses a film whose audio stream ends before the declared recording clock', async () => {
 		const draft = makeDraft();
 		draft.audio.sources = draft.audio.sources.map((source, i) => ({

@@ -121,6 +121,15 @@ it('honors explicit FFmpeg and FFprobe configuration on the local HTTP render la
 	expect(Object.keys(body.sidecars)).toHaveLength(6);
 	expect(readFileSync(body.sidecars['tracklist.json'], 'utf8')).toContain('Route fixture');
 });
+it('chunks a full export and keeps a bounded proof single-pass', async () => {
+	expect((await POST(event())).status).toBe(200);
+	expect(vi.mocked(renderNativeDjMix).mock.calls.at(-1)?.[1]).toMatchObject({
+		chunkSeconds: 300,
+		timeoutMs: 21_600_000
+	});
+	expect((await POST(event({}, { durationLimitSeconds: 2 }))).status).toBe(200);
+	expect(vi.mocked(renderNativeDjMix).mock.calls.at(-1)?.[1]?.chunkSeconds).toBeUndefined();
+});
 it('retains native default binary resolution when no override is configured', async () => {
 	expect((await POST(event())).status).toBe(200);
 	const options = vi.mocked(renderNativeDjMix).mock.calls[0][1];

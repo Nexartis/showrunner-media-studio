@@ -20,6 +20,12 @@ import { compileOverlayStages } from '../src/lib/server/quality/native-finishing
 import type { DjMixRenderPlan } from '../src/lib/dj-mix/render-plan.ts';
 import { transitionTiming } from '../src/lib/dj-mix/transition-timing.ts';
 import { renderDjMixEncodedAssembly } from './dj-mix-encoded-assembly.ts';
+import {
+	chunkSegmentArgs,
+	discardChunkState,
+	finalizeChunkedRender,
+	prepareChunkedRender
+} from './dj-mix-render-chunks.ts';
 import { audioEncoderArgs, buildAudioBus } from './filter-graph.ts';
 import {
 	djMixProductionSchema,
@@ -47,6 +53,8 @@ export interface NativeDjMixRenderOptions {
 	fontFile?: string;
 	timeoutMs?: number;
 	durationLimitSeconds?: number;
+	/** Split the encode into resumable segments of this many seconds. */
+	chunkSeconds?: number;
 	readProvenance?: (
 		id: string
 	) => Promise<{ ref: AssetProvenanceRef; record: AssetProvenanceRecord }>;
@@ -443,7 +451,9 @@ export async function renderNativeDjMix(
 		);
 	const artifactRoot = resolve(options.artifactRoot);
 	const ffmpegPath = options.ffmpegPath ?? 'ffmpeg';
-	const timeoutMs = options.timeoutMs ?? 3_600_000;
+	// Long-form renders are not capped at one hour; a per-run watchdog still
+	// protects against a hung ffmpeg.
+	const timeoutMs = options.timeoutMs ?? 21_600_000;
 	const duration = renderedDuration(plan, options.durationLimitSeconds);
 	const production = plan.production ? djMixProductionSchema.parse(plan.production) : undefined;
 	if (
@@ -760,6 +770,18 @@ export async function renderNativeDjMix(
 
 	const work = `${destination}.work-${process.pid}-${randomUUID()}`;
 	mkdirSync(work, { recursive: true, mode: 0o700 });
+	const chunkSeconds = options.chunkSeconds;
+	const chunkPrep =
+		chunkSeconds !== undefined && chunkSeconds > 0 && duration > chunkSeconds
+			? await prepareChunkedRender({
+					artifactRoot,
+					renderId,
+					durationSeconds: duration,
+					fps: plan.video.fps,
+					chunkSeconds,
+					ffprobePath: options.ffprobePath ?? 'ffprobe'
+				})
+			: null;
 	try {
 		const filters: string[] = [];
 
@@ -1014,10 +1036,11 @@ export async function renderNativeDjMix(
 		const useHardware =
 			plan.output.encoder === 'mac-hardware-h264' && process.platform === 'darwin';
 		const videoCodecArgs = useHardware
-			? ['-c:v', 'h264_videotoolbox', '-b:v', plan.output.videoBitrate, '-threads', '1']
-			: ['-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-threads', '1'];
+			? ['-c:v', 'h264_videotoolbox', '-b:v', plan.output.videoBitrate, '-threads', '0']
+			: ['-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-threads', '0'];
 
-		const workOutput = join(work, 'output.mp4');
+		const fullOutput = join(work, 'output.mp4');
+		let workOutput = fullOutput;
 		const filterScriptPath = join(work, 'filters.txt');
 		writeFileSync(filterScriptPath, filters.join(';'), {
 			encoding: 'utf8',
@@ -1029,10 +1052,14 @@ export async function renderNativeDjMix(
 			'-map',
 			'[vdelivery]',
 			'-map',
-			`[${audioLabel}]`,
-			'-t',
-			formatSeconds(duration)
+			`[${audioLabel}]`
 		);
+		if (chunkPrep && (chunkPrep.resumeSeconds > 0 || chunkPrep.remainingSeconds < duration)) {
+			if (chunkPrep.resumeSeconds > 0) args.push('-ss', formatSeconds(chunkPrep.resumeSeconds));
+			args.push('-t', formatSeconds(chunkPrep.remainingSeconds));
+		} else {
+			args.push('-t', formatSeconds(duration));
+		}
 		// Only the compiled programme owns chapters; source files may carry unrelated ones.
 		args.push('-map_metadata', '-1', '-map_chapters', String(chapterInputIndex ?? -1));
 		args.push(
@@ -1054,12 +1081,28 @@ export async function renderNativeDjMix(
 			'-b:a',
 			'192k',
 			'-movflags',
-			'+faststart+write_colr',
-			'-y',
-			workOutput
+			chunkPrep ? '+write_colr' : '+faststart+write_colr'
 		);
+		if (chunkPrep && chunkSeconds !== undefined) {
+			const gop = Math.max(1, Math.round(chunkSeconds * plan.video.fps));
+			args.push('-y', '-g', String(gop));
+			if (!useHardware) args.push('-keyint_min', String(gop), '-sc_threshold', '0');
+			args.push(...chunkSegmentArgs(chunkPrep, chunkSeconds));
+		} else {
+			args.push('-y', fullOutput);
+		}
 
-		await runFfmpeg(ffmpegPath, args, timeoutMs);
+		if (!chunkPrep?.complete) await runFfmpeg(ffmpegPath, args, timeoutMs);
+		if (chunkPrep) {
+			await finalizeChunkedRender({
+				dir: chunkPrep.dir,
+				ffmpegPath,
+				ffprobePath: options.ffprobePath ?? 'ffprobe',
+				outputPath: fullOutput,
+				timeoutMs
+			});
+			workOutput = fullOutput;
+		}
 
 		const stats = statSync(workOutput);
 		if (!stats.isFile() || stats.size === 0) {
@@ -1118,6 +1161,7 @@ export async function renderNativeDjMix(
 				);
 			}
 		}
+		if (chunkPrep) discardChunkState(chunkPrep.dir);
 		return await verifyPersistedArtifact(destination, outputPath, plan, provenanceJson);
 	} finally {
 		rmSync(work, { recursive: true, force: true });
