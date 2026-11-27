@@ -4,6 +4,13 @@ import {
 	safetyVerdictSchema,
 	type SafetyVerdict
 } from './contracts.ts';
+import {
+	createLocalVisionScorer,
+	LOCAL_VISION_PROVIDER,
+	SAFETY_ALLOW_DOWNLOAD_ENV,
+	SAFETY_MODEL_DIR_ENV,
+	type LocalVisionOptions
+} from './local-vision.ts';
 
 export interface SafetyClassifier {
 	classify(framePaths: readonly string[]): Promise<SafetyVerdict>;
@@ -94,27 +101,126 @@ export function applyPolicy(
 	return { ...verdict, status };
 }
 
-export const LOCAL_STUB_PROVIDER = 'local-classifier-stub';
+export interface LocalClassifierOptions extends LocalVisionOptions {
+	/** Confidence at or above which a detected sexual category blocks. */
+	blockConfidence?: number;
+	/** Confidence at or above which sexual content is surfaced for review. */
+	reviewConfidence?: number;
+}
 
 /**
- * Deterministic local stub. It NEVER classifies content: every frame set comes
- * back needs_review at confidence 0 so the pipeline cannot ship an unaudited
- * video. A real local model must replace this classifier before curation.
+ * The local-first safety classifier.
+ *
+ * A pinned ONNX vision model runs on this machine; no frame leaves the desk.
+ * The worst frame wins (max NSFW score), so a single explicit frame is never
+ * averaged away. Local coverage is sexual content only: a clear verdict names
+ * `gore_not_modelled_locally` so no caller can mistake local clear for a full
+ * content clearance.
  */
-export function createLocalClassifier(): SafetyClassifier {
+export function createLocalClassifier(options: LocalClassifierOptions = {}): SafetyClassifier {
+	const scoreFrames = createLocalVisionScorer(options);
+	const reviewConfidence = options.reviewConfidence ?? DEFAULT_SAFETY_THRESHOLDS.clearConfidence;
 	return {
 		async classify(framePaths: readonly string[]): Promise<SafetyVerdict> {
 			assertFrames(framePaths);
-			return {
-				status: 'needs_review',
-				confidence: 0,
-				categories: [],
-				provider: LOCAL_STUB_PROVIDER,
-				reasons: ['analysis_local_classifier_stub']
+			const result = await scoreFrames([...framePaths]);
+			const flagged = result.maxNsfwScore >= reviewConfidence;
+			const verdict: SafetyVerdict = {
+				status: flagged ? 'needs_review' : 'clear',
+				confidence: flagged ? result.maxNsfwScore : 1 - result.maxNsfwScore,
+				categories: flagged ? ['sexual'] : [],
+				provider: LOCAL_VISION_PROVIDER,
+				modelVersion: `${result.modelId}@${result.modelRevision}`,
+				reasons: [
+					`local_max_nsfw_score:${result.maxNsfwScore.toFixed(4)}`,
+					...(flagged ? [] : ['gore_not_modelled_locally'])
+				]
 			};
+			return applyPolicy(
+				verdict,
+				options.blockConfidence === undefined
+					? {}
+					: { blockConfidence: options.blockConfidence }
+			);
 		}
 	};
 }
+
+export const LOCAL_CLASSIFIER_DOWN_CODES = new Set([
+	'analysis_classifier_unavailable',
+	'analysis_classifier_inference_failed'
+]);
+
+/**
+ * Local-first, hosted-fallback composition. The fallback is consulted ONLY
+ * when the local model itself is unavailable; a malformed verdict or a policy
+ * error is never retried elsewhere (that would hide a real defect).
+ */
+export function createFallbackClassifier(
+	local: SafetyClassifier,
+	hosted: SafetyClassifier | null
+): SafetyClassifier {
+	return {
+		classify: async (framePaths) => {
+			try {
+				return await local.classify(framePaths);
+			} catch (error) {
+				if (!hosted || !isLocalClassifierDown(error)) throw error;
+				return hosted.classify(framePaths);
+			}
+		}
+	};
+}
+
+function isLocalClassifierDown(error: unknown): boolean {
+	const code = (error as { code?: unknown } | null)?.code;
+	return typeof code === 'string' && LOCAL_CLASSIFIER_DOWN_CODES.has(code);
+}
+
+export const SAFETY_PROVIDER_ENV = 'MEDIA_STUDIO_SAFETY_PROVIDER';
+export const SAFETY_ENDPOINT_ENV = 'MEDIA_STUDIO_SAFETY_ENDPOINT';
+
+/**
+ * Resolve the classifier from runtime env. `off` returns `null` (no analysis,
+ * loud at the call site); the default is local-first with a hosted fallback
+ * when an endpoint is configured.
+ */
+export function createSafetyClassifierFromEnv(
+	env: Readonly<Record<string, string | undefined>>,
+	options: { local?: LocalClassifierOptions; hostedFetch?: HostedFetch } = {}
+): SafetyClassifier | null {
+	const provider = (env[SAFETY_PROVIDER_ENV] ?? 'local').trim().toLowerCase();
+	if (provider === 'off' || provider === 'none') return null;
+	const modelDir = env[SAFETY_MODEL_DIR_ENV];
+	const allowDownload =
+		env[SAFETY_ALLOW_DOWNLOAD_ENV] === '1' || env[SAFETY_ALLOW_DOWNLOAD_ENV] === 'true';
+	const local = createLocalClassifier({
+		...options.local,
+		...(modelDir && modelDir.trim() ? { modelDir } : {}),
+		allowDownload
+	});
+	const hostedEndpoint = env[SAFETY_ENDPOINT_ENV];
+	const hostedConfigured =
+		typeof hostedEndpoint === 'string' && hostedEndpoint.trim().length > 0;
+	const hosted =
+		provider === 'hosted'
+			? createHostedFallback({
+					fetchFn: options.hostedFetch ?? defaultHostedFetch,
+					endpointEnv: { env, key: SAFETY_ENDPOINT_ENV }
+				})
+			: hostedConfigured
+				? createHostedFallback({
+						fetchFn: options.hostedFetch ?? defaultHostedFetch,
+						endpointEnv: { env, key: SAFETY_ENDPOINT_ENV }
+					})
+				: null;
+	return createFallbackClassifier(local, hosted);
+}
+
+const defaultHostedFetch: HostedFetch = async (url, init) => {
+	if (typeof globalThis.fetch !== 'function') throw new Error('analysis_hosted_failed');
+	return globalThis.fetch(url, init);
+};
 
 export interface HostedFetchResponse {
 	ok: boolean;

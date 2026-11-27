@@ -10,8 +10,12 @@ import {
 	createFileSha256Hasher,
 	createFfprobeProbe,
 	resolveCurationRoots,
-	scanCurationInventory
+	scanCurationInventory,
+	type CurationAnalysis
 } from '$lib/curation/inventory';
+import { createSafetyClassifierFromEnv } from '$lib/server/analysis/safety';
+import { readOrAnalyzeClip } from '$lib/server/analysis/pipeline';
+import { resolveMediaRoots } from '$lib/server/media-boundary';
 import {
 	CurationSequenceError,
 	createCurationSequenceStore,
@@ -88,10 +92,31 @@ export const GET: RequestHandler = async (event) => {
 	try {
 		const runtime = runtimeEnv(event);
 		const roots = resolveCurationRoots(runtime);
+		const { artifactRoot } = resolveMediaRoots(runtime);
+		const safetyEnv: Record<string, string | undefined> = {};
+		for (const [key, value] of Object.entries(runtime)) {
+			if (typeof value === 'string') safetyEnv[key] = value;
+		}
+		const classifier = createSafetyClassifierFromEnv(safetyEnv);
+		// Analysis runs after the content digest is known, so a verdict belongs
+		// to the bytes. A failed pass is a loud per-item warning, never `clear`.
+		const analysis: CurationAnalysis | undefined = classifier
+			? async ({ path, sha256 }) => {
+					if (!sha256) throw new Error('curation_analysis_sha_missing');
+					const { record } = await readOrAnalyzeClip({
+						path,
+						sha256,
+						classifier,
+						artifactRoot
+					});
+					return { safety: record.safety.status };
+				}
+			: undefined;
 		const inventory = await scanCurationInventory({
 			roots,
 			probe: createFfprobeProbe(),
-			hash: createFileSha256Hasher()
+			hash: createFileSha256Hasher(),
+			...(analysis ? { analysis } : {})
 		});
 		const result = filterAndSort(inventory.items, query);
 		return json({

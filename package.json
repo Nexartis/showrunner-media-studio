@@ -80,6 +80,7 @@
 	},
 	"dependencies": {
 		"@cloudflare/containers": "0.3.7",
+		"@huggingface/transformers": "4.3.2",
 		"@modelcontextprotocol/sdk": "1.32.0",
 		"@nexartis/agent-events": "1.1.0",
 		"@nexartis/authority-contracts": "1.0.0",
@@ -161,7 +162,8 @@
 			"better-sqlite3",
 			"esbuild",
 			"sharp",
-			"workerd"
+			"workerd",
+			"onnxruntime-node"
 		]
 	},
 	"license": "SEE LICENSE IN LICENSE"

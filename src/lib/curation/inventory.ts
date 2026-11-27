@@ -49,6 +49,7 @@ export type CurationInventoryWarningCode =
 	| 'curation_probe_failed'
 	| 'curation_hash_failed'
 	| 'curation_hash_invalid'
+	| 'curation_analysis_failed'
 	| 'curation_item_invalid'
 	| 'curation_file_limit_reached';
 
@@ -84,6 +85,15 @@ export interface CurationProbeResult {
 }
 
 export type CurationProbe = (filePath: string) => Promise<CurationProbeResult>;
+
+export interface CurationAnalysisResult {
+	safety?: CurationSafety;
+}
+/** Runs after the content digest is known, so verdicts are keyed by bytes. */
+export type CurationAnalysis = (input: {
+	path: string;
+	sha256?: string;
+}) => Promise<CurationAnalysisResult | undefined>;
 export type CurationHasher = (filePath: string) => Promise<string>;
 
 export interface CurationDirectoryEntry {
@@ -106,6 +116,7 @@ export interface CurationInventoryOptions {
 	roots: readonly string[];
 	probe: CurationProbe;
 	hash?: CurationHasher;
+	analysis?: CurationAnalysis;
 	extensions?: readonly string[];
 	maxDepth?: number;
 	maxFiles?: number;
@@ -334,6 +345,22 @@ export async function scanCurationInventory(
 			}
 
 			const tags = normalizeTags(probe.tags);
+			let analyzedSafety: CurationSafety | undefined;
+			if (options.analysis) {
+				try {
+					const analysis = await options.analysis({
+						path: fullPath,
+						...(sha256 === undefined ? {} : { sha256 })
+					});
+					if (analysis?.safety) analyzedSafety = analysis.safety;
+				} catch (error) {
+					warnings.push({
+						path: fullPath,
+						code: 'curation_analysis_failed',
+						message: messageOf(error)
+					});
+				}
+			}
 			const label = text(probe.label, 300);
 			const platform = text(probe.platform, 120);
 			const genre = text(probe.genre, 120);
@@ -353,7 +380,7 @@ export async function scanCurationInventory(
 				height: Number.isFinite(probe.height) ? Math.max(0, Math.trunc(probe.height)) : 0,
 				fps: Number.isFinite(probe.fps) ? Math.max(0, probe.fps) : 0,
 				...(sha256 ? { sha256 } : {}),
-				safety: safeSafety(probe.safety),
+				safety: analyzedSafety ?? safeSafety(probe.safety),
 				...(branding ? { branding } : {}),
 				createdAt: isoFromMtime(fileStat.mtimeMs),
 				...(tags.length > 0 ? { tags } : {})

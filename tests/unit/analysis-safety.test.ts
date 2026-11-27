@@ -4,15 +4,24 @@ import type { SafetyVerdict } from '../../src/lib/server/analysis/contracts.ts';
 import {
 	applyPolicy,
 	analyzeSafety,
+	createFallbackClassifier,
 	createHostedFallback,
 	createLocalClassifier,
-	LOCAL_STUB_PROVIDER,
+	createSafetyClassifierFromEnv,
 	type HostedFetch,
 	type HostedFetchResponse,
 	type SafetyClassifier
 } from '../../src/lib/server/analysis/safety.ts';
+import { LOCAL_VISION_MODEL_ID, LOCAL_VISION_PROVIDER } from '../../src/lib/server/analysis/local-vision.ts';
 
 const frames = ['/frames/001.jpg', '/frames/002.jpg'];
+
+function classifierLabels(nsfw: number) {
+	return async () => [
+		{ label: 'normal', score: 1 - nsfw },
+		{ label: 'nsfw', score: nsfw }
+	];
+}
 
 function verdict(overrides: Partial<SafetyVerdict> = {}): SafetyVerdict {
 	return {
@@ -25,24 +34,76 @@ function verdict(overrides: Partial<SafetyVerdict> = {}): SafetyVerdict {
 }
 
 describe('createLocalClassifier', () => {
-	it('is an honest deterministic stub that never claims a model', async () => {
-		const classifier = createLocalClassifier();
-		const first = await classifier.classify(frames);
-		const second = await classifier.classify(frames);
-		expect(first).toEqual(second);
-		expect(first).toEqual({
-			status: 'needs_review',
-			confidence: 0,
-			categories: [],
-			provider: LOCAL_STUB_PROVIDER,
-			reasons: ['analysis_local_classifier_stub']
+	it('blocks high-confidence sexual content from a real local model seam', async () => {
+		const classifier = createLocalClassifier({
+			loadClassifier: async () => classifierLabels(0.97)
 		});
-		expect(first.modelVersion).toBeUndefined();
-		expect(first.status).not.toBe('clear');
+		const result = await classifier.classify(frames);
+		expect(result).toMatchObject({
+			status: 'blocked',
+			categories: ['sexual'],
+			provider: LOCAL_VISION_PROVIDER
+		});
+		expect(result.modelVersion).toContain(LOCAL_VISION_MODEL_ID);
+	});
+
+	it('surfaces mid-confidence sexual content for review, worst frame wins', async () => {
+		let call = 0;
+		const classifier = createLocalClassifier({
+			loadClassifier: async () => async () => {
+				call += 1;
+				const score = call === 1 ? 0.01 : 0.62;
+				return [
+					{ label: 'normal', score: 1 - score },
+					{ label: 'nsfw', score }
+				];
+			}
+		});
+		await expect(classifier.classify(frames)).resolves.toMatchObject({
+			status: 'needs_review',
+			categories: ['sexual']
+		});
+	});
+
+	it('clears a clean clip but names the unmodelled gore axis', async () => {
+		const classifier = createLocalClassifier({
+			loadClassifier: async () => classifierLabels(0.002)
+		});
+		const result = await classifier.classify(frames);
+		expect(result.status).toBe('clear');
+		expect(result.reasons).toContain('local_max_nsfw_score:0.0020');
+		expect(result.reasons).toContain('gore_not_modelled_locally');
 	});
 
 	it('refuses an empty frame set instead of inventing a verdict', async () => {
 		await expect(createLocalClassifier().classify([])).rejects.toThrow('analysis_frames_empty');
+	});
+
+	it('falls back to the hosted provider only when the local model is down', async () => {
+		const down: SafetyClassifier = {
+			classify: async () => {
+				throw Object.assign(new Error('model missing'), { code: 'analysis_classifier_unavailable' });
+			}
+		};
+		const hosted: SafetyClassifier = {
+			classify: async () => verdict({ status: 'clear', confidence: 0.9, provider: 'hosted-x' })
+		};
+		await expect(createFallbackClassifier(down, hosted).classify(frames)).resolves.toMatchObject({
+			provider: 'hosted-x'
+		});
+		const malformed: SafetyClassifier = {
+			classify: async () => {
+				throw new Error('analysis_verdict_invalid');
+			}
+		};
+		await expect(createFallbackClassifier(malformed, hosted).classify(frames)).rejects.toThrow(
+			'analysis_verdict_invalid'
+		);
+	});
+
+	it('resolves the local provider by default and honours an explicit off switch', () => {
+		expect(createSafetyClassifierFromEnv({})).not.toBeNull();
+		expect(createSafetyClassifierFromEnv({ MEDIA_STUDIO_SAFETY_PROVIDER: 'off' })).toBeNull();
 	});
 });
 
