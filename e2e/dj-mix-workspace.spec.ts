@@ -204,7 +204,7 @@ test('opens a saved DJ recording and preserves unsaved edits when station naviga
 	);
 	await page.goto('/?station=dj-mix');
 	const nav = page.getByRole('navigation', { name: 'Showrunner workstation stations' });
-	await expect(nav.getByRole('button', { name: 'DJ Mix', exact: true })).toHaveAttribute(
+	await expect(nav.getByRole('button', { name: 'DJ Sets', exact: true })).toHaveAttribute(
 		'aria-current',
 		'page'
 	);
@@ -227,7 +227,7 @@ test('opens a saved DJ recording and preserves unsaved edits when station naviga
 		}),
 		nav.getByRole('button', { name: 'Home', exact: true }).click()
 	]);
-	await expect(nav.getByRole('button', { name: 'DJ Mix', exact: true })).toHaveAttribute(
+	await expect(nav.getByRole('button', { name: 'DJ Sets', exact: true })).toHaveAttribute(
 		'aria-current',
 		'page'
 	);

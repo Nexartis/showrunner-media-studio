@@ -20,6 +20,10 @@
 		playheadExtent?: number;
 		/** Left inset for a track-header gutter (number = px, string = CSS length). */
 		offsetLeft?: number | string;
+		/** Arrow-key step in seconds (default: one frame). */
+		stepSeconds?: number;
+		/** Shift+Arrow step in seconds (default: 1). */
+		shiftStepSeconds?: number;
 	}
 
 	let {
@@ -31,8 +35,13 @@
 		pixelsPerSecond,
 		label = 'Timeline',
 		playheadExtent = 234,
-		offsetLeft = 0
+		offsetLeft = 0,
+		stepSeconds,
+		shiftStepSeconds
 	}: Props = $props();
+
+	const arrowStep = $derived(stepSeconds ?? 1 / Math.max(1, fps));
+	const shiftStep = $derived(shiftStepSeconds ?? 1);
 
 	let trackEl = $state<HTMLDivElement | null>(null);
 	let dragging = $state(false);
@@ -96,7 +105,7 @@
 
 	function handleKeydown(event: KeyboardEvent): void {
 		if (!onSeek || event.metaKey || event.ctrlKey || event.altKey) return;
-		const step = event.shiftKey ? 1 : 1 / Math.max(1, fps);
+		const step = event.shiftKey ? shiftStep : arrowStep;
 		let next: number | null = null;
 		if (event.key === 'ArrowRight') next = safeTime + step;
 		else if (event.key === 'ArrowLeft') next = safeTime - step;

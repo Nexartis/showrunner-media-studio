@@ -28,4 +28,6 @@
 	label="Timeline scrubber"
 	offsetLeft="var(--compilation-track-header-width, 170px)"
 	playheadExtent={234}
+	stepSeconds={1}
+	shiftStepSeconds={5}
 />

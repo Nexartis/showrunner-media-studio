@@ -121,7 +121,7 @@ test('timeline ruler and clip boundaries share the programme clock', async ({ pa
 	const ruler = page.getByRole('slider', { name: 'Timeline scrubber' });
 	await expect(page.locator('.video-block')).toHaveCount(5);
 	const geometry = await page.locator('.timeline-section').evaluate((section) => {
-		const ruler = section.querySelector('.timeline-ruler')!.getBoundingClientRect();
+		const ruler = section.querySelector('.timeline-ruler-header')!.getBoundingClientRect();
 		const videos = Array.from(section.querySelectorAll('.video-block'));
 		const titles = Array.from(section.querySelectorAll('.title-block'));
 		const transitions = Array.from(section.querySelectorAll('.transition-indicator'));
