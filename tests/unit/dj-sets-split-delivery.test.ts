@@ -26,6 +26,7 @@ import {
 import { createDjMixDraftService } from '../../src/lib/server/dj-mix-drafts.ts';
 import { createLocalSqliteControlPlaneStore } from '../../src/lib/server/local-sqlite/node.ts';
 import { POST as splitSheetPOST } from '../../src/routes/api/local/dj-mix/split-sheet/+server.ts';
+import { POST as submitPOST } from '../../src/routes/api/local/dj-mix/submit/+server.ts';
 import {
 	GET as deliverGET,
 	POST as deliverPOST
@@ -236,6 +237,7 @@ describe('DJ Sets delivery lane', () => {
 				at: '2026-11-26T00:00:00.000Z'
 			})),
 			receipt: vi.fn(),
+			submit: vi.fn(),
 			downloadBatch: vi.fn()
 		};
 		const result = await deliverDjSet({
@@ -278,6 +280,7 @@ describe('DJ Sets delivery lane', () => {
 				at: '2026-11-26T00:00:00.000Z'
 			})),
 			receipt: vi.fn(),
+			submit: vi.fn(),
 			downloadBatch: vi.fn()
 		});
 		const port = makePort();
@@ -412,7 +415,7 @@ describe('DJ Sets finalize routes', () => {
 		expect((await response.json()).error).toBe('dj_sets_delivery_path_refused');
 	});
 
-	it('delivers end to end with a provisioned credential and reports the receipt', async () => {
+	it('delivers and submits with the same fee-bearing split sheet', async () => {
 		const seen: Array<{ url: string; method: string; idempotencyKey: string | null }> = [];
 		vi.stubGlobal(
 			'fetch',
@@ -437,7 +440,8 @@ describe('DJ Sets finalize routes', () => {
 					JSON.stringify({
 						id: 'rcpt-1',
 						kind: 'upload',
-						idempotencyKey: headers.get('idempotency-key') ?? 'k',
+						idempotencyKey:
+							new URL(url).searchParams.get('idempotencyKey') ?? headers.get('idempotency-key'),
 						status: 'done',
 						artifactSha256: artifactSha,
 						bytes: Buffer.byteLength('rendered-master-fixture'),
@@ -450,7 +454,12 @@ describe('DJ Sets finalize routes', () => {
 		const response = await deliverPOST(
 			event(
 				'/api/local/dj-mix/deliver',
-				{ artifactPath, artifactSha256: artifactSha },
+				{
+					artifactPath,
+					artifactSha256: artifactSha,
+					showrunnerFeePercent: 10,
+					showrunnerPlaylistId: 'playlist-1'
+				},
 				{
 					SHOWRUNNER_BASE_URL: 'https://showrunner.test',
 					SHOWRUNNER_SERVICE_TOKEN: 'service-token'
@@ -462,8 +471,25 @@ describe('DJ Sets finalize routes', () => {
 		expect(body.delivery.upload).toEqual({ status: 'uploaded', httpStatus: 200 });
 		expect(body.delivery.receipt.status).toBe('done');
 		expect(body.delivery.registryShares.totalIntegerShares).toBe(100);
-		expect(seen.map((call) => call.method)).toEqual(['POST', 'PUT', 'GET']);
+		expect(seen.map((call) => call.method)).toEqual(['POST', 'GET', 'PUT', 'GET']);
 		expect(seen[0].idempotencyKey).toBe(body.delivery.idempotencyKey);
+		const submit = await submitPOST(
+			event(
+				'/api/local/dj-mix/submit',
+				{
+					artifactPath,
+					artifactSha256: artifactSha,
+					playlistId: 'playlist-1',
+					showrunnerFeePercent: 10
+				},
+				{
+					SHOWRUNNER_BASE_URL: 'https://showrunner.test',
+					SHOWRUNNER_SERVICE_TOKEN: 'service-token'
+				}
+			)
+		);
+		expect(submit.status).toBe(200);
+		expect((await submit.json()).idempotencyKey).toBe(body.delivery.idempotencyKey);
 	});
 
 	it('looks up a durable receipt by idempotency key', async () => {
@@ -483,7 +509,9 @@ describe('DJ Sets finalize routes', () => {
 					)
 			)
 		);
-		const url = new URL('http://127.0.0.1/api/local/dj-mix/deliver?idempotencyKey=k');
+		const url = new URL(
+			'http://127.0.0.1/api/local/dj-mix/deliver?idempotencyKey=dj-sets-upload:p:r1:abc'
+		);
 		const response = await deliverGET({
 			url,
 			request: new Request(url),

@@ -7,6 +7,67 @@ compilation from Showrunner intake to an OCME playlist and a broadcast-ready
 wheel, using the surfaces that exist in this repository. Steps 7–8 run in the
 external Showrunner / broadcast systems, not here.
 
+## Programming the broadcast clock
+
+Choose a slot in 30-minute increments. The saved sequence and compiler are the
+timeline for both Current order and the draft render. Preserve every video and
+leave space for the opening, 0.1-second pauses and the short station sign-off.
+Apply the existing 0.5-second fades at the joins. Move whole videos between
+shows if a slot is over.
+
+Use Rotate bumpers to draft interludes after alternating runs of two and three
+videos. The rotation starts with recent station assets and reaches into the
+archive about every fourth interlude when available. Vary the first archive
+slot across shows so shorter shows get a turn. A World Premiere ident
+belongs immediately before its premiere. Keep new releases together on the
+premiere show and repeat a music video only if the operator explicitly
+changes that policy. Audition the station clips, retire time-sensitive promos
+and review any adjacent bumpers before saving.
+
+Keep the opening short and make the last 15–30 seconds part of the show's
+look. For spare time use a cleared station promo or a reviewed generated
+asset at a chapter break. Import generated results as dated source assets
+with their provider and workflow evidence, then fit them on the same clock.
+Keep three distinct, cleared premiere idents at the same frame count. Rotate
+them in playlist order, with a per-premiere override during editorial review.
+Use the final motion assets for the opening, intermissions and sign-off before
+asking for the running-order approval. Verify every source plays in the pop-out
+and keep its content hash with the saved plan. Keep any browser compatibility
+conversion as the source for both review and rendering.
+
+When an edit replaces, reorders or retitles programme material, recheck the
+frame clock and any on-screen title or next-video announcement before export.
+Check fades, each join and the encoded master against the approved revision.
+Record technical QC, playlist approval, rights and scheduling evidence.
+
+## Replacing a DJ Sets wheel close to airtime
+
+1. Open the [DJ Sets editor](http://127.0.0.1:8089/), edit the affected show,
+   then save. Use **Current order** in its player to audition the complete cue
+   list, including the opening, interludes and sign-off.
+2. Open **Render…**, select the changed show and use the **Broadcast** audio
+   profile. Keep picture re-encode off for an ordinary order edit. Unchanged
+   segments reuse verified render files, and saved segment gains follow retained
+   footage. Open **Last render** and check the resulting cues and broadcast
+   master before preparing delivery.
+3. Choose **Prepare delivery** on the show. Use the returned versioned MP4
+   path for upload and the CSV to update the Showrunner playlist. The cue JSON
+   preserves the editor revision, master hash, exact frame timings, and ordered
+   content and creator DIDs for comparison. The MP4 path stays tied to that
+   version when a later render replaces the current master.
+4. In Showrunner, verify the saved order and Registry DIDs against the cue
+   sheet, approve the playlist revision, then replace its wheel with the
+   prepared MP4. Confirm the new wheel hash and HLS status before attaching
+   it to the broadcaster. Read back the channel attachment and exact wheel
+   version before handing it to the scheduler.
+
+The browser flow works with the signed-in Showrunner operator. An installation
+with the machine receiver and Studio service credentials configured can use the
+`/api/local/dj-mix/deliver` and `/api/local/dj-mix/submit` endpoints for Studio
+drafts. Retrying the same verified transfer can reuse its receipt after the
+encode is queued. An expired multipart ticket renews under the same identity
+on a receiver with the renewal fix.
+
 ## What each surface actually does
 
 | Surface                                            | Does                                                                                                                                                         | Does not                                                                                                                                                                      |

@@ -1,22 +1,19 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 /**
- * Compilation "fit" planner.
+ * Compilation "fit" planner — MTV-style broadcast experience.
  *
  * Rules (operator, 2026-11-26):
- *  - The compilation ends at EXACTLY the target (30:00).
- *  - A source video is NEVER cut short. If the selected clips cannot fit, the
- *    plan refuses and the editor moves clips to another compilation.
- *  - Gaps are filled with bumpers from the bumpers folder; any remainder no
- *    real bumper can fill becomes a generated AIMVS bumper of the exact length.
- *  - A 0.1 s pause sits between consecutive videos (explicit pause segments).
- *  - Every video fades in/out 0.5 s (a subtle dip-to-black cross dissolve).
- *
- * Pauses are explicit segments, so `sum(segment.frameCount) === targetFrames`
- * by construction and the renderer cannot drift.
+ *  - Mostly music videos; a bumper only every 2–3 videos.
+ *  - A generated, brand-consistent AIMVC intro once per show.
+ *  - The World Premiere bumper immediately before a premiere.
+ *  - A short show-specific sign-off in broadcast layouts.
+ *  - Mostly newest bumpers (repeatable); every ~4th interlude back-catalog.
+ *  - EXACT target (30/60/90 min); sources are never cut short.
+ *  - 0.1 s pause between segments; 0.5 s fade in/out.
  */
 import { z } from 'zod';
 
-export const COMPILATION_FIT_SCHEMA = 'aimvs-compilation-fit/v1' as const;
+export const COMPILATION_FIT_SCHEMA = 'aimvs-compilation-fit/v3' as const;
 
 export const COMPILATION_FIT_REFUSALS = [
 	'compilation_fit_invalid_input',
@@ -40,7 +37,7 @@ export class CompilationFitError extends Error {
 
 const finite = z.number().refine(Number.isFinite, 'must be finite');
 const itemSchema = z.object({
-	id: z.string().min(1).max(256),
+	id: z.string().min(1).max(4096),
 	durationSeconds: finite.refine((value) => value > 0, 'must be positive')
 });
 const inputSchema = z.object({
@@ -49,7 +46,21 @@ const inputSchema = z.object({
 	clips: z.array(itemSchema),
 	bumpers: z.array(itemSchema).optional().default([]),
 	pauseSeconds: finite.refine((value) => value >= 0, 'must be >= 0').optional().default(0.1),
-	fadeSeconds: finite.refine((value) => value >= 0, 'must be >= 0').optional().default(0.5)
+	fadeSeconds: finite.refine((value) => value >= 0, 'must be >= 0').optional().default(0.5),
+	bumperEveryMin: z.number().int().min(1).max(10).optional().default(2),
+	bumperEveryMax: z.number().int().min(1).max(10).optional().default(3),
+	generatedMinSeconds: finite.refine((value) => value > 0, 'must be > 0').optional().default(15),
+	generatedMaxSeconds: finite.refine((value) => value > 0, 'must be > 0').optional().default(45),
+	newestBumperPool: z.number().int().min(1).max(50).optional().default(8),
+	premiereClipIds: z.array(z.string()).optional().default([]),
+	worldPremiereBumperId: z.string().optional(),
+	worldPremiereBumperByClipId: z.record(z.string(), z.string()).optional(),
+	worldPremiereBumperIds: z.array(z.string()).optional(),
+	endBumperId: z.string().optional(),
+	broadcast: z.object({
+		showId: z.string().regex(/^comp-\d{2}$/u),
+		items: z.array(z.object({ id: z.string(), kind: z.enum(['clip', 'bumper']) })).optional()
+	}).optional()
 });
 
 export type CompilationFitInput = z.input<typeof inputSchema>;
@@ -58,6 +69,7 @@ export type CompilationFitSegmentKind = 'clip' | 'bumper' | 'generated' | 'pause
 
 export interface CompilationFitSegment {
 	readonly kind: CompilationFitSegmentKind;
+	readonly role?: 'intro' | 'fill' | 'end';
 	readonly id: string;
 	readonly startFrame: number;
 	readonly frameCount: number;
@@ -85,6 +97,12 @@ function refusal(
 	throw new CompilationFitError(code, message, detail);
 }
 
+interface PlannedItem {
+	kind: 'clip' | 'bumper';
+	id: string;
+	frames: number;
+}
+
 export function planCompilationFit(rawInput: CompilationFitInput): CompilationFitPlan {
 	const parsed = inputSchema.safeParse(rawInput);
 	if (!parsed.success) {
@@ -93,9 +111,21 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 		});
 	}
 	const input = parsed.data;
+	const frameCounts = [
+		input.targetSeconds, input.pauseSeconds, input.fadeSeconds,
+		input.generatedMinSeconds, input.generatedMaxSeconds,
+		...input.clips.map(({ durationSeconds }) => durationSeconds),
+		...input.bumpers.map(({ durationSeconds }) => durationSeconds)
+	].map((seconds) => Math.round(seconds * input.fps));
+	if (frameCounts.some((frames) => !Number.isSafeInteger(frames)) ||
+		!Number.isSafeInteger(frameCounts.reduce((sum, frames) => sum + frames, 0))) {
+		refusal('compilation_fit_invalid_input', 'Frame counts exceed the safe integer clock.');
+	}
 	const targetFrames = Math.round(input.targetSeconds * input.fps);
 	const pauseFrames = Math.round(input.pauseSeconds * input.fps);
 	const fadeFrames = Math.round(input.fadeSeconds * input.fps);
+	const minGenerated = Math.max(1, Math.round(input.generatedMinSeconds * input.fps));
+	const maxGenerated = Math.max(minGenerated, Math.round(input.generatedMaxSeconds * input.fps));
 	if (targetFrames < 1) refusal('compilation_fit_invalid_input', 'Target is shorter than one frame');
 	if (input.clips.length === 0) refusal('compilation_empty', 'No clips selected for this compilation');
 
@@ -107,70 +137,196 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 		if (clip.frames > targetFrames) {
 			refusal(
 				'compilation_clip_exceeds_target',
-				`Clip ${clip.id} is longer than the target and cannot be cut (${clip.frames} > ${targetFrames} frames).`,
+				`Clip ${clip.id} is longer than the target and cannot be cut.`,
 				{ clipId: clip.id, clipFrames: clip.frames, targetFrames }
 			);
 		}
 	}
 
-	const segments: CompilationFitSegment[] = [];
+	const bumpers = (input.bumpers ?? []).map((bumper) => ({
+		id: bumper.id,
+		frames: Math.max(1, Math.round(bumper.durationSeconds * input.fps))
+	}));
+	const byId = new Map(bumpers.map((bumper) => [bumper.id, bumper]));
+	const endBumper = byId.get(input.endBumperId ?? '');
+	const worldPremiereBumper = byId.get(input.worldPremiereBumperId ?? '');
+	const assignedPremieres = input.worldPremiereBumperByClipId ?? {};
+	const premiereBumperFor = (clipId: string) => {
+		const assigned = assignedPremieres[clipId];
+		if (assigned && !byId.has(assigned)) {
+			refusal('compilation_fit_invalid_input', `Unknown World Premiere bumper: ${assigned}`);
+		}
+		return assigned ? byId.get(assigned) : worldPremiereBumper;
+	};
+	const reservedPremieres = new Set([...Object.values(assignedPremieres), ...(input.worldPremiereBumperIds ?? [])]);
+	if (worldPremiereBumper) reservedPremieres.add(worldPremiereBumper.id);
+	const interludePool = bumpers.filter((bumper) => bumper.id !== endBumper?.id && !reservedPremieres.has(bumper.id));
+	const newestPool = interludePool.slice(0, Math.min(input.newestBumperPool, interludePool.length));
+	const olderPool = interludePool.slice(newestPool.length);
+	const premiereSet = new Set(input.premiereClipIds);
+
+	if (input.broadcast && clipFrames.some((clip) => premiereSet.has(clip.id) && !premiereBumperFor(clip.id))) {
+		refusal('compilation_fit_invalid_input', 'The World Premiere bumper is missing.');
+	}
+	const legacy = !input.broadcast && reservedPremieres.size === 0 && !endBumper;
+	// Build the automatic order for shows without a saved sequence.
+	const items: PlannedItem[] = [];
+	let step = input.bumperEveryMin;
+	let clipRun = 0;
+	const showIndex = input.broadcast ? Math.max(0, Number(input.broadcast.showId.slice(5)) - 1) : 0;
+	const firstClassicOffset = showIndex % 3;
+	let slot = 0;
+	let recentSlot = 0;
+	let classicSlot = showIndex;
+	for (let index = 0; index < clipFrames.length; index += 1) {
+		const clip = clipFrames[index];
+		const premiere = premiereSet.has(clip.id) ? premiereBumperFor(clip.id) : undefined;
+		if (premiere) {
+			items.push({ kind: 'bumper', ...premiere });
+			clipRun = 0;
+		}
+		items.push({ kind: 'clip', ...clip });
+		clipRun += 1;
+		const next = clipFrames[index + 1];
+		if (clipRun >= step && next && !premiereSet.has(next.id) && interludePool.length) {
+			let bumper: { id: string; frames: number } | undefined;
+			if ((slot + 1 + firstClassicOffset) % 4 === 0 && olderPool.length > 0) {
+				bumper = olderPool[classicSlot++ % olderPool.length];
+			} else if (newestPool.length > 0) {
+				bumper = newestPool[recentSlot++ % newestPool.length];
+			} else {
+				bumper = olderPool[slot % olderPool.length];
+			}
+			if (bumper) items.push({ kind: 'bumper', ...bumper });
+			clipRun = 0;
+			slot += 1;
+			step = step === input.bumperEveryMin ? input.bumperEveryMax : input.bumperEveryMin;
+		}
+	}
+	if (input.broadcast?.items) {
+		const clipsById = new Map(clipFrames.map((clip) => [clip.id, clip]));
+		items.length = 0;
+		for (const entry of input.broadcast.items) {
+			if (entry.kind === 'bumper' && reservedPremieres.has(entry.id)) continue;
+			const media = (entry.kind === 'clip' ? clipsById : byId).get(entry.id);
+			if (!media) refusal('compilation_fit_invalid_input', `Unknown ${entry.kind}: ${entry.id}`);
+			const premiere = entry.kind === 'clip' && premiereSet.has(entry.id) ? premiereBumperFor(entry.id) : undefined;
+			if (premiere) items.push({ kind: 'bumper', ...premiere });
+			items.push({ kind: entry.kind, ...media });
+		}
+	} else if (legacy) {
+		items.length = 0;
+		items.push(...clipFrames.map((clip) => ({ kind: 'clip' as const, ...clip })));
+		let free = targetFrames - items.reduce((sum, item) => sum + item.frames, 0) -
+			pauseFrames * (items.length - 1);
+		for (const bumper of bumpers) {
+			const cost = bumper.frames + pauseFrames;
+			if (cost > free) continue;
+			const slot = items.length === clipFrames.length && clipFrames.length > 1 ? 1 : items.length;
+			items.splice(slot, 0, { kind: 'bumper', ...bumper });
+			free -= cost;
+		}
+	}
+	if (endBumper && !input.broadcast) items.push({ kind: 'bumper', ...endBumper });
+
+	const sumItems = () => items.reduce((sum, item) => sum + item.frames, 0);
+	// The branded intro occupies the head; trailing bumpers are trimmed only if
+	// the intro would fall below its minimum length.
+	const usedFrames = () => sumItems() + pauseFrames * (items.length - 1);
+	const endFrames = input.broadcast ? 15 * input.fps : 0;
+	const reservedFrames = pauseFrames + (endFrames ? endFrames + pauseFrames : 0);
+	const generatedFrames = () => targetFrames - usedFrames() - reservedFrames;
+	if (legacy && usedFrames() > targetFrames) {
+		refusal('compilation_over_target', 'Selected clips and pauses exceed the target.', {
+			targetFrames, usedFrames: usedFrames(), overflowFrames: usedFrames() - targetFrames
+		});
+	}
+
+	let generated = generatedFrames();
 	const warnings: string[] = [];
+	while (!legacy && generated < minGenerated) {
+		let dropIndex = -1;
+		for (let index = items.length - 1; index >= 0; index -= 1) {
+			const item = items[index];
+			if (item.kind !== 'bumper') continue;
+			if (endBumper && item.id === endBumper.id) continue;
+			if (reservedPremieres.has(item.id)) continue;
+			dropIndex = index;
+			break;
+		}
+		if (dropIndex < 0 || input.broadcast?.items) {
+			refusal('compilation_over_target', 'Clips leave no room for the branded intro and end bumper.', {
+				targetFrames,
+				usedFrames: usedFrames() + minGenerated + reservedFrames,
+				overflowFrames: minGenerated - generated,
+				clipCount: clipFrames.length
+			});
+		}
+		items.splice(dropIndex, 1);
+		generated = generatedFrames();
+	}
+	if (input.broadcast) {
+		let consecutive = 0;
+		for (const [index, item] of items.entries()) {
+			consecutive = item.kind === 'clip' ? consecutive + 1 : 0;
+			if (consecutive === input.bumperEveryMax + 1) {
+				warnings.push(`broadcast_bumper_cadence: more than ${input.bumperEveryMax} videos before ${item.id}`);
+			}
+			if (item.kind === 'bumper' && items[index - 1]?.kind === 'bumper') {
+				warnings.push(`broadcast_adjacent_bumpers: review transition into ${item.id}`);
+			}
+		}
+	}
+	if (!legacy && !input.broadcast && generated > maxGenerated) {
+		warnings.push(`generated_intro_long: ${(generated / input.fps).toFixed(1)} s`);
+	}
+
+	const segments: CompilationFitSegment[] = [];
 	let total = 0;
 	let sourceFrames = 0;
-	const add = (kind: CompilationFitSegmentKind, id: string, frames: number) => {
+	const add = (kind: CompilationFitSegmentKind, id: string, frames: number, role?: CompilationFitSegment['role']) => {
 		if (frames < 1) return;
 		const frameCount = Math.round(frames);
-		segments.push({
-			kind,
-			id,
-			startFrame: total,
-			frameCount,
-			durationSeconds: frameCount / input.fps
-		});
+		segments.push({ kind, id, ...(role ? { role } : {}), startFrame: total, frameCount, durationSeconds: frameCount / input.fps });
 		total += frameCount;
 		if (kind === 'clip' || kind === 'bumper') sourceFrames += frameCount;
 	};
-	const addPause = () => {
-		if (pauseFrames > 0) add('pause', 'pause', pauseFrames);
-	};
-
-	for (let index = 0; index < clipFrames.length; index += 1) {
-		add('clip', clipFrames[index].id, clipFrames[index].frames);
-		if (index < clipFrames.length - 1) addPause();
-	}
-
-	if (total > targetFrames) {
-		refusal(
-			'compilation_over_target',
-			`Selected clips plus pauses overrun the target by ${total - targetFrames} frames; move clips to another compilation.`,
-			{ targetFrames, usedFrames: total, overflowFrames: total - targetFrames, clipCount: clipFrames.length }
-		);
-	}
-
-	const bumpers = (input.bumpers ?? [])
-		.map((bumper) => ({ ...bumper, frames: Math.max(1, Math.round(bumper.durationSeconds * input.fps)) }))
-		.sort((left, right) => right.frames - left.frames);
-
-	for (const bumper of bumpers) {
-		const remaining = targetFrames - total;
-		if (remaining <= 0) break;
-		const needed = bumper.frames + pauseFrames;
-		if (needed > remaining) continue;
-		addPause();
-		add('bumper', bumper.id, bumper.frames);
-	}
-
-	let remaining = targetFrames - total;
-	let generatedSeconds = 0;
-	if (remaining > 0) {
-		if (remaining > pauseFrames + 1) addPause();
-		remaining = targetFrames - total;
-		if (remaining > 0) {
-			generatedSeconds = remaining / input.fps;
-			add('generated', `generated-aimvs-bumper-${Math.round(generatedSeconds * 1000)}ms`, remaining);
-			warnings.push(
-				`generated_bumper_used: ${generatedSeconds.toFixed(3)} s AIMVS bumper appended to reach the target`
-			);
+	const pause = () => add('pause', 'pause', pauseFrames);
+	if (input.broadcast) {
+		const { showId } = input.broadcast;
+		const fill = generated > maxGenerated ? generated - minGenerated - pauseFrames : 0;
+		const intro = fill > 0 ? minGenerated : generated;
+		add('generated', `${showId}-intro`, intro, 'intro');
+		pause();
+		// Put residual time at a chapter break, before a premiere ident if one
+		// introduces the last video. The opening and sign-off stay short.
+		let fillAt = items.map((item) => item.kind).lastIndexOf('clip');
+		if (fillAt > 0 && reservedPremieres.has(items[fillAt - 1].id)) fillAt -= 1;
+		for (const [index, item] of items.entries()) {
+			if (fill > 0 && index === fillAt) {
+				add('generated', `${showId}-fill`, fill, 'fill');
+				pause();
+			}
+			add(item.kind, item.id, item.frames);
+			pause();
+		}
+		add('generated', `${showId}-end`, endFrames, 'end');
+		if (fill > 0) warnings.push(`generated_fill_needs_review: ${(fill / input.fps).toFixed(1)} s`);
+		generated = intro + Math.max(fill, 0) + endFrames;
+	} else {
+		if (!legacy) {
+			add('generated', `generated-aimvc-intro-${Math.round(generated / input.fps * 1000)}ms`, generated);
+			pause();
+		}
+		for (const [index, item] of items.entries()) {
+			if (index > 0) pause();
+			add(item.kind, item.id, item.frames);
+		}
+		if (legacy) {
+			if (targetFrames - total > pauseFrames + 1) pause();
+			generated = targetFrames - total;
+			add('generated', `generated-aimvs-bumper-${Math.round(generated / input.fps * 1000)}ms`, generated);
+			if (generated) warnings.push('generated_bumper_used');
 		}
 	}
 
@@ -189,7 +345,7 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 		fadeFrames,
 		segments: Object.freeze(segments),
 		totalFrames: total,
-		generatedSeconds,
+		generatedSeconds: generated / input.fps,
 		sourceSeconds: sourceFrames / input.fps,
 		warnings: Object.freeze(warnings)
 	};

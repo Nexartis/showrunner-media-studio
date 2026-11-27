@@ -1,0 +1,1664 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<link rel="icon" href="data:," />
+		<title>DJ Sets — Pop-out Player</title>
+		<style>
+			.topbar {
+				display: flex;
+				align-items: center;
+				gap: 12px;
+				height: 54px;
+				padding: 0 14px;
+				background: var(--panel);
+				border-bottom: 1px solid var(--line);
+			}
+			.topbar h1 {
+				font-size: 14px;
+				font-weight: 700;
+			}
+			.topbar .brand-sub {
+				font-size: 11px;
+				color: var(--muted);
+			}
+			.topbar .spacer {
+				flex: 1;
+			}
+			#status {
+				font-size: 11px;
+				color: var(--muted);
+				max-width: 34vw;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			#status.bad {
+				color: var(--bad);
+			}
+			#status.good {
+				color: var(--good);
+			}
+			.modes {
+				display: flex;
+				background: var(--bg);
+				border: 1px solid var(--line-strong);
+				border-radius: 8px;
+				padding: 2px;
+			}
+			.modes button {
+				background: transparent;
+				border: 0;
+				border-radius: 6px;
+				padding: 5px 11px;
+				font-size: 12px;
+				color: var(--muted);
+			}
+			.modes button.on {
+				background: var(--raise);
+				color: var(--ink);
+			}
+			.comp-nav {
+				display: none;
+				align-items: center;
+				gap: 6px;
+			}
+			.comp-nav.show {
+				display: flex;
+			}
+			.comp-nav select {
+				background: var(--bg);
+				border: 1px solid var(--line-strong);
+				border-radius: 8px;
+				padding: 6px 8px;
+				font-size: 12px;
+			}
+
+			main {
+				display: grid;
+				grid-template-columns: minmax(0, 1fr) 380px;
+				height: calc(100dvh - 54px);
+				min-height: 0;
+			}
+			.stage-col {
+				display: flex;
+				flex-direction: column;
+				min-width: 0;
+				min-height: 0;
+				padding: 14px 16px 0;
+				gap: 10px;
+			}
+			.stage {
+				background: var(--color-surface-bg);
+				border: 1px solid var(--line);
+				border-radius: 10px;
+				overflow: hidden;
+				display: flex;
+				justify-content: center;
+			}
+			.stage video {
+				width: 100%;
+				max-height: calc(100dvh - 400px);
+				aspect-ratio: 16 / 9;
+				background: var(--color-surface-bg);
+				display: block;
+			}
+			#video[hidden], #programCard[hidden] { display: none; }
+			#programCard {
+				width: 100%;
+				aspect-ratio: 16 / 9;
+				max-height: calc(100dvh - 400px);
+				display: grid;
+				place-content: center;
+				text-align: center;
+				gap: 0.5rem;
+				padding: 0.8rem;
+			}
+			#programCard strong { font-size: clamp(1rem, 3vw, 2rem); }
+			#programCard span { font-size: clamp(0.8rem, 2vw, 1.2rem); }
+			#list .idx { width: 9ch; flex-shrink: 0; }
+			#list .row[aria-current="true"] { border-inline-start: 2px solid var(--accent); }
+			.transport {
+				display: flex;
+				align-items: center;
+				gap: 8px;
+			}
+			.transport .now {
+				flex: 1;
+				min-width: 0;
+			}
+			.transport .now .title {
+				font-size: 13px;
+				font-weight: 600;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			.transport .now .sub {
+				font-size: 11px;
+				color: var(--muted);
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			.transport .time {
+				font-size: 12px;
+				color: var(--muted);
+				font-variant-numeric: tabular-nums;
+			}
+
+			.filters {
+				display: grid;
+				grid-template-columns: 1.4fr 0.8fr 0.8fr 0.9fr;
+				gap: 6px;
+			}
+			.filters input,
+			.filters select {
+				background: var(--bg);
+				border: 1px solid var(--line-strong);
+				border-radius: 8px;
+				padding: 6px 8px;
+				font-size: 11.5px;
+				min-width: 0;
+			}
+			.list-head {
+				display: flex;
+				align-items: baseline;
+				justify-content: space-between;
+				gap: 8px;
+				padding: 2px 2px 0;
+			}
+			.list-head h2 {
+				font-size: 10px;
+				text-transform: uppercase;
+				letter-spacing: 0.09em;
+				color: var(--muted);
+			}
+			.list-head span {
+				font-size: 11px;
+				color: var(--faint);
+			}
+			.list {
+				flex: 1;
+				min-height: 0;
+				overflow: auto;
+				border-top: 1px solid var(--line);
+				padding-bottom: 16px;
+			}
+			.list::-webkit-scrollbar {
+				width: 10px;
+			}
+			.list::-webkit-scrollbar-thumb {
+				background: var(--line-strong);
+				border-radius: 6px;
+				border: 3px solid transparent;
+				background-clip: padding-box;
+			}
+			.row {
+				display: flex;
+				align-items: center;
+				gap: 9px;
+				padding: 7px 9px;
+				border-bottom: 1px solid var(--line);
+				cursor: pointer;
+			}
+			.row:hover {
+				background: var(--color-surface-overlay);
+			}
+			.row.on {
+				background: var(--color-accent-interactive-soft);
+			}
+			.row .idx {
+				width: 2.4ch;
+				text-align: right;
+				font-family: ui-monospace, monospace;
+				font-size: 11px;
+				color: var(--faint);
+			}
+			.row .body {
+				flex: 1;
+				min-width: 0;
+			}
+			.row .name {
+				display: block;
+				font-size: 12.5px;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			.row .sub {
+				display: block;
+				font-size: 10.5px;
+				color: var(--muted);
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			.row .dur {
+				font-size: 11px;
+				color: var(--muted);
+				font-variant-numeric: tabular-nums;
+			}
+			.dot {
+				width: 7px;
+				height: 7px;
+				border-radius: 50%;
+				flex: none;
+				background: var(--faint);
+			}
+			.dot.good {
+				background: var(--good);
+			}
+			.dot.warn {
+				background: var(--warn);
+			}
+			.dot.bad {
+				background: var(--bad);
+			}
+			.chip {
+				display: inline-flex;
+				font-size: 10px;
+				text-transform: uppercase;
+				letter-spacing: 0.04em;
+				padding: 1px 6px;
+				border-radius: 999px;
+				border: 1px solid var(--line-strong);
+				color: var(--muted);
+				white-space: nowrap;
+			}
+			.chip.warn {
+				color: var(--warn);
+				border-color: rgba(245, 177, 76, 0.4);
+			}
+			.chip.bad {
+				color: var(--bad);
+				border-color: rgba(255, 107, 107, 0.4);
+			}
+			.chip.good {
+				color: var(--good);
+				border-color: rgba(72, 213, 151, 0.4);
+			}
+			.empty {
+				padding: 26px 10px;
+				text-align: center;
+				color: var(--faint);
+				font-size: 12px;
+			}
+
+			.meta-col {
+				border-left: 1px solid var(--line);
+				background: var(--color-surface-sunken);
+				overflow: auto;
+				padding: 14px 16px 40px;
+			}
+			.meta-col::-webkit-scrollbar {
+				width: 10px;
+			}
+			.meta-col::-webkit-scrollbar-thumb {
+				background: var(--line-strong);
+				border-radius: 6px;
+				border: 3px solid transparent;
+				background-clip: padding-box;
+			}
+			.meta-head {
+				margin-bottom: 12px;
+			}
+			.meta-head h2 {
+				font-size: 14px;
+				overflow-wrap: anywhere;
+			}
+			.meta-head .path {
+				font-size: 10.5px;
+				color: var(--faint);
+				overflow-wrap: anywhere;
+				margin-top: 3px;
+			}
+			.meta-summary {
+				display: flex;
+				gap: 6px;
+				flex-wrap: wrap;
+				margin-top: 8px;
+			}
+			section {
+				margin-bottom: 16px;
+			}
+			section h3 {
+				font-size: 10px;
+				text-transform: uppercase;
+				letter-spacing: 0.09em;
+				color: var(--muted);
+				margin-bottom: 6px;
+			}
+			.kv {
+				display: grid;
+				grid-template-columns: 92px minmax(0, 1fr);
+				gap: 6px 10px;
+				font-size: 11.5px;
+				padding: 3px 0;
+				border-bottom: 1px solid #191f28;
+			}
+			.kv:last-child {
+				border-bottom: 0;
+			}
+			.kv .k {
+				color: var(--muted);
+			}
+			.kv .v {
+				overflow-wrap: anywhere;
+			}
+			.kv .v.missing {
+				color: var(--faint);
+				font-style: italic;
+			}
+			.kv .v.mono {
+				font-family: ui-monospace, monospace;
+				font-size: 10.5px;
+			}
+			@media (max-width: 900px) {
+				.topbar {
+					height: auto;
+					min-height: 54px;
+					flex-wrap: wrap;
+					gap: 8px;
+					padding: 6px 10px;
+				}
+				#status {
+					display: none;
+				}
+				main {
+					grid-template-columns: 1fr;
+					grid-template-rows: minmax(0, 1fr) auto;
+					height: calc(100dvh - 100px);
+				}
+				.stage video {
+					max-height: 34dvh;
+				}
+				.filters {
+					grid-template-columns: 1fr 1fr;
+				}
+				.meta-col {
+					border-left: 0;
+					border-top: 1px solid var(--line);
+					max-height: 40dvh;
+				}
+			}
+		</style>
+		<link rel="stylesheet" href="/tokens.css" />
+		<link rel="stylesheet" href="/dj-sets-ui.css" />
+	</head>
+	<body>
+		<a class="btn skip-link" href="#list">Skip to playlist</a>
+		<header class="topbar">
+			<div>
+				<h1>DJ Sets</h1>
+				<div class="brand-sub">Pop-out Player</div>
+			</div>
+			<div class="modes" role="tablist" aria-label="Player mode">
+				<button id="modeCatalog" role="tab" class="on">Catalog set</button>
+				<button id="modeComp" role="tab">Compilation</button>
+			</div>
+			<div class="comp-nav" id="compNav">
+				<button
+					id="compPrev"
+					class="btn icon"
+					title="Previous compilation"
+					aria-label="Previous compilation"
+				>
+					‹
+				</button>
+				<select id="compSelect" aria-label="Compilation"></select>
+				<button
+					id="compNext"
+					class="btn icon"
+					title="Next compilation"
+					aria-label="Next compilation"
+				>
+					›
+				</button>
+			</div>
+			<div class="modes" id="sourceModes" role="tablist" aria-label="Compilation source">
+				<button id="sourceRendered" role="tab" class="on">Last render</button>
+				<button id="sourcePlaylist" role="tab">Current order</button>
+			</div>
+			<button id="editOrder" class="btn" hidden>Edit order</button>
+			<button id="saveOrder" class="btn primary" hidden>Save order</button>
+			<span id="status" role="status" aria-live="polite"></span>
+			<span class="spacer"></span>
+			<button id="sound" class="btn" title="Turn sound on">Sound on</button>
+			<a id="editorLink" class="btn" href="/" title="Open this compilation in the editor">Editor</a>
+		</header>
+		<main>
+			<section class="stage-col">
+				<div class="stage">
+					<video id="video" controls playsinline preload="metadata" muted></video>
+					<div id="programCard" hidden></div>
+				</div>
+				<div class="transport">
+					<button id="prev" class="btn icon" title="Previous (←)" aria-label="Previous">⏮</button>
+					<button
+						id="play"
+						class="btn icon"
+						title="Play / pause (space)"
+						aria-label="Play or pause"
+					>
+						▶︎
+					</button>
+					<button id="next" class="btn icon" title="Next (→)" aria-label="Next">⏭</button>
+					<div class="now">
+						<div class="title" id="nowTitle">—</div>
+						<div class="sub" id="nowSub">—</div>
+					</div>
+					<span class="time" id="nowTime">0:00 / 0:00</span>
+				</div>
+				<div class="filters" id="filters">
+					<input
+						id="q"
+						type="search"
+					aria-label="Search media catalog"
+						placeholder="Search name, artist, label, genre, tags, DID…"
+						autocomplete="off"
+					/>
+					<select id="kind" aria-label="Kind">
+						<option value="">All media</option>
+						<option value="clip">Videos</option>
+						<option value="bumper">Bumpers</option>
+					</select>
+					<select id="safety" aria-label="Safety"></select>
+					<select id="review" aria-label="Review">
+						<option value="">Any review state</option>
+						<option value="needs">Metadata gaps</option>
+						<option value="sent_back">Sent back</option>
+						<option value="cleared">Reviewed</option>
+					</select>
+				</div>
+				<div class="list-head">
+					<h2 id="listTitle">Catalog set</h2>
+					<span id="listMeta"></span>
+				</div>
+				<div class="list" id="list" tabindex="-1"></div>
+				<nav id="catalogPager" class="catalog-pager" aria-label="Catalog pages" hidden></nav>
+			</section>
+			<aside class="meta-col" aria-label="Item metadata">
+				<div class="meta-head">
+					<h2 id="metaTitle">No selection</h2>
+					<div class="path" id="metaPath"></div>
+					<div class="meta-summary" id="metaSummary"></div>
+				</div>
+				<div id="metaBody"></div>
+			</aside>
+		</main>
+
+		<script src="/dj-sets-ui.js"></script>
+		<script>
+			const { readMeta, needsReview, safetyTone, searchText, debounce, storage, keyboardActivate, PAGE_SIZE, pager, openDialog, closeDialog } = window.DjSetsUI;
+			const params = new URLSearchParams(location.search);
+			const stored = (() => {
+				try {
+					return JSON.parse(sessionStorage.getItem('dj-sets-player-filters') || 'null') || {};
+				} catch {
+					return {};
+				}
+			})();
+			const initialFilters = {
+				q: params.get('q') ?? stored.q ?? '',
+				kind: params.get('kind') ?? stored.kind ?? '',
+				safety: params.get('safety') ?? stored.safety ?? '',
+				review: params.get('review') ?? stored.review ?? ''
+			};
+
+			let mode = params.get('mode') === 'comp' ? 'comp' : 'catalog';
+			let sourceMode = params.get('source') === 'playlist' ||
+				(!params.has('source') && storage('localStorage', 'getItem', 'dj-sets-source-mode') !== 'rendered')
+				? 'playlist' : 'rendered';
+			let editMode = false;
+			let dragFrom = -1;
+			let catalog = null;
+			let state = null;
+			let reviewOnly = false;
+			const programById = new Map();
+			let editsPending = false;
+			let savingOrder = false;
+			let checkingRevision = false;
+			const previewRequests = new Map();
+			let pendingSeek = null;
+			let cardPlayback = null;
+			let advanceTimer = null;
+			let corrections = { revision: 0, entries: {} };
+			let items = [];
+			let catalogPage = 0;
+			let activeComp = null;
+			let compTracks = [];
+			let selectedIndex = -1;
+			let selectedTrack = -1;
+			let focusId = params.get('focus') || stored.focus || null;
+
+			const byId = new Map();
+			const effCache = new Map();
+			const video = document.getElementById('video');
+
+			function el(tag, props = {}, ...children) {
+				const node = document.createElement(tag);
+				for (const [key, value] of Object.entries(props)) {
+					if (value === undefined || value === null || value === false) continue;
+					if (key === 'class') node.className = value;
+					else if (key === 'text') node.textContent = value;
+					else if (key.startsWith('on') && typeof value === 'function')
+						node.addEventListener(key.slice(2).toLowerCase(), value);
+					else node.setAttribute(key, value === true ? '' : value);
+				}
+				for (const child of children.flat(Infinity)) {
+					if (child === undefined || child === null || child === false) continue;
+					node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+				}
+				return node;
+			}
+			function fmt(seconds) {
+				const total = Math.max(0, Math.round(Number(seconds) || 0));
+				return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+			}
+			function status(text, tone = '') {
+				const node = document.getElementById('status');
+				node.textContent = text;
+				node.className = tone;
+			}
+			function effective(item) {
+				if (!item) return null;
+				if (effCache.has(item.id)) return effCache.get(item.id);
+				const base = readMeta(item);
+				const correction = corrections.entries?.[item.id] || {};
+				const merged = {
+					...base,
+					...Object.fromEntries(
+						Object.entries(correction).filter(([, value]) => value !== '' && value !== undefined)
+					),
+					tags: correction.tags ?? base.tags,
+					review: correction.review,
+					flagged: correction.flaggedForReview === true || correction.review?.state === 'sent_back',
+					corrected: Object.keys(correction).length > 0
+				};
+				effCache.set(item.id, merged);
+				return merged;
+			}
+			function filters() {
+				return {
+					q: document.getElementById('q').value.trim(),
+					kind: document.getElementById('kind').value,
+					safety: document.getElementById('safety').value,
+					review: document.getElementById('review').value
+				};
+			}
+
+			async function load() {
+				const [catalogBody, stateBody, correctionsBody, plans] = await Promise.all(
+					['/api/catalog', '/api/state', '/api/corrections', '/api/plan'].map(async (url) => {
+						const response = await fetch(url);
+						if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+						return response.json();
+					})
+				);
+				if (stateBody.revision !== plans.revision) throw new Error('Order changed during load. Reload the player.');
+				catalog = catalogBody;
+				state = stateBody;
+				reviewOnly = plans.reviewOnly === true;
+				for (const info of plans.comps) programById.set(info.compId, info);
+				if (correctionsBody) corrections = correctionsBody;
+				for (const item of catalog.items) byId.set(item.id, item);
+				document.getElementById('q').value = initialFilters.q;
+				document.getElementById('kind').value = initialFilters.kind;
+				document.getElementById('review').value = initialFilters.review;
+				buildSafetyOptions();
+				document.getElementById('safety').value = initialFilters.safety;
+				buildCompOptions();
+				if (!params.has('source') && plans.approvalPending && !programById.get(activeComp)?.rendered) {
+					sourceMode = 'playlist';
+				}
+				setMode(mode, { initial: true });
+			}
+
+			function buildSafetyOptions() {
+				const select = document.getElementById('safety');
+				const values = [
+					...new Set(catalog.items.map((item) => effective(item).safetyStatus).filter(Boolean))
+				].sort();
+				select.replaceChildren(el('option', { value: '' }, 'Any safety'));
+				for (const value of values) select.append(el('option', { value }, value));
+			}
+
+			function buildCompOptions() {
+				const select = document.getElementById('compSelect');
+				select.replaceChildren();
+				for (const comp of state.comps) select.append(el('option', { value: comp.id }, comp.name));
+				const requested = params.get('comp');
+				activeComp = state.comps.some((comp) => comp.id === requested)
+					? requested
+					: state.comps[0]?.id || null;
+				if (activeComp) select.value = activeComp;
+			}
+
+			function filteredItems() {
+				const current = filters();
+				const query = current.q.toLowerCase();
+				return catalog.items.filter((item) => {
+					const meta = effective(item);
+					const missing = needsReview(meta);
+					if (current.kind && item.kind !== current.kind) return false;
+					if (current.safety && meta.safetyStatus !== current.safety) return false;
+					if (current.review === 'needs' && !missing.length) return false;
+					if (
+						current.review === 'sent_back' &&
+						!(meta.flagged || meta.review?.state === 'sent_back')
+					)
+						return false;
+					if (current.review === 'cleared' && meta.review?.state !== 'resolved') return false;
+					if (!query) return true;
+					return searchText(item, meta).includes(query);
+				});
+			}
+
+			function setMode(nextMode, options = {}) {
+				updateEditorLink();
+				mode = nextMode;
+				clearCard();
+				document.getElementById('modeCatalog').classList.toggle('on', mode === 'catalog');
+				document.getElementById('modeComp').classList.toggle('on', mode === 'comp');
+				document.getElementById('filters').style.display = mode === 'catalog' ? 'grid' : 'none';
+				document.getElementById('compNav').classList.toggle('show', mode === 'comp');
+				document.getElementById('sourceModes').style.display = mode === 'comp' ? 'flex' : 'none';
+				document.getElementById('sourceRendered').classList.toggle('on', sourceMode === 'rendered');
+				document.getElementById('sourcePlaylist').classList.toggle('on', sourceMode === 'playlist');
+				document.getElementById('editOrder').hidden = reviewOnly || mode !== 'comp' || sourceMode !== 'playlist';
+				document.getElementById('saveOrder').hidden = reviewOnly || !(editsPending || (mode === 'comp' && sourceMode === 'playlist' && editMode));
+				const url = new URL(location.href);
+				url.searchParams.set('mode', mode);
+				if (mode === 'comp' && activeComp) url.searchParams.set('comp', activeComp);
+				history.replaceState(null, '', url);
+				if (mode === 'catalog') {
+					items = filteredItems();
+					renderCatalogList();
+					const focusIndex = focusId ? items.findIndex((item) => item.id === focusId) : -1;
+					selectIndex(focusIndex >= 0 ? focusIndex : 0, {
+						autoplay: true,
+						initial: options.initial
+					});
+					renderFiltersMeta();
+				} else {
+					loadCompTracks();
+					renderCompList();
+					selectTrack(0);
+				}
+			}
+
+			const formatFrame = (seconds) => {
+				if (seconds === null) return '—';
+				const ms = Math.round(seconds * 1000);
+				return `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}.${String(ms % 1000).padStart(3, '0')}`;
+			};
+			const fixedRoleName = (role) => ({ intro: 'Opening', end: 'Show sign-off', premiere: 'World Premiere ident' }[role]);
+			const trackName = (track) => fixedRoleName(track.role) ?? track.item?.name ??
+				({ intro: 'Opening', fill: 'Intermission', end: 'Show sign-off' }[track.role] ??
+					(track.kind === 'generated' ? 'Station card' : 'Unavailable media'));
+			const trackLabel = (track) => track.role === 'premiere' && track.item ? track.item.name :
+				fixedRoleName(track.role) ?? (track.kind === 'generated'
+				? [track.card?.heading, track.card?.subheading].filter(Boolean).join(' · ')
+				: track.pinned ? 'World Premiere ident' : track.kind === 'bumper' ? 'Interlude bumper' : 'Video');
+
+			function compTracksFor(compId) {
+				const comp = state.comps.find((entry) => entry.id === compId);
+				if (!comp) return [];
+				const info = programById.get(compId);
+				const plan = sourceMode === 'playlist' ? info?.plan : info?.renderedPlan;
+				let editableIndex = 0;
+				if (!plan) {
+					if (sourceMode === 'rendered') return [];
+					return (comp.items ?? comp.clipIds.map((id) => ({ id, kind: 'clip' }))).map((entry, index) => ({
+						...entry, item: byId.get(entry.id), startSeconds: null, editIndex: index,
+						durationSeconds: byId.get(entry.id)?.durationSeconds
+					}));
+				}
+				const sequence = plan.segments.filter((segment) => segment.kind !== 'pause');
+				return sequence.map((segment, position) => {
+					const pinned = segment.role === 'premiere' || (plan.premiereBumperIds ?? [plan.premiereBumperId]).includes(segment.id);
+					const fixed = ['intro', 'end'].includes(segment.role) || pinned || segment.kind === 'generated';
+					const following = sequence[position + 1];
+					return {
+						...segment,
+						item: byId.get(segment.id),
+						pinned,
+						premiereClipId: segment.premiereClipId ?? (pinned && following?.kind === 'clip' ? following.id : null),
+						startSeconds: segment.startFrame / plan.fps,
+						editIndex: fixed ? null : editableIndex++
+					};
+				});
+			}
+
+			function mediaUrlFor(item) {
+				return item ? `/media?path=${encodeURIComponent(item.path || item.id)}` : '';
+			}
+
+			function loadCompTracks() {
+				clearCard();
+				selectedTrack = -1;
+				compTracks = activeComp ? compTracksFor(activeComp) : [];
+				const info = programById.get(activeComp);
+				setVideoSrc(sourceMode === 'rendered' && info?.rendered
+					? `/media?${new URLSearchParams({ comp: activeComp, ...(info.broadcastMaster ? { profile: 'broadcast' } : {}) })}` : '');
+			}
+
+			function clearCard() {
+				clearTimeout(advanceTimer);
+				advanceTimer = null;
+				if (cardPlayback) clearTimeout(cardPlayback.timer);
+				cardPlayback = null;
+				document.getElementById('programCard').hidden = true;
+				video.hidden = false;
+				pendingSeek = null;
+			}
+
+			function nextPreviewTrack() {
+				const info = programById.get(activeComp);
+				if (mode !== 'comp' || sourceMode !== 'playlist' || editMode ||
+					selectedTrack < 0 || selectedTrack >= compTracks.length - 1) return;
+				if (advanceTimer) return;
+				const track = compTracks[selectedTrack];
+				const remaining = track && video.getAttribute('src') ? Math.max(0, track.durationSeconds - video.currentTime) : 0;
+				const delta = (remaining + (info?.plan?.pauseFrames ?? 0) / (info?.plan?.fps ?? 30)) * 1000;
+				advanceTimer = setTimeout(() => {
+					advanceTimer = null;
+					selectTrack(selectedTrack + 1, { autoplay: true });
+				}, delta);
+			}
+
+			function toggleCard() {
+				const card = cardPlayback;
+				if (!card) return;
+				if (card.timer) {
+					clearTimeout(card.timer);
+					card.remaining = Math.max(0, card.remaining - (performance.now() - card.started));
+					card.timer = null;
+				} else {
+					if (card.remaining <= 0) card.remaining = card.duration;
+					card.started = performance.now();
+					card.timer = setTimeout(() => {
+						card.timer = null;
+						card.remaining = 0;
+						updateTransport();
+						nextPreviewTrack();
+					}, card.remaining);
+				}
+				updateTransport();
+			}
+
+			function showCard(track, autoplay) {
+				video.pause();
+				setVideoSrc('');
+				video.hidden = true;
+				const card = document.getElementById('programCard');
+				card.style.backgroundColor = track.card?.color?.replace(/^0x/u, '#') ?? 'var(--panel)';
+				card.replaceChildren(
+					el('strong', {}, track.card?.heading ?? trackName(track)),
+					el('span', {}, track.card?.subheading ?? '')
+				);
+				card.hidden = false;
+				const duration = track.durationSeconds * 1000;
+				cardPlayback = { duration, remaining: duration, started: 0, timer: null };
+				if (autoplay) toggleCard();
+				document.getElementById('nowTime').textContent =
+					`${formatFrame(track.startSeconds)} / ${formatFrame(track.startSeconds + track.durationSeconds)}`;
+			}
+
+			function setVideoSrc(src) {
+				if (!src) {
+					video.removeAttribute('src');
+					video.load();
+					return;
+				}
+				if (video.getAttribute('src') !== src) {
+					video.dataset.painted = '';
+					video.src = src;
+					video.load();
+				}
+			}
+
+			function renderFiltersMeta() {
+				document.getElementById('listTitle').textContent = 'Filtered catalog set';
+				document.getElementById('listMeta').textContent =
+					`${items.length} of ${catalog.items.length} videos`;
+				const url = new URL(location.href);
+				const current = filters();
+				for (const key of ['q', 'kind', 'safety', 'review']) {
+					if (current[key]) url.searchParams.set(key, current[key]);
+					else url.searchParams.delete(key);
+				}
+				history.replaceState(null, '', url);
+				try {
+					sessionStorage.setItem('dj-sets-player-filters', JSON.stringify(current));
+				} catch {
+					/* private mode */
+				}
+			}
+
+			function renderCatalogList() {
+				catalogPage = Math.min(catalogPage, Math.max(0, Math.ceil(items.length / PAGE_SIZE) - 1));
+				const root = document.getElementById('list');
+				root.replaceChildren();
+				items.slice(catalogPage * PAGE_SIZE, (catalogPage + 1) * PAGE_SIZE).forEach((item, offset) => {
+					const index = catalogPage * PAGE_SIZE + offset;
+					const meta = effective(item);
+					const missing = needsReview(meta);
+					const row = el(
+						'div',
+						{
+							class: `row${index === selectedIndex ? ' on' : ''}`,
+							'data-index': index, tabindex: 0, role: 'button', onkeydown: keyboardActivate, 'aria-current': String(index === selectedIndex),
+							onclick: () => selectIndex(index, { autoplay: true })
+						},
+						el('span', { class: 'idx' }, String(index + 1)),
+						el('span', {
+							class: `dot ${safetyTone(meta.safetyStatus)}`,
+							title: `Safety: ${meta.safetyStatus || 'unknown'}`
+						}),
+						el(
+							'span',
+							{ class: 'body' },
+							el('span', { class: 'name' }, item.name),
+							el(
+								'span',
+								{ class: 'sub' },
+								[meta.artist, meta.label].filter(Boolean).join(' · ') ||
+									(missing.length ? `missing ${missing.join(', ')}` : 'no rights metadata')
+							)
+						),
+						meta.flagged
+							? el('span', { class: 'chip bad' }, 'sent back')
+							: missing.length
+								? el('span', { class: 'chip warn' }, `${missing.length} missing`)
+								: null,
+						el('span', { class: 'dur' }, fmt(meta.durationSeconds))
+					);
+					if (editMode) {
+						row.append(
+							el(
+								'button',
+								{
+									class: 'btn icon',
+									title: 'Add to the active playlist',
+									'aria-label': 'Add ' + item.name + ' to playlist',
+									onclick: (event) => {
+										event.stopPropagation();
+										addToPlaylist(item.id);
+									}
+								},
+								'+'
+							)
+						);
+					}
+					root.append(row);
+				});
+				if (!items.length)
+					root.append(el('div', { class: 'empty' }, 'No media matches these filters.'));
+				pager(document.getElementById('catalogPager'), items.length, catalogPage, (page) => { catalogPage = page; renderCatalogList(); root.scrollTop = 0; });
+				updateTransport();
+			}
+
+			function renderCompList() {
+				document.getElementById('catalogPager').hidden = true;
+				const root = document.getElementById('list');
+				root.replaceChildren();
+				compTracks.forEach((track, index) => {
+					const meta = effective(track.item);
+					const missing = meta ? needsReview(meta) : [];
+					const row = el(
+						'div',
+						{
+							class: `row${index === selectedTrack ? ' on' : ''}`,
+							tabindex: 0,
+							role: 'button',
+							'aria-current': String(index === selectedTrack),
+							onkeydown: (event) => {
+								if (event.target !== row || !['Enter', ' '].includes(event.key)) return;
+								event.preventDefault();
+								event.stopPropagation();
+								selectTrack(index, { seek: true, autoplay: true });
+							},
+							onclick: () => selectTrack(index, { seek: true, autoplay: true })
+						},
+						el(
+							'span',
+							{ class: 'idx' },
+							formatFrame(track.startSeconds)
+						),
+						el('span', {
+							class: `dot ${safetyTone(meta?.safetyStatus)}`,
+							title: `Safety: ${meta?.safetyStatus || 'unknown'}`
+						}),
+						el(
+							'span',
+							{ class: 'body' },
+							el('span', { class: 'name' }, trackName(track)),
+							el(
+								'span',
+								{ class: 'sub' },
+								track.kind !== 'clip' ? trackLabel(track) :
+									[meta?.artist, meta?.label].filter(Boolean).join(' · ') ||
+									(missing.length ? `missing ${missing.join(', ')}` : 'no rights metadata')
+							)
+						),
+						el('span', { class: 'dur' }, formatFrame(track.durationSeconds ?? null))
+					);
+					if (editMode && sourceMode === 'playlist' && Number.isInteger(track.editIndex)) {
+						row.draggable = true;
+						row.ondragstart = (event) => {
+							dragFrom = track.editIndex;
+							event.dataTransfer.effectAllowed = 'move';
+							event.dataTransfer.setData('text/plain', String(index));
+						};
+						row.ondragover = (event) => event.preventDefault();
+						row.ondrop = (event) => {
+							event.preventDefault();
+							event.stopPropagation();
+							moveTrack(dragFrom, track.editIndex);
+						};
+						row.append(el('span', { class: 'reorder' }, ...[-1, 1].map((delta) => el('button', { class: 'btn icon', disabled: track.editIndex + delta < 0 || track.editIndex + delta >= editableItems(activeCompEntry()).length, 'aria-label': `Move ${trackName(track)} ${delta < 0 ? 'up' : 'down'}`, onclick: (event) => { event.stopPropagation(); moveTrack(track.editIndex, track.editIndex + delta); } }, delta < 0 ? '↑' : '↓'))));
+						row.append(
+							el(
+								'button',
+								{
+									class: 'btn icon',
+									title: 'Remove from playlist',
+									'aria-label': `Remove ${trackName(track)}`,
+									onclick: (event) => {
+										event.stopPropagation();
+										removeTrack(track.editIndex);
+									}
+								},
+								'×'
+							)
+						);
+					}
+					root.append(row);
+				});
+				const info = programById.get(activeComp);
+				const plan = sourceMode === 'rendered' ? info?.renderedPlan : info?.plan;
+				if (!compTracks.length) root.append(el('div', { class: 'empty' },
+					sourceMode === 'rendered'
+						? info?.rendered
+							? 'This older draft has no verified timeline. Switch to Current order to review the plan.'
+							: 'No rendered draft yet. Switch to Current order to review the plan.'
+						: 'This compilation has no items.'));
+				if (sourceMode === 'playlist' && info?.refusal) {
+					root.prepend(el('div', { class: 'empty' }, info.refusal.message));
+				}
+				document.getElementById('listTitle').textContent = plan?.title ??
+					state.comps.find((entry) => entry.id === activeComp)?.name ?? 'Compilation';
+				document.getElementById('listMeta').textContent = plan
+					? `${compTracks.length} items · ${fmt(plan.totalFrames / plan.fps)}`
+					: compTracks.length ? `${compTracks.length} items · timeline unavailable` : '';
+				updateTransport();
+			}
+
+			function selectIndex(index, options = {}) {
+				if (!items.length) {
+					selectedIndex = -1;
+					clearCard(); setVideoSrc('');
+					renderCatalogList();
+					document.getElementById('nowTitle').textContent = 'No media';
+					document.getElementById('nowSub').textContent = 'Adjust the filters';
+					renderMeta(null);
+					updateTransport();
+					return;
+				}
+				selectedIndex = (index + items.length) % items.length;
+				catalogPage = Math.floor(selectedIndex / PAGE_SIZE);
+				const item = items[selectedIndex];
+				setVideoSrc(`/media?path=${encodeURIComponent(item.path || item.id)}`);
+				renderCatalogList();
+				renderMeta(item);
+				markSelectedRow();
+				if (options.autoplay) video.play().catch(() => {});
+			}
+
+			function selectTrack(index, options = {}) {
+				if (!compTracks.length) {
+					selectedTrack = -1;
+					clearCard(); setVideoSrc('');
+					document.getElementById('nowTitle').textContent = 'No programme items';
+					document.getElementById('nowTime').textContent = '0:00 / 0:00';
+					renderMeta(null);
+					renderCompMeta();
+					updateTransport();
+					return;
+				}
+				selectedTrack = Math.max(0, Math.min(index, compTracks.length - 1));
+				const track = compTracks[selectedTrack];
+				clearCard();
+				if (sourceMode === 'playlist') {
+					if (track.kind === 'generated') showCard(track, options.autoplay);
+					else {
+						setVideoSrc(mediaUrlFor(track.item));
+						if (video.readyState > 0) video.currentTime = 0;
+						if (options.autoplay) playVideo();
+					}
+				} else {
+					if (options.seek && track.startSeconds !== null) {
+						if (video.readyState > 0) video.currentTime = track.startSeconds;
+						else pendingSeek = track.startSeconds;
+					}
+					if (options.autoplay) playVideo();
+				}
+				renderCompList();
+				renderCompMeta(track);
+				markSelectedRow();
+			}
+
+			function playVideo() {
+				if (video.getAttribute('src')) video.play().catch((error) => {
+					if (error.name !== 'AbortError') status('Playback could not start', 'bad');
+				});
+			}
+
+			function markSelectedRow() {
+				const rows = document.querySelectorAll('#list .row');
+				const index = mode === 'catalog' ? selectedIndex : selectedTrack;
+				rows.forEach((row, rowIndex) => {
+					const selected = (mode === 'catalog' ? Number(row.dataset.index) : rowIndex) === index;
+					row.classList.toggle('on', selected);
+					row.setAttribute('aria-current', String(selected));
+				});
+				document.querySelector('#list .row.on')?.scrollIntoView({ block: 'nearest' });
+			}
+
+			function updateTransport() {
+				const count = mode === 'catalog' ? items.length : compTracks.length;
+				document.getElementById('prev').disabled = count === 0 || (mode === 'comp' && selectedTrack <= 0);
+				document.getElementById('next').disabled = count === 0 || (mode === 'comp' && selectedTrack >= count - 1);
+				document.getElementById('play').disabled = !cardPlayback && !video.getAttribute('src');
+				const paused = cardPlayback ? !cardPlayback.timer : video.paused;
+				document.getElementById('play').textContent = paused ? '▶︎' : '❚❚';
+			}
+
+			function step(delta, options = {}) {
+				if (mode === 'catalog') {
+					if (!items.length) return;
+					selectIndex(selectedIndex + delta, { autoplay: options.autoplay !== false });
+				} else if (compTracks[selectedTrack + delta]) {
+					selectTrack(selectedTrack + delta, { seek: true, autoplay: true });
+				}
+			}
+
+			function kv(label, value, opts = {}) {
+				const missing = value === undefined || value === null || value === '';
+				return el(
+					'div',
+					{ class: 'kv' },
+					el('span', { class: 'k' }, label),
+					el(
+						'span',
+						{ class: `v${missing ? ' missing' : ''}${opts.mono ? ' mono' : ''}` },
+						missing ? 'Not provided' : String(value)
+					)
+				);
+			}
+			function section(title, ...rows) {
+				return el('section', {}, el('h3', {}, title), ...rows.filter(Boolean));
+			}
+
+			function renderCompMeta(track) {
+				const comp = state.comps.find((entry) => entry.id === activeComp);
+				const info = programById.get(activeComp);
+				const plan = sourceMode === 'playlist' ? info?.plan : info?.renderedPlan;
+				document.getElementById('metaTitle').textContent = plan?.title ?? comp?.name ?? 'Compilation';
+				document.getElementById('metaPath').textContent = sourceMode === 'playlist'
+					? 'Full source sequence · final programme fades and mastering are reviewed in Last render'
+					: info?.broadcastMaster ? 'Broadcast master · ' + info.broadcastMaster.integratedLufs + ' LUFS'
+						: info?.rendered ? 'Rendered draft' : 'No draft';
+				document.getElementById('metaSummary').replaceChildren(...[
+					el('span', { class: 'chip' }, sourceMode === 'playlist' ? 'Current order' : 'Last render'),
+					sourceMode === 'rendered' && info?.rendered && !plan
+						? el('span', { class: 'chip warn' }, 'Timeline unavailable')
+						: null,
+					sourceMode === 'rendered' && plan
+						? el('span', { class: `chip ${info.matchesRender ? 'good' : 'warn'}` },
+							info.matchesRender ? 'Matches current order' : 'Earlier order')
+						: null,
+					plan ? el('span', { class: 'chip' }, `${plan.targetFrames / plan.fps / 60} min target`) : null,
+					sourceMode === 'rendered' && info?.exact && plan
+						? el('span', { class: 'chip good' }, 'Frame exact') : null
+				].filter(Boolean));
+				const body = document.getElementById('metaBody');
+				body.replaceChildren();
+				if (sourceMode === 'rendered' && info?.broadcastMaster) {
+					body.append(section('Broadcast audio', kv('Integrated', info.broadcastMaster.integratedLufs + ' LUFS'),
+						kv('True peak', info.broadcastMaster.truePeakDbtp + ' dBTP')));
+				}
+				if (!track) {
+					document.getElementById('nowTitle').textContent = comp?.name || 'Compilation';
+					document.getElementById('nowSub').textContent =
+						`${comp?.targetMinutes || 30}:00 ${sourceMode === 'playlist' ? 'current order preview' : 'rendered draft'}`;
+					return;
+				}
+				if (sourceMode === 'playlist' && track.pinned && track.premiereClipId) {
+					const choose = premiereChoice(track);
+					if (choose) body.append(section('Premiere ident', choose));
+				}
+				const item = track.item;
+				const meta = effective(item);
+				document.getElementById('nowTitle').textContent = trackName(track);
+				document.getElementById('nowSub').textContent =
+					[meta?.artist, meta?.label].filter(Boolean).join(' · ') || trackLabel(track);
+				if (!item) {
+					body.append(section('Timeline', kv('Starts at', formatFrame(track.startSeconds)), kv('Duration', formatFrame(track.durationSeconds ?? null))));
+					return;
+				}
+				const missing = track.kind === 'clip' ? needsReview(meta) : [];
+				const reviewChip = meta.flagged
+					? el('span', { class: 'chip bad' }, 'sent back for review')
+					: missing.length
+						? el('span', { class: 'chip warn' }, `missing ${missing.join(', ')}`)
+						: track.kind === 'clip' ? el('span', { class: 'chip good' }, 'reviewed') : null;
+				body.append(
+					section(
+						'Selected track',
+						kv('Track', item.name),
+						kv('Starts at', formatFrame(track.startSeconds)),
+						kv('Duration', formatFrame(track.durationSeconds ?? null)),
+						kv('Safety', meta.safetyStatus),
+						kv('Artist', meta.artist),
+						kv('Label', meta.label),
+						reviewChip ? el('div', { style: 'padding-top:6px' }, reviewChip) : null
+					),
+					section(
+						'Technical',
+						kv('SHA-256', meta.sha256, { mono: true }),
+						kv('Resolution', meta.width && meta.height ? `${meta.width} × ${meta.height}` : null),
+						kv('Frame rate', meta.fps ? `${meta.fps} fps` : null),
+						kv('Video codec', meta.videoCodec),
+						kv('Audio codec', meta.audioCodec),
+						kv('Audio channels', meta.audioChannels),
+						kv(
+							'Audio track',
+							meta.hasAudio === undefined ? null : meta.hasAudio ? 'present' : 'none'
+						),
+						kv(
+							'Integrated loudness',
+							meta.loudnessIntegrated === undefined ? null : `${meta.loudnessIntegrated} LUFS`
+						)
+					),
+					section(
+						'Safety',
+						kv('Status', meta.safetyStatus),
+						kv(
+							'Confidence',
+							meta.safetyConfidence === undefined
+								? null
+								: `${(Number(meta.safetyConfidence) * 100).toFixed(2)}%`
+						),
+						kv('Provider', meta.safetyProvider),
+						kv('Reasons', meta.safetyReasons.length ? meta.safetyReasons.join(' · ') : null)
+					),
+					section(
+						'Rights & branding',
+						kv('Label', meta.label),
+						kv('Genre', meta.genre),
+						kv('Tags', meta.tags.length ? meta.tags.join(', ') : null),
+						kv('Branding label', meta.brandingLabel),
+						kv('Catalog number', meta.brandingCatalog),
+						kv('Station', meta.brandingStation)
+					),
+					section(
+						'DID',
+						kv('Content DID', meta.contentDid, { mono: true }),
+						kv('Creator DID', meta.creatorDid, { mono: true }),
+						kv('Creator name', meta.creatorName)
+					)
+				);
+			}
+
+			function renderMeta(item) {
+				if (mode === 'comp') return;
+				const summary = document.getElementById('metaSummary');
+				summary.replaceChildren();
+				if (!item) {
+					document.getElementById('metaTitle').textContent = 'No selection';
+					document.getElementById('metaPath').textContent = '';
+					document.getElementById('metaBody').replaceChildren();
+					document.getElementById('nowTitle').textContent = 'No media';
+					document.getElementById('nowTime').textContent = '0:00 / 0:00';
+					document.getElementById('nowSub').textContent = 'Adjust the filters';
+					return;
+				}
+				const meta = effective(item);
+				const missing = needsReview(meta);
+				document.getElementById('metaTitle').textContent = item.name;
+				document.getElementById('metaPath').textContent = item.path || item.id;
+				document.getElementById('nowTitle').textContent = item.name;
+				document.getElementById('nowSub').textContent =
+					[meta.artist, meta.label].filter(Boolean).join(' · ') || 'no rights metadata';
+				summary.replaceChildren(
+					el('span', { class: `dot ${safetyTone(meta.safetyStatus)}` }),
+					el(
+						'span',
+						{ class: `chip ${safetyTone(meta.safetyStatus)}` },
+						meta.safetyStatus || 'safety unknown'
+					),
+					el('span', { class: 'chip' }, item.kind),
+					el('span', { class: 'chip' }, fmt(meta.durationSeconds)),
+					meta.flagged
+						? el('span', { class: 'chip bad' }, 'sent back')
+						: missing.length
+							? el('span', { class: 'chip warn' }, `${missing.length} missing`)
+							: el('span', { class: 'chip good' }, 'reviewed')
+				);
+				const body = document.getElementById('metaBody');
+				body.replaceChildren(
+					section(
+						'Technical',
+						kv('SHA-256', meta.sha256, { mono: true }),
+						kv('Duration', fmt(meta.durationSeconds)),
+						kv('Resolution', meta.width && meta.height ? `${meta.width} × ${meta.height}` : null),
+						kv('Frame rate', meta.fps ? `${meta.fps} fps` : null),
+						kv('Video codec', meta.videoCodec),
+						kv('Audio codec', meta.audioCodec),
+						kv('Audio channels', meta.audioChannels),
+						kv(
+							'Audio track',
+							meta.hasAudio === undefined ? null : meta.hasAudio ? 'present' : 'none'
+						),
+						kv('Sample rate', meta.sampleRate ? `${meta.sampleRate} Hz` : null)
+					),
+					section(
+						'Loudness',
+						kv(
+							'Integrated',
+							meta.loudnessIntegrated === undefined ? null : `${meta.loudnessIntegrated} LUFS`
+						),
+						kv(
+							'True peak',
+							meta.loudnessTruePeak === undefined ? null : `${meta.loudnessTruePeak} dBTP`
+						)
+					),
+					section(
+						'Safety',
+						kv('Status', meta.safetyStatus),
+						kv(
+							'Confidence',
+							meta.safetyConfidence === undefined
+								? null
+								: `${(Number(meta.safetyConfidence) * 100).toFixed(2)}%`
+						),
+						kv('Provider', meta.safetyProvider),
+						kv('Reasons', meta.safetyReasons.length ? meta.safetyReasons.join(' · ') : null)
+					),
+					section(
+						'Rights & branding',
+						kv('Artist', meta.artist),
+						kv('Label', meta.label),
+						kv('Genre', meta.genre),
+						kv('Tags', meta.tags.length ? meta.tags.join(', ') : null),
+						kv('ISRC', meta.isrc),
+						kv('BPM', meta.bpm),
+						kv('Key', meta.key),
+						kv('Branding label', meta.brandingLabel),
+						kv('Catalog number', meta.brandingCatalog),
+						kv('Station', meta.brandingStation),
+						kv('Credits line', meta.brandingCredits)
+					),
+					section(
+						'DID',
+						kv('Content DID', meta.contentDid, { mono: true }),
+						kv('Creator DID', meta.creatorDid, { mono: true }),
+						kv('Creator name', meta.creatorName)
+					),
+					meta.review?.reason
+						? section('Review note', el('div', { class: 'muted' }, meta.review.reason))
+						: null
+				);
+			}
+
+			document.getElementById('modeCatalog').addEventListener('click', () => setMode('catalog'));
+			document.getElementById('modeComp').addEventListener('click', () => setMode('comp'));
+			document.getElementById('sound').addEventListener('click', () => {
+				video.muted = !video.muted;
+				if (!video.muted) {
+					video.volume = 1;
+					video.play().catch(() => {});
+				}
+				document.getElementById('sound').textContent = video.muted ? 'Sound on' : 'Mute';
+			});
+			document.getElementById('compSelect').addEventListener('change', (event) => {
+				activeComp = event.target.value;
+				syncCompUrl();
+				loadCompTracks();
+				renderCompList();
+				selectTrack(0, { seek: false });
+			});
+			document.getElementById('compPrev').addEventListener('click', () => changeComp(-1));
+			document.getElementById('compNext').addEventListener('click', () => changeComp(1));
+			document.getElementById('prev').addEventListener('click', () => step(-1));
+			document.getElementById('next').addEventListener('click', () => step(1));
+			document.getElementById('play').addEventListener('click', () => {
+				if (cardPlayback) toggleCard();
+				else if (video.paused) playVideo();
+				else video.pause();
+			});
+			for (const id of ['q', 'kind', 'safety', 'review']) {
+				const applyFilter = () => {
+					catalogPage = 0;
+					if (mode !== 'catalog') return;
+					const previous = items[selectedIndex]?.id;
+					items = filteredItems();
+					const keep = items.findIndex((item) => item.id === previous);
+					selectedIndex = -1;
+					renderFiltersMeta();
+					selectIndex(keep >= 0 ? keep : 0, { autoplay: false });
+				};
+				document.getElementById(id).addEventListener(id === 'q' ? 'input' : 'change', id === 'q' ? debounce(applyFilter) : applyFilter);
+			}
+			video.addEventListener('play', updateTransport);
+			video.addEventListener('pause', updateTransport);
+			video.addEventListener('error', () => {
+				status('Media unavailable — the draft may not be rendered yet', 'bad');
+				document.getElementById('nowSub').textContent = 'Media unavailable';
+			});
+			video.addEventListener('timeupdate', () => {
+				if (cardPlayback) return;
+				if (mode === 'comp' && sourceMode === 'playlist' && !editMode) {
+					const track = compTracks[selectedTrack];
+					if (track && video.currentTime >= track.durationSeconds && !video.paused) {
+						video.pause();
+						nextPreviewTrack();
+					}
+				}
+				if (mode === 'comp' && sourceMode === 'rendered' && pendingSeek === null) {
+					let index = compTracks.length - 1;
+					while (index >= 0 && compTracks[index].startSeconds > video.currentTime + 0.001) index -= 1;
+					if (index >= 0 && index !== selectedTrack) {
+						selectedTrack = index;
+						renderCompMeta(compTracks[index]);
+						markSelectedRow();
+						updateTransport();
+					}
+				}
+				const offset = mode === 'comp' && sourceMode === 'playlist' ? compTracks[selectedTrack]?.startSeconds ?? 0 : 0;
+				const current = formatFrame(offset + video.currentTime);
+				const plan = sourceMode === 'playlist' && mode === 'comp' ? programById.get(activeComp)?.plan : null;
+				const total = plan ? formatFrame(plan.targetFrames / plan.fps)
+					: formatFrame(Number.isFinite(video.duration) ? video.duration : null);
+				document.getElementById('nowTime').textContent = `${current} / ${total}`;
+			});
+			video.addEventListener('loadedmetadata', () => {
+				const plan = mode === 'comp' && sourceMode === 'playlist' ? programById.get(activeComp)?.plan : null;
+				const start = plan ? compTracks[selectedTrack]?.startSeconds ?? 0 : 0;
+				const total = plan ? plan.targetFrames / plan.fps : Number.isFinite(video.duration) ? video.duration : null;
+				document.getElementById('nowTime').textContent = `${formatFrame(start)} / ${formatFrame(total)}`;
+				if (pendingSeek !== null) {
+					video.currentTime = pendingSeek;
+					pendingSeek = null;
+				}
+			});
+			document.addEventListener('keydown', (event) => {
+				const target = event.target;
+				if (target && /^(INPUT|SELECT|TEXTAREA|BUTTON|A)$/.test(target.tagName)) return;
+				if (event.key === 'ArrowRight') {
+					event.preventDefault();
+					step(1);
+				} else if (event.key === 'ArrowLeft') {
+					event.preventDefault();
+					step(-1);
+				} else if (event.key === ' ' || event.code === 'Space') {
+					event.preventDefault();
+					if (cardPlayback) toggleCard();
+					else if (video.paused) playVideo();
+					else video.pause();
+				}
+			});
+
+			function updateEditorLink() {
+				document.getElementById('editorLink').href = activeComp ? `/?${new URLSearchParams({ comp: activeComp })}` : '/';
+			}
+
+			function syncCompUrl() {
+				updateEditorLink();
+				const url = new URL(location.href);
+				url.searchParams.set('mode', 'comp');
+				if (activeComp) url.searchParams.set('comp', activeComp);
+				history.replaceState(null, '', url);
+			}
+
+			function changeComp(delta) {
+				if (!state?.comps.length) return;
+				const index = Math.max(
+					0,
+					state.comps.findIndex((comp) => comp.id === activeComp)
+				);
+				const next = state.comps[(index + delta + state.comps.length) % state.comps.length];
+				activeComp = next.id;
+				document.getElementById('compSelect').value = activeComp;
+				syncCompUrl();
+				loadCompTracks();
+				renderCompList();
+				selectTrack(0, { seek: false });
+			}
+
+			function setSourceMode(next) {
+				sourceMode = next === 'playlist' ? 'playlist' : 'rendered';
+				storage('localStorage', 'setItem', 'dj-sets-source-mode', sourceMode);
+				const url = new URL(location.href);
+				url.searchParams.set('source', sourceMode);
+				history.replaceState(null, '', url);
+				editMode = false;
+				document.getElementById('sourceRendered').classList.toggle('on', sourceMode === 'rendered');
+				document.getElementById('sourcePlaylist').classList.toggle('on', sourceMode === 'playlist');
+				document.getElementById('editOrder').textContent = 'Edit order';
+				document.getElementById('editOrder').classList.remove('on');
+				document.getElementById('editOrder').hidden = reviewOnly || mode !== 'comp' || sourceMode !== 'playlist';
+				document.getElementById('saveOrder').hidden = !editsPending;
+				loadCompTracks();
+				renderCompList();
+				selectTrack(0);
+			}
+
+			function activeCompEntry() {
+				return state?.comps?.find((entry) => entry.id === activeComp) || null;
+			}
+
+			function premiereChoice(track) {
+				const info = programById.get(activeComp);
+				const choices = info?.plan?.premiereBumperIds ?? [info?.plan?.premiereBumperId].filter(Boolean);
+				if (!choices.length) return null;
+				return el('select', {
+					'aria-label': 'Premiere ident for ' + (byId.get(track.premiereClipId)?.name ?? 'video'),
+					disabled: reviewOnly,
+					onchange: (event) => {
+						const comp = activeCompEntry();
+						if (!comp) return;
+						comp.premiereChoices = { ...(comp.premiereChoices ?? {}), [track.premiereClipId]: event.target.value };
+						void refreshEdit(comp);
+					}
+				}, ...choices.map((id, index) => el('option', {
+					value: id, selected: track.id === id
+				}, byId.get(id)?.name ?? `Premiere ident ${index + 1}`)));
+			}
+
+			function editableItems(comp) {
+				if (!comp.items) comp.items = (programById.get(comp.id)?.plan?.editableItems ??
+					comp.clipIds.map((id) => ({ id, kind: 'clip' }))).slice();
+				return comp.items;
+			}
+
+			async function refreshEdit(comp) {
+				editsPending = true;
+				document.getElementById('saveOrder').hidden = false;
+				comp.clipIds = editableItems(comp).filter(({ kind }) => kind === 'clip').map(({ id }) => id);
+				const request = Symbol();
+				previewRequests.set(comp.id, request);
+				status('Updating timeline…');
+				try {
+					const response = await fetch('/api/plan', {
+						method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(comp)
+					});
+					const data = await response.json();
+					if (request !== previewRequests.get(comp.id)) return;
+					if (!response.ok) throw new Error(data.error);
+					Object.assign(programById.get(comp.id), data, { matchesRender: false });
+					if (mode === 'comp' && activeComp === comp.id && sourceMode === 'playlist') {
+						loadCompTracks();
+						selectTrack(0);
+					}
+					status(data.refusal ? data.refusal.message : 'Order changed · Save order to apply',
+						data.refusal ? 'bad' : '');
+				} catch (error) {
+					status(`Timeline update failed: ${error.message}`, 'bad');
+				}
+			}
+
+			function moveTrack(from, to) {
+				const comp = activeCompEntry();
+				if (!comp || from < 0 || to < 0 || from === to) return;
+				const items = editableItems(comp);
+				const [moved] = items.splice(from, 1);
+				items.splice(to, 0, moved);
+				void refreshEdit(comp);
+			}
+
+			function removeTrack(index) {
+				const comp = activeCompEntry();
+				if (!comp) return;
+				editableItems(comp).splice(index, 1);
+				void refreshEdit(comp);
+			}
+
+			function addToPlaylist(id) {
+				const comp = activeCompEntry();
+				const entry = byId.get(id);
+				if (!comp || !entry) return;
+				if (entry.kind === 'clip' && state.comps.some((show) => show.clipIds.includes(id))) {
+					status('This video is already in the lineup. Move it between shows in the editor.', 'bad');
+					return;
+				}
+				editableItems(comp).push({ id, kind: entry.kind });
+				void refreshEdit(comp);
+				renderCatalogList();
+			}
+
+			async function saveOrder() {
+				if (savingOrder || reviewOnly) return;
+				savingOrder = true;
+				const snapshot = JSON.stringify(state);
+				try {
+					const response = await fetch('/api/state', {
+						method: 'PUT', headers: { 'content-type': 'application/json' }, body: snapshot
+					});
+					const body = await response.json();
+					if (!response.ok || !body.ok) {
+						status(body.error === 'state_revision_mismatch' ? 'Order changed in another tab. Your edits are still here.' : `Save failed: ${body.error}`, 'bad');
+						return;
+					}
+					editsPending = snapshot !== JSON.stringify(state);
+					state.revision = body.revision;
+					document.getElementById('saveOrder').hidden = !editMode && !editsPending;
+					status(editsPending ? `Saved revision ${body.revision} · later edits need saving` : `Saved revision ${body.revision}`);
+				} catch (error) {
+					status(`Save failed: ${error.message}`, 'bad');
+				} finally {
+					savingOrder = false;
+				}
+			}
+
+			async function checkRevision() {
+				if (checkingRevision || !state || document.hidden) return;
+				checkingRevision = true;
+				try {
+					const response = await fetch('/api/state', { cache: 'no-store' });
+					if (!response.ok) throw new Error(`HTTP ${response.status}`);
+					const fresh = await response.json();
+					if (fresh.revision === state.revision) return;
+					if (editsPending || savingOrder) {
+						status('A newer saved order is available. Save or reconcile your current edits before reloading.', 'bad');
+						return;
+					}
+					const [catalogBody, plans, correctionsBody] = await Promise.all(
+						['/api/catalog', '/api/plan', '/api/corrections'].map(async (url) => {
+							const response = await fetch(url, { cache: 'no-store' });
+							if (!response.ok) throw new Error(`HTTP ${response.status}`);
+							return response.json();
+						})
+					);
+					if (fresh.revision !== plans.revision || editsPending || savingOrder) return;
+					const chosen = compTracks[selectedTrack];
+					const previousComp = activeComp;
+					const previousTime = video.currentTime;
+					const wasPlaying = !video.paused;
+					state = fresh;
+					catalog = catalogBody;
+					corrections = correctionsBody;
+					programById.clear();
+					byId.clear();
+					effCache.clear();
+					for (const info of plans.comps) programById.set(info.compId, info);
+					for (const item of catalog.items) byId.set(item.id, item);
+					buildCompOptions();
+					if (state.comps.some((comp) => comp.id === previousComp)) {
+						activeComp = previousComp;
+						document.getElementById('compSelect').value = activeComp;
+					}
+					if (mode === 'comp') {
+						loadCompTracks();
+						const retained = compTracks.findIndex((track) => track.id === chosen?.id && track.role === chosen?.role && track.startFrame === chosen?.startFrame);
+						selectTrack(retained >= 0 ? retained : 0);
+						if (retained >= 0 && sourceMode === 'playlist' && chosen?.kind !== 'generated') {
+							if (video.readyState) video.currentTime = Math.min(previousTime, compTracks[retained].durationSeconds);
+							else pendingSeek = Math.min(previousTime, compTracks[retained].durationSeconds);
+							if (wasPlaying) playVideo();
+						}
+					} else {
+						items = filteredItems();
+						renderCatalogList();
+					}
+					status(`Loaded saved revision ${state.revision}`);
+				} catch (error) {
+					status(`Could not check saved order: ${error.message}`, 'bad');
+				} finally {
+					checkingRevision = false;
+				}
+			}
+			window.addEventListener('focus', () => void checkRevision());
+			window.addEventListener('pageshow', () => void checkRevision());
+			document.addEventListener('visibilitychange', () => { if (!document.hidden) void checkRevision(); });
+
+			document.getElementById('sourceRendered').addEventListener('click', async () => {
+				try {
+					const response = await fetch('/api/plan', { cache: 'no-store' });
+					if (!response.ok) throw new Error(`HTTP ${response.status}`);
+					const { comps } = await response.json();
+					for (const { compId, rendered, renderedPlan, broadcastMaster } of comps) {
+						const current = programById.get(compId);
+						if (!current) continue;
+						Object.assign(current, {
+							rendered, renderedPlan, broadcastMaster,
+							matchesRender: Boolean(current.plan && current.plan.digest === renderedPlan?.digest)
+						});
+					}
+					setSourceMode('rendered');
+				} catch (error) {
+					status(`Could not load the latest render: ${error.message}`, 'bad');
+				}
+			});
+			document.getElementById('sourcePlaylist').addEventListener('click', () => setSourceMode('playlist'));
+			document.getElementById('editOrder').addEventListener('click', () => {
+				editMode = !editMode;
+				document.getElementById('editOrder').textContent = editMode ? 'Done editing' : 'Edit order';
+				document.getElementById('editOrder').classList.toggle('on', editMode);
+				document.getElementById('saveOrder').hidden = !editMode && !editsPending;
+				if (mode === 'comp') renderCompList();
+				else renderCatalogList();
+			});
+			document.getElementById('saveOrder').addEventListener('click', saveOrder);
+			video.addEventListener('ended', nextPreviewTrack);
+			window.addEventListener('beforeunload', (event) => { if (editsPending) { event.preventDefault(); event.returnValue = ''; } });
+			video.addEventListener('volumechange', () => { const button = document.getElementById('sound'); button.textContent = video.muted ? 'Sound on' : 'Mute'; button.title = video.muted ? 'Turn sound on' : 'Mute sound'; button.setAttribute('aria-pressed', String(!video.muted)); });
+
+			load().catch((error) => status(`Load failed: ${error.message}`, 'bad'));
+		</script>
+	</body>
+</html>

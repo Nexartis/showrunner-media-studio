@@ -1,194 +1,2283 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>DJ Sets — Compilation Editor</title>
-<style>
-	:root { color-scheme: dark; }
-	* { box-sizing: border-box; }
-	html, body { margin: 0; height: 100%; background: #0b0d12; color: #e7e9ee; font-family: system-ui, sans-serif; }
-	header { display: flex; align-items: center; gap: 12px; padding: 10px 14px; background: #11151c; border-bottom: 1px solid #232936; }
-	header h1 { font-size: 15px; margin: 0; }
-	header .spacer { flex: 1; }
-	button { background: #232936; color: #e7e9ee; border: 1px solid #2f3644; border-radius: 8px; padding: 8px 12px; font-size: 13px; cursor: pointer; }
-	button.primary { background: #2b6cff; border-color: transparent; font-weight: 700; }
-	button:disabled { opacity: .45; cursor: default; }
-	#status { font-size: 12px; color: #98a2b3; }
-	main { display: grid; grid-template-columns: 1fr 380px; height: calc(100% - 53px); min-height: 0; }
-	.pane { overflow: auto; padding: 14px; }
-	.pane.catalog { border-left: 1px solid #232936; background: #0e1118; }
-	.comp { background: #141922; border: 1px solid #232936; border-radius: 10px; margin-bottom: 12px; }
-	.comp.active { border-color: #2b6cff; }
-	.comp header { background: transparent; border: 0; padding: 10px 12px; cursor: pointer; }
-	.comp h2 { font-size: 14px; margin: 0; }
-	.meta { font-size: 12px; color: #98a2b3; }
-	.meta.over { color: #ff6b6b; font-weight: 700; }
-	.meta.ok { color: #48d597; }
-	.track { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-top: 1px solid #1b2029; cursor: grab; }
-	.track .handle { color: #6b7688; }
-	.track .idx { font-family: ui-monospace, monospace; color: #6b7688; width: 2ch; }
-	.track .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
-	.track .dur { font-size: 12px; color: #98a2b3; }
-	.track button { padding: 2px 8px; }
-	.drop { min-height: 34px; }
-	.drop.over { background: #1b2436; }
-	.cat-item { display: flex; align-items: center; gap: 8px; padding: 6px; border-radius: 8px; }
-	.cat-item:hover { background: #161b24; }
-	.cat-item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
-	.cat-item .badge { font-size: 10px; text-transform: uppercase; color: #98a2b3; border: 1px solid #2f3644; border-radius: 4px; padding: 1px 4px; }
-	input[type=search], select { width: 100%; background: #0b0d12; color: #e7e9ee; border: 1px solid #2f3644; border-radius: 8px; padding: 8px; font-size: 13px; margin-bottom: 8px; }
-	.row { display: flex; gap: 8px; }
-</style>
-</head>
-<body>
-<header>
-	<h1>DJ Sets — Compilation Editor</h1>
-	<span id="status"></span>
-	<span class="spacer"></span>
-	<button id="save" class="primary" onclick="save()">Save order</button>
-	<button id="rebuild" onclick="rebuild()">Rebuild active comp</button>
-</header>
-<main>
-	<section class="pane" id="comps"></section>
-	<section class="pane catalog">
-		<h2 style="font-size:14px;margin:0 0 8px">Catalog</h2>
-		<input id="search" type="search" placeholder="Search videos…" oninput="renderCatalog()" />
-		<select id="kind" onchange="renderCatalog()">
-			<option value="">All media</option>
-			<option value="clip">Videos</option>
-			<option value="bumper">Bumpers</option>
-		</select>
-		<p class="meta" id="catMeta"></p>
-		<div id="catalog"></div>
-	</section>
-</main>
-<script>
-	let state = null;
-	let catalog = null;
-	let activeComp = null;
-	let dragging = null;
-	const byId = new Map();
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<link rel="icon" href="data:," />
+		<title>DJ Sets — Compilation Editor</title>
+		<style>
+			.topbar {
+				display: flex;
+				align-items: center;
+				gap: 12px;
+				height: 54px;
+				padding: 0 16px;
+				background: var(--panel);
+				border-bottom: 1px solid var(--line);
+			}
+			.topbar .brand {
+				display: flex;
+				align-items: baseline;
+				gap: 8px;
+				min-width: 0;
+			}
+			.topbar h1 {
+				font-size: 15px;
+				font-weight: 700;
+				letter-spacing: 0.01em;
+			}
+			.topbar .brand span {
+				font-size: 12px;
+				color: var(--muted);
+			}
+			.topbar .spacer {
+				flex: 1;
+			}
+			#status {
+				font-size: 12px;
+				color: var(--muted);
+				max-width: 42vw;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			#status.good {
+				color: var(--good);
+			}
+			#status.bad {
+				color: var(--bad);
+			}
+			.actions {
+				display: flex;
+				gap: 8px;
+			}
 
-	function fmt(seconds) {
-		const total = Math.max(0, Math.round(seconds));
-		return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
-	}
-	function compById(id) { return state.comps.find((comp) => comp.id === id); }
-	function itemById(id) { return byId.get(id); }
-	function status(text) { document.getElementById('status').textContent = text; }
-	function usedSeconds(comp) {
-		const sum = comp.clipIds.reduce((total, id) => total + (itemById(id)?.durationSeconds || 0), 0);
-		return sum + 0.1 * Math.max(0, comp.clipIds.length - 1);
-	}
 
-	async function load() {
-		state = await fetch('/api/state').then((response) => response.json());
-		catalog = await fetch('/api/catalog').then((response) => response.json());
-		for (const item of catalog.items) byId.set(item.id, item);
-		if (!activeComp && state.comps.length) activeComp = state.comps[0].id;
-		render();
-		renderCatalog();
-	}
+			main {
+				display: grid;
+				grid-template-columns: minmax(0, 1fr) 440px;
+				height: calc(100dvh - 54px);
+				min-height: 0;
+			}
+			.pane {
+				overflow: auto;
+				padding: 14px 16px 48px;
+			}
+			.pane.catalog {
+				border-left: 1px solid var(--line);
+				background: var(--color-surface-sunken);
+				display: flex;
+				flex-direction: column;
+				min-height: 0;
+				padding-bottom: 14px;
+			}
+			.pane::-webkit-scrollbar {
+				width: 10px;
+			}
+			.pane::-webkit-scrollbar-thumb {
+				background: var(--line-strong);
+				border-radius: 6px;
+				border: 3px solid transparent;
+				background-clip: padding-box;
+			}
 
-	function render() {
-		const root = document.getElementById('comps');
-		root.innerHTML = '';
-		for (const comp of state.comps) {
-			const used = usedSeconds(comp);
-			const over = used > 1800;
-			const card = document.createElement('div');
-			card.className = 'comp' + (comp.id === activeComp ? ' active' : '');
-			const head = document.createElement('header');
-			head.onclick = () => { activeComp = comp.id; render(); };
-			head.innerHTML = `<h2>${comp.name} <span class="meta">${comp.clipIds.length} videos</span></h2>
-				<div class="meta ${over ? 'over' : 'ok'}">${over ? `OVER by ${fmt(used - 1800)} — move a video out` : `fits — bumpers fill ${fmt(1800 - used)}`}</div>`;
-			card.appendChild(head);
-			const list = document.createElement('div');
-			list.className = 'drop';
-			list.ondragover = (event) => { event.preventDefault(); list.classList.add('over'); };
-			list.ondragleave = () => list.classList.remove('over');
-			list.ondrop = (event) => { event.preventDefault(); list.classList.remove('over'); dropAt(event, comp.id, comp.clipIds.length); };
-			comp.clipIds.forEach((id, index) => {
+			.comp {
+				background: var(--raise);
+				border: 1px solid var(--line);
+				border-radius: var(--radius);
+				margin-bottom: 12px;
+				overflow: hidden;
+			}
+			.comp.active {
+				border-color: var(--color-accent-interactive-border);
+			}
+			.comp.over {
+				border-color: var(--bad);
+				box-shadow: 0 0 0 1px rgba(255, 107, 107, 0.25);
+			}
+			.comp > header {
+				padding: 10px 12px;
+				cursor: pointer;
+			}
+			.comp .head-top {
+				display: flex;
+				align-items: center;
+				gap: 8px;
+			}
+			.comp h2 {
+				font-size: 14px;
+				font-weight: 650;
+			}
+			.comp .count {
+				font-size: 12px;
+				color: var(--muted);
+			}
+			.comp .head-bottom {
+				display: flex;
+				align-items: center;
+				gap: 10px;
+				margin-top: 7px;
+				flex-wrap: wrap;
+			}
+			.comp .target {
+				width: 6ch;
+				margin: 0;
+				padding: 4px 8px;
+				font-size: 12px;
+				background: var(--bg);
+				border: 1px solid var(--line-strong);
+				border-radius: 7px;
+			}
+			.meta {
+				font-size: 12px;
+				color: var(--muted);
+			}
+			.meta.over {
+				color: var(--bad);
+				font-weight: 700;
+			}
+			.meta.ok {
+				color: var(--good);
+			}
+			.comp .head-actions {
+				margin-left: auto;
+				display: flex;
+				gap: 6px;
+			}
+
+			.drop {
+				min-height: 8px;
+				border-top: 1px solid var(--line);
+			}
+			.drop.empty {
+				padding: 10px 12px;
+				font-size: 12px;
+				color: var(--faint);
+			}
+			.drop.over {
+				background: var(--color-accent-interactive-soft);
+			}
+			.track {
+				display: flex;
+				align-items: center;
+				gap: 9px;
+				padding: 7px 10px;
+				border-top: 1px solid var(--line);
+			}
+			.track:first-child {
+				border-top: 0;
+			}
+			.track:hover {
+				background: var(--color-surface-overlay);
+			}
+			.track .handle {
+				color: var(--faint);
+				cursor: grab;
+				letter-spacing: -2px;
+			}
+			.track .idx {
+				font-family: ui-monospace, monospace;
+				color: var(--faint);
+				width: 2.2ch;
+				text-align: right;
+				font-size: 12px;
+			}
+			.track .title {
+				flex: 1;
+				min-width: 0;
+			}
+			.track .title .name {
+				display: block;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+				font-size: 13px;
+				cursor: pointer;
+			}
+			.track .title .name:hover {
+				color: #cfe0ff;
+				text-decoration: underline;
+				text-underline-offset: 2px;
+			}
+			.track .title .sub {
+				display: block;
+				font-size: 11px;
+				color: var(--muted);
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			.track .dur {
+				font-size: 12px;
+				color: var(--muted);
+				font-variant-numeric: tabular-nums;
+			}
+			.dot {
+				width: 7px;
+				height: 7px;
+				border-radius: 50%;
+				flex: none;
+				background: var(--faint);
+			}
+			.dot.good {
+				background: var(--good);
+			}
+			.dot.warn {
+				background: var(--warn);
+			}
+			.dot.bad {
+				background: var(--bad);
+			}
+			.chip {
+				display: inline-flex;
+				align-items: center;
+				gap: 4px;
+				font-size: 10px;
+				text-transform: uppercase;
+				letter-spacing: 0.04em;
+				padding: 1px 6px;
+				border-radius: 999px;
+				border: 1px solid var(--line-strong);
+				color: var(--muted);
+				white-space: nowrap;
+			}
+			.chip.warn {
+				color: var(--warn);
+				border-color: rgba(245, 177, 76, 0.4);
+			}
+			.chip.bad {
+				color: var(--bad);
+				border-color: rgba(255, 107, 107, 0.4);
+			}
+			.chip.good {
+				color: var(--good);
+				border-color: rgba(72, 213, 151, 0.4);
+			}
+			.track .start {
+				font-size: 11.5px;
+				color: var(--faint);
+				font-variant-numeric: tabular-nums;
+				min-width: 4.6ch;
+				text-align: right;
+			}
+			.title-input {
+				flex: 1;
+				min-width: 160px;
+				max-width: 320px;
+				padding: 4px 8px;
+				font-size: 12px;
+			}
+			.modal {
+				position: fixed;
+				inset: 0;
+				z-index: 40;
+				display: grid;
+				place-items: center;
+				padding: 24px;
+				background: rgba(4, 6, 10, 0.62);
+				opacity: 0;
+				pointer-events: none;
+				transition: opacity 0.16s;
+			}
+			.modal.open {
+				opacity: 1;
+				pointer-events: auto;
+			}
+			.modal .card {
+				width: min(640px, 100%);
+				max-height: min(82dvh, 780px);
+				overflow: auto;
+				background: var(--panel);
+				border: 1px solid var(--line-strong);
+				border-radius: 12px;
+				box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+			}
+			.modal header {
+				display: flex;
+				align-items: center;
+				gap: 10px;
+				padding: 14px 16px;
+				border-bottom: 1px solid var(--line);
+			}
+			.modal header h2 {
+				flex: 1;
+				font-size: 14px;
+			}
+			.modal .body {
+				display: grid;
+				gap: 10px;
+				padding: 14px 16px;
+			}
+			.modal footer {
+				display: flex;
+				justify-content: flex-end;
+				align-items: center;
+				gap: 8px;
+				padding: 12px 16px;
+				border-top: 1px solid var(--line);
+			}
+			.modal .hint {
+				font-size: 11.5px;
+				color: var(--muted);
+			}
+			.modal .row {
+				display: flex;
+				align-items: flex-start;
+				gap: 10px;
+				padding: 9px 10px;
+				border: 1px solid var(--line);
+				border-radius: 9px;
+				cursor: pointer;
+			}
+			.modal .row:hover {
+				background: var(--color-surface-overlay);
+			}
+			.modal .row .grow {
+				flex: 1;
+				min-width: 0;
+			}
+			.modal .row .name {
+				display: block;
+				font-size: 12.5px;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			.modal .row .sub {
+				display: block;
+				font-size: 11px;
+				color: var(--muted);
+			}
+			.modal .row .sub.bad {
+				color: var(--bad);
+			}
+			.modal .row .sub.good {
+				color: var(--good);
+			}
+			.modal input[type='checkbox'] {
+				accent-color: var(--accent);
+				width: 15px;
+				height: 15px;
+				margin: 2px 0 0;
+				cursor: pointer;
+				flex: none;
+			}
+
+			.track-details {
+				padding: 10px 12px 12px 40px;
+				background: var(--color-surface-inset);
+				border-top: 1px solid var(--line);
+				display: grid;
+				gap: 9px;
+			}
+			.did-grid {
+				display: grid;
+				grid-template-columns: 90px minmax(0, 1fr);
+				gap: 4px 10px;
+				font-size: 11px;
+			}
+			.did-grid .k {
+				color: var(--muted);
+			}
+			.did-grid .v {
+				font-family: ui-monospace, monospace;
+				overflow-wrap: anywhere;
+				color: #c8d2e0;
+			}
+			.did-grid .v.missing {
+				color: var(--faint);
+				font-style: italic;
+				font-family: inherit;
+			}
+			.inline-form {
+				display: grid;
+				grid-template-columns: 1fr 1fr auto;
+				gap: 8px;
+				align-items: end;
+			}
+			.field {
+				display: grid;
+				gap: 3px;
+			}
+			.field label {
+				font-size: 10px;
+				text-transform: uppercase;
+				letter-spacing: 0.05em;
+				color: var(--muted);
+			}
+			input[type='text'],
+			input[type='search'],
+			select,
+			textarea {
+				width: 100%;
+				background: var(--bg);
+				color: var(--ink);
+				border: 1px solid var(--line-strong);
+				border-radius: 8px;
+				padding: 7px 9px;
+				font-size: 12px;
+			}
+			textarea {
+				resize: vertical;
+				min-height: 62px;
+			}
+			.cat-head {
+				display: flex;
+				align-items: baseline;
+				justify-content: space-between;
+				gap: 8px;
+				margin-bottom: 8px;
+			}
+			.cat-head h2 {
+				font-size: 13px;
+				text-transform: uppercase;
+				letter-spacing: 0.08em;
+				color: var(--muted);
+			}
+			#catMeta {
+				font-size: 11px;
+				color: var(--faint);
+				text-align: right;
+			}
+			#search {
+				margin-bottom: 8px;
+			}
+			.filters {
+				display: grid;
+				grid-template-columns: 1.1fr 1fr 1fr;
+				gap: 6px;
+				margin-bottom: 10px;
+			}
+			.filters select {
+				font-size: 11px;
+				padding: 6px 7px;
+			}
+			.catalog-list {
+				overflow: auto;
+				margin: 0 -6px;
+				padding: 0 6px 8px;
+				flex: 1;
+				min-height: 0;
+			}
+			.cat-item {
+				display: flex;
+				align-items: center;
+				gap: 8px;
+				padding: 6px 7px;
+				border-radius: 8px;
+			}
+			.cat-item:hover {
+				background: var(--color-surface-overlay);
+			}
+			.cat-item .badge {
+				font-size: 9px;
+				text-transform: uppercase;
+				letter-spacing: 0.05em;
+				color: var(--muted);
+				border: 1px solid var(--line-strong);
+				border-radius: 4px;
+				padding: 0 4px;
+				flex: none;
+			}
+			.cat-item .body {
+				flex: 1;
+				min-width: 0;
+				cursor: pointer;
+			}
+			.cat-item .name {
+				display: block;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+				font-size: 12.5px;
+			}
+			.cat-item .sub {
+				display: block;
+				font-size: 10.5px;
+				color: var(--muted);
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			.cat-item .dur {
+				font-size: 11px;
+				color: var(--muted);
+				font-variant-numeric: tabular-nums;
+				flex: none;
+			}
+			.empty {
+				padding: 24px 8px;
+				text-align: center;
+				color: var(--faint);
+				font-size: 12px;
+			}
+
+			.backdrop {
+				position: fixed;
+				inset: 0;
+				background: rgba(4, 6, 10, 0.55);
+				opacity: 0;
+				pointer-events: none;
+				transition: opacity 0.16s;
+				z-index: 20;
+			}
+			.backdrop.open {
+				opacity: 1;
+				pointer-events: auto;
+			}
+			.drawer {
+				position: fixed;
+				top: 0;
+				right: 0;
+				height: 100dvh;
+				width: min(440px, 96vw);
+				background: var(--panel);
+				border-left: 1px solid var(--line);
+				z-index: 30;
+				transform: translateX(102%);
+				transition: transform 0.18s ease;
+				display: flex;
+				flex-direction: column;
+			}
+			.drawer.open {
+				transform: translateX(0);
+			}
+			.drawer > header {
+				display: flex;
+				align-items: flex-start;
+				gap: 10px;
+				padding: 14px 16px;
+				border-bottom: 1px solid var(--line);
+			}
+			.drawer > header .h {
+				flex: 1;
+				min-width: 0;
+			}
+			.drawer > header h2 {
+				font-size: 14px;
+				overflow-wrap: anywhere;
+			}
+			.drawer > header .path {
+				font-size: 10.5px;
+				color: var(--faint);
+				overflow-wrap: anywhere;
+				margin-top: 3px;
+			}
+			.drawer .body {
+				overflow: auto;
+				padding: 14px 16px 40px;
+			}
+			.drawer section {
+				margin-bottom: 18px;
+			}
+			.drawer section h3 {
+				font-size: 10px;
+				text-transform: uppercase;
+				letter-spacing: 0.09em;
+				color: var(--muted);
+				margin-bottom: 7px;
+			}
+			.kv {
+				display: grid;
+				grid-template-columns: 104px minmax(0, 1fr);
+				gap: 6px 10px;
+				font-size: 12px;
+				padding: 3px 0;
+				border-bottom: 1px solid #191f28;
+			}
+			.kv:last-child {
+				border-bottom: 0;
+			}
+			.kv .k {
+				color: var(--muted);
+			}
+			.kv .v {
+				overflow-wrap: anywhere;
+			}
+			.kv .v.missing {
+				color: var(--faint);
+				font-style: italic;
+			}
+			.kv .v.mono {
+				font-family: ui-monospace, monospace;
+				font-size: 11px;
+			}
+			.review-box {
+				display: grid;
+				gap: 8px;
+			}
+			.review-actions {
+				display: flex;
+				gap: 8px;
+				flex-wrap: wrap;
+			}
+			.flag-detail {
+				font-size: 11px;
+				color: var(--warn);
+			}
+			@media (max-width: 900px) {
+				.topbar {
+					gap: 8px;
+					padding: 0 10px;
+				}
+				.topbar .brand span,
+				#status {
+					display: none;
+				}
+				.actions .btn {
+					padding: 6px 8px;
+					font-size: 11px;
+				}
+				main {
+					grid-template-columns: 1fr;
+					grid-template-rows: minmax(0, 1fr) auto;
+				}
+				.pane.catalog {
+					border-left: 0;
+					border-top: 1px solid var(--line);
+					max-height: 40dvh;
+				}
+				.filters {
+					grid-template-columns: 1fr 1fr;
+				}
+				.drawer {
+					width: 100vw;
+				}
+			}
+		</style>
+		<link rel="stylesheet" href="/tokens.css" />
+		<link rel="stylesheet" href="/dj-sets-ui.css" />
+	</head>
+	<body>
+		<a class="btn skip-link" href="#comps">Skip to compilations</a>
+		<header class="topbar">
+			<div class="brand">
+				<h1>DJ Sets</h1>
+				<span>Compilation Editor</span>
+			</div>
+			<select id="jumpComp" class="nav-select" aria-label="Jump to compilation"></select>
+			<span id="status" role="status" aria-live="polite"></span>
+			<span class="spacer"></span>
+			<div class="actions">
+				<button
+					id="popout"
+					class="btn ghost"
+					title="Open the filtered catalog in the pop-out player"
+				>
+					Pop out player
+				</button>
+				<button
+					id="finalize"
+					class="btn ghost"
+					title="Render current plans for local review"
+				>
+					Review renders…
+				</button>
+				<button id="save" class="btn primary">Save order</button>
+				<button id="render" class="btn">Render…</button>
+			</div>
+		</header>
+		<main>
+			<section class="pane" id="comps" tabindex="-1" aria-label="Compilations"></section>
+			<aside class="pane catalog" aria-label="Catalog">
+				<div class="cat-head">
+					<h2>Catalog</h2>
+					<span id="catMeta"></span>
+				</div>
+				<input
+					id="search"
+					type="search"
+					aria-label="Search media catalog"
+					placeholder="Search name, artist, label, genre, tags, DID…"
+					autocomplete="off"
+				/>
+				<div class="filters">
+					<select id="kind" aria-label="Filter by kind">
+						<option value="">All media</option>
+						<option value="clip">Videos</option>
+						<option value="bumper">Bumpers</option>
+					</select>
+					<select id="safety" aria-label="Filter by safety"></select>
+					<select id="review" aria-label="Filter by review state">
+						<option value="">Any review state</option>
+						<option value="needs">Metadata gaps</option>
+						<option value="sent_back">Sent back</option>
+						<option value="cleared">Reviewed</option>
+					</select>
+				</div>
+				<div id="catalog" class="catalog-list"></div>
+				<nav id="catalogPager" class="catalog-pager" aria-label="Catalog pages" hidden></nav>
+			</aside>
+		</main>
+
+		<div id="backdrop" class="backdrop"></div>
+		<div id="modal" class="modal" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="modalTitle"></div>
+		<aside id="drawer" class="drawer" inert aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+			<header>
+				<div class="h">
+					<h2 id="drawerTitle">Item</h2>
+					<div id="drawerPath" class="path"></div>
+				</div>
+				<button id="drawerClose" class="btn icon" title="Close" aria-label="Close metadata">
+					✕
+				</button>
+			</header>
+			<div id="drawerBody" class="body"></div>
+		</aside>
+
+		<script src="/dj-sets-ui.js"></script>
+		<script>
+			const { readMeta, needsReview, safetyTone, searchText, debounce, storage, keyboardActivate, PAGE_SIZE, pager, openDialog, closeDialog } = window.DjSetsUI;
+			const requestedComp = new URLSearchParams(location.search).get('comp');
+			let state = null;
+			let catalog = null;
+			let catalogPage = 0;
+			const programById = new Map();
+			const deliveryResults = new Map();
+			const deliveryRequests = new Set();
+			const planRequests = new Map();
+			let saving = false;
+			let corrections = { schema: 'aimvs-dj-sets-corrections/v1', revision: 0, entries: {} };
+			let activeComp = null;
+			let dragging = null;
+			let catalogDrag = null;
+			let drawerItemId = null;
+			let watcher = null;
+			let expanded = new Set();
+			const dirty = new Set();
+			const byId = new Map();
+			const effCache = new Map();
+
+			function el(tag, props = {}, ...children) {
+				const node = document.createElement(tag);
+				for (const [key, value] of Object.entries(props)) {
+					if (value === undefined || value === null || value === false) continue;
+					if (key === 'class') node.className = value;
+					else if (key === 'text') node.textContent = value;
+					else if (key.startsWith('on') && typeof value === 'function')
+						node.addEventListener(key.slice(2).toLowerCase(), value);
+					else node.setAttribute(key, value === true ? '' : value);
+				}
+				for (const child of children.flat(Infinity)) {
+					if (child === undefined || child === null || child === false) continue;
+					node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+				}
+				return node;
+			}
+			function fmt(seconds) {
+				const total = Math.max(0, Math.round(Number(seconds) || 0));
+				return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+			}
+			function compById(id) {
+				return state?.comps.find((comp) => comp.id === id);
+			}
+			function itemById(id) {
+				return byId.get(id);
+			}
+			function kindOf(id) {
+				return itemById(id)?.kind === 'bumper' ? 'bumper' : 'clip';
+			}
+			function planFor(compId) {
+				return programById.get(compId)?.plan;
+			}
+			function hydrateComp(comp) {
+				comp.items = (planFor(comp.id)?.editableItems ?? comp.items ??
+					(comp.clipIds || []).map((id) => ({ id, kind: kindOf(id) }))).slice();
+				syncClipIds(comp);
+				if (typeof comp.title !== 'string') comp.title = '';
+			}
+			function syncClipIds(comp) {
+				comp.clipIds = comp.items.filter(({ kind }) => kind === 'clip').map(({ id }) => id);
+			}
+			function markDirty(compId, { repaint = true } = {}) {
+				dirty.add(compId);
+				const comp = compById(compId);
+				if (!comp) return;
+				const request = Symbol();
+				planRequests.set(compId, request);
+				fetch('/api/plan', {
+					method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(comp)
+				}).then(async (response) => {
+					const data = await response.json();
+					if (!response.ok) throw new Error(data.error);
+					if (planRequests.get(compId) !== request) return;
+					const info = programById.get(compId) ?? {};
+					programById.set(compId, { ...info, ...data, matchesRender:
+						Boolean(data.plan && data.plan.digest === info.renderedPlan?.digest) });
+					planRequests.delete(compId);
+					if (repaint || !dirty.has(compId)) render();
+				}).catch((error) => {
+					if (planRequests.get(compId) !== request) return;
+					planRequests.delete(compId);
+					programById.set(compId, { ...programById.get(compId), plan: null });
+					status(`Timeline update failed: ${error.message}`, 'bad');
+					if (repaint || !dirty.has(compId)) render();
+				});
+			}
+			function sequenceDiffers(comp) {
+				return !programById.get(comp.id)?.matchesRender;
+			}
+			function programTime(seconds) {
+				const ms = Math.round(seconds * 1000);
+				return `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}.${String(ms % 1000).padStart(3, '0')}`;
+			}
+			function fixedRow(segment, fps, comp, plan, following) {
+				const premiere = segment.role === 'premiere' || (plan.premiereBumperIds ?? [plan.premiereBumperId]).includes(segment.id);
+				const label = premiere ? 'World Premiere ident' :
+					({ intro: 'Opening', fill: 'Intermission', end: 'Show sign-off' }[segment.role] ?? 'Station video');
+				const item = itemById(segment.id);
+				const row = el('div', { class: 'track fixed' },
+					el('span', { class: 'title' }, label, item ? ` · ${item.name}` : ''),
+					el('span', { class: 'start' }, programTime(segment.startFrame / fps)),
+					el('span', { class: 'dur' }, programTime(segment.frameCount / fps)));
+				if (premiere && following?.kind === 'clip') {
+					const clipId = segment.premiereClipId ?? following.id;
+					const choices = plan.premiereBumperIds ?? [plan.premiereBumperId].filter(Boolean);
+					row.append(el('select', {
+						'aria-label': 'Premiere ident for ' + (itemById(following.id)?.name ?? 'video'),
+						onchange: (event) => {
+							comp.premiereChoices = { ...(comp.premiereChoices ?? {}), [clipId]: event.target.value };
+							markDirty(comp.id);
+							render();
+						}
+					}, ...choices.map((id, index) => el('option', { value: id, selected: id === segment.id },
+						itemById(id)?.name ?? `Premiere ident ${index + 1}`))));
+				}
+				return row;
+			}
+			function status(text, tone = '') {
+				const node = document.getElementById('status');
+				node.textContent = text;
+				node.className = tone;
+				const dialogStatus = document.querySelector('#modal.open .dialog-status');
+				if (dialogStatus) { dialogStatus.textContent = text; dialogStatus.className = `dialog-status ${tone}`; }
+			}
+			function correctionFor(id) {
+				return corrections.entries?.[id] || {};
+			}
+			function effective(item) {
+				if (!item) return null;
+				if (effCache.has(item.id)) return effCache.get(item.id);
+				const base = readMeta(item);
+				const correction = correctionFor(item.id);
+				const merged = {
+					...base,
+					...Object.fromEntries(
+						Object.entries(correction).filter(([, value]) => value !== '' && value !== undefined)
+					),
+					tags: correction.tags ?? base.tags,
+					review: correction.review,
+					flagged: correction.flaggedForReview === true || correction.review?.state === 'sent_back',
+					corrected: Object.keys(correction).length > 0
+				};
+				effCache.set(item.id, merged);
+				return merged;
+			}
+			function usedSeconds(comp) {
+				const clips = comp.items.filter((entry) => entry.kind === 'clip');
+				const sum = clips.reduce(
+					(total, entry) => total + (effective(itemById(entry.id))?.durationSeconds || 0),
+					0
+				);
+				return sum + 0.1 * Math.max(0, clips.length - 1);
+			}
+
+			async function load() {
+				const [stateBody, catalogBody, correctionsBody, plans] = await Promise.all(
+					['/api/state', '/api/catalog', '/api/corrections', '/api/plan'].map(async (url) => {
+						const response = await fetch(url);
+						if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+						return response.json();
+					})
+				);
+				if (stateBody.revision !== plans.revision) throw new Error('Order changed during load. Reload the editor.');
+				state = stateBody;
+				catalog = catalogBody;
+				if (plans.approvalPending) {
+					for (const id of ['render', 'finalize']) document.getElementById(id).hidden = true;
+					status('Final review pending · Save order to retain adjustments');
+				}
+				if (plans.reviewOnly) {
+					for (const id of ['save', 'render', 'finalize']) document.getElementById(id).hidden = true;
+					status('Lineup proposal · saves and renders disabled');
+				}
+				for (const info of plans.comps) programById.set(info.compId, info);
+				if (correctionsBody) corrections = correctionsBody;
+				for (const item of catalog.items) byId.set(item.id, item);
+				for (const comp of state.comps) hydrateComp(comp);
+				if (!activeComp && state.comps.length) {
+					activeComp = state.comps.find((comp) => comp.id === requestedComp)?.id ?? state.comps[0].id;
+				}
+				buildSafetyOptions();
+				render();
+				renderCatalog();
+				if (requestedComp) document.querySelector('.comp.active')?.scrollIntoView({ block: 'start' });
+			}
+
+			function buildSafetyOptions() {
+				const select = document.getElementById('safety');
+				const values = [
+					...new Set(catalog.items.map((item) => effective(item).safetyStatus).filter(Boolean))
+				].sort();
+				select.replaceChildren();
+				select.append(el('option', { value: '' }, 'Any safety'));
+				for (const value of values) select.append(el('option', { value }, value));
+			}
+
+			function render() {
+				document.getElementById('jumpComp').replaceChildren(...state.comps.map((comp) => el('option', { value: comp.id }, comp.title || comp.name)));
+				document.getElementById('jumpComp').value = activeComp || '';
+				if (activeComp) { const url = new URL(location.href); url.searchParams.set('comp', activeComp); history.replaceState(null, '', url); }
+				const root = document.getElementById('comps');
+				root.replaceChildren();
+				for (const comp of state.comps) {
+					const targetSeconds = (comp.targetMinutes || 30) * 60;
+					const used = usedSeconds(comp);
+					const over = used > targetSeconds;
+					const clipCount = comp.items.filter((entry) => entry.kind === 'clip').length;
+					const edited = dirty.has(comp.id);
+					const card = el('div', {
+						'data-comp-id': comp.id, class: `comp${comp.id === activeComp ? ' active' : ''}${over ? ' over' : ''}`
+					});
+					const head = el('header', {
+						tabindex: 0, role: 'button', 'aria-label': 'Select ' + comp.name, 'aria-pressed': String(comp.id === activeComp), onkeydown: keyboardActivate,
+						onclick: (event) => {
+							if (event.target.closest('button, select, input')) return;
+							activeComp = comp.id;
+							render();
+							renderCatalog();
+						}
+					});
+					const top = el(
+						'div',
+						{ class: 'head-top' },
+						el('h2', {}, comp.name),
+						el(
+							'span',
+							{ class: 'count' },
+							`${clipCount} clips · ${comp.items.length - clipCount} bumpers`
+						),
+						edited
+							? el(
+									'span',
+									{
+										class: 'chip warn',
+										title: 'Current plan is awaiting a matching render'
+									},
+									'awaiting render'
+								)
+							: null,
+						el(
+							'div',
+							{ class: 'head-actions' },
+							el('button', {
+								class: 'btn small ghost',
+								title: 'Preview recent and classic bumpers in this order',
+								onclick: (event) => {
+									event.stopPropagation();
+									void rotateBumpers(comp, event.currentTarget);
+								}
+							}, 'Rotate bumpers'),
+							el(
+								'button',
+								{
+									class: 'btn small ghost',
+									title: 'Open this compilation in the pop-out player',
+									onclick: (event) => {
+										event.stopPropagation();
+										popOutComp(comp.id);
+									}
+								},
+								'Player'
+							)
+						)
+					);
+					const readyForDelivery = programById.get(comp.id);
+					if (readyForDelivery?.matchesRender && readyForDelivery.broadcastMaster) top.querySelector('.head-actions').append(el('button', { class: 'btn small', disabled: deliveryRequests.has(comp.id), 'aria-label': 'Prepare delivery for ' + (comp.title || comp.name), onclick: (event) => { event.stopPropagation(); void prepareDelivery(comp.id); } }, deliveryRequests.has(comp.id) ? 'Preparing…' : 'Prepare delivery'));
+					const titleInput = el('input', {
+						type: 'text',
+						class: 'title-input',
+						value: comp.title || '',
+						maxlength: '200',
+						placeholder: `${comp.name} title`,
+						'aria-label': `${comp.name} title`,
+						title: 'Title — carried to the render metadata, split sheet and upload',
+						oninput: (event) => {
+							comp.title = event.target.value;
+							dirty.add(comp.id);
+						},
+						onchange: () => { markDirty(comp.id, { repaint: false }); status('Title changed · Save order to apply'); }
+					});
+					const target = el('input', {
+						class: 'target',
+						type: 'number',
+						min: '30',
+						step: '30',
+						value: comp.targetMinutes,
+						title: 'Show length in 30-minute increments',
+						'aria-label': `${comp.name} target length in minutes`,
+						onchange: (event) => setTarget(comp.id, event.target)
+					});
+					const info = programById.get(comp.id);
+					const planning = planRequests.has(comp.id);
+					const plan = planning ? null : info?.plan;
+					const refusal = planning ? null : info?.refusal;
+					const overflowFrames = refusal?.detail?.overflowFrames ??
+						(refusal?.detail?.clipFrames - refusal?.detail?.targetFrames);
+					const isOver = !planning && (overflowFrames > 0 || (!plan && !refusal && over));
+					const fill = plan?.segments.find((entry) => entry.role === 'fill');
+					const meta = el('div', { class: `meta ${isOver || refusal ? 'over' : 'ok'}` },
+						planning ? 'Calculating timeline…' :
+							isOver ? `OVER by ${fmt(overflowFrames > 0 ? overflowFrames / 30 : used - targetSeconds)} · move an item out` :
+							refusal ? refusal.message :
+							plan ? `fits ${fmt(plan.targetFrames / plan.fps)}${fill ? ` · intermission ${fmt(fill.durationSeconds)} to review` : ''}` :
+							'Timeline unavailable');
+					head.append(top, el('div', { class: 'head-bottom' }, titleInput, el('label', {}, target, ' min'), meta));
+					head.addEventListener('dragover', (event) => event.preventDefault());
+					head.addEventListener('drop', (event) => dropAt(event, comp.id, comp.items.length));
+					card.append(head);
+					const delivery = deliveryResults.get(comp.id);
+					if (delivery && (delivery.error || (info?.matchesRender && info.plan?.digest === delivery.digest))) card.append(deliveryResult(comp.id, delivery));
+
+					const list = el('div', { class: `drop${comp.items.length ? '' : ' empty'}` });
+					if (!comp.items.length) list.append('Drop videos or bumpers here');
+					list.addEventListener('dragover', (event) => {
+						event.preventDefault();
+						list.classList.add('over');
+					});
+					list.addEventListener('dragleave', () => list.classList.remove('over'));
+					list.addEventListener('drop', (event) => {
+						event.preventDefault();
+						list.classList.remove('over');
+						dropAt(event, comp.id, comp.items.length);
+					});
+					if (plan) {
+						let editableIndex = 0;
+						const sequence = plan.segments.filter((segment) => segment.kind !== 'pause');
+						for (const [position, segment] of sequence.entries()) {
+							if (segment.kind === 'generated' || ['intro', 'end', 'premiere'].includes(segment.role) || (plan.premiereBumperIds ?? [plan.premiereBumperId]).includes(segment.id)) {
+								list.append(fixedRow(segment, plan.fps, comp, plan, sequence[position + 1]));
+							} else {
+								const index = editableIndex++;
+								list.append(trackRow(comp, segment, index, segment.startFrame / plan.fps, true));
+							}
+						}
+					} else {
+						comp.items.forEach((entry, index) => list.append(trackRow(comp, entry, index, null, false)));
+					}
+					card.append(list);
+					root.append(card);
+				}
+			}
+
+			function trackRow(comp, entry, index, startSeconds, exactStart) {
+				const id = entry.id;
 				const item = itemById(id);
-				const row = document.createElement('div');
-				row.className = 'track';
-				row.draggable = true;
-				row.ondragstart = (event) => { dragging = { compId: comp.id, index }; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', id); };
-				row.ondragover = (event) => { event.preventDefault(); event.stopPropagation(); };
-				row.ondrop = (event) => { event.preventDefault(); event.stopPropagation(); dropAt(event, comp.id, index); };
-				row.innerHTML = `<span class="handle">⋮⋮</span><span class="idx">${index + 1}</span>
-					<span class="name" title="${item ? item.name : id}">${item ? item.name : id}</span>
-					<span class="dur">${item ? fmt(item.durationSeconds) : ''}</span>`;
-				const remove = document.createElement('button');
-				remove.textContent = '×';
-				remove.title = 'Remove from compilation';
-				remove.onclick = (event) => { event.stopPropagation(); comp.clipIds.splice(index, 1); render(); };
-				row.appendChild(remove);
-				list.appendChild(row);
+				const meta = effective(item);
+				const row = el('div', { class: 'track', 'data-index': index, draggable: 'true', tabindex: 0, role: 'button', onkeydown: keyboardActivate, 'aria-label': 'Metadata for ' + (item?.name ?? id) });
+				row.addEventListener('dragstart', (event) => {
+					dragging = { compId: comp.id, index };
+					catalogDrag = null;
+					event.dataTransfer.effectAllowed = 'move';
+					event.dataTransfer.setData('text/plain', id);
+				});
+				row.addEventListener('dragend', () => {
+					dragging = null;
+				});
+				row.addEventListener('dragover', (event) => {
+					event.preventDefault();
+					event.stopPropagation();
+				});
+				row.addEventListener('drop', (event) => {
+					event.preventDefault();
+					event.stopPropagation();
+					dropAt(event, comp.id, index);
+				});
+				row.addEventListener('click', (event) => {
+					if (event.target.closest('button, input, select')) return;
+					openDrawer(id);
+				});
+				const title = el(
+					'div',
+					{ class: 'title' },
+					el(
+						'span',
+						{
+							class: 'name',
+							title: `${item?.name || id} — open metadata`
+						},
+						item?.name || id
+					),
+					el(
+						'span',
+						{ class: 'sub' },
+						[meta?.artist, meta?.label].filter(Boolean).join(' · ') || 'artist / label missing'
+					)
+				);
+				const missing = meta ? needsReview(meta) : ['metadata'];
+				const flag =
+					missing.length || meta?.flagged
+						? el(
+								'span',
+								{
+									class: `chip ${meta?.flagged ? 'bad' : 'warn'}`,
+									title: meta?.flagged ? 'Sent back for review' : `Needs ${missing.join(', ')}`,
+									onclick: () => openDrawer(id)
+								},
+								meta?.flagged ? 'review' : 'metadata'
+							)
+						: null;
+				const toggle = el(
+					'button',
+					{
+						class: 'btn icon',
+						title: 'Show content DID, creator DID and creator',
+						'aria-label': 'Show identity for ' + (item?.name ?? 'item'),
+						'aria-expanded': expanded.has(id) ? 'true' : 'false',
+						onclick: (event) => {
+							event.stopPropagation();
+							expanded.has(id) ? expanded.delete(id) : expanded.add(id);
+							render();
+						}
+					},
+					expanded.has(id) ? '▴' : '▾'
+				);
+				const remove = el(
+					'button',
+					{
+						class: 'btn icon',
+						title: 'Remove from compilation',
+						'aria-label': 'Remove ' + (item?.name ?? 'item'),
+						onclick: (event) => {
+							event.stopPropagation();
+							comp.items.splice(index, 1);
+							syncClipIds(comp);
+							markDirty(comp.id);
+							render();
+							renderCatalog();
+						}
+					},
+					'✕'
+				);
+				row.append(
+					el('span', { class: 'handle' }, '⋮⋮'),
+					el('span', { class: 'idx' }, String(index + 1)),
+					el('span', {
+						class: `dot ${safetyTone(meta?.safetyStatus)}`,
+						title: `Safety: ${meta?.safetyStatus || 'unknown'}`
+					}),
+					title,
+					el('span', { class: `chip${entry.kind === 'bumper' ? ' warn' : ''}` }, entry.kind),
+					flag,
+					el(
+						'span',
+						{
+							class: 'start',
+							title: exactStart ? 'Start in the current plan' : 'Timeline unavailable'
+						},
+						exactStart ? programTime(startSeconds) : '—'
+					),
+					el('span', { class: 'dur' }, item ? fmt(meta?.durationSeconds) : '—'),
+					el('span', { class: 'reorder' }, ...[-1, 1].map((delta) => el('button', {
+						class: 'btn icon', disabled: index + delta < 0 || index + delta >= comp.items.length,
+						'aria-label': `Move ${item?.name ?? 'item'} ${delta < 0 ? 'up' : 'down'}`,
+						onclick: (event) => { event.stopPropagation(); const [moved] = comp.items.splice(index, 1); comp.items.splice(index + delta, 0, moved); syncClipIds(comp); markDirty(comp.id); render(); requestAnimationFrame(() => { const card = [...document.querySelectorAll('.comp')].find((entry) => entry.dataset.compId === comp.id); card?.querySelector(`.track[data-index="${index + delta}"] .reorder button:nth-child(${delta < 0 ? 1 : 2})`)?.focus(); }); }
+					}, delta < 0 ? '↑' : '↓'))),
+					toggle,
+					remove
+				);
+				if (!expanded.has(id)) return row;
+
+				const details = el('div', { class: 'track-details' });
+				/*
+				 * Correction contract (shared with the split-sheet/finalize flow):
+				 * PUT /api/corrections stores entries keyed by the catalog item id (source
+				 * path) in <drafts dir>/corrections.json (aimvs-dj-sets-corrections/v1).
+				 * Consumers overlay: catalog → analysis (U2) → corrections. `creatorName` and
+				 * `creatorDid` here MUST feed the split sheet (`creator_name` / `creator_did`),
+				 * the Registry integer-share file and the DID binding gate. A digest change
+				 * makes a correction stale — refuse with did_doc_sha_mismatch, never silently
+				 * apply corrected rights to different bytes.
+				 */
+				details.append(
+					el(
+						'div',
+						{ class: 'did-grid' },
+						el('span', { class: 'k' }, 'Content DID'),
+						meta?.contentDid
+							? el('span', { class: 'v' }, meta.contentDid)
+							: el('span', { class: 'v missing' }, 'Not bound yet'),
+						el('span', { class: 'k' }, 'Creator DID'),
+						meta?.creatorDid
+							? el('span', { class: 'v' }, meta.creatorDid)
+							: el('span', { class: 'v missing' }, 'Missing'),
+						el('span', { class: 'k' }, 'Creator'),
+						meta?.creatorName
+							? el('span', { class: 'v', style: 'font-family:inherit' }, meta.creatorName)
+							: el('span', { class: 'v missing' }, 'Missing')
+					)
+				);
+				if (missing.length)
+					details.append(
+						el('div', { class: 'flag-detail' }, `Metadata gaps: ${missing.join(', ')}`)
+					);
+				const nameInput = el('input', {
+					type: 'text',
+					value: meta?.creatorName || '',
+					placeholder: 'Creator name',
+					'aria-label': 'Creator name'
+				});
+				const didInput = el('input', {
+					type: 'text',
+					value: meta?.creatorDid || '',
+					placeholder: 'did:ocme:…',
+					'aria-label': 'Creator DID'
+				});
+				const labelInput = el('input', {
+					type: 'text',
+					value: meta?.label || '',
+					placeholder: 'Label',
+					'aria-label': 'Label'
+				});
+				details.append(
+					el(
+						'div',
+						{ class: 'inline-form' },
+						el('div', { class: 'field' }, el('label', {}, 'Creator name'), nameInput),
+						el('div', { class: 'field' }, el('label', {}, 'Creator DID'), didInput),
+						el('div', { class: 'field' }, el('label', {}, 'Label'), labelInput)
+					),
+					el(
+						'div',
+						{ class: 'review-actions' },
+						el(
+							'button',
+							{
+								class: 'btn small primary',
+								onclick: () =>
+									saveCorrection(
+										id,
+										{
+											creatorName: nameInput.value,
+											creatorDid: didInput.value,
+											label: labelInput.value
+										},
+										'Creator correction saved'
+									)
+							},
+							'Save correction'
+						),
+						el(
+							'button',
+							{ class: 'btn small ghost', onclick: () => openDrawer(id) },
+							'All metadata'
+						)
+					)
+				);
+				const fragment = document.createDocumentFragment();
+				fragment.append(row, details);
+				return fragment;
+			}
+
+			function setTarget(compId, input) {
+				const comp = compById(compId);
+				if (!comp) return;
+				const minutes = input.valueAsNumber;
+				if (!input.validity.valid || !Number.isSafeInteger(minutes * 60 * 30)) {
+					status('Show length must be in 30-minute increments.', 'bad');
+					input.value = comp.targetMinutes;
+					return;
+				}
+				comp.targetMinutes = minutes;
+				markDirty(compId);
+			}
+
+			async function rotateBumpers(comp, button) {
+				button.disabled = true;
+				const original = JSON.stringify(comp);
+				try {
+					const response = await fetch('/api/plan', {
+						method: 'POST', headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({ ...comp, rotateBumpers: true })
+					});
+					const data = await response.json();
+					if (!response.ok || !data.plan) throw new Error(data.refusal?.message ?? data.error);
+					if (original !== JSON.stringify(comp)) {
+						status('Order changed during rotation. Try the new order.', 'bad');
+						return;
+					}
+					comp.items = data.plan.editableItems;
+					markDirty(comp.id);
+					status('Bumper rotation placed · audition the changes before saving');
+					render();
+				} catch (error) {
+					status(`Bumper rotation failed: ${error.message}`, 'bad');
+				} finally {
+					button.disabled = false;
+				}
+			}
+
+			function dropAt(event, toCompId, toIndex) {
+				event.preventDefault();
+				event.stopPropagation();
+				const to = compById(toCompId);
+				if (!to) return;
+				const index = Number.isFinite(Number(toIndex)) ? Number(toIndex) : to.items.length;
+				const clamp = (value) => Math.max(0, Math.min(value, to.items.length));
+
+				if (catalogDrag) {
+					const entry = catalogDrag;
+					catalogDrag = null;
+					if (entry.kind === 'clip' && state.comps.some((show) =>
+						show.id !== to.id && show.clipIds.includes(entry.id))) {
+						status('This video is already in the lineup. Drag it from its current show to move it.', 'bad');
+						return;
+					}
+					const existing = to.items.findIndex((item) => item.id === entry.id);
+					if (existing >= 0) to.items.splice(existing, 1);
+					to.items.splice(clamp(index), 0, { id: entry.id, kind: entry.kind });
+					syncClipIds(to);
+					markDirty(toCompId);
+					activeComp = toCompId;
+					dragging = null;
+					render();
+					renderCatalog();
+					return;
+				}
+
+				if (!dragging) return;
+				const from = compById(dragging.compId);
+				if (!from) return;
+				const fromIndex = dragging.index;
+
+				if (dragging.compId === toCompId) {
+					if (index >= from.items.length) {
+						const [moved] = from.items.splice(fromIndex, 1);
+						from.items.push(moved);
+					} else if (fromIndex !== index) {
+						// Within a compilation a drop swaps the two positions — the
+						// behaviour the operator expects from "swap these two".
+						const target = from.items[index];
+						from.items[index] = from.items[fromIndex];
+						from.items[fromIndex] = target;
+					}
+				} else {
+					const [moved] = from.items.splice(fromIndex, 1);
+					to.items.splice(clamp(index), 0, moved);
+					syncClipIds(to);
+					markDirty(toCompId);
+				}
+				syncClipIds(from);
+				markDirty(dragging.compId);
+				activeComp = toCompId;
+				dragging = null;
+				render();
+				renderCatalog();
+			}
+
+			function currentFilters() {
+				return {
+					q: document.getElementById('search').value.trim(),
+					kind: document.getElementById('kind').value,
+					safety: document.getElementById('safety').value,
+					review: document.getElementById('review').value
+				};
+			}
+
+			function renderCatalog() {
+				const filters = currentFilters();
+				const query = filters.q.toLowerCase();
+				const root = document.getElementById('catalog');
+				const comp = activeComp ? compById(activeComp) : null;
+				const inComp = new Set(comp ? comp.items.map((entry) => entry.id) : []);
+				const placedElsewhere = new Set(state.comps.filter((show) => show.id !== activeComp).flatMap((show) => show.clipIds));
+				root.replaceChildren();
+				let shown = 0;
+				let needsCount = 0;
+				for (const item of catalog.items) {
+					const meta = effective(item);
+					const missing = needsReview(meta);
+					if (missing.length) needsCount += 1;
+					if (filters.kind && item.kind !== filters.kind) continue;
+					if (filters.safety && meta.safetyStatus !== filters.safety) continue;
+					if (filters.review === 'needs' && !missing.length) continue;
+					if (
+						filters.review === 'sent_back' &&
+						!(meta.flagged || meta.review?.state === 'sent_back')
+					)
+						continue;
+					if (filters.review === 'cleared' && meta.review?.state !== 'resolved') continue;
+					if (query && !searchText(item, meta).includes(query)) continue;
+					shown += 1;
+					if (shown <= catalogPage * PAGE_SIZE || shown > (catalogPage + 1) * PAGE_SIZE) continue;
+					const row = el('div', { class: 'cat-item', draggable: 'true', tabindex: 0, role: 'button', onkeydown: keyboardActivate, 'aria-label': 'Metadata for ' + item.name });
+					row.addEventListener('dragstart', (event) => {
+						catalogDrag = { id: item.id, kind: item.kind === 'bumper' ? 'bumper' : 'clip' };
+						dragging = null;
+						event.dataTransfer.effectAllowed = 'copy';
+						event.dataTransfer.setData('text/plain', item.id);
+					});
+					row.addEventListener('dragend', () => {
+						catalogDrag = null;
+					});
+					row.addEventListener('click', (event) => {
+						if (event.target.closest('button, input, select')) return;
+						openDrawer(item.id);
+					});
+					const body = el(
+						'div',
+						{
+							class: 'body',
+							title: 'Open metadata'
+						},
+						el('span', { class: 'name' }, item.name),
+						el(
+							'span',
+							{ class: 'sub' },
+							[meta.artist, meta.label].filter(Boolean).join(' · ') ||
+								(missing.length ? `missing ${missing.join(', ')}` : 'no rights metadata')
+						)
+					);
+					const inOtherShow = item.kind === 'clip' && placedElsewhere.has(item.id);
+					const add = el(
+						'button',
+						{
+							class: 'btn small',
+							title: inComp.has(item.id)
+								? 'Already in the active compilation'
+								: inOtherShow ? 'Drag from the other show to move this video' : `Add to ${comp?.name || 'compilation'}`,
+							disabled: !comp || inComp.has(item.id) || inOtherShow,
+							onclick: (event) => {
+								event.stopPropagation();
+								if (!comp) return;
+								comp.items.push({ id: item.id, kind: item.kind === 'bumper' ? 'bumper' : 'clip' });
+								syncClipIds(comp);
+								markDirty(comp.id);
+								render();
+								renderCatalog();
+							}
+						},
+						inComp.has(item.id) ? 'Added' : inOtherShow ? 'Placed' : '+'
+					);
+					row.append(
+						el('span', { class: 'badge' }, item.kind),
+						el('span', {
+							class: `dot ${safetyTone(meta.safetyStatus)}`,
+							title: `Safety: ${meta.safetyStatus || 'unknown'}`
+						}),
+						body,
+						meta.flagged
+							? el('span', { class: 'chip bad' }, 'sent back')
+							: missing.length
+								? el('span', { class: 'chip warn' }, `${missing.length} missing`)
+								: null,
+						el('span', { class: 'dur' }, fmt(meta.durationSeconds)),
+						add
+					);
+					root.append(row);
+				}
+				if (!shown) root.append(el('div', { class: 'empty' }, 'No media matches these filters.'));
+				document.getElementById('catMeta').textContent =
+					`${shown} of ${catalog.items.length} · ${needsCount} with metadata gaps · ${comp ? comp.name : 'no active compilation'}`;
+				const nextPage = pager(document.getElementById('catalogPager'), shown, catalogPage, (page) => { catalogPage = page; renderCatalog(); root.scrollTop = 0; });
+				if (nextPage !== catalogPage) { catalogPage = nextPage; renderCatalog(); }
+			}
+
+			function kv(label, value, opts = {}) {
+				const text =
+					value === undefined || value === null || value === '' ? 'Not provided' : String(value);
+				const missing = value === undefined || value === null || value === '';
+				return el(
+					'div',
+					{ class: 'kv' },
+					el('span', { class: 'k' }, label),
+					el('span', { class: `v${missing ? ' missing' : ''}${opts.mono ? ' mono' : ''}` }, text)
+				);
+			}
+
+			function section(title, ...rows) {
+				return el('section', {}, el('h3', {}, title), ...rows.filter(Boolean));
+			}
+
+			function flattenRaw(value, prefix = '', out = [], depth = 0) {
+				if (value === null || value === undefined) {
+					if (prefix) out.push([prefix, '—']);
+					return out;
+				}
+				if (Array.isArray(value)) {
+					out.push([
+						prefix || 'value',
+						value
+							.map((entry) =>
+								entry && typeof entry === 'object' ? JSON.stringify(entry) : String(entry)
+							)
+							.join(', ') || '—'
+					]);
+					return out;
+				}
+				if (typeof value === 'object') {
+					for (const [key, entry] of Object.entries(value)) {
+						const path = prefix ? `${prefix}.${key}` : key;
+						if (depth < 2 && entry && typeof entry === 'object' && !Array.isArray(entry))
+							flattenRaw(entry, path, out, depth + 1);
+						else if (entry && typeof entry === 'object') out.push([path, JSON.stringify(entry)]);
+						else out.push([path, entry === null || entry === '' ? '—' : String(entry)]);
+					}
+					return out;
+				}
+				out.push([prefix || 'value', String(value)]);
+				return out;
+			}
+
+			function openDrawer(itemId) {
+				drawerItemId = itemId;
+				renderDrawer();
+				document.getElementById('drawer').classList.add('open');
+				document.getElementById('backdrop').classList.add('open');
+				document.getElementById('drawer').setAttribute('aria-hidden', 'false');
+				openDialog(document.getElementById('drawer'), document.getElementById('drawerClose'));
+			}
+			function closeDrawer() {
+				drawerItemId = null;
+				document.getElementById('drawer').classList.remove('open');
+				document.getElementById('backdrop').classList.remove('open');
+				document.getElementById('drawer').setAttribute('aria-hidden', 'true');
+				document.getElementById('drawer').inert = true;
+				closeDialog(document.getElementById('drawer'));
+			}
+
+			function renderDrawer() {
+				const item = itemById(drawerItemId);
+				if (!item) return;
+				const meta = effective(item);
+				const correction = correctionFor(item.id);
+				const missing = needsReview(meta);
+				document.getElementById('drawerTitle').textContent = item.name;
+				document.getElementById('drawerPath').textContent = item.path || item.id;
+				const body = document.getElementById('drawerBody');
+				body.replaceChildren();
+
+				const reviewState =
+					meta.review?.state ||
+					(meta.flagged ? 'sent_back' : missing.length ? 'needs' : 'resolved');
+				const chip = el(
+					'span',
+					{
+						class: `chip ${reviewState === 'sent_back' ? 'bad' : reviewState === 'needs' ? 'warn' : 'good'}`
+					},
+					reviewState === 'sent_back'
+						? 'sent back for review'
+						: reviewState === 'needs'
+							? 'needs branding/label review'
+							: 'reviewed'
+				);
+				body.append(
+					section(
+						'Review',
+						el(
+							'div',
+							{ class: 'review-box' },
+							el(
+								'div',
+								{ class: 'review-actions' },
+								chip,
+								meta.corrected ? el('span', { class: 'chip good' }, 'correction saved') : null
+							),
+							missing.length
+								? el('div', { class: 'flag-detail' }, `Missing: ${missing.join(', ')}`)
+								: null,
+							meta.review?.reason
+								? el('div', { class: 'muted' }, `Reason: ${meta.review.reason}`)
+								: null,
+							el(
+								'textarea',
+								{
+									id: 'reviewReason',
+									placeholder: 'Why does this need to go back? (branding, label, rights…)'
+								},
+								meta.review?.reason || ''
+							),
+							el(
+								'div',
+								{ class: 'review-actions' },
+								el(
+									'button',
+									{
+										class: 'btn small',
+										onclick: () =>
+											saveCorrection(
+												item.id,
+												{
+													review: {
+														state: 'sent_back',
+														reason: document.getElementById('reviewReason').value
+													},
+													flaggedForReview: true
+												},
+												'Sent back for review'
+											)
+									},
+									'Send back for review'
+								),
+								el(
+									'button',
+									{
+										class: 'btn small ghost',
+										onclick: () =>
+											saveCorrection(
+												item.id,
+												{ review: { state: 'resolved' }, flaggedForReview: false },
+												'Marked reviewed'
+											)
+									},
+									'Mark reviewed'
+								)
+							)
+						)
+					)
+				);
+
+				body.append(
+					section(
+						'Identity',
+						kv('Name', item.name),
+						kv('Kind', item.kind),
+						kv('Duration', fmt(meta.durationSeconds)),
+						kv('Title', meta.title),
+						kv('Path', item.path || item.id, { mono: true })
+					)
+				);
+				body.append(
+					section(
+						'Technical',
+						kv('SHA-256', meta.sha256, { mono: true }),
+						kv('Resolution', meta.width && meta.height ? `${meta.width} × ${meta.height}` : null),
+						kv('Frame rate', meta.fps ? `${meta.fps} fps` : null),
+						kv('Video codec', meta.videoCodec),
+						kv('Audio codec', meta.audioCodec),
+						kv('Audio channels', meta.audioChannels),
+						kv(
+							'Audio track',
+							meta.hasAudio === undefined ? null : meta.hasAudio ? 'present' : 'none'
+						),
+						kv('Sample rate', meta.sampleRate ? `${meta.sampleRate} Hz` : null)
+					)
+				);
+				body.append(
+					section(
+						'Loudness',
+						kv(
+							'Integrated',
+							meta.loudnessIntegrated === undefined ? null : `${meta.loudnessIntegrated} LUFS`
+						),
+						kv(
+							'True peak',
+							meta.loudnessTruePeak === undefined ? null : `${meta.loudnessTruePeak} dBTP`
+						)
+					)
+				);
+				body.append(
+					section(
+						'Safety',
+						kv('Status', meta.safetyStatus),
+						kv(
+							'Confidence',
+							meta.safetyConfidence === undefined
+								? null
+								: `${(Number(meta.safetyConfidence) * 100).toFixed(2)}%`
+						),
+						kv('Provider', meta.safetyProvider),
+						kv('Reasons', meta.safetyReasons.length ? meta.safetyReasons.join(' · ') : null)
+					)
+				);
+				body.append(
+					section(
+						'Rights & branding',
+						kv('Artist', meta.artist),
+						kv('Label', meta.label),
+						kv('Genre', meta.genre),
+						kv('Tags', meta.tags.length ? meta.tags.join(', ') : null),
+						kv('ISRC', meta.isrc),
+						kv('BPM', meta.bpm),
+						kv('Key', meta.key),
+						kv('Branding label', meta.brandingLabel),
+						kv('Catalog number', meta.brandingCatalog),
+						kv('Station', meta.brandingStation),
+						kv('Credits line', meta.brandingCredits)
+					)
+				);
+				body.append(
+					section(
+						'DID',
+						kv('Content DID', meta.contentDid, { mono: true }),
+						kv('Creator DID', meta.creatorDid, { mono: true }),
+						kv('Creator name', meta.creatorName)
+					)
+				);
+
+				const nameInput = el('input', {
+					type: 'text',
+					value: meta.creatorName || '',
+					placeholder: 'Creator name',
+					'aria-label': 'Creator name'
+				});
+				const didInput = el('input', {
+					type: 'text',
+					value: meta.creatorDid || '',
+					placeholder: 'did:ocme:…',
+					'aria-label': 'Creator DID'
+				});
+				const labelInput = el('input', {
+					type: 'text',
+					value: meta.label || '',
+					placeholder: 'Label',
+					'aria-label': 'Label'
+				});
+				const contentInput = el('input', {
+					type: 'text',
+					value: meta.contentDid || '',
+					placeholder: 'did:ocme:…',
+					'aria-label': 'Content DID'
+				});
+				body.append(
+					section(
+						'Correct creator / label',
+						el('div', { class: 'field' }, el('label', {}, 'Creator name'), nameInput),
+						el(
+							'div',
+							{ class: 'field', style: 'margin-top:8px' },
+							el('label', {}, 'Creator DID'),
+							didInput
+						),
+						el(
+							'div',
+							{ class: 'field', style: 'margin-top:8px' },
+							el('label', {}, 'Label'),
+							labelInput
+						),
+						el(
+							'div',
+							{ class: 'field', style: 'margin-top:8px' },
+							el('label', {}, 'Content DID'),
+							contentInput
+						),
+						el(
+							'div',
+							{ class: 'review-actions', style: 'margin-top:10px' },
+							el(
+								'button',
+								{
+									class: 'btn small primary',
+									onclick: () =>
+										saveCorrection(
+											item.id,
+											{
+												creatorName: nameInput.value,
+												creatorDid: didInput.value,
+												label: labelInput.value,
+												contentDid: contentInput.value
+											},
+											'Correction saved'
+										)
+								},
+								'Save correction'
+							),
+							el(
+								'button',
+								{ class: 'btn small ghost', onclick: () => popOutItem(item.id) },
+								'Play this video'
+							)
+						),
+						el(
+							'p',
+							{ class: 'muted', style: 'font-size:11px;margin:8px 0 0' },
+							'Saved corrections carry into the split sheet and creator/content identity checks.'
+						)
+					)
+				);
+				const raw = flattenRaw(item);
+				body.append(
+					section(
+						'Raw catalog fields',
+						el(
+							'div',
+							{},
+							...raw.map(([key, value]) =>
+								kv(key, value, { mono: key === 'sha256' || key.endsWith('Did') })
+							)
+						)
+					)
+				);
+			}
+
+			async function putCorrections(patch) {
+				const response = await fetch('/api/corrections', {
+					method: 'PUT', headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ revision: corrections.revision, entries: patch })
+				});
+				const body = await response.json();
+				if (response.ok && body.ok) {
+					corrections = { schema: body.schema || corrections.schema, revision: body.revision, entries: body.entries };
+					effCache.clear();
+					return body;
+				}
+				if (body.error === 'corrections_revision_mismatch') {
+					corrections = { ...corrections, revision: Number(body.revision) || 0, entries: body.entries || corrections.entries };
+					effCache.clear();
+					const latest = { ...readMeta(itemById(drawerItemId) || {}), ...corrections.entries[drawerItemId] };
+					document.getElementById('correctionConflict')?.remove();
+					const notice = el('div', { id: 'correctionConflict', class: 'review-conflict', role: 'alert' },
+						el('p', {}, 'Metadata changed in another tab. Review the latest saved values here; your form retains your edits. Save again only to apply your changes.'),
+						section('Latest saved values', kv('Creator name', latest.creatorName), kv('Creator DID', latest.creatorDid), kv('Label', latest.label), kv('Content DID', latest.contentDid)));
+					document.getElementById('drawerBody').prepend(notice);
+					notice.scrollIntoView({ block: 'nearest' });
+					throw new Error('Metadata changed in another tab · review the latest values; your edits are retained');
+				}
+				throw new Error(body.error || 'correction_failed');
+			}
+
+			async function saveCorrection(itemId, patch, successText) {
+				status('Saving correction…');
+				try {
+					const body = await putCorrections({ [itemId]: patch });
+					status(`${successText} · revision ${body.revision}`, 'good');
+					render();
+					renderCatalog();
+					if (drawerItemId === itemId) renderDrawer();
+				} catch (error) {
+					status(`Correction failed: ${error.message}`, 'bad');
+				}
+			}
+
+			async function save() {
+				if (saving) return false;
+				saving = true;
+				const snapshot = JSON.stringify(state);
+				status('Saving order…');
+				try {
+					const response = await fetch('/api/state', {
+						method: 'PUT', headers: { 'content-type': 'application/json' }, body: snapshot
+					});
+					const body = await response.json();
+					if (!response.ok || !body.ok) {
+						const conflict = body.error === 'state_revision_mismatch';
+						status(conflict ? 'Order changed in another tab. Your edits are still here.' :
+							`Save failed: ${body.error || 'unknown'}`, 'bad');
+						return false;
+					}
+					const changed = snapshot !== JSON.stringify(state);
+					state.revision = body.revision;
+					if (!changed) { dirty.clear(); render(); }
+					status(`Saved order · revision ${body.revision}`, 'good');
+					return !changed;
+				} catch (error) {
+					status(`Save failed: ${error.message}`, 'bad');
+					return false;
+				} finally {
+					saving = false;
+				}
+			}
+
+			async function fetchPlan() {
+				const response = await fetch('/api/plan');
+				if (!response.ok) throw new Error('plan_unavailable');
+				return response.json();
+			}
+
+			function plural(count, word) {
+				return `${count} ${word}${count === 1 ? '' : 's'}`;
+			}
+
+			function openModal({ title, body, actions }) {
+				const root = document.getElementById('modal');
+				root.replaceChildren(
+					el(
+						'div',
+						{ class: 'card', id: 'modalCard', role: 'document' },
+						el(
+							'header',
+							{},
+							el('h2', { id: 'modalTitle' }, title),
+							el(
+								'button',
+								{
+									class: 'btn icon',
+									title: 'Close',
+									'aria-label': 'Close dialog',
+									onclick: closeModal
+								},
+								'✕'
+							)
+						),
+						el('div', { class: 'body' }, ...body, el('div', { class: 'dialog-status', role: 'status', 'aria-live': 'polite' })),
+						el('footer', {}, ...actions)
+					)
+				);
+				root.classList.add('open');
+				root.setAttribute('aria-hidden', 'false');
+				openDialog(root);
+			}
+			function closeModal() {
+				const root = document.getElementById('modal');
+				root.classList.remove('open');
+				root.setAttribute('aria-hidden', 'true');
+				closeDialog(root);
+				root.replaceChildren();
+			}
+
+			/**
+			 * Render dialog — per-compilation checkboxes, audio/video mastering.
+			 * Posts to `/api/render`, which runs `dj-sets-render-state.mts` per comp
+			 * and then `dj-sets-master.mts` when either mastering toggle is on.
+			 */
+			async function openRenderDialog() {
+				if (dirty.size && !(await save())) return;
+				let plan;
+				try {
+					plan = await fetchPlan();
+				} catch (error) {
+					status(`Render unavailable: ${error.message}`, 'bad');
+					return;
+				}
+				const statusById = new Map(plan.comps.map((entry) => [entry.compId, entry]));
+				const selected = new Set(
+					state.comps
+						.filter((comp) => !statusById.get(comp.id)?.matchesRender)
+						.map((comp) => comp.id)
+				);
+				// Current renders remain unselected; select one explicitly to prepare a master.
+				const audioInput = el('input', { type: 'checkbox', id: 'renderAudio' });
+				audioInput.checked = selected.size > 0;
+				const videoInput = el('input', { type: 'checkbox', id: 'renderVideo' });
+				const targetInput = el('select', { id: 'renderTarget', 'aria-label': 'Master delivery target' },
+					el('option', { value: 'broadcast' }, 'Broadcast · −23 LUFS'),
+					el('option', { value: 'publication' }, 'Publication · −14 LUFS'));
+				const masteringHint = el('span', { class: 'hint' }, 'EBU R128 · −23 LUFS · true peak −1 dBTP · AAC 320k');
+				targetInput.addEventListener('change', () => { masteringHint.textContent = `${targetInput.value === 'broadcast' ? 'EBU R128 · −23' : 'Publication · −14'} LUFS · true peak −1 dBTP · AAC 320k`; });
+				const submit = el(
+					'button',
+					{ class: 'btn primary', id: 'renderSubmit' },
+					`Render ${plural(selected.size, 'compilation')}`
+				);
+				const submitLabel = () => {
+					submit.textContent = `Render ${plural(selected.size, 'compilation')}`;
+					submit.disabled = selected.size === 0;
+				};
+				const rows = state.comps.map((comp) => {
+					const info = statusById.get(comp.id);
+					const input = el('input', { type: 'checkbox', 'data-comp': comp.id });
+					input.checked = selected.has(comp.id);
+					input.addEventListener('change', () => {
+						input.checked ? selected.add(comp.id) : selected.delete(comp.id);
+						submitLabel();
+					});
+					const detail = info
+						? `${plural(comp.clipIds.length, 'clip')} · ${plural(comp.items.filter(({ kind }) => kind === 'bumper').length, 'bumper')} · ${fmt(info.targetSeconds)} target · ${
+								info.rendered
+									? info.exact === true
+										? 'rendered · exact'
+										: 'rendered'
+									: 'not rendered'
+							}`
+						: 'not planned';
+					return el(
+						'label',
+						{ class: 'row', 'data-comp': comp.id },
+						input,
+						el(
+							'span',
+							{ class: 'grow' },
+							el('span', { class: 'name' }, comp.title || comp.name),
+							el('span', { class: 'sub' }, detail)
+						)
+					);
+				});
+				const toggle = (input, label, hint) =>
+					el(
+						'label',
+						{ class: 'row' },
+						input,
+						el(
+							'span',
+							{ class: 'grow' },
+							el('span', { class: 'name' }, label),
+							el('span', { class: 'sub' }, hint)
+						)
+					);
+				submit.addEventListener('click', async () => {
+					if (!selected.size) return;
+					submit.disabled = true;
+					const comps = [...selected];
+					status(`Starting render: ${comps.join(', ')}…`);
+					try {
+						const response = await fetch('/api/render', {
+							method: 'POST',
+							headers: { 'content-type': 'application/json' },
+							body: JSON.stringify({
+								revision: state.revision,
+								comps,
+								audio: audioInput.checked,
+								video: videoInput.checked,
+								target: targetInput.value
+							})
+						});
+						const body = await response.json();
+						if (!response.ok || !body.ok) throw new Error(body.error || 'render_failed');
+						if (body.current || body.started === false) { closeModal(); status('Selected compilations are already current · no render needed', 'good'); return; }
+
+						closeModal();
+						render();
+						status(
+							`Render started: ${comps.join(', ')}${body.log ? ` · ${body.log}` : ''}`,
+							'good'
+						);
+						if (body.log) watchJob(body.log, 'Render');
+					} catch (error) {
+						submit.disabled = false;
+						status(`Render failed: ${error.message}`, 'bad');
+					}
+				});
+				submitLabel();
+				openModal({
+					title: 'Render compilations',
+					body: [
+						el(
+							'p',
+							{ class: 'hint' },
+							'Render changed timelines only. Current renders are reused when preparing a master; select its delivery target below.'
+						),
+						...rows,
+						el('label', { class: 'row' }, el('span', { class: 'grow' }, 'Master delivery target'), targetInput),
+						toggle(
+							audioInput,
+							'Audio mastering',
+							masteringHint
+						),
+						toggle(
+							videoInput,
+							'Video mastering',
+							'Re-encode video (slower; skip it to keep the rendered video stream untouched)'
+						)
+					],
+					actions: [el('button', { class: 'btn ghost', onclick: closeModal }, 'Cancel'), submit]
+				});
+			}
+
+			/**
+			 * Finalize — re-plan every manually edited compilation to its exact
+			 * target and report exact/over. Over comps are listed and excluded
+			 * from the render (the planner refuses them until an item moves out).
+			 */
+			async function openFinalizeDialog() {
+				if (dirty.size && !(await save())) return;
+				let plan;
+				try {
+					plan = await fetchPlan();
+				} catch (error) {
+					status(`Review renders unavailable: ${error.message}`, 'bad');
+					return;
+				}
+				const statusById = new Map(plan.comps.map((entry) => [entry.compId, entry]));
+				const edited = state.comps.filter((comp) => !statusById.get(comp.id)?.matchesRender);
+				const renderable = edited.filter((comp) => statusById.get(comp.id)?.planned);
+				const rows = edited.map((comp) => {
+					const info = statusById.get(comp.id);
+					const over = info?.over === true;
+					const measured =
+						info?.exact === true
+							? 'measured exact'
+							: info?.exact === false
+								? 'measured off target'
+								: 'not measured yet';
+					return el(
+						'div',
+						{ class: 'row', 'data-comp': comp.id },
+						el(
+							'span',
+							{ class: 'grow' },
+							el('span', { class: 'name' }, comp.title || comp.name),
+							el(
+								'span',
+								{ class: `sub${over ? ' bad' : ' good'}` },
+								over
+									? `OVER by ${fmt((info?.usedSeconds || 0) - (info?.targetSeconds || 0))} — the planner refuses; move an item out`
+									: `fits ${fmt(info?.usedSeconds)} of ${fmt(info?.targetSeconds)} → exact ${fmt(info?.targetSeconds)} · fill ${fmt(info?.fillSeconds)} · ${measured}`
+							)
+						)
+					);
+				});
+				const submit = el(
+					'button',
+					{ class: 'btn primary', id: 'finalizeSubmit' },
+					`Render ${plural(renderable.length, 'compilation')} for review`
+				);
+				submit.disabled = renderable.length === 0;
+				submit.addEventListener('click', async () => {
+					if (!renderable.length) return;
+					submit.disabled = true;
+					const comps = renderable.map((comp) => comp.id);
+					status(`Finalizing: ${comps.join(', ')}…`);
+					try {
+						const response = await fetch('/api/render', {
+							method: 'POST',
+							headers: { 'content-type': 'application/json' },
+							body: JSON.stringify({ revision: state.revision, comps, audio: false, video: false })
+						});
+						const body = await response.json();
+						if (!response.ok || !body.ok) throw new Error(body.error || 'finalize_failed');
+						if (body.current || body.started === false) { closeModal(); status('Selected compilations are already current · no render needed', 'good'); return; }
+
+						closeModal();
+						render();
+						status(
+							`Review render started: ${comps.join(', ')}${body.log ? ` · ${body.log}` : ''}`,
+							'good'
+						);
+						if (body.log) watchJob(body.log, 'Preview render');
+					} catch (error) {
+						submit.disabled = false;
+						status(`Review render failed: ${error.message}`, 'bad');
+					}
+				});
+				openModal({
+					title: 'Render current compilations for review',
+					body: [
+						el(
+							'p',
+							{ class: 'hint' },
+							edited.length
+								? `${plural(edited.length, 'manually edited compilation')} will be re-planned to ${
+										edited.length === 1 ? 'its' : 'their'
+									} exact target.`
+								: 'Every compilation matches the last compiled plan — nothing to finalize.'
+						),
+						...rows,
+						edited.length > renderable.length
+							? el(
+									'p',
+									{ class: 'hint' },
+									`${plural(edited.length - renderable.length, 'compilation')} over target will not render.`
+								)
+							: null
+					].filter(Boolean),
+					actions: [el('button', { class: 'btn ghost', onclick: closeModal }, 'Close'), submit]
+				});
+			}
+
+			function watchJob(log, label) {
+				if (watcher) clearInterval(watcher);
+				const poll = async () => {
+					try {
+						const response = await fetch(`/api/render-job?${new URLSearchParams({ log })}`);
+						const result = await response.json();
+						if (!response.ok) throw new Error(result.error);
+						if (result.status === 'running') return;
+						clearInterval(watcher);
+						watcher = null;
+						status(result.status === 'complete' ? `${label} complete` :
+							`${label} failed · ${result.detail}`, result.status === 'complete' ? 'good' : 'bad');
+						const updated = await fetchPlan();
+						if (updated.revision !== state.revision || dirty.size) return;
+						for (const info of updated.comps) programById.set(info.compId, info);
+						render();
+					} catch (error) {
+						clearInterval(watcher);
+						watcher = null;
+						status(`Could not read render status: ${error.message}`, 'bad');
+					}
+				};
+				watcher = setInterval(poll, 3000);
+				void poll();
+			}
+
+			function deliveryResult(compId, result) {
+				const root = el('section', { class: 'delivery-result', id: `delivery-${compId}`, tabindex: -1, 'aria-label': 'Prepared delivery package' });
+				if (result.error) { root.append(el('p', { class: 'bad', role: 'alert' }, result.error)); return root; }
+				root.append(el('strong', { role: 'status' }, 'Delivery package ready'),
+					el('label', {}, 'Broadcast master', el('input', { type: 'text', readonly: true, value: result.masterPath, 'aria-label': 'Broadcast master path', onfocus: (event) => event.target.select() })),
+					el('div', { class: 'actions' }, el('a', { class: 'btn small', href: result.playlistUrl, download: '' }, 'Download playlist JSON'), el('a', { class: 'btn small', href: result.cuesUrl, download: '' }, 'Download cue sheet CSV')),
+					el('span', { class: 'muted' }, 'Ready for Showrunner upload · this action does not publish.'));
+				return root;
+			}
+			async function prepareDelivery(compId) {
+				if (deliveryRequests.has(compId)) return;
+				if (dirty.size) { const error = 'Save order before preparing delivery · your unsaved edits remain here'; deliveryResults.set(compId, { error }); status(error, 'bad'); render(); document.getElementById(`delivery-${compId}`)?.focus(); return; }
+				const revision = state.revision;
+				const digest = programById.get(compId)?.plan?.digest;
+				deliveryRequests.add(compId);
+				deliveryResults.delete(compId);
+				render();
+				status('Preparing delivery package…');
+				try {
+					const response = await fetch('/api/delivery-package', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ compId, revision }) });
+					const body = await response.json();
+					if (!response.ok || !body.ok) throw new Error(`Delivery package refused (${response.status}): ${body.error || 'delivery_package_failed'}`);
+					if (typeof body.masterPath !== 'string' || ![body.playlistUrl, body.cuesUrl].every((url) => typeof url === 'string' && /^\/(?!\/)/.test(url))) throw new Error('Delivery package returned invalid download locations');
+					deliveryResults.set(compId, { ...body, digest });
+					status('Delivery package ready · master and cue sheet prepared', 'good');
+				} catch (error) {
+					deliveryResults.set(compId, { error: error.message });
+					status(error.message, 'bad');
+				} finally {
+					deliveryRequests.delete(compId);
+					render();
+					document.getElementById(`delivery-${compId}`)?.focus();
+				}
+			}
+
+			async function popOutComp(compId) {
+				const target = window.open('about:blank', '_blank');
+				if (!target) {
+					status('Allow pop-ups for this workstation to open the player.', 'bad');
+					return;
+				}
+				if (dirty.size && !(await save())) {
+					target.close();
+					return;
+				}
+				target.location.href = `/player.html?${new URLSearchParams({ mode: 'comp', comp: compId, source: 'playlist', revision: String(state.revision) })}`;
+			}
+			function popOutItem(itemId) {
+				// Focus one video: clear the filters so the item is always in the set.
+				const filters = { q: '', kind: '', safety: '', review: '', focus: itemId };
+				storage('sessionStorage', 'setItem', 'dj-sets-player-filters', JSON.stringify(filters));
+				window.open(
+					`/player.html?${new URLSearchParams({ mode: 'catalog', focus: itemId })}`,
+					'_blank'
+				);
+			}
+			function popOutFiltered() {
+				const filters = currentFilters();
+				storage('sessionStorage', 'setItem', 'dj-sets-player-filters', JSON.stringify(filters));
+				window.open(
+					`/player.html?${new URLSearchParams({ mode: 'catalog', ...filters })}`,
+					'_blank'
+				);
+			}
+
+			document.getElementById('jumpComp').addEventListener('change', (event) => { activeComp = event.target.value; render(); renderCatalog(); document.querySelector('.comp.active')?.scrollIntoView({ block: 'start' }); });
+			document.getElementById('save').addEventListener('click', save);
+			document.getElementById('render').addEventListener('click', openRenderDialog);
+			document.getElementById('finalize').addEventListener('click', openFinalizeDialog);
+			document.getElementById('popout').addEventListener('click', popOutFiltered);
+			document.getElementById('search').addEventListener('input', debounce(() => { catalogPage = 0; renderCatalog(); }));
+			document.getElementById('kind').addEventListener('change', () => { catalogPage = 0; renderCatalog(); });
+			document.getElementById('safety').addEventListener('change', () => { catalogPage = 0; renderCatalog(); });
+			document.getElementById('review').addEventListener('change', () => { catalogPage = 0; renderCatalog(); });
+			document.getElementById('drawerClose').addEventListener('click', closeDrawer);
+			document.getElementById('backdrop').addEventListener('click', closeDrawer);
+			document.getElementById('modal').addEventListener('click', (event) => {
+				if (event.target.id === 'modal') closeModal();
 			});
-			card.appendChild(list);
-			root.appendChild(card);
-		}
-	}
+			document.addEventListener('keydown', (event) => {
+				if (event.key === 'Escape') {
+					closeModal();
+					closeDrawer();
+				}
+			});
 
-	function dropAt(event, toCompId, toIndex) {
-		if (!dragging) return;
-		const from = compById(dragging.compId);
-		const to = compById(toCompId);
-		if (!from || !to) return;
-		const [moved] = from.clipIds.splice(dragging.index, 1);
-		let index = toIndex;
-		if (dragging.compId === toCompId && dragging.index < toIndex) index -= 1;
-		to.clipIds.splice(index, 0, moved);
-		activeComp = toCompId;
-		dragging = null;
-		render();
-	}
-
-	function renderCatalog() {
-		const query = document.getElementById('search').value.trim().toLowerCase();
-		const kind = document.getElementById('kind').value;
-		const root = document.getElementById('catalog');
-		root.innerHTML = '';
-		const inComp = new Set(activeComp ? compById(activeComp).clipIds : []);
-		let shown = 0;
-		for (const item of catalog.items) {
-			if (kind && item.kind !== kind) continue;
-			if (query && !item.name.toLowerCase().includes(query)) continue;
-			shown += 1;
-			const row = document.createElement('div');
-			row.className = 'cat-item';
-			row.innerHTML = `<span class="badge">${item.kind}</span>
-				<span class="name" title="${item.name}">${item.name}</span>
-				<span class="dur meta">${fmt(item.durationSeconds)}</span>`;
-			const add = document.createElement('button');
-			add.textContent = inComp.has(item.id) ? 'Added' : '+';
-			add.disabled = !activeComp || inComp.has(item.id);
-			add.onclick = () => { const comp = compById(activeComp); if (comp) { comp.clipIds.push(item.id); render(); renderCatalog(); } };
-			row.appendChild(add);
-			root.appendChild(row);
-		}
-		document.getElementById('catMeta').textContent = `${shown} items · adding to ${activeComp || 'none'}`;
-	}
-
-	async function save() {
-		status('Saving…');
-		const response = await fetch('/api/state', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(state) });
-		const body = await response.json();
-		if (body.ok) { state.revision = body.revision; status(`Saved revision ${body.revision}`); }
-		else status('Save failed: ' + (body.error || 'unknown'));
-	}
-
-	async function rebuild() {
-		if (!activeComp) return;
-		status('Starting rebuild…');
-		const response = await fetch('/api/render', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ compId: activeComp }) });
-		const body = await response.json();
-		status(body.ok ? `Rebuild started: ${activeComp} (watch the comp folder)` : 'Rebuild failed');
-	}
-
-	load().catch((error) => status('Load failed: ' + error.message));
-</script>
-</body>
+			window.addEventListener('beforeunload', (event) => { if (dirty.size) { event.preventDefault(); event.returnValue = ''; } });
+			load().catch((error) => status(`Load failed: ${error.message}`, 'bad'));
+		</script>
+	</body>
 </html>

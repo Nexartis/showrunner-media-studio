@@ -3,6 +3,7 @@ import {
 	downloadBatchRequestSchema,
 	downloadManifestSchema,
 	receiptLookupSchema,
+	submitRequestSchema,
 	transferReceiptSchema,
 	uploadRequestSchema,
 	uploadTicketSchema,
@@ -11,6 +12,7 @@ import {
 	type DownloadBatchRequest,
 	type DownloadManifest,
 	type ReceiptLookup,
+	type SubmitRequest,
 	type TransferReceipt,
 	type UploadRequest,
 	type UploadTicket
@@ -28,6 +30,7 @@ export type DeliveryEnvName = (typeof DELIVERY_ENV_NAMES)[number];
 export const DELIVERY_ROUTES = {
 	uploads: '/api/showrunner-delivery/uploads',
 	downloads: '/api/showrunner-delivery/downloads',
+	submit: '/api/showrunner-delivery/submit',
 	receipts: '/api/showrunner-delivery/receipts'
 } as const;
 
@@ -45,6 +48,7 @@ export interface DeliveryPortErrorDetails {
 	readonly status?: number;
 	readonly method?: string;
 	readonly receiptId?: string;
+	readonly remoteCode?: string;
 }
 
 export class DeliveryPortError extends Error {
@@ -79,7 +83,14 @@ function requireEnv(env: Record<string, string | undefined>, name: DeliveryEnvNa
 function normalizeBaseUrl(baseUrl: string): string {
 	try {
 		const parsed = new URL(baseUrl);
-		if (!parsed.protocol || !parsed.host) throw new Error('missing origin');
+		if (
+			!['http:', 'https:'].includes(parsed.protocol) ||
+			!parsed.host ||
+			parsed.username ||
+			parsed.password
+		) {
+			throw new Error('invalid HTTP origin');
+		}
 		return baseUrl.replace(/\/+$/u, '');
 	} catch {
 		throw new DeliveryPortError(
@@ -100,6 +111,7 @@ function unconfiguredPort(missingEnv: readonly DeliveryEnvName[]): DeliveryPort 
 	return {
 		requestUpload: async () => refuse(),
 		downloadBatch: async () => refuse(),
+		submit: async () => refuse(),
 		poll: async () => refuse(),
 		receipt: async () => refuse()
 	};
@@ -138,7 +150,8 @@ export function createDeliveryPort(options: DeliveryPortOptions): DeliveryPort {
 	);
 	const serviceToken = (options.env.SHOWRUNNER_SERVICE_TOKEN as string).trim();
 	const fetchImpl: DeliveryFetch | undefined =
-		options.fetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : undefined);
+		options.fetchImpl ??
+		(typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : undefined);
 
 	const requiredFetch = (): DeliveryFetch => {
 		if (!fetchImpl) {
@@ -155,15 +168,21 @@ export function createDeliveryPort(options: DeliveryPortOptions): DeliveryPort {
 		authorization: `Bearer ${serviceToken}`
 	});
 
-	const readJson = async (
-		method: DeliveryPortMethod,
-		response: Response
-	): Promise<unknown> => {
+	const readJson = async (method: DeliveryPortMethod, response: Response): Promise<unknown> => {
 		if (!response.ok) {
+			let remoteCode: string | undefined;
+			try {
+				const body = (await response.json()) as { code?: unknown; error?: unknown };
+				const candidate = typeof body.code === 'string' ? body.code : body.error;
+				if (typeof candidate === 'string' && /^[a-z0-9_]+$/u.test(candidate))
+					remoteCode = candidate;
+			} catch {
+				// A non-JSON refusal still retains its HTTP classification.
+			}
 			throw new DeliveryPortError(
 				'showrunner_transfer_request_failed',
 				`Showrunner delivery ${method} failed with HTTP ${response.status}`,
-				{ status: response.status, method }
+				{ status: response.status, method, ...(remoteCode ? { remoteCode } : {}) }
 			);
 		}
 		try {
@@ -203,10 +222,15 @@ export function createDeliveryPort(options: DeliveryPortOptions): DeliveryPort {
 			headers: authHeaders()
 		});
 		const parsed = transferReceiptSchema.safeParse(await readJson(method, response));
-		if (!parsed.success) {
+		if (
+			!parsed.success ||
+			(lookup.data.idempotencyKey !== undefined &&
+				parsed.data.idempotencyKey !== lookup.data.idempotencyKey) ||
+			(lookup.data.receiptId !== undefined && parsed.data.id !== lookup.data.receiptId)
+		) {
 			throw new DeliveryPortError(
 				'showrunner_transfer_invalid_response',
-				`Showrunner delivery ${method} returned an invalid receipt`,
+				`Showrunner delivery ${method} returned a receipt for a different request or an invalid receipt`,
 				{ status: response.status, method }
 			);
 		}
@@ -233,10 +257,14 @@ export function createDeliveryPort(options: DeliveryPortOptions): DeliveryPort {
 				body: JSON.stringify(request.data)
 			});
 			const parsed = uploadTicketSchema.safeParse(await readJson('requestUpload', response));
-			if (!parsed.success) {
+			if (
+				!parsed.success ||
+				parsed.data.idempotencyKey !== request.data.idempotencyKey ||
+				parsed.data.draftDid !== request.data.draftDid
+			) {
 				throw new DeliveryPortError(
 					'showrunner_transfer_invalid_response',
-					'Showrunner delivery requestUpload returned an invalid upload ticket',
+					'Showrunner delivery requestUpload returned a ticket for a different request or an invalid upload ticket',
 					{ status: response.status, method: 'requestUpload' }
 				);
 			}
@@ -272,6 +300,35 @@ export function createDeliveryPort(options: DeliveryPortOptions): DeliveryPort {
 			return parsed.data;
 		},
 
+		async submit(input: SubmitRequest): Promise<TransferReceipt> {
+			const request = submitRequestSchema.safeParse(input);
+			if (!request.success) {
+				throw new DeliveryPortError(
+					'showrunner_transfer_invalid_request',
+					'Showrunner delivery submit received an invalid request',
+					{ method: 'submit' }
+				);
+			}
+			const response = await requiredFetch()(requestUrl(baseUrl, DELIVERY_ROUTES.submit), {
+				method: 'POST',
+				headers: {
+					...authHeaders(),
+					'content-type': 'application/json',
+					'idempotency-key': request.data.idempotencyKey
+				},
+				body: JSON.stringify(request.data)
+			});
+			const parsed = transferReceiptSchema.safeParse(await readJson('submit', response));
+			if (!parsed.success || parsed.data.idempotencyKey !== request.data.idempotencyKey) {
+				throw new DeliveryPortError(
+					'showrunner_transfer_invalid_response',
+					'Showrunner delivery submit returned a receipt for a different request or an invalid receipt',
+					{ status: response.status, method: 'submit' }
+				);
+			}
+			return parsed.data;
+		},
+
 		poll(input: ReceiptLookup): Promise<TransferReceipt> {
 			return readReceipt('poll', input);
 		},
@@ -300,8 +357,7 @@ export interface FakeDeliveryPort extends DeliveryPort {
 }
 
 const FAKE_SHA_SEEDS = [
-	0x811c9dc5, 0x01000193, 0x9e3779b1, 0x85ebca6b, 0xc2b2ae35, 0x27d4eb2f, 0x165667b1,
-	0xd3a2646c
+	0x811c9dc5, 0x01000193, 0x9e3779b1, 0x85ebca6b, 0xc2b2ae35, 0x27d4eb2f, 0x165667b1, 0xd3a2646c
 ] as const;
 
 function fnv1a(input: string, seed: number): number {
@@ -416,6 +472,24 @@ export function createFakeDeliveryPort(): FakeDeliveryPort {
 				at: FAKE_DELIVERY_AT
 			});
 			return manifest;
+		},
+
+		async submit(input: SubmitRequest): Promise<TransferReceipt> {
+			calls.push({ method: 'submit', idempotencyKey: input.idempotencyKey, at: FAKE_DELIVERY_AT });
+			const existing = findReceipt(input, 'submit');
+			if (existing.submission?.status === 'submitted') return existing;
+			const submitted: TransferReceipt = {
+				...existing,
+				status: 'done',
+				stage: 'submitted',
+				submission: {
+					status: 'submitted',
+					broadcastDid: `did:fake:broadcast:${encodeURIComponent(input.playlistId)}`,
+					channelId: input.channelId ?? 'channel-fake',
+					at: FAKE_DELIVERY_AT
+				}
+			};
+			return rememberReceipt(submitted);
 		},
 
 		async poll(input: ReceiptLookup): Promise<TransferReceipt> {

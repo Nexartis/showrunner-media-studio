@@ -74,13 +74,17 @@ function failure(error: unknown): Response {
 			refusals: error.refusals
 		});
 	}
-	if (error instanceof DjSetsDeliveryError) return refuse(error.code, error.status, error.message);
+	if (error instanceof DjSetsDeliveryError)
+		return refuse(error.code, error.status, error.message, {
+			...(error.remoteCode === undefined ? {} : { remoteCode: error.remoteCode })
+		});
 	if (error instanceof DjSetsSplitExportError) return refuse(error.code, 409, error.message);
 	if (error instanceof DjMixDraftError) return refuse(error.code, error.status, error.message);
 	if (error instanceof DjMixSplitSheetError) return refuse(error.code, 400, error.message);
 	if (error instanceof DeliveryPortError)
 		return refuse(error.code, portStatus(error.code), error.message, {
-			...(error.details.missingEnv === undefined ? {} : { missingEnv: error.details.missingEnv })
+			...(error.details.missingEnv === undefined ? {} : { missingEnv: error.details.missingEnv }),
+			...(error.details.remoteCode === undefined ? {} : { remoteCode: error.details.remoteCode })
 		});
 	return refuse(
 		'dj_sets_delivery_failed',
@@ -118,11 +122,11 @@ export const POST: RequestHandler = async (event) => {
 		artifactPath?: unknown;
 		artifactSha256?: unknown;
 		showrunnerFeePercent?: unknown;
-		transferBytes?: unknown;
 		contentDid?: unknown;
 		creatorDid?: unknown;
 		mediaDid?: unknown;
 		label?: unknown;
+		showrunnerPlaylistId?: unknown;
 	};
 	if (typeof input?.projectId !== 'string' || input.projectId.trim().length === 0)
 		return refuse('dj_sets_delivery_request_invalid', 400, 'projectId is required');
@@ -169,7 +173,8 @@ export const POST: RequestHandler = async (event) => {
 		['contentDid', input.contentDid],
 		['creatorDid', input.creatorDid],
 		['mediaDid', input.mediaDid],
-		['label', input.label]
+		['label', input.label],
+		['showrunnerPlaylistId', input.showrunnerPlaylistId]
 	] as const) {
 		if (value !== undefined && (typeof value !== 'string' || value.trim().length === 0))
 			return refuse('dj_sets_delivery_request_invalid', 400, `${field} must be a non-empty string`);
@@ -217,7 +222,9 @@ export const POST: RequestHandler = async (event) => {
 			...(input.creatorDid === undefined ? {} : { creatorDid: input.creatorDid as string }),
 			...(input.mediaDid === undefined ? {} : { mediaDid: input.mediaDid as string }),
 			...(input.label === undefined ? {} : { label: input.label as string }),
-			...(input.transferBytes === false ? { transferBytes: false } : {})
+			...(input.showrunnerPlaylistId === undefined
+				? {}
+				: { playlistId: input.showrunnerPlaylistId as string })
 		});
 		return json({
 			ok: true,

@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { link, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+const mediaDid = /^did:[a-z0-9]+:[^\s]+$/u;
+const clean = (value) => typeof value === 'string' ? value.trim() : '';
+const csvField = (value) => {
+	const text = String(value);
+	// Preserve literal text when the operator also opens the CSV in a spreadsheet.
+	const safe = /^[=+@\-\t\r]/u.test(text) ? "'" + text : text;
+	return '"' + safe.replaceAll('"', '""') + '"';
+};
+
+export class DeliveryPackageError extends Error {
+	constructor(code, message) {
+		super(message);
+		this.code = code;
+	}
+}
+
+function buildCueSheet(plan, catalog, corrections) {
+	const items = new Map(catalog.items.map((item) => [item.id, item]));
+	let order = 0;
+	return plan.segments.map(({ id, kind, role, startFrame, frameCount, sourceStartFrame, premiereClipId }) => {
+		const item = items.get(id);
+		const correction = Object.hasOwn(corrections, id) && corrections[id]?.sha256 === item?.sha256 && item?.sha256
+			? corrections[id] : null;
+		const value = (key) => clean(correction?.[key]) || clean(item?.[key]);
+		const cue = {
+			kind, role, title: value('title') || value('name') || role || kind,
+			startFrame, frameCount,
+			startSeconds: startFrame / plan.fps, durationSeconds: frameCount / plan.fps,
+			...(sourceStartFrame === undefined ? {} : { sourceStartFrame })
+		};
+		if (kind !== 'clip') return cue;
+		const contentDid = value('contentDid');
+		const creatorDid = value('creatorDid');
+		const creatorName = value('creatorName') || value('artist');
+		if (!mediaDid.test(contentDid) || !mediaDid.test(creatorDid) || !creatorName || correction?.review?.state === 'sent_back') {
+			throw new DeliveryPackageError('delivery_clip_identity_unresolved', 'Resolve the content DID, creator and review status for ' + cue.title + '.');
+		}
+		return {
+			...cue, order: ++order, contentDid, creatorDid, creatorName,
+			handle: value('handle'), genre: value('genre'),
+			premiere: plan.premiereClipIds.includes(id) || Boolean(premiereClipId)
+		};
+	});
+}
+
+async function hash(file) {
+	const digest = createHash('sha256');
+	for await (const bytes of createReadStream(file)) digest.update(bytes);
+	return digest.digest('hex');
+}
+
+function exactMaster(info, master) {
+	return info.isFile() && info.dev === master.dev && info.ino === master.ino &&
+		info.size === master.bytes && info.mtimeMs === master.mtimeMs;
+}
+
+export async function prepareDeliveryPackage({ out, compId, revision, correctionsRevision, plan, catalog, corrections, master }) {
+	const cues = buildCueSheet(plan, catalog, corrections);
+	const entries = cues.filter(({ order }) => order !== undefined);
+	if (!entries.length) throw new DeliveryPackageError('delivery_empty_playlist', 'The wheel has no music videos.');
+	const proof = {
+		schema: 'aimvs-dj-sets-delivery/v1', compId, title: plan.title, editorRevision: revision,
+		correctionsRevision, planDigest: plan.digest, fps: plan.fps, targetFrames: plan.targetFrames,
+		master: { sha256: master.sha256, bytes: master.bytes, integratedLufs: master.integratedLufs, truePeakDbtp: master.truePeakDbtp },
+		entries, timecodedProgramme: cues
+	};
+	const version = createHash('sha256').update(JSON.stringify(proof)).digest('hex');
+	const collection = join(out, 'delivery-versions', compId);
+	const destination = join(collection, version);
+	const filename = `dj-sets-${compId}-${version.slice(0, 12)}-broadcast.mp4`;
+	const masterPath = join(destination, filename);
+	const playlistCsv = [
+		'Order,Playlist,Handle,Title,Creator',
+		...entries.map((entry) => [entry.order, plan.title, entry.handle, entry.title, entry.creatorName].map(csvField).join(','))
+	].join('\r\n') + '\r\n';
+	const cueJson = JSON.stringify({ ...proof, version, master: { ...proof.master, filename } }, null, 2) + '\n';
+	const result = {
+		version, masterPath,
+		playlistUrl: `/delivery-versions/${compId}/${version}/showrunner-import.csv`,
+		cuesUrl: `/delivery-versions/${compId}/${version}/cues.json`
+	};
+
+	async function verifyExisting() {
+		let info;
+		try { info = await stat(masterPath); } catch (error) {
+			if (error?.code === 'ENOENT') return false;
+			throw error;
+		}
+		const [savedCues, savedCsv] = await Promise.all([
+			readFile(join(destination, 'cues.json'), 'utf8'),
+			readFile(join(destination, 'showrunner-import.csv'), 'utf8')
+		]);
+		const sameBytes = exactMaster(info, master) ||
+			(info.isFile() && info.size === master.bytes && await hash(masterPath) === master.sha256);
+		if (!sameBytes || savedCues !== cueJson || savedCsv !== playlistCsv) {
+			throw new DeliveryPackageError('delivery_package_conflict', 'The existing version differs from its master or cue sheet.');
+		}
+		return true;
+	}
+	if (await verifyExisting()) return result;
+
+	await mkdir(collection, { recursive: true });
+	const scratch = join(collection, '.stage-' + randomUUID());
+	await mkdir(scratch);
+	try {
+		const stagedMaster = join(scratch, filename);
+		await link(master.path, stagedMaster);
+		const linked = await stat(stagedMaster);
+		if (!exactMaster(linked, master) || (!master.bound && await hash(stagedMaster) !== master.sha256) ||
+			!exactMaster(await stat(stagedMaster), master)) {
+			throw new DeliveryPackageError('delivery_master_changed', 'The broadcast master changed while its version was being prepared.');
+		}
+		await Promise.all([
+			writeFile(join(scratch, 'cues.json'), cueJson),
+			writeFile(join(scratch, 'showrunner-import.csv'), playlistCsv)
+		]);
+		try { await rename(scratch, destination); } catch (error) {
+			if (!['EEXIST', 'ENOTEMPTY'].includes(error?.code) || !(await verifyExisting())) throw error;
+		}
+		return result;
+	} finally {
+		await rm(scratch, { recursive: true, force: true });
+	}
+}

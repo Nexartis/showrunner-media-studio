@@ -146,6 +146,7 @@ export const PINNED = {
 	"src/lib/components/studio/studio-workspace/studio-focus-intro.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 2, rawBoxShadow: 0, total: 2 },
 	"src/lib/components/studio/studio-workspace/studio-focus-preview.svelte": { hex: 0, colorFunctions: 3, namedColors: 0, rawBorderRadius: 3, rawBoxShadow: 1, total: 7 },
 	"src/lib/components/studio/studio-workspace/studio-generation-progress.svelte": { hex: 0, colorFunctions: 2, namedColors: 0, rawBorderRadius: 1, rawBoxShadow: 0, total: 3 },
+	"src/routes/final-review/+page.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/studio-workspace/studio-launch-panel.svelte": { hex: 0, colorFunctions: 10, namedColors: 0, rawBorderRadius: 9, rawBoxShadow: 2, total: 21 },
 	"src/lib/components/studio/studio-workspace/studio-page-intro.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 1, rawBoxShadow: 0, total: 1 },
 	"src/lib/components/studio/studio-workspace/studio-reference-tray.svelte": { hex: 0, colorFunctions: 1, namedColors: 0, rawBorderRadius: 4, rawBoxShadow: 0, total: 5 },
