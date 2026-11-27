@@ -213,6 +213,30 @@ export function moveCut(
 	return normalizeCuts(result);
 }
 
+/** Place the selected transition on one reviewed recording cue using the shared cut clock. */
+export function transitionOnConfirmedCue(
+	regions: DjMixVisualRegion[],
+	id: string,
+	cue: { timeSeconds: number; review: 'candidate' | 'confirmed' },
+	align: 'start' | 'midpoint' | 'end',
+	fps = 30
+): DjMixVisualRegion[] {
+	if (cue.review !== 'confirmed')
+		throw new Error('Review this cue against the recording before using it for a transition.');
+	if (!Number.isFinite(cue.timeSeconds) || !Number.isFinite(fps) || fps <= 0)
+		throw new Error('Enter a valid cue time and output frame rate.');
+	const selected = regions.find((region) => region.id === id);
+	if (!selected?.transitionToNext || selected.transitionToNext.type === 'none')
+		throw new Error('Choose a transition style before placing it on a cue.');
+	const frameTime = Math.round(cue.timeSeconds * fps) / fps;
+	const moved = moveCut(regions, id, 'end', frameTime, fps);
+	return moved.map((region) =>
+		region.id === id
+			? { ...region, transitionToNext: { ...region.transitionToNext!, align } }
+			: region
+	);
+}
+
 export interface PreviewVisualLayer {
 	region: DjMixVisualRegion;
 	timeOrigin: number;

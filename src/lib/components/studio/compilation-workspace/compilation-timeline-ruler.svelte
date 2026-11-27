@@ -45,6 +45,7 @@
 
 <style>
 	.timeline-ruler {
+		margin-left: var(--compilation-track-header-width, 170px);
 		height: 26px;
 		background: var(--color-surface-card);
 		border-bottom: 1px solid var(--color-surface-overlay);

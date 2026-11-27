@@ -14,6 +14,7 @@
 		type DjMixProduction
 	} from '$lib/dj-mix/production';
 	import type { DjMixMediaAsset } from './dj-mix-editor';
+	import ProductionClipTiming from './ProductionClipTiming.svelte';
 	import { compileDjMixProductionContext } from '$lib/dj-mix/production-context';
 	import DjMixTransitionReview from './DjMixTransitionReview.svelte';
 	interface Props {
@@ -34,6 +35,7 @@
 	let noteSearch = $state('');
 	let notesLimit = $state(20);
 	let assetId = $state('');
+	let pictureLayerId = $state('');
 	let audioPath = $state('');
 	let audioImportBusy = $state(false);
 	let text = $state('');
@@ -150,6 +152,17 @@
 	function addVisual() {
 		const asset = assets.find((item) => item.id === assetId);
 		if (!asset) return;
+		const destination =
+			production.videoLayers.find((item) => item.id === pictureLayerId) ??
+			(pictureLayerId === 'new' ? undefined : production.videoLayers.at(-1));
+		if ((destination?.clips.length ?? 0) >= 128) {
+			error = 'This picture layer is full. Choose another layer or create a new one.';
+			return;
+		}
+		if (!destination && production.videoLayers.length >= 8) {
+			error = 'The project already has eight picture layers. Choose an existing layer.';
+			return;
+		}
 		update((value) => {
 			const clip = productionVideoClipSchema.parse({
 				kind: asset.kind,
@@ -173,12 +186,14 @@
 				fadeInSeconds: 0,
 				fadeOutSeconds: 0
 			});
-			const layer = value.videoLayers.at(-1);
+			const layer =
+				value.videoLayers.find((item) => item.id === pictureLayerId) ??
+				(pictureLayerId === 'new' ? undefined : value.videoLayers.at(-1));
 			if (layer) layer.clips.push(clip);
 			else
 				value.videoLayers.push({
 					id: id('video'),
-					name: 'Picture layer 1',
+					name: `Picture layer ${value.videoLayers.length + 1}`,
 					enabled: true,
 					clips: [clip]
 				});
@@ -734,7 +749,26 @@
 					>{#each assets as asset (asset.id)}<option value={asset.id}>{asset.label}</option
 						>{/each}</select
 				></label
-			><button onclick={addVisual} disabled={!assetId}>Add picture at playhead</button>
+			>
+			<label
+				>Add to picture layer<select bind:value={pictureLayerId}
+					><option value="">Top picture layer</option
+					>{#each production.videoLayers as layer (layer.id)}<option value={layer.id}
+							>{layer.name}</option
+						>{/each}<option value="new" disabled={production.videoLayers.length >= 8}
+						>New picture layer</option
+					></select
+				></label
+			>
+			<button
+				onclick={addVisual}
+				disabled={!assetId || (pictureLayerId === 'new' && production.videoLayers.length >= 8)}
+				>Add picture at playhead</button
+			>
+			<p class="hint">
+				Later layers appear above earlier layers. Move clips between layers without changing their
+				timing.
+			</p>
 			{#each production.videoLayers as layer, li (layer.id)}<article class="item">
 					<div class="item-heading">
 						<label class="check"
@@ -743,62 +777,94 @@
 								checked={layer.enabled}
 								onchange={(event) =>
 									update((value) => (value.videoLayers[li].enabled = event.currentTarget.checked))}
-							/>{layer.name}</label
-						><button
+							/>Visible</label
+						>
+						<span class="badge">Picture layer {li + 1} · {layer.clips.length} clips</span>
+					</div>
+					<label
+						>Layer name<input
+							value={layer.name}
+							maxlength="200"
+							onchange={(event) =>
+								update((value) => (value.videoLayers[li].name = event.currentTarget.value))}
+						/></label
+					>
+					<div class="layer-actions" aria-label="Picture layer order">
+						<button
+							disabled={li === 0}
 							onclick={() =>
 								update((value) => {
-									const at = value.videoLayers.findIndex((item) => item.id === layer.id);
-									if (at < value.videoLayers.length - 1)
-										[value.videoLayers[at], value.videoLayers[at + 1]] = [
-											value.videoLayers[at + 1],
-											value.videoLayers[at]
-										];
-								})}
-							disabled={li === production.videoLayers.length - 1}>Move up</button
+									[value.videoLayers[li - 1], value.videoLayers[li]] = [
+										value.videoLayers[li],
+										value.videoLayers[li - 1]
+									];
+								})}>Send backward</button
+						>
+						<button
+							disabled={li === production.videoLayers.length - 1}
+							onclick={() =>
+								update((value) => {
+									[value.videoLayers[li], value.videoLayers[li + 1]] = [
+										value.videoLayers[li + 1],
+										value.videoLayers[li]
+									];
+								})}>Bring forward</button
 						>
 					</div>
-					{#each layer.clips as clip, ci (clip.id)}<details>
-							<summary>{clip.kind} · {time(clip.startSeconds)}–{time(clip.endSeconds)}</summary>
-							<div class="pair">
+					{#each [...layer.clips].sort((a, b) => a.startSeconds - b.startSeconds) as clip (clip.id)}
+						{@const ci = layer.clips.findIndex((item) => item.id === clip.id)}
+						<details class="clip-item">
+							<summary
+								><strong
+									>{assets.find((asset) => asset.sha256 === clip.sha256)?.label ??
+										clip.filePath.split(/[\\/]/).at(-1) ??
+										clip.kind}</strong
+								><span class="note-excerpt"
+									>{clip.kind} · {time(clip.startSeconds)}–{time(clip.endSeconds)} · {clip.clock}</span
+								></summary
+							>
+							<h3>Timing &amp; source</h3>
+							<ProductionClipTiming
+								{clip}
+								fps={draft.output.fps}
+								{recordingDuration}
+								prerollSeconds={production.program.prerollSeconds}
+								programDuration={productionDuration(production, recordingDuration)}
+								{timeSeconds}
+								{onSeek}
+								onChange={(next) => update((value) => (value.videoLayers[li].clips[ci] = next))}
+							/>
+							<label
+								>Picture layer<select
+									value={layer.id}
+									onchange={(event) => {
+										const destinationId = event.currentTarget.value;
+										update((value) => {
+											const source = value.videoLayers.find((item) => item.id === layer.id);
+											const destination = value.videoLayers.find(
+												(item) => item.id === destinationId
+											);
+											if (
+												!source ||
+												!destination ||
+												source === destination ||
+												destination.clips.length >= 128
+											)
+												return;
+											const at = source.clips.findIndex((item) => item.id === clip.id);
+											if (at >= 0) destination.clips.push(...source.clips.splice(at, 1));
+										});
+									}}
+									>{#each production.videoLayers as destination (destination.id)}<option
+											value={destination.id}
+											disabled={destination.id !== layer.id && destination.clips.length >= 128}
+											>{destination.name}</option
+										>{/each}</select
+								></label
+							>
+							<details>
+								<summary>Appearance &amp; framing</summary>
 								<label
-									>Start<input
-										type="number"
-										min="0"
-										step=".1"
-										value={clip.startSeconds}
-										onchange={(event) =>
-											update(
-												(value) => (value.videoLayers[li].clips[ci].startSeconds = number(event))
-											)}
-									/></label
-								><label
-									>End<input
-										type="number"
-										min="0"
-										step=".1"
-										value={clip.endSeconds}
-										onchange={(event) =>
-											update(
-												(value) => (value.videoLayers[li].clips[ci].endSeconds = number(event))
-											)}
-									/></label
-								>
-							</div>
-							<div class="pair">
-								<label
-									>Clock<select
-										value={clip.clock}
-										onchange={(event) =>
-											update(
-												(value) =>
-													(value.videoLayers[li].clips[ci].clock = event.currentTarget.value as
-														'program' | 'recording')
-											)}
-										><option value="recording">Recording</option><option value="program"
-											>Program</option
-										></select
-									></label
-								><label
 									>Fit<select
 										value={clip.fit}
 										onchange={(event) =>
@@ -807,26 +873,28 @@
 													(value.videoLayers[li].clips[ci].fit = event.currentTarget.value as
 														'cover' | 'contain')
 											)}
-										><option value="contain">Contain</option><option value="cover">Cover</option
+										><option value="contain">Contain · preserve whole picture</option><option
+											value="cover">Cover · fill the frame</option
 										></select
 									></label
 								>
-							</div>
-							<div class="pair">
-								{#each ['x', 'y', 'width', 'height', 'opacity', 'fadeInSeconds', 'fadeOutSeconds'] as key (key)}<label
-										>{fieldLabel(key)}<input
-											type="number"
-											step=".01"
-											value={clip[key as 'x']}
-											onchange={(event) =>
-												update((value) => {
-													const item = value.videoLayers[li].clips[ci];
-													const k = key as 'x';
-													item[k] = number(event);
-												})}
-										/></label
-									>{/each}
-							</div>
+								<div class="pair">
+									{#each [{ key: 'x', min: -2, max: 3 }, { key: 'y', min: -2, max: 3 }, { key: 'width', min: 0.01, max: 2 }, { key: 'height', min: 0.01, max: 2 }, { key: 'opacity', min: 0, max: 1 }] as field (field.key)}<label
+											>{fieldLabel(field.key)}<input
+												type="number"
+												min={field.min}
+												max={field.max}
+												step=".01"
+												value={clip[field.key as 'x']}
+												onchange={(event) =>
+													update(
+														(value) =>
+															(value.videoLayers[li].clips[ci][field.key as 'x'] = number(event))
+													)}
+											/></label
+										>{/each}
+								</div>
+							</details>
 							{#if clip.kind === 'video'}<label class="check"
 									><input
 										type="checkbox"
@@ -836,8 +904,12 @@
 												(value) =>
 													(value.videoLayers[li].clips[ci].loop = event.currentTarget.checked)
 											)}
-									/>Loop this clip explicitly</label
+									/>Loop source explicitly</label
 								>{/if}
+							{#if clip.keyframes.length}<p class="hint">
+									{clip.keyframes.length} position keyframes retained. Moving is supported; trimming a
+									clip with position keyframes is currently unavailable.
+								</p>{/if}
 							<button
 								class="remove"
 								onclick={() =>
@@ -846,9 +918,12 @@
 											(value.videoLayers[li].clips = value.videoLayers[li].clips.filter(
 												(item) => item.id !== clip.id
 											))
-									)}>Remove picture</button
+									)}>Remove picture clip</button
 							>
-						</details>{/each}
+						</details>
+					{:else}<p class="hint">
+							No clips on this layer. Choose it above to add a picture.
+						</p>{/each}
 				</article>{/each}
 			{#each production.audioLayers as layer, li (layer.id)}<article class="item">
 					<label class="check"
@@ -859,22 +934,19 @@
 								update((value) => (value.audioLayers[li].enabled = event.currentTarget.checked))}
 						/>{layer.name}</label
 					>{#each layer.clips as clip, ci (clip.id)}<details>
-							<summary>Audio · {time(clip.startSeconds)}–{time(clip.endSeconds)}</summary><label
-								>Audio clock<select
-									value={clip.clock}
-									onchange={(event) =>
-										update(
-											(value) =>
-												(value.audioLayers[li].clips[ci].clock = event.currentTarget.value as
-													'recording' | 'program')
-										)}
-									><option value="recording">Recording time</option><option value="program"
-										>Program time</option
-									></select
-								></label
-							>
+							<summary>Audio · {time(clip.startSeconds)}–{time(clip.endSeconds)}</summary>
+							<ProductionClipTiming
+								{clip}
+								fps={draft.output.fps}
+								{recordingDuration}
+								prerollSeconds={production.program.prerollSeconds}
+								programDuration={productionDuration(production, recordingDuration)}
+								{timeSeconds}
+								{onSeek}
+								onChange={(next) => update((value) => (value.audioLayers[li].clips[ci] = next))}
+							/>
 							<div class="pair">
-								{#each ['startSeconds', 'endSeconds', 'inSeconds', 'gainDb', 'fadeInSeconds', 'fadeOutSeconds', 'duckRecordingDb', 'duckAttackSeconds', 'duckReleaseSeconds'] as key (key)}<label
+								{#each ['gainDb', 'duckRecordingDb', 'duckAttackSeconds', 'duckReleaseSeconds'] as key (key)}<label
 										>{fieldLabel(key)}<input
 											type="number"
 											step=".1"
@@ -1056,6 +1128,19 @@
 </section>
 
 <style>
+	.layer-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.35rem;
+	}
+	.clip-item {
+		border-top: 1px solid var(--color-border-subtle);
+		padding-top: 0.6rem;
+	}
+	h3 {
+		font-size: var(--text-xs);
+		margin: 0.8rem 0 0.4rem;
+	}
 	.context-json {
 		max-height: 20rem;
 		overflow: auto;

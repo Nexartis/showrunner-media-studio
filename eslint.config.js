@@ -8,6 +8,7 @@ export default tseslint.config(
 	{
 		ignores: [
 			'.svelte-kit/**',
+			'.media-studio/**',
 			'build/**',
 			// Generated, not authored: the desktop runtime tree is assembled by
 			// scripts/desktop-runtime.mjs and staged into the .app.
@@ -27,7 +28,10 @@ export default tseslint.config(
 	...svelte.configs.recommended,
 	prettier,
 	{
-		languageOptions: { globals: { ...globals.browser, ...globals.node, ...globals.worker } },
+		languageOptions: {
+			globals: { ...globals.browser, ...globals.node, ...globals.worker },
+			parserOptions: { tsconfigRootDir: import.meta.dirname }
+		},
 		rules: { '@typescript-eslint/no-explicit-any': 'off' }
 	},
 	{

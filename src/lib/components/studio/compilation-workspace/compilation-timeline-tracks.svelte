@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
+	import { compilationTimeline } from '$lib/compilation/timeline';
 
 	type ActiveLayer = 'V4' | 'V3' | 'V2' | 'V1' | 'A2';
 
@@ -38,6 +39,7 @@
 		onMoveClip,
 		onCycleTransition
 	}: Props = $props();
+	const timeline = $derived(compilationTimeline(clips));
 </script>
 
 <div class="timeline-tracks">
@@ -66,13 +68,15 @@
 				>{loadedDraft ? 'Credit review candidates' : 'Zero-Chrome Titles'}</span
 			>
 		</div>
-		<div class="track-lane">
-			{#each clips as clip (clip.id)}
+		<div class="track-lane sequence-lane">
+			{#each timeline.segments as { clip, start, cut } (clip.id)}
 				<button
 					type="button"
-					class="track-block title-block"
+					class="track-block title-block timeline-clip"
 					class:selected={selectedClipId === clip.id}
-					style="width: {totalDuration > 0 ? (clip.durationSeconds / totalDuration) * 100 : 0}%;"
+					style="left: {totalDuration > 0
+						? (start / totalDuration) * 100
+						: 0}%; width: {totalDuration > 0 ? ((cut - start) / totalDuration) * 100 : 0}%;"
 					onclick={() => {
 						selectedClipId = clip.id;
 						onSelectLayer('V3');
@@ -89,15 +93,17 @@
 	<div class="track-row video-master-track">
 		<div class="track-header">
 			<span class="track-label">V1</span>
-			<span class="track-name">Video Cuts (Reorder & Trims)</span>
+			<span class="track-name">Video sequence · reorder</span>
 		</div>
-		<div class="track-lane">
-			{#each clips as clip, i (clip.id)}
+		<div class="track-lane sequence-lane">
+			{#each timeline.segments as { clip, index: i, start, cut } (clip.id)}
 				<div
-					class="track-block video-block"
+					class="track-block video-block timeline-clip"
 					class:selected={selectedClipId === clip.id}
-					style="width: {totalDuration > 0
-						? (clip.durationSeconds / totalDuration) * 100
+					style="left: {totalDuration > 0
+						? (start / totalDuration) * 100
+						: 0}%; width: {totalDuration > 0
+						? ((cut - start) / totalDuration) * 100
 						: 0}%; background-color: {clip.color};"
 				>
 					<button type="button" class="video-block-inner" onclick={() => onJumpToClip(i)}>
@@ -144,6 +150,7 @@
 					<button
 						type="button"
 						class="transition-indicator"
+						style="left: {totalDuration > 0 ? (cut / totalDuration) * 100 : 0}%;"
 						aria-label={`Change transition after ${clip.title}: ${clip.transitionToNext.type}`}
 						title="Click to cycle transition: {clip.transitionToNext.type} ({clip.transitionToNext
 							.durationSeconds}s)"
@@ -224,7 +231,7 @@
 	}
 
 	.track-header {
-		width: 170px;
+		width: var(--compilation-track-header-width, 170px);
 		background: var(--color-surface-card);
 		border-right: 1px solid var(--color-surface-overlay);
 		display: flex;
@@ -259,6 +266,16 @@
 		align-items: center;
 		padding: 4px;
 		overflow: hidden;
+	}
+
+	.sequence-lane {
+		padding-inline: 0;
+	}
+
+	.track-block.timeline-clip {
+		position: absolute;
+		top: 4px;
+		height: calc(100% - 8px);
 	}
 
 	.track-block {
@@ -361,6 +378,8 @@
 	}
 
 	.transition-indicator {
+		position: absolute;
+		transform: translateX(-50%);
 		background: var(--color-surface-raised);
 		border: 1px solid var(--color-border-strong);
 		color: var(--color-text-secondary);
@@ -370,7 +389,7 @@
 		border-radius: 4px;
 		cursor: pointer;
 		white-space: nowrap;
-		margin: 0 2px;
+		margin: 0;
 		z-index: 5;
 		transition:
 			transform 0.15s,
@@ -378,7 +397,7 @@
 	}
 
 	.transition-indicator:hover {
-		transform: scale(1.1);
+		transform: translateX(-50%) scale(1.1);
 		background: var(--color-brand-primary);
 	}
 

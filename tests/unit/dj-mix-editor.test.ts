@@ -4,6 +4,7 @@ import {
 	assignMedia,
 	mediaOffsetAt,
 	moveCut,
+	transitionOnConfirmedCue,
 	moveVisual,
 	removeVisual,
 	splitVisual,
@@ -156,6 +157,55 @@ describe('aligned fade preview source clocks', () => {
 		expect(splitVisual([region('a', 0, 1)], 'a', 1 / 30, 'b', 30)[0].endSeconds).toBeCloseTo(
 			1 / 30
 		);
+	});
+});
+
+describe('reviewed cue transitions', () => {
+	it('quantizes one shared cut and preserves the selected style and unrelated regions', () => {
+		const original = [
+			{ ...region('a', 0, 10), transitionToNext: { type: 'fade' as const, durationSeconds: 1 } },
+			region('b', 10, 20),
+			region('c', 20, 30)
+		];
+		const placed = transitionOnConfirmedCue(
+			original,
+			'a',
+			{ timeSeconds: 10.51, review: 'confirmed' },
+			'end',
+			30
+		);
+		expect(placed[0].endSeconds).toBeCloseTo(10.5);
+		expect(placed[1].startSeconds).toBeCloseTo(10.5);
+		expect(placed[0].transitionToNext).toEqual({ type: 'fade', durationSeconds: 1, align: 'end' });
+		expect(placed[2]).toEqual(original[2]);
+		expect(original[0].endSeconds).toBe(10);
+		const layers = previewVisualLayers(placed, 10, 30);
+		expect(layers.map((layer) => layer.region.id)).toEqual(['a', 'b']);
+		expect(layers[1].opacity).toBeCloseTo(0.5);
+	});
+	it('refuses candidate cues, unsupported endpoints and absent transitions', () => {
+		const original = [
+			{ ...region('a', 0, 10), transitionToNext: { type: 'fade' as const, durationSeconds: 1 } },
+			region('b', 10, 20)
+		];
+		expect(() =>
+			transitionOnConfirmedCue(original, 'a', { timeSeconds: 9, review: 'candidate' }, 'midpoint')
+		).toThrow('Review');
+		expect(() =>
+			transitionOnConfirmedCue(original, 'a', { timeSeconds: 20, review: 'confirmed' }, 'start')
+		).toThrow('frame');
+		expect(() =>
+			transitionOnConfirmedCue(original, 'b', { timeSeconds: 19, review: 'confirmed' }, 'start')
+		).toThrow('style');
+		expect(() =>
+			transitionOnConfirmedCue(
+				original,
+				'a',
+				{ timeSeconds: Infinity, review: 'confirmed' },
+				'start'
+			)
+		).toThrow('valid');
+		expect(original[0].endSeconds).toBe(10);
 	});
 });
 

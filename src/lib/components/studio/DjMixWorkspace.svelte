@@ -22,6 +22,7 @@
 		mediaOffsetAt,
 		mediaStreamUrl,
 		moveCut,
+		transitionOnConfirmedCue,
 		moveVisual,
 		normalizeCuts,
 		removeVisual,
@@ -52,6 +53,8 @@
 	import type { SavedDjMixStoryCompilation } from '$lib/server/dj-mix-story';
 	import TimelineRuler from './TimelineRuler.svelte';
 	import DjMixAudioDetail from './DjMixAudioDetail.svelte';
+	import DjMixAudioTimeline from './DjMixAudioTimeline.svelte';
+	import DjMixTimingReview from './DjMixTimingReview.svelte';
 	import {
 		musicalTimingSchema,
 		musicalGridPoints,
@@ -166,6 +169,7 @@
 	let continuityBusy = $state(false);
 	let snapMode = $state<'beat' | 'bar' | 'phrase' | 'cue'>('beat');
 	let snapEdge = $state<'start' | 'end'>('end');
+	let transitionCueId = $state('');
 	let undoStack = $state<string[]>([]);
 	let redoStack = $state<string[]>([]);
 	let recovery = $state<Recovery | null>(null);
@@ -470,6 +474,12 @@
 				)
 			: null
 	);
+	const confirmedTransitionCues = $derived(
+		draft?.musicalTiming?.markers.filter((cue) => cue.review === 'confirmed') ?? []
+	);
+	const selectedTransitionCue = $derived(
+		confirmedTransitionCues.find((cue) => cue.id === transitionCueId) ?? null
+	);
 	const selectedTransitionTiming = $derived(
 		selectedRegion?.transitionToNext
 			? transitionTiming(
@@ -550,11 +560,11 @@
 	function fileLabel(path?: string): string {
 		return path?.split(/[\\/]/).at(-1) ?? 'Color background';
 	}
+	function mediaName(filePath?: string): string {
+		return assets.find((asset) => asset.filePath === filePath)?.label ?? fileLabel(filePath);
+	}
 	function regionLabel(region: DjMixVisualRegion): string {
-		return (
-			assets.find((asset) => asset.filePath === region.filePath)?.label ??
-			(region.filePath ? fileLabel(region.filePath) : 'Color background')
-		);
+		return mediaName(region.filePath);
 	}
 	async function request(url: string, init?: Parameters<typeof fetch>[1]): Promise<any> {
 		const response = await fetch(url, init);
@@ -709,6 +719,18 @@
 							)
 						}
 		});
+	}
+	function placeTransitionOnCue(): void {
+		if (!selectedRegion || !selectedTransitionCue) return;
+		updateRegions((value) =>
+			transitionOnConfirmedCue(
+				value,
+				selectedRegionId,
+				selectedTransitionCue,
+				selectedRegion!.transitionToNext?.align ?? 'start',
+				draft?.output.fps ?? 30
+			)
+		);
 	}
 	function timingMap(value: DjMixDraft): MusicalTimingMap {
 		const source = value.audio.sources[0];
@@ -2205,6 +2227,30 @@
 								><option value="end">End on boundary</option></select
 							></label
 						>
+						<label
+							>Place transition on confirmed cue<select bind:value={transitionCueId}>
+								<option value="">Choose a reviewed cue</option>
+								{#each confirmedTransitionCues as cue (cue.id)}
+									<option value={cue.id}
+										>{cue.label || cue.kind} · {cue.timeSeconds.toFixed(3)} s</option
+									>
+								{/each}
+							</select></label
+						>
+						{#if selectedTransitionCue}
+							<p class="hint">
+								Move this shared boundary to frame {Math.round(
+									selectedTransitionCue.timeSeconds * (draft?.output.fps ?? 30)
+								)}. The selected transition alignment lands on that cue.
+							</p>
+						{:else if !confirmedTransitionCues.length}
+							<p class="hint">
+								Review a drop, phrase or song cue in Audio details to place a transition here.
+							</p>
+						{/if}
+						<Button size="sm" onclick={placeTransitionOnCue} disabled={!selectedTransitionCue}
+							>Place transition on cue</Button
+						>
 						<p class="hint">
 							Resolved start {selectedTransitionTiming.startSeconds.toFixed(3)} s · midpoint {selectedTransitionTiming.midpointSeconds.toFixed(
 								3
@@ -2933,6 +2979,40 @@
 								>{formatTime(draftDuration)} recording · analyze audio for measured waveform</span
 							>{/if}
 					</div>
+					{#if draft.production && (draft.production.videoLayers.length || draft.musicalTiming?.markers.length || draft.production.lyrics.length)}
+						{#key record?.projectId}
+							<DjMixTimingReview
+								production={draft.production}
+								timing={draft.musicalTiming}
+								duration={draftDuration}
+								fps={draft.output.fps}
+								time={previewTime}
+								pixelsPerSecond={timelineGeometry.pixelsPerSecond}
+								disabled={busy || importBusy}
+								labelFor={(clip) => mediaName(clip.filePath)}
+								onEdit={(change) =>
+									edit((value) => {
+										if (value.production) change(value.production);
+									})}
+								onSeek={seekPreview}
+							/>
+						{/key}
+					{/if}
+					{#if draft.production?.audioLayers.length}
+						<DjMixAudioTimeline
+							production={draft.production}
+							recordingDuration={draftDuration}
+							fps={draft.output.fps}
+							pixelsPerSecond={timelineGeometry.pixelsPerSecond}
+							timeSeconds={previewTime}
+							disabled={busy || importBusy}
+							onEdit={(change) =>
+								edit((value) => {
+									if (value.production) change(value.production);
+								})}
+							onSeek={seekPreview}
+						/>
+					{/if}
 					<div
 						class="region-strip"
 						class:empty={!regions.length}
@@ -2966,11 +3046,11 @@
 							style:left={`${draftDuration ? (previewTime / draftDuration) * 100 : 0}%`}
 						></div>
 					</div>
-					{#if draft.production?.annotations.length}<div
+					{#if draft.production?.annotations.some((note) => !note.id.startsWith('picture-frame-'))}<div
 							class="annotation-lane"
 							aria-label="Candidate and confirmed review notes"
 						>
-							{#each draft.production.annotations as note (note.id)}<button
+							{#each draft.production.annotations.filter((note) => !note.id.startsWith('picture-frame-')) as note (note.id)}<button
 									class:confirmed={note.review === 'confirmed'}
 									style:left={`${((note.clock === 'program' ? note.startSeconds - draft.production.program.prerollSeconds : note.startSeconds) / draftDuration) * 100}%`}
 									title={`${note.review} ${note.kind}: ${note.text}`}

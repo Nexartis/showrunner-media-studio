@@ -48,6 +48,7 @@
 		type FinalReview
 	} from '$lib/compilation/draft';
 	import { Button } from '$lib/components/ui';
+	import { compilationTimeline } from '$lib/compilation/timeline';
 	import {
 		CONTENT_COLOR_WHITE,
 		CONTENT_COLOR_SLATE,
@@ -527,53 +528,27 @@
 	let selectedMaster = $state<WeeklyMasterItem | null>(null);
 	let masterScreeningOpen = $state(false);
 
-	// Total duration derived with boundary overlaps
-	const totalDuration = $derived.by(() => {
-		if (clips.length === 0) return 0;
-		let duration = 0;
-		for (let i = 0; i < clips.length; i++) {
-			const clip = clips[i];
-			const transition = i < clips.length - 1 ? (clip.transitionToNext?.durationSeconds ?? 0) : 0;
-			duration += clip.durationSeconds - transition;
-		}
-		return Math.max(0, duration);
-	});
+	const timeline = $derived(compilationTimeline(clips));
+	const totalDuration = $derived(timeline.totalDuration);
 
-	// Active clip at currentTime
+	// During an overlap, the outgoing source owns the preview until its end.
 	const activeClip = $derived.by(() => {
-		let timeCursor = 0;
-		for (let i = 0; i < clips.length; i++) {
-			const clip = clips[i];
-			const transition = i < clips.length - 1 ? (clip.transitionToNext?.durationSeconds ?? 0) : 0;
-			const clipStart = timeCursor;
-			const clipEnd = clipStart + clip.durationSeconds;
-			if (currentTime >= clipStart && currentTime <= clipEnd) {
-				const inTransition = i < clips.length - 1 && currentTime >= clipEnd - transition;
-				return {
-					clip,
-					index: i,
-					clipStart,
-					clipEnd,
-					clipProgress: Math.max(0, Math.min(1, (currentTime - clipStart) / clip.durationSeconds)),
-					inTransition,
-					transition: clip.transitionToNext,
-					nextClip: inTransition ? clips[i + 1] : null
-				};
-			}
-			timeCursor += clip.durationSeconds - transition;
-		}
-		return clips.length > 0
-			? {
-					clip: clips[clips.length - 1],
-					index: clips.length - 1,
-					clipStart: timeCursor,
-					clipEnd: timeCursor + clips[clips.length - 1].durationSeconds,
-					clipProgress: 1,
-					inTransition: false,
-					transition: undefined,
-					nextClip: null
-				}
-			: null;
+		const segment =
+			timeline.segments.find((item) => currentTime >= item.start && currentTime < item.end) ??
+			timeline.segments.at(-1);
+		if (!segment) return null;
+		const { clip, index, start: clipStart, end: clipEnd, overlap } = segment;
+		const inTransition = overlap > 0 && currentTime >= clipEnd - overlap && currentTime < clipEnd;
+		return {
+			clip,
+			index,
+			clipStart,
+			clipEnd,
+			clipProgress: Math.max(0, Math.min(1, (currentTime - clipStart) / clip.durationSeconds)),
+			inTransition,
+			transition: clip.transitionToNext,
+			nextClip: inTransition ? clips[index + 1] : null
+		};
 	});
 
 	const selectedClip = $derived(clips.find((c) => c.id === selectedClipId) ?? clips[0]);
@@ -739,12 +714,10 @@
 	}
 
 	function jumpToClip(idx: number): void {
-		selectedClipId = clips[idx].id;
-		let t = 0;
-		for (let j = 0; j < idx; j++) {
-			t += clips[j].durationSeconds - (clips[j].transitionToNext?.durationSeconds ?? 0);
-		}
-		currentTime = t;
+		const segment = timeline.segments[idx];
+		if (!segment) return;
+		selectedClipId = segment.clip.id;
+		currentTime = segment.start;
 		showToast(`Jumped to Segment ${idx + 1}: "${clips[idx].title}"`);
 	}
 
@@ -1962,6 +1935,7 @@
 
 	/* Timeline Section */
 	.timeline-section {
+		--compilation-track-header-width: 170px;
 		height: 260px;
 		flex-shrink: 0;
 		background: var(--color-surface-inset);

@@ -116,6 +116,46 @@ test('preview, inspector and Director stay inside their rows above the timeline'
 	expect(bounds.command.right).toBeLessThanOrEqual(bounds.director.right);
 });
 
+test('timeline ruler and clip boundaries share the programme clock', async ({ page }) => {
+	await page.goto('/?station=compilation&demo=1');
+	const ruler = page.getByRole('slider', { name: 'Timeline scrubber' });
+	await expect(page.locator('.video-block')).toHaveCount(5);
+	const geometry = await page.locator('.timeline-section').evaluate((section) => {
+		const ruler = section.querySelector('.timeline-ruler')!.getBoundingClientRect();
+		const videos = Array.from(section.querySelectorAll('.video-block'));
+		const titles = Array.from(section.querySelectorAll('.title-block'));
+		const transitions = Array.from(section.querySelectorAll('.transition-indicator'));
+		return {
+			ruler: { left: ruler.left, width: ruler.width },
+			clips: videos.map((video, index) => {
+				const rect = video.getBoundingClientRect();
+				return {
+					left: rect.left,
+					right: rect.right,
+					titleLeft: titles[index].getBoundingClientRect().left,
+					duration: Number(video.querySelector('.block-dur')!.textContent!.replace('s', '')),
+					overlap: Number(
+						transitions[index]?.getAttribute('title')?.match(/\(([\d.]+)s\)/)?.[1] ?? 0
+					)
+				};
+			})
+		};
+	});
+	const total = geometry.clips.reduce((sum, clip) => sum + clip.duration - clip.overlap, 0);
+	let cursor = 0;
+	for (const clip of geometry.clips) {
+		const expectedLeft = geometry.ruler.left + (cursor / total) * geometry.ruler.width;
+		expect(Math.abs(clip.left - expectedLeft)).toBeLessThan(1);
+		expect(Math.abs(clip.titleLeft - expectedLeft)).toBeLessThan(1);
+		cursor += clip.duration - clip.overlap;
+	}
+	expect(
+		Math.abs(geometry.clips.at(-1)!.right - geometry.ruler.left - geometry.ruler.width)
+	).toBeLessThan(1);
+	await ruler.click({ position: { x: 1, y: 10 } });
+	expect(Number(await ruler.getAttribute('aria-valuenow'))).toBeLessThan(1);
+});
+
 test('saved weekly draft opens full-length sources and export intent remains non-mutating', async ({
 	page,
 	request

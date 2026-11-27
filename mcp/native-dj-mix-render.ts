@@ -21,7 +21,11 @@ import type { DjMixRenderPlan } from '../src/lib/dj-mix/render-plan.ts';
 import { transitionTiming } from '../src/lib/dj-mix/transition-timing.ts';
 import { renderDjMixEncodedAssembly } from './dj-mix-encoded-assembly.ts';
 import { audioEncoderArgs, buildAudioBus } from './filter-graph.ts';
-import { djMixProductionSchema, productionIssues } from '../src/lib/dj-mix/production.ts';
+import {
+	djMixProductionSchema,
+	productionIssues,
+	productionProgramSeconds
+} from '../src/lib/dj-mix/production.ts';
 import {
 	productionAudioGraph,
 	productionVideoGraph,
@@ -281,6 +285,47 @@ function renderedDuration(plan: DjMixRenderPlan, durationLimitSeconds?: number):
 	return Math.min(plan.durationSeconds, durationLimitSeconds);
 }
 
+/** Keep sources that can contribute before a bounded proof ends, including incoming overlaps. */
+export function proofVisualWindow(
+	plan: DjMixRenderPlan,
+	duration: number,
+	production = plan.production
+) {
+	if (duration >= plan.durationSeconds)
+		return {
+			regions: plan.video.visualRegions,
+			clips:
+				production?.videoLayers.filter((layer) => layer.enabled).flatMap((layer) => layer.clips) ??
+				[]
+		};
+	const recordingEnd = duration - (production?.program.prerollSeconds ?? 0);
+	return {
+		regions: plan.video.visualRegions.filter((region, index) => {
+			// A preroll proof still needs the first recording region to construct the padded base.
+			if (index === 0) return true;
+			const previous = plan.video.visualRegions[index - 1].transitionToNext;
+			const firstVisible =
+				previous && previous.type !== 'none'
+					? transitionTiming(
+							region.startSeconds,
+							previous.durationSeconds,
+							previous.align,
+							plan.video.fps
+						).startSeconds
+					: region.startSeconds;
+			return firstVisible < recordingEnd;
+		}),
+		clips:
+			production?.videoLayers
+				.filter((layer) => layer.enabled)
+				.flatMap((layer) =>
+					layer.clips.filter(
+						(clip) => productionProgramSeconds(production, clip.startSeconds, clip.clock) < duration
+					)
+				) ?? []
+	};
+}
+
 function parseArtifactEvidence(raw: string): PersistedArtifactEvidence {
 	let parsed: unknown;
 	try {
@@ -509,9 +554,9 @@ export async function renderNativeDjMix(
 	const stationBugPath = plan.video.stationBug
 		? safeSourcePath(plan.video.stationBug.filePath, sourceRoots, 'DJ mix station bug')
 		: null;
-	const stationBugInputIndex = stationBugPath === null ? null : inputCursor++;
+	let stationBugInputIndex = stationBugPath === null ? null : inputCursor++;
 	const needsColorBase = plan.video.visualRegions.length === 0;
-	const colorInputIndex = needsColorBase ? inputCursor++ : -1;
+	let colorInputIndex = needsColorBase ? inputCursor++ : -1;
 	const productionVideoInputs = (
 		production?.videoLayers.filter((layer) => layer.enabled).flatMap((layer) => layer.clips) ?? []
 	).map((clip) => ({
@@ -641,7 +686,30 @@ export async function renderNativeDjMix(
 			'dj_mix_render_ffmpeg_failed',
 			'FFmpeg capability/version probe failed'
 		);
-	const hasHardCuts = visualInputs.slice(0, -1).some(({ region }) => {
+	// Custody, probe and provenance checks above still cover the complete submitted plan.
+	// The output clock and all soundtrack/ducking inputs stay unchanged for bounded proofs.
+	if (duration < plan.durationSeconds) {
+		const window = proofVisualWindow(plan, duration, production);
+		const regionIds = new Set(window.regions.map((region) => region.id));
+		const clipIds = new Set(window.clips.map((clip) => clip.id));
+		visualInputs.splice(
+			0,
+			visualInputs.length,
+			...visualInputs.filter(({ region }) => regionIds.has(region.id))
+		);
+		productionVideoInputs.splice(
+			0,
+			productionVideoInputs.length,
+			...productionVideoInputs.filter(({ clip }) => clipIds.has(clip.id))
+		);
+		inputCursor = audioInputs.length;
+		for (const item of visualInputs) item.inputIndex = item.path === null ? null : inputCursor++;
+		stationBugInputIndex = stationBugPath === null ? null : inputCursor++;
+		colorInputIndex = needsColorBase ? inputCursor++ : -1;
+		for (const input of [...productionVideoInputs, ...productionAudioInputs])
+			input.inputIndex = inputCursor++;
+	}
+	const hasHardCuts = plan.video.visualRegions.slice(0, -1).some((region) => {
 		const transition = region.transitionToNext;
 		return !transition || transition.type === 'none' || transition.durationSeconds === 0;
 	});

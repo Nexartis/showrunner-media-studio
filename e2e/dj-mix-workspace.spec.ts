@@ -712,6 +712,19 @@ test('previews production clocks, layer keyframes and Web Audio gain plus duckin
 				{ id: 'fixture-base', startSeconds: 0, endSeconds: 60, kind: 'color', card: 'none' }
 			]
 		},
+		musicalTiming: {
+			sourceSha256: sha256,
+			segments: [],
+			markers: [
+				{
+					id: 'fixture-drop',
+					kind: 'section',
+					timeSeconds: 8,
+					label: 'Drop · fixture return',
+					review: 'candidate'
+				}
+			]
+		},
 		production: {
 			sourceSha256: sha256,
 			program: { prerollSeconds: 10, postrollSeconds: 5 },
@@ -915,6 +928,31 @@ test('previews production clocks, layer keyframes and Web Audio gain plus duckin
 	});
 	await page.getByRole('button', { name: 'Preview closing', exact: true }).click();
 	await expect(page.getByText('Post-roll / 01:00.0', { exact: true })).toBeVisible();
+
+	const timing = page.getByRole('region', { name: 'Music and picture timing', exact: true });
+	await timing.getByRole('combobox', { name: 'Cue', exact: true }).selectOption('fixture-drop');
+	await expect(page.getByLabel('Program preview position', { exact: true })).toHaveValue('18');
+	await timing.getByRole('combobox', { name: 'Keyframe', exact: true }).selectOption('1');
+	await expect(timing.getByLabel('Program seconds')).toHaveValue('20');
+	await expect(timing.getByRole('button', { name: 'Apply snap' })).toBeDisabled();
+
+	const second = timing.getByRole('button', { name: /Select position keyframe 2 for picture.svg/ });
+	await second.press('ArrowLeft');
+	await expect(timing.getByLabel('Program seconds')).toHaveValue('19.966667');
+	await second.scrollIntoViewIfNeeded();
+	const start = await second.boundingBox();
+	if (!start) throw new Error('The fixture position keyframe was not visible.');
+	await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(start.x + start.width / 2 - 26, start.y + start.height / 2, { steps: 4 });
+	await page.mouse.up();
+	await expect
+		.poll(async () => Number(await timing.getByLabel('Program seconds').inputValue()))
+		.toBeLessThan(19.966667);
+	await page.getByRole('button', { name: 'Undo', exact: true }).click();
+	await expect(timing.getByLabel('Program seconds')).toHaveValue('19.966667');
+	await page.getByRole('button', { name: 'Undo', exact: true }).click();
+	await expect(timing.getByLabel('Program seconds')).toHaveValue('20');
 
 	await page
 		.getByRole('group', { name: 'Inspector panels' })
