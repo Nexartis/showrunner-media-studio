@@ -406,8 +406,12 @@
 	let generationResolution = $state('720p');
 	let renderResult = $state<RenderResult | null>(null);
 	let renderedRevision = $state<number | null>(null);
+	let renderedDraftSha = $state<string | null>(null);
 	let renderedProof = $state(false);
 	let renderError = $state('');
+	let finalizeBusy = $state(false);
+	let finalizeNotice = $state('');
+	let finalizeIsError = $state(false);
 	let showOutput = $state(false);
 	let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -1507,6 +1511,9 @@
 		renderError = '';
 		renderedProof = proof;
 		renderedRevision = source.revision;
+		renderedDraftSha = source.sha256;
+		finalizeNotice = '';
+		finalizeIsError = false;
 		inspectorTab = 'export';
 		say(
 			`${proof ? 'Two-minute proof' : 'Full export'} is rendering from revision ${source.revision}. Keep the local runtime running.`
@@ -1547,6 +1554,93 @@
 			say('Path copied.');
 		} catch {
 			say('Clipboard unavailable. Select the displayed path to copy it.', true);
+		}
+	}
+	function finalizeFileName(extension: string): string {
+		const stem =
+			(draft?.title ?? 'dj-set')
+				.toLowerCase()
+				.replace(/[^a-z0-9]+/g, '-')
+				.replace(/^-+|-+$/g, '') || 'dj-set';
+		return `${stem}-split-sheet.${extension}`;
+	}
+	function downloadText(name: string, text: string, type: string): void {
+		const url = URL.createObjectURL(new Blob([text], { type }));
+		const anchor = document.createElement('a');
+		anchor.href = url;
+		anchor.download = name;
+		anchor.click();
+		URL.revokeObjectURL(url);
+	}
+	async function exportSplitSheet(): Promise<void> {
+		if (!record || finalizeBusy) return;
+		finalizeBusy = true;
+		finalizeIsError = false;
+		try {
+			const data = await request('/api/local/dj-mix/split-sheet', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					projectId: record.projectId,
+					expectedRevision: record.revision
+				})
+			});
+			downloadText(
+				finalizeFileName('json'),
+				JSON.stringify(
+					{ splitSheet: data.splitSheet, registryShares: data.registryShares },
+					null,
+					2
+				) + '\n',
+				'application/json'
+			);
+			downloadText(finalizeFileName('csv'), data.csv, 'text/csv');
+			const declared = data.splitSheet.status === 'declared';
+			finalizeIsError = !declared;
+			finalizeNotice = declared
+				? `Split sheet exported: ${data.splitSheet.entries.length} creators, ${data.registryShares.totalIntegerShares} Registry integer shares.`
+				: 'Exported an UNRESOLVED split sheet. Declare every creator split before delivery.';
+		} catch (error) {
+			finalizeIsError = true;
+			finalizeNotice = error instanceof Error ? error.message : String(error);
+		} finally {
+			finalizeBusy = false;
+		}
+	}
+	async function deliverToShowrunner(): Promise<void> {
+		if (!record || !renderResult || renderedRevision === null || !renderedDraftSha || finalizeBusy)
+			return;
+		finalizeBusy = true;
+		finalizeIsError = false;
+		finalizeNotice = 'Delivering the rendered artifact to Showrunner…';
+		try {
+			const data = await request('/api/local/dj-mix/deliver', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					projectId: record.projectId,
+					expectedRevision: renderedRevision,
+					expectedSha256: renderedDraftSha,
+					artifactPath: renderResult.artifact.outputPath,
+					artifactSha256: renderResult.artifact.sha256
+				})
+			});
+			const receipt = data.delivery?.receipt;
+			const missing =
+				Array.isArray(data.missingEnv) && data.missingEnv.length > 0
+					? ` Provision ${data.missingEnv.join(', ')} for unattended delivery.`
+					: '';
+			if (receipt) {
+				finalizeIsError = receipt.status === 'failed';
+				finalizeNotice = `Showrunner receipt ${receipt.id}: ${receipt.status}.${missing}`;
+			} else {
+				finalizeNotice = `Upload accepted as ticket ${data.delivery.ticket.ticketId}; receipt pending.${missing}`;
+			}
+		} catch (error) {
+			finalizeIsError = true;
+			finalizeNotice = error instanceof Error ? error.message : String(error);
+		} finally {
+			finalizeBusy = false;
 		}
 	}
 	function beforeUnload(event: BeforeUnloadEvent): void {
@@ -2800,11 +2894,26 @@
 								>
 								<p class="hint">SHA-256</p>
 								<code class="path">{renderResult.artifact.sha256}</code
-								>{#each Object.entries(renderResult.sidecars ?? {}) as [name, path] (name)}<p>
+								>								{#each Object.entries(renderResult.sidecars ?? {}) as [name, path] (name)}<p>
 										{name}
 									</p>
 									<code class="path">{path}</code>{/each}
 							</details>
+							<div class="button-grid">
+								<Button
+									size="sm"
+									variant="ghost"
+									onclick={() => void exportSplitSheet()}
+									disabled={finalizeBusy}>Export split sheet (JSON + CSV)</Button
+								><Button size="sm" onclick={() => void deliverToShowrunner()} disabled={finalizeBusy}
+									>Deliver to Showrunner</Button
+								>
+							</div>
+							{#if finalizeNotice}<p
+									class="notice"
+									class:error={finalizeIsError}
+									role={finalizeIsError ? 'alert' : 'status'}>{finalizeNotice}</p
+								>{/if}
 							<p class="hint">
 								Review the complete file and back it up before the full-video upload. Rendering does
 								not publish or schedule a broadcast.

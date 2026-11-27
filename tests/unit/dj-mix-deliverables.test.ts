@@ -57,7 +57,7 @@ describe('immutable atomic delivery publication', () => {
 		const manifest = JSON.parse(
 			readFileSync(join(dir, 'deliverables', 'delivery-manifest.json'), 'utf8')
 		);
-		expect(manifest.schema).toBe('aimvs-dj-mix-delivery-manifest/v1');
+		expect(manifest.schema).toBe('aimvs-dj-mix-delivery-manifest/v2');
 		expect(Object.keys(manifest.files).sort()).toEqual(Object.keys(paths).sort());
 	});
 	it('does not expose a partial package when a file write fails and preserves the rendered video', () => {
@@ -77,7 +77,7 @@ describe('immutable atomic delivery publication', () => {
 		expect(readFileSync(join(dir, 'output.mp4'), 'utf8')).toBe('existing video');
 		expect(
 			Object.keys(writeDjMixDeliverableSidecars(compileDjMixDeliverables(draft()), dir))
-		).toHaveLength(4);
+		).toHaveLength(6);
 	});
 	it('replays a complete legacy set without moving or touching it, and refuses partial legacy sets', () => {
 		const bundle = compileDjMixDeliverables(draft()),
@@ -268,6 +268,8 @@ describe('DJ mix deliverables', () => {
 		const files = writeDjMixDeliverableSidecars(bundle, root);
 		expect(Object.keys(files).sort()).toEqual([
 			'branding.json',
+			'split-sheet-registry.json',
+			'split-sheet.csv',
 			'split-sheet.json',
 			'tracklist.json',
 			'youtube-description.txt'

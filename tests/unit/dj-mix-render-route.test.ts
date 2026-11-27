@@ -118,7 +118,7 @@ it('honors explicit FFmpeg and FFprobe configuration on the local HTTP render la
 		ffprobePath: '/explicit/tools/ffprobe'
 	});
 	const body = await response.json();
-	expect(Object.keys(body.sidecars)).toHaveLength(4);
+	expect(Object.keys(body.sidecars)).toHaveLength(6);
 	expect(readFileSync(body.sidecars['tracklist.json'], 'utf8')).toContain('Route fixture');
 });
 it('retains native default binary resolution when no override is configured', async () => {

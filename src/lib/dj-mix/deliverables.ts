@@ -24,9 +24,29 @@ import {
 } from './split-sheet.ts';
 import { DJ_MIX_SPLIT_SHEET_SCHEMA, djMixDuration, type DjMixDraft } from './contracts.ts';
 import { productionDuration } from './production.ts';
+import {
+	compileRegistrySharesFile,
+	compileSplitSheetCsv,
+	type DjSetsRegistrySharesFile
+} from './split-sheet-export.ts';
 
 export const DJ_MIX_TRACKLIST_SCHEMA = 'aimvs-dj-mix-tracklist/v1';
 export const DJ_MIX_DELIVERABLES_SCHEMA = 'aimvs-dj-mix-deliverables/v1';
+/** The four sidecars every published delivery set carried before split exports. */
+export const LEGACY_DELIVERY_SIDECAR_NAMES = [
+	'split-sheet.json',
+	'branding.json',
+	'tracklist.json',
+	'youtube-description.txt'
+] as const;
+/** The complete current sidecar set (legacy plus CSV and Registry integer shares). */
+export const DELIVERY_SIDECAR_NAMES = [
+	...LEGACY_DELIVERY_SIDECAR_NAMES,
+	'split-sheet.csv',
+	'split-sheet-registry.json'
+] as const;
+export const DELIVERY_MANIFEST_SCHEMA = 'aimvs-dj-mix-delivery-manifest/v2';
+export const LEGACY_DELIVERY_MANIFEST_SCHEMA = 'aimvs-dj-mix-delivery-manifest/v1';
 
 export interface DjMixTracklistFile {
 	schema: typeof DJ_MIX_TRACKLIST_SCHEMA;
@@ -56,6 +76,10 @@ export interface DjMixDeliverableBundle {
 	artist: string;
 	durationSeconds: number;
 	splitSheet: DjMixSplitSheet & { status: 'declared' | 'unresolved' };
+	/** RFC-4180 split sheet with the Registry integer share per creator. */
+	splitSheetCsv: string;
+	/** Registry integer shares; an unresolved sheet carries an explicit refusal. */
+	registryShares: DjSetsRegistrySharesFile;
 	branding: DjMixBrandingPlan;
 	tracklist: DjMixTracklistFile;
 	youtubeDescription: string;
@@ -197,6 +221,8 @@ export function compileDjMixDeliverables(
 		artist: draft.artist,
 		durationSeconds: productionDuration(draft.production, djMixDuration(draft)),
 		splitSheet,
+		splitSheetCsv: compileSplitSheetCsv(splitSheet),
+		registryShares: compileRegistrySharesFile(splitSheet),
 		branding,
 		tracklist: compileTracklist(draft),
 		youtubeDescription: compileDjMixYoutubeDescription(draft, branding, splitSheet)
@@ -221,30 +247,42 @@ export function writeDjMixDeliverableSidecars(
 	outputDir: string
 ): Record<string, string> {
 	const root = resolve(outputDir);
-	const contents: Record<string, string> = {
+	const legacyContents: Record<string, string> = {
 		'split-sheet.json': JSON.stringify(bundle.splitSheet, null, 2) + '\n',
 		'branding.json': JSON.stringify(bundle.branding, null, 2) + '\n',
 		'tracklist.json': JSON.stringify(bundle.tracklist, null, 2) + '\n',
 		'youtube-description.txt': bundle.youtubeDescription
 	};
-	const names = Object.keys(contents);
+	const contents: Record<string, string> = {
+		...legacyContents,
+		'split-sheet.csv': bundle.splitSheetCsv,
+		'split-sheet-registry.json': JSON.stringify(bundle.registryShares, null, 2) + '\n'
+	};
 	const digest = (value: string) => createHash('sha256').update(value).digest('hex');
-	const fileEvidence = Object.fromEntries(
-		names.map((name) => [
-			name,
-			{ sha256: digest(contents[name]), byteLength: Buffer.byteLength(contents[name]) }
-		])
+	const manifestFor = (names: readonly string[], schema: string) => {
+		const fileEvidence = Object.fromEntries(
+			names.map((name) => [
+				name,
+				{ sha256: digest(contents[name]), byteLength: Buffer.byteLength(contents[name]) }
+			])
+		);
+		return (
+			JSON.stringify(
+				{
+					schema,
+					sha256: digest(JSON.stringify(fileEvidence)),
+					files: fileEvidence
+				},
+				null,
+				2
+			) + '\n'
+		);
+	};
+	const legacyManifest = manifestFor(
+		LEGACY_DELIVERY_SIDECAR_NAMES,
+		LEGACY_DELIVERY_MANIFEST_SCHEMA
 	);
-	const manifest =
-		JSON.stringify(
-			{
-				schema: 'aimvs-dj-mix-delivery-manifest/v1',
-				sha256: digest(JSON.stringify(fileEvidence)),
-				files: fileEvidence
-			},
-			null,
-			2
-		) + '\n';
+	const manifest = manifestFor(DELIVERY_SIDECAR_NAMES, DELIVERY_MANIFEST_SCHEMA);
 	const packageDir = join(root, 'deliverables'),
 		manifestName = 'delivery-manifest.json';
 	const conflict = (message: string): never => {
@@ -266,10 +304,15 @@ export function writeDjMixDeliverableSidecars(
 			return false;
 		}
 	}
-	function paths(directory: string) {
+	function paths(directory: string, names: readonly string[]) {
 		return Object.fromEntries(names.map((name) => [name, join(directory, name)]));
 	}
-	function verify(directory: string, packaged: boolean): Record<string, string> {
+	function verify(
+		directory: string,
+		names: readonly string[],
+		expectedManifest: string,
+		packaged: boolean
+	): Record<string, string> {
 		const info = lstatSync(directory);
 		if (!info.isDirectory() || info.isSymbolicLink())
 			conflict('Delivery directory must be a regular directory.');
@@ -282,7 +325,7 @@ export function writeDjMixDeliverableSidecars(
 		if (packaged) {
 			if (
 				!regular(join(directory, manifestName)) ||
-				readFileSync(join(directory, manifestName), 'utf8') !== manifest
+				readFileSync(join(directory, manifestName), 'utf8') !== expectedManifest
 			)
 				conflict('Delivery manifest does not match the requested bundle.');
 			const actual = readdirSync(directory).sort(),
@@ -290,18 +333,44 @@ export function writeDjMixDeliverableSidecars(
 			if (JSON.stringify(actual) !== JSON.stringify(expected))
 				conflict('Delivery package contains unexpected files.');
 		}
-		return paths(directory);
+		return paths(directory, names);
+	}
+	/** A package published before split exports replays at its own version. */
+	function packagedVersion(directory: string): {
+		names: readonly string[];
+		manifest: string;
+	} {
+		const manifestPath = join(directory, manifestName);
+		if (!regular(manifestPath)) return { names: DELIVERY_SIDECAR_NAMES, manifest };
+		try {
+			const schema = (JSON.parse(readFileSync(manifestPath, 'utf8')) as { schema?: unknown })
+				.schema;
+			if (schema === LEGACY_DELIVERY_MANIFEST_SCHEMA)
+				return { names: LEGACY_DELIVERY_SIDECAR_NAMES, manifest: legacyManifest };
+		} catch {
+			// A malformed manifest falls through to the current version, whose
+			// verification then refuses it with the exact mismatch.
+		}
+		return { names: DELIVERY_SIDECAR_NAMES, manifest };
 	}
 	mkdirSync(root, { recursive: true, mode: 0o700 });
 	const rootInfo = lstatSync(root);
 	if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink())
 		conflict('Delivery root must be a regular directory.');
-	const legacy = names.some((name) => present(join(root, name)));
+	const legacy = LEGACY_DELIVERY_SIDECAR_NAMES.some((name) => present(join(root, name)));
 	if (legacy) {
 		if (present(packageDir)) conflict('Both legacy sidecars and a delivery package exist.');
-		return verify(root, false);
+		return verify(root, LEGACY_DELIVERY_SIDECAR_NAMES, legacyManifest, false);
 	}
-	if (present(packageDir)) return verify(packageDir, true);
+	const strayExtended = DELIVERY_SIDECAR_NAMES.filter(
+		(name) => !(LEGACY_DELIVERY_SIDECAR_NAMES as readonly string[]).includes(name)
+	).some((name) => present(join(root, name)));
+	if (strayExtended && !present(packageDir))
+		conflict('Delivery root contains split exports without a published delivery package.');
+	if (present(packageDir)) {
+		const version = packagedVersion(packageDir);
+		return verify(packageDir, version.names, version.manifest, true);
+	}
 	const work = mkdtempSync(join(root, '.deliverables-'));
 	function write(name: string, body: string) {
 		const fd = openSync(join(work, name), 'wx', 0o600);
@@ -313,7 +382,7 @@ export function writeDjMixDeliverableSidecars(
 		}
 	}
 	try {
-		for (const name of names) write(name, contents[name]);
+		for (const name of DELIVERY_SIDECAR_NAMES) write(name, contents[name]);
 		write(manifestName, manifest);
 		try {
 			renameSync(work, packageDir);
@@ -322,7 +391,8 @@ export function writeDjMixDeliverableSidecars(
 			if (code !== 'EEXIST' && code !== 'ENOTEMPTY') throw error;
 			// Another publisher won. It must have published precisely this bundle.
 		}
-		return verify(packageDir, true);
+		const version = packagedVersion(packageDir);
+		return verify(packageDir, version.names, version.manifest, true);
 	} finally {
 		rmSync(work, { recursive: true, force: true });
 	}
