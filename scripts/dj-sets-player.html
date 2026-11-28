@@ -787,7 +787,7 @@
 			}
 
 			function mediaUrlFor(item) {
-				return item ? `/media?path=${encodeURIComponent(item.path || item.id)}` : '';
+				return item ? `/media?path=${encodeURIComponent(item.browserPreview?.path || item.path || item.id)}` : '';
 			}
 
 			function refreshCompilation(previous, playback = {}) {
@@ -1036,7 +1036,7 @@
 				selectedIndex = (index + items.length) % items.length;
 				catalogPage = Math.floor(selectedIndex / PAGE_SIZE);
 				const item = items[selectedIndex];
-				setVideoSrc(`/media?path=${encodeURIComponent(item.path || item.id)}`);
+				setVideoSrc(mediaUrlFor(item));
 				renderCatalogList();
 				renderMeta(item);
 				markSelectedRow();

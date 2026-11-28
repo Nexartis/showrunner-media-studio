@@ -12,7 +12,8 @@ import { randomUUID } from 'node:crypto';
 import { tsImport } from 'tsx/esm/api';
 
 const { auditProgramming, compileProgram } = await tsImport('./dj-sets-program.mts', import.meta.url);
-const { createShowrunnerLibrary, ShowrunnerLibraryError } = await tsImport('./dj-sets-showrunner-library.mts', import.meta.url);
+const { createShowrunnerLibrary, ShowrunnerLibraryError, showrunnerBrowserPreviewPath } =
+	await tsImport('./dj-sets-showrunner-library.mts', import.meta.url);
 import { createReadStream, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { prepareProgrammingInputs, replacementCatalog } from './dj-sets-data-cache.mjs';
@@ -77,9 +78,9 @@ const cloudLibrary = createShowrunnerLibrary({
 				(entry.sha256 === item.sha256 && entry.contentDid === item.contentDid && realFile(entry.path) &&
 					statSync(entry.path).mtimeMs === entry.mtimeMs));
 			if (existing) {
-				if (existing.cloudKey === item.cloudKey && existing.mtimeMs === item.mtimeMs && realFile(existing.path)) return existing;
 				if (existing.id !== item.id) {
-					const linked = { ...existing, cloudKey: item.cloudKey, bytes: statSync(existing.path).size };
+					const linked = { ...existing, cloudKey: item.cloudKey, bytes: statSync(existing.path).size,
+						browserPreview: item.browserPreview };
 					catalog = { ...catalog, items: catalog.items.map((entry) => entry.id === linked.id ? linked : entry) };
 					item = linked;
 				} else {
@@ -157,13 +158,14 @@ function serveFile(req, res, file) {
 }
 
 /** Catalog paths are the ONLY source media the server will stream. */
-let catalogCache = { signature: '', paths: new Map(), shaByPath: new Map() };
+let catalogCache = { signature: '', paths: new Map(), previews: new Map(), shaByPath: new Map() };
 const fileSignature = (info) => [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':');
 function catalogPaths() {
 	const stat = statSync(CATALOG_FILE);
 	if (fileSignature(stat) !== catalogCache.signature) {
 		const catalog = JSON.parse(readFileSync(CATALOG_FILE, 'utf8'));
 		const paths = new Map();
+		const previews = new Map();
 		const shaByPath = new Map();
 		for (const item of Array.isArray(catalog.items) ? catalog.items : []) {
 			const path = typeof item.path === 'string' ? item.path : item.id;
@@ -174,16 +176,26 @@ function catalogPaths() {
 			} catch {
 				// unreadable catalog entries cannot be streamed anyway
 			}
+			const preview = item.browserPreview;
+			const previewPath = preview ? showrunnerBrowserPreviewPath(OUT, item.cloudKey, item.sha256) : null;
+			if (previewPath && preview.path === previewPath) previews.set(previewPath, preview);
 		}
-		catalogCache = { signature: fileSignature(stat), paths, shaByPath };
+		catalogCache = { signature: fileSignature(stat), paths, previews, shaByPath };
 	}
 	return catalogCache;
 }
 
 function isCatalogMedia(requested) {
 	const catalog = catalogPaths();
-	const admitted = catalog.paths.get(resolve(requested));
+	const path = resolve(requested);
+	const preview = catalog.previews.get(path);
 	try {
+		if (preview) {
+			const info = lstatSync(path);
+			return info.isFile() && info.size === preview.bytes && info.mtimeMs === preview.mtimeMs &&
+				info.ctimeMs === preview.ctimeMs;
+		}
+		const admitted = catalog.paths.get(path);
 		return Boolean(admitted && admitted === realpathSync(requested));
 	} catch {
 		return false;

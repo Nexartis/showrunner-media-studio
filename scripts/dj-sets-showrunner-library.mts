@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdir, open, readFile, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { resolveLocalShowrunnerSession } from '../src/lib/server/showrunner-live.ts';
@@ -17,14 +17,37 @@ type Entry = (DesktopBrandedLibraryEntry | PublishedEntry) & { key: string };
 type CachedItem = Omit<Entry, 'durationSeconds' | 'key'> & {
 	id: string; path: string; sha256: string; cloudKey: string; bytes: number; mtimeMs: number; artist: string;
 	width: number; height: number; durationSeconds: number; hasAudio: boolean;
+	browserPreview?: { path: string; bytes: number; mtimeMs: number; ctimeMs: number } | null;
 };
 type Job = {
-	key: string; phase: 'queued' | 'downloading' | 'verifying' | 'complete' | 'failed';
+	key: string; phase: 'queued' | 'downloading' | 'verifying' | 'preparing-preview' | 'complete' | 'failed';
 	received: number; bytes: number | null; item?: CachedItem; error?: string; message?: string;
 };
 
 export class ShowrunnerLibraryError extends Error {
 	constructor(readonly code: string, readonly status: number, message: string) { super(message); }
+}
+
+export function showrunnerBrowserPreviewPath(out: string, key: string, sha256: string) {
+	const hash = /^[a-f0-9]{64}$/u;
+	return hash.test(key) && hash.test(sha256) ? join(out, 'showrunner-cache', `${key}-${sha256}-browser.mp4`) : null;
+}
+
+async function probeVideo(file: string) {
+	const { stdout } = await run('ffprobe', ['-v', 'error', '-show_entries',
+		'format=format_name,duration:stream=codec_type,codec_name,width,height,duration', '-of', 'json', file],
+	{ timeout: 15_000, maxBuffer: 512 * 1024 });
+	const probe = JSON.parse(stdout);
+	const video = probe.streams?.find((stream: { codec_type: string }) => stream.codec_type === 'video');
+	const streamDuration = Number(video?.duration);
+	const duration = Number.isFinite(streamDuration) && streamDuration > 0 ? streamDuration : Number(probe.format?.duration);
+	const formats = String(probe.format?.format_name ?? '').split(',');
+	const extension = formats.includes('mp4') ? '.mp4' : formats.includes('webm') ? '.webm' : '';
+	if (!extension || !video?.width || !video.height || !Number.isFinite(duration) || duration <= 0) {
+		throw new ShowrunnerLibraryError('showrunner_file_invalid', 422, 'The downloaded file has no usable video stream.');
+	}
+	const hasAudio = probe.streams.some((stream: { codec_type: string }) => stream.codec_type === 'audio');
+	return { video, duration, extension, hasAudio };
 }
 
 export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }: {
@@ -170,7 +193,20 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		if (existing) {
 			const file = await stat(existing.path).catch(() => null);
 			if (file?.isFile() && file.size === existing.bytes && file.mtimeMs === existing.mtimeMs &&
-				(!entry.expectedSha256 || entry.expectedSha256 === existing.sha256)) return existing;
+				(!entry.expectedSha256 || entry.expectedSha256 === existing.sha256)) {
+				if (existing.browserPreview === null) return existing;
+				const expected = showrunnerBrowserPreviewPath(out, job.key, existing.sha256);
+				if (expected && existing.browserPreview?.path === expected) {
+					const preview = await lstat(expected).catch(() => null);
+					if (preview?.isFile() && preview.size === existing.browserPreview.bytes &&
+						preview.mtimeMs === existing.browserPreview.mtimeMs &&
+						preview.ctimeMs === existing.browserPreview.ctimeMs) return existing;
+				}
+				job.phase = 'verifying';
+				const probe = await probeVideo(existing.path);
+				const browserPreview = await prepareBrowserPreview(existing.path, existing.sha256, probe, job);
+				return admit({ ...existing, browserPreview });
+			}
 		}
 		await mkdir(root, { recursive: true });
 		const space = await statfs(root);
@@ -214,23 +250,14 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 			if (!job.received || (declared && job.received !== declared)) throw new ShowrunnerLibraryError(
 				'showrunner_file_size_mismatch', 422, 'Showrunner did not transfer the complete file.');
 			job.phase = 'verifying';
-			const { stdout } = await run('ffprobe', ['-v', 'error', '-show_entries',
-				'format=format_name,duration:stream=codec_type,width,height,duration', '-of', 'json', temporary],
-				{ timeout: 15_000, maxBuffer: 512 * 1024 });
-			const probe = JSON.parse(stdout);
-			const video = probe.streams?.find((stream: { codec_type: string }) => stream.codec_type === 'video');
-			const streamDuration = Number(video?.duration);
-			const duration = Number.isFinite(streamDuration) && streamDuration > 0 ? streamDuration : Number(probe.format?.duration);
-			const formats = String(probe.format?.format_name ?? '').split(',');
-			const extension = formats.includes('mp4') ? '.mp4' : formats.includes('webm') ? '.webm' : '';
-			if (!extension || !video?.width || !video.height || !Number.isFinite(duration) || duration <= 0) {
-				throw new ShowrunnerLibraryError('showrunner_file_invalid', 422, 'The downloaded file has no usable video stream.');
-			}
 			const sha256 = digest.digest('hex');
 			if (entry.expectedSha256 && entry.expectedSha256 !== sha256) {
 				throw new ShowrunnerLibraryError('showrunner_file_digest_mismatch', 422,
 					'The downloaded bytes differ from the approved branded file. No cue was added.');
 			}
+			const probe = await probeVideo(temporary);
+			const { video, duration, extension, hasAudio } = probe;
+			const browserPreview = await prepareBrowserPreview(temporary, sha256, probe, job);
 			const path = join(root, entry.key + '-' + sha256 + extension);
 			await rename(temporary, path);
 			const info = await stat(path);
@@ -238,10 +265,42 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 			const item = await admit({ ...metadata, artist: metadata.creatorName, id: path, path, sha256, cloudKey: key,
 				mtimeMs: info.mtimeMs, bytes: info.size,
 				width: video.width, height: video.height, durationSeconds: duration,
-				hasAudio: probe.streams.some((stream: { codec_type: string }) => stream.codec_type === 'audio') });
+				hasAudio, browserPreview });
 			if (item.path !== path) await rm(path, { force: true });
 			return item;
 		} finally { await rm(temporary, { force: true }); }
+	}
+
+	async function prepareBrowserPreview(source: string, sha256: string, probe: Awaited<ReturnType<typeof probeVideo>>, job: Job) {
+		if (probe.video.codec_name !== 'hevc') return null;
+		job.phase = 'preparing-preview';
+		await mkdir(root, { recursive: true });
+		const path = showrunnerBrowserPreviewPath(out, job.key, sha256);
+		if (!path) throw new ShowrunnerLibraryError('showrunner_preview_digest_invalid', 422,
+			'The HEVC video has an invalid source checksum. Download the approved video again.');
+		const temporary = join(root, '.preview-' + randomUUID() + '.mp4');
+		try {
+			const space = await statfs(root);
+			const limit = Math.min(maximumBytes, space.bavail * space.bsize - reserveBytes);
+			if (limit <= 0) throw new ShowrunnerLibraryError(
+				'showrunner_cache_disk_full', 507, 'Free local disk space before preparing this preview.');
+			await run('ffmpeg', ['-nostdin', '-v', 'error', '-i', source, '-map', '0:v:0', '-map', '0:a:0?',
+				'-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'faster', '-crf', '20',
+				'-fps_mode', 'passthrough', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart',
+				'-fs', String(limit), temporary], { timeout: 30 * 60_000, maxBuffer: 512 * 1024 });
+			const preview = await probeVideo(temporary);
+			if (preview.video.codec_name !== 'h264' || preview.hasAudio !== probe.hasAudio ||
+				Math.abs(preview.duration - probe.duration) > 0.075) throw new Error('HEVC preview failed validation');
+			await rename(temporary, path);
+			const info = await stat(path);
+			return { path, bytes: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs };
+		} catch (error) {
+			if (error instanceof ShowrunnerLibraryError && error.status === 507) throw error;
+			throw new ShowrunnerLibraryError('showrunner_preview_unavailable', 422,
+				'The HEVC video was downloaded, but its browser preview could not be prepared.');
+		} finally {
+			await rm(temporary, { force: true });
+		}
 	}
 
 	return {
@@ -250,7 +309,7 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		async start(key: string) {
 			const entry = (await readIndex()).get(key);
 			const prior = jobs.get(key);
-			if (prior && ['queued', 'downloading', 'verifying'].includes(prior.phase)) return prior;
+			if (prior && ['queued', 'downloading', 'verifying', 'preparing-preview'].includes(prior.phase)) return prior;
 			if (!entry) throw new ShowrunnerLibraryError('showrunner_library_item_missing', 404, 'Search Showrunner again before downloading this item.');
 			if (jobs.size >= 100) {
 				for (const [id, job] of jobs) if (job.phase === 'complete' || job.phase === 'failed') jobs.delete(id);

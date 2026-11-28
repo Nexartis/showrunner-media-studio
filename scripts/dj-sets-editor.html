@@ -1696,6 +1696,7 @@
 				if (job.phase === 'complete') return 'Cached locally';
 				if (job.phase === 'queued') return 'Download queued…';
 				if (job.phase === 'verifying') return 'Checking video…';
+				if (job.phase === 'preparing-preview') return 'Preparing preview…';
 				if (job.phase === 'failed') return job.message ?? 'Download failed';
 				return job.bytes ? `Downloading ${Math.floor(job.received * 100 / job.bytes)}%` :
 					`Downloading ${(job.received / 1048576).toFixed(1)} MB`;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtemp, writeFile, rename, symlink, unlink, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rename, symlink, stat, unlink, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -109,6 +109,34 @@ describe('DJ Sets editor isolated HTTP boundary', () => {
 		expect(await head.text()).toBe('');
 		for (const range of ['bytes=-0', 'bytes=-', 'bytes=10-', 'bytes=3-1', 'bytes=0-1,3-4']) {
 			expect((await fetch(url, { headers: { Range: range } })).status).toBe(416);
+		}
+	});
+	it('only serves a registered Showrunner preview while the preview file still matches', async () => {
+		const catalogFile = join(out, 'catalog-v2.json');
+		const original = await readFile(catalogFile);
+		const cache = join(out, 'showrunner-cache');
+		const cloudKey = 'b'.repeat(64);
+		const sha256 = 'a'.repeat(64);
+		const path = join(cache, `${cloudKey}-${sha256}-browser.mp4`);
+		await mkdir(cache, { recursive: true });
+		await writeFile(path, 'original preview');
+		const info = await stat(path);
+		const url = base + '/media?' + new URLSearchParams({ path });
+		const requestPreview = () => fetch(url, { headers: { Range: 'bytes=0-7' } });
+		try {
+			await writeFile(catalogFile, JSON.stringify({ items: [{
+				...catalog.items[0], cloudKey, sha256,
+				browserPreview: { path, bytes: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs }
+			}] }));
+			const first = await requestPreview();
+			expect(first.status).toBe(206);
+			expect(await first.text()).toBe('original');
+			await writeFile(path, 'replaced preview');
+			expect((await requestPreview()).status).toBe(403);
+			await unlink(path);
+			expect((await requestPreview()).status).toBe(403);
+		} finally {
+			await writeFile(catalogFile, original);
 		}
 	});
 	it('invalidates cached JSON after an atomic catalog replacement', async () => {
