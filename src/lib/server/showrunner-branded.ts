@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+import { unflatten } from 'devalue';
+import { readBoundedJsonResponse } from './showrunner-directory';
+
+export class ShowrunnerBrandedError extends Error {
+	constructor(readonly code: string, readonly status: number, message: string) { super(message); }
+}
+
+export interface BrandedLibraryEntry {
+	name: string;
+	title: string;
+	creatorName: string;
+	creatorDid: string;
+	contentDid: string;
+	mediaDid: string;
+	expectedSha256?: string;
+	genre: string;
+	kind: 'clip' | 'bumper';
+	durationSeconds: number | null;
+}
+
+export type DesktopBrandedLibraryEntry = Omit<BrandedLibraryEntry, 'mediaDid'> & { mediaDid?: string };
+
+interface FeedRow {
+	assignment?: { brandedMediaDid?: string; contentDid?: string; status?: string; genre?: string;
+		brandedTitle?: string; brandedCreatorName?: string; brandedFileHash?: string };
+	content?: { did?: string; title?: string; creatorDid?: string; creatorName?: string; genre?: string; durationSeconds?: number };
+	creator?: { did?: string; displayName?: string; name?: string };
+	hls?: { durationSeconds?: number };
+}
+
+const did = /^did:[a-z0-9]+:[^\s]+$/u;
+const clean = (value: unknown) => typeof value === 'string' ? value.trim().slice(0, 2000) : '';
+
+export function brandedMediaKind(genre: string, title: string): BrandedLibraryEntry['kind'] {
+	return /^(bumper|station bumper|interlude)$/iu.test(genre) ||
+		(!genre && /bumper(?:[_. -]*\d+)?(?:\s*\(branded\))?$/iu.test(title)) ? 'bumper' : 'clip';
+}
+
+function brandedEntry(row: FeedRow): DesktopBrandedLibraryEntry | null {
+	const assignment = row?.assignment;
+	const content = row?.content;
+	const title = clean(assignment?.brandedTitle) || clean(content?.title);
+	const contentDid = clean(assignment?.contentDid) || clean(content?.did);
+	const mediaDid = clean(assignment?.brandedMediaDid);
+	if (!title || assignment?.status !== 'branded_approved' || !did.test(contentDid)) return null;
+	const sha256 = clean(assignment.brandedFileHash).toLowerCase();
+	const genre = clean(assignment.genre) || clean(content?.genre);
+	const duration = row.hls?.durationSeconds ?? content?.durationSeconds;
+	return {
+		name: title, title, contentDid, genre,
+		...(did.test(mediaDid) ? { mediaDid } : {}),
+		...(/^[a-f0-9]{64}$/u.test(sha256) ? { expectedSha256: sha256 } : {}),
+		kind: brandedMediaKind(genre, title),
+		creatorName: clean(assignment?.brandedCreatorName) || clean(content?.creatorName) || clean(row.creator?.displayName) || clean(row.creator?.name),
+		creatorDid: clean(content?.creatorDid) || clean(row.creator?.did),
+		durationSeconds: typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : null
+	};
+}
+
+/** Call only after the caller has resolved and authorized the site and credential. */
+export function createShowrunnerBrandedClient({ baseUrl, headers, desktopLibraryPage = false, fetchFn = fetch }: {
+	baseUrl: string;
+	headers: Record<string, string>;
+	desktopLibraryPage?: boolean;
+	fetchFn?: typeof fetch;
+}) {
+	async function request(path: string, query: URLSearchParams, timeout: number) {
+		let response: Response;
+		try {
+			response = await fetchFn(baseUrl + path + '?' + query, {
+				headers, redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(timeout)
+			});
+		} catch {
+			throw new ShowrunnerBrandedError('showrunner_unreachable', 502, 'Showrunner could not be reached.');
+		}
+		if (!response.ok) throw new ShowrunnerBrandedError('showrunner_library_refused', response.status,
+			`Showrunner returned HTTP ${response.status}. Check the connected session and the branded asset’s availability.`);
+		return response;
+	}
+
+	async function listDesktopPage(q: string, offset: number) {
+		const pageSize = 50;
+		const page = Math.floor(offset / pageSize) + 1;
+		const response = await request('/showrunner/branded-library/__data.json',
+			new URLSearchParams({ q, view: 'videos', page: String(page) }), 15_000);
+		const invalid = () => new ShowrunnerBrandedError('showrunner_library_response_invalid', 502,
+			'Showrunner returned an invalid private library page.');
+		let envelope: { type?: string; nodes?: Array<{ type?: string; data?: unknown[] } | null> };
+		try {
+			envelope = await readBoundedJsonResponse(response, 8 * 1024 ** 2, { firstRecord: true }) as typeof envelope;
+		} catch {
+			throw invalid();
+		}
+		if (envelope?.type === 'redirect') throw new ShowrunnerBrandedError('showrunner_auth_required', 401,
+			'Reconnect the desktop Showrunner session to search the private library.');
+		const node = Array.isArray(envelope?.nodes) ? envelope.nodes.at(-1) : null;
+		if (envelope?.type !== 'data' || node?.type !== 'data' || !Array.isArray(node.data)) throw invalid();
+		let payload: { brandedContent?: FeedRow[]; error?: string; total?: number; totalPages?: number };
+		try {
+			payload = unflatten(node.data) as typeof payload;
+		} catch {
+			throw invalid();
+		}
+		if (!Array.isArray(payload?.brandedContent) || payload.error) throw invalid();
+		const items = payload.brandedContent.slice(offset % pageSize).map(brandedEntry)
+			.filter((item): item is DesktopBrandedLibraryEntry => Boolean(item));
+		return { items, total: Number.isSafeInteger(payload.total) ? payload.total! : items.length,
+			nextOffset: Number.isSafeInteger(payload.totalPages) && page < payload.totalPages! ? page * pageSize : null };
+	}
+
+	async function downloadDesktopObject(contentDid: string) {
+		const response = await request('/api/showrunner/branded/presigned-url',
+			new URLSearchParams({ contentDid }), 15_000);
+		const unavailable = () => new ShowrunnerBrandedError('showrunner_branded_object_invalid', 502,
+			'Showrunner did not return a valid authorized branded object.');
+		let objectUrl: URL;
+		try {
+			const file = await readBoundedJsonResponse(response, 16 * 1024) as { success?: boolean; url?: string; source?: string };
+			if (file?.success !== true || file.source !== 'r2' || typeof file.url !== 'string') throw unavailable();
+			objectUrl = new URL(file.url);
+		} catch {
+			throw unavailable();
+		}
+		if (objectUrl.protocol !== 'https:' || objectUrl.username || objectUrl.password || objectUrl.port ||
+			!/^[a-z0-9.-]+\.[a-f0-9]{32}\.r2\.cloudflarestorage\.com$/u.test(objectUrl.hostname) ||
+			!objectUrl.searchParams.get('X-Amz-Signature')) throw unavailable();
+		let object: Response;
+		try {
+			object = await fetchFn(objectUrl, {
+				redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(30 * 60_000)
+			});
+		} catch {
+			throw new ShowrunnerBrandedError('showrunner_branded_object_unreachable', 502,
+				'The authorized branded object could not be reached.');
+		}
+		if (!object.ok) throw new ShowrunnerBrandedError('showrunner_branded_object_refused', object.status,
+			`The authorized branded object returned HTTP ${object.status}.`);
+		return object;
+	}
+
+	return {
+		async list({ q, kind, offset }: { q: string; kind: string; offset: number }) {
+			if (q.length > 300 || !['', 'clip', 'bumper'].includes(kind) || !Number.isSafeInteger(offset) || offset < 0) {
+				throw new ShowrunnerBrandedError('showrunner_library_query_invalid', 400, 'The Showrunner search query is invalid.');
+			}
+			if (desktopLibraryPage) return listDesktopPage(q, offset);
+			const query = new URLSearchParams({ q, offset: String(offset), limit: '50' });
+			if (kind === 'bumper') query.set('genre', 'Bumper');
+			const response = await request('/api/showrunner/branded-library', query, 15_000);
+			let body: { success?: boolean; items?: FeedRow[]; nextOffset?: number; hasMore?: boolean; total?: number };
+			try {
+				body = await readBoundedJsonResponse(response, 8 * 1024 ** 2) as typeof body;
+			} catch {
+				throw new ShowrunnerBrandedError('showrunner_library_response_invalid', 502, 'Showrunner returned an invalid library page.');
+			}
+			if (body?.success !== true || !Array.isArray(body.items)) throw new ShowrunnerBrandedError(
+				'showrunner_library_response_invalid', 502, 'Showrunner returned an invalid library page.');
+			const items = body.items.map(brandedEntry).filter((item): item is BrandedLibraryEntry => Boolean(item?.mediaDid));
+			const nextOffset = body.hasMore && Number.isSafeInteger(body.nextOffset) && body.nextOffset! > offset
+				? body.nextOffset! : null;
+			return { items, nextOffset, total: body.total ?? items.length };
+		},
+		async download(identifier: string, filename?: string) {
+			if (!did.test(identifier) || identifier.length > 2000) throw new ShowrunnerBrandedError(
+				'showrunner_library_key_invalid', 400, 'Choose an exact branded media item.');
+			const params = new URLSearchParams({ mediaDid: identifier, download: '1' });
+			if (filename) params.set('filename', filename.slice(0, 220));
+			const response = desktopLibraryPage ? await downloadDesktopObject(identifier) :
+				await request('/api/showrunner/branded/stream', params, 30 * 60_000);
+			const type = response.headers.get('content-type')?.split(';')[0] ?? '';
+			if (!response.body || !(type.startsWith('video/') || type === 'application/octet-stream')) {
+				await response.body?.cancel();
+				throw new ShowrunnerBrandedError('showrunner_file_invalid', 422, 'Showrunner did not return a video file.');
+			}
+			return response;
+		}
+	};
+}

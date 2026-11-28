@@ -171,6 +171,20 @@ function resolveCookieHeader(showrunnerHost: string): CookieResolution {
 	}
 }
 
+export function resolveLocalShowrunnerSession(baseUrl?: string) {
+	const base = resolveBaseUrl({ baseUrl, mode: 'local' });
+	if (base.state !== 'ok') return { ok: false, code: 'showrunner_unresolved', message: base.message } as const;
+	const cookie = resolveCookieHeader(base.host);
+	if (cookie.state === 'unreadable') {
+		return { ok: false, code: 'showrunner_state_unreadable', message: 'Reconnect the local Showrunner session.' } as const;
+	}
+	if (cookie.state === 'unset') {
+		return { ok: false, code: 'showrunner_auth_required',
+			message: 'Connect a local Showrunner session to browse the cloud library. Cached media stays available locally.' } as const;
+	}
+	return { ok: true, baseUrl: base.baseUrl, cookie: cookie.header } as const;
+}
+
 function preview(
 	code: LiveCommandResult['code'],
 	message: string,

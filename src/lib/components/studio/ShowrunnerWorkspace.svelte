@@ -22,6 +22,7 @@
 	import ShowrunnerKpiStrip from './showrunner-workspace/showrunner-kpi-strip.svelte';
 	import ShowrunnerTabs from './showrunner-workspace/showrunner-tabs.svelte';
 	import ShowrunnerSubmissionsPanel from './showrunner-workspace/showrunner-submissions-panel.svelte';
+	import ShowrunnerBrandedLibrary from './showrunner-workspace/showrunner-branded-library.svelte';
 	import ShowrunnerDownloadsPanel from './showrunner-workspace/showrunner-downloads-panel.svelte';
 	import ShowrunnerIngestPanel from './showrunner-workspace/showrunner-ingest-panel.svelte';
 	import ShowrunnerTeamPanel from './showrunner-workspace/showrunner-team-panel.svelte';
@@ -29,7 +30,7 @@
 	import ShowrunnerPreviewModal from './showrunner-workspace/showrunner-preview-modal.svelte';
 	import ShowrunnerSplitsModal from './showrunner-workspace/showrunner-splits-modal.svelte';
 
-	const SHOWRUNNER_TABS = ['submissions', 'downloads', 'ingest', 'team', 'splitsheets'] as const;
+	const SHOWRUNNER_TABS = ['submissions', 'branded', 'downloads', 'ingest', 'team', 'splitsheets'] as const;
 	type ShowrunnerTab = (typeof SHOWRUNNER_TABS)[number];
 	function isShowrunnerTab(value: string | null): value is ShowrunnerTab {
 		return value !== null && (SHOWRUNNER_TABS as readonly string[]).includes(value);
@@ -570,6 +571,10 @@
 		{/if}
 
 		<!-- 2. DOWNLOAD MANAGER -->
+		{#if activeTab === 'branded'}
+			<ShowrunnerBrandedLibrary />
+		{/if}
+
 		{#if activeTab === 'downloads'}
 			<ShowrunnerDownloadsPanel
 				{downloadQueue}

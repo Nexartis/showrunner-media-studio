@@ -46,7 +46,7 @@ function buildCueSheet(plan, catalog, corrections) {
 			...(correction?.review?.state === 'sent_back' ? ['review'] : [])
 		];
 		if (missing.length) issues.push({
-			code: 'delivery_clip_identity_unresolved', id, title: cue.title, missing,
+			code: 'delivery_clip_identity_unresolved', id, order: order + 1, title: cue.title, missing,
 			message: 'Resolve ' + missing.join(', ') + ' for ' + cue.title + '.'
 		});
 		return {
@@ -67,6 +67,32 @@ export function assessDeliveryPackage(plan, catalog, corrections) {
 	};
 	const { issues } = buildCueSheet(plan, catalog, corrections);
 	return { ok: issues.length === 0, issues };
+}
+
+export function buildRegisteredTrackList(plan, catalog, corrections) {
+	if (!plan?.productionMedia) throw new DeliveryPackageError(
+		'delivery_programme_not_configured', 'A planned broadcast programme is required.');
+	const { cues, issues } = buildCueSheet(plan, catalog, corrections);
+	const blocked = issues.find((issue) => issue.code !== 'delivery_clip_identity_unresolved' ||
+		!issue.missing.includes('content DID') || issue.missing.includes('review'));
+	if (blocked) throw new DeliveryPackageError(blocked.code, blocked.message);
+	const omittedByOrder = new Map(issues.map((issue) => [issue.order, issue]));
+	const tracks = cues.filter(({ order }) => order !== undefined);
+	const entries = tracks.filter(({ order }) => !omittedByOrder.has(order))
+		.map((entry, index) => ({ ...entry, programmeOrder: entry.order, order: index + 1 }));
+	if (!entries.length) throw new DeliveryPackageError('delivery_empty_registered_playlist',
+		'This programme has no registered music-video entries to export.');
+	const omitted = tracks.filter(({ order }) => omittedByOrder.has(order))
+		.map(({ order, title, creatorName, startFrame, frameCount }) =>
+			({ programmeOrder: order, title, creatorName, startFrame, frameCount, missing: omittedByOrder.get(order).missing }));
+	return { entries, omitted, timecodedProgramme: cues };
+}
+
+export function showrunnerPlaylistCsv(title, entries) {
+	return [
+		'Order,Playlist,Handle,Title,Creator',
+		...entries.map((entry) => [entry.order, title, entry.handle, entry.title, entry.creatorName].map(csvField).join(','))
+	].join('\r\n') + '\r\n';
 }
 
 async function hash(file) {
@@ -95,10 +121,7 @@ export async function prepareDeliveryPackage({ out, compId, revision, correction
 	const destination = join(collection, version);
 	const filename = `dj-sets-${compId}-${version.slice(0, 12)}-broadcast.mp4`;
 	const masterPath = join(destination, filename);
-	const playlistCsv = [
-		'Order,Playlist,Handle,Title,Creator',
-		...entries.map((entry) => [entry.order, plan.title, entry.handle, entry.title, entry.creatorName].map(csvField).join(','))
-	].join('\r\n') + '\r\n';
+	const playlistCsv = showrunnerPlaylistCsv(plan.title, entries);
 	const cueJson = JSON.stringify({ ...proof, version, master: { ...proof.master, filename } }, null, 2) + '\n';
 	const result = {
 		version, masterPath,

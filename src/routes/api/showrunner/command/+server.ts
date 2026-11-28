@@ -27,7 +27,8 @@ import {
 	ShowrunnerSelectionError,
 	type ShowrunnerSelection
 } from '$lib/server/showrunner-selection';
-import { fetchLiveShowrunnerCommand } from '$lib/server/showrunner-live';
+import { fetchLiveShowrunnerCommand, resolveLocalShowrunnerSession } from '$lib/server/showrunner-live';
+import { createShowrunnerBrandedClient, ShowrunnerBrandedError } from '$lib/server/showrunner-branded';
 import type { RemotePlane } from '$lib/server/studio-env';
 import { requireLocalControlPlane } from '../../local/_control-plane';
 
@@ -43,6 +44,32 @@ function failure(
 		{ ...refusalBody(errorClass, message), status, ...extra },
 		{ status, headers: NO_STORE }
 	);
+}
+
+async function brandedView(url: URL, options: Parameters<typeof createShowrunnerBrandedClient>[0]) {
+	try {
+		const client = createShowrunnerBrandedClient(options);
+		if (url.searchParams.get('view') === 'branded-file') {
+			const upstream = await client.download(url.searchParams.get('mediaDid') ?? '',
+				url.searchParams.get('filename') ?? undefined);
+			const headers = new Headers(NO_STORE);
+			headers.set('content-type', upstream.headers.get('content-type') ?? 'application/octet-stream');
+			headers.set('content-disposition', upstream.headers.get('content-disposition') ?? 'attachment');
+			const length = upstream.headers.get('content-length');
+			if (length && /^\d+$/u.test(length)) headers.set('content-length', length);
+			return new Response(upstream.body, { headers });
+		}
+		const list = await client.list({
+			q: (url.searchParams.get('q') ?? '').trim(),
+			kind: url.searchParams.get('kind') ?? '',
+			offset: Number(url.searchParams.get('offset') ?? 0)
+		});
+		const kind = url.searchParams.get('kind');
+		return json({ ok: true, ...list, items: list.items.filter((item) => !kind || item.kind === kind) }, { headers: NO_STORE });
+	} catch (error) {
+		if (error instanceof ShowrunnerBrandedError) return failure(error.code, error.status, error.message);
+		throw error;
+	}
 }
 
 function writeClosed(): Response {
@@ -69,10 +96,16 @@ function writeClosed(): Response {
  */
 export const GET: RequestHandler = async (event) => {
 	const runtime = runtimeEnvForEvent(event);
+	const branded = ['branded-library', 'branded-file'].includes(event.url.searchParams.get('view') ?? '');
 
 	if (isLocalRuntime(runtime)) {
 		const context = requireLocalControlPlane(event);
 		if (context instanceof Response) return context;
+		if (branded) {
+			const connection = resolveLocalShowrunnerSession();
+			if (!connection.ok) return failure(connection.code, 401, connection.message);
+			return brandedView(event.url, { baseUrl: connection.baseUrl, headers: { cookie: connection.cookie }, fetchFn: event.fetch });
+		}
 		try {
 			const result = await fetchLiveShowrunnerCommand({
 				mode: 'local',
@@ -220,6 +253,9 @@ export const GET: RequestHandler = async (event) => {
 		);
 	}
 
+	if (branded) return brandedView(event.url, {
+		baseUrl: site.site.siteOrigin, headers: { authorization: `Bearer ${accessToken}` }, fetchFn
+	});
 	try {
 		const result = await fetchLiveShowrunnerCommand({
 			mode: 'cloud',

@@ -15,6 +15,7 @@ import { dirname, join, basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { acquireProductionLock } from './dj-sets-render-cache.mts';
 import { readSavedProduction } from './dj-sets-production-gate.mts';
+import { BROADCAST_MASTER } from './dj-sets-runtime.mjs';
 
 const run = promisify(execFile);
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -24,7 +25,7 @@ const OUT = resolve(
 
 const TARGETS = {
 	publication: { I: -14, TP: -1, LRA: 11 },
-	broadcast: { I: -23, TP: -1, LRA: 9 }
+	broadcast: { I: BROADCAST_MASTER.integratedLufs, TP: BROADCAST_MASTER.truePeakDbtp, LRA: BROADCAST_MASTER.rangeLufs }
 } as const;
 
 type TargetName = keyof typeof TARGETS;
@@ -125,7 +126,7 @@ async function masterOne(
 		planDigest: evidence.planDigest,
 		audioMix: evidence.audioMix ?? {}
 	};
-	const rate = 48_000;
+	const rate = BROADCAST_MASTER.sampleRate;
 	const samples = (evidence.targetFrames * rate) / evidence.fps;
 	const sound = evidence.pcm ? join(dirname(input), 'programme-audio.wav') : input;
 	const soundInfo = await stat(sound);
@@ -146,8 +147,8 @@ async function masterOne(
 			throw new Error('master_pcm_clock_mismatch');
 		}
 	}
-	// Leave extra reconstruction headroom in the hotter publication AAC profile.
-	const analysisTarget = { ...target, TP: targetName === 'publication' ? -3 : -1.6 };
+	// Keep headroom for peaks reconstructed by the AAC encoder.
+	const analysisTarget = { ...target, TP: targetName === 'publication' ? -3 : target.TP - 0.6 };
 	const m = await measureLoudness(sound, analysisTarget);
 	const audioFormat = `aresample=${rate},apad,atrim=end_sample=${samples},asetpts=N/SR/TB`;
 	const af =
@@ -188,7 +189,7 @@ async function masterOne(
 				'-c:a',
 				'aac',
 				'-b:a',
-				'320k',
+				`${targetName === 'broadcast' ? BROADCAST_MASTER.audioBitrateKbps : 320}k`,
 				'-ar',
 				String(rate),
 				'-ac',
@@ -281,24 +282,27 @@ async function masterOne(
 }
 
 async function main() {
-	const targetName = (arg('--target') ?? 'publication') as TargetName;
+	const targetName = (arg('--target') ?? 'broadcast') as TargetName;
 	if (!(targetName in TARGETS)) throw new Error(`unknown --target ${targetName}`);
 	const videoMode = (arg('--video') ?? 'copy') as 'copy' | 'reencode';
 	if (!['copy', 'reencode'].includes(videoMode)) throw new Error(`unknown --video ${videoMode}`);
+	const review = process.argv.includes('--review');
+	if (review && targetName !== 'broadcast') throw new Error('review_master_profile_invalid');
+	const renderRoot = review ? join(OUT, 'review-renders') : OUT;
 	const production = await readSavedProduction(OUT);
 	const expectedRevision = arg('--revision');
-	if (expectedRevision !== undefined && Number(expectedRevision) !== production.state.revision)
-		throw new Error('state_revision_mismatch');
+	const expectedDigest = arg('--plan-digest');
 	const only = arg('--comp');
 	const selections = only ? [only] : production.state.comps.map(({ id }) => id);
-	const comps = selections.map((id) => production.requirePlan(id));
+	const comps = selections.map((id) => production.requirePlan(id, { review, expectedRevision, expectedDigest }));
 	const report: unknown[] = [];
 	const writeReport = async (name: string, entries: unknown[]) => {
-		const destination = join(OUT, name);
+		const destination = join(renderRoot, name);
 		const temporary = `${destination}.${process.pid}.tmp`;
 		try {
 			await writeFile(temporary, JSON.stringify({
 				schema: 'aimvs-mastering-report/v1', target: TARGETS[targetName],
+				...(targetName === 'broadcast' ? { profile: BROADCAST_MASTER.id } : {}),
 				video: videoMode, comps: entries
 			}, null, 2) + '\n');
 			await rename(temporary, destination);
@@ -308,27 +312,24 @@ async function main() {
 	};
 	for (const requested of comps) {
 		if (!/^comp-\d{2}$/u.test(requested.comp.id)) throw new Error('master_compilation_id_invalid');
-		const release = await acquireProductionLock(join(OUT, requested.comp.id));
+		const release = await acquireProductionLock(join(renderRoot, requested.comp.id));
 		try {
 			const readCurrent = async () => {
 				const current = await readSavedProduction(OUT);
-				if (current.state.revision !== production.state.revision) throw new Error('state_revision_mismatch');
-				const selected = current.requirePlan(requested.comp.id);
-				if (selected.plan.digest !== requested.plan.digest) throw new Error('master_render_plan_changed');
-				return selected;
+				return current.requirePlan(requested.comp.id, { review, expectedDigest: requested.plan.digest });
 			};
 			const { comp, plan } = await readCurrent();
-			const input = join(OUT, comp.id, `dj-sets-${comp.id}-v2.mp4`);
+			const input = join(renderRoot, comp.id, `dj-sets-${comp.id}-v2.mp4`);
 			const suffix = targetName === 'publication' ? 'mastered' : `mastered-${targetName}`;
-			const output = join(OUT, comp.id, `dj-sets-${comp.id}-${suffix}.mp4`);
+			const output = join(renderRoot, comp.id, `dj-sets-${comp.id}-${suffix}.mp4`);
 			const title = comp.title || comp.name || comp.id;
 			const started = Date.now();
 			const evidence = JSON.parse(
-				await readFile(join(OUT, comp.id, 'compilation.json'), 'utf8')
+				await readFile(join(renderRoot, comp.id, 'compilation.json'), 'utf8')
 			) as RenderEvidence;
 			if (!evidence.planDigest || evidence.fps < 1 || evidence.targetFrames < 1)
 				throw new Error('master_render_evidence_missing');
-			if (plan.digest !== evidence.planDigest || (arg('--plan-digest') && arg('--plan-digest') !== plan.digest))
+			if (plan.digest !== evidence.planDigest)
 				throw new Error('master_render_plan_changed');
 			const result = await masterOne(input, output, title, targetName, videoMode, evidence, async () => { await readCurrent(); });
 			const entry = {

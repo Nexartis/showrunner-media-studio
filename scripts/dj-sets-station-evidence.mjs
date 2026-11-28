@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
+import { stationBookends } from './dj-sets-runtime.mjs';
 
 /** @typedef {import('./dj-sets-program.mts').ProgrammingInputs['catalog']} Catalog */
 /** @typedef {import('./dj-sets-program.mts').Program} Program */
@@ -29,11 +30,9 @@ async function readEvidence(file) {
 export async function loadStationEvidence(catalog, drafts, plans, read = readEvidence) {
 	const ids = new Set(catalog.programmeMedia?.premiereIds ?? []);
 	for (const draft of drafts) {
-		const assigned = draft.bookends ?? catalog.programmeMedia?.bookends[draft.id];
-		if (assigned) {
-			ids.add(assigned.intro);
-			ids.add(assigned.end);
-		}
+		const assigned = stationBookends(catalog, draft);
+		if (assigned?.intro) ids.add(assigned.intro);
+		if (assigned?.end) ids.add(assigned.end);
 		for (const item of draft.items ?? []) if (item.kind === 'bumper') ids.add(item.id);
 	}
 	for (const plan of plans) {

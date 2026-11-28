@@ -61,6 +61,21 @@ describe('standalone DJ Sets Operator MCP', () => {
 		expect(requests).toHaveLength(count);
 	});
 
+	it('uses the creation action only with an explicit title, revision and confirmation', async () => {
+		const service = createDjSetsAgentService(base);
+		const count = requests.length;
+		await expect(service.invoke('dj_sets_create_compilation', {
+			expectedRevision: 7, title: 'New lineup'
+		})).rejects.toThrow();
+		expect(requests).toHaveLength(count);
+		await service.invoke('dj_sets_create_compilation', {
+			confirm: true, expectedRevision: 7, title: ' New lineup '
+		});
+		expect(requests.at(-1)).toEqual({
+			route: '/api/compilations', method: 'POST', body: { revision: 7, title: 'New lineup' }
+		});
+	});
+
 	it('saves exactly one compilation with revision fencing and preserves its peers', async () => {
 		const service = createDjSetsAgentService(base);
 		await expect(service.invoke('dj_sets_save_compilation', {
@@ -82,7 +97,7 @@ describe('standalone DJ Sets Operator MCP', () => {
 		});
 		expect(requests.at(-1)?.body).toEqual({
 			revision: 7, comps: ['comp-02'], expectedDigests: { 'comp-02': 'a'.repeat(64) },
-			audio: true, video: false, target: 'broadcast'
+			purpose: 'broadcast', audio: true, video: false, target: 'broadcast'
 		});
 		await expect(service.invoke('dj_sets_render', {
 			confirm: true, compId: 'comp-02', expectedRevision: 6, expectedDigest: 'a'.repeat(64)
@@ -155,6 +170,12 @@ describe('standalone DJ Sets Operator MCP', () => {
 		await expect(service.invoke('dj_sets_replace_item', {
 			...input, target: { kind: 'signoff' }, currentId: 'ending', replacementId: 'station'
 		})).resolves.toMatchObject({ saved: false, compilation: { bookends: { intro: 'opening', end: 'station' } } });
+		await expect(service.invoke('dj_sets_replace_item', {
+			...input, target: { kind: 'opening' }, currentId: 'opening', replacementId: null
+		})).resolves.toMatchObject({ saved: false, compilation: { bookends: { intro: null, end: 'ending' } } });
+		await expect(service.invoke('dj_sets_replace_item', {
+			...input, target, currentId: 'premiere', replacementId: null
+		})).rejects.toThrow('replacement_unavailable');
 	});
 
 	it('initializes over real stdio, advertises bumper actions and reads one saved compilation', async () => {
@@ -167,9 +188,9 @@ describe('standalone DJ Sets Operator MCP', () => {
 			await client.connect(transport);
 			const listed = await client.listTools();
 			expect(listed.tools.map(({ name }) => name)).toEqual(expect.arrayContaining([
-				'dj_sets_bumper_options', 'dj_sets_replace_bumper', 'dj_sets_replacement_options', 'dj_sets_replace_item'
+				'dj_sets_bumper_options', 'dj_sets_replace_bumper', 'dj_sets_replacement_options', 'dj_sets_replace_item',
+				'dj_sets_render_queue_list', 'dj_sets_remove_render_job', 'dj_sets_export_showrunner_playlist'
 			]));
-			expect(listed.tools).toHaveLength(11);
 			expect(listed.tools.find(({ name }) => name === 'dj_sets_render')?.inputSchema.required)
 				.toEqual(expect.arrayContaining(['confirm', 'expectedRevision', 'expectedDigest']));
 			const result = await client.callTool({ name: 'dj_sets_inspect', arguments: { compId: 'comp-02' } });

@@ -60,6 +60,21 @@ describe('DJ Sets editor isolated HTTP boundary', () => {
 		expect(replies.map((r) => r.status).sort()).toEqual([200, 409]);
 		expect((await (await fetch(base + '/api/state')).json()).revision).toBe(2);
 	});
+	it('autosaves the exact working compilation and refuses to overwrite a competing update', async () => {
+		const original = await (await fetch(base + '/api/state')).json();
+		const before = original.comps[0];
+		const after = { ...before, title: 'My autosaved order', explicitStationCues: true,
+			items: [{ id: 'clip-1', kind: 'clip' }] };
+		const accepted = await json('/api/state', { revision: original.revision, updates: [{ before, after }] });
+		expect(accepted.status).toBe(200);
+		const { revision, saved } = await accepted.json();
+		expect(saved).toEqual([expect.objectContaining({ title: after.title, explicitStationCues: true, items: after.items })]);
+		const refused = await json('/api/state', { revision: original.revision, updates: [{ before, after: { ...after, title: 'Competing edit' } }] });
+		expect(refused.status).toBe(409);
+		expect(await refused.json()).toMatchObject({ error: 'state_edit_conflict', revision,
+			conflicts: [{ id: after.id, latest: saved[0] }] });
+		expect(await (await fetch(base + '/api/state')).json()).toMatchObject({ revision, comps: saved });
+	});
 	it('derives runtime from whole selected cues and preserves optional legacy target metadata', async () => {
 		const state = await (await fetch(base + '/api/state')).json();
 		const comp = { ...state.comps[0], targetMinutes: 47.349 / 60 };
@@ -122,7 +137,11 @@ describe('DJ Sets editor isolated HTTP boundary', () => {
 			expect((await fetch(url)).status).toBe(403);
 			await symlink(secret, join(out, 'escape.txt'));
 			expect((await fetch(base + '/escape.txt')).status).toBe(403);
-		} finally { await rm(external, { recursive: true, force: true }); }
+		} finally {
+			await unlink(source);
+			await writeFile(source, '0123456789');
+			await rm(external, { recursive: true, force: true });
+		}
 	});
 	it('serves canonical shared UI resources', async () => {
 		for (const path of ['/tokens.css', '/dj-sets-ui.css', '/dj-sets-ui.js', '/dj-sets-runtime.mjs']) expect((await fetch(base + path)).status).toBe(200);
@@ -170,4 +189,37 @@ describe('DJ Sets editor isolated HTTP boundary', () => {
 			expect.objectContaining({ name: 'dj_sets_replace_bumper' })
 		]));
 	});
+
+	it('appends one blank compilation at the fenced revision and preserves the rest of the lineup', async () => {
+		const state = await (await fetch(base + '/api/state')).json();
+		const create = (title: string) => fetch(base + '/api/compilations', {
+			method: 'POST', headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ title, revision: state.revision })
+		});
+		expect((await create('   ')).status).toBe(400);
+		const responses = await Promise.all([create(' First draft '), create('Second draft')]);
+		expect(responses.map(({ status }) => status).sort()).toEqual([201, 409]);
+		const result = await responses.find(({ status }) => status === 201)!.json();
+		const refusal = await responses.find(({ status }) => status === 409)!.json();
+		const { compilation, revision } = result;
+		expect(compilation).toMatchObject({ id: 'comp-02', clipIds: [], items: [], explicitStationCues: true });
+		expect(['First draft', 'Second draft']).toContain(compilation.title);
+		expect(compilation.name).toBe(compilation.title);
+		expect(refusal).toMatchObject({ error: 'state_revision_mismatch', revision });
+		expect(await (await fetch(base + '/api/state')).json()).toEqual({
+			...state, revision, comps: [...state.comps, compilation]
+		});
+		const plans = await (await fetch(base + '/api/plan')).json();
+		expect(plans.comps.find(({ compId }: { compId: string }) => compId === compilation.id)).toMatchObject({
+			plan: null, refusal: { code: 'compilation_empty' }
+		});
+		expect(plans.programming.planRefusals).not.toContainEqual(expect.objectContaining({ compId: compilation.id }));
+		const render = await fetch(base + '/api/render', {
+			method: 'POST', headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ comps: [compilation.id], revision, dryRun: true })
+		});
+		expect(render.status).toBe(422);
+		expect(await render.json()).toMatchObject({ refused: [{ compId: compilation.id, code: 'compilation_empty' }] });
+	});
+
 });

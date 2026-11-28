@@ -301,7 +301,8 @@ function validateDirectoryBaseUrl(
  */
 export async function readBoundedJsonResponse(
 	response: Response,
-	maxBytes: number
+	maxBytes: number,
+	{ firstRecord = false }: { firstRecord?: boolean } = {}
 ): Promise<unknown> {
 	const declaredHeader = response.headers.get('content-length');
 	if (declaredHeader !== null && /^\d+$/u.test(declaredHeader.trim())) {
@@ -311,7 +312,7 @@ export async function readBoundedJsonResponse(
 	if (new TextEncoder().encode(text).byteLength > maxBytes) {
 		throw new Error('response body too large');
 	}
-	return JSON.parse(text) as unknown;
+	return JSON.parse(firstRecord ? text.trimStart().split('\n', 1)[0] : text) as unknown;
 }
 
 /**

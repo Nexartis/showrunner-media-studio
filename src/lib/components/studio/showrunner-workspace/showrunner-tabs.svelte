@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
-	type ShowrunnerTab = 'submissions' | 'downloads' | 'ingest' | 'team' | 'splitsheets';
+	type ShowrunnerTab = 'submissions' | 'branded' | 'downloads' | 'ingest' | 'team' | 'splitsheets';
 
 	interface Props {
 		activeTab: ShowrunnerTab;
@@ -22,6 +22,15 @@
 		onclick={() => onSelect('submissions')}
 	>
 		📥 Submissions & Media ({contentCount})
+	</button>
+	<button
+		type="button"
+		class="tab-btn"
+		class:active={activeTab === 'branded'}
+		aria-pressed={activeTab === 'branded'}
+		onclick={() => onSelect('branded')}
+	>
+		Branded library
 	</button>
 	<button
 		type="button"

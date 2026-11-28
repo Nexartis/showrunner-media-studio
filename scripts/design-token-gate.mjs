@@ -119,6 +119,7 @@ export const PINNED = {
 	"src/lib/components/studio/PublishingDelivery.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/PublishingWorkspace.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/ReviewQueue.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
+	"src/lib/components/studio/showrunner-workspace/showrunner-branded-library.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/showrunner-workspace/showrunner-downloads-panel.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/showrunner-workspace/showrunner-ingest-panel.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 4, rawBoxShadow: 0, total: 4 },
 	"src/lib/components/studio/showrunner-workspace/showrunner-kpi-strip.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 2, rawBoxShadow: 0, total: 2 },

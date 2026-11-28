@@ -198,7 +198,7 @@ document.querySelectorAll('[role="tablist"]').forEach((root) => {
   new MutationObserver(() => syncTabs(root)).observe(root, { subtree: true, attributes: true, attributeFilter: ['class'] });
   root.addEventListener('keydown', (event) => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-    const tabs = [...root.querySelectorAll('[role="tab"]')];
+    const tabs = [...root.querySelectorAll('[role="tab"]:not([hidden]):not(:disabled)')];
     const current = tabs.indexOf(document.activeElement);
     if (current < 0) return;
     event.preventDefault();
@@ -209,6 +209,213 @@ document.querySelectorAll('[role="tablist"]').forEach((root) => {
   });
   syncTabs(root);
 });
+function createReplacementPicker({ el, fmt, searchReplacementChoices }) {
+	const pickerSearch = el('input', { type: 'search', autocomplete: 'off', 'aria-controls': 'replacement-results' });
+	const pickerSource = el('select', { class: 'replacement-source', 'aria-label': 'Picker media library', hidden: true },
+		el('option', { value: 'local' }, 'Local media'),
+		el('option', { value: 'published' }, 'Published Showrunner'),
+		el('option', { value: 'showrunner' }, 'Private Showrunner'),
+		el('option', { value: 'cached' }, 'Cached Showrunner library'));
+	const pickerKind = el('select', { class: 'replacement-kind', 'aria-label': 'Cue kind', hidden: true },
+		el('option', { value: 'clip' }, 'Music video'),
+		el('option', { value: 'bumper' }, 'Interlude bumper'),
+		el('option', { value: 'opening' }, 'Opening'),
+		el('option', { value: 'premiere' }, 'Premiere ident'),
+		el('option', { value: 'signoff' }, 'Show sign-off'));
+	const pickerResults = el('div', { id: 'replacement-results', class: 'replacement-results' });
+	const pickerAnnounce = el('span', { class: 'replacement-announcement', role: 'status' });
+	const pickerMenu = el('div', { id: 'replacement-menu', class: 'replacement-menu', popover: 'auto', role: 'dialog' },
+		pickerSource, pickerKind, pickerSearch, pickerAnnounce, pickerResults);
+	let picker = null;
+	document.body.append(pickerMenu);
+	const findPicker = (key) => key && document.querySelector(`[data-replacement-picker="${CSS.escape(key)}"]`);
+
+	function positionPicker() {
+		const anchor = picker.trigger.getBoundingClientRect();
+		const width = pickerMenu.offsetWidth;
+		const frame = window.frameElement?.getBoundingClientRect();
+		const viewport = (frame ? window.parent : window).visualViewport;
+		const viewportTop = viewport?.offsetTop ?? 0;
+		const viewportBottom = viewportTop + (viewport?.height ?? (frame ? window.parent.innerHeight : innerHeight));
+		const top = Math.max(12, viewportTop - (frame?.top ?? 0) + 12);
+		const bottom = Math.min(innerHeight - 12, viewportBottom - (frame?.top ?? 0) - 12);
+		const controls = 64 + (pickerKind.hidden ? 0 : 38) + (pickerSource.hidden ? 0 : 38);
+		const above = anchor.top - top - 6;
+		const below = bottom - anchor.bottom - 6;
+		const flip = below < controls + 160 && above > below;
+		const space = flip ? above : below;
+		const useAvailableViewport = space < controls + 60;
+		pickerMenu.style.left = `${Math.max(12, Math.min(anchor.right - width, innerWidth - width - 12))}px`;
+		pickerMenu.style.setProperty('--results-height', `${Math.max(60, Math.min(320, (useAvailableViewport ? bottom - top : space) - controls))}px`);
+		pickerMenu.style.top = useAvailableViewport ? `${top}px` : flip ? 'auto' : `${Math.max(top, anchor.bottom + 6)}px`;
+		pickerMenu.style.bottom = flip && !useAvailableViewport ? `${Math.max(12, innerHeight - anchor.top + 6)}px` : 'auto';
+	}
+
+	function closePicker(restore = false) {
+		if (!picker) return false;
+		const trigger = picker.trigger;
+		picker = null;
+		trigger.setAttribute('aria-expanded', 'false');
+		if (pickerMenu.matches(':popover-open')) pickerMenu.hidePopover();
+		if (restore) trigger.focus({ preventScroll: true });
+		return true;
+	}
+
+	function paintPickerResults(matches, notice = '') {
+		pickerAnnounce.textContent = notice || `${matches.length} ${matches.length === 1 ? 'result' : 'results'}`;
+		pickerResults.replaceChildren(...matches.map((choice) => el('button', {
+			type: 'button', class: 'replacement-option', onclick: () => {
+				const { select, kind } = picker;
+				closePicker(true);
+				select(choice, kind);
+			}
+		}, el('span', { class: 'replacement-name' }, choice.name,
+			choice.artist ? el('span', { class: 'replacement-artist' }, choice.artist) : null),
+		el('span', { class: 'replacement-detail' }, choice.durationSeconds ? fmt(choice.durationSeconds) : ''))));
+		if (!matches.length && !notice) pickerResults.append(el('div', { class: 'replacement-empty' },
+			pickerSearch.value.trim() ? 'No matching media' : 'No other media available'));
+		pickerResults.scrollTop = 0;
+	}
+
+	const refreshCloud = debounce((active, version, q, source) => {
+		const kind = active.kind ?? active.cloudKind;
+		active.cloudSearch({ q, kind: kind === 'opening' || kind === 'signoff' ? 'bumper' : kind,
+			cacheOnly: source === 'cached', published: source === 'published' }).then((result) => {
+			if (picker !== active || active.version !== version) return;
+			const caption = { cached: 'Cached Showrunner', published: 'Published Showrunner', live: 'Private Showrunner' }[result.source];
+			paintPickerResults(result.items, result.notice ?? `${caption} · ${result.total} matches${result.nextOffset ? ' · Narrow your search for more specific results' : ''}`);
+		}, (error) => {
+			if (picker === active && active.version === version) paintPickerResults([], error.message);
+		});
+	}, 250);
+
+	function renderPickerResults() {
+		if (!picker) return;
+		const version = ++picker.version;
+		const source = pickerSource.value;
+		if (source === 'local') {
+			paintPickerResults(searchReplacementChoices(picker.choices, pickerSearch.value));
+			return;
+		}
+		pickerResults.replaceChildren();
+		pickerAnnounce.textContent = 'Searching Showrunner…';
+		refreshCloud(picker, version, pickerSearch.value.trim(), source);
+	}
+
+	pickerMenu.addEventListener('beforetoggle', (event) => {
+		if (event.newState === 'closed' && picker) {
+			picker.trigger.setAttribute('aria-expanded', 'false');
+			picker = null;
+		}
+	});
+	pickerSearch.addEventListener('input', renderPickerResults);
+	pickerSource.addEventListener('change', renderPickerResults);
+	pickerKind.addEventListener('change', () => {
+		if (!picker) return;
+		picker.kind = pickerKind.value;
+		pickerSource.hidden = !picker.cloudSearch || picker.kind === 'premiere';
+		if (pickerSource.hidden) pickerSource.value = 'local';
+		picker.choices = picker.getChoices(picker.kind) ?? [];
+		renderPickerResults();
+		positionPicker();
+	});
+	pickerMenu.addEventListener('keydown', (event) => {
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			event.stopPropagation();
+			closePicker(true);
+			return;
+		}
+		if (event.target === pickerKind || event.target === pickerSource) return;
+		const inSearch = event.target === pickerSearch;
+		if (!(inSearch ? ['ArrowDown', 'ArrowUp'] : ['ArrowDown', 'ArrowUp', 'Home', 'End']).includes(event.key)) return;
+		const results = [...pickerResults.querySelectorAll('button')];
+		if (!results.length) return;
+		event.preventDefault();
+		const index = results.indexOf(event.target);
+		const next = event.key === 'Home' ? results[0] : event.key === 'End' ? results.at(-1) :
+			event.key === 'ArrowDown' ? results[Math.min(index + 1, results.length - 1)] :
+			inSearch ? results.at(-1) : results[index - 1] ?? pickerSearch;
+		next.focus();
+	});
+	const reposition = () => { if (picker) positionPicker(); };
+	window.addEventListener('resize', reposition);
+	if (window.frameElement) {
+		window.parent.addEventListener('scroll', reposition, true);
+		window.parent.visualViewport?.addEventListener('resize', reposition);
+	}
+	document.addEventListener('scroll', (event) => {
+		if (picker && !pickerMenu.contains(event.target)) positionPicker();
+	}, true);
+
+	function pickerButton({ key, label, text, placeholder, initialKind, cloudSearch, cloudKind, getChoices, select }) {
+		return el('button', {
+			type: 'button', class: 'btn small replacement-trigger', 'data-replacement-picker': key,
+			'aria-label': label, title: label, 'aria-haspopup': 'dialog', 'aria-expanded': 'false',
+			'aria-controls': pickerMenu.id, popovertarget: pickerMenu.id, onclick: (event) => {
+				event.preventDefault();
+				event.stopPropagation();
+				const trigger = event.currentTarget;
+				const wasOpen = picker?.trigger === trigger;
+				closePicker();
+				if (wasOpen) return;
+				const choices = getChoices(initialKind);
+				if (!choices) return;
+				(trigger.closest('#modal') ?? document.body).append(pickerMenu);
+				picker = { trigger, choices, select, getChoices, kind: initialKind, cloudSearch, cloudKind, version: 0 };
+				pickerSource.hidden = !cloudSearch || initialKind === 'premiere';
+				pickerSource.value = 'local';
+				pickerKind.hidden = !initialKind;
+				if (initialKind) pickerKind.value = initialKind;
+				trigger.setAttribute('aria-expanded', 'true');
+				pickerMenu.setAttribute('aria-label', label);
+				pickerSearch.setAttribute('aria-label', placeholder);
+				pickerSearch.placeholder = placeholder;
+				pickerSearch.value = '';
+				renderPickerResults();
+				pickerMenu.showPopover();
+				positionPicker();
+				pickerSearch.focus({ preventScroll: true });
+			}
+		}, `${text} ▾`);
+	}
+	function reanchorPicker() {
+		if (!picker || picker.trigger.isConnected) return;
+		const trigger = findPicker(picker.trigger.dataset.replacementPicker);
+		if (!trigger) {
+			closePicker();
+			return;
+		}
+		picker.trigger = trigger;
+		trigger.setAttribute('aria-expanded', 'true');
+		positionPicker();
+	}
+
+	function releasePicker(container) {
+		if (!container.contains(pickerMenu)) return;
+		closePicker();
+		document.body.append(pickerMenu);
+	}
+
+	return { pickerButton, findPicker, closePicker, reanchorPicker, releasePicker };
+}
+function programmingAuditContent({ el, title, revision, draft, info, issues }) {
+	const rows = [
+		...(info?.refusal ? [el('li', {}, info.refusal.message)] : []),
+		...issues.map(({ message, code }) => el('li', {}, message || code))
+	];
+	const deliveryRows = (info?.deliveryReadiness?.issues ?? [])
+		.map(({ message, code }) => el('li', {}, message || code));
+	return [
+		el('p', { class: 'hint' }, `${title} · ${draft ? 'Draft against saved' : 'Saved'} revision ${revision}`),
+		rows.length ? el('ul', { 'aria-label': 'Programming findings' }, ...rows) : el('p', {}, 'Programming checks passed for this compilation.'),
+		deliveryRows.length ? el('section', {}, el('h3', {}, 'Before broadcaster delivery'),
+			el('ul', { 'aria-label': 'Delivery findings' }, ...deliveryRows)) :
+			info?.deliveryReadiness?.ok ? el('p', {}, 'Creator and content identity checks passed.') : null,
+		el('p', {}, el('a', { href: '/api/programming-audit', target: '_blank', rel: 'noopener' }, 'Saved lineup source cuts and audit data'),
+			' · ', el('a', { href: '/api/operator-actions', target: '_blank', rel: 'noopener' }, 'Agent action catalog'))
+	];
+}
 window.DjSetsUI = { readMeta, pick, readTags, needsReview, safetyTone, searchText, debounce, storage,
-  keyboardActivate, PAGE_SIZE, pager, openDialog, closeDialog };
+  keyboardActivate, PAGE_SIZE, pager, openDialog, closeDialog, createReplacementPicker, programmingAuditContent };
 })();

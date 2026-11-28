@@ -60,7 +60,8 @@ const inputSchema = z.object({
 	broadcast: z.object({
 		showId: z.string().regex(/^comp-\d{2}$/u),
 		items: z.array(z.object({ id: z.string(), kind: z.enum(['clip', 'bumper']) })).optional(),
-		bookends: z.object({ intro: itemSchema, end: itemSchema }).optional(),
+		allowAuthoredStationCues: z.boolean().optional(),
+		bookends: z.object({ intro: itemSchema.optional(), end: itemSchema.optional() }).optional(),
 		introSeconds: finite.refine((value) => value > 0, 'must be positive').optional(),
 		endSeconds: finite.refine((value) => value > 0, 'must be positive').optional()
 	}).optional()
@@ -121,7 +122,7 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 	}
 	const frameCounts = [
 		input.targetSeconds ?? 0, input.pauseSeconds, input.fadeSeconds,
-		bookends?.intro.durationSeconds ?? 0, bookends?.end.durationSeconds ?? 0,
+		bookends?.intro?.durationSeconds ?? 0, bookends?.end?.durationSeconds ?? 0,
 		input.generatedMinSeconds, input.generatedMaxSeconds,
 		input.broadcast?.introSeconds ?? 0, input.broadcast?.endSeconds ?? 0,
 		...input.clips.map(({ durationSeconds }) => durationSeconds),
@@ -137,7 +138,9 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 	const minGenerated = Math.max(1, Math.round((input.broadcast?.introSeconds ?? input.generatedMinSeconds) * input.fps));
 	const maxGenerated = Math.max(minGenerated, Math.round(input.generatedMaxSeconds * input.fps));
 	if (!natural && targetFrames < 1) refusal('compilation_fit_invalid_input', 'Target is shorter than one frame');
-	if (input.clips.length === 0) refusal('compilation_empty', 'No clips selected for this compilation');
+	if (input.clips.length === 0 && !(natural && input.broadcast?.items?.length)) {
+		refusal('compilation_empty', 'Add a cue to preview this compilation.');
+	}
 
 	const clipFrames = input.clips.map((clip) => ({
 		...clip,
@@ -217,7 +220,7 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 		const clipsById = new Map(clipFrames.map((clip) => [clip.id, clip]));
 		items.length = 0;
 		for (const entry of input.broadcast.items) {
-			if (entry.kind === 'bumper' && reservedPremieres.has(entry.id)) continue;
+			if (entry.kind === 'bumper' && reservedPremieres.has(entry.id) && !input.broadcast.allowAuthoredStationCues) continue;
 			const media = (entry.kind === 'clip' ? clipsById : byId).get(entry.id);
 			if (!media) refusal('compilation_fit_invalid_input', `Unknown ${entry.kind}: ${entry.id}`);
 			const premiere = entry.kind === 'clip' && premiereSet.has(entry.id) ? premiereBumperFor(entry.id) : undefined;
@@ -303,7 +306,7 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 	};
 	const pause = () => add('pause', 'pause', pauseFrames);
 	if (natural) {
-		if (bookends) {
+		if (bookends?.intro) {
 			add('bumper', bookends.intro.id, Math.max(1, Math.round(bookends.intro.durationSeconds * input.fps)), 'intro');
 			pause();
 		}
@@ -311,7 +314,7 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 			if (index > 0) pause();
 			add(item.kind, item.id, item.frames);
 		}
-		if (bookends) {
+		if (bookends?.end) {
 			pause();
 			add('bumper', bookends.end.id, Math.max(1, Math.round(bookends.end.durationSeconds * input.fps)), 'end');
 		}

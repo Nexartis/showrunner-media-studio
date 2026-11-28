@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { promisify } from 'node:util';
-import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Program, ProgramMedia, ProgramPlan } from './dj-sets-program.mts';
@@ -69,6 +69,7 @@ async function renderSegment(options: {
 	const { segment, pauseFrames, fps, fadeFrames, media, gainDb, videoPath, audioPath } = options;
 	const frames = segment.frameCount + pauseFrames;
 	const seconds = segment.frameCount / fps;
+	const pictureFadeFrames = Math.min(fadeFrames, Math.floor((segment.frameCount - 1) / 2));
 	const fade = Math.min(fadeFrames / fps, seconds / 2);
 	const endFade = seconds - fade;
 	if (!media) throw new Error(`render_source_missing: ${segment.id}`);
@@ -81,13 +82,16 @@ async function renderSegment(options: {
 	const video = [
 		'setpts=PTS-STARTPTS',
 		`fps=${fps}`,
+		`trim=end_frame=${segment.frameCount}`,
 		`scale=${WIDTH}:${HEIGHT}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos:out_color_matrix=bt709:out_range=tv`,
 		`pad=${WIDTH}:${HEIGHT}:(ow-iw)/2:(oh-ih)/2`,
 		'setsar=1',
 		'format=yuv420p',
-		`fade=t=in:d=${fade}`,
-		`fade=t=out:st=${endFade}:d=${fade}`,
-		...(pauseFrames ? [`tpad=stop_mode=add:stop=${pauseFrames}`] : [])
+		...(pictureFadeFrames ? [
+			`fade=t=in:s=0:n=${pictureFadeFrames}`,
+			`fade=t=out:s=${segment.frameCount - 1 - pictureFadeFrames}:n=${pictureFadeFrames}`
+		] : []),
+		...(pauseFrames ? [`tpad=stop_mode=add:stop=${pauseFrames}:color=black`] : [])
 	].join(',');
 	const audio = [
 		'asetpts=PTS-STARTPTS',
@@ -161,7 +165,8 @@ export async function renderComp(
 	comp: Program,
 	plan: ProgramPlan,
 	byId: Map<string, ProgramMedia>,
-	mix?: AudioMix
+	mix?: AudioMix,
+	{ review = false, verifyCurrent }: { review?: boolean; verifyCurrent?: () => Promise<unknown> } = {}
 ): Promise<string> {
 	if (mix && mix.planDigest !== plan.digest) throw new Error('render_audio_mix_plan_changed');
 	if (plan.segments.some(({ kind }) => kind === 'generated')) {
@@ -188,7 +193,7 @@ export async function renderComp(
 		if (!media) throw new Error(`render_source_missing: ${id}`);
 		sourceWitnesses.set(id, await sourceWitness(media.path));
 		if (!media.sha256) {
-			if (production) throw new Error(`render_source_hash_missing: ${id}`);
+			if (production && !review) throw new Error(`render_source_hash_missing: ${id}`);
 			continue;
 		}
 		const hash = createHash('sha256');
@@ -196,10 +201,27 @@ export async function renderComp(
 		if (hash.digest('hex') !== media.sha256) throw new Error(`render_source_changed: ${id}`);
 		await assertSource(id);
 	}
-	const dir = join(OUT, comp.id);
+	const dir = review ? join(OUT, 'review-renders', comp.id) : join(OUT, comp.id);
 	await mkdir(dir, { recursive: true });
+	const space = await statfs(dir);
+	let keepSegmentCache = !review || space.bavail * space.bsize >= 16 * 1024 ** 3;
+	if (!keepSegmentCache) console.log('Low disk space: render will use temporary segments for this review.');
 	const scratch = await mkdtemp(join(dir, '.render-'));
 	try {
+		if (keepSegmentCache) {
+			const probe = join(scratch, '.cache-volume-probe');
+			await writeFile(probe, '');
+			try {
+				await link(probe, probe + '.link');
+			} catch (error) {
+				const { code } = error as NodeJS.ErrnoException;
+				if (code !== 'ENOTSUP' && code !== 'EOPNOTSUPP') throw error;
+				keepSegmentCache = false;
+				console.log('The render volume does not support hard links. Using temporary render segments.');
+			} finally {
+				await Promise.all([probe, probe + '.link'].map((file) => rm(file, { force: true })));
+			}
+		}
 		const videoList: string[] = [];
 		const audioList: string[] = [];
 		const cacheRoot = join(dir, '.segment-cache');
@@ -240,7 +262,7 @@ export async function renderComp(
 					})
 				: undefined;
 			if (key) retained.add(key);
-			if (key && (await reuseSegment(cacheRoot, key, videoPath, audioPath))) {
+			if (key && keepSegmentCache && (await reuseSegment(cacheRoot, key, videoPath, audioPath))) {
 				reused += 1;
 			} else {
 				await renderSegment({
@@ -255,7 +277,7 @@ export async function renderComp(
 				});
 				await assertSource(segment.id);
 				rendered += 1;
-				if (key) await saveSegment(cacheRoot, key, videoPath, audioPath);
+				if (key && keepSegmentCache) await saveSegment(cacheRoot, key, videoPath, audioPath);
 			}
 			const seconds = (segment.frameCount + pauseFrames) / plan.fps;
 			videoList.push(concatEntry(videoPath, seconds));
@@ -378,6 +400,7 @@ export async function renderComp(
 		]);
 		const finalPath = join(dir, `dj-sets-${comp.id}-v2.mp4`);
 		for (const id of usedMedia) await assertSource(id);
+		await verifyCurrent?.();
 		await rename(draft, finalPath);
 		await rename(pcm, join(dir, 'programme-audio.wav'));
 		await rename(sidecar, join(dir, 'render-plan.json'));
@@ -393,24 +416,24 @@ export async function renderComp(
 async function main(): Promise<void> {
 	const compId = arg('--comp') ?? '';
 	if (!/^comp-\d{2}$/u.test(compId)) throw new Error('usage: --comp comp-NN');
-	const release = await acquireProductionLock(join(OUT, compId));
+	const review = process.argv.includes('--review');
+	const release = await acquireProductionLock(review ? join(OUT, 'review-renders', compId) : join(OUT, compId));
 	try {
 		const production = await readSavedProduction(OUT);
 		const expectedRevision = arg('--revision');
-		if (expectedRevision !== undefined && Number(expectedRevision) !== production.state.revision)
-			throw new Error('state_revision_mismatch');
-		const { comp, plan } = production.requirePlan(compId);
+		const expectedDigest = arg('--plan-digest');
+		const { comp, plan } = production.requirePlan(compId, { review, expectedRevision, expectedDigest });
 		const { catalog } = production;
-		const expected = arg('--plan-digest');
-		if (expected && expected !== plan.digest)
-			throw new Error('render_plan_changed: reopen the editor and review the current order');
 		const mixFile = arg('--audio-mix');
 		const mix = mixFile ? await readJson<AudioMix>(mixFile) : undefined;
 		const path = await renderComp(
 			comp,
 			plan,
 			new Map(catalog.items.map((item) => [item.id, item])),
-			mix
+			mix,
+			{ review, verifyCurrent: async () => (await readSavedProduction(OUT)).requirePlan(compId, {
+				review, expectedDigest: plan.digest
+			}) }
 		);
 		console.log(
 			`rendered ${basename(path)} frames=${plan.totalFrames} exact=true digest=${plan.digest}`

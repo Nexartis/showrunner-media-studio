@@ -71,8 +71,8 @@ actual saved lineup, independently of the Studio SQLite DJ mix projects.
 DJ_SETS_EDITOR_URL=http://127.0.0.1:8089 node scripts/dj-sets-mcp.mjs
 ```
 
-The seven tools inspect, audit, preview, save one compilation, render, read a
-render job, and prepare a local delivery package. Preview and save accept the
+The operator tools inspect, audit, preview, save, render, manage the render queue
+and prepare Showrunner handoff. Preview and save accept the
 selected order without a target runtime. Inspect `runtimeSeconds` in plan status
 for the derived duration. Legacy `compilation.targetMinutes` is optional numeric
 metadata and does not change the selected cues. Read or preview first. Send
@@ -91,20 +91,45 @@ Record technical QC, playlist approval, rights and scheduling evidence.
 
 1. Open the [DJ Sets editor](http://127.0.0.1:8089/), edit the selected show,
    then check **Programming audit** for cue and delivery metadata findings.
-   Save the checked order. Use **Current order** in its player to audition the
-   full sequence, including the opening, interludes and sign-off.
-2. Open **Render…**, select the changed show and use the **Broadcast** audio
-   profile. Keep picture re-encode off for an ordinary order edit. Unchanged
-   segments reuse verified render files, and saved segment gains follow retained
-   footage. Open **Last render** and check the resulting cues and broadcast
-   master before preparing delivery.
-3. Choose **Prepare delivery** on the show. Use the returned versioned MP4
+   Edits save automatically. Use **Current order** to audition every cue. Use
+   **Add cue** or the same searchable picker on any existing row. Opening,
+   premiere idents and sign-off can be moved, replaced or removed like every
+   other cue. Confirm that **Saved order** is shown before closing the tab. Select **Showrunner cloud** in the catalog or cue
+   picker to search the approved branded library. The local Showrunner
+   connection uses `SHOWRUNNER_STORAGE_STATE` or `SHOWRUNNER_COOKIE_HEADER`
+   configured for the workstation process. Browse **Cached Showrunner
+   library** to search metadata from previously fetched pages. Add, replace,
+   or drop a cloud video to download and verify that exact branded file
+   before changing the draft. Completed downloads are available in **Local
+   media** on later launches.
+2. Choose **Render preview…** to render the saved show for local review. The
+   compilation shows its running status, then **Play review render** opens the
+   file in the same player. The review cut can surface the actual transitions
+   while programming and delivery findings are still open. **Render queue**
+   shows the running and completed jobs. Remove finished or failed entries to
+   clear the queue. The job logs and media stay on disk.
+3. Resolve the findings before opening **Render…** for broadcast. The shared
+   house master is 1080p SDR BT.709 AVC at 30 fps with 48 kHz stereo AAC-LC at
+   256 kb/s. Normalize the complete programme to −23 LUFS integrated (±0.5 LU)
+   and verify the encoded file at or below −2 dBTP. At each join the picture
+   fades out over 15 frames, holds black for three frames and fades in over 15
+   frames. The pauses contain 4,800 silent PCM samples per channel. Leave
+   picture re-encode off for an ordinary order edit. Open **Last render** to
+   check the broadcast master before preparing delivery.
+4. Choose **Publish handoff** on a matching mastered render to review the
+   registered Showrunner track list, download the full programme rundown and
+   open the Showrunner builder. Choose **Prepare delivery** on the show for
+   a versioned broadcast package. Use the returned versioned MP4
    path for upload and the CSV to update the Showrunner playlist. The cue JSON
    preserves the editor revision, master hash, exact frame timings, and ordered
    content and creator DIDs for comparison. The MP4 path stays tied to that
    version when a later render replaces the current master. Check the package
    revision, plan digest and master hash before transferring it.
-4. In Showrunner, verify the saved order and Registry DIDs against the cue
+5. When the Operator approves a missing Registry entry, open **Showrunner
+   track list** on the saved compilation. The CSV includes the registered
+   works in running order. The full rundown preserves every cue and records
+   which works appear only in the programme. This step creates no Registry
+   upload record. In Showrunner, verify the saved order and Registry DIDs against the cue
    sheet, approve the playlist revision, then replace its wheel with the
    prepared MP4. Confirm the new wheel hash and HLS status before attaching
    it to the broadcaster. Read back the channel attachment and exact wheel

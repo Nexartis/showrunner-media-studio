@@ -63,11 +63,17 @@
 				display: none;
 				align-items: center;
 				gap: 6px;
+				min-width: 0;
+				max-width: 100%;
 			}
+			.comp-nav button { flex: none; }
 			.comp-nav.show {
 				display: flex;
 			}
 			.comp-nav select {
+				min-width: 0;
+				max-width: 16rem;
+				text-overflow: ellipsis;
 				background: var(--bg);
 				border: 1px solid var(--line-strong);
 				border-radius: 8px;
@@ -80,6 +86,32 @@
 				grid-template-columns: minmax(0, 1fr) 380px;
 				height: calc(100dvh - 54px);
 				min-height: 0;
+			}
+			.order-workspace > main {
+				grid-template-rows: max-content max-content;
+				overflow: auto;
+				align-content: start;
+			}
+			.order-workspace .stage { flex-shrink: 0; }
+			.order-workspace .stage video, .order-workspace #programCard { max-height: min(64dvh, 58rem); }
+			.order-workspace .stage-col { padding-bottom: 12px; }
+			.order-workspace .meta-col { max-height: min(70dvh, 62rem); }
+			.order-workspace .stage-col > .list-head,
+			.order-workspace .stage-col > .list { display: none; }
+			#runningOrder {
+				grid-column: 1 / -1;
+				min-width: 0;
+				border-top: 1px solid var(--line);
+			}
+			#orderEditor {
+				display: block;
+				width: 100%;
+				height: clamp(30rem, 66dvh, 56rem);
+				border: 0;
+			}
+			@media (max-width: 900px) {
+				.order-workspace .meta-col { display: none; }
+				#orderEditor { height: max(34rem, 72dvh); }
 			}
 			.stage-col {
 				display: flex;
@@ -105,6 +137,15 @@
 				display: block;
 			}
 			#video[hidden], #programCard[hidden] { display: none; }
+			.embedded-preview .topbar,
+			.embedded-preview .meta-col,
+			.embedded-preview .skip-link { display: none; }
+			.embedded-preview > main { display: block; height: 100dvh; }
+			.embedded-preview .stage-col { height: 100%; padding: 0; gap: 5px; }
+			.embedded-preview .stage { flex-shrink: 0; }
+			.embedded-preview .stage video, .embedded-preview #programCard { max-height: min(61dvh, 15rem); }
+			.embedded-preview .transport { margin-inline: 3px; }
+			.embedded-preview .row:has(.cue-play) { flex-wrap: nowrap; }
 			#programCard {
 				width: 100%;
 				aspect-ratio: 16 / 9;
@@ -119,6 +160,24 @@
 			#programCard span { font-size: clamp(0.8rem, 2vw, 1.2rem); }
 			#list .idx { width: 9ch; flex-shrink: 0; }
 			#list .row[aria-current="true"] { border-inline-start: 2px solid var(--accent); }
+			.cue-play {
+				display: flex;
+				align-items: center;
+				flex: 1;
+				min-width: 0;
+				gap: 9px;
+				padding: 0;
+				border: 0;
+				background: transparent;
+				color: inherit;
+				font: inherit;
+				text-align: left;
+				cursor: pointer;
+			}
+			@media (max-width: 560px) {
+				.row:has(.cue-play) { flex-wrap: wrap; }
+				.row .cue-play { flex-basis: 100%; }
+			}
 			.transport {
 				display: flex;
 				align-items: center;
@@ -395,8 +454,8 @@
 				<div class="brand-sub">Pop-out Player</div>
 			</div>
 			<div class="modes" role="tablist" aria-label="Player mode">
-				<button id="modeCatalog" role="tab" class="on">Catalog set</button>
 				<button id="modeComp" role="tab">Compilation</button>
+				<button id="modeCatalog" role="tab" class="on">Catalog set</button>
 			</div>
 			<div class="comp-nav" id="compNav">
 				<button
@@ -416,17 +475,18 @@
 				>
 					›
 				</button>
+				<button id="newCompilation" type="button" class="btn" hidden>New compilation</button>
 			</div>
 			<div class="modes" id="sourceModes" role="tablist" aria-label="Compilation source">
-				<button id="sourceRendered" role="tab" class="on">Last render</button>
-				<button id="sourcePlaylist" role="tab">Current order</button>
+				<button id="sourcePlaylist" role="tab" class="on">Current order</button>
+				<button id="sourceReview" role="tab">Review render</button>
+				<button id="sourceRendered" role="tab">Last render</button>
 			</div>
-			<button id="editOrder" class="btn" hidden>Edit order</button>
-			<button id="saveOrder" class="btn primary" hidden>Save order</button>
 			<span id="status" role="status" aria-live="polite"></span>
 			<span class="spacer"></span>
 			<button id="sound" class="btn" title="Turn sound on">Sound on</button>
-			<a id="editorLink" class="btn" href="/" title="Open this compilation in the editor">Editor</a>
+			<button id="editOrder" type="button" class="btn primary" aria-controls="runningOrder" hidden>Edit order</button>
+			<button id="publishHandoff" type="button" class="btn primary" hidden>Publish handoff</button>
 		</header>
 		<main>
 			<section class="stage-col">
@@ -487,14 +547,19 @@
 				</div>
 				<div id="metaBody"></div>
 			</aside>
+			<section id="runningOrder" aria-label="Running order editor" hidden>
+				<iframe id="orderEditor" title="Compilation running order"></iframe>
+			</section>
 		</main>
 
 		<script src="/dj-sets-ui.js"></script>
 		<script type="module">
-			import { formatRuntime } from '/dj-sets-runtime.mjs';
+			import { formatCueTime as formatFrame, formatRuntime, programmeCues } from '/dj-sets-runtime.mjs';
 
-			const { readMeta, needsReview, safetyTone, searchText, debounce, storage, keyboardActivate, PAGE_SIZE, pager, openDialog, closeDialog } = window.DjSetsUI;
+			const { readMeta, needsReview, safetyTone, searchText, debounce, storage, keyboardActivate, PAGE_SIZE, pager } = window.DjSetsUI;
 			const params = new URLSearchParams(location.search);
+			const embeddedPreview = window.parent !== window && params.get('embed') === '1';
+			document.body.classList.toggle('embedded-preview', embeddedPreview);
 			const stored = (() => {
 				try {
 					return JSON.parse(sessionStorage.getItem('dj-sets-player-filters') || 'null') || {};
@@ -510,20 +575,15 @@
 			};
 
 			let mode = params.get('mode') === 'comp' ? 'comp' : 'catalog';
-			let sourceMode = params.get('source') === 'playlist' ||
-				(!params.has('source') && storage('localStorage', 'getItem', 'dj-sets-source-mode') !== 'rendered')
-				? 'playlist' : 'rendered';
-			let editMode = false;
-			let dragFrom = -1;
+			const initialSource = params.get('source');
+			let sourceMode = ['rendered', 'review'].includes(initialSource) && !params.has('edit') ? initialSource : 'playlist';
 			let catalog = null;
 			let state = null;
 			let reviewOnly = false;
 			const programById = new Map();
-			let editsPending = false;
-			let savingOrder = false;
 			let checkingRevision = false;
-			const previewRequests = new Map();
-			let pendingSeek = null;
+			let pendingCue = null;
+			let previewFrame = null;
 			let cardPlayback = null;
 			let advanceTimer = null;
 			let corrections = { revision: 0, entries: {} };
@@ -538,6 +598,12 @@
 			const byId = new Map();
 			const effCache = new Map();
 			const video = document.getElementById('video');
+			const runningOrder = document.getElementById('runningOrder');
+			const orderEditor = document.getElementById('orderEditor');
+			let orderEditorReady = false;
+			let orderEditorComp = null;
+			let pendingHandoff = null;
+			let pendingCreate = false;
 
 			function el(tag, props = {}, ...children) {
 				const node = document.createElement(tag);
@@ -603,6 +669,7 @@
 				catalog = catalogBody;
 				state = stateBody;
 				reviewOnly = plans.reviewOnly === true;
+				document.getElementById('newCompilation').hidden = embeddedPreview || reviewOnly;
 				for (const info of plans.comps) programById.set(info.compId, info);
 				if (correctionsBody) corrections = correctionsBody;
 				for (const item of catalog.items) byId.set(item.id, item);
@@ -616,6 +683,7 @@
 					sourceMode = 'playlist';
 				}
 				setMode(mode, { initial: true });
+				if (embeddedPreview) window.parent.postMessage({ type: 'dj-sets-preview-ready', compId: activeComp }, location.origin);
 			}
 
 			function buildSafetyOptions() {
@@ -630,7 +698,7 @@
 			function buildCompOptions() {
 				const select = document.getElementById('compSelect');
 				select.replaceChildren();
-				for (const comp of state.comps) select.append(el('option', { value: comp.id }, comp.name));
+				for (const comp of state.comps) select.append(el('option', { value: comp.id }, comp.title || comp.name));
 				const requested = params.get('comp');
 				activeComp = state.comps.some((comp) => comp.id === requested)
 					? requested
@@ -659,21 +727,22 @@
 			}
 
 			function setMode(nextMode, options = {}) {
-				updateEditorLink();
 				mode = nextMode;
+				syncOrderEditor();
 				clearCard();
 				document.getElementById('modeCatalog').classList.toggle('on', mode === 'catalog');
 				document.getElementById('modeComp').classList.toggle('on', mode === 'comp');
 				document.getElementById('filters').style.display = mode === 'catalog' ? 'grid' : 'none';
 				document.getElementById('compNav').classList.toggle('show', mode === 'comp');
 				document.getElementById('sourceModes').style.display = mode === 'comp' ? 'flex' : 'none';
-				document.getElementById('sourceRendered').classList.toggle('on', sourceMode === 'rendered');
-				document.getElementById('sourcePlaylist').classList.toggle('on', sourceMode === 'playlist');
-				document.getElementById('editOrder').hidden = reviewOnly || mode !== 'comp' || sourceMode !== 'playlist';
-				document.getElementById('saveOrder').hidden = reviewOnly || !(editsPending || (mode === 'comp' && sourceMode === 'playlist' && editMode));
+				syncSourceTabs();
 				const url = new URL(location.href);
 				url.searchParams.set('mode', mode);
-				if (mode === 'comp' && activeComp) url.searchParams.set('comp', activeComp);
+				url.searchParams.delete('edit');
+				if (mode === 'comp' && activeComp) {
+					url.searchParams.set('comp', activeComp);
+					url.searchParams.set('source', sourceMode);
+				}
 				history.replaceState(null, '', url);
 				if (mode === 'catalog') {
 					items = filteredItems();
@@ -685,90 +754,103 @@
 					});
 					renderFiltersMeta();
 				} else {
-					loadCompTracks();
-					renderCompList();
-					selectTrack(0);
+					refreshCompilation();
 				}
 			}
 
-			const formatFrame = (seconds) => {
-				if (seconds === null) return '—';
-				const ms = Math.round(seconds * 1000);
-				return `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}.${String(ms % 1000).padStart(3, '0')}`;
-			};
 			const fixedRoleName = (role) => ({ intro: 'Opening', end: 'Show sign-off', premiere: 'World Premiere ident' }[role]);
 			const trackName = (track) => fixedRoleName(track.role) ?? track.item?.name ??
 				({ intro: 'Opening', fill: 'Intermission', end: 'Show sign-off' }[track.role] ??
 					(track.kind === 'generated' ? 'Station card' : 'Unavailable media'));
-			const trackLabel = (track) => track.role === 'premiere' && track.item ? track.item.name :
+			const trackLabel = (track) => fixedRoleName(track.role) && track.item ? track.item.name :
 				fixedRoleName(track.role) ?? (track.kind === 'generated'
 				? [track.card?.heading, track.card?.subheading].filter(Boolean).join(' · ')
 				: track.pinned ? 'World Premiere ident' : track.kind === 'bumper' ? 'Interlude bumper' : 'Video');
 
-			function compTracksFor(compId) {
-				const comp = state.comps.find((entry) => entry.id === compId);
-				if (!comp) return [];
-				const info = programById.get(compId);
-				const plan = sourceMode === 'playlist' ? info?.plan : info?.renderedPlan;
-				let editableIndex = 0;
-				if (!plan) {
-					if (sourceMode === 'rendered') return [];
-					return (comp.items ?? comp.clipIds.map((id) => ({ id, kind: 'clip' }))).map((entry, index) => ({
-						...entry, item: byId.get(entry.id), startSeconds: null, editIndex: index,
-						durationSeconds: byId.get(entry.id)?.durationSeconds
-					}));
-				}
-				const sequence = plan.segments.filter((segment) => segment.kind !== 'pause');
-				return sequence.map((segment, position) => {
-					const pinned = segment.role === 'premiere' || (plan.premiereBumperIds ?? [plan.premiereBumperId]).includes(segment.id);
-					const fixed = ['intro', 'end'].includes(segment.role) || pinned || segment.kind === 'generated';
-					const following = sequence[position + 1];
-					return {
-						...segment,
-						item: byId.get(segment.id),
-						pinned,
-						premiereClipId: segment.premiereClipId ?? (pinned && following?.kind === 'clip' ? following.id : null),
-						startSeconds: segment.startFrame / plan.fps,
-						editIndex: fixed ? null : editableIndex++
-					};
-				});
+			function activePlan() {
+				const info = programById.get(activeComp);
+				if (sourceMode === 'review') return info?.reviewRender?.plan;
+				return sourceMode === 'playlist' ? info?.plan : info?.renderedPlan;
+			}
+
+			function syncSourceTabs() {
+				document.getElementById('sourceRendered').classList.toggle('on', sourceMode === 'rendered');
+				document.getElementById('sourcePlaylist').classList.toggle('on', sourceMode === 'playlist');
+				const reviewTab = document.getElementById('sourceReview');
+				reviewTab.classList.toggle('on', sourceMode === 'review');
+				const info = programById.get(activeComp);
+				reviewTab.hidden = sourceMode !== 'review' && !info?.reviewRender;
+				const currentMaster = sourceMode === 'review' ? info?.reviewRender?.matchesCurrent && info.reviewRender.master?.bound
+					: sourceMode === 'rendered' && info?.matchesRender && info.broadcastMaster?.profileCurrent && info.broadcastMaster.bound;
+				document.getElementById('publishHandoff').hidden =
+					mode !== 'comp' || embeddedPreview || reviewOnly || !currentMaster;
 			}
 
 			function mediaUrlFor(item) {
 				return item ? `/media?path=${encodeURIComponent(item.path || item.id)}` : '';
 			}
 
-			function loadCompTracks() {
-				clearCard();
+			function refreshCompilation(previous, playback = {}) {
+				const plan = activePlan();
+				compTracks = plan ? programmeCues(plan).map((cue) => ({ ...cue, item: byId.get(cue.id) })) : [];
 				selectedTrack = -1;
-				compTracks = activeComp ? compTracksFor(activeComp) : [];
 				const info = programById.get(activeComp);
-				setVideoSrc(sourceMode === 'rendered' && info?.rendered
-					? `/media?${new URLSearchParams({ comp: activeComp, ...(info.broadcastMaster ? { profile: 'broadcast' } : {}) })}` : '');
+				const renderProfile = sourceMode === 'review' && plan ? 'review'
+					: sourceMode === 'rendered' && info?.rendered ? (info.broadcastMaster ? 'broadcast' : 'draft') : '';
+				setVideoSrc(renderProfile ? `/media?${new URLSearchParams({ comp: activeComp, profile: renderProfile })}` : '');
+				syncSourceTabs();
+				const retained = previous ? compTracks.findIndex((track) => track.id === previous.id &&
+					track.role === previous.role && track.startFrame === previous.startFrame) : -1;
+				renderCompList();
+				selectTrack(retained >= 0 ? retained : 0, retained >= 0 ? playback : {});
 			}
 
 			function clearCard() {
 				clearTimeout(advanceTimer);
 				advanceTimer = null;
+				cancelAnimationFrame(previewFrame);
+				previewFrame = null;
 				if (cardPlayback) clearTimeout(cardPlayback.timer);
 				cardPlayback = null;
 				document.getElementById('programCard').hidden = true;
 				video.hidden = false;
-				pendingSeek = null;
+				pendingCue = null;
 			}
 
-			function nextPreviewTrack() {
-				const info = programById.get(activeComp);
-				if (mode !== 'comp' || sourceMode !== 'playlist' || editMode ||
-					selectedTrack < 0 || selectedTrack >= compTracks.length - 1) return;
-				if (advanceTimer) return;
+			function finishPreviewCue() {
+				if (mode !== 'comp' || sourceMode !== 'playlist' || advanceTimer !== null || pendingCue) return;
 				const track = compTracks[selectedTrack];
-				const remaining = track && video.getAttribute('src') ? Math.max(0, track.durationSeconds - video.currentTime) : 0;
-				const delta = (remaining + (info?.plan?.pauseFrames ?? 0) / (info?.plan?.fps ?? 30)) * 1000;
-				advanceTimer = setTimeout(() => {
-					advanceTimer = null;
-					selectTrack(selectedTrack + 1, { autoplay: true });
-				}, delta);
+				if (!track) return;
+				video.pause();
+				if (selectedTrack < compTracks.length - 1) {
+					const next = selectedTrack + 1;
+					advanceTimer = setTimeout(() => {
+						advanceTimer = null;
+						selectTrack(next, { autoplay: true });
+					}, track.pauseAfterSeconds * 1000);
+				}
+				updateClock();
+				updateTransport();
+			}
+
+			function checkPreviewBoundary() {
+				const track = compTracks[selectedTrack];
+				if (mode !== 'comp' || sourceMode !== 'playlist' || !track || video.paused ||
+					video.seeking || pendingCue || video.currentTime < track.durationSeconds) return;
+				finishPreviewCue();
+			}
+
+			function watchPreview() {
+				previewFrame = null;
+				checkPreviewBoundary();
+				if (cardPlayback?.timer) updateClock();
+				if (cardPlayback?.timer || (mode === 'comp' && sourceMode === 'playlist' && !video.paused)) {
+					previewFrame = requestAnimationFrame(watchPreview);
+				}
+			}
+
+			function startPreviewClock() {
+				if (previewFrame === null) previewFrame = requestAnimationFrame(watchPreview);
 			}
 
 			function toggleCard() {
@@ -784,10 +866,11 @@
 					card.timer = setTimeout(() => {
 						card.timer = null;
 						card.remaining = 0;
-						updateTransport();
-						nextPreviewTrack();
+						finishPreviewCue();
 					}, card.remaining);
+					startPreviewClock();
 				}
+				updateClock();
 				updateTransport();
 			}
 
@@ -805,21 +888,15 @@
 				const duration = track.durationSeconds * 1000;
 				cardPlayback = { duration, remaining: duration, started: 0, timer: null };
 				if (autoplay) toggleCard();
-				document.getElementById('nowTime').textContent =
-					`${formatFrame(track.startSeconds)} / ${formatFrame(track.startSeconds + track.durationSeconds)}`;
 			}
 
 			function setVideoSrc(src) {
-				if (!src) {
-					video.removeAttribute('src');
-					video.load();
-					return;
-				}
-				if (video.getAttribute('src') !== src) {
-					video.dataset.painted = '';
-					video.src = src;
-					video.load();
-				}
+				if ((video.getAttribute('src') || '') === src) return;
+				video.pause();
+				video.dataset.painted = '';
+				if (src) video.src = src;
+				else video.removeAttribute('src');
+				video.load();
 			}
 
 			function renderFiltersMeta() {
@@ -878,23 +955,6 @@
 								: null,
 						el('span', { class: 'dur' }, fmt(meta.durationSeconds))
 					);
-					if (editMode) {
-						row.append(
-							el(
-								'button',
-								{
-									class: 'btn icon',
-									title: 'Add to the active playlist',
-									'aria-label': 'Add ' + item.name + ' to playlist',
-									onclick: (event) => {
-										event.stopPropagation();
-										addToPlaylist(item.id);
-									}
-								},
-								'+'
-							)
-						);
-					}
 					root.append(row);
 				});
 				if (!items.length)
@@ -910,20 +970,14 @@
 				compTracks.forEach((track, index) => {
 					const meta = effective(track.item);
 					const missing = meta ? needsReview(meta) : [];
-					const row = el(
-						'div',
-						{
-							class: `row${index === selectedTrack ? ' on' : ''}`,
-							tabindex: 0,
-							role: 'button',
-							'aria-current': String(index === selectedTrack),
-							onkeydown: (event) => {
-								if (event.target !== row || !['Enter', ' '].includes(event.key)) return;
-								event.preventDefault();
-								event.stopPropagation();
-								selectTrack(index, { seek: true, autoplay: true });
-							},
-							onclick: () => selectTrack(index, { seek: true, autoplay: true })
+					const row = el('div', {
+						class: `row${index === selectedTrack ? ' on' : ''}`,
+						'aria-current': String(index === selectedTrack)
+					});
+					row.append(el(
+						'button', {
+							type: 'button', class: 'cue-play',
+							onclick: () => selectTrack(index, { autoplay: true })
 						},
 						el(
 							'span',
@@ -947,50 +1001,19 @@
 							)
 						),
 						el('span', { class: 'dur' }, formatFrame(track.durationSeconds ?? null))
-					);
-					if (editMode && sourceMode === 'playlist' && Number.isInteger(track.editIndex)) {
-						row.draggable = true;
-						row.ondragstart = (event) => {
-							dragFrom = track.editIndex;
-							event.dataTransfer.effectAllowed = 'move';
-							event.dataTransfer.setData('text/plain', String(index));
-						};
-						row.ondragover = (event) => event.preventDefault();
-						row.ondrop = (event) => {
-							event.preventDefault();
-							event.stopPropagation();
-							moveTrack(dragFrom, track.editIndex);
-						};
-						row.append(el('span', { class: 'reorder' }, ...[-1, 1].map((delta) => el('button', { class: 'btn icon', disabled: track.editIndex + delta < 0 || track.editIndex + delta >= editableItems(activeCompEntry()).length, 'aria-label': `Move ${trackName(track)} ${delta < 0 ? 'up' : 'down'}`, onclick: (event) => { event.stopPropagation(); moveTrack(track.editIndex, track.editIndex + delta); } }, delta < 0 ? '↑' : '↓'))));
-						row.append(
-							el(
-								'button',
-								{
-									class: 'btn icon',
-									title: 'Remove from playlist',
-									'aria-label': `Remove ${trackName(track)}`,
-									onclick: (event) => {
-										event.stopPropagation();
-										removeTrack(track.editIndex);
-									}
-								},
-								'×'
-							)
-						);
-					}
+					));
 					root.append(row);
 				});
 				const info = programById.get(activeComp);
-				const plan = sourceMode === 'rendered' ? info?.renderedPlan : info?.plan;
+				const plan = activePlan();
 				if (!compTracks.length) root.append(el('div', { class: 'empty' },
+					sourceMode === 'review' ? 'No review render yet. Start one in Current order.' :
 					sourceMode === 'rendered'
 						? info?.rendered
-							? 'This older draft has no verified timeline. Switch to Current order to review the plan.'
-							: 'No rendered draft yet. Switch to Current order to review the plan.'
-						: 'This compilation has no items.'));
-				if (sourceMode === 'playlist' && info?.refusal) {
-					root.prepend(el('div', { class: 'empty' }, info.refusal.message));
-				}
+							? 'This render has no verified cue list. You can still play the video.'
+							: 'No rendered draft yet.'
+						: info?.planning ? 'Calculating timeline…' : info?.refusal?.message ??
+							(state.comps.find(({ id }) => id === activeComp)?.items?.length === 0 ? 'Add a cue to start the timeline.' : 'Timeline unavailable.')));
 				document.getElementById('listTitle').textContent = plan?.title ??
 					state.comps.find((entry) => entry.id === activeComp)?.name ?? 'Compilation';
 				document.getElementById('listMeta').textContent = plan
@@ -1021,36 +1044,83 @@
 			}
 
 			function selectTrack(index, options = {}) {
-				if (!compTracks.length) {
-					selectedTrack = -1;
-					clearCard(); setVideoSrc('');
-					document.getElementById('nowTitle').textContent = 'No programme items';
-					document.getElementById('nowTime').textContent = '0:00 / 0:00';
-					renderMeta(null);
-					renderCompMeta();
-					updateTransport();
-					return;
-				}
-				selectedTrack = Math.max(0, Math.min(index, compTracks.length - 1));
-				const track = compTracks[selectedTrack];
 				clearCard();
+				selectedTrack = compTracks.length ? Math.max(0, Math.min(index, compTracks.length - 1)) : -1;
+				const track = compTracks[selectedTrack];
 				if (sourceMode === 'playlist') {
-					if (track.kind === 'generated') showCard(track, options.autoplay);
+					if (track?.kind === 'generated') showCard(track, options.autoplay);
 					else {
-						setVideoSrc(mediaUrlFor(track.item));
-						if (video.readyState > 0) video.currentTime = 0;
-						if (options.autoplay) playVideo();
+						setVideoSrc(mediaUrlFor(track?.item));
+						if (track?.item) cueVideo(options.offset ?? 0, options.autoplay);
 					}
-				} else {
-					if (options.seek && track.startSeconds !== null) {
-						if (video.readyState > 0) video.currentTime = track.startSeconds;
-						else pendingSeek = track.startSeconds;
-					}
-					if (options.autoplay) playVideo();
+				} else if (track) {
+					cueVideo(track.startSeconds, options.autoplay);
 				}
-				renderCompList();
 				renderCompMeta(track);
 				markSelectedRow();
+				announceCue();
+				updateClock();
+				updateTransport();
+			}
+
+			function announceCue() {
+				if (orderEditorReady && mode === 'comp' && sourceMode === 'playlist') {
+					orderEditor.contentWindow.postMessage({
+						type: 'dj-sets-order-cue', compId: activeComp, frame: compTracks[selectedTrack]?.startFrame ?? null
+					}, location.origin);
+				}
+			}
+
+			function cueVideo(seconds, autoplay = false) {
+				video.pause();
+				pendingCue = { seconds, autoplay, seeking: false };
+				resolveVideoCue();
+			}
+
+			function resolveVideoCue() {
+				const cue = pendingCue;
+				if (!cue || !video.readyState) return;
+				if (!cue.seeking) {
+					cue.seeking = true;
+					// Avoid a redundant native seek when a new source is already at its first frame.
+					if (video.seeking || Math.abs(video.currentTime - cue.seconds) > 0.0001) {
+						video.currentTime = cue.seconds;
+					}
+				}
+				if (video.seeking) return;
+				pendingCue = null;
+				if (cue.autoplay) playVideo();
+			}
+
+			function togglePlayback() {
+				if (advanceTimer !== null) {
+					clearTimeout(advanceTimer);
+					advanceTimer = null;
+				} else if (cardPlayback) {
+					toggleCard();
+				} else if (pendingCue) {
+					pendingCue.autoplay = !pendingCue.autoplay;
+				} else if (video.paused) {
+					playVideo();
+				} else {
+					video.pause();
+				}
+				updateTransport();
+			}
+
+			function updateClock() {
+				const plan = mode === 'comp' ? activePlan() : null;
+				const track = compTracks[selectedTrack];
+				let current = pendingCue?.seconds ?? video.currentTime;
+				if (mode === 'comp' && sourceMode === 'playlist') {
+					if (cardPlayback) {
+						const elapsed = cardPlayback.timer ? performance.now() - cardPlayback.started : 0;
+						current = (cardPlayback.duration - cardPlayback.remaining + elapsed) / 1000;
+					}
+					current = track ? track.startSeconds + Math.min(current, track.durationSeconds) : null;
+				}
+				const total = plan ? plan.totalFrames / plan.fps : Number.isFinite(video.duration) ? video.duration : null;
+				document.getElementById('nowTime').textContent = `${formatFrame(current)} / ${formatFrame(total)}`;
 			}
 
 			function playVideo() {
@@ -1075,7 +1145,8 @@
 				document.getElementById('prev').disabled = count === 0 || (mode === 'comp' && selectedTrack <= 0);
 				document.getElementById('next').disabled = count === 0 || (mode === 'comp' && selectedTrack >= count - 1);
 				document.getElementById('play').disabled = !cardPlayback && !video.getAttribute('src');
-				const paused = cardPlayback ? !cardPlayback.timer : video.paused;
+				const paused = advanceTimer === null &&
+					(cardPlayback ? !cardPlayback.timer : pendingCue ? !pendingCue.autoplay : video.paused);
 				document.getElementById('play').textContent = paused ? '▶︎' : '❚❚';
 			}
 
@@ -1084,7 +1155,7 @@
 					if (!items.length) return;
 					selectIndex(selectedIndex + delta, { autoplay: options.autoplay !== false });
 				} else if (compTracks[selectedTrack + delta]) {
-					selectTrack(selectedTrack + delta, { seek: true, autoplay: true });
+					selectTrack(selectedTrack + delta, { autoplay: true });
 				}
 			}
 
@@ -1108,20 +1179,22 @@
 			function renderCompMeta(track) {
 				const comp = state.comps.find((entry) => entry.id === activeComp);
 				const info = programById.get(activeComp);
-				const plan = sourceMode === 'playlist' ? info?.plan : info?.renderedPlan;
+				const plan = activePlan();
 				document.getElementById('metaTitle').textContent = plan?.title ?? comp?.name ?? 'Compilation';
 				document.getElementById('metaPath').textContent = sourceMode === 'playlist'
-					? 'Full source sequence · final programme fades and mastering are reviewed in Last render'
+					? 'Source preview · review final fades and mastering in Last render'
+					: sourceMode === 'review'
+						? 'Local review render' + (info?.reviewRender?.master ? ' · ' + info.reviewRender.master.integratedLufs + ' LUFS' : '')
 					: info?.broadcastMaster ? 'Broadcast master · ' + info.broadcastMaster.integratedLufs + ' LUFS'
 						: info?.rendered ? 'Rendered draft' : 'No draft';
 				document.getElementById('metaSummary').replaceChildren(...[
-					el('span', { class: 'chip' }, sourceMode === 'playlist' ? 'Current order' : 'Last render'),
+					el('span', { class: 'chip' }, ({ playlist: 'Current order', review: 'Review render', rendered: 'Last render' })[sourceMode]),
 					sourceMode === 'rendered' && info?.rendered && !plan
 						? el('span', { class: 'chip warn' }, 'Timeline unavailable')
 						: null,
-					sourceMode === 'rendered' && plan
-						? el('span', { class: `chip ${info.matchesRender ? 'good' : 'warn'}` },
-							info.matchesRender ? 'Matches current order' : 'Earlier order')
+					sourceMode !== 'playlist' && plan
+						? el('span', { class: `chip ${plan.digest === info.plan?.digest ? 'good' : 'warn'}` },
+							plan.digest === info.plan?.digest ? 'Matches current order' : 'Earlier order')
 						: null,
 					plan ? el('span', { class: 'chip' }, `${formatRuntime(plan.totalFrames / plan.fps)} runtime`) : null,
 					sourceMode === 'rendered' && info?.exact && plan
@@ -1129,19 +1202,17 @@
 				].filter(Boolean));
 				const body = document.getElementById('metaBody');
 				body.replaceChildren();
-				if (sourceMode === 'rendered' && info?.broadcastMaster) {
-					body.append(section('Broadcast audio', kv('Integrated', info.broadcastMaster.integratedLufs + ' LUFS'),
-						kv('True peak', info.broadcastMaster.truePeakDbtp + ' dBTP')));
+				const master = sourceMode === 'review' ? info?.reviewRender?.master : sourceMode === 'rendered' ? info?.broadcastMaster : null;
+				if (master) {
+					body.append(section('Mastered audio', kv('Integrated', master.integratedLufs + ' LUFS'),
+						kv('True peak', master.truePeakDbtp + ' dBTP')));
 				}
 				if (!track) {
 					document.getElementById('nowTitle').textContent = comp?.name || 'Compilation';
-					document.getElementById('nowSub').textContent =
-						`${formatRuntime(plan ? plan.totalFrames / plan.fps : sourceMode === 'playlist' ? info?.runtimeSeconds : NaN)} ${sourceMode === 'playlist' ? 'current order preview' : 'rendered draft'}`;
+					document.getElementById('nowSub').textContent = sourceMode === 'playlist'
+						? info?.planning ? 'Calculating timeline…' : info?.refusal?.message ?? 'Timeline unavailable'
+						: info?.rendered ? 'Cue list unavailable' : 'No rendered draft yet';
 					return;
-				}
-				if (sourceMode === 'playlist' && track.pinned && track.premiereClipId) {
-					const choose = premiereChoice(track);
-					if (choose) body.append(section('Premiere ident', choose));
 				}
 				const item = track.item;
 				const meta = effective(item);
@@ -1321,28 +1392,16 @@
 			document.getElementById('modeComp').addEventListener('click', () => setMode('comp'));
 			document.getElementById('sound').addEventListener('click', () => {
 				video.muted = !video.muted;
-				if (!video.muted) {
-					video.volume = 1;
-					video.play().catch(() => {});
-				}
-				document.getElementById('sound').textContent = video.muted ? 'Sound on' : 'Mute';
+				if (!video.muted) video.volume = 1;
 			});
 			document.getElementById('compSelect').addEventListener('change', (event) => {
-				activeComp = event.target.value;
-				syncCompUrl();
-				loadCompTracks();
-				renderCompList();
-				selectTrack(0, { seek: false });
+				showCompilation(event.target.value);
 			});
 			document.getElementById('compPrev').addEventListener('click', () => changeComp(-1));
 			document.getElementById('compNext').addEventListener('click', () => changeComp(1));
 			document.getElementById('prev').addEventListener('click', () => step(-1));
 			document.getElementById('next').addEventListener('click', () => step(1));
-			document.getElementById('play').addEventListener('click', () => {
-				if (cardPlayback) toggleCard();
-				else if (video.paused) playVideo();
-				else video.pause();
-			});
+			document.getElementById('play').addEventListener('click', togglePlayback);
 			for (const id of ['q', 'kind', 'safety', 'review']) {
 				const applyFilter = () => {
 					catalogPage = 0;
@@ -1356,24 +1415,28 @@
 				};
 				document.getElementById(id).addEventListener(id === 'q' ? 'input' : 'change', id === 'q' ? debounce(applyFilter) : applyFilter);
 			}
-			video.addEventListener('play', updateTransport);
+			video.addEventListener('play', () => {
+				if (pendingCue && !video.paused) {
+					pendingCue.autoplay = true;
+					video.pause();
+				}
+			});
+			video.addEventListener('playing', () => {
+				if (mode === 'comp' && sourceMode === 'playlist') startPreviewClock();
+				updateTransport();
+			});
 			video.addEventListener('pause', updateTransport);
 			video.addEventListener('error', () => {
-				status('Media unavailable — the draft may not be rendered yet', 'bad');
+				pendingCue = null;
+				status('Media unavailable', 'bad');
 				document.getElementById('nowSub').textContent = 'Media unavailable';
+				updateTransport();
 			});
 			video.addEventListener('timeupdate', () => {
 				if (cardPlayback) return;
-				if (mode === 'comp' && sourceMode === 'playlist' && !editMode) {
-					const track = compTracks[selectedTrack];
-					if (track && video.currentTime >= track.durationSeconds && !video.paused) {
-						video.pause();
-						nextPreviewTrack();
-					}
-				}
-				if (mode === 'comp' && sourceMode === 'rendered' && pendingSeek === null) {
-					let index = compTracks.length - 1;
-					while (index >= 0 && compTracks[index].startSeconds > video.currentTime + 0.001) index -= 1;
+				checkPreviewBoundary();
+				if (mode === 'comp' && sourceMode !== 'playlist' && !pendingCue && !video.seeking) {
+					const index = compTracks.findLastIndex((track) => track.startSeconds <= video.currentTime);
 					if (index >= 0 && index !== selectedTrack) {
 						selectedTrack = index;
 						renderCompMeta(compTracks[index]);
@@ -1381,23 +1444,15 @@
 						updateTransport();
 					}
 				}
-				const offset = mode === 'comp' && sourceMode === 'playlist' ? compTracks[selectedTrack]?.startSeconds ?? 0 : 0;
-				const current = formatFrame(offset + video.currentTime);
-				const plan = sourceMode === 'playlist' && mode === 'comp' ? programById.get(activeComp)?.plan : null;
-				const total = plan ? formatFrame(plan.totalFrames / plan.fps)
-					: formatFrame(Number.isFinite(video.duration) ? video.duration : null);
-				document.getElementById('nowTime').textContent = `${current} / ${total}`;
+				updateClock();
 			});
-			video.addEventListener('loadedmetadata', () => {
-				const plan = mode === 'comp' && sourceMode === 'playlist' ? programById.get(activeComp)?.plan : null;
-				const start = plan ? compTracks[selectedTrack]?.startSeconds ?? 0 : 0;
-				const total = plan ? plan.totalFrames / plan.fps : Number.isFinite(video.duration) ? video.duration : null;
-				document.getElementById('nowTime').textContent = `${formatFrame(start)} / ${formatFrame(total)}`;
-				if (pendingSeek !== null) {
-					video.currentTime = pendingSeek;
-					pendingSeek = null;
-				}
-			});
+			for (const event of ['loadedmetadata', 'seeked']) {
+				video.addEventListener(event, () => {
+					resolveVideoCue();
+					updateClock();
+					updateTransport();
+				});
+			}
 			document.addEventListener('keydown', (event) => {
 				const target = event.target;
 				if (target && /^(INPUT|SELECT|TEXTAREA|BUTTON|A)$/.test(target.tagName)) return;
@@ -1409,22 +1464,77 @@
 					step(-1);
 				} else if (event.key === ' ' || event.code === 'Space') {
 					event.preventDefault();
-					if (cardPlayback) toggleCard();
-					else if (video.paused) playVideo();
-					else video.pause();
+					togglePlayback();
 				}
 			});
 
-			function updateEditorLink() {
-				document.getElementById('editorLink').href = activeComp ? `/?${new URLSearchParams({ comp: activeComp })}` : '/';
+			function syncOrderEditor() {
+				const canEdit = !embeddedPreview && !reviewOnly;
+				const show = canEdit && mode === 'comp' && sourceMode === 'playlist';
+				document.getElementById('editOrder').hidden = !canEdit;
+				runningOrder.hidden = !show;
+				document.body.classList.toggle('order-workspace', show);
+				document.querySelector('.skip-link').href = show ? '#runningOrder' : '#list';
+				if (!show) return;
+				if (!orderEditor.getAttribute('src')) {
+					const params = new URLSearchParams({ embed: 'order' });
+					if (activeComp) params.set('comp', activeComp);
+					orderEditor.src = `/?${params}`;
+				}
+				if (orderEditorReady && orderEditorComp !== activeComp) {
+					orderEditorComp = activeComp;
+					orderEditor.contentWindow.postMessage({ type: 'dj-sets-order-select', compId: activeComp }, location.origin);
+				}
+				if (orderEditorReady && pendingCreate) {
+					pendingCreate = false;
+					runningOrder.scrollIntoView({ block: 'nearest' });
+					orderEditor.contentWindow.postMessage({ type: 'dj-sets-open-create' }, location.origin);
+				}
+				if (orderEditorReady && pendingHandoff) {
+					const { compId, digest } = pendingHandoff;
+					pendingHandoff = null;
+					if (compId === activeComp) {
+						runningOrder.scrollIntoView({ block: 'start' });
+						orderEditor.contentWindow.postMessage({ type: 'dj-sets-open-publish', compId, digest }, location.origin);
+					}
+				}
 			}
 
-			function syncCompUrl() {
-				updateEditorLink();
+			function showCompilation(compId) {
+				if (!state?.comps.some((comp) => comp.id === compId)) return;
+				activeComp = compId;
+				document.getElementById('compSelect').value = compId;
 				const url = new URL(location.href);
-				url.searchParams.set('mode', 'comp');
-				if (activeComp) url.searchParams.set('comp', activeComp);
+				url.searchParams.set('comp', compId);
 				history.replaceState(null, '', url);
+				syncOrderEditor();
+				refreshCompilation();
+			}
+
+			function applyPreviewPlan(draft) {
+				const current = programById.get(draft.compId) ?? {};
+				const changed = current.plan?.digest !== draft.plan?.digest ||
+					Boolean(current.planning) !== draft.planning || current.refusal?.message !== draft.refusal?.message;
+				programById.set(draft.compId, { ...current, plan: draft.plan, planning: draft.planning,
+					refusal: draft.refusal, matchesRender: Boolean(draft.plan && draft.plan.digest === current.renderedPlan?.digest) });
+				const option = Array.from(document.getElementById('compSelect').options)
+					.find(({ value }) => value === draft.compId);
+				if (option && draft.plan?.title) option.textContent = draft.plan.title;
+				if (draft.select && !runningOrder.hidden && activeComp !== draft.compId) {
+					orderEditorComp = draft.compId;
+					showCompilation(draft.compId);
+				} else if (changed && draft.compId === activeComp && mode === 'comp') {
+					if (sourceMode === 'playlist') refreshCompilation(compTracks[selectedTrack]);
+					else renderCompMeta(compTracks[selectedTrack]);
+				}
+				if (draft.compId !== activeComp || sourceMode !== 'playlist' || mode !== 'comp') return;
+				if (Number.isInteger(draft.cueFrame)) {
+					const cue = compTracks.findIndex((track) => track.startFrame === draft.cueFrame);
+					if (cue >= 0) {
+						selectTrack(cue, { autoplay: true });
+						if (!embeddedPreview) video.closest('.stage').scrollIntoView({ block: 'nearest' });
+					}
+				}
 			}
 
 			function changeComp(delta) {
@@ -1434,151 +1544,27 @@
 					state.comps.findIndex((comp) => comp.id === activeComp)
 				);
 				const next = state.comps[(index + delta + state.comps.length) % state.comps.length];
-				activeComp = next.id;
-				document.getElementById('compSelect').value = activeComp;
-				syncCompUrl();
-				loadCompTracks();
-				renderCompList();
-				selectTrack(0, { seek: false });
+				showCompilation(next.id);
 			}
 
 			function setSourceMode(next) {
-				sourceMode = next === 'playlist' ? 'playlist' : 'rendered';
-				storage('localStorage', 'setItem', 'dj-sets-source-mode', sourceMode);
+				sourceMode = next;
 				const url = new URL(location.href);
 				url.searchParams.set('source', sourceMode);
 				history.replaceState(null, '', url);
-				editMode = false;
-				document.getElementById('sourceRendered').classList.toggle('on', sourceMode === 'rendered');
-				document.getElementById('sourcePlaylist').classList.toggle('on', sourceMode === 'playlist');
-				document.getElementById('editOrder').textContent = 'Edit order';
-				document.getElementById('editOrder').classList.remove('on');
-				document.getElementById('editOrder').hidden = reviewOnly || mode !== 'comp' || sourceMode !== 'playlist';
-				document.getElementById('saveOrder').hidden = !editsPending;
-				loadCompTracks();
-				renderCompList();
-				selectTrack(0);
-			}
-
-			function activeCompEntry() {
-				return state?.comps?.find((entry) => entry.id === activeComp) || null;
-			}
-
-			function premiereChoice(track) {
-				const info = programById.get(activeComp);
-				const choices = info?.plan?.premiereBumperIds ?? [info?.plan?.premiereBumperId].filter(Boolean);
-				if (!choices.length) return null;
-				return el('select', {
-					'aria-label': 'Premiere ident for ' + (byId.get(track.premiereClipId)?.name ?? 'video'),
-					disabled: reviewOnly,
-					onchange: (event) => {
-						const comp = activeCompEntry();
-						if (!comp) return;
-						comp.premiereChoices = { ...(comp.premiereChoices ?? {}), [track.premiereClipId]: event.target.value };
-						void refreshEdit(comp);
-					}
-				}, ...choices.map((id, index) => el('option', {
-					value: id, selected: track.id === id
-				}, byId.get(id)?.name ?? `Premiere ident ${index + 1}`)));
-			}
-
-			function editableItems(comp) {
-				if (!comp.items) comp.items = (programById.get(comp.id)?.plan?.editableItems ??
-					comp.clipIds.map((id) => ({ id, kind: 'clip' }))).slice();
-				return comp.items;
-			}
-
-			async function refreshEdit(comp) {
-				editsPending = true;
-				document.getElementById('saveOrder').hidden = false;
-				comp.clipIds = editableItems(comp).filter(({ kind }) => kind === 'clip').map(({ id }) => id);
-				const request = Symbol();
-				previewRequests.set(comp.id, request);
-				status('Updating timeline…');
-				try {
-					const response = await fetch('/api/plan', {
-						method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(comp)
-					});
-					const data = await response.json();
-					if (request !== previewRequests.get(comp.id)) return;
-					if (!response.ok) throw new Error(data.error);
-					Object.assign(programById.get(comp.id), data, { matchesRender: false });
-					if (mode === 'comp' && activeComp === comp.id && sourceMode === 'playlist') {
-						loadCompTracks();
-						selectTrack(0);
-					}
-					status(data.refusal ? data.refusal.message : 'Order changed · Save order to apply',
-						data.refusal ? 'bad' : '');
-				} catch (error) {
-					status(`Timeline update failed: ${error.message}`, 'bad');
-				}
-			}
-
-			function moveTrack(from, to) {
-				const comp = activeCompEntry();
-				if (!comp || from < 0 || to < 0 || from === to) return;
-				const items = editableItems(comp);
-				const [moved] = items.splice(from, 1);
-				items.splice(to, 0, moved);
-				void refreshEdit(comp);
-			}
-
-			function removeTrack(index) {
-				const comp = activeCompEntry();
-				if (!comp) return;
-				editableItems(comp).splice(index, 1);
-				void refreshEdit(comp);
-			}
-
-			function addToPlaylist(id) {
-				const comp = activeCompEntry();
-				const entry = byId.get(id);
-				if (!comp || !entry) return;
-				if (entry.kind === 'clip' && state.comps.some((show) => show.clipIds.includes(id))) {
-					status('This video is already in the lineup. Move it between shows in the editor.', 'bad');
-					return;
-				}
-				editableItems(comp).push({ id, kind: entry.kind });
-				void refreshEdit(comp);
-				renderCatalogList();
-			}
-
-			async function saveOrder() {
-				if (savingOrder || reviewOnly) return;
-				savingOrder = true;
-				const snapshot = JSON.stringify(state);
-				try {
-					const response = await fetch('/api/state', {
-						method: 'PUT', headers: { 'content-type': 'application/json' }, body: snapshot
-					});
-					const body = await response.json();
-					if (!response.ok || !body.ok) {
-						status(body.error === 'state_revision_mismatch' ? 'Order changed in another tab. Your edits are still here.' : `Save failed: ${body.error}`, 'bad');
-						return;
-					}
-					editsPending = snapshot !== JSON.stringify(state);
-					state.revision = body.revision;
-					document.getElementById('saveOrder').hidden = !editMode && !editsPending;
-					status(editsPending ? `Saved revision ${body.revision} · later edits need saving` : `Saved revision ${body.revision}`);
-				} catch (error) {
-					status(`Save failed: ${error.message}`, 'bad');
-				} finally {
-					savingOrder = false;
-				}
+				syncSourceTabs();
+				syncOrderEditor();
+				refreshCompilation();
 			}
 
 			async function checkRevision() {
-				if (checkingRevision || !state || document.hidden) return;
+				if (embeddedPreview || orderEditorReady || checkingRevision || !state || document.hidden) return;
 				checkingRevision = true;
 				try {
 					const response = await fetch('/api/state', { cache: 'no-store' });
 					if (!response.ok) throw new Error(`HTTP ${response.status}`);
 					const fresh = await response.json();
 					if (fresh.revision === state.revision) return;
-					if (editsPending || savingOrder) {
-						status('A newer saved order is available. Save or reconcile your current edits before reloading.', 'bad');
-						return;
-					}
 					const [catalogBody, plans, correctionsBody] = await Promise.all(
 						['/api/catalog', '/api/plan', '/api/corrections'].map(async (url) => {
 							const response = await fetch(url, { cache: 'no-store' });
@@ -1586,7 +1572,7 @@
 							return response.json();
 						})
 					);
-					if (fresh.revision !== plans.revision || editsPending || savingOrder) return;
+					if (fresh.revision !== plans.revision || orderEditorReady) return;
 					const chosen = compTracks[selectedTrack];
 					const previousComp = activeComp;
 					const previousTime = video.currentTime;
@@ -1604,15 +1590,11 @@
 						activeComp = previousComp;
 						document.getElementById('compSelect').value = activeComp;
 					}
+					syncOrderEditor();
 					if (mode === 'comp') {
-						loadCompTracks();
-						const retained = compTracks.findIndex((track) => track.id === chosen?.id && track.role === chosen?.role && track.startFrame === chosen?.startFrame);
-						selectTrack(retained >= 0 ? retained : 0);
-						if (retained >= 0 && sourceMode === 'playlist' && chosen?.kind !== 'generated') {
-							if (video.readyState) video.currentTime = Math.min(previousTime, compTracks[retained].durationSeconds);
-							else pendingSeek = Math.min(previousTime, compTracks[retained].durationSeconds);
-							if (wasPlaying) playVideo();
-						}
+						const playback = sourceMode === 'playlist' && chosen?.kind !== 'generated'
+							? { offset: Math.min(previousTime, chosen?.durationSeconds ?? 0), autoplay: wasPlaying } : {};
+						refreshCompilation(previousComp === activeComp ? chosen : undefined, playback);
 					} else {
 						items = filteredItems();
 						renderCatalogList();
@@ -1633,11 +1615,11 @@
 					const response = await fetch('/api/plan', { cache: 'no-store' });
 					if (!response.ok) throw new Error(`HTTP ${response.status}`);
 					const { comps } = await response.json();
-					for (const { compId, rendered, renderedPlan, broadcastMaster } of comps) {
+					for (const { compId, rendered, renderedPlan, broadcastMaster, exact } of comps) {
 						const current = programById.get(compId);
 						if (!current) continue;
 						Object.assign(current, {
-							rendered, renderedPlan, broadcastMaster,
+							rendered, renderedPlan, broadcastMaster, exact,
 							matchesRender: Boolean(current.plan && current.plan.digest === renderedPlan?.digest)
 						});
 					}
@@ -1646,18 +1628,91 @@
 					status(`Could not load the latest render: ${error.message}`, 'bad');
 				}
 			});
-			document.getElementById('sourcePlaylist').addEventListener('click', () => setSourceMode('playlist'));
-			document.getElementById('editOrder').addEventListener('click', () => {
-				editMode = !editMode;
-				document.getElementById('editOrder').textContent = editMode ? 'Done editing' : 'Edit order';
-				document.getElementById('editOrder').classList.toggle('on', editMode);
-				document.getElementById('saveOrder').hidden = !editMode && !editsPending;
-				if (mode === 'comp') renderCompList();
-				else renderCatalogList();
+			document.getElementById('sourceReview').addEventListener('click', () => setSourceMode('review'));
+			document.getElementById('sourcePlaylist').addEventListener('click', () => {
+				if (sourceMode !== 'playlist') setSourceMode('playlist');
 			});
-			document.getElementById('saveOrder').addEventListener('click', saveOrder);
-			video.addEventListener('ended', nextPreviewTrack);
-			window.addEventListener('beforeunload', (event) => { if (editsPending) { event.preventDefault(); event.returnValue = ''; } });
+			document.getElementById('publishHandoff').addEventListener('click', () => {
+				const current = activePlan();
+				if (!current?.digest) return;
+				pendingHandoff = { compId: activeComp, digest: current.digest };
+				setSourceMode('playlist');
+			});
+			document.getElementById('newCompilation').addEventListener('click', () => {
+				pendingCreate = true;
+				if (sourceMode !== 'playlist') setSourceMode('playlist');
+				else syncOrderEditor();
+			});
+			document.getElementById('editOrder').addEventListener('click', () => {
+				if (mode !== 'comp') setMode('comp');
+				if (sourceMode !== 'playlist') setSourceMode('playlist');
+				runningOrder.scrollIntoView({ block: 'start' });
+			});
+			window.addEventListener('message', (event) => {
+				if (event.origin !== location.origin || !state) return;
+				const draft = event.data;
+				const fromEditor = embeddedPreview ? event.source === window.parent :
+					orderEditorReady && event.source === orderEditor.contentWindow;
+				if (fromEditor && draft?.type === 'dj-sets-catalog-item' && typeof draft.item?.id === 'string') {
+					const item = draft.item;
+					const index = catalog.items.findIndex(({ id }) => id === item.id);
+					if (index < 0) catalog.items.push(item);
+					else catalog.items[index] = item;
+					byId.set(item.id, item);
+					effCache.delete(item.id);
+					return;
+				}
+				if (fromEditor && draft?.type === 'dj-sets-preview-corrections' &&
+					draft.corrections?.revision > corrections.revision) {
+					corrections = draft.corrections;
+					effCache.clear();
+					if (mode === 'comp') {
+						renderCompList();
+						renderCompMeta(compTracks[selectedTrack]);
+					} else {
+						renderCatalogList();
+						renderMeta(items[selectedIndex]);
+					}
+					return;
+				}
+				if (embeddedPreview && event.source === window.parent && draft?.type === 'dj-sets-preview-plan' &&
+					draft.compId === activeComp) {
+					applyPreviewPlan(draft);
+					return;
+				}
+				if (!orderEditor.getAttribute('src') || event.source !== orderEditor.contentWindow) return;
+				if (draft?.type === 'dj-sets-order-ready') {
+					orderEditorReady = true;
+					orderEditorComp = null;
+					syncOrderEditor();
+					announceCue();
+					return;
+				}
+				if (orderEditorReady && draft?.type === 'dj-sets-compilation-created') {
+					const { compilation, revision } = draft;
+					if (state.comps.some(({ id }) => id === compilation.id)) return;
+					state.comps.push(compilation);
+					state.revision = revision;
+					document.getElementById('compSelect').append(el('option', { value: compilation.id }, compilation.title));
+					orderEditorComp = compilation.id;
+					showCompilation(compilation.id);
+					return;
+				}
+				if (orderEditorReady && draft?.type === 'dj-sets-play-render' && ['review', 'rendered'].includes(draft.source) &&
+					(draft.source === 'review' ? draft.info?.reviewRender?.plan : draft.info?.renderedPlan)) {
+					const info = programById.get(draft.compId);
+					if (!info) return;
+					Object.assign(info, draft.info);
+					showCompilation(draft.compId);
+					setSourceMode(draft.source);
+					return;
+				}
+				if (!orderEditorReady || draft?.type !== 'dj-sets-order-plan' ||
+					!state.comps.some((comp) => comp.id === draft.compId)) return;
+				applyPreviewPlan(draft);
+			});
+
+			video.addEventListener('ended', finishPreviewCue);
 			video.addEventListener('volumechange', () => { const button = document.getElementById('sound'); button.textContent = video.muted ? 'Sound on' : 'Mute'; button.title = video.muted ? 'Turn sound on' : 'Mute sound'; button.setAttribute('aria-pressed', String(!video.muted)); });
 
 			load().catch((error) => status(`Load failed: ${error.message}`, 'bad'));

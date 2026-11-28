@@ -93,6 +93,7 @@
 		"@nexartis/trust-contracts": "1.0.0",
 		"better-sqlite3": "13.0.3",
 		"clsx": "2.1.1",
+		"devalue": "5.9.4",
 		"dexie": "4.4.5",
 		"sharp": "0.35.5",
 		"tailwind-merge": "3.6.0",

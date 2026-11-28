@@ -107,8 +107,11 @@ function cloudEvent(overrides: {
 	studioEnv?: 'local' | 'dev' | 'prod';
 	cookie?: string | null;
 	fetch?: typeof fetch;
+	query?: URLSearchParams;
 }) {
-	const request = new Request('https://studio.example/api/showrunner/command');
+	const url = new URL('https://studio.example/api/showrunner/command');
+	if (overrides.query) url.search = overrides.query.toString();
+	const request = new Request(url);
 	return {
 		request,
 		url: new URL(request.url),
@@ -254,6 +257,43 @@ describe('GET /api/showrunner/command', () => {
 			liveCalls.every((call) => String(call[0]).startsWith(`${siteOrigin}/`))
 		).toBe(true);
 		expect(calls.some((call) => String(call[0]).includes('/api/sites'))).toBe(true);
+	});
+
+	it('uses the selected Showrunner session to search and stream its approved branded media', async () => {
+		const mediaDid = 'did:webvh:media:approved-station-ident';
+		const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = new URL(String(input));
+			if (url.pathname === '/api/sites') return directoryResponse();
+			if (url.pathname === '/api/session-binding') return jsonResponse(bindingPayload);
+			expect(url.origin).toBe(siteOrigin);
+			expect(new Headers(init?.headers).get('authorization')).toBe('Bearer token');
+			expect(init?.redirect).toBe('error');
+			if (url.pathname === '/api/showrunner/branded-library') {
+				expect(url.searchParams.get('q')).toBe('station');
+				expect(url.searchParams.get('genre')).toBe('Bumper');
+				const assignment = { brandedMediaDid: mediaDid, contentDid: content.did, genre: 'bumper' };
+				return jsonResponse({ success: true, total: 1, hasMore: false, items: [
+					{ content, assignment: { ...assignment, status: 'pending' } },
+					{ content, assignment: { ...assignment, status: 'branded_approved' } }
+				] });
+			}
+			expect(url.pathname).toBe('/api/showrunner/branded/stream');
+			expect(url.searchParams.get('mediaDid')).toBe(mediaDid);
+			expect(url.searchParams.get('download')).toBe('1');
+			return new Response(new Uint8Array([0, 1, 2, 3]), {
+				headers: { 'content-type': 'video/mp4', 'content-disposition': 'attachment', 'content-length': '4' }
+			});
+		});
+		const get = (query: URLSearchParams) => getCommand(cloudEvent({
+			cookie: serializeSelection(selection), fetch: fetchFn, query
+		}));
+		const list = await get(new URLSearchParams({ view: 'branded-library', q: 'station', kind: 'bumper' }));
+		expect(list.status).toBe(200);
+		expect(await list.json()).toMatchObject({ ok: true, items: [{ mediaDid, title: content.title, kind: 'bumper' }] });
+		const download = await get(new URLSearchParams({ view: 'branded-file', mediaDid }));
+		expect(download.status).toBe(200);
+		expect(download.headers.get('content-type')).toBe('video/mp4');
+		expect([...new Uint8Array(await download.arrayBuffer())]).toEqual([0, 1, 2, 3]);
 	});
 
 	it.each([

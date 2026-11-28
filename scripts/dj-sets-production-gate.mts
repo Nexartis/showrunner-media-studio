@@ -45,7 +45,13 @@ export async function readSavedProduction(out: string) {
 
 	return {
 		catalog, state,
-		requirePlan(compId: string) {
+		requirePlan(compId: string, { review = false, expectedDigest, expectedRevision }: {
+			review?: boolean; expectedDigest?: string; expectedRevision?: string;
+		} = {}) {
+			if (expectedRevision !== undefined && (!/^\d+$/u.test(expectedRevision) ||
+				(!expectedDigest && Number(expectedRevision) !== state.revision))) {
+				throw new Error('state_revision_mismatch');
+			}
 			const comp = state.comps.find(({ id }) => id === compId);
 			if (!comp) throw new Error(`comp_not_in_state: ${compId}`);
 			const plan = plans.get(compId);
@@ -53,8 +59,11 @@ export async function readSavedProduction(out: string) {
 				const cause = refusals.get(compId);
 				throw new Error(`render_plan_refused: ${cause instanceof Error ? cause.message : compId}`, { cause });
 			}
+			if (expectedDigest && expectedDigest !== plan.digest) {
+				throw new Error('render_plan_changed: the selected compilation changed after it was queued.');
+			}
 			const issues = audit.issues.filter(({ compIds }) => compIds.includes(compId));
-			if (issues.length) {
+			if (!review && issues.length) {
 				throw new Error(`programming_audit_failed: ${compId}: ${issues.map(({ code, message }) => message || code).join('; ')}`);
 			}
 			return { comp, plan };

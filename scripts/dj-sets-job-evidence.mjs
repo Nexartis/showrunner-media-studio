@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { execFile } from 'node:child_process';
-import { open, readFile, readdir } from 'node:fs/promises';
+import { open, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -30,7 +30,10 @@ export async function inspectRenderJob(logFile, { pending = false } = {}) {
 	}
 	const done = tail.trimEnd().split('\n').at(-1) ?? '';
 	if (done.startsWith('# done ')) {
-		return { status: done.endsWith(' ok') ? 'complete' : 'failed', detail: done };
+		const succeeded = done.endsWith(' ok');
+		const diagnostic = tail.trimEnd().split('\n').reverse().find((line) =>
+			/^(?:Error:|\[[^\]]+\].*\bError\b)/iu.test(line));
+		return { status: succeeded ? 'complete' : 'failed', detail: succeeded ? done : diagnostic?.slice(0, 360) ?? done };
 	}
 	const match = new RegExp('^# ' + schema + ' .+ pid=([0-9]+)(?: |$)', 'u').exec(header);
 	if (!match) return pending ? { status: 'running', detail: null } :
@@ -52,6 +55,50 @@ export async function inspectRenderJob(logFile, { pending = false } = {}) {
 		if (!(error instanceof Error) || !('code' in error) || (error.code !== 1 && error.code !== 'ESRCH')) throw error;
 	}
 	return { status: 'failed', detail: 'render_job_runner_exited: the incomplete job runner is no longer active.' };
+}
+
+/** @param {string} out @param {Set<string>} pendingLogs */
+export async function listRenderJobs(out, pendingLogs) {
+	const dir = join(out, 'render-jobs');
+	let files;
+	try { files = await readdir(dir); }
+	catch (error) {
+		if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return [];
+		throw error;
+	}
+	const names = new Set(files);
+	const visible = files.filter((name) => name.endsWith('.json') && logName.test(name.slice(0, -5)) &&
+		!names.has(name.slice(0, -5) + '.archived')).sort().reverse().slice(0, 40);
+	const results = await Promise.all(visible.map(async (name) => {
+		const logFile = join(dir, name.slice(0, -5));
+		const log = relative(out, logFile);
+		try {
+			const job = JSON.parse(await readFile(join(dir, name), 'utf8'));
+			if (job.schema !== schema || job.logFile !== logFile || !Array.isArray(job.comps) ||
+				job.comps.some((/** @type {unknown} */ comp) => typeof comp !== 'string' || !/^comp-\d{2}$/u.test(comp))) throw new Error('Render receipt identity is invalid.');
+			const digests = Object.fromEntries((job.steps ?? []).flatMap((/** @type {{ compId?: string, args?: string[] }} */ step) => {
+				const index = step.args?.indexOf('--plan-digest') ?? -1;
+				const digest = index >= 0 ? step.args?.[index + 1] : null;
+				return step.compId && digest && /^[a-f0-9]{64}$/u.test(digest) ? [[step.compId, digest]] : [];
+			}));
+			return { log, at: job.at, comps: job.comps, digests, purpose: job.purpose ??
+				(job.steps?.some((/** @type {{ args?: string[] }} */ step) => step.args?.includes('--review')) ? 'review' : 'broadcast'),
+				...(await inspectRenderJob(logFile, { pending: pendingLogs.has(log) })) };
+		} catch (error) {
+			return { log, at: null, comps: [], purpose: null, status: 'failed',
+				detail: 'render_job_evidence_invalid: ' + (error instanceof Error ? error.message : String(error)) };
+		}
+	}));
+	return results;
+}
+
+/** A queue archive marker leaves render files, logs and evidence intact. @param {string} logFile */
+export async function archiveRenderJob(logFile) {
+	try {
+		await writeFile(logFile + '.archived', new Date().toISOString() + '\n', { flag: 'wx' });
+	} catch (error) {
+		if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
+	}
 }
 
 /** @param {string} out */

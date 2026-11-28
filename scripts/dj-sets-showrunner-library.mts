@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+import { createHash, randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { mkdir, open, readFile, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { resolveLocalShowrunnerSession } from '../src/lib/server/showrunner-live.ts';
+import { brandedMediaKind, createShowrunnerBrandedClient, ShowrunnerBrandedError, type BrandedLibraryEntry, type DesktopBrandedLibraryEntry } from '../src/lib/server/showrunner-branded.ts';
+import { readBoundedJsonResponse } from '../src/lib/server/showrunner-directory.ts';
+
+const run = promisify(execFile);
+const reserveBytes = 512 * 1024 ** 2;
+const maximumBytes = 8 * 1024 ** 3;
+const pageSize = 50;
+type PublishedEntry = Omit<BrandedLibraryEntry, 'mediaDid'> & { publishedAt: string; mediaDid?: never };
+type Entry = (DesktopBrandedLibraryEntry | PublishedEntry) & { key: string };
+type CachedItem = Omit<Entry, 'durationSeconds' | 'key'> & {
+	id: string; path: string; sha256: string; cloudKey: string; bytes: number; mtimeMs: number; artist: string;
+	width: number; height: number; durationSeconds: number; hasAudio: boolean;
+};
+type Job = {
+	key: string; phase: 'queued' | 'downloading' | 'verifying' | 'complete' | 'failed';
+	received: number; bytes: number | null; item?: CachedItem; error?: string; message?: string;
+};
+
+export class ShowrunnerLibraryError extends Error {
+	constructor(readonly code: string, readonly status: number, message: string) { super(message); }
+}
+
+export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }: {
+	out: string;
+	catalog: () => Promise<{ items: CachedItem[] }>;
+	admit: (item: CachedItem) => Promise<CachedItem>;
+	fetchFn?: typeof fetch;
+}) {
+	const origin = process.env.SHOWRUNNER_BASE_URL?.trim() || 'https://musicvideoshow.ai';
+	const root = join(out, 'showrunner-cache');
+	const indexFile = join(root, 'library-index.json');
+	let index: Map<string, Entry> | undefined;
+	let indexWrite = Promise.resolve();
+	let downloads = Promise.resolve();
+	const jobs = new Map<string, Job>();
+
+	async function readIndex() {
+		if (index) return index;
+		try {
+			const saved = JSON.parse(await readFile(indexFile, 'utf8'));
+			index = new Map(saved.origin === origin && Array.isArray(saved.items)
+				? saved.items.map((item: Entry) => [item.key, item]) : []);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+				throw new ShowrunnerLibraryError('showrunner_cache_invalid', 500, 'The saved Showrunner library index could not be read.');
+			}
+			index = new Map();
+		}
+		return index;
+	}
+
+	function remember(entries: Entry[]) {
+		const write = indexWrite.then(async () => {
+			const previous = await readIndex();
+			const updated = new Map(previous);
+			for (const item of entries) updated.set(item.key, item);
+			await mkdir(root, { recursive: true });
+			const temporary = join(root, '.index-' + randomUUID());
+			try {
+				await writeFile(temporary, JSON.stringify({ origin, items: [...updated.values()] }));
+				await rename(temporary, indexFile);
+				index = updated;
+			} finally { await rm(temporary, { force: true }); }
+		});
+		indexWrite = write.catch(() => {});
+		return write;
+	}
+
+	function client() {
+		const connection = resolveLocalShowrunnerSession(origin);
+		if (!connection.ok) throw new ShowrunnerLibraryError(connection.code, 401, connection.message);
+		return createShowrunnerBrandedClient({
+			baseUrl: connection.baseUrl, headers: { cookie: connection.cookie }, desktopLibraryPage: true, fetchFn
+		});
+	}
+
+	async function publishedRequest(path: string, query: URLSearchParams, timeout: number) {
+		let response: Response;
+		try {
+			response = await fetchFn(new URL(path + '?' + query, origin), {
+				redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(timeout)
+			});
+		} catch {
+			throw new ShowrunnerLibraryError('showrunner_published_unreachable', 502, 'The published Showrunner gallery could not be reached.');
+		}
+		if (!response.ok) throw new ShowrunnerLibraryError('showrunner_published_refused', response.status,
+			`The published Showrunner gallery returned HTTP ${response.status}.`);
+		return response;
+	}
+
+	async function listPublished(q: string, offset: number) {
+		const page = Math.floor(offset / pageSize) + 1;
+		const response = await publishedRequest('/api/public/branded',
+			new URLSearchParams({ q, page: String(page), limit: String(pageSize) }), 15_000);
+		type GalleryPage = { success?: boolean; items?: Array<{ contentDid?: string; title?: string; creatorName?: string;
+			genre?: string; durationSeconds?: number; updatedAt?: string }>; total?: number; totalPages?: number };
+		let body: GalleryPage;
+		try {
+			body = await readBoundedJsonResponse(response, 8 * 1024 ** 2) as GalleryPage;
+		} catch {
+			throw new ShowrunnerLibraryError('showrunner_published_response_invalid', 502, 'The published gallery returned an invalid page.');
+		}
+		if (body?.success !== true || !Array.isArray(body.items)) throw new ShowrunnerLibraryError(
+			'showrunner_published_response_invalid', 502, 'The published gallery returned an invalid page.');
+		const items = body.items.slice(offset % pageSize).flatMap<PublishedEntry>((row) => {
+			if (typeof row?.contentDid !== 'string' || !/^did:[a-z0-9]+:[^\s]+$/u.test(row.contentDid) ||
+				row.contentDid.length > 2000 || typeof row.title !== 'string' || !row.title.trim() ||
+				typeof row.updatedAt !== 'string' || !Number.isFinite(Date.parse(row.updatedAt))) return [];
+			const name = row.title.trim().slice(0, 2000);
+			const genre = typeof row.genre === 'string' ? row.genre : '';
+			const kind = brandedMediaKind(genre, name);
+			return [{ name, title: name, contentDid: row.contentDid, publishedAt: row.updatedAt,
+				creatorDid: '', creatorName: typeof row.creatorName === 'string' ? row.creatorName : '', genre, kind,
+				durationSeconds: typeof row.durationSeconds === 'number' && row.durationSeconds > 0 ? row.durationSeconds : null }];
+		});
+		return { items, total: Number.isSafeInteger(body.total) ? body.total! : items.length,
+			nextOffset: Number.isSafeInteger(body.totalPages) && page < body.totalPages! ? page * pageSize : null };
+	}
+
+	async function list({ q, kind, offset, cacheOnly, published = false }: {
+		q: string; kind: string; offset: number; cacheOnly: boolean; published?: boolean;
+	}) {
+		const useKind = (item: Pick<Entry, 'kind'>) => !kind || item.kind === kind;
+		const local = await readIndex();
+		if (published && !cacheOnly) {
+			const page = await listPublished(q, offset);
+			const items = page.items.filter(useKind).map((item) => ({
+				...item,
+				key: createHash('sha256').update(JSON.stringify([origin, 'published', item.contentDid, item.publishedAt])).digest('hex')
+			}));
+			if (items.length) await remember(items);
+			return { ...page, source: 'published', items };
+		}
+		if (!cacheOnly) {
+			try {
+				const page = await client().list({ q, kind, offset });
+				const items = page.items.map((item) => ({
+					...item,
+					key: createHash('sha256').update(JSON.stringify([origin, item.contentDid, item.mediaDid ?? item.expectedSha256 ?? 'storage'])).digest('hex')
+				}));
+				if (items.length) await remember(items);
+				return { ...page, source: 'live', items: items.filter(useKind) };
+			} catch (cause) {
+				const error = cause instanceof ShowrunnerBrandedError ?
+					new ShowrunnerLibraryError(cause.code, cause.status, cause.message) : cause;
+				if (!local.size || !(error instanceof ShowrunnerLibraryError)) throw error;
+				return cached(error.message);
+			}
+		}
+		return cached();
+
+		function cached(notice?: string) {
+			const terms = q.toLowerCase().split(/\s+/u).filter(Boolean);
+			const matching = [...local.values()].filter((item) => useKind(item) && terms.every((term) =>
+				[item.title, item.creatorName, item.genre, item.contentDid].join(' ').toLowerCase().includes(term)));
+			return { source: 'cached', notice, items: matching.slice(offset, offset + pageSize),
+				nextOffset: matching.length > offset + pageSize ? offset + pageSize : null, total: matching.length };
+		}
+	}
+
+	async function download(entry: Entry, job: Job) {
+		const existing = (await catalog()).items.find((item) => item.cloudKey === entry.key);
+		if (existing) {
+			const file = await stat(existing.path).catch(() => null);
+			if (file?.isFile() && file.size === existing.bytes && file.mtimeMs === existing.mtimeMs &&
+				(!entry.expectedSha256 || entry.expectedSha256 === existing.sha256)) return existing;
+		}
+		await mkdir(root, { recursive: true });
+		const space = await statfs(root);
+		const budget = Math.min(maximumBytes, space.bavail * space.bsize - reserveBytes);
+		if (budget <= 0) throw new ShowrunnerLibraryError('showrunner_cache_disk_full', 507, 'Free local disk space before downloading this file.');
+		const response = 'publishedAt' in entry
+			? await publishedRequest('/api/public/branded/stream', new URLSearchParams({ contentDid: entry.contentDid }), 30 * 60_000)
+			: await client().download(entry.contentDid);
+		const contentType = response.headers.get('content-type')?.split(';')[0] ?? '';
+		if (!response.body || !(contentType.startsWith('video/') || contentType === 'application/octet-stream')) {
+			await response.body?.cancel();
+			throw new ShowrunnerLibraryError('showrunner_file_invalid', 422, 'Showrunner did not return a video file.');
+		}
+		const length = Number(response.headers.get('content-length'));
+		const declared = Number.isSafeInteger(length) && length > 0 ? length : null;
+		const body = response.body;
+		if (declared && declared > budget) {
+			await body.cancel();
+			throw new ShowrunnerLibraryError('showrunner_cache_disk_full', 507, 'The selected file exceeds the available cache space.');
+		}
+		job.phase = 'downloading';
+		job.bytes = declared;
+		const temporary = join(root, '.part-' + randomUUID());
+		const digest = createHash('sha256');
+		try {
+			const file = await open(temporary, 'wx');
+			try {
+				const reader = body.getReader();
+				try {
+					for (;;) {
+						const { done, value } = await reader.read();
+						if (done) break;
+						job.received += value.byteLength;
+						if (job.received > (declared ?? budget)) throw new ShowrunnerLibraryError(
+							'showrunner_file_size_mismatch', 422, 'The received file exceeded its permitted byte count.');
+						digest.update(value);
+						await file.writeFile(value);
+					}
+				} finally { await reader.cancel().catch(() => {}); }
+			} finally { await file.close(); }
+			if (!job.received || (declared && job.received !== declared)) throw new ShowrunnerLibraryError(
+				'showrunner_file_size_mismatch', 422, 'Showrunner did not transfer the complete file.');
+			job.phase = 'verifying';
+			const { stdout } = await run('ffprobe', ['-v', 'error', '-show_entries',
+				'format=format_name,duration:stream=codec_type,width,height,duration', '-of', 'json', temporary],
+				{ timeout: 15_000, maxBuffer: 512 * 1024 });
+			const probe = JSON.parse(stdout);
+			const video = probe.streams?.find((stream: { codec_type: string }) => stream.codec_type === 'video');
+			const streamDuration = Number(video?.duration);
+			const duration = Number.isFinite(streamDuration) && streamDuration > 0 ? streamDuration : Number(probe.format?.duration);
+			const formats = String(probe.format?.format_name ?? '').split(',');
+			const extension = formats.includes('mp4') ? '.mp4' : formats.includes('webm') ? '.webm' : '';
+			if (!extension || !video?.width || !video.height || !Number.isFinite(duration) || duration <= 0) {
+				throw new ShowrunnerLibraryError('showrunner_file_invalid', 422, 'The downloaded file has no usable video stream.');
+			}
+			const sha256 = digest.digest('hex');
+			if (entry.expectedSha256 && entry.expectedSha256 !== sha256) {
+				throw new ShowrunnerLibraryError('showrunner_file_digest_mismatch', 422,
+					'The downloaded bytes differ from the approved branded file. No cue was added.');
+			}
+			const path = join(root, entry.key + '-' + sha256 + extension);
+			await rename(temporary, path);
+			const info = await stat(path);
+			const { key, ...metadata } = entry;
+			const item = await admit({ ...metadata, artist: metadata.creatorName, id: path, path, sha256, cloudKey: key,
+				mtimeMs: info.mtimeMs, bytes: info.size,
+				width: video.width, height: video.height, durationSeconds: duration,
+				hasAudio: probe.streams.some((stream: { codec_type: string }) => stream.codec_type === 'audio') });
+			if (item.path !== path) await rm(path, { force: true });
+			return item;
+		} finally { await rm(temporary, { force: true }); }
+	}
+
+	return {
+		list,
+		getJob: (key: string) => jobs.get(key) ?? null,
+		async start(key: string) {
+			const entry = (await readIndex()).get(key);
+			const prior = jobs.get(key);
+			if (prior && ['queued', 'downloading', 'verifying'].includes(prior.phase)) return prior;
+			if (!entry) throw new ShowrunnerLibraryError('showrunner_library_item_missing', 404, 'Search Showrunner again before downloading this item.');
+			if (jobs.size >= 100) {
+				for (const [id, job] of jobs) if (job.phase === 'complete' || job.phase === 'failed') jobs.delete(id);
+			}
+			if (jobs.size >= 100) throw new ShowrunnerLibraryError('showrunner_download_queue_full', 409, 'Wait for a download to finish before adding another.');
+			const job: Job = { key, phase: 'queued', received: 0, bytes: null };
+			jobs.set(key, job);
+			downloads = downloads.then(async () => {
+				try {
+					job.item = await download(entry, job);
+					job.phase = 'complete';
+				} catch (error) {
+					job.phase = 'failed';
+					const classified = error instanceof ShowrunnerLibraryError || error instanceof ShowrunnerBrandedError;
+					job.error = classified ? error.code : 'showrunner_download_failed';
+					job.message = classified ? error.message : 'The branded video download or verification failed.';
+				}
+			});
+			return job;
+		}
+	};
+}

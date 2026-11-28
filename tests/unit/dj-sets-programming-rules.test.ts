@@ -41,6 +41,26 @@ describe('operator programming audit', () => {
 		expect(natural.editableItems).toEqual([{ id: 'music', kind: 'clip' }]);
 	});
 
+	it('compiles and audits explicitly empty bookends without restoring defaults or adding edge pauses', () => {
+		const state = inputs();
+		state.catalog.items.push({ id: 'ident', kind: 'bumper', name: 'Premiere ident', path: '/ident',
+			sha256: 'd'.repeat(64), durationSeconds: 5 });
+		state.catalog.programmeMedia = {
+			premiereIds: ['ident'], bookends: { 'comp-02': { intro: 'intro', end: 'snow' } }
+		};
+		const comp = { id: 'comp-02', name: 'Winter', clipIds: ['music'] };
+		const withoutOpening = compileProgram({ ...comp, bookends: { intro: null, end: 'snow' } }, state);
+		expect(withoutOpening.segments.map(({ id, startFrame }) => [id, startFrame]))
+			.toEqual([['music', 0], ['pause', 1800], ['snow', 1803]]);
+		const withoutEnd = compileProgram({ ...comp, bookends: { intro: 'intro', end: null } }, state);
+		expect(withoutEnd.segments.map(({ id, startFrame }) => [id, startFrame]))
+			.toEqual([['intro', 0], ['pause', 450], ['music', 453]]);
+		const draft = { ...comp, bookends: { intro: null, end: null } };
+		const bare = compileProgram(draft, state);
+		expect(bare.totalFrames).toBe(1800);
+		expect(auditProgramming([{ compId: comp.id, plan: null, draft }], state).assets.map(({ id }) => id)).toEqual(['music']);
+	});
+
 	it('uses the exact explicit twelve-second opener and refuses any residual clock', () => {
 		const request = { targetSeconds: 120, fps: 30, clips: [{ id: 'music', durationSeconds: 95.8 }],
 			broadcast: { showId: 'comp-02', items: [{ id: 'music', kind: 'clip' as const }], introSeconds: 12, endSeconds: 12 } };
@@ -64,7 +84,7 @@ describe('operator programming audit', () => {
 		const audit = auditProgramming([plan('comp-01', 'snow', 'bumper', 360), plan('comp-02', 'music', 'clip', 1800), plan('comp-03', 'intro', 'bumper', 450)], state);
 		expect(audit.issues.find(({ code }) => code === 'programming_source_repeated')?.compIds).toEqual(['comp-03', 'comp-01', 'comp-02']);
 	});
-	it('refuses reserved bookends explicitly placed in Operator items', () => {
+	it('plays explicit station cues in order and preserves their removal', () => {
 		const state = inputs();
 		state.catalog.items.push(
 			{ id: 'p1', kind: 'bumper', name: 'Premiere one', path: '/p1', sha256: 'd'.repeat(64), durationSeconds: 15 },
@@ -72,7 +92,12 @@ describe('operator programming audit', () => {
 			{ id: 'p3', kind: 'bumper', name: 'Premiere three', path: '/p3', sha256: 'f'.repeat(64), durationSeconds: 15 }
 		);
 		state.catalog.programmeMedia = { premiereIds: ['p1', 'p2', 'p3'], bookends: { 'comp-02': { intro: 'intro', end: 'snow' } } };
-		expect(() => compileProgram({ id: 'comp-02', name: 'Winter', targetMinutes: 30, clipIds: ['music'], items: [{ id: 'intro', kind: 'bumper' }, { id: 'music', kind: 'clip' }] }, state)).toThrow('programming_reserved_station_item');
+		const draft = { id: 'comp-02', name: 'Winter', clipIds: ['music'], explicitStationCues: true,
+			items: [{ id: 'music', kind: 'clip' }, { id: 'p1', kind: 'bumper', role: 'premiere' }, { id: 'intro', kind: 'bumper', role: 'intro' }] } as const;
+		const plan = compileProgram({ ...draft, clipIds: [...draft.clipIds], items: [...draft.items] }, state);
+		expect(plan.segments.filter(({ kind }) => kind !== 'pause').map(({ id }) => id)).toEqual(['music', 'p1', 'intro']);
+		const edited = compileProgram({ ...draft, clipIds: [...draft.clipIds], items: [{ id: 'music', kind: 'clip' }] }, state);
+		expect(edited.segments.map(({ id }) => id)).toEqual(['music']);
 	});
 	it('finds the hidden Soundroom cut inside a single labelled opener', () => {
 		const state = inputs();

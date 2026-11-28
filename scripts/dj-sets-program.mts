@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import { getProgrammingIndex } from './dj-sets-data-cache.mjs';
-import { DJ_SETS_FPS } from './dj-sets-runtime.mjs';
+import { DJ_SETS_FPS, stationBookends } from './dj-sets-runtime.mjs';
 import { planCompilationFit, type CompilationFitSegment } from '../src/lib/dj-mix/compilation-fit.ts';
 
 
@@ -68,12 +68,13 @@ export function auditProgramming(plans: readonly ProgrammingPlan[], sources: Pro
 	for (const input of plans) {
 		const { compId } = input;
 		const fps = input.plan?.fps ?? 30;
-		const assigned = input.draft?.bookends ?? sources.catalog.programmeMedia?.bookends[compId];
+		const assigned = input.draft?.explicitStationCues ? null :
+			stationBookends(sources.catalog, { id: compId, bookends: input.draft?.bookends });
 		const draftItems = input.draft?.items ?? input.draft?.clipIds.map((id) => ({ id, kind: 'clip' as const })) ?? [];
 		const auditedSegments = input.plan?.segments ?? [
-			...(assigned ? [{ id: assigned.intro, kind: 'bumper' as const }] : []),
+			...(assigned?.intro ? [{ id: assigned.intro, kind: 'bumper' as const }] : []),
 			...draftItems,
-			...(assigned ? [{ id: assigned.end, kind: 'bumper' as const }] : [])
+			...(assigned?.end ? [{ id: assigned.end, kind: 'bumper' as const }] : [])
 		].map((item) => ({ ...item, startFrame: null,
 			frameCount: Math.round((byId.get(item.id)?.durationSeconds ?? 0) * fps) }));
 		for (const segment of auditedSegments) {
@@ -159,7 +160,7 @@ export type ProgrammingProvenance = {
 	error?: string;
 };
 
-export type ProgramItem = { id: string; kind: 'clip' | 'bumper' };
+export type ProgramItem = { id: string; kind: 'clip' | 'bumper'; role?: 'intro' | 'end' | 'premiere' };
 export type ProgramMedia = ProgramItem & {
 	name: string;
 	path: string;
@@ -180,9 +181,10 @@ export type Program = {
 	targetMinutes?: number;
 	clipIds: string[];
 	items?: ProgramItem[];
+	explicitStationCues?: boolean;
 	rotateBumpers?: boolean;
 	premiereChoices?: Record<string, string>;
-	bookends?: { intro: string; end: string };
+	bookends?: { intro: string | null; end: string | null };
 };
 type LegacyShow = {
 	index: number;
@@ -219,8 +221,13 @@ export function compileProgram(comp: Program, sources: ProgrammingInputs) {
 	const { byId, fixedIds, bumpers, excluded, knownPremieres, legacyByIndex } = getProgrammingIndex(sources);
 	const legacy = legacyByIndex.get(Number(comp.id.slice(5)));
 	const production = catalog.programmeMedia;
-	const assigned = comp.bookends ?? production?.bookends[comp.id];
-	if (production && !assigned) throw new Error(`Missing review video assignments for ${comp.id}.`);
+	const explicit = comp.explicitStationCues === true;
+	const defaults = explicit ? null : stationBookends(catalog, comp);
+	const assigned = defaults && {
+		intro: comp.items?.some(({ id }) => id === defaults.intro) ? null : defaults.intro,
+		end: comp.items?.some(({ id }) => id === defaults.end) ? null : defaults.end
+	};
+	if (production && !explicit && !assigned) throw new Error(`Missing review video assignments for ${comp.id}.`);
 	const requireMedia = (id: string) => {
 		const media = byId.get(id);
 		if (media?.kind !== 'bumper' || !/^[a-f0-9]{64}$/u.test(media.sha256 ?? '')) {
@@ -232,11 +239,8 @@ export function compileProgram(comp: Program, sources: ProgrammingInputs) {
 	if (production && (
 		premiereMedia.length < 1 || new Set(premiereMedia.map(({ id }) => id)).size !== premiereMedia.length
 	)) throw new Error('Select distinct premiere idents for the programme.');
-	if (comp.items?.some(({ id }) => fixedIds.has(id) || id === assigned?.intro || id === assigned?.end)) {
-		throw new Error('programming_reserved_station_item: bookends and reserved premiere idents cannot be silently removed from an explicit order.');
-	}
-	const items = comp.rotateBumpers ? undefined :
-		(programItems(comp, legacy) ?? comp.clipIds.map((id) => ({ id, kind: 'clip' as const })))
+	let items: ProgramItem[] | undefined = explicit ? comp.items ?? [] : comp.rotateBumpers ? undefined :
+		comp.items ?? (programItems(comp, legacy) ?? comp.clipIds.map((id) => ({ id, kind: 'clip' as const })))
 			.filter(({ id }) => !fixedIds.has(id) && id !== assigned?.intro && id !== assigned?.end);
 	const clipIds = items ? items.filter((item) => item.kind === 'clip').map(({ id }) => id) : comp.clipIds;
 	if (new Set(clipIds).size !== clipIds.length) throw new Error('A video appears more than once in this show.');
@@ -253,39 +257,71 @@ export function compileProgram(comp: Program, sources: ProgrammingInputs) {
 	const premiereBumper = premiereMedia[0] ?? bumpers.find((item) => /^Premier_Bumper\./iu.test(item.name));
 	const premiereClipIds = clips.filter((item) =>
 		metadata?.items?.[item.id]?.premiere || knownPremieres.has(item.name)).map(({ id }) => id);
+	const manualPremieres = new Set((items ?? []).flatMap(({ id }, index) =>
+		premiereIds.has(id) && items?.[index + 1]?.kind === 'clip' ? [items[index + 1].id] : []));
+	const autoPremiereClips = explicit ? [] : premiereClipIds.filter((id) => !manualPremieres.has(id));
 	const worldPremiereBumperByClipId = production ? Object.fromEntries(premiereClipIds.map((clipId, index) => {
 		const id = comp.premiereChoices?.[clipId] ?? premiereMedia[index % premiereMedia.length].id;
 		if (!premiereIds.has(id)) throw new Error(`Unknown premiere ident for ${basename(clipId)}.`);
 		return [clipId, id];
 	})) : undefined;
+	const rotationPool = bumpers.filter((item) =>
+		item === premiereBumper || premiereIds.has(item.id) || (/(bumper|aimvs|aimvc)/iu.test(item.name) &&
+			!/TheBass|EndCap|Opening|ViewerDiscretion|Parody|_promo_|sponsor/iu.test(item.name) &&
+			item.durationSeconds >= 5 && item.durationSeconds <= 45 &&
+			!['blocked', 'needs_review'].includes(item.safety ?? '')));
+	if (explicit && comp.rotateBumpers && items && clips.length) {
+		const rotated = planCompilationFit({ fps: DJ_SETS_FPS, clips, bumpers: rotationPool,
+			worldPremiereBumperIds: [...premiereIds], broadcast: { showId: comp.id } });
+		const insertAfter = new Map<string, ProgramItem>();
+		let precedingClip: string | null = null;
+		for (const cue of rotated.segments) {
+			if (cue.kind === 'clip') precedingClip = cue.id;
+			if (cue.kind === 'bumper' && precedingClip) insertAfter.set(precedingClip, { id: cue.id, kind: 'bumper' });
+		}
+		items = items.filter((item) => item.kind === 'clip' || item.role).flatMap((item) => {
+			const interlude = insertAfter.get(item.id);
+			return item.kind === 'clip' && interlude ? [item, interlude] : [item];
+		});
+	}
+	const extraBumpers = (items ?? []).flatMap(({ id, kind }) =>
+		kind === 'bumper' && fixedIds.has(id) && !premiereIds.has(id) && byId.has(id) ? [byId.get(id)!] : []);
 	const fit = planCompilationFit({
 		fps: DJ_SETS_FPS,
 		clips,
-		bumpers: items ? bumpers : bumpers.filter((item) =>
-			item === premiereBumper || premiereIds.has(item.id) || (/(bumper|aimvs|aimvc)/iu.test(item.name) &&
-				!/TheBass|EndCap|Opening|ViewerDiscretion|Parody|_promo_|sponsor/iu.test(item.name) &&
-				item.durationSeconds >= 5 && item.durationSeconds <= 45 &&
-				!['blocked', 'needs_review'].includes(item.safety ?? ''))),
-		premiereClipIds,
+		bumpers: items ? [...bumpers, ...extraBumpers] : rotationPool,
+		premiereClipIds: autoPremiereClips,
 		worldPremiereBumperId: premiereBumper?.id,
 		worldPremiereBumperByClipId,
 		worldPremiereBumperIds: [...premiereIds],
-		broadcast: { showId: comp.id, items, ...(assigned ? {
-			bookends: { intro: requireMedia(assigned.intro), end: requireMedia(assigned.end) }
+		broadcast: { showId: comp.id, items, allowAuthoredStationCues: explicit || Boolean(comp.items), ...(assigned ? {
+			bookends: {
+				...(assigned.intro ? { intro: requireMedia(assigned.intro) } : {}),
+				...(assigned.end ? { end: requireMedia(assigned.end) } : {})
+			}
 		} : {}) }
 	});
 	const title = comp.title?.trim() || comp.name;
+	let authoredIndex = 0;
 	const segments = fit.segments.map((segment, index) => {
+		if (segment.kind === 'pause' || segment.kind === 'generated') return segment;
+		if (explicit) {
+			const item = items?.[authoredIndex++];
+			if (!item?.role) return segment;
+			if (item.role === 'premiere') {
+				const next = items?.[authoredIndex];
+				return { ...segment, role: item.role, ...(next?.kind === 'clip' ? { premiereClipId: next.id } : {}) };
+			}
+			const { kind, id, ...timing } = segment;
+			return { kind, id, role: item.role, ...timing };
+		}
 		if (production && segment.kind === 'bumper' && premiereIds.has(segment.id)) {
 			const cue = fit.segments.slice(index + 1, index + 3).find(({ kind }) => kind === 'clip');
-			if (!cue || worldPremiereBumperByClipId?.[cue.id] !== segment.id) {
-				throw new Error('Premiere ident has no matching premiere.');
-			}
-			return { ...segment, role: 'premiere' as const, premiereClipId: cue.id };
+			return { ...segment, role: 'premiere' as const, ...(cue ? { premiereClipId: cue.id } : {}) };
 		}
 		return segment;
 	});
-	const editableItems = items?.filter(({ id }) => id !== premiereBumper?.id) ??
+	const editableItems = items ??
 		fit.segments.flatMap(({ id, kind, role }) =>
 			(kind === 'clip' || kind === 'bumper') && role !== 'intro' && role !== 'end' &&
 				id !== premiereBumper?.id && !premiereIds.has(id) ? [{ id, kind }] : []);
@@ -297,6 +333,7 @@ export function compileProgram(comp: Program, sources: ProgrammingInputs) {
 	return { ...fit, title, segments,
 		editableItems, premiereBumperId: premiereBumper?.id,
 		premiereClipIds, digest,
+		...(explicit ? { explicitStationCues: true } : {}),
 		...(production ? { productionMedia: true, premiereBumperIds: premiereMedia.map(({ id }) => id) } : {})
 	};
 }
