@@ -82,7 +82,6 @@ async function renderSegment(options: {
 	const video = [
 		'setpts=PTS-STARTPTS',
 		`fps=${fps}`,
-		`trim=end_frame=${segment.frameCount}`,
 		`scale=${WIDTH}:${HEIGHT}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos:out_color_matrix=bt709:out_range=tv`,
 		`pad=${WIDTH}:${HEIGHT}:(ow-iw)/2:(oh-ih)/2`,
 		'setsar=1',

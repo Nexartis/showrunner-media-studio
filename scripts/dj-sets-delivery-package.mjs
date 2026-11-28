@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { link, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { constants, createReadStream } from 'node:fs';
+import { copyFile, link, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const mediaDid = /^did:[a-z0-9]+:[^\s]+$/u;
@@ -153,10 +153,28 @@ export async function prepareDeliveryPackage({ out, compId, revision, correction
 	await mkdir(scratch);
 	try {
 		const stagedMaster = join(scratch, filename);
-		await link(master.path, stagedMaster);
-		const linked = await stat(stagedMaster);
-		if (!exactMaster(linked, master) || (!master.bound && await hash(stagedMaster) !== master.sha256) ||
-			!exactMaster(await stat(stagedMaster), master)) {
+		const sourceBefore = await stat(master.path);
+		if (!exactMaster(sourceBefore, master)) {
+			throw new DeliveryPackageError('delivery_master_changed', 'The broadcast master changed before its version was prepared.');
+		}
+		let copied = false;
+		try {
+			await link(master.path, stagedMaster);
+		} catch (error) {
+			if (!['ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EPERM'].includes(error?.code)) throw error;
+			console.info('delivery_copy_required: the render volume does not permit a hard link.');
+			await copyFile(master.path, stagedMaster, constants.COPYFILE_EXCL);
+			copied = true;
+		}
+		const staged = await stat(stagedMaster);
+		const identityMatches = copied ? staged.isFile() && staged.size === master.bytes : exactMaster(staged, master);
+		if (!identityMatches || ((copied || !master.bound) && await hash(stagedMaster) !== master.sha256)) {
+			throw new DeliveryPackageError('delivery_master_changed', 'The broadcast master changed while its version was being prepared.');
+		}
+		const [sourceAfter, stagedAfter] = await Promise.all([stat(master.path), stat(stagedMaster)]);
+		if (!exactMaster(sourceAfter, master) || (copied && sourceAfter.ctimeMs !== sourceBefore.ctimeMs) ||
+			stagedAfter.dev !== staged.dev || stagedAfter.ino !== staged.ino || stagedAfter.size !== staged.size ||
+			stagedAfter.mtimeMs !== staged.mtimeMs || stagedAfter.ctimeMs !== staged.ctimeMs) {
 			throw new DeliveryPackageError('delivery_master_changed', 'The broadcast master changed while its version was being prepared.');
 		}
 		await Promise.all([

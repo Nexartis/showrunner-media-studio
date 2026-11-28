@@ -61,3 +61,25 @@ export function getProgrammingIndex(sources) {
 	const prepared = Object.getOwnPropertyDescriptor(sources, PROGRAMMING_INDEX)?.value;
 	return prepared ?? buildIndex(sources);
 }
+
+/**
+ * @param {ProgrammingInputs} sources
+ * @param {string} id
+ * @param {ReturnType<typeof getProgrammingIndex>} [index]
+ */
+export function clipProgrammingIssue(sources, id, index = getProgrammingIndex(sources)) {
+	return index.excluded.get(id)?.[0] ?? sources.metadata?.items?.[id]?.issues?.[0];
+}
+
+/**
+ * Retain blocked assets in the catalog for inspection.
+ * @param {ProgrammingInputs} sources
+ */
+export function replacementCatalog(sources) {
+	const index = getProgrammingIndex(sources);
+	const items = sources.catalog.items.map((item) => ({
+		...item,
+		programmingIssue: item.kind === 'clip' ? clipProgrammingIssue(sources, item.id, index) ?? null : null
+	}));
+	return { ...sources.catalog, items };
+}

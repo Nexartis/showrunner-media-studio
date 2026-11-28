@@ -15,7 +15,7 @@ const { auditProgramming, compileProgram } = await tsImport('./dj-sets-program.m
 const { createShowrunnerLibrary, ShowrunnerLibraryError } = await tsImport('./dj-sets-showrunner-library.mts', import.meta.url);
 import { createReadStream, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { prepareProgrammingInputs } from './dj-sets-data-cache.mjs';
+import { prepareProgrammingInputs, replacementCatalog } from './dj-sets-data-cache.mjs';
 import { loadStationEvidence } from './dj-sets-station-evidence.mjs';
 import { archiveRenderJob, inspectRenderJob, listRenderJobs, recoverActiveJobs } from './dj-sets-job-evidence.mjs';
 import { DJ_SETS_OPERATOR_ACTIONS } from './dj-sets-mcp.mjs';
@@ -850,7 +850,7 @@ async function main() {
 					return json(res, 200, { ok: true, job });
 				}
 				if (pathname === '/api/catalog' && method === 'GET') {
-					return json(res, 200, await readJson(CATALOG_FILE));
+					return json(res, 200, replacementCatalog(await programmingInputs()));
 				}
 				if (pathname === '/api/manifest' && method === 'GET') {
 					try {

@@ -6,7 +6,7 @@
 /** @typedef {{ intro: string | null, end: string | null }} Bookends */
 /** @typedef {{ id: string, items: PlaylistItem[], bookends?: Bookends, premiereChoices?: Record<string, string>, explicitStationCues?: boolean }} Playlist */
 /** @typedef {{ id: string, items?: PlaylistItem[], clipIds?: string[] }} LineupEntry */
-/** @typedef {{ id: string, name: string, kind: string, durationSeconds: number, title?: string, artist?: string, sha256?: string, safety?: string }} CatalogItem */
+/** @typedef {{ id: string, name: string, kind: string, durationSeconds: number, title?: string, artist?: string, sha256?: string, safety?: string, programmingIssue?: string | null }} CatalogItem */
 /** @typedef {{ items: CatalogItem[], programmeMedia?: { premiereIds: string[], bookends: Record<string, { intro: string, end: string }> } }} MediaCatalog */
 /** @typedef {{ kind: 'playlist', index: number, itemKind?: CueKind } | { kind: 'premiere', clipId: string } | { kind: 'opening' } | { kind: 'signoff' }} ReplacementTarget */
 /** @typedef {{ premiereBumperId?: string, premiereBumperIds?: string[], segments?: { id: string, premiereClipId?: string }[] }} ReplacementPlan */
@@ -88,7 +88,7 @@ export function playlistMediaChoices(catalog, compilation, plan, kind, lineup = 
 		const clipIds = comp.items?.filter(({ kind }) => kind === 'clip').map(({ id }) => id) ?? comp.clipIds ?? [];
 		for (const id of clipIds) used.add(id);
 	}
-	return catalog.items.filter((item) => item.kind === 'clip' && !used.has(item.id) &&
+	return catalog.items.filter((item) => item.kind === 'clip' && !used.has(item.id) && !item.programmingIssue &&
 		(!item.safety || ['clear', 'safe', 'ok'].includes(item.safety)));
 }
 

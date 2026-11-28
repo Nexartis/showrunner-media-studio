@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
-import { getProgrammingIndex } from './dj-sets-data-cache.mjs';
+import { clipProgrammingIssue, getProgrammingIndex } from './dj-sets-data-cache.mjs';
 import { DJ_SETS_FPS, stationBookends } from './dj-sets-runtime.mjs';
 import { planCompilationFit, type CompilationFitSegment } from '../src/lib/dj-mix/compilation-fit.ts';
 
@@ -218,7 +218,8 @@ export function programItems(comp: Program, legacy: LegacyShow | undefined): Pro
 
 export function compileProgram(comp: Program, sources: ProgrammingInputs) {
 	const { catalog, metadata } = sources;
-	const { byId, fixedIds, bumpers, excluded, knownPremieres, legacyByIndex } = getProgrammingIndex(sources);
+	const index = getProgrammingIndex(sources);
+	const { byId, fixedIds, bumpers, knownPremieres, legacyByIndex } = index;
 	const legacy = legacyByIndex.get(Number(comp.id.slice(5)));
 	const production = catalog.programmeMedia;
 	const explicit = comp.explicitStationCues === true;
@@ -247,7 +248,7 @@ export function compileProgram(comp: Program, sources: ProgrammingInputs) {
 	const clips = clipIds.map((id) => {
 		const item = byId.get(id);
 		if (item?.kind !== 'clip') throw new Error(`Unknown video: ${basename(id)}`);
-		const issue = excluded.get(id)?.[0] ?? metadata?.items?.[id]?.issues?.[0];
+		const issue = clipProgrammingIssue(sources, id, index);
 		if (issue || (item.safety && !['clear', 'safe', 'ok'].includes(item.safety))) {
 			throw new Error(`Video needs review: ${item.name} (${issue ?? item.safety})`);
 		}
