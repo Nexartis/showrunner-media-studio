@@ -1,0 +1,1704 @@
+// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { createReadStream, existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
+import { Readable } from 'node:stream';
+
+import { auditProgramming, compileProgram, isProgrammingBlocker } from '../../../../scripts/dj-sets-program.mts';
+import {
+	createShowrunnerLibrary,
+	ShowrunnerLibraryError,
+	showrunnerBrowserPreviewPath
+} from '../../../../scripts/dj-sets-showrunner-library.mts';
+import { prepareProgrammingInputs, replacementCatalog } from '../../../../scripts/dj-sets-data-cache.mjs';
+import { loadStationEvidence } from '../../../../scripts/dj-sets-station-evidence.mjs';
+import {
+	archiveRenderJob,
+	inspectRenderJob,
+	listRenderJobs,
+	recoverActiveJobs
+} from '../../../../scripts/dj-sets-job-evidence.mjs';
+import { BROADCAST_MASTER, DJ_SETS_FPS, targetFramesForMinutes } from '../../../../scripts/dj-sets-runtime.mjs';
+import {
+	assessDeliveryPackage,
+	buildRegisteredTrackList,
+	DeliveryPackageError,
+	prepareDeliveryPackage,
+	showrunnerPlaylistCsv
+} from '../../../../scripts/dj-sets-delivery-package.mjs';
+import { SHOW_COMPILER_OPERATOR_ACTIONS } from '$lib/show-compiler/operator-actions';
+
+const CORRECTIONS_SCHEMA = 'aimvs-dj-sets-corrections/v1';
+const RENDER_JOB_SCHEMA = 'aimvs-render-job/v1';
+const MAX_JSON_BYTES = 2 * 1024 * 1024;
+
+const TYPES: Record<string, string> = {
+	'.mp4': 'video/mp4',
+	'.m4v': 'video/mp4',
+	'.mov': 'video/quicktime',
+	'.webm': 'video/webm',
+	'.html': 'text/html; charset=utf-8',
+	'.css': 'text/css; charset=utf-8',
+	'.js': 'text/javascript; charset=utf-8',
+	'.mjs': 'text/javascript; charset=utf-8',
+	'.json': 'application/json',
+	'.csv': 'text/csv; charset=utf-8',
+	'.jpg': 'image/jpeg',
+	'.png': 'image/png',
+	'.md': 'text/markdown; charset=utf-8'
+};
+
+const CORRECTION_TEXT_LIMITS: Record<string, number> = {
+	sha256: 64,
+	creatorName: 300,
+	creatorDid: 300,
+	contentDid: 300,
+	label: 200,
+	artist: 300,
+	genre: 120,
+	brandingLabel: 200,
+	brandingCatalog: 80,
+	brandingStation: 120,
+	brandingCredits: 500,
+	isrc: 32,
+	key: 32,
+	note: 2000
+};
+
+/**
+ * Detached serial runner. One job runs every selected comp in order; a refusal
+ * is written to the job log and the remaining comps still run. Exit is non-zero
+ * if any failed. The runner identity lets a restarted server recover the job.
+ */
+const JOB_RUNNER = `const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const job = JSON.parse(process.argv[1]);
+const log = fs.openSync(job.logFile, 'a');
+const write = (line) => fs.writeSync(log, line + '\\n');
+write('# ' + job.schema + ' ' + job.at + ' comps=' + job.comps.join(',') + ' pid=' + process.pid);
+const failed = [];
+const failedRender = new Set();
+for (const step of job.steps) {
+	if (failedRender.has(step.compId)) continue;
+	write('$ ' + step.display);
+	const result = spawnSync(step.command, step.args, { cwd: job.cwd, stdio: ['ignore', log, log], env: process.env });
+	if (result.status !== 0) {
+		failed.push(step.compId);
+		failedRender.add(step.compId);
+		write('# refused ' + step.compId + ' exit=' + (result.status || 1));
+	}
+}
+write('# done ' + new Date().toISOString() + (failed.length ? ' failed=' + failed.join(',') : ' ok'));
+process.exit(failed.length ? 1 : 0);
+`;
+
+export interface ShowCompilerEngineOptions {
+	out: string;
+	repoRoot: string;
+	runtimeRoot?: string;
+	reviewOnly?: boolean;
+	approvalPending?: boolean;
+	baseApiPath?: string;
+	fetchFn?: typeof fetch;
+}
+
+export interface ShowCompilerEngine {
+	readonly out: string;
+	handle(request: Request, subPath: string): Promise<Response>;
+}
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+function jsonResponse(status: number, body: unknown): Response {
+	return new Response(JSON.stringify(body), {
+		status,
+		headers: {
+			'content-type': 'application/json; charset=utf-8',
+			'cache-control': 'no-store'
+		}
+	});
+}
+
+async function readBoundedText(request: Request): Promise<string> {
+	const buffer = await request.arrayBuffer();
+	if (buffer.byteLength > MAX_JSON_BYTES) throw new Error('body too large');
+	return new TextDecoder().decode(buffer);
+}
+
+function realFile(file: string): boolean {
+	try {
+		return statSync(realpathSync(file)).isFile();
+	} catch {
+		return false;
+	}
+}
+
+const fileSignature = (info: { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number }) =>
+	[info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':');
+
+const cleanTitle = (value: unknown) => (typeof value === 'string' ? value.trim().slice(0, 200) : '');
+
+function cleanText(value: unknown, max: number): string | undefined {
+	if (typeof value !== 'string') return undefined;
+	const text = value.trim();
+	return text ? text.slice(0, max) : '';
+}
+
+function cleanCorrection(value: unknown): Record<string, any> | null | undefined {
+	if (value === null) return null;
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+	const raw = value as Record<string, any>;
+	const next: Record<string, any> = {};
+	for (const [field, max] of Object.entries(CORRECTION_TEXT_LIMITS)) {
+		if (field in raw) {
+			const text = cleanText(raw[field], max);
+			if (text !== undefined) next[field] = text;
+		}
+	}
+	if ('tags' in raw) {
+		const tags = Array.isArray(raw.tags)
+			? raw.tags
+			: typeof raw.tags === 'string'
+				? raw.tags.split(',')
+				: [];
+		next.tags = tags
+			.map((tag: unknown) => (typeof tag === 'string' ? tag.trim().slice(0, 64) : ''))
+			.filter(Boolean)
+			.slice(0, 32);
+	}
+	if ('bpm' in raw) {
+		const bpm = Number(raw.bpm);
+		if (Number.isFinite(bpm) && bpm >= 20 && bpm <= 400) next.bpm = bpm;
+	}
+	if ('flaggedForReview' in raw) next.flaggedForReview = raw.flaggedForReview === true;
+	if ('review' in raw) {
+		if (raw.review === null) next.review = null;
+		else if (raw.review && typeof raw.review === 'object') {
+			const state = raw.review.state === 'resolved' ? 'resolved' : 'sent_back';
+			const reason = cleanText(raw.review.reason, 500);
+			next.review = {
+				state,
+				...(reason ? { reason } : {}),
+				at: new Date().toISOString()
+			};
+		}
+	}
+	if (Object.keys(next).length === 0) return undefined;
+	next.updatedAt = new Date().toISOString();
+	return next;
+}
+
+function serveFileResponse(request: Request, file: string): Response {
+	let info;
+	try {
+		info = statSync(file);
+	} catch {
+		return new Response('not found', { status: 404 });
+	}
+	if (!info.isFile()) return new Response('not found', { status: 404 });
+	const type = TYPES[extname(file).toLowerCase()] || 'application/octet-stream';
+	const headers: Record<string, string> = {
+		'Content-Type': type,
+		'Accept-Ranges': 'bytes',
+		'Cache-Control': 'no-cache',
+		'X-Content-Type-Options': 'nosniff'
+	};
+	let start = 0;
+	let end = info.size - 1;
+	let status = 200;
+	const rangeHeader = request.headers.get('range');
+	if (rangeHeader) {
+		const match = /^bytes=(\d*)-(\d*)$/u.exec(rangeHeader.trim());
+		if (!match || (!match[1] && !match[2])) {
+			return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${info.size}` } });
+		}
+		if (!match[1]) {
+			const suffix = Number(match[2]);
+			if (!Number.isSafeInteger(suffix) || suffix <= 0) {
+				return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${info.size}` } });
+			}
+			start = Math.max(0, info.size - suffix);
+		} else {
+			start = Number(match[1]);
+			end = match[2] ? Math.min(Number(match[2]), end) : end;
+		}
+		if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= info.size) {
+			return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${info.size}` } });
+		}
+		status = 206;
+		headers['Content-Range'] = `bytes ${start}-${end}/${info.size}`;
+	}
+	headers['Content-Length'] = String(Math.max(0, end - start + 1));
+	if (request.method === 'HEAD' || info.size === 0) {
+		return new Response(null, { status, headers });
+	}
+	const nodeStream = createReadStream(file, { start, end });
+	const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
+	return new Response(webStream, { status, headers });
+}
+
+export function createShowCompilerEngine(options: ShowCompilerEngineOptions): ShowCompilerEngine {
+	const OUT = resolve(options.out);
+	const REPO = resolve(options.repoRoot);
+	const RUNTIME_ROOT = options.runtimeRoot ? resolve(options.runtimeRoot) : undefined;
+	const REVIEW_ONLY = Boolean(options.reviewOnly);
+	const APPROVAL_PENDING = Boolean(options.approvalPending);
+	const BASE_FILES_PREFIX = (options.baseApiPath ?? '/api/local/show-compiler').replace(/\/$/u, '') + '/files/';
+
+	const CATALOG_FILE = join(OUT, 'catalog-v2.json');
+	const STATE_FILE = join(OUT, 'state-v2.json');
+	const MANIFEST_FILE = join(OUT, 'manifest-v2.json');
+	const METADATA_FILE = join(dirname(OUT), 'showrunner-metadata.json');
+	const CORRECTIONS_FILE = join(OUT, 'corrections.json');
+
+	let catalogWrite: Promise<unknown> = Promise.resolve();
+	let correctionWrite: Promise<unknown> = Promise.resolve();
+	let stateWrite: Promise<unknown> = Promise.resolve();
+	let recoveredPromise: Promise<void> | null = null;
+	const activeRenders = new Map<string, { log: string | null; local: boolean }>();
+
+	const jsonCache = new Map<string, { signature: string; value: any }>();
+	async function readJson(file: string): Promise<any> {
+		let info;
+		try {
+			info = await stat(file);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+				jsonCache.delete(file);
+				return null;
+			}
+			throw error;
+		}
+		const signature = fileSignature(info);
+		const cached = jsonCache.get(file);
+		if (cached?.signature === signature) return cached.value;
+		const value = JSON.parse(await readFile(file, 'utf8'));
+		if (fileSignature(await stat(file)) === signature) {
+			jsonCache.delete(file);
+			jsonCache.set(file, { signature, value });
+			if (jsonCache.size > 128) {
+				const firstKey = jsonCache.keys().next().value;
+				if (firstKey !== undefined) jsonCache.delete(firstKey);
+			}
+		}
+		return value;
+	}
+
+	const cloudLibrary = createShowrunnerLibrary({
+		out: OUT,
+		catalog: () => readJson(CATALOG_FILE),
+		admit(item: any) {
+			const result = catalogWrite.then(async () => {
+				let catalog = await readJson(CATALOG_FILE);
+				if (!catalog || !Array.isArray(catalog.items)) catalog = { schema: 'aimvs-catalog/v1', items: [] };
+				const existing = catalog.items.find(
+					(entry: any) =>
+						entry.id === item.id ||
+						(entry.sha256 === item.sha256 &&
+							entry.contentDid === item.contentDid &&
+							realFile(entry.path) &&
+							statSync(entry.path).mtimeMs === entry.mtimeMs)
+				);
+				if (existing) {
+					if (existing.id !== item.id) {
+						const linked = {
+							...existing,
+							cloudKey: item.cloudKey,
+							bytes: statSync(existing.path).size,
+							browserPreview: item.browserPreview
+						};
+						catalog = {
+							...catalog,
+							items: catalog.items.map((entry: any) => (entry.id === linked.id ? linked : entry))
+						};
+						item = linked;
+					} else {
+						catalog = {
+							...catalog,
+							items: catalog.items.map((entry: any) => (entry.id === item.id ? item : entry))
+						};
+					}
+				} else {
+					catalog = { ...catalog, items: [...catalog.items, item] };
+				}
+				const temporary = `${CATALOG_FILE}.${randomUUID()}.tmp`;
+				try {
+					await writeFile(temporary, JSON.stringify(catalog, null, 2) + '\n');
+					await rename(temporary, CATALOG_FILE);
+				} finally {
+					await rm(temporary, { force: true });
+				}
+				return item;
+			});
+			catalogWrite = result.catch(() => {});
+			return result;
+		},
+		...(options.fetchFn ? { fetchFn: options.fetchFn } : {})
+	});
+
+	let catalogCache = {
+		signature: '',
+		paths: new Map<string, string>(),
+		previews: new Map<string, { path: string; bytes: number; mtimeMs: number; ctimeMs: number }>(),
+		shaByPath: new Map<string, string>()
+	};
+
+	function catalogPaths() {
+		const info = statSync(CATALOG_FILE);
+		if (fileSignature(info) !== catalogCache.signature) {
+			const catalog = JSON.parse(readFileSync(CATALOG_FILE, 'utf8'));
+			const paths = new Map<string, string>();
+			const previews = new Map<string, { path: string; bytes: number; mtimeMs: number; ctimeMs: number }>();
+			const shaByPath = new Map<string, string>();
+			for (const item of Array.isArray(catalog.items) ? catalog.items : []) {
+				const path = typeof item.path === 'string' ? item.path : item.id;
+				if (typeof path !== 'string' || !path) continue;
+				if (typeof item.sha256 === 'string') shaByPath.set(item.id, item.sha256);
+				try {
+					paths.set(resolve(path), realpathSync(path));
+				} catch {
+					// unreadable catalog entries cannot be streamed anyway
+				}
+				const preview = item.browserPreview;
+				const previewPath = preview ? showrunnerBrowserPreviewPath(OUT, item.cloudKey, item.sha256) : null;
+				if (previewPath && preview.path === previewPath) previews.set(previewPath, preview);
+			}
+			catalogCache = { signature: fileSignature(info), paths, previews, shaByPath };
+		}
+		return catalogCache;
+	}
+
+	function isCatalogMedia(requested: string): boolean {
+		let catalog;
+		try {
+			catalog = catalogPaths();
+		} catch {
+			return false;
+		}
+		const path = resolve(requested);
+		const preview = catalog.previews.get(path);
+		try {
+			if (preview) {
+				const info = lstatSync(path);
+				return (
+					info.isFile() &&
+					info.size === preview.bytes &&
+					info.mtimeMs === preview.mtimeMs &&
+					info.ctimeMs === preview.ctimeMs
+				);
+			}
+			const admitted = catalog.paths.get(path);
+			return Boolean(admitted && admitted === realpathSync(requested));
+		} catch {
+			return false;
+		}
+	}
+
+	function catalogShaFor(itemId: string): string | undefined {
+		try {
+			return catalogPaths().shaByPath.get(itemId);
+		} catch {
+			return undefined;
+		}
+	}
+
+	async function readCorrections() {
+		try {
+			const parsed = JSON.parse(await readFile(CORRECTIONS_FILE, 'utf8'));
+			return {
+				schema: CORRECTIONS_SCHEMA,
+				revision: Number(parsed?.revision) || 0,
+				updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : null,
+				entries: parsed?.entries && typeof parsed.entries === 'object' ? parsed.entries : {}
+			};
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+				return { schema: CORRECTIONS_SCHEMA, revision: 0, updatedAt: null, entries: {} };
+			}
+			throw error;
+		}
+	}
+
+	async function writeCorrections(store: unknown) {
+		await mkdir(OUT, { recursive: true });
+		const tmp = `${CORRECTIONS_FILE}.${randomUUID()}.tmp`;
+		await writeFile(tmp, `${JSON.stringify(store, null, 2)}\n`);
+		await rename(tmp, CORRECTIONS_FILE);
+	}
+
+	function saveCorrections(body: Record<string, any>) {
+		const operation = correctionWrite.then(async () => {
+			const current = await readCorrections();
+			const expected = Number(body.revision);
+			if (!Number.isInteger(expected) || expected !== current.revision) {
+				return {
+					status: 409,
+					body: {
+						ok: false,
+						error: 'corrections_revision_mismatch',
+						revision: current.revision,
+						entries: current.entries
+					}
+				};
+			}
+			const entries: Record<string, any> = { ...current.entries };
+			for (const [itemId, value] of Object.entries(body.entries)) {
+				if (typeof itemId !== 'string' || itemId.length === 0 || itemId.length > 4096) {
+					return { status: 400, body: { ok: false, error: 'invalid_corrections' } };
+				}
+				const clean = cleanCorrection(value);
+				if (clean === null) delete entries[itemId];
+				else if (clean) {
+					const sha256 = catalogShaFor(itemId);
+					delete clean.sha256;
+					entries[itemId] = {
+						...(entries[itemId] || {}),
+						...clean,
+						...(sha256 ? { sha256 } : {})
+					};
+				}
+			}
+			const next = {
+				schema: CORRECTIONS_SCHEMA,
+				revision: current.revision + 1,
+				updatedAt: new Date().toISOString(),
+				entries
+			};
+			await writeCorrections(next);
+			return {
+				status: 200,
+				body: {
+					ok: true,
+					revision: next.revision,
+					updatedAt: next.updatedAt,
+					entries: next.entries
+				}
+			};
+		});
+		correctionWrite = operation.catch(() => {});
+		return operation;
+	}
+
+	function compDraftPath(compId: string, review = false): string | null {
+		if (!/^comp-\d{2}$/u.test(compId)) return null;
+		const root = review ? join(OUT, 'review-renders') : OUT;
+		return join(root, compId, `dj-sets-${compId}-v2.mp4`);
+	}
+
+	const catalogKinds = new WeakMap<object, Map<string, string>>();
+
+	function normalizeComp(comp: any, catalog: any, { preview = false } = {}) {
+		if (!comp || !/^comp-\d{2}$/u.test(comp.id) || typeof comp.name !== 'string') {
+			throw new Error('invalid_comp');
+		}
+		const targetFrames = comp.targetMinutes === undefined ? undefined : targetFramesForMinutes(comp.targetMinutes);
+		if (targetFrames === null) throw new Error('invalid_target_runtime');
+		let lookup = catalogKinds.get(catalog);
+		if (!lookup) {
+			lookup = new Map((catalog?.items ?? []).map(({ id, kind }: any) => [id, kind]));
+			catalogKinds.set(catalog, lookup);
+		}
+		const items = comp.items ?? comp.clipIds?.map((id: string) => ({ id, kind: 'clip' }));
+		if (
+			!Array.isArray(items) ||
+			items.some(
+				(entry: any) =>
+					!entry ||
+					!['clip', 'bumper'].includes(entry.kind) ||
+					lookup.get(entry.id) !== entry.kind ||
+					(entry.role !== undefined &&
+						(entry.kind !== 'bumper' || !['intro', 'end', 'premiere'].includes(entry.role)))
+			)
+		) {
+			throw new Error('invalid_playlist_item');
+		}
+		const clipIds = items.filter(({ kind }: any) => kind === 'clip').map(({ id }: any) => id);
+		const bookends = comp.bookends;
+		const validStationCue = (id: unknown) => id === null || (typeof id === 'string' && lookup.get(id) === 'bumper');
+		if (
+			bookends !== undefined &&
+			(!bookends ||
+				typeof bookends !== 'object' ||
+				Array.isArray(bookends) ||
+				!catalog.programmeMedia ||
+				!validStationCue(bookends.intro) ||
+				!validStationCue(bookends.end) ||
+				(bookends.intro !== null && bookends.intro === bookends.end))
+		) {
+			throw new Error('invalid_station_bookends');
+		}
+		const choices = comp.premiereChoices;
+		if (choices !== undefined && (!choices || typeof choices !== 'object' || Array.isArray(choices))) {
+			throw new Error('invalid_premiere_choices');
+		}
+		const premiereChoices = Object.fromEntries(
+			Object.entries(choices ?? {}).filter(([clipId]) => clipIds.includes(clipId))
+		);
+		if (Object.values(premiereChoices).some((id) => !catalog.programmeMedia?.premiereIds.includes(id))) {
+			throw new Error('invalid_premiere_choice');
+		}
+		return {
+			id: comp.id,
+			name: comp.name,
+			title: cleanTitle(comp.title),
+			clipIds,
+			...(targetFrames === undefined ? {} : { targetMinutes: targetFrames / (DJ_SETS_FPS * 60) }),
+			...(comp.items
+				? { items: items.map(({ id, kind, role }: any) => ({ id, kind, ...(role ? { role } : {}) })) }
+				: {}),
+			...(comp.explicitStationCues === true || items.some(({ role }: any) => role)
+				? { explicitStationCues: true }
+				: {
+						...(Object.keys(premiereChoices).length ? { premiereChoices } : {}),
+						...(bookends ? { bookends: { intro: bookends.intro, end: bookends.end } } : {})
+					}),
+			...(preview && comp.rotateBumpers === true ? { rotateBumpers: true } : {})
+		};
+	}
+
+	let preparedInputs: any;
+	let preparedSources: { catalog: any; manifest: any; metadata: any } | undefined;
+	async function programmingInputs() {
+		const [catalog, manifest, metadata] = await Promise.all(
+			[CATALOG_FILE, MANIFEST_FILE, METADATA_FILE].map(readJson)
+		);
+		if (
+			!preparedSources ||
+			catalog !== preparedSources.catalog ||
+			manifest !== preparedSources.manifest ||
+			metadata !== preparedSources.metadata
+		) {
+			const next = { catalog, manifest, metadata };
+			preparedInputs = prepareProgrammingInputs(next);
+			preparedSources = next;
+		}
+		return preparedInputs;
+	}
+
+	function currentPlan(comp: any, inputs: any) {
+		if (comp.explicitStationCues && comp.items?.length === 0) {
+			return {
+				plan: null,
+				refusal: { code: 'compilation_empty', message: 'Add a cue to start the timeline.', detail: {} }
+			};
+		}
+		try {
+			return { plan: compileProgram(comp, inputs), refusal: null };
+		} catch (error: any) {
+			return {
+				plan: null,
+				refusal: {
+					code: error?.code ?? 'compilation_plan_invalid',
+					message: error?.message ?? 'Invalid compilation plan',
+					detail: error?.detail ?? {}
+				}
+			};
+		}
+	}
+
+	async function readRenderedPlan(compId: string, review = false) {
+		const draft = compDraftPath(compId, review);
+		if (!draft) return { rendered: false, plan: null as any, audioMix: {} as Record<string, number>, artifact: null as any };
+		const dir = dirname(draft);
+		if (review && !lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+			return { rendered: false, plan: null as any, audioMix: {} as Record<string, number>, artifact: null as any };
+		}
+		if (!realFile(draft)) return { rendered: false, plan: null as any, audioMix: {} as Record<string, number>, artifact: null as any };
+		const [plan, evidence] = await Promise.all([
+			readJson(join(dir, 'render-plan.json')),
+			readJson(join(dir, 'compilation.json'))
+		]);
+		const info = statSync(draft);
+		const verified =
+			plan?.digest &&
+			evidence?.planDigest === plan.digest &&
+			evidence?.artifact?.bytes === info.size &&
+			evidence.artifact.mtimeMs === info.mtimeMs &&
+			evidence.totalFrames === plan.totalFrames &&
+			evidence.targetFrames === plan.targetFrames;
+		return {
+			rendered: true,
+			plan: verified ? plan : null,
+			audioMix: verified ? (evidence.audioMix ?? {}) : {},
+			artifact: verified ? { bytes: info.size, mtimeMs: info.mtimeMs } : null
+		};
+	}
+
+	async function readMaster(compId: string, rendered: any, target = 'broadcast', review = false) {
+		const { plan, artifact, audioMix } = rendered;
+		const draft = compDraftPath(compId, review);
+		if (!draft || !plan) return null;
+		const suffix = target === 'publication' ? 'mastered' : 'mastered-broadcast';
+		const master = join(dirname(draft), `dj-sets-${compId}-${suffix}.mp4`);
+		if (!realFile(master)) return null;
+		const report = await readJson(
+			join(review ? join(OUT, 'review-renders') : OUT, `mastering-report-${target}-${compId}.json`)
+		);
+		const entry = report?.comps?.find(({ comp }: any) => comp === compId);
+		const masterStat = statSync(master);
+		const targetLufs = target === 'publication' ? -14 : BROADCAST_MASTER.integratedLufs;
+		const profileCurrent = target !== 'broadcast' || report?.profile === BROADCAST_MASTER.id;
+		const peakCeiling = target === 'broadcast' && profileCurrent ? BROADCAST_MASTER.truePeakDbtp : -1;
+		const binding = entry?.renderArtifact;
+		const bound =
+			binding &&
+			artifact &&
+			binding.planDigest === plan.digest &&
+			binding.bytes === artifact.bytes &&
+			binding.mtimeMs === artifact.mtimeMs &&
+			JSON.stringify(binding.audioMix) === JSON.stringify(audioMix) &&
+			entry.mtimeMs === masterStat.mtimeMs;
+		if (
+			(binding && !bound) ||
+			entry?.planDigest !== plan.digest ||
+			entry.output !== master ||
+			masterStat.mtimeMs < statSync(draft).mtimeMs ||
+			entry.bytes !== masterStat.size ||
+			!/^[a-f0-9]{64}$/u.test(entry.sha256) ||
+			entry.frames !== plan.totalFrames ||
+			entry.fps !== plan.fps ||
+			!Number.isFinite(entry.verified_i) ||
+			Math.abs(entry.verified_i - targetLufs) > 0.5 ||
+			!Number.isFinite(entry.verified_tp) ||
+			entry.verified_tp > peakCeiling
+		) {
+			return null;
+		}
+		return {
+			path: master,
+			integratedLufs: entry.verified_i,
+			truePeakDbtp: entry.verified_tp,
+			bound: Boolean(bound),
+			profileCurrent,
+			videoMode: report.video,
+			sha256: entry.sha256,
+			bytes: masterStat.size,
+			mtimeMs: masterStat.mtimeMs,
+			dev: masterStat.dev,
+			ino: masterStat.ino
+		};
+	}
+
+	async function auditStateProgramming(state: any, inputs: any, plans: Map<string, any> | null = null) {
+		const rows = state.comps.map((draft: any) => ({
+			compId: draft.id,
+			draft,
+			...(plans?.get(draft.id) ?? currentPlan(draft, inputs))
+		}));
+		const provenance = await loadStationEvidence(
+			inputs.catalog,
+			state.comps,
+			rows.map(({ plan }: any) => plan),
+			readJson
+		);
+		const audit = auditProgramming(rows, { ...inputs, provenance });
+		const planRefusals = rows
+			.filter(({ refusal }: any) => refusal && refusal.code !== 'compilation_empty')
+			.map(({ compId, refusal }: any) => ({ compId, ...refusal }));
+		return { ...audit, ok: audit.ok && !planRefusals.length, revision: state.revision, planRefusals };
+	}
+
+	const findingsFor = (audit: any, comps: string[]) =>
+		audit.issues.filter(({ compIds }: any) => compIds.some((id: string) => comps.includes(id)));
+	const blockersFor = (audit: any, comps: string[]) => findingsFor(audit, comps).filter(isProgrammingBlocker);
+
+	function sourceProblems(plan: any, catalog: any) {
+		if (!plan) return [];
+		const items = new Map<string, any>(catalog.items.map((item: any) => [item.id, item]));
+		const used = new Set<string>(
+			plan.segments.filter(({ kind }: any) => kind === 'clip' || kind === 'bumper').map(({ id }: any) => id)
+		);
+		return [...used].flatMap((id) => {
+			const item = items.get(id);
+			if (item && Number.isFinite(item.durationSeconds) && item.durationSeconds > 0 && realFile(item.path)) {
+				return [];
+			}
+			return [{ code: 'render_source_not_readable', id, message: `Replace the unreadable source: ${item?.name ?? id}.` }];
+		});
+	}
+
+	async function activeRender(compId: string) {
+		const current = activeRenders.get(compId);
+		if (!current) return null;
+		if (current.local) return { log: current.log, status: 'running' };
+		const evidence = await inspectRenderJob(join(OUT, current.log ?? ''));
+		if (evidence.status === 'running') return { log: current.log, status: 'running' };
+		if (activeRenders.get(compId) === current) activeRenders.delete(compId);
+		return null;
+	}
+
+	async function planStatus() {
+		const [state, inputs, corrected] = await Promise.all([
+			readJson(STATE_FILE),
+			programmingInputs(),
+			readCorrections()
+		]);
+		const comps = await Promise.all(
+			state.comps.map(async (comp: any) => {
+				const { plan, refusal } = currentPlan(comp, inputs);
+				const previous = await readRenderedPlan(comp.id);
+				const { rendered, plan: renderedPlan } = previous;
+				const [master, renderJob, reviewRender] = await Promise.all([
+					readMaster(comp.id, previous),
+					activeRender(comp.id),
+					readRenderedPlan(comp.id, true)
+				]);
+				const reviewMaster = reviewRender.plan
+					? await readMaster(comp.id, reviewRender, 'broadcast', true)
+					: null;
+				const runtimeSeconds = plan ? plan.totalFrames / plan.fps : null;
+				return {
+					compId: comp.id,
+					name: comp.name,
+					title: cleanTitle(comp.title),
+					runtimeSeconds,
+					targetSeconds: runtimeSeconds,
+					plan,
+					refusal,
+					rendered,
+					renderedPlan,
+					technicalIssues: sourceProblems(plan, inputs.catalog),
+					deliveryReadiness: assessDeliveryPackage(plan, inputs.catalog, corrected.entries),
+					renderJob,
+					reviewRender: reviewRender.plan && {
+						plan: reviewRender.plan,
+						matchesCurrent: plan?.digest === reviewRender.plan.digest,
+						master: reviewMaster?.profileCurrent
+							? {
+									integratedLufs: reviewMaster.integratedLufs,
+									truePeakDbtp: reviewMaster.truePeakDbtp,
+									bound: reviewMaster.bound
+								}
+							: null
+					},
+					broadcastMaster: master && {
+						integratedLufs: master.integratedLufs,
+						truePeakDbtp: master.truePeakDbtp,
+						profileCurrent: master.profileCurrent,
+						bound: master.bound
+					},
+					matchesRender: Boolean(plan && plan.digest === renderedPlan?.digest),
+					planned: Boolean(plan),
+					exact: renderedPlan ? renderedPlan.totalFrames === renderedPlan.targetFrames : null,
+					usedSeconds: plan?.sourceSeconds ?? (refusal?.detail?.usedFrames ?? 0) / 30,
+					fillSeconds: 0,
+					over: false
+				};
+			})
+		);
+		const programming = await auditStateProgramming(
+			state,
+			inputs,
+			new Map(comps.map(({ compId, plan, refusal }: any) => [compId, { plan, refusal }]))
+		);
+		return {
+			schema: 'aimvs-editor-plan-status/v1',
+			revision: state.revision,
+			fps: 30,
+			reviewOnly: REVIEW_ONLY,
+			approvalPending: APPROVAL_PENDING,
+			comps,
+			programming
+		};
+	}
+
+	function queueStateWrite<T>(write: () => Promise<T>): Promise<T> {
+		const operation = stateWrite.then(write);
+		stateWrite = operation.catch(() => {});
+		return operation;
+	}
+
+	async function writeState(current: any, comps: any[]) {
+		const next = { ...current, revision: current.revision + 1, comps };
+		const tmp = `${STATE_FILE}.${randomUUID()}.tmp`;
+		try {
+			await writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`);
+			await rename(tmp, STATE_FILE);
+		} finally {
+			await rm(tmp, { force: true });
+		}
+		return next.revision;
+	}
+
+	function createCompilation(body: any) {
+		return queueStateWrite(async () => {
+			const title = typeof body?.title === 'string' ? body.title.trim() : '';
+			if (!title || title.length > 200 || !Number.isSafeInteger(body?.revision)) {
+				return { status: 400, body: { ok: false, error: 'invalid_compilation_title_or_revision' } };
+			}
+			const current = await readJson(STATE_FILE);
+			if (body.revision !== current.revision) {
+				return { status: 409, body: { ok: false, error: 'state_revision_mismatch', revision: current.revision } };
+			}
+			const number = Math.max(0, ...current.comps.map(({ id }: any) => Number(id.slice(5)))) + 1;
+			if (number > 99) {
+				return {
+					status: 409,
+					body: {
+						ok: false,
+						error: 'compilation_capacity_exhausted',
+						message: 'This lineup has reached its 99-compilation limit.'
+					}
+				};
+			}
+			const compilation = {
+				id: `comp-${String(number).padStart(2, '0')}`,
+				name: title,
+				title,
+				clipIds: [],
+				items: [],
+				explicitStationCues: true
+			};
+			const revision = await writeState(current, [...current.comps, compilation]);
+			return { status: 201, body: { ok: true, revision, compilation } };
+		});
+	}
+
+	function saveState(body: any) {
+		return queueStateWrite(async () => {
+			const [current, catalog] = await Promise.all([readJson(STATE_FILE), readJson(CATALOG_FILE)]);
+			const autosave = Array.isArray(body.updates);
+			if (!autosave && body.revision !== current.revision) {
+				return { status: 409, body: { ok: false, error: 'state_revision_mismatch', revision: current.revision } };
+			}
+			let comps: any[];
+			let updatedIds: Set<string> | undefined;
+			try {
+				if (autosave) {
+					if (
+						!Number.isSafeInteger(body.revision) ||
+						!body.updates.length ||
+						body.updates.length > current.comps.length
+					) {
+						throw new Error('invalid_state_updates');
+					}
+					const saved = new Map<string, any>(current.comps.map((comp: any) => [comp.id, comp]));
+					const updates = new Map<string, any>();
+					const conflicts: Array<{ id: string; latest: any }> = [];
+					for (const entry of body.updates) {
+						const comp = normalizeComp(entry?.after, catalog);
+						const before = saved.get(comp.id);
+						if (!before || entry?.before?.id !== comp.id || updates.has(comp.id)) {
+							throw new Error('invalid_state_updates');
+						}
+						if (JSON.stringify(entry.before) !== JSON.stringify(before)) {
+							conflicts.push({ id: comp.id, latest: before });
+						}
+						updates.set(comp.id, comp);
+					}
+					if (conflicts.length) {
+						return {
+							status: 409,
+							body: { ok: false, error: 'state_edit_conflict', revision: current.revision, conflicts }
+						};
+					}
+					updatedIds = new Set(updates.keys());
+					comps = current.comps.map((comp: any) => updates.get(comp.id) ?? comp);
+				} else {
+					comps = body.comps.map((comp: any) => normalizeComp(comp, catalog));
+				}
+				const key = (comp: any) => JSON.stringify([comp.items ?? comp.clipIds, comp.bookends]);
+				const previous = new Map(current.comps.map((comp: any) => [comp.id, key(comp)]));
+				const sources = new Map<string, any>(catalog.items.map((item: any) => [item.id, item]));
+				for (const comp of comps) {
+					const order = comp.items ?? comp.clipIds;
+					if (key(comp) === previous.get(comp.id)) continue;
+					const bookends = Object.values(comp.bookends ?? {}).filter(Boolean) as string[];
+					const ids = [
+						...order.map((entry: any) => (typeof entry === 'string' ? entry : entry.id)),
+						...bookends
+					];
+					for (const id of ids) {
+						const source = sources.get(id);
+						if (
+							!source ||
+							!realFile(source.path) ||
+							!Number.isFinite(source.durationSeconds) ||
+							source.durationSeconds <= 0
+						) {
+							throw new Error(`playlist_source_unreadable: ${source?.name ?? 'Unknown source'}`);
+						}
+					}
+				}
+				const previousIds = new Set(current.comps.map(({ id }: any) => id));
+				if (comps.length !== previousIds.size || comps.some(({ id }) => !previousIds.delete(id))) {
+					throw new Error('invalid_comp_set');
+				}
+			} catch (error) {
+				return { status: 400, body: { ok: false, error: error instanceof Error ? error.message : String(error) } };
+			}
+			const revision = await writeState(current, comps);
+			return {
+				status: 200,
+				body: {
+					ok: true,
+					revision,
+					...(updatedIds ? { saved: comps.filter(({ id }) => updatedIds!.has(id)) } : {})
+				}
+			};
+		});
+	}
+
+	function carryAudioMix(previous: any, plan: any) {
+		const gains = new Map<string, number>();
+		const occurrences = new Map<string, number>();
+		const keyFor = (segment: any) =>
+			[segment.id, segment.kind, segment.role ?? '', segment.sourceStartFrame ?? 0, segment.frameCount].join(':');
+		for (const segment of previous.plan?.segments ?? []) {
+			const key = keyFor(segment);
+			const occurrence = occurrences.get(key) ?? 0;
+			occurrences.set(key, occurrence + 1);
+			const gain = previous.audioMix?.[String(segment.startFrame)];
+			if (Number.isFinite(gain) && gain >= -24 && gain <= 8) gains.set(key + ':' + occurrence, gain);
+		}
+		occurrences.clear();
+		const gainByStartFrame: Record<string, number> = {};
+		for (const segment of plan.segments) {
+			const key = keyFor(segment);
+			const occurrence = occurrences.get(key) ?? 0;
+			occurrences.set(key, occurrence + 1);
+			const gain = gains.get(key + ':' + occurrence);
+			if (gain) gainByStartFrame[String(segment.startFrame)] = gain;
+		}
+		return { planDigest: plan.digest, gainByStartFrame };
+	}
+
+	function resolveWorkerInvocation(kind: 'render' | 'master'): { prefixArgs: string[]; entryPath: string } {
+		if (RUNTIME_ROOT) {
+			const bundled = join(
+				RUNTIME_ROOT,
+				'workers',
+				kind === 'render' ? 'show-compiler-render.mjs' : 'show-compiler-master.mjs'
+			);
+			if (existsSync(bundled)) {
+				return { prefixArgs: [], entryPath: bundled };
+			}
+		}
+		const script = join(REPO, 'scripts', kind === 'render' ? 'dj-sets-render-state.mts' : 'dj-sets-master.mts');
+		return { prefixArgs: ['--import', 'tsx'], entryPath: script };
+	}
+
+	function renderSteps(
+		compId: string,
+		{
+			audio,
+			video,
+			target,
+			digest,
+			revision,
+			review = false,
+			reuseRender = false,
+			reuseMaster = false
+		}: {
+			audio: boolean;
+			video: boolean;
+			target: string;
+			digest: string;
+			revision: number;
+			review?: boolean;
+			reuseRender?: boolean;
+			reuseMaster?: boolean;
+		}
+	) {
+		const renderWorker = resolveWorkerInvocation('render');
+		const steps: Array<{ kind: 'render' | 'master'; command: string; args: string[]; display: string }> = reuseRender
+			? []
+			: [
+					{
+						kind: 'render',
+						command: process.execPath,
+						args: [
+							...renderWorker.prefixArgs,
+							renderWorker.entryPath,
+							'--comp',
+							compId,
+							'--plan-digest',
+							digest,
+							'--revision',
+							String(revision),
+							...(review ? ['--review'] : [])
+						],
+						display: `show-compiler-render --comp ${compId}${review ? ' --review' : ''}`
+					}
+				];
+		if ((audio || video) && !reuseMaster) {
+			const mode = video ? 'reencode' : 'copy';
+			const masterWorker = resolveWorkerInvocation('master');
+			steps.push({
+				kind: 'master',
+				command: process.execPath,
+				args: [
+					...masterWorker.prefixArgs,
+					masterWorker.entryPath,
+					'--comp',
+					compId,
+					'--plan-digest',
+					digest,
+					'--revision',
+					String(revision),
+					'--target',
+					target,
+					'--video',
+					mode,
+					...(review ? ['--review'] : [])
+				],
+				display: `show-compiler-master --comp ${compId} --target ${target} --video ${mode}${review ? ' --review' : ''}`
+			});
+		}
+		return steps;
+	}
+
+	function runDetached(job: any, release: () => void) {
+		const child = spawn(process.execPath, ['-e', JOB_RUNNER, JSON.stringify(job)], {
+			cwd: job.cwd,
+			detached: true,
+			stdio: 'ignore',
+			env: { ...process.env, DJ_SETS_OUT: OUT }
+		});
+		child.once('exit', release);
+		child.once('error', (error: NodeJS.ErrnoException) => {
+			release();
+			void writeFile(
+				job.logFile,
+				`# done ${new Date().toISOString()} failed=spawn_${error.code || 'unknown'}\n`
+			).catch((failure) => console.error(failure));
+		});
+		child.unref();
+	}
+
+	async function ensureRecovered() {
+		if (!recoveredPromise) {
+			recoveredPromise = recoverActiveJobs(OUT)
+				.then((recovered: Map<string, string>) => {
+					for (const [compId, log] of recovered) activeRenders.set(compId, { log, local: false });
+				})
+				.catch(() => {});
+		}
+		await recoveredPromise;
+	}
+
+	async function handle(request: Request, rawSubPath: string): Promise<Response> {
+		await ensureRecovered();
+		const url = new URL(request.url);
+		const method = request.method || 'GET';
+		const normalized = '/' + rawSubPath.split('?')[0].replace(/^\/+/u, '');
+
+		if (REVIEW_ONLY && !['GET', 'HEAD'].includes(method) && normalized !== '/plan') {
+			return jsonResponse(403, { ok: false, error: 'proposal_read_only' });
+		}
+
+		try {
+			if (normalized === '/showrunner-library' && method === 'GET') {
+				const q = (url.searchParams.get('q') ?? '').trim();
+				const kind = url.searchParams.get('kind') ?? '';
+				const offset = Number(url.searchParams.get('offset') ?? 0);
+				if (q.length > 300 || !['', 'clip', 'bumper'].includes(kind) || !Number.isSafeInteger(offset) || offset < 0) {
+					return jsonResponse(400, { ok: false, error: 'showrunner_library_query_invalid' });
+				}
+				return jsonResponse(200, {
+					ok: true,
+					...(await cloudLibrary.list({
+						q,
+						kind,
+						offset,
+						cacheOnly: url.searchParams.get('cache') === '1',
+						published: url.searchParams.get('published') === '1'
+					}))
+				});
+			}
+
+			if (normalized === '/showrunner-library/download' && ['GET', 'POST'].includes(method)) {
+				const key = url.searchParams.get('key') ?? '';
+				if (!/^[a-f0-9]{64}$/u.test(key)) {
+					return jsonResponse(400, { ok: false, error: 'showrunner_library_key_invalid' });
+				}
+				const job = method === 'POST' ? await cloudLibrary.start(key) : cloudLibrary.getJob(key);
+				if (!job) return jsonResponse(404, { ok: false, error: 'showrunner_library_job_missing' });
+				return jsonResponse(200, { ok: true, job });
+			}
+
+			if (normalized === '/catalog' && method === 'GET') {
+				return jsonResponse(200, replacementCatalog(await programmingInputs()));
+			}
+
+			if (normalized === '/manifest' && method === 'GET') {
+				const manifest = await readJson(MANIFEST_FILE);
+				if (!manifest) return jsonResponse(404, { ok: false, error: 'manifest_missing' });
+				return jsonResponse(200, manifest);
+			}
+
+			if (normalized === '/state' && method === 'GET') {
+				const state = await readJson(STATE_FILE);
+				if (!state) return jsonResponse(404, { ok: false, error: 'state_missing' });
+				return jsonResponse(200, state);
+			}
+
+			if (normalized === '/compilations' && method === 'POST') {
+				let body;
+				try {
+					body = JSON.parse(await readBoundedText(request));
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const result = await createCompilation(body);
+				return jsonResponse(result.status, result.body);
+			}
+
+			if (normalized === '/state' && method === 'PUT') {
+				let body;
+				try {
+					body = JSON.parse(await readBoundedText(request));
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				if (!body || Array.isArray(body.comps) === Array.isArray(body.updates)) {
+					return jsonResponse(400, { ok: false, error: 'invalid_state' });
+				}
+				const result = await saveState(body);
+				return jsonResponse(result.status, result.body);
+			}
+
+			if (normalized === '/programming-audit' && method === 'GET') {
+				const [state, inputs] = await Promise.all([readJson(STATE_FILE), programmingInputs()]);
+				return jsonResponse(200, await auditStateProgramming(state, inputs));
+			}
+
+			if (normalized === '/operator-actions' && method === 'GET') {
+				return jsonResponse(200, {
+					schema: 'aimvs-dj-sets-operator-actions/v1',
+					actions: SHOW_COMPILER_OPERATOR_ACTIONS
+				});
+			}
+
+			if (normalized === '/plan' && method === 'GET') {
+				return jsonResponse(200, await planStatus());
+			}
+
+			if (normalized === '/plan' && method === 'POST') {
+				let comp: any;
+				let expectedRevision: number | undefined;
+				let expectedCompilation: any;
+				const [state, inputs, corrected] = await Promise.all([
+					readJson(STATE_FILE),
+					programmingInputs(),
+					readCorrections()
+				]);
+				try {
+					const body = JSON.parse(await readBoundedText(request));
+					comp = normalizeComp(body, inputs.catalog, { preview: true });
+					expectedRevision = body.expectedRevision;
+					expectedCompilation = body.expectedCompilation;
+					if (expectedRevision !== undefined && !Number.isSafeInteger(expectedRevision)) {
+						throw new Error('preview_revision_invalid');
+					}
+				} catch (error) {
+					return jsonResponse(400, { ok: false, error: error instanceof Error ? error.message : String(error) });
+				}
+				if (
+					expectedRevision !== undefined &&
+					expectedRevision !== state.revision &&
+					(!expectedCompilation ||
+						JSON.stringify(expectedCompilation) !== JSON.stringify(state.comps.find(({ id }: any) => id === comp.id)))
+				) {
+					return jsonResponse(409, { ok: false, error: 'state_revision_mismatch', revision: state.revision });
+				}
+				const preview = currentPlan(comp, inputs);
+				const replacing = state.comps.some(({ id }: any) => id === comp.id);
+				const comps = replacing
+					? state.comps.map((saved: any) => (saved.id === comp.id ? comp : saved))
+					: [...state.comps, comp];
+				const audit = await auditStateProgramming({ ...state, comps }, inputs, new Map([[comp.id, preview]]));
+				const issues = findingsFor(audit, [comp.id]);
+				return jsonResponse(200, {
+					...preview,
+					revision: state.revision,
+					technicalIssues: sourceProblems(preview.plan, inputs.catalog),
+					programming: { ok: !preview.refusal && !issues.some(isProgrammingBlocker), issues },
+					deliveryReadiness: assessDeliveryPackage(preview.plan, inputs.catalog, corrected.entries)
+				});
+			}
+
+			if (normalized === '/corrections' && method === 'GET') {
+				return jsonResponse(200, await readCorrections());
+			}
+
+			if (normalized === '/corrections' && method === 'PUT') {
+				let body;
+				try {
+					body = JSON.parse(await readBoundedText(request));
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				if (
+					!body ||
+					typeof body !== 'object' ||
+					!body.entries ||
+					typeof body.entries !== 'object' ||
+					Array.isArray(body.entries)
+				) {
+					return jsonResponse(400, { ok: false, error: 'invalid_corrections' });
+				}
+				const result = await saveCorrections(body);
+				return jsonResponse(result.status, result.body);
+			}
+
+			if (normalized === '/showrunner-playlist' && method === 'GET') {
+				const compId = url.searchParams.get('compId');
+				const revision = url.searchParams.get('revision');
+				const digest = url.searchParams.get('digest');
+				const format = url.searchParams.get('format') ?? 'json';
+				if (
+					!/^comp-\d{2}$/u.test(compId ?? '') ||
+					!/^\d+$/u.test(revision ?? '') ||
+					!/^[a-f0-9]{64}$/u.test(digest ?? '') ||
+					!['json', 'csv'].includes(format)
+				) {
+					return jsonResponse(400, { ok: false, error: 'showrunner_playlist_request_invalid' });
+				}
+				const [state, inputs, corrected] = await Promise.all([
+					readJson(STATE_FILE),
+					programmingInputs(),
+					readCorrections()
+				]);
+				if (Number(revision) !== state.revision) {
+					return jsonResponse(409, { ok: false, error: 'state_revision_mismatch', revision: state.revision });
+				}
+				const comp = state.comps.find(({ id }: any) => id === compId);
+				if (!comp) return jsonResponse(404, { ok: false, error: 'comp_not_in_state' });
+				const { plan, refusal } = currentPlan(comp, inputs);
+				if (!plan) return jsonResponse(422, { ok: false, error: refusal!.code, message: refusal!.message });
+				if (plan.digest !== digest) return jsonResponse(409, { ok: false, error: 'delivery_plan_changed' });
+				try {
+					const selection = buildRegisteredTrackList(plan, inputs.catalog, corrected.entries);
+					if (format === 'json') {
+						let wheel = null;
+						if (url.searchParams.get('handoff') === '1') {
+							const production = await readRenderedPlan(compId!);
+							const review = await readRenderedPlan(compId!, true);
+							const exactProduction =
+								production.plan?.digest === digest ? await readMaster(compId!, production) : null;
+							const exactReview =
+								review.plan?.digest === digest ? await readMaster(compId!, review, 'broadcast', true) : null;
+							const master =
+								exactProduction?.profileCurrent && exactProduction.bound
+									? exactProduction
+									: exactReview?.profileCurrent && exactReview.bound
+										? exactReview
+										: null;
+							if (!master) {
+								return jsonResponse(409, {
+									ok: false,
+									error: 'delivery_master_not_current',
+									message: 'Render the current saved order with the house mastering profile before preparing its handoff.'
+								});
+							}
+							wheel = {
+								path: master.path,
+								sha256: master.sha256,
+								bytes: master.bytes,
+								integratedLufs: master.integratedLufs,
+								truePeakDbtp: master.truePeakDbtp
+							};
+						}
+						return jsonResponse(200, {
+							ok: true,
+							schema: 'aimvs-showrunner-track-list/v1',
+							compId,
+							revision: state.revision,
+							title: plan.title,
+							correctionsRevision: corrected.revision,
+							planDigest: plan.digest,
+							fps: plan.fps,
+							totalFrames: plan.totalFrames,
+							...selection,
+							...(wheel ? { wheel } : {})
+						});
+					}
+					return new Response(showrunnerPlaylistCsv(plan.title, selection.entries), {
+						status: 200,
+						headers: {
+							'content-type': 'text/csv; charset=utf-8',
+							'content-disposition': `attachment; filename="${compId}-showrunner-playlist.csv"`,
+							'cache-control': 'no-store'
+						}
+					});
+				} catch (error) {
+					if (!(error instanceof DeliveryPackageError)) throw error;
+					return jsonResponse(409, { ok: false, error: error.code, message: error.message });
+				}
+			}
+
+			if (normalized === '/delivery-package' && method === 'POST') {
+				let body;
+				try {
+					body = JSON.parse(await readBoundedText(request));
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				if (!/^comp-\d{2}$/u.test(body?.compId) || !Number.isSafeInteger(body?.revision)) {
+					return jsonResponse(400, { ok: false, error: 'delivery_package_request_invalid' });
+				}
+				const { compId, revision, expectedDigest } = body;
+				if (expectedDigest !== undefined && !/^[a-f0-9]{64}$/u.test(expectedDigest)) {
+					return jsonResponse(400, { ok: false, error: 'delivery_plan_digest_invalid' });
+				}
+				if (APPROVAL_PENDING) return jsonResponse(409, { ok: false, error: 'running_order_approval_pending' });
+				const running = await activeRender(compId);
+				if (running) return jsonResponse(409, { ok: false, error: 'render_already_running', ...running });
+				const [state, inputs, corrected] = await Promise.all([
+					readJson(STATE_FILE),
+					programmingInputs(),
+					readCorrections()
+				]);
+				if (state.revision !== revision) {
+					return jsonResponse(409, { ok: false, error: 'state_revision_mismatch', revision: state.revision });
+				}
+				const comp = state.comps.find(({ id }: any) => id === compId);
+				if (!comp) return jsonResponse(404, { ok: false, error: 'comp_not_in_state' });
+				const current = currentPlan(comp, inputs);
+				if (expectedDigest !== undefined && expectedDigest !== current.plan?.digest) {
+					return jsonResponse(409, { ok: false, error: 'delivery_plan_changed' });
+				}
+				const rendered = await readRenderedPlan(compId);
+				const master = await readMaster(compId, rendered);
+				if (!current.plan?.productionMedia || current.plan.digest !== rendered.plan?.digest || !master?.profileCurrent) {
+					return jsonResponse(409, {
+						ok: false,
+						error: 'delivery_master_not_current',
+						message: 'Render and master the saved running order for broadcast first.'
+					});
+				}
+				try {
+					const issues = blockersFor(await auditStateProgramming(state, inputs), [compId]);
+					if (issues.length) {
+						return jsonResponse(409, {
+							ok: false,
+							error: 'programming_audit_failed',
+							message: 'Resolve the station programming findings before preparing this wheel.',
+							issues
+						});
+					}
+					const result = await prepareDeliveryPackage({
+						out: OUT,
+						compId,
+						revision,
+						correctionsRevision: corrected.revision,
+						plan: current.plan,
+						catalog: inputs.catalog,
+						corrections: corrected.entries,
+						master
+					});
+					const [latestState, latestCorrections, latestInputs] = await Promise.all([
+						readJson(STATE_FILE),
+						readCorrections(),
+						programmingInputs()
+					]);
+					if (
+						latestState.revision !== revision ||
+						latestCorrections.revision !== corrected.revision ||
+						latestInputs !== inputs
+					) {
+						return jsonResponse(409, {
+							ok: false,
+							error: 'delivery_revision_changed',
+							revision: latestState.revision
+						});
+					}
+					const rewriteUrl = (relUrl: string) =>
+						relUrl.startsWith('/') ? BASE_FILES_PREFIX + relUrl.replace(/^\/+/u, '') : relUrl;
+					return jsonResponse(200, {
+						ok: true,
+						revision,
+						planDigest: current.plan.digest,
+						...result,
+						...(typeof result.playlistUrl === 'string' ? { playlistUrl: rewriteUrl(result.playlistUrl) } : {}),
+						...(typeof result.cuesUrl === 'string' ? { cuesUrl: rewriteUrl(result.cuesUrl) } : {})
+					});
+				} catch (error) {
+					if (!(error instanceof DeliveryPackageError)) throw error;
+					return jsonResponse(409, { ok: false, error: error.code, message: error.message });
+				}
+			}
+
+			if (normalized === '/render' && method === 'POST') {
+				let body;
+				try {
+					body = JSON.parse(await readBoundedText(request));
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const requested: unknown[] = Array.isArray(body?.comps) ? body.comps : body?.compId ? [body.compId] : [];
+				const comps: string[] = [...new Set(requested.map((value) => String(value)))];
+				if (!comps.length) return jsonResponse(400, { ok: false, error: 'render_comps_required' });
+				const invalid = comps.filter((compId) => !compDraftPath(compId));
+				if (invalid.length) return jsonResponse(400, { ok: false, error: 'invalid_comp', comps: invalid });
+				const [state, inputs] = await Promise.all([readJson(STATE_FILE), programmingInputs()]);
+				if (body.dryRun !== true && !Number.isSafeInteger(body.revision)) {
+					return jsonResponse(400, { ok: false, error: 'render_revision_required' });
+				}
+				if (body.revision !== undefined && body.revision !== state.revision) {
+					return jsonResponse(409, { ok: false, error: 'state_revision_mismatch' });
+				}
+				const known = new Map<string, any>(state.comps.map((comp: any) => [comp.id, comp]));
+				const unknown = comps.filter((compId) => !known.has(compId));
+				if (unknown.length) return jsonResponse(400, { ok: false, error: 'comp_not_in_state', comps: unknown });
+				const plans = new Map<string, any>(comps.map((id) => [id, currentPlan(known.get(id), inputs)]));
+				const refused = [...plans]
+					.filter(([, info]) => !info.plan)
+					.map(([compId, info]) => ({ compId, ...info.refusal }));
+				if (refused.length) return jsonResponse(422, { ok: false, error: 'render_plan_refused', refused });
+				const expected = body.expectedDigests;
+				if (body.dryRun !== true || expected !== undefined) {
+					if (!expected || comps.some((id) => !/^[a-f0-9]{64}$/u.test(expected[id]))) {
+						return jsonResponse(400, { ok: false, error: 'render_plan_digest_required' });
+					}
+					const changed = comps.filter((id) => expected[id] !== plans.get(id)!.plan.digest);
+					if (changed.length) return jsonResponse(409, { ok: false, error: 'render_plan_changed', comps: changed });
+				}
+				const review = body.purpose === 'review';
+				if (body.purpose !== undefined && !['review', 'broadcast'].includes(body.purpose)) {
+					return jsonResponse(400, { ok: false, error: 'render_purpose_invalid' });
+				}
+				const technicalIssues = comps.flatMap((compId) =>
+					sourceProblems(plans.get(compId)!.plan, inputs.catalog).map((issue) => ({ ...issue, compId }))
+				);
+				if (technicalIssues.length) {
+					return jsonResponse(422, {
+						ok: false,
+						error: 'render_source_preflight_failed',
+						message: technicalIssues[0].message,
+						issues: technicalIssues
+					});
+				}
+				const issues = blockersFor(await auditStateProgramming(state, inputs, plans), comps);
+				if (!review && issues.length) {
+					return jsonResponse(409, {
+						ok: false,
+						error: 'programming_audit_failed',
+						message: 'Resolve the station programming findings before rendering.',
+						issues
+					});
+				}
+				const audio = body?.audio === true;
+				const video = !review && body?.video === true;
+				const target = !review && body?.target === 'publication' ? 'publication' : 'broadcast';
+				const jobs = await Promise.all(
+					comps.map(async (compId) => {
+						const previous = await readRenderedPlan(compId, review);
+						const plan = plans.get(compId)!.plan;
+						const reuseRender = previous.plan?.digest === plan.digest;
+						const master =
+							reuseRender && (audio || video) ? await readMaster(compId, previous, target, review) : null;
+						const reuseMaster = Boolean(
+							master?.bound && master.profileCurrent && (!video || master.videoMode === 'reencode')
+						);
+						return {
+							compId,
+							audioMix: carryAudioMix(previous, plan),
+							steps: renderSteps(compId, {
+								audio,
+								video,
+								target,
+								digest: plan.digest,
+								revision: state.revision,
+								review,
+								reuseRender,
+								reuseMaster
+							}).map((step) => ({
+								compId,
+								kind: step.kind,
+								command: step.command,
+								args: step.args,
+								display: step.display
+							}))
+						};
+					})
+				);
+				if (body?.dryRun === true) {
+					const { entries } = await readCorrections();
+					const deliveryReadiness = Object.fromEntries(
+						comps.map((id) => [id, assessDeliveryPackage(plans.get(id)!.plan, inputs.catalog, entries)])
+					);
+					return jsonResponse(200, { ok: true, dryRun: true, revision: state.revision, deliveryReadiness, jobs });
+				}
+				if (jobs.every((entry) => entry.steps.length === 0)) {
+					return jsonResponse(200, { ok: true, started: false, current: true, comps });
+				}
+				if (APPROVAL_PENDING && !review) {
+					return jsonResponse(409, { ok: false, error: 'running_order_approval_pending' });
+				}
+				const selectedWork = jobs.filter(({ steps }) => steps.length > 0).map(({ compId }) => compId);
+				await Promise.all(selectedWork.map(activeRender));
+				const busy = selectedWork.filter((compId) => activeRenders.has(compId));
+				if (busy.length) {
+					return jsonResponse(409, {
+						ok: false,
+						error: 'render_already_running',
+						comps: busy,
+						jobs: busy.map((compId) => ({ compId, log: activeRenders.get(compId)?.log ?? null }))
+					});
+				}
+				const reservation: { log: string | null; local: boolean } = { log: null, local: true };
+				for (const compId of selectedWork) activeRenders.set(compId, reservation);
+				const release = () => {
+					for (const compId of selectedWork) activeRenders.delete(compId);
+				};
+				try {
+					const at = new Date().toISOString();
+					const stamp = at.replaceAll(/[:.]/gu, '-');
+					const jobDir = join(OUT, 'render-jobs');
+					await mkdir(jobDir, { recursive: true });
+					const logFile = join(jobDir, `${stamp}-${randomUUID()}.log`);
+					reservation.log = logFile.slice(OUT.length + 1);
+					for (const entry of jobs) {
+						const renderStep = entry.steps.find((step) => step.kind === 'render');
+						if (renderStep && Object.keys(entry.audioMix.gainByStartFrame).length) {
+							const mixPath = `${logFile}.${entry.compId}.mix.json`;
+							await writeFile(mixPath, `${JSON.stringify(entry.audioMix)}\n`);
+							renderStep.args.push('--audio-mix', mixPath);
+						}
+					}
+					const job = {
+						schema: RENDER_JOB_SCHEMA,
+						at,
+						purpose: review ? 'review' : 'broadcast',
+						comps,
+						activeComps: selectedWork,
+						audio,
+						video,
+						target,
+						logFile,
+						cwd: RUNTIME_ROOT ?? REPO,
+						steps: jobs.flatMap((entry) => entry.steps)
+					};
+					await writeFile(`${logFile}.json`, `${JSON.stringify(job, null, 2)}\n`);
+					runDetached(job, release);
+					return jsonResponse(202, {
+						ok: true,
+						started: true,
+						comps,
+						audio,
+						video,
+						target,
+						log: logFile.slice(OUT.length + 1)
+					});
+				} catch (error) {
+					release();
+					throw error;
+				}
+			}
+
+			if (normalized === '/render-queue' && ['GET', 'DELETE'].includes(method)) {
+				const pending = new Set(
+					[...activeRenders.values()]
+						.filter((job) => job.local && job.log)
+						.map(({ log }) => log as string)
+				);
+				if (method === 'GET') return jsonResponse(200, { ok: true, jobs: await listRenderJobs(OUT, pending) });
+				const path = url.searchParams.get('log') ?? '';
+				if (!/^render-jobs\/[0-9T-Z-]+-[0-9a-f-]{36}\.log$/u.test(path)) {
+					return jsonResponse(400, { ok: false, error: 'invalid_render_job' });
+				}
+				const logFile = join(OUT, path);
+				if (!realFile(`${logFile}.json`)) return jsonResponse(404, { ok: false, error: 'render_job_missing' });
+				if ((await inspectRenderJob(logFile, { pending: pending.has(path) })).status === 'running') {
+					return jsonResponse(409, {
+						ok: false,
+						error: 'render_job_running',
+						message: 'Wait for the running render to finish before removing it from the queue.'
+					});
+				}
+				await archiveRenderJob(logFile);
+				return jsonResponse(200, { ok: true, log: path });
+			}
+
+			if (normalized === '/render-job' && method === 'GET') {
+				const path = url.searchParams.get('log') ?? '';
+				if (!/^render-jobs\/[0-9T-Z-]+-[0-9a-f-]{36}\.log$/u.test(path)) {
+					return jsonResponse(400, { ok: false, error: 'invalid_render_job' });
+				}
+				const logFile = join(OUT, path);
+				if (!realFile(`${logFile}.json`)) return jsonResponse(404, { ok: false, error: 'render_job_missing' });
+				const pending = [...activeRenders.values()].some((job) => job.local && job.log === path);
+				return jsonResponse(200, { ok: true, ...(await inspectRenderJob(logFile, { pending })) });
+			}
+
+			if (normalized === '/media' && (method === 'GET' || method === 'HEAD')) {
+				const comp = url.searchParams.get('comp');
+				if (comp) {
+					const profile = url.searchParams.get('profile');
+					const review = profile === 'review';
+					const draft = compDraftPath(comp, review);
+					if (!draft) return new Response('invalid comp', { status: 400 });
+					if (review) {
+						const rendered = await readRenderedPlan(comp, true);
+						if (!rendered.plan) return new Response('verified review render not available', { status: 404 });
+						const master = await readMaster(comp, rendered, 'broadcast', true);
+						return serveFileResponse(request, master?.profileCurrent ? master.path : draft);
+					}
+					if (profile === 'broadcast') {
+						const master = await readMaster(comp, await readRenderedPlan(comp));
+						if (!master) return new Response('verified broadcast master not available', { status: 404 });
+						return serveFileResponse(request, master.path);
+					}
+					if (!realFile(draft)) return new Response('draft not rendered', { status: 404 });
+					return serveFileResponse(request, draft);
+				}
+				const requested = url.searchParams.get('path');
+				if (!requested) return new Response('path or comp is required', { status: 400 });
+				if (!isCatalogMedia(requested)) return new Response('path is not in the catalog', { status: 403 });
+				if (!realFile(requested)) return new Response('not found', { status: 404 });
+				return serveFileResponse(request, requested);
+			}
+
+			if (normalized.startsWith('/files/')) {
+				if (!['GET', 'HEAD'].includes(method)) return new Response('method not allowed', { status: 405 });
+				const rel = normalized.slice('/files/'.length);
+				if (rel === 'showrunner-cache' || rel.startsWith('showrunner-cache/')) {
+					return new Response('forbidden', { status: 403 });
+				}
+				const file = resolve(join(OUT, normalize(rel)));
+				if (file !== OUT && !file.startsWith(OUT + sep)) return new Response('forbidden', { status: 403 });
+				let actual: string;
+				try {
+					actual = realpathSync(file);
+				} catch {
+					return new Response('not found', { status: 404 });
+				}
+				const root = realpathSync(OUT);
+				if (!actual.startsWith(root + sep)) return new Response('forbidden', { status: 403 });
+				return serveFileResponse(request, actual);
+			}
+
+			return jsonResponse(404, { ok: false, error: 'show_compiler_route_not_found' });
+		} catch (error) {
+			if (error instanceof ShowrunnerLibraryError) {
+				return jsonResponse(error.status, { ok: false, error: error.code, message: error.message });
+			}
+			return jsonResponse(500, {
+				ok: false,
+				error: error instanceof Error ? error.message : 'server_error'
+			});
+		}
+	}
+
+	return { out: OUT, handle };
+}
+/* eslint-enable @typescript-eslint/no-explicit-any */
+
+const engines = new Map<string, ShowCompilerEngine>();
+
+export function getOrCreateShowCompilerEngine(options: ShowCompilerEngineOptions): ShowCompilerEngine {
+	const key = JSON.stringify([
+		resolve(options.out),
+		Boolean(options.reviewOnly),
+		Boolean(options.approvalPending)
+	]);
+	let engine = engines.get(key);
+	if (!engine) {
+		engine = createShowCompilerEngine(options);
+		engines.set(key, engine);
+	}
+	return engine;
+}
