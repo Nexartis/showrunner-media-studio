@@ -12,10 +12,6 @@ import {
   releaseDesktopInstanceLock,
 } from "../src/server.ts";
 import { BUNDLED_STUDIO_PORT, planBundledRuntime } from "../src/runtime.ts";
-import {
-  executeNativeCompilation,
-  type NativeRenderPolicy,
-} from "../src/render-bridge.ts";
 
 /**
  * Every handler call must carry a Host header, exactly as a real HTTP/1.x
@@ -94,16 +90,6 @@ Deno.test("desktop server rejects protocol-relative SSRF paths", async () => {
     localRequest("http://127.0.0.1:5180//169.254.169.254/latest/meta-data"),
   );
   assertEquals(res.status, 400);
-});
-
-Deno.test("executeNativeCompilation refuses empty segments with classified error", async () => {
-  const res = await executeNativeCompilation({
-    compilationId: "test-empty",
-    outputPath: "/tmp/test.mp4",
-    segments: [],
-  });
-  assertEquals(res.ok, false);
-  assertEquals(res.error, "no_segments_provided");
 });
 
 Deno.test("desktop server serves a marked launchpad when the backend is offline", async () => {
@@ -576,7 +562,7 @@ Deno.test("desktop server rejects a different loopback origin port", async () =>
     studioOrigin: "http://127.0.0.1:5173",
   });
   const res = await handler(
-    localRequest("http://127.0.0.1:5180/api/compilation/native-render", {
+    localRequest("http://127.0.0.1:5180/health", {
       method: "OPTIONS",
       headers: { origin: "http://127.0.0.1:3000" },
     }),
@@ -589,7 +575,7 @@ Deno.test("desktop server allows the exact configured Studio origin", async () =
     studioOrigin: "http://127.0.0.1:5173",
   });
   const res = await handler(
-    localRequest("http://127.0.0.1:5180/api/compilation/native-render", {
+    localRequest("http://127.0.0.1:5180/health", {
       method: "OPTIONS",
       headers: { origin: "http://127.0.0.1:5173" },
     }),
@@ -600,170 +586,19 @@ Deno.test("desktop server allows the exact configured Studio origin", async () =
     "http://127.0.0.1:5173",
   );
 
-  const postRes = await handler(
-    localRequest("http://127.0.0.1:5180/api/compilation/native-render", {
-      method: "POST",
+  const getRes = await handler(
+    localRequest("http://127.0.0.1:5180/health", {
+      method: "GET",
       headers: {
         origin: "http://127.0.0.1:5173",
-        "content-type": "application/json",
       },
-      body: JSON.stringify({
-        compilationId: "test-cors",
-        outputPath: "/tmp/test.mp4",
-        segments: [],
-      }),
     }),
   );
+  assertEquals(getRes.status, 200);
   assertEquals(
-    postRes.headers.get("access-control-allow-origin"),
+    getRes.headers.get("access-control-allow-origin"),
     "http://127.0.0.1:5173",
   );
-});
-
-Deno.test("executeNativeCompilation refuses output paths with forbidden shape", async () => {
-  const outputRoot = `${Deno.cwd()}/.media-studio/artifacts`;
-  const res = await executeNativeCompilation(
-    {
-      compilationId: "test-forbidden",
-      outputPath: `${outputRoot}/.env.mp4`,
-      segments: [{
-        filePath: "/tmp/fake.mp4",
-        durationSeconds: 5,
-        title: "Test",
-      }],
-    },
-    undefined,
-    { outputRoots: [outputRoot], sourceRoots: ["/tmp"] },
-  );
-  assertEquals(res.ok, false);
-  assertEquals(res.error, "output_path_forbidden_shape");
-});
-
-Deno.test("executeNativeCompilation evaluates forbidden names relative to the allowed root", async () => {
-  const temp = await Deno.makeTempDir({ prefix: "desktop-src-parent-" });
-  try {
-    const outputRoot = `${temp}/src/checkout/.media-studio/artifacts`;
-    await Deno.mkdir(outputRoot, { recursive: true });
-    const res = await executeNativeCompilation(
-      {
-        compilationId: "test-src-parent",
-        outputPath: `${outputRoot}/safe.mp4`,
-        segments: [{
-          filePath: `${temp}/missing.mp4`,
-          durationSeconds: 5,
-          title: "Test",
-        }],
-      },
-      undefined,
-      { outputRoots: [outputRoot], sourceRoots: [temp] },
-    );
-    assertEquals(res.error, `segment_file_not_found: ${temp}/missing.mp4`);
-  } finally {
-    await Deno.remove(temp, { recursive: true });
-  }
-});
-
-Deno.test("executeNativeCompilation rejects output symlink escapes", async () => {
-  const temp = await Deno.makeTempDir({ prefix: "desktop-output-link-" });
-  try {
-    const outputRoot = `${temp}/allowed`;
-    const outside = `${temp}/outside`;
-    await Deno.mkdir(outputRoot);
-    await Deno.mkdir(outside);
-    await Deno.symlink(outside, `${outputRoot}/escape`);
-    const policy: NativeRenderPolicy = {
-      outputRoots: [outputRoot],
-      sourceRoots: [temp],
-    };
-    const res = await executeNativeCompilation(
-      {
-        compilationId: "test-output-symlink",
-        outputPath: `${outputRoot}/escape/output.mp4`,
-        segments: [{
-          filePath: `${temp}/missing.mp4`,
-          durationSeconds: 5,
-          title: "Test",
-        }],
-      },
-      undefined,
-      policy,
-    );
-    assertEquals(res.error, "output_path_outside_allowed_roots");
-  } finally {
-    await Deno.remove(temp, { recursive: true });
-  }
-});
-
-Deno.test("executeNativeCompilation rejects source files outside configured roots", async () => {
-  const temp = await Deno.makeTempDir({ prefix: "desktop-source-root-" });
-  try {
-    const outputRoot = `${temp}/output`;
-    const sourceRoot = `${temp}/source`;
-    const outsideRoot = `${temp}/outside`;
-    await Deno.mkdir(outputRoot);
-    await Deno.mkdir(sourceRoot);
-    await Deno.mkdir(outsideRoot);
-    const outsideFile = `${outsideRoot}/clip.mp4`;
-    await Deno.writeFile(outsideFile, new Uint8Array([0]));
-    const res = await executeNativeCompilation(
-      {
-        compilationId: "test-source-outside",
-        outputPath: `${outputRoot}/output.mp4`,
-        segments: [{
-          filePath: outsideFile,
-          durationSeconds: 5,
-          title: "Test",
-        }],
-      },
-      undefined,
-      { outputRoots: [outputRoot], sourceRoots: [sourceRoot] },
-    );
-    assertEquals(
-      res.error,
-      `segment_file_outside_allowed_roots: ${outsideFile}`,
-    );
-  } finally {
-    await Deno.remove(temp, { recursive: true });
-  }
-});
-
-Deno.test("executeNativeCompilation validates 9:16 vertical social re-framing and audio DSP parameters", async () => {
-  const temp = await Deno.makeTempDir({ prefix: "desktop-social-reframe-" });
-  try {
-    const outputRoot = `${temp}/output`;
-    const sourceRoot = `${temp}/source`;
-    await Deno.mkdir(outputRoot);
-    await Deno.mkdir(sourceRoot);
-    const clipFile = `${sourceRoot}/valid-clip.mp4`;
-    await Deno.writeFile(clipFile, new Uint8Array([0, 1, 2, 3]));
-
-    // Rejection on non-existent input in a 9:16 vertical render plan
-    const res = await executeNativeCompilation(
-      {
-        compilationId: "test-social-vertical-404",
-        outputPath: `${outputRoot}/vertical.mp4`,
-        aspectRatio: "9:16",
-        reframeMode: "center-crop",
-        loudnessNormalize: true,
-        targetLufs: -23,
-        targetStandard: "broadcast-tv",
-        segments: [{
-          filePath: `${sourceRoot}/missing.mp4`,
-          durationSeconds: 6,
-          title: "Missing Segment",
-        }],
-      },
-      undefined,
-      { outputRoots: [outputRoot], sourceRoots: [sourceRoot] },
-    );
-    assertEquals(res.ok, false);
-    assertEquals(
-      res.error,
-      `segment_file_not_found: ${sourceRoot}/missing.mp4`,
-    );
-  } finally {
-    await Deno.remove(temp, { recursive: true });
-  }
 });
 
 Deno.test("planBundledRuntime finds the shipped runtime and refuses a bundle without one", () => {

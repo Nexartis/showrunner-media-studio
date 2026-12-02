@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import type {} from './src/deno-desktop.d.ts';
-import { join } from 'node:path';
 import { resolveStudioOrigin } from './src/attach.ts';
 import {
 	planBundledRuntime,
@@ -82,7 +81,6 @@ async function main(): Promise<void> {
 	const handler = createDesktopHandler({
 		studioOrigin: attach.origin,
 		workspaceRoot,
-		fontFile: join(workspaceRoot, 'static', 'fonts', 'inter-700-normal.ttf'),
 		probeHardwareAcceleration: probeAcceleration,
 		resolveStudioOrigin: async () =>
 			bundled?.origin ?? (await resolveStudioOrigin(workspaceRoot)).origin

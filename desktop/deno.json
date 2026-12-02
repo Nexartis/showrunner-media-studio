@@ -2,7 +2,7 @@
   "name": "showrunner-media-studio-desktop",
   "exports": "./main.ts",
   "tasks": {
-    "check": "deno check main.ts src/attach.ts src/render-bridge.ts src/runtime.ts src/server.ts",
+    "check": "deno check main.ts src/attach.ts src/runtime.ts src/server.ts",
     "dev": "deno desktop --hmr --backend webview --no-check --allow-net --allow-read --allow-write --allow-env --allow-run=ffmpeg,ffprobe,osascript,node main.ts",
     "start": "deno run --allow-net --allow-read --allow-write --allow-env --allow-run=ffmpeg,ffprobe,osascript,node main.ts",
     "build": "deno desktop --backend webview --no-check --icon AppIcon.icns -o Showrunner-MediaStudio --allow-net --allow-read --allow-write --allow-env --allow-run=ffmpeg,ffprobe,osascript,node main.ts",

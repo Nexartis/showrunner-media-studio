@@ -2,11 +2,6 @@
 import { dirname, join } from "node:path";
 import process from "node:process";
 import { probeHttpOrigin } from "./attach.ts";
-import {
-  createNativeRenderPolicy,
-  executeNativeCompilation,
-  type NativeRenderRequest,
-} from "./render-bridge.ts";
 
 export type HardwareAcceleration = "videotoolbox" | "software" | "unknown";
 
@@ -19,7 +14,6 @@ export interface ServerOptions {
   studioOrigin: string;
   desktopOrigin?: string;
   workspaceRoot?: string;
-  fontFile?: string;
   /**
    * Encoder capability probe. Omitted means the capability is genuinely
    * unknown — never inferred from the platform string.
@@ -607,37 +601,7 @@ export function createDesktopHandler(
       );
     }
 
-    // 2. Hardware Compilation Execution Bridge
-    if (
-      url.pathname === "/api/compilation/native-render" && req.method === "POST"
-    ) {
-      const headers = new Headers({ "content-type": "application/json" });
-      if (originHeader) {
-        headers.set("access-control-allow-origin", originHeader);
-      }
-      try {
-        const body = (await req.json()) as NativeRenderRequest;
-        const result = await executeNativeCompilation(
-          body,
-          options.fontFile,
-          createNativeRenderPolicy(options.workspaceRoot),
-        );
-        return new Response(JSON.stringify(result), {
-          status: result.ok ? 200 : 400,
-          headers,
-        });
-      } catch (err) {
-        return new Response(
-          JSON.stringify({
-            ok: false,
-            error: err instanceof Error ? err.message : String(err),
-          }),
-          { status: 500, headers },
-        );
-      }
-    }
-
-    // 2b. Protocol Deep-Link Handler (showrunner:// and aimvs://)
+    // 2. Protocol Deep-Link Handler (showrunner:// and aimvs://)
     if (url.pathname === "/open" || url.pathname === "/protocol") {
       const rawTarget = url.searchParams.get("url") ||
         url.searchParams.get("uri");
