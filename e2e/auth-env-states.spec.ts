@@ -340,7 +340,13 @@ test.describe('environment + Showrunner auth states', () => {
 			'/auth'
 		);
 
-		for (const station of ['Compilation', 'Intake', 'Branding Review', 'Review', 'Clip Studio']) {
+		for (const station of [
+			'Show Compiler',
+			'Brand & Label',
+			'Library & Curation',
+			'Master & Deliver',
+			'Settings'
+		]) {
 			await page.getByRole('button', { name: station, exact: true }).click();
 			await expect(page.locator('.master-viewport')).toBeVisible();
 			await expect(page.getByTestId('sign-in-panel')).toHaveCount(0);

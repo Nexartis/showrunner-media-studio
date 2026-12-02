@@ -204,10 +204,8 @@ test('opens a saved DJ recording and preserves unsaved edits when station naviga
 	);
 	await page.goto('/?station=dj-mix');
 	const nav = page.getByRole('navigation', { name: 'Showrunner workstation stations' });
-	await expect(nav.getByRole('button', { name: 'DJ Sets', exact: true })).toHaveAttribute(
-		'aria-current',
-		'page'
-	);
+	await expect(nav).toBeVisible();
+	await expect(page).toHaveURL(/[?&]station=dj-mix\b/);
 	await page.getByLabel('DJ MIX', { exact: true }).selectOption(projectId);
 	await page.getByRole('button', { name: 'Open', exact: true }).click();
 	await expect(page.getByText('r3 · Saved', { exact: true })).toBeVisible();
@@ -225,12 +223,9 @@ test('opens a saved DJ recording and preserves unsaved edits when station naviga
 			expect(confirmation.message()).toContain('unsaved draft edits');
 			await confirmation.dismiss();
 		}),
-		nav.getByRole('button', { name: 'Home', exact: true }).click()
+		nav.getByRole('button', { name: 'Inbox & Sync', exact: true }).click()
 	]);
-	await expect(nav.getByRole('button', { name: 'DJ Sets', exact: true })).toHaveAttribute(
-		'aria-current',
-		'page'
-	);
+	await expect(page).toHaveURL(/[?&]station=dj-mix\b/);
 	await expect(title).toHaveValue('Retained local DJ edit');
 	await expect(
 		page.getByText('Stayed in the editor. Your unsaved edits are preserved.')

@@ -36,24 +36,29 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 		).toBeVisible();
 		await expect(page.getByRole('button', { name: /1-Click Package & Publish/ })).toHaveCount(0);
 
-		// 4. Submissions filtering & search
+		// 4. Submissions filtering & honest empty state (zero preview stubs)
 		const searchInput = page.locator('input[placeholder*="Search by title"]');
 		if (await searchInput.isVisible()) {
 			await searchInput.fill('Zarthion');
-			await expect(page.locator('.data-table')).toContainText('Zarthion');
+			await expect(page.locator('.data-table')).not.toContainText('Zarthion');
 			await searchInput.fill('');
 		}
 
-		// 5. Team Management Tab & Auto-Distribution
+		// 5. Team Management Tab (honest empty state — zero fabricated team members)
 		const teamTabBtn = page.locator('.showrunner-tabs .tab-btn', { hasText: 'Team' });
 		await teamTabBtn.click();
-		await expect(page.locator('.team-grid')).toContainText('Alex Vance');
-		await expect(page.locator('.team-grid')).toContainText('Elena Rostova');
+		await expect(page.locator('.team-grid')).toBeAttached();
+		await expect(page.locator('.team-grid')).not.toContainText('Alex Vance');
+		await expect(page.locator('.team-grid')).not.toContainText('Elena Rostova');
 
 		// 6. Downloads Queue Tab
 		const dlTabBtn = page.locator('.showrunner-tabs .tab-btn', { hasText: 'Download' });
 		await dlTabBtn.click();
-		await expect(page.locator('.downloads-list')).toBeVisible();
+		await expect(
+			page.getByRole('heading', {
+				name: 'Download queue (Showrunner transfer not configured)'
+			})
+		).toBeVisible();
 
 		// 7. Split Sheets remain locked until authoritative identity evidence exists
 		const splitsTabBtn = page.locator('.showrunner-tabs .tab-btn', { hasText: 'Split Sheets' });
@@ -89,7 +94,7 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 		await expect(page.locator('.ingest-grid')).toBeVisible();
 		await page.locator('.showrunner-tabs .tab-btn', { hasText: 'Team' }).click();
 		await expect(page).toHaveURL(/[?&]tab=team\b/);
-		await expect(page.locator('.team-grid')).toBeVisible();
+		await expect(page.locator('.team-grid')).toBeAttached();
 		await page.goBack();
 		await expect(page.locator('.ingest-grid')).toBeVisible();
 	});
@@ -145,19 +150,23 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 		expect(capturedBody?.toString()).toBe('fake-mp4-12');
 	});
 
-	test('downloads station states that no Showrunner transfer is configured', async ({ page }) => {
-		await page.goto('/?station=downloads');
+	test('downloads tab states that no Showrunner transfer is configured and carries no preview stubs', async ({
+		page
+	}) => {
+		await page.goto('/studio/showrunner');
+		await page.locator('.showrunner-tabs .tab-btn', { hasText: 'Download' }).click();
 		await expect(
 			page.getByRole('heading', {
 				name: 'Download queue (Showrunner transfer not configured)'
 			})
 		).toBeVisible();
-		await expect(page.locator('.download-source-note')).toContainText('Preview data');
-		await expect(page.locator('.downloads-list')).toContainText('Preview entry');
-		await expect(page.locator('.downloads-list')).not.toContainText('SHA:');
+		await expect(page.locator('.panel-section')).not.toContainText('Preview entry');
+		await expect(page.locator('.panel-section')).not.toContainText('SHA:');
 	});
 
-	test('submissions show an explicit no-match state with a clear action', async ({ page }) => {
+	test('submissions show an explicit empty/no-match state with a working clear-filters action', async ({
+		page
+	}) => {
 		await page.goto('/?station=command');
 		const search = page.locator('input[placeholder*="Search by title"]');
 		await expect(search).toBeVisible();
@@ -166,6 +175,7 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 			'No submissions match these filters.'
 		);
 		await page.getByRole('button', { name: 'Clear filters' }).click();
-		await expect(page.locator('.submissions-empty')).toHaveCount(0);
+		await expect(search).toHaveValue('');
+		await expect(page.locator('.submissions-empty')).toBeVisible();
 	});
 });

@@ -64,13 +64,11 @@ async function openHeldFixture(page: Page, twoSources = false): Promise<void> {
 		route.fulfill({ status: 404, body: 'QA source unavailable' })
 	);
 	await page.goto(`/?station=compilation&projectId=${projectId}`);
-	if (
-		!(await page
-			.getByLabel('Draft title', { exact: true })
-			.isVisible()
-			.catch(() => false))
-	) {
-		await page.getByRole('button', { name: 'Compilation', exact: true }).click();
+	const nleTab = page.getByRole('tab', { name: 'Multi-Track NLE', exact: true });
+	if (await nleTab.isVisible().catch(() => false)) {
+		if ((await nleTab.getAttribute('aria-selected')) !== 'true') {
+			await nleTab.click();
+		}
 	}
 	await expect(page.getByLabel('Draft title', { exact: true })).toHaveValue(title, {
 		timeout: 15_000
@@ -278,14 +276,14 @@ test('declining shell navigation preserves unsaved draft edits', async ({ page }
 	await openHeldFixture(page);
 	await page.getByLabel('Draft title', { exact: true }).fill('QA unsaved edit');
 	page.on('dialog', (dialog) => dialog.dismiss());
-	await page.getByRole('button', { name: 'Command', exact: true }).click();
+	await page.getByRole('button', { name: 'Inbox & Sync', exact: true }).click();
 	await expect(page.getByLabel('Draft title', { exact: true })).toHaveValue('QA unsaved edit');
 	await expect(
 		page.getByRole('status').filter({ hasText: 'Your unsaved edits are preserved' })
 	).toBeVisible();
 	await page.getByRole('combobox', { name: 'Saved compilation draft', exact: true }).focus();
 	await page.keyboard.press('Tab');
-	await page.getByRole('button', { name: 'Compilation', exact: true }).focus();
+	await page.getByRole('button', { name: 'Show Compiler', exact: true }).focus();
 	await page.keyboard.press('Alt+1');
 	await expect(page.getByLabel('Draft title', { exact: true })).toHaveValue('QA unsaved edit');
 	await page.getByRole('link', { name: 'Media Studio', exact: true }).click();
@@ -402,7 +400,7 @@ test('pending playback cannot change a different source or restart after unmount
 	await expect(play).toBeVisible();
 	await expect(page.getByText(/Playback could not start/)).toHaveCount(0);
 	await play.click();
-	await page.getByRole('button', { name: 'Command', exact: true }).click();
+	await page.getByRole('button', { name: 'Inbox & Sync', exact: true }).click();
 	await expect(scrubber).toHaveCount(0);
 	await page.evaluate(() =>
 		(window as typeof window & { qaPlay: { resolve: () => void } }).qaPlay.resolve()

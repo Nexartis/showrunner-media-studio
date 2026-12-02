@@ -140,7 +140,7 @@ async function installHomeRoutes(page: Page) {
 
 test('home summarizes the weekly show and routes into the production flow', async ({ page }) => {
 	await installHomeRoutes(page);
-	await page.goto('/');
+	await page.goto('/?station=home');
 	await expect(
 		page.getByRole('heading', { name: 'Every video. One broadcast. Ready to air.' })
 	).toBeVisible({ timeout: 15_000 });
@@ -183,7 +183,7 @@ test('home links a rendered master wheel to the final-wheel artifact route', asy
 			}
 		});
 	});
-	await page.goto('/');
+	await page.goto('/?station=home');
 	const stages = page.getByRole('list', { name: 'Weekly production stages' });
 	await expect(stages.getByRole('button', { name: 'Open master wheel' })).toBeVisible();
 	await expect(page.getByRole('region', { name: 'Next actions' })).toContainText(
