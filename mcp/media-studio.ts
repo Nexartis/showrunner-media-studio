@@ -143,6 +143,13 @@ import {
 } from '../src/lib/media/compilation.ts';
 
 import {
+	createShowCompilerAgentService,
+	ShowCompilerAgentError,
+	type ShowCompilerActionName
+} from '../src/lib/server/show-compiler/agent-service.ts';
+import type { ShowCompilerEngine } from '../src/lib/server/show-compiler/engine.ts';
+import { SHOW_COMPILER_ACTION_SCHEMAS } from '../src/lib/show-compiler/operator-actions.ts';
+import {
 	computeCompilationSplitSheet,
 	mintCompilationDidDocuments,
 	SplitSheetIdentityError,
@@ -218,6 +225,7 @@ export interface MediaStudioMcpApplicationOptions {
 	// evidence the code did not produce.
 	showrunnerContent?: readonly ShowrunnerContentItem[];
 	showrunnerIdentity?: VerifiedShowrunnerIdentity;
+	showCompilerEngine?: ShowCompilerEngine;
 }
 
 /**
@@ -326,6 +334,16 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 	const EVIDENCE_URI =
 		/^media-studio:\/\/(compilations|projects|jobs|assets)\/([^/]+)(?:\/([^/]+))?$/u;
 	const EVIDENCE_ARTIFACTS = new Set(['output.mp4', 'final-wheel.json']);
+	const showCompilerService = options.showCompilerEngine
+		? createShowCompilerAgentService(options.showCompilerEngine)
+		: undefined;
+	const showCompilerCapabilities = Object.fromEntries(
+		Object.keys(SHOW_COMPILER_ACTION_SCHEMAS).map((name) => [
+			name,
+			options.showCompilerEngine ? 'available' : 'locked'
+		])
+	) as Record<ShowCompilerActionName, 'available' | 'locked'>;
+
 	function evidenceNotFound(uri: string): never {
 		throw new MediaStudioMcpError('evidence_not_found', `No evidence at ${uri}`);
 	}
@@ -1472,9 +1490,27 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					showrunner_team_manage: 'available',
 					showrunner_splitsheet_compute: options.showrunnerIdentity ? 'available' : 'locked',
 					showrunner_one_click_package:
-						options.showrunnerIdentity && options.renderPort ? 'available' : 'locked'
+						options.showrunnerIdentity && options.renderPort ? 'available' : 'locked',
+					...showCompilerCapabilities
 				}
 			};
+		},
+
+		async showCompilerInvoke(name: ShowCompilerActionName, args: unknown): Promise<Record<string, unknown>> {
+			if (!showCompilerService) {
+				throw new MediaStudioMcpError(
+					'show_compiler_unavailable',
+					'Show Compiler engine is not configured in this MCP server process.'
+				);
+			}
+			try {
+				return await showCompilerService.invoke(name, args);
+			} catch (error) {
+				if (error instanceof ShowCompilerAgentError) {
+					throw new MediaStudioMcpError(error.code, error.message);
+				}
+				throw error;
+			}
 		},
 
 		async c2paManifestBuild(input: C2paManifestInput): Promise<C2paManifest> {

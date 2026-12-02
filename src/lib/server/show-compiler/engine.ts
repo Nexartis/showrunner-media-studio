@@ -28,7 +28,7 @@ import {
 	prepareDeliveryPackage,
 	showrunnerPlaylistCsv
 } from '../../../../scripts/dj-sets-delivery-package.mjs';
-import { SHOW_COMPILER_OPERATOR_ACTIONS } from '$lib/show-compiler/operator-actions';
+import { SHOW_COMPILER_OPERATOR_ACTIONS } from '../../show-compiler/operator-actions.ts';
 
 const CORRECTIONS_SCHEMA = 'aimvs-dj-sets-corrections/v1';
 const RENDER_JOB_SCHEMA = 'aimvs-render-job/v1';
@@ -109,7 +109,6 @@ export interface ShowCompilerEngine {
 	handle(request: Request, subPath: string): Promise<Response>;
 }
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 function jsonResponse(status: number, body: unknown): Response {
 	return new Response(JSON.stringify(body), {
 		status,
@@ -1118,6 +1117,50 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				return jsonResponse(200, { ok: true, job });
 			}
 
+			if (normalized === '/init' && method === 'POST') {
+				await mkdir(OUT, { recursive: true });
+				const hasCatalog = existsSync(CATALOG_FILE);
+				const hasState = existsSync(STATE_FILE);
+				if (hasCatalog && hasState) {
+					const existing = await readJson(STATE_FILE);
+					return jsonResponse(200, {
+						ok: true,
+						initialized: false,
+						alreadyExists: true,
+						out: OUT,
+						revision: typeof existing?.revision === 'number' ? existing.revision : 0
+					});
+				}
+				const now = new Date().toISOString();
+				const writeAtomicJson = async (targetPath: string, payload: unknown) => {
+					const tmp = `${targetPath}.${randomUUID()}.tmp`;
+					await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`);
+					await rename(tmp, targetPath);
+				};
+				if (!hasCatalog) {
+					await writeAtomicJson(CATALOG_FILE, {
+						schema: 'aimvs-dj-sets-catalog/v2',
+						generatedAt: now,
+						items: []
+					});
+				}
+				if (!hasState) {
+					await writeAtomicJson(STATE_FILE, {
+						schema: 'aimvs-dj-sets-state/v2',
+						revision: 0,
+						updatedAt: now,
+						comps: []
+					});
+				}
+				return jsonResponse(201, {
+					ok: true,
+					initialized: true,
+					alreadyExists: false,
+					out: OUT,
+					revision: 0
+				});
+			}
+
 			if (normalized === '/catalog' && method === 'GET') {
 				return jsonResponse(200, replacementCatalog(await programmingInputs()));
 			}
@@ -1130,8 +1173,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 			if (normalized === '/state' && method === 'GET') {
 				const state = await readJson(STATE_FILE);
-				if (!state) return jsonResponse(404, { ok: false, error: 'state_missing' });
-				return jsonResponse(200, state);
+				if (!state) return jsonResponse(404, { ok: false, error: 'state_missing', out: OUT });
+				return jsonResponse(200, { ...state, out: OUT });
 			}
 
 			if (normalized === '/compilations' && method === 'POST') {
@@ -1678,14 +1721,14 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 			return jsonResponse(500, {
 				ok: false,
-				error: error instanceof Error ? error.message : 'server_error'
+				error: error instanceof Error ? error.message : 'server_error',
+				out: OUT
 			});
 		}
 	}
 
 	return { out: OUT, handle };
 }
-/* eslint-enable @typescript-eslint/no-explicit-any */
 
 const engines = new Map<string, ShowCompilerEngine>();
 

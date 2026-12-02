@@ -19,6 +19,11 @@ import {
 } from '../src/lib/server/dj-mix-comfy-project.ts';
 
 import {
+	SHOW_COMPILER_ACTION_SCHEMAS,
+	SHOW_COMPILER_OPERATOR_ACTIONS
+} from '../src/lib/show-compiler/operator-actions.ts';
+import type { ShowCompilerActionName } from '../src/lib/server/show-compiler/agent-service.ts';
+import {
 	MEDIA_COMPILATION_TRANSITIONS,
 	MediaStudioMcpError,
 	type MediaStudioMcpApplication
@@ -900,7 +905,16 @@ export function createMediaStudioMcpServer(options: {
 				pooling: z.enum(['mean', 'max', 'cls']).optional()
 			}),
 			(input) => options.application.mertAudioExtractionPrepare(input)
-		)
+		),
+		...SHOW_COMPILER_OPERATOR_ACTIONS.map((action) => {
+			const name = action.name as ShowCompilerActionName;
+			return defineTool(
+				name,
+				action.description,
+				SHOW_COMPILER_ACTION_SCHEMAS[name],
+				(input) => options.application.showCompilerInvoke(name, input)
+			);
+		})
 	];
 	// The capabilities map is the wire-visible registry of this control plane:
 	// it must name exactly the tools this server registers, no more, no fewer.

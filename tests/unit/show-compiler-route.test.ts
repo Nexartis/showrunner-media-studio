@@ -267,4 +267,55 @@ describe('show-compiler SvelteKit engine & route', () => {
 		} as never);
 		expect([401, 503]).toContain(res.status);
 	});
+
+	it('initializes an empty drafts workspace idempotently via POST /init', async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'show-compiler-init-'));
+		tempDirs.push(dir);
+		const engine = createShowCompilerEngine({
+			out: dir,
+			repoRoot: process.cwd(),
+			baseApiPath: '/api/local/show-compiler'
+		});
+
+		const missing = await engine.handle(...req('state'));
+		expect(missing.status).toBe(404);
+		expect((await missing.json()).out).toBe(dir);
+
+		const initFirst = await engine.handle(...req('init', { method: 'POST' }));
+		expect(initFirst.status).toBe(201);
+		expect(await initFirst.json()).toMatchObject({
+			ok: true,
+			initialized: true,
+			alreadyExists: false,
+			out: dir,
+			revision: 0
+		});
+
+		const stateRes = await engine.handle(...req('state'));
+		expect(stateRes.status).toBe(200);
+		expect(await stateRes.json()).toMatchObject({
+			revision: 0,
+			comps: [],
+			out: dir
+		});
+
+		const createRes = await engine.handle(
+			...req('compilations', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ title: 'First Show', revision: 0 })
+			})
+		);
+		expect(createRes.status).toBe(201);
+
+		const initSecond = await engine.handle(...req('init', { method: 'POST' }));
+		expect(initSecond.status).toBe(200);
+		expect(await initSecond.json()).toMatchObject({
+			ok: true,
+			initialized: false,
+			alreadyExists: true,
+			out: dir,
+			revision: 1
+		});
+	});
 });

@@ -238,7 +238,8 @@ async function apiJson<T>(path: string, init?: RequestInit): Promise<{ status: n
 
 export const showCompilerApi = {
 	fetchCatalog: () => apiJson<{ items: CatalogItem[]; programmeMedia?: unknown }>('catalog'),
-	fetchState: () => apiJson<{ schema: string; revision: number; comps: CompilationRecord[] }>('state'),
+	fetchState: () =>
+		apiJson<{ schema: string; revision: number; out?: string; comps: CompilationRecord[]; error?: string }>('state'),
 	fetchPlan: () => apiJson<PlanStatusResponse>('plan'),
 	fetchAudit: () => apiJson<{ ok: boolean; issues: ProgrammingIssue[]; revision: number }>('programming-audit'),
 	fetchCorrections: () => apiJson<CorrectionsState>('corrections'),
@@ -380,6 +381,15 @@ export const showCompilerApi = {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify(payload)
 		}),
+	initWorkspace: () =>
+		apiJson<{
+			ok: boolean;
+			initialized: boolean;
+			alreadyExists: boolean;
+			out: string;
+			revision: number;
+			error?: string;
+		}>('init', { method: 'POST' }),
 	mediaUrlForComp: (compId: string, profile: 'draft' | 'broadcast' | 'review' = 'broadcast') =>
 		`${SHOW_COMPILER_API_BASE}/media?comp=${encodeURIComponent(compId)}&profile=${profile}`,
 	mediaUrlForPath: (filePath: string) =>

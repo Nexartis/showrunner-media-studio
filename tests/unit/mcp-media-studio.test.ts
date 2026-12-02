@@ -207,7 +207,7 @@ describe('Media Studio MCP application', () => {
 		const registered = (await client.listTools()).tools.map((tool) => tool.name).sort();
 		const declared = Object.keys(application.mediaCapabilitiesGet().tools).sort();
 		expect(registered).toEqual(declared);
-		expect(registered).toHaveLength(72);
+		expect(registered).toHaveLength(90);
 		const publishingList = await client.callTool({ name: 'media_publishing_list', arguments: {} });
 		expect(publishingList).toMatchObject({
 			content: [{ type: 'text', text: expect.stringContaining('"releases":[]') }]

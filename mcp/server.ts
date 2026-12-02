@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { createShowCompilerEngine } from '../src/lib/server/show-compiler/engine.ts';
 
 import {
 	resolveFinalizeRendererEnvironment,
@@ -87,11 +88,20 @@ const djMixGenerationBridge = configuredDjMixProviderBridge({
 	settingsRoot,
 	importAsset: (source) => djMixImports.importAsset(source)
 });
+const showCompilerOut = process.env.DJ_SETS_OUT?.trim()
+	? resolve(process.env.DJ_SETS_OUT.trim())
+	: join(artifactRoot, 'dj-sets-drafts-v2');
+const showCompilerEngine = createShowCompilerEngine({
+	out: showCompilerOut,
+	repoRoot: root,
+	baseApiPath: '/api/local/show-compiler'
+});
 const application = createMediaStudioMcpApplication({
 	store,
 	environment: process.env,
 	settingsRoot,
 	djMixGenerationBridge,
+	showCompilerEngine,
 	sourceSha,
 	tenantRef,
 	artifactRoot,
