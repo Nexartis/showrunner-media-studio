@@ -140,7 +140,7 @@
 			>{#if onNavigateStation}<Button
 					size="sm"
 					variant="ghost"
-					onclick={() => onNavigateStation?.('dj-mix')}>Back to DJ Mix</Button
+					onclick={() => onNavigateStation?.('compiler')}>Back to Show Compiler</Button
 				>{/if}
 		</div>
 	</header>

@@ -113,12 +113,16 @@ export const PINNED = {
 	"src/lib/components/studio/FinishingWorkspace.svelte": { hex: 0, colorFunctions: 13, namedColors: 0, rawBorderRadius: 2, rawBoxShadow: 1, total: 16 },
 	"src/lib/components/studio/GenerationStatus.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/HomeDashboard.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
+	"src/lib/components/studio/MasterDeliverWorkspace.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/PreviewMonitor.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/ProductionClipTiming.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/ProviderSettingsPanel.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/PublishingDelivery.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/PublishingWorkspace.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/ReviewQueue.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
+	"src/lib/components/studio/show-compiler/MetadataCorrectionsDrawer.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
+	"src/lib/components/studio/show-compiler/ShowCompilerModals.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
+	"src/lib/components/studio/ShowCompilerWorkspace.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/showrunner-workspace/showrunner-branded-library.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/showrunner-workspace/showrunner-downloads-panel.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/showrunner-workspace/showrunner-ingest-panel.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 4, rawBoxShadow: 0, total: 4 },
@@ -147,7 +151,6 @@ export const PINNED = {
 	"src/lib/components/studio/studio-workspace/studio-focus-intro.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 2, rawBoxShadow: 0, total: 2 },
 	"src/lib/components/studio/studio-workspace/studio-focus-preview.svelte": { hex: 0, colorFunctions: 3, namedColors: 0, rawBorderRadius: 3, rawBoxShadow: 1, total: 7 },
 	"src/lib/components/studio/studio-workspace/studio-generation-progress.svelte": { hex: 0, colorFunctions: 2, namedColors: 0, rawBorderRadius: 1, rawBoxShadow: 0, total: 3 },
-	"src/routes/final-review/+page.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/studio-workspace/studio-launch-panel.svelte": { hex: 0, colorFunctions: 10, namedColors: 0, rawBorderRadius: 9, rawBoxShadow: 2, total: 21 },
 	"src/lib/components/studio/studio-workspace/studio-page-intro.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 1, rawBoxShadow: 0, total: 1 },
 	"src/lib/components/studio/studio-workspace/studio-reference-tray.svelte": { hex: 0, colorFunctions: 1, namedColors: 0, rawBorderRadius: 4, rawBoxShadow: 0, total: 5 },
@@ -168,7 +171,8 @@ export const PINNED = {
 	"src/routes/+layout.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/routes/+page.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/routes/auth/+page.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
-	"src/routes/dj-mix-motion/+page.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 }
+	"src/routes/dj-mix-motion/+page.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
+	"src/routes/final-review/+page.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 }
 };
 // PINNED-RATCHET:END
 

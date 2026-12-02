@@ -6,18 +6,23 @@
 	 * deep-link validator and other operator surfaces (HomeDashboard) read it.
 	 */
 	export type ShowrunnerStation =
+		| 'inbox'
+		| 'branding'
+		| 'library'
+		| 'compiler'
+		| 'master'
+		| 'settings'
+		| 'dj-mix'
+		| 'publishing'
+		// Legacy aliases preserved for bookmarks, deep links, and protocol handlers
 		| 'home'
 		| 'command'
 		| 'compilation'
 		| 'curation'
-		| 'dj-mix'
-		| 'publishing'
 		| 'studio'
 		| 'intake'
-		| 'branding'
 		| 'downloads'
-		| 'review'
-		| 'settings';
+		| 'review';
 
 	export interface ShowrunnerStationDef {
 		id: ShowrunnerStation;
@@ -26,80 +31,64 @@
 		hotkey: string;
 	}
 
+	/** Primary 5-station AIMVS Media Studio navigation + Settings. */
 	export const STATIONS: ShowrunnerStationDef[] = [
 		{
-			id: 'home',
-			label: 'Home',
-			title: 'Weekly Production Home & Next Actions',
+			id: 'inbox',
+			label: 'Inbox & Sync',
+			title: 'Showrunner Submissions, Local Media Ingest, Review Queue & Weekly Overview',
 			hotkey: 'Alt+1'
 		},
 		{
 			id: 'branding',
-			label: 'Branding Review',
-			title: 'Curator Branding, Labels & SIGNAL Research Validation',
+			label: 'Brand & Label',
+			title: 'Curator Branding Review, SIGNAL Research & Finishing Overlay Designer',
 			hotkey: 'Alt+2'
 		},
 		{
-			id: 'compilation',
-			label: 'Compilation',
-			title: 'Multi-Track NLE Compilation Timeline & Canvas',
+			id: 'library',
+			label: 'Library & Curation',
+			title: 'Local Curation Inventory & Showrunner Branded Library',
 			hotkey: 'Alt+3'
 		},
 		{
-			id: 'curation',
-			label: 'Curation',
-			title: 'Filter, search, sort and order the week’s clips for compilation',
-			hotkey: ''
-		},
-		{
-			id: 'dj-mix',
-			label: 'DJ Sets',
-			title: 'Audio+video composition: ordered clips, master clock, transitions and verified export',
-			hotkey: 'Alt+0'
-		},
-		{
-			id: 'publishing',
-			label: 'Publishing',
-			title: 'Release artwork, metadata and guided publisher handoff',
-			hotkey: ''
-		},
-		{
-			id: 'intake',
-			label: 'Intake',
-			title: 'Media Intake & Technical ffprobe QC',
+			id: 'compiler',
+			label: 'Show Compiler',
+			title: 'Broadcast Running Order, Multi-Track NLE & AI Bumper / Fill-In Studio',
 			hotkey: 'Alt+4'
 		},
 		{
-			id: 'downloads',
-			label: 'Downloads',
-			title: 'Download Queue (Showrunner transfer not configured)',
+			id: 'master',
+			label: 'Master & Deliver',
+			title: 'Broadcast Masters, Final Review, Split Sheets & Showrunner Delivery',
 			hotkey: 'Alt+5'
-		},
-		{
-			id: 'review',
-			label: 'Review',
-			title: 'Durable Rights & Quality Review Queue',
-			hotkey: 'Alt+6'
-		},
-		{
-			id: 'command',
-			label: 'Command',
-			title: 'Showrunner Command Hub & Submissions',
-			hotkey: 'Alt+7'
-		},
-		{
-			id: 'studio',
-			label: 'Clip Studio',
-			title: 'Clip Generator & Creative Brief Production Studio',
-			hotkey: 'Alt+8'
 		},
 		{
 			id: 'settings',
 			label: 'Settings',
-			title: 'Operator Preferences & macOS Desktop Levers',
+			title: 'Operator Preferences, Providers & Desktop Runtime',
 			hotkey: 'Alt+9'
 		}
 	];
+
+	const VALID_STATION_IDS = new Set<string>([
+		'inbox',
+		'branding',
+		'library',
+		'compiler',
+		'master',
+		'settings',
+		'dj-mix',
+		'publishing',
+		'home',
+		'command',
+		'compilation',
+		'curation',
+		'studio',
+		'intake',
+		'downloads',
+		'review'
+	]);
 
 	/** KeyboardEvent.code → station. Option+digit yields ¡™£… on macOS, so the
 	 * physical code is the only reliable selector. Numpad codes are accepted. */
@@ -115,7 +104,7 @@
 	);
 
 	export function isShowrunnerStation(value: string): value is ShowrunnerStation {
-		return STATIONS.some((station) => station.id === value);
+		return VALID_STATION_IDS.has(value);
 	}
 
 	export const SHOWRUNNER_TAB_IDS = [
@@ -135,12 +124,14 @@
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { pushState } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import CompilationWorkspace from './CompilationWorkspace.svelte';
 	import CurationWorkspace from './CurationWorkspace.svelte';
 	import DjMixWorkspace from './DjMixWorkspace.svelte';
+	import FinishingWorkspace from './FinishingWorkspace.svelte';
+	import { createShowFinishingProfile, type FinishingProfile } from '$lib/finishing';
+	import MasterDeliverWorkspace from './MasterDeliverWorkspace.svelte';
 	import PublishingWorkspace from './PublishingWorkspace.svelte';
+	import ShowCompilerWorkspace from './ShowCompilerWorkspace.svelte';
 	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
-	import StudioWorkspace from './StudioWorkspace.svelte';
 	import ReviewQueue from './ReviewQueue.svelte';
 	import BrandingReview from './BrandingReview.svelte';
 	import HomeDashboard from './HomeDashboard.svelte';
@@ -176,7 +167,7 @@
 		selection?: StudioSelection | null;
 	}
 
-	const DEFAULT_STATION: ShowrunnerStation = 'home';
+	const DEFAULT_STATION: ShowrunnerStation = 'compiler';
 	let {
 		initialStation = DEFAULT_STATION,
 		studioEnv = 'local',
@@ -204,6 +195,9 @@
 	let switcherOpen = $state(false);
 	let pickerOpen = $state(false);
 	let pickerAutoOpened = false;
+	let designerProfile = $state<FinishingProfile>(
+		createShowFinishingProfile({ presetId: 'music-video', durationSeconds: 180 })
+	);
 
 	interface CatalogSiteHint {
 		siteDid?: string;
@@ -292,6 +286,11 @@
 	}
 
 	let currentStation = $state<ShowrunnerStation>(DEFAULT_STATION);
+	let inboxSubTab = $state<'submissions' | 'ingest' | 'review' | 'overview'>('submissions');
+	let brandingSubTab = $state<'review' | 'designer'>('review');
+	let librarySubTab = $state<'curation' | 'branded'>('curation');
+	let compilerSubView = $state<'order' | 'nle' | 'bumper'>('order');
+	let masterSubTab = $state<'wheels' | 'final-review' | 'splitsheets'>('wheels');
 	let paletteOpen = $state(false);
 	let compilationDraftState = $state({ dirty: false, busy: false });
 	let brandingDraftState = $state({ dirty: false, busy: false });
@@ -299,9 +298,69 @@
 	let publishingDraftState = $state({ dirty: false, busy: false });
 	let stationNotice = $state('');
 	let admittedUrl = '';
+
+	function normalizeStation(
+		raw: ShowrunnerStation,
+		tab?: string,
+		finalReview?: boolean
+	): { station: ShowrunnerStation } {
+		if (raw === 'home') {
+			inboxSubTab = 'overview';
+			return { station: 'inbox' };
+		}
+		if (raw === 'command' || raw === 'downloads') {
+			inboxSubTab = 'submissions';
+			return { station: 'inbox' };
+		}
+		if (raw === 'intake') {
+			inboxSubTab = 'ingest';
+			return { station: 'inbox' };
+		}
+		if (raw === 'review') {
+			inboxSubTab = 'review';
+			return { station: 'inbox' };
+		}
+		if (raw === 'curation') {
+			librarySubTab = 'curation';
+			return { station: 'library' };
+		}
+		if (raw === 'compilation') {
+			compilerSubView = 'nle';
+			return { station: 'compiler' };
+		}
+		if (raw === 'studio') {
+			compilerSubView = 'bumper';
+			return { station: 'compiler' };
+		}
+		if (raw === 'inbox') {
+			if (tab === 'ingest' || tab === 'review' || tab === 'overview' || tab === 'submissions') {
+				inboxSubTab = tab;
+			}
+			return { station: 'inbox' };
+		}
+		if (raw === 'branding') {
+			if (tab === 'designer' || tab === 'review') brandingSubTab = tab;
+			return { station: 'branding' };
+		}
+		if (raw === 'library') {
+			if (tab === 'branded' || tab === 'curation') librarySubTab = tab;
+			return { station: 'library' };
+		}
+		if (raw === 'compiler') {
+			if (finalReview) compilerSubView = 'nle';
+			else if (tab === 'nle' || tab === 'bumper' || tab === 'order') compilerSubView = tab;
+			return { station: 'compiler' };
+		}
+		if (raw === 'master') {
+			if (tab === 'wheels' || tab === 'final-review' || tab === 'splitsheets') masterSubTab = tab;
+			return { station: 'master' };
+		}
+		return { station: raw };
+	}
+
 	function admitStation(station: ShowrunnerStation): boolean {
 		if (currentStation === station) return true;
-		const leavingCompilation = currentStation === 'compilation';
+		const leavingCompilation = currentStation === 'compiler';
 		const leavingBranding = currentStation === 'branding';
 		const leavingDjMix = currentStation === 'dj-mix';
 		const leavingPublishing = currentStation === 'publishing';
@@ -452,10 +511,12 @@
 	function syncFromUrl(): void {
 		const params = new URLSearchParams(window.location.search);
 		const rawStation = params.get('station');
+		const tabParam = params.get('tab') ?? undefined;
+		const finalReviewParam = params.get('finalReview') === '1';
 		const fromUrl = readStationFromUrl();
 		const unknownStation = rawStation && !isShowrunnerStation(rawStation) ? rawStation : null;
 		if (unknownStation) replaceUrlSafely(cleanStationUrl());
-		const requested =
+		const rawRequested =
 			fromUrl ??
 			(params.has('project')
 				? 'studio'
@@ -464,19 +525,12 @@
 					: isShowrunnerStation(initialStation)
 						? initialStation
 						: DEFAULT_STATION);
+		const { station: requested } = normalizeStation(rawRequested, tabParam, finalReviewParam);
 		if (!admitStation(requested)) {
 			if (admittedUrl) replaceUrlSafely(resolve(`/${admittedUrl}` as '/'));
 			return;
 		}
-		if (fromUrl) {
-			currentStation = fromUrl;
-		} else if (params.has('project')) {
-			currentStation = 'studio';
-		} else if (unknownStation) {
-			currentStation = DEFAULT_STATION;
-		} else {
-			currentStation = isShowrunnerStation(initialStation) ? initialStation : DEFAULT_STATION;
-		}
+		currentStation = requested;
 		if (unknownStation) {
 			stationNotice = `Unknown station “${unknownStation}”. Showing ${stationLabel(currentStation)}.`;
 		} else {
@@ -553,8 +607,9 @@
 		string,
 		{ station: ShowrunnerStation; tab?: string; label: string }
 	> = {
-		splitsheets: { station: 'command', tab: 'splitsheets', label: 'Split Sheets tab' },
-		team: { station: 'command', tab: 'team', label: 'Team tab' }
+		splitsheets: { station: 'master', tab: 'splitsheets', label: 'Split Sheets tab' },
+		'final-review': { station: 'master', tab: 'final-review', label: 'Final Review tab' },
+		team: { station: 'inbox', tab: 'submissions', label: 'Inbox & Sync' }
 	};
 
 	function setStation(
@@ -565,9 +620,6 @@
 			tab?: string;
 		} = {}
 	): void {
-		// Runtime-validate: another surface (agent action, legacy link) can emit
-		// a tab name that is not a station. Map legacy doors, otherwise fall back
-		// to Command with a visible notice instead of a blank viewport.
 		let fallbackNotice = '';
 		const rawStation = station as string;
 		if (!isShowrunnerStation(rawStation)) {
@@ -575,12 +627,13 @@
 			if (alias) {
 				station = alias.station;
 				options = { ...options, tab: alias.tab };
-				fallbackNotice = `“${rawStation}” is a tab, not a station. Showing Command → ${alias.label}.`;
 			} else {
-				station = 'command';
-				fallbackNotice = `Unknown station “${rawStation}”. Showing Command.`;
+				station = DEFAULT_STATION;
+				fallbackNotice = `Unknown station “${rawStation}”. Showing ${stationLabel(DEFAULT_STATION)}.`;
 			}
 		}
+		const normalized = normalizeStation(station, options.tab, options.finalReview);
+		station = normalized.station;
 		if (!admitStation(station)) return;
 		stationNotice = fallbackNotice;
 		currentStation = station;
@@ -592,12 +645,7 @@
 		} else {
 			url.searchParams.set('station', station);
 		}
-		// Downloads and Intake are real stations that map to one workspace tab.
-		// A validated tab override (agent / palette) is honoured on Command.
-		if (station === 'downloads') url.searchParams.set('tab', 'downloads');
-		else if (station === 'intake') url.searchParams.set('tab', 'ingest');
-		else if (station === 'command' && options.tab && isShowrunnerTab(options.tab))
-			url.searchParams.set('tab', options.tab);
+		if (options.tab) url.searchParams.set('tab', options.tab);
 		else url.searchParams.delete('tab');
 		if (options.projectId) url.searchParams.set('projectId', options.projectId);
 		if (options.finalReview) url.searchParams.set('finalReview', '1');
@@ -616,7 +664,7 @@
 				class="brand-link"
 				onclick={(event) => {
 					event.preventDefault();
-					setStation('home');
+					setStation('compiler');
 				}}
 			>
 				<div class="brand-avatar" aria-hidden="true">
@@ -710,34 +758,155 @@
 
 	<!-- Master Viewport Area -->
 	<main class="master-viewport" aria-label="Active station">
-		{#if currentStation === 'home'}
-			<HomeDashboard
-				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
-			/>
-		{:else if currentStation === 'command'}
-			{#if !authenticated}
-				<SignInPanel {studioEnv} redirectTo="/?station=command" />
-			{:else}
-				{#if remote}
-					<p class="read-only-banner" role="status" data-testid="read-only-banner">
-						Release 1 is read-only — Showrunner writes are closed (<code>write_path_not_open</code
-						>). Reads use your signed-in session.
-					</p>
+		{#if currentStation === 'inbox'}
+			<div class="station-subnav" role="tablist" aria-label="Inbox and Sync views">
+				<button
+					type="button"
+					role="tab"
+					aria-selected={inboxSubTab === 'submissions'}
+					class:active={inboxSubTab === 'submissions'}
+					onclick={() => (inboxSubTab = 'submissions')}
+				>
+					Submissions
+				</button>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={inboxSubTab === 'ingest'}
+					class:active={inboxSubTab === 'ingest'}
+					onclick={() => (inboxSubTab = 'ingest')}
+				>
+					Media Ingest
+				</button>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={inboxSubTab === 'review'}
+					class:active={inboxSubTab === 'review'}
+					onclick={() => (inboxSubTab = 'review')}
+				>
+					Review Queue
+				</button>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={inboxSubTab === 'overview'}
+					class:active={inboxSubTab === 'overview'}
+					onclick={() => (inboxSubTab = 'overview')}
+				>
+					Weekly Overview
+				</button>
+			</div>
+			<div class="station-subbody">
+				{#if inboxSubTab === 'overview'}
+					<HomeDashboard
+						onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+					/>
+				{:else if inboxSubTab === 'review'}
+					<ReviewQueue embedded={true} />
+				{:else if inboxSubTab === 'ingest'}
+					<ShowrunnerWorkspace
+						initialTab="ingest"
+						onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+						embedded={true}
+					/>
+				{:else if !authenticated}
+					<SignInPanel {studioEnv} redirectTo="/?station=inbox" />
+				{:else}
+					{#if remote}
+						<p class="read-only-banner" role="status" data-testid="read-only-banner">
+							Release 1 is read-only — Showrunner writes are closed (<code>write_path_not_open</code
+							>). Reads use your signed-in session.
+						</p>
+					{/if}
+					<ShowrunnerWorkspace
+						initialTab="submissions"
+						onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+						embedded={true}
+					/>
 				{/if}
-				<ShowrunnerWorkspace
-					initialTab="submissions"
-					onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
-					embedded={true}
-				/>
-			{/if}
-		{:else if currentStation === 'compilation'}
-			<CompilationWorkspace
-				onDraftStateChange={(state) => (compilationDraftState = state)}
+			</div>
+		{:else if currentStation === 'branding'}
+			<div class="station-subnav" role="tablist" aria-label="Brand and Label views">
+				<button
+					type="button"
+					role="tab"
+					aria-selected={brandingSubTab === 'review'}
+					class:active={brandingSubTab === 'review'}
+					onclick={() => (brandingSubTab = 'review')}
+				>
+					Branding Review &amp; SIGNAL
+				</button>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={brandingSubTab === 'designer'}
+					class:active={brandingSubTab === 'designer'}
+					onclick={() => (brandingSubTab = 'designer')}
+				>
+					Overlay &amp; Template Designer
+				</button>
+			</div>
+			<div class="station-subbody">
+				{#if brandingSubTab === 'designer'}
+					<FinishingWorkspace
+						profile={designerProfile}
+						durationSeconds={180}
+						onchange={(next) => (designerProfile = next)}
+					/>
+				{:else}
+					<BrandingReview
+						onDraftStateChange={(state) => (brandingDraftState = state)}
+						onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+						embedded={true}
+					/>
+				{/if}
+			</div>
+		{:else if currentStation === 'library'}
+			<div class="station-subnav" role="tablist" aria-label="Library and Curation views">
+				<button
+					type="button"
+					role="tab"
+					aria-selected={librarySubTab === 'curation'}
+					class:active={librarySubTab === 'curation'}
+					onclick={() => (librarySubTab = 'curation')}
+				>
+					Local Curation
+				</button>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={librarySubTab === 'branded'}
+					class:active={librarySubTab === 'branded'}
+					onclick={() => (librarySubTab = 'branded')}
+				>
+					Showrunner Branded Library
+				</button>
+			</div>
+			<div class="station-subbody">
+				{#if librarySubTab === 'branded'}
+					<ShowrunnerWorkspace
+						initialTab="branded"
+						onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+						embedded={true}
+					/>
+				{:else}
+					<CurationWorkspace embedded={true} />
+				{/if}
+			</div>
+		{:else if currentStation === 'compiler'}
+			<ShowCompilerWorkspace
+				initialSubView={compilerSubView}
+				onDraftStateChange={(state) => (compilationDraftState = { dirty: state.dirty, busy: false })}
 				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
 				embedded={true}
 			/>
-		{:else if currentStation === 'curation'}
-			<CurationWorkspace embedded={true} />
+		{:else if currentStation === 'master'}
+			<MasterDeliverWorkspace
+				initialTab={masterSubTab}
+				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+				embedded={true}
+			/>
 		{:else if currentStation === 'dj-mix'}
 			<DjMixWorkspace
 				onDraftStateChange={(state) => (djMixDraftState = state)}
@@ -746,28 +915,6 @@
 			/>
 		{:else if currentStation === 'publishing'}
 			<PublishingWorkspace onDraftStateChange={(state) => (publishingDraftState = state)} />
-		{:else if currentStation === 'studio'}
-			<StudioWorkspace embedded={true} />
-		{:else if currentStation === 'intake'}
-			<ShowrunnerWorkspace
-				initialTab="ingest"
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
-				embedded={true}
-			/>
-		{:else if currentStation === 'branding'}
-			<BrandingReview
-				onDraftStateChange={(state) => (brandingDraftState = state)}
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
-				embedded={true}
-			/>
-		{:else if currentStation === 'downloads'}
-			<ShowrunnerWorkspace
-				initialTab="downloads"
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
-				embedded={true}
-			/>
-		{:else if currentStation === 'review'}
-			<ReviewQueue embedded={true} />
 		{:else if currentStation === 'settings'}
 			<ShowrunnerSettings
 				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
@@ -812,6 +959,34 @@
 		color: var(--color-status-warn);
 		background: var(--color-status-warn-soft);
 		font-size: var(--text-sm);
+	}
+	.station-subnav {
+		display: flex;
+		gap: 0.45rem;
+		padding: 0.5rem 1rem;
+		background: var(--color-surface-card);
+		border-bottom: 1px solid var(--color-border-subtle);
+		flex-wrap: wrap;
+	}
+	.station-subnav button {
+		cursor: pointer;
+		padding: 0.35rem 0.7rem;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--color-border-strong);
+		background: transparent;
+		color: var(--color-text-secondary);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-medium);
+	}
+	.station-subnav button.active {
+		background: var(--color-accent-interactive-soft);
+		border-color: var(--color-accent-interactive-border);
+		color: var(--color-accent-interactive);
+	}
+	.station-subbody {
+		flex: 1;
+		min-height: 0;
+		overflow: auto;
 	}
 	/* Palette is token-only. `scripts/design-token-gate.mjs` pins raw-hex debt. */
 	.showrunner-media-studio-app {

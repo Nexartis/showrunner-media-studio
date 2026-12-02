@@ -11,11 +11,6 @@
 		computeCompilationSplitSheet,
 		SplitSheetIdentityError
 	} from '$lib/showrunner/contracts';
-	import {
-		INITIAL_SHOWRUNNER_CONTENT,
-		INITIAL_TEAM_MEMBERS,
-		INITIAL_DOWNLOAD_QUEUE
-	} from '$lib/showrunner/store';
 	import ShowrunnerPreviewNote from './showrunner-workspace/showrunner-preview-note.svelte';
 	import ShowrunnerToast from './showrunner-workspace/showrunner-toast.svelte';
 	import ShowrunnerStationHeader from './showrunner-workspace/showrunner-station-header.svelte';
@@ -82,16 +77,10 @@
 		else url.searchParams.set('tab', tab);
 		pushState(resolve(`/${url.search}` as '/'), { tab });
 	}
-	let contentItems = $state<ShowrunnerContentItem[]>(
-		INITIAL_SHOWRUNNER_CONTENT.map((item) => ({
-			...item,
-			splitSheet: item.splitSheet ? { allocations: [...item.splitSheet.allocations] } : undefined
-		}))
-	);
-	let teamMembers = $state<ShowrunnerTeamMember[]>(INITIAL_TEAM_MEMBERS.map((m) => ({ ...m })));
-	let downloadQueue = $state<ShowrunnerDownloadQueueItem[]>(
-		INITIAL_DOWNLOAD_QUEUE.map((d) => ({ ...d }))
-	);
+	// Honest empty state until live Showrunner data loads — never seed fake fixture media.
+	let contentItems = $state<ShowrunnerContentItem[]>([]);
+	let teamMembers = $state<ShowrunnerTeamMember[]>([]);
+	let downloadQueue = $state<ShowrunnerDownloadQueueItem[]>([]);
 	let commandSource = $state<'connecting' | 'live' | 'preview'>('connecting');
 	let commandNotice = $state('');
 

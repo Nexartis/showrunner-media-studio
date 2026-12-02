@@ -31,89 +31,72 @@
 	 */
 	const STATION_ACTIONS: Action[] = [
 		{
-			id: 'home',
-			label: 'Home',
-			description: 'Weekly production overview and next actions',
+			id: 'inbox',
+			label: 'Inbox & Sync',
+			description: 'Showrunner submissions, local custody ingest, review queue & overview',
 			hotkey: 'Alt+1'
 		},
 		{
 			id: 'branding',
-			label: 'Branding Review',
-			description: 'Review labels and SIGNAL research',
+			label: 'Brand & Label',
+			description: 'Review labels, SIGNAL research validation & overlay designer',
 			hotkey: 'Alt+2'
 		},
 		{
-			id: 'compilation',
-			label: 'Compilation',
-			description: 'Open the weekly compilation NLE',
+			id: 'library',
+			label: 'Library & Curation',
+			description: 'Curate local media and search the Showrunner branded library',
 			hotkey: 'Alt+3'
 		},
 		{
-			id: 'curation',
-			label: 'Curation',
-			description: 'Filter, search, sort and order clips for compilation'
+			id: 'compiler',
+			label: 'Show Compiler',
+			description: 'Running-order wheel compiler, Multi-Track NLE & AI Bumper studio',
+			hotkey: 'Alt+4'
 		},
 		{
-			id: 'dj-mix',
-			label: 'DJ Sets',
-			description: 'Audio+video composition and verified export',
-			hotkey: 'Alt+0'
-		},
-		{
-			id: 'publishing',
-			label: 'Publishing',
-			description: 'Review an album and prepare its publisher handoff'
-		},
-		{ id: 'intake', label: 'Intake', description: 'Upload and QC incoming media', hotkey: 'Alt+4' },
-		{
-			id: 'downloads',
-			label: 'Downloads',
-			description: 'Inspect the download queue',
+			id: 'master',
+			label: 'Master & Deliver',
+			description: 'Broadcast masters, final review, split sheets & Showrunner delivery',
 			hotkey: 'Alt+5'
-		},
-		{
-			id: 'review',
-			label: 'Review',
-			description: 'Processed candidate review queue',
-			hotkey: 'Alt+6'
-		},
-		{
-			id: 'command',
-			label: 'Command',
-			description: 'Showrunner submissions and production hub',
-			hotkey: 'Alt+7'
-		},
-		{
-			id: 'studio',
-			label: 'Clip Studio',
-			description: 'Generate a new clip or bumper',
-			hotkey: 'Alt+8'
 		},
 		{
 			id: 'settings',
 			label: 'Settings',
-			description: 'Operator preferences and render engine',
+			description: 'Operator preferences, provider keys & desktop runtime',
 			hotkey: 'Alt+9'
 		}
 	];
 	const GLOBAL_ACTIONS: Action[] = [
 		{
 			id: 'action:final-review',
-			label: 'Open Final Review',
-			description: 'Jump to the final review for the current weekly compilation',
-			intent: { station: 'compilation', finalReview: true }
+			label: 'Open Final Review & Delivery',
+			description: 'Jump to Master & Deliver for weekly broadcast wheels and OCME handoff',
+			intent: { station: 'master' }
 		},
 		{
 			id: 'action:reload-intake',
-			label: 'Reload Intake',
-			description: 'Open the intake station and pick up incoming media',
-			intent: { station: 'intake' }
+			label: 'Open Media Ingest',
+			description: 'Upload and ffprobe-verify incoming media in Inbox & Sync',
+			intent: { station: 'inbox', tab: 'ingest' }
 		},
 		{
 			id: 'action:compilation-nle',
-			label: 'Open Compilation NLE',
-			description: 'Open the multi-track compilation timeline and canvas',
-			intent: { station: 'compilation' }
+			label: 'Open Multi-Track NLE',
+			description: 'Open the multi-track compilation timeline inside Show Compiler',
+			intent: { station: 'compiler', tab: 'nle' }
+		},
+		{
+			id: 'action:bumper-studio',
+			label: 'Open AI Bumper & Fill-In Studio',
+			description: 'Generate station bumpers, idents and fill-in clips inside Show Compiler',
+			intent: { station: 'compiler', tab: 'bumper' }
+		},
+		{
+			id: 'action:dj-mix',
+			label: 'DJ Mix Workstation (App 2 Quarantine)',
+			description: 'Audio-master-clock Solunaria DJ video mix workstation',
+			intent: { station: 'dj-mix' }
 		}
 	];
 	const ACTIONS: Action[] = [...STATION_ACTIONS, ...GLOBAL_ACTIONS];
