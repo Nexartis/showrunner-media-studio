@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+
+export const SHOW_COMPILER_API_BASE = '/api/local/show-compiler';
+const WORKING_CRATE_KEY = 'dj-sets-working-crates';
+const ORDER_DRAFTS_KEY = 'aimvs-operator-order-drafts-v1';
+
+export type CueKind = 'clip' | 'bumper';
+export type CueRole = 'intro' | 'end' | 'premiere';
+
+export interface CompItemRef {
+	id: string;
+	kind: CueKind;
+	role?: CueRole;
+}
+
+export interface CompilationRecord {
+	id: string;
+	name: string;
+	title: string;
+	clipIds: string[];
+	items?: CompItemRef[];
+	explicitStationCues?: boolean;
+	targetMinutes?: number;
+	bookends?: { intro: string | null; end: string | null };
+	premiereChoices?: Record<string, string>;
+}
+
+export interface CatalogItem {
+	id: string;
+	path: string;
+	name: string;
+	title?: string;
+	artist?: string;
+	creatorName?: string;
+	creatorDid?: string;
+	contentDid?: string;
+	mediaDid?: string;
+	label?: string;
+	genre?: string;
+	tags?: string[];
+	kind: CueKind;
+	durationSeconds: number;
+	sha256?: string;
+	cloudKey?: string;
+	width?: number;
+	height?: number;
+	fps?: number;
+	videoCodec?: string;
+	audioCodec?: string;
+	hasAudio?: boolean;
+	integratedLufs?: number;
+	truePeakDbtp?: number;
+	safetyStatus?: string;
+	safety?: string;
+	description?: string;
+	brandingLabel?: string;
+	brandingCatalog?: string;
+	brandingStation?: string;
+	brandingCredits?: string;
+	isrc?: string;
+	bpm?: number;
+	key?: string;
+	browserPreview?: { path: string; bytes: number; mtimeMs: number; ctimeMs: number } | null;
+	programmingIssue?: { code: string; message: string } | null;
+}
+
+export interface ShowrunnerCloudEntry {
+	key: string;
+	name: string;
+	title: string;
+	creatorName: string;
+	creatorDid: string;
+	contentDid: string;
+	mediaDid?: string;
+	genre: string;
+	description?: string;
+	kind: CueKind;
+	durationSeconds: number | null;
+	cachedLocally?: boolean;
+}
+
+export interface ShowrunnerDownloadJob {
+	key: string;
+	phase: 'queued' | 'downloading' | 'verifying' | 'preparing-preview' | 'complete' | 'failed';
+	received: number;
+	bytes: number | null;
+	item?: CatalogItem;
+	error?: string;
+	message?: string;
+}
+
+export interface CorrectionEntry {
+	sha256?: string;
+	creatorName?: string;
+	creatorDid?: string;
+	contentDid?: string;
+	label?: string;
+	artist?: string;
+	genre?: string;
+	tags?: string[];
+	note?: string;
+	flaggedForReview?: boolean;
+	review?: { state: 'sent_back' | 'resolved'; reason?: string; at: string } | null;
+	updatedAt?: string;
+}
+
+export interface CorrectionsState {
+	schema: string;
+	revision: number;
+	updatedAt: string | null;
+	entries: Record<string, CorrectionEntry>;
+}
+
+export interface PlanSegment {
+	id: string;
+	kind: string;
+	role?: string;
+	name?: string;
+	startFrame: number;
+	frameCount: number;
+	durationSeconds?: number;
+	pauseAfterSeconds?: number;
+}
+
+export interface CompilationPlan {
+	digest: string;
+	title: string;
+	fps: number;
+	totalFrames: number;
+	targetFrames?: number;
+	sourceSeconds?: number;
+	productionMedia?: boolean;
+	segments: PlanSegment[];
+	warnings?: string[];
+}
+
+export interface ProgrammingIssue {
+	code: string;
+	message: string;
+	severity?: 'blocker' | 'warning';
+	compIds?: string[];
+	id?: string;
+}
+
+export interface CompPlanSummary {
+	compId: string;
+	name: string;
+	title: string;
+	runtimeSeconds: number | null;
+	targetSeconds: number | null;
+	plan: CompilationPlan | null;
+	refusal: { code: string; message: string; detail?: Record<string, unknown> } | null;
+	rendered: boolean;
+	renderedPlan: CompilationPlan | null;
+	technicalIssues: Array<{ code: string; id: string; message: string }>;
+	deliveryReadiness: {
+		ok: boolean;
+		ready?: boolean;
+		issues?: Array<{ code: string; message: string; id?: string }>;
+	};
+	renderJob: { log: string | null; status: string } | null;
+	reviewRender: {
+		plan: CompilationPlan;
+		matchesCurrent: boolean;
+		master: { integratedLufs: number; truePeakDbtp: number; bound: boolean } | null;
+	} | null;
+	broadcastMaster: {
+		integratedLufs: number;
+		truePeakDbtp: number;
+		profileCurrent: boolean;
+		bound: boolean;
+	} | null;
+	matchesRender: boolean;
+	planned: boolean;
+	exact: boolean | null;
+}
+
+export interface PlanStatusResponse {
+	schema: string;
+	revision: number;
+	fps: number;
+	reviewOnly: boolean;
+	approvalPending: boolean;
+	comps: CompPlanSummary[];
+	programming: {
+		ok: boolean;
+		issues: ProgrammingIssue[];
+		planRefusals?: Array<{ compId: string; code: string; message: string }>;
+	};
+}
+
+export interface RenderQueueJob {
+	log: string;
+	at: string;
+	comps: string[];
+	purpose?: 'broadcast' | 'review';
+	status: 'running' | 'complete' | 'failed';
+	detail?: string;
+	digests?: Record<string, string>;
+}
+
+export interface DeliveryPackageResult {
+	ok: boolean;
+	revision: number;
+	planDigest: string;
+	version: string;
+	masterPath: string;
+	playlistUrl: string;
+	cuesUrl: string;
+}
+
+export interface ShowrunnerPlaylistResult {
+	ok: boolean;
+	compId: string;
+	revision: number;
+	title: string;
+	planDigest: string;
+	entries: Array<{ order: number; title: string; creatorName: string; contentDid: string; creatorDid: string }>;
+	omitted: Array<{ title: string; creatorName: string; reason: string }>;
+	timecodedProgramme?: unknown[];
+	wheel?: {
+		path: string;
+		sha256: string;
+		bytes: number;
+		integratedLufs: number;
+		truePeakDbtp: number;
+	};
+}
+
+async function apiJson<T>(path: string, init?: RequestInit): Promise<{ status: number; ok: boolean; data: T }> {
+	const response = await fetch(`${SHOW_COMPILER_API_BASE}/${path.replace(/^\/+/u, '')}`, {
+		cache: 'no-store',
+		...init
+	});
+	const data = (await response.json().catch(() => ({ ok: false, error: `http_${response.status}` }))) as T;
+	return { status: response.status, ok: response.ok, data };
+}
+
+export const showCompilerApi = {
+	fetchCatalog: () => apiJson<{ items: CatalogItem[]; programmeMedia?: unknown }>('catalog'),
+	fetchState: () => apiJson<{ schema: string; revision: number; comps: CompilationRecord[] }>('state'),
+	fetchPlan: () => apiJson<PlanStatusResponse>('plan'),
+	fetchAudit: () => apiJson<{ ok: boolean; issues: ProgrammingIssue[]; revision: number }>('programming-audit'),
+	fetchCorrections: () => apiJson<CorrectionsState>('corrections'),
+	fetchRenderQueue: () => apiJson<{ ok: boolean; jobs: RenderQueueJob[] }>('render-queue'),
+	fetchRenderJob: (log: string) =>
+		apiJson<{ ok: boolean; status: 'running' | 'complete' | 'failed'; detail?: string }>(
+			`render-job?log=${encodeURIComponent(log)}`
+		),
+	createCompilation: (title: string, revision: number) =>
+		apiJson<{ ok: boolean; revision?: number; compilation?: CompilationRecord; error?: string; message?: string }>(
+			'compilations',
+			{
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ title, revision })
+			}
+		),
+	saveStateUpdates: (revision: number, updates: Array<{ before: CompilationRecord; after: CompilationRecord }>) =>
+		apiJson<{
+			ok: boolean;
+			revision?: number;
+			saved?: CompilationRecord[];
+			conflicts?: Array<{ id: string; latest: CompilationRecord }>;
+			error?: string;
+		}>('state', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ revision, updates })
+		}),
+	previewPlan: (
+		comp: CompilationRecord & { rotateBumpers?: boolean },
+		opts?: { expectedRevision?: number; expectedCompilation?: CompilationRecord }
+	) =>
+		apiJson<{
+			plan: CompilationPlan | null;
+			refusal: { code: string; message: string } | null;
+			revision: number;
+			technicalIssues: Array<{ code: string; id: string; message: string }>;
+			programming: { ok: boolean; issues: ProgrammingIssue[] };
+			deliveryReadiness: { ok: boolean; issues?: Array<{ code: string; message: string }> };
+			error?: string;
+		}>('plan', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ ...comp, ...opts })
+		}),
+	saveCorrections: (revision: number, entries: Record<string, CorrectionEntry | null>) =>
+		apiJson<CorrectionsState & { ok: boolean; error?: string }>('corrections', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ revision, entries })
+		}),
+	searchShowrunnerLibrary: ({
+		q = '',
+		kind = '',
+		offset = 0,
+		cache = false,
+		published = false
+	}: {
+		q?: string;
+		kind?: string;
+		offset?: number;
+		cache?: boolean;
+		published?: boolean;
+	}) => {
+		const params = new URLSearchParams({
+			q,
+			kind,
+			offset: String(offset),
+			cache: cache ? '1' : '0',
+			published: published ? '1' : '0'
+		});
+		return apiJson<{
+			ok: boolean;
+			source: 'live' | 'published' | 'cached';
+			items: ShowrunnerCloudEntry[];
+			total: number;
+			nextOffset: number | null;
+			notice?: string;
+			error?: string;
+			message?: string;
+		}>(`showrunner-library?${params}`);
+	},
+	startShowrunnerDownload: (key: string) =>
+		apiJson<{ ok: boolean; job?: ShowrunnerDownloadJob; error?: string; message?: string }>(
+			`showrunner-library/download?key=${encodeURIComponent(key)}`,
+			{ method: 'POST' }
+		),
+	pollShowrunnerDownload: (key: string) =>
+		apiJson<{ ok: boolean; job?: ShowrunnerDownloadJob; error?: string }>(
+			`showrunner-library/download?key=${encodeURIComponent(key)}`
+		),
+	startRender: (payload: {
+		comps: string[];
+		revision: number;
+		expectedDigests: Record<string, string>;
+		purpose?: 'broadcast' | 'review';
+		audio?: boolean;
+		video?: boolean;
+		target?: 'broadcast' | 'publication';
+		dryRun?: boolean;
+	}) =>
+		apiJson<{
+			ok: boolean;
+			started?: boolean;
+			current?: boolean;
+			log?: string;
+			error?: string;
+			message?: string;
+		}>('render', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(payload)
+		}),
+	removeRenderJob: (log: string) =>
+		apiJson<{ ok: boolean; error?: string; message?: string }>(
+			`render-queue?log=${encodeURIComponent(log)}`,
+			{ method: 'DELETE' }
+		),
+	fetchShowrunnerPlaylist: ({
+		compId,
+		revision,
+		digest,
+		handoff = false
+	}: {
+		compId: string;
+		revision: number;
+		digest: string;
+		handoff?: boolean;
+	}) =>
+		apiJson<ShowrunnerPlaylistResult & { error?: string; message?: string }>(
+			`showrunner-playlist?compId=${encodeURIComponent(compId)}&revision=${revision}&digest=${encodeURIComponent(digest)}&format=json${handoff ? '&handoff=1' : ''}`
+		),
+	showrunnerCsvUrl: (compId: string, revision: number, digest: string) =>
+		`${SHOW_COMPILER_API_BASE}/showrunner-playlist?compId=${encodeURIComponent(compId)}&revision=${revision}&digest=${encodeURIComponent(digest)}&format=csv`,
+	prepareDeliveryPackage: (payload: { compId: string; revision: number; expectedDigest?: string }) =>
+		apiJson<DeliveryPackageResult & { error?: string; message?: string }>('delivery-package', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(payload)
+		}),
+	mediaUrlForComp: (compId: string, profile: 'draft' | 'broadcast' | 'review' = 'broadcast') =>
+		`${SHOW_COMPILER_API_BASE}/media?comp=${encodeURIComponent(compId)}&profile=${profile}`,
+	mediaUrlForPath: (filePath: string) =>
+		`${SHOW_COMPILER_API_BASE}/media?path=${encodeURIComponent(filePath)}`
+};
+
+export function formatDuration(seconds: number | null | undefined): string {
+	if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return '--:--';
+	const total = Math.round(seconds);
+	const mins = Math.floor(total / 60);
+	const secs = total % 60;
+	return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+export function formatTimecode(seconds: number | null | undefined): string {
+	if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return '0:00.0';
+	const mins = Math.floor(seconds / 60);
+	const rem = seconds - mins * 60;
+	return `${mins}:${rem.toFixed(1).padStart(4, '0')}`;
+}
+
+function normalizeSearchText(value: string): string {
+	return value
+		.normalize('NFKD')
+		.replace(/\p{Diacritic}/gu, '')
+		.toLowerCase();
+}
+
+export function matchesCatalogSearch(item: CatalogItem, query: string): boolean {
+	const trimmed = query.trim();
+	if (!trimmed) return true;
+	const haystack = normalizeSearchText(
+		[
+			item.name,
+			item.title,
+			item.artist,
+			item.creatorName,
+			item.creatorDid,
+			item.contentDid,
+			item.label,
+			item.brandingLabel,
+			item.brandingStation,
+			item.genre,
+			item.description,
+			item.sha256,
+			...(item.tags ?? [])
+		]
+			.filter(Boolean)
+			.join(' ')
+	);
+	return normalizeSearchText(trimmed)
+		.split(/\s+/u)
+		.filter(Boolean)
+		.every((term) => haystack.includes(term));
+}
+
+export function loadWorkingCrates(): Record<string, string[]> {
+	if (typeof localStorage === 'undefined') return {};
+	try {
+		const raw = localStorage.getItem(WORKING_CRATE_KEY);
+		const parsed = raw ? JSON.parse(raw) : {};
+		return parsed && typeof parsed === 'object' ? parsed : {};
+	} catch {
+		return {};
+	}
+}
+
+export function saveWorkingCrates(crates: Record<string, string[]>): void {
+	if (typeof localStorage === 'undefined') return;
+	try {
+		localStorage.setItem(WORKING_CRATE_KEY, JSON.stringify(crates));
+	} catch {
+		// ignore quota errors
+	}
+}
+
+export function loadSessionDrafts(): Array<{ before: CompilationRecord; after: CompilationRecord }> {
+	if (typeof sessionStorage === 'undefined') return [];
+	try {
+		const raw = sessionStorage.getItem(ORDER_DRAFTS_KEY);
+		const parsed = raw ? JSON.parse(raw) : [];
+		return Array.isArray(parsed) ? parsed : [];
+	} catch {
+		return [];
+	}
+}
+
+export function saveSessionDrafts(drafts: Array<{ before: CompilationRecord; after: CompilationRecord }>): void {
+	if (typeof sessionStorage === 'undefined') return;
+	try {
+		if (!drafts.length) sessionStorage.removeItem(ORDER_DRAFTS_KEY);
+		else sessionStorage.setItem(ORDER_DRAFTS_KEY, JSON.stringify(drafts));
+	} catch {
+		// ignore quota errors
+	}
+}
