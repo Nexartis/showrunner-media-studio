@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { stringify } from 'devalue';
 import { expect, it, vi } from 'vitest';
-import { createShowrunnerBrandedClient } from '$lib/server/showrunner-branded';
+import { canVerifyBrandedETagFromBytes, createShowrunnerBrandedClient } from '$lib/server/showrunner-branded';
+import { createDesktopShowrunnerSession } from '../../scripts/dj-sets-showrunner-session.mts';
 
 const contentDid = 'did:test:content';
 const mediaDid = 'did:test:media';
@@ -94,4 +99,82 @@ it('refuses an object URL outside the storage endpoint', async () => {
 		code: 'showrunner_branded_object_invalid', status: 502
 	});
 	expect(fetchFn).toHaveBeenCalledTimes(1);
+});
+
+it('persists rotated Showrunner session cookies atomically and never sends cookies to R2 storage', async () => {
+	const dir = await mkdtemp(join(tmpdir(), 'showrunner-session-'));
+	const statePath = join(dir, 'storage-state.json');
+	const previousState = process.env.SHOWRUNNER_STORAGE_STATE;
+	const previousCookie = process.env.SHOWRUNNER_COOKIE_HEADER;
+	try {
+		await writeFile(statePath, JSON.stringify({
+			cookies: [
+				{ name: 'access_token', value: 'old-access', domain: 'musicvideoshow.ai', path: '/', secure: true, httpOnly: true },
+				{ name: 'refresh_token', value: 'old-refresh', domain: 'musicvideoshow.ai', path: '/', secure: true, httpOnly: true }
+			]
+		}), { mode: 0o600 });
+		process.env.SHOWRUNNER_STORAGE_STATE = statePath;
+		delete process.env.SHOWRUNNER_COOKIE_HEADER;
+
+		const fetchFn = vi.fn<typeof fetch>();
+		const rotatedHeaders = new Headers({ 'content-type': 'application/json' });
+		rotatedHeaders.append('set-cookie', 'access_token=new-access; Path=/; HttpOnly; Secure; Max-Age=3600');
+		rotatedHeaders.append('set-cookie', 'refresh_token=new-refresh; Path=/; HttpOnly; Secure; Max-Age=7200');
+		fetchFn.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200, headers: rotatedHeaders }));
+		fetchFn.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+		fetchFn.mockResolvedValueOnce(new Response('r2-bytes', { status: 200 }));
+
+		const session = createDesktopShowrunnerSession('https://musicvideoshow.ai', fetchFn);
+		const conn = session.connect();
+		await conn.fetchFn('https://musicvideoshow.ai/api/showrunner/branded-library');
+		await conn.fetchFn('https://musicvideoshow.ai/api/showrunner/branded/presigned-url?contentDid=did:test:content');
+		await conn.fetchFn('https://video.' + 'a'.repeat(32) + '.r2.cloudflarestorage.com/clip.mp4?X-Amz-Signature=test');
+
+		expect(new Headers(fetchFn.mock.calls[0][1]?.headers).get('cookie')).toContain('access_token=old-access');
+		expect(new Headers(fetchFn.mock.calls[1][1]?.headers).get('cookie')).toContain('access_token=new-access');
+		expect(new Headers(fetchFn.mock.calls[1][1]?.headers).get('cookie')).toContain('refresh_token=new-refresh');
+		expect(new Headers(fetchFn.mock.calls[2][1]?.headers).has('cookie')).toBe(false);
+
+		const persisted = JSON.parse(await readFile(statePath, 'utf8')) as { cookies: Array<{ name: string; value: string }> };
+		expect(persisted.cookies.find((c) => c.name === 'access_token')?.value).toBe('new-access');
+		expect(persisted.cookies.find((c) => c.name === 'refresh_token')?.value).toBe('new-refresh');
+	} finally {
+		if (previousState === undefined) delete process.env.SHOWRUNNER_STORAGE_STATE;
+		else process.env.SHOWRUNNER_STORAGE_STATE = previousState;
+		if (previousCookie === undefined) delete process.env.SHOWRUNNER_COOKIE_HEADER;
+		else process.env.SHOWRUNNER_COOKIE_HEADER = previousCookie;
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+it('recognizes legacy R2 ETag fingerprints and refuses mismatched multipart ETag headers', async () => {
+	const singlePartMd5 = createHash('md5').update('fixture bytes').digest('hex');
+	expect(canVerifyBrandedETagFromBytes(singlePartMd5)).toBe(true);
+	expect(canVerifyBrandedETagFromBytes(singlePartMd5 + '-1')).toBe(true);
+	expect(canVerifyBrandedETagFromBytes(singlePartMd5 + '-2')).toBe(false);
+
+	const fetchFn = vi.fn<typeof fetch>();
+	const multipartEtag = 'b'.repeat(32) + '-2';
+	const data = JSON.parse(stringify({
+		brandedContent: [{
+			...row,
+			assignment: { ...row.assignment, brandedMediaDid: null, brandedFileHash: `"${multipartEtag}"` }
+		}],
+		total: 1, totalPages: 1, error: null
+	}));
+	fetchFn.mockResolvedValueOnce(new Response(JSON.stringify({
+		type: 'data', nodes: [{ type: 'skip' }, { type: 'data', data }]
+	})));
+	const signed = 'https://video.' + 'a'.repeat(32) + '.r2.cloudflarestorage.com/clip.mp4?X-Amz-Signature=test';
+	fetchFn.mockResolvedValueOnce(Response.json({ success: true, source: 'r2', url: signed }));
+	fetchFn.mockResolvedValueOnce(new Response('fixture bytes', {
+		headers: { 'content-type': 'video/mp4', etag: `"${'c'.repeat(32)}-2"` }
+	}));
+
+	const app = client(fetchFn);
+	const library = await app.list({ q: '', kind: '', offset: 0 });
+	expect(library.items[0]).toMatchObject({ expectedETag: multipartEtag });
+	await expect(app.downloadDesktop(library.items[0])).rejects.toMatchObject({
+		code: 'showrunner_file_etag_mismatch', status: 422
+	});
 });

@@ -4,9 +4,9 @@ import { execFile } from 'node:child_process';
 import { lstat, mkdir, open, readFile, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { resolveLocalShowrunnerSession } from '../src/lib/server/showrunner-live.ts';
-import { brandedMediaKind, createShowrunnerBrandedClient, ShowrunnerBrandedError, type BrandedLibraryEntry, type DesktopBrandedLibraryEntry } from '../src/lib/server/showrunner-branded.ts';
+import { brandedMediaKind, canVerifyBrandedETagFromBytes, createShowrunnerBrandedClient, ShowrunnerBrandedError, type BrandedLibraryEntry, type DesktopBrandedLibraryEntry } from '../src/lib/server/showrunner-branded.ts';
 import { readBoundedJsonResponse } from '../src/lib/server/showrunner-directory.ts';
+import { createDesktopShowrunnerSession } from './dj-sets-showrunner-session.mts';
 
 const run = promisify(execFile);
 const reserveBytes = 512 * 1024 ** 2;
@@ -57,6 +57,7 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 	fetchFn?: typeof fetch;
 }) {
 	const origin = process.env.SHOWRUNNER_BASE_URL?.trim() || 'https://musicvideoshow.ai';
+	const desktopSession = createDesktopShowrunnerSession(origin, fetchFn);
 	const root = join(out, 'showrunner-cache');
 	const indexFile = join(root, 'library-index.json');
 	let index: Map<string, Entry> | undefined;
@@ -97,10 +98,15 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 	}
 
 	function client() {
-		const connection = resolveLocalShowrunnerSession(origin);
-		if (!connection.ok) throw new ShowrunnerLibraryError(connection.code, 401, connection.message);
+		let connection: ReturnType<typeof desktopSession.connect>;
+		try {
+			connection = desktopSession.connect();
+		} catch (cause) {
+			if (cause instanceof ShowrunnerBrandedError) throw new ShowrunnerLibraryError(cause.code, cause.status, cause.message);
+			throw cause;
+		}
 		return createShowrunnerBrandedClient({
-			baseUrl: connection.baseUrl, headers: { cookie: connection.cookie }, desktopLibraryPage: true, fetchFn
+			baseUrl: connection.baseUrl, headers: {}, desktopLibraryPage: true, fetchFn: connection.fetchFn
 		});
 	}
 
@@ -180,7 +186,7 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 				const page = await client().list({ q, kind, offset });
 				const items = page.items.map((item) => ({
 					...item,
-					key: createHash('sha256').update(JSON.stringify([origin, item.contentDid, item.mediaDid ?? item.expectedSha256 ?? 'storage'])).digest('hex')
+					key: createHash('sha256').update(JSON.stringify([origin, item.contentDid, item.mediaDid ?? item.expectedSha256 ?? item.expectedETag ?? 'storage'])).digest('hex')
 				}));
 				if (items.length) await remember(items);
 				return { ...page, source: 'live', items: items.filter(useKind) };
@@ -247,6 +253,7 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		job.bytes = declared;
 		const temporary = join(root, '.part-' + randomUUID());
 		const digest = createHash('sha256');
+		const legacyHash = entry.expectedETag && canVerifyBrandedETagFromBytes(entry.expectedETag) ? createHash('md5') : null;
 		try {
 			const file = await open(temporary, 'wx');
 			try {
@@ -259,6 +266,7 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 						if (job.received > (declared ?? budget)) throw new ShowrunnerLibraryError(
 							'showrunner_file_size_mismatch', 422, 'The received file exceeded its permitted byte count.');
 						digest.update(value);
+						legacyHash?.update(value);
 						await file.writeFile(value);
 					}
 				} finally { await reader.cancel().catch(() => {}); }
@@ -266,6 +274,15 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 			if (!job.received || (declared && job.received !== declared)) throw new ShowrunnerLibraryError(
 				'showrunner_file_size_mismatch', 422, 'Showrunner did not transfer the complete file.');
 			job.phase = 'verifying';
+			if (legacyHash) {
+				const bytes = legacyHash.digest();
+				// A single-part multipart ETag is MD5 of the part digest, followed by "-1".
+				const actual = entry.expectedETag?.endsWith('-1')
+					? createHash('md5').update(bytes).digest('hex') + '-1'
+					: bytes.toString('hex');
+				if (actual !== entry.expectedETag) throw new ShowrunnerLibraryError('showrunner_file_etag_mismatch', 422,
+					'The downloaded bytes differ from the approved branded file. No cue was added.');
+			}
 			const sha256 = digest.digest('hex');
 			if (entry.expectedSha256 && entry.expectedSha256 !== sha256) {
 				throw new ShowrunnerLibraryError('showrunner_file_digest_mismatch', 422,

@@ -14,6 +14,7 @@ export interface BrandedLibraryEntry {
 	contentDid: string;
 	mediaDid: string;
 	expectedSha256?: string;
+	expectedETag?: string;
 	approvalUpdatedAt?: string;
 	description?: string;
 	genre: string;
@@ -33,6 +34,18 @@ interface FeedRow {
 
 const did = /^did:[a-z0-9]+:[^\s]+$/u;
 const clean = (value: unknown) => typeof value === 'string' ? value.trim().slice(0, 2000) : '';
+const normalizeETag = (value: unknown) => clean(value).replace(/^"|"$/gu, '').toLowerCase();
+
+export function canVerifyBrandedETagFromBytes(etag: string) {
+	return /^[a-f0-9]{32}(?:-1)?$/u.test(etag);
+}
+
+function brandedFingerprint(value: unknown) {
+	const hash = normalizeETag(value);
+	if (/^[a-f0-9]{64}$/u.test(hash)) return { expectedSha256: hash };
+	if (/^[a-f0-9]{32}(?:-[1-9]\d*)?$/u.test(hash)) return { expectedETag: hash };
+	return {};
+}
 
 export function brandedMediaKind(genre: string, title: string): BrandedLibraryEntry['kind'] {
 	return /^(bumper|station bumper|interlude)$/iu.test(genre) ||
@@ -55,7 +68,6 @@ function brandedEntry(row: FeedRow): DesktopBrandedLibraryEntry | null {
 	const contentDid = clean(assignment?.contentDid) || clean(content?.did);
 	const mediaDid = clean(assignment?.brandedMediaDid);
 	if (!title || assignment?.status !== 'branded_approved' || !did.test(contentDid)) return null;
-	const sha256 = clean(assignment.brandedFileHash).toLowerCase();
 	const approvalUpdatedAt = assignment.updatedAt instanceof Date ? assignment.updatedAt.getTime() :
 		typeof assignment.updatedAt === 'string' ? Date.parse(assignment.updatedAt) : NaN;
 	const genre = clean(assignment.genre) || clean(content?.genre);
@@ -64,7 +76,7 @@ function brandedEntry(row: FeedRow): DesktopBrandedLibraryEntry | null {
 		name: title, title, contentDid, genre,
 		description: clean(assignment.brandedDescription) || clean(content?.description),
 		...(did.test(mediaDid) ? { mediaDid } : {}),
-		...(/^[a-f0-9]{64}$/u.test(sha256) ? { expectedSha256: sha256 } : {}),
+		...brandedFingerprint(assignment.brandedFileHash),
 		...(Number.isFinite(approvalUpdatedAt) ? { approvalUpdatedAt: new Date(approvalUpdatedAt).toISOString() } : {}),
 		kind: brandedMediaKind(genre, title),
 		creatorName: clean(assignment?.brandedCreatorName) || clean(content?.creatorName) || clean(row.creator?.displayName) || clean(row.creator?.name),
@@ -86,7 +98,8 @@ export function createShowrunnerBrandedClient({ baseUrl, headers, desktopLibrary
 			response = await fetchFn(baseUrl + path + (query.size ? '?' + query : ''), {
 				headers, redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(timeout)
 			});
-		} catch {
+		} catch (cause) {
+			if (cause instanceof ShowrunnerBrandedError) throw cause;
 			throw new ShowrunnerBrandedError('showrunner_unreachable', 502, 'Showrunner could not be reached.');
 		}
 		if (!response.ok) throw new ShowrunnerBrandedError('showrunner_library_refused', response.status,
@@ -124,7 +137,7 @@ export function createShowrunnerBrandedClient({ baseUrl, headers, desktopLibrary
 			nextOffset: Number.isSafeInteger(payload.totalPages) && page < payload.totalPages! ? page * pageSize : null };
 	}
 
-	async function downloadDesktopObject(contentDid: string) {
+	async function downloadDesktopObject(contentDid: string, expectedETag?: string) {
 		const response = await request('/api/showrunner/branded/presigned-url',
 			new URLSearchParams({ contentDid }), 15_000);
 		const unavailable = () => new ShowrunnerBrandedError('showrunner_branded_object_invalid', 502,
@@ -151,6 +164,12 @@ export function createShowrunnerBrandedClient({ baseUrl, headers, desktopLibrary
 		}
 		if (!object.ok) throw new ShowrunnerBrandedError('showrunner_branded_object_refused', object.status,
 			`The authorized branded object returned HTTP ${object.status}.`);
+		if (expectedETag && !canVerifyBrandedETagFromBytes(expectedETag) &&
+			normalizeETag(object.headers.get('etag')) !== expectedETag) {
+			await object.body?.cancel();
+			throw new ShowrunnerBrandedError('showrunner_file_etag_mismatch', 422,
+				'The stored object fingerprint differs from the approved branded file. No cue was added.');
+		}
 		return object;
 	}
 
@@ -183,14 +202,14 @@ export function createShowrunnerBrandedClient({ baseUrl, headers, desktopLibrary
 			if (filename) params.set('filename', filename.slice(0, 220));
 			return requireVideo(await request('/api/showrunner/branded/stream', params, 30 * 60_000));
 		},
-		async downloadDesktop({ contentDid, mediaDid }: Pick<DesktopBrandedLibraryEntry, 'contentDid' | 'mediaDid'>) {
+		async downloadDesktop({ contentDid, mediaDid, expectedETag }: Pick<DesktopBrandedLibraryEntry, 'contentDid' | 'mediaDid' | 'expectedETag'>) {
 			const identifier = mediaDid ?? contentDid;
 			if (!did.test(identifier) || identifier.length > 2000) throw new ShowrunnerBrandedError(
 				'showrunner_library_key_invalid', 400, 'Choose an exact branded media item.');
 			// Registered assets carry the approved media identity. Only legacy entries need the content-key signer.
 			const response = mediaDid
 				? await request('/api/media/' + encodeURIComponent(mediaDid) + '/stream', new URLSearchParams(), 30 * 60_000)
-				: await downloadDesktopObject(contentDid);
+				: await downloadDesktopObject(contentDid, expectedETag);
 			if (response.status !== 200 || response.headers.has('x-branded-media-fallback')) {
 				await response.body?.cancel();
 				throw new ShowrunnerBrandedError('showrunner_exact_branded_file_unavailable', 422,
