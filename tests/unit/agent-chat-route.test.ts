@@ -261,7 +261,7 @@ describe('agent chat route', () => {
 		const data = await response.json();
 		expect(data.ok).toBe(true);
 		expect(data.action?.type).toBe('navigate_station');
-		expect(data.action?.payload?.station).toBe('command');
+		expect(data.action?.payload?.station).toBe('inbox');
 	});
 
 	it('handles vertical 9:16 aspect reframe directive', async () => {

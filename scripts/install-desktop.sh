@@ -212,6 +212,11 @@ OPEN_ARGS=(-a "\$APP_PATH" --env "CUBICLE_WORKSPACE=\$REPO_DIR")
 if [ -n "\${MEDIA_STUDIO_ORIGIN:-}" ]; then
     OPEN_ARGS+=(--env "MEDIA_STUDIO_ORIGIN=\$MEDIA_STUDIO_ORIGIN")
 fi
+if [ -n "\${DJ_SETS_OUT:-}" ]; then
+    OPEN_ARGS+=(--env "DJ_SETS_OUT=\$DJ_SETS_OUT")
+elif [ -f "\$REPO_DIR/.media-studio/artifacts/dj-sets-drafts-v2/state-v2.json" ]; then
+    OPEN_ARGS+=(--env "DJ_SETS_OUT=\$REPO_DIR/.media-studio/artifacts/dj-sets-drafts-v2")
+fi
 if [ "\${#PASS_ARGS[@]}" -gt 0 ]; then
     OPEN_ARGS+=(--args "\${PASS_ARGS[@]}")
 fi

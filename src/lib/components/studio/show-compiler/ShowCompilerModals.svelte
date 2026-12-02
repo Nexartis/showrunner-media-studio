@@ -116,6 +116,17 @@
 			class="dialog"
 			role="dialog"
 			aria-modal="true"
+			aria-label={modal.kind === 'create'
+				? 'New Compilation'
+				: modal.kind === 'audit'
+					? 'Programming audit'
+					: modal.kind === 'render'
+						? 'Render compilation'
+						: modal.kind === 'queue'
+							? 'Render queue'
+							: modal.kind === 'playlist'
+								? 'Showrunner playlist'
+								: 'Save conflict'}
 			tabindex="-1"
 			onclick={(e) => e.stopPropagation()}
 			onkeydown={(e) => e.stopPropagation()}

@@ -60,7 +60,14 @@ interface AgentAction {
 		| 'showrunner_compute_splitsheet'
 		| 'navigate_station'
 		| 'set_aspect_ratio'
-		| 'toggle_premiere_badge';
+		| 'toggle_premiere_badge'
+		| 'open_programming_audit'
+		| 'open_create_compilation'
+		| 'open_render_dialog'
+		| 'open_render_queue'
+		| 'open_publish_handoff'
+		| 'refresh_show_compiler'
+		| 'switch_compiler_subview';
 	payload?: Record<string, unknown>;
 }
 
@@ -133,6 +140,50 @@ export const POST: RequestHandler = async (event) => {
 			action = { type: 'save_compilation_draft' };
 			reply =
 				'Requested a revision-checked draft save. The canvas will report success or a conflict; this is not approval or export.';
+		} else if (/\b(?:programming\s+audit|run\s+audit|open\s+audit|\baudit\b)\b/.test(message)) {
+			action = { type: 'open_programming_audit' };
+			toolCall = { name: 'dj_sets_programming_audit', args: {}, status: 'completed' };
+			reply = 'Requested the Programming Audit panel for the current running order.';
+		} else if (/\b(?:render\s+queue|show\s+jobs|render\s+jobs)\b/.test(message)) {
+			action = { type: 'open_render_queue' };
+			toolCall = { name: 'dj_sets_render_queue_list', args: {}, status: 'completed' };
+			reply = 'Requested the durable render queue view.';
+		} else if (/\b(?:track\s+list|publish\s+handoff|showrunner\s+playlist|handoff)\b/.test(message)) {
+			action = { type: 'open_publish_handoff' };
+			toolCall = { name: 'dj_sets_export_showrunner_playlist', args: { handoff: true }, status: 'completed' };
+			reply = 'Requested the Showrunner Track List and Publish Handoff modal.';
+		} else if (/\b(?:new|create)\s+compilation\b/.test(message)) {
+			action = { type: 'open_create_compilation' };
+			toolCall = { name: 'dj_sets_create_compilation', args: {}, status: 'completed' };
+			reply = 'Requested the New Compilation dialog. Operator confirmation is required to create a show.';
+		} else if (/\b(?:multi-track|multitrack|\bnle\b)\b/.test(message)) {
+			action = { type: 'switch_compiler_subview', payload: { subView: 'nle' } };
+			toolCall = { name: 'switch_compiler_subview', args: { subView: 'nle' }, status: 'completed' };
+			reply = 'Requested switching Show Compiler to the Multi-Track NLE view.';
+		} else if (/\b(?:bumper\s+studio|fill-in|ai\s+bumper)\b/.test(message)) {
+			action = { type: 'switch_compiler_subview', payload: { subView: 'bumper' } };
+			toolCall = { name: 'switch_compiler_subview', args: { subView: 'bumper' }, status: 'completed' };
+			reply = 'Requested switching Show Compiler to the AI Bumper & Fill-In view.';
+		} else if (/\b(?:open|go\s+to|switch\s+to)\b.*\b(?:master|deliver|delivery)\b|\bmaster\s*&\s*deliver\b/.test(message)) {
+			action = { type: 'navigate_station', payload: { station: 'master' } };
+			toolCall = { name: 'station_navigate', args: { station: 'master' }, status: 'completed' };
+			reply = 'Requested navigating to the Master & Deliver station.';
+		} else if (/\b(?:running\s+order|show\s+compiler)\b/.test(message)) {
+			action = { type: 'navigate_station', payload: { station: 'compiler' } };
+			toolCall = { name: 'station_navigate', args: { station: 'compiler' }, status: 'completed' };
+			reply = 'Requested navigating to the Show Compiler station.';
+		} else if (/\b(?:open|go\s+to|switch\s+to)\b.*\b(?:inbox|submissions)\b/.test(message)) {
+			action = { type: 'navigate_station', payload: { station: 'inbox' } };
+			toolCall = { name: 'station_navigate', args: { station: 'inbox' }, status: 'completed' };
+			reply = 'Requested navigating to the Inbox & Sync station.';
+		} else if (/\b(?:open|go\s+to|switch\s+to)\b.*\b(?:library|curation)\b/.test(message)) {
+			action = { type: 'navigate_station', payload: { station: 'library' } };
+			toolCall = { name: 'station_navigate', args: { station: 'library' }, status: 'completed' };
+			reply = 'Requested navigating to the Library & Curation station.';
+		} else if (/\b(?:refresh|reload)\b.*\b(?:compiler|order|state)\b/.test(message)) {
+			action = { type: 'refresh_show_compiler' };
+			toolCall = { name: 'dj_sets_inspect', args: {}, status: 'completed' };
+			reply = 'Requested refreshing Show Compiler state from disk.';
 		} else if (/\b(?:render|export|master|package|publish)\b|1-click|one click/.test(message)) {
 			action = { type: 'request_export_review' };
 			reply =
@@ -598,6 +649,11 @@ export const POST: RequestHandler = async (event) => {
 					authorityScope: ['canvas-operation-proposals']
 				},
 				doors: {
+					inbox: '/?station=inbox',
+					branding: '/?station=branding',
+					library: '/?station=library',
+					compiler: '/?station=compiler',
+					master: '/?station=master',
 					showrunnerPortal: '/studio/showrunner',
 					compilationWorkstation: '/studio/compilation'
 				}

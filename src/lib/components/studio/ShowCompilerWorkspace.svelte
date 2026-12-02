@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
+	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+	import AgentStudioCoPilot from './AgentStudioCoPilot.svelte';
 	import CompilationWorkspace from './CompilationWorkspace.svelte';
 	import StudioWorkspace from './StudioWorkspace.svelte';
 	import MetadataCorrectionsDrawer from './show-compiler/MetadataCorrectionsDrawer.svelte';
@@ -17,7 +19,6 @@
 		type CatalogItem,
 		type CompItemRef,
 		type CompilationRecord,
-		type CompPlanSummary,
 		type CorrectionEntry,
 		type CorrectionsState,
 		type CueRole,
@@ -45,13 +46,14 @@
 		embedded = false
 	}: Props = $props();
 
-	let subView = $state<SubView>('order');
-	$effect(() => {
-		subView = initialSubView;
-	});
+	let subView = $derived<SubView>(initialSubView);
 
 	let loading = $state(true);
 	let loadError = $state('');
+	let resolvedOut = $state('');
+	let initializing = $state(false);
+	let copilotOpen = $state(false);
+	let externalRevisionNotice = $state<number | null>(null);
 	let statusBar = $state('');
 	let busy = $state(false);
 
@@ -107,7 +109,7 @@
 
 	let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 	let searchTimer: ReturnType<typeof setTimeout> | null = null;
-	const pollTimers = new Map<string, ReturnType<typeof setInterval>>();
+	const pollTimers = new SvelteMap<string, ReturnType<typeof setInterval>>();
 
 	const catalogById = $derived(new Map(catalogItems.map((item) => [item.id, item])));
 	const planByCompId = $derived(new Map((planStatus?.comps ?? []).map((entry) => [entry.compId, entry])));
@@ -175,10 +177,12 @@
 	});
 
 	$effect(() => {
-		onDraftStateChange?.({
-			dirty: dirtyIds.size > 0,
-			summary: dirtyIds.size > 0 ? `${dirtyIds.size} unsaved compilation edit(s)` : undefined
-		});
+		if (subView === 'order') {
+			onDraftStateChange?.({
+				dirty: dirtyIds.size > 0,
+				summary: dirtyIds.size > 0 ? `${dirtyIds.size} unsaved compilation edit(s)` : undefined
+			});
+		}
 	});
 
 	function cloneComp(comp: CompilationRecord): CompilationRecord {
@@ -196,6 +200,7 @@
 				showCompilerApi.fetchPlan()
 			]);
 			if (!stateRes.ok || !catRes.ok) {
+				resolvedOut = stateRes.data?.out ?? '';
 				loadError =
 					stateRes.status === 404
 						? 'No show-compiler drafts directory initialized yet (missing state-v2.json / catalog-v2.json in DJ_SETS_OUT).'
@@ -203,6 +208,8 @@
 				loading = false;
 				return;
 			}
+			resolvedOut = stateRes.data.out ?? '';
+			externalRevisionNotice = null;
 			revision = stateRes.data.revision;
 			comps = stateRes.data.comps;
 			savedComps = new Map(stateRes.data.comps.map((c) => [c.id, cloneComp(c)]));
@@ -224,7 +231,7 @@
 	function restoreDraftsFromSession() {
 		const drafts = loadSessionDrafts();
 		if (!drafts.length) return;
-		const nextDirty = new Set(dirtyIds);
+		const nextDirty = new SvelteSet(dirtyIds);
 		comps = comps.map((comp) => {
 			const match = drafts.find((d) => d.after.id === comp.id);
 			if (!match) return comp;
@@ -261,7 +268,7 @@
 	}
 
 	function markDirty(compId: string) {
-		const next = new Set(dirtyIds);
+		const next = new SvelteSet(dirtyIds);
 		next.add(compId);
 		dirtyIds = next;
 		const updates = [...next]
@@ -359,7 +366,7 @@
 		const res = await showCompilerApi.saveStateUpdates(revision, updates);
 		if (res.ok && res.data.revision !== undefined) {
 			revision = res.data.revision;
-			const nextSaved = new Map(savedComps);
+			const nextSaved = new SvelteMap(savedComps);
 			for (const savedComp of res.data.saved ?? updates.map((u) => u.after)) {
 				nextSaved.set(savedComp.id, cloneComp(savedComp));
 			}
@@ -398,7 +405,7 @@
 				statusBar = 'Loaded latest saved order.';
 				return;
 			}
-			const nextSaved = new Map(savedComps);
+			const nextSaved = new SvelteMap(savedComps);
 			for (const c of pendingConflicts) {
 				nextSaved.set(c.id, cloneComp(c.latest));
 			}
@@ -563,7 +570,7 @@
 			}
 			revision = res.data.revision;
 			comps = [...comps, res.data.compilation];
-			const nextSaved = new Map(savedComps);
+			const nextSaved = new SvelteMap(savedComps);
 			nextSaved.set(res.data.compilation.id, cloneComp(res.data.compilation));
 			savedComps = nextSaved;
 			activeCompId = res.data.compilation.id;
@@ -709,20 +716,139 @@
 		}
 	}
 
+	async function handleInitWorkspace() {
+		initializing = true;
+		statusBar = '';
+		try {
+			const res = await showCompilerApi.initWorkspace();
+			if (!res.ok) {
+				statusBar = res.data.error ?? 'Could not initialize show workspace.';
+				return;
+			}
+			resolvedOut = res.data.out;
+			statusBar = res.data.alreadyExists
+				? 'Found existing show workspace — reloading.'
+				: 'Initialized empty show workspace.';
+			await loadAll();
+		} finally {
+			initializing = false;
+		}
+	}
+
+	let externalSyncTimer: ReturnType<typeof setInterval> | null = null;
+
+	async function syncExternalRevision() {
+		if (
+			typeof document === 'undefined' ||
+			document.visibilityState !== 'visible' ||
+			busy ||
+			loading ||
+			Boolean(loadError) ||
+			subView !== 'order'
+		) {
+			return;
+		}
+		try {
+			const stateRes = await showCompilerApi.fetchState();
+			if (!stateRes.ok) return;
+			const serverRev = stateRes.data.revision;
+			if (serverRev <= revision) return;
+			if (dirtyIds.size === 0) {
+				revision = serverRev;
+				comps = stateRes.data.comps;
+				savedComps = new Map(stateRes.data.comps.map((c) => [c.id, cloneComp(c)]));
+				externalRevisionNotice = null;
+				const [planRes, corrRes] = await Promise.all([
+					showCompilerApi.fetchPlan(),
+					showCompilerApi.fetchCorrections()
+				]);
+				if (planRes.ok) planStatus = planRes.data;
+				if (corrRes.ok) corrections = corrRes.data;
+				statusBar = `Synced external update (r${serverRev}).`;
+			} else {
+				externalRevisionNotice = serverRev;
+			}
+		} catch {
+			// Best-effort background sync; explicit saves still enforce optimistic revision fencing.
+		}
+	}
+
+	const copilotCanvasState = $derived({
+		station: 'compiler',
+		subView,
+		compId: activeComp?.id ?? null,
+		compTitle: activeComp?.title || activeComp?.name || null,
+		revision,
+		itemCount: activeItems.length,
+		totalDuration: activeSummary?.plan
+			? activeSummary.plan.totalFrames / (activeSummary.plan.fps || 30)
+			: 0,
+		planDigest: activeSummary?.plan?.digest ?? null,
+		blockerCount: planStatus?.programming?.issues?.length ?? 0,
+		dirty: dirtyIds.size > 0,
+		isPlaying: false
+	});
+
+	function handleCopilotAction(action: { type: string; payload?: Record<string, unknown> }) {
+		switch (action.type) {
+			case 'open_programming_audit':
+				void openAuditModal();
+				break;
+			case 'open_create_compilation':
+				modal = { kind: 'create' };
+				break;
+			case 'open_render_queue':
+				void openQueueModal();
+				break;
+			case 'open_publish_handoff':
+				if (activeComp) void openPlaylistModal(activeComp.id, true);
+				break;
+			case 'request_export_review':
+			case 'open_render_dialog':
+				// Operator-gated: open the Review Render modal, never auto-start ffmpeg.
+				modal = { kind: 'render', purpose: 'review' };
+				break;
+			case 'refresh_show_compiler':
+				void loadAll();
+				break;
+			case 'switch_compiler_subview': {
+				const target = action.payload?.subView;
+				if (target === 'order' || target === 'nle' || target === 'bumper') {
+					subView = target;
+				}
+				break;
+			}
+			case 'navigate_station': {
+				const station = typeof action.payload?.station === 'string' ? action.payload.station : null;
+				const tab = typeof action.payload?.tab === 'string' ? action.payload.tab : undefined;
+				if (station) onNavigateStation?.(station, { tab });
+				break;
+			}
+		}
+	}
+
 	onMount(() => {
 		workingCrates = loadWorkingCrates();
 		void loadAll();
+		const onFocus = () => void syncExternalRevision();
+		window.addEventListener('focus', onFocus);
+		externalSyncTimer = setInterval(() => void syncExternalRevision(), 10_000);
+		return () => {
+			window.removeEventListener('focus', onFocus);
+		};
 	});
 
 	onDestroy(() => {
 		if (autosaveTimer) clearTimeout(autosaveTimer);
 		if (searchTimer) clearTimeout(searchTimer);
+		if (externalSyncTimer) clearInterval(externalSyncTimer);
 		for (const timer of pollTimers.values()) clearInterval(timer);
 		pollTimers.clear();
 	});
 </script>
 
 <div class="compiler-shell" class:embedded>
+	<h1 class="sr-only">Show Compiler</h1>
 	<header class="compiler-topbar">
 		<div class="view-pills" role="tablist" aria-label="Show Compiler modes">
 			<button
@@ -788,6 +914,14 @@
 				<button type="button" class="btn-ghost" onclick={() => void openQueueModal()}>
 					Render queue
 				</button>
+				<button
+					type="button"
+					class="btn-ghost"
+					aria-pressed={copilotOpen}
+					onclick={() => (copilotOpen = !copilotOpen)}
+				>
+					Director
+				</button>
 				{#if pendingConflicts.length > 0}
 					<button
 						type="button"
@@ -808,6 +942,26 @@
 	{#if statusBar}
 		<div class="status-banner" role="status">{statusBar}</div>
 	{/if}
+	{#if externalRevisionNotice !== null}
+		<div class="external-sync-banner" role="status">
+			<span>
+				External update r{externalRevisionNotice} arrived while you have unsaved edits. Your local
+				changes are preserved.
+			</span>
+			<button
+				type="button"
+				class="btn-mini"
+				onclick={() => {
+					externalRevisionNotice = null;
+					dirtyIds = new Set();
+					saveSessionDrafts([]);
+					void loadAll();
+				}}
+			>
+				Reload latest
+			</button>
+		</div>
+	{/if}
 
 	{#if subView === 'nle'}
 		<div class="subview-body">
@@ -823,15 +977,29 @@
 		<div class="empty-state">
 			<h3>Show Compiler Drafts Not Initialized</h3>
 			<p>{loadError}</p>
+			{#if resolvedOut}
+				<p class="hint">Active drafts path: <code>{resolvedOut}</code></p>
+			{/if}
 			<p class="hint">
-				Point <code>DJ_SETS_OUT</code> to a drafts directory containing <code>state-v2.json</code> and
-				<code>catalog-v2.json</code>, or switch to the <strong>Multi-Track NLE</strong> or
-				<strong>AI Bumper &amp; Fill-In</strong> tabs above.
+				Initialize a clean empty show workspace here, point <code>DJ_SETS_OUT</code> to an existing
+				drafts directory containing <code>state-v2.json</code> and <code>catalog-v2.json</code>, or
+				switch to the <strong>Multi-Track NLE</strong> or <strong>AI Bumper &amp; Fill-In</strong> tabs
+				above.
 			</p>
-			<button type="button" class="btn-primary" onclick={() => void loadAll()}>Retry</button>
+			<div class="empty-actions">
+				<button
+					type="button"
+					class="btn-primary"
+					disabled={initializing}
+					onclick={() => void handleInitWorkspace()}
+				>
+					{initializing ? 'Initializing…' : 'Initialize empty show workspace'}
+				</button>
+				<button type="button" class="btn-ghost" onclick={() => void loadAll()}>Retry</button>
+			</div>
 		</div>
 	{:else}
-		<div class="compiler-grid">
+		<div class="compiler-grid" class:with-copilot={copilotOpen}>
 			<!-- Left column: Preview player + Active compilation running order -->
 			<section class="order-pane">
 				<div class="player-card">
@@ -1388,6 +1556,16 @@
 					{/if}
 				</section>
 			</aside>
+			{#if copilotOpen}
+				<div class="copilot-column">
+					<AgentStudioCoPilot
+						isOpen={copilotOpen}
+						onClose={() => (copilotOpen = false)}
+						canvasState={copilotCanvasState}
+						onAction={handleCopilotAction}
+					/>
+				</div>
+			{/if}
 		</div>
 	{/if}
 </div>
@@ -1433,6 +1611,17 @@
 />
 
 <style>
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		padding: 0;
+		margin: -1px;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
+		border: 0;
+	}
 	.compiler-shell {
 		display: flex;
 		flex-direction: column;
@@ -1498,8 +1687,35 @@
 		padding: 0.75rem 1rem;
 		overflow: hidden;
 	}
+	.compiler-grid.with-copilot {
+		grid-template-columns: minmax(0, 1fr) 360px 340px;
+	}
+	.copilot-column {
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+		overflow: hidden;
+	}
+	.external-sync-banner {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.75rem;
+		padding: 0.45rem 1rem;
+		font-size: var(--text-xs);
+		background: var(--color-status-warn-soft);
+		border-bottom: 1px solid var(--color-border-subtle);
+		color: var(--color-status-warn);
+	}
+	.empty-actions {
+		display: flex;
+		gap: 0.5rem;
+		flex-wrap: wrap;
+		margin-top: 0.75rem;
+	}
 	@media (max-width: 1080px) {
-		.compiler-grid {
+		.compiler-grid,
+		.compiler-grid.with-copilot {
 			grid-template-columns: 1fr;
 			overflow-y: auto;
 		}

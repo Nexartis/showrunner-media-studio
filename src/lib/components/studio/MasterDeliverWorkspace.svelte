@@ -20,10 +20,7 @@
 
 	let { initialTab = 'wheels', onNavigateStation, embedded = false }: Props = $props();
 
-	let activeTab = $state<MasterTab>('wheels');
-	$effect(() => {
-		activeTab = initialTab;
-	});
+	let activeTab = $derived<MasterTab>(initialTab);
 
 	let plan = $state<PlanStatusResponse | null>(null);
 	let loading = $state(true);
@@ -76,6 +73,7 @@
 </script>
 
 <div class="master-shell" class:embedded>
+	<h1 class="sr-only">Master and Deliver</h1>
 	<header class="master-topbar">
 		<div class="tabs" role="tablist" aria-label="Master and Deliver sections">
 			<button
@@ -170,6 +168,7 @@
 		</div>
 	{:else}
 		<section class="panel-grid">
+			<h2 class="sr-only">Broadcast Wheels and Delivery</h2>
 			{#each plan.comps as comp (comp.compId)}
 				{@const master = comp.broadcastMaster}
 				{@const ready = Boolean(comp.matchesRender && master?.profileCurrent && comp.deliveryReadiness.ok)}
@@ -219,6 +218,17 @@
 </div>
 
 <style>
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		padding: 0;
+		margin: -1px;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
+		border: 0;
+	}
 	.master-shell {
 		display: flex;
 		flex-direction: column;
