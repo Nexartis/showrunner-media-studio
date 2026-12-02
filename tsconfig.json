@@ -15,13 +15,19 @@
 		"paths": {
 			"$lib": ["./src/lib"],
 			"$lib/*": ["./src/lib/*"],
-			"$studio/platform-bindings": ["./src/lib/server/platform-bindings.local.ts"]
+			"$studio/platform-bindings": ["./src/lib/server/platform-bindings.local.ts"],
+			"@nexartis/media-engine": ["./packages/media-engine/src/index.ts"],
+			"@nexartis/media-generation": ["./packages/media-generation/src/index.ts"],
+			"@nexartis/media-timeline": ["./packages/media-timeline/src/index.ts"],
+			"@nexartis/platform-ports": ["./packages/platform-ports/src/index.ts"],
+			"@nexartis/desktop-shell": ["./packages/desktop-shell/src/index.ts"]
 		}
 	},
 	"include": [
 		"src/**/*.js",
 		"src/**/*.ts",
 		"src/**/*.svelte",
+		"packages/**/*.ts",
 		"tests/**/*.js",
 		"tests/**/*.ts",
 		"tests/**/*.svelte",

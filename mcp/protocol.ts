@@ -906,6 +906,56 @@ export function createMediaStudioMcpServer(options: {
 			}),
 			(input) => options.application.mertAudioExtractionPrepare(input)
 		),
+		defineTool(
+			'media_generation_catalog',
+			'List the unified 14-model video generation capability catalog and intent routing table (@nexartis/media-generation).',
+			z.object({}),
+			() => options.application.mediaGenerationCatalog()
+		),
+		defineTool(
+			'media_generation_route_plan',
+			'Plan and cost-estimate a batch of generation shots against the daily spend ceiling without making external provider calls.',
+			z.object({
+				shots: z
+					.array(
+						z.object({
+							board: z.string().optional(),
+							prompt: z.string().min(1),
+							intent: z.enum(['identity', 'long', 'dialogue', 'cheap', 'quality']).optional(),
+							modelId: z.string().optional(),
+							duration: z.number().positive().max(60).optional(),
+							resolution: z.string().optional(),
+							aspect: z.string().optional(),
+							startImage: z.string().optional(),
+							endImage: z.string().optional(),
+							refs: z.array(z.string()).optional(),
+							audioUrl: z.string().optional(),
+							negative: z.string().optional(),
+							seed: z.number().int().optional()
+						})
+					)
+					.min(1),
+				onlyLive: z.boolean().optional(),
+				defaultIntent: z.enum(['identity', 'long', 'dialogue', 'cheap', 'quality']).optional()
+			}),
+			(input) => options.application.mediaGenerationRoutePlan(input)
+		),
+		defineTool(
+			'media_generation_continuity_assets',
+			'List, save, or delete reusable Cast identity locks and First/Last-Frame continuity pairs in the local clip-generation store.',
+			z.object({
+				kind: z.enum(['cast', 'pair']),
+				action: z.enum(['list', 'save', 'delete']),
+				id: z.string().optional(),
+				name: z.string().optional(),
+				refs: z.array(z.string()).optional(),
+				shot: z.string().optional(),
+				startRef: z.string().optional(),
+				endRef: z.string().optional(),
+				notes: z.string().optional()
+			}),
+			(input) => options.application.mediaGenerationContinuityAssets(input)
+		),
 		...SHOW_COMPILER_OPERATOR_ACTIONS.map((action) => {
 			const name = action.name as ShowCompilerActionName;
 			return defineTool(

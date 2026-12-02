@@ -1,5 +1,6 @@
 packages:
   - '.'
+  - 'packages/*'
 
 # Framework-current exception: the approved plan requires the latest stable
 # Svelte while all other third-party releases remain quarantined for one week.

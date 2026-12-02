@@ -2,6 +2,13 @@ import {
 	createDjMixStillMotionService,
 	type DjMixStillMotionRequest
 } from '../src/lib/server/dj-mix-still-motion.ts';
+import {
+	createClipGenerationStores,
+	getClipGenerationCatalogSummary,
+	planClipGenerationBatch,
+	type Intent,
+	type ShotSpec
+} from '../src/lib/server/clip-generation.ts';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -1491,9 +1498,89 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					showrunner_splitsheet_compute: options.showrunnerIdentity ? 'available' : 'locked',
 					showrunner_one_click_package:
 						options.showrunnerIdentity && options.renderPort ? 'available' : 'locked',
+					media_generation_catalog: 'available',
+					media_generation_route_plan: 'available',
+					media_generation_continuity_assets: 'available',
 					...showCompilerCapabilities
 				}
 			};
+		},
+
+		mediaGenerationCatalog() {
+			return getClipGenerationCatalogSummary();
+		},
+
+		mediaGenerationRoutePlan(input: {
+			shots: ShotSpec[];
+			onlyLive?: boolean;
+			defaultIntent?: Intent;
+		}) {
+			const clipDir = options.artifactRoot
+				? join(options.artifactRoot, 'clip-generation')
+				: undefined;
+			const planned = planClipGenerationBatch(input, { dataDir: clipDir });
+			if (!planned.ok) {
+				throw new MediaStudioMcpError(planned.class, planned.message);
+			}
+			return planned;
+		},
+
+		mediaGenerationContinuityAssets(input: {
+			kind: 'cast' | 'pair';
+			action: 'list' | 'save' | 'delete';
+			id?: string;
+			name?: string;
+			refs?: string[];
+			shot?: string;
+			startRef?: string;
+			endRef?: string;
+			notes?: string;
+		}) {
+			const clipDir = options.artifactRoot
+				? join(options.artifactRoot, 'clip-generation')
+				: undefined;
+			const stores = createClipGenerationStores(clipDir);
+			if (input.kind === 'cast') {
+				if (input.action === 'list') return { kind: 'cast', members: stores.cast.list() };
+				if (input.action === 'save') {
+					if (!input.name?.trim() || !input.refs?.length) {
+						throw new MediaStudioMcpError(
+							'invalid_request',
+							'name and at least one ref are required to save a cast member.'
+						);
+					}
+					return {
+						kind: 'cast',
+						member: stores.cast.save({ name: input.name.trim(), refs: input.refs, notes: input.notes })
+					};
+				}
+				if (!input.id?.trim()) {
+					throw new MediaStudioMcpError('invalid_request', 'id is required to delete a cast member.');
+				}
+				return { kind: 'cast', deleted: stores.cast.delete(input.id.trim()), id: input.id.trim() };
+			}
+			if (input.action === 'list') return { kind: 'pair', pairs: stores.pairs.list() };
+			if (input.action === 'save') {
+				if (!input.shot?.trim() || !input.startRef?.trim() || !input.endRef?.trim()) {
+					throw new MediaStudioMcpError(
+						'invalid_request',
+						'shot, startRef, and endRef are required to save a continuity pair.'
+					);
+				}
+				return {
+					kind: 'pair',
+					pair: stores.pairs.save({
+						shot: input.shot.trim(),
+						startRef: input.startRef.trim(),
+						endRef: input.endRef.trim(),
+						notes: input.notes
+					})
+				};
+			}
+			if (!input.id?.trim()) {
+				throw new MediaStudioMcpError('invalid_request', 'id is required to delete a continuity pair.');
+			}
+			return { kind: 'pair', deleted: stores.pairs.delete(input.id.trim()), id: input.id.trim() };
 		},
 
 		async showCompilerInvoke(name: ShowCompilerActionName, args: unknown): Promise<Record<string, unknown>> {

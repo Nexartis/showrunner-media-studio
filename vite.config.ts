@@ -111,7 +111,12 @@ export default defineConfig(({ command }) => ({
 				command === 'build' && process.env.STUDIO_ADAPTER !== 'node'
 					? 'src/lib/server/platform-bindings.cloudflare.ts'
 					: 'src/lib/server/platform-bindings.local.ts'
-			)
+			),
+			'@nexartis/media-engine': resolve('packages/media-engine/src/index.ts'),
+			'@nexartis/media-generation': resolve('packages/media-generation/src/index.ts'),
+			'@nexartis/media-timeline': resolve('packages/media-timeline/src/index.ts'),
+			'@nexartis/platform-ports': resolve('packages/platform-ports/src/index.ts'),
+			'@nexartis/desktop-shell': resolve('packages/desktop-shell/src/index.ts')
 		}
 	},
 	// Desktop runtime build: bundle every JS dependency into the server output so
