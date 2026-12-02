@@ -257,6 +257,7 @@
 	.embedded {
 		height: 100%;
 		overflow: auto;
+		grid-template-rows: auto auto minmax(0, 1fr);
 	}
 	.curation-head {
 		display: flex;

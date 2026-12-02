@@ -383,7 +383,7 @@ test.describe('AIMVS Media Studio — End-to-End 5-Station & OAEI Workflow', () 
 		// 7. Live cross-actor revision sync (simulating external MCP agent edit)
 		fixture.bumpExternalRevision('MCP Agent Updated Broadcast');
 		await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-		await expect(page.getByRole('status')).toContainText('Synced external update (r3)');
+		await expect(page.locator('.status-banner')).toContainText('Synced external update (r3)');
 		await expect(page.locator('.comp-title-input')).toHaveValue('MCP Agent Updated Broadcast');
 
 		// 8. Non-destructive conflict preservation when dirty

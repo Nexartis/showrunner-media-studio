@@ -431,4 +431,8 @@
 			min-width: 150px;
 		}
 	}
+	.hint a {
+		color: var(--color-accent-interactive);
+		text-decoration: underline;
+	}
 </style>

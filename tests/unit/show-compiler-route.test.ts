@@ -218,7 +218,7 @@ describe('show-compiler SvelteKit engine & route', () => {
 	});
 
 	it('previews plans, runs render dryRun, enforces Range streaming on catalog media, and blocks showrunner-cache static reads', async () => {
-		const { engine, clipPath, outsidePath } = await setupFixture();
+		const { engine, clipPath, bumperPath, outsidePath } = await setupFixture();
 
 		const planStatus = await (await engine.handle(...req('plan'))).json();
 		const digest = planStatus.comps[0].plan.digest;
@@ -252,6 +252,11 @@ describe('show-compiler SvelteKit engine & route', () => {
 
 		const forbiddenMedia = await engine.handle(...req(`media?path=${encodeURIComponent(outsidePath)}`));
 		expect(forbiddenMedia.status).toBe(403);
+
+		// Cataloged media removed from disk returns 404 (offline), not 403
+		await rm(bumperPath);
+		const offlineMedia = await engine.handle(...req(`media?path=${encodeURIComponent(bumperPath)}`));
+		expect(offlineMedia.status).toBe(404);
 
 		const forbiddenCache = await engine.handle(...req('files/showrunner-cache/library-index.json'));
 		expect(forbiddenCache.status).toBe(403);

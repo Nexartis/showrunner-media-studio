@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
+	import './studio-controls.css';
 	import type {
 		CompilationRecord,
 		CompPlanSummary,
@@ -133,7 +134,7 @@
 		>
 			{#if modal.kind === 'create'}
 				<header class="dialog-header">
-					<h3>New Compilation</h3>
+					<h2>New Compilation</h2>
 					<button type="button" class="btn-ghost" onclick={onClose}>Close</button>
 				</header>
 				<form
@@ -163,7 +164,7 @@
 				</form>
 			{:else if modal.kind === 'audit'}
 				<header class="dialog-header">
-					<h3>Programming Audit</h3>
+					<h2>Programming Audit</h2>
 					<button type="button" class="btn-ghost" onclick={onClose}>Close</button>
 				</header>
 				<div class="dialog-body">
@@ -192,7 +193,7 @@
 				</div>
 			{:else if modal.kind === 'render'}
 				<header class="dialog-header">
-					<h3>{modal.purpose === 'review' ? 'Render Review Preview' : 'Render Broadcast Master'}</h3>
+					<h2>{modal.purpose === 'review' ? 'Render Review Preview' : 'Render Broadcast Master'}</h2>
 					<button type="button" class="btn-ghost" onclick={onClose}>Close</button>
 				</header>
 				<div class="dialog-body">
@@ -255,7 +256,7 @@
 				</div>
 			{:else if modal.kind === 'queue'}
 				<header class="dialog-header">
-					<h3>Render Queue ({modal.jobs.length})</h3>
+					<h2>Render Queue ({modal.jobs.length})</h2>
 					<div class="header-actions">
 						<button type="button" class="btn-ghost" onclick={() => void onRefreshQueue()}>Refresh</button>
 						<button type="button" class="btn-ghost" onclick={onClose}>Close</button>
@@ -305,7 +306,7 @@
 				</div>
 			{:else if modal.kind === 'playlist'}
 				<header class="dialog-header">
-					<h3>{modal.handoff ? 'Publish Handoff' : 'Showrunner Track List'} · {modal.data.title}</h3>
+					<h2>{modal.handoff ? 'Publish Handoff' : 'Showrunner Track List'} · {modal.data.title}</h2>
 					<button type="button" class="btn-ghost" onclick={onClose}>Close</button>
 				</header>
 				<div class="dialog-body">
@@ -365,7 +366,7 @@
 				</div>
 			{:else if modal.kind === 'conflict'}
 				<header class="dialog-header">
-					<h3>Save Conflict</h3>
+					<h2>Save Conflict</h2>
 					<button type="button" class="btn-ghost" onclick={onClose}>Close</button>
 				</header>
 				<div class="dialog-body">
@@ -437,7 +438,7 @@
 		padding: 0.9rem 1rem;
 		border-bottom: 1px solid var(--color-border-subtle);
 	}
-	.dialog-header h3 {
+	.dialog-header h2 {
 		margin: 0;
 		font-size: var(--text-md);
 	}
@@ -585,27 +586,5 @@
 		grid-template-columns: 1fr 1fr;
 		gap: 0.75rem;
 		font-size: var(--text-xs);
-	}
-	button,
-	.btn-link {
-		cursor: pointer;
-		border-radius: var(--radius-sm);
-		padding: 0.4rem 0.75rem;
-		font-size: var(--text-xs);
-		font-weight: var(--weight-medium);
-		border: 1px solid var(--color-border-strong);
-		text-decoration: none;
-		display: inline-flex;
-		align-items: center;
-	}
-	.btn-primary {
-		background: var(--color-accent-interactive);
-		color: var(--color-text-on-accent);
-		border-color: var(--color-accent-interactive);
-	}
-	.btn-ghost,
-	.btn-link {
-		background: transparent;
-		color: var(--color-text-secondary);
 	}
 </style>

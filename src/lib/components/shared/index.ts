@@ -5,6 +5,8 @@ export { default as TimelineRulerHeader } from './TimelineRulerHeader.svelte';
 export { default as MonitorFrame } from './MonitorFrame.svelte';
 export { default as InspectorHost } from './InspectorHost.svelte';
 export { default as DeliveryPanel } from './DeliveryPanel.svelte';
+export { default as StationSubnav } from './StationSubnav.svelte';
+export type { StationSubnavTab } from './StationSubnav.svelte';
 
 export {
 	chooseTickStep,

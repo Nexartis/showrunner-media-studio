@@ -35,9 +35,15 @@
 		initialTab?: ShowrunnerTab;
 		onNavigateStation?: (station: string) => void;
 		embedded?: boolean;
+		hideTabs?: boolean;
 	}
 
-	let { initialTab = 'submissions', onNavigateStation, embedded = false }: Props = $props();
+	let {
+		initialTab = 'submissions',
+		onNavigateStation,
+		embedded = false,
+		hideTabs = false
+	}: Props = $props();
 
 	// Toast notification state
 	let toastMessage = $state<string>('');
@@ -512,34 +518,36 @@
 		<ShowrunnerStationHeader />
 	{/if}
 
-	<ShowrunnerKpiStrip
-		contentCount={contentItems.length}
-		{approvedCount}
-		{pendingCount}
-		downloadCount={downloadQueue.length}
-		{activeDownloadsCount}
-		splitResolved={activeCompilationSplit.status === 'resolved'}
-		splitTotalPercentage={activeCompilationSplit.status === 'resolved'
-			? activeCompilationSplit.value.totalPercentage
-			: null}
-		splitBalanced={activeCompilationSplit.status === 'resolved'
-			? activeCompilationSplit.value.isBalanced
-			: false}
-		activeMemberCount={teamMembers.filter((m) => m.status === 'active').length}
-		teamCount={teamMembers.length}
-		onOpenCompilation={openCompilationWorkstation}
-		onAutoDistribute={autoDistributeWorkload}
-		onQueueDownloadAll={queueDownloadAllApproved}
-	/>
+	{#if !hideTabs}
+		<ShowrunnerKpiStrip
+			contentCount={contentItems.length}
+			{approvedCount}
+			{pendingCount}
+			downloadCount={downloadQueue.length}
+			{activeDownloadsCount}
+			splitResolved={activeCompilationSplit.status === 'resolved'}
+			splitTotalPercentage={activeCompilationSplit.status === 'resolved'
+				? activeCompilationSplit.value.totalPercentage
+				: null}
+			splitBalanced={activeCompilationSplit.status === 'resolved'
+				? activeCompilationSplit.value.isBalanced
+				: false}
+			activeMemberCount={teamMembers.filter((m) => m.status === 'active').length}
+			teamCount={teamMembers.length}
+			onOpenCompilation={openCompilationWorkstation}
+			onAutoDistribute={autoDistributeWorkload}
+			onQueueDownloadAll={queueDownloadAllApproved}
+		/>
 
-	<!-- Main Navigation Tabs -->
-	<ShowrunnerTabs
-		{activeTab}
-		onSelect={selectTab}
-		contentCount={contentItems.length}
-		downloadCount={downloadQueue.length}
-		teamCount={teamMembers.length}
-	/>
+		<!-- Main Navigation Tabs -->
+		<ShowrunnerTabs
+			{activeTab}
+			onSelect={selectTab}
+			contentCount={contentItems.length}
+			downloadCount={downloadQueue.length}
+			teamCount={teamMembers.length}
+		/>
+	{/if}
 
 	<!-- Tab Panels -->
 	<section class="tab-viewport" aria-label="Showrunner workspace">

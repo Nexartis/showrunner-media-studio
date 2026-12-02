@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
+	import './studio-controls.css';
 	import type { CatalogItem, CorrectionEntry } from '$lib/show-compiler/client';
 	import { formatDuration } from '$lib/show-compiler/client';
 
@@ -78,7 +79,7 @@
 	<aside class="drawer" aria-label="Media metadata and review drawer">
 		<header class="drawer-header">
 			<div>
-				<h3>{item.title || item.name}</h3>
+				<h2>{item.title || item.name}</h2>
 				<p class="subtitle">{item.kind} · {formatDuration(item.durationSeconds)}</p>
 			</div>
 			<div class="header-actions">
@@ -216,7 +217,7 @@
 		border-bottom: 1px solid var(--color-border-subtle);
 		padding-bottom: 0.75rem;
 	}
-	.drawer-header h3 {
+	.drawer-header h2 {
 		margin: 0;
 		font-size: var(--text-md);
 	}
@@ -293,28 +294,6 @@
 		display: flex;
 		gap: 0.5rem;
 		flex-wrap: wrap;
-	}
-	button {
-		cursor: pointer;
-		border-radius: var(--radius-sm);
-		padding: 0.4rem 0.75rem;
-		font-size: var(--text-xs);
-		font-weight: var(--weight-medium);
-		border: 1px solid var(--color-border-strong);
-	}
-	.btn-primary {
-		background: var(--color-accent-interactive);
-		color: var(--color-text-on-accent);
-		border-color: var(--color-accent-interactive);
-	}
-	.btn-warn {
-		background: var(--color-status-warn-soft);
-		color: var(--color-status-warn);
-		border-color: var(--color-status-warn);
-	}
-	.btn-ghost {
-		background: transparent;
-		color: var(--color-text-secondary);
 	}
 	.meta-grid {
 		display: grid;

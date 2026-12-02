@@ -1,8 +1,9 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import DeliveryPanel from '$lib/components/shared/DeliveryPanel.svelte';
+	import { DeliveryPanel, StationSubnav } from '$lib/components/shared';
 	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
+	import './show-compiler/studio-controls.css';
 	import {
 		formatDuration,
 		showCompilerApi,
@@ -74,37 +75,17 @@
 
 <div class="master-shell" class:embedded>
 	<h1 class="sr-only">Master and Deliver</h1>
-	<header class="master-topbar">
-		<div class="tabs" role="tablist" aria-label="Master and Deliver sections">
-			<button
-				type="button"
-				role="tab"
-				aria-selected={activeTab === 'wheels'}
-				class:active={activeTab === 'wheels'}
-				onclick={() => (activeTab = 'wheels')}
-			>
-				Broadcast Wheels &amp; Delivery
-			</button>
-			<button
-				type="button"
-				role="tab"
-				aria-selected={activeTab === 'final-review'}
-				class:active={activeTab === 'final-review'}
-				onclick={() => (activeTab = 'final-review')}
-			>
-				Final Review &amp; OCME Handoff
-			</button>
-			<button
-				type="button"
-				role="tab"
-				aria-selected={activeTab === 'splitsheets'}
-				class:active={activeTab === 'splitsheets'}
-				onclick={() => (activeTab = 'splitsheets')}
-			>
-				Split Sheets &amp; DID Gate
-			</button>
-		</div>
-		<div class="actions">
+	<StationSubnav
+		label="Master and Deliver sections"
+		tabs={[
+			{ id: 'wheels', label: 'Broadcast Wheels & Delivery' },
+			{ id: 'final-review', label: 'Final Review & OCME Handoff' },
+			{ id: 'splitsheets', label: 'Split Sheets & DID Gate' }
+		]}
+		activeId={activeTab}
+		onSelect={(id) => (activeTab = id as MasterTab)}
+	>
+		{#snippet actions()}
 			<a
 				class="btn-link"
 				href="https://musicvideoshow.ai/showrunner/playlists/builder"
@@ -122,8 +103,8 @@
 				Open Broadcaster Admin
 			</a>
 			<button type="button" class="btn-ghost" onclick={() => void refresh()}>Refresh</button>
-		</div>
-	</header>
+		{/snippet}
+	</StationSubnav>
 
 	{#if statusMessage}
 		<p class="status-banner" role="status">{statusMessage}</p>
@@ -131,7 +112,12 @@
 
 	{#if activeTab === 'splitsheets'}
 		<div class="subview">
-			<ShowrunnerWorkspace initialTab="splitsheets" {onNavigateStation} embedded={true} />
+			<ShowrunnerWorkspace
+				initialTab="splitsheets"
+				{onNavigateStation}
+				embedded={true}
+				hideTabs={true}
+			/>
 		</div>
 	{:else if activeTab === 'final-review'}
 		<section class="panel-grid">
@@ -237,35 +223,6 @@
 		background: var(--color-surface-bg);
 		color: var(--color-text-primary);
 	}
-	.master-topbar {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 0.75rem;
-		padding: 0.6rem 1rem;
-		background: var(--color-surface-card);
-		border-bottom: 1px solid var(--color-border-subtle);
-		flex-wrap: wrap;
-	}
-	.tabs,
-	.actions {
-		display: flex;
-		gap: 0.45rem;
-		align-items: center;
-		flex-wrap: wrap;
-	}
-	.tabs button.active {
-		background: var(--color-accent-interactive-soft);
-		border-color: var(--color-accent-interactive-border);
-		color: var(--color-accent-interactive);
-	}
-	.status-banner {
-		margin: 0;
-		padding: 0.45rem 1rem;
-		font-size: var(--text-xs);
-		background: var(--color-surface-raised);
-		border-bottom: 1px solid var(--color-border-subtle);
-	}
 	.subview {
 		flex: 1;
 		min-height: 0;
@@ -304,26 +261,5 @@
 		background: var(--color-surface-card);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-lg);
-	}
-	button,
-	.btn-link {
-		cursor: pointer;
-		border-radius: var(--radius-sm);
-		padding: 0.35rem 0.7rem;
-		font-size: var(--text-xs);
-		font-weight: var(--weight-medium);
-		border: 1px solid var(--color-border-strong);
-		background: var(--color-surface-raised);
-		color: var(--color-text-secondary);
-		text-decoration: none;
-	}
-	.btn-primary {
-		background: var(--color-accent-interactive);
-		color: var(--color-text-on-accent);
-		border-color: var(--color-accent-interactive);
-	}
-	.btn-ghost,
-	.btn-link {
-		background: transparent;
 	}
 </style>

@@ -126,6 +126,7 @@
 	import { resolve } from '$app/paths';
 	import CurationWorkspace from './CurationWorkspace.svelte';
 	import DjMixWorkspace from './DjMixWorkspace.svelte';
+	import { StationSubnav } from '$lib/components/shared';
 	import FinishingWorkspace from './FinishingWorkspace.svelte';
 	import { createShowFinishingProfile, type FinishingProfile } from '$lib/finishing';
 	import MasterDeliverWorkspace from './MasterDeliverWorkspace.svelte';
@@ -759,44 +760,17 @@
 	<!-- Master Viewport Area -->
 	<main class="master-viewport" aria-label="Active station">
 		{#if currentStation === 'inbox'}
-			<div class="station-subnav" role="tablist" aria-label="Inbox and Sync views">
-				<button
-					type="button"
-					role="tab"
-					aria-selected={inboxSubTab === 'submissions'}
-					class:active={inboxSubTab === 'submissions'}
-					onclick={() => (inboxSubTab = 'submissions')}
-				>
-					Submissions
-				</button>
-				<button
-					type="button"
-					role="tab"
-					aria-selected={inboxSubTab === 'ingest'}
-					class:active={inboxSubTab === 'ingest'}
-					onclick={() => (inboxSubTab = 'ingest')}
-				>
-					Media Ingest
-				</button>
-				<button
-					type="button"
-					role="tab"
-					aria-selected={inboxSubTab === 'review'}
-					class:active={inboxSubTab === 'review'}
-					onclick={() => (inboxSubTab = 'review')}
-				>
-					Review Queue
-				</button>
-				<button
-					type="button"
-					role="tab"
-					aria-selected={inboxSubTab === 'overview'}
-					class:active={inboxSubTab === 'overview'}
-					onclick={() => (inboxSubTab = 'overview')}
-				>
-					Weekly Overview
-				</button>
-			</div>
+			<StationSubnav
+				label="Inbox and Sync views"
+				tabs={[
+					{ id: 'submissions', label: 'Submissions' },
+					{ id: 'ingest', label: 'Media Ingest' },
+					{ id: 'review', label: 'Review Queue' },
+					{ id: 'overview', label: 'Weekly Overview' }
+				]}
+				activeId={inboxSubTab}
+				onSelect={(id) => (inboxSubTab = id as typeof inboxSubTab)}
+			/>
 			<div class="station-subbody">
 				{#if inboxSubTab === 'overview'}
 					<HomeDashboard
@@ -827,28 +801,18 @@
 				{/if}
 			</div>
 		{:else if currentStation === 'branding'}
-			<div class="station-subnav" role="tablist" aria-label="Brand and Label views">
-				<button
-					type="button"
-					role="tab"
-					aria-selected={brandingSubTab === 'review'}
-					class:active={brandingSubTab === 'review'}
-					onclick={() => (brandingSubTab = 'review')}
-				>
-					Branding Review &amp; SIGNAL
-				</button>
-				<button
-					type="button"
-					role="tab"
-					aria-selected={brandingSubTab === 'designer'}
-					class:active={brandingSubTab === 'designer'}
-					onclick={() => (brandingSubTab = 'designer')}
-				>
-					Overlay &amp; Template Designer
-				</button>
-			</div>
+			<StationSubnav
+				label="Brand and Label views"
+				tabs={[
+					{ id: 'review', label: 'Branding Review & SIGNAL' },
+					{ id: 'designer', label: 'Overlay & Template Designer' }
+				]}
+				activeId={brandingSubTab}
+				onSelect={(id) => (brandingSubTab = id as typeof brandingSubTab)}
+			/>
 			<div class="station-subbody">
 				{#if brandingSubTab === 'designer'}
+					<h1 class="sr-only">Overlay and Template Designer</h1>
 					<FinishingWorkspace
 						profile={designerProfile}
 						durationSeconds={180}
@@ -863,32 +827,22 @@
 				{/if}
 			</div>
 		{:else if currentStation === 'library'}
-			<div class="station-subnav" role="tablist" aria-label="Library and Curation views">
-				<button
-					type="button"
-					role="tab"
-					aria-selected={librarySubTab === 'curation'}
-					class:active={librarySubTab === 'curation'}
-					onclick={() => (librarySubTab = 'curation')}
-				>
-					Local Curation
-				</button>
-				<button
-					type="button"
-					role="tab"
-					aria-selected={librarySubTab === 'branded'}
-					class:active={librarySubTab === 'branded'}
-					onclick={() => (librarySubTab = 'branded')}
-				>
-					Showrunner Branded Library
-				</button>
-			</div>
+			<StationSubnav
+				label="Library and Curation views"
+				tabs={[
+					{ id: 'curation', label: 'Local Curation' },
+					{ id: 'branded', label: 'Showrunner Branded Library' }
+				]}
+				activeId={librarySubTab}
+				onSelect={(id) => (librarySubTab = id as typeof librarySubTab)}
+			/>
 			<div class="station-subbody">
 				{#if librarySubTab === 'branded'}
 					<ShowrunnerWorkspace
 						initialTab="branded"
 						onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
 						embedded={true}
+						hideTabs={true}
 					/>
 				{:else}
 					<CurationWorkspace embedded={true} />
@@ -959,29 +913,6 @@
 		color: var(--color-status-warn);
 		background: var(--color-status-warn-soft);
 		font-size: var(--text-sm);
-	}
-	.station-subnav {
-		display: flex;
-		gap: 0.45rem;
-		padding: 0.5rem 1rem;
-		background: var(--color-surface-card);
-		border-bottom: 1px solid var(--color-border-subtle);
-		flex-wrap: wrap;
-	}
-	.station-subnav button {
-		cursor: pointer;
-		padding: 0.35rem 0.7rem;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--color-border-strong);
-		background: transparent;
-		color: var(--color-text-secondary);
-		font-size: var(--text-xs);
-		font-weight: var(--weight-medium);
-	}
-	.station-subnav button.active {
-		background: var(--color-accent-interactive-soft);
-		border-color: var(--color-accent-interactive-border);
-		color: var(--color-accent-interactive);
 	}
 	.station-subbody {
 		flex: 1;

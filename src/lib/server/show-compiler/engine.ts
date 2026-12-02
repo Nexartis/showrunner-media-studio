@@ -338,6 +338,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 	let catalogCache = {
 		signature: '',
+		declaredPaths: new Set<string>(),
 		paths: new Map<string, string>(),
 		previews: new Map<string, { path: string; bytes: number; mtimeMs: number; ctimeMs: number }>(),
 		shaByPath: new Map<string, string>()
@@ -347,50 +348,59 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		const info = statSync(CATALOG_FILE);
 		if (fileSignature(info) !== catalogCache.signature) {
 			const catalog = JSON.parse(readFileSync(CATALOG_FILE, 'utf8'));
+			const declaredPaths = new Set<string>();
 			const paths = new Map<string, string>();
 			const previews = new Map<string, { path: string; bytes: number; mtimeMs: number; ctimeMs: number }>();
 			const shaByPath = new Map<string, string>();
 			for (const item of Array.isArray(catalog.items) ? catalog.items : []) {
 				const path = typeof item.path === 'string' ? item.path : item.id;
 				if (typeof path !== 'string' || !path) continue;
+				const resolvedPath = resolve(path);
+				declaredPaths.add(resolvedPath);
 				if (typeof item.sha256 === 'string') shaByPath.set(item.id, item.sha256);
 				try {
-					paths.set(resolve(path), realpathSync(path));
+					paths.set(resolvedPath, realpathSync(path));
 				} catch {
-					// unreadable catalog entries cannot be streamed anyway
+					// offline catalog entries are still recognized as declared so /media returns 404 instead of 403
 				}
 				const preview = item.browserPreview;
 				const previewPath = preview ? showrunnerBrowserPreviewPath(OUT, item.cloudKey, item.sha256) : null;
 				if (previewPath && preview.path === previewPath) previews.set(previewPath, preview);
 			}
-			catalogCache = { signature: fileSignature(info), paths, previews, shaByPath };
+			catalogCache = { signature: fileSignature(info), declaredPaths, paths, previews, shaByPath };
 		}
 		return catalogCache;
 	}
 
-	function isCatalogMedia(requested: string): boolean {
+	function resolveCatalogMediaState(requested: string): 'admitted' | 'offline' | 'forbidden' {
 		let catalog;
 		try {
 			catalog = catalogPaths();
 		} catch {
-			return false;
+			return 'forbidden';
 		}
 		const path = resolve(requested);
 		const preview = catalog.previews.get(path);
-		try {
-			if (preview) {
+		if (preview) {
+			try {
 				const info = lstatSync(path);
-				return (
-					info.isFile() &&
+				return info.isFile() &&
 					info.size === preview.bytes &&
 					info.mtimeMs === preview.mtimeMs &&
 					info.ctimeMs === preview.ctimeMs
-				);
+					? 'admitted'
+					: 'offline';
+			} catch {
+				return 'offline';
 			}
+		}
+		if (!catalog.declaredPaths.has(path)) return 'forbidden';
+		if (!existsSync(path)) return 'offline';
+		try {
 			const admitted = catalog.paths.get(path);
-			return Boolean(admitted && admitted === realpathSync(requested));
+			return admitted && admitted === realpathSync(requested) ? 'admitted' : 'forbidden';
 		} catch {
-			return false;
+			return 'offline';
 		}
 	}
 
@@ -1690,8 +1700,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				}
 				const requested = url.searchParams.get('path');
 				if (!requested) return new Response('path or comp is required', { status: 400 });
-				if (!isCatalogMedia(requested)) return new Response('path is not in the catalog', { status: 403 });
-				if (!realFile(requested)) return new Response('not found', { status: 404 });
+				const mediaState = resolveCatalogMediaState(requested);
+				if (mediaState === 'forbidden') return new Response('path is not in the catalog', { status: 403 });
+				if (mediaState === 'offline' || !realFile(requested)) {
+					return new Response('source media offline', { status: 404 });
+				}
 				return serveFileResponse(request, requested);
 			}
 

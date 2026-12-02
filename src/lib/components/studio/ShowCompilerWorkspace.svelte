@@ -2,11 +2,14 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+	import { StationSubnav } from '$lib/components/shared';
+	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import AgentStudioCoPilot from './AgentStudioCoPilot.svelte';
 	import CompilationWorkspace from './CompilationWorkspace.svelte';
 	import StudioWorkspace from './StudioWorkspace.svelte';
 	import MetadataCorrectionsDrawer from './show-compiler/MetadataCorrectionsDrawer.svelte';
 	import ShowCompilerModals, { type ActiveCompilerModal } from './show-compiler/ShowCompilerModals.svelte';
+	import './show-compiler/studio-controls.css';
 	import {
 		formatDuration,
 		formatTimecode,
@@ -78,6 +81,7 @@
 	let playerMuted = $state(true);
 	let videoEl = $state<HTMLVideoElement | null>(null);
 	let auditionItem = $state<CatalogItem | null>(null);
+	let videoError = $state('');
 
 	// Catalog & Showrunner library state
 	let librarySource = $state<LibrarySource>('local');
@@ -174,6 +178,11 @@
 		if (!cue) return 'No cues in order';
 		const item = catalogById.get(cue.id);
 		return `${playerIndex + 1}/${activeItems.length} · ${item?.title || item?.name || cue.id}`;
+	});
+
+	$effect(() => {
+		void activePlayerUrl;
+		videoError = '';
 	});
 
 	$effect(() => {
@@ -849,39 +858,18 @@
 
 <div class="compiler-shell" class:embedded>
 	<h1 class="sr-only">Show Compiler</h1>
-	<header class="compiler-topbar">
-		<div class="view-pills" role="tablist" aria-label="Show Compiler modes">
-			<button
-				type="button"
-				role="tab"
-				aria-selected={subView === 'order'}
-				class:active={subView === 'order'}
-				onclick={() => (subView = 'order')}
-			>
-				Running Order
-			</button>
-			<button
-				type="button"
-				role="tab"
-				aria-selected={subView === 'nle'}
-				class:active={subView === 'nle'}
-				onclick={() => (subView = 'nle')}
-			>
-				Multi-Track NLE
-			</button>
-			<button
-				type="button"
-				role="tab"
-				aria-selected={subView === 'bumper'}
-				class:active={subView === 'bumper'}
-				onclick={() => (subView = 'bumper')}
-			>
-				AI Bumper &amp; Fill-In
-			</button>
-		</div>
-
-		{#if subView === 'order' && !loadError}
-			<div class="compiler-controls">
+	<StationSubnav
+		label="Show Compiler modes"
+		tabs={[
+			{ id: 'order', label: 'Running Order' },
+			{ id: 'nle', label: 'Multi-Track NLE' },
+			{ id: 'bumper', label: 'AI Bumper & Fill-In' }
+		]}
+		activeId={subView}
+		onSelect={(id) => (subView = id as SubView)}
+	>
+		{#snippet actions()}
+			{#if subView === 'order' && !loadError}
 				<select
 					aria-label="Select compilation"
 					value={activeComp?.id ?? ''}
@@ -935,9 +923,9 @@
 						Save now ({dirtyIds.size})
 					</button>
 				{/if}
-			</div>
-		{/if}
-	</header>
+			{/if}
+		{/snippet}
+	</StationSubnav>
 
 	{#if statusBar}
 		<div class="status-banner" role="status">{statusBar}</div>
@@ -1093,7 +1081,13 @@
 							playsinline
 							preload="metadata"
 							onended={handleVideoEnded}
+							onerror={() =>
+								(videoError =
+									'Source media file is offline on disk. Connect the source archive drive or download from Showrunner.')}
 						></video>
+						{#if videoError}
+							<p class="video-offline-note" role="status">{videoError}</p>
+						{/if}
 					{:else}
 						<div class="video-empty">Add cues to preview playback.</div>
 					{/if}
@@ -1255,7 +1249,7 @@
 											onclick={() => moveCue(index, -1)}
 											aria-label="Move cue up"
 										>
-											↑
+											<StudioIcon name="arrow-up" size={14} />
 										</button>
 										<button
 											type="button"
@@ -1264,7 +1258,7 @@
 											onclick={() => moveCue(index, 1)}
 											aria-label="Move cue down"
 										>
-											↓
+											<StudioIcon name="arrow-down" size={14} />
 										</button>
 										<button
 											type="button"
@@ -1272,7 +1266,7 @@
 											onclick={() => (drawerItemId = cue.id)}
 											aria-label="Inspect metadata"
 										>
-											ⓘ
+											<StudioIcon name="info" size={14} />
 										</button>
 										<button
 											type="button"
@@ -1280,7 +1274,7 @@
 											onclick={() => removeCue(index)}
 											aria-label="Remove cue"
 										>
-											✕
+											<StudioIcon name="close" size={14} />
 										</button>
 									</div>
 								</li>
@@ -1483,7 +1477,7 @@
 									</div>
 									<div class="cat-actions">
 										<button type="button" class="btn-mini" onclick={() => (auditionItem = item)} aria-label="Audition">
-											▶
+											<StudioIcon name="play" size={14} />
 										</button>
 										<button
 											type="button"
@@ -1491,13 +1485,13 @@
 											onclick={() => toggleCrate(item.id)}
 											aria-label="Toggle working crate"
 										>
-											{activeCrateIds.includes(item.id) ? '★' : '☆'}
+											<StudioIcon name={activeCrateIds.includes(item.id) ? 'star-filled' : 'star'} size={14} />
 										</button>
 										<button type="button" class="btn-mini" onclick={() => (drawerItemId = item.id)} aria-label="Metadata">
-											ⓘ
+											<StudioIcon name="info" size={14} />
 										</button>
 										<button type="button" class="btn-mini" onclick={() => addCueToActive(item)} aria-label="Add to order">
-											+
+											<StudioIcon name="plus" size={14} />
 										</button>
 									</div>
 								</li>
@@ -1528,7 +1522,7 @@
 												onclick={() => void downloadAndOptionalAction(entry, 'audition')}
 												aria-label="Download and audition"
 											>
-												{entry.cachedLocally ? '▶' : '⇩'}
+												<StudioIcon name={entry.cachedLocally ? 'play' : 'download'} size={14} />
 											</button>
 											<button
 												type="button"
@@ -1536,7 +1530,7 @@
 												onclick={() => void downloadAndOptionalAction(entry, 'add')}
 												aria-label="Download and add to compilation"
 											>
-												+
+												<StudioIcon name="plus" size={14} />
 											</button>
 										</div>
 									</li>
@@ -1630,40 +1624,35 @@
 		background: var(--color-surface-bg);
 		color: var(--color-text-primary);
 	}
-	.compiler-topbar {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 0.75rem;
-		padding: 0.6rem 1rem;
-		border-bottom: 1px solid var(--color-border-subtle);
-		background: var(--color-surface-card);
-		flex-wrap: wrap;
-	}
-	.view-pills,
-	.compiler-controls,
 	.source-tabs,
 	.transport,
 	.comp-actions,
-	.cue-buttons,
-	.cat-actions {
+	.cue-buttons {
 		display: flex;
 		align-items: center;
 		gap: 0.4rem;
 		flex-wrap: wrap;
 	}
-	.view-pills button.active,
+	.cat-actions {
+		display: flex;
+		align-items: center;
+		gap: 0.3rem;
+		flex-wrap: nowrap;
+		flex-shrink: 0;
+	}
 	.source-tabs button.active {
 		background: var(--color-accent-interactive-soft);
 		border-color: var(--color-accent-interactive-border);
 		color: var(--color-accent-interactive);
 	}
-	.status-banner {
-		padding: 0.4rem 1rem;
+	.video-offline-note {
+		margin: 0;
+		padding: 0.45rem 0.65rem;
 		font-size: var(--text-xs);
-		background: var(--color-surface-raised);
-		border-bottom: 1px solid var(--color-border-subtle);
-		color: var(--color-text-secondary);
+		color: var(--color-status-warn);
+		background: var(--color-status-warn-soft);
+		border: 1px solid var(--color-status-warn-border);
+		border-radius: var(--radius-sm);
 	}
 	.subview-body {
 		flex: 1;
@@ -1946,6 +1935,7 @@
 	}
 	.cat-info {
 		min-width: 0;
+		flex: 1;
 		display: flex;
 		flex-direction: column;
 	}
@@ -1975,35 +1965,14 @@
 		padding: 0.35rem 0.5rem;
 		font-size: var(--text-xs);
 	}
-	button {
+	.source-tabs button {
 		cursor: pointer;
 		border-radius: var(--radius-sm);
-		padding: 0.35rem 0.65rem;
+		padding: 0.32rem 0.62rem;
 		font-size: var(--text-xs);
 		font-weight: var(--weight-medium);
 		border: 1px solid var(--color-border-strong);
 		background: var(--color-surface-raised);
 		color: var(--color-text-secondary);
-	}
-	button:disabled {
-		opacity: 0.45;
-		cursor: not-allowed;
-	}
-	.btn-primary {
-		background: var(--color-accent-interactive);
-		color: var(--color-text-on-accent);
-		border-color: var(--color-accent-interactive);
-	}
-	.btn-warn {
-		background: var(--color-status-warn-soft);
-		color: var(--color-status-warn);
-		border-color: var(--color-status-warn);
-	}
-	.btn-ghost {
-		background: transparent;
-	}
-	.btn-mini {
-		padding: 0.2rem 0.45rem;
-		font-size: var(--text-2xs);
 	}
 </style>
