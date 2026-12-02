@@ -90,3 +90,35 @@ Built after App 1 is complete and shipped, consuming `@nexartis/media-*` from `N
 1. **Phase 0 — This Weekend's Broadcast (Immediate):** Repair `musicvideoshow-media-studio` git desync, verify live Showrunner/SIGNAL/storage readiness, execute this week's download → brand/label → compile/audit/master → Showrunner/HLS/broadcaster run, and log operational friction as Phase 1 acceptance criteria.
 2. **Phase 1 — Shared Core + App 1 Complete (`AIMVS Media Studio`):** Extract the 5 workspace packages, retire duplicate renderers, consolidate `:5176` + `:8089` + CLIs into the 5 stations and 1 MCP, land Showrunner delivery IN/OUT + HLS package attestation, and ship signed `AIMVS Media Studio.app`. Exit gate: one complete weekly broadcast run end-to-end inside the desktop app.
 3. **Phase 2 — Shared Core Extraction + App 2 (`DJ Set & Video Production Studio`):** Extract `packages/*` to `Nexartis/nexartis-media-core`, reconcile Solunaria code/data drift, migrate `DjMixWorkspace` onto `@nexartis/media-timeline` + `@nexartis/media-generation` with the supervised Python MIR/Ardour sidecar, and ship `DJ Set & Video Studio.app`.
+
+---
+
+## 6. Verified App 1 Consolidation and Parity Checklist
+
+Audited line-by-line against `HEAD 4957b40e` prior to Stage C consolidation so zero live UI/UX, API, or MCP capability is lost when retiring standalone servers.
+
+### 6.1 12-Station to 5-Station Shell Mapping
+
+| Target Station | Hotkey | Absorbs / Mounts | Retires / Replaces |
+| :--- | :---: | :--- | :--- |
+| **`inbox`** (Inbox & Showrunner Sync) | `Alt+1` | `HomeDashboard` real KPI probes, `ShowrunnerWorkspace` (`submissions`, `ingest`), upgraded `ReviewQueue` (non-fixture revisions) | `HomeDashboard` standalone station, `src/lib/showrunner/store.ts` (`INITIAL_*` fixtures), preview-only `showrunner-downloads-panel.svelte` & `showrunner-team-panel.svelte` |
+| **`branding`** (Brand & Label) | `Alt+2` | `BrandingReview` (SIGNAL validate, inline edit, batch rebrand) + `FinishingWorkspace` (Overlay/Template Designer tab) | — |
+| **`library`** (Library & Curation) | `Alt+3` | `CurationWorkspace` + `showrunner-branded-library` + `:8089` 4-mode catalog/crate/metadata/corrections drawer | — |
+| **`compiler`** (Show Compiler & Multi-Track Editor) | `Alt+4` | `CompilationWorkspace` (using shared `TimelineSurface`, `MonitorFrame`, `InspectorHost`) + `:8089` running-order/Programming Audit/Render Queue + embedded AI Fill-In / Bumper Studio drawer (`StudioWorkspace` + `dj-sets-fill.ts`) + `AgentStudioCoPilot` | Standalone `:8089` HTML/Node server (`scripts/dj-sets-editor-server.mjs`, `dj-sets-editor.html`, `dj-sets-player.html`, `dj-sets-ui.{js,css}`), `?demo=1` fixtures |
+| **`master`** (Master, Deliver & Broadcast) | `Alt+5` | Unified `FinalReviewModal` + `/final-review` + `showrunner-splitsheets-panel` using shared `DeliveryPanel` + AIMVS-native `/api/local/delivery/{deliver,submit}` + `:8089` Track List / Publish Handoff & Versioned Delivery Package | Standalone `FinalReviewModal` and `/final-review` page (converted to 307 redirect to `/?station=master`) |
+| **Settings** (Gear / Utility) | `Alt+9` | `ProviderSettingsPanel` (remove hardcoded `"Back to DJ Mix"` link), `ShowrunnerSettings` OCME Registry & Split controls + live desktop runtime diagnostics | Disabled placeholder sections (`macOS Desktop Hooks`, `Render Defaults`, `Audio DSP Defaults`) |
+
+- **Legacy URL / Protocol Aliases:** `home`/`command`/`intake`/`downloads`/`review` → `inbox`; `curation` → `library`; `compilation`/`studio` → `compiler`; `final-review`/`splitsheets` → `master`; `dj-mix`/`publishing` remain URL-addressable in Phase 2 quarantine.
+
+### 6.2 `:8089` Feature Parity Requirements (Zero Regression)
+
+- **16 HTTP Endpoints Absorbed into SvelteKit (`/api/local/show-compiler/*`):** `/api/catalog`, `/api/manifest`, `/api/state` (`GET` + `PUT` full replace & optimistic `updates` merge), `/api/compilations` (`POST`), `/api/plan` (`GET`/`POST` with `rotateBumpers`), `/api/programming-audit`, `/api/operator-actions`, `/api/corrections` (`GET`/`PUT` with server SHA-256 stamp & 409 conflict), `/api/showrunner-library` (4 modes: Local, Published, Private with cookie-rotation persistence via `dj-sets-showrunner-session.mts`, Cached), `/api/showrunner-library/download` (`POST`/`GET` serial queue + SHA-256/ETag verification + automatic HEVC→H.264 browser preview transcode), `/api/showrunner-playlist` (JSON + Excel-safe CSV + `handoff=1`), `/api/delivery-package` (`POST` immutable `delivery-versions/<compId>/<sha256>/`), `/api/render` (`POST` broadcast & review modes + `dryRun`), `/api/render-queue` (`GET`/`DELETE` soft archive), `/api/render-job` (`GET` `ps`-verified detached runner status), and Range-capable allowlisted `/media` streaming.
+- **18 MCP Tools Unified into `mcp/server.ts`:** All 18 `dj_sets_*` tools (including `dj_sets_create_compilation`) with revision/digest fencing and `confirm: true` gates before retiring `scripts/dj-sets-mcp.mjs`.
+- **Operator UX Parity:** Inline Popover Picker (5 cue kinds: Music video, Interlude bumper, Opening, Premiere ident, Show sign-off), drag-swap/cross-comp move/catalog drop, Working Crate (`localStorage`), 700ms debounced autosave + `sessionStorage` reload recovery + side-by-side Conflict Modal, inline & slide-over Metadata/Review drawer, Programming Audit blockers vs non-blocking repeat warnings, two-pass `-23 LUFS` / `-14 LUFS` mastering with explicit BT.709 H.264 metadata, and dual/pop-out player (`Current order`, `Review render`, `Last render`).
+
+### 6.3 Desktop Standalone Fix, App 2 Quarantine & Gate Guards
+
+- **Single Desktop App Packaging (`scripts/install-desktop.sh`):** Mirror `desktop/package/build-dmg.sh` by running `node scripts/desktop-runtime.mjs --verify` (`STUDIO_ADAPTER=node`) and copying `StudioRuntime` + `node` into `<App>.app/Contents/Resources/StudioRuntime` so launching `/Applications/Showrunner-MediaStudio.app` directly never hits `bundled_runtime_absent`. Ensure `desktop/src/runtime.ts` passes `MEDIA_STUDIO_TENANT_REF` and FFmpeg paths cleanly.
+- **Render Core Safety Guard:** `desktop/src/render-bridge.ts` is retired. `mcp/native-compilation-render.ts` remains live (called by `/api/compilation/render`, `/api/compilation/finalize`, 3 MCP tools, 3 scripts, 7 test suites) and must NOT be deleted until a unified renderer replaces all callers behind `MediaCompilationRenderPort`.
+- **App 2 Quarantine (Phase 2):** Keep `DjMixWorkspace.svelte`, `PublishingWorkspace.svelte`, `/dj-mix-motion`, all 18 `/api/local/dj-mix/*` routes, and all 29 `media_dj_mix_*` + 5 `media_publishing_*` + 2 `media_library_*` MCP tools untouched and passing until Phase 2 extraction. Decouple Station 5 delivery into AIMVS-native `/api/local/delivery/{deliver,submit}` without modifying `/api/local/dj-mix/{deliver,submit}`.
+- **PR #44 Deletion Dispositions Gate:** Full Stage C retirement of preview stubs and standalone `:8089` files removes ~19 source files (~13,000 LOC), crossing the Large Deletion threshold (`>20 files` or `>1,000 lines`). PR #44 must carry a complete `## Deletion Dispositions` section and operator approval prior to push/merge.
