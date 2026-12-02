@@ -89,6 +89,40 @@ for (const fonts of ['static/fonts']) {
 	if (existsSync(src)) cpSync(src, join(OUT, fonts), { recursive: true });
 }
 
+// Bundle self-contained show-compiler render/master workers so the desktop app
+// can execute detached FFmpeg renders without `tsx` or a repo checkout.
+const WORKERS = join(OUT, 'workers');
+mkdirSync(WORKERS, { recursive: true });
+const WORKER_ENTRIES = [
+	['scripts/dj-sets-render-state.mts', 'show-compiler-render.mjs'],
+	['scripts/dj-sets-master.mts', 'show-compiler-master.mjs']
+];
+for (const [entryRel, outName] of WORKER_ENTRIES) {
+	const outFile = join(WORKERS, outName);
+	const bundled = spawnSync(
+		'pnpm',
+		[
+			'exec',
+			'esbuild',
+			join(REPO, entryRel),
+			'--bundle',
+			'--platform=node',
+			'--format=esm',
+			'--target=node22',
+			'--external:sharp',
+			'--external:better-sqlite3',
+			`--outfile=${outFile}`
+		],
+		{ cwd: REPO, stdio: 'inherit' }
+	);
+	if (bundled.status !== 0 || !existsSync(outFile)) {
+		fail(
+			'desktop_runtime_worker_bundle_failed',
+			`failed to bundle ${entryRel} into ${outFile}`
+		);
+	}
+}
+
 // Flat node_modules for the native addons. pnpm's store is symlinked, so every
 // copy dereferences (a symlink inside the bundle would dangle on a target Mac),
 // and each package's own resolvable dependencies come with it — a native addon

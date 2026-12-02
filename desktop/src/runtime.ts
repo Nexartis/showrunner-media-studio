@@ -78,6 +78,21 @@ export async function startBundledStudio(
 	} catch {
 		return null;
 	}
+	const basePath = Deno.env.get("PATH") ?? "/usr/bin:/bin:/usr/sbin:/sbin";
+	const runtimePath = ["/opt/homebrew/bin", "/usr/local/bin", ...basePath.split(":")]
+		.filter((part, index, all) => part && all.indexOf(part) === index)
+		.join(":");
+	const optionalEnv: Record<string, string> = {};
+	for (const key of [
+		"SHOWRUNNER_STORAGE_STATE",
+		"SHOWRUNNER_COOKIE_HEADER",
+		"MEDIA_STUDIO_SOURCE_ROOTS_JSON",
+		"DJ_SETS_OUT",
+		"MEDIA_STUDIO_REPO_ROOT"
+	]) {
+		const value = Deno.env.get(key);
+		if (value) optionalEnv[key] = value;
+	}
 	let child: Deno.ChildProcess;
 	try {
 		child = new Deno.Command(plan.nodePath, {
@@ -85,7 +100,7 @@ export async function startBundledStudio(
 			cwd: plan.dataDir,
 			env: {
 				HOME: Deno.env.get("HOME") ?? plan.dataDir,
-				PATH: Deno.env.get("PATH") ?? "/usr/bin:/bin:/usr/sbin:/sbin",
+				PATH: runtimePath,
 				PORT: String(plan.port),
 				HOST: "127.0.0.1",
 				ORIGIN: origin,
@@ -94,11 +109,15 @@ export async function startBundledStudio(
 				ENVIRONMENT: "local",
 				MEDIA_STUDIO_RUNTIME: "local",
 				MEDIA_STUDIO_DESKTOP_RUNTIME: "1",
+				MEDIA_STUDIO_TENANT_REF: Deno.env.get("MEDIA_STUDIO_TENANT_REF") ?? "local-musicvideoshow",
+				MEDIA_STUDIO_RUNTIME_ROOT: plan.runtimeRoot,
+				SHOWRUNNER_BASE_URL: Deno.env.get("SHOWRUNNER_BASE_URL") ?? "https://musicvideoshow.ai",
 				MEDIA_STUDIO_DB_PATH: join(plan.dataDir, "control-plane.db"),
 				MEDIA_STUDIO_ARTIFACT_ROOT: join(plan.dataDir, "artifacts"),
 				MEDIA_STUDIO_FONT_DIR: join(plan.runtimeRoot, "static", "fonts"),
 				MEDIA_STUDIO_FFMPEG_PATH: Deno.env.get("MEDIA_STUDIO_FFMPEG_PATH") ?? "/opt/homebrew/bin/ffmpeg",
-				MEDIA_STUDIO_FFPROBE_PATH: Deno.env.get("MEDIA_STUDIO_FFPROBE_PATH") ?? "/opt/homebrew/bin/ffprobe"
+				MEDIA_STUDIO_FFPROBE_PATH: Deno.env.get("MEDIA_STUDIO_FFPROBE_PATH") ?? "/opt/homebrew/bin/ffprobe",
+				...optionalEnv
 			},
 			stdout: "inherit",
 			stderr: "inherit"
