@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { auditProgramming, compileProgram, type Program, type ProgramPlan, type ProgrammingInputs } from './dj-sets-program.mts';
+import { auditProgramming, compileProgram, isProgrammingBlocker, type Program, type ProgramPlan, type ProgrammingInputs } from './dj-sets-program.mts';
 import { prepareProgrammingInputs } from './dj-sets-data-cache.mjs';
 import { loadStationEvidence } from './dj-sets-station-evidence.mjs';
 
@@ -62,7 +62,7 @@ export async function readSavedProduction(out: string) {
 			if (expectedDigest && expectedDigest !== plan.digest) {
 				throw new Error('render_plan_changed: the selected compilation changed after it was queued.');
 			}
-			const issues = audit.issues.filter(({ compIds }) => compIds.includes(compId));
+			const issues = audit.issues.filter((issue) => issue.compIds.includes(compId) && isProgrammingBlocker(issue));
 			if (!review && issues.length) {
 				throw new Error(`programming_audit_failed: ${compId}: ${issues.map(({ code, message }) => message || code).join('; ')}`);
 			}

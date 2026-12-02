@@ -11,7 +11,7 @@ import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { tsImport } from 'tsx/esm/api';
 
-const { auditProgramming, compileProgram } = await tsImport('./dj-sets-program.mts', import.meta.url);
+const { auditProgramming, compileProgram, isProgrammingBlocker } = await tsImport('./dj-sets-program.mts', import.meta.url);
 const { createShowrunnerLibrary, ShowrunnerLibraryError, showrunnerBrowserPreviewPath } =
 	await tsImport('./dj-sets-showrunner-library.mts', import.meta.url);
 import { createReadStream, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
@@ -419,7 +419,6 @@ function normalizeComp(comp, catalog, { preview = false } = {}) {
 		throw new Error('invalid_playlist_item');
 	}
 	const clipIds = items.filter(({ kind }) => kind === 'clip').map(({ id }) => id);
-	if (new Set(clipIds).size !== clipIds.length) throw new Error('duplicate_program_video');
 	const bookends = comp.bookends;
 	const validStationCue = (id) => id === null || (typeof id === 'string' && lookup.get(id) === 'bumper');
 	if (bookends !== undefined && (!bookends || typeof bookends !== 'object' || Array.isArray(bookends) ||
@@ -544,7 +543,8 @@ async function auditStateProgramming(state, inputs, plans = null) {
 	return { ...audit, ok: audit.ok && !planRefusals.length, revision: state.revision, planRefusals };
 }
 
-const blockersFor = (audit, comps) => audit.issues.filter(({ compIds }) => compIds.some((id) => comps.includes(id)));
+const findingsFor = (audit, comps) => audit.issues.filter(({ compIds }) => compIds.some((id) => comps.includes(id)));
+const blockersFor = (audit, comps) => findingsFor(audit, comps).filter(isProgrammingBlocker);
 
 function sourceProblems(plan, catalog) {
 	if (!plan) return [];
@@ -685,8 +685,6 @@ function saveState(body) {
 			if (comps.length !== previousIds.size || comps.some(({ id }) => !previousIds.delete(id))) {
 				throw new Error('invalid_comp_set');
 			}
-			const clips = comps.flatMap(({ clipIds }) => clipIds);
-			if (new Set(clips).size !== clips.length) throw new Error('duplicate_program_video');
 		} catch (error) {
 			return { status: 400, body: { ok: false, error: error.message } };
 		}
@@ -931,11 +929,11 @@ async function main() {
 					const replacing = state.comps.some(({ id }) => id === comp.id);
 					const comps = replacing ? state.comps.map((saved) => saved.id === comp.id ? comp : saved) : [...state.comps, comp];
 					const audit = await auditStateProgramming({ ...state, comps }, inputs, new Map([[comp.id, preview]]));
-					const issues = blockersFor(audit, [comp.id]);
+					const issues = findingsFor(audit, [comp.id]);
 					return json(res, 200, {
 						...preview, revision: state.revision,
 						technicalIssues: sourceProblems(preview.plan, inputs.catalog),
-						programming: { ok: !preview.refusal && issues.length === 0, issues },
+						programming: { ok: !preview.refusal && !issues.some(isProgrammingBlocker), issues },
 						deliveryReadiness: assessDeliveryPackage(preview.plan, inputs.catalog, corrected.entries)
 					});
 				}

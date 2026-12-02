@@ -11,7 +11,7 @@ function pick(source, keyPath) {
 	return cursor === null || cursor === '' ? undefined : cursor;
 }
 function readTags(value) {
-	if (Array.isArray(value)) return value.map(String).filter(Boolean);
+	if (Array.isArray(value)) return value.filter((tag) => typeof tag === 'string').map((tag) => tag.trim()).filter(Boolean);
 	if (typeof value === 'string')
 		return value
 			.split(',')
@@ -81,7 +81,9 @@ function readMeta(item) {
 			branding.labelName ??
 			pick(item, 'brandingLabel'),
 		genre: pick(item, 'genre') ?? pick(showrunner, 'genre'),
-		tags: readTags(pick(item, 'tags') ?? showrunner.tags),
+		description: pick(item, 'description') ?? pick(showrunner, 'description') ?? pick(item, 'analysis.summary'),
+		tags: [...new Set([item.tags, showrunner.tags, pick(item, 'analysis.tags'), pick(item, 'analysis.audio.tags'),
+			pick(item, 'analysis.visual.tags'), pick(item, 'metadata.tags')].flatMap(readTags))],
 		creatorDid:
 			pick(item, 'creatorDid') ?? pick(did, 'creatorDid') ?? pick(showrunner, 'creatorDid'),
 		contentDid: pick(item, 'contentDid') ?? pick(did, 'contentDid'),
@@ -114,14 +116,26 @@ function safetyTone(value) {
 	return 'warn';
 }
 
+const normalizeSearch = (value) => String(value ?? '').normalize('NFKD').toLowerCase()
+	.replace(/\p{M}/gu, '').replace(/[_-]+/gu, ' ');
+function catalogTags(meta) {
+	const values = [...meta.tags, meta.genre?.replace(/_/gu, ' '),
+		meta.height ? meta.height + 'p' : null, meta.videoCodec?.toUpperCase(),
+		meta.fps ? meta.fps + ' fps' : null, meta.hasAudio === true ? 'Has audio' : null];
+	return [...new Map(values.filter(Boolean).map((value) => [normalizeSearch(value), value])).values()];
+}
 const searches = new WeakMap();
 function searchText(item, meta) {
   if (!searches.has(meta)) searches.set(meta, [
     item.name, meta.title, meta.artist, meta.label, meta.brandingLabel,
-    meta.brandingStation, meta.genre, ...meta.tags, meta.creatorDid,
-    meta.creatorName, meta.contentDid, meta.safetyStatus, meta.sha256
-  ].filter(Boolean).join(' ').toLowerCase());
+    meta.brandingStation, meta.genre, ...catalogTags(meta), meta.creatorDid,
+    meta.creatorName, meta.contentDid, meta.safetyStatus, meta.sha256, meta.description, meta.bpm, meta.key
+  ].filter(Boolean).map(normalizeSearch).join(' '));
   return searches.get(meta);
+}
+function matchesMediaSearch(item, meta, query) {
+	const searchable = searchText(item, meta);
+	return normalizeSearch(query).trim().split(/\s+/u).every((term) => searchable.includes(term));
 }
 function debounce(callback, delay = 120) {
   let timer;
@@ -402,7 +416,7 @@ function createReplacementPicker({ el, fmt, searchReplacementChoices }) {
 function programmingAuditContent({ el, title, revision, draft, info, issues }) {
 	const rows = [
 		...(info?.refusal ? [el('li', {}, info.refusal.message)] : []),
-		...issues.map(({ message, code }) => el('li', {}, message || code))
+		...issues.map(({ message, code, severity }) => el('li', severity === 'warning' ? { class: 'sub warn' } : {}, message || code))
 	];
 	const deliveryRows = (info?.deliveryReadiness?.issues ?? [])
 		.map(({ message, code }) => el('li', {}, message || code));
@@ -416,6 +430,6 @@ function programmingAuditContent({ el, title, revision, draft, info, issues }) {
 			' · ', el('a', { href: '/api/operator-actions', target: '_blank', rel: 'noopener' }, 'Agent action catalog'))
 	];
 }
-window.DjSetsUI = { readMeta, pick, readTags, needsReview, safetyTone, searchText, debounce, storage,
+window.DjSetsUI = { readMeta, pick, readTags, catalogTags, matchesMediaSearch, needsReview, safetyTone, searchText, debounce, storage,
   keyboardActivate, PAGE_SIZE, pager, openDialog, closeDialog, createReplacementPicker, programmingAuditContent };
 })();

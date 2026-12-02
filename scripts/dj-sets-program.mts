@@ -12,6 +12,7 @@ export type ProgrammingIssue = ProgrammingLocation & {
 	code: 'source_missing' | 'source_digest_missing' | 'source_provenance_invalid' |
 		'station_composite_forbidden' | 'source_window_unreviewed' | 'programming_source_repeated';
 	message: string;
+	severity?: 'warning';
 	previous?: ProgrammingLocation;
 };
 export type ProgrammingAssetAudit = ProgrammingLocation & {
@@ -27,13 +28,15 @@ export type ProgrammingAudit = {
 };
 export type ProgrammingPlan = { compId: string; plan: {
 	fps: number;
-	segments: readonly CompilationFitSegment[];
+	segments: readonly Omit<CompilationFitSegment, 'role'>[];
 }; draft?: Program } | { compId: string; plan: null; draft: Program };
+
+export const isProgrammingBlocker = ({ severity }: ProgrammingIssue) => severity !== 'warning';
 
 export class ProgrammingAuditError extends Error {
 	readonly code = 'programming_audit_failed';
 	constructor(readonly audit: ProgrammingAudit) {
-		super(audit.issues.map((issue) => issue.message).join('\n'));
+		super(audit.issues.filter(isProgrammingBlocker).map((issue) => issue.message).join('\n'));
 	}
 }
 
@@ -128,14 +131,14 @@ export function auditProgramming(plans: readonly ProgrammingPlan[], sources: Pro
 				value !== undefined && !(segment.kind === 'bumper' && value.id === segment.id));
 			const previous = previousLocations[0];
 			if (previous) {
-				issues.push({ ...location, compIds: [...new Set([compId, ...previousLocations.map((location) => location.compId)])], code: 'programming_source_repeated', previous,
+				issues.push({ ...location, compIds: [...new Set([compId, ...previousLocations.map((location) => location.compId)])], code: 'programming_source_repeated', severity: 'warning', previous,
 					message: media.name + ' repeats source material used in ' + previous.compId +
 						(previous.startFrame === null ? ' in its saved order.' : ' at frame ' + previous.startFrame + '.') });
 			}
 			for (const key of keys) if (!seen.has(key)) seen.set(key, location);
 		}
 	}
-	return { ok: issues.length === 0, issues, assets };
+	return { ok: !issues.some(isProgrammingBlocker), issues, assets };
 }
 
 export function assertProgramming(plans: readonly ProgrammingPlan[], sources: ProgrammingInputs): ProgrammingAudit {
@@ -244,7 +247,6 @@ export function compileProgram(comp: Program, sources: ProgrammingInputs) {
 		comp.items ?? (programItems(comp, legacy) ?? comp.clipIds.map((id) => ({ id, kind: 'clip' as const })))
 			.filter(({ id }) => !fixedIds.has(id) && id !== assigned?.intro && id !== assigned?.end);
 	const clipIds = items ? items.filter((item) => item.kind === 'clip').map(({ id }) => id) : comp.clipIds;
-	if (new Set(clipIds).size !== clipIds.length) throw new Error('A video appears more than once in this show.');
 	const clips = clipIds.map((id) => {
 		const item = byId.get(id);
 		if (item?.kind !== 'clip') throw new Error(`Unknown video: ${basename(id)}`);
@@ -274,15 +276,16 @@ export function compileProgram(comp: Program, sources: ProgrammingInputs) {
 	if (explicit && comp.rotateBumpers && items && clips.length) {
 		const rotated = planCompilationFit({ fps: DJ_SETS_FPS, clips, bumpers: rotationPool,
 			worldPremiereBumperIds: [...premiereIds], broadcast: { showId: comp.id } });
-		const insertAfter = new Map<string, ProgramItem>();
-		let precedingClip: string | null = null;
+		const insertAfter = new Map<number, ProgramItem>();
+		let clipIndex = -1;
 		for (const cue of rotated.segments) {
-			if (cue.kind === 'clip') precedingClip = cue.id;
-			if (cue.kind === 'bumper' && precedingClip) insertAfter.set(precedingClip, { id: cue.id, kind: 'bumper' });
+			if (cue.kind === 'clip') clipIndex += 1;
+			if (cue.kind === 'bumper' && clipIndex >= 0) insertAfter.set(clipIndex, { id: cue.id, kind: 'bumper' });
 		}
+		clipIndex = -1;
 		items = items.filter((item) => item.kind === 'clip' || item.role).flatMap((item) => {
-			const interlude = insertAfter.get(item.id);
-			return item.kind === 'clip' && interlude ? [item, interlude] : [item];
+			const interlude = item.kind === 'clip' ? insertAfter.get(++clipIndex) : undefined;
+			return interlude ? [item, interlude] : [item];
 		});
 	}
 	const extraBumpers = (items ?? []).flatMap(({ id, kind }) =>

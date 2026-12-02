@@ -95,6 +95,8 @@
 			.order-workspace .stage { flex-shrink: 0; }
 			.order-workspace .stage video, .order-workspace #programCard { max-height: min(64dvh, 58rem); }
 			.order-workspace .stage-col { padding-bottom: 12px; }
+			body:not(.metadata-open) > main { grid-template-columns: minmax(0, 1fr); }
+			.meta-col[hidden] { display: none; }
 			.order-workspace .meta-col { max-height: min(70dvh, 62rem); }
 			.order-workspace .stage-col > .list-head,
 			.order-workspace .stage-col > .list { display: none; }
@@ -110,7 +112,7 @@
 				border: 0;
 			}
 			@media (max-width: 900px) {
-				.order-workspace .meta-col { display: none; }
+				.order-workspace .meta-col { grid-column: 1 / -1; }
 				#orderEditor { height: max(34rem, 72dvh); }
 			}
 			.stage-col {
@@ -484,6 +486,7 @@
 			</div>
 			<span id="status" role="status" aria-live="polite"></span>
 			<span class="spacer"></span>
+			<button id="detailsToggle" type="button" class="btn" aria-controls="mediaDetails" aria-expanded="false">Details</button>
 			<button id="sound" class="btn" title="Turn sound on">Sound on</button>
 			<button id="editOrder" type="button" class="btn primary" aria-controls="runningOrder" hidden>Edit order</button>
 			<button id="publishHandoff" type="button" class="btn primary" hidden>Publish handoff</button>
@@ -509,6 +512,7 @@
 						<div class="title" id="nowTitle">—</div>
 						<div class="sub" id="nowSub">—</div>
 					</div>
+					<button id="returnToCompilation" type="button" class="btn" hidden>Back to compilation</button>
 					<span class="time" id="nowTime">0:00 / 0:00</span>
 				</div>
 				<div class="filters" id="filters">
@@ -539,7 +543,7 @@
 				<div class="list" id="list" tabindex="-1"></div>
 				<nav id="catalogPager" class="catalog-pager" aria-label="Catalog pages" hidden></nav>
 			</section>
-			<aside class="meta-col" aria-label="Item metadata">
+			<aside id="mediaDetails" class="meta-col" aria-label="Item metadata" hidden>
 				<div class="meta-head">
 					<h2 id="metaTitle">No selection</h2>
 					<div class="path" id="metaPath"></div>
@@ -556,7 +560,7 @@
 		<script type="module">
 			import { formatCueTime as formatFrame, formatRuntime, programmeCues } from '/dj-sets-runtime.mjs';
 
-			const { readMeta, needsReview, safetyTone, searchText, debounce, storage, keyboardActivate, PAGE_SIZE, pager } = window.DjSetsUI;
+			const { readMeta, needsReview, safetyTone, matchesMediaSearch, debounce, storage, keyboardActivate, PAGE_SIZE, pager } = window.DjSetsUI;
 			const params = new URLSearchParams(location.search);
 			const embeddedPreview = window.parent !== window && params.get('embed') === '1';
 			document.body.classList.toggle('embedded-preview', embeddedPreview);
@@ -593,6 +597,7 @@
 			let compTracks = [];
 			let selectedIndex = -1;
 			let selectedTrack = -1;
+			let catalogPreview = null;
 			let focusId = params.get('focus') || stored.focus || null;
 
 			const byId = new Map();
@@ -708,7 +713,6 @@
 
 			function filteredItems() {
 				const current = filters();
-				const query = current.q.toLowerCase();
 				return catalog.items.filter((item) => {
 					const meta = effective(item);
 					const missing = needsReview(meta);
@@ -721,12 +725,13 @@
 					)
 						return false;
 					if (current.review === 'cleared' && meta.review?.state !== 'resolved') return false;
-					if (!query) return true;
-					return searchText(item, meta).includes(query);
+					return matchesMediaSearch(item, meta, current.q);
 				});
 			}
 
 			function setMode(nextMode, options = {}) {
+				catalogPreview = null;
+				document.getElementById('returnToCompilation').hidden = true;
 				mode = nextMode;
 				syncOrderEditor();
 				clearCard();
@@ -791,6 +796,8 @@
 			}
 
 			function refreshCompilation(previous, playback = {}) {
+				catalogPreview = null;
+				document.getElementById('returnToCompilation').hidden = true;
 				const plan = activePlan();
 				compTracks = plan ? programmeCues(plan).map((cue) => ({ ...cue, item: byId.get(cue.id) })) : [];
 				selectedTrack = -1;
@@ -818,7 +825,7 @@
 			}
 
 			function finishPreviewCue() {
-				if (mode !== 'comp' || sourceMode !== 'playlist' || advanceTimer !== null || pendingCue) return;
+				if (catalogPreview || mode !== 'comp' || sourceMode !== 'playlist' || advanceTimer !== null || pendingCue) return;
 				const track = compTracks[selectedTrack];
 				if (!track) return;
 				video.pause();
@@ -835,7 +842,7 @@
 
 			function checkPreviewBoundary() {
 				const track = compTracks[selectedTrack];
-				if (mode !== 'comp' || sourceMode !== 'playlist' || !track || video.paused ||
+				if (catalogPreview || mode !== 'comp' || sourceMode !== 'playlist' || !track || video.paused ||
 					video.seeking || pendingCue || video.currentTime < track.durationSeconds) return;
 				finishPreviewCue();
 			}
@@ -844,7 +851,7 @@
 				previewFrame = null;
 				checkPreviewBoundary();
 				if (cardPlayback?.timer) updateClock();
-				if (cardPlayback?.timer || (mode === 'comp' && sourceMode === 'playlist' && !video.paused)) {
+				if (cardPlayback?.timer || (!catalogPreview && mode === 'comp' && sourceMode === 'playlist' && !video.paused)) {
 					previewFrame = requestAnimationFrame(watchPreview);
 				}
 			}
@@ -1043,6 +1050,33 @@
 				if (options.autoplay) video.play().catch(() => {});
 			}
 
+			function previewFromCatalog(item) {
+				const meta = effective(item);
+				catalogPreview ??= { track: compTracks[selectedTrack], offset: pendingCue?.seconds ?? video.currentTime };
+				clearCard();
+				setVideoSrc(mediaUrlFor(item));
+				cueVideo(0, true);
+				document.getElementById('nowTitle').textContent = meta.title || item.name;
+				document.getElementById('nowSub').textContent = [meta.artist || meta.creatorName, 'Catalog preview'].filter(Boolean).join(' · ');
+				document.getElementById('metaTitle').textContent = meta.title || item.name;
+				document.getElementById('metaPath').textContent = 'Catalog preview';
+				document.getElementById('metaSummary').replaceChildren();
+				document.getElementById('metaBody').replaceChildren(...[
+					meta.artist || meta.creatorName ? kv('Artist', meta.artist || meta.creatorName) : null,
+					meta.genre ? kv('Genre', meta.genre) : null,
+					meta.tags.length ? kv('Tags', meta.tags.join(', ')) : null
+				].filter(Boolean));
+				document.getElementById('returnToCompilation').hidden = false;
+				updateClock();
+				updateTransport();
+			}
+
+			function returnToCompilation() {
+				if (!catalogPreview) return;
+				const { track, offset } = catalogPreview;
+				refreshCompilation(track, { offset });
+			}
+
 			function selectTrack(index, options = {}) {
 				clearCard();
 				selectedTrack = compTracks.length ? Math.max(0, Math.min(index, compTracks.length - 1)) : -1;
@@ -1109,10 +1143,10 @@
 			}
 
 			function updateClock() {
-				const plan = mode === 'comp' ? activePlan() : null;
+				const plan = !catalogPreview && mode === 'comp' ? activePlan() : null;
 				const track = compTracks[selectedTrack];
 				let current = pendingCue?.seconds ?? video.currentTime;
-				if (mode === 'comp' && sourceMode === 'playlist') {
+				if (!catalogPreview && mode === 'comp' && sourceMode === 'playlist') {
 					if (cardPlayback) {
 						const elapsed = cardPlayback.timer ? performance.now() - cardPlayback.started : 0;
 						current = (cardPlayback.duration - cardPlayback.remaining + elapsed) / 1000;
@@ -1141,7 +1175,7 @@
 			}
 
 			function updateTransport() {
-				const count = mode === 'catalog' ? items.length : compTracks.length;
+				const count = catalogPreview ? 0 : mode === 'catalog' ? items.length : compTracks.length;
 				document.getElementById('prev').disabled = count === 0 || (mode === 'comp' && selectedTrack <= 0);
 				document.getElementById('next').disabled = count === 0 || (mode === 'comp' && selectedTrack >= count - 1);
 				document.getElementById('play').disabled = !cardPlayback && !video.getAttribute('src');
@@ -1151,6 +1185,7 @@
 			}
 
 			function step(delta, options = {}) {
+				if (catalogPreview) return;
 				if (mode === 'catalog') {
 					if (!items.length) return;
 					selectIndex(selectedIndex + delta, { autoplay: options.autoplay !== false });
@@ -1402,6 +1437,12 @@
 			document.getElementById('prev').addEventListener('click', () => step(-1));
 			document.getElementById('next').addEventListener('click', () => step(1));
 			document.getElementById('play').addEventListener('click', togglePlayback);
+			document.getElementById('returnToCompilation').addEventListener('click', returnToCompilation);
+			document.getElementById('detailsToggle').addEventListener('click', (event) => {
+				const open = document.body.classList.toggle('metadata-open');
+				document.getElementById('mediaDetails').hidden = !open;
+				event.currentTarget.setAttribute('aria-expanded', String(open));
+			});
 			for (const id of ['q', 'kind', 'safety', 'review']) {
 				const applyFilter = () => {
 					catalogPage = 0;
@@ -1422,7 +1463,7 @@
 				}
 			});
 			video.addEventListener('playing', () => {
-				if (mode === 'comp' && sourceMode === 'playlist') startPreviewClock();
+				if (!catalogPreview && mode === 'comp' && sourceMode === 'playlist') startPreviewClock();
 				updateTransport();
 			});
 			video.addEventListener('pause', updateTransport);
@@ -1435,7 +1476,7 @@
 			video.addEventListener('timeupdate', () => {
 				if (cardPlayback) return;
 				checkPreviewBoundary();
-				if (mode === 'comp' && sourceMode !== 'playlist' && !pendingCue && !video.seeking) {
+				if (!catalogPreview && mode === 'comp' && sourceMode !== 'playlist' && !pendingCue && !video.seeking) {
 					const index = compTracks.findLastIndex((track) => track.startSeconds <= video.currentTime);
 					if (index >= 0 && index !== selectedTrack) {
 						selectedTrack = index;
@@ -1523,12 +1564,13 @@
 				if (draft.select && !runningOrder.hidden && activeComp !== draft.compId) {
 					orderEditorComp = draft.compId;
 					showCompilation(draft.compId);
-				} else if (changed && draft.compId === activeComp && mode === 'comp') {
+				} else if (!catalogPreview && changed && draft.compId === activeComp && mode === 'comp') {
 					if (sourceMode === 'playlist') refreshCompilation(compTracks[selectedTrack]);
 					else renderCompMeta(compTracks[selectedTrack]);
 				}
 				if (draft.compId !== activeComp || sourceMode !== 'playlist' || mode !== 'comp') return;
 				if (Number.isInteger(draft.cueFrame)) {
+					returnToCompilation();
 					const cue = compTracks.findIndex((track) => track.startFrame === draft.cueFrame);
 					if (cue >= 0) {
 						selectTrack(cue, { autoplay: true });
@@ -1631,6 +1673,7 @@
 			document.getElementById('sourceReview').addEventListener('click', () => setSourceMode('review'));
 			document.getElementById('sourcePlaylist').addEventListener('click', () => {
 				if (sourceMode !== 'playlist') setSourceMode('playlist');
+				else returnToCompilation();
 			});
 			document.getElementById('publishHandoff').addEventListener('click', () => {
 				const current = activePlan();
@@ -1646,6 +1689,7 @@
 			document.getElementById('editOrder').addEventListener('click', () => {
 				if (mode !== 'comp') setMode('comp');
 				if (sourceMode !== 'playlist') setSourceMode('playlist');
+				else returnToCompilation();
 				runningOrder.scrollIntoView({ block: 'start' });
 			});
 			window.addEventListener('message', (event) => {
@@ -1653,6 +1697,16 @@
 				const draft = event.data;
 				const fromEditor = embeddedPreview ? event.source === window.parent :
 					orderEditorReady && event.source === orderEditor.contentWindow;
+				if (fromEditor && mode === 'comp' && draft?.compId === activeComp &&
+					draft.type === 'dj-sets-catalog-preview') {
+					const item = byId.get(draft.itemId);
+					if (item) previewFromCatalog(item);
+					return;
+				}
+				if (fromEditor && draft?.compId === activeComp && draft.type === 'dj-sets-return-to-order') {
+					returnToCompilation();
+					return;
+				}
 				if (fromEditor && draft?.type === 'dj-sets-catalog-item' && typeof draft.item?.id === 'string') {
 					const item = draft.item;
 					const index = catalog.items.findIndex(({ id }) => id === item.id);
@@ -1668,7 +1722,7 @@
 					effCache.clear();
 					if (mode === 'comp') {
 						renderCompList();
-						renderCompMeta(compTracks[selectedTrack]);
+						if (!catalogPreview) renderCompMeta(compTracks[selectedTrack]);
 					} else {
 						renderCatalogList();
 						renderMeta(items[selectedIndex]);

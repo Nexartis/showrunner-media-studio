@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -40,6 +40,50 @@ it('searches the public catalogue without credentials and keys each observed ren
 		expect(cache).toMatchObject({ source: 'cached' });
 		expect(cache.items.map(({ key }) => key)).toContain(second.items[0].key);
 		expect(fetchFn).toHaveBeenCalledTimes(2);
+	} finally {
+		await rm(out, { recursive: true, force: true });
+	}
+});
+
+it('reuses the verified private file for the same published approval and refuses a stale revision', async () => {
+	const out = await mkdtemp(join(tmpdir(), 'dj-sets-shared-approval-'));
+	try {
+		const path = join(out, 'verified-private.mp4');
+		await writeFile(path, 'cached fixture');
+		const info = await stat(path);
+		const row = { contentDid: 'did:test:disco', title: 'Disco (Branded)', updatedAt: '2026-11-26T03:55:09.668Z' };
+		const hash = 'a'.repeat(64);
+		const cached = {
+			...row, id: path, path, name: row.title, creatorName: 'Fixture Artist', creatorDid: 'did:test:creator',
+			mediaDid: 'did:test:branded', artist: 'Fixture Artist', genre: '', kind: 'clip' as const,
+			expectedSha256: hash, sha256: hash, approvalUpdatedAt: row.updatedAt, cloudKey: 'b'.repeat(64),
+			bytes: info.size, mtimeMs: info.mtimeMs, width: 1920, height: 1080, durationSeconds: 120,
+			hasAudio: true, browserPreview: null
+		};
+		const fetchFn = vi.fn<typeof fetch>(async (url) => {
+			if (String(url).includes('/api/public/branded/stream?')) return new Response(null, { status: 404 });
+			return Response.json({ success: true, items: [row], total: 1, totalPages: 1 });
+		});
+		const admit = vi.fn(async (item) => item);
+		const library = createShowrunnerLibrary({ out, catalog: async () => ({ items: [cached] }), admit, fetchFn });
+		const query = { q: 'Disco', kind: '', offset: 0, cacheOnly: false, published: true };
+		const first = (await library.list(query)).items[0];
+		expect(first).toMatchObject({ cachedLocally: true });
+		await library.start(first.key);
+		await vi.waitFor(() => expect(library.getJob(first.key)).toMatchObject({
+			phase: 'complete', received: 0, item: { id: path, cloudKey: cached.cloudKey }
+		}));
+		expect(fetchFn).toHaveBeenCalledTimes(1);
+		expect(admit).not.toHaveBeenCalled();
+
+		row.updatedAt = '2026-11-27T03:55:09.668Z';
+		const second = (await library.list(query)).items[0];
+		expect(second).toMatchObject({ cachedLocally: false });
+		await library.start(second.key);
+		await vi.waitFor(() => expect(library.getJob(second.key)).toMatchObject({
+			phase: 'failed', error: 'showrunner_published_refused'
+		}));
+		expect(fetchFn).toHaveBeenCalledTimes(3);
 	} finally {
 		await rm(out, { recursive: true, force: true });
 	}

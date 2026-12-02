@@ -15,10 +15,10 @@ and sign-off, and the 0.1-second pauses at 30 fps. It accepts compilations of an
 length this order produces. The saved sequence and compiler drive both Current
 order and the draft render. Apply the existing 0.5-second fades at the joins.
 
-Keep music videos and station spots whole. To change the length, add, remove or
-reorder approved cues at the Operator’s direction. Keep already-aired material
-out of a new lineup when the Operator removes it. Legacy `targetMinutes` values
-can remain in saved data as metadata. Compilation runtime comes from the order.
+Preserve every curator-selected cue in its saved order and play it in full. Render
+the actual runtime, including lengths outside 30-minute intervals. Runtime targets
+and technical findings leave editorial changes to the curator. Legacy
+`targetMinutes` values can remain in saved data as metadata.
 
 - Give every opening, bumper, sponsor promo, premiere ident, and sign-off its
   own cue. One station cue uses one source and one continuous window. Never
@@ -29,9 +29,10 @@ can remain in saved data as metadata. Compilation runtime comes from the order.
   for that slot. Opening, premiere ident and sign-off rows use the same picker.
   Use drag or the move buttons to change position. The Operator can reuse a
   bumper in multiple slots. Choose **Save order** to apply the draft.
-  Programming audit still checks music reuse and overlapping source material
-  in separately cut assets. A premiere ident belongs immediately before its
-  video. The rotation action proposes an order for review.
+  The curator can repeat cues within or across compilations. Programming audit
+  and the render dialog show reuse warnings while the saved order stays
+  eligible to render. A premiere ident belongs immediately before its video.
+  The rotation action proposes an order for review.
 - Use a short opening and a deliberate sign-off. Choose an interlude at a
   programme break for narrative or station context. If an authorized source
   trim is needed, record its original source hash, exact start, output frames,
@@ -135,6 +136,10 @@ Record technical QC, playlist approval, rights and scheduling evidence.
    it to the broadcaster. Read back the channel attachment and exact wheel
    version before handing it to the scheduler. Verify this wheel end to end
    before starting the next one.
+
+After verifying the uploaded wheel hash, HLS playback and channel attachment,
+reclaim the local wheel, its duplicate delivery copy and temporary render files.
+Keep the saved order, original sources, plan and delivery receipts.
 
 The browser flow works with the signed-in Showrunner operator. An installation
 with the machine receiver and Studio service credentials configured can use the

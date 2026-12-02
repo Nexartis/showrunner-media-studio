@@ -5,7 +5,6 @@
 /** @typedef {{ id: string, kind: string, role?: CueRole }} PlaylistItem */
 /** @typedef {{ intro: string | null, end: string | null }} Bookends */
 /** @typedef {{ id: string, items: PlaylistItem[], bookends?: Bookends, premiereChoices?: Record<string, string>, explicitStationCues?: boolean }} Playlist */
-/** @typedef {{ id: string, items?: PlaylistItem[], clipIds?: string[] }} LineupEntry */
 /** @typedef {{ id: string, name: string, kind: string, durationSeconds: number, title?: string, artist?: string, sha256?: string, safety?: string, programmingIssue?: string | null }} CatalogItem */
 /** @typedef {{ items: CatalogItem[], programmeMedia?: { premiereIds: string[], bookends: Record<string, { intro: string, end: string }> } }} MediaCatalog */
 /** @typedef {{ kind: 'playlist', index: number, itemKind?: CueKind } | { kind: 'premiere', clipId: string } | { kind: 'opening' } | { kind: 'signoff' }} ReplacementTarget */
@@ -70,8 +69,8 @@ export function stationReplacementChoices(catalog, compilation) {
 		(compilation.explicitStationCues || !compilation.items.some((item) => item.id === id)));
 }
 
-/** @param {MediaCatalog} catalog @param {Playlist} compilation @param {ReplacementPlan | null} plan @param {string} kind @param {LineupEntry[]} [lineup] */
-export function playlistMediaChoices(catalog, compilation, plan, kind, lineup = []) {
+/** @param {MediaCatalog} catalog @param {Playlist} compilation @param {ReplacementPlan | null} plan @param {string} kind */
+export function playlistMediaChoices(catalog, compilation, plan, kind) {
 	if (kind === 'premiere') {
 		const ids = new Set(catalog.programmeMedia?.premiereIds ?? plan?.premiereBumperIds ?? []);
 		return catalog.items.filter((item) => ids.has(item.id));
@@ -82,23 +81,17 @@ export function playlistMediaChoices(catalog, compilation, plan, kind, lineup = 
 		return catalog.items.filter((item) => item.kind === kind && !reserved.has(item.id));
 	}
 	if (kind !== 'clip') return [];
-	const used = new Set(compilation.items.filter(({ kind }) => kind === 'clip').map(({ id }) => id));
-	for (const comp of lineup) {
-		if (comp.id === compilation.id) continue;
-		const clipIds = comp.items?.filter(({ kind }) => kind === 'clip').map(({ id }) => id) ?? comp.clipIds ?? [];
-		for (const id of clipIds) used.add(id);
-	}
-	return catalog.items.filter((item) => item.kind === 'clip' && !used.has(item.id) && !item.programmingIssue &&
+	return catalog.items.filter((item) => item.kind === 'clip' && !item.programmingIssue &&
 		(!item.safety || ['clear', 'safe', 'ok'].includes(item.safety)));
 }
 
-/** @param {MediaCatalog} catalog @param {Playlist} compilation @param {ReplacementPlan | null} plan @param {ReplacementTarget} target @param {LineupEntry[]} [lineup] */
-export function replacementSlot(catalog, compilation, plan, target, lineup = []) {
+/** @param {MediaCatalog} catalog @param {Playlist} compilation @param {ReplacementPlan | null} plan @param {ReplacementTarget} target */
+export function replacementSlot(catalog, compilation, plan, target) {
 	if (target.kind === 'playlist') {
 		const current = compilation.items[target.index];
 		if (!current || !['clip', 'bumper'].includes(current.kind)) return null;
 		const kind = target.itemKind ?? cueKind(current);
-		const choices = playlistMediaChoices(catalog, compilation, plan, kind, lineup)
+		const choices = playlistMediaChoices(catalog, compilation, plan, kind)
 			.filter(({ id }) => id !== current.id || kind !== cueKind(current));
 		return { currentId: current.id, kind, choices };
 	}
@@ -125,11 +118,10 @@ export function replacementSlot(catalog, compilation, plan, target, lineup = [])
  * @template {Playlist} T
  * @param {MediaCatalog} catalog @param {T} compilation @param {ReplacementPlan | null} plan
  * @param {{ target: ReplacementTarget, currentId: string | null, replacementId: string | null }} change
- * @param {LineupEntry[]} [lineup]
  * @returns {T}
  */
-export function replaceCompilationItem(catalog, compilation, plan, { target, currentId, replacementId }, lineup) {
-	const slot = replacementSlot(catalog, compilation, plan, target, lineup);
+export function replaceCompilationItem(catalog, compilation, plan, { target, currentId, replacementId }) {
+	const slot = replacementSlot(catalog, compilation, plan, target);
 	if (!slot || slot.currentId !== currentId) throw new Error('replacement_slot_changed');
 	const row = target.kind === 'playlist' ? compilation.items[target.index] : null;
 	const typeChange = row && target.kind === 'playlist' && target.itemKind && target.itemKind !== cueKind(row);

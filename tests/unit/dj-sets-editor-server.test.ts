@@ -7,6 +7,7 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { once } from 'node:events';
+import { readSavedProduction } from '../../scripts/dj-sets-production-gate.mts';
 
 describe('DJ Sets editor isolated HTTP boundary', () => {
 	let root: string;
@@ -248,6 +249,29 @@ describe('DJ Sets editor isolated HTTP boundary', () => {
 		});
 		expect(render.status).toBe(422);
 		expect(await render.json()).toMatchObject({ refused: [{ compId: compilation.id, code: 'compilation_empty' }] });
+	});
+
+	it('keeps intentional repeat cues in the saved order and production render plan', async () => {
+		const state = await (await fetch(base + '/api/state')).json();
+		const before = state.comps.find(({ id }: { id: string }) => id === 'comp-02');
+		const cue = { id: 'clip-1', kind: 'clip' };
+		const after = { ...before, items: [cue, cue], clipIds: [cue.id, cue.id] };
+		expect((await json('/api/state', { revision: state.revision, updates: [{ before, after }] })).status).toBe(200);
+		const status = await (await fetch(base + '/api/plan')).json();
+		const { plan } = status.comps.find(({ compId }: { compId: string }) => compId === after.id);
+		expect(status.programming.issues).toContainEqual(expect.objectContaining({
+			code: 'programming_source_repeated', severity: 'warning', compId: after.id
+		}));
+		expect(plan.segments.filter(({ kind }: { kind: string }) => kind === 'clip')).toMatchObject([
+			{ id: cue.id, startFrame: 0 }, { id: cue.id, startFrame: 303 }
+		]);
+		const render = await fetch(base + '/api/render', {
+			method: 'POST', headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ compId: after.id, revision: status.revision, expectedDigests: { [after.id]: plan.digest }, dryRun: true })
+		});
+		expect(render.status).toBe(200);
+		const production = await readSavedProduction(out);
+		expect(production.requirePlan(after.id, { expectedDigest: plan.digest }).plan.digest).toBe(plan.digest);
 	});
 
 });

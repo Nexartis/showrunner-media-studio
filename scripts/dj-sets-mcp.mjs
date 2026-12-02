@@ -150,7 +150,7 @@ export function createDjSetsAgentService(origin, transport = fetch) {
 		}
 		let draft;
 		try {
-			draft = replaceCompilationItem(catalog, compilation, plan, input, state.comps);
+			draft = replaceCompilationItem(catalog, compilation, plan, input);
 		} catch (error) {
 			if (legacyBumper && error instanceof Error) {
 				if (error.message === 'replacement_slot_changed') throw new Error('bumper_slot_changed', { cause: error });
@@ -207,7 +207,7 @@ export function createDjSetsAgentService(origin, transport = fetch) {
 			case 'dj_sets_replacement_options': {
 				const input = schemas.dj_sets_replacement_options.parse(args);
 				const { state, compilation, plan, catalog } = await replacementContext(input.compId);
-				const slot = replacementSlot(catalog, compilation, plan, input.target, state.comps);
+				const slot = replacementSlot(catalog, compilation, plan, input.target);
 				if (!slot) throw new Error('replacement_slot_changed');
 				const matches = searchReplacementChoices(slot.choices, input.query);
 				const next = input.offset + input.limit;

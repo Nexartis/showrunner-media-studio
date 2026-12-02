@@ -123,7 +123,7 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		const response = await publishedRequest('/api/public/branded',
 			new URLSearchParams({ q, page: String(page), limit: String(pageSize) }), 15_000);
 		type GalleryPage = { success?: boolean; items?: Array<{ contentDid?: string; title?: string; creatorName?: string;
-			genre?: string; durationSeconds?: number; updatedAt?: string }>; total?: number; totalPages?: number };
+			genre?: string; description?: string; durationSeconds?: number; updatedAt?: string }>; total?: number; totalPages?: number };
 		let body: GalleryPage;
 		try {
 			body = await readBoundedJsonResponse(response, 8 * 1024 ** 2) as GalleryPage;
@@ -141,10 +141,21 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 			const kind = brandedMediaKind(genre, name);
 			return [{ name, title: name, contentDid: row.contentDid, publishedAt: row.updatedAt,
 				creatorDid: '', creatorName: typeof row.creatorName === 'string' ? row.creatorName : '', genre, kind,
+				description: typeof row.description === 'string' ? row.description.slice(0, 2000) : '',
 				durationSeconds: typeof row.durationSeconds === 'number' && row.durationSeconds > 0 ? row.durationSeconds : null }];
 		});
 		return { items, total: Number.isSafeInteger(body.total) ? body.total! : items.length,
 			nextOffset: Number.isSafeInteger(body.totalPages) && page < body.totalPages! ? page * pageSize : null };
+	}
+
+	async function cachedSource(entry: Entry, items: CachedItem[]) {
+		const existing = items.find((item) => item.cloudKey === entry.key ||
+			('publishedAt' in entry && item.contentDid === entry.contentDid &&
+				item.approvalUpdatedAt === entry.publishedAt && item.expectedSha256 &&
+				item.expectedSha256 === item.sha256));
+		if (!existing || (entry.expectedSha256 && entry.expectedSha256 !== existing.sha256)) return null;
+		const file = await stat(existing.path).catch(() => null);
+		return file?.isFile() && file.size === existing.bytes && file.mtimeMs === existing.mtimeMs ? existing : null;
 	}
 
 	async function list({ q, kind, offset, cacheOnly, published = false }: {
@@ -159,7 +170,10 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 				key: createHash('sha256').update(JSON.stringify([origin, 'published', item.contentDid, item.publishedAt])).digest('hex')
 			}));
 			if (items.length) await remember(items);
-			return { ...page, source: 'published', items };
+			const localMedia = items.length ? (await catalog()).items : [];
+			return { ...page, source: 'published', items: await Promise.all(items.map(async (item) => ({
+				...item, cachedLocally: Boolean(await cachedSource(item, localMedia))
+			}))) };
 		}
 		if (!cacheOnly) {
 			try {
@@ -182,31 +196,33 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		function cached(notice?: string) {
 			const terms = q.toLowerCase().split(/\s+/u).filter(Boolean);
 			const matching = [...local.values()].filter((item) => useKind(item) && terms.every((term) =>
-				[item.title, item.creatorName, item.genre, item.contentDid].join(' ').toLowerCase().includes(term)));
+				[item.title, item.creatorName, item.genre, item.description, item.contentDid].join(' ').toLowerCase().includes(term)));
 			return { source: 'cached', notice, items: matching.slice(offset, offset + pageSize),
 				nextOffset: matching.length > offset + pageSize ? offset + pageSize : null, total: matching.length };
 		}
 	}
 
 	async function download(entry: Entry, job: Job) {
-		const existing = (await catalog()).items.find((item) => item.cloudKey === entry.key);
+		const existing = await cachedSource(entry, (await catalog()).items);
 		if (existing) {
-			const file = await stat(existing.path).catch(() => null);
-			if (file?.isFile() && file.size === existing.bytes && file.mtimeMs === existing.mtimeMs &&
-				(!entry.expectedSha256 || entry.expectedSha256 === existing.sha256)) {
-				if (existing.browserPreview === null) return existing;
-				const expected = showrunnerBrowserPreviewPath(out, job.key, existing.sha256);
-				if (expected && existing.browserPreview?.path === expected) {
-					const preview = await lstat(expected).catch(() => null);
-					if (preview?.isFile() && preview.size === existing.browserPreview.bytes &&
-						preview.mtimeMs === existing.browserPreview.mtimeMs &&
-						preview.ctimeMs === existing.browserPreview.ctimeMs) return existing;
+			// A private search can pin the approval revision for a download cached by an older Studio.
+			const approvalUpdatedAt = entry.expectedSha256 ? entry.approvalUpdatedAt : undefined;
+			const updated = approvalUpdatedAt && approvalUpdatedAt !== existing.approvalUpdatedAt
+				? { ...existing, approvalUpdatedAt, expectedSha256: entry.expectedSha256 } : existing;
+			if (existing.browserPreview === null) return updated === existing ? existing : admit(updated);
+			const expected = showrunnerBrowserPreviewPath(out, existing.cloudKey, existing.sha256);
+			if (expected && existing.browserPreview?.path === expected) {
+				const preview = await lstat(expected).catch(() => null);
+				if (preview?.isFile() && preview.size === existing.browserPreview.bytes &&
+					preview.mtimeMs === existing.browserPreview.mtimeMs &&
+					preview.ctimeMs === existing.browserPreview.ctimeMs) {
+					return updated === existing ? existing : admit(updated);
 				}
-				job.phase = 'verifying';
-				const probe = await probeVideo(existing.path);
-				const browserPreview = await prepareBrowserPreview(existing.path, existing.sha256, probe, job);
-				return admit({ ...existing, browserPreview });
 			}
+			job.phase = 'verifying';
+			const probe = await probeVideo(existing.path);
+			const browserPreview = await prepareBrowserPreview(existing.path, existing.sha256, probe, job, existing.cloudKey);
+			return admit({ ...updated, browserPreview });
 		}
 		await mkdir(root, { recursive: true });
 		const space = await statfs(root);
@@ -214,7 +230,7 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		if (budget <= 0) throw new ShowrunnerLibraryError('showrunner_cache_disk_full', 507, 'Free local disk space before downloading this file.');
 		const response = 'publishedAt' in entry
 			? await publishedRequest('/api/public/branded/stream', new URLSearchParams({ contentDid: entry.contentDid }), 30 * 60_000)
-			: await client().download(entry.contentDid);
+			: await client().downloadDesktop(entry);
 		const contentType = response.headers.get('content-type')?.split(';')[0] ?? '';
 		if (!response.body || !(contentType.startsWith('video/') || contentType === 'application/octet-stream')) {
 			await response.body?.cancel();
@@ -271,11 +287,11 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		} finally { await rm(temporary, { force: true }); }
 	}
 
-	async function prepareBrowserPreview(source: string, sha256: string, probe: Awaited<ReturnType<typeof probeVideo>>, job: Job) {
+	async function prepareBrowserPreview(source: string, sha256: string, probe: Awaited<ReturnType<typeof probeVideo>>, job: Job, cacheKey = job.key) {
 		if (probe.video.codec_name !== 'hevc') return null;
 		job.phase = 'preparing-preview';
 		await mkdir(root, { recursive: true });
-		const path = showrunnerBrowserPreviewPath(out, job.key, sha256);
+		const path = showrunnerBrowserPreviewPath(out, cacheKey, sha256);
 		if (!path) throw new ShowrunnerLibraryError('showrunner_preview_digest_invalid', 422,
 			'The HEVC video has an invalid source checksum. Download the approved video again.');
 		const temporary = join(root, '.preview-' + randomUUID() + '.mp4');

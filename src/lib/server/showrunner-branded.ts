@@ -14,6 +14,8 @@ export interface BrandedLibraryEntry {
 	contentDid: string;
 	mediaDid: string;
 	expectedSha256?: string;
+	approvalUpdatedAt?: string;
+	description?: string;
 	genre: string;
 	kind: 'clip' | 'bumper';
 	durationSeconds: number | null;
@@ -23,8 +25,8 @@ export type DesktopBrandedLibraryEntry = Omit<BrandedLibraryEntry, 'mediaDid'> &
 
 interface FeedRow {
 	assignment?: { brandedMediaDid?: string; contentDid?: string; status?: string; genre?: string;
-		brandedTitle?: string; brandedCreatorName?: string; brandedFileHash?: string };
-	content?: { did?: string; title?: string; creatorDid?: string; creatorName?: string; genre?: string; durationSeconds?: number };
+		brandedTitle?: string; brandedCreatorName?: string; brandedFileHash?: string; updatedAt?: Date | string; brandedDescription?: string };
+	content?: { did?: string; title?: string; creatorDid?: string; creatorName?: string; genre?: string; durationSeconds?: number; description?: string };
 	creator?: { did?: string; displayName?: string; name?: string };
 	hls?: { durationSeconds?: number };
 }
@@ -37,6 +39,15 @@ export function brandedMediaKind(genre: string, title: string): BrandedLibraryEn
 		(!genre && /bumper(?:[_. -]*\d+)?(?:\s*\(branded\))?$/iu.test(title)) ? 'bumper' : 'clip';
 }
 
+async function requireVideo(response: Response) {
+	const type = response.headers.get('content-type')?.split(';')[0] ?? '';
+	if (!response.body || !(type.startsWith('video/') || type === 'application/octet-stream')) {
+		await response.body?.cancel();
+		throw new ShowrunnerBrandedError('showrunner_file_invalid', 422, 'Showrunner did not return a video file.');
+	}
+	return response;
+}
+
 function brandedEntry(row: FeedRow): DesktopBrandedLibraryEntry | null {
 	const assignment = row?.assignment;
 	const content = row?.content;
@@ -45,12 +56,16 @@ function brandedEntry(row: FeedRow): DesktopBrandedLibraryEntry | null {
 	const mediaDid = clean(assignment?.brandedMediaDid);
 	if (!title || assignment?.status !== 'branded_approved' || !did.test(contentDid)) return null;
 	const sha256 = clean(assignment.brandedFileHash).toLowerCase();
+	const approvalUpdatedAt = assignment.updatedAt instanceof Date ? assignment.updatedAt.getTime() :
+		typeof assignment.updatedAt === 'string' ? Date.parse(assignment.updatedAt) : NaN;
 	const genre = clean(assignment.genre) || clean(content?.genre);
 	const duration = row.hls?.durationSeconds ?? content?.durationSeconds;
 	return {
 		name: title, title, contentDid, genre,
+		description: clean(assignment.brandedDescription) || clean(content?.description),
 		...(did.test(mediaDid) ? { mediaDid } : {}),
 		...(/^[a-f0-9]{64}$/u.test(sha256) ? { expectedSha256: sha256 } : {}),
+		...(Number.isFinite(approvalUpdatedAt) ? { approvalUpdatedAt: new Date(approvalUpdatedAt).toISOString() } : {}),
 		kind: brandedMediaKind(genre, title),
 		creatorName: clean(assignment?.brandedCreatorName) || clean(content?.creatorName) || clean(row.creator?.displayName) || clean(row.creator?.name),
 		creatorDid: clean(content?.creatorDid) || clean(row.creator?.did),
@@ -68,7 +83,7 @@ export function createShowrunnerBrandedClient({ baseUrl, headers, desktopLibrary
 	async function request(path: string, query: URLSearchParams, timeout: number) {
 		let response: Response;
 		try {
-			response = await fetchFn(baseUrl + path + '?' + query, {
+			response = await fetchFn(baseUrl + path + (query.size ? '?' + query : ''), {
 				headers, redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(timeout)
 			});
 		} catch {
@@ -166,14 +181,22 @@ export function createShowrunnerBrandedClient({ baseUrl, headers, desktopLibrary
 				'showrunner_library_key_invalid', 400, 'Choose an exact branded media item.');
 			const params = new URLSearchParams({ mediaDid: identifier, download: '1' });
 			if (filename) params.set('filename', filename.slice(0, 220));
-			const response = desktopLibraryPage ? await downloadDesktopObject(identifier) :
-				await request('/api/showrunner/branded/stream', params, 30 * 60_000);
-			const type = response.headers.get('content-type')?.split(';')[0] ?? '';
-			if (!response.body || !(type.startsWith('video/') || type === 'application/octet-stream')) {
+			return requireVideo(await request('/api/showrunner/branded/stream', params, 30 * 60_000));
+		},
+		async downloadDesktop({ contentDid, mediaDid }: Pick<DesktopBrandedLibraryEntry, 'contentDid' | 'mediaDid'>) {
+			const identifier = mediaDid ?? contentDid;
+			if (!did.test(identifier) || identifier.length > 2000) throw new ShowrunnerBrandedError(
+				'showrunner_library_key_invalid', 400, 'Choose an exact branded media item.');
+			// Registered assets carry the approved media identity. Only legacy entries need the content-key signer.
+			const response = mediaDid
+				? await request('/api/media/' + encodeURIComponent(mediaDid) + '/stream', new URLSearchParams(), 30 * 60_000)
+				: await downloadDesktopObject(contentDid);
+			if (response.status !== 200 || response.headers.has('x-branded-media-fallback')) {
 				await response.body?.cancel();
-				throw new ShowrunnerBrandedError('showrunner_file_invalid', 422, 'Showrunner did not return a video file.');
+				throw new ShowrunnerBrandedError('showrunner_exact_branded_file_unavailable', 422,
+					'Showrunner did not return the complete approved branded video.');
 			}
-			return response;
+			return requireVideo(response);
 		}
 	};
 }

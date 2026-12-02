@@ -437,11 +437,56 @@ test.describe('DJ Sets navigation and local library scale', () => {
     await expect(page.locator('#catalog .name')).toHaveText('Library fixture 2499');
   });
 
+  test('auditions a cloud download once and returns to the compilation without saving a cue', async ({ page }) => {
+    test.skip(!(await editorIsUp()), 'DJ Sets editor is unavailable');
+    const state = await (await page.request.get(STATE_URL)).json();
+    const comp = state.comps.find((entry: { items: unknown[] }) => entry.items.length);
+    const catalog = await (await page.request.get(new URL('/api/catalog', EDITOR_URL).toString())).json();
+    const source = catalog.items.find((entry: { videoCodec: string; durationSeconds: number }) =>
+      entry.videoCodec === 'h264' && entry.durationSeconds > 10);
+    test.skip(!comp || !source, 'No playable fixture');
+    const key = 'a'.repeat(64);
+    const name = 'Cloud audition fixture';
+    const item = { ...source, cloudKey: key, name, title: name };
+    let starts = 0;
+    await page.route('**/api/showrunner-library?*', (route) => route.fulfill({ json: {
+      ok: true, source: 'published', total: 1, nextOffset: null,
+      items: [{ key, name, kind: 'clip', cachedLocally: false }]
+    } }));
+    await page.route('**/api/showrunner-library/download?*', (route) => {
+      if (route.request().method() === 'POST') {
+        starts += 1;
+        return route.fulfill({ json: { ok: true, job: { phase: 'downloading', received: 2, bytes: 4 } } });
+      }
+      return route.fulfill({ json: { ok: true, job: { phase: 'complete', item } } });
+    });
+    await page.goto(new URL(`/player.html?mode=comp&comp=${comp.id}&source=playlist`, EDITOR_URL).toString());
+    const editor = page.frameLocator('#orderEditor');
+    await expect(editor.locator('#catalog .cat-item').first()).toBeVisible();
+    await editor.getByRole('combobox', { name: 'Media library' }).selectOption({ label: 'Published Showrunner' });
+    await editor.getByRole('button', { name: 'Download and preview ' + name }).click();
+    await expect(editor.locator('#catalog')).toContainText('Downloading 50%');
+    const preview = editor.getByRole('button', { name: 'Preview ' + name, exact: true });
+    await expect(preview).toBeVisible();
+    await expect(preview).toBeFocused();
+    await expect(page.locator('#nowSub')).toContainText('Catalog preview');
+    await expect(page.locator('#detailsToggle')).toHaveAttribute('aria-expanded', 'false');
+    await expect.poll(() => page.locator('video').evaluate((video) => video.currentTime)).toBeGreaterThan(0);
+    await preview.click();
+    expect(starts).toBe(1);
+    await editor.getByRole('button', { name: 'Keep in working crate: ' + name }).click();
+    await expect(editor.locator('#catalogCrate')).toContainText(name);
+    await editor.locator('.title-input').focus();
+    await expect(page.getByRole('button', { name: 'Back to compilation' })).toBeHidden();
+    await expect(editor.locator('#comps .track[data-index]')).toHaveCount(comp.items.length);
+  });
+
   test('keeps metadata focus contained and restores the invoking row', async ({ page }) => {
     await openEditor(page);
     const row = page.locator('#catalog .cat-item').first();
-    await row.focus();
-    await row.press('Enter');
+    const details = row.getByRole('button', { name: /^Metadata for / });
+    await details.focus();
+    await details.press('Enter');
     await expect(page.locator('#drawer')).toHaveAttribute('aria-hidden', 'false');
     await expect(page.locator('#drawerClose')).toBeFocused();
     await expect(page.locator('main')).toHaveAttribute('inert', '');
@@ -450,7 +495,7 @@ test.describe('DJ Sets navigation and local library scale', () => {
     expect(await page.locator('#drawer').evaluate((node) => node.contains(document.activeElement))).toBe(true);
     await page.keyboard.press('Escape');
     await expect(page.locator('#drawer')).toHaveAttribute('inert', '');
-    await expect(row).toBeFocused();
+    await expect(details).toBeFocused();
   });
 
   test('supports keyboard reorder and warns before unsaved navigation', async ({ page }) => {
