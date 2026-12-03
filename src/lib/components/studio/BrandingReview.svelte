@@ -1,9 +1,8 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, tick } from 'svelte';
 	import { beforeNavigate } from '$app/navigation';
 	import { SvelteSet } from 'svelte/reactivity';
-	import { StationSubnav } from '$lib/components/shared';
 	import { Button } from '$lib/components/ui';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import type { BrandingReviewItem, RebrandJob } from '$lib/server/branding-service';
@@ -21,6 +20,8 @@
 	}: Props = $props();
 
 	type Filter = 'all' | 'branded' | 'review' | 'approved' | 'flagged' | 'test';
+	type FocusZone = 'monitor' | 'queue';
+
 	const FILTERS: Array<{ id: Filter; label: string }> = [
 		{ id: 'all', label: 'All' },
 		{ id: 'branded', label: 'Branded' },
@@ -112,6 +113,13 @@
 		}
 	}
 
+	function isEditableTarget(target: EventTarget | null): boolean {
+		if (!(target instanceof HTMLElement)) return false;
+		const tag = target.tagName;
+		if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+		return target.isContentEditable;
+	}
+
 	let items = $state<BrandingReviewItem[]>([]);
 	let loading = $state(true);
 	let error = $state('');
@@ -134,10 +142,21 @@
 	let toastTimer: ReturnType<typeof setTimeout> | null = null;
 	let baseline = $state<Record<string, string>>({});
 
+	let focusZone = $state<FocusZone>('queue');
 	let previewVariant = $state<'branded' | 'original'>('branded');
 	let playerMuted = $state(false);
+	let autoPlayOnSwitch = $state(true);
+	let isPlaying = $state(false);
+	let currentTime = $state(0);
+	let mediaDuration = $state(0);
 	let mediaVersion = $state(1);
+	let seekPulse = $state('');
+	let seekPulseTimer: ReturnType<typeof setTimeout> | null = null;
+	let pendingAutoPlay = false;
+
 	let previewVideoEl = $state<HTMLVideoElement | null>(null);
+	let titleInputEl = $state<HTMLInputElement | null>(null);
+	let queueListEl = $state<HTMLUListElement | null>(null);
 	let detailsOpen = $state(false);
 
 	function editableSignature(item: BrandingReviewItem): string {
@@ -249,6 +268,18 @@
 			? `/api/branding/media?sha=${encodeURIComponent(selectedItem.sourceSha256)}&variant=${effectivePreviewVariant}&v=${mediaVersion}`
 			: ''
 	);
+	const effectiveDuration = $derived(
+		mediaDuration > 0 ? mediaDuration : (selectedItem?.durationSeconds ?? 0)
+	);
+	const progressPct = $derived(
+		effectiveDuration > 0 ? Math.min(100, Math.max(0, (currentTime / effectiveDuration) * 100)) : 0
+	);
+	const introWindowPct = $derived(
+		effectiveDuration > 0 ? Math.min(20, (5 / effectiveDuration) * 100) : 0
+	);
+	const outroWindowPct = $derived(
+		effectiveDuration > 0 ? Math.min(20, (5 / effectiveDuration) * 100) : 0
+	);
 
 	function warnUnsaved(event: BeforeUnloadEvent): void {
 		if (dirtyRows.length > 0) {
@@ -257,15 +288,221 @@
 		}
 	}
 
+	function flashSeekPulse(label: string): void {
+		seekPulse = label;
+		if (seekPulseTimer) clearTimeout(seekPulseTimer);
+		seekPulseTimer = setTimeout(() => (seekPulse = ''), 1200);
+	}
+
+	async function scrollActiveRowIntoView(): Promise<void> {
+		await tick();
+		const activeEl = queueListEl?.querySelector<HTMLElement>('.queue-row.active');
+		activeEl?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+	}
+
+	function selectByIndex(index: number, shouldPlay = autoPlayOnSwitch): void {
+		const target = visible[index];
+		if (!target) return;
+		pendingAutoPlay = shouldPlay;
+		currentTime = 0;
+		mediaDuration = target.durationSeconds ?? 0;
+		isPlaying = false;
+		selectedSha = target.sourceSha256;
+		void scrollActiveRowIntoView();
+	}
+
+	function selectItem(item: BrandingReviewItem, zone: FocusZone = 'queue'): void {
+		focusZone = zone;
+		if (selectedSha === item.sourceSha256) return;
+		pendingAutoPlay = autoPlayOnSwitch;
+		currentTime = 0;
+		mediaDuration = item.durationSeconds ?? 0;
+		isPlaying = false;
+		selectedSha = item.sourceSha256;
+		void scrollActiveRowIntoView();
+	}
+
+	function seekPreview(targetSeconds: number, label?: string, playAfter = true): void {
+		const el = previewVideoEl;
+		const dur =
+			el && Number.isFinite(el.duration) && el.duration > 0 ? el.duration : effectiveDuration;
+		const clamped =
+			targetSeconds < 0 ? Math.max(0, dur + targetSeconds) : Math.min(Math.max(0, targetSeconds), dur || 0);
+		if (el) {
+			el.currentTime = clamped;
+			currentTime = clamped;
+			if (playAfter) void el.play().catch(() => {});
+		}
+		if (label) flashSeekPulse(label);
+	}
+
+	function skipBy(deltaSeconds: number): void {
+		const el = previewVideoEl;
+		const base = el ? el.currentTime : currentTime;
+		const target = base + deltaSeconds;
+		seekPreview(
+			target,
+			deltaSeconds > 0 ? `+${deltaSeconds}s` : `${deltaSeconds}s`,
+			autoPlayOnSwitch || isPlaying
+		);
+	}
+
+	function jumpIntro(): void {
+		seekPreview(0, 'Intro · 0:00', true);
+	}
+
+	function jumpOutroLabel(): void {
+		// Position ~5.5s before end so the operator sees the closing label fade cleanly in at -5.0s
+		seekPreview(-5.5, 'Outro · -5.5s', true);
+	}
+
+	function togglePlayPause(): void {
+		if (!previewVideoEl) return;
+		if (previewVideoEl.paused) void previewVideoEl.play().catch(() => {});
+		else previewVideoEl.pause();
+	}
+
+	function handleScrubPointer(event: MouseEvent): void {
+		const track = event.currentTarget as HTMLElement;
+		const rect = track.getBoundingClientRect();
+		if (rect.width <= 0 || effectiveDuration <= 0) return;
+		const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+		seekPreview(ratio * effectiveDuration, formatDuration(ratio * effectiveDuration), isPlaying);
+	}
+
+	function handleScrubKey(event: KeyboardEvent): void {
+		if (event.key === 'ArrowRight') {
+			event.preventDefault();
+			skipBy(10);
+		} else if (event.key === 'ArrowLeft') {
+			event.preventDefault();
+			skipBy(-10);
+		} else if (event.key === 'Home') {
+			event.preventDefault();
+			jumpIntro();
+		} else if (event.key === 'End') {
+			event.preventDefault();
+			jumpOutroLabel();
+		}
+	}
+
+	function toggleFullscreen(): void {
+		if (!previewVideoEl) return;
+		if (document.fullscreenElement) {
+			void document.exitFullscreen().catch(() => {});
+		} else {
+			void previewVideoEl.requestFullscreen?.().catch(() => {});
+		}
+	}
+
+	function handleGlobalKeydown(event: KeyboardEvent): void {
+		if (event.metaKey || event.ctrlKey) {
+			if (event.key === 'Enter' && selectedItem && isEditableTarget(event.target)) {
+				event.preventDefault();
+				void saveAndRerender(selectedItem);
+			}
+			return;
+		}
+		if (event.altKey) return;
+
+		if (event.key === 'Escape' && isEditableTarget(event.target)) {
+			(event.target as HTMLElement).blur();
+			return;
+		}
+		if (isEditableTarget(event.target)) return;
+
+		if (event.key === 'ArrowDown') {
+			event.preventDefault();
+			const next = selectedIndex < 0 ? 0 : Math.min(visible.length - 1, selectedIndex + 1);
+			if (next !== selectedIndex || selectedIndex < 0) selectByIndex(next, autoPlayOnSwitch);
+			return;
+		}
+		if (event.key === 'ArrowUp') {
+			event.preventDefault();
+			const prev = selectedIndex <= 0 ? 0 : selectedIndex - 1;
+			if (prev !== selectedIndex) selectByIndex(prev, autoPlayOnSwitch);
+			return;
+		}
+		if (event.key === 'ArrowLeft') {
+			event.preventDefault();
+			if (focusZone === 'queue' || event.shiftKey) {
+				jumpIntro();
+			} else {
+				skipBy(-10);
+			}
+			return;
+		}
+		if (event.key === 'ArrowRight') {
+			event.preventDefault();
+			if (focusZone === 'queue' || event.shiftKey) {
+				jumpOutroLabel();
+			} else {
+				skipBy(10);
+			}
+			return;
+		}
+		if (event.key === ' ' || event.code === 'Space') {
+			event.preventDefault();
+			togglePlayPause();
+			return;
+		}
+		if (event.key === 'Home' || event.key === '0') {
+			event.preventDefault();
+			jumpIntro();
+			return;
+		}
+		if (event.key === 'End') {
+			event.preventDefault();
+			jumpOutroLabel();
+			return;
+		}
+		if (event.key === 'm' || event.key === 'M') {
+			event.preventDefault();
+			playerMuted = !playerMuted;
+			flashSeekPulse(playerMuted ? 'Muted' : 'Sound on');
+			return;
+		}
+		if (event.key === 'b' || event.key === 'B') {
+			if (selectedItem?.brandedPath) {
+				event.preventDefault();
+				previewVariant = previewVariant === 'branded' ? 'original' : 'branded';
+				flashSeekPulse(previewVariant === 'branded' ? 'Branded' : 'Original');
+			}
+			return;
+		}
+		if (event.key === 'e' || event.key === 'E') {
+			if (titleInputEl) {
+				event.preventDefault();
+				titleInputEl.focus();
+				titleInputEl.select();
+			}
+			return;
+		}
+		if (event.key === 'Tab') {
+			// Toggle keyboard arrow-key mode between Queue (Intro/Outro) and Monitor (±10s scrub) without touching the mouse
+			event.preventDefault();
+			focusZone = focusZone === 'queue' ? 'monitor' : 'queue';
+			flashSeekPulse(focusZone === 'queue' ? 'Queue · Intro/Outro' : 'Monitor · ±10s');
+			if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+				document.activeElement.blur();
+			}
+		}
+	}
+
 	onMount(() => {
 		researchLinks = readResearchLinks();
 		window.addEventListener('beforeunload', warnUnsaved);
+		window.addEventListener('keydown', handleGlobalKeydown);
 		void load();
 	});
 	onDestroy(() => {
 		if (jobTimer) clearTimeout(jobTimer);
 		if (toastTimer) clearTimeout(toastTimer);
-		if (typeof window !== 'undefined') window.removeEventListener('beforeunload', warnUnsaved);
+		if (seekPulseTimer) clearTimeout(seekPulseTimer);
+		if (typeof window !== 'undefined') {
+			window.removeEventListener('beforeunload', warnUnsaved);
+			window.removeEventListener('keydown', handleGlobalKeydown);
+		}
 	});
 
 	function showToast(message: string): void {
@@ -289,19 +526,17 @@
 			rememberBaseline(items);
 			if (!selectedSha || !items.some((item) => item.sourceSha256 === selectedSha)) {
 				const first = items.find((item) => !item.isTest) ?? items[0];
-				if (first) selectedSha = first.sourceSha256;
+				if (first) {
+					selectedSha = first.sourceSha256;
+					mediaDuration = first.durationSeconds ?? 0;
+					pendingAutoPlay = autoPlayOnSwitch;
+				}
 			}
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : String(cause);
 		} finally {
 			loading = false;
 		}
-	}
-
-	function selectByIndex(index: number): void {
-		const target = visible[index];
-		if (!target) return;
-		selectedSha = target.sourceSha256;
 	}
 
 	function toggleSelected(sha: string): void {
@@ -338,23 +573,6 @@
 		} catch {
 			return item.decision;
 		}
-	}
-
-	function seekPreview(targetSeconds: number): void {
-		if (!previewVideoEl) return;
-		const duration = Number.isFinite(previewVideoEl.duration)
-			? previewVideoEl.duration
-			: (selectedItem?.durationSeconds ?? 0);
-		const clamped =
-			targetSeconds < 0 ? Math.max(0, duration + targetSeconds) : Math.max(0, targetSeconds);
-		previewVideoEl.currentTime = clamped;
-		void previewVideoEl.play().catch(() => {});
-	}
-
-	function togglePlayPause(): void {
-		if (!previewVideoEl) return;
-		if (previewVideoEl.paused) void previewVideoEl.play().catch(() => {});
-		else previewVideoEl.pause();
 	}
 
 	async function saveItem(item: BrandingReviewItem, decision = item.decision): Promise<boolean> {
@@ -608,23 +826,28 @@
 
 <div class="review-shell" class:embedded>
 	<h1 class="sr-only">Label Review</h1>
-	<StationSubnav
-		label="Brand and label review"
-		tabs={[
-			{
-				id: 'review',
-				label: realItems.length
-					? `Brand & Label (${brandedCount}/${realItems.length})`
-					: 'Brand & Label'
-			}
-		]}
-		activeId="review"
-		onSelect={() => {}}
-	>
-		{#snippet actions()}
+
+	<!-- Single streamlined operator toolbar (zero double-subnav chrome) -->
+	<div class="review-toolbar">
+		<div class="toolbar-status">
 			<span class="verdict-pill" class:ready role="status">
 				{ready ? 'READY FOR FINISHING' : 'REVIEW IN PROGRESS'} · {readyCount}/{realItems.length} approved
 			</span>
+			<span class="toolbar-metric">{brandedCount}/{realItems.length} branded</span>
+			{#if filterCounts.flagged > 0}
+				<button
+					type="button"
+					class="flag-jump"
+					onclick={() => {
+						filter = filter === 'flagged' ? 'all' : 'flagged';
+						focusZone = 'queue';
+					}}
+				>
+					{filterCounts.flagged} flagged
+				</button>
+			{/if}
+		</div>
+		<div class="toolbar-actions">
 			<button
 				type="button"
 				class="btn-ghost"
@@ -657,8 +880,8 @@
 			>
 				{syncingCatalog ? 'Syncing…' : 'Send to Show Catalog'}
 			</button>
-		{/snippet}
-	</StationSubnav>
+		</div>
+	</div>
 
 	{#if toast}
 		<div class="status-banner" role="status">{toast}</div>
@@ -701,10 +924,16 @@
 		</div>
 	{:else}
 		<div class="studio-grid">
-			<!-- Left primary stage: Broadcast Video Monitor up top + Focused Editor below -->
+			<!-- Left Primary Stage: Unobstructed Video Monitor up top + Focused Editor below -->
 			<section class="stage-pane">
 				{#if selectedItem}
-					<div class="player-card">
+					<!-- svelte-ignore a11y_no_static_element_interactions -->
+					<div
+						class="player-card"
+						class:zone-active={focusZone === 'monitor'}
+						onmousedown={() => (focusZone = 'monitor')}
+					>
+						<!-- All player controls sit strictly ABOVE the video frame so nothing ever covers the labels -->
 						<div class="player-bar">
 							<div class="source-tabs" role="tablist" aria-label="Video version">
 								<button
@@ -726,52 +955,162 @@
 								>
 									Original
 								</button>
+								<span
+									class="zone-chip"
+									class:active={focusZone === 'monitor'}
+									title="Click monitor for ←/→ 10-second scrubbing"
+								>
+									{focusZone === 'monitor' ? '←/→ 10s scrub' : 'Click for 10s scrub'}
+								</span>
 							</div>
+
 							<div class="transport">
 								<button
 									type="button"
 									class="btn-ghost"
 									disabled={selectedIndex <= 0}
 									onclick={() => selectByIndex(selectedIndex - 1)}
+									title="Previous video (↑)"
 								>
 									Prev
 								</button>
-								<button type="button" class="btn-ghost" onclick={togglePlayPause}>
-									Play / Pause
+								<button
+									type="button"
+									class="btn-ghost"
+									onclick={() => skipBy(-10)}
+									title="Back 10 seconds (← in monitor)"
+								>
+									-10s
+								</button>
+								<button
+									type="button"
+									class="btn-ghost play-btn"
+									onclick={togglePlayPause}
+									title="Play / Pause (Space)"
+								>
+									{isPlaying ? 'Pause' : 'Play'}
+								</button>
+								<button
+									type="button"
+									class="btn-ghost"
+									onclick={() => skipBy(10)}
+									title="Forward 10 seconds (→ in monitor)"
+								>
+									+10s
 								</button>
 								<button
 									type="button"
 									class="btn-ghost"
 									disabled={selectedIndex < 0 || selectedIndex >= visible.length - 1}
 									onclick={() => selectByIndex(selectedIndex + 1)}
+									title="Next video (↓)"
 								>
 									Next
 								</button>
-								<button type="button" class="btn-ghost" onclick={() => seekPreview(0)}>
-									Intro (0s)
+								<span class="bar-divider" aria-hidden="true"></span>
+								<button
+									type="button"
+									class="btn-ghost"
+									onclick={jumpIntro}
+									title="Opening label (0:00)"
+								>
+									Intro
 								</button>
-								<button type="button" class="btn-ghost" onclick={() => seekPreview(-4.5)}>
-									Outro (-4.5s)
+								<button
+									type="button"
+									class="btn-ghost"
+									onclick={jumpOutroLabel}
+									title="Closing label (-5.5s)"
+								>
+									Outro
 								</button>
 								<button
 									type="button"
 									class="btn-ghost"
 									onclick={() => (playerMuted = !playerMuted)}
+									title="Mute / Unmute (M)"
 								>
 									{playerMuted ? 'Sound on' : 'Mute'}
+								</button>
+								<button
+									type="button"
+									class="btn-ghost"
+									onclick={toggleFullscreen}
+									title="Fullscreen"
+								>
+									Full
 								</button>
 							</div>
 						</div>
 
-						<div class="video-frame">
+						<!-- External timeline scrubber ABOVE the video canvas (with Intro 0-5s & Outro -5s credit markers) -->
+						<div class="scrubber-row">
+							<span class="timecode">{formatDuration(currentTime)}</span>
+							<div
+								class="scrubber-track"
+								role="slider"
+								tabindex="0"
+								aria-label="Video timeline"
+								aria-valuemin={0}
+								aria-valuemax={Math.round(effectiveDuration)}
+								aria-valuenow={Math.round(currentTime)}
+								onclick={handleScrubPointer}
+								onkeydown={handleScrubKey}
+							>
+								<div
+									class="credit-marker intro-marker"
+									style={`width: ${introWindowPct}%`}
+									title="Opening label (0–5s)"
+								></div>
+								<div
+									class="credit-marker outro-marker"
+									style={`width: ${outroWindowPct}%`}
+									title="Closing label (final 5s)"
+								></div>
+								<div class="scrubber-fill" style={`width: ${progressPct}%`}></div>
+								<div class="scrubber-thumb" style={`left: ${progressPct}%`}></div>
+							</div>
+							<span class="timecode">{formatDuration(effectiveDuration)}</span>
+							{#if seekPulse}
+								<span class="seek-pulse">{seekPulse}</span>
+							{/if}
+						</div>
+
+						<!-- Pure, 100% unobstructed broadcast video canvas (no native controls covering lower-left credits!) -->
+						<!-- svelte-ignore a11y_click_events_have_key_events -->
+						<!-- svelte-ignore a11y_no_static_element_interactions -->
+						<div
+							class="video-frame"
+							onclick={() => {
+								focusZone = 'monitor';
+								togglePlayPause();
+							}}
+							title="Click video to Play / Pause"
+						>
 							{#key previewSrc}
 								<video
 									bind:this={previewVideoEl}
 									src={previewSrc}
+									autoplay={autoPlayOnSwitch}
 									muted={playerMuted}
-									controls
-									preload="metadata"
+									preload="auto"
 									playsinline
+									onloadedmetadata={(event) => {
+										const el = event.currentTarget;
+										if (Number.isFinite(el.duration) && el.duration > 0) {
+											mediaDuration = el.duration;
+										}
+										if (pendingAutoPlay || autoPlayOnSwitch) {
+											pendingAutoPlay = false;
+											void el.play().catch(() => {});
+										}
+									}}
+									ontimeupdate={(event) => {
+										currentTime = event.currentTarget.currentTime;
+									}}
+									onplay={() => (isPlaying = true)}
+									onpause={() => (isPlaying = false)}
+									onended={() => (isPlaying = false)}
 								>
 									<track kind="captions" />
 								</video>
@@ -784,8 +1123,8 @@
 									.label.title}
 							</span>
 							<span class="caption-meta">
-								{formatDuration(selectedItem.durationSeconds)} · {selectedItem.width ?? '?'}×{selectedItem.height ??
-									'?'} · {selectedItem.codec ?? 'video'}{#if selectedItem.audioCodec} / {selectedItem.audioCodec}{/if}
+								{selectedItem.width ?? '?'}×{selectedItem.height ?? '?'} · {selectedItem.codec ??
+									'video'}{#if selectedItem.audioCodec} / {selectedItem.audioCodec}{/if}
 							</span>
 						</div>
 					</div>
@@ -827,6 +1166,7 @@
 							<label class="field">
 								<span>Title</span>
 								<input
+									bind:this={titleInputEl}
 									aria-label={`${selectedItem.fileName} title`}
 									value={selectedItem.label.title}
 									oninput={(event) =>
@@ -882,6 +1222,7 @@
 										savingSha === selectedItem.sourceSha256 ||
 										job?.status === 'running'
 									}
+									title="Save edits and re-render this video (⌘↵)"
 								>
 									{rerenderingSha === selectedItem.sourceSha256
 										? 'Starting render…'
@@ -1019,12 +1360,28 @@
 								</div>
 							</div>
 						{/if}
+
+						<div class="hotkey-hint">
+							<span><kbd>↑</kbd><kbd>↓</kbd> Next/Prev</span>
+							<span><kbd>←</kbd><kbd>→</kbd> {focusZone === 'queue' ? 'Intro / Outro' : '±10s scrub'}</span>
+							<span><kbd>Tab</kbd> Switch mode</span>
+							<span><kbd>Space</kbd> Play</span>
+							<span><kbd>B</kbd> Branded/Orig</span>
+							<span><kbd>E</kbd> Edit</span>
+							<span><kbd>⌘↵</kbd> Save &amp; Re-render</span>
+						</div>
 					</div>
 				{/if}
 			</section>
 
 			<!-- Right Rail (410px, mirrors Show Compiler Library rail): Clean Scannable Queue -->
-			<aside class="queue-pane" aria-label="Incoming videos queue">
+			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+			<aside
+				class="queue-pane"
+				class:zone-active={focusZone === 'queue'}
+				aria-label="Incoming videos queue"
+				onmousedown={() => (focusZone = 'queue')}
+			>
 				<div class="queue-controls">
 					<div class="queue-search-row">
 						<input
@@ -1065,14 +1422,23 @@
 
 				<div class="queue-meta">
 					<span>Showing {visible.length} of {items.length}</span>
-					{#if selected.size > 0}
-						<button type="button" class="link-btn" onclick={() => selected.clear()}>
-							Clear selection ({selected.size})
-						</button>
-					{/if}
+					<div class="queue-meta-right">
+						<span class="zone-chip" class:active={focusZone === 'queue'}>
+							{focusZone === 'queue' ? '← Intro · → Outro' : 'Click for Intro/Outro'}
+						</span>
+						<label class="autoplay-toggle" title="Auto-play when switching videos with ↑/↓">
+							<input type="checkbox" bind:checked={autoPlayOnSwitch} />
+							<span>Auto-play</span>
+						</label>
+						{#if selected.size > 0}
+							<button type="button" class="link-btn" onclick={() => selected.clear()}>
+								Clear ({selected.size})
+							</button>
+						{/if}
+					</div>
 				</div>
 
-				<ul class="queue-list">
+				<ul class="queue-list" bind:this={queueListEl}>
 					{#each visible as item (item.sourceSha256)}
 						{@const active = selectedItem?.sourceSha256 === item.sourceSha256}
 						{@const flagged = isFlagged(item)}
@@ -1088,7 +1454,7 @@
 							<button
 								type="button"
 								class="row-main"
-								onclick={() => (selectedSha = item.sourceSha256)}
+								onclick={() => selectItem(item, 'queue')}
 							>
 								<div class="row-top">
 									<strong class="row-title">{item.label.title}</strong>
@@ -1157,11 +1523,44 @@
 		background: var(--color-surface-bg);
 		color: var(--color-text-primary);
 	}
+	.review-toolbar {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.5rem;
+		padding: 0.5rem 1rem;
+		border-bottom: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-card);
+	}
+	.toolbar-status,
+	.toolbar-actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.45rem;
+	}
+	.toolbar-metric {
+		font-size: var(--text-xs);
+		color: var(--color-text-secondary);
+		font-variant-numeric: tabular-nums;
+	}
+	.flag-jump {
+		font: inherit;
+		font-size: var(--text-2xs);
+		font-weight: 600;
+		padding: 0.2rem 0.5rem;
+		border-radius: var(--radius-pill);
+		background: var(--color-status-warn-soft);
+		border: 1px solid var(--color-status-warn-border);
+		color: var(--color-status-warn);
+		cursor: pointer;
+	}
 	.verdict-pill {
 		font-size: var(--text-2xs);
 		font-weight: 600;
 		letter-spacing: var(--tracking-wide);
-		padding: 0.25rem 0.55rem;
+		padding: 0.22rem 0.55rem;
 		border-radius: var(--radius-pill);
 		background: var(--color-status-warn-soft);
 		border: 1px solid var(--color-status-warn-border);
@@ -1179,7 +1578,7 @@
 		font: inherit;
 		font-size: var(--text-xs);
 		border-radius: var(--radius-sm);
-		padding: 0.34rem 0.65rem;
+		padding: 0.32rem 0.6rem;
 		cursor: pointer;
 		border: 1px solid var(--color-border-subtle);
 		background: var(--color-surface-raised);
@@ -1202,13 +1601,23 @@
 	}
 	.btn-mini {
 		font-size: var(--text-2xs);
-		padding: 0.24rem 0.5rem;
+		padding: 0.22rem 0.48rem;
 	}
 	.btn-ghost:disabled,
 	.btn-primary:disabled,
 	.btn-mini:disabled {
 		opacity: 0.45;
 		cursor: not-allowed;
+	}
+	.play-btn {
+		min-width: 3.6rem;
+		font-weight: 600;
+	}
+	.bar-divider {
+		width: 1px;
+		height: 1rem;
+		background: var(--color-border-subtle);
+		margin: 0 0.1rem;
 	}
 	.status-banner,
 	.error-banner {
@@ -1267,7 +1676,6 @@
 		gap: 0.5rem;
 		margin-top: 0.25rem;
 	}
-	/* Mirrors ShowCompilerWorkspace .compiler-grid exactly */
 	.studio-grid {
 		flex: 1;
 		min-height: 0;
@@ -1281,7 +1689,7 @@
 		min-height: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 0.75rem;
+		gap: 0.7rem;
 		overflow-y: auto;
 	}
 	.player-card {
@@ -1292,6 +1700,11 @@
 		background: var(--color-surface-card);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-lg);
+		transition: border-color 140ms ease;
+	}
+	.player-card.zone-active,
+	.queue-pane.zone-active {
+		border-color: var(--color-accent-interactive-border);
 	}
 	.player-bar {
 		display: flex;
@@ -1304,13 +1717,13 @@
 	.transport {
 		display: flex;
 		align-items: center;
-		gap: 0.35rem;
+		gap: 0.3rem;
 		flex-wrap: wrap;
 	}
 	.source-tabs button {
 		font: inherit;
 		font-size: var(--text-xs);
-		padding: 0.28rem 0.65rem;
+		padding: 0.26rem 0.6rem;
 		border-radius: var(--radius-sm);
 		border: 1px solid var(--color-border-subtle);
 		background: var(--color-surface-raised);
@@ -1327,10 +1740,90 @@
 		opacity: 0.4;
 		cursor: not-allowed;
 	}
+	.zone-chip {
+		font-size: var(--text-2xs);
+		padding: 0.16rem 0.45rem;
+		border-radius: var(--radius-pill);
+		border: 1px solid var(--color-border-subtle);
+		color: var(--color-text-muted);
+		white-space: nowrap;
+	}
+	.zone-chip.active {
+		border-color: var(--color-accent-interactive-border);
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
+		font-weight: 600;
+	}
+	/* External scrubber bar sits strictly ABOVE the video frame */
+	.scrubber-row {
+		display: flex;
+		align-items: center;
+		gap: 0.55rem;
+		padding: 0.1rem 0.15rem;
+	}
+	.timecode {
+		font-size: var(--text-2xs);
+		font-family: var(--font-mono);
+		color: var(--color-text-secondary);
+		font-variant-numeric: tabular-nums;
+		min-width: 2.8rem;
+		text-align: center;
+	}
+	.scrubber-track {
+		position: relative;
+		flex: 1;
+		height: 0.55rem;
+		border-radius: var(--radius-pill);
+		background: var(--color-surface-raised);
+		border: 1px solid var(--color-border-subtle);
+		cursor: pointer;
+		overflow: visible;
+	}
+	.credit-marker {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		background: var(--color-status-ok-soft);
+		pointer-events: none;
+	}
+	.intro-marker {
+		left: 0;
+		border-radius: var(--radius-pill);
+	}
+	.outro-marker {
+		right: 0;
+		border-radius: var(--radius-pill);
+	}
+	.scrubber-fill {
+		position: absolute;
+		left: 0;
+		top: 0;
+		bottom: 0;
+		border-radius: var(--radius-pill);
+		background: var(--color-accent-interactive);
+		pointer-events: none;
+	}
+	.scrubber-thumb {
+		position: absolute;
+		top: 50%;
+		width: 0.72rem;
+		height: 0.72rem;
+		border-radius: var(--radius-pill);
+		background: var(--color-text-primary);
+		border: 2px solid var(--color-accent-interactive);
+		transform: translate(-50%, -50%);
+		pointer-events: none;
+	}
+	.seek-pulse {
+		font-size: var(--text-2xs);
+		font-weight: 600;
+		color: var(--color-accent-interactive);
+		white-space: nowrap;
+	}
 	.video-frame {
 		width: 100%;
 		aspect-ratio: 16 / 9;
-		max-height: 44vh;
+		max-height: 49vh;
 		background: var(--color-surface-bg);
 		border-radius: var(--radius-md);
 		border: 1px solid var(--color-border-subtle);
@@ -1338,11 +1831,13 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
+		cursor: pointer;
 	}
 	.video-frame video {
 		width: 100%;
 		height: 100%;
 		object-fit: contain;
+		display: block;
 	}
 	.player-caption {
 		display: flex;
@@ -1365,8 +1860,8 @@
 	}
 	.editor-card {
 		display: grid;
-		gap: 0.7rem;
-		padding: 0.85rem;
+		gap: 0.65rem;
+		padding: 0.8rem;
 		background: var(--color-surface-card);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-lg);
@@ -1391,11 +1886,11 @@
 	.editor-fields {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 0.65rem;
+		gap: 0.6rem;
 	}
 	.field {
 		display: grid;
-		gap: 0.25rem;
+		gap: 0.22rem;
 		font-size: var(--text-2xs);
 		color: var(--color-text-muted);
 	}
@@ -1407,7 +1902,7 @@
 		color: var(--color-text-primary);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-sm);
-		padding: 0.42rem 0.55rem;
+		padding: 0.4rem 0.55rem;
 		font: inherit;
 		font-size: var(--text-xs);
 	}
@@ -1423,7 +1918,6 @@
 		align-items: center;
 		gap: 0.5rem;
 		flex-wrap: wrap;
-		padding-top: 0.2rem;
 	}
 	.editor-primary-actions {
 		display: flex;
@@ -1443,13 +1937,13 @@
 	.details-drawer {
 		display: grid;
 		gap: 0.5rem;
-		padding-top: 0.65rem;
+		padding-top: 0.6rem;
 		border-top: 1px solid var(--color-border-subtle);
 	}
 	.details-grid {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 0.65rem;
+		gap: 0.6rem;
 	}
 	.detail-line {
 		margin: 0;
@@ -1465,13 +1959,31 @@
 		flex-wrap: wrap;
 		gap: 0.4rem;
 	}
+	.hotkey-hint {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.65rem;
+		padding-top: 0.45rem;
+		border-top: 1px solid var(--color-border-subtle);
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+	.hotkey-hint kbd {
+		font-family: var(--font-mono);
+		font-size: var(--text-2xs);
+		padding: 0.06rem 0.3rem;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--color-border-strong);
+		background: var(--color-surface-raised);
+		color: var(--color-text-primary);
+		margin-right: 0.15rem;
+	}
 	.mono {
 		font-family: var(--font-mono);
 		font-size: var(--text-2xs);
 		word-break: break-all;
 		color: var(--color-text-muted);
 	}
-	/* Right Rail Queue — mirrors Show Compiler catalog rail */
 	.queue-pane {
 		min-height: 0;
 		display: flex;
@@ -1480,6 +1992,7 @@
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-lg);
 		overflow: hidden;
+		transition: border-color 140ms ease;
 	}
 	.queue-controls {
 		display: grid;
@@ -1524,10 +2037,27 @@
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
-		padding: 0.38rem 0.7rem;
+		gap: 0.4rem;
+		padding: 0.38rem 0.65rem;
 		font-size: var(--text-2xs);
 		color: var(--color-text-muted);
 		border-bottom: 1px solid var(--color-border-subtle);
+		flex-wrap: wrap;
+	}
+	.queue-meta-right {
+		display: flex;
+		align-items: center;
+		gap: 0.45rem;
+	}
+	.autoplay-toggle {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.25rem;
+		cursor: pointer;
+		color: var(--color-text-secondary);
+	}
+	.autoplay-toggle input {
+		margin: 0;
 	}
 	.queue-list {
 		list-style: none;
