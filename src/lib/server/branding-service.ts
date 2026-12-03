@@ -82,6 +82,7 @@ export interface RebrandJob {
 	resultsPath: string;
 	logPath: string;
 	startedAt: string;
+	pid?: number;
 	completedAt?: string;
 	completed?: number;
 	failed?: number;
@@ -821,6 +822,10 @@ export function startRebrandJob(
 		detached: true,
 		stdio: ['ignore', logFd, logFd]
 	});
+	if (typeof child.pid === 'number') {
+		job.pid = child.pid;
+		writeJobRecord(jobPath, job);
+	}
 	child.on('error', (error) => {
 		persistJobOutcome(jobPath, {
 			status: 'failed',
@@ -909,6 +914,44 @@ export function readRebrandJob(id: string): RebrandJob {
 		job.logTail = log.slice(-2000);
 	} catch {
 		job.logTail = '';
+	}
+	if (job.status === 'running') {
+		let staleOrDead = false;
+		if (typeof job.pid === 'number' && job.pid > 0) {
+			try {
+				process.kill(job.pid, 0);
+			} catch (err) {
+				const code = (err as NodeJS.ErrnoException)?.code;
+				if (code === 'ESRCH') staleOrDead = true;
+			}
+		} else {
+			// Legacy job.json recorded before PID tracking: if neither job.json nor brand.log
+			// has been touched in over 5 minutes, the detached worker is no longer running.
+			const STALE_MS = 5 * 60 * 1000;
+			let latestActivityMs = Date.parse(job.startedAt) || 0;
+			for (const candidatePath of [job.logPath, resultsPath, jobPath]) {
+				try {
+					const mtime = statSync(candidatePath).mtimeMs;
+					if (mtime > latestActivityMs) latestActivityMs = mtime;
+				} catch {
+					// File may not exist yet
+				}
+			}
+			if (latestActivityMs > 0 && Date.now() - latestActivityMs > STALE_MS) {
+				staleOrDead = true;
+			}
+		}
+		if (staleOrDead) {
+			const completedAt = new Date().toISOString();
+			job.status = 'failed';
+			job.completedAt = completedAt;
+			job.error = 'branding_job_interrupted';
+			persistJobOutcome(
+				jobPath,
+				{ status: 'failed', completedAt, error: 'branding_job_interrupted' },
+				true
+			);
+		}
 	}
 	return projectRebrandJob(job);
 }
