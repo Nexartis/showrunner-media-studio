@@ -40,13 +40,28 @@ const HANDLE_PRIORITY: Record<string, number> = {
 	Udio: 5
 };
 
+const PLATFORM_OWN_HANDLES = new Set([
+	'aimusicvideo',
+	'aimvshow',
+	'musicvideoshow',
+	'musicvideoshowai',
+	'ocmeco',
+	'ocmeregistry',
+	'nexartis',
+	'dropasignal',
+	'centerstageai',
+	'thesoundroom'
+]);
+
 export function extractSocialHandles(text: string): Array<{ handle: string; platform: string }> {
 	const found: Array<{ handle: string; platform: string }> = [];
 	const seen = new Set<string>();
 	const push = (platform: string, rawHandle: string) => {
 		const clean = rawHandle.replace(/^@+/, '').replace(/[.,;:!?)'"\\]+$/, '');
 		if (!clean || clean.length < 2 || clean.length > 36) return;
-		const key = `${platform}:${clean.toLowerCase()}`;
+		const normalized = clean.toLowerCase();
+		if (PLATFORM_OWN_HANDLES.has(normalized)) return;
+		const key = `${platform}:${normalized}`;
 		if (seen.has(key)) return;
 		seen.add(key);
 		found.push({ handle: `${platform}: @${clean}`, platform });

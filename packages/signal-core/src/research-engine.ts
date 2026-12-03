@@ -66,6 +66,20 @@ function domainOf(url: string): string {
 	}
 }
 
+const SHOWRUNNER_PLATFORM_DOMAINS = [
+	'musicvideoshow.ai',
+	'ocmeco.org',
+	'ocmeregistry.com',
+	'dropasignal.link',
+	'centerstageai.link',
+	'thesoundroom.link'
+];
+
+function isShowrunnerPlatformUrl(url: string): boolean {
+	const host = domainOf(url).toLowerCase();
+	return SHOWRUNNER_PLATFORM_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
+}
+
 function sourceTierForDomain(domain: string): number {
 	const d = domain.toLowerCase();
 	if (
@@ -202,17 +216,20 @@ async function fetchPublicPageText(
 		const raw = (await res.text()).slice(0, 180_000);
 		const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
 		const title = titleMatch ? stripHtmlToText(titleMatch[1]).slice(0, 160) : domainOf(url);
-		// Preserve embedded social profile handles from YouTube/social script metadata BEFORE stripping <script>
+		// Preserve embedded social profile handles from YouTube/social script metadata BEFORE stripping <script>,
+		// but never scrape platform-own footer links from Showrunner/OCMECO homepages.
 		const embeddedProfileLinks: string[] = [];
-		for (const m of raw.matchAll(
-			/"(?:canonicalBaseUrl|ownerProfileUrl)"\s*:\s*"(?:https?:\/\/(?:www\.)?youtube\.com)?\/@([A-Za-z0-9_.-]{2,36})"/giu
-		)) {
-			embeddedProfileLinks.push(`https://www.youtube.com/@${m[1]}`);
-		}
-		for (const m of raw.matchAll(
-			/https?:\/\/(?:www\.)?(?:x\.com|twitter\.com|instagram\.com|tiktok\.com\/@|suno\.com\/@|udio\.com\/creators)\/[A-Za-z0-9_.-]{2,36}/giu
-		)) {
-			embeddedProfileLinks.push(m[0]);
+		if (!isShowrunnerPlatformUrl(url)) {
+			for (const m of raw.matchAll(
+				/"(?:canonicalBaseUrl|ownerProfileUrl)"\s*:\s*"(?:https?:\/\/(?:www\.)?youtube\.com)?\/@([A-Za-z0-9_.-]{2,36})"/giu
+			)) {
+				embeddedProfileLinks.push(`https://www.youtube.com/@${m[1]}`);
+			}
+			for (const m of raw.matchAll(
+				/https?:\/\/(?:www\.)?(?:x\.com|twitter\.com|instagram\.com|tiktok\.com\/@|suno\.com\/@|udio\.com\/creators)\/[A-Za-z0-9_.-]{2,36}/giu
+			)) {
+				embeddedProfileLinks.push(m[0]);
+			}
 		}
 		const uniqueLinks = [...new Set(embeddedProfileLinks)].slice(0, 8);
 		const prefix = uniqueLinks.length > 0 ? `Discovered profiles: ${uniqueLinks.join(' ')}\n\n` : '';
@@ -833,7 +850,9 @@ export async function runTopicResearch(
 		const combinedText = [
 			topic.seedHandles.join(' '),
 			topic.notes,
-			...capturedEvidence.map((e) => `${e.source.url} ${e.title} ${e.text}`)
+			...capturedEvidence
+				.filter((e) => !isShowrunnerPlatformUrl(e.source.url))
+				.map((e) => `${e.source.url} ${e.title} ${e.text}`)
 		].join('\n');
 
 		const handles = extractSocialHandles(combinedText);

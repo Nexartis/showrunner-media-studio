@@ -38,6 +38,17 @@ describe('creator attributions & multi-platform handle extraction', () => {
 		]);
 	});
 
+	it('never attributes Showrunner or platform-own social accounts to individual creators', () => {
+		const footerNoise = `
+			Follow the show at https://x.com/aimusicvideo and https://instagram.com/musicvideoshow
+			Also https://youtube.com/@ocmeco and X: @nexartis
+			Actual creator: https://x.com/djsquircle
+		`;
+		expect(extractSocialHandles(footerNoise)).toEqual([
+			{ handle: 'X: @djsquircle', platform: 'X' }
+		]);
+	});
+
 	it('normalizes pasted profile URLs, labeled handles, and bare handles', () => {
 		expect(normalizeAttributionHandle('https://www.youtube.com/@Zara96ai')).toEqual({
 			handle: 'YT: @Zara96ai',
