@@ -183,6 +183,9 @@ fi
 export MEDIA_STUDIO_RUNTIME_ROOT="${ROOT_DIR}/StudioRuntime"
 # Preserve Wayland / Hyprland / Omarchy app_id matching Desktop Entry StartupWMClass
 export GDK_BACKEND="${GDK_BACKEND:-wayland,x11}"
+# Prevent blank grey WebKitGTK 2.42+ windows on Wayland / Apple Silicon GPUs
+export WEBKIT_DISABLE_DMABUF_RENDERER="${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
+export WEBKIT_DISABLE_COMPOSITING_MODE="${WEBKIT_DISABLE_COMPOSITING_MODE:-1}"
 exec "${APP_BIN}" "$@"
 LAUNCHER
 chmod 755 "${STAGE}/bin/showrunner-studio"

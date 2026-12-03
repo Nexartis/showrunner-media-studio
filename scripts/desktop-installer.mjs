@@ -160,6 +160,8 @@ async function handleLinux(action) {
 set -euo pipefail
 export MEDIA_STUDIO_RUNTIME_ROOT="${runtimeDest}"
 export GDK_BACKEND="\${GDK_BACKEND:-wayland,x11}"
+export WEBKIT_DISABLE_DMABUF_RENDERER="\${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
+export WEBKIT_DISABLE_COMPOSITING_MODE="\${WEBKIT_DISABLE_COMPOSITING_MODE:-1}"
 exec "${destBinary}" "$@"
 `;
 		writeFileSync(launcherBin, launcherScript, { mode: 0o755 });
