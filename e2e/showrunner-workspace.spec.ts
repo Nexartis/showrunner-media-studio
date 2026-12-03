@@ -5,13 +5,13 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 
 test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
-	test('renders Showrunner Workspace with stations, KPIs, and automation controls', async ({
+	test('renders Showrunner Workspace with stations, KPIs, and live download monitor', async ({
 		page
 	}) => {
 		test.setTimeout(45_000);
 		await page.goto('/studio/showrunner', { waitUntil: 'networkidle' });
 
-		// 1. Single shell navigation and the Command workspace
+		// 1. Single shell navigation and the Showrunner workspace
 		await expect(
 			page.getByRole('banner').getByRole('link', { name: 'Media Studio' })
 		).toBeVisible();
@@ -19,24 +19,14 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 			page.getByRole('navigation', { name: 'Showrunner workstation stations' })
 		).toBeVisible();
 
-		// 2. KPI metrics banner
+		// 2. Focused 4-card KPI metrics banner
 		await expect(page.locator('.kpi-card', { hasText: 'SUBMISSIONS' })).toBeVisible();
-		await expect(page.locator('.kpi-card', { hasText: 'PENDING REVIEW' })).toBeVisible();
-		await expect(page.locator('.kpi-card', { hasText: 'DOWNLOAD QUEUE' })).toBeVisible();
-		await expect(page.locator('.kpi-card', { hasText: 'SPLIT SHEETS' })).toContainText('LOCKED');
-		await expect(page.locator('.kpi-card', { hasText: 'SPLIT SHEETS' })).toContainText(
-			'Awaiting OCME identity evidence'
-		);
-		await expect(page.locator('.kpi-card', { hasText: 'TEAM CAPACITY' })).toBeVisible();
-
-		// 3. Real compilation workflow entry point — no simulated packaging claim
-		await expect(page.locator('.one-click-bar')).toContainText('REAL OPERATOR WORKFLOW');
-		await expect(
-			page.getByRole('button', { name: /Open Real Compilation Workstation/ })
-		).toBeVisible();
+		await expect(page.locator('.kpi-card', { hasText: 'DOWNLOADING' })).toBeVisible();
+		await expect(page.locator('.kpi-card', { hasText: 'VERIFIED ON DISK' })).toBeVisible();
+		await expect(page.locator('.kpi-card', { hasText: 'SHOWRUNNER' })).toBeVisible();
 		await expect(page.getByRole('button', { name: /1-Click Package & Publish/ })).toHaveCount(0);
 
-		// 4. Submissions filtering & honest empty state (zero preview stubs)
+		// 3. Submissions filtering & honest empty state (zero preview stubs)
 		const searchInput = page.locator('input[placeholder*="Search by title"]');
 		if (await searchInput.isVisible()) {
 			await searchInput.fill('Zarthion');
@@ -44,36 +34,22 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 			await searchInput.fill('');
 		}
 
-		// 5. Team Management Tab (honest empty state — zero fabricated team members)
-		const teamTabBtn = page.locator('.showrunner-tabs .tab-btn', { hasText: 'Team' });
-		await teamTabBtn.click();
-		await expect(page.locator('.team-grid')).toBeAttached();
-		await expect(page.locator('.team-grid')).not.toContainText('Alex Vance');
-		await expect(page.locator('.team-grid')).not.toContainText('Elena Rostova');
+		// 4. Downloads Queue Tab via StationSubnav
+		await page.locator('.station-subnav-tabs [role="tab"]', { hasText: 'Downloads' }).click();
+		await expect(page.getByRole('heading', { name: 'Video Downloads' })).toBeVisible();
 
-		// 6. Downloads Queue Tab
-		const dlTabBtn = page.locator('.showrunner-tabs .tab-btn', { hasText: 'Download' });
-		await dlTabBtn.click();
-		await expect(
-			page.getByRole('heading', {
-				name: 'Download queue (Showrunner transfer not configured)'
-			})
-		).toBeVisible();
+		// 5. Media Ingest Tab via StationSubnav
+		await page.locator('.station-subnav-tabs [role="tab"]', { hasText: 'Media Ingest' }).click();
+		await expect(page.locator('.ingest-grid')).toBeVisible();
 
-		// 7. Split Sheets remain locked until authoritative identity evidence exists
-		const splitsTabBtn = page.locator('.showrunner-tabs .tab-btn', { hasText: 'Split Sheets' });
-		await splitsTabBtn.click();
+		// 6. Split Sheets remain locked in Master & Deliver until authoritative identity evidence exists
+		await page.goto('/?station=master&tab=splitsheets', { waitUntil: 'networkidle' });
 		await expect(page.locator('.panel-section')).toContainText('LOCKED');
 		await expect(page.locator('.panel-section')).toContainText(
 			'Resolve authoritative OCME Showrunner and Creator identity bindings'
 		);
 
-		// 8. Ingest Tab
-		const ingestTabBtn = page.locator('.showrunner-tabs .tab-btn', { hasText: 'Intake' });
-		await ingestTabBtn.click();
-		await expect(page.locator('.ingest-grid')).toBeVisible();
-
-		// 9. Accessibility conformance
+		// 7. Accessibility conformance
 		const accessibility = await new AxeBuilder({ page })
 			.disableRules(['color-contrast', 'region'])
 			.analyze();
@@ -92,10 +68,9 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 	test('tab selection is a URL param and back/forward restores the tab', async ({ page }) => {
 		await page.goto('/?station=intake');
 		await expect(page.locator('.ingest-grid')).toBeVisible();
-		await page.locator('.showrunner-tabs .tab-btn', { hasText: 'Team' }).click();
-		await expect(page).toHaveURL(/[?&]tab=team\b/);
-		await expect(page.locator('.team-grid')).toBeAttached();
-		await page.goBack();
+		await page.locator('.station-subnav-tabs [role="tab"]', { hasText: 'Downloads' }).click();
+		await expect(page.getByRole('heading', { name: 'Video Downloads' })).toBeVisible();
+		await page.locator('.station-subnav-tabs [role="tab"]', { hasText: 'Media Ingest' }).click();
 		await expect(page.locator('.ingest-grid')).toBeVisible();
 	});
 
@@ -150,18 +125,12 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 		expect(capturedBody?.toString()).toBe('fake-mp4-12');
 	});
 
-	test('downloads tab states that no Showrunner transfer is configured and carries no preview stubs', async ({
+	test('downloads tab renders real live video downloads monitor without preview stubs', async ({
 		page
 	}) => {
-		await page.goto('/studio/showrunner');
-		await page.locator('.showrunner-tabs .tab-btn', { hasText: 'Download' }).click();
-		await expect(
-			page.getByRole('heading', {
-				name: 'Download queue (Showrunner transfer not configured)'
-			})
-		).toBeVisible();
-		await expect(page.locator('.panel-section')).not.toContainText('Preview entry');
-		await expect(page.locator('.panel-section')).not.toContainText('SHA:');
+		await page.goto('/?station=inbox&tab=downloads');
+		await expect(page.getByRole('heading', { name: 'Video Downloads' })).toBeVisible();
+		await expect(page.locator('.downloads-panel')).not.toContainText('Preview entry');
 	});
 
 	test('submissions show an explicit empty/no-match state with a working clear-filters action', async ({

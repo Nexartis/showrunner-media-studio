@@ -138,10 +138,9 @@
 	import HomeDashboard from './HomeDashboard.svelte';
 	import CommandPalette from './CommandPalette.svelte';
 	import ShowrunnerSettings from './ShowrunnerSettings.svelte';
-	import EnvironmentBadge from './auth/EnvironmentBadge.svelte';
+	import TopNavigationDock from './TopNavigationDock.svelte';
 	import EnvironmentSwitcher from './auth/EnvironmentSwitcher.svelte';
 	import SignInPanel from './auth/SignInPanel.svelte';
-	import ShowrunnerBadge from './auth/ShowrunnerBadge.svelte';
 	import ShowrunnerPicker from './auth/ShowrunnerPicker.svelte';
 	import DesktopShowrunnerConnectModal, {
 		type DesktopShowrunnerConnection
@@ -730,124 +729,29 @@
 </script>
 
 <div class="showrunner-media-studio-app">
-	<!-- Unified Desktop Command Header -->
-	<header class="master-header">
-		<div class="brand-block">
-			<a
-				href={resolve('/')}
-				class="brand-link"
-				onclick={(event) => {
-					event.preventDefault();
-					setStation('compiler');
-				}}
-			>
-				<div class="brand-avatar" aria-hidden="true">
-					<img src="/assets/channel-logo.png" alt="Showrunner Logo" class="brand-logo-img" />
-				</div>
-				<div class="brand-text">
-					<div class="brand-headline">
-						<span class="brand-title">Media Studio</span>
-					</div>
-				</div>
-			</a>
-			<EnvironmentBadge
-				{studioEnv}
-				{deploymentEnv}
-				{authenticated}
-				{userEmail}
-				onSwitch={() => (switcherOpen = true)}
-			/>
-		</div>
-
-		<!-- Master Station Switcher -->
-		<nav class="master-station-nav" aria-label="Showrunner workstation stations">
-			{#each STATIONS as station (station.id)}
-				<button
-					type="button"
-					class="station-nav-btn"
-					class:active={currentStation === station.id}
-					aria-current={currentStation === station.id ? 'page' : undefined}
-					aria-keyshortcuts={station.hotkey || undefined}
-					aria-label={station.label}
-					onclick={() => setStation(station.id)}
-					title={station.hotkey ? `${station.title} (${station.hotkey})` : station.title}
-				>
-					<span class="btn-text">{station.label}</span>
-				</button>
-			{/each}
-		</nav>
-
-		<button
-			type="button"
-			class="palette-trigger"
-			aria-label="Open command palette"
-			onclick={() => (paletteOpen = true)}
-			title="Search stations and actions (⌘K)"
-		>
-			<span>Search</span><kbd>⌘K</kbd>
-		</button>
-
-		{#if remote && authenticated}
-			<ShowrunnerBadge
-				name={selected?.name ?? null}
-				siteLabel={selected?.siteLabel ?? null}
-				{envLabel}
-				onOpen={() => (pickerOpen = true)}
-			/>
-		{:else if !remote}
-			<button
-				type="button"
-				class="desktop-showrunner-pill"
-				class:connected={Boolean(desktopConnection?.connected)}
-				data-testid="desktop-showrunner-button"
-				onclick={() => (desktopConnectOpen = true)}
-				title={desktopConnection?.connected
-					? `Connected to ${desktopConnection.showrunnerName ?? desktopConnection.showrunnerBaseUrl} — click to switch Showrunner`
-					: 'Connect to your Showrunner'}
-			>
-				<span class="conn-dot" aria-hidden="true"></span>
-				<span class="conn-label">
-					{desktopConnection?.connected
-						? (desktopConnection.showrunnerName ?? desktopConnection.showrunnerBaseUrl)
-						: 'Connect Showrunner'}
-				</span>
-			</button>
-
-			{#if downloadSummary && (downloadSummary.activeCount > 0 || downloadSummary.queuedCount > 0)}
-				<button
-					type="button"
-					class="download-activity-pill"
-					onclick={() => setStation('inbox', { tab: 'downloads' })}
-					title="Open live video download monitor"
-				>
-					↓ {downloadSummary.activeCount}/{downloadSummary.activeCount + downloadSummary.queuedCount}
-					{#if downloadSummary.overallPercent !== null}
-						· {downloadSummary.overallPercent.toFixed(0)}%
-					{/if}
-				</button>
-			{/if}
-		{/if}
-
-		<!-- System State & Hardware Status — probed, never asserted -->
-		<div class="system-status-cluster" aria-live="polite" aria-atomic="true">
-			<div class="status-pill-group">
-				<span class="status-indicator {health.state}">
-					<span class="pulse-dot" aria-hidden="true"></span>
-					{HEALTH_LABEL[health.state]}
-				</span>
-				<details class="runtime-details">
-					<summary>Runtime</summary><span
-						class="hardware-pill"
-						class:unknown={health.hardwareAcceleration === 'unknown' || !health.hardwareAcceleration}
-						title={accelerationLabel.title}
-					>
-						{accelerationLabel.text}
-					</span>
-					<p>Last checked: {health.checkedAt ?? 'Not yet reported'}</p>
-				</details>
-			</div>
-		</div>
-	</header>
+	<!-- Auto-Hiding Sliding Top Navigation Dock with Magnification -->
+	<TopNavigationDock
+		stations={STATIONS}
+		{currentStation}
+		{studioEnv}
+		{deploymentEnv}
+		{authenticated}
+		{userEmail}
+		{remote}
+		{selected}
+		{envLabel}
+		{desktopConnection}
+		{downloadSummary}
+		{health}
+		healthLabel={HEALTH_LABEL[health.state]}
+		{accelerationLabel}
+		onSelectStation={(station) => setStation(station)}
+		onOpenPalette={() => (paletteOpen = true)}
+		onOpenSwitcher={() => (switcherOpen = true)}
+		onOpenPicker={() => (pickerOpen = true)}
+		onOpenDesktopConnect={() => (desktopConnectOpen = true)}
+		onOpenDownloads={() => setStation('inbox', { tab: 'downloads' })}
+	/>
 	{#if stationNotice}<p class="station-notice" role="status">{stationNotice}</p>{/if}
 	<CommandPalette
 		open={paletteOpen}
@@ -975,6 +879,8 @@
 		{:else if currentStation === 'master'}
 			<MasterDeliverWorkspace
 				initialTab={masterSubTab}
+				showrunnerBaseUrl={desktopConnection?.showrunnerBaseUrl ?? null}
+				showrunnerName={desktopConnection?.showrunnerName ?? null}
 				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
 				embedded={true}
 			/>
@@ -1039,10 +945,11 @@
 <style>
 	.station-notice {
 		margin: 0;
-		padding: 0.5rem 1rem;
+		padding: 0.45rem 1.25rem;
 		color: var(--color-status-warn);
 		background: var(--color-status-warn-soft);
-		font-size: var(--text-sm);
+		border-bottom: 1px solid var(--color-status-warn-border);
+		font-size: var(--text-xs);
 	}
 	.station-subbody {
 		flex: 1;
@@ -1060,27 +967,9 @@
 		overflow: hidden;
 	}
 
-	.master-header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		padding: 10px 16px;
-		background: var(--color-surface-sunken);
-		border-bottom: 1px solid var(--color-border-subtle);
-		flex-shrink: 0;
-		gap: 12px;
-	}
-
-	.brand-block {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		min-width: 0;
-	}
-
 	.read-only-banner {
 		margin: 0;
-		padding: 0.45rem 1rem;
+		padding: 0.45rem 1.25rem;
 		background: var(--color-status-warn-soft);
 		border-bottom: 1px solid var(--color-status-warn-border);
 		color: var(--color-status-warn);
@@ -1091,311 +980,12 @@
 		font-size: var(--text-2xs);
 	}
 
-	.brand-link {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		text-decoration: none;
-		color: inherit;
-		min-width: 0;
-	}
-
-	.brand-avatar {
-		width: 34px;
-		height: 34px;
-		flex-shrink: 0;
-		border-radius: var(--radius-lg);
-		background: var(--color-surface-card);
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		overflow: hidden;
-	}
-
-	.brand-logo-img {
-		width: 24px;
-		height: 24px;
-		object-fit: contain;
-	}
-
-	.brand-text {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		min-width: 0;
-	}
-
-	.brand-headline {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-
-	.brand-title {
-		font-size: var(--text-sm);
-		font-weight: var(--weight-bold);
-		letter-spacing: var(--tracking-wide);
-		color: var(--color-text-primary);
-		white-space: nowrap;
-	}
-
-	/* Master Station Switcher */
-	.master-station-nav {
-		display: flex;
-		background: var(--color-surface-card);
-		padding: 3px;
-		border-radius: var(--radius-lg);
-		border: 1px solid var(--color-border-subtle);
-		gap: 3px;
-		overflow-x: auto;
-		max-width: 100%;
-		scrollbar-width: none;
-	}
-
-	.master-station-nav::-webkit-scrollbar {
-		display: none;
-	}
-
-	.station-nav-btn {
-		min-height: 44px;
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		background: transparent;
-		border: 1px solid transparent;
-		color: var(--color-text-muted);
-		font-family: var(--font-sans);
-		font-size: var(--text-xs);
-		font-weight: var(--weight-semibold);
-		padding: 6px 10px;
-		border-radius: var(--radius-md);
-		cursor: pointer;
-		white-space: nowrap;
-		user-select: none;
-		transition:
-			background var(--duration-base) var(--ease-standard),
-			color var(--duration-base) var(--ease-standard),
-			border-color var(--duration-base) var(--ease-standard);
-	}
-
-	.station-nav-btn:hover {
-		color: var(--color-text-primary);
-		background: var(--color-surface-overlay);
-	}
-
-	.station-nav-btn:focus-visible {
-		outline: var(--focus-ring-width) solid var(--focus-ring-color);
-		outline-offset: 1px;
-	}
-
-	.station-nav-btn.active,
-	.station-nav-btn[aria-current='page'] {
-		color: var(--color-accent-interactive);
-		background: var(--color-accent-interactive-soft);
-		border-color: var(--color-accent-interactive-border);
-	}
-
-	.runtime-details {
-		position: relative;
-		font-size: var(--text-xs);
-	}
-	.runtime-details summary {
-		cursor: pointer;
-		min-height: 44px;
-		display: flex;
-		align-items: center;
-		color: var(--color-text-secondary);
-	}
-	.runtime-details[open] {
-		padding: 0.5rem;
-		background: var(--color-surface-card);
-	}
-	.runtime-details p {
-		margin: 0.5rem 0 0;
-		font-size: var(--text-xs);
-	}
-
-	.palette-trigger {
-		display: flex;
-		align-items: center;
-		gap: 0.35rem;
-		min-height: 44px;
-		border: 1px solid var(--color-border-subtle);
-		border-radius: var(--radius-md);
-		background: var(--color-surface-card);
-		color: var(--color-text-muted);
-		padding: 0.25rem 0.55rem;
-		font: inherit;
-		font-size: var(--text-xs);
-		cursor: pointer;
-	}
-	.palette-trigger:hover {
-		color: var(--color-text-primary);
-		border-color: var(--color-border-strong);
-	}
-	.palette-trigger kbd {
-		border: 1px solid var(--color-border-strong);
-		border-radius: var(--radius-sm);
-		background: var(--color-surface-sunken);
-		padding: 0.05rem 0.25rem;
-		font-family: var(--font-mono);
-		font-size: var(--text-2xs);
-	}
-
-	.desktop-showrunner-pill {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.4rem;
-		min-height: 36px;
-		max-width: 16rem;
-		padding: 0.25rem 0.65rem;
-		border: 1px solid var(--color-accent-interactive-border);
-		border-radius: var(--radius-md);
-		background: var(--color-accent-interactive-soft);
-		color: var(--color-accent-interactive);
-		font-size: var(--text-xs);
-		font-weight: var(--weight-semibold);
-		cursor: pointer;
-	}
-	.desktop-showrunner-pill.connected {
-		border-color: var(--color-status-ok-border);
-		background: var(--color-status-ok-soft);
-		color: var(--color-status-ok);
-	}
-	.conn-dot {
-		width: 7px;
-		height: 7px;
-		border-radius: var(--radius-full);
-		background: currentColor;
-		flex-shrink: 0;
-	}
-	.conn-label {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.download-activity-pill {
-		display: inline-flex;
-		align-items: center;
-		min-height: 36px;
-		padding: 0.25rem 0.6rem;
-		border: 1px solid var(--color-accent-interactive-border);
-		border-radius: var(--radius-md);
-		background: var(--color-accent-interactive-soft);
-		color: var(--color-accent-interactive);
-		font-family: var(--font-mono);
-		font-size: var(--text-2xs);
-		font-weight: var(--weight-bold);
-		cursor: pointer;
-		white-space: nowrap;
-	}
-
-	/* System Status Cluster */
-	.system-status-cluster {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		flex-shrink: 0;
-	}
-
-	.status-pill-group {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-
-	.status-indicator {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		font-size: var(--text-2xs);
-		font-family: var(--font-mono);
-		font-weight: var(--weight-bold);
-		padding: 4px 8px;
-		border-radius: var(--radius-md);
-		white-space: nowrap;
-	}
-
-	.status-indicator.checking,
-	.status-indicator.degraded {
-		background: var(--color-status-warn-soft);
-		color: var(--color-status-warn);
-		border: 1px solid var(--color-status-warn-border);
-	}
-
-	.status-indicator.ok {
-		background: var(--color-status-ok-soft);
-		color: var(--color-status-ok);
-		border: 1px solid var(--color-status-ok-border);
-	}
-
-	.status-indicator.offline {
-		background: var(--color-status-danger-soft);
-		color: var(--color-status-danger);
-		border: 1px solid var(--color-status-danger-border);
-	}
-
-	.status-indicator.offline .pulse-dot,
-	.status-indicator.degraded .pulse-dot {
-		background: currentColor;
-		box-shadow: none;
-	}
-
-	.pulse-dot {
-		width: 6px;
-		height: 6px;
-		border-radius: var(--radius-full);
-		background: var(--color-status-ok);
-	}
-
-	.hardware-pill {
-		font-size: var(--text-2xs);
-		font-family: var(--font-mono);
-		font-weight: var(--weight-bold);
-		padding: 4px 8px;
-		border-radius: var(--radius-md);
-		background: var(--color-surface-card);
-		color: var(--color-text-secondary);
-		border: 1px solid var(--color-border-strong);
-		white-space: nowrap;
-	}
-
-	.hardware-pill.unknown {
-		color: var(--color-text-faint);
-		border-color: var(--color-border-subtle);
-	}
-
 	.master-viewport {
 		flex: 1;
 		overflow: hidden;
 		position: relative;
 		display: flex;
 		flex-direction: column;
-	}
-
-	/* Narrow / mobile: the nav owns its own horizontal scroll, branding yields. */
-	@media (max-width: 900px) {
-		.master-header {
-			flex-wrap: wrap;
-		}
-		.master-station-nav {
-			order: 3;
-			width: 100%;
-		}
-	}
-
-	@media (max-width: 640px) {
-		.brand-title {
-			font-size: var(--text-xs);
-		}
-		.station-nav-btn {
-			padding: 6px 9px;
-		}
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		.station-nav-btn {
-			transition: none;
-		}
+		min-height: 0;
 	}
 </style>

@@ -106,8 +106,8 @@
 {#if activeClip?.inTransition}
 	<div class="transition-pill-banner">
 		<span
-			>⚡ TRANSITION: {activeClip.transition?.type.toUpperCase()} ({activeClip.transition
-				?.durationSeconds}s) ➔ {activeClip.nextClip?.title}</span
+			>TRANSITION: {activeClip.transition?.type.toUpperCase()} ({activeClip.transition
+				?.durationSeconds}s) → {activeClip.nextClip?.title}</span
 		>
 	</div>
 {/if}

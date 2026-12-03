@@ -45,7 +45,7 @@
 					onToast('RenderPlan JSON copied. Nothing was executed and no hold was cleared.');
 				}}
 			>
-				📋 Copy plan JSON
+				Copy plan JSON
 			</Button>
 		</div>
 	</div>

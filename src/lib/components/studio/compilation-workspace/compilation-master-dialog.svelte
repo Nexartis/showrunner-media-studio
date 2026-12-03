@@ -88,8 +88,8 @@
 				<div class="meta-item">
 					<span class="meta-label">BROADCAST MASTER METRICS</span>
 					<div class="meta-tags">
-						<span class="metric-tag">⏱️ {master.durationSeconds}s Total</span>
-						<span class="metric-tag">💾 {(master.byteLength / (1024 * 1024)).toFixed(1)} MB</span>
+						<span class="metric-tag">{master.durationSeconds}s Total</span>
+						<span class="metric-tag">{(master.byteLength / (1024 * 1024)).toFixed(1)} MB</span>
 					</div>
 				</div>
 				<div class="meta-item">
@@ -128,9 +128,9 @@
 					onToast(`Copied master path (${masterFileName}) to clipboard`);
 				}}
 			>
-				📋 Copy path
+				Copy path
 			</Button>
-			<Button variant="primary" onclick={() => onLoadInto(master)}>🎬 Show master artifact</Button>
+			<Button variant="primary" onclick={() => onLoadInto(master)}>Show master artifact</Button>
 		</div>
 	</div>
 </dialog>

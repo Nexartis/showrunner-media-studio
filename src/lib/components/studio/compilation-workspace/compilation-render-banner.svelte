@@ -45,8 +45,8 @@
 		{#if renderResult?.ok}
 			<div class="render-completed-actions">
 				{#if artifactRef}
-					<span class="output-file-tag" title={artifactRef}>📁 {artifactName}</span>
-					<Button size="sm" variant="primary" onclick={onCopyPath}>📋 Copy artifact path</Button>
+					<span class="output-file-tag" title={artifactRef}>{artifactName}</span>
+					<Button size="sm" variant="primary" onclick={onCopyPath}>Copy artifact path</Button>
 				{:else}
 					<span class="output-file-tag">Artifact URI unavailable for this render.</span>
 				{/if}

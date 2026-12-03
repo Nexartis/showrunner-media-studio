@@ -15,11 +15,23 @@
 
 	interface Props {
 		initialTab?: MasterTab;
+		showrunnerBaseUrl?: string | null;
+		showrunnerName?: string | null;
 		onNavigateStation?: (station: string, options?: { finalReview?: boolean; projectId?: string; tab?: string }) => void;
 		embedded?: boolean;
 	}
 
-	let { initialTab = 'wheels', onNavigateStation, embedded = false }: Props = $props();
+	let {
+		initialTab = 'wheels',
+		showrunnerBaseUrl = null,
+		showrunnerName = null,
+		onNavigateStation,
+		embedded = false
+	}: Props = $props();
+
+	const showrunnerPlaylistsUrl = $derived(
+		showrunnerBaseUrl ? `${showrunnerBaseUrl.replace(/\/+$/u, '')}/showrunner/playlists/builder` : null
+	);
 
 	let activeTab = $derived<MasterTab>(initialTab);
 
@@ -86,22 +98,13 @@
 		onSelect={(id) => (activeTab = id as MasterTab)}
 	>
 		{#snippet actions()}
-			<a
-				class="btn-link"
-				href="https://musicvideoshow.ai/showrunner/playlists/builder"
-				target="_blank"
-				rel="noreferrer"
-			>
-				Open Showrunner
-			</a>
-			<a
-				class="btn-link"
-				href="https://musicvideochannel.ai/admin"
-				target="_blank"
-				rel="noreferrer"
-			>
-				Open Broadcaster Admin
-			</a>
+			{#if showrunnerPlaylistsUrl}
+				<!-- External Showrunner URL derived from connected Showrunner base URL -->
+				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
+				<a class="btn-link" href={showrunnerPlaylistsUrl} target="_blank" rel="noreferrer">
+					Open {showrunnerName ?? 'Showrunner'}
+				</a>
+			{/if}
 			<button type="button" class="btn-ghost" onclick={() => void refresh()}>Refresh</button>
 		{/snippet}
 	</StationSubnav>

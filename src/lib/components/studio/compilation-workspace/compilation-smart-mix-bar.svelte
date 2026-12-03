@@ -1,5 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
+	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
+
 	type SmartMixMode = 'broadcast-prime' | 'fast-teaser' | 'ambient-flow' | 'premiere-showcase';
 
 	interface Props {
@@ -22,7 +24,8 @@
 			onclick={() => onApply('broadcast-prime')}
 			title="8s cuts, dynamic transitions, coral bug"
 		>
-			📻 Broadcast Prime
+			<StudioIcon name="radio" size={13} />
+			<span>Broadcast Prime</span>
 		</button>
 		<button
 			type="button"
@@ -31,7 +34,8 @@
 			onclick={() => onApply('fast-teaser')}
 			title="5.5s high-energy teaser cuts with World Premiere badges"
 		>
-			⚡ Fast Teaser
+			<StudioIcon name="zap" size={13} />
+			<span>Fast Teaser</span>
 		</button>
 		<button
 			type="button"
@@ -40,7 +44,8 @@
 			onclick={() => onApply('ambient-flow')}
 			title="12s extended cuts, soft dissolves, preview vignette"
 		>
-			🌊 Ambient Flow
+			<StudioIcon name="activity" size={13} />
+			<span>Ambient Flow</span>
 		</button>
 		<button
 			type="button"
@@ -49,12 +54,14 @@
 			onclick={() => onApply('premiere-showcase')}
 			title="8s creator spotlight with World Premiere badges"
 		>
-			🏆 Premiere Showcase
+			<StudioIcon name="star" size={13} />
+			<span>Premiere Showcase</span>
 		</button>
 	</div>
 	<div class="smart-actions">
 		<button type="button" class="action-pill" onclick={onShuffle} title="Shuffle sequence order">
-			🎲 Shuffle
+			<StudioIcon name="refresh" size={12} />
+			<span>Shuffle</span>
 		</button>
 		<button
 			type="button"
@@ -62,7 +69,8 @@
 			onclick={onAutoChoreograph}
 			title="Auto-choreograph transitions"
 		>
-			✨ Auto-Transitions
+			<StudioIcon name="sparkles" size={12} />
+			<span>Auto-Transitions</span>
 		</button>
 	</div>
 </div>
@@ -93,15 +101,18 @@
 	}
 
 	.smart-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
 		background: transparent;
 		border: 1px solid transparent;
 		color: var(--color-text-secondary);
-		font-size: 0.75rem;
-		font-weight: 600;
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
 		padding: 4px 10px;
-		border-radius: 16px;
+		border-radius: var(--radius-full);
 		cursor: pointer;
-		transition: all 0.15s ease;
+		transition: all var(--duration-fast) var(--ease-standard);
 	}
 
 	.smart-btn:hover {
@@ -111,28 +122,31 @@
 
 	.smart-btn.active {
 		background: var(--color-accent-interactive);
-		color: var(--color-surface-bg);
-		font-weight: 700;
-		box-shadow: 0 0 10px rgba(56, 189, 248, 0.4);
+		color: var(--color-text-on-accent);
+		font-weight: var(--weight-bold);
+		box-shadow: var(--shadow-glow-interactive);
 	}
 
 	.smart-actions {
 		display: flex;
 		gap: 4px;
-		border-left: 1px solid var(--color-surface-overlay);
+		border-left: 1px solid var(--color-border-subtle);
 		padding-left: 8px;
 	}
 
 	.action-pill {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
 		background: var(--color-surface-overlay);
 		border: 1px solid var(--color-border-strong);
 		color: var(--color-text-secondary);
-		font-size: 0.72rem;
-		font-weight: 600;
-		padding: 3px 8px;
-		border-radius: 12px;
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+		padding: 3px 9px;
+		border-radius: var(--radius-full);
 		cursor: pointer;
-		transition: all 0.15s ease;
+		transition: all var(--duration-fast) var(--ease-standard);
 	}
 
 	.action-pill:hover {

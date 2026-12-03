@@ -1,5 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
+	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
+
 	type ShowrunnerTab = 'submissions' | 'branded' | 'downloads' | 'ingest' | 'team' | 'splitsheets';
 
 	interface Props {
@@ -21,7 +23,8 @@
 		aria-pressed={activeTab === 'submissions'}
 		onclick={() => onSelect('submissions')}
 	>
-		📥 Submissions & Media ({contentCount})
+		<StudioIcon name="inbox" size={14} />
+		<span>Submissions & Media ({contentCount})</span>
 	</button>
 	<button
 		type="button"
@@ -30,7 +33,8 @@
 		aria-pressed={activeTab === 'branded'}
 		onclick={() => onSelect('branded')}
 	>
-		Branded library
+		<StudioIcon name="library" size={14} />
+		<span>Branded library</span>
 	</button>
 	<button
 		type="button"
@@ -39,7 +43,8 @@
 		aria-pressed={activeTab === 'downloads'}
 		onclick={() => onSelect('downloads')}
 	>
-		⬇️ Download Manager ({downloadCount})
+		<StudioIcon name="download" size={14} />
+		<span>Download Manager ({downloadCount})</span>
 	</button>
 	<button
 		type="button"
@@ -48,7 +53,8 @@
 		aria-pressed={activeTab === 'ingest'}
 		onclick={() => onSelect('ingest')}
 	>
-		⬆️ Intake & Fast Upload
+		<StudioIcon name="arrow-up" size={14} />
+		<span>Intake & Fast Upload</span>
 	</button>
 	<button
 		type="button"
@@ -57,7 +63,8 @@
 		aria-pressed={activeTab === 'team'}
 		onclick={() => onSelect('team')}
 	>
-		👥 Team & Assignments ({teamCount})
+		<StudioIcon name="users" size={14} />
+		<span>Team & Assignments ({teamCount})</span>
 	</button>
 	<button
 		type="button"
@@ -66,7 +73,8 @@
 		aria-pressed={activeTab === 'splitsheets'}
 		onclick={() => onSelect('splitsheets')}
 	>
-		📜 Split Sheets & DIDs (Auto)
+		<StudioIcon name="file-text" size={14} />
+		<span>Split Sheets & DIDs</span>
 	</button>
 </nav>
 
@@ -81,15 +89,20 @@
 	}
 
 	.tab-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
 		background: transparent;
 		border: none;
 		border-bottom: 2px solid transparent;
 		color: var(--color-text-muted);
-		font-size: 13px;
-		font-weight: 600;
-		padding: 12px 16px;
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+		padding: 10px 14px;
 		cursor: pointer;
-		transition: all 0.15s;
+		transition:
+			color var(--duration-fast) var(--ease-standard),
+			border-color var(--duration-fast) var(--ease-standard);
 	}
 
 	.tab-btn:hover {

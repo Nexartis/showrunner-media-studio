@@ -118,7 +118,6 @@
 	let contentItems = $state<ShowrunnerContentItem[]>([]);
 	let teamMembers = $state<ShowrunnerTeamMember[]>([]);
 	let commandSource = $state<'connecting' | 'live' | 'preview'>('connecting');
-	let commandNotice = $state('');
 
 	// Real server-backed download queue state
 	let downloadJobs = $state<ShowrunnerDownloadJob[]>([]);
@@ -198,17 +197,13 @@
 						: undefined
 				}));
 				commandSource = 'live';
-				commandNotice = '';
 				return;
 			}
 			contentItems = [];
 			commandSource = 'preview';
-			commandNotice =
-				data.message ?? 'Connect to your Showrunner to load live submissions and download videos.';
 		} catch {
 			contentItems = [];
 			commandSource = 'preview';
-			commandNotice = 'Showrunner connection is not active yet.';
 		}
 	}
 
@@ -603,21 +598,7 @@
 		<ShowrunnerStationHeader />
 	{/if}
 
-	{#if !isConnected && (activeTab === 'submissions' || activeTab === 'downloads')}
-		<div class="connect-banner" role="status">
-			<div>
-				<strong>Connect to your Showrunner</strong>
-				<p>{commandNotice || 'Sign in with Sentinel email and select your Showrunner to pull incoming videos.'}</p>
-			</div>
-			{#if onOpenConnect}
-				<button type="button" class="btn-flow-primary" onclick={onOpenConnect}>
-					Connect Showrunner
-				</button>
-			{/if}
-		</div>
-	{/if}
-
-	{#if !hideTabs}
+	{#if activeTab === 'submissions' || activeTab === 'downloads'}
 		<ShowrunnerKpiStrip
 			contentCount={contentItems.length}
 			{approvedCount}
@@ -631,7 +612,9 @@
 			onViewDownloads={() => selectTab('downloads')}
 			onOpenBrandReview={openLabelReview}
 		/>
+	{/if}
 
+	{#if !hideTabs}
 		<ShowrunnerTabs
 			{activeTab}
 			onSelect={selectTab}
@@ -777,30 +760,6 @@
 		color: var(--color-text-secondary);
 		font-family: var(--font-sans);
 		overflow: hidden;
-	}
-
-	.connect-banner {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: var(--space-4);
-		flex-wrap: wrap;
-		margin: var(--space-3) var(--space-5) 0;
-		padding: var(--space-3) var(--space-4);
-		border: 1px solid var(--color-accent-interactive-border);
-		border-radius: var(--radius-lg);
-		background: var(--color-accent-interactive-soft);
-	}
-
-	.connect-banner strong {
-		color: var(--color-text-primary);
-		font-size: var(--text-sm);
-	}
-
-	.connect-banner p {
-		margin: 2px 0 0;
-		color: var(--color-text-secondary);
-		font-size: var(--text-xs);
 	}
 
 	.inline-download-banner {

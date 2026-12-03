@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
+	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import type { SplitSheetCreditItem } from '$lib/showrunner/contracts';
 
 	type ActiveCompilationSplit =
@@ -35,7 +36,9 @@
 	<div class="splitsheet-overview-card">
 		<div class="splits-status-banner">
 			<div class="banner-left">
-				<span class="banner-icon">⚖️</span>
+				<span class="banner-icon" aria-hidden="true">
+					<StudioIcon name="scale" size={20} />
+				</span>
 				<div>
 					<h3 class="banner-title">Compilation Split Allocation</h3>
 					<p class="banner-desc">
@@ -142,7 +145,14 @@
 	}
 
 	.banner-icon {
-		font-size: 28px;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 36px;
+		height: 36px;
+		border-radius: var(--radius-lg);
+		background: var(--color-surface-raised);
+		color: var(--color-accent-interactive);
 	}
 
 	.banner-title {

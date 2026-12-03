@@ -121,3 +121,43 @@ test('unknown station falls back to a clean URL and a visible notice', async ({ 
 			.getByRole('button', { name: 'Show Compiler', exact: true })
 	).toHaveAttribute('aria-current', 'page');
 });
+
+test('sliding top navigation dock auto-hides, reveals on top hover, magnifies, and pins', async ({
+	page
+}) => {
+	await page.goto('/');
+	await expect(page.locator('#studio-boot')).toHaveCount(0, { timeout: 15_000 });
+	const dockStage = page.locator('.dock-stage');
+	await expect(dockStage).toHaveAttribute('data-dock-state', 'revealed');
+
+	// Move pointer into the workspace canvas — dock should smoothly auto-hide
+	await page.mouse.move(640, 320);
+	await expect(dockStage).toHaveAttribute('data-dock-state', 'hidden', { timeout: 3000 });
+	await expect(page.getByTestId('dock-peek-pill')).toBeVisible();
+
+	// Hover top edge — dock slides smoothly back out
+	await page.mouse.move(640, 6);
+	await expect(dockStage).toHaveAttribute('data-dock-state', 'revealed', { timeout: 2000 });
+	await page.waitForTimeout(320);
+
+	// Hovering over a station button engages magnification (--dock-mag > 0)
+	const brandingBtn = page
+		.getByRole('navigation', { name: 'Showrunner workstation stations' })
+		.getByRole('button', { name: 'Brand & Label', exact: true });
+	const box = await brandingBtn.boundingBox();
+	expect(box).not.toBeNull();
+	if (box) {
+		await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 4 });
+		const magValue = await brandingBtn.evaluate((el) =>
+			Number(el.style.getPropertyValue('--dock-mag') || '0')
+		);
+		expect(magValue).toBeGreaterThan(0.5);
+	}
+
+	// Pin toggle locks dock open even when moving back into the canvas
+	await page.getByTestId('dock-pin-button').click();
+	await expect(dockStage).toHaveAttribute('data-dock-state', 'pinned');
+	await page.mouse.move(640, 320);
+	await page.waitForTimeout(500);
+	await expect(dockStage).toHaveAttribute('data-dock-state', 'pinned');
+});

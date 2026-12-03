@@ -1,5 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
+	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
+
 	type IngestNotice = { code: string; message: string };
 
 	interface Props {
@@ -124,7 +126,8 @@
 					disabled={intakeBusy || !ingestTitle.trim() || !ingestArtist.trim()}
 					onclick={onAnalyze}
 				>
-					🔍 How technical QC works
+					<StudioIcon name="search" size={14} />
+					<span>How technical QC works</span>
 				</button>
 				<button
 					type="button"
@@ -134,7 +137,8 @@
 						!ingestCreatorDid.trim().startsWith('did:')}
 					onclick={onFinalize}
 				>
-					{intakeBusy ? 'Admitting source…' : '✓ Admit source to local custody'}
+					<StudioIcon name="check" size={14} />
+					<span>{intakeBusy ? 'Admitting source…' : 'Admit source to local custody'}</span>
 				</button>
 			</div>
 
@@ -155,7 +159,9 @@
 				</div>
 			{:else}
 				<div class="empty-analysis-state">
-					<span class="empty-icon">📹</span>
+					<span class="empty-icon" aria-hidden="true">
+						<StudioIcon name="video" size={28} />
+					</span>
 					<p>
 						No technical measurements have been taken. Select a source and admit it; the custody
 						route returns measured ffprobe evidence or a classified refusal — never invented

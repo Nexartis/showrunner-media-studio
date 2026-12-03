@@ -75,7 +75,7 @@
 		const overlay: TextOverlay = {
 			kind: 'text',
 			id: `text-${Date.now()}`,
-			content: 'THE AI MUSIC VIDEO SHOW',
+			content: 'SHOWRUNNER CHANNEL',
 			fontFamily: 'Inter',
 			fontWeight: 700,
 			fontSizePixels: 52,
@@ -846,11 +846,12 @@
 
 <style>
 	.finishing-workspace {
-		border: 1px solid rgba(160, 128, 255, 0.22);
+		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-2xl);
-		padding: 1.25rem;
-		background: rgba(15, 12, 29, 0.72);
+		padding: 1.35rem;
+		background: var(--color-surface-card);
 		color: var(--color-text-primary);
+		margin: 1rem 1.25rem;
 	}
 	.finishing-heading,
 	.control-row,
@@ -901,9 +902,9 @@
 	.preview-signal {
 		position: absolute;
 		inset: 18%;
-		border: 1px solid rgba(191, 157, 255, 0.34);
+		border: 1px solid var(--color-border-tint-violet);
 		border-radius: var(--radius-full);
-		box-shadow: 0 0 70px rgba(137, 70, 255, 0.35);
+		box-shadow: var(--shadow-glow-violet);
 	}
 	.safe-area {
 		position: absolute;
@@ -930,12 +931,12 @@
 	}
 	.overlay.panel {
 		padding: 0.5rem 0.65rem;
-		border-radius: 7px;
-		background: rgba(0, 0, 0, 0.78);
+		border-radius: var(--radius-md);
+		background: var(--color-overlay-scrim-strong);
 	}
 	.overlay.lower-edge {
 		padding: 0.25rem 0.45rem;
-		background: rgba(0, 0, 0, 0.52);
+		background: var(--color-overlay-scrim-soft);
 	}
 	.overlay img {
 		display: block;
@@ -946,10 +947,10 @@
 	.logo-chip {
 		display: inline-block;
 		padding: 0.45rem 0.6rem;
-		border: 1px solid rgba(255, 255, 255, 0.45);
-		border-radius: 6px;
-		font-size: 0.66rem;
-		background: rgba(0, 0, 0, 0.45);
+		border: 1px solid var(--color-border-glass-strong);
+		border-radius: var(--radius-md);
+		font-size: var(--text-2xs);
+		background: var(--color-overlay-scrim-soft);
 	}
 	.preview-caption {
 		position: absolute;
@@ -1004,15 +1005,21 @@
 		padding: 0.55rem;
 	}
 	button {
-		border: 1px solid rgba(178, 142, 255, 0.35);
+		border: 1px solid var(--color-border-tint-violet);
 		border-radius: var(--radius-md);
-		padding: 0.5rem 0.7rem;
-		background: rgba(124, 77, 255, 0.14);
+		padding: 0.5rem 0.75rem;
+		background: var(--color-surface-tint-violet);
 		color: var(--color-text-primary);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
 		cursor: pointer;
+		transition:
+			border-color var(--duration-fast) var(--ease-standard),
+			background var(--duration-fast) var(--ease-standard);
 	}
 	button:hover {
 		border-color: var(--color-brand-accent);
+		background: var(--color-surface-overlay);
 	}
 	.action-row {
 		justify-content: flex-start;
@@ -1024,9 +1031,9 @@
 		gap: 0.55rem 0.75rem;
 		align-items: end;
 		padding: 0.75rem;
-		border: 1px solid rgba(169, 140, 255, 0.22);
+		border: 1px solid var(--color-border-tint-violet);
 		border-radius: var(--radius-lg);
-		background: rgba(124, 77, 255, 0.07);
+		background: var(--color-surface-tint-violet-subtle);
 	}
 	.preset-row label {
 		display: grid;
@@ -1049,7 +1056,7 @@
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-lg);
 		padding: 0.65rem;
-		background: rgba(255, 255, 255, 0.025);
+		background: var(--color-surface-tint-subtle);
 	}
 	summary {
 		cursor: pointer;

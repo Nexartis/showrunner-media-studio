@@ -752,7 +752,7 @@
 			showVignette = false;
 			autoDucking = true;
 			loudnessNormalize = true;
-			showToast('⚡ Applied "Broadcast Prime" 1-Button Mix: 8s cuts and dynamic transitions');
+			showToast('Applied "Broadcast Prime" mix: 8s cuts and dynamic transitions');
 		} else if (mode === 'fast-teaser') {
 			clips = clips.map((c, i) => ({
 				...c,
@@ -778,7 +778,7 @@
 			showVignette = true;
 			autoDucking = true;
 			loudnessNormalize = true;
-			showToast('⚡ Applied "Fast-Cut Teaser" 1-Button Mix: 5.5s high-energy cuts');
+			showToast('Applied "Fast-Cut Teaser" mix: 5.5s high-energy cuts');
 		} else if (mode === 'ambient-flow') {
 			clips = clips.map((c, i) => ({
 				...c,
@@ -798,7 +798,7 @@
 			autoDucking = false;
 			loudnessNormalize = true;
 			showToast(
-				'⚡ Applied "Ambient Flow" 1-Button Mix: 12s cuts, smooth crossfades and a preview vignette'
+				'Applied "Ambient Flow" mix: 12s cuts, smooth crossfades and a preview vignette'
 			);
 		} else if (mode === 'premiere-showcase') {
 			clips = clips.map((c, i) => ({
@@ -821,7 +821,7 @@
 			autoDucking = true;
 			loudnessNormalize = true;
 			showToast(
-				'⚡ Applied "Premiere Showcase" 1-Button Mix: World Premiere badges and creator styling'
+				'Applied "Premiere Showcase" mix: World Premiere badges and creator styling'
 			);
 		}
 		currentTime = 0;
@@ -866,7 +866,7 @@
 			};
 		});
 		currentTime = 0;
-		showToast('🎲 Shuffled sequence order with smart tempo transitions');
+		showToast('Shuffled sequence order with smart tempo transitions');
 	}
 
 	// Auto-Choreograph Transitions
@@ -890,7 +890,7 @@
 				}
 			};
 		});
-		showToast('✨ Auto-choreographed dynamic broadcast transitions across all cut points');
+		showToast('Auto-choreographed dynamic broadcast transitions across all cut points');
 	}
 
 	// Cycle Transition at Cut Boundary

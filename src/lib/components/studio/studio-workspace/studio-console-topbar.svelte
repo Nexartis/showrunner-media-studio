@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import EnvironmentBadge from '../auth/EnvironmentBadge.svelte';
 	import type { DeploymentStudioEnv, SelectedStudioEnv } from '../auth/types';
 	import { projectKindLabel } from './studio-kind';
@@ -40,7 +41,7 @@
 	<header class="topbar">
 		<a class="brand" href={resolve('/')} aria-label="Media Studio home">
 			<span class="brand-mark" aria-hidden="true">M</span>
-			<span><strong>MEDIA STUDIO</strong><small>THE AI MUSIC VIDEO SHOW</small></span>
+			<span><strong>MEDIA STUDIO</strong><small>SHOWRUNNER STUDIO</small></span>
 		</a>
 		<div class="topbar-center" aria-label="Current project">
 			<span class="eyebrow">ACTIVE PROJECT</span>
@@ -100,7 +101,8 @@
 				onclick={openFocus}
 				title="Switch to streamlined focus view"
 			>
-				🎯 Focus View
+				<StudioIcon name="target" size={14} />
+				<span>Focus View</span>
 			</button>
 		</div>
 	</div>

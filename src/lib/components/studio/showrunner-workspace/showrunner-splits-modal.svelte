@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
+	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import { openModal } from '$lib/studio/modal-focus';
 	import type { ShowrunnerContentItem } from '$lib/showrunner/contracts';
 
@@ -73,7 +74,8 @@
 
 			<div class="modal-actions-bar">
 				<button type="button" class="btn-flow-secondary" onclick={() => onCopy(content)}>
-					📋 Copy Split Sheet JSON
+					<StudioIcon name="copy" size={14} />
+					<span>Copy Split Sheet JSON</span>
 				</button>
 				<button type="button" class="btn-flow-primary" onclick={onClose}> Close </button>
 			</div>

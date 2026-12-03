@@ -558,55 +558,55 @@
 			<div class="chips-bar">
 				{#if !canvasState.projectId}
 					<button type="button" class="chip" onclick={() => sendMessage('Apply broadcast prime')}
-						>📻 Prime</button
+						>Prime</button
 					>
 					<button type="button" class="chip" onclick={() => sendMessage('Fast teaser')}
-						>⚡ Teaser</button
+						>Teaser</button
 					>
 					<button type="button" class="chip" onclick={() => sendMessage('Ambient flow')}
-						>🌊 Ambient</button
+						>Ambient</button
 					>
 					<button type="button" class="chip" onclick={() => sendMessage('Premiere showcase')}
-						>🏆 Showcase</button
+						>Showcase</button
 					>
 				{/if}
 				<button
 					type="button"
 					class="chip showrunner-chip"
 					title="1-Click Package is operator-owned; the Director cannot package or export"
-					onclick={() => sendMessage('Showrunner 1-click package')}>🛰️ 1-Click Package</button
+					onclick={() => sendMessage('Showrunner 1-click package')}>1-Click Package</button
 				>
 				<button
 					type="button"
 					class="chip showrunner-chip"
 					title="Opens the Command station; the Director cannot assign work"
-					onclick={() => sendMessage('Auto-distribute workload to team')}>👥 Command</button
+					onclick={() => sendMessage('Auto-distribute workload to team')}>Command</button
 				>
 				<button
 					type="button"
 					class="chip showrunner-chip"
 					title="Opens the Downloads station; the Director cannot queue downloads"
-					onclick={() => sendMessage('Batch download approved')}>⬇️ Downloads</button
+					onclick={() => sendMessage('Batch download approved')}>Downloads</button
 				>
 				<button
 					type="button"
 					class="chip showrunner-chip"
 					title="Opens the Command station; splits are not computed here"
-					onclick={() => sendMessage('Rebalance split sheets')}>📜 Command</button
+					onclick={() => sendMessage('Rebalance split sheets')}>Split Sheets</button
 				>
 				<button type="button" class="chip" onclick={() => sendMessage('Shuffle clips')}
-					>🎲 Shuffle</button
+					>Shuffle</button
 				>
 				<button
 					type="button"
 					class="chip"
-					onclick={() => sendMessage('Auto choreograph transitions')}>✨ Transitions</button
+					onclick={() => sendMessage('Auto choreograph transitions')}>Transitions</button
 				>
 				<button type="button" class="chip" onclick={() => sendMessage('Ducking -16dB')}
-					>🦆 Duck -16dB</button
+					>Duck -16dB</button
 				>
 				<button type="button" class="chip" onclick={() => sendMessage('Toggle 9:16 shorts')}
-					>📱 9:16 Shorts</button
+					>9:16 Shorts</button
 				>
 				<button
 					type="button"

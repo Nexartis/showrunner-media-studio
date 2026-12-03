@@ -183,7 +183,13 @@
 					<tr>
 						<td colspan="6">
 							<div class="submissions-empty" role="status">
-								{#if !connected}
+								{#if searchQuery.trim() || statusFilter !== 'all' || genreFilter !== 'all'}
+									<strong>No submissions match these filters.</strong>
+									<span>Showing 0 of {totalCount} submissions.</span>
+									<button type="button" class="btn-row-action" onclick={clearFilters}>
+										Clear filters
+									</button>
+								{:else if !connected}
 									<strong>No Showrunner connected.</strong>
 									<span>Connect to your Showrunner to view incoming video submissions.</span>
 									{#if onConnect}
@@ -191,15 +197,9 @@
 											Connect Showrunner
 										</button>
 									{/if}
-								{:else if totalCount === 0}
+								{:else}
 									<strong>No submissions found.</strong>
 									<span>New creator uploads from your Showrunner will appear here.</span>
-								{:else}
-									<strong>No submissions match these filters.</strong>
-									<span>Showing 0 of {totalCount} submissions.</span>
-									<button type="button" class="btn-row-action" onclick={clearFilters}>
-										Clear filters
-									</button>
 								{/if}
 							</div>
 						</td>

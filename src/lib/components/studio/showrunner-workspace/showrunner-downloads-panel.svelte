@@ -86,7 +86,7 @@
 		</div>
 
 		<div class="head-actions">
-			{#if !connected && onConnect}
+			{#if !connected && onConnect && jobs.length > 0}
 				<button type="button" class="btn-primary" onclick={onConnect}>
 					Connect Showrunner
 				</button>

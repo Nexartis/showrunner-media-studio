@@ -206,14 +206,17 @@
 	.command-palette {
 		width: min(42rem, calc(100vw - 2rem));
 		padding: 0;
-		border: 1px solid var(--color-border-strong);
-		border-radius: var(--radius-xl);
-		background: var(--color-surface-card);
+		border: 1px solid var(--color-border-glass-strong);
+		border-radius: var(--radius-2xl);
+		background: var(--color-surface-glass-strong);
+		backdrop-filter: blur(20px);
+		-webkit-backdrop-filter: blur(20px);
 		color: var(--color-text-primary);
-		box-shadow: var(--shadow-lg);
+		box-shadow: var(--shadow-dock);
 	}
 	.command-palette::backdrop {
-		background: rgba(0, 0, 0, 0.64);
+		background: var(--color-surface-scrim);
+		backdrop-filter: blur(6px);
 	}
 	.palette-shell {
 		display: grid;

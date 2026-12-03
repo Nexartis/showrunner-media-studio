@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import EnvironmentBadge from '../auth/EnvironmentBadge.svelte';
 	import type { DeploymentStudioEnv, SelectedStudioEnv } from '../auth/types';
 	import { projectKindLabel } from './studio-kind';
@@ -49,7 +50,7 @@
 {#if !embedded}
 	<header class="focus-header">
 		<a class="focus-brand" href={resolve('/')} aria-label="Media Studio home">
-			<span aria-hidden="true">🎬</span>
+			<span aria-hidden="true"><StudioIcon name="film" size={18} /></span>
 			<strong>Showrunner Media Studio</strong>
 		</a>
 		<div class="focus-actions">
@@ -105,7 +106,8 @@
 				onclick={openConsole}
 				title="Switch to full production console"
 			>
-				🎛️ Full Console
+				<StudioIcon name="sliders" size={14} />
+				<span>Full Console</span>
 			</button>
 		</div>
 	</div>

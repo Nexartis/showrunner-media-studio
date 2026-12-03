@@ -536,7 +536,7 @@
 	{:else}
 		<header class="home-hero">
 			<div class="hero-copy">
-				<p class="eyebrow">AI MUSIC VIDEO SHOW · WEEKLY PRODUCTION</p>
+				<p class="eyebrow">SHOWRUNNER MEDIA STUDIO · WEEKLY PRODUCTION</p>
 				<h1>Every video. One broadcast. Ready to air.</h1>
 				<p class="lede">
 					One production desk for intake, SIGNAL-validated labels, the compilation, Operator/Curator
