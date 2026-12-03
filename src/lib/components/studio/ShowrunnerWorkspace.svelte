@@ -16,6 +16,8 @@
 		ShowrunnerDownloadJob
 	} from '$lib/server/showrunner-downloads';
 	import type { AutopilotSnapshot } from '$lib/server/showrunner-autopilot';
+	import type { ConfiguredContentSource } from '$lib/server/local-showrunner-session';
+	import type { SourceFetchSummary } from '$lib/server/multi-source-catalog';
 	import type { DesktopShowrunnerConnection } from './auth/DesktopShowrunnerConnectModal.svelte';
 	import ShowrunnerToast from './showrunner-workspace/showrunner-toast.svelte';
 	import ShowrunnerStationHeader from './showrunner-workspace/showrunner-station-header.svelte';
@@ -128,6 +130,12 @@
 	let pollTimer: ReturnType<typeof setInterval> | null = null;
 	let autopilot = $state<AutopilotSnapshot | null>(null);
 	let autopilotBusy = $state(false);
+	let configuredSources = $state<ConfiguredContentSource[]>([]);
+	let sourcesSummary = $state<SourceFetchSummary[]>([]);
+	let sourcesDrawerOpen = $state(false);
+	let sourcesBusy = $state(false);
+	let ocmeTagsDraft = $state('ocme, aimv');
+	let customSourceUrl = $state('');
 
 	const isConnected = $derived(
 		Boolean(desktopConnection?.connected) || commandSource === 'live'
@@ -155,6 +163,140 @@
 		} else if (!active && pollTimer) {
 			clearInterval(pollTimer);
 			pollTimer = null;
+		}
+	}
+
+	async function loadConfiguredSources(): Promise<void> {
+		try {
+			const res = await fetch('/api/local/showrunner/connection', {
+				headers: { accept: 'application/json' }
+			});
+			if (!res.ok) return;
+			const body = (await res.json()) as {
+				ok?: boolean;
+				session?: { sources?: ConfiguredContentSource[] };
+			};
+			if (body.ok && Array.isArray(body.session?.sources)) {
+				configuredSources = body.session.sources;
+				const ocme = configuredSources.find((s) => s.type === 'ocmeco');
+				if (ocme?.tags?.length) ocmeTagsDraft = ocme.tags.join(', ');
+			}
+		} catch {
+			// Ignore when not running local control plane
+		}
+	}
+
+	async function discoverAllShowrunners(): Promise<void> {
+		sourcesBusy = true;
+		try {
+			const res = await fetch('/api/local/showrunner/connection', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ action: 'discover_sources', autoEnableAccessible: true })
+			});
+			const body = (await res.json()) as {
+				ok?: boolean;
+				session?: { sources?: ConfiguredContentSource[] };
+				accessibleCount?: number;
+				checkedCount?: number;
+				message?: string;
+			};
+			if (!res.ok || !body.ok) {
+				showToast(body.message ?? 'Could not scan Showrunner directory.');
+				return;
+			}
+			configuredSources = body.session?.sources ?? configuredSources;
+			showToast(
+				`Verified producer access on ${body.accessibleCount ?? 0} of ${body.checkedCount ?? 0} sources.`
+			);
+			void loadLiveCommand();
+		} catch {
+			showToast('Showrunner discovery failed.');
+		} finally {
+			sourcesBusy = false;
+		}
+	}
+
+	async function updateContentSource(
+		source: ConfiguredContentSource,
+		patch: Partial<ConfiguredContentSource>
+	): Promise<void> {
+		sourcesBusy = true;
+		try {
+			const res = await fetch('/api/local/showrunner/connection', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'upsert_source',
+					id: source.id,
+					type: source.type,
+					name: source.name,
+					baseUrl: source.baseUrl,
+					slug: source.slug,
+					showrunnerDid: source.showrunnerDid,
+					enabled: patch.enabled ?? source.enabled,
+					autoDownload: patch.autoDownload ?? source.autoDownload,
+					...(source.type === 'ocmeco'
+						? {
+								tags: patch.tags ?? source.tags,
+								includeAllOriginUploads:
+									patch.includeAllOriginUploads ?? source.includeAllOriginUploads
+							}
+						: {})
+				})
+			});
+			const body = (await res.json()) as {
+				ok?: boolean;
+				session?: { sources?: ConfiguredContentSource[] };
+				message?: string;
+			};
+			if (!res.ok || !body.ok) {
+				showToast(body.message ?? 'Could not update source.');
+				return;
+			}
+			configuredSources = body.session?.sources ?? configuredSources;
+			showToast(`Updated source "${source.name}".`);
+			void loadLiveCommand();
+		} catch {
+			showToast('Source update failed.');
+		} finally {
+			sourcesBusy = false;
+		}
+	}
+
+	async function addCustomShowrunnerSource(): Promise<void> {
+		const url = customSourceUrl.trim();
+		if (!url) return;
+		sourcesBusy = true;
+		try {
+			const res = await fetch('/api/local/showrunner/connection', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'upsert_source',
+					type: 'showrunner',
+					baseUrl: url,
+					enabled: true,
+					autoDownload: true
+				})
+			});
+			const body = (await res.json()) as {
+				ok?: boolean;
+				session?: { sources?: ConfiguredContentSource[] };
+				message?: string;
+			};
+			if (!res.ok || !body.ok) {
+				showToast(body.message ?? 'Could not add Showrunner URL.');
+				return;
+			}
+			configuredSources = body.session?.sources ?? configuredSources;
+			customSourceUrl = '';
+			showToast(`Added source ${url}.`);
+			void loadLiveCommand();
+		} catch {
+			showToast('Could not add Showrunner source.');
+		} finally {
+			sourcesBusy = false;
 		}
 	}
 
@@ -231,8 +373,12 @@
 			const data = (await response.json()) as {
 				source?: 'live' | 'preview';
 				items?: ShowrunnerContentItem[];
+				sourcesSummary?: SourceFetchSummary[];
 				message?: string;
 			};
+			if (Array.isArray(data.sourcesSummary)) {
+				sourcesSummary = data.sourcesSummary;
+			}
 			if (data.source === 'live' && Array.isArray(data.items)) {
 				contentItems = data.items.map((item) => ({
 					...item,
@@ -318,6 +464,9 @@
 				creatorName: item.creatorName,
 				creatorEmail: item.creatorEmail,
 				genre: item.genre,
+				sourceType: item.sourceType,
+				sourceBaseUrl: item.sourceBaseUrl,
+				sourceName: item.sourceName,
 				kind: 'original'
 			}))
 		});
@@ -337,6 +486,7 @@
 	let searchQuery = $state('');
 	let statusFilter = $state<string>('all');
 	let genreFilter = $state<string>('all');
+	let sourceFilter = $state<string>('all');
 
 	// Selected Item for Detail / Preview
 	let selectedContent = $state<ShowrunnerContentItem | null>(null);
@@ -423,16 +573,32 @@
 		)
 	);
 
+	const sourceOptions = $derived.by(() => {
+		const map = new SvelteMap<string, string>();
+		for (const s of configuredSources.filter((src) => src.enabled)) {
+			map.set(s.id, s.name);
+		}
+		for (const item of contentItems) {
+			if (item.sourceId && item.sourceName && !map.has(item.sourceId)) {
+				map.set(item.sourceId, item.sourceName);
+			}
+		}
+		return [...map.entries()].map(([id, name]) => ({ id, name }));
+	});
+
 	const filteredContent = $derived(
 		contentItems.filter((item) => {
 			if (statusFilter !== 'all' && item.status !== statusFilter) return false;
 			if (genreFilter !== 'all' && item.genre !== genreFilter) return false;
+			if (sourceFilter !== 'all' && item.sourceId !== sourceFilter) return false;
 			if (searchQuery.trim()) {
 				const q = searchQuery.toLowerCase();
 				return (
 					item.title.toLowerCase().includes(q) ||
 					item.creatorName.toLowerCase().includes(q) ||
 					item.genre.toLowerCase().includes(q) ||
+					(item.sourceName ?? '').toLowerCase().includes(q) ||
+					(item.tags ?? []).some((t) => t.toLowerCase().includes(q)) ||
 					item.contentDid.toLowerCase().includes(q)
 				);
 			}
@@ -621,6 +787,7 @@
 		void loadLiveCommand();
 		void loadDownloads();
 		void loadAutopilot();
+		void loadConfiguredSources();
 
 		return () => {
 			if (toastTimer) clearTimeout(toastTimer);
@@ -692,6 +859,16 @@
 					</span>
 				</div>
 				<div class="autopilot-strip-actions">
+					{#if configuredSources.length > 0}
+						<button
+							type="button"
+							class="btn-flow-secondary"
+							aria-expanded={sourcesDrawerOpen}
+							onclick={() => (sourcesDrawerOpen = !sourcesDrawerOpen)}
+						>
+							Sources ({configuredSources.filter((s) => s.enabled).length})
+						</button>
+					{/if}
 					<button
 						type="button"
 						class="btn-flow-secondary"
@@ -710,6 +887,126 @@
 					</button>
 				</div>
 			</div>
+
+			{#if sourcesDrawerOpen}
+				<div class="sources-drawer" role="region" aria-label="Connected content sources">
+					<div class="sources-drawer-head">
+						<div>
+							<strong>Multi-Source Content Catalog &amp; OCME Registry (ocmeco.org)</strong>
+							<span class="autopilot-detail">
+								Your Sentinel session connects across every Showrunner you produce for plus
+								ocmeco.org tag feeds.
+							</span>
+						</div>
+						<button
+							type="button"
+							class="btn-flow-secondary"
+							disabled={sourcesBusy}
+							onclick={() => void discoverAllShowrunners()}
+						>
+							{sourcesBusy ? 'Scanning…' : 'Discover All Accessible Showrunners'}
+						</button>
+					</div>
+
+					<div class="sources-list">
+						{#each configuredSources as src (src.id)}
+							{@const summary = sourcesSummary.find((s) => s.sourceId === src.id)}
+							<div class="source-row">
+								<div class="source-row-main">
+									<label class="source-check">
+										<input
+											type="checkbox"
+											checked={src.enabled}
+											disabled={sourcesBusy}
+											onchange={(e) =>
+												void updateContentSource(src, { enabled: e.currentTarget.checked })}
+										/>
+										<strong>{src.name}</strong>
+									</label>
+									<span class="source-url">{src.baseUrl}</span>
+									{#if summary}
+										<span class="source-status" class:ok={summary.ok}>
+											{summary.ok ? `${summary.itemCount} matched` : summary.code || 'offline'}
+										</span>
+									{:else if src.accessStatus && src.accessStatus !== 'unknown'}
+										<span class="source-status" class:ok={src.accessStatus === 'verified'}>
+											{src.accessStatus}
+										</span>
+									{/if}
+								</div>
+
+								<div class="source-row-controls">
+									<label class="source-check">
+										<input
+											type="checkbox"
+											checked={src.autoDownload}
+											disabled={sourcesBusy || !src.enabled}
+											onchange={(e) =>
+												void updateContentSource(src, { autoDownload: e.currentTarget.checked })}
+										/>
+										<span>Auto-download</span>
+									</label>
+
+									{#if src.type === 'ocmeco'}
+										<label class="tag-filter-field">
+											<span>Tags</span>
+											<input
+												type="text"
+												aria-label="ocmeco.org tag filter"
+												bind:value={ocmeTagsDraft}
+												placeholder="ocme, aimv"
+											/>
+											<button
+												type="button"
+												class="btn-flow-secondary"
+												disabled={sourcesBusy}
+												onclick={() =>
+													void updateContentSource(src, {
+														tags: ocmeTagsDraft
+															.split(',')
+															.map((t) => t.trim())
+															.filter(Boolean)
+													})}
+											>
+												Apply
+											</button>
+										</label>
+										<label class="source-check">
+											<input
+												type="checkbox"
+												checked={Boolean(src.includeAllOriginUploads)}
+												disabled={sourcesBusy}
+												onchange={(e) =>
+													void updateContentSource(src, {
+														includeAllOriginUploads: e.currentTarget.checked
+													})}
+											/>
+											<span>All ocmeco.org uploads</span>
+										</label>
+									{/if}
+								</div>
+							</div>
+						{/each}
+					</div>
+
+					<div class="add-source-row">
+						<input
+							type="url"
+							aria-label="Add additional Showrunner URL"
+							bind:value={customSourceUrl}
+							placeholder="Add another Showrunner URL (e.g. https://dropasignal.link)"
+						/>
+						<button
+							type="button"
+							class="btn-flow-secondary"
+							disabled={sourcesBusy || !customSourceUrl.trim()}
+							onclick={() => void addCustomShowrunnerSource()}
+						>
+							Add Source
+						</button>
+					</div>
+				</div>
+			{/if}
 		{/if}
 
 		{#if activeTab === 'downloads'}
@@ -761,7 +1058,9 @@
 				bind:searchQuery
 				bind:statusFilter
 				bind:genreFilter
+				bind:sourceFilter
 				genres={genreOptions}
+				sources={sourceOptions}
 				{downloadJobsByDid}
 				connected={isConnected}
 				onConnect={onOpenConnect}
@@ -904,6 +1203,113 @@
 
 	.autopilot-detail {
 		color: var(--color-text-secondary);
+	}
+
+	.sources-drawer {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-3);
+		margin-bottom: var(--space-3);
+		padding: var(--space-3) var(--space-4);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface-raised);
+		font-size: var(--text-xs);
+	}
+
+	.sources-drawer-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+	}
+
+	.sources-drawer-head > div {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+
+	.sources-list {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+	}
+
+	.source-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+		padding: var(--space-2) var(--space-3);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-card);
+	}
+
+	.source-row-main,
+	.source-row-controls {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-2);
+	}
+
+	.source-check {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+		color: var(--color-text-primary);
+		cursor: pointer;
+	}
+
+	.source-url {
+		font-family: var(--font-mono);
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+
+	.source-status {
+		font-size: var(--text-2xs);
+		padding: 1px 6px;
+		border-radius: var(--radius-pill);
+		border: 1px solid var(--color-border-subtle);
+		color: var(--color-text-secondary);
+	}
+
+	.source-status.ok {
+		background: var(--color-status-ok-soft);
+		border-color: var(--color-status-ok-border);
+		color: var(--color-status-ok);
+	}
+
+	.tag-filter-field {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+	}
+
+	.tag-filter-field input,
+	.add-source-row input {
+		font: inherit;
+		font-size: var(--text-xs);
+		padding: 4px 8px;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-bg);
+		color: var(--color-text-primary);
+	}
+
+	.add-source-row {
+		display: flex;
+		gap: var(--space-2);
+		align-items: center;
+	}
+
+	.add-source-row input {
+		flex: 1;
 	}
 
 	.showrunner-station-shell :global(.panel-section) {

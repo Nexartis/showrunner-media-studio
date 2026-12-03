@@ -81,6 +81,13 @@ export interface ShowrunnerContentItem {
 	splitSheet?: {
 		allocations: SplitSheetCreditItem[];
 	};
+	sourceId?: string;
+	sourceType?: 'showrunner' | 'ocmeco';
+	sourceName?: string;
+	sourceBaseUrl?: string;
+	tags?: string[];
+	originApp?: string | null;
+	downloadPolicy?: 'showrunner' | 'public_showcase' | 'owner' | 'needs_showrunner_grant';
 	createdAt: string;
 }
 

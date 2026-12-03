@@ -28,6 +28,7 @@ import {
 	type ShowrunnerSelection
 } from '$lib/server/showrunner-selection';
 import { fetchLiveShowrunnerCommand, resolveLocalShowrunnerSession } from '$lib/server/showrunner-live';
+import { fetchUnifiedMultiSourceCatalog } from '$lib/server/multi-source-catalog';
 import { createShowrunnerBrandedClient, ShowrunnerBrandedError } from '$lib/server/showrunner-branded';
 import type { RemotePlane } from '$lib/server/studio-env';
 import { requireLocalControlPlane } from '../../local/_control-plane';
@@ -107,8 +108,9 @@ export const GET: RequestHandler = async (event) => {
 			return brandedView(event.url, { baseUrl: connection.baseUrl, headers: { cookie: connection.cookie }, fetchFn: event.fetch });
 		}
 		try {
-			const result = await fetchLiveShowrunnerCommand({
-				mode: 'local',
+			const sourceFilter = event.url.searchParams.get('source')?.trim() || null;
+			const result = await fetchUnifiedMultiSourceCatalog({
+				sourceFilter,
 				fetchFn: event.fetch ?? fetch
 			});
 			return json(

@@ -23,10 +23,14 @@ import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import {
 	absorbDesktopSetCookieRotation,
 	buildDesktopAuthHeaders,
+	ensureFreshDesktopSession,
 	refreshDesktopShowrunnerTokens,
-	resolveDesktopIntakeRoot
+	resolveConfiguredSources,
+	resolveDesktopIntakeRoot,
+	type ContentSourceType
 } from './local-showrunner-session';
 import { resolveLocalShowrunnerSession } from './showrunner-live';
+import { PLANE_HOSTS } from './studio-env';
 
 export type DownloadJobStatus =
 	| 'queued'
@@ -46,6 +50,7 @@ export interface ShowrunnerDownloadJob {
 	genre: string;
 	showrunnerBaseUrl: string;
 	showrunnerName: string;
+	sourceType?: ContentSourceType;
 	kind: 'original' | 'branded';
 	status: DownloadJobStatus;
 	bytesDownloaded: number;
@@ -91,6 +96,9 @@ export interface EnqueueDownloadInput {
 	creatorName?: string;
 	creatorEmail?: string;
 	genre?: string;
+	sourceType?: ContentSourceType;
+	sourceBaseUrl?: string;
+	sourceName?: string;
 	kind?: 'original' | 'branded';
 }
 
@@ -358,6 +366,11 @@ export class ShowrunnerDownloadManager {
 				continue;
 			}
 
+			const itemBaseUrl = item.sourceBaseUrl?.trim().replace(/\/+$/u, '') || session.baseUrl;
+			const itemSourceName = item.sourceName?.trim() || showrunnerName;
+			const itemSourceType: ContentSourceType =
+				item.sourceType === 'ocmeco' ? 'ocmeco' : 'showrunner';
+
 			const job: ShowrunnerDownloadJob = {
 				id: `dl-${randomUUID().slice(0, 12)}`,
 				contentDid,
@@ -366,8 +379,9 @@ export class ShowrunnerDownloadManager {
 				creatorName: item.creatorName?.trim() || 'Unknown creator',
 				creatorEmail: item.creatorEmail?.trim() || '',
 				genre: item.genre?.trim() || '',
-				showrunnerBaseUrl: session.baseUrl,
-				showrunnerName,
+				showrunnerBaseUrl: itemBaseUrl,
+				showrunnerName: itemSourceName,
+				sourceType: itemSourceType,
 				kind,
 				status: 'queued',
 				bytesDownloaded: 0,
@@ -511,51 +525,112 @@ export class ShowrunnerDownloadManager {
 				throw Object.assign(new Error(session.message), { code: session.code });
 			}
 
-			const downloadUrl =
-				job.kind === 'branded'
-					? `${session.baseUrl}/api/showrunner/branded/stream?mediaDid=${encodeURIComponent(job.mediaDid)}&download=1`
-					: `${session.baseUrl}/api/download/${encodeURIComponent(job.contentDid)}`;
-
-			const buildHeaders = (
-				activeSession: ReturnType<typeof resolveLocalShowrunnerSession>
-			): Record<string, string> => {
-				if (!activeSession.ok) return {};
-				if ('storedSession' in activeSession && activeSession.storedSession) {
-					return {
-						authorization: `Bearer ${activeSession.storedSession.accessToken}`,
-						cookie: `access_token=${activeSession.storedSession.accessToken}; refresh_token=${activeSession.storedSession.refreshToken}`
-					};
-				}
-				return { cookie: activeSession.cookie };
-			};
-
-			let response = await this.fetchFn(downloadUrl, {
-				headers: buildHeaders(session),
-				redirect: 'follow',
-				signal: controller.signal
-			});
-			if ('storedSession' in session && session.storedSession) {
-				absorbDesktopSetCookieRotation(response, session.storedSession, this.sessionPath);
-			}
-
-			if (
-				(response.status === 401 || response.status === 403) &&
-				'storedSession' in session &&
-				session.storedSession
-			) {
-				const refreshed = await refreshDesktopShowrunnerTokens({
-					session: session.storedSession,
+			let storedSession =
+				'storedSession' in session && session.storedSession ? session.storedSession : null;
+			if (storedSession) {
+				const fresh = await ensureFreshDesktopSession({
+					session: storedSession,
 					sessionPath: this.sessionPath,
 					fetchFn: this.fetchFn
 				});
-				if (refreshed.ok) {
-					response = await this.fetchFn(downloadUrl, {
-						headers: buildDesktopAuthHeaders(refreshed.session),
-						redirect: 'follow',
-						signal: controller.signal
-					});
-					absorbDesktopSetCookieRotation(response, refreshed.session, this.sessionPath);
+				if (fresh.ok) storedSession = fresh.session;
+			}
+
+			const buildHeaders = (): Record<string, string> => {
+				if (storedSession) {
+					return {
+						authorization: `Bearer ${storedSession.accessToken}`,
+						cookie: `access_token=${storedSession.accessToken}; refresh_token=${storedSession.refreshToken}`
+					};
 				}
+				return { cookie: session.cookie };
+			};
+
+			const fetchWithAuthRetry = async (targetUrl: string): Promise<Response> => {
+				let res = await this.fetchFn(targetUrl, {
+					headers: buildHeaders(),
+					redirect: 'follow',
+					signal: controller.signal
+				});
+				if (storedSession) {
+					storedSession = absorbDesktopSetCookieRotation(res, storedSession, this.sessionPath);
+				}
+				if ((res.status === 401 || res.status === 403) && storedSession) {
+					const refreshed = await refreshDesktopShowrunnerTokens({
+						session: storedSession,
+						sessionPath: this.sessionPath,
+						fetchFn: this.fetchFn
+					});
+					if (refreshed.ok) {
+						storedSession = refreshed.session;
+						res = await this.fetchFn(targetUrl, {
+							headers: buildDesktopAuthHeaders(storedSession),
+							redirect: 'follow',
+							signal: controller.signal
+						});
+						storedSession = absorbDesktopSetCookieRotation(res, storedSession, this.sessionPath);
+					}
+				}
+				return res;
+			};
+
+			let response: Response;
+			if (job.sourceType === 'ocmeco' && job.kind !== 'branded') {
+				// Custody-compliant sanctioned download order for ocmeco.org items:
+				// 1. Owner direct download (if signed-in producer is the creator)
+				// 2. Site-distribution download via any connected Showrunner
+				// 3. Public creator_showcase stream via RIC Gateway
+				const candidates: string[] = [];
+				const isOwner =
+					Boolean(storedSession?.email) &&
+					Boolean(job.creatorEmail) &&
+					storedSession!.email.trim().toLowerCase() === job.creatorEmail.trim().toLowerCase();
+				if (isOwner) {
+					candidates.push(
+						`${job.showrunnerBaseUrl}/api/content/${encodeURIComponent(job.contentDid)}/media/${encodeURIComponent(job.mediaDid)}/download`
+					);
+				}
+				if (storedSession) {
+					const srSources = resolveConfiguredSources(storedSession).filter(
+						(s) => s.type === 'showrunner' && s.enabled
+					);
+					for (const sr of srSources) {
+						candidates.push(`${sr.baseUrl}/api/download/${encodeURIComponent(job.contentDid)}`);
+					}
+					const gatewayOrigin = PLANE_HOSTS[storedSession.plane].gateway;
+					candidates.push(
+						`${gatewayOrigin}/api/public/content/${encodeURIComponent(job.contentDid)}/stream`
+					);
+				}
+
+				let resolvedResponse: Response | null = null;
+				for (const candidateUrl of candidates) {
+					const res = await fetchWithAuthRetry(candidateUrl);
+					if (res.ok && res.body) {
+						resolvedResponse = res;
+						break;
+					}
+					try {
+						await res.body?.cancel();
+					} catch {
+						// ignore cancel
+					}
+				}
+				if (!resolvedResponse) {
+					throw Object.assign(
+						new Error(
+							`"${job.title}" is tagged on ocmeco.org but has not yet been shared to a connected Showrunner or public showcase. Share/assign it to a Showrunner on ocmeco.org to authorize broadcast download.`
+						),
+						{ code: 'ocmeco_showrunner_grant_required' }
+					);
+				}
+				response = resolvedResponse;
+			} else {
+				const downloadUrl =
+					job.kind === 'branded'
+						? `${session.baseUrl}/api/showrunner/branded/stream?mediaDid=${encodeURIComponent(job.mediaDid)}&download=1`
+						: `${session.baseUrl}/api/download/${encodeURIComponent(job.contentDid)}`;
+				response = await fetchWithAuthRetry(downloadUrl);
 			}
 
 			if (!response.ok) {

@@ -5,13 +5,16 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import {
 	clearStoredDesktopSession,
+	discoverAccessibleShowrunners,
 	listDesktopShowrunners,
 	pollDesktopSentinelLogin,
 	readStoredDesktopSession,
 	refreshDesktopShowrunnerTokens,
+	removeDesktopContentSource,
 	selectDesktopShowrunner,
 	startDesktopSentinelLogin,
-	toPublicDesktopSession
+	toPublicDesktopSession,
+	upsertDesktopContentSource
 } from '$lib/server/local-showrunner-session';
 import { isResponse, localApiError, requireLocalControlPlane } from '../../_control-plane';
 
@@ -111,6 +114,54 @@ export const POST: RequestHandler = async (event) => {
 			siteLabel: typeof body.siteLabel === 'string' ? body.siteLabel : null,
 			fetchFn: event.fetch
 		});
+		if (!result.ok) {
+			return localApiError(result.code, result.status, result.message);
+		}
+		return json(result, { headers: NO_STORE });
+	}
+
+	if (action === 'discover_sources') {
+		const result = await discoverAccessibleShowrunners({
+			autoEnableAccessible: body.autoEnableAccessible !== false,
+			fetchFn: event.fetch
+		});
+		if (!result.ok) {
+			return localApiError(result.code, result.status, result.message);
+		}
+		return json(result, { headers: NO_STORE });
+	}
+
+	if (action === 'upsert_source') {
+		const rawTags = Array.isArray(body.tags)
+			? body.tags.filter((v): v is string => typeof v === 'string')
+			: typeof body.tags === 'string'
+				? body.tags.split(',').map((t) => t.trim()).filter(Boolean)
+				: undefined;
+		const result = upsertDesktopContentSource({
+			id: typeof body.id === 'string' ? body.id : undefined,
+			type: body.type === 'ocmeco' ? 'ocmeco' : 'showrunner',
+			name: typeof body.name === 'string' ? body.name : undefined,
+			baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : '',
+			slug: typeof body.slug === 'string' ? body.slug : undefined,
+			showrunnerDid: typeof body.showrunnerDid === 'string' ? body.showrunnerDid : undefined,
+			enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+			autoDownload: typeof body.autoDownload === 'boolean' ? body.autoDownload : undefined,
+			tags: rawTags,
+			includeAllOriginUploads:
+				typeof body.includeAllOriginUploads === 'boolean'
+					? body.includeAllOriginUploads
+					: undefined
+		});
+		if (!result.ok) {
+			return localApiError(result.code, result.status, result.message);
+		}
+		return json(result, { headers: NO_STORE });
+	}
+
+	if (action === 'remove_source') {
+		const id = typeof body.id === 'string' ? body.id.trim() : '';
+		if (!id) return localApiError('source_id_required', 400, 'Source id is required.');
+		const result = removeDesktopContentSource(id);
 		if (!result.ok) {
 			return localApiError(result.code, result.status, result.message);
 		}

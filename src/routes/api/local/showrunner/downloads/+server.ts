@@ -44,6 +44,9 @@ export const POST: RequestHandler = async (event) => {
 				creatorName: typeof entry.creatorName === 'string' ? entry.creatorName : undefined,
 				creatorEmail: typeof entry.creatorEmail === 'string' ? entry.creatorEmail : undefined,
 				genre: typeof entry.genre === 'string' ? entry.genre : undefined,
+				sourceType: (entry.sourceType === 'ocmeco' ? 'ocmeco' : 'showrunner') as 'showrunner' | 'ocmeco',
+				sourceBaseUrl: typeof entry.sourceBaseUrl === 'string' ? entry.sourceBaseUrl : undefined,
+				sourceName: typeof entry.sourceName === 'string' ? entry.sourceName : undefined,
 				kind: (entry.kind === 'branded' ? 'branded' : 'original') as 'original' | 'branded'
 			}))
 			.filter((entry) => entry.contentDid.length > 0);

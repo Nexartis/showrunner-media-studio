@@ -55,12 +55,14 @@ export const PLANE_HOSTS = {
 	dev: {
 		sentinel: 'https://dev-sentinel.ocmeregistry.com',
 		gateway: 'https://gateway-dev.theric.link',
-		showrunner: 'https://dev.musicvideoshow.ai'
+		showrunner: 'https://dev.musicvideoshow.ai',
+		ocmeco: 'https://dev.ocmeco.org'
 	},
 	prod: {
 		sentinel: 'https://sentinel.ocmeregistry.com',
 		gateway: 'https://gateway.theric.link',
-		showrunner: 'https://musicvideoshow.ai'
+		showrunner: 'https://musicvideoshow.ai',
+		ocmeco: 'https://ocmeco.org'
 	}
 } as const;
 

@@ -7,9 +7,11 @@
 		filteredContent: ShowrunnerContentItem[];
 		totalCount: number;
 		genres: string[];
+		sources?: Array<{ id: string; name: string }>;
 		searchQuery: string;
 		statusFilter: string;
 		genreFilter: string;
+		sourceFilter?: string;
 		downloadJobsByDid?: Map<string, ShowrunnerDownloadJob>;
 		connected?: boolean;
 		onConnect?: () => void;
@@ -22,9 +24,11 @@
 		filteredContent,
 		totalCount,
 		genres,
+		sources = [],
 		searchQuery = $bindable(''),
 		statusFilter = $bindable('all'),
 		genreFilter = $bindable('all'),
+		sourceFilter = $bindable('all'),
 		downloadJobsByDid = new Map(),
 		connected = false,
 		onConnect,
@@ -49,6 +53,7 @@
 		searchQuery = '';
 		statusFilter = 'all';
 		genreFilter = 'all';
+		sourceFilter = 'all';
 	}
 </script>
 
@@ -69,6 +74,14 @@
 				<option value="approved">Approved</option>
 				<option value="published">Archived</option>
 			</select>
+			{#if sources.length > 1}
+				<select class="select-input" aria-label="Filter by source" bind:value={sourceFilter}>
+					<option value="all">All sources ({sources.length})</option>
+					{#each sources as src (src.id)}
+						<option value={src.id}>{src.name}</option>
+					{/each}
+				</select>
+			{/if}
 			{#if genres.length > 0}
 				<select class="select-input" aria-label="Filter by genre" bind:value={genreFilter}>
 					<option value="all">All genres</option>
@@ -108,6 +121,16 @@
 					<tr>
 						<td class="primary-cell">
 							<span class="item-title">{item.title}</span>
+							<div class="meta-pills">
+								{#if item.sourceName}
+									<span class="source-badge" class:ocmeco={item.sourceType === 'ocmeco'}>
+										{item.sourceName}
+									</span>
+								{/if}
+								{#each (item.tags ?? []).slice(0, 4) as tag (tag)}
+									<span class="tag-chip">#{tag}</span>
+								{/each}
+							</div>
 							<span class="did-code-sub">{item.contentDid}</span>
 						</td>
 						<td>
@@ -183,7 +206,7 @@
 					<tr>
 						<td colspan="6">
 							<div class="submissions-empty" role="status">
-								{#if searchQuery.trim() || statusFilter !== 'all' || genreFilter !== 'all'}
+								{#if searchQuery.trim() || statusFilter !== 'all' || genreFilter !== 'all' || sourceFilter !== 'all'}
 									<strong>No submissions match these filters.</strong>
 									<span>Showing 0 of {totalCount} submissions.</span>
 									<button type="button" class="btn-row-action" onclick={clearFilters}>
@@ -256,6 +279,30 @@
 	.toolbar-stats {
 		font-size: var(--text-xs);
 		color: var(--color-text-muted);
+	}
+
+	.meta-pills {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-1);
+		margin: 2px 0;
+	}
+
+	.source-badge,
+	.tag-chip {
+		font-size: var(--text-2xs);
+		padding: 1px 6px;
+		border-radius: var(--radius-pill);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-raised);
+		color: var(--color-text-secondary);
+	}
+
+	.source-badge.ocmeco {
+		background: var(--color-accent-interactive-soft);
+		border-color: var(--color-accent-interactive-border);
+		color: var(--color-accent-interactive);
+		font-weight: 600;
 	}
 
 	.table-container {

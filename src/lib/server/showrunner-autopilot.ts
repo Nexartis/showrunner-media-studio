@@ -18,14 +18,18 @@ import {
 	startRebrandJob,
 	validateBrandingReviews
 } from './branding-service';
-import { readStoredDesktopSession, resolveDesktopIntakeRoot } from './local-showrunner-session';
+import {
+	readStoredDesktopSession,
+	resolveConfiguredSources,
+	resolveDesktopIntakeRoot
+} from './local-showrunner-session';
 import {
 	clearResearchValidationCache,
 	extractSocialHandleFromBody,
 	isEmbeddedSignalMode
 } from './research-validation';
 import { getShowrunnerDownloadManager } from './showrunner-downloads';
-import { fetchLiveShowrunnerCommand } from './showrunner-live';
+import { fetchUnifiedMultiSourceCatalog } from './multi-source-catalog';
 import { getEmbeddedSignalRuntime } from './signal-runtime';
 
 export interface AutopilotConfig {
@@ -250,7 +254,9 @@ export class ShowrunnerAutopilot {
 
 		try {
 			const session = readStoredDesktopSession();
-			if (!session?.showrunnerBaseUrl) {
+			const configuredSources = session ? resolveConfiguredSources(session) : [];
+			const enabledSources = configuredSources.filter((s) => s.enabled);
+			if (!session || enabledSources.length === 0) {
 				this.state = 'disconnected';
 				this.lastPollAt = new Date().toISOString();
 				if (trigger === 'manual') {
@@ -259,23 +265,24 @@ export class ShowrunnerAutopilot {
 				return this.getSnapshot();
 			}
 
-			// 1. Poll connected Showrunner for new `pending_review` uploads
-			const live = await fetchLiveShowrunnerCommand({
-				mode: 'local',
-				baseUrl: session.showrunnerBaseUrl
-			});
+			// 1. Poll ALL enabled Showrunners + OCME Registry (ocmeco.org) for new uploads
+			const live = await fetchUnifiedMultiSourceCatalog();
 			this.lastPollAt = new Date().toISOString();
 
 			if (live.source !== 'live') {
 				this.state = 'error';
 				this.lastError = live.message ?? live.code ?? 'showrunner_poll_failed';
-				this.record('error', `Showrunner poll failed: ${this.lastError}`);
+				this.record('error', `Multi-source poll failed: ${this.lastError}`);
 				return this.getSnapshot();
 			}
 
+			const autoDlSourceIds = new Set(
+				enabledSources.filter((s) => s.autoDownload).map((s) => s.id)
+			);
 			const cutoffMs = Date.now() - this.config.lookbackDays * 86_400_000;
 			const pending = live.items.filter((item) => {
 				if (item.status !== 'pending_review') return false;
+				if (item.sourceId && !autoDlSourceIds.has(item.sourceId)) return false;
 				const createdMs = Date.parse(item.createdAt);
 				return Number.isNaN(createdMs) || createdMs >= cutoffMs;
 			});
@@ -285,7 +292,13 @@ export class ShowrunnerAutopilot {
 			const dlSnap = manager.getSnapshot();
 			const knownDids = new Set<string>();
 			for (const job of dlSnap.jobs) {
-				if (job.status === 'queued' || job.status === 'downloading' || job.status === 'verifying' || job.status === 'completed') {
+				if (
+					job.status === 'queued' ||
+					job.status === 'downloading' ||
+					job.status === 'verifying' ||
+					job.status === 'completed' ||
+					(job.status === 'failed' && job.errorCode === 'ocmeco_showrunner_grant_required')
+				) {
 					knownDids.add(job.contentDid);
 				}
 			}
@@ -299,6 +312,7 @@ export class ShowrunnerAutopilot {
 			}
 
 			const unseen = pending.filter((item) => !knownDids.has(item.contentDid));
+			const liveSourcesCount = live.sourcesSummary.filter((s) => s.ok).length || 1;
 			if (this.config.autoDownload && unseen.length > 0) {
 				const enq = manager.enqueue(
 					unseen.map((item) => ({
@@ -308,6 +322,9 @@ export class ShowrunnerAutopilot {
 						creatorName: item.creatorName,
 						creatorEmail: item.creatorEmail,
 						genre: item.genre,
+						sourceType: item.sourceType,
+						sourceBaseUrl: item.sourceBaseUrl,
+						sourceName: item.sourceName,
 						kind: 'original'
 					}))
 				);
@@ -315,13 +332,13 @@ export class ShowrunnerAutopilot {
 					this.stats.uploadsEnqueued += enq.added ?? 0;
 					this.record(
 						'download',
-						`Detected ${enq.added} new upload(s) on ${session.siteLabel || session.showrunnerName} — queued for download.`
+						`Detected ${enq.added} new upload(s) across ${liveSourcesCount} source(s) — queued for download.`
 					);
 				}
 			} else if (trigger === 'manual') {
 				this.record(
 					'poll',
-					`Checked ${session.siteLabel || session.showrunnerName}: ${pending.length} pending, 0 new downloads needed.`
+					`Checked ${liveSourcesCount} source(s): ${pending.length} pending, 0 new downloads needed.`
 				);
 			}
 
