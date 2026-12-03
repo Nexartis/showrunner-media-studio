@@ -235,4 +235,10 @@ function main() {
 	);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
+if (
+	process.argv[1] &&
+	import.meta.url === pathToFileURL(process.argv[1]).href &&
+	basename(process.argv[1]) === 'brand-showrunner-video.mjs'
+) {
+	main();
+}

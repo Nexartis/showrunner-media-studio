@@ -131,8 +131,8 @@ export default defineConfig(({ command }) => ({
 				// dependencies stay external. A boolean would leave JS dependencies
 				// outside the self-contained desktop runtime.
 				ssr: {
-					noExternal: [/^(?!sharp$|better-sqlite3$).+/],
-					external: ['sharp', 'better-sqlite3']
+					noExternal: [/^(?!sharp$|better-sqlite3$|@huggingface\/transformers$|onnxruntime-node$).+/],
+					external: ['sharp', 'better-sqlite3', '@huggingface/transformers', 'onnxruntime-node']
 				}
 			}
 		: {}),

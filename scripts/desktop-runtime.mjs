@@ -41,7 +41,7 @@ const VERIFY = process.argv.includes('--verify');
 // The exact set the built server keeps external. Anything added here must also
 // be listed in vite.config.ts `ssr.external` for the node target, or the build
 // will bundle it and its native binding will fail to resolve.
-const NATIVE_PACKAGES = ['better-sqlite3', 'sharp'];
+const NATIVE_PACKAGES = ['better-sqlite3', 'sharp', '@huggingface/transformers'];
 
 function fail(code, message, remedy) {
 	console.error(`desktop-runtime: ${code}: ${message}`);
@@ -240,6 +240,30 @@ for (const name of NATIVE_PACKAGES) {
 	const dir = packageDir(REPO, name);
 	if (!dir) fail('desktop_runtime_native_absent', `missing package ${name}`);
 	copyPackage(name, dir);
+}
+
+// Prune foreign-platform native binaries from onnxruntime-node so macOS/Linux
+// bundles only ship and codesign the target platform/architecture.
+const ortBinRoot = join(MODULES, 'onnxruntime-node', 'bin');
+if (existsSync(ortBinRoot)) {
+	for (const abi of readdirSync(ortBinRoot)) {
+		const abiDir = join(ortBinRoot, abi);
+		if (!statSync(abiDir).isDirectory()) continue;
+		for (const plat of readdirSync(abiDir)) {
+			const platDir = join(abiDir, plat);
+			if (plat !== process.platform) {
+				rmSync(platDir, { recursive: true, force: true });
+				continue;
+			}
+			if (statSync(platDir).isDirectory()) {
+				for (const arch of readdirSync(platDir)) {
+					if (arch !== process.arch) {
+						rmSync(join(platDir, arch), { recursive: true, force: true });
+					}
+				}
+			}
+		}
+	}
 }
 
 const manager = {
