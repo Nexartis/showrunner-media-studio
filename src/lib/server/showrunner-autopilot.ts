@@ -316,8 +316,11 @@ export class ShowrunnerAutopilot {
 					enabledSources.filter((s) => s.autoDownload).map((s) => s.id)
 				);
 				const cutoffMs = Date.now() - this.config.lookbackDays * 86_400_000;
+				const ALREADY_RENDERED_RE =
+					/\(branded\)\s*$|\bmastered\s+broadcast\b|\bbroadcast\s*$|\b(bumper|end\s*cap)\s*$/iu;
 				const pending = live.items.filter((item) => {
-					if (item.status !== 'pending_review') return false;
+					if (item.status !== 'pending_review' && item.status !== 'draft') return false;
+					if (item.status === 'draft' && ALREADY_RENDERED_RE.test(item.title)) return false;
 					if (item.sourceId && !autoDlSourceIds.has(item.sourceId)) return false;
 					const createdMs = Date.parse(item.createdAt);
 					return Number.isNaN(createdMs) || createdMs >= cutoffMs;
@@ -338,7 +341,7 @@ export class ShowrunnerAutopilot {
 						knownDids.add(job.contentDid);
 					}
 				}
-				const inventory = listBrandingReviews();
+				const inventory = listBrandingReviews({ ...process.env } as Record<string, unknown>);
 				for (const item of inventory.items) {
 					if (item.contentDid) knownDids.add(item.contentDid);
 					const m = item.fileName.match(/upload-([A-Za-z0-9]+)/u);
