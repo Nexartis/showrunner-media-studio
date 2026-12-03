@@ -239,9 +239,47 @@ export class ShowrunnerDownloadManager {
 				return job;
 			});
 			if (changed) this.persistJournal(true);
+			if (this.deduplicateJobs()) this.persistJournal(true);
 		} catch {
 			this.jobs = [];
 		}
+	}
+
+	/**
+	 * Keep the download queue clean across restarts and retries:
+	 * - Prune any failed/cancelled row whose contentDid+kind already has a completed
+	 *   (present on disk), downloading, verifying, or queued job.
+	 * - Collapse duplicate failed/cancelled rows for the same contentDid+kind to the
+	 *   single newest entry so Reconnect/Retry never downloads the same video twice.
+	 */
+	private deduplicateJobs(): boolean {
+		const activeOrDoneKeys = new Set<string>();
+		for (const job of this.jobs) {
+			const key = `${job.contentDid}::${job.kind}`;
+			if (
+				job.status === 'queued' ||
+				job.status === 'downloading' ||
+				job.status === 'verifying' ||
+				(job.status === 'completed' && job.localPath && existsSync(job.localPath))
+			) {
+				activeOrDoneKeys.add(key);
+			}
+		}
+		const seenTerminalKeys = new Set<string>();
+		const next: ShowrunnerDownloadJob[] = [];
+		for (const job of this.jobs) {
+			const key = `${job.contentDid}::${job.kind}`;
+			if (job.status === 'failed' || job.status === 'cancelled') {
+				if (activeOrDoneKeys.has(key) || seenTerminalKeys.has(key)) {
+					continue;
+				}
+				seenTerminalKeys.add(key);
+			}
+			next.push(job);
+		}
+		if (next.length === this.jobs.length) return false;
+		this.jobs = next;
+		return true;
 	}
 
 	private persistJournal(force = false): void {
@@ -433,6 +471,7 @@ export class ShowrunnerDownloadManager {
 	}
 
 	retry(id?: string): DownloadSnapshot {
+		this.deduplicateJobs();
 		const now = new Date().toISOString();
 		for (const job of this.jobs) {
 			if (id && job.id !== id) continue;
@@ -454,6 +493,7 @@ export class ShowrunnerDownloadManager {
 	}
 
 	retryAuthFailed(): number {
+		this.deduplicateJobs();
 		const recoverable = new Set([
 			'showrunner_auth_required',
 			'interrupted_by_restart',

@@ -18,10 +18,18 @@ export const GET: RequestHandler = async (event) => {
 		return localApiError('invalid_issue_number', 400, 'Issue number must be a positive integer.');
 	}
 
-	const runtime = await getEmbeddedSignalRuntime();
-	const workspace = await getIssueWorkspace(runtime.db, issueNumber);
-	if (!workspace) {
-		return localApiError('issue_not_found', 404, `SIGNAL issue ${issueNumber} not found.`);
+	try {
+		const runtime = await getEmbeddedSignalRuntime();
+		const workspace = await getIssueWorkspace(runtime.db, issueNumber);
+		if (!workspace) {
+			return localApiError('issue_not_found', 404, `SIGNAL issue ${issueNumber} not found.`);
+		}
+		return json({ ok: true, workspace }, { headers: NO_STORE });
+	} catch (error) {
+		return localApiError(
+			'signal_issue_failed',
+			500,
+			error instanceof Error ? error.message : 'Unable to load SIGNAL issue workspace.'
+		);
 	}
-	return json({ ok: true, workspace }, { headers: NO_STORE });
 };

@@ -78,6 +78,7 @@ export interface PublicDesktopShowrunnerSession {
 	sources: ConfiguredContentSource[];
 	connectedAt: string | null;
 	updatedAt: string | null;
+	needsReconnect?: boolean;
 	sessionSource: 'desktop-store' | 'env' | 'none';
 }
 
@@ -100,6 +101,7 @@ const inFlightRefreshes = new Map<
 	string,
 	Promise<{ ok: true; session: StoredDesktopShowrunnerSession } | { ok: false; code: string; message: string }>
 >();
+const expiredSessionEmails = new Set<string>();
 
 export const DEFAULT_OCMECO_TAGS = ['ocme', 'aimv'] as const;
 
@@ -306,10 +308,13 @@ export function writeStoredDesktopSession(
 		// Best-effort permission tightening on non-POSIX filesystems.
 	}
 	renameSync(tmp, target);
+	expiredSessionEmails.delete(session.email.toLowerCase());
 	return target;
 }
 
 export function clearStoredDesktopSession(sessionPath?: string): boolean {
+	const existing = readStoredDesktopSession(sessionPath);
+	if (existing?.email) expiredSessionEmails.delete(existing.email.toLowerCase());
 	const target = resolveDesktopSessionPath(sessionPath);
 	if (!target || !existsSync(target)) return false;
 	rmSync(target, { force: true });
@@ -320,6 +325,7 @@ export function toPublicDesktopSession(
 	session: StoredDesktopShowrunnerSession | null
 ): PublicDesktopShowrunnerSession {
 	if (session) {
+		const needsReconnect = expiredSessionEmails.has(session.email.toLowerCase());
 		return {
 			authenticated: true,
 			connected: Boolean(session.showrunnerBaseUrl),
@@ -335,6 +341,7 @@ export function toPublicDesktopSession(
 			sources: resolveConfiguredSources(session),
 			connectedAt: session.connectedAt,
 			updatedAt: session.updatedAt,
+			needsReconnect,
 			sessionSource: 'desktop-store'
 		};
 	}
@@ -573,6 +580,7 @@ export async function refreshDesktopShowrunnerTokens(options: {
 				writeStoredDesktopSession(next, options.sessionPath);
 				return { ok: true, session: next };
 			}
+			expiredSessionEmails.add(current.email.toLowerCase());
 			return {
 				ok: false,
 				code: 'showrunner_refresh_expired',

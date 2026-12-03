@@ -205,9 +205,17 @@
 		});
 	});
 
-	const selectedIndex = $derived(visible.findIndex((item) => item.sourceSha256 === selectedSha));
+	let selectedFilePath = $state<string | null>(null);
+	const selectedIndex = $derived(
+		visible.findIndex((item) =>
+			selectedFilePath ? item.filePath === selectedFilePath : item.sourceSha256 === selectedSha
+		)
+	);
 	const selectedItem = $derived(
-		items.find((item) => item.sourceSha256 === selectedSha) ?? visible[0] ?? null
+		(selectedFilePath ? items.find((item) => item.filePath === selectedFilePath) : null) ??
+			items.find((item) => item.sourceSha256 === selectedSha) ??
+			visible[0] ??
+			null
 	);
 
 	const realItems = $derived(items.filter((item) => !item.isTest));
@@ -319,17 +327,19 @@
 		currentTime = 0;
 		mediaDuration = target.durationSeconds ?? 0;
 		isPlaying = false;
+		selectedFilePath = target.filePath;
 		selectedSha = target.sourceSha256;
 		void scrollActiveRowIntoView();
 	}
 
 	function selectItem(item: BrandingReviewItem, zone: FocusZone = 'queue'): void {
 		focusZone = zone;
-		if (selectedSha === item.sourceSha256) return;
+		if (selectedFilePath === item.filePath && selectedSha === item.sourceSha256) return;
 		pendingAutoPlay = autoPlayOnSwitch;
 		currentTime = 0;
 		mediaDuration = item.durationSeconds ?? 0;
 		isPlaying = false;
+		selectedFilePath = item.filePath;
 		selectedSha = item.sourceSha256;
 		void scrollActiveRowIntoView();
 	}
@@ -1762,8 +1772,8 @@
 				</div>
 
 				<ul class="queue-list" bind:this={queueListEl}>
-					{#each visible as item (item.sourceSha256)}
-						{@const active = selectedItem?.sourceSha256 === item.sourceSha256}
+					{#each visible as item (item.filePath)}
+						{@const active = selectedItem?.filePath === item.filePath}
 						{@const flagged = isFlagged(item)}
 						<li class="queue-row" class:active>
 							<input

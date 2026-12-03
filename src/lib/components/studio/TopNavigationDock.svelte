@@ -396,18 +396,23 @@
 				<button
 					type="button"
 					class="desktop-showrunner-pill"
-					class:connected={Boolean(desktopConnection?.connected)}
+					class:connected={Boolean(desktopConnection?.connected) && !desktopConnection?.needsReconnect}
+					class:needs-reconnect={Boolean(desktopConnection?.needsReconnect)}
 					data-testid="desktop-showrunner-button"
 					onclick={onOpenDesktopConnect}
-					title={desktopConnection?.connected
-						? `Connected to ${desktopConnection.showrunnerName ?? desktopConnection.showrunnerBaseUrl} — click to switch Showrunner`
-						: 'Connect to your Showrunner'}
+					title={desktopConnection?.needsReconnect
+						? `Session expired for ${desktopConnection.email ?? 'Showrunner'} — click to sign in and resume syncing`
+						: desktopConnection?.connected
+							? `Connected to ${desktopConnection.showrunnerName ?? desktopConnection.showrunnerBaseUrl} — click to switch Showrunner`
+							: 'Connect to your Showrunner'}
 				>
 					<span class="conn-dot" aria-hidden="true"></span>
 					<span class="conn-label">
-						{desktopConnection?.connected
-							? (desktopConnection.showrunnerName ?? desktopConnection.showrunnerBaseUrl)
-							: 'Connect'}
+						{desktopConnection?.needsReconnect
+							? 'Reconnect'
+							: desktopConnection?.connected
+								? (desktopConnection.showrunnerName ?? desktopConnection.showrunnerBaseUrl)
+								: 'Connect'}
 					</span>
 				</button>
 
@@ -844,6 +849,12 @@
 		border-color: var(--color-status-ok-border);
 		background: var(--color-status-ok-soft);
 		color: var(--color-status-ok);
+	}
+
+	.desktop-showrunner-pill.needs-reconnect {
+		border-color: var(--color-status-warn-border);
+		background: var(--color-status-warn-soft);
+		color: var(--color-status-warn);
 	}
 
 	.conn-dot {

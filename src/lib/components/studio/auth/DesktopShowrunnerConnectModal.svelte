@@ -18,6 +18,7 @@
 		role: string | null;
 		connectedAt: string | null;
 		updatedAt: string | null;
+		needsReconnect?: boolean;
 		sessionSource: 'desktop-store' | 'env' | 'none';
 	}
 

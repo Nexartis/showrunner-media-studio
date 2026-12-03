@@ -116,7 +116,7 @@
 				</tr>
 			</thead>
 			<tbody>
-				{#each filteredContent as item (item.contentDid)}
+				{#each filteredContent as item, itemIndex (`${item.sourceId ?? ''}:${item.contentDid}:${itemIndex}`)}
 					{@const dlJob = downloadJobsByDid.get(item.contentDid)}
 					<tr>
 						<td class="primary-cell">
@@ -127,7 +127,7 @@
 										{item.sourceName}
 									</span>
 								{/if}
-								{#each (item.tags ?? []).slice(0, 4) as tag (tag)}
+								{#each (item.tags ?? []).slice(0, 4) as tag, tagIndex (`${tagIndex}:${tag}`)}
 									<span class="tag-chip">#{tag}</span>
 								{/each}
 							</div>

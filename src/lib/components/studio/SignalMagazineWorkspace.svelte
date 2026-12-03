@@ -951,7 +951,7 @@
 											</div>
 											{#if q.findings.length > 0}
 												<ul class="findings-list">
-													{#each q.findings as finding (finding.label + finding.detail)}
+													{#each q.findings as finding, fIdx (`${fIdx}:${finding.label}`)}
 														<li>
 															<strong>{finding.label}:</strong> {finding.detail}
 														</li>
@@ -1153,7 +1153,7 @@
 						{#if topicDetail.extractedHandles.length > 0}
 							<div class="handle-row">
 								<span class="section-kicker">Verified Handles:</span>
-								{#each topicDetail.extractedHandles as h (h.handle)}
+								{#each topicDetail.extractedHandles as h, hIdx (`${hIdx}:${h.platform}:${h.handle}`)}
 									<button
 										type="button"
 										class="handle-chip"
