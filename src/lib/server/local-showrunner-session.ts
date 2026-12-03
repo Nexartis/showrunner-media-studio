@@ -103,6 +103,16 @@ const inFlightRefreshes = new Map<
 >();
 const expiredSessionEmails = new Set<string>();
 
+export function markDesktopSessionNeedsReconnect(email?: string | null): void {
+	const clean = email?.trim().toLowerCase();
+	if (clean) expiredSessionEmails.add(clean);
+}
+
+export function clearDesktopSessionNeedsReconnect(email?: string | null): void {
+	const clean = email?.trim().toLowerCase();
+	if (clean) expiredSessionEmails.delete(clean);
+}
+
 export const DEFAULT_OCMECO_TAGS = ['ocme', 'aimv'] as const;
 
 function sanitizeTags(raw: unknown): string[] {
@@ -580,17 +590,26 @@ export async function refreshDesktopShowrunnerTokens(options: {
 				writeStoredDesktopSession(next, options.sessionPath);
 				return { ok: true, session: next };
 			}
-			expiredSessionEmails.add(current.email.toLowerCase());
+			markDesktopSessionNeedsReconnect(current.email);
 			return {
 				ok: false,
 				code: 'showrunner_refresh_expired',
 				message: 'Your Showrunner session expired. Sign in again to reconnect.'
 			};
 		} catch (error) {
+			const message =
+				error instanceof Error ? error.message : 'Unable to refresh Showrunner session.';
+			const remaining = jwtSecondsRemaining(current.accessToken);
+			if (
+				(remaining !== null && remaining <= 0) ||
+				/401|403|unauthori|expired|invalid|revoked|refresh/iu.test(message)
+			) {
+				markDesktopSessionNeedsReconnect(current.email);
+			}
 			return {
 				ok: false,
 				code: 'showrunner_refresh_failed',
-				message: error instanceof Error ? error.message : 'Unable to refresh Showrunner session.'
+				message
 			};
 		}
 	})();

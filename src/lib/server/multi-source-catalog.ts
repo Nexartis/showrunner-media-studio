@@ -11,8 +11,10 @@ import type { ShowrunnerContentItem } from '$lib/showrunner/contracts';
 import {
 	absorbDesktopSetCookieRotation,
 	buildDesktopAuthHeaders,
+	clearDesktopSessionNeedsReconnect,
 	DEFAULT_OCMECO_TAGS,
 	ensureFreshDesktopSession,
+	markDesktopSessionNeedsReconnect,
 	readStoredDesktopSession,
 	resolveConfiguredSources,
 	type ConfiguredContentSource,
@@ -479,6 +481,9 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 	);
 
 	if (!anyLive) {
+		if (firstFailureCode === 'showrunner_auth_required') {
+			markDesktopSessionNeedsReconnect(rawSession.email);
+		}
 		return {
 			source: 'preview',
 			transport: 'none',
@@ -491,6 +496,7 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 		};
 	}
 
+	clearDesktopSessionNeedsReconnect(session.email);
 	return {
 		source: 'live',
 		transport: 'cookie',

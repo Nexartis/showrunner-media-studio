@@ -7,6 +7,7 @@
 		activeDownloadsCount: number;
 		completedDownloadsCount: number;
 		connected: boolean;
+		needsReconnect?: boolean;
 		showrunnerName?: string | null;
 		onConnect?: () => void;
 		onDownloadAll?: () => void;
@@ -21,6 +22,7 @@
 		activeDownloadsCount,
 		completedDownloadsCount,
 		connected,
+		needsReconnect = false,
 		showrunnerName = null,
 		onConnect,
 		onDownloadAll,
@@ -50,13 +52,24 @@
 		</div>
 		<div class="kpi-card actions-card">
 			<span class="kpi-label">
-				{connected ? (showrunnerName ?? 'CONNECTED SHOWRUNNER') : 'SHOWRUNNER'}
+				{#if needsReconnect}
+					SESSION EXPIRED · {showrunnerName ?? 'SHOWRUNNER'}
+				{:else if connected}
+					{showrunnerName ?? 'CONNECTED SHOWRUNNER'}
+				{:else}
+					SHOWRUNNER
+				{/if}
 			</span>
 			<div class="card-actions">
-				{#if !connected && onConnect}
+				{#if (needsReconnect || !connected) && onConnect}
 					<button type="button" class="btn-flow-primary" onclick={onConnect}>
-						Connect Showrunner
+						{needsReconnect ? 'Reconnect Showrunner' : 'Connect Showrunner'}
 					</button>
+					{#if onOpenBrandReview}
+						<button type="button" class="btn-flow-secondary" onclick={onOpenBrandReview}>
+							Brand & Label
+						</button>
+					{/if}
 				{:else}
 					{#if onDownloadAll}
 						<button

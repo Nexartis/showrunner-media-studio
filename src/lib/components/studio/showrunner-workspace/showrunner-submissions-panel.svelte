@@ -14,6 +14,10 @@
 		sourceFilter?: string;
 		downloadJobsByDid?: Map<string, ShowrunnerDownloadJob>;
 		connected?: boolean;
+		loading?: boolean;
+		authExpired?: boolean;
+		errorMessage?: string | null;
+		onRefresh?: () => void;
 		onConnect?: () => void;
 		onDownloadItem?: (item: ShowrunnerContentItem) => void;
 		onDownloadAll?: () => void;
@@ -31,6 +35,10 @@
 		sourceFilter = $bindable('all'),
 		downloadJobsByDid = new Map(),
 		connected = false,
+		loading = false,
+		authExpired = false,
+		errorMessage = null,
+		onRefresh,
 		onConnect,
 		onDownloadItem,
 		onDownloadAll,
@@ -95,7 +103,16 @@
 			<span class="toolbar-stats">
 				Showing {filteredContent.length} of {totalCount}
 			</span>
-			{#if connected && onDownloadAll && filteredContent.length > 0}
+			{#if onRefresh}
+				<button type="button" class="btn-row-action" disabled={loading} onclick={onRefresh}>
+					{loading ? 'Refreshing…' : 'Refresh'}
+				</button>
+			{/if}
+			{#if authExpired && onConnect}
+				<button type="button" class="btn-primary-sm" onclick={onConnect}>
+					Reconnect Showrunner
+				</button>
+			{:else if connected && onDownloadAll && filteredContent.length > 0}
 				<button type="button" class="btn-primary-sm" onclick={onDownloadAll}>
 					Download All ({filteredContent.length})
 				</button>
@@ -206,7 +223,36 @@
 					<tr>
 						<td colspan="6">
 							<div class="submissions-empty" role="status">
-								{#if searchQuery.trim() || statusFilter !== 'all' || genreFilter !== 'all' || sourceFilter !== 'all'}
+								{#if loading}
+									<strong>Loading live submissions…</strong>
+									<span>Checking your configured Showrunners and OCMECO tag feeds.</span>
+								{:else if authExpired}
+									<strong>Showrunner session expired.</strong>
+									<span>
+										{errorMessage ||
+											'Your Sentinel sign-in expired. Reconnect to load live submissions and resume downloads.'}
+									</span>
+									<div class="empty-actions">
+										{#if onConnect}
+											<button type="button" class="btn-primary-sm" onclick={onConnect}>
+												Reconnect Showrunner
+											</button>
+										{/if}
+										{#if onRefresh}
+											<button type="button" class="btn-row-action" onclick={onRefresh}>
+												Retry
+											</button>
+										{/if}
+									</div>
+								{:else if errorMessage}
+									<strong>Could not load live submissions.</strong>
+									<span>{errorMessage}</span>
+									{#if onRefresh}
+										<button type="button" class="btn-row-action" onclick={onRefresh}>
+											Retry
+										</button>
+									{/if}
+								{:else if searchQuery.trim() || statusFilter !== 'all' || genreFilter !== 'all' || sourceFilter !== 'all'}
 									<strong>No submissions match these filters.</strong>
 									<span>Showing 0 of {totalCount} submissions.</span>
 									<button type="button" class="btn-row-action" onclick={clearFilters}>
@@ -460,5 +506,11 @@
 
 	.submissions-empty strong {
 		color: var(--color-text-primary);
+	}
+
+	.empty-actions {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
 	}
 </style>

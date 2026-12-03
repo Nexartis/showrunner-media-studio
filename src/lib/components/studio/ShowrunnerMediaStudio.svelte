@@ -826,6 +826,7 @@
 						hideTabs={true}
 						{desktopConnection}
 						onOpenConnect={() => (desktopConnectOpen = true)}
+						onRefreshConnection={() => void probeDesktopConnection()}
 						onDownloadSummaryChange={(next) => (downloadSummary = next)}
 					/>
 				{/if}

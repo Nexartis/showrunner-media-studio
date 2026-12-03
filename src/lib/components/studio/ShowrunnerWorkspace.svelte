@@ -66,6 +66,7 @@
 		hideTabs?: boolean;
 		desktopConnection?: DesktopShowrunnerConnection | null;
 		onOpenConnect?: () => void;
+		onRefreshConnection?: () => void;
 		onDownloadSummaryChange?: (summary: DownloadQueueSummary) => void;
 	}
 
@@ -76,6 +77,7 @@
 		hideTabs = false,
 		desktopConnection = null,
 		onOpenConnect,
+		onRefreshConnection,
 		onDownloadSummaryChange
 	}: Props = $props();
 
@@ -121,6 +123,8 @@
 	let contentItems = $state<ShowrunnerContentItem[]>([]);
 	let teamMembers = $state<ShowrunnerTeamMember[]>([]);
 	let commandSource = $state<'connecting' | 'live' | 'preview'>('connecting');
+	let commandErrorCode = $state<string | null>(null);
+	let commandErrorMessage = $state<string | null>(null);
 
 	// Real server-backed download queue state
 	let downloadJobs = $state<ShowrunnerDownloadJob[]>([]);
@@ -137,8 +141,11 @@
 	let ocmeTagsDraft = $state('ocme, aimv');
 	let customSourceUrl = $state('');
 
+	const authExpired = $derived(
+		Boolean(desktopConnection?.needsReconnect) || commandErrorCode === 'showrunner_auth_required'
+	);
 	const isConnected = $derived(
-		Boolean(desktopConnection?.connected) || commandSource === 'live'
+		(Boolean(desktopConnection?.connected) && !authExpired) || commandSource === 'live'
 	);
 	const showrunnerDisplayName = $derived(
 		desktopConnection?.showrunnerName ?? desktopConnection?.showrunnerBaseUrl ?? null
@@ -374,36 +381,51 @@
 				source?: 'live' | 'preview';
 				items?: ShowrunnerContentItem[];
 				sourcesSummary?: SourceFetchSummary[];
+				code?: string;
 				message?: string;
 			};
 			if (Array.isArray(data.sourcesSummary)) {
 				sourcesSummary = data.sourcesSummary;
 			}
 			if (data.source === 'live' && Array.isArray(data.items)) {
+				const wasExpired = authExpired;
 				contentItems = data.items.map((item) => ({
 					...item,
 					splitSheet: item.splitSheet
 						? { allocations: [...item.splitSheet.allocations] }
 						: undefined
 				}));
+				commandErrorCode = null;
+				commandErrorMessage = null;
 				commandSource = 'live';
+				if (wasExpired) onRefreshConnection?.();
 				return;
 			}
 			contentItems = [];
+			commandErrorCode = data.code ?? 'showrunner_unreachable';
+			commandErrorMessage =
+				data.message ?? 'Could not load live submissions from your configured Showrunner.';
 			commandSource = 'preview';
+			if (commandErrorCode === 'showrunner_auth_required') {
+				onRefreshConnection?.();
+			}
 		} catch {
 			contentItems = [];
+			commandErrorCode = 'showrunner_unreachable';
+			commandErrorMessage = 'Could not reach the local Showrunner sync service.';
 			commandSource = 'preview';
 		}
 	}
 
 	let lastConnectionKey = '';
 	$effect(() => {
-		const key = `${desktopConnection?.connected ? '1' : '0'}:${desktopConnection?.showrunnerBaseUrl ?? ''}:${desktopConnection?.updatedAt ?? ''}`;
+		const key = `${desktopConnection?.connected ? '1' : '0'}:${desktopConnection?.needsReconnect ? '1' : '0'}:${desktopConnection?.showrunnerBaseUrl ?? ''}:${desktopConnection?.updatedAt ?? ''}`;
 		if (key !== lastConnectionKey) {
 			lastConnectionKey = key;
 			void loadLiveCommand();
 			void loadDownloads();
+			void loadAutopilot();
+			void loadConfiguredSources();
 		}
 	});
 
@@ -818,6 +840,7 @@
 			{activeDownloadsCount}
 			completedDownloadsCount={downloadSummary.completedCount}
 			connected={isConnected}
+			needsReconnect={authExpired}
 			showrunnerName={showrunnerDisplayName}
 			onConnect={onOpenConnect}
 			onDownloadAll={() => void enqueueItems(contentItems)}
@@ -859,6 +882,11 @@
 					</span>
 				</div>
 				<div class="autopilot-strip-actions">
+					{#if authExpired && onOpenConnect}
+						<button type="button" class="btn-flow-primary" onclick={onOpenConnect}>
+							Reconnect
+						</button>
+					{/if}
 					{#if configuredSources.length > 0}
 						<button
 							type="button"
@@ -1015,6 +1043,7 @@
 				summary={downloadSummary}
 				{intakeDir}
 				connected={isConnected}
+				needsReconnect={authExpired}
 				showrunnerName={showrunnerDisplayName}
 				availableSubmissionCount={contentItems.length}
 				busy={downloadBusy}
@@ -1063,6 +1092,10 @@
 				sources={sourceOptions}
 				{downloadJobsByDid}
 				connected={isConnected}
+				loading={commandSource === 'connecting'}
+				{authExpired}
+				errorMessage={commandErrorMessage}
+				onRefresh={() => void loadLiveCommand()}
 				onConnect={onOpenConnect}
 				onDownloadItem={(item) => void enqueueItems([item])}
 				onDownloadAll={() => void enqueueItems(filteredContent)}

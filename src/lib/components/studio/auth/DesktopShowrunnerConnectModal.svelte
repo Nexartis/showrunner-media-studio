@@ -35,6 +35,7 @@
 	let email = $state('');
 	let customUrl = $state('');
 	let showCustomInput = $state(false);
+	let showReconnectForm = $state(false);
 	let busy = $state(false);
 	let polling = $state(false);
 	let pendingId = $state<string | null>(null);
@@ -80,11 +81,13 @@
 	$effect(() => {
 		if (!open) {
 			stopPolling();
+			showReconnectForm = false;
 			return;
 		}
 		errorMessage = '';
 		if (connection?.plane) plane = connection.plane;
 		if (connection?.email && !email) email = connection.email;
+		if (connection?.needsReconnect) showReconnectForm = true;
 		if (connection?.authenticated && connection.sessionSource === 'desktop-store') {
 			void loadDirectory();
 		}
@@ -112,6 +115,9 @@
 					message?: string;
 				};
 			};
+			if (body.session && Boolean(body.session.needsReconnect) !== Boolean(connection?.needsReconnect)) {
+				onConnected(body.session);
+			}
 			if (body.directory?.ok && Array.isArray(body.directory.showrunners)) {
 				directory = body.directory.showrunners;
 				directoryNote = body.directory.note ?? '';
@@ -207,6 +213,7 @@
 			}
 
 			if (body.status === 'completed' && body.session) {
+				showReconnectForm = false;
 				statusMessage = body.message ?? 'Signed in with Sentinel.';
 				if (Array.isArray(body.showrunners)) {
 					directory = body.showrunners;
@@ -308,7 +315,11 @@
 			<div>
 				<p class="eyebrow">Showrunner Connection</p>
 				<h2 id="connect-showrunner-title">
-					{connection?.connected ? 'Connected Showrunner' : 'Connect to Your Showrunner'}
+					{connection?.needsReconnect
+						? 'Reconnect Your Showrunner'
+						: connection?.connected
+							? 'Connected Showrunner'
+							: 'Connect to Your Showrunner'}
 				</h2>
 				<p class="subtitle">
 					Sign in once with Sentinel passwordless email, then select any Showrunner where you have
@@ -321,9 +332,13 @@
 		{#if connection?.authenticated}
 			<div class="connected-summary">
 				<div class="connected-meta">
-					<span class="pill ok">
-						{connection.connected ? 'Connected' : 'Signed In'}
-					</span>
+					{#if connection.needsReconnect}
+						<span class="pill warn">Session Expired</span>
+					{:else}
+						<span class="pill ok">
+							{connection.connected ? 'Connected' : 'Signed In'}
+						</span>
+					{/if}
 					{#if connection.plane}
 						<span class="pill mono">{connection.plane.toUpperCase()}</span>
 					{/if}
@@ -337,8 +352,23 @@
 						<span class="mono">{connection.showrunnerBaseUrl}</span>
 					</div>
 				{/if}
+				{#if connection.needsReconnect}
+					<p class="hint">
+						Your Sentinel session expired. Send a fresh magic link below to resume live submissions
+						and downloads without losing your configured Showrunners or OCMECO sources.
+					</p>
+				{/if}
 				{#if connection.sessionSource === 'desktop-store'}
 					<div class="summary-actions">
+						{#if !connection.needsReconnect}
+							<button
+								type="button"
+								class="btn-secondary"
+								onclick={() => (showReconnectForm = !showReconnectForm)}
+							>
+								{showReconnectForm ? 'Hide Sign-In' : 'Re-authenticate'}
+							</button>
+						{/if}
 						<button type="button" class="btn-secondary" onclick={() => void loadDirectory()}>
 							Refresh Directory
 						</button>
@@ -360,7 +390,7 @@
 			</div>
 		{/if}
 
-		{#if !connection?.authenticated || connection.sessionSource !== 'desktop-store'}
+		{#if !connection?.authenticated || connection.sessionSource !== 'desktop-store' || connection.needsReconnect || showReconnectForm}
 			<form class="login-form" onsubmit={startLogin}>
 				<div class="plane-row" role="radiogroup" aria-label="Environment">
 					<button
@@ -766,6 +796,11 @@
 		border-color: var(--color-status-ok-border);
 		background: var(--color-status-ok-soft);
 		color: var(--color-status-ok);
+	}
+	.pill.warn {
+		border-color: var(--color-status-warn-border);
+		background: var(--color-status-warn-soft);
+		color: var(--color-status-warn);
 	}
 	.btn-primary,
 	.btn-secondary,

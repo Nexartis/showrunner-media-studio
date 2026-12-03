@@ -10,6 +10,7 @@
 		summary: DownloadQueueSummary;
 		intakeDir: string;
 		connected: boolean;
+		needsReconnect?: boolean;
 		showrunnerName?: string | null;
 		availableSubmissionCount?: number;
 		busy?: boolean;
@@ -27,6 +28,7 @@
 		summary,
 		intakeDir,
 		connected,
+		needsReconnect = false,
 		showrunnerName = null,
 		availableSubmissionCount = 0,
 		busy = false,
@@ -75,7 +77,10 @@
 		<div>
 			<h2>Video Downloads</h2>
 			<p class="subtitle">
-				{#if connected}
+				{#if needsReconnect}
+					Session expired for <strong>{showrunnerName ?? 'Showrunner'}</strong>. Reconnect to resume
+					paused downloads and live polling.
+				{:else if connected}
 					Connected to <strong>{showrunnerName ?? 'Showrunner'}</strong>. Videos stream directly to
 					local custody with SHA-256 verification.
 				{:else}
@@ -86,9 +91,9 @@
 		</div>
 
 		<div class="head-actions">
-			{#if !connected && onConnect && jobs.length > 0}
+			{#if (needsReconnect || !connected) && onConnect && jobs.length > 0}
 				<button type="button" class="btn-primary" onclick={onConnect}>
-					Connect Showrunner
+					{needsReconnect ? 'Reconnect Showrunner' : 'Connect Showrunner'}
 				</button>
 			{:else if connected && onDownloadAll}
 				<button
