@@ -87,7 +87,12 @@
 	let librarySource = $state<LibrarySource>('local');
 	let searchQuery = $state('');
 	let kindFilter = $state<'' | 'clip' | 'bumper'>('');
+	let genreFilter = $state('');
+	let durationFilter = $state<'' | 'short' | 'standard' | 'long'>('');
+	let safetyFilter = $state<'' | 'clear' | 'attention'>('');
+	let sortBy = $state<'title' | 'creator' | 'shortest' | 'longest'>('title');
 	let reviewFilter = $state<'' | 'gaps' | 'sent_back' | 'resolved'>('');
+	let syncingLocal = $state(false);
 	let localPage = $state(0);
 	const LOCAL_PAGE_SIZE = 100;
 
@@ -128,11 +133,51 @@
 		return activeComp.clipIds.map((id) => ({ id, kind: 'clip' as const }));
 	});
 
+	const availableGenres = $derived.by(() => {
+		const genres = new SvelteSet<string>();
+		for (const item of catalogItems) {
+			const g = (corrections.entries[item.id]?.genre ?? item.genre ?? '').trim();
+			if (g) genres.add(g);
+		}
+		return [...genres].sort((a, b) => a.localeCompare(b));
+	});
+
+	const hasActiveLocalFilters = $derived(
+		Boolean(searchQuery.trim() || kindFilter || genreFilter || durationFilter || safetyFilter || reviewFilter)
+	);
+
+	function clearLocalFilters(): void {
+		searchQuery = '';
+		kindFilter = '';
+		genreFilter = '';
+		durationFilter = '';
+		safetyFilter = '';
+		reviewFilter = '';
+		localPage = 0;
+	}
+
 	const filteredLocalCatalog = $derived.by(() => {
-		return catalogItems.filter((item) => {
+		const filtered = catalogItems.filter((item) => {
 			if (kindFilter && item.kind !== kindFilter) return false;
 			if (!matchesCatalogSearch(item, searchQuery)) return false;
 			const corr = corrections.entries[item.id];
+			if (genreFilter) {
+				const itemGenre = (corr?.genre ?? item.genre ?? '').trim();
+				if (itemGenre !== genreFilter) return false;
+			}
+			if (durationFilter) {
+				const d = item.durationSeconds ?? 0;
+				if (durationFilter === 'short' && !(d > 0 && d < 180)) return false;
+				if (durationFilter === 'standard' && !(d >= 180 && d <= 360)) return false;
+				if (durationFilter === 'long' && !(d > 360)) return false;
+			}
+			if (safetyFilter) {
+				const safety = (item.safetyStatus ?? item.safety ?? 'unknown').toLowerCase();
+				if (safetyFilter === 'clear' && safety !== 'clear') return false;
+				if (safetyFilter === 'attention' && safety !== 'needs_review' && safety !== 'blocked') {
+					return false;
+				}
+			}
 			if (reviewFilter === 'sent_back') return corr?.review?.state === 'sent_back';
 			if (reviewFilter === 'resolved') return corr?.review?.state === 'resolved';
 			if (reviewFilter === 'gaps') {
@@ -143,6 +188,16 @@
 				return !creator || !cDid || !contentDid;
 			}
 			return true;
+		});
+		return filtered.sort((a, b) => {
+			if (sortBy === 'shortest') return (a.durationSeconds ?? 0) - (b.durationSeconds ?? 0);
+			if (sortBy === 'longest') return (b.durationSeconds ?? 0) - (a.durationSeconds ?? 0);
+			if (sortBy === 'creator') {
+				const ca = a.creatorName || a.artist || '';
+				const cb = b.creatorName || b.artist || '';
+				return ca.localeCompare(cb) || (a.title || a.name).localeCompare(b.title || b.name);
+			}
+			return (a.title || a.name).localeCompare(b.title || b.name);
 		});
 	});
 
@@ -744,6 +799,22 @@
 		}
 	}
 
+	async function handleSyncLocalMedia() {
+		syncingLocal = true;
+		statusBar = '';
+		try {
+			const res = await showCompilerApi.syncLocalMedia();
+			if (!res.ok) {
+				statusBar = res.data.error ?? 'Could not sync local media into Show Compiler.';
+				return;
+			}
+			statusBar = `Synced ${res.data.synced} local video(s) into Show Compiler (${res.data.total} total in catalog).`;
+			await loadAll();
+		} finally {
+			syncingLocal = false;
+		}
+	}
+
 	let externalSyncTimer: ReturnType<typeof setInterval> | null = null;
 
 	async function syncExternalRevision() {
@@ -978,6 +1049,14 @@
 				<button
 					type="button"
 					class="btn-primary"
+					disabled={syncingLocal}
+					onclick={() => void handleSyncLocalMedia()}
+				>
+					{syncingLocal ? 'Syncing local videos…' : 'Sync downloaded & branded videos'}
+				</button>
+				<button
+					type="button"
+					class="btn-ghost"
 					disabled={initializing}
 					onclick={() => void handleInitWorkspace()}
 				>
@@ -1419,17 +1498,17 @@
 							</select>
 							{#if librarySource === 'local'}
 								<select
-									aria-label="Filter by review state"
-									value={reviewFilter}
+									aria-label="Filter by genre"
+									value={genreFilter}
 									onchange={(e) => {
-										reviewFilter = e.currentTarget.value as typeof reviewFilter;
+										genreFilter = e.currentTarget.value;
 										localPage = 0;
 									}}
 								>
-									<option value="">Any review</option>
-									<option value="gaps">Metadata gaps</option>
-									<option value="sent_back">Sent back</option>
-									<option value="resolved">Reviewed</option>
+									<option value="">All genres</option>
+									{#each availableGenres as genre (genre)}
+										<option value={genre}>{genre}</option>
+									{/each}
 								</select>
 							{:else}
 								<button type="button" class="btn-mini" onclick={() => void loadCloudLibrary(0, false)}>
@@ -1437,6 +1516,78 @@
 								</button>
 							{/if}
 						</div>
+						{#if librarySource === 'local'}
+							<div class="filter-row">
+								<select
+									aria-label="Filter by duration"
+									value={durationFilter}
+									onchange={(e) => {
+										durationFilter = e.currentTarget.value as typeof durationFilter;
+										localPage = 0;
+									}}
+								>
+									<option value="">Any length</option>
+									<option value="short">Under 3m</option>
+									<option value="standard">3m – 6m</option>
+									<option value="long">Over 6m</option>
+								</select>
+								<select
+									aria-label="Filter by safety"
+									value={safetyFilter}
+									onchange={(e) => {
+										safetyFilter = e.currentTarget.value as typeof safetyFilter;
+										localPage = 0;
+									}}
+								>
+									<option value="">Any QC</option>
+									<option value="clear">QC clear</option>
+									<option value="attention">Needs review</option>
+								</select>
+							</div>
+							<div class="filter-row">
+								<select
+									aria-label="Filter by review state"
+									value={reviewFilter}
+									onchange={(e) => {
+										reviewFilter = e.currentTarget.value as typeof reviewFilter;
+										localPage = 0;
+									}}
+								>
+									<option value="">Any metadata</option>
+									<option value="gaps">Metadata gaps</option>
+									<option value="sent_back">Sent back</option>
+									<option value="resolved">Reviewed</option>
+								</select>
+								<select
+									aria-label="Sort catalog"
+									value={sortBy}
+									onchange={(e) => {
+										sortBy = e.currentTarget.value as typeof sortBy;
+										localPage = 0;
+									}}
+								>
+									<option value="title">Sort: Title</option>
+									<option value="creator">Sort: Creator</option>
+									<option value="shortest">Sort: Shortest</option>
+									<option value="longest">Sort: Longest</option>
+								</select>
+							</div>
+							<div class="filter-row">
+								<button
+									type="button"
+									class="btn-mini"
+									disabled={syncingLocal}
+									onclick={() => void handleSyncLocalMedia()}
+								>
+									{syncingLocal ? 'Syncing…' : 'Sync local intake'}
+								</button>
+								{#if hasActiveLocalFilters}
+									<button type="button" class="btn-mini" onclick={clearLocalFilters}>
+										Clear filters
+									</button>
+								{/if}
+							</div>
+						{/if}
 					</div>
 
 					{#if librarySource === 'local'}
@@ -1472,6 +1623,8 @@
 										<span>
 											{item.kind} · {formatDuration(item.durationSeconds)}
 											{#if item.creatorName || item.artist} · {item.creatorName || item.artist}{/if}
+											{#if item.genre} · {item.genre}{/if}
+											{#if item.safetyStatus && item.safetyStatus !== 'unknown'} · QC:{item.safetyStatus}{/if}
 											{#if inActive} · in this order{/if}
 										</span>
 									</div>

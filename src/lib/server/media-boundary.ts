@@ -109,11 +109,13 @@ export function resolveMediaRoots(runtime: Record<string, unknown> = {}): MediaR
 		resolve(process.cwd(), 'showrunner-uploads'),
 		resolve(tmpdir())
 	]);
-	// The incoming root is where intake links admitted sources for Label Review;
-	// it must be readable by the same boundary that serves and saves them.
-	const incomingRoot = runtime.MEDIA_STUDIO_INCOMING_ROOT;
-	if (typeof incomingRoot === 'string' && incomingRoot.trim().length > 0) {
-		roots.add(resolve(incomingRoot));
+	// The incoming & desktop intake roots hold downloaded/admitted sources for
+	// Label Review and Curation; both must be readable by the same boundary.
+	for (const key of ['MEDIA_STUDIO_INCOMING_ROOT', 'MEDIA_STUDIO_INTAKE_ROOT'] as const) {
+		const dir = runtime[key];
+		if (typeof dir === 'string' && dir.trim().length > 0) {
+			roots.add(resolve(dir));
+		}
 	}
 	try {
 		roots.add(realpathSync(tmpdir()));

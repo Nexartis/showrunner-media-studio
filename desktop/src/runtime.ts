@@ -160,9 +160,14 @@ export async function startBundledStudio(
 		// a second server on the same port.
 		return { origin, stop: () => {} };
 	}
+	const intakeDir = join(plan.dataDir, "intake");
+	const artifactsDir = join(plan.dataDir, "artifacts");
+	const modelsDir = join(plan.dataDir, "models");
 	try {
 		Deno.mkdirSync(plan.dataDir, { recursive: true });
-		Deno.mkdirSync(join(plan.dataDir, "intake"), { recursive: true });
+		Deno.mkdirSync(intakeDir, { recursive: true });
+		Deno.mkdirSync(artifactsDir, { recursive: true });
+		Deno.mkdirSync(modelsDir, { recursive: true });
 	} catch {
 		return null;
 	}
@@ -179,6 +184,8 @@ export async function startBundledStudio(
 		"SHOWRUNNER_STORAGE_STATE",
 		"SHOWRUNNER_COOKIE_HEADER",
 		"MEDIA_STUDIO_SOURCE_ROOTS_JSON",
+		"MEDIA_STUDIO_CURATION_ROOTS_JSON",
+		"MEDIA_STUDIO_INCOMING_ROOT",
 		"DJ_SETS_OUT",
 		"MEDIA_STUDIO_REPO_ROOT"
 	]) {
@@ -205,8 +212,16 @@ export async function startBundledStudio(
 				MEDIA_STUDIO_RUNTIME_ROOT: plan.runtimeRoot,
 				MEDIA_STUDIO_DB_PATH: join(plan.dataDir, "control-plane.db"),
 				MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH: join(plan.dataDir, "showrunner-connection.json"),
-				MEDIA_STUDIO_INTAKE_ROOT: join(plan.dataDir, "intake"),
-				MEDIA_STUDIO_ARTIFACT_ROOT: join(plan.dataDir, "artifacts"),
+				MEDIA_STUDIO_INTAKE_ROOT: intakeDir,
+				MEDIA_STUDIO_INCOMING_ROOT: intakeDir,
+				MEDIA_STUDIO_SOURCE_ROOTS_JSON: JSON.stringify([intakeDir, artifactsDir]),
+				MEDIA_STUDIO_CURATION_ROOTS_JSON: JSON.stringify([intakeDir]),
+				MEDIA_STUDIO_BRANDING_DB_PATH: join(plan.dataDir, "branding-reviews.db"),
+				MEDIA_STUDIO_BRANDING_JOBS_ROOT: join(plan.dataDir, "branding-jobs"),
+				MEDIA_STUDIO_BRANDING_HASH_CACHE: join(plan.dataDir, "branding-hashes.json"),
+				MEDIA_STUDIO_ARTIFACT_ROOT: artifactsDir,
+				MEDIA_STUDIO_SAFETY_MODEL_DIR: modelsDir,
+				MEDIA_STUDIO_SAFETY_ALLOW_DOWNLOAD: Deno.env.get("MEDIA_STUDIO_SAFETY_ALLOW_DOWNLOAD") ?? "1",
 				MEDIA_STUDIO_FONT_DIR: join(plan.runtimeRoot, "static", "fonts"),
 				MEDIA_STUDIO_FFMPEG_PATH: ffmpeg.ffmpeg,
 				MEDIA_STUDIO_FFPROBE_PATH: ffmpeg.ffprobe,

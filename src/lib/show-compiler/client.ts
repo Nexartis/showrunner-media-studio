@@ -390,6 +390,11 @@ export const showCompilerApi = {
 			revision: number;
 			error?: string;
 		}>('init', { method: 'POST' }),
+	syncLocalMedia: () =>
+		apiJson<{ ok: boolean; synced: number; total: number; out: string; error?: string }>(
+			'sync-local',
+			{ method: 'POST' }
+		),
 	mediaUrlForComp: (compId: string, profile: 'draft' | 'broadcast' | 'review' = 'broadcast') =>
 		`${SHOW_COMPILER_API_BASE}/media?comp=${encodeURIComponent(compId)}&profile=${profile}`,
 	mediaUrlForPath: (filePath: string) =>

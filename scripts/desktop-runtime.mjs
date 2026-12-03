@@ -95,7 +95,8 @@ const WORKERS = join(OUT, 'workers');
 mkdirSync(WORKERS, { recursive: true });
 const WORKER_ENTRIES = [
 	['scripts/dj-sets-render-state.mts', 'show-compiler-render.mjs'],
-	['scripts/dj-sets-master.mts', 'show-compiler-master.mjs']
+	['scripts/dj-sets-master.mts', 'show-compiler-master.mjs'],
+	['scripts/brand-showrunner-batch.mjs', 'brand-showrunner-batch.mjs']
 ];
 const ESBUILD_CANDIDATES = [
 	join(REPO, 'node_modules', '.bin', 'esbuild'),

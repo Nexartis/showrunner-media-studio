@@ -19,9 +19,36 @@ import { compileNativeFinishingCommand } from '../src/lib/server/quality/native-
 
 const cwd = process.cwd();
 
+function resolveBinary(envKey, fallback) {
+	const value = process.env[envKey]?.trim();
+	return value || fallback;
+}
+
+function resolveBundledAsset(relFromStatic, explicitPath) {
+	if (explicitPath) return resolve(cwd, explicitPath);
+	const runtimeRoot = process.env.MEDIA_STUDIO_RUNTIME_ROOT?.trim();
+	const candidates = [
+		...(runtimeRoot ? [resolve(runtimeRoot, 'static', relFromStatic)] : []),
+		resolve(cwd, 'static', relFromStatic)
+	];
+	return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0];
+}
+
+function resolveFontFile(fileName, explicitPath) {
+	if (explicitPath) return resolve(cwd, explicitPath);
+	const fontDir = process.env.MEDIA_STUDIO_FONT_DIR?.trim();
+	const runtimeRoot = process.env.MEDIA_STUDIO_RUNTIME_ROOT?.trim();
+	const candidates = [
+		...(fontDir ? [resolve(fontDir, fileName)] : []),
+		...(runtimeRoot ? [resolve(runtimeRoot, 'static', 'fonts', fileName)] : []),
+		resolve(cwd, 'static', 'fonts', fileName)
+	];
+	return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0];
+}
+
 export function probeVideo(file) {
 	const result = spawnSync(
-		'ffprobe',
+		resolveBinary('MEDIA_STUDIO_FFPROBE_PATH', 'ffprobe'),
 		[
 			'-v',
 			'error',
@@ -75,13 +102,32 @@ export function brandVideo(options) {
 	const source = resolve(cwd, options.source);
 	if (!existsSync(source)) throw new Error(`source_not_found: ${source}`);
 	const presetId = options.presetId ?? 'music-video';
-	const encoder = options.encoder ?? 'mac-hardware-h264';
-	const logoPath = options.logoPath
-		? resolve(cwd, options.logoPath)
-		: resolve(cwd, 'static/assets/aimvs-logo-min.png');
-	const fontPath = options.fontPath
-		? resolve(cwd, options.fontPath)
-		: resolve(cwd, 'static/fonts/inter-700-normal.ttf');
+	const encoder =
+		options.encoder ?? (process.platform === 'darwin' ? 'mac-hardware-h264' : 'software-h264');
+	const logoPath = resolveBundledAsset('assets/aimvs-logo-min.png', options.logoPath);
+	const interFontPath = resolveFontFile('inter-700-normal.ttf', options.fontPath);
+	const poppinsMediumPath = resolveFontFile('poppins-500-normal.ttf');
+	const poppinsRegularPath = resolveFontFile('poppins-400-normal.ttf');
+	const poppinsBoldPath = resolveFontFile('poppins-700-normal.ttf');
+	const poppinsPrimary = existsSync(poppinsMediumPath)
+		? poppinsMediumPath
+		: existsSync(poppinsRegularPath)
+			? poppinsRegularPath
+			: interFontPath;
+	const fontFiles = {
+		Inter: interFontPath,
+		inter: interFontPath,
+		'Inter:400': interFontPath,
+		'Inter:700': interFontPath,
+		'inter:400': interFontPath,
+		'inter:700': interFontPath,
+		poppins: poppinsPrimary,
+		Poppins: poppinsPrimary,
+		'poppins:400': poppinsPrimary,
+		'Poppins:400': poppinsPrimary,
+		'poppins:700': existsSync(poppinsBoldPath) ? poppinsBoldPath : poppinsPrimary,
+		'Poppins:700': existsSync(poppinsBoldPath) ? poppinsBoldPath : poppinsPrimary
+	};
 	const outDir = resolve(cwd, options.outDir ?? '.media-studio/branded');
 	mkdirSync(outDir, { recursive: true });
 	const outputFile = brandedOutputPath({
@@ -110,10 +156,12 @@ export function brandVideo(options) {
 		outputFile,
 		mainDimensions: { width: probe.width, height: probe.height },
 		...(existsSync(logoPath) ? { logoFiles: { 'aimvs-channel-mark': logoPath } } : {}),
-		fontFiles: { Inter: fontPath },
+		fontFiles,
 		hardwareH264Available: encoder === 'mac-hardware-h264'
 	});
-	const run = spawnSync('ffmpeg', compiled.args, { stdio: ['ignore', 'ignore', 'inherit'] });
+	const run = spawnSync(resolveBinary('MEDIA_STUDIO_FFMPEG_PATH', 'ffmpeg'), compiled.args, {
+		stdio: ['ignore', 'ignore', 'inherit']
+	});
 	if (run.status !== 0) throw new Error(`ffmpeg_failed: exit ${run.status}`);
 	const sha256 = createHash('sha256').update(readFileSync(outputFile)).digest('hex');
 	return {

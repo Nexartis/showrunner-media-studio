@@ -20,6 +20,16 @@ export interface BrandingInventoryLabel {
 	template: string;
 }
 
+export interface BrandingAnalysisSummary {
+	safetyStatus: 'clear' | 'needs_review' | 'blocked' | 'unavailable';
+	safetyConfidence: number | null;
+	safetyReasons: string[];
+	audioCodec: string | null;
+	audioChannels: number | null;
+	fps: number | null;
+	analyzedAt: string;
+}
+
 export interface BrandingInventoryItem {
 	sourceSha256: string;
 	fileName: string;
@@ -29,6 +39,12 @@ export interface BrandingInventoryItem {
 	width: number | null;
 	height: number | null;
 	codec: string | null;
+	audioCodec?: string | null;
+	genre?: string | null;
+	contentDid?: string | null;
+	creatorDid?: string | null;
+	contextFlags?: string[];
+	analysis?: BrandingAnalysisSummary | null;
 	modifiedAt: string;
 	isTest: boolean;
 	probeError: string | null;
@@ -174,10 +190,92 @@ function inferLabel(fileName: string): BrandingInventoryLabel {
 	};
 }
 
+interface SidecarMeta {
+	title?: string;
+	creatorName?: string;
+	creatorDid?: string;
+	contentDid?: string;
+	genre?: string;
+	handles?: string;
+	handle?: string;
+	platform?: string;
+}
+
+function readSidecarMeta(filePath: string): SidecarMeta | null {
+	const sidecarPath = `${filePath}.meta.json`;
+	if (!existsSync(sidecarPath)) return null;
+	try {
+		const parsed = JSON.parse(readFileSync(sidecarPath, 'utf8'));
+		return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+			? (parsed as SidecarMeta)
+			: null;
+	} catch {
+		return null;
+	}
+}
+
+function readCachedAnalysis(artifactRoot: string | undefined, sha256: string): BrandingAnalysisSummary | null {
+	if (!artifactRoot) return null;
+	const recordPath = join(artifactRoot, 'analysis', `${sha256}.json`);
+	if (!existsSync(recordPath)) return null;
+	try {
+		const parsed = JSON.parse(readFileSync(recordPath, 'utf8')) as {
+			technical?: { audioCodec?: string; audioChannels?: number; fps?: number };
+			safety?: { status?: string; confidence?: number; reasons?: string[] };
+			analyzedAt?: string;
+		};
+		const status = parsed.safety?.status;
+		if (status !== 'clear' && status !== 'needs_review' && status !== 'blocked') return null;
+		return {
+			safetyStatus: status,
+			safetyConfidence: typeof parsed.safety?.confidence === 'number' ? parsed.safety.confidence : null,
+			safetyReasons: Array.isArray(parsed.safety?.reasons)
+				? parsed.safety.reasons.filter((r): r is string => typeof r === 'string')
+				: [],
+			audioCodec: parsed.technical?.audioCodec ?? null,
+			audioChannels: parsed.technical?.audioChannels ?? null,
+			fps: parsed.technical?.fps ?? null,
+			analyzedAt: typeof parsed.analyzedAt === 'string' ? parsed.analyzedAt : ''
+		};
+	} catch {
+		return null;
+	}
+}
+
+const EXPLICIT_TITLE_RE = /\b(fuck|fucking|shit|bitch|bitches|cunt|nigg|whore|slut|porn|xxx)\b/iu;
+
+function computeContextFlags(input: {
+	title: string;
+	durationSeconds: number | null;
+	width: number | null;
+	height: number | null;
+	audioCodec: string | null;
+	probeError: string | null;
+}): string[] {
+	const flags: string[] = [];
+	if (input.probeError) flags.push('probe_error');
+	if (EXPLICIT_TITLE_RE.test(input.title)) flags.push('explicit_title_review');
+	if (input.durationSeconds !== null && input.durationSeconds > 600) {
+		flags.push('duration_over_10m');
+	}
+	if (input.durationSeconds !== null && input.durationSeconds < 30) {
+		flags.push('duration_under_30s');
+	}
+	if (!input.probeError && !input.audioCodec) {
+		flags.push('missing_audio_stream');
+	}
+	if (input.width !== null && input.height !== null) {
+		if (input.width < 1280 || input.height < 720) flags.push('below_720p');
+		if (input.height > input.width) flags.push('vertical_aspect');
+	}
+	return flags;
+}
+
 function labelFor(
 	filePath: string,
 	fileName: string,
-	manifest: { byName: Map<string, ManifestEntry>; byPath: Map<string, ManifestEntry> }
+	manifest: { byName: Map<string, ManifestEntry>; byPath: Map<string, ManifestEntry> },
+	sidecar: SidecarMeta | null
 ): BrandingInventoryLabel {
 	const entry = manifest.byPath.get(filePath) ?? manifest.byName.get(fileName);
 	if (entry) {
@@ -187,11 +285,29 @@ function labelFor(
 			handle: (() => {
 				const raw = String(entry.handles ?? entry.handle ?? '').trim();
 				if (!raw) return '';
-				if (/^X:\s*@/.test(raw)) return raw;
+				if (/^(X|IG|YT|TikTok):\s*@/.test(raw)) return raw;
 				return `X: ${raw.startsWith('@') ? raw : `@${raw}`}`;
 			})(),
 			platform: String(entry.platform ?? 'X').trim() || 'X',
-			template: String(entry.template ?? 'aimvs-music-video-v1').trim() || 'aimvs-music-video-v1'
+			template:
+				String(entry.template ?? 'collection-standard').trim() || 'collection-standard'
+		};
+	}
+	if (sidecar && (sidecar.title || sidecar.creatorName)) {
+		const fallback = inferLabel(fileName);
+		const rawHandle = String(sidecar.handles ?? sidecar.handle ?? '').trim();
+		const platform = String(sidecar.platform ?? 'X').trim() || 'X';
+		const normalizedHandle = rawHandle
+			? /^(X|IG|YT|TikTok):\s*@/.test(rawHandle)
+				? rawHandle
+				: `${platform}: ${rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`}`
+			: '';
+		return {
+			title: String(sidecar.title ?? '').trim() || fallback.title,
+			artist: String(sidecar.creatorName ?? '').trim() || fallback.artist,
+			handle: normalizedHandle,
+			platform,
+			template: 'collection-standard'
 		};
 	}
 	return inferLabel(fileName);
@@ -202,6 +318,7 @@ interface ProbeResult {
 	width: number | null;
 	height: number | null;
 	codec: string | null;
+	audioCodec: string | null;
 	error: string | null;
 }
 
@@ -227,11 +344,13 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 			width: cached.width,
 			height: cached.height,
 			codec: cached.codec,
+			audioCodec: cached.audioCodec,
 			error: cached.error
 		};
 	}
+	const ffprobeBin = process.env.MEDIA_STUDIO_FFPROBE_PATH?.trim() || 'ffprobe';
 	const result = spawnSync(
-		'ffprobe',
+		ffprobeBin,
 		[
 			'-v',
 			'error',
@@ -250,6 +369,7 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 			width: null,
 			height: null,
 			codec: null,
+			audioCodec: null,
 			error: result.stderr?.trim().slice(0, 400) || 'probe_failed'
 		};
 	} else {
@@ -264,12 +384,14 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 				}>;
 			};
 			const video = parsed.streams?.find((stream) => stream.codec_type === 'video');
+			const audio = parsed.streams?.find((stream) => stream.codec_type === 'audio');
 			const duration = Number(parsed.format?.duration);
 			probeResult = {
 				durationSeconds: Number.isFinite(duration) && duration > 0 ? duration : null,
 				width: video?.width ?? null,
 				height: video?.height ?? null,
 				codec: video?.codec_name ?? null,
+				audioCodec: audio?.codec_name ?? null,
 				error: null
 			};
 		} catch {
@@ -278,6 +400,7 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 				width: null,
 				height: null,
 				codec: null,
+				audioCodec: null,
 				error: 'probe_json_invalid'
 			};
 		}
@@ -304,13 +427,18 @@ function findBrandedPath(root: string, fileName: string): string | null {
 	}
 	for (const entry of entries) {
 		if (!entry.isDirectory() || !entry.name.startsWith('_branded')) continue;
-		const candidate = join(root, entry.name, `${stem}__music-video.mp4`);
-		if (existsSync(candidate)) return candidate;
+		for (const suffix of ['__collection-standard.mp4', '__music-video.mp4']) {
+			const candidate = join(root, entry.name, `${stem}${suffix}`);
+			if (existsSync(candidate)) return candidate;
+		}
 	}
 	return null;
 }
 
-export function scanIncomingVideos(root: string): {
+export function scanIncomingVideos(
+	root: string,
+	options: { artifactRoot?: string } = {}
+): {
 	root: string;
 	manifestPath: string | null;
 	items: BrandingInventoryItem[];
@@ -325,6 +453,7 @@ export function scanIncomingVideos(root: string): {
 	const items = entries.map((entry) => {
 		const filePath = join(root, entry.name);
 		const stat = statSync(filePath);
+		const sidecar = readSidecarMeta(filePath);
 		const probeResult =
 			stat.size > 0
 				? probe(filePath, stat.size, stat.mtimeMs)
@@ -333,11 +462,22 @@ export function scanIncomingVideos(root: string): {
 						width: null,
 						height: null,
 						codec: null,
+						audioCodec: null,
 						error: 'zero_byte_source'
 					};
 		const before = hashCache[filePath];
 		const hash = contentSha(filePath, stat.size, stat.mtimeMs, hashCache);
 		if (!before || before.sha256 !== hash) hashCacheDirty = true;
+		const label = labelFor(filePath, entry.name, manifest, sidecar);
+		const analysis = readCachedAnalysis(options.artifactRoot, hash);
+		const contextFlags = computeContextFlags({
+			title: label.title,
+			durationSeconds: probeResult.durationSeconds,
+			width: probeResult.width,
+			height: probeResult.height,
+			audioCodec: probeResult.audioCodec,
+			probeError: probeResult.error
+		});
 		return {
 			sourceSha256: hash,
 			fileName: entry.name,
@@ -347,11 +487,17 @@ export function scanIncomingVideos(root: string): {
 			width: probeResult.width,
 			height: probeResult.height,
 			codec: probeResult.codec,
+			audioCodec: probeResult.audioCodec,
+			genre: typeof sidecar?.genre === 'string' ? sidecar.genre : null,
+			contentDid: typeof sidecar?.contentDid === 'string' ? sidecar.contentDid : null,
+			creatorDid: typeof sidecar?.creatorDid === 'string' ? sidecar.creatorDid : null,
+			contextFlags,
+			analysis,
 			modifiedAt: stat.mtime.toISOString(),
 			isTest: /(^invite[_-]|^temp[_-]|^test[_-]|dev[_-]test)/i.test(entry.name),
 			probeError: probeResult.error,
 			brandedPath: findBrandedPath(root, entry.name),
-			label: labelFor(filePath, entry.name, manifest)
+			label
 		};
 	});
 	if (hashCacheDirty) saveHashCache(hashCache);

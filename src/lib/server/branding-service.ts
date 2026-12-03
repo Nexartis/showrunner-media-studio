@@ -32,6 +32,8 @@ import {
 	validateLabels,
 	type ResearchValidation
 } from './research-validation';
+import { readOrAnalyzeClip } from './analysis/pipeline';
+import { createSafetyClassifierFromEnv } from './analysis/safety';
 
 export interface BrandingReviewItem extends BrandingInventoryItem {
 	saved: boolean;
@@ -178,10 +180,10 @@ function assertCasInput(input: {
 	if (input.decision && !BRANDING_DECISIONS.includes(input.decision)) {
 		throw new BrandingReviewError('branding_decision_invalid', 'Unknown branding decision');
 	}
-	if (input.handle && !/^X: @[A-Za-z0-9_]{1,15}$/.test(input.handle)) {
+	if (input.handle && !/^(X|IG|YT|TikTok): @[A-Za-z0-9_.-]{1,30}$/.test(input.handle)) {
 		throw new BrandingReviewError(
 			'branding_handle_invalid',
-			'Use X: @handle or leave the handle blank for review'
+			'Use X: @handle (or IG: / YT: / TikTok: @handle) or leave the handle blank for review'
 		);
 	}
 }
@@ -308,7 +310,7 @@ export function closeBrandingStore(): void {
  * first non-static, non-branded media root, then the artifact root, then cwd.
  */
 export function resolveIncomingRoot(roots: MediaRoots): string {
-	const configured = process.env.MEDIA_STUDIO_INCOMING_ROOT;
+	const configured = process.env.MEDIA_STUDIO_INCOMING_ROOT || process.env.MEDIA_STUDIO_INTAKE_ROOT;
 	if (configured && configured.trim()) return resolve(configured);
 	const candidate = roots.roots.find((root) => {
 		const segments = root.split(/[/\\]+/);
@@ -350,7 +352,7 @@ function itemFrom(
 export function listBrandingReviews(runtime: Record<string, unknown> = {}): BrandingReviewList {
 	const mediaRoots = resolveMediaRoots(runtime);
 	const root = incomingRoot(mediaRoots);
-	const inventory = scanIncomingVideos(root);
+	const inventory = scanIncomingVideos(root, { artifactRoot: mediaRoots.artifactRoot });
 	const store = brandingStore();
 	const items = inventory.items.map((item) => itemFrom(item, store.get(item.sourceSha256)));
 	const summary = {
@@ -421,7 +423,7 @@ export async function validateBrandingReviews(
 ): Promise<BrandingReviewList> {
 	const mediaRoots = resolveMediaRoots(runtime);
 	const root = incomingRoot(mediaRoots);
-	const inventory = scanIncomingVideos(root);
+	const inventory = scanIncomingVideos(root, { artifactRoot: mediaRoots.artifactRoot });
 	const store = brandingStore();
 	const selected = inventory.items.filter((item) =>
 		sourceShas?.length ? sourceShas.includes(item.sourceSha256) : !item.isTest
@@ -489,6 +491,75 @@ export async function requestResearchTopic(input: {
 	featuredWork?: string;
 }): Promise<{ topicId: string; href: string }> {
 	return createResearchTopic(input);
+}
+
+/**
+ * Run the local-first technical + frame-level visual safety analysis pipeline
+ * over incoming videos. Records are persisted by SHA-256 under artifactRoot
+ * and automatically reused by both Brand & Label and Library & Curation.
+ */
+export async function analyzeBrandingReviews(
+	runtime: Record<string, unknown> = {},
+	sourceShas?: string[],
+	refresh = false
+): Promise<{
+	list: BrandingReviewList;
+	analyzedCount: number;
+	cachedCount: number;
+	warnings: Array<{ fileName: string; message: string }>;
+}> {
+	const mediaRoots = resolveMediaRoots(runtime);
+	const root = incomingRoot(mediaRoots);
+	const inventory = scanIncomingVideos(root, { artifactRoot: mediaRoots.artifactRoot });
+	const targets = inventory.items.filter((item) =>
+		sourceShas?.length ? sourceShas.includes(item.sourceSha256) : !item.isTest
+	);
+	const envStrings: Record<string, string | undefined> = {};
+	for (const [key, value] of Object.entries({ ...process.env, ...runtime })) {
+		if (typeof value === 'string') envStrings[key] = value;
+	}
+	const classifier = createSafetyClassifierFromEnv(envStrings);
+	if (!classifier) {
+		throw new BrandingReviewError(
+			'analysis_classifier_disabled',
+			'Content safety analysis is disabled by MEDIA_STUDIO_SAFETY_PROVIDER=off.',
+			422
+		);
+	}
+	let analyzedCount = 0;
+	let cachedCount = 0;
+	const warnings: Array<{ fileName: string; message: string }> = [];
+	for (const item of targets) {
+		if (item.probeError || item.byteLength === 0) {
+			warnings.push({
+				fileName: item.fileName,
+				message: item.probeError ?? 'zero_byte_source'
+			});
+			continue;
+		}
+		try {
+			const result = await readOrAnalyzeClip({
+				path: item.filePath,
+				sha256: item.sourceSha256,
+				classifier,
+				artifactRoot: mediaRoots.artifactRoot,
+				refresh
+			});
+			if (result.cached) cachedCount += 1;
+			else analyzedCount += 1;
+		} catch (error) {
+			warnings.push({
+				fileName: item.fileName,
+				message: error instanceof Error ? error.message : String(error)
+			});
+		}
+	}
+	return {
+		list: listBrandingReviews(runtime),
+		analyzedCount,
+		cachedCount,
+		warnings
+	};
 }
 
 function safeJobId(): string {
@@ -639,13 +710,18 @@ export function startRebrandJob(
 					422
 				);
 			}
+			const handleMatch = row.handle.match(/^(X|IG|YT|TikTok):\s*(.+)$/u);
+			const resolvedPlatform = handleMatch ? handleMatch[1] : row.platform || 'X';
+			const resolvedHandle = handleMatch
+				? handleMatch[2].trim()
+				: row.handle.replace(/^(X|IG|YT|TikTok):\s*/u, '').trim();
 			return {
 				source: canonicalSource,
 				title: row.title,
 				creator: row.artist,
-				handles: row.handle.replace(/^X:\s*/, '') || '@aimvshow',
-				platform: row.platform || 'X',
-				preset: 'music-video'
+				handles: resolvedHandle,
+				platform: resolvedPlatform,
+				preset: row.template === 'music-video' ? 'music-video' : 'collection-standard'
 			};
 		})
 		.sort((a, b) => a.source.localeCompare(b.source));
@@ -664,25 +740,38 @@ export function startRebrandJob(
 	writeJobRecord(jobPath, job);
 
 	const logFd = openSync(logPath, 'a');
-	const child = spawn(
-		'pnpm',
-		[
-			'exec',
-			'tsx',
-			'scripts/brand-showrunner-batch.mjs',
-			'--manifest',
-			manifestPath,
-			'--out',
-			outDir,
-			'--results',
-			resultsPath
-		],
-		{
-			cwd: process.cwd(),
-			detached: true,
-			stdio: ['ignore', logFd, logFd]
-		}
-	);
+	const runtimeRoot = process.env.MEDIA_STUDIO_RUNTIME_ROOT?.trim();
+	const bundledWorker = runtimeRoot
+		? join(runtimeRoot, 'workers', 'brand-showrunner-batch.mjs')
+		: null;
+	const useBundledWorker = Boolean(bundledWorker && existsSync(bundledWorker));
+	const childCommand = useBundledWorker ? process.execPath : 'pnpm';
+	const childArgs = useBundledWorker
+		? [
+				bundledWorker!,
+				'--manifest',
+				manifestPath,
+				'--out',
+				outDir,
+				'--results',
+				resultsPath
+			]
+		: [
+				'exec',
+				'tsx',
+				'scripts/brand-showrunner-batch.mjs',
+				'--manifest',
+				manifestPath,
+				'--out',
+				outDir,
+				'--results',
+				resultsPath
+			];
+	const child = spawn(childCommand, childArgs, {
+		cwd: useBundledWorker ? runtimeRoot! : process.cwd(),
+		detached: true,
+		stdio: ['ignore', logFd, logFd]
+	});
 	child.on('error', (error) => {
 		persistJobOutcome(jobPath, {
 			status: 'failed',

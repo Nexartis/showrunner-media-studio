@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 
 import { auditProgramming, compileProgram, isProgrammingBlocker } from '../../../../scripts/dj-sets-program.mts';
@@ -29,6 +29,9 @@ import {
 	showrunnerPlaylistCsv
 } from '../../../../scripts/dj-sets-delivery-package.mjs';
 import { SHOW_COMPILER_OPERATOR_ACTIONS } from '../../show-compiler/operator-actions.ts';
+import { scanIncomingVideos } from '../branding-inventory.ts';
+import { brandingStore } from '../branding-service.ts';
+import { resolveArtifactRoot } from '../media-boundary.ts';
 
 const CORRECTIONS_SCHEMA = 'aimvs-dj-sets-corrections/v1';
 const RENDER_JOB_SCHEMA = 'aimvs-render-job/v1';
@@ -1168,6 +1171,127 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					alreadyExists: false,
 					out: OUT,
 					revision: 0
+				});
+			}
+
+			if (normalized === '/sync-local' && method === 'POST') {
+				await mkdir(OUT, { recursive: true });
+				const now = new Date().toISOString();
+				const writeAtomicJson = async (targetPath: string, payload: unknown) => {
+					const tmp = `${targetPath}.${randomUUID()}.tmp`;
+					await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`);
+					await rename(tmp, targetPath);
+				};
+				if (!existsSync(STATE_FILE)) {
+					await writeAtomicJson(STATE_FILE, {
+						schema: 'aimvs-dj-sets-state/v2',
+						revision: 0,
+						updatedAt: now,
+						comps: []
+					});
+				}
+				const existingCatalog = existsSync(CATALOG_FILE)
+					? ((await readJson(CATALOG_FILE)) as { schema?: string; items?: Array<Record<string, unknown>> })
+					: { schema: 'aimvs-dj-sets-catalog/v2', items: [] };
+				const existingItems = Array.isArray(existingCatalog?.items) ? [...existingCatalog.items] : [];
+				const byKey = new Map<string, Record<string, unknown>>();
+				for (const item of existingItems) {
+					const id = typeof item.id === 'string' ? item.id : '';
+					if (id) byKey.set(id, item);
+				}
+
+				const intakeRoot =
+					process.env.MEDIA_STUDIO_INTAKE_ROOT?.trim() ||
+					process.env.MEDIA_STUDIO_INCOMING_ROOT?.trim() ||
+					resolve(dirname(OUT), 'intake');
+				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
+				let synced = 0;
+				if (existsSync(intakeRoot)) {
+					const scanned = scanIncomingVideos(intakeRoot, { artifactRoot });
+					let store = null;
+					try {
+						store = brandingStore();
+					} catch {
+						store = null;
+					}
+					for (const item of scanned.items) {
+						if (item.isTest || item.probeError || !item.durationSeconds) continue;
+						const savedReview = store ? store.get(item.sourceSha256) : null;
+						const preferredPath = item.brandedPath && existsSync(item.brandedPath)
+							? item.brandedPath
+							: item.filePath;
+						const id = `local-${item.sourceSha256.slice(0, 16)}`;
+						const title = savedReview?.title || item.label.title;
+						const artist = savedReview?.artist || item.label.artist;
+						const tags = [
+							...(item.brandedPath ? ['branded'] : ['intake']),
+							...(item.contextFlags ?? []),
+							...(item.analysis?.safetyStatus ? [`safety:${item.analysis.safetyStatus}`] : [])
+						];
+						byKey.set(id, {
+							...(byKey.get(id) ?? {}),
+							id,
+							path: preferredPath,
+							name: basename(preferredPath),
+							title,
+							artist,
+							creatorName: artist,
+							creatorDid: item.creatorDid ?? undefined,
+							contentDid: item.contentDid ?? undefined,
+							genre: item.genre ?? 'AI Music Video',
+							kind: 'clip',
+							durationSeconds: item.durationSeconds,
+							sha256: item.sourceSha256,
+							width: item.width ?? undefined,
+							height: item.height ?? undefined,
+							fps: item.analysis?.fps ?? undefined,
+							videoCodec: item.codec ?? undefined,
+							audioCodec: item.audioCodec ?? undefined,
+							hasAudio: Boolean(item.audioCodec),
+							safetyStatus: item.analysis?.safetyStatus ?? 'unknown',
+							brandingLabel: savedReview?.handle || item.label.handle || undefined,
+							tags
+						});
+						synced += 1;
+					}
+					// Also scan any standalone branded mp4s inside _branded* subdirectories without a matching root file
+					for (const dirEntry of readdirSync(intakeRoot, { withFileTypes: true })) {
+						if (!dirEntry.isDirectory() || !dirEntry.name.startsWith('_branded')) continue;
+						const subDir = join(intakeRoot, dirEntry.name);
+						for (const fileEntry of readdirSync(subDir, { withFileTypes: true })) {
+							if (!fileEntry.isFile() || !/\.(mp4|mov|m4v)$/i.test(fileEntry.name)) continue;
+							const fullPath = join(subDir, fileEntry.name);
+							const alreadyListed = [...byKey.values()].some((entry) => entry.path === fullPath);
+							if (alreadyListed) continue;
+							const digest = createHash('sha256').update(fullPath).digest('hex').slice(0, 16);
+							const id = `branded-${digest}`;
+							byKey.set(id, {
+								...(byKey.get(id) ?? {}),
+								id,
+								path: fullPath,
+								name: fileEntry.name,
+								title: fileEntry.name.replace(/(__collection-standard|__music-video)?\.(mp4|mov|m4v)$/iu, '').replaceAll('_', ' '),
+								kind: 'clip',
+								genre: 'AI Music Video',
+								durationSeconds: 0,
+								tags: ['branded']
+							});
+							synced += 1;
+						}
+					}
+				}
+				const mergedItems = [...byKey.values()];
+				await writeAtomicJson(CATALOG_FILE, {
+					schema: 'aimvs-dj-sets-catalog/v2',
+					generatedAt: now,
+					items: mergedItems
+				});
+				jsonCache.delete(CATALOG_FILE);
+				return jsonResponse(200, {
+					ok: true,
+					synced,
+					total: mergedItems.length,
+					out: OUT
 				});
 			}
 

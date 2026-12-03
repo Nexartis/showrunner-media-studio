@@ -90,10 +90,10 @@ function assertRecord(input: BrandingReviewInput): void {
 	if (input.researchStatus && !BRANDING_RESEARCH_STATUSES.includes(input.researchStatus)) {
 		throw new BrandingReviewError('branding_research_status_invalid', 'Unknown research status');
 	}
-	if (input.handle && !/^X: @[A-Za-z0-9_]{1,15}$/.test(input.handle)) {
+	if (input.handle && !/^(X|IG|YT|TikTok): @[A-Za-z0-9_.-]{1,30}$/.test(input.handle)) {
 		throw new BrandingReviewError(
 			'branding_handle_invalid',
-			'Use X: @handle or leave the handle blank for review'
+			'Use X: @handle (or IG: / YT: / TikTok: @handle) or leave the handle blank for review'
 		);
 	}
 	if (

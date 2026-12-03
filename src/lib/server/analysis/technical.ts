@@ -10,14 +10,28 @@ export interface CommandResult {
 
 export type CommandRunner = (command: string, args: readonly string[]) => Promise<CommandResult>;
 
+function resolveFfmpegBin(): string {
+	return process.env.MEDIA_STUDIO_FFMPEG_PATH?.trim() || 'ffmpeg';
+}
+
+function resolveFfprobeBin(): string {
+	return process.env.MEDIA_STUDIO_FFPROBE_PATH?.trim() || 'ffprobe';
+}
+
 /**
  * The production runner. Commands that exit non-zero reject; callers translate
  * the rejection into their own refusal class, never a silent fallback.
  */
 export const defaultCommandRunner: CommandRunner = (command, args) =>
 	new Promise((resolve, reject) => {
+		const resolvedCommand =
+			command === 'ffmpeg'
+				? resolveFfmpegBin()
+				: command === 'ffprobe'
+					? resolveFfprobeBin()
+					: command;
 		execFile(
-			command,
+			resolvedCommand,
 			[...args],
 			{ maxBuffer: 64 * 1024 * 1024, timeout: 120_000 },
 			(error, stdout, stderr) => {

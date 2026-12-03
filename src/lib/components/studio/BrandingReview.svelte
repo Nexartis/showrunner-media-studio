@@ -97,6 +97,31 @@
 	let search = $state('');
 	let selectedSha = $state('');
 	let selected = new SvelteSet<string>();
+	const CONTEXT_FLAG_LABEL: Record<string, string> = {
+		explicit_title_review: 'Explicit title',
+		duration_over_10m: 'Long (>10m)',
+		duration_under_30s: 'Short (<30s)',
+		missing_audio_stream: 'No audio',
+		below_720p: 'Below 720p',
+		vertical_aspect: 'Vertical',
+		probe_error: 'Probe error'
+	};
+
+	const SAFETY_LABEL: Record<string, string> = {
+		clear: 'Content clear',
+		needs_review: 'Content review',
+		blocked: 'Content blocked',
+		unavailable: 'QC unavailable'
+	};
+
+	function safetyBadgeClass(status: string | undefined): string {
+		if (status === 'clear') return 'ok';
+		if (status === 'needs_review') return 'warn';
+		if (status === 'blocked') return 'danger';
+		return 'neutral';
+	}
+
+	let analyzing = $state(false);
 	let validating = $state(false);
 	let validatingSha = $state('');
 	let savingSha = $state('');
@@ -164,7 +189,9 @@
 	const dirtyRows = $derived(
 		items.filter((item) => baseline[item.sourceSha256] !== editableSignature(item))
 	);
-	const busy = $derived(Boolean(savingSha || validating || validatingSha || researchSha));
+	const busy = $derived(
+		Boolean(savingSha || validating || validatingSha || researchSha || analyzing)
+	);
 	// Unsaved edits are never ready: the banner cannot claim readiness while a
 	// local decision is not on the intake record.
 	const ready = $derived(
@@ -323,6 +350,33 @@
 			return (parsed[5] as BrandingReviewItem['decision']) ?? item.decision;
 		} catch {
 			return item.decision;
+		}
+	}
+
+	async function analyzeVideos(shas?: string[]): Promise<void> {
+		analyzing = true;
+		error = '';
+		try {
+			const response = await fetch('/api/branding/analyze', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(shas?.length ? { sourceShas: shas } : {})
+			});
+			const data = await response.json();
+			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Video content analysis failed');
+			items = data.items;
+			summary = data.summary;
+			const warnNote =
+				Array.isArray(data.warnings) && data.warnings.length
+					? ` · ${data.warnings.length} warning(s)`
+					: '';
+			showToast(
+				`Content & QC analysis complete (${data.analyzedCount ?? 0} fresh, ${data.cachedCount ?? 0} cached${warnNote}).`
+			);
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message : String(cause);
+		} finally {
+			analyzing = false;
 		}
 	}
 
@@ -485,6 +539,14 @@
 				Reload intake
 			</Button>
 			<Button
+				variant="secondary"
+				size="sm"
+				onclick={() => void analyzeVideos(selected.size ? [...selected] : undefined)}
+				disabled={analyzing || (!selected.size && !realItems.length)}
+			>
+				{analyzing ? 'Analyzing…' : `Analyze QC (${selected.size || realItems.length})`}
+			</Button>
+			<Button
 				variant="ghost"
 				size="sm"
 				onclick={() => onNavigateStation?.('compilation')}
@@ -619,8 +681,20 @@
 											<span>
 												{formatDuration(item.durationSeconds)} · {item.width ?? '?'}×{item.height ??
 													'?'}
-												· {item.codec ?? 'unknown'}
+												· {item.codec ?? 'unknown'}{#if item.audioCodec} / {item.audioCodec}{/if}
 											</span>
+											<div class="qc-pill-row">
+												{#if item.analysis}
+													<span class="badge {safetyBadgeClass(item.analysis.safetyStatus)}">
+														{SAFETY_LABEL[item.analysis.safetyStatus] ?? item.analysis.safetyStatus}
+													</span>
+												{:else}
+													<span class="badge neutral">Not analyzed</span>
+												{/if}
+												{#each item.contextFlags ?? [] as flag (flag)}
+													<span class="badge warn">{CONTEXT_FLAG_LABEL[flag] ?? flag}</span>
+												{/each}
+											</div>
 											{#if item.probeError}<span class="probe">{item.probeError}</span>{/if}
 											{#if item.brandedPath}<span class="ok-line">Branded copy available</span>{/if}
 										</div>
@@ -651,7 +725,7 @@
 											<input
 												aria-label={`${item.fileName} handle`}
 												value={item.label.handle}
-												placeholder="X: @handle or blank"
+												placeholder="X: @handle or IG: @handle"
 												oninput={(event) =>
 													updateField(item.sourceSha256, 'handle', event.currentTarget.value)}
 											/>
@@ -785,6 +859,38 @@
 						</span>
 						<span>{selectedItem.research?.researchStatus ?? 'No SIGNAL status'}</span>
 					</div>
+					<div class="qc-evidence">
+						<h3>Content &amp; Context Review</h3>
+						<div class="qc-pill-row">
+							{#if selectedItem.analysis}
+								<span class="badge {safetyBadgeClass(selectedItem.analysis.safetyStatus)}">
+									{SAFETY_LABEL[selectedItem.analysis.safetyStatus] ??
+										selectedItem.analysis.safetyStatus}
+								</span>
+								{#if selectedItem.analysis.safetyConfidence !== null}
+									<span class="source-count">
+										{(selectedItem.analysis.safetyConfidence * 100).toFixed(0)}% confidence
+									</span>
+								{/if}
+							{:else}
+								<span class="badge neutral">Not analyzed yet</span>
+							{/if}
+							{#each selectedItem.contextFlags ?? [] as flag (flag)}
+								<span class="badge warn">{CONTEXT_FLAG_LABEL[flag] ?? flag}</span>
+							{/each}
+						</div>
+						{#if selectedItem.analysis?.safetyReasons?.length}
+							<p class="source-count">{selectedItem.analysis.safetyReasons.join(' · ')}</p>
+						{/if}
+						<Button
+							variant="ghost"
+							size="sm"
+							onclick={() => void analyzeVideos([selectedItem.sourceSha256])}
+							disabled={analyzing}
+						>
+							{analyzing ? 'Analyzing…' : 'Run video QC & safety analysis'}
+						</Button>
+					</div>
 					{#if selectedItem.research?.dossier}
 						<Button variant="secondary" size="sm" onclick={() => openDossier(selectedItem)}>
 							Open SIGNAL dossier
@@ -894,6 +1000,28 @@
 	}
 	.branding-review.embedded {
 		padding: 0.9rem 1.2rem 1.4rem;
+	}
+	.qc-pill-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.3rem;
+		margin-top: 0.25rem;
+	}
+	.qc-evidence {
+		display: grid;
+		gap: 0.4rem;
+		padding: 0.65rem;
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-sunken);
+	}
+	.qc-evidence h3 {
+		margin: 0;
+		font-size: var(--text-2xs);
+		text-transform: uppercase;
+		letter-spacing: var(--tracking-wide);
+		color: var(--color-text-muted);
 	}
 	.branding-header,
 	.header-actions,
