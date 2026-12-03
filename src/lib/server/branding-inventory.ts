@@ -458,6 +458,37 @@ function findBrandedPath(root: string, fileName: string): string | null {
 	return null;
 }
 
+function collectVideoFiles(root: string, maxDepth = 4): Array<{ name: string; filePath: string }> {
+	const collected: Array<{ name: string; filePath: string }> = [];
+	const walk = (dir: string, depth: number) => {
+		let entries;
+		try {
+			entries = readdirSync(dir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const entry of entries) {
+			if (entry.name.startsWith('.')) continue;
+			const fullPath = join(dir, entry.name);
+			if (entry.isDirectory()) {
+				if (
+					depth >= maxDepth ||
+					entry.name.startsWith('_branded') ||
+					entry.name === 'node_modules'
+				) {
+					continue;
+				}
+				walk(fullPath, depth + 1);
+			} else if (entry.isFile() && /\.(mp4|mov|m4v)$/i.test(entry.name)) {
+				collected.push({ name: entry.name, filePath: fullPath });
+			}
+		}
+	};
+	walk(root, 0);
+	collected.sort((a, b) => a.filePath.localeCompare(b.filePath));
+	return collected;
+}
+
 export function scanIncomingVideos(
 	root: string,
 	options: { artifactRoot?: string } = {}
@@ -469,12 +500,10 @@ export function scanIncomingVideos(
 	const manifest = loadManifest(root);
 	const hashCache = loadHashCache();
 	let hashCacheDirty = false;
-	const entries = readdirSync(root, { withFileTypes: true })
-		.filter((entry) => entry.isFile() && /\.(mp4|mov|m4v)$/i.test(entry.name))
-		.sort((a, b) => a.name.localeCompare(b.name));
+	const entries = collectVideoFiles(root);
 
 	const items = entries.map((entry) => {
-		const filePath = join(root, entry.name);
+		const filePath = entry.filePath;
 		const stat = statSync(filePath);
 		const sidecar = readSidecarMeta(filePath);
 		const probeResult =
