@@ -76,6 +76,7 @@
 		library: 'library',
 		compiler: 'layers',
 		master: 'send',
+		signal: 'file-text',
 		settings: 'sliders'
 	};
 

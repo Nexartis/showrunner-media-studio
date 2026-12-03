@@ -1001,7 +1001,11 @@
 				}}
 				title="SIGNAL Research Desk connection"
 			>
-				{signalHealth?.connected ? 'SIGNAL Connected' : 'SIGNAL Offline'}
+				{signalHealth?.connected
+					? signalHealth.mode === 'embedded'
+						? 'SIGNAL Embedded'
+						: 'SIGNAL Connected'
+					: 'SIGNAL Offline'}
 			</button>
 		</div>
 		<div class="toolbar-actions">
@@ -1115,6 +1119,16 @@
 				<label class="inline-check">
 					<input
 						type="checkbox"
+						checked={autopilot.config.autoResearch}
+						disabled={autopilotBusy}
+						onchange={(event) =>
+							void autopilotAction('update', { autoResearch: event.currentTarget.checked })}
+					/>
+					<span>Auto-research</span>
+				</label>
+				<label class="inline-check">
+					<input
+						type="checkbox"
 						checked={autopilot.config.autoBrand}
 						disabled={autopilotBusy}
 						onchange={(event) =>
@@ -1166,9 +1180,13 @@
 					<button
 						type="button"
 						class="btn-mini"
-						onclick={() =>
-							signalHealth &&
-							window.open(signalHealth.url, '_blank', 'noopener,noreferrer')}
+						onclick={() => {
+							if (signalHealth?.mode === 'embedded' && onNavigateStation) {
+								onNavigateStation('signal');
+							} else if (signalHealth) {
+								window.open(signalHealth.url, '_blank', 'noopener,noreferrer');
+							}
+						}}
 					>
 						Open SIGNAL Desk
 					</button>
@@ -1177,7 +1195,7 @@
 			<div class="inline-drawer-meta">
 				{#if signalHealth?.connected}
 					<span>
-						Connected · Search {signalHealth.corpusReachable ? 'ready' : 'unavailable'} · Research Monster {signalHealth.monsterReady ? 'ready' : 'unavailable'}
+						{signalHealth.mode === 'embedded' ? 'Native embedded SQLite runtime' : 'Remote SIGNAL server'} · Search {signalHealth.corpusReachable ? 'ready' : 'unavailable'} · Research Monster {signalHealth.monsterReady ? 'ready' : 'unavailable'}
 					</span>
 				{:else}
 					<span>

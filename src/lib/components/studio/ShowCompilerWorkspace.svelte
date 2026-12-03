@@ -722,6 +722,62 @@
 		modal = { kind: 'playlist', data: res.data, handoff };
 	}
 
+	let syncingSignal = $state(false);
+
+	async function openSignalMagazineForActiveShow(): Promise<void> {
+		if (!activeComp) return;
+		syncingSignal = true;
+		try {
+			const tracks = activeItems.map((cue, position) => {
+				const item = catalogById.get(cue.id);
+				const corr = item ? corrections.entries[item.id] : undefined;
+				return {
+					title: corr?.label || item?.label || item?.title || cue.id,
+					artist: corr?.artist || corr?.creatorName || item?.artist || item?.creatorName || '',
+					handle: item?.brandingCredits || '',
+					contentDid: corr?.contentDid || item?.contentDid,
+					sourceSha256: item?.sha256,
+					durationSeconds: item?.durationSeconds,
+					genre: corr?.genre || item?.genre,
+					isPremiere: String(cue.role ?? cue.kind) === 'premiere',
+					position
+				};
+			});
+			const res = await fetch('/api/local/signal/issues/sync-show', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					compId: activeComp.id,
+					showTitle: activeComp.title || activeComp.name || activeComp.id,
+					tracks,
+					autoResearch: true
+				})
+			});
+			const data = (await res.json()) as {
+				ok?: boolean;
+				workspace?: { issue?: { issueNumber?: number; label?: string } };
+				message?: string;
+			};
+			if (!res.ok || !data.ok) {
+				statusBar = data.message ?? 'Could not sync show to SIGNAL Magazine.';
+				return;
+			}
+			const issueNum = data.workspace?.issue?.issueNumber;
+			statusBar = `Synced "${activeComp.title || activeComp.name}" → SIGNAL Issue ${data.workspace?.issue?.label ?? ''}.`;
+			if (typeof window !== 'undefined' && issueNum) {
+				const url = new URL(window.location.href);
+				url.searchParams.set('station', 'signal');
+				url.searchParams.set('issue', String(issueNum));
+				window.history.replaceState(null, '', url.toString());
+			}
+			onNavigateStation?.('signal');
+		} catch (err) {
+			statusBar = err instanceof Error ? err.message : 'SIGNAL Magazine sync failed.';
+		} finally {
+			syncingSignal = false;
+		}
+	}
+
 	async function handlePrepareDelivery(compId: string) {
 		const savedOk = await flushSave();
 		if (!savedOk) return;
@@ -972,6 +1028,15 @@
 				</button>
 				<button type="button" class="btn-ghost" onclick={() => void openQueueModal()}>
 					Render queue
+				</button>
+				<button
+					type="button"
+					class="btn-ghost"
+					disabled={syncingSignal || !activeComp}
+					onclick={() => void openSignalMagazineForActiveShow()}
+					title="Sync this show lineup into its companion SIGNAL Magazine issue & creator research"
+				>
+					{syncingSignal ? 'Syncing SIGNAL…' : 'SIGNAL Magazine'}
 				</button>
 				<button
 					type="button"

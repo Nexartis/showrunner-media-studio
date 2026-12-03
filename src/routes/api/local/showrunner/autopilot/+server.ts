@@ -58,6 +58,7 @@ export const POST: RequestHandler = async (event) => {
 			...(typeof patch.autoAnalyzeQc === 'boolean'
 				? { autoAnalyzeQc: patch.autoAnalyzeQc }
 				: {}),
+			...(typeof patch.autoResearch === 'boolean' ? { autoResearch: patch.autoResearch } : {}),
 			...(typeof patch.autoBrand === 'boolean' ? { autoBrand: patch.autoBrand } : {})
 		});
 		return json({ ok: true, ...snapshot }, { headers: NO_STORE });

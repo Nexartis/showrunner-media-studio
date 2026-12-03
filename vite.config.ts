@@ -116,7 +116,9 @@ export default defineConfig(({ command }) => ({
 			'@nexartis/media-generation': resolve('packages/media-generation/src/index.ts'),
 			'@nexartis/media-timeline': resolve('packages/media-timeline/src/index.ts'),
 			'@nexartis/platform-ports': resolve('packages/platform-ports/src/index.ts'),
-			'@nexartis/desktop-shell': resolve('packages/desktop-shell/src/index.ts')
+			'@nexartis/desktop-shell': resolve('packages/desktop-shell/src/index.ts'),
+			'@nexartis/signal-core/sqlite': resolve('packages/signal-core/src/d1-sqlite.ts'),
+			'@nexartis/signal-core': resolve('packages/signal-core/src/index.ts')
 		}
 	},
 	// Desktop runtime build: bundle every JS dependency into the server output so

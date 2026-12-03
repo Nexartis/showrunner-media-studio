@@ -63,12 +63,15 @@ describe('showrunner-autopilot & SIGNAL desk config', () => {
 
 	it('persists and resolves SIGNAL Research Desk URL with validation', () => {
 		expect(readSavedSignalDeskUrl()).toBeNull();
-		expect(resolveSignalDeskUrl()).toBe('http://127.0.0.1:5175');
+		expect(resolveSignalDeskUrl()).toBe('embedded');
 
 		const saved = saveSignalDeskUrl('https://signal.nexartis.com/');
 		expect(saved).toBe('https://signal.nexartis.com');
 		expect(readSavedSignalDeskUrl()).toBe('https://signal.nexartis.com');
 		expect(resolveSignalDeskUrl()).toBe('https://signal.nexartis.com');
+
+		expect(saveSignalDeskUrl('embedded')).toBe('embedded');
+		expect(resolveSignalDeskUrl()).toBe('embedded');
 
 		expect(() => saveSignalDeskUrl('')).toThrowError(ResearchValidationError);
 		expect(() => saveSignalDeskUrl('ftp://bad-proto.local')).toThrowError(ResearchValidationError);
@@ -91,11 +94,13 @@ describe('showrunner-autopilot & SIGNAL desk config', () => {
 				intervalMinutes: 999,
 				lookbackDays: 0,
 				autoBrand: true,
+				autoResearch: true,
 				autoAnalyzeQc: false
 			});
 			expect(updated.config.enabled).toBe(false);
 			expect(updated.config.intervalMinutes).toBe(120);
 			expect(updated.config.lookbackDays).toBe(1);
+			expect(updated.config.autoResearch).toBe(true);
 			expect(updated.config.autoAnalyzeQc).toBe(false);
 			expect(updated.state).toBe('paused');
 

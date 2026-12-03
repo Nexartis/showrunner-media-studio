@@ -20,7 +20,9 @@
 			"@nexartis/media-generation": ["./packages/media-generation/src/index.ts"],
 			"@nexartis/media-timeline": ["./packages/media-timeline/src/index.ts"],
 			"@nexartis/platform-ports": ["./packages/platform-ports/src/index.ts"],
-			"@nexartis/desktop-shell": ["./packages/desktop-shell/src/index.ts"]
+			"@nexartis/desktop-shell": ["./packages/desktop-shell/src/index.ts"],
+			"@nexartis/signal-core": ["./packages/signal-core/src/index.ts"],
+			"@nexartis/signal-core/sqlite": ["./packages/signal-core/src/d1-sqlite.ts"]
 		}
 	},
 	"include": [

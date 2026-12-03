@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import {
+	createOrFindTopic,
+	getSignalDoc,
+	runTopicResearch,
+	searchSignalCorpus
+} from '@nexartis/signal-core';
 import { resolveDesktopIntakeRoot } from './local-showrunner-session';
+import { getEmbeddedSignalRuntime } from './signal-runtime';
 
 /**
  * The SIGNAL research outcome vocabulary. Branding review states extend this
@@ -110,11 +117,20 @@ export function saveSignalDeskUrl(rawUrl: string): string {
 	if (!trimmed) {
 		throw new ResearchValidationError('signal_url_required', 'SIGNAL Research Desk URL is required.', 400);
 	}
+	if (trimmed.toLowerCase() === 'embedded') {
+		const path = signalConfigPath();
+		mkdirSync(dirname(path), { recursive: true });
+		const tmp = `${path}.${process.pid}.tmp`;
+		writeFileSync(tmp, `${JSON.stringify({ url: 'embedded' }, null, 2)}\n`, { mode: 0o600 });
+		renameSync(tmp, path);
+		cache.clear();
+		return 'embedded';
+	}
 	let parsed: URL;
 	try {
 		parsed = new URL(trimmed);
 	} catch {
-		throw new ResearchValidationError('signal_url_invalid', 'Enter a valid http:// or https:// URL.', 400);
+		throw new ResearchValidationError('signal_url_invalid', 'Enter "embedded" or a valid http:// or https:// URL.', 400);
 	}
 	if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
 		throw new ResearchValidationError('signal_url_invalid', 'SIGNAL URL must use http:// or https://.', 400);
@@ -134,8 +150,12 @@ export function resolveSignalDeskUrl(): string {
 		process.env.SIGNAL_RESEARCH_URL?.trim() ||
 		process.env.SIGNAL_OZZYDEV_CONSOLE_URL?.trim() ||
 		readSavedSignalDeskUrl() ||
-		'http://127.0.0.1:5175'
+		'embedded'
 	).replace(/\/$/u, '');
+}
+
+export function isEmbeddedSignalMode(): boolean {
+	return resolveSignalDeskUrl().toLowerCase() === 'embedded';
 }
 
 function baseUrl(): string {
@@ -145,6 +165,7 @@ function baseUrl(): string {
 export interface SignalDeskHealth {
 	connected: boolean;
 	status: 'connected' | 'offline';
+	mode: 'embedded' | 'remote';
 	url: string;
 	checkedAt: string;
 	corpusReachable: boolean;
@@ -155,6 +176,34 @@ export interface SignalDeskHealth {
 export async function probeSignalHealth(): Promise<SignalDeskHealth> {
 	const url = resolveSignalDeskUrl();
 	const checkedAt = new Date().toISOString();
+
+	if (url.toLowerCase() === 'embedded') {
+		try {
+			const runtime = await getEmbeddedSignalRuntime();
+			await runtime.db.prepare('SELECT 1 AS ok').first();
+			return {
+				connected: true,
+				status: 'connected',
+				mode: 'embedded',
+				url: 'embedded',
+				checkedAt,
+				corpusReachable: true,
+				monsterReady: true
+			};
+		} catch (cause) {
+			return {
+				connected: false,
+				status: 'offline',
+				mode: 'embedded',
+				url: 'embedded',
+				checkedAt,
+				corpusReachable: false,
+				monsterReady: false,
+				error: cause instanceof Error ? cause.message : String(cause)
+			};
+		}
+	}
+
 	let monsterReady = false;
 	let corpusReachable = false;
 	let error: string | undefined;
@@ -183,6 +232,7 @@ export async function probeSignalHealth(): Promise<SignalDeskHealth> {
 	return {
 		connected,
 		status: connected ? 'connected' : 'offline',
+		mode: 'remote',
 		url,
 		checkedAt,
 		corpusReachable,
@@ -316,6 +366,19 @@ function scoreDoc(hit: SearchHit, artist: string, title: string): number {
 }
 
 async function queryHits(query: string): Promise<SearchHit[]> {
+	if (isEmbeddedSignalMode()) {
+		const { db } = await getEmbeddedSignalRuntime();
+		const hits = await searchSignalCorpus(db, { query, limit: 6 });
+		return hits.map((h) => ({
+			kind: h.kind,
+			slug: h.slug,
+			title: h.title,
+			excerpt: h.excerpt,
+			href: h.href,
+			research_status: h.research_status,
+			document_type: h.document_type
+		}));
+	}
 	const payload = await jsonFetch<{ ok?: boolean; hits?: SearchHit[] }>(
 		`${baseUrl()}/api/search?q=${encodeURIComponent(query)}&limit=6`
 	);
@@ -327,6 +390,22 @@ async function queryHits(query: string): Promise<SearchHit[]> {
 		);
 	}
 	return payload.hits;
+}
+
+async function fetchDocBody(slug: string): Promise<string | null> {
+	if (isEmbeddedSignalMode()) {
+		const { db } = await getEmbeddedSignalRuntime();
+		const doc = await getSignalDoc(db, slug);
+		return doc?.body ?? null;
+	}
+	const detail = await jsonFetch<{ doc?: { body?: string } }>(
+		`${baseUrl()}/api/docs/${encodeURIComponent(slug)}`
+	);
+	return typeof detail.doc?.body === 'string' && detail.doc.body.trim() ? detail.doc.body : null;
+}
+
+export function clearResearchValidationCache(): void {
+	cache.clear();
 }
 
 export async function validateLabel(input: ResearchValidationInput): Promise<ResearchValidation> {
@@ -379,10 +458,8 @@ export async function validateLabel(input: ResearchValidationInput): Promise<Res
 
 	let body = best.excerpt ?? '';
 	try {
-		const detail = await jsonFetch<{ doc?: { body?: string } }>(
-			`${baseUrl()}/api/docs/${encodeURIComponent(best.slug)}`
-		);
-		if (typeof detail.doc?.body === 'string' && detail.doc.body.trim()) body = detail.doc.body;
+		const fullBody = await fetchDocBody(best.slug);
+		if (fullBody) body = fullBody;
 	} catch {
 		// The search hit remains useful evidence even when the reader is unavailable.
 	}
@@ -415,7 +492,9 @@ export async function validateLabel(input: ResearchValidationInput): Promise<Res
 		dossier: {
 			slug: best.slug,
 			title: best.title ?? best.slug,
-			href: `${baseUrl()}${best.href ?? `/research/doc/${best.slug}`}`,
+			href: isEmbeddedSignalMode()
+				? `/?station=signal&doc=${encodeURIComponent(best.slug)}`
+				: `${baseUrl()}${best.href ?? `/research/doc/${best.slug}`}`,
 			researchStatus
 		},
 		sources: extractSources(body),
@@ -447,7 +526,10 @@ export async function createResearchTopic(input: {
 	subject: string;
 	featuredWork?: string;
 	notes?: string;
-}): Promise<{ topicId: string; href: string }> {
+	seedHandles?: string[];
+	seedUrls?: string[];
+	runImmediately?: boolean;
+}): Promise<{ topicId: string; href: string; docSlug?: string | null }> {
 	const subject = input.subject.trim();
 	if (!subject) {
 		throw new ResearchValidationError(
@@ -456,6 +538,33 @@ export async function createResearchTopic(input: {
 			422
 		);
 	}
+
+	if (isEmbeddedSignalMode()) {
+		const { db, workspaceRoot } = await getEmbeddedSignalRuntime();
+		const { topic } = await createOrFindTopic(db, {
+			subject,
+			featuredWork: input.featuredWork ?? '',
+			topicKind: 'new-creator',
+			seedHandles: input.seedHandles ?? [],
+			seedUrls: input.seedUrls ?? [],
+			notes: input.notes ?? 'AIMVS branding review validation request'
+		});
+		let docSlug = topic.sourceDocSlug;
+		if (input.runImmediately !== false) {
+			const detail = await runTopicResearch(db, topic.id, {
+				workspaceRoot,
+				actor: 'branding-review-operator'
+			});
+			docSlug = detail.sourceDocSlug;
+			cache.clear();
+		}
+		return {
+			topicId: topic.id,
+			href: `/?station=signal&topic=${encodeURIComponent(topic.id)}`,
+			docSlug
+		};
+	}
+
 	const response = await fetch(`${baseUrl()}/api/monster/topics`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json', accept: 'application/json' },

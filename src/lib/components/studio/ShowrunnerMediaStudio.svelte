@@ -11,6 +11,7 @@
 		| 'library'
 		| 'compiler'
 		| 'master'
+		| 'signal'
 		| 'settings'
 		| 'dj-mix'
 		| 'publishing'
@@ -64,6 +65,12 @@
 			hotkey: 'Alt+5'
 		},
 		{
+			id: 'signal',
+			label: 'Research & SIGNAL',
+			title: 'Embedded SIGNAL Research Monster, Creator Dossiers & Show Magazine Publishing',
+			hotkey: 'Alt+6'
+		},
+		{
 			id: 'settings',
 			label: 'Settings',
 			title: 'Operator Preferences, Providers & Desktop Runtime',
@@ -77,6 +84,7 @@
 		'library',
 		'compiler',
 		'master',
+		'signal',
 		'settings',
 		'dj-mix',
 		'publishing',
@@ -135,6 +143,7 @@
 	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
 	import ReviewQueue from './ReviewQueue.svelte';
 	import BrandingReview from './BrandingReview.svelte';
+	import SignalMagazineWorkspace from './SignalMagazineWorkspace.svelte';
 	import HomeDashboard from './HomeDashboard.svelte';
 	import CommandPalette from './CommandPalette.svelte';
 	import ShowrunnerSettings from './ShowrunnerSettings.svelte';
@@ -882,6 +891,11 @@
 				showrunnerBaseUrl={desktopConnection?.showrunnerBaseUrl ?? null}
 				showrunnerName={desktopConnection?.showrunnerName ?? null}
 				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+				embedded={true}
+			/>
+		{:else if currentStation === 'signal'}
+			<SignalMagazineWorkspace
+				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
 				embedded={true}
 			/>
 		{:else if currentStation === 'dj-mix'}

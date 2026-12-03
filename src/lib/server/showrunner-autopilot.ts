@@ -9,6 +9,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { createOrFindTopic, runTopicResearch } from '@nexartis/signal-core';
 import {
 	analyzeBrandingReviews,
 	listBrandingReviews,
@@ -18,9 +19,14 @@ import {
 	validateBrandingReviews
 } from './branding-service';
 import { readStoredDesktopSession, resolveDesktopIntakeRoot } from './local-showrunner-session';
-import { extractSocialHandleFromBody } from './research-validation';
+import {
+	clearResearchValidationCache,
+	extractSocialHandleFromBody,
+	isEmbeddedSignalMode
+} from './research-validation';
 import { getShowrunnerDownloadManager } from './showrunner-downloads';
 import { fetchLiveShowrunnerCommand } from './showrunner-live';
+import { getEmbeddedSignalRuntime } from './signal-runtime';
 
 export interface AutopilotConfig {
 	enabled: boolean;
@@ -28,6 +34,7 @@ export interface AutopilotConfig {
 	lookbackDays: number;
 	autoDownload: boolean;
 	autoAnalyzeQc: boolean;
+	autoResearch: boolean;
 	autoBrand: boolean;
 	defaultPreset: 'collection-standard' | 'music-video';
 }
@@ -42,7 +49,7 @@ export type AutopilotState =
 
 export interface AutopilotEvent {
 	at: string;
-	kind: 'poll' | 'download' | 'qc' | 'brand' | 'error' | 'config';
+	kind: 'poll' | 'download' | 'qc' | 'research' | 'brand' | 'error' | 'config';
 	message: string;
 }
 
@@ -57,6 +64,7 @@ export interface AutopilotSnapshot {
 		totalPolls: number;
 		uploadsEnqueued: number;
 		videosAnalyzed: number;
+		creatorsResearched: number;
 		videosBranded: number;
 	};
 	recentEvents: AutopilotEvent[];
@@ -68,6 +76,7 @@ const DEFAULT_CONFIG: AutopilotConfig = {
 	lookbackDays: 7,
 	autoDownload: true,
 	autoAnalyzeQc: true,
+	autoResearch: true,
 	autoBrand: true,
 	defaultPreset: 'collection-standard'
 };
@@ -99,6 +108,8 @@ function sanitizeConfig(raw: Partial<AutopilotConfig> | null | undefined): Autop
 			typeof raw?.autoDownload === 'boolean' ? raw.autoDownload : DEFAULT_CONFIG.autoDownload,
 		autoAnalyzeQc:
 			typeof raw?.autoAnalyzeQc === 'boolean' ? raw.autoAnalyzeQc : DEFAULT_CONFIG.autoAnalyzeQc,
+		autoResearch:
+			typeof raw?.autoResearch === 'boolean' ? raw.autoResearch : DEFAULT_CONFIG.autoResearch,
 		autoBrand: typeof raw?.autoBrand === 'boolean' ? raw.autoBrand : DEFAULT_CONFIG.autoBrand,
 		defaultPreset:
 			raw?.defaultPreset === 'music-video' ? 'music-video' : 'collection-standard'
@@ -154,6 +165,7 @@ export class ShowrunnerAutopilot {
 		totalPolls: 0,
 		uploadsEnqueued: 0,
 		videosAnalyzed: 0,
+		creatorsResearched: 0,
 		videosBranded: 0
 	};
 	private recentEvents: AutopilotEvent[] = [];
@@ -349,6 +361,77 @@ export class ShowrunnerAutopilot {
 					this.stats.videosAnalyzed += res.analyzedCount;
 					this.record('qc', `Completed QC & ONNX safety scan on ${res.analyzedCount} video(s).`);
 				}
+			}
+		}
+
+		// Step B: Embedded SIGNAL Research Monster auto-research for unverified creators
+		if (this.config.autoResearch && isEmbeddedSignalMode()) {
+			const generic = new Set(['aimvs creator', 'aimvs', 'unknown', 'unknown artist', 'creator']);
+			const runtime = await getEmbeddedSignalRuntime();
+			const session = readStoredDesktopSession();
+			const seenSubjects = new Set<string>();
+			let researchedThisPass = 0;
+
+			for (const item of real) {
+				if (researchedThisPass >= 3) break;
+				const artist = item.label.artist.trim();
+				if (!artist || generic.has(artist.toLowerCase())) continue;
+				const key = artist.toLowerCase();
+				if (seenSubjects.has(key)) continue;
+				seenSubjects.add(key);
+
+				const { topic } = await createOrFindTopic(runtime.db, {
+					subject: artist,
+					topicKind: 'new-creator',
+					featuredWork: item.label.title,
+					seedHandles: item.label.handle ? [item.label.handle] : [],
+					seedUrls: session?.showrunnerBaseUrl ? [session.showrunnerBaseUrl] : [],
+					notes: `Auto-queued by Showrunner Auto-Pilot from intake file ${item.fileName}.`
+				});
+				if (topic.sourceDocSlug) continue; // Already researched & compiled
+
+				try {
+					const detail = await runTopicResearch(runtime.db, topic.id, {
+						workspaceRoot: runtime.workspaceRoot,
+						actor: 'showrunner-autopilot'
+					});
+					researchedThisPass += 1;
+					this.stats.creatorsResearched += 1;
+
+					// Feed newly discovered handle back into the review item if handle is still blank
+					const discoveredHandle = detail.extractedHandles[0];
+					if (discoveredHandle && !item.label.handle) {
+						try {
+							saveBrandingReview(
+								{},
+								{
+									sourceSha256: item.sourceSha256,
+									sourcePath: item.filePath,
+									title: polishTitle(item.label.title, artist),
+									artist,
+									handle: discoveredHandle.handle,
+									platform: discoveredHandle.platform,
+									template: item.label.template || this.config.defaultPreset,
+									decision: item.decision,
+									note: item.note,
+									reviewerName: item.reviewerName || 'Auto-Pilot',
+									expectedUpdatedAt: item.updatedAt
+								}
+							);
+						} catch {
+							// Skip if concurrently modified
+						}
+					}
+				} catch {
+					// Keep going for other creators
+				}
+			}
+			if (researchedThisPass > 0) {
+				clearResearchValidationCache();
+				this.record(
+					'research',
+					`SIGNAL Research Monster compiled ${researchedThisPass} creator dossier(s).`
+				);
 			}
 		}
 
