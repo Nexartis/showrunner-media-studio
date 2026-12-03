@@ -400,7 +400,8 @@ export class ShowrunnerAutopilot {
 	}
 
 	private async processPendingIntake(): Promise<void> {
-		const current = listBrandingReviews();
+		const runtimeEnv: Record<string, unknown> = { ...process.env };
+		const current = listBrandingReviews(runtimeEnv);
 		const real = current.items.filter((item) => !item.isTest && !item.probeError && item.byteLength > 0);
 		if (real.length === 0) return;
 
@@ -409,7 +410,7 @@ export class ShowrunnerAutopilot {
 			const unanalyzed = real.filter((item) => !item.analysis);
 			if (unanalyzed.length > 0) {
 				const res = await analyzeBrandingReviews(
-					{},
+					runtimeEnv,
 					unanalyzed.map((item) => item.sourceSha256)
 				);
 				if (res.analyzedCount > 0) {
@@ -460,7 +461,7 @@ export class ShowrunnerAutopilot {
 					if (discoveredHandle && !item.label.handle) {
 						try {
 							saveBrandingReview(
-								{},
+								runtimeEnv,
 								{
 									sourceSha256: item.sourceSha256,
 									sourcePath: item.filePath,
@@ -498,8 +499,8 @@ export class ShowrunnerAutopilot {
 		const jobs = listRebrandJobs();
 		if (jobs.some((job) => job.status === 'running')) return;
 
-		// Step B: Validate unvalidated videos against SIGNAL / Showrunner metadata
-		const refreshed = listBrandingReviews();
+		// Step B2: Validate unvalidated videos against SIGNAL / Showrunner metadata
+		const refreshed = listBrandingReviews(runtimeEnv);
 		const unbranded = refreshed.items.filter(
 			(item) => !item.isTest && !item.probeError && !item.brandedPath && item.decision !== 'held'
 		);
@@ -510,14 +511,16 @@ export class ShowrunnerAutopilot {
 		);
 		if (needValidate.length > 0) {
 			await validateBrandingReviews(
-				{},
+				runtimeEnv,
 				needValidate.map((item) => item.sourceSha256)
 			);
 		}
 
 		// Step C: Save polished labels & approve unbranded videos for default collection-standard render
-		const afterVal = listBrandingReviews();
+		const afterVal = listBrandingReviews(runtimeEnv);
 		const readyToBrandShas: string[] = [];
+		let firstSaveError: string | null = null;
+		let skippedSaveCount = 0;
 		for (const item of afterVal.items) {
 			if (item.isTest || item.probeError || item.brandedPath || item.decision === 'held') continue;
 			if (!['verified', 'needs_review'].includes(item.researchStatus)) continue;
@@ -534,7 +537,7 @@ export class ShowrunnerAutopilot {
 
 			try {
 				saveBrandingReview(
-					{},
+					runtimeEnv,
 					{
 						sourceSha256: item.sourceSha256,
 						sourcePath: item.filePath,
@@ -550,13 +553,23 @@ export class ShowrunnerAutopilot {
 					}
 				);
 				readyToBrandShas.push(item.sourceSha256);
-			} catch {
-				// Skip if concurrently edited by curator
+			} catch (error) {
+				skippedSaveCount += 1;
+				if (!firstSaveError) {
+					firstSaveError = error instanceof Error ? error.message : String(error);
+				}
 			}
 		}
 
+		if (firstSaveError && readyToBrandShas.length === 0) {
+			this.record(
+				'error',
+				`Auto-brand label approval skipped ${skippedSaveCount} video(s): ${firstSaveError}`
+			);
+		}
+
 		if (readyToBrandShas.length > 0) {
-			const job = startRebrandJob({}, readyToBrandShas);
+			const job = startRebrandJob(runtimeEnv, readyToBrandShas);
 			this.stats.videosBranded += readyToBrandShas.length;
 			this.record(
 				'brand',
