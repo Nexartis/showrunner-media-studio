@@ -30,6 +30,8 @@ import { attachPlatformBindings } from '$lib/server/platform-bindings';
 if (!building && privateEnv.MEDIA_STUDIO_DESKTOP_RUNTIME === '1') {
 	const { ensureLocalControlPlaneRuntime } = await import('$lib/server/local-sqlite/runtime-host');
 	ensureLocalControlPlaneRuntime();
+	const { ensureShowrunnerAutopilotStarted } = await import('$lib/server/showrunner-autopilot');
+	ensureShowrunnerAutopilotStarted();
 }
 
 const mutating = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);

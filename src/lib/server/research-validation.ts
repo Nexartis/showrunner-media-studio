@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { resolveDesktopIntakeRoot } from './local-showrunner-session';
 
 /**
  * The SIGNAL research outcome vocabulary. Branding review states extend this
@@ -85,12 +88,125 @@ export class ResearchValidationError extends Error {
 	}
 }
 
-function baseUrl(): string {
+function signalConfigPath(): string {
+	const explicit = process.env.MEDIA_STUDIO_SIGNAL_CONFIG_PATH?.trim();
+	if (explicit) return resolve(explicit);
+	return join(dirname(resolveDesktopIntakeRoot()), 'signal-config.json');
+}
+
+export function readSavedSignalDeskUrl(): string | null {
+	try {
+		const path = signalConfigPath();
+		if (!existsSync(path)) return null;
+		const parsed = JSON.parse(readFileSync(path, 'utf8')) as { url?: unknown };
+		return typeof parsed.url === 'string' && parsed.url.trim() ? parsed.url.trim() : null;
+	} catch {
+		return null;
+	}
+}
+
+export function saveSignalDeskUrl(rawUrl: string): string {
+	const trimmed = rawUrl.trim();
+	if (!trimmed) {
+		throw new ResearchValidationError('signal_url_required', 'SIGNAL Research Desk URL is required.', 400);
+	}
+	let parsed: URL;
+	try {
+		parsed = new URL(trimmed);
+	} catch {
+		throw new ResearchValidationError('signal_url_invalid', 'Enter a valid http:// or https:// URL.', 400);
+	}
+	if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+		throw new ResearchValidationError('signal_url_invalid', 'SIGNAL URL must use http:// or https://.', 400);
+	}
+	const normalized = `${parsed.protocol}//${parsed.host}${parsed.pathname}`.replace(/\/$/u, '');
+	const path = signalConfigPath();
+	mkdirSync(dirname(path), { recursive: true });
+	const tmp = `${path}.${process.pid}.tmp`;
+	writeFileSync(tmp, `${JSON.stringify({ url: normalized }, null, 2)}\n`, { mode: 0o600 });
+	renameSync(tmp, path);
+	cache.clear();
+	return normalized;
+}
+
+export function resolveSignalDeskUrl(): string {
 	return (
-		process.env.SIGNAL_RESEARCH_URL ??
-		process.env.SIGNAL_OZZYDEV_CONSOLE_URL ??
+		process.env.SIGNAL_RESEARCH_URL?.trim() ||
+		process.env.SIGNAL_OZZYDEV_CONSOLE_URL?.trim() ||
+		readSavedSignalDeskUrl() ||
 		'http://127.0.0.1:5175'
-	).replace(/\/$/, '');
+	).replace(/\/$/u, '');
+}
+
+function baseUrl(): string {
+	return resolveSignalDeskUrl();
+}
+
+export interface SignalDeskHealth {
+	connected: boolean;
+	status: 'connected' | 'offline';
+	url: string;
+	checkedAt: string;
+	corpusReachable: boolean;
+	monsterReady: boolean;
+	error?: string;
+}
+
+export async function probeSignalHealth(): Promise<SignalDeskHealth> {
+	const url = resolveSignalDeskUrl();
+	const checkedAt = new Date().toISOString();
+	let monsterReady = false;
+	let corpusReachable = false;
+	let error: string | undefined;
+
+	try {
+		const [healthRes, searchRes] = await Promise.all([
+			fetch(`${url}/api/monster/health`, {
+				headers: { accept: 'application/json' },
+				signal: AbortSignal.timeout(3000)
+			}).catch(() => null),
+			fetch(`${url}/api/search?q=creator&limit=1`, {
+				headers: { accept: 'application/json' },
+				signal: AbortSignal.timeout(3000)
+			}).catch(() => null)
+		]);
+		if (healthRes?.ok) monsterReady = true;
+		if (searchRes?.ok) corpusReachable = true;
+		if (!monsterReady && !corpusReachable) {
+			error = `Could not reach SIGNAL Research Desk at ${url}`;
+		}
+	} catch (cause) {
+		error = cause instanceof Error ? cause.message : String(cause);
+	}
+
+	const connected = monsterReady || corpusReachable;
+	return {
+		connected,
+		status: connected ? 'connected' : 'offline',
+		url,
+		checkedAt,
+		corpusReachable,
+		monsterReady,
+		...(error ? { error } : {})
+	};
+}
+
+export function extractSocialHandleFromBody(
+	body: string
+): { handle: string; platform: string } | null {
+	const explicit = body.match(/\b(X|IG|YT|TikTok):\s*(@[A-Za-z0-9_.-]{1,30})\b/u);
+	if (explicit) {
+		return { handle: `${explicit[1]}: ${explicit[2]}`, platform: explicit[1] };
+	}
+	const xUrl = body.match(/https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)\/([A-Za-z0-9_]{1,30})\b/iu);
+	if (xUrl && !['home', 'explore', 'search', 'intent', 'i'].includes(xUrl[1].toLowerCase())) {
+		return { handle: `X: @${xUrl[1]}`, platform: 'X' };
+	}
+	const igUrl = body.match(/https?:\/\/(?:www\.)?instagram\.com\/([A-Za-z0-9_.]{1,30})\b/iu);
+	if (igUrl && !['p', 'reel', 'explore', 'stories'].includes(igUrl[1].toLowerCase())) {
+		return { handle: `IG: @${igUrl[1]}`, platform: 'IG' };
+	}
+	return null;
 }
 
 async function jsonFetch<T>(url: string, timeoutMs = 5000): Promise<T> {

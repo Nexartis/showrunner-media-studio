@@ -15,6 +15,7 @@
 		DownloadQueueSummary,
 		ShowrunnerDownloadJob
 	} from '$lib/server/showrunner-downloads';
+	import type { AutopilotSnapshot } from '$lib/server/showrunner-autopilot';
 	import type { DesktopShowrunnerConnection } from './auth/DesktopShowrunnerConnectModal.svelte';
 	import ShowrunnerToast from './showrunner-workspace/showrunner-toast.svelte';
 	import ShowrunnerStationHeader from './showrunner-workspace/showrunner-station-header.svelte';
@@ -125,6 +126,8 @@
 	let intakeDir = $state('');
 	let downloadBusy = $state(false);
 	let pollTimer: ReturnType<typeof setInterval> | null = null;
+	let autopilot = $state<AutopilotSnapshot | null>(null);
+	let autopilotBusy = $state(false);
 
 	const isConnected = $derived(
 		Boolean(desktopConnection?.connected) || commandSource === 'live'
@@ -152,6 +155,47 @@
 		} else if (!active && pollTimer) {
 			clearInterval(pollTimer);
 			pollTimer = null;
+		}
+	}
+
+	async function loadAutopilot(): Promise<void> {
+		try {
+			const res = await fetch('/api/local/showrunner/autopilot', {
+				headers: { accept: 'application/json' }
+			});
+			if (!res.ok) return;
+			const body = (await res.json()) as AutopilotSnapshot & { ok?: boolean };
+			if (body.ok) autopilot = body;
+		} catch {
+			// Ignore when not running on local control plane
+		}
+	}
+
+	async function runAutopilotAction(action: 'poll_now' | 'pause' | 'resume'): Promise<void> {
+		autopilotBusy = true;
+		try {
+			const res = await fetch('/api/local/showrunner/autopilot', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ action })
+			});
+			const body = (await res.json()) as AutopilotSnapshot & { ok?: boolean; message?: string };
+			if (!res.ok || !body.ok) {
+				showToast(body.message ?? 'Auto-Pilot action failed.');
+				return;
+			}
+			autopilot = body;
+			if (action === 'poll_now') {
+				showToast(body.recentEvents[0]?.message ?? 'Checked Showrunner for new uploads.');
+				void loadLiveCommand();
+				void loadDownloads();
+			} else {
+				showToast(action === 'pause' ? 'Auto-Pilot paused.' : 'Auto-Pilot resumed.');
+			}
+		} catch {
+			showToast('Could not reach Auto-Pilot service.');
+		} finally {
+			autopilotBusy = false;
 		}
 	}
 
@@ -576,6 +620,7 @@
 		window.addEventListener('showrunner-settings-updated', handleSettingsUpdated);
 		void loadLiveCommand();
 		void loadDownloads();
+		void loadAutopilot();
 
 		return () => {
 			if (toastTimer) clearTimeout(toastTimer);
@@ -625,6 +670,48 @@
 	{/if}
 
 	<section class="tab-viewport" aria-label="Showrunner workspace">
+		{#if (activeTab === 'submissions' || activeTab === 'downloads') && autopilot}
+			<div class="autopilot-strip" role="status">
+				<div class="autopilot-strip-info">
+					<span
+						class="autopilot-dot"
+						class:active={autopilot.config.enabled && autopilot.state !== 'error'}
+						class:warn={autopilot.running || autopilot.state === 'polling' || autopilot.state === 'processing'}
+					></span>
+					<strong>
+						{autopilot.config.enabled
+							? `Auto-Pilot active · every ${autopilot.config.intervalMinutes}m`
+							: 'Auto-Pilot paused'}
+					</strong>
+					<span class="autopilot-detail">
+						{#if autopilot.recentEvents[0]}
+							{autopilot.recentEvents[0].message}
+						{:else}
+							Automatically downloads, runs QC, and pre-brands new uploads for review.
+						{/if}
+					</span>
+				</div>
+				<div class="autopilot-strip-actions">
+					<button
+						type="button"
+						class="btn-flow-secondary"
+						disabled={autopilotBusy || autopilot.running}
+						onclick={() => void runAutopilotAction('poll_now')}
+					>
+						{autopilotBusy || autopilot.running ? 'Polling…' : 'Poll now'}
+					</button>
+					<button
+						type="button"
+						class="btn-flow-secondary"
+						disabled={autopilotBusy}
+						onclick={() => void runAutopilotAction(autopilot?.config.enabled ? 'pause' : 'resume')}
+					>
+						{autopilot.config.enabled ? 'Pause' : 'Resume'}
+					</button>
+				</div>
+			</div>
+		{/if}
+
 		{#if activeTab === 'downloads'}
 			<ShowrunnerDownloadsPanel
 				jobs={downloadJobs}
@@ -774,6 +861,49 @@
 		background: var(--color-accent-interactive-soft);
 		color: var(--color-text-primary);
 		font-size: var(--text-xs);
+	}
+
+	.autopilot-strip {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+		margin-bottom: var(--space-3);
+		padding: var(--space-2) var(--space-4);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface-card);
+		color: var(--color-text-primary);
+		font-size: var(--text-xs);
+	}
+
+	.autopilot-strip-info,
+	.autopilot-strip-actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--space-2);
+	}
+
+	.autopilot-dot {
+		width: 0.45rem;
+		height: 0.45rem;
+		border-radius: var(--radius-pill);
+		background: var(--color-text-muted);
+		flex-shrink: 0;
+	}
+
+	.autopilot-dot.active {
+		background: var(--color-status-ok);
+	}
+
+	.autopilot-dot.warn {
+		background: var(--color-status-warn);
+	}
+
+	.autopilot-detail {
+		color: var(--color-text-secondary);
 	}
 
 	.showrunner-station-shell :global(.panel-section) {

@@ -6,6 +6,8 @@
 	import { Button } from '$lib/components/ui';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import type { BrandingReviewItem, RebrandJob } from '$lib/server/branding-service';
+	import type { AutopilotSnapshot } from '$lib/server/showrunner-autopilot';
+	import type { SignalDeskHealth } from '$lib/server/research-validation';
 	import { formatDuration } from '$lib/studio/shared';
 
 	interface Props {
@@ -158,6 +160,16 @@
 	let titleInputEl = $state<HTMLInputElement | null>(null);
 	let queueListEl = $state<HTMLUListElement | null>(null);
 	let detailsOpen = $state(false);
+
+	let autopilot = $state<AutopilotSnapshot | null>(null);
+	let autopilotBusy = $state(false);
+	let autopilotDrawerOpen = $state(false);
+	let autopilotPollTimer: ReturnType<typeof setInterval> | null = null;
+
+	let signalHealth = $state<SignalDeskHealth | null>(null);
+	let signalBusy = $state(false);
+	let signalDrawerOpen = $state(false);
+	let signalUrlDraft = $state('');
 
 	function editableSignature(item: BrandingReviewItem): string {
 		return JSON.stringify([
@@ -494,16 +506,137 @@
 		window.addEventListener('beforeunload', warnUnsaved);
 		window.addEventListener('keydown', handleGlobalKeydown);
 		void load();
+		void loadAutopilot();
+		void loadSignalHealth();
+		autopilotPollTimer = setInterval(() => {
+			void loadAutopilot(true);
+		}, 30_000);
 	});
 	onDestroy(() => {
 		if (jobTimer) clearTimeout(jobTimer);
 		if (toastTimer) clearTimeout(toastTimer);
 		if (seekPulseTimer) clearTimeout(seekPulseTimer);
+		if (autopilotPollTimer) clearInterval(autopilotPollTimer);
 		if (typeof window !== 'undefined') {
 			window.removeEventListener('beforeunload', warnUnsaved);
 			window.removeEventListener('keydown', handleGlobalKeydown);
 		}
 	});
+
+	async function loadAutopilot(silent = false): Promise<void> {
+		try {
+			const response = await fetch('/api/local/showrunner/autopilot');
+			if (!response.ok) return;
+			const data = (await response.json()) as AutopilotSnapshot & { ok?: boolean };
+			if (!data.ok) return;
+			const prevBranded = autopilot?.stats.videosBranded ?? 0;
+			autopilot = data;
+			if (silent && data.stats.videosBranded > prevBranded && dirtyRows.length === 0) {
+				void load();
+			}
+		} catch {
+			// Ignore transient poll read failures
+		}
+	}
+
+	async function autopilotAction(
+		action: 'poll_now' | 'pause' | 'resume' | 'update',
+		config?: Record<string, unknown>
+	): Promise<void> {
+		autopilotBusy = true;
+		error = '';
+		try {
+			const response = await fetch('/api/local/showrunner/autopilot', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(config ? { action, config } : { action })
+			});
+			const data = (await response.json()) as AutopilotSnapshot & { ok?: boolean; message?: string };
+			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Auto-Pilot request failed');
+			autopilot = data;
+			if (action === 'poll_now') {
+				const latest = data.recentEvents[0]?.message;
+				showToast(latest || 'Showrunner poll complete.');
+				if (dirtyRows.length === 0) void load();
+			} else if (action === 'pause') {
+				showToast('Showrunner Auto-Pilot paused.');
+			} else if (action === 'resume') {
+				showToast('Showrunner Auto-Pilot resumed.');
+			} else {
+				showToast('Auto-Pilot settings saved.');
+			}
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message : String(cause);
+		} finally {
+			autopilotBusy = false;
+		}
+	}
+
+	async function loadSignalHealth(): Promise<void> {
+		signalBusy = true;
+		try {
+			const response = await fetch('/api/branding/signal-health');
+			if (!response.ok) return;
+			const data = (await response.json()) as SignalDeskHealth & { ok?: boolean };
+			if (!data.ok) return;
+			signalHealth = data;
+			if (!signalUrlDraft) signalUrlDraft = data.url;
+		} catch {
+			// Keep existing state
+		} finally {
+			signalBusy = false;
+		}
+	}
+
+	async function saveSignalDesk(): Promise<void> {
+		signalBusy = true;
+		error = '';
+		try {
+			const response = await fetch('/api/branding/signal-health', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ url: signalUrlDraft.trim() })
+			});
+			const data = (await response.json()) as SignalDeskHealth & {
+				ok?: boolean;
+				message?: string;
+			};
+			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Could not save SIGNAL URL');
+			signalHealth = data;
+			signalUrlDraft = data.url;
+			showToast(
+				data.connected
+					? `Connected to SIGNAL Desk (${data.url}).`
+					: `Saved ${data.url} — SIGNAL Desk currently offline.`
+			);
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message : String(cause);
+		} finally {
+			signalBusy = false;
+		}
+	}
+
+	function autopilotPillClass(): string {
+		if (!autopilot) return 'muted';
+		if (autopilot.state === 'error') return 'danger';
+		if (autopilot.running || autopilot.state === 'polling' || autopilot.state === 'processing') {
+			return 'warn';
+		}
+		if (!autopilot.config.enabled || autopilot.state === 'paused' || autopilot.state === 'disconnected') {
+			return 'muted';
+		}
+		return 'ok';
+	}
+
+	function autopilotPillLabel(): string {
+		if (!autopilot) return 'Auto-Pilot';
+		if (autopilot.running || autopilot.state === 'polling') return 'Auto-Pilot · Polling…';
+		if (autopilot.state === 'processing') return 'Auto-Pilot · Branding…';
+		if (!autopilot.config.enabled || autopilot.state === 'paused') return 'Auto-Pilot · Paused';
+		if (autopilot.state === 'disconnected') return 'Auto-Pilot · Connect Showrunner';
+		if (autopilot.state === 'error') return 'Auto-Pilot · Attention';
+		return `Auto-Pilot · ${autopilot.config.intervalMinutes}m`;
+	}
 
 	function showToast(message: string): void {
 		toast = message;
@@ -846,6 +979,30 @@
 					{filterCounts.flagged} flagged
 				</button>
 			{/if}
+			<button
+				type="button"
+				class="status-pill {autopilotPillClass()}"
+				aria-expanded={autopilotDrawerOpen}
+				onclick={() => {
+					autopilotDrawerOpen = !autopilotDrawerOpen;
+					if (autopilotDrawerOpen) signalDrawerOpen = false;
+				}}
+				title="Showrunner upload polling and auto-branding settings"
+			>
+				{autopilotPillLabel()}
+			</button>
+			<button
+				type="button"
+				class="status-pill {signalHealth?.connected ? 'ok' : 'muted'}"
+				aria-expanded={signalDrawerOpen}
+				onclick={() => {
+					signalDrawerOpen = !signalDrawerOpen;
+					if (signalDrawerOpen) autopilotDrawerOpen = false;
+				}}
+				title="SIGNAL Research Desk connection"
+			>
+				{signalHealth?.connected ? 'SIGNAL Connected' : 'SIGNAL Offline'}
+			</button>
 		</div>
 		<div class="toolbar-actions">
 			<button
@@ -882,6 +1039,154 @@
 			</button>
 		</div>
 	</div>
+
+	{#if autopilotDrawerOpen && autopilot}
+		<div class="inline-drawer" role="region" aria-label="Showrunner Auto-Pilot settings">
+			<div class="inline-drawer-controls">
+				<button
+					type="button"
+					class="btn-mini"
+					disabled={autopilotBusy || autopilot.running}
+					onclick={() => void autopilotAction('poll_now')}
+				>
+					{autopilotBusy || autopilot.running ? 'Polling…' : 'Poll now'}
+				</button>
+				<button
+					type="button"
+					class="btn-mini"
+					disabled={autopilotBusy}
+					onclick={() => void autopilotAction(autopilot?.config.enabled ? 'pause' : 'resume')}
+				>
+					{autopilot.config.enabled ? 'Pause' : 'Resume'}
+				</button>
+				<label class="inline-field">
+					<span>Every</span>
+					<select
+						aria-label="Auto-Pilot poll interval"
+						value={String(autopilot.config.intervalMinutes)}
+						disabled={autopilotBusy}
+						onchange={(event) =>
+							void autopilotAction('update', {
+								intervalMinutes: Number(event.currentTarget.value)
+							})}
+					>
+						<option value="1">1m</option>
+						<option value="5">5m</option>
+						<option value="15">15m</option>
+						<option value="30">30m</option>
+					</select>
+				</label>
+				<label class="inline-field">
+					<span>Window</span>
+					<select
+						aria-label="Auto-Pilot lookback window"
+						value={String(autopilot.config.lookbackDays)}
+						disabled={autopilotBusy}
+						onchange={(event) =>
+							void autopilotAction('update', {
+								lookbackDays: Number(event.currentTarget.value)
+							})}
+					>
+						<option value="7">7d</option>
+						<option value="14">14d</option>
+						<option value="30">30d</option>
+					</select>
+				</label>
+				<label class="inline-check">
+					<input
+						type="checkbox"
+						checked={autopilot.config.autoDownload}
+						disabled={autopilotBusy}
+						onchange={(event) =>
+							void autopilotAction('update', { autoDownload: event.currentTarget.checked })}
+					/>
+					<span>Auto-download</span>
+				</label>
+				<label class="inline-check">
+					<input
+						type="checkbox"
+						checked={autopilot.config.autoAnalyzeQc}
+						disabled={autopilotBusy}
+						onchange={(event) =>
+							void autopilotAction('update', { autoAnalyzeQc: event.currentTarget.checked })}
+					/>
+					<span>Auto-QC</span>
+				</label>
+				<label class="inline-check">
+					<input
+						type="checkbox"
+						checked={autopilot.config.autoBrand}
+						disabled={autopilotBusy}
+						onchange={(event) =>
+							void autopilotAction('update', { autoBrand: event.currentTarget.checked })}
+					/>
+					<span>Auto-brand</span>
+				</label>
+			</div>
+			<div class="inline-drawer-meta">
+				{#if autopilot.recentEvents[0]}
+					<span>{autopilot.recentEvents[0].message}</span>
+				{:else}
+					<span>Polls connected Showrunner for new uploads and pre-brands for review.</span>
+				{/if}
+			</div>
+		</div>
+	{/if}
+
+	{#if signalDrawerOpen}
+		<div class="inline-drawer" role="region" aria-label="SIGNAL Research Desk connection">
+			<div class="inline-drawer-controls">
+				<label class="inline-field grow">
+					<span>SIGNAL Desk URL</span>
+					<input
+						type="url"
+						class="inline-url-input"
+						aria-label="SIGNAL Research Desk URL"
+						bind:value={signalUrlDraft}
+						placeholder="http://127.0.0.1:5175"
+					/>
+				</label>
+				<button
+					type="button"
+					class="btn-mini"
+					disabled={signalBusy || !signalUrlDraft.trim()}
+					onclick={() => void saveSignalDesk()}
+				>
+					{signalBusy ? 'Testing…' : 'Save & Test'}
+				</button>
+				<button
+					type="button"
+					class="btn-mini"
+					disabled={signalBusy}
+					onclick={() => void loadSignalHealth()}
+				>
+					Re-check
+				</button>
+				{#if signalHealth?.connected}
+					<button
+						type="button"
+						class="btn-mini"
+						onclick={() =>
+							signalHealth &&
+							window.open(signalHealth.url, '_blank', 'noopener,noreferrer')}
+					>
+						Open SIGNAL Desk
+					</button>
+				{/if}
+			</div>
+			<div class="inline-drawer-meta">
+				{#if signalHealth?.connected}
+					<span>
+						Connected · Search {signalHealth.corpusReachable ? 'ready' : 'unavailable'} · Research Monster {signalHealth.monsterReady ? 'ready' : 'unavailable'}
+					</span>
+				{:else}
+					<span>
+						Offline ({signalHealth?.error ?? 'not running at configured URL'}). Curator metadata fallback stays active.
+					</span>
+				{/if}
+			</div>
+		</div>
+	{/if}
 
 	{#if toast}
 		<div class="status-banner" role="status">{toast}</div>
@@ -1571,6 +1876,87 @@
 		background: var(--color-status-ok-soft);
 		border-color: var(--color-status-ok-border);
 		color: var(--color-status-ok);
+	}
+	.status-pill {
+		font: inherit;
+		font-size: var(--text-2xs);
+		font-weight: 600;
+		padding: 0.2rem 0.55rem;
+		border-radius: var(--radius-pill);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-raised);
+		color: var(--color-text-secondary);
+		cursor: pointer;
+		white-space: nowrap;
+	}
+	.status-pill.ok {
+		background: var(--color-status-ok-soft);
+		border-color: var(--color-status-ok-border);
+		color: var(--color-status-ok);
+	}
+	.status-pill.warn {
+		background: var(--color-status-warn-soft);
+		border-color: var(--color-status-warn-border);
+		color: var(--color-status-warn);
+	}
+	.status-pill.danger {
+		background: var(--color-status-danger-soft);
+		border-color: var(--color-status-danger-border);
+		color: var(--color-status-danger);
+	}
+	.status-pill.muted {
+		background: var(--color-surface-raised);
+		border-color: var(--color-border-subtle);
+		color: var(--color-text-secondary);
+	}
+	.inline-drawer {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.5rem 0.85rem;
+		padding: 0.45rem 1rem;
+		background: var(--color-surface-raised);
+		border-bottom: 1px solid var(--color-border-subtle);
+		font-size: var(--text-xs);
+	}
+	.inline-drawer-controls {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem;
+	}
+	.inline-drawer-meta {
+		font-size: var(--text-2xs);
+		color: var(--color-text-secondary);
+	}
+	.inline-field {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
+		font-size: var(--text-2xs);
+		color: var(--color-text-secondary);
+	}
+	.inline-field select,
+	.inline-url-input {
+		font: inherit;
+		font-size: var(--text-xs);
+		padding: 0.18rem 0.4rem;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-bg);
+		color: var(--color-text-primary);
+	}
+	.inline-url-input {
+		min-width: 15rem;
+	}
+	.inline-check {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.25rem;
+		font-size: var(--text-2xs);
+		color: var(--color-text-primary);
+		cursor: pointer;
 	}
 	.btn-ghost,
 	.btn-primary,
