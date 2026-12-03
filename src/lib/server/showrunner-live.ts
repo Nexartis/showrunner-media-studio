@@ -42,6 +42,7 @@ export interface LiveCommandOptions {
 interface LiveContent {
 	did?: string;
 	title?: string;
+	description?: string | null;
 	creatorName?: string;
 	creatorEmail?: string;
 	creatorDid?: string;
@@ -277,6 +278,7 @@ export function mapLiveCommand(
 				contentDid: content.did,
 				mediaDid: mediaDid(content),
 				title: content.title ?? 'Untitled',
+				description: typeof content.description === 'string' ? content.description : '',
 				creatorName: content.creatorName ?? 'Unknown creator',
 				creatorEmail: content.creatorEmail ?? '',
 				creatorDid: content.creatorDid ?? '',

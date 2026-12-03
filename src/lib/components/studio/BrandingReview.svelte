@@ -21,11 +21,12 @@
 		onDraftStateChange
 	}: Props = $props();
 
-	type Filter = 'all' | 'branded' | 'review' | 'approved' | 'flagged' | 'test';
+	type Filter = 'all' | 'branded' | 'no_handle' | 'review' | 'approved' | 'flagged' | 'test';
 	type FocusZone = 'monitor' | 'queue';
 
 	const FILTERS: Array<{ id: Filter; label: string }> = [
 		{ id: 'all', label: 'All' },
+		{ id: 'no_handle', label: 'No handle' },
 		{ id: 'branded', label: 'Branded' },
 		{ id: 'review', label: 'Needs review' },
 		{ id: 'approved', label: 'Approved' },
@@ -170,6 +171,28 @@
 	let signalBusy = $state(false);
 	let signalDrawerOpen = $state(false);
 	let signalUrlDraft = $state('');
+	let exaKeyDraft = $state('');
+
+	interface CreatorDirEntry {
+		creatorKey: string;
+		displayName: string;
+		primaryHandle: string;
+		primaryPlatform: string;
+		allHandles: Array<{ handle: string; platform: string; sourceUrl?: string }>;
+		verificationSource: string;
+		videoCount: number;
+		missingHandleCount: number;
+		brandedCount: number;
+		sampleTitles: string[];
+	}
+	let creatorsDrawerOpen = $state(false);
+	let creatorsDirectory = $state<CreatorDirEntry[]>([]);
+	let creatorDrafts = $state<Record<string, string>>({});
+	let creatorsBusy = $state(false);
+	let creatorSavingKey = $state('');
+	let handleResearchBusy = $state(false);
+	let handleCandidates = $state<Array<{ handle: string; platform: string; sourceUrl?: string }>>([]);
+	let handleCandidatesForArtist = $state('');
 
 	function editableSignature(item: BrandingReviewItem): string {
 		return JSON.stringify([
@@ -192,6 +215,7 @@
 		const needle = search.trim().toLowerCase();
 		return items.filter((item) => {
 			if (filter === 'branded' && !item.brandedPath) return false;
+			if (filter === 'no_handle' && Boolean(item.label.handle.trim())) return false;
 			if (filter === 'review' && !['pending', 'needs_correction', 'held'].includes(item.decision))
 				return false;
 			if (filter === 'approved' && item.decision !== 'approved') return false;
@@ -223,6 +247,7 @@
 		const count = (matcher: (item: BrandingReviewItem) => boolean) => items.filter(matcher).length;
 		return {
 			all: realItems.length,
+			no_handle: count((item) => !item.isTest && !item.label.handle.trim()),
 			branded: count((item) => !item.isTest && Boolean(item.brandedPath)),
 			review: count(
 				(item) => !item.isTest && ['pending', 'needs_correction', 'held'].includes(item.decision)
@@ -602,27 +627,179 @@
 		signalBusy = true;
 		error = '';
 		try {
+			const payload: Record<string, string> = { url: signalUrlDraft.trim() };
+			if (exaKeyDraft.trim()) payload.exaApiKey = exaKeyDraft.trim();
 			const response = await fetch('/api/branding/signal-health', {
 				method: 'PUT',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ url: signalUrlDraft.trim() })
+				body: JSON.stringify(payload)
 			});
 			const data = (await response.json()) as SignalDeskHealth & {
 				ok?: boolean;
 				message?: string;
 			};
-			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Could not save SIGNAL URL');
+			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Could not save SIGNAL settings');
 			signalHealth = data;
 			signalUrlDraft = data.url;
+			exaKeyDraft = '';
 			showToast(
 				data.connected
-					? `Connected to SIGNAL Desk (${data.url}).`
+					? `Connected to SIGNAL Desk (${data.url})${data.exaConfigured ? ' · Exa search active' : ''}.`
 					: `Saved ${data.url} — SIGNAL Desk currently offline.`
 			);
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : String(cause);
 		} finally {
 			signalBusy = false;
+		}
+	}
+
+	async function loadCreatorDirectory(): Promise<void> {
+		creatorsBusy = true;
+		try {
+			const res = await fetch('/api/branding/creators');
+			const data = (await res.json()) as {
+				ok?: boolean;
+				creators?: CreatorDirEntry[];
+			};
+			if (!res.ok || !data.ok || !Array.isArray(data.creators)) return;
+			creatorsDirectory = data.creators;
+			const nextDrafts: Record<string, string> = { ...creatorDrafts };
+			for (const c of data.creators) {
+				if (nextDrafts[c.creatorKey] === undefined) {
+					nextDrafts[c.creatorKey] = c.primaryHandle;
+				}
+			}
+			creatorDrafts = nextDrafts;
+		} catch {
+			// Best-effort directory fetch
+		} finally {
+			creatorsBusy = false;
+		}
+	}
+
+	async function saveCreatorDirectoryRow(entry: CreatorDirEntry, rebrand = true): Promise<void> {
+		const rawHandle = (creatorDrafts[entry.creatorKey] ?? '').trim();
+		if (!rawHandle) {
+			error = `Enter a social handle or profile URL for ${entry.displayName}.`;
+			return;
+		}
+		creatorSavingKey = entry.creatorKey;
+		error = '';
+		try {
+			const res = await fetch('/api/branding/creators', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'save',
+					displayName: entry.displayName,
+					handle: rawHandle,
+					platform: entry.primaryPlatform || 'X',
+					cascade: true,
+					overwriteExisting: true,
+					rebrand
+				})
+			});
+			const data = (await res.json()) as {
+				ok?: boolean;
+				message?: string;
+				updatedCount?: number;
+				job?: RebrandJob | null;
+				creators?: CreatorDirEntry[];
+			};
+			if (!res.ok || !data.ok) throw new Error(data.message ?? 'Could not save creator handle');
+			if (Array.isArray(data.creators)) creatorsDirectory = data.creators;
+			if (data.job) {
+				job = data.job;
+				pollJob();
+			}
+			showToast(
+				`Saved handle for ${entry.displayName} · updated ${data.updatedCount ?? 0} video(s)${data.job ? ' & started re-render.' : '.'}`
+			);
+			await load();
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message : String(cause);
+		} finally {
+			creatorSavingKey = '';
+		}
+	}
+
+	async function syncAllCreatorAttributions(rebrand = true): Promise<void> {
+		creatorsBusy = true;
+		error = '';
+		try {
+			const res = await fetch('/api/branding/creators', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ action: 'sync_all', rebrand })
+			});
+			const data = (await res.json()) as {
+				ok?: boolean;
+				message?: string;
+				updatedVideosCount?: number;
+				job?: RebrandJob | null;
+				creators?: CreatorDirEntry[];
+			};
+			if (!res.ok || !data.ok) throw new Error(data.message ?? 'Attribution sync failed');
+			if (Array.isArray(data.creators)) {
+				creatorsDirectory = data.creators;
+				const nextDrafts: Record<string, string> = {};
+				for (const c of data.creators) nextDrafts[c.creatorKey] = c.primaryHandle;
+				creatorDrafts = nextDrafts;
+			}
+			if (data.job) {
+				job = data.job;
+				pollJob();
+			}
+			showToast(
+				`Synced creator handles · updated ${data.updatedVideosCount ?? 0} video(s)${data.job ? ' & started re-brand.' : '.'}`
+			);
+			await load();
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message : String(cause);
+		} finally {
+			creatorsBusy = false;
+		}
+	}
+
+	async function researchHandleForItem(item: BrandingReviewItem): Promise<void> {
+		const artist = item.label.artist.trim();
+		if (!artist) return;
+		handleResearchBusy = true;
+		handleCandidates = [];
+		handleCandidatesForArtist = artist;
+		error = '';
+		try {
+			const res = await fetch('/api/branding/creators', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: 'research',
+					artist,
+					featuredWork: item.label.title
+				})
+			});
+			const data = (await res.json()) as {
+				ok?: boolean;
+				message?: string;
+				candidates?: Array<{ handle: string; platform: string; sourceUrl?: string }>;
+				exaConfigured?: boolean;
+			};
+			if (!res.ok || !data.ok) throw new Error(data.message ?? 'Handle lookup failed');
+			handleCandidates = data.candidates ?? [];
+			if (handleCandidates.length > 0) {
+				showToast(`Found ${handleCandidates.length} handle candidate(s) for ${artist}.`);
+			} else {
+				showToast(
+					data.exaConfigured
+						? `No public handle found for ${artist}. Enter manually to save across all videos.`
+						: `No public handle found via DuckDuckGo for ${artist}. Add an Exa key in SIGNAL Desk or enter manually.`
+				);
+			}
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message : String(cause);
+		} finally {
+			handleResearchBusy = false;
 		}
 	}
 
@@ -991,11 +1168,32 @@
 			{/if}
 			<button
 				type="button"
+				class="status-pill {filterCounts.no_handle > 0 ? 'warn' : 'ok'}"
+				aria-expanded={creatorsDrawerOpen}
+				onclick={() => {
+					creatorsDrawerOpen = !creatorsDrawerOpen;
+					if (creatorsDrawerOpen) {
+						autopilotDrawerOpen = false;
+						signalDrawerOpen = false;
+						void loadCreatorDirectory();
+					}
+				}}
+				title="Manage creator social handles across all videos"
+			>
+				{filterCounts.no_handle > 0
+					? `Handles · ${filterCounts.no_handle} missing`
+					: 'Handles · Complete'}
+			</button>
+			<button
+				type="button"
 				class="status-pill {autopilotPillClass()}"
 				aria-expanded={autopilotDrawerOpen}
 				onclick={() => {
 					autopilotDrawerOpen = !autopilotDrawerOpen;
-					if (autopilotDrawerOpen) signalDrawerOpen = false;
+					if (autopilotDrawerOpen) {
+						signalDrawerOpen = false;
+						creatorsDrawerOpen = false;
+					}
 				}}
 				title="Showrunner upload polling and auto-branding settings"
 			>
@@ -1007,7 +1205,10 @@
 				aria-expanded={signalDrawerOpen}
 				onclick={() => {
 					signalDrawerOpen = !signalDrawerOpen;
-					if (signalDrawerOpen) autopilotDrawerOpen = false;
+					if (signalDrawerOpen) {
+						autopilotDrawerOpen = false;
+						creatorsDrawerOpen = false;
+					}
 				}}
 				title="SIGNAL Research Desk connection"
 			>
@@ -1157,6 +1358,65 @@
 		</div>
 	{/if}
 
+	{#if creatorsDrawerOpen}
+		<div class="inline-drawer creators-drawer" role="region" aria-label="Creator handle directory">
+			<div class="inline-drawer-controls">
+				<strong>Creator Attribution Directory ({creatorsDirectory.length} creators)</strong>
+				<button
+					type="button"
+					class="btn-mini"
+					disabled={creatorsBusy}
+					onclick={() => void syncAllCreatorAttributions(true)}
+				>
+					{creatorsBusy ? 'Syncing…' : 'Sync from SIGNAL & Descriptions + Re-brand'}
+				</button>
+				<button
+					type="button"
+					class="btn-mini"
+					disabled={creatorsBusy}
+					onclick={() => void loadCreatorDirectory()}
+				>
+					Refresh
+				</button>
+			</div>
+			<div class="creators-list">
+				{#each creatorsDirectory as entry (entry.creatorKey)}
+					<div class="creator-dir-row">
+						<div class="creator-dir-meta">
+							<strong>{entry.displayName}</strong>
+							<span>
+								{entry.videoCount} video{entry.videoCount === 1 ? '' : 's'}
+								{#if entry.missingHandleCount > 0}
+									· {entry.missingHandleCount} missing handle
+								{:else}
+									· attributed
+								{/if}
+							</span>
+						</div>
+						<input
+							type="text"
+							class="inline-url-input"
+							aria-label={`Handle for ${entry.displayName}`}
+							placeholder="X: @handle, YT: @handle, or profile URL"
+							value={creatorDrafts[entry.creatorKey] ?? entry.primaryHandle}
+							oninput={(e) => {
+								creatorDrafts = { ...creatorDrafts, [entry.creatorKey]: e.currentTarget.value };
+							}}
+						/>
+						<button
+							type="button"
+							class="btn-mini"
+							disabled={creatorSavingKey === entry.creatorKey}
+							onclick={() => void saveCreatorDirectoryRow(entry, true)}
+						>
+							{creatorSavingKey === entry.creatorKey ? 'Saving…' : 'Save & Re-brand'}
+						</button>
+					</div>
+				{/each}
+			</div>
+		</div>
+	{/if}
+
 	{#if signalDrawerOpen}
 		<div class="inline-drawer" role="region" aria-label="SIGNAL Research Desk connection">
 			<div class="inline-drawer-controls">
@@ -1167,16 +1427,26 @@
 						class="inline-url-input"
 						aria-label="SIGNAL Research Desk URL"
 						bind:value={signalUrlDraft}
-						placeholder="http://127.0.0.1:5175"
+						placeholder="embedded or http://127.0.0.1:5175"
+					/>
+				</label>
+				<label class="inline-field grow">
+					<span>Exa API Key {signalHealth?.exaConfigured ? '(configured)' : '(optional)'}</span>
+					<input
+						type="password"
+						class="inline-url-input"
+						aria-label="Exa API Key for SIGNAL handle search"
+						bind:value={exaKeyDraft}
+						placeholder={signalHealth?.exaConfigured ? '•••••••• (saved)' : 'Paste Exa key for high-yield handle search'}
 					/>
 				</label>
 				<button
 					type="button"
 					class="btn-mini"
-					disabled={signalBusy || !signalUrlDraft.trim()}
+					disabled={signalBusy || (!signalUrlDraft.trim() && !exaKeyDraft.trim())}
 					onclick={() => void saveSignalDesk()}
 				>
-					{signalBusy ? 'Testing…' : 'Save & Test'}
+					{signalBusy ? 'Saving…' : 'Save & Test'}
 				</button>
 				<button
 					type="button"
@@ -1485,6 +1755,9 @@
 								{#each selectedItem.contextFlags ?? [] as flag (flag)}
 									<span class="badge warn">{CONTEXT_FLAG_LABEL[flag] ?? flag}</span>
 								{/each}
+								{#if !selectedItem.label.handle.trim()}
+									<span class="badge warn">No handle</span>
+								{/if}
 							</div>
 							<span class="save-state">
 								{selectedDirty
@@ -1516,14 +1789,41 @@
 								/>
 							</label>
 							<label class="field">
-								<span>Social Handle</span>
+								<span class="field-head">
+									<span>Social Handle</span>
+									<button
+										type="button"
+										class="link-btn"
+										disabled={handleResearchBusy}
+										onclick={() => void researchHandleForItem(selectedItem)}
+									>
+										{handleResearchBusy ? 'Searching…' : 'Find handle'}
+									</button>
+								</span>
 								<input
 									aria-label={`${selectedItem.fileName} handle`}
 									value={selectedItem.label.handle}
-									placeholder="X: @handle or IG: @handle"
+									placeholder="X: @handle, YT: @handle, or IG: @handle"
 									oninput={(event) =>
 										updateField(selectedItem.sourceSha256, 'handle', event.currentTarget.value)}
 								/>
+								{#if handleCandidatesForArtist === selectedItem.label.artist.trim() && handleCandidates.length > 0}
+									<div class="candidate-row">
+										{#each handleCandidates as cand, cIdx (`${cIdx}:${cand.handle}`)}
+											<button
+												type="button"
+												class="candidate-chip"
+												title={cand.sourceUrl || cand.handle}
+												onclick={() => {
+													updateField(selectedItem.sourceSha256, 'handle', cand.handle);
+													updateField(selectedItem.sourceSha256, 'platform', cand.platform);
+												}}
+											>
+												{cand.handle}
+											</button>
+										{/each}
+									</div>
+								{/if}
 							</label>
 							<label class="field">
 								<span>Review Status</span>
@@ -1803,6 +2103,9 @@
 										<span class="mini-pill ok">Branded</span>
 									{:else}
 										<span class="mini-pill neutral">Raw</span>
+									{/if}
+									{#if !item.label.handle.trim()}
+										<span class="mini-pill warn">No handle</span>
 									{/if}
 									{#if item.analysis?.safetyStatus === 'clear'}
 										<span class="mini-pill ok">QC Clear</span>
@@ -2598,6 +2901,55 @@
 	}
 	.badge.muted {
 		color: var(--color-text-muted);
+	}
+	.field-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+	}
+	.candidate-row {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-1);
+		margin-top: var(--space-1);
+	}
+	.candidate-chip {
+		border: 1px solid var(--color-accent-interactive-border);
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
+		border-radius: var(--radius-pill);
+		font-size: var(--text-2xs);
+		font-weight: 600;
+		padding: 0.12rem 0.5rem;
+		cursor: pointer;
+	}
+	.creators-list {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		max-height: 240px;
+		overflow: auto;
+		margin-top: var(--space-2);
+	}
+	.creator-dir-row {
+		display: grid;
+		grid-template-columns: minmax(170px, 1fr) minmax(200px, 1.4fr) auto;
+		align-items: center;
+		gap: var(--space-2);
+		padding: var(--space-1) 0;
+		border-bottom: 1px solid var(--color-border-subtle);
+	}
+	.creator-dir-meta {
+		display: flex;
+		flex-direction: column;
+		gap: 1px;
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+	.creator-dir-meta strong {
+		font-size: var(--text-xs);
+		color: var(--color-text-primary);
 	}
 	@media (max-width: 1080px) {
 		.studio-grid {

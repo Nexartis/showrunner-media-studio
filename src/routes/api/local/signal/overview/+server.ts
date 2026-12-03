@@ -4,7 +4,11 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { listIssues, listSignalDocs, listTopics } from '@nexartis/signal-core';
-import { isEmbeddedSignalMode, resolveSignalDeskUrl } from '$lib/server/research-validation';
+import {
+	isEmbeddedSignalMode,
+	resolveExaApiKey,
+	resolveSignalDeskUrl
+} from '$lib/server/research-validation';
 import { getEmbeddedSignalRuntime } from '$lib/server/signal-runtime';
 import { isResponse, localApiError, requireLocalControlPlane } from '../../_control-plane';
 
@@ -29,9 +33,7 @@ export const GET: RequestHandler = async (event) => {
 				url: resolveSignalDeskUrl(),
 				dbPath: runtime.dbPath,
 				workspaceRoot: runtime.workspaceRoot,
-				exaConfigured: Boolean(
-					process.env.EXA_API_KEY?.trim() || process.env.SIGNAL_EXA_API_KEY?.trim()
-				),
+				exaConfigured: Boolean(resolveExaApiKey()),
 				counts: {
 					topics: topics.length,
 					verifiedDocs: docs.filter((d) => d.researchStatus === 'verified').length,

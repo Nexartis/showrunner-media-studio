@@ -101,15 +101,54 @@ function signalConfigPath(): string {
 	return join(dirname(resolveDesktopIntakeRoot()), 'signal-config.json');
 }
 
-export function readSavedSignalDeskUrl(): string | null {
+interface SavedSignalConfig {
+	url?: string;
+	exaApiKey?: string;
+}
+
+function readSavedSignalConfig(): SavedSignalConfig {
 	try {
 		const path = signalConfigPath();
-		if (!existsSync(path)) return null;
-		const parsed = JSON.parse(readFileSync(path, 'utf8')) as { url?: unknown };
-		return typeof parsed.url === 'string' && parsed.url.trim() ? parsed.url.trim() : null;
+		if (!existsSync(path)) return {};
+		const parsed = JSON.parse(readFileSync(path, 'utf8')) as SavedSignalConfig;
+		return parsed && typeof parsed === 'object' ? parsed : {};
 	} catch {
-		return null;
+		return {};
 	}
+}
+
+function writeSavedSignalConfig(next: SavedSignalConfig): void {
+	const path = signalConfigPath();
+	mkdirSync(dirname(path), { recursive: true });
+	const tmp = `${path}.${process.pid}.tmp`;
+	writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+	renameSync(tmp, path);
+}
+
+export function readSavedSignalDeskUrl(): string | null {
+	const url = readSavedSignalConfig().url;
+	return typeof url === 'string' && url.trim() ? url.trim() : null;
+}
+
+export function resolveExaApiKey(): string {
+	return (
+		process.env.EXA_API_KEY?.trim() ||
+		process.env.SIGNAL_EXA_API_KEY?.trim() ||
+		readSavedSignalConfig().exaApiKey?.trim() ||
+		''
+	);
+}
+
+export function saveExaApiKey(rawKey: string): boolean {
+	const current = readSavedSignalConfig();
+	const trimmed = rawKey.trim();
+	const next: SavedSignalConfig = {
+		...current,
+		...(trimmed ? { exaApiKey: trimmed } : {})
+	};
+	if (!trimmed) delete next.exaApiKey;
+	writeSavedSignalConfig(next);
+	return Boolean(trimmed);
 }
 
 export function saveSignalDeskUrl(rawUrl: string): string {
@@ -117,12 +156,9 @@ export function saveSignalDeskUrl(rawUrl: string): string {
 	if (!trimmed) {
 		throw new ResearchValidationError('signal_url_required', 'SIGNAL Research Desk URL is required.', 400);
 	}
+	const current = readSavedSignalConfig();
 	if (trimmed.toLowerCase() === 'embedded') {
-		const path = signalConfigPath();
-		mkdirSync(dirname(path), { recursive: true });
-		const tmp = `${path}.${process.pid}.tmp`;
-		writeFileSync(tmp, `${JSON.stringify({ url: 'embedded' }, null, 2)}\n`, { mode: 0o600 });
-		renameSync(tmp, path);
+		writeSavedSignalConfig({ ...current, url: 'embedded' });
 		cache.clear();
 		return 'embedded';
 	}
@@ -136,11 +172,7 @@ export function saveSignalDeskUrl(rawUrl: string): string {
 		throw new ResearchValidationError('signal_url_invalid', 'SIGNAL URL must use http:// or https://.', 400);
 	}
 	const normalized = `${parsed.protocol}//${parsed.host}${parsed.pathname}`.replace(/\/$/u, '');
-	const path = signalConfigPath();
-	mkdirSync(dirname(path), { recursive: true });
-	const tmp = `${path}.${process.pid}.tmp`;
-	writeFileSync(tmp, `${JSON.stringify({ url: normalized }, null, 2)}\n`, { mode: 0o600 });
-	renameSync(tmp, path);
+	writeSavedSignalConfig({ ...current, url: normalized });
 	cache.clear();
 	return normalized;
 }
@@ -170,12 +202,14 @@ export interface SignalDeskHealth {
 	checkedAt: string;
 	corpusReachable: boolean;
 	monsterReady: boolean;
+	exaConfigured: boolean;
 	error?: string;
 }
 
 export async function probeSignalHealth(): Promise<SignalDeskHealth> {
 	const url = resolveSignalDeskUrl();
 	const checkedAt = new Date().toISOString();
+	const exaConfigured = Boolean(resolveExaApiKey());
 
 	if (url.toLowerCase() === 'embedded') {
 		try {
@@ -188,7 +222,8 @@ export async function probeSignalHealth(): Promise<SignalDeskHealth> {
 				url: 'embedded',
 				checkedAt,
 				corpusReachable: true,
-				monsterReady: true
+				monsterReady: true,
+				exaConfigured
 			};
 		} catch (cause) {
 			return {
@@ -199,6 +234,7 @@ export async function probeSignalHealth(): Promise<SignalDeskHealth> {
 				checkedAt,
 				corpusReachable: false,
 				monsterReady: false,
+				exaConfigured,
 				error: cause instanceof Error ? cause.message : String(cause)
 			};
 		}
@@ -237,6 +273,7 @@ export async function probeSignalHealth(): Promise<SignalDeskHealth> {
 		checkedAt,
 		corpusReachable,
 		monsterReady,
+		exaConfigured,
 		...(error ? { error } : {})
 	};
 }
@@ -244,7 +281,7 @@ export async function probeSignalHealth(): Promise<SignalDeskHealth> {
 export function extractSocialHandleFromBody(
 	body: string
 ): { handle: string; platform: string } | null {
-	const explicit = body.match(/\b(X|IG|YT|TikTok):\s*(@[A-Za-z0-9_.-]{1,30})\b/u);
+	const explicit = body.match(/\b(X|IG|YT|TikTok|Suno|Udio):\s*(@[A-Za-z0-9_.-]{1,36})\b/u);
 	if (explicit) {
 		return { handle: `${explicit[1]}: ${explicit[2]}`, platform: explicit[1] };
 	}
@@ -553,6 +590,7 @@ export async function createResearchTopic(input: {
 		if (input.runImmediately !== false) {
 			const detail = await runTopicResearch(db, topic.id, {
 				workspaceRoot,
+				exaApiKey: resolveExaApiKey(),
 				actor: 'branding-review-operator'
 			});
 			docSlug = detail.sourceDocSlug;

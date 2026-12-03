@@ -31,20 +31,44 @@ export function countWords(text: string): number {
 	return cleaned.split(/\s+/).filter(Boolean).length;
 }
 
+const HANDLE_PRIORITY: Record<string, number> = {
+	X: 0,
+	YT: 1,
+	IG: 2,
+	TikTok: 3,
+	Suno: 4,
+	Udio: 5
+};
+
 export function extractSocialHandles(text: string): Array<{ handle: string; platform: string }> {
 	const found: Array<{ handle: string; platform: string }> = [];
 	const seen = new Set<string>();
 	const push = (platform: string, rawHandle: string) => {
-		const clean = rawHandle.replace(/^@+/, '').replace(/[.,;:!?)]+$/, '');
-		if (!clean || clean.length < 2 || clean.length > 32) return;
+		const clean = rawHandle.replace(/^@+/, '').replace(/[.,;:!?)'"\\]+$/, '');
+		if (!clean || clean.length < 2 || clean.length > 36) return;
 		const key = `${platform}:${clean.toLowerCase()}`;
 		if (seen.has(key)) return;
 		seen.add(key);
 		found.push({ handle: `${platform}: @${clean}`, platform });
 	};
 
-	for (const m of text.matchAll(/\b(X|IG|YT|TikTok):\s*@([A-Za-z0-9_.-]{2,32})\b/gu)) {
-		push(m[1], m[2]);
+	for (const m of text.matchAll(
+		/\b(X|Twitter|IG|Instagram|YT|YouTube|TikTok|Suno|Udio):\s*@([A-Za-z0-9_.-]{2,36})\b/giu
+	)) {
+		const rawPlat = m[1].toLowerCase();
+		const plat =
+			rawPlat === 'twitter' || rawPlat === 'x'
+				? 'X'
+				: rawPlat === 'instagram' || rawPlat === 'ig'
+					? 'IG'
+					: rawPlat === 'youtube' || rawPlat === 'yt'
+						? 'YT'
+						: rawPlat === 'tiktok'
+							? 'TikTok'
+							: rawPlat === 'suno'
+								? 'Suno'
+								: 'Udio';
+		push(plat, m[2]);
 	}
 	const skipX = new Set([
 		'home',
@@ -55,22 +79,29 @@ export function extractSocialHandles(text: string): Array<{ handle: string; plat
 		'share',
 		'hashtag',
 		'status',
-		'settings'
+		'settings',
+		'tos',
+		'privacy',
+		'login'
 	]);
 	for (const m of text.matchAll(
-		/https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)\/([A-Za-z0-9_]{2,30})(?:\/|$|\?|\s)/giu
+		/https?:\/\/(?:www\.|mobile\.)?(?:x\.com|twitter\.com)\/([A-Za-z0-9_]{2,30})(?:\/|$|\?|\s)/giu
 	)) {
 		if (!skipX.has(m[1].toLowerCase())) push('X', m[1]);
 	}
-	const skipIg = new Set(['p', 'reel', 'reels', 'explore', 'stories', 'accounts', 'tv']);
+	const skipIg = new Set(['p', 'reel', 'reels', 'explore', 'stories', 'accounts', 'tv', 'share']);
 	for (const m of text.matchAll(
 		/https?:\/\/(?:www\.)?instagram\.com\/([A-Za-z0-9_.]{2,30})(?:\/|$|\?|\s)/giu
 	)) {
 		if (!skipIg.has(m[1].toLowerCase())) push('IG', m[1]);
 	}
 	for (const m of text.matchAll(
-		/https?:\/\/(?:www\.)?youtube\.com\/@([A-Za-z0-9_.-]{2,32})(?:\/|$|\?|\s)/giu
+		/https?:\/\/(?:www\.|m\.)?youtube\.com\/@([A-Za-z0-9_.-]{2,36})(?:\/|$|\?|\s)/giu
 	)) {
+		push('YT', m[1]);
+	}
+	// YouTube embedded player JSON metadata (captured before <script> strip)
+	for (const m of text.matchAll(/"(?:canonicalBaseUrl|ownerProfileUrl)"\s*:\s*"(?:https?:\/\/(?:www\.)?youtube\.com)?\/@([A-Za-z0-9_.-]{2,36})"/giu)) {
 		push('YT', m[1]);
 	}
 	for (const m of text.matchAll(
@@ -78,7 +109,19 @@ export function extractSocialHandles(text: string): Array<{ handle: string; plat
 	)) {
 		push('TikTok', m[1]);
 	}
-	return found;
+	for (const m of text.matchAll(
+		/https?:\/\/(?:www\.)?(?:suno\.com|suno\.ai)\/@([A-Za-z0-9_.-]{2,36})(?:\/|$|\?|\s)/giu
+	)) {
+		push('Suno', m[1]);
+	}
+	for (const m of text.matchAll(
+		/https?:\/\/(?:www\.)?udio\.com\/creators\/([A-Za-z0-9_.-]{2,36})(?:\/|$|\?|\s)/giu
+	)) {
+		push('Udio', m[1]);
+	}
+	return found.sort(
+		(a, b) => (HANDLE_PRIORITY[a.platform] ?? 99) - (HANDLE_PRIORITY[b.platform] ?? 99)
+	);
 }
 
 function normalizedWords(value: string): string[] {

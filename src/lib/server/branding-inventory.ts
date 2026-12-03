@@ -14,6 +14,8 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { extractSocialHandles } from '@nexartis/signal-core';
+import { lookupCreatorAttribution } from './creator-attributions';
 
 export interface BrandingInventoryLabel {
 	title: string;
@@ -213,7 +215,9 @@ function inferLabel(fileName: string): BrandingInventoryLabel {
 
 interface SidecarMeta {
 	title?: string;
+	description?: string;
 	creatorName?: string;
+	creatorEmail?: string;
 	creatorDid?: string;
 	contentDid?: string;
 	showrunnerName?: string;
@@ -307,9 +311,16 @@ function labelFor(
 			artist: String(entry.creator ?? entry.artist ?? '').trim() || 'AIMVS Creator',
 			handle: (() => {
 				const raw = String(entry.handles ?? entry.handle ?? '').trim();
-				if (!raw) return '';
-				if (/^(X|IG|YT|TikTok):\s*@/.test(raw)) return raw;
-				return `X: ${raw.startsWith('@') ? raw : `@${raw}`}`;
+				if (raw) {
+					if (/^(X|IG|YT|TikTok|Suno|Udio):\s*@/.test(raw)) return raw;
+					return `X: ${raw.startsWith('@') ? raw : `@${raw}`}`;
+				}
+				const attr = lookupCreatorAttribution({
+					artist: String(entry.creator ?? entry.artist ?? ''),
+					creatorDid: sidecar?.creatorDid,
+					creatorEmail: sidecar?.creatorEmail
+				});
+				return attr?.primaryHandle ?? '';
 			})(),
 			platform: String(entry.platform ?? 'X').trim() || 'X',
 			template:
@@ -318,10 +329,21 @@ function labelFor(
 	}
 	if (sidecar && (sidecar.title || sidecar.creatorName)) {
 		const fallback = inferLabel(fileName);
-		const rawHandle = String(sidecar.handles ?? sidecar.handle ?? '').trim();
-		const platform = String(sidecar.platform ?? 'X').trim() || 'X';
+		const fromDesc = sidecar.description ? extractSocialHandles(sidecar.description) : [];
+		const fromRegistry = lookupCreatorAttribution({
+			artist: sidecar.creatorName ?? fallback.artist,
+			creatorDid: sidecar.creatorDid,
+			creatorEmail: sidecar.creatorEmail
+		});
+		const rawHandle = String(
+			sidecar.handles ?? sidecar.handle ?? fromDesc[0]?.handle ?? fromRegistry?.primaryHandle ?? ''
+		).trim();
+		const platform =
+			String(
+				sidecar.platform ?? fromDesc[0]?.platform ?? fromRegistry?.primaryPlatform ?? 'X'
+			).trim() || 'X';
 		const normalizedHandle = rawHandle
-			? /^(X|IG|YT|TikTok):\s*@/.test(rawHandle)
+			? /^(X|IG|YT|TikTok|Suno|Udio):\s*@/.test(rawHandle)
 				? rawHandle
 				: `${platform}: ${rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`}`
 			: '';
@@ -333,7 +355,16 @@ function labelFor(
 			template: 'collection-standard'
 		};
 	}
-	return inferLabel(fileName);
+	const inferred = inferLabel(fileName);
+	const fromRegistry = lookupCreatorAttribution({ artist: inferred.artist });
+	if (fromRegistry?.primaryHandle) {
+		return {
+			...inferred,
+			handle: fromRegistry.primaryHandle,
+			platform: fromRegistry.primaryPlatform || 'X'
+		};
+	}
+	return inferred;
 }
 
 interface ProbeResult {

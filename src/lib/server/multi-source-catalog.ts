@@ -281,6 +281,7 @@ export async function fetchOcmeSourceItems(
 				contentDid,
 				mediaDid: firstOcmeMediaDid(row, contentDid),
 				title: (row.title || 'Untitled').trim(),
+				description: typeof row.description === 'string' ? row.description : '',
 				creatorName: (row.creatorName || 'Unknown creator').trim(),
 				creatorEmail: (row.creatorEmail || '').trim(),
 				creatorDid: (row.creatorDid || '').trim(),

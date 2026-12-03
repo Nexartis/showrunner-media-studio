@@ -4,7 +4,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getTopicDetail, runTopicResearch, SignalCoreError } from '@nexartis/signal-core';
-import { clearResearchValidationCache } from '$lib/server/research-validation';
+import { clearResearchValidationCache, resolveExaApiKey } from '$lib/server/research-validation';
 import { getEmbeddedSignalRuntime } from '$lib/server/signal-runtime';
 import { isResponse, localApiError, requireLocalControlPlane } from '../../../_control-plane';
 
@@ -30,6 +30,7 @@ export const POST: RequestHandler = async (event) => {
 		const runtime = await getEmbeddedSignalRuntime();
 		const detail = await runTopicResearch(runtime.db, event.params.id, {
 			workspaceRoot: runtime.workspaceRoot,
+			exaApiKey: resolveExaApiKey(),
 			actor: 'studio-operator'
 		});
 		clearResearchValidationCache();

@@ -199,13 +199,27 @@ async function fetchPublicPageText(
 		if (!res.ok) return null;
 		const contentType = res.headers.get('content-type') || '';
 		if (!/text|json|xml|html/i.test(contentType)) return null;
-		const raw = (await res.text()).slice(0, 80_000);
+		const raw = (await res.text()).slice(0, 180_000);
 		const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
 		const title = titleMatch ? stripHtmlToText(titleMatch[1]).slice(0, 160) : domainOf(url);
+		// Preserve embedded social profile handles from YouTube/social script metadata BEFORE stripping <script>
+		const embeddedProfileLinks: string[] = [];
+		for (const m of raw.matchAll(
+			/"(?:canonicalBaseUrl|ownerProfileUrl)"\s*:\s*"(?:https?:\/\/(?:www\.)?youtube\.com)?\/@([A-Za-z0-9_.-]{2,36})"/giu
+		)) {
+			embeddedProfileLinks.push(`https://www.youtube.com/@${m[1]}`);
+		}
+		for (const m of raw.matchAll(
+			/https?:\/\/(?:www\.)?(?:x\.com|twitter\.com|instagram\.com|tiktok\.com\/@|suno\.com\/@|udio\.com\/creators)\/[A-Za-z0-9_.-]{2,36}/giu
+		)) {
+			embeddedProfileLinks.push(m[0]);
+		}
+		const uniqueLinks = [...new Set(embeddedProfileLinks)].slice(0, 8);
+		const prefix = uniqueLinks.length > 0 ? `Discovered profiles: ${uniqueLinks.join(' ')}\n\n` : '';
 		return {
 			status: res.status,
 			title,
-			text: stripHtmlToText(raw).slice(0, 4000)
+			text: `${prefix}${stripHtmlToText(raw)}`.slice(0, 4000)
 		};
 	} catch {
 		return null;
@@ -687,9 +701,13 @@ export async function runTopicResearch(
 				.bind(nowIso(), runId)
 				.run();
 
-			const query = topic.featuredWork
-				? `"${topic.subject}" "${topic.featuredWork}" music video`
-				: `"${topic.subject}" AI music creator`;
+			const queries = [
+				`"${topic.subject}" (site:x.com OR site:twitter.com)`,
+				topic.featuredWork
+					? `"${topic.subject}" "${topic.featuredWork}" (youtube OR suno OR music video)`
+					: `"${topic.subject}" AI music creator`,
+				`"${topic.subject}" (site:youtube.com OR site:instagram.com OR site:tiktok.com OR site:suno.com)`
+			];
 
 			const exaKey =
 				opts.exaApiKey?.trim() ||
@@ -698,28 +716,38 @@ export async function runTopicResearch(
 				'';
 
 			if (exaKey) {
-				const exaHits = await discoverViaExa(query, exaKey, fetchFn).catch(() => []);
-				discovered.push(...exaHits);
+				let exaTotal = 0;
+				for (const q of queries) {
+					const exaHits = await discoverViaExa(q, exaKey, fetchFn).catch(() => []);
+					discovered.push(...exaHits);
+					exaTotal += exaHits.length;
+					if (discovered.length >= 6) break;
+				}
 				await recordRunEvent(db, {
 					runId,
 					topicId,
 					eventType: 'discover.completed',
 					step: 'discover',
 					adapter: 'exa',
-					payload: { count: exaHits.length }
+					payload: { count: exaTotal, queries }
 				});
 			}
 
 			if (discovered.length < 3) {
-				const ddgHits = await discoverViaDuckDuckGo(query, fetchFn).catch(() => []);
-				discovered.push(...ddgHits);
+				let ddgTotal = 0;
+				for (const q of queries) {
+					const ddgHits = await discoverViaDuckDuckGo(q, fetchFn).catch(() => []);
+					discovered.push(...ddgHits);
+					ddgTotal += ddgHits.length;
+					if (discovered.length >= 5) break;
+				}
 				await recordRunEvent(db, {
 					runId,
 					topicId,
 					eventType: 'discover.completed',
 					step: 'discover',
 					adapter: 'ddg-html',
-					payload: { count: ddgHits.length }
+					payload: { count: ddgTotal, queries }
 				});
 			}
 		}

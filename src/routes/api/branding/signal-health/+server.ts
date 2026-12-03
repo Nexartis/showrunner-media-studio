@@ -6,6 +6,7 @@ import type { RequestHandler } from './$types';
 import {
 	probeSignalHealth,
 	ResearchValidationError,
+	saveExaApiKey,
 	saveSignalDeskUrl
 } from '$lib/server/research-validation';
 import { isResponse, localApiError, requireLocalControlPlane } from '../../local/_control-plane';
@@ -28,15 +29,19 @@ export const PUT: RequestHandler = async (event) => {
 	} catch {
 		return localApiError('invalid_json', 400, 'Request body must be valid JSON.');
 	}
-	const url = typeof body.url === 'string' ? body.url.trim() : '';
 	try {
-		saveSignalDeskUrl(url);
+		if (typeof body.url === 'string' && body.url.trim()) {
+			saveSignalDeskUrl(body.url.trim());
+		}
+		if (typeof body.exaApiKey === 'string') {
+			saveExaApiKey(body.exaApiKey);
+		}
 		const health = await probeSignalHealth();
 		return json({ ok: true, ...health }, { headers: NO_STORE });
 	} catch (error) {
 		if (error instanceof ResearchValidationError) {
 			return localApiError(error.code, error.status, error.message);
 		}
-		return localApiError('signal_config_failed', 400, 'Could not save SIGNAL Research Desk URL.');
+		return localApiError('signal_config_failed', 400, 'Could not save SIGNAL Research Desk settings.');
 	}
 };

@@ -65,6 +65,7 @@ export interface ShowrunnerContentItem {
 	contentDid: string;
 	mediaDid: string;
 	title: string;
+	description?: string;
 	creatorName: string;
 	creatorEmail: string;
 	creatorDid: string;
@@ -106,6 +107,7 @@ export interface ShowrunnerDownloadQueueItem {
 	contentDid: string;
 	mediaDid: string;
 	title: string;
+	description?: string;
 	creatorName: string;
 	kind: 'original' | 'branded' | 'preview' | 'metadata_bundle';
 	status: 'pending' | 'downloading' | 'completed' | 'failed';
@@ -120,6 +122,7 @@ export interface ShowrunnerUploadQueueItem {
 	id: string;
 	filePath: string;
 	title: string;
+	description?: string;
 	creatorName: string;
 	creatorEmail: string;
 	genre: string;

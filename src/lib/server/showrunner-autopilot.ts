@@ -9,7 +9,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { createOrFindTopic, runTopicResearch } from '@nexartis/signal-core';
+import { createOrFindTopic, extractSocialHandles, runTopicResearch } from '@nexartis/signal-core';
 import {
 	analyzeBrandingReviews,
 	listBrandingReviews,
@@ -19,6 +19,12 @@ import {
 	validateBrandingReviews
 } from './branding-service';
 import {
+	lookupCreatorAttribution,
+	rankSocialHandles,
+	syncAttributionsFromSignalDb,
+	upsertCreatorAttribution
+} from './creator-attributions';
+import {
 	readStoredDesktopSession,
 	resolveConfiguredSources,
 	resolveDesktopIntakeRoot
@@ -26,7 +32,8 @@ import {
 import {
 	clearResearchValidationCache,
 	extractSocialHandleFromBody,
-	isEmbeddedSignalMode
+	isEmbeddedSignalMode,
+	resolveExaApiKey
 } from './research-validation';
 import { getShowrunnerDownloadManager } from './showrunner-downloads';
 import { fetchUnifiedMultiSourceCatalog } from './multi-source-catalog';
@@ -361,14 +368,34 @@ export class ShowrunnerAutopilot {
 						);
 					}
 				}
+				// Harvest any creator social links present in live Showrunner/OCMECO submission descriptions
+				for (const item of live.items) {
+					if (!item.description?.trim()) continue;
+					const extracted = rankSocialHandles(extractSocialHandles(item.description));
+					if (extracted.length > 0) {
+						upsertCreatorAttribution({
+							displayName: item.creatorName,
+							creatorDid: item.creatorDid,
+							creatorEmail: item.creatorEmail,
+							handle: extracted[0].handle,
+							platform: extracted[0].platform,
+							allHandles: extracted,
+							verificationSource: 'submission',
+							overwriteCurator: false
+						});
+					}
+				}
+
 				if (this.config.autoDownload && unseen.length > 0) {
 					const enq = manager.enqueue(
 						unseen.map((item) => ({
 							contentDid: item.contentDid,
 							mediaDid: item.mediaDid,
 							title: item.title,
+							description: item.description,
 							creatorName: item.creatorName,
 							creatorEmail: item.creatorEmail,
+							creatorDid: item.creatorDid,
 							genre: item.genre,
 							sourceType: item.sourceType,
 							sourceBaseUrl: item.sourceBaseUrl,
@@ -432,8 +459,14 @@ export class ShowrunnerAutopilot {
 			}
 		}
 
-		// Step B: Embedded SIGNAL Research Monster auto-research for unverified creators
+		// Step B: Sync existing SIGNAL dossier handles into Creator Attribution Registry
+		// and run Research Monster for unresearched creators
 		if (this.config.autoResearch && isEmbeddedSignalMode()) {
+			try {
+				await syncAttributionsFromSignalDb();
+			} catch {
+				// Best-effort sync before running new topic research
+			}
 			const generic = new Set(['aimvs creator', 'aimvs', 'unknown', 'unknown artist', 'creator']);
 			const runtime = await getEmbeddedSignalRuntime();
 			const session = readStoredDesktopSession();
@@ -463,18 +496,26 @@ export class ShowrunnerAutopilot {
 				try {
 					const detail = await runTopicResearch(runtime.db, topic.id, {
 						workspaceRoot: runtime.workspaceRoot,
+						exaApiKey: resolveExaApiKey(),
 						actor: 'showrunner-autopilot'
 					});
 					researchedThisPass += 1;
 					this.stats.creatorsResearched += 1;
 
-					// Feed newly discovered handle back into the review item if handle is still blank
+					// Feed newly discovered handle into the Creator Attribution Registry & review item
 					const discoveredHandle = detail.extractedHandles[0];
-					if (discoveredHandle && !item.label.handle) {
-						try {
-							saveBrandingReview(
-								runtimeEnv,
-								{
+					if (discoveredHandle) {
+						upsertCreatorAttribution({
+							displayName: artist,
+							handle: discoveredHandle.handle,
+							platform: discoveredHandle.platform,
+							allHandles: detail.extractedHandles,
+							verificationSource: 'signal',
+							overwriteCurator: false
+						});
+						if (!item.label.handle) {
+							try {
+								saveBrandingReview(runtimeEnv, {
 									sourceSha256: item.sourceSha256,
 									sourcePath: item.filePath,
 									title: polishTitle(item.label.title, artist),
@@ -486,10 +527,10 @@ export class ShowrunnerAutopilot {
 									note: item.note,
 									reviewerName: item.reviewerName || 'Auto-Pilot',
 									expectedUpdatedAt: item.updatedAt
-								}
-							);
-						} catch {
-							// Skip if concurrently modified
+								});
+							} catch {
+								// Skip if concurrently modified
+							}
 						}
 					}
 				} catch {
@@ -539,13 +580,33 @@ export class ShowrunnerAutopilot {
 
 			const artist = item.label.artist.trim() || 'AIMVS Creator';
 			const title = polishTitle(item.label.title, artist);
+			const fromRegistry = lookupCreatorAttribution({ artist });
 			const known = KNOWN_HANDLES.get(artist.toLowerCase());
 			const fromResearch =
 				!item.label.handle && item.research?.excerpt
 					? extractSocialHandleFromBody(item.research.excerpt)
 					: null;
-			const handle = item.label.handle || known?.handle || fromResearch?.handle || '';
-			const platform = known?.platform || fromResearch?.platform || item.label.platform || 'X';
+			const handle =
+				item.label.handle ||
+				fromRegistry?.primaryHandle ||
+				known?.handle ||
+				fromResearch?.handle ||
+				'';
+			const platform =
+				fromRegistry?.primaryPlatform ||
+				known?.platform ||
+				fromResearch?.platform ||
+				item.label.platform ||
+				'X';
+
+			// Option A Attribution Gate: render preview lower-thirds immediately,
+			// but never auto-approve a clip that is missing a social handle.
+			const decision = handle ? 'approved' : 'needs_correction';
+			const note =
+				item.note ||
+				(handle
+					? 'Auto-branded by Showrunner Auto-Pilot — ready for curator review.'
+					: 'Auto-branded preview — missing creator social handle attribution.');
 
 			try {
 				saveBrandingReview(
@@ -558,8 +619,8 @@ export class ShowrunnerAutopilot {
 						handle,
 						platform,
 						template: this.config.defaultPreset,
-						decision: 'approved',
-						note: item.note || 'Auto-branded by Showrunner Auto-Pilot — ready for curator review.',
+						decision,
+						note,
 						reviewerName: item.reviewerName || 'Auto-Pilot',
 						expectedUpdatedAt: item.updatedAt
 					}
@@ -581,7 +642,9 @@ export class ShowrunnerAutopilot {
 		}
 
 		if (readyToBrandShas.length > 0) {
-			const job = startRebrandJob(runtimeEnv, readyToBrandShas);
+			const job = startRebrandJob(runtimeEnv, readyToBrandShas, {
+				includeNeedsCorrection: true
+			});
 			this.stats.videosBranded += readyToBrandShas.length;
 			this.record(
 				'brand',

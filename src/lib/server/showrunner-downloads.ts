@@ -20,6 +20,7 @@ import {
 	writeFileSync
 } from 'node:fs';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { extractSocialHandles } from '@nexartis/signal-core';
 import {
 	absorbDesktopSetCookieRotation,
 	buildDesktopAuthHeaders,
@@ -47,6 +48,8 @@ export interface ShowrunnerDownloadJob {
 	title: string;
 	creatorName: string;
 	creatorEmail: string;
+	creatorDid?: string;
+	description?: string;
 	genre: string;
 	showrunnerBaseUrl: string;
 	showrunnerName: string;
@@ -95,6 +98,8 @@ export interface EnqueueDownloadInput {
 	title: string;
 	creatorName?: string;
 	creatorEmail?: string;
+	creatorDid?: string;
+	description?: string;
 	genre?: string;
 	sourceType?: ContentSourceType;
 	sourceBaseUrl?: string;
@@ -434,6 +439,8 @@ export class ShowrunnerDownloadManager {
 				title: item.title?.trim() || contentDid,
 				creatorName: item.creatorName?.trim() || 'Unknown creator',
 				creatorEmail: item.creatorEmail?.trim() || '',
+				creatorDid: item.creatorDid?.trim() || '',
+				description: item.description?.trim().slice(0, 4000) || '',
 				genre: item.genre?.trim() || '',
 				showrunnerBaseUrl: itemBaseUrl,
 				showrunnerName: itemSourceName,
@@ -900,6 +907,7 @@ export class ShowrunnerDownloadManager {
 	private writeMetaSidecar(finalPath: string, job: ShowrunnerDownloadJob): void {
 		try {
 			const metaPath = `${finalPath}.meta.json`;
+			const extracted = job.description ? extractSocialHandles(job.description) : [];
 			writeFileSync(
 				metaPath,
 				`${JSON.stringify(
@@ -910,6 +918,10 @@ export class ShowrunnerDownloadManager {
 						title: job.title,
 						creatorName: job.creatorName,
 						creatorEmail: job.creatorEmail,
+						creatorDid: job.creatorDid || '',
+						description: job.description || '',
+						handle: extracted[0]?.handle || '',
+						platform: extracted[0]?.platform || 'X',
 						genre: job.genre,
 						showrunnerBaseUrl: job.showrunnerBaseUrl,
 						showrunnerName: job.showrunnerName,

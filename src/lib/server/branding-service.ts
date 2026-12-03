@@ -38,6 +38,7 @@ import {
 } from './research-validation';
 import { readOrAnalyzeClip } from './analysis/pipeline';
 import { createSafetyClassifierFromEnv } from './analysis/safety';
+import { upsertCreatorAttribution } from './creator-attributions';
 
 export interface BrandingReviewItem extends BrandingInventoryItem {
 	saved: boolean;
@@ -417,7 +418,21 @@ export function saveBrandingReview(
 	// Ensure the singleton (and its schema) exists before opening the CAS
 	// connection; the CAS itself owns the revision check and the write.
 	brandingStore();
-	return compareAndSetBrandingReview(input);
+	const saved = compareAndSetBrandingReview(input);
+	if (saved.handle.trim()) {
+		try {
+			upsertCreatorAttribution({
+				displayName: saved.artist,
+				handle: saved.handle,
+				platform: saved.platform,
+				verificationSource: saved.reviewerName === 'Auto-Pilot' ? 'signal' : 'curator',
+				overwriteCurator: saved.reviewerName !== 'Auto-Pilot'
+			});
+		} catch {
+			// Registry sync is best-effort and never blocks a saved label review.
+		}
+	}
+	return saved;
 }
 
 export async function validateBrandingReviews(
@@ -689,7 +704,8 @@ function persistJobOutcome(
 
 export function startRebrandJob(
 	runtime: Record<string, unknown> = {},
-	sourceShas?: string[]
+	sourceShas?: string[],
+	options: { includeNeedsCorrection?: boolean } = {}
 ): RebrandJob {
 	const mediaRoots = resolveMediaRoots(runtime);
 	const root = incomingRoot(mediaRoots);
@@ -699,7 +715,11 @@ export function startRebrandJob(
 				.map((sha) => store.get(sha))
 				.filter((row): row is BrandingReviewRecord => Boolean(row))
 		: store.list();
-	const approved = selected.filter((row) => row.decision === 'approved');
+	const approved = selected.filter(
+		(row) =>
+			row.decision === 'approved' ||
+			(options.includeNeedsCorrection === true && row.decision === 'needs_correction')
+	);
 	if (!approved.length) {
 		throw new BrandingReviewError(
 			'no_approved_branding',
@@ -760,11 +780,11 @@ export function startRebrandJob(
 					422
 				);
 			}
-			const handleMatch = row.handle.match(/^(X|IG|YT|TikTok):\s*(.+)$/u);
+			const handleMatch = row.handle.match(/^(X|IG|YT|TikTok|Suno|Udio):\s*(.+)$/u);
 			const resolvedPlatform = handleMatch ? handleMatch[1] : row.platform || 'X';
 			const resolvedHandle = handleMatch
 				? handleMatch[2].trim()
-				: row.handle.replace(/^(X|IG|YT|TikTok):\s*/u, '').trim();
+				: row.handle.replace(/^(X|IG|YT|TikTok|Suno|Udio):\s*/u, '').trim();
 			return {
 				source: canonicalSource,
 				title: row.title,
