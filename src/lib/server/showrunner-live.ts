@@ -291,6 +291,9 @@ export function mapLiveCommand(
 		});
 }
 
+const SHOWRUNNER_LIVE_MAX_BODY_BYTES = 8 * 1024 * 1024;
+const SHOWRUNNER_LIVE_TIMEOUT_MS = 15_000;
+
 export async function fetchLiveShowrunnerCommand(
 	options: LiveCommandOptions = {}
 ): Promise<LiveCommandResult> {
@@ -350,13 +353,13 @@ export async function fetchLiveShowrunnerCommand(
 				headers: requestHeaders,
 				redirect: 'error',
 				cache: 'no-store',
-				signal: AbortSignal.timeout(8000)
+				signal: AbortSignal.timeout(SHOWRUNNER_LIVE_TIMEOUT_MS)
 			}),
 			fetchFn(`${base.baseUrl}/api/showrunner/assignments?limit=200`, {
 				headers: requestHeaders,
 				redirect: 'error',
 				cache: 'no-store',
-				signal: AbortSignal.timeout(8000)
+				signal: AbortSignal.timeout(SHOWRUNNER_LIVE_TIMEOUT_MS)
 			})
 		]);
 
@@ -414,13 +417,13 @@ export async function fetchLiveShowrunnerCommand(
 		}
 		const contentBody = (await readBoundedJsonResponse(
 			contentResponse,
-			256 * 1024
+			SHOWRUNNER_LIVE_MAX_BODY_BYTES
 		)) as {
 			success?: boolean;
 			data?: LiveContent[];
 		};
 		const assignmentBody = assignmentResponse.ok
-			? ((await readBoundedJsonResponse(assignmentResponse, 256 * 1024)) as {
+			? ((await readBoundedJsonResponse(assignmentResponse, SHOWRUNNER_LIVE_MAX_BODY_BYTES)) as {
 					success?: boolean;
 					data?: LiveAssignment[];
 				})
