@@ -11,7 +11,7 @@ import {
   probePortInUse,
   releaseDesktopInstanceLock,
 } from "../src/server.ts";
-import { BUNDLED_STUDIO_PORT, planBundledRuntime } from "../src/runtime.ts";
+import { BUNDLED_STUDIO_PORT, planBundledRuntime, resolveDesktopDataDir } from "../src/runtime.ts";
 
 /**
  * Every handler call must carry a Host header, exactly as a real HTTP/1.x
@@ -710,5 +710,31 @@ Deno.test("desktop proxy retains uncompressed media range bytes and response met
   } finally {
     await proxy.shutdown();
     await upstream.shutdown();
+  }
+});
+
+Deno.test("planBundledRuntime resolves Linux / Omarchy portable bundle layout and XDG data dir", async () => {
+  const temp = await Deno.makeTempDir({ prefix: "desktop-linux-bundle-" });
+  try {
+    const execPath = join(temp, "bin", "Showrunner-MediaStudio");
+    const runtimeRoot = join(temp, "StudioRuntime");
+    await Deno.mkdir(join(temp, "bin"), { recursive: true });
+    await Deno.mkdir(join(runtimeRoot, "build"), { recursive: true });
+    await Deno.writeTextFile(execPath, "");
+    await Deno.writeTextFile(join(runtimeRoot, "node"), "");
+    await Deno.writeTextFile(join(runtimeRoot, "build", "index.js"), "");
+
+    const plan = planBundledRuntime(execPath, "linux");
+    assert(plan !== null);
+    assertEquals(plan!.runtimeRoot, runtimeRoot);
+    assertEquals(plan!.port, BUNDLED_STUDIO_PORT);
+    assert(plan!.dataDir.includes("showrunner-mediastudio"));
+
+    const xdgDir = resolveDesktopDataDir("linux", {
+      get: (k: string) => (k === "XDG_DATA_HOME" ? "/tmp/xdg-test" : "/tmp/home"),
+    });
+    assertEquals(xdgDir, "/tmp/xdg-test/showrunner-mediastudio/data");
+  } finally {
+    await Deno.remove(temp, { recursive: true });
   }
 });

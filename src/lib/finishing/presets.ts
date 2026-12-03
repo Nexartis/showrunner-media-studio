@@ -6,7 +6,13 @@ import {
 	type TextOverlay
 } from './contracts.ts';
 
-export type ShowFinishingPresetId = 'bumper' | 'music-video' | 'short-episodic' | 'film' | 'world-premiere';
+export type ShowFinishingPresetId =
+	| 'bumper'
+	| 'music-video'
+	| 'collection-standard'
+	| 'short-episodic'
+	| 'film'
+	| 'world-premiere';
 
 export interface ShowFinishingPreset {
 	id: ShowFinishingPresetId;
@@ -22,8 +28,13 @@ export const SHOW_FINISHING_PRESETS: readonly ShowFinishingPreset[] = [
 	},
 	{
 		id: 'music-video',
-		name: 'AIMVS music video',
+		name: 'Showrunner music video',
 		description: 'Opening credit plus a final-seven-seconds attribution reprise.'
+	},
+	{
+		id: 'collection-standard',
+		name: 'Collection standard (clean lower-left)',
+		description: 'Poppins clean white 3-line lower-left attribution (0–5s + final 5s, no black box) with top-right channel mark.'
 	},
 	{
 		id: 'world-premiere',
@@ -44,6 +55,7 @@ export const SHOW_FINISHING_PRESETS: readonly ShowFinishingPreset[] = [
 
 function labelFor(id: ShowFinishingPresetId): string {
 	if (id === 'world-premiere') return 'World premiere';
+	if (id === 'collection-standard') return 'Collection standard';
 	if (id === 'music-video') return 'Music video';
 	if (id === 'short-episodic') return 'Short / episodic';
 	if (id === 'film') return 'Film';
@@ -152,6 +164,34 @@ export function createShowFinishingProfile(input: {
 				endBeforeEndSeconds: 0,
 				fadeInSeconds: 0.5,
 				fadeOutSeconds: 0.5
+			})
+		);
+	} else if (input.presetId === 'collection-standard') {
+		const introEnd = Math.min(5, input.durationSeconds);
+		const makeCollectionCredit = (
+			id: string,
+			timing: TextOverlay['timing']
+		): TextOverlay => ({
+			...attributionOverlay(id, 'stacked', timing, 'bottom-left'),
+			stylePreset: 'clean',
+			fontFamily: 'poppins',
+			fontWeight: 400,
+			fontSizePixels: 53,
+			margin: 0.013
+		});
+		overlays.push(
+			makeCollectionCredit('showrunner-opening-credit', {
+				startSeconds: 0,
+				endSeconds: introEnd,
+				fadeInSeconds: 0,
+				fadeOutSeconds: Math.min(0.4, introEnd / 2)
+			}),
+			makeCollectionCredit('showrunner-closing-credit', {
+				startSeconds: 0,
+				startFromEndSeconds: Math.min(5, input.durationSeconds),
+				endBeforeEndSeconds: 0,
+				fadeInSeconds: 0.4,
+				fadeOutSeconds: 0
 			})
 		);
 	} else if (input.presetId === 'music-video') {

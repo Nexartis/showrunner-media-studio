@@ -84,9 +84,9 @@ writeFileSync(
 	join(OUT, 'build', 'index.js'),
 	"// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary\nprocess.env.BODY_SIZE_LIMIT ??= '2M';\nawait import('./server.js');\n"
 );
-for (const fonts of ['static/fonts']) {
-	const src = join(REPO, fonts);
-	if (existsSync(src)) cpSync(src, join(OUT, fonts), { recursive: true });
+for (const staticDir of ['static/fonts', 'static/assets']) {
+	const src = join(REPO, staticDir);
+	if (existsSync(src)) cpSync(src, join(OUT, staticDir), { recursive: true });
 }
 
 // Bundle self-contained show-compiler render/master workers so the desktop app
@@ -97,24 +97,26 @@ const WORKER_ENTRIES = [
 	['scripts/dj-sets-render-state.mts', 'show-compiler-render.mjs'],
 	['scripts/dj-sets-master.mts', 'show-compiler-master.mjs']
 ];
+const ESBUILD_CANDIDATES = [
+	join(REPO, 'node_modules', '.bin', 'esbuild'),
+	join(REPO, 'node_modules', '.pnpm', 'node_modules', '.bin', 'esbuild')
+];
+const esbuildBin = ESBUILD_CANDIDATES.find((candidate) => existsSync(candidate));
 for (const [entryRel, outName] of WORKER_ENTRIES) {
 	const outFile = join(WORKERS, outName);
-	const bundled = spawnSync(
-		'pnpm',
-		[
-			'exec',
-			'esbuild',
-			join(REPO, entryRel),
-			'--bundle',
-			'--platform=node',
-			'--format=esm',
-			'--target=node22',
-			'--external:sharp',
-			'--external:better-sqlite3',
-			`--outfile=${outFile}`
-		],
-		{ cwd: REPO, stdio: 'inherit' }
-	);
+	const esbuildArgs = [
+		join(REPO, entryRel),
+		'--bundle',
+		'--platform=node',
+		'--format=esm',
+		'--target=node22',
+		'--external:sharp',
+		'--external:better-sqlite3',
+		`--outfile=${outFile}`
+	];
+	const bundled = esbuildBin
+		? spawnSync(esbuildBin, esbuildArgs, { cwd: REPO, stdio: 'inherit' })
+		: spawnSync('pnpm', ['exec', 'esbuild', ...esbuildArgs], { cwd: REPO, stdio: 'inherit' });
 	if (bundled.status !== 0 || !existsSync(outFile)) {
 		fail(
 			'desktop_runtime_worker_bundle_failed',

@@ -1,17 +1,21 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
+	import { SvelteMap } from 'svelte/reactivity';
 	import { goto, pushState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import {
 		type ShowrunnerContentItem,
 		type ShowrunnerTeamMember,
-		type ShowrunnerDownloadQueueItem,
 		computeCompilationSplitSheet,
 		SplitSheetIdentityError
 	} from '$lib/showrunner/contracts';
-	import ShowrunnerPreviewNote from './showrunner-workspace/showrunner-preview-note.svelte';
+	import type {
+		DownloadQueueSummary,
+		ShowrunnerDownloadJob
+	} from '$lib/server/showrunner-downloads';
+	import type { DesktopShowrunnerConnection } from './auth/DesktopShowrunnerConnectModal.svelte';
 	import ShowrunnerToast from './showrunner-workspace/showrunner-toast.svelte';
 	import ShowrunnerStationHeader from './showrunner-workspace/showrunner-station-header.svelte';
 	import ShowrunnerKpiStrip from './showrunner-workspace/showrunner-kpi-strip.svelte';
@@ -25,28 +29,54 @@
 	import ShowrunnerPreviewModal from './showrunner-workspace/showrunner-preview-modal.svelte';
 	import ShowrunnerSplitsModal from './showrunner-workspace/showrunner-splits-modal.svelte';
 
-	const SHOWRUNNER_TABS = ['submissions', 'branded', 'downloads', 'ingest', 'team', 'splitsheets'] as const;
+	const SHOWRUNNER_TABS = [
+		'submissions',
+		'branded',
+		'downloads',
+		'ingest',
+		'team',
+		'splitsheets'
+	] as const;
 	type ShowrunnerTab = (typeof SHOWRUNNER_TABS)[number];
 	function isShowrunnerTab(value: string | null): value is ShowrunnerTab {
 		return value !== null && (SHOWRUNNER_TABS as readonly string[]).includes(value);
 	}
+
+	const EMPTY_SUMMARY: DownloadQueueSummary = {
+		total: 0,
+		activeCount: 0,
+		queuedCount: 0,
+		completedCount: 0,
+		failedCount: 0,
+		cancelledCount: 0,
+		bytesDownloaded: 0,
+		totalBytes: 0,
+		overallPercent: null,
+		aggregateSpeedBytesPerSec: 0,
+		etaSeconds: null
+	};
 
 	interface Props {
 		initialTab?: ShowrunnerTab;
 		onNavigateStation?: (station: string) => void;
 		embedded?: boolean;
 		hideTabs?: boolean;
+		desktopConnection?: DesktopShowrunnerConnection | null;
+		onOpenConnect?: () => void;
+		onDownloadSummaryChange?: (summary: DownloadQueueSummary) => void;
 	}
 
 	let {
 		initialTab = 'submissions',
 		onNavigateStation,
 		embedded = false,
-		hideTabs = false
+		hideTabs = false,
+		desktopConnection = null,
+		onOpenConnect,
+		onDownloadSummaryChange
 	}: Props = $props();
 
-	// Toast notification state
-	let toastMessage = $state<string>('');
+	let toastMessage = $state('');
 	let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
 	function showToast(msg: string): void {
@@ -54,43 +84,103 @@
 		if (toastTimer) clearTimeout(toastTimer);
 		toastTimer = setTimeout(() => {
 			toastMessage = '';
-		}, 3000);
+		}, 3500);
 	}
 
-	// State — the tab is a URL param so back/forward and deep links work.
 	function readTabFromUrl(): ShowrunnerTab {
-		if (typeof window === 'undefined') return initialTab;
+		if (hideTabs || typeof window === 'undefined') return initialTab;
 		const raw = new URLSearchParams(window.location.search).get('tab');
 		return isShowrunnerTab(raw) ? raw : initialTab;
 	}
 
 	let activeTab = $state<ShowrunnerTab>('submissions');
 
+	$effect(() => {
+		if (hideTabs) {
+			activeTab = initialTab;
+		}
+	});
+
 	function syncTabFromUrl(): void {
 		activeTab = readTabFromUrl();
 	}
 
-	/**
-	 * Tab selection writes one SPA history entry. `?station=intake&tab=downloads`
-	 * and the Downloads station both resolve to the same view.
-	 */
 	function selectTab(tab: ShowrunnerTab): void {
 		if (!isShowrunnerTab(tab) || tab === activeTab) return;
 		activeTab = tab;
-		if (typeof window === 'undefined') return;
+		if (hideTabs || typeof window === 'undefined') return;
 		const url = new URL(window.location.href);
 		if (tab === 'submissions') url.searchParams.delete('tab');
 		else url.searchParams.set('tab', tab);
 		pushState(resolve(`/${url.search}` as '/'), { tab });
 	}
-	// Honest empty state until live Showrunner data loads — never seed fake fixture media.
+
 	let contentItems = $state<ShowrunnerContentItem[]>([]);
 	let teamMembers = $state<ShowrunnerTeamMember[]>([]);
-	let downloadQueue = $state<ShowrunnerDownloadQueueItem[]>([]);
 	let commandSource = $state<'connecting' | 'live' | 'preview'>('connecting');
 	let commandNotice = $state('');
 
+	// Real server-backed download queue state
+	let downloadJobs = $state<ShowrunnerDownloadJob[]>([]);
+	let downloadSummary = $state<DownloadQueueSummary>({ ...EMPTY_SUMMARY });
+	let intakeDir = $state('');
+	let downloadBusy = $state(false);
+	let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+	const isConnected = $derived(
+		Boolean(desktopConnection?.connected) || commandSource === 'live'
+	);
+	const showrunnerDisplayName = $derived(
+		desktopConnection?.showrunnerName ?? desktopConnection?.showrunnerBaseUrl ?? null
+	);
+
+	const downloadJobsByDid = $derived.by(() => {
+		const map = new SvelteMap<string, ShowrunnerDownloadJob>();
+		for (const job of downloadJobs) {
+			if (!map.has(job.contentDid)) {
+				map.set(job.contentDid, job);
+			}
+		}
+		return map;
+	});
+
+	function scheduleDownloadPoll(): void {
+		const active = downloadSummary.activeCount > 0 || downloadSummary.queuedCount > 0;
+		if (active && !pollTimer) {
+			pollTimer = setInterval(() => {
+				void loadDownloads();
+			}, 1200);
+		} else if (!active && pollTimer) {
+			clearInterval(pollTimer);
+			pollTimer = null;
+		}
+	}
+
+	async function loadDownloads(): Promise<void> {
+		try {
+			const res = await fetch('/api/local/showrunner/downloads', {
+				headers: { accept: 'application/json' }
+			});
+			if (!res.ok) return;
+			const body = (await res.json()) as {
+				ok?: boolean;
+				intakeDir?: string;
+				summary?: DownloadQueueSummary;
+				jobs?: ShowrunnerDownloadJob[];
+			};
+			if (!body.ok) return;
+			intakeDir = body.intakeDir ?? '';
+			downloadJobs = Array.isArray(body.jobs) ? body.jobs : [];
+			downloadSummary = body.summary ?? { ...EMPTY_SUMMARY };
+			onDownloadSummaryChange?.(downloadSummary);
+			scheduleDownloadPoll();
+		} catch {
+			// Local download API unreachable; keep last known state.
+		}
+	}
+
 	async function loadLiveCommand(): Promise<void> {
+		commandSource = 'connecting';
 		try {
 			const response = await fetch('/api/showrunner/command', {
 				headers: { accept: 'application/json' }
@@ -111,19 +201,98 @@
 				commandNotice = '';
 				return;
 			}
+			contentItems = [];
 			commandSource = 'preview';
 			commandNotice =
-				data.message ??
-				'Connect a Showrunner session to load live submissions; preview data is shown.';
+				data.message ?? 'Connect to your Showrunner to load live submissions and download videos.';
 		} catch {
+			contentItems = [];
 			commandSource = 'preview';
-			commandNotice = 'Showrunner API unavailable; preview data is shown.';
+			commandNotice = 'Showrunner connection is not active yet.';
 		}
 	}
 
-	onMount(() => {
-		void loadLiveCommand();
+	let lastConnectionKey = '';
+	$effect(() => {
+		const key = `${desktopConnection?.connected ? '1' : '0'}:${desktopConnection?.showrunnerBaseUrl ?? ''}:${desktopConnection?.updatedAt ?? ''}`;
+		if (key !== lastConnectionKey) {
+			lastConnectionKey = key;
+			void loadLiveCommand();
+			void loadDownloads();
+		}
 	});
+
+	async function postDownloadAction(payload: Record<string, unknown>): Promise<{
+		ok: boolean;
+		added?: number;
+		skipped?: number;
+		message?: string;
+	}> {
+		downloadBusy = true;
+		try {
+			const res = await fetch('/api/local/showrunner/downloads', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', accept: 'application/json' },
+				body: JSON.stringify(payload)
+			});
+			const body = (await res.json()) as {
+				ok?: boolean;
+				added?: number;
+				skipped?: number;
+				intakeDir?: string;
+				summary?: DownloadQueueSummary;
+				jobs?: ShowrunnerDownloadJob[];
+				message?: string;
+				error?: string;
+			};
+			if (!res.ok || !body.ok) {
+				showToast(body.message ?? body.error ?? 'Download request failed.');
+				return { ok: false, message: body.message ?? body.error };
+			}
+			if (typeof body.intakeDir === 'string') intakeDir = body.intakeDir;
+			if (Array.isArray(body.jobs)) downloadJobs = body.jobs;
+			if (body.summary) {
+				downloadSummary = body.summary;
+				onDownloadSummaryChange?.(downloadSummary);
+			}
+			scheduleDownloadPoll();
+			return { ok: true, added: body.added, skipped: body.skipped };
+		} catch {
+			showToast('Could not reach local download manager.');
+			return { ok: false };
+		} finally {
+			downloadBusy = false;
+		}
+	}
+
+	async function enqueueItems(items: ShowrunnerContentItem[]): Promise<void> {
+		if (items.length === 0) {
+			showToast('No submissions available to download.');
+			return;
+		}
+		const result = await postDownloadAction({
+			action: 'enqueue',
+			items: items.map((item) => ({
+				contentDid: item.contentDid,
+				mediaDid: item.mediaDid,
+				title: item.title,
+				creatorName: item.creatorName,
+				creatorEmail: item.creatorEmail,
+				genre: item.genre,
+				kind: 'original'
+			}))
+		});
+		if (result.ok) {
+			const added = result.added ?? 0;
+			const skipped = result.skipped ?? 0;
+			showToast(
+				added > 0
+					? `Started downloading ${added} ${added === 1 ? 'video' : 'videos'}${skipped > 0 ? ` (${skipped} already queued or verified)` : ''}.`
+					: 'All selected videos are already queued or verified on disk.'
+			);
+			if (!hideTabs) selectTab('downloads');
+		}
+	}
 
 	// Filters
 	let searchQuery = $state('');
@@ -215,7 +384,6 @@
 		)
 	);
 
-	// Filtered Content List
 	const filteredContent = $derived(
 		contentItems.filter((item) => {
 			if (statusFilter !== 'all' && item.status !== statusFilter) return false;
@@ -233,23 +401,11 @@
 		})
 	);
 
-	// Derived metrics
 	const approvedCount = $derived(contentItems.filter((c) => c.status === 'approved').length);
 	const pendingCount = $derived(contentItems.filter((c) => c.status === 'pending_review').length);
 	const activeDownloadsCount = $derived(
-		downloadQueue.filter((d) => d.status === 'downloading' || d.status === 'pending').length
+		downloadSummary.activeCount + downloadSummary.queuedCount
 	);
-
-	// Packaging is a real native render operation, never a progress animation.
-	// Hand the operator to the existing compilation workstation, whose render
-	// action calls /api/compilation/render and returns artifact digest evidence.
-	function openCompilationWorkstation() {
-		if (onNavigateStation) {
-			onNavigateStation('compilation');
-			return;
-		}
-		void goto(resolve('/?station=compilation'));
-	}
 
 	function openLabelReview() {
 		if (onNavigateStation) {
@@ -257,63 +413,6 @@
 			return;
 		}
 		void goto(resolve('/?station=branding'));
-	}
-
-	function autoDistributeWorkload() {
-		const unassigned = contentItems.filter((c) => !c.assignedTo);
-		const activeMembers = teamMembers.filter((m) => m.status === 'active');
-		if (activeMembers.length === 0) return;
-
-		for (const item of unassigned) {
-			activeMembers.sort((a, b) => a.assignedCount - b.assignedCount);
-			const chosen = activeMembers[0];
-			item.assignedTo = chosen.id;
-			chosen.assignedCount += 1;
-		}
-		showToast('Preview distribution (not saved) — assignments stay in this view only.');
-	}
-
-	function queueDownloadAllApproved() {
-		const approved = contentItems.filter((c) => c.status === 'approved');
-		let added = 0;
-		for (const item of approved) {
-			if (!downloadQueue.some((d) => d.contentDid === item.contentDid)) {
-				downloadQueue.unshift({
-					id: `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-					contentDid: item.contentDid,
-					mediaDid: item.mediaDid,
-					title: item.title,
-					creatorName: item.creatorName,
-					kind: 'original',
-					status: 'pending',
-					progressPercent: 0
-				});
-				added += 1;
-			}
-		}
-		selectTab('downloads');
-		showToast(
-			added > 0
-				? `Queued ${added} approved ${added === 1 ? 'record' : 'records'} for preview. Nothing is transferred.`
-				: 'No new records were queued — the approved records are already in the preview queue.'
-		);
-	}
-
-	function handleAssignChange(contentDid: string, memberId: string | null) {
-		const content = contentItems.find((c) => c.contentDid === contentDid);
-		if (!content) return;
-
-		if (content.assignedTo) {
-			const prev = teamMembers.find((m) => m.id === content.assignedTo);
-			if (prev) prev.assignedCount = Math.max(0, prev.assignedCount - 1);
-		}
-
-		if (memberId) {
-			const next = teamMembers.find((m) => m.id === memberId);
-			if (next) next.assignedCount += 1;
-		}
-
-		content.assignedTo = memberId;
 	}
 
 	function toggleMemberStatus(memberId: string) {
@@ -327,27 +426,9 @@
 		showPreviewModal = true;
 	}
 
-	function inspectSplits(item: ShowrunnerContentItem) {
-		selectedContent = item;
-		showSplitsModal = true;
-	}
-
 	function queueDownloadFromPreview(item: ShowrunnerContentItem) {
-		// No transfer runs here, so nothing may be marked complete. A later real
-		// transfer sets completed together with real byteLength + sha256 custody.
-		downloadQueue.unshift({
-			id: `dl-${Date.now()}`,
-			contentDid: item.contentDid,
-			mediaDid: item.mediaDid,
-			title: item.title,
-			creatorName: item.creatorName,
-			kind: 'original',
-			status: 'pending',
-			progressPercent: 0
-		});
 		showPreviewModal = false;
-		selectTab('downloads');
-		showToast(`Queued ${item.title} for preview. Nothing is transferred.`);
+		void enqueueItems([item]);
 	}
 
 	function copySplitSheet(item: ShowrunnerContentItem) {
@@ -358,7 +439,6 @@
 
 	function analyzeIngestSource() {
 		if (!ingestTitle.trim() || !ingestArtist.trim()) return;
-		// Measurements come only from the custody route's ffprobe evidence.
 		ingestAnalysisNotice = {
 			code: 'technical_probe_requires_source',
 			message: ingestFile
@@ -488,34 +568,53 @@
 
 	onMount(() => {
 		readSplitPreferences();
-		const rawTab = new URLSearchParams(window.location.search).get('tab');
-		if (rawTab && !isShowrunnerTab(rawTab)) {
-			// An unknown tab is never a view. Clean it without a navigation; the
-			// station stays put and the default tab is shown.
-			const url = new URL(window.location.href);
-			url.searchParams.delete('tab');
-			window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+		if (!hideTabs) {
+			const rawTab = new URLSearchParams(window.location.search).get('tab');
+			if (rawTab && !isShowrunnerTab(rawTab)) {
+				const url = new URL(window.location.href);
+				url.searchParams.delete('tab');
+				window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+			}
 		}
 		activeTab = readTabFromUrl();
 		window.addEventListener('popstate', syncTabFromUrl);
 		window.addEventListener('showrunner-settings-updated', handleSettingsUpdated);
+		void loadLiveCommand();
+		void loadDownloads();
 
 		return () => {
 			if (toastTimer) clearTimeout(toastTimer);
+			if (pollTimer) clearInterval(pollTimer);
 			window.removeEventListener('popstate', syncTabFromUrl);
 			window.removeEventListener('showrunner-settings-updated', handleSettingsUpdated);
 		};
 	});
+
+	onDestroy(() => {
+		if (pollTimer) clearInterval(pollTimer);
+	});
 </script>
 
 <div class="showrunner-station-shell">
-	{#if embedded}<h1 class="sr-only">Showrunner Command Hub</h1>{/if}
-	<ShowrunnerPreviewNote {commandSource} {commandNotice} />
+	{#if embedded}<h1 class="sr-only">Showrunner Inbox and Downloads</h1>{/if}
 	<ShowrunnerToast message={toastMessage} />
 
-	<!-- Top Bar -->
 	{#if !embedded}
 		<ShowrunnerStationHeader />
+	{/if}
+
+	{#if !isConnected && (activeTab === 'submissions' || activeTab === 'downloads')}
+		<div class="connect-banner" role="status">
+			<div>
+				<strong>Connect to your Showrunner</strong>
+				<p>{commandNotice || 'Sign in with Sentinel email and select your Showrunner to pull incoming videos.'}</p>
+			</div>
+			{#if onOpenConnect}
+				<button type="button" class="btn-flow-primary" onclick={onOpenConnect}>
+					Connect Showrunner
+				</button>
+			{/if}
+		</div>
 	{/if}
 
 	{#if !hideTabs}
@@ -523,64 +622,89 @@
 			contentCount={contentItems.length}
 			{approvedCount}
 			{pendingCount}
-			downloadCount={downloadQueue.length}
 			{activeDownloadsCount}
-			splitResolved={activeCompilationSplit.status === 'resolved'}
-			splitTotalPercentage={activeCompilationSplit.status === 'resolved'
-				? activeCompilationSplit.value.totalPercentage
-				: null}
-			splitBalanced={activeCompilationSplit.status === 'resolved'
-				? activeCompilationSplit.value.isBalanced
-				: false}
-			activeMemberCount={teamMembers.filter((m) => m.status === 'active').length}
-			teamCount={teamMembers.length}
-			onOpenCompilation={openCompilationWorkstation}
-			onAutoDistribute={autoDistributeWorkload}
-			onQueueDownloadAll={queueDownloadAllApproved}
+			completedDownloadsCount={downloadSummary.completedCount}
+			connected={isConnected}
+			showrunnerName={showrunnerDisplayName}
+			onConnect={onOpenConnect}
+			onDownloadAll={() => void enqueueItems(contentItems)}
+			onViewDownloads={() => selectTab('downloads')}
+			onOpenBrandReview={openLabelReview}
 		/>
 
-		<!-- Main Navigation Tabs -->
 		<ShowrunnerTabs
 			{activeTab}
 			onSelect={selectTab}
 			contentCount={contentItems.length}
-			downloadCount={downloadQueue.length}
+			downloadCount={downloadJobs.length}
 			teamCount={teamMembers.length}
 		/>
 	{/if}
 
-	<!-- Tab Panels -->
 	<section class="tab-viewport" aria-label="Showrunner workspace">
-		<!-- 1. SUBMISSIONS & CONTENT -->
+		{#if activeTab === 'downloads'}
+			<ShowrunnerDownloadsPanel
+				jobs={downloadJobs}
+				summary={downloadSummary}
+				{intakeDir}
+				connected={isConnected}
+				showrunnerName={showrunnerDisplayName}
+				availableSubmissionCount={contentItems.length}
+				busy={downloadBusy}
+				onConnect={onOpenConnect}
+				onDownloadAll={() => void enqueueItems(contentItems)}
+				onRetry={(id) => void postDownloadAction({ action: 'retry', ...(id ? { id } : {}) })}
+				onCancel={(id) => void postDownloadAction({ action: 'cancel', ...(id ? { id } : {}) })}
+				onClearFinished={() => void postDownloadAction({ action: 'clear_finished' })}
+				onOpenFolder={(path) =>
+					void postDownloadAction({ action: 'open_folder', ...(path ? { path } : {}) })}
+				onOpenBrandReview={openLabelReview}
+			/>
+		{/if}
+
 		{#if activeTab === 'submissions'}
+			{#if activeDownloadsCount > 0}
+				<div class="inline-download-banner" role="status">
+					<span>
+						<strong>Downloading {downloadSummary.activeCount}</strong>
+						{#if downloadSummary.queuedCount > 0}
+							· {downloadSummary.queuedCount} queued
+						{/if}
+						{#if downloadSummary.overallPercent !== null}
+							· {downloadSummary.overallPercent.toFixed(0)}% complete
+						{/if}
+					</span>
+					<button
+						type="button"
+						class="btn-flow-secondary"
+						onclick={() =>
+							onNavigateStation ? onNavigateStation('downloads') : selectTab('downloads')}
+					>
+						Watch Downloads
+					</button>
+				</div>
+			{/if}
+
 			<ShowrunnerSubmissionsPanel
 				{filteredContent}
 				totalCount={contentItems.length}
-				{teamMembers}
 				bind:searchQuery
 				bind:statusFilter
 				bind:genreFilter
 				genres={genreOptions}
-				onAssignChange={handleAssignChange}
+				{downloadJobsByDid}
+				connected={isConnected}
+				onConnect={onOpenConnect}
+				onDownloadItem={(item) => void enqueueItems([item])}
+				onDownloadAll={() => void enqueueItems(filteredContent)}
 				onInspect={inspectContent}
-				onOpenSplits={inspectSplits}
 			/>
 		{/if}
 
-		<!-- 2. DOWNLOAD MANAGER -->
 		{#if activeTab === 'branded'}
 			<ShowrunnerBrandedLibrary />
 		{/if}
 
-		{#if activeTab === 'downloads'}
-			<ShowrunnerDownloadsPanel
-				{downloadQueue}
-				{commandSource}
-				onQueueApproved={queueDownloadAllApproved}
-			/>
-		{/if}
-
-		<!-- 3. INTAKE & FAST UPLOAD -->
 		{#if activeTab === 'ingest'}
 			<ShowrunnerIngestPanel
 				bind:ingestTitle
@@ -619,18 +743,15 @@
 			{/if}
 		{/if}
 
-		<!-- 4. TEAM & ASSIGNMENTS -->
 		{#if activeTab === 'team'}
 			<ShowrunnerTeamPanel {teamMembers} onToggleStatus={toggleMemberStatus} />
 		{/if}
 
-		<!-- 5. SPLIT SHEETS & DIDS -->
 		{#if activeTab === 'splitsheets'}
 			<ShowrunnerSplitsheetsPanel {activeCompilationSplit} {curatorReservePercent} {splitMode} />
 		{/if}
 	</section>
 
-	<!-- Video Inspect Modal -->
 	<ShowrunnerPreviewModal
 		open={showPreviewModal}
 		item={selectedContent}
@@ -638,7 +759,6 @@
 		onQueueDownload={queueDownloadFromPreview}
 	/>
 
-	<!-- Split Sheet Inspection Modal -->
 	<ShowrunnerSplitsModal
 		open={showSplitsModal}
 		item={selectedContent}
@@ -651,38 +771,73 @@
 	.showrunner-station-shell {
 		display: flex;
 		flex-direction: column;
-		height: 100vh;
+		height: 100%;
+		min-height: 0;
 		background: var(--color-surface-bg);
 		color: var(--color-text-secondary);
-		font-family:
-			-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+		font-family: var(--font-sans);
 		overflow: hidden;
 	}
 
-	/* Shared primitives render inside child components; scoping the global rules
-	   under the station shell keeps them from leaking into another workspace. */
+	.connect-banner {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-4);
+		flex-wrap: wrap;
+		margin: var(--space-3) var(--space-5) 0;
+		padding: var(--space-3) var(--space-4);
+		border: 1px solid var(--color-accent-interactive-border);
+		border-radius: var(--radius-lg);
+		background: var(--color-accent-interactive-soft);
+	}
+
+	.connect-banner strong {
+		color: var(--color-text-primary);
+		font-size: var(--text-sm);
+	}
+
+	.connect-banner p {
+		margin: 2px 0 0;
+		color: var(--color-text-secondary);
+		font-size: var(--text-xs);
+	}
+
+	.inline-download-banner {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+		margin-bottom: var(--space-3);
+		padding: var(--space-2) var(--space-4);
+		border: 1px solid var(--color-accent-interactive-border);
+		border-radius: var(--radius-lg);
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-text-primary);
+		font-size: var(--text-xs);
+	}
+
 	.showrunner-station-shell :global(.panel-section) {
 		display: flex;
 		flex-direction: column;
-		gap: 16px;
+		gap: var(--space-4);
 	}
 
 	.showrunner-station-shell :global(.panel-header-row) {
 		display: flex;
 		flex-direction: column;
-		gap: 4px;
+		gap: var(--space-1);
 	}
 
 	.showrunner-station-shell :global(.panel-heading) {
-		font-size: 16px;
-		font-weight: 800;
+		font-size: var(--text-md);
+		font-weight: var(--weight-bold);
 		color: var(--color-text-primary);
 		margin: 0;
 	}
 
 	.showrunner-station-shell :global(.panel-subheading) {
-		font-size: 12px;
-		/* --color-text-muted clears 4.5:1 over every station surface it renders on. */
+		font-size: var(--text-xs);
 		color: var(--color-text-muted);
 	}
 
@@ -690,102 +845,81 @@
 		background: var(--color-accent-interactive);
 		color: var(--color-text-on-accent);
 		border: none;
-		border-radius: 6px;
-		font-size: 12px;
-		font-weight: 700;
-		padding: 8px 16px;
+		border-radius: var(--radius-md);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-bold);
+		padding: 8px 14px;
 		cursor: pointer;
-		transition: background 0.15s;
-	}
-
-	.showrunner-station-shell :global(.btn-flow-primary:hover) {
-		background: var(--color-accent-interactive);
 	}
 
 	.showrunner-station-shell :global(.btn-flow-secondary) {
-		background: var(--color-surface-raised);
+		background: var(--color-surface-card);
 		color: var(--color-text-secondary);
 		border: 1px solid var(--color-border-strong);
-		border-radius: 6px;
-		font-size: 12px;
-		font-weight: 600;
+		border-radius: var(--radius-md);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
 		padding: 8px 14px;
 		cursor: pointer;
-		transition: all 0.15s;
 	}
 
 	.showrunner-station-shell :global(.btn-flow-secondary:hover) {
-		background: var(--color-border-strong);
+		background: var(--color-surface-overlay);
+		color: var(--color-text-primary);
 	}
 
 	.showrunner-station-shell :global(.btn-flow-secondary.green) {
-		background: rgba(16, 185, 129, 0.2);
+		background: var(--color-status-ok-soft);
 		color: var(--color-status-ok);
-		border-color: var(--color-status-ok);
+		border-color: var(--color-status-ok-border);
 	}
 
 	.showrunner-station-shell :global(.modal-header) {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		padding: 16px 20px;
+		padding: var(--space-4) var(--space-5);
 		background: var(--color-surface-inset);
-		border-bottom: 1px solid var(--color-surface-raised);
+		border-bottom: 1px solid var(--color-border-subtle);
 	}
 
 	.showrunner-station-shell :global(.btn-close) {
 		background: transparent;
 		border: none;
 		color: var(--color-text-muted);
-		font-size: 16px;
+		font-size: var(--text-md);
 		cursor: pointer;
 	}
 
 	.showrunner-station-shell :global(.modal-body) {
-		padding: 20px;
+		padding: var(--space-5);
 		display: flex;
 		flex-direction: column;
-		gap: 16px;
+		gap: var(--space-4);
 	}
 
 	.showrunner-station-shell :global(.modal-actions-bar) {
 		display: flex;
 		justify-content: flex-end;
-		gap: 10px;
+		gap: var(--space-2);
 	}
 
 	.showrunner-station-shell :global(.mono) {
-		font-family: 'JetBrains Mono', monospace;
-	}
-
-	.showrunner-station-shell :global(.preview-note) {
-		margin: 0.6rem 1rem 0;
-		padding: 0.45rem 0.65rem;
-		border: 1px solid var(--color-status-warn-border);
-		border-radius: var(--radius-md);
-		background: var(--color-status-warn-soft);
-		color: var(--color-status-warn);
-		font-size: var(--text-xs);
-	}
-
-	.showrunner-station-shell :global(.preview-note.live) {
-		border-color: var(--color-status-ok-border);
-		background: var(--color-status-ok-soft);
-		color: var(--color-status-ok);
+		font-family: var(--font-mono);
 	}
 
 	.tab-viewport {
 		flex: 1;
 		overflow-y: auto;
-		padding: 20px;
+		padding: var(--space-5);
 	}
 
 	.label-review-handoff {
 		display: flex;
 		align-items: center;
-		gap: 12px;
-		margin-top: 12px;
-		padding: 12px 14px;
+		gap: var(--space-3);
+		margin-top: var(--space-3);
+		padding: var(--space-3) var(--space-4);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-lg);
 		background: var(--color-surface-card);
@@ -806,12 +940,5 @@
 		clip: rect(0, 0, 0, 0);
 		white-space: nowrap;
 		border: 0;
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		.showrunner-station-shell :global(.btn-flow-primary),
-		.showrunner-station-shell :global(.btn-flow-secondary) {
-			transition: none;
-		}
 	}
 </style>

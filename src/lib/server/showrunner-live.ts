@@ -2,6 +2,14 @@
 import { existsSync, readFileSync } from 'node:fs';
 import type { ShowrunnerContentItem } from '$lib/showrunner/contracts';
 import { readBoundedJsonResponse, validateSiteOrigin } from './showrunner-directory';
+import {
+	absorbDesktopSetCookieRotation,
+	buildDesktopAuthHeaders,
+	buildDesktopCookieHeader,
+	readStoredDesktopSession,
+	refreshDesktopShowrunnerTokens,
+	type StoredDesktopShowrunnerSession
+} from './local-showrunner-session';
 
 export interface LiveCommandResult {
 	source: 'live' | 'preview';
@@ -26,6 +34,8 @@ export interface LiveCommandOptions {
 	baseUrl?: string | null;
 	/** The caller's Sentinel bearer (cloud only). */
 	accessToken?: string | null;
+	/** Optional explicit desktop session path (used by tests and isolated runtimes). */
+	sessionPath?: string;
 	fetchFn?: typeof fetch;
 }
 
@@ -171,7 +181,26 @@ function resolveCookieHeader(showrunnerHost: string): CookieResolution {
 	}
 }
 
-export function resolveLocalShowrunnerSession(baseUrl?: string) {
+export function resolveLocalShowrunnerSession(baseUrl?: string, sessionPath?: string) {
+	const stored = readStoredDesktopSession(sessionPath);
+	const hasExplicitEnvCreds = Boolean(
+		process.env.SHOWRUNNER_COOKIE_HEADER?.trim() || process.env.SHOWRUNNER_STORAGE_STATE?.trim()
+	);
+	if (!hasExplicitEnvCreds && stored?.showrunnerBaseUrl) {
+		const storedBase = resolveBaseUrl({
+			baseUrl: baseUrl ?? stored.showrunnerBaseUrl,
+			mode: 'local'
+		});
+		if (storedBase.state === 'ok') {
+			return {
+				ok: true,
+				baseUrl: storedBase.baseUrl,
+				cookie: buildDesktopCookieHeader(stored),
+				accessToken: stored.accessToken,
+				storedSession: stored
+			} as const;
+		}
+	}
 	const base = resolveBaseUrl({ baseUrl, mode: 'local' });
 	if (base.state !== 'ok') return { ok: false, code: 'showrunner_unresolved', message: base.message } as const;
 	const cookie = resolveCookieHeader(base.host);
@@ -275,7 +304,16 @@ export async function fetchLiveShowrunnerCommand(
 			'none'
 		);
 	}
-	const base = resolveBaseUrl(options);
+	const hasExplicitEnvCreds = Boolean(
+		process.env.SHOWRUNNER_COOKIE_HEADER?.trim() || process.env.SHOWRUNNER_STORAGE_STATE?.trim()
+	);
+	let desktopSession: StoredDesktopShowrunnerSession | null = null;
+	if (mode === 'local' && !hasExplicitEnvCreds) {
+		desktopSession = readStoredDesktopSession(options.sessionPath);
+	}
+	const effectiveBaseUrl =
+		options.baseUrl ?? (mode === 'local' ? desktopSession?.showrunnerBaseUrl : undefined);
+	const base = resolveBaseUrl({ ...options, baseUrl: effectiveBaseUrl });
 	if (base.state !== 'ok') {
 		return preview('showrunner_unresolved', base.message);
 	}
@@ -286,12 +324,15 @@ export async function fetchLiveShowrunnerCommand(
 		const token = options.accessToken?.trim() ?? '';
 		headers = { accept: 'application/json', authorization: `Bearer ${token}` };
 		transport = 'bearer';
+	} else if (desktopSession && desktopSession.showrunnerBaseUrl) {
+		headers = buildDesktopAuthHeaders(desktopSession);
+		transport = 'cookie';
 	} else {
 		const resolution = resolveCookieHeader(base.host);
 		if (resolution.state === 'unset') {
 			return preview(
 				'showrunner_auth_required',
-				'Connect a Showrunner session (SHOWRUNNER_STORAGE_STATE or SHOWRUNNER_COOKIE_HEADER) to load live submissions.',
+				'Connect your Showrunner account to load live submissions and download videos.',
 				'none'
 			);
 		}
@@ -303,21 +344,57 @@ export async function fetchLiveShowrunnerCommand(
 	}
 
 	const fetchFn = options.fetchFn ?? fetch;
-	try {
-		const [contentResponse, assignmentResponse] = await Promise.all([
+	const requestBoth = async (requestHeaders: Record<string, string>) =>
+		Promise.all([
 			fetchFn(`${base.baseUrl}/api/showrunner/content/list?limit=200`, {
-				headers,
+				headers: requestHeaders,
 				redirect: 'error',
 				cache: 'no-store',
 				signal: AbortSignal.timeout(8000)
 			}),
 			fetchFn(`${base.baseUrl}/api/showrunner/assignments?limit=200`, {
-				headers,
+				headers: requestHeaders,
 				redirect: 'error',
 				cache: 'no-store',
 				signal: AbortSignal.timeout(8000)
 			})
 		]);
+
+	try {
+		let [contentResponse, assignmentResponse] = await requestBoth(headers);
+		if (desktopSession) {
+			desktopSession = absorbDesktopSetCookieRotation(
+				contentResponse,
+				desktopSession,
+				options.sessionPath
+			);
+			desktopSession = absorbDesktopSetCookieRotation(
+				assignmentResponse,
+				desktopSession,
+				options.sessionPath
+			);
+		}
+		if (
+			desktopSession &&
+			([401, 403].includes(contentResponse.status) ||
+				[401, 403].includes(assignmentResponse.status))
+		) {
+			const refreshed = await refreshDesktopShowrunnerTokens({
+				session: desktopSession,
+				sessionPath: options.sessionPath,
+				fetchFn
+			});
+			if (refreshed.ok) {
+				desktopSession = refreshed.session;
+				headers = buildDesktopAuthHeaders(desktopSession);
+				[contentResponse, assignmentResponse] = await requestBoth(headers);
+				desktopSession = absorbDesktopSetCookieRotation(
+					contentResponse,
+					desktopSession,
+					options.sessionPath
+				);
+			}
+		}
 		if (
 			[401, 403].includes(contentResponse.status) ||
 			[401, 403].includes(assignmentResponse.status)

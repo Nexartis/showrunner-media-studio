@@ -74,92 +74,110 @@ async function handleWindows(action) {
 
 /** @param {string} action */
 async function handleLinux(action) {
+	const installRoot = join(homedir(), '.local/share/showrunner-mediastudio');
 	const appsDir = join(homedir(), '.local/share/applications');
+	const iconsDir = join(homedir(), '.local/share/icons/hicolor/1024x1024/apps');
 	const desktopFile = join(appsDir, 'showrunner-mediastudio.desktop');
+	const iconDest = join(iconsDir, 'showrunner-mediastudio.png');
 	const binDir = join(homedir(), '.local/bin');
-	const destBinary = join(binDir, 'showrunner-mediastudio');
+	const destBinary = join(installRoot, 'bin/Showrunner-MediaStudio');
+	const launcherBin = join(binDir, 'showrunner-studio');
 
 	if (action === 'install') {
-		console.log('[desktop-installer] Installing Showrunner Media Studio for Linux...');
+		console.log('[desktop-installer] Installing self-contained Showrunner Media Studio for Linux / Omarchy...');
 		// 1. Build icons
 		run('node', [join(REPO_ROOT, 'scripts/build-icons.mjs')]);
 
-		// 2. Build SvelteKit bundle
-		run('pnpm', ['run', 'build']);
+		// 2. Build and verify self-contained StudioRuntime (adapter-node + native addons + fonts + assets + workers)
+		run('node', [join(REPO_ROOT, 'scripts/desktop-runtime.mjs'), '--verify']);
 
-		// 3. Compile Deno Desktop
-		run(
-			'deno',
-			[
-				'desktop',
-				'--backend',
-				'webview',
-				'--no-check',
-				'-o',
-				'Showrunner-MediaStudio',
-				'--allow-net',
-				'--allow-read',
-				'--allow-write',
-				'--allow-env',
-				'--allow-run=ffmpeg,ffprobe',
-				'main.ts'
-			],
-			{ cwd: join(REPO_ROOT, 'desktop') }
-		);
+		// 3. Compile Deno Desktop Linux binary
+		run('deno', ['task', '--config', 'desktop/deno.json', 'build:linux']);
 
-		// 4. Install binary
+		// 4. Stage self-contained runtime + node + compiled binary
+		mkdirSync(join(installRoot, 'bin'), { recursive: true });
 		mkdirSync(binDir, { recursive: true });
-		const compiledBin = join(REPO_ROOT, 'desktop/Showrunner-MediaStudio');
-		if (existsSync(compiledBin)) {
-			run('cp', [compiledBin, destBinary]);
-			run('chmod', ['+x', destBinary]);
-		}
+		mkdirSync(iconsDir, { recursive: true });
 
-		// 5. Install Desktop entry & icons
+		const compiledBin = join(REPO_ROOT, 'desktop/Showrunner-MediaStudio');
+		if (!existsSync(compiledBin)) {
+			throw new Error(`Compiled Linux binary not found at ${compiledBin}`);
+		}
+		run('cp', [compiledBin, destBinary]);
+		run('chmod', ['+x', destBinary]);
+
+		const runtimeSrc = join(REPO_ROOT, 'desktop/package/runtime');
+		const runtimeDest = join(installRoot, 'StudioRuntime');
+		rmSync(runtimeDest, { recursive: true, force: true });
+		run('cp', ['-a', runtimeSrc, runtimeDest]);
+		run('cp', [process.execPath, join(runtimeDest, 'node')]);
+		run('chmod', ['+x', join(runtimeDest, 'node')]);
+
+		// 5. Write Wayland/Hyprland/Omarchy launcher
+		const launcherScript = `#!/usr/bin/env bash
+set -euo pipefail
+export MEDIA_STUDIO_RUNTIME_ROOT="${runtimeDest}"
+export GDK_BACKEND="\${GDK_BACKEND:-wayland,x11}"
+exec "${destBinary}" "$@"
+`;
+		writeFileSync(launcherBin, launcherScript, { mode: 0o755 });
+
+		// 6. Install hicolor icon and XDG Desktop entry
+		const iconSrc = join(REPO_ROOT, 'static/assets/app-icon-1024.png');
+		if (existsSync(iconSrc)) {
+			run('cp', [iconSrc, iconDest]);
+		}
 		mkdirSync(appsDir, { recursive: true });
-		const iconPath = join(REPO_ROOT, 'static/assets/app-icon-1024.png');
 		const content = `[Desktop Entry]
 Name=Showrunner Media Studio
-Comment=The AI Music Video Show · Desktop Production Workstation
-Exec=${destBinary} %u
-Icon=${iconPath}
+GenericName=Broadcast Media Workstation
+Comment=Connect to your Showrunner, monitor video downloads, brand & compile shows
+Exec=${launcherBin} %u
+Icon=showrunner-mediastudio
 Terminal=false
 Type=Application
 Categories=AudioVideo;Video;AudioVideoEditing;
 MimeType=x-scheme-handler/showrunner;x-scheme-handler/aimvs;
-StartupWMClass=showrunner-mediastudio
+StartupWMClass=Showrunner-MediaStudio
 `;
 		const desktopTemp = `${desktopFile}.${process.pid}.tmp`;
 		writeFileSync(desktopTemp, content, 'utf8');
 		renameSync(desktopTemp, desktopFile);
 
-		if (existsSync('/usr/bin/xdg-desktop-menu')) {
-			spawnSync('xdg-desktop-menu', ['install', desktopFile]);
-		}
-		if (existsSync('/usr/bin/xdg-mime')) {
-			spawnSync('xdg-mime', [
-				'default',
-				'showrunner-mediastudio.desktop',
-				'x-scheme-handler/showrunner'
-			]);
-			spawnSync('xdg-mime', [
-				'default',
-				'showrunner-mediastudio.desktop',
-				'x-scheme-handler/aimvs'
-			]);
-		}
+		spawnSync('update-desktop-database', [appsDir]);
+		spawnSync('xdg-mime', [
+			'default',
+			'showrunner-mediastudio.desktop',
+			'x-scheme-handler/showrunner'
+		]);
+		spawnSync('xdg-mime', [
+			'default',
+			'showrunner-mediastudio.desktop',
+			'x-scheme-handler/aimvs'
+		]);
 
-		console.log(`✓ Linux installation complete: ${destBinary}`);
+		console.log(`✓ Linux / Omarchy self-contained install complete: ${installRoot}`);
+		console.log(`✓ Launcher: ${launcherBin}`);
 		console.log(`✓ Desktop entry: ${desktopFile}`);
+	} else if (action === 'status') {
+		console.log('=== Showrunner Media Studio Desktop Status (Linux / Omarchy) ===');
+		console.log('Install Root:', existsSync(installRoot) ? installRoot : 'Not installed');
+		console.log('Bundled Runtime:', existsSync(join(installRoot, 'StudioRuntime/build/index.js')) ? 'Present' : 'Absent');
+		console.log('CLI Launcher:', existsSync(launcherBin) ? launcherBin : 'Not installed');
+		console.log('Desktop Entry:', existsSync(desktopFile) ? desktopFile : 'Not installed');
 	} else if (action === 'uninstall') {
 		console.log('[desktop-installer] Uninstalling Linux desktop integration...');
 		if (existsSync(desktopFile)) rmSync(desktopFile, { force: true });
-		if (existsSync(destBinary)) rmSync(destBinary, { force: true });
+		if (existsSync(launcherBin)) rmSync(launcherBin, { force: true });
+		if (existsSync(iconDest)) rmSync(iconDest, { force: true });
+		rmSync(join(installRoot, 'bin'), { recursive: true, force: true });
+		rmSync(join(installRoot, 'StudioRuntime'), { recursive: true, force: true });
 		if (
 			process.argv
 				.slice(3)
 				.some((arg) => arg.toLowerCase() === '--purge' || arg.toLowerCase() === '-purge')
 		) {
+			if (existsSync(installRoot)) rmSync(installRoot, { recursive: true, force: true });
 			const configDir = join(homedir(), '.config/showrunner-mediastudio');
 			if (existsSync(configDir)) rmSync(configDir, { recursive: true, force: true });
 		}

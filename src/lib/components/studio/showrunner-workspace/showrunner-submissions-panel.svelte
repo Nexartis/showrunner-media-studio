@@ -1,61 +1,54 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
-	import type { ShowrunnerContentItem, ShowrunnerTeamMember } from '$lib/showrunner/contracts';
+	import type { ShowrunnerContentItem } from '$lib/showrunner/contracts';
+	import type { ShowrunnerDownloadJob } from '$lib/server/showrunner-downloads';
 
 	interface Props {
 		filteredContent: ShowrunnerContentItem[];
 		totalCount: number;
-		teamMembers: ShowrunnerTeamMember[];
 		genres: string[];
 		searchQuery: string;
 		statusFilter: string;
 		genreFilter: string;
-		onAssignChange: (contentDid: string, memberId: string | null) => void;
+		downloadJobsByDid?: Map<string, ShowrunnerDownloadJob>;
+		connected?: boolean;
+		onConnect?: () => void;
+		onDownloadItem?: (item: ShowrunnerContentItem) => void;
+		onDownloadAll?: () => void;
 		onInspect: (item: ShowrunnerContentItem) => void;
-		onOpenSplits: (item: ShowrunnerContentItem) => void;
 	}
 
 	let {
 		filteredContent,
 		totalCount,
-		teamMembers,
 		genres,
 		searchQuery = $bindable(''),
 		statusFilter = $bindable('all'),
 		genreFilter = $bindable('all'),
-		onAssignChange,
-		onInspect,
-		onOpenSplits
+		downloadJobsByDid = new Map(),
+		connected = false,
+		onConnect,
+		onDownloadItem,
+		onDownloadAll,
+		onInspect
 	}: Props = $props();
 
 	const STATUS_LABELS: Record<ShowrunnerContentItem['status'], string> = {
-		draft: 'Draft',
+		draft: 'Submitted',
 		pending_review: 'Pending review',
 		approved: 'Approved',
 		rejected: 'Rejected',
-		published: 'Archived (Showrunner)'
+		published: 'Archived'
 	};
 
 	function statusLabel(status: string): string {
 		return STATUS_LABELS[status as ShowrunnerContentItem['status']] ?? status.replaceAll('_', ' ');
 	}
 
-	function splitTotal(item: ShowrunnerContentItem): number {
-		const total = (item.splitSheet?.allocations ?? []).reduce(
-			(sum, allocation) => sum + allocation.percentage,
-			0
-		);
-		return Number(total.toFixed(2));
-	}
-
 	function clearFilters(): void {
 		searchQuery = '';
 		statusFilter = 'all';
 		genreFilter = 'all';
-	}
-
-	function assignmentNoteId(contentDid: string): string {
-		return `assignment-preview-${contentDid.replace(/[^a-zA-Z0-9_-]/gu, '-')}`;
 	}
 </script>
 
@@ -66,24 +59,34 @@
 				type="text"
 				class="search-input"
 				aria-label="Search submissions by title, artist, genre, or DID"
-				placeholder="Search by title, artist, genre, or DID..."
+				placeholder="Search by title, artist, genre, or DID…"
 				bind:value={searchQuery}
 			/>
 			<select class="select-input" aria-label="Filter by status" bind:value={statusFilter}>
 				<option value="all">All statuses</option>
-				<option value="approved">Approved</option>
+				<option value="draft">Submitted</option>
 				<option value="pending_review">Pending review</option>
-				<option value="published">Archived (Showrunner)</option>
+				<option value="approved">Approved</option>
+				<option value="published">Archived</option>
 			</select>
-			<select class="select-input" aria-label="Filter by genre" bind:value={genreFilter}>
-				<option value="all">All genres</option>
-				{#each genres as genre (genre)}
-					<option value={genre}>{genre}</option>
-				{/each}
-			</select>
+			{#if genres.length > 0}
+				<select class="select-input" aria-label="Filter by genre" bind:value={genreFilter}>
+					<option value="all">All genres</option>
+					{#each genres as genre (genre)}
+						<option value={genre}>{genre}</option>
+					{/each}
+				</select>
+			{/if}
 		</div>
-		<div class="toolbar-stats">
-			Showing {filteredContent.length} of {totalCount} submissions
+		<div class="toolbar-right">
+			<span class="toolbar-stats">
+				Showing {filteredContent.length} of {totalCount}
+			</span>
+			{#if connected && onDownloadAll && filteredContent.length > 0}
+				<button type="button" class="btn-primary-sm" onclick={onDownloadAll}>
+					Download All ({filteredContent.length})
+				</button>
+			{/if}
 		</div>
 	</div>
 
@@ -92,102 +95,112 @@
 			<thead>
 				<tr>
 					<th>Media Work</th>
-					<th>Contributing Creator</th>
-					<th>Genre / Format</th>
+					<th>Creator</th>
 					<th>Duration</th>
-					<th>Status</th>
-					<th>Producer (preview)</th>
-					<th>Auto Split</th>
+					<th>Review Status</th>
+					<th>Local Download</th>
 					<th>Actions</th>
 				</tr>
 			</thead>
 			<tbody>
 				{#each filteredContent as item (item.contentDid)}
+					{@const dlJob = downloadJobsByDid.get(item.contentDid)}
 					<tr>
 						<td class="primary-cell">
-							<div class="item-title-row">
-								<span class="item-title">{item.title}</span>
-							</div>
+							<span class="item-title">{item.title}</span>
 							<span class="did-code-sub">{item.contentDid}</span>
 						</td>
 						<td>
 							<div class="creator-cell">
 								<span class="creator-name">{item.creatorName}</span>
-								<span class="creator-email">{item.creatorEmail}</span>
+								{#if item.creatorEmail}
+									<span class="creator-email">{item.creatorEmail}</span>
+								{/if}
 							</div>
 						</td>
-						<td>
-							<span class="genre-pill">{item.genre}</span>
-						</td>
 						<td class="mono-time">
-							{Math.floor(item.durationSeconds / 60)}:{(item.durationSeconds % 60)
-								.toString()
-								.padStart(2, '0')}
+							{#if item.durationSeconds > 0}
+								{Math.floor(item.durationSeconds / 60)}:{(item.durationSeconds % 60)
+									.toString()
+									.padStart(2, '0')}
+							{:else}
+								—
+							{/if}
 						</td>
 						<td>
 							{#if item.status === 'approved'}
-								<span class="status-pill green">✓ {statusLabel(item.status)}</span>
+								<span class="status-pill ok">{statusLabel(item.status)}</span>
 							{:else if item.status === 'pending_review'}
-								<span class="status-pill amber">⏳ {statusLabel(item.status)}</span>
+								<span class="status-pill warn">{statusLabel(item.status)}</span>
 							{:else if item.status === 'published'}
-								<span class="status-pill cyan">{statusLabel(item.status)}</span>
+								<span class="status-pill accent">{statusLabel(item.status)}</span>
 							{:else}
-								<span class="status-pill gray">{statusLabel(item.status)}</span>
+								<span class="status-pill neutral">{statusLabel(item.status)}</span>
 							{/if}
 						</td>
 						<td>
-							<select
-								class="assign-select"
-								aria-label={`Preview assignment for ${item.title}; not persisted`}
-								aria-describedby={assignmentNoteId(item.contentDid)}
-								value={item.assignedTo || ''}
-								onchange={(e) =>
-									onAssignChange(item.contentDid, (e.target as HTMLSelectElement).value || null)}
-							>
-								<option value="">(Unassigned)</option>
-								{#each teamMembers as member (member.id)}
-									<option value={member.id}>
-										{member.name} ({member.role})
-									</option>
-								{/each}
-							</select>
-							<span class="assignment-preview-note" id={assignmentNoteId(item.contentDid)}>
-								Preview only — not persisted
-							</span>
-						</td>
-						<td>
-							{#if item.splitSheet && item.splitSheet.allocations.length > 0}
-								<button type="button" class="split-pill-btn" onclick={() => onOpenSplits(item)}>
-									{item.splitSheet.allocations.length} splits ({splitTotal(item)}%)
-								</button>
+							{#if dlJob?.status === 'completed'}
+								<span class="status-pill ok">Verified</span>
+							{:else if dlJob?.status === 'downloading'}
+								<span class="status-pill accent">
+									Downloading {dlJob.totalBytes ? `${dlJob.percent.toFixed(0)}%` : '…'}
+								</span>
+							{:else if dlJob?.status === 'verifying'}
+								<span class="status-pill accent">Verifying</span>
+							{:else if dlJob?.status === 'queued'}
+								<span class="status-pill warn">Queued</span>
+							{:else if dlJob?.status === 'failed'}
+								<span class="status-pill danger">Failed</span>
 							{:else}
-								<span class="split-pill-btn auto">{splitTotal(item)}% solo</span>
+								<span class="status-pill neutral">Remote</span>
 							{/if}
 						</td>
 						<td class="action-cell">
+							{#if connected && onDownloadItem && dlJob?.status !== 'downloading' && dlJob?.status !== 'queued' && dlJob?.status !== 'verifying'}
+								<button
+									type="button"
+									class="btn-row-action primary"
+									onclick={() => onDownloadItem(item)}
+								>
+									{dlJob?.status === 'completed'
+										? 'Re-verify'
+										: dlJob?.status === 'failed'
+											? 'Retry'
+											: 'Download'}
+								</button>
+							{/if}
 							<button
 								type="button"
 								class="btn-row-action"
 								onclick={() => onInspect(item)}
-								title="Inspect Video & Technical Metadata"
+								title="Inspect submission metadata"
 							>
-								👁️ Inspect
+								Inspect
 							</button>
 						</td>
 					</tr>
 				{:else}
 					<tr>
-						<td colspan="8">
+						<td colspan="6">
 							<div class="submissions-empty" role="status">
-								<strong>No submissions match these filters.</strong>
-								<span>
-									{totalCount === 0
-										? 'No Showrunner submissions are available yet.'
-										: `Showing 0 of ${totalCount} submissions.`}
-								</span>
-								<button type="button" class="btn-row-action" onclick={clearFilters}>
-									Clear filters
-								</button>
+								{#if !connected}
+									<strong>No Showrunner connected.</strong>
+									<span>Connect to your Showrunner to view incoming video submissions.</span>
+									{#if onConnect}
+										<button type="button" class="btn-primary-sm" onclick={onConnect}>
+											Connect Showrunner
+										</button>
+									{/if}
+								{:else if totalCount === 0}
+									<strong>No submissions found.</strong>
+									<span>New creator uploads from your Showrunner will appear here.</span>
+								{:else}
+									<strong>No submissions match these filters.</strong>
+									<span>Showing 0 of {totalCount} submissions.</span>
+									<button type="button" class="btn-row-action" onclick={clearFilters}>
+										Clear filters
+									</button>
+								{/if}
 							</div>
 						</td>
 					</tr>
@@ -202,68 +215,77 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 12px;
+		gap: var(--space-3);
+		flex-wrap: wrap;
 	}
 
 	.filter-controls {
 		display: flex;
-		gap: 10px;
+		gap: var(--space-2);
 		flex: 1;
+		flex-wrap: wrap;
+	}
+
+	.toolbar-right {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
 	}
 
 	.search-input {
 		background: var(--color-surface-inset);
-		border: 1px solid var(--color-surface-raised);
-		border-radius: 6px;
-		color: var(--color-text-secondary);
-		font-size: 12px;
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-md);
+		color: var(--color-text-primary);
+		font-size: var(--text-xs);
 		padding: 8px 12px;
 		flex: 1;
-		max-width: 380px;
+		min-width: 14rem;
+		max-width: 24rem;
 	}
 
 	.select-input {
 		background: var(--color-surface-inset);
-		border: 1px solid var(--color-surface-raised);
-		border-radius: 6px;
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-md);
 		color: var(--color-text-secondary);
-		font-size: 12px;
+		font-size: var(--text-xs);
 		padding: 8px 12px;
 	}
 
 	.toolbar-stats {
-		font-size: 12px;
+		font-size: var(--text-xs);
 		color: var(--color-text-muted);
 	}
 
 	.table-container {
-		background: var(--color-surface-bg);
-		border: 1px solid var(--color-surface-raised);
-		border-radius: 8px;
+		background: var(--color-surface-card);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
 		overflow-x: auto;
 	}
 
 	.data-table {
 		width: 100%;
 		border-collapse: collapse;
-		font-size: 12px;
+		font-size: var(--text-xs);
 		text-align: left;
 	}
 
 	.data-table th {
-		background: var(--color-surface-inset);
+		background: var(--color-surface-sunken);
 		color: var(--color-text-muted);
-		font-weight: 700;
-		padding: 12px 14px;
-		border-bottom: 1px solid var(--color-surface-raised);
+		font-weight: var(--weight-bold);
+		padding: 10px 14px;
+		border-bottom: 1px solid var(--color-border-subtle);
 		text-transform: uppercase;
-		font-size: 10px;
-		letter-spacing: 0.05em;
+		font-size: var(--text-2xs);
+		letter-spacing: var(--tracking-wide);
 	}
 
 	.data-table td {
-		padding: 12px 14px;
-		border-bottom: 1px solid var(--color-surface-raised);
+		padding: 10px 14px;
+		border-bottom: 1px solid var(--color-border-subtle);
 		vertical-align: middle;
 	}
 
@@ -274,13 +296,13 @@
 	}
 
 	.item-title {
-		font-weight: 700;
+		font-weight: var(--weight-semibold);
 		color: var(--color-text-primary);
 	}
 
 	.did-code-sub {
-		font-size: 10px;
-		font-family: 'JetBrains Mono', monospace;
+		font-size: var(--text-2xs);
+		font-family: var(--font-mono);
 		color: var(--color-text-muted);
 	}
 
@@ -291,115 +313,105 @@
 	}
 
 	.creator-name {
-		font-weight: 600;
+		font-weight: var(--weight-semibold);
 		color: var(--color-text-secondary);
 	}
 
 	.creator-email {
-		font-size: 10px;
-		color: var(--color-text-muted);
-	}
-
-	.genre-pill {
-		font-size: 11px;
-		padding: 3px 8px;
-		border-radius: 4px;
-		background: var(--color-surface-raised);
+		font-size: var(--text-2xs);
 		color: var(--color-text-muted);
 	}
 
 	.mono-time {
-		font-family: 'JetBrains Mono', monospace;
+		font-family: var(--font-mono);
 		color: var(--color-text-secondary);
 	}
 
 	.status-pill {
-		font-size: 11px;
-		font-weight: 600;
+		display: inline-flex;
+		align-items: center;
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-bold);
 		padding: 3px 8px;
-		border-radius: 4px;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-subtle);
 	}
 
-	.status-pill.green {
-		background: rgba(16, 185, 129, 0.15);
+	.status-pill.ok {
+		background: var(--color-status-ok-soft);
 		color: var(--color-status-ok);
+		border-color: var(--color-status-ok-border);
 	}
 
-	.status-pill.amber {
-		background: rgba(245, 158, 11, 0.15);
+	.status-pill.warn {
+		background: var(--color-status-warn-soft);
 		color: var(--color-status-warn);
+		border-color: var(--color-status-warn-border);
 	}
 
-	.status-pill.cyan {
-		background: rgba(56, 189, 248, 0.15);
+	.status-pill.accent {
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
+		border-color: var(--color-accent-interactive-border);
+	}
+
+	.status-pill.danger {
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
+		border-color: var(--color-status-danger-border);
+	}
+
+	.status-pill.neutral {
+		background: var(--color-surface-sunken);
+		color: var(--color-text-muted);
+	}
+
+	.action-cell {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+	}
+
+	.btn-primary-sm,
+	.btn-row-action {
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+		padding: 5px 10px;
+		border-radius: var(--radius-md);
+		cursor: pointer;
+		white-space: nowrap;
+	}
+
+	.btn-primary-sm,
+	.btn-row-action.primary {
+		background: var(--color-accent-interactive-soft);
+		border: 1px solid var(--color-accent-interactive-border);
 		color: var(--color-accent-interactive);
 	}
 
-	.status-pill.gray {
-		background: var(--color-surface-raised);
-		color: var(--color-text-muted);
-	}
-
-	.assign-select {
-		background: var(--color-surface-inset);
-		border: 1px solid var(--color-border-strong);
-		color: var(--color-text-secondary);
-		font-size: 11px;
-		border-radius: var(--radius-sm);
-		padding: 4px 8px;
-	}
-
-	.assignment-preview-note {
-		display: block;
-		margin-top: 3px;
-		color: var(--color-text-muted);
-		font-size: 9px;
-	}
-
-	.split-pill-btn {
-		background: rgba(139, 92, 246, 0.15);
-		border: 1px solid rgba(139, 92, 246, 0.4);
-		color: var(--color-brand-accent);
-		font-size: 11px;
-		font-weight: 600;
-		padding: 4px 8px;
-		border-radius: 4px;
-		cursor: pointer;
-	}
-
-	.split-pill-btn.auto {
-		background: var(--color-surface-raised);
-		color: var(--color-text-muted);
-		border-color: var(--color-border-strong);
-		cursor: default;
-	}
-
 	.btn-row-action {
-		background: var(--color-surface-raised);
+		background: var(--color-surface-sunken);
 		border: 1px solid var(--color-border-strong);
 		color: var(--color-text-secondary);
-		font-size: 11px;
-		font-weight: 600;
-		padding: 4px 10px;
-		border-radius: 4px;
-		cursor: pointer;
+	}
+
+	.btn-row-action:hover,
+	.btn-primary-sm:hover {
+		color: var(--color-text-primary);
+		border-color: var(--color-border-strong);
 	}
 
 	.submissions-empty {
 		display: flex;
 		align-items: center;
-		gap: 12px;
+		gap: var(--space-3);
 		flex-wrap: wrap;
 		color: var(--color-text-muted);
-		font-size: 12px;
+		font-size: var(--text-xs);
+		padding: var(--space-3) 0;
 	}
 
 	.submissions-empty strong {
-		color: var(--color-text-primary);
-	}
-
-	.btn-row-action:hover {
-		background: var(--color-border-strong);
 		color: var(--color-text-primary);
 	}
 </style>

@@ -143,6 +143,10 @@
 	import SignInPanel from './auth/SignInPanel.svelte';
 	import ShowrunnerBadge from './auth/ShowrunnerBadge.svelte';
 	import ShowrunnerPicker from './auth/ShowrunnerPicker.svelte';
+	import DesktopShowrunnerConnectModal, {
+		type DesktopShowrunnerConnection
+	} from './auth/DesktopShowrunnerConnectModal.svelte';
+	import type { DownloadQueueSummary } from '$lib/server/showrunner-downloads';
 	import {
 		envBadgeLabel,
 		hasSiteStep,
@@ -195,6 +199,9 @@
 	);
 	let switcherOpen = $state(false);
 	let pickerOpen = $state(false);
+	let desktopConnectOpen = $state(false);
+	let desktopConnection = $state<DesktopShowrunnerConnection | null>(null);
+	let downloadSummary = $state<DownloadQueueSummary | null>(null);
 	let pickerAutoOpened = false;
 	let designerProfile = $state<FinishingProfile>(
 		createShowFinishingProfile({ presetId: 'music-video', durationSeconds: 180 })
@@ -287,7 +294,7 @@
 	}
 
 	let currentStation = $state<ShowrunnerStation>(DEFAULT_STATION);
-	let inboxSubTab = $state<'submissions' | 'ingest' | 'review' | 'overview'>('submissions');
+	let inboxSubTab = $state<'downloads' | 'submissions' | 'ingest' | 'review' | 'overview'>('downloads');
 	let brandingSubTab = $state<'review' | 'designer'>('review');
 	let librarySubTab = $state<'curation' | 'branded'>('curation');
 	let compilerSubView = $state<'order' | 'nle' | 'bumper'>('order');
@@ -309,8 +316,12 @@
 			inboxSubTab = 'overview';
 			return { station: 'inbox' };
 		}
-		if (raw === 'command' || raw === 'downloads') {
+		if (raw === 'command') {
 			inboxSubTab = 'submissions';
+			return { station: 'inbox' };
+		}
+		if (raw === 'downloads') {
+			inboxSubTab = 'downloads';
 			return { station: 'inbox' };
 		}
 		if (raw === 'intake') {
@@ -334,7 +345,13 @@
 			return { station: 'compiler' };
 		}
 		if (raw === 'inbox') {
-			if (tab === 'ingest' || tab === 'review' || tab === 'overview' || tab === 'submissions') {
+			if (
+				tab === 'downloads' ||
+				tab === 'ingest' ||
+				tab === 'review' ||
+				tab === 'overview' ||
+				tab === 'submissions'
+			) {
 				inboxSubTab = tab;
 			}
 			return { station: 'inbox' };
@@ -403,7 +420,7 @@
 		runtime?: string;
 		environment?: string;
 		platform?: string;
-		hardwareAcceleration?: 'videotoolbox' | 'software' | 'unknown';
+		hardwareAcceleration?: 'videotoolbox' | 'nvenc' | 'vaapi' | 'software' | 'unknown';
 		checkedAt?: string;
 	}
 
@@ -420,8 +437,12 @@
 		switch (health.hardwareAcceleration) {
 			case 'videotoolbox':
 				return { text: 'VIDEOTOOLBOX HW', title: 'Apple VideoToolbox hardware encoding available' };
+			case 'nvenc':
+				return { text: 'NVENC HW', title: 'NVIDIA NVENC hardware encoding available' };
+			case 'vaapi':
+				return { text: 'VAAPI HW', title: 'Linux VA-API hardware encoding available' };
 			case 'software':
-				return { text: 'SOFTWARE ENCODE', title: 'No hardware encoder on this host — libx264' };
+				return { text: 'SOFTWARE ENCODE', title: 'CPU software encoding — libx264' };
 			default:
 				return { text: 'ENCODER UNKNOWN', title: 'Encoder capability not yet reported' };
 		}
@@ -570,6 +591,45 @@
 	}
 
 	let healthAbort: AbortController | undefined;
+	let headerDownloadPoll: ReturnType<typeof setInterval> | null = null;
+
+	async function probeDesktopConnection(): Promise<void> {
+		if (remote) return;
+		try {
+			const res = await fetch('/api/local/showrunner/connection', {
+				headers: { accept: 'application/json' }
+			});
+			if (!res.ok) return;
+			const body = (await res.json()) as {
+				ok?: boolean;
+				session?: DesktopShowrunnerConnection;
+			};
+			if (body.ok && body.session) {
+				desktopConnection = body.session;
+			}
+		} catch {
+			// Local connection endpoint unavailable; stay disconnected.
+		}
+	}
+
+	async function probeDesktopDownloads(): Promise<void> {
+		if (remote) return;
+		try {
+			const res = await fetch('/api/local/showrunner/downloads', {
+				headers: { accept: 'application/json' }
+			});
+			if (!res.ok) return;
+			const body = (await res.json()) as {
+				ok?: boolean;
+				summary?: DownloadQueueSummary;
+			};
+			if (body.ok && body.summary) {
+				downloadSummary = body.summary;
+			}
+		} catch {
+			// Ignore transient poll errors.
+		}
+	}
 
 	onMount(() => {
 		// Test sentinel: a full document reload increments this counter. SPA
@@ -582,6 +642,18 @@
 		healthAbort = new AbortController();
 		void probeHealth(healthAbort.signal);
 		void resolveSelectionName();
+		void probeDesktopConnection();
+		void probeDesktopDownloads();
+		if (!remote) {
+			headerDownloadPoll = setInterval(() => {
+				if (
+					downloadSummary &&
+					(downloadSummary.activeCount > 0 || downloadSummary.queuedCount > 0)
+				) {
+					void probeDesktopDownloads();
+				}
+			}, 2500);
+		}
 	});
 
 	onDestroy(() => {
@@ -589,6 +661,7 @@
 			window.removeEventListener('popstate', syncFromUrl);
 			window.removeEventListener('keydown', handleGlobalKeys);
 		}
+		if (headerDownloadPoll) clearInterval(headerDownloadPoll);
 		healthAbort?.abort();
 	});
 
@@ -721,6 +794,38 @@
 				{envLabel}
 				onOpen={() => (pickerOpen = true)}
 			/>
+		{:else if !remote}
+			<button
+				type="button"
+				class="desktop-showrunner-pill"
+				class:connected={Boolean(desktopConnection?.connected)}
+				data-testid="desktop-showrunner-button"
+				onclick={() => (desktopConnectOpen = true)}
+				title={desktopConnection?.connected
+					? `Connected to ${desktopConnection.showrunnerName ?? desktopConnection.showrunnerBaseUrl} — click to switch Showrunner`
+					: 'Connect to your Showrunner'}
+			>
+				<span class="conn-dot" aria-hidden="true"></span>
+				<span class="conn-label">
+					{desktopConnection?.connected
+						? (desktopConnection.showrunnerName ?? desktopConnection.showrunnerBaseUrl)
+						: 'Connect Showrunner'}
+				</span>
+			</button>
+
+			{#if downloadSummary && (downloadSummary.activeCount > 0 || downloadSummary.queuedCount > 0)}
+				<button
+					type="button"
+					class="download-activity-pill"
+					onclick={() => setStation('inbox', { tab: 'downloads' })}
+					title="Open live video download monitor"
+				>
+					↓ {downloadSummary.activeCount}/{downloadSummary.activeCount + downloadSummary.queuedCount}
+					{#if downloadSummary.overallPercent !== null}
+						· {downloadSummary.overallPercent.toFixed(0)}%
+					{/if}
+				</button>
+			{/if}
 		{/if}
 
 		<!-- System State & Hardware Status — probed, never asserted -->
@@ -733,7 +838,7 @@
 				<details class="runtime-details">
 					<summary>Runtime</summary><span
 						class="hardware-pill"
-						class:unknown={health.hardwareAcceleration !== 'videotoolbox'}
+						class:unknown={health.hardwareAcceleration === 'unknown' || !health.hardwareAcceleration}
 						title={accelerationLabel.title}
 					>
 						{accelerationLabel.text}
@@ -763,6 +868,13 @@
 			<StationSubnav
 				label="Inbox and Sync views"
 				tabs={[
+					{
+						id: 'downloads',
+						label:
+							downloadSummary && downloadSummary.activeCount > 0
+								? `Downloads (${downloadSummary.activeCount} active)`
+								: 'Downloads'
+					},
 					{ id: 'submissions', label: 'Submissions' },
 					{ id: 'ingest', label: 'Media Ingest' },
 					{ id: 'review', label: 'Review Queue' },
@@ -783,6 +895,7 @@
 						initialTab="ingest"
 						onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
 						embedded={true}
+						hideTabs={true}
 					/>
 				{:else if !authenticated}
 					<SignInPanel {studioEnv} redirectTo="/?station=inbox" />
@@ -794,9 +907,13 @@
 						</p>
 					{/if}
 					<ShowrunnerWorkspace
-						initialTab="submissions"
+						initialTab={inboxSubTab === 'downloads' ? 'downloads' : 'submissions'}
 						onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
 						embedded={true}
+						hideTabs={true}
+						{desktopConnection}
+						onOpenConnect={() => (desktopConnectOpen = true)}
+						onDownloadSummaryChange={(next) => (downloadSummary = next)}
 					/>
 				{/if}
 			</div>
@@ -904,6 +1021,19 @@
 		}}
 		onSignedOut={() => window.location.assign('/api/auth/logout')}
 	/>
+	{#if !remote}
+		<DesktopShowrunnerConnectModal
+			open={desktopConnectOpen}
+			connection={desktopConnection}
+			onClose={() => (desktopConnectOpen = false)}
+			onConnected={(next) => {
+				desktopConnection = next;
+				if (next.connected) {
+					setStation('inbox', { tab: 'downloads' });
+				}
+			}}
+		/>
+	{/if}
 </div>
 
 <style>
@@ -1110,6 +1240,54 @@
 		padding: 0.05rem 0.25rem;
 		font-family: var(--font-mono);
 		font-size: var(--text-2xs);
+	}
+
+	.desktop-showrunner-pill {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
+		min-height: 36px;
+		max-width: 16rem;
+		padding: 0.25rem 0.65rem;
+		border: 1px solid var(--color-accent-interactive-border);
+		border-radius: var(--radius-md);
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+		cursor: pointer;
+	}
+	.desktop-showrunner-pill.connected {
+		border-color: var(--color-status-ok-border);
+		background: var(--color-status-ok-soft);
+		color: var(--color-status-ok);
+	}
+	.conn-dot {
+		width: 7px;
+		height: 7px;
+		border-radius: var(--radius-full);
+		background: currentColor;
+		flex-shrink: 0;
+	}
+	.conn-label {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.download-activity-pill {
+		display: inline-flex;
+		align-items: center;
+		min-height: 36px;
+		padding: 0.25rem 0.6rem;
+		border: 1px solid var(--color-accent-interactive-border);
+		border-radius: var(--radius-md);
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
+		font-family: var(--font-mono);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-bold);
+		cursor: pointer;
+		white-space: nowrap;
 	}
 
 	/* System Status Cluster */

@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { writeStoredDesktopSession } from '../../src/lib/server/local-showrunner-session';
+import { ShowrunnerDownloadManager } from '../../src/lib/server/showrunner-downloads';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+	const dir = mkdtempSync(join(tmpdir(), 'showrunner-downloads-test-'));
+	tempDirs.push(dir);
+	return dir;
+}
+
+afterEach(() => {
+	while (tempDirs.length > 0) {
+		rmSync(tempDirs.pop()!, { recursive: true, force: true });
+	}
+	vi.unstubAllGlobals();
+});
+
+async function waitFor(predicate: () => boolean, timeoutMs = 4000): Promise<void> {
+	const start = Date.now();
+	while (Date.now() - start < timeoutMs) {
+		if (predicate()) return;
+		await new Promise((r) => setTimeout(r, 30));
+	}
+	throw new Error('Timed out waiting for download manager state');
+}
+
+describe('ShowrunnerDownloadManager', () => {
+	it('streams authenticated media to disk, verifies SHA-256, writes .meta.json, and deduplicates', async () => {
+		const root = makeTempDir();
+		const sessionPath = join(root, 'showrunner-connection.json');
+		const intakeRoot = join(root, 'intake');
+
+		writeStoredDesktopSession(
+			{
+				schemaVersion: 1,
+				plane: 'prod',
+				email: 'producer@show.test',
+				accessToken: 'tok-access',
+				refreshToken: 'tok-refresh',
+				showrunnerDid: 'did:webvh:showrunner:test',
+				showrunnerSlug: 'test-show',
+				showrunnerName: 'Test Showrunner',
+				siteSlug: 'prod',
+				siteLabel: 'show.test',
+				showrunnerBaseUrl: 'https://show.test',
+				role: 'producer',
+				connectedAt: '2026-12-02T00:00:00.000Z',
+				updatedAt: '2026-12-02T00:00:00.000Z'
+			},
+			sessionPath
+		);
+
+		const payload = Buffer.from('FAKE-MP4-VIDEO-BYTES-FOR-VERIFICATION-1234567890');
+		const expectedHash = createHash('sha256').update(payload).digest('hex');
+
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			expect(String(input)).toBe(
+				'https://show.test/api/download/did%3Awebvh%3Acontent%3Avideo-1'
+			);
+			const headers = init?.headers as Record<string, string>;
+			expect(headers.cookie).toContain('access_token=tok-access');
+			expect(headers.authorization).toBe('Bearer tok-access');
+			return new Response(payload, {
+				status: 200,
+				headers: {
+					'content-type': 'video/mp4',
+					'content-length': String(payload.byteLength),
+					'content-disposition': 'attachment; filename="Neon_Sky.mp4"'
+				}
+			});
+		}) as unknown as typeof fetch;
+
+		const manager = new ShowrunnerDownloadManager({
+			intakeRoot,
+			sessionPath,
+			fetchFn: fetchMock
+		});
+
+		const enqueued = manager.enqueue([
+			{
+				contentDid: 'did:webvh:content:video-1',
+				title: 'Neon Sky',
+				creatorName: 'Synth Artist'
+			}
+		]);
+		expect(enqueued.ok).toBe(true);
+		expect(enqueued.added).toBe(1);
+
+		await waitFor(() => manager.getSnapshot().summary.completedCount === 1);
+
+		const snap = manager.getSnapshot();
+		expect(snap.summary.completedCount).toBe(1);
+		expect(snap.summary.bytesDownloaded).toBe(payload.byteLength);
+		const job = snap.jobs[0];
+		expect(job.status).toBe('completed');
+		expect(job.percent).toBe(100);
+		expect(job.sha256).toBe(expectedHash);
+		expect(job.localPath).toBeTruthy();
+		expect(existsSync(job.localPath!)).toBe(true);
+		expect(readFileSync(job.localPath!).equals(payload)).toBe(true);
+		expect(existsSync(`${job.localPath!}.meta.json`)).toBe(true);
+
+		// Enqueuing the same completed submission skips duplicate work
+		const dup = manager.enqueue([
+			{
+				contentDid: 'did:webvh:content:video-1',
+				title: 'Neon Sky',
+				creatorName: 'Synth Artist'
+			}
+		]);
+		expect(dup.added).toBe(0);
+		expect(dup.skipped).toBe(1);
+
+		// A fresh manager instance reloads the persisted completed job from disk
+		const reloaded = new ShowrunnerDownloadManager({
+			intakeRoot,
+			sessionPath,
+			fetchFn: fetchMock
+		});
+		expect(reloaded.getSnapshot().summary.completedCount).toBe(1);
+		expect(reloaded.getSnapshot().jobs[0].sha256).toBe(expectedHash);
+	});
+
+	it('classifies HTTP errors cleanly and supports Retry', async () => {
+		const root = makeTempDir();
+		const sessionPath = join(root, 'showrunner-connection.json');
+		const intakeRoot = join(root, 'intake');
+
+		writeStoredDesktopSession(
+			{
+				schemaVersion: 1,
+				plane: 'prod',
+				email: 'producer@show.test',
+				accessToken: 'tok-access',
+				refreshToken: 'tok-refresh',
+				showrunnerDid: null,
+				showrunnerSlug: 'test-show',
+				showrunnerName: 'Test Showrunner',
+				siteSlug: null,
+				siteLabel: null,
+				showrunnerBaseUrl: 'https://show.test',
+				role: null,
+				connectedAt: '2026-12-02T00:00:00.000Z',
+				updatedAt: '2026-12-02T00:00:00.000Z'
+			},
+			sessionPath
+		);
+
+		let attempt = 0;
+		const fetchMock = vi.fn(async () => {
+			attempt += 1;
+			if (attempt === 1) {
+				return new Response('upstream error', { status: 502 });
+			}
+			return new Response(Buffer.from('OK-VIDEO'), {
+				status: 200,
+				headers: { 'content-type': 'video/mp4', 'content-length': '8' }
+			});
+		}) as unknown as typeof fetch;
+
+		const manager = new ShowrunnerDownloadManager({
+			intakeRoot,
+			sessionPath,
+			fetchFn: fetchMock
+		});
+		manager.enqueue([{ contentDid: 'did:webvh:content:retry-1', title: 'Retry Track' }]);
+
+		await waitFor(() => manager.getSnapshot().summary.failedCount === 1);
+		const failedJob = manager.getSnapshot().jobs[0];
+		expect(failedJob.errorCode).toBe('http_502');
+
+		manager.retry(failedJob.id);
+		await waitFor(() => manager.getSnapshot().summary.completedCount === 1);
+		expect(manager.getSnapshot().jobs[0].status).toBe('completed');
+	});
+});

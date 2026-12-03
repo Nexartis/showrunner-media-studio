@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import process from "node:process";
 import { probeHttpOrigin } from "./attach.ts";
 
-export type HardwareAcceleration = "videotoolbox" | "software" | "unknown";
+export type HardwareAcceleration = "videotoolbox" | "nvenc" | "vaapi" | "software" | "unknown";
 
 export const DESKTOP_SERVICE_ID = "showrunner-media-studio-desktop";
 
@@ -55,7 +55,12 @@ export async function probeHardwareAcceleration(
       const { code, stdout } = await child.output();
       if (code !== 0) return "unknown";
       const encoders = new TextDecoder().decode(stdout);
-      return /\bh264_videotoolbox\b/u.test(encoders) ? "videotoolbox" : "software";
+      if (/\bh264_videotoolbox\b/u.test(encoders)) return "videotoolbox";
+      if (Deno.build.os === "linux") {
+        if (/\bh264_nvenc\b/u.test(encoders)) return "nvenc";
+        if (/\bh264_vaapi\b/u.test(encoders)) return "vaapi";
+      }
+      return "software";
     } finally {
       clearTimeout(timer);
     }
@@ -279,17 +284,42 @@ export async function releaseDesktopInstanceLock(
 export async function focusExistingDesktopWindow(
   appName = "Showrunner Media Studio",
 ): Promise<boolean> {
-  if (Deno.build.os !== "darwin") return false;
-  try {
-    const { code } = await new Deno.Command("osascript", {
-      args: ["-e", `tell application "${appName}" to activate`],
-      stdout: "null",
-      stderr: "null",
-    }).output();
-    return code === 0;
-  } catch {
-    return false;
+  if (Deno.build.os === "darwin") {
+    try {
+      const { code } = await new Deno.Command("osascript", {
+        args: ["-e", `tell application "${appName}" to activate`],
+        stdout: "null",
+        stderr: "null",
+      }).output();
+      return code === 0;
+    } catch {
+      return false;
+    }
   }
+  if (Deno.build.os === "linux") {
+    // Hyprland / Omarchy native focus first, then X11/EWMH wmctrl fallback.
+    try {
+      const { code } = await new Deno.Command("hyprctl", {
+        args: ["dispatch", "focuswindow", "class:^(Showrunner-MediaStudio|showrunner-mediastudio)$"],
+        stdout: "null",
+        stderr: "null",
+      }).output();
+      if (code === 0) return true;
+    } catch {
+      // Not running Hyprland.
+    }
+    try {
+      const { code } = await new Deno.Command("wmctrl", {
+        args: ["-a", appName],
+        stdout: "null",
+        stderr: "null",
+      }).output();
+      return code === 0;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 function isLoopback(hostname: string): boolean {

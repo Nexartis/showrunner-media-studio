@@ -16,7 +16,7 @@ import {
 } from './src/server.ts';
 
 export const WINDOW_CONFIG = {
-	title: 'Showrunner Media Studio · The AI Music Video Show',
+	title: 'Showrunner Media Studio',
 	width: 1480,
 	height: 960
 };
@@ -74,8 +74,12 @@ async function main(): Promise<void> {
 	const acceleration = await probeAcceleration();
 	const accelerationLabel = acceleration === 'videotoolbox'
 		? 'Apple VideoToolbox (h264_videotoolbox probe confirmed)'
+		: acceleration === 'nvenc'
+		? 'NVIDIA NVENC (h264_nvenc probe confirmed)'
+		: acceleration === 'vaapi'
+		? 'Linux VA-API (h264_vaapi probe confirmed)'
 		: acceleration === 'software'
-		? 'software (h264_videotoolbox unavailable)'
+		? 'software (CPU libx264)'
 		: 'unknown (ffmpeg encoder probe unavailable)';
 
 	const handler = createDesktopHandler({

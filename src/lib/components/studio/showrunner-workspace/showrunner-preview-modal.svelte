@@ -89,7 +89,7 @@
 
 			<div class="modal-actions-bar">
 				<button type="button" class="btn-flow-secondary" onclick={() => onQueueDownload(content)}>
-					⬇️ Add to preview download queue
+					Download Video
 				</button>
 				<button type="button" class="btn-flow-primary" onclick={onClose}> Done </button>
 			</div>
