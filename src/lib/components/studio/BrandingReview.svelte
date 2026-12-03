@@ -18,9 +18,18 @@
 		onDraftStateChange
 	}: Props = $props();
 
-	type Filter = 'all' | 'review' | 'approved' | 'verified' | 'needs_review' | 'unverified' | 'test';
+	type Filter =
+		| 'all'
+		| 'branded'
+		| 'review'
+		| 'approved'
+		| 'verified'
+		| 'needs_review'
+		| 'unverified'
+		| 'test';
 	const FILTERS: Array<{ id: Filter; label: string }> = [
 		{ id: 'all', label: 'All incoming' },
+		{ id: 'branded', label: 'Branded' },
 		{ id: 'review', label: 'Needs review' },
 		{ id: 'approved', label: 'Approved' },
 		{ id: 'verified', label: 'Research verified' },
@@ -125,6 +134,8 @@
 	let validating = $state(false);
 	let validatingSha = $state('');
 	let savingSha = $state('');
+	let rerenderingSha = $state('');
+	let syncingCatalog = $state(false);
 	let researchSha = $state('');
 	let researchLinks = $state<Record<string, string>>({});
 	let job = $state<RebrandJob | null>(null);
@@ -132,6 +143,9 @@
 	let toast = $state('');
 	let toastTimer: ReturnType<typeof setTimeout> | null = null;
 	let baseline = $state<Record<string, string>>({});
+	let previewVariant = $state<'branded' | 'original'>('branded');
+	let mediaVersion = $state(1);
+	let previewVideoEl = $state<HTMLVideoElement | null>(null);
 
 	function editableSignature(item: BrandingReviewItem): string {
 		return JSON.stringify([
@@ -153,6 +167,7 @@
 	const visible = $derived.by(() => {
 		const needle = search.trim().toLowerCase();
 		return items.filter((item) => {
+			if (filter === 'branded' && !item.brandedPath) return false;
 			if (filter === 'review' && !['pending', 'needs_correction', 'held'].includes(item.decision))
 				return false;
 			if (filter === 'approved' && item.decision !== 'approved') return false;
@@ -171,6 +186,7 @@
 		const count = (matcher: (item: BrandingReviewItem) => boolean) => items.filter(matcher).length;
 		return {
 			all: items.length,
+			branded: count((item) => Boolean(item.brandedPath)),
 			review: count((item) => ['pending', 'needs_correction', 'held'].includes(item.decision)),
 			approved: count((item) => item.decision === 'approved'),
 			verified: count((item) => item.researchStatus === 'verified'),
@@ -190,7 +206,23 @@
 		items.filter((item) => baseline[item.sourceSha256] !== editableSignature(item))
 	);
 	const busy = $derived(
-		Boolean(savingSha || validating || validatingSha || researchSha || analyzing)
+		Boolean(
+			savingSha ||
+				validating ||
+				validatingSha ||
+				researchSha ||
+				analyzing ||
+				rerenderingSha ||
+				syncingCatalog
+		)
+	);
+	const effectivePreviewVariant = $derived<'branded' | 'original'>(
+		selectedItem?.brandedPath && previewVariant === 'branded' ? 'branded' : 'original'
+	);
+	const previewSrc = $derived(
+		selectedItem
+			? `/api/branding/media?sha=${encodeURIComponent(selectedItem.sourceSha256)}&variant=${effectivePreviewVariant}&v=${mediaVersion}`
+			: ''
 	);
 	// Unsaved edits are never ready: the banner cannot claim readiness while a
 	// local decision is not on the intake record.
@@ -281,11 +313,81 @@
 		field: 'title' | 'artist' | 'handle' | 'platform' | 'note' | 'reviewerName',
 		value: string
 	): void {
-		items = items.map((item) =>
-			item.sourceSha256 === sha
-				? { ...item, saved: false, label: { ...item.label, [field]: value } }
-				: item
-		);
+		items = items.map((item) => {
+			if (item.sourceSha256 !== sha) return item;
+			if (field === 'note' || field === 'reviewerName') {
+				return { ...item, saved: false, [field]: value };
+			}
+			return { ...item, saved: false, label: { ...item.label, [field]: value } };
+		});
+	}
+
+	function seekPreview(targetSeconds: number): void {
+		if (!previewVideoEl) return;
+		const duration = Number.isFinite(previewVideoEl.duration)
+			? previewVideoEl.duration
+			: (selectedItem?.durationSeconds ?? 0);
+		const clamped =
+			targetSeconds < 0 ? Math.max(0, duration + targetSeconds) : Math.max(0, targetSeconds);
+		previewVideoEl.currentTime = clamped;
+		void previewVideoEl.play().catch(() => {});
+	}
+
+	async function saveAndRerender(item: BrandingReviewItem): Promise<void> {
+		rerenderingSha = item.sourceSha256;
+		error = '';
+		try {
+			let current = item;
+			if (!researchReady(current.researchStatus)) {
+				// Save any draft label edits first, then validate so approval is permitted.
+				const draftSaved = await saveItem(current, current.decision === 'approved' ? 'pending' : current.decision);
+				if (!draftSaved) return;
+				await validateMany([current.sourceSha256]);
+				const refreshed = items.find((row) => row.sourceSha256 === item.sourceSha256);
+				if (!refreshed || !researchReady(refreshed.researchStatus)) {
+					error = 'Validate the label before re-rendering.';
+					return;
+				}
+				current = refreshed;
+			}
+			const approved = await saveItem(current, 'approved');
+			if (!approved) return;
+			const response = await fetch('/api/branding/rebrand', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ sourceShas: [current.sourceSha256] })
+			});
+			const data = await response.json();
+			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Re-brand refused');
+			job = data.job;
+			pollJob();
+			showToast(`Re-rendering "${current.label.title}"…`);
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message : String(cause);
+		} finally {
+			rerenderingSha = '';
+		}
+	}
+
+	async function syncToCatalog(): Promise<void> {
+		syncingCatalog = true;
+		error = '';
+		try {
+			const response = await fetch('/api/local/show-compiler/sync-local', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({})
+			});
+			const data = await response.json();
+			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Catalog sync failed');
+			showToast(
+				`Synced ${data.synced ?? 0} video(s) into Show Compiler catalog (${data.total ?? 0} total).`
+			);
+		} catch (cause) {
+			error = cause instanceof Error ? cause.message : String(cause);
+		} finally {
+			syncingCatalog = false;
+		}
 	}
 
 	async function saveItem(item: BrandingReviewItem, decision = item.decision): Promise<boolean> {
@@ -503,7 +605,15 @@
 				// Keep the last durable job evidence; the next poll retries.
 			}
 			if (keepPolling && job?.id === activeId) schedule();
-			else jobTimer = null;
+			else {
+				jobTimer = null;
+				if (job?.status === 'completed') {
+					mediaVersion += 1;
+					previewVariant = 'branded';
+					if (dirtyRows.length === 0) void load();
+					showToast('Branded video render complete — preview updated.');
+				}
+			}
 		};
 		schedule();
 	}
@@ -577,6 +687,14 @@
 				disabled={validating || !realItems.some((item) => item.decision === 'approved')}
 			>
 				{rebrandLabel}
+			</Button>
+			<Button
+				variant="primary"
+				size="sm"
+				onclick={() => void syncToCatalog()}
+				disabled={syncingCatalog || !items.some((item) => item.brandedPath)}
+			>
+				{syncingCatalog ? 'Syncing…' : 'Send to Show Catalog'}
 			</Button>
 		</div>
 	</header>
@@ -826,17 +944,35 @@
 									/>
 								</td>
 								<td>
-									<Button
-										variant="secondary"
-										size="sm"
-										onclick={(event) => {
-											event.stopPropagation();
-											void saveItem(item);
-										}}
-										disabled={savingSha === item.sourceSha256}
-									>
-										{savingSha === item.sourceSha256 ? 'Saving…' : 'Save'}
-									</Button>
+									<div class="row-save-stack">
+										<Button
+											variant="secondary"
+											size="sm"
+											onclick={(event) => {
+												event.stopPropagation();
+												void saveItem(item);
+											}}
+											disabled={savingSha === item.sourceSha256}
+										>
+											{savingSha === item.sourceSha256 ? 'Saving…' : 'Save'}
+										</Button>
+										<Button
+											variant="ghost"
+											size="sm"
+											onclick={(event) => {
+												event.stopPropagation();
+												selectedSha = item.sourceSha256;
+												void saveAndRerender(item);
+											}}
+											disabled={
+												rerenderingSha === item.sourceSha256 ||
+												savingSha === item.sourceSha256 ||
+												job?.status === 'running'
+											}
+										>
+											{rerenderingSha === item.sourceSha256 ? 'Rendering…' : 'Re-render'}
+										</Button>
+									</div>
 									<span class="saved-line">
 										{item.saved
 											? `Saved ${item.updatedAt?.slice(0, 16).replace('T', ' ')}`
@@ -850,9 +986,78 @@
 			</div>
 
 			{#if selectedItem}
-				<aside class="evidence" aria-label="Research evidence">
+				<aside class="evidence" aria-label="Video preview and review inspector">
+					<div class="preview-shell">
+						<div class="preview-bar">
+							<div class="preview-tabs" role="group" aria-label="Video version">
+								<button
+									type="button"
+									class="preview-tab"
+									class:active={effectivePreviewVariant === 'branded'}
+									disabled={!selectedItem.brandedPath}
+									onclick={() => (previewVariant = 'branded')}
+								>
+									Branded
+								</button>
+								<button
+									type="button"
+									class="preview-tab"
+									class:active={effectivePreviewVariant === 'original'}
+									onclick={() => (previewVariant = 'original')}
+								>
+									Original
+								</button>
+							</div>
+							<div class="preview-jumps">
+								<button type="button" class="preview-tab" onclick={() => seekPreview(0)}>
+									Intro (0s)
+								</button>
+								<button type="button" class="preview-tab" onclick={() => seekPreview(-4.5)}>
+									Outro (-4.5s)
+								</button>
+							</div>
+						</div>
+						{#key previewSrc}
+							<video
+								bind:this={previewVideoEl}
+								class="preview-video"
+								src={previewSrc}
+								controls
+								preload="metadata"
+								playsinline
+							>
+								<track kind="captions" />
+							</video>
+						{/key}
+					</div>
 					<h2>{selectedItem.label.title}</h2>
-					<p class="evidence-artist">{selectedItem.label.artist}</p>
+					<p class="evidence-artist">
+						{selectedItem.label.artist}{#if selectedItem.label.handle} · {selectedItem.label.handle}{/if}
+					</p>
+					<div class="inspector-actions">
+						<Button
+							variant="primary"
+							size="sm"
+							onclick={() => void saveAndRerender(selectedItem)}
+							disabled={
+								rerenderingSha === selectedItem.sourceSha256 ||
+								savingSha === selectedItem.sourceSha256 ||
+								job?.status === 'running'
+							}
+						>
+							{rerenderingSha === selectedItem.sourceSha256
+								? 'Starting render…'
+								: 'Save & Re-render'}
+						</Button>
+						<Button
+							variant="secondary"
+							size="sm"
+							onclick={() => void saveItem(selectedItem, 'approved')}
+							disabled={savingSha === selectedItem.sourceSha256 || !selectedResearchReady}
+						>
+							Approve label
+						</Button>
+					</div>
 					<div class="evidence-meta">
 						<span class="badge {statusClass(selectedItem.researchStatus)}">
 							{researchLabel(selectedItem.researchStatus)}
@@ -1258,15 +1463,62 @@
 	}
 	.evidence {
 		display: grid;
-		gap: 0.5rem;
+		gap: 0.6rem;
 		position: sticky;
 		top: 0.5rem;
-		padding: 0.8rem;
+		padding: 0.85rem;
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-lg);
 		background: var(--color-surface-card);
-		max-height: 65vh;
+		max-height: 84vh;
 		overflow: auto;
+	}
+	.preview-shell {
+		display: grid;
+		gap: 0.4rem;
+	}
+	.preview-bar {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.35rem;
+	}
+	.preview-tabs,
+	.preview-jumps,
+	.inspector-actions,
+	.row-save-stack {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.3rem;
+		align-items: center;
+	}
+	.preview-tab {
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-sm);
+		background: var(--color-surface-raised);
+		color: var(--color-text-secondary);
+		font: inherit;
+		font-size: var(--text-2xs);
+		padding: 0.2rem 0.5rem;
+		cursor: pointer;
+	}
+	.preview-tab.active {
+		border-color: var(--color-accent-interactive-border);
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-text-primary);
+		font-weight: 600;
+	}
+	.preview-tab:disabled {
+		opacity: 0.45;
+		cursor: not-allowed;
+	}
+	.preview-video {
+		width: 100%;
+		aspect-ratio: 16 / 9;
+		border-radius: var(--radius-md);
+		background: var(--color-surface-bg);
+		border: 1px solid var(--color-border-subtle);
 	}
 	.evidence h2 {
 		margin: 0;
