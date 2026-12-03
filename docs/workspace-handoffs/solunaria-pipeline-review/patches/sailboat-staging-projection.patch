@@ -1,0 +1,243 @@
+--- a/local-solunaria-studio/backend/server.py
++++ b/local-solunaria-studio/backend/server.py
+@@ -151,6 +151,9 @@
+                 content='text/plain; charset=utf-8' if kind=='cue' else ('application/json; charset=utf-8' if kind=='metadata' else None)
+                 return self.send_file(path_file,download=path_file.name,content_type=content)
+             if path=='/api/catalog/version': return self.json(store.catalog_version())
++            if path=='/api/studio/catalog':
++                from .studio_catalog import studio_catalog
++                return self.json(studio_catalog(store,urllib.parse.parse_qs(url.query,keep_blank_values=True)))
+             if path=='/api/catalog': return self.json(store.get_catalog())
+             if path=='/api/program': return self.json(program_status(store))
+             if path=='/api/set-paths':
+--- /dev/null
++++ b/local-solunaria-studio/backend/studio_catalog.py
+@@ -0,0 +1,84 @@
++"""Bounded music metadata projection for the local video Studio.
++
++Dense analyzer arrays remain in the canonical library. Creative source text is
++preserved verbatim: never truncate a prompt or lyric to fit a transport limit.
++"""
++import copy
++import json
++
++from .store import ValidationError
++
++MAX_RESPONSE_BYTES = 8_000_000
++TRACK_FIELDS = (
++    'id', 'revision', 'title', 'artist', 'album', 'genre', 'tags', 'role',
++    'prompt', 'lyrics', 'generationProvenance', 'visualRecipe',
++    'sourceSha256', 'selectedVersionId', 'durationSeconds',
++    'requestedBpm', 'measuredBpm', 'verifiedBpm',
++    'requestedKey', 'detectedKey', 'verifiedKey',
++    'requestedDurationSeconds', 'arrangementReview',
++)
++VERSION_FIELDS = (
++    'id', 'label', 'kind', 'sha256', 'sourceVersionId', 'durationSeconds',
++    'audioAvailable', 'createdAt', 'masteringStatus', 'settings',
++)
++
++
++def _parameters(query):
++    if not isinstance(query, dict) or set(query) - {'trackId', 'query', 'limit', 'offset'}:
++        raise ValidationError('Unknown Studio catalog parameter')
++    values = {}
++    for key, entries in query.items():
++        if not isinstance(entries, list) or len(entries) != 1 or not isinstance(entries[0], str):
++            raise ValidationError('Expected one value per Studio catalog parameter')
++        values[key] = entries[0]
++    for key in ('trackId', 'query'):
++        if len(values.get(key, '')) > 300 or '\x00' in values.get(key, ''):
++            raise ValidationError('Studio catalog identity or query is too long')
++    for key, default, low, high in (('limit', '100', 1, 100), ('offset', '0', 0, 100000)):
++        value = values.get(key, default)
++        if not value.isascii() or not value.isdecimal() or len(value) > 6:
++            raise ValidationError('Invalid Studio catalog pagination')
++        number = int(value)
++        if not low <= number <= high:
++            raise ValidationError('Studio catalog pagination is outside supported bounds')
++        values[key] = number
++    return values
++
++
++def studio_catalog(store, query):
++    """Select identity cheaply, hydrate only a bounded page, omit dense analyses."""
++    params = _parameters(query)
++    exact, needle = params.get('trackId'), params.get('query', '').strip().casefold()
++    with store.lock:
++        with store.connect() as db:
++            # SQLite extracts only discovery fields; Python never loads every
++            # track's dense analysis merely to find one title or exact identity.
++            rows = db.execute(
++                "SELECT id, json_extract(body, '$.title') AS title, "
++                "json_extract(body, '$.artist') AS artist FROM tracks ORDER BY rowid"
++            ).fetchall()
++        ids = [
++            row['id'] for row in rows
++            if (exact is None or row['id'] == exact)
++            and (not needle or any(
++                needle in str(row[field] or '').casefold() for field in ('id', 'title', 'artist')
++            ))
++        ]
++        tracks = []
++        for tid in ids[params['offset']:params['offset'] + params['limit']]:
++            source = store.get_track(tid)
++            track = {key: copy.deepcopy(source[key]) for key in TRACK_FIELDS if key in source}
++            track['versions'] = [
++                {key: copy.deepcopy(version[key]) for key in VERSION_FIELDS if key in version}
++                for version in source.get('versions', [])
++            ]
++            tracks.append(track)
++        result = {
++            'ok': True, 'tracks': tracks, 'total': len(ids),
++            'limit': params['limit'], 'offset': params['offset'],
++            'catalogVersion': store.catalog_version()['version'],
++        }
++    if len(json.dumps(result, ensure_ascii=False, allow_nan=False).encode()) > MAX_RESPONSE_BYTES:
++        raise ValidationError('Studio metadata page exceeds 8 MB; request a smaller limit')
++    return result
++
+--- /dev/null
++++ b/local-solunaria-studio/tests/test_studio_catalog.py
+@@ -0,0 +1,141 @@
++import copy
++import json
++import tempfile
++import threading
++import unittest
++import urllib.error
++import urllib.request
++from http.server import ThreadingHTTPServer
++from pathlib import Path
++from unittest.mock import patch
++
++from backend.server import Handler
++from backend.store import Store, ValidationError
++from backend.studio_catalog import studio_catalog
++
++
++class QuietHandler(Handler):
++    def log_message(self, *_args):
++        pass
++
++
++class StudioCatalogTests(unittest.TestCase):
++    def setUp(self):
++        self.tmp = tempfile.TemporaryDirectory()
++        root = Path(self.tmp.name)
++        self.store = Store(root / 'data', root / 'empty')
++        audio = root / 'fixture.wav'
++        audio.write_bytes(b'fixture-only')
++        self.track = {
++            'id': 'SOL-TEST', 'title': 'Lúna at Sea', 'artist': 'Squircle',
++            'revision': 3, 'genre': 'House', 'selectedVersionId': 'master',
++            'technicalStatus': 'manual_review', 'grid': {'verified': False},
++            'cues': [], 'prompt': 'Exact music prompt {{literal}}',
++            'lyrics': 'First line\nSecond line 🌙',
++            'generationProvenance': {'provider': 'music', 'model': 'source-v1',
++                'sourceGenerationId': 'original-123', 'requestedSettings': {'bpm': 122}},
++            'visualRecipe': {'prompt': 'Sea {{track.title}}', 'negativePrompt': '',
++                'providerId': 'comfy', 'modelId': 'registered'},
++            'sourceSha256': 'a' * 64, 'requestedBpm': 122, 'verifiedBpm': 121.5,
++            'versions': [
++                {'id': 'original', 'path': str(audio), 'sha256': 'a' * 64,
++                 'durationSeconds': 30, 'analysis': {'rms': [0.1, 0.2]}},
++                {'id': 'master', 'path': str(audio), 'sha256': 'b' * 64,
++                 'sourceVersionId': 'original', 'durationSeconds': 30,
++                 'settings': {'normalize': False}, 'analysis': {'rms': [0.2, 0.3]}}
++            ],
++            'analysis': {'waveform': [0.1, 0.2]},
++            'versionProjectionHistory': [{'analysis': {'waveform': [1, 2]}}],
++        }
++        self.save(self.track)
++
++    def save(self, track):
++        with self.store.connect() as db:
++            db.execute('INSERT OR REPLACE INTO tracks VALUES(?,?)',
++                       (track['id'], json.dumps(track)))
++
++    def tearDown(self):
++        self.tmp.cleanup()
++
++    def test_exact_projection_preserves_text_provenance_versions_without_dense_data(self):
++        before = self.store.get_track('SOL-TEST', True)
++        with patch.object(self.store, 'get_catalog', side_effect=AssertionError('bulk refused')):
++            result = studio_catalog(self.store, {'trackId': ['SOL-TEST']})
++        row = result['tracks'][0]
++        for field in ('prompt', 'lyrics', 'generationProvenance', 'visualRecipe', 'sourceSha256'):
++            self.assertEqual(row[field], self.track[field])
++        self.assertEqual(row['versions'][1]['sha256'], 'b' * 64)
++        self.assertEqual(row['versions'][1]['sourceVersionId'], 'original')
++        self.assertTrue(row['versions'][1]['audioAvailable'])
++        self.assertNotIn('analysis', row)
++        self.assertNotIn('versionProjectionHistory', row)
++        self.assertNotIn('analysis', row['versions'][0])
++        self.assertNotIn('path', row['versions'][0])
++        self.assertEqual(self.store.get_track('SOL-TEST', True), before)
++
++    def test_query_unicode_casefold_and_pagination_hydrate_only_selected_page(self):
++        other = copy.deepcopy(self.track)
++        other.update(id='SOL-SECOND', title='LÚNA home')
++        self.save(other)
++        with patch.object(self.store, 'get_track', wraps=self.store.get_track) as hydrate:
++            page = studio_catalog(self.store, {'query': ['lÚnA'], 'limit': ['1'], 'offset': ['1']})
++        self.assertEqual(page['total'], 2)
++        self.assertEqual([row['id'] for row in page['tracks']], ['SOL-SECOND'])
++        self.assertEqual(hydrate.call_args_list[0].args, ('SOL-SECOND',))
++        self.assertEqual(hydrate.call_count, 1)
++        self.assertEqual(studio_catalog(self.store, {'query': ['squircle']})['total'], 2)
++
++    def test_missing_exact_id_and_past_end_are_empty(self):
++        self.assertEqual(studio_catalog(self.store, {'trackId': ['missing']})['tracks'], [])
++        self.assertEqual(studio_catalog(self.store, {'offset': ['99']})['tracks'], [])
++
++    def test_invalid_parameters_refuse_before_reading_library(self):
++        for params in ({'limit': ['0']}, {'limit': ['101']}, {'offset': ['-1']},
++                       {'limit': ['1', '2']}, {'query': ['x' * 301]},
++                       {'trackId': ['a\x00b']}, {'unknown': ['']},
++                       {'offset': ['99999999999999999999']}, {'limit': ['１']}):
++            with self.subTest(params=params), self.assertRaises(ValidationError):
++                studio_catalog(self.store, params)
++
++    def test_dense_catalog_over_32mb_does_not_break_exact_metadata_projection(self):
++        track = copy.deepcopy(self.track)
++        track['analysis'] = {'denseFixture': 'x' * 33_000_001}
++        self.save(track)
++        self.assertGreater(len(json.dumps(track)), 32_000_000)
++        result = studio_catalog(self.store, {'trackId': ['SOL-TEST']})
++        self.assertLess(len(json.dumps(result)), 5000)
++        self.assertEqual(result['tracks'][0]['lyrics'], self.track['lyrics'])
++
++    def test_oversize_creative_metadata_is_explicitly_refused_not_truncated(self):
++        with patch('backend.studio_catalog.MAX_RESPONSE_BYTES', 100):
++            with self.assertRaisesRegex(ValidationError, 'smaller limit'):
++                studio_catalog(self.store, {})
++        self.assertEqual(self.store.get_track('SOL-TEST', True)['prompt'], self.track['prompt'])
++
++    def test_http_route_preserves_full_catalog_and_validates_query(self):
++        server = ThreadingHTTPServer(('127.0.0.1', 0), QuietHandler)
++        server.store = self.store
++        thread = threading.Thread(target=server.serve_forever, daemon=True)
++        thread.start()
++        base = 'http://127.0.0.1:' + str(server.server_port)
++        try:
++            with urllib.request.urlopen(base + '/api/studio/catalog?trackId=SOL-TEST') as response:
++                result = json.load(response)
++                self.assertEqual(response.headers['Cache-Control'], 'no-store')
++            self.assertEqual(result['tracks'][0]['prompt'], self.track['prompt'])
++            self.assertEqual(result['catalogVersion'], self.store.catalog_version()['version'])
++            for query in ('limit=0', 'limit=1&limit=2', 'unknown='):
++                with self.assertRaises(urllib.error.HTTPError) as error:
++                    urllib.request.urlopen(base + '/api/studio/catalog?' + query)
++                self.assertEqual(error.exception.code, 400)
++            with urllib.request.urlopen(base + '/api/catalog') as response:
++                self.assertIn('analysis', json.load(response)['tracks'][0])
++        finally:
++            server.shutdown()
++            server.server_close()
++            thread.join(timeout=2)
++
++
++if __name__ == '__main__':
++    unittest.main()
++

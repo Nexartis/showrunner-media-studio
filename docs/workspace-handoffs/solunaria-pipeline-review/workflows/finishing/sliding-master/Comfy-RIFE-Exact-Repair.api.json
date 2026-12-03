@@ -1,0 +1,7 @@
+{
+  "1": {"class_type":"LoadVideo","inputs":{"file":"interpolation-anchors.mp4"}},
+  "2": {"class_type":"GetVideoComponents","inputs":{"video":["1",0]}},
+  "3": {"class_type":"FrameInterpolationModelLoader","inputs":{"model_name":"rife_v4.26_heavy.safetensors"}},
+  "4": {"class_type":"FrameInterpolate","inputs":{"interp_model":["3",0],"images":["2",0],"multiplier":2}},
+  "14": {"class_type":"SaveWEBM","inputs":{"images":["4",0],"filename_prefix":"AIMVS/Mastering/ExactRepair","codec":"vp9","fps":30,"crf":12}}
+}

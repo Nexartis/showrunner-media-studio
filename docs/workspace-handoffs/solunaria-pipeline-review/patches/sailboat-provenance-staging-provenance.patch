@@ -1,0 +1,907 @@
+--- a/src/lib/dj-mix/visual-recipe.ts
++++ b/src/lib/dj-mix/visual-recipe.ts
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+ import { z } from 'zod';
++import { musicalContextSchema } from './provenance';
+ const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
+ const identifier = z.string().min(1).max(300);
+ const jsonObject = z
+@@ -36,6 +37,7 @@
+ 	audioAvailable: z.boolean().optional()
+ });
+ export const libraryTrackSnapshotSchema = z.object({
++	musicalContext: musicalContextSchema.optional(),
+ 	title: z.string().max(1000),
+ 	artist: z.string().max(1000),
+ 	genre: z.string().max(1000),
+@@ -50,15 +52,28 @@
+ 	selectedVersionId: identifier,
+ 	versions: z.array(versionSchema).max(500)
+ });
+-export const libraryTrackRefSchema = z.object({
+-	libraryId: z.literal('solunaria-local'),
+-	trackId: identifier,
+-	versionId: identifier,
+-	sourceSha256: sha256,
+-	sourceRevision: z.number().int().nonnegative(),
+-	snapshotSha256: sha256,
+-	snapshot: libraryTrackSnapshotSchema
+-});
++export const libraryTrackRefSchema = z
++	.object({
++		libraryId: z.literal('solunaria-local'),
++		trackId: identifier,
++		versionId: identifier,
++		sourceSha256: sha256,
++		sourceRevision: z.number().int().nonnegative(),
++		snapshotSha256: sha256,
++		snapshot: libraryTrackSnapshotSchema
++	})
++	.superRefine((value, context) => {
++		const musical = value.snapshot.musicalContext;
++		if (
++			musical &&
++			(musical.versionId !== value.versionId || musical.sourceSha256 !== value.sourceSha256)
++		)
++			context.addIssue({
++				code: 'custom',
++				path: ['snapshot', 'musicalContext'],
++				message: 'Musical context must bind the exact linked audio version and hash'
++			});
++	});
+ export type LibraryTrackRef = z.infer<typeof libraryTrackRefSchema>;
+ export interface LibraryTrack extends z.infer<typeof libraryTrackSnapshotSchema> {
+ 	id: string;
+--- a/src/lib/server/library-connector.ts
++++ b/src/lib/server/library-connector.ts
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+ import { createHash } from 'node:crypto';
++import { musicalContextSchema } from '../dj-mix/provenance';
+ import {
+ 	libraryTrackSnapshotSchema,
+ 	visualRecipeSchema,
+@@ -131,6 +132,45 @@
+ 			? text(raw.sourceSha256)
+ 			: undefined);
+ 
++	if (selected && hash && selected.audioAvailable !== false) {
++		const sourceVersion = (Array.isArray(raw.versions) ? raw.versions : []).find(
++			(version: Record<string, unknown>) => version.id === selected.id
++		) as Record<string, unknown> | undefined;
++		const review = raw.arrangementReview as Record<string, unknown> | undefined;
++		const warnings: string[] = [];
++		if (review && review.versionId !== selected.id)
++			warnings.push('Arrangement review belongs to another audio version; it was not inherited.');
++		snapshot.musicalContext = musicalContextSchema.parse({
++			versionId: selected.id,
++			sourceSha256: hash,
++			...(review?.versionId === selected.id ? { arrangementReview: review } : {}),
++			...(sourceVersion
++				? {
++						versionLineage: {
++							...(typeof sourceVersion.sourceVersionId === 'string'
++								? { sourceVersionId: sourceVersion.sourceVersionId }
++								: {}),
++							...(typeof sourceVersion.label === 'string' ? { label: sourceVersion.label } : {}),
++							...(typeof sourceVersion.kind === 'string' ? { kind: sourceVersion.kind } : {}),
++							...(typeof sourceVersion.masteringStatus === 'string'
++								? { masteringStatus: sourceVersion.masteringStatus }
++								: {}),
++							...(sourceVersion.settings && typeof sourceVersion.settings === 'object'
++								? {
++										settings: redact(
++											sourceVersion.settings,
++											'musicalContext.versionLineage.settings'
++										)
++									}
++								: {})
++						}
++					}
++				: {}),
++			warnings
++		});
++	}
++
++	snapshot.redactedMetadataPaths = redactedMetadataPaths;
+ 	const reference =
+ 		selected && hash && selected.audioAvailable !== false
+ 			? {
+--- /dev/null
++++ b/src/lib/server/dj-mix-provenance.ts
+@@ -0,0 +1,342 @@
++// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
++import { createHash } from 'node:crypto';
++import { createReadStream } from 'node:fs';
++import { lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
++import { join, relative, resolve } from 'node:path';
++import {
++	assetProvenanceRecordSchema,
++	assetProvenanceRefSchema,
++	type AssetProvenanceRecord,
++	type AssetProvenanceRef,
++	type GenerationProvenanceInput,
++	type FrameExtractionProvenanceInput
++} from '../dj-mix/provenance';
++import type { DjMixImportedAsset } from './dj-mix-import';
++
++const MAX_BYTES = 2_000_000;
++export class DjMixProvenanceError extends Error {
++	constructor(
++		readonly code: string,
++		message: string,
++		readonly status = 409
++	) {
++		super(message);
++	}
++}
++
++/** Portable export evidence, resolved from admitted media rather than arbitrary paths. */
++export async function resolveDjMixProvenanceForExport(
++	regions: ReadonlyArray<{ id: string; sha256?: string; provenanceRefs?: AssetProvenanceRef[] }>,
++	get: (id: string) => Promise<{ ref: AssetProvenanceRef; record: AssetProvenanceRecord }>
++) {
++	const records = new Map<string, { ref: AssetProvenanceRef; record: AssetProvenanceRecord }>();
++	const bindings: Array<{ regionId: string; outputSha256: string; refs: AssetProvenanceRef[] }> =
++		[];
++	for (const region of regions) {
++		if (!region.provenanceRefs?.length) continue;
++		for (const candidate of region.provenanceRefs) {
++			const ref = assetProvenanceRefSchema.parse(candidate);
++			if (!region.sha256 || ref.outputSha256 !== region.sha256)
++				fail(
++					'dj_mix_provenance_region_mismatch',
++					'Region provenance must bind its exact source bytes.'
++				);
++			if (!records.has(ref.id)) {
++				const result = await get(ref.id);
++				if (
++					result.ref.sha256 !== ref.sha256 ||
++					result.ref.outputSha256 !== ref.outputSha256 ||
++					result.ref.kind !== ref.kind
++				)
++					fail(
++						'dj_mix_provenance_region_mismatch',
++						'Export provenance does not match its immutable reference.'
++					);
++				records.set(ref.id, result);
++			}
++		}
++		bindings.push({
++			regionId: region.id,
++			outputSha256: region.sha256!,
++			refs: region.provenanceRefs
++		});
++	}
++	const result = {
++		schema: 'aimvs-dj-mix-provenance-export/v1' as const,
++		regions: bindings,
++		records: [...records.values()]
++	};
++	if (Buffer.byteLength(JSON.stringify(result)) > 32_000_000)
++		fail('dj_mix_provenance_export_too_large', 'Export provenance exceeds its supported size.');
++	return result;
++}
++
++function fail(code: string, message: string, status = 409): never {
++	throw new DjMixProvenanceError(code, message, status);
++}
++function canonical(value: unknown): unknown {
++	if (Array.isArray(value)) return value.map(canonical);
++	if (value && typeof value === 'object')
++		return Object.fromEntries(
++			Object.entries(value)
++				.filter(([, v]) => v !== undefined)
++				.sort(([a], [b]) => a.localeCompare(b))
++				.map(([k, v]) => [k, canonical(v)])
++		);
++	return value;
++}
++export function djMixProvenanceDigest(value: unknown): string {
++	return createHash('sha256')
++		.update(JSON.stringify(canonical(value)))
++		.digest('hex');
++}
++function portableContext(value: unknown, paths: string[], path = 'context', depth = 0): unknown {
++	if (depth > 64)
++		fail('dj_mix_provenance_invalid', 'Context nesting exceeds supported bounds.', 400);
++	if (Array.isArray(value))
++		return value.map((v, i) => portableContext(v, paths, path + '.' + i, depth + 1));
++	if (value && typeof value === 'object')
++		return Object.fromEntries(
++			Object.entries(value).map(([key, item]) => {
++				if (
++					/(?:api.?key|authorization|credential|password|access.?token|secret|^token$|^filePath$|^sourcePath$|^privateLocator$)/i.test(
++						key
++					)
++				) {
++					paths.push(path + '.' + key);
++					return [key, '[redacted]'];
++				}
++				return [key, portableContext(item, paths, path + '.' + key, depth + 1)];
++			})
++		);
++	return value;
++}
++export function createDjMixProvenanceService(options: {
++	artifactRoot: string;
++	tenantRef: string;
++	verifyAsset(id: string): Promise<DjMixImportedAsset>;
++}) {
++	const root = join(
++		resolve(options.artifactRoot),
++		'dj-mix-provenance',
++		createHash('sha256').update(options.tenantRef).digest('hex')
++	);
++	const records = join(root, 'records');
++	const index = join(root, 'assets');
++	async function safeRead(path: string): Promise<string> {
++		try {
++			const info = await lstat(path);
++			if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_BYTES)
++				fail(
++					'dj_mix_provenance_integrity_failed',
++					'Provenance record is not a supported immutable file.'
++				);
++			const rel = relative(await realpath(root), await realpath(path));
++			if (rel.startsWith('..') || rel.startsWith('/'))
++				fail('dj_mix_provenance_integrity_failed', 'Provenance is outside its custody root.');
++			return await readFile(path, 'utf8');
++		} catch (error) {
++			if ((error as NodeJS.ErrnoException).code === 'ENOENT')
++				fail('dj_mix_provenance_not_found', 'Provenance record not found.', 404);
++			throw error;
++		}
++	}
++	async function immutable(path: string, text: string) {
++		await mkdir(join(path, '..'), { recursive: true, mode: 0o700 });
++		try {
++			await writeFile(path, text, { flag: 'wx', mode: 0o400 });
++		} catch (error) {
++			if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
++		}
++		if ((await safeRead(path)) !== text)
++			fail('dj_mix_provenance_integrity_failed', 'Immutable provenance bytes conflict.');
++	}
++	async function checkedAsset(id: string) {
++		if (!/^asset-[a-f0-9]{64}$/.test(id))
++			fail('dj_mix_provenance_asset_invalid', 'Choose an admitted asset.', 400);
++		const asset = await options.verifyAsset(id);
++		const info = await lstat(asset.filePath);
++		if (!info.isFile() || info.isSymbolicLink() || info.size !== asset.byteLength)
++			fail('dj_mix_provenance_asset_changed', 'Referenced media is missing or changed.');
++		const digest = createHash('sha256');
++		for await (const chunk of createReadStream(asset.filePath)) digest.update(chunk);
++		if (digest.digest('hex') !== asset.sha256 || asset.id !== 'asset-' + asset.sha256)
++			fail('dj_mix_provenance_asset_changed', 'Referenced media bytes do not match custody.');
++		return asset;
++	}
++	async function load(id: string) {
++		if (!/^prov-[a-f0-9]{64}$/.test(id))
++			fail('dj_mix_provenance_not_found', 'Provenance record not found.', 404);
++		let record: AssetProvenanceRecord;
++		try {
++			record = assetProvenanceRecordSchema.parse(
++				JSON.parse(await safeRead(join(records, id + '.json')))
++			);
++		} catch (error) {
++			if (error instanceof DjMixProvenanceError) throw error;
++			fail('dj_mix_provenance_integrity_failed', 'Provenance record is invalid.');
++		}
++		const digest = djMixProvenanceDigest(record);
++		if (id !== 'prov-' + digest)
++			fail('dj_mix_provenance_integrity_failed', 'Provenance digest does not match its identity.');
++		const ref: AssetProvenanceRef = {
++			id,
++			sha256: digest,
++			outputSha256: record.output.sha256,
++			kind: record.kind
++		};
++		return { ref, record };
++	}
++	async function save(value: AssetProvenanceRecord) {
++		const record = assetProvenanceRecordSchema.parse(value);
++		const text = JSON.stringify(canonical(record));
++		if (Buffer.byteLength(text) > MAX_BYTES)
++			fail('dj_mix_provenance_too_large', 'Generation context exceeds its supported size.', 400);
++		const sha256 = djMixProvenanceDigest(record);
++		const ref: AssetProvenanceRef = {
++			id: 'prov-' + sha256,
++			sha256,
++			outputSha256: record.output.sha256,
++			kind: record.kind
++		};
++		const refs = await refsForAsset({ id: record.output.assetId, sha256: record.output.sha256 });
++		if (refs.length >= 32 && !refs.some((r) => r.id === ref.id))
++			fail(
++				'dj_mix_provenance_limit',
++				'Asset already has the maximum number of provenance associations.'
++			);
++		await immutable(join(records, ref.id + '.json'), text);
++		await immutable(join(index, record.output.sha256, ref.id + '.json'), JSON.stringify(ref));
++		return ref;
++	}
++	async function refsForAsset(asset: {
++		id: string;
++		sha256: string;
++	}): Promise<AssetProvenanceRef[]> {
++		if (!/^asset-[a-f0-9]{64}$/.test(asset.id) || !/^[a-f0-9]{64}$/.test(asset.sha256))
++			fail('dj_mix_provenance_asset_invalid', 'Asset identity is invalid.', 400);
++		let files: string[];
++		try {
++			files = await readdir(join(index, asset.sha256));
++		} catch (error) {
++			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
++			throw error;
++		}
++		if (files.length > 32)
++			fail('dj_mix_provenance_limit', 'Provenance association count exceeds supported bounds.');
++		return Promise.all(
++			files.sort().map(async (file) => {
++				if (!/^prov-[a-f0-9]{64}\.json$/.test(file))
++					fail('dj_mix_provenance_integrity_failed', 'Unexpected provenance association file.');
++				let ref: AssetProvenanceRef;
++				try {
++					ref = assetProvenanceRefSchema.parse(
++						JSON.parse(await safeRead(join(index, asset.sha256, file)))
++					);
++				} catch (error) {
++					if (error instanceof DjMixProvenanceError) throw error;
++					fail('dj_mix_provenance_integrity_failed', 'Invalid provenance association.');
++				}
++				const stored = await load(ref.id);
++				if (
++					file !== ref.id + '.json' ||
++					JSON.stringify(stored.ref) !== JSON.stringify(ref) ||
++					stored.record.output.assetId !== asset.id ||
++					ref.outputSha256 !== asset.sha256
++				)
++					fail(
++						'dj_mix_provenance_integrity_failed',
++						'Provenance association does not bind this asset.'
++					);
++				return ref;
++			})
++		);
++	}
++	return {
++		refsForAsset,
++		async get(id: string) {
++			const result = await load(id);
++			const asset = await checkedAsset(result.record.output.assetId);
++			if (
++				asset.sha256 !== result.ref.outputSha256 ||
++				asset.byteLength !== result.record.output.byteLength
++			)
++				fail('dj_mix_provenance_asset_changed', 'Provenance output differs from admitted media.');
++			if (result.record.kind === 'frame-extraction') {
++				const parent = await checkedAsset(result.record.extraction.parentAssetId);
++				if (parent.sha256 !== result.record.extraction.parentSha256)
++					fail('dj_mix_provenance_asset_changed', 'Continuation parent bytes changed.');
++			}
++			return result;
++		},
++		async recordGeneration(input: GenerationProvenanceInput) {
++			const asset = await checkedAsset(input.assetId);
++			const compiled = input.context.compiled as Record<string, unknown>;
++			if (
++				!compiled ||
++				compiled.digest !== input.compiledDigest ||
++				compiled.projectId !== input.projectId ||
++				compiled.revision !== input.revision ||
++				compiled.trackId !== input.trackId ||
++				compiled.workflowId !== input.workflowId ||
++				compiled.workflowVersion !== input.workflowVersion ||
++				compiled.workflowSha256 !== input.workflowSha256
++			)
++				fail(
++					'dj_mix_provenance_context_mismatch',
++					'Generation context does not match the compiled job.',
++					400
++				);
++			const redactedPaths: string[] = [];
++			const context = portableContext(input.context, redactedPaths) as Record<string, unknown>;
++			const generation = {
++				jobId: input.jobId,
++				providerJobId: input.providerJobId,
++				projectId: input.projectId,
++				revision: input.revision,
++				trackId: input.trackId,
++				compiledDigest: input.compiledDigest,
++				workflowId: input.workflowId,
++				workflowVersion: input.workflowVersion,
++				workflowSha256: input.workflowSha256
++			};
++			return save({
++				schema: 'aimvs-dj-mix-provenance/v1',
++				kind: 'generation',
++				output: { assetId: asset.id, sha256: asset.sha256, byteLength: asset.byteLength },
++				generation: { ...generation, provider: 'comfy', context, redactedPaths }
++			});
++		},
++		async recordFrameExtraction(input: FrameExtractionProvenanceInput) {
++			const asset = await checkedAsset(input.assetId),
++				parent = await checkedAsset(input.parentAssetId);
++			if (
++				asset.kind !== 'image' ||
++				parent.kind !== 'video' ||
++				parent.sha256 !== input.parentSha256 ||
++				parent.sourceDurationSeconds === undefined ||
++				input.timeSeconds > parent.sourceDurationSeconds
++			)
++				fail(
++					'dj_mix_provenance_parent_invalid',
++					'Frame extraction requires an admitted image and matching video parent/time.',
++					400
++				);
++			const extraction = {
++				parentAssetId: input.parentAssetId,
++				parentSha256: input.parentSha256,
++				frameIndex: input.frameIndex,
++				timeSeconds: input.timeSeconds,
++				fps: input.fps,
++				operationDigest: input.operationDigest,
++				toolVersion: input.toolVersion
++			};
++			return save({
++				schema: 'aimvs-dj-mix-provenance/v1',
++				kind: 'frame-extraction',
++				output: { assetId: asset.id, sha256: asset.sha256, byteLength: asset.byteLength },
++				extraction
++			});
++		}
++	};
++}
+--- a/src/lib/server/dj-mix-import.ts
++++ b/src/lib/server/dj-mix-import.ts
+@@ -1,5 +1,11 @@
+ // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+ import { createHash, randomUUID } from 'node:crypto';
++import { createDjMixProvenanceService } from './dj-mix-provenance';
++import type {
++	AssetProvenanceRef,
++	GenerationProvenanceInput,
++	FrameExtractionProvenanceInput
++} from '../dj-mix/provenance';
+ import { spawn } from 'node:child_process';
+ import { createReadStream, createWriteStream } from 'node:fs';
+ import { chmod, mkdir, readFile, stat, link, unlink, writeFile } from 'node:fs/promises';
+@@ -33,6 +39,7 @@
+ 	width: number;
+ 	height: number;
+ 	sourceDurationSeconds?: number;
++	provenanceRefs?: AssetProvenanceRef[];
+ }
+ 
+ export interface DjMixImportOptions {
+@@ -151,6 +158,12 @@
+ 		...options.sourceRoots,
+ 		artifactRoot
+ 	]);
++
++	const provenance = createDjMixProvenanceService({
++		artifactRoot,
++		tenantRef: options.tenantRef,
++		verifyAsset: getAsset
++	});
+ 
+ 	async function stage(source: DjMixImportSource, kind: 'audio' | 'visual') {
+ 		const name = safeFileName(
+@@ -246,10 +259,20 @@
+ 				'Imported asset is missing or changed.',
+ 				409
+ 			);
+-		return value;
++		const refs = await provenance.refsForAsset(value);
++		return { ...value, ...(refs.length ? { provenanceRefs: refs } : {}) };
+ 	}
+ 
+ 	return {
++		getProvenance: provenance.get,
++		async recordGenerationProvenance(input: GenerationProvenanceInput) {
++			await provenance.recordGeneration(input);
++			return getAsset(input.assetId);
++		},
++		async recordFrameExtractionProvenance(input: FrameExtractionProvenanceInput) {
++			await provenance.recordFrameExtraction(input);
++			return getAsset(input.assetId);
++		},
+ 		async importAudio(input: {
+ 			projectId: string;
+ 			title: string;
+--- a/src/lib/dj-mix/render-plan.ts
++++ b/src/lib/dj-mix/render-plan.ts
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+ import { createHash } from 'node:crypto';
++import type { AssetProvenanceRef } from './provenance';
+ 
+ import { compileDjMixBranding } from './branding.ts';
+ import {
+@@ -52,6 +53,7 @@
+ 			kind: DjMixVisualKind;
+ 			filePath?: string;
+ 			sha256?: string;
++			provenanceRefs?: AssetProvenanceRef[];
+ 			fit: DjMixVisualFit;
+ 			loop: boolean;
+ 			inSeconds: number;
+@@ -156,6 +158,7 @@
+ 			kind: region.kind,
+ 			...(region.filePath !== undefined ? { filePath: region.filePath } : {}),
+ 			...(region.sha256 !== undefined ? { sha256: region.sha256 } : {}),
++			...(region.provenanceRefs?.length ? { provenanceRefs: region.provenanceRefs } : {}),
+ 			fit: region.fit,
+ 			loop: region.loop,
+ 			inSeconds: region.inSeconds,
+--- /dev/null
++++ b/src/routes/api/local/dj-mix/provenance/+server.ts
+@@ -0,0 +1,23 @@
++// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
++import { json, type RequestHandler } from '@sveltejs/kit';
++import { importContext, importFailure } from '../_import-context';
++
++export const GET: RequestHandler = async (event) => {
++	try {
++		const context = importContext(event);
++		if (context instanceof Response) return context;
++		const params = event.url.searchParams;
++		if (params.getAll('id').length !== 1 || [...params.keys()].some((key) => key !== 'id'))
++			return json(
++				{
++					ok: false,
++					error_class: 'dj_mix_provenance_request_invalid',
++					message: 'One provenance identity is required.'
++				},
++				{ status: 400 }
++			);
++		return json({ ok: true, ...(await context.service.getProvenance(params.get('id') ?? '')) });
++	} catch (error) {
++		return importFailure(error);
++	}
++};
+--- /dev/null
++++ b/tests/unit/dj-mix-provenance.test.ts
+@@ -0,0 +1,249 @@
++// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
++import { createHash } from 'node:crypto';
++import {
++	mkdtempSync,
++	writeFileSync,
++	readFileSync,
++	chmodSync,
++	rmSync,
++	unlinkSync,
++	symlinkSync
++} from 'node:fs';
++import { join } from 'node:path';
++import { tmpdir } from 'node:os';
++import { afterEach, describe, expect, it } from 'vitest';
++import {
++	createDjMixProvenanceService,
++	resolveDjMixProvenanceForExport
++} from '../../src/lib/server/dj-mix-provenance';
++import { normalizeLibraryTrack } from '../../src/lib/server/library-connector';
++import { libraryTrackRefSchema } from '../../src/lib/dj-mix/visual-recipe';
++import type { DjMixImportedAsset } from '../../src/lib/server/dj-mix-import';
++const roots: string[] = [];
++afterEach(() => {
++	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
++});
++const hash = (value: string) => createHash('sha256').update(value).digest('hex');
++function fixture() {
++	const root = mkdtempSync(join(tmpdir(), 'dj-prov-'));
++	roots.push(root);
++	const assets = new Map<string, DjMixImportedAsset>();
++	function asset(bytes: string, kind: 'image' | 'video') {
++		const sha256 = hash(bytes),
++			filePath = join(root, sha256);
++		writeFileSync(filePath, bytes);
++		const value: DjMixImportedAsset = {
++			id: 'asset-' + sha256,
++			label: kind,
++			kind,
++			filePath,
++			sha256,
++			byteLength: Buffer.byteLength(bytes),
++			width: 32,
++			height: 32,
++			...(kind === 'video' ? { sourceDurationSeconds: 10 } : {})
++		};
++		assets.set(value.id, value);
++		return value;
++	}
++	const output = asset('generated-video', 'video'),
++		seed = asset('seed-image', 'image');
++	const options = {
++		artifactRoot: root,
++		tenantRef: 'owner',
++		verifyAsset: async (id: string) => {
++			const value = assets.get(id);
++			if (!value) throw Error('not admitted');
++			return value;
++		}
++	};
++	const service = createDjMixProvenanceService(options);
++	const fields = {
++		jobId: 'job-one',
++		projectId: 'project',
++		revision: 3,
++		trackId: 'track-one',
++		compiledDigest: 'a'.repeat(64),
++		workflowId: 'workflow',
++		workflowVersion: '1',
++		workflowSha256: 'b'.repeat(64)
++	};
++	const generation = {
++		assetId: output.id,
++		...fields,
++		context: {
++			compiled: { ...fields, digest: fields.compiledDigest },
++			input: {
++				resolvedRecipe: {
++					prompt: 'Original music {{literal}}',
++					lyrics: 'Line one\nLúna 🌙',
++					generationProvenance: { provider: 'music', apiKey: 'never-export' }
++				},
++				seed: { id: seed.id, sha256: seed.sha256, filePath: seed.filePath }
++			},
++			workflowGraph: { node: { inputs: { model: 'pinned-model' } } }
++		}
++	};
++	return { root, assets, output, seed, service, options, generation };
++}
++describe('DJ immutable provenance custody', () => {
++	it('freezes portable source context and resolves only hash-bound admitted output', async () => {
++		const f = fixture();
++		const ref = await f.service.recordGeneration(f.generation);
++		const result = await f.service.get(ref.id);
++		expect(result.ref).toEqual(ref);
++		expect(ref.outputSha256).toBe(f.output.sha256);
++		expect(JSON.stringify(result)).toContain('Lúna 🌙');
++		expect(JSON.stringify(result)).toContain('Original music {{literal}}');
++		expect(JSON.stringify(result)).not.toContain('never-export');
++		expect(JSON.stringify(result)).not.toContain(f.seed.filePath);
++		if (result.record.kind !== 'generation') throw Error('wrong kind');
++		expect(result.record.generation.redactedPaths).toHaveLength(2);
++		expect(result.record.generation.workflowSha256).toBe(f.generation.workflowSha256);
++	});
++	it('replays idempotently and retains several origins for identical media bytes', async () => {
++		const f = fixture();
++		const first = await f.service.recordGeneration(f.generation);
++		expect(await f.service.recordGeneration(f.generation)).toEqual(first);
++		await f.service.recordGeneration({ ...f.generation, jobId: 'job-two' });
++		const restarted = createDjMixProvenanceService(f.options);
++		expect(await restarted.refsForAsset(f.output)).toHaveLength(2);
++		expect((await restarted.get(first.id)).ref).toEqual(first);
++	});
++	it('refuses context from another revision before creating an association', async () => {
++		const f = fixture();
++		await expect(
++			f.service.recordGeneration({ ...f.generation, revision: 4 })
++		).rejects.toMatchObject({ code: 'dj_mix_provenance_context_mismatch' });
++		expect(await f.service.refsForAsset(f.output)).toEqual([]);
++	});
++	it('rejects tampered records and symlinks rather than following arbitrary paths', async () => {
++		const f = fixture();
++		const ref = await f.service.recordGeneration(f.generation);
++		const path = join(f.root, 'dj-mix-provenance', hash('owner'), 'records', ref.id + '.json');
++		const original = readFileSync(path, 'utf8');
++		chmodSync(path, 0o600);
++		writeFileSync(path, original.replace('pinned-model', 'changed-model'));
++		await expect(f.service.get(ref.id)).rejects.toMatchObject({
++			code: 'dj_mix_provenance_integrity_failed'
++		});
++		unlinkSync(path);
++		symlinkSync(f.output.filePath, path);
++		await expect(f.service.get(ref.id)).rejects.toMatchObject({
++			code: 'dj_mix_provenance_integrity_failed'
++		});
++		await expect(f.service.get('../../private')).rejects.toMatchObject({
++			code: 'dj_mix_provenance_not_found'
++		});
++	});
++	it('detects same-length byte changes and refuses cross-tenant provenance', async () => {
++		const f = fixture();
++		const ref = await f.service.recordGeneration(f.generation);
++		const other = createDjMixProvenanceService({ ...f.options, tenantRef: 'other' });
++		await expect(other.get(ref.id)).rejects.toMatchObject({ code: 'dj_mix_provenance_not_found' });
++		writeFileSync(f.output.filePath, 'xxxxxxxxxxxxxxx');
++		await expect(f.service.get(ref.id)).rejects.toMatchObject({
++			code: 'dj_mix_provenance_asset_changed'
++		});
++	});
++	it('records actual frame extraction parent identity/index/PTS and rejects mismatched parent', async () => {
++		const f = fixture();
++		const input = {
++			assetId: f.seed.id,
++			parentAssetId: f.output.id,
++			parentSha256: f.output.sha256,
++			frameIndex: 5,
++			timeSeconds: 5 / 24,
++			fps: 24,
++			operationDigest: 'c'.repeat(64),
++			toolVersion: 'ffmpeg fixture'
++		};
++		const ref = await f.service.recordFrameExtraction(input),
++			result = await f.service.get(ref.id);
++		expect(result.record.kind).toBe('frame-extraction');
++		if (result.record.kind !== 'frame-extraction') throw Error('wrong kind');
++		expect(result.record.extraction).toMatchObject({
++			frameIndex: 5,
++			timeSeconds: 5 / 24,
++			parentSha256: f.output.sha256
++		});
++		await expect(
++			f.service.recordFrameExtraction({ ...input, parentSha256: 'd'.repeat(64) })
++		).rejects.toMatchObject({ code: 'dj_mix_provenance_parent_invalid' });
++		await expect(
++			f.service.recordFrameExtraction({ ...input, timeSeconds: 11 })
++		).rejects.toMatchObject({ code: 'dj_mix_provenance_parent_invalid' });
++	});
++	it('exports immutable context for exact region hashes and rejects borrowed references', async () => {
++		const f = fixture();
++		const ref = await f.service.recordGeneration(f.generation);
++		const regions = [
++			{ id: 'one', sha256: f.output.sha256, provenanceRefs: [ref] },
++			{ id: 'two', sha256: f.output.sha256, provenanceRefs: [ref] }
++		];
++		const exported = await resolveDjMixProvenanceForExport(regions, f.service.get);
++		expect(exported.records).toHaveLength(1);
++		expect(exported.regions).toHaveLength(2);
++		expect(JSON.stringify(exported)).toContain('Lúna 🌙');
++		await expect(
++			resolveDjMixProvenanceForExport(
++				[{ id: 'other', sha256: f.seed.sha256, provenanceRefs: [ref] }],
++				f.service.get
++			)
++		).rejects.toMatchObject({ code: 'dj_mix_provenance_region_mismatch' });
++	});
++});
++describe('source-version musical context', () => {
++	const raw = {
++		id: 'song',
++		revision: 2,
++		title: 'Song',
++		artist: 'Artist',
++		genre: 'House',
++		prompt: 'Source prompt',
++		lyrics: 'Words',
++		selectedVersionId: 'master',
++		generationProvenance: { provider: 'music' },
++		arrangementReview: { versionId: 'master', phrasesVerified: true, introBars: 16, outroBars: 32 },
++		versions: [
++			{ id: 'original', sha256: 'a'.repeat(64), audioAvailable: true },
++			{
++				id: 'master',
++				sha256: 'b'.repeat(64),
++				sourceVersionId: 'original',
++				audioAvailable: true,
++				settings: { normalize: false, apiKey: 'never-return' }
++			}
++		]
++	};
++	it('pins arrangement review and mastering lineage to the exact selected source hash', () => {
++		const track = normalizeLibraryTrack(raw),
++			context = track.reference!.snapshot.musicalContext!;
++		expect(context).toMatchObject({
++			versionId: 'master',
++			sourceSha256: 'b'.repeat(64),
++			arrangementReview: raw.arrangementReview,
++			versionLineage: {
++				sourceVersionId: 'original',
++				settings: { normalize: false, apiKey: '[redacted]' }
++			}
++		});
++		expect(track.redactedMetadataPaths).toContain('musicalContext.versionLineage.settings.apiKey');
++		expect(JSON.stringify(track)).not.toContain('never-return');
++	});
++	it('never promotes a masters arrangement review onto an explicitly requested original', () => {
++		const ref = normalizeLibraryTrack(raw, 'original').reference!;
++		expect(ref.snapshot.musicalContext?.arrangementReview).toBeUndefined();
++		expect(ref.snapshot.musicalContext?.warnings).toHaveLength(1);
++		expect(ref.snapshot.musicalContext?.sourceSha256).toBe('a'.repeat(64));
++		expect(
++			libraryTrackRefSchema.safeParse({
++				...ref,
++				snapshot: {
++					...ref.snapshot,
++					musicalContext: { ...ref.snapshot.musicalContext, sourceSha256: 'b'.repeat(64) }
++				}
++			}).success
++		).toBe(false);
++	});
++});
+--- a/tests/unit/dj-mix-import.test.ts
++++ b/tests/unit/dj-mix-import.test.ts
+@@ -8,6 +8,44 @@
+ import { createDjMixImportService } from '../../src/lib/server/dj-mix-import';
+ 
+ const cleanups: Array<() => void> = [];
++
++describe('asset provenance admission integration', () => {
++	it('recovers a generated origin after restart without rewriting the media custody manifest', async () => {
++		const f = fixture();
++		const asset = await f.service.importAsset({ sourcePath: f.image });
++		const fields = {
++			jobId: 'fixture-job',
++			projectId: 'fixture-project',
++			revision: 1,
++			trackId: 'one',
++			compiledDigest: 'a'.repeat(64),
++			workflowId: 'fixture',
++			workflowVersion: '1',
++			workflowSha256: 'b'.repeat(64)
++		};
++		const admitted = await f.service.recordGenerationProvenance({
++			assetId: asset.id,
++			...fields,
++			context: {
++				compiled: { ...fields, digest: fields.compiledDigest },
++				input: { recipe: { prompt: 'Fixture only' } },
++				workflowGraph: {}
++			}
++		});
++		expect(admitted.provenanceRefs).toHaveLength(1);
++		const restarted = createDjMixImportService({
++			store: f.store,
++			tenantRef: 'test',
++			sourceRoots: [f.sources],
++			artifactRoot: f.artifacts
++		});
++		expect((await restarted.getAsset(asset.id)).provenanceRefs).toEqual(admitted.provenanceRefs);
++		const ref = admitted.provenanceRefs![0];
++		expect((await restarted.getProvenance(ref.id)).record.output.sha256).toBe(asset.sha256);
++		expect((await restarted.listAssets())[0].provenanceRefs).toEqual(admitted.provenanceRefs);
++	});
++});
++
+ afterEach(() => {
+ 	for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+ });
+--- a/tests/unit/dj-mix-render.test.ts
++++ b/tests/unit/dj-mix-render.test.ts
+@@ -18,6 +18,42 @@
+ const fontFile = join(process.cwd(), 'static/fonts/inter-700-normal.ttf');
+ 
+ const roots: string[] = [];
++
++describe('render provenance traceability', () => {
++	it('carries exact source provenance into the export plan without changing audio', () => {
++		const draft = makeDraft(),
++			baseline = compileDjMixRenderPlan(draft);
++		const ref = {
++			id: 'prov-' + 'd'.repeat(64),
++			sha256: 'd'.repeat(64),
++			outputSha256: 'e'.repeat(64),
++			kind: 'generation' as const
++		};
++		draft.visual = {
++			regions: [
++				{
++					id: 'source',
++					startSeconds: 0,
++					endSeconds: 2,
++					kind: 'image',
++					filePath: '/admitted/seed.png',
++					sha256: 'e'.repeat(64),
++					inSeconds: 0,
++					fit: 'cover',
++					loop: true,
++					card: 'none',
++					provenanceRefs: [ref]
++				}
++			]
++		};
++		const plan = compileDjMixRenderPlan(draft);
++		expect(plan.video.visualRegions[0].provenanceRefs).toEqual([ref]);
++		expect(plan.audio).toEqual(baseline.audio);
++		draft.visual.regions[0].sha256 = 'f'.repeat(64);
++		expect(() => compileDjMixRenderPlan(draft)).toThrow();
++	});
++});
++
+ let fixtureRoot = '';
+ let sourceRoot = '';
+ let outsideRoot = '';
