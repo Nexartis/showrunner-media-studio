@@ -244,6 +244,12 @@
 											</button>
 										{/if}
 									</div>
+								{:else if searchQuery.trim() || statusFilter !== 'all' || genreFilter !== 'all' || sourceFilter !== 'all'}
+									<strong>No submissions match these filters.</strong>
+									<span>Showing 0 of {totalCount} submissions.</span>
+									<button type="button" class="btn-row-action" onclick={clearFilters}>
+										Clear filters
+									</button>
 								{:else if errorMessage}
 									<strong>Could not load live submissions.</strong>
 									<span>{errorMessage}</span>
@@ -252,12 +258,6 @@
 											Retry
 										</button>
 									{/if}
-								{:else if searchQuery.trim() || statusFilter !== 'all' || genreFilter !== 'all' || sourceFilter !== 'all'}
-									<strong>No submissions match these filters.</strong>
-									<span>Showing 0 of {totalCount} submissions.</span>
-									<button type="button" class="btn-row-action" onclick={clearFilters}>
-										Clear filters
-									</button>
 								{:else if !connected}
 									<strong>No Showrunner connected.</strong>
 									<span>Connect to your Showrunner to view incoming video submissions.</span>

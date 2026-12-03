@@ -326,6 +326,7 @@
 			<a
 				href={resolve('/')}
 				class="brand-link"
+				aria-label="Media Studio"
 				onclick={(event) => {
 					event.preventDefault();
 					selectAndRelease('compiler');
@@ -663,9 +664,9 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 8px;
-		max-width: min(1260px, calc(100vw - 24px));
-		padding: 4px 10px;
+		gap: 6px;
+		max-width: min(1420px, calc(100vw - 16px));
+		padding: 4px 8px;
 		border: 1px solid var(--color-border-glass);
 		border-radius: var(--radius-2xl);
 		background: var(--color-surface-glass);
@@ -737,8 +738,9 @@
 		position: relative;
 		display: flex;
 		align-items: center;
-		gap: 8px;
-		padding: 2px 8px;
+		gap: 3px;
+		padding: 2px 4px;
+		min-width: 0;
 		overflow: visible;
 	}
 
@@ -746,9 +748,9 @@
 		position: relative;
 		display: inline-flex;
 		align-items: center;
-		gap: 6px;
+		gap: 5px;
 		min-height: 34px;
-		padding: 5px 10px;
+		padding: 5px 8px;
 		border: 1px solid transparent;
 		border-radius: var(--radius-xl);
 		background: transparent;
@@ -1032,12 +1034,31 @@
 		border-color: var(--color-border-subtle);
 	}
 
+	.desktop-showrunner-pill .conn-label {
+		max-width: 112px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	@media (max-width: 1320px) {
+		.brand-title {
+			display: none;
+		}
+		.station-nav-btn {
+			padding: 5px 6px;
+		}
+		.desktop-showrunner-pill .conn-label {
+			max-width: 84px;
+		}
+	}
+
 	@media (max-width: 1060px) {
 		.brand-title {
 			display: none;
 		}
 		.station-nav-btn {
-			padding: 5px 8px;
+			padding: 5px 6px;
 		}
 	}
 
