@@ -21,10 +21,11 @@ export const POST: RequestHandler = async (event) => {
 		const sourceShas = Array.isArray(body?.sourceShas)
 			? body.sourceShas.filter((value: unknown): value is string => typeof value === 'string')
 			: undefined;
+		const includeNeedsCorrection = body?.includeNeedsCorrection === true;
 		const runtime = { ...env, ...(event.platform?.env ?? {}) } as Record<string, unknown>;
 		// The service derives an idempotency key from the approved-label set, so a
 		// retried POST replays the running/completed job instead of duplicating it.
-		const job = startRebrandJob(runtime, sourceShas);
+		const job = startRebrandJob(runtime, sourceShas, { includeNeedsCorrection });
 		return json({ ok: true, job }, { status: 202 });
 	} catch (error) {
 		if (error instanceof BrandingReviewError) {
