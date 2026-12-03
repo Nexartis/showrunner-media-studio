@@ -25,7 +25,9 @@ const OUT = resolve(
 const WIDTH = Number(process.env.DJ_SETS_WIDTH ?? 1920);
 const HEIGHT = Number(process.env.DJ_SETS_HEIGHT ?? 1080);
 const SAMPLE_RATE = 48_000;
-const ENCODER = process.env.DJ_SETS_VIDEO_ENCODER ?? 'h264_videotoolbox';
+const ENCODER =
+	process.env.DJ_SETS_VIDEO_ENCODER ??
+	(process.platform === 'darwin' ? 'h264_videotoolbox' : 'libx264');
 const VIDEO_BITRATE = process.env.DJ_SETS_VIDEO_BITRATE ?? '18M';
 
 const arg = (flag: string) => {

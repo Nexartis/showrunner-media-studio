@@ -98,6 +98,26 @@ const WORKER_ENTRIES = [
 	['scripts/dj-sets-master.mts', 'show-compiler-master.mjs'],
 	['scripts/brand-showrunner-batch.mjs', 'brand-showrunner-batch.mjs']
 ];
+const repoRequire = createRequire(join(REPO, 'package.json'));
+let esbuildApi = null;
+for (const candidate of [
+	'esbuild',
+	join(REPO, 'node_modules', '.pnpm', 'node_modules', 'esbuild', 'lib', 'main.js'),
+	...(existsSync(join(REPO, 'node_modules', '.pnpm'))
+		? readdirSync(join(REPO, 'node_modules', '.pnpm'))
+				.filter((entry) => entry.startsWith('esbuild@'))
+				.map((entry) =>
+					join(REPO, 'node_modules', '.pnpm', entry, 'node_modules', 'esbuild', 'lib', 'main.js')
+				)
+		: [])
+]) {
+	try {
+		esbuildApi = repoRequire(candidate);
+		if (esbuildApi?.buildSync) break;
+	} catch {
+		// Try next esbuild resolution path.
+	}
+}
 const ESBUILD_CANDIDATES = [
 	join(REPO, 'node_modules', '.bin', 'esbuild'),
 	join(REPO, 'node_modules', '.pnpm', 'node_modules', '.bin', 'esbuild')
@@ -105,6 +125,31 @@ const ESBUILD_CANDIDATES = [
 const esbuildBin = ESBUILD_CANDIDATES.find((candidate) => existsSync(candidate));
 for (const [entryRel, outName] of WORKER_ENTRIES) {
 	const outFile = join(WORKERS, outName);
+	if (esbuildApi?.buildSync) {
+		try {
+			esbuildApi.buildSync({
+				entryPoints: [join(REPO, entryRel)],
+				bundle: true,
+				platform: 'node',
+				format: 'esm',
+				target: 'node22',
+				external: ['sharp', 'better-sqlite3'],
+				outfile: outFile
+			});
+		} catch (error) {
+			fail(
+				'desktop_runtime_worker_bundle_failed',
+				`failed to bundle ${entryRel} into ${outFile}: ${error instanceof Error ? error.message : String(error)}`
+			);
+		}
+		if (!existsSync(outFile)) {
+			fail(
+				'desktop_runtime_worker_bundle_failed',
+				`failed to bundle ${entryRel} into ${outFile}`
+			);
+		}
+		continue;
+	}
 	const esbuildArgs = [
 		join(REPO, entryRel),
 		'--bundle',

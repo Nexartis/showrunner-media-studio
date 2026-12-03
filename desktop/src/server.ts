@@ -57,8 +57,31 @@ export async function probeHardwareAcceleration(
       const encoders = new TextDecoder().decode(stdout);
       if (/\bh264_videotoolbox\b/u.test(encoders)) return "videotoolbox";
       if (Deno.build.os === "linux") {
-        if (/\bh264_nvenc\b/u.test(encoders)) return "nvenc";
-        if (/\bh264_vaapi\b/u.test(encoders)) return "vaapi";
+        const hasDevice = async (path: string): Promise<boolean> => {
+          try {
+            Deno.statSync(path);
+            return true;
+          } catch {
+            // QuickJS Deno runtime may throw on char devices for statSync; fall back to POSIX test -e.
+            try {
+              const res = await new Deno.Command("test", {
+                args: ["-e", path],
+                stdout: "null",
+                stderr: "null",
+              }).output();
+              return res.code === 0;
+            } catch {
+              return false;
+            }
+          }
+        };
+        if (/\bh264_nvenc\b/u.test(encoders) && (await hasDevice("/dev/nvidiactl"))) {
+          return "nvenc";
+        }
+        const vaapiDevice = Deno.env.get("MEDIA_STUDIO_VAAPI_DEVICE")?.trim() || "/dev/dri/renderD128";
+        if (/\bh264_vaapi\b/u.test(encoders) && (await hasDevice(vaapiDevice))) {
+          return "vaapi";
+        }
       }
       return "software";
     } finally {
@@ -297,7 +320,21 @@ export async function focusExistingDesktopWindow(
     }
   }
   if (Deno.build.os === "linux") {
-    // Hyprland / Omarchy native focus first, then X11/EWMH wmctrl fallback.
+    // Hyprland 0.57+ / Omarchy 4.6 Lua dispatcher first, then legacy Hyprland
+    // dispatch syntax, then X11/EWMH wmctrl fallback.
+    try {
+      const { code } = await new Deno.Command("hyprctl", {
+        args: [
+          "eval",
+          'hl.dispatch(hl.dsp.window.focus("class:^(com\\.deno\\.desktop\\.showrunner-mediastudio|Showrunner-MediaStudio|showrunner-mediastudio)$"))',
+        ],
+        stdout: "null",
+        stderr: "null",
+      }).output();
+      if (code === 0) return true;
+    } catch {
+      // Not running Hyprland 0.57+.
+    }
     try {
       const { code } = await new Deno.Command("hyprctl", {
         args: ["dispatch", "focuswindow", "class:^(Showrunner-MediaStudio|showrunner-mediastudio)$"],

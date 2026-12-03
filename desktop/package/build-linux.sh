@@ -115,10 +115,16 @@ RUNTIME_SRC="${SCRIPT_DIR}/runtime"
 	refuse "ms_linux_runtime_absent" "scripts/desktop-runtime.mjs produced no build/index.js in ${RUNTIME_SRC}"
 
 printf '\n== Step 3/5: Compiling native Deno Desktop Linux binary ==\n'
-rm -f "${DESKTOP_DIR}/${APP_NAME}"
-(cd "${DESKTOP_DIR}" && deno task build:linux)
-[ -f "${DESKTOP_DIR}/${APP_NAME}" ] || \
-	refuse "ms_linux_binary_absent" "expected compiled binary not found: ${DESKTOP_DIR}/${APP_NAME}"
+rm -rf "${DESKTOP_DIR}/${APP_NAME}"
+PAGE_SIZE="$(getconf PAGESIZE 2>/dev/null || echo 4096)"
+if [ "${ARCH}" = "aarch64" ] && [ "${PAGE_SIZE}" -gt 4096 ]; then
+	echo "[build-linux] Detected ${PAGE_SIZE}-byte ARM64 pages; compiling Deno Desktop with --engine quickjs"
+	(cd "${DESKTOP_DIR}" && deno desktop --backend webview --engine quickjs --no-check -o "${APP_NAME}" --allow-net --allow-read --allow-write --allow-env --allow-run main.ts)
+else
+	(cd "${DESKTOP_DIR}" && deno task build:linux)
+fi
+[ -e "${DESKTOP_DIR}/${APP_NAME}" ] || \
+	refuse "ms_linux_binary_absent" "expected compiled binary/bundle not found: ${DESKTOP_DIR}/${APP_NAME}"
 
 printf '\n== Step 4/5: Staging self-contained Linux / Omarchy bundle ==\n'
 STAGE_PARENT="$(mktemp -d)"
@@ -129,7 +135,11 @@ mkdir -p \
 	"${STAGE}/share/applications" \
 	"${STAGE}/share/icons/hicolor/1024x1024/apps"
 
-cp "${DESKTOP_DIR}/${APP_NAME}" "${STAGE}/bin/${APP_NAME}"
+if [ -d "${DESKTOP_DIR}/${APP_NAME}" ]; then
+	cp -a "${DESKTOP_DIR}/${APP_NAME}/." "${STAGE}/bin/"
+else
+	cp "${DESKTOP_DIR}/${APP_NAME}" "${STAGE}/bin/${APP_NAME}"
+fi
 chmod 755 "${STAGE}/bin/${APP_NAME}"
 
 cp -a "${RUNTIME_SRC}" "${STAGE}/StudioRuntime"

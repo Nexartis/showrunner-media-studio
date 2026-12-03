@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, renameSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, writeFileSync, rmSync, statSync } from 'node:fs';
 import { homedir, platform } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -92,19 +92,62 @@ async function handleLinux(action) {
 		run('node', [join(REPO_ROOT, 'scripts/desktop-runtime.mjs'), '--verify']);
 
 		// 3. Compile Deno Desktop Linux binary
-		run('deno', ['task', '--config', 'desktop/deno.json', 'build:linux']);
+		// On 16 KB-page Linux aarch64 hosts (e.g. Apple Silicon Omarchy/Asahi),
+		// Deno's default V8 libdenort shared library crashes in ld-linux static init;
+		// `--engine quickjs` avoids V8's 4 KB-page allocator assumption and boots cleanly.
+		const pageSizeRes = spawnSync('getconf', ['PAGESIZE'], { encoding: 'utf8' });
+		const pageSize = Number((pageSizeRes.stdout || '').trim()) || 4096;
+		const linuxEngineArgs =
+			process.arch === 'arm64' && pageSize > 4096 ? ['--engine', 'quickjs'] : [];
+		if (linuxEngineArgs.length > 0) {
+			console.log(
+				`[desktop-installer] Detected ${pageSize}-byte ARM64 pages; building Deno Desktop with --engine quickjs`
+			);
+		}
+		run(
+			'deno',
+			[
+				'desktop',
+				'--backend',
+				'webview',
+				...linuxEngineArgs,
+				'--no-check',
+				'-o',
+				'Showrunner-MediaStudio',
+				'--allow-net',
+				'--allow-read',
+				'--allow-write',
+				'--allow-env',
+				'--allow-run',
+				'main.ts'
+			],
+			{ cwd: join(REPO_ROOT, 'desktop') }
+		);
 
 		// 4. Stage self-contained runtime + node + compiled binary
 		mkdirSync(join(installRoot, 'bin'), { recursive: true });
 		mkdirSync(binDir, { recursive: true });
 		mkdirSync(iconsDir, { recursive: true });
 
-		const compiledBin = join(REPO_ROOT, 'desktop/Showrunner-MediaStudio');
-		if (!existsSync(compiledBin)) {
-			throw new Error(`Compiled Linux binary not found at ${compiledBin}`);
+		const compiledOut = join(REPO_ROOT, 'desktop/Showrunner-MediaStudio');
+		if (!existsSync(compiledOut)) {
+			throw new Error(`Compiled Linux binary/bundle not found at ${compiledOut}`);
 		}
-		run('cp', [compiledBin, destBinary]);
-		run('chmod', ['+x', destBinary]);
+		if (statSync(compiledOut).isDirectory()) {
+			// Deno 2.9+ `deno desktop` emits a bundle directory containing the native
+			// webview launcher (`Showrunner-MediaStudio`) alongside its companion
+			// `Showrunner-MediaStudio.so` runtime library.
+			const bundleExec = join(compiledOut, 'Showrunner-MediaStudio');
+			if (!existsSync(bundleExec)) {
+				throw new Error(`Compiled Linux launcher not found inside bundle ${compiledOut}`);
+			}
+			rmSync(join(installRoot, 'bin'), { recursive: true, force: true });
+			run('cp', ['-a', compiledOut, join(installRoot, 'bin')]);
+			run('chmod', ['+x', destBinary]);
+		} else {
+			run('cp', [compiledOut, destBinary]);
+			run('chmod', ['+x', destBinary]);
+		}
 
 		const runtimeSrc = join(REPO_ROOT, 'desktop/package/runtime');
 		const runtimeDest = join(installRoot, 'StudioRuntime');

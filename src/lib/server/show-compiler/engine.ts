@@ -1296,6 +1296,9 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 
 			if (normalized === '/catalog' && method === 'GET') {
+				if (!existsSync(CATALOG_FILE)) {
+					return jsonResponse(404, { ok: false, error: 'catalog_missing', out: OUT });
+				}
 				return jsonResponse(200, replacementCatalog(await programmingInputs()));
 			}
 
@@ -1349,6 +1352,9 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 
 			if (normalized === '/plan' && method === 'GET') {
+				if (!existsSync(CATALOG_FILE) && !existsSync(STATE_FILE)) {
+					return jsonResponse(404, { ok: false, error: 'state_missing', out: OUT });
+				}
 				return jsonResponse(200, await planStatus());
 			}
 

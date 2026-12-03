@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import * as env from '$app/env/private';
 import { apiOk } from '$lib/server/api-response';
 import { resolveSourceVersion } from '$lib/server/source-version';
@@ -50,9 +51,14 @@ function probeFfmpegCapabilities(platform: string): {
 			if (platform === 'darwin') {
 				hardwareAcceleration = /\bh264_videotoolbox\b/u.test(encoders) ? 'videotoolbox' : 'unknown';
 			} else if (platform === 'linux') {
-				if (/\bh264_nvenc\b/u.test(encoders)) hardwareAcceleration = 'nvenc';
-				else if (/\bh264_vaapi\b/u.test(encoders)) hardwareAcceleration = 'vaapi';
-				else hardwareAcceleration = 'software';
+				const vaapiDevice = process.env.MEDIA_STUDIO_VAAPI_DEVICE?.trim() || '/dev/dri/renderD128';
+				if (/\bh264_nvenc\b/u.test(encoders) && existsSync('/dev/nvidiactl')) {
+					hardwareAcceleration = 'nvenc';
+				} else if (/\bh264_vaapi\b/u.test(encoders) && existsSync(vaapiDevice)) {
+					hardwareAcceleration = 'vaapi';
+				} else {
+					hardwareAcceleration = 'software';
+				}
 			} else {
 				hardwareAcceleration = 'software';
 			}

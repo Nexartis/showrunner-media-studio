@@ -32,12 +32,13 @@ export class ProviderSettingsError extends Error {
 		super(message);
 	}
 }
-function security(
+function spawnCredentialTool(
+	command: string,
 	args: string[],
 	input?: string
 ): Promise<{ code: number; stdout: string; stderr: string }> {
 	return new Promise((resolve, reject) => {
-		const child = spawn('/usr/bin/security', args, {
+		const child = spawn(command, args, {
 			stdio: ['pipe', 'pipe', 'pipe']
 		});
 		let stdout = '',
@@ -65,56 +66,106 @@ function security(
 		child.stdin.end(input);
 	});
 }
+function security(args: string[], input?: string) {
+	return spawnCredentialTool('/usr/bin/security', args, input);
+}
+function secretTool(args: string[], input?: string) {
+	const bin = existsSync('/usr/bin/secret-tool') ? '/usr/bin/secret-tool' : 'secret-tool';
+	return spawnCredentialTool(bin, args, input);
+}
 function quoted(value: string) {
 	return '"' + value.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
 }
 export const keychainProviderSecrets: ProviderSecretPort = {
 	async read(id) {
-		if (process.platform !== 'darwin') return undefined;
-		const result = await security(['find-generic-password', '-s', SERVICE, '-a', id, '-w']);
-		if (result.code === 44) return undefined;
-		if (result.code !== 0)
-			throw new ProviderSettingsError(
-				'credential_store_unavailable',
-				503,
-				'OS credential store could not be read'
-			);
-		return result.stdout.trim() || undefined;
+		if (process.platform === 'darwin') {
+			const result = await security(['find-generic-password', '-s', SERVICE, '-a', id, '-w']);
+			if (result.code === 44) return undefined;
+			if (result.code !== 0)
+				throw new ProviderSettingsError(
+					'credential_store_unavailable',
+					503,
+					'OS credential store could not be read'
+				);
+			return result.stdout.trim() || undefined;
+		}
+		if (process.platform === 'linux') {
+			try {
+				const result = await secretTool(['lookup', 'service', SERVICE, 'account', id]);
+				if (result.code !== 0) return undefined;
+				return result.stdout.trim() || undefined;
+			} catch {
+				return undefined;
+			}
+		}
+		return undefined;
 	},
 	async write(id, value) {
-		if (process.platform !== 'darwin')
-			throw new ProviderSettingsError(
-				'credential_store_unavailable',
-				503,
-				'Secure credential saving requires macOS Keychain on this host'
+		if (process.platform === 'darwin') {
+			// Interactive stdin keeps the secret out of process arguments and command logs. No shell.
+			const result = await security(
+				['-i'],
+				`add-generic-password -U -s ${quoted(SERVICE)} -a ${quoted(id)} -w ${quoted(value)}\n`
 			);
-		// Interactive stdin keeps the secret out of process arguments and command logs. No shell.
-		const result = await security(
-			['-i'],
-			`add-generic-password -U -s ${quoted(SERVICE)} -a ${quoted(id)} -w ${quoted(value)}\n`
+			if (result.code !== 0 || /SecKeychain|error:|failed/i.test(result.stderr))
+				throw new ProviderSettingsError(
+					'credential_save_failed',
+					503,
+					'OS credential store refused the credential'
+				);
+			if ((await this.read(id)) !== value)
+				throw new ProviderSettingsError(
+					'credential_save_failed',
+					503,
+					'OS credential store verification failed'
+				);
+			return;
+		}
+		if (process.platform === 'linux') {
+			const result = await secretTool(
+				['store', `--label=Showrunner Media Studio (${id})`, 'service', SERVICE, 'account', id],
+				value
+			);
+			if (result.code !== 0)
+				throw new ProviderSettingsError(
+					'credential_save_failed',
+					503,
+					'Linux secret service (secret-tool) refused the credential'
+				);
+			if ((await this.read(id)) !== value)
+				throw new ProviderSettingsError(
+					'credential_save_failed',
+					503,
+					'Linux secret service verification failed'
+				);
+			return;
+		}
+		throw new ProviderSettingsError(
+			'credential_store_unavailable',
+			503,
+			'Secure credential saving requires macOS Keychain or Linux secret-tool on this host'
 		);
-		if (result.code !== 0 || /SecKeychain|error:|failed/i.test(result.stderr))
-			throw new ProviderSettingsError(
-				'credential_save_failed',
-				503,
-				'OS credential store refused the credential'
-			);
-		if ((await this.read(id)) !== value)
-			throw new ProviderSettingsError(
-				'credential_save_failed',
-				503,
-				'OS credential store verification failed'
-			);
 	},
 	async remove(id) {
-		if (process.platform !== 'darwin') return;
-		const result = await security(['delete-generic-password', '-s', SERVICE, '-a', id]);
-		if (result.code !== 0 && result.code !== 44)
-			throw new ProviderSettingsError(
-				'credential_remove_failed',
-				503,
-				'OS credential store refused removal'
-			);
+		if (process.platform === 'darwin') {
+			const result = await security(['delete-generic-password', '-s', SERVICE, '-a', id]);
+			if (result.code !== 0 && result.code !== 44)
+				throw new ProviderSettingsError(
+					'credential_remove_failed',
+					503,
+					'OS credential store refused removal'
+				);
+			return;
+		}
+		if (process.platform === 'linux') {
+			const result = await secretTool(['clear', 'service', SERVICE, 'account', id]);
+			if (result.code !== 0)
+				throw new ProviderSettingsError(
+					'credential_remove_failed',
+					503,
+					'Linux secret service refused removal'
+				);
+		}
 	}
 };
 export async function readProviderCredential(

@@ -609,7 +609,7 @@ Deno.test("planBundledRuntime finds the shipped runtime and refuses a bundle wit
   Deno.writeTextFileSync(join(contents, "Resources", "StudioRuntime", "node"), "");
   Deno.writeTextFileSync(join(contents, "Resources", "StudioRuntime", "build", "index.js"), "");
 
-  const plan = planBundledRuntime(join(contents, "MacOS", "laufey_webview"));
+  const plan = planBundledRuntime(join(contents, "MacOS", "laufey_webview"), "darwin");
   assert(plan !== null, "runtime should be discovered inside the bundle");
   assertEquals(plan?.port, BUNDLED_STUDIO_PORT);
   assertEquals(plan?.runtimeRoot, join(contents, "Resources", "StudioRuntime"));

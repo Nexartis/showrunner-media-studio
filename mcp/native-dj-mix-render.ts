@@ -964,10 +964,22 @@ export async function renderNativeDjMix(
 			filters.push(`[${overlayStages.outLabel}]null[vout]`);
 		}
 
+		const vaapiDevice = process.env.MEDIA_STUDIO_VAAPI_DEVICE?.trim() || '/dev/dri/renderD128';
+		const useMacHardware =
+			plan.output.encoder === 'mac-hardware-h264' && process.platform === 'darwin';
+		const useLinuxVaapi =
+			plan.output.encoder === 'mac-hardware-h264' &&
+			process.platform === 'linux' &&
+			process.env.MEDIA_STUDIO_ENABLE_LINUX_VAAPI === '1' &&
+			existsSync(vaapiDevice);
+		const useHardware = useMacHardware || useLinuxVaapi;
+
 		// The compositor's SDR working space is BT.709. Convert the final samples
 		// to limited-range delivery before describing that range in the encoder.
 		filters.push(
-			'[vout]scale=in_range=auto:out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709[vdelivery]'
+			useLinuxVaapi
+				? '[vout]scale=in_range=auto:out_range=tv:out_color_matrix=bt709,format=nv12,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709,hwupload[vdelivery]'
+				: '[vout]scale=in_range=auto:out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709[vdelivery]'
 		);
 
 		const renderedChapters = plan.chapters
@@ -1000,6 +1012,7 @@ export async function renderNativeDjMix(
 		}
 
 		const args: string[] = ['-nostdin', '-hide_banner', '-loglevel', 'error'];
+		if (useLinuxVaapi) args.push('-vaapi_device', vaapiDevice);
 		for (const input of audioInputs) args.push('-i', input);
 		for (const item of visualInputs) {
 			if (item.path === null) continue;
@@ -1033,11 +1046,11 @@ export async function renderNativeDjMix(
 		for (const input of productionAudioInputs) args.push('-i', input.path);
 		if (chaptersPath !== null) args.push('-i', chaptersPath);
 
-		const useHardware =
-			plan.output.encoder === 'mac-hardware-h264' && process.platform === 'darwin';
-		const videoCodecArgs = useHardware
+		const videoCodecArgs = useMacHardware
 			? ['-c:v', 'h264_videotoolbox', '-b:v', plan.output.videoBitrate, '-threads', '0']
-			: ['-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-threads', '0'];
+			: useLinuxVaapi
+				? ['-c:v', 'h264_vaapi', '-b:v', plan.output.videoBitrate]
+				: ['-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-threads', '0'];
 
 		const fullOutput = join(work, 'output.mp4');
 		let workOutput = fullOutput;
