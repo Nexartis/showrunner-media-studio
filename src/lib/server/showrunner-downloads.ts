@@ -187,7 +187,25 @@ export class ShowrunnerDownloadManager {
 	private jobs: ShowrunnerDownloadJob[] = [];
 	private readonly activeControllers = new Map<string, AbortController>();
 	private readonly runningIds = new Set<string>();
+	private readonly completionListeners = new Set<(job: ShowrunnerDownloadJob) => void>();
 	private lastJournalWriteMs = 0;
+
+	onJobCompleted(listener: (job: ShowrunnerDownloadJob) => void): () => void {
+		this.completionListeners.add(listener);
+		return () => {
+			this.completionListeners.delete(listener);
+		};
+	}
+
+	private notifyCompleted(job: ShowrunnerDownloadJob): void {
+		for (const listener of this.completionListeners) {
+			try {
+				listener(job);
+			} catch {
+				// Listener failure never affects download durability
+			}
+		}
+	}
 
 	constructor(options: DownloadManagerOptions = {}) {
 		this.intakeRoot = resolve(options.intakeRoot ?? resolveDesktopIntakeRoot());
@@ -433,6 +451,30 @@ export class ShowrunnerDownloadManager {
 		this.persistJournal(true);
 		this.pumpQueue();
 		return this.getSnapshot();
+	}
+
+	retryAuthFailed(): number {
+		const now = new Date().toISOString();
+		let retried = 0;
+		for (const job of this.jobs) {
+			if (job.status === 'failed' && job.errorCode === 'showrunner_auth_required') {
+				job.status = 'queued';
+				job.bytesDownloaded = 0;
+				job.percent = 0;
+				job.speedBytesPerSec = 0;
+				job.etaSeconds = null;
+				job.errorCode = null;
+				job.errorMessage = null;
+				job.completedAt = null;
+				job.updatedAt = now;
+				retried += 1;
+			}
+		}
+		if (retried > 0) {
+			this.persistJournal(true);
+			this.pumpQueue();
+		}
+		return retried;
 	}
 
 	cancel(id?: string): DownloadSnapshot {
@@ -781,6 +823,7 @@ export class ShowrunnerDownloadManager {
 			job.updatedAt = job.completedAt;
 			this.writeMetaSidecar(finalPath, job);
 			this.persistJournal(true);
+			this.notifyCompleted(job);
 		} catch (error) {
 			if (partPath && existsSync(partPath)) {
 				rmSync(partPath, { force: true });

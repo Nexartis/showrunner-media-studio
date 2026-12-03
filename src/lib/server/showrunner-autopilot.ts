@@ -162,6 +162,8 @@ export class ShowrunnerAutopilot {
 	private state: AutopilotState = this.config.enabled ? 'idle' : 'paused';
 	private running = false;
 	private timer: ReturnType<typeof setInterval> | null = null;
+	private downloadDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+	private unsubDownloads: (() => void) | null = null;
 	private lastPollAt: string | null = null;
 	private nextPollAt: string | null = null;
 	private lastError: string | null = null;
@@ -202,11 +204,22 @@ export class ShowrunnerAutopilot {
 		if (this.timer) return;
 		this.config = loadConfig();
 		this.scheduleTimer();
+		if (!this.unsubDownloads) {
+			this.unsubDownloads = getShowrunnerDownloadManager().onJobCompleted(() => {
+				if (!this.config.enabled) return;
+				if (this.downloadDebounceTimer) clearTimeout(this.downloadDebounceTimer);
+				this.downloadDebounceTimer = setTimeout(() => {
+					this.downloadDebounceTimer = null;
+					void this.processIntakeOnly();
+				}, 4_000);
+				this.downloadDebounceTimer.unref?.();
+			});
+		}
 		if (this.config.enabled) {
 			// Run an initial non-blocking check shortly after desktop boot
 			const bootDelay = setTimeout(() => {
 				void this.pollNow('boot');
-			}, 12_000);
+			}, 8_000);
 			bootDelay.unref?.();
 		}
 	}
@@ -216,7 +229,31 @@ export class ShowrunnerAutopilot {
 			clearInterval(this.timer);
 			this.timer = null;
 		}
+		if (this.downloadDebounceTimer) {
+			clearTimeout(this.downloadDebounceTimer);
+			this.downloadDebounceTimer = null;
+		}
+		if (this.unsubDownloads) {
+			this.unsubDownloads();
+			this.unsubDownloads = null;
+		}
 		this.nextPollAt = null;
+	}
+
+	async processIntakeOnly(): Promise<AutopilotSnapshot> {
+		if (this.running) return this.getSnapshot();
+		this.running = true;
+		this.state = 'processing';
+		try {
+			await this.processPendingIntake();
+			this.state = this.config.enabled ? 'idle' : 'paused';
+		} catch (cause) {
+			this.lastError = cause instanceof Error ? cause.message : String(cause);
+			this.record('error', `Intake processing error: ${this.lastError}`);
+		} finally {
+			this.running = false;
+		}
+		return this.getSnapshot();
 	}
 
 	updateConfig(patch: Partial<AutopilotConfig>): AutopilotSnapshot {
@@ -268,85 +305,86 @@ export class ShowrunnerAutopilot {
 			// 1. Poll ALL enabled Showrunners + OCME Registry (ocmeco.org) for new uploads
 			const live = await fetchUnifiedMultiSourceCatalog();
 			this.lastPollAt = new Date().toISOString();
+			let remotePollError: string | null = null;
 
 			if (live.source !== 'live') {
-				this.state = 'error';
-				this.lastError = live.message ?? live.code ?? 'showrunner_poll_failed';
-				this.record('error', `Multi-source poll failed: ${this.lastError}`);
-				return this.getSnapshot();
-			}
-
-			const autoDlSourceIds = new Set(
-				enabledSources.filter((s) => s.autoDownload).map((s) => s.id)
-			);
-			const cutoffMs = Date.now() - this.config.lookbackDays * 86_400_000;
-			const pending = live.items.filter((item) => {
-				if (item.status !== 'pending_review') return false;
-				if (item.sourceId && !autoDlSourceIds.has(item.sourceId)) return false;
-				const createdMs = Date.parse(item.createdAt);
-				return Number.isNaN(createdMs) || createdMs >= cutoffMs;
-			});
-
-			// Build set of contentDids already present in intake or active/completed download queue
-			const manager = getShowrunnerDownloadManager();
-			const dlSnap = manager.getSnapshot();
-			const knownDids = new Set<string>();
-			for (const job of dlSnap.jobs) {
-				if (
-					job.status === 'queued' ||
-					job.status === 'downloading' ||
-					job.status === 'verifying' ||
-					job.status === 'completed' ||
-					(job.status === 'failed' && job.errorCode === 'ocmeco_showrunner_grant_required')
-				) {
-					knownDids.add(job.contentDid);
-				}
-			}
-			const inventory = listBrandingReviews();
-			for (const item of inventory.items) {
-				if (item.contentDid) knownDids.add(item.contentDid);
-				const m = item.fileName.match(/upload-([A-Za-z0-9]+)/u);
-				if (m) {
-					knownDids.add(`did:webvh:prod.ocmeregistry.com:content:upload-${m[1]}`);
-				}
-			}
-
-			const unseen = pending.filter((item) => !knownDids.has(item.contentDid));
-			const liveSourcesCount = live.sourcesSummary.filter((s) => s.ok).length || 1;
-			if (this.config.autoDownload && unseen.length > 0) {
-				const enq = manager.enqueue(
-					unseen.map((item) => ({
-						contentDid: item.contentDid,
-						mediaDid: item.mediaDid,
-						title: item.title,
-						creatorName: item.creatorName,
-						creatorEmail: item.creatorEmail,
-						genre: item.genre,
-						sourceType: item.sourceType,
-						sourceBaseUrl: item.sourceBaseUrl,
-						sourceName: item.sourceName,
-						kind: 'original'
-					}))
+				remotePollError = live.message ?? live.code ?? 'showrunner_poll_failed';
+				this.lastError = remotePollError;
+				this.record('error', `Multi-source poll failed: ${remotePollError}`);
+			} else {
+				const autoDlSourceIds = new Set(
+					enabledSources.filter((s) => s.autoDownload).map((s) => s.id)
 				);
-				if (enq.ok && (enq.added ?? 0) > 0) {
-					this.stats.uploadsEnqueued += enq.added ?? 0;
+				const cutoffMs = Date.now() - this.config.lookbackDays * 86_400_000;
+				const pending = live.items.filter((item) => {
+					if (item.status !== 'pending_review') return false;
+					if (item.sourceId && !autoDlSourceIds.has(item.sourceId)) return false;
+					const createdMs = Date.parse(item.createdAt);
+					return Number.isNaN(createdMs) || createdMs >= cutoffMs;
+				});
+
+				// Build set of contentDids already present in intake or active/completed download queue
+				const manager = getShowrunnerDownloadManager();
+				const dlSnap = manager.getSnapshot();
+				const knownDids = new Set<string>();
+				for (const job of dlSnap.jobs) {
+					if (
+						job.status === 'queued' ||
+						job.status === 'downloading' ||
+						job.status === 'verifying' ||
+						job.status === 'completed' ||
+						(job.status === 'failed' && job.errorCode === 'ocmeco_showrunner_grant_required')
+					) {
+						knownDids.add(job.contentDid);
+					}
+				}
+				const inventory = listBrandingReviews();
+				for (const item of inventory.items) {
+					if (item.contentDid) knownDids.add(item.contentDid);
+					const m = item.fileName.match(/upload-([A-Za-z0-9]+)/u);
+					if (m) {
+						knownDids.add(`did:webvh:prod.ocmeregistry.com:content:upload-${m[1]}`);
+					}
+				}
+
+				const unseen = pending.filter((item) => !knownDids.has(item.contentDid));
+				const liveSourcesCount = live.sourcesSummary.filter((s) => s.ok).length || 1;
+				if (this.config.autoDownload && unseen.length > 0) {
+					const enq = manager.enqueue(
+						unseen.map((item) => ({
+							contentDid: item.contentDid,
+							mediaDid: item.mediaDid,
+							title: item.title,
+							creatorName: item.creatorName,
+							creatorEmail: item.creatorEmail,
+							genre: item.genre,
+							sourceType: item.sourceType,
+							sourceBaseUrl: item.sourceBaseUrl,
+							sourceName: item.sourceName,
+							kind: 'original'
+						}))
+					);
+					if (enq.ok && (enq.added ?? 0) > 0) {
+						this.stats.uploadsEnqueued += enq.added ?? 0;
+						this.record(
+							'download',
+							`Detected ${enq.added} new upload(s) across ${liveSourcesCount} source(s) — queued for download.`
+						);
+					}
+				} else if (trigger === 'manual') {
 					this.record(
-						'download',
-						`Detected ${enq.added} new upload(s) across ${liveSourcesCount} source(s) — queued for download.`
+						'poll',
+						`Checked ${liveSourcesCount} source(s): ${pending.length} pending, 0 new downloads needed.`
 					);
 				}
-			} else if (trigger === 'manual') {
-				this.record(
-					'poll',
-					`Checked ${liveSourcesCount} source(s): ${pending.length} pending, 0 new downloads needed.`
-				);
 			}
 
-			// 2. Process any downloaded videos on disk that still need QC or branding
+			// 2. ALWAYS process downloaded videos already on disk (QC + Research + Auto-Brand)
+			// even if remote Showrunner auth is temporarily waiting for reconnect.
 			this.state = 'processing';
 			await this.processPendingIntake();
 
-			this.state = this.config.enabled ? 'idle' : 'paused';
+			this.state = remotePollError ? 'error' : this.config.enabled ? 'idle' : 'paused';
 			if (this.config.enabled) {
 				this.nextPollAt = new Date(Date.now() + this.config.intervalMinutes * 60_000).toISOString();
 			}
@@ -389,8 +427,10 @@ export class ShowrunnerAutopilot {
 			const seenSubjects = new Set<string>();
 			let researchedThisPass = 0;
 
-			for (const item of real) {
-				if (researchedThisPass >= 3) break;
+			// Prioritize unbranded videos first so their creator dossiers & handles are ready before auto-brand
+			const prioritized = [...real].sort((a, b) => Number(Boolean(a.brandedPath)) - Number(Boolean(b.brandedPath)));
+			for (const item of prioritized) {
+				if (researchedThisPass >= 12) break;
 				const artist = item.label.artist.trim();
 				if (!artist || generic.has(artist.toLowerCase())) continue;
 				const key = artist.toLowerCase();

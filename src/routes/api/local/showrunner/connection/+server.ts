@@ -16,6 +16,8 @@ import {
 	toPublicDesktopSession,
 	upsertDesktopContentSource
 } from '$lib/server/local-showrunner-session';
+import { getShowrunnerAutopilot } from '$lib/server/showrunner-autopilot';
+import { getShowrunnerDownloadManager } from '$lib/server/showrunner-downloads';
 import { isResponse, localApiError, requireLocalControlPlane } from '../../_control-plane';
 
 const NO_STORE = { 'cache-control': 'no-store' } as const;
@@ -99,6 +101,11 @@ export const POST: RequestHandler = async (event) => {
 		if (!result.ok) {
 			return localApiError(result.code, result.status, result.message);
 		}
+		if (result.status === 'completed') {
+			const retried = getShowrunnerDownloadManager().retryAuthFailed();
+			void getShowrunnerAutopilot().pollNow('boot');
+			return json({ ...result, retriedDownloads: retried }, { headers: NO_STORE });
+		}
 		return json(result, { headers: NO_STORE });
 	}
 
@@ -117,6 +124,8 @@ export const POST: RequestHandler = async (event) => {
 		if (!result.ok) {
 			return localApiError(result.code, result.status, result.message);
 		}
+		getShowrunnerDownloadManager().retryAuthFailed();
+		void getShowrunnerAutopilot().pollNow('boot');
 		return json(result, { headers: NO_STORE });
 	}
 
@@ -173,8 +182,10 @@ export const POST: RequestHandler = async (event) => {
 		if (!result.ok) {
 			return localApiError(result.code, 401, result.message);
 		}
+		const retried = getShowrunnerDownloadManager().retryAuthFailed();
+		void getShowrunnerAutopilot().pollNow('boot');
 		return json(
-			{ ok: true, session: toPublicDesktopSession(result.session) },
+			{ ok: true, session: toPublicDesktopSession(result.session), retriedDownloads: retried },
 			{ headers: NO_STORE }
 		);
 	}
