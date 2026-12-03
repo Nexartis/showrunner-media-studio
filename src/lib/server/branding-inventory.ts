@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { createHash } from 'node:crypto';
 import {
+	closeSync,
 	existsSync,
 	mkdirSync,
+	openSync,
 	readFileSync,
+	readSync,
 	readdirSync,
 	renameSync,
 	statSync,
@@ -43,6 +46,8 @@ export interface BrandingInventoryItem {
 	genre?: string | null;
 	contentDid?: string | null;
 	creatorDid?: string | null;
+	showrunnerName?: string | null;
+	showrunnerBaseUrl?: string | null;
 	contextFlags?: string[];
 	analysis?: BrandingAnalysisSummary | null;
 	modifiedAt: string;
@@ -96,6 +101,22 @@ function saveHashCache(cache: Record<string, HashCacheEntry>): void {
 	renameSync(temp, path);
 }
 
+export function sha256FileSync(filePath: string): string {
+	const hash = createHash('sha256');
+	const fd = openSync(filePath, 'r');
+	const buffer = Buffer.allocUnsafe(1024 * 1024);
+	try {
+		for (;;) {
+			const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
+			if (bytesRead === 0) break;
+			hash.update(bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead));
+		}
+	} finally {
+		closeSync(fd);
+	}
+	return hash.digest('hex');
+}
+
 function contentSha(
 	filePath: string,
 	size: number,
@@ -111,7 +132,7 @@ function contentSha(
 	) {
 		return cached.sha256;
 	}
-	const sha256 = createHash('sha256').update(readFileSync(filePath)).digest('hex');
+	const sha256 = sha256FileSync(filePath);
 	cache[filePath] = { size, mtimeMs, sha256 };
 	return sha256;
 }
@@ -195,6 +216,8 @@ interface SidecarMeta {
 	creatorName?: string;
 	creatorDid?: string;
 	contentDid?: string;
+	showrunnerName?: string;
+	showrunnerBaseUrl?: string;
 	genre?: string;
 	handles?: string;
 	handle?: string;
@@ -491,6 +514,10 @@ export function scanIncomingVideos(
 			genre: typeof sidecar?.genre === 'string' ? sidecar.genre : null,
 			contentDid: typeof sidecar?.contentDid === 'string' ? sidecar.contentDid : null,
 			creatorDid: typeof sidecar?.creatorDid === 'string' ? sidecar.creatorDid : null,
+			showrunnerName:
+				typeof sidecar?.showrunnerName === 'string' ? sidecar.showrunnerName : null,
+			showrunnerBaseUrl:
+				typeof sidecar?.showrunnerBaseUrl === 'string' ? sidecar.showrunnerBaseUrl : null,
 			contextFlags,
 			analysis,
 			modifiedAt: stat.mtime.toISOString(),

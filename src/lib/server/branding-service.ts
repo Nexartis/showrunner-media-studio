@@ -26,7 +26,11 @@ import {
 	type BrandingReviewRecord,
 	type BrandingReviewStore
 } from './branding-reviews';
-import { scanIncomingVideos, type BrandingInventoryItem } from './branding-inventory';
+import {
+	scanIncomingVideos,
+	sha256FileSync,
+	type BrandingInventoryItem
+} from './branding-inventory';
 import {
 	createResearchTopic,
 	validateLabels,
@@ -401,9 +405,7 @@ export function saveBrandingReview(
 			422
 		);
 	}
-	const actualSha256 = createHash('sha256')
-		.update(readFileSync(containment.canonical))
-		.digest('hex');
+	const actualSha256 = sha256FileSync(containment.canonical);
 	if (actualSha256 !== input.sourceSha256) {
 		throw new BrandingReviewError(
 			'branding_source_sha_mismatch',
@@ -448,7 +450,52 @@ export async function validateBrandingReviews(
 		6
 	);
 	targets.forEach(({ item, saved, label }, index) => {
-		const valid = validations[index];
+		let valid = validations[index];
+		// In standalone desktop installs where an internal SIGNAL server is not
+		// running on localhost:5175, downgrade `unavailable` transparently to
+		// `needs_review` backed by the authoritative Showrunner intake metadata
+		// (when present) so curators can perform direct accuracy review and
+		// approve labels without fabricating a SIGNAL `verified` claim.
+		if (valid.status === 'unavailable' && valid.errorClass === 'research_unreachable') {
+			const conflictNotes: string[] = [
+				'SIGNAL research service is offline on this workstation. Verify title, artist, and social handle directly against the Showrunner submission metadata and video credits before approving.'
+			];
+			const sources = [];
+			if (item.contentDid) {
+				sources.push({
+					label: `${item.showrunnerName || 'Showrunner'} intake metadata (${item.contentDid})`,
+					url: item.showrunnerBaseUrl || 'https://musicvideoshow.ai'
+				});
+			}
+			if (
+				item.label.title &&
+				label.title.trim().toLowerCase() !== item.label.title.trim().toLowerCase()
+			) {
+				conflictNotes.push(
+					`Title updated from intake "${item.label.title}" to "${label.title}".`
+				);
+			}
+			if (
+				item.label.artist &&
+				label.artist.trim().toLowerCase() !== item.label.artist.trim().toLowerCase()
+			) {
+				conflictNotes.push(
+					`Artist updated from intake "${item.label.artist}" to "${label.artist}".`
+				);
+			}
+			valid = {
+				...valid,
+				status: 'needs_review',
+				researchStatus: item.contentDid
+					? 'showrunner_intake_curator_review'
+					: 'offline_curator_review',
+				sources,
+				conflictNotes,
+				excerpt: item.contentDid
+					? `Showrunner intake: "${item.label.title}" by ${item.label.artist} (${item.genre ?? 'music_video'}) · ${item.contentDid}`
+					: `Local intake file: ${item.fileName} — verify credits directly in video preview.`
+			};
+		}
 		if (!saved) {
 			// No curator row yet: record the proposal with the research about it.
 			store.upsert({

@@ -8,7 +8,7 @@
 // produces, run headlessly for production testing and operator review.
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readSync } from 'node:fs';
 import { basename, extname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -163,7 +163,19 @@ export function brandVideo(options) {
 		stdio: ['ignore', 'ignore', 'inherit']
 	});
 	if (run.status !== 0) throw new Error(`ffmpeg_failed: exit ${run.status}`);
-	const sha256 = createHash('sha256').update(readFileSync(outputFile)).digest('hex');
+	const hash = createHash('sha256');
+	const fd = openSync(outputFile, 'r');
+	const chunk = Buffer.allocUnsafe(1024 * 1024);
+	try {
+		for (;;) {
+			const bytesRead = readSync(fd, chunk, 0, chunk.length, null);
+			if (bytesRead === 0) break;
+			hash.update(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
+		}
+	} finally {
+		closeSync(fd);
+	}
+	const sha256 = hash.digest('hex');
 	return {
 		outputFile,
 		sha256,
