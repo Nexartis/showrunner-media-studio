@@ -186,10 +186,10 @@ function assertCasInput(input: {
 	if (input.decision && !BRANDING_DECISIONS.includes(input.decision)) {
 		throw new BrandingReviewError('branding_decision_invalid', 'Unknown branding decision');
 	}
-	if (input.handle && !/^(X|IG|YT|TikTok): @[A-Za-z0-9_.-]{1,30}$/.test(input.handle)) {
+	if (input.handle && !/^(X|IG|YT|TikTok|Suno|Udio): @[A-Za-z0-9_.-]{1,36}$/.test(input.handle)) {
 		throw new BrandingReviewError(
 			'branding_handle_invalid',
-			'Use X: @handle (or IG: / YT: / TikTok: @handle) or leave the handle blank for review'
+			'Use X: @handle (or YT / IG / TikTok / Suno / Udio: @handle) or leave the handle blank for review'
 		);
 	}
 }
