@@ -189,7 +189,7 @@ function inferLabel(fileName: string): BrandingInventoryLabel {
 			artist: byMatch[2].trim(),
 			handle: '',
 			platform: 'X',
-			template: 'aimvs-music-video-v1'
+			template: 'collection-standard'
 		};
 	}
 	const splitMatch = stem.match(/^(.+?)\s+[—–-]\s+(.+)$/);
@@ -199,7 +199,7 @@ function inferLabel(fileName: string): BrandingInventoryLabel {
 			artist: splitMatch[1].trim(),
 			handle: '',
 			platform: 'X',
-			template: 'aimvs-music-video-v1'
+			template: 'collection-standard'
 		};
 	}
 	return {
@@ -207,7 +207,7 @@ function inferLabel(fileName: string): BrandingInventoryLabel {
 		artist: 'AIMVS Creator',
 		handle: '',
 		platform: 'X',
-		template: 'aimvs-music-video-v1'
+		template: 'collection-standard'
 	};
 }
 
@@ -448,8 +448,10 @@ function findBrandedPath(root: string, fileName: string): string | null {
 		// still renders from the source file and the curator sees `branded: false`.
 		return null;
 	}
-	for (const entry of entries) {
-		if (!entry.isDirectory() || !entry.name.startsWith('_branded')) continue;
+	const brandedDirs = entries
+		.filter((entry) => entry.isDirectory() && entry.name.startsWith('_branded'))
+		.sort((a, b) => b.name.localeCompare(a.name));
+	for (const entry of brandedDirs) {
 		for (const suffix of ['__collection-standard.mp4', '__music-video.mp4']) {
 			const candidate = join(root, entry.name, `${stem}${suffix}`);
 			if (existsSync(candidate)) return candidate;

@@ -22,19 +22,20 @@ export interface ShowFinishingPreset {
 
 export const SHOW_FINISHING_PRESETS: readonly ShowFinishingPreset[] = [
 	{
+		id: 'collection-standard',
+		name: 'AI Music Video Show (Default)',
+		description:
+			'1920×1080 broadcast standard: Poppins Medium 53px lower-left attribution (0–5s + final 5s, drop shadow) + top-right animated pastel AI™ channel bug.'
+	},
+	{
 		id: 'bumper',
 		name: 'AIMVS bumper',
 		description: 'Compact handle credit with a persistent channel mark.'
 	},
 	{
 		id: 'music-video',
-		name: 'Showrunner music video',
-		description: 'Opening credit plus a final-seven-seconds attribution reprise.'
-	},
-	{
-		id: 'collection-standard',
-		name: 'Collection standard (clean lower-left)',
-		description: 'Poppins clean white 3-line lower-left attribution (0–5s + final 5s, no black box) with top-right channel mark.'
+		name: 'Showrunner music video (legacy panel)',
+		description: 'Opening credit plus a final-seven-seconds attribution reprise with dark panel.'
 	},
 	{
 		id: 'world-premiere',
@@ -109,22 +110,24 @@ export function createShowFinishingProfile(input: {
 	profile.name = `AIMVS ${label}`;
 	profile.output = {
 		...profile.output!,
+		...(input.presetId === 'collection-standard' ? { preset: 'landscape' as const, fit: 'pad' as const } : {}),
 		metadataComment: `Finished by Showrunner Media Studio — ${label}`
 	};
 	const overlays: FinishingOverlay[] = [];
 	if (input.logoAssetId) {
+		const isCollectionStandard = input.presetId === 'collection-standard';
 		overlays.push({
 			kind: 'logo',
 			id: 'aimvs-channel-mark',
 			assetId: input.logoAssetId,
 			anchor: 'top-right',
-			margin: 0.012,
-			width: 0.1,
-			opacity: 0.9,
+			margin: isCollectionStandard ? 0.025 : 0.012,
+			width: isCollectionStandard ? 0.095 : 0.1,
+			opacity: isCollectionStandard ? 0.95 : 0.9,
 			timing: {
 				startSeconds: 0,
-				fadeInSeconds: 0.5,
-				fadeOutSeconds: 0.5
+				fadeInSeconds: isCollectionStandard ? 0 : 0.5,
+				fadeOutSeconds: isCollectionStandard ? 0 : 0.5
 			}
 		});
 	}
@@ -177,7 +180,7 @@ export function createShowFinishingProfile(input: {
 			fontFamily: 'poppins',
 			fontWeight: 400,
 			fontSizePixels: 53,
-			margin: 0.013
+			margin: 0.018
 		});
 		overlays.push(
 			makeCollectionCredit('showrunner-opening-credit', {
@@ -268,10 +271,10 @@ export function selectFinishingPreset(metadata: {
 		return 'short-episodic';
 	}
 	if (metadata.format === 'music_video') {
-		return 'music-video';
+		return 'collection-standard';
 	}
 	// Fallback duration heuristic
 	if (metadata.durationSeconds <= 30) return 'bumper';
 	if (metadata.durationSeconds > 1200) return 'film';
-	return 'music-video';
+	return 'collection-standard';
 }

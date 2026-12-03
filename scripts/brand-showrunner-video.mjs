@@ -87,11 +87,153 @@ export function titleFromFileName(fileName) {
  */
 export function brandedOutputPath(options) {
 	const source = resolve(cwd, options.source);
-	const presetId = options.presetId ?? 'music-video';
+	const presetId = options.presetId ?? 'collection-standard';
 	const outDir = resolve(cwd, options.outDir ?? '.media-studio/branded');
 	const stem = basename(source, extname(source));
 	const variant = options.variantId ? `__${options.variantId}` : '';
 	return resolve(outDir, `${stem}${variant}__${presetId}.mp4`);
+}
+
+function escapeCollectionDrawtext(text) {
+	return String(text)
+		.replace(/\\/gu, '\\\\')
+		.replace(/:/gu, '\\:')
+		.replace(/'/gu, '\u2019')
+		.replace(/%/gu, '\\%')
+		.replace(/,/gu, '\\,')
+		.replace(/;/gu, '\\;')
+		.replace(/\[/gu, '\\[')
+		.replace(/\]/gu, '\\]');
+}
+
+function escapeFilterFilePath(value) {
+	return String(value)
+		.replace(/\\/gu, '\\\\')
+		.replace(/:/gu, '\\:')
+		.replace(/'/gu, "\\'")
+		.replace(/,/gu, '\\,')
+		.replace(/;/gu, '\\;')
+		.replace(/\[/gu, '\\[')
+		.replace(/\]/gu, '\\]');
+}
+
+function sha256File(filePath) {
+	const hash = createHash('sha256');
+	const fd = openSync(filePath, 'r');
+	const chunk = Buffer.allocUnsafe(1024 * 1024);
+	try {
+		for (;;) {
+			const bytesRead = readSync(fd, chunk, 0, chunk.length, null);
+			if (bytesRead === 0) break;
+			hash.update(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
+		}
+	} finally {
+		closeSync(fd);
+	}
+	return hash.digest('hex');
+}
+
+function buildCollectionStandardArgs(options) {
+	const { source, outputFile, durationSeconds, logoPath, fontPath, encoder, attribution } = options;
+	// AI Music Video Show broadcast collection standard (1920x1080):
+	// - Official minimal-logo-white.png (1920x876) scaled to 196px wide in top-right with
+	//   generous broadcast clear space (36px right, 32px top; zero color distortion).
+	// - Official Poppins Medium (poppins-500-normal.ttf) at 53px, clean white 3-line stacked
+	//   lower-left attribution (tight 57px line-step, subtle drop shadow, no black box).
+	// - Timing: 0.0–5.0s (0.4s fade-out) and final 5.0s (0.4s fade-in).
+	const W = 1920;
+	const H = 1080;
+	const logoWidth = 196;
+	const logoRightMargin = 36;
+	const logoTopMargin = 32;
+	const fontSize = 53;
+	const xPos = 32;
+
+	const lines = [];
+	const title = String(attribution?.title ?? '').trim();
+	const creator = String(attribution?.creator ?? '').trim();
+	const rawHandles = String(attribution?.handles ?? '').trim();
+	const rawPlatform = String(attribution?.platform ?? '').trim().replace(/:$/u, '');
+	if (title) lines.push(title);
+	if (creator) lines.push(creator);
+	if (rawHandles) {
+		const socialLine = /^(X|IG|YT|TikTok):/u.test(rawHandles)
+			? rawHandles
+			: rawPlatform
+				? `${rawPlatform}: ${rawHandles}`
+				: rawHandles;
+		lines.push(socialLine);
+	}
+
+	const yPositions =
+		lines.length === 3 ? [888, 945, 1002] : lines.length === 2 ? [945, 1002] : [1002];
+
+	const introHold = Math.min(4.6, Math.max(0.5, durationSeconds - 0.4));
+	const introEnd = Math.min(5.0, durationSeconds);
+	const closingStart = Math.max(introEnd + 0.5, durationSeconds - 5.0);
+	const closingFull = Math.min(durationSeconds, closingStart + 0.4);
+	const alphaExpr =
+		durationSeconds <= 6
+			? `if(lt(t,${introHold.toFixed(3)}),1,max(0,(${introEnd.toFixed(3)}-t)/0.4))`
+			: `if(lt(t,${introHold.toFixed(3)}),1,if(lt(t,${introEnd.toFixed(3)}),(${introEnd.toFixed(3)}-t)/0.4,if(lt(t,${closingStart.toFixed(3)}),0,if(lt(t,${closingFull.toFixed(3)}),(t-${closingStart.toFixed(3)})/0.4,1))))`;
+
+	const escapedFont = escapeFilterFilePath(fontPath);
+	const drawFilters = lines.map((line, index) => {
+		const esc = escapeCollectionDrawtext(line);
+		return `drawtext=fontfile='${escapedFont}':text='${esc}':x=${xPos}:y=${yPositions[index]}:fontsize=${fontSize}:fontcolor=white:shadowx=2:shadowy=2:shadowcolor=black@0.55:alpha='${alphaExpr}'`;
+	});
+
+	const filterStages = [
+		`[0:v]scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[base]`
+	];
+	let current = 'base';
+	const hasLogo = Boolean(logoPath && existsSync(logoPath));
+	if (hasLogo) {
+		filterStages.push(
+			`[1:v]scale=${logoWidth}:-2:flags=lanczos,format=rgba,colorchannelmixer=aa=0.95[logo]`,
+			`[${current}][logo]overlay=x=W-w-${logoRightMargin}:y=${logoTopMargin}[bugged]`
+		);
+		current = 'bugged';
+	}
+	if (drawFilters.length > 0) {
+		filterStages.push(`[${current}]${drawFilters.join(',')},format=yuv420p[vout]`);
+	} else {
+		filterStages.push(`[${current}]format=yuv420p[vout]`);
+	}
+
+	const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-i', source];
+	if (hasLogo) args.push('-i', logoPath);
+	args.push('-filter_complex', filterStages.join(';'), '-map', '[vout]', '-map', '0:a?');
+	if (encoder === 'mac-hardware-h264') {
+		args.push('-c:v', 'h264_videotoolbox', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
+	} else {
+		args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '18');
+	}
+	args.push(
+		'-pix_fmt',
+		'yuv420p',
+		'-c:a',
+		'aac',
+		'-b:a',
+		'192k',
+		'-ar',
+		'48000',
+		'-metadata',
+		'comment=Finished by Showrunner Media Studio — AI Music Video Show (Collection Standard)',
+		'-movflags',
+		'+faststart',
+		outputFile
+	);
+	return {
+		args,
+		width: W,
+		height: H,
+		overlays: [
+			...(hasLogo ? ['aimvs-channel-mark'] : []),
+			'showrunner-opening-credit',
+			'showrunner-closing-credit'
+		]
+	};
 }
 
 /**
@@ -101,10 +243,16 @@ export function brandedOutputPath(options) {
 export function brandVideo(options) {
 	const source = resolve(cwd, options.source);
 	if (!existsSync(source)) throw new Error(`source_not_found: ${source}`);
-	const presetId = options.presetId ?? 'music-video';
+	const presetId = options.presetId ?? 'collection-standard';
 	const encoder =
 		options.encoder ?? (process.platform === 'darwin' ? 'mac-hardware-h264' : 'software-h264');
-	const logoPath = resolveBundledAsset('assets/aimvs-logo-min.png', options.logoPath);
+	const officialMinimalLogo = resolveBundledAsset(
+		'assets/aimvs-marketing/minimal-logo-white.png',
+		options.logoPath
+	);
+	const logoPath = existsSync(officialMinimalLogo)
+		? officialMinimalLogo
+		: resolveBundledAsset('assets/aimvs-logo-min.png', options.logoPath);
 	const interFontPath = resolveFontFile('inter-700-normal.ttf', options.fontPath);
 	const poppinsMediumPath = resolveFontFile('poppins-500-normal.ttf');
 	const poppinsRegularPath = resolveFontFile('poppins-400-normal.ttf');
@@ -138,6 +286,33 @@ export function brandVideo(options) {
 	});
 
 	const probe = probeVideo(source);
+
+	if (presetId === 'collection-standard') {
+		const built = buildCollectionStandardArgs({
+			source,
+			outputFile,
+			durationSeconds: probe.durationSeconds,
+			logoPath,
+			fontPath: poppinsPrimary,
+			encoder,
+			attribution: options.attribution
+		});
+		const run = spawnSync(resolveBinary('MEDIA_STUDIO_FFMPEG_PATH', 'ffmpeg'), built.args, {
+			stdio: ['ignore', 'ignore', 'inherit']
+		});
+		if (run.status !== 0) throw new Error(`ffmpeg_failed: exit ${run.status}`);
+		const sha256 = sha256File(outputFile);
+		return {
+			outputFile,
+			sha256,
+			width: built.width,
+			height: built.height,
+			durationSeconds: probe.durationSeconds,
+			template: 'aimvs-collection-standard-v1',
+			overlays: built.overlays
+		};
+	}
+
 	const profile = createShowFinishingProfile({
 		presetId,
 		durationSeconds: probe.durationSeconds,
@@ -163,19 +338,7 @@ export function brandVideo(options) {
 		stdio: ['ignore', 'ignore', 'inherit']
 	});
 	if (run.status !== 0) throw new Error(`ffmpeg_failed: exit ${run.status}`);
-	const hash = createHash('sha256');
-	const fd = openSync(outputFile, 'r');
-	const chunk = Buffer.allocUnsafe(1024 * 1024);
-	try {
-		for (;;) {
-			const bytesRead = readSync(fd, chunk, 0, chunk.length, null);
-			if (bytesRead === 0) break;
-			hash.update(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
-		}
-	} finally {
-		closeSync(fd);
-	}
-	const sha256 = hash.digest('hex');
+	const sha256 = sha256File(outputFile);
 	return {
 		outputFile,
 		sha256,

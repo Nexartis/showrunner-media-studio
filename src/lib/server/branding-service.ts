@@ -253,7 +253,7 @@ function compareAndSetBrandingReview(input: {
 				artist: input.artist.trim(),
 				handle: input.handle?.trim() ?? '',
 				platform: input.platform?.trim() || 'X',
-				template: input.template?.trim() || 'aimvs-music-video-v1',
+				template: input.template?.trim() || 'collection-standard',
 				decision: input.decision ?? 'pending',
 				note: input.note?.slice(0, 2000) ?? '',
 				reviewer_name: input.reviewerName?.trim().slice(0, 120) ?? '',
@@ -633,7 +633,9 @@ function rebrandRequestKey(rows: BrandingReviewRecord[]): string {
 			sourceSha256: row.sourceSha256,
 			updatedAt: row.updatedAt,
 			decision: row.decision,
-			researchStatus: row.researchStatus
+			researchStatus: row.researchStatus,
+			template: row.template,
+			renderSpec: 'aimvs-collection-standard-v2'
 		}))
 		.sort((a, b) => a.sourceSha256.localeCompare(b.sourceSha256));
 	return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
