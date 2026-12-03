@@ -187,12 +187,21 @@
 	}
 	let creatorsDrawerOpen = $state(false);
 	let creatorsDirectory = $state<CreatorDirEntry[]>([]);
+	let creatorSearch = $state('');
 	let creatorDrafts = $state<Record<string, string>>({});
 	let creatorsBusy = $state(false);
 	let creatorSavingKey = $state('');
 	let handleResearchBusy = $state(false);
 	let handleCandidates = $state<Array<{ handle: string; platform: string; sourceUrl?: string }>>([]);
 	let handleCandidatesForArtist = $state('');
+
+	const filteredCreatorsDirectory = $derived.by(() => {
+		const needle = creatorSearch.trim().toLowerCase();
+		if (!needle) return creatorsDirectory;
+		return creatorsDirectory.filter((c) =>
+			`${c.displayName} ${c.primaryHandle} ${c.sampleTitles.join(' ')}`.toLowerCase().includes(needle)
+		);
+	});
 
 	function editableSignature(item: BrandingReviewItem): string {
 		return JSON.stringify([
@@ -452,9 +461,17 @@
 		}
 		if (event.altKey) return;
 
-		if (event.key === 'Escape' && isEditableTarget(event.target)) {
-			(event.target as HTMLElement).blur();
-			return;
+		if (event.key === 'Escape') {
+			if (isEditableTarget(event.target)) {
+				(event.target as HTMLElement).blur();
+				return;
+			}
+			if (creatorsDrawerOpen || autopilotDrawerOpen || signalDrawerOpen) {
+				creatorsDrawerOpen = false;
+				autopilotDrawerOpen = false;
+				signalDrawerOpen = false;
+				return;
+			}
 		}
 		if (isEditableTarget(event.target)) return;
 
@@ -1362,6 +1379,13 @@
 		<div class="inline-drawer creators-drawer" role="region" aria-label="Creator handle directory">
 			<div class="inline-drawer-controls">
 				<strong>Creator Attribution Directory ({creatorsDirectory.length} creators)</strong>
+				<input
+					type="search"
+					class="inline-url-input"
+					aria-label="Filter creator directory"
+					placeholder="Filter creator or @handle…"
+					bind:value={creatorSearch}
+				/>
 				<button
 					type="button"
 					class="btn-mini"
@@ -1380,7 +1404,7 @@
 				</button>
 			</div>
 			<div class="creators-list">
-				{#each creatorsDirectory as entry (entry.creatorKey)}
+				{#each filteredCreatorsDirectory as entry (entry.creatorKey)}
 					<div class="creator-dir-row">
 						<div class="creator-dir-meta">
 							<strong>{entry.displayName}</strong>
@@ -1803,7 +1827,7 @@
 								<input
 									aria-label={`${selectedItem.fileName} handle`}
 									value={selectedItem.label.handle}
-									placeholder="X: @handle, YT: @handle, or IG: @handle"
+									placeholder="X: @handle, YT: @handle, IG:, TikTok:, or Suno:"
 									oninput={(event) =>
 										updateField(selectedItem.sourceSha256, 'handle', event.currentTarget.value)}
 								/>

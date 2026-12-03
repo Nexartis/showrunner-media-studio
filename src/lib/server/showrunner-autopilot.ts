@@ -127,20 +127,75 @@ function sanitizeConfig(raw: Partial<AutopilotConfig> | null | undefined): Autop
 	};
 }
 
+const MINOR_TITLE_WORDS = new Set([
+	'a',
+	'an',
+	'the',
+	'and',
+	'but',
+	'for',
+	'nor',
+	'or',
+	'so',
+	'yet',
+	'in',
+	'on',
+	'of',
+	'to',
+	'at',
+	'by',
+	'from',
+	'with'
+]);
+
+export function polishArtist(rawArtist: string): string {
+	return String(rawArtist || '')
+		.replace(/\p{Extended_Pictographic}/gu, '')
+		.replace(/[\u2018\u2019]/gu, "'")
+		.replace(/\s+/gu, ' ')
+		.trim();
+}
+
 export function polishTitle(rawTitle: string, artist: string): string {
-	let t = String(rawTitle || '').trim();
+	let t = String(rawTitle || '')
+		.replace(/\p{Extended_Pictographic}/gu, '')
+		.replace(/[\u2018\u2019]/gu, "'")
+		.replace(/[\u201C\u201D]/gu, '"')
+		.replace(/\u2026/gu, '...')
+		.trim();
 	t = t
+		.replace(/\s*\|\s*[^|]*official\s+music\s+video[^|]*(\|.*)?$/iu, '')
+		.replace(/\s*\[official\s+music\s+video\]\s*$/iu, '')
 		.replace(/\s*\(\d+\)\s*Full\s*Quality\s*$/iu, '')
 		.replace(/\s*Full\s*Quality\s*\(\d+\)\s*$/iu, '')
 		.replace(/\s*Full\s*Quality\s*$/iu, '')
+		.replace(/\s*[-—–]?\s*\b(4k|1080p|master|final)\b\s*$/iu, '')
+		.replace(/\(\s+/gu, '(')
+		.replace(/\s+\)/gu, ')')
 		.replace(/\s+/gu, ' ')
 		.trim();
 	if (artist) {
-		const escapedArtist = artist.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		const cleanArtist = polishArtist(artist);
+		const escapedArtist = cleanArtist.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 		const prefixRe = new RegExp(`^${escapedArtist}\\s*[-—–:]?\\s+`, 'iu');
-		if (prefixRe.test(t) && t.replace(prefixRe, '').trim().length >= 3) {
+		if (cleanArtist && prefixRe.test(t) && t.replace(prefixRe, '').trim().length >= 3) {
 			t = t.replace(prefixRe, '').trim();
 		}
+	}
+	// Fix broken apostrophe capitalization (e.g. Mary'S -> Mary's, I'M -> I'm, Don'T -> Don't)
+	t = t.replace(/([A-Za-z])'([STMDR]|LL|VE|RE)\b/gu, (_m, lead: string, suffix: string) => {
+		return `${lead}'${suffix.toLowerCase()}`;
+	});
+	// Convert shouty ALL-CAPS titles (4+ letters, no lowercase) into clean broadcast Title Case
+	if (/[A-Z]{4,}/u.test(t) && !/[a-z]/u.test(t)) {
+		const words = t.toLowerCase().split(/\s+/u);
+		t = words
+			.map((w, idx) =>
+				idx > 0 && idx < words.length - 1 && MINOR_TITLE_WORDS.has(w)
+					? w
+					: w.replace(/^[a-z]/u, (ch) => ch.toUpperCase())
+			)
+			.join(' ');
 	}
 	return t || rawTitle.trim();
 }
@@ -469,7 +524,6 @@ export class ShowrunnerAutopilot {
 			}
 			const generic = new Set(['aimvs creator', 'aimvs', 'unknown', 'unknown artist', 'creator']);
 			const runtime = await getEmbeddedSignalRuntime();
-			const session = readStoredDesktopSession();
 			const seenSubjects = new Set<string>();
 			let researchedThisPass = 0;
 
@@ -488,7 +542,7 @@ export class ShowrunnerAutopilot {
 					topicKind: 'new-creator',
 					featuredWork: item.label.title,
 					seedHandles: item.label.handle ? [item.label.handle] : [],
-					seedUrls: session?.showrunnerBaseUrl ? [session.showrunnerBaseUrl] : [],
+					seedUrls: [],
 					notes: `Auto-queued by Showrunner Auto-Pilot from intake file ${item.fileName}.`
 				});
 				if (topic.sourceDocSlug) continue; // Already researched & compiled
@@ -578,9 +632,12 @@ export class ShowrunnerAutopilot {
 			if (item.isTest || item.probeError || item.brandedPath || item.decision === 'held') continue;
 			if (!['verified', 'needs_review'].includes(item.researchStatus)) continue;
 
-			const artist = item.label.artist.trim() || 'AIMVS Creator';
+			const artist = polishArtist(item.label.artist) || 'AIMVS Creator';
 			const title = polishTitle(item.label.title, artist);
-			const fromRegistry = lookupCreatorAttribution({ artist });
+			const fromRegistry = lookupCreatorAttribution({
+				artist,
+				creatorDid: item.creatorDid || undefined
+			});
 			const known = KNOWN_HANDLES.get(artist.toLowerCase());
 			const fromResearch =
 				!item.label.handle && item.research?.excerpt

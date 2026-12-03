@@ -12,7 +12,7 @@ import {
 	resolveSignalDeskUrl,
 	saveSignalDeskUrl
 } from '../../src/lib/server/research-validation';
-import { polishTitle, ShowrunnerAutopilot } from '../../src/lib/server/showrunner-autopilot';
+import { polishArtist, polishTitle, ShowrunnerAutopilot } from '../../src/lib/server/showrunner-autopilot';
 
 describe('showrunner-autopilot & SIGNAL desk config', () => {
 	let tempDir = '';
@@ -78,12 +78,21 @@ describe('showrunner-autopilot & SIGNAL desk config', () => {
 		expect(() => saveSignalDeskUrl('not a url')).toThrowError(ResearchValidationError);
 	});
 
-	it('cleans upload filenames and strips redundant artist prefixes', () => {
+	it('cleans upload filenames, emojis, apostrophe caps, ALL-CAPS, and redundant artist prefixes', () => {
 		expect(polishTitle('Saints of the Sage - Desert Moon (1) Full Quality', 'Saints of the Sage')).toBe(
 			'Desert Moon'
 		);
 		expect(polishTitle('Midnight Pulse Full Quality', 'Nova')).toBe('Midnight Pulse');
 		expect(polishTitle('Saints of the Sage', 'Saints of the Sage')).toBe('Saints of the Sage');
+		expect(polishTitle('Mary’S Holy Baby', 'dbarbatti')).toBe("Mary's Holy Baby");
+		expect(polishTitle('HIGH THAT I CRAVE', 'BennyJ504')).toBe('High That I Crave');
+		expect(polishTitle('Infidelity | Bedroom Lo-Fi [Official Music Video] | Auny', 'Auny 🧡')).toBe(
+			'Infidelity'
+		);
+		expect(polishTitle('Blood Aurora - You Are Programmed - Master', 'Blood Aurora')).toBe(
+			'You Are Programmed'
+		);
+		expect(polishArtist('Auny 🧡')).toBe('Auny');
 	});
 
 	it('persists Auto-Pilot config updates and clamps interval/lookback bounds', () => {

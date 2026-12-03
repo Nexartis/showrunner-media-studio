@@ -171,8 +171,8 @@ for (const [index, entry] of entries.entries()) {
 			attribution: {
 				title: nonEmpty(entry.title) ?? titleFromFileName(entry.source),
 				creator: nonEmpty(entry.creator) ?? 'AIMVS Creator',
-				platform: args.platform ?? entry.platform ?? 'IG',
-				handles: args.handle ?? entry.handles ?? '@aimvshow'
+				platform: args.platform ?? entry.platform ?? 'X',
+				handles: entry.handles !== undefined ? entry.handles : (args.handle ?? '')
 			}
 		});
 		ok += 1;

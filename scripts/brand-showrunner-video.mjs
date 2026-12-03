@@ -96,6 +96,9 @@ export function brandedOutputPath(options) {
 
 function escapeCollectionDrawtext(text) {
 	return String(text)
+		.replace(/\p{Extended_Pictographic}/gu, '')
+		.replace(/\s+/gu, ' ')
+		.trim()
 		.replace(/\\/gu, '\\\\')
 		.replace(/:/gu, '\\:')
 		.replace(/'/gu, '\u2019')
@@ -157,7 +160,7 @@ function buildCollectionStandardArgs(options) {
 	if (title) lines.push(title);
 	if (creator) lines.push(creator);
 	if (rawHandles) {
-		const socialLine = /^(X|IG|YT|TikTok):/u.test(rawHandles)
+		const socialLine = /^(X|IG|YT|TikTok|Suno|Udio):/u.test(rawHandles)
 			? rawHandles
 			: rawPlatform
 				? `${rawPlatform}: ${rawHandles}`
@@ -180,11 +183,13 @@ function buildCollectionStandardArgs(options) {
 	const escapedFont = escapeFilterFilePath(fontPath);
 	const drawFilters = lines.map((line, index) => {
 		const esc = escapeCollectionDrawtext(line);
-		return `drawtext=fontfile='${escapedFont}':text='${esc}':x=${xPos}:y=${yPositions[index]}:fontsize=${fontSize}:fontcolor=white:shadowx=2:shadowy=2:shadowcolor=black@0.55:alpha='${alphaExpr}'`;
+		const lineFontSize =
+			line.length > 44 ? Math.max(38, Math.round(fontSize * (44 / line.length))) : fontSize;
+		return `drawtext=fontfile='${escapedFont}':text='${esc}':x=${xPos}:y=${yPositions[index]}:fontsize=${lineFontSize}:fontcolor=white:shadowx=2:shadowy=2:shadowcolor=black@0.55:alpha='${alphaExpr}'`;
 	});
 
 	const filterStages = [
-		`[0:v]scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[base]`
+		`[0:v]scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[base]`
 	];
 	let current = 'base';
 	const hasLogo = Boolean(logoPath && existsSync(logoPath));
