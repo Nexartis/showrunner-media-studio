@@ -454,10 +454,15 @@ export class ShowrunnerDownloadManager {
 	}
 
 	retryAuthFailed(): number {
+		const recoverable = new Set([
+			'showrunner_auth_required',
+			'interrupted_by_restart',
+			'download_failed'
+		]);
 		const now = new Date().toISOString();
 		let retried = 0;
 		for (const job of this.jobs) {
-			if (job.status === 'failed' && job.errorCode === 'showrunner_auth_required') {
+			if (job.status === 'failed' && job.errorCode && recoverable.has(job.errorCode)) {
 				job.status = 'queued';
 				job.bytesDownloaded = 0;
 				job.percent = 0;

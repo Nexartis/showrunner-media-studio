@@ -349,6 +349,15 @@ export class ShowrunnerAutopilot {
 
 				const unseen = pending.filter((item) => !knownDids.has(item.contentDid));
 				const liveSourcesCount = live.sourcesSummary.filter((s) => s.ok).length || 1;
+				if (this.config.autoDownload) {
+					const resumed = manager.retryAuthFailed();
+					if (resumed > 0) {
+						this.record(
+							'download',
+							`Auto-resumed ${resumed} paused/interrupted download(s) now that Showrunner auth is active.`
+						);
+					}
+				}
 				if (this.config.autoDownload && unseen.length > 0) {
 					const enq = manager.enqueue(
 						unseen.map((item) => ({
