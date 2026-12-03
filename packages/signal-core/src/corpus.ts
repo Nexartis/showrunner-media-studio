@@ -115,8 +115,9 @@ export function extractSocialHandles(text: string): Array<{ handle: string; plat
 	)) {
 		push('YT', m[1]);
 	}
-	// YouTube embedded player JSON metadata (captured before <script> strip)
-	for (const m of text.matchAll(/"(?:canonicalBaseUrl|ownerProfileUrl)"\s*:\s*"(?:https?:\/\/(?:www\.)?youtube\.com)?\/@([A-Za-z0-9_.-]{2,36})"/giu)) {
+	// YouTube embedded player JSON metadata — ONLY ownerProfileUrl (never canonicalBaseUrl,
+	// which also appears for sidebar recommended channels on watch pages)
+	for (const m of text.matchAll(/"ownerProfileUrl"\s*:\s*"(?:https?:\/\/(?:www\.)?youtube\.com)?\/@([A-Za-z0-9_.-]{2,36})"/giu)) {
 		push('YT', m[1]);
 	}
 	for (const m of text.matchAll(

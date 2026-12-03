@@ -221,7 +221,7 @@ async function fetchPublicPageText(
 		const embeddedProfileLinks: string[] = [];
 		if (!isShowrunnerPlatformUrl(url)) {
 			for (const m of raw.matchAll(
-				/"(?:canonicalBaseUrl|ownerProfileUrl)"\s*:\s*"(?:https?:\/\/(?:www\.)?youtube\.com)?\/@([A-Za-z0-9_.-]{2,36})"/giu
+				/"ownerProfileUrl"\s*:\s*"(?:https?:\/\/(?:www\.)?youtube\.com)?\/@([A-Za-z0-9_.-]{2,36})"/giu
 			)) {
 				embeddedProfileLinks.push(`https://www.youtube.com/@${m[1]}`);
 			}

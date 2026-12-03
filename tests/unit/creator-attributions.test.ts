@@ -23,10 +23,11 @@ afterEach(() => {
 });
 
 describe('creator attributions & multi-platform handle extraction', () => {
-	it('extracts X, YouTube watch-page canonicalBaseUrl, Instagram, TikTok, and Suno handles in broadcast priority order', () => {
+	it('extracts X, YouTube watch-page ownerProfileUrl, Instagram, TikTok, and Suno handles in broadcast priority order', () => {
 		const sample = `
 			Check out https://suno.com/@synthcreator and https://instagram.com/synth_ig
-			Embedded player JSON: "canonicalBaseUrl":"/@Zara96ai"
+			Embedded player JSON: "ownerProfileUrl":"http://www.youtube.com/@Zara96ai"
+			Sidebar recommended video should be ignored: "canonicalBaseUrl":"/@UnrelatedSidebarChannel"
 			Official X profile: https://x.com/ILCHUKAI
 		`;
 		const handles = extractSocialHandles(sample);
