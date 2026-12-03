@@ -80,13 +80,7 @@ if [ ! -f "$RUNTIME_SRC/build/index.js" ]; then
 fi
 rm -rf "$RUNTIME_DEST"
 ditto "$RUNTIME_SRC" "$RUNTIME_DEST"
-NODE_BIN="$(command -v node)"
-if [ -z "$NODE_BIN" ]; then
-    echo "Error: node is not on PATH" >&2
-    exit 1
-fi
-ditto "$NODE_BIN" "$RUNTIME_DEST/node"
-chmod +x "$RUNTIME_DEST/node"
+node "$REPO_ROOT/scripts/stage-portable-node.mjs" "$RUNTIME_DEST/node"
 
 # Ad-hoc sign every Mach-O component inside StudioRuntime before sealing the app bundle
 runtime_signed=0

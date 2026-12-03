@@ -133,9 +133,7 @@ cp "${DESKTOP_DIR}/${APP_NAME}" "${STAGE}/bin/${APP_NAME}"
 chmod 755 "${STAGE}/bin/${APP_NAME}"
 
 cp -a "${RUNTIME_SRC}" "${STAGE}/StudioRuntime"
-NODE_BIN="$(command -v node)"
-cp "${NODE_BIN}" "${STAGE}/StudioRuntime/node"
-chmod 755 "${STAGE}/StudioRuntime/node"
+node "${REPO_DIR}/scripts/stage-portable-node.mjs" "${STAGE}/StudioRuntime/node"
 
 if [ -f "${REPO_DIR}/static/assets/app-icon-1024.png" ]; then
 	cp "${REPO_DIR}/static/assets/app-icon-1024.png" "${STAGE}/share/icons/hicolor/1024x1024/apps/${SLUG}.png"

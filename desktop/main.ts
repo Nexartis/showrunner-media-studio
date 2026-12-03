@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+import { join } from 'node:path';
 import type {} from './src/deno-desktop.d.ts';
 import { resolveStudioOrigin } from './src/attach.ts';
 import {
 	planBundledRuntime,
+	resolveDesktopDataDir,
 	startBundledStudio,
 	type BundledRuntimeHandle
 } from './src/runtime.ts';
@@ -24,9 +26,14 @@ export const WINDOW_CONFIG = {
 export const DESKTOP_SERVE_PORT = 5180;
 
 async function main(): Promise<void> {
-	const workspaceRoot = Deno.env.get('CUBICLE_WORKSPACE') || Deno.cwd();
-	const lockPath = desktopLockPath(workspaceRoot);
-	console.log(`[showrunner-desktop] booting desktop container from workspace: ${workspaceRoot}`);
+	const explicitWorkspace = Deno.env.get('CUBICLE_WORKSPACE')?.trim() || '';
+	const cwd = Deno.cwd();
+	const hasWritableWorkspace = Boolean(explicitWorkspace) || (cwd !== '/' && cwd !== '');
+	const workspaceRoot = explicitWorkspace || (hasWritableWorkspace ? cwd : resolveDesktopDataDir());
+	const lockPath = explicitWorkspace
+		? desktopLockPath(explicitWorkspace)
+		: join(resolveDesktopDataDir(), 'media-studio-desktop.lock.json');
+	console.log(`[showrunner-desktop] booting desktop container (data/workspace: ${workspaceRoot})`);
 
 	// Single-instance guard: classify before binding so a second launch exits
 	// with a clear message instead of an unclassified AddrInUse.

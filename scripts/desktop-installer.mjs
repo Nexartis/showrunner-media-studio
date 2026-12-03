@@ -110,8 +110,7 @@ async function handleLinux(action) {
 		const runtimeDest = join(installRoot, 'StudioRuntime');
 		rmSync(runtimeDest, { recursive: true, force: true });
 		run('cp', ['-a', runtimeSrc, runtimeDest]);
-		run('cp', [process.execPath, join(runtimeDest, 'node')]);
-		run('chmod', ['+x', join(runtimeDest, 'node')]);
+		run('node', [join(REPO_ROOT, 'scripts/stage-portable-node.mjs'), join(runtimeDest, 'node')]);
 
 		// 5. Write Wayland/Hyprland/Omarchy launcher
 		const launcherScript = `#!/usr/bin/env bash

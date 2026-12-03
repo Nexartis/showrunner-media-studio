@@ -174,10 +174,7 @@ RUNTIME_DEST="${APP}/Contents/Resources/StudioRuntime"
 mkdir -p "${APP}/Contents/Resources"
 rm -rf "${RUNTIME_DEST}"
 ditto "${RUNTIME_SRC}" "${RUNTIME_DEST}"
-NODE_BIN="$(command -v node)"
-[ -n "${NODE_BIN}" ] || refuse "ms_package_node_absent" "node is not on PATH"
-ditto "${NODE_BIN}" "${RUNTIME_DEST}/node"
-chmod +x "${RUNTIME_DEST}/node"
+node "${REPO_DIR}/scripts/stage-portable-node.mjs" "${RUNTIME_DEST}/node"
 printf 'runtime staged: %s (%s)\n' "${RUNTIME_DEST}" "$(du -sh "${RUNTIME_DEST}" | awk '{print $1}')"
 
 # Every Mach-O in the runtime is signed with the SAME identity, inside-out, with
