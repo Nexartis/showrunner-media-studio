@@ -683,8 +683,8 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 	// Encoder support changes at most with the ffmpeg binary, so one bounded
 	// probe is cached for the life of this process-bound application. An
 	// unprovable host reports `unknown`, never an assumed hardware encoder.
-	let encoderProbe: 'videotoolbox' | 'software' | 'unknown' | null = null;
-	function resolveEncoderCapability(): 'videotoolbox' | 'software' | 'unknown' {
+	let encoderProbe: 'videotoolbox' | 'nvenc' | 'vaapi' | 'software' | 'unknown' | null = null;
+	function resolveEncoderCapability(): 'videotoolbox' | 'nvenc' | 'vaapi' | 'software' | 'unknown' {
 		if (encoderProbe !== null) return encoderProbe;
 		try {
 			const ffmpegPath = process.env.MEDIA_STUDIO_FFMPEG_PATH || 'ffmpeg';
@@ -692,10 +692,21 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 				encoding: 'utf8',
 				timeout: 1500
 			});
-			const hasVideoToolbox =
-				probe.status === 0 && /\bh264_videotoolbox\b/u.test(probe.stdout ?? '');
-			encoderProbe =
-				process.platform === 'darwin' ? (hasVideoToolbox ? 'videotoolbox' : 'unknown') : 'software';
+			const encoders = probe.status === 0 ? (probe.stdout ?? '') : '';
+			if (process.platform === 'darwin') {
+				encoderProbe = /\bh264_videotoolbox\b/u.test(encoders) ? 'videotoolbox' : 'unknown';
+			} else if (process.platform === 'linux') {
+				const vaapiDevice = process.env.MEDIA_STUDIO_VAAPI_DEVICE?.trim() || '/dev/dri/renderD128';
+				if (/\bh264_nvenc\b/u.test(encoders) && existsSync('/dev/nvidiactl')) {
+					encoderProbe = 'nvenc';
+				} else if (/\bh264_vaapi\b/u.test(encoders) && existsSync(vaapiDevice)) {
+					encoderProbe = 'vaapi';
+				} else {
+					encoderProbe = 'software';
+				}
+			} else {
+				encoderProbe = 'software';
+			}
 		} catch {
 			encoderProbe = 'unknown';
 		}

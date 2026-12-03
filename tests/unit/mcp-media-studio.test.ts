@@ -298,7 +298,7 @@ describe('Media Studio MCP application', () => {
 		const health = await call('media_health_get', {});
 		expect(health).toMatchObject({ ok: true, sourceSha, contract: 'media-studio-mcp/v1' });
 		expect(typeof health.capabilities.platform).toBe('string');
-		expect(['videotoolbox', 'software', 'unknown']).toContain(
+		expect(['videotoolbox', 'nvenc', 'vaapi', 'software', 'unknown']).toContain(
 			health.capabilities.hardwareAcceleration
 		);
 

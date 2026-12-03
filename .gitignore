@@ -45,5 +45,6 @@ desktop/package/runtime/
 # Desktop container runtime state (instance lock, ports)
 .ozzydev/
 
-# Local Deno Desktop Linux bundle output
+# Local Deno Desktop Linux bundle output & packaged installers
 desktop/Showrunner-MediaStudio/
+desktop/dist/
