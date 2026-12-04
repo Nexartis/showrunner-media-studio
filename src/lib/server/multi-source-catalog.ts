@@ -121,11 +121,11 @@ export function passesSourceTagEligibility(
 	},
 	filterTags: readonly string[] = DEFAULT_OCMECO_TAGS
 ): boolean {
-	// Videos uploaded directly to musicvideoshow.ai are eligible without requiring extra tags
+	// Videos in musicvideoshow.ai's own Showrunner submission queue were explicitly
+	// submitted to AIMVS (either directly on musicvideoshow.ai or via ocmeco.org targeting
+	// the `aimv` Showrunner) and are eligible without requiring extra free-text tags.
 	const directToMvs =
-		item.sourceType === 'showrunner' &&
-		isDirectMusicVideoShowSource(item.sourceBaseUrl) &&
-		(!item.originApp || item.originApp.toLowerCase() === 'musicvideoshow-ai');
+		item.sourceType === 'showrunner' && isDirectMusicVideoShowSource(item.sourceBaseUrl);
 	if (directToMvs) return true;
 
 	// All other Showrunners (dropasignal.link, centerstageai.link, thesoundroom.link, etc.)

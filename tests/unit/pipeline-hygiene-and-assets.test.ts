@@ -24,6 +24,18 @@ describe('intake source & tag eligibility + already-branded guards', () => {
 				tags: []
 			})
 		).toBe(true);
+
+		// Uploaded via ocmeco.org portal targeting the AIMVS (musicvideoshow.ai) Showrunner -> ALLOWED
+		expect(
+			passesSourceTagEligibility({
+				sourceType: 'showrunner',
+				sourceBaseUrl: 'https://musicvideoshow.ai',
+				originApp: 'ocmeco-org',
+				title: 'Coming Home',
+				description: 'Submitted to AIMVS via OCME portal',
+				tags: ['Music', 'Soul']
+			})
+		).toBe(true);
 	});
 
 	it('requires aimv or ocme tags for non-musicvideoshow.ai Showrunners and ocmeco.org', () => {
