@@ -10,7 +10,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import Database from 'better-sqlite3';
-import { extractSocialHandles, listSignalDocs } from '@nexartis/signal-core';
+import { extractSocialHandles, listSignalDocs } from '../../../packages/signal-core/src/index';
 import { getEmbeddedSignalRuntime } from './signal-runtime';
 
 export const ATTRIBUTION_PLATFORMS = ['X', 'YT', 'IG', 'TikTok', 'Suno', 'Udio'] as const;

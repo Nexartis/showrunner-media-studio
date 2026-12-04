@@ -148,6 +148,18 @@
 	import CommandPalette from './CommandPalette.svelte';
 	import ShowrunnerSettings from './ShowrunnerSettings.svelte';
 	import TopNavigationDock from './TopNavigationDock.svelte';
+	import AgentCoDriveRail from './AgentCoDriveRail.svelte';
+	import AgentPresenceOverlay from './AgentPresenceOverlay.svelte';
+	import {
+		createOperatorTelemetryController,
+		type OperatorTelemetryController
+	} from '$lib/agent/telemetry';
+	import type {
+		AgentOsHubSnapshot,
+		AgentOsStreamEvent,
+		AgentUiCommand,
+		DrivingMode
+	} from '$lib/server/agent-os/types';
 	import EnvironmentSwitcher from './auth/EnvironmentSwitcher.svelte';
 	import SignInPanel from './auth/SignInPanel.svelte';
 	import ShowrunnerPicker from './auth/ShowrunnerPicker.svelte';
@@ -308,12 +320,170 @@
 	let compilerSubView = $state<'order' | 'nle' | 'bumper'>('order');
 	let masterSubTab = $state<'wheels' | 'final-review' | 'splitsheets'>('wheels');
 	let paletteOpen = $state(false);
+	let codriveOpen = $state(false);
+	let agentOsSnapshot = $state<AgentOsHubSnapshot | null>(null);
 	let compilationDraftState = $state({ dirty: false, busy: false });
 	let brandingDraftState = $state({ dirty: false, busy: false });
 	let djMixDraftState = $state({ dirty: false, busy: false });
 	let publishingDraftState = $state({ dirty: false, busy: false });
 	let stationNotice = $state('');
 	let admittedUrl = '';
+	let telemetryController: OperatorTelemetryController | null = null;
+	let agentOsStream: EventSource | null = null;
+
+	const codriveAgentConnected = $derived(
+		Boolean(agentOsSnapshot?.agents.some((a) => a.transport !== 'internal-director'))
+	);
+	const codrivePendingPrompts = $derived(agentOsSnapshot?.pendingPrompts.length ?? 0);
+
+	const activeSubTab = $derived(
+		currentStation === 'inbox'
+			? inboxSubTab
+			: currentStation === 'branding'
+				? brandingSubTab
+				: currentStation === 'library'
+					? librarySubTab
+					: currentStation === 'compiler'
+						? compilerSubView
+						: currentStation === 'master'
+							? masterSubTab
+							: null
+	);
+
+	$effect(() => {
+		if (!remote && telemetryController) {
+			telemetryController.updateContext({
+				station: currentStation,
+				subTab: activeSubTab
+			});
+		}
+	});
+
+	function applyAgentOsEvent(event: AgentOsStreamEvent): void {
+		if (event.type === 'snapshot') {
+			agentOsSnapshot = event.data;
+			telemetryController?.setSignalsEnabled(event.data.signalsEnabled);
+			return;
+		}
+		if (!agentOsSnapshot) return;
+		if (event.type === 'mode') {
+			agentOsSnapshot = {
+				...agentOsSnapshot,
+				drivingMode: event.data.drivingMode,
+				wheelHeldByOperator: event.data.wheelHeldByOperator,
+				wheelHeldReason: event.data.wheelHeldReason,
+				wheelHeldUntil: event.data.wheelHeldUntil,
+				signalsEnabled: event.data.signalsEnabled
+			};
+			telemetryController?.setSignalsEnabled(event.data.signalsEnabled);
+		} else if (event.type === 'presence') {
+			agentOsSnapshot = { ...agentOsSnapshot, agents: event.data.agents };
+		} else if (event.type === 'cursor') {
+			agentOsSnapshot = { ...agentOsSnapshot, cursor: event.data };
+		} else if (event.type === 'telemetry') {
+			agentOsSnapshot = { ...agentOsSnapshot, telemetry: event.data };
+		} else if (event.type === 'receipt') {
+			const nextReceipts = [...agentOsSnapshot.recentReceipts, event.data].slice(-80);
+			agentOsSnapshot = { ...agentOsSnapshot, recentReceipts: nextReceipts };
+		} else if (event.type === 'chat') {
+			const existingIdx = agentOsSnapshot.recentChat.findIndex((c) => c.id === event.data.id);
+			const nextChat =
+				existingIdx >= 0
+					? agentOsSnapshot.recentChat.map((c, idx) => (idx === existingIdx ? event.data : c))
+					: [...agentOsSnapshot.recentChat, event.data].slice(-120);
+			agentOsSnapshot = { ...agentOsSnapshot, recentChat: nextChat };
+			if (event.data.prompt?.status === 'pending') {
+				codriveOpen = true;
+			}
+		} else if (event.type === 'prompt') {
+			const prompt = event.data;
+			const nextPending =
+				prompt.status === 'pending'
+					? [...agentOsSnapshot.pendingPrompts.filter((p) => p.promptId !== prompt.promptId), prompt]
+					: agentOsSnapshot.pendingPrompts.filter((p) => p.promptId !== prompt.promptId);
+			const nextChat = agentOsSnapshot.recentChat.map((entry) =>
+				entry.prompt?.promptId === prompt.promptId ? { ...entry, prompt } : entry
+			);
+			agentOsSnapshot = { ...agentOsSnapshot, pendingPrompts: nextPending, recentChat: nextChat };
+			if (prompt.status === 'pending') {
+				codriveOpen = true;
+			}
+		} else if (event.type === 'ui_command') {
+			handleAgentUiCommand(event.data);
+		}
+	}
+
+	function handleAgentUiCommand(cmd: AgentUiCommand): void {
+		if (cmd.type === 'navigate_station') {
+			const targetStation = typeof cmd.payload.station === 'string' ? cmd.payload.station : '';
+			const tab = typeof cmd.payload.tab === 'string' ? cmd.payload.tab : undefined;
+			if (targetStation) {
+				setStation(targetStation as ShowrunnerStation, { tab });
+			}
+		} else if (cmd.type === 'toast') {
+			const msg = typeof cmd.payload.message === 'string' ? cmd.payload.message : '';
+			if (msg) stationNotice = msg;
+		}
+		if (typeof window !== 'undefined') {
+			window.dispatchEvent(new CustomEvent('agent-os:ui-command', { detail: cmd }));
+		}
+	}
+
+	function connectAgentOsStream(): void {
+		if (remote || typeof window === 'undefined' || typeof EventSource === 'undefined') return;
+		agentOsStream?.close();
+		const es = new EventSource('/api/local/agent-os/stream');
+		es.onmessage = (msg) => {
+			try {
+				const parsed = JSON.parse(msg.data) as AgentOsStreamEvent;
+				applyAgentOsEvent(parsed);
+			} catch {
+				// Ignore malformed frames
+			}
+		};
+		agentOsStream = es;
+	}
+
+	async function sendCodriveMessage(text: string): Promise<void> {
+		await fetch('/api/local/agent-os/chat', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ kind: 'chat', text })
+		});
+	}
+
+	async function respondCodrivePrompt(promptId: string, optionId: string): Promise<void> {
+		await fetch('/api/local/agent-os/chat', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ kind: 'prompt_response', promptId, optionId })
+		});
+	}
+
+	async function postCodriveMode(payload: Record<string, unknown>): Promise<void> {
+		await fetch('/api/local/agent-os/mode', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(payload)
+		});
+	}
+
+	async function setCodriveMode(drivingMode: DrivingMode): Promise<void> {
+		await postCodriveMode({ drivingMode });
+	}
+
+	async function takeCodriveWheel(): Promise<void> {
+		await postCodriveMode({ action: 'take_wheel' });
+	}
+
+	async function resumeCodriveAgent(): Promise<void> {
+		await postCodriveMode({ action: 'resume_agent' });
+	}
+
+	async function toggleCodriveSignals(enabled: boolean): Promise<void> {
+		telemetryController?.setSignalsEnabled(enabled);
+		await postCodriveMode({ signalsEnabled: enabled });
+	}
 
 	function normalizeStation(
 		raw: ShowrunnerStation,
@@ -577,6 +747,11 @@
 			paletteOpen = true;
 			return;
 		}
+		if (!remote && (event.metaKey || event.ctrlKey) && event.key === '.') {
+			event.preventDefault();
+			codriveOpen = !codriveOpen;
+			return;
+		}
 		const target = event.target as HTMLElement | null;
 		if (
 			target instanceof HTMLInputElement ||
@@ -653,6 +828,10 @@
 		void probeDesktopConnection();
 		void probeDesktopDownloads();
 		if (!remote) {
+			telemetryController = createOperatorTelemetryController({
+				initialStation: currentStation
+			});
+			connectAgentOsStream();
 			headerDownloadPoll = setInterval(() => {
 				if (
 					downloadSummary &&
@@ -669,6 +848,10 @@
 			window.removeEventListener('popstate', syncFromUrl);
 			window.removeEventListener('keydown', handleGlobalKeys);
 		}
+		telemetryController?.destroy();
+		telemetryController = null;
+		agentOsStream?.close();
+		agentOsStream = null;
 		if (headerDownloadPoll) clearInterval(headerDownloadPoll);
 		healthAbort?.abort();
 	});
@@ -760,6 +943,10 @@
 		onOpenPicker={() => (pickerOpen = true)}
 		onOpenDesktopConnect={() => (desktopConnectOpen = true)}
 		onOpenDownloads={() => setStation('inbox', { tab: 'downloads' })}
+		{codriveOpen}
+		{codriveAgentConnected}
+		{codrivePendingPrompts}
+		onToggleCodrive={() => (codriveOpen = !codriveOpen)}
 	/>
 	{#if stationNotice}<p class="station-notice" role="status">{stationNotice}</p>{/if}
 	<CommandPalette
@@ -953,6 +1140,18 @@
 					setStation('inbox', { tab: 'downloads' });
 				}
 			}}
+		/>
+		<AgentPresenceOverlay cursor={agentOsSnapshot?.cursor ?? null} />
+		<AgentCoDriveRail
+			open={codriveOpen}
+			snapshot={agentOsSnapshot}
+			onClose={() => (codriveOpen = false)}
+			onSendMessage={sendCodriveMessage}
+			onRespondPrompt={respondCodrivePrompt}
+			onSetMode={setCodriveMode}
+			onTakeWheel={takeCodriveWheel}
+			onResumeAgent={resumeCodriveAgent}
+			onToggleSignals={toggleCodriveSignals}
 		/>
 	{/if}
 </div>

@@ -14,7 +14,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { extractSocialHandles } from '@nexartis/signal-core';
+import { extractSocialHandles } from '../../../packages/signal-core/src/index';
 import { lookupCreatorAttribution } from './creator-attributions';
 
 export interface BrandingInventoryLabel {

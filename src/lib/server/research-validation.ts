@@ -6,7 +6,7 @@ import {
 	getSignalDoc,
 	runTopicResearch,
 	searchSignalCorpus
-} from '@nexartis/signal-core';
+} from '../../../packages/signal-core/src/index';
 import { resolveDesktopIntakeRoot } from './local-showrunner-session';
 import { getEmbeddedSignalRuntime } from './signal-runtime';
 

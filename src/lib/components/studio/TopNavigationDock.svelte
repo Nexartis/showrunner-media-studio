@@ -41,6 +41,10 @@
 		onOpenDesktopConnect: () => void;
 		onOpenDownloads: () => void;
 		onPinnedChange?: (pinned: boolean) => void;
+		codriveOpen?: boolean;
+		codriveAgentConnected?: boolean;
+		codrivePendingPrompts?: number;
+		onToggleCodrive?: () => void;
 	}
 
 	let {
@@ -64,7 +68,11 @@
 		onOpenPicker,
 		onOpenDesktopConnect,
 		onOpenDownloads,
-		onPinnedChange
+		onPinnedChange,
+		codriveOpen = false,
+		codriveAgentConnected = false,
+		codrivePendingPrompts = 0,
+		onToggleCodrive
 	}: Props = $props();
 
 	const DOCK_PIN_KEY = 'showrunner_nav_dock_pinned';
@@ -365,6 +373,7 @@
 					class="station-nav-btn"
 					class:active={currentStation === station.id}
 					style:--dock-mag={mag.toFixed(4)}
+					data-oaei-target={`station-${station.id}`}
 					aria-current={currentStation === station.id ? 'page' : undefined}
 					aria-keyshortcuts={station.hotkey || undefined}
 					aria-label={station.label}
@@ -433,6 +442,32 @@
 						</span>
 					</button>
 				{/if}
+			{/if}
+
+			{#if !remote && onToggleCodrive}
+				<button
+					type="button"
+					class="dock-icon-btn codrive-btn"
+					class:active={codriveOpen}
+					class:live={codriveAgentConnected}
+					data-testid="dock-codrive-button"
+					data-oaei-target="dock-codrive-trigger"
+					aria-label="Toggle Agent OS Co-Drive"
+					aria-pressed={codriveOpen}
+					onclick={onToggleCodrive}
+					title={codriveAgentConnected
+						? 'Agent OS Co-Drive — external MCP agent connected (⌘.)'
+						: 'Agent OS Co-Drive (⌘.)'}
+				>
+					<StudioIcon name="sparkles" size={14} />
+					{#if codriveAgentConnected || codrivePendingPrompts > 0}
+						<span
+							class="codrive-live-dot"
+							class:pending={codrivePendingPrompts > 0}
+							aria-hidden="true"
+						></span>
+					{/if}
+				</button>
 			{/if}
 
 			<button
@@ -930,6 +965,39 @@
 		color: var(--color-accent-interactive);
 		border-color: var(--color-accent-interactive-border);
 		background: var(--color-accent-interactive-soft);
+	}
+
+	.codrive-btn {
+		position: relative;
+		width: 30px;
+		padding: 0;
+	}
+
+	.codrive-btn.active {
+		color: var(--color-accent-interactive);
+		border-color: var(--color-accent-interactive-border);
+		background: var(--color-accent-interactive-soft);
+	}
+
+	.codrive-btn.live:not(.active) {
+		color: var(--color-status-ok);
+		border-color: var(--color-status-ok-border);
+		background: var(--color-status-ok-soft);
+	}
+
+	.codrive-live-dot {
+		position: absolute;
+		top: 3px;
+		right: 3px;
+		width: 6px;
+		height: 6px;
+		border-radius: var(--radius-full);
+		background: var(--color-status-ok);
+		border: 1px solid var(--color-surface-card);
+	}
+
+	.codrive-live-dot.pending {
+		background: var(--color-status-warn);
 	}
 
 	/* Compact runtime dot + floating glass popover */

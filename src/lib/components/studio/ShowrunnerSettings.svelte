@@ -32,6 +32,32 @@
 	let hostCapabilities = $state<HostCapabilities | null>(null);
 	let hostCheckedAt = $state<string | null>(null);
 
+	interface AgentOsSettingsInfo {
+		mcpUrl: string;
+		toolCount: number;
+		tokenPreview: string;
+		drivingState: {
+			drivingMode: 'observe' | 'codrive' | 'autopilot';
+			wheelHeldByOperator: boolean;
+			signalsEnabled: boolean;
+		};
+		agents: Array<{
+			agentId: string;
+			label: string;
+			transport: string;
+			status: string;
+		}>;
+		mcpClientConfig: Record<string, unknown>;
+		recentReceipts: Array<{
+			receiptId: string;
+			tool: string;
+			status: string;
+			layer1: string;
+			timestamp: string;
+		}>;
+	}
+	let agentOsInfo = $state<AgentOsSettingsInfo | null>(null);
+
 	const showrunnerIdentity = $derived(page.data.showrunnerIdentity);
 
 	function showToast(msg: string) {
@@ -108,8 +134,42 @@
 		}
 	}
 
+	async function probeAgentOs(): Promise<void> {
+		try {
+			const res = await fetch('/api/local/agent-os/mode', {
+				headers: { accept: 'application/json' }
+			});
+			if (!res.ok) return;
+			const body = (await res.json()) as Partial<AgentOsSettingsInfo> & { ok?: boolean };
+			if (body.ok && body.mcpUrl) {
+				agentOsInfo = body as AgentOsSettingsInfo;
+			}
+		} catch {
+			// Local Agent OS control plane unavailable on remote builds.
+		}
+	}
+
+	function copyMcpClientConfig() {
+		if (!agentOsInfo || typeof navigator === 'undefined' || !navigator.clipboard) return;
+		const payload = JSON.stringify(agentOsInfo.mcpClientConfig, null, 2);
+		void navigator.clipboard
+			.writeText(payload)
+			.then(() => showToast('Copied live MCP client config JSON (with loopback Bearer token).'))
+			.catch(() => showToast('Could not copy MCP config to clipboard.'));
+	}
+
+	function copyMcpUrl() {
+		if (!agentOsInfo || typeof navigator === 'undefined' || !navigator.clipboard) return;
+		const url = agentOsInfo.mcpUrl;
+		void navigator.clipboard
+			.writeText(url)
+			.then(() => showToast(`Copied ${url}`))
+			.catch(() => showToast('Could not copy MCP endpoint URL.'));
+	}
+
 	onMount(() => {
 		void probeHost();
+		void probeAgentOs();
 		if (typeof window === 'undefined') return;
 		let saved: string | null;
 		try {
@@ -330,6 +390,71 @@
 				</div>
 			</div>
 		</section>
+
+		<!-- Section 3: Agent OS & Live Streamable HTTP MCP Control Plane -->
+		{#if agentOsInfo}
+			<section class="settings-card" data-testid="agent-os-settings-card" data-oaei-target="settings-agent-os">
+				<div class="card-header">
+					<div>
+						<h2 class="card-title">Agent OS & Live MCP Control Plane</h2>
+						<p class="card-desc">
+							Uniform Streamable HTTP MCP + OAEI co-driving plane shared by external agents
+							(Antigravity, Claude, Cursor, Kilo) and internal Studio Directors.
+						</p>
+					</div>
+				</div>
+
+				<dl class="runtime-facts">
+					<div class="fact-row">
+						<dt>Live MCP Endpoint</dt>
+						<dd class="mono">{agentOsInfo.mcpUrl}</dd>
+					</div>
+					<div class="fact-row">
+						<dt>Unified Studio Tools</dt>
+						<dd class="mono">{agentOsInfo.toolCount} registered (OAEI L1/L2/L3)</dd>
+					</div>
+					<div class="fact-row">
+						<dt>Co-Drive Mode</dt>
+						<dd class="mono">
+							{agentOsInfo.drivingState.drivingMode}
+							{agentOsInfo.drivingState.wheelHeldByOperator ? ' · wheel held' : ''}
+							{agentOsInfo.drivingState.signalsEnabled ? ' · signals live' : ' · signals off'}
+						</dd>
+					</div>
+					<div class="fact-row">
+						<dt>Loopback Bearer Token</dt>
+						<dd class="mono">{agentOsInfo.tokenPreview}</dd>
+					</div>
+					<div class="fact-row">
+						<dt>Active Agents</dt>
+						<dd class="mono">
+							{#if agentOsInfo.agents.length > 0}
+								{agentOsInfo.agents.map((a) => `${a.label} (${a.status})`).join(', ')}
+							{:else}
+								Internal Director ready · awaiting external MCP client
+							{/if}
+						</dd>
+					</div>
+				</dl>
+
+				<div class="card-actions-bar">
+					<button
+						type="button"
+						class="btn-chip"
+						data-testid="copy-mcp-config-btn"
+						onclick={copyMcpClientConfig}
+					>
+						Copy MCP Client Config JSON
+					</button>
+					<button type="button" class="btn-chip" onclick={copyMcpUrl}>
+						Copy Endpoint URL
+					</button>
+					<button type="button" class="btn-chip" onclick={() => void probeAgentOs()}>
+						Refresh Status
+					</button>
+				</div>
+			</section>
+		{/if}
 	</div>
 </div>
 

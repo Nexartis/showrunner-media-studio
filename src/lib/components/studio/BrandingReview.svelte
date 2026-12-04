@@ -9,6 +9,8 @@
 	import type { AutopilotSnapshot } from '$lib/server/showrunner-autopilot';
 	import type { SignalDeskHealth } from '$lib/server/research-validation';
 	import { formatDuration } from '$lib/studio/shared';
+	import { publishOperatorContext } from '$lib/agent/telemetry';
+	import type { AgentUiCommand } from '$lib/server/agent-os/types';
 
 	interface Props {
 		embedded?: boolean;
@@ -297,6 +299,90 @@
 	);
 	$effect(() => onDraftStateChange?.({ dirty: dirtyRows.length > 0, busy }));
 
+	// Stream live Branding & Review context to the Agent OS telemetry hub
+	$effect(() => {
+		const drawers: string[] = [];
+		if (creatorsDrawerOpen) drawers.push('creators');
+		if (autopilotDrawerOpen) drawers.push('autopilot');
+		if (signalDrawerOpen) drawers.push('signal');
+		publishOperatorContext({
+			station: 'branding',
+			subTab: 'review',
+			selectedItemId: selectedItem?.sourceSha256 ?? null,
+			selectedTitle: selectedItem?.label.title ?? null,
+			selectedArtist: selectedItem?.label.artist ?? null,
+			selectedHandle: selectedItem?.label.handle ?? null,
+			filter,
+			search: search || null,
+			dirty: selectedDirty,
+			openDrawers: drawers,
+			player: selectedItem
+				? {
+						currentTime,
+						duration: effectiveDuration,
+						isPlaying,
+						muted: playerMuted,
+						variant: effectivePreviewVariant
+					}
+				: null
+		});
+	});
+
+	function handleAgentUiCommand(event: Event): void {
+		const cmd = (event as CustomEvent<AgentUiCommand>).detail;
+		if (!cmd) return;
+		if (cmd.type === 'select_item') {
+			const sha =
+				typeof cmd.payload.sourceSha256 === 'string'
+					? cmd.payload.sourceSha256
+					: typeof cmd.payload.itemId === 'string'
+						? cmd.payload.itemId
+						: '';
+			const filePath = typeof cmd.payload.filePath === 'string' ? cmd.payload.filePath : '';
+			const match = items.find(
+				(row) => (sha && row.sourceSha256 === sha) || (filePath && row.filePath === filePath)
+			);
+			if (match) selectItem(match, 'monitor');
+		} else if (cmd.type === 'player_control') {
+			const action = String(cmd.payload.action ?? '');
+			if (action === 'play') void previewVideoEl?.play().catch(() => {});
+			else if (action === 'pause') previewVideoEl?.pause();
+			else if (action === 'intro') jumpIntro();
+			else if (action === 'outro') jumpOutroLabel();
+			else if (action === 'seek' && typeof cmd.payload.seconds === 'number') {
+				seekPreview(cmd.payload.seconds, formatDuration(cmd.payload.seconds), true);
+			} else if (action === 'variant') {
+				const variant = cmd.payload.variant === 'original' ? 'original' : 'branded';
+				previewVariant = variant;
+				flashSeekPulse(variant === 'branded' ? 'Branded' : 'Original');
+			}
+		} else if (cmd.type === 'open_drawer') {
+			const drawer = String(cmd.payload.drawer ?? '');
+			creatorsDrawerOpen = drawer === 'creators';
+			autopilotDrawerOpen = drawer === 'autopilot';
+			signalDrawerOpen = drawer === 'signal';
+			if (drawer === 'creators') void loadCreatorDirectory();
+		} else if (cmd.type === 'close_drawers') {
+			creatorsDrawerOpen = false;
+			autopilotDrawerOpen = false;
+			signalDrawerOpen = false;
+		} else if (cmd.type === 'set_filter') {
+			const nextFilter = cmd.payload.filter;
+			if (
+				typeof nextFilter === 'string' &&
+				FILTERS.some((entry) => entry.id === nextFilter)
+			) {
+				filter = nextFilter as Filter;
+			}
+			if (typeof cmd.payload.search === 'string') {
+				search = cmd.payload.search;
+			}
+		} else if (cmd.type === 'refresh_station') {
+			if (dirtyRows.length === 0) void load();
+			void loadAutopilot(true);
+		}
+	}
+
 	beforeNavigate((navigation) => {
 		if (dirtyRows.length > 0 && !window.confirm('Leave with unsaved label edits?')) {
 			navigation.cancel();
@@ -557,6 +643,7 @@
 		researchLinks = readResearchLinks();
 		window.addEventListener('beforeunload', warnUnsaved);
 		window.addEventListener('keydown', handleGlobalKeydown);
+		window.addEventListener('agent-os:ui-command', handleAgentUiCommand);
 		void load();
 		void loadAutopilot();
 		void loadSignalHealth();
@@ -572,6 +659,7 @@
 		if (typeof window !== 'undefined') {
 			window.removeEventListener('beforeunload', warnUnsaved);
 			window.removeEventListener('keydown', handleGlobalKeydown);
+			window.removeEventListener('agent-os:ui-command', handleAgentUiCommand);
 		}
 	});
 
@@ -1186,6 +1274,7 @@
 			<button
 				type="button"
 				class="status-pill {filterCounts.no_handle > 0 ? 'warn' : 'ok'}"
+				data-oaei-target="handles-pill"
 				aria-expanded={creatorsDrawerOpen}
 				onclick={() => {
 					creatorsDrawerOpen = !creatorsDrawerOpen;
@@ -1204,6 +1293,7 @@
 			<button
 				type="button"
 				class="status-pill {autopilotPillClass()}"
+				data-oaei-target="autopilot-pill"
 				aria-expanded={autopilotDrawerOpen}
 				onclick={() => {
 					autopilotDrawerOpen = !autopilotDrawerOpen;
@@ -1219,6 +1309,7 @@
 			<button
 				type="button"
 				class="status-pill {signalHealth?.connected ? 'ok' : 'muted'}"
+				data-oaei-target="signal-pill"
 				aria-expanded={signalDrawerOpen}
 				onclick={() => {
 					signalDrawerOpen = !signalDrawerOpen;
@@ -1240,6 +1331,7 @@
 			<button
 				type="button"
 				class="btn-ghost"
+				data-oaei-target="branding-analyze-btn"
 				onclick={() => void analyzeVideos(selected.size ? [...selected] : undefined)}
 				disabled={analyzing || !realItems.length}
 			>
@@ -1248,6 +1340,7 @@
 			<button
 				type="button"
 				class="btn-ghost"
+				data-oaei-target="branding-validate-btn"
 				onclick={() => void validateMany([...selected])}
 				disabled={validating || !realItems.length}
 			>
@@ -1256,6 +1349,7 @@
 			<button
 				type="button"
 				class="btn-ghost"
+				data-oaei-target="branding-rebrand-btn"
 				onclick={() => void rebrand()}
 				disabled={validating || !approvedRealCount}
 			>
@@ -1558,6 +1652,7 @@
 					<div
 						class="player-card"
 						class:zone-active={focusZone === 'monitor'}
+						data-oaei-target="branding-video-monitor"
 						onmousedown={() => (focusZone = 'monitor')}
 					>
 						<!-- All player controls sit strictly ABOVE the video frame so nothing ever covers the labels -->
@@ -1757,7 +1852,12 @@
 					</div>
 
 					<!-- Focused Editor Card for the active video -->
-					<div class="editor-card" role="row" aria-label={selectedItem.fileName}>
+					<div
+						class="editor-card"
+						role="row"
+						aria-label={selectedItem.fileName}
+						data-oaei-target="branding-editor"
+					>
 						<div class="editor-head">
 							<div class="editor-badges">
 								{#if selectedItem.brandedPath}
@@ -2037,6 +2137,7 @@
 				class="queue-pane"
 				class:zone-active={focusZone === 'queue'}
 				aria-label="Incoming videos queue"
+				data-oaei-target="branding-queue"
 				onmousedown={() => (focusZone = 'queue')}
 			>
 				<div class="queue-controls">
@@ -2099,7 +2200,12 @@
 					{#each visible as item (item.filePath)}
 						{@const active = selectedItem?.filePath === item.filePath}
 						{@const flagged = isFlagged(item)}
-						<li class="queue-row" class:active>
+						<li
+							class="queue-row"
+							class:active
+							data-oaei-target="branding-queue-item"
+							data-oaei-item-id={item.sourceSha256}
+						>
 							<input
 								type="checkbox"
 								class="row-check"

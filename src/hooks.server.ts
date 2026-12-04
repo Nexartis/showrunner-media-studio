@@ -3,6 +3,7 @@ import * as privateEnv from '$app/env/private';
 import type { Handle } from '@sveltejs/kit/hooks';
 import { createAuthHandle } from '$lib/auth/hooks';
 import { isLocalRuntime, mergeDefinedRuntimeEnv } from '$lib/config/runtime';
+import { verifyAgentOsBearerToken } from '$lib/server/agent-os/session-hub';
 import { getLocalControlPlaneStore } from '$lib/server/local-sqlite/host';
 import { logger } from '$lib/server/logger';
 import {
@@ -140,8 +141,21 @@ export function validLocalRequest(
 	const fetchSite = event.request.headers.get('sec-fetch-site');
 	// A mutating loopback request must carry an Origin, or prove same-origin
 	// with the browser-controlled Sec-Fetch-Site header. Requests with neither
-	// (a bare curl/script) are refused rather than assumed safe.
-	if (!origin) return fetchSite === 'same-origin';
+	// (a bare curl/script) are refused rather than assumed safe — EXCEPT the
+	// local Streamable HTTP MCP endpoint (`/api/mcp`), which accepts a verified
+	// per-machine loopback bearer token (`Authorization: Bearer <token>`) so
+	// external MCP clients can connect securely without relaxing browser CSRF.
+	if (!origin) {
+		if (fetchSite === 'same-origin') return true;
+		if (event.url.pathname === '/api/mcp') {
+			const authHeader = event.request.headers.get('authorization') ?? '';
+			const bearer = authHeader.toLowerCase().startsWith('bearer ')
+				? authHeader.slice(7).trim()
+				: event.request.headers.get('x-agent-os-token')?.trim();
+			return verifyAgentOsBearerToken(bearer);
+		}
+		return false;
+	}
 	if (fetchSite === 'cross-site') return false;
 	let originUrl: URL;
 	try {

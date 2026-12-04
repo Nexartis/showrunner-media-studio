@@ -1,0 +1,1292 @@
+// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// Copyright (c) 2026 Nexartis, LLC. All rights reserved.
+//
+// Unified Studio Agent OS Action Registry.
+// One Zod-validated tool surface shared by:
+//  - External Streamable HTTP MCP clients (`POST /api/mcp`)
+//  - External stdio MCP live-attach bridge (`mcp/server.ts`)
+//  - Internal Director & future roadmap agents (`/api/local/agent-os/chat`)
+// Every invocation enforces shared-wheel authority (`observe | codrive | autopilot`),
+// respects instant human "Take the Wheel" yield, drives live agent presence +
+// virtual spotlight cursors, and mints durable OAEI L1/L2/L3 receipts.
+
+import { coinReceiptId } from '@nexartis/receipts';
+import {
+	createOrFindTopic,
+	generateDraftsForTask,
+	listIssues,
+	listSignalDocs,
+	listTopics,
+	runTopicResearch,
+	searchSignalCorpus
+} from '@nexartis/signal-core';
+import { z } from 'zod';
+import {
+	analyzeBrandingReviews,
+	listBrandingReviews,
+	listRebrandJobs,
+	projectBrandingReviewList,
+	projectBrandingReviewRecord,
+	projectRebrandJob,
+	saveBrandingReview,
+	startRebrandJob,
+	validateBrandingReviews
+} from '../branding-service';
+import { BRANDING_DECISIONS } from '../branding-reviews';
+import {
+	listCreatorAttributions,
+	normalizeAttributionHandle,
+	normalizeCreatorKey,
+	syncAttributionsFromSignalDb,
+	upsertCreatorAttribution
+} from '../creator-attributions';
+import {
+	readStoredDesktopSession,
+	resolveConfiguredSources,
+	toPublicDesktopSession
+} from '../local-showrunner-session';
+import { fetchUnifiedMultiSourceCatalog } from '../multi-source-catalog';
+import { clearResearchValidationCache, resolveExaApiKey } from '../research-validation';
+import { getShowrunnerAutopilot } from '../showrunner-autopilot';
+import { getShowrunnerDownloadManager } from '../showrunner-downloads';
+import { getEmbeddedSignalRuntime } from '../signal-runtime';
+import { getAgentOsHub, type AgentOsSessionHub } from './session-hub';
+import type { AuthorityTier, OaeiReceiptEnvelope } from './types';
+
+export interface AgentCallContext {
+	agentId: string;
+	agentLabel: string;
+	transport: 'http-mcp' | 'stdio-mcp' | 'internal-director';
+	runtimeEnv?: Record<string, unknown>;
+	hub?: AgentOsSessionHub;
+	/** Optional promptId previously approved by the operator to authorize an operator_confirm action. */
+	approvedPromptId?: string;
+}
+
+export interface AgentToolInvocationResult {
+	ok: boolean;
+	receipt: OaeiReceiptEnvelope;
+	result?: Record<string, unknown>;
+	error?: { code: string; message: string };
+	awaitingApproval?: {
+		promptId: string;
+		title: string;
+		question: string;
+	};
+}
+
+export interface StudioActionDefinition {
+	name: string;
+	family: 'codrive' | 'showrunner' | 'branding' | 'signal' | 'compiler';
+	description: string;
+	authorityTier: AuthorityTier;
+	/** True when the tool drives the live desktop UI (paused while operator holds the wheel). */
+	drivesUi?: boolean;
+	inputSchema: Record<string, unknown>;
+	invoke(args: unknown, ctx: AgentCallContext): Promise<AgentToolInvocationResult>;
+}
+
+function makeAction<Schema extends z.ZodType>(spec: {
+	name: string;
+	family: StudioActionDefinition['family'];
+	description: string;
+	authorityTier: AuthorityTier;
+	drivesUi?: boolean;
+	spotlightTarget?: (args: z.output<Schema>) => { target?: string; caption: string } | null;
+	approvalPrompt?: (args: z.output<Schema>) => { title: string; question: string };
+	schema: Schema;
+	execute: (
+		args: z.output<Schema>,
+		ctx: Required<Pick<AgentCallContext, 'agentId' | 'agentLabel' | 'transport'>> & {
+			runtimeEnv: Record<string, unknown>;
+			hub: AgentOsSessionHub;
+		}
+	) => Promise<{ layer1: string; data: Record<string, unknown> }>;
+}): StudioActionDefinition {
+	const jsonSchema = z.toJSONSchema(spec.schema) as Record<string, unknown>;
+
+	return {
+		name: spec.name,
+		family: spec.family,
+		description: spec.description,
+		authorityTier: spec.authorityTier,
+		drivesUi: spec.drivesUi,
+		inputSchema: jsonSchema,
+		async invoke(rawArgs, ctx): Promise<AgentToolInvocationResult> {
+			const hub = ctx.hub ?? getAgentOsHub();
+			const runtimeEnv = ctx.runtimeEnv ?? { ...process.env };
+			const startedAt = Date.now();
+			const receiptId = coinReceiptId();
+			const timestamp = new Date().toISOString();
+			const drivingState = hub.getDrivingState();
+
+			hub.touchAgent({
+				agentId: ctx.agentId,
+				label: ctx.agentLabel,
+				transport: ctx.transport,
+				status: spec.authorityTier === 'read' ? 'thinking' : 'driving',
+				currentAction: spec.name
+			});
+
+			const makeReceipt = (
+				status: OaeiReceiptEnvelope['status'],
+				layer1: string,
+				argsObj: Record<string, unknown>,
+				resultSummary?: Record<string, unknown>,
+				errorClass?: string
+			): OaeiReceiptEnvelope => {
+				const executionLatencyMs = Date.now() - startedAt;
+				const envelope: OaeiReceiptEnvelope = {
+					receiptId,
+					timestamp,
+					agentId: ctx.agentId,
+					agentLabel: ctx.agentLabel,
+					transport: ctx.transport,
+					tool: spec.name,
+					authorityTier: spec.authorityTier,
+					drivingMode: drivingState.drivingMode,
+					status,
+					executionLatencyMs,
+					layer1,
+					layer2: {
+						action: spec.name,
+						args: argsObj,
+						...(resultSummary ? { resultSummary } : {})
+					},
+					layer3: {
+						receiptId,
+						timestamp,
+						agentId: ctx.agentId,
+						authorityTier: spec.authorityTier,
+						drivingMode: drivingState.drivingMode,
+						executionLatencyMs,
+						...(errorClass ? { errorClass } : {})
+					}
+				};
+				hub.recordReceipt(envelope);
+				return envelope;
+			};
+
+			const parsed = await spec.schema.safeParseAsync(rawArgs ?? {});
+			if (!parsed.success) {
+				const msg = `Input validation error: ${z.prettifyError(parsed.error)}`;
+				const receipt = makeReceipt(
+					'refused',
+					`Invalid input for ${spec.name}.`,
+					typeof rawArgs === 'object' && rawArgs !== null ? (rawArgs as Record<string, unknown>) : {},
+					undefined,
+					'invalid_request'
+				);
+				hub.touchAgent({
+					agentId: ctx.agentId,
+					label: ctx.agentLabel,
+					transport: ctx.transport,
+					status: 'idle',
+					currentAction: null
+				});
+				return { ok: false, receipt, error: { code: 'invalid_request', message: msg } };
+			}
+
+			const argsObj =
+				typeof parsed.data === 'object' && parsed.data !== null
+					? (parsed.data as Record<string, unknown>)
+					: {};
+
+			// Authority Check 1: Observe mode forbids any mutating or UI-driving actions
+			if (
+				drivingState.drivingMode === 'observe' &&
+				(spec.authorityTier !== 'read' || spec.drivesUi)
+			) {
+				const msg = `Studio is in Observe mode; ${spec.name} requires Co-Drive or Autopilot mode.`;
+				const receipt = makeReceipt('refused', msg, argsObj, undefined, 'observe_mode_read_only');
+				hub.touchAgent({
+					agentId: ctx.agentId,
+					label: ctx.agentLabel,
+					transport: ctx.transport,
+					status: 'idle',
+					currentAction: null
+				});
+				return { ok: false, receipt, error: { code: 'observe_mode_read_only', message: msg } };
+			}
+
+			// Authority Check 2: Human Priority Law — if operator took the wheel, pause UI-driving commands
+			if (drivingState.wheelHeldByOperator && spec.drivesUi) {
+				const msg =
+					drivingState.wheelHeldReason ||
+					'Operator currently holds the wheel; wait for operator to resume Co-Drive.';
+				const receipt = makeReceipt('refused', msg, argsObj, undefined, 'operator_holds_wheel');
+				hub.touchAgent({
+					agentId: ctx.agentId,
+					label: ctx.agentLabel,
+					transport: ctx.transport,
+					status: 'waiting_for_operator',
+					currentAction: null
+				});
+				return { ok: false, receipt, error: { code: 'operator_holds_wheel', message: msg } };
+			}
+
+			// Authority Check 3: High-impact actions in Co-Drive mode request 1-click OAEI approval
+			if (spec.authorityTier === 'operator_confirm' && drivingState.drivingMode === 'codrive') {
+				const approvedPrompt = ctx.approvedPromptId ? hub.getPrompt(ctx.approvedPromptId) : null;
+				const isApproved =
+					approvedPrompt?.status === 'resolved' &&
+					approvedPrompt.selectedOptionId === 'approve' &&
+					approvedPrompt.actionName === spec.name;
+				if (!isApproved) {
+					const promptMeta = spec.approvalPrompt?.(parsed.data) ?? {
+						title: `Approve ${spec.name}`,
+						question: `${ctx.agentLabel} wants to run ${spec.name}. Approve to proceed?`
+					};
+					const card = hub.createPrompt({
+						kind: 'approval',
+						agentId: ctx.agentId,
+						agentLabel: ctx.agentLabel,
+						title: promptMeta.title,
+						question: promptMeta.question,
+						actionName: spec.name,
+						actionArgs: argsObj,
+						options: [
+							{
+								id: 'approve',
+								label: 'Approve & Run',
+								description: 'Execute this action now',
+								tone: 'primary'
+							},
+							{
+								id: 'reject',
+								label: 'Skip',
+								description: 'Cancel this request',
+								tone: 'danger'
+							}
+						]
+					});
+					const receipt = makeReceipt(
+						'awaiting_approval',
+						`Awaiting operator approval (${card.promptId}) for ${spec.name}.`,
+						argsObj,
+						{ promptId: card.promptId }
+					);
+					hub.touchAgent({
+						agentId: ctx.agentId,
+						label: ctx.agentLabel,
+						transport: ctx.transport,
+						status: 'waiting_for_operator',
+						currentAction: `Waiting: ${promptMeta.title}`
+					});
+					return {
+						ok: true,
+						receipt,
+						awaitingApproval: {
+							promptId: card.promptId,
+							title: card.title,
+							question: card.question
+						},
+						result: {
+							status: 'awaiting_approval',
+							promptId: card.promptId,
+							message: 'Approval card pushed to the operator Co-Drive rail.'
+						}
+					};
+				}
+			}
+
+			// Optional visual spotlight cue before executing
+			const spot = spec.spotlightTarget?.(parsed.data);
+			if (spot) {
+				hub.setAgentCursor({
+					agentId: ctx.agentId,
+					agentLabel: ctx.agentLabel,
+					target: spot.target ?? null,
+					caption: spot.caption,
+					ttlMs: 6_500
+				});
+			}
+
+			try {
+				const outcome = await spec.execute(parsed.data, {
+					agentId: ctx.agentId,
+					agentLabel: ctx.agentLabel,
+					transport: ctx.transport,
+					runtimeEnv,
+					hub
+				});
+				const receipt = makeReceipt('succeeded', outcome.layer1, argsObj, {
+					keys: Object.keys(outcome.data)
+				});
+				hub.touchAgent({
+					agentId: ctx.agentId,
+					label: ctx.agentLabel,
+					transport: ctx.transport,
+					status: 'idle',
+					currentAction: null
+				});
+				return { ok: true, receipt, result: outcome.data };
+			} catch (err) {
+				const message = err instanceof Error ? err.message : String(err);
+				const receipt = makeReceipt(
+					'refused',
+					`${spec.name} failed: ${message}`,
+					argsObj,
+					undefined,
+					'action_execution_failed'
+				);
+				hub.touchAgent({
+					agentId: ctx.agentId,
+					label: ctx.agentLabel,
+					transport: ctx.transport,
+					status: 'idle',
+					currentAction: null
+				});
+				return { ok: false, receipt, error: { code: 'action_execution_failed', message } };
+			}
+		}
+	};
+}
+
+export function buildStudioActionRegistry(): StudioActionDefinition[] {
+	return [
+		// ────────────────────────────────────────────────────────────────────────
+		// 1. CO-DRIVING, LIVE TELEMETRY & OPERATOR INTERACTION
+		// ────────────────────────────────────────────────────────────────────────
+		makeAction({
+			name: 'studio_codrive_get_state',
+			family: 'codrive',
+			description:
+				'Read live operator telemetry (active station, selected video/item, player timecode, normalized cursor coordinates, hovered UI target + dwellMs, recent operator gestures, unread Co-Drive chat messages, connected agents, and current driving mode).',
+			authorityTier: 'read',
+			schema: z.object({
+				includeHistory: z.boolean().default(true)
+			}),
+			async execute(args, { hub }) {
+				const snap = hub.getSnapshot();
+				const ptr = snap.telemetry.pointer;
+				const summary = `Station: ${snap.telemetry.station}${snap.telemetry.selectedTitle ? ` · "${snap.telemetry.selectedTitle}"` : ''}${ptr?.hoveredTarget ? ` · hovering ${ptr.hoveredTarget} (${ptr.dwellMs}ms)` : ''} · mode=${snap.drivingMode}`;
+				return {
+					layer1: summary,
+					data: args.includeHistory
+						? (snap as unknown as Record<string, unknown>)
+						: {
+								seq: snap.seq,
+								drivingMode: snap.drivingMode,
+								wheelHeldByOperator: snap.wheelHeldByOperator,
+								telemetry: snap.telemetry,
+								agents: snap.agents,
+								pendingPrompts: snap.pendingPrompts
+							}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_codrive_wait_signal',
+			family: 'codrive',
+			description:
+				'Wait reactively (long-poll) for the next live signal from the operator (chat message, click, prompt/approval response, clip selection, seek, or take-wheel override).',
+			authorityTier: 'read',
+			schema: z.object({
+				afterSeq: z.number().int().nonnegative().optional(),
+				timeoutMs: z.number().int().min(250).max(25_000).default(12_000),
+				kinds: z.array(z.string()).optional()
+			}),
+			async execute(args, { hub }) {
+				const waited = await hub.waitForSignal({
+					afterSeq: args.afterSeq,
+					timeoutMs: args.timeoutMs,
+					kinds: args.kinds
+				});
+				return {
+					layer1: waited.timedOut
+						? `No new operator signals within ${args.timeoutMs}ms (seq=${waited.seq}).`
+						: `Received ${waited.events.length} live operator signal(s) up to seq=${waited.seq}.`,
+					data: waited as unknown as Record<string, unknown>
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_codrive_navigate',
+			family: 'codrive',
+			description:
+				'Navigate the live desktop UI to a station, optional sub-tab, select a specific video/item by SHA or ID, apply a queue filter, or open an inline drawer (creators, autopilot, signal).',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: (args) => ({
+				target: args.station ? `station-${args.station}` : undefined,
+				caption: args.drawer
+					? `Opening ${args.drawer} drawer`
+					: args.selectItemId
+						? `Focusing item in ${args.station ?? 'current station'}`
+						: `Switching to ${args.station ?? 'workspace'}`
+			}),
+			schema: z.object({
+				station: z
+					.enum(['inbox', 'branding', 'library', 'compiler', 'master', 'signal', 'settings'])
+					.optional(),
+				subTab: z.string().max(64).optional(),
+				selectItemId: z.string().max(200).optional(),
+				filter: z.string().max(64).optional(),
+				search: z.string().max(200).optional(),
+				drawer: z.enum(['creators', 'autopilot', 'signal', 'none']).optional()
+			}),
+			async execute(args, { hub, agentId, agentLabel }) {
+				const commands: unknown[] = [];
+				if (args.station) {
+					commands.push(
+						hub.dispatchUiCommand({
+							agentId,
+							agentLabel,
+							type: 'navigate_station',
+							payload: { station: args.station, ...(args.subTab ? { subTab: args.subTab } : {}) }
+						})
+					);
+				}
+				if (args.filter !== undefined || args.search !== undefined) {
+					commands.push(
+						hub.dispatchUiCommand({
+							agentId,
+							agentLabel,
+							type: 'set_filter',
+							payload: {
+								...(args.filter !== undefined ? { filter: args.filter } : {}),
+								...(args.search !== undefined ? { search: args.search } : {})
+							}
+						})
+					);
+				}
+				if (args.selectItemId) {
+					commands.push(
+						hub.dispatchUiCommand({
+							agentId,
+							agentLabel,
+							type: 'select_item',
+							payload: { itemId: args.selectItemId }
+						})
+					);
+				}
+				if (args.drawer === 'none') {
+					commands.push(
+						hub.dispatchUiCommand({ agentId, agentLabel, type: 'close_drawers', payload: {} })
+					);
+				} else if (args.drawer) {
+					commands.push(
+						hub.dispatchUiCommand({
+							agentId,
+							agentLabel,
+							type: 'open_drawer',
+							payload: { drawer: args.drawer }
+						})
+					);
+				}
+				return {
+					layer1: `Dispatched ${commands.length} live UI navigation command(s)${args.station ? ` (${args.station})` : ''}.`,
+					data: { commands }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_codrive_player',
+			family: 'codrive',
+			description:
+				'Control the live video preview player in Brand & Label (play, pause, jump to Intro 0:00, jump to Outro -5.5s, seek exact seconds, or toggle Branded/Original variant).',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: (args) => ({
+				target: 'branding-video-monitor',
+				caption:
+					args.action === 'intro'
+						? 'Inspecting opening lower-third (0:00)'
+						: args.action === 'outro'
+							? 'Inspecting closing lower-third (-5.5s)'
+							: args.action === 'seek'
+								? `Seeking preview to ${args.seconds ?? 0}s`
+								: `Player: ${args.action}`
+			}),
+			schema: z.object({
+				action: z.enum(['play', 'pause', 'intro', 'outro', 'seek', 'variant']),
+				seconds: z.number().finite().min(-3600).max(14400).optional(),
+				variant: z.enum(['branded', 'original']).optional()
+			}),
+			async execute(args, { hub, agentId, agentLabel }) {
+				const cmd = hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'player_control',
+					payload: {
+						action: args.action,
+						...(args.seconds !== undefined ? { seconds: args.seconds } : {}),
+						...(args.variant ? { variant: args.variant } : {})
+					}
+				});
+				return {
+					layer1: `Sent player command: ${args.action}${args.seconds !== undefined ? ` (${args.seconds}s)` : ''}${args.variant ? ` (${args.variant})` : ''}.`,
+					data: { command: cmd }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_codrive_point',
+			family: 'codrive',
+			description:
+				'Move the non-blocking virtual Agent Spotlight Cursor to highlight a semantic UI target (`data-oaei-target`) or viewport coordinates `(xPct, yPct)` with a caption for the operator.',
+			authorityTier: 'read',
+			schema: z.object({
+				target: z.string().max(120).optional(),
+				xPct: z.number().min(0).max(100).optional(),
+				yPct: z.number().min(0).max(100).optional(),
+				caption: z.string().trim().min(1).max(140),
+				ttlMs: z.number().int().min(1500).max(30_000).default(8_000)
+			}),
+			async execute(args, { hub, agentId, agentLabel }) {
+				const cursor = hub.setAgentCursor({
+					agentId,
+					agentLabel,
+					target: args.target ?? null,
+					xPct: args.xPct,
+					yPct: args.yPct,
+					caption: args.caption,
+					ttlMs: args.ttlMs
+				});
+				return {
+					layer1: `Highlighted ${args.target ?? `(${cursor.xPct}%, ${cursor.yPct}%)`}: "${args.caption}".`,
+					data: { cursor }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_codrive_say',
+			family: 'codrive',
+			description:
+				'Post a live message directly into the operator Co-Drive chat rail so the human sees real-time progress, findings, or recommendations.',
+			authorityTier: 'read',
+			schema: z.object({
+				message: z.string().trim().min(1).max(2000)
+			}),
+			async execute(args, { hub, agentId, agentLabel }) {
+				const entry = hub.appendChat({
+					sender: 'agent',
+					agentId,
+					agentLabel,
+					text: args.message
+				});
+				return {
+					layer1: `Posted Co-Drive message (${entry.id}).`,
+					data: { chatEntry: entry }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_codrive_ask',
+			family: 'codrive',
+			description:
+				'Present an interactive OAEI choice card to the operator in the Co-Drive rail and optionally wait for their click/selection.',
+			authorityTier: 'read',
+			schema: z.object({
+				title: z.string().trim().min(1).max(120),
+				question: z.string().trim().min(1).max(500),
+				options: z
+					.array(
+						z.object({
+							id: z.string().trim().min(1).max(64),
+							label: z.string().trim().min(1).max(80),
+							description: z.string().max(160).optional(),
+							tone: z.enum(['primary', 'danger', 'neutral']).optional()
+						})
+					)
+					.min(1)
+					.max(6),
+				waitForResponse: z.boolean().default(false),
+				timeoutMs: z.number().int().min(500).max(25_000).default(15_000)
+			}),
+			async execute(args, { hub, agentId, agentLabel }) {
+				const card = hub.createPrompt({
+					kind: 'choice',
+					agentId,
+					agentLabel,
+					title: args.title,
+					question: args.question,
+					options: args.options
+				});
+				if (args.waitForResponse) {
+					const resolved = await hub.waitForPrompt(card.promptId, args.timeoutMs);
+					return {
+						layer1:
+							resolved?.status === 'resolved'
+								? `Operator selected "${resolved.selectedOptionId}" on "${card.title}".`
+								: `Prompt "${card.title}" still pending after ${args.timeoutMs}ms.`,
+						data: { prompt: resolved ?? card }
+					};
+				}
+				return {
+					layer1: `Presented choice card "${card.title}" (${card.promptId}) in Co-Drive rail.`,
+					data: { prompt: card }
+				};
+			}
+		}),
+
+		// ────────────────────────────────────────────────────────────────────────
+		// 2. INBOX, MULTI-SOURCE SHOWRUNNER & AUTO-PILOT
+		// ────────────────────────────────────────────────────────────────────────
+		makeAction({
+			name: 'showrunner_status',
+			family: 'showrunner',
+			description:
+				'Inspect connected Showrunner identity, configured multi-source feeds (Showrunners + OCMECO tag feeds), live Auto-Pilot state, and download queue summary.',
+			authorityTier: 'read',
+			schema: z.object({}),
+			async execute() {
+				const session = readStoredDesktopSession();
+				const sources = session ? resolveConfiguredSources(session) : [];
+				const autopilot = getShowrunnerAutopilot().getSnapshot();
+				const downloads = getShowrunnerDownloadManager().getSnapshot();
+				return {
+					layer1: `${session ? `Connected to ${session.showrunnerName}` : 'Disconnected'} · ${sources.length} source(s) · Auto-Pilot ${autopilot.state} · ${downloads.summary.activeCount} active download(s).`,
+					data: {
+						session: session ? toPublicDesktopSession(session) : null,
+						sources,
+						autopilot,
+						downloadsSummary: downloads.summary
+					}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'showrunner_list_submissions',
+			family: 'showrunner',
+			description:
+				'Fetch live unified creator submissions across all configured Showrunner sources and OCMECO tag feeds.',
+			authorityTier: 'read',
+			schema: z.object({
+				status: z.string().max(40).optional(),
+				query: z.string().max(200).optional(),
+				limit: z.number().int().min(1).max(100).default(30)
+			}),
+			async execute(args) {
+				const session = readStoredDesktopSession();
+				if (!session) {
+					throw new Error('No Showrunner session connected. Sign in from Inbox & Sync first.');
+				}
+				const catalog = await fetchUnifiedMultiSourceCatalog();
+				const needle = args.query?.trim().toLowerCase() ?? '';
+				const filtered = catalog.items.filter((item) => {
+					if (args.status && args.status !== 'all' && item.status !== args.status) return false;
+					if (!needle) return true;
+					return `${item.title} ${item.creatorName} ${item.creatorEmail ?? ''} ${item.sourceName ?? ''}`
+						.toLowerCase()
+						.includes(needle);
+				});
+				return {
+					layer1: `Found ${filtered.length} matching submission(s) across ${catalog.sourcesSummary.length} live source(s).`,
+					data: {
+						totalMatched: filtered.length,
+						totalCatalog: catalog.items.length,
+						sources: catalog.sourcesSummary,
+						items: filtered.slice(0, args.limit)
+					}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'showrunner_downloads_status',
+			family: 'showrunner',
+			description: 'Inspect live video download queue progress, active transfers, and completed files.',
+			authorityTier: 'read',
+			schema: z.object({
+				includeCompleted: z.boolean().default(false)
+			}),
+			async execute(args) {
+				const snap = getShowrunnerDownloadManager().getSnapshot();
+				const jobs = args.includeCompleted
+					? snap.jobs
+					: snap.jobs.filter((j) => j.status !== 'completed');
+				return {
+					layer1: `Downloads: ${snap.summary.activeCount} active, ${snap.summary.queuedCount} queued, ${snap.summary.completedCount} completed, ${snap.summary.failedCount} failed.`,
+					data: { summary: snap.summary, jobs }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'showrunner_autopilot_control',
+			family: 'showrunner',
+			description: 'Trigger an immediate Showrunner Auto-Pilot poll, pause/resume, or update Auto-Pilot settings.',
+			authorityTier: 'codrive_safe',
+			spotlightTarget: () => ({ target: 'autopilot-pill', caption: 'Updating Auto-Pilot' }),
+			schema: z.object({
+				action: z.enum(['poll_now', 'pause', 'resume', 'update']),
+				config: z
+					.object({
+						intervalMinutes: z.number().int().min(1).max(120).optional(),
+						lookbackDays: z.number().int().min(1).max(90).optional(),
+						autoDownload: z.boolean().optional(),
+						autoAnalyzeQc: z.boolean().optional(),
+						autoResearch: z.boolean().optional(),
+						autoBrand: z.boolean().optional()
+					})
+					.optional()
+			}),
+			async execute(args) {
+				const pilot = getShowrunnerAutopilot();
+				const snap =
+					args.action === 'poll_now'
+						? await pilot.pollNow('manual')
+						: args.action === 'pause'
+							? pilot.updateConfig({ enabled: false })
+							: args.action === 'resume'
+								? pilot.updateConfig({ enabled: true })
+								: pilot.updateConfig(args.config ?? {});
+				return {
+					layer1: `Auto-Pilot ${args.action}: state=${snap.state}.`,
+					data: { autopilot: snap }
+				};
+			}
+		}),
+
+		// ────────────────────────────────────────────────────────────────────────
+		// 3. BRAND & LABEL + CREATOR ATTRIBUTION DIRECTORY
+		// ────────────────────────────────────────────────────────────────────────
+		makeAction({
+			name: 'branding_list_reviews',
+			family: 'branding',
+			description:
+				'List incoming videos on disk with their current Brand & Label metadata, QC status, SIGNAL validation status, attribution handles, and branded render paths.',
+			authorityTier: 'read',
+			schema: z.object({
+				filter: z
+					.enum(['all', 'no_handle', 'branded', 'unbranded', 'review', 'approved', 'flagged'])
+					.default('all'),
+				query: z.string().max(200).optional(),
+				limit: z.number().int().min(1).max(150).default(80)
+			}),
+			async execute(args, { runtimeEnv }) {
+				const list = projectBrandingReviewList(listBrandingReviews(runtimeEnv));
+				const needle = args.query?.trim().toLowerCase() ?? '';
+				const items = list.items.filter((it) => {
+					if (it.isTest) return false;
+					if (args.filter === 'no_handle' && it.label.handle.trim()) return false;
+					if (args.filter === 'branded' && !it.brandedPath) return false;
+					if (args.filter === 'unbranded' && it.brandedPath) return false;
+					if (
+						args.filter === 'review' &&
+						!['pending', 'needs_correction', 'held'].includes(it.decision)
+					) {
+						return false;
+					}
+					if (args.filter === 'approved' && it.decision !== 'approved') return false;
+					if (
+						args.filter === 'flagged' &&
+						!(
+							it.contextFlags?.length ||
+							it.probeError ||
+							it.analysis?.safetyStatus === 'needs_review' ||
+							it.analysis?.safetyStatus === 'blocked'
+						)
+					) {
+						return false;
+					}
+					if (!needle) return true;
+					return `${it.label.title} ${it.label.artist} ${it.label.handle} ${it.fileName}`
+						.toLowerCase()
+						.includes(needle);
+				});
+				return {
+					layer1: `Loaded ${items.length} video(s) (summary: ${list.summary.approved}/${list.summary.total} approved).`,
+					data: {
+						summary: list.summary,
+						matchedCount: items.length,
+						items: items.slice(0, args.limit).map((i) => ({
+							sourceSha256: i.sourceSha256,
+							filePath: i.filePath,
+							fileName: i.fileName,
+							title: i.label.title,
+							artist: i.label.artist,
+							handle: i.label.handle,
+							platform: i.label.platform,
+							decision: i.decision,
+							researchStatus: i.researchStatus,
+							branded: Boolean(i.brandedPath),
+							safetyStatus: i.analysis?.safetyStatus ?? 'pending',
+							contextFlags: i.contextFlags,
+							durationSeconds: i.durationSeconds,
+							updatedAt: i.updatedAt
+						}))
+					}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'branding_save_label',
+			family: 'branding',
+			description:
+				'Save a standardized title, artist, social handle (`X: @...`, `YT: @...`, `IG: @...`, `TikTok: @...`, `Suno: @...`, `Udio: @...`), and review decision for a video, automatically updating the creator attribution registry and refreshing the UI.',
+			authorityTier: 'codrive_safe',
+			spotlightTarget: () => ({ target: 'branding-editor', caption: 'Updating broadcast label' }),
+			schema: z.object({
+				sourceSha256: z.string().regex(/^[a-f0-9]{64}$/u),
+				title: z.string().trim().min(1).max(200).optional(),
+				artist: z.string().trim().min(1).max(200).optional(),
+				handle: z.string().max(160).optional(),
+				decision: z.enum(BRANDING_DECISIONS).optional(),
+				note: z.string().max(2000).optional()
+			}),
+			async execute(args, { runtimeEnv, hub, agentId, agentLabel }) {
+				const list = listBrandingReviews(runtimeEnv);
+				const current = list.items.find((i) => i.sourceSha256 === args.sourceSha256);
+				if (!current) throw new Error(`Video ${args.sourceSha256} not found in intake.`);
+
+				let normalizedHandle = current.label.handle;
+				let platform = current.label.platform || 'X';
+				if (args.handle !== undefined) {
+					if (args.handle.trim() === '') {
+						normalizedHandle = '';
+					} else {
+						const norm = normalizeAttributionHandle(args.handle, platform);
+						if (!norm) throw new Error(`Invalid attribution handle: ${args.handle}`);
+						normalizedHandle = norm.handle;
+						platform = norm.platform;
+					}
+				}
+
+				const saved = saveBrandingReview(runtimeEnv, {
+					sourceSha256: current.sourceSha256,
+					sourcePath: current.filePath,
+					title: args.title ?? current.label.title,
+					artist: args.artist ?? current.label.artist,
+					handle: normalizedHandle,
+					platform,
+					template: current.label.template || 'collection-standard',
+					decision: args.decision ?? current.decision,
+					note: args.note ?? current.note,
+					reviewerName: agentLabel,
+					expectedUpdatedAt: current.updatedAt
+				});
+
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'branding', selectItemId: current.sourceSha256 }
+				});
+
+				return {
+					layer1: `Saved label for "${saved.title}" (${saved.artist} · ${saved.handle || 'no handle'} · ${saved.decision}).`,
+					data: { saved: projectBrandingReviewRecord(saved) }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'branding_analyze_qc',
+			family: 'branding',
+			description: 'Run local ONNX safety + technical ffprobe QC analysis on one or more intake videos.',
+			authorityTier: 'codrive_safe',
+			spotlightTarget: () => ({ target: 'branding-analyze-btn', caption: 'Running local QC scan' }),
+			schema: z.object({
+				sourceShas: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).optional(),
+				refresh: z.boolean().default(false)
+			}),
+			async execute(args, { runtimeEnv, hub, agentId, agentLabel }) {
+				const res = await analyzeBrandingReviews(runtimeEnv, args.sourceShas, args.refresh);
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'branding' }
+				});
+				return {
+					layer1: `QC analysis finished: ${res.analyzedCount} fresh, ${res.cachedCount} cached, ${res.warnings.length} warning(s).`,
+					data: {
+						analyzedCount: res.analyzedCount,
+						cachedCount: res.cachedCount,
+						warnings: res.warnings
+					}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'branding_validate_signal',
+			family: 'branding',
+			description: 'Validate one or more video labels against the embedded SIGNAL research corpus.',
+			authorityTier: 'codrive_safe',
+			schema: z.object({
+				sourceShas: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).optional()
+			}),
+			async execute(args, { runtimeEnv, hub, agentId, agentLabel }) {
+				const list = await validateBrandingReviews(runtimeEnv, args.sourceShas);
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'branding' }
+				});
+				return {
+					layer1: `SIGNAL validation refreshed (${list.summary.verified} verified, ${list.summary.needsReview} needs review).`,
+					data: { summary: list.summary }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'branding_start_rebrand',
+			family: 'branding',
+			description:
+				'Start a native FFmpeg collection-standard re-brand job for specific video SHAs or all approved videos. Requires 1-click operator approval in Co-Drive mode when rendering more than 1 video.',
+			authorityTier: 'operator_confirm',
+			spotlightTarget: () => ({ target: 'branding-rebrand-btn', caption: 'Starting FFmpeg re-brand' }),
+			approvalPrompt: (args) => ({
+				title: 'Start FFmpeg Re-Brand Batch',
+				question: args.sourceShas?.length
+					? `Re-brand ${args.sourceShas.length} video(s) with collection-standard lower-thirds?`
+					: 'Re-brand all approved videos with collection-standard lower-thirds?'
+			}),
+			schema: z.object({
+				sourceShas: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).optional(),
+				includeNeedsCorrection: z.boolean().default(false)
+			}),
+			async execute(args, { runtimeEnv, hub, agentId, agentLabel }) {
+				const job = startRebrandJob(runtimeEnv, args.sourceShas, {
+					includeNeedsCorrection: args.includeNeedsCorrection
+				});
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'branding', jobId: job.id }
+				});
+				return {
+					layer1: `Started re-brand job ${job.id} (${job.itemCount} video(s)).`,
+					data: { job: projectRebrandJob(job) }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'branding_job_status',
+			family: 'branding',
+			description: 'List active and recent FFmpeg branding render jobs and their progress.',
+			authorityTier: 'read',
+			schema: z.object({
+				limit: z.number().int().min(1).max(20).default(6)
+			}),
+			async execute(args) {
+				const jobs = listRebrandJobs().slice(0, args.limit).map(projectRebrandJob);
+				const running = jobs.filter((j) => j.status === 'running').length;
+				return {
+					layer1: `${running} active re-brand job(s) · ${jobs.length} recent job(s) listed.`,
+					data: { jobs }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'branding_creators_list',
+			family: 'branding',
+			description:
+				'List the persistent Creator Attribution Directory showing every creator, their canonical verified handle, video count, and any videos missing handles.',
+			authorityTier: 'read',
+			schema: z.object({
+				missingOnly: z.boolean().default(false),
+				query: z.string().max(120).optional()
+			}),
+			async execute(args, { runtimeEnv }) {
+				const list = listBrandingReviews(runtimeEnv);
+				const stored = new Map(listCreatorAttributions().map((r) => [r.creatorKey, r]));
+				const grouped = new Map<
+					string,
+					{
+						creatorKey: string;
+						displayName: string;
+						primaryHandle: string;
+						videoCount: number;
+						missingHandleCount: number;
+						sampleTitles: string[];
+					}
+				>();
+				for (const it of list.items) {
+					if (it.isTest) continue;
+					const key = normalizeCreatorKey(it.label.artist);
+					if (!key) continue;
+					const existing = grouped.get(key) ?? {
+						creatorKey: key,
+						displayName: it.label.artist,
+						primaryHandle: stored.get(key)?.primaryHandle ?? it.label.handle,
+						videoCount: 0,
+						missingHandleCount: 0,
+						sampleTitles: []
+					};
+					existing.videoCount += 1;
+					if (!it.label.handle.trim()) existing.missingHandleCount += 1;
+					if (existing.sampleTitles.length < 4) existing.sampleTitles.push(it.label.title);
+					grouped.set(key, existing);
+				}
+				const needle = args.query?.trim().toLowerCase() ?? '';
+				const creators = [...grouped.values()]
+					.filter((c) => {
+						if (args.missingOnly && c.missingHandleCount === 0 && c.primaryHandle) return false;
+						if (!needle) return true;
+						return `${c.displayName} ${c.primaryHandle} ${c.sampleTitles.join(' ')}`
+							.toLowerCase()
+							.includes(needle);
+					})
+					.sort((a, b) => b.missingHandleCount - a.missingHandleCount || b.videoCount - a.videoCount);
+				return {
+					layer1: `${creators.length} creator(s) listed (${creators.filter((c) => !c.primaryHandle).length} missing handles).`,
+					data: { creators }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'branding_creators_save_and_cascade',
+			family: 'branding',
+			description:
+				'Save a verified social handle (or full profile URL) for a creator in SQLite and cascade it across every matching video on disk.',
+			authorityTier: 'codrive_safe',
+			spotlightTarget: () => ({ target: 'handles-pill', caption: 'Cascading creator handle' }),
+			schema: z.object({
+				displayName: z.string().trim().min(1).max(160),
+				handle: z.string().trim().min(1).max(240),
+				platform: z.enum(['X', 'YT', 'IG', 'TikTok', 'Suno', 'Udio']).optional(),
+				sourceUrl: z.string().max(400).optional(),
+				cascade: z.boolean().default(true)
+			}),
+			async execute(args, { runtimeEnv, hub, agentId, agentLabel }) {
+				const norm = normalizeAttributionHandle(args.handle, args.platform ?? 'X');
+				if (!norm) throw new Error(`Could not normalize handle: ${args.handle}`);
+				const saved = upsertCreatorAttribution({
+					displayName: args.displayName,
+					handle: norm.handle,
+					platform: norm.platform,
+					sourceUrl: args.sourceUrl,
+					verificationSource: 'curator',
+					overwriteCurator: true
+				});
+				let updatedCount = 0;
+				if (args.cascade) {
+					const targetKey = normalizeCreatorKey(args.displayName);
+					const list = listBrandingReviews(runtimeEnv);
+					const seen = new Set<string>();
+					for (const it of list.items) {
+						if (seen.has(it.sourceSha256)) continue;
+						seen.add(it.sourceSha256);
+						if (normalizeCreatorKey(it.label.artist) !== targetKey) continue;
+						try {
+							saveBrandingReview(runtimeEnv, {
+								sourceSha256: it.sourceSha256,
+								sourcePath: it.filePath,
+								title: it.label.title,
+								artist: it.label.artist,
+								handle: norm.handle,
+								platform: norm.platform,
+								template: it.label.template || 'collection-standard',
+								decision: ['verified', 'needs_review'].includes(it.researchStatus)
+									? 'approved'
+									: it.decision,
+								note: it.note,
+								reviewerName: agentLabel,
+								expectedUpdatedAt: it.updatedAt
+							});
+							updatedCount += 1;
+						} catch {
+							// Skip concurrent CAS conflict
+						}
+					}
+				}
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'branding' }
+				});
+				return {
+					layer1: `Saved ${args.displayName} → ${norm.handle} and cascaded across ${updatedCount} video(s).`,
+					data: { attribution: saved, updatedCount }
+				};
+			}
+		}),
+
+		// ────────────────────────────────────────────────────────────────────────
+		// 4. EMBEDDED SIGNAL RESEARCH MONSTER & MAGAZINE
+		// ────────────────────────────────────────────────────────────────────────
+		makeAction({
+			name: 'signal_overview',
+			family: 'signal',
+			description:
+				'Inspect embedded SIGNAL Research Monster dossiers, open research topics, and SIGNAL Magazine issues.',
+			authorityTier: 'read',
+			schema: z.object({}),
+			async execute() {
+				const rt = await getEmbeddedSignalRuntime();
+				const [docs, topics, issues] = await Promise.all([
+					listSignalDocs(rt.db, { limit: 60 }),
+					listTopics(rt.db, { limit: 60 }),
+					listIssues(rt.db)
+				]);
+				return {
+					layer1: `SIGNAL Embedded: ${docs.length} dossiers · ${topics.length} topics · ${issues.length} magazine issue(s).`,
+					data: {
+						docCount: docs.length,
+						topicCount: topics.length,
+						issues,
+						recentDocs: docs.slice(0, 15).map((d) => ({
+							slug: d.slug,
+							title: d.title,
+							researchStatus: d.researchStatus,
+							claimCount: d.claimCount
+						}))
+					}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'signal_search',
+			family: 'signal',
+			description: 'Search the embedded SIGNAL creator research corpus (FTS5 + title coverage ranking).',
+			authorityTier: 'read',
+			schema: z.object({
+				query: z.string().trim().min(1).max(200),
+				limit: z.number().int().min(1).max(25).default(10)
+			}),
+			async execute(args) {
+				const rt = await getEmbeddedSignalRuntime();
+				const hits = await searchSignalCorpus(rt.db, { query: args.query, limit: args.limit });
+				return {
+					layer1: `SIGNAL search for "${args.query}" returned ${hits.length} dossier hit(s).`,
+					data: { hits }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'signal_run_topic_research',
+			family: 'signal',
+			description:
+				'Run the embedded SIGNAL Research Monster for a creator or track, compile a verified dossier, and sync any discovered social handles into the Creator Attribution Registry.',
+			authorityTier: 'codrive_safe',
+			spotlightTarget: () => ({ target: 'station-signal', caption: 'Running SIGNAL research' }),
+			schema: z.object({
+				subject: z.string().trim().min(1).max(160),
+				featuredWork: z.string().max(200).optional()
+			}),
+			async execute(args, { agentId }) {
+				const rt = await getEmbeddedSignalRuntime();
+				const { topic } = await createOrFindTopic(rt.db, {
+					subject: args.subject,
+					topicKind: 'creator',
+					featuredWork: args.featuredWork
+				});
+				const detail = await runTopicResearch(rt.db, topic.id, {
+					workspaceRoot: rt.workspaceRoot,
+					exaApiKey: resolveExaApiKey(),
+					actor: agentId
+				});
+				await syncAttributionsFromSignalDb().catch(() => {});
+				clearResearchValidationCache();
+				return {
+					layer1: `Compiled SIGNAL dossier for ${args.subject} (${detail.extractedHandles.length} handle(s) found).`,
+					data: {
+						topicId: detail.id,
+						slug: detail.sourceDocSlug,
+						extractedHandles: detail.extractedHandles,
+						claimCount: detail.claims.length
+					}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'signal_generate_draft',
+			family: 'signal',
+			description: 'Generate editorial article draft variants for a SIGNAL Magazine pipeline task.',
+			authorityTier: 'codrive_safe',
+			schema: z.object({
+				taskId: z.string().trim().min(1).max(80)
+			}),
+			async execute(args) {
+				const rt = await getEmbeddedSignalRuntime();
+				const drafts = await generateDraftsForTask(rt.db, args.taskId);
+				return {
+					layer1: `Generated ${drafts.length} editorial draft variant(s) for task ${args.taskId}.`,
+					data: { count: drafts.length, drafts }
+				};
+			}
+		})
+	];
+}
+
+let cachedRegistry: Map<string, StudioActionDefinition> | null = null;
+
+export function getStudioActionRegistry(): Map<string, StudioActionDefinition> {
+	if (!cachedRegistry) {
+		cachedRegistry = new Map(buildStudioActionRegistry().map((a) => [a.name, a]));
+	}
+	return cachedRegistry;
+}
+
+export function listStudioMcpTools(): Array<{
+	name: string;
+	description: string;
+	inputSchema: Record<string, unknown>;
+	annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+}> {
+	return [...getStudioActionRegistry().values()].map((a) => ({
+		name: a.name,
+		description: `[${a.family} · ${a.authorityTier}] ${a.description}`,
+		inputSchema: a.inputSchema,
+		annotations: {
+			readOnlyHint: a.authorityTier === 'read',
+			destructiveHint: a.authorityTier === 'operator_confirm'
+		}
+	}));
+}
+
+export async function invokeStudioAction(
+	name: string,
+	args: unknown,
+	ctx: AgentCallContext
+): Promise<AgentToolInvocationResult> {
+	const action = getStudioActionRegistry().get(name);
+	if (!action) {
+		const hub = ctx.hub ?? getAgentOsHub();
+		const receiptId = coinReceiptId();
+		const timestamp = new Date().toISOString();
+		const driving = hub.getDrivingState();
+		const receipt: OaeiReceiptEnvelope = {
+			receiptId,
+			timestamp,
+			agentId: ctx.agentId,
+			agentLabel: ctx.agentLabel,
+			transport: ctx.transport,
+			tool: name,
+			authorityTier: 'read',
+			drivingMode: driving.drivingMode,
+			status: 'refused',
+			executionLatencyMs: 0,
+			layer1: `Unknown studio action: ${name}`,
+			layer2: { action: name, args: {} },
+			layer3: {
+				receiptId,
+				timestamp,
+				agentId: ctx.agentId,
+				authorityTier: 'read',
+				drivingMode: driving.drivingMode,
+				executionLatencyMs: 0,
+				errorClass: 'tool_not_found'
+			}
+		};
+		return {
+			ok: false,
+			receipt,
+			error: { code: 'tool_not_found', message: `Studio action not found: ${name}` }
+		};
+	}
+	return action.invoke(args, ctx);
+}

@@ -8,7 +8,7 @@
 
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { ensureSignalSchema, type SignalDatabase } from '@nexartis/signal-core';
+import { ensureSignalSchema, type SignalDatabase } from '../../../packages/signal-core/src/index';
 import { resolveDesktopIntakeRoot } from './local-showrunner-session';
 
 export interface EmbeddedSignalRuntime {
@@ -43,7 +43,7 @@ export async function getEmbeddedSignalRuntime(): Promise<EmbeddedSignalRuntime>
 		if (!existsSync(workspaceRoot)) {
 			mkdirSync(workspaceRoot, { recursive: true });
 		}
-		const { createBetterSqliteD1 } = await import('@nexartis/signal-core/sqlite');
+		const { createBetterSqliteD1 } = await import('../../../packages/signal-core/src/d1-sqlite');
 		const db = createBetterSqliteD1(dbPath);
 		await ensureSignalSchema(db);
 		return { db, workspaceRoot, dbPath };
