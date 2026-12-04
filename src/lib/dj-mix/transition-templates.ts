@@ -338,7 +338,8 @@ export function suggestTransitionForBoundary(
 	) {
 		suggestedId = 'natural_tail';
 		confidence = 'high';
-		reason = `"${fromLabel}" already fades out cleanly (${(fromCue.tailBlackSeconds ?? fromCue.tailSilenceSeconds ?? 0).toFixed(1)}s tail) — using a micro-safety fade avoids double-fading into dead air.`;
+		const tailSec = Math.max(fromCue.tailBlackSeconds ?? 0, fromCue.tailSilenceSeconds ?? 0);
+		reason = `"${fromLabel}" already fades out cleanly (${tailSec.toFixed(1)}s tail) — using a micro-safety fade avoids double-fading into dead air.`;
 	}
 	// 7. High-energy clip handing off to a station bumper
 	else if (toCue.kind === 'bumper' && (fromCue.energyBand === 'high' || fromCue.energyBand === 'upbeat')) {

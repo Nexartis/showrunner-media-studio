@@ -36,6 +36,21 @@ import { PLANE_HOSTS } from './studio-env';
 
 const execFileAsync = promisify(execFile);
 
+async function probeDurationSeconds(filePath: string): Promise<number | null> {
+	const ffprobeBin = process.env.MEDIA_STUDIO_FFPROBE_PATH?.trim() || 'ffprobe';
+	try {
+		const { stdout } = await execFileAsync(
+			ffprobeBin,
+			['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', filePath],
+			{ timeout: 15_000, maxBuffer: 1024 * 1024 }
+		);
+		const parsed = Number(String(stdout).trim());
+		return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed * 100) / 100 : null;
+	} catch {
+		return null;
+	}
+}
+
 export type BrandedUploadItemPhase =
 	| 'queued'
 	| 'checking'
@@ -693,7 +708,13 @@ export class ShowrunnerBrandedUploadManager {
 				existingRemote?.brandedCreatorName?.trim() === reviewItem.label.artist.trim();
 
 			if (!alreadyUploadedExact) {
-				const thumbnailBase64 = await extractPosterDataUrl(filePath, reviewItem.durationSeconds);
+				const resolvedDurationSeconds =
+					typeof reviewItem.durationSeconds === 'number' &&
+					Number.isFinite(reviewItem.durationSeconds) &&
+					reviewItem.durationSeconds > 0
+						? reviewItem.durationSeconds
+						: await probeDurationSeconds(filePath);
+				const thumbnailBase64 = await extractPosterDataUrl(filePath, resolvedDurationSeconds);
 				session = await getSession();
 
 				const ricTitle = `${reviewItem.label.title.trim()} (Branded)`;
@@ -711,7 +732,18 @@ export class ShowrunnerBrandedUploadManager {
 					headers.set('X-Source-Site-DID', siteDid);
 					headers.set('X-Upload-Surface-Class', BRANDED_VARIANT_SURFACE_CLASS);
 					headers.set('X-Upload-Derived-From', originalContentDid);
-					return fetchFn(resource, { ...init, headers });
+					// Retry transient upstream 5xx / delegation verification hiccups on non-streaming requests
+					const isStreamBody =
+						typeof ReadableStream !== 'undefined' && init.body instanceof ReadableStream;
+					let res: Response | null = null;
+					for (let attempt = 1; attempt <= 3; attempt += 1) {
+						res = await fetchFn(resource, { ...init, headers });
+						if (res.ok || res.status < 500 || isStreamBody || attempt === 3 || signal.aborted) {
+							return res;
+						}
+						await new Promise((r) => setTimeout(r, attempt * 1500));
+					}
+					return res!;
 				};
 
 				const pipeline = new UploadPipeline({
@@ -733,8 +765,8 @@ export class ShowrunnerBrandedUploadManager {
 					filename: fileName,
 					mimeType: 'video/mp4',
 					fileSize: file.size,
-					...(reviewItem.durationSeconds && reviewItem.durationSeconds > 0
-						? { durationSeconds: reviewItem.durationSeconds }
+					...(resolvedDurationSeconds && resolvedDurationSeconds > 0
+						? { durationSeconds: resolvedDurationSeconds }
 						: {}),
 					...(thumbnailBase64 ? { thumbnailBase64 } : {})
 				});
@@ -800,7 +832,7 @@ export class ShowrunnerBrandedUploadManager {
 							brandedTitle: reviewItem.label.title.trim(),
 							brandedCreatorName: reviewItem.label.artist.trim(),
 							brandedDescription: buildBrandedDescription(reviewItem),
-							brandedDurationSeconds: reviewItem.durationSeconds ?? null,
+							brandedDurationSeconds: resolvedDurationSeconds ?? null,
 							...(thumbnailBase64 ? { thumbnailBase64 } : {})
 						}),
 						redirect: 'error',
