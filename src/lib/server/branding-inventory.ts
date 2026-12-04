@@ -523,6 +523,8 @@ function collectVideoFiles(root: string, maxDepth = 4): Array<{ name: string; fi
 				if (
 					depth >= maxDepth ||
 					entry.name.startsWith('_branded') ||
+					entry.name.startsWith('_duplicates') ||
+					entry.name.startsWith('_quarantine') ||
 					entry.name === 'node_modules'
 				) {
 					continue;
@@ -614,5 +616,20 @@ export function scanIncomingVideos(
 		};
 	});
 	if (hashCacheDirty) saveHashCache(hashCache);
-	return { root, manifestPath: manifest.path, items };
+	// Deduplicate byte-identical source files (same sourceSha256) so duplicate uploads
+	// under multiple contentDids never double up in Review, Show Compiler, or Cloud Sync.
+	const bySha = new Map<string, BrandingInventoryItem>();
+	for (const item of items) {
+		const prev = bySha.get(item.sourceSha256);
+		if (!prev) {
+			bySha.set(item.sourceSha256, item);
+			continue;
+		}
+		const score = (entry: BrandingInventoryItem) =>
+			(entry.brandedPath ? 4 : 0) + (entry.contentDid ? 2 : 0);
+		if (score(item) > score(prev) || (score(item) === score(prev) && item.modifiedAt > prev.modifiedAt)) {
+			bySha.set(item.sourceSha256, item);
+		}
+	}
+	return { root, manifestPath: manifest.path, items: [...bySha.values()] };
 }

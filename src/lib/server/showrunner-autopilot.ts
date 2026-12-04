@@ -339,23 +339,42 @@ export class ShowrunnerAutopilot {
 		this.uploadDebounceTimer.unref?.();
 	}
 
-	private readCachedBrandedLibraryDids(): Set<string> {
+	private readCachedBrandedLibraryIndex(): {
+		dids: Set<string>;
+		titleCreatorKeys: Set<string>;
+	} {
 		const dids = new Set<string>();
+		const titleCreatorKeys = new Set<string>();
 		try {
 			const artifactRoot = resolveArtifactRoot({ ...process.env } as Record<string, unknown>);
 			const indexPath = join(artifactRoot, 'dj-sets-drafts-v2', 'showrunner-cache', 'library-index.json');
-			if (!existsSync(indexPath)) return dids;
+			if (!existsSync(indexPath)) return { dids, titleCreatorKeys };
 			const parsed = JSON.parse(readFileSync(indexPath, 'utf8')) as {
-				items?: Array<{ contentDid?: string; mediaDid?: string }>;
+				items?: Array<{
+					contentDid?: string;
+					mediaDid?: string;
+					title?: string;
+					creatorName?: string;
+				}>;
 			};
 			for (const entry of parsed.items ?? []) {
 				if (entry.contentDid) dids.add(entry.contentDid);
 				if (entry.mediaDid) dids.add(entry.mediaDid);
+				const t = String(entry.title ?? '')
+					.replace(/\(\s*branded\s*\)\s*$/iu, '')
+					.toLowerCase()
+					.replace(/[^a-z0-9]+/gu, ' ')
+					.trim();
+				const c = String(entry.creatorName ?? '')
+					.toLowerCase()
+					.replace(/[^a-z0-9]+/gu, ' ')
+					.trim();
+				if (t && c) titleCreatorKeys.add(`${t}::${c}`);
 			}
 		} catch {
 			// Best-effort cache lookup
 		}
-		return dids;
+		return { dids, titleCreatorKeys };
 	}
 
 	private async uploadApprovedBrandedLibrary(): Promise<void> {
@@ -462,13 +481,27 @@ export class ShowrunnerAutopilot {
 				const cutoffMs = Date.now() - this.config.lookbackDays * 86_400_000;
 				const ALREADY_RENDERED_RE =
 					/\(\s*branded\s*\)\s*$|\bmastered\s+broadcast\b|\bbroadcast\s*$|\b(bumper|end\s*cap)\s*$/iu;
-				const brandedLibraryDids = this.readCachedBrandedLibraryDids();
+				const brandedLibraryIndex = this.readCachedBrandedLibraryIndex();
+				const normTitleCreator = (title?: string | null, creator?: string | null): string => {
+					const t = String(title ?? '')
+						.replace(/\(\s*branded\s*\)\s*$/iu, '')
+						.toLowerCase()
+						.replace(/[^a-z0-9]+/gu, ' ')
+						.trim();
+					const c = String(creator ?? '')
+						.toLowerCase()
+						.replace(/[^a-z0-9]+/gu, ' ')
+						.trim();
+					return t && c ? `${t}::${c}` : '';
+				};
 				const pending = live.items.filter((item) => {
 					if (item.status !== 'pending_review' && item.status !== 'draft') return false;
 					// Never re-enter already branded or derived branded assets into the review queue
 					if (isAlreadyBrandedSubmission(item)) return false;
 					if (ALREADY_RENDERED_RE.test(item.title)) return false;
-					if (brandedLibraryDids.has(item.contentDid)) return false;
+					if (brandedLibraryIndex.dids.has(item.contentDid)) return false;
+					const titleKey = normTitleCreator(item.title, item.creatorName);
+					if (titleKey && brandedLibraryIndex.titleCreatorKeys.has(titleKey)) return false;
 					// Defense-in-depth: only direct musicvideoshow.ai uploads OR aimv/ocme-tagged Showrunner/OCMECO uploads
 					if (!passesSourceTagEligibility(item)) return false;
 					if (item.sourceId && !autoDlSourceIds.has(item.sourceId)) return false;
@@ -476,10 +509,11 @@ export class ShowrunnerAutopilot {
 					return Number.isNaN(createdMs) || createdMs >= cutoffMs;
 				});
 
-				// Build set of contentDids already present in intake or active/completed download queue
+				// Build set of contentDids and (title, artist) keys already present in intake or download queue
 				const manager = getShowrunnerDownloadManager();
 				const dlSnap = manager.getSnapshot();
 				const knownDids = new Set<string>();
+				const knownTitleCreatorKeys = new Set<string>();
 				for (const job of dlSnap.jobs) {
 					if (
 						job.status === 'queued' ||
@@ -489,6 +523,8 @@ export class ShowrunnerAutopilot {
 						(job.status === 'failed' && job.errorCode === 'ocmeco_showrunner_grant_required')
 					) {
 						knownDids.add(job.contentDid);
+						const k = normTitleCreator(job.title, job.creatorName);
+						if (k) knownTitleCreatorKeys.add(k);
 					}
 				}
 				const inventory = listBrandingReviews({ ...process.env } as Record<string, unknown>);
@@ -498,9 +534,18 @@ export class ShowrunnerAutopilot {
 					if (m) {
 						knownDids.add(`did:webvh:prod.ocmeregistry.com:content:upload-${m[1]}`);
 					}
+					const k = normTitleCreator(item.label.title, item.label.artist);
+					if (k) knownTitleCreatorKeys.add(k);
 				}
 
-				const unseen = pending.filter((item) => !knownDids.has(item.contentDid));
+				const seenUnseenKeys = new Set<string>();
+				const unseen = pending.filter((item) => {
+					if (knownDids.has(item.contentDid)) return false;
+					const k = normTitleCreator(item.title, item.creatorName);
+					if (k && (knownTitleCreatorKeys.has(k) || seenUnseenKeys.has(k))) return false;
+					if (k) seenUnseenKeys.add(k);
+					return true;
+				});
 				const liveSourcesCount = live.sourcesSummary.filter((s) => s.ok).length || 1;
 				const failedSources = live.sourcesSummary.filter((s) => !s.ok);
 				if (failedSources.length > 0) {
@@ -779,15 +824,17 @@ export class ShowrunnerAutopilot {
 				item.label.platform ||
 				'X';
 
-			// Option A Attribution Gate: render preview lower-thirds immediately,
-			// but only auto-approve when a handle exists AND SIGNAL verification succeeded.
-			const decision =
-				handle && item.researchStatus === 'verified' ? 'approved' : 'needs_correction';
+			// Hard Attribution & Operator Approval Gates:
+			// 1. NEVER brand a video without a creator social handle — hold in `needs_correction`.
+			// 2. NEVER auto-approve (`approved`) without human operator sign-off — render branded
+			//    previews with `decision: 'pending'` so the operator inspects & clicks Approve.
+			const hasHandle = Boolean(handle.trim());
+			const decision = hasHandle ? 'pending' : 'needs_correction';
 			const note =
 				item.note ||
-				(handle
-					? 'Auto-branded by Showrunner Auto-Pilot — ready for curator review.'
-					: 'Auto-branded preview — missing creator social handle attribution.');
+				(hasHandle
+					? 'Auto-branded preview ready for operator approval.'
+					: 'Blocked from branding — missing creator social handle. Add verified handle before rendering.');
 
 			try {
 				saveBrandingReview(
@@ -811,7 +858,9 @@ export class ShowrunnerAutopilot {
 						expectedUpdatedAt: item.updatedAt
 					}
 				);
-				readyToBrandShas.push(item.sourceSha256);
+				if (hasHandle) {
+					readyToBrandShas.push(item.sourceSha256);
+				}
 			} catch (error) {
 				skippedSaveCount += 1;
 				if (!firstSaveError) {
@@ -829,12 +878,12 @@ export class ShowrunnerAutopilot {
 
 		if (readyToBrandShas.length > 0) {
 			const job = startRebrandJob(runtimeEnv, readyToBrandShas, {
-				includeNeedsCorrection: true
+				includePending: true
 			});
 			this.stats.videosBranded += readyToBrandShas.length;
 			this.record(
 				'brand',
-				`Started auto-branding job ${job.id} for ${readyToBrandShas.length} video(s) (${this.config.defaultPreset}).`
+				`Started auto-branding preview job ${job.id} for ${readyToBrandShas.length} video(s) (${this.config.defaultPreset}) — awaiting operator approval.`
 			);
 		}
 

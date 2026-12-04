@@ -422,6 +422,13 @@ export function saveBrandingReview(
 			422
 		);
 	}
+	if (input.decision === 'approved' && !String(input.handle ?? '').trim()) {
+		throw new BrandingReviewError(
+			'branding_handle_required',
+			'Cannot approve a video for broadcast without a verified creator social handle. Add the creator handle first.',
+			422
+		);
+	}
 	// Ensure the singleton (and its schema) exists before opening the CAS
 	// connection; the CAS itself owns the revision check and the write.
 	brandingStore();
@@ -876,7 +883,7 @@ function runningRebrandOutDirs(): string[] {
 export function startRebrandJob(
 	runtime: Record<string, unknown> = {},
 	sourceShas?: string[],
-	options: { includeNeedsCorrection?: boolean } = {}
+	options: { includeNeedsCorrection?: boolean; includePending?: boolean } = {}
 ): RebrandJob {
 	const mediaRoots = resolveMediaRoots(runtime);
 	const root = incomingRoot(mediaRoots);
@@ -886,12 +893,22 @@ export function startRebrandJob(
 				.map((sha) => store.get(sha))
 				.filter((row): row is BrandingReviewRecord => Boolean(row))
 		: store.list();
-	const approved = selected.filter(
+	const eligibleByDecision = selected.filter(
 		(row) =>
 			row.decision === 'approved' ||
+			(options.includePending === true && row.decision === 'pending') ||
 			(options.includeNeedsCorrection === true && row.decision === 'needs_correction')
 	);
+	// Hard handle gate: never burn a branded lower-third missing the creator's social handle
+	const approved = eligibleByDecision.filter((row) => Boolean(row.handle?.trim()));
 	if (!approved.length) {
+		if (eligibleByDecision.length > 0) {
+			throw new BrandingReviewError(
+				'branding_handle_required',
+				'Cannot render branded videos without a creator social handle. Add verified handles first.',
+				422
+			);
+		}
 		throw new BrandingReviewError(
 			'no_approved_branding',
 			'Approve at least one research-reviewed label before re-branding.',

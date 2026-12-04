@@ -23,16 +23,17 @@
 		onDraftStateChange
 	}: Props = $props();
 
-	type Filter = 'all' | 'branded' | 'no_handle' | 'review' | 'approved' | 'flagged' | 'test';
+	type Filter = 'review' | 'no_handle' | 'flagged' | 'held' | 'approved' | 'branded' | 'all' | 'test';
 	type FocusZone = 'monitor' | 'queue';
 
 	const FILTERS: Array<{ id: Filter; label: string }> = [
-		{ id: 'all', label: 'All' },
-		{ id: 'no_handle', label: 'No handle' },
-		{ id: 'branded', label: 'Branded' },
 		{ id: 'review', label: 'Needs review' },
-		{ id: 'approved', label: 'Approved' },
+		{ id: 'no_handle', label: 'No handle' },
 		{ id: 'flagged', label: 'Flagged' },
+		{ id: 'held', label: 'Held' },
+		{ id: 'approved', label: 'Approved' },
+		{ id: 'branded', label: 'Branded' },
+		{ id: 'all', label: 'All' },
 		{ id: 'test', label: 'Test' }
 	];
 
@@ -128,7 +129,7 @@
 	let items = $state<BrandingReviewItem[]>([]);
 	let loading = $state(true);
 	let error = $state('');
-	let filter = $state<Filter>('all');
+	let filter = $state<Filter>('review');
 	let search = $state('');
 	let selectedSha = $state('');
 	let selected = new SvelteSet<string>();
@@ -233,11 +234,18 @@
 		const needle = search.trim().toLowerCase();
 		return items.filter((item) => {
 			if (filter === 'branded' && !item.brandedPath) return false;
-			if (filter === 'no_handle' && Boolean(item.label.handle.trim())) return false;
-			if (filter === 'review' && !['pending', 'needs_correction', 'held'].includes(item.decision))
+			if (
+				filter === 'no_handle' &&
+				(Boolean(item.label.handle.trim()) ||
+					item.decision === 'approved' ||
+					item.decision === 'held')
+			)
 				return false;
+			if (filter === 'review' && !['pending', 'needs_correction'].includes(item.decision))
+				return false;
+			if (filter === 'held' && item.decision !== 'held') return false;
 			if (filter === 'approved' && item.decision !== 'approved') return false;
-			if (filter === 'flagged' && !isFlagged(item)) return false;
+			if (filter === 'flagged' && (!isFlagged(item) || item.decision === 'approved')) return false;
 			if (filter === 'test' && !item.isTest) return false;
 			if (filter !== 'test' && item.isTest) return false;
 			if (!needle) return true;
@@ -254,24 +262,26 @@
 		)
 	);
 	const selectedItem = $derived(
-		(selectedFilePath ? items.find((item) => item.filePath === selectedFilePath) : null) ??
-			items.find((item) => item.sourceSha256 === selectedSha) ??
-			visible[0] ??
-			null
+		visible[selectedIndex] ?? visible[0] ?? null
 	);
 
 	const realItems = $derived(items.filter((item) => !item.isTest));
 	const filterCounts = $derived.by(() => {
 		const count = (matcher: (item: BrandingReviewItem) => boolean) => items.filter(matcher).length;
 		return {
-			all: realItems.length,
-			no_handle: count((item) => !item.isTest && !item.label.handle.trim()),
-			branded: count((item) => !item.isTest && Boolean(item.brandedPath)),
-			review: count(
-				(item) => !item.isTest && ['pending', 'needs_correction', 'held'].includes(item.decision)
+			review: count((item) => !item.isTest && ['pending', 'needs_correction'].includes(item.decision)),
+			no_handle: count(
+				(item) =>
+					!item.isTest &&
+					!item.label.handle.trim() &&
+					item.decision !== 'approved' &&
+					item.decision !== 'held'
 			),
+			flagged: count((item) => !item.isTest && isFlagged(item) && item.decision !== 'approved'),
+			held: count((item) => !item.isTest && item.decision === 'held'),
 			approved: count((item) => !item.isTest && item.decision === 'approved'),
-			flagged: count((item) => !item.isTest && isFlagged(item)),
+			branded: count((item) => !item.isTest && Boolean(item.brandedPath)),
+			all: realItems.length,
 			test: count((item) => item.isTest)
 		} satisfies Record<Filter, number>;
 	});
@@ -542,15 +552,31 @@
 		decision: 'approved' | 'held',
 		advance = true
 	): Promise<void> {
+		if (decision === 'approved' && !item.label.handle.trim()) {
+			error = 'Add a verified creator social handle before approving for broadcast.';
+			return;
+		}
 		if (decision === 'approved' && !researchReady(item.researchStatus)) {
 			error = 'Validate the label before approving.';
 			return;
 		}
+		const currentIdx = selectedIndex;
 		const ok = await saveItem(item, decision, { silent: true });
 		if (!ok) return;
 		flashSeekPulse(decision === 'approved' ? 'Approved' : 'Held');
-		if (advance && selectedIndex >= 0 && selectedIndex < visible.length - 1) {
-			selectByIndex(selectedIndex + 1, autoPlayOnSwitch);
+		if (decision === 'approved') {
+			showToast(
+				`Approved "${item.label.title}" — moved out of active review & queued for Showrunner Branded Library.`
+			);
+		} else {
+			showToast(`Moved "${item.label.title}" to Held.`);
+		}
+		if (advance && visible.length > 0) {
+			const nextIdx =
+				filter === 'review' || filter === 'no_handle' || filter === 'flagged'
+					? Math.min(Math.max(0, currentIdx), visible.length - 1)
+					: Math.min(currentIdx + 1, visible.length - 1);
+			selectByIndex(nextIdx, autoPlayOnSwitch);
 		}
 	}
 
@@ -1228,6 +1254,10 @@
 	}
 
 	async function saveAndRerender(item: BrandingReviewItem): Promise<void> {
+		if (!item.label.handle.trim()) {
+			error = 'Add a verified creator social handle before rendering a branded video.';
+			return;
+		}
 		rerenderingSha = item.sourceSha256;
 		error = '';
 		try {
@@ -1246,18 +1276,28 @@
 				}
 				current = refreshed;
 			}
-			const approved = await saveItem(current, 'approved');
-			if (!approved) return;
+			// Preserve operator approval gate: re-rendering an unapproved video keeps it in
+			// `pending` review so the operator inspects the rendered output before approving.
+			const targetDecision = current.decision === 'approved' ? 'approved' : 'pending';
+			const savedOk = await saveItem(current, targetDecision);
+			if (!savedOk) return;
 			const response = await fetch('/api/branding/rebrand', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ sourceShas: [current.sourceSha256] })
+				body: JSON.stringify({
+					sourceShas: [current.sourceSha256],
+					includePending: targetDecision === 'pending'
+				})
 			});
 			const data = await response.json();
 			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Re-brand refused');
 			job = data.job;
 			pollJob();
-			showToast(`Re-rendering "${current.label.title}"…`);
+			showToast(
+				targetDecision === 'pending'
+					? `Re-rendering preview for "${current.label.title}" — inspect and click Approve when ready.`
+					: `Re-rendering "${current.label.title}"…`
+			);
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : String(cause);
 		} finally {
@@ -2247,8 +2287,16 @@
 									type="button"
 									class="btn-ghost"
 									onclick={() => void quickTriage(selectedItem, 'approved', true)}
-									disabled={savingSha === selectedItem.sourceSha256 || !selectedResearchReady}
-									title="Approve this video and advance to the next (A)"
+									disabled={
+										savingSha === selectedItem.sourceSha256 ||
+										!selectedResearchReady ||
+										!selectedItem.label.handle.trim()
+									}
+									title={
+										!selectedItem.label.handle.trim()
+											? 'Add a creator social handle before approving for broadcast'
+											: 'Approve for broadcast & advance (A)'
+									}
 								>
 									Approve &amp; Next
 								</button>

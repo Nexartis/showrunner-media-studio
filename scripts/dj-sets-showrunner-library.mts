@@ -200,6 +200,7 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 				}
 				const combined = [...page.items, ...extraItems];
 				const seen = new Set<string>();
+				const seenMediaDids = new Set<string>();
 				const items = combined
 					.map((item) => ({
 						...item,
@@ -207,7 +208,9 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 					}))
 					.filter((item) => {
 						if (seen.has(item.key)) return false;
+						if (item.mediaDid && seenMediaDids.has(item.mediaDid)) return false;
 						seen.add(item.key);
+						if (item.mediaDid) seenMediaDids.add(item.mediaDid);
 						return true;
 					});
 				if (items.length) await remember(items);
