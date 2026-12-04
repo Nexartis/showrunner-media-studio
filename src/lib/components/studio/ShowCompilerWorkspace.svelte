@@ -50,7 +50,7 @@
 	} from '$lib/dj-mix/transition-templates';
 
 	type SubView = 'order' | 'nle' | 'bumper';
-	type LibrarySource = 'local' | 'recent_30d' | 'published' | 'private' | 'cached';
+	type LibrarySource = 'local' | 'recent_30d' | 'bumpers' | 'published' | 'private' | 'cached';
 	type PlayerSource = 'playlist' | 'review' | 'rendered';
 	type StatusTone = 'info' | 'ok' | 'warn' | 'error';
 
@@ -135,7 +135,7 @@
 	let tagFilter = $state('');
 	let durationFilter = $state<'' | 'short' | 'standard' | 'long'>('');
 	let safetyFilter = $state<'' | 'clear' | 'attention'>('');
-	let historyFilter = $state<'' | 'unplayed' | 'greatest_hits' | 'favorites' | 'seasonal'>('');
+	let historyFilter = $state<'' | 'bumpers' | 'premieres' | 'unplayed' | 'greatest_hits' | 'favorites' | 'seasonal'>('');
 	let sortBy = $state<'title' | 'creator' | 'newest' | 'shortest' | 'longest' | 'most_played' | 'least_played' | 'bpm' | 'energy'>('title');
 	let reviewFilter = $state<'' | 'gaps' | 'sent_back' | 'resolved'>('');
 	let syncingLocal = $state(false);
@@ -550,7 +550,9 @@
 	}
 
 	const RECENT_30D_MS = 30 * 24 * 60 * 60 * 1000;
-	const isLocalLibraryView = $derived(librarySource === 'local' || librarySource === 'recent_30d');
+	const isLocalLibraryView = $derived(
+		librarySource === 'local' || librarySource === 'recent_30d' || librarySource === 'bumpers'
+	);
 
 	function itemUploadTimestampMs(item: CatalogItem | undefined | null): number {
 		if (!item) return 0;
@@ -583,12 +585,16 @@
 	const recent30dCount = $derived(
 		catalogItems.filter((item) => item.kind !== 'bumper' && isUploadedLast30Days(effectiveCatalogById.get(item.id) ?? item)).length
 	);
+	const bumperCatalogCount = $derived(
+		catalogItems.filter((item) => item.kind === 'bumper').length
+	);
 
 	const filteredLocalCatalog = $derived.by(() => {
 		const filtered = catalogItems.filter((item) => {
 			if (kindFilter && item.kind !== kindFilter) return false;
 			const corr = corrections.entries[item.id];
 			const eff = effectiveCatalogById.get(item.id) ?? item;
+			if (librarySource === 'bumpers' && eff.kind !== 'bumper') return false;
 			if (librarySource === 'recent_30d') {
 				if (eff.kind === 'bumper' && kindFilter !== 'bumper') return false;
 				if (!isUploadedLast30Days(eff)) return false;
@@ -609,6 +615,8 @@
 					return false;
 				}
 			}
+			if (historyFilter === 'bumpers' && eff.kind !== 'bumper') return false;
+			if (historyFilter === 'premieres' && !isPremiereClip(eff)) return false;
 			if (historyFilter === 'unplayed') {
 				if (eff.kind === 'bumper') return false;
 				if (eff.neverAired === false || (eff.airingCount ?? 0) > 0 || (eff.playlistAppearances ?? 0) > 0) {
@@ -3373,7 +3381,7 @@
 									const nextSource = e.currentTarget.value as LibrarySource;
 									librarySource = nextSource;
 									localPage = 0;
-									if (nextSource === 'recent_30d') {
+									if (nextSource === 'recent_30d' || nextSource === 'bumpers') {
 										sortBy = 'newest';
 									} else if (nextSource !== 'local') {
 										void loadCloudLibrary(0, false);
@@ -3382,6 +3390,7 @@
 							>
 								<option value="local">Local media ({catalogItems.length})</option>
 								<option value="recent_30d">Recent uploads · last 30 days ({recent30dCount})</option>
+								<option value="bumpers">Bumpers &amp; Assets ({bumperCatalogCount})</option>
 								<option value="published">Published Showrunner</option>
 								<option value="private">Private Showrunner</option>
 								<option value="cached">Cached Showrunner library</option>
@@ -3570,6 +3579,30 @@
 									}}
 								>
 									All
+								</button>
+								<button
+									type="button"
+									class="btn-mini"
+									class:active-filter-btn={historyFilter === 'bumpers'}
+									onclick={() => {
+										historyFilter = historyFilter === 'bumpers' ? '' : 'bumpers';
+										localPage = 0;
+									}}
+									title="Station bumpers, holiday bumpers, premiere drops, intros & end caps"
+								>
+									Bumpers &amp; Assets
+								</button>
+								<button
+									type="button"
+									class="btn-mini"
+									class:active-filter-btn={historyFilter === 'premieres'}
+									onclick={() => {
+										historyFilter = historyFilter === 'premieres' ? '' : 'premieres';
+										localPage = 0;
+									}}
+									title="Videos tagged as World Premiere in Brand & Label Review"
+								>
+									Premieres
 								</button>
 								<button
 									type="button"
