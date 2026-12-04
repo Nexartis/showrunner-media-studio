@@ -11,14 +11,20 @@
 	import ShowCompilerModals, { type ActiveCompilerModal } from './show-compiler/ShowCompilerModals.svelte';
 	import './show-compiler/studio-controls.css';
 	import {
+		effectiveCatalogItem,
 		formatDuration,
 		formatTimecode,
+		humanCueRoleLabel,
+		hydrateCompilationRecord,
 		loadSessionDrafts,
 		loadWorkingCrates,
 		matchesCatalogSearch,
+		missingMetadataFields,
+		programmeMediaSegments,
 		saveSessionDrafts,
 		saveWorkingCrates,
 		showCompilerApi,
+		synthesizedTags,
 		type CatalogItem,
 		type CompItemRef,
 		type CompilationRecord,
@@ -34,6 +40,14 @@
 	type SubView = 'order' | 'nle' | 'bumper';
 	type LibrarySource = 'local' | 'published' | 'private' | 'cached';
 	type PlayerSource = 'playlist' | 'review' | 'rendered';
+	type StatusTone = 'info' | 'ok' | 'warn' | 'error';
+
+	interface DragPayload {
+		kind: 'cue' | 'catalog' | 'cloud';
+		cueIndex?: number;
+		itemId?: string;
+		cloudKey?: string;
+	}
 
 	interface Props {
 		initialSubView?: SubView;
@@ -58,7 +72,14 @@
 	let copilotOpen = $state(false);
 	let externalRevisionNotice = $state<number | null>(null);
 	let statusBar = $state('');
+	let statusTone = $state<StatusTone>('info');
 	let busy = $state(false);
+	let rotatingBumpers = $state(false);
+
+	function setStatus(message: string, tone: StatusTone = 'info') {
+		statusBar = message;
+		statusTone = tone;
+	}
 
 	let revision = $state(0);
 	let comps = $state<CompilationRecord[]>([]);
@@ -79,8 +100,15 @@
 	let playerSource = $state<PlayerSource>('playlist');
 	let playerIndex = $state(0);
 	let playerMuted = $state(true);
+	let isPlaying = $state(false);
+	let playerCurrentTime = $state(0);
+	let previewCollapsed = $state(false);
+	let previewExpanded = $state(false);
 	let videoEl = $state<HTMLVideoElement | null>(null);
 	let auditionItem = $state<CatalogItem | null>(null);
+	let savedBeforeAudition = $state<{ source: PlayerSource; index: number; time: number } | null>(null);
+	let pendingSeekSeconds = $state<number | null>(null);
+	let pendingAutoplay = $state(false);
 	let videoError = $state('');
 
 	// Catalog & Showrunner library state
@@ -88,6 +116,7 @@
 	let searchQuery = $state('');
 	let kindFilter = $state<'' | 'clip' | 'bumper'>('');
 	let genreFilter = $state('');
+	let tagFilter = $state('');
 	let durationFilter = $state<'' | 'short' | 'standard' | 'long'>('');
 	let safetyFilter = $state<'' | 'clear' | 'attention'>('');
 	let sortBy = $state<'title' | 'creator' | 'shortest' | 'longest'>('title');
@@ -103,53 +132,106 @@
 	let cloudLoading = $state(false);
 	let downloadJobs = $state<Record<string, ShowrunnerDownloadJob>>({});
 	let workingCrates = $state<Record<string, string[]>>({});
+	let crateExpanded = $state(true);
 
-	// Inline cue picker state
+	// Inline cue picker & inline track metadata accordion state
 	let pickerTarget = $state<{ compId: string; index: number | null; cueKind: 'clip' | 'bumper' | 'opening' | 'signoff' | 'premiere' } | null>(null);
 	let pickerQuery = $state('');
+	let expandedCueKey = $state<string | null>(null);
+	let inlineMetaDraft = $state<{ creatorName: string; creatorDid: string; contentDid: string; genre: string }>({
+		creatorName: '',
+		creatorDid: '',
+		contentDid: '',
+		genre: ''
+	});
 
-	// Modals & Drawer state
+	// Modals, Drawer & Drag state
 	let modal = $state<ActiveCompilerModal>(null);
 	let drawerItemId = $state<string | null>(null);
 	let drawerSaving = $state(false);
 	let drawerConflict = $state<CorrectionEntry | null>(null);
-	let dragIndex = $state<number | null>(null);
+	let dragPayload = $state<DragPayload | null>(null);
+	let dragOverIndex = $state<number | 'end' | null>(null);
 	let pendingConflicts = $state<Array<{ id: string; local: CompilationRecord; latest: CompilationRecord }>>([]);
 
 	let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 	let searchTimer: ReturnType<typeof setTimeout> | null = null;
+	let saveInFlight = false;
 	const pollTimers = new SvelteMap<string, ReturnType<typeof setInterval>>();
 
+	const reviewOnly = $derived(Boolean(planStatus?.reviewOnly));
 	const catalogById = $derived(new Map(catalogItems.map((item) => [item.id, item])));
+	const effectiveCatalogById = $derived(
+		new Map(catalogItems.map((item) => [item.id, effectiveCatalogItem(item, corrections.entries[item.id])]))
+	);
 	const planByCompId = $derived(new Map((planStatus?.comps ?? []).map((entry) => [entry.compId, entry])));
 	const activeComp = $derived(comps.find((c) => c.id === activeCompId) ?? comps[0] ?? null);
 	const activeSummary = $derived(activeComp ? planByCompId.get(activeComp.id) ?? null : null);
 	const drawerItem = $derived(drawerItemId ? catalogById.get(drawerItemId) ?? null : null);
 	const activeCrateIds = $derived(activeComp ? workingCrates[activeComp.id] ?? [] : []);
+	const activeMediaSegments = $derived(programmeMediaSegments(activeSummary?.plan));
 
 	const activeItems = $derived.by<CompItemRef[]>(() => {
 		if (!activeComp) return [];
-		if (Array.isArray(activeComp.items)) return activeComp.items;
-		return activeComp.clipIds.map((id) => ({ id, kind: 'clip' as const }));
+		const hydrated = hydrateCompilationRecord(activeComp);
+		if (Array.isArray(hydrated.items)) return hydrated.items;
+		return hydrated.clipIds.map((id) => ({ id, kind: 'clip' as const }));
+	});
+
+	const otherCompUsageByItemId = $derived.by(() => {
+		const map = new SvelteMap<string, string[]>();
+		for (const comp of comps) {
+			if (comp.id === activeComp?.id) continue;
+			const hydrated = hydrateCompilationRecord(comp);
+			const ids = new SvelteSet<string>([
+				...(hydrated.items ?? []).map((i) => i.id),
+				...(hydrated.clipIds ?? [])
+			]);
+			for (const id of ids) {
+				const list = map.get(id) ?? [];
+				list.push(comp.title || comp.name || comp.id);
+				map.set(id, list);
+			}
+		}
+		return map;
 	});
 
 	const availableGenres = $derived.by(() => {
 		const genres = new SvelteSet<string>();
 		for (const item of catalogItems) {
-			const g = (corrections.entries[item.id]?.genre ?? item.genre ?? '').trim();
+			const eff = effectiveCatalogById.get(item.id) ?? item;
+			const g = (eff.genre ?? '').trim();
 			if (g) genres.add(g);
 		}
 		return [...genres].sort((a, b) => a.localeCompare(b));
 	});
 
+	const availableTags = $derived.by(() => {
+		const tags = new SvelteSet<string>();
+		for (const item of catalogItems) {
+			const eff = effectiveCatalogById.get(item.id) ?? item;
+			for (const t of synthesizedTags(eff)) tags.add(t);
+		}
+		return [...tags].sort((a, b) => a.localeCompare(b));
+	});
+
 	const hasActiveLocalFilters = $derived(
-		Boolean(searchQuery.trim() || kindFilter || genreFilter || durationFilter || safetyFilter || reviewFilter)
+		Boolean(
+			searchQuery.trim() ||
+				kindFilter ||
+				genreFilter ||
+				tagFilter ||
+				durationFilter ||
+				safetyFilter ||
+				reviewFilter
+		)
 	);
 
 	function clearLocalFilters(): void {
 		searchQuery = '';
 		kindFilter = '';
 		genreFilter = '';
+		tagFilter = '';
 		durationFilter = '';
 		safetyFilter = '';
 		reviewFilter = '';
@@ -159,20 +241,19 @@
 	const filteredLocalCatalog = $derived.by(() => {
 		const filtered = catalogItems.filter((item) => {
 			if (kindFilter && item.kind !== kindFilter) return false;
-			if (!matchesCatalogSearch(item, searchQuery)) return false;
 			const corr = corrections.entries[item.id];
-			if (genreFilter) {
-				const itemGenre = (corr?.genre ?? item.genre ?? '').trim();
-				if (itemGenre !== genreFilter) return false;
-			}
+			const eff = effectiveCatalogById.get(item.id) ?? item;
+			if (!matchesCatalogSearch(item, searchQuery, corr)) return false;
+			if (genreFilter && (eff.genre ?? '').trim() !== genreFilter) return false;
+			if (tagFilter && !synthesizedTags(eff).includes(tagFilter)) return false;
 			if (durationFilter) {
-				const d = item.durationSeconds ?? 0;
+				const d = eff.durationSeconds ?? 0;
 				if (durationFilter === 'short' && !(d > 0 && d < 180)) return false;
 				if (durationFilter === 'standard' && !(d >= 180 && d <= 360)) return false;
 				if (durationFilter === 'long' && !(d > 360)) return false;
 			}
 			if (safetyFilter) {
-				const safety = (item.safetyStatus ?? item.safety ?? 'unknown').toLowerCase();
+				const safety = (eff.safetyStatus ?? eff.safety ?? 'unknown').toLowerCase();
 				if (safetyFilter === 'clear' && safety !== 'clear') return false;
 				if (safetyFilter === 'attention' && safety !== 'needs_review' && safety !== 'blocked') {
 					return false;
@@ -181,23 +262,21 @@
 			if (reviewFilter === 'sent_back') return corr?.review?.state === 'sent_back';
 			if (reviewFilter === 'resolved') return corr?.review?.state === 'resolved';
 			if (reviewFilter === 'gaps') {
-				if (item.kind !== 'clip') return false;
-				const creator = corr?.creatorName ?? item.creatorName ?? item.artist;
-				const cDid = corr?.creatorDid ?? item.creatorDid;
-				const contentDid = corr?.contentDid ?? item.contentDid;
-				return !creator || !cDid || !contentDid;
+				return missingMetadataFields(item, corr).length > 0;
 			}
 			return true;
 		});
 		return filtered.sort((a, b) => {
-			if (sortBy === 'shortest') return (a.durationSeconds ?? 0) - (b.durationSeconds ?? 0);
-			if (sortBy === 'longest') return (b.durationSeconds ?? 0) - (a.durationSeconds ?? 0);
+			const ea = effectiveCatalogById.get(a.id) ?? a;
+			const eb = effectiveCatalogById.get(b.id) ?? b;
+			if (sortBy === 'shortest') return (ea.durationSeconds ?? 0) - (eb.durationSeconds ?? 0);
+			if (sortBy === 'longest') return (eb.durationSeconds ?? 0) - (ea.durationSeconds ?? 0);
 			if (sortBy === 'creator') {
-				const ca = a.creatorName || a.artist || '';
-				const cb = b.creatorName || b.artist || '';
-				return ca.localeCompare(cb) || (a.title || a.name).localeCompare(b.title || b.name);
+				const ca = ea.creatorName || ea.artist || '';
+				const cb = eb.creatorName || eb.artist || '';
+				return ca.localeCompare(cb) || (ea.title || ea.name).localeCompare(eb.title || eb.name);
 			}
-			return (a.title || a.name).localeCompare(b.title || b.name);
+			return (ea.title || ea.name).localeCompare(eb.title || eb.name);
 		});
 	});
 
@@ -225,19 +304,95 @@
 		return showCompilerApi.mediaUrlForPath(item.browserPreview?.path || item.path);
 	});
 
+	const activeChapterIndex = $derived.by(() => {
+		if (auditionItem) return -1;
+		if (playerSource === 'playlist') return playerIndex;
+		const fps = activeSummary?.plan?.fps || 30;
+		const segs = activeMediaSegments;
+		if (!segs.length) return -1;
+		for (let i = segs.length - 1; i >= 0; i--) {
+			if (playerCurrentTime + 0.15 >= segs[i].startFrame / fps) return i;
+		}
+		return 0;
+	});
+
+	const programmeTotalSeconds = $derived.by(() => {
+		if (activeSummary?.runtimeSeconds) return activeSummary.runtimeSeconds;
+		return activeItems.reduce((sum, cue) => sum + (catalogById.get(cue.id)?.durationSeconds ?? 0), 0);
+	});
+
+	const programmeElapsedSeconds = $derived.by(() => {
+		if (auditionItem) return playerCurrentTime;
+		if (playerSource === 'review' || playerSource === 'rendered') return playerCurrentTime;
+		const fps = activeSummary?.plan?.fps || 30;
+		const seg = activeMediaSegments[playerIndex];
+		const base = seg
+			? seg.startFrame / fps
+			: activeItems
+					.slice(0, playerIndex)
+					.reduce((sum, cue) => sum + (catalogById.get(cue.id)?.durationSeconds ?? 0), 0);
+		return base + playerCurrentTime;
+	});
+
+	const durationMeterPct = $derived(Math.min(100, Math.round((programmeTotalSeconds / 3600) * 100)));
+	const durationMeterState = $derived<'short' | 'target' | 'over'>(
+		programmeTotalSeconds >= 3000 && programmeTotalSeconds <= 3720
+			? 'target'
+			: programmeTotalSeconds > 3720
+				? 'over'
+				: 'short'
+	);
+
 	const activeCueLabel = $derived.by(() => {
-		if (auditionItem) return `Auditioning: ${auditionItem.title || auditionItem.name}`;
-		if (playerSource === 'review') return 'Review render';
-		if (playerSource === 'rendered') return 'Broadcast / draft render';
+		if (auditionItem) {
+			const eff = effectiveCatalogById.get(auditionItem.id) ?? auditionItem;
+			return `Auditioning: ${eff.title || eff.name}`;
+		}
+		if (playerSource === 'review' || playerSource === 'rendered') {
+			const mode = playerSource === 'review' ? 'Review render' : 'Broadcast / draft render';
+			const chIdx = activeChapterIndex;
+			const chCue = chIdx >= 0 ? activeItems[chIdx] : null;
+			const chItem = chCue ? effectiveCatalogById.get(chCue.id) : null;
+			return chItem ? `${mode} · Ch ${chIdx + 1}/${activeItems.length} ${chItem.title || chItem.name}` : mode;
+		}
 		const cue = activeItems[playerIndex];
 		if (!cue) return 'No cues in order';
-		const item = catalogById.get(cue.id);
+		const item = effectiveCatalogById.get(cue.id) ?? catalogById.get(cue.id);
 		return `${playerIndex + 1}/${activeItems.length} · ${item?.title || item?.name || cue.id}`;
+	});
+
+	const activeDeliveryPackage = $derived.by(() => {
+		if (!activeComp) return null;
+		const pkg = deliveryByComp[activeComp.id];
+		if (!pkg) return null;
+		if (dirtyIds.has(activeComp.id)) return null;
+		if (activeSummary?.plan?.digest && pkg.planDigest && pkg.planDigest !== activeSummary.plan.digest) {
+			return null;
+		}
+		return pkg;
+	});
+
+	const eligiblePickerChoices = $derived.by(() => {
+		if (!pickerTarget) return [];
+		const wantKind = pickerTarget.cueKind === 'clip' ? 'clip' : 'bumper';
+		const replacingId =
+			pickerTarget.index !== null ? activeItems[pickerTarget.index]?.id ?? null : null;
+		return catalogItems
+			.filter((item) => {
+				if (item.kind !== wantKind) return false;
+				if (replacingId && item.id === replacingId) return false;
+				const safety = (item.safetyStatus ?? item.safety ?? '').toLowerCase();
+				if (safety === 'blocked') return false;
+				return matchesCatalogSearch(item, pickerQuery, corrections.entries[item.id]);
+			})
+			.slice(0, 200);
 	});
 
 	$effect(() => {
 		void activePlayerUrl;
 		videoError = '';
+		isPlaying = false;
+		if (playerSource === 'playlist') playerCurrentTime = 0;
 	});
 
 	$effect(() => {
@@ -251,6 +406,98 @@
 
 	function cloneComp(comp: CompilationRecord): CompilationRecord {
 		return JSON.parse(JSON.stringify(comp));
+	}
+
+	function triggerVideoPlay() {
+		if (!videoEl) return;
+		const promise = videoEl.play();
+		if (promise && typeof promise.catch === 'function') {
+			promise.catch(() => {
+				// Autoplay may be blocked before user gesture; ignore gracefully.
+			});
+		}
+	}
+
+	function handleVideoLoadedMetadata() {
+		if (videoEl && pendingSeekSeconds !== null) {
+			try {
+				videoEl.currentTime = pendingSeekSeconds;
+			} catch {
+				// ignore seek errors before duration ready
+			}
+			pendingSeekSeconds = null;
+		}
+		if (pendingAutoplay) {
+			pendingAutoplay = false;
+			triggerVideoPlay();
+		}
+	}
+
+	function startAudition(item: CatalogItem) {
+		if (!auditionItem) {
+			savedBeforeAudition = {
+				source: playerSource,
+				index: playerIndex,
+				time: videoEl?.currentTime ?? 0
+			};
+		}
+		previewCollapsed = false;
+		pendingAutoplay = true;
+		auditionItem = item;
+	}
+
+	function returnFromAudition() {
+		auditionItem = null;
+		if (savedBeforeAudition) {
+			playerSource = savedBeforeAudition.source;
+			playerIndex = Math.min(Math.max(0, savedBeforeAudition.index), Math.max(0, activeItems.length - 1));
+			pendingSeekSeconds = savedBeforeAudition.time;
+			savedBeforeAudition = null;
+		}
+	}
+
+	function selectCueForPlayback(index: number, autoplay = true) {
+		if (index < 0 || index >= activeItems.length) return;
+		auditionItem = null;
+		previewCollapsed = false;
+		if (playerSource === 'review' || playerSource === 'rendered') {
+			const fps = activeSummary?.plan?.fps || 30;
+			const seg = activeMediaSegments[index];
+			if (seg && videoEl) {
+				videoEl.currentTime = seg.startFrame / fps;
+				playerCurrentTime = seg.startFrame / fps;
+				if (autoplay) triggerVideoPlay();
+			}
+			return;
+		}
+		const sameIndex = playerIndex === index;
+		playerIndex = index;
+		if (sameIndex) {
+			if (videoEl) {
+				videoEl.currentTime = 0;
+				if (autoplay) triggerVideoPlay();
+			}
+		} else {
+			pendingAutoplay = autoplay;
+		}
+	}
+
+	function stepPlayback(delta: -1 | 1) {
+		if (auditionItem) return;
+		if (playerSource === 'review' || playerSource === 'rendered') {
+			const current = activeChapterIndex >= 0 ? activeChapterIndex : 0;
+			const next = Math.max(0, Math.min(activeItems.length - 1, current + delta));
+			selectCueForPlayback(next, true);
+			return;
+		}
+		const next = Math.max(0, Math.min(activeItems.length - 1, playerIndex + delta));
+		if (next !== playerIndex) selectCueForPlayback(next, true);
+	}
+
+	function openPopoutPlayer() {
+		if (!activeComp || typeof window === 'undefined') return;
+		const url = `/show-compiler/player?comp=${encodeURIComponent(activeComp.id)}&source=${encodeURIComponent(playerSource)}`;
+		window.open(url, 'show-compiler-player', 'width=1280,height=820,menubar=no,toolbar=no');
 	}
 
 	async function loadAll() {
@@ -275,8 +522,9 @@
 			resolvedOut = stateRes.data.out ?? '';
 			externalRevisionNotice = null;
 			revision = stateRes.data.revision;
-			comps = stateRes.data.comps;
-			savedComps = new Map(stateRes.data.comps.map((c) => [c.id, cloneComp(c)]));
+			const hydratedComps = stateRes.data.comps.map((c) => hydrateCompilationRecord(c));
+			comps = hydratedComps;
+			savedComps = new Map(hydratedComps.map((c) => [c.id, cloneComp(c)]));
 			catalogItems = catRes.data.items ?? [];
 			if (corrRes.ok) corrections = corrRes.data;
 			if (planRes.ok) planStatus = planRes.data;
@@ -300,7 +548,7 @@
 			const match = drafts.find((d) => d.after.id === comp.id);
 			if (!match) return comp;
 			nextDirty.add(comp.id);
-			return match.after;
+			return hydrateCompilationRecord(match.after);
 		});
 		dirtyIds = nextDirty;
 	}
@@ -322,19 +570,29 @@
 				pollTimers.delete(log);
 				const planRes = await showCompilerApi.fetchPlan();
 				if (planRes.ok) planStatus = planRes.data;
-				statusBar =
-					res.data?.status === 'complete'
-						? 'Render job complete.'
-						: `Render job finished (${res.data?.status ?? 'done'}).`;
+				if (modal?.kind === 'queue') {
+					await openQueueModal();
+				}
+				if (res.data?.status === 'complete') {
+					setStatus('Render job complete.', 'ok');
+				} else {
+					setStatus(`Render job finished (${res.data?.status ?? 'done'}).`, 'warn');
+				}
 			}
 		}, 3000);
 		pollTimers.set(log, timer);
 	}
 
 	function markDirty(compId: string) {
+		if (reviewOnly) return;
 		const next = new SvelteSet(dirtyIds);
 		next.add(compId);
 		dirtyIds = next;
+		if (deliveryByComp[compId]) {
+			deliveryByComp = Object.fromEntries(
+				Object.entries(deliveryByComp).filter(([k]) => k !== compId)
+			);
+		}
 		const updates = [...next]
 			.map((id) => {
 				const before = savedComps.get(id);
@@ -345,61 +603,81 @@
 		saveSessionDrafts(updates);
 		if (autosaveTimer) clearTimeout(autosaveTimer);
 		autosaveTimer = setTimeout(() => {
-			if (dragIndex === null) void flushSave();
+			if (dragPayload === null) void flushSave();
 		}, 700);
 	}
 
 	async function refreshPreviewPlan(comp: CompilationRecord, rotateBumpers = false) {
-		const res = await showCompilerApi.previewPlan(
-			rotateBumpers ? { ...comp, rotateBumpers: true } : comp,
-			{ expectedRevision: revision, expectedCompilation: savedComps.get(comp.id) }
-		);
-		if (!res.ok) return;
-		if (rotateBumpers && res.data.plan) {
-			const rotatedItems: CompItemRef[] = res.data.plan.segments
-				.filter((s) => s.kind === 'clip' || s.kind === 'bumper')
-				.map((s) => ({
-					id: s.id,
-					kind: s.kind as 'clip' | 'bumper',
-					...(s.role === 'intro' || s.role === 'end' || s.role === 'premiere' ? { role: s.role } : {})
-				}));
-			mutateActiveComp((draft) => ({
-				...draft,
-				items: rotatedItems,
-				clipIds: rotatedItems.filter((i) => i.kind === 'clip').map((i) => i.id),
-				explicitStationCues: true
-			}));
-			statusBar = 'Bumpers rotated for review.';
+		if (rotateBumpers) {
+			if (rotatingBumpers || reviewOnly) return;
+			rotatingBumpers = true;
 		}
-		if (planStatus) {
-			planStatus = {
-				...planStatus,
-				comps: planStatus.comps.map((entry) =>
-					entry.compId === comp.id
-						? {
-								...entry,
-								plan: res.data.plan,
-								refusal: res.data.refusal,
-								planned: Boolean(res.data.plan),
-								runtimeSeconds: res.data.plan ? res.data.plan.totalFrames / res.data.plan.fps : null,
-								technicalIssues: res.data.technicalIssues ?? [],
-								deliveryReadiness: res.data.deliveryReadiness ?? entry.deliveryReadiness
-							}
-						: entry
-				)
-			};
+		try {
+			const res = await showCompilerApi.previewPlan(
+				rotateBumpers ? { ...comp, rotateBumpers: true } : comp,
+				{ expectedRevision: revision, expectedCompilation: savedComps.get(comp.id) }
+			);
+			if (!res.ok) {
+				if (rotateBumpers) {
+					setStatus(res.data?.error ?? 'Could not rotate bumpers.', 'error');
+				}
+				return;
+			}
+			if (rotateBumpers && res.data.plan) {
+				const rotatedItems: CompItemRef[] = res.data.plan.segments
+					.filter((s) => s.kind === 'clip' || s.kind === 'bumper')
+					.map((s) => ({
+						id: s.id,
+						kind: s.kind as 'clip' | 'bumper',
+						...(s.role === 'intro' || s.role === 'end' || s.role === 'premiere' ? { role: s.role } : {})
+					}));
+				mutateActiveComp((draft) => ({
+					...draft,
+					items: rotatedItems,
+					clipIds: rotatedItems.filter((i) => i.kind === 'clip').map((i) => i.id),
+					explicitStationCues: true
+				}));
+				setStatus('Bumpers rotated for review.', 'ok');
+			}
+			if (planStatus) {
+				planStatus = {
+					...planStatus,
+					comps: planStatus.comps.map((entry) =>
+						entry.compId === comp.id
+							? {
+									...entry,
+									plan: res.data.plan,
+									refusal: res.data.refusal,
+									planned: Boolean(res.data.plan),
+									runtimeSeconds: res.data.plan ? res.data.plan.totalFrames / res.data.plan.fps : null,
+									technicalIssues: res.data.technicalIssues ?? [],
+									deliveryReadiness: res.data.deliveryReadiness ?? entry.deliveryReadiness
+								}
+							: entry
+					)
+				};
+			}
+		} catch (err) {
+			if (rotateBumpers) {
+				setStatus(err instanceof Error ? err.message : 'Bumper rotation failed.', 'error');
+			}
+		} finally {
+			if (rotateBumpers) rotatingBumpers = false;
 		}
 	}
 
 	function mutateActiveComp(updater: (draft: CompilationRecord) => CompilationRecord) {
-		if (!activeComp) return;
+		if (!activeComp || reviewOnly) return;
 		const id = activeComp.id;
 		let updated: CompilationRecord | null = null;
 		comps = comps.map((c) => {
 			if (c.id !== id) return c;
+			const hydrated = hydrateCompilationRecord(c);
 			const base: CompilationRecord = {
-				...c,
-				items: Array.isArray(c.items) ? [...c.items] : c.clipIds.map((cid) => ({ id: cid, kind: 'clip' as const })),
+				...hydrated,
+				items: Array.isArray(hydrated.items)
+					? [...hydrated.items]
+					: hydrated.clipIds.map((cid) => ({ id: cid, kind: 'clip' as const })),
 				explicitStationCues: true
 			};
 			updated = updater(base);
@@ -412,49 +690,80 @@
 	}
 
 	async function flushSave(): Promise<boolean> {
-		if (dirtyIds.size === 0) return true;
+		if (dirtyIds.size === 0 || reviewOnly) return true;
+		if (saveInFlight) return true;
 		if (autosaveTimer) {
 			clearTimeout(autosaveTimer);
 			autosaveTimer = null;
 		}
-		const updates = [...dirtyIds]
-			.map((id) => {
-				const before = savedComps.get(id);
-				const after = comps.find((c) => c.id === id);
-				return before && after ? { before, after } : null;
-			})
-			.filter((u): u is { before: CompilationRecord; after: CompilationRecord } => Boolean(u));
-		if (!updates.length) return true;
+		saveInFlight = true;
+		try {
+			while (dirtyIds.size > 0) {
+				const updates = [...dirtyIds]
+					.map((id) => {
+						const before = savedComps.get(id);
+						const after = comps.find((c) => c.id === id);
+						return before && after ? { before, after: cloneComp(after) } : null;
+					})
+					.filter((u): u is { before: CompilationRecord; after: CompilationRecord } => Boolean(u));
+				if (!updates.length) return true;
 
-		statusBar = 'Saving order…';
-		const res = await showCompilerApi.saveStateUpdates(revision, updates);
-		if (res.ok && res.data.revision !== undefined) {
-			revision = res.data.revision;
-			const nextSaved = new SvelteMap(savedComps);
-			for (const savedComp of res.data.saved ?? updates.map((u) => u.after)) {
-				nextSaved.set(savedComp.id, cloneComp(savedComp));
+				const sentSnapshots = new Map(updates.map((u) => [u.after.id, JSON.stringify(u.after)]));
+				setStatus('Saving order…', 'info');
+				const res = await showCompilerApi.saveStateUpdates(revision, updates);
+				if (res.ok && res.data.revision !== undefined) {
+					revision = res.data.revision;
+					const nextSaved = new SvelteMap(savedComps);
+					for (const savedComp of res.data.saved ?? updates.map((u) => u.after)) {
+						nextSaved.set(savedComp.id, cloneComp(hydrateCompilationRecord(savedComp)));
+					}
+					savedComps = nextSaved;
+
+					// Only clear IDs whose live state still matches what we just persisted (C2 race protection).
+					const stillDirty = new SvelteSet<string>();
+					for (const id of dirtyIds) {
+						const sent = sentSnapshots.get(id);
+						const current = comps.find((c) => c.id === id);
+						if (!sent || !current || JSON.stringify(current) !== sent) {
+							stillDirty.add(id);
+						}
+					}
+					dirtyIds = stillDirty;
+					pendingConflicts = [];
+					const remainingDrafts = [...stillDirty]
+						.map((id) => {
+							const before = nextSaved.get(id);
+							const after = comps.find((c) => c.id === id);
+							return before && after ? { before, after } : null;
+						})
+						.filter((u): u is { before: CompilationRecord; after: CompilationRecord } => Boolean(u));
+					saveSessionDrafts(remainingDrafts);
+					if (stillDirty.size === 0) {
+						setStatus(`Saved order (rev ${revision})`, 'ok');
+						const planRes = await showCompilerApi.fetchPlan();
+						if (planRes.ok) planStatus = planRes.data;
+						return true;
+					}
+					// Loop to flush edits made while the previous PUT was in flight.
+					continue;
+				}
+				if (res.status === 409 && res.data.conflicts?.length) {
+					if (res.data.revision !== undefined) revision = res.data.revision;
+					pendingConflicts = res.data.conflicts.map((conflict) => ({
+						id: conflict.id,
+						local: comps.find((c) => c.id === conflict.id) ?? conflict.latest,
+						latest: hydrateCompilationRecord(conflict.latest)
+					}));
+					setStatus('Save conflict detected — review changes.', 'warn');
+					return false;
+				}
+				setStatus(`Save failed: ${res.data.error ?? `HTTP ${res.status}`}`, 'error');
+				return false;
 			}
-			savedComps = nextSaved;
-			dirtyIds = new Set();
-			pendingConflicts = [];
-			saveSessionDrafts([]);
-			statusBar = `Saved order (rev ${revision})`;
-			const planRes = await showCompilerApi.fetchPlan();
-			if (planRes.ok) planStatus = planRes.data;
 			return true;
+		} finally {
+			saveInFlight = false;
 		}
-		if (res.status === 409 && res.data.conflicts?.length) {
-			if (res.data.revision !== undefined) revision = res.data.revision;
-			pendingConflicts = res.data.conflicts.map((conflict) => ({
-				id: conflict.id,
-				local: comps.find((c) => c.id === conflict.id) ?? conflict.latest,
-				latest: conflict.latest
-			}));
-			statusBar = 'Save conflict detected — review changes.';
-			return false;
-		}
-		statusBar = `Save failed: ${res.data.error ?? `HTTP ${res.status}`}`;
-		return false;
 	}
 
 	async function resolveConflicts(keepLocal: boolean) {
@@ -466,7 +775,7 @@
 				pendingConflicts = [];
 				modal = null;
 				await loadAll();
-				statusBar = 'Loaded latest saved order.';
+				setStatus('Loaded latest saved order.', 'ok');
 				return;
 			}
 			const nextSaved = new SvelteMap(savedComps);
@@ -481,7 +790,13 @@
 		}
 	}
 
-	function addCueToActive(item: CatalogItem, role?: CueRole, insertAt?: number | null) {
+	function addCueToActive(
+		item: CatalogItem,
+		role?: CueRole,
+		insertAt?: number | null,
+		mode: 'replace' | 'insert' = 'replace'
+	) {
+		if (reviewOnly) return;
 		mutateActiveComp((draft) => {
 			const items = [...(draft.items ?? [])];
 			const nextItem: CompItemRef = {
@@ -489,8 +804,14 @@
 				kind: item.kind,
 				...(role && item.kind === 'bumper' ? { role } : {})
 			};
-			if (insertAt !== undefined && insertAt !== null && insertAt >= 0 && insertAt < items.length) {
-				items[insertAt] = nextItem;
+			if (insertAt !== undefined && insertAt !== null && insertAt >= 0 && insertAt <= items.length) {
+				if (mode === 'insert') {
+					items.splice(insertAt, 0, nextItem);
+				} else if (insertAt < items.length) {
+					items[insertAt] = nextItem;
+				} else {
+					items.push(nextItem);
+				}
 			} else {
 				items.push(nextItem);
 			}
@@ -505,6 +826,7 @@
 	}
 
 	function removeCue(index: number) {
+		if (reviewOnly) return;
 		mutateActiveComp((draft) => {
 			const items = (draft.items ?? []).filter((_, i) => i !== index);
 			return {
@@ -516,6 +838,7 @@
 	}
 
 	function moveCue(index: number, delta: -1 | 1) {
+		if (reviewOnly) return;
 		const target = index + delta;
 		if (target < 0 || target >= activeItems.length) return;
 		mutateActiveComp((draft) => {
@@ -529,17 +852,50 @@
 		});
 	}
 
-	function swapCues(from: number, to: number) {
-		if (from === to || from < 0 || to < 0 || from >= activeItems.length || to >= activeItems.length) return;
+	function reorderCue(from: number, to: number) {
+		if (reviewOnly) return;
+		if (from === to || from < 0 || to < 0 || from >= activeItems.length || to > activeItems.length) return;
 		mutateActiveComp((draft) => {
 			const items = [...(draft.items ?? [])];
-			[items[from], items[to]] = [items[to], items[from]];
+			const [moved] = items.splice(from, 1);
+			const dest = to > from ? to - 1 : to;
+			items.splice(Math.min(dest, items.length), 0, moved);
 			return {
 				...draft,
 				items,
 				clipIds: items.filter((i) => i.kind === 'clip').map((i) => i.id)
 			};
 		});
+	}
+
+	async function handleDropOnTimeline(targetIndex: number | 'end') {
+		const payload = dragPayload;
+		dragPayload = null;
+		dragOverIndex = null;
+		if (!payload || reviewOnly) return;
+		if (payload.kind === 'cue' && payload.cueIndex !== undefined) {
+			const dest = targetIndex === 'end' ? activeItems.length : targetIndex;
+			reorderCue(payload.cueIndex, dest);
+			return;
+		}
+		if (payload.kind === 'catalog' && payload.itemId) {
+			const item = catalogById.get(payload.itemId);
+			if (item) {
+				addCueToActive(item, undefined, targetIndex === 'end' ? null : targetIndex, 'insert');
+				setStatus(`Added "${item.title || item.name}" to running order.`, 'ok');
+			}
+			return;
+		}
+		if (payload.kind === 'cloud' && payload.cloudKey) {
+			const entry = cloudItems.find((e) => e.key === payload.cloudKey);
+			if (entry) {
+				await downloadAndOptionalAction(
+					entry,
+					'add',
+					targetIndex === 'end' ? null : targetIndex
+				);
+			}
+		}
 	}
 
 	async function loadCloudLibrary(offset = 0, append = false) {
@@ -577,10 +933,33 @@
 		searchTimer = setTimeout(() => void loadCloudLibrary(0, false), 250);
 	}
 
-	async function downloadAndOptionalAction(entry: ShowrunnerCloudEntry, action: 'add' | 'audition' | 'cache') {
+	function formatDownloadProgress(job?: ShowrunnerDownloadJob): string {
+		if (!job) return '';
+		if (job.phase === 'complete') return 'cached';
+		if (job.phase === 'failed') return 'failed';
+		if (job.bytes && job.received && job.bytes > 0) {
+			const pct = Math.min(99, Math.round((job.received / job.bytes) * 100));
+			return `${pct}%`;
+		}
+		if (job.received && job.received > 0) {
+			return `${(job.received / 1_048_576).toFixed(1)} MB`;
+		}
+		return job.phase;
+	}
+
+	async function downloadAndOptionalAction(
+		entry: ShowrunnerCloudEntry,
+		action: 'add' | 'audition' | 'cache' | 'crate',
+		insertAt: number | null = null
+	) {
+		const existing = downloadJobs[entry.key];
+		if (existing && existing.phase !== 'complete' && existing.phase !== 'failed') {
+			setStatus(`Already downloading "${entry.title || entry.name}"…`, 'info');
+			return;
+		}
 		const res = await showCompilerApi.startShowrunnerDownload(entry.key);
 		if (!res.ok || !res.data.job) {
-			statusBar = res.data.message ?? res.data.error ?? 'Download failed.';
+			setStatus(res.data.message ?? res.data.error ?? 'Download failed.', 'error');
 			return;
 		}
 		downloadJobs = { ...downloadJobs, [entry.key]: res.data.job };
@@ -600,13 +979,14 @@
 				pollTimers.delete(pollKey);
 				const catRes = await showCompilerApi.fetchCatalog();
 				if (catRes.ok) catalogItems = catRes.data.items ?? [];
-				statusBar = `Cached locally: ${job.item.title || job.item.name}`;
-				if (action === 'audition') auditionItem = job.item;
-				else if (action === 'add') addCueToActive(job.item);
+				setStatus(`Cached locally: ${job.item.title || job.item.name}`, 'ok');
+				if (action === 'audition') startAudition(job.item);
+				else if (action === 'add') addCueToActive(job.item, undefined, insertAt, 'insert');
+				else if (action === 'crate') toggleCrate(job.item.id);
 			} else if (job.phase === 'failed') {
 				clearInterval(timer);
 				pollTimers.delete(pollKey);
-				statusBar = job.message ?? job.error ?? 'Download failed.';
+				setStatus(job.message ?? job.error ?? 'Download failed.', 'error');
 			}
 		}, 850);
 		pollTimers.set(pollKey, timer);
@@ -622,24 +1002,64 @@
 		saveWorkingCrates(workingCrates);
 	}
 
+	function clearActiveCrate() {
+		if (!activeComp) return;
+		workingCrates = { ...workingCrates, [activeComp.id]: [] };
+		saveWorkingCrates(workingCrates);
+	}
+
+	function toggleInlineMeta(cueKey: string, item: CatalogItem | undefined) {
+		if (expandedCueKey === cueKey) {
+			expandedCueKey = null;
+			return;
+		}
+		if (!item) return;
+		const eff = effectiveCatalogById.get(item.id) ?? item;
+		inlineMetaDraft = {
+			creatorName: eff.creatorName || eff.artist || '',
+			creatorDid: eff.creatorDid || '',
+			contentDid: eff.contentDid || '',
+			genre: eff.genre || ''
+		};
+		expandedCueKey = cueKey;
+	}
+
+	async function saveInlineMeta(item: CatalogItem) {
+		const existing = corrections.entries[item.id] ?? {};
+		await handleSaveCorrection(item.id, {
+			...existing,
+			...(item.sha256 ? { sha256: item.sha256 } : {}),
+			creatorName: inlineMetaDraft.creatorName.trim() || undefined,
+			creatorDid: inlineMetaDraft.creatorDid.trim() || undefined,
+			contentDid: inlineMetaDraft.contentDid.trim() || undefined,
+			genre: inlineMetaDraft.genre.trim() || undefined
+		});
+		expandedCueKey = null;
+	}
+
 	async function handleCreateCompilation(title: string) {
+		if (reviewOnly) return;
 		busy = true;
 		try {
 			const savedOk = await flushSave();
 			if (!savedOk) return;
 			const res = await showCompilerApi.createCompilation(title, revision);
 			if (!res.ok || !res.data.compilation || res.data.revision === undefined) {
-				statusBar = res.data.message ?? res.data.error ?? 'Could not create compilation.';
+				setStatus(res.data.message ?? res.data.error ?? 'Could not create compilation.', 'error');
 				return;
 			}
 			revision = res.data.revision;
-			comps = [...comps, res.data.compilation];
+			const created = hydrateCompilationRecord(res.data.compilation);
+			comps = [...comps, created];
 			const nextSaved = new SvelteMap(savedComps);
-			nextSaved.set(res.data.compilation.id, cloneComp(res.data.compilation));
+			nextSaved.set(created.id, cloneComp(created));
 			savedComps = nextSaved;
-			activeCompId = res.data.compilation.id;
+			activeCompId = created.id;
+			playerIndex = 0;
+			playerSource = 'playlist';
+			auditionItem = null;
 			modal = null;
-			statusBar = `Created ${res.data.compilation.id}: ${res.data.compilation.title}`;
+			setStatus(`Created ${created.id}: ${created.title || created.name}`, 'ok');
 			const planRes = await showCompilerApi.fetchPlan();
 			if (planRes.ok) planStatus = planRes.data;
 		} finally {
@@ -648,11 +1068,40 @@
 	}
 
 	async function openAuditModal() {
+		const isDraft = dirtyIds.size > 0;
+		if (isDraft && activeComp) {
+			await refreshPreviewPlan(activeComp, false);
+		}
 		const res = await showCompilerApi.fetchAudit();
+		const planRefusals = (planStatus?.comps ?? [])
+			.filter((c) => c.refusal)
+			.map((c) => ({
+				compId: c.compId,
+				code: c.refusal!.code,
+				message: c.refusal!.message
+			}));
+		const technicalIssues = (planStatus?.comps ?? []).flatMap((c) =>
+			(c.technicalIssues ?? []).map((t) => ({
+				compId: c.compId,
+				code: t.code,
+				message: t.message
+			}))
+		);
+		const deliveryIssues = (planStatus?.comps ?? []).flatMap((c) =>
+			(c.deliveryReadiness?.issues ?? []).map((issue) => ({
+				compId: c.compId,
+				code: issue.code,
+				message: issue.message
+			}))
+		);
 		modal = {
 			kind: 'audit',
 			issues: res.ok ? res.data.issues : planStatus?.programming.issues ?? [],
-			deliveryIssues: activeSummary?.deliveryReadiness.issues ?? []
+			deliveryIssues,
+			planRefusals,
+			technicalIssues,
+			revision,
+			isDraft
 		};
 	}
 
@@ -666,6 +1115,7 @@
 		purpose: 'broadcast' | 'review';
 		audio: boolean;
 		video: boolean;
+		target?: 'broadcast' | 'publication';
 	}) {
 		busy = true;
 		try {
@@ -675,7 +1125,7 @@
 			for (const id of opts.comps) {
 				const digest = planByCompId.get(id)?.plan?.digest;
 				if (!digest) {
-					statusBar = `Cannot render ${id}: missing compiled plan digest.`;
+					setStatus(`Cannot render ${id}: missing compiled plan digest.`, 'error');
 					return;
 				}
 				expectedDigests[id] = digest;
@@ -687,19 +1137,19 @@
 				purpose: opts.purpose,
 				audio: opts.audio,
 				video: opts.video,
-				target: 'broadcast'
+				target: opts.target ?? 'broadcast'
 			});
 			if (!res.ok) {
-				statusBar = res.data.message ?? res.data.error ?? 'Render refused.';
+				setStatus(res.data.message ?? res.data.error ?? 'Render refused.', 'error');
 				return;
 			}
 			if (res.data.current) {
-				statusBar = 'Render is already up to date for this exact order.';
+				setStatus('Render is already up to date for this exact order.', 'ok');
 				modal = null;
 				return;
 			}
 			if (res.data.log) watchRenderJob(res.data.log);
-			statusBar = `Started ${opts.purpose} render (${opts.comps.join(', ')}).`;
+			setStatus(`Started ${opts.purpose} render (${opts.comps.join(', ')}).`, 'ok');
 			await openQueueModal();
 		} finally {
 			busy = false;
@@ -711,12 +1161,12 @@
 		if (!savedOk) return;
 		const digest = planByCompId.get(compId)?.plan?.digest;
 		if (!digest) {
-			statusBar = 'No compiled plan digest for this compilation.';
+			setStatus('No compiled plan digest for this compilation.', 'warn');
 			return;
 		}
 		const res = await showCompilerApi.fetchShowrunnerPlaylist({ compId, revision, digest, handoff });
 		if (!res.ok) {
-			statusBar = res.data.message ?? res.data.error ?? 'Could not load Showrunner track list.';
+			setStatus(res.data.message ?? res.data.error ?? 'Could not load Showrunner track list.', 'error');
 			return;
 		}
 		modal = { kind: 'playlist', data: res.data, handoff };
@@ -730,15 +1180,15 @@
 		try {
 			const tracks = activeItems.map((cue, position) => {
 				const item = catalogById.get(cue.id);
-				const corr = item ? corrections.entries[item.id] : undefined;
+				const eff = item ? effectiveCatalogById.get(item.id) ?? item : undefined;
 				return {
-					title: corr?.label || item?.label || item?.title || cue.id,
-					artist: corr?.artist || corr?.creatorName || item?.artist || item?.creatorName || '',
-					handle: item?.brandingCredits || '',
-					contentDid: corr?.contentDid || item?.contentDid,
-					sourceSha256: item?.sha256,
-					durationSeconds: item?.durationSeconds,
-					genre: corr?.genre || item?.genre,
+					title: eff?.label || eff?.title || cue.id,
+					artist: eff?.artist || eff?.creatorName || '',
+					handle: eff?.handle || eff?.brandingCredits || '',
+					contentDid: eff?.contentDid,
+					sourceSha256: eff?.sha256,
+					durationSeconds: eff?.durationSeconds,
+					genre: eff?.genre,
 					isPremiere: String(cue.role ?? cue.kind) === 'premiere',
 					position
 				};
@@ -759,11 +1209,14 @@
 				message?: string;
 			};
 			if (!res.ok || !data.ok) {
-				statusBar = data.message ?? 'Could not sync show to SIGNAL Magazine.';
+				setStatus(data.message ?? 'Could not sync show to SIGNAL Magazine.', 'error');
 				return;
 			}
 			const issueNum = data.workspace?.issue?.issueNumber;
-			statusBar = `Synced "${activeComp.title || activeComp.name}" → SIGNAL Issue ${data.workspace?.issue?.label ?? ''}.`;
+			setStatus(
+				`Synced "${activeComp.title || activeComp.name}" → SIGNAL Issue ${data.workspace?.issue?.label ?? ''}.`,
+				'ok'
+			);
 			if (typeof window !== 'undefined' && issueNum) {
 				const url = new URL(window.location.href);
 				url.searchParams.set('station', 'signal');
@@ -772,7 +1225,7 @@
 			}
 			onNavigateStation?.('signal');
 		} catch (err) {
-			statusBar = err instanceof Error ? err.message : 'SIGNAL Magazine sync failed.';
+			setStatus(err instanceof Error ? err.message : 'SIGNAL Magazine sync failed.', 'error');
 		} finally {
 			syncingSignal = false;
 		}
@@ -790,11 +1243,16 @@
 				expectedDigest: digest
 			});
 			if (!res.ok) {
-				statusBar = res.data.message ?? res.data.error ?? 'Prepare delivery refused.';
+				setStatus(res.data.message ?? res.data.error ?? 'Prepare delivery refused.', 'error');
 				return;
 			}
 			deliveryByComp = { ...deliveryByComp, [compId]: res.data };
-			statusBar = `Delivery package ready: ${res.data.version.slice(0, 12)}`;
+			const libNote = res.data.brandedLibraryUpload?.started
+				? ' · Branded library upload started.'
+				: res.data.brandedLibraryUpload?.reason
+					? ` · ${res.data.brandedLibraryUpload.reason}`
+					: '';
+			setStatus(`Delivery package ready: ${res.data.version.slice(0, 12)}${libNote}`, 'ok');
 		} finally {
 			busy = false;
 		}
@@ -812,7 +1270,7 @@
 					updatedAt: res.data.updatedAt,
 					entries: res.data.entries
 				};
-				statusBar = 'Correction saved.';
+				setStatus('Correction saved.', 'ok');
 				const planRes = await showCompilerApi.fetchPlan();
 				if (planRes.ok) planStatus = planRes.data;
 			} else if (res.status === 409) {
@@ -823,6 +1281,7 @@
 					entries: res.data.entries
 				};
 				drawerConflict = res.data.entries[itemId] ?? null;
+				setStatus('Correction conflict — review latest saved values in drawer.', 'warn');
 			}
 		} finally {
 			drawerSaving = false;
@@ -830,25 +1289,30 @@
 	}
 
 	function handleVideoEnded() {
+		isPlaying = false;
 		if (auditionItem || playerSource !== 'playlist') return;
 		if (playerIndex + 1 < activeItems.length) {
+			pendingAutoplay = true;
 			playerIndex += 1;
 		}
 	}
 
 	async function handleInitWorkspace() {
 		initializing = true;
-		statusBar = '';
+		setStatus('');
 		try {
 			const res = await showCompilerApi.initWorkspace();
 			if (!res.ok) {
-				statusBar = res.data.error ?? 'Could not initialize show workspace.';
+				setStatus(res.data.error ?? 'Could not initialize show workspace.', 'error');
 				return;
 			}
 			resolvedOut = res.data.out;
-			statusBar = res.data.alreadyExists
-				? 'Found existing show workspace — reloading.'
-				: 'Initialized empty show workspace.';
+			setStatus(
+				res.data.alreadyExists
+					? 'Found existing show workspace — reloading.'
+					: 'Initialized empty show workspace.',
+				'ok'
+			);
 			await loadAll();
 		} finally {
 			initializing = false;
@@ -857,14 +1321,17 @@
 
 	async function handleSyncLocalMedia() {
 		syncingLocal = true;
-		statusBar = '';
+		setStatus('');
 		try {
 			const res = await showCompilerApi.syncLocalMedia();
 			if (!res.ok) {
-				statusBar = res.data.error ?? 'Could not sync local media into Show Compiler.';
+				setStatus(res.data.error ?? 'Could not sync local media into Show Compiler.', 'error');
 				return;
 			}
-			statusBar = `Synced ${res.data.synced} local video(s) into Show Compiler (${res.data.total} total in catalog).`;
+			setStatus(
+				`Synced ${res.data.synced} local video(s) into Show Compiler (${res.data.total} total in catalog).`,
+				'ok'
+			);
 			await loadAll();
 		} finally {
 			syncingLocal = false;
@@ -891,8 +1358,9 @@
 			if (serverRev <= revision) return;
 			if (dirtyIds.size === 0) {
 				revision = serverRev;
-				comps = stateRes.data.comps;
-				savedComps = new Map(stateRes.data.comps.map((c) => [c.id, cloneComp(c)]));
+				const hydrated = stateRes.data.comps.map((c) => hydrateCompilationRecord(c));
+				comps = hydrated;
+				savedComps = new Map(hydrated.map((c) => [c.id, cloneComp(c)]));
 				externalRevisionNotice = null;
 				const [planRes, corrRes] = await Promise.all([
 					showCompilerApi.fetchPlan(),
@@ -900,7 +1368,7 @@
 				]);
 				if (planRes.ok) planStatus = planRes.data;
 				if (corrRes.ok) corrections = corrRes.data;
-				statusBar = `Synced external update (r${serverRev}).`;
+				setStatus(`Synced external update (r${serverRev}).`, 'info');
 			} else {
 				externalRevisionNotice = serverRev;
 			}
@@ -922,7 +1390,7 @@
 		planDigest: activeSummary?.plan?.digest ?? null,
 		blockerCount: planStatus?.programming?.issues?.length ?? 0,
 		dirty: dirtyIds.size > 0,
-		isPlaying: false
+		isPlaying
 	});
 
 	function handleCopilotAction(action: { type: string; payload?: Record<string, unknown> }) {
@@ -963,14 +1431,64 @@
 		}
 	}
 
+	function handleGlobalKeydown(e: KeyboardEvent) {
+		if (subView !== 'order' || modal !== null || drawerItemId !== null) return;
+		const target = e.target as HTMLElement | null;
+		const tag = target?.tagName ?? '';
+		if (
+			tag === 'INPUT' ||
+			tag === 'TEXTAREA' ||
+			tag === 'SELECT' ||
+			target?.isContentEditable
+		) {
+			if (e.key === 'Escape' && pickerTarget) {
+				pickerTarget = null;
+			}
+			return;
+		}
+		if (e.key === 'Escape' && pickerTarget) {
+			pickerTarget = null;
+			return;
+		}
+		if (e.key === ' ' && videoEl && activePlayerUrl) {
+			e.preventDefault();
+			if (videoEl.paused) triggerVideoPlay();
+			else videoEl.pause();
+		} else if (e.key === 'ArrowLeft') {
+			e.preventDefault();
+			if (e.shiftKey && videoEl) {
+				videoEl.currentTime = Math.max(0, videoEl.currentTime - 10);
+			} else {
+				stepPlayback(-1);
+			}
+		} else if (e.key === 'ArrowRight') {
+			e.preventDefault();
+			if (e.shiftKey && videoEl) {
+				videoEl.currentTime = Math.min(videoEl.duration || Infinity, videoEl.currentTime + 10);
+			} else {
+				stepPlayback(1);
+			}
+		}
+	}
+
 	onMount(() => {
 		workingCrates = loadWorkingCrates();
 		void loadAll();
 		const onFocus = () => void syncExternalRevision();
+		const onBeforeUnload = (event: BeforeUnloadEvent) => {
+			if (dirtyIds.size > 0) {
+				event.preventDefault();
+				event.returnValue = '';
+			}
+		};
 		window.addEventListener('focus', onFocus);
+		window.addEventListener('keydown', handleGlobalKeydown);
+		window.addEventListener('beforeunload', onBeforeUnload);
 		externalSyncTimer = setInterval(() => void syncExternalRevision(), 10_000);
 		return () => {
 			window.removeEventListener('focus', onFocus);
+			window.removeEventListener('keydown', handleGlobalKeydown);
+			window.removeEventListener('beforeunload', onBeforeUnload);
 		};
 	});
 
@@ -1012,7 +1530,12 @@
 						{/each}
 					</select>
 				{/if}
-				<button type="button" class="btn-ghost toolbar-btn" onclick={() => (modal = { kind: 'create' })}>
+				<button
+					type="button"
+					class="btn-ghost toolbar-btn"
+					disabled={reviewOnly}
+					onclick={() => (modal = { kind: 'create' })}
+				>
 					New compilation
 				</button>
 				<button type="button" class="btn-ghost toolbar-btn" onclick={() => void openAuditModal()}>
@@ -1048,7 +1571,9 @@
 				>
 					Director
 				</button>
-				{#if pendingConflicts.length > 0}
+				{#if reviewOnly}
+					<span class="chip warn">Read-only review</span>
+				{:else if pendingConflicts.length > 0}
 					<button
 						type="button"
 						class="btn-warn"
@@ -1066,7 +1591,15 @@
 	</StationSubnav>
 
 	{#if statusBar}
-		<div class="status-banner" role="status">{statusBar}</div>
+		<div
+			class="status-banner"
+			class:ok={statusTone === 'ok'}
+			class:warn={statusTone === 'warn'}
+			class:error={statusTone === 'error'}
+			role="status"
+		>
+			{statusBar}
+		</div>
 	{/if}
 	{#if externalRevisionNotice !== null}
 		<div class="external-sync-banner" role="status">
@@ -1136,153 +1669,277 @@
 		<div class="compiler-grid" class:with-copilot={copilotOpen}>
 			<!-- Left column: Preview player + Active compilation running order -->
 			<section class="order-pane">
-				<div class="player-card">
-					<div class="player-bar">
-						<div class="source-tabs" role="tablist" aria-label="Preview source">
-							<button
-								type="button"
-								role="tab"
-								aria-selected={playerSource === 'playlist' && !auditionItem}
-								class:active={playerSource === 'playlist' && !auditionItem}
-								onclick={() => {
-									auditionItem = null;
-									playerSource = 'playlist';
-								}}
-							>
-								Current order
-							</button>
-							{#if activeSummary?.reviewRender}
-								<button
-									type="button"
-									role="tab"
-									aria-selected={playerSource === 'review' && !auditionItem}
-									class:active={playerSource === 'review' && !auditionItem}
-									onclick={() => {
-										auditionItem = null;
-										playerSource = 'review';
-									}}
-								>
-									Review render
-								</button>
-							{/if}
-							{#if activeSummary?.rendered}
-								<button
-									type="button"
-									role="tab"
-									aria-selected={playerSource === 'rendered' && !auditionItem}
-									class:active={playerSource === 'rendered' && !auditionItem}
-									onclick={() => {
-										auditionItem = null;
-										playerSource = 'rendered';
-									}}
-								>
-									Last render
-								</button>
-							{/if}
+				{#if comps.length === 0 && !auditionItem}
+					<div class="guided-empty-card">
+						<div class="guided-head">
+							<h3>Start your first show compilation</h3>
+							<p class="hint">
+								You have <strong>{catalogItems.length}</strong> local media item(s) ready in the catalog on the right.
+								Create a compilation to build a running order, or click Play on any catalog item to audition it now.
+							</p>
 						</div>
-						<div class="transport">
-							{#if auditionItem}
-								<button type="button" class="btn-warn" onclick={() => (auditionItem = null)}>
-									Back to compilation
-								</button>
-							{/if}
+						<div class="empty-actions">
 							<button
 								type="button"
-								class="btn-ghost"
-								disabled={playerSource !== 'playlist' || playerIndex <= 0}
-								onclick={() => (playerIndex = Math.max(0, playerIndex - 1))}
+								class="btn-primary"
+								disabled={reviewOnly}
+								onclick={() => (modal = { kind: 'create' })}
 							>
-								Prev
+								+ New compilation
 							</button>
 							<button
 								type="button"
 								class="btn-ghost"
-								onclick={() => {
-									if (!videoEl) return;
-									if (videoEl.paused) void videoEl.play();
-									else videoEl.pause();
-								}}
+								disabled={syncingLocal}
+								onclick={() => void handleSyncLocalMedia()}
 							>
-								Play / Pause
-							</button>
-							<button
-								type="button"
-								class="btn-ghost"
-								disabled={playerSource !== 'playlist' || playerIndex + 1 >= activeItems.length}
-								onclick={() => (playerIndex = Math.min(activeItems.length - 1, playerIndex + 1))}
-							>
-								Next
-							</button>
-							<button type="button" class="btn-ghost" onclick={() => (playerMuted = !playerMuted)}>
-								{playerMuted ? 'Sound on' : 'Mute'}
+								{syncingLocal ? 'Syncing…' : 'Sync local intake'}
 							</button>
 						</div>
 					</div>
-					{#if activePlayerUrl}
-						<video
-							bind:this={videoEl}
-							src={activePlayerUrl}
-							muted={playerMuted}
-							controls
-							playsinline
-							preload="metadata"
-							onended={handleVideoEnded}
-							onerror={() =>
-								(videoError =
-									'Source media file is offline on disk. Connect the source archive drive or download from Showrunner.')}
-						></video>
-						{#if videoError}
-							<p class="video-offline-note" role="status">{videoError}</p>
+				{:else}
+					<div class="player-card" class:expanded={previewExpanded}>
+						<div class="player-bar">
+							<div class="source-tabs" role="tablist" aria-label="Preview source">
+								<button
+									type="button"
+									role="tab"
+									aria-selected={playerSource === 'playlist' && !auditionItem}
+									class:active={playerSource === 'playlist' && !auditionItem}
+									onclick={() => {
+										auditionItem = null;
+										playerSource = 'playlist';
+									}}
+								>
+									Current order
+								</button>
+								{#if activeSummary?.reviewRender}
+									<button
+										type="button"
+										role="tab"
+										aria-selected={playerSource === 'review' && !auditionItem}
+										class:active={playerSource === 'review' && !auditionItem}
+										onclick={() => {
+											auditionItem = null;
+											playerSource = 'review';
+										}}
+									>
+										Review render
+									</button>
+								{/if}
+								{#if activeSummary?.rendered}
+									<button
+										type="button"
+										role="tab"
+										aria-selected={playerSource === 'rendered' && !auditionItem}
+										class:active={playerSource === 'rendered' && !auditionItem}
+										onclick={() => {
+											auditionItem = null;
+											playerSource = 'rendered';
+										}}
+									>
+										Last render
+									</button>
+								{/if}
+							</div>
+							<div class="transport">
+								{#if auditionItem}
+									<button type="button" class="btn-warn" onclick={returnFromAudition}>
+										Back to compilation
+									</button>
+								{/if}
+								<button
+									type="button"
+									class="btn-ghost"
+									disabled={Boolean(auditionItem) || activeChapterIndex <= 0}
+									onclick={() => stepPlayback(-1)}
+									title="Previous cue (Left arrow)"
+								>
+									Prev
+								</button>
+								<button
+									type="button"
+									class="btn-ghost"
+									disabled={!activePlayerUrl}
+									onclick={() => {
+										if (!videoEl) return;
+										if (videoEl.paused) triggerVideoPlay();
+										else videoEl.pause();
+									}}
+									title="Play or pause (Space)"
+								>
+									{isPlaying ? 'Pause' : 'Play'}
+								</button>
+								<button
+									type="button"
+									class="btn-ghost"
+									disabled={Boolean(auditionItem) || activeChapterIndex < 0 || activeChapterIndex + 1 >= activeItems.length}
+									onclick={() => stepPlayback(1)}
+									title="Next cue (Right arrow)"
+								>
+									Next
+								</button>
+								<button
+									type="button"
+									class="btn-ghost"
+									onclick={() => {
+										playerMuted = !playerMuted;
+										if (videoEl) videoEl.muted = playerMuted;
+									}}
+								>
+									{playerMuted ? 'Sound on' : 'Mute'}
+								</button>
+								{#if activeComp}
+									<button
+										type="button"
+										class="btn-mini"
+										onclick={openPopoutPlayer}
+										title="Open full-window QC player"
+									>
+										Pop out
+									</button>
+								{/if}
+								<button
+									type="button"
+									class="btn-mini"
+									onclick={() => (previewExpanded = !previewExpanded)}
+									title={previewExpanded ? 'Standard player size' : 'Expand theater view'}
+								>
+									{previewExpanded ? 'Compact' : 'Theater'}
+								</button>
+								<button
+									type="button"
+									class="btn-mini"
+									onclick={() => (previewCollapsed = !previewCollapsed)}
+									title={previewCollapsed ? 'Show preview player' : 'Collapse preview player'}
+								>
+									{previewCollapsed ? 'Show' : 'Hide'}
+								</button>
+							</div>
+						</div>
+						{#if !previewCollapsed}
+							{#if activePlayerUrl}
+								<video
+									bind:this={videoEl}
+									src={activePlayerUrl}
+									muted={playerMuted}
+									controls
+									playsinline
+									preload="metadata"
+									onloadedmetadata={handleVideoLoadedMetadata}
+									onplay={() => (isPlaying = true)}
+									onpause={() => (isPlaying = false)}
+									ontimeupdate={() => {
+										if (videoEl) playerCurrentTime = videoEl.currentTime;
+									}}
+									onvolumechange={() => {
+										if (videoEl) playerMuted = videoEl.muted;
+									}}
+									onended={handleVideoEnded}
+									onerror={() =>
+										(videoError =
+											'Source media file is offline on disk. Connect the source archive drive or download from Showrunner.')}
+								></video>
+								{#if videoError}
+									<p class="video-offline-note" role="status">{videoError}</p>
+								{/if}
+							{:else}
+								<div class="video-empty">
+									Drag videos from the catalog on the right or click <strong>+ Add cue</strong> to preview playback.
+								</div>
+							{/if}
 						{/if}
-					{:else}
-						<div class="video-empty">Add cues to preview playback.</div>
-					{/if}
-					<div class="player-caption">
-						<span>{activeCueLabel}</span>
-						{#if activeSummary?.broadcastMaster}
-							<span>
-								Master: {activeSummary.broadcastMaster.integratedLufs.toFixed(1)} LUFS ·
-								{activeSummary.broadcastMaster.truePeakDbtp.toFixed(1)} dBTP
-							</span>
-						{/if}
+						<div class="player-caption">
+							<span class="caption-label">{activeCueLabel}</span>
+							<div class="caption-right">
+								<span class="prog-clock" title="Cumulative programme time">
+									{formatDuration(programmeElapsedSeconds)} / {formatDuration(programmeTotalSeconds)}
+								</span>
+								{#if activeSummary?.broadcastMaster}
+									<span>
+										Master: {activeSummary.broadcastMaster.integratedLufs.toFixed(1)} LUFS ·
+										{activeSummary.broadcastMaster.truePeakDbtp.toFixed(1)} dBTP
+									</span>
+								{/if}
+							</div>
+						</div>
 					</div>
-				</div>
+				{/if}
 
 				{#if activeComp}
 					<div class="comp-card">
 						<header class="comp-head">
-							<input
-								class="comp-title-input"
-								type="text"
-								maxlength="200"
-								value={activeComp.title || activeComp.name}
-								onchange={(e) => {
-									const nextTitle = e.currentTarget.value.trim();
-									mutateActiveComp((draft) => ({ ...draft, title: nextTitle, name: nextTitle || draft.name }));
-								}}
-								aria-label="Compilation title"
-							/>
+							<div class="comp-title-row">
+								<input
+									class="comp-title-input"
+									type="text"
+									maxlength="200"
+									disabled={reviewOnly}
+									value={activeComp.title || activeComp.name}
+									oninput={(e) => {
+										const nextTitle = e.currentTarget.value;
+										mutateActiveComp((draft) => ({
+											...draft,
+											title: nextTitle,
+											name: draft.name || nextTitle.trim()
+										}));
+									}}
+									aria-label="Compilation title"
+								/>
+								<div class="duration-meter" title={`Programme runtime ${formatDuration(programmeTotalSeconds)} toward 60:00 broadcast target`}>
+									<span class="meter-label">{formatDuration(programmeTotalSeconds)} / 60:00</span>
+									<div class="meter-track">
+										<div
+											class="meter-fill"
+											class:target={durationMeterState === 'target'}
+											class:over={durationMeterState === 'over'}
+											style={`width: ${durationMeterPct}%`}
+										></div>
+									</div>
+								</div>
+							</div>
 							<div class="comp-meta">
-								<span>{activeComp.id}</span>
+								<span class="mono-id">{activeComp.id}</span>
 								<span>{activeItems.filter((i) => i.kind === 'clip').length} videos</span>
 								<span>{activeItems.filter((i) => i.kind === 'bumper').length} bumpers</span>
-								<strong>Runtime {formatDuration(activeSummary?.runtimeSeconds)}</strong>
-								{#if dirtyIds.has(activeComp.id)}
+								{#if activeSummary?.renderJob?.status === 'running'}
+									<span class="chip info">Rendering…</span>
+								{:else if dirtyIds.has(activeComp.id)}
 									<span class="chip warn">Unsaved</span>
 								{:else if activeSummary?.matchesRender}
 									<span class="chip ok">Matches render</span>
 								{:else}
 									<span class="chip">Awaiting render</span>
 								{/if}
+								{#if activeSummary?.plan?.digest}
+									<span class="mono-id" title="Compiled plan digest">
+										#{activeSummary.plan.digest.slice(0, 8)}
+									</span>
+								{/if}
 							</div>
 							<div class="comp-actions">
 								<button
 									type="button"
 									class="btn-ghost"
+									disabled={reviewOnly || rotatingBumpers || activeItems.length === 0}
 									onclick={() => void refreshPreviewPlan(activeComp, true)}
 								>
-									Rotate bumpers
+									{rotatingBumpers ? 'Rotating…' : 'Rotate bumpers'}
 								</button>
+								{#if activeSummary?.reviewRender}
+									<button
+										type="button"
+										class="btn-ghost"
+										onclick={() => {
+											auditionItem = null;
+											playerSource = 'review';
+											previewCollapsed = false;
+											pendingAutoplay = true;
+										}}
+									>
+										Play review render
+									</button>
+								{/if}
 								<button
 									type="button"
 									class="btn-ghost"
@@ -1311,220 +1968,409 @@
 							</div>
 						</header>
 
-						{#if deliveryByComp[activeComp.id]}
-							{@const pkg = deliveryByComp[activeComp.id]}
+						{#if activeSummary?.refusal}
+							<div class="diag-banner error" role="alert">
+								<strong>Plan blocked ({activeSummary.refusal.code}):</strong>
+								<span>{activeSummary.refusal.message}</span>
+							</div>
+						{/if}
+						{#if (activeSummary?.technicalIssues?.length ?? 0) > 0}
+							<div class="diag-banner warn" role="status">
+								<strong>{activeSummary!.technicalIssues.length} technical issue(s):</strong>
+								<span>{activeSummary!.technicalIssues.map((t) => t.message).join(' · ')}</span>
+							</div>
+						{/if}
+
+						{#if activeDeliveryPackage}
+							{@const pkg = activeDeliveryPackage}
 							<div class="delivery-box">
 								<strong>Delivery package ready ({pkg.version.slice(0, 12)})</strong>
-								<input type="text" readonly value={pkg.masterPath} aria-label="Broadcast master path" />
+								<input
+									type="text"
+									readonly
+									value={pkg.masterPath}
+									onclick={(e) => e.currentTarget.select()}
+									aria-label="Broadcast master path"
+								/>
 								<div class="delivery-links">
-									<a href={pkg.playlistUrl}>Download playlist CSV</a>
-									<a href={pkg.cuesUrl}>Download cue sheet JSON</a>
-									<span class="hint">Ready for Showrunner upload · this action does not publish.</span>
+									<a href={pkg.playlistUrl} download>Download playlist CSV</a>
+									<a href={pkg.cuesUrl} download>Download cue sheet JSON</a>
+									{#if pkg.brandedLibraryUpload}
+										<span class="chip ok">
+											Branded library: {pkg.brandedLibraryUpload.started ? 'Uploading' : (pkg.brandedLibraryUpload.reason ?? 'Checked')}
+										</span>
+									{:else}
+										<span class="hint">Ready for Showrunner upload · this action does not publish.</span>
+									{/if}
 								</div>
 							</div>
 						{/if}
 
 						<ol class="cue-list">
 							{#each activeItems as cue, index (`${cue.id}-${index}`)}
-								{@const item = catalogById.get(cue.id)}
+								{@const rawItem = catalogById.get(cue.id)}
+								{@const item = rawItem ? effectiveCatalogById.get(rawItem.id) ?? rawItem : undefined}
 								{@const corr = corrections.entries[cue.id]}
-								{@const seg = activeSummary?.plan?.segments.find(
-									(s, sIdx) => s.id === cue.id && sIdx >= index
-								)}
+								{@const seg = activeMediaSegments[index]}
+								{@const gaps = rawItem ? missingMetadataFields(rawItem, corr) : []}
+								{@const safety = (item?.safetyStatus ?? item?.safety ?? 'unknown').toLowerCase()}
+								{@const cueKey = `${cue.id}-${index}`}
+								{@const isExpanded = expandedCueKey === cueKey}
 								<li
-									class="cue-row"
-									class:active={playerSource === 'playlist' && !auditionItem && playerIndex === index}
-									draggable="true"
-									ondragstart={() => (dragIndex = index)}
-									ondragover={(e) => e.preventDefault()}
+									class="cue-row-wrap"
+									class:active={!auditionItem && activeChapterIndex === index}
+									class:drag-over={dragOverIndex === index}
+									draggable={!reviewOnly}
+									ondragstart={() => (dragPayload = { kind: 'cue', cueIndex: index })}
+									ondragover={(e) => {
+										e.preventDefault();
+										dragOverIndex = index;
+									}}
+									ondragleave={() => {
+										if (dragOverIndex === index) dragOverIndex = null;
+									}}
 									ondrop={(e) => {
 										e.preventDefault();
-										if (dragIndex !== null) {
-											swapCues(dragIndex, index);
-											dragIndex = null;
-										}
+										void handleDropOnTimeline(index);
 									}}
-									ondragend={() => (dragIndex = null)}
+									ondragend={() => {
+										dragPayload = null;
+										dragOverIndex = null;
+									}}
 								>
-									<span class="drag-handle" aria-hidden="true">⋮⋮</span>
-									<span class="cue-idx">{index + 1}</span>
-									<button
-										type="button"
-										class="cue-main"
-										onclick={() => {
-											auditionItem = null;
-											playerSource = 'playlist';
-											playerIndex = index;
-										}}
-									>
-										<span class="cue-name">{item?.title || item?.name || cue.id}</span>
-										<span class="cue-sub">
-											{cue.role ?? cue.kind} ·
-											{corr?.creatorName || item?.creatorName || item?.artist || 'Unknown creator'}
-											{#if corr?.review?.state === 'sent_back'} · sent back{/if}
+									<div class="cue-row">
+										<span class="drag-handle" aria-hidden="true">⋮⋮</span>
+										<span class="cue-idx">{index + 1}</span>
+										<button
+											type="button"
+											class="cue-main"
+											onclick={() => selectCueForPlayback(index, true)}
+										>
+											<span class="cue-name">
+												{#if safety === 'clear' || safety === 'needs_review' || safety === 'blocked'}
+													<span
+														class="safety-dot"
+														class:clear={safety === 'clear'}
+														class:warn={safety === 'needs_review'}
+														class:danger={safety === 'blocked'}
+														title={`QC safety: ${safety}`}
+													></span>
+												{/if}
+												{item?.title || item?.name || cue.id}
+											</span>
+											<span class="cue-sub">
+												{humanCueRoleLabel(cue.role) || (cue.kind === 'bumper' ? 'Interlude bumper' : 'Music video')} ·
+												{item?.creatorName || item?.artist || 'Unknown creator'}
+												{#if item?.genre} · {item.genre}{/if}
+												{#if corr?.review?.state === 'sent_back'} · sent back{/if}
+											</span>
+										</button>
+										{#if gaps.length > 0}
+											<button
+												type="button"
+												class="gap-chip"
+												onclick={() => (drawerItemId = cue.id)}
+												title={`Missing: ${gaps.join(', ')} — click to edit`}
+											>
+												{gaps.length} gap{gaps.length === 1 ? '' : 's'}
+											</button>
+										{/if}
+										<span class="cue-clock">
+											{seg ? formatTimecode(seg.startFrame / (activeSummary?.plan?.fps ?? 30)) : '--:--'}
 										</span>
-									</button>
-									<span class="cue-clock">
-										{seg ? formatTimecode(seg.startFrame / (activeSummary?.plan?.fps ?? 30)) : '--:--'}
-									</span>
-									<span class="cue-dur">{formatDuration(item?.durationSeconds)}</span>
-									<div class="cue-buttons">
-										<button
-											type="button"
-											class="btn-mini"
-											onclick={() =>
-												(pickerTarget = {
-													compId: activeComp.id,
-													index,
-													cueKind:
-														cue.role === 'intro'
-															? 'opening'
-															: cue.role === 'end'
-																? 'signoff'
-																: cue.role === 'premiere'
-																	? 'premiere'
-																	: cue.kind
-												})}
-										>
-											Replace
-										</button>
-										<button
-											type="button"
-											class="btn-mini"
-											disabled={index === 0}
-											onclick={() => moveCue(index, -1)}
-											aria-label="Move cue up"
-										>
-											<StudioIcon name="arrow-up" size={14} />
-										</button>
-										<button
-											type="button"
-											class="btn-mini"
-											disabled={index + 1 >= activeItems.length}
-											onclick={() => moveCue(index, 1)}
-											aria-label="Move cue down"
-										>
-											<StudioIcon name="arrow-down" size={14} />
-										</button>
-										<button
-											type="button"
-											class="btn-mini"
-											onclick={() => (drawerItemId = cue.id)}
-											aria-label="Inspect metadata"
-										>
-											<StudioIcon name="info" size={14} />
-										</button>
-										<button
-											type="button"
-											class="btn-mini"
-											onclick={() => removeCue(index)}
-											aria-label="Remove cue"
-										>
-											<StudioIcon name="close" size={14} />
-										</button>
+										<span class="cue-dur">{formatDuration(item?.durationSeconds)}</span>
+										<div class="cue-buttons">
+											<button
+												type="button"
+												class="btn-mini"
+												onclick={() => toggleInlineMeta(cueKey, rawItem)}
+												aria-expanded={isExpanded}
+												title="Quick edit track metadata"
+											>
+												{isExpanded ? '▴' : '▾'}
+											</button>
+											<button
+												type="button"
+												class="btn-mini"
+												disabled={reviewOnly}
+												onclick={() => {
+													pickerQuery = '';
+													pickerTarget = {
+														compId: activeComp.id,
+														index,
+														cueKind:
+															cue.role === 'intro'
+																? 'opening'
+																: cue.role === 'end'
+																	? 'signoff'
+																	: cue.role === 'premiere'
+																		? 'premiere'
+																		: cue.kind
+													};
+												}}
+											>
+												Replace
+											</button>
+											<button
+												type="button"
+												class="btn-mini"
+												disabled={reviewOnly || index === 0}
+												onclick={() => moveCue(index, -1)}
+												aria-label="Move cue up"
+											>
+												<StudioIcon name="arrow-up" size={14} />
+											</button>
+											<button
+												type="button"
+												class="btn-mini"
+												disabled={reviewOnly || index + 1 >= activeItems.length}
+												onclick={() => moveCue(index, 1)}
+												aria-label="Move cue down"
+											>
+												<StudioIcon name="arrow-down" size={14} />
+											</button>
+											<button
+												type="button"
+												class="btn-mini"
+												onclick={() => (drawerItemId = cue.id)}
+												aria-label="Inspect metadata"
+											>
+												<StudioIcon name="info" size={14} />
+											</button>
+											<button
+												type="button"
+												class="btn-mini"
+												disabled={reviewOnly}
+												onclick={() => removeCue(index)}
+												aria-label="Remove cue"
+											>
+												<StudioIcon name="close" size={14} />
+											</button>
+										</div>
 									</div>
+									{#if isExpanded && rawItem}
+										<div class="inline-meta-panel">
+											<label>
+												<span>Creator</span>
+												<input
+													type="text"
+													disabled={reviewOnly}
+													bind:value={inlineMetaDraft.creatorName}
+													placeholder="Creator / artist"
+												/>
+											</label>
+											<label>
+												<span>Genre</span>
+												<input
+													type="text"
+													disabled={reviewOnly}
+													bind:value={inlineMetaDraft.genre}
+													placeholder="Genre"
+												/>
+											</label>
+											<label>
+												<span>Creator DID</span>
+												<input
+													type="text"
+													disabled={reviewOnly}
+													bind:value={inlineMetaDraft.creatorDid}
+													placeholder="did:webvh:…"
+												/>
+											</label>
+											<label>
+												<span>Content DID</span>
+												<input
+													type="text"
+													disabled={reviewOnly}
+													bind:value={inlineMetaDraft.contentDid}
+													placeholder="did:ric:…"
+												/>
+											</label>
+											<div class="inline-meta-actions">
+												<button
+													type="button"
+													class="btn-primary"
+													disabled={reviewOnly || drawerSaving}
+													onclick={() => void saveInlineMeta(rawItem)}
+												>
+													{drawerSaving ? 'Saving…' : 'Save metadata'}
+												</button>
+												<button
+													type="button"
+													class="btn-ghost"
+													onclick={() => (drawerItemId = rawItem.id)}
+												>
+													Full inspector…
+												</button>
+											</div>
+										</div>
+									{/if}
 								</li>
 							{/each}
 						</ol>
 
-						<div class="add-row">
-							<button
-								type="button"
-								class="btn-ghost"
-								onclick={() =>
-									(pickerTarget = { compId: activeComp.id, index: null, cueKind: 'clip' })}
+						{#if !reviewOnly}
+							<div
+								class="drop-end-zone"
+								class:drag-over={dragOverIndex === 'end'}
+								role="region"
+								aria-label="Drop media here to append to running order"
+								ondragover={(e) => {
+									e.preventDefault();
+									dragOverIndex = 'end';
+								}}
+								ondragleave={() => {
+									if (dragOverIndex === 'end') dragOverIndex = null;
+								}}
+								ondrop={(e) => {
+									e.preventDefault();
+									void handleDropOnTimeline('end');
+								}}
 							>
-								+ Add cue
-							</button>
-							{#if pickerTarget && pickerTarget.compId === activeComp.id}
-								<div class="inline-picker">
-									<div class="picker-head">
-										<select
-											aria-label="Cue kind"
-											value={pickerTarget.cueKind}
-											onchange={(e) => {
-												if (pickerTarget) {
-													pickerTarget = {
-														...pickerTarget,
-														cueKind: e.currentTarget.value as typeof pickerTarget.cueKind
-													};
-												}
-											}}
-										>
-											<option value="clip">Music video</option>
-											<option value="bumper">Interlude bumper</option>
-											<option value="opening">Opening</option>
-											<option value="premiere">Premiere ident</option>
-											<option value="signoff">Show sign-off</option>
-										</select>
-										<input
-											type="search"
-											bind:value={pickerQuery}
-											placeholder="Search local media for slot…"
-										/>
-										<button type="button" class="btn-mini" onclick={() => (pickerTarget = null)}>
-											Close
-										</button>
-									</div>
-									<ul class="picker-results">
-										{#each catalogItems
-											.filter((item) => {
-												const wantKind = pickerTarget?.cueKind === 'clip' ? 'clip' : 'bumper';
-												return item.kind === wantKind && matchesCatalogSearch(item, pickerQuery);
-											})
-											.slice(0, 25) as choice (choice.id)}
-											<li>
-												<button
-													type="button"
-													class="picker-choice"
-													onclick={() => {
-														const role: CueRole | undefined =
-															pickerTarget?.cueKind === 'opening'
-																? 'intro'
-																: pickerTarget?.cueKind === 'signoff'
-																	? 'end'
-																	: pickerTarget?.cueKind === 'premiere'
-																		? 'premiere'
-																		: undefined;
-														addCueToActive(choice, role, pickerTarget?.index);
-													}}
-												>
-													<span>{choice.title || choice.name}</span>
-													<span>{formatDuration(choice.durationSeconds)}</span>
-												</button>
-											</li>
-										{/each}
-									</ul>
+								<span>Drop media from catalog or crate here to append</span>
+								<button
+									type="button"
+									class="btn-ghost"
+									onclick={() => {
+										pickerQuery = '';
+										pickerTarget = { compId: activeComp.id, index: null, cueKind: 'clip' };
+									}}
+								>
+									+ Add cue
+								</button>
+							</div>
+						{/if}
+
+						{#if pickerTarget && pickerTarget.compId === activeComp.id}
+							<div class="inline-picker">
+								<div class="picker-head">
+									<select
+										aria-label="Cue kind"
+										value={pickerTarget.cueKind}
+										onchange={(e) => {
+											if (pickerTarget) {
+												pickerTarget = {
+													...pickerTarget,
+													cueKind: e.currentTarget.value as typeof pickerTarget.cueKind
+												};
+											}
+										}}
+									>
+										<option value="clip">Music video</option>
+										<option value="bumper">Interlude bumper</option>
+										<option value="opening">Opening</option>
+										<option value="premiere">Premiere ident</option>
+										<option value="signoff">Show sign-off</option>
+									</select>
+									<input
+										type="search"
+										bind:value={pickerQuery}
+										placeholder={`Search eligible ${pickerTarget.cueKind === 'clip' ? 'videos' : 'bumpers'}… (${eligiblePickerChoices.length})`}
+									/>
+									<button type="button" class="btn-mini" onclick={() => (pickerTarget = null)}>
+										Close
+									</button>
 								</div>
-							{/if}
-						</div>
+								<ul class="picker-results">
+									{#each eligiblePickerChoices as choice (choice.id)}
+										{@const eff = effectiveCatalogById.get(choice.id) ?? choice}
+										<li>
+											<button
+												type="button"
+												class="picker-choice"
+												onclick={() => {
+													const role: CueRole | undefined =
+														pickerTarget?.cueKind === 'opening'
+															? 'intro'
+															: pickerTarget?.cueKind === 'signoff'
+																? 'end'
+																: pickerTarget?.cueKind === 'premiere'
+																	? 'premiere'
+																	: undefined;
+													addCueToActive(choice, role, pickerTarget?.index, 'replace');
+												}}
+											>
+												<span class="picker-choice-main">
+													<strong>{eff.title || eff.name}</strong>
+													{#if eff.creatorName || eff.artist}
+														<small>{eff.creatorName || eff.artist}</small>
+													{/if}
+												</span>
+												<span class="mono-dur">{formatDuration(eff.durationSeconds)}</span>
+											</button>
+										</li>
+									{:else}
+										<li class="hint">No eligible media matches your search.</li>
+									{/each}
+								</ul>
+							</div>
+						{/if}
 					</div>
 				{/if}
 			</section>
 
-			<!-- Right column: Working Crate + 4-mode Library -->
+			<!-- Right column: Collapsible Working Crate + Sticky-filter 4-mode Library -->
 			<aside class="catalog-pane" aria-label="Media library and working crate">
 				{#if activeCrateIds.length > 0}
 					<section class="crate-card">
-						<h4>Working Crate ({activeCrateIds.length})</h4>
-						<ul class="catalog-list">
-							{#each activeCrateIds as itemId (itemId)}
-								{@const item = catalogById.get(itemId)}
-								{#if item}
-									<li class="catalog-row">
-										<div class="cat-info">
-											<strong>{item.title || item.name}</strong>
-											<span>{item.kind} · {formatDuration(item.durationSeconds)}</span>
-										</div>
-										<div class="cat-actions">
-											<button type="button" class="btn-mini" onclick={() => (auditionItem = item)}>▶</button>
-											<button type="button" class="btn-mini" onclick={() => toggleCrate(item.id)}>★</button>
-											<button type="button" class="btn-mini" onclick={() => addCueToActive(item)}>+</button>
-										</div>
-									</li>
-								{/if}
-							{/each}
-						</ul>
+						<header class="crate-head">
+							<button
+								type="button"
+								class="crate-toggle"
+								aria-expanded={crateExpanded}
+								onclick={() => (crateExpanded = !crateExpanded)}
+							>
+								<span>{crateExpanded ? '▾' : '▸'} Working Crate ({activeCrateIds.length})</span>
+							</button>
+							<button type="button" class="btn-mini" onclick={clearActiveCrate} title="Clear crate">
+								Clear
+							</button>
+						</header>
+						{#if crateExpanded}
+							<ul class="crate-list">
+								{#each activeCrateIds as itemId (itemId)}
+									{@const raw = catalogById.get(itemId)}
+									{@const item = raw ? effectiveCatalogById.get(raw.id) ?? raw : undefined}
+									{#if raw && item}
+										<li
+											class="catalog-row"
+											draggable={!reviewOnly}
+											ondragstart={() => (dragPayload = { kind: 'catalog', itemId: raw.id })}
+											ondragend={() => {
+												dragPayload = null;
+												dragOverIndex = null;
+											}}
+										>
+											<div class="cat-info">
+												<strong>{item.title || item.name}</strong>
+												<span>
+													{item.kind === 'bumper' ? 'Bumper' : 'Video'} ·
+													<span class="mono-dur">{formatDuration(item.durationSeconds)}</span>
+													{#if item.creatorName || item.artist} · {item.creatorName || item.artist}{/if}
+												</span>
+											</div>
+											<div class="cat-actions">
+												<button type="button" class="btn-mini" onclick={() => startAudition(raw)} aria-label="Audition">
+													<StudioIcon name="play" size={14} />
+												</button>
+												<button type="button" class="btn-mini" onclick={() => toggleCrate(raw.id)} aria-label="Remove from crate">
+													<StudioIcon name="star-filled" size={14} />
+												</button>
+												<button
+													type="button"
+													class="btn-mini"
+													disabled={reviewOnly || !activeComp}
+													onclick={() => addCueToActive(raw)}
+													aria-label="Add to order"
+												>
+													<StudioIcon name="plus" size={14} />
+												</button>
+											</div>
+										</li>
+									{/if}
+								{/each}
+							</ul>
+						{/if}
 					</section>
 				{/if}
 
@@ -1575,6 +2421,19 @@
 									<option value="">All genres</option>
 									{#each availableGenres as genre (genre)}
 										<option value={genre}>{genre}</option>
+									{/each}
+								</select>
+								<select
+									aria-label="Filter by tag"
+									value={tagFilter}
+									onchange={(e) => {
+										tagFilter = e.currentTarget.value;
+										localPage = 0;
+									}}
+								>
+									<option value="">All tags</option>
+									{#each availableTags as tag (tag)}
+										<option value={tag}>{tag}</option>
 									{/each}
 								</select>
 							{:else}
@@ -1659,9 +2518,9 @@
 
 					{#if librarySource === 'local'}
 						<div class="list-meta">
-							Showing {pagedLocalCatalog.length} of {filteredLocalCatalog.length}
+							<span>Showing {pagedLocalCatalog.length} of {filteredLocalCatalog.length}</span>
 							{#if filteredLocalCatalog.length > LOCAL_PAGE_SIZE}
-								<span>
+								<span class="pager-btns">
 									<button
 										type="button"
 										class="btn-mini"
@@ -1682,35 +2541,83 @@
 							{/if}
 						</div>
 						<ul class="catalog-list">
-							{#each pagedLocalCatalog as item (item.id)}
-								{@const inActive = activeItems.some((c) => c.id === item.id)}
-								<li class="catalog-row">
+							{#each pagedLocalCatalog as rawItem (rawItem.id)}
+								{@const item = effectiveCatalogById.get(rawItem.id) ?? rawItem}
+								{@const corr = corrections.entries[rawItem.id]}
+								{@const inActive = activeItems.some((c) => c.id === rawItem.id)}
+								{@const otherComps = otherCompUsageByItemId.get(rawItem.id) ?? []}
+								{@const gaps = missingMetadataFields(rawItem, corr)}
+								{@const safety = (item.safetyStatus ?? item.safety ?? 'unknown').toLowerCase()}
+								<li
+									class="catalog-row"
+									class:in-order={inActive}
+									draggable={!reviewOnly}
+									ondragstart={() => (dragPayload = { kind: 'catalog', itemId: rawItem.id })}
+									ondragend={() => {
+										dragPayload = null;
+										dragOverIndex = null;
+									}}
+								>
 									<div class="cat-info">
-										<strong>{item.title || item.name}</strong>
-										<span>
-											{item.kind} · {formatDuration(item.durationSeconds)}
-											{#if item.creatorName || item.artist} · {item.creatorName || item.artist}{/if}
-											{#if item.genre} · {item.genre}{/if}
-											{#if item.safetyStatus && item.safetyStatus !== 'unknown'} · QC:{item.safetyStatus}{/if}
-											{#if inActive} · in this order{/if}
-										</span>
+										<div class="cat-title-line">
+											{#if safety === 'clear' || safety === 'needs_review' || safety === 'blocked'}
+												<span
+													class="safety-dot"
+													class:clear={safety === 'clear'}
+													class:warn={safety === 'needs_review'}
+													class:danger={safety === 'blocked'}
+													title={`QC safety: ${safety}`}
+												></span>
+											{/if}
+											<strong title={item.title || item.name}>{item.title || item.name}</strong>
+											<span class="mono-dur">{formatDuration(item.durationSeconds)}</span>
+										</div>
+										<div class="cat-sub-line">
+											<span>
+												{item.kind === 'bumper' ? 'Bumper' : 'Video'}
+												{#if item.creatorName || item.artist} · {item.creatorName || item.artist}{/if}
+												{#if item.genre} · {item.genre}{/if}
+											</span>
+											{#if inActive}
+												<span class="mini-badge ok">In order</span>
+											{/if}
+											{#if otherComps.length > 0}
+												<span
+													class="mini-badge warn"
+													title={`Also used in: ${otherComps.join(', ')}`}
+												>
+													In {otherComps.length} other
+												</span>
+											{/if}
+											{#if gaps.length > 0}
+												<span class="mini-badge muted" title={`Missing: ${gaps.join(', ')}`}>
+													{gaps.length} gap
+												</span>
+											{/if}
+										</div>
 									</div>
 									<div class="cat-actions">
-										<button type="button" class="btn-mini" onclick={() => (auditionItem = item)} aria-label="Audition">
+										<button type="button" class="btn-mini" onclick={() => startAudition(rawItem)} aria-label="Audition">
 											<StudioIcon name="play" size={14} />
 										</button>
 										<button
 											type="button"
 											class="btn-mini"
-											onclick={() => toggleCrate(item.id)}
+											onclick={() => toggleCrate(rawItem.id)}
 											aria-label="Toggle working crate"
 										>
-											<StudioIcon name={activeCrateIds.includes(item.id) ? 'star-filled' : 'star'} size={14} />
+											<StudioIcon name={activeCrateIds.includes(rawItem.id) ? 'star-filled' : 'star'} size={14} />
 										</button>
-										<button type="button" class="btn-mini" onclick={() => (drawerItemId = item.id)} aria-label="Metadata">
+										<button type="button" class="btn-mini" onclick={() => (drawerItemId = rawItem.id)} aria-label="Metadata">
 											<StudioIcon name="info" size={14} />
 										</button>
-										<button type="button" class="btn-mini" onclick={() => addCueToActive(item)} aria-label="Add to order">
+										<button
+											type="button"
+											class="btn-mini"
+											disabled={reviewOnly || !activeComp}
+											onclick={() => addCueToActive(rawItem)}
+											aria-label="Add to order"
+										>
 											<StudioIcon name="plus" size={14} />
 										</button>
 									</div>
@@ -1726,27 +2633,53 @@
 							<ul class="catalog-list">
 								{#each cloudItems as entry (entry.key)}
 									{@const dl = downloadJobs[entry.key]}
-									<li class="catalog-row">
+									{@const dlProgress = formatDownloadProgress(dl)}
+									{@const isCached = Boolean(entry.cachedLocally || dl?.phase === 'complete')}
+									<li
+										class="catalog-row"
+										draggable={!reviewOnly}
+										ondragstart={() => (dragPayload = { kind: 'cloud', cloudKey: entry.key })}
+										ondragend={() => {
+											dragPayload = null;
+											dragOverIndex = null;
+										}}
+									>
 										<div class="cat-info">
-											<strong>{entry.title || entry.name}</strong>
-											<span>
-												{entry.kind} · {formatDuration(entry.durationSeconds)} · {entry.creatorName || 'Showrunner'}
-												{#if entry.cachedLocally} · cached{/if}
-												{#if dl} · {dl.phase}{/if}
-											</span>
+											<div class="cat-title-line">
+												<strong title={entry.title || entry.name}>{entry.title || entry.name}</strong>
+												<span class="mono-dur">{formatDuration(entry.durationSeconds)}</span>
+											</div>
+											<div class="cat-sub-line">
+												<span>{entry.kind} · {entry.creatorName || 'Showrunner'}</span>
+												{#if dlProgress}
+													<span class="mini-badge ok">{dlProgress}</span>
+												{:else if isCached}
+													<span class="mini-badge ok">cached</span>
+												{/if}
+											</div>
 										</div>
 										<div class="cat-actions">
 											<button
 												type="button"
 												class="btn-mini"
 												onclick={() => void downloadAndOptionalAction(entry, 'audition')}
-												aria-label="Download and audition"
+												aria-label={isCached ? 'Audition cached media' : 'Download and audition'}
 											>
-												<StudioIcon name={entry.cachedLocally ? 'play' : 'download'} size={14} />
+												<StudioIcon name={isCached ? 'play' : 'download'} size={14} />
 											</button>
 											<button
 												type="button"
 												class="btn-mini"
+												disabled={!activeComp}
+												onclick={() => void downloadAndOptionalAction(entry, 'crate')}
+												aria-label="Download and add to crate"
+											>
+												<StudioIcon name="star" size={14} />
+											</button>
+											<button
+												type="button"
+												class="btn-mini"
+												disabled={reviewOnly || !activeComp}
 												onclick={() => void downloadAndOptionalAction(entry, 'add')}
 												aria-label="Download and add to compilation"
 											>
@@ -1789,18 +2722,21 @@
 	correction={drawerItem ? corrections.entries[drawerItem.id] ?? null : null}
 	conflictLatest={drawerConflict}
 	saving={drawerSaving}
+	readOnly={reviewOnly}
 	onClose={() => {
 		drawerItemId = null;
 		drawerConflict = null;
 	}}
 	onSave={handleSaveCorrection}
-	onAudition={(item) => (auditionItem = item)}
+	onAudition={(item) => startAudition(item)}
 />
 
 <ShowCompilerModals
 	{modal}
 	{comps}
+	{catalogById}
 	{planByCompId}
+	programmingIssues={planStatus?.programming?.issues ?? []}
 	activeCompId={activeComp?.id ?? null}
 	approvalPending={planStatus?.approvalPending ?? false}
 	{busy}
@@ -1808,16 +2744,21 @@
 	onClose={() => (modal = null)}
 	onCreateCompilation={handleCreateCompilation}
 	onStartRender={handleStartRender}
+	onOpenAudit={openAuditModal}
+	onOpenQueue={openQueueModal}
+	onOpenRender={(purpose) => (modal = { kind: 'render', purpose })}
 	onRefreshQueue={openQueueModal}
 	onRemoveJob={async (log) => {
 		const res = await showCompilerApi.removeRenderJob(log);
-		if (!res.ok) statusBar = res.data.message ?? res.data.error ?? 'Could not remove job.';
+		if (!res.ok) setStatus(res.data.message ?? res.data.error ?? 'Could not remove job.', 'error');
 		await openQueueModal();
 	}}
 	onPlayRendered={(compId, purpose) => {
 		activeCompId = compId;
 		auditionItem = null;
 		playerSource = purpose === 'review' ? 'review' : 'rendered';
+		previewCollapsed = false;
+		pendingAutoplay = true;
 		modal = null;
 	}}
 	onOpenHandoff={async (compId) => openPlaylistModal(compId, true)}
@@ -1929,18 +2870,25 @@
 			overflow-y: auto;
 		}
 	}
-	.order-pane,
-	.catalog-pane {
+	.order-pane {
 		display: flex;
 		flex-direction: column;
 		gap: 0.75rem;
 		min-height: 0;
 		overflow-y: auto;
 	}
+	.catalog-pane {
+		display: flex;
+		flex-direction: column;
+		gap: 0.65rem;
+		min-height: 0;
+		overflow: hidden;
+	}
 	.player-card,
 	.comp-card,
 	.crate-card,
-	.library-card {
+	.library-card,
+	.guided-empty-card {
 		background: var(--color-surface-card);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-md);
@@ -1948,6 +2896,51 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.6rem;
+	}
+	.guided-empty-card {
+		padding: 1.4rem;
+		gap: 0.85rem;
+	}
+	.guided-head h3 {
+		margin: 0 0 0.35rem;
+		font-size: var(--text-lg);
+		font-weight: var(--weight-semibold);
+		color: var(--color-text-primary);
+	}
+	.crate-card {
+		flex-shrink: 0;
+		max-height: 220px;
+		overflow: hidden;
+	}
+	.crate-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+	}
+	.crate-toggle {
+		background: transparent;
+		border: none;
+		padding: 0;
+		color: var(--color-text-primary);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+		cursor: pointer;
+	}
+	.crate-list {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+		overflow-y: auto;
+		min-height: 0;
+	}
+	.library-card {
+		flex: 1;
+		min-height: 0;
+		overflow: hidden;
 	}
 	.player-bar {
 		display: flex;
@@ -1962,11 +2955,17 @@
 		background: var(--color-surface-sunken);
 		border-radius: var(--radius-sm);
 	}
+	.player-card.expanded video {
+		max-height: 480px;
+	}
 	.video-empty {
-		height: 160px;
+		height: 140px;
+		padding: 0 1rem;
+		text-align: center;
 		display: flex;
 		align-items: center;
 		justify-content: center;
+		gap: 0.3rem;
 		background: var(--color-surface-sunken);
 		color: var(--color-text-muted);
 		font-size: var(--text-sm);
@@ -1975,15 +2974,48 @@
 	.player-caption {
 		display: flex;
 		justify-content: space-between;
+		align-items: center;
+		gap: 0.5rem;
+		flex-wrap: wrap;
 		font-size: var(--text-xs);
 		color: var(--color-text-muted);
+	}
+	.caption-label {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.caption-right {
+		display: flex;
+		align-items: center;
+		gap: 0.65rem;
+		flex-shrink: 0;
+	}
+	.prog-clock,
+	.mono-dur,
+	.mono-id {
+		font-family: var(--font-mono);
+		font-variant-numeric: tabular-nums;
+	}
+	.prog-clock {
+		color: var(--color-text-secondary);
+		font-weight: var(--weight-medium);
 	}
 	.comp-head {
 		display: flex;
 		flex-direction: column;
 		gap: 0.5rem;
 	}
+	.comp-title-row {
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+		flex-wrap: wrap;
+	}
 	.comp-title-input {
+		flex: 1;
+		min-width: 220px;
 		font-size: var(--text-lg);
 		font-weight: var(--weight-semibold);
 		background: var(--color-surface-inset);
@@ -1991,6 +3023,38 @@
 		border-radius: var(--radius-sm);
 		color: var(--color-text-primary);
 		padding: 0.35rem 0.55rem;
+	}
+	.duration-meter {
+		display: flex;
+		flex-direction: column;
+		gap: 0.2rem;
+		min-width: 138px;
+	}
+	.meter-label {
+		font-family: var(--font-mono);
+		font-variant-numeric: tabular-nums;
+		font-size: var(--text-2xs);
+		color: var(--color-text-secondary);
+		text-align: right;
+	}
+	.meter-track {
+		height: 6px;
+		background: var(--color-surface-inset);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-full);
+		overflow: hidden;
+	}
+	.meter-fill {
+		height: 100%;
+		background: var(--color-accent-interactive);
+		border-radius: var(--radius-full);
+		transition: width var(--duration-base) var(--ease-standard);
+	}
+	.meter-fill.target {
+		background: var(--color-status-ok);
+	}
+	.meter-fill.over {
+		background: var(--color-status-warn);
 	}
 	.comp-meta {
 		display: flex;
@@ -2015,6 +3079,30 @@
 		background: var(--color-accent-signal-soft);
 		color: var(--color-accent-signal);
 	}
+	.chip.info {
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
+	}
+	.diag-banner {
+		display: flex;
+		align-items: baseline;
+		gap: 0.45rem;
+		flex-wrap: wrap;
+		padding: 0.45rem 0.65rem;
+		border-radius: var(--radius-sm);
+		font-size: var(--text-xs);
+		border: 1px solid var(--color-border-subtle);
+	}
+	.diag-banner.error {
+		background: var(--color-status-danger-soft);
+		border-color: var(--color-status-danger-border);
+		color: var(--color-status-danger);
+	}
+	.diag-banner.warn {
+		background: var(--color-status-warn-soft);
+		border-color: var(--color-status-warn-border);
+		color: var(--color-status-warn);
+	}
 	.delivery-box {
 		background: var(--color-surface-raised);
 		border: 1px solid var(--color-accent-signal);
@@ -2035,7 +3123,6 @@
 		color: var(--color-accent-interactive);
 	}
 	.cue-list,
-	.catalog-list,
 	.picker-results {
 		list-style: none;
 		margin: 0;
@@ -2044,19 +3131,41 @@
 		flex-direction: column;
 		gap: 0.35rem;
 	}
-	.cue-row {
-		display: grid;
-		grid-template-columns: auto 24px minmax(0, 1fr) auto auto auto;
-		align-items: center;
-		gap: 0.45rem;
-		padding: 0.4rem 0.55rem;
+	.catalog-list {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
+	}
+	.cue-row-wrap {
+		display: flex;
+		flex-direction: column;
 		background: var(--color-surface-raised);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-sm);
+		transition:
+			border-color var(--duration-fast) var(--ease-standard),
+			background-color var(--duration-fast) var(--ease-standard);
 	}
-	.cue-row.active {
+	.cue-row-wrap.active {
 		border-color: var(--color-accent-interactive);
 		background: var(--color-accent-interactive-soft);
+	}
+	.cue-row-wrap.drag-over {
+		border-color: var(--color-accent-signal);
+		border-style: dashed;
+	}
+	.cue-row {
+		display: grid;
+		grid-template-columns: auto 24px minmax(0, 1fr) auto auto auto auto;
+		align-items: center;
+		gap: 0.45rem;
+		padding: 0.38rem 0.55rem;
 	}
 	.drag-handle {
 		cursor: grab;
@@ -2067,6 +3176,7 @@
 	.cue-clock,
 	.cue-dur {
 		font-family: var(--font-mono);
+		font-variant-numeric: tabular-nums;
 		font-size: var(--text-xs);
 		color: var(--color-text-muted);
 	}
@@ -2078,8 +3188,12 @@
 		display: flex;
 		flex-direction: column;
 		min-width: 0;
+		cursor: pointer;
 	}
 	.cue-name {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
 		font-size: var(--text-sm);
 		color: var(--color-text-primary);
 		overflow: hidden;
@@ -2093,10 +3207,76 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.add-row {
+	.safety-dot {
+		display: inline-block;
+		width: 7px;
+		height: 7px;
+		border-radius: var(--radius-full);
+		flex-shrink: 0;
+		background: var(--color-text-faint);
+	}
+	.safety-dot.clear {
+		background: var(--color-status-ok);
+	}
+	.safety-dot.warn {
+		background: var(--color-status-warn);
+	}
+	.safety-dot.danger {
+		background: var(--color-status-danger);
+	}
+	.gap-chip {
+		padding: 0.1rem 0.42rem;
+		border-radius: var(--radius-full);
+		border: 1px solid var(--color-status-warn-border);
+		background: var(--color-status-warn-soft);
+		color: var(--color-status-warn);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-medium);
+		cursor: pointer;
+		white-space: nowrap;
+	}
+	.inline-meta-panel {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 0.45rem 0.65rem;
+		padding: 0.55rem 0.65rem;
+		border-top: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-card);
+		border-bottom-left-radius: var(--radius-sm);
+		border-bottom-right-radius: var(--radius-sm);
+	}
+	.inline-meta-panel label {
 		display: flex;
 		flex-direction: column;
-		gap: 0.5rem;
+		gap: 0.2rem;
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+	.inline-meta-actions {
+		grid-column: 1 / -1;
+		display: flex;
+		justify-content: flex-end;
+		gap: 0.45rem;
+	}
+	.drop-end-zone {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.6rem;
+		padding: 0.5rem 0.7rem;
+		border: 1px dashed var(--color-border-strong);
+		border-radius: var(--radius-sm);
+		font-size: var(--text-xs);
+		color: var(--color-text-muted);
+		background: var(--color-surface-inset);
+		transition:
+			border-color var(--duration-fast) var(--ease-standard),
+			background-color var(--duration-fast) var(--ease-standard);
+	}
+	.drop-end-zone.drag-over {
+		border-color: var(--color-accent-signal);
+		background: var(--color-accent-signal-soft);
+		color: var(--color-text-primary);
 	}
 	.inline-picker {
 		background: var(--color-surface-raised);
@@ -2115,26 +3295,56 @@
 	.picker-head input {
 		flex: 1;
 	}
+	.picker-results {
+		max-height: 240px;
+		overflow-y: auto;
+	}
 	.picker-choice {
 		width: 100%;
 		display: flex;
 		justify-content: space-between;
+		align-items: center;
+		gap: 0.5rem;
+		text-align: left;
 		background: var(--color-surface-inset);
 		color: var(--color-text-primary);
 		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-sm);
 		padding: 0.35rem 0.5rem;
+		cursor: pointer;
+	}
+	.picker-choice:hover {
+		border-color: var(--color-accent-interactive);
+	}
+	.picker-choice-main {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+	}
+	.picker-choice-main strong {
+		font-size: var(--text-xs);
+		font-weight: var(--weight-medium);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.picker-choice-main small {
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
 	}
 	.library-filters {
 		display: flex;
 		flex-direction: column;
-		gap: 0.45rem;
+		gap: 0.4rem;
+		flex-shrink: 0;
 	}
 	.filter-row {
 		display: flex;
-		gap: 0.4rem;
+		gap: 0.35rem;
 	}
 	.filter-row select {
 		flex: 1;
+		min-width: 0;
 	}
 	.list-meta {
 		display: flex;
@@ -2142,32 +3352,83 @@
 		align-items: center;
 		font-size: var(--text-xs);
 		color: var(--color-text-muted);
+		flex-shrink: 0;
+	}
+	.pager-btns {
+		display: inline-flex;
+		gap: 0.3rem;
 	}
 	.catalog-row {
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
-		gap: 0.5rem;
-		padding: 0.4rem 0.5rem;
+		gap: 0.45rem;
+		padding: 0.36rem 0.5rem;
 		background: var(--color-surface-raised);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-sm);
+		cursor: grab;
+	}
+	.catalog-row.in-order {
+		border-color: var(--color-accent-interactive-border);
 	}
 	.cat-info {
 		min-width: 0;
 		flex: 1;
 		display: flex;
 		flex-direction: column;
+		gap: 0.14rem;
 	}
-	.cat-info strong {
+	.cat-title-line {
+		display: flex;
+		align-items: center;
+		gap: 0.35rem;
+		min-width: 0;
+	}
+	.cat-title-line strong {
+		flex: 1;
+		min-width: 0;
 		font-size: var(--text-xs);
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.cat-info span {
+	.cat-title-line .mono-dur {
 		font-size: var(--text-2xs);
 		color: var(--color-text-muted);
+		flex-shrink: 0;
+	}
+	.cat-sub-line {
+		display: flex;
+		align-items: center;
+		gap: 0.3rem;
+		flex-wrap: wrap;
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+	.cat-sub-line > span:first-child {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		max-width: 100%;
+	}
+	.mini-badge {
+		padding: 0.04rem 0.34rem;
+		border-radius: var(--radius-full);
+		font-size: var(--text-2xs);
+		white-space: nowrap;
+	}
+	.mini-badge.ok {
+		background: var(--color-status-ok-soft);
+		color: var(--color-status-ok);
+	}
+	.mini-badge.warn {
+		background: var(--color-status-warn-soft);
+		color: var(--color-status-warn);
+	}
+	.mini-badge.muted {
+		background: var(--color-surface-overlay);
+		color: var(--color-text-secondary);
 	}
 	.cloud-notice,
 	.hint {

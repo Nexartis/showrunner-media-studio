@@ -2,18 +2,27 @@
 <script lang="ts">
 	import './studio-controls.css';
 	import type {
+		CatalogItem,
 		CompilationRecord,
 		CompPlanSummary,
 		ProgrammingIssue,
 		RenderQueueJob,
 		ShowrunnerPlaylistResult
 	} from '$lib/show-compiler/client';
-	import { formatDuration, showCompilerApi } from '$lib/show-compiler/client';
+	import { formatDuration, hydrateCompilationRecord, showCompilerApi } from '$lib/show-compiler/client';
 
 	export type ActiveCompilerModal =
 		| null
 		| { kind: 'create' }
-		| { kind: 'audit'; issues: ProgrammingIssue[]; deliveryIssues: Array<{ code: string; message: string }> }
+		| {
+				kind: 'audit';
+				issues: ProgrammingIssue[];
+				deliveryIssues: Array<{ code: string; message: string; compId?: string }>;
+				planRefusals?: Array<{ compId: string; code: string; message: string }>;
+				technicalIssues?: Array<{ compId: string; code: string; message: string }>;
+				revision?: number;
+				isDraft?: boolean;
+		  }
 		| { kind: 'render'; purpose: 'broadcast' | 'review' }
 		| { kind: 'queue'; jobs: RenderQueueJob[] }
 		| { kind: 'playlist'; data: ShowrunnerPlaylistResult; handoff: boolean }
@@ -25,7 +34,9 @@
 	interface Props {
 		modal: ActiveCompilerModal;
 		comps: CompilationRecord[];
+		catalogById?: Map<string, CatalogItem>;
 		planByCompId: Map<string, CompPlanSummary>;
+		programmingIssues?: ProgrammingIssue[];
 		activeCompId: string | null;
 		approvalPending?: boolean;
 		busy?: boolean;
@@ -37,7 +48,11 @@
 			purpose: 'broadcast' | 'review';
 			audio: boolean;
 			video: boolean;
+			target?: 'broadcast' | 'publication';
 		}) => Promise<void>;
+		onOpenAudit?: () => Promise<void>;
+		onOpenQueue?: () => Promise<void>;
+		onOpenRender?: (purpose: 'broadcast' | 'review') => void;
 		onRefreshQueue: () => Promise<void>;
 		onRemoveJob: (log: string) => Promise<void>;
 		onPlayRendered: (compId: string, purpose: 'broadcast' | 'review') => void;
@@ -48,7 +63,9 @@
 	let {
 		modal,
 		comps,
+		catalogById = new Map<string, CatalogItem>(),
 		planByCompId,
+		programmingIssues = [],
 		activeCompId,
 		approvalPending = false,
 		busy = false,
@@ -56,6 +73,9 @@
 		onClose,
 		onCreateCompilation,
 		onStartRender,
+		onOpenAudit,
+		onOpenQueue,
+		onOpenRender,
 		onRefreshQueue,
 		onRemoveJob,
 		onPlayRendered,
@@ -64,19 +84,64 @@
 	}: Props = $props();
 
 	let newTitle = $state('');
+	let newTitleInput = $state<HTMLInputElement | null>(null);
 	let selectedRenderComps = $state<string[]>([]);
 	let videoReencode = $state(false);
+	let audioMaster = $state(true);
+	let masterTarget = $state<'broadcast' | 'publication'>('broadcast');
+
+	function isCompRenderBlocked(compId: string, purpose: 'broadcast' | 'review'): string | null {
+		const summary = planByCompId.get(compId);
+		if (!summary?.planned || !summary.plan) return summary?.refusal?.message || 'empty / unplanned';
+		if (summary.renderJob?.status === 'running') return 'render already running';
+		if ((summary.technicalIssues?.length ?? 0) > 0) {
+			return `${summary.technicalIssues.length} technical issue(s)`;
+		}
+		if (purpose === 'broadcast') {
+			if (approvalPending) return 'approval pending';
+			const compBlockers = programmingIssues.filter(
+				(i) =>
+					i.severity !== 'warning' &&
+					i.code !== 'programming_source_repeated' &&
+					(!i.compIds?.length || i.compIds.includes(compId))
+			);
+			if (compBlockers.length > 0) return `${compBlockers.length} programming blocker(s)`;
+		}
+		return null;
+	}
+
+	function compLabel(compId: string): string {
+		const c = comps.find((entry) => entry.id === compId);
+		return c ? `${c.title || c.name} (${compId})` : compId;
+	}
+
+	function itemLabel(id: string): string {
+		const found = catalogById.get(id);
+		if (found) return `${found.title || found.name}${found.creatorName ? ` · ${found.creatorName}` : ''}`;
+		return id.split('/').pop() ?? id;
+	}
+
+	function formatQueueTime(iso: string): string {
+		const ms = Date.parse(iso);
+		if (!Number.isFinite(ms)) return iso;
+		return new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' }).format(
+			new Date(ms)
+		);
+	}
 
 	$effect(() => {
 		if (modal?.kind === 'create') {
 			newTitle = '';
+			queueMicrotask(() => newTitleInput?.focus());
 		} else if (modal?.kind === 'render') {
 			videoReencode = false;
-			if (activeCompId && planByCompId.get(activeCompId)?.planned) {
+			audioMaster = true;
+			masterTarget = 'broadcast';
+			if (activeCompId && !isCompRenderBlocked(activeCompId, modal.purpose)) {
 				selectedRenderComps = [activeCompId];
 			} else {
 				selectedRenderComps = comps
-					.filter((c) => planByCompId.get(c.id)?.planned)
+					.filter((c) => !isCompRenderBlocked(c.id, modal.purpose))
 					.slice(0, 1)
 					.map((c) => c.id);
 			}
@@ -92,7 +157,7 @@
 	}
 
 	function handleKeydown(event: KeyboardEvent) {
-		if (event.key === 'Escape' && modal) {
+		if (event.key === 'Escape' && modal && !(modal.kind === 'create' && busy)) {
 			event.preventDefault();
 			onClose();
 		}
@@ -112,7 +177,13 @@
 <svelte:window onkeydown={handleKeydown} />
 
 {#if modal}
-	<div class="backdrop" role="presentation" onclick={onClose}>
+	<div
+		class="backdrop"
+		role="presentation"
+		onclick={() => {
+			if (!(modal.kind === 'create' && busy)) onClose();
+		}}
+	>
 		<div
 			class="dialog"
 			role="dialog"
@@ -147,6 +218,7 @@
 					<label>
 						<span>Show title</span>
 						<input
+							bind:this={newTitleInput}
 							type="text"
 							bind:value={newTitle}
 							maxlength="200"
@@ -164,10 +236,31 @@
 				</form>
 			{:else if modal.kind === 'audit'}
 				<header class="dialog-header">
-					<h2>Programming Audit</h2>
+					<div>
+						<h2>Programming Audit{modal.isDraft ? ' (Includes Unsaved Drafts)' : ''}</h2>
+						{#if modal.revision !== undefined}
+							<p class="spec-note">Revision {modal.revision}</p>
+						{/if}
+					</div>
 					<button type="button" class="btn-ghost" onclick={onClose}>Close</button>
 				</header>
 				<div class="dialog-body">
+					{#if (modal.planRefusals?.length ?? 0) > 0}
+						<h4>Plan Refusals ({modal.planRefusals!.length})</h4>
+						<ul class="issue-list">
+							{#each modal.planRefusals! as ref, i (`ref-${i}`)}
+								<li><strong>{ref.compId} · {ref.code}</strong>: {ref.message}</li>
+							{/each}
+						</ul>
+					{/if}
+					{#if (modal.technicalIssues?.length ?? 0) > 0}
+						<h4>Technical Issues ({modal.technicalIssues!.length})</h4>
+						<ul class="issue-list">
+							{#each modal.technicalIssues! as issue, i (`tech-${i}`)}
+								<li><strong>{issue.compId} · {issue.code}</strong>: {issue.message}</li>
+							{/each}
+						</ul>
+					{/if}
 					<h4>Programming Findings ({modal.issues.length})</h4>
 					{#if modal.issues.length === 0}
 						<p class="ok-note">No programming issues found.</p>
@@ -175,7 +268,7 @@
 						<ul class="issue-list">
 							{#each modal.issues as issue, i (`${issue.code}-${i}`)}
 								<li class:warn={issue.code === 'programming_source_repeated' || issue.severity === 'warning'}>
-									<strong>{issue.code}</strong>: {issue.message}
+									<strong>{issue.compIds?.length ? `${issue.compIds.join(', ')} · ` : ''}{issue.code}</strong>: {issue.message}
 								</li>
 							{/each}
 						</ul>
@@ -186,7 +279,9 @@
 					{:else}
 						<ul class="issue-list">
 							{#each modal.deliveryIssues as issue, i (`${issue.code}-${i}`)}
-								<li class="warn"><strong>{issue.code}</strong>: {issue.message}</li>
+								<li class="warn">
+									<strong>{issue.compId ? `${issue.compId} · ` : ''}{issue.code}</strong>: {issue.message}
+								</li>
 							{/each}
 						</ul>
 					{/if}
@@ -198,45 +293,69 @@
 				</header>
 				<div class="dialog-body">
 					<p class="spec-note">
-						House master spec: 1080p SDR BT.709 H.264 @ 30 fps · −23 LUFS integrated · ≤ −2 dBTP ·
-						48 kHz 256 kb/s AAC-LC.
+						House master spec: 1080p SDR BT.709 H.264 @ 30 fps · {masterTarget === 'publication'
+							? '−14 LUFS publication'
+							: '−23 LUFS integrated · ≤ −2 dBTP broadcast'} · 48 kHz 256 kb/s AAC-LC.
 					</p>
 					{#if modal.purpose === 'broadcast' && approvalPending}
 						<p class="error-note" role="alert">
-							Running order approval is pending (`DJ_SETS_APPROVAL_PENDING=1`). Broadcast renders are locked.
+							Running order approval is pending (DJ_SETS_APPROVAL_PENDING=1). Broadcast renders are locked.
 						</p>
 					{/if}
 					<div class="comp-checklist">
 						{#each comps as comp (comp.id)}
 							{@const summary = planByCompId.get(comp.id)}
-							{@const blocked =
-								!summary?.planned ||
-								(summary?.technicalIssues?.length ?? 0) > 0 ||
-								(modal.purpose === 'broadcast' && approvalPending)}
-							<label class="check-row" class:disabled={blocked}>
+							{@const blockReason = isCompRenderBlocked(comp.id, modal.purpose)}
+							{@const clipCount =
+								summary?.plan?.segments.filter((s) => s.kind === 'clip').length ?? comp.clipIds.length}
+							{@const bumperCount =
+								summary?.plan?.segments.filter((s) => s.kind === 'bumper').length ?? 0}
+							<label class="check-row" class:disabled={Boolean(blockReason)}>
 								<input
 									type="checkbox"
 									checked={selectedRenderComps.includes(comp.id)}
-									disabled={blocked}
+									disabled={Boolean(blockReason)}
 									onchange={() => toggleRenderComp(comp.id)}
 								/>
 								<span>
 									<strong>{comp.title || comp.name}</strong> ({comp.id}) ·
+									{clipCount} clip{clipCount === 1 ? '' : 's'}{bumperCount ? `, ${bumperCount} bumper${bumperCount === 1 ? '' : 's'}` : ''} ·
 									{formatDuration(summary?.runtimeSeconds)}
-									{#if summary?.matchesRender} · up to date{/if}
-									{#if !summary?.planned} · empty/unplanned{/if}
+									{#if summary?.matchesRender} · rendered{summary.exact ? ' · exact' : ''}{/if}
+									{#if blockReason} · <em>blocked: {blockReason}</em>{/if}
 								</span>
 							</label>
 						{/each}
 					</div>
 					{#if modal.purpose === 'broadcast'}
 						<label class="check-row">
+							<input type="checkbox" bind:checked={audioMaster} />
+							<span>Loudness audio mastering ({masterTarget === 'publication' ? '−14 LUFS web/publication' : '−23 LUFS EBU R128 broadcast'})</span>
+						</label>
+						<label class="check-row">
 							<input type="checkbox" bind:checked={videoReencode} />
 							<span>Video mastering re-encode (libx264 CRF 18 slow; leave off for stream copy)</span>
+						</label>
+						<label class="target-select">
+							<span>Master loudness target</span>
+							<select bind:value={masterTarget}>
+								<option value="broadcast">Broadcast (−23 LUFS / −2 dBTP)</option>
+								<option value="publication">Publication (−14 LUFS / −1 dBTP)</option>
+							</select>
 						</label>
 					{/if}
 					{#if statusMessage}<p class="status-note" role="status">{statusMessage}</p>{/if}
 					<div class="dialog-actions">
+						{#if onOpenAudit}
+							<button type="button" class="btn-ghost" onclick={() => void onOpenAudit?.()}>
+								Programming audit
+							</button>
+						{/if}
+						{#if onOpenQueue}
+							<button type="button" class="btn-ghost" onclick={() => void onOpenQueue?.()}>
+								Render queue
+							</button>
+						{/if}
 						<button type="button" class="btn-ghost" onclick={onClose}>Cancel</button>
 						<button
 							type="button"
@@ -246,8 +365,9 @@
 								void onStartRender({
 									comps: selectedRenderComps,
 									purpose: modal.purpose,
-									audio: true,
-									video: modal.purpose === 'broadcast' && videoReencode
+									audio: modal.purpose === 'broadcast' ? audioMaster : true,
+									video: modal.purpose === 'broadcast' && videoReencode,
+									target: modal.purpose === 'broadcast' ? masterTarget : 'broadcast'
 								})}
 						>
 							{busy ? 'Starting…' : `Start ${modal.purpose} render (${selectedRenderComps.length})`}
@@ -258,6 +378,14 @@
 				<header class="dialog-header">
 					<h2>Render Queue ({modal.jobs.length})</h2>
 					<div class="header-actions">
+						{#if onOpenRender}
+							<button type="button" class="btn-ghost" onclick={() => onOpenRender?.('review')}>
+								New preview render
+							</button>
+							<button type="button" class="btn-ghost" onclick={() => onOpenRender?.('broadcast')}>
+								New broadcast render
+							</button>
+						{/if}
 						<button type="button" class="btn-ghost" onclick={() => void onRefreshQueue()}>Refresh</button>
 						<button type="button" class="btn-ghost" onclick={onClose}>Close</button>
 					</div>
@@ -269,29 +397,38 @@
 						<ul class="queue-list">
 							{#each modal.jobs as job (job.log)}
 								<li class="queue-row">
-									<div>
-										<strong>{job.comps.join(', ')}</strong>
+									<div class="queue-info">
+										<strong>{job.comps.map((id) => compLabel(id)).join(', ')}</strong>
 										<span class="badge" data-status={job.status}>{job.status}</span>
 										<span class="badge">{job.purpose ?? 'broadcast'}</span>
-										<div class="meta-line">{job.at}</div>
+										<div class="meta-line">{formatQueueTime(job.at)}</div>
 										{#if job.detail}<div class="detail-line">{job.detail}</div>{/if}
 									</div>
 									<div class="row-actions">
-										{#if job.status === 'complete' && job.comps[0]}
-											<button
-												type="button"
-												class="btn-ghost"
-												onclick={() => onPlayRendered(job.comps[0], job.purpose ?? 'broadcast')}
-											>
-												Play
-											</button>
-											<button
-												type="button"
-												class="btn-ghost"
-												onclick={() => void onOpenHandoff(job.comps[0])}
-											>
-												Handoff
-											</button>
+										{#if job.status === 'complete'}
+											{#each job.comps as compId (compId)}
+												{@const summary = planByCompId.get(compId)}
+												{@const digestMatches =
+													!job.digests?.[compId] ||
+													!summary?.plan?.digest ||
+													job.digests[compId] === summary.plan.digest}
+												<button
+													type="button"
+													class="btn-ghost"
+													onclick={() => onPlayRendered(compId, job.purpose ?? 'broadcast')}
+												>
+													Play{job.comps.length > 1 ? ` ${compId}` : ''}
+												</button>
+												{#if digestMatches && (summary?.broadcastMaster?.bound || summary?.reviewRender?.master?.bound)}
+													<button
+														type="button"
+														class="btn-ghost"
+														onclick={() => void onOpenHandoff(compId)}
+													>
+														Handoff{job.comps.length > 1 ? ` ${compId}` : ''}
+													</button>
+												{/if}
+											{/each}
 										{/if}
 										{#if job.status !== 'running'}
 											<button type="button" class="btn-ghost" onclick={() => void onRemoveJob(job.log)}>
@@ -313,8 +450,14 @@
 					{#if modal.data.wheel}
 						<div class="wheel-box">
 							<label>
-								<span>Verified broadcast master path</span>
-								<input type="text" readonly value={modal.data.wheel.path} />
+								<span>Verified broadcast master path (click to select)</span>
+								<input
+									type="text"
+									readonly
+									value={modal.data.wheel.path}
+									onfocus={(e) => e.currentTarget.select()}
+									onclick={(e) => e.currentTarget.select()}
+								/>
 							</label>
 							<p class="spec-note">
 								{modal.data.wheel.integratedLufs.toFixed(1)} LUFS ·
@@ -326,6 +469,7 @@
 					<div class="dialog-actions left">
 						<a
 							class="btn-link"
+							download={`${modal.data.compId}-showrunner-playlist.csv`}
 							href={showCompilerApi.showrunnerCsvUrl(
 								modal.data.compId,
 								modal.data.revision,
@@ -337,14 +481,16 @@
 						<button type="button" class="btn-ghost" onclick={() => downloadRundownJson(modal.data)}>
 							Download full rundown JSON
 						</button>
-						<a
-							class="btn-link"
-							href="https://musicvideoshow.ai/showrunner/playlists/builder"
-							target="_blank"
-							rel="noreferrer"
-						>
-							Open Showrunner
-						</a>
+						{#if modal.data.wheel}
+							<a
+								class="btn-link"
+								href="https://musicvideoshow.ai/showrunner/playlists/builder"
+								target="_blank"
+								rel="noreferrer"
+							>
+								Open Showrunner
+							</a>
+						{/if}
 					</div>
 					<h4>Registered Works ({modal.data.entries.length})</h4>
 					<ol class="track-list">
@@ -359,7 +505,12 @@
 						<h4>In Programme Only ({modal.data.omitted.length})</h4>
 						<ul class="issue-list">
 							{#each modal.data.omitted as item, i (`${item.title}-${i}`)}
-								<li class="warn">{item.title} · {item.creatorName} ({item.reason})</li>
+								<li class="warn">
+									{item.title} · {item.creatorName}
+									({item.missing?.length
+										? `missing ${item.missing.join(', ')}`
+										: (item.reason ?? 'unregistered')})
+								</li>
 							{/each}
 						</ul>
 					{/if}
@@ -374,22 +525,26 @@
 						Another tab or operator updated one or more compilations while you had unsaved edits.
 					</p>
 					{#each modal.conflicts as conflict (conflict.id)}
+						{@const localHydrated = hydrateCompilationRecord(conflict.local)}
+						{@const latestHydrated = hydrateCompilationRecord(conflict.latest)}
+						{@const localList = localHydrated.items ?? localHydrated.clipIds.map((id) => ({ id }))}
+						{@const latestList = latestHydrated.items ?? latestHydrated.clipIds.map((id) => ({ id }))}
 						<div class="conflict-card">
-							<strong>{conflict.id}</strong>
+							<strong>{conflict.latest.title || conflict.local.title || conflict.id} ({conflict.id})</strong>
 							<div class="conflict-cols">
 								<div>
-									<h5>Your order ({conflict.local.items?.length ?? conflict.local.clipIds.length})</h5>
+									<h5>Your order ({localList.length})</h5>
 									<ol>
-										{#each conflict.local.items ?? [] as item, i (`l-${i}`)}
-											<li>{item.id.split('/').pop()}</li>
+										{#each localList as item, i (`l-${i}`)}
+											<li>{itemLabel(item.id)}</li>
 										{/each}
 									</ol>
 								</div>
 								<div>
-									<h5>Latest saved ({conflict.latest.items?.length ?? conflict.latest.clipIds.length})</h5>
+									<h5>Latest saved ({latestList.length})</h5>
 									<ol>
-										{#each conflict.latest.items ?? [] as item, i (`r-${i}`)}
-											<li>{item.id.split('/').pop()}</li>
+										{#each latestList as item, i (`r-${i}`)}
+											<li>{itemLabel(item.id)}</li>
 										{/each}
 									</ol>
 								</div>
@@ -585,6 +740,21 @@
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		gap: 0.75rem;
+		font-size: var(--text-xs);
+	}
+	.target-select {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+		font-size: var(--text-xs);
+		color: var(--color-text-secondary);
+	}
+	.target-select select {
+		background: var(--color-surface-inset);
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-sm);
+		color: var(--color-text-primary);
+		padding: 0.28rem 0.5rem;
 		font-size: var(--text-xs);
 	}
 </style>

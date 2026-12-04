@@ -2,13 +2,14 @@
 <script lang="ts">
 	import './studio-controls.css';
 	import type { CatalogItem, CorrectionEntry } from '$lib/show-compiler/client';
-	import { formatDuration } from '$lib/show-compiler/client';
+	import { formatDuration, synthesizedTags } from '$lib/show-compiler/client';
 
 	interface Props {
 		item: CatalogItem | null;
 		correction: CorrectionEntry | null;
 		conflictLatest?: CorrectionEntry | null;
 		saving?: boolean;
+		readOnly?: boolean;
 		onClose: () => void;
 		onSave: (itemId: string, patch: CorrectionEntry) => Promise<void>;
 		onAudition?: (item: CatalogItem) => void;
@@ -19,6 +20,7 @@
 		correction,
 		conflictLatest = null,
 		saving = false,
+		readOnly = false,
 		onClose,
 		onSave,
 		onAudition
@@ -28,16 +30,38 @@
 	let creatorDid = $state('');
 	let label = $state('');
 	let contentDid = $state('');
+	let genre = $state('');
 	let reviewReason = $state('');
+	let hydratedItemId = $state<string | null>(null);
+	let hydratedUpdatedAt = $state<string | null>(null);
 
 	$effect(() => {
-		if (!item) return;
+		if (!item) {
+			hydratedItemId = null;
+			hydratedUpdatedAt = null;
+			return;
+		}
+		// Never clobber unsaved user edits when a 409 conflict brings back latest server data!
+		const sameItem = hydratedItemId === item.id;
+		if (sameItem && conflictLatest) return;
+		const corrStamp = correction?.updatedAt ?? null;
+		if (sameItem && hydratedUpdatedAt === corrStamp) return;
+		hydratedItemId = item.id;
+		hydratedUpdatedAt = corrStamp;
 		creatorName = correction?.creatorName ?? item.creatorName ?? item.artist ?? '';
 		creatorDid = correction?.creatorDid ?? item.creatorDid ?? '';
 		label = correction?.label ?? item.label ?? item.brandingLabel ?? '';
 		contentDid = correction?.contentDid ?? item.contentDid ?? '';
+		genre = correction?.genre ?? item.genre ?? '';
 		reviewReason = correction?.review?.reason ?? '';
 	});
+
+	function handleWindowKeydown(event: KeyboardEvent) {
+		if (event.key === 'Escape' && item) {
+			event.preventDefault();
+			onClose();
+		}
+	}
 
 	const missingFields = $derived.by(() => {
 		if (!item || item.kind !== 'clip') return [];
@@ -53,17 +77,18 @@
 
 	async function submitMetadata(event: SubmitEvent) {
 		event.preventDefault();
-		if (!item) return;
+		if (!item || readOnly) return;
 		await onSave(item.id, {
 			creatorName: creatorName.trim(),
 			creatorDid: creatorDid.trim(),
 			label: label.trim(),
-			contentDid: contentDid.trim()
+			contentDid: contentDid.trim(),
+			...(genre.trim() ? { genre: genre.trim() } : {})
 		});
 	}
 
 	async function setReview(state: 'sent_back' | 'resolved') {
-		if (!item) return;
+		if (!item || readOnly) return;
 		await onSave(item.id, {
 			flaggedForReview: state === 'sent_back',
 			review: {
@@ -73,10 +98,25 @@
 			}
 		});
 	}
+
+	const rawFields = $derived.by(() => {
+		if (!item) return [];
+		return Object.entries(item)
+			.filter(([k, v]) => v !== undefined && v !== null && v !== '' && k !== 'browserPreview')
+			.map(([k, v]) => [k, typeof v === 'object' ? JSON.stringify(v) : String(v)] as const);
+	});
 </script>
 
+<svelte:window onkeydown={handleWindowKeydown} />
+
 {#if item}
-	<aside class="drawer" aria-label="Media metadata and review drawer">
+	<div class="drawer-backdrop" role="presentation" onclick={onClose}></div>
+	<div
+		class="drawer"
+		role="dialog"
+		aria-modal="true"
+		aria-label="Media metadata and review drawer"
+	>
 		<header class="drawer-header">
 			<div>
 				<h2>{item.title || item.name}</h2>
@@ -97,8 +137,10 @@
 		{#if conflictLatest}
 			<div class="conflict-alert" role="alert">
 				<strong>Corrections updated elsewhere.</strong> Your unsaved edits are preserved below.
-				Latest saved creator: <code>{conflictLatest.creatorName ?? '—'}</code>, DID:
-				<code>{conflictLatest.creatorDid ?? '—'}</code>. Save again to apply your changes.
+				Latest saved — creator: <code>{conflictLatest.creatorName ?? '—'}</code>, creator DID:
+				<code>{conflictLatest.creatorDid ?? '—'}</code>, content DID:
+				<code>{conflictLatest.contentDid ?? '—'}</code>, label:
+				<code>{conflictLatest.label ?? '—'}</code>. Save again to apply your changes.
 			</div>
 		{/if}
 
@@ -127,7 +169,7 @@
 				<button
 					type="button"
 					class="btn-warn"
-					disabled={saving}
+					disabled={saving || readOnly}
 					onclick={() => void setReview('sent_back')}
 				>
 					Send back for review
@@ -135,7 +177,7 @@
 				<button
 					type="button"
 					class="btn-primary"
-					disabled={saving}
+					disabled={saving || readOnly}
 					onclick={() => void setReview('resolved')}
 				>
 					Mark reviewed
@@ -144,60 +186,121 @@
 		</section>
 
 		<form class="section" onsubmit={submitMetadata}>
-			<h4>Identity & Attribution Corrections</h4>
+			<div class="section-head">
+				<h4>Identity &amp; Attribution Corrections</h4>
+				{#if correction?.updatedAt}
+					<span class="chip" data-state="resolved">Correction saved</span>
+				{/if}
+			</div>
 			<label>
 				<span>Creator name</span>
-				<input type="text" bind:value={creatorName} maxlength="300" />
+				<input type="text" bind:value={creatorName} maxlength="300" disabled={readOnly} />
 			</label>
 			<label>
 				<span>Creator DID</span>
-				<input type="text" bind:value={creatorDid} maxlength="300" placeholder="did:webvh:..." />
+				<input
+					type="text"
+					bind:value={creatorDid}
+					maxlength="300"
+					placeholder="did:webvh:..."
+					disabled={readOnly}
+				/>
 			</label>
 			<label>
 				<span>Content DID</span>
-				<input type="text" bind:value={contentDid} maxlength="300" placeholder="did:webvh:..." />
+				<input
+					type="text"
+					bind:value={contentDid}
+					maxlength="300"
+					placeholder="did:webvh:..."
+					disabled={readOnly}
+				/>
 			</label>
 			<label>
 				<span>Label / Branding</span>
-				<input type="text" bind:value={label} maxlength="200" />
+				<input type="text" bind:value={label} maxlength="200" disabled={readOnly} />
 			</label>
-			<button type="submit" class="btn-primary" disabled={saving}>
+			<label>
+				<span>Genre</span>
+				<input type="text" bind:value={genre} maxlength="120" disabled={readOnly} />
+			</label>
+			<button type="submit" class="btn-primary" disabled={saving || readOnly}>
 				{saving ? 'Saving…' : 'Save correction'}
 			</button>
 		</form>
 
 		<section class="section">
-			<h4>Technical & Custody</h4>
+			<h4>Technical &amp; Custody</h4>
 			<dl class="meta-grid">
 				<dt>SHA-256</dt>
-				<dd><code>{item.sha256 ? `${item.sha256.slice(0, 16)}…` : 'missing'}</code></dd>
+				<dd class="path-cell"><code>{item.sha256 || 'missing'}</code></dd>
 				<dt>Resolution</dt>
-				<dd>{item.width && item.height ? `${item.width}×${item.height}` : '—'}</dd>
+				<dd>
+					{item.width && item.height ? `${item.width}×${item.height}` : '—'}
+					{item.fps ? ` · ${item.fps.toFixed(2)} fps` : ''}
+				</dd>
 				<dt>Codecs</dt>
-				<dd>{item.videoCodec ?? '—'} / {item.audioCodec ?? (item.hasAudio ? 'audio' : 'silent')}</dd>
+				<dd>
+					{item.videoCodec ?? '—'} / {item.audioCodec ?? (item.hasAudio ? 'audio' : 'silent')}
+					{item.audioChannels ? ` (${item.audioChannels}ch)` : ''}
+					{item.audioSampleRate ? ` · ${item.audioSampleRate} Hz` : ''}
+				</dd>
 				<dt>Loudness</dt>
 				<dd>
 					{item.integratedLufs !== undefined ? `${item.integratedLufs.toFixed(1)} LUFS` : '—'}
 					{item.truePeakDbtp !== undefined ? ` · ${item.truePeakDbtp.toFixed(1)} dBTP` : ''}
 				</dd>
 				<dt>Safety</dt>
-				<dd>{item.safetyStatus ?? item.safety ?? 'unscreened'}</dd>
-				<dt>Genre</dt>
-				<dd>{item.genre || '—'}</dd>
+				<dd>
+					{item.safetyStatus ?? item.safety ?? 'unscreened'}
+					{#if typeof item.safetyConfidence === 'number'}
+						({Math.round(item.safetyConfidence * 100)}%)
+					{/if}
+					{#if item.safetyProvider} · {item.safetyProvider}{/if}
+				</dd>
+				{#if item.handle}
+					<dt>Attribution</dt>
+					<dd>{item.handle}</dd>
+				{/if}
+				{#if item.bpm !== undefined || item.key}
+					<dt>BPM / Key</dt>
+					<dd>{item.bpm ?? '—'} / {item.key ?? '—'}</dd>
+				{/if}
+				{#if item.isrc}
+					<dt>ISRC</dt>
+					<dd><code>{item.isrc}</code></dd>
+				{/if}
+				<dt>Tags</dt>
+				<dd>{synthesizedTags(item).join(', ') || '—'}</dd>
 				<dt>Path</dt>
 				<dd class="path-cell"><code>{item.path}</code></dd>
 			</dl>
+			<details class="raw-details">
+				<summary>Raw catalog fields ({rawFields.length})</summary>
+				<dl class="meta-grid raw-grid">
+					{#each rawFields as [k, v] (k)}
+						<dt>{k}</dt>
+						<dd class="path-cell"><code>{v}</code></dd>
+					{/each}
+				</dl>
+			</details>
 		</section>
-	</aside>
+	</div>
 {/if}
 
 <style>
+	.drawer-backdrop {
+		position: fixed;
+		inset: 0;
+		background: color-mix(in srgb, var(--color-surface-bg) 55%, transparent);
+		z-index: 59;
+	}
 	.drawer {
 		position: fixed;
 		top: 0;
 		right: 0;
 		bottom: 0;
-		width: min(440px, 95vw);
+		width: min(460px, 95vw);
 		background: var(--color-surface-card);
 		border-left: 1px solid var(--color-border-strong);
 		box-shadow: var(--shadow-lg);
@@ -208,6 +311,20 @@
 		flex-direction: column;
 		gap: 1rem;
 		color: var(--color-text-primary);
+	}
+	.raw-details {
+		margin-top: 0.4rem;
+		border-top: 1px solid var(--color-border-subtle);
+		padding-top: 0.45rem;
+		font-size: var(--text-2xs);
+	}
+	.raw-details summary {
+		cursor: pointer;
+		color: var(--color-text-secondary);
+		font-weight: 500;
+	}
+	.raw-grid {
+		margin-top: 0.4rem;
 	}
 	.drawer-header {
 		display: flex;

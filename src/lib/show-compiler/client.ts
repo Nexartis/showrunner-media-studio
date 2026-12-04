@@ -47,11 +47,17 @@ export interface CatalogItem {
 	fps?: number;
 	videoCodec?: string;
 	audioCodec?: string;
+	audioChannels?: number;
+	audioSampleRate?: number;
 	hasAudio?: boolean;
 	integratedLufs?: number;
 	truePeakDbtp?: number;
 	safetyStatus?: string;
 	safety?: string;
+	safetyConfidence?: number | null;
+	safetyProvider?: string | null;
+	safetyReasons?: string[];
+	handle?: string;
 	description?: string;
 	brandingLabel?: string;
 	brandingCatalog?: string;
@@ -207,6 +213,12 @@ export interface DeliveryPackageResult {
 	masterPath: string;
 	playlistUrl: string;
 	cuesUrl: string;
+	brandedLibraryUpload?: {
+		started: boolean;
+		jobId?: string;
+		total?: number;
+		reason?: string;
+	};
 }
 
 export interface ShowrunnerPlaylistResult {
@@ -216,7 +228,7 @@ export interface ShowrunnerPlaylistResult {
 	title: string;
 	planDigest: string;
 	entries: Array<{ order: number; title: string; creatorName: string; contentDid: string; creatorDid: string }>;
-	omitted: Array<{ title: string; creatorName: string; reason: string }>;
+	omitted: Array<{ title: string; creatorName: string; missing?: string[]; reason?: string }>;
 	timecodedProgramme?: unknown[];
 	wheel?: {
 		path: string;
@@ -423,24 +435,117 @@ function normalizeSearchText(value: string): string {
 		.toLowerCase();
 }
 
-export function matchesCatalogSearch(item: CatalogItem, query: string): boolean {
+export function effectiveCatalogItem(
+	item: CatalogItem,
+	correction?: CorrectionEntry | null
+): CatalogItem {
+	if (!correction) return item;
+	if (correction.sha256 && item.sha256 && correction.sha256 !== item.sha256) return item;
+	return {
+		...item,
+		...(correction.creatorName ? { creatorName: correction.creatorName } : {}),
+		...(correction.creatorDid ? { creatorDid: correction.creatorDid } : {}),
+		...(correction.contentDid ? { contentDid: correction.contentDid } : {}),
+		...(correction.label ? { label: correction.label } : {}),
+		...(correction.artist ? { artist: correction.artist } : {}),
+		...(correction.genre ? { genre: correction.genre } : {}),
+		...(Array.isArray(correction.tags) && correction.tags.length ? { tags: correction.tags } : {})
+	};
+}
+
+export function synthesizedTags(item: CatalogItem): string[] {
+	const set = new Set<string>();
+	for (const t of item.tags ?? []) {
+		if (t && t.trim()) set.add(t.trim());
+	}
+	if (item.genre?.trim()) set.add(item.genre.trim());
+	if (item.height && item.height >= 2160) set.add('4K');
+	else if (item.height && item.height >= 1080) set.add('1080p');
+	if (item.videoCodec?.trim()) set.add(item.videoCodec.trim());
+	if (item.hasAudio) set.add('Has audio');
+	return [...set];
+}
+
+export function missingMetadataFields(
+	item: CatalogItem,
+	correction?: CorrectionEntry | null
+): string[] {
+	if (item.kind !== 'clip') return [];
+	const eff = effectiveCatalogItem(item, correction);
+	const missing: string[] = [];
+	if (!(eff.creatorName || eff.artist || '').trim()) missing.push('creator');
+	if (!(eff.creatorDid || '').trim()) missing.push('creator DID');
+	if (!(eff.contentDid || '').trim()) missing.push('content DID');
+	return missing;
+}
+
+export function hydrateCompilationRecord(comp: CompilationRecord): CompilationRecord {
+	if (Array.isArray(comp.items) && comp.items.length > 0) {
+		return comp;
+	}
+	const items: CompItemRef[] = [];
+	if (comp.bookends?.intro) {
+		items.push({ id: comp.bookends.intro, kind: 'bumper', role: 'intro' });
+	}
+	const premieres = comp.premiereChoices ?? {};
+	for (const clipId of comp.clipIds ?? []) {
+		if (premieres[clipId]) {
+			items.push({ id: premieres[clipId], kind: 'bumper', role: 'premiere' });
+		}
+		items.push({ id: clipId, kind: 'clip' });
+	}
+	if (comp.bookends?.end) {
+		items.push({ id: comp.bookends.end, kind: 'bumper', role: 'end' });
+	}
+	return items.length > 0 ? { ...comp, items } : comp;
+}
+
+export function humanCueRoleLabel(role?: string): string {
+	switch (role) {
+		case 'intro':
+			return 'Opening';
+		case 'premiere':
+			return 'World Premiere ident';
+		case 'end':
+			return 'Show sign-off';
+		default:
+			return role ?? '';
+	}
+}
+
+export function programmeMediaSegments(plan: CompilationPlan | null | undefined): PlanSegment[] {
+	if (!plan?.segments) return [];
+	return plan.segments.filter((s) => s.kind === 'clip' || s.kind === 'bumper');
+}
+
+export function matchesCatalogSearch(
+	item: CatalogItem,
+	query: string,
+	correction?: CorrectionEntry | null
+): boolean {
 	const trimmed = query.trim();
 	if (!trimmed) return true;
+	const eff = effectiveCatalogItem(item, correction);
 	const haystack = normalizeSearchText(
 		[
-			item.name,
-			item.title,
-			item.artist,
-			item.creatorName,
-			item.creatorDid,
-			item.contentDid,
-			item.label,
-			item.brandingLabel,
-			item.brandingStation,
-			item.genre,
-			item.description,
-			item.sha256,
-			...(item.tags ?? [])
+			eff.name,
+			eff.title,
+			eff.artist,
+			eff.creatorName,
+			eff.creatorDid,
+			eff.contentDid,
+			eff.handle,
+			eff.label,
+			eff.brandingLabel,
+			eff.brandingStation,
+			eff.genre,
+			eff.description,
+			eff.sha256,
+			eff.safetyStatus,
+			eff.safety,
+			eff.bpm !== undefined ? String(eff.bpm) : '',
+			eff.key,
+			...synthesizedTags(eff)
 		]
 			.filter(Boolean)
 			.join(' ')
@@ -456,7 +561,19 @@ export function loadWorkingCrates(): Record<string, string[]> {
 	try {
 		const raw = localStorage.getItem(WORKING_CRATE_KEY);
 		const parsed = raw ? JSON.parse(raw) : {};
-		return parsed && typeof parsed === 'object' ? parsed : {};
+		// Compatible with BOTH prior standalone Map-entries array `[[compId, entries[]]]`
+		// and desktop `Record<string, string[]>` format!
+		if (Array.isArray(parsed)) {
+			const migrated: Record<string, string[]> = {};
+			for (const pair of parsed) {
+				if (!Array.isArray(pair) || typeof pair[0] !== 'string' || !Array.isArray(pair[1])) continue;
+				migrated[pair[0]] = pair[1]
+					.map((entry) => (typeof entry === 'string' ? entry : entry?.id || entry?.key || ''))
+					.filter(Boolean);
+			}
+			return migrated;
+		}
+		return parsed && typeof parsed === 'object' ? (parsed as Record<string, string[]>) : {};
 	} catch {
 		return {};
 	}

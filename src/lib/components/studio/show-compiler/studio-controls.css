@@ -92,3 +92,21 @@
 	border-bottom: 1px solid var(--color-border-subtle);
 	color: var(--color-text-secondary);
 }
+
+.status-banner.ok {
+	background: var(--color-status-ok-soft);
+	border-bottom-color: var(--color-status-ok-border);
+	color: var(--color-status-ok);
+}
+
+.status-banner.warn {
+	background: var(--color-status-warn-soft);
+	border-bottom-color: var(--color-status-warn-border);
+	color: var(--color-status-warn);
+}
+
+.status-banner.error {
+	background: var(--color-status-danger-soft);
+	border-bottom-color: var(--color-status-danger-border);
+	color: var(--color-status-danger);
+}

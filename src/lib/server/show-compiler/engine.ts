@@ -43,6 +43,7 @@ import { SHOW_COMPILER_OPERATOR_ACTIONS } from '../../show-compiler/operator-act
 import { scanIncomingVideos } from '../branding-inventory.ts';
 import { brandingStore, resolveIncomingRoot } from '../branding-service.ts';
 import { resolveArtifactRoot, resolveMediaRoots } from '../media-boundary.ts';
+import { getShowrunnerBrandedUploadManager } from '../showrunner-branded-upload.ts';
 
 function sha256LocalFile(filePath: string): string {
 	const hash = createHash('sha256');
@@ -298,6 +299,13 @@ function serveFileResponse(request: Request, file: string): Response {
 		return new Response(null, { status, headers });
 	}
 	const nodeStream = createReadStream(file, { start, end });
+	if (request.signal) {
+		if (request.signal.aborted) {
+			nodeStream.destroy();
+		} else {
+			request.signal.addEventListener('abort', () => nodeStream.destroy(), { once: true });
+		}
+	}
 	const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
 	return new Response(webStream, { status, headers });
 }
@@ -1156,7 +1164,13 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		await ensureRecovered();
 		const url = new URL(request.url);
 		const method = request.method || 'GET';
-		const normalized = '/' + rawSubPath.split('?')[0].replace(/^\/+/u, '');
+		let decodedSubPath = rawSubPath.split('?')[0];
+		try {
+			decodedSubPath = decodeURIComponent(decodedSubPath);
+		} catch {
+			return jsonResponse(400, { ok: false, error: 'invalid_path' });
+		}
+		const normalized = '/' + decodedSubPath.replace(/^\/+/u, '');
 
 		if (REVIEW_ONLY && !['GET', 'HEAD'].includes(method) && normalized !== '/plan') {
 			return jsonResponse(403, { ok: false, error: 'proposal_read_only' });
@@ -1363,7 +1377,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									originalPath: item.filePath,
 									originalSha256: item.sourceSha256,
 									...(fileStatSig ? { brandedStatSig: fileStatSig } : {}),
-									name: basename(preferredPath),
+									name: title || basename(preferredPath),
 									title,
 									artist,
 									creatorName: artist,
@@ -1523,6 +1537,9 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 
 			if (normalized === '/programming-audit' && method === 'GET') {
+				if (!existsSync(CATALOG_FILE) || !existsSync(STATE_FILE)) {
+					return jsonResponse(404, { ok: false, error: 'state_missing', out: OUT });
+				}
 				const [state, inputs] = await Promise.all([readJson(STATE_FILE), programmingInputs()]);
 				return jsonResponse(200, await auditStateProgramming(state, inputs));
 			}
@@ -1535,7 +1552,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 
 			if (normalized === '/plan' && method === 'GET') {
-				if (!existsSync(CATALOG_FILE) && !existsSync(STATE_FILE)) {
+				if (!existsSync(CATALOG_FILE) || !existsSync(STATE_FILE)) {
 					return jsonResponse(404, { ok: false, error: 'state_missing', out: OUT });
 				}
 				return jsonResponse(200, await planStatus());
@@ -1773,11 +1790,39 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					}
 					const rewriteUrl = (relUrl: string) =>
 						relUrl.startsWith('/') ? BASE_FILES_PREFIX + relUrl.replace(/^\/+/u, '') : relUrl;
+					// When sending a show to broadcast, automatically ensure all approved
+					// branded & labeled videos are uploaded and registered in the connected
+					// Showrunner's Branded & Labeled Library (idempotent; skips already-synced clips).
+					let brandedLibraryUpload:
+						| { started: true; jobId: string; total: number }
+						| { started: false; reason: string }
+						| undefined;
+					if (body?.syncBrandedLibrary !== false) {
+						try {
+							const uploadJob = await getShowrunnerBrandedUploadManager().startUpload({
+								runtime: { ...process.env },
+								autoApprove: true,
+								trigger: 'broadcast-delivery',
+								compId
+							});
+							brandedLibraryUpload = {
+								started: true,
+								jobId: uploadJob.id,
+								total: uploadJob.counts.total
+							};
+						} catch (uploadErr) {
+							brandedLibraryUpload = {
+								started: false,
+								reason: uploadErr instanceof Error ? uploadErr.message : String(uploadErr)
+							};
+						}
+					}
 					return jsonResponse(200, {
 						ok: true,
 						revision,
 						planDigest: current.plan.digest,
 						...result,
+						...(brandedLibraryUpload ? { brandedLibraryUpload } : {}),
 						...(typeof result.playlistUrl === 'string' ? { playlistUrl: rewriteUrl(result.playlistUrl) } : {}),
 						...(typeof result.cuesUrl === 'string' ? { cuesUrl: rewriteUrl(result.cuesUrl) } : {})
 					});
