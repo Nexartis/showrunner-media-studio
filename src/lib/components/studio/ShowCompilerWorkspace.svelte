@@ -1711,6 +1711,7 @@
 			{#if subView === 'order' && !loadError}
 				{#if comps.length > 0}
 					<select
+						class="comp-select"
 						aria-label="Select compilation"
 						value={activeComp?.id ?? ''}
 						onchange={(e) => {
@@ -3740,6 +3741,12 @@
 	.toolbar-btn {
 		white-space: nowrap;
 		flex-shrink: 0;
+	}
+	.comp-select {
+		max-width: 240px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.source-tabs button {
 		cursor: pointer;
