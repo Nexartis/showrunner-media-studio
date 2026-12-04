@@ -669,7 +669,8 @@ export class ShowrunnerAutopilot {
 							overwriteCurator: false
 						});
 						// Never overwrite a human curator's saved label/title/template/decision
-						const humanSaved = item.saved && item.reviewerName !== 'Auto-Pilot';
+						const humanSaved =
+							item.saved && Boolean(item.reviewerName?.trim()) && item.reviewerName !== 'Auto-Pilot';
 						if (!item.label.handle && !humanSaved) {
 							try {
 								saveBrandingReview(runtimeEnv, {
@@ -741,7 +742,10 @@ export class ShowrunnerAutopilot {
 			if (!['verified', 'needs_review'].includes(item.researchStatus)) continue;
 
 			// Respect human curator saves: never rewrite a human-saved title, artist, template, or decision.
-			const humanSaved = item.saved && item.reviewerName !== 'Auto-Pilot';
+			// Note: validateBrandingReviews persists research_status with empty reviewerName + pending decision,
+			// which is NOT a human save.
+			const humanSaved =
+				item.saved && Boolean(item.reviewerName?.trim()) && item.reviewerName !== 'Auto-Pilot';
 			if (humanSaved) {
 				if (item.decision === 'approved') {
 					readyToBrandShas.push(item.sourceSha256);

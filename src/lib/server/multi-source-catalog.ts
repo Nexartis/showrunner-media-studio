@@ -99,7 +99,9 @@ export function isAlreadyBrandedSubmission(item: {
 	if (
 		item.assignmentStatus === 'branded_approved' ||
 		item.assignmentStatus === 'branded_pending_approval' ||
-		item.assignmentStatus === 'completed'
+		item.assignmentStatus === 'completed' ||
+		item.assignmentStatus === 'source_withdrawn' ||
+		item.assignmentStatus === 'archived'
 	) {
 		return true;
 	}
