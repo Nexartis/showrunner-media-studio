@@ -228,7 +228,7 @@ export function createShowCompilerAgentService(engine: ShowCompilerEngine): Show
 				const input = SHOW_COMPILER_ACTION_SCHEMAS.dj_sets_save_corrections.parse(args ?? {});
 				return request('corrections', 'PUT', {
 					revision: input.expectedRevision,
-					updates: input.updates
+					entries: input.updates
 				});
 			}
 			case 'dj_sets_create_compilation': {
