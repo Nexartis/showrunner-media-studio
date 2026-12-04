@@ -27,6 +27,17 @@ if (check.status !== 0) {
 	}
 }
 
+console.log(`[test:desktop] Typechecking desktop/main.ts with ${denoBin}...`);
+const typecheck = spawnSync(denoBin, ['check', 'desktop/main.ts'], {
+	stdio: 'inherit'
+});
+if (typecheck.error || typecheck.status !== 0) {
+	if (typecheck.error) {
+		console.error(`[test:desktop] desktop_typecheck_spawn_failed: ${typecheck.error.message}`);
+	}
+	process.exit(typecheck.status ?? 1);
+}
+
 console.log(`[test:desktop] Running desktop tests with ${denoBin}...`);
 const res = spawnSync(denoBin, ['test', '-A', 'desktop/test/'], {
 	stdio: 'inherit'

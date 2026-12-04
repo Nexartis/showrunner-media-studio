@@ -15,6 +15,7 @@ import {
 	createHardwareAccelerationProbe,
 	desktopLockPath,
 	focusExistingDesktopWindow,
+	probeHardwareAcceleration,
 	releaseDesktopInstanceLock
 } from './src/server.ts';
 
@@ -79,9 +80,9 @@ async function main(): Promise<void> {
 	}
 
 	const resolvedFfmpeg = resolveFfmpegPaths(Deno.build.os);
-	const probeAcceleration = createHardwareAccelerationProbe({
-		ffmpegPath: resolvedFfmpeg.ffmpeg
-	});
+	const probeAcceleration = createHardwareAccelerationProbe(() =>
+		probeHardwareAcceleration(resolvedFfmpeg.ffmpeg)
+	);
 	const acceleration = await probeAcceleration();
 	const accelerationLabel = acceleration === 'videotoolbox'
 		? 'Apple VideoToolbox (h264_videotoolbox probe confirmed)'
