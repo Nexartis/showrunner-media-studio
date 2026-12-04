@@ -11,7 +11,10 @@
 	import ShowCompilerModals, { type ActiveCompilerModal } from './show-compiler/ShowCompilerModals.svelte';
 	import './show-compiler/studio-controls.css';
 	import {
+		analyzeCatalogIntelligence,
 		effectiveCatalogItem,
+		fetchBroadcastHistory,
+		fetchTransitionSuggestions,
 		formatDuration,
 		formatTimecode,
 		humanAssetTypeLabel,
@@ -26,6 +29,7 @@
 		saveWorkingCrates,
 		showCompilerApi,
 		synthesizedTags,
+		type BroadcastTransitionTemplateId,
 		type CatalogItem,
 		type CompItemRef,
 		type CompilationRecord,
@@ -35,8 +39,13 @@
 		type DeliveryPackageResult,
 		type PlanStatusResponse,
 		type ShowrunnerCloudEntry,
-		type ShowrunnerDownloadJob
+		type ShowrunnerDownloadJob,
+		type TransitionSuggestionsResponse
 	} from '$lib/show-compiler/client';
+	import {
+		BROADCAST_TRANSITION_TEMPLATES,
+		getTransitionTemplate
+	} from '$lib/dj-mix/transition-templates';
 
 	type SubView = 'order' | 'nle' | 'bumper';
 	type LibrarySource = 'local' | 'published' | 'private' | 'cached';
@@ -120,9 +129,14 @@
 	let tagFilter = $state('');
 	let durationFilter = $state<'' | 'short' | 'standard' | 'long'>('');
 	let safetyFilter = $state<'' | 'clear' | 'attention'>('');
-	let sortBy = $state<'title' | 'creator' | 'shortest' | 'longest'>('title');
+	let historyFilter = $state<'' | 'unplayed' | 'greatest_hits' | 'favorites' | 'seasonal'>('');
+	let sortBy = $state<'title' | 'creator' | 'shortest' | 'longest' | 'most_played' | 'least_played' | 'bpm' | 'energy'>('title');
 	let reviewFilter = $state<'' | 'gaps' | 'sent_back' | 'resolved'>('');
 	let syncingLocal = $state(false);
+	let syncingHistory = $state(false);
+	let analyzingPacing = $state(false);
+	let historySummary = $state('');
+	let transitionAdvice = $state<TransitionSuggestionsResponse | null>(null);
 	let localPage = $state(0);
 	const LOCAL_PAGE_SIZE = 100;
 
@@ -220,7 +234,7 @@
 	let autoBuilding = $state(false);
 
 	const activeFilterCount = $derived(
-		[kindFilter, genreFilter, tagFilter, durationFilter, safetyFilter, reviewFilter].filter(Boolean)
+		[kindFilter, genreFilter, tagFilter, durationFilter, safetyFilter, reviewFilter, historyFilter].filter(Boolean)
 			.length
 	);
 
@@ -407,7 +421,117 @@
 		durationFilter = '';
 		safetyFilter = '';
 		reviewFilter = '';
+		historyFilter = '';
 		localPage = 0;
+	}
+
+	async function handleSyncBroadcastHistory(): Promise<void> {
+		if (syncingHistory) return;
+		syncingHistory = true;
+		setStatus('Syncing prior broadcast episodes, airings & favorites from Showrunner…', 'info');
+		try {
+			const report = await fetchBroadcastHistory({ refresh: true });
+			const catalogRes = await showCompilerApi.fetchCatalog();
+			if (catalogRes.ok) catalogItems = catalogRes.data.items ?? [];
+			const t = report.totals;
+			historySummary = `${t.episodes} shows · ${t.localUnplayedGems} unplayed gems · ${t.totalVerifiedAirings} airings`;
+			setStatus(
+				`Broadcast history synced (${report.source}): ${t.episodes} prior shows, ${t.totalVerifiedAirings} verified airings, ${t.localUnplayedGems} local unplayed gems.`,
+				report.warnings?.length ? 'warn' : 'ok'
+			);
+		} catch (error) {
+			setStatus(
+				error instanceof Error ? error.message : 'Unable to sync prior broadcast history.',
+				'error'
+			);
+		} finally {
+			syncingHistory = false;
+		}
+	}
+
+	function setDefaultTransitionTemplate(templateId: BroadcastTransitionTemplateId): void {
+		if (reviewOnly || !activeComp) return;
+		mutateActiveComp((draft) => ({
+			...draft,
+			defaultTransitionTemplate: templateId
+		}));
+		setStatus(`Default show transition set to ${getTransitionTemplate(templateId).label}.`, 'ok');
+	}
+
+	function setBoundaryTransition(index: number, templateId: BroadcastTransitionTemplateId | ''): void {
+		if (reviewOnly || !activeComp) return;
+		mutateActiveComp((draft) => {
+			const items = [...(draft.items ?? activeItems)];
+			const cue = items[index];
+			if (!cue) return draft;
+			if (!templateId) {
+				const nextCue: CompItemRef = { id: cue.id, kind: cue.kind, ...(cue.role ? { role: cue.role } : {}) };
+				items[index] = nextCue;
+			} else {
+				const tpl = getTransitionTemplate(templateId);
+				items[index] = {
+					...cue,
+					transitionToNext: {
+						templateId: tpl.id,
+						fadeOutSeconds: tpl.fadeOutSeconds,
+						holdLastFrameSeconds: tpl.holdLastFrameSeconds,
+						pauseSeconds: tpl.pauseSeconds,
+						fadeInSeconds: tpl.fadeInSeconds,
+						audioCurve: tpl.audioCurve,
+						source: 'operator'
+					}
+				};
+			}
+			return { ...draft, items };
+		});
+	}
+
+	async function handleSuggestPacing(): Promise<void> {
+		if (!activeComp || analyzingPacing) return;
+		analyzingPacing = true;
+		setStatus('Analyzing clip endings, silence tails, energy & pacing for transition suggestions…', 'info');
+		try {
+			const unanalyzedIds = activeItems
+				.map((cue) => cue.id)
+				.filter((id) => !effectiveCatalogById.get(id)?.intelligenceAnalyzedAt);
+			if (unanalyzedIds.length > 0) {
+				await analyzeCatalogIntelligence({ ids: unanalyzedIds.slice(0, 24), limit: 24 });
+				const catalogRes = await showCompilerApi.fetchCatalog();
+				if (catalogRes.ok) catalogItems = catalogRes.data.items ?? [];
+			}
+			const advice = await fetchTransitionSuggestions(activeComp.id);
+			transitionAdvice = advice;
+			setStatus(advice.summary, advice.recommendedChanges.length > 0 ? 'info' : 'ok');
+		} catch (error) {
+			setStatus(
+				error instanceof Error ? error.message : 'Unable to compute transition suggestions.',
+				'error'
+			);
+		} finally {
+			analyzingPacing = false;
+		}
+	}
+
+	function applyAllTransitionSuggestions(): void {
+		if (reviewOnly || !activeComp || !transitionAdvice) return;
+		const suggestions = transitionAdvice.suggestions;
+		mutateActiveComp((draft) => {
+			const items = [...(draft.items ?? activeItems)];
+			for (const s of suggestions) {
+				if (items[s.index]) {
+					items[s.index] = {
+						...items[s.index],
+						transitionToNext: { ...s.suggested, source: 'auto' }
+					};
+				}
+			}
+			return { ...draft, items };
+		});
+		setStatus(
+			`Applied ${transitionAdvice.recommendedChanges.length} pacing transition suggestion(s) (${transitionAdvice.totalRuntimeDeltaSeconds >= 0 ? '+' : ''}${transitionAdvice.totalRuntimeDeltaSeconds.toFixed(1)}s). Save order to lock.`,
+			'ok'
+		);
+		transitionAdvice = null;
 	}
 
 	const filteredLocalCatalog = $derived.by(() => {
@@ -431,6 +555,19 @@
 					return false;
 				}
 			}
+			if (historyFilter === 'unplayed') {
+				if (eff.kind === 'bumper') return false;
+				if (eff.neverAired === false || (eff.airingCount ?? 0) > 0 || (eff.playlistAppearances ?? 0) > 0) {
+					return false;
+				}
+			}
+			if (historyFilter === 'greatest_hits') {
+				if ((eff.airingCount ?? 0) <= 0 && (eff.playlistAppearances ?? 0) <= 0 && !eff.isFavorite) {
+					return false;
+				}
+			}
+			if (historyFilter === 'favorites' && !eff.isFavorite) return false;
+			if (historyFilter === 'seasonal' && !(eff.seasonalTags && eff.seasonalTags.length > 0)) return false;
 			if (reviewFilter === 'sent_back') return corr?.review?.state === 'sent_back';
 			if (reviewFilter === 'resolved') return corr?.review?.state === 'resolved';
 			if (reviewFilter === 'gaps') {
@@ -441,6 +578,23 @@
 		return filtered.sort((a, b) => {
 			const ea = effectiveCatalogById.get(a.id) ?? a;
 			const eb = effectiveCatalogById.get(b.id) ?? b;
+			if (sortBy === 'most_played') {
+				return (
+					(eb.airingCount ?? 0) - (ea.airingCount ?? 0) ||
+					(eb.playlistAppearances ?? 0) - (ea.playlistAppearances ?? 0) ||
+					Number(Boolean(eb.isFavorite)) - Number(Boolean(ea.isFavorite)) ||
+					(ea.title || ea.name).localeCompare(eb.title || eb.name)
+				);
+			}
+			if (sortBy === 'least_played') {
+				return (
+					(ea.airingCount ?? 0) - (eb.airingCount ?? 0) ||
+					(ea.playlistAppearances ?? 0) - (eb.playlistAppearances ?? 0) ||
+					(ea.title || ea.name).localeCompare(eb.title || eb.name)
+				);
+			}
+			if (sortBy === 'bpm') return (eb.bpm ?? 0) - (ea.bpm ?? 0);
+			if (sortBy === 'energy') return (eb.energy ?? 0) - (ea.energy ?? 0);
 			if (sortBy === 'shortest') return (ea.durationSeconds ?? 0) - (eb.durationSeconds ?? 0);
 			if (sortBy === 'longest') return (eb.durationSeconds ?? 0) - (ea.durationSeconds ?? 0);
 			if (sortBy === 'creator') {
@@ -2155,6 +2309,28 @@
 								>
 									{rotatingBumpers ? 'Rotating…' : 'Rotate bumpers'}
 								</button>
+								<select
+									class="transition-default-select"
+									aria-label="Default show transition template"
+									disabled={reviewOnly}
+									value={activeComp.defaultTransitionTemplate ?? 'standard_broadcast'}
+									onchange={(e) =>
+										setDefaultTransitionTemplate(e.currentTarget.value as BroadcastTransitionTemplateId)}
+									title="Consistent default transition template applied across this compilation"
+								>
+									{#each BROADCAST_TRANSITION_TEMPLATES as tpl (tpl.id)}
+										<option value={tpl.id}>Pacing: {tpl.label}</option>
+									{/each}
+								</select>
+								<button
+									type="button"
+									class="btn-ghost"
+									disabled={reviewOnly || analyzingPacing || activeItems.length < 2}
+									onclick={() => void handleSuggestPacing()}
+									title="Analyze clip endings, silence tails, and energy to recommend per-boundary transition templates"
+								>
+									{analyzingPacing ? 'Analyzing pacing…' : 'Suggest pacing'}
+								</button>
 								{#if activeSummary?.reviewRender}
 									<button
 										type="button"
@@ -2232,6 +2408,48 @@
 										<span class="hint">Ready for Showrunner upload · this action does not publish.</span>
 									{/if}
 								</div>
+							</div>
+						{/if}
+
+						{#if transitionAdvice && transitionAdvice.compId === activeComp.id}
+							<div class="pacing-advice-banner">
+								<div class="pacing-advice-head">
+									<div>
+										<strong>Transition Pacing Advisor</strong>
+										<span class="pacing-advice-summary">{transitionAdvice.summary}</span>
+									</div>
+									<div class="pacing-advice-btns">
+										{#if transitionAdvice.recommendedChanges.length > 0}
+											<button
+												type="button"
+												class="btn-primary"
+												disabled={reviewOnly}
+												onclick={applyAllTransitionSuggestions}
+											>
+												Apply {transitionAdvice.recommendedChanges.length} suggestion{transitionAdvice.recommendedChanges.length === 1 ? '' : 's'}
+											</button>
+										{/if}
+										<button
+											type="button"
+											class="btn-mini"
+											onclick={() => (transitionAdvice = null)}
+										>
+											Dismiss
+										</button>
+									</div>
+								</div>
+								{#if transitionAdvice.recommendedChanges.length > 0}
+									<ul class="pacing-advice-list">
+										{#each transitionAdvice.recommendedChanges.slice(0, 6) as rec (rec.index)}
+											<li>
+												<span class="mini-badge ok">
+													#{rec.index + 1} → {getTransitionTemplate(rec.suggested.templateId).label}
+												</span>
+												<span>{rec.reason}</span>
+											</li>
+										{/each}
+									</ul>
+								{/if}
 							</div>
 						{/if}
 
@@ -2453,6 +2671,39 @@
 													Full inspector…
 												</button>
 											</div>
+										</div>
+									{/if}
+									{#if index < activeItems.length - 1}
+										{@const boundarySpec = cue.transitionToNext}
+										{@const activeTplId = boundarySpec?.templateId ?? ''}
+										{@const resolvedTpl = getTransitionTemplate(
+											boundarySpec?.templateId ?? activeComp.defaultTransitionTemplate ?? 'standard_broadcast'
+										)}
+										<div class="cue-boundary-strip">
+											<span class="boundary-arrow" aria-hidden="true">↳</span>
+											<select
+												class="boundary-select"
+												class:custom={Boolean(activeTplId && activeTplId !== (activeComp.defaultTransitionTemplate ?? 'standard_broadcast'))}
+												aria-label={`Transition after cue ${index + 1}`}
+												disabled={reviewOnly}
+												value={activeTplId}
+												onchange={(e) =>
+													setBoundaryTransition(
+														index,
+														e.currentTarget.value as BroadcastTransitionTemplateId | ''
+													)}
+												title={boundarySpec?.rationale || resolvedTpl.description}
+											>
+												<option value="">Default ({getTransitionTemplate(activeComp.defaultTransitionTemplate ?? 'standard_broadcast').shortBadge})</option>
+												{#each BROADCAST_TRANSITION_TEMPLATES as tpl (tpl.id)}
+													<option value={tpl.id}>{tpl.label} · {tpl.shortBadge}</option>
+												{/each}
+											</select>
+											{#if boundarySpec?.rationale}
+												<span class="boundary-note" title={boundarySpec.rationale}>
+													{boundarySpec.rationale}
+												</span>
+											{/if}
 										</div>
 									{/if}
 								</li>
@@ -2791,6 +3042,10 @@
 									>
 										<option value="title">Sort: Title</option>
 										<option value="creator">Sort: Creator</option>
+										<option value="most_played">Sort: Greatest Hits (Most played)</option>
+										<option value="least_played">Sort: Unplayed First</option>
+										<option value="bpm">Sort: Tempo (BPM)</option>
+										<option value="energy">Sort: Energy</option>
 										<option value="shortest">Sort: Shortest</option>
 										<option value="longest">Sort: Longest</option>
 									</select>
@@ -2805,6 +3060,79 @@
 							<div class="active-filter-strip">
 								<span>{activeFilterCount > 0 ? `${activeFilterCount} filter(s) active` : 'Search active'}</span>
 								<button type="button" class="btn-mini" onclick={clearLocalFilters}>Clear</button>
+							</div>
+						{/if}
+
+						{#if librarySource === 'local'}
+							<div class="discovery-pill-row">
+								<button
+									type="button"
+									class="btn-mini"
+									class:active-filter-btn={historyFilter === ''}
+									onclick={() => {
+										historyFilter = '';
+										localPage = 0;
+									}}
+								>
+									All
+								</button>
+								<button
+									type="button"
+									class="btn-mini"
+									class:active-filter-btn={historyFilter === 'unplayed'}
+									onclick={() => {
+										historyFilter = historyFilter === 'unplayed' ? '' : 'unplayed';
+										localPage = 0;
+									}}
+									title="Videos that have never aired in a prior Showrunner broadcast"
+								>
+									Unplayed gems
+								</button>
+								<button
+									type="button"
+									class="btn-mini"
+									class:active-filter-btn={historyFilter === 'greatest_hits'}
+									onclick={() => {
+										historyFilter = historyFilter === 'greatest_hits' ? '' : 'greatest_hits';
+										sortBy = historyFilter === 'greatest_hits' ? 'most_played' : 'title';
+										localPage = 0;
+									}}
+									title="Most-played tracks across prior Showrunner broadcasts"
+								>
+									Greatest hits
+								</button>
+								<button
+									type="button"
+									class="btn-mini"
+									class:active-filter-btn={historyFilter === 'favorites'}
+									onclick={() => {
+										historyFilter = historyFilter === 'favorites' ? '' : 'favorites';
+										localPage = 0;
+									}}
+								>
+									Favorites
+								</button>
+								<button
+									type="button"
+									class="btn-mini"
+									class:active-filter-btn={historyFilter === 'seasonal'}
+									onclick={() => {
+										historyFilter = historyFilter === 'seasonal' ? '' : 'seasonal';
+										localPage = 0;
+									}}
+									title="Christmas, holiday, winter, Halloween, summer & seasonal videos"
+								>
+									Seasonal
+								</button>
+								<button
+									type="button"
+									class="btn-mini"
+									disabled={syncingHistory}
+									onclick={() => void handleSyncBroadcastHistory()}
+									title={historySummary || 'Sync prior broadcasts, airings & favorites from musicvideoshow.ai'}
+								>
+									{syncingHistory ? 'Syncing…' : 'Sync history'}
+								</button>
 							</div>
 						{/if}
 					</div>
@@ -2873,6 +3201,27 @@
 											</span>
 											{#if inActive}
 												<span class="mini-badge ok">In order</span>
+											{/if}
+											{#if item.isFavorite}
+												<span class="mini-badge ok" title="Showrunner curator favorite">★ Fav</span>
+											{/if}
+											{#if (item.airingCount ?? 0) > 0}
+												<span
+													class="mini-badge muted"
+													title={`Aired ${item.airingCount}× across ${item.playlistAppearances ?? 1} show(s)`}
+												>
+													Played {item.airingCount}×
+												</span>
+											{:else if item.neverAired === true && item.kind !== 'bumper'}
+												<span class="mini-badge ok" title="Never aired in prior synced broadcasts">
+													Unplayed gem
+												</span>
+											{/if}
+											{#if item.bpm}
+												<span class="mini-badge muted">{item.bpm} BPM</span>
+											{/if}
+											{#if item.seasonalTags && item.seasonalTags.length > 0}
+												<span class="mini-badge warn">{item.seasonalTags[0]}</span>
 											{/if}
 											{#if otherComps.length > 0}
 												<span
@@ -3826,5 +4175,97 @@
 		color: var(--color-accent-interactive);
 		background: var(--color-accent-interactive-soft);
 		border-radius: var(--radius-sm);
+	}
+	.discovery-pill-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.28rem;
+		padding-top: 0.2rem;
+	}
+	.transition-default-select {
+		max-width: 14rem;
+		padding: 0.28rem 0.5rem;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--color-border-strong);
+		background: var(--color-surface-raised);
+		color: var(--color-text-primary);
+		font-size: var(--text-xs);
+	}
+	.pacing-advice-banner {
+		margin-bottom: 0.5rem;
+		padding: 0.6rem 0.75rem;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-accent-interactive-border);
+		background: var(--color-accent-interactive-soft);
+		display: flex;
+		flex-direction: column;
+		gap: 0.45rem;
+	}
+	.pacing-advice-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.6rem;
+		flex-wrap: wrap;
+	}
+	.pacing-advice-summary {
+		display: block;
+		font-size: var(--text-xs);
+		color: var(--color-text-secondary);
+		margin-top: 0.1rem;
+	}
+	.pacing-advice-btns {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
+	}
+	.pacing-advice-list {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+		font-size: var(--text-xs);
+		color: var(--color-text-secondary);
+	}
+	.pacing-advice-list li {
+		display: flex;
+		align-items: baseline;
+		gap: 0.45rem;
+	}
+	.cue-boundary-strip {
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+		padding: 0.18rem 0.65rem 0.26rem 2.3rem;
+		border-top: 1px dashed var(--color-border-subtle);
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+	.boundary-arrow {
+		opacity: 0.65;
+	}
+	.boundary-select {
+		max-width: 15.5rem;
+		padding: 0.12rem 0.35rem;
+		border-radius: var(--radius-xs);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-base);
+		color: var(--color-text-secondary);
+		font-size: var(--text-2xs);
+	}
+	.boundary-select.custom {
+		border-color: var(--color-accent-interactive-border);
+		color: var(--color-accent-interactive);
+		background: var(--color-accent-interactive-soft);
+	}
+	.boundary-note {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
 	}
 </style>

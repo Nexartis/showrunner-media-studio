@@ -12,6 +12,13 @@
  *  - 0.1 s pause between segments; 0.5 s fade in/out.
  */
 import { z } from 'zod';
+import {
+	BROADCAST_TRANSITION_TEMPLATE_IDS,
+	resolveBoundaryTransition,
+	type BroadcastTransitionTemplateId,
+	type CueTransitionSpec,
+	type ResolvedBoundaryTransition
+} from './transition-templates.ts';
 
 export const COMPILATION_FIT_SCHEMA = 'aimvs-compilation-fit/v3' as const;
 
@@ -36,6 +43,16 @@ export class CompilationFitError extends Error {
 }
 
 const finite = z.number().refine(Number.isFinite, 'must be finite');
+const transitionSpecSchema = z.object({
+	templateId: z.enum(BROADCAST_TRANSITION_TEMPLATE_IDS),
+	fadeOutSeconds: finite.refine((value) => value >= 0 && value <= 6, 'must be 0..6s').optional(),
+	holdLastFrameSeconds: finite.refine((value) => value >= 0 && value <= 4, 'must be 0..4s').optional(),
+	pauseSeconds: finite.refine((value) => value >= 0 && value <= 8, 'must be 0..8s').optional(),
+	fadeInSeconds: finite.refine((value) => value >= 0 && value <= 6, 'must be 0..6s').optional(),
+	audioCurve: z.enum(['tri', 'exp', 'qsin', 'log']).optional(),
+	rationale: z.string().max(400).optional(),
+	source: z.enum(['auto', 'agent', 'operator']).optional()
+});
 const itemSchema = z.object({
 	id: z.string().min(1).max(4096),
 	durationSeconds: finite.refine((value) => value > 0, 'must be positive')
@@ -47,6 +64,7 @@ const inputSchema = z.object({
 	bumpers: z.array(itemSchema).optional().default([]),
 	pauseSeconds: finite.refine((value) => value >= 0, 'must be >= 0').optional().default(0.1),
 	fadeSeconds: finite.refine((value) => value >= 0, 'must be >= 0').optional().default(0.5),
+	defaultTransitionTemplate: z.enum(BROADCAST_TRANSITION_TEMPLATE_IDS).optional(),
 	bumperEveryMin: z.number().int().min(1).max(10).optional().default(2),
 	bumperEveryMax: z.number().int().min(1).max(10).optional().default(3),
 	generatedMinSeconds: finite.refine((value) => value > 0, 'must be > 0').optional().default(15),
@@ -59,7 +77,15 @@ const inputSchema = z.object({
 	endBumperId: z.string().optional(),
 	broadcast: z.object({
 		showId: z.string().regex(/^comp-\d{2}$/u),
-		items: z.array(z.object({ id: z.string(), kind: z.enum(['clip', 'bumper']) })).optional(),
+		items: z
+			.array(
+				z.object({
+					id: z.string(),
+					kind: z.enum(['clip', 'bumper']),
+					transitionToNext: transitionSpecSchema.optional()
+				})
+			)
+			.optional(),
 		allowAuthoredStationCues: z.boolean().optional(),
 		bookends: z.object({ intro: itemSchema.optional(), end: itemSchema.optional() }).optional(),
 		introSeconds: finite.refine((value) => value > 0, 'must be positive').optional(),
@@ -78,6 +104,8 @@ export interface CompilationFitSegment {
 	readonly startFrame: number;
 	readonly frameCount: number;
 	readonly durationSeconds: number;
+	readonly fadeInFrames?: number;
+	readonly transitionOut?: ResolvedBoundaryTransition;
 }
 
 export interface CompilationFitPlan {
@@ -105,6 +133,7 @@ interface PlannedItem {
 	kind: 'clip' | 'bumper';
 	id: string;
 	frames: number;
+	transitionToNext?: CueTransitionSpec;
 }
 
 export function planCompilationFit(rawInput: CompilationFitInput): CompilationFitPlan {
@@ -225,7 +254,11 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 			if (!media) refusal('compilation_fit_invalid_input', `Unknown ${entry.kind}: ${entry.id}`);
 			const premiere = entry.kind === 'clip' && premiereSet.has(entry.id) ? premiereBumperFor(entry.id) : undefined;
 			if (premiere) items.push({ kind: 'bumper', ...premiere });
-			items.push({ kind: entry.kind, ...media });
+			items.push({
+				kind: entry.kind,
+				...media,
+				...(entry.transitionToNext ? { transitionToNext: entry.transitionToNext } : {})
+			});
 		}
 	} else if (legacy) {
 		items.length = 0;
@@ -294,29 +327,74 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 		warnings.push(`generated_intro_long: ${(generated / input.fps).toFixed(1)} s`);
 	}
 
+	const hasCustomTransitions = Boolean(
+		input.defaultTransitionTemplate || items.some((item) => Boolean(item.transitionToNext))
+	);
+	const fallbackTemplate: BroadcastTransitionTemplateId =
+		input.defaultTransitionTemplate ?? 'standard_broadcast';
+	const boundaryFor = (item: PlannedItem | undefined): ResolvedBoundaryTransition | undefined => {
+		if (!hasCustomTransitions) return undefined;
+		return resolveBoundaryTransition(item?.transitionToNext, input.fps, fallbackTemplate);
+	};
+	const gapFramesAfter = (item: PlannedItem | undefined): number => {
+		const boundary = boundaryFor(item);
+		return boundary ? boundary.holdLastFrameFrames + boundary.pauseFrames : pauseFrames;
+	};
 	const segments: CompilationFitSegment[] = [];
 	let total = 0;
 	let sourceFrames = 0;
-	const add = (kind: CompilationFitSegmentKind, id: string, frames: number, role?: CompilationFitSegment['role']) => {
+	const add = (
+		kind: CompilationFitSegmentKind,
+		id: string,
+		frames: number,
+		role?: CompilationFitSegment['role'],
+		extras?: { fadeInFrames?: number; transitionOut?: ResolvedBoundaryTransition }
+	) => {
 		if (frames < 1) return;
 		const frameCount = Math.round(frames);
-		segments.push({ kind, id, ...(role ? { role } : {}), startFrame: total, frameCount, durationSeconds: frameCount / input.fps });
+		segments.push({
+			kind,
+			id,
+			...(role ? { role } : {}),
+			startFrame: total,
+			frameCount,
+			durationSeconds: frameCount / input.fps,
+			...(extras?.fadeInFrames !== undefined ? { fadeInFrames: extras.fadeInFrames } : {}),
+			...(extras?.transitionOut ? { transitionOut: extras.transitionOut } : {})
+		});
 		total += frameCount;
 		if (kind === 'clip' || kind === 'bumper') sourceFrames += frameCount;
 	};
-	const pause = () => add('pause', 'pause', pauseFrames);
+	const pause = (frames = pauseFrames) => add('pause', 'pause', frames);
 	if (natural) {
 		if (bookends?.intro) {
 			add('bumper', bookends.intro.id, Math.max(1, Math.round(bookends.intro.durationSeconds * input.fps)), 'intro');
 			pause();
 		}
+		let incomingFadeFrames: number | undefined;
 		for (const [index, item] of items.entries()) {
-			if (index > 0) pause();
-			add(item.kind, item.id, item.frames);
+			const hasNext = index < items.length - 1 || Boolean(bookends?.end);
+			const outBoundary = hasNext ? boundaryFor(item) : undefined;
+			add(item.kind, item.id, item.frames, undefined, {
+				...(incomingFadeFrames !== undefined ? { fadeInFrames: incomingFadeFrames } : {}),
+				...(outBoundary ? { transitionOut: outBoundary } : {})
+			});
+			if (index < items.length - 1) {
+				pause(gapFramesAfter(item));
+				incomingFadeFrames = outBoundary?.fadeInFrames;
+			}
 		}
 		if (bookends?.end) {
-			pause();
-			add('bumper', bookends.end.id, Math.max(1, Math.round(bookends.end.durationSeconds * input.fps)), 'end');
+			const lastItem = items[items.length - 1];
+			const lastBoundary = boundaryFor(lastItem);
+			pause(gapFramesAfter(lastItem));
+			add(
+				'bumper',
+				bookends.end.id,
+				Math.max(1, Math.round(bookends.end.durationSeconds * input.fps)),
+				'end',
+				lastBoundary ? { fadeInFrames: lastBoundary.fadeInFrames } : undefined
+			);
 		}
 		if (!Number.isSafeInteger(total) || total < 1) {
 			refusal('compilation_fit_invalid_input', 'The programmed order does not fit the frame counter.');

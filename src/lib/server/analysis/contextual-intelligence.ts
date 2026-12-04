@@ -1,0 +1,529 @@
+// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// Copyright (c) 2026 Nexartis, LLC. All rights reserved.
+
+/**
+ * Local Contextual Video Intelligence & Boundary Cadence Analyzer.
+ *
+ * Extracts broadcast-actionable signal metadata using bundled FFmpeg + pure
+ * TypeScript DSP (no Python/Docker dependency), cached durably by SHA-256:
+ *   - EBU R128 loudness (`integratedLufs`, `truePeakDbtp`, `loudnessRangeLu`)
+ *   - Silence & black-frame boundary windows (`head/tailSilenceSeconds`, `head/tailBlackSeconds`)
+ *   - Energy profile (`energy`, `energyBand`, `introRmsDb`, `bodyRmsDb`, `tailRmsDb`, `tailDecayDb`)
+ *   - Estimated tempo (`bpm`, `bpmConfidence`) via onset-flux autocorrelation
+ *   - Intro/outro cadence classification (`openingCadence`, `endingCadence`)
+ *   - Contextual facets (`moods[]`, `themes[]`, `seasons[]`)
+ */
+
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { dirname, join } from 'node:path';
+import type {
+	BroadcastTransitionTemplateId,
+	EndingCadence,
+	EnergyBand,
+	OpeningCadence
+} from '../../dj-mix/transition-templates';
+import { extractContextualFacets } from '../showrunner-broadcast-history';
+
+export const CONTEXTUAL_INTELLIGENCE_SCHEMA = 'aimvs-media-intelligence/v1' as const;
+
+export interface TimeInterval {
+	startSeconds: number;
+	endSeconds: number;
+	durationSeconds: number;
+}
+
+export interface MediaIntelligenceRecord {
+	schema: typeof CONTEXTUAL_INTELLIGENCE_SCHEMA;
+	sha256: string;
+	analyzedAt: string;
+	durationSeconds: number;
+	integratedLufs: number | null;
+	truePeakDbtp: number | null;
+	loudnessRangeLu: number | null;
+	bpm: number | null;
+	bpmConfidence: number;
+	energy: number;
+	energyBand: EnergyBand;
+	introRmsDb: number | null;
+	bodyRmsDb: number | null;
+	tailRmsDb: number | null;
+	tailDecayDb: number | null;
+	headSilenceSeconds: number;
+	tailSilenceSeconds: number;
+	headBlackSeconds: number;
+	tailBlackSeconds: number;
+	blackSegmentCount: number;
+	openingCadence: OpeningCadence;
+	endingCadence: EndingCadence;
+	recommendedExitTemplate: BroadcastTransitionTemplateId;
+	moods: string[];
+	themes: string[];
+	seasons: string[];
+}
+
+function resolveFfmpegBin(): string {
+	return process.env.MEDIA_STUDIO_FFMPEG_PATH?.trim() || 'ffmpeg';
+}
+
+function runFfmpegText(args: readonly string[], timeoutMs = 120_000): Promise<{ stdout: string; stderr: string }> {
+	return new Promise((resolve, reject) => {
+		execFile(
+			resolveFfmpegBin(),
+			[...args],
+			{ maxBuffer: 64 * 1024 * 1024, timeout: timeoutMs },
+			(error, stdout, stderr) => {
+				if (error) reject(error);
+				else resolve({ stdout: String(stdout), stderr: String(stderr) });
+			}
+		);
+	});
+}
+
+function runFfmpegBuffer(args: readonly string[], timeoutMs = 120_000): Promise<Buffer> {
+	return new Promise((resolve, reject) => {
+		execFile(
+			resolveFfmpegBin(),
+			[...args],
+			{ encoding: 'buffer', maxBuffer: 128 * 1024 * 1024, timeout: timeoutMs },
+			(error, stdout) => {
+				if (error) reject(error);
+				else resolve(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout));
+			}
+		);
+	});
+}
+
+const SILENCE_START_RE = /silence_start:\s*([0-9]+(?:\.[0-9]+)?)/g;
+const SILENCE_END_RE = /silence_end:\s*([0-9]+(?:\.[0-9]+)?)\s*\|\s*silence_duration:\s*([0-9]+(?:\.[0-9]+)?)/g;
+const BLACK_RE =
+	/black_start:\s*([0-9]+(?:\.[0-9]+)?)\s+black_end:\s*([0-9]+(?:\.[0-9]+)?)\s+black_duration:\s*([0-9]+(?:\.[0-9]+)?)/g;
+
+export function parseSilenceIntervals(stderr: string, durationSeconds: number): TimeInterval[] {
+	const starts = [...stderr.matchAll(SILENCE_START_RE)].map((m) => Number(m[1]));
+	const ends = [...stderr.matchAll(SILENCE_END_RE)].map((m) => ({
+		end: Number(m[1]),
+		dur: Number(m[2])
+	}));
+	const intervals: TimeInterval[] = [];
+	for (const { end, dur } of ends) {
+		if (!Number.isFinite(end) || !Number.isFinite(dur)) continue;
+		const start = Math.max(0, Math.round((end - dur) * 1000) / 1000);
+		intervals.push({ startSeconds: start, endSeconds: end, durationSeconds: dur });
+	}
+	// Handle trailing open silence_start without a closing silence_end
+	if (starts.length > ends.length) {
+		const lastStart = starts[starts.length - 1];
+		if (Number.isFinite(lastStart) && lastStart < durationSeconds) {
+			intervals.push({
+				startSeconds: lastStart,
+				endSeconds: durationSeconds,
+				durationSeconds: Math.max(0, Math.round((durationSeconds - lastStart) * 1000) / 1000)
+			});
+		}
+	}
+	return intervals.sort((a, b) => a.startSeconds - b.startSeconds);
+}
+
+export function parseBlackIntervals(stderr: string): TimeInterval[] {
+	const intervals: TimeInterval[] = [];
+	for (const match of stderr.matchAll(BLACK_RE)) {
+		const start = Number(match[1]);
+		const end = Number(match[2]);
+		const dur = Number(match[3]);
+		if (Number.isFinite(start) && Number.isFinite(end) && Number.isFinite(dur)) {
+			intervals.push({ startSeconds: start, endSeconds: end, durationSeconds: dur });
+		}
+	}
+	return intervals.sort((a, b) => a.startSeconds - b.startSeconds);
+}
+
+export function parseLoudnormJson(stderr: string): {
+	integratedLufs: number | null;
+	truePeakDbtp: number | null;
+	loudnessRangeLu: number | null;
+} {
+	const start = stderr.lastIndexOf('{');
+	const end = stderr.lastIndexOf('}');
+	if (start < 0 || end <= start) {
+		return { integratedLufs: null, truePeakDbtp: null, loudnessRangeLu: null };
+	}
+	try {
+		const parsed = JSON.parse(stderr.slice(start, end + 1)) as Record<string, string>;
+		const i = Number(parsed.input_i);
+		const tp = Number(parsed.input_tp);
+		const lra = Number(parsed.input_lra);
+		return {
+			integratedLufs: Number.isFinite(i) && i > -70 && i < 5 ? Math.round(i * 100) / 100 : null,
+			truePeakDbtp: Number.isFinite(tp) && tp > -70 && tp < 12 ? Math.round(tp * 100) / 100 : null,
+			loudnessRangeLu: Number.isFinite(lra) && lra >= 0 && lra < 60 ? Math.round(lra * 100) / 100 : null
+		};
+	} catch {
+		return { integratedLufs: null, truePeakDbtp: null, loudnessRangeLu: null };
+	}
+}
+
+export function boundaryEdgeSeconds(
+	intervals: readonly TimeInterval[],
+	durationSeconds: number
+): { headSeconds: number; tailSeconds: number } {
+	let headSeconds = 0;
+	let tailSeconds = 0;
+	for (const interval of intervals) {
+		if (interval.startSeconds <= 0.35) {
+			headSeconds = Math.max(headSeconds, interval.endSeconds);
+		}
+		if (durationSeconds - interval.endSeconds <= 0.4) {
+			tailSeconds = Math.max(tailSeconds, durationSeconds - interval.startSeconds);
+		}
+	}
+	return {
+		headSeconds: Math.round(headSeconds * 100) / 100,
+		tailSeconds: Math.round(tailSeconds * 100) / 100
+	};
+}
+
+/**
+ * Compute RMS energy windows, tail decay, and onset-flux autocorrelation BPM
+ * from a mono float32 PCM buffer sampled at `sampleRate` (default 8000 Hz).
+ */
+export function analyzeMonoPcmEnergyAndBpm(
+	pcmBuffer: Buffer,
+	sampleRate = 8000
+): {
+	bpm: number | null;
+	bpmConfidence: number;
+	energy: number;
+	energyBand: EnergyBand;
+	introRmsDb: number | null;
+	bodyRmsDb: number | null;
+	tailRmsDb: number | null;
+	tailDecayDb: number | null;
+} {
+	const sampleCount = Math.floor(pcmBuffer.byteLength / 4);
+	if (sampleCount < sampleRate) {
+		return {
+			bpm: null,
+			bpmConfidence: 0,
+			energy: 0.5,
+			energyBand: 'mid',
+			introRmsDb: null,
+			bodyRmsDb: null,
+			tailRmsDb: null,
+			tailDecayDb: null
+		};
+	}
+
+	// 25ms frames (40 Hz envelope) gives 1.5 BPM resolution at 120 BPM
+	const hopSamples = Math.max(1, Math.round(sampleRate * 0.025));
+	const frameCount = Math.floor(sampleCount / hopSamples);
+	const rms = new Float32Array(frameCount);
+	const flux = new Float32Array(frameCount);
+
+	let prevRms = 0;
+	let sumRms = 0;
+	for (let f = 0; f < frameCount; f += 1) {
+		let sumSq = 0;
+		const base = f * hopSamples;
+		for (let i = 0; i < hopSamples; i += 1) {
+			const s = pcmBuffer.readFloatLE((base + i) * 4);
+			sumSq += s * s;
+		}
+		const val = Math.sqrt(sumSq / hopSamples);
+		rms[f] = val;
+		sumRms += val;
+		const diff = val - prevRms;
+		flux[f] = diff > 0 ? diff : 0;
+		prevRms = val;
+	}
+
+	const toDb = (val: number): number =>
+		val > 1e-6 ? Math.round(20 * Math.log10(val) * 10) / 10 : -72;
+
+	const sliceAvgRms = (startIdx: number, endIdx: number): number => {
+		const lo = Math.max(0, Math.min(frameCount, startIdx));
+		const hi = Math.max(lo + 1, Math.min(frameCount, endIdx));
+		let acc = 0;
+		for (let i = lo; i < hi; i += 1) acc += rms[i];
+		return acc / (hi - lo);
+	};
+
+	const framesPerSec = sampleRate / hopSamples; // 40 fps
+	const introFrames = Math.min(Math.floor(frameCount * 0.2), Math.round(6 * framesPerSec));
+	const tailFrames = Math.min(Math.floor(frameCount * 0.2), Math.round(6 * framesPerSec));
+	const bodyStart = Math.min(frameCount - 1, introFrames);
+	const bodyEnd = Math.max(bodyStart + 1, frameCount - tailFrames);
+
+	const introRmsDb = toDb(sliceAvgRms(0, Math.max(1, introFrames)));
+	const bodyRmsDb = toDb(sliceAvgRms(bodyStart, bodyEnd));
+	const tailRmsDb = toDb(sliceAvgRms(Math.max(0, frameCount - Math.max(1, tailFrames)), frameCount));
+	const tailDecayDb = Math.round((bodyRmsDb - tailRmsDb) * 10) / 10;
+
+	const meanRms = sumRms / Math.max(1, frameCount);
+	const meanDb = toDb(meanRms);
+	// Map typical mastered music RMS (-26 dBFS chill → -7 dBFS wall-of-sound) into [0, 1]
+	const energy = Math.max(0, Math.min(1, Math.round(((meanDb + 28) / 22) * 100) / 100));
+	const energyBand: EnergyBand =
+		energy >= 0.76 ? 'high' : energy >= 0.56 ? 'upbeat' : energy >= 0.35 ? 'mid' : 'chill';
+
+	// Estimate tempo via normalized autocorrelation of onset flux in [70..175] BPM
+	let bpm: number | null = null;
+	let bpmConfidence = 0;
+	if (frameCount >= Math.round(8 * framesPerSec)) {
+		const minLag = Math.max(2, Math.floor((60 * framesPerSec) / 175));
+		const maxLag = Math.min(Math.floor(frameCount / 3), Math.ceil((60 * framesPerSec) / 70));
+		let fluxMean = 0;
+		for (let i = 0; i < frameCount; i += 1) fluxMean += flux[i];
+		fluxMean /= frameCount;
+		let zeroLag = 0;
+		for (let i = 0; i < frameCount; i += 1) {
+			const d = flux[i] - fluxMean;
+			zeroLag += d * d;
+		}
+		if (zeroLag > 1e-8) {
+			let bestLag = -1;
+			let bestCorr = 0;
+			for (let lag = minLag; lag <= maxLag; lag += 1) {
+				let acc = 0;
+				const n = frameCount - lag;
+				for (let i = 0; i < n; i += 1) {
+					acc += (flux[i] - fluxMean) * (flux[i + lag] - fluxMean);
+				}
+				const corr = acc / zeroLag;
+				// Slight perceptual weighting toward 90–145 BPM sweet spot
+				const rawBpm = (60 * framesPerSec) / lag;
+				const weight = rawBpm >= 90 && rawBpm <= 145 ? 1.08 : 1.0;
+				if (corr * weight > bestCorr) {
+					bestCorr = corr * weight;
+					bestLag = lag;
+				}
+			}
+			if (bestLag > 0 && bestCorr >= 0.08) {
+				bpm = Math.round((60 * framesPerSec) / bestLag);
+				bpmConfidence = Math.min(1, Math.round(bestCorr * 2.2 * 100) / 100);
+			}
+		}
+	}
+
+	return {
+		bpm,
+		bpmConfidence,
+		energy,
+		energyBand,
+		introRmsDb,
+		bodyRmsDb,
+		tailRmsDb,
+		tailDecayDb
+	};
+}
+
+export function classifyBoundaryCadences(params: {
+	headSilenceSeconds: number;
+	tailSilenceSeconds: number;
+	headBlackSeconds: number;
+	tailBlackSeconds: number;
+	introRmsDb: number | null;
+	bodyRmsDb: number | null;
+	tailDecayDb: number | null;
+	energyBand: EnergyBand;
+	moods: readonly string[];
+}): {
+	openingCadence: OpeningCadence;
+	endingCadence: EndingCadence;
+	recommendedExitTemplate: BroadcastTransitionTemplateId;
+} {
+	const openingCadence: OpeningCadence =
+		params.headBlackSeconds >= 0.5 || params.headSilenceSeconds >= 0.8
+			? 'fade_in'
+			: params.introRmsDb !== null && params.bodyRmsDb !== null && params.bodyRmsDb - params.introRmsDb >= 7
+				? 'ambient_build'
+				: 'cold_open';
+
+	const decay = params.tailDecayDb ?? 0;
+	let endingCadence: EndingCadence;
+	if (params.tailSilenceSeconds >= 2.4 && params.tailBlackSeconds < 0.8) {
+		endingCadence = 'ambient_hold';
+	} else if (
+		(params.moods.includes('dramatic') && decay >= 4) ||
+		(decay >= 9 && params.tailSilenceSeconds >= 0.6)
+	) {
+		endingCadence = 'dramatic_tail';
+	} else if (params.tailBlackSeconds >= 0.6 || params.tailSilenceSeconds >= 1.1 || decay >= 6.5) {
+		endingCadence = 'soft_fade';
+	} else {
+		endingCadence = 'hard_stop';
+	}
+
+	const recommendedExitTemplate: BroadcastTransitionTemplateId =
+		endingCadence === 'dramatic_tail'
+			? 'dramatic_breath'
+			: endingCadence === 'soft_fade'
+				? 'natural_tail'
+				: endingCadence === 'hard_stop' && params.energyBand === 'high'
+					? 'tight_bumper'
+					: 'standard_broadcast';
+
+	return { openingCadence, endingCadence, recommendedExitTemplate };
+}
+
+export function intelligenceCachePath(artifactRoot: string, sha256: string): string {
+	return join(artifactRoot, 'analysis', 'intelligence', `${sha256}.json`);
+}
+
+export async function readCachedMediaIntelligence(
+	artifactRoot: string,
+	sha256: string
+): Promise<MediaIntelligenceRecord | null> {
+	if (!/^[a-f0-9]{64}$/u.test(sha256)) return null;
+	const file = intelligenceCachePath(artifactRoot, sha256);
+	if (!existsSync(file)) return null;
+	try {
+		const parsed = JSON.parse(await readFile(file, 'utf8')) as MediaIntelligenceRecord;
+		if (parsed?.schema !== CONTEXTUAL_INTELLIGENCE_SCHEMA) return null;
+		return parsed;
+	} catch {
+		return null;
+	}
+}
+
+export interface AnalyzeMediaIntelligenceOptions {
+	filePath: string;
+	sha256: string;
+	durationSeconds: number;
+	artifactRoot: string;
+	hasAudio?: boolean;
+	metadataText?: string;
+	force?: boolean;
+}
+
+/**
+ * Run fast FFmpeg loudness, silence/black boundary detection, and PCM BPM/energy
+ * analysis on a local video file and cache the result by SHA-256.
+ */
+export async function analyzeMediaIntelligence(
+	options: AnalyzeMediaIntelligenceOptions
+): Promise<MediaIntelligenceRecord> {
+	if (!options.force) {
+		const cached = await readCachedMediaIntelligence(options.artifactRoot, options.sha256);
+		if (cached) return cached;
+	}
+
+	const duration = Math.max(0.1, options.durationSeconds);
+	const hasAudio = options.hasAudio !== false;
+
+	// Run audio loudness + silence pass, video blackdetect pass, and mono 8kHz PCM pass in parallel
+	const [audioDiag, videoDiag, pcmBuf] = await Promise.all([
+		hasAudio
+			? runFfmpegText([
+					'-nostdin',
+					'-hide_banner',
+					'-i',
+					options.filePath,
+					'-vn',
+					'-af',
+					'silencedetect=noise=-42dB:d=0.25,loudnorm=I=-23:TP=-2:LRA=9:print_format=json',
+					'-f',
+					'null',
+					'-'
+				]).catch(() => ({ stdout: '', stderr: '' }))
+			: Promise.resolve({ stdout: '', stderr: '' }),
+		runFfmpegText([
+			'-nostdin',
+			'-hide_banner',
+			'-loglevel',
+			'info',
+			'-i',
+			options.filePath,
+			'-an',
+			'-vf',
+			'blackdetect=d=0.15:pix_th=0.10',
+			'-f',
+			'null',
+			'-'
+		]).catch(() => ({ stdout: '', stderr: '' })),
+		hasAudio
+			? runFfmpegBuffer([
+					'-nostdin',
+					'-hide_banner',
+					'-loglevel',
+					'error',
+					'-i',
+					options.filePath,
+					'-vn',
+					'-ac',
+					'1',
+					'-ar',
+					'8000',
+					'-f',
+					'f32le',
+					'pipe:1'
+				]).catch(() => Buffer.alloc(0))
+			: Promise.resolve(Buffer.alloc(0))
+	]);
+
+	const loudness = parseLoudnormJson(audioDiag.stderr);
+	const silenceIntervals = parseSilenceIntervals(audioDiag.stderr, duration);
+	const blackIntervals = parseBlackIntervals(videoDiag.stderr);
+	const silenceEdges = boundaryEdgeSeconds(silenceIntervals, duration);
+	const blackEdges = boundaryEdgeSeconds(blackIntervals, duration);
+	const dsp = analyzeMonoPcmEnergyAndBpm(pcmBuf, 8000);
+	const facets = extractContextualFacets(options.metadataText ?? '');
+
+	// Enrich moods with signal-level energy when text had none
+	const moods = new Set(facets.moods);
+	if (dsp.energyBand === 'high') moods.add('energetic');
+	if (dsp.energyBand === 'chill') moods.add('chill');
+
+	const cadence = classifyBoundaryCadences({
+		headSilenceSeconds: silenceEdges.headSeconds,
+		tailSilenceSeconds: silenceEdges.tailSeconds,
+		headBlackSeconds: blackEdges.headSeconds,
+		tailBlackSeconds: blackEdges.tailSeconds,
+		introRmsDb: dsp.introRmsDb,
+		bodyRmsDb: dsp.bodyRmsDb,
+		tailDecayDb: dsp.tailDecayDb,
+		energyBand: dsp.energyBand,
+		moods: [...moods]
+	});
+
+	const record: MediaIntelligenceRecord = {
+		schema: CONTEXTUAL_INTELLIGENCE_SCHEMA,
+		sha256: options.sha256,
+		analyzedAt: new Date().toISOString(),
+		durationSeconds: duration,
+		integratedLufs: loudness.integratedLufs,
+		truePeakDbtp: loudness.truePeakDbtp,
+		loudnessRangeLu: loudness.loudnessRangeLu,
+		bpm: dsp.bpm,
+		bpmConfidence: dsp.bpmConfidence,
+		energy: dsp.energy,
+		energyBand: dsp.energyBand,
+		introRmsDb: dsp.introRmsDb,
+		bodyRmsDb: dsp.bodyRmsDb,
+		tailRmsDb: dsp.tailRmsDb,
+		tailDecayDb: dsp.tailDecayDb,
+		headSilenceSeconds: silenceEdges.headSeconds,
+		tailSilenceSeconds: silenceEdges.tailSeconds,
+		headBlackSeconds: blackEdges.headSeconds,
+		tailBlackSeconds: blackEdges.tailSeconds,
+		blackSegmentCount: blackIntervals.length,
+		openingCadence: cadence.openingCadence,
+		endingCadence: cadence.endingCadence,
+		recommendedExitTemplate: cadence.recommendedExitTemplate,
+		moods: [...moods].sort(),
+		themes: facets.themes,
+		seasons: facets.seasons
+	};
+
+	if (/^[a-f0-9]{64}$/u.test(options.sha256)) {
+		const target = intelligenceCachePath(options.artifactRoot, options.sha256);
+		await mkdir(dirname(target), { recursive: true });
+		const tmp = `${target}.${randomUUID()}.tmp`;
+		await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
+		await rename(tmp, target);
+	}
+
+	return record;
+}

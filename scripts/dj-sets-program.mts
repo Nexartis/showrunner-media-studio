@@ -4,6 +4,10 @@ import { basename } from 'node:path';
 import { clipProgrammingIssue, getProgrammingIndex } from './dj-sets-data-cache.mjs';
 import { DJ_SETS_FPS, stationBookends } from './dj-sets-runtime.mjs';
 import { planCompilationFit, type CompilationFitSegment } from '../src/lib/dj-mix/compilation-fit.ts';
+import type {
+	BroadcastTransitionTemplateId,
+	CueTransitionSpec
+} from '../src/lib/dj-mix/transition-templates.ts';
 
 
 export type ProgrammingLocation = { compId: string; id: string; startFrame: number | null };
@@ -163,7 +167,12 @@ export type ProgrammingProvenance = {
 	error?: string;
 };
 
-export type ProgramItem = { id: string; kind: 'clip' | 'bumper'; role?: 'intro' | 'end' | 'premiere' };
+export type ProgramItem = {
+	id: string;
+	kind: 'clip' | 'bumper';
+	role?: 'intro' | 'end' | 'premiere';
+	transitionToNext?: CueTransitionSpec;
+};
 export type ProgramMedia = ProgramItem & {
 	name: string;
 	path: string;
@@ -188,6 +197,7 @@ export type Program = {
 	rotateBumpers?: boolean;
 	premiereChoices?: Record<string, string>;
 	bookends?: { intro: string | null; end: string | null };
+	defaultTransitionTemplate?: BroadcastTransitionTemplateId;
 };
 type LegacyShow = {
 	index: number;
@@ -294,6 +304,7 @@ export function compileProgram(comp: Program, sources: ProgrammingInputs) {
 		fps: DJ_SETS_FPS,
 		clips,
 		bumpers: items ? [...bumpers, ...extraBumpers] : rotationPool,
+		...(comp.defaultTransitionTemplate ? { defaultTransitionTemplate: comp.defaultTransitionTemplate } : {}),
 		premiereClipIds: autoPremiereClips,
 		worldPremiereBumperId: premiereBumper?.id,
 		worldPremiereBumperByClipId,

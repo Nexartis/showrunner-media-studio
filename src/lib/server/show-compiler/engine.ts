@@ -49,6 +49,22 @@ import {
 	ensureFreshDesktopSession,
 	readStoredDesktopSession
 } from '../local-showrunner-session.ts';
+import {
+	BROADCAST_TRANSITION_TEMPLATES,
+	isBroadcastTransitionTemplateId,
+	suggestCompilationTransitions,
+	type CueTransitionSpec
+} from '../../dj-mix/transition-templates.ts';
+import {
+	buildBroadcastDiscoveryReport,
+	extractContextualFacets,
+	getBroadcastHistory,
+	readCachedBroadcastHistory
+} from '../showrunner-broadcast-history.ts';
+import {
+	analyzeMediaIntelligence,
+	readCachedMediaIntelligence
+} from '../analysis/contextual-intelligence.ts';
 
 function sha256LocalFile(filePath: string): string {
 	const hash = createHash('sha256');
@@ -575,12 +591,56 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 	const catalogKinds = new WeakMap<object, Map<string, string>>();
 
+	function normalizeTransitionSpec(raw: unknown): CueTransitionSpec | undefined {
+		if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+		const rec = raw as Record<string, unknown>;
+		if (!isBroadcastTransitionTemplateId(rec.templateId)) {
+			throw new Error('invalid_transition_template');
+		}
+		const cleanNum = (v: unknown, max: number): number | undefined => {
+			if (v === undefined || v === null) return undefined;
+			const n = Number(v);
+			if (!Number.isFinite(n) || n < 0 || n > max) throw new Error('invalid_transition_timing');
+			return Math.round(n * 100) / 100;
+		};
+		const audioCurve =
+			rec.audioCurve === 'tri' || rec.audioCurve === 'exp' || rec.audioCurve === 'qsin' || rec.audioCurve === 'log'
+				? rec.audioCurve
+				: undefined;
+		const source =
+			rec.source === 'auto' || rec.source === 'agent' || rec.source === 'operator' ? rec.source : undefined;
+		const fadeOutSeconds = cleanNum(rec.fadeOutSeconds, 6);
+		const holdLastFrameSeconds = cleanNum(rec.holdLastFrameSeconds, 4);
+		const pauseSeconds = cleanNum(rec.pauseSeconds, 8);
+		const fadeInSeconds = cleanNum(rec.fadeInSeconds, 6);
+		const rationale =
+			typeof rec.rationale === 'string' && rec.rationale.trim()
+				? rec.rationale.trim().slice(0, 400)
+				: undefined;
+		return {
+			templateId: rec.templateId,
+			...(fadeOutSeconds !== undefined ? { fadeOutSeconds } : {}),
+			...(holdLastFrameSeconds !== undefined ? { holdLastFrameSeconds } : {}),
+			...(pauseSeconds !== undefined ? { pauseSeconds } : {}),
+			...(fadeInSeconds !== undefined ? { fadeInSeconds } : {}),
+			...(audioCurve ? { audioCurve } : {}),
+			...(rationale ? { rationale } : {}),
+			...(source ? { source } : {})
+		};
+	}
+
 	function normalizeComp(comp: any, catalog: any, { preview = false } = {}) {
 		if (!comp || !/^comp-\d{2}$/u.test(comp.id) || typeof comp.name !== 'string') {
 			throw new Error('invalid_comp');
 		}
 		const targetFrames = comp.targetMinutes === undefined ? undefined : targetFramesForMinutes(comp.targetMinutes);
 		if (targetFrames === null) throw new Error('invalid_target_runtime');
+		if (
+			comp.defaultTransitionTemplate !== undefined &&
+			!isBroadcastTransitionTemplateId(comp.defaultTransitionTemplate)
+		) {
+			throw new Error('invalid_transition_template');
+		}
 		let lookup = catalogKinds.get(catalog);
 		if (!lookup) {
 			lookup = new Map((catalog?.items ?? []).map(({ id, kind }: any) => [id, kind]));
@@ -600,7 +660,16 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		) {
 			throw new Error('invalid_playlist_item');
 		}
-		const clipIds = items.filter(({ kind }: any) => kind === 'clip').map(({ id }: any) => id);
+		const normalizedItems = items.map(({ id, kind, role, transitionToNext }: any) => {
+			const cleanTransition = normalizeTransitionSpec(transitionToNext);
+			return {
+				id,
+				kind,
+				...(role ? { role } : {}),
+				...(cleanTransition ? { transitionToNext: cleanTransition } : {})
+			};
+		});
+		const clipIds = normalizedItems.filter(({ kind }: any) => kind === 'clip').map(({ id }: any) => id);
 		const bookends = comp.bookends;
 		const validStationCue = (id: unknown) => id === null || (typeof id === 'string' && lookup.get(id) === 'bumper');
 		if (
@@ -631,10 +700,9 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			title: cleanTitle(comp.title),
 			clipIds,
 			...(targetFrames === undefined ? {} : { targetMinutes: targetFrames / (DJ_SETS_FPS * 60) }),
-			...(comp.items
-				? { items: items.map(({ id, kind, role }: any) => ({ id, kind, ...(role ? { role } : {}) })) }
-				: {}),
-			...(comp.explicitStationCues === true || items.some(({ role }: any) => role)
+			...(comp.defaultTransitionTemplate ? { defaultTransitionTemplate: comp.defaultTransitionTemplate } : {}),
+			...(comp.items ? { items: normalizedItems } : {}),
+			...(comp.explicitStationCues === true || normalizedItems.some(({ role }: any) => role)
 				? { explicitStationCues: true }
 				: {
 						...(Object.keys(premiereChoices).length ? { premiereChoices } : {}),
@@ -1643,7 +1711,227 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				if (!existsSync(CATALOG_FILE)) {
 					return jsonResponse(404, { ok: false, error: 'catalog_missing', out: OUT });
 				}
-				return jsonResponse(200, replacementCatalog(await programmingInputs()));
+				const base = replacementCatalog(await programmingInputs());
+				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
+				const history = await readCachedBroadcastHistory(OUT);
+				const enrichedItems = await Promise.all(
+					(base.items ?? []).map(async (item: any) => {
+						const hist = item.contentDid ? history?.byContentDid?.[item.contentDid] : undefined;
+						const intel =
+							typeof item.sha256 === 'string'
+								? await readCachedMediaIntelligence(artifactRoot, item.sha256)
+								: null;
+						const textFacets = extractContextualFacets(
+							`${item.title ?? item.name ?? ''} ${item.description ?? ''} ${item.genre ?? ''} ${(item.tags ?? []).join(' ')}`
+						);
+						const seasons = [
+							...new Set([...(hist?.seasonalTags ?? []), ...(intel?.seasons ?? []), ...textFacets.seasons])
+						].sort();
+						const moods = [...new Set([...(intel?.moods ?? []), ...textFacets.moods])].sort();
+						const themes = [...new Set([...(intel?.themes ?? []), ...textFacets.themes])].sort();
+						return {
+							...item,
+							...(intel?.integratedLufs !== null && intel?.integratedLufs !== undefined
+								? { integratedLufs: intel.integratedLufs }
+								: {}),
+							...(intel?.truePeakDbtp !== null && intel?.truePeakDbtp !== undefined
+								? { truePeakDbtp: intel.truePeakDbtp }
+								: {}),
+							...(intel?.bpm && !item.bpm ? { bpm: intel.bpm } : {}),
+							...(intel
+								? {
+										energy: intel.energy,
+										energyBand: intel.energyBand,
+										openingCadence: intel.openingCadence,
+										endingCadence: intel.endingCadence,
+										headSilenceSeconds: intel.headSilenceSeconds,
+										tailSilenceSeconds: intel.tailSilenceSeconds,
+										headBlackSeconds: intel.headBlackSeconds,
+										tailBlackSeconds: intel.tailBlackSeconds,
+										recommendedExitTemplate: intel.recommendedExitTemplate,
+										intelligenceAnalyzedAt: intel.analyzedAt
+									}
+								: {}),
+							...(seasons.length > 0 ? { seasonalTags: seasons } : {}),
+							...(moods.length > 0 ? { moods } : {}),
+							...(themes.length > 0 ? { themes } : {}),
+							...(history
+								? {
+										airingCount: hist?.airingCount ?? 0,
+										playlistAppearances: hist?.playlistAppearances ?? 0,
+										lastAiredAt: hist?.lastAiredAt ?? null,
+										daysSinceLastAired: hist?.daysSinceLastAired ?? null,
+										neverAired: hist ? hist.neverAired : true,
+										isFavorite: hist?.isFavorite ?? false,
+										priorEpisodes: hist?.episodeTitles ?? []
+									}
+								: {})
+						};
+					})
+				);
+				return jsonResponse(200, {
+					...base,
+					items: enrichedItems,
+					broadcastHistorySyncedAt: history?.fetchedAt ?? null,
+					transitionTemplates: BROADCAST_TRANSITION_TEMPLATES
+				});
+			}
+
+			if (normalized === '/broadcast-history' && method === 'GET') {
+				const forceRefresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+				const season = url.searchParams.get('season') ?? undefined;
+				const restedMinDaysRaw = Number(url.searchParams.get('restedMinDays') ?? 45);
+				const limitRaw = Number(url.searchParams.get('limit') ?? 30);
+				const snapshot = await getBroadcastHistory({ outDir: OUT, forceRefresh });
+				const catalogItems = existsSync(CATALOG_FILE)
+					? ((replacementCatalog(await programmingInputs()).items ?? []) as Array<Record<string, unknown>>)
+					: [];
+				const discovery = buildBroadcastDiscoveryReport(snapshot, catalogItems as never, {
+					season,
+					restedMinDays: Number.isFinite(restedMinDaysRaw) ? restedMinDaysRaw : 45,
+					limit: Number.isFinite(limitRaw) ? limitRaw : 30
+				});
+				return jsonResponse(200, {
+					ok: true,
+					fetchedAt: snapshot.fetchedAt,
+					source: snapshot.source,
+					showrunnerBaseUrl: snapshot.showrunnerBaseUrl,
+					warnings: snapshot.warnings,
+					...discovery
+				});
+			}
+
+			if (normalized === '/analyze-intelligence' && method === 'POST') {
+				if (!existsSync(CATALOG_FILE)) {
+					return jsonResponse(404, { ok: false, error: 'catalog_missing', out: OUT });
+				}
+				let body: Record<string, unknown> = {};
+				try {
+					const raw = await readBoundedText(request);
+					body = raw.trim() ? (JSON.parse(raw) as Record<string, unknown>) : {};
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const inputs = await programmingInputs();
+				const catalogItems = (inputs.catalog?.items ?? []) as Array<Record<string, any>>;
+				const byId = new Map(catalogItems.map((item) => [String(item.id), item]));
+				const force = body.force === true;
+				const limit = Math.min(40, Math.max(1, Number(body.limit ?? 20) || 20));
+				let targetIds: string[] = [];
+				if (Array.isArray(body.ids)) {
+					targetIds = body.ids.filter((v): v is string => typeof v === 'string' && byId.has(v));
+				} else if (typeof body.compId === 'string' && existsSync(STATE_FILE)) {
+					const state = await readJson(STATE_FILE);
+					const comp = (state?.comps ?? []).find((c: any) => c.id === body.compId);
+					if (!comp) return jsonResponse(404, { ok: false, error: 'comp_not_found' });
+					const cues: string[] = Array.isArray(comp.items)
+						? comp.items.map((it: any) => String(it.id))
+						: Array.isArray(comp.clipIds)
+							? comp.clipIds.map(String)
+							: [];
+					targetIds = [...new Set(cues.filter((id) => byId.has(id)))];
+				} else {
+					targetIds = catalogItems.map((it) => String(it.id));
+				}
+				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
+				const selected = targetIds.slice(0, limit);
+				const analyzed: Array<Record<string, unknown>> = [];
+				const failed: Array<{ id: string; error: string }> = [];
+				for (const id of selected) {
+					const item = byId.get(id);
+					if (!item || typeof item.path !== 'string' || !existsSync(item.path)) {
+						failed.push({ id, error: 'source_file_missing' });
+						continue;
+					}
+					const sha =
+						typeof item.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(item.sha256)
+							? item.sha256
+							: sha256LocalFile(item.path);
+					try {
+						const record = await analyzeMediaIntelligence({
+							filePath: item.path,
+							sha256: sha,
+							durationSeconds: Number(item.durationSeconds) || 30,
+							artifactRoot,
+							hasAudio: item.hasAudio !== false,
+							metadataText: `${item.title ?? item.name ?? ''} ${item.description ?? ''} ${item.genre ?? ''} ${(item.tags ?? []).join(' ')}`,
+							force
+						});
+						analyzed.push({ id, title: item.title ?? item.name ?? id, ...record });
+					} catch (err) {
+						failed.push({ id, error: err instanceof Error ? err.message : String(err) });
+					}
+				}
+				return jsonResponse(200, {
+					ok: true,
+					analyzedCount: analyzed.length,
+					failedCount: failed.length,
+					analyzed,
+					failed
+				});
+			}
+
+			if (normalized === '/transition-suggestions' && method === 'GET') {
+				if (!existsSync(CATALOG_FILE) || !existsSync(STATE_FILE)) {
+					return jsonResponse(404, { ok: false, error: 'state_missing', out: OUT });
+				}
+				const compId = url.searchParams.get('compId') ?? '';
+				if (!/^comp-\d{2}$/u.test(compId)) {
+					return jsonResponse(400, { ok: false, error: 'invalid_comp_id' });
+				}
+				const [state, inputs] = await Promise.all([readJson(STATE_FILE), programmingInputs()]);
+				const comp = (state?.comps ?? []).find((c: any) => c.id === compId);
+				if (!comp) return jsonResponse(404, { ok: false, error: 'comp_not_found' });
+				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
+				const byId = new Map<string, any>((inputs.catalog?.items ?? []).map((item: any) => [String(item.id), item]));
+				const rawCues = Array.isArray(comp.items)
+					? comp.items
+					: (comp.clipIds ?? []).map((id: string) => ({ id, kind: 'clip' as const }));
+				let analyzedCount = 0;
+				const enrichedCues = await Promise.all(
+					rawCues.map(async (entry: any) => {
+						const item = byId.get(entry.id) ?? {};
+						const intel =
+							typeof item.sha256 === 'string'
+								? await readCachedMediaIntelligence(artifactRoot, item.sha256)
+								: null;
+						if (intel) analyzedCount += 1;
+						const facets = extractContextualFacets(
+							`${item.title ?? item.name ?? ''} ${item.description ?? ''} ${item.genre ?? ''} ${(item.tags ?? []).join(' ')}`
+						);
+						return {
+							id: entry.id,
+							title: item.title ?? item.name ?? entry.id,
+							name: item.name,
+							kind: (entry.kind === 'bumper' ? 'bumper' : 'clip') as 'clip' | 'bumper',
+							role: entry.role,
+							durationSeconds: item.durationSeconds,
+							genre: item.genre,
+							bpm: item.bpm ?? intel?.bpm ?? undefined,
+							energyBand: intel?.energyBand,
+							endingCadence: intel?.endingCadence,
+							openingCadence: intel?.openingCadence,
+							tailSilenceSeconds: intel?.tailSilenceSeconds,
+							tailBlackSeconds: intel?.tailBlackSeconds,
+							headSilenceSeconds: intel?.headSilenceSeconds,
+							headBlackSeconds: intel?.headBlackSeconds,
+							moods: intel?.moods ?? facets.moods,
+							seasons: intel?.seasons ?? facets.seasons,
+							transitionToNext: entry.transitionToNext ?? null
+						};
+					})
+				);
+				const report = suggestCompilationTransitions(enrichedCues);
+				return jsonResponse(200, {
+					ok: true,
+					compId,
+					revision: state.revision,
+					defaultTransitionTemplate: comp.defaultTransitionTemplate ?? 'standard_broadcast',
+					cueCount: enrichedCues.length,
+					analyzedCueCount: analyzedCount,
+					templates: BROADCAST_TRANSITION_TEMPLATES,
+					...report
+				});
 			}
 
 			if (normalized === '/manifest' && method === 'GET') {

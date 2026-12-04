@@ -69,11 +69,24 @@ async function renderSegment(options: {
 	audioPath: string;
 }): Promise<void> {
 	const { segment, pauseFrames, fps, fadeFrames, media, gainDb, videoPath, audioPath } = options;
+	const transitionOut = 'transitionOut' in segment ? segment.transitionOut : undefined;
+	const holdFrames = Math.min(pauseFrames, Math.max(0, transitionOut?.holdLastFrameFrames ?? 0));
+	const blackPauseFrames = Math.max(0, pauseFrames - holdFrames);
 	const frames = segment.frameCount + pauseFrames;
+	const clipWithHoldFrames = segment.frameCount + holdFrames;
 	const seconds = segment.frameCount / fps;
-	const pictureFadeFrames = Math.min(fadeFrames, Math.floor((segment.frameCount - 1) / 2));
-	const fade = Math.min(fadeFrames / fps, seconds / 2);
-	const endFade = seconds - fade;
+	const inFadeTargetFrames =
+		'fadeInFrames' in segment && typeof segment.fadeInFrames === 'number'
+			? segment.fadeInFrames
+			: fadeFrames;
+	const outFadeTargetFrames = transitionOut?.fadeOutFrames ?? fadeFrames;
+	const maxHalfFrames = Math.floor((clipWithHoldFrames - 1) / 2);
+	const pictureFadeInFrames = Math.max(0, Math.min(inFadeTargetFrames, maxHalfFrames));
+	const pictureFadeOutFrames = Math.max(0, Math.min(outFadeTargetFrames, maxHalfFrames));
+	const audioFadeInSec = Math.max(0, Math.min(inFadeTargetFrames / fps, seconds / 2));
+	const audioFadeOutSec = Math.max(0, Math.min(outFadeTargetFrames / fps, seconds / 2));
+	const audioCurve = transitionOut?.audioCurve ?? 'tri';
+	const endFade = Math.max(0, seconds - audioFadeOutSec);
 	if (!media) throw new Error(`render_source_missing: ${segment.id}`);
 	const input = ['-i', media.path];
 	const hasAudio = media.hasAudio ??
@@ -88,18 +101,19 @@ async function renderSegment(options: {
 		`pad=${WIDTH}:${HEIGHT}:(ow-iw)/2:(oh-ih)/2`,
 		'setsar=1',
 		'format=yuv420p',
-		...(pictureFadeFrames ? [
-			`fade=t=in:s=0:n=${pictureFadeFrames}`,
-			`fade=t=out:s=${segment.frameCount - 1 - pictureFadeFrames}:n=${pictureFadeFrames}`
-		] : []),
-		...(pauseFrames ? [`tpad=stop_mode=add:stop=${pauseFrames}:color=black`] : [])
+		...(holdFrames > 0 ? [`tpad=stop_mode=clone:stop=${holdFrames}`] : []),
+		...(pictureFadeInFrames > 0 ? [`fade=t=in:s=0:n=${pictureFadeInFrames}`] : []),
+		...(pictureFadeOutFrames > 0
+			? [`fade=t=out:s=${Math.max(0, clipWithHoldFrames - pictureFadeOutFrames)}:n=${pictureFadeOutFrames}`]
+			: []),
+		...(blackPauseFrames > 0 ? [`tpad=stop_mode=add:stop=${blackPauseFrames}:color=black`] : [])
 	].join(',');
 	const audio = [
 		'asetpts=PTS-STARTPTS',
 		`aresample=${SAMPLE_RATE}`,
 		...(gainDb ? [`volume=${gainDb}dB`] : []),
-		`afade=t=in:d=${fade}`,
-		`afade=t=out:st=${endFade}:d=${fade}`,
+		...(audioFadeInSec > 0 ? [`afade=t=in:d=${audioFadeInSec}`] : []),
+		...(audioFadeOutSec > 0 ? [`afade=t=out:st=${endFade}:d=${audioFadeOutSec}:curve=${audioCurve}`] : []),
 		`atrim=end_sample=${Math.round(seconds * SAMPLE_RATE)}`,
 		'apad',
 		`atrim=end_sample=${Math.round((frames * SAMPLE_RATE) / fps)}`
@@ -244,6 +258,11 @@ export async function renderComp(
 				throw new Error(`render_audio_gain_invalid: ${segment.id}`);
 			const media = byId.get(segment.id);
 			await assertSource(segment.id);
+			const segTransitionOut = 'transitionOut' in segment ? segment.transitionOut : undefined;
+			const segFadeInFrames =
+				'fadeInFrames' in segment && typeof segment.fadeInFrames === 'number'
+					? segment.fadeInFrames
+					: undefined;
 			const key = media?.sha256
 				? segmentRenderKey({
 						renderer,
@@ -254,6 +273,14 @@ export async function renderComp(
 						pauseFrames,
 						fps: plan.fps,
 						fadeFrames: plan.fadeFrames,
+						...(segFadeInFrames !== undefined ? { fadeInFrames: segFadeInFrames } : {}),
+						...(segTransitionOut
+							? {
+									fadeOutFrames: segTransitionOut.fadeOutFrames,
+									holdLastFrameFrames: segTransitionOut.holdLastFrameFrames,
+									audioCurve: segTransitionOut.audioCurve
+								}
+							: {}),
 						gainDb,
 						width: WIDTH,
 						height: HEIGHT,

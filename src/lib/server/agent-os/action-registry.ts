@@ -10,6 +10,7 @@
 // respects instant human "Take the Wheel" yield, drives live agent presence +
 // virtual spotlight cursors, and mints durable OAEI L1/L2/L3 receipts.
 
+import { join, resolve } from 'node:path';
 import { coinReceiptId } from '@nexartis/receipts';
 import {
 	createOrFindTopic,
@@ -50,6 +51,12 @@ import { clearResearchValidationCache, resolveExaApiKey } from '../research-vali
 import { getShowrunnerAutopilot } from '../showrunner-autopilot';
 import { getShowrunnerDownloadManager } from '../showrunner-downloads';
 import { getEmbeddedSignalRuntime } from '../signal-runtime';
+import { resolveArtifactRoot } from '../media-boundary';
+import { getOrCreateShowCompilerEngine } from '../show-compiler/engine';
+import {
+	BROADCAST_TRANSITION_TEMPLATE_IDS,
+	getTransitionTemplate
+} from '../../dj-mix/transition-templates';
 import { getAgentOsHub, type AgentOsSessionHub } from './session-hub';
 import type { AuthorityTier, OaeiReceiptEnvelope } from './types';
 
@@ -1231,6 +1238,402 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				return {
 					layer1: `Generated ${drafts.length} editorial draft variant(s) for task ${args.taskId}.`,
 					data: { count: drafts.length, drafts }
+				};
+			}
+		}),
+
+		// ─── Show Compiler, Broadcast History & Transition Pacing Tools ───────────
+		makeAction({
+			name: 'compiler_inspect_show',
+			family: 'compiler',
+			description:
+				'Inspect saved Show Compiler compilations, running order cues, runtime, delivery readiness, and active transition templates.',
+			authorityTier: 'read',
+			schema: z.object({
+				compId: z.string().regex(/^comp-\d{2}$/u).optional()
+			}),
+			async execute(args, ctx) {
+				const out =
+					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
+						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
+						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
+				const engine = getOrCreateShowCompilerEngine({
+					out,
+					repoRoot: process.cwd(),
+					baseApiPath: '/api/local/show-compiler'
+				});
+				const call = async (subPath: string) => {
+					const res = await engine.handle(
+						new Request(`http://127.0.0.1/api/local/show-compiler/${subPath}`, {
+							headers: { origin: 'http://127.0.0.1' }
+						}),
+						subPath
+					);
+					return (await res.json()) as Record<string, any>;
+				};
+				const [state, plan] = await Promise.all([call('state'), call('plan')]);
+				const comps = Array.isArray(state.comps) ? state.comps : [];
+				if (args.compId) {
+					const comp = comps.find((c: any) => c.id === args.compId);
+					const planEntry = (plan.comps ?? []).find((p: any) => p.compId === args.compId);
+					return {
+						layer1: comp
+							? `Inspected ${comp.id} ("${comp.title}"): ${(comp.items ?? comp.clipIds ?? []).length} cues, revision ${state.revision}.`
+							: `Compilation ${args.compId} not found.`,
+						data: { revision: state.revision, compilation: comp ?? null, plan: planEntry ?? null }
+					};
+				}
+				return {
+					layer1: `Show Compiler has ${comps.length} compilation(s) at revision ${state.revision}.`,
+					data: {
+						revision: state.revision,
+						compilations: comps.map((c: any) => ({
+							id: c.id,
+							title: c.title,
+							cueCount: (c.items ?? c.clipIds ?? []).length,
+							defaultTransitionTemplate: c.defaultTransitionTemplate ?? 'standard_broadcast'
+						}))
+					}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_broadcast_history',
+			family: 'compiler',
+			description:
+				'Fetch and query prior broadcast datasets from musicvideoshow.ai, OCME Registry airings, and musicvideochannel.ai schedules to find Greatest Hits (most played), Unplayed Gems (never aired), Rested Classics, Favorites, Seasonal matches, and Past Episodes.',
+			authorityTier: 'read',
+			schema: z.object({
+				refresh: z.boolean().optional().default(false),
+				season: z
+					.enum(['christmas', 'holiday', 'winter', 'new_year', 'halloween', 'summer', 'valentine', 'spring', 'autumn'])
+					.optional(),
+				restedMinDays: z.number().int().min(7).max(365).optional().default(45),
+				limit: z.number().int().min(5).max(100).optional().default(20)
+			}),
+			async execute(args, ctx) {
+				const out =
+					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
+						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
+						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
+				const engine = getOrCreateShowCompilerEngine({
+					out,
+					repoRoot: process.cwd(),
+					baseApiPath: '/api/local/show-compiler'
+				});
+				const qs = new URLSearchParams();
+				if (args.refresh) qs.set('refresh', '1');
+				if (args.season) qs.set('season', args.season);
+				qs.set('restedMinDays', String(args.restedMinDays));
+				qs.set('limit', String(args.limit));
+				const res = await engine.handle(
+					new Request(`http://127.0.0.1/api/local/show-compiler/broadcast-history?${qs.toString()}`, {
+						headers: { origin: 'http://127.0.0.1' }
+					}),
+					'broadcast-history'
+				);
+				const data = (await res.json()) as Record<string, any>;
+				const totals = data.totals ?? {};
+				return {
+					layer1: `Broadcast history (${data.source}): ${totals.episodes ?? 0} prior episodes, ${totals.totalVerifiedAirings ?? 0} airings, ${totals.localUnplayedGems ?? 0} local unplayed gems, ${(data.greatestHits ?? []).length} greatest hits.`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_search_catalog',
+			family: 'compiler',
+			description:
+				'Contextual search over the Show Compiler media catalog by text, kind (clip/bumper), genre, mood, theme, season, energy band, BPM range, ending cadence, airing history (neverAired/minAirings/favoritesOnly), and sort order.',
+			authorityTier: 'read',
+			schema: z.object({
+				query: z.string().max(240).optional(),
+				kind: z.enum(['clip', 'bumper']).optional(),
+				genre: z.string().max(100).optional(),
+				mood: z.string().max(60).optional(),
+				theme: z.string().max(60).optional(),
+				season: z.string().max(60).optional(),
+				energyBand: z.enum(['chill', 'mid', 'upbeat', 'high']).optional(),
+				endingCadence: z.enum(['dramatic_tail', 'hard_stop', 'soft_fade', 'ambient_hold']).optional(),
+				bpmMin: z.number().min(40).max(240).optional(),
+				bpmMax: z.number().min(40).max(240).optional(),
+				neverAired: z.boolean().optional(),
+				minAirings: z.number().int().min(0).optional(),
+				favoritesOnly: z.boolean().optional(),
+				sortBy: z.enum(['title', 'most_played', 'least_played', 'bpm', 'energy']).optional().default('title'),
+				limit: z.number().int().min(1).max(100).optional().default(30)
+			}),
+			async execute(args, ctx) {
+				const out =
+					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
+						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
+						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
+				const engine = getOrCreateShowCompilerEngine({
+					out,
+					repoRoot: process.cwd(),
+					baseApiPath: '/api/local/show-compiler'
+				});
+				const res = await engine.handle(
+					new Request('http://127.0.0.1/api/local/show-compiler/catalog', {
+						headers: { origin: 'http://127.0.0.1' }
+					}),
+					'catalog'
+				);
+				const catalog = (await res.json()) as { items?: Array<Record<string, any>> };
+				let items = Array.isArray(catalog.items) ? [...catalog.items] : [];
+				const q = (args.query ?? '').trim().toLowerCase();
+				if (q) {
+					const terms = q.split(/\s+/u).filter(Boolean);
+					items = items.filter((it) => {
+						const hay = [
+							it.title,
+							it.name,
+							it.artist,
+							it.creatorName,
+							it.genre,
+							it.description,
+							...(it.tags ?? []),
+							...(it.moods ?? []),
+							...(it.themes ?? []),
+							...(it.seasonalTags ?? [])
+						]
+							.filter(Boolean)
+							.join(' ')
+							.toLowerCase();
+						return terms.every((t) => hay.includes(t));
+					});
+				}
+				if (args.kind) items = items.filter((it) => it.kind === args.kind);
+				if (args.genre) {
+					const g = args.genre.toLowerCase();
+					items = items.filter((it) => String(it.genre ?? '').toLowerCase().includes(g));
+				}
+				if (args.mood) items = items.filter((it) => (it.moods ?? []).includes(args.mood!.toLowerCase()));
+				if (args.theme) items = items.filter((it) => (it.themes ?? []).includes(args.theme!.toLowerCase()));
+				if (args.season) items = items.filter((it) => (it.seasonalTags ?? []).includes(args.season!.toLowerCase()));
+				if (args.energyBand) items = items.filter((it) => it.energyBand === args.energyBand);
+				if (args.endingCadence) items = items.filter((it) => it.endingCadence === args.endingCadence);
+				if (args.bpmMin !== undefined) items = items.filter((it) => typeof it.bpm === 'number' && it.bpm >= args.bpmMin!);
+				if (args.bpmMax !== undefined) items = items.filter((it) => typeof it.bpm === 'number' && it.bpm <= args.bpmMax!);
+				if (args.neverAired === true) items = items.filter((it) => it.neverAired === true);
+				if (args.neverAired === false) items = items.filter((it) => it.neverAired === false);
+				if (args.minAirings !== undefined) items = items.filter((it) => (it.airingCount ?? 0) >= args.minAirings!);
+				if (args.favoritesOnly) items = items.filter((it) => it.isFavorite === true);
+
+				items.sort((a, b) => {
+					if (args.sortBy === 'most_played') return (b.airingCount ?? 0) - (a.airingCount ?? 0) || (b.playlistAppearances ?? 0) - (a.playlistAppearances ?? 0);
+					if (args.sortBy === 'least_played') return (a.airingCount ?? 0) - (b.airingCount ?? 0) || (a.playlistAppearances ?? 0) - (b.playlistAppearances ?? 0);
+					if (args.sortBy === 'bpm') return (b.bpm ?? 0) - (a.bpm ?? 0);
+					if (args.sortBy === 'energy') return (b.energy ?? 0) - (a.energy ?? 0);
+					return String(a.title ?? a.name ?? '').localeCompare(String(b.title ?? b.name ?? ''));
+				});
+
+				const matches = items.slice(0, args.limit).map((it) => ({
+					id: it.id,
+					title: it.title ?? it.name,
+					creatorName: it.creatorName ?? it.artist,
+					kind: it.kind,
+					durationSeconds: it.durationSeconds,
+					genre: it.genre,
+					bpm: it.bpm ?? null,
+					energyBand: it.energyBand ?? null,
+					endingCadence: it.endingCadence ?? null,
+					recommendedExitTemplate: it.recommendedExitTemplate ?? null,
+					airingCount: it.airingCount ?? null,
+					neverAired: it.neverAired ?? null,
+					isFavorite: it.isFavorite ?? false,
+					seasonalTags: it.seasonalTags ?? [],
+					moods: it.moods ?? []
+				}));
+				return {
+					layer1: `Found ${items.length} matching catalog item(s) (showing ${matches.length}).`,
+					data: { total: items.length, items: matches }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_analyze_clips',
+			family: 'compiler',
+			description:
+				'Analyze local compilation or catalog videos with FFmpeg to measure EBU R128 loudness, BPM, energy band, silence/black boundary tails, and opening/ending cadence for contextual search and smart transitions.',
+			authorityTier: 'codrive_safe',
+			schema: z.object({
+				compId: z.string().regex(/^comp-\d{2}$/u).optional(),
+				ids: z.array(z.string().min(1)).max(40).optional(),
+				limit: z.number().int().min(1).max(40).optional().default(16),
+				force: z.boolean().optional().default(false)
+			}),
+			async execute(args, ctx) {
+				const out =
+					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
+						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
+						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
+				const engine = getOrCreateShowCompilerEngine({
+					out,
+					repoRoot: process.cwd(),
+					baseApiPath: '/api/local/show-compiler'
+				});
+				const res = await engine.handle(
+					new Request('http://127.0.0.1/api/local/show-compiler/analyze-intelligence', {
+						method: 'POST',
+						headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1' },
+						body: JSON.stringify(args)
+					}),
+					'analyze-intelligence'
+				);
+				const data = (await res.json()) as Record<string, any>;
+				return {
+					layer1: `Analyzed ${data.analyzedCount ?? 0} video(s) (${data.failedCount ?? 0} failed) for loudness, BPM, energy, and ending cadence.`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_suggest_transitions',
+			family: 'compiler',
+			description:
+				'Inspect adjacent clip endings, openings, energy shifts, and bumper roles in a compilation to recommend consistent broadcast transition templates (e.g., Dramatic Breath for dramatic endings, Tight Bumper Snap, Gentle Linger hold-frame, Clean Hard Cut) with clear rationales to suggest to the operator in chat.',
+			authorityTier: 'read',
+			schema: z.object({
+				compId: z.string().regex(/^comp-\d{2}$/u)
+			}),
+			async execute(args, ctx) {
+				const out =
+					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
+						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
+						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
+				const engine = getOrCreateShowCompilerEngine({
+					out,
+					repoRoot: process.cwd(),
+					baseApiPath: '/api/local/show-compiler'
+				});
+				const res = await engine.handle(
+					new Request(
+						`http://127.0.0.1/api/local/show-compiler/transition-suggestions?compId=${encodeURIComponent(args.compId)}`,
+						{ headers: { origin: 'http://127.0.0.1' } }
+					),
+					'transition-suggestions'
+				);
+				const data = (await res.json()) as Record<string, any>;
+				return {
+					layer1: String(data.summary ?? `Computed transition suggestions for ${args.compId}.`),
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_apply_transitions',
+			family: 'compiler',
+			description:
+				'Apply a show-level default transition template, specific per-boundary transition templates, or all recommended pacing suggestions to a saved Show Compiler compilation.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			schema: z.object({
+				compId: z.string().regex(/^comp-\d{2}$/u),
+				defaultTransitionTemplate: z.enum(BROADCAST_TRANSITION_TEMPLATE_IDS).optional(),
+				applyAllSuggested: z.boolean().optional().default(false),
+				boundaries: z
+					.array(
+						z.object({
+							index: z.number().int().nonnegative(),
+							templateId: z.enum(BROADCAST_TRANSITION_TEMPLATE_IDS),
+							pauseSeconds: z.number().min(0).max(8).optional(),
+							fadeOutSeconds: z.number().min(0).max(6).optional(),
+							holdLastFrameSeconds: z.number().min(0).max(4).optional(),
+							fadeInSeconds: z.number().min(0).max(6).optional(),
+							rationale: z.string().max(400).optional()
+						})
+					)
+					.optional()
+			}),
+			async execute(args, ctx) {
+				const out =
+					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
+						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
+						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
+				const engine = getOrCreateShowCompilerEngine({
+					out,
+					repoRoot: process.cwd(),
+					baseApiPath: '/api/local/show-compiler'
+				});
+				const stateRes = await engine.handle(
+					new Request('http://127.0.0.1/api/local/show-compiler/state', {
+						headers: { origin: 'http://127.0.0.1' }
+					}),
+					'state'
+				);
+				const state = (await stateRes.json()) as { revision: number; comps: Array<Record<string, any>> };
+				const comp = (state.comps ?? []).find((c) => c.id === args.compId);
+				if (!comp) throw new Error(`Compilation ${args.compId} not found.`);
+				const items: Array<Record<string, any>> = Array.isArray(comp.items)
+					? comp.items.map((it: any) => ({ ...it }))
+					: (comp.clipIds ?? []).map((id: string) => ({ id, kind: 'clip' }));
+
+				let appliedCount = 0;
+				if (args.applyAllSuggested) {
+					const sugRes = await engine.handle(
+						new Request(
+							`http://127.0.0.1/api/local/show-compiler/transition-suggestions?compId=${encodeURIComponent(args.compId)}`,
+							{ headers: { origin: 'http://127.0.0.1' } }
+						),
+						'transition-suggestions'
+					);
+					const sugData = (await sugRes.json()) as { suggestions?: Array<{ index: number; suggested: any }> };
+					for (const s of sugData.suggestions ?? []) {
+						if (items[s.index]) {
+							items[s.index] = { ...items[s.index], transitionToNext: { ...s.suggested, source: 'agent' } };
+							appliedCount += 1;
+						}
+					}
+				}
+				for (const boundary of args.boundaries ?? []) {
+					if (!items[boundary.index]) continue;
+					const tpl = getTransitionTemplate(boundary.templateId);
+					items[boundary.index] = {
+						...items[boundary.index],
+						transitionToNext: {
+							templateId: tpl.id,
+							fadeOutSeconds: boundary.fadeOutSeconds ?? tpl.fadeOutSeconds,
+							holdLastFrameSeconds: boundary.holdLastFrameSeconds ?? tpl.holdLastFrameSeconds,
+							pauseSeconds: boundary.pauseSeconds ?? tpl.pauseSeconds,
+							fadeInSeconds: boundary.fadeInSeconds ?? tpl.fadeInSeconds,
+							audioCurve: tpl.audioCurve,
+							...(boundary.rationale ? { rationale: boundary.rationale } : {}),
+							source: 'agent'
+						}
+					};
+					appliedCount += 1;
+				}
+				const updatedComp = {
+					...comp,
+					items,
+					...(args.defaultTransitionTemplate
+						? { defaultTransitionTemplate: args.defaultTransitionTemplate }
+						: {})
+				};
+				const saveRes = await engine.handle(
+					new Request('http://127.0.0.1/api/local/show-compiler/state', {
+						method: 'PUT',
+						headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1' },
+						body: JSON.stringify({
+							revision: state.revision,
+							comps: state.comps.map((c) => (c.id === args.compId ? updatedComp : c))
+						})
+					}),
+					'state'
+				);
+				const saved = (await saveRes.json()) as Record<string, any>;
+				if (!saveRes.ok) {
+					throw new Error(String(saved.message ?? saved.error ?? 'Failed to save transition changes.'));
+				}
+				return {
+					layer1: `Saved ${appliedCount} boundary transition update(s) on ${args.compId} (revision ${saved.revision}).`,
+					data: { compId: args.compId, appliedCount, revision: saved.revision, defaultTransitionTemplate: updatedComp.defaultTransitionTemplate ?? 'standard_broadcast' }
 				};
 			}
 		})

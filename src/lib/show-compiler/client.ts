@@ -1,5 +1,25 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 
+import type {
+	BroadcastTransitionTemplate,
+	BroadcastTransitionTemplateId,
+	CueTransitionSpec,
+	EndingCadence,
+	EnergyBand,
+	OpeningCadence,
+	TransitionSuggestion
+} from '../dj-mix/transition-templates';
+
+export type {
+	BroadcastTransitionTemplate,
+	BroadcastTransitionTemplateId,
+	CueTransitionSpec,
+	EndingCadence,
+	EnergyBand,
+	OpeningCadence,
+	TransitionSuggestion
+};
+
 export const SHOW_COMPILER_API_BASE = '/api/local/show-compiler';
 const WORKING_CRATE_KEY = 'dj-sets-working-crates';
 const ORDER_DRAFTS_KEY = 'aimvs-operator-order-drafts-v1';
@@ -11,6 +31,7 @@ export interface CompItemRef {
 	id: string;
 	kind: CueKind;
 	role?: CueRole;
+	transitionToNext?: CueTransitionSpec;
 }
 
 export interface CompilationRecord {
@@ -23,6 +44,7 @@ export interface CompilationRecord {
 	targetMinutes?: number;
 	bookends?: { intro: string | null; end: string | null };
 	premiereChoices?: Record<string, string>;
+	defaultTransitionTemplate?: BroadcastTransitionTemplateId;
 }
 
 export interface CatalogItem {
@@ -66,6 +88,26 @@ export interface CatalogItem {
 	isrc?: string;
 	bpm?: number;
 	key?: string;
+	energy?: number;
+	energyBand?: EnergyBand;
+	openingCadence?: OpeningCadence;
+	endingCadence?: EndingCadence;
+	headSilenceSeconds?: number;
+	tailSilenceSeconds?: number;
+	headBlackSeconds?: number;
+	tailBlackSeconds?: number;
+	recommendedExitTemplate?: BroadcastTransitionTemplateId;
+	intelligenceAnalyzedAt?: string;
+	seasonalTags?: string[];
+	moods?: string[];
+	themes?: string[];
+	airingCount?: number;
+	playlistAppearances?: number;
+	lastAiredAt?: string | null;
+	daysSinceLastAired?: number | null;
+	neverAired?: boolean;
+	isFavorite?: boolean;
+	priorEpisodes?: string[];
 	browserPreview?: { path: string; bytes: number; mtimeMs: number; ctimeMs: number } | null;
 	programmingIssue?: { code: string; message: string } | null;
 }
@@ -576,6 +618,13 @@ export function matchesCatalogSearch(
 			eff.safety,
 			eff.bpm !== undefined ? String(eff.bpm) : '',
 			eff.key,
+			eff.energyBand,
+			eff.endingCadence,
+			eff.openingCadence,
+			...(eff.seasonalTags ?? []),
+			...(eff.moods ?? []),
+			...(eff.themes ?? []),
+			...(eff.priorEpisodes ?? []),
 			...synthesizedTags(eff)
 		]
 			.filter(Boolean)
@@ -638,4 +687,117 @@ export function saveSessionDrafts(drafts: Array<{ before: CompilationRecord; aft
 	} catch {
 		// ignore quota errors
 	}
+}
+
+export interface BroadcastHistoryCandidate {
+	id: string | null;
+	contentDid: string | null;
+	title: string;
+	creatorName: string;
+	inLocalCatalog: boolean;
+	durationSeconds: number | null;
+	airingCount: number;
+	playlistAppearances: number;
+	lastAiredAt: string | null;
+	daysSinceLastAired: number | null;
+	neverAired: boolean;
+	isFavorite: boolean;
+	seasonalTags: string[];
+	episodeTitles: string[];
+}
+
+export interface BroadcastHistoryReportResponse {
+	ok: boolean;
+	fetchedAt: string;
+	source: 'live' | 'cache' | 'offline';
+	showrunnerBaseUrl: string;
+	warnings: string[];
+	totals: {
+		episodes: number;
+		publishedEpisodes: number;
+		uniqueTrackedContentDids: number;
+		totalVerifiedAirings: number;
+		favorites: number;
+		localClips: number;
+		localUnplayedGems: number;
+		localWithHistory: number;
+	};
+	greatestHits: BroadcastHistoryCandidate[];
+	unplayedGems: BroadcastHistoryCandidate[];
+	restedClassics: BroadcastHistoryCandidate[];
+	favorites: BroadcastHistoryCandidate[];
+	seasonalMatches: BroadcastHistoryCandidate[];
+	recentEpisodes: Array<{
+		id: string;
+		title: string;
+		description: string;
+		status: string;
+		createdAt: string | null;
+		trackCount: number;
+		airingCount: number;
+		seasonalTags: string[];
+		sampleTracks: string[];
+	}>;
+}
+
+export interface TransitionSuggestionsResponse {
+	ok: boolean;
+	compId: string;
+	revision: number;
+	defaultTransitionTemplate: BroadcastTransitionTemplateId;
+	cueCount: number;
+	analyzedCueCount: number;
+	templates: BroadcastTransitionTemplate[];
+	suggestions: TransitionSuggestion[];
+	recommendedChanges: TransitionSuggestion[];
+	totalRuntimeDeltaSeconds: number;
+	summary: string;
+}
+
+async function requestCompilerEndpoint<T>(path: string, init?: RequestInit): Promise<T> {
+	const res = await fetch(`${SHOW_COMPILER_API_BASE}${path}`, {
+		cache: 'no-store',
+		...init
+	});
+	const data = (await res.json().catch(() => ({}))) as T & { error?: string; message?: string };
+	if (!res.ok) {
+		throw new Error(data?.message || data?.error || `Show Compiler request failed (HTTP ${res.status})`);
+	}
+	return data;
+}
+
+export async function fetchBroadcastHistory(
+	options: { refresh?: boolean; season?: string; restedMinDays?: number; limit?: number } = {}
+): Promise<BroadcastHistoryReportResponse> {
+	const params = new URLSearchParams();
+	if (options.refresh) params.set('refresh', '1');
+	if (options.season) params.set('season', options.season);
+	if (options.restedMinDays) params.set('restedMinDays', String(options.restedMinDays));
+	if (options.limit) params.set('limit', String(options.limit));
+	const qs = params.toString();
+	return requestCompilerEndpoint<BroadcastHistoryReportResponse>(
+		`/broadcast-history${qs ? `?${qs}` : ''}`
+	);
+}
+
+export async function analyzeCatalogIntelligence(
+	options: { compId?: string; ids?: string[]; limit?: number; force?: boolean } = {}
+): Promise<{
+	ok: boolean;
+	analyzedCount: number;
+	failedCount: number;
+	analyzed: Array<Record<string, unknown>>;
+	failed: Array<{ id: string; error: string }>;
+}> {
+	return requestCompilerEndpoint('/analyze-intelligence', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify(options)
+	});
+}
+
+export async function fetchTransitionSuggestions(compId: string): Promise<TransitionSuggestionsResponse> {
+	return requestCompilerEndpoint<TransitionSuggestionsResponse>(
+		`/transition-suggestions?compId=${encodeURIComponent(compId)}`
+	);
 }

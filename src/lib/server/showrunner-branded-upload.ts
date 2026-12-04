@@ -758,41 +758,62 @@ export class ShowrunnerBrandedUploadManager {
 				let brandedMediaDid = uploaded.contentDid;
 				if (!isCanonicalDid(uploaded.contentDid)) {
 					touch({ phase: 'publishing', percent: 97, message: 'Publishing branded variant to Registry…' });
-					const published = await pipeline.publish(uploaded.contentDid, {
-						title: ricTitle,
-						surfaceClass: BRANDED_VARIANT_SURFACE_CLASS,
-						derivedFrom: originalContentDid
-					} as never);
-					brandedMediaDid = published.mediaDid || published.contentDid || uploaded.contentDid;
+					let lastPublishErr: unknown = null;
+					for (let attempt = 1; attempt <= 3; attempt += 1) {
+						try {
+							const published = await pipeline.publish(uploaded.contentDid, {
+								title: ricTitle,
+								surfaceClass: BRANDED_VARIANT_SURFACE_CLASS,
+								derivedFrom: originalContentDid
+							} as never);
+							brandedMediaDid = published.mediaDid || published.contentDid || uploaded.contentDid;
+							lastPublishErr = null;
+							break;
+						} catch (err) {
+							lastPublishErr = err;
+							const msg = err instanceof Error ? err.message : String(err);
+							if (attempt < 3 && /\b5\d\d\b|upstream 500|timeout|network/i.test(msg) && !signal.aborted) {
+								await new Promise((r) => setTimeout(r, attempt * 1800));
+								continue;
+							}
+							throw err;
+						}
+					}
+					if (lastPublishErr) throw lastPublishErr;
 				}
 
 				touch({ phase: 'registering', percent: 98, message: 'Registering in Showrunner Branded Library…' });
-				session = await getSession();
-				const registerRes = await fetchFn(`${baseUrl}/api/showrunner/branded/register`, {
-					method: 'POST',
-					headers: {
-						...buildDesktopAuthHeaders(session),
-						'content-type': 'application/json'
-					},
-					body: JSON.stringify({
-						originalContentDid,
-						brandedMediaDid,
-						brandedFileHash: uploaded.fileHash,
-						brandedStorageKey: uploaded.storageKey,
-						brandedTitle: reviewItem.label.title.trim(),
-						brandedCreatorName: reviewItem.label.artist.trim(),
-						brandedDescription: buildBrandedDescription(reviewItem),
-						brandedDurationSeconds: reviewItem.durationSeconds ?? null,
-						...(thumbnailBase64 ? { thumbnailBase64 } : {})
-					}),
-					redirect: 'error',
-					signal: AbortSignal.timeout(20_000)
-				});
-				session = absorbDesktopSetCookieRotation(registerRes, session);
-				updateSession(session);
-				if (!registerRes.ok) {
-					const errBody = await registerRes.text().catch(() => '');
-					throw new Error(`Showrunner register failed (HTTP ${registerRes.status}): ${errBody.slice(0, 180)}`);
+				let registerRes: Response | null = null;
+				for (let attempt = 1; attempt <= 3; attempt += 1) {
+					session = await getSession();
+					registerRes = await fetchFn(`${baseUrl}/api/showrunner/branded/register`, {
+						method: 'POST',
+						headers: {
+							...buildDesktopAuthHeaders(session),
+							'content-type': 'application/json'
+						},
+						body: JSON.stringify({
+							originalContentDid,
+							brandedMediaDid,
+							brandedFileHash: uploaded.fileHash,
+							brandedStorageKey: uploaded.storageKey,
+							brandedTitle: reviewItem.label.title.trim(),
+							brandedCreatorName: reviewItem.label.artist.trim(),
+							brandedDescription: buildBrandedDescription(reviewItem),
+							brandedDurationSeconds: reviewItem.durationSeconds ?? null,
+							...(thumbnailBase64 ? { thumbnailBase64 } : {})
+						}),
+						redirect: 'error',
+						signal: AbortSignal.timeout(20_000)
+					});
+					session = absorbDesktopSetCookieRotation(registerRes, session);
+					updateSession(session);
+					if (registerRes.ok || registerRes.status < 500 || attempt === 3 || signal.aborted) break;
+					await new Promise((r) => setTimeout(r, attempt * 1500));
+				}
+				if (!registerRes || !registerRes.ok) {
+					const errBody = registerRes ? await registerRes.text().catch(() => '') : '';
+					throw new Error(`Showrunner register failed (HTTP ${registerRes?.status ?? 0}): ${errBody.slice(0, 180)}`);
 				}
 				statusRow.brandedMediaDid = brandedMediaDid;
 			} else {
@@ -801,25 +822,30 @@ export class ShowrunnerBrandedUploadManager {
 
 			if (job.autoApprove) {
 				touch({ phase: 'approving', percent: 99, message: 'Approving in Showrunner Branded Library…' });
-				session = await getSession();
-				const approveRes = await fetchFn(`${baseUrl}/api/showrunner/branded/approve`, {
-					method: 'POST',
-					headers: {
-						...buildDesktopAuthHeaders(session),
-						'content-type': 'application/json'
-					},
-					body: JSON.stringify({
-						contentDids: [originalContentDid],
-						action: 'approve'
-					}),
-					redirect: 'error',
-					signal: AbortSignal.timeout(20_000)
-				});
-				session = absorbDesktopSetCookieRotation(approveRes, session);
-				updateSession(session);
-				if (!approveRes.ok) {
-					const errBody = await approveRes.text().catch(() => '');
-					throw new Error(`Showrunner approve failed (HTTP ${approveRes.status}): ${errBody.slice(0, 180)}`);
+				let approveRes: Response | null = null;
+				for (let attempt = 1; attempt <= 3; attempt += 1) {
+					session = await getSession();
+					approveRes = await fetchFn(`${baseUrl}/api/showrunner/branded/approve`, {
+						method: 'POST',
+						headers: {
+							...buildDesktopAuthHeaders(session),
+							'content-type': 'application/json'
+						},
+						body: JSON.stringify({
+							contentDids: [originalContentDid],
+							action: 'approve'
+						}),
+						redirect: 'error',
+						signal: AbortSignal.timeout(20_000)
+					});
+					session = absorbDesktopSetCookieRotation(approveRes, session);
+					updateSession(session);
+					if (approveRes.ok || approveRes.status < 500 || attempt === 3 || signal.aborted) break;
+					await new Promise((r) => setTimeout(r, attempt * 1500));
+				}
+				if (!approveRes || !approveRes.ok) {
+					const errBody = approveRes ? await approveRes.text().catch(() => '') : '';
+					throw new Error(`Showrunner approve failed (HTTP ${approveRes?.status ?? 0}): ${errBody.slice(0, 180)}`);
 				}
 			}
 
