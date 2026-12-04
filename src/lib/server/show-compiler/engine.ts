@@ -43,6 +43,7 @@ import { SHOW_COMPILER_OPERATOR_ACTIONS } from '../../show-compiler/operator-act
 import { scanIncomingVideos } from '../branding-inventory.ts';
 import { brandingStore, resolveIncomingRoot } from '../branding-service.ts';
 import { resolveArtifactRoot, resolveMediaRoots } from '../media-boundary.ts';
+import { listExternalDriveEntries, probeExternalDriveVideo } from './external-drive.ts';
 import { getShowrunnerBrandedUploadManager } from '../showrunner-branded-upload.ts';
 import {
 	fetchBroadcastChannels,
@@ -1391,6 +1392,140 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				const job = method === 'POST' ? await cloudLibrary.start(key) : cloudLibrary.getJob(key);
 				if (!job) return jsonResponse(404, { ok: false, error: 'showrunner_library_job_missing' });
 				return jsonResponse(200, { ok: true, job });
+			}
+
+			if (normalized === '/external-drive' && method === 'GET') {
+				const q = (url.searchParams.get('q') ?? '').trim();
+				const folder = (url.searchParams.get('folder') ?? '').trim();
+				const kind = (url.searchParams.get('kind') ?? '').trim();
+				const offset = Number(url.searchParams.get('offset') ?? 0);
+				const limit = Number(url.searchParams.get('limit') ?? 60);
+				const refresh = url.searchParams.get('refresh') === '1';
+				if (
+					q.length > 300 ||
+					folder.length > 200 ||
+					!['', 'clip', 'bumper'].includes(kind) ||
+					!Number.isSafeInteger(offset) ||
+					offset < 0
+				) {
+					return jsonResponse(400, { ok: false, error: 'external_drive_query_invalid' });
+				}
+				const existingCat = existsSync(CATALOG_FILE)
+					? ((await readJson(CATALOG_FILE).catch(() => ({ items: [] }))) as {
+							items?: Array<{ id?: string; path?: string }>;
+						})
+					: { items: [] };
+				const admittedByPath = new Map<string, string>();
+				for (const item of existingCat.items ?? []) {
+					if (item?.id && item?.path) {
+						admittedByPath.set(resolve(String(item.path)), String(item.id));
+					}
+				}
+				return jsonResponse(200, {
+					ok: true,
+					...listExternalDriveEntries({
+						q,
+						folder,
+						kind,
+						offset,
+						limit: Number.isSafeInteger(limit) ? limit : 60,
+						refresh,
+						admittedByPath
+					})
+				});
+			}
+
+			if (normalized === '/external-drive/admit' && method === 'POST') {
+				let body: { path?: string };
+				try {
+					body = JSON.parse(await readBoundedText(request)) as { path?: string };
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const requestedPath = typeof body?.path === 'string' ? body.path.trim() : '';
+				if (!requestedPath) {
+					return jsonResponse(400, { ok: false, error: 'external_drive_path_required' });
+				}
+				try {
+					const existingCat = existsSync(CATALOG_FILE)
+						? ((await readJson(CATALOG_FILE).catch(() => ({ items: [] }))) as {
+								items?: Array<Record<string, unknown>>;
+								[key: string]: unknown;
+							})
+						: { items: [] };
+					const existingItems = Array.isArray(existingCat.items) ? existingCat.items : [];
+					const resolvedReq = resolve(requestedPath);
+					const already = existingItems.find(
+						(i) => typeof i.path === 'string' && resolve(i.path) === resolvedReq
+					);
+					if (already && existsSync(resolvedReq)) {
+						return jsonResponse(200, { ok: true, alreadyAdmitted: true, item: already });
+					}
+
+					const probed = probeExternalDriveVideo(resolvedReq);
+					const id = `drive-${probed.sha256.slice(0, 16)}`;
+					const creatorDidByName = new Map<string, { did: string; handle?: string }>();
+					for (const item of existingItems) {
+						const cname = String(item.creatorName ?? item.artist ?? '').trim().toLowerCase();
+						const cdid = typeof item.creatorDid === 'string' ? item.creatorDid : '';
+						if (cname && cdid && !creatorDidByName.has(cname)) {
+							creatorDidByName.set(cname, {
+								did: cdid,
+								handle: typeof item.handle === 'string' ? item.handle : undefined
+							});
+						}
+					}
+					const matchedCreator = creatorDidByName.get(probed.artist.trim().toLowerCase());
+					const isHoliday = /holiday|christmas|santa|snow|tree|winter|friendsgiving|xmas/iu.test(
+						probed.title
+					);
+					const newItem: Record<string, unknown> = {
+						id,
+						path: resolvedReq,
+						name: probed.title,
+						title: probed.title,
+						artist: probed.artist,
+						creatorName: probed.artist,
+						...(matchedCreator?.did ? { creatorDid: matchedCreator.did } : {}),
+						...(matchedCreator?.handle
+							? { handle: matchedCreator.handle, brandingLabel: matchedCreator.handle }
+							: {}),
+						genre: probed.kind === 'bumper' ? 'bumper' : 'AI Music Video',
+						kind: probed.kind,
+						durationSeconds: probed.durationSeconds,
+						sha256: probed.sha256,
+						width: probed.width,
+						height: probed.height,
+						fps: probed.fps,
+						videoCodec: probed.videoCodec,
+						audioCodec: probed.audioCodec ?? undefined,
+						hasAudio: probed.hasAudio,
+						safetyStatus: 'clear',
+						uploadedAt: new Date(probed.mtimeMs).toISOString(),
+						...(isHoliday ? { seasonalTags: ['holiday'] } : {}),
+						tags: [
+							'external-drive',
+							`drive:${probed.volumeName}`,
+							...(probed.kind === 'bumper' ? ['bumper'] : ['branded']),
+							'safety:clear',
+							...(isHoliday ? ['holiday'] : [])
+						]
+					};
+
+					const nextItems = [
+						...existingItems.filter((i) => String(i.id ?? '') !== id),
+						newItem
+					];
+					const tmp = `${CATALOG_FILE}.${randomUUID()}.tmp`;
+					await mkdir(OUT, { recursive: true });
+					await writeFile(tmp, `${JSON.stringify({ ...existingCat, items: nextItems }, null, 2)}\n`);
+					await rename(tmp, CATALOG_FILE);
+					return jsonResponse(200, { ok: true, alreadyAdmitted: false, item: newItem });
+				} catch (err) {
+					const msg = err instanceof Error ? err.message : 'external_drive_admit_failed';
+					const status = msg === 'external_drive_file_not_found' ? 404 : 422;
+					return jsonResponse(status, { ok: false, error: msg, message: `Could not admit drive file: ${msg}` });
+				}
 			}
 
 			if (normalized === '/init' && method === 'POST') {

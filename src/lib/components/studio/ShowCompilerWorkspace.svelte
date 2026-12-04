@@ -39,6 +39,8 @@
 		type CorrectionsState,
 		type CueRole,
 		type DeliveryPackageResult,
+		type ExternalDriveEntry,
+		type ExternalDriveVolumeInfo,
 		type PlanStatusResponse,
 		type ShowrunnerCloudEntry,
 		type ShowrunnerDownloadJob,
@@ -50,7 +52,14 @@
 	} from '$lib/dj-mix/transition-templates';
 
 	type SubView = 'order' | 'nle' | 'bumper';
-	type LibrarySource = 'local' | 'recent_30d' | 'bumpers' | 'published' | 'private' | 'cached';
+	type LibrarySource =
+		| 'local'
+		| 'recent_30d'
+		| 'bumpers'
+		| 'external_drive'
+		| 'published'
+		| 'private'
+		| 'cached';
 	type PlayerSource = 'playlist' | 'review' | 'rendered';
 	type StatusTone = 'info' | 'ok' | 'warn' | 'error';
 
@@ -151,6 +160,15 @@
 	let cloudNextOffset = $state<number | null>(null);
 	let cloudNotice = $state('');
 	let cloudLoading = $state(false);
+	let driveConnected = $state(false);
+	let driveVolume = $state<ExternalDriveVolumeInfo | null>(null);
+	let driveItems = $state<ExternalDriveEntry[]>([]);
+	let driveTotal = $state(0);
+	let driveNextOffset = $state<number | null>(null);
+	let driveFolder = $state('');
+	let driveLoading = $state(false);
+	let driveNotice = $state('');
+	let driveAdmittingPath = $state<string | null>(null);
 	let downloadJobs = $state<Record<string, ShowrunnerDownloadJob>>({});
 	let workingCrates = $state<Record<string, string[]>>({});
 	let crateExpanded = $state(true);
@@ -1392,7 +1410,7 @@
 	}
 
 	async function loadCloudLibrary(offset = 0, append = false) {
-		if (isLocalLibraryView) return;
+		if (isLocalLibraryView || librarySource === 'external_drive') return;
 		cloudLoading = true;
 		cloudNotice = '';
 		try {
@@ -1417,12 +1435,92 @@
 		}
 	}
 
+	async function loadExternalDrive(offset = 0, append = false, refresh = false) {
+		driveLoading = true;
+		driveNotice = '';
+		try {
+			const res = await showCompilerApi.listExternalDrive({
+				q: searchQuery,
+				folder: driveFolder,
+				kind: kindFilter,
+				offset,
+				limit: 60,
+				refresh
+			});
+			if (!res.ok) {
+				driveNotice = res.data.message ?? res.data.error ?? `HTTP ${res.status}`;
+				if (!append) driveItems = [];
+				return;
+			}
+			driveConnected = Boolean(res.data.connected);
+			driveVolume = res.data.volume ?? null;
+			driveItems = append ? [...driveItems, ...(res.data.items ?? [])] : (res.data.items ?? []);
+			driveTotal = res.data.total ?? driveItems.length;
+			driveNextOffset = res.data.nextOffset ?? null;
+			if (!driveConnected) {
+				driveNotice = 'No external media drive mounted under /Volumes.';
+			}
+		} finally {
+			driveLoading = false;
+		}
+	}
+
+	function formatBytesShort(bytes: number): string {
+		if (!bytes || bytes <= 0) return '';
+		if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+		return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
+	}
+
+	async function admitAndUseDriveEntry(
+		entry: ExternalDriveEntry,
+		action: 'audition' | 'crate' | 'add'
+	) {
+		if (driveAdmittingPath) return;
+		driveAdmittingPath = entry.path;
+		try {
+			let item: CatalogItem | undefined = entry.admittedId
+				? catalogItems.find((c) => c.id === entry.admittedId)
+				: undefined;
+			if (!item) {
+				setStatus(`Importing "${entry.title}" from ${driveVolume?.name ?? 'external drive'}…`, 'info');
+				const res = await showCompilerApi.admitExternalDriveFile(entry.path);
+				if (!res.ok || !res.data.item) {
+					setStatus(res.data.message ?? res.data.error ?? 'Could not import drive video.', 'error');
+					return;
+				}
+				item = res.data.item;
+				if (!catalogItems.some((c) => c.id === item!.id)) {
+					catalogItems = [...catalogItems, item];
+				}
+				driveItems = driveItems.map((d) =>
+					d.path === entry.path ? { ...d, admittedId: item!.id } : d
+				);
+			}
+			if (action === 'audition') {
+				startAudition(item);
+				setStatus(`Auditioning "${item.title || item.name}" from ${driveVolume?.name ?? 'drive'}.`, 'ok');
+			} else if (action === 'crate') {
+				toggleCrate(item.id);
+				setStatus(`Updated working crate with "${item.title || item.name}".`, 'ok');
+			} else if (action === 'add') {
+				addCueToActive(item);
+				setStatus(`Added "${item.title || item.name}" to ${activeComp?.name ?? 'compilation'}.`, 'ok');
+			}
+		} finally {
+			driveAdmittingPath = null;
+		}
+	}
+
 	function scheduleCloudSearch() {
 		if (isLocalLibraryView) {
 			localPage = 0;
 			return;
 		}
 		if (searchTimer) clearTimeout(searchTimer);
+		if (librarySource === 'external_drive') {
+			searchTimer = setTimeout(() => void loadExternalDrive(0, false, false), 200);
+			return;
+		}
 		searchTimer = setTimeout(() => void loadCloudLibrary(0, false), 250);
 	}
 
@@ -2173,6 +2271,7 @@
 	onMount(() => {
 		workingCrates = loadWorkingCrates();
 		void loadAll();
+		void loadExternalDrive(0, false, false);
 		const onFocus = () => void syncExternalRevision();
 		const onBeforeUnload = (event: BeforeUnloadEvent) => {
 			if (dirtyIds.size > 0) {
@@ -3383,6 +3482,8 @@
 									localPage = 0;
 									if (nextSource === 'recent_30d' || nextSource === 'bumpers') {
 										sortBy = 'newest';
+									} else if (nextSource === 'external_drive') {
+										void loadExternalDrive(0, false, false);
 									} else if (nextSource !== 'local') {
 										void loadCloudLibrary(0, false);
 									}
@@ -3391,6 +3492,9 @@
 								<option value="local">Local media ({catalogItems.length})</option>
 								<option value="recent_30d">Recent uploads · last 30 days ({recent30dCount})</option>
 								<option value="bumpers">Bumpers &amp; Assets ({bumperCatalogCount})</option>
+								<option value="external_drive">
+									{driveVolume ? `${driveVolume.name} Drive (${driveVolume.totalFiles.toLocaleString()})` : 'External Drive (LunaVega)'}
+								</option>
 								<option value="published">Published Showrunner</option>
 								<option value="private">Private Showrunner</option>
 								<option value="cached">Cached Showrunner library</option>
@@ -3406,6 +3510,17 @@
 									<StudioIcon name="refresh" size={14} />
 									{syncingLocal ? 'Syncing…' : 'Sync'}
 								</button>
+							{:else if librarySource === 'external_drive'}
+								<button
+									type="button"
+									class="btn-mini"
+									disabled={driveLoading}
+									onclick={() => void loadExternalDrive(0, false, true)}
+									title="Rescan external hard drive"
+								>
+									<StudioIcon name="refresh" size={14} />
+									{driveLoading ? 'Scanning…' : 'Rescan'}
+								</button>
 							{:else}
 								<button type="button" class="btn-mini" onclick={() => void loadCloudLibrary(0, false)}>
 									<StudioIcon name="refresh" size={14} />
@@ -3420,7 +3535,9 @@
 								type="search"
 								bind:value={searchQuery}
 								oninput={scheduleCloudSearch}
-								placeholder="Search title, creator, DID, tag…"
+								placeholder={librarySource === 'external_drive'
+									? `Search ${driveVolume?.totalFiles.toLocaleString() ?? ''} drive files…`
+									: 'Search title, creator, DID, tag…'}
 							/>
 							{#if isLocalLibraryView}
 								<button
@@ -3436,7 +3553,7 @@
 								</button>
 							{:else}
 								<select
-									aria-label="Filter Showrunner assets"
+									aria-label="Filter assets"
 									value={kindFilter}
 									onchange={(e) => {
 										kindFilter = e.currentTarget.value as typeof kindFilter;
@@ -3449,6 +3566,24 @@
 								</select>
 							{/if}
 						</div>
+
+						{#if librarySource === 'external_drive'}
+							<div class="filter-row">
+								<select
+									aria-label="Filter drive folder"
+									value={driveFolder}
+									onchange={(e) => {
+										driveFolder = e.currentTarget.value;
+										void loadExternalDrive(0, false, false);
+									}}
+								>
+									<option value="">All folders ({driveVolume?.totalFiles.toLocaleString() ?? 0})</option>
+									{#each driveVolume?.folders ?? [] as f (f.name)}
+										<option value={f.name}>{f.name} ({f.count.toLocaleString()})</option>
+									{/each}
+								</select>
+							</div>
+						{/if}
 
 						{#if isLocalLibraryView && filtersOpen}
 							<div class="advanced-filters">
@@ -3802,6 +3937,81 @@
 								</li>
 							{/each}
 						</ul>
+					{:else if librarySource === 'external_drive'}
+						{#if driveNotice}<p class="cloud-notice" role="status">{driveNotice}</p>{/if}
+						{#if driveLoading && driveItems.length === 0}
+							<p class="hint">Scanning {driveVolume?.name ?? 'external drive'}…</p>
+						{:else if !driveConnected}
+							<p class="hint">Connect the Luna Vega external drive and click Rescan.</p>
+						{:else}
+							<div class="list-meta">
+								Showing {driveItems.length} of {driveTotal.toLocaleString()} on {driveVolume?.name ?? 'drive'}
+							</div>
+							<ul class="catalog-list">
+								{#each driveItems as entry (entry.path)}
+									{@const busyHere = driveAdmittingPath === entry.path}
+									<li class="catalog-row">
+										<div class="cat-info">
+											<div class="cat-title-line">
+												<strong title={entry.relPath}>{entry.title}</strong>
+												<span class="mono-dur">{formatBytesShort(entry.bytes)}</span>
+											</div>
+											<div class="cat-sub-line">
+												<span>
+													{entry.kind === 'bumper' ? 'Bumper' : 'Video'} · {entry.artist}
+												</span>
+												<span class="mini-badge muted">{entry.folder}</span>
+												{#if entry.admittedId}
+													<span class="mini-badge ok">ready</span>
+												{/if}
+											</div>
+										</div>
+										<div class="cat-actions">
+											<button
+												type="button"
+												class="btn-mini"
+												disabled={busyHere}
+												onclick={() => void admitAndUseDriveEntry(entry, 'audition')}
+												aria-label="Audition from drive"
+												title="Preview from drive"
+											>
+												<StudioIcon name="play" size={14} />
+											</button>
+											<button
+												type="button"
+												class="btn-mini"
+												disabled={busyHere || !activeComp}
+												onclick={() => void admitAndUseDriveEntry(entry, 'crate')}
+												aria-label="Add drive file to crate"
+												title="Import and add to crate"
+											>
+												<StudioIcon name="star" size={14} />
+											</button>
+											<button
+												type="button"
+												class="btn-mini"
+												disabled={busyHere || reviewOnly || !activeComp}
+												onclick={() => void admitAndUseDriveEntry(entry, 'add')}
+												aria-label="Add drive file to compilation"
+												title="Import and add to compilation"
+											>
+												<StudioIcon name="plus" size={14} />
+											</button>
+										</div>
+									</li>
+								{/each}
+							</ul>
+							{#if driveNextOffset !== null}
+								<button
+									type="button"
+									class="btn-ghost"
+									disabled={driveLoading}
+									onclick={() => void loadExternalDrive(driveNextOffset!, true, false)}
+								>
+									More drive results
+								</button>
+							{/if}
+						{/if}
 					{:else}
 						{#if cloudNotice}<p class="cloud-notice" role="status">{cloudNotice}</p>{/if}
 						{#if cloudLoading && cloudItems.length === 0}

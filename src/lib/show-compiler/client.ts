@@ -141,6 +141,26 @@ export interface ShowrunnerCloudEntry {
 	cachedLocally?: boolean;
 }
 
+export interface ExternalDriveEntry {
+	path: string;
+	relPath: string;
+	fileName: string;
+	folder: string;
+	title: string;
+	artist: string;
+	kind: CueKind;
+	bytes: number;
+	modifiedAt: string;
+	admittedId: string | null;
+}
+
+export interface ExternalDriveVolumeInfo {
+	name: string;
+	root: string;
+	totalFiles: number;
+	folders: Array<{ name: string; count: number }>;
+}
+
 export interface ShowrunnerDownloadJob {
 	key: string;
 	phase: 'queued' | 'downloading' | 'verifying' | 'preparing-preview' | 'complete' | 'failed';
@@ -520,6 +540,52 @@ export const showCompilerApi = {
 		apiJson<{ ok: boolean; job?: ShowrunnerDownloadJob; error?: string }>(
 			`showrunner-library/download?key=${encodeURIComponent(key)}`
 		),
+	listExternalDrive: ({
+		q = '',
+		folder = '',
+		kind = '',
+		offset = 0,
+		limit = 60,
+		refresh = false
+	}: {
+		q?: string;
+		folder?: string;
+		kind?: string;
+		offset?: number;
+		limit?: number;
+		refresh?: boolean;
+	} = {}) => {
+		const params = new URLSearchParams({
+			q,
+			folder,
+			kind,
+			offset: String(offset),
+			limit: String(limit),
+			...(refresh ? { refresh: '1' } : {})
+		});
+		return apiJson<{
+			ok: boolean;
+			connected: boolean;
+			volume: ExternalDriveVolumeInfo | null;
+			items: ExternalDriveEntry[];
+			total: number;
+			nextOffset: number | null;
+			error?: string;
+			message?: string;
+		}>(`external-drive?${params}`);
+	},
+	admitExternalDriveFile: (path: string) =>
+		apiJson<{
+			ok: boolean;
+			alreadyAdmitted?: boolean;
+			item?: CatalogItem;
+			error?: string;
+			message?: string;
+		}>('external-drive/admit', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ path })
+		}),
 	startRender: (payload: {
 		comps: string[];
 		revision: number;

@@ -101,12 +101,19 @@ async function renderSegment(options: {
 		`pad=${WIDTH}:${HEIGHT}:(ow-iw)/2:(oh-ih)/2`,
 		'setsar=1',
 		'format=yuv420p',
+		// Frame-lock base video to segment.frameCount (mirrors audio's apad+atrim symmetry)
+		// so 1-2 frame AAC container padding differences never fail render_source_clock_mismatch.
+		'tpad=stop_mode=clone:stop_duration=2',
+		`trim=end_frame=${segment.frameCount}`,
+		'setpts=PTS-STARTPTS',
 		...(holdFrames > 0 ? [`tpad=stop_mode=clone:stop=${holdFrames}`] : []),
 		...(pictureFadeInFrames > 0 ? [`fade=t=in:s=0:n=${pictureFadeInFrames}`] : []),
 		...(pictureFadeOutFrames > 0
 			? [`fade=t=out:s=${Math.max(0, clipWithHoldFrames - pictureFadeOutFrames)}:n=${pictureFadeOutFrames}`]
 			: []),
-		...(blackPauseFrames > 0 ? [`tpad=stop_mode=add:stop=${blackPauseFrames}:color=black`] : [])
+		...(blackPauseFrames > 0 ? [`tpad=stop_mode=add:stop=${blackPauseFrames}:color=black`] : []),
+		`trim=end_frame=${frames}`,
+		'setpts=PTS-STARTPTS'
 	].join(',');
 	const audio = [
 		'asetpts=PTS-STARTPTS',
