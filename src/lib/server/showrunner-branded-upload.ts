@@ -723,6 +723,7 @@ export class ShowrunnerBrandedUploadManager {
 				touch({ phase: 'uploading', percent: 5, message: 'Uploading branded video to RIC Gateway…' });
 
 				const gatewayFetch: typeof fetch = async (resource, init = {}) => {
+					const urlStr = typeof resource === 'string' ? resource : resource instanceof URL ? resource.href : resource.url;
 					const headers = new Headers(resource instanceof Request ? resource.headers : undefined);
 					for (const [key, value] of new Headers(init.headers).entries()) {
 						headers.set(key, value);
@@ -732,12 +733,38 @@ export class ShowrunnerBrandedUploadManager {
 					headers.set('X-Source-Site-DID', siteDid);
 					headers.set('X-Upload-Surface-Class', BRANDED_VARIANT_SURFACE_CLASS);
 					headers.set('X-Upload-Derived-From', originalContentDid);
+
+					// Work around older @nexartis/ric-sdk duplicate-byte finalize narrowing out durationSeconds/thumbnailBase64
+					let requestInit = init;
+					if (
+						urlStr.includes('/api/upload/finalize') &&
+						typeof init.body === 'string' &&
+						resolvedDurationSeconds &&
+						resolvedDurationSeconds > 0
+					) {
+						try {
+							const parsed = JSON.parse(init.body) as { metadata?: Record<string, unknown> };
+							if (parsed && typeof parsed === 'object' && parsed.metadata && typeof parsed.metadata === 'object') {
+								const curDur = parsed.metadata.durationSeconds;
+								if (typeof curDur !== 'number' || !Number.isFinite(curDur) || curDur <= 0) {
+									parsed.metadata.durationSeconds = resolvedDurationSeconds;
+								}
+								if (!parsed.metadata.thumbnailBase64 && thumbnailBase64) {
+									parsed.metadata.thumbnailBase64 = thumbnailBase64;
+								}
+								requestInit = { ...init, body: JSON.stringify(parsed) };
+							}
+						} catch {
+							// non-JSON body — pass through unchanged
+						}
+					}
+
 					// Retry transient upstream 5xx / delegation verification hiccups on non-streaming requests
 					const isStreamBody =
-						typeof ReadableStream !== 'undefined' && init.body instanceof ReadableStream;
+						typeof ReadableStream !== 'undefined' && requestInit.body instanceof ReadableStream;
 					let res: Response | null = null;
 					for (let attempt = 1; attempt <= 3; attempt += 1) {
-						res = await fetchFn(resource, { ...init, headers });
+						res = await fetchFn(resource, { ...requestInit, headers });
 						if (res.ok || res.status < 500 || isStreamBody || attempt === 3 || signal.aborted) {
 							return res;
 						}
