@@ -72,7 +72,7 @@ export interface BrandedUploadJobSnapshot {
 	showrunnerDid: string | null;
 	siteDid: string | null;
 	autoApprove: boolean;
-	trigger: 'manual' | 'broadcast-delivery';
+	trigger: 'manual' | 'broadcast-delivery' | 'autopilot';
 	compId: string | null;
 	startedAt: string;
 	completedAt: string | null;
@@ -194,7 +194,7 @@ async function fetchAllRemoteAssignments(
 	let showrunnerDid: string | null = session.showrunnerDid;
 	const pageSize = 200;
 
-	for (let page = 0; page < 4; page += 1) {
+	for (let page = 0; page < 15; page += 1) {
 		const offset = page * pageSize;
 		const url = `${baseUrl}/api/showrunner/assignments?limit=${pageSize}${offset > 0 ? `&offset=${offset}` : ''}`;
 		const res = await fetchFn(url, {
@@ -405,7 +405,7 @@ export class ShowrunnerBrandedUploadManager {
 		runtime?: Record<string, unknown>;
 		sourceShas?: string[];
 		autoApprove?: boolean;
-		trigger?: 'manual' | 'broadcast-delivery';
+		trigger?: 'manual' | 'broadcast-delivery' | 'autopilot';
 		compId?: string | null;
 		fetchFn?: typeof fetch;
 	} = {}): Promise<BrandedUploadJobSnapshot> {

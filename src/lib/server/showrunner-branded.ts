@@ -6,6 +6,15 @@ export class ShowrunnerBrandedError extends Error {
 	constructor(readonly code: string, readonly status: number, message: string) { super(message); }
 }
 
+export type ShowrunnerAssetType =
+	| 'music_video'
+	| 'bumper'
+	| 'premiere_drop'
+	| 'opening'
+	| 'signoff'
+	| 'promo'
+	| 'movie';
+
 export interface BrandedLibraryEntry {
 	name: string;
 	title: string;
@@ -19,6 +28,7 @@ export interface BrandedLibraryEntry {
 	description?: string;
 	genre: string;
 	kind: 'clip' | 'bumper';
+	assetType?: ShowrunnerAssetType;
 	durationSeconds: number | null;
 }
 
@@ -47,9 +57,49 @@ function brandedFingerprint(value: unknown) {
 	return {};
 }
 
-export function brandedMediaKind(genre: string, title: string): BrandedLibraryEntry['kind'] {
-	return /^(bumper|station bumper|interlude)$/iu.test(genre) ||
-		(!genre && /bumper(?:[_. -]*\d+)?(?:\s*\(branded\))?$/iu.test(title)) ? 'bumper' : 'clip';
+const BUMPER_GENRE_RE = /^(?:bumper|station bumper|interlude|ident|drop|intro|outro|opening|sign[- ]?off|promo|sponsor)$/iu;
+const PREMIERE_BUMPER_RE = /\b(?:world\s+premiere\s+(?:bumper|drop|ident|intro)|premiere\s+(?:bumper|drop|ident|intro)|wp[-_\s]?drop)\b/iu;
+const OPENING_RE = /\b(?:channel\s*intro|show\s*intro|intro\s*bumper|opening\s*(?:bumper|ident|theme)?)\b/iu;
+const SIGNOFF_RE = /\b(?:end\s*cap|sign[- ]?off|show\s*outro|outro\s*bumper)\b/iu;
+const BUMPER_TITLE_RE = /\b(?:bumper|station\s*id|ident|interlude|end\s*cap|sign[- ]?off|wp[-_\s]?drop)\b/iu;
+const PROMO_TITLE_RE = /\b(?:promo|sponsor|commercial|trailer|teaser)\b/iu;
+
+export function classifyShowrunnerAssetType(
+	genre: string,
+	title: string,
+	durationSeconds?: number | null
+): ShowrunnerAssetType {
+	const g = (genre ?? '').trim();
+	const t = (title ?? '').trim();
+	const dur = typeof durationSeconds === 'number' && Number.isFinite(durationSeconds) && durationSeconds > 0
+		? durationSeconds
+		: null;
+	if (PREMIERE_BUMPER_RE.test(t) || (dur !== null && dur < 45 && /\bpremiere\b/iu.test(`${g} ${t}`))) {
+		return 'premiere_drop';
+	}
+	if (OPENING_RE.test(t) || /^(?:intro|opening)$/iu.test(g)) return 'opening';
+	if (SIGNOFF_RE.test(t) || /^(?:outro|sign[- ]?off|end[- ]?cap)$/iu.test(g)) return 'signoff';
+	if (PROMO_TITLE_RE.test(t) || /^(?:promo|sponsor)$/iu.test(g)) return 'promo';
+	if (BUMPER_GENRE_RE.test(g) || BUMPER_TITLE_RE.test(t) || (dur !== null && dur < 45)) {
+		return 'bumper';
+	}
+	if (/^(?:movie|film|short[_\s-]?film)$/iu.test(g)) return 'movie';
+	return 'music_video';
+}
+
+export function brandedMediaKind(
+	genre: string,
+	title: string,
+	durationSeconds?: number | null
+): BrandedLibraryEntry['kind'] {
+	const assetType = classifyShowrunnerAssetType(genre, title, durationSeconds);
+	return assetType === 'bumper' ||
+		assetType === 'premiere_drop' ||
+		assetType === 'opening' ||
+		assetType === 'signoff' ||
+		assetType === 'promo'
+		? 'bumper'
+		: 'clip';
 }
 
 async function requireVideo(response: Response) {
@@ -72,16 +122,19 @@ function brandedEntry(row: FeedRow): DesktopBrandedLibraryEntry | null {
 		typeof assignment.updatedAt === 'string' ? Date.parse(assignment.updatedAt) : NaN;
 	const genre = clean(assignment.genre) || clean(content?.genre);
 	const duration = row.hls?.durationSeconds ?? content?.durationSeconds;
+	const durationSeconds = typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : null;
+	const assetType = classifyShowrunnerAssetType(genre, title, durationSeconds);
 	return {
 		name: title, title, contentDid, genre,
 		description: clean(assignment.brandedDescription) || clean(content?.description),
 		...(did.test(mediaDid) ? { mediaDid } : {}),
 		...brandedFingerprint(assignment.brandedFileHash),
 		...(Number.isFinite(approvalUpdatedAt) ? { approvalUpdatedAt: new Date(approvalUpdatedAt).toISOString() } : {}),
-		kind: brandedMediaKind(genre, title),
+		kind: brandedMediaKind(genre, title, durationSeconds),
+		assetType,
 		creatorName: clean(assignment?.brandedCreatorName) || clean(content?.creatorName) || clean(row.creator?.displayName) || clean(row.creator?.name),
 		creatorDid: clean(content?.creatorDid) || clean(row.creator?.did),
-		durationSeconds: typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : null
+		durationSeconds
 	};
 }
 

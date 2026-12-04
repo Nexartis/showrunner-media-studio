@@ -10,6 +10,7 @@ import {
 	saveBrandingReview
 } from '$lib/server/branding-service';
 import { BRANDING_DECISIONS, BrandingReviewError } from '$lib/server/branding-reviews';
+import { getShowrunnerAutopilot } from '$lib/server/showrunner-autopilot';
 import { requireLocalControlPlane } from '../../local/_control-plane';
 
 const reviewSchema = z.object({
@@ -61,6 +62,9 @@ export const PUT: RequestHandler = async (event) => {
 	try {
 		const runtime = { ...env, ...(event.platform?.env ?? {}) } as Record<string, unknown>;
 		const saved = saveBrandingReview(runtime, parsed.data);
+		if (saved.decision === 'approved') {
+			getShowrunnerAutopilot().scheduleBrandedUploadSync();
+		}
 		return json({ ok: true, saved: projectBrandingReviewRecord(saved) });
 	} catch (error) {
 		if (error instanceof BrandingReviewError) {

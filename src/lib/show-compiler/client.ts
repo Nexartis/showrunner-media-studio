@@ -70,6 +70,15 @@ export interface CatalogItem {
 	programmingIssue?: { code: string; message: string } | null;
 }
 
+export type ShowrunnerAssetType =
+	| 'music_video'
+	| 'bumper'
+	| 'premiere_drop'
+	| 'opening'
+	| 'signoff'
+	| 'promo'
+	| 'movie';
+
 export interface ShowrunnerCloudEntry {
 	key: string;
 	name: string;
@@ -81,6 +90,7 @@ export interface ShowrunnerCloudEntry {
 	genre: string;
 	description?: string;
 	kind: CueKind;
+	assetType?: ShowrunnerAssetType;
 	durationSeconds: number | null;
 	cachedLocally?: boolean;
 }
@@ -498,6 +508,27 @@ export function hydrateCompilationRecord(comp: CompilationRecord): CompilationRe
 		items.push({ id: comp.bookends.end, kind: 'bumper', role: 'end' });
 	}
 	return items.length > 0 ? { ...comp, items } : comp;
+}
+
+export function humanAssetTypeLabel(assetType?: string, kind?: CueKind): string {
+	switch (assetType) {
+		case 'premiere_drop':
+			return 'Premiere drop';
+		case 'opening':
+			return 'Intro / Opening';
+		case 'signoff':
+			return 'Sign-off';
+		case 'bumper':
+			return 'Bumper';
+		case 'promo':
+			return 'Promo';
+		case 'movie':
+			return 'Movie / Short';
+		case 'music_video':
+			return 'Music video';
+		default:
+			return kind === 'bumper' ? 'Bumper' : 'Video';
+	}
 }
 
 export function humanCueRoleLabel(role?: string): string {

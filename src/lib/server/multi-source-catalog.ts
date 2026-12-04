@@ -68,7 +68,79 @@ interface RawOcmeContentRow {
 	originApp?: string | null;
 	originShowrunnerDid?: string | null;
 	surfaceClass?: string | null;
+	derivedFrom?: string | null;
+	brandedMediaDid?: string | null;
 	deactivated?: boolean | number | null;
+}
+
+const BRANDED_TITLE_SUFFIX_RE = /\(\s*branded\s*\)\s*$/iu;
+const DIRECT_AIMVS_HOST_RE = /(?:^|\.)musicvideoshow\.ai$/iu;
+
+export function isDirectMusicVideoShowSource(baseUrl?: string | null): boolean {
+	if (!baseUrl) return false;
+	try {
+		return DIRECT_AIMVS_HOST_RE.test(new URL(baseUrl).hostname);
+	} catch {
+		return false;
+	}
+}
+
+export function isAlreadyBrandedSubmission(item: {
+	title?: string | null;
+	surfaceClass?: string | null;
+	derivedFrom?: string | null;
+	brandedMediaDid?: string | null;
+	assignmentStatus?: string | null;
+	status?: string | null;
+}): boolean {
+	if (item.surfaceClass && item.surfaceClass !== 'personal_upload') return true;
+	if (item.derivedFrom) return true;
+	if (item.brandedMediaDid) return true;
+	if (
+		item.assignmentStatus === 'branded_approved' ||
+		item.assignmentStatus === 'branded_pending_approval' ||
+		item.assignmentStatus === 'completed'
+	) {
+		return true;
+	}
+	if (item.status === 'approved' || item.status === 'published') return true;
+	if (BRANDED_TITLE_SUFFIX_RE.test(item.title ?? '')) return true;
+	return false;
+}
+
+export function passesSourceTagEligibility(
+	item: {
+		tags?: string[];
+		originApp?: string | null;
+		description?: string | null;
+		title?: string | null;
+		sourceBaseUrl?: string | null;
+		sourceType?: 'showrunner' | 'ocmeco';
+	},
+	filterTags: readonly string[] = DEFAULT_OCMECO_TAGS
+): boolean {
+	// Videos uploaded directly to musicvideoshow.ai are eligible without requiring extra tags
+	const directToMvs =
+		item.sourceType === 'showrunner' &&
+		isDirectMusicVideoShowSource(item.sourceBaseUrl) &&
+		(!item.originApp || item.originApp.toLowerCase() === 'musicvideoshow-ai');
+	if (directToMvs) return true;
+
+	// All other Showrunners (dropasignal.link, centerstageai.link, thesoundroom.link, etc.)
+	// and ocmeco.org MUST explicitly carry `aimv` or `ocme` tags!
+	const tags = item.tags?.length
+		? item.tags
+		: parseOcmeTags({ title: item.title, description: item.description });
+	return matchesOcmeTagFilter(
+		{
+			tags,
+			originApp: item.originApp,
+			description: item.description,
+			title: item.title
+		},
+		filterTags.length ? filterTags : DEFAULT_OCMECO_TAGS,
+		false
+	);
 }
 
 export function parseOcmeTags(row: {
@@ -287,9 +359,20 @@ export async function fetchOcmeSourceItems(
 			if (['deleted', 'deactivated', 'archived', 'pending_deletion'].includes(rawStatus)) continue;
 			// Never re-ingest already branded team variants as raw submissions
 			if (row.surfaceClass && row.surfaceClass !== 'personal_upload') continue;
+			if (row.derivedFrom || row.brandedMediaDid) continue;
+			if (BRANDED_TITLE_SUFFIX_RE.test(row.title ?? '')) continue;
 
 			const tags = parseOcmeTags(row);
-			if (!matchesOcmeTagFilter({ tags, originApp: row.originApp, description: row.description, title: row.title }, filterTags, Boolean(source.includeAllOriginUploads))) {
+			// Non-musicvideoshow.ai uploads on ocmeco.org MUST explicitly match `aimv` or `ocme` tags
+			const directOriginMvs = (row.originApp ?? '').trim().toLowerCase() === 'musicvideoshow-ai';
+			if (
+				!directOriginMvs &&
+				!matchesOcmeTagFilter(
+					{ tags, originApp: row.originApp, description: row.description, title: row.title },
+					filterTags,
+					false
+				)
+			) {
 				continue;
 			}
 
@@ -409,26 +492,37 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 	for (const { src, res } of srResults) {
 		if (res.source === 'live') {
 			anyLive = true;
+			const directMvs = isDirectMusicVideoShowSource(src.baseUrl);
+			const sourceTagFilter = src.tags?.length ? src.tags : [...DEFAULT_OCMECO_TAGS];
+			let acceptedCount = 0;
+			for (const item of res.items) {
+				const enriched: ShowrunnerContentItem = {
+					...item,
+					sourceId: src.id,
+					sourceType: 'showrunner',
+					sourceName: src.name,
+					sourceBaseUrl: src.baseUrl,
+					downloadPolicy: 'showrunner'
+				};
+				// Enforce strict policy: non-musicvideoshow.ai Showrunners ONLY contribute
+				// videos tagged `aimv` or `ocme`!
+				if (!directMvs && !passesSourceTagEligibility(enriched, sourceTagFilter)) {
+					continue;
+				}
+				acceptedCount += 1;
+				if (!byDid.has(item.contentDid)) {
+					byDid.set(item.contentDid, enriched);
+				}
+			}
 			sourcesSummary.push({
 				sourceId: src.id,
 				sourceType: 'showrunner',
 				sourceName: src.name,
 				baseUrl: src.baseUrl,
 				ok: true,
-				itemCount: res.items.length
+				itemCount: acceptedCount,
+				...(directMvs ? {} : { totalScanned: res.items.length, tags: sourceTagFilter })
 			});
-			for (const item of res.items) {
-				if (!byDid.has(item.contentDid)) {
-					byDid.set(item.contentDid, {
-						...item,
-						sourceId: src.id,
-						sourceType: 'showrunner',
-						sourceName: src.name,
-						sourceBaseUrl: src.baseUrl,
-						downloadPolicy: 'showrunner'
-					});
-				}
-			}
 		} else {
 			if (!firstFailureCode) {
 				firstFailureCode = res.code;

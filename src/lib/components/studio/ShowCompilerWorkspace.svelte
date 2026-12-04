@@ -14,6 +14,7 @@
 		effectiveCatalogItem,
 		formatDuration,
 		formatTimecode,
+		humanAssetTypeLabel,
 		humanCueRoleLabel,
 		hydrateCompilationRecord,
 		loadSessionDrafts,
@@ -2681,16 +2682,16 @@
 								</button>
 							{:else}
 								<select
-									aria-label="Filter by kind"
+									aria-label="Filter Showrunner assets"
 									value={kindFilter}
 									onchange={(e) => {
 										kindFilter = e.currentTarget.value as typeof kindFilter;
 										scheduleCloudSearch();
 									}}
 								>
-									<option value="">All media</option>
-									<option value="clip">Videos</option>
-									<option value="bumper">Bumpers</option>
+									<option value="">All assets</option>
+									<option value="clip">Music videos</option>
+									<option value="bumper">Bumpers &amp; idents</option>
 								</select>
 							{/if}
 						</div>
@@ -2942,7 +2943,12 @@
 												<span class="mono-dur">{formatDuration(entry.durationSeconds)}</span>
 											</div>
 											<div class="cat-sub-line">
-												<span>{entry.kind} · {entry.creatorName || 'Showrunner'}</span>
+												<span>
+													{humanAssetTypeLabel(entry.assetType, entry.kind)} · {entry.creatorName || 'Showrunner'}
+												</span>
+												{#if entry.kind === 'bumper'}
+													<span class="mini-badge warn">{humanAssetTypeLabel(entry.assetType, entry.kind)}</span>
+												{/if}
 												{#if dlProgress}
 													<span class="mini-badge ok">{dlProgress}</span>
 												{:else if isCached}

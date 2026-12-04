@@ -52,12 +52,18 @@ interface LiveContent {
 	mediaIds?: string | null;
 	createdAt?: string | number | null;
 	assignedTo?: string | null;
+	surfaceClass?: string | null;
+	derivedFrom?: string | null;
+	originApp?: string | null;
+	keywords?: string | string[] | null;
+	tags?: string[] | null;
 }
 
 interface LiveAssignment {
 	contentDid?: string;
 	assignedTo?: string | null;
 	status?: string;
+	brandedMediaDid?: string | null;
 }
 
 interface BaseResolution {
@@ -231,6 +237,46 @@ function preview(
 	};
 }
 
+const BRANDED_SUFFIX_RE = /\(\s*branded\s*\)\s*$/iu;
+
+function parseContentTags(content: LiveContent): string[] {
+	const out: string[] = [];
+	const seen = new Set<string>();
+	const add = (raw: string) => {
+		const clean = raw.trim().replace(/^#+/u, '');
+		if (!clean || clean.length > 64) return;
+		const key = clean.toLowerCase();
+		if (seen.has(key)) return;
+		seen.add(key);
+		out.push(clean);
+	};
+	if (Array.isArray(content.tags)) {
+		for (const t of content.tags) if (typeof t === 'string') add(t);
+	}
+	if (Array.isArray(content.keywords)) {
+		for (const k of content.keywords) if (typeof k === 'string') add(k);
+	} else if (typeof content.keywords === 'string' && content.keywords.trim()) {
+		const trimmed = content.keywords.trim();
+		if (trimmed.startsWith('[')) {
+			try {
+				const parsed = JSON.parse(trimmed);
+				if (Array.isArray(parsed)) {
+					for (const k of parsed) if (typeof k === 'string') add(k);
+				}
+			} catch {
+				for (const part of trimmed.split(',')) add(part);
+			}
+		} else {
+			for (const part of trimmed.split(',')) add(part);
+		}
+	}
+	const prose = `${content.title ?? ''} ${content.description ?? ''}`;
+	for (const match of prose.matchAll(/#([A-Za-z0-9_-]{2,40})\b/gu)) {
+		add(match[1]);
+	}
+	return out;
+}
+
 function statusFor(assignment: LiveAssignment | undefined): ShowrunnerContentItem['status'] {
 	switch (assignment?.status) {
 		case 'branded_approved':
@@ -245,7 +291,7 @@ function statusFor(assignment: LiveAssignment | undefined): ShowrunnerContentIte
 		case 'archived':
 			return 'published';
 		default:
-			return 'draft';
+			return assignment?.brandedMediaDid ? 'approved' : 'draft';
 	}
 }
 
@@ -271,9 +317,17 @@ export function mapLiveCommand(
 ): ShowrunnerContentItem[] {
 	const byContent = new Map(assignments.map((assignment) => [assignment.contentDid, assignment]));
 	return contents
-		.filter((content): content is LiveContent & { did: string } => Boolean(content.did))
+		.filter((content): content is LiveContent & { did: string } => {
+			if (!content.did) return false;
+			// Never re-ingest branded variants or derived branded outputs as raw uploads
+			if (content.surfaceClass && content.surfaceClass !== 'personal_upload') return false;
+			if (content.derivedFrom) return false;
+			if (BRANDED_SUFFIX_RE.test(content.title ?? '')) return false;
+			return true;
+		})
 		.map((content) => {
 			const assignment = byContent.get(content.did);
+			const tags = parseContentTags(content);
 			return {
 				contentDid: content.did,
 				mediaDid: mediaDid(content),
@@ -288,6 +342,11 @@ export function mapLiveCommand(
 				status: statusFor(assignment),
 				assignedTo: assignment?.assignedTo ?? content.assignedTo ?? null,
 				thumbnailUrl: content.thumbnailUrl ?? '/assets/ai-logo-coral.png',
+				...(tags.length ? { tags } : {}),
+				...(content.originApp ? { originApp: content.originApp } : {}),
+				...(content.surfaceClass ? { surfaceClass: content.surfaceClass } : {}),
+				...(assignment?.brandedMediaDid ? { brandedMediaDid: assignment.brandedMediaDid } : {}),
+				...(assignment?.status ? { assignmentStatus: assignment.status } : {}),
 				createdAt: createdAt(content.createdAt)
 			} satisfies ShowrunnerContentItem;
 		});
@@ -484,10 +543,51 @@ export async function fetchLiveShowrunnerCommand(
 				}
 			}
 		}
+		// Paginate assignments across all pages too so older branded_approved rows
+		// beyond page 0 never fall back to `draft` and re-enter the branding review queue.
+		const allAssignments: LiveAssignment[] = [...(assignmentBody.data ?? [])];
+		const seenAssignmentDids = new Set(allAssignments.map((a) => a.contentDid).filter(Boolean));
+		const MAX_EXTRA_ASSIGNMENT_PAGES = 10;
+		if ((assignmentBody.data?.length ?? 0) >= PAGE_SIZE) {
+			for (let page = 1; page <= MAX_EXTRA_ASSIGNMENT_PAGES; page += 1) {
+				const offset = page * PAGE_SIZE;
+				try {
+					const aRes = await fetchFn(
+						`${base.baseUrl}/api/showrunner/assignments?limit=${PAGE_SIZE}&offset=${offset}`,
+						{
+							headers,
+							redirect: 'error',
+							cache: 'no-store',
+							signal: AbortSignal.timeout(SHOWRUNNER_LIVE_TIMEOUT_MS)
+						}
+					);
+					if (desktopSession) {
+						desktopSession = absorbDesktopSetCookieRotation(aRes, desktopSession, options.sessionPath);
+					}
+					if (!aRes.ok) break;
+					const aBody = (await readBoundedJsonResponse(
+						aRes,
+						SHOWRUNNER_LIVE_MAX_BODY_BYTES
+					)) as { success?: boolean; data?: LiveAssignment[] };
+					if (!aBody.success || !Array.isArray(aBody.data) || aBody.data.length === 0) break;
+					let added = 0;
+					for (const row of aBody.data) {
+						if (row.contentDid && seenAssignmentDids.has(row.contentDid)) continue;
+						if (row.contentDid) seenAssignmentDids.add(row.contentDid);
+						allAssignments.push(row);
+						added += 1;
+					}
+					if (aBody.data.length < PAGE_SIZE || added === 0) break;
+				} catch {
+					break;
+				}
+			}
+		}
+
 		return {
 			source: 'live',
 			transport,
-			items: mapLiveCommand(allContents, assignmentBody.data ?? []),
+			items: mapLiveCommand(allContents, allAssignments),
 			checkedAt: new Date().toISOString(),
 			teamPreview: true
 		};

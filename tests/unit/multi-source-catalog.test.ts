@@ -180,7 +180,15 @@ describe('multi-source Showrunner + ocmeco.org catalog & auth hardening', () => 
 								did: 'did:webvh:prod.ocmeregistry.com:content:drop-2',
 								title: 'Signal Exclusive',
 								creatorName: 'Laura Studio',
+								keywords: '["aimv"]',
 								createdAt: '2026-12-03T06:00:00.000Z'
+							},
+							{
+								did: 'did:webvh:prod.ocmeregistry.com:content:drop-untagged-5',
+								title: 'Dropasignal Only Untracked',
+								creatorName: 'Other Studio',
+								keywords: '["acoustic"]',
+								createdAt: '2026-12-03T06:30:00.000Z'
 							}
 						]
 					}),

@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { lstat, mkdir, open, readFile, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { brandedMediaKind, canVerifyBrandedETagFromBytes, createShowrunnerBrandedClient, ShowrunnerBrandedError, type BrandedLibraryEntry, type DesktopBrandedLibraryEntry } from '../src/lib/server/showrunner-branded.ts';
+import { brandedMediaKind, canVerifyBrandedETagFromBytes, classifyShowrunnerAssetType, createShowrunnerBrandedClient, ShowrunnerBrandedError, type BrandedLibraryEntry, type DesktopBrandedLibraryEntry } from '../src/lib/server/showrunner-branded.ts';
 import { readBoundedJsonResponse } from '../src/lib/server/showrunner-directory.ts';
 import { createDesktopShowrunnerSession } from './dj-sets-showrunner-session.mts';
 
@@ -144,11 +144,13 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 				typeof row.updatedAt !== 'string' || !Number.isFinite(Date.parse(row.updatedAt))) return [];
 			const name = row.title.trim().slice(0, 2000);
 			const genre = typeof row.genre === 'string' ? row.genre : '';
-			const kind = brandedMediaKind(genre, name);
+			const durationSeconds = typeof row.durationSeconds === 'number' && row.durationSeconds > 0 ? row.durationSeconds : null;
+			const kind = brandedMediaKind(genre, name, durationSeconds);
+			const assetType = classifyShowrunnerAssetType(genre, name, durationSeconds);
 			return [{ name, title: name, contentDid: row.contentDid, publishedAt: row.updatedAt,
-				creatorDid: '', creatorName: typeof row.creatorName === 'string' ? row.creatorName : '', genre, kind,
+				creatorDid: '', creatorName: typeof row.creatorName === 'string' ? row.creatorName : '', genre, kind, assetType,
 				description: typeof row.description === 'string' ? row.description.slice(0, 2000) : '',
-				durationSeconds: typeof row.durationSeconds === 'number' && row.durationSeconds > 0 ? row.durationSeconds : null }];
+				durationSeconds }];
 		});
 		return { items, total: Number.isSafeInteger(body.total) ? body.total! : items.length,
 			nextOffset: Number.isSafeInteger(body.totalPages) && page < body.totalPages! ? page * pageSize : null };
@@ -183,13 +185,34 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		}
 		if (!cacheOnly) {
 			try {
-				const page = await client().list({ q, kind, offset });
-				const items = page.items.map((item) => ({
-					...item,
-					key: createHash('sha256').update(JSON.stringify([origin, item.contentDid, item.mediaDid ?? item.expectedSha256 ?? item.expectedETag ?? 'storage'])).digest('hex')
-				}));
+				// When the operator filters Private Showrunner by `kind === 'bumper'` with an empty query,
+				// query Showrunner's search with `bumper` (plus `intro` & `premiere` on page 0) so all 65+
+				// bumpers/idents surface immediately instead of filtering only the top 50 music videos.
+				const effectiveQuery = !q.trim() && kind === 'bumper' ? 'bumper' : q;
+				const page = await client().list({ q: effectiveQuery, kind, offset });
+				const extraItems: DesktopBrandedLibraryEntry[] = [];
+				if (!q.trim() && kind === 'bumper' && offset === 0) {
+					const [introPage, premierePage] = await Promise.all([
+						client().list({ q: 'intro', kind, offset: 0 }).catch(() => ({ items: [] as DesktopBrandedLibraryEntry[] })),
+						client().list({ q: 'premiere', kind, offset: 0 }).catch(() => ({ items: [] as DesktopBrandedLibraryEntry[] }))
+					]);
+					extraItems.push(...introPage.items, ...premierePage.items);
+				}
+				const combined = [...page.items, ...extraItems];
+				const seen = new Set<string>();
+				const items = combined
+					.map((item) => ({
+						...item,
+						key: createHash('sha256').update(JSON.stringify([origin, item.contentDid, item.mediaDid ?? item.expectedSha256 ?? item.expectedETag ?? 'storage'])).digest('hex')
+					}))
+					.filter((item) => {
+						if (seen.has(item.key)) return false;
+						seen.add(item.key);
+						return true;
+					});
 				if (items.length) await remember(items);
-				return { ...page, source: 'live', items: items.filter(useKind) };
+				const filtered = items.filter(useKind);
+				return { ...page, total: !q.trim() && kind === 'bumper' ? Math.max(page.total, filtered.length) : page.total, source: 'live', items: filtered };
 			} catch (cause) {
 				const error = cause instanceof ShowrunnerBrandedError ?
 					new ShowrunnerLibraryError(cause.code, cause.status, cause.message) : cause;

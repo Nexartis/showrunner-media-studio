@@ -37,8 +37,14 @@ import {
 	resolveExaApiKey
 } from './research-validation';
 import { getShowrunnerDownloadManager } from './showrunner-downloads';
-import { fetchUnifiedMultiSourceCatalog } from './multi-source-catalog';
+import {
+	fetchUnifiedMultiSourceCatalog,
+	isAlreadyBrandedSubmission,
+	passesSourceTagEligibility
+} from './multi-source-catalog';
 import { getEmbeddedSignalRuntime } from './signal-runtime';
+import { getShowrunnerBrandedUploadManager } from './showrunner-branded-upload';
+import { resolveArtifactRoot } from './media-boundary';
 
 export interface AutopilotConfig {
 	enabled: boolean;
@@ -48,6 +54,7 @@ export interface AutopilotConfig {
 	autoAnalyzeQc: boolean;
 	autoResearch: boolean;
 	autoBrand: boolean;
+	autoUploadBranded: boolean;
 	defaultPreset: 'collection-standard' | 'music-video';
 }
 
@@ -61,7 +68,7 @@ export type AutopilotState =
 
 export interface AutopilotEvent {
 	at: string;
-	kind: 'poll' | 'download' | 'qc' | 'research' | 'brand' | 'error' | 'config';
+	kind: 'poll' | 'download' | 'qc' | 'research' | 'brand' | 'upload' | 'error' | 'config';
 	message: string;
 }
 
@@ -78,6 +85,7 @@ export interface AutopilotSnapshot {
 		videosAnalyzed: number;
 		creatorsResearched: number;
 		videosBranded: number;
+		videosUploadedToLibrary: number;
 	};
 	recentEvents: AutopilotEvent[];
 }
@@ -90,6 +98,7 @@ const DEFAULT_CONFIG: AutopilotConfig = {
 	autoAnalyzeQc: true,
 	autoResearch: true,
 	autoBrand: true,
+	autoUploadBranded: true,
 	defaultPreset: 'collection-standard'
 };
 
@@ -123,6 +132,10 @@ function sanitizeConfig(raw: Partial<AutopilotConfig> | null | undefined): Autop
 		autoResearch:
 			typeof raw?.autoResearch === 'boolean' ? raw.autoResearch : DEFAULT_CONFIG.autoResearch,
 		autoBrand: typeof raw?.autoBrand === 'boolean' ? raw.autoBrand : DEFAULT_CONFIG.autoBrand,
+		autoUploadBranded:
+			typeof raw?.autoUploadBranded === 'boolean'
+				? raw.autoUploadBranded
+				: DEFAULT_CONFIG.autoUploadBranded,
 		defaultPreset:
 			raw?.defaultPreset === 'music-video' ? 'music-video' : 'collection-standard'
 	};
@@ -228,6 +241,7 @@ export class ShowrunnerAutopilot {
 	private running = false;
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private downloadDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+	private uploadDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 	private unsubDownloads: (() => void) | null = null;
 	private lastPollAt: string | null = null;
 	private nextPollAt: string | null = null;
@@ -237,7 +251,8 @@ export class ShowrunnerAutopilot {
 		uploadsEnqueued: 0,
 		videosAnalyzed: 0,
 		creatorsResearched: 0,
-		videosBranded: 0
+		videosBranded: 0,
+		videosUploadedToLibrary: 0
 	};
 	private recentEvents: AutopilotEvent[] = [];
 
@@ -298,11 +313,71 @@ export class ShowrunnerAutopilot {
 			clearTimeout(this.downloadDebounceTimer);
 			this.downloadDebounceTimer = null;
 		}
+		if (this.uploadDebounceTimer) {
+			clearTimeout(this.uploadDebounceTimer);
+			this.uploadDebounceTimer = null;
+		}
 		if (this.unsubDownloads) {
 			this.unsubDownloads();
 			this.unsubDownloads = null;
 		}
 		this.nextPollAt = null;
+	}
+
+	scheduleBrandedUploadSync(delayMs = 5_000): void {
+		if (process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') return;
+		if (!this.config.enabled || !this.config.autoUploadBranded) return;
+		if (this.uploadDebounceTimer) clearTimeout(this.uploadDebounceTimer);
+		this.uploadDebounceTimer = setTimeout(() => {
+			this.uploadDebounceTimer = null;
+			void this.uploadApprovedBrandedLibrary();
+		}, delayMs);
+		this.uploadDebounceTimer.unref?.();
+	}
+
+	private readCachedBrandedLibraryDids(): Set<string> {
+		const dids = new Set<string>();
+		try {
+			const artifactRoot = resolveArtifactRoot({ ...process.env } as Record<string, unknown>);
+			const indexPath = join(artifactRoot, 'dj-sets-drafts-v2', 'showrunner-cache', 'library-index.json');
+			if (!existsSync(indexPath)) return dids;
+			const parsed = JSON.parse(readFileSync(indexPath, 'utf8')) as {
+				items?: Array<{ contentDid?: string; mediaDid?: string }>;
+			};
+			for (const entry of parsed.items ?? []) {
+				if (entry.contentDid) dids.add(entry.contentDid);
+				if (entry.mediaDid) dids.add(entry.mediaDid);
+			}
+		} catch {
+			// Best-effort cache lookup
+		}
+		return dids;
+	}
+
+	private async uploadApprovedBrandedLibrary(): Promise<void> {
+		if (!this.config.autoUploadBranded) return;
+		try {
+			const session = readStoredDesktopSession();
+			if (!session?.showrunnerBaseUrl) return;
+			const uploader = getShowrunnerBrandedUploadManager();
+			if (uploader.getActiveJob()?.status === 'running') return;
+			const summary = await uploader.inspectSyncSummary({ ...process.env } as Record<string, unknown>);
+			const needed = summary.pendingUploadCount + summary.pendingApprovalCount;
+			if (!summary.connected || needed <= 0) return;
+			const job = await uploader.startUpload({
+				runtime: { ...process.env } as Record<string, unknown>,
+				autoApprove: true,
+				trigger: 'autopilot'
+			});
+			this.stats.videosUploadedToLibrary += needed;
+			this.record(
+				'upload',
+				`Auto-uploading ${needed} approved branded video(s) to ${summary.showrunnerName ?? 'Showrunner'} Branded & Labeled Library (job ${job.id}).`
+			);
+		} catch (cause) {
+			const msg = cause instanceof Error ? cause.message : String(cause);
+			this.record('error', `Branded library auto-upload skipped: ${msg}`);
+		}
 	}
 
 	async processIntakeOnly(): Promise<AutopilotSnapshot> {
@@ -382,10 +457,16 @@ export class ShowrunnerAutopilot {
 				);
 				const cutoffMs = Date.now() - this.config.lookbackDays * 86_400_000;
 				const ALREADY_RENDERED_RE =
-					/\(branded\)\s*$|\bmastered\s+broadcast\b|\bbroadcast\s*$|\b(bumper|end\s*cap)\s*$/iu;
+					/\(\s*branded\s*\)\s*$|\bmastered\s+broadcast\b|\bbroadcast\s*$|\b(bumper|end\s*cap)\s*$/iu;
+				const brandedLibraryDids = this.readCachedBrandedLibraryDids();
 				const pending = live.items.filter((item) => {
 					if (item.status !== 'pending_review' && item.status !== 'draft') return false;
-					if (item.status === 'draft' && ALREADY_RENDERED_RE.test(item.title)) return false;
+					// Never re-enter already branded or derived branded assets into the review queue
+					if (isAlreadyBrandedSubmission(item)) return false;
+					if (ALREADY_RENDERED_RE.test(item.title)) return false;
+					if (brandedLibraryDids.has(item.contentDid)) return false;
+					// Defense-in-depth: only direct musicvideoshow.ai uploads OR aimv/ocme-tagged Showrunner/OCMECO uploads
+					if (!passesSourceTagEligibility(item)) return false;
 					if (item.sourceId && !autoDlSourceIds.has(item.sourceId)) return false;
 					const createdMs = Date.parse(item.createdAt);
 					return Number.isNaN(createdMs) || createdMs >= cutoffMs;
@@ -487,6 +568,12 @@ export class ShowrunnerAutopilot {
 			// even if remote Showrunner auth is temporarily waiting for reconnect.
 			this.state = 'processing';
 			await this.processPendingIntake();
+
+			// 3. Automatically upload & register approved v3-branded videos to the connected
+			// Showrunner's Branded & Labeled Library (linked to original contentDid for royalty & attribution).
+			if (this.config.autoUploadBranded && !remotePollError) {
+				await this.uploadApprovedBrandedLibrary();
+			}
 
 			this.state = remotePollError ? 'error' : this.config.enabled ? 'idle' : 'paused';
 			if (this.config.enabled) {

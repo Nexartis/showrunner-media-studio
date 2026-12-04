@@ -88,6 +88,9 @@ export interface ShowrunnerContentItem {
 	sourceBaseUrl?: string;
 	tags?: string[];
 	originApp?: string | null;
+	surfaceClass?: string | null;
+	brandedMediaDid?: string | null;
+	assignmentStatus?: string | null;
 	downloadPolicy?: 'showrunner' | 'public_showcase' | 'owner' | 'needs_showrunner_grant';
 	createdAt: string;
 }
