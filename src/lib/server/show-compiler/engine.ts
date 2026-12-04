@@ -1555,12 +1555,17 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									const id = `branded-${fileSha.slice(0, 16)}`;
 									const isStandaloneBumper =
 										/__bumper\.(mp4|mov|m4v)$/iu.test(fileEntry.name) || probed.durationSeconds < 45;
+									const cleanStandaloneTitle =
+										rawStem
+											.replace(/^did_[a-z0-9._-]+__/iu, '')
+											.replaceAll('_', ' ')
+											.trim() || fileEntry.name;
 									byKey.set(id, {
 										...(byKey.get(id) ?? {}),
 										id,
 										path: fullPath,
-										name: rawStem.replaceAll('_', ' ') || fileEntry.name,
-										title: rawStem.replaceAll('_', ' '),
+										name: cleanStandaloneTitle,
+										title: cleanStandaloneTitle,
 										kind: isStandaloneBumper ? 'bumper' : 'clip',
 										genre: isStandaloneBumper ? 'bumper' : 'AI Music Video',
 										durationSeconds: probed.durationSeconds,
@@ -1576,10 +1581,49 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								}
 							}
 						}
-						const mergedItems = [...byKey.values()];
+						const mergedItems = [...byKey.values()].map((entry) => {
+							if (typeof entry.id === 'string' && entry.id.startsWith('branded-')) {
+								const rawName = String(entry.title ?? entry.name ?? '');
+								if (/^did[\s_]webvh/iu.test(rawName)) {
+									const cleaned = rawName
+										.replace(/^did[\s_][a-z0-9._-]+[\s_]{2,}/iu, '')
+										.replace(/^did[\s_]webvh[\s_][^\s_]+[\s_]content[\s_]upload-[a-z0-9]+[\s_]*/iu, '')
+										.trim();
+									if (cleaned) return { ...entry, name: cleaned, title: cleaned };
+								}
+							}
+							return entry;
+						});
+						const verifiedBumperIds = mergedItems
+							.filter(
+								(entry) =>
+									entry.kind === 'bumper' &&
+									typeof entry.id === 'string' &&
+									typeof entry.sha256 === 'string' &&
+									/^[a-f0-9]{64}$/u.test(entry.sha256)
+							)
+							.map((entry) => String(entry.id));
+						const existingProgrammeMedia = (
+							existingCatalog as {
+								programmeMedia?: { bookends?: Record<string, unknown>; premiereIds?: string[] };
+							}
+						)?.programmeMedia;
+						const nextProgrammeMedia =
+							existingProgrammeMedia &&
+							Array.isArray(existingProgrammeMedia.premiereIds) &&
+							existingProgrammeMedia.premiereIds.every((pid) => verifiedBumperIds.includes(pid)) &&
+							existingProgrammeMedia.premiereIds.length > 0
+								? existingProgrammeMedia
+								: verifiedBumperIds.length > 0
+									? {
+											bookends: existingProgrammeMedia?.bookends ?? {},
+											premiereIds: verifiedBumperIds
+										}
+									: undefined;
 						await writeAtomicJson(CATALOG_FILE, {
 							schema: 'aimvs-dj-sets-catalog/v2',
 							generatedAt: now,
+							...(nextProgrammeMedia ? { programmeMedia: nextProgrammeMedia } : {}),
 							items: mergedItems
 						});
 						jsonCache.delete(CATALOG_FILE);
