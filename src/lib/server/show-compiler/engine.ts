@@ -1386,6 +1386,26 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								});
 								synced += 1;
 							}
+							// Prune pre-existing stale/superseded/0-second `branded-*` zombie rows
+							// so workstations heal automatically on sync-local.
+							for (const [key, entry] of [...byKey.entries()]) {
+								if (!key.startsWith('branded-')) continue;
+								const entryPath = String(entry.path ?? '');
+								const entryStem = basename(entryPath).replace(
+									/(__[a-f0-9]{6,12})?(__collection-standard|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
+									''
+								);
+								const duration = Number(entry.durationSeconds ?? 0);
+								if (
+									!entryPath ||
+									!existsSync(entryPath) ||
+									!Number.isFinite(duration) ||
+									duration <= 0 ||
+									syncedStems.has(entryStem)
+								) {
+									byKey.delete(key);
+								}
+							}
 							// Only ingest genuinely standalone branded clips (never superseded renders
 							// of synced intake clips and never 0-byte / unprobeable zombie clips)
 							for (const dirEntry of readdirSync(intakeRoot, { withFileTypes: true })) {
