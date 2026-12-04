@@ -200,6 +200,17 @@
 		if (Number.isNaN(d.getTime())) return '';
 		return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 	}
+
+	function parseInlineBold(text: string): Array<{ bold: boolean; text: string }> {
+		const parts = text.split(/(\*\*[^*]+\*\*)/gu);
+		return parts
+			.filter((part) => part.length > 0)
+			.map((part) =>
+				part.startsWith('**') && part.endsWith('**') && part.length > 4
+					? { bold: true, text: part.slice(2, -2) }
+					: { bold: false, text: part }
+			);
+	}
 </script>
 
 {#if open}
@@ -502,7 +513,11 @@
 						</strong>
 						<span>{formatTime(entry.createdAt)}</span>
 					</div>
-					<p class="bubble-text">{entry.text}</p>
+					<p class="bubble-text">
+						{#each parseInlineBold(entry.text) as seg, segIdx (segIdx)}
+							{#if seg.bold}<strong>{seg.text}</strong>{:else}{seg.text}{/if}
+						{/each}
+					</p>
 
 					{#if entry.receipt}
 						{#if depth === 'L1'}

@@ -641,9 +641,8 @@
 						</Button>
 					{:else}
 						<p class="empty-copy">
-							No compilation draft exists. Drafts are created by the weekly Showrunner batch or the <code
-								>media_compilation_draft_save</code
-							> MCP tool.
+							No compilation draft exists yet. Open Show Compiler to assemble this week's running
+							order, or ask the Co-Drive agent to start one for you.
 						</p>
 						<Button variant="secondary" size="sm" onclick={() => navigate('compilation')}>
 							Open Compilation
@@ -914,10 +913,6 @@
 		padding-left: 1.1rem;
 		display: grid;
 		gap: 0.15rem;
-	}
-	.empty-copy code {
-		font-family: var(--font-mono);
-		font-size: var(--text-2xs);
 	}
 	.stage-rail {
 		display: grid;

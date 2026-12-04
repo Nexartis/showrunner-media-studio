@@ -123,15 +123,6 @@
 				<button
 					type="button"
 					class="btn-flow-primary"
-					disabled={intakeBusy || !ingestTitle.trim() || !ingestArtist.trim()}
-					onclick={onAnalyze}
-				>
-					<StudioIcon name="search" size={14} />
-					<span>How technical QC works</span>
-				</button>
-				<button
-					type="button"
-					class="btn-flow-secondary green"
 					disabled={intakeBusy ||
 						!ingestCreatorEmail.trim().includes('@') ||
 						!ingestCreatorDid.trim().startsWith('did:')}
@@ -139,6 +130,15 @@
 				>
 					<StudioIcon name="check" size={14} />
 					<span>{intakeBusy ? 'Admitting source…' : 'Admit source to local custody'}</span>
+				</button>
+				<button
+					type="button"
+					class="btn-flow-secondary"
+					disabled={intakeBusy || !ingestTitle.trim() || !ingestArtist.trim()}
+					onclick={onAnalyze}
+				>
+					<StudioIcon name="search" size={14} />
+					<span>How technical QC works</span>
 				</button>
 			</div>
 

@@ -323,8 +323,6 @@
 
 	{#if loadNotice}<p class="prefs-error" role="alert">{loadNotice}</p>{/if}
 
-	<ProviderSettingsPanel {onNavigateStation} />
-
 	<div class="settings-content-grid">
 		<!-- Section 1: Verified Desktop Runtime & Host Capabilities -->
 		<section class="settings-card">
@@ -675,6 +673,8 @@
 			</section>
 		{/if}
 	</div>
+
+	<ProviderSettingsPanel {onNavigateStation} />
 </div>
 
 <style>

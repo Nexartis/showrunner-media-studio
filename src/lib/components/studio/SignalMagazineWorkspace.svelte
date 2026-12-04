@@ -565,6 +565,25 @@
 		}
 	}
 
+	function formatStatusLabel(status: string): string {
+		const map: Record<string, string> = {
+			needs_operator: 'Needs Review',
+			needs_review: 'Needs Review',
+			draft_ready: 'Draft Ready',
+			verified: 'Verified',
+			approved: 'Approved',
+			published: 'Published',
+			in_review: 'In Review',
+			draft: 'Draft',
+			open: 'Open'
+		};
+		const key = status.toLowerCase();
+		if (map[key]) return map[key];
+		return status
+			.replace(/[_-]+/gu, ' ')
+			.replace(/\b\w/gu, (ch) => ch.toUpperCase());
+	}
+
 	onMount(() => {
 		void loadOverview();
 	});
@@ -889,7 +908,7 @@
 											<span>Rev {activeTask.article.revision}</span>
 											<span>{activeTask.article.wordCount} words</span>
 											<span class="badge {stageBadgeClass(activeTask.article.status)}">
-												{activeTask.article.status}
+												{formatStatusLabel(activeTask.article.status)}
 											</span>
 										</div>
 									</div>
@@ -1105,7 +1124,7 @@
 								>
 									<div class="item-top-row">
 										<span class="item-title">{topic.subject}</span>
-										<span class="badge {stageBadgeClass(topic.status)}">{topic.status}</span>
+										<span class="badge {stageBadgeClass(topic.status)}">{formatStatusLabel(topic.status)}</span>
 									</div>
 									<span class="item-sub">
 										{topic.featuredWork || topic.topicKind} · {topic.sourceCount ?? 0} source(s)
@@ -1138,7 +1157,7 @@
 								{/if}
 							</div>
 							<div class="card-actions">
-								<span class="badge {stageBadgeClass(topicDetail.status)}">{topicDetail.status}</span>
+								<span class="badge {stageBadgeClass(topicDetail.status)}">{formatStatusLabel(topicDetail.status)}</span>
 								<button
 									type="button"
 									class="btn-primary"

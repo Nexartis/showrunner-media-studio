@@ -9,6 +9,7 @@
 		connected: boolean;
 		needsReconnect?: boolean;
 		showrunnerName?: string | null;
+		activeTab?: string;
 		onConnect?: () => void;
 		onDownloadAll?: () => void;
 		onViewDownloads?: () => void;
@@ -24,6 +25,7 @@
 		connected,
 		needsReconnect = false,
 		showrunnerName = null,
+		activeTab = 'submissions',
 		onConnect,
 		onDownloadAll,
 		onViewDownloads,
@@ -32,107 +34,106 @@
 </script>
 
 <section class="kpi-command-strip" aria-label="Showrunner sync summary">
-	<div class="kpi-grid">
-		<div class="kpi-card">
-			<span class="kpi-label">SUBMISSIONS</span>
-			<span class="kpi-value">{contentCount}</span>
-			<span class="kpi-sub">{approvedCount} approved · {pendingCount} in review</span>
+	<div class="kpi-bar">
+		<div class="kpi-metrics">
+			<div class="kpi-card">
+				<span class="kpi-label">SUBMISSIONS</span>
+				<strong class="kpi-value">{contentCount}</strong>
+				<span class="kpi-sub">{approvedCount} approved · {pendingCount} review</span>
+			</div>
+			<div class="kpi-card">
+				<span class="kpi-label">DOWNLOADING</span>
+				<strong class="kpi-value cyan">{activeDownloadsCount}</strong>
+			</div>
+			<div class="kpi-card">
+				<span class="kpi-label">VERIFIED ON DISK</span>
+				<strong class="kpi-value green">{completedDownloadsCount}</strong>
+			</div>
 		</div>
-		<div class="kpi-card">
-			<span class="kpi-label">DOWNLOADING</span>
-			<span class="kpi-value cyan">{activeDownloadsCount}</span>
-			<span class="kpi-sub">
-				{activeDownloadsCount === 0 ? 'No active transfers' : 'Streaming to local intake'}
-			</span>
-		</div>
-		<div class="kpi-card">
-			<span class="kpi-label">VERIFIED ON DISK</span>
-			<span class="kpi-value green">{completedDownloadsCount}</span>
-			<span class="kpi-sub">SHA-256 verified custody</span>
-		</div>
-		<div class="kpi-card actions-card">
-			<span class="kpi-label">
+		<div class="kpi-card kpi-actions">
+			<span class="kpi-source-label">
 				{#if needsReconnect}
 					SESSION EXPIRED · {showrunnerName ?? 'SHOWRUNNER'}
 				{:else if connected}
-					{showrunnerName ?? 'CONNECTED SHOWRUNNER'}
+					{showrunnerName ?? 'SHOWRUNNER'}
 				{:else}
 					SHOWRUNNER
 				{/if}
 			</span>
-			<div class="card-actions">
-				{#if (needsReconnect || !connected) && onConnect}
-					<button type="button" class="btn-flow-primary" onclick={onConnect}>
-						{needsReconnect ? 'Reconnect Showrunner' : 'Connect Showrunner'}
-					</button>
-					{#if onOpenBrandReview}
-						<button type="button" class="btn-flow-secondary" onclick={onOpenBrandReview}>
-							Brand & Label
-						</button>
-					{/if}
-				{:else}
-					{#if onDownloadAll}
-						<button
-							type="button"
-							class="btn-flow-primary"
-							disabled={contentCount === 0}
-							onclick={onDownloadAll}
-						>
-							Download All ({contentCount})
-						</button>
-					{/if}
-					{#if onViewDownloads}
-						<button type="button" class="btn-flow-secondary" onclick={onViewDownloads}>
-							Watch Downloads
-						</button>
-					{/if}
-					{#if onOpenBrandReview}
-						<button type="button" class="btn-flow-secondary" onclick={onOpenBrandReview}>
-							Brand & Label
-						</button>
-					{/if}
-				{/if}
-			</div>
+			{#if (needsReconnect || !connected) && onConnect}
+				<button type="button" class="btn-flow-primary" onclick={onConnect}>
+					{needsReconnect ? 'Reconnect Showrunner' : 'Connect Showrunner'}
+				</button>
+			{:else if onDownloadAll && activeTab !== 'downloads'}
+				<button
+					type="button"
+					class="btn-flow-primary"
+					disabled={contentCount === 0}
+					onclick={onDownloadAll}
+				>
+					Download All ({contentCount})
+				</button>
+			{/if}
+			{#if onViewDownloads && activeTab !== 'downloads'}
+				<button type="button" class="btn-flow-secondary" onclick={onViewDownloads}>
+					Watch Downloads
+				</button>
+			{/if}
+			{#if onOpenBrandReview}
+				<button type="button" class="btn-flow-secondary" onclick={onOpenBrandReview}>
+					Brand & Label
+				</button>
+			{/if}
 		</div>
 	</div>
 </section>
 
 <style>
 	.kpi-command-strip {
-		display: flex;
-		flex-direction: column;
-		background: var(--color-surface-bg);
+		background: var(--color-surface-card);
 		border-bottom: 1px solid var(--color-border-subtle);
-		padding: var(--space-3) var(--space-5);
+		padding: var(--space-2) var(--space-5);
 		flex-shrink: 0;
 	}
 
-	.kpi-grid {
-		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+	.kpi-bar {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
 		gap: var(--space-3);
 	}
 
-	.kpi-card {
-		background: var(--color-surface-card);
-		border: 1px solid var(--color-border-subtle);
-		border-radius: var(--radius-lg);
-		padding: var(--space-3) var(--space-4);
+	.kpi-metrics,
+	.kpi-actions {
 		display: flex;
-		flex-direction: column;
-		gap: 2px;
-	}
-
-	.actions-card {
-		justify-content: space-between;
-		gap: var(--space-2);
-	}
-
-	.card-actions {
-		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: var(--space-2);
-		flex-wrap: wrap;
+	}
+
+	.kpi-card {
+		display: inline-flex;
+		align-items: baseline;
+		gap: var(--space-2);
+		padding: var(--space-1) var(--space-3);
+		background: var(--color-surface-raised);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
+	}
+
+	.kpi-card.kpi-actions {
+		align-items: center;
+		background: transparent;
+		border-color: transparent;
+		padding: 0;
+	}
+
+	.kpi-source-label {
+		font-size: var(--text-xs);
+		font-weight: 600;
+		color: var(--color-text-secondary);
+		margin-right: var(--space-1);
 	}
 
 	.kpi-label {
@@ -144,7 +145,7 @@
 	}
 
 	.kpi-value {
-		font-size: var(--text-xl);
+		font-size: var(--text-base);
 		font-weight: var(--weight-bold);
 		color: var(--color-text-primary);
 		font-family: var(--font-mono);

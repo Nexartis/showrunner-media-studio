@@ -190,6 +190,7 @@
 	let creatorsDrawerOpen = $state(false);
 	let creatorsDirectory = $state<CreatorDirEntry[]>([]);
 	let creatorSearch = $state('');
+	let creatorMissingOnly = $state(false);
 	let creatorDrafts = $state<Record<string, string>>({});
 	let creatorsBusy = $state(false);
 	let creatorSavingKey = $state('');
@@ -199,10 +200,13 @@
 
 	const filteredCreatorsDirectory = $derived.by(() => {
 		const needle = creatorSearch.trim().toLowerCase();
-		if (!needle) return creatorsDirectory;
-		return creatorsDirectory.filter((c) =>
-			`${c.displayName} ${c.primaryHandle} ${c.sampleTitles.join(' ')}`.toLowerCase().includes(needle)
-		);
+		return creatorsDirectory.filter((c) => {
+			if (creatorMissingOnly && c.missingHandleCount <= 0) return false;
+			if (!needle) return true;
+			return `${c.displayName} ${c.primaryHandle} ${c.sampleTitles.join(' ')}`
+				.toLowerCase()
+				.includes(needle);
+		});
 	});
 
 	function editableSignature(item: BrandingReviewItem): string {
@@ -608,6 +612,19 @@
 			}
 			if (creatorsDrawerOpen || autopilotDrawerOpen || signalDrawerOpen) {
 				creatorsDrawerOpen = false;
+				autopilotDrawerOpen = false;
+				signalDrawerOpen = false;
+				return;
+			}
+		}
+		if (event.key === 'Escape') {
+			if (creatorsDrawerOpen) {
+				event.preventDefault();
+				creatorsDrawerOpen = false;
+				return;
+			}
+			if (autopilotDrawerOpen || signalDrawerOpen) {
+				event.preventDefault();
 				autopilotDrawerOpen = false;
 				signalDrawerOpen = false;
 				return;
@@ -1552,36 +1569,72 @@
 	{/if}
 
 	{#if creatorsDrawerOpen}
-		<div class="inline-drawer creators-drawer" role="region" aria-label="Creator handle directory">
-			<div class="inline-drawer-controls">
-				<strong>Creator Attribution Directory ({creatorsDirectory.length} creators)</strong>
+		<div
+			class="creators-slideover-backdrop"
+			role="presentation"
+			onclick={() => (creatorsDrawerOpen = false)}
+		></div>
+		<div
+			class="creators-slideover"
+			role="dialog"
+			aria-modal="false"
+			aria-label="Creator Attribution Directory"
+		>
+			<header class="creators-slideover-head">
+				<div>
+					<strong>Creator Attribution Directory</strong>
+					<span class="creators-slideover-sub">
+						{creatorsDirectory.length} creators · {creatorsDirectory.filter((c) => c.missingHandleCount > 0).length} missing handle
+					</span>
+				</div>
+				<button
+					type="button"
+					class="btn-mini"
+					aria-label="Close Creator Attribution Directory"
+					onclick={() => (creatorsDrawerOpen = false)}
+				>
+					Close
+				</button>
+			</header>
+			<div class="creators-slideover-toolbar">
 				<input
 					type="search"
-					class="inline-url-input"
+					class="creators-search-input"
 					aria-label="Filter creator directory"
 					placeholder="Filter creator or @handle…"
 					bind:value={creatorSearch}
 				/>
-				<button
-					type="button"
-					class="btn-mini"
-					disabled={creatorsBusy}
-					onclick={() => void syncAllCreatorAttributions(true)}
-				>
-					{creatorsBusy ? 'Syncing…' : 'Sync from SIGNAL & Descriptions + Re-brand'}
-				</button>
-				<button
-					type="button"
-					class="btn-mini"
-					disabled={creatorsBusy}
-					onclick={() => void loadCreatorDirectory()}
-				>
-					Refresh
-				</button>
+				<div class="creators-toolbar-actions">
+					<button
+						type="button"
+						class="btn-mini"
+						class:active-pill={creatorMissingOnly}
+						aria-pressed={creatorMissingOnly}
+						onclick={() => (creatorMissingOnly = !creatorMissingOnly)}
+					>
+						Missing only
+					</button>
+					<button
+						type="button"
+						class="btn-mini"
+						disabled={creatorsBusy}
+						onclick={() => void syncAllCreatorAttributions(true)}
+					>
+						{creatorsBusy ? 'Syncing…' : 'Sync & Re-brand'}
+					</button>
+					<button
+						type="button"
+						class="btn-mini"
+						disabled={creatorsBusy}
+						onclick={() => void loadCreatorDirectory()}
+					>
+						Refresh
+					</button>
+				</div>
 			</div>
 			<div class="creators-list">
 				{#each filteredCreatorsDirectory as entry (entry.creatorKey)}
-					<div class="creator-dir-row">
+					<div class="creator-dir-row" class:missing={entry.missingHandleCount > 0}>
 						<div class="creator-dir-meta">
 							<strong>{entry.displayName}</strong>
 							<span>
@@ -1593,25 +1646,29 @@
 								{/if}
 							</span>
 						</div>
-						<input
-							type="text"
-							class="inline-url-input"
-							aria-label={`Handle for ${entry.displayName}`}
-							placeholder="X: @handle, YT: @handle, or profile URL"
-							value={creatorDrafts[entry.creatorKey] ?? entry.primaryHandle}
-							oninput={(e) => {
-								creatorDrafts = { ...creatorDrafts, [entry.creatorKey]: e.currentTarget.value };
-							}}
-						/>
-						<button
-							type="button"
-							class="btn-mini"
-							disabled={creatorSavingKey === entry.creatorKey}
-							onclick={() => void saveCreatorDirectoryRow(entry, true)}
-						>
-							{creatorSavingKey === entry.creatorKey ? 'Saving…' : 'Save & Re-brand'}
-						</button>
+						<div class="creator-dir-controls">
+							<input
+								type="text"
+								class="creator-handle-input"
+								aria-label={`Handle for ${entry.displayName}`}
+								placeholder="X: @handle, YT: @handle, or profile URL"
+								value={creatorDrafts[entry.creatorKey] ?? entry.primaryHandle}
+								oninput={(e) => {
+									creatorDrafts = { ...creatorDrafts, [entry.creatorKey]: e.currentTarget.value };
+								}}
+							/>
+							<button
+								type="button"
+								class="btn-mini"
+								disabled={creatorSavingKey === entry.creatorKey}
+								onclick={() => void saveCreatorDirectoryRow(entry, true)}
+							>
+								{creatorSavingKey === entry.creatorKey ? 'Saving…' : 'Save & Re-brand'}
+							</button>
+						</div>
 					</div>
+				{:else}
+					<p class="creators-empty">No creators match the current filter.</p>
 				{/each}
 			</div>
 		</div>
@@ -2626,23 +2683,23 @@
 		flex: 1;
 		min-height: 0;
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) 410px;
-		gap: 0.75rem;
-		padding: 0.75rem 1rem;
+		grid-template-columns: minmax(0, 1fr) 390px;
+		gap: 0.65rem;
+		padding: 0.6rem 1rem;
 		overflow: hidden;
 	}
 	.stage-pane {
 		min-height: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 0.7rem;
+		gap: 0.5rem;
 		overflow-y: auto;
 	}
 	.player-card {
 		display: flex;
 		flex-direction: column;
-		gap: 0.45rem;
-		padding: 0.65rem;
+		gap: 0.35rem;
+		padding: 0.5rem 0.65rem;
 		background: var(--color-surface-card);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-lg);
@@ -2769,7 +2826,7 @@
 	.video-frame {
 		width: 100%;
 		aspect-ratio: 16 / 9;
-		max-height: 49vh;
+		max-height: clamp(270px, 41vh, 420px);
 		background: var(--color-surface-bg);
 		border-radius: var(--radius-md);
 		border: 1px solid var(--color-border-subtle);
@@ -2806,8 +2863,8 @@
 	}
 	.editor-card {
 		display: grid;
-		gap: 0.65rem;
-		padding: 0.8rem;
+		gap: 0.45rem;
+		padding: 0.6rem 0.75rem;
 		background: var(--color-surface-card);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-lg);
@@ -2832,11 +2889,11 @@
 	.editor-fields {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 0.6rem;
+		gap: 0.45rem 0.6rem;
 	}
 	.field {
 		display: grid;
-		gap: 0.22rem;
+		gap: 0.18rem;
 		font-size: var(--text-2xs);
 		color: var(--color-text-muted);
 	}
@@ -2848,7 +2905,7 @@
 		color: var(--color-text-primary);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-sm);
-		padding: 0.4rem 0.55rem;
+		padding: 0.32rem 0.5rem;
 		font: inherit;
 		font-size: var(--text-xs);
 	}
@@ -3153,32 +3210,128 @@
 		padding: 0.12rem 0.5rem;
 		cursor: pointer;
 	}
-	.creators-list {
+	.creators-slideover-backdrop {
+		position: fixed;
+		inset: 0;
+		z-index: 44;
+		background: var(--color-surface-scrim);
+	}
+	.creators-slideover {
+		position: fixed;
+		top: 3.75rem;
+		right: 1rem;
+		bottom: 1rem;
+		width: min(520px, 92vw);
+		z-index: 45;
+		display: flex;
+		flex-direction: column;
+		background: var(--color-surface-card);
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-lg);
+		box-shadow: var(--shadow-lg);
+		overflow: hidden;
+	}
+	.creators-slideover-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+		padding: var(--space-3) var(--space-4);
+		border-bottom: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-raised);
+	}
+	.creators-slideover-head > div {
+		display: flex;
+		flex-direction: column;
+		gap: 0.1rem;
+	}
+	.creators-slideover-head strong {
+		font-size: var(--text-sm);
+		color: var(--color-text-primary);
+	}
+	.creators-slideover-sub {
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+	.creators-slideover-toolbar {
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-2);
-		max-height: 240px;
-		overflow: auto;
-		margin-top: var(--space-2);
+		padding: var(--space-3) var(--space-4);
+		border-bottom: 1px solid var(--color-border-subtle);
+	}
+	.creators-search-input,
+	.creator-handle-input {
+		width: 100%;
+		font: inherit;
+		font-size: var(--text-xs);
+		padding: 0.34rem 0.55rem;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-bg);
+		color: var(--color-text-primary);
+	}
+	.creators-search-input:focus,
+	.creator-handle-input:focus {
+		outline: none;
+		border-color: var(--color-accent-interactive);
+	}
+	.creators-toolbar-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-2);
+		align-items: center;
+	}
+	.btn-mini.active-pill {
+		background: var(--color-accent-interactive-soft);
+		border-color: var(--color-accent-interactive-border);
+		color: var(--color-accent-interactive);
+		font-weight: 600;
+	}
+	.creators-list {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		padding: var(--space-3) var(--space-4);
+		overflow-y: auto;
 	}
 	.creator-dir-row {
-		display: grid;
-		grid-template-columns: minmax(170px, 1fr) minmax(200px, 1.4fr) auto;
-		align-items: center;
+		display: flex;
+		flex-direction: column;
 		gap: var(--space-2);
-		padding: var(--space-1) 0;
-		border-bottom: 1px solid var(--color-border-subtle);
+		padding: var(--space-2) var(--space-3);
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-raised);
+	}
+	.creator-dir-row.missing {
+		border-color: var(--color-status-warn-border);
 	}
 	.creator-dir-meta {
 		display: flex;
-		flex-direction: column;
-		gap: 1px;
+		justify-content: space-between;
+		align-items: baseline;
+		gap: var(--space-2);
 		font-size: var(--text-2xs);
 		color: var(--color-text-muted);
 	}
 	.creator-dir-meta strong {
 		font-size: var(--text-xs);
 		color: var(--color-text-primary);
+	}
+	.creator-dir-controls {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		gap: var(--space-2);
+		align-items: center;
+	}
+	.creators-empty {
+		margin: var(--space-4) 0;
+		text-align: center;
+		font-size: var(--text-xs);
+		color: var(--color-text-muted);
 	}
 	@media (max-width: 1080px) {
 		.studio-grid {

@@ -997,50 +997,52 @@
 	>
 		{#snippet actions()}
 			{#if subView === 'order' && !loadError}
-				<select
-					aria-label="Select compilation"
-					value={activeComp?.id ?? ''}
-					onchange={(e) => {
-						activeCompId = e.currentTarget.value;
-						playerIndex = 0;
-						auditionItem = null;
-					}}
-				>
-					{#each comps as comp (comp.id)}
-						<option value={comp.id}>{comp.id} · {comp.title || comp.name}</option>
-					{/each}
-				</select>
-				<button type="button" class="btn-ghost" onclick={() => (modal = { kind: 'create' })}>
+				{#if comps.length > 0}
+					<select
+						aria-label="Select compilation"
+						value={activeComp?.id ?? ''}
+						onchange={(e) => {
+							activeCompId = e.currentTarget.value;
+							playerIndex = 0;
+							auditionItem = null;
+						}}
+					>
+						{#each comps as comp (comp.id)}
+							<option value={comp.id}>{comp.id} · {comp.title || comp.name}</option>
+						{/each}
+					</select>
+				{/if}
+				<button type="button" class="btn-ghost toolbar-btn" onclick={() => (modal = { kind: 'create' })}>
 					New compilation
 				</button>
-				<button type="button" class="btn-ghost" onclick={() => void openAuditModal()}>
-					Programming audit
+				<button type="button" class="btn-ghost toolbar-btn" onclick={() => void openAuditModal()}>
+					Audit
 				</button>
-				<button type="button" class="btn-ghost" onclick={() => (modal = { kind: 'render', purpose: 'review' })}>
-					Render preview…
+				<button type="button" class="btn-ghost toolbar-btn" onclick={() => (modal = { kind: 'render', purpose: 'review' })}>
+					Render preview
 				</button>
 				<button
 					type="button"
-					class="btn-primary"
+					class="btn-primary toolbar-btn"
 					onclick={() => (modal = { kind: 'render', purpose: 'broadcast' })}
 				>
-					Render…
+					Render master
 				</button>
-				<button type="button" class="btn-ghost" onclick={() => void openQueueModal()}>
-					Render queue
+				<button type="button" class="btn-ghost toolbar-btn" onclick={() => void openQueueModal()}>
+					Queue
 				</button>
 				<button
 					type="button"
-					class="btn-ghost"
+					class="btn-ghost toolbar-btn"
 					disabled={syncingSignal || !activeComp}
 					onclick={() => void openSignalMagazineForActiveShow()}
 					title="Sync this show lineup into its companion SIGNAL Magazine issue & creator research"
 				>
-					{syncingSignal ? 'Syncing SIGNAL…' : 'SIGNAL Magazine'}
+					{syncingSignal ? 'Syncing SIGNAL…' : 'SIGNAL'}
 				</button>
 				<button
 					type="button"
-					class="btn-ghost"
+					class="btn-ghost toolbar-btn"
 					aria-pressed={copilotOpen}
 					onclick={() => (copilotOpen = !copilotOpen)}
 				>
@@ -2182,6 +2184,10 @@
 		color: var(--color-text-primary);
 		padding: 0.35rem 0.5rem;
 		font-size: var(--text-xs);
+	}
+	.toolbar-btn {
+		white-space: nowrap;
+		flex-shrink: 0;
 	}
 	.source-tabs button {
 		cursor: pointer;

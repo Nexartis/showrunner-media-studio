@@ -842,6 +842,7 @@
 			connected={isConnected}
 			needsReconnect={authExpired}
 			showrunnerName={showrunnerDisplayName}
+			{activeTab}
 			onConnect={onOpenConnect}
 			onDownloadAll={() => void enqueueItems(contentItems)}
 			onViewDownloads={() =>

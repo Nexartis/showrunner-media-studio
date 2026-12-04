@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import * as env from '$app/env/private';
-import { join } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import { json, type RequestEvent, type RequestHandler } from '@sveltejs/kit';
+import { brandingStore } from '$lib/server/branding-service';
 
 import { isResponse, localApiError, requireLocalControlPlane } from '../_control-plane';
 import { curationQuerySchema, curationSequenceSaveRequestSchema } from '$lib/curation/contracts';
@@ -121,7 +122,32 @@ export const GET: RequestHandler = async (event) => {
 			cache: createFileInventoryCache(join(artifactRoot, 'curation-inventory-cache.json')),
 			...(analysis ? { analysis } : {})
 		});
-		const result = filterAndSort(inventory.items, query);
+		// Enrich curation titles/artists from saved curator labels & hide superseded `_branded_curated_*` renders
+		const reviewBySha = new Map<string, { title: string; artist: string; handle: string }>();
+		const reviewByStem = new Map<string, { title: string; artist: string; handle: string }>();
+		try {
+			for (const row of brandingStore().list()) {
+				const meta = { title: row.title, artist: row.artist, handle: row.handle };
+				reviewBySha.set(row.sourceSha256, meta);
+				reviewByStem.set(basename(row.sourcePath, extname(row.sourcePath)), meta);
+			}
+		} catch {
+			// Best-effort enrichment when branding DB is absent
+		}
+		const enrichedItems = inventory.items
+			.filter((item) => !item.path.includes('/_branded_curated_') && !item.path.includes('\\_branded_curated_'))
+			.map((item) => {
+				const stem = basename(item.path, extname(item.path));
+				const review = (item.sha256 ? reviewBySha.get(item.sha256) : undefined) ?? reviewByStem.get(stem);
+				if (!review) return item;
+				return {
+					...item,
+					title: review.title || item.title,
+					artist: review.artist || item.artist,
+					label: review.handle || item.label
+				};
+			});
+		const result = filterAndSort(enrichedItems, query);
 		return json({
 			ok: true,
 			items: result.items,
