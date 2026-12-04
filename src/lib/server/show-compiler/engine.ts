@@ -1522,14 +1522,26 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									// non-fatal cache parse error
 								}
 							}
-							const needsRemoteDidLookup = scanned.items.some(
-								(s) =>
-									!s.isTest &&
-									!s.probeError &&
-									s.contentDid &&
-									!s.creatorDid &&
-									!creatorDidByContentDid.has(s.contentDid)
-							);
+							const uploadedAtByContentDid = new Map<string, string>();
+							const recordUploadedAt = (contentDid: unknown, timestamp: unknown) => {
+								if (typeof contentDid !== 'string' || !contentDid.startsWith('did:')) return;
+								if (typeof timestamp !== 'string' || !Number.isFinite(Date.parse(timestamp))) return;
+								if (!uploadedAtByContentDid.has(contentDid)) {
+									uploadedAtByContentDid.set(contentDid, new Date(Date.parse(timestamp)).toISOString());
+								}
+							};
+							for (const existing of existingItems) {
+								recordUploadedAt(
+									existing.contentDid,
+									existing.uploadedAt ?? existing.publishedAt ?? existing.approvalUpdatedAt
+								);
+							}
+							const needsRemoteDidLookup = scanned.items.some((s) => {
+								if (s.isTest || s.probeError || !s.contentDid) return false;
+								const missingCreator = !s.creatorDid && !creatorDidByContentDid.has(s.contentDid);
+								const missingUploaded = !uploadedAtByContentDid.has(s.contentDid);
+								return missingCreator || missingUploaded;
+							});
 							if (needsRemoteDidLookup) {
 								try {
 									const stored = readStoredDesktopSession();
@@ -1537,7 +1549,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 										const fresh = await ensureFreshDesktopSession({ session: stored });
 										let activeSess = fresh.ok ? fresh.session : stored;
 										const baseUrl = (activeSess.showrunnerBaseUrl ?? '').replace(/\/+$/u, '');
-										// Primary source: /api/showrunner/content/list carries creatorDid on every uploaded work
+										// Primary source: /api/showrunner/content/list carries creatorDid + createdAt on every uploaded work
 										for (let page = 0; page < 6 && baseUrl; page++) {
 											const res = await fetch(
 												`${baseUrl}/api/showrunner/content/list?limit=200&offset=${page * 200}`,
@@ -1554,15 +1566,15 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 													contentDid?: string;
 													creatorName?: string;
 													creatorDid?: string;
+													createdAt?: string;
+													updatedAt?: string;
 												}>;
 											};
 											const rows = Array.isArray(payload.data) ? payload.data : [];
 											for (const row of rows) {
-												recordDidMapping(
-													row.contentDid ?? row.did,
-													row.creatorName,
-													row.creatorDid
-												);
+												const did = row.contentDid ?? row.did;
+												recordDidMapping(did, row.creatorName, row.creatorDid);
+												recordUploadedAt(did, row.createdAt ?? row.updatedAt);
 											}
 											if (rows.length < 200) break;
 										}
@@ -1582,6 +1594,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 													contentDid?: string;
 													creatorName?: string;
 													creatorDid?: string;
+													createdAt?: string;
+													updatedAt?: string;
 													creator?: { did?: string; name?: string };
 												}>;
 											};
@@ -1592,6 +1606,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 													row.creatorName ?? row.creator?.name,
 													row.creatorDid ?? row.creator?.did
 												);
+												recordUploadedAt(row.contentDid, row.createdAt ?? row.updatedAt);
 											}
 											if (rows.length < 200) break;
 										}
@@ -1681,6 +1696,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									(artist ? creatorDidByName.get(artist.trim().toLowerCase()) : undefined) ||
 									(typeof existingEntry?.creatorDid === 'string' ? existingEntry.creatorDid : undefined);
 
+								const resolvedUploadedAt =
+									(item.contentDid ? uploadedAtByContentDid.get(item.contentDid) : undefined) ||
+									(typeof existingEntry?.uploadedAt === 'string' ? existingEntry.uploadedAt : undefined) ||
+									item.modifiedAt ||
+									undefined;
 								const isPremiere = Boolean(savedReview?.isPremiere);
 								const tags = [
 									...(usingBranded ? ['branded'] : ['intake']),
@@ -1696,6 +1716,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									originalPath: item.filePath,
 									originalSha256: item.sourceSha256,
 									...(fileStatSig ? { brandedStatSig: fileStatSig } : {}),
+									...(resolvedUploadedAt ? { uploadedAt: resolvedUploadedAt } : {}),
 									name: title || basename(preferredPath),
 									title,
 									artist,

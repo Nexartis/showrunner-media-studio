@@ -109,6 +109,9 @@ export interface CatalogItem {
 	neverAired?: boolean;
 	isFavorite?: boolean;
 	priorEpisodes?: string[];
+	uploadedAt?: string;
+	publishedAt?: string;
+	approvalUpdatedAt?: string;
 	browserPreview?: { path: string; bytes: number; mtimeMs: number; ctimeMs: number } | null;
 	programmingIssue?: { code: string; message: string } | null;
 }

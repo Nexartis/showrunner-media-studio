@@ -50,7 +50,7 @@
 	} from '$lib/dj-mix/transition-templates';
 
 	type SubView = 'order' | 'nle' | 'bumper';
-	type LibrarySource = 'local' | 'published' | 'private' | 'cached';
+	type LibrarySource = 'local' | 'recent_30d' | 'published' | 'private' | 'cached';
 	type PlayerSource = 'playlist' | 'review' | 'rendered';
 	type StatusTone = 'info' | 'ok' | 'warn' | 'error';
 
@@ -136,7 +136,7 @@
 	let durationFilter = $state<'' | 'short' | 'standard' | 'long'>('');
 	let safetyFilter = $state<'' | 'clear' | 'attention'>('');
 	let historyFilter = $state<'' | 'unplayed' | 'greatest_hits' | 'favorites' | 'seasonal'>('');
-	let sortBy = $state<'title' | 'creator' | 'shortest' | 'longest' | 'most_played' | 'least_played' | 'bpm' | 'energy'>('title');
+	let sortBy = $state<'title' | 'creator' | 'newest' | 'shortest' | 'longest' | 'most_played' | 'least_played' | 'bpm' | 'energy'>('title');
 	let reviewFilter = $state<'' | 'gaps' | 'sent_back' | 'resolved'>('');
 	let syncingLocal = $state(false);
 	let syncingHistory = $state(false);
@@ -549,11 +549,50 @@
 		transitionAdvice = null;
 	}
 
+	const RECENT_30D_MS = 30 * 24 * 60 * 60 * 1000;
+	const isLocalLibraryView = $derived(librarySource === 'local' || librarySource === 'recent_30d');
+
+	function itemUploadTimestampMs(item: CatalogItem | undefined | null): number {
+		if (!item) return 0;
+		const raw =
+			item.uploadedAt ??
+			item.publishedAt ??
+			item.approvalUpdatedAt ??
+			item.browserPreview?.mtimeMs ??
+			null;
+		if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+		if (typeof raw === 'string') {
+			const parsed = Date.parse(raw);
+			if (Number.isFinite(parsed)) return parsed;
+		}
+		return 0;
+	}
+
+	function isUploadedLast30Days(item: CatalogItem | undefined | null): boolean {
+		const ts = itemUploadTimestampMs(item);
+		if (ts <= 0) return false;
+		return Date.now() - ts <= RECENT_30D_MS;
+	}
+
+	function formatShortUploadDate(item: CatalogItem | undefined | null): string | null {
+		const ts = itemUploadTimestampMs(item);
+		if (ts <= 0) return null;
+		return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+	}
+
+	const recent30dCount = $derived(
+		catalogItems.filter((item) => item.kind !== 'bumper' && isUploadedLast30Days(effectiveCatalogById.get(item.id) ?? item)).length
+	);
+
 	const filteredLocalCatalog = $derived.by(() => {
 		const filtered = catalogItems.filter((item) => {
 			if (kindFilter && item.kind !== kindFilter) return false;
 			const corr = corrections.entries[item.id];
 			const eff = effectiveCatalogById.get(item.id) ?? item;
+			if (librarySource === 'recent_30d') {
+				if (eff.kind === 'bumper' && kindFilter !== 'bumper') return false;
+				if (!isUploadedLast30Days(eff)) return false;
+			}
 			if (!matchesCatalogSearch(item, searchQuery, corr)) return false;
 			if (genreFilter && (eff.genre ?? '').trim() !== genreFilter) return false;
 			if (tagFilter && !synthesizedTags(eff).includes(tagFilter)) return false;
@@ -593,6 +632,12 @@
 		return filtered.sort((a, b) => {
 			const ea = effectiveCatalogById.get(a.id) ?? a;
 			const eb = effectiveCatalogById.get(b.id) ?? b;
+			if (sortBy === 'newest') {
+				return (
+					itemUploadTimestampMs(eb) - itemUploadTimestampMs(ea) ||
+					(ea.title || ea.name).localeCompare(eb.title || eb.name)
+				);
+			}
 			if (sortBy === 'most_played') {
 				return (
 					(eb.airingCount ?? 0) - (ea.airingCount ?? 0) ||
@@ -1339,7 +1384,7 @@
 	}
 
 	async function loadCloudLibrary(offset = 0, append = false) {
-		if (librarySource === 'local') return;
+		if (isLocalLibraryView) return;
 		cloudLoading = true;
 		cloudNotice = '';
 		try {
@@ -1365,7 +1410,7 @@
 	}
 
 	function scheduleCloudSearch() {
-		if (librarySource === 'local') {
+		if (isLocalLibraryView) {
 			localPage = 0;
 			return;
 		}
@@ -3325,17 +3370,23 @@
 								aria-label="Library source"
 								value={librarySource}
 								onchange={(e) => {
-									librarySource = e.currentTarget.value as LibrarySource;
+									const nextSource = e.currentTarget.value as LibrarySource;
+									librarySource = nextSource;
 									localPage = 0;
-									if (librarySource !== 'local') void loadCloudLibrary(0, false);
+									if (nextSource === 'recent_30d') {
+										sortBy = 'newest';
+									} else if (nextSource !== 'local') {
+										void loadCloudLibrary(0, false);
+									}
 								}}
 							>
 								<option value="local">Local media ({catalogItems.length})</option>
+								<option value="recent_30d">Recent uploads · last 30 days ({recent30dCount})</option>
 								<option value="published">Published Showrunner</option>
 								<option value="private">Private Showrunner</option>
 								<option value="cached">Cached Showrunner library</option>
 							</select>
-							{#if librarySource === 'local'}
+							{#if isLocalLibraryView}
 								<button
 									type="button"
 									class="btn-mini"
@@ -3362,7 +3413,7 @@
 								oninput={scheduleCloudSearch}
 								placeholder="Search title, creator, DID, tag…"
 							/>
-							{#if librarySource === 'local'}
+							{#if isLocalLibraryView}
 								<button
 									type="button"
 									class="btn-mini"
@@ -3390,7 +3441,7 @@
 							{/if}
 						</div>
 
-						{#if librarySource === 'local' && filtersOpen}
+						{#if isLocalLibraryView && filtersOpen}
 							<div class="advanced-filters">
 								<div class="filter-row">
 									<select
@@ -3484,6 +3535,7 @@
 										}}
 									>
 										<option value="title">Sort: Title</option>
+										<option value="newest">Sort: Newest uploads first</option>
 										<option value="creator">Sort: Creator</option>
 										<option value="most_played">Sort: Greatest Hits (Most played)</option>
 										<option value="least_played">Sort: Unplayed First</option>
@@ -3499,14 +3551,14 @@
 									{/if}
 								</div>
 							</div>
-						{:else if librarySource === 'local' && hasActiveLocalFilters}
+						{:else if isLocalLibraryView && hasActiveLocalFilters}
 							<div class="active-filter-strip">
 								<span>{activeFilterCount > 0 ? `${activeFilterCount} filter(s) active` : 'Search active'}</span>
 								<button type="button" class="btn-mini" onclick={clearLocalFilters}>Clear</button>
 							</div>
 						{/if}
 
-						{#if librarySource === 'local'}
+						{#if isLocalLibraryView}
 							<div class="discovery-pill-row">
 								<button
 									type="button"
@@ -3580,7 +3632,7 @@
 						{/if}
 					</div>
 
-					{#if librarySource === 'local'}
+					{#if isLocalLibraryView}
 						<div class="list-meta">
 							<span>Showing {pagedLocalCatalog.length} of {filteredLocalCatalog.length}</span>
 							{#if filteredLocalCatalog.length > LOCAL_PAGE_SIZE}
@@ -3665,6 +3717,11 @@
 											{/if}
 											{#if item.bpm}
 												<span class="mini-badge muted">{item.bpm} BPM</span>
+											{/if}
+											{#if formatShortUploadDate(item)}
+												<span class="mini-badge muted" title={`Uploaded ${item.uploadedAt ?? item.publishedAt ?? ''}`}>
+													{formatShortUploadDate(item)}
+												</span>
 											{/if}
 											{#if item.seasonalTags && item.seasonalTags.length > 0}
 												<span class="mini-badge warn">{item.seasonalTags[0]}</span>
