@@ -153,7 +153,16 @@ function sha256File(filePath) {
 }
 
 function buildCollectionStandardArgs(options) {
-	const { source, outputFile, durationSeconds, logoPath, fontPath, encoder, attribution } = options;
+	const {
+		source,
+		outputFile,
+		durationSeconds,
+		logoPath,
+		fontPath,
+		encoder,
+		attribution,
+		handleOnly = false
+	} = options;
 	// AI Music Video Show broadcast collection standard (1920x1080):
 	// - Official minimal-logo-white.png (1920x876) scaled to 196px wide in top-right with
 	//   generous broadcast clear space (36px right, 32px top; zero color distortion).
@@ -161,6 +170,8 @@ function buildCollectionStandardArgs(options) {
 	//   lower-left attribution locked to exact typographic baselines (`y=baseline-ascent`,
 	//   uniform 64px baseline-to-baseline rhythm = 1.28x leading) so descenders (`g, p, y`),
 	//   parentheses, accents (`í, ñ`), and ALL-CAPS never shift line spacing or collide.
+	// - Bumper preset (`handleOnly = true`, default for clips < 45s): renders ONLY the 1-line
+	//   social media attribution handle at baseline 1032 alongside the top-right channel mark.
 	// - Timing: 0.0–5.0s (0.4s fade-out) and final 5.0s (0.4s fade-in).
 	const W = 1920;
 	const H = 1080;
@@ -175,8 +186,8 @@ function buildCollectionStandardArgs(options) {
 	const creator = String(attribution?.creator ?? '').trim();
 	const rawHandles = String(attribution?.handles ?? '').trim();
 	const rawPlatform = String(attribution?.platform ?? '').trim().replace(/:$/u, '');
-	if (title) lines.push(title);
-	if (creator) lines.push(creator);
+	if (!handleOnly && title) lines.push(title);
+	if (!handleOnly && creator) lines.push(creator);
 	if (rawHandles) {
 		const socialLine = /^(X|IG|YT|TikTok|Suno|Udio):/u.test(rawHandles)
 			? rawHandles
@@ -334,7 +345,8 @@ export function brandVideo(options) {
 	const ffmpegBin = resolveBinary('MEDIA_STUDIO_FFMPEG_PATH', 'ffmpeg');
 	const tmpOutputFile = `${outputFile}.${process.pid}.${randomBytes(4).toString('hex')}.tmp.mp4`;
 
-	if (presetId === 'collection-standard') {
+	if (presetId === 'collection-standard' || presetId === 'bumper') {
+		const handleOnly = presetId === 'bumper';
 		try {
 			const built = buildCollectionStandardArgs({
 				source,
@@ -343,7 +355,8 @@ export function brandVideo(options) {
 				logoPath,
 				fontPath: poppinsPrimary,
 				encoder,
-				attribution: options.attribution
+				attribution: options.attribution,
+				handleOnly
 			});
 			let run = spawnSync(ffmpegBin, built.args, {
 				stdio: ['ignore', 'ignore', 'inherit']
@@ -362,7 +375,8 @@ export function brandVideo(options) {
 					logoPath,
 					fontPath: poppinsPrimary,
 					encoder: 'software-h264',
-					attribution: options.attribution
+					attribution: options.attribution,
+					handleOnly
 				});
 				run = spawnSync(ffmpegBin, fallbackBuilt.args, {
 					stdio: ['ignore', 'ignore', 'inherit']
@@ -380,7 +394,7 @@ export function brandVideo(options) {
 				width: built.width,
 				height: built.height,
 				durationSeconds: probe.durationSeconds,
-				template: 'aimvs-collection-standard-v1',
+				template: handleOnly ? 'aimvs-bumper-v1' : 'aimvs-collection-standard-v3',
 				overlays: built.overlays
 			};
 		} finally {

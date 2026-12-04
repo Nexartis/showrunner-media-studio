@@ -477,6 +477,9 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 	return probeResult;
 }
 
+/** Clips shorter than 45 seconds default to the handle-only bumper label treatment. */
+export const BUMPER_MAX_DURATION_SECONDS = 45;
+
 function findBrandedPath(root: string, fileName: string): string | null {
 	const stem = fileName.replace(/(\.mp4|\.mov|\.m4v)$/i, '');
 	let entries: Array<{ name: string; isDirectory: () => boolean }>;
@@ -491,7 +494,7 @@ function findBrandedPath(root: string, fileName: string): string | null {
 		.filter((entry) => entry.isDirectory() && entry.name.startsWith('_branded'))
 		.sort((a, b) => b.name.localeCompare(a.name));
 	for (const entry of brandedDirs) {
-		for (const suffix of ['__collection-standard.mp4', '__music-video.mp4']) {
+		for (const suffix of ['__bumper.mp4', '__collection-standard.mp4', '__music-video.mp4']) {
 			const candidate = join(root, entry.name, `${stem}${suffix}`);
 			if (!existsSync(candidate)) continue;
 			try {
@@ -567,6 +570,14 @@ export function scanIncomingVideos(
 		const hash = contentSha(filePath, stat.size, stat.mtimeMs, hashCache);
 		if (!before || before.sha256 !== hash) hashCacheDirty = true;
 		const label = labelFor(filePath, entry.name, manifest, sidecar);
+		if (
+			label.template === 'collection-standard' &&
+			probeResult.durationSeconds !== null &&
+			probeResult.durationSeconds > 0 &&
+			probeResult.durationSeconds < BUMPER_MAX_DURATION_SECONDS
+		) {
+			label.template = 'bumper';
+		}
 		const analysis = readCachedAnalysis(options.artifactRoot, hash);
 		const contextFlags = computeContextFlags({
 			title: label.title,

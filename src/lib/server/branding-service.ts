@@ -794,7 +794,12 @@ export function startRebrandJob(
 				creator: row.artist,
 				handles: resolvedHandle,
 				platform: resolvedPlatform,
-				preset: row.template === 'music-video' ? 'music-video' : 'collection-standard'
+				preset:
+					row.template === 'bumper'
+						? 'bumper'
+						: row.template === 'music-video'
+							? 'music-video'
+							: 'collection-standard'
 			};
 		})
 		.sort((a, b) => a.source.localeCompare(b.source));

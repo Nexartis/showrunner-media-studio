@@ -10,6 +10,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createOrFindTopic, extractSocialHandles, runTopicResearch } from '@nexartis/signal-core';
+import { BUMPER_MAX_DURATION_SECONDS } from './branding-inventory';
 import {
 	analyzeBrandingReviews,
 	listBrandingReviews,
@@ -578,7 +579,12 @@ export class ShowrunnerAutopilot {
 									artist,
 									handle: discoveredHandle.handle,
 									platform: discoveredHandle.platform,
-									template: item.label.template || this.config.defaultPreset,
+									template:
+										item.durationSeconds !== null &&
+										item.durationSeconds > 0 &&
+										item.durationSeconds < BUMPER_MAX_DURATION_SECONDS
+											? 'bumper'
+											: item.label.template || this.config.defaultPreset,
 									decision: item.decision,
 									note: item.note,
 									reviewerName: 'Auto-Pilot',
@@ -689,7 +695,12 @@ export class ShowrunnerAutopilot {
 						artist,
 						handle,
 						platform,
-						template: this.config.defaultPreset,
+						template:
+							item.durationSeconds !== null &&
+							item.durationSeconds > 0 &&
+							item.durationSeconds < BUMPER_MAX_DURATION_SECONDS
+								? 'bumper'
+								: this.config.defaultPreset,
 						decision,
 						note,
 						reviewerName: 'Auto-Pilot',

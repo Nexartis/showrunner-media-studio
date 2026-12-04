@@ -1133,7 +1133,7 @@
 
 	function updateField(
 		sha: string,
-		field: 'title' | 'artist' | 'handle' | 'platform' | 'note' | 'reviewerName',
+		field: 'title' | 'artist' | 'handle' | 'platform' | 'template' | 'note' | 'reviewerName',
 		value: string
 	): void {
 		items = items.map((item) => {
@@ -2108,6 +2108,9 @@
 								{:else}
 									<span class="badge neutral">Unbranded</span>
 								{/if}
+								{#if selectedItem.label.template === 'bumper'}
+									<span class="badge accent">Bumper · Handle only</span>
+								{/if}
 								{#if selectedItem.analysis}
 									<span class="badge {safetyBadgeClass(selectedItem.analysis.safetyStatus)}">
 										{SAFETY_LABEL[selectedItem.analysis.safetyStatus] ??
@@ -2275,6 +2278,23 @@
 						{#if detailsOpen}
 							<div class="details-drawer">
 								<div class="details-grid">
+									<label class="field">
+										<span>Label style</span>
+										<select
+											aria-label={`${selectedItem.fileName} template`}
+											value={selectedItem.label.template || 'collection-standard'}
+											onchange={(event) =>
+												updateField(
+													selectedItem.sourceSha256,
+													'template',
+													event.currentTarget.value
+												)}
+										>
+											<option value="collection-standard">Collection Standard (Title, Artist, Handle)</option>
+											<option value="bumper">Bumper (Handle Only · &lt;45s)</option>
+											<option value="music-video">Music Video (Legacy Panel)</option>
+										</select>
+									</label>
 									<label class="field">
 										<span>Curator note</span>
 										<input
