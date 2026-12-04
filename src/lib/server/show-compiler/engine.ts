@@ -1681,9 +1681,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									(artist ? creatorDidByName.get(artist.trim().toLowerCase()) : undefined) ||
 									(typeof existingEntry?.creatorDid === 'string' ? existingEntry.creatorDid : undefined);
 
+								const isPremiere = Boolean(savedReview?.isPremiere);
 								const tags = [
 									...(usingBranded ? ['branded'] : ['intake']),
 									...(isBumper ? ['bumper'] : []),
+									...(isPremiere ? ['premiere'] : []),
 									...(item.contextFlags ?? []),
 									...(item.analysis?.safetyStatus ? [`safety:${item.analysis.safetyStatus}`] : [])
 								];
@@ -1702,6 +1704,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									contentDid: item.contentDid ?? undefined,
 									genre: item.genre ?? (isBumper ? 'bumper' : 'AI Music Video'),
 									kind: isBumper ? 'bumper' : 'clip',
+									isPremiere,
 									durationSeconds: effectiveDuration,
 									sha256: effectiveSha256,
 									width: effectiveWidth,

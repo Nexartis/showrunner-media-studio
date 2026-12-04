@@ -39,6 +39,7 @@ describe('re-brand approval re-asserts SIGNAL research', () => {
 			sourcePath: join(root, 'clip.mp4'),
 			title: 'Gold Hour',
 			artist: 'Blake Brody',
+			handle: 'X: @blakebrody',
 			decision: 'approved',
 			researchStatus: 'verified'
 		});

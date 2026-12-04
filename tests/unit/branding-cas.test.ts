@@ -72,6 +72,7 @@ describe('branding review compare-and-set', () => {
 		expect(() =>
 			saveBrandingReview(runtime, {
 				...input,
+				handle: 'X: @blakebrody',
 				decision: 'approved',
 				expectedUpdatedAt: pending.updatedAt
 			})
@@ -79,15 +80,26 @@ describe('branding review compare-and-set', () => {
 
 		const verified = brandingStore().upsert({
 			...input,
+			handle: 'X: @blakebrody',
 			researchStatus: 'verified',
 			research: { status: 'verified' }
 		});
 		const approved = saveBrandingReview(runtime, {
 			...input,
+			handle: 'X: @blakebrody',
 			decision: 'approved',
+			isPremiere: true,
 			expectedUpdatedAt: verified.updatedAt
 		});
 		expect(approved.decision).toBe('approved');
 		expect(approved.researchStatus).toBe('verified');
+		expect(approved.isPremiere).toBe(true);
+		const preserved = saveBrandingReview(runtime, {
+			...input,
+			handle: 'X: @blakebrody',
+			decision: 'approved',
+			expectedUpdatedAt: approved.updatedAt
+		});
+		expect(preserved.isPremiere).toBe(true);
 	});
 });

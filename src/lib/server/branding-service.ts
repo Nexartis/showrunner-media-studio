@@ -52,6 +52,7 @@ export interface BrandingReviewItem extends BrandingInventoryItem {
 	research: ResearchValidation | null;
 	note: string;
 	reviewerName: string;
+	isPremiere: boolean;
 	updatedAt: string | null;
 }
 
@@ -65,6 +66,7 @@ export interface BrandingReviewList {
 		pending: number;
 		needsCorrection: number;
 		held: number;
+		premiere: number;
 		verified: number;
 		needsReview: number;
 		unverified: number;
@@ -214,6 +216,7 @@ function compareAndSetBrandingReview(input: {
 	decision?: BrandingDecision;
 	note?: string;
 	reviewerName?: string;
+	isPremiere?: boolean;
 	expectedUpdatedAt?: string | null;
 }): BrandingReviewRecord {
 	assertCasInput(input);
@@ -223,10 +226,15 @@ function compareAndSetBrandingReview(input: {
 		const write = db.transaction(() => {
 			const current = db
 				.prepare(
-					'SELECT updated_at, research_status, research_json FROM branding_reviews WHERE source_sha256 = ?'
+					'SELECT updated_at, research_status, research_json, is_premiere FROM branding_reviews WHERE source_sha256 = ?'
 				)
 				.get(input.sourceSha256) as
-				| { updated_at: string; research_status: BrandingResearchStatus; research_json: string }
+				| {
+						updated_at: string;
+						research_status: BrandingResearchStatus;
+						research_json: string;
+						is_premiere: number;
+				  }
 				| undefined;
 			if (
 				current &&
@@ -250,6 +258,12 @@ function compareAndSetBrandingReview(input: {
 			} catch {
 				research = '{"corrupt":true}';
 			}
+			const isPremiereValue =
+				typeof input.isPremiere === 'boolean'
+					? input.isPremiere
+						? 1
+						: 0
+					: Number(current?.is_premiere ?? 0);
 			const values = {
 				source_sha256: input.sourceSha256,
 				source_path: input.sourcePath,
@@ -263,6 +277,7 @@ function compareAndSetBrandingReview(input: {
 				reviewer_name: input.reviewerName?.trim().slice(0, 120) ?? '',
 				research_status: researchStatus,
 				research_json: research,
+				is_premiere: isPremiereValue,
 				updated_at: nextUpdatedAt(current?.updated_at)
 			};
 			if (current) {
@@ -273,7 +288,7 @@ function compareAndSetBrandingReview(input: {
 						  handle = @handle, platform = @platform, template = @template,
 						  decision = @decision, note = @note, reviewer_name = @reviewer_name,
 						  research_status = @research_status, research_json = @research_json,
-						  updated_at = @updated_at
+						  is_premiere = @is_premiere, updated_at = @updated_at
 						 WHERE source_sha256 = @source_sha256 AND updated_at = @expected_updated_at`
 					)
 					.run({ ...values, expected_updated_at: current.updated_at });
@@ -282,10 +297,10 @@ function compareAndSetBrandingReview(input: {
 				db.prepare(
 					`INSERT INTO branding_reviews (
 					  source_sha256, source_path, title, artist, handle, platform, template,
-					  decision, note, reviewer_name, research_status, research_json, updated_at
+					  decision, note, reviewer_name, research_status, research_json, is_premiere, updated_at
 					) VALUES (
 					  @source_sha256, @source_path, @title, @artist, @handle, @platform, @template,
-					  @decision, @note, @reviewer_name, @research_status, @research_json, @updated_at
+					  @decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @updated_at
 					)`
 				).run(values);
 			}
@@ -358,6 +373,7 @@ function itemFrom(
 		research: (saved?.research as ResearchValidation | undefined) ?? null,
 		note: saved?.note ?? '',
 		reviewerName: saved?.reviewerName ?? '',
+		isPremiere: Boolean(saved?.isPremiere),
 		updatedAt: saved?.updatedAt ?? null
 	};
 }
@@ -374,6 +390,7 @@ export function listBrandingReviews(runtime: Record<string, unknown> = {}): Bran
 		pending: items.filter((item) => item.decision === 'pending').length,
 		needsCorrection: items.filter((item) => item.decision === 'needs_correction').length,
 		held: items.filter((item) => item.decision === 'held').length,
+		premiere: items.filter((item) => !item.isTest && item.isPremiere).length,
 		verified: items.filter((item) => item.researchStatus === 'verified').length,
 		needsReview: items.filter((item) => item.researchStatus === 'needs_review').length,
 		unverified: items.filter((item) => item.researchStatus === 'unverified').length,
@@ -396,6 +413,7 @@ export function saveBrandingReview(
 		decision?: BrandingDecision;
 		note?: string;
 		reviewerName?: string;
+		isPremiere?: boolean;
 		expectedUpdatedAt?: string | null;
 	}
 ) {

@@ -24,6 +24,7 @@ const reviewSchema = z.object({
 	decision: z.enum(BRANDING_DECISIONS).optional(),
 	note: z.string().max(2000).optional(),
 	reviewerName: z.string().max(120).optional(),
+	isPremiere: z.boolean().optional(),
 	expectedUpdatedAt: z.string().nullable().optional()
 });
 

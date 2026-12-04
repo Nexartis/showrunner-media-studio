@@ -285,6 +285,15 @@
 		return false;
 	}
 
+	function isPremiereClip(item: CatalogItem | undefined | null): boolean {
+		if (!item) return false;
+		return (
+			Boolean(item.isPremiere) ||
+			Boolean(item.tags?.some((t) => t.toLowerCase() === 'premiere')) ||
+			(item.genre ?? '').toLowerCase() === 'premiere'
+		);
+	}
+
 	function buildBalancedDraftItems(existing: CompItemRef[], targetSeconds = 3540): CompItemRef[] {
 		const usedIds = new SvelteSet<string>(existing.map((c) => c.id));
 		let totalSec = existing.reduce((sum, c) => sum + (catalogById.get(c.id)?.durationSeconds ?? 0), 0);
@@ -309,8 +318,8 @@
 					(otherCompUsageByItemId.get(a.id)?.length ?? 0) -
 					(otherCompUsageByItemId.get(b.id)?.length ?? 0);
 				if (otherDiff !== 0) return otherDiff;
-				const premA = (a.genre ?? '').toLowerCase() === 'premiere' ? 0 : 1;
-				const premB = (b.genre ?? '').toLowerCase() === 'premiere' ? 0 : 1;
+				const premA = isPremiereClip(a) ? 0 : 1;
+				const premB = isPremiereClip(b) ? 0 : 1;
 				if (premA !== premB) return premA - premB;
 				return (a.title || a.name).localeCompare(b.title || b.name);
 			});
@@ -364,7 +373,7 @@
 					!insertedPremiere &&
 					premiereBumper &&
 					!usedIds.has(premiereBumper.id) &&
-					(candidate.genre ?? '').toLowerCase() === 'premiere'
+					isPremiereClip(candidate)
 				) {
 					result.push({ id: premiereBumper.id, kind: 'bumper', role: 'premiere' });
 					usedIds.add(premiereBumper.id);
@@ -713,7 +722,7 @@
 					bpmSum += meta.bpm;
 					bpmCount += 1;
 				}
-				if ((meta?.genre ?? '').toLowerCase() === 'premiere') premiereCount += 1;
+				if (isPremiereClip(meta)) premiereCount += 1;
 			}
 			const avgEnergy = energyCount ? energySum / energyCount : null;
 			const avgBpm = bpmCount ? Math.round(bpmSum / bpmCount) : null;
@@ -3635,6 +3644,9 @@
 											</span>
 											{#if inActive}
 												<span class="mini-badge ok">In order</span>
+											{/if}
+											{#if isPremiereClip(item)}
+												<span class="mini-badge ok" title="Tagged as World Premiere in Brand & Label Review">★ Premiere</span>
 											{/if}
 											{#if item.isFavorite}
 												<span class="mini-badge ok" title="Showrunner curator favorite">★ Fav</span>

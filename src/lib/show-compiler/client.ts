@@ -60,6 +60,7 @@ export interface CatalogItem {
 	label?: string;
 	genre?: string;
 	tags?: string[];
+	isPremiere?: boolean;
 	kind: CueKind;
 	durationSeconds: number;
 	sha256?: string;

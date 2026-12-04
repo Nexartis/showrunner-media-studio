@@ -24,6 +24,7 @@ export interface BrandingReviewRecord {
 	reviewerName: string;
 	researchStatus: BrandingResearchStatus;
 	research: Record<string, unknown>;
+	isPremiere: boolean;
 	updatedAt: string;
 }
 
@@ -40,6 +41,7 @@ export interface BrandingReviewInput {
 	reviewerName?: string;
 	researchStatus?: BrandingResearchStatus;
 	research?: unknown;
+	isPremiere?: boolean;
 }
 
 const SINGLE_BRANDING_HANDLE = '@[A-Za-z0-9_.-]{1,40}';
@@ -86,6 +88,7 @@ CREATE TABLE IF NOT EXISTS branding_reviews (
   reviewer_name TEXT NOT NULL DEFAULT '',
   research_status TEXT NOT NULL DEFAULT 'pending',
   research_json TEXT NOT NULL DEFAULT '{}',
+  is_premiere INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 ) STRICT;
 `;
@@ -145,14 +148,18 @@ export function openBrandingReviewStore(
 	db.pragma('journal_mode = WAL');
 	db.pragma('busy_timeout = 5000');
 	db.exec(CREATE_TABLE);
+	const cols = db.prepare('PRAGMA table_info(branding_reviews)').all() as Array<{ name: string }>;
+	if (!cols.some((c) => c.name === 'is_premiere')) {
+		db.exec('ALTER TABLE branding_reviews ADD COLUMN is_premiere INTEGER NOT NULL DEFAULT 0');
+	}
 
 	const upsertStatement = db.prepare(`
 		INSERT INTO branding_reviews (
 			source_sha256, source_path, title, artist, handle, platform, template,
-			decision, note, reviewer_name, research_status, research_json, updated_at
+			decision, note, reviewer_name, research_status, research_json, is_premiere, updated_at
 		) VALUES (
 			@source_sha256, @source_path, @title, @artist, @handle, @platform, @template,
-			@decision, @note, @reviewer_name, @research_status, @research_json, @updated_at
+			@decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @updated_at
 		)
 		ON CONFLICT(source_sha256) DO UPDATE SET
 			source_path = excluded.source_path,
@@ -166,6 +173,7 @@ export function openBrandingReviewStore(
 			reviewer_name = excluded.reviewer_name,
 			research_status = excluded.research_status,
 			research_json = excluded.research_json,
+			is_premiere = excluded.is_premiere,
 			updated_at = excluded.updated_at
 	`);
 
@@ -191,6 +199,7 @@ export function openBrandingReviewStore(
 			reviewerName: String(row.reviewer_name ?? ''),
 			researchStatus: String(row.research_status ?? 'pending') as BrandingResearchStatus,
 			research,
+			isPremiere: Boolean(Number(row.is_premiere ?? 0)),
 			updatedAt: String(row.updated_at)
 		};
 	}
@@ -226,6 +235,7 @@ export function openBrandingReviewStore(
 				reviewer_name: input.reviewerName?.trim().slice(0, 120) ?? '',
 				research_status: input.researchStatus ?? 'pending',
 				research_json: JSON.stringify(input.research ?? {}),
+				is_premiere: input.isPremiere ? 1 : 0,
 				updated_at: now
 			});
 			const saved = getRecord(input.sourceSha256);

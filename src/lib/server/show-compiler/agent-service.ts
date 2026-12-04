@@ -185,7 +185,19 @@ export function createShowCompilerAgentService(engine: ShowCompilerEngine): Show
 						if (creator && creatorDid && contentDid) return false;
 					}
 					if (q) {
-						const hay = [raw.title, raw.name, creator, creatorDid, contentDid, genre, raw.handle]
+						const tags = Array.isArray(raw.tags) ? raw.tags.map(String) : [];
+						const isPrem = Boolean(raw.isPremiere) || tags.includes('premiere');
+						const hay = [
+							raw.title,
+							raw.name,
+							creator,
+							creatorDid,
+							contentDid,
+							genre,
+							raw.handle,
+							...tags,
+							isPrem ? 'premiere' : ''
+						]
 							.filter(Boolean)
 							.join(' ')
 							.toLowerCase();
@@ -197,10 +209,13 @@ export function createShowCompilerAgentService(engine: ShowCompilerEngine): Show
 				const slice = filtered.slice(input.offset, next).map((raw) => {
 					const id = String(raw.id ?? '');
 					const c = entries[id] ?? {};
+					const tags = Array.isArray(raw.tags) ? raw.tags.map(String) : [];
 					return {
 						id,
 						title: raw.title ?? raw.name,
 						kind: raw.kind ?? 'clip',
+						isPremiere: Boolean(raw.isPremiere) || tags.includes('premiere'),
+						tags,
 						creatorName: c.creatorName ?? raw.creatorName ?? raw.artist ?? null,
 						creatorDid: c.creatorDid ?? raw.creatorDid ?? null,
 						contentDid: c.contentDid ?? raw.contentDid ?? null,

@@ -23,13 +23,23 @@
 		onDraftStateChange
 	}: Props = $props();
 
-	type Filter = 'review' | 'no_handle' | 'flagged' | 'held' | 'approved' | 'branded' | 'all' | 'test';
+	type Filter =
+		| 'review'
+		| 'no_handle'
+		| 'flagged'
+		| 'premiere'
+		| 'held'
+		| 'approved'
+		| 'branded'
+		| 'all'
+		| 'test';
 	type FocusZone = 'monitor' | 'queue';
 
 	const FILTERS: Array<{ id: Filter; label: string }> = [
 		{ id: 'review', label: 'Needs review' },
 		{ id: 'no_handle', label: 'No handle' },
 		{ id: 'flagged', label: 'Flagged' },
+		{ id: 'premiere', label: 'Premieres' },
 		{ id: 'held', label: 'Held' },
 		{ id: 'approved', label: 'Approved' },
 		{ id: 'branded', label: 'Branded' },
@@ -222,7 +232,8 @@
 			item.label.template,
 			item.decision,
 			item.note,
-			item.reviewerName
+			item.reviewerName,
+			Boolean(item.isPremiere)
 		]);
 	}
 
@@ -244,6 +255,7 @@
 			if (filter === 'review' && !['pending', 'needs_correction'].includes(item.decision))
 				return false;
 			if (filter === 'held' && item.decision !== 'held') return false;
+			if (filter === 'premiere' && !item.isPremiere) return false;
 			if (filter === 'approved' && item.decision !== 'approved') return false;
 			if (filter === 'flagged' && (!isFlagged(item) || item.decision === 'approved')) return false;
 			if (filter === 'test' && !item.isTest) return false;
@@ -278,6 +290,7 @@
 					item.decision !== 'held'
 			),
 			flagged: count((item) => !item.isTest && isFlagged(item) && item.decision !== 'approved'),
+			premiere: count((item) => !item.isTest && Boolean(item.isPremiere)),
 			held: count((item) => !item.isTest && item.decision === 'held'),
 			approved: count((item) => !item.isTest && item.decision === 'approved'),
 			branded: count((item) => !item.isTest && Boolean(item.brandedPath)),
@@ -791,6 +804,13 @@
 			}
 			return;
 		}
+		if ((event.key === 'p' || event.key === 'P') && !event.metaKey && !event.ctrlKey && !event.altKey) {
+			if (selectedItem && !onInteractiveControl) {
+				event.preventDefault();
+				void togglePremiere(selectedItem);
+			}
+			return;
+		}
 		// Use 'Z' (never native Tab) to toggle Queue/Monitor arrow-key mode so keyboard navigation stays WCAG 2.1.2 compliant
 		if (event.key === 'z' || event.key === 'Z') {
 			event.preventDefault();
@@ -1179,6 +1199,25 @@
 		scheduleAutosave(item.sourceSha256, 700);
 	}
 
+	async function togglePremiere(item: BrandingReviewItem): Promise<void> {
+		const nextPremiere = !item.isPremiere;
+		const updated: BrandingReviewItem = { ...item, isPremiere: nextPremiere, saved: false };
+		items = items.map((row) => (row.sourceSha256 === item.sourceSha256 ? updated : row));
+		const ok = await saveItem(updated, updated.decision, { silent: true });
+		if (ok) {
+			flashSeekPulse(nextPremiere ? '★ Premiere' : 'Premiere off');
+			showToast(
+				nextPremiere
+					? `Tagged "${item.label.title}" as World Premiere for Show Compiler.`
+					: `Removed Premiere tag from "${item.label.title}".`
+			);
+		} else {
+			items = items.map((row) =>
+				row.sourceSha256 === item.sourceSha256 ? { ...row, isPremiere: item.isPremiere } : row
+			);
+		}
+	}
+
 	function savedDecision(item: BrandingReviewItem): BrandingReviewItem['decision'] {
 		const signature = baseline[item.sourceSha256];
 		if (!signature) return item.decision;
@@ -1219,6 +1258,7 @@
 					decision,
 					note: item.note,
 					reviewerName: item.reviewerName,
+					isPremiere: Boolean(item.isPremiere),
 					expectedUpdatedAt: item.updatedAt
 				})
 			});
@@ -1226,7 +1266,13 @@
 			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Label save refused');
 			const nextItems = items.map((row) =>
 				row.sourceSha256 === item.sourceSha256
-					? { ...row, saved: true, decision: data.saved.decision, updatedAt: data.saved.updatedAt }
+					? {
+							...row,
+							saved: true,
+							decision: data.saved.decision,
+							isPremiere: Boolean(data.saved.isPremiere),
+							updatedAt: data.saved.updatedAt
+						}
 					: row
 			);
 			items = nextItems;
@@ -2148,6 +2194,9 @@
 								{:else}
 									<span class="badge neutral">Unbranded</span>
 								{/if}
+								{#if selectedItem.isPremiere}
+									<span class="badge accent">★ Premiere</span>
+								{/if}
 								{#if selectedItem.label.template === 'bumper'}
 									<span class="badge accent">Bumper · Handle only</span>
 								{/if}
@@ -2282,6 +2331,16 @@
 									disabled={savingSha === selectedItem.sourceSha256}
 								>
 									{savingSha === selectedItem.sourceSha256 ? 'Saving…' : 'Save'}
+								</button>
+								<button
+									type="button"
+									class={selectedItem.isPremiere ? 'btn-premiere active' : 'btn-premiere'}
+									aria-pressed={Boolean(selectedItem.isPremiere)}
+									onclick={() => void togglePremiere(selectedItem)}
+									disabled={savingSha === selectedItem.sourceSha256}
+									title="Tag as World Premiere so Show Compiler automatically groups it with Premiere bumpers (P)"
+								>
+									{selectedItem.isPremiere ? '★ Premiere' : '☆ Premiere'}
 								</button>
 								<button
 									type="button"
@@ -2447,6 +2506,7 @@
 							<span><kbd>↑</kbd><kbd>↓</kbd> Next/Prev</span>
 							<span><kbd>←</kbd><kbd>→</kbd> {focusZone === 'queue' ? 'Intro / Outro' : '±10s scrub'}</span>
 							<span><kbd>Space</kbd> Play</span>
+							<span><kbd>P</kbd> Premiere</span>
 							<span><kbd>A</kbd> Approve &amp; Next</span>
 							<span><kbd>H</kbd> Hold</span>
 							<span><kbd>B</kbd> Branded/Orig</span>
@@ -2559,6 +2619,9 @@
 										<span class="mini-pill ok">Branded</span>
 									{:else}
 										<span class="mini-pill neutral">Raw</span>
+									{/if}
+									{#if item.isPremiere}
+										<span class="mini-pill accent">★ Premiere</span>
 									{/if}
 									{#if !item.label.handle.trim()}
 										<span class="mini-pill warn">No handle</span>
@@ -3096,6 +3159,37 @@
 		display: flex;
 		gap: 0.45rem;
 		flex-wrap: wrap;
+	}
+	.btn-premiere {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.3rem;
+		padding: 0.45rem 0.78rem;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-strong);
+		background: var(--color-surface-elevated);
+		color: var(--color-text-secondary);
+		font: inherit;
+		font-size: var(--text-xs);
+		font-weight: 600;
+		cursor: pointer;
+		transition:
+			background 0.14s ease,
+			border-color 0.14s ease,
+			color 0.14s ease;
+	}
+	.btn-premiere:hover:not(:disabled) {
+		border-color: var(--color-accent-interactive-border);
+		color: var(--color-accent-interactive);
+	}
+	.btn-premiere.active {
+		background: var(--color-accent-interactive-soft);
+		border-color: var(--color-accent-interactive-border);
+		color: var(--color-accent-interactive);
+	}
+	.btn-premiere:disabled {
+		opacity: 0.55;
+		cursor: not-allowed;
 	}
 	.details-toggle,
 	.link-btn {

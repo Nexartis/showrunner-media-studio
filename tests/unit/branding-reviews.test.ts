@@ -148,4 +148,43 @@ describe('branding review store', () => {
 		expect(multiFilter).toContain('y=968-ascent');
 		expect(multiFilter).toContain('y=1032-ascent');
 	});
+
+	it('persists isPremiere flag and migrates legacy branding_reviews tables without is_premiere', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'branding-review-prem-'));
+		roots.push(root);
+		const dbPath = join(root, 'legacy.db');
+
+		const { default: Database } = await import('better-sqlite3');
+		const legacy = new Database(dbPath);
+		legacy.exec(`
+			CREATE TABLE branding_reviews (
+				source_sha256 TEXT PRIMARY KEY,
+				source_path TEXT NOT NULL,
+				title TEXT NOT NULL,
+				artist TEXT NOT NULL,
+				handle TEXT NOT NULL DEFAULT '',
+				platform TEXT NOT NULL DEFAULT 'X',
+				template TEXT NOT NULL DEFAULT 'collection-standard',
+				decision TEXT NOT NULL DEFAULT 'pending',
+				note TEXT NOT NULL DEFAULT '',
+				reviewer_name TEXT NOT NULL DEFAULT '',
+				research_status TEXT NOT NULL DEFAULT 'pending',
+				research_json TEXT NOT NULL DEFAULT '{}',
+				updated_at TEXT NOT NULL
+			) STRICT;
+		`);
+		legacy.close();
+
+		const store = openBrandingReviewStore(dbPath);
+		const initial = store.upsert(base());
+		expect(initial.isPremiere).toBe(false);
+
+		const flagged = store.upsert({ ...base(), isPremiere: true });
+		expect(flagged.isPremiere).toBe(true);
+		expect(store.get(base().sourceSha256)?.isPremiere).toBe(true);
+
+		const cleared = store.upsert({ ...base(), isPremiere: false });
+		expect(cleared.isPremiere).toBe(false);
+		store.close();
+	});
 });

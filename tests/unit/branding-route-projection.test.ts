@@ -54,6 +54,7 @@ function reviewList(): BrandingReviewList {
 				research: null,
 				note: '',
 				reviewerName: '',
+				isPremiere: false,
 				updatedAt: null
 			}
 		],
@@ -63,6 +64,7 @@ function reviewList(): BrandingReviewList {
 			pending: 1,
 			needsCorrection: 0,
 			held: 0,
+			premiere: 0,
 			verified: 0,
 			needsReview: 0,
 			unverified: 0,
