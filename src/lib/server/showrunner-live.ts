@@ -437,10 +437,57 @@ export async function fetchLiveShowrunnerCommand(
 				transport
 			);
 		}
+		const allContents: LiveContent[] = [...contentBody.data];
+		const seenDids = new Set(allContents.map((c) => c.did).filter(Boolean));
+		// Paginate automatically when a Showrunner fills the initial 200-row page
+		// (e.g., active channels like musicvideoshow.ai), stopping early on short pages.
+		const PAGE_SIZE = 200;
+		const MAX_EXTRA_PAGES = 2;
+		if (contentBody.data.length >= PAGE_SIZE) {
+			for (let page = 1; page <= MAX_EXTRA_PAGES; page += 1) {
+				const offset = page * PAGE_SIZE;
+				try {
+					const pageRes = await fetchFn(
+						`${base.baseUrl}/api/showrunner/content/list?limit=${PAGE_SIZE}&offset=${offset}`,
+						{
+							headers,
+							redirect: 'error',
+							cache: 'no-store',
+							signal: AbortSignal.timeout(SHOWRUNNER_LIVE_TIMEOUT_MS)
+						}
+					);
+					if (desktopSession) {
+						desktopSession = absorbDesktopSetCookieRotation(
+							pageRes,
+							desktopSession,
+							options.sessionPath
+						);
+					}
+					if (!pageRes.ok) break;
+					const pageBody = (await readBoundedJsonResponse(
+						pageRes,
+						SHOWRUNNER_LIVE_MAX_BODY_BYTES
+					)) as { success?: boolean; data?: LiveContent[] };
+					if (!pageBody.success || !Array.isArray(pageBody.data) || pageBody.data.length === 0) {
+						break;
+					}
+					let added = 0;
+					for (const row of pageBody.data) {
+						if (row.did && seenDids.has(row.did)) continue;
+						if (row.did) seenDids.add(row.did);
+						allContents.push(row);
+						added += 1;
+					}
+					if (pageBody.data.length < PAGE_SIZE || added === 0) break;
+				} catch {
+					break;
+				}
+			}
+		}
 		return {
 			source: 'live',
 			transport,
-			items: mapLiveCommand(contentBody.data, assignmentBody.data ?? []),
+			items: mapLiveCommand(allContents, assignmentBody.data ?? []),
 			checkedAt: new Date().toISOString(),
 			teamPreview: true
 		};

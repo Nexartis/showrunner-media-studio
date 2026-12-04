@@ -92,6 +92,21 @@ describe('macOS bundle ownership and reversible replacement', () => {
 		expect(result.backup).toBeTruthy();
 		expect(readFileSync(join(result.backup!, 'Contents/MacOS/Studio'), 'utf8')).toBe('old');
 	});
+	it('rotates older .backup-* bundles on replacement while keeping the newest backup intact', () => {
+		const { root, bundle, old, staged } = fixture();
+		const older1 = bundle('Installed.app.backup-1700000001000-aaaa', 'older1');
+		const older2 = bundle('Installed.app.backup-1700000002000-bbbb', 'older2');
+		const unrelated = bundle('OtherApp.app.backup-1700000000000-cccc', 'other');
+		const result = replaceAppBundle(staged, old, { inventory: () => [] });
+		expect(result.backup).toBeTruthy();
+		expect(existsSync(result.backup!)).toBe(true);
+		expect(existsSync(older1)).toBe(false);
+		expect(existsSync(older2)).toBe(false);
+		expect(existsSync(unrelated)).toBe(true);
+		expect(result.prunedBackups.sort()).toEqual([older1, older2].sort());
+		const remaining = readdirSync(root).filter((n) => n.startsWith('Installed.app.backup-'));
+		expect(remaining.length).toBe(1);
+	});
 	it('restores the old bundle when the final rename fails', () => {
 		const { old, staged } = fixture();
 		expect(() =>

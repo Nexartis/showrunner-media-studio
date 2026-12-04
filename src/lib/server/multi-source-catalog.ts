@@ -144,16 +144,36 @@ export function matchesOcmeTagFilter(
 	if (needles.length === 0) return true;
 
 	const normalizedTags = row.tags.map((t) => t.toLowerCase());
+	const origin = (row.originApp ?? '').trim().toLowerCase();
+	const prose = `${row.title ?? ''} ${row.description ?? ''}`.toLowerCase();
+
 	for (const needle of needles) {
 		if (
 			normalizedTags.some(
 				(t) =>
 					t === needle ||
 					t === `${needle}s` ||
-					(needle === 'aimv' && (t === 'aimvs' || t === 'ai music video' || t === 'ai music video show'))
+					(needle === 'aimv' &&
+						(t === 'aimvs' || t === 'ai music video' || t === 'ai music video show')) ||
+					(needle === 'ocme' && (t === 'ocmeco' || t === 'ocme registry'))
 			)
 		) {
 			return true;
+		}
+		if (needle === 'aimv' && (origin === 'musicvideoshow-ai' || origin === 'aimv' || origin === 'aimvs')) {
+			return true;
+		}
+		if (prose.trim()) {
+			const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+			const wordRe =
+				needle === 'aimv'
+					? /\b(?:aimvs?|ai\s+music\s+video(?:\s+show)?|musicvideoshow)\b/iu
+					: needle === 'ocme'
+						? /\b(?:ocme|ocmeco)\b/iu
+						: new RegExp(`\\b${escaped}s?\\b`, 'iu');
+			if (wordRe.test(prose)) {
+				return true;
+			}
 		}
 	}
 	return false;

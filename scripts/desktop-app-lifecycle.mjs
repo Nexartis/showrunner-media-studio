@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readdirSync, renameSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { resolve, join, sep } from 'node:path';
+import { basename, dirname, resolve, join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 /** @typedef {{pid:number, ppid:number, executable:string}} AppProcess */
@@ -71,11 +71,54 @@ function requireBundle(path) {
 		throw new Error('desktop_bundle_invalid: Expected a real .app directory');
 }
 
+/** Keep only the newest `keep` real `.backup-*` directories for a destination app bundle.
+ * Prevents multi-gigabyte disk exhaustion across repeated local installs while preserving rollback.
+ * @param {string} destination
+ * @param {{keep?:number, preserve?:string|null}} [options]
+ * @returns {string[]} paths removed */
+export function pruneOldAppBackups(destination, options = {}) {
+	const target = resolve(destination);
+	const keep = Math.max(0, Number.isFinite(options.keep) ? Number(options.keep) : 1);
+	const preserve = options.preserve ? resolve(options.preserve) : null;
+	const parent = dirname(target);
+	const prefix = `${basename(target)}.backup-`;
+	if (!existsSync(parent)) return [];
+	/** @type {Array<{path:string, stamp:number, name:string}>} */
+	const backups = [];
+	for (const entry of readdirSync(parent)) {
+		if (!entry.startsWith(prefix)) continue;
+		const full = join(parent, entry);
+		try {
+			const st = lstatSync(full);
+			if (st.isSymbolicLink() || !st.isDirectory()) continue;
+			const match = /\.backup-(\d+)-/.exec(entry);
+			const stamp = match ? Number(match[1]) : st.mtimeMs;
+			backups.push({ path: full, stamp, name: entry });
+		} catch {
+			// Skip vanished or unreadable backup entries.
+		}
+	}
+	backups.sort((a, b) => b.stamp - a.stamp || b.name.localeCompare(a.name));
+	const kept = new Set(backups.slice(0, keep).map((b) => b.path));
+	if (preserve) kept.add(preserve);
+	const removed = [];
+	for (const candidate of backups) {
+		if (kept.has(candidate.path)) continue;
+		try {
+			rmSync(candidate.path, { recursive: true, force: true });
+			removed.push(candidate.path);
+		} catch {
+			// Best-effort cleanup; never fail a completed installation on backup pruning.
+		}
+	}
+	return removed;
+}
+
 /** A staged same-volume rename keeps the previous app recoverable.
  * @param {string} staged @param {string} destination
- * @param {{inventory?:()=>AppProcess[], rename?:typeof renameSync}} [options] */
+ * @param {{inventory?:()=>AppProcess[], rename?:typeof renameSync, keepBackups?:number}} [options] */
 export function replaceAppBundle(staged, destination, options = {}) {
-	const { inventory = listProcesses, rename = renameSync } = options;
+	const { inventory = listProcesses, rename = renameSync, keepBackups = 1 } = options;
 	const source = resolve(staged),
 		target = resolve(destination);
 	if (source === target || source.startsWith(target + sep) || target.startsWith(source + sep))
@@ -96,7 +139,11 @@ export function replaceAppBundle(staged, destination, options = {}) {
 		if (backup && !existsSync(target)) rename(backup, target);
 		throw error;
 	}
-	return { destination: target, backup };
+	const prunedBackups =
+		existsSync(target) && keepBackups >= 0
+			? pruneOldAppBackups(target, { keep: keepBackups, preserve: backup })
+			: [];
+	return { destination: target, backup, prunedBackups };
 }
 
 /** @param {string} app */

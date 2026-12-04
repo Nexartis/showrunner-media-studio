@@ -7,7 +7,9 @@ import {
 	readFileSync,
 	readdirSync,
 	renameSync,
+	rmSync,
 	statSync,
+	statfsSync,
 	writeFileSync
 } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
@@ -27,6 +29,7 @@ import {
 	type BrandingReviewStore
 } from './branding-reviews';
 import {
+	findBrandedPath,
 	scanIncomingVideos,
 	sha256FileSync,
 	type BrandingInventoryItem
@@ -38,7 +41,7 @@ import {
 } from './research-validation';
 import { readOrAnalyzeClip } from './analysis/pipeline';
 import { createSafetyClassifierFromEnv } from './analysis/safety';
-import { upsertCreatorAttribution } from './creator-attributions';
+import { lookupCreatorAttribution, upsertCreatorAttribution } from './creator-attributions';
 
 export interface BrandingReviewItem extends BrandingInventoryItem {
 	saved: boolean;
@@ -332,10 +335,15 @@ function incomingRoot(roots: MediaRoots): string {
 
 function itemFrom(
 	inventory: BrandingInventoryItem,
-	saved: BrandingReviewRecord | null
+	saved: BrandingReviewRecord | null,
+	root?: string
 ): BrandingReviewItem {
+	const brandedPath =
+		inventory.brandedPath ??
+		(root && saved?.sourcePath ? findBrandedPath(root, basename(saved.sourcePath)) : null);
 	return {
 		...inventory,
+		brandedPath,
 		label: saved
 			? {
 					title: saved.title,
@@ -360,7 +368,7 @@ export function listBrandingReviews(runtime: Record<string, unknown> = {}): Bran
 	const root = incomingRoot(mediaRoots);
 	const inventory = scanIncomingVideos(root, { artifactRoot: mediaRoots.artifactRoot });
 	const store = brandingStore();
-	const items = inventory.items.map((item) => itemFrom(item, store.get(item.sourceSha256)));
+	const items = inventory.items.map((item) => itemFrom(item, store.get(item.sourceSha256), root));
 	const summary = {
 		total: items.length,
 		approved: items.filter((item) => item.decision === 'approved').length,
@@ -511,6 +519,43 @@ export async function validateBrandingReviews(
 					? `Showrunner intake: "${item.label.title}" by ${item.label.artist} (${item.genre ?? 'music_video'}) · ${item.contentDid}`
 					: `Local intake file: ${item.fileName} — verify credits directly in video preview.`
 			};
+		} else if (valid.status === 'unverified') {
+			// When a creator's handle is already verified in the Creator Attribution
+			// Registry, allow curator review & branding without fabricating a SIGNAL
+			// `verified` dossier claim.
+			const reg = lookupCreatorAttribution({
+				artist: label.artist,
+				creatorDid: item.creatorDid || undefined
+			});
+			const handleMatchesRegistry =
+				Boolean(reg?.primaryHandle) &&
+				Boolean(label.handle.trim()) &&
+				reg!.primaryHandle.trim().toLowerCase() === label.handle.trim().toLowerCase();
+			if (handleMatchesRegistry) {
+				valid = {
+					...valid,
+					status: 'needs_review',
+					researchStatus: 'registry_attribution_curator_review',
+					sources: [
+						...valid.sources,
+						...(item.contentDid
+							? [
+									{
+										label: `${item.showrunnerName || 'Showrunner'} intake (${item.contentDid})`,
+										url: item.showrunnerBaseUrl || 'https://musicvideoshow.ai'
+									}
+								]
+							: [])
+					],
+					conflictNotes: [
+						...valid.conflictNotes,
+						`Matched Creator Attribution Registry (${reg!.primaryHandle}, source: ${reg!.verificationSource}). Compile a SIGNAL dossier for full editorial verification.`
+					],
+					excerpt:
+						valid.excerpt ||
+						`Creator Attribution Registry match for ${reg!.displayName} (${reg!.primaryHandle}).`
+				};
+			}
 		}
 		if (!saved) {
 			// No curator row yet: record the proposal with the research about it.
@@ -705,6 +750,123 @@ function persistJobOutcome(
 	writeJobRecord(jobPath, { ...current, ...patch });
 }
 
+const BRANDED_SUFFIX_RE = /__(?:bumper|collection-standard|music-video)\.mp4$/iu;
+const DEFAULT_MIN_FREE_DISK_BYTES = Math.round(1.5 * 1024 * 1024 * 1024);
+
+function resolveMinFreeDiskBytes(): number {
+	const raw = process.env.MEDIA_STUDIO_MIN_FREE_DISK_BYTES?.trim();
+	if (raw !== undefined && raw !== '') {
+		const parsed = Number(raw);
+		if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+	}
+	return DEFAULT_MIN_FREE_DISK_BYTES;
+}
+
+export function getAvailableDiskBytes(targetPath: string): number | null {
+	try {
+		const stats = statfsSync(targetPath);
+		const bytes = Number(stats.bavail) * Number(stats.bsize);
+		return Number.isFinite(bytes) && bytes >= 0 ? bytes : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Safely garbage-collect strictly superseded `_branded_curated_*` renders inside
+ * `root`. Never touches raw original incoming videos, never deletes the newest
+ * non-empty branded copy for any source stem, and never touches directories owned
+ * by active running re-brand jobs.
+ */
+export function pruneSupersededBrandedOutputs(
+	root: string,
+	activeOutDirs: Iterable<string> = []
+): { removedFiles: number; removedDirs: number; reclaimedBytes: number } {
+	let removedFiles = 0;
+	let removedDirs = 0;
+	let reclaimedBytes = 0;
+	if (!existsSync(root)) return { removedFiles, removedDirs, reclaimedBytes };
+
+	const activeSet = new Set([...activeOutDirs].map((p) => resolve(p)));
+	let dirNames: string[];
+	try {
+		dirNames = readdirSync(root, { withFileTypes: true })
+			.filter((entry) => entry.isDirectory() && entry.name.startsWith('_branded_curated_'))
+			.map((entry) => entry.name)
+			// Newest directory first — mirrors `findBrandedPath` precedence in branding-inventory.ts
+			.sort((a, b) => b.localeCompare(a));
+	} catch {
+		return { removedFiles, removedDirs, reclaimedBytes };
+	}
+
+	const keptStems = new Set<string>();
+	for (const dirName of dirNames) {
+		const dirPath = resolve(root, dirName);
+		const isActive = activeSet.has(dirPath);
+		let files: string[];
+		try {
+			files = readdirSync(dirPath);
+		} catch {
+			continue;
+		}
+		for (const file of files) {
+			if (!BRANDED_SUFFIX_RE.test(file)) continue;
+			const filePath = join(dirPath, file);
+			let size: number;
+			try {
+				const st = statSync(filePath);
+				if (!st.isFile()) continue;
+				size = st.size;
+			} catch {
+				continue;
+			}
+			const stem = file.replace(BRANDED_SUFFIX_RE, '');
+			if (size === 0) {
+				if (!isActive) {
+					try {
+						rmSync(filePath, { force: true });
+						removedFiles += 1;
+					} catch {
+						// Ignore transient removal errors
+					}
+				}
+				continue;
+			}
+			if (!keptStems.has(stem)) {
+				keptStems.add(stem);
+				continue;
+			}
+			// Strictly superseded by a newer non-empty branded file for the exact same stem.
+			if (!isActive) {
+				try {
+					rmSync(filePath, { force: true });
+					removedFiles += 1;
+					reclaimedBytes += size;
+				} catch {
+					// Ignore transient removal errors
+				}
+			}
+		}
+		if (!isActive) {
+			try {
+				if (readdirSync(dirPath).length === 0) {
+					rmSync(dirPath, { recursive: true, force: true });
+					removedDirs += 1;
+				}
+			} catch {
+				// Best-effort empty directory cleanup
+			}
+		}
+	}
+	return { removedFiles, removedDirs, reclaimedBytes };
+}
+
+function runningRebrandOutDirs(): string[] {
+	return listRebrandJobs()
+		.filter((job) => job.status === 'running' && job.outDir)
+		.map((job) => job.outDir);
+}
+
 export function startRebrandJob(
 	runtime: Record<string, unknown> = {},
 	sourceShas?: string[],
@@ -765,6 +927,28 @@ export function startRebrandJob(
 	const requestKey = rebrandRequestKey(approved);
 	const replay = findReplayableRebrandJob(requestKey);
 	if (replay) return replay;
+
+	// Pre-flight disk guard: reclaim superseded `_branded_curated_*` outputs first
+	// if free disk space is low, and fail loudly before spawning FFmpeg if the disk
+	// still cannot safely accommodate new renders.
+	const minFreeBytes = resolveMinFreeDiskBytes();
+	if (minFreeBytes > 0) {
+		let available = getAvailableDiskBytes(root);
+		if (available !== null && available < minFreeBytes) {
+			pruneSupersededBrandedOutputs(root, runningRebrandOutDirs());
+			available = getAvailableDiskBytes(root);
+		}
+		if (available !== null && available < minFreeBytes) {
+			const availGib = (available / 1024 ** 3).toFixed(2);
+			const reqGib = (minFreeBytes / 1024 ** 3).toFixed(2);
+			throw new BrandingReviewError(
+				'insufficient_disk_space',
+				`Insufficient free disk space to start branding render (${availGib} GiB free; at least ${reqGib} GiB required). Free disk space and retry.`,
+				507
+			);
+		}
+	}
+
 	const id = safeJobId();
 	const dir = join(jobsRoot(), id);
 	mkdirSync(dir, { recursive: true });
@@ -870,6 +1054,19 @@ export function startRebrandJob(
 				{ status: 'completed', completedAt: new Date().toISOString() },
 				true
 			);
+			try {
+				const gc = pruneSupersededBrandedOutputs(root, runningRebrandOutDirs());
+				if (gc.removedFiles > 0) {
+					logger.info('branding_superseded_outputs_pruned', {
+						jobId: id,
+						removedFiles: gc.removedFiles,
+						removedDirs: gc.removedDirs,
+						reclaimedBytes: gc.reclaimedBytes
+					});
+				}
+			} catch {
+				// Superseded cleanup is best-effort and never invalidates a completed render.
+			}
 			return;
 		}
 		persistJobOutcome(

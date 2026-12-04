@@ -480,7 +480,7 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 /** Clips shorter than 45 seconds default to the handle-only bumper label treatment. */
 export const BUMPER_MAX_DURATION_SECONDS = 45;
 
-function findBrandedPath(root: string, fileName: string): string | null {
+export function findBrandedPath(root: string, fileName: string): string | null {
 	const stem = fileName.replace(/(\.mp4|\.mov|\.m4v)$/i, '');
 	let entries: Array<{ name: string; isDirectory: () => boolean }>;
 	try {

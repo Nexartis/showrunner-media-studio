@@ -75,6 +75,43 @@ describe('multi-source Showrunner + ocmeco.org catalog & auth hardening', () => 
 		expect(
 			matchesOcmeTagFilter({ tags: ['Rock'], originApp: 'ocmeco-org' }, ['ocme', 'aimv'], true)
 		).toBe(true);
+		// Plain prose AIMVS / OCME mentions and musicvideoshow-ai originApp match without requiring #hashtags
+		expect(
+			matchesOcmeTagFilter(
+				{
+					tags: ['Christmas'],
+					originApp: 'ocmeco-org',
+					title: 'Hallelujah, Its Christmas',
+					description: 'Cody M Brooks | AIMVS 4K Music Video'
+				},
+				['ocme', 'aimv'],
+				false
+			)
+		).toBe(true);
+		expect(
+			matchesOcmeTagFilter(
+				{
+					tags: ['Synthwave'],
+					originApp: 'musicvideoshow-ai',
+					title: 'Neon Highway',
+					description: ''
+				},
+				['ocme', 'aimv'],
+				false
+			)
+		).toBe(true);
+		expect(
+			matchesOcmeTagFilter(
+				{
+					tags: ['Electronic'],
+					originApp: 'ocmeco-org',
+					title: 'Showcase',
+					description: 'Submitted via OCME showcase'
+				},
+				['ocme'],
+				false
+			)
+		).toBe(true);
 	});
 
 	it('seeds primary Showrunner + ocmeco.org (ocme, aimv) and persists additional Showrunners', () => {

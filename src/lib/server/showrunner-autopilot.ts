@@ -166,7 +166,9 @@ export function polishTitle(rawTitle: string, artist: string): string {
 		.trim();
 	t = t
 		.replace(/\s*\|\s*[^|]*official\s+music\s+video[^|]*(\|.*)?$/iu, '')
-		.replace(/\s*\[official\s+music\s+video\]\s*$/iu, '')
+		.replace(/\s*[-—–]?\s*\(\s*official\s+(?:music\s+)?video\s*\)\s*$/iu, '')
+		.replace(/\s*\[official\s+(?:music\s+)?video\]\s*$/iu, '')
+		.replace(/\s*[-—–]\s*full\s+video\s*$/iu, '')
 		.replace(/\s*\(\d+\)\s*Full\s*Quality\s*$/iu, '')
 		.replace(/\s*Full\s*Quality\s*\(\d+\)\s*$/iu, '')
 		.replace(/\s*Full\s*Quality\s*$/iu, '')
@@ -415,6 +417,13 @@ export class ShowrunnerAutopilot {
 
 				const unseen = pending.filter((item) => !knownDids.has(item.contentDid));
 				const liveSourcesCount = live.sourcesSummary.filter((s) => s.ok).length || 1;
+				const failedSources = live.sourcesSummary.filter((s) => !s.ok);
+				if (failedSources.length > 0) {
+					const names = failedSources
+						.map((s) => `${s.sourceName} (${s.code ?? 'error'})`)
+						.join(', ');
+					this.record('error', `Partial source outage during poll: ${names}`);
+				}
 				if (this.config.autoDownload) {
 					const resumed = manager.retryAuthFailed();
 					if (resumed > 0) {

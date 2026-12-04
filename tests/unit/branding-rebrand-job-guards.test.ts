@@ -15,6 +15,7 @@ vi.mock('node:child_process', () => ({ spawn: spawnState.spawn }));
 import {
 	brandingStore,
 	closeBrandingStore,
+	pruneSupersededBrandedOutputs,
 	readRebrandJob,
 	startRebrandJob
 } from '../../src/lib/server/branding-service';
@@ -53,6 +54,7 @@ afterEach(() => {
 	delete process.env.MEDIA_STUDIO_BRANDING_JOBS_ROOT;
 	delete process.env.MEDIA_STUDIO_INCOMING_ROOT;
 	delete process.env.MEDIA_STUDIO_BRANDING_HASH_CACHE;
+	delete process.env.MEDIA_STUDIO_MIN_FREE_DISK_BYTES;
 	for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -200,5 +202,59 @@ describe('startRebrandJob persists the child exit outcome', () => {
 		const persisted = readJobJson(started.id);
 		expect(persisted.status).toBe('failed');
 		expect(persisted.error).toContain('branding_job_exited');
+	});
+});
+
+describe('branding disk hygiene and pre-flight free-space guard', () => {
+	it('prunes strictly superseded _branded_curated_* files while preserving newest renders, raw originals, and active jobs', () => {
+		const rawOriginal = join(root, 'alpha.mp4');
+		writeFileSync(rawOriginal, 'raw-original');
+
+		const oldDir = join(root, '_branded_curated_20261201000000-old1');
+		const midDir = join(root, '_branded_curated_20261202000000-mid2');
+		const newDir = join(root, '_branded_curated_20261203000000-new3');
+		const activeDir = join(root, '_branded_curated_20261200000000-active');
+		mkdirSync(oldDir, { recursive: true });
+		mkdirSync(midDir, { recursive: true });
+		mkdirSync(newDir, { recursive: true });
+		mkdirSync(activeDir, { recursive: true });
+
+		// alpha rendered in old, mid, and new -> only new should survive
+		writeFileSync(join(oldDir, 'alpha__collection-standard.mp4'), 'old-alpha');
+		writeFileSync(join(midDir, 'alpha__collection-standard.mp4'), 'mid-alpha');
+		writeFileSync(join(newDir, 'alpha__bumper.mp4'), 'new-alpha-bumper');
+		// beta rendered only in mid -> must survive!
+		writeFileSync(join(midDir, 'beta__collection-standard.mp4'), 'only-beta');
+		// zero-byte artifact in oldDir -> removed
+		writeFileSync(join(oldDir, 'gamma__collection-standard.mp4'), '');
+		// activeDir owned by a running batch -> untouched even if older name
+		writeFileSync(join(activeDir, 'alpha__collection-standard.mp4'), 'active-alpha');
+
+		const result = pruneSupersededBrandedOutputs(root, [activeDir]);
+		expect(result.removedFiles).toBe(3); // old alpha, mid alpha, zero-byte gamma
+		expect(result.removedDirs).toBe(1); // oldDir became empty
+		expect(readdirSync(root)).toContain('alpha.mp4');
+		expect(readFileSync(rawOriginal, 'utf8')).toBe('raw-original');
+		expect(readdirSync(newDir)).toEqual(['alpha__bumper.mp4']);
+		expect(readdirSync(midDir)).toEqual(['beta__collection-standard.mp4']);
+		expect(readdirSync(activeDir)).toEqual(['alpha__collection-standard.mp4']);
+		expect(readdirSync(root)).not.toContain('_branded_curated_20261201000000-old1');
+	});
+
+	it('refuses to start a rebrand job with 507 insufficient_disk_space when free space is below floor', () => {
+		approve({ sourcePath });
+		// Set an impossibly high minimum (1 exabyte) to trigger pre-flight guard deterministically
+		process.env.MEDIA_STUDIO_MIN_FREE_DISK_BYTES = String(1e18);
+
+		let thrown: unknown;
+		try {
+			startRebrandJob(runtime());
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toBeInstanceOf(BrandingReviewError);
+		expect((thrown as BrandingReviewError).code).toBe('insufficient_disk_space');
+		expect((thrown as BrandingReviewError).status).toBe(507);
+		expect(spawnState.spawn).not.toHaveBeenCalled();
 	});
 });
