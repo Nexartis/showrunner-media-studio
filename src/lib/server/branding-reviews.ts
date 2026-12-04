@@ -42,6 +42,25 @@ export interface BrandingReviewInput {
 	research?: unknown;
 }
 
+const SINGLE_BRANDING_HANDLE = '@[A-Za-z0-9_.-]{1,40}';
+const BRANDING_PLATFORM_PREFIX = '(?:X|IG|YT|TikTok|Suno|Udio|YouTube|Instagram|Spotify|FB):\\s*';
+const BRANDING_HANDLE_SEPARATOR = '(?:\\s*(?:,|·|•|\\||\\/|&|\\+|;|\\r?\\n)\\s*|\\s+)';
+
+export const BRANDING_HANDLE_RE = new RegExp(
+	`^${BRANDING_PLATFORM_PREFIX}${SINGLE_BRANDING_HANDLE}(?:${BRANDING_HANDLE_SEPARATOR}(?:${BRANDING_PLATFORM_PREFIX})?${SINGLE_BRANDING_HANDLE})*$`,
+	'u'
+);
+
+export const BRANDING_HANDLE_ERROR_MESSAGE =
+	'Use X: @handle (or multiple attributions like X: @handle1 · YT: @handle2) or leave blank for review';
+
+export function isValidBrandingHandle(value: string | undefined | null): boolean {
+	const trimmed = String(value ?? '').trim();
+	if (!trimmed) return true;
+	if (trimmed.length > 240) return false;
+	return BRANDING_HANDLE_RE.test(trimmed);
+}
+
 export class BrandingReviewError extends Error {
 	constructor(
 		readonly code: string,
@@ -90,11 +109,8 @@ function assertRecord(input: BrandingReviewInput): void {
 	if (input.researchStatus && !BRANDING_RESEARCH_STATUSES.includes(input.researchStatus)) {
 		throw new BrandingReviewError('branding_research_status_invalid', 'Unknown research status');
 	}
-	if (input.handle && !/^(X|IG|YT|TikTok|Suno|Udio): @[A-Za-z0-9_.-]{1,36}$/.test(input.handle)) {
-		throw new BrandingReviewError(
-			'branding_handle_invalid',
-			'Use X: @handle (or YT / IG / TikTok / Suno / Udio: @handle) or leave the handle blank for review'
-		);
+	if (input.handle && !isValidBrandingHandle(input.handle)) {
+		throw new BrandingReviewError('branding_handle_invalid', BRANDING_HANDLE_ERROR_MESSAGE);
 	}
 	if (
 		input.decision === 'approved' &&

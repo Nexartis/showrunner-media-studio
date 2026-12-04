@@ -2164,7 +2164,7 @@
 							</label>
 							<label class="field">
 								<span class="field-head">
-									<span>Social Handle</span>
+									<span>Social Attribution</span>
 									<button
 										type="button"
 										class="link-btn"
@@ -2177,7 +2177,7 @@
 								<input
 									aria-label={`${selectedItem.fileName} handle`}
 									value={selectedItem.label.handle}
-									placeholder="X: @handle, YT: @handle, IG:, TikTok:, or Suno:"
+									placeholder="X: @handle or multiple (e.g. X: @handle1 · YT: @handle2)"
 									oninput={(event) =>
 										updateField(selectedItem.sourceSha256, 'handle', event.currentTarget.value)}
 								/>

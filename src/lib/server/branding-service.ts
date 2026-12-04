@@ -20,7 +20,9 @@ import { checkContainment, resolveMediaRoots, type MediaRoots } from './media-bo
 import { logger } from './logger';
 import {
 	BRANDING_DECISIONS,
+	BRANDING_HANDLE_ERROR_MESSAGE,
 	BrandingReviewError,
+	isValidBrandingHandle,
 	nextUpdatedAt,
 	openBrandingReviewStore,
 	type BrandingDecision,
@@ -189,11 +191,8 @@ function assertCasInput(input: {
 	if (input.decision && !BRANDING_DECISIONS.includes(input.decision)) {
 		throw new BrandingReviewError('branding_decision_invalid', 'Unknown branding decision');
 	}
-	if (input.handle && !/^(X|IG|YT|TikTok|Suno|Udio): @[A-Za-z0-9_.-]{1,36}$/.test(input.handle)) {
-		throw new BrandingReviewError(
-			'branding_handle_invalid',
-			'Use X: @handle (or YT / IG / TikTok / Suno / Udio: @handle) or leave the handle blank for review'
-		);
+	if (input.handle && !isValidBrandingHandle(input.handle)) {
+		throw new BrandingReviewError('branding_handle_invalid', BRANDING_HANDLE_ERROR_MESSAGE);
 	}
 }
 
@@ -428,16 +427,23 @@ export function saveBrandingReview(
 	brandingStore();
 	const saved = compareAndSetBrandingReview(input);
 	if (saved.handle.trim()) {
-		try {
-			upsertCreatorAttribution({
-				displayName: saved.artist,
-				handle: saved.handle,
-				platform: saved.platform,
-				verificationSource: saved.reviewerName === 'Auto-Pilot' ? 'signal' : 'curator',
-				overwriteCurator: saved.reviewerName !== 'Auto-Pilot'
-			});
-		} catch {
-			// Registry sync is best-effort and never blocks a saved label review.
+		// Sync single-handle edits to the per-creator registry; leave multi-handle
+		// collaboration attributions scoped to this video without polluting solo defaults.
+		const singleHandle = saved.handle.trim().match(
+			/^(X|IG|YT|TikTok|Suno|Udio):\s*@[A-Za-z0-9_.-]{1,40}$/u
+		);
+		if (singleHandle) {
+			try {
+				upsertCreatorAttribution({
+					displayName: saved.artist,
+					handle: saved.handle.trim(),
+					platform: singleHandle[1],
+					verificationSource: saved.reviewerName === 'Auto-Pilot' ? 'signal' : 'curator',
+					overwriteCurator: saved.reviewerName !== 'Auto-Pilot'
+				});
+			} catch {
+				// Registry sync is best-effort and never blocks a saved label review.
+			}
 		}
 	}
 	return saved;
@@ -967,16 +973,19 @@ export function startRebrandJob(
 					422
 				);
 			}
-			const handleMatch = row.handle.match(/^(X|IG|YT|TikTok|Suno|Udio):\s*(.+)$/u);
-			const resolvedPlatform = handleMatch ? handleMatch[1] : row.platform || 'X';
-			const resolvedHandle = handleMatch
-				? handleMatch[2].trim()
-				: row.handle.replace(/^(X|IG|YT|TikTok|Suno|Udio):\s*/u, '').trim();
+			// Preserve the operator's exact saved attribution text verbatim (supporting
+			// single or multiple handles across platforms or lines) instead of stripping
+			// and re-synthesizing prefixes.
+			const verbatimHandle = row.handle.trim();
+			const firstPlatform = verbatimHandle.match(
+				/^(X|IG|YT|TikTok|Suno|Udio|YouTube|Instagram|Spotify|FB):/u
+			);
+			const resolvedPlatform = firstPlatform ? firstPlatform[1] : row.platform || 'X';
 			return {
 				source: canonicalSource,
 				title: row.title,
 				creator: row.artist,
-				handles: resolvedHandle,
+				handles: verbatimHandle,
 				platform: resolvedPlatform,
 				preset:
 					row.template === 'bumper'

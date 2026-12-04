@@ -84,4 +84,68 @@ describe('branding review store', () => {
 		expect(() => store.upsert({ ...base(), sourceSha256: 'short' })).toThrow('64 hex');
 		store.close();
 	});
+
+	it('persists multiple attributions verbatim and renders exact operator input in drawtext args', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'branding-review-'));
+		roots.push(root);
+		const store = openBrandingReviewStore(join(root, 'branding.db'));
+		const multiCases = [
+			'X: @WyldeChyldeRecs · X: @CodyMBrooks',
+			'X: @WyldeChyldeRecs, YT: @AVCCII',
+			'X: @WyldeChyldeRecs / @CodyMBrooks',
+			'X: @WyldeChyldeRecs\nX: @CodyMBrooks'
+		];
+		for (const handle of multiCases) {
+			const saved = store.upsert({ ...base(), handle });
+			expect(saved.handle).toBe(handle);
+		}
+		store.close();
+
+		const scriptSpec = ['..', '..', 'scripts', 'brand-showrunner-video.mjs'].join('/');
+		const { buildCollectionStandardArgs } = (await import(scriptSpec)) as {
+			buildCollectionStandardArgs: (opts: Record<string, unknown>) => { args: string[] };
+		};
+
+		const singleLineBuilt = buildCollectionStandardArgs({
+			source: '/tmp/in.mp4',
+			outputFile: '/tmp/out.mp4',
+			durationSeconds: 180,
+			logoPath: '',
+			fontPath: '/tmp/poppins.ttf',
+			encoder: 'software-h264',
+			attribution: {
+				title: "Hallelujah, It's Christmas",
+				creator: 'Cody M. Brooks',
+				handles: 'X: @WyldeChyldeRecs · X: @CodyMBrooks',
+				platform: 'X'
+			}
+		});
+		const singleFilter = singleLineBuilt.args[singleLineBuilt.args.indexOf('-filter_complex') + 1];
+		expect(singleFilter).toContain("text='X\\: @WyldeChyldeRecs · X\\: @CodyMBrooks'");
+		expect(singleFilter).toContain('y=904-ascent');
+		expect(singleFilter).toContain('y=968-ascent');
+		expect(singleFilter).toContain('y=1032-ascent');
+
+		const multiLineBuilt = buildCollectionStandardArgs({
+			source: '/tmp/in.mp4',
+			outputFile: '/tmp/out.mp4',
+			durationSeconds: 180,
+			logoPath: '',
+			fontPath: '/tmp/poppins.ttf',
+			encoder: 'software-h264',
+			attribution: {
+				title: "Hallelujah, It's Christmas",
+				creator: 'Cody M. Brooks',
+				handles: 'X: @WyldeChyldeRecs\nYT: @AVCCII',
+				platform: 'X'
+			}
+		});
+		const multiFilter = multiLineBuilt.args[multiLineBuilt.args.indexOf('-filter_complex') + 1];
+		expect(multiFilter).toContain("text='X\\: @WyldeChyldeRecs'");
+		expect(multiFilter).toContain("text='YT\\: @AVCCII'");
+		expect(multiFilter).toContain('y=840-ascent');
+		expect(multiFilter).toContain('y=904-ascent');
+		expect(multiFilter).toContain('y=968-ascent');
+		expect(multiFilter).toContain('y=1032-ascent');
+	});
 });

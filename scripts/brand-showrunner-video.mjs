@@ -103,7 +103,7 @@ export function brandedOutputPath(options) {
 	return resolve(outDir, `${stem}${variant}__${presetId}.mp4`);
 }
 
-function sanitizeBroadcastText(text, maxChars = 76) {
+function sanitizeBroadcastText(text, maxChars = 120) {
 	const cleaned = String(text)
 		.replace(/\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|[\uFE0E\uFE0F]|\u200D|\u20E3/gu, '')
 		.replace(/\s+/gu, ' ')
@@ -152,7 +152,7 @@ function sha256File(filePath) {
 	return hash.digest('hex');
 }
 
-function buildCollectionStandardArgs(options) {
+export function buildCollectionStandardArgs(options) {
 	const {
 		source,
 		outputFile,
@@ -189,27 +189,29 @@ function buildCollectionStandardArgs(options) {
 	if (!handleOnly && title) lines.push(title);
 	if (!handleOnly && creator) lines.push(creator);
 	if (rawHandles) {
-		const socialLine = /^(X|IG|YT|TikTok|Suno|Udio):/u.test(rawHandles)
-			? rawHandles
-			: rawPlatform
-				? `${rawPlatform}: ${rawHandles}`
-				: rawHandles;
-		lines.push(socialLine);
+		const handleLines = rawHandles
+			.split(/\r?\n/u)
+			.map((part) => part.trim())
+			.filter(Boolean);
+		for (const part of handleLines) {
+			const socialLine = /^(?:X|IG|YT|TikTok|Suno|Udio|YouTube|Instagram|Spotify|FB):/u.test(part)
+				? part
+				: rawPlatform
+					? `${rawPlatform}: ${part}`
+					: part;
+			lines.push(socialLine);
+		}
 	}
 
 	const sanitizedLines = lines
 		.map((raw) => ({ raw: sanitizeBroadcastText(raw), esc: escapeCollectionDrawtext(raw) }))
 		.filter((entry) => entry.raw.length > 0);
 
-	// Baseline coordinates (px from top of 1080p frame) with exact 64px leading.
-	// Using `y=${baseline}-ascent` locks every line's baseline regardless of ascenders,
-	// descenders, parentheses, diacritics, or per-line font shrinking.
-	const baselines =
-		sanitizedLines.length === 3
-			? [904, 968, 1032]
-			: sanitizedLines.length === 2
-				? [968, 1032]
-				: [1032];
+	// Baseline coordinates (px from top of 1080p frame) bottom-anchored at 1032 with
+	// exact 64px leading so 1, 2, 3, or 4+ stacked attribution lines never overlap.
+	const baselines = sanitizedLines.map(
+		(_entry, index) => 1032 - (sanitizedLines.length - 1 - index) * 64
+	);
 
 	const introHold = Math.min(4.6, Math.max(0.5, durationSeconds - 0.4));
 	const introEnd = Math.min(5.0, durationSeconds);

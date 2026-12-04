@@ -17,7 +17,7 @@ const reviewSchema = z.object({
 	sourcePath: z.string().min(1).max(4096),
 	title: z.string().trim().min(1).max(200),
 	artist: z.string().trim().min(1).max(200),
-	handle: z.string().max(160).optional(),
+	handle: z.string().max(240).optional(),
 	platform: z.string().max(80).optional(),
 	template: z.string().max(120).optional(),
 	decision: z.enum(BRANDING_DECISIONS).optional(),
