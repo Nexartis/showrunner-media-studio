@@ -259,6 +259,12 @@ async function fetchPublicPageText(
 		// but never scrape platform-own footer links from Showrunner/OCMECO homepages.
 		const embeddedProfileLinks: string[] = [];
 		if (!isShowrunnerPlatformUrl(url)) {
+			// Capture X/Twitter links even when JSON-escaped (`x.com\/handle`) or YouTube-redirect-encoded (`x.com%2Fhandle`)
+			for (const m of raw.matchAll(
+				/(?:https?(?::\/\/|%3A%2F%2F|:\\\/\\\/))?(?:www\.|mobile\.)?(?:x\.com|twitter\.com)(?:\/|%2F|\\\/)([A-Za-z0-9_]{2,30})(?:\/|%2F|\\\/|\?|"|'|&|\s|$)/giu
+			)) {
+				embeddedProfileLinks.push(`https://x.com/${m[1]}`);
+			}
 			for (const m of raw.matchAll(
 				/"ownerProfileUrl"\s*:\s*"(?:https?:\/\/(?:www\.)?youtube\.com)?\/@([A-Za-z0-9_.-]{2,36})"/giu
 			)) {
@@ -270,7 +276,14 @@ async function fetchPublicPageText(
 				embeddedProfileLinks.push(m[0]);
 			}
 		}
-		const uniqueLinks = [...new Set(embeddedProfileLinks)].slice(0, 8);
+		// Always prioritize X/Twitter links first so they are never truncated out of the evidence prefix
+		const uniqueLinks = [...new Set(embeddedProfileLinks)]
+			.sort((a, b) => {
+				const ax = /https?:\/\/(?:www\.|mobile\.)?(?:x\.com|twitter\.com)\//i.test(a) ? 0 : 1;
+				const bx = /https?:\/\/(?:www\.|mobile\.)?(?:x\.com|twitter\.com)\//i.test(b) ? 0 : 1;
+				return ax - bx;
+			})
+			.slice(0, 8);
 		const prefix = uniqueLinks.length > 0 ? `Discovered profiles: ${uniqueLinks.join(' ')}\n\n` : '';
 		return {
 			status: res.status,

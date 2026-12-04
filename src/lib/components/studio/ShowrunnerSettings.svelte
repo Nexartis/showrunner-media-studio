@@ -81,13 +81,16 @@
 		}, 3000);
 	}
 
+	let prefsAutosaveTimer: ReturnType<typeof setTimeout> | undefined;
+
 	onDestroy(() => {
 		if (toastTimer) clearTimeout(toastTimer);
+		if (prefsAutosaveTimer) clearTimeout(prefsAutosaveTimer);
 	});
 
 	const PREFERENCES_KEY = 'showrunner_studio_prefs';
 
-	function saveSettings() {
+	function saveSettings(silent = false) {
 		saveStatus = 'saving';
 		if (typeof window === 'undefined') {
 			saveStatus = 'dirty';
@@ -102,14 +105,31 @@
 			localStorage.setItem(PREFERENCES_KEY, JSON.stringify(payload));
 		} catch {
 			saveStatus = 'dirty';
-			showToast('Could not save preferences to browser storage.');
+			if (!silent) showToast('Could not save preferences to browser storage.');
 			return;
 		}
 		window.dispatchEvent(new CustomEvent('showrunner-settings-updated', { detail: payload }));
 		preferencesReadBack = true;
 		saveStatus = 'saved';
-		showToast('Preferences saved.');
+		if (!silent) showToast('Preferences saved.');
 	}
+
+	let lastAutosavedPrefs = '';
+	$effect(() => {
+		if (!hydrated) return;
+		const sig = `${registryDomain}|${splitMode}|${curatorReservePercent}`;
+		if (!lastAutosavedPrefs) {
+			lastAutosavedPrefs = sig;
+			return;
+		}
+		if (sig === lastAutosavedPrefs) return;
+		lastAutosavedPrefs = sig;
+		saveStatus = 'dirty';
+		if (prefsAutosaveTimer) clearTimeout(prefsAutosaveTimer);
+		prefsAutosaveTimer = setTimeout(() => {
+			saveSettings(true);
+		}, 500);
+	});
 
 	function resetDefaults() {
 		registryDomain = 'prod.ocmeregistry.com';
@@ -315,8 +335,12 @@
 
 		<div class="settings-header-actions">
 			<button type="button" class="btn-secondary" onclick={resetDefaults}>Reset Defaults</button>
-			<button type="button" class="btn-primary" onclick={saveSettings}>
-				{saveStatus === 'saving' ? 'Saving…' : 'Save Preferences'}
+			<button type="button" class="btn-primary" onclick={() => saveSettings(false)}>
+				{saveStatus === 'saving'
+					? 'Saving…'
+					: saveStatus === 'saved'
+						? 'Saved'
+						: 'Save Preferences'}
 			</button>
 		</div>
 	</header>
@@ -453,7 +477,7 @@
 						id="creator-allocation-mode"
 						class="settings-input"
 						bind:value={splitMode}
-						onchange={saveSettings}
+						onchange={() => saveSettings(true)}
 					>
 						<option value="pro-rata">Pro-rata by airtime</option>
 						<option value="equal">Equal shares</option>
@@ -472,7 +496,7 @@
 							max="30"
 							step="1"
 							bind:value={curatorReservePercent}
-							onchange={saveSettings}
+							onchange={() => saveSettings(true)}
 						/>
 						<span class="range-val mono">{curatorReservePercent}%</span>
 					</div>

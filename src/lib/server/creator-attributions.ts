@@ -345,12 +345,22 @@ export function upsertCreatorAttribution(
 			...(existing?.allHandles ?? [])
 		]);
 
+		// X is always the first-choice broadcast attribution platform:
+		// - Explicit curator saves set the exact chosen handle.
+		// - Automated (SIGNAL / submission / Auto-Pilot) merges always pick the highest-priority
+		//   platform (`X` > `YT` > `IG` > `TikTok` > `Suno` > `Udio`) and never downgrade an
+		//   existing `X` handle to a lower-priority platform.
+		const topRanked = mergedHandles[0];
 		const nextHandle = preserveCuratorHandle
 			? existing.primaryHandle
-			: (normalized?.handle ?? mergedHandles[0]?.handle ?? existing?.primaryHandle ?? '');
+			: verificationSource === 'curator'
+				? (normalized?.handle ?? topRanked?.handle ?? existing?.primaryHandle ?? '')
+				: (topRanked?.handle ?? normalized?.handle ?? existing?.primaryHandle ?? '');
 		const nextPlatform = preserveCuratorHandle
 			? existing.primaryPlatform
-			: (normalized?.platform ?? mergedHandles[0]?.platform ?? existing?.primaryPlatform ?? 'X');
+			: verificationSource === 'curator'
+				? (normalized?.platform ?? topRanked?.platform ?? existing?.primaryPlatform ?? 'X')
+				: (topRanked?.platform ?? normalized?.platform ?? existing?.primaryPlatform ?? 'X');
 		const nextSource = preserveCuratorHandle
 			? existing.verificationSource
 			: nextHandle

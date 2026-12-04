@@ -157,15 +157,17 @@ function buildCollectionStandardArgs(options) {
 	// AI Music Video Show broadcast collection standard (1920x1080):
 	// - Official minimal-logo-white.png (1920x876) scaled to 196px wide in top-right with
 	//   generous broadcast clear space (36px right, 32px top; zero color distortion).
-	// - Official Poppins Medium (poppins-500-normal.ttf) at 53px, clean white 3-line stacked
-	//   lower-left attribution (tight 57px line-step, subtle drop shadow, no black box).
+	// - Official Poppins Medium (poppins-500-normal.ttf) at 50px, clean white 3-line stacked
+	//   lower-left attribution locked to exact typographic baselines (`y=baseline-ascent`,
+	//   uniform 64px baseline-to-baseline rhythm = 1.28x leading) so descenders (`g, p, y`),
+	//   parentheses, accents (`í, ñ`), and ALL-CAPS never shift line spacing or collide.
 	// - Timing: 0.0–5.0s (0.4s fade-out) and final 5.0s (0.4s fade-in).
 	const W = 1920;
 	const H = 1080;
 	const logoWidth = 196;
 	const logoRightMargin = 36;
 	const logoTopMargin = 32;
-	const fontSize = 53;
+	const fontSize = 50;
 	const xPos = 32;
 
 	const lines = [];
@@ -188,12 +190,15 @@ function buildCollectionStandardArgs(options) {
 		.map((raw) => ({ raw: sanitizeBroadcastText(raw), esc: escapeCollectionDrawtext(raw) }))
 		.filter((entry) => entry.raw.length > 0);
 
-	const yPositions =
+	// Baseline coordinates (px from top of 1080p frame) with exact 64px leading.
+	// Using `y=${baseline}-ascent` locks every line's baseline regardless of ascenders,
+	// descenders, parentheses, diacritics, or per-line font shrinking.
+	const baselines =
 		sanitizedLines.length === 3
-			? [888, 945, 1002]
+			? [904, 968, 1032]
 			: sanitizedLines.length === 2
-				? [945, 1002]
-				: [1002];
+				? [968, 1032]
+				: [1032];
 
 	const introHold = Math.min(4.6, Math.max(0.5, durationSeconds - 0.4));
 	const introEnd = Math.min(5.0, durationSeconds);
@@ -208,7 +213,7 @@ function buildCollectionStandardArgs(options) {
 	const drawFilters = sanitizedLines.map(({ raw, esc }, index) => {
 		const lineFontSize =
 			raw.length > 44 ? Math.max(28, Math.round(fontSize * (44 / raw.length))) : fontSize;
-		return `drawtext=fontfile=${escapedFont}:expansion=none:text='${esc}':x=${xPos}:y=${yPositions[index]}:fontsize=${lineFontSize}:fontcolor=white:shadowx=2:shadowy=2:shadowcolor=black@0.55:alpha='${alphaExpr}'`;
+		return `drawtext=fontfile=${escapedFont}:expansion=none:text='${esc}':x=${xPos}:y=${baselines[index]}-ascent:fontsize=${lineFontSize}:fontcolor=white:shadowx=2:shadowy=2:shadowcolor=black@0.55:alpha='${alphaExpr}'`;
 	});
 
 	const filterStages = [

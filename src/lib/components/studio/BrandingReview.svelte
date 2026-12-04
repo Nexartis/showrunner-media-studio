@@ -137,6 +137,9 @@
 	let validating = $state(false);
 	let validatingSha = $state('');
 	let savingSha = $state('');
+	let autoSavedSha = $state('');
+	let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
+	let pendingAutosaveSha: string | null = null;
 	let rerenderingSha = $state('');
 	let syncingCatalog = $state(false);
 	let researchSha = $state('');
@@ -483,7 +486,33 @@
 		activeEl?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 	}
 
+	function flushPendingAutosave(): void {
+		if (autosaveTimer) {
+			clearTimeout(autosaveTimer);
+			autosaveTimer = null;
+		}
+		const sha = pendingAutosaveSha;
+		pendingAutosaveSha = null;
+		if (!sha) return;
+		const row = items.find((item) => item.sourceSha256 === sha);
+		if (row && dirtyRows.some((d) => d.sourceSha256 === sha) && savingSha !== sha && rerenderingSha !== sha) {
+			void saveItem(row, row.decision, { silent: true });
+		}
+	}
+
+	function scheduleAutosave(sha: string, delayMs = 850): void {
+		if (pendingAutosaveSha && pendingAutosaveSha !== sha) {
+			flushPendingAutosave();
+		}
+		pendingAutosaveSha = sha;
+		if (autosaveTimer) clearTimeout(autosaveTimer);
+		autosaveTimer = setTimeout(() => {
+			flushPendingAutosave();
+		}, delayMs);
+	}
+
 	function selectByIndex(index: number, shouldPlay = autoPlayOnSwitch): void {
+		flushPendingAutosave();
 		const target = visible[index];
 		if (!target) return;
 		pendingAutoPlay = shouldPlay;
@@ -498,6 +527,7 @@
 	function selectItem(item: BrandingReviewItem, zone: FocusZone = 'queue'): void {
 		focusZone = zone;
 		if (selectedFilePath === item.filePath && selectedSha === item.sourceSha256) return;
+		flushPendingAutosave();
 		pendingAutoPlay = autoPlayOnSwitch;
 		currentTime = 0;
 		mediaDuration = item.durationSeconds ?? 0;
@@ -505,6 +535,23 @@
 		selectedFilePath = item.filePath;
 		selectedSha = item.sourceSha256;
 		void scrollActiveRowIntoView();
+	}
+
+	async function quickTriage(
+		item: BrandingReviewItem,
+		decision: 'approved' | 'held',
+		advance = true
+	): Promise<void> {
+		if (decision === 'approved' && !researchReady(item.researchStatus)) {
+			error = 'Validate the label before approving.';
+			return;
+		}
+		const ok = await saveItem(item, decision, { silent: true });
+		if (!ok) return;
+		flashSeekPulse(decision === 'approved' ? 'Approved' : 'Held');
+		if (advance && selectedIndex >= 0 && selectedIndex < visible.length - 1) {
+			selectByIndex(selectedIndex + 1, autoPlayOnSwitch);
+		}
 	}
 
 	function seekPreview(targetSeconds: number, label?: string, playAfter = true): void {
@@ -703,6 +750,21 @@
 			}
 			return;
 		}
+		// Rapid single-key triage: A = Approve & Next, H = Hold & Next
+		if ((event.key === 'a' || event.key === 'A') && !event.metaKey && !event.ctrlKey && !event.altKey) {
+			if (selectedItem && selectedResearchReady && !onInteractiveControl) {
+				event.preventDefault();
+				void quickTriage(selectedItem, 'approved', true);
+			}
+			return;
+		}
+		if ((event.key === 'h' || event.key === 'H') && !event.metaKey && !event.ctrlKey && !event.altKey) {
+			if (selectedItem && !onInteractiveControl) {
+				event.preventDefault();
+				void quickTriage(selectedItem, 'held', true);
+			}
+			return;
+		}
 		// Use 'Z' (never native Tab) to toggle Queue/Monitor arrow-key mode so keyboard navigation stays WCAG 2.1.2 compliant
 		if (event.key === 'z' || event.key === 'Z') {
 			event.preventDefault();
@@ -725,6 +787,7 @@
 		}, 30_000);
 	});
 	onDestroy(() => {
+		if (autosaveTimer) clearTimeout(autosaveTimer);
 		if (jobTimer) clearTimeout(jobTimer);
 		if (toastTimer) clearTimeout(toastTimer);
 		if (seekPulseTimer) clearTimeout(seekPulseTimer);
@@ -1080,12 +1143,14 @@
 			}
 			return { ...item, saved: false, label: { ...item.label, [field]: value } };
 		});
+		scheduleAutosave(sha, 850);
 	}
 
 	function setDecision(item: BrandingReviewItem, decision: BrandingReviewItem['decision']): void {
 		items = items.map((row) =>
 			row.sourceSha256 === item.sourceSha256 ? { ...row, decision, saved: false } : row
 		);
+		scheduleAutosave(item.sourceSha256, 700);
 	}
 
 	function savedDecision(item: BrandingReviewItem): BrandingReviewItem['decision'] {
@@ -1099,7 +1164,18 @@
 		}
 	}
 
-	async function saveItem(item: BrandingReviewItem, decision = item.decision): Promise<boolean> {
+	async function saveItem(
+		item: BrandingReviewItem,
+		decision = item.decision,
+		options: { silent?: boolean } = {}
+	): Promise<boolean> {
+		if (pendingAutosaveSha === item.sourceSha256) {
+			if (autosaveTimer) {
+				clearTimeout(autosaveTimer);
+				autosaveTimer = null;
+			}
+			pendingAutosaveSha = null;
+		}
 		savingSha = item.sourceSha256;
 		error = '';
 		try {
@@ -1130,7 +1206,12 @@
 			items = nextItems;
 			const savedRow = nextItems.find((row) => row.sourceSha256 === item.sourceSha256);
 			if (savedRow) baseline = { ...baseline, [item.sourceSha256]: editableSignature(savedRow) };
-			showToast('Label saved.');
+			if (options.silent) {
+				autoSavedSha = item.sourceSha256;
+			} else {
+				autoSavedSha = '';
+				showToast('Label saved.');
+			}
 			return true;
 		} catch (cause) {
 			error = cause instanceof Error ? cause.message : String(cause);
@@ -1211,9 +1292,9 @@
 	}
 
 	async function validateMany(shas?: string[]): Promise<void> {
-		if (dirtyRows.length > 0) {
-			error = 'Save or discard your edits before validating.';
-			return;
+		for (const dirty of [...dirtyRows]) {
+			const saved = await saveItem(dirty, dirty.decision, { silent: true });
+			if (!saved) return;
 		}
 		validating = true;
 		error = '';
@@ -1656,6 +1737,12 @@
 								oninput={(e) => {
 									creatorDrafts = { ...creatorDrafts, [entry.creatorKey]: e.currentTarget.value };
 								}}
+								onkeydown={(e) => {
+									if (e.key === 'Enter' && creatorSavingKey !== entry.creatorKey) {
+										e.preventDefault();
+										void saveCreatorDirectoryRow(entry, true);
+									}
+								}}
 							/>
 							<button
 								type="button"
@@ -2040,11 +2127,15 @@
 								{/if}
 							</div>
 							<span class="save-state">
-								{selectedDirty
-									? 'Unsaved edits'
-									: selectedItem.saved
-										? 'Saved'
-										: 'Draft'}
+								{savingSha === selectedItem.sourceSha256
+									? 'Saving…'
+									: selectedDirty
+										? 'Auto-saving…'
+										: autoSavedSha === selectedItem.sourceSha256
+											? 'Auto-saved'
+											: selectedItem.saved
+												? 'Saved'
+												: 'Draft'}
 							</span>
 						</div>
 
@@ -2149,14 +2240,24 @@
 								>
 									{savingSha === selectedItem.sourceSha256 ? 'Saving…' : 'Save'}
 								</button>
-								{#if selectedItem.decision !== 'approved'}
+								<button
+									type="button"
+									class="btn-ghost"
+									onclick={() => void quickTriage(selectedItem, 'approved', true)}
+									disabled={savingSha === selectedItem.sourceSha256 || !selectedResearchReady}
+									title="Approve this video and advance to the next (A)"
+								>
+									Approve &amp; Next
+								</button>
+								{#if selectedItem.decision !== 'held'}
 									<button
 										type="button"
 										class="btn-ghost"
-										onclick={() => void saveItem(selectedItem, 'approved')}
-										disabled={savingSha === selectedItem.sourceSha256 || !selectedResearchReady}
+										onclick={() => void quickTriage(selectedItem, 'held', true)}
+										disabled={savingSha === selectedItem.sourceSha256}
+										title="Hold this video and advance to the next (H)"
 									>
-										Approve
+										Hold
 									</button>
 								{/if}
 							</div>
@@ -2277,11 +2378,12 @@
 						<div class="hotkey-hint">
 							<span><kbd>↑</kbd><kbd>↓</kbd> Next/Prev</span>
 							<span><kbd>←</kbd><kbd>→</kbd> {focusZone === 'queue' ? 'Intro / Outro' : '±10s scrub'}</span>
-							<span><kbd>Z</kbd> Switch mode</span>
 							<span><kbd>Space</kbd> Play</span>
+							<span><kbd>A</kbd> Approve &amp; Next</span>
+							<span><kbd>H</kbd> Hold</span>
 							<span><kbd>B</kbd> Branded/Orig</span>
 							<span><kbd>E</kbd> Edit</span>
-							<span><kbd>⌘↵</kbd> Save &amp; Re-render</span>
+							<span><kbd>⌘↵</kbd> Re-render</span>
 						</div>
 					</section>
 				{/if}

@@ -651,7 +651,7 @@ function rebrandRequestKey(rows: BrandingReviewRecord[]): string {
 			decision: row.decision,
 			researchStatus: row.researchStatus,
 			template: row.template,
-			renderSpec: 'aimvs-collection-standard-v2'
+			renderSpec: 'aimvs-collection-standard-v3'
 		}))
 		.sort((a, b) => a.sourceSha256.localeCompare(b.sourceSha256));
 	return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
