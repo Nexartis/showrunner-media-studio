@@ -114,7 +114,7 @@ describe('show-compiler SvelteKit engine & route', () => {
 		const actionsRes = await engine.handle(...req('operator-actions'));
 		expect(actionsRes.status).toBe(200);
 		const actions = await actionsRes.json();
-		expect(actions.actions).toHaveLength(18);
+		expect(actions.actions).toHaveLength(21);
 
 		const queueRes = await engine.handle(...req('render-queue'));
 		expect(queueRes.status).toBe(200);

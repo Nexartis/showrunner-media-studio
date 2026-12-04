@@ -161,6 +161,76 @@ export function createShowCompilerAgentService(engine: ShowCompilerEngine): Show
 				}
 				return { revision: state.revision, compilation, status };
 			}
+			case 'dj_sets_list_catalog': {
+				const input = SHOW_COMPILER_ACTION_SCHEMAS.dj_sets_list_catalog.parse(args ?? {});
+				const [catalog, corr] = await Promise.all([request('catalog'), request('corrections')]);
+				const entries = (corr?.entries ?? {}) as Record<string, Record<string, unknown>>;
+				const allItems = Array.isArray(catalog?.items) ? (catalog.items as Array<Record<string, unknown>>) : [];
+				const q = (input.query ?? '').trim().toLowerCase();
+				const filtered = allItems.filter((raw) => {
+					const id = String(raw.id ?? '');
+					const c = entries[id] ?? {};
+					const kind = raw.kind === 'bumper' ? 'bumper' : 'clip';
+					if (input.kind && kind !== input.kind) return false;
+					const genre = String(c.genre ?? raw.genre ?? '').trim();
+					if (input.genre && genre.toLowerCase() !== input.genre.trim().toLowerCase()) return false;
+					const safety = String(raw.safetyStatus ?? raw.safety ?? 'unknown').toLowerCase();
+					if (input.safety === 'clear' && safety !== 'clear') return false;
+					if (input.safety === 'attention' && safety !== 'needs_review' && safety !== 'blocked') return false;
+					const creator = String(c.creatorName ?? raw.creatorName ?? raw.artist ?? '').trim();
+					const creatorDid = String(c.creatorDid ?? raw.creatorDid ?? '').trim();
+					const contentDid = String(c.contentDid ?? raw.contentDid ?? '').trim();
+					if (input.missingMetadata) {
+						if (kind !== 'clip') return false;
+						if (creator && creatorDid && contentDid) return false;
+					}
+					if (q) {
+						const hay = [raw.title, raw.name, creator, creatorDid, contentDid, genre, raw.handle]
+							.filter(Boolean)
+							.join(' ')
+							.toLowerCase();
+						if (!q.split(/\s+/u).every((term) => hay.includes(term))) return false;
+					}
+					return true;
+				});
+				const next = input.offset + input.limit;
+				const slice = filtered.slice(input.offset, next).map((raw) => {
+					const id = String(raw.id ?? '');
+					const c = entries[id] ?? {};
+					return {
+						id,
+						title: raw.title ?? raw.name,
+						kind: raw.kind ?? 'clip',
+						creatorName: c.creatorName ?? raw.creatorName ?? raw.artist ?? null,
+						creatorDid: c.creatorDid ?? raw.creatorDid ?? null,
+						contentDid: c.contentDid ?? raw.contentDid ?? null,
+						genre: c.genre ?? raw.genre ?? null,
+						handle: raw.handle ?? raw.brandingLabel ?? null,
+						durationSeconds: raw.durationSeconds ?? null,
+						safetyStatus: raw.safetyStatus ?? raw.safety ?? 'unknown'
+					};
+				});
+				return {
+					totalCatalog: allItems.length,
+					clipCount: allItems.filter((i) => i.kind !== 'bumper').length,
+					bumperCount: allItems.filter((i) => i.kind === 'bumper').length,
+					total: filtered.length,
+					nextOffset: next < filtered.length ? next : null,
+					correctionsRevision: corr?.revision ?? 0,
+					items: slice
+				};
+			}
+			case 'dj_sets_sync_local': {
+				SHOW_COMPILER_ACTION_SCHEMAS.dj_sets_sync_local.parse(args ?? {});
+				return request('sync-local', 'POST');
+			}
+			case 'dj_sets_save_corrections': {
+				const input = SHOW_COMPILER_ACTION_SCHEMAS.dj_sets_save_corrections.parse(args ?? {});
+				return request('corrections', 'PUT', {
+					revision: input.expectedRevision,
+					updates: input.updates
+				});
+			}
 			case 'dj_sets_create_compilation': {
 				const { expectedRevision, title } = SHOW_COMPILER_ACTION_SCHEMAS.dj_sets_create_compilation.parse(
 					args ?? {}

@@ -21,6 +21,25 @@ const target = z.discriminatedUnion('kind', [
 
 export const SHOW_COMPILER_ACTION_SCHEMAS = {
 	dj_sets_inspect: z.object({ compId: compId.optional() }).strict(),
+	dj_sets_list_catalog: z
+		.object({
+			query: z.string().max(300).optional(),
+			kind: z.enum(['clip', 'bumper']).optional(),
+			genre: z.string().max(120).optional(),
+			safety: z.enum(['clear', 'attention']).optional(),
+			missingMetadata: z.boolean().optional(),
+			offset: index.default(0),
+			limit: z.number().int().min(1).max(200).default(50)
+		})
+		.strict(),
+	dj_sets_sync_local: z.object({ confirm: z.literal(true) }).strict(),
+	dj_sets_save_corrections: z
+		.object({
+			confirm: z.literal(true),
+			expectedRevision: revision,
+			updates: z.record(z.string(), z.record(z.string(), z.unknown()))
+		})
+		.strict(),
 	dj_sets_programming_audit: z.object({}).strict(),
 	dj_sets_bumper_options: z.object({ compId }).strict(),
 	dj_sets_replace_bumper: z
@@ -126,6 +145,12 @@ export const SHOW_COMPILER_ACTION_SCHEMAS = {
 const DESCRIPTIONS: Record<keyof typeof SHOW_COMPILER_ACTION_SCHEMAS, string> = {
 	dj_sets_inspect:
 		'Read the saved revision, current plan and last render. Use compId to inspect one show.',
+	dj_sets_list_catalog:
+		'Search and filter the local Show Compiler media catalog (clips and bumpers) with creator, DID, duration, safety, and metadata gap status.',
+	dj_sets_sync_local:
+		'Sync newly downloaded and branded local videos into the Show Compiler catalog, hydrating bumper classifications and creator DIDs. Requires confirm:true.',
+	dj_sets_save_corrections:
+		'Save operator-directed metadata corrections (creatorName, creatorDid, contentDid, genre, label, review) at expectedRevision. Requires confirm:true.',
 	dj_sets_programming_audit:
 		'Read source roles, programming issues and prepared source composition. Does not approve or modify programming.',
 	dj_sets_bumper_options:
@@ -162,6 +187,7 @@ const DESCRIPTIONS: Record<keyof typeof SHOW_COMPILER_ACTION_SCHEMAS, string> = 
 
 const READ_ONLY_ACTIONS = new Set([
 	'dj_sets_inspect',
+	'dj_sets_list_catalog',
 	'dj_sets_programming_audit',
 	'dj_sets_bumper_options',
 	'dj_sets_replacement_options',

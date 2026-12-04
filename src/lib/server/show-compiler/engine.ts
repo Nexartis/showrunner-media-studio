@@ -44,6 +44,11 @@ import { scanIncomingVideos } from '../branding-inventory.ts';
 import { brandingStore, resolveIncomingRoot } from '../branding-service.ts';
 import { resolveArtifactRoot, resolveMediaRoots } from '../media-boundary.ts';
 import { getShowrunnerBrandedUploadManager } from '../showrunner-branded-upload.ts';
+import {
+	buildDesktopAuthHeaders,
+	ensureFreshDesktopSession,
+	readStoredDesktopSession
+} from '../local-showrunner-session.ts';
 
 function sha256LocalFile(filePath: string): string {
 	const hash = createHash('sha256');
@@ -1299,6 +1304,90 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							} catch {
 								store = null;
 							}
+
+							// Build creatorDid lookup tables from (1) local scanned sidecars,
+							// (2) cached Showrunner library index, and (3) connected Showrunner assignments
+							// so synced tracks have complete broadcast custody metadata without false gaps.
+							const creatorDidByContentDid = new Map<string, string>();
+							const creatorDidByName = new Map<string, string>();
+							const recordDidMapping = (contentDid?: unknown, creatorName?: unknown, creatorDid?: unknown) => {
+								const did = typeof creatorDid === 'string' && creatorDid.startsWith('did:') ? creatorDid.trim() : '';
+								if (!did) return;
+								if (typeof contentDid === 'string' && contentDid.startsWith('did:')) {
+									creatorDidByContentDid.set(contentDid.trim(), did);
+								}
+								if (typeof creatorName === 'string' && creatorName.trim()) {
+									const key = creatorName.trim().toLowerCase();
+									if (!creatorDidByName.has(key)) creatorDidByName.set(key, did);
+								}
+							};
+							for (const sItem of scanned.items) {
+								recordDidMapping(sItem.contentDid, sItem.label?.artist, sItem.creatorDid);
+							}
+							for (const prev of existingItems) {
+								recordDidMapping(prev.contentDid, prev.creatorName ?? prev.artist, prev.creatorDid);
+							}
+							const cachedLibraryIndex = join(OUT, 'showrunner-cache', 'library-index.json');
+							if (existsSync(cachedLibraryIndex)) {
+								try {
+									const idxRaw = JSON.parse(readFileSync(cachedLibraryIndex, 'utf8')) as {
+										items?: Array<{ contentDid?: string; creatorName?: string; creatorDid?: string }>;
+									};
+									for (const entry of idxRaw.items ?? []) {
+										recordDidMapping(entry.contentDid, entry.creatorName, entry.creatorDid);
+									}
+								} catch {
+									// non-fatal cache parse error
+								}
+							}
+							const needsRemoteDidLookup = scanned.items.some(
+								(s) =>
+									!s.isTest &&
+									!s.probeError &&
+									s.contentDid &&
+									!s.creatorDid &&
+									!creatorDidByContentDid.has(s.contentDid)
+							);
+							if (needsRemoteDidLookup) {
+								try {
+									const stored = readStoredDesktopSession();
+									if (stored?.showrunnerBaseUrl) {
+										const fresh = await ensureFreshDesktopSession({ session: stored });
+										const activeSess = fresh.ok ? fresh.session : stored;
+										const baseUrl = (activeSess.showrunnerBaseUrl ?? '').replace(/\/+$/u, '');
+										for (let page = 0; page < 4 && baseUrl; page++) {
+											const res = await fetch(
+												`${baseUrl}/api/showrunner/assignments?limit=200&offset=${page * 200}`,
+												{
+													headers: buildDesktopAuthHeaders(activeSess),
+													signal: AbortSignal.timeout(8_000)
+												}
+											);
+											if (!res.ok) break;
+											const payload = (await res.json()) as {
+												data?: Array<{
+													contentDid?: string;
+													creatorName?: string;
+													creatorDid?: string;
+													creator?: { did?: string; name?: string };
+												}>;
+											};
+											const rows = Array.isArray(payload.data) ? payload.data : [];
+											for (const row of rows) {
+												recordDidMapping(
+													row.contentDid,
+													row.creatorName ?? row.creator?.name,
+													row.creatorDid ?? row.creator?.did
+												);
+											}
+											if (rows.length < 200) break;
+										}
+									}
+								} catch {
+									// Best-effort offline-safe enrichment; never blocks local sync.
+								}
+							}
+
 							for (const item of scanned.items) {
 								if (item.isTest || item.probeError || !item.durationSeconds) continue;
 								const savedReview = store ? store.get(item.sourceSha256) : null;
@@ -1314,6 +1403,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								const title = savedReview?.title || item.label.title;
 								const artist = savedReview?.artist || item.label.artist;
 								const handle = savedReview?.handle || item.label.handle || undefined;
+								const effectiveTemplate = savedReview?.template || item.label.template || 'standard';
 
 								// CRITICAL: Compute actual sha256 + ffprobe metadata of the BRANDED file
 								// (cached by path + size + mtime) so Show Compiler's render_source_changed
@@ -1365,8 +1455,19 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									}
 								}
 
+								const isBumper =
+									effectiveTemplate === 'bumper' ||
+									/^(bumper|ident|drop|intro|outro)$/iu.test((item.genre ?? '').trim()) ||
+									effectiveDuration < 45;
+								const resolvedCreatorDid =
+									item.creatorDid ||
+									(item.contentDid ? creatorDidByContentDid.get(item.contentDid) : undefined) ||
+									(artist ? creatorDidByName.get(artist.trim().toLowerCase()) : undefined) ||
+									(typeof existingEntry?.creatorDid === 'string' ? existingEntry.creatorDid : undefined);
+
 								const tags = [
 									...(usingBranded ? ['branded'] : ['intake']),
+									...(isBumper ? ['bumper'] : []),
 									...(item.contextFlags ?? []),
 									...(item.analysis?.safetyStatus ? [`safety:${item.analysis.safetyStatus}`] : [])
 								];
@@ -1381,10 +1482,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									title,
 									artist,
 									creatorName: artist,
-									creatorDid: item.creatorDid ?? undefined,
+									creatorDid: resolvedCreatorDid ?? undefined,
 									contentDid: item.contentDid ?? undefined,
-									genre: item.genre ?? 'AI Music Video',
-									kind: 'clip',
+									genre: item.genre ?? (isBumper ? 'bumper' : 'AI Music Video'),
+									kind: isBumper ? 'bumper' : 'clip',
 									durationSeconds: effectiveDuration,
 									sha256: effectiveSha256,
 									width: effectiveWidth,
@@ -1452,14 +1553,16 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									if (!probed || probed.durationSeconds <= 0) continue;
 									const fileSha = sha256LocalFile(fullPath);
 									const id = `branded-${fileSha.slice(0, 16)}`;
+									const isStandaloneBumper =
+										/__bumper\.(mp4|mov|m4v)$/iu.test(fileEntry.name) || probed.durationSeconds < 45;
 									byKey.set(id, {
 										...(byKey.get(id) ?? {}),
 										id,
 										path: fullPath,
-										name: fileEntry.name,
+										name: rawStem.replaceAll('_', ' ') || fileEntry.name,
 										title: rawStem.replaceAll('_', ' '),
-										kind: 'clip',
-										genre: 'AI Music Video',
+										kind: isStandaloneBumper ? 'bumper' : 'clip',
+										genre: isStandaloneBumper ? 'bumper' : 'AI Music Video',
 										durationSeconds: probed.durationSeconds,
 										sha256: fileSha,
 										width: probed.width,
@@ -1467,7 +1570,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 										videoCodec: probed.codec,
 										audioCodec: probed.audioCodec,
 										hasAudio: Boolean(probed.audioCodec),
-										tags: ['branded']
+										tags: isStandaloneBumper ? ['branded', 'bumper'] : ['branded']
 									});
 									synced += 1;
 								}

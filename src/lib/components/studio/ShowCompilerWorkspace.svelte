@@ -215,17 +215,188 @@
 		return [...tags].sort((a, b) => a.localeCompare(b));
 	});
 
-	const hasActiveLocalFilters = $derived(
-		Boolean(
-			searchQuery.trim() ||
-				kindFilter ||
-				genreFilter ||
-				tagFilter ||
-				durationFilter ||
-				safetyFilter ||
-				reviewFilter
-		)
+	let filtersOpen = $state(false);
+	let autoBuilding = $state(false);
+
+	const activeFilterCount = $derived(
+		[kindFilter, genreFilter, tagFilter, durationFilter, safetyFilter, reviewFilter].filter(Boolean)
+			.length
 	);
+
+	const hasActiveLocalFilters = $derived(Boolean(searchQuery.trim() || activeFilterCount > 0));
+
+	function cycleBumperRole(index: number) {
+		if (reviewOnly) return;
+		const cue = activeItems[index];
+		if (!cue || cue.kind !== 'bumper') return;
+		const order: Array<CueRole | undefined> = [undefined, 'intro', 'premiere', 'end'];
+		const nextRole = order[(order.indexOf(cue.role) + 1) % order.length];
+		mutateActiveComp((draft) => {
+			const items = [...(draft.items ?? [])];
+			items[index] = nextRole
+				? { id: cue.id, kind: 'bumper', role: nextRole }
+				: { id: cue.id, kind: 'bumper' };
+			return {
+				...draft,
+				items,
+				clipIds: items.filter((i) => i.kind === 'clip').map((i) => i.id),
+				explicitStationCues: true
+			};
+		});
+		setStatus(`Updated bumper role to ${humanCueRoleLabel(nextRole) || 'Interlude bumper'}.`, 'ok');
+	}
+
+	function isBackToBackCreator(index: number): boolean {
+		if (index <= 0) return false;
+		const cur = activeItems[index];
+		if (!cur || cur.kind !== 'clip') return false;
+		const curItem = effectiveCatalogById.get(cur.id);
+		const curArtist = (curItem?.creatorName || curItem?.artist || '').trim().toLowerCase();
+		if (!curArtist) return false;
+		// Look back to the immediately preceding clip (even across an interlude bumper? Check immediate clip)
+		for (let i = index - 1; i >= 0; i--) {
+			if (activeItems[i].kind === 'clip') {
+				const prevItem = effectiveCatalogById.get(activeItems[i].id);
+				const prevArtist = (prevItem?.creatorName || prevItem?.artist || '').trim().toLowerCase();
+				return Boolean(prevArtist && prevArtist === curArtist);
+			}
+		}
+		return false;
+	}
+
+	function buildBalancedDraftItems(existing: CompItemRef[], targetSeconds = 3540): CompItemRef[] {
+		const usedIds = new SvelteSet<string>(existing.map((c) => c.id));
+		let totalSec = existing.reduce((sum, c) => sum + (catalogById.get(c.id)?.durationSeconds ?? 0), 0);
+		const result: CompItemRef[] = [...existing];
+
+		const eligibleClips = catalogItems
+			.filter((raw) => {
+				if (raw.kind !== 'clip') return false;
+				if (usedIds.has(raw.id)) return false;
+				const corr = corrections.entries[raw.id];
+				if (corr?.review?.state === 'sent_back') return false;
+				const safety = (raw.safetyStatus ?? raw.safety ?? 'unknown').toLowerCase();
+				if (safety === 'blocked') return false;
+				return (raw.durationSeconds ?? 0) >= 45 && (raw.durationSeconds ?? 0) <= 720;
+			})
+			.sort((a, b) => {
+				const ca = corrections.entries[a.id];
+				const cb = corrections.entries[b.id];
+				const gapDiff = missingMetadataFields(a, ca).length - missingMetadataFields(b, cb).length;
+				if (gapDiff !== 0) return gapDiff;
+				const otherDiff =
+					(otherCompUsageByItemId.get(a.id)?.length ?? 0) -
+					(otherCompUsageByItemId.get(b.id)?.length ?? 0);
+				if (otherDiff !== 0) return otherDiff;
+				const premA = (a.genre ?? '').toLowerCase() === 'premiere' ? 0 : 1;
+				const premB = (b.genre ?? '').toLowerCase() === 'premiere' ? 0 : 1;
+				if (premA !== premB) return premA - premB;
+				return (a.title || a.name).localeCompare(b.title || b.name);
+			});
+
+		const eligibleBumpers = catalogItems.filter((raw) => {
+			if (raw.kind !== 'bumper') return false;
+			const safety = (raw.safetyStatus ?? raw.safety ?? 'unknown').toLowerCase();
+			return safety !== 'blocked' && (raw.durationSeconds ?? 0) > 0;
+		});
+
+		const premiereBumper = eligibleBumpers.find((b) =>
+			/premiere|drop/iu.test(`${b.title || ''} ${b.name || ''}`)
+		);
+
+		// Group by creator and round-robin so consecutive clips never repeat the same artist
+		const buckets = new SvelteMap<string, CatalogItem[]>();
+		for (const clip of eligibleClips) {
+			const eff = effectiveCatalogById.get(clip.id) ?? clip;
+			const key = (eff.creatorName || eff.artist || clip.id).trim().toLowerCase();
+			const list = buckets.get(key) ?? [];
+			list.push(clip);
+			buckets.set(key, list);
+		}
+		const bucketKeys = [...buckets.keys()];
+		let lastArtist = '';
+		for (let i = result.length - 1; i >= 0; i--) {
+			if (result[i].kind === 'clip') {
+				const prev = effectiveCatalogById.get(result[i].id);
+				lastArtist = (prev?.creatorName || prev?.artist || '').trim().toLowerCase();
+				break;
+			}
+		}
+
+		let insertedPremiere = result.some((c) => c.role === 'premiere');
+		let progress = true;
+		while (progress && totalSec < targetSeconds) {
+			progress = false;
+			for (const key of bucketKeys) {
+				if (totalSec >= targetSeconds) break;
+				const queue = buckets.get(key);
+				if (!queue?.length) continue;
+				if (key === lastArtist && bucketKeys.some((k) => k !== key && (buckets.get(k)?.length ?? 0) > 0)) {
+					continue;
+				}
+				const candidate = queue.shift()!;
+				const dur = candidate.durationSeconds ?? 0;
+				if (totalSec + dur > targetSeconds + 180 && totalSec >= targetSeconds - 240) {
+					continue;
+				}
+				if (
+					!insertedPremiere &&
+					premiereBumper &&
+					!usedIds.has(premiereBumper.id) &&
+					(candidate.genre ?? '').toLowerCase() === 'premiere'
+				) {
+					result.push({ id: premiereBumper.id, kind: 'bumper', role: 'premiere' });
+					usedIds.add(premiereBumper.id);
+					totalSec += premiereBumper.durationSeconds ?? 0;
+					insertedPremiere = true;
+				}
+				result.push({ id: candidate.id, kind: 'clip' });
+				usedIds.add(candidate.id);
+				totalSec += dur;
+				lastArtist = key;
+				progress = true;
+			}
+		}
+
+		if (!insertedPremiere && premiereBumper && !usedIds.has(premiereBumper.id) && result.length > 0) {
+			result.splice(0, 0, { id: premiereBumper.id, kind: 'bumper', role: 'premiere' });
+		}
+		return result;
+	}
+
+	async function handleAutoBuildWeeklyDraft() {
+		if (reviewOnly || autoBuilding) return;
+		autoBuilding = true;
+		try {
+			if (!activeComp) {
+				const weekLabel = new Date().toLocaleDateString(undefined, {
+					month: 'short',
+					day: 'numeric',
+					year: 'numeric'
+				});
+				await handleCreateCompilation(`AI Music Video Show · Week of ${weekLabel}`);
+			}
+			const targetComp = comps.find((c) => c.id === activeCompId) ?? comps[0] ?? null;
+			if (!targetComp) return;
+			const hydrated = hydrateCompilationRecord(targetComp);
+			const existing = Array.isArray(hydrated.items) ? hydrated.items : [];
+			const built = buildBalancedDraftItems(existing, 3540);
+			if (built.length === existing.length) {
+				setStatus('Show is already at target runtime or no additional eligible videos available.', 'info');
+				return;
+			}
+			mutateActiveComp((draft) => ({
+				...draft,
+				items: built,
+				clipIds: built.filter((i) => i.kind === 'clip').map((i) => i.id),
+				explicitStationCues: true
+			}));
+			const added = built.length - existing.length;
+			setStatus(`Auto-built running order (+${added} cues, diverse creators, QC-clear).`, 'ok');
+		} finally {
+			autoBuilding = false;
+		}
+	}
 
 	function clearLocalFilters(): void {
 		searchQuery = '';
@@ -1384,9 +1555,17 @@
 		compTitle: activeComp?.title || activeComp?.name || null,
 		revision,
 		itemCount: activeItems.length,
+		clipCount: activeItems.filter((i) => i.kind === 'clip').length,
+		bumperCount: activeItems.filter((i) => i.kind === 'bumper').length,
+		catalogCount: catalogItems.length,
+		catalogBumperCount: catalogItems.filter((i) => i.kind === 'bumper').length,
+		missingMetadataCount: catalogItems.filter(
+			(i) => missingMetadataFields(i, corrections.entries[i.id]).length > 0
+		).length,
+		reviewRenderReady: Boolean(activeSummary?.reviewRender),
 		totalDuration: activeSummary?.plan
 			? activeSummary.plan.totalFrames / (activeSummary.plan.fps || 30)
-			: 0,
+			: programmeTotalSeconds,
 		planDigest: activeSummary?.plan?.digest ?? null,
 		blockerCount: planStatus?.programming?.issues?.length ?? 0,
 		dirty: dirtyIds.size > 0,
@@ -1415,6 +1594,21 @@
 			case 'refresh_show_compiler':
 				void loadAll();
 				break;
+			case 'sync_local_media':
+				void handleSyncLocalMedia();
+				break;
+			case 'auto_build_draft':
+				void handleAutoBuildWeeklyDraft();
+				break;
+			case 'select_compilation': {
+				const compId = typeof action.payload?.compId === 'string' ? action.payload.compId : null;
+				if (compId && comps.some((c) => c.id === compId)) {
+					activeCompId = compId;
+					playerIndex = 0;
+					auditionItem = null;
+				}
+				break;
+			}
 			case 'switch_compiler_subview': {
 				const target = action.payload?.subView;
 				if (target === 'order' || target === 'nle' || target === 'bumper') {
@@ -1526,7 +1720,12 @@
 						}}
 					>
 						{#each comps as comp (comp.id)}
-							<option value={comp.id}>{comp.id} · {comp.title || comp.name}</option>
+							{@const compPlan = planByCompId.get(comp.id)}
+							<option value={comp.id}>
+								{comp.id} · {comp.title || comp.name}{compPlan?.runtimeSeconds
+									? ` (${formatDuration(compPlan.runtimeSeconds)})`
+									: ''}
+							</option>
 						{/each}
 					</select>
 				{/if}
@@ -1541,12 +1740,20 @@
 				<button type="button" class="btn-ghost toolbar-btn" onclick={() => void openAuditModal()}>
 					Audit
 				</button>
-				<button type="button" class="btn-ghost toolbar-btn" onclick={() => (modal = { kind: 'render', purpose: 'review' })}>
+				<button
+					type="button"
+					class="btn-ghost toolbar-btn"
+					disabled={comps.length === 0}
+					title={comps.length === 0 ? 'Create a compilation first' : 'Render local review preview'}
+					onclick={() => (modal = { kind: 'render', purpose: 'review' })}
+				>
 					Render preview
 				</button>
 				<button
 					type="button"
 					class="btn-primary toolbar-btn"
+					disabled={comps.length === 0}
+					title={comps.length === 0 ? 'Create a compilation first' : 'Render broadcast master'}
 					onclick={() => (modal = { kind: 'render', purpose: 'broadcast' })}
 				>
 					Render master
@@ -1682,10 +1889,18 @@
 							<button
 								type="button"
 								class="btn-primary"
+								disabled={reviewOnly || autoBuilding || catalogItems.length === 0}
+								onclick={() => void handleAutoBuildWeeklyDraft()}
+							>
+								{autoBuilding ? 'Building 60m draft…' : 'Auto-build 60m weekly show'}
+							</button>
+							<button
+								type="button"
+								class="btn-ghost"
 								disabled={reviewOnly}
 								onclick={() => (modal = { kind: 'create' })}
 							>
-								+ New compilation
+								+ Blank compilation
 							</button>
 							<button
 								type="button"
@@ -1852,6 +2067,7 @@
 						<div class="player-caption">
 							<span class="caption-label">{activeCueLabel}</span>
 							<div class="caption-right">
+								<span class="kbd-hint" title="Keyboard shortcuts">Space Play · ←/→ Step · ⇧←/→ 10s</span>
 								<span class="prog-clock" title="Cumulative programme time">
 									{formatDuration(programmeElapsedSeconds)} / {formatDuration(programmeTotalSeconds)}
 								</span>
@@ -1918,6 +2134,17 @@
 								{/if}
 							</div>
 							<div class="comp-actions">
+								{#if programmeTotalSeconds < 3000}
+									<button
+										type="button"
+										class="btn-ghost"
+										disabled={reviewOnly || autoBuilding || catalogItems.length === 0}
+										onclick={() => void handleAutoBuildWeeklyDraft()}
+										title="Fill running order to ~60m with diverse, QC-clear branded videos"
+									>
+										{autoBuilding ? 'Filling…' : 'Auto-fill to 60m'}
+									</button>
+								{/if}
 								<button
 									type="button"
 									class="btn-ghost"
@@ -2014,10 +2241,12 @@
 								{@const seg = activeMediaSegments[index]}
 								{@const gaps = rawItem ? missingMetadataFields(rawItem, corr) : []}
 								{@const safety = (item?.safetyStatus ?? item?.safety ?? 'unknown').toLowerCase()}
+								{@const repeatArtist = isBackToBackCreator(index)}
 								{@const cueKey = `${cue.id}-${index}`}
 								{@const isExpanded = expandedCueKey === cueKey}
 								<li
 									class="cue-row-wrap"
+									class:is-bumper={cue.kind === 'bumper'}
 									class:active={!auditionItem && activeChapterIndex === index}
 									class:drag-over={dragOverIndex === index}
 									draggable={!reviewOnly}
@@ -2059,22 +2288,41 @@
 												{item?.title || item?.name || cue.id}
 											</span>
 											<span class="cue-sub">
-												{humanCueRoleLabel(cue.role) || (cue.kind === 'bumper' ? 'Interlude bumper' : 'Music video')} ·
 												{item?.creatorName || item?.artist || 'Unknown creator'}
 												{#if item?.genre} · {item.genre}{/if}
 												{#if corr?.review?.state === 'sent_back'} · sent back{/if}
 											</span>
 										</button>
-										{#if gaps.length > 0}
-											<button
-												type="button"
-												class="gap-chip"
-												onclick={() => (drawerItemId = cue.id)}
-												title={`Missing: ${gaps.join(', ')} — click to edit`}
-											>
-												{gaps.length} gap{gaps.length === 1 ? '' : 's'}
-											</button>
-										{/if}
+										<div class="cue-badges">
+											{#if cue.kind === 'bumper'}
+												<button
+													type="button"
+													class="role-pill bumper"
+													disabled={reviewOnly}
+													onclick={() => cycleBumperRole(index)}
+													title="Click to cycle bumper role (Interlude → Opening → Premiere → Sign-off)"
+												>
+													{humanCueRoleLabel(cue.role) || 'Bumper'}
+												</button>
+											{:else if cue.role}
+												<span class="role-pill">{humanCueRoleLabel(cue.role)}</span>
+											{/if}
+											{#if repeatArtist}
+												<span class="gap-chip" title="Back-to-back tracks by the same creator — drag to separate">
+													Repeat artist
+												</span>
+											{/if}
+											{#if gaps.length > 0}
+												<button
+													type="button"
+													class="gap-chip"
+													onclick={() => (drawerItemId = cue.id)}
+													title={`Missing: ${gaps.join(', ')} — click to edit`}
+												>
+													{gaps.length} gap{gaps.length === 1 ? '' : 's'}
+												</button>
+											{/if}
+										</div>
 										<span class="cue-clock">
 											{seg ? formatTimecode(seg.startFrame / (activeSummary?.plan?.fps ?? 30)) : '--:--'}
 										</span>
@@ -2376,142 +2624,185 @@
 
 				<section class="library-card">
 					<div class="library-filters">
-						<select
-							aria-label="Library source"
-							value={librarySource}
-							onchange={(e) => {
-								librarySource = e.currentTarget.value as LibrarySource;
-								localPage = 0;
-								if (librarySource !== 'local') void loadCloudLibrary(0, false);
-							}}
-						>
-							<option value="local">Local media ({catalogItems.length})</option>
-							<option value="published">Published Showrunner</option>
-							<option value="private">Private Showrunner</option>
-							<option value="cached">Cached Showrunner library</option>
-						</select>
-						<input
-							type="search"
-							bind:value={searchQuery}
-							oninput={scheduleCloudSearch}
-							placeholder="Search title, creator, DID, tag…"
-						/>
 						<div class="filter-row">
 							<select
-								aria-label="Filter by kind"
-								value={kindFilter}
+								aria-label="Library source"
+								value={librarySource}
 								onchange={(e) => {
-									kindFilter = e.currentTarget.value as typeof kindFilter;
-									scheduleCloudSearch();
+									librarySource = e.currentTarget.value as LibrarySource;
+									localPage = 0;
+									if (librarySource !== 'local') void loadCloudLibrary(0, false);
 								}}
 							>
-								<option value="">All media</option>
-								<option value="clip">Videos</option>
-								<option value="bumper">Bumpers</option>
+								<option value="local">Local media ({catalogItems.length})</option>
+								<option value="published">Published Showrunner</option>
+								<option value="private">Private Showrunner</option>
+								<option value="cached">Cached Showrunner library</option>
 							</select>
 							{#if librarySource === 'local'}
-								<select
-									aria-label="Filter by genre"
-									value={genreFilter}
-									onchange={(e) => {
-										genreFilter = e.currentTarget.value;
-										localPage = 0;
-									}}
-								>
-									<option value="">All genres</option>
-									{#each availableGenres as genre (genre)}
-										<option value={genre}>{genre}</option>
-									{/each}
-								</select>
-								<select
-									aria-label="Filter by tag"
-									value={tagFilter}
-									onchange={(e) => {
-										tagFilter = e.currentTarget.value;
-										localPage = 0;
-									}}
-								>
-									<option value="">All tags</option>
-									{#each availableTags as tag (tag)}
-										<option value={tag}>{tag}</option>
-									{/each}
-								</select>
-							{:else}
-								<button type="button" class="btn-mini" onclick={() => void loadCloudLibrary(0, false)}>
-									Refresh
-								</button>
-							{/if}
-						</div>
-						{#if librarySource === 'local'}
-							<div class="filter-row">
-								<select
-									aria-label="Filter by duration"
-									value={durationFilter}
-									onchange={(e) => {
-										durationFilter = e.currentTarget.value as typeof durationFilter;
-										localPage = 0;
-									}}
-								>
-									<option value="">Any length</option>
-									<option value="short">Under 3m</option>
-									<option value="standard">3m – 6m</option>
-									<option value="long">Over 6m</option>
-								</select>
-								<select
-									aria-label="Filter by safety"
-									value={safetyFilter}
-									onchange={(e) => {
-										safetyFilter = e.currentTarget.value as typeof safetyFilter;
-										localPage = 0;
-									}}
-								>
-									<option value="">Any QC</option>
-									<option value="clear">QC clear</option>
-									<option value="attention">Needs review</option>
-								</select>
-							</div>
-							<div class="filter-row">
-								<select
-									aria-label="Filter by review state"
-									value={reviewFilter}
-									onchange={(e) => {
-										reviewFilter = e.currentTarget.value as typeof reviewFilter;
-										localPage = 0;
-									}}
-								>
-									<option value="">Any metadata</option>
-									<option value="gaps">Metadata gaps</option>
-									<option value="sent_back">Sent back</option>
-									<option value="resolved">Reviewed</option>
-								</select>
-								<select
-									aria-label="Sort catalog"
-									value={sortBy}
-									onchange={(e) => {
-										sortBy = e.currentTarget.value as typeof sortBy;
-										localPage = 0;
-									}}
-								>
-									<option value="title">Sort: Title</option>
-									<option value="creator">Sort: Creator</option>
-									<option value="shortest">Sort: Shortest</option>
-									<option value="longest">Sort: Longest</option>
-								</select>
-							</div>
-							<div class="filter-row">
 								<button
 									type="button"
 									class="btn-mini"
 									disabled={syncingLocal}
 									onclick={() => void handleSyncLocalMedia()}
+									title="Sync newly branded & downloaded videos into Show Compiler"
 								>
-									{syncingLocal ? 'Syncing…' : 'Sync local intake'}
+									<StudioIcon name="refresh" size={14} />
+									{syncingLocal ? 'Syncing…' : 'Sync'}
 								</button>
-								{#if hasActiveLocalFilters}
-									<button type="button" class="btn-mini" onclick={clearLocalFilters}>
-										Clear filters
-									</button>
-								{/if}
+							{:else}
+								<button type="button" class="btn-mini" onclick={() => void loadCloudLibrary(0, false)}>
+									<StudioIcon name="refresh" size={14} />
+									Refresh
+								</button>
+							{/if}
+						</div>
+
+						<div class="filter-row search-bar-row">
+							<input
+								class="search-flex"
+								type="search"
+								bind:value={searchQuery}
+								oninput={scheduleCloudSearch}
+								placeholder="Search title, creator, DID, tag…"
+							/>
+							{#if librarySource === 'local'}
+								<button
+									type="button"
+									class="btn-mini"
+									class:active-filter-btn={filtersOpen || activeFilterCount > 0}
+									aria-expanded={filtersOpen}
+									onclick={() => (filtersOpen = !filtersOpen)}
+									title="Toggle advanced catalog filters"
+								>
+									<StudioIcon name="sliders" size={14} />
+									Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+								</button>
+							{:else}
+								<select
+									aria-label="Filter by kind"
+									value={kindFilter}
+									onchange={(e) => {
+										kindFilter = e.currentTarget.value as typeof kindFilter;
+										scheduleCloudSearch();
+									}}
+								>
+									<option value="">All media</option>
+									<option value="clip">Videos</option>
+									<option value="bumper">Bumpers</option>
+								</select>
+							{/if}
+						</div>
+
+						{#if librarySource === 'local' && filtersOpen}
+							<div class="advanced-filters">
+								<div class="filter-row">
+									<select
+										aria-label="Filter by kind"
+										value={kindFilter}
+										onchange={(e) => {
+											kindFilter = e.currentTarget.value as typeof kindFilter;
+											localPage = 0;
+										}}
+									>
+										<option value="">All media</option>
+										<option value="clip">Videos</option>
+										<option value="bumper">Bumpers</option>
+									</select>
+									<select
+										aria-label="Filter by genre"
+										value={genreFilter}
+										onchange={(e) => {
+											genreFilter = e.currentTarget.value;
+											localPage = 0;
+										}}
+									>
+										<option value="">All genres</option>
+										{#each availableGenres as genre (genre)}
+											<option value={genre}>{genre}</option>
+										{/each}
+									</select>
+								</div>
+								<div class="filter-row">
+									<select
+										aria-label="Filter by tag"
+										value={tagFilter}
+										onchange={(e) => {
+											tagFilter = e.currentTarget.value;
+											localPage = 0;
+										}}
+									>
+										<option value="">All tags</option>
+										{#each availableTags as tag (tag)}
+											<option value={tag}>{tag}</option>
+										{/each}
+									</select>
+									<select
+										aria-label="Filter by duration"
+										value={durationFilter}
+										onchange={(e) => {
+											durationFilter = e.currentTarget.value as typeof durationFilter;
+											localPage = 0;
+										}}
+									>
+										<option value="">Any length</option>
+										<option value="short">Under 3m</option>
+										<option value="standard">3m – 6m</option>
+										<option value="long">Over 6m</option>
+									</select>
+								</div>
+								<div class="filter-row">
+									<select
+										aria-label="Filter by safety"
+										value={safetyFilter}
+										onchange={(e) => {
+											safetyFilter = e.currentTarget.value as typeof safetyFilter;
+											localPage = 0;
+										}}
+									>
+										<option value="">Any QC</option>
+										<option value="clear">QC clear</option>
+										<option value="attention">Needs review</option>
+									</select>
+									<select
+										aria-label="Filter by review state"
+										value={reviewFilter}
+										onchange={(e) => {
+											reviewFilter = e.currentTarget.value as typeof reviewFilter;
+											localPage = 0;
+										}}
+									>
+										<option value="">Any metadata</option>
+										<option value="gaps">Metadata gaps</option>
+										<option value="sent_back">Sent back</option>
+										<option value="resolved">Reviewed</option>
+									</select>
+								</div>
+								<div class="filter-row">
+									<select
+										aria-label="Sort catalog"
+										value={sortBy}
+										onchange={(e) => {
+											sortBy = e.currentTarget.value as typeof sortBy;
+											localPage = 0;
+										}}
+									>
+										<option value="title">Sort: Title</option>
+										<option value="creator">Sort: Creator</option>
+										<option value="shortest">Sort: Shortest</option>
+										<option value="longest">Sort: Longest</option>
+									</select>
+									{#if hasActiveLocalFilters}
+										<button type="button" class="btn-mini" onclick={clearLocalFilters}>
+											Clear all
+										</button>
+									{/if}
+								</div>
+							</div>
+						{:else if librarySource === 'local' && hasActiveLocalFilters}
+							<div class="active-filter-strip">
+								<span>{activeFilterCount > 0 ? `${activeFilterCount} filter(s) active` : 'Search active'}</span>
+								<button type="button" class="btn-mini" onclick={clearLocalFilters}>Clear</button>
 							</div>
 						{/if}
 					</div>
@@ -3459,5 +3750,68 @@
 		border: 1px solid var(--color-border-strong);
 		background: var(--color-surface-raised);
 		color: var(--color-text-secondary);
+	}
+	.kbd-hint {
+		font-size: var(--text-2xs);
+		color: var(--color-text-faint);
+		white-space: nowrap;
+	}
+	.cue-row-wrap.is-bumper {
+		background: var(--color-surface-tint-violet-subtle);
+		border-color: var(--color-border-tint-violet);
+	}
+	.cue-badges {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.3rem;
+		flex-shrink: 0;
+	}
+	.role-pill {
+		padding: 0.1rem 0.45rem;
+		border-radius: var(--radius-full);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-semibold);
+		border: 1px solid var(--color-border-strong);
+		background: var(--color-surface-overlay);
+		color: var(--color-text-secondary);
+		white-space: nowrap;
+	}
+	.role-pill.bumper {
+		border-color: var(--color-border-tint-violet);
+		background: var(--color-surface-tint-violet);
+		color: var(--color-brand-accent);
+		cursor: pointer;
+	}
+	.search-bar-row {
+		align-items: center;
+	}
+	.search-flex {
+		flex: 1;
+		min-width: 0;
+	}
+	.active-filter-btn {
+		border-color: var(--color-accent-interactive-border);
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
+	}
+	.advanced-filters {
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+		padding: 0.45rem;
+		background: var(--color-surface-raised);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-sm);
+	}
+	.active-filter-strip {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.4rem;
+		padding: 0.25rem 0.45rem;
+		font-size: var(--text-2xs);
+		color: var(--color-accent-interactive);
+		background: var(--color-accent-interactive-soft);
+		border-radius: var(--radius-sm);
 	}
 </style>
