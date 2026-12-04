@@ -20,6 +20,22 @@ test.describe('Agent OS OAEI Co-Driving & Streamable HTTP MCP', () => {
 		const rail = page.getByTestId('agent-codrive-rail');
 		await expect(rail).toBeVisible();
 
+		// 1b. Send a real chat message through the UI composer and verify live agent response
+		const composer = rail.getByRole('textbox', { name: 'Send Co-Drive signal or instruction' });
+		await composer.fill('What do you see?');
+		await rail.getByRole('button', { name: 'Send', exact: true }).click();
+		await expect(rail).toContainText('Watching', { timeout: 5_000 });
+
+		// 1c. Verify inline Agent Backend configurator (Google Gemini / OpenRouter / Local Director)
+		await page.getByTestId('codrive-backend-toggle').click();
+		await expect(page.getByTestId('codrive-backend-panel')).toBeVisible();
+		await page.getByTestId('codrive-backend-provider').selectOption('gemini');
+		await expect(page.getByTestId('codrive-backend-apikey')).toBeVisible();
+		await page.getByTestId('codrive-backend-provider').selectOption('openrouter');
+		await expect(page.getByTestId('codrive-backend-apikey')).toBeVisible();
+		await page.getByTestId('codrive-backend-provider').selectOption('local');
+		await page.getByTestId('codrive-backend-toggle').click();
+
 		// 2. Fetch live loopback MCP endpoint + bearer token from local control plane
 		const modeRes = await request.get('/api/local/agent-os/mode');
 		expect(modeRes.ok()).toBe(true);

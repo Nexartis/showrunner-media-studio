@@ -10,6 +10,13 @@ import {
 	invokeStudioAction,
 	listStudioMcpTools
 } from '$lib/server/agent-os/action-registry';
+import {
+	getAgentBackendPublicView,
+	runGeminiCoDriveTurn,
+	runOpenRouterCoDriveTurn,
+	sanitizeSchemaForGemini,
+	saveAgentBackendConfig
+} from '$lib/server/agent-os/agent-backend';
 
 const tempDirs: string[] = [];
 const hubs: AgentOsSessionHub[] = [];
@@ -186,5 +193,168 @@ describe('Agent OS Co-Driving Session Hub & Unified Action Registry', () => {
 		expect(resolved?.status).toBe('resolved');
 		expect(resolved?.selectedOptionId).toBe('reject');
 		expect(hub.getSnapshot().pendingPrompts.length).toBe(0);
+	});
+
+	it('persists Gemini and OpenRouter backend configs separately with masked key previews and sanitizes all MCP schemas for Gemini', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'agent-backend-cfg-'));
+		tempDirs.push(dir);
+
+		saveAgentBackendConfig(
+			{
+				provider: 'gemini',
+				geminiModel: 'gemini-2.5-pro',
+				geminiApiKey: 'AIzaSyTestGeminiKey1234567890'
+			},
+			dir
+		);
+		const v1 = getAgentBackendPublicView({}, dir);
+		expect(v1.provider).toBe('gemini');
+		expect(v1.activeModel).toBe('gemini-2.5-pro');
+		expect(v1.ready).toBe(true);
+		expect(v1.hasGeminiKey).toBe(true);
+		expect(v1.geminiKeyPreview).toBe('AIzaSy…7890');
+		expect(JSON.stringify(v1)).not.toContain('AIzaSyTestGeminiKey1234567890');
+
+		saveAgentBackendConfig(
+			{
+				provider: 'openrouter',
+				openrouterModel: 'anthropic/claude-sonnet-4',
+				openrouterApiKey: 'sk-or-v1-test-openrouter-987654'
+			},
+			dir
+		);
+		const v2 = getAgentBackendPublicView({}, dir);
+		expect(v2.provider).toBe('openrouter');
+		expect(v2.hasGeminiKey).toBe(true); // Switching preserves Gemini key
+		expect(v2.hasOpenrouterKey).toBe(true);
+		expect(v2.openrouterKeyPreview).toBe('sk-or-…7654');
+
+		// Verify every unified MCP tool schema sanitizes cleanly for Gemini FunctionDeclarations
+		for (const tool of listStudioMcpTools()) {
+			const clean = sanitizeSchemaForGemini(tool.inputSchema);
+			expect(clean.type).toBe('OBJECT');
+			expect(clean.$schema).toBeUndefined();
+			expect(clean.additionalProperties).toBeUndefined();
+		}
+	});
+
+	it('executes multi-turn tool calling through Google Gemini and OpenRouter backends', async () => {
+		const hub = createTempHub();
+		hub.setDrivingMode('codrive', 'operator');
+
+		// 1. Google Gemini multi-turn tool call -> studio_codrive_navigate -> final reply
+		let geminiStep = 0;
+		const geminiFetch = (async () => {
+			geminiStep += 1;
+			if (geminiStep === 1) {
+				return new Response(
+					JSON.stringify({
+						candidates: [
+							{
+								content: {
+									role: 'model',
+									parts: [
+										{
+											functionCall: {
+												name: 'studio_codrive_navigate',
+												args: { station: 'branding' }
+											}
+										}
+									]
+								}
+							}
+						]
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			return new Response(
+				JSON.stringify({
+					candidates: [
+						{
+							content: {
+								role: 'model',
+								parts: [{ text: 'Switched you to Brand & Label.' }]
+							}
+						}
+					]
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			);
+		}) as unknown as typeof fetch;
+
+		const gemRes = await runGeminiCoDriveTurn({
+			userMessage: 'Take me to Brand & Label',
+			apiKey: 'AIzaSyTest',
+			model: 'gemini-2.5-flash',
+			temperature: 0.2,
+			maxToolSteps: 4,
+			runtimeEnv: {},
+			hub,
+			fetchFn: geminiFetch
+		});
+		expect(gemRes.handled).toBe(true);
+		expect(gemRes.toolCallsCount).toBe(1);
+		expect(gemRes.replyText).toBe('Switched you to Brand & Label.');
+		expect(gemRes.lastReceipt?.tool).toBe('studio_codrive_navigate');
+
+		// 2. OpenRouter multi-turn tool call -> studio_codrive_get_state -> final reply
+		let orStep = 0;
+		const openRouterFetch = (async () => {
+			orStep += 1;
+			if (orStep === 1) {
+				return new Response(
+					JSON.stringify({
+						choices: [
+							{
+								message: {
+									role: 'assistant',
+									content: null,
+									tool_calls: [
+										{
+											id: 'call_or_1',
+											type: 'function',
+											function: {
+												name: 'studio_codrive_get_state',
+												arguments: JSON.stringify({ includeHistory: false })
+											}
+										}
+									]
+								}
+							}
+						]
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			return new Response(
+				JSON.stringify({
+					choices: [
+						{
+							message: {
+								role: 'assistant',
+								content: 'Co-Drive telemetry confirmed via OpenRouter.'
+							}
+						}
+					]
+				}),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			);
+		}) as unknown as typeof fetch;
+
+		const orRes = await runOpenRouterCoDriveTurn({
+			userMessage: 'Check studio state',
+			apiKey: 'sk-or-v1-test',
+			model: 'google/gemini-2.5-flash',
+			temperature: 0.2,
+			maxToolSteps: 4,
+			runtimeEnv: {},
+			hub,
+			fetchFn: openRouterFetch
+		});
+		expect(orRes.handled).toBe(true);
+		expect(orRes.toolCallsCount).toBe(1);
+		expect(orRes.replyText).toBe('Co-Drive telemetry confirmed via OpenRouter.');
+		expect(orRes.lastReceipt?.tool).toBe('studio_codrive_get_state');
 	});
 });

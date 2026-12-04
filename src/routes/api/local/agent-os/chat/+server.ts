@@ -16,6 +16,10 @@ const postSchema = z.discriminatedUnion('kind', [
 		text: z.string().trim().min(1).max(4000)
 	}),
 	z.object({
+		kind: z.literal('chat'),
+		text: z.string().trim().min(1).max(4000)
+	}),
+	z.object({
 		kind: z.literal('prompt_response'),
 		promptId: z.string().trim().min(1).max(80),
 		optionId: z.string().trim().min(1).max(80),
@@ -54,7 +58,7 @@ export const POST: RequestHandler = async (event) => {
 		unknown
 	>;
 
-	if (parsed.data.kind === 'message') {
+	if (parsed.data.kind === 'message' || parsed.data.kind === 'chat') {
 		const operatorEntry = hub.appendChat({
 			sender: 'operator',
 			text: parsed.data.text

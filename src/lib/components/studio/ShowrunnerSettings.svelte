@@ -3,6 +3,11 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { page } from '$app/state';
 	import ProviderSettingsPanel from './ProviderSettingsPanel.svelte';
+	import type {
+		AgentBackendPatch,
+		AgentBackendProvider,
+		AgentBackendPublicView
+	} from '$lib/server/agent-os/agent-backend';
 
 	interface Props {
 		onNavigateStation?: (station: string) => void;
@@ -57,6 +62,13 @@
 		}>;
 	}
 	let agentOsInfo = $state<AgentOsSettingsInfo | null>(null);
+	let agentBackend = $state<AgentBackendPublicView | null>(null);
+	let backendProviderDraft = $state<AgentBackendProvider>('local');
+	let backendGeminiModelDraft = $state('gemini-2.5-flash');
+	let backendOpenrouterModelDraft = $state('google/gemini-2.5-flash');
+	let backendApiKeyDraft = $state('');
+	let backendBusy = $state(false);
+	let backendStatusText = $state('');
 
 	const showrunnerIdentity = $derived(page.data.showrunnerIdentity);
 
@@ -136,16 +148,95 @@
 
 	async function probeAgentOs(): Promise<void> {
 		try {
-			const res = await fetch('/api/local/agent-os/mode', {
-				headers: { accept: 'application/json' }
-			});
-			if (!res.ok) return;
-			const body = (await res.json()) as Partial<AgentOsSettingsInfo> & { ok?: boolean };
-			if (body.ok && body.mcpUrl) {
-				agentOsInfo = body as AgentOsSettingsInfo;
+			const [modeRes, backendRes] = await Promise.all([
+				fetch('/api/local/agent-os/mode', { headers: { accept: 'application/json' } }),
+				fetch('/api/local/agent-os/backend', { headers: { accept: 'application/json' } })
+			]);
+			if (modeRes.ok) {
+				const body = (await modeRes.json()) as Partial<AgentOsSettingsInfo> & { ok?: boolean };
+				if (body.ok && body.mcpUrl) {
+					agentOsInfo = body as AgentOsSettingsInfo;
+				}
+			}
+			if (backendRes.ok) {
+				const bBody = (await backendRes.json()) as { ok?: boolean; backend?: AgentBackendPublicView };
+				if (bBody.ok && bBody.backend) {
+					agentBackend = bBody.backend;
+					backendProviderDraft = bBody.backend.provider;
+					backendGeminiModelDraft = bBody.backend.geminiModel;
+					backendOpenrouterModelDraft = bBody.backend.openrouterModel;
+				}
 			}
 		} catch {
 			// Local Agent OS control plane unavailable on remote builds.
+		}
+	}
+
+	async function saveAgentBackendSettings(clearKey = false): Promise<void> {
+		backendBusy = true;
+		backendStatusText = '';
+		try {
+			const patch: AgentBackendPatch = {
+				provider: backendProviderDraft,
+				geminiModel: backendGeminiModelDraft,
+				openrouterModel: backendOpenrouterModelDraft
+			};
+			if (backendProviderDraft === 'gemini') {
+				if (clearKey) patch.clearGeminiApiKey = true;
+				else if (backendApiKeyDraft.trim()) patch.geminiApiKey = backendApiKeyDraft.trim();
+			} else if (backendProviderDraft === 'openrouter') {
+				if (clearKey) patch.clearOpenrouterApiKey = true;
+				else if (backendApiKeyDraft.trim()) patch.openrouterApiKey = backendApiKeyDraft.trim();
+			}
+			const res = await fetch('/api/local/agent-os/backend', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(patch)
+			});
+			const body = (await res.json().catch(() => null)) as {
+				ok?: boolean;
+				backend?: AgentBackendPublicView;
+				message?: string;
+			} | null;
+			if (!res.ok || !body?.ok || !body.backend) {
+				throw new Error(body?.message || 'Failed to save Agent OS backend.');
+			}
+			agentBackend = body.backend;
+			backendApiKeyDraft = '';
+			backendStatusText = body.backend.statusNote;
+			showToast('Agent OS backend saved.');
+		} catch (cause) {
+			backendStatusText = cause instanceof Error ? cause.message : 'Save failed.';
+		} finally {
+			backendBusy = false;
+		}
+	}
+
+	async function testAgentBackendSettings(): Promise<void> {
+		backendBusy = true;
+		backendStatusText = '';
+		try {
+			const res = await fetch('/api/local/agent-os/backend', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({})
+			});
+			const body = (await res.json().catch(() => null)) as {
+				ok?: boolean;
+				backend?: AgentBackendPublicView;
+				test?: { ok: boolean; latencyMs: number; replyPreview?: string; error?: string };
+			} | null;
+			if (body?.backend) agentBackend = body.backend;
+			if (body?.test?.ok) {
+				backendStatusText = `Verified (${body.test.latencyMs}ms): ${body.test.replyPreview ?? 'OK'}`;
+				showToast('Agent OS backend verified.');
+			} else {
+				backendStatusText = body?.test?.error || 'Backend verification failed.';
+			}
+		} catch (cause) {
+			backendStatusText = cause instanceof Error ? cause.message : 'Backend verification failed.';
+		} finally {
+			backendBusy = false;
 		}
 	}
 
@@ -453,6 +544,134 @@
 						Refresh Status
 					</button>
 				</div>
+
+				{#if agentBackend}
+					<div class="options-list" data-testid="settings-agent-backend">
+						<div class="field-row">
+							<label class="field-label" for="settings-agent-provider">
+								In-App Co-Drive LLM Backend
+							</label>
+							<select
+								id="settings-agent-provider"
+								class="settings-input"
+								data-testid="settings-agent-provider"
+								bind:value={backendProviderDraft}
+								onchange={() => {
+									backendApiKeyDraft = '';
+									backendStatusText = '';
+								}}
+							>
+								<option value="gemini">Google Gemini (Direct REST + Tool Calling)</option>
+								<option value="openrouter">OpenRouter (Multi-Model Tool Calling)</option>
+								<option value="local">Local Director (Instant Rule Commands)</option>
+								<option value="external">External MCP Only (/api/mcp)</option>
+							</select>
+						</div>
+
+						{#if backendProviderDraft === 'gemini'}
+							<div class="field-row">
+								<label class="field-label" for="settings-gemini-model">Google Gemini Model</label>
+								<select
+									id="settings-gemini-model"
+									class="settings-input mono"
+									bind:value={backendGeminiModelDraft}
+								>
+									{#each agentBackend.geminiModels as m (m.id)}
+										<option value={m.id}>{m.label} — {m.note}</option>
+									{/each}
+								</select>
+							</div>
+							<div class="field-row">
+								<label class="field-label" for="settings-gemini-key">
+									Gemini API Key ({agentBackend.hasGeminiKey
+										? `${agentBackend.geminiKeySource}: ${agentBackend.geminiKeyPreview}`
+										: 'not configured'})
+								</label>
+								<input
+									id="settings-gemini-key"
+									type="password"
+									class="settings-input mono"
+									placeholder={agentBackend.hasGeminiKey
+										? 'Paste a new key to replace stored key…'
+										: 'AIza…'}
+									bind:value={backendApiKeyDraft}
+									autocomplete="off"
+								/>
+							</div>
+						{:else if backendProviderDraft === 'openrouter'}
+							<div class="field-row">
+								<label class="field-label" for="settings-openrouter-model">
+									OpenRouter Model ID
+								</label>
+								<input
+									id="settings-openrouter-model"
+									type="text"
+									list="settings-openrouter-models"
+									class="settings-input mono"
+									bind:value={backendOpenrouterModelDraft}
+									placeholder="google/gemini-2.5-flash"
+								/>
+								<datalist id="settings-openrouter-models">
+									{#each agentBackend.openrouterModels as m (m.id)}
+										<option value={m.id}>{m.label}</option>
+									{/each}
+								</datalist>
+							</div>
+							<div class="field-row">
+								<label class="field-label" for="settings-openrouter-key">
+									OpenRouter API Key ({agentBackend.hasOpenrouterKey
+										? `${agentBackend.openrouterKeySource}: ${agentBackend.openrouterKeyPreview}`
+										: 'not configured'})
+								</label>
+								<input
+									id="settings-openrouter-key"
+									type="password"
+									class="settings-input mono"
+									placeholder={agentBackend.hasOpenrouterKey
+										? 'Paste a new key to replace stored key…'
+										: 'sk-or-v1-…'}
+									bind:value={backendApiKeyDraft}
+									autocomplete="off"
+								/>
+							</div>
+						{/if}
+
+						<div class="card-actions-bar">
+							<button
+								type="button"
+								class="btn-primary"
+								disabled={backendBusy}
+								onclick={() => void saveAgentBackendSettings(false)}
+							>
+								{backendBusy ? 'Working…' : 'Save Agent Backend'}
+							</button>
+							<button
+								type="button"
+								class="btn-secondary"
+								disabled={backendBusy}
+								onclick={() => void testAgentBackendSettings()}
+							>
+								Test Connection
+							</button>
+							{#if (backendProviderDraft === 'gemini' && agentBackend.geminiKeySource === 'stored') || (backendProviderDraft === 'openrouter' && agentBackend.openrouterKeySource === 'stored')}
+								<button
+									type="button"
+									class="btn-chip"
+									disabled={backendBusy}
+									onclick={() => void saveAgentBackendSettings(true)}
+								>
+									Clear Stored Key
+								</button>
+							{/if}
+						</div>
+
+						{#if backendStatusText || agentBackend.statusNote}
+							<p class="checked-at" role="status">
+								{backendStatusText || agentBackend.statusNote}
+							</p>
+						{/if}
+					</div>
+				{/if}
 			</section>
 		{/if}
 	</div>

@@ -160,6 +160,10 @@
 		AgentUiCommand,
 		DrivingMode
 	} from '$lib/server/agent-os/types';
+	import type {
+		AgentBackendPatch,
+		AgentBackendPublicView
+	} from '$lib/server/agent-os/agent-backend';
 	import EnvironmentSwitcher from './auth/EnvironmentSwitcher.svelte';
 	import SignInPanel from './auth/SignInPanel.svelte';
 	import ShowrunnerPicker from './auth/ShowrunnerPicker.svelte';
@@ -322,6 +326,7 @@
 	let paletteOpen = $state(false);
 	let codriveOpen = $state(false);
 	let agentOsSnapshot = $state<AgentOsHubSnapshot | null>(null);
+	let agentBackend = $state<AgentBackendPublicView | null>(null);
 	let compilationDraftState = $state({ dirty: false, busy: false });
 	let brandingDraftState = $state({ dirty: false, busy: false });
 	let djMixDraftState = $state({ dirty: false, busy: false });
@@ -444,20 +449,105 @@
 		agentOsStream = es;
 	}
 
-	async function sendCodriveMessage(text: string): Promise<void> {
-		await fetch('/api/local/agent-os/chat', {
+	async function probeAgentBackend(): Promise<void> {
+		if (remote) return;
+		try {
+			const res = await fetch('/api/local/agent-os/backend', {
+				headers: { accept: 'application/json' }
+			});
+			if (!res.ok) return;
+			const body = (await res.json()) as { ok?: boolean; backend?: AgentBackendPublicView };
+			if (body.ok && body.backend) {
+				agentBackend = body.backend;
+			}
+		} catch {
+			// Local backend config unavailable on remote builds
+		}
+	}
+
+	async function saveAgentBackend(patch: AgentBackendPatch): Promise<AgentBackendPublicView> {
+		const res = await fetch('/api/local/agent-os/backend', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(patch)
+		});
+		const body = (await res.json().catch(() => null)) as {
+			ok?: boolean;
+			backend?: AgentBackendPublicView;
+			message?: string;
+		} | null;
+		if (!res.ok || !body?.ok || !body.backend) {
+			throw new Error(body?.message || `Failed to save agent backend (HTTP ${res.status}).`);
+		}
+		agentBackend = body.backend;
+		return body.backend;
+	}
+
+	async function testAgentBackend(): Promise<{
+		ok: boolean;
+		latencyMs: number;
+		replyPreview?: string;
+		error?: string;
+	}> {
+		const res = await fetch('/api/local/agent-os/backend', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ kind: 'chat', text })
+			body: JSON.stringify({})
 		});
+		const body = (await res.json().catch(() => null)) as {
+			ok?: boolean;
+			backend?: AgentBackendPublicView;
+			test?: { ok: boolean; latencyMs: number; replyPreview?: string; error?: string };
+		} | null;
+		if (body?.backend) agentBackend = body.backend;
+		if (!body?.test) {
+			return { ok: false, latencyMs: 0, error: `Backend test failed (HTTP ${res.status}).` };
+		}
+		return body.test;
+	}
+
+	async function sendCodriveMessage(text: string): Promise<void> {
+		const res = await fetch('/api/local/agent-os/chat', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ kind: 'message', text })
+		});
+		const body = (await res.json().catch(() => null)) as {
+			ok?: boolean;
+			message?: string;
+			entry?: AgentOsHubSnapshot['recentChat'][number];
+			reply?: AgentOsHubSnapshot['recentChat'][number] | null;
+		} | null;
+		if (!res.ok || !body?.ok) {
+			throw new Error(body?.message || `Co-Drive chat failed (HTTP ${res.status}).`);
+		}
+		// Ensure both operator message and agent reply appear immediately even if SSE lags
+		if (agentOsSnapshot) {
+			const incoming = [body.entry, body.reply].filter(
+				(e): e is AgentOsHubSnapshot['recentChat'][number] => Boolean(e)
+			);
+			if (incoming.length > 0) {
+				let nextChat = [...agentOsSnapshot.recentChat];
+				for (const item of incoming) {
+					const idx = nextChat.findIndex((c) => c.id === item.id);
+					if (idx >= 0) nextChat[idx] = item;
+					else nextChat.push(item);
+				}
+				agentOsSnapshot = { ...agentOsSnapshot, recentChat: nextChat.slice(-120) };
+			}
+		}
 	}
 
 	async function respondCodrivePrompt(promptId: string, optionId: string): Promise<void> {
-		await fetch('/api/local/agent-os/chat', {
+		const res = await fetch('/api/local/agent-os/chat', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ kind: 'prompt_response', promptId, optionId })
 		});
+		if (!res.ok) {
+			const body = (await res.json().catch(() => null)) as { message?: string } | null;
+			throw new Error(body?.message || `Prompt response failed (HTTP ${res.status}).`);
+		}
 	}
 
 	async function postCodriveMode(payload: Record<string, unknown>): Promise<void> {
@@ -832,6 +922,7 @@
 				initialStation: currentStation
 			});
 			connectAgentOsStream();
+			void probeAgentBackend();
 			headerDownloadPoll = setInterval(() => {
 				if (
 					downloadSummary &&
@@ -1145,6 +1236,7 @@
 		<AgentCoDriveRail
 			open={codriveOpen}
 			snapshot={agentOsSnapshot}
+			backend={agentBackend}
 			onClose={() => (codriveOpen = false)}
 			onSendMessage={sendCodriveMessage}
 			onRespondPrompt={respondCodrivePrompt}
@@ -1152,6 +1244,8 @@
 			onTakeWheel={takeCodriveWheel}
 			onResumeAgent={resumeCodriveAgent}
 			onToggleSignals={toggleCodriveSignals}
+			onSaveBackend={saveAgentBackend}
+			onTestBackend={testAgentBackend}
 		/>
 	{/if}
 </div>

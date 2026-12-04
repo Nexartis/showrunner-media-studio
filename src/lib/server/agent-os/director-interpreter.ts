@@ -9,6 +9,7 @@
 // message in real time via `studio_codrive_wait_signal`.
 
 import { invokeStudioAction, type AgentCallContext } from './action-registry';
+import { dispatchConfiguredAgentBackend, getAgentBackendPublicView } from './agent-backend';
 import { getAgentOsHub } from './session-hub';
 import type { AgentChatEntry } from './types';
 
@@ -17,6 +18,11 @@ export async function handleOperatorCoDriveMessage(
 	runtimeEnv: Record<string, unknown> = { ...process.env }
 ): Promise<AgentChatEntry | null> {
 	const hub = getAgentOsHub();
+	// 0. If a real LLM backend (Google Gemini or OpenRouter) or External MCP mode is active,
+	// route through it first with full tool-calling access to all 23 unified Studio MCP tools!
+	const llmReply = await dispatchConfiguredAgentBackend(rawMessage, runtimeEnv, hub);
+	if (llmReply) return llmReply;
+
 	const snap = hub.getSnapshot();
 	const msg = rawMessage.trim();
 	const lower = msg.toLowerCase();
@@ -31,12 +37,6 @@ export async function handleOperatorCoDriveMessage(
 	const activeSha = snap.telemetry.selectedItemId;
 	const activeTitle = snap.telemetry.selectedTitle;
 	const activeArtist = snap.telemetry.selectedArtist;
-
-	// If an external MCP agent is actively connected and listening, let internal Director
-	// only handle explicit quick commands; freeform notes stay visible for the external agent!
-	const hasExternalAgent = snap.agents.some(
-		(a) => a.transport !== 'internal-director' && Date.now() - Date.parse(a.lastSeenAt) < 120_000
-	);
 
 	// 1. Live awareness check ("what do you see", "where am i", "status")
 	if (/\b(what do you see|where am i|what am i looking at|my cursor|telemetry)\b/.test(lower)) {
@@ -261,18 +261,18 @@ export async function handleOperatorCoDriveMessage(
 		});
 	}
 
-	if (hasExternalAgent) {
-		// External agent is online and already notified via live telemetry/signal bus!
-		return null;
-	}
-
-	// Helpful contextual response when no external agent is attached
+	// Helpful contextual response when running in Local Director mode (or LLM selected without API key)
+	const backend = getAgentBackendPublicView(runtimeEnv);
 	const res = await invokeStudioAction('studio_codrive_get_state', { includeHistory: false }, ctx);
+	const backendHint =
+		backend.provider === 'gemini' || backend.provider === 'openrouter'
+			? `**${backend.provider === 'gemini' ? 'Google Gemini' : 'OpenRouter'}** is selected but needs an API key — click **Backend** above to paste your key.`
+			: `For full conversational co-driving, click **Backend** above to connect **Google Gemini** or **OpenRouter**.`;
 	return hub.appendChat({
 		sender: 'agent',
 		agentId: ctx.agentId,
 		agentLabel: ctx.agentLabel,
-		text: `Signal logged for **${snap.telemetry.station}**${activeTitle ? ` ("${activeTitle}")` : ''}. Try **"check outro"**, **"open creator directory"**, **"find handle"**, **"run qc"**, **"re-brand this"**, or connect an external MCP agent to \`/api/mcp\` for full conversational co-driving.`,
+		text: `Watching **${snap.telemetry.station}**${activeTitle ? ` ("${activeTitle}")` : ''}. Quick commands work immediately (**"what do you see"**, **"check outro"**, **"open creator directory"**, **"missing handles"**, **"run qc"**, **"re-brand this"**). ${backendHint}`,
 		receipt: res.receipt
 	});
 }

@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS agent_os_receipts (
 CREATE INDEX IF NOT EXISTS idx_agent_os_receipts_ts ON agent_os_receipts(timestamp DESC);
 `;
 
-function agentOsDataDir(): string {
+export function agentOsDataDir(): string {
 	const explicit = process.env.MEDIA_STUDIO_AGENT_OS_DIR?.trim();
 	if (explicit) return resolve(explicit);
 	const brandingDb = process.env.MEDIA_STUDIO_BRANDING_DB_PATH?.trim();

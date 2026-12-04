@@ -9,10 +9,16 @@
 		AgentPromptCard,
 		DrivingMode
 	} from '$lib/server/agent-os/types';
+	import type {
+		AgentBackendPatch,
+		AgentBackendProvider,
+		AgentBackendPublicView
+	} from '$lib/server/agent-os/agent-backend';
 
 	interface Props {
 		open: boolean;
 		snapshot: AgentOsHubSnapshot | null;
+		backend?: AgentBackendPublicView | null;
 		onClose: () => void;
 		onSendMessage: (text: string) => Promise<void>;
 		onRespondPrompt: (promptId: string, optionId: string) => Promise<void>;
@@ -20,26 +26,63 @@
 		onTakeWheel: () => Promise<void>;
 		onResumeAgent: () => Promise<void>;
 		onToggleSignals: (enabled: boolean) => Promise<void>;
+		onSaveBackend?: (patch: AgentBackendPatch) => Promise<AgentBackendPublicView>;
+		onTestBackend?: () => Promise<{ ok: boolean; latencyMs: number; replyPreview?: string; error?: string }>;
 	}
 
 	let {
 		open,
 		snapshot,
+		backend = null,
 		onClose,
 		onSendMessage,
 		onRespondPrompt,
 		onSetMode,
 		onTakeWheel,
 		onResumeAgent,
-		onToggleSignals
+		onToggleSignals,
+		onSaveBackend,
+		onTestBackend
 	}: Props = $props();
 
 	type OaeiDepth = 'L1' | 'L2' | 'L3';
 	let depth = $state<OaeiDepth>('L1');
 	let draft = $state('');
 	let sending = $state(false);
+	let sendError = $state('');
 	let busyPromptId = $state('');
 	let feedEl = $state<HTMLElement | null>(null);
+
+	// Inline Agent Backend configurator (Google Gemini / OpenRouter / Local Director / External MCP)
+	let backendPanelOpen = $state(false);
+	let providerDraft = $state<AgentBackendProvider>('local');
+	let geminiModelDraft = $state('gemini-2.5-flash');
+	let openrouterModelDraft = $state('google/gemini-2.5-flash');
+	let apiKeyDraft = $state('');
+	let backendSaving = $state(false);
+	let backendTesting = $state(false);
+	let backendFeedback = $state<{ tone: 'ok' | 'err'; text: string } | null>(null);
+
+	$effect(() => {
+		if (backend && !backendSaving) {
+			providerDraft = backend.provider;
+			geminiModelDraft = backend.geminiModel;
+			openrouterModelDraft = backend.openrouterModel;
+		}
+	});
+
+	const backendBadgeLabel = $derived.by(() => {
+		if (!backend) return 'Backend';
+		if (backend.provider === 'gemini') {
+			return backend.ready ? `Gemini · ${backend.geminiModel.replace('gemini-', '')}` : 'Gemini (no key)';
+		}
+		if (backend.provider === 'openrouter') {
+			const short = backend.openrouterModel.split('/').pop() || backend.openrouterModel;
+			return backend.ready ? `OR · ${short}` : 'OpenRouter (no key)';
+		}
+		if (backend.provider === 'external') return 'External MCP';
+		return 'Local Director';
+	});
 
 	const drivingMode = $derived<DrivingMode>(snapshot?.drivingMode ?? 'codrive');
 	const wheelHeld = $derived(Boolean(snapshot?.wheelHeldByOperator));
@@ -72,12 +115,74 @@
 		const text = (customText ?? draft).trim();
 		if (!text || sending) return;
 		sending = true;
+		sendError = '';
 		if (!customText) draft = '';
 		try {
 			await onSendMessage(text);
 			await scrollBottom();
+		} catch (cause) {
+			sendError = cause instanceof Error ? cause.message : 'Could not deliver Co-Drive message.';
+			if (!customText) draft = text;
 		} finally {
 			sending = false;
+		}
+	}
+
+	async function saveBackendConfig(clearKey = false): Promise<void> {
+		if (!onSaveBackend || backendSaving) return;
+		backendSaving = true;
+		backendFeedback = null;
+		try {
+			const patch: AgentBackendPatch = {
+				provider: providerDraft,
+				geminiModel: geminiModelDraft,
+				openrouterModel: openrouterModelDraft
+			};
+			if (providerDraft === 'gemini') {
+				if (clearKey) patch.clearGeminiApiKey = true;
+				else if (apiKeyDraft.trim()) patch.geminiApiKey = apiKeyDraft.trim();
+			} else if (providerDraft === 'openrouter') {
+				if (clearKey) patch.clearOpenrouterApiKey = true;
+				else if (apiKeyDraft.trim()) patch.openrouterApiKey = apiKeyDraft.trim();
+			}
+			const updated = await onSaveBackend(patch);
+			apiKeyDraft = '';
+			backendFeedback = {
+				tone: updated.ready ? 'ok' : 'err',
+				text: updated.statusNote
+			};
+		} catch (cause) {
+			backendFeedback = {
+				tone: 'err',
+				text: cause instanceof Error ? cause.message : 'Failed to save agent backend.'
+			};
+		} finally {
+			backendSaving = false;
+		}
+	}
+
+	async function runBackendTest(): Promise<void> {
+		if (!onTestBackend || backendTesting) return;
+		backendTesting = true;
+		backendFeedback = null;
+		try {
+			const res = await onTestBackend();
+			backendFeedback = res.ok
+				? {
+						tone: 'ok',
+						text: `Verified (${res.latencyMs}ms): ${res.replyPreview ?? 'OK'}`
+					}
+				: {
+						tone: 'err',
+						text: res.error || 'Connection test failed.'
+					};
+		} catch (cause) {
+			backendFeedback = {
+				tone: 'err',
+				text: cause instanceof Error ? cause.message : 'Connection test failed.'
+			};
+		} finally {
+			backendTesting = false;
 		}
 	}
 
@@ -110,7 +215,9 @@
 				<div>
 					<div class="rail-title">Agent OS Co-Drive</div>
 					<div class="rail-sub">
-						{#if externalAgents.length > 0}
+						{#if backend?.provider === 'gemini' || backend?.provider === 'openrouter'}
+							{backendBadgeLabel}{#if externalAgents.length > 0} · MCP live{/if}
+						{:else if externalAgents.length > 0}
 							{externalAgents.map((a) => a.label).join(', ')} · MCP live
 						{:else}
 							Director ready · HTTP MCP active
@@ -214,6 +321,17 @@
 			<button
 				type="button"
 				class="signals-toggle"
+				class:on={backendPanelOpen || Boolean(backend && (backend.provider === 'gemini' || backend.provider === 'openrouter') && backend.ready)}
+				aria-expanded={backendPanelOpen}
+				data-testid="codrive-backend-toggle"
+				onclick={() => (backendPanelOpen = !backendPanelOpen)}
+				title="Configure Agent LLM backend (Google Gemini, OpenRouter, Local Director, or External MCP)"
+			>
+				Backend
+			</button>
+			<button
+				type="button"
+				class="signals-toggle"
 				class:on={signalsEnabled}
 				aria-pressed={signalsEnabled}
 				data-testid="codrive-signals-toggle"
@@ -223,6 +341,134 @@
 				{signalsEnabled ? 'Signals: Live' : 'Signals: Off'}
 			</button>
 		</div>
+
+		{#if backendPanelOpen && onSaveBackend}
+			<div class="backend-drawer" data-testid="codrive-backend-panel">
+				<div class="backend-row">
+					<label class="backend-label" for="codrive-backend-provider">Agent Backend</label>
+					<select
+						id="codrive-backend-provider"
+						class="backend-input"
+						data-testid="codrive-backend-provider"
+						bind:value={providerDraft}
+						onchange={() => {
+							apiKeyDraft = '';
+							backendFeedback = null;
+						}}
+					>
+						<option value="gemini">Google Gemini (Direct)</option>
+						<option value="openrouter">OpenRouter (Multi-Model)</option>
+						<option value="local">Local Director (Fast Commands)</option>
+						<option value="external">External MCP Only (/api/mcp)</option>
+					</select>
+				</div>
+
+				{#if providerDraft === 'gemini'}
+					<div class="backend-row">
+						<label class="backend-label" for="codrive-gemini-model">Gemini Model</label>
+						<select
+							id="codrive-gemini-model"
+							class="backend-input"
+							bind:value={geminiModelDraft}
+						>
+							{#each backend?.geminiModels ?? [] as m (m.id)}
+								<option value={m.id}>{m.label}</option>
+							{/each}
+						</select>
+					</div>
+					<div class="backend-row">
+						<label class="backend-label" for="codrive-gemini-key">
+							Gemini API Key
+							{#if backend?.hasGeminiKey}
+								<span class="backend-key-badge">Saved ({backend.geminiKeyPreview})</span>
+							{/if}
+						</label>
+						<input
+							id="codrive-gemini-key"
+							type="password"
+							class="backend-input"
+							data-testid="codrive-backend-apikey"
+							placeholder={backend?.hasGeminiKey ? 'Paste new key to replace…' : 'AIza…'}
+							bind:value={apiKeyDraft}
+							autocomplete="off"
+						/>
+					</div>
+				{:else if providerDraft === 'openrouter'}
+					<div class="backend-row">
+						<label class="backend-label" for="codrive-or-model">OpenRouter Model</label>
+						<input
+							id="codrive-or-model"
+							type="text"
+							list="codrive-openrouter-models"
+							class="backend-input"
+							bind:value={openrouterModelDraft}
+							placeholder="google/gemini-2.5-flash"
+						/>
+						<datalist id="codrive-openrouter-models">
+							{#each backend?.openrouterModels ?? [] as m (m.id)}
+								<option value={m.id}>{m.label}</option>
+							{/each}
+						</datalist>
+					</div>
+					<div class="backend-row">
+						<label class="backend-label" for="codrive-or-key">
+							OpenRouter API Key
+							{#if backend?.hasOpenrouterKey}
+								<span class="backend-key-badge">Saved ({backend.openrouterKeyPreview})</span>
+							{/if}
+						</label>
+						<input
+							id="codrive-or-key"
+							type="password"
+							class="backend-input"
+							data-testid="codrive-backend-apikey"
+							placeholder={backend?.hasOpenrouterKey ? 'Paste new key to replace…' : 'sk-or-v1-…'}
+							bind:value={apiKeyDraft}
+							autocomplete="off"
+						/>
+					</div>
+				{/if}
+
+				<div class="backend-actions">
+					<button
+						type="button"
+						class="backend-btn primary"
+						data-testid="codrive-backend-save"
+						disabled={backendSaving}
+						onclick={() => void saveBackendConfig(false)}
+					>
+						{backendSaving ? 'Saving…' : 'Save'}
+					</button>
+					{#if onTestBackend}
+						<button
+							type="button"
+							class="backend-btn"
+							data-testid="codrive-backend-test"
+							disabled={backendTesting || backendSaving}
+							onclick={() => void runBackendTest()}
+						>
+							{backendTesting ? 'Testing…' : 'Test'}
+						</button>
+					{/if}
+					{#if (providerDraft === 'gemini' && backend?.geminiKeySource === 'stored') || (providerDraft === 'openrouter' && backend?.openrouterKeySource === 'stored')}
+						<button
+							type="button"
+							class="backend-btn"
+							disabled={backendSaving}
+							onclick={() => void saveBackendConfig(true)}
+						>
+							Clear Key
+						</button>
+					{/if}
+				</div>
+
+				{#if backendFeedback}
+					<p class="backend-feedback {backendFeedback.tone}" role="status">
+						{backendFeedback.text}
+					</p>
+				{/if}
+			</div>
+		{/if}
 
 		{#if wheelHeld}
 			<div class="wheel-banner" role="status">
@@ -309,6 +555,17 @@
 					{/if}
 				</article>
 			{/each}
+
+			{#if sending}
+				<div class="thinking-pill" role="status">
+					Thinking &amp; running tools…
+				</div>
+			{/if}
+			{#if sendError}
+				<div class="error-banner" role="alert">
+					{sendError}
+				</div>
+			{/if}
 		</div>
 
 		<!-- Quick Co-Drive Velocity Chips -->
@@ -552,6 +809,103 @@
 		color: var(--color-status-warn);
 		font-size: var(--text-2xs);
 		font-weight: var(--weight-semibold);
+	}
+
+	.backend-drawer {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 10px 12px;
+		background: var(--color-surface-card);
+		border-bottom: 1px solid var(--color-border-subtle);
+	}
+
+	.backend-row {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+
+	.backend-label {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 6px;
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+		font-weight: var(--weight-semibold);
+	}
+
+	.backend-key-badge {
+		font-family: var(--font-mono);
+		color: var(--color-status-ok);
+	}
+
+	.backend-input {
+		width: 100%;
+		padding: 6px 8px;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-strong);
+		background: var(--color-surface-sunken);
+		color: var(--color-text-primary);
+		font-family: var(--font-sans);
+		font-size: var(--text-xs);
+	}
+
+	.backend-actions {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+
+	.backend-btn {
+		padding: 5px 10px;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-strong);
+		background: var(--color-surface-sunken);
+		color: var(--color-text-secondary);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-semibold);
+		cursor: pointer;
+	}
+
+	.backend-btn.primary {
+		border-color: var(--color-accent-interactive);
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
+	}
+
+	.backend-feedback {
+		margin: 0;
+		font-size: var(--text-2xs);
+		line-height: 1.4;
+	}
+
+	.backend-feedback.ok {
+		color: var(--color-status-ok);
+	}
+
+	.backend-feedback.err {
+		color: var(--color-status-danger);
+	}
+
+	.thinking-pill {
+		align-self: flex-start;
+		padding: 5px 10px;
+		border-radius: var(--radius-full);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-card);
+		color: var(--color-text-muted);
+		font-size: var(--text-2xs);
+	}
+
+	.error-banner {
+		padding: 7px 10px;
+		border-radius: var(--radius-lg);
+		border: 1px solid var(--color-status-danger);
+		background: var(--color-surface-card);
+		color: var(--color-status-danger);
+		font-size: var(--text-xs);
 	}
 
 	.chat-feed {
