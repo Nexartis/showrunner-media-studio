@@ -10,7 +10,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createOrFindTopic, extractSocialHandles, runTopicResearch } from '@nexartis/signal-core';
-import { BUMPER_MAX_DURATION_SECONDS } from './branding-inventory';
+import { BUMPER_MAX_DURATION_SECONDS, sha256FileSync } from './branding-inventory';
 import {
 	analyzeBrandingReviews,
 	listBrandingReviews,
@@ -45,6 +45,10 @@ import {
 import { getEmbeddedSignalRuntime } from './signal-runtime';
 import { getShowrunnerBrandedUploadManager } from './showrunner-branded-upload';
 import { resolveArtifactRoot } from './media-boundary';
+import {
+	analyzeMediaIntelligence,
+	readCachedMediaIntelligence
+} from './analysis/contextual-intelligence';
 
 export interface AutopilotConfig {
 	enabled: boolean;
@@ -828,6 +832,40 @@ export class ShowrunnerAutopilot {
 				'brand',
 				`Started auto-branding job ${job.id} for ${readyToBrandShas.length} video(s) (${this.config.defaultPreset}).`
 			);
+		}
+
+		// Step D: Contextual intelligence pass (LUFS, BPM, energy, opening/ending cadence) on
+		// up to 6 unanalyzed local videos per poll so every new intake arrives Show-Compiler-ready.
+		if (this.config.autoAnalyzeQc) {
+			const artifactRoot = resolveArtifactRoot(runtimeEnv);
+			let analyzedIntelCount = 0;
+			for (const item of afterVal.items) {
+				if (analyzedIntelCount >= 6) break;
+				if (item.isTest || item.probeError || item.decision === 'held') continue;
+				const filePath = item.brandedPath || item.filePath;
+				if (!filePath || !existsSync(filePath)) continue;
+				const targetSha = item.brandedPath ? sha256FileSync(filePath) : item.sourceSha256;
+				const existingIntel = await readCachedMediaIntelligence(artifactRoot, targetSha);
+				if (existingIntel) continue;
+				try {
+					await analyzeMediaIntelligence({
+						filePath,
+						sha256: targetSha,
+						durationSeconds: item.durationSeconds ?? 180,
+						artifactRoot,
+						metadataText: `${item.label.title} ${item.label.artist} ${item.note ?? ''}`
+					});
+					analyzedIntelCount += 1;
+				} catch {
+					// Non-fatal: will retry on a later poll or on-demand in Show Compiler
+				}
+			}
+			if (analyzedIntelCount > 0) {
+				this.record(
+					'qc',
+					`Computed contextual intelligence (LUFS/BPM/energy/ending cadence) for ${analyzedIntelCount} video(s).`
+				);
+			}
 		}
 	}
 }
