@@ -20,6 +20,7 @@ function resolveToken() {
 	if (process.env.MEDIA_STUDIO_MCP_TOKEN) return process.env.MEDIA_STUDIO_MCP_TOKEN.trim();
 	const candidates = [
 		process.env.MEDIA_STUDIO_DATA_DIR && path.join(process.env.MEDIA_STUDIO_DATA_DIR, 'agent-os-token'),
+		path.join(os.homedir(), 'Library', 'Application Support', 'Showrunner Media Studio', 'agent-os-token'),
 		path.join(os.homedir(), 'Library', 'Application Support', 'showrunner-media-studio', 'agent-os-token'),
 		path.join(os.homedir(), '.local', 'share', 'showrunner-media-studio', 'agent-os-token'),
 		path.join(process.cwd(), '.showrunner-studio', 'agent-os-token')
