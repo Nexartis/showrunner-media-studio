@@ -115,6 +115,7 @@ export interface AgentPromptCard {
 	kind: 'choice' | 'approval';
 	agentId: string;
 	agentLabel: string;
+	transport?: 'http-mcp' | 'stdio-mcp' | 'internal-director';
 	title: string;
 	question: string;
 	actionName?: string;
@@ -125,6 +126,7 @@ export interface AgentPromptCard {
 	operatorNote?: string | null;
 	createdAt: string;
 	resolvedAt?: string | null;
+	consumedAt?: string | null;
 }
 
 export interface OaeiReceiptEnvelope {

@@ -11,8 +11,28 @@ import * as env from '$app/env/private';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { invokeStudioAction, listStudioMcpTools } from '$lib/server/agent-os/action-registry';
-import { getAgentOsHub } from '$lib/server/agent-os/session-hub';
+import { getAgentOsHub, verifyAgentOsBearerToken } from '$lib/server/agent-os/session-hub';
 import { requireLocalControlPlane } from '../local/_control-plane';
+
+const NO_STORE = { 'cache-control': 'no-store' } as const;
+
+function requireMcpBearer(request: Request): Response | null {
+	const authHeader = request.headers.get('authorization') ?? '';
+	const bearer = authHeader.toLowerCase().startsWith('bearer ')
+		? authHeader.slice(7).trim()
+		: request.headers.get('x-agent-os-token')?.trim();
+	if (!verifyAgentOsBearerToken(bearer)) {
+		return json(
+			{
+				jsonrpc: '2.0',
+				id: null,
+				error: { code: -32001, message: 'Unauthorized: valid Agent OS Bearer token required.' }
+			},
+			{ status: 401, headers: NO_STORE }
+		);
+	}
+	return null;
+}
 
 const MCP_PROTOCOL_VERSION = '2025-03-26';
 
@@ -57,37 +77,57 @@ function rpcError(
 export const GET: RequestHandler = async (event) => {
 	const ctx = requireLocalControlPlane(event);
 	if (ctx instanceof Response) return ctx;
+	const denied = requireMcpBearer(event.request);
+	if (denied) return denied;
+	const accept = (event.request.headers.get('accept') ?? '').toLowerCase();
+	if (accept.includes('text/event-stream') && !accept.includes('application/json')) {
+		return new Response('SSE stream not offered on /api/mcp; use POST JSON-RPC 2.0', {
+			status: 405,
+			headers: { allow: 'POST, GET', ...NO_STORE }
+		});
+	}
 	const tools = listStudioMcpTools();
 	const hub = getAgentOsHub();
-	return json({
-		ok: true,
-		name: 'showrunner-media-studio',
-		version: '1.0.0',
-		protocolVersion: MCP_PROTOCOL_VERSION,
-		transport: 'streamable-http',
-		toolCount: tools.length,
-		drivingState: hub.getDrivingState(),
-		agents: hub.getSnapshot().agents
-	});
+	return json(
+		{
+			ok: true,
+			name: 'showrunner-media-studio',
+			version: '1.0.0',
+			protocolVersion: MCP_PROTOCOL_VERSION,
+			transport: 'streamable-http',
+			toolCount: tools.length,
+			drivingState: hub.getDrivingState(),
+			agents: hub.getSnapshot().agents
+		},
+		{ headers: NO_STORE }
+	);
 };
 
 export const POST: RequestHandler = async (event) => {
 	const ctx = requireLocalControlPlane(event);
 	if (ctx instanceof Response) return ctx;
+	const denied = requireMcpBearer(event.request);
+	if (denied) return denied;
 
 	const body = (await event.request.json().catch(() => null)) as JsonRpcRequest | null;
 	if (!body || typeof body !== 'object' || typeof body.method !== 'string') {
 		return rpcError(null, -32600, 'Invalid JSON-RPC 2.0 MCP request', 400);
 	}
 
-	const agentId =
+	const rawAgentId =
 		event.request.headers.get('x-agent-id')?.trim() ||
 		(typeof body.params?.clientInfo === 'object' &&
 		body.params.clientInfo !== null &&
 		typeof (body.params.clientInfo as Record<string, unknown>).name === 'string'
 			? String((body.params.clientInfo as Record<string, unknown>).name)
 			: 'external-mcp-agent');
-	const agentLabel = event.request.headers.get('x-agent-label')?.trim() || agentId;
+	const agentId = rawAgentId.slice(0, 64);
+	const agentLabel = (event.request.headers.get('x-agent-label')?.trim() || agentId).slice(0, 80);
+
+	// Standard MCP Streamable HTTP: JSON-RPC notifications (no id) return 202 Accepted
+	if (body.id === undefined && body.method.startsWith('notifications/')) {
+		return new Response(null, { status: 202, headers: NO_STORE });
+	}
 
 	const hub = getAgentOsHub();
 	const runtimeEnv = { ...process.env, ...env, ...(event.platform?.env ?? {}) } as Record<

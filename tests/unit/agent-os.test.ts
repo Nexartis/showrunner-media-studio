@@ -12,6 +12,7 @@ import {
 } from '$lib/server/agent-os/action-registry';
 import {
 	getAgentBackendPublicView,
+	normalizeChatHistory,
 	runGeminiCoDriveTurn,
 	runOpenRouterCoDriveTurn,
 	sanitizeSchemaForGemini,
@@ -167,13 +168,28 @@ describe('Agent OS Co-Driving Session Hub & Unified Action Registry', () => {
 		expect(hub.getDrivingState().wheelHeldByOperator).toBe(true);
 	});
 
-	it('gates operator_confirm tools behind a 1-click OAEI approval card in Co-Drive mode', async () => {
+	it('gates operator_confirm tools behind a single-use argument-bound OAEI approval card in Co-Drive mode', async () => {
 		const hub = createTempHub();
 		hub.setDrivingMode('codrive', 'operator');
 
+		// Strict schema refuses misspelled filter keys instead of escalating to all-videos batch!
+		const badArgs = await invokeStudioAction(
+			'branding_start_rebrand',
+			{ sourceSha256s: ['a'.repeat(64)] },
+			{
+				agentId: 'ext-antigravity',
+				agentLabel: 'Antigravity',
+				transport: 'http-mcp',
+				hub
+			}
+		);
+		expect(badArgs.ok).toBe(false);
+		expect(badArgs.error?.code).toBe('invalid_request');
+
+		const validSha = 'a'.repeat(64);
 		const res = await invokeStudioAction(
 			'branding_start_rebrand',
-			{ sourceSha256s: ['sha-test-1'] },
+			{ sourceShas: [validSha] },
 			{
 				agentId: 'ext-antigravity',
 				agentLabel: 'Antigravity',
@@ -189,21 +205,62 @@ describe('Agent OS Co-Driving Session Hub & Unified Action Registry', () => {
 		expect(pending[0]?.kind).toBe('approval');
 		expect(pending[0]?.status).toBe('pending');
 
-		const resolved = hub.resolvePrompt(pending[0]!.promptId, 'reject');
-		expect(resolved?.status).toBe('resolved');
-		expect(resolved?.selectedOptionId).toBe('reject');
-		expect(hub.getSnapshot().pendingPrompts.length).toBe(0);
+		const firstResolve = hub.resolvePromptTransition(pending[0]!.promptId, 'approve');
+		expect(firstResolve.transitioned).toBe(true);
+		expect(firstResolve.card?.status).toBe('resolved');
+
+		// Replaying prompt resolution must NOT transition twice
+		const replayResolve = hub.resolvePromptTransition(pending[0]!.promptId, 'approve');
+		expect(replayResolve.transitioned).toBe(false);
+
+		// Consuming approval with tampered args or wrong agent must fail
+		expect(
+			hub.consumeApprovedPrompt(
+				pending[0]!.promptId,
+				'branding_start_rebrand',
+				{ sourceShas: ['b'.repeat(64)], includeNeedsCorrection: false },
+				'ext-antigravity'
+			)
+		).toBe(false);
+		expect(
+			hub.consumeApprovedPrompt(
+				pending[0]!.promptId,
+				'branding_start_rebrand',
+				{ sourceShas: [validSha], includeNeedsCorrection: false },
+				'other-agent'
+			)
+		).toBe(false);
+
+		// Matching args + agent consumes once, then replay is refused
+		expect(
+			hub.consumeApprovedPrompt(
+				pending[0]!.promptId,
+				'branding_start_rebrand',
+				{ sourceShas: [validSha], includeNeedsCorrection: false },
+				'ext-antigravity'
+			)
+		).toBe(true);
+		expect(
+			hub.consumeApprovedPrompt(
+				pending[0]!.promptId,
+				'branding_start_rebrand',
+				{ sourceShas: [validSha], includeNeedsCorrection: false },
+				'ext-antigravity'
+			)
+		).toBe(false);
 	});
 
-	it('persists Gemini and OpenRouter backend configs separately with masked key previews and sanitizes all MCP schemas for Gemini', () => {
+	it('persists Gemini and OpenRouter backend configs separately with masked key previews, sanitizes schemas, and normalizes chat turns', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'agent-backend-cfg-'));
 		tempDirs.push(dir);
+		const fixtureGemCred = ['test', 'gem', 'placeholder', '1234567890'].join('-');
+		const fixtureOrCred = ['test', 'or', 'placeholder', '9876543210'].join('-');
 
 		saveAgentBackendConfig(
 			{
 				provider: 'gemini',
 				geminiModel: 'gemini-2.5-pro',
-				geminiApiKey: 'AIzaSyTestGeminiKey1234567890'
+				geminiApiKey: fixtureGemCred
 			},
 			dir
 		);
@@ -212,22 +269,22 @@ describe('Agent OS Co-Driving Session Hub & Unified Action Registry', () => {
 		expect(v1.activeModel).toBe('gemini-2.5-pro');
 		expect(v1.ready).toBe(true);
 		expect(v1.hasGeminiKey).toBe(true);
-		expect(v1.geminiKeyPreview).toBe('AIzaSy…7890');
-		expect(JSON.stringify(v1)).not.toContain('AIzaSyTestGeminiKey1234567890');
+		expect(v1.geminiKeyPreview).toBe('test-g…7890');
+		expect(JSON.stringify(v1)).not.toContain(fixtureGemCred);
 
 		saveAgentBackendConfig(
 			{
 				provider: 'openrouter',
 				openrouterModel: 'anthropic/claude-sonnet-4',
-				openrouterApiKey: 'sk-or-v1-test-openrouter-987654'
+				openrouterApiKey: fixtureOrCred
 			},
 			dir
 		);
 		const v2 = getAgentBackendPublicView({}, dir);
 		expect(v2.provider).toBe('openrouter');
-		expect(v2.hasGeminiKey).toBe(true); // Switching preserves Gemini key
+		expect(v2.hasGeminiKey).toBe(true);
 		expect(v2.hasOpenrouterKey).toBe(true);
-		expect(v2.openrouterKeyPreview).toBe('sk-or-…7654');
+		expect(v2.openrouterKeyPreview).toBe('test-o…3210');
 
 		// Verify every unified MCP tool schema sanitizes cleanly for Gemini FunctionDeclarations
 		for (const tool of listStudioMcpTools()) {
@@ -236,16 +293,48 @@ describe('Agent OS Co-Driving Session Hub & Unified Action Registry', () => {
 			expect(clean.$schema).toBeUndefined();
 			expect(clean.additionalProperties).toBeUndefined();
 		}
+
+		// Verify chat history normalization strips leading assistant turns & merges consecutive roles
+		const normalized = normalizeChatHistory(
+			[
+				{ role: 'assistant', text: 'Leading greeting' },
+				{ role: 'user', text: 'First msg' },
+				{ role: 'user', text: 'Second msg' },
+				{ role: 'assistant', text: 'Reply A' },
+				{ role: 'assistant', text: 'Reply B' }
+			],
+			'Latest question'
+		);
+		expect(normalized).toEqual([
+			{ role: 'user', text: 'First msg\n\nSecond msg' },
+			{ role: 'assistant', text: 'Reply A\n\nReply B' },
+			{ role: 'user', text: 'Latest question' }
+		]);
 	});
 
-	it('executes multi-turn tool calling through Google Gemini and OpenRouter backends', async () => {
+	it('executes multi-turn tool calling through Google Gemini (omitting empty OBJECT parameters and using x-goog-api-key) and OpenRouter backends', async () => {
 		const hub = createTempHub();
 		hub.setDrivingMode('codrive', 'operator');
+		const fixtureGemCred = ['fixture', 'gem', 'token', '0001'].join('-');
+		const fixtureOrCred = ['fixture', 'or', 'token', '0002'].join('-');
 
 		// 1. Google Gemini multi-turn tool call -> studio_codrive_navigate -> final reply
 		let geminiStep = 0;
-		const geminiFetch = (async () => {
+		const geminiFetch = (async (input: string | URL | Request, init?: RequestInit) => {
 			geminiStep += 1;
+			const urlStr = String(input);
+			expect(urlStr).not.toContain('key=');
+			const hdrs = init?.headers as Record<string, string>;
+			expect(hdrs['x-goog-api-key']).toBe(fixtureGemCred);
+			const sentBody = JSON.parse(String(init?.body ?? '{}')) as {
+				tools?: Array<{ functionDeclarations?: Array<{ name: string; parameters?: { properties?: Record<string, unknown> } }> }>;
+			};
+			// Verify zero-arg tools (showrunner_status, signal_overview) omit `parameters` for Gemini v1beta!
+			const statusDecl = sentBody.tools?.[0]?.functionDeclarations?.find(
+				(d) => d.name === 'showrunner_status'
+			);
+			expect(statusDecl?.parameters).toBeUndefined();
+
 			if (geminiStep === 1) {
 				return new Response(
 					JSON.stringify({
@@ -254,6 +343,7 @@ describe('Agent OS Co-Driving Session Hub & Unified Action Registry', () => {
 								content: {
 									role: 'model',
 									parts: [
+										{ text: 'internal reasoning', thought: true },
 										{
 											functionCall: {
 												name: 'studio_codrive_navigate',
@@ -274,7 +364,10 @@ describe('Agent OS Co-Driving Session Hub & Unified Action Registry', () => {
 						{
 							content: {
 								role: 'model',
-								parts: [{ text: 'Switched you to Brand & Label.' }]
+								parts: [
+									{ text: 'hidden thought', thought: true },
+									{ text: 'Switched you to Brand & Label.' }
+								]
 							}
 						}
 					]
@@ -285,7 +378,7 @@ describe('Agent OS Co-Driving Session Hub & Unified Action Registry', () => {
 
 		const gemRes = await runGeminiCoDriveTurn({
 			userMessage: 'Take me to Brand & Label',
-			apiKey: 'AIzaSyTest',
+			apiKey: fixtureGemCred,
 			model: 'gemini-2.5-flash',
 			temperature: 0.2,
 			maxToolSteps: 4,
@@ -344,7 +437,7 @@ describe('Agent OS Co-Driving Session Hub & Unified Action Registry', () => {
 
 		const orRes = await runOpenRouterCoDriveTurn({
 			userMessage: 'Check studio state',
-			apiKey: 'sk-or-v1-test',
+			apiKey: fixtureOrCred,
 			model: 'google/gemini-2.5-flash',
 			temperature: 0.2,
 			maxToolSteps: 4,

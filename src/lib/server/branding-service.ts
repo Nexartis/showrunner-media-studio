@@ -668,7 +668,10 @@ function findReplayableRebrandJob(requestKey: string): RebrandJob | null {
 		try {
 			const job = JSON.parse(readFileSync(jobPath, 'utf8')) as RebrandJob;
 			if (job.requestKey !== requestKey || job.status === 'failed') continue;
-			candidates.push(readRebrandJob(job.id));
+			const live = readRebrandJob(job.id);
+			if (live.status === 'failed') continue;
+			if (live.status === 'completed' && !existsSync(live.outDir)) continue;
+			candidates.push(live);
 		} catch {
 			// A malformed job record cannot prove identity; a new job is created.
 		}
@@ -677,7 +680,7 @@ function findReplayableRebrandJob(requestKey: string): RebrandJob | null {
 }
 
 function writeJsonAtomic(path: string, value: unknown): void {
-	const temp = `${path}.${process.pid}.tmp`;
+	const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
 	writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
 	renameSync(temp, path);
 }

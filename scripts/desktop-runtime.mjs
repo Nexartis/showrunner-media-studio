@@ -82,7 +82,7 @@ cpSync(BUILD, join(OUT, 'build'), { recursive: true });
 renameSync(join(OUT, 'build', 'index.js'), join(OUT, 'build', 'server.js'));
 writeFileSync(
 	join(OUT, 'build', 'index.js'),
-	"// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary\nprocess.env.BODY_SIZE_LIMIT ??= '2M';\nawait import('./server.js');\n"
+	"// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary\nprocess.env.BODY_SIZE_LIMIT ??= '2G';\nawait import('./server.js');\n"
 );
 for (const staticDir of ['static/fonts', 'static/assets']) {
 	const src = join(REPO, staticDir);

@@ -197,20 +197,59 @@ async function discoverViaDuckDuckGo(
 	return hits;
 }
 
+function isPrivateOrLoopbackHost(hostname: string): boolean {
+	const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+	if (!h || h === 'localhost' || h === '::1' || h.endsWith('.local') || h.endsWith('.internal')) {
+		return true;
+	}
+	if (/^127\./.test(h) || /^10\./.test(h) || /^169\.254\./.test(h) || /^0\./.test(h)) return true;
+	if (/^192\.168\./.test(h)) return true;
+	if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+	if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)) return true;
+	if (/^(fc|fd|fe[89ab])[0-9a-f]{2}:/i.test(h)) return true;
+	return false;
+}
+
+function isSafePublicResearchUrl(raw: string): boolean {
+	try {
+		const parsed = new URL(raw);
+		if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+		if (parsed.username || parsed.password) return false;
+		if (parsed.port && parsed.port !== '80' && parsed.port !== '443') return false;
+		return !isPrivateOrLoopbackHost(parsed.hostname);
+	} catch {
+		return false;
+	}
+}
+
 async function fetchPublicPageText(
 	url: string,
 	fetchFn: typeof fetch
 ): Promise<{ status: number; title: string; text: string } | null> {
 	try {
-		const res = await fetchFn(url, {
-			headers: {
-				'user-agent': 'ShowrunnerMediaStudio/1.0 SIGNAL-ResearchMonster',
-				accept: 'text/html,text/plain,application/json'
-			},
-			redirect: 'follow',
-			signal: AbortSignal.timeout(7_000)
-		});
-		if (!res.ok) return null;
+		if (!isSafePublicResearchUrl(url)) return null;
+		let currentUrl = url;
+		let res: Response | null = null;
+		for (let hop = 0; hop < 4; hop++) {
+			res = await fetchFn(currentUrl, {
+				headers: {
+					'user-agent': 'ShowrunnerMediaStudio/1.0 SIGNAL-ResearchMonster',
+					accept: 'text/html,text/plain,application/json'
+				},
+				redirect: 'manual',
+				signal: AbortSignal.timeout(7_000)
+			});
+			if (res.status >= 300 && res.status < 400) {
+				const loc = res.headers.get('location');
+				if (!loc) return null;
+				const nextUrl = new URL(loc, currentUrl).toString();
+				if (!isSafePublicResearchUrl(nextUrl)) return null;
+				currentUrl = nextUrl;
+				continue;
+			}
+			break;
+		}
+		if (!res || !res.ok) return null;
 		const contentType = res.headers.get('content-type') || '';
 		if (!/text|json|xml|html/i.test(contentType)) return null;
 		const raw = (await res.text()).slice(0, 180_000);

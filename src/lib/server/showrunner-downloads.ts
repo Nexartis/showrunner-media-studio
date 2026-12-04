@@ -14,16 +14,16 @@ import {
 	existsSync,
 	mkdirSync,
 	readFileSync,
+	realpathSync,
 	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync
 } from 'node:fs';
-import { dirname, extname, join, relative, resolve, sep } from 'node:path';
-import { extractSocialHandles } from '@nexartis/signal-core';
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { extractSocialHandles } from '../../../packages/signal-core/src/index';
 import {
 	absorbDesktopSetCookieRotation,
-	buildDesktopAuthHeaders,
 	ensureFreshDesktopSession,
 	refreshDesktopShowrunnerTokens,
 	resolveConfiguredSources,
@@ -157,16 +157,29 @@ function parseContentDispositionFilename(header: string | null): string | null {
 	return basicMatch?.[1]?.trim() || null;
 }
 
+const SAFE_VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.m4v', '.webm', '.mkv']);
+
 function inferExtension(fileName: string | null, contentType: string | null): string {
 	if (fileName) {
-		const ext = extname(fileName);
-		if (ext && ext.length <= 6) return ext;
+		const ext = extname(fileName).toLowerCase();
+		if (SAFE_VIDEO_EXTENSIONS.has(ext)) return ext;
 	}
 	const type = (contentType ?? '').toLowerCase();
 	if (type.includes('quicktime')) return '.mov';
 	if (type.includes('webm')) return '.webm';
 	if (type.includes('x-matroska')) return '.mkv';
 	return '.mp4';
+}
+
+function isDisallowedRedirectHost(hostname: string): boolean {
+	const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+	if (!h || h === 'localhost' || h === '::1' || h.endsWith('.local')) return true;
+	if (/^127\./.test(h) || /^10\./.test(h) || /^169\.254\./.test(h) || /^0\./.test(h)) return true;
+	if (/^192\.168\./.test(h)) return true;
+	if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+	if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)) return true;
+	if (/^(fc|fd|fe[89ab])[0-9a-f]{2}:/i.test(h)) return true;
+	return false;
 }
 
 async function hashFileSha256(filePath: string): Promise<string> {
@@ -560,13 +573,27 @@ export class ShowrunnerDownloadManager {
 
 	openFolder(targetPath?: string | null): { ok: boolean; path: string; message?: string } {
 		mkdirSync(this.intakeRoot, { recursive: true });
-		let openTarget = this.intakeRoot;
+		const canonicalRoot = realpathSync(this.intakeRoot);
+		let openTarget = canonicalRoot;
 		if (targetPath?.trim()) {
 			const candidate = resolve(targetPath.trim());
-			const rel = relative(this.intakeRoot, candidate);
-			const inside = rel === '' || (!rel.startsWith('..') && !rel.startsWith(`..${sep}`));
-			if (inside && existsSync(candidate)) {
-				openTarget = statSync(candidate).isDirectory() ? candidate : dirname(candidate);
+			if (existsSync(candidate)) {
+				try {
+					const canonicalCandidate = realpathSync(candidate);
+					const rel = relative(canonicalRoot, canonicalCandidate);
+					const inside =
+						rel === '' || (!rel.startsWith('..') && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+					if (inside) {
+						const dir = statSync(canonicalCandidate).isDirectory()
+							? canonicalCandidate
+							: dirname(canonicalCandidate);
+						if (!dir.toLowerCase().endsWith('.app')) {
+							openTarget = dir;
+						}
+					}
+				} catch {
+					// Keep canonicalRoot on invalid symlink
+				}
 			}
 		}
 		try {
@@ -576,7 +603,8 @@ export class ShowrunnerDownloadManager {
 					: process.platform === 'win32'
 						? 'explorer'
 						: 'xdg-open';
-			const child = spawn(cmd, [openTarget], { detached: true, stdio: 'ignore' });
+			const args = process.platform === 'darwin' ? ['-a', 'Finder', openTarget] : [openTarget];
+			const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
 			child.unref();
 			return { ok: true, path: openTarget };
 		} catch (error) {
@@ -630,25 +658,104 @@ export class ShowrunnerDownloadManager {
 				if (fresh.ok) storedSession = fresh.session;
 			}
 
-			const buildHeaders = (): Record<string, string> => {
+			if (storedSession) {
+				// F-03: Refuse arbitrary caller-supplied sourceBaseUrl values not configured on this session
+				const allowedOrigins = new Set<string>();
+				if (storedSession.showrunnerBaseUrl) {
+					try {
+						allowedOrigins.add(new URL(storedSession.showrunnerBaseUrl).origin);
+					} catch {
+						// ignore
+					}
+				}
+				for (const src of resolveConfiguredSources(storedSession)) {
+					try {
+						allowedOrigins.add(new URL(src.baseUrl).origin);
+					} catch {
+						// ignore
+					}
+				}
+				for (const plane of Object.values(PLANE_HOSTS)) {
+					try {
+						allowedOrigins.add(new URL(plane.ocmeco).origin);
+					} catch {
+						// ignore
+					}
+				}
+				if (job.showrunnerBaseUrl) {
+					let requestedOrigin = '';
+					try {
+						requestedOrigin = new URL(job.showrunnerBaseUrl).origin;
+					} catch {
+						requestedOrigin = '';
+					}
+					if (!requestedOrigin || !allowedOrigins.has(requestedOrigin)) {
+						throw Object.assign(
+							new Error('Download source origin is not in configured Showrunner sources.'),
+							{ code: 'untrusted_download_source' }
+						);
+					}
+				}
+			}
+
+			// F-03: Never send long-lived refresh_token on media downloads; use Bearer + access_token only
+			const buildDownloadHeaders = (): Record<string, string> => {
 				if (storedSession) {
 					return {
 						authorization: `Bearer ${storedSession.accessToken}`,
-						cookie: `access_token=${storedSession.accessToken}; refresh_token=${storedSession.refreshToken}`
+						cookie: `access_token=${storedSession.accessToken}`
 					};
 				}
 				return { cookie: session.cookie };
 			};
 
-			const fetchWithAuthRetry = async (targetUrl: string): Promise<Response> => {
-				let res = await this.fetchFn(targetUrl, {
-					headers: buildHeaders(),
-					redirect: 'follow',
-					signal: controller.signal
-				});
-				if (storedSession) {
-					storedSession = absorbDesktopSetCookieRotation(res, storedSession, this.sessionPath);
+			const fetchFollowingSafeRedirects = async (
+				initialUrl: string,
+				initialHeaders: Record<string, string>
+			): Promise<Response> => {
+				let currentUrl = initialUrl;
+				const initialOrigin = new URL(initialUrl).origin;
+				let headers: Record<string, string> = { ...initialHeaders };
+				for (let hop = 0; hop < 6; hop++) {
+					const res = await this.fetchFn(currentUrl, {
+						headers,
+						redirect: 'manual',
+						signal: controller.signal
+					});
+					const isSameOrigin = new URL(currentUrl).origin === initialOrigin;
+					if (storedSession && isSameOrigin) {
+						storedSession = absorbDesktopSetCookieRotation(res, storedSession, this.sessionPath);
+					}
+					if (res.status >= 300 && res.status < 400) {
+						const loc = res.headers.get('location');
+						if (!loc) return res;
+						const nextUrl = new URL(loc, currentUrl);
+						const crossesOrigin = nextUrl.origin !== initialOrigin;
+						if (crossesOrigin) {
+							if (
+								(nextUrl.protocol !== 'https:' && nextUrl.protocol !== 'http:') ||
+								isDisallowedRedirectHost(nextUrl.hostname)
+							) {
+								throw Object.assign(
+									new Error(`Blocked unsafe cross-origin download redirect to ${nextUrl.hostname}.`),
+									{ code: 'unsafe_download_redirect' }
+								);
+							}
+							// Strip credentials before following any cross-origin CDN/R2/S3 presigned URL
+							headers = {};
+						}
+						currentUrl = nextUrl.toString();
+						continue;
+					}
+					return res;
 				}
+				throw Object.assign(new Error('Too many redirects during video download.'), {
+					code: 'download_too_many_redirects'
+				});
+			};
+
+			const fetchWithAuthRetry = async (targetUrl: string): Promise<Response> => {
+				let res = await fetchFollowingSafeRedirects(targetUrl, buildDownloadHeaders());
 				if ((res.status === 401 || res.status === 403) && storedSession) {
 					const refreshed = await refreshDesktopShowrunnerTokens({
 						session: storedSession,
@@ -657,12 +764,7 @@ export class ShowrunnerDownloadManager {
 					});
 					if (refreshed.ok) {
 						storedSession = refreshed.session;
-						res = await this.fetchFn(targetUrl, {
-							headers: buildDesktopAuthHeaders(storedSession),
-							redirect: 'follow',
-							signal: controller.signal
-						});
-						storedSession = absorbDesktopSetCookieRotation(res, storedSession, this.sessionPath);
+						res = await fetchFollowingSafeRedirects(targetUrl, buildDownloadHeaders());
 					}
 				}
 				return res;
@@ -795,6 +897,11 @@ export class ShowrunnerDownloadManager {
 
 			partPath = `${finalPath}.${job.id}.part`;
 			const writer = createWriteStream(partPath);
+			let writerError: Error | null = null;
+			writer.on('error', (err) => {
+				writerError = err instanceof Error ? err : new Error(String(err));
+				controller.abort();
+			});
 			const hash = createHash('sha256');
 			const reader = response.body.getReader();
 
@@ -804,6 +911,7 @@ export class ShowrunnerDownloadManager {
 
 			try {
 				while (true) {
+					if (writerError) throw writerError;
 					const { done, value } = await reader.read();
 					if (done) break;
 					if (!value || value.byteLength === 0) continue;
@@ -811,8 +919,20 @@ export class ShowrunnerDownloadManager {
 					hash.update(value);
 					if (!writer.write(value)) {
 						await new Promise<void>((resolveDrain, rejectDrain) => {
-							writer.once('drain', resolveDrain);
-							writer.once('error', rejectDrain);
+							if (writerError) {
+								rejectDrain(writerError);
+								return;
+							}
+							const onDrain = () => {
+								writer.off('error', onErr);
+								resolveDrain();
+							};
+							const onErr = (err: Error) => {
+								writer.off('drain', onDrain);
+								rejectDrain(err);
+							};
+							writer.once('drain', onDrain);
+							writer.once('error', onErr);
 						});
 					}
 
@@ -846,9 +966,10 @@ export class ShowrunnerDownloadManager {
 				}
 			}
 
+			if (writerError) throw writerError;
 			await new Promise<void>((resolveClose, rejectClose) => {
-				writer.on('finish', resolveClose);
-				writer.on('error', rejectClose);
+				writer.once('finish', resolveClose);
+				writer.once('error', rejectClose);
 				writer.end();
 			});
 
@@ -856,6 +977,18 @@ export class ShowrunnerDownloadManager {
 				rmSync(partPath, { force: true });
 				this.persistJournal(true);
 				return;
+			}
+
+			if (
+				job.bytesDownloaded <= 0 ||
+				(declaredLength !== null && declaredLength > 0 && job.bytesDownloaded < declaredLength)
+			) {
+				throw Object.assign(
+					new Error(
+						`Download truncated (${job.bytesDownloaded} of ${declaredLength ?? '?'} bytes received).`
+					),
+					{ code: 'download_truncated' }
+				);
 			}
 
 			job.status = 'verifying';
@@ -907,9 +1040,10 @@ export class ShowrunnerDownloadManager {
 	private writeMetaSidecar(finalPath: string, job: ShowrunnerDownloadJob): void {
 		try {
 			const metaPath = `${finalPath}.meta.json`;
+			const tmpPath = `${metaPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
 			const extracted = job.description ? extractSocialHandles(job.description) : [];
 			writeFileSync(
-				metaPath,
+				tmpPath,
 				`${JSON.stringify(
 					{
 						schemaVersion: 1,
@@ -934,6 +1068,7 @@ export class ShowrunnerDownloadManager {
 					2
 				)}\n`
 			);
+			renameSync(tmpPath, metaPath);
 		} catch {
 			// Sidecar metadata is best-effort; video file custody is already complete.
 		}

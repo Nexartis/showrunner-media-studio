@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
-	import { onMount, onDestroy, tick } from 'svelte';
+	import { onMount, onDestroy, tick, untrack } from 'svelte';
 	import { beforeNavigate } from '$app/navigation';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { Button } from '$lib/components/ui';
@@ -300,11 +300,18 @@
 	$effect(() => onDraftStateChange?.({ dirty: dirtyRows.length > 0, busy }));
 
 	// Stream live Branding & Review context to the Agent OS telemetry hub
+	// (untrack currentTime so playback ontimeupdate 4x/sec never floods telemetry/SSE)
+	let pendingSelectSha = '';
+	let pendingSelectFilePath = '';
+	let pendingPlayerCmd: Record<string, unknown> | null = null;
+	let lastTelemetryTimeBucket = -1;
+
 	$effect(() => {
 		const drawers: string[] = [];
 		if (creatorsDrawerOpen) drawers.push('creators');
 		if (autopilotDrawerOpen) drawers.push('autopilot');
 		if (signalDrawerOpen) drawers.push('signal');
+		const snapshotTime = untrack(() => Math.round(currentTime * 10) / 10);
 		publishOperatorContext({
 			station: 'branding',
 			subTab: 'review',
@@ -318,7 +325,7 @@
 			openDrawers: drawers,
 			player: selectedItem
 				? {
-						currentTime,
+						currentTime: snapshotTime,
 						duration: effectiveDuration,
 						isPlaying,
 						muted: playerMuted,
@@ -327,6 +334,27 @@
 				: null
 		});
 	});
+
+	function applyPlayerCommand(payload: Record<string, unknown>): void {
+		const action = String(payload.action ?? '');
+		if (action === 'variant') {
+			const variant = payload.variant === 'original' ? 'original' : 'branded';
+			previewVariant = variant;
+			flashSeekPulse(variant === 'branded' ? 'Branded' : 'Original');
+			return;
+		}
+		if (!previewVideoEl || previewVideoEl.readyState < 1) {
+			pendingPlayerCmd = payload;
+			return;
+		}
+		if (action === 'play') void previewVideoEl.play().catch(() => {});
+		else if (action === 'pause') previewVideoEl.pause();
+		else if (action === 'intro') jumpIntro();
+		else if (action === 'outro') jumpOutroLabel();
+		else if (action === 'seek' && typeof payload.seconds === 'number') {
+			seekPreview(payload.seconds, formatDuration(payload.seconds), true);
+		}
+	}
 
 	function handleAgentUiCommand(event: Event): void {
 		const cmd = (event as CustomEvent<AgentUiCommand>).detail;
@@ -342,20 +370,16 @@
 			const match = items.find(
 				(row) => (sha && row.sourceSha256 === sha) || (filePath && row.filePath === filePath)
 			);
-			if (match) selectItem(match, 'monitor');
-		} else if (cmd.type === 'player_control') {
-			const action = String(cmd.payload.action ?? '');
-			if (action === 'play') void previewVideoEl?.play().catch(() => {});
-			else if (action === 'pause') previewVideoEl?.pause();
-			else if (action === 'intro') jumpIntro();
-			else if (action === 'outro') jumpOutroLabel();
-			else if (action === 'seek' && typeof cmd.payload.seconds === 'number') {
-				seekPreview(cmd.payload.seconds, formatDuration(cmd.payload.seconds), true);
-			} else if (action === 'variant') {
-				const variant = cmd.payload.variant === 'original' ? 'original' : 'branded';
-				previewVariant = variant;
-				flashSeekPulse(variant === 'branded' ? 'Branded' : 'Original');
+			if (match) {
+				pendingSelectSha = '';
+				pendingSelectFilePath = '';
+				selectItem(match, 'monitor');
+			} else if (sha || filePath) {
+				pendingSelectSha = sha;
+				pendingSelectFilePath = filePath;
 			}
+		} else if (cmd.type === 'player_control') {
+			applyPlayerCommand(cmd.payload);
 		} else if (cmd.type === 'open_drawer') {
 			const drawer = String(cmd.payload.drawer ?? '');
 			creatorsDrawerOpen = drawer === 'creators';
@@ -378,6 +402,21 @@
 				search = cmd.payload.search;
 			}
 		} else if (cmd.type === 'refresh_station') {
+			if (typeof cmd.payload.selectItemId === 'string') {
+				pendingSelectSha = cmd.payload.selectItemId;
+			}
+			if (typeof cmd.payload.jobId === 'string' && cmd.payload.jobId) {
+				const jid = cmd.payload.jobId;
+				void fetch(`/api/branding/jobs/${encodeURIComponent(jid)}`)
+					.then((r) => r.json())
+					.then((d) => {
+						if (d?.ok && d.job) {
+							job = d.job;
+							if (d.job.status === 'running') pollJob();
+						}
+					})
+					.catch(() => {});
+			}
 			if (dirtyRows.length === 0) void load();
 			void loadAutopilot(true);
 		}
@@ -515,15 +554,19 @@
 	function handleScrubKey(event: KeyboardEvent): void {
 		if (event.key === 'ArrowRight') {
 			event.preventDefault();
+			event.stopPropagation();
 			skipBy(10);
 		} else if (event.key === 'ArrowLeft') {
 			event.preventDefault();
+			event.stopPropagation();
 			skipBy(-10);
 		} else if (event.key === 'Home') {
 			event.preventDefault();
+			event.stopPropagation();
 			jumpIntro();
 		} else if (event.key === 'End') {
 			event.preventDefault();
+			event.stopPropagation();
 			jumpOutroLabel();
 		}
 	}
@@ -538,8 +581,19 @@
 	}
 
 	function handleGlobalKeydown(event: KeyboardEvent): void {
+		if (event.defaultPrevented) return;
+		if (document.querySelector('dialog[open]')) return;
+		const targetEl = event.target instanceof Element ? event.target : null;
+		// Never hijack keys while operator is interacting with Co-Drive rail, top dock, or dialogs
+		if (targetEl?.closest('.codrive-rail, .dock-stage, .dock-peek-shell, dialog')) return;
+
 		if (event.metaKey || event.ctrlKey) {
-			if (event.key === 'Enter' && selectedItem && isEditableTarget(event.target)) {
+			if (
+				event.key === 'Enter' &&
+				selectedItem &&
+				isEditableTarget(event.target) &&
+				targetEl?.closest('.editor-card')
+			) {
 				event.preventDefault();
 				void saveAndRerender(selectedItem);
 			}
@@ -560,6 +614,10 @@
 			}
 		}
 		if (isEditableTarget(event.target)) return;
+
+		const onInteractiveControl = Boolean(
+			targetEl?.closest('button, a, summary, [role="button"], [role="tab"], input[type="checkbox"]')
+		);
 
 		if (event.key === 'ArrowDown') {
 			event.preventDefault();
@@ -591,7 +649,7 @@
 			}
 			return;
 		}
-		if (event.key === ' ' || event.code === 'Space') {
+		if ((event.key === ' ' || event.code === 'Space') && !onInteractiveControl) {
 			event.preventDefault();
 			togglePlayPause();
 			return;
@@ -628,14 +686,11 @@
 			}
 			return;
 		}
-		if (event.key === 'Tab') {
-			// Toggle keyboard arrow-key mode between Queue (Intro/Outro) and Monitor (±10s scrub) without touching the mouse
+		// Use 'Z' (never native Tab) to toggle Queue/Monitor arrow-key mode so keyboard navigation stays WCAG 2.1.2 compliant
+		if (event.key === 'z' || event.key === 'Z') {
 			event.preventDefault();
 			focusZone = focusZone === 'queue' ? 'monitor' : 'queue';
 			flashSeekPulse(focusZone === 'queue' ? 'Queue · Intro/Outro' : 'Monitor · ±10s');
-			if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
-				document.activeElement.blur();
-			}
 		}
 	}
 
@@ -644,6 +699,7 @@
 		window.addEventListener('beforeunload', warnUnsaved);
 		window.addEventListener('keydown', handleGlobalKeydown);
 		window.addEventListener('agent-os:ui-command', handleAgentUiCommand);
+		window.dispatchEvent(new CustomEvent('agent-os:station-ready', { detail: { station: 'branding' } }));
 		void load();
 		void loadAutopilot();
 		void loadSignalHealth();
@@ -660,6 +716,20 @@
 			window.removeEventListener('beforeunload', warnUnsaved);
 			window.removeEventListener('keydown', handleGlobalKeydown);
 			window.removeEventListener('agent-os:ui-command', handleAgentUiCommand);
+			window.dispatchEvent(
+				new CustomEvent('agent-os:station-unmounted', { detail: { station: 'branding' } })
+			);
+			publishOperatorContext({
+				selectedItemId: null,
+				selectedTitle: null,
+				selectedArtist: null,
+				selectedHandle: null,
+				filter: null,
+				search: null,
+				dirty: false,
+				openDrawers: [],
+				player: null
+			});
 		}
 	});
 
@@ -949,6 +1019,18 @@
 			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Branding review unavailable');
 			items = data.items;
 			rememberBaseline(items);
+			if (pendingSelectSha || pendingSelectFilePath) {
+				const deferred = items.find(
+					(item) =>
+						(pendingSelectSha && item.sourceSha256 === pendingSelectSha) ||
+						(pendingSelectFilePath && item.filePath === pendingSelectFilePath)
+				);
+				pendingSelectSha = '';
+				pendingSelectFilePath = '';
+				if (deferred) {
+					selectItem(deferred, 'monitor');
+				}
+			}
 			if (!selectedSha || !items.some((item) => item.sourceSha256 === selectedSha)) {
 				const first = items.find((item) => !item.isTest) ?? items[0];
 				if (first) {
@@ -1637,7 +1719,7 @@
 			<div class="empty-actions">
 				<Button variant="primary" size="sm" onclick={() => void load()}>Reload intake</Button>
 				{#if onNavigateStation}
-					<Button variant="secondary" size="sm" onclick={() => onNavigateStation('showrunner')}>
+					<Button variant="secondary" size="sm" onclick={() => onNavigateStation('downloads')}>
 						Open Download Manager
 					</Button>
 				{/if}
@@ -1822,13 +1904,31 @@
 										if (Number.isFinite(el.duration) && el.duration > 0) {
 											mediaDuration = el.duration;
 										}
-										if (pendingAutoPlay || autoPlayOnSwitch) {
+										if (pendingPlayerCmd) {
+											const nextCmd = pendingPlayerCmd;
+											pendingPlayerCmd = null;
+											applyPlayerCommand(nextCmd);
+										} else if (pendingAutoPlay || autoPlayOnSwitch) {
 											pendingAutoPlay = false;
 											void el.play().catch(() => {});
 										}
 									}}
 									ontimeupdate={(event) => {
-										currentTime = event.currentTarget.currentTime;
+										const nextTime = event.currentTarget.currentTime;
+										currentTime = nextTime;
+										const bucket = Math.floor(nextTime / 2);
+										if (bucket !== lastTelemetryTimeBucket && selectedItem) {
+											lastTelemetryTimeBucket = bucket;
+											publishOperatorContext({
+												player: {
+													currentTime: Math.round(nextTime * 10) / 10,
+													duration: effectiveDuration,
+													isPlaying,
+													muted: playerMuted,
+													variant: effectivePreviewVariant
+												}
+											});
+										}
 									}}
 									onplay={() => (isPlaying = true)}
 									onpause={() => (isPlaying = false)}
@@ -1852,9 +1952,8 @@
 					</div>
 
 					<!-- Focused Editor Card for the active video -->
-					<div
+					<section
 						class="editor-card"
-						role="row"
 						aria-label={selectedItem.fileName}
 						data-oaei-target="branding-editor"
 					>
@@ -2121,13 +2220,13 @@
 						<div class="hotkey-hint">
 							<span><kbd>↑</kbd><kbd>↓</kbd> Next/Prev</span>
 							<span><kbd>←</kbd><kbd>→</kbd> {focusZone === 'queue' ? 'Intro / Outro' : '±10s scrub'}</span>
-							<span><kbd>Tab</kbd> Switch mode</span>
+							<span><kbd>Z</kbd> Switch mode</span>
 							<span><kbd>Space</kbd> Play</span>
 							<span><kbd>B</kbd> Branded/Orig</span>
 							<span><kbd>E</kbd> Edit</span>
 							<span><kbd>⌘↵</kbd> Save &amp; Re-render</span>
 						</div>
-					</div>
+					</section>
 				{/if}
 			</section>
 
@@ -2316,7 +2415,7 @@
 		font-size: var(--text-2xs);
 		font-weight: 600;
 		padding: 0.2rem 0.5rem;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		background: var(--color-status-warn-soft);
 		border: 1px solid var(--color-status-warn-border);
 		color: var(--color-status-warn);
@@ -2327,7 +2426,7 @@
 		font-weight: 600;
 		letter-spacing: var(--tracking-wide);
 		padding: 0.22rem 0.55rem;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		background: var(--color-status-warn-soft);
 		border: 1px solid var(--color-status-warn-border);
 		color: var(--color-status-warn);
@@ -2343,7 +2442,7 @@
 		font-size: var(--text-2xs);
 		font-weight: 600;
 		padding: 0.2rem 0.55rem;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		border: 1px solid var(--color-border-subtle);
 		background: var(--color-surface-raised);
 		color: var(--color-text-secondary);
@@ -2435,7 +2534,7 @@
 	.btn-ghost:hover:not(:disabled),
 	.btn-mini:hover:not(:disabled) {
 		border-color: var(--color-border-strong);
-		background: var(--color-surface-hover);
+		background: var(--color-surface-overlay);
 	}
 	.btn-primary {
 		background: var(--color-accent-interactive);
@@ -2590,7 +2689,7 @@
 	.zone-chip {
 		font-size: var(--text-2xs);
 		padding: 0.16rem 0.45rem;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		border: 1px solid var(--color-border-subtle);
 		color: var(--color-text-muted);
 		white-space: nowrap;
@@ -2620,7 +2719,7 @@
 		position: relative;
 		flex: 1;
 		height: 0.55rem;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		background: var(--color-surface-raised);
 		border: 1px solid var(--color-border-subtle);
 		cursor: pointer;
@@ -2635,18 +2734,18 @@
 	}
 	.intro-marker {
 		left: 0;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 	}
 	.outro-marker {
 		right: 0;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 	}
 	.scrubber-fill {
 		position: absolute;
 		left: 0;
 		top: 0;
 		bottom: 0;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		background: var(--color-accent-interactive);
 		pointer-events: none;
 	}
@@ -2655,7 +2754,7 @@
 		top: 50%;
 		width: 0.72rem;
 		height: 0.72rem;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		background: var(--color-text-primary);
 		border: 2px solid var(--color-accent-interactive);
 		transform: translate(-50%, -50%);
@@ -2864,7 +2963,7 @@
 		font: inherit;
 		font-size: var(--text-2xs);
 		padding: 0.22rem 0.5rem;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		border: 1px solid var(--color-border-subtle);
 		background: var(--color-surface-raised);
 		color: var(--color-text-secondary);
@@ -2996,7 +3095,7 @@
 		font-size: var(--text-2xs);
 		font-weight: 600;
 		padding: 0.14rem 0.45rem;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		border: 1px solid var(--color-border-subtle);
 		background: var(--color-surface-raised);
 		color: var(--color-text-secondary);
@@ -3048,7 +3147,7 @@
 		border: 1px solid var(--color-accent-interactive-border);
 		background: var(--color-accent-interactive-soft);
 		color: var(--color-accent-interactive);
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		font-size: var(--text-2xs);
 		font-weight: 600;
 		padding: 0.12rem 0.5rem;

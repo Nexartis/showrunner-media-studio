@@ -9,7 +9,7 @@
 // reactive long-poll signal waits, and durable SQLite receipt/chat history.
 
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import Database from 'better-sqlite3';
 import { resolveDesktopIntakeRoot } from '../local-showrunner-session';
@@ -100,9 +100,12 @@ export function getOrCreateAgentOsToken(): string {
 				return existing;
 			}
 		}
-		mkdirSync(dirname(tokenFile), { recursive: true });
+		mkdirSync(dirname(tokenFile), { recursive: true, mode: 0o700 });
 		const fresh = `sms_${randomBytes(24).toString('hex')}`;
-		writeFileSync(tokenFile, `${fresh}\n`, { mode: 0o600 });
+		const tmp = `${tokenFile}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+		writeFileSync(tmp, `${fresh}\n`, { mode: 0o600 });
+		chmodSync(tmp, 0o600);
+		renameSync(tmp, tokenFile);
 		cachedToken = fresh;
 		return fresh;
 	} catch {
@@ -163,6 +166,7 @@ export class AgentOsSessionHub {
 	private wheelHeldByOperator = false;
 	private wheelHeldReason: string | null = null;
 	private wheelHeldUntilMs: number | null = null;
+	private wheelHoldTimer: ReturnType<typeof setTimeout> | null = null;
 	private signalsEnabled = true;
 	private telemetry: OperatorTelemetrySnapshot = DEFAULT_TELEMETRY();
 	private recentGestures: OperatorGestureEvent[] = [];
@@ -183,9 +187,15 @@ export class AgentOsSessionHub {
 		if (this.db) return this.db;
 		try {
 			const dbFile = this.explicitDbPath ?? agentOsDbPath();
-			mkdirSync(dirname(dbFile), { recursive: true });
+			mkdirSync(dirname(dbFile), { recursive: true, mode: 0o700 });
 			const db = new Database(dbFile);
+			try {
+				chmodSync(dbFile, 0o600);
+			} catch {
+				// Best-effort permission tightening
+			}
 			db.pragma('journal_mode = WAL');
+			db.pragma('synchronous = NORMAL');
 			db.pragma('busy_timeout = 4000');
 			db.exec(CREATE_SCHEMA);
 			this.db = db;
@@ -367,9 +377,21 @@ export class AgentOsSessionHub {
 	 * holds indefinitely until the operator explicitly clicks Resume Agent.
 	 */
 	takeWheel(reason = 'Operator took the wheel', durationMs?: number): void {
+		if (this.wheelHoldTimer) {
+			clearTimeout(this.wheelHoldTimer);
+			this.wheelHoldTimer = null;
+		}
 		this.wheelHeldByOperator = true;
 		this.wheelHeldReason = reason;
 		this.wheelHeldUntilMs = durationMs ? Date.now() + durationMs : null;
+		if (durationMs && durationMs > 0) {
+			this.wheelHoldTimer = setTimeout(() => {
+				this.wheelHoldTimer = null;
+				this.refreshWheelHold();
+				this.broadcast({ type: 'mode', data: this.getDrivingState() });
+			}, durationMs + 25);
+			this.wheelHoldTimer.unref?.();
+		}
 		this.clearCursor();
 		this.recordGesture({
 			kind: 'take_wheel',
@@ -381,6 +403,10 @@ export class AgentOsSessionHub {
 	}
 
 	resumeAgent(): void {
+		if (this.wheelHoldTimer) {
+			clearTimeout(this.wheelHoldTimer);
+			this.wheelHoldTimer = null;
+		}
 		this.wheelHeldByOperator = false;
 		this.wheelHeldReason = null;
 		this.wheelHeldUntilMs = null;
@@ -403,18 +429,27 @@ export class AgentOsSessionHub {
 		status?: AgentPresenceStatus;
 		currentAction?: string | null;
 	}): AgentSessionPresence {
+		this.pruneStaleAgents();
+		const id = input.agentId.slice(0, 64);
 		const now = new Date().toISOString();
-		const existing = this.agents.get(input.agentId);
+		const existing = this.agents.get(id);
+		if (!existing && this.agents.size >= 32) {
+			const oldestKey = this.agents.keys().next().value;
+			if (oldestKey) this.agents.delete(oldestKey);
+		}
 		const record: AgentSessionPresence = {
-			agentId: input.agentId,
-			label: input.label || existing?.label || input.agentId,
+			agentId: id,
+			label: (input.label || existing?.label || id).slice(0, 80),
 			transport: input.transport,
 			status: input.status ?? existing?.status ?? 'idle',
-			currentAction: input.currentAction !== undefined ? input.currentAction : (existing?.currentAction ?? null),
+			currentAction:
+				input.currentAction !== undefined
+					? input.currentAction
+					: (existing?.currentAction ?? null),
 			connectedAt: existing?.connectedAt ?? now,
 			lastSeenAt: now
 		};
-		this.agents.set(input.agentId, record);
+		this.agents.set(id, record);
 		this.broadcast({ type: 'presence', data: { agents: [...this.agents.values()] } });
 		return record;
 	}
@@ -764,17 +799,31 @@ export class AgentOsSessionHub {
 		kind: 'choice' | 'approval';
 		agentId: string;
 		agentLabel?: string;
+		transport?: AgentSessionPresence['transport'];
 		title: string;
 		question: string;
 		actionName?: string;
 		actionArgs?: Record<string, unknown>;
 		options: AgentPromptOption[];
 	}): AgentPromptCard {
+		if (this.pendingPrompts.size >= 100) {
+			for (const [key, existing] of this.pendingPrompts.entries()) {
+				if (existing.status !== 'pending') {
+					this.pendingPrompts.delete(key);
+					if (this.pendingPrompts.size < 100) break;
+				}
+			}
+			if (this.pendingPrompts.size >= 100) {
+				const oldestKey = this.pendingPrompts.keys().next().value;
+				if (oldestKey) this.pendingPrompts.delete(oldestKey);
+			}
+		}
 		const card: AgentPromptCard = {
 			promptId: `prm_${randomUUID().replace(/-/g, '').slice(0, 10)}`,
 			kind: input.kind,
 			agentId: input.agentId,
 			agentLabel: input.agentLabel || input.agentId,
+			...(input.transport ? { transport: input.transport } : {}),
 			title: input.title,
 			question: input.question,
 			...(input.actionName ? { actionName: input.actionName } : {}),
@@ -784,7 +833,8 @@ export class AgentOsSessionHub {
 			selectedOptionId: null,
 			operatorNote: null,
 			createdAt: new Date().toISOString(),
-			resolvedAt: null
+			resolvedAt: null,
+			consumedAt: null
 		};
 		this.pendingPrompts.set(card.promptId, card);
 		this.appendChat({
@@ -798,9 +848,14 @@ export class AgentOsSessionHub {
 		return card;
 	}
 
-	resolvePrompt(promptId: string, optionId: string, operatorNote?: string): AgentPromptCard | null {
+	resolvePromptTransition(
+		promptId: string,
+		optionId: string,
+		operatorNote?: string
+	): { card: AgentPromptCard | null; transitioned: boolean } {
 		const card = this.pendingPrompts.get(promptId);
-		if (!card || card.status !== 'pending') return card ?? null;
+		if (!card) return { card: null, transitioned: false };
+		if (card.status !== 'pending') return { card, transitioned: false };
 		const resolved: AgentPromptCard = {
 			...card,
 			status: 'resolved',
@@ -838,7 +893,36 @@ export class AgentOsSessionHub {
 			clearTimeout(w.timer);
 			w.resolve(resolved);
 		}
-		return resolved;
+		return { card: resolved, transitioned: true };
+	}
+
+	resolvePrompt(promptId: string, optionId: string, operatorNote?: string): AgentPromptCard | null {
+		return this.resolvePromptTransition(promptId, optionId, operatorNote).card;
+	}
+
+	/**
+	 * Atomically validate and consume a single-use approval prompt, binding it to
+	 * the approving action name, canonical argument JSON, agentId, and 15-minute TTL.
+	 */
+	consumeApprovedPrompt(
+		promptId: string,
+		actionName: string,
+		argsObj: Record<string, unknown>,
+		agentId: string
+	): boolean {
+		const card = this.pendingPrompts.get(promptId);
+		if (!card) return false;
+		if (card.kind !== 'approval' || card.status !== 'resolved') return false;
+		if (card.selectedOptionId !== 'approve') return false;
+		if (card.consumedAt) return false;
+		if (card.actionName !== actionName) return false;
+		if (card.agentId !== agentId) return false;
+		if (card.resolvedAt && Date.now() - Date.parse(card.resolvedAt) > 15 * 60_000) return false;
+		const expectedArgs = JSON.stringify(card.actionArgs ?? {});
+		const actualArgs = JSON.stringify(argsObj ?? {});
+		if (expectedArgs !== actualArgs) return false;
+		this.pendingPrompts.set(promptId, { ...card, consumedAt: new Date().toISOString() });
+		return true;
 	}
 
 	getPrompt(promptId: string): AgentPromptCard | null {
@@ -852,11 +936,9 @@ export class AgentOsSessionHub {
 		const clamped = Math.min(25_000, Math.max(500, timeoutMs));
 		return new Promise((resolvePromise) => {
 			const timer = setTimeout(() => {
-				const list = this.promptWaiters.get(promptId) ?? [];
-				this.promptWaiters.set(
-					promptId,
-					list.filter((w) => w.timer !== timer)
-				);
+				const list = (this.promptWaiters.get(promptId) ?? []).filter((w) => w.timer !== timer);
+				if (list.length === 0) this.promptWaiters.delete(promptId);
+				else this.promptWaiters.set(promptId, list);
 				resolvePromise(this.pendingPrompts.get(promptId) ?? null);
 			}, clamped);
 			timer.unref?.();
@@ -868,6 +950,7 @@ export class AgentOsSessionHub {
 
 	close(): void {
 		if (this.cursorClearTimer) clearTimeout(this.cursorClearTimer);
+		if (this.wheelHoldTimer) clearTimeout(this.wheelHoldTimer);
 		for (const w of this.signalWaiters) clearTimeout(w.timer);
 		this.signalWaiters.clear();
 		for (const list of this.promptWaiters.values()) {

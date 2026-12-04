@@ -61,6 +61,14 @@ const FORBIDDEN_SEGMENTS = new Set([
 	'.kube'
 ]);
 
+const FORBIDDEN_SECRET_FILES = new Set([
+	'agent-os-token',
+	'agent-os-backend.json',
+	'showrunner-connection.json',
+	'signal-config.json',
+	'providers.json'
+]);
+
 function hasForbiddenShape(canonical: string): string | null {
 	const segments = canonical.split(/[/\\]+/);
 	for (let index = 0; index < segments.length; index += 1) {
@@ -69,6 +77,7 @@ function hasForbiddenShape(canonical: string): string | null {
 		// so the forbidden check must never depend on the on-disk casing.
 		const lower = segment.toLowerCase();
 		if (FORBIDDEN_SEGMENTS.has(lower)) return `forbidden_segment:${segment}`;
+		if (FORBIDDEN_SECRET_FILES.has(lower)) return `forbidden_secret_file:${segment}`;
 		// GCloud credentials live under `.config/gcloud`; `.config` alone is a
 		// legitimate media-adjacent directory, so match the pair.
 		if (lower === '.config' && segments[index + 1]?.toLowerCase() === 'gcloud') {
@@ -77,7 +86,15 @@ function hasForbiddenShape(canonical: string): string | null {
 		if (lower === '.env' || lower.startsWith('.env.')) return 'forbidden_env_file';
 		if (lower.endsWith('.pem') || lower.endsWith('.key')) return 'forbidden_key_file';
 		if (lower === 'id_rsa' || lower === 'id_ed25519') return 'forbidden_private_key';
-		if (lower.endsWith('.sqlite') || lower.endsWith('.sqlite3')) return 'forbidden_database';
+		if (
+			lower.endsWith('.sqlite') ||
+			lower.endsWith('.sqlite3') ||
+			lower.endsWith('.db') ||
+			lower.endsWith('.db-wal') ||
+			lower.endsWith('.db-shm')
+		) {
+			return 'forbidden_database';
+		}
 	}
 	return null;
 }

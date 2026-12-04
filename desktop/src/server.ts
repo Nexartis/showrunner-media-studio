@@ -572,9 +572,21 @@ export function createDesktopHandler(
       } catch {
         return new Response("Malformed host header", { status: 400 });
       }
-      if (!loopbackOriginForPort(requestedHost, desktopPort, url.port)) {
+      if (
+        requestedHost.username ||
+        requestedHost.password ||
+        requestedHost.pathname !== "/" ||
+        requestedHost.search ||
+        requestedHost.hash ||
+        !loopbackOriginForPort(requestedHost, desktopPort, url.port)
+      ) {
         return new Response("Invalid host header", { status: 403 });
       }
+    }
+
+    // Reject cross-site browser requests early (CSRF / DNS-rebinding defense in depth)
+    if (req.headers.get("sec-fetch-site") === "cross-site") {
+      return new Response("Forbidden cross-site request", { status: 403 });
     }
 
     // Origin header verification for CSRF/cross-origin protection
@@ -772,11 +784,14 @@ export function createDesktopHandler(
       const headers = new Headers(req.headers);
       headers.set("x-forwarded-host", url.host);
       headers.set("x-forwarded-proto", url.protocol.replace(":", ""));
-      // The Studio is the origin of record for its own CSRF check. The desktop
-      // is a loopback reverse proxy, so present the upstream's origin (and let
-      // fetch set its Host) instead of the desktop window's origin. Without
-      // this every mutating /api/local call is refused by SvelteKit CSRF.
-      headers.set("origin", originUrl.origin);
+      // The Studio is the origin of record for its own CSRF check. Only rewrite
+      // Origin when the incoming request actually presented a verified Origin
+      // (and never forge Origin onto `/api/mcp`, which requires Bearer auth).
+      if (originHeader && url.pathname !== "/api/mcp") {
+        headers.set("origin", originUrl.origin);
+      } else {
+        headers.delete("origin");
+      }
       const referer = headers.get("referer");
       if (referer) {
         try {

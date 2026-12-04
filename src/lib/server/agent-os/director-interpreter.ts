@@ -58,7 +58,12 @@ export async function handleOperatorCoDriveMessage(
 	}
 
 	// 2. Player transport co-driving ("outro", "intro", "play", "pause", "branded", "original")
-	if (/\b(check|jump|go to|show)?\s*(outro|closing|end label)\b/.test(lower)) {
+	if (
+		/^(?:check|jump(?:\s+to)?|go\s+to|show)\s+(?:the\s+)?(?:outro|closing(?:\s+label)?|end\s+label)$/i.test(
+			lower
+		) ||
+		/^(?:outro|check outro)$/i.test(lower)
+	) {
 		const res = await invokeStudioAction('studio_codrive_player', { action: 'outro' }, ctx);
 		return hub.appendChat({
 			sender: 'agent',
@@ -70,7 +75,12 @@ export async function handleOperatorCoDriveMessage(
 			receipt: res.receipt
 		});
 	}
-	if (/\b(check|jump|go to|show)?\s*(intro|opening|start)\b/.test(lower)) {
+	if (
+		/^(?:check|jump(?:\s+to)?|go\s+to|show)\s+(?:the\s+)?(?:intro|opening(?:\s+label)?|start of (?:the )?(?:video|clip))$/i.test(
+			lower
+		) ||
+		/^(?:intro|check intro)$/i.test(lower)
+	) {
 		const res = await invokeStudioAction('studio_codrive_player', { action: 'intro' }, ctx);
 		return hub.appendChat({
 			sender: 'agent',

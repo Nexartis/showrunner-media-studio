@@ -17,31 +17,54 @@
 			resolvedBox = null;
 			return;
 		}
-		if (cursor.target) {
-			const el = document.querySelector<HTMLElement>(
-				`[data-oaei-target="${CSS.escape(cursor.target)}"]`
-			);
-			if (el) {
-				const rect = el.getBoundingClientRect();
-				if (rect.width > 0 && rect.height > 0) {
-					resolvedBox = {
-						left: rect.left,
-						top: rect.top,
-						width: rect.width,
-						height: rect.height
-					};
-					pointerPos = {
-						x: Math.min(window.innerWidth - 24, rect.left + Math.min(rect.width * 0.5, 160)),
-						y: Math.min(window.innerHeight - 24, rect.top + Math.min(rect.height * 0.5, 48))
-					};
-					return;
+		const activeCursor = cursor;
+		let rafId = 0;
+		let retries = 0;
+
+		const updatePosition = () => {
+			if (activeCursor.target) {
+				const el = document.querySelector<HTMLElement>(
+					`[data-oaei-target="${CSS.escape(activeCursor.target)}"]`
+				);
+				if (el) {
+					const rect = el.getBoundingClientRect();
+					if (rect.width > 0 && rect.height > 0) {
+						resolvedBox = {
+							left: rect.left,
+							top: rect.top,
+							width: rect.width,
+							height: rect.height
+						};
+						pointerPos = {
+							x: Math.min(window.innerWidth - 240, Math.max(12, rect.left + Math.min(rect.width * 0.5, 160))),
+							y: Math.min(window.innerHeight - 48, Math.max(12, rect.top + Math.min(rect.height * 0.5, 48)))
+						};
+						return;
+					}
+				}
+				if (retries < 12) {
+					retries += 1;
+					rafId = requestAnimationFrame(updatePosition);
 				}
 			}
-		}
-		resolvedBox = null;
-		pointerPos = {
-			x: (cursor.xPct / 100) * window.innerWidth,
-			y: (cursor.yPct / 100) * window.innerHeight
+			resolvedBox = null;
+			pointerPos = {
+				x: Math.min(window.innerWidth - 240, Math.max(12, (activeCursor.xPct / 100) * window.innerWidth)),
+				y: Math.min(window.innerHeight - 48, Math.max(12, (activeCursor.yPct / 100) * window.innerHeight))
+			};
+		};
+
+		updatePosition();
+		const onViewportChange = () => {
+			cancelAnimationFrame(rafId);
+			rafId = requestAnimationFrame(updatePosition);
+		};
+		window.addEventListener('scroll', onViewportChange, true);
+		window.addEventListener('resize', onViewportChange, { passive: true });
+		return () => {
+			cancelAnimationFrame(rafId);
+			window.removeEventListener('scroll', onViewportChange, true);
+			window.removeEventListener('resize', onViewportChange);
 		};
 	});
 </script>

@@ -22,26 +22,29 @@ export const GET: RequestHandler = async (event) => {
 	const snap = hub.getSnapshot();
 	const token = getOrCreateAgentOsToken();
 	const mcpUrl = `${event.url.origin}/api/mcp`;
-	return json({
-		ok: true,
-		drivingState: hub.getDrivingState(),
-		agents: snap.agents,
-		toolCount: listStudioMcpTools().length,
-		mcpUrl,
-		tokenPreview: `${token.slice(0, 8)}…${token.slice(-4)}`,
-		mcpClientConfig: {
-			mcpServers: {
-				'showrunner-media-studio': {
-					type: 'http',
-					url: mcpUrl,
-					headers: {
-						Authorization: `Bearer ${token}`
+	return json(
+		{
+			ok: true,
+			drivingState: hub.getDrivingState(),
+			agents: snap.agents,
+			toolCount: listStudioMcpTools().length,
+			mcpUrl,
+			tokenPreview: `${token.slice(0, 8)}…${token.slice(-4)}`,
+			mcpClientConfig: {
+				mcpServers: {
+					'showrunner-media-studio': {
+						type: 'http',
+						url: mcpUrl,
+						headers: {
+							Authorization: `Bearer ${token}`
+						}
 					}
 				}
-			}
+			},
+			recentReceipts: snap.recentReceipts.slice(0, 12)
 		},
-		recentReceipts: snap.recentReceipts.slice(0, 12)
-	});
+		{ headers: { 'cache-control': 'no-store' } }
+	);
 };
 
 export const POST: RequestHandler = async (event) => {
@@ -67,8 +70,11 @@ export const POST: RequestHandler = async (event) => {
 	if (typeof parsed.data.signalsEnabled === 'boolean') {
 		hub.setSignalsEnabled(parsed.data.signalsEnabled);
 	}
-	return json({
-		ok: true,
-		drivingState: hub.getDrivingState()
-	});
+	return json(
+		{
+			ok: true,
+			drivingState: hub.getDrivingState()
+		},
+		{ headers: { 'cache-control': 'no-store' } }
+	);
 };

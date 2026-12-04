@@ -136,24 +136,59 @@ export function validLocalRequest(
 ): boolean {
 	const hostname = event.url.hostname;
 	if (!isLoopbackHostname(hostname)) return false;
+	// F-02: Validate raw HTTP Host header even when adapter-node ORIGIN env is set
+	// (prevents DNS rebinding against 127.0.0.1:5191).
+	const rawHost = event.request.headers.get('host');
+	if (rawHost) {
+		try {
+			const parsedHost = new URL(`http://${rawHost}`);
+			if (
+				parsedHost.username ||
+				parsedHost.password ||
+				parsedHost.pathname !== '/' ||
+				parsedHost.search ||
+				parsedHost.hash ||
+				!isLoopbackHostname(parsedHost.hostname)
+			) {
+				return false;
+			}
+		} catch {
+			return false;
+		}
+	}
+	const fetchSite = event.request.headers.get('sec-fetch-site');
+	if (
+		fetchSite === 'cross-site' &&
+		(event.url.pathname.startsWith('/api/local/') ||
+			event.url.pathname.startsWith('/api/branding/') ||
+			event.url.pathname === '/api/mcp')
+	) {
+		return false;
+	}
 	if (!mutating.has(event.request.method)) return true;
 	const origin = event.request.headers.get('origin');
-	const fetchSite = event.request.headers.get('sec-fetch-site');
 	// A mutating loopback request must carry an Origin, or prove same-origin
 	// with the browser-controlled Sec-Fetch-Site header. Requests with neither
 	// (a bare curl/script) are refused rather than assumed safe — EXCEPT the
-	// local Streamable HTTP MCP endpoint (`/api/mcp`), which accepts a verified
-	// per-machine loopback bearer token (`Authorization: Bearer <token>`) so
-	// external MCP clients can connect securely without relaxing browser CSRF.
+	// local Streamable HTTP MCP endpoint (`/api/mcp`), which requires a verified
+	// per-machine loopback bearer token (`Authorization: Bearer <token>`).
+	if (event.url.pathname === '/api/mcp') {
+		const authHeader = event.request.headers.get('authorization') ?? '';
+		const bearer = authHeader.toLowerCase().startsWith('bearer ')
+			? authHeader.slice(7).trim()
+			: event.request.headers.get('x-agent-os-token')?.trim();
+		if (!verifyAgentOsBearerToken(bearer)) return false;
+		if (!origin) return true;
+		// Even with a valid token, refuse non-loopback browser Origins on /api/mcp
+		try {
+			const o = new URL(origin);
+			return isLoopbackHostname(o.hostname);
+		} catch {
+			return false;
+		}
+	}
 	if (!origin) {
 		if (fetchSite === 'same-origin') return true;
-		if (event.url.pathname === '/api/mcp') {
-			const authHeader = event.request.headers.get('authorization') ?? '';
-			const bearer = authHeader.toLowerCase().startsWith('bearer ')
-				? authHeader.slice(7).trim()
-				: event.request.headers.get('x-agent-os-token')?.trim();
-			return verifyAgentOsBearerToken(bearer);
-		}
 		return false;
 	}
 	if (fetchSite === 'cross-site') return false;

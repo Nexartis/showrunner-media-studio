@@ -39,14 +39,20 @@ export async function getEmbeddedSignalRuntime(): Promise<EmbeddedSignalRuntime>
 	}
 	cachedDbPath = dbPath;
 	cachedRuntimePromise = (async () => {
-		const workspaceRoot = resolveSignalWorkspaceRoot();
-		if (!existsSync(workspaceRoot)) {
-			mkdirSync(workspaceRoot, { recursive: true });
+		try {
+			const workspaceRoot = resolveSignalWorkspaceRoot();
+			if (!existsSync(workspaceRoot)) {
+				mkdirSync(workspaceRoot, { recursive: true });
+			}
+			const { createBetterSqliteD1 } = await import('../../../packages/signal-core/src/d1-sqlite');
+			const db = createBetterSqliteD1(dbPath);
+			await ensureSignalSchema(db);
+			return { db, workspaceRoot, dbPath };
+		} catch (cause) {
+			cachedRuntimePromise = null;
+			cachedDbPath = '';
+			throw cause;
 		}
-		const { createBetterSqliteD1 } = await import('../../../packages/signal-core/src/d1-sqlite');
-		const db = createBetterSqliteD1(dbPath);
-		await ensureSignalSchema(db);
-		return { db, workspaceRoot, dbPath };
 	})();
 	return cachedRuntimePromise;
 }

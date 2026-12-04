@@ -209,8 +209,9 @@ function makeAction<Schema extends z.ZodType>(spec: {
 				return { ok: false, receipt, error: { code: 'observe_mode_read_only', message: msg } };
 			}
 
-			// Authority Check 2: Human Priority Law — if operator took the wheel, pause UI-driving commands
-			if (drivingState.wheelHeldByOperator && spec.drivesUi) {
+			// Authority Check 2: Human Priority Law — if operator holds the wheel, block all
+			// non-read mutations AND all UI-driving commands until the operator resumes Co-Drive.
+			if (drivingState.wheelHeldByOperator && (spec.authorityTier !== 'read' || spec.drivesUi)) {
 				const msg =
 					drivingState.wheelHeldReason ||
 					'Operator currently holds the wheel; wait for operator to resume Co-Drive.';
@@ -225,13 +226,12 @@ function makeAction<Schema extends z.ZodType>(spec: {
 				return { ok: false, receipt, error: { code: 'operator_holds_wheel', message: msg } };
 			}
 
-			// Authority Check 3: High-impact actions in Co-Drive mode request 1-click OAEI approval
+			// Authority Check 3: High-impact actions in Co-Drive mode require single-use,
+			// argument-bound, agent-bound 1-click OAEI approval.
 			if (spec.authorityTier === 'operator_confirm' && drivingState.drivingMode === 'codrive') {
-				const approvedPrompt = ctx.approvedPromptId ? hub.getPrompt(ctx.approvedPromptId) : null;
-				const isApproved =
-					approvedPrompt?.status === 'resolved' &&
-					approvedPrompt.selectedOptionId === 'approve' &&
-					approvedPrompt.actionName === spec.name;
+				const isApproved = ctx.approvedPromptId
+					? hub.consumeApprovedPrompt(ctx.approvedPromptId, spec.name, argsObj, ctx.agentId)
+					: false;
 				if (!isApproved) {
 					const promptMeta = spec.approvalPrompt?.(parsed.data) ?? {
 						title: `Approve ${spec.name}`,
@@ -241,6 +241,7 @@ function makeAction<Schema extends z.ZodType>(spec: {
 						kind: 'approval',
 						agentId: ctx.agentId,
 						agentLabel: ctx.agentLabel,
+						transport: ctx.transport,
 						title: promptMeta.title,
 						question: promptMeta.question,
 						actionName: spec.name,
@@ -530,7 +531,8 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			family: 'codrive',
 			description:
 				'Move the non-blocking virtual Agent Spotlight Cursor to highlight a semantic UI target (`data-oaei-target`) or viewport coordinates `(xPct, yPct)` with a caption for the operator.',
-			authorityTier: 'read',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
 			schema: z.object({
 				target: z.string().max(120).optional(),
 				xPct: z.number().min(0).max(100).optional(),
@@ -671,6 +673,9 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					throw new Error('No Showrunner session connected. Sign in from Inbox & Sync first.');
 				}
 				const catalog = await fetchUnifiedMultiSourceCatalog();
+				if (catalog.source !== 'live') {
+					throw new Error(catalog.message || catalog.code || 'Showrunner sources unreachable.');
+				}
 				const needle = args.query?.trim().toLowerCase() ?? '';
 				const filtered = catalog.items.filter((item) => {
 					if (args.status && args.status !== 'all' && item.status !== args.status) return false;
@@ -887,10 +892,12 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description: 'Run local ONNX safety + technical ffprobe QC analysis on one or more intake videos.',
 			authorityTier: 'codrive_safe',
 			spotlightTarget: () => ({ target: 'branding-analyze-btn', caption: 'Running local QC scan' }),
-			schema: z.object({
-				sourceShas: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).optional(),
-				refresh: z.boolean().default(false)
-			}),
+			schema: z
+				.object({
+					sourceShas: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).optional(),
+					refresh: z.boolean().default(false)
+				})
+				.strict(),
 			async execute(args, { runtimeEnv, hub, agentId, agentLabel }) {
 				const res = await analyzeBrandingReviews(runtimeEnv, args.sourceShas, args.refresh);
 				hub.dispatchUiCommand({
@@ -915,9 +922,11 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			family: 'branding',
 			description: 'Validate one or more video labels against the embedded SIGNAL research corpus.',
 			authorityTier: 'codrive_safe',
-			schema: z.object({
-				sourceShas: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).optional()
-			}),
+			schema: z
+				.object({
+					sourceShas: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).optional()
+				})
+				.strict(),
 			async execute(args, { runtimeEnv, hub, agentId, agentLabel }) {
 				const list = await validateBrandingReviews(runtimeEnv, args.sourceShas);
 				hub.dispatchUiCommand({
@@ -937,7 +946,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'branding_start_rebrand',
 			family: 'branding',
 			description:
-				'Start a native FFmpeg collection-standard re-brand job for specific video SHAs or all approved videos. Requires 1-click operator approval in Co-Drive mode when rendering more than 1 video.',
+				'Start a native FFmpeg collection-standard re-brand job for specific video SHAs or all approved videos. Requires 1-click operator approval in Co-Drive mode.',
 			authorityTier: 'operator_confirm',
 			spotlightTarget: () => ({ target: 'branding-rebrand-btn', caption: 'Starting FFmpeg re-brand' }),
 			approvalPrompt: (args) => ({
@@ -946,10 +955,12 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					? `Re-brand ${args.sourceShas.length} video(s) with collection-standard lower-thirds?`
 					: 'Re-brand all approved videos with collection-standard lower-thirds?'
 			}),
-			schema: z.object({
-				sourceShas: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).optional(),
-				includeNeedsCorrection: z.boolean().default(false)
-			}),
+			schema: z
+				.object({
+					sourceShas: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).optional(),
+					includeNeedsCorrection: z.boolean().default(false)
+				})
+				.strict(),
 			async execute(args, { runtimeEnv, hub, agentId, agentLabel }) {
 				const job = startRebrandJob(runtimeEnv, args.sourceShas, {
 					includeNeedsCorrection: args.includeNeedsCorrection
@@ -1076,7 +1087,13 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					for (const it of list.items) {
 						if (seen.has(it.sourceSha256)) continue;
 						seen.add(it.sourceSha256);
+						if (it.isTest || it.probeError || it.decision === 'held') continue;
 						if (normalizeCreatorKey(it.label.artist) !== targetKey) continue;
+						const nextDecision =
+							it.decision === 'needs_correction' &&
+							['verified', 'needs_review'].includes(it.researchStatus)
+								? 'approved'
+								: it.decision;
 						try {
 							saveBrandingReview(runtimeEnv, {
 								sourceSha256: it.sourceSha256,
@@ -1086,9 +1103,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 								handle: norm.handle,
 								platform: norm.platform,
 								template: it.label.template || 'collection-standard',
-								decision: ['verified', 'needs_review'].includes(it.researchStatus)
-									? 'approved'
-									: it.decision,
+								decision: nextDecision,
 								note: it.note,
 								reviewerName: agentLabel,
 								expectedUpdatedAt: it.updatedAt
@@ -1282,6 +1297,7 @@ export async function invokeStudioAction(
 				errorClass: 'tool_not_found'
 			}
 		};
+		hub.recordReceipt(receipt);
 		return {
 			ok: false,
 			receipt,

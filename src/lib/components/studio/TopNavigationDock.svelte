@@ -199,6 +199,13 @@
 		}
 	}
 
+	function handleWindowKeydown(event: KeyboardEvent): void {
+		if (event.key === 'Escape' && runtimePopoverOpen) {
+			runtimePopoverOpen = false;
+			dockEl?.querySelector<HTMLElement>('.runtime-dot-btn')?.focus();
+		}
+	}
+
 	function handleWindowResize(): void {
 		navPointerX = null;
 	}
@@ -235,6 +242,7 @@
 		mq.addEventListener('change', onMotionChange);
 		window.addEventListener('pointermove', handleWindowPointerMove, { passive: true });
 		window.addEventListener('click', handleWindowClick);
+		window.addEventListener('keydown', handleWindowKeydown);
 		window.addEventListener('resize', handleWindowResize, { passive: true });
 
 		return () => {
@@ -243,6 +251,7 @@
 			mq.removeEventListener('change', onMotionChange);
 			window.removeEventListener('pointermove', handleWindowPointerMove);
 			window.removeEventListener('click', handleWindowClick);
+			window.removeEventListener('keydown', handleWindowKeydown);
 			window.removeEventListener('resize', handleWindowResize);
 		};
 	});
@@ -267,7 +276,7 @@
 {/if}
 
 <!-- Whisper-thin top-center peek capsule when auto-hidden -->
-<div class="dock-peek-shell" class:visible={!dockVisible}>
+<div class="dock-peek-shell" class:visible={!dockVisible} inert={dockVisible}>
 	<button
 		type="button"
 		class="dock-peek-pill"
@@ -368,7 +377,12 @@
 			{#each stations as station (station.id)}
 				{@const mag = magnificationFor(station.id)}
 				<button
-					bind:this={buttonEls[station.id]}
+					{@attach (el) => {
+						buttonEls[station.id] = el;
+						return () => {
+							buttonEls[station.id] = null;
+						};
+					}}
 					type="button"
 					class="station-nav-btn"
 					class:active={currentStation === station.id}
@@ -1098,7 +1112,7 @@
 	}
 
 	.hardware-pill.unknown {
-		color: var(--color-text-faint);
+		color: var(--color-text-muted);
 		border-color: var(--color-border-subtle);
 	}
 

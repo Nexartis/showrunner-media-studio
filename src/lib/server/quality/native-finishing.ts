@@ -247,7 +247,7 @@ export function compileOverlayStages(
 				(overlay.italic ? undefined : runtime.fontFiles?.[overlay.fontFamily]);
 			if (!fontFile) throw new Error(`finishing_font_asset_missing:${fontKey}`);
 			filters.push(
-				`[${previous}]drawtext=fontfile=${escapeFilterPath(fontFile)}:` +
+				`[${previous}]drawtext=fontfile=${escapeFilterPath(fontFile)}:expansion=none:` +
 					`text=${escapeDrawtext(overlay.content)}:fontsize=${fmt(overlay.fontSizePixels)}:` +
 					`fontcolor=${normalizedColor(overlay.color)}${textPanel(overlay)}:x=${position(overlay, 'x', 'w', 'tw')}:` +
 					`y=${position(overlay, 'y', 'h', 'th')}${textAlpha(overlay)}${enabled(overlay)}[${output}]`

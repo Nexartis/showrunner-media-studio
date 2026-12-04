@@ -142,21 +142,42 @@ fi
 # The bundle is gitignored and commonly already on disk. Signing a stale bundle
 # whose build step was a no-op is the success-shaped-stale-artifact class, so
 # the old bundle is removed and its absence is asserted before signing.
-printf '\n== deno desktop build ==\n'
+printf '\n== app icons & deno desktop build ==\n'
+(cd "${REPO_DIR}" && node scripts/build-icons.mjs)
 rm -rf "${APP}"
 (cd "${DESKTOP_DIR}" && CUBICLE_WORKSPACE="${WORKSPACE_ROOT}" deno task build)
 if [ ! -d "${APP}" ]; then
 	refuse "ms_package_app_absent" "expected bundle was not produced: ${APP}"
 fi
 
-# `deno desktop` stamps a generic 1.0 into Info.plist. A distributable must
-# carry the repo version so the bundle, the DMG name and the receipt agree.
-# CFBundleShortVersionString is strictly numeric (x.y.z): the semver
-# pre-release suffix lives in the DMG name and the receipt, never here.
+# `deno desktop` stamps a generic 1.0 and generic bundle metadata into Info.plist.
+# Ensure distributable DMGs match scripts/install-desktop.sh (icon, display name,
+# bundle ID, version, and showrunner:// + aimvs:// protocol handlers).
+mkdir -p "${APP}/Contents/Resources"
+if [ -f "${DESKTOP_DIR}/AppIcon.icns" ]; then
+	cp -f "${DESKTOP_DIR}/AppIcon.icns" "${APP}/Contents/Resources/AppIcon.icns"
+fi
+if [ -f "${REPO_DIR}/static/assets/app-icon-1024.png" ]; then
+	cp -f "${REPO_DIR}/static/assets/app-icon-1024.png" "${APP}/Contents/Resources/AppIcon.png"
+fi
 NUM_VERSION="${VERSION%%-*}"
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${NUM_VERSION}" "${APP}/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${NUM_VERSION}" "${APP}/Contents/Info.plist"
-printf 'bundle version set to %s (repo version %s)\n' "${NUM_VERSION}" "${VERSION}"
+PLIST="${APP}/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${NUM_VERSION}" "${PLIST}"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${NUM_VERSION}" "${PLIST}"
+/usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Showrunner Media Studio" "${PLIST}" 2>/dev/null || \
+	/usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Showrunner Media Studio" "${PLIST}"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIconFile AppIcon" "${PLIST}" 2>/dev/null || \
+	/usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "${PLIST}"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.nexartis.showrunner-media-studio" "${PLIST}" 2>/dev/null || \
+	/usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string com.nexartis.showrunner-media-studio" "${PLIST}"
+/usr/libexec/PlistBuddy -c "Delete :CFBundleURLTypes" "${PLIST}" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes array" "${PLIST}"
+/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0 dict" "${PLIST}"
+/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLName string com.nexartis.showrunner-media-studio.protocol" "${PLIST}"
+/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" "${PLIST}"
+/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string showrunner" "${PLIST}"
+/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:1 string aimvs" "${PLIST}"
+printf 'bundle version & Info.plist configured: %s (repo version %s)\n' "${NUM_VERSION}" "${VERSION}"
 
 # --- 1b. the bundled Studio runtime (self-contained Node server) ------------
 # The app must work on a Mac that has never run pnpm: the server, its bundled

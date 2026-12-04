@@ -844,7 +844,8 @@
 			showrunnerName={showrunnerDisplayName}
 			onConnect={onOpenConnect}
 			onDownloadAll={() => void enqueueItems(contentItems)}
-			onViewDownloads={() => selectTab('downloads')}
+			onViewDownloads={() =>
+				onNavigateStation ? onNavigateStation('downloads') : selectTab('downloads')}
 			onOpenBrandReview={openLabelReview}
 		/>
 	{/if}
@@ -1221,7 +1222,7 @@
 	.autopilot-dot {
 		width: 0.45rem;
 		height: 0.45rem;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		background: var(--color-text-muted);
 		flex-shrink: 0;
 	}
@@ -1307,7 +1308,7 @@
 	.source-status {
 		font-size: var(--text-2xs);
 		padding: 1px 6px;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		border: 1px solid var(--color-border-subtle);
 		color: var(--color-text-secondary);
 	}

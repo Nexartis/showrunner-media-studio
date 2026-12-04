@@ -71,8 +71,8 @@ export const POST: RequestHandler = async (event) => {
 		});
 	}
 
-	// Operator responded to an interactive choice or approval card
-	const resolved = hub.resolvePrompt(
+	// Operator responded to an interactive choice or approval card (strictly single-use transition)
+	const { card: resolved, transitioned } = hub.resolvePromptTransition(
 		parsed.data.promptId,
 		parsed.data.optionId,
 		parsed.data.note
@@ -83,6 +83,17 @@ export const POST: RequestHandler = async (event) => {
 			{ status: 404 }
 		);
 	}
+	if (!transitioned) {
+		return json(
+			{
+				ok: false,
+				error: 'prompt_already_resolved',
+				message: 'This prompt card has already been resolved.',
+				prompt: resolved
+			},
+			{ status: 409 }
+		);
+	}
 
 	let executionResult = null;
 	if (
@@ -90,10 +101,13 @@ export const POST: RequestHandler = async (event) => {
 		resolved.selectedOptionId === 'approve' &&
 		resolved.actionName
 	) {
+		const transport =
+			resolved.transport ??
+			(resolved.agentId.startsWith('internal-') ? 'internal-director' : 'http-mcp');
 		const res = await invokeStudioAction(resolved.actionName, resolved.actionArgs ?? {}, {
 			agentId: resolved.agentId,
 			agentLabel: resolved.agentLabel,
-			transport: resolved.agentId === 'internal-director' ? 'internal-director' : 'http-mcp',
+			transport,
 			runtimeEnv,
 			hub,
 			approvedPromptId: resolved.promptId

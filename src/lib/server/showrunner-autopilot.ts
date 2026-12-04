@@ -567,7 +567,9 @@ export class ShowrunnerAutopilot {
 							verificationSource: 'signal',
 							overwriteCurator: false
 						});
-						if (!item.label.handle) {
+						// Never overwrite a human curator's saved label/title/template/decision
+						const humanSaved = item.saved && item.reviewerName !== 'Auto-Pilot';
+						if (!item.label.handle && !humanSaved) {
 							try {
 								saveBrandingReview(runtimeEnv, {
 									sourceSha256: item.sourceSha256,
@@ -579,7 +581,7 @@ export class ShowrunnerAutopilot {
 									template: item.label.template || this.config.defaultPreset,
 									decision: item.decision,
 									note: item.note,
-									reviewerName: item.reviewerName || 'Auto-Pilot',
+									reviewerName: 'Auto-Pilot',
 									expectedUpdatedAt: item.updatedAt
 								});
 							} catch {
@@ -632,6 +634,15 @@ export class ShowrunnerAutopilot {
 			if (item.isTest || item.probeError || item.brandedPath || item.decision === 'held') continue;
 			if (!['verified', 'needs_review'].includes(item.researchStatus)) continue;
 
+			// Respect human curator saves: never rewrite a human-saved title, artist, template, or decision.
+			const humanSaved = item.saved && item.reviewerName !== 'Auto-Pilot';
+			if (humanSaved) {
+				if (item.decision === 'approved') {
+					readyToBrandShas.push(item.sourceSha256);
+				}
+				continue;
+			}
+
 			const artist = polishArtist(item.label.artist) || 'AIMVS Creator';
 			const title = polishTitle(item.label.title, artist);
 			const fromRegistry = lookupCreatorAttribution({
@@ -649,7 +660,9 @@ export class ShowrunnerAutopilot {
 				known?.handle ||
 				fromResearch?.handle ||
 				'';
+			const handlePlatformMatch = handle.match(/^(X|IG|YT|TikTok|Suno|Udio):/u);
 			const platform =
+				handlePlatformMatch?.[1] ||
 				fromRegistry?.primaryPlatform ||
 				known?.platform ||
 				fromResearch?.platform ||
@@ -657,8 +670,9 @@ export class ShowrunnerAutopilot {
 				'X';
 
 			// Option A Attribution Gate: render preview lower-thirds immediately,
-			// but never auto-approve a clip that is missing a social handle.
-			const decision = handle ? 'approved' : 'needs_correction';
+			// but only auto-approve when a handle exists AND SIGNAL verification succeeded.
+			const decision =
+				handle && item.researchStatus === 'verified' ? 'approved' : 'needs_correction';
 			const note =
 				item.note ||
 				(handle
@@ -678,7 +692,7 @@ export class ShowrunnerAutopilot {
 						template: this.config.defaultPreset,
 						decision,
 						note,
-						reviewerName: item.reviewerName || 'Auto-Pilot',
+						reviewerName: 'Auto-Pilot',
 						expectedUpdatedAt: item.updatedAt
 					}
 				);

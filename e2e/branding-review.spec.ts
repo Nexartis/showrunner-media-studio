@@ -226,7 +226,7 @@ test('curator validates, corrects and rebrands incoming labels', async ({ page }
 
 	await page.getByLabel('One.mp4 decision').selectOption('approved');
 	await page
-		.getByRole('row', { name: /One\.mp4/ })
+		.getByRole('region', { name: /One\.mp4/ })
 		.getByRole('button', { name: 'Save', exact: true })
 		.click();
 	await expect(page.getByText('Label saved.')).toBeVisible();

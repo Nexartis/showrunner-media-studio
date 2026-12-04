@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import {
+	closeSync,
+	createReadStream,
+	existsSync,
+	lstatSync,
+	openSync,
+	readFileSync,
+	readSync,
+	readdirSync,
+	realpathSync,
+	statSync
+} from 'node:fs';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
@@ -30,8 +41,59 @@ import {
 } from '../../../../scripts/dj-sets-delivery-package.mjs';
 import { SHOW_COMPILER_OPERATOR_ACTIONS } from '../../show-compiler/operator-actions.ts';
 import { scanIncomingVideos } from '../branding-inventory.ts';
-import { brandingStore } from '../branding-service.ts';
-import { resolveArtifactRoot } from '../media-boundary.ts';
+import { brandingStore, resolveIncomingRoot } from '../branding-service.ts';
+import { resolveArtifactRoot, resolveMediaRoots } from '../media-boundary.ts';
+
+function sha256LocalFile(filePath: string): string {
+	const hash = createHash('sha256');
+	const fd = openSync(filePath, 'r');
+	const chunk = Buffer.allocUnsafe(1024 * 1024);
+	try {
+		for (;;) {
+			const bytesRead = readSync(fd, chunk, 0, chunk.length, null);
+			if (bytesRead === 0) break;
+			hash.update(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
+		}
+	} finally {
+		closeSync(fd);
+	}
+	return hash.digest('hex');
+}
+
+function probeLocalVideo(filePath: string): {
+	durationSeconds: number;
+	width?: number;
+	height?: number;
+	codec?: string;
+	audioCodec?: string;
+} | null {
+	const ffprobeBin = process.env.MEDIA_STUDIO_FFPROBE_PATH?.trim() || 'ffprobe';
+	const res = spawnSync(
+		ffprobeBin,
+		['-v', 'error', '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height', '-of', 'json', filePath],
+		{ encoding: 'utf8', timeout: 15_000 }
+	);
+	if (res.status !== 0 || !res.stdout) return null;
+	try {
+		const parsed = JSON.parse(res.stdout) as {
+			format?: { duration?: string };
+			streams?: Array<{ codec_type?: string; codec_name?: string; width?: number; height?: number }>;
+		};
+		const durationSeconds = Number(parsed.format?.duration ?? 0);
+		if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return null;
+		const v = parsed.streams?.find((s) => s.codec_type === 'video');
+		const a = parsed.streams?.find((s) => s.codec_type === 'audio');
+		return {
+			durationSeconds,
+			width: v?.width,
+			height: v?.height,
+			codec: v?.codec_name,
+			audioCodec: a?.codec_name
+		};
+	} catch {
+		return null;
+	}
+}
 
 const CORRECTIONS_SCHEMA = 'aimvs-dj-sets-corrections/v1';
 const RENDER_JOB_SCHEMA = 'aimvs-render-job/v1';
@@ -1175,122 +1237,223 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 
 			if (normalized === '/sync-local' && method === 'POST') {
-				await mkdir(OUT, { recursive: true });
-				const now = new Date().toISOString();
-				const writeAtomicJson = async (targetPath: string, payload: unknown) => {
-					const tmp = `${targetPath}.${randomUUID()}.tmp`;
-					await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`);
-					await rename(tmp, targetPath);
-				};
-				if (!existsSync(STATE_FILE)) {
-					await writeAtomicJson(STATE_FILE, {
-						schema: 'aimvs-dj-sets-state/v2',
-						revision: 0,
-						updatedAt: now,
-						comps: []
-					});
-				}
-				const existingCatalog = existsSync(CATALOG_FILE)
-					? ((await readJson(CATALOG_FILE)) as { schema?: string; items?: Array<Record<string, unknown>> })
-					: { schema: 'aimvs-dj-sets-catalog/v2', items: [] };
-				const existingItems = Array.isArray(existingCatalog?.items) ? [...existingCatalog.items] : [];
-				const byKey = new Map<string, Record<string, unknown>>();
-				for (const item of existingItems) {
-					const id = typeof item.id === 'string' ? item.id : '';
-					if (id) byKey.set(id, item);
-				}
-
-				const intakeRoot =
-					process.env.MEDIA_STUDIO_INTAKE_ROOT?.trim() ||
-					process.env.MEDIA_STUDIO_INCOMING_ROOT?.trim() ||
-					resolve(dirname(OUT), 'intake');
-				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
-				let synced = 0;
-				if (existsSync(intakeRoot)) {
-					const scanned = scanIncomingVideos(intakeRoot, { artifactRoot });
-					let store = null;
-					try {
-						store = brandingStore();
-					} catch {
-						store = null;
-					}
-					for (const item of scanned.items) {
-						if (item.isTest || item.probeError || !item.durationSeconds) continue;
-						const savedReview = store ? store.get(item.sourceSha256) : null;
-						const preferredPath = item.brandedPath && existsSync(item.brandedPath)
-							? item.brandedPath
-							: item.filePath;
-						const id = `local-${item.sourceSha256.slice(0, 16)}`;
-						const title = savedReview?.title || item.label.title;
-						const artist = savedReview?.artist || item.label.artist;
-						const tags = [
-							...(item.brandedPath ? ['branded'] : ['intake']),
-							...(item.contextFlags ?? []),
-							...(item.analysis?.safetyStatus ? [`safety:${item.analysis.safetyStatus}`] : [])
-						];
-						byKey.set(id, {
-							...(byKey.get(id) ?? {}),
-							id,
-							path: preferredPath,
-							name: basename(preferredPath),
-							title,
-							artist,
-							creatorName: artist,
-							creatorDid: item.creatorDid ?? undefined,
-							contentDid: item.contentDid ?? undefined,
-							genre: item.genre ?? 'AI Music Video',
-							kind: 'clip',
-							durationSeconds: item.durationSeconds,
-							sha256: item.sourceSha256,
-							width: item.width ?? undefined,
-							height: item.height ?? undefined,
-							fps: item.analysis?.fps ?? undefined,
-							videoCodec: item.codec ?? undefined,
-							audioCodec: item.audioCodec ?? undefined,
-							hasAudio: Boolean(item.audioCodec),
-							safetyStatus: item.analysis?.safetyStatus ?? 'unknown',
-							brandingLabel: savedReview?.handle || item.label.handle || undefined,
-							tags
-						});
-						synced += 1;
-					}
-					// Also scan any standalone branded mp4s inside _branded* subdirectories without a matching root file
-					for (const dirEntry of readdirSync(intakeRoot, { withFileTypes: true })) {
-						if (!dirEntry.isDirectory() || !dirEntry.name.startsWith('_branded')) continue;
-						const subDir = join(intakeRoot, dirEntry.name);
-						for (const fileEntry of readdirSync(subDir, { withFileTypes: true })) {
-							if (!fileEntry.isFile() || !/\.(mp4|mov|m4v)$/i.test(fileEntry.name)) continue;
-							const fullPath = join(subDir, fileEntry.name);
-							const alreadyListed = [...byKey.values()].some((entry) => entry.path === fullPath);
-							if (alreadyListed) continue;
-							const digest = createHash('sha256').update(fullPath).digest('hex').slice(0, 16);
-							const id = `branded-${digest}`;
-							byKey.set(id, {
-								...(byKey.get(id) ?? {}),
-								id,
-								path: fullPath,
-								name: fileEntry.name,
-								title: fileEntry.name.replace(/(__collection-standard|__music-video)?\.(mp4|mov|m4v)$/iu, '').replaceAll('_', ' '),
-								kind: 'clip',
-								genre: 'AI Music Video',
-								durationSeconds: 0,
-								tags: ['branded']
+				let syncResult = { synced: 0, total: 0 };
+				const syncOp = catalogWrite
+					.catch(() => undefined)
+					.then(async () => {
+						await mkdir(OUT, { recursive: true });
+						const now = new Date().toISOString();
+						const writeAtomicJson = async (targetPath: string, payload: unknown) => {
+							const tmp = `${targetPath}.${randomUUID()}.tmp`;
+							await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`);
+							await rename(tmp, targetPath);
+						};
+						if (!existsSync(STATE_FILE)) {
+							await writeAtomicJson(STATE_FILE, {
+								schema: 'aimvs-dj-sets-state/v2',
+								revision: 0,
+								updatedAt: now,
+								comps: []
 							});
-							synced += 1;
 						}
-					}
-				}
-				const mergedItems = [...byKey.values()];
-				await writeAtomicJson(CATALOG_FILE, {
-					schema: 'aimvs-dj-sets-catalog/v2',
-					generatedAt: now,
-					items: mergedItems
-				});
-				jsonCache.delete(CATALOG_FILE);
+						const existingCatalog = existsSync(CATALOG_FILE)
+							? ((await readJson(CATALOG_FILE)) as {
+									schema?: string;
+									items?: Array<Record<string, unknown>>;
+								})
+							: { schema: 'aimvs-dj-sets-catalog/v2', items: [] };
+						const existingItems = Array.isArray(existingCatalog?.items)
+							? [...existingCatalog.items]
+							: [];
+						const byKey = new Map<string, Record<string, unknown>>();
+						for (const item of existingItems) {
+							const id = typeof item.id === 'string' ? item.id : '';
+							if (id) byKey.set(id, item);
+						}
+
+						const envMap = process.env as Record<string, unknown>;
+						const intakeRoot = resolveIncomingRoot(resolveMediaRoots(envMap));
+						const artifactRoot = resolveArtifactRoot(envMap);
+						let synced = 0;
+						const syncedStems = new Set<string>();
+
+						if (existsSync(intakeRoot)) {
+							const scanned = scanIncomingVideos(intakeRoot, { artifactRoot });
+							let store: ReturnType<typeof brandingStore> | null;
+							try {
+								store = brandingStore();
+							} catch {
+								store = null;
+							}
+							for (const item of scanned.items) {
+								if (item.isTest || item.probeError || !item.durationSeconds) continue;
+								const savedReview = store ? store.get(item.sourceSha256) : null;
+								const effectiveDecision = savedReview?.decision ?? 'pending';
+								if (effectiveDecision === 'held' || item.analysis?.safetyStatus === 'blocked') {
+									continue;
+								}
+								syncedStems.add(basename(item.filePath, extname(item.filePath)));
+								const usingBranded = Boolean(item.brandedPath && existsSync(item.brandedPath));
+								const preferredPath = usingBranded ? item.brandedPath! : item.filePath;
+								const id = `local-${item.sourceSha256.slice(0, 16)}`;
+								const existingEntry = byKey.get(id);
+								const title = savedReview?.title || item.label.title;
+								const artist = savedReview?.artist || item.label.artist;
+								const handle = savedReview?.handle || item.label.handle || undefined;
+
+								// CRITICAL: Compute actual sha256 + ffprobe metadata of the BRANDED file
+								// (cached by path + size + mtime) so Show Compiler's render_source_changed
+								// and render_source_clock_mismatch guards match the file on disk!
+								let effectiveSha256 = item.sourceSha256;
+								let effectiveDuration = item.durationSeconds;
+								let effectiveWidth = item.width ?? undefined;
+								let effectiveHeight = item.height ?? undefined;
+								let effectiveCodec = item.codec ?? undefined;
+								let effectiveAudioCodec = item.audioCodec ?? undefined;
+								let fileStatSig = '';
+								if (usingBranded) {
+									try {
+										const st = statSync(preferredPath);
+										if (st.size <= 0) continue;
+										fileStatSig = `${preferredPath}:${st.size}:${Math.trunc(st.mtimeMs)}`;
+										const cachedSig =
+											typeof existingEntry?.brandedStatSig === 'string'
+												? existingEntry.brandedStatSig
+												: '';
+										if (
+											cachedSig === fileStatSig &&
+											typeof existingEntry?.sha256 === 'string' &&
+											typeof existingEntry?.durationSeconds === 'number' &&
+											existingEntry.durationSeconds > 0
+										) {
+											effectiveSha256 = existingEntry.sha256;
+											effectiveDuration = existingEntry.durationSeconds;
+											effectiveWidth = (existingEntry.width as number | undefined) ?? effectiveWidth;
+											effectiveHeight =
+												(existingEntry.height as number | undefined) ?? effectiveHeight;
+											effectiveCodec =
+												(existingEntry.videoCodec as string | undefined) ?? effectiveCodec;
+											effectiveAudioCodec =
+												(existingEntry.audioCodec as string | undefined) ?? effectiveAudioCodec;
+										} else {
+											effectiveSha256 = sha256LocalFile(preferredPath);
+											const probed = probeLocalVideo(preferredPath);
+											if (probed) {
+												effectiveDuration = probed.durationSeconds;
+												effectiveWidth = probed.width ?? effectiveWidth;
+												effectiveHeight = probed.height ?? effectiveHeight;
+												effectiveCodec = probed.codec ?? effectiveCodec;
+												effectiveAudioCodec = probed.audioCodec ?? effectiveAudioCodec;
+											}
+										}
+									} catch {
+										continue;
+									}
+								}
+
+								const tags = [
+									...(usingBranded ? ['branded'] : ['intake']),
+									...(item.contextFlags ?? []),
+									...(item.analysis?.safetyStatus ? [`safety:${item.analysis.safetyStatus}`] : [])
+								];
+								byKey.set(id, {
+									...(existingEntry ?? {}),
+									id,
+									path: preferredPath,
+									originalPath: item.filePath,
+									originalSha256: item.sourceSha256,
+									...(fileStatSig ? { brandedStatSig: fileStatSig } : {}),
+									name: basename(preferredPath),
+									title,
+									artist,
+									creatorName: artist,
+									creatorDid: item.creatorDid ?? undefined,
+									contentDid: item.contentDid ?? undefined,
+									genre: item.genre ?? 'AI Music Video',
+									kind: 'clip',
+									durationSeconds: effectiveDuration,
+									sha256: effectiveSha256,
+									width: effectiveWidth,
+									height: effectiveHeight,
+									fps: item.analysis?.fps ?? undefined,
+									videoCodec: effectiveCodec,
+									audioCodec: effectiveAudioCodec,
+									hasAudio: Boolean(effectiveAudioCodec),
+									safetyStatus: item.analysis?.safetyStatus ?? 'unknown',
+									handle,
+									brandingLabel: handle,
+									tags
+								});
+								synced += 1;
+							}
+							// Only ingest genuinely standalone branded clips (never superseded renders
+							// of synced intake clips and never 0-byte / unprobeable zombie clips)
+							for (const dirEntry of readdirSync(intakeRoot, { withFileTypes: true })) {
+								if (!dirEntry.isDirectory() || !dirEntry.name.startsWith('_branded')) continue;
+								const subDir = join(intakeRoot, dirEntry.name);
+								for (const fileEntry of readdirSync(subDir, { withFileTypes: true })) {
+									if (
+										!fileEntry.isFile() ||
+										fileEntry.name.includes('.tmp.') ||
+										!/\.(mp4|mov|m4v)$/i.test(fileEntry.name)
+									) {
+										continue;
+									}
+									const fullPath = join(subDir, fileEntry.name);
+									const alreadyListed = [...byKey.values()].some(
+										(entry) => entry.path === fullPath
+									);
+									if (alreadyListed) continue;
+									const rawStem = fileEntry.name.replace(
+										/(__[a-f0-9]{6,12})?(__collection-standard|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
+										''
+									);
+									if (syncedStems.has(rawStem)) continue;
+									try {
+										if (statSync(fullPath).size <= 0) continue;
+									} catch {
+										continue;
+									}
+									const probed = probeLocalVideo(fullPath);
+									if (!probed || probed.durationSeconds <= 0) continue;
+									const fileSha = sha256LocalFile(fullPath);
+									const id = `branded-${fileSha.slice(0, 16)}`;
+									byKey.set(id, {
+										...(byKey.get(id) ?? {}),
+										id,
+										path: fullPath,
+										name: fileEntry.name,
+										title: rawStem.replaceAll('_', ' '),
+										kind: 'clip',
+										genre: 'AI Music Video',
+										durationSeconds: probed.durationSeconds,
+										sha256: fileSha,
+										width: probed.width,
+										height: probed.height,
+										videoCodec: probed.codec,
+										audioCodec: probed.audioCodec,
+										hasAudio: Boolean(probed.audioCodec),
+										tags: ['branded']
+									});
+									synced += 1;
+								}
+							}
+						}
+						const mergedItems = [...byKey.values()];
+						await writeAtomicJson(CATALOG_FILE, {
+							schema: 'aimvs-dj-sets-catalog/v2',
+							generatedAt: now,
+							items: mergedItems
+						});
+						jsonCache.delete(CATALOG_FILE);
+						syncResult = { synced, total: mergedItems.length };
+					});
+				catalogWrite = syncOp;
+				await syncOp;
 				return jsonResponse(200, {
 					ok: true,
-					synced,
-					total: mergedItems.length,
+					synced: syncResult.synced,
+					total: syncResult.total,
 					out: OUT
 				});
 			}

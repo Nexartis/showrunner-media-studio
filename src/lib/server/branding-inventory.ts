@@ -335,13 +335,21 @@ function labelFor(
 			creatorDid: sidecar.creatorDid,
 			creatorEmail: sidecar.creatorEmail
 		});
-		const rawHandle = String(
-			sidecar.handles ?? sidecar.handle ?? fromDesc[0]?.handle ?? fromRegistry?.primaryHandle ?? ''
-		).trim();
+		const rawHandle =
+			[
+				sidecar.handles,
+				sidecar.handle,
+				fromDesc[0]?.handle,
+				fromRegistry?.primaryHandle
+			].find((value): value is string => typeof value === 'string' && value.trim().length > 0)?.trim() ??
+			'';
+		const handlePrefixPlatform = rawHandle.match(/^(X|IG|YT|TikTok|Suno|Udio):/u)?.[1];
 		const platform =
-			String(
-				sidecar.platform ?? fromDesc[0]?.platform ?? fromRegistry?.primaryPlatform ?? 'X'
-			).trim() || 'X';
+			handlePrefixPlatform ||
+			[fromDesc[0]?.platform, fromRegistry?.primaryPlatform, sidecar.platform]
+				.find((value): value is string => typeof value === 'string' && value.trim().length > 0)
+				?.trim() ||
+			'X';
 		const normalizedHandle = rawHandle
 			? /^(X|IG|YT|TikTok|Suno|Udio):\s*@/.test(rawHandle)
 				? rawHandle
@@ -485,7 +493,12 @@ function findBrandedPath(root: string, fileName: string): string | null {
 	for (const entry of brandedDirs) {
 		for (const suffix of ['__collection-standard.mp4', '__music-video.mp4']) {
 			const candidate = join(root, entry.name, `${stem}${suffix}`);
-			if (existsSync(candidate)) return candidate;
+			if (!existsSync(candidate)) continue;
+			try {
+				if (statSync(candidate).size > 0) return candidate;
+			} catch {
+				// Skip unreadable or vanished output
+			}
 		}
 	}
 	return null;

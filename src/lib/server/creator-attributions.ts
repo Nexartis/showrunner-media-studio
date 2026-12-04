@@ -198,37 +198,54 @@ function mapRow(row: RawRow): CreatorAttributionRecord {
 	};
 }
 
-function openAttributionDb(explicitPath?: string): Database.Database {
-	const dbPath = brandingDbPath(explicitPath);
-	mkdirSync(dirname(dbPath), { recursive: true });
-	const db = new Database(dbPath);
-	db.pragma('journal_mode = WAL');
-	db.pragma('busy_timeout = 5000');
-	db.exec(CREATE_TABLE);
+const initializedAttributionDbs = new Set<string>();
 
-	const now = new Date().toISOString();
-	const seedStmt = db.prepare(
-		`INSERT OR IGNORE INTO creator_attributions (
-			creator_key, display_name, creator_did, creator_email,
-			primary_handle, primary_platform, all_handles_json,
-			source_url, verification_source, updated_at
-		) VALUES (?, ?, '', '', ?, ?, ?, '', 'seed', ?)`
-	);
-	for (const s of SEED_ATTRIBUTIONS) {
-		seedStmt.run(
-			normalizeCreatorKey(s.displayName),
-			s.displayName,
-			s.handle,
-			s.platform,
-			JSON.stringify([{ handle: s.handle, platform: s.platform }]),
-			now
-		);
+function openAttributionDb(explicitPath?: string, readOnly = false): Database.Database {
+	const dbPath = brandingDbPath(explicitPath);
+	const alreadyInit = initializedAttributionDbs.has(dbPath);
+	if (!alreadyInit) {
+		mkdirSync(dirname(dbPath), { recursive: true });
+		const initDb = new Database(dbPath);
+		try {
+			initDb.pragma('journal_mode = WAL');
+			initDb.pragma('synchronous = NORMAL');
+			initDb.pragma('busy_timeout = 10000');
+			initDb.exec(CREATE_TABLE);
+
+			const now = new Date().toISOString();
+			const seedStmt = initDb.prepare(
+				`INSERT OR IGNORE INTO creator_attributions (
+					creator_key, display_name, creator_did, creator_email,
+					primary_handle, primary_platform, all_handles_json,
+					source_url, verification_source, updated_at
+				) VALUES (?, ?, '', '', ?, ?, ?, '', 'seed', ?)`
+			);
+			const seedTx = initDb.transaction(() => {
+				for (const s of SEED_ATTRIBUTIONS) {
+					seedStmt.run(
+						normalizeCreatorKey(s.displayName),
+						s.displayName,
+						s.handle,
+						s.platform,
+						JSON.stringify([{ handle: s.handle, platform: s.platform }]),
+						now
+					);
+				}
+			});
+			seedTx();
+			initializedAttributionDbs.add(dbPath);
+		} finally {
+			initDb.close();
+		}
 	}
+	const db = readOnly ? new Database(dbPath, { readonly: true }) : new Database(dbPath);
+	db.pragma('busy_timeout = 10000');
+	if (!readOnly) db.pragma('synchronous = NORMAL');
 	return db;
 }
 
 export function listCreatorAttributions(dbPath?: string): CreatorAttributionRecord[] {
-	const db = openAttributionDb(dbPath);
+	const db = openAttributionDb(dbPath, true);
 	try {
 		const rows = db
 			.prepare('SELECT * FROM creator_attributions ORDER BY display_name COLLATE NOCASE ASC')
@@ -243,7 +260,7 @@ export function lookupCreatorAttribution(
 	query: { artist?: string; creatorDid?: string; creatorEmail?: string },
 	dbPath?: string
 ): CreatorAttributionRecord | null {
-	const db = openAttributionDb(dbPath);
+	const db = openAttributionDb(dbPath, true);
 	try {
 		const did = query.creatorDid?.trim();
 		if (did) {
@@ -285,13 +302,22 @@ export interface UpsertCreatorAttributionInput {
 	overwriteCurator?: boolean;
 }
 
+const GENERIC_CREATOR_KEYS = new Set([
+	'aimvs creator',
+	'unknown creator',
+	'unknown',
+	'creator',
+	'artist',
+	'anonymous'
+]);
+
 export function upsertCreatorAttribution(
 	input: UpsertCreatorAttributionInput,
 	dbPath?: string
 ): CreatorAttributionRecord | null {
 	const displayName = String(input.displayName || '').trim();
 	const creatorKey = normalizeCreatorKey(displayName);
-	if (!creatorKey) return null;
+	if (!creatorKey || GENERIC_CREATOR_KEYS.has(creatorKey)) return null;
 
 	const normalized = input.handle
 		? normalizeAttributionHandle(input.handle, input.platform || 'X')

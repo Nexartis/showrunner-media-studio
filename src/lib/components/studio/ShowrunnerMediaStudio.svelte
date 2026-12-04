@@ -335,6 +335,9 @@
 	let admittedUrl = '';
 	let telemetryController: OperatorTelemetryController | null = null;
 	let agentOsStream: EventSource | null = null;
+	let agentOsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+	let pendingStationUiCommands: AgentUiCommand[] = [];
+	let brandingReviewMounted = false;
 
 	const codriveAgentConnected = $derived(
 		Boolean(agentOsSnapshot?.agents.some((a) => a.transport !== 'internal-director'))
@@ -388,7 +391,7 @@
 		} else if (event.type === 'telemetry') {
 			agentOsSnapshot = { ...agentOsSnapshot, telemetry: event.data };
 		} else if (event.type === 'receipt') {
-			const nextReceipts = [...agentOsSnapshot.recentReceipts, event.data].slice(-80);
+			const nextReceipts = [event.data, ...agentOsSnapshot.recentReceipts].slice(0, 80);
 			agentOsSnapshot = { ...agentOsSnapshot, recentReceipts: nextReceipts };
 		} else if (event.type === 'chat') {
 			const existingIdx = agentOsSnapshot.recentChat.findIndex((c) => c.id === event.data.id);
@@ -418,16 +421,69 @@
 		}
 	}
 
+	function flushPendingStationUiCommands(): void {
+		if (typeof window === 'undefined' || pendingStationUiCommands.length === 0) return;
+		const queued = pendingStationUiCommands.splice(0, 20);
+		for (const cmd of queued) {
+			window.dispatchEvent(new CustomEvent('agent-os:ui-command', { detail: cmd }));
+		}
+	}
+
+	function handleStationReady(event: Event): void {
+		const station = (event as CustomEvent<{ station?: string }>).detail?.station;
+		if (station === 'branding') {
+			brandingReviewMounted = true;
+			flushPendingStationUiCommands();
+		}
+	}
+
+	function handleStationUnmounted(event: Event): void {
+		const station = (event as CustomEvent<{ station?: string }>).detail?.station;
+		if (station === 'branding') {
+			brandingReviewMounted = false;
+		}
+	}
+
 	function handleAgentUiCommand(cmd: AgentUiCommand): void {
 		if (cmd.type === 'navigate_station') {
 			const targetStation = typeof cmd.payload.station === 'string' ? cmd.payload.station : '';
-			const tab = typeof cmd.payload.tab === 'string' ? cmd.payload.tab : undefined;
+			const tab =
+				typeof cmd.payload.subTab === 'string'
+					? cmd.payload.subTab
+					: typeof cmd.payload.tab === 'string'
+						? cmd.payload.tab
+						: undefined;
 			if (targetStation) {
-				setStation(targetStation as ShowrunnerStation, { tab });
+				const admitted = setStation(targetStation as ShowrunnerStation, {
+					tab,
+					agentInitiated: true
+				});
+				if (!admitted) return;
 			}
-		} else if (cmd.type === 'toast') {
+			return;
+		}
+		if (cmd.type === 'toast') {
 			const msg = typeof cmd.payload.message === 'string' ? cmd.payload.message : '';
 			if (msg) stationNotice = msg;
+			return;
+		}
+		// Station-scoped commands targeting BrandingReview wait cleanly if it is mounting
+		const needsBrandingReview =
+			cmd.type === 'open_drawer' ||
+			cmd.type === 'close_drawers' ||
+			cmd.type === 'select_item' ||
+			cmd.type === 'set_filter' ||
+			cmd.type === 'player_control' ||
+			cmd.type === 'refresh_station';
+		if (needsBrandingReview && (currentStation !== 'branding' || brandingSubTab !== 'review' || !brandingReviewMounted)) {
+			pendingStationUiCommands.push(cmd);
+			if (pendingStationUiCommands.length > 20) {
+				pendingStationUiCommands = pendingStationUiCommands.slice(-20);
+			}
+			if (currentStation === 'branding' && brandingSubTab !== 'review') {
+				setStation('branding', { tab: 'review', agentInitiated: true });
+			}
+			return;
 		}
 		if (typeof window !== 'undefined') {
 			window.dispatchEvent(new CustomEvent('agent-os:ui-command', { detail: cmd }));
@@ -436,6 +492,10 @@
 
 	function connectAgentOsStream(): void {
 		if (remote || typeof window === 'undefined' || typeof EventSource === 'undefined') return;
+		if (agentOsReconnectTimer) {
+			clearTimeout(agentOsReconnectTimer);
+			agentOsReconnectTimer = null;
+		}
 		agentOsStream?.close();
 		const es = new EventSource('/api/local/agent-os/stream');
 		es.onmessage = (msg) => {
@@ -444,6 +504,14 @@
 				applyAgentOsEvent(parsed);
 			} catch {
 				// Ignore malformed frames
+			}
+		};
+		es.onerror = () => {
+			if (es.readyState === EventSource.CLOSED && !agentOsReconnectTimer) {
+				agentOsReconnectTimer = setTimeout(() => {
+					agentOsReconnectTimer = null;
+					connectAgentOsStream();
+				}, 2000);
 			}
 		};
 		agentOsStream = es;
@@ -544,8 +612,22 @@
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({ kind: 'prompt_response', promptId, optionId })
 		});
+		const body = (await res.json().catch(() => null)) as {
+			ok?: boolean;
+			message?: string;
+			prompt?: AgentOsHubSnapshot['pendingPrompts'][number];
+		} | null;
+		if (body?.prompt && agentOsSnapshot) {
+			const updated = body.prompt;
+			agentOsSnapshot = {
+				...agentOsSnapshot,
+				pendingPrompts: agentOsSnapshot.pendingPrompts.filter((p) => p.promptId !== updated.promptId),
+				recentChat: agentOsSnapshot.recentChat.map((entry) =>
+					entry.prompt?.promptId === updated.promptId ? { ...entry, prompt: updated } : entry
+				)
+			};
+		}
 		if (!res.ok) {
-			const body = (await res.json().catch(() => null)) as { message?: string } | null;
 			throw new Error(body?.message || `Prompt response failed (HTTP ${res.status}).`);
 		}
 	}
@@ -575,81 +657,95 @@
 		await postCodriveMode({ signalsEnabled: enabled });
 	}
 
+	interface NormalizedStation {
+		station: ShowrunnerStation;
+		inboxSubTab?: typeof inboxSubTab;
+		brandingSubTab?: typeof brandingSubTab;
+		librarySubTab?: typeof librarySubTab;
+		compilerSubView?: typeof compilerSubView;
+		masterSubTab?: typeof masterSubTab;
+	}
+
+	/** Pure station + sub-tab resolver — never mutates state until admitStation succeeds. */
 	function normalizeStation(
 		raw: ShowrunnerStation,
 		tab?: string,
 		finalReview?: boolean
-	): { station: ShowrunnerStation } {
-		if (raw === 'home') {
-			inboxSubTab = 'overview';
-			return { station: 'inbox' };
-		}
-		if (raw === 'command') {
-			inboxSubTab = 'submissions';
-			return { station: 'inbox' };
-		}
-		if (raw === 'downloads') {
-			inboxSubTab = 'downloads';
-			return { station: 'inbox' };
-		}
-		if (raw === 'intake') {
-			inboxSubTab = 'ingest';
-			return { station: 'inbox' };
-		}
-		if (raw === 'review') {
-			inboxSubTab = 'review';
-			return { station: 'inbox' };
-		}
-		if (raw === 'curation') {
-			librarySubTab = 'curation';
-			return { station: 'library' };
-		}
-		if (raw === 'compilation') {
-			compilerSubView = 'nle';
-			return { station: 'compiler' };
-		}
-		if (raw === 'studio') {
-			compilerSubView = 'bumper';
-			return { station: 'compiler' };
-		}
+	): NormalizedStation {
+		if (raw === 'home') return { station: 'inbox', inboxSubTab: 'overview' };
+		if (raw === 'command') return { station: 'inbox', inboxSubTab: 'submissions' };
+		if (raw === 'downloads') return { station: 'inbox', inboxSubTab: 'downloads' };
+		if (raw === 'intake') return { station: 'inbox', inboxSubTab: 'ingest' };
+		if (raw === 'review') return { station: 'inbox', inboxSubTab: 'review' };
+		if (raw === 'curation') return { station: 'library', librarySubTab: 'curation' };
+		if (raw === 'compilation') return { station: 'compiler', compilerSubView: 'nle' };
+		if (raw === 'studio') return { station: 'compiler', compilerSubView: 'bumper' };
 		if (raw === 'inbox') {
-			if (
-				tab === 'downloads' ||
+			return {
+				station: 'inbox',
+				...(tab === 'downloads' ||
 				tab === 'ingest' ||
 				tab === 'review' ||
 				tab === 'overview' ||
 				tab === 'submissions'
-			) {
-				inboxSubTab = tab;
-			}
-			return { station: 'inbox' };
+					? { inboxSubTab: tab }
+					: {})
+			};
 		}
 		if (raw === 'branding') {
-			if (tab === 'designer' || tab === 'review') brandingSubTab = tab;
-			return { station: 'branding' };
+			return {
+				station: 'branding',
+				...(tab === 'designer' || tab === 'review' ? { brandingSubTab: tab } : {})
+			};
 		}
 		if (raw === 'library') {
-			if (tab === 'branded' || tab === 'curation') librarySubTab = tab;
-			return { station: 'library' };
+			return {
+				station: 'library',
+				...(tab === 'branded' || tab === 'curation' ? { librarySubTab: tab } : {})
+			};
 		}
 		if (raw === 'compiler') {
-			if (finalReview) compilerSubView = 'nle';
-			else if (tab === 'nle' || tab === 'bumper' || tab === 'order') compilerSubView = tab;
-			return { station: 'compiler' };
+			return {
+				station: 'compiler',
+				...(finalReview
+					? { compilerSubView: 'nle' as const }
+					: tab === 'nle' || tab === 'bumper' || tab === 'order'
+						? { compilerSubView: tab }
+						: {})
+			};
 		}
 		if (raw === 'master') {
-			if (tab === 'wheels' || tab === 'final-review' || tab === 'splitsheets') masterSubTab = tab;
-			return { station: 'master' };
+			return {
+				station: 'master',
+				...(tab === 'wheels' || tab === 'final-review' || tab === 'splitsheets'
+					? { masterSubTab: tab }
+					: {})
+			};
 		}
 		return { station: raw };
 	}
 
-	function admitStation(station: ShowrunnerStation): boolean {
-		if (currentStation === station) return true;
-		const leavingCompilation = currentStation === 'compiler';
-		const leavingBranding = currentStation === 'branding';
-		const leavingDjMix = currentStation === 'dj-mix';
-		const leavingPublishing = currentStation === 'publishing';
+	function applyNormalizedSubTabs(normalized: NormalizedStation): void {
+		if (normalized.inboxSubTab) inboxSubTab = normalized.inboxSubTab;
+		if (normalized.brandingSubTab) brandingSubTab = normalized.brandingSubTab;
+		if (normalized.librarySubTab) librarySubTab = normalized.librarySubTab;
+		if (normalized.compilerSubView) compilerSubView = normalized.compilerSubView;
+		if (normalized.masterSubTab) masterSubTab = normalized.masterSubTab;
+	}
+
+	function admitStation(
+		station: ShowrunnerStation,
+		options: { nextBrandingSubTab?: typeof brandingSubTab; agentInitiated?: boolean } = {}
+	): boolean {
+		const leavingBrandingReview =
+			currentStation === 'branding' &&
+			brandingSubTab === 'review' &&
+			(station !== 'branding' || options.nextBrandingSubTab === 'designer');
+		if (currentStation === station && !leavingBrandingReview) return true;
+		const leavingCompilation = currentStation === 'compiler' && station !== 'compiler';
+		const leavingBranding = leavingBrandingReview;
+		const leavingDjMix = currentStation === 'dj-mix' && station !== 'dj-mix';
+		const leavingPublishing = currentStation === 'publishing' && station !== 'publishing';
 		if (!leavingCompilation && !leavingBranding && !leavingDjMix && !leavingPublishing) return true;
 		const draftState = leavingPublishing
 			? publishingDraftState
@@ -662,14 +758,20 @@
 			stationNotice = 'Wait for the current operation to finish before changing stations.';
 			return false;
 		}
-		if (
-			draftState.dirty &&
-			!window.confirm(
-				leavingBranding ? 'Leave with unsaved label edits?' : 'Leave with unsaved draft edits?'
-			)
-		) {
-			stationNotice = 'Stayed in the editor. Your unsaved edits are preserved.';
-			return false;
+		if (draftState.dirty) {
+			// NEVER freeze the WebView with blocking window.confirm() on agent-initiated navigation!
+			if (options.agentInitiated) {
+				stationNotice = `Kept you in the editor — save or discard unsaved edits before switching to ${stationLabel(station)}.`;
+				return false;
+			}
+			if (
+				!window.confirm(
+					leavingBranding ? 'Leave with unsaved label edits?' : 'Leave with unsaved draft edits?'
+				)
+			) {
+				stationNotice = 'Stayed in the editor. Your unsaved edits are preserved.';
+				return false;
+			}
 		}
 		if (leavingCompilation) compilationDraftState = { dirty: false, busy: false };
 		if (leavingBranding) brandingDraftState = { dirty: false, busy: false };
@@ -815,11 +917,13 @@
 					: isShowrunnerStation(initialStation)
 						? initialStation
 						: DEFAULT_STATION);
-		const { station: requested } = normalizeStation(rawRequested, tabParam, finalReviewParam);
-		if (!admitStation(requested)) {
+		const normalized = normalizeStation(rawRequested, tabParam, finalReviewParam);
+		const requested = normalized.station;
+		if (!admitStation(requested, { nextBrandingSubTab: normalized.brandingSubTab })) {
 			if (admittedUrl) replaceUrlSafely(resolve(`/${admittedUrl}` as '/'));
 			return;
 		}
+		applyNormalizedSubTabs(normalized);
 		currentStation = requested;
 		if (unknownStation) {
 			stationNotice = `Unknown station “${unknownStation}”. Showing ${stationLabel(currentStation)}.`;
@@ -840,6 +944,12 @@
 		if (!remote && (event.metaKey || event.ctrlKey) && event.key === '.') {
 			event.preventDefault();
 			codriveOpen = !codriveOpen;
+			return;
+		}
+		if (!remote && codriveOpen && event.key === 'Escape') {
+			event.preventDefault();
+			codriveOpen = false;
+			document.querySelector<HTMLElement>('[data-testid="dock-codrive-button"]')?.focus();
 			return;
 		}
 		const target = event.target as HTMLElement | null;
@@ -912,6 +1022,8 @@
 		syncFromUrl();
 		window.addEventListener('popstate', syncFromUrl);
 		window.addEventListener('keydown', handleGlobalKeys);
+		window.addEventListener('agent-os:station-ready', handleStationReady);
+		window.addEventListener('agent-os:station-unmounted', handleStationUnmounted);
 		healthAbort = new AbortController();
 		void probeHealth(healthAbort.signal);
 		void resolveSelectionName();
@@ -938,7 +1050,10 @@
 		if (typeof window !== 'undefined') {
 			window.removeEventListener('popstate', syncFromUrl);
 			window.removeEventListener('keydown', handleGlobalKeys);
+			window.removeEventListener('agent-os:station-ready', handleStationReady);
+			window.removeEventListener('agent-os:station-unmounted', handleStationUnmounted);
 		}
+		if (agentOsReconnectTimer) clearTimeout(agentOsReconnectTimer);
 		telemetryController?.destroy();
 		telemetryController = null;
 		agentOsStream?.close();
@@ -974,8 +1089,9 @@
 			projectId?: string;
 			finalReview?: boolean;
 			tab?: string;
+			agentInitiated?: boolean;
 		} = {}
-	): void {
+	): boolean {
 		let fallbackNotice = '';
 		const rawStation = station as string;
 		if (!isShowrunnerStation(rawStation)) {
@@ -990,11 +1106,19 @@
 		}
 		const normalized = normalizeStation(station, options.tab, options.finalReview);
 		station = normalized.station;
-		if (!admitStation(station)) return;
+		if (
+			!admitStation(station, {
+				nextBrandingSubTab: normalized.brandingSubTab,
+				agentInitiated: options.agentInitiated
+			})
+		) {
+			return false;
+		}
+		applyNormalizedSubTabs(normalized);
 		stationNotice = fallbackNotice;
 		currentStation = station;
 		maybeAutoOpenPicker(station);
-		if (typeof window === 'undefined') return;
+		if (typeof window === 'undefined') return true;
 		const url = new URL(window.location.href);
 		if (station === DEFAULT_STATION) {
 			url.searchParams.delete('station');
@@ -1008,6 +1132,7 @@
 		else url.searchParams.delete('finalReview');
 		pushState(resolve(`/${url.search}` as '/'), { station });
 		admittedUrl = url.search;
+		return true;
 	}
 </script>
 
@@ -1117,7 +1242,12 @@
 					{ id: 'designer', label: 'Overlay & Template Designer' }
 				]}
 				activeId={brandingSubTab}
-				onSelect={(id) => (brandingSubTab = id as typeof brandingSubTab)}
+				onSelect={(id) => {
+					const nextTab = id as typeof brandingSubTab;
+					if (admitStation('branding', { nextBrandingSubTab: nextTab })) {
+						brandingSubTab = nextTab;
+					}
+				}}
 			/>
 			<div class="station-subbody">
 				{#if brandingSubTab === 'designer'}

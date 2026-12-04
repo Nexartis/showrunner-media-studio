@@ -7,8 +7,17 @@
 // supervised sidecar executes; it is the same plan/command the desktop app
 // produces, run headlessly for production testing and operator review.
 
-import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+	closeSync,
+	existsSync,
+	mkdirSync,
+	openSync,
+	readSync,
+	renameSync,
+	statSync,
+	unlinkSync
+} from 'node:fs';
 import { basename, extname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -94,15 +103,22 @@ export function brandedOutputPath(options) {
 	return resolve(outDir, `${stem}${variant}__${presetId}.mp4`);
 }
 
-function escapeCollectionDrawtext(text) {
-	return String(text)
-		.replace(/\p{Extended_Pictographic}/gu, '')
+function sanitizeBroadcastText(text, maxChars = 76) {
+	const cleaned = String(text)
+		.replace(/\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|[\uFE0E\uFE0F]|\u200D|\u20E3/gu, '')
 		.replace(/\s+/gu, ' ')
-		.trim()
-		.replace(/\\/gu, '\\\\')
+		.trim();
+	if (cleaned.length <= maxChars) return cleaned;
+	return `${cleaned.slice(0, maxChars - 1).trimEnd()}\u2026`;
+}
+
+function escapeCollectionDrawtext(text) {
+	// With `expansion=none` on drawtext, `%` is literal (must NOT be replaced with `\%` or `%%`,
+	// which crashes FFmpeg 9+ with `Stray %` or doubles percent signs).
+	return sanitizeBroadcastText(text)
+		.replace(/\\/gu, '\\\\\\\\')
 		.replace(/:/gu, '\\:')
 		.replace(/'/gu, '\u2019')
-		.replace(/%/gu, '\\%')
 		.replace(/,/gu, '\\,')
 		.replace(/;/gu, '\\;')
 		.replace(/\[/gu, '\\[')
@@ -168,8 +184,16 @@ function buildCollectionStandardArgs(options) {
 		lines.push(socialLine);
 	}
 
+	const sanitizedLines = lines
+		.map((raw) => ({ raw: sanitizeBroadcastText(raw), esc: escapeCollectionDrawtext(raw) }))
+		.filter((entry) => entry.raw.length > 0);
+
 	const yPositions =
-		lines.length === 3 ? [888, 945, 1002] : lines.length === 2 ? [945, 1002] : [1002];
+		sanitizedLines.length === 3
+			? [888, 945, 1002]
+			: sanitizedLines.length === 2
+				? [945, 1002]
+				: [1002];
 
 	const introHold = Math.min(4.6, Math.max(0.5, durationSeconds - 0.4));
 	const introEnd = Math.min(5.0, durationSeconds);
@@ -181,15 +205,14 @@ function buildCollectionStandardArgs(options) {
 			: `if(lt(t,${introHold.toFixed(3)}),1,if(lt(t,${introEnd.toFixed(3)}),(${introEnd.toFixed(3)}-t)/0.4,if(lt(t,${closingStart.toFixed(3)}),0,if(lt(t,${closingFull.toFixed(3)}),(t-${closingStart.toFixed(3)})/0.4,1))))`;
 
 	const escapedFont = escapeFilterFilePath(fontPath);
-	const drawFilters = lines.map((line, index) => {
-		const esc = escapeCollectionDrawtext(line);
+	const drawFilters = sanitizedLines.map(({ raw, esc }, index) => {
 		const lineFontSize =
-			line.length > 44 ? Math.max(38, Math.round(fontSize * (44 / line.length))) : fontSize;
-		return `drawtext=fontfile='${escapedFont}':text='${esc}':x=${xPos}:y=${yPositions[index]}:fontsize=${lineFontSize}:fontcolor=white:shadowx=2:shadowy=2:shadowcolor=black@0.55:alpha='${alphaExpr}'`;
+			raw.length > 44 ? Math.max(28, Math.round(fontSize * (44 / raw.length))) : fontSize;
+		return `drawtext=fontfile=${escapedFont}:expansion=none:text='${esc}':x=${xPos}:y=${yPositions[index]}:fontsize=${lineFontSize}:fontcolor=white:shadowx=2:shadowy=2:shadowcolor=black@0.55:alpha='${alphaExpr}'`;
 	});
 
 	const filterStages = [
-		`[0:v]scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[base]`
+		`[0:V:0]setpts=PTS-STARTPTS,scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[base]`
 	];
 	let current = 'base';
 	const hasLogo = Boolean(logoPath && existsSync(logoPath));
@@ -217,8 +240,18 @@ function buildCollectionStandardArgs(options) {
 	args.push(
 		'-pix_fmt',
 		'yuv420p',
+		'-colorspace',
+		'bt709',
+		'-color_primaries',
+		'bt709',
+		'-color_trc',
+		'bt709',
+		'-color_range',
+		'tv',
 		'-c:a',
 		'aac',
+		'-ac',
+		'2',
 		'-b:a',
 		'192k',
 		'-ar',
@@ -227,6 +260,8 @@ function buildCollectionStandardArgs(options) {
 		'comment=Finished by Showrunner Media Studio — AI Music Video Show (Collection Standard)',
 		'-movflags',
 		'+faststart',
+		'-f',
+		'mp4',
 		outputFile
 	);
 	return {
@@ -291,31 +326,65 @@ export function brandVideo(options) {
 	});
 
 	const probe = probeVideo(source);
+	const ffmpegBin = resolveBinary('MEDIA_STUDIO_FFMPEG_PATH', 'ffmpeg');
+	const tmpOutputFile = `${outputFile}.${process.pid}.${randomBytes(4).toString('hex')}.tmp.mp4`;
 
 	if (presetId === 'collection-standard') {
-		const built = buildCollectionStandardArgs({
-			source,
-			outputFile,
-			durationSeconds: probe.durationSeconds,
-			logoPath,
-			fontPath: poppinsPrimary,
-			encoder,
-			attribution: options.attribution
-		});
-		const run = spawnSync(resolveBinary('MEDIA_STUDIO_FFMPEG_PATH', 'ffmpeg'), built.args, {
-			stdio: ['ignore', 'ignore', 'inherit']
-		});
-		if (run.status !== 0) throw new Error(`ffmpeg_failed: exit ${run.status}`);
-		const sha256 = sha256File(outputFile);
-		return {
-			outputFile,
-			sha256,
-			width: built.width,
-			height: built.height,
-			durationSeconds: probe.durationSeconds,
-			template: 'aimvs-collection-standard-v1',
-			overlays: built.overlays
-		};
+		try {
+			const built = buildCollectionStandardArgs({
+				source,
+				outputFile: tmpOutputFile,
+				durationSeconds: probe.durationSeconds,
+				logoPath,
+				fontPath: poppinsPrimary,
+				encoder,
+				attribution: options.attribution
+			});
+			let run = spawnSync(ffmpegBin, built.args, {
+				stdio: ['ignore', 'ignore', 'inherit']
+			});
+			// Automatic software fallback if VideoToolbox fails (headless Mac / session exhaustion)
+			if (run.status !== 0 && encoder === 'mac-hardware-h264') {
+				try {
+					if (existsSync(tmpOutputFile)) unlinkSync(tmpOutputFile);
+				} catch {
+					// ignore
+				}
+				const fallbackBuilt = buildCollectionStandardArgs({
+					source,
+					outputFile: tmpOutputFile,
+					durationSeconds: probe.durationSeconds,
+					logoPath,
+					fontPath: poppinsPrimary,
+					encoder: 'software-h264',
+					attribution: options.attribution
+				});
+				run = spawnSync(ffmpegBin, fallbackBuilt.args, {
+					stdio: ['ignore', 'ignore', 'inherit']
+				});
+			}
+			if (run.status !== 0) throw new Error(`ffmpeg_failed: exit ${run.status}`);
+			if (!existsSync(tmpOutputFile) || statSync(tmpOutputFile).size <= 0) {
+				throw new Error('ffmpeg_empty_output');
+			}
+			renameSync(tmpOutputFile, outputFile);
+			const sha256 = sha256File(outputFile);
+			return {
+				outputFile,
+				sha256,
+				width: built.width,
+				height: built.height,
+				durationSeconds: probe.durationSeconds,
+				template: 'aimvs-collection-standard-v1',
+				overlays: built.overlays
+			};
+		} finally {
+			try {
+				if (existsSync(tmpOutputFile)) unlinkSync(tmpOutputFile);
+			} catch {
+				// cleaned up or renamed
+			}
+		}
 	}
 
 	const profile = createShowFinishingProfile({
@@ -331,28 +400,58 @@ export function brandVideo(options) {
 		durationSeconds: probe.durationSeconds,
 		engine: 'native-ffmpeg'
 	});
-	const compiled = compileNativeFinishingCommand(plan, {
-		inputFile: source,
-		outputFile,
-		mainDimensions: { width: probe.width, height: probe.height },
-		...(existsSync(logoPath) ? { logoFiles: { 'aimvs-channel-mark': logoPath } } : {}),
-		fontFiles,
-		hardwareH264Available: encoder === 'mac-hardware-h264'
-	});
-	const run = spawnSync(resolveBinary('MEDIA_STUDIO_FFMPEG_PATH', 'ffmpeg'), compiled.args, {
-		stdio: ['ignore', 'ignore', 'inherit']
-	});
-	if (run.status !== 0) throw new Error(`ffmpeg_failed: exit ${run.status}`);
-	const sha256 = sha256File(outputFile);
-	return {
-		outputFile,
-		sha256,
-		width: probe.width,
-		height: probe.height,
-		durationSeconds: probe.durationSeconds,
-		template: profile.id,
-		overlays: plan.overlays.map((overlay) => overlay.id)
-	};
+	try {
+		const compiled = compileNativeFinishingCommand(plan, {
+			inputFile: source,
+			outputFile: tmpOutputFile,
+			mainDimensions: { width: probe.width, height: probe.height },
+			...(existsSync(logoPath) ? { logoFiles: { 'aimvs-channel-mark': logoPath } } : {}),
+			fontFiles,
+			hardwareH264Available: encoder === 'mac-hardware-h264'
+		});
+		let run = spawnSync(ffmpegBin, compiled.args, {
+			stdio: ['ignore', 'ignore', 'inherit']
+		});
+		if (run.status !== 0 && encoder === 'mac-hardware-h264') {
+			try {
+				if (existsSync(tmpOutputFile)) unlinkSync(tmpOutputFile);
+			} catch {
+				// ignore
+			}
+			const fallbackCompiled = compileNativeFinishingCommand(plan, {
+				inputFile: source,
+				outputFile: tmpOutputFile,
+				mainDimensions: { width: probe.width, height: probe.height },
+				...(existsSync(logoPath) ? { logoFiles: { 'aimvs-channel-mark': logoPath } } : {}),
+				fontFiles,
+				hardwareH264Available: false
+			});
+			run = spawnSync(ffmpegBin, fallbackCompiled.args, {
+				stdio: ['ignore', 'ignore', 'inherit']
+			});
+		}
+		if (run.status !== 0) throw new Error(`ffmpeg_failed: exit ${run.status}`);
+		if (!existsSync(tmpOutputFile) || statSync(tmpOutputFile).size <= 0) {
+			throw new Error('ffmpeg_empty_output');
+		}
+		renameSync(tmpOutputFile, outputFile);
+		const sha256 = sha256File(outputFile);
+		return {
+			outputFile,
+			sha256,
+			width: probe.width,
+			height: probe.height,
+			durationSeconds: probe.durationSeconds,
+			template: profile.id,
+			overlays: plan.overlays.map((overlay) => overlay.id)
+		};
+	} finally {
+		try {
+			if (existsSync(tmpOutputFile)) unlinkSync(tmpOutputFile);
+		} catch {
+			// cleaned up or renamed
+		}
+	}
 }
 
 function parseArgs(argv) {

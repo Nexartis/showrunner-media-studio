@@ -13,16 +13,33 @@ export const GET: RequestHandler = async (event) => {
 	const encoder = new TextEncoder();
 	let cleanup: (() => void) | null = null;
 	let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+	let closed = false;
+
+	const teardown = () => {
+		if (closed) return;
+		closed = true;
+		if (heartbeatTimer) {
+			clearInterval(heartbeatTimer);
+			heartbeatTimer = null;
+		}
+		if (cleanup) {
+			cleanup();
+			cleanup = null;
+		}
+	};
+
+	event.request.signal.addEventListener('abort', teardown, { once: true });
 
 	const stream = new ReadableStream<Uint8Array>({
 		start(controller) {
 			const send = (eventName: string, data: unknown) => {
+				if (closed) return;
 				try {
 					controller.enqueue(
 						encoder.encode(`data: ${JSON.stringify({ type: eventName, data })}\n\n`)
 					);
 				} catch {
-					// Stream closed
+					teardown();
 				}
 			};
 
@@ -36,8 +53,7 @@ export const GET: RequestHandler = async (event) => {
 			heartbeatTimer.unref?.();
 		},
 		cancel() {
-			if (heartbeatTimer) clearInterval(heartbeatTimer);
-			cleanup?.();
+			teardown();
 		}
 	});
 

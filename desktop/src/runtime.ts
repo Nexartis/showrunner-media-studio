@@ -49,7 +49,7 @@ export function resolveDesktopDataDir(
 	return join(localAppData || home, "Showrunner Media Studio");
 }
 
-function resolveFfmpegPaths(os: string): { ffmpeg: string; ffprobe: string; extraPathDirs: string[] } {
+export function resolveFfmpegPaths(os: string): { ffmpeg: string; ffprobe: string; extraPathDirs: string[] } {
 	const envFfmpeg = Deno.env.get("MEDIA_STUDIO_FFMPEG_PATH")?.trim();
 	const envFfprobe = Deno.env.get("MEDIA_STUDIO_FFPROBE_PATH")?.trim();
 	if (os === "darwin") {
@@ -192,6 +192,27 @@ export async function startBundledStudio(
 		const value = Deno.env.get(key);
 		if (value) optionalEnv[key] = value;
 	}
+	const optionalKeys = [
+		"TMPDIR",
+		"LANG",
+		"LC_ALL",
+		"TZ",
+		"USER",
+		"HTTP_PROXY",
+		"HTTPS_PROXY",
+		"NO_PROXY",
+		"SSL_CERT_FILE",
+		"GEMINI_API_KEY",
+		"GOOGLE_API_KEY",
+		"OPENROUTER_API_KEY",
+		"EXA_API_KEY",
+		"SIGNAL_RESEARCH_URL"
+	];
+	for (const key of optionalKeys) {
+		const val = Deno.env.get(key);
+		if (val && !(key in optionalEnv)) optionalEnv[key] = val;
+	}
+
 	let child: Deno.ChildProcess;
 	try {
 		child = new Deno.Command(plan.nodePath, {
@@ -203,8 +224,8 @@ export async function startBundledStudio(
 				PORT: String(plan.port),
 				HOST: "127.0.0.1",
 				ORIGIN: origin,
-				// Match the typed local JSON route budget; adapter-node otherwise defaults to 512 KiB.
-				BODY_SIZE_LIMIT: Deno.env.get("BODY_SIZE_LIMIT") ?? "2M",
+				// Allow streaming local video uploads (>2M) via Media Ingest; JSON endpoints enforce their own 2M cap.
+				BODY_SIZE_LIMIT: Deno.env.get("BODY_SIZE_LIMIT") ?? "2G",
 				ENVIRONMENT: "local",
 				MEDIA_STUDIO_RUNTIME: "local",
 				MEDIA_STUDIO_DESKTOP_RUNTIME: "1",

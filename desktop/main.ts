@@ -5,6 +5,7 @@ import { resolveStudioOrigin } from './src/attach.ts';
 import {
 	planBundledRuntime,
 	resolveDesktopDataDir,
+	resolveFfmpegPaths,
 	startBundledStudio,
 	type BundledRuntimeHandle
 } from './src/runtime.ts';
@@ -77,7 +78,10 @@ async function main(): Promise<void> {
 		}
 	}
 
-	const probeAcceleration = createHardwareAccelerationProbe();
+	const resolvedFfmpeg = resolveFfmpegPaths(Deno.build.os);
+	const probeAcceleration = createHardwareAccelerationProbe({
+		ffmpegPath: resolvedFfmpeg.ffmpeg
+	});
 	const acceleration = await probeAcceleration();
 	const accelerationLabel = acceleration === 'videotoolbox'
 		? 'Apple VideoToolbox (h264_videotoolbox probe confirmed)'
