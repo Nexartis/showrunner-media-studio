@@ -2,7 +2,9 @@
 <script lang="ts">
 	import './studio-controls.css';
 	import type {
+		BroadcastChannelSummary,
 		CatalogItem,
+		CompilationBroadcastRecord,
 		CompilationRecord,
 		CompPlanSummary,
 		ProgrammingIssue,
@@ -41,8 +43,11 @@
 		approvalPending?: boolean;
 		busy?: boolean;
 		statusMessage?: string;
+		broadcastChannels?: BroadcastChannelSummary[];
+		defaultChannelId?: string | null;
+		broadcastRecords?: Record<string, CompilationBroadcastRecord>;
 		onClose: () => void;
-		onCreateCompilation: (title: string) => Promise<void>;
+		onCreateCompilation: (title: string, targetMinutes?: number) => Promise<void>;
 		onStartRender: (opts: {
 			comps: string[];
 			purpose: 'broadcast' | 'review';
@@ -57,6 +62,14 @@
 		onRemoveJob: (log: string) => Promise<void>;
 		onPlayRendered: (compId: string, purpose: 'broadcast' | 'review') => void;
 		onOpenHandoff: (compId: string) => Promise<void>;
+		onPublishToBroadcast?: (opts: {
+			compId: string;
+			channelId: string | null;
+			channelName: string | null;
+			publishToBroadcaster: boolean;
+		}) => Promise<void>;
+		onRefreshBroadcastStatus?: (compId: string) => Promise<void>;
+		onAttachChannel?: (compId: string, channelId: string, channelName: string | null) => Promise<void>;
 		onResolveConflict: (keepLocal: boolean) => Promise<void>;
 	}
 
@@ -70,6 +83,9 @@
 		approvalPending = false,
 		busy = false,
 		statusMessage = '',
+		broadcastChannels = [],
+		defaultChannelId = null,
+		broadcastRecords = {},
 		onClose,
 		onCreateCompilation,
 		onStartRender,
@@ -80,15 +96,21 @@
 		onRemoveJob,
 		onPlayRendered,
 		onOpenHandoff,
+		onPublishToBroadcast,
+		onRefreshBroadcastStatus,
+		onAttachChannel,
 		onResolveConflict
 	}: Props = $props();
 
 	let newTitle = $state('');
+	let newTargetMinutes = $state(30);
 	let newTitleInput = $state<HTMLInputElement | null>(null);
 	let selectedRenderComps = $state<string[]>([]);
 	let videoReencode = $state(false);
 	let audioMaster = $state(true);
 	let masterTarget = $state<'broadcast' | 'publication'>('broadcast');
+	let selectedChannelId = $state('');
+	let autoPublishToChannel = $state(true);
 
 	function isCompRenderBlocked(compId: string, purpose: 'broadcast' | 'review'): string | null {
 		const summary = planByCompId.get(compId);
@@ -132,7 +154,15 @@
 	$effect(() => {
 		if (modal?.kind === 'create') {
 			newTitle = '';
+			newTargetMinutes = 30;
 			queueMicrotask(() => newTitleInput?.focus());
+		} else if (modal?.kind === 'playlist') {
+			const existing = broadcastRecords[modal.data.compId];
+			selectedChannelId =
+				existing?.channelId ||
+				defaultChannelId ||
+				broadcastChannels[0]?.id ||
+				'';
 		} else if (modal?.kind === 'render') {
 			videoReencode = false;
 			audioMaster = true;
@@ -147,6 +177,12 @@
 			}
 		}
 	});
+
+	function selectAllRenderable(purpose: 'broadcast' | 'review') {
+		selectedRenderComps = comps
+			.filter((c) => !isCompRenderBlocked(c.id, purpose))
+			.map((c) => c.id);
+	}
 
 	function toggleRenderComp(compId: string) {
 		if (selectedRenderComps.includes(compId)) {
@@ -212,7 +248,7 @@
 					class="dialog-body"
 					onsubmit={(e) => {
 						e.preventDefault();
-						if (newTitle.trim()) void onCreateCompilation(newTitle.trim());
+						if (newTitle.trim()) void onCreateCompilation(newTitle.trim(), newTargetMinutes);
 					}}
 				>
 					<label>
@@ -223,8 +259,16 @@
 							bind:value={newTitle}
 							maxlength="200"
 							required
-							placeholder="e.g. Saturday | Night Frequency"
+							placeholder="e.g. Set 1 · World Premieres Showcase"
 						/>
+					</label>
+					<label class="target-select">
+						<span>Target runtime</span>
+						<select bind:value={newTargetMinutes}>
+							<option value={30}>30 minutes (half-hour block)</option>
+							<option value={45}>45 minutes</option>
+							<option value={60}>60 minutes (full hour)</option>
+						</select>
 					</label>
 					{#if statusMessage}<p class="status-note" role="status">{statusMessage}</p>{/if}
 					<div class="dialog-actions">
@@ -302,6 +346,25 @@
 							Running order approval is pending (DJ_SETS_APPROVAL_PENDING=1). Broadcast renders are locked.
 						</p>
 					{/if}
+					<div class="batch-bar">
+						<span class="spec-note">Select compilations to render &amp; master in sequence:</span>
+						<div class="header-actions">
+							<button
+								type="button"
+								class="btn-ghost"
+								onclick={() => selectAllRenderable(modal.purpose)}
+							>
+								Select all ready
+							</button>
+							<button
+								type="button"
+								class="btn-ghost"
+								onclick={() => (selectedRenderComps = [])}
+							>
+								Clear
+							</button>
+						</div>
+					</div>
 					<div class="comp-checklist">
 						{#each comps as comp (comp.id)}
 							{@const summary = planByCompId.get(comp.id)}
@@ -448,7 +511,109 @@
 				</header>
 				<div class="dialog-body">
 					{#if modal.data.wheel}
+						{@const pubRec = broadcastRecords[modal.data.compId]}
+						{@const pubMatchesMaster = Boolean(pubRec && pubRec.masterSha256 === modal.data.wheel.sha256)}
 						<div class="wheel-box">
+							<div class="broadcast-pipeline-header">
+								<strong>End-to-End Broadcast Delivery</strong>
+								{#if pubRec && pubMatchesMaster}
+									<span class="badge" data-status={pubRec.phase === 'published_to_broadcaster' || pubRec.phase === 'ready_for_broadcast' ? 'complete' : pubRec.phase === 'failed' ? 'failed' : ''}>
+										{pubRec.phase.replaceAll('_', ' ')}
+									</span>
+								{:else}
+									<span class="badge">Master ready for upload</span>
+								{/if}
+							</div>
+							<div class="pipeline-steps">
+								<span class="pipe-step done">1. Rendered</span>
+								<span class="pipe-step done">2. Mastered ({modal.data.wheel.integratedLufs.toFixed(1)} LUFS)</span>
+								<span class="pipe-step" class:done={Boolean(pubMatchesMaster && pubRec?.playlistId)}>3. Registered + DID</span>
+								<span class="pipe-step" class:done={Boolean(pubMatchesMaster && pubRec?.wheelContentDid)}>4. Uploaded (RIC)</span>
+								<span class="pipe-step" class:done={Boolean(pubMatchesMaster && pubRec?.hlsStatus === 'ready')}>
+									5. HLS {pubMatchesMaster && pubRec?.hlsPercent !== null && pubRec?.hlsPercent !== undefined ? `(${pubRec.hlsPercent}%)` : ''}
+								</span>
+								<span class="pipe-step" class:done={Boolean(pubMatchesMaster && pubRec?.channelAttachStatus === 'published')}>
+									6. Broadcaster {pubMatchesMaster && pubRec?.channelAttachStatus === 'deferred_pending_hls' ? '(queued)' : ''}
+								</span>
+							</div>
+							{#if pubRec && pubMatchesMaster}
+								<p class="spec-note">
+									<strong>{pubRec.percent}%</strong> · {pubRec.message}
+									{#if pubRec.hlsStageLabel} · HLS: {pubRec.hlsStageLabel}{pubRec.hlsEtaLabel ? ` (${pubRec.hlsEtaLabel})` : ''}{/if}
+								</p>
+								{#if pubRec.error}
+									<p class="error-note" role="alert">{pubRec.error}</p>
+								{/if}
+								{#if pubRec.playlistDid || pubRec.wheelContentDid}
+									<div class="meta-line">
+										{#if pubRec.playlistDid}Playlist DID: <code>{pubRec.playlistDid}</code>{/if}
+										{#if pubRec.wheelContentDid} · Wheel DID: <code>{pubRec.wheelContentDid}</code>{/if}
+									</div>
+								{/if}
+							{/if}
+							<div class="broadcast-controls">
+								<label class="target-select">
+									<span>Broadcaster channel</span>
+									<select bind:value={selectedChannelId}>
+										{#if broadcastChannels.length === 0}
+											<option value="">Default Showrunner channel</option>
+										{:else}
+											{#each broadcastChannels as ch (ch.id)}
+												<option value={ch.id}>
+													{ch.name}{ch.id === defaultChannelId ? ' (Default)' : ''}
+												</option>
+											{/each}
+										{/if}
+									</select>
+								</label>
+								<label class="check-row">
+									<input type="checkbox" bind:checked={autoPublishToChannel} />
+									<span>Make available to broadcaster automatically once HLS encodes</span>
+								</label>
+							</div>
+							<div class="dialog-actions left">
+								{#if onPublishToBroadcast}
+									<button
+										type="button"
+										class="btn-primary"
+										disabled={busy || Boolean(pubMatchesMaster && pubRec && !['failed', 'ready_for_broadcast', 'published_to_broadcaster', 'encoding_hls', 'idle'].includes(pubRec.phase))}
+										onclick={() => {
+											const ch = broadcastChannels.find((c) => c.id === selectedChannelId);
+											void onPublishToBroadcast?.({
+												compId: modal.data.compId,
+												channelId: selectedChannelId || null,
+												channelName: ch?.name ?? null,
+												publishToBroadcaster: autoPublishToChannel
+											});
+										}}
+									>
+										{pubMatchesMaster && pubRec?.playlistId ? 'Re-sync / Upload Wheel' : 'Register, Upload & Send to Broadcaster'}
+									</button>
+								{/if}
+								{#if pubMatchesMaster && pubRec?.playlistId && onRefreshBroadcastStatus}
+									<button
+										type="button"
+										class="btn-ghost"
+										disabled={busy}
+										onclick={() => void onRefreshBroadcastStatus?.(modal.data.compId)}
+									>
+										Refresh HLS status
+									</button>
+								{/if}
+								{#if pubMatchesMaster && pubRec?.playlistId && selectedChannelId && pubRec.channelAttachStatus !== 'published' && onAttachChannel}
+									<button
+										type="button"
+										class="btn-ghost"
+										disabled={busy}
+										onclick={() => {
+											const ch = broadcastChannels.find((c) => c.id === selectedChannelId);
+											void onAttachChannel?.(modal.data.compId, selectedChannelId, ch?.name ?? null);
+										}}
+									>
+										Attach channel now
+									</button>
+								{/if}
+							</div>
 							<label>
 								<span>Verified broadcast master path (click to select)</span>
 								<input
@@ -756,5 +921,37 @@
 		color: var(--color-text-primary);
 		padding: 0.28rem 0.5rem;
 		font-size: var(--text-xs);
+	}
+	.batch-bar,
+	.broadcast-pipeline-header {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.5rem;
+		flex-wrap: wrap;
+	}
+	.pipeline-steps {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.35rem;
+	}
+	.pipe-step {
+		font-size: var(--text-2xs);
+		padding: 0.16rem 0.45rem;
+		border-radius: var(--radius-full);
+		background: var(--color-surface-overlay);
+		color: var(--color-text-muted);
+		border: 1px solid var(--color-border-subtle);
+	}
+	.pipe-step.done {
+		background: var(--color-accent-signal-soft);
+		color: var(--color-accent-signal);
+		border-color: var(--color-accent-signal);
+	}
+	.broadcast-controls {
+		display: flex;
+		flex-direction: column;
+		gap: 0.4rem;
+		padding-top: 0.25rem;
 	}
 </style>

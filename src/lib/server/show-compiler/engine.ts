@@ -45,6 +45,11 @@ import { brandingStore, resolveIncomingRoot } from '../branding-service.ts';
 import { resolveArtifactRoot, resolveMediaRoots } from '../media-boundary.ts';
 import { getShowrunnerBrandedUploadManager } from '../showrunner-branded-upload.ts';
 import {
+	fetchBroadcastChannels,
+	getShowrunnerWheelPublishManager
+} from '../showrunner-wheel-publish.ts';
+import {
+	absorbDesktopSetCookieRotation,
 	buildDesktopAuthHeaders,
 	ensureFreshDesktopSession,
 	readStoredDesktopSession
@@ -997,16 +1002,125 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					}
 				};
 			}
+			const rawTarget = Number(body?.targetMinutes);
+			const targetMinutes =
+				Number.isFinite(rawTarget) && rawTarget >= 5 && rawTarget <= 180 ? Math.round(rawTarget) : undefined;
 			const compilation = {
 				id: `comp-${String(number).padStart(2, '0')}`,
 				name: title,
 				title,
+				...(targetMinutes !== undefined ? { targetMinutes } : {}),
 				clipIds: [],
 				items: [],
 				explicitStationCues: true
 			};
 			const revision = await writeState(current, [...current.comps, compilation]);
 			return { status: 201, body: { ok: true, revision, compilation } };
+		});
+	}
+
+	function deleteCompilation(compId: string, expectedRevision: number) {
+		return queueStateWrite(async () => {
+			if (!/^comp-\d{2}$/u.test(compId) || !Number.isSafeInteger(expectedRevision)) {
+				return { status: 400, body: { ok: false, error: 'invalid_comp_or_revision' } };
+			}
+			const running = await activeRender(compId);
+			if (running) {
+				return { status: 409, body: { ok: false, error: 'render_already_running', ...running } };
+			}
+			const current = await readJson(STATE_FILE);
+			if (expectedRevision !== current.revision) {
+				return { status: 409, body: { ok: false, error: 'state_revision_mismatch', revision: current.revision } };
+			}
+			const nextComps = current.comps.filter((c: any) => c.id !== compId);
+			if (nextComps.length === current.comps.length) {
+				return { status: 404, body: { ok: false, error: 'comp_not_in_state' } };
+			}
+			const revision = await writeState(current, nextComps);
+			return { status: 200, body: { ok: true, revision, deletedCompId: compId, comps: nextComps } };
+		});
+	}
+
+	function reorderCompilations(body: any) {
+		return queueStateWrite(async () => {
+			if (!Array.isArray(body?.order) || !Number.isSafeInteger(body?.revision)) {
+				return { status: 400, body: { ok: false, error: 'invalid_reorder_request' } };
+			}
+			const current = await readJson(STATE_FILE);
+			if (body.revision !== current.revision) {
+				return { status: 409, body: { ok: false, error: 'state_revision_mismatch', revision: current.revision } };
+			}
+			const byId = new Map<string, any>(current.comps.map((c: any) => [c.id, c]));
+			const requestedOrder = body.order.map(String);
+			if (
+				requestedOrder.length !== byId.size ||
+				new Set(requestedOrder).size !== byId.size ||
+				requestedOrder.some((id: string) => !byId.has(id))
+			) {
+				return { status: 400, body: { ok: false, error: 'invalid_comp_order' } };
+			}
+			const reordered = requestedOrder.map((id: string) => byId.get(id));
+			const revision = await writeState(current, reordered);
+			return { status: 200, body: { ok: true, revision, comps: reordered } };
+		});
+	}
+
+	function moveCueAcrossCompilations(body: any) {
+		return queueStateWrite(async () => {
+			const { fromCompId, fromIndex, toCompId, toIndex, revision: expectedRevision } = body ?? {};
+			if (
+				!/^comp-\d{2}$/u.test(fromCompId ?? '') ||
+				!/^comp-\d{2}$/u.test(toCompId ?? '') ||
+				fromCompId === toCompId ||
+				!Number.isInteger(fromIndex) ||
+				fromIndex < 0 ||
+				!Number.isSafeInteger(expectedRevision)
+			) {
+				return { status: 400, body: { ok: false, error: 'invalid_move_cue_request' } };
+			}
+			const current = await readJson(STATE_FILE);
+			if (expectedRevision !== current.revision) {
+				return { status: 409, body: { ok: false, error: 'state_revision_mismatch', revision: current.revision } };
+			}
+			const fromComp = current.comps.find((c: any) => c.id === fromCompId);
+			const toComp = current.comps.find((c: any) => c.id === toCompId);
+			if (!fromComp || !toComp) {
+				return { status: 404, body: { ok: false, error: 'comp_not_in_state' } };
+			}
+			const fromItems = Array.isArray(fromComp.items)
+				? [...fromComp.items]
+				: (fromComp.clipIds ?? []).map((id: string) => ({ id, kind: 'clip' }));
+			const toItems = Array.isArray(toComp.items)
+				? [...toComp.items]
+				: (toComp.clipIds ?? []).map((id: string) => ({ id, kind: 'clip' }));
+			if (fromIndex >= fromItems.length) {
+				return { status: 400, body: { ok: false, error: 'cue_index_out_of_range' } };
+			}
+			const [moved] = fromItems.splice(fromIndex, 1);
+			const insertAt =
+				Number.isInteger(toIndex) && toIndex >= 0 && toIndex <= toItems.length ? toIndex : toItems.length;
+			toItems.splice(insertAt, 0, moved);
+			const nextComps = current.comps.map((c: any) => {
+				if (c.id === fromCompId) {
+					return {
+						...c,
+						items: fromItems,
+						clipIds: fromItems.filter((i: any) => i.kind === 'clip').map((i: any) => i.id),
+						explicitStationCues: true
+					};
+				}
+				if (c.id === toCompId) {
+					return {
+						...c,
+						items: toItems,
+						clipIds: toItems.filter((i: any) => i.kind === 'clip').map((i: any) => i.id),
+						explicitStationCues: true
+					};
+				}
+				return c;
+			});
+			const revision = await writeState(current, nextComps);
+			return { status: 200, body: { ok: true, revision, moved, comps: nextComps } };
 		});
 	}
 
@@ -1421,8 +1535,38 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									const stored = readStoredDesktopSession();
 									if (stored?.showrunnerBaseUrl) {
 										const fresh = await ensureFreshDesktopSession({ session: stored });
-										const activeSess = fresh.ok ? fresh.session : stored;
+										let activeSess = fresh.ok ? fresh.session : stored;
 										const baseUrl = (activeSess.showrunnerBaseUrl ?? '').replace(/\/+$/u, '');
+										// Primary source: /api/showrunner/content/list carries creatorDid on every uploaded work
+										for (let page = 0; page < 6 && baseUrl; page++) {
+											const res = await fetch(
+												`${baseUrl}/api/showrunner/content/list?limit=200&offset=${page * 200}`,
+												{
+													headers: buildDesktopAuthHeaders(activeSess),
+													signal: AbortSignal.timeout(10_000)
+												}
+											);
+											activeSess = absorbDesktopSetCookieRotation(res, activeSess);
+											if (!res.ok) break;
+											const payload = (await res.json()) as {
+												data?: Array<{
+													did?: string;
+													contentDid?: string;
+													creatorName?: string;
+													creatorDid?: string;
+												}>;
+											};
+											const rows = Array.isArray(payload.data) ? payload.data : [];
+											for (const row of rows) {
+												recordDidMapping(
+													row.contentDid ?? row.did,
+													row.creatorName,
+													row.creatorDid
+												);
+											}
+											if (rows.length < 200) break;
+										}
+										// Secondary source: assignments
 										for (let page = 0; page < 4 && baseUrl; page++) {
 											const res = await fetch(
 												`${baseUrl}/api/showrunner/assignments?limit=200&offset=${page * 200}`,
@@ -1431,6 +1575,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 													signal: AbortSignal.timeout(8_000)
 												}
 											);
+											activeSess = absorbDesktopSetCookieRotation(res, activeSess);
 											if (!res.ok) break;
 											const payload = (await res.json()) as {
 												data?: Array<{
@@ -1458,15 +1603,18 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 							for (const item of scanned.items) {
 								if (item.isTest || item.probeError || !item.durationSeconds) continue;
+								// Always register intake stem so non-approved/held items can never
+								// leak back in via the standalone _branded* directory scan below.
+								syncedStems.add(basename(item.filePath, extname(item.filePath)));
+								const id = `local-${item.sourceSha256.slice(0, 16)}`;
 								const savedReview = store ? store.get(item.sourceSha256) : null;
 								const effectiveDecision = savedReview?.decision ?? 'pending';
-								if (effectiveDecision === 'held' || item.analysis?.safetyStatus === 'blocked') {
+								if (effectiveDecision !== 'approved' || item.analysis?.safetyStatus === 'blocked') {
+									byKey.delete(id);
 									continue;
 								}
-								syncedStems.add(basename(item.filePath, extname(item.filePath)));
 								const usingBranded = Boolean(item.brandedPath && existsSync(item.brandedPath));
 								const preferredPath = usingBranded ? item.brandedPath! : item.filePath;
-								const id = `local-${item.sourceSha256.slice(0, 16)}`;
 								const existingEntry = byKey.get(id);
 								const title = savedReview?.title || item.label.title;
 								const artist = savedReview?.artist || item.label.artist;
@@ -1662,32 +1810,38 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							}
 							return entry;
 						});
-						const verifiedBumperIds = mergedItems
-							.filter(
-								(entry) =>
-									entry.kind === 'bumper' &&
-									typeof entry.id === 'string' &&
-									typeof entry.sha256 === 'string' &&
-									/^[a-f0-9]{64}$/u.test(entry.sha256)
-							)
+						const verifiedBumpers = mergedItems.filter(
+							(entry) =>
+								entry.kind === 'bumper' &&
+								typeof entry.id === 'string' &&
+								typeof entry.sha256 === 'string' &&
+								/^[a-f0-9]{64}$/u.test(entry.sha256)
+						);
+						const verifiedBumperIds = verifiedBumpers.map((entry) => String(entry.id));
+						const namedPremiereBumperIds = verifiedBumpers
+							.filter((entry) => /premiere/iu.test(`${entry.title ?? ''} ${entry.name ?? ''}`))
 							.map((entry) => String(entry.id));
 						const existingProgrammeMedia = (
 							existingCatalog as {
 								programmeMedia?: { bookends?: Record<string, unknown>; premiereIds?: string[] };
 							}
 						)?.programmeMedia;
+						const resolvedPremiereIds =
+							namedPremiereBumperIds.length > 0
+								? namedPremiereBumperIds
+								: existingProgrammeMedia &&
+									  Array.isArray(existingProgrammeMedia.premiereIds) &&
+									  existingProgrammeMedia.premiereIds.every((pid) => verifiedBumperIds.includes(pid)) &&
+									  existingProgrammeMedia.premiereIds.length > 0
+									? existingProgrammeMedia.premiereIds
+									: verifiedBumperIds;
 						const nextProgrammeMedia =
-							existingProgrammeMedia &&
-							Array.isArray(existingProgrammeMedia.premiereIds) &&
-							existingProgrammeMedia.premiereIds.every((pid) => verifiedBumperIds.includes(pid)) &&
-							existingProgrammeMedia.premiereIds.length > 0
-								? existingProgrammeMedia
-								: verifiedBumperIds.length > 0
-									? {
-											bookends: existingProgrammeMedia?.bookends ?? {},
-											premiereIds: verifiedBumperIds
-										}
-									: undefined;
+							resolvedPremiereIds.length > 0
+								? {
+										bookends: existingProgrammeMedia?.bookends ?? {},
+										premiereIds: resolvedPremiereIds
+									}
+								: undefined;
 						await writeAtomicJson(CATALOG_FILE, {
 							schema: 'aimvs-dj-sets-catalog/v2',
 							generatedAt: now,
@@ -1955,6 +2109,185 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				}
 				const result = await createCompilation(body);
 				return jsonResponse(result.status, result.body);
+			}
+
+			if (normalized === '/compilations' && method === 'DELETE') {
+				const compId = url.searchParams.get('compId') ?? '';
+				const rev = Number(url.searchParams.get('revision'));
+				const result = await deleteCompilation(compId, rev);
+				return jsonResponse(result.status, result.body);
+			}
+
+			if (normalized === '/compilations/reorder' && method === 'POST') {
+				let body;
+				try {
+					body = JSON.parse(await readBoundedText(request));
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const result = await reorderCompilations(body);
+				return jsonResponse(result.status, result.body);
+			}
+
+			if (normalized === '/compilations/move-cue' && method === 'POST') {
+				let body;
+				try {
+					body = JSON.parse(await readBoundedText(request));
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const result = await moveCueAcrossCompilations(body);
+				return jsonResponse(result.status, result.body);
+			}
+
+			if (normalized === '/broadcast/channels' && method === 'GET') {
+				const result = await fetchBroadcastChannels(options.fetchFn);
+				return jsonResponse(result.ok ? 200 : 502, result);
+			}
+
+			if (normalized === '/broadcast/status' && method === 'GET') {
+				const compId = url.searchParams.get('compId') ?? undefined;
+				const poll = url.searchParams.get('poll') === '1' || url.searchParams.get('poll') === 'true';
+				const records = await getShowrunnerWheelPublishManager().getStatus(OUT, compId, {
+					pollRemoteHls: poll,
+					fetchFn: options.fetchFn
+				});
+				return jsonResponse(200, { ok: true, records });
+			}
+
+			if (normalized === '/broadcast/publish' && method === 'POST') {
+				let body: Record<string, any>;
+				try {
+					body = JSON.parse(await readBoundedText(request));
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const compId = typeof body?.compId === 'string' ? body.compId : '';
+				const revision = Number(body?.revision);
+				if (!/^comp-\d{2}$/u.test(compId) || !Number.isSafeInteger(revision)) {
+					return jsonResponse(400, { ok: false, error: 'broadcast_publish_request_invalid' });
+				}
+				if (APPROVAL_PENDING) return jsonResponse(409, { ok: false, error: 'running_order_approval_pending' });
+				const running = await activeRender(compId);
+				if (running) return jsonResponse(409, { ok: false, error: 'render_already_running', ...running });
+				const [state, inputs, corrected] = await Promise.all([
+					readJson(STATE_FILE),
+					programmingInputs(),
+					readCorrections()
+				]);
+				if (state.revision !== revision) {
+					return jsonResponse(409, { ok: false, error: 'state_revision_mismatch', revision: state.revision });
+				}
+				const comp = state.comps.find(({ id }: any) => id === compId);
+				if (!comp) return jsonResponse(404, { ok: false, error: 'comp_not_in_state' });
+				const current = currentPlan(comp, inputs);
+				if (body.expectedDigest && body.expectedDigest !== current.plan?.digest) {
+					return jsonResponse(409, { ok: false, error: 'delivery_plan_changed' });
+				}
+				const rendered = await readRenderedPlan(compId);
+				const master = await readMaster(compId, rendered);
+				if (!current.plan?.productionMedia || current.plan.digest !== rendered.plan?.digest || !master?.profileCurrent) {
+					return jsonResponse(409, {
+						ok: false,
+						error: 'delivery_master_not_current',
+						message: 'Render and master this compilation for broadcast first before uploading to Showrunner.'
+					});
+				}
+				const issues = blockersFor(await auditStateProgramming(state, inputs), [compId]);
+				if (issues.length) {
+					return jsonResponse(409, {
+						ok: false,
+						error: 'programming_audit_failed',
+						message: 'Resolve programming audit blockers before publishing.',
+						issues
+					});
+				}
+				try {
+					const pkg = await prepareDeliveryPackage({
+						out: OUT,
+						compId,
+						revision,
+						correctionsRevision: corrected.revision,
+						plan: current.plan,
+						catalog: inputs.catalog,
+						corrections: corrected.entries,
+						master
+					});
+					const selection = buildRegisteredTrackList(current.plan, inputs.catalog, corrected.entries);
+					const csvText = showrunnerPlaylistCsv(current.plan.title, selection.entries);
+					// Ensure individual approved branded clips are also synced
+					if (body?.syncBrandedLibrary !== false) {
+						void getShowrunnerBrandedUploadManager()
+							.startUpload({
+								runtime: { ...process.env },
+								autoApprove: true,
+								trigger: 'broadcast-delivery',
+								compId
+							})
+							.catch(() => undefined);
+					}
+					const record = await getShowrunnerWheelPublishManager().startPublish({
+						outDir: OUT,
+						compId,
+						title: current.plan.title,
+						description: typeof body.description === 'string' ? body.description : undefined,
+						planDigest: current.plan.digest,
+						masterPath: pkg.masterPath,
+						masterSha256: master.sha256,
+						entries: selection.entries.map((e: any) => ({
+							order: e.order,
+							title: e.title,
+							creatorName: e.creatorName,
+							contentDid: e.contentDid,
+							durationSeconds: e.durationSeconds
+						})),
+						originalCsv: csvText,
+						channelId: typeof body.channelId === 'string' ? body.channelId : null,
+						channelName: typeof body.channelName === 'string' ? body.channelName : null,
+						publishToBroadcaster: body.publishToBroadcaster !== false,
+						fetchFn: options.fetchFn
+					});
+					return jsonResponse(202, { ok: true, record, package: pkg });
+				} catch (err) {
+					if (err instanceof DeliveryPackageError) {
+						return jsonResponse(409, { ok: false, error: err.code, message: err.message });
+					}
+					return jsonResponse(500, {
+						ok: false,
+						error: 'broadcast_publish_start_failed',
+						message: err instanceof Error ? err.message : String(err)
+					});
+				}
+			}
+
+			if (normalized === '/broadcast/attach-channel' && method === 'POST') {
+				let body: Record<string, any>;
+				try {
+					body = JSON.parse(await readBoundedText(request));
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const compId = typeof body?.compId === 'string' ? body.compId : '';
+				const channelId = typeof body?.channelId === 'string' ? body.channelId.trim() : '';
+				if (!/^comp-\d{2}$/u.test(compId) || !channelId) {
+					return jsonResponse(400, { ok: false, error: 'attach_channel_request_invalid' });
+				}
+				try {
+					const record = await getShowrunnerWheelPublishManager().attachChannel({
+						outDir: OUT,
+						compId,
+						channelId,
+						channelName: typeof body.channelName === 'string' ? body.channelName : null,
+						fetchFn: options.fetchFn
+					});
+					return jsonResponse(200, { ok: true, record });
+				} catch (err) {
+					return jsonResponse(502, {
+						ok: false,
+						error: 'attach_channel_failed',
+						message: err instanceof Error ? err.message : String(err)
+					});
+				}
 			}
 
 			if (normalized === '/state' && method === 'PUT') {

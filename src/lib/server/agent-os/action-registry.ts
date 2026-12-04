@@ -1636,6 +1636,253 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					data: { compId: args.compId, appliedCount, revision: saved.revision, defaultTransitionTemplate: updatedComp.defaultTransitionTemplate ?? 'standard_broadcast' }
 				};
 			}
+		}),
+
+		makeAction({
+			name: 'compiler_night_overview',
+			family: 'compiler',
+			description:
+				'Inspect the entire set of compilations in tonight’s Show Compiler lineup: broadcast order, titles, runtimes vs target minutes, clip/bumper counts, premiere coverage, energy/BPM arc, cross-show duplicates, delivery readiness, and end-to-end broadcast publish status.',
+			authorityTier: 'read',
+			schema: z.object({
+				pollRemoteHls: z.boolean().optional().default(false)
+			}),
+			async execute(args, ctx) {
+				const out =
+					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
+						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
+						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
+				const engine = getOrCreateShowCompilerEngine({
+					out,
+					repoRoot: process.cwd(),
+					baseApiPath: '/api/local/show-compiler'
+				});
+				const req = (p: string) =>
+					engine
+						.handle(new Request(`http://127.0.0.1/api/local/show-compiler/${p}`, { headers: { origin: 'http://127.0.0.1' } }), p)
+						.then((r) => r.json());
+				const [state, plan, catalog, broadcast] = await Promise.all([
+					req('state'),
+					req('plan'),
+					req('catalog'),
+					req(`broadcast/status${args.pollRemoteHls ? '?poll=1' : ''}`)
+				]);
+				const byId = new Map<string, any>((catalog.items ?? []).map((it: any) => [String(it.id), it]));
+				const planById = new Map<string, any>((plan.comps ?? []).map((p: any) => [String(p.compId), p]));
+				const pubRecords = (broadcast?.records ?? {}) as Record<string, any>;
+				const usedClipIds = new Set<string>();
+				const duplicateClipIds = new Set<string>();
+				const shows = (state.comps ?? []).map((comp: any, idx: number) => {
+					const items: Array<{ id: string; kind: string; role?: string }> = Array.isArray(comp.items)
+						? comp.items
+						: (comp.clipIds ?? []).map((id: string) => ({ id, kind: 'clip' }));
+					const clips = items.filter((i) => i.kind === 'clip');
+					const bumpers = items.filter((i) => i.kind === 'bumper');
+					const energies: number[] = [];
+					const bpms: number[] = [];
+					let premiereCount = 0;
+					for (const c of clips) {
+						if (usedClipIds.has(c.id)) duplicateClipIds.add(c.id);
+						usedClipIds.add(c.id);
+						const meta = byId.get(c.id);
+						if (typeof meta?.energy === 'number') energies.push(meta.energy);
+						if (typeof meta?.bpm === 'number') bpms.push(meta.bpm);
+						if (String(meta?.genre ?? '').toLowerCase() === 'premiere') premiereCount += 1;
+					}
+					const p = planById.get(comp.id);
+					const pub = pubRecords[comp.id] ?? null;
+					const runtimeSeconds = p?.runtimeSeconds ?? items.reduce((s, i) => s + (byId.get(i.id)?.durationSeconds ?? 0), 0);
+					return {
+						order: idx + 1,
+						compId: comp.id,
+						title: comp.title || comp.name,
+						targetMinutes: comp.targetMinutes ?? 30,
+						runtimeSeconds: Math.round(runtimeSeconds),
+						clipCount: clips.length,
+						bumperCount: bumpers.length,
+						premiereCount,
+						avgEnergy: energies.length ? Math.round((energies.reduce((a, b) => a + b, 0) / energies.length) * 100) / 100 : null,
+						avgBpm: bpms.length ? Math.round(bpms.reduce((a, b) => a + b, 0) / bpms.length) : null,
+						rendered: Boolean(p?.matchesRender),
+						mastered: Boolean(p?.broadcastMaster?.profileCurrent),
+						deliveryReady: Boolean(p?.deliveryReadiness?.ok),
+						deliveryIssues: (p?.deliveryReadiness?.issues ?? []).length,
+						broadcastPhase: pub?.phase ?? 'idle',
+						hlsStatus: pub?.hlsStatus ?? null,
+						channelAttachStatus: pub?.channelAttachStatus ?? 'none'
+					};
+				});
+				const totalCatalogClips = (catalog.items ?? []).filter((i: any) => i.kind === 'clip').length;
+				const totalRuntimeSeconds = shows.reduce((s: number, c: any) => s + c.runtimeSeconds, 0);
+				return {
+					layer1: `Night lineup: ${shows.length} show(s), ${(totalRuntimeSeconds / 60).toFixed(1)} min total, ${usedClipIds.size}/${totalCatalogClips} catalog clips scheduled, ${duplicateClipIds.size} cross-show duplicate(s).`,
+					data: {
+						revision: state.revision,
+						showCount: shows.length,
+						totalRuntimeSeconds,
+						scheduledUniqueClips: usedClipIds.size,
+						totalCatalogClips,
+						duplicateClipIds: [...duplicateClipIds],
+						programmingOk: Boolean(plan?.programming?.ok),
+						shows
+					}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_manage_lineup',
+			family: 'compiler',
+			description:
+				'Manage a multi-compilation night lineup in Co-Drive: create a compilation, rename/set targetMinutes, reorder compilations across the night, move a clip/cue between compilations, or delete an unused draft compilation.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			schema: z.object({
+				operation: z.enum(['create', 'reorder', 'move_cue', 'delete', 'set_target']),
+				title: z.string().min(1).max(200).optional(),
+				targetMinutes: z.number().int().min(5).max(180).optional(),
+				compId: z.string().regex(/^comp-\d{2}$/u).optional(),
+				order: z.array(z.string().regex(/^comp-\d{2}$/u)).optional(),
+				fromCompId: z.string().regex(/^comp-\d{2}$/u).optional(),
+				fromIndex: z.number().int().nonnegative().optional(),
+				toCompId: z.string().regex(/^comp-\d{2}$/u).optional(),
+				toIndex: z.number().int().nonnegative().optional()
+			}),
+			async execute(args, ctx) {
+				const out =
+					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
+						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
+						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
+				const engine = getOrCreateShowCompilerEngine({
+					out,
+					repoRoot: process.cwd(),
+					baseApiPath: '/api/local/show-compiler'
+				});
+				const stateRes = await engine.handle(
+					new Request('http://127.0.0.1/api/local/show-compiler/state', { headers: { origin: 'http://127.0.0.1' } }),
+					'state'
+				);
+				const state = (await stateRes.json()) as { revision: number; comps: Array<Record<string, any>> };
+
+				let res: Response;
+				if (args.operation === 'create') {
+					if (!args.title) throw new Error('title is required to create a compilation.');
+					res = await engine.handle(
+						new Request('http://127.0.0.1/api/local/show-compiler/compilations', {
+							method: 'POST',
+							headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1' },
+							body: JSON.stringify({
+								title: args.title,
+								revision: state.revision,
+								...(args.targetMinutes ? { targetMinutes: args.targetMinutes } : {})
+							})
+						}),
+						'compilations'
+					);
+				} else if (args.operation === 'delete') {
+					if (!args.compId) throw new Error('compId is required to delete a compilation.');
+					res = await engine.handle(
+						new Request(
+							`http://127.0.0.1/api/local/show-compiler/compilations?compId=${encodeURIComponent(args.compId)}&revision=${state.revision}`,
+							{ method: 'DELETE', headers: { origin: 'http://127.0.0.1' } }
+						),
+						'compilations'
+					);
+				} else if (args.operation === 'reorder') {
+					if (!args.order?.length) throw new Error('order array is required.');
+					res = await engine.handle(
+						new Request('http://127.0.0.1/api/local/show-compiler/compilations/reorder', {
+							method: 'POST',
+							headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1' },
+							body: JSON.stringify({ revision: state.revision, order: args.order })
+						}),
+						'compilations/reorder'
+					);
+				} else if (args.operation === 'move_cue') {
+					res = await engine.handle(
+						new Request('http://127.0.0.1/api/local/show-compiler/compilations/move-cue', {
+							method: 'POST',
+							headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1' },
+							body: JSON.stringify({
+								revision: state.revision,
+								fromCompId: args.fromCompId,
+								fromIndex: args.fromIndex,
+								toCompId: args.toCompId,
+								...(args.toIndex !== undefined ? { toIndex: args.toIndex } : {})
+							})
+						}),
+						'compilations/move-cue'
+					);
+				} else {
+					if (!args.compId || !args.targetMinutes) throw new Error('compId and targetMinutes are required.');
+					res = await engine.handle(
+						new Request('http://127.0.0.1/api/local/show-compiler/state', {
+							method: 'PUT',
+							headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1' },
+							body: JSON.stringify({
+								revision: state.revision,
+								comps: state.comps.map((c) =>
+									c.id === args.compId ? { ...c, targetMinutes: args.targetMinutes } : c
+								)
+							})
+						}),
+						'state'
+					);
+				}
+				const data = (await res.json()) as Record<string, any>;
+				if (!res.ok) throw new Error(String(data.message ?? data.error ?? 'Lineup operation failed.'));
+				return {
+					layer1: `Completed lineup ${args.operation} (revision ${data.revision ?? state.revision}).`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_broadcast_status',
+			family: 'compiler',
+			description:
+				'Check live end-to-end broadcast readiness, available broadcaster channels, Showrunner playlist registration, RIC wheel upload, HLS encoding percentage, and channel attachment status.',
+			authorityTier: 'read',
+			schema: z.object({
+				compId: z.string().regex(/^comp-\d{2}$/u).optional(),
+				pollRemoteHls: z.boolean().optional().default(true)
+			}),
+			async execute(args, ctx) {
+				const out =
+					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
+						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
+						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
+				const engine = getOrCreateShowCompilerEngine({
+					out,
+					repoRoot: process.cwd(),
+					baseApiPath: '/api/local/show-compiler'
+				});
+				const qs = new URLSearchParams();
+				if (args.compId) qs.set('compId', args.compId);
+				if (args.pollRemoteHls) qs.set('poll', '1');
+				const [statusRes, chRes] = await Promise.all([
+					engine.handle(
+						new Request(`http://127.0.0.1/api/local/show-compiler/broadcast/status?${qs.toString()}`, {
+							headers: { origin: 'http://127.0.0.1' }
+						}),
+						'broadcast/status'
+					),
+					engine.handle(
+						new Request('http://127.0.0.1/api/local/show-compiler/broadcast/channels', {
+							headers: { origin: 'http://127.0.0.1' }
+						}),
+						'broadcast/channels'
+					)
+				]);
+				const statusData = (await statusRes.json()) as Record<string, any>;
+				const chData = (await chRes.json()) as Record<string, any>;
+				const count = Object.keys(statusData.records ?? {}).length;
+				return {
+					layer1: `Broadcast pipeline: ${count} published/active wheel(s), ${(chData.channels ?? []).length} broadcaster channel(s) available.`,
+					data: { records: statusData.records ?? {}, channels: chData.channels ?? [], defaultChannelId: chData.defaultChannelId ?? null }
+				};
+			}
 		})
 	];
 }

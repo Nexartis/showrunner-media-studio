@@ -29,9 +29,11 @@
 		saveWorkingCrates,
 		showCompilerApi,
 		synthesizedTags,
+		type BroadcastChannelSummary,
 		type BroadcastTransitionTemplateId,
 		type CatalogItem,
 		type CompItemRef,
+		type CompilationBroadcastRecord,
 		type CompilationRecord,
 		type CorrectionEntry,
 		type CorrectionsState,
@@ -105,6 +107,10 @@
 	});
 	let planStatus = $state<PlanStatusResponse | null>(null);
 	let deliveryByComp = $state<Record<string, DeliveryPackageResult>>({});
+	let broadcastChannels = $state<BroadcastChannelSummary[]>([]);
+	let defaultChannelId = $state<string | null>(null);
+	let broadcastRecords = $state<Record<string, CompilationBroadcastRecord>>({});
+	let nightStripCollapsed = $state(false);
 
 	// Preview player state
 	let playerSource = $state<PlayerSource>('playlist');
@@ -395,7 +401,7 @@
 			if (!targetComp) return;
 			const hydrated = hydrateCompilationRecord(targetComp);
 			const existing = Array.isArray(hydrated.items) ? hydrated.items : [];
-			const built = buildBalancedDraftItems(existing, 3540);
+			const built = buildBalancedDraftItems(existing, (targetComp.targetMinutes ?? 30) * 60);
 			if (built.length === existing.length) {
 				setStatus('Show is already at target runtime or no additional eligible videos available.', 'info');
 				return;
@@ -660,14 +666,112 @@
 		return base + playerCurrentTime;
 	});
 
-	const durationMeterPct = $derived(Math.min(100, Math.round((programmeTotalSeconds / 3600) * 100)));
+	const activeTargetMinutes = $derived(activeComp?.targetMinutes ?? 30);
+	const activeTargetSeconds = $derived(activeTargetMinutes * 60);
+	const durationMeterPct = $derived(
+		Math.min(100, Math.round((programmeTotalSeconds / Math.max(60, activeTargetSeconds)) * 100))
+	);
 	const durationMeterState = $derived<'short' | 'target' | 'over'>(
-		programmeTotalSeconds >= 3000 && programmeTotalSeconds <= 3720
+		programmeTotalSeconds >= activeTargetSeconds * 0.85 &&
+			programmeTotalSeconds <= activeTargetSeconds * 1.15
 			? 'target'
-			: programmeTotalSeconds > 3720
+			: programmeTotalSeconds > activeTargetSeconds * 1.15
 				? 'over'
 				: 'short'
 	);
+
+	const nightOverview = $derived.by(() => {
+		const seenClips = new SvelteMap<string, string[]>();
+		let totalRuntimeSec = 0;
+		const cards = comps.map((comp, idx) => {
+			const hydrated = hydrateCompilationRecord(comp);
+			const items = Array.isArray(hydrated.items)
+				? hydrated.items
+				: hydrated.clipIds.map((id) => ({ id, kind: 'clip' as const }));
+			const clips = items.filter((i) => i.kind === 'clip');
+			const bumpers = items.filter((i) => i.kind === 'bumper');
+			const summary = planByCompId.get(comp.id);
+			const runtimeSec =
+				summary?.runtimeSeconds ??
+				items.reduce((sum, cue) => sum + (catalogById.get(cue.id)?.durationSeconds ?? 0), 0);
+			totalRuntimeSec += runtimeSec;
+			let energySum = 0;
+			let energyCount = 0;
+			let bpmSum = 0;
+			let bpmCount = 0;
+			let premiereCount = 0;
+			for (const c of clips) {
+				const list = seenClips.get(c.id) ?? [];
+				list.push(comp.id);
+				seenClips.set(c.id, list);
+				const meta = effectiveCatalogById.get(c.id) ?? catalogById.get(c.id);
+				if (typeof meta?.energy === 'number') {
+					energySum += meta.energy;
+					energyCount += 1;
+				}
+				if (typeof meta?.bpm === 'number') {
+					bpmSum += meta.bpm;
+					bpmCount += 1;
+				}
+				if ((meta?.genre ?? '').toLowerCase() === 'premiere') premiereCount += 1;
+			}
+			const avgEnergy = energyCount ? energySum / energyCount : null;
+			const avgBpm = bpmCount ? Math.round(bpmSum / bpmCount) : null;
+			const energyLabel =
+				premiereCount > 0 && premiereCount >= clips.length * 0.5
+					? 'Premieres'
+					: avgEnergy === null
+						? 'Draft'
+						: avgEnergy >= 0.72
+							? 'Peak'
+							: avgEnergy >= 0.58
+								? 'Upbeat'
+								: avgEnergy >= 0.45
+									? 'Mid'
+									: 'Chill';
+			const pub = broadcastRecords[comp.id] ?? null;
+			const stageLabel =
+				pub?.phase === 'published_to_broadcaster'
+					? 'On Broadcaster'
+					: pub?.phase === 'encoding_hls'
+						? `HLS ${pub.hlsPercent ?? 0}%`
+						: pub?.phase === 'uploading_wheel'
+							? `Upload ${pub.percent}%`
+							: pub?.phase === 'ready_for_broadcast'
+								? 'HLS Ready'
+								: summary?.broadcastMaster?.profileCurrent && summary?.matchesRender
+									? 'Mastered'
+									: summary?.matchesRender
+										? 'Rendered'
+										: dirtyIds.has(comp.id)
+											? 'Unsaved'
+											: 'Draft';
+			return {
+				order: idx + 1,
+				comp,
+				targetMinutes: comp.targetMinutes ?? 30,
+				runtimeSec,
+				clipCount: clips.length,
+				bumperCount: bumpers.length,
+				premiereCount,
+				avgBpm,
+				energyLabel,
+				stageLabel,
+				isMastered: Boolean(summary?.broadcastMaster?.profileCurrent && summary?.matchesRender),
+				isPublished: pub?.phase === 'published_to_broadcaster',
+				deliveryOk: Boolean(summary?.deliveryReadiness?.ok)
+			};
+		});
+		const duplicateCount = [...seenClips.values()].filter((list) => list.length > 1).length;
+		const totalCatalogClips = catalogItems.filter((i) => i.kind === 'clip').length;
+		return {
+			cards,
+			totalRuntimeSec,
+			uniqueScheduledClips: seenClips.size,
+			totalCatalogClips,
+			duplicateCount
+		};
+	});
 
 	const activeCueLabel = $derived.by(() => {
 		if (auditionItem) {
@@ -859,6 +963,7 @@
 			}
 			restoreDraftsFromSession();
 			attachRunningRenderWatchers();
+			void loadBroadcastState(false);
 		} catch (error) {
 			loadError = error instanceof Error ? error.message : 'Failed to connect to local show compiler.';
 		} finally {
@@ -1363,13 +1468,195 @@
 		expandedCueKey = null;
 	}
 
-	async function handleCreateCompilation(title: string) {
+	async function loadBroadcastState(poll = false) {
+		try {
+			const [statusRes, chRes] = await Promise.all([
+				showCompilerApi.fetchBroadcastStatus({ poll }),
+				broadcastChannels.length === 0 ? showCompilerApi.fetchBroadcastChannels() : Promise.resolve(null)
+			]);
+			if (statusRes.ok && statusRes.data.records) {
+				broadcastRecords = statusRes.data.records;
+			}
+			if (chRes && chRes.ok) {
+				broadcastChannels = chRes.data.channels ?? [];
+				defaultChannelId = chRes.data.defaultChannelId ?? null;
+			}
+		} catch {
+			// non-fatal offline check
+		}
+	}
+
+	function setActiveTargetMinutes(minutes: number) {
+		if (reviewOnly || !activeComp) return;
+		mutateActiveComp((draft) => ({ ...draft, targetMinutes: minutes }));
+		setStatus(`Target runtime set to ${minutes} minutes.`, 'ok');
+	}
+
+	async function handleDeleteCompilation(compId: string) {
+		if (reviewOnly || busy) return;
+		const target = comps.find((c) => c.id === compId);
+		if (!target) return;
+		if (typeof window !== 'undefined' && !window.confirm(`Delete compilation "${target.title || target.name}" (${compId})?`)) {
+			return;
+		}
+		busy = true;
+		try {
+			const savedOk = await flushSave();
+			if (!savedOk) return;
+			const res = await showCompilerApi.deleteCompilation(compId, revision);
+			if (!res.ok || res.data.revision === undefined) {
+				setStatus(res.data.message ?? res.data.error ?? 'Could not delete compilation.', 'error');
+				return;
+			}
+			revision = res.data.revision;
+			const nextComps = (res.data.comps ?? comps.filter((c) => c.id !== compId)).map((c) =>
+				hydrateCompilationRecord(c)
+			);
+			comps = nextComps;
+			savedComps = new Map(nextComps.map((c) => [c.id, cloneComp(c)]));
+			if (activeCompId === compId) {
+				activeCompId = nextComps[0]?.id ?? null;
+				playerIndex = 0;
+				auditionItem = null;
+			}
+			setStatus(`Deleted ${compId}.`, 'ok');
+			const planRes = await showCompilerApi.fetchPlan();
+			if (planRes.ok) planStatus = planRes.data;
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function handleReorderCompilation(compId: string, delta: -1 | 1) {
+		if (reviewOnly || busy) return;
+		const idx = comps.findIndex((c) => c.id === compId);
+		const dest = idx + delta;
+		if (idx < 0 || dest < 0 || dest >= comps.length) return;
+		busy = true;
+		try {
+			const savedOk = await flushSave();
+			if (!savedOk) return;
+			const order = comps.map((c) => c.id);
+			const [moved] = order.splice(idx, 1);
+			order.splice(dest, 0, moved);
+			const res = await showCompilerApi.reorderCompilations(revision, order);
+			if (!res.ok || res.data.revision === undefined || !res.data.comps) {
+				setStatus(res.data.message ?? res.data.error ?? 'Could not reorder compilations.', 'error');
+				return;
+			}
+			revision = res.data.revision;
+			const nextComps = res.data.comps.map((c) => hydrateCompilationRecord(c));
+			comps = nextComps;
+			savedComps = new Map(nextComps.map((c) => [c.id, cloneComp(c)]));
+			setStatus(`Moved ${compId} to position #${dest + 1} in tonight’s lineup.`, 'ok');
+			const planRes = await showCompilerApi.fetchPlan();
+			if (planRes.ok) planStatus = planRes.data;
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function handleMoveCueToComp(fromIndex: number, toCompId: string) {
+		if (reviewOnly || busy || !activeComp || !toCompId || toCompId === activeComp.id) return;
+		busy = true;
+		try {
+			const savedOk = await flushSave();
+			if (!savedOk) return;
+			const res = await showCompilerApi.moveCueAcrossCompilations({
+				revision,
+				fromCompId: activeComp.id,
+				fromIndex,
+				toCompId
+			});
+			if (!res.ok || res.data.revision === undefined || !res.data.comps) {
+				setStatus(res.data.message ?? res.data.error ?? 'Could not move cue.', 'error');
+				return;
+			}
+			revision = res.data.revision;
+			const nextComps = res.data.comps.map((c) => hydrateCompilationRecord(c));
+			comps = nextComps;
+			savedComps = new Map(nextComps.map((c) => [c.id, cloneComp(c)]));
+			const destComp = nextComps.find((c) => c.id === toCompId);
+			setStatus(`Moved cue to ${destComp?.title || toCompId}.`, 'ok');
+			const planRes = await showCompilerApi.fetchPlan();
+			if (planRes.ok) planStatus = planRes.data;
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function handlePublishToBroadcast(opts: {
+		compId: string;
+		channelId: string | null;
+		channelName: string | null;
+		publishToBroadcaster: boolean;
+	}) {
+		const savedOk = await flushSave();
+		if (!savedOk) return;
+		busy = true;
+		try {
+			const digest = planByCompId.get(opts.compId)?.plan?.digest;
+			const res = await showCompilerApi.publishToBroadcast({
+				compId: opts.compId,
+				revision,
+				expectedDigest: digest,
+				channelId: opts.channelId,
+				channelName: opts.channelName,
+				publishToBroadcaster: opts.publishToBroadcaster
+			});
+			if (!res.ok || !res.data.record) {
+				setStatus(res.data.message ?? res.data.error ?? 'Broadcast publish refused.', 'error');
+				return;
+			}
+			broadcastRecords = { ...broadcastRecords, [opts.compId]: res.data.record };
+			setStatus(`Broadcast upload & registration started for ${opts.compId}.`, 'ok');
+			// Poll progress until settled or encoding_hls
+			const pollKey = `pub:${opts.compId}`;
+			if (pollTimers.has(pollKey)) clearInterval(pollTimers.get(pollKey)!);
+			const timer = setInterval(async () => {
+				const pollRes = await showCompilerApi.fetchBroadcastStatus({ compId: opts.compId, poll: true });
+				if (pollRes.ok && pollRes.data.records?.[opts.compId]) {
+					const rec = pollRes.data.records[opts.compId];
+					broadcastRecords = { ...broadcastRecords, [opts.compId]: rec };
+					if (
+						rec.phase === 'published_to_broadcaster' ||
+						rec.phase === 'ready_for_broadcast' ||
+						rec.phase === 'failed'
+					) {
+						clearInterval(timer);
+						pollTimers.delete(pollKey);
+						setStatus(rec.message, rec.phase === 'failed' ? 'error' : 'ok');
+					}
+				}
+			}, 4000);
+			pollTimers.set(pollKey, timer);
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function handleAttachChannel(compId: string, channelId: string, channelName: string | null) {
+		busy = true;
+		try {
+			const res = await showCompilerApi.attachBroadcastChannel({ compId, channelId, channelName });
+			if (!res.ok || !res.data.record) {
+				setStatus(res.data.message ?? res.data.error ?? 'Could not attach channel.', 'error');
+				return;
+			}
+			broadcastRecords = { ...broadcastRecords, [compId]: res.data.record };
+			setStatus(res.data.record.message, 'ok');
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function handleCreateCompilation(title: string, targetMinutes = 30) {
 		if (reviewOnly) return;
 		busy = true;
 		try {
 			const savedOk = await flushSave();
 			if (!savedOk) return;
-			const res = await showCompilerApi.createCompilation(title, revision);
+			const res = await showCompilerApi.createCompilation(title, revision, targetMinutes);
 			if (!res.ok || !res.data.compilation || res.data.revision === undefined) {
 				setStatus(res.data.message ?? res.data.error ?? 'Could not create compilation.', 'error');
 				return;
@@ -1496,6 +1783,7 @@
 			return;
 		}
 		modal = { kind: 'playlist', data: res.data, handoff };
+		if (handoff) void loadBroadcastState(true);
 	}
 
 	let syncingSignal = $state(false);
@@ -2029,6 +2317,114 @@
 			</div>
 		</div>
 	{:else}
+		{#if comps.length > 0}
+			<section class="night-lineup-bar" aria-label="Night lineup compilations">
+				<div class="night-lineup-head">
+					<div class="night-summary-pills">
+						<strong>Night Lineup</strong>
+						<span class="chip">{comps.length} show{comps.length === 1 ? '' : 's'}</span>
+						<span class="chip">{formatDuration(nightOverview.totalRuntimeSec)} total</span>
+						<span class="chip ok">
+							{nightOverview.uniqueScheduledClips}/{nightOverview.totalCatalogClips} videos scheduled
+						</span>
+						{#if nightOverview.duplicateCount > 0}
+							<span class="chip warn">{nightOverview.duplicateCount} duplicate{nightOverview.duplicateCount === 1 ? '' : 's'} across set</span>
+						{:else}
+							<span class="chip ok">0 cross-set duplicates</span>
+						{/if}
+					</div>
+					<div class="night-head-actions">
+						<button
+							type="button"
+							class="btn-mini"
+							onclick={() => void loadBroadcastState(true)}
+							title="Refresh Showrunner playlist registration & HLS transcode status"
+						>
+							Refresh broadcast
+						</button>
+						<button
+							type="button"
+							class="btn-mini"
+							onclick={() => (nightStripCollapsed = !nightStripCollapsed)}
+						>
+							{nightStripCollapsed ? 'Show strip' : 'Collapse'}
+						</button>
+					</div>
+				</div>
+				{#if !nightStripCollapsed}
+					<div class="night-cards-scroll">
+						{#each nightOverview.cards as card, idx (card.comp.id)}
+							<div
+								class="night-card"
+								class:active={activeComp?.id === card.comp.id}
+							>
+								<button
+									type="button"
+									class="night-card-select"
+									onclick={() => {
+										activeCompId = card.comp.id;
+										playerIndex = 0;
+										auditionItem = null;
+									}}
+								>
+									<div class="night-card-top">
+										<span class="night-order-num">#{card.order}</span>
+										<strong class="night-card-title" title={card.comp.title || card.comp.name}>
+											{card.comp.title || card.comp.name}
+										</strong>
+									</div>
+									<div class="night-card-meta">
+										<span>{formatDuration(card.runtimeSec)} / {card.targetMinutes}m</span>
+										<span>· {card.clipCount}v / {card.bumperCount}b</span>
+										{#if card.avgBpm}<span>· {card.avgBpm} BPM</span>{/if}
+									</div>
+									<div class="night-card-badges">
+										<span class="mini-badge">{card.energyLabel}</span>
+										<span
+											class="mini-badge"
+											class:ok={card.isPublished || card.isMastered}
+										>
+											{card.stageLabel}
+										</span>
+									</div>
+								</button>
+								{#if !reviewOnly}
+									<div class="night-card-controls">
+										<button
+											type="button"
+											class="btn-mini"
+											disabled={busy || idx === 0}
+											onclick={() => void handleReorderCompilation(card.comp.id, -1)}
+											title="Move earlier in the night"
+										>
+											←
+										</button>
+										<button
+											type="button"
+											class="btn-mini"
+											disabled={busy || idx === nightOverview.cards.length - 1}
+											onclick={() => void handleReorderCompilation(card.comp.id, 1)}
+											title="Move later in the night"
+										>
+											→
+										</button>
+										<button
+											type="button"
+											class="btn-mini"
+											disabled={busy}
+											onclick={() => void handleDeleteCompilation(card.comp.id)}
+											title="Delete this draft compilation"
+										>
+											×
+										</button>
+									</div>
+								{/if}
+							</div>
+						{/each}
+					</div>
+				{/if}
+			</section>
+		{/if}
 		<div class="compiler-grid" class:with-copilot={copilotOpen}>
 			<!-- Left column: Preview player + Active compilation running order -->
 			<section class="order-pane">
@@ -2258,8 +2654,22 @@
 									}}
 									aria-label="Compilation title"
 								/>
-								<div class="duration-meter" title={`Programme runtime ${formatDuration(programmeTotalSeconds)} toward 60:00 broadcast target`}>
-									<span class="meter-label">{formatDuration(programmeTotalSeconds)} / 60:00</span>
+								<div class="duration-meter" title={`Programme runtime ${formatDuration(programmeTotalSeconds)} toward ${activeTargetMinutes}:00 broadcast target`}>
+									<div class="meter-head-row">
+										<span class="meter-label">{formatDuration(programmeTotalSeconds)} / {activeTargetMinutes}:00</span>
+										{#if !reviewOnly}
+											<select
+												class="target-min-select"
+												aria-label="Target runtime minutes"
+												value={activeTargetMinutes}
+												onchange={(e) => setActiveTargetMinutes(Number(e.currentTarget.value))}
+											>
+												<option value={30}>30m</option>
+												<option value={45}>45m</option>
+												<option value={60}>60m</option>
+											</select>
+										{/if}
+									</div>
 									<div class="meter-track">
 										<div
 											class="meter-fill"
@@ -2290,15 +2700,15 @@
 								{/if}
 							</div>
 							<div class="comp-actions">
-								{#if programmeTotalSeconds < 3000}
+								{#if programmeTotalSeconds < activeTargetSeconds * 0.85}
 									<button
 										type="button"
 										class="btn-ghost"
 										disabled={reviewOnly || autoBuilding || catalogItems.length === 0}
 										onclick={() => void handleAutoBuildWeeklyDraft()}
-										title="Fill running order to ~60m with diverse, QC-clear branded videos"
+										title={`Fill running order to ~${activeTargetMinutes}m with diverse, QC-clear branded videos`}
 									>
-										{autoBuilding ? 'Filling…' : 'Auto-fill to 60m'}
+										{autoBuilding ? 'Filling…' : `Auto-fill to ${activeTargetMinutes}m`}
 									</button>
 								{/if}
 								<button
@@ -2356,18 +2766,20 @@
 								{#if activeSummary?.matchesRender && activeSummary?.broadcastMaster?.profileCurrent}
 									<button
 										type="button"
-										class="btn-ghost"
+										class="btn-primary"
+										disabled={busy || dirtyIds.has(activeComp.id)}
 										onclick={() => void openPlaylistModal(activeComp.id, true)}
+										title="Register playlist, upload mastered wheel to RIC/Showrunner, encode HLS, and send to broadcaster"
 									>
-										Publish handoff
+										Publish to Broadcast
 									</button>
 									<button
 										type="button"
-										class="btn-primary"
+										class="btn-ghost"
 										disabled={busy || dirtyIds.has(activeComp.id)}
 										onclick={() => void handlePrepareDelivery(activeComp.id)}
 									>
-										Prepare delivery
+										Local package
 									</button>
 								{/if}
 							</div>
@@ -2548,6 +2960,28 @@
 										</span>
 										<span class="cue-dur">{formatDuration(item?.durationSeconds)}</span>
 										<div class="cue-buttons">
+											{#if !reviewOnly && comps.length > 1}
+												<select
+													class="move-comp-select"
+													aria-label="Move cue to another compilation"
+													value=""
+													disabled={busy}
+													onchange={(e) => {
+														const targetId = e.currentTarget.value;
+														e.currentTarget.value = '';
+														if (targetId) void handleMoveCueToComp(index, targetId);
+													}}
+												>
+													<option value="">Move →</option>
+													{#each comps as targetComp (targetComp.id)}
+														{#if targetComp.id !== activeComp.id}
+															<option value={targetComp.id}>
+																{targetComp.id} · {targetComp.title || targetComp.name}
+															</option>
+														{/if}
+													{/each}
+												</select>
+											{/if}
 											<button
 												type="button"
 												class="btn-mini"
@@ -3388,6 +3822,9 @@
 	approvalPending={planStatus?.approvalPending ?? false}
 	{busy}
 	statusMessage={statusBar}
+	{broadcastChannels}
+	{defaultChannelId}
+	{broadcastRecords}
 	onClose={() => (modal = null)}
 	onCreateCompilation={handleCreateCompilation}
 	onStartRender={handleStartRender}
@@ -3409,6 +3846,14 @@
 		modal = null;
 	}}
 	onOpenHandoff={async (compId) => openPlaylistModal(compId, true)}
+	onPublishToBroadcast={handlePublishToBroadcast}
+	onRefreshBroadcastStatus={async (compId) => {
+		const res = await showCompilerApi.fetchBroadcastStatus({ compId, poll: true });
+		if (res.ok && res.data.records?.[compId]) {
+			broadcastRecords = { ...broadcastRecords, [compId]: res.data.records[compId] };
+		}
+	}}
+	onAttachChannel={handleAttachChannel}
 	onResolveConflict={resolveConflicts}
 />
 
@@ -4267,5 +4712,113 @@
 		white-space: nowrap;
 		font-size: var(--text-2xs);
 		color: var(--color-text-muted);
+	}
+	.night-lineup-bar {
+		padding: 0.55rem 0.9rem;
+		border-bottom: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-raised);
+		display: flex;
+		flex-direction: column;
+		gap: 0.45rem;
+		flex-shrink: 0;
+	}
+	.night-lineup-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+		flex-wrap: wrap;
+	}
+	.night-summary-pills,
+	.night-head-actions {
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+		flex-wrap: wrap;
+		font-size: var(--text-xs);
+	}
+	.night-cards-scroll {
+		display: flex;
+		gap: 0.45rem;
+		overflow-x: auto;
+		padding-bottom: 0.2rem;
+	}
+	.night-card {
+		flex: 0 0 auto;
+		width: 14.5rem;
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-card);
+		display: flex;
+		flex-direction: column;
+		justify-content: space-between;
+		overflow: hidden;
+	}
+	.night-card.active {
+		border-color: var(--color-accent-interactive);
+		background: var(--color-accent-interactive-soft);
+	}
+	.night-card-select {
+		all: unset;
+		cursor: pointer;
+		padding: 0.45rem 0.55rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.22rem;
+	}
+	.night-card-top {
+		display: flex;
+		align-items: baseline;
+		gap: 0.35rem;
+		font-size: var(--text-xs);
+	}
+	.night-order-num {
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+		font-weight: 700;
+	}
+	.night-card-title {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: var(--text-xs);
+	}
+	.night-card-meta {
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+		display: flex;
+		gap: 0.25rem;
+		flex-wrap: wrap;
+	}
+	.night-card-badges {
+		display: flex;
+		gap: 0.28rem;
+		flex-wrap: wrap;
+	}
+	.night-card-controls {
+		display: flex;
+		justify-content: flex-end;
+		gap: 0.2rem;
+		padding: 0.2rem 0.4rem;
+		border-top: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-inset);
+	}
+	.meter-head-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.35rem;
+	}
+	.target-min-select,
+	.move-comp-select {
+		background: var(--color-surface-inset);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-xs);
+		color: var(--color-text-secondary);
+		font-size: var(--text-2xs);
+		padding: 0.1rem 0.28rem;
+	}
+	.move-comp-select {
+		max-width: 6.2rem;
 	}
 </style>

@@ -273,6 +273,53 @@ export interface DeliveryPackageResult {
 	};
 }
 
+export interface BroadcastChannelSummary {
+	id: string;
+	name: string;
+	broadcasterDID: string;
+	status: string;
+	createdAt?: string;
+}
+
+export interface CompilationBroadcastRecord {
+	compId: string;
+	title: string;
+	planDigest: string;
+	masterSha256: string;
+	masterPath: string;
+	phase:
+		| 'idle'
+		| 'registering_playlist'
+		| 'probing_master'
+		| 'uploading_wheel'
+		| 'publishing_registry'
+		| 'linking_wheel'
+		| 'encoding_hls'
+		| 'attaching_channel'
+		| 'ready_for_broadcast'
+		| 'published_to_broadcaster'
+		| 'failed';
+	percent: number;
+	message: string;
+	error: string | null;
+	playlistId: string | null;
+	playlistDid: string | null;
+	wheelContentDid: string | null;
+	wheelMediaDid: string | null;
+	wheelStorageKey: string | null;
+	hlsStatus: string | null;
+	hlsPercent: number | null;
+	hlsStageLabel: string | null;
+	hlsEtaLabel: string | null;
+	channelId: string | null;
+	channelName: string | null;
+	channelAttachStatus: 'none' | 'deferred_pending_hls' | 'published' | 'failed';
+	showrunnerBaseUrl: string | null;
+	startedAt: string;
+	updatedAt: string;
+	completedAt: string | null;
+}
+
 export interface ShowrunnerPlaylistResult {
 	ok: boolean;
 	compId: string;
@@ -312,13 +359,86 @@ export const showCompilerApi = {
 		apiJson<{ ok: boolean; status: 'running' | 'complete' | 'failed'; detail?: string }>(
 			`render-job?log=${encodeURIComponent(log)}`
 		),
-	createCompilation: (title: string, revision: number) =>
+	createCompilation: (title: string, revision: number, targetMinutes?: number) =>
 		apiJson<{ ok: boolean; revision?: number; compilation?: CompilationRecord; error?: string; message?: string }>(
 			'compilations',
 			{
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ title, revision })
+				body: JSON.stringify({ title, revision, ...(targetMinutes !== undefined ? { targetMinutes } : {}) })
+			}
+		),
+	deleteCompilation: (compId: string, revision: number) =>
+		apiJson<{ ok: boolean; revision?: number; deletedCompId?: string; comps?: CompilationRecord[]; error?: string; message?: string }>(
+			`compilations?compId=${encodeURIComponent(compId)}&revision=${revision}`,
+			{ method: 'DELETE' }
+		),
+	reorderCompilations: (revision: number, order: string[]) =>
+		apiJson<{ ok: boolean; revision?: number; comps?: CompilationRecord[]; error?: string; message?: string }>(
+			'compilations/reorder',
+			{
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ revision, order })
+			}
+		),
+	moveCueAcrossCompilations: (payload: {
+		revision: number;
+		fromCompId: string;
+		fromIndex: number;
+		toCompId: string;
+		toIndex?: number;
+	}) =>
+		apiJson<{ ok: boolean; revision?: number; comps?: CompilationRecord[]; error?: string; message?: string }>(
+			'compilations/move-cue',
+			{
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(payload)
+			}
+		),
+	fetchBroadcastChannels: () =>
+		apiJson<{
+			ok: boolean;
+			channels: BroadcastChannelSummary[];
+			defaultChannelId: string | null;
+			showrunnerBaseUrl: string | null;
+			error?: string;
+		}>('broadcast/channels'),
+	fetchBroadcastStatus: (opts?: { compId?: string; poll?: boolean }) => {
+		const qs = new URLSearchParams();
+		if (opts?.compId) qs.set('compId', opts.compId);
+		if (opts?.poll) qs.set('poll', '1');
+		const suffix = qs.toString() ? `?${qs.toString()}` : '';
+		return apiJson<{ ok: boolean; records: Record<string, CompilationBroadcastRecord> }>(`broadcast/status${suffix}`);
+	},
+	publishToBroadcast: (payload: {
+		compId: string;
+		revision: number;
+		expectedDigest?: string;
+		channelId?: string | null;
+		channelName?: string | null;
+		publishToBroadcaster?: boolean;
+		description?: string;
+	}) =>
+		apiJson<{
+			ok: boolean;
+			record?: CompilationBroadcastRecord;
+			package?: DeliveryPackageResult;
+			error?: string;
+			message?: string;
+		}>('broadcast/publish', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(payload)
+		}),
+	attachBroadcastChannel: (payload: { compId: string; channelId: string; channelName?: string | null }) =>
+		apiJson<{ ok: boolean; record?: CompilationBroadcastRecord; error?: string; message?: string }>(
+			'broadcast/attach-channel',
+			{
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(payload)
 			}
 		),
 	saveStateUpdates: (revision: number, updates: Array<{ before: CompilationRecord; after: CompilationRecord }>) =>
