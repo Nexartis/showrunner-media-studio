@@ -62,6 +62,10 @@ import {
 	analyzeMediaIntelligence,
 	readCachedMediaIntelligence
 } from './analysis/contextual-intelligence';
+import {
+	batchUpsertEnrichedMetadata,
+	type EnrichedMetadataPatch
+} from './enriched-metadata-store';
 import { FailureCooldown, classifyNetworkError } from './resilience';
 
 export interface AutopilotConfig {
@@ -1154,12 +1158,17 @@ export class ShowrunnerAutopilot {
 			}
 		}
 
-		// Step D: Contextual intelligence pass (LUFS, BPM, energy, opening/ending cadence) on
-		// up to 6 unanalyzed local videos per poll so every new intake arrives Show-Compiler-ready.
+		// Step D: Deep audio + visual cinematography pass (v2) on up to 6 unanalyzed local videos
+		// per poll, cumulatively enriching the Living Enriched Metadata Library.
 		if (this.config.autoAnalyzeQc) {
 			const artifactRoot = resolveArtifactRoot(runtimeEnv);
+			const djSetsOutDir =
+				typeof runtimeEnv.DJ_SETS_OUT === 'string' && runtimeEnv.DJ_SETS_OUT.trim()
+					? resolve(runtimeEnv.DJ_SETS_OUT.trim())
+					: join(artifactRoot, 'dj-sets-drafts-v2');
 			let analyzedIntelCount = 0;
 			let moreIntelPending = false;
+			const enrichmentPatches: EnrichedMetadataPatch[] = [];
 			for (const item of itemsForIntelligence) {
 				if (item.isTest || item.probeError || item.decision === 'held') continue;
 				const filePath = item.brandedPath || item.filePath;
@@ -1172,18 +1181,26 @@ export class ShowrunnerAutopilot {
 				}
 				if (this.intelCooldown.isCoolingDown(targetSha)) continue;
 				const existingIntel = await readCachedMediaIntelligence(artifactRoot, targetSha);
-				if (existingIntel) continue;
+				if (existingIntel && (existingIntel.visualAnalysisVersion ?? 0) >= 2) continue;
 				if (analyzedIntelCount >= 6) {
 					moreIntelPending = true;
 					break;
 				}
 				try {
-					await analyzeMediaIntelligence({
+					const intel = await analyzeMediaIntelligence({
 						filePath,
 						sha256: targetSha,
 						durationSeconds: item.durationSeconds ?? 180,
 						artifactRoot,
+						deepVisual: true,
 						metadataText: `${item.label.title} ${item.label.artist} ${item.note ?? ''}`
+					});
+					enrichmentPatches.push({
+						sha256: targetSha,
+						contentDid: item.contentDid ?? null,
+						title: item.label.title || item.fileName,
+						creatorName: item.label.artist || 'Unknown creator',
+						intelligence: intel
 					});
 					this.intelCooldown.recordSuccess(targetSha);
 					analyzedIntelCount += 1;
@@ -1192,10 +1209,13 @@ export class ShowrunnerAutopilot {
 					this.intelCooldown.recordFailure(targetSha, info.disposition, info.message);
 				}
 			}
+			if (enrichmentPatches.length > 0) {
+				await batchUpsertEnrichedMetadata(djSetsOutDir, enrichmentPatches).catch(() => {});
+			}
 			if (analyzedIntelCount > 0) {
 				this.record(
 					'qc',
-					`Computed contextual intelligence (LUFS/BPM/energy/ending cadence) for ${analyzedIntelCount} video(s).`
+					`Computed deep audio + visual cinematography intelligence (v2) & enriched metadata library for ${analyzedIntelCount} video(s).`
 				);
 			}
 			if (moreIntelPending && !this.continuationTimer) {

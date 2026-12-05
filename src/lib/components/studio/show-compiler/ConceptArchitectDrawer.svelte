@@ -8,6 +8,7 @@
 		type ConceptArcStyle,
 		type ConceptDraftProposal,
 		type ContextualCatalogStore,
+		type RefinementTrace,
 		type ScoredContextualItem
 	} from '$lib/show-compiler/client';
 
@@ -45,11 +46,18 @@
 	let excludeExistingShows = $state(false);
 	let includeRemoteCandidates = $state(true);
 	let drafting = $state(false);
+	let refiningV4 = $state(false);
 	let applying = $state(false);
 	let pulling = $state(false);
 	let statusMessage = $state('');
 	let statusTone = $state<'info' | 'ok' | 'error'>('info');
 	let proposal = $state<ConceptDraftProposal | null>(null);
+	let refinementTrace = $state<RefinementTrace | null>(null);
+	let enrichedStats = $state<{
+		totalEntries: number;
+		withVisualAnalysis: number;
+		writesThisRun: number;
+	} | null>(null);
 
 	// Full Contextual Catalog browser state
 	let catalogQuery = $state('');
@@ -123,7 +131,61 @@
 		companionGroup = p.group;
 		concept = p.concept;
 		proposal = null;
+		refinementTrace = null;
+		enrichedStats = null;
 		statusMessage = '';
+	}
+
+	async function runRefineV4(mode: 'preview' | 'create' | 'apply') {
+		if (!concept.trim()) {
+			statusTone = 'error';
+			statusMessage = 'Enter a show concept or pick a preset first.';
+			return;
+		}
+		if (mode === 'preview') refiningV4 = true;
+		else applying = true;
+		statusMessage = '';
+
+		try {
+			const res = await showCompilerApi.refineConceptV4({
+				mode,
+				compId: mode === 'apply' ? activeCompId ?? undefined : undefined,
+				title: title.trim() || undefined,
+				concept: concept.trim(),
+				arcStyle,
+				companionGroup: companionGroup.trim() || undefined,
+				targetMinutes,
+				preferFresh,
+				includeRemoteCandidates,
+				excludeCompIds: excludeExistingShows ? comps.map((c) => c.id) : undefined
+			});
+			if (!res.ok || !res.data.ok) {
+				statusTone = 'error';
+				statusMessage = res.data.error ?? 'Could not complete 3-round V4 refinement.';
+				return;
+			}
+			proposal = res.data.proposal ?? null;
+			refinementTrace = res.data.refinementTrace ?? res.data.proposal?.concept.refinementTrace ?? null;
+			enrichedStats = res.data.enrichedLibraryStats ?? null;
+			if (mode === 'preview') {
+				statusTone = 'ok';
+				statusMessage = `Built Version 4 after 3 review rounds: score ${refinementTrace?.initialScore ?? 0} → ${refinementTrace?.finalScore ?? 0}/100, ${refinementTrace?.totalNewChallengersEvaluated ?? 0} fresh challengers, ${refinementTrace?.totalClipsAnalyzed ?? 0} deep-analyzed.`;
+			} else if (res.data.compilation?.id) {
+				statusTone = 'ok';
+				statusMessage = `Saved Version 4 (${refinementTrace?.roundsCompleted ?? 3} rounds) to ${res.data.compilation.id} (${res.data.compilation.title}).`;
+				await onDraftMaterialized(
+					res.data.compilation.id,
+					res.data.compilation.title,
+					res.data.revision ?? 0
+				);
+			}
+		} catch (err) {
+			statusTone = 'error';
+			statusMessage = err instanceof Error ? err.message : '3-round V4 refinement failed.';
+		} finally {
+			refiningV4 = false;
+			applying = false;
+		}
 	}
 
 	async function runDraft(mode: 'preview' | 'create' | 'apply') {
@@ -389,28 +451,39 @@
 							<button
 								type="button"
 								class="btn-primary"
-								disabled={drafting || applying || !concept.trim()}
+								disabled={refiningV4 || drafting || applying || !concept.trim()}
+								onclick={() => void runRefineV4('preview')}
+								title="Runs Seed V1 + 3 review rounds with deep visual/audio analysis and fresh challengers on every round, presenting Version 4 as your first draft"
+							>
+								{refiningV4 ? 'Running 3 Review Rounds → V4…' : 'Build V4 Draft (3 Review Rounds)'}
+							</button>
+							<button
+								type="button"
+								class="btn-ghost"
+								disabled={refiningV4 || drafting || applying || !concept.trim()}
 								onclick={() => void runDraft('preview')}
 							>
-								{drafting ? 'Analyzing catalog & history…' : 'Preview Concept Draft'}
+								{drafting ? 'Previewing…' : 'Fast 1-Pass Preview'}
 							</button>
 							{#if proposal && !readOnly}
 								<button
 									type="button"
 									class="btn-ghost"
-									disabled={applying}
-									onclick={() => void runDraft('create')}
+									disabled={applying || refiningV4}
+									onclick={() =>
+										void (refinementTrace ? runRefineV4('create') : runDraft('create'))}
 								>
-									{applying ? 'Creating…' : 'Create New Draft Show'}
+									{applying ? 'Saving…' : refinementTrace ? 'Create V4 Show' : 'Create New Draft Show'}
 								</button>
 								{#if activeCompId}
 									<button
 										type="button"
 										class="btn-ghost"
-										disabled={applying}
-										onclick={() => void runDraft('apply')}
+										disabled={applying || refiningV4}
+										onclick={() =>
+											void (refinementTrace ? runRefineV4('apply') : runDraft('apply'))}
 									>
-										Apply to {activeCompId}
+										Apply {refinementTrace ? 'V4 ' : ''}to {activeCompId}
 									</button>
 								{/if}
 							{/if}
@@ -421,13 +494,49 @@
 						<section class="proposal-card">
 							<header class="proposal-head">
 								<div>
-									<h3>{proposal.title}</h3>
+									<h3>
+										{proposal.title}
+										{#if refinementTrace}
+											<span class="v4-pill">V{refinementTrace.version} · {refinementTrace.roundsCompleted} Rounds</span>
+										{/if}
+									</h3>
 									<p class="proposal-notes">{proposal.concept.curatorialNotes}</p>
 								</div>
 								<span class="mono-pill">
 									{proposal.stats.trackCount} tracks · {formatDuration(proposal.estimatedSeconds)}
 								</span>
 							</header>
+
+							{#if refinementTrace}
+								<div class="trace-box">
+									<div class="trace-summary">
+										<span>Score <strong>{refinementTrace.initialScore} → {refinementTrace.finalScore}/100</strong></span>
+										<span><strong>{refinementTrace.totalNewChallengersEvaluated}</strong> fresh challengers</span>
+										<span><strong>{refinementTrace.totalClipsAnalyzed}</strong> v2 visual analyzed</span>
+										{#if enrichedStats}
+											<span><strong>{enrichedStats.totalEntries}</strong> in Living Library</span>
+										{/if}
+									</div>
+									<div class="trace-rounds">
+										{#each refinementTrace.rounds as r (r.round)}
+											<div class="trace-round-row">
+												<span class="round-tag">R{r.round} → V{r.resultingVersion}</span>
+												<div class="round-copy">
+													<strong>{r.focus}</strong>
+													<span>{r.summary}</span>
+													{#if r.swaps.length > 0}
+														<span class="round-swaps">
+															{r.swaps
+																.map((s) => `+ ${s.inTitle} (replacing ${s.outTitle})`)
+																.join(' · ')}
+														</span>
+													{/if}
+												</div>
+											</div>
+										{/each}
+									</div>
+								</div>
+							{/if}
 
 							<div class="slot-list">
 								{#each proposal.slots as slot (slot.localCatalogId)}
@@ -437,6 +546,12 @@
 											<div class="slot-title-line">
 												<strong>{slot.title}</strong>
 												<span class="beat-pill">{slot.beat}</span>
+												{#if slot.visualTone}
+													<span class="meta-pill">{slot.visualTone.replace(/_/gu, ' ')}</span>
+												{/if}
+												{#if slot.visualPacing}
+													<span class="meta-pill">{slot.visualPacing}</span>
+												{/if}
 												{#if slot.neverAired}
 													<span class="fresh-pill">Fresh</span>
 												{:else if slot.daysSinceLastAired !== null}
@@ -552,7 +667,8 @@
 								<span><strong>{catalogMeta.totals.localReady}</strong> local ready</span>
 								<span><strong>{catalogMeta.totals.remoteDownloadable}</strong> remote pullable</span>
 								<span><strong>{catalogMeta.totals.narrativeOrFilm}</strong> narrative/film</span>
-								<span><strong>{catalogMeta.totals.neverAired}</strong> fresh</span>
+								<span><strong>{catalogMeta.totals.withVisualAnalysis ?? 0}</strong> v2 visual</span>
+								<span><strong>{catalogMeta.totals.enrichedLibraryCount ?? 0}</strong> enriched</span>
 							</div>
 						{/if}
 					</div>
@@ -585,6 +701,12 @@
 															: 'Grant Needed'}
 											</span>
 											<span class="meta-pill">{it.format.replace(/_/gu, ' ')}</span>
+											{#if it.visualTone}
+												<span class="meta-pill">{it.visualTone.replace(/_/gu, ' ')}</span>
+											{/if}
+											{#if it.visualPacing}
+												<span class="meta-pill">{it.visualPacing}</span>
+											{/if}
 										</div>
 										<div class="ctx-sub">
 											{it.creatorName}
@@ -982,6 +1104,74 @@
 		margin: var(--space-4) 0;
 		text-align: center;
 		font-size: var(--text-xs);
+		color: var(--color-text-muted);
+	}
+	.v4-pill {
+		display: inline-flex;
+		align-items: center;
+		margin-left: var(--space-2);
+		padding: 1px var(--space-2);
+		border-radius: var(--radius-pill);
+		font-size: var(--text-2xs);
+		font-family: var(--font-mono);
+		color: var(--color-brand-accent);
+		background: var(--color-brand-accent-tint);
+		border: 1px solid var(--color-border-accent);
+		vertical-align: middle;
+	}
+	.trace-box {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		padding: var(--space-2);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-card);
+		border: 1px solid var(--color-border-subtle);
+	}
+	.trace-summary {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-3);
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+	.trace-summary strong {
+		color: var(--color-text-primary);
+		font-family: var(--font-mono);
+	}
+	.trace-rounds {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+	}
+	.trace-round-row {
+		display: flex;
+		align-items: flex-start;
+		gap: var(--space-2);
+		padding-top: var(--space-1);
+		border-top: 1px solid var(--color-border-subtle);
+		font-size: var(--text-2xs);
+	}
+	.round-tag {
+		flex-shrink: 0;
+		padding: 1px var(--space-1);
+		border-radius: var(--radius-sm);
+		background: var(--color-surface-sunken);
+		color: var(--color-brand-accent);
+		font-family: var(--font-mono);
+		font-weight: var(--weight-semibold);
+	}
+	.round-copy {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		color: var(--color-text-secondary);
+		min-width: 0;
+	}
+	.round-copy strong {
+		color: var(--color-text-primary);
+	}
+	.round-swaps {
 		color: var(--color-text-muted);
 	}
 </style>

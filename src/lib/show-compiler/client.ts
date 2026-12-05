@@ -36,6 +36,7 @@ export type {
 };
 
 import type {
+	ColorSaturation,
 	CompilationConceptMetadata,
 	ConceptArcStyle,
 	ConceptDraftProposal,
@@ -43,11 +44,19 @@ import type {
 	ContextualAvailability,
 	ContextualCatalogItem,
 	ContextualCatalogStore,
+	DominantPalette,
 	NarrativeFormat,
+	RefinementRoundSummary,
+	RefinementSwapRecord,
+	RefinementTrace,
 	RemotePendingItem,
-	ScoredContextualItem
+	ScoredContextualItem,
+	SpeechVsMusicHint,
+	VisualPacing,
+	VisualTone
 } from './concept-drafter';
 export type {
+	ColorSaturation,
 	CompilationConceptMetadata,
 	ConceptArcStyle,
 	ConceptDraftProposal,
@@ -55,9 +64,16 @@ export type {
 	ContextualAvailability,
 	ContextualCatalogItem,
 	ContextualCatalogStore,
+	DominantPalette,
 	NarrativeFormat,
+	RefinementRoundSummary,
+	RefinementSwapRecord,
+	RefinementTrace,
 	RemotePendingItem,
-	ScoredContextualItem
+	ScoredContextualItem,
+	SpeechVsMusicHint,
+	VisualPacing,
+	VisualTone
 };
 export { analyzeNightLineup, analyzeShow, computeAutoSeparatedCueIndex } from './analytics';
 
@@ -769,6 +785,43 @@ export const showCompilerApi = {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify(payload)
 		}),
+	refineConceptV4: (
+		payload: Partial<ConceptDraftRequest> & {
+			mode?: 'preview' | 'create' | 'apply';
+			compId?: string;
+			excludeCompIds?: string[] | 'all_existing';
+			refreshCatalog?: boolean;
+			challengersPerRound?: number;
+			maxAnalyzePerRound?: number;
+			freshSeed?: boolean;
+		}
+	) =>
+		apiJson<{
+			ok: boolean;
+			mode: 'preview' | 'create' | 'apply';
+			revision?: number;
+			compilation?: CompilationRecord;
+			proposal?: ConceptDraftProposal;
+			refinementTrace?: RefinementTrace;
+			enrichedLibraryStats?: {
+				totalEntries: number;
+				withVisualAnalysis: number;
+				writesThisRun: number;
+			};
+			error?: string;
+		}>('concept-refine', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(payload)
+		}),
+	fetchEnrichedMetadata: (limit = 50) =>
+		apiJson<{
+			ok: boolean;
+			updatedAt: string;
+			totalEntries: number;
+			withVisualAnalysis: number;
+			entries: Array<Record<string, unknown>>;
+		}>(`enriched-metadata?limit=${limit}`),
 	pullRemoteClips: (payload: {
 		compId?: string;
 		contentDids?: string[];

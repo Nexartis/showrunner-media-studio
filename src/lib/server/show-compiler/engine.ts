@@ -92,13 +92,21 @@ import {
 	type ConceptDraftRequest,
 	type ContextualAvailability,
 	type NarrativeFormat,
+	type RefinementRoundSummary,
+	type RefinementTrace,
 	type RemotePendingItem
 } from '../../show-compiler/concept-drafter.ts';
+import {
+	batchUpsertEnrichedMetadata,
+	readEnrichedMetadataLibrary,
+	type EnrichedMetadataPatch
+} from '../enriched-metadata-store.ts';
 import {
 	getOrSyncContextualCatalog,
 	pullRemoteContextualItems,
 	syncContextualCatalog
 } from '../contextual-catalog.ts';
+import { refineConceptToV4 } from '../concept-refinement.ts';
 
 function sha256LocalFile(filePath: string): string {
 	const hash = createHash('sha256');
@@ -1132,6 +1140,79 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				});
 			}
 		}
+		let refinementTrace: RefinementTrace | undefined;
+		if (rec.refinementTrace && typeof rec.refinementTrace === 'object' && !Array.isArray(rec.refinementTrace)) {
+			const rt = rec.refinementTrace as Record<string, unknown>;
+			const rounds: RefinementRoundSummary[] = [];
+			if (Array.isArray(rt.rounds)) {
+				for (const r of rt.rounds.slice(0, 5)) {
+					if (!r || typeof r !== 'object') continue;
+					const rr = r as Record<string, unknown>;
+					const roundNum = rr.round === 1 || rr.round === 2 || rr.round === 3 ? rr.round : null;
+					const verNum =
+						rr.resultingVersion === 2 || rr.resultingVersion === 3 || rr.resultingVersion === 4
+							? rr.resultingVersion
+							: null;
+					if (!roundNum || !verNum) continue;
+					rounds.push({
+						round: roundNum,
+						resultingVersion: verNum,
+						focus: typeof rr.focus === 'string' ? rr.focus.slice(0, 160) : `Round ${roundNum}`,
+						newChallengersEvaluated: Number(rr.newChallengersEvaluated) || 0,
+						newChallengerTitles: Array.isArray(rr.newChallengerTitles)
+							? rr.newChallengerTitles
+									.filter((t): t is string => typeof t === 'string' && Boolean(t.trim()))
+									.slice(0, 12)
+									.map((t) => t.slice(0, 120))
+							: [],
+						clipsDeepAnalyzed: Number(rr.clipsDeepAnalyzed) || 0,
+						scoreBefore: Number(rr.scoreBefore) || 0,
+						scoreAfter: Number(rr.scoreAfter) || 0,
+						critiqueFindings: Array.isArray(rr.critiqueFindings)
+							? rr.critiqueFindings
+									.filter((t): t is string => typeof t === 'string' && Boolean(t.trim()))
+									.slice(0, 8)
+									.map((t) => t.slice(0, 220))
+							: [],
+						swaps: Array.isArray(rr.swaps)
+							? rr.swaps
+									.filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+									.slice(0, 8)
+									.map((s) => ({
+										slot: Number(s.slot) || 0,
+										outId: typeof s.outId === 'string' ? s.outId.slice(0, 120) : '',
+										outTitle: typeof s.outTitle === 'string' ? s.outTitle.slice(0, 140) : '',
+										inId: typeof s.inId === 'string' ? s.inId.slice(0, 120) : '',
+										inTitle: typeof s.inTitle === 'string' ? s.inTitle.slice(0, 140) : '',
+										inCreator: typeof s.inCreator === 'string' ? s.inCreator.slice(0, 120) : '',
+										reason: typeof s.reason === 'string' ? s.reason.slice(0, 220) : '',
+										scoreDelta: Number(s.scoreDelta) || 0
+									}))
+							: [],
+						summary: typeof rr.summary === 'string' ? rr.summary.slice(0, 320) : ''
+					});
+				}
+			}
+			if (rounds.length > 0 || typeof rt.version === 'number') {
+				refinementTrace = {
+					version: Number(rt.version) || rounds.length + 1,
+					roundsCompleted: Number(rt.roundsCompleted) || rounds.length,
+					...(typeof rt.startedFromCompId === 'string' && rt.startedFromCompId.trim()
+						? { startedFromCompId: rt.startedFromCompId.trim().slice(0, 40) }
+						: {}),
+					initialScore: Number(rt.initialScore) || 0,
+					finalScore: Number(rt.finalScore) || 0,
+					totalClipsAnalyzed: Number(rt.totalClipsAnalyzed) || 0,
+					totalNewChallengersEvaluated: Number(rt.totalNewChallengersEvaluated) || 0,
+					enrichedMetadataWrites: Number(rt.enrichedMetadataWrites) || 0,
+					completedAt:
+						typeof rt.completedAt === 'string' && rt.completedAt.trim()
+							? rt.completedAt.trim().slice(0, 64)
+							: new Date().toISOString(),
+					rounds
+				};
+			}
+		}
 		return {
 			brief,
 			...(typeof rec.role === 'string' && rec.role.trim() ? { role: rec.role.trim().slice(0, 120) } : {}),
@@ -1144,6 +1225,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				: {}),
 			...(Object.keys(rationaleByClipId).length ? { rationaleByClipId } : {}),
 			...(remotePending.length ? { remotePending } : {}),
+			...(refinementTrace ? { refinementTrace } : {}),
 			...(typeof rec.draftedBy === 'string' && rec.draftedBy.trim() ? { draftedBy: rec.draftedBy.trim().slice(0, 80) } : {}),
 			...(typeof rec.draftedAt === 'string' && rec.draftedAt.trim() ? { draftedAt: rec.draftedAt.trim().slice(0, 64) } : {})
 		};
@@ -1994,7 +2076,24 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								headBlackSeconds: intel.headBlackSeconds,
 								tailBlackSeconds: intel.tailBlackSeconds,
 								recommendedExitTemplate: intel.recommendedExitTemplate,
-								intelligenceAnalyzedAt: intel.analyzedAt
+								intelligenceAnalyzedAt: intel.analyzedAt,
+								...(typeof intel.visualAnalysisVersion === 'number'
+									? { visualAnalysisVersion: intel.visualAnalysisVersion }
+									: {}),
+								...(intel.visualPacing ? { visualPacing: intel.visualPacing } : {}),
+								...(intel.visualTone ? { visualTone: intel.visualTone } : {}),
+								...(intel.colorSaturation ? { colorSaturation: intel.colorSaturation } : {}),
+								...(intel.dominantPalette ? { dominantPalette: intel.dominantPalette } : {}),
+								...(typeof intel.cutsPerMinute === 'number'
+									? { cutsPerMinute: intel.cutsPerMinute }
+									: {}),
+								...(typeof intel.averageLuminance === 'number'
+									? { averageLuminance: intel.averageLuminance }
+									: {}),
+								...(typeof intel.averageSaturation === 'number'
+									? { averageSaturation: intel.averageSaturation }
+									: {}),
+								...(intel.speechVsMusicHint ? { speechVsMusicHint: intel.speechVsMusicHint } : {})
 							}
 						: {}),
 					...(seasons.length > 0 ? { seasonalTags: seasons } : {}),
@@ -2944,6 +3043,297 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				});
 			}
 
+			if (normalized === '/enriched-metadata' && method === 'GET') {
+				const library = readEnrichedMetadataLibrary(OUT);
+				const limitRaw = Number(url.searchParams.get('limit') ?? 50);
+				const limit = Number.isFinite(limitRaw) ? Math.min(200, Math.max(1, limitRaw)) : 50;
+				const entries = Object.values(library.entries)
+					.sort((a, b) => Date.parse(b.lastEnrichedAt) - Date.parse(a.lastEnrichedAt))
+					.slice(0, limit);
+				return jsonResponse(200, {
+					ok: true,
+					schema: library.schema,
+					updatedAt: library.updatedAt,
+					totalEntries: library.totalEntries,
+					withVisualAnalysis: library.withVisualAnalysis,
+					entries
+				});
+			}
+
+			if (normalized === '/concept-refine' && method === 'POST') {
+				let body: Record<string, any>;
+				try {
+					body = JSON.parse(await readBoundedText(request));
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const mode =
+					body.mode === 'create' || body.mode === 'apply'
+						? (body.mode as 'create' | 'apply')
+						: 'preview';
+				const compIdArg = typeof body.compId === 'string' ? body.compId.trim() : '';
+
+				let existingComp: any = null;
+				if (compIdArg && existsSync(STATE_FILE)) {
+					const st = await readJson(STATE_FILE);
+					existingComp = (st?.comps ?? []).find((c: any) => c.id === compIdArg) ?? null;
+					if (mode === 'apply' && !existingComp) {
+						return jsonResponse(404, { ok: false, error: 'comp_not_found' });
+					}
+				}
+
+				const concept =
+					(typeof body?.concept === 'string' && body.concept.trim()) ||
+					(typeof existingComp?.concept?.brief === 'string' && existingComp.concept.brief.trim()) ||
+					(typeof existingComp?.title === 'string' && existingComp.title.trim()) ||
+					'';
+				if (!concept) {
+					return jsonResponse(400, { ok: false, error: 'concept_required' });
+				}
+
+				const forceRefresh = body.refreshCatalog === true;
+				const localCatalogItems = existsSync(CATALOG_FILE)
+					? (((await loadEnrichedCatalog(await programmingInputs())).enrichedItems ?? []) as Array<Record<string, any>>)
+					: [];
+				const store = await getOrSyncContextualCatalog({
+					outDir: OUT,
+					localCatalogItems,
+					forceRefresh
+				});
+
+				const excludeCatalogIds = new Set<string>(
+					Array.isArray(body.excludeCatalogIds)
+						? body.excludeCatalogIds.filter((v: unknown): v is string => typeof v === 'string')
+						: []
+				);
+				const excludeContentDids = new Set<string>(
+					Array.isArray(body.excludeContentDids)
+						? body.excludeContentDids.filter((v: unknown): v is string => typeof v === 'string')
+						: []
+				);
+				const excludeTitles = new Set<string>(
+					Array.isArray(body.excludeTitles)
+						? body.excludeTitles.filter((v: unknown): v is string => typeof v === 'string')
+						: []
+				);
+				if (existsSync(STATE_FILE) && body.excludeCompIds) {
+					const curState = await readJson(STATE_FILE);
+					const byLocalId = new Map(localCatalogItems.map((it) => [String(it.id), it]));
+					const compList: any[] = curState.comps ?? [];
+					const targetExcludeComps =
+						body.excludeCompIds === 'all_existing'
+							? compList.filter((c: any) => c.id !== compIdArg)
+							: Array.isArray(body.excludeCompIds)
+								? compList.filter((c: any) => body.excludeCompIds.includes(c.id) && c.id !== compIdArg)
+								: [];
+					for (const c of targetExcludeComps) {
+						const cues: string[] = Array.isArray(c.items)
+							? c.items.filter((it: any) => it.kind === 'clip').map((it: any) => String(it.id))
+							: Array.isArray(c.clipIds)
+								? c.clipIds.map(String)
+								: [];
+						for (const id of cues) {
+							excludeCatalogIds.add(id);
+							const item = byLocalId.get(id);
+							if (item?.contentDid) excludeContentDids.add(String(item.contentDid));
+							if (item?.title) excludeTitles.add(String(item.title));
+						}
+					}
+				}
+
+				const seedClipIds: string[] | undefined =
+					existingComp && body.freshSeed !== true
+						? Array.isArray(existingComp.items)
+							? existingComp.items
+									.filter((it: any) => it.kind === 'clip')
+									.map((it: any) => String(it.id))
+							: Array.isArray(existingComp.clipIds)
+								? existingComp.clipIds.map(String)
+								: undefined
+						: undefined;
+
+				const draftReq: ConceptDraftRequest = {
+					title:
+						(typeof body.title === 'string' && body.title.trim()) ||
+						existingComp?.title ||
+						existingComp?.name ||
+						undefined,
+					concept,
+					role:
+						(typeof body.role === 'string' && body.role.trim()) ||
+						existingComp?.concept?.role ||
+						undefined,
+					arcStyle: ((typeof body.arcStyle === 'string' && body.arcStyle.trim()) ||
+						existingComp?.concept?.arcStyle ||
+						undefined) as ConceptArcStyle | undefined,
+					companionGroup:
+						(typeof body.companionGroup === 'string' && body.companionGroup.trim()) ||
+						existingComp?.concept?.companionGroup ||
+						undefined,
+					targetMinutes:
+						typeof body.targetMinutes === 'number' && Number.isFinite(body.targetMinutes)
+							? body.targetMinutes
+							: typeof existingComp?.targetMinutes === 'number'
+								? existingComp.targetMinutes
+								: 30,
+					preferFresh: body.preferFresh !== false,
+					restedMinDays:
+						typeof body.restedMinDays === 'number' && Number.isFinite(body.restedMinDays)
+							? body.restedMinDays
+							: 30,
+					includeRemoteCandidates: body.includeRemoteCandidates !== false,
+					maxRemoteRecommendations:
+						typeof body.maxRemoteRecommendations === 'number' ? body.maxRemoteRecommendations : 4,
+					maxPerArtist: typeof body.maxPerArtist === 'number' ? body.maxPerArtist : 1,
+					minDurationSeconds:
+						typeof body.minDurationSeconds === 'number' ? body.minDurationSeconds : undefined,
+					maxDurationSeconds:
+						typeof body.maxDurationSeconds === 'number' ? body.maxDurationSeconds : undefined,
+					preferredThemes: Array.isArray(body.preferredThemes) ? body.preferredThemes : undefined,
+					preferredMoods: Array.isArray(body.preferredMoods) ? body.preferredMoods : undefined,
+					preferredFormats: Array.isArray(body.preferredFormats) ? body.preferredFormats : undefined,
+					excludeCatalogIds: [...excludeCatalogIds],
+					excludeContentDids: [...excludeContentDids],
+					excludeTitles: [...excludeTitles],
+					excludeArtists: Array.isArray(body.excludeArtists) ? body.excludeArtists : undefined,
+					draftedBy:
+						typeof body.draftedBy === 'string' && body.draftedBy.trim()
+							? body.draftedBy.trim()
+							: 'Concept Architect · 3-Round V4 Refiner'
+				};
+
+				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
+				const refined = await refineConceptToV4({
+					outDir: OUT,
+					artifactRoot,
+					store,
+					req: draftReq,
+					seedClipIds,
+					seedCompId: compIdArg || undefined,
+					challengersPerRound:
+						typeof body.challengersPerRound === 'number' ? body.challengersPerRound : 7,
+					maxAnalyzePerRound:
+						typeof body.maxAnalyzePerRound === 'number' ? body.maxAnalyzePerRound : 10,
+					skipFfmpeg: body.skipFfmpeg === true
+				});
+				const proposal = refined.proposal;
+
+				if (mode === 'preview') {
+					return jsonResponse(200, {
+						ok: true,
+						mode: 'preview',
+						proposal,
+						refinementTrace: refined.refinementTrace,
+						enrichedLibraryStats: refined.enrichedLibraryStats,
+						catalogSyncedAt: store.syncedAt,
+						catalogTotals: store.totals
+					});
+				}
+
+				if (!existsSync(STATE_FILE) || !existsSync(CATALOG_FILE)) {
+					return jsonResponse(404, { ok: false, error: 'state_missing', out: OUT });
+				}
+
+				const storeByLocalId = new Map(
+					store.items
+						.filter((i) => Boolean(i.localCatalogId))
+						.map((i) => [i.localCatalogId!, i])
+				);
+				const transitionSuggestions = suggestCompilationTransitions(
+					proposal.slots.map((slot) => {
+						const item = storeByLocalId.get(slot.localCatalogId);
+						return {
+							id: slot.localCatalogId,
+							kind: 'clip' as const,
+							title: slot.title,
+							durationSeconds: slot.durationSeconds,
+							energy: typeof item?.energy === 'number' ? item.energy : undefined,
+							energyBand: item?.energyBand ?? undefined,
+							bpm: typeof item?.bpm === 'number' ? item.bpm : undefined,
+							openingCadence: item?.openingCadence ?? undefined,
+							endingCadence: item?.endingCadence ?? undefined,
+							moods: item?.moods
+						};
+					})
+				);
+				const itemsWithTransitions = proposal.slots.map((slot, idx) => {
+					const sug = transitionSuggestions.suggestions[idx];
+					const cleanTr = sug ? normalizeTransitionSpec(sug.suggested) : undefined;
+					return {
+						id: slot.localCatalogId,
+						kind: 'clip' as const,
+						...(cleanTr ? { transitionToNext: cleanTr } : {})
+					};
+				});
+
+				const inputs = await programmingInputs();
+				const persisted = await queueStateWrite(async () => {
+					const current = await readJson(STATE_FILE);
+					const nextComps = [...(current.comps ?? [])];
+					let compId: string;
+
+					if (mode === 'create') {
+						const number = Math.max(0, ...nextComps.map(({ id }: any) => Number(id.slice(5)))) + 1;
+						if (number > 99) throw new Error('compilation_capacity_exhausted');
+						compId = `comp-${String(number).padStart(2, '0')}`;
+						const candidate = normalizeComp(
+							{
+								id: compId,
+								name: proposal.title,
+								title: proposal.title,
+								targetMinutes: proposal.targetMinutes,
+								items: itemsWithTransitions,
+								clipIds: proposal.slots.map((s) => s.localCatalogId),
+								explicitStationCues: true,
+								concept: proposal.concept
+							},
+							inputs.catalog
+						);
+						nextComps.push(candidate);
+					} else {
+						compId = compIdArg;
+						const idx = nextComps.findIndex((c: any) => c.id === compId);
+						if (idx < 0) throw new Error('comp_not_found');
+						const prev = nextComps[idx];
+						nextComps[idx] = normalizeComp(
+							{
+								...prev,
+								...(body.title ? { title: proposal.title, name: proposal.title } : {}),
+								targetMinutes: proposal.targetMinutes,
+								items: itemsWithTransitions,
+								clipIds: proposal.slots.map((s) => s.localCatalogId),
+								explicitStationCues: true,
+								concept: proposal.concept
+							},
+							inputs.catalog
+						);
+					}
+
+					const nextRevision = Number(current.revision ?? 0) + 1;
+					const nextState = {
+						...current,
+						revision: nextRevision,
+						updatedAt: new Date().toISOString(),
+						comps: nextComps
+					};
+					await writeJsonAtomic(STATE_FILE, nextState);
+					return {
+						revision: nextRevision,
+						compilation: nextComps.find((c: any) => c.id === compId)
+					};
+				});
+
+				return jsonResponse(mode === 'create' ? 201 : 200, {
+					ok: true,
+					mode,
+					revision: persisted.revision,
+					compilation: persisted.compilation,
+					proposal,
+					refinementTrace: refined.refinementTrace,
+					enrichedLibraryStats: refined.enrichedLibraryStats
+				});
+			}
+
 			if (normalized === '/concept-draft' && method === 'POST') {
 				let body: Record<string, any>;
 				try {
@@ -3224,6 +3614,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				const catalogItems = (inputs.catalog?.items ?? []) as Array<Record<string, any>>;
 				const byId = new Map(catalogItems.map((item) => [String(item.id), item]));
 				const force = body.force === true;
+				const deepVisual = body.deepVisual !== false;
 				const limit = Math.min(40, Math.max(1, Number(body.limit ?? 20) || 20));
 				let targetIds: string[] = [];
 				if (Array.isArray(body.ids)) {
@@ -3264,8 +3655,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						continue;
 					}
 					if (!force && existsSync(intelligenceCachePath(artifactRoot, sha))) {
-						skippedCachedCount += 1;
-						continue;
+						const cached = await readCachedMediaIntelligence(artifactRoot, sha);
+						if (!deepVisual || (cached?.visualAnalysisVersion ?? 0) >= 2) {
+							skippedCachedCount += 1;
+							continue;
+						}
 					}
 					candidates.push({ id, item, sha });
 				}
@@ -3273,6 +3667,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				const selected = candidates.slice(0, limit);
 				const remainingUncachedCount = Math.max(0, candidates.length - selected.length);
 				const analyzed: Array<Record<string, unknown>> = [];
+				const enrichmentPatches: EnrichedMetadataPatch[] = [];
 
 				const batchResults = await runBatchIsolated(
 					selected,
@@ -3283,23 +3678,37 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							durationSeconds: Number(item.durationSeconds) || 30,
 							artifactRoot,
 							hasAudio: item.hasAudio !== false,
+							deepVisual,
 							metadataText: `${item.title ?? item.name ?? ''} ${item.description ?? ''} ${item.genre ?? ''} ${(item.tags ?? []).join(' ')}`,
 							force
 						});
-						return { id, title: item.title ?? item.name ?? id, ...record };
+						return { id, item, sha, record };
 					},
 					{ concurrency: 2 }
 				);
 
 				for (const result of batchResults) {
 					if (result.ok) {
-						analyzed.push(result.value);
+						const { id, item, sha, record } = result.value;
+						analyzed.push({ id, title: item.title ?? item.name ?? id, ...record });
+						enrichmentPatches.push({
+							sha256: sha,
+							contentDid: typeof item.contentDid === 'string' ? item.contentDid : null,
+							localCatalogId: id,
+							title: String(item.title ?? item.name ?? id),
+							creatorName: String(item.creatorName ?? item.artist ?? 'Unknown creator'),
+							intelligence: record
+						});
 					} else {
 						failed.push({
 							id: result.item.id,
 							error: result.error.message || result.error.code
 						});
 					}
+				}
+
+				if (enrichmentPatches.length > 0) {
+					await batchUpsertEnrichedMetadata(OUT, enrichmentPatches).catch(() => {});
 				}
 
 				return jsonResponse(200, {

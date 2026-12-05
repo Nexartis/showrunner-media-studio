@@ -2476,6 +2476,110 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 		}),
 
 		makeAction({
+			name: 'compiler_refine_concept_v4',
+			family: 'compiler',
+			description:
+				'Run the automated 3-round deep video analysis & fresh-content critique workflow (Seed V1 -> Round 1 V2 -> Round 2 V3 -> Round 3 Version 4 operator first draft). Evaluates brand-new untouched challengers on every round, extracts FFmpeg v2 visual cinematography, and cumulatively enriches the local metadata library.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: () => ({
+				target: 'compiler-concept-architect',
+				caption: 'Concept Architect · 3-Round V4'
+			}),
+			schema: z.object({
+				mode: z.enum(['preview', 'create', 'apply']).optional().default('preview'),
+				compId: z
+					.string()
+					.regex(/^comp-\d{2}$/u)
+					.optional()
+					.describe('Existing compilation ID to polish to V4 (required for mode=apply)'),
+				title: z.string().max(180).optional(),
+				concept: z
+					.string()
+					.min(4)
+					.max(1000)
+					.optional()
+					.describe('Creative brief (optional when polishing an existing compId that already has a brief)'),
+				role: z.string().max(120).optional(),
+				arcStyle: z
+					.enum([
+						'movie_night_preshow',
+						'narrative_feature_companion',
+						'midnight_afterglow',
+						'premiere_showcase',
+						'high_voltage_peak',
+						'balanced_journey',
+						'custom'
+					])
+					.optional(),
+				companionGroup: z.string().max(140).optional(),
+				targetMinutes: z.number().int().min(10).max(120).optional(),
+				preferFresh: z.boolean().optional().default(true),
+				restedMinDays: z.number().int().min(7).max(365).optional().default(30),
+				maxPerArtist: z.number().int().min(1).max(3).optional().default(1),
+				excludeCompIds: z.array(z.string().regex(/^comp-\d{2}$/u)).optional(),
+				challengersPerRound: z.number().int().min(3).max(12).optional().default(7),
+				maxAnalyzePerRound: z.number().int().min(2).max(20).optional().default(10)
+			}),
+			async execute(args, ctx) {
+				const out =
+					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
+						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
+						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
+				const engine = getOrCreateShowCompilerEngine({
+					out,
+					repoRoot: process.cwd(),
+					baseApiPath: '/api/local/show-compiler'
+				});
+				const res = await engine.handle(
+					new Request('http://127.0.0.1/api/local/show-compiler/concept-refine', {
+						method: 'POST',
+						headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1' },
+						body: JSON.stringify({ ...args, draftedBy: 'Agent Co-Drive · 3-Round V4' })
+					}),
+					'concept-refine'
+				);
+				const data = (await res.json()) as Record<string, any>;
+				if (!data.ok) {
+					throw new Error(data.error || 'concept_refine_failed');
+				}
+				const prop = data.proposal;
+				const trace = data.refinementTrace;
+				if (args.mode === 'create' || args.mode === 'apply') {
+					ctx.hub.dispatchUiCommand({
+						agentId: ctx.agentId,
+						agentLabel: ctx.agentLabel,
+						type: 'refresh_station',
+						payload: { station: 'compiler' }
+					});
+					if (data.compilation?.id) {
+						ctx.hub.dispatchUiCommand({
+							agentId: ctx.agentId,
+							agentLabel: ctx.agentLabel,
+							type: 'select_item',
+							payload: { station: 'compiler', itemId: data.compilation.id }
+						});
+					}
+				}
+				return {
+					layer1: `Completed 3 review rounds → Version 4 for "${prop?.title}": score ${trace?.initialScore ?? 0} → ${trace?.finalScore ?? 0}/100, ${trace?.totalNewChallengersEvaluated ?? 0} fresh challengers evaluated, ${trace?.totalClipsAnalyzed ?? 0} clips deep-analyzed (v2 visual), ${prop?.stats?.trackCount ?? 0} tracks (${prop?.estimatedMinutes ?? 0}m).`,
+					data: {
+						mode: data.mode,
+						revision: data.revision ?? null,
+						compId: data.compilation?.id ?? null,
+						title: prop?.title,
+						estimatedMinutes: prop?.estimatedMinutes,
+						stats: prop?.stats,
+						refinementTrace: trace,
+						enrichedLibraryStats: data.enrichedLibraryStats,
+						slots: prop?.slots ?? [],
+						remoteRecommendations: prop?.remoteRecommendations ?? []
+					}
+				};
+			}
+		}),
+
+		makeAction({
 			name: 'compiler_pull_remote_clips',
 			family: 'compiler',
 			description:

@@ -40,6 +40,18 @@ export type ConceptArcStyle =
 	| 'balanced_journey'
 	| 'custom';
 
+export type VisualPacing = 'contemplative' | 'measured' | 'kinetic' | 'frenetic';
+export type VisualTone = 'noir_dark' | 'moody_twilight' | 'balanced_cinema' | 'vivid_bright';
+export type ColorSaturation = 'monochrome' | 'muted' | 'rich' | 'neon_vivid';
+export type DominantPalette =
+	| 'noir_slate'
+	| 'warm_amber'
+	| 'cool_cyan'
+	| 'neon_magenta'
+	| 'golden_earth'
+	| 'balanced';
+export type SpeechVsMusicHint = 'spoken_narrative' | 'balanced_vocal' | 'dense_electronic';
+
 export interface ContextualCatalogItem {
 	/** Canonical unified key (`did:...` or `sha:...` or `local:...`). */
 	key: string;
@@ -95,6 +107,20 @@ export interface ContextualCatalogItem {
 	openingCadence: OpeningCadence | null;
 	endingCadence: EndingCadence | null;
 	recommendedExitTemplate: BroadcastTransitionTemplateId | null;
+	/** Deep visual cinematography intelligence (v2 FFmpeg signalstats + living library). */
+	visualAnalysisVersion?: number;
+	visualPacing?: VisualPacing | null;
+	visualTone?: VisualTone | null;
+	colorSaturation?: ColorSaturation | null;
+	dominantPalette?: DominantPalette | null;
+	cutsPerMinute?: number | null;
+	averageLuminance?: number | null;
+	averageSaturation?: number | null;
+	speechVsMusicHint?: SpeechVsMusicHint | null;
+	cinematicNotes?: string[];
+	editorialTags?: string[];
+	suitability?: string[];
+	enrichmentCount?: number;
 	/** Enriched thematic, narrative, mood, seasonal & SIGNAL metadata. */
 	tags: string[];
 	moods: string[];
@@ -129,6 +155,8 @@ export interface ContextualCatalogStore {
 		remoteDownloadable: number;
 		remoteGrantRequired: number;
 		withIntelligence: number;
+		withVisualAnalysis?: number;
+		enrichedLibraryCount?: number;
 		withPlayHistory: number;
 		neverAired: number;
 		narrativeOrFilm: number;
@@ -150,6 +178,44 @@ export interface RemotePendingItem {
 	rationale?: string;
 }
 
+export interface RefinementSwapRecord {
+	slot: number;
+	outId: string;
+	outTitle: string;
+	inId: string;
+	inTitle: string;
+	inCreator: string;
+	reason: string;
+	scoreDelta: number;
+}
+
+export interface RefinementRoundSummary {
+	round: 1 | 2 | 3;
+	resultingVersion: 2 | 3 | 4;
+	focus: string;
+	newChallengersEvaluated: number;
+	newChallengerTitles: string[];
+	clipsDeepAnalyzed: number;
+	scoreBefore: number;
+	scoreAfter: number;
+	critiqueFindings: string[];
+	swaps: RefinementSwapRecord[];
+	summary: string;
+}
+
+export interface RefinementTrace {
+	version: number;
+	roundsCompleted: number;
+	startedFromCompId?: string;
+	initialScore: number;
+	finalScore: number;
+	totalClipsAnalyzed: number;
+	totalNewChallengersEvaluated: number;
+	enrichedMetadataWrites: number;
+	completedAt: string;
+	rounds: RefinementRoundSummary[];
+}
+
 export interface CompilationConceptMetadata {
 	brief: string;
 	role?: string;
@@ -158,6 +224,7 @@ export interface CompilationConceptMetadata {
 	curatorialNotes?: string;
 	rationaleByClipId?: Record<string, string>;
 	remotePending?: RemotePendingItem[];
+	refinementTrace?: RefinementTrace;
 	draftedBy?: string;
 	draftedAt?: string;
 }
@@ -226,6 +293,10 @@ export interface DraftedTrackSlot {
 	format: NarrativeFormat;
 	energyBand: EnergyBand | null;
 	bpm: number | null;
+	integratedLufs?: number | null;
+	visualTone?: VisualTone | null;
+	visualPacing?: VisualPacing | null;
+	dominantPalette?: DominantPalette | null;
 	airingCount: number;
 	neverAired: boolean;
 	daysSinceLastAired: number | null;
@@ -875,12 +946,24 @@ export function draftCompilationFromConcept(
 			score += 16;
 		}
 
-		// 2. Arc-style preferences
+		// 2. Arc-style preferences (including measured visual cinematography when available)
 		const e = energyValue(item);
 		if (arcStyle === 'movie_night_preshow') {
 			if (item.format === 'trailer' || item.moods.includes('cinematic')) score += 16;
 			if (item.themes.some((t) => ['cyberpunk', 'sci_fi', 'cosmic', 'retro_synth', 'mythic'].includes(t))) {
 				score += 12;
+			}
+			if (item.visualPacing === 'kinetic' || item.visualPacing === 'measured') {
+				score += 7;
+				reasons.push(`${item.visualPacing} visual pacing`);
+			}
+			if (
+				item.dominantPalette === 'cool_cyan' ||
+				item.dominantPalette === 'neon_magenta' ||
+				item.colorSaturation === 'neon_vivid' ||
+				item.colorSaturation === 'rich'
+			) {
+				score += 6;
 			}
 		} else if (arcStyle === 'narrative_feature_companion') {
 			score += Math.round(item.narrativeWeight * 24);
@@ -890,11 +973,26 @@ export function draftCompilationFromConcept(
 			if (item.themes.some((t) => ['horror_mythos', 'mythic', 'noir', 'surreal', 'apocalyptic', 'fantasy', 'sci_fi'].includes(t))) {
 				score += 12;
 			}
+			if (item.visualPacing === 'contemplative' || item.visualPacing === 'measured') {
+				score += 7;
+				reasons.push(`${item.visualPacing} cinema pacing`);
+			}
+			if (item.speechVsMusicHint === 'spoken_narrative') {
+				score += 8;
+				reasons.push('Narrative voice');
+			}
 		} else if (arcStyle === 'midnight_afterglow') {
 			if (e <= 0.52) score += 16;
 			if (item.moods.some((m) => ['dreamy', 'chill', 'dark', 'cinematic'].includes(m))) score += 14;
 			if (item.themes.some((t) => ['cosmic', 'noir', 'surreal', 'soul_ballad', 'retro_synth'].includes(t))) {
 				score += 12;
+			}
+			if (item.visualTone === 'noir_dark' || item.visualTone === 'moody_twilight') {
+				score += 9;
+				reasons.push(item.visualTone.replace(/_/gu, ' '));
+			}
+			if (item.visualPacing === 'contemplative' || item.visualPacing === 'measured') {
+				score += 6;
 			}
 		} else if (arcStyle === 'premiere_showcase') {
 			if (item.neverAired) score += 22;
@@ -902,6 +1000,10 @@ export function draftCompilationFromConcept(
 		} else if (arcStyle === 'high_voltage_peak') {
 			if (e >= 0.65) score += 18;
 			if (item.themes.some((t) => ['club_electronic', 'rock_rebel', 'hip_hop'].includes(t))) score += 10;
+			if (item.visualPacing === 'kinetic' || item.visualPacing === 'frenetic') score += 8;
+		}
+		if ((item.visualAnalysisVersion ?? 0) >= 2) {
+			score += 3;
 		}
 
 		// 3. Play-history freshness & restedness
@@ -1017,6 +1119,10 @@ export function draftCompilationFromConcept(
 			format: entry.item.format,
 			energyBand: entry.item.energyBand,
 			bpm: entry.item.bpm,
+			integratedLufs: entry.item.integratedLufs ?? null,
+			visualTone: entry.item.visualTone ?? null,
+			visualPacing: entry.item.visualPacing ?? null,
+			dominantPalette: entry.item.dominantPalette ?? null,
 			airingCount: entry.item.airingCount,
 			neverAired: entry.item.neverAired,
 			daysSinceLastAired: entry.item.daysSinceLastAired,

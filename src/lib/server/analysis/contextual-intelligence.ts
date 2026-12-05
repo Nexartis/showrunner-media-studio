@@ -41,6 +41,31 @@ export interface TimeInterval {
 	durationSeconds: number;
 }
 
+export type VisualPacing = 'contemplative' | 'measured' | 'kinetic' | 'frenetic';
+export type VisualTone = 'noir_dark' | 'moody_twilight' | 'balanced_cinema' | 'vivid_bright';
+export type ColorSaturation = 'monochrome' | 'muted' | 'rich' | 'neon_vivid';
+export type DominantPalette =
+	| 'noir_slate'
+	| 'warm_amber'
+	| 'cool_cyan'
+	| 'neon_magenta'
+	| 'golden_earth'
+	| 'balanced';
+export type SpeechVsMusicHint = 'spoken_narrative' | 'balanced_vocal' | 'dense_electronic';
+
+export interface VisualCinematographyProfile {
+	sampleCount: number;
+	averageLuminance: number;
+	averageSaturation: number;
+	averageMotionDelta: number;
+	sceneCutCount: number;
+	cutsPerMinute: number;
+	visualPacing: VisualPacing;
+	visualTone: VisualTone;
+	colorSaturation: ColorSaturation;
+	dominantPalette: DominantPalette;
+}
+
 export interface MediaIntelligenceRecord {
 	schema: typeof CONTEXTUAL_INTELLIGENCE_SCHEMA;
 	sha256: string;
@@ -68,6 +93,18 @@ export interface MediaIntelligenceRecord {
 	moods: string[];
 	themes: string[];
 	seasons: string[];
+	/** Deep visual cinematography fields (populated by v2 visual signalstats pass). */
+	visualAnalysisVersion?: number;
+	sceneCutCount?: number | null;
+	cutsPerMinute?: number | null;
+	averageLuminance?: number | null;
+	averageSaturation?: number | null;
+	averageMotionDelta?: number | null;
+	visualPacing?: VisualPacing | null;
+	visualTone?: VisualTone | null;
+	colorSaturation?: ColorSaturation | null;
+	dominantPalette?: DominantPalette | null;
+	speechVsMusicHint?: SpeechVsMusicHint | null;
 }
 
 function resolveFfmpegBin(): string {
@@ -435,6 +472,105 @@ export async function readCachedMediaIntelligence(
 	}
 }
 
+export function parseSignalStatsOutput(
+	stdout: string,
+	durationSeconds: number
+): VisualCinematographyProfile | null {
+	const yVals: number[] = [];
+	const uVals: number[] = [];
+	const vVals: number[] = [];
+	const satVals: number[] = [];
+	const ydifVals: number[] = [];
+
+	for (const line of stdout.split('\n')) {
+		const trimmed = line.trim();
+		if (!trimmed.startsWith('lavfi.signalstats.')) continue;
+		const eq = trimmed.indexOf('=');
+		if (eq < 0) continue;
+		const key = trimmed.slice('lavfi.signalstats.'.length, eq);
+		const num = Number(trimmed.slice(eq + 1));
+		if (!Number.isFinite(num)) continue;
+		if (key === 'YAVG') yVals.push(num);
+		else if (key === 'UAVG') uVals.push(num);
+		else if (key === 'VAVG') vVals.push(num);
+		else if (key === 'SATAVG') satVals.push(num);
+		else if (key === 'YDIF') ydifVals.push(num);
+	}
+
+	if (yVals.length === 0) return null;
+
+	const avg = (arr: number[], fallback: number) =>
+		arr.length > 0 ? arr.reduce((a, b) => a + b, 0) / arr.length : fallback;
+
+	const meanY = avg(yVals, 120);
+	const meanU = avg(uVals, 128);
+	const meanV = avg(vVals, 128);
+	const meanSat = avg(satVals, 35);
+	const meanYdif = avg(ydifVals, 8);
+
+	const averageLuminance = Math.round(Math.max(0, Math.min(1, (meanY - 16) / 219)) * 1000) / 1000;
+	const averageSaturation = Math.round(Math.max(0, Math.min(1, meanSat / 110)) * 1000) / 1000;
+	const averageMotionDelta = Math.round(meanYdif * 100) / 100;
+
+	// Scene cuts detected as significant frame-to-frame luminance discontinuities at 1fps
+	const sceneCutCount = ydifVals.filter((d) => d >= 22).length;
+	const minutes = Math.max(0.25, durationSeconds / 60);
+	const cutsPerMinute = Math.round((sceneCutCount / minutes) * 10) / 10;
+
+	const visualPacing: VisualPacing =
+		cutsPerMinute < 4
+			? 'contemplative'
+			: cutsPerMinute < 10
+				? 'measured'
+				: cutsPerMinute < 18
+					? 'kinetic'
+					: 'frenetic';
+
+	const visualTone: VisualTone =
+		averageLuminance < 0.28
+			? 'noir_dark'
+			: averageLuminance < 0.44
+				? 'moody_twilight'
+				: averageLuminance < 0.66
+					? 'balanced_cinema'
+					: 'vivid_bright';
+
+	const colorSaturation: ColorSaturation =
+		averageSaturation < 0.14
+			? 'monochrome'
+			: averageSaturation < 0.34
+				? 'muted'
+				: averageSaturation < 0.62
+					? 'rich'
+					: 'neon_vivid';
+
+	let dominantPalette: DominantPalette = 'balanced';
+	if (averageSaturation < 0.16) {
+		dominantPalette = 'noir_slate';
+	} else if (meanU > 131 && meanV > 131) {
+		dominantPalette = 'neon_magenta';
+	} else if (meanV > 133 && meanU < 127) {
+		dominantPalette = 'warm_amber';
+	} else if (meanU > 133 && meanV < 127) {
+		dominantPalette = 'cool_cyan';
+	} else if (meanV > 129 && meanU <= 130) {
+		dominantPalette = 'golden_earth';
+	}
+
+	return {
+		sampleCount: yVals.length,
+		averageLuminance,
+		averageSaturation,
+		averageMotionDelta,
+		sceneCutCount,
+		cutsPerMinute,
+		visualPacing,
+		visualTone,
+		colorSaturation,
+		dominantPalette
+	};
+}
+
 export interface AnalyzeMediaIntelligenceOptions {
 	filePath: string;
 	sha256: string;
@@ -443,6 +579,8 @@ export interface AnalyzeMediaIntelligenceOptions {
 	hasAudio?: boolean;
 	metadataText?: string;
 	force?: boolean;
+	/** When true (default), runs the fast 1fps 160px visual cinematography pass (luminance, palette, cut rate). */
+	deepVisual?: boolean;
 	runText?: (args: readonly string[], timeoutMs?: number) => Promise<{ stdout: string; stderr: string }>;
 	runBuffer?: (args: readonly string[], timeoutMs?: number) => Promise<Buffer>;
 }
@@ -463,9 +601,12 @@ function isMissingAudioStreamError(err: unknown): boolean {
 export async function analyzeMediaIntelligence(
 	options: AnalyzeMediaIntelligenceOptions
 ): Promise<MediaIntelligenceRecord> {
+	const wantDeepVisual = options.deepVisual !== false;
 	if (!options.force) {
 		const cached = await readCachedMediaIntelligence(options.artifactRoot, options.sha256);
-		if (cached) return cached;
+		if (cached && (!wantDeepVisual || (cached.visualAnalysisVersion ?? 0) >= 2)) {
+			return cached;
+		}
 	}
 
 	const duration = Math.max(0.1, options.durationSeconds);
@@ -491,7 +632,10 @@ export async function analyzeMediaIntelligence(
 				isClassifiedError(err) ? err.toInfo() : classifyFfmpegError(String(err), null, false)
 		});
 
-	const [audioResult, videoResult, pcmResult] = await Promise.allSettled([
+	// For long short-films (>8 min), sample at 0.5fps so cinematography analysis stays under ~3s.
+	const visualFps = duration > 480 ? '0.5' : '1';
+
+	const [audioResult, videoResult, pcmResult, visualResult] = await Promise.allSettled([
 		hasAudio
 			? runTextWithRetry([
 					'-nostdin',
@@ -537,7 +681,23 @@ export async function analyzeMediaIntelligence(
 					'f32le',
 					'pipe:1'
 				])
-			: Promise.resolve(Buffer.alloc(0))
+			: Promise.resolve(Buffer.alloc(0)),
+		wantDeepVisual
+			? runTextWithRetry([
+					'-nostdin',
+					'-hide_banner',
+					'-loglevel',
+					'error',
+					'-i',
+					options.filePath,
+					'-an',
+					'-vf',
+					`fps=${visualFps},scale=160:-2,signalstats,metadata=print:file=-`,
+					'-f',
+					'null',
+					'-'
+				])
+			: Promise.resolve({ stdout: '', stderr: '' })
 	]);
 
 	if (videoResult.status === 'rejected') {
@@ -559,6 +719,10 @@ export async function analyzeMediaIntelligence(
 		audioResult.status === 'fulfilled' ? audioResult.value : { stdout: '', stderr: '' };
 	const videoDiag = videoResult.value;
 	const pcmBuf = pcmResult.status === 'fulfilled' ? pcmResult.value : Buffer.alloc(0);
+	const visualProfile =
+		visualResult.status === 'fulfilled' && visualResult.value.stdout
+			? parseSignalStatsOutput(visualResult.value.stdout, duration)
+			: null;
 
 	const loudness = parseLoudnormJson(audioDiag.stderr);
 	const silenceIntervals = parseSilenceIntervals(audioDiag.stderr, duration);
@@ -568,10 +732,20 @@ export async function analyzeMediaIntelligence(
 	const dsp = analyzeMonoPcmEnergyAndBpm(pcmBuf, 8000);
 	const facets = extractContextualFacets(options.metadataText ?? '');
 
-	// Enrich moods with signal-level energy when text had none
+	// Enrich moods with real audio + pixel-level cinematography signals
 	const moods = new Set(facets.moods);
 	if (dsp.energyBand === 'high') moods.add('energetic');
 	if (dsp.energyBand === 'chill') moods.add('chill');
+	if (visualProfile?.visualTone === 'noir_dark') moods.add('dark');
+	if (visualProfile?.visualPacing === 'contemplative' && dsp.energy < 0.55) moods.add('chill');
+	if (visualProfile?.visualPacing === 'frenetic' && dsp.energy > 0.6) moods.add('energetic');
+
+	const speechVsMusicHint: SpeechVsMusicHint =
+		(loudness.loudnessRangeLu ?? 0) >= 11 && dsp.bpmConfidence < 0.25
+			? 'spoken_narrative'
+			: dsp.bpmConfidence >= 0.4 && dsp.energy >= 0.55
+				? 'dense_electronic'
+				: 'balanced_vocal';
 
 	const cadence = classifyBoundaryCadences({
 		headSilenceSeconds: silenceEdges.headSeconds,
@@ -611,7 +785,18 @@ export async function analyzeMediaIntelligence(
 		recommendedExitTemplate: cadence.recommendedExitTemplate,
 		moods: [...moods].sort(),
 		themes: facets.themes,
-		seasons: facets.seasons
+		seasons: facets.seasons,
+		visualAnalysisVersion: visualProfile ? 2 : 1,
+		sceneCutCount: visualProfile?.sceneCutCount ?? null,
+		cutsPerMinute: visualProfile?.cutsPerMinute ?? null,
+		averageLuminance: visualProfile?.averageLuminance ?? null,
+		averageSaturation: visualProfile?.averageSaturation ?? null,
+		averageMotionDelta: visualProfile?.averageMotionDelta ?? null,
+		visualPacing: visualProfile?.visualPacing ?? null,
+		visualTone: visualProfile?.visualTone ?? null,
+		colorSaturation: visualProfile?.colorSaturation ?? null,
+		dominantPalette: visualProfile?.dominantPalette ?? null,
+		speechVsMusicHint
 	};
 
 	if (/^[a-f0-9]{64}$/u.test(options.sha256)) {

@@ -135,6 +135,7 @@
 	let insightsExpanded = $state(false);
 	let conceptDrawerOpen = $state(false);
 	let pullingConceptRemote = $state(false);
+	let refiningCompV4 = $state(false);
 
 	// Preview player state
 	let playerSource = $state<PlayerSource>('playlist');
@@ -2526,6 +2527,38 @@
 		});
 	});
 
+	async function handleRefineCompToV4(compId: string) {
+		const target = comps.find((c) => c.id === compId);
+		if (!target) return;
+		refiningCompV4 = true;
+		setStatus(`Running 3 review rounds with deep visual/audio analysis & fresh challengers for ${target.title}…`, 'info');
+		try {
+			const siblingGroup = target.concept?.companionGroup;
+			const excludeCompIds = siblingGroup
+				? comps.filter((c) => c.id !== compId && c.concept?.companionGroup === siblingGroup).map((c) => c.id)
+				: undefined;
+			const res = await showCompilerApi.refineConceptV4({
+				mode: 'apply',
+				compId,
+				excludeCompIds
+			});
+			if (res.ok && res.data.ok) {
+				const tr = res.data.refinementTrace;
+				await loadAll();
+				setStatus(
+					`Polished ${target.title} to V${tr?.version ?? 4} after ${tr?.roundsCompleted ?? 3} rounds (score ${tr?.initialScore ?? 0} → ${tr?.finalScore ?? 0}/100, ${tr?.totalNewChallengersEvaluated ?? 0} fresh challengers, ${tr?.totalClipsAnalyzed ?? 0} clips v2 visual analyzed).`,
+					'ok'
+				);
+			} else {
+				setStatus(res.data.error ?? 'Could not refine compilation to V4.', 'error');
+			}
+		} catch (err) {
+			setStatus(err instanceof Error ? err.message : 'V4 refinement failed.', 'error');
+		} finally {
+			refiningCompV4 = false;
+		}
+	}
+
 	async function handlePullCompRemotePending(compId: string) {
 		pullingConceptRemote = true;
 		try {
@@ -3343,6 +3376,7 @@
 						</header>
 
 						{#if activeComp.concept}
+							{@const trace = activeComp.concept.refinementTrace}
 							<div class="concept-ribbon" role="region" aria-label="Show concept brief">
 								<div class="concept-ribbon-main">
 									<div class="concept-ribbon-head">
@@ -3350,25 +3384,58 @@
 											<StudioIcon name="sparkles" size={12} />
 											{activeComp.concept.companionGroup || 'Concept Draft'}
 										</span>
+										{#if trace}
+											<span class="concept-v4-pill">
+												V{trace.version} · {trace.roundsCompleted} Review Rounds ({trace.initialScore} → {trace.finalScore})
+											</span>
+										{/if}
 										{#if activeComp.concept.curatorialNotes}
 											<span class="concept-notes">{activeComp.concept.curatorialNotes}</span>
 										{/if}
 									</div>
 									<p class="concept-brief">{activeComp.concept.brief}</p>
+									{#if trace && trace.rounds.length > 0}
+										<details class="concept-trace-details">
+											<summary>
+												Inspect 3-round review log ({trace.totalNewChallengersEvaluated} fresh challengers · {trace.totalClipsAnalyzed} clips deep-analyzed)
+											</summary>
+											<div class="concept-trace-list">
+												{#each trace.rounds as r (r.round)}
+													<div class="concept-trace-item">
+														<strong>R{r.round} → V{r.resultingVersion}:</strong>
+														<span>{r.focus} — {r.summary}</span>
+													</div>
+												{/each}
+											</div>
+										</details>
+									{/if}
 								</div>
-								{#if (activeComp.concept.remotePending?.length ?? 0) > 0}
-									<button
-										type="button"
-										class="btn-ghost btn-concept-pull"
-										disabled={pullingConceptRemote}
-										onclick={() => void handlePullCompRemotePending(activeComp.id)}
-										title="Queue recommended remote clips for local download"
-									>
-										{pullingConceptRemote
-											? 'Queuing…'
-											: `Pull ${activeComp.concept.remotePending!.length} Remote Gem${activeComp.concept.remotePending!.length === 1 ? '' : 's'}`}
-									</button>
-								{/if}
+								<div class="concept-ribbon-actions">
+									{#if !reviewOnly}
+										<button
+											type="button"
+											class="btn-ghost btn-concept-pull"
+											disabled={refiningCompV4 || busy}
+											onclick={() => void handleRefineCompToV4(activeComp.id)}
+											title="Run 3 automated rounds of deep visual/audio analysis and fresh untouched challengers to produce Version 4"
+										>
+											{refiningCompV4 ? 'Refining V4…' : trace ? 'Re-run 3-Round V4' : 'Polish to V4 (3 Rounds)'}
+										</button>
+									{/if}
+									{#if (activeComp.concept.remotePending?.length ?? 0) > 0}
+										<button
+											type="button"
+											class="btn-ghost btn-concept-pull"
+											disabled={pullingConceptRemote}
+											onclick={() => void handlePullCompRemotePending(activeComp.id)}
+											title="Queue recommended remote clips for local download"
+										>
+											{pullingConceptRemote
+												? 'Queuing…'
+												: `Pull ${activeComp.concept.remotePending!.length} Remote Gem${activeComp.concept.remotePending!.length === 1 ? '' : 's'}`}
+										</button>
+									{/if}
+								</div>
 							</div>
 						{/if}
 
@@ -5872,6 +5939,47 @@
 		flex-shrink: 0;
 		font-size: var(--text-2xs);
 		padding: var(--space-1) var(--space-2);
+	}
+	.concept-ribbon-actions {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		flex-wrap: wrap;
+		flex-shrink: 0;
+	}
+	.concept-v4-pill {
+		display: inline-flex;
+		align-items: center;
+		padding: 1px var(--space-2);
+		border-radius: var(--radius-pill);
+		font-size: var(--text-2xs);
+		font-family: var(--font-mono);
+		font-weight: var(--weight-semibold);
+		color: var(--color-brand-accent);
+		background: var(--color-brand-accent-tint);
+		border: 1px solid var(--color-border-accent);
+	}
+	.concept-trace-details {
+		margin-top: var(--space-1);
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+	.concept-trace-details summary {
+		cursor: pointer;
+		color: var(--color-text-secondary);
+	}
+	.concept-trace-list {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		margin-top: var(--space-1);
+		padding-left: var(--space-2);
+		border-left: 2px solid var(--color-border-accent);
+	}
+	.concept-trace-item strong {
+		color: var(--color-brand-accent);
+		font-family: var(--font-mono);
+		margin-right: var(--space-1);
 	}
 	.cue-rationale {
 		display: block;

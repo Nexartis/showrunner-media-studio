@@ -14,6 +14,11 @@ import { listSignalDocs } from '../../../packages/signal-core/src/index';
 import { writeJsonAtomic } from './atomic-file';
 import { listBrandingReviews, type BrandingReviewItem } from './branding-service';
 import { listCreatorAttributions, normalizeCreatorKey } from './creator-attributions';
+import {
+	findEnrichedMetadata,
+	readEnrichedMetadataLibrary,
+	type EnrichedClipMetadata
+} from './enriched-metadata-store';
 import { fetchUnifiedMultiSourceCatalog } from './multi-source-catalog';
 import { isEmbeddedSignalMode } from './research-validation';
 import {
@@ -92,6 +97,11 @@ function buildSearchText(item: {
 	priorEpisodes: string[];
 	signalSummary: string | null;
 	sourceNames: string[];
+	editorialTags?: string[];
+	cinematicNotes?: string[];
+	visualTone?: string | null;
+	visualPacing?: string | null;
+	dominantPalette?: string | null;
 }): string {
 	return [
 		item.title,
@@ -105,6 +115,11 @@ function buildSearchText(item: {
 		...item.themes,
 		...item.seasons,
 		...item.priorEpisodes,
+		...(item.editorialTags ?? []),
+		...(item.cinematicNotes ?? []),
+		item.visualTone ? item.visualTone.replace(/_/gu, ' ') : '',
+		item.visualPacing ?? '',
+		item.dominantPalette ? item.dominantPalette.replace(/_/gu, ' ') : '',
 		item.signalSummary ?? '',
 		...item.sourceNames
 	]
@@ -204,6 +219,74 @@ export async function syncContextualCatalog(
 			// SIGNAL enrichment is best-effort
 		}
 	}
+
+	// 3b. Load cumulative Living Enriched Metadata Library
+	const enrichedLibrary = readEnrichedMetadataLibrary(outDir);
+	const applyEnrichedMetadata = (
+		item: ContextualCatalogItem,
+		rawIntel?: Record<string, any> | null
+	) => {
+		const enriched: EnrichedClipMetadata | null = findEnrichedMetadata(enrichedLibrary, {
+			sha256: item.sha256,
+			contentDid: item.contentDid,
+			localCatalogId: item.localCatalogId
+		});
+		const visualAnalysisVersion = Math.max(
+			typeof rawIntel?.visualAnalysisVersion === 'number' ? rawIntel.visualAnalysisVersion : 0,
+			enriched?.visualAnalysisVersion ?? 0
+		);
+		item.visualAnalysisVersion = visualAnalysisVersion;
+		item.visualPacing =
+			(rawIntel?.visualPacing as ContextualCatalogItem['visualPacing']) ??
+			enriched?.visualPacing ??
+			null;
+		item.visualTone =
+			(rawIntel?.visualTone as ContextualCatalogItem['visualTone']) ??
+			enriched?.visualTone ??
+			null;
+		item.colorSaturation =
+			(rawIntel?.colorSaturation as ContextualCatalogItem['colorSaturation']) ??
+			enriched?.colorSaturation ??
+			null;
+		item.dominantPalette =
+			(rawIntel?.dominantPalette as ContextualCatalogItem['dominantPalette']) ??
+			enriched?.dominantPalette ??
+			null;
+		item.cutsPerMinute =
+			typeof rawIntel?.cutsPerMinute === 'number'
+				? rawIntel.cutsPerMinute
+				: (enriched?.cutsPerMinute ?? null);
+		item.averageLuminance =
+			typeof rawIntel?.averageLuminance === 'number'
+				? rawIntel.averageLuminance
+				: (enriched?.averageLuminance ?? null);
+		item.averageSaturation =
+			typeof rawIntel?.averageSaturation === 'number'
+				? rawIntel.averageSaturation
+				: (enriched?.averageSaturation ?? null);
+		item.speechVsMusicHint =
+			(rawIntel?.speechVsMusicHint as ContextualCatalogItem['speechVsMusicHint']) ??
+			enriched?.speechVsMusicHint ??
+			null;
+		if (enriched) {
+			if (enriched.formatHint && item.format === 'music_video') {
+				item.format = enriched.formatHint;
+			}
+			item.editorialTags = [...enriched.editorialTags];
+			item.cinematicNotes = [...enriched.cinematicNotes];
+			item.suitability = [...enriched.suitability];
+			item.enrichmentCount = enriched.enrichmentCount;
+			item.themes = [...new Set([...item.themes, ...enriched.themes])].sort();
+			item.moods = [...new Set([...item.moods, ...enriched.moods])].sort();
+			item.seasons = [...new Set([...item.seasons, ...enriched.seasons])].sort();
+		} else {
+			item.editorialTags = [];
+			item.cinematicNotes = [];
+			item.suitability = [];
+			item.enrichmentCount = 0;
+		}
+		item.searchText = buildSearchText(item);
+	};
 
 	// 4. Fetch ALL live remote sources (all enabled Showrunners + ocmeco.org)
 	const sourcesSummary: ContextualCatalogSourceSummary[] = [
@@ -439,7 +522,7 @@ export async function syncContextualCatalog(
 			signalSummary: sig?.summary ?? null,
 			searchText: ''
 		};
-		unifiedItem.searchText = buildSearchText(unifiedItem);
+		applyEnrichedMetadata(unifiedItem, raw);
 		registerItem(unifiedItem);
 	}
 
@@ -531,7 +614,7 @@ export async function syncContextualCatalog(
 			signalSummary: sig?.summary ?? null,
 			searchText: ''
 		};
-		item.searchText = buildSearchText(item);
+		applyEnrichedMetadata(item, null);
 		registerItem(item);
 	}
 
@@ -691,7 +774,7 @@ export async function syncContextualCatalog(
 			signalSummary: sig?.summary ?? null,
 			searchText: ''
 		};
-		item.searchText = buildSearchText(item);
+		applyEnrichedMetadata(item, null);
 		registerItem(item);
 	}
 
@@ -720,6 +803,8 @@ export async function syncContextualCatalog(
 			remoteDownloadable: items.filter((i) => i.availability === 'remote_downloadable').length,
 			remoteGrantRequired: items.filter((i) => i.availability === 'remote_grant_required').length,
 			withIntelligence: items.filter((i) => i.energy !== null || i.bpm !== null).length,
+			withVisualAnalysis: items.filter((i) => (i.visualAnalysisVersion ?? 0) >= 2).length,
+			enrichedLibraryCount: enrichedLibrary.totalEntries,
 			withPlayHistory: items.filter((i) => i.airingCount > 0 || i.playlistAppearances > 0).length,
 			neverAired: items.filter((i) => i.neverAired).length,
 			narrativeOrFilm: items.filter(
