@@ -7,10 +7,10 @@
 	import { resolve } from '$app/paths';
 	import {
 		type ShowrunnerContentItem,
-		type ShowrunnerTeamMember,
 		computeCompilationSplitSheet,
 		SplitSheetIdentityError
 	} from '$lib/showrunner/contracts';
+	import { formatBytes } from '$lib/utils/format';
 	import type {
 		DownloadQueueSummary,
 		ShowrunnerDownloadJob
@@ -20,24 +20,19 @@
 	import type { SourceFetchSummary } from '$lib/server/multi-source-catalog';
 	import type { DesktopShowrunnerConnection } from './auth/DesktopShowrunnerConnectModal.svelte';
 	import ShowrunnerToast from './showrunner-workspace/showrunner-toast.svelte';
-	import ShowrunnerStationHeader from './showrunner-workspace/showrunner-station-header.svelte';
 	import ShowrunnerKpiStrip from './showrunner-workspace/showrunner-kpi-strip.svelte';
-	import ShowrunnerTabs from './showrunner-workspace/showrunner-tabs.svelte';
 	import ShowrunnerSubmissionsPanel from './showrunner-workspace/showrunner-submissions-panel.svelte';
 	import ShowrunnerBrandedLibrary from './showrunner-workspace/showrunner-branded-library.svelte';
 	import ShowrunnerDownloadsPanel from './showrunner-workspace/showrunner-downloads-panel.svelte';
 	import ShowrunnerIngestPanel from './showrunner-workspace/showrunner-ingest-panel.svelte';
-	import ShowrunnerTeamPanel from './showrunner-workspace/showrunner-team-panel.svelte';
 	import ShowrunnerSplitsheetsPanel from './showrunner-workspace/showrunner-splitsheets-panel.svelte';
 	import ShowrunnerPreviewModal from './showrunner-workspace/showrunner-preview-modal.svelte';
-	import ShowrunnerSplitsModal from './showrunner-workspace/showrunner-splits-modal.svelte';
 
 	const SHOWRUNNER_TABS = [
 		'submissions',
 		'branded',
 		'downloads',
 		'ingest',
-		'team',
 		'splitsheets'
 	] as const;
 	type ShowrunnerTab = (typeof SHOWRUNNER_TABS)[number];
@@ -121,7 +116,6 @@
 	}
 
 	let contentItems = $state<ShowrunnerContentItem[]>([]);
-	let teamMembers = $state<ShowrunnerTeamMember[]>([]);
 	let commandSource = $state<'connecting' | 'live' | 'preview'>('connecting');
 	let commandErrorCode = $state<string | null>(null);
 	let commandErrorMessage = $state<string | null>(null);
@@ -513,7 +507,6 @@
 	// Selected Item for Detail / Preview
 	let selectedContent = $state<ShowrunnerContentItem | null>(null);
 	let showPreviewModal = $state(false);
-	let showSplitsModal = $state(false);
 
 	// Ingest state
 	let ingestTitle = $state('');
@@ -642,12 +635,6 @@
 		void goto(resolve('/?station=branding'));
 	}
 
-	function toggleMemberStatus(memberId: string) {
-		const member = teamMembers.find((m) => m.id === memberId);
-		if (!member) return;
-		member.status = member.status === 'active' ? 'away' : 'active';
-	}
-
 	function inspectContent(item: ShowrunnerContentItem) {
 		selectedContent = item;
 		showPreviewModal = true;
@@ -656,12 +643,6 @@
 	function queueDownloadFromPreview(item: ShowrunnerContentItem) {
 		showPreviewModal = false;
 		void enqueueItems([item]);
-	}
-
-	function copySplitSheet(item: ShowrunnerContentItem) {
-		if (!item.splitSheet) return;
-		navigator.clipboard?.writeText(JSON.stringify(item.splitSheet, null, 2));
-		showToast('Copied split allocations JSON to clipboard.');
 	}
 
 	function analyzeIngestSource() {
@@ -683,12 +664,6 @@
 		} catch {
 			return undefined;
 		}
-	}
-
-	function formatBytes(bytes: number): string {
-		if (bytes < 1024) return `${bytes} B`;
-		if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-		return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 	}
 
 	interface IntakeRefusal {
@@ -828,10 +803,6 @@
 	{#if embedded}<h1 class="sr-only">Showrunner Inbox and Downloads</h1>{/if}
 	<ShowrunnerToast message={toastMessage} />
 
-	{#if !embedded}
-		<ShowrunnerStationHeader />
-	{/if}
-
 	{#if activeTab === 'submissions'}
 		<ShowrunnerKpiStrip
 			contentCount={contentItems.length}
@@ -848,16 +819,6 @@
 			onViewDownloads={() =>
 				onNavigateStation ? onNavigateStation('downloads') : selectTab('downloads')}
 			onOpenBrandReview={openLabelReview}
-		/>
-	{/if}
-
-	{#if !hideTabs}
-		<ShowrunnerTabs
-			{activeTab}
-			onSelect={selectTab}
-			contentCount={contentItems.length}
-			downloadCount={downloadJobs.length}
-			teamCount={teamMembers.length}
 		/>
 	{/if}
 
@@ -1147,10 +1108,6 @@
 			{/if}
 		{/if}
 
-		{#if activeTab === 'team'}
-			<ShowrunnerTeamPanel {teamMembers} onToggleStatus={toggleMemberStatus} />
-		{/if}
-
 		{#if activeTab === 'splitsheets'}
 			<ShowrunnerSplitsheetsPanel {activeCompilationSplit} {curatorReservePercent} {splitMode} />
 		{/if}
@@ -1161,13 +1118,6 @@
 		item={selectedContent}
 		onClose={() => (showPreviewModal = false)}
 		onQueueDownload={queueDownloadFromPreview}
-	/>
-
-	<ShowrunnerSplitsModal
-		open={showSplitsModal}
-		item={selectedContent}
-		onClose={() => (showSplitsModal = false)}
-		onCopy={copySplitSheet}
 	/>
 </div>
 

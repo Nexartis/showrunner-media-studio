@@ -65,7 +65,7 @@ import {
 	isBroadcastTransitionTemplateId,
 	suggestCompilationTransitions,
 	type CueTransitionSpec
-} from '../../dj-mix/transition-templates.ts';
+} from '../../show-compiler/transition-templates.ts';
 import {
 	buildBroadcastDiscoveryReport,
 	extractContextualFacets,

@@ -7,7 +7,7 @@ import { planCompilationFit, type CompilationFitSegment } from '../src/lib/dj-mi
 import type {
 	BroadcastTransitionTemplateId,
 	CueTransitionSpec
-} from '../src/lib/dj-mix/transition-templates.ts';
+} from '../src/lib/show-compiler/transition-templates.ts';
 
 
 export type ProgrammingLocation = { compId: string; id: string; startFrame: number | null };

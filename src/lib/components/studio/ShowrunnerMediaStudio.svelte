@@ -14,7 +14,6 @@
 		| 'signal'
 		| 'settings'
 		| 'dj-mix'
-		| 'publishing'
 		// Legacy aliases preserved for bookmarks, deep links, and protocol handlers
 		| 'home'
 		| 'command'
@@ -87,7 +86,6 @@
 		'signal',
 		'settings',
 		'dj-mix',
-		'publishing',
 		'home',
 		'command',
 		'compilation',
@@ -138,7 +136,6 @@
 	import FinishingWorkspace from './FinishingWorkspace.svelte';
 	import { createShowFinishingProfile, type FinishingProfile } from '$lib/finishing';
 	import MasterDeliverWorkspace from './MasterDeliverWorkspace.svelte';
-	import PublishingWorkspace from './PublishingWorkspace.svelte';
 	import ShowCompilerWorkspace from './ShowCompilerWorkspace.svelte';
 	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
 	import ReviewQueue from './ReviewQueue.svelte';
@@ -330,7 +327,6 @@
 	let compilationDraftState = $state({ dirty: false, busy: false });
 	let brandingDraftState = $state({ dirty: false, busy: false });
 	let djMixDraftState = $state({ dirty: false, busy: false });
-	let publishingDraftState = $state({ dirty: false, busy: false });
 	let stationNotice = $state('');
 	let admittedUrl = '';
 	let telemetryController: OperatorTelemetryController | null = null;
@@ -745,15 +741,12 @@
 		const leavingCompilation = currentStation === 'compiler' && station !== 'compiler';
 		const leavingBranding = leavingBrandingReview;
 		const leavingDjMix = currentStation === 'dj-mix' && station !== 'dj-mix';
-		const leavingPublishing = currentStation === 'publishing' && station !== 'publishing';
-		if (!leavingCompilation && !leavingBranding && !leavingDjMix && !leavingPublishing) return true;
-		const draftState = leavingPublishing
-			? publishingDraftState
-			: leavingDjMix
-				? djMixDraftState
-				: leavingCompilation
-					? compilationDraftState
-					: brandingDraftState;
+		if (!leavingCompilation && !leavingBranding && !leavingDjMix) return true;
+		const draftState = leavingDjMix
+			? djMixDraftState
+			: leavingCompilation
+				? compilationDraftState
+				: brandingDraftState;
 		if (draftState.busy) {
 			stationNotice = 'Wait for the current operation to finish before changing stations.';
 			return false;
@@ -776,7 +769,6 @@
 		if (leavingCompilation) compilationDraftState = { dirty: false, busy: false };
 		if (leavingBranding) brandingDraftState = { dirty: false, busy: false };
 		if (leavingDjMix) djMixDraftState = { dirty: false, busy: false };
-		if (leavingPublishing) publishingDraftState = { dirty: false, busy: false };
 		stationNotice = '';
 		return true;
 	}
@@ -1325,8 +1317,6 @@
 				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
 				embedded={true}
 			/>
-		{:else if currentStation === 'publishing'}
-			<PublishingWorkspace onDraftStateChange={(state) => (publishingDraftState = state)} />
 		{:else if currentStation === 'settings'}
 			<ShowrunnerSettings
 				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}

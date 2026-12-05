@@ -4,6 +4,7 @@
 		DownloadQueueSummary,
 		ShowrunnerDownloadJob
 	} from '$lib/server/showrunner-downloads';
+	import { formatBytes } from '$lib/utils/format';
 
 	interface Props {
 		jobs: ShowrunnerDownloadJob[];
@@ -40,16 +41,6 @@
 		onOpenFolder,
 		onOpenBrandReview
 	}: Props = $props();
-
-	function formatBytes(bytes: number | null | undefined): string {
-		if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) {
-			return '—';
-		}
-		if (bytes < 1024) return `${bytes} B`;
-		if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-		if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-		return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-	}
 
 	function formatSpeed(bytesPerSec: number): string {
 		if (!bytesPerSec || bytesPerSec <= 0) return '—';

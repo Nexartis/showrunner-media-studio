@@ -24,7 +24,7 @@ import type {
 	EndingCadence,
 	EnergyBand,
 	OpeningCadence
-} from '../../dj-mix/transition-templates';
+} from '../../show-compiler/transition-templates';
 import { extractContextualFacets } from '../showrunner-broadcast-history';
 
 export const CONTEXTUAL_INTELLIGENCE_SCHEMA = 'aimvs-media-intelligence/v1' as const;

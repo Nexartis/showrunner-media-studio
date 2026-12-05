@@ -18,7 +18,7 @@ import {
 	type BroadcastTransitionTemplateId,
 	type CueTransitionSpec,
 	type ResolvedBoundaryTransition
-} from './transition-templates.ts';
+} from '../show-compiler/transition-templates.ts';
 
 export const COMPILATION_FIT_SCHEMA = 'aimvs-compilation-fit/v3' as const;
 

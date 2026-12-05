@@ -39,7 +39,7 @@
 		type PreviewVisualLayer,
 		type DjMixMediaAsset
 	} from './dj-mix-editor';
-	import PreviewMonitor from './PreviewMonitor.svelte';
+	import PreviewMonitor from '$lib/components/shared/PreviewMonitor.svelte';
 	import TrackVisualRecipePanel from './TrackVisualRecipePanel.svelte';
 	import DjMixStoryPanel from './DjMixStoryPanel.svelte';
 	import DjMixProductionPanel from './DjMixProductionPanel.svelte';

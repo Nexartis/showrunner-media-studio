@@ -211,8 +211,6 @@ describe('design-token scan scope and pins', () => {
 		for (const file of [
 			'src/lib/components/ui/Badge.svelte',
 			'src/lib/components/ui/Button.svelte',
-			'src/lib/components/ui/Card.svelte',
-			'src/lib/components/ui/PageHeader.svelte',
 			'src/lib/components/ui/StudioIcon.svelte',
 			'src/routes/+layout.svelte',
 			'src/routes/+page.svelte'

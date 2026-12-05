@@ -50,7 +50,7 @@
 	import {
 		BROADCAST_TRANSITION_TEMPLATES,
 		getTransitionTemplate
-	} from '$lib/dj-mix/transition-templates';
+	} from '$lib/show-compiler/transition-templates';
 
 	type SubView = 'order' | 'nle' | 'bumper';
 	type LibrarySource =

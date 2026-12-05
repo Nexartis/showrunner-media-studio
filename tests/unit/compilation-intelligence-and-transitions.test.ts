@@ -7,7 +7,7 @@ import {
 	BROADCAST_TRANSITION_TEMPLATES,
 	resolveBoundaryTransition,
 	suggestCompilationTransitions
-} from '../../src/lib/dj-mix/transition-templates';
+} from '../../src/lib/show-compiler/transition-templates';
 import {
 	buildBroadcastDiscoveryReport,
 	extractContextualFacets,

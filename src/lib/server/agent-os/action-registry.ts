@@ -56,7 +56,7 @@ import { getOrCreateShowCompilerEngine } from '../show-compiler/engine';
 import {
 	BROADCAST_TRANSITION_TEMPLATE_IDS,
 	getTransitionTemplate
-} from '../../dj-mix/transition-templates';
+} from '../../show-compiler/transition-templates';
 import { getAgentOsHub, type AgentOsSessionHub } from './session-hub';
 import type { AuthorityTier, OaeiReceiptEnvelope } from './types';
 

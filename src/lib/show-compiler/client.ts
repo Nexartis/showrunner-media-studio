@@ -8,7 +8,7 @@ import type {
 	EnergyBand,
 	OpeningCadence,
 	TransitionSuggestion
-} from '../dj-mix/transition-templates';
+} from './transition-templates';
 
 export type {
 	BroadcastTransitionTemplate,
