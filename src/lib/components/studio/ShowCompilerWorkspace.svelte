@@ -4,6 +4,7 @@
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { StationSubnav } from '$lib/components/shared';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
+	import { formatBytes } from '$lib/utils/format';
 	import AgentStudioCoPilot from './AgentStudioCoPilot.svelte';
 	import CompilationWorkspace from './CompilationWorkspace.svelte';
 	import StudioWorkspace from './StudioWorkspace.svelte';
@@ -197,7 +198,7 @@
 
 	let autosaveTimer: ReturnType<typeof setTimeout> | null = null;
 	let searchTimer: ReturnType<typeof setTimeout> | null = null;
-	let saveInFlight = false;
+	let saveInFlightPromise: Promise<boolean> | null = null;
 	const pollTimers = new SvelteMap<string, ReturnType<typeof setInterval>>();
 
 	const reviewOnly = $derived(Boolean(planStatus?.reviewOnly));
@@ -1036,7 +1037,8 @@
 			revision = stateRes.data.revision;
 			const hydratedComps = stateRes.data.comps.map((c) => hydrateCompilationRecord(c));
 			comps = hydratedComps;
-			savedComps = new Map(hydratedComps.map((c) => [c.id, cloneComp(c)]));
+			// Preserve raw server records as `before` snapshots so legacy clipIds-only comps never false-conflict
+			savedComps = new Map(stateRes.data.comps.map((c) => [c.id, cloneComp(c)]));
 			catalogItems = catRes.data.items ?? [];
 			if (corrRes.ok) corrections = corrRes.data;
 			if (planRes.ok) planStatus = planRes.data;
@@ -1058,23 +1060,46 @@
 		if (!drafts.length) return;
 		const nextDirty = new SvelteSet(dirtyIds);
 		comps = comps.map((comp) => {
-			const match = drafts.find((d) => d.after.id === comp.id);
-			if (!match) return comp;
+			const match = drafts.find((d) => d?.after?.id === comp.id);
+			if (!match?.after) return comp;
 			nextDirty.add(comp.id);
 			return hydrateCompilationRecord(match.after);
 		});
 		dirtyIds = nextDirty;
 	}
 
+	function startBroadcastPoll(compId: string) {
+		const pollKey = `pub:${compId}`;
+		if (pollTimers.has(pollKey)) clearInterval(pollTimers.get(pollKey)!);
+		const timer = setInterval(async () => {
+			// Passive poll lets the 30s server HLS watcher handle remote transcode & auto-attach without racing
+			const pollRes = await showCompilerApi.fetchBroadcastStatus({ compId, poll: false });
+			if (pollRes.ok && pollRes.data.records?.[compId]) {
+				const rec = pollRes.data.records[compId];
+				broadcastRecords = { ...broadcastRecords, [compId]: rec };
+				if (
+					rec.phase === 'published_to_broadcaster' ||
+					rec.phase === 'ready_for_broadcast' ||
+					rec.phase === 'failed'
+				) {
+					clearInterval(timer);
+					pollTimers.delete(pollKey);
+					setStatus(rec.message, rec.phase === 'failed' ? 'error' : 'ok');
+				}
+			}
+		}, 4000);
+		pollTimers.set(pollKey, timer);
+	}
+
 	function attachRunningRenderWatchers() {
 		for (const summary of planStatus?.comps ?? []) {
 			if (summary.renderJob?.status === 'running' && summary.renderJob.log) {
-				watchRenderJob(summary.renderJob.log);
+				watchRenderJob(summary.renderJob.log, [summary.compId]);
 			}
 		}
 	}
 
-	function watchRenderJob(log: string) {
+	function watchRenderJob(log: string, compIds: string[] = [], autoPublish = false) {
 		if (pollTimers.has(log)) return;
 		const timer = setInterval(async () => {
 			const res = await showCompilerApi.fetchRenderJob(log);
@@ -1087,7 +1112,16 @@
 					await openQueueModal();
 				}
 				if (res.data?.status === 'complete') {
-					setStatus('Render job complete.', 'ok');
+					setStatus(
+						autoPublish
+							? 'Render complete — autonomous broadcast publish started.'
+							: 'Render job complete.',
+						'ok'
+					);
+					if (autoPublish) {
+						void loadBroadcastState(false);
+						for (const id of compIds) startBroadcastPoll(id);
+					}
 				} else {
 					setStatus(`Render job finished (${res.data?.status ?? 'done'}).`, 'warn');
 				}
@@ -1204,13 +1238,12 @@
 
 	async function flushSave(): Promise<boolean> {
 		if (dirtyIds.size === 0 || reviewOnly) return true;
-		if (saveInFlight) return true;
+		if (saveInFlightPromise) return saveInFlightPromise;
 		if (autosaveTimer) {
 			clearTimeout(autosaveTimer);
 			autosaveTimer = null;
 		}
-		saveInFlight = true;
-		try {
+		const run = (async (): Promise<boolean> => {
 			while (dirtyIds.size > 0) {
 				const updates = [...dirtyIds]
 					.map((id) => {
@@ -1226,9 +1259,10 @@
 				const res = await showCompilerApi.saveStateUpdates(revision, updates);
 				if (res.ok && res.data.revision !== undefined) {
 					revision = res.data.revision;
+					externalRevisionNotice = null;
 					const nextSaved = new SvelteMap(savedComps);
 					for (const savedComp of res.data.saved ?? updates.map((u) => u.after)) {
-						nextSaved.set(savedComp.id, cloneComp(hydrateCompilationRecord(savedComp)));
+						nextSaved.set(savedComp.id, cloneComp(savedComp));
 					}
 					savedComps = nextSaved;
 
@@ -1265,7 +1299,7 @@
 					pendingConflicts = res.data.conflicts.map((conflict) => ({
 						id: conflict.id,
 						local: comps.find((c) => c.id === conflict.id) ?? conflict.latest,
-						latest: hydrateCompilationRecord(conflict.latest)
+						latest: cloneComp(conflict.latest)
 					}));
 					setStatus('Save conflict detected — review changes.', 'warn');
 					return false;
@@ -1274,9 +1308,11 @@
 				return false;
 			}
 			return true;
-		} finally {
-			saveInFlight = false;
-		}
+		})().finally(() => {
+			saveInFlightPromise = null;
+		});
+		saveInFlightPromise = run;
+		return run;
 	}
 
 	async function resolveConflicts(keepLocal: boolean) {
@@ -1470,12 +1506,6 @@
 		} finally {
 			driveLoading = false;
 		}
-	}
-
-	function formatBytesShort(bytes: number): string {
-		if (!bytes || bytes <= 0) return '';
-		if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
-		return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
 	}
 
 	async function admitAndUseDriveEntry(
@@ -1777,26 +1807,7 @@
 			}
 			broadcastRecords = { ...broadcastRecords, [opts.compId]: res.data.record };
 			setStatus(`Broadcast upload & registration started for ${opts.compId}.`, 'ok');
-			// Poll progress until settled or encoding_hls
-			const pollKey = `pub:${opts.compId}`;
-			if (pollTimers.has(pollKey)) clearInterval(pollTimers.get(pollKey)!);
-			const timer = setInterval(async () => {
-				const pollRes = await showCompilerApi.fetchBroadcastStatus({ compId: opts.compId, poll: true });
-				if (pollRes.ok && pollRes.data.records?.[opts.compId]) {
-					const rec = pollRes.data.records[opts.compId];
-					broadcastRecords = { ...broadcastRecords, [opts.compId]: rec };
-					if (
-						rec.phase === 'published_to_broadcaster' ||
-						rec.phase === 'ready_for_broadcast' ||
-						rec.phase === 'failed'
-					) {
-						clearInterval(timer);
-						pollTimers.delete(pollKey);
-						setStatus(rec.message, rec.phase === 'failed' ? 'error' : 'ok');
-					}
-				}
-			}, 4000);
-			pollTimers.set(pollKey, timer);
+			startBroadcastPoll(opts.compId);
 		} finally {
 			busy = false;
 		}
@@ -1934,7 +1945,12 @@
 				modal = null;
 				return;
 			}
-			if (res.data.log) watchRenderJob(res.data.log);
+			if (res.data.log) {
+				watchRenderJob(res.data.log, opts.comps, Boolean(opts.autoPublish));
+			} else if (res.data.autoPublish) {
+				void loadBroadcastState(false);
+				for (const compId of opts.comps) startBroadcastPoll(compId);
+			}
 			setStatus(
 				opts.autoPublish
 					? `Approved & started autonomous render → master → HLS → channel publish (${opts.comps.join(', ')}).`
@@ -2787,7 +2803,7 @@
 											playerSource === 'rendered' &&
 											activeComp &&
 											broadcastRecords[activeComp.id]?.phase === 'published_to_broadcaster'
-												? 'Published broadcast wheel was pruned locally after publishing to the channel. Switch to Playlist view to preview tracks via Showrunner cloud.'
+												? 'Published broadcast wheel was pruned locally after publishing to the channel. Switch to Current order to preview tracks via Showrunner cloud.'
 												: 'Source media file is offline on disk. Connect the source archive drive or download from Showrunner.')}
 								></video>
 								{#if videoError}
@@ -3555,6 +3571,7 @@
 							<input
 								class="search-flex"
 								type="search"
+								aria-label="Search library catalog"
 								bind:value={searchQuery}
 								oninput={scheduleCloudSearch}
 								placeholder={librarySource === 'external_drive'
@@ -3981,7 +3998,9 @@
 						{#if driveLoading && driveItems.length === 0}
 							<p class="hint">Scanning {driveVolume?.name ?? 'external drive'}…</p>
 						{:else if !driveConnected}
-							<p class="hint">Connect the Luna Vega external drive and click Rescan.</p>
+							<p class="hint">
+								Connect an external drive or NAS volume in Settings → Storage Locations and click Rescan.
+							</p>
 						{:else}
 							<div class="list-meta">
 								Showing {driveItems.length} of {driveTotal.toLocaleString()} on {driveVolume?.name ?? 'drive'}
@@ -3993,7 +4012,7 @@
 										<div class="cat-info">
 											<div class="cat-title-line">
 												<strong title={entry.relPath}>{entry.title}</strong>
-												<span class="mono-dur">{formatBytesShort(entry.bytes)}</span>
+												<span class="mono-dur">{formatBytes(entry.bytes, '')}</span>
 											</div>
 											<div class="cat-sub-line">
 												<span>
@@ -5046,9 +5065,9 @@
 	.boundary-select {
 		max-width: 15.5rem;
 		padding: 0.12rem 0.35rem;
-		border-radius: var(--radius-xs);
+		border-radius: var(--radius-sm);
 		border: 1px solid var(--color-border-subtle);
-		background: var(--color-surface-base);
+		background: var(--color-surface-bg);
 		color: var(--color-text-secondary);
 		font-size: var(--text-2xs);
 	}
@@ -5117,6 +5136,10 @@
 		flex-direction: column;
 		gap: 0.22rem;
 	}
+	.night-card-select:focus-visible {
+		outline: 2px solid var(--color-accent-interactive);
+		outline-offset: -2px;
+	}
 	.night-card-top {
 		display: flex;
 		align-items: baseline;
@@ -5164,7 +5187,7 @@
 	.move-comp-select {
 		background: var(--color-surface-inset);
 		border: 1px solid var(--color-border-subtle);
-		border-radius: var(--radius-xs);
+		border-radius: var(--radius-sm);
 		color: var(--color-text-secondary);
 		font-size: var(--text-2xs);
 		padding: 0.1rem 0.28rem;

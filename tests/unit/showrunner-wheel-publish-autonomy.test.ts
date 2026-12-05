@@ -177,4 +177,112 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 		expect(status['comp-99']?.channelAttachStatus).toBe('published');
 		expect(status['comp-99']?.message).toContain('did:webvh:prod.ocmeregistry.com:broadcast:auto-live-1');
 	});
+
+	it('treats 409 CHANNEL_ATTACHED as published_to_broadcaster when /airings confirms already published, and reconciles interrupted jobs', async () => {
+		const outDir = join(workDir, 'out-reconcile');
+		const { mkdirSync } = await import('node:fs');
+		mkdirSync(outDir, { recursive: true });
+		const playlistId = 'did:webvh:test:playlist:already-live';
+		writeFileSync(
+			join(outDir, 'broadcast-publish-state.json'),
+			JSON.stringify({
+				schema: 'aimvs-broadcast-publish-state/v1',
+				updatedAt: new Date().toISOString(),
+				records: {
+					'comp-10': {
+						compId: 'comp-10',
+						title: 'Friday Features | Already Live',
+						planDigest: 'c'.repeat(64),
+						masterSha256: 'd'.repeat(64),
+						masterPath: join(workDir, 'master10.mp4'),
+						phase: 'encoding_hls',
+						percent: 92,
+						message: 'Encoding',
+						error: null,
+						playlistId,
+						playlistDid: playlistId,
+						wheelContentDid: 'did:webvh:prod.ocmeregistry.com:content:upload-10',
+						wheelMediaDid: null,
+						wheelStorageKey: 'creators/test/master10.mp4',
+						hlsStatus: 'ready',
+						hlsPercent: 100,
+						hlsStageLabel: 'Complete',
+						hlsEtaLabel: null,
+						channelId: 'channel-prod-default',
+						channelName: 'The AI Music and Video Channel',
+						channelAttachStatus: 'deferred_pending_hls',
+						showrunnerBaseUrl: 'https://musicvideoshow.ai',
+						startedAt: new Date().toISOString(),
+						updatedAt: new Date().toISOString(),
+						completedAt: null
+					},
+					'comp-11': {
+						compId: 'comp-11',
+						title: 'Interrupted Upload',
+						planDigest: 'e'.repeat(64),
+						masterSha256: 'f'.repeat(64),
+						masterPath: join(workDir, 'master11.mp4'),
+						phase: 'uploading_wheel',
+						percent: 45,
+						message: 'Uploading…',
+						error: null,
+						playlistId: null,
+						playlistDid: null,
+						wheelContentDid: null,
+						wheelMediaDid: null,
+						wheelStorageKey: null,
+						hlsStatus: null,
+						hlsPercent: null,
+						hlsStageLabel: null,
+						hlsEtaLabel: null,
+						channelId: null,
+						channelName: null,
+						channelAttachStatus: 'none',
+						showrunnerBaseUrl: 'https://musicvideoshow.ai',
+						startedAt: new Date().toISOString(),
+						updatedAt: new Date().toISOString(),
+						completedAt: null
+					}
+				}
+			})
+		);
+
+		const mockFetch: typeof fetch = async (resource) => {
+			const url = typeof resource === 'string' ? resource : resource instanceof URL ? resource.href : resource.url;
+			if (url.endsWith('/api/showrunner/playlists/add-to-channel')) {
+				return new Response(
+					JSON.stringify({ success: false, code: 'CHANNEL_ATTACHED', error: 'Already attached' }),
+					{ status: 409, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.includes('/airings')) {
+				return new Response(
+					JSON.stringify({
+						success: true,
+						data: { summary: { publicationState: 'published-never-aired' } }
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			return new Response(JSON.stringify({ ok: true }), { status: 200 });
+		};
+
+		const mgr = getShowrunnerWheelPublishManager();
+		const reconciled = await mgr.reconcileInterruptedJobs(outDir);
+		expect(reconciled).toBe(1);
+		const afterReconcile = await mgr.getStatus(outDir, 'comp-11', { pollRemoteHls: false });
+		expect(afterReconcile['comp-11']?.phase).toBe('failed');
+		expect(afterReconcile['comp-11']?.error).toContain('Interrupted by app restart');
+
+		const attached = await mgr.attachChannel({
+			outDir,
+			compId: 'comp-10',
+			channelId: 'channel-prod-default',
+			channelName: 'The AI Music and Video Channel',
+			fetchFn: mockFetch
+		});
+		expect(attached.phase).toBe('published_to_broadcaster');
+		expect(attached.channelAttachStatus).toBe('published');
+		expect(attached.error).toBeNull();
+	});
 });

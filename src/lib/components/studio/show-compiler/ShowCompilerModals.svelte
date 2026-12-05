@@ -240,7 +240,9 @@
 								: 'Save conflict'}
 			tabindex="-1"
 			onclick={(e) => e.stopPropagation()}
-			onkeydown={(e) => e.stopPropagation()}
+			onkeydown={(e) => {
+				if (e.key !== 'Escape') e.stopPropagation();
+			}}
 		>
 			{#if modal.kind === 'create'}
 				<header class="dialog-header">
@@ -411,11 +413,29 @@
 						</label>
 						{#if masterTarget === 'broadcast'}
 							<label class="check-row">
-								<input type="checkbox" bind:checked={autoPublishToChannel} />
+								<input
+									type="checkbox"
+									bind:checked={autoPublishToChannel}
+									onchange={() => {
+										if (autoPublishToChannel) audioMaster = true;
+									}}
+								/>
 								<span>
-									Auto-publish to {broadcastChannels.find((c) => c.id === (selectedChannelId || defaultChannelId))?.name || 'Broadcaster Channel'} (register → upload → HLS → attach channel)
+									Auto-publish to {broadcastChannels.find((c) => c.id === (selectedChannelId || defaultChannelId || broadcastChannels[0]?.id))?.name || 'Broadcaster Channel'} (register → upload → HLS → attach channel)
 								</span>
 							</label>
+							{#if autoPublishToChannel && broadcastChannels.length > 0}
+								<label class="target-select">
+									<span>Target broadcaster channel</span>
+									<select bind:value={selectedChannelId}>
+										{#each broadcastChannels as ch (ch.id)}
+											<option value={ch.id}>
+												{ch.name}{ch.id === defaultChannelId ? ' (Default)' : ''}
+											</option>
+										{/each}
+									</select>
+								</label>
+							{/if}
 						{/if}
 					{/if}
 					{#if statusMessage}<p class="status-note" role="status">{statusMessage}</p>{/if}
@@ -444,7 +464,7 @@
 								void onStartRender({
 									comps: selectedRenderComps,
 									purpose: modal.purpose,
-									audio: modal.purpose === 'broadcast' ? audioMaster : true,
+									audio: modal.purpose === 'broadcast' ? (audioMaster || shouldAutoPublish) : true,
 									video: modal.purpose === 'broadcast' && videoReencode,
 									target: modal.purpose === 'broadcast' ? masterTarget : 'broadcast',
 									autoPublish: shouldAutoPublish,
@@ -671,9 +691,10 @@
 							Download full rundown JSON
 						</button>
 						{#if modal.data.wheel}
+							{@const showrunnerOrigin = (broadcastRecords[modal.data.compId]?.showrunnerBaseUrl || 'https://musicvideoshow.ai').replace(/\/+$/u, '')}
 							<a
 								class="btn-link"
-								href="https://musicvideoshow.ai/showrunner/playlists/builder"
+								href={`${showrunnerOrigin}/showrunner/playlists/builder`}
 								target="_blank"
 								rel="noreferrer"
 							>
@@ -758,11 +779,11 @@
 	.backdrop {
 		position: fixed;
 		inset: 0;
-		background: color-mix(in srgb, var(--color-surface-bg) 75%, transparent);
+		background: var(--color-surface-scrim);
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		z-index: 70;
+		z-index: var(--z-overlay);
 		padding: 1rem;
 	}
 	.dialog {

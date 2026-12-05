@@ -3,37 +3,23 @@
 //
 // User-Configurable Storage Locations & Roles Registry.
 // Lets operators attach local folders, external USB drives, and network NAS shares
-// (e.g. Synology SMB mounts under /Volumes) and assign explicit roles:
+// (e.g. SMB/NFS mounts under /Volumes) and assign explicit roles:
 //   - media_library:     Browsable & admissible in Show Compiler + readable by Media Boundary
 //   - published_archive: Long-term archive destination for published broadcast masters before local SSD prune
-//   - intake_downloads:  Storage target for Showrunner intake / Brand & Label review downloads
-//   - render_scratch:    Scratch / working space for heavy render caches
 
 import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import {
-	existsSync,
-	lstatSync,
-	mkdirSync,
-	readdirSync,
-	readFileSync,
-	renameSync,
-	statfsSync,
-	writeFileSync
-} from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { lstat as lstatAsync, readdir as readdirAsync, statfs as statfsAsync } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { withTimeout, writeJsonAtomicSync } from './atomic-file.ts';
 import { resolveDesktopIntakeRoot } from './local-showrunner-session.ts';
 
 const execFileAsync = promisify(execFile);
 
-export type StorageRole =
-	| 'media_library'
-	| 'published_archive'
-	| 'intake_downloads'
-	| 'render_scratch';
-
+export type StorageRole = 'media_library' | 'published_archive';
 export type StorageKind = 'local' | 'external' | 'nas';
 
 export interface StorageRoleMeta {
@@ -51,17 +37,8 @@ export const STORAGE_ROLE_CATALOG: StorageRoleMeta[] = [
 	{
 		id: 'published_archive',
 		label: 'Published Archive',
-		description: 'Automatically archive published broadcast wheels & manifests before local SSD prune.'
-	},
-	{
-		id: 'intake_downloads',
-		label: 'Intake & Downloads',
-		description: 'Preferred storage location for Showrunner downloads and branded masters.'
-	},
-	{
-		id: 'render_scratch',
-		label: 'Render Scratch',
-		description: 'Workspace for heavy intermediate render segments and temporary audio/video buffers.'
+		description:
+			'Automatically archive verified published broadcast masters & manifests before pruning local SSD copies.'
 	}
 ];
 
@@ -100,6 +77,11 @@ export interface DiscoveredVolume {
 	usedPercent: number | null;
 }
 
+export interface MountEntry {
+	fsType: string;
+	source: string;
+}
+
 interface StorageConfigFile {
 	schema: 'aimvs-storage-locations/v1';
 	updatedAt: string;
@@ -107,36 +89,69 @@ interface StorageConfigFile {
 }
 
 const SKIP_VOLUMES = new Set(['Macintosh HD', 'Preboot', 'Recovery', 'VM', 'Update']);
-const FORBIDDEN_ROOTS = new Set([
-	'/',
+const FORBIDDEN_PREFIX_ROOTS = [
 	'/System',
 	'/Library',
 	'/usr',
 	'/bin',
 	'/sbin',
 	'/etc',
-	'/private',
-	'/var',
+	'/private/etc',
+	'/private/var/db',
+	'/private/var/root',
+	'/private/var/log',
+	'/private/var/run',
+	'/var/db',
+	'/var/root',
+	'/var/log',
+	'/var/run',
 	'/dev',
 	'/Applications'
+];
+const FORBIDDEN_EXACT_ROOTS = new Set(['/', '/Volumes', '/Users', '/private', '/var']);
+const FORBIDDEN_SEGMENTS = new Set([
+	'.git',
+	'.ozzydev',
+	'.serena',
+	'.svelte-kit',
+	'.wrangler',
+	'node_modules',
+	'.npmrc',
+	'.netrc',
+	'.git-credentials',
+	'.aws',
+	'.ssh',
+	'.gnupg',
+	'.docker',
+	'.kube'
 ]);
-const FORBIDDEN_SEGMENTS = new Set(['.ssh', '.aws', '.gnupg', '.kube', '.git']);
 
-export function storageConfigPath(): string {
+function storageConfigPath(): string {
 	const explicit = process.env.MEDIA_STUDIO_STORAGE_CONFIG_PATH?.trim();
 	if (explicit) return resolve(explicit);
 	const intakeRoot = resolveDesktopIntakeRoot();
 	return join(dirname(resolve(intakeRoot)), 'storage-locations.json');
 }
 
-export function validateStoragePath(rawPath: string): { ok: true; path: string } | { ok: false; error: string } {
+export function validateStoragePath(
+	rawPath: string
+): { ok: true; path: string } | { ok: false; error: string } {
 	const trimmed = String(rawPath ?? '').trim();
 	if (!trimmed || !isAbsolute(trimmed)) {
-		return { ok: false, error: 'Storage path must be an absolute filesystem path (e.g. /Volumes/MyNAS).' };
+		return {
+			ok: false,
+			error: 'Storage path must be an absolute filesystem path (e.g. /Volumes/MediaArchive).'
+		};
 	}
 	const resolved = resolve(trimmed);
-	if (FORBIDDEN_ROOTS.has(resolved)) {
-		return { ok: false, error: `Refusing protected system path: ${resolved}` };
+	const home = resolve(homedir());
+	if (FORBIDDEN_EXACT_ROOTS.has(resolved) || resolved === home) {
+		return { ok: false, error: `Refusing overly broad root path: ${resolved}` };
+	}
+	for (const prefix of FORBIDDEN_PREFIX_ROOTS) {
+		if (resolved === prefix || resolved.startsWith(`${prefix}${sep}`)) {
+			return { ok: false, error: `Refusing protected system path: ${resolved}` };
+		}
 	}
 	const segments = resolved.split(/[/\\]+/u).filter(Boolean);
 	for (const seg of segments) {
@@ -147,12 +162,22 @@ export function validateStoragePath(rawPath: string): { ok: true; path: string }
 	return { ok: true, path: resolved };
 }
 
+/**
+ * Validates an SMB URL and strips any embedded plaintext password so secrets
+ * are never persisted to disk or rendered into the UI DOM.
+ */
 export function sanitizeSmbUrl(rawUrl: unknown): string | null {
 	if (typeof rawUrl !== 'string') return null;
 	const trimmed = rawUrl.trim();
 	if (!trimmed) return null;
-	if (!/^smb:\/\/[a-zA-Z0-9._@:%/-]+$/u.test(trimmed)) return null;
-	return trimmed;
+	try {
+		const parsed = new URL(trimmed);
+		if (parsed.protocol !== 'smb:' || !parsed.hostname) return null;
+		parsed.password = '';
+		return parsed.toString();
+	} catch {
+		return null;
+	}
 }
 
 function sanitizeRoles(raw: unknown): StorageRole[] {
@@ -192,7 +217,10 @@ function sanitizeLocation(raw: Partial<StorageLocation>): StorageLocation | null
 		Number.isFinite(rawDepth) && rawDepth >= 1 ? Math.min(12, Math.round(rawDepth)) : defaultDepth;
 	const now = new Date().toISOString();
 	return {
-		id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `storage-${randomUUID().slice(0, 8)}`,
+		id:
+			typeof raw.id === 'string' && raw.id.trim()
+				? raw.id.trim()
+				: `storage-${randomUUID().slice(0, 8)}`,
 		label:
 			typeof raw.label === 'string' && raw.label.trim()
 				? raw.label.trim().slice(0, 120)
@@ -222,9 +250,8 @@ export function readStorageLocations(): StorageLocation[] {
 	}
 }
 
-export function writeStorageLocations(locations: StorageLocation[]): StorageLocation[] {
+function writeStorageLocations(locations: StorageLocation[]): StorageLocation[] {
 	const cfgPath = storageConfigPath();
-	mkdirSync(dirname(cfgPath), { recursive: true });
 	const sanitized = locations
 		.map((loc) => sanitizeLocation(loc))
 		.filter((loc): loc is StorageLocation => Boolean(loc));
@@ -233,83 +260,120 @@ export function writeStorageLocations(locations: StorageLocation[]): StorageLoca
 		updatedAt: new Date().toISOString(),
 		locations: sanitized
 	};
-	const tmp = `${cfgPath}.${process.pid}.tmp`;
-	writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
-	renameSync(tmp, cfgPath);
+	writeJsonAtomicSync(cfgPath, payload, 0o600);
 	return sanitized;
 }
 
-function statCapacity(targetPath: string): {
-	online: boolean;
-	totalBytes: number | null;
-	freeBytes: number | null;
-	usedBytes: number | null;
-	usedPercent: number | null;
-} {
-	if (!existsSync(targetPath)) {
-		return { online: false, totalBytes: null, freeBytes: null, usedBytes: null, usedPercent: null };
+function parseMountOutput(stdout: string): Map<string, MountEntry> {
+	const table = new Map<string, MountEntry>();
+	for (const line of stdout.split('\n')) {
+		const match = line.match(/^(.+?)\s+on\s+(.+?)\s+\(([^,)]+)/u);
+		if (!match) continue;
+		const [, source, mountPoint, fsType] = match;
+		table.set(resolve(mountPoint.trim()), {
+			source: source.trim(),
+			fsType: fsType.trim().toLowerCase()
+		});
 	}
+	return table;
+}
+
+function readMountTableSync(): Map<string, MountEntry> {
 	try {
-		const st = lstatSync(targetPath);
-		if (!st.isDirectory()) {
-			return { online: false, totalBytes: null, freeBytes: null, usedBytes: null, usedPercent: null };
-		}
-		const fsStat = statfsSync(targetPath);
-		const totalBytes = fsStat.blocks * fsStat.bsize;
-		const freeBytes = fsStat.bavail * fsStat.bsize;
-		const usedBytes = Math.max(0, totalBytes - freeBytes);
-		const usedPercent = totalBytes > 0 ? Math.round((usedBytes / totalBytes) * 100) : null;
-		return { online: true, totalBytes, freeBytes, usedBytes, usedPercent };
+		const out = execFileSync('mount', [], { encoding: 'utf8', timeout: 3000 });
+		return parseMountOutput(out);
 	} catch {
-		return { online: true, totalBytes: null, freeBytes: null, usedBytes: null, usedPercent: null };
+		return new Map();
 	}
 }
 
-export function inspectStorageLocation(loc: StorageLocation): StorageLocationStatus {
-	return {
-		...loc,
-		...statCapacity(loc.path)
-	};
-}
-
-async function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
+export async function readMountTableAsync(): Promise<Map<string, MountEntry>> {
 	try {
-		return await Promise.race([
-			promise,
-			new Promise<T>((res) => {
-				timer = setTimeout(() => res(fallback), ms);
-			})
-		]);
-	} finally {
-		if (timer) clearTimeout(timer);
+		const { stdout } = await execFileAsync('mount', [], {
+			encoding: 'utf8',
+			timeout: 3000,
+			killSignal: 'SIGKILL'
+		});
+		return parseMountOutput(stdout);
+	} catch {
+		return new Map();
 	}
 }
 
-async function statCapacityAsync(targetPath: string): Promise<{
+/**
+ * Matches `/Volumes/Share` AND any subfolder `/Volumes/Share/Archive/Sub` against the
+ * longest mounted volume root in the kernel mount table (zero SMB network I/O).
+ */
+export function findMountForPath(
+	targetPath: string,
+	mounts: Map<string, MountEntry>
+): { mountPoint: string; entry: MountEntry } | null {
+	const resolved = resolve(targetPath);
+	let bestPoint = '';
+	let bestEntry: MountEntry | null = null;
+	for (const [mountPoint, entry] of mounts.entries()) {
+		if (mountPoint === '/') continue;
+		if (resolved === mountPoint || resolved.startsWith(`${mountPoint}${sep}`)) {
+			if (mountPoint.length > bestPoint.length) {
+				bestPoint = mountPoint;
+				bestEntry = entry;
+			}
+		}
+	}
+	return bestEntry ? { mountPoint: bestPoint, entry: bestEntry } : null;
+}
+
+export function isStoragePathMounted(
+	targetPath: string,
+	mounts?: Map<string, MountEntry>
+): boolean {
+	const resolved = resolve(targetPath);
+	if (resolved.startsWith('/Volumes/')) {
+		const table = mounts ?? readMountTableSync();
+		return Boolean(findMountForPath(resolved, table));
+	}
+	return existsSync(resolved);
+}
+
+async function statCapacityAsync(
+	targetPath: string,
+	mounts: Map<string, MountEntry>
+): Promise<{
 	online: boolean;
 	totalBytes: number | null;
 	freeBytes: number | null;
 	usedBytes: number | null;
 	usedPercent: number | null;
 }> {
-	const offline = { online: false, totalBytes: null, freeBytes: null, usedBytes: null, usedPercent: null };
+	const offline = {
+		online: false,
+		totalBytes: null,
+		freeBytes: null,
+		usedBytes: null,
+		usedPercent: null
+	};
+	const resolved = resolve(targetPath);
+
 	// For /Volumes/* mounts (external USB / SMB NAS), probe via short-lived `df -k` child process
 	// so a slow/sleeping SMB share or macOS TCC dialog can NEVER block Node's main thread or libuv pool.
-	if (targetPath.startsWith('/Volumes/')) {
-		const mounts = readMountTable();
-		if (!mounts.has(resolve(targetPath))) return offline;
+	if (resolved.startsWith('/Volumes/')) {
+		const mountMatch = findMountForPath(resolved, mounts);
+		if (!mountMatch) return offline;
 		try {
-			const { stdout } = await execFileAsync('df', ['-k', targetPath], {
+			const { stdout } = await execFileAsync('df', ['-k', mountMatch.mountPoint], {
 				timeout: 2500,
 				killSignal: 'SIGKILL'
 			});
-			const lines = stdout.trim().split('\n');
-			const row = lines.at(-1)?.trim();
+			const row = stdout.trim().split('\n').at(-1)?.trim();
 			if (row) {
 				const parts = row.split(/\s+/u);
-				// On macOS `df -k`: Filesystem 1024-blocks Used Available Capacity ... Mounted on
-				const blocksIdx = parts.findIndex((p, idx) => idx > 0 && /^\d+$/u.test(p) && /^\d+$/u.test(parts[idx + 1] ?? '') && /^\d+$/u.test(parts[idx + 2] ?? ''));
+				const blocksIdx = parts.findIndex(
+					(p, idx) =>
+						idx > 0 &&
+						/^\d+$/u.test(p) &&
+						/^\d+$/u.test(parts[idx + 1] ?? '') &&
+						/^\d+$/u.test(parts[idx + 2] ?? '')
+				);
 				if (blocksIdx >= 1) {
 					const totalBytes = Number(parts[blocksIdx]) * 1024;
 					const usedBytes = Number(parts[blocksIdx + 1]) * 1024;
@@ -325,13 +389,13 @@ async function statCapacityAsync(targetPath: string): Promise<{
 	}
 
 	const st = await withTimeout(
-		lstatAsync(targetPath).catch(() => null),
+		lstatAsync(resolved).catch(() => null),
 		1500,
 		null
 	);
 	if (!st || !st.isDirectory()) return offline;
 	const fsStat = await withTimeout(
-		statfsAsync(targetPath).catch(() => null),
+		statfsAsync(resolved).catch(() => null),
 		1500,
 		null
 	);
@@ -345,21 +409,26 @@ async function statCapacityAsync(targetPath: string): Promise<{
 	return { online: true, totalBytes, freeBytes, usedBytes, usedPercent };
 }
 
-export async function listStorageLocationStatusesAsync(): Promise<StorageLocationStatus[]> {
+export async function listStorageLocationStatusesAsync(
+	mounts?: Map<string, MountEntry>
+): Promise<StorageLocationStatus[]> {
 	const list = readStorageLocations();
+	const table = mounts ?? (await readMountTableAsync());
 	return Promise.all(
 		list.map(async (loc) => ({
 			...loc,
-			...(await statCapacityAsync(loc.path))
+			...(await statCapacityAsync(loc.path, table))
 		}))
 	);
 }
 
-export async function discoverMountedVolumesAsync(): Promise<DiscoveredVolume[]> {
+export async function discoverMountedVolumesAsync(
+	mounts?: Map<string, MountEntry>
+): Promise<DiscoveredVolume[]> {
 	const volumesRoot = '/Volumes';
 	const configured = readStorageLocations();
 	const configuredByPath = new Map(configured.map((loc) => [resolve(loc.path), loc.id]));
-	const mounts = readMountTable();
+	const table = mounts ?? (await readMountTableAsync());
 
 	const dirEntries = await withTimeout(
 		readdirAsync(volumesRoot, { withFileTypes: true }).catch(() => []),
@@ -368,17 +437,13 @@ export async function discoverMountedVolumesAsync(): Promise<DiscoveredVolume[]>
 	);
 	const candidates = dirEntries
 		.filter((ent) => !ent.name.startsWith('.') && !SKIP_VOLUMES.has(ent.name))
-		.map((ent) => ({ name: ent.name, path: resolve(join(volumesRoot, ent.name)) }));
+		.map((ent) => ({ name: ent.name, path: resolve(join(volumesRoot, ent.name)) }))
+		// Only inspect genuine mounted volumes in kernel mount table (never lstatAsync SMB mounts on libuv)
+		.filter(({ path }) => table.has(path));
 
 	const resolved = await Promise.all(
 		candidates.map(async ({ name, path }) => {
-			const st = await withTimeout(
-				lstatAsync(path).catch(() => null),
-				1500,
-				null
-			);
-			if (!st || st.isSymbolicLink() || !st.isDirectory()) return null;
-			const mountInfo = mounts.get(path);
+			const mountInfo = table.get(path);
 			const isNas = Boolean(
 				mountInfo && ['smbfs', 'afpfs', 'nfs', 'webdav'].includes(mountInfo.fsType)
 			);
@@ -386,7 +451,7 @@ export async function discoverMountedVolumesAsync(): Promise<DiscoveredVolume[]>
 			if (isNas && mountInfo?.fsType === 'smbfs' && mountInfo.source.startsWith('//')) {
 				smbUrl = sanitizeSmbUrl(`smb:${mountInfo.source}`);
 			}
-			const cap = await statCapacityAsync(path);
+			const cap = await statCapacityAsync(path, table);
 			return {
 				name,
 				path,
@@ -399,76 +464,7 @@ export async function discoverMountedVolumesAsync(): Promise<DiscoveredVolume[]>
 			};
 		})
 	);
-	return resolved.filter((item): item is DiscoveredVolume => Boolean(item));
-}
-
-export function listStorageLocationStatuses(): StorageLocationStatus[] {
-	return readStorageLocations().map(inspectStorageLocation);
-}
-
-function readMountTable(): Map<string, { fsType: string; source: string }> {
-	const table = new Map<string, { fsType: string; source: string }>();
-	try {
-		const out = execFileSync('mount', [], { encoding: 'utf8', timeout: 3000 });
-		for (const line of out.split('\n')) {
-			const match = line.match(/^(.+?)\s+on\s+(.+?)\s+\(([^,)]+)/u);
-			if (!match) continue;
-			const [, source, mountPoint, fsType] = match;
-			table.set(resolve(mountPoint.trim()), {
-				source: source.trim(),
-				fsType: fsType.trim().toLowerCase()
-			});
-		}
-	} catch {
-		// mount unavailable or sandboxed
-	}
-	return table;
-}
-
-export function discoverMountedVolumes(): DiscoveredVolume[] {
-	const volumesRoot = '/Volumes';
-	if (!existsSync(volumesRoot)) return [];
-	const configured = readStorageLocations();
-	const configuredByPath = new Map(configured.map((loc) => [resolve(loc.path), loc.id]));
-	const mounts = readMountTable();
-
-	try {
-		const entries = readdirSync(volumesRoot, { withFileTypes: true })
-			.filter((ent) => !ent.name.startsWith('.') && !SKIP_VOLUMES.has(ent.name))
-			.map((ent) => ({ name: ent.name, path: resolve(join(volumesRoot, ent.name)) }))
-			.filter(({ path }) => {
-				try {
-					const st = lstatSync(path);
-					return !st.isSymbolicLink() && st.isDirectory();
-				} catch {
-					return false;
-				}
-			});
-
-		return entries.map(({ name, path }) => {
-			const mountInfo = mounts.get(path);
-			const isNas = Boolean(
-				mountInfo && ['smbfs', 'afpfs', 'nfs', 'webdav'].includes(mountInfo.fsType)
-			);
-			let smbUrl: string | null = null;
-			if (isNas && mountInfo?.fsType === 'smbfs' && mountInfo.source.startsWith('//')) {
-				smbUrl = sanitizeSmbUrl(`smb:${mountInfo.source}`);
-			}
-			const cap = statCapacity(path);
-			return {
-				name,
-				path,
-				kind: isNas ? 'nas' : 'external',
-				smbUrl,
-				configuredId: configuredByPath.get(path) ?? null,
-				totalBytes: cap.totalBytes,
-				freeBytes: cap.freeBytes,
-				usedPercent: cap.usedPercent
-			};
-		});
-	} catch {
-		return [];
-	}
+	return resolved;
 }
 
 export function addOrUpdateStorageLocation(input: {
@@ -480,7 +476,7 @@ export function addOrUpdateStorageLocation(input: {
 	roles?: StorageRole[];
 	enabled?: boolean;
 	maxScanDepth?: number;
-}): { ok: true; location: StorageLocationStatus; locations: StorageLocationStatus[] } | { ok: false; error: string } {
+}): { ok: true; location: StorageLocation; locations: StorageLocation[] } | { ok: false; error: string } {
 	const check = validateStoragePath(input.path);
 	if (!check.ok) return check;
 	const existing = readStorageLocations();
@@ -525,17 +521,15 @@ export function addOrUpdateStorageLocation(input: {
 	}
 
 	const written = writeStorageLocations(existing);
-	return {
-		ok: true,
-		location: inspectStorageLocation(saved),
-		locations: written.map(inspectStorageLocation)
-	};
+	return { ok: true, location: saved, locations: written };
 }
 
 export function updateStorageLocationById(
 	id: string,
-	patch: Partial<Pick<StorageLocation, 'label' | 'kind' | 'smbUrl' | 'roles' | 'enabled' | 'maxScanDepth'>>
-): { ok: true; location: StorageLocationStatus; locations: StorageLocationStatus[] } | { ok: false; error: string } {
+	patch: Partial<
+		Pick<StorageLocation, 'label' | 'kind' | 'smbUrl' | 'roles' | 'enabled' | 'maxScanDepth'>
+	>
+): { ok: true; location: StorageLocation; locations: StorageLocation[] } | { ok: false; error: string } {
 	const existing = readStorageLocations();
 	const idx = existing.findIndex((loc) => loc.id === id);
 	if (idx < 0) return { ok: false, error: `Storage location not found: ${id}` };
@@ -551,45 +545,41 @@ export function updateStorageLocationById(
 	if (!updated) return { ok: false, error: 'Invalid storage update.' };
 	existing[idx] = updated;
 	const written = writeStorageLocations(existing);
-	return {
-		ok: true,
-		location: inspectStorageLocation(updated),
-		locations: written.map(inspectStorageLocation)
-	};
+	return { ok: true, location: updated, locations: written };
 }
 
 export function removeStorageLocationById(id: string): {
 	ok: boolean;
 	removed: boolean;
-	locations: StorageLocationStatus[];
+	locations: StorageLocation[];
 } {
 	const existing = readStorageLocations();
 	const filtered = existing.filter((loc) => loc.id !== id);
 	const removed = filtered.length !== existing.length;
 	const written = removed ? writeStorageLocations(filtered) : existing;
-	return {
-		ok: true,
-		removed,
-		locations: written.map(inspectStorageLocation)
-	};
+	return { ok: true, removed, locations: written };
 }
 
-export function isStoragePathMounted(targetPath: string): boolean {
-	const resolved = resolve(targetPath);
-	if (resolved.startsWith('/Volumes/')) {
-		return readMountTable().has(resolved);
-	}
-	return existsSync(resolved);
+export function getConfiguredStorageLocationsForRole(role: StorageRole): StorageLocation[] {
+	return readStorageLocations().filter((loc) => loc.enabled && loc.roles.includes(role));
 }
 
-export function getEnabledStorageLocationsForRole(role: StorageRole): StorageLocation[] {
-	return readStorageLocations().filter(
-		(loc) => loc.enabled && loc.roles.includes(role) && isStoragePathMounted(loc.path)
-	);
+export function getEnabledStorageLocationsForRole(
+	role: StorageRole,
+	mounts?: Map<string, MountEntry>
+): StorageLocation[] {
+	const candidates = getConfiguredStorageLocationsForRole(role);
+	if (candidates.length === 0) return [];
+	const needsMountCheck = candidates.some((c) => resolve(c.path).startsWith('/Volumes/'));
+	const table = mounts ?? (needsMountCheck ? readMountTableSync() : undefined);
+	return candidates.filter((loc) => isStoragePathMounted(loc.path, table));
 }
 
-export function getPrimaryStoragePathForRole(role: StorageRole): string | null {
-	const matches = getEnabledStorageLocationsForRole(role);
+export function getPrimaryStoragePathForRole(
+	role: StorageRole,
+	mounts?: Map<string, MountEntry>
+): string | null {
+	const matches = getEnabledStorageLocationsForRole(role, mounts);
 	return matches.length > 0 ? matches[0]!.path : null;
 }
 
@@ -599,8 +589,13 @@ export async function reconnectNasStorageLocation(
 	const existing = readStorageLocations();
 	const loc = existing.find((item) => item.id === id);
 	if (!loc) return { ok: false, message: `Storage location not found: ${id}` };
-	if (existsSync(loc.path)) {
-		return { ok: true, message: `${loc.label} is already connected.`, location: inspectStorageLocation(loc) };
+	const beforeMounts = await readMountTableAsync();
+	if (isStoragePathMounted(loc.path, beforeMounts)) {
+		return {
+			ok: true,
+			message: `${loc.label} is already connected.`,
+			location: { ...loc, ...(await statCapacityAsync(loc.path, beforeMounts)) }
+		};
 	}
 	if (!loc.smbUrl) {
 		return { ok: false, message: `${loc.label} has no SMB URL configured for auto-reconnect.` };
@@ -610,11 +605,20 @@ export async function reconnectNasStorageLocation(
 	}
 	try {
 		const escaped = loc.smbUrl.replace(/["\\]/gu, '\\$&');
-		await execFileAsync('osascript', ['-e', `mount volume "${escaped}"`], { timeout: 30_000 });
-		const status = inspectStorageLocation(loc);
+		await execFileAsync('osascript', ['-e', `mount volume "${escaped}"`], {
+			timeout: 30_000,
+			killSignal: 'SIGKILL'
+		});
+		const afterMounts = await readMountTableAsync();
+		const status: StorageLocationStatus = {
+			...loc,
+			...(await statCapacityAsync(loc.path, afterMounts))
+		};
 		return {
 			ok: status.online,
-			message: status.online ? `Mounted ${loc.label}.` : `Mount command completed, waiting for ${loc.path}.`,
+			message: status.online
+				? `Mounted ${loc.label}.`
+				: `Mount command completed, waiting for ${loc.path}.`,
 			location: status
 		};
 	} catch (err) {
@@ -625,18 +629,23 @@ export async function reconnectNasStorageLocation(
 	}
 }
 
-export async function openNativeSmbConnectDialog(rawHostOrUrl?: string): Promise<{ ok: boolean; message: string }> {
+export async function openNativeSmbConnectDialog(
+	rawHostOrUrl?: string
+): Promise<{ ok: boolean; message: string }> {
 	if (process.platform !== 'darwin') {
 		return { ok: false, message: 'Native Finder SMB dialog is only available on macOS.' };
 	}
 	const raw = String(rawHostOrUrl ?? '').trim();
-	const url = raw.startsWith('smb://')
-		? sanitizeSmbUrl(raw)
-		: raw
-			? sanitizeSmbUrl(`smb://${raw}`)
-			: 'smb://';
+	const url = !raw
+		? 'smb://'
+		: raw.startsWith('smb://')
+			? sanitizeSmbUrl(raw)
+			: sanitizeSmbUrl(`smb://${raw}`);
 	if (!url) {
-		return { ok: false, message: 'Enter a valid SMB host or URL (e.g. DS923plus.local or smb://DS923plus.local).' };
+		return {
+			ok: false,
+			message: 'Enter a valid SMB host or URL (e.g. nas.local or smb://nas.local).'
+		};
 	}
 	try {
 		await execFileAsync('open', [url], { timeout: 10_000 });

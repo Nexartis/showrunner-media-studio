@@ -42,6 +42,7 @@ import {
 	showrunnerPlaylistCsv
 } from '../../../../scripts/dj-sets-delivery-package.mjs';
 import { SHOW_COMPILER_OPERATOR_ACTIONS } from '../../show-compiler/operator-actions.ts';
+import { writeJsonAtomic } from '../atomic-file.ts';
 import { scanIncomingVideos } from '../branding-inventory.ts';
 import { brandingStore, resolveIncomingRoot } from '../branding-service.ts';
 import { resolveArtifactRoot, resolveMediaRoots } from '../media-boundary.ts';
@@ -564,16 +565,20 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	async function probeCloudVideoUrl(
 		targetUrl: string,
 		headers: Record<string, string>,
-		fetchImpl: typeof fetch
+		fetchImpl: typeof fetch,
+		session: ReturnType<typeof readStoredDesktopSession> = null
 	): Promise<boolean> {
 		try {
 			const res = await fetchImpl(targetUrl, {
 				method: 'GET',
 				headers: { ...headers, range: 'bytes=0-1' },
-				redirect: 'error',
+				redirect: Object.keys(headers).length > 0 ? 'follow' : 'error',
 				cache: 'no-store',
 				signal: AbortSignal.timeout(12_000)
 			});
+			if (session) {
+				absorbDesktopSetCookieRotation(res, session);
+			}
 			const ct = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
 			await res.body?.cancel().catch(() => {});
 			return (res.status === 200 || res.status === 206) && (ct.startsWith('video/') || ct === 'application/octet-stream');
@@ -585,7 +590,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	async function resolveCloudStreamTarget(
 		meta: CatalogCloudMeta,
 		forceRefresh = false
-	): Promise<{ target: CloudStreamTarget; authHeaders: Record<string, string> } | null> {
+	): Promise<{
+		target: CloudStreamTarget;
+		authHeaders: Record<string, string>;
+		session: ReturnType<typeof readStoredDesktopSession>;
+	} | null> {
 		const cacheKey = meta.mediaDid || meta.contentDid || meta.id;
 		const fetchImpl = options.fetchFn ?? fetch;
 		const stored = readStoredDesktopSession();
@@ -599,14 +608,18 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		if (!forceRefresh) {
 			const cached = cloudStreamTargetCache.get(cacheKey);
 			if (cached && cached.expiresAt > Date.now()) {
-				return { target: cached, authHeaders };
+				return { target: cached, authHeaders, session: freshSession };
 			}
 		}
 
 		const cacheAndReturn = (url: string, auth: boolean) => {
+			if (cloudStreamTargetCache.size >= 256 && !cloudStreamTargetCache.has(cacheKey)) {
+				const oldestKey = cloudStreamTargetCache.keys().next().value;
+				if (oldestKey !== undefined) cloudStreamTargetCache.delete(oldestKey);
+			}
 			const target: CloudStreamTarget = { url, auth, expiresAt: Date.now() + CLOUD_STREAM_TTL_MS };
 			cloudStreamTargetCache.set(cacheKey, target);
-			return { target, authHeaders };
+			return { target, authHeaders, session: freshSession };
 		};
 
 		// 1. Prefer approved branded mediaDid (local metadata -> cached library index -> live Showrunner search)
@@ -630,7 +643,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		}
 		if (mediaDid && freshSession) {
 			const mediaUrl = `${origin}/api/media/${encodeURIComponent(mediaDid)}/stream`;
-			if (await probeCloudVideoUrl(mediaUrl, authHeaders, fetchImpl)) {
+			if (await probeCloudVideoUrl(mediaUrl, authHeaders, fetchImpl, freshSession)) {
 				return cacheAndReturn(mediaUrl, true);
 			}
 		}
@@ -666,7 +679,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		if (meta.contentDid && meta.contentDid.includes(':content:') && freshSession) {
 			const derivedMediaDid = meta.contentDid.replace(':content:', ':media:');
 			const derivedUrl = `${origin}/api/media/${encodeURIComponent(derivedMediaDid)}/stream`;
-			if (await probeCloudVideoUrl(derivedUrl, authHeaders, fetchImpl)) {
+			if (await probeCloudVideoUrl(derivedUrl, authHeaders, fetchImpl, freshSession)) {
 				return cacheAndReturn(derivedUrl, true);
 			}
 		}
@@ -682,36 +695,102 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		for (let attempt = 0; attempt < 2; attempt += 1) {
 			const resolved = await resolveCloudStreamTarget(meta, attempt > 0);
 			if (!resolved) return new Response('source media offline', { status: 404 });
+
+			// Presigned R2 URLs are signed specifically for GET — sending HEAD returns 403.
+			// Emulate HEAD via a 1-byte Range GET, parse total size from Content-Range, and return 200 OK.
+			const emulateHeadViaRange = method === 'HEAD' && !resolved.target.auth;
+			const upstreamMethod = emulateHeadViaRange ? 'GET' : method;
 			const reqHeaders: Record<string, string> = resolved.target.auth ? { ...resolved.authHeaders } : {};
-			if (range) reqHeaders.range = range;
+			if (emulateHeadViaRange) {
+				reqHeaders.range = 'bytes=0-0';
+			} else if (range) {
+				reqHeaders.range = range;
+			}
+
+			// Timeout only the header handshake (25s), never an active streaming body;
+			// forward client disconnect aborts so abandoned streams close immediately.
+			const controller = new AbortController();
+			const onClientAbort = () => controller.abort();
+			if (request.signal.aborted) {
+				controller.abort();
+			} else {
+				request.signal.addEventListener('abort', onClientAbort, { once: true });
+			}
+			const headerTimer = setTimeout(() => controller.abort(), 25_000);
+
 			try {
 				const upstream = await fetchImpl(resolved.target.url, {
-					method,
+					method: upstreamMethod,
 					headers: reqHeaders,
-					redirect: 'error',
+					redirect: resolved.target.auth ? 'follow' : 'error',
 					cache: 'no-store',
-					signal: AbortSignal.timeout(30_000)
+					signal: controller.signal
 				});
-				if (upstream.status === 200 || upstream.status === 206) {
+				clearTimeout(headerTimer);
+
+				if (resolved.target.auth && resolved.session) {
+					absorbDesktopSetCookieRotation(upstream, resolved.session);
+				}
+
+				if (upstream.status === 416) {
+					await upstream.body?.cancel().catch(() => {});
+					request.signal.removeEventListener('abort', onClientAbort);
 					const headers = new Headers();
-					const ct = upstream.headers.get('content-type') || 'video/mp4';
-					headers.set('content-type', ct);
+					const cr = upstream.headers.get('content-range');
+					if (cr) headers.set('content-range', cr);
+					return new Response(null, { status: 416, headers });
+				}
+
+				if (upstream.status === 200 || upstream.status === 206) {
+					const rawCt = upstream.headers.get('content-type') || 'video/mp4';
+					const mime = rawCt.split(';')[0].trim().toLowerCase();
+					if (!mime.startsWith('video/') && mime !== 'application/octet-stream') {
+						await upstream.body?.cancel().catch(() => {});
+						request.signal.removeEventListener('abort', onClientAbort);
+						cloudStreamTargetCache.delete(meta.mediaDid || meta.contentDid || meta.id);
+						continue;
+					}
+					const headers = new Headers();
+					headers.set('content-type', rawCt);
+					headers.set('accept-ranges', upstream.headers.get('accept-ranges') || 'bytes');
+					headers.set('cache-control', 'private, max-age=300');
+					headers.set('x-show-compiler-media-source', 'showrunner-cloud');
+
+					if (emulateHeadViaRange) {
+						const cr = upstream.headers.get('content-range') || '';
+						const totalMatch = cr.match(/\/(\d+)$/u);
+						if (totalMatch) {
+							headers.set('content-length', totalMatch[1]);
+						} else if (upstream.status === 200) {
+							const cl = upstream.headers.get('content-length');
+							if (cl) headers.set('content-length', cl);
+						}
+						await upstream.body?.cancel().catch(() => {});
+						request.signal.removeEventListener('abort', onClientAbort);
+						return new Response(null, { status: 200, headers });
+					}
+
 					const cl = upstream.headers.get('content-length');
 					if (cl) headers.set('content-length', cl);
 					const cr = upstream.headers.get('content-range');
 					if (cr) headers.set('content-range', cr);
-					headers.set('accept-ranges', upstream.headers.get('accept-ranges') || 'bytes');
-					headers.set('cache-control', 'private, max-age=300');
-					headers.set('x-show-compiler-media-source', 'showrunner-cloud');
-					return new Response(method === 'HEAD' ? null : upstream.body, {
+					if (method === 'HEAD') {
+						await upstream.body?.cancel().catch(() => {});
+						request.signal.removeEventListener('abort', onClientAbort);
+						return new Response(null, { status: upstream.status, headers });
+					}
+					return new Response(upstream.body, {
 						status: upstream.status,
 						headers
 					});
 				}
 				await upstream.body?.cancel().catch(() => {});
+				request.signal.removeEventListener('abort', onClientAbort);
 				// Evict stale cached presigned URL or expired token and retry once
 				cloudStreamTargetCache.delete(meta.mediaDid || meta.contentDid || meta.id);
 			} catch {
+				clearTimeout(headerTimer);
+				request.signal.removeEventListener('abort', onClientAbort);
 				cloudStreamTargetCache.delete(meta.mediaDid || meta.contentDid || meta.id);
 			}
 		}
@@ -738,7 +817,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		const fetchImpl = options.fetchFn ?? fetch;
 		const cacheDir = join(OUT, 'showrunner-cache');
 		await mkdir(cacheDir, { recursive: true });
-		let hydrated = 0;
+		const hydratedPatches = new Map<string, { path: string; bytes: number; mtimeMs: number }>();
 
 		for (const id of neededIds) {
 			const item = itemById.get(id);
@@ -754,43 +833,73 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				true
 			);
 			if (!resolved) continue;
-			const safeKey = createHash('sha256').update(String(item.contentDid || item.id)).digest('hex');
+			const safeKey = createHash('sha256')
+				.update(`${String(item.contentDid || '')}:${String(item.mediaDid || '')}:${String(item.id)}`)
+				.digest('hex');
 			const destPath = join(cacheDir, `${safeKey}-hydrated.mp4`);
 			const tmpPath = `${destPath}.${randomUUID()}.part`;
 			try {
 				const res = await fetchImpl(resolved.target.url, {
 					headers: resolved.target.auth ? resolved.authHeaders : {},
-					redirect: 'error',
+					redirect: resolved.target.auth ? 'follow' : 'error',
 					cache: 'no-store',
 					signal: AbortSignal.timeout(30 * 60_000)
 				});
-				if (!res.ok || !res.body) {
+				const mime = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+				if (
+					!res.ok ||
+					!res.body ||
+					(mime && !mime.startsWith('video/') && mime !== 'application/octet-stream')
+				) {
 					await res.body?.cancel().catch(() => {});
 					continue;
 				}
-				await pipeline(Readable.fromWeb(res.body as unknown as Parameters<typeof Readable.fromWeb>[0]), createWriteStream(tmpPath));
+				const expectedLength = Number(res.headers.get('content-length') || 0);
+				await pipeline(
+					Readable.fromWeb(res.body as unknown as Parameters<typeof Readable.fromWeb>[0]),
+					createWriteStream(tmpPath)
+				);
 				const st = await stat(tmpPath);
-				if (st.size <= 0) {
+				if (st.size <= 0 || (expectedLength > 0 && st.size !== expectedLength)) {
 					await rm(tmpPath, { force: true }).catch(() => {});
 					continue;
 				}
 				await rename(tmpPath, destPath);
-				item.path = destPath;
-				item.bytes = st.size;
-				item.mtimeMs = st.mtimeMs;
-				hydrated += 1;
+				hydratedPatches.set(id, {
+					path: destPath,
+					bytes: st.size,
+					// Preserve prior mtimeMs if present so plan.digest never shifts unexpectedly
+					mtimeMs: typeof item.mtimeMs === 'number' && Number.isFinite(item.mtimeMs) ? item.mtimeMs : st.mtimeMs
+				});
 			} catch {
 				await rm(tmpPath, { force: true }).catch(() => {});
 			}
 		}
 
-		if (hydrated > 0) {
-			const tmpCatalog = `${CATALOG_FILE}.${randomUUID()}.tmp`;
-			await writeFile(tmpCatalog, `${JSON.stringify(catalog, null, 2)}\n`);
-			await rename(tmpCatalog, CATALOG_FILE);
-			catalogCache.signature = '';
+		if (hydratedPatches.size > 0) {
+			const op = catalogWrite
+				.catch(() => undefined)
+				.then(async () => {
+					const freshCatalog = (await readJson(CATALOG_FILE)) as {
+						items?: Array<Record<string, unknown>>;
+						[key: string]: unknown;
+					};
+					const items = Array.isArray(freshCatalog.items) ? freshCatalog.items : [];
+					for (const entry of items) {
+						const patch = hydratedPatches.get(String(entry.id ?? ''));
+						if (!patch) continue;
+						entry.path = patch.path;
+						entry.bytes = patch.bytes;
+						entry.mtimeMs = patch.mtimeMs;
+						delete entry.browserPreview;
+					}
+					await writeJsonAtomic(CATALOG_FILE, freshCatalog);
+					catalogCache.signature = '';
+				});
+			catalogWrite = op;
+			await op;
 		}
-		return hydrated;
+		return hydratedPatches.size;
 	}
 
 	function resolveCatalogMediaState(requested: string): 'admitted' | 'offline' | 'forbidden' {
@@ -818,8 +927,14 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		if (!catalog.declaredPaths.has(path)) return 'forbidden';
 		if (!existsSync(path)) return 'offline';
 		try {
+			const real = realpathSync(requested);
 			const admitted = catalog.paths.get(path);
-			return admitted && admitted === realpathSync(requested) ? 'admitted' : 'forbidden';
+			if (!admitted) {
+				// File was offline when catalogPaths() cached its snapshot and has since been restored
+				catalog.paths.set(path, real);
+				return 'admitted';
+			}
+			return admitted === real ? 'admitted' : 'forbidden';
 		} catch {
 			return 'offline';
 		}
@@ -1720,18 +1835,20 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	async function ensureRecovered() {
 		if (!recoveredPromise) {
 			recoveredPromise = recoverActiveJobs(OUT)
-				.then((recovered: Map<string, string>) => {
+				.then(async (recovered: Map<string, string>) => {
 					for (const [compId, log] of recovered) activeRenders.set(compId, { log, local: false });
-					const pendingHls = Object.values(
-						getShowrunnerWheelPublishManager().getPersistedRecords?.(OUT) ?? {}
-					).some(
+					const publishManager = getShowrunnerWheelPublishManager();
+					await publishManager.reconcileInterruptedJobs(OUT);
+					const pendingHls = Object.values(publishManager.getPersistedRecords?.(OUT) ?? {}).some(
 						(r: any) => r.phase === 'encoding_hls' || r.channelAttachStatus === 'deferred_pending_hls'
 					);
 					if (pendingHls) {
-						getShowrunnerWheelPublishManager().ensureHlsWatcher(OUT, options.fetchFn);
+						publishManager.ensureHlsWatcher(OUT, options.fetchFn);
 					}
 				})
-				.catch(() => {});
+				.catch(() => {
+					recoveredPromise = null;
+				});
 		}
 		await recoveredPromise;
 	}
@@ -1838,80 +1955,89 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					return jsonResponse(400, { ok: false, error: 'external_drive_path_required' });
 				}
 				try {
-					const existingCat = existsSync(CATALOG_FILE)
-						? ((await readJson(CATALOG_FILE).catch(() => ({ items: [] }))) as {
-								items?: Array<Record<string, unknown>>;
-								[key: string]: unknown;
-							})
-						: { items: [] };
-					const existingItems = Array.isArray(existingCat.items) ? existingCat.items : [];
 					const resolvedReq = resolve(requestedPath);
-					const already = existingItems.find(
-						(i) => typeof i.path === 'string' && resolve(i.path) === resolvedReq
-					);
-					if (already && existsSync(resolvedReq)) {
-						return jsonResponse(200, { ok: true, alreadyAdmitted: true, item: already });
-					}
-
-					const probed = probeExternalDriveVideo(resolvedReq);
-					const id = `drive-${probed.sha256.slice(0, 16)}`;
-					const creatorDidByName = new Map<string, { did: string; handle?: string }>();
-					for (const item of existingItems) {
-						const cname = String(item.creatorName ?? item.artist ?? '').trim().toLowerCase();
-						const cdid = typeof item.creatorDid === 'string' ? item.creatorDid : '';
-						if (cname && cdid && !creatorDidByName.has(cname)) {
-							creatorDidByName.set(cname, {
-								did: cdid,
-								handle: typeof item.handle === 'string' ? item.handle : undefined
-							});
-						}
-					}
-					const matchedCreator = creatorDidByName.get(probed.artist.trim().toLowerCase());
-					const isHoliday = /holiday|christmas|santa|snow|tree|winter|friendsgiving|xmas/iu.test(
-						probed.title
-					);
-					const newItem: Record<string, unknown> = {
-						id,
-						path: resolvedReq,
-						name: probed.title,
-						title: probed.title,
-						artist: probed.artist,
-						creatorName: probed.artist,
-						...(matchedCreator?.did ? { creatorDid: matchedCreator.did } : {}),
-						...(matchedCreator?.handle
-							? { handle: matchedCreator.handle, brandingLabel: matchedCreator.handle }
-							: {}),
-						genre: probed.kind === 'bumper' ? 'bumper' : 'AI Music Video',
-						kind: probed.kind,
-						durationSeconds: probed.durationSeconds,
-						sha256: probed.sha256,
-						width: probed.width,
-						height: probed.height,
-						fps: probed.fps,
-						videoCodec: probed.videoCodec,
-						audioCodec: probed.audioCodec ?? undefined,
-						hasAudio: probed.hasAudio,
-						safetyStatus: 'clear',
-						uploadedAt: new Date(probed.mtimeMs).toISOString(),
-						...(isHoliday ? { seasonalTags: ['holiday'] } : {}),
-						tags: [
-							'external-drive',
-							`drive:${probed.volumeName}`,
-							...(probed.kind === 'bumper' ? ['bumper'] : ['branded']),
-							'safety:clear',
-							...(isHoliday ? ['holiday'] : [])
-						]
+					const probed = await probeExternalDriveVideo(resolvedReq);
+					let responsePayload: { alreadyAdmitted: boolean; item: Record<string, unknown> } = {
+						alreadyAdmitted: false,
+						item: {}
 					};
+					const op = catalogWrite
+						.catch(() => undefined)
+						.then(async () => {
+							const existingCat = existsSync(CATALOG_FILE)
+								? ((await readJson(CATALOG_FILE).catch(() => ({ items: [] }))) as {
+										items?: Array<Record<string, unknown>>;
+										[key: string]: unknown;
+									})
+								: { items: [] };
+							const existingItems = Array.isArray(existingCat.items) ? existingCat.items : [];
+							const already = existingItems.find(
+								(i) => typeof i.path === 'string' && resolve(i.path) === resolvedReq
+							);
+							if (already && existsSync(resolvedReq)) {
+								responsePayload = { alreadyAdmitted: true, item: already };
+								return;
+							}
+							const id = `drive-${probed.sha256.slice(0, 16)}`;
+							const creatorDidByName = new Map<string, { did: string; handle?: string }>();
+							for (const item of existingItems) {
+								const cname = String(item.creatorName ?? item.artist ?? '').trim().toLowerCase();
+								const cdid = typeof item.creatorDid === 'string' ? item.creatorDid : '';
+								if (cname && cdid && !creatorDidByName.has(cname)) {
+									creatorDidByName.set(cname, {
+										did: cdid,
+										handle: typeof item.handle === 'string' ? item.handle : undefined
+									});
+								}
+							}
+							const matchedCreator = creatorDidByName.get(probed.artist.trim().toLowerCase());
+							const isHoliday = /holiday|christmas|santa|snow|tree|winter|friendsgiving|xmas/iu.test(
+								probed.title
+							);
+							const newItem: Record<string, unknown> = {
+								id,
+								path: resolvedReq,
+								name: probed.title,
+								title: probed.title,
+								artist: probed.artist,
+								creatorName: probed.artist,
+								...(matchedCreator?.did ? { creatorDid: matchedCreator.did } : {}),
+								...(matchedCreator?.handle
+									? { handle: matchedCreator.handle, brandingLabel: matchedCreator.handle }
+									: {}),
+								genre: probed.kind === 'bumper' ? 'bumper' : 'AI Music Video',
+								kind: probed.kind,
+								durationSeconds: probed.durationSeconds,
+								sha256: probed.sha256,
+								width: probed.width,
+								height: probed.height,
+								fps: probed.fps,
+								videoCodec: probed.videoCodec,
+								audioCodec: probed.audioCodec ?? undefined,
+								hasAudio: probed.hasAudio,
+								safetyStatus: 'clear',
+								uploadedAt: new Date(probed.mtimeMs).toISOString(),
+								...(isHoliday ? { seasonalTags: ['holiday'] } : {}),
+								tags: [
+									'external-drive',
+									`drive:${probed.volumeName}`,
+									...(probed.kind === 'bumper' ? ['bumper'] : ['branded']),
+									'safety:clear',
+									...(isHoliday ? ['holiday'] : [])
+								]
+							};
 
-					const nextItems = [
-						...existingItems.filter((i) => String(i.id ?? '') !== id),
-						newItem
-					];
-					const tmp = `${CATALOG_FILE}.${randomUUID()}.tmp`;
-					await mkdir(OUT, { recursive: true });
-					await writeFile(tmp, `${JSON.stringify({ ...existingCat, items: nextItems }, null, 2)}\n`);
-					await rename(tmp, CATALOG_FILE);
-					return jsonResponse(200, { ok: true, alreadyAdmitted: false, item: newItem });
+							const nextItems = [
+								...existingItems.filter((i) => String(i.id ?? '') !== id),
+								newItem
+							];
+							await writeJsonAtomic(CATALOG_FILE, { ...existingCat, items: nextItems });
+							catalogCache.signature = '';
+							responsePayload = { alreadyAdmitted: false, item: newItem };
+						});
+					catalogWrite = op;
+					await op;
+					return jsonResponse(200, { ok: true, ...responsePayload });
 				} catch (err) {
 					const msg = err instanceof Error ? err.message : 'external_drive_admit_failed';
 					const status = msg === 'external_drive_file_not_found' ? 404 : 422;
@@ -3189,22 +3315,6 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				if (body.purpose !== undefined && !['review', 'broadcast'].includes(body.purpose)) {
 					return jsonResponse(400, { ok: false, error: 'render_purpose_invalid' });
 				}
-				if (body?.dryRun !== true) {
-					await hydrateMissingCloudSources(comps, plans, inputs.catalog);
-				}
-				const technicalIssues = comps.flatMap((compId) =>
-					sourceProblems(plans.get(compId)!.plan, inputs.catalog, {
-						allowCloudBacked: body?.dryRun === true
-					}).map((issue) => ({ ...issue, compId }))
-				);
-				if (technicalIssues.length) {
-					return jsonResponse(422, {
-						ok: false,
-						error: 'render_source_preflight_failed',
-						message: technicalIssues[0].message,
-						issues: technicalIssues
-					});
-				}
 				const issues = blockersFor(await auditStateProgramming(state, inputs, plans), comps);
 				if (!review && issues.length) {
 					return jsonResponse(409, {
@@ -3221,12 +3331,17 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					comps.map(async (compId) => {
 						const previous = await readRenderedPlan(compId, review);
 						const plan = plans.get(compId)!.plan;
-						const reuseRender = previous.plan?.digest === plan.digest;
+						const digestMatches = previous.plan?.digest === plan.digest;
 						const master =
-							reuseRender && (audio || video) ? await readMaster(compId, previous, target, review) : null;
+							digestMatches && (audio || video) ? await readMaster(compId, previous, target, review) : null;
 						const reuseMaster = Boolean(
 							master?.bound && master.profileCurrent && (!video || master.videoMode === 'reencode')
 						);
+						// Only reuse a prior render when mastering is either unnecessary, already reusable,
+						// or programme-audio.wav is still present on disk (since post-master cleanup removes it).
+						const needsMasterStep = (audio || video) && !reuseMaster;
+						const hasProgrammeAudio = realFile(join(OUT, compId, 'programme-audio.wav'));
+						const reuseRender = digestMatches && (!needsMasterStep || hasProgrammeAudio);
 						return {
 							compId,
 							audioMix: carryAudioMix(previous, plan),
@@ -3250,23 +3365,49 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					})
 				);
 				if (body?.dryRun === true) {
+					const dryIssues = comps.flatMap((compId) =>
+						sourceProblems(plans.get(compId)!.plan, inputs.catalog, {
+							allowCloudBacked: true
+						}).map((issue) => ({ ...issue, compId }))
+					);
+					if (dryIssues.length) {
+						return jsonResponse(422, {
+							ok: false,
+							error: 'render_source_preflight_failed',
+							message: dryIssues[0].message,
+							issues: dryIssues
+						});
+					}
 					const { entries } = await readCorrections();
 					const deliveryReadiness = Object.fromEntries(
 						comps.map((id) => [id, assessDeliveryPackage(plans.get(id)!.plan, inputs.catalog, entries)])
 					);
 					return jsonResponse(200, { ok: true, dryRun: true, revision: state.revision, deliveryReadiness, jobs });
 				}
+				if (APPROVAL_PENDING && !review) {
+					return jsonResponse(409, { ok: false, error: 'running_order_approval_pending' });
+				}
 				const autoPublish = !review && body?.autoPublish === true && target === 'broadcast';
 				const autoChannelId = typeof body?.channelId === 'string' ? body.channelId : null;
 				const autoChannelName = typeof body?.channelName === 'string' ? body.channelName : null;
 				if (jobs.every((entry) => entry.steps.length === 0)) {
 					if (autoPublish) {
-						for (const compId of comps) {
-							void autoPublishMasteredComp(compId, {
-								channelId: autoChannelId,
-								channelName: autoChannelName
-							}).catch((err) => console.error('[show-compiler] autoPublish failed:', compId, err));
-						}
+						void (async () => {
+							for (const compId of comps) {
+								try {
+									await autoPublishMasteredComp(compId, {
+										channelId: autoChannelId,
+										channelName: autoChannelName
+									});
+								} catch (err) {
+									const msg = err instanceof Error ? err.message : String(err);
+									console.error('[show-compiler] autoPublish failed:', compId, err);
+									await getShowrunnerWheelPublishManager()
+										.recordExternalFailure(OUT, compId, msg)
+										.catch(() => {});
+								}
+							}
+						})();
 						return jsonResponse(202, {
 							ok: true,
 							started: true,
@@ -3277,9 +3418,6 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					}
 					return jsonResponse(200, { ok: true, started: false, current: true, comps });
 				}
-				if (APPROVAL_PENDING && !review) {
-					return jsonResponse(409, { ok: false, error: 'running_order_approval_pending' });
-				}
 				const selectedWork = jobs.filter(({ steps }) => steps.length > 0).map(({ compId }) => compId);
 				await Promise.all(selectedWork.map(activeRender));
 				const busy = selectedWork.filter((compId) => activeRenders.has(compId));
@@ -3289,6 +3427,30 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						error: 'render_already_running',
 						comps: busy,
 						jobs: busy.map((compId) => ({ compId, log: activeRenders.get(compId)?.log ?? null }))
+					});
+				}
+				// Only hydrate cloud-evicted source clips for comps that actually require a render step
+				const compsNeedingRender = jobs
+					.filter(({ steps }) => steps.some((s) => s.kind === 'render'))
+					.map(({ compId }) => compId);
+				let activeCatalog = inputs.catalog;
+				if (compsNeedingRender.length > 0) {
+					const hydratedCount = await hydrateMissingCloudSources(compsNeedingRender, plans, activeCatalog);
+					if (hydratedCount > 0) {
+						activeCatalog = (await programmingInputs()).catalog;
+					}
+				}
+				const technicalIssues = compsNeedingRender.flatMap((compId) =>
+					sourceProblems(plans.get(compId)!.plan, activeCatalog, {
+						allowCloudBacked: false
+					}).map((issue) => ({ ...issue, compId }))
+				);
+				if (technicalIssues.length) {
+					return jsonResponse(422, {
+						ok: false,
+						error: 'render_source_preflight_failed',
+						message: technicalIssues[0].message,
+						issues: technicalIssues
 					});
 				}
 				const reservation: { log: string | null; local: boolean } = { log: null, local: true };
@@ -3322,19 +3484,31 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						video,
 						target,
 						autoPublish,
+						channelId: autoChannelId,
+						channelName: autoChannelName,
 						logFile,
 						cwd: RUNTIME_ROOT ?? REPO,
 						steps: jobs.flatMap((entry) => entry.steps)
 					};
 					await writeFile(`${logFile}.json`, `${JSON.stringify(job, null, 2)}\n`);
-					runDetached(job, release, () => {
-						if (!autoPublish) return;
-						for (const compId of comps) {
-							void autoPublishMasteredComp(compId, {
-								channelId: autoChannelId,
-								channelName: autoChannelName
-							}).catch((err) => console.error('[show-compiler] autoPublish after render failed:', compId, err));
-						}
+					runDetached(job, release, (exitCode) => {
+						if (exitCode !== 0 || !autoPublish) return;
+						void (async () => {
+							for (const compId of comps) {
+								try {
+									await autoPublishMasteredComp(compId, {
+										channelId: autoChannelId,
+										channelName: autoChannelName
+									});
+								} catch (err) {
+									const msg = err instanceof Error ? err.message : String(err);
+									console.error('[show-compiler] autoPublish after render failed:', compId, err);
+									await getShowrunnerWheelPublishManager()
+										.recordExternalFailure(OUT, compId, msg)
+										.catch(() => {});
+								}
+							}
+						})();
 					});
 					if (!review) {
 						// Run hygiene asynchronously right after returning 202 so Approve, Render & Publish

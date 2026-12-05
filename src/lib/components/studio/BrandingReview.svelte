@@ -9,6 +9,7 @@
 	import type { AutopilotSnapshot } from '$lib/server/showrunner-autopilot';
 	import type { SignalDeskHealth } from '$lib/server/research-validation';
 	import { formatDuration } from '$lib/studio/shared';
+	import { formatBytes } from '$lib/utils/format';
 	import { publishOperatorContext } from '$lib/agent/telemetry';
 	import type { AgentUiCommand } from '$lib/server/agent-os/types';
 
@@ -178,7 +179,15 @@
 	let queueListEl = $state<HTMLUListElement | null>(null);
 	let detailsOpen = $state(false);
 
+	interface AutopilotDiskUsage {
+		rawIntakeBytes: number;
+		brandedBytes: number;
+		showrunnerCacheBytes: number;
+		wheelsBytes: number;
+		totalManagedBytes: number;
+	}
 	let autopilot = $state<AutopilotSnapshot | null>(null);
+	let autopilotDiskUsage = $state<AutopilotDiskUsage | null>(null);
 	let autopilotBusy = $state(false);
 	let autopilotDrawerOpen = $state(false);
 	let autopilotPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -565,6 +574,11 @@
 		decision: 'approved' | 'held',
 		advance = true
 	): Promise<void> {
+		if (savingSha === item.sourceSha256) return;
+		if (decision === 'approved' && !item.brandedPath) {
+			error = 'Render a branded preview before approving for broadcast (click Save & Re-render).';
+			return;
+		}
 		if (decision === 'approved' && !item.label.handle.trim()) {
 			error = 'Add a verified creator social handle before approving for broadcast.';
 			return;
@@ -697,20 +711,8 @@
 				return;
 			}
 			if (creatorsDrawerOpen || autopilotDrawerOpen || signalDrawerOpen) {
-				creatorsDrawerOpen = false;
-				autopilotDrawerOpen = false;
-				signalDrawerOpen = false;
-				return;
-			}
-		}
-		if (event.key === 'Escape') {
-			if (creatorsDrawerOpen) {
 				event.preventDefault();
 				creatorsDrawerOpen = false;
-				return;
-			}
-			if (autopilotDrawerOpen || signalDrawerOpen) {
-				event.preventDefault();
 				autopilotDrawerOpen = false;
 				signalDrawerOpen = false;
 				return;
@@ -791,7 +793,13 @@
 		}
 		// Rapid single-key triage: A = Approve & Next, H = Hold & Next
 		if ((event.key === 'a' || event.key === 'A') && !event.metaKey && !event.ctrlKey && !event.altKey) {
-			if (selectedItem && selectedResearchReady && !onInteractiveControl) {
+			if (
+				selectedItem &&
+				selectedResearchReady &&
+				Boolean(selectedItem.brandedPath) &&
+				savingSha !== selectedItem.sourceSha256 &&
+				!onInteractiveControl
+			) {
 				event.preventDefault();
 				void quickTriage(selectedItem, 'approved', true);
 			}
@@ -863,10 +871,14 @@
 		try {
 			const response = await fetch('/api/local/showrunner/autopilot');
 			if (!response.ok) return;
-			const data = (await response.json()) as AutopilotSnapshot & { ok?: boolean };
+			const data = (await response.json()) as AutopilotSnapshot & {
+				ok?: boolean;
+				diskUsage?: AutopilotDiskUsage;
+			};
 			if (!data.ok) return;
 			const prevBranded = autopilot?.stats.videosBranded ?? 0;
 			autopilot = data;
+			if (data.diskUsage) autopilotDiskUsage = data.diskUsage;
 			if (silent && data.stats.videosBranded > prevBranded && dirtyRows.length === 0) {
 				void load();
 			}
@@ -876,7 +888,7 @@
 	}
 
 	async function autopilotAction(
-		action: 'poll_now' | 'pause' | 'resume' | 'update',
+		action: 'poll_now' | 'pause' | 'resume' | 'update' | 'sweep_disk',
 		config?: Record<string, unknown>
 	): Promise<void> {
 		autopilotBusy = true;
@@ -887,13 +899,26 @@
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify(config ? { action, config } : { action })
 			});
-			const data = (await response.json()) as AutopilotSnapshot & { ok?: boolean; message?: string };
+			const data = (await response.json().catch(() => ({}))) as AutopilotSnapshot & {
+				ok?: boolean;
+				message?: string;
+				diskUsage?: AutopilotDiskUsage;
+				sweep?: { freedBytes?: number };
+			};
 			if (!response.ok || !data.ok) throw new Error(data.message ?? 'Auto-Pilot request failed');
 			autopilot = data;
+			if (data.diskUsage) autopilotDiskUsage = data.diskUsage;
 			if (action === 'poll_now') {
 				const latest = data.recentEvents[0]?.message;
 				showToast(latest || 'Showrunner poll complete.');
 				if (dirtyRows.length === 0) void load();
+			} else if (action === 'sweep_disk') {
+				const freed = data.sweep?.freedBytes ?? 0;
+				showToast(
+					freed > 0
+						? `Disk sweep reclaimed ${formatBytes(freed)}.`
+						: 'Disk sweep complete — cache is within limits.'
+				);
 			} else if (action === 'pause') {
 				showToast('Showrunner Auto-Pilot paused.');
 			} else if (action === 'resume') {
@@ -1118,8 +1143,8 @@
 
 	function autopilotPillLabel(): string {
 		if (!autopilot) return 'Auto-Pilot';
-		if (autopilot.running || autopilot.state === 'polling') return 'Auto-Pilot · Polling…';
 		if (autopilot.state === 'processing') return 'Auto-Pilot · Branding…';
+		if (autopilot.running || autopilot.state === 'polling') return 'Auto-Pilot · Polling…';
 		if (!autopilot.config.enabled || autopilot.state === 'paused') return 'Auto-Pilot · Paused';
 		if (autopilot.state === 'disconnected') return 'Auto-Pilot · Connect Showrunner';
 		if (autopilot.state === 'error') return 'Auto-Pilot · Attention';
@@ -1632,8 +1657,16 @@
 		</div>
 	</div>
 
-	{#if autopilotDrawerOpen && autopilot}
+	{#if autopilotDrawerOpen}
 		<div class="inline-drawer" role="region" aria-label="Showrunner Auto-Pilot settings">
+			{#if !autopilot}
+				<div class="inline-drawer-controls">
+					<span class="inline-drawer-meta">Auto-Pilot status unavailable.</span>
+					<button type="button" class="btn-mini" onclick={() => void loadAutopilot(false)}>
+						Retry
+					</button>
+				</div>
+			{:else}
 			<div class="inline-drawer-controls">
 				<button
 					type="button"
@@ -1754,14 +1787,31 @@
 						<option value="0">Off</option>
 					</select>
 				</label>
+				<button
+					type="button"
+					class="btn-mini"
+					disabled={autopilotBusy}
+					onclick={() => void autopilotAction('sweep_disk')}
+				>
+					Sweep disk now
+				</button>
 			</div>
 			<div class="inline-drawer-meta">
-				{#if autopilot.recentEvents[0]}
+				{#if autopilot.lastError}
+					<span class="warn-text" role="alert">Last error: {autopilot.lastError}</span>
+				{:else if autopilot.recentEvents[0]}
 					<span>{autopilot.recentEvents[0].message}</span>
 				{:else}
 					<span>Polls connected Showrunner for new uploads and pre-brands for review.</span>
 				{/if}
+				{#if autopilotDiskUsage}
+					<span>
+						· Local cache: {formatBytes(autopilotDiskUsage.totalManagedBytes)}
+						(branded {formatBytes(autopilotDiskUsage.brandedBytes)}, wheels {formatBytes(autopilotDiskUsage.wheelsBytes)})
+					</span>
+				{/if}
 			</div>
+			{/if}
 		</div>
 	{/if}
 
@@ -2379,12 +2429,15 @@
 									disabled={
 										savingSha === selectedItem.sourceSha256 ||
 										!selectedResearchReady ||
+										!selectedItem.brandedPath ||
 										!selectedItem.label.handle.trim()
 									}
 									title={
-										!selectedItem.label.handle.trim()
-											? 'Add a creator social handle before approving for broadcast'
-											: 'Approve for broadcast & advance (A)'
+										!selectedItem.brandedPath
+											? 'Render a branded preview before approving for broadcast'
+											: !selectedItem.label.handle.trim()
+												? 'Add a creator social handle before approving for broadcast'
+												: 'Approve for broadcast & advance (A)'
 									}
 								>
 									Approve &amp; Next
@@ -3172,10 +3225,11 @@
 		font: inherit;
 		font-size: var(--text-xs);
 	}
-	.field input:focus,
-	.field select:focus,
-	.search-input:focus {
-		outline: none;
+	.field input:focus-visible,
+	.field select:focus-visible,
+	.search-input:focus-visible {
+		outline: 2px solid var(--color-accent-interactive);
+		outline-offset: 1px;
 		border-color: var(--color-accent-interactive);
 	}
 	.editor-footer {
@@ -3197,7 +3251,7 @@
 		padding: 0.45rem 0.78rem;
 		border-radius: var(--radius-md);
 		border: 1px solid var(--color-border-strong);
-		background: var(--color-surface-elevated);
+		background: var(--color-surface-raised);
 		color: var(--color-text-secondary);
 		font: inherit;
 		font-size: var(--text-xs);
@@ -3565,9 +3619,10 @@
 		background: var(--color-surface-bg);
 		color: var(--color-text-primary);
 	}
-	.creators-search-input:focus,
-	.creator-handle-input:focus {
-		outline: none;
+	.creators-search-input:focus-visible,
+	.creator-handle-input:focus-visible {
+		outline: 2px solid var(--color-accent-interactive);
+		outline-offset: 1px;
 		border-color: var(--color-accent-interactive);
 	}
 	.creators-toolbar-actions {

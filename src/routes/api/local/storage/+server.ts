@@ -3,11 +3,13 @@
 
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { invalidateExternalDriveCache } from '$lib/server/show-compiler/external-drive';
 import {
 	addOrUpdateStorageLocation,
 	discoverMountedVolumesAsync,
 	listStorageLocationStatusesAsync,
 	openNativeSmbConnectDialog,
+	readMountTableAsync,
 	reconnectNasStorageLocation,
 	removeStorageLocationById,
 	STORAGE_ROLE_CATALOG,
@@ -19,23 +21,28 @@ import { isResponse, localApiError, requireLocalControlPlane } from '../_control
 
 const NO_STORE = { 'cache-control': 'no-store' } as const;
 
-export const GET: RequestHandler = async (event) => {
-	const context = requireLocalControlPlane(event);
-	if (isResponse(context)) return context;
-
+async function storageStateResponse(extra: Record<string, unknown> = {}, status = 200) {
+	const mounts = await readMountTableAsync();
 	const [locations, discoveredVolumes] = await Promise.all([
-		listStorageLocationStatusesAsync(),
-		discoverMountedVolumesAsync()
+		listStorageLocationStatusesAsync(mounts),
+		discoverMountedVolumesAsync(mounts)
 	]);
 	return json(
 		{
 			ok: true,
+			...extra,
 			locations,
 			discoveredVolumes,
 			rolesCatalog: STORAGE_ROLE_CATALOG
 		},
-		{ headers: NO_STORE }
+		{ status, headers: NO_STORE }
 	);
+}
+
+export const GET: RequestHandler = async (event) => {
+	const context = requireLocalControlPlane(event);
+	if (isResponse(context)) return context;
+	return storageStateResponse();
 };
 
 export const POST: RequestHandler = async (event) => {
@@ -64,20 +71,8 @@ export const POST: RequestHandler = async (event) => {
 			maxScanDepth: typeof body.maxScanDepth === 'number' ? body.maxScanDepth : undefined
 		});
 		if (!res.ok) return localApiError('storage_invalid', 400, res.error);
-		const [locations, discoveredVolumes] = await Promise.all([
-			listStorageLocationStatusesAsync(),
-			discoverMountedVolumesAsync()
-		]);
-		return json(
-			{
-				ok: true,
-				location: res.location,
-				locations,
-				discoveredVolumes,
-				rolesCatalog: STORAGE_ROLE_CATALOG
-			},
-			{ headers: NO_STORE }
-		);
+		invalidateExternalDriveCache();
+		return storageStateResponse({ locationId: res.location.id });
 	}
 
 	if (action === 'update') {
@@ -86,70 +81,44 @@ export const POST: RequestHandler = async (event) => {
 		const res = updateStorageLocationById(id, {
 			...(typeof body.label === 'string' ? { label: body.label } : {}),
 			...(typeof body.kind === 'string' ? { kind: body.kind as StorageKind } : {}),
-			...(body.smbUrl !== undefined ? { smbUrl: typeof body.smbUrl === 'string' ? body.smbUrl : null } : {}),
+			...(body.smbUrl !== undefined
+				? { smbUrl: typeof body.smbUrl === 'string' ? body.smbUrl : null }
+				: {}),
 			...(Array.isArray(body.roles) ? { roles: body.roles as StorageRole[] } : {}),
 			...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
 			...(typeof body.maxScanDepth === 'number' ? { maxScanDepth: body.maxScanDepth } : {})
 		});
 		if (!res.ok) return localApiError('storage_update_failed', 400, res.error);
-		const [locations, discoveredVolumes] = await Promise.all([
-			listStorageLocationStatusesAsync(),
-			discoverMountedVolumesAsync()
-		]);
-		return json(
-			{
-				ok: true,
-				location: res.location,
-				locations,
-				discoveredVolumes,
-				rolesCatalog: STORAGE_ROLE_CATALOG
-			},
-			{ headers: NO_STORE }
-		);
+		invalidateExternalDriveCache();
+		return storageStateResponse({ locationId: res.location.id });
 	}
 
 	if (action === 'remove') {
 		const id = typeof body.id === 'string' ? body.id.trim() : '';
 		if (!id) return localApiError('storage_id_required', 400, 'Storage id is required.');
 		const res = removeStorageLocationById(id);
-		const [locations, discoveredVolumes] = await Promise.all([
-			listStorageLocationStatusesAsync(),
-			discoverMountedVolumesAsync()
-		]);
-		return json(
-			{
-				ok: true,
-				removed: res.removed,
-				locations,
-				discoveredVolumes,
-				rolesCatalog: STORAGE_ROLE_CATALOG
-			},
-			{ headers: NO_STORE }
-		);
+		invalidateExternalDriveCache();
+		return storageStateResponse({ removed: res.removed });
 	}
 
 	if (action === 'reconnect') {
 		const id = typeof body.id === 'string' ? body.id.trim() : '';
 		if (!id) return localApiError('storage_id_required', 400, 'Storage id is required.');
 		const res = await reconnectNasStorageLocation(id);
-		const [locations, discoveredVolumes] = await Promise.all([
-			listStorageLocationStatusesAsync(),
-			discoverMountedVolumesAsync()
-		]);
-		return json(
-			{
-				ok: res.ok,
-				message: res.message,
-				location: res.location,
-				locations,
-				discoveredVolumes
-			},
-			{ status: res.ok ? 200 : 502, headers: NO_STORE }
+		invalidateExternalDriveCache();
+		return storageStateResponse(
+			{ ok: res.ok, message: res.message, location: res.location },
+			res.ok ? 200 : 502
 		);
 	}
 
 	if (action === 'open_smb_dialog') {
-		const target = typeof body.host === 'string' ? body.host : typeof body.smbUrl === 'string' ? body.smbUrl : '';
+		const target =
+			typeof body.host === 'string'
+				? body.host
+				: typeof body.smbUrl === 'string'
+					? body.smbUrl
+					: '';
 		const res = await openNativeSmbConnectDialog(target);
 		return json(res, { status: res.ok ? 200 : 400, headers: NO_STORE });
 	}

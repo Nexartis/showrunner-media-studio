@@ -23,7 +23,7 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { parseSourceRoots } from './local-sqlite/source-roots.ts';
-import { readStorageLocations } from './storage-locations.ts';
+import { getEnabledStorageLocationsForRole } from './storage-locations.ts';
 
 export const ARTIFACT_ROOT_ENV = 'MEDIA_STUDIO_ARTIFACT_ROOT';
 export const SOURCE_ROOTS_ENV = 'MEDIA_STUDIO_SOURCE_ROOTS_JSON';
@@ -135,12 +135,11 @@ export function resolveMediaRoots(runtime: Record<string, unknown> = {}): MediaR
 			roots.add(resolve(dir));
 		}
 	}
-	// Admit enabled user-configured storage locations (external drives, Synology NAS, custom folders)
+	// Admit enabled user-configured `media_library` storage locations (external USB, NAS, custom folders)
+	// using kernel mount-table verification so sleeping SMB mounts never stall stream requests.
 	try {
-		for (const loc of readStorageLocations()) {
-			if (loc.enabled && loc.path && existsSync(loc.path)) {
-				roots.add(resolve(loc.path));
-			}
+		for (const loc of getEnabledStorageLocationsForRole('media_library')) {
+			if (loc.path) roots.add(resolve(loc.path));
 		}
 	} catch {
 		// Never break media boundary resolution if storage config is unreadable

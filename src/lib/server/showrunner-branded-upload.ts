@@ -32,7 +32,10 @@ import {
 	resolveDesktopIntakeRoot,
 	type StoredDesktopShowrunnerSession
 } from './local-showrunner-session';
-import { recordCloudVerifiedBranded } from './disk-hygiene';
+import {
+	extractContentDidFromFileName,
+	recordCloudVerifiedBranded
+} from './disk-hygiene';
 import { logger } from './logger';
 import { PLANE_HOSTS } from './studio-env';
 
@@ -137,9 +140,7 @@ const BRANDED_VARIANT_SURFACE_CLASS = 'branded_variant';
 
 export function resolveOriginalContentDid(item: BrandingReviewItem): string | null {
 	if (item.contentDid && item.contentDid.startsWith('did:')) return item.contentDid.trim();
-	const match = item.fileName.match(/upload-([A-Za-z0-9]+)/u);
-	if (match) return `did:webvh:prod.ocmeregistry.com:content:upload-${match[1]}`;
-	return null;
+	return extractContentDidFromFileName(item.fileName);
 }
 
 export function buildBrandedDescription(item: BrandingReviewItem): string {
@@ -275,6 +276,33 @@ export class ShowrunnerBrandedUploadManager {
 	private activeJob: BrandedUploadJobSnapshot | null = null;
 	private lastJob: BrandedUploadJobSnapshot | null = null;
 	private abortController: AbortController | null = null;
+	private starting = false;
+	private completionListeners = new Set<(job: BrandedUploadJobSnapshot) => void>();
+
+	onJobCompleted(listener: (job: BrandedUploadJobSnapshot) => void): () => void {
+		this.completionListeners.add(listener);
+		return () => {
+			this.completionListeners.delete(listener);
+		};
+	}
+
+	private emitJobCompleted(job: BrandedUploadJobSnapshot): void {
+		const snapshot = structuredClone(job);
+		for (const listener of this.completionListeners) {
+			try {
+				listener(snapshot);
+			} catch {
+				// Listener error must never disrupt upload manager state
+			}
+		}
+	}
+
+	getActiveUploadPaths(): string[] {
+		if (!this.activeJob || this.activeJob.status !== 'running') return [];
+		return this.activeJob.items
+			.filter((item) => item.brandedPath)
+			.map((item) => item.brandedPath);
+	}
 
 	private recomputeCounts(job: BrandedUploadJobSnapshot): void {
 		let queued = 0;
@@ -390,8 +418,19 @@ export class ShowrunnerBrandedUploadManager {
 					continue;
 				}
 				const a = remote.byContentDid.get(did);
-				if (a?.status === 'branded_approved' && a.brandedMediaDid) {
-					syncedCount += 1;
+				if (a?.status === 'branded_approved' && a.brandedMediaDid && item.brandedPath) {
+					let upToDate = false;
+					try {
+						const localSha = sha256FileSync(item.brandedPath);
+						upToDate = isRemoteUpToDate(a, localSha, item);
+					} catch {
+						upToDate = false;
+					}
+					if (upToDate) {
+						syncedCount += 1;
+					} else {
+						pendingUploadCount += 1;
+					}
 				} else if (a?.status === 'branded_pending_approval' && a.brandedMediaDid) {
 					pendingApprovalCount += 1;
 				} else {
@@ -429,77 +468,86 @@ export class ShowrunnerBrandedUploadManager {
 		if (this.activeJob && this.activeJob.status === 'running') {
 			return this.getActiveJob()!;
 		}
-
-		const fetchFn = options.fetchFn ?? fetch;
-		const rawSession = readStoredDesktopSession();
-		if (!rawSession?.showrunnerBaseUrl) {
-			throw new Error('showrunner_not_connected');
+		if (this.starting) {
+			throw new Error('branded_upload_already_starting');
 		}
-		const fresh = await ensureFreshDesktopSession({ session: rawSession, fetchFn });
-		const session = fresh.ok ? fresh.session : rawSession;
-		const baseUrl = session.showrunnerBaseUrl!.replace(/\/+$/u, '');
-		const gatewayUrl = PLANE_HOSTS[session.plane].gateway;
+		this.starting = true;
+		try {
+			const fetchFn = options.fetchFn ?? fetch;
+			const rawSession = readStoredDesktopSession();
+			if (!rawSession?.showrunnerBaseUrl) {
+				throw new Error('showrunner_not_connected');
+			}
+			const fresh = await ensureFreshDesktopSession({ session: rawSession, fetchFn });
+			const session = fresh.ok ? fresh.session : rawSession;
+			const baseUrl = session.showrunnerBaseUrl!.replace(/\/+$/u, '');
+			const gatewayUrl = PLANE_HOSTS[session.plane].gateway;
 
-		const reviewList = listBrandingReviews(options.runtime ?? {});
-		const shaFilter = options.sourceShas?.length ? new Set(options.sourceShas) : null;
-		const selected = reviewList.items.filter((item) => {
-			if (item.isTest) return false;
-			if (item.decision !== 'approved') return false;
-			if (!item.brandedPath || !existsSync(item.brandedPath)) return false;
-			if (shaFilter && !shaFilter.has(item.sourceSha256)) return false;
-			return true;
-		});
+			const reviewList = listBrandingReviews(options.runtime ?? {});
+			const shaFilter = options.sourceShas?.length ? new Set(options.sourceShas) : null;
+			const selected = reviewList.items.filter((item) => {
+				if (item.isTest) return false;
+				if (item.decision !== 'approved') return false;
+				if (!item.brandedPath || !existsSync(item.brandedPath)) return false;
+				if (shaFilter && !shaFilter.has(item.sourceSha256)) return false;
+				return true;
+			});
 
-		const now = new Date().toISOString();
-		const job: BrandedUploadJobSnapshot = {
-			id: `branded-upload-${randomUUID().slice(0, 8)}`,
-			status: 'running',
-			showrunnerBaseUrl: baseUrl,
-			showrunnerDid: session.showrunnerDid,
-			siteDid: null,
-			autoApprove: options.autoApprove !== false,
-			trigger: options.trigger ?? 'manual',
-			compId: options.compId ?? null,
-			startedAt: now,
-			completedAt: null,
-			counts: {
-				total: selected.length,
-				queued: selected.length,
-				active: 0,
-				uploaded: 0,
-				alreadySynced: 0,
-				skipped: 0,
-				failed: 0
-			},
-			items: selected.map((item) => ({
-				sourceSha256: item.sourceSha256,
-				contentDid: resolveOriginalContentDid(item),
-				title: item.label.title,
-				artist: item.label.artist,
-				handle: item.label.handle,
-				brandedPath: item.brandedPath!,
-				brandedSha256: null,
-				phase: 'queued',
-				percent: 0,
-				updatedAt: now
-			})),
-			error: null
-		};
+			const now = new Date().toISOString();
+			const job: BrandedUploadJobSnapshot = {
+				id: `branded-upload-${randomUUID().slice(0, 8)}`,
+				status: 'running',
+				showrunnerBaseUrl: baseUrl,
+				showrunnerDid: session.showrunnerDid,
+				siteDid: null,
+				autoApprove: options.autoApprove !== false,
+				trigger: options.trigger ?? 'manual',
+				compId: options.compId ?? null,
+				startedAt: now,
+				completedAt: null,
+				counts: {
+					total: selected.length,
+					queued: selected.length,
+					active: 0,
+					uploaded: 0,
+					alreadySynced: 0,
+					skipped: 0,
+					failed: 0
+				},
+				items: selected.map((item) => ({
+					sourceSha256: item.sourceSha256,
+					contentDid: resolveOriginalContentDid(item),
+					title: item.label.title,
+					artist: item.label.artist,
+					handle: item.label.handle,
+					brandedPath: item.brandedPath!,
+					brandedSha256: null,
+					phase: 'queued',
+					percent: 0,
+					updatedAt: now
+				})),
+				error: null
+			};
 
-		this.activeJob = job;
-		this.abortController = new AbortController();
+			const controller = new AbortController();
+			this.activeJob = job;
+			this.abortController = controller;
 
-		if (selected.length === 0) {
-			job.status = 'completed';
-			job.completedAt = new Date().toISOString();
-			this.lastJob = structuredClone(job);
-			this.activeJob = null;
-			return structuredClone(job);
+			if (selected.length === 0) {
+				job.status = 'completed';
+				job.completedAt = new Date().toISOString();
+				this.lastJob = structuredClone(job);
+				this.activeJob = null;
+				this.abortController = null;
+				return structuredClone(job);
+			}
+
+			// Run asynchronously in the background so API callers get immediate 202 + progress polling
+			void this.runJob(job, selected, session, baseUrl, gatewayUrl, fetchFn, controller);
+			return this.getActiveJob()!;
+		} finally {
+			this.starting = false;
 		}
-
-		// Run asynchronously in the background so API callers get immediate 202 + progress polling
-		void this.runJob(job, selected, session, baseUrl, gatewayUrl, fetchFn, this.abortController.signal);
-		return this.getActiveJob()!;
 	}
 
 	private async runJob(
@@ -509,8 +557,9 @@ export class ShowrunnerBrandedUploadManager {
 		baseUrl: string,
 		gatewayUrl: string,
 		fetchFn: typeof fetch,
-		signal: AbortSignal
+		controller: AbortController
 	): Promise<void> {
+		const signal = controller.signal;
 		try {
 			const remote = await fetchAllRemoteAssignments(baseUrl, initialSession, fetchFn);
 			let latestSession = remote.session;
@@ -602,7 +651,10 @@ export class ShowrunnerBrandedUploadManager {
 			if (this.activeJob?.id === job.id) {
 				this.activeJob = null;
 			}
-			this.abortController = null;
+			if (this.abortController === controller) {
+				this.abortController = null;
+			}
+			this.emitJobCompleted(job);
 		}
 	}
 
@@ -773,12 +825,27 @@ export class ShowrunnerBrandedUploadManager {
 						}
 					}
 
-					// Retry transient upstream 5xx / delegation verification hiccups on non-streaming requests
+					// Retry transient upstream 5xx / 401 token expiry on non-streaming requests
 					const isStreamBody =
 						typeof ReadableStream !== 'undefined' && requestInit.body instanceof ReadableStream;
 					let res: Response | null = null;
+					let refreshedOn401 = false;
 					for (let attempt = 1; attempt <= 3; attempt += 1) {
 						res = await fetchFn(resource, { ...requestInit, headers });
+						if (res.status === 401 && !isStreamBody && !refreshedOn401 && !signal.aborted) {
+							refreshedOn401 = true;
+							const latest = await ensureFreshDesktopSession({
+								session: readStoredDesktopSession() ?? session,
+								fetchFn,
+								minTtlSeconds: 3600
+							});
+							if (latest.ok) {
+								session = latest.session;
+								updateSession(session);
+								headers.set('Authorization', `Bearer ${session.accessToken}`);
+								continue;
+							}
+						}
 						if (res.ok || res.status < 500 || isStreamBody || attempt === 3 || signal.aborted) {
 							return res;
 						}
@@ -929,17 +996,19 @@ export class ShowrunnerBrandedUploadManager {
 					? 'Uploaded, registered & approved in Showrunner Branded Library.'
 					: 'Uploaded & registered (pending approval on Showrunner).'
 			});
-			try {
-				recordCloudVerifiedBranded(resolveDesktopIntakeRoot(), {
-					sourcePath: reviewItem.filePath,
-					brandedPath: filePath,
-					contentDid: originalContentDid,
-					title: reviewItem.label.title,
-					creatorName: reviewItem.label.artist,
-					verifiedAt: new Date().toISOString()
-				});
-			} catch {
-				// Non-fatal
+			if (job.autoApprove) {
+				try {
+					recordCloudVerifiedBranded(resolveDesktopIntakeRoot(), {
+						sourcePath: reviewItem.filePath,
+						brandedPath: filePath,
+						contentDid: originalContentDid,
+						title: reviewItem.label.title,
+						creatorName: reviewItem.label.artist,
+						verifiedAt: new Date().toISOString()
+					});
+				} catch {
+					// Non-fatal
+				}
 			}
 		} catch (cause) {
 			touch({

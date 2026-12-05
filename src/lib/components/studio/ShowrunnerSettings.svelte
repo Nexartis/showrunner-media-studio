@@ -54,13 +54,6 @@
 			status: string;
 		}>;
 		mcpClientConfig: Record<string, unknown>;
-		recentReceipts: Array<{
-			receiptId: string;
-			tool: string;
-			status: string;
-			layer1: string;
-			timestamp: string;
-		}>;
 	}
 	let agentOsInfo = $state<AgentOsSettingsInfo | null>(null);
 	let agentBackend = $state<AgentBackendPublicView | null>(null);

@@ -11,9 +11,13 @@ import {
 	getPrimaryStoragePathForRole,
 	readStorageLocations,
 	removeStorageLocationById,
+	sanitizeSmbUrl,
 	updateStorageLocationById
 } from '$lib/server/storage-locations';
-import { prunePublishedWheelArtifacts } from '$lib/server/disk-hygiene';
+import {
+	archiveAndPrunePublishedWheelAsync,
+	prunePublishedWheelArtifacts
+} from '$lib/server/disk-hygiene';
 
 const tempDirs: string[] = [];
 const prevEnv = process.env.MEDIA_STUDIO_STORAGE_CONFIG_PATH;
@@ -28,7 +32,7 @@ afterEach(() => {
 });
 
 describe('user-configured storage locations and role wiring', () => {
-	it('persists added NAS/external storage, updates roles, and rejects forbidden system paths', () => {
+	it('persists added NAS/external storage, strips SMB passwords, updates roles, and rejects forbidden paths', () => {
 		const root = mkdtempSync(join(tmpdir(), 'aimvs-storage-cfg-'));
 		tempDirs.push(root);
 		process.env.MEDIA_STUDIO_STORAGE_CONFIG_PATH = join(root, 'storage-locations.json');
@@ -36,36 +40,41 @@ describe('user-configured storage locations and role wiring', () => {
 		const nasDir = join(root, 'nas-share');
 		mkdirSync(nasDir, { recursive: true });
 
-		const forbidden = addOrUpdateStorageLocation({ path: '/etc', label: 'Bad' });
-		expect(forbidden.ok).toBe(false);
+		expect(addOrUpdateStorageLocation({ path: '/etc', label: 'Bad' }).ok).toBe(false);
+		expect(addOrUpdateStorageLocation({ path: '/System/Library', label: 'Bad2' }).ok).toBe(false);
+		expect(addOrUpdateStorageLocation({ path: '/Volumes', label: 'Bad3' }).ok).toBe(false);
+
+		// Embedded passwords in SMB URLs must be stripped before persistence
+		expect(sanitizeSmbUrl('smb://tony:supersecret@nas.local/media')).toBe('smb://tony@nas.local/media');
 
 		const added = addOrUpdateStorageLocation({
 			label: 'Synology DS923+',
 			path: nasDir,
 			kind: 'nas',
-			smbUrl: 'smb://tony@DS923plus.local/_AIMVS-UPLOADS-r5',
+			smbUrl: 'smb://tony:secret123@DS923plus.local/_AIMVS-UPLOADS-r5',
 			roles: ['media_library', 'published_archive']
 		});
 		expect(added.ok).toBe(true);
 		if (!added.ok) return;
-		expect(added.location.online).toBe(true);
+		expect(added.location.enabled).toBe(true);
+		expect(added.location.smbUrl).toBe('smb://tony@DS923plus.local/_AIMVS-UPLOADS-r5');
 		expect(added.location.roles).toEqual(['media_library', 'published_archive']);
 		expect(getPrimaryStoragePathForRole('published_archive')).toBe(nasDir);
 		expect(getEnabledStorageLocationsForRole('media_library')).toHaveLength(1);
 
 		const updated = updateStorageLocationById(added.location.id, {
-			roles: ['media_library', 'render_scratch']
+			roles: ['media_library']
 		});
 		expect(updated.ok).toBe(true);
 		expect(getPrimaryStoragePathForRole('published_archive')).toBeNull();
-		expect(getPrimaryStoragePathForRole('render_scratch')).toBe(nasDir);
+		expect(getPrimaryStoragePathForRole('media_library')).toBe(nasDir);
 
 		const removed = removeStorageLocationById(added.location.id);
 		expect(removed.removed).toBe(true);
 		expect(readStorageLocations()).toHaveLength(0);
 	});
 
-	it('automatically archives published broadcast masters to published_archive storage before pruning local SSD copies', () => {
+	it('fails CLOSED when published_archive is offline, then archives & prunes once online', async () => {
 		const root = mkdtempSync(join(tmpdir(), 'aimvs-storage-archive-'));
 		tempDirs.push(root);
 		process.env.MEDIA_STUDIO_STORAGE_CONFIG_PATH = join(root, 'storage-locations.json');
@@ -74,10 +83,10 @@ describe('user-configured storage locations and role wiring', () => {
 		const outDir = join(root, 'dj-sets-drafts-v2');
 		const compDir = join(outDir, 'comp-09');
 		const delDir = join(outDir, 'delivery-versions', 'comp-09', 'rev1');
-		mkdirSync(archiveDir, { recursive: true });
 		mkdirSync(compDir, { recursive: true });
 		mkdirSync(delDir, { recursive: true });
 
+		// Configure archive volume BEFORE it exists (simulating offline NAS)
 		addOrUpdateStorageLocation({
 			label: 'Synology Archive',
 			path: archiveDir,
@@ -92,7 +101,20 @@ describe('user-configured storage locations and role wiring', () => {
 		writeFileSync(join(compDir, 'compilation.json'), '{"id":"comp-09"}\n');
 		writeFileSync(join(compDir, 'render-plan.json'), '{"digest":"abc"}\n');
 
-		const res = prunePublishedWheelArtifacts(outDir, 'comp-09');
+		// Sync prune must refuse to delete local SSD master while published_archive is configured
+		const syncAttempt = prunePublishedWheelArtifacts(outDir, 'comp-09');
+		expect(syncAttempt.skippedAwaitingArchive).toBe(true);
+		expect(existsSync(master)).toBe(true);
+
+		// Async archive + prune must ALSO fail closed while NAS path is offline!
+		const offlineAttempt = await archiveAndPrunePublishedWheelAsync(outDir, 'comp-09');
+		expect(offlineAttempt.archiveFailed).toBe(true);
+		expect(existsSync(master)).toBe(true);
+		expect(existsSync(delMaster)).toBe(true);
+
+		// Bring archive volume online -> copies, verifies bytes, then unlinks local SSD copies
+		mkdirSync(archiveDir, { recursive: true });
+		const res = await archiveAndPrunePublishedWheelAsync(outDir, 'comp-09');
 		expect(res.archivedTo).toBeTruthy();
 		expect(existsSync(master)).toBe(false);
 		expect(existsSync(delMaster)).toBe(false);

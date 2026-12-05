@@ -11,20 +11,20 @@
 //   6. Broadcaster channel attachment (`POST /api/showrunner/playlists/add-to-channel`)
 
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { existsSync, openAsBlob, readFileSync, statSync } from 'node:fs';
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import { UploadPipeline } from '@nexartis/ric-sdk/core';
+import { writeJsonAtomic } from './atomic-file';
 import {
 	absorbDesktopSetCookieRotation,
 	buildDesktopAuthHeaders,
 	ensureFreshDesktopSession,
 	readStoredDesktopSession,
+	resolveDesktopIntakeRoot,
 	type StoredDesktopShowrunnerSession
 } from './local-showrunner-session';
-import { archiveAndPrunePublishedWheelAsync } from './disk-hygiene';
+import { archiveAndPrunePublishedWheelAsync, readDiskHygienePolicy } from './disk-hygiene';
 import { logger } from './logger';
 import { PLANE_HOSTS } from './studio-env';
 
@@ -109,20 +109,12 @@ async function writeBroadcastStateFile(
 	outDir: string,
 	records: Record<string, CompilationBroadcastRecord>
 ): Promise<void> {
-	await mkdir(outDir, { recursive: true });
-	const target = stateFilePath(outDir);
-	const tmp = `${target}.${randomUUID()}.tmp`;
 	const payload: BroadcastStateFile = {
 		schema: 'aimvs-broadcast-publish-state/v1',
 		updatedAt: new Date().toISOString(),
 		records
 	};
-	try {
-		await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`);
-		await rename(tmp, target);
-	} finally {
-		await rm(tmp, { force: true });
-	}
+	await writeJsonAtomic(stateFilePath(outDir), payload);
 }
 
 async function probeDurationSeconds(filePath: string): Promise<number | null> {
@@ -296,12 +288,83 @@ export interface StartWheelPublishParams {
 
 class ShowrunnerWheelPublishManager {
 	private activeJobs = new Map<string, CompilationBroadcastRecord>();
+	private attachLocks = new Map<string, Promise<CompilationBroadcastRecord>>();
 	private writeLock: Promise<void> = Promise.resolve();
 	private hlsWatchers = new Map<string, ReturnType<typeof setInterval>>();
 	private hlsPollInFlight = new Set<string>();
 
 	getPersistedRecords(outDir: string): Record<string, CompilationBroadcastRecord> {
 		return readBroadcastStateFile(outDir);
+	}
+
+	async reconcileInterruptedJobs(outDir: string): Promise<number> {
+		const transientPhases = new Set<WheelPublishPhase>([
+			'registering_playlist',
+			'probing_master',
+			'uploading_wheel',
+			'publishing_registry',
+			'linking_wheel',
+			'attaching_channel'
+		]);
+		const records = readBroadcastStateFile(outDir);
+		let reconciled = 0;
+		const now = new Date().toISOString();
+		for (const [compId, rec] of Object.entries(records)) {
+			if (this.activeJobs.has(compId)) continue;
+			if (!transientPhases.has(rec.phase)) continue;
+			rec.phase = 'failed';
+			rec.error = 'Interrupted by app restart — click Re-sync to resume.';
+			rec.message = rec.error;
+			rec.updatedAt = now;
+			await this.persistRecord(outDir, rec);
+			reconciled += 1;
+		}
+		return reconciled;
+	}
+
+	async recordExternalFailure(
+		outDir: string,
+		compId: string,
+		message: string
+	): Promise<void> {
+		const existing = this.activeJobs.get(compId) ?? readBroadcastStateFile(outDir)[compId];
+		const now = new Date().toISOString();
+		const record: CompilationBroadcastRecord = existing
+			? {
+					...structuredClone(existing),
+					phase: 'failed',
+					error: message,
+					message: `Auto-publish failed: ${message}`,
+					updatedAt: now
+				}
+			: {
+					compId,
+					title: compId,
+					planDigest: '',
+					masterSha256: '',
+					masterPath: '',
+					phase: 'failed',
+					percent: 0,
+					message: `Auto-publish failed: ${message}`,
+					error: message,
+					playlistId: null,
+					playlistDid: null,
+					wheelContentDid: null,
+					wheelMediaDid: null,
+					wheelStorageKey: null,
+					hlsStatus: null,
+					hlsPercent: null,
+					hlsStageLabel: null,
+					hlsEtaLabel: null,
+					channelId: null,
+					channelName: null,
+					channelAttachStatus: 'failed',
+					showrunnerBaseUrl: null,
+					startedAt: now,
+					updatedAt: now,
+					completedAt: null
+				};
+		await this.persistRecord(outDir, record);
 	}
 
 	/**
@@ -372,11 +435,20 @@ class ShowrunnerWheelPublishManager {
 				for (const id of targetIds) {
 					const rec = stored[id];
 					if (!rec?.playlistId) continue;
+					// Never clobber an active pre-HLS upload/publish pipeline with remote HLS polling
+					const activeJob = this.activeJobs.get(id);
 					if (
-						rec.phase !== 'encoding_hls' &&
-						rec.channelAttachStatus !== 'deferred_pending_hls' &&
-						rec.hlsStatus === 'ready'
+						activeJob &&
+						activeJob.phase !== 'encoding_hls' &&
+						activeJob.phase !== 'published_to_broadcaster'
 					) {
+						continue;
+					}
+					const needsHlsPoll =
+						rec.phase === 'encoding_hls' ||
+						rec.channelAttachStatus === 'deferred_pending_hls' ||
+						(rec.phase === 'published_to_broadcaster' && rec.hlsStatus !== 'ready');
+					if (!needsHlsPoll) {
 						continue;
 					}
 					try {
@@ -466,6 +538,26 @@ class ShowrunnerWheelPublishManager {
 		channelName?: string | null;
 		fetchFn?: typeof fetch;
 	}): Promise<CompilationBroadcastRecord> {
+		const inFlight = this.attachLocks.get(params.compId);
+		if (inFlight) {
+			return inFlight;
+		}
+		const op = this.attachChannelUnlocked(params).finally(() => {
+			if (this.attachLocks.get(params.compId) === op) {
+				this.attachLocks.delete(params.compId);
+			}
+		});
+		this.attachLocks.set(params.compId, op);
+		return op;
+	}
+
+	private async attachChannelUnlocked(params: {
+		outDir: string;
+		compId: string;
+		channelId: string;
+		channelName?: string | null;
+		fetchFn?: typeof fetch;
+	}): Promise<CompilationBroadcastRecord> {
 		const fetchFn = params.fetchFn ?? fetch;
 		const stored = readBroadcastStateFile(params.outDir);
 		const rec = this.activeJobs.get(params.compId) ?? stored[params.compId];
@@ -502,8 +594,9 @@ class ShowrunnerWheelPublishManager {
 		};
 
 		let { res, body } = await callAddToChannel();
+		let alreadyPublishedOnChannel = false;
 
-		// Recover from a stuck non-published intent (e.g. after a transient upstream 500)
+		// Recover from a stuck non-published intent OR confirm already-published state on 409 CHANNEL_ATTACHED
 		if (res.status === 409 && body.code === 'CHANNEL_ATTACHED' && rec.hlsStatus === 'ready') {
 			try {
 				const airRes = await fetchFn(
@@ -518,7 +611,8 @@ class ShowrunnerWheelPublishManager {
 				const airBody = (await airRes.json().catch(() => ({}))) as {
 					data?: { summary?: { publicationState?: string } };
 				};
-				if (airBody.data?.summary?.publicationState === 'not-channel-published') {
+				const pubState = airBody.data?.summary?.publicationState ?? '';
+				if (pubState === 'not-channel-published') {
 					const rmRes = await fetchFn(`${baseUrl}/api/showrunner/playlists/remove-from-channel`, {
 						method: 'POST',
 						headers: {
@@ -536,6 +630,8 @@ class ShowrunnerWheelPublishManager {
 					if (rmRes.ok) {
 						({ res, body } = await callAddToChannel());
 					}
+				} else if (pubState.startsWith('published')) {
+					alreadyPublishedOnChannel = true;
 				}
 			} catch {
 				// Fall through to standard error handling
@@ -557,7 +653,7 @@ class ShowrunnerWheelPublishManager {
 			return structuredClone(rec);
 		}
 
-		if (!res.ok || body.success === false) {
+		if (!alreadyPublishedOnChannel && (!res.ok || body.success === false)) {
 			rec.channelAttachStatus = 'failed';
 			rec.error = body.error || body.message || `add-to-channel HTTP ${res.status}`;
 			rec.updatedAt = new Date().toISOString();
@@ -567,7 +663,7 @@ class ShowrunnerWheelPublishManager {
 		rec.channelId = params.channelId;
 		rec.channelName = params.channelName ?? rec.channelName ?? params.channelId;
 		rec.error = null;
-		if (body.status === 'pending' || rec.hlsStatus !== 'ready') {
+		if (!alreadyPublishedOnChannel && (body.status === 'pending' || rec.hlsStatus !== 'ready')) {
 			rec.channelAttachStatus = 'deferred_pending_hls';
 			rec.phase = 'encoding_hls';
 			rec.message = `Queued for ${rec.channelName} — auto-publishes when HLS encoding finishes.`;
@@ -577,7 +673,7 @@ class ShowrunnerWheelPublishManager {
 			rec.channelAttachStatus = 'published';
 			rec.phase = 'published_to_broadcaster';
 			rec.percent = 100;
-			rec.completedAt = new Date().toISOString();
+			rec.completedAt = rec.completedAt ?? new Date().toISOString();
 			rec.message = broadcastDid
 				? `Live on ${rec.channelName} (${broadcastDid}) and ready to schedule.`
 				: `Published to ${rec.channelName} and available to the broadcaster.`;
@@ -585,12 +681,15 @@ class ShowrunnerWheelPublishManager {
 		rec.updatedAt = new Date().toISOString();
 		await this.persistRecord(params.outDir, rec);
 		if (rec.phase === 'published_to_broadcaster' && rec.hlsStatus === 'ready') {
-			// Wheel is verified live on the channel with HLS ready and permanent R2 bytes;
-			// archive to configured published_archive storage (e.g. Synology NAS) and reclaim
-			// local SSD MP4s asynchronously without blocking the HTTP response.
-			void archiveAndPrunePublishedWheelAsync(params.outDir, params.compId).catch(() => {
-				// Non-fatal: periodic disk hygiene sweep will retry
-			});
+			const policy = readDiskHygienePolicy(resolveDesktopIntakeRoot());
+			if (policy.autoDeletePublishedWheels) {
+				// Wheel is verified live on the channel with HLS ready and permanent R2 bytes;
+				// archive to configured published_archive storage (e.g. Synology NAS) and reclaim
+				// local SSD MP4s asynchronously without blocking the HTTP response.
+				void archiveAndPrunePublishedWheelAsync(params.outDir, params.compId).catch(() => {
+					// Non-fatal: periodic disk hygiene sweep will retry
+				});
+			}
 		}
 		return structuredClone(rec);
 	}
@@ -677,7 +776,12 @@ class ShowrunnerWheelPublishManager {
 		let lastRefreshAt = Date.now();
 		const refreshSession = async (force = false) => {
 			if (!force && Date.now() - lastRefreshAt < 60_000) return session;
-			const fresh = await ensureFreshDesktopSession({ session, fetchFn });
+			const baseSession = force ? (readStoredDesktopSession() ?? session) : session;
+			const fresh = await ensureFreshDesktopSession({
+				session: baseSession,
+				fetchFn,
+				...(force ? { minTtlSeconds: 3600 } : {})
+			});
 			if (fresh.ok) {
 				session = fresh.session;
 				lastRefreshAt = Date.now();
@@ -795,7 +899,7 @@ class ShowrunnerWheelPublishManager {
 			const gatewayFetch: typeof fetch = async (resource, init = {}) => {
 				// Proactively refresh the desktop session during long 2+ GB uploads so
 				// access tokens never expire mid-upload or before /api/upload/finalize.
-				if (Date.now() - lastRefreshAt > 6 * 60_000) {
+				if (Date.now() - lastRefreshAt > 4 * 60_000) {
 					await refreshSession(true);
 				}
 				const urlStr =
@@ -823,16 +927,17 @@ class ShowrunnerWheelPublishManager {
 				if (
 					urlStr.includes('/api/upload/finalize') &&
 					typeof init.body === 'string' &&
-					durationSeconds &&
-					durationSeconds > 0
+					((durationSeconds && durationSeconds > 0) || thumbnailBase64)
 				) {
 					try {
 						const parsed = JSON.parse(init.body) as { metadata?: Record<string, unknown> };
 						if (parsed?.metadata && typeof parsed.metadata === 'object') {
 							if (
-								typeof parsed.metadata.durationSeconds !== 'number' ||
-								!Number.isFinite(parsed.metadata.durationSeconds) ||
-								parsed.metadata.durationSeconds <= 0
+								durationSeconds &&
+								durationSeconds > 0 &&
+								(typeof parsed.metadata.durationSeconds !== 'number' ||
+									!Number.isFinite(parsed.metadata.durationSeconds) ||
+									parsed.metadata.durationSeconds <= 0)
 							) {
 								parsed.metadata.durationSeconds = durationSeconds;
 							}
@@ -929,55 +1034,73 @@ class ShowrunnerWheelPublishManager {
 					await refreshSession(false);
 					const pollUrl = finalizeState.pollUrl;
 					if (pollUrl) {
-						const pollTarget = pollUrl.startsWith('http') ? pollUrl : `${gatewayUrl}${pollUrl}`;
-						const pollRes = await gatewayFetch(pollTarget, { method: 'GET' });
-						const pollJson = (await pollRes.json().catch(() => ({}))) as {
-							data?: {
-								status?: string;
-								error?: string;
-								contentDid?: string;
-								draftId?: string;
-								storageKey?: string;
-								result?: { contentDid?: string; draftId?: string; storageKey?: string };
+						try {
+							const pollTarget = new URL(pollUrl, gatewayUrl).href;
+							const pollRes = await gatewayFetch(pollTarget, {
+								method: 'GET',
+								signal: AbortSignal.timeout(15_000)
+							});
+							const pollJson = (await pollRes.json().catch(() => ({}))) as {
+								data?: {
+									status?: string;
+									error?: string;
+									contentDid?: string;
+									draftId?: string;
+									storageKey?: string;
+									result?: { contentDid?: string; draftId?: string; storageKey?: string };
+								};
 							};
-						};
-						const pd = pollJson.data;
-						if (pd?.status === 'failed') {
-							throw new Error(pd.error || 'RIC Gateway async finalize failed.');
+							const pd = pollJson.data;
+							if (pd?.status === 'failed') {
+								throw new Error(pd.error || 'RIC Gateway async finalize failed.');
+							}
+							const candDid =
+								pd?.contentDid || pd?.draftId || pd?.result?.contentDid || pd?.result?.draftId || '';
+							const candKey = pd?.storageKey || pd?.result?.storageKey || '';
+							if (candDid.trim()) uploadedContentDid = candDid.trim();
+							if (candKey.trim()) uploadedStorageKey = candKey.trim();
+							if (uploadedContentDid && uploadedStorageKey) break;
+						} catch (pollErr) {
+							if (
+								pollErr instanceof Error &&
+								pollErr.message.includes('RIC Gateway async finalize failed')
+							) {
+								throw pollErr;
+							}
+							// Transient poll timeout or network hiccup — fall through to check-duplicate & retry
 						}
-						const candDid =
-							pd?.contentDid || pd?.draftId || pd?.result?.contentDid || pd?.result?.draftId || '';
-						const candKey = pd?.storageKey || pd?.result?.storageKey || '';
-						if (candDid.trim()) uploadedContentDid = candDid.trim();
-						if (candKey.trim()) uploadedStorageKey = candKey.trim();
-						if (uploadedContentDid && uploadedStorageKey) break;
 					}
-					const dupRes = await gatewayFetch(`${gatewayUrl}/api/upload/check-duplicate`, {
-						method: 'POST',
-						headers: { 'content-type': 'application/json' },
-						body: JSON.stringify({
-							fileHash: params.masterSha256,
-							fileName,
-							fileSize: file.size
-						})
-					});
-					const dupJson = (await dupRes.json().catch(() => ({}))) as {
-						data?: {
+					try {
+						const dupRes = await gatewayFetch(`${gatewayUrl}/api/upload/check-duplicate`, {
+							method: 'POST',
+							headers: { 'content-type': 'application/json' },
+							body: JSON.stringify({
+								fileHash: params.masterSha256,
+								fileName,
+								fileSize: file.size
+							}),
+							signal: AbortSignal.timeout(15_000)
+						});
+						const dupJson = (await dupRes.json().catch(() => ({}))) as {
+							data?: {
+								isDuplicate?: boolean;
+								existingContentDid?: string;
+								existingStorageKey?: string;
+								existingFiles?: string[];
+							};
 							isDuplicate?: boolean;
 							existingContentDid?: string;
 							existingStorageKey?: string;
 							existingFiles?: string[];
 						};
-						isDuplicate?: boolean;
-						existingContentDid?: string;
-						existingStorageKey?: string;
-						existingFiles?: string[];
-					};
-					const dup = dupJson.data ?? dupJson;
-					uploadedContentDid = uploadedContentDid || dup.existingContentDid?.trim() || '';
-					uploadedStorageKey =
-						uploadedStorageKey || dup.existingStorageKey?.trim() || dup.existingFiles?.[0]?.trim() || '';
-					if (uploadedContentDid && uploadedStorageKey) break;
+						const dup = dupJson.data ?? dupJson;
+						uploadedContentDid = uploadedContentDid || dup.existingContentDid?.trim() || '';
+						uploadedStorageKey =
+							uploadedStorageKey || dup.existingStorageKey?.trim() || dup.existingFiles?.[0]?.trim() || '';
+						if (uploadedContentDid && uploadedStorageKey) break;
+					} catch {
+						// Retry on next tick until deadline
+					}
 					await new Promise((r) => setTimeout(r, 3_000));
 				}
 			}
@@ -1026,7 +1149,12 @@ class ShowrunnerWheelPublishManager {
 					}
 					published = directPub.data ?? directPub;
 				} else {
-					published = await pipeline.publish(uploadedContentDid, publishMeta);
+					logger.info('showrunner_wheel_publish_already_registered', {
+						compId: params.compId,
+						contentDid: uploadedContentDid,
+						isDuplicate: Boolean(uploaded.isDuplicate)
+					});
+					published = { contentDid: uploadedContentDid, mediaDid: null };
 				}
 			}
 			const linkContentDid = published.contentDid || uploadedContentDid;
@@ -1081,6 +1209,9 @@ class ShowrunnerWheelPublishManager {
 				hlsStageLabel: linked.hlsStatus === 'ready' ? 'Complete' : 'Queued for HLS encoding',
 				message: 'Wheel uploaded & linked. HLS broadcast encoding started…'
 			});
+			if (linked.hlsStatus !== 'ready') {
+				this.ensureHlsWatcher(params.outDir, fetchFn);
+			}
 
 			// ── Stage 6: Attach to Broadcast Channel (deferred publish intent if HLS still encoding) ──
 			if (params.publishToBroadcaster !== false) {

@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { formatBytes } from '$lib/utils/format';
 	import type {
 		DiscoveredVolume,
 		StorageKind,
@@ -15,6 +16,8 @@
 	let loading = $state(true);
 	let busyId = $state<string | null>(null);
 	let savingNew = $state(false);
+	let connectingSmb = $state(false);
+	let confirmRemoveId = $state<string | null>(null);
 	let statusNotice = $state('');
 	let statusError = $state('');
 
@@ -23,24 +26,16 @@
 	let newKind = $state<StorageKind>('nas');
 	let newSmbUrl = $state('');
 	let newRoles = $state<StorageRole[]>(['media_library', 'published_archive']);
-	let smbConnectHost = $state('DS923plus.local');
+	let smbConnectHost = $state('');
 
-	function formatBytes(bytes: number | null): string {
-		if (bytes === null || !Number.isFinite(bytes) || bytes < 0) return '—';
-		const tb = 1024 ** 4;
-		const gb = 1024 ** 3;
-		const mb = 1024 ** 2;
-		if (bytes >= tb) return `${(bytes / tb).toFixed(1)} TB`;
-		if (bytes >= gb) return `${(bytes / gb).toFixed(1)} GB`;
-		return `${Math.max(1, Math.round(bytes / mb))} MB`;
-	}
+	const isMutating = $derived(Boolean(busyId) || savingNew || connectingSmb);
 
 	async function refreshStorage() {
 		loading = true;
 		statusError = '';
 		try {
 			const res = await fetch('/api/local/storage', { cache: 'no-store' });
-			const data = (await res.json()) as {
+			const data = (await res.json().catch(() => ({}))) as {
 				ok?: boolean;
 				locations?: StorageLocationStatus[];
 				discoveredVolumes?: DiscoveredVolume[];
@@ -63,23 +58,37 @@
 	}
 
 	async function postStorage(payload: Record<string, unknown>) {
-		const res = await fetch('/api/local/storage', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify(payload)
-		});
-		const data = (await res.json()) as {
-			ok?: boolean;
-			locations?: StorageLocationStatus[];
-			discoveredVolumes?: DiscoveredVolume[];
-			rolesCatalog?: StorageRoleMeta[];
-			message?: string;
-			error?: string;
-		};
-		if (Array.isArray(data.locations)) locations = data.locations;
-		if (Array.isArray(data.discoveredVolumes)) discoveredVolumes = data.discoveredVolumes;
-		if (Array.isArray(data.rolesCatalog)) rolesCatalog = data.rolesCatalog;
-		return { ok: res.ok && Boolean(data.ok), data };
+		try {
+			const res = await fetch('/api/local/storage', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(payload)
+			});
+			const data = (await res.json().catch(() => ({}))) as {
+				ok?: boolean;
+				locations?: StorageLocationStatus[];
+				discoveredVolumes?: DiscoveredVolume[];
+				rolesCatalog?: StorageRoleMeta[];
+				message?: string;
+				error?: string;
+			};
+			if (Array.isArray(data.locations)) locations = data.locations;
+			if (Array.isArray(data.discoveredVolumes)) discoveredVolumes = data.discoveredVolumes;
+			if (Array.isArray(data.rolesCatalog)) rolesCatalog = data.rolesCatalog;
+			return {
+				ok: res.ok && Boolean(data.ok),
+				data: res.ok
+					? data
+					: { ...data, message: data.message ?? data.error ?? `Request failed (HTTP ${res.status}).` }
+			};
+		} catch (err) {
+			return {
+				ok: false,
+				data: {
+					message: err instanceof Error ? err.message : 'Network error updating storage.'
+				}
+			};
+		}
 	}
 
 	async function quickAddVolume(vol: DiscoveredVolume) {
@@ -111,7 +120,7 @@
 	async function handleAddCustom(event: Event) {
 		event.preventDefault();
 		if (!newPath.trim()) {
-			statusError = 'Enter an absolute folder or mount path (e.g. /Volumes/_AIMVS-UPLOADS-r5).';
+			statusError = 'Enter an absolute folder or mount path (e.g. /Volumes/MediaArchive).';
 			return;
 		}
 		savingNew = true;
@@ -209,6 +218,7 @@
 
 	async function removeLocation(loc: StorageLocationStatus) {
 		busyId = loc.id;
+		confirmRemoveId = null;
 		statusError = '';
 		statusNotice = '';
 		try {
@@ -227,16 +237,21 @@
 	}
 
 	async function openSmbDialog() {
+		connectingSmb = true;
 		statusError = '';
 		statusNotice = '';
-		const { ok, data } = await postStorage({
-			action: 'open_smb_dialog',
-			host: smbConnectHost.trim()
-		});
-		if (!ok) {
-			statusError = data.message ?? data.error ?? 'Could not open native SMB Connect dialog.';
-		} else {
-			statusNotice = data.message ?? 'Opened macOS Connect to Server dialog.';
+		try {
+			const { ok, data } = await postStorage({
+				action: 'open_smb_dialog',
+				host: smbConnectHost.trim()
+			});
+			if (!ok) {
+				statusError = data.message ?? data.error ?? 'Could not open native SMB Connect dialog.';
+			} else {
+				statusNotice = data.message ?? 'Opened macOS Connect to Server dialog.';
+			}
+		} finally {
+			connectingSmb = false;
 		}
 	}
 
@@ -252,13 +267,18 @@
 		<div>
 			<h2 class="storage-title">Storage Locations &amp; Network Drives (NAS / USB / Local)</h2>
 			<p class="storage-desc">
-				Attach external drives, Synology SMB shares, or local folders and choose what Showrunner Media
-				Studio uses each volume for — media browsing, automatic archive of published broadcast wheels,
-				intake downloads, or render scratch.
+				Attach external drives, SMB network shares, or local folders and choose what Showrunner Media
+				Studio uses each volume for — media library browsing or automatic archive of published
+				broadcast wheels.
 			</p>
 		</div>
 		<div class="storage-head-actions">
-			<button type="button" class="btn-secondary" disabled={loading} onclick={() => void refreshStorage()}>
+			<button
+				type="button"
+				class="btn-secondary"
+				disabled={loading || isMutating}
+				onclick={() => void refreshStorage()}
+			>
 				{loading ? 'Scanning…' : 'Refresh Volumes'}
 			</button>
 		</div>
@@ -290,7 +310,7 @@
 						<button
 							type="button"
 							class="btn-primary"
-							disabled={busyId === vol.path}
+							disabled={isMutating}
 							onclick={() => void quickAddVolume(vol)}
 						>
 							{busyId === vol.path ? 'Adding…' : '+ Add Storage'}
@@ -323,7 +343,7 @@
 							<button
 								type="button"
 								class="btn-secondary"
-								disabled={busyId === loc.id}
+								disabled={isMutating}
 								onclick={() => void reconnectLocation(loc)}
 							>
 								Reconnect NAS
@@ -332,19 +352,38 @@
 						<button
 							type="button"
 							class="btn-secondary"
-							disabled={busyId === loc.id}
+							disabled={isMutating}
 							onclick={() => void toggleLocationEnabled(loc)}
 						>
 							{loc.enabled ? 'Pause' : 'Enable'}
 						</button>
-						<button
-							type="button"
-							class="btn-secondary"
-							disabled={busyId === loc.id}
-							onclick={() => void removeLocation(loc)}
-						>
-							Remove
-						</button>
+						{#if confirmRemoveId === loc.id}
+							<button
+								type="button"
+								class="btn-danger"
+								disabled={isMutating}
+								onclick={() => void removeLocation(loc)}
+							>
+								Confirm Remove
+							</button>
+							<button
+								type="button"
+								class="btn-secondary"
+								disabled={isMutating}
+								onclick={() => (confirmRemoveId = null)}
+							>
+								Cancel
+							</button>
+						{:else}
+							<button
+								type="button"
+								class="btn-secondary"
+								disabled={isMutating}
+								onclick={() => (confirmRemoveId = loc.id)}
+							>
+								Remove
+							</button>
+						{/if}
 					</div>
 				</div>
 
@@ -361,22 +400,25 @@
 					{/if}
 				</div>
 
-				<div class="roles-grid">
-					{#each rolesCatalog as role (role.id)}
-						<label class="role-toggle" title={role.description}>
-							<input
-								type="checkbox"
-								checked={loc.roles.includes(role.id)}
-								disabled={busyId === loc.id}
-								onchange={() => void toggleLocationRole(loc, role.id)}
-							/>
-							<span>
-								<strong>{role.label}</strong>
-								<small>{role.description}</small>
-							</span>
-						</label>
-					{/each}
-				</div>
+				<fieldset class="roles-fieldset">
+					<legend class="sr-only">Assigned roles for {loc.label}</legend>
+					<div class="roles-grid">
+						{#each rolesCatalog as role (role.id)}
+							<label class="role-toggle" title={role.description}>
+								<input
+									type="checkbox"
+									checked={loc.roles.includes(role.id)}
+									disabled={isMutating}
+									onchange={() => void toggleLocationRole(loc, role.id)}
+								/>
+								<span>
+									<strong>{role.label}</strong>
+									<small>{role.description}</small>
+								</span>
+							</label>
+						{/each}
+					</div>
+				</fieldset>
 			</article>
 		{/each}
 	</div>
@@ -409,7 +451,7 @@
 					<input
 						type="text"
 						class="settings-input mono"
-						placeholder="/Volumes/_AIMVS-UPLOADS-r5"
+						placeholder="/Volumes/MediaArchive"
 						bind:value={newPath}
 						required
 					/>
@@ -419,27 +461,31 @@
 					<input
 						type="text"
 						class="settings-input mono"
-						placeholder="smb://user@DS923plus.local/share"
+						placeholder="smb://user@nas.local/share"
 						bind:value={newSmbUrl}
 					/>
 				</label>
 			</div>
 
-			<div class="new-roles-row">
-				{#each rolesCatalog as role (role.id)}
-					<label class="role-chip">
-						<input
-							type="checkbox"
-							checked={newRoles.includes(role.id)}
-							onchange={() => toggleNewRole(role.id)}
-						/>
-						<span>{role.label}</span>
-					</label>
-				{/each}
-			</div>
+			<fieldset class="roles-fieldset">
+				<legend class="fieldset-legend">Use this storage for</legend>
+				<div class="new-roles-row">
+					{#each rolesCatalog as role (role.id)}
+						<label class="role-chip">
+							<input
+								type="checkbox"
+								checked={newRoles.includes(role.id)}
+								disabled={isMutating}
+								onchange={() => toggleNewRole(role.id)}
+							/>
+							<span>{role.label}</span>
+						</label>
+					{/each}
+				</div>
+			</fieldset>
 
 			<div class="form-actions">
-				<button type="submit" class="btn-primary" disabled={savingNew}>
+				<button type="submit" class="btn-primary" disabled={isMutating}>
 					{savingNew ? 'Saving…' : 'Add Storage Location'}
 				</button>
 			</div>
@@ -452,14 +498,21 @@
 				Once mounted, click <strong>Refresh Volumes</strong> above to assign roles.
 			</p>
 			<div class="smb-connect-row">
+				<label class="sr-only" for="smb-connect-host">NAS hostname or IP address</label>
 				<input
+					id="smb-connect-host"
 					type="text"
 					class="settings-input mono"
-					placeholder="DS923plus.local"
+					placeholder="e.g. nas.local or 192.168.1.10"
 					bind:value={smbConnectHost}
 				/>
-				<button type="button" class="btn-secondary" onclick={() => void openSmbDialog()}>
-					Connect SMB Share…
+				<button
+					type="button"
+					class="btn-secondary"
+					disabled={isMutating}
+					onclick={() => void openSmbDialog()}
+				>
+					{connectingSmb ? 'Opening…' : 'Connect SMB Share…'}
 				</button>
 			</div>
 		</div>
@@ -514,7 +567,7 @@
 
 	.storage-alert.ok {
 		border: 1px solid var(--color-status-ok-border);
-		background: var(--color-surface-bg);
+		background: var(--color-status-ok-soft);
 		color: var(--color-status-ok);
 	}
 
@@ -725,13 +778,46 @@
 		color: var(--color-text-secondary);
 	}
 
+	.roles-fieldset {
+		border: none;
+		margin: 0;
+		padding: 0;
+	}
+
+	.fieldset-legend {
+		font-size: var(--text-xs);
+		color: var(--color-text-secondary);
+		margin-bottom: var(--space-1);
+		padding: 0;
+	}
+
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		padding: 0;
+		margin: -1px;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
+		border: 0;
+	}
+
 	.settings-input {
 		padding: var(--space-2) var(--space-3);
-		border: 1px solid var(--color-border-subtle);
+		border: 1px solid var(--color-border-strong);
 		border-radius: var(--radius-md);
 		background: var(--color-surface-bg);
 		color: var(--color-text-primary);
 		font-size: var(--text-xs);
+	}
+
+	.settings-input:focus-visible,
+	.btn-primary:focus-visible,
+	.btn-secondary:focus-visible,
+	.btn-danger:focus-visible {
+		outline: 2px solid var(--color-accent-interactive);
+		outline-offset: 2px;
 	}
 
 	.new-roles-row {
@@ -750,6 +836,11 @@
 		background: var(--color-surface-bg);
 		font-size: var(--text-xs);
 		cursor: pointer;
+	}
+
+	.role-toggle:hover,
+	.role-chip:hover {
+		border-color: var(--color-border-strong);
 	}
 
 	.smb-connect-row {
@@ -774,6 +865,10 @@
 		cursor: pointer;
 	}
 
+	.btn-primary:hover:not(:disabled) {
+		filter: brightness(1.08);
+	}
+
 	.btn-secondary {
 		background: var(--color-surface-card);
 		color: var(--color-text-secondary);
@@ -785,8 +880,25 @@
 		cursor: pointer;
 	}
 
+	.btn-secondary:hover:not(:disabled) {
+		border-color: var(--color-border-strong);
+		color: var(--color-text-primary);
+	}
+
+	.btn-danger {
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
+		border: 1px solid var(--color-status-danger-border);
+		border-radius: var(--radius-md);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+		padding: var(--space-2) var(--space-3);
+		cursor: pointer;
+	}
+
 	.btn-primary:disabled,
-	.btn-secondary:disabled {
+	.btn-secondary:disabled,
+	.btn-danger:disabled {
 		opacity: 0.55;
 		cursor: not-allowed;
 	}

@@ -160,4 +160,85 @@ describe('show-compiler cloud media streaming for evicted local files', () => {
 		expect(json.ok).toBe(true);
 		expect(json.revision).toBe(2);
 	});
+
+	it('emulates HEAD via 1-byte Range GET on unauthenticated cloud/R2 streams and serves restored local files without 403', async () => {
+		const outDir = mkdtempSync(join(tmpdir(), 'aimvs-sc-cloud-head-'));
+		tempDirs.push(outDir);
+
+		const evictedPath = join(outDir, 'evicted-head-test.mp4');
+		const contentDid = 'did:webvh:prod.ocmeregistry.com:content:upload-QmCloudHeadTest999';
+
+		writeFileSync(
+			join(outDir, 'catalog-v2.json'),
+			JSON.stringify({
+				schema: 'dj-sets-catalog/v2',
+				items: [
+					{
+						id: 'clip-cloud-head-1',
+						name: 'Cloud Track Head',
+						title: 'Cloud Track Head',
+						path: evictedPath,
+						kind: 'clip',
+						durationSeconds: 180,
+						contentDid
+					}
+				]
+			})
+		);
+
+		let sawHeadMethod = false;
+		const fakeBytes = new Uint8Array(64).fill(0x21);
+		const fakeFetch: typeof fetch = async (input, init) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+			if (init?.method === 'HEAD') {
+				sawHeadMethod = true;
+				return new Response('Forbidden', { status: 403 });
+			}
+			if (url.includes('/api/public/branded/stream')) {
+				const range = new Headers(init?.headers).get('range');
+				if (range === 'bytes=0-0') {
+					return new Response(fakeBytes.slice(0, 1), {
+						status: 206,
+						headers: {
+							'content-type': 'video/mp4',
+							'content-range': `bytes 0-0/${fakeBytes.byteLength}`,
+							'content-length': '1',
+							'accept-ranges': 'bytes'
+						}
+					});
+				}
+				return new Response(fakeBytes.slice(0, 2), {
+					status: 206,
+					headers: {
+						'content-type': 'video/mp4',
+						'content-range': `bytes 0-1/${fakeBytes.byteLength}`,
+						'content-length': '2',
+						'accept-ranges': 'bytes'
+					}
+				});
+			}
+			return new Response('not found', { status: 404 });
+		};
+
+		const engine = createShowCompilerEngine({ out: outDir, repoRoot: process.cwd(), fetchFn: fakeFetch });
+		const headReq = new Request(
+			`http://127.0.0.1:5191/api/local/show-compiler/media?path=${encodeURIComponent(evictedPath)}`,
+			{ method: 'HEAD' }
+		);
+		const headRes = await engine.handle(headReq, '/media');
+		expect(sawHeadMethod).toBe(false);
+		expect(headRes.status).toBe(200);
+		expect(headRes.headers.get('content-length')).toBe(String(fakeBytes.byteLength));
+		expect(headRes.headers.get('x-show-compiler-media-source')).toBe('showrunner-cloud');
+
+		// Now restore the file locally without rewriting catalog-v2.json -> must serve 200 (not stale 403!)
+		writeFileSync(evictedPath, fakeBytes);
+		const restoredReq = new Request(
+			`http://127.0.0.1:5191/api/local/show-compiler/media?path=${encodeURIComponent(evictedPath)}`,
+			{ method: 'GET' }
+		);
+		const restoredRes = await engine.handle(restoredReq, '/media');
+		expect(restoredRes.status).toBe(200);
+		expect(restoredRes.headers.get('x-show-compiler-media-source')).toBeNull();
+	});
 });
