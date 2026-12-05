@@ -13,6 +13,7 @@
 //    already-uploaded content after local eviction.
 
 import {
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	readdirSync,
@@ -22,8 +23,9 @@ import {
 	statSync,
 	writeFileSync
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { logger } from './logger';
+import { getPrimaryStoragePathForRole } from './storage-locations.ts';
 
 export interface EvictedIntakeLedger {
 	schema: 'aimvs-evicted-intake-ledger/v1';
@@ -231,14 +233,59 @@ export function prunePublishedWheelArtifacts(
 	outDir: string,
 	compId: string,
 	options: { dryRun?: boolean } = {}
-): { freedBytes: number; removedFiles: string[] } {
-	if (!/^comp-\d{2}$/u.test(compId)) return { freedBytes: 0, removedFiles: [] };
+): { freedBytes: number; removedFiles: string[]; archivedTo?: string | null } {
+	if (!/^comp-\d{2}$/u.test(compId)) return { freedBytes: 0, removedFiles: [], archivedTo: null };
 	const dryRun = options.dryRun === true;
 	const compDir = join(outDir, compId);
 	const deliveryCompDir = join(outDir, 'delivery-versions', compId);
 	const removedFiles: string[] = [];
 	const seenInodes = new Set<string>();
 	let freedBytes = 0;
+	let archivedTo: string | null = null;
+
+	// If the user configured a `published_archive` storage location (e.g. Synology NAS),
+	// archive the mastered broadcast MP4 + manifests there BEFORE removing local SSD copies.
+	const broadcastMaster = join(compDir, `dj-sets-${compId}-mastered-broadcast.mp4`);
+	if (!dryRun && existsSync(broadcastMaster)) {
+		const archiveRoot = getPrimaryStoragePathForRole('published_archive');
+		if (archiveRoot) {
+			try {
+				const stamp = new Date().toISOString().slice(0, 10);
+				const destDir = join(archiveRoot, 'Showrunner-Published-Wheels', `${compId}-${stamp}`);
+				mkdirSync(destDir, { recursive: true });
+				const masterSize = safeFileSize(broadcastMaster);
+				const destMaster = join(destDir, basename(broadcastMaster));
+				const tmpMaster = `${destMaster}.${process.pid}.part`;
+				copyFileSync(broadcastMaster, tmpMaster);
+				if (safeFileSize(tmpMaster) === masterSize && masterSize > 0) {
+					renameSync(tmpMaster, destMaster);
+					for (const metaFile of [
+						join(compDir, 'compilation.json'),
+						join(compDir, 'render-plan.json'),
+						join(outDir, `mastering-report-broadcast-${compId}.json`)
+					]) {
+						if (existsSync(metaFile)) {
+							copyFileSync(metaFile, join(destDir, basename(metaFile)));
+						}
+					}
+					archivedTo = destDir;
+					logger.info('disk_hygiene_published_wheel_archived', {
+						compId,
+						destDir,
+						bytes: masterSize
+					});
+				} else {
+					rmSync(tmpMaster, { force: true });
+				}
+			} catch (err) {
+				logger.warn('disk_hygiene_published_wheel_archive_failed', {
+					compId,
+					archiveRoot,
+					error: err instanceof Error ? err.message : String(err)
+				});
+			}
+		}
+	}
 
 	const unlinkIfExists = (filePath: string) => {
 		if (!existsSync(filePath)) return;
@@ -291,7 +338,7 @@ export function prunePublishedWheelArtifacts(
 		});
 	}
 
-	return { freedBytes, removedFiles };
+	return { freedBytes, removedFiles, archivedTo };
 }
 
 function collectProtectedCompilationPaths(

@@ -23,6 +23,7 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { parseSourceRoots } from './local-sqlite/source-roots.ts';
+import { readStorageLocations } from './storage-locations.ts';
 
 export const ARTIFACT_ROOT_ENV = 'MEDIA_STUDIO_ARTIFACT_ROOT';
 export const SOURCE_ROOTS_ENV = 'MEDIA_STUDIO_SOURCE_ROOTS_JSON';
@@ -133,6 +134,16 @@ export function resolveMediaRoots(runtime: Record<string, unknown> = {}): MediaR
 		if (typeof dir === 'string' && dir.trim().length > 0) {
 			roots.add(resolve(dir));
 		}
+	}
+	// Admit enabled user-configured storage locations (external drives, Synology NAS, custom folders)
+	try {
+		for (const loc of readStorageLocations()) {
+			if (loc.enabled && loc.path && existsSync(loc.path)) {
+				roots.add(resolve(loc.path));
+			}
+		}
+	} catch {
+		// Never break media boundary resolution if storage config is unreadable
 	}
 	try {
 		roots.add(realpathSync(tmpdir()));

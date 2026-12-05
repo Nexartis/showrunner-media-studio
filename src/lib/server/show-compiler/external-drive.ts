@@ -3,8 +3,18 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import {
+	closeSync,
+	existsSync,
+	lstatSync,
+	openSync,
+	readdirSync,
+	readSync,
+	realpathSync,
+	statSync
+} from 'node:fs';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
+import { getEnabledStorageLocationsForRole } from '../storage-locations.ts';
 
 const VIDEO_EXT_RE = /\.(mp4|mov|m4v|webm|mkv)$/iu;
 const SKIP_DIR_NAMES = new Set([
@@ -13,7 +23,11 @@ const SKIP_DIR_NAMES = new Set([
 	'.Trashes',
 	'.Spotlight-V100',
 	'.fseventsd',
-	'.TemporaryItems'
+	'.TemporaryItems',
+	'#recycle',
+	'@eaDir',
+	'@tmp',
+	'.streams'
 ]);
 const SKIP_VOLUMES = new Set(['Macintosh HD', 'Preboot', 'Recovery', 'VM', 'Update']);
 const BUMPER_HINT_RE = /\b(bumper|end\s*cap|endcap|ident|premiere|viewer\s*discretion|parody|sponsor|roku|promo|opening|intro|outro)\b/iu;
@@ -32,49 +46,97 @@ export interface ExternalDriveEntry {
 }
 
 export interface ExternalDriveVolumeInfo {
+	id?: string;
 	name: string;
 	root: string;
+	kind?: 'local' | 'external' | 'nas';
 	totalFiles: number;
+	truncated?: boolean;
 	folders: Array<{ name: string; count: number }>;
 }
 
+export interface ExternalVolumeDescriptor {
+	id: string;
+	name: string;
+	root: string;
+	kind: 'local' | 'external' | 'nas';
+	maxScanDepth: number;
+}
+
 interface CachedScan {
+	volumeId: string;
 	volumeName: string;
 	volumeRoot: string;
+	volumeKind: 'local' | 'external' | 'nas';
 	scannedAt: number;
+	truncated: boolean;
 	entries: Omit<ExternalDriveEntry, 'admittedId'>[];
 	folders: Array<{ name: string; count: number }>;
 }
 
-let cachedScan: CachedScan | null = null;
+const scanCacheByRoot = new Map<string, CachedScan>();
 const CACHE_TTL_MS = 60_000;
 
-export function discoverMountedExternalVolumes(): Array<{ name: string; root: string }> {
-	const volumesRoot = '/Volumes';
-	if (!existsSync(volumesRoot)) return [];
+export function discoverMountedExternalVolumes(): ExternalVolumeDescriptor[] {
+	const results: ExternalVolumeDescriptor[] = [];
+	const seenRoots = new Set<string>();
+
+	// 1. User-configured storage locations assigned the `media_library` role come first
 	try {
-		const list = readdirSync(volumesRoot, { withFileTypes: true })
-			.filter((ent) => !ent.name.startsWith('.') && !SKIP_VOLUMES.has(ent.name))
-			.map((ent) => ({ name: ent.name, root: join(volumesRoot, ent.name) }))
-			.filter(({ root }) => {
-				try {
-					const st = lstatSync(root);
-					if (st.isSymbolicLink()) return false;
-					return st.isDirectory();
-				} catch {
-					return false;
-				}
+		for (const loc of getEnabledStorageLocationsForRole('media_library')) {
+			const root = resolve(loc.path);
+			if (seenRoots.has(root)) continue;
+			seenRoots.add(root);
+			results.push({
+				id: loc.id,
+				name: loc.label,
+				root,
+				kind: loc.kind,
+				maxScanDepth: loc.maxScanDepth
 			});
-		// Prioritize LunaVega drives first when multiple volumes are connected
-		list.sort((a, b) => {
-			const al = /luna/iu.test(a.name) ? 0 : 1;
-			const bl = /luna/iu.test(b.name) ? 0 : 1;
-			return al - bl || a.name.localeCompare(b.name);
-		});
-		return list;
+		}
 	} catch {
-		return [];
+		// Fall back to /Volumes discovery
 	}
+
+	// 2. Also surface any mounted external volumes under /Volumes not yet configured
+	const volumesRoot = '/Volumes';
+	if (existsSync(volumesRoot)) {
+		try {
+			const discovered = readdirSync(volumesRoot, { withFileTypes: true })
+				.filter((ent) => !ent.name.startsWith('.') && !SKIP_VOLUMES.has(ent.name))
+				.map((ent) => ({ name: ent.name, root: resolve(join(volumesRoot, ent.name)) }))
+				.filter(({ root }) => {
+					if (seenRoots.has(root)) return false;
+					try {
+						const st = lstatSync(root);
+						if (st.isSymbolicLink()) return false;
+						return st.isDirectory();
+					} catch {
+						return false;
+					}
+				});
+			discovered.sort((a, b) => {
+				const al = /luna/iu.test(a.name) ? 0 : 1;
+				const bl = /luna/iu.test(b.name) ? 0 : 1;
+				return al - bl || a.name.localeCompare(b.name);
+			});
+			for (const vol of discovered) {
+				seenRoots.add(vol.root);
+				results.push({
+					id: `vol-${vol.name}`,
+					name: vol.name,
+					root: vol.root,
+					kind: 'external',
+					maxScanDepth: 6
+				});
+			}
+		} catch {
+			// Ignore /Volumes errors
+		}
+	}
+
+	return results;
 }
 
 function parseArtistAndTitle(fileName: string, folder: string): { artist: string; title: string } {
@@ -112,11 +174,20 @@ function parseArtistAndTitle(fileName: string, folder: string): { artist: string
 	};
 }
 
-function scanVolume(volumeName: string, volumeRoot: string): CachedScan {
+function scanVolume(vol: ExternalVolumeDescriptor): CachedScan {
 	const entries: Omit<ExternalDriveEntry, 'admittedId'>[] = [];
 	const folderCounts = new Map<string, number>();
+	const maxFiles = vol.kind === 'nas' ? 2500 : 8000;
+	const maxDurationMs = vol.kind === 'nas' ? 5000 : 15000;
+	const startedAt = Date.now();
+	let truncated = false;
 
-	const walk = (dir: string, topFolder: string) => {
+	const walk = (dir: string, topFolder: string, depth: number) => {
+		if (truncated || depth > vol.maxScanDepth) return;
+		if (entries.length >= maxFiles || Date.now() - startedAt > maxDurationMs) {
+			truncated = true;
+			return;
+		}
 		let dirEntries;
 		try {
 			dirEntries = readdirSync(dir, { withFileTypes: true });
@@ -124,11 +195,15 @@ function scanVolume(volumeName: string, volumeRoot: string): CachedScan {
 			return;
 		}
 		for (const ent of dirEntries) {
+			if (entries.length >= maxFiles || Date.now() - startedAt > maxDurationMs) {
+				truncated = true;
+				break;
+			}
 			if (ent.name.startsWith('.') || SKIP_DIR_NAMES.has(ent.name)) continue;
 			const full = join(dir, ent.name);
 			if (ent.isDirectory()) {
 				const bucket = topFolder || ent.name;
-				walk(full, bucket);
+				walk(full, bucket, depth + 1);
 			} else if (VIDEO_EXT_RE.test(ent.name)) {
 				let size: number;
 				let mtimeMs: number;
@@ -142,7 +217,7 @@ function scanVolume(volumeName: string, volumeRoot: string): CachedScan {
 				}
 				const folder = topFolder || 'Root Library';
 				folderCounts.set(folder, (folderCounts.get(folder) ?? 0) + 1);
-				const relPath = relative(volumeRoot, full);
+				const relPath = relative(vol.root, full);
 				const { artist, title } = parseArtistAndTitle(ent.name, folder);
 				const isBumper =
 					folder.toLowerCase().includes('bumper') || BUMPER_HINT_RE.test(ent.name);
@@ -161,7 +236,7 @@ function scanVolume(volumeName: string, volumeRoot: string): CachedScan {
 		}
 	};
 
-	walk(volumeRoot, '');
+	walk(vol.root, '', 0);
 
 	// Sort newest modified first so fresh files surface quickly
 	entries.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt) || a.title.localeCompare(b.title));
@@ -177,9 +252,12 @@ function scanVolume(volumeName: string, volumeRoot: string): CachedScan {
 		});
 
 	return {
-		volumeName,
-		volumeRoot,
+		volumeId: vol.id,
+		volumeName: vol.name,
+		volumeRoot: vol.root,
+		volumeKind: vol.kind,
 		scannedAt: Date.now(),
+		truncated,
 		entries,
 		folders
 	};
@@ -189,6 +267,7 @@ export function listExternalDriveEntries(options: {
 	q?: string;
 	folder?: string;
 	kind?: string;
+	volume?: string;
 	offset?: number;
 	limit?: number;
 	refresh?: boolean;
@@ -196,24 +275,29 @@ export function listExternalDriveEntries(options: {
 }): {
 	connected: boolean;
 	volume: ExternalDriveVolumeInfo | null;
+	volumes: Array<{ id: string; name: string; root: string; kind: 'local' | 'external' | 'nas' }>;
 	items: ExternalDriveEntry[];
 	total: number;
 	nextOffset: number | null;
 } {
 	const volumes = discoverMountedExternalVolumes();
 	if (volumes.length === 0) {
-		cachedScan = null;
-		return { connected: false, volume: null, items: [], total: 0, nextOffset: null };
+		scanCacheByRoot.clear();
+		return { connected: false, volume: null, volumes: [], items: [], total: 0, nextOffset: null };
 	}
 
-	const primary = volumes[0];
-	if (
-		options.refresh ||
-		!cachedScan ||
-		cachedScan.volumeRoot !== primary.root ||
-		Date.now() - cachedScan.scannedAt > CACHE_TTL_MS
-	) {
-		cachedScan = scanVolume(primary.name, primary.root);
+	const requestedVol = (options.volume ?? '').trim();
+	const selected =
+		(requestedVol
+			? volumes.find(
+					(v) => v.id === requestedVol || v.root === requestedVol || v.name === requestedVol
+				)
+			: null) ?? volumes[0]!;
+
+	let cached = scanCacheByRoot.get(selected.root);
+	if (options.refresh || !cached || Date.now() - cached.scannedAt > CACHE_TTL_MS) {
+		cached = scanVolume(selected);
+		scanCacheByRoot.set(selected.root, cached);
 	}
 
 	const q = (options.q ?? '').trim().toLowerCase();
@@ -222,7 +306,7 @@ export function listExternalDriveEntries(options: {
 	const offset = Math.max(0, Math.trunc(options.offset ?? 0));
 	const limit = Math.max(1, Math.min(200, Math.trunc(options.limit ?? 60)));
 
-	const filtered = cachedScan.entries.filter((entry) => {
+	const filtered = cached.entries.filter((entry) => {
 		if (folder && entry.folder !== folder) return false;
 		if (kind === 'clip' && entry.kind !== 'clip') return false;
 		if (kind === 'bumper' && entry.kind !== 'bumper') return false;
@@ -241,11 +325,15 @@ export function listExternalDriveEntries(options: {
 	return {
 		connected: true,
 		volume: {
-			name: cachedScan.volumeName,
-			root: cachedScan.volumeRoot,
-			totalFiles: cachedScan.entries.length,
-			folders: cachedScan.folders
+			id: cached.volumeId,
+			name: cached.volumeName,
+			root: cached.volumeRoot,
+			kind: cached.volumeKind,
+			totalFiles: cached.entries.length,
+			truncated: cached.truncated,
+			folders: cached.folders
 		},
+		volumes: volumes.map((v) => ({ id: v.id, name: v.name, root: v.root, kind: v.kind })),
 		items: slice,
 		total: filtered.length,
 		nextOffset: offset + slice.length < filtered.length ? offset + slice.length : null
@@ -328,7 +416,19 @@ export function probeExternalDriveVideo(filePath: string): {
 		if (d > 0 && Number.isFinite(n / d)) fps = Math.round((n / d) * 100) / 100;
 	}
 
-	const sha256 = createHash('sha256').update(readFileSync(real)).digest('hex');
+	const hash = createHash('sha256');
+	const fd = openSync(real, 'r');
+	try {
+		const chunk = Buffer.allocUnsafe(1024 * 1024);
+		for (;;) {
+			const bytesRead = readSync(fd, chunk, 0, chunk.length, null);
+			if (bytesRead <= 0) break;
+			hash.update(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
+		}
+	} finally {
+		closeSync(fd);
+	}
+	const sha256 = hash.digest('hex');
 	const rel = relative(realRoot, real);
 	const folder = rel.includes(sep) ? rel.split(sep)[0] : 'Root Library';
 	const { artist, title } = parseArtistAndTitle(basename(real), folder);

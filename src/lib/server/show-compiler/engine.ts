@@ -1786,12 +1786,14 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				const q = (url.searchParams.get('q') ?? '').trim();
 				const folder = (url.searchParams.get('folder') ?? '').trim();
 				const kind = (url.searchParams.get('kind') ?? '').trim();
+				const volume = (url.searchParams.get('volume') ?? '').trim();
 				const offset = Number(url.searchParams.get('offset') ?? 0);
 				const limit = Number(url.searchParams.get('limit') ?? 60);
 				const refresh = url.searchParams.get('refresh') === '1';
 				if (
 					q.length > 300 ||
 					folder.length > 200 ||
+					volume.length > 300 ||
 					!['', 'clip', 'bumper'].includes(kind) ||
 					!Number.isSafeInteger(offset) ||
 					offset < 0
@@ -1815,6 +1817,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						q,
 						folder,
 						kind,
+						volume,
 						offset,
 						limit: Number.isSafeInteger(limit) ? limit : 60,
 						refresh,

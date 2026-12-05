@@ -162,6 +162,8 @@
 	let cloudLoading = $state(false);
 	let driveConnected = $state(false);
 	let driveVolume = $state<ExternalDriveVolumeInfo | null>(null);
+	let driveVolumes = $state<Array<{ id: string; name: string; root: string; kind: 'local' | 'external' | 'nas' }>>([]);
+	let selectedDriveVolume = $state('');
 	let driveItems = $state<ExternalDriveEntry[]>([]);
 	let driveTotal = $state(0);
 	let driveNextOffset = $state<number | null>(null);
@@ -1443,6 +1445,7 @@
 				q: searchQuery,
 				folder: driveFolder,
 				kind: kindFilter,
+				volume: selectedDriveVolume,
 				offset,
 				limit: 60,
 				refresh
@@ -1454,6 +1457,10 @@
 			}
 			driveConnected = Boolean(res.data.connected);
 			driveVolume = res.data.volume ?? null;
+			driveVolumes = res.data.volumes ?? [];
+			if (!selectedDriveVolume && driveVolume?.id) {
+				selectedDriveVolume = driveVolume.id;
+			}
 			driveItems = append ? [...driveItems, ...(res.data.items ?? [])] : (res.data.items ?? []);
 			driveTotal = res.data.total ?? driveItems.length;
 			driveNextOffset = res.data.nextOffset ?? null;
@@ -3508,7 +3515,7 @@
 								<option value="recent_30d">Recent uploads · last 30 days ({recent30dCount})</option>
 								<option value="bumpers">Bumpers &amp; Assets ({bumperCatalogCount})</option>
 								<option value="external_drive">
-									{driveVolume ? `${driveVolume.name} Drive (${driveVolume.totalFiles.toLocaleString()})` : 'External Drive (LunaVega)'}
+									{driveVolume ? `Storage: ${driveVolume.name} (${driveVolume.totalFiles.toLocaleString()})` : 'External & NAS Storage'}
 								</option>
 								<option value="published">Published Showrunner</option>
 								<option value="private">Private Showrunner</option>
@@ -3583,6 +3590,23 @@
 						</div>
 
 						{#if librarySource === 'external_drive'}
+							{#if driveVolumes.length > 1}
+								<div class="filter-row">
+									<select
+										aria-label="Select storage volume"
+										value={selectedDriveVolume}
+										onchange={(e) => {
+											selectedDriveVolume = e.currentTarget.value;
+											driveFolder = '';
+											void loadExternalDrive(0, false, false);
+										}}
+									>
+										{#each driveVolumes as vol (vol.id)}
+											<option value={vol.id}>[{vol.kind.toUpperCase()}] {vol.name}</option>
+										{/each}
+									</select>
+								</div>
+							{/if}
 							<div class="filter-row">
 								<select
 									aria-label="Filter drive folder"

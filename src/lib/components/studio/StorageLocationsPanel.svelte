@@ -1,0 +1,793 @@
+<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import type {
+		DiscoveredVolume,
+		StorageKind,
+		StorageLocationStatus,
+		StorageRole,
+		StorageRoleMeta
+	} from '$lib/server/storage-locations';
+
+	let locations = $state<StorageLocationStatus[]>([]);
+	let discoveredVolumes = $state<DiscoveredVolume[]>([]);
+	let rolesCatalog = $state<StorageRoleMeta[]>([]);
+	let loading = $state(true);
+	let busyId = $state<string | null>(null);
+	let savingNew = $state(false);
+	let statusNotice = $state('');
+	let statusError = $state('');
+
+	let newLabel = $state('');
+	let newPath = $state('');
+	let newKind = $state<StorageKind>('nas');
+	let newSmbUrl = $state('');
+	let newRoles = $state<StorageRole[]>(['media_library', 'published_archive']);
+	let smbConnectHost = $state('DS923plus.local');
+
+	function formatBytes(bytes: number | null): string {
+		if (bytes === null || !Number.isFinite(bytes) || bytes < 0) return '—';
+		const tb = 1024 ** 4;
+		const gb = 1024 ** 3;
+		const mb = 1024 ** 2;
+		if (bytes >= tb) return `${(bytes / tb).toFixed(1)} TB`;
+		if (bytes >= gb) return `${(bytes / gb).toFixed(1)} GB`;
+		return `${Math.max(1, Math.round(bytes / mb))} MB`;
+	}
+
+	async function refreshStorage() {
+		loading = true;
+		statusError = '';
+		try {
+			const res = await fetch('/api/local/storage', { cache: 'no-store' });
+			const data = (await res.json()) as {
+				ok?: boolean;
+				locations?: StorageLocationStatus[];
+				discoveredVolumes?: DiscoveredVolume[];
+				rolesCatalog?: StorageRoleMeta[];
+				message?: string;
+				error?: string;
+			};
+			if (!res.ok || !data.ok) {
+				statusError = data.message ?? data.error ?? `HTTP ${res.status}`;
+				return;
+			}
+			locations = data.locations ?? [];
+			discoveredVolumes = data.discoveredVolumes ?? [];
+			rolesCatalog = data.rolesCatalog ?? [];
+		} catch (err) {
+			statusError = err instanceof Error ? err.message : 'Could not load storage locations.';
+		} finally {
+			loading = false;
+		}
+	}
+
+	async function postStorage(payload: Record<string, unknown>) {
+		const res = await fetch('/api/local/storage', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json()) as {
+			ok?: boolean;
+			locations?: StorageLocationStatus[];
+			discoveredVolumes?: DiscoveredVolume[];
+			rolesCatalog?: StorageRoleMeta[];
+			message?: string;
+			error?: string;
+		};
+		if (Array.isArray(data.locations)) locations = data.locations;
+		if (Array.isArray(data.discoveredVolumes)) discoveredVolumes = data.discoveredVolumes;
+		if (Array.isArray(data.rolesCatalog)) rolesCatalog = data.rolesCatalog;
+		return { ok: res.ok && Boolean(data.ok), data };
+	}
+
+	async function quickAddVolume(vol: DiscoveredVolume) {
+		busyId = vol.path;
+		statusError = '';
+		statusNotice = '';
+		try {
+			const defaultRoles: StorageRole[] =
+				vol.kind === 'nas' ? ['media_library', 'published_archive'] : ['media_library'];
+			const label = vol.kind === 'nas' ? `NAS · ${vol.name}` : vol.name;
+			const { ok, data } = await postStorage({
+				action: 'add',
+				label,
+				path: vol.path,
+				kind: vol.kind,
+				smbUrl: vol.smbUrl,
+				roles: defaultRoles
+			});
+			if (!ok) {
+				statusError = data.message ?? data.error ?? 'Failed to add storage volume.';
+			} else {
+				statusNotice = `Added ${label} to Showrunner Media Studio.`;
+			}
+		} finally {
+			busyId = null;
+		}
+	}
+
+	async function handleAddCustom(event: Event) {
+		event.preventDefault();
+		if (!newPath.trim()) {
+			statusError = 'Enter an absolute folder or mount path (e.g. /Volumes/_AIMVS-UPLOADS-r5).';
+			return;
+		}
+		savingNew = true;
+		statusError = '';
+		statusNotice = '';
+		try {
+			const { ok, data } = await postStorage({
+				action: 'add',
+				label: newLabel.trim() || undefined,
+				path: newPath.trim(),
+				kind: newKind,
+				smbUrl: newSmbUrl.trim() || null,
+				roles: newRoles
+			});
+			if (!ok) {
+				statusError = data.message ?? data.error ?? 'Could not save storage location.';
+				return;
+			}
+			statusNotice = `Saved storage location ${newLabel.trim() || newPath.trim()}.`;
+			newLabel = '';
+			newPath = '';
+			newSmbUrl = '';
+		} finally {
+			savingNew = false;
+		}
+	}
+
+	function toggleNewRole(role: StorageRole) {
+		if (newRoles.includes(role)) {
+			newRoles = newRoles.filter((r) => r !== role);
+		} else {
+			newRoles = [...newRoles, role];
+		}
+	}
+
+	async function toggleLocationRole(loc: StorageLocationStatus, role: StorageRole) {
+		busyId = loc.id;
+		statusError = '';
+		statusNotice = '';
+		try {
+			const nextRoles = loc.roles.includes(role)
+				? loc.roles.filter((r) => r !== role)
+				: [...loc.roles, role];
+			const { ok, data } = await postStorage({
+				action: 'update',
+				id: loc.id,
+				roles: nextRoles
+			});
+			if (!ok) {
+				statusError = data.message ?? data.error ?? 'Could not update storage roles.';
+			} else {
+				statusNotice = `Updated roles for ${loc.label}.`;
+			}
+		} finally {
+			busyId = null;
+		}
+	}
+
+	async function toggleLocationEnabled(loc: StorageLocationStatus) {
+		busyId = loc.id;
+		statusError = '';
+		statusNotice = '';
+		try {
+			const { ok, data } = await postStorage({
+				action: 'update',
+				id: loc.id,
+				enabled: !loc.enabled
+			});
+			if (!ok) {
+				statusError = data.message ?? data.error ?? 'Could not update storage state.';
+			}
+		} finally {
+			busyId = null;
+		}
+	}
+
+	async function reconnectLocation(loc: StorageLocationStatus) {
+		busyId = loc.id;
+		statusError = '';
+		statusNotice = '';
+		try {
+			const { ok, data } = await postStorage({
+				action: 'reconnect',
+				id: loc.id
+			});
+			if (!ok) {
+				statusError = data.message ?? data.error ?? 'Could not reconnect NAS share.';
+			} else {
+				statusNotice = data.message ?? `Reconnected ${loc.label}.`;
+			}
+		} finally {
+			busyId = null;
+		}
+	}
+
+	async function removeLocation(loc: StorageLocationStatus) {
+		busyId = loc.id;
+		statusError = '';
+		statusNotice = '';
+		try {
+			const { ok, data } = await postStorage({
+				action: 'remove',
+				id: loc.id
+			});
+			if (!ok) {
+				statusError = data.message ?? data.error ?? 'Could not remove storage location.';
+			} else {
+				statusNotice = `Removed ${loc.label} from Studio storage.`;
+			}
+		} finally {
+			busyId = null;
+		}
+	}
+
+	async function openSmbDialog() {
+		statusError = '';
+		statusNotice = '';
+		const { ok, data } = await postStorage({
+			action: 'open_smb_dialog',
+			host: smbConnectHost.trim()
+		});
+		if (!ok) {
+			statusError = data.message ?? data.error ?? 'Could not open native SMB Connect dialog.';
+		} else {
+			statusNotice = data.message ?? 'Opened macOS Connect to Server dialog.';
+		}
+	}
+
+	const unconfiguredVolumes = $derived(discoveredVolumes.filter((v) => !v.configuredId));
+
+	onMount(() => {
+		void refreshStorage();
+	});
+</script>
+
+<section class="storage-card" data-testid="settings-storage-locations">
+	<div class="storage-head">
+		<div>
+			<h2 class="storage-title">Storage Locations &amp; Network Drives (NAS / USB / Local)</h2>
+			<p class="storage-desc">
+				Attach external drives, Synology SMB shares, or local folders and choose what Showrunner Media
+				Studio uses each volume for — media browsing, automatic archive of published broadcast wheels,
+				intake downloads, or render scratch.
+			</p>
+		</div>
+		<div class="storage-head-actions">
+			<button type="button" class="btn-secondary" disabled={loading} onclick={() => void refreshStorage()}>
+				{loading ? 'Scanning…' : 'Refresh Volumes'}
+			</button>
+		</div>
+	</div>
+
+	{#if statusError}
+		<p class="storage-alert error" role="alert">{statusError}</p>
+	{/if}
+	{#if statusNotice}
+		<p class="storage-alert ok" role="status">{statusNotice}</p>
+	{/if}
+
+	{#if unconfiguredVolumes.length > 0}
+		<div class="discovered-strip">
+			<div class="strip-label">Detected Mounted Volumes (Ready to Add)</div>
+			<div class="discovered-list">
+				{#each unconfiguredVolumes as vol (vol.path)}
+					<div class="discovered-item">
+						<div class="discovered-meta">
+							<span class="kind-pill">{vol.kind.toUpperCase()}</span>
+							<strong>{vol.name}</strong>
+							<span class="mono path-text">{vol.path}</span>
+							{#if vol.totalBytes !== null}
+								<span class="cap-text">
+									{formatBytes(vol.freeBytes)} free of {formatBytes(vol.totalBytes)}
+								</span>
+							{/if}
+						</div>
+						<button
+							type="button"
+							class="btn-primary"
+							disabled={busyId === vol.path}
+							onclick={() => void quickAddVolume(vol)}
+						>
+							{busyId === vol.path ? 'Adding…' : '+ Add Storage'}
+						</button>
+					</div>
+				{/each}
+			</div>
+		</div>
+	{/if}
+
+	<div class="configured-list">
+		{#if locations.length === 0 && !loading}
+			<p class="empty-note">
+				No custom storage locations configured yet. Add a detected volume above or register a local/NAS
+				path below.
+			</p>
+		{/if}
+		{#each locations as loc (loc.id)}
+			<article class="location-card" class:disabled={!loc.enabled}>
+				<div class="location-top">
+					<div class="location-identity">
+						<span class="kind-pill">{loc.kind.toUpperCase()}</span>
+						<span class="status-pill" class:online={loc.online} class:offline={!loc.online}>
+							{loc.online ? 'Connected' : 'Offline'}
+						</span>
+						<h3 class="location-name">{loc.label}</h3>
+					</div>
+					<div class="location-actions">
+						{#if !loc.online && loc.smbUrl}
+							<button
+								type="button"
+								class="btn-secondary"
+								disabled={busyId === loc.id}
+								onclick={() => void reconnectLocation(loc)}
+							>
+								Reconnect NAS
+							</button>
+						{/if}
+						<button
+							type="button"
+							class="btn-secondary"
+							disabled={busyId === loc.id}
+							onclick={() => void toggleLocationEnabled(loc)}
+						>
+							{loc.enabled ? 'Pause' : 'Enable'}
+						</button>
+						<button
+							type="button"
+							class="btn-secondary"
+							disabled={busyId === loc.id}
+							onclick={() => void removeLocation(loc)}
+						>
+							Remove
+						</button>
+					</div>
+				</div>
+
+				<div class="location-paths">
+					<span class="mono path-text">{loc.path}</span>
+					{#if loc.smbUrl}
+						<span class="mono smb-text">{loc.smbUrl}</span>
+					{/if}
+					{#if loc.online && loc.totalBytes !== null}
+						<span class="cap-text">
+							{formatBytes(loc.freeBytes)} free · {formatBytes(loc.usedBytes)} / {formatBytes(loc.totalBytes)}
+							({loc.usedPercent ?? 0}% used)
+						</span>
+					{/if}
+				</div>
+
+				<div class="roles-grid">
+					{#each rolesCatalog as role (role.id)}
+						<label class="role-toggle" title={role.description}>
+							<input
+								type="checkbox"
+								checked={loc.roles.includes(role.id)}
+								disabled={busyId === loc.id}
+								onchange={() => void toggleLocationRole(loc, role.id)}
+							/>
+							<span>
+								<strong>{role.label}</strong>
+								<small>{role.description}</small>
+							</span>
+						</label>
+					{/each}
+				</div>
+			</article>
+		{/each}
+	</div>
+
+	<div class="add-storage-grid">
+		<form class="add-form" onsubmit={handleAddCustom}>
+			<h3 class="sub-heading">Add Storage Path</h3>
+			<div class="form-row">
+				<label class="form-field">
+					<span>Display Label</span>
+					<input
+						type="text"
+						class="settings-input"
+						placeholder="e.g. Synology NAS · Production"
+						bind:value={newLabel}
+					/>
+				</label>
+				<label class="form-field">
+					<span>Storage Type</span>
+					<select class="settings-input" bind:value={newKind}>
+						<option value="nas">Network NAS (SMB / NFS)</option>
+						<option value="external">External USB / Thunderbolt Drive</option>
+						<option value="local">Local Folder</option>
+					</select>
+				</label>
+			</div>
+			<div class="form-row">
+				<label class="form-field">
+					<span>Mount or Folder Path</span>
+					<input
+						type="text"
+						class="settings-input mono"
+						placeholder="/Volumes/_AIMVS-UPLOADS-r5"
+						bind:value={newPath}
+						required
+					/>
+				</label>
+				<label class="form-field">
+					<span>SMB Reconnect URL (optional)</span>
+					<input
+						type="text"
+						class="settings-input mono"
+						placeholder="smb://user@DS923plus.local/share"
+						bind:value={newSmbUrl}
+					/>
+				</label>
+			</div>
+
+			<div class="new-roles-row">
+				{#each rolesCatalog as role (role.id)}
+					<label class="role-chip">
+						<input
+							type="checkbox"
+							checked={newRoles.includes(role.id)}
+							onchange={() => toggleNewRole(role.id)}
+						/>
+						<span>{role.label}</span>
+					</label>
+				{/each}
+			</div>
+
+			<div class="form-actions">
+				<button type="submit" class="btn-primary" disabled={savingNew}>
+					{savingNew ? 'Saving…' : 'Add Storage Location'}
+				</button>
+			</div>
+		</form>
+
+		<div class="smb-connect-box">
+			<h3 class="sub-heading">Connect New Network Share (macOS SMB)</h3>
+			<p class="smb-desc">
+				Opens macOS Finder&apos;s native sign-in window so your NAS credentials stay in Apple Keychain.
+				Once mounted, click <strong>Refresh Volumes</strong> above to assign roles.
+			</p>
+			<div class="smb-connect-row">
+				<input
+					type="text"
+					class="settings-input mono"
+					placeholder="DS923plus.local"
+					bind:value={smbConnectHost}
+				/>
+				<button type="button" class="btn-secondary" onclick={() => void openSmbDialog()}>
+					Connect SMB Share…
+				</button>
+			</div>
+		</div>
+	</div>
+</section>
+
+<style>
+	.storage-card {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-4);
+		padding: var(--space-5);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-xl);
+		background: var(--color-surface-card);
+	}
+
+	.storage-head {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: var(--space-4);
+		flex-wrap: wrap;
+	}
+
+	.storage-title {
+		margin: 0;
+		font-size: var(--text-md);
+		font-weight: var(--weight-bold);
+		color: var(--color-text-primary);
+	}
+
+	.storage-desc {
+		margin: var(--space-1) 0 0;
+		font-size: var(--text-xs);
+		color: var(--color-text-muted);
+		max-width: 780px;
+	}
+
+	.storage-alert {
+		margin: 0;
+		padding: var(--space-2) var(--space-3);
+		border-radius: var(--radius-md);
+		font-size: var(--text-xs);
+	}
+
+	.storage-alert.error {
+		border: 1px solid var(--color-status-danger-border);
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
+	}
+
+	.storage-alert.ok {
+		border: 1px solid var(--color-status-ok-border);
+		background: var(--color-surface-bg);
+		color: var(--color-status-ok);
+	}
+
+	.discovered-strip {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		padding: var(--space-3);
+		border: 1px dashed var(--color-border-subtle);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface-bg);
+	}
+
+	.strip-label {
+		font-size: var(--text-xs);
+		font-weight: var(--weight-bold);
+		color: var(--color-text-primary);
+	}
+
+	.discovered-list {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+	}
+
+	.discovered-item {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+		flex-wrap: wrap;
+	}
+
+	.discovered-meta {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		flex-wrap: wrap;
+		font-size: var(--text-xs);
+	}
+
+	.configured-list {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-3);
+	}
+
+	.empty-note {
+		margin: 0;
+		font-size: var(--text-xs);
+		color: var(--color-text-muted);
+	}
+
+	.location-card {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-3);
+		padding: var(--space-4);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface-bg);
+	}
+
+	.location-card.disabled {
+		opacity: 0.65;
+	}
+
+	.location-top {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+		flex-wrap: wrap;
+	}
+
+	.location-identity {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		flex-wrap: wrap;
+	}
+
+	.location-name {
+		margin: 0;
+		font-size: var(--text-sm);
+		font-weight: var(--weight-bold);
+		color: var(--color-text-primary);
+	}
+
+	.location-actions {
+		display: flex;
+		gap: var(--space-2);
+		flex-wrap: wrap;
+	}
+
+	.kind-pill,
+	.status-pill {
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-bold);
+		padding: var(--space-1) var(--space-2);
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-card);
+		color: var(--color-text-secondary);
+	}
+
+	.status-pill.online {
+		border-color: var(--color-status-ok-border);
+		color: var(--color-status-ok);
+	}
+
+	.status-pill.offline {
+		border-color: var(--color-status-danger-border);
+		color: var(--color-status-danger);
+	}
+
+	.location-paths {
+		display: flex;
+		align-items: center;
+		gap: var(--space-3);
+		flex-wrap: wrap;
+		font-size: var(--text-xs);
+		color: var(--color-text-muted);
+	}
+
+	.mono {
+		font-family: var(--font-mono);
+	}
+
+	.path-text,
+	.smb-text {
+		word-break: break-all;
+	}
+
+	.cap-text {
+		color: var(--color-text-secondary);
+	}
+
+	.roles-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+		gap: var(--space-2);
+	}
+
+	.role-toggle {
+		display: flex;
+		align-items: flex-start;
+		gap: var(--space-2);
+		padding: var(--space-2);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-card);
+		cursor: pointer;
+		font-size: var(--text-xs);
+	}
+
+	.role-toggle strong {
+		display: block;
+		color: var(--color-text-primary);
+	}
+
+	.role-toggle small {
+		display: block;
+		color: var(--color-text-muted);
+		font-size: var(--text-2xs);
+		margin-top: var(--space-1);
+	}
+
+	.add-storage-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+		gap: var(--space-4);
+		padding-top: var(--space-3);
+		border-top: 1px solid var(--color-border-subtle);
+	}
+
+	.add-form,
+	.smb-connect-box {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-3);
+	}
+
+	.sub-heading {
+		margin: 0;
+		font-size: var(--text-sm);
+		font-weight: var(--weight-bold);
+		color: var(--color-text-primary);
+	}
+
+	.smb-desc {
+		margin: 0;
+		font-size: var(--text-xs);
+		color: var(--color-text-muted);
+	}
+
+	.form-row {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+		gap: var(--space-2);
+	}
+
+	.form-field {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+		font-size: var(--text-xs);
+		color: var(--color-text-secondary);
+	}
+
+	.settings-input {
+		padding: var(--space-2) var(--space-3);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-bg);
+		color: var(--color-text-primary);
+		font-size: var(--text-xs);
+	}
+
+	.new-roles-row {
+		display: flex;
+		gap: var(--space-2);
+		flex-wrap: wrap;
+	}
+
+	.role-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+		padding: var(--space-1) var(--space-2);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-bg);
+		font-size: var(--text-xs);
+		cursor: pointer;
+	}
+
+	.smb-connect-row {
+		display: flex;
+		gap: var(--space-2);
+		flex-wrap: wrap;
+	}
+
+	.smb-connect-row .settings-input {
+		flex: 1;
+		min-width: 180px;
+	}
+
+	.btn-primary {
+		background: var(--color-accent-interactive);
+		color: var(--color-text-inverse);
+		border: none;
+		border-radius: var(--radius-md);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-bold);
+		padding: var(--space-2) var(--space-4);
+		cursor: pointer;
+	}
+
+	.btn-secondary {
+		background: var(--color-surface-card);
+		color: var(--color-text-secondary);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+		padding: var(--space-2) var(--space-3);
+		cursor: pointer;
+	}
+
+	.btn-primary:disabled,
+	.btn-secondary:disabled {
+		opacity: 0.55;
+		cursor: not-allowed;
+	}
+</style>

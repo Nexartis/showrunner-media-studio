@@ -3,6 +3,7 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { page } from '$app/state';
 	import ProviderSettingsPanel from './ProviderSettingsPanel.svelte';
+	import StorageLocationsPanel from './StorageLocationsPanel.svelte';
 	import type {
 		AgentBackendPatch,
 		AgentBackendProvider,
@@ -697,6 +698,8 @@
 			</section>
 		{/if}
 	</div>
+
+	<StorageLocationsPanel />
 
 	<ProviderSettingsPanel {onNavigateStation} />
 </div>

@@ -155,9 +155,12 @@ export interface ExternalDriveEntry {
 }
 
 export interface ExternalDriveVolumeInfo {
+	id?: string;
 	name: string;
 	root: string;
+	kind?: 'local' | 'external' | 'nas';
 	totalFiles: number;
+	truncated?: boolean;
 	folders: Array<{ name: string; count: number }>;
 }
 
@@ -544,6 +547,7 @@ export const showCompilerApi = {
 		q = '',
 		folder = '',
 		kind = '',
+		volume = '',
 		offset = 0,
 		limit = 60,
 		refresh = false
@@ -551,6 +555,7 @@ export const showCompilerApi = {
 		q?: string;
 		folder?: string;
 		kind?: string;
+		volume?: string;
 		offset?: number;
 		limit?: number;
 		refresh?: boolean;
@@ -559,6 +564,7 @@ export const showCompilerApi = {
 			q,
 			folder,
 			kind,
+			...(volume ? { volume } : {}),
 			offset: String(offset),
 			limit: String(limit),
 			...(refresh ? { refresh: '1' } : {})
@@ -567,6 +573,7 @@ export const showCompilerApi = {
 			ok: boolean;
 			connected: boolean;
 			volume: ExternalDriveVolumeInfo | null;
+			volumes?: Array<{ id: string; name: string; root: string; kind: 'local' | 'external' | 'nas' }>;
 			items: ExternalDriveEntry[];
 			total: number;
 			nextOffset: number | null;
