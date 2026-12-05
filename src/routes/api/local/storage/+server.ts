@@ -5,8 +5,8 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import {
 	addOrUpdateStorageLocation,
-	discoverMountedVolumes,
-	listStorageLocationStatuses,
+	discoverMountedVolumesAsync,
+	listStorageLocationStatusesAsync,
 	openNativeSmbConnectDialog,
 	reconnectNasStorageLocation,
 	removeStorageLocationById,
@@ -19,15 +19,19 @@ import { isResponse, localApiError, requireLocalControlPlane } from '../_control
 
 const NO_STORE = { 'cache-control': 'no-store' } as const;
 
-export const GET: RequestHandler = (event) => {
+export const GET: RequestHandler = async (event) => {
 	const context = requireLocalControlPlane(event);
 	if (isResponse(context)) return context;
 
+	const [locations, discoveredVolumes] = await Promise.all([
+		listStorageLocationStatusesAsync(),
+		discoverMountedVolumesAsync()
+	]);
 	return json(
 		{
 			ok: true,
-			locations: listStorageLocationStatuses(),
-			discoveredVolumes: discoverMountedVolumes(),
+			locations,
+			discoveredVolumes,
 			rolesCatalog: STORAGE_ROLE_CATALOG
 		},
 		{ headers: NO_STORE }
@@ -60,12 +64,16 @@ export const POST: RequestHandler = async (event) => {
 			maxScanDepth: typeof body.maxScanDepth === 'number' ? body.maxScanDepth : undefined
 		});
 		if (!res.ok) return localApiError('storage_invalid', 400, res.error);
+		const [locations, discoveredVolumes] = await Promise.all([
+			listStorageLocationStatusesAsync(),
+			discoverMountedVolumesAsync()
+		]);
 		return json(
 			{
 				ok: true,
 				location: res.location,
-				locations: res.locations,
-				discoveredVolumes: discoverMountedVolumes(),
+				locations,
+				discoveredVolumes,
 				rolesCatalog: STORAGE_ROLE_CATALOG
 			},
 			{ headers: NO_STORE }
@@ -84,12 +92,16 @@ export const POST: RequestHandler = async (event) => {
 			...(typeof body.maxScanDepth === 'number' ? { maxScanDepth: body.maxScanDepth } : {})
 		});
 		if (!res.ok) return localApiError('storage_update_failed', 400, res.error);
+		const [locations, discoveredVolumes] = await Promise.all([
+			listStorageLocationStatusesAsync(),
+			discoverMountedVolumesAsync()
+		]);
 		return json(
 			{
 				ok: true,
 				location: res.location,
-				locations: res.locations,
-				discoveredVolumes: discoverMountedVolumes(),
+				locations,
+				discoveredVolumes,
 				rolesCatalog: STORAGE_ROLE_CATALOG
 			},
 			{ headers: NO_STORE }
@@ -100,12 +112,16 @@ export const POST: RequestHandler = async (event) => {
 		const id = typeof body.id === 'string' ? body.id.trim() : '';
 		if (!id) return localApiError('storage_id_required', 400, 'Storage id is required.');
 		const res = removeStorageLocationById(id);
+		const [locations, discoveredVolumes] = await Promise.all([
+			listStorageLocationStatusesAsync(),
+			discoverMountedVolumesAsync()
+		]);
 		return json(
 			{
 				ok: true,
 				removed: res.removed,
-				locations: res.locations,
-				discoveredVolumes: discoverMountedVolumes(),
+				locations,
+				discoveredVolumes,
 				rolesCatalog: STORAGE_ROLE_CATALOG
 			},
 			{ headers: NO_STORE }
@@ -116,13 +132,17 @@ export const POST: RequestHandler = async (event) => {
 		const id = typeof body.id === 'string' ? body.id.trim() : '';
 		if (!id) return localApiError('storage_id_required', 400, 'Storage id is required.');
 		const res = await reconnectNasStorageLocation(id);
+		const [locations, discoveredVolumes] = await Promise.all([
+			listStorageLocationStatusesAsync(),
+			discoverMountedVolumesAsync()
+		]);
 		return json(
 			{
 				ok: res.ok,
 				message: res.message,
 				location: res.location,
-				locations: listStorageLocationStatuses(),
-				discoveredVolumes: discoverMountedVolumes()
+				locations,
+				discoveredVolumes
 			},
 			{ status: res.ok ? 200 : 502, headers: NO_STORE }
 		);

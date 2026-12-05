@@ -1813,7 +1813,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				}
 				return jsonResponse(200, {
 					ok: true,
-					...listExternalDriveEntries({
+					...(await listExternalDriveEntries({
 						q,
 						folder,
 						kind,
@@ -1822,7 +1822,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						limit: Number.isSafeInteger(limit) ? limit : 60,
 						refresh,
 						admittedByPath
-					})
+					}))
 				});
 			}
 

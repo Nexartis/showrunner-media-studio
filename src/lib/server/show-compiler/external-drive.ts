@@ -13,6 +13,7 @@ import {
 	realpathSync,
 	statSync
 } from 'node:fs';
+import { opendir, stat as statAsync } from 'node:fs/promises';
 import { basename, extname, join, relative, resolve, sep } from 'node:path';
 import { getEnabledStorageLocationsForRole } from '../storage-locations.ts';
 
@@ -174,69 +175,107 @@ function parseArtistAndTitle(fileName: string, folder: string): { artist: string
 	};
 }
 
-function scanVolume(vol: ExternalVolumeDescriptor): CachedScan {
+async function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			promise,
+			new Promise<T>((resolvePromise) => {
+				timer = setTimeout(() => resolvePromise(fallback), ms);
+			})
+		]);
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+}
+
+async function scanVolumeAsync(vol: ExternalVolumeDescriptor): Promise<CachedScan> {
 	const entries: Omit<ExternalDriveEntry, 'admittedId'>[] = [];
 	const folderCounts = new Map<string, number>();
-	const maxFiles = vol.kind === 'nas' ? 2500 : 8000;
-	const maxDurationMs = vol.kind === 'nas' ? 5000 : 15000;
+	const maxFiles = vol.kind === 'nas' ? 1500 : 8000;
+	const maxEntriesPerDir = vol.kind === 'nas' ? 1500 : 20000;
+	const maxDurationMs = vol.kind === 'nas' ? 3500 : 12000;
+	const opTimeoutMs = vol.kind === 'nas' ? 2000 : 5000;
 	const startedAt = Date.now();
 	let truncated = false;
 
-	const walk = (dir: string, topFolder: string, depth: number) => {
+	const walk = async (dir: string, topFolder: string, depth: number): Promise<void> => {
 		if (truncated || depth > vol.maxScanDepth) return;
 		if (entries.length >= maxFiles || Date.now() - startedAt > maxDurationMs) {
 			truncated = true;
 			return;
 		}
-		let dirEntries;
-		try {
-			dirEntries = readdirSync(dir, { withFileTypes: true });
-		} catch {
+		const handle = await withTimeout(
+			opendir(dir).catch(() => null),
+			opTimeoutMs,
+			null
+		);
+		if (!handle) {
+			if (Date.now() - startedAt > maxDurationMs) truncated = true;
 			return;
 		}
-		for (const ent of dirEntries) {
-			if (entries.length >= maxFiles || Date.now() - startedAt > maxDurationMs) {
+		const subdirs: Array<{ path: string; bucket: string }> = [];
+		let seenInDir = 0;
+		try {
+			for (;;) {
+				if (
+					entries.length >= maxFiles ||
+					seenInDir >= maxEntriesPerDir ||
+					Date.now() - startedAt > maxDurationMs
+				) {
+					truncated = true;
+					break;
+				}
+				const ent = await withTimeout(
+					handle.read().catch(() => null),
+					opTimeoutMs,
+					null
+				);
+				if (!ent) break;
+				seenInDir += 1;
+				if (ent.name.startsWith('.') || SKIP_DIR_NAMES.has(ent.name)) continue;
+				const full = join(dir, ent.name);
+				if (ent.isDirectory()) {
+					subdirs.push({ path: full, bucket: topFolder || ent.name });
+				} else if (VIDEO_EXT_RE.test(ent.name)) {
+					const st = await withTimeout(
+						statAsync(full).catch(() => null),
+						opTimeoutMs,
+						null
+					);
+					if (!st || !st.isFile() || st.size <= 0) continue;
+					const folder = topFolder || 'Root Library';
+					folderCounts.set(folder, (folderCounts.get(folder) ?? 0) + 1);
+					const relPath = relative(vol.root, full);
+					const { artist, title } = parseArtistAndTitle(ent.name, folder);
+					const isBumper =
+						folder.toLowerCase().includes('bumper') || BUMPER_HINT_RE.test(ent.name);
+					entries.push({
+						path: full,
+						relPath,
+						fileName: ent.name,
+						folder,
+						title,
+						artist,
+						kind: isBumper ? 'bumper' : 'clip',
+						bytes: st.size,
+						modifiedAt: new Date(st.mtimeMs).toISOString()
+					});
+				}
+			}
+		} finally {
+			await handle.close().catch(() => {});
+		}
+		for (const sub of subdirs) {
+			if (truncated || Date.now() - startedAt > maxDurationMs) {
 				truncated = true;
 				break;
 			}
-			if (ent.name.startsWith('.') || SKIP_DIR_NAMES.has(ent.name)) continue;
-			const full = join(dir, ent.name);
-			if (ent.isDirectory()) {
-				const bucket = topFolder || ent.name;
-				walk(full, bucket, depth + 1);
-			} else if (VIDEO_EXT_RE.test(ent.name)) {
-				let size: number;
-				let mtimeMs: number;
-				try {
-					const st = statSync(full);
-					if (!st.isFile() || st.size <= 0) continue;
-					size = st.size;
-					mtimeMs = st.mtimeMs;
-				} catch {
-					continue;
-				}
-				const folder = topFolder || 'Root Library';
-				folderCounts.set(folder, (folderCounts.get(folder) ?? 0) + 1);
-				const relPath = relative(vol.root, full);
-				const { artist, title } = parseArtistAndTitle(ent.name, folder);
-				const isBumper =
-					folder.toLowerCase().includes('bumper') || BUMPER_HINT_RE.test(ent.name);
-				entries.push({
-					path: full,
-					relPath,
-					fileName: ent.name,
-					folder,
-					title,
-					artist,
-					kind: isBumper ? 'bumper' : 'clip',
-					bytes: size,
-					modifiedAt: new Date(mtimeMs).toISOString()
-				});
-			}
+			await walk(sub.path, sub.bucket, depth + 1);
 		}
 	};
 
-	walk(vol.root, '', 0);
+	await walk(vol.root, '', 0);
 
 	// Sort newest modified first so fresh files surface quickly
 	entries.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt) || a.title.localeCompare(b.title));
@@ -263,7 +302,7 @@ function scanVolume(vol: ExternalVolumeDescriptor): CachedScan {
 	};
 }
 
-export function listExternalDriveEntries(options: {
+export async function listExternalDriveEntries(options: {
 	q?: string;
 	folder?: string;
 	kind?: string;
@@ -272,14 +311,14 @@ export function listExternalDriveEntries(options: {
 	limit?: number;
 	refresh?: boolean;
 	admittedByPath: Map<string, string>;
-}): {
+}): Promise<{
 	connected: boolean;
 	volume: ExternalDriveVolumeInfo | null;
 	volumes: Array<{ id: string; name: string; root: string; kind: 'local' | 'external' | 'nas' }>;
 	items: ExternalDriveEntry[];
 	total: number;
 	nextOffset: number | null;
-} {
+}> {
 	const volumes = discoverMountedExternalVolumes();
 	if (volumes.length === 0) {
 		scanCacheByRoot.clear();
@@ -296,7 +335,7 @@ export function listExternalDriveEntries(options: {
 
 	let cached = scanCacheByRoot.get(selected.root);
 	if (options.refresh || !cached || Date.now() - cached.scannedAt > CACHE_TTL_MS) {
-		cached = scanVolume(selected);
+		cached = await scanVolumeAsync(selected);
 		scanCacheByRoot.set(selected.root, cached);
 	}
 

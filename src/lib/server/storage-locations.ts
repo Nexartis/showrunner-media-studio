@@ -21,6 +21,7 @@ import {
 	statfsSync,
 	writeFileSync
 } from 'node:fs';
+import { lstat as lstatAsync, readdir as readdirAsync, statfs as statfsAsync } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { resolveDesktopIntakeRoot } from './local-showrunner-session.ts';
@@ -269,6 +270,106 @@ export function inspectStorageLocation(loc: StorageLocation): StorageLocationSta
 		...loc,
 		...statCapacity(loc.path)
 	};
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			promise,
+			new Promise<T>((res) => {
+				timer = setTimeout(() => res(fallback), ms);
+			})
+		]);
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+}
+
+async function statCapacityAsync(targetPath: string): Promise<{
+	online: boolean;
+	totalBytes: number | null;
+	freeBytes: number | null;
+	usedBytes: number | null;
+	usedPercent: number | null;
+}> {
+	const offline = { online: false, totalBytes: null, freeBytes: null, usedBytes: null, usedPercent: null };
+	const st = await withTimeout(
+		lstatAsync(targetPath).catch(() => null),
+		1500,
+		null
+	);
+	if (!st || !st.isDirectory()) return offline;
+	const fsStat = await withTimeout(
+		statfsAsync(targetPath).catch(() => null),
+		1500,
+		null
+	);
+	if (!fsStat) {
+		return { online: true, totalBytes: null, freeBytes: null, usedBytes: null, usedPercent: null };
+	}
+	const totalBytes = fsStat.blocks * fsStat.bsize;
+	const freeBytes = fsStat.bavail * fsStat.bsize;
+	const usedBytes = Math.max(0, totalBytes - freeBytes);
+	const usedPercent = totalBytes > 0 ? Math.round((usedBytes / totalBytes) * 100) : null;
+	return { online: true, totalBytes, freeBytes, usedBytes, usedPercent };
+}
+
+export async function listStorageLocationStatusesAsync(): Promise<StorageLocationStatus[]> {
+	const list = readStorageLocations();
+	return Promise.all(
+		list.map(async (loc) => ({
+			...loc,
+			...(await statCapacityAsync(loc.path))
+		}))
+	);
+}
+
+export async function discoverMountedVolumesAsync(): Promise<DiscoveredVolume[]> {
+	const volumesRoot = '/Volumes';
+	const configured = readStorageLocations();
+	const configuredByPath = new Map(configured.map((loc) => [resolve(loc.path), loc.id]));
+	const mounts = readMountTable();
+
+	const dirEntries = await withTimeout(
+		readdirAsync(volumesRoot, { withFileTypes: true }).catch(() => []),
+		1500,
+		[]
+	);
+	const candidates = dirEntries
+		.filter((ent) => !ent.name.startsWith('.') && !SKIP_VOLUMES.has(ent.name))
+		.map((ent) => ({ name: ent.name, path: resolve(join(volumesRoot, ent.name)) }));
+
+	const resolved = await Promise.all(
+		candidates.map(async ({ name, path }) => {
+			const st = await withTimeout(
+				lstatAsync(path).catch(() => null),
+				1500,
+				null
+			);
+			if (!st || st.isSymbolicLink() || !st.isDirectory()) return null;
+			const mountInfo = mounts.get(path);
+			const isNas = Boolean(
+				mountInfo && ['smbfs', 'afpfs', 'nfs', 'webdav'].includes(mountInfo.fsType)
+			);
+			let smbUrl: string | null = null;
+			if (isNas && mountInfo?.fsType === 'smbfs' && mountInfo.source.startsWith('//')) {
+				smbUrl = sanitizeSmbUrl(`smb:${mountInfo.source}`);
+			}
+			const cap = await statCapacityAsync(path);
+			return {
+				name,
+				path,
+				kind: (isNas ? 'nas' : 'external') as StorageKind,
+				smbUrl,
+				configuredId: configuredByPath.get(path) ?? null,
+				totalBytes: cap.totalBytes,
+				freeBytes: cap.freeBytes,
+				usedPercent: cap.usedPercent
+			};
+		})
+	);
+	return resolved.filter((item): item is DiscoveredVolume => Boolean(item));
 }
 
 export function listStorageLocationStatuses(): StorageLocationStatus[] {
