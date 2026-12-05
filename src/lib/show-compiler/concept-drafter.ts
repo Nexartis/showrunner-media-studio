@@ -300,7 +300,7 @@ const FORMAT_PATTERNS: Array<{ format: NarrativeFormat; re: RegExp; weight: numb
 
 const RICH_THEME_PATTERNS: Record<string, RegExp> = {
 	cosmic: /\b(cosmic|space|galaxy|star|starseed|nebula|orbit|astronaut|planet|interplanetary|universe|alien|moon|lunar|solar|eclipse|celestial|void|astral)\b/i,
-	cyberpunk: /\b(cyber|neon|matrix|grid|synth|ai|robot|android|machine|digital|signal|static|circuit|code|protocol|neural|algorithm|virtual|hologram|terminal|linux|omarchy|silicon)\b/i,
+	cyberpunk: /\b(cyber|cyberpunk|neon|matrix|grid|synth|robot|android|machine|digital|circuit|code|protocol|neural|algorithm|virtual|hologram|terminal|linux|omarchy|silicon)\b/i,
 	horror_mythos: /\b(cthulhu|lovecraft|eldritch|occult|haunt|ghost|demon|vampire|reaper|virus|shadow|nightmare|abyss|drowned|darkness|monster|cursed|grave|skull|witch|horror|crypt)\b/i,
 	noir: /\b(noir|midnight|rain|alley|detective|mystery|secret|spy|underground|neon night|afterhours|after hours|smoke|velvet|mirror|maze|labyrinth)\b/i,
 	surreal: /\b(surreal|dream|fever dream|psychedelic|illusion|portal|dimension|mirage|hallucination|fractal|strange|bizarre|wonderland|liminal)\b/i,
@@ -356,13 +356,16 @@ export function extractRichNarrativeFacets(input: {
 	moods: string[];
 	seasons: string[];
 } {
-	const haystack = [
+	// Classify format and themes strictly from the video's OWN title, description,
+	// genre, and tags (never from creator-level SIGNAL dossier boilerplate like
+	// "AI Music Video Show" or "short film" mentions about other works).
+	const ownText = [
 		input.title ?? '',
 		input.description ?? '',
 		input.genre ?? '',
-		...(input.tags ?? []),
-		input.signalSummary ?? ''
+		...(input.tags ?? [])
 	].join(' ');
+	const haystack = ownText;
 
 	let format: NarrativeFormat = input.kind === 'bumper' ? 'bumper' : 'music_video';
 	let narrativeWeight = input.kind === 'bumper' ? 0.15 : 0.35;
@@ -666,10 +669,10 @@ function sequenceForArc(
 	entry: { item: ContextualCatalogItem; score: number; reasons: string[] };
 	beat: DraftedTrackSlot['beat'];
 }> {
-	if (chosen.length <= 2) {
-		return chosen.map((entry, idx) => ({
+	if (chosen.length <= 1) {
+		return chosen.map((entry) => ({
 			entry,
-			beat: idx === 0 ? 'opener' : 'closer'
+			beat: 'opener' as const
 		}));
 	}
 
@@ -929,6 +932,7 @@ export function draftCompilationFromConcept(
 	const eligible = store.items.filter((item) => {
 		if (item.kind !== 'clip') return false;
 		if (item.safetyStatus === 'blocked') return false;
+		if (item.reviewDecision === 'held') return false;
 		if (item.localCatalogId && excludeIds.has(item.localCatalogId)) return false;
 		if (item.contentDid && excludeDids.has(item.contentDid)) return false;
 		if (excludeTitles.has(item.title.trim().toLowerCase())) return false;
