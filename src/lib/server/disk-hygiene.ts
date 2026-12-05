@@ -23,6 +23,7 @@ import {
 	statSync,
 	writeFileSync
 } from 'node:fs';
+import { copyFile as copyFileAsync, mkdir as mkdirAsync, rename as renameAsync, rm as rmAsync, stat as statAsync } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { logger } from './logger';
 import { getPrimaryStoragePathForRole } from './storage-locations.ts';
@@ -232,7 +233,7 @@ function walkMp4Files(rootDir: string): Array<{ path: string; size: number; mtim
 export function prunePublishedWheelArtifacts(
 	outDir: string,
 	compId: string,
-	options: { dryRun?: boolean } = {}
+	options: { dryRun?: boolean; skipArchive?: boolean } = {}
 ): { freedBytes: number; removedFiles: string[]; archivedTo?: string | null } {
 	if (!/^comp-\d{2}$/u.test(compId)) return { freedBytes: 0, removedFiles: [], archivedTo: null };
 	const dryRun = options.dryRun === true;
@@ -246,7 +247,7 @@ export function prunePublishedWheelArtifacts(
 	// If the user configured a `published_archive` storage location (e.g. Synology NAS),
 	// archive the mastered broadcast MP4 + manifests there BEFORE removing local SSD copies.
 	const broadcastMaster = join(compDir, `dj-sets-${compId}-mastered-broadcast.mp4`);
-	if (!dryRun && existsSync(broadcastMaster)) {
+	if (!dryRun && !options.skipArchive && existsSync(broadcastMaster)) {
 		const archiveRoot = getPrimaryStoragePathForRole('published_archive');
 		if (archiveRoot) {
 			try {
@@ -339,6 +340,67 @@ export function prunePublishedWheelArtifacts(
 	}
 
 	return { freedBytes, removedFiles, archivedTo };
+}
+
+/**
+ * Non-blocking post-publish archival + local SSD pruning.
+ * Streams the mastered broadcast MP4 + manifests to the user's configured `published_archive`
+ * volume (e.g. Synology NAS) asynchronously before unlinking local SSD copies so HTTP responses
+ * and the main event loop never stall during multi-gigabyte SMB transfers.
+ */
+export async function archiveAndPrunePublishedWheelAsync(
+	outDir: string,
+	compId: string
+): Promise<{ freedBytes: number; removedFiles: string[]; archivedTo: string | null }> {
+	if (!/^comp-\d{2}$/u.test(compId)) return { freedBytes: 0, removedFiles: [], archivedTo: null };
+	const compDir = join(outDir, compId);
+	const broadcastMaster = join(compDir, `dj-sets-${compId}-mastered-broadcast.mp4`);
+	let archivedTo: string | null = null;
+
+	if (existsSync(broadcastMaster)) {
+		const archiveRoot = getPrimaryStoragePathForRole('published_archive');
+		if (archiveRoot) {
+			try {
+				const stamp = new Date().toISOString().slice(0, 10);
+				const destDir = join(archiveRoot, 'Showrunner-Published-Wheels', `${compId}-${stamp}`);
+				await mkdirAsync(destDir, { recursive: true });
+				const masterSize = (await statAsync(broadcastMaster)).size;
+				const destMaster = join(destDir, basename(broadcastMaster));
+				const tmpMaster = `${destMaster}.${process.pid}.part`;
+				await copyFileAsync(broadcastMaster, tmpMaster);
+				const copiedSize = (await statAsync(tmpMaster)).size;
+				if (copiedSize === masterSize && masterSize > 0) {
+					await renameAsync(tmpMaster, destMaster);
+					for (const metaFile of [
+						join(compDir, 'compilation.json'),
+						join(compDir, 'render-plan.json'),
+						join(outDir, `mastering-report-broadcast-${compId}.json`)
+					]) {
+						if (existsSync(metaFile)) {
+							await copyFileAsync(metaFile, join(destDir, basename(metaFile)));
+						}
+					}
+					archivedTo = destDir;
+					logger.info('disk_hygiene_published_wheel_archived', {
+						compId,
+						destDir,
+						bytes: masterSize
+					});
+				} else {
+					await rmAsync(tmpMaster, { force: true }).catch(() => {});
+				}
+			} catch (err) {
+				logger.warn('disk_hygiene_published_wheel_archive_failed', {
+					compId,
+					archiveRoot,
+					error: err instanceof Error ? err.message : String(err)
+				});
+			}
+		}
+	}
+
+	const pruned = prunePublishedWheelArtifacts(outDir, compId, { skipArchive: true });
+	return { ...pruned, archivedTo };
 }
 
 function collectProtectedCompilationPaths(

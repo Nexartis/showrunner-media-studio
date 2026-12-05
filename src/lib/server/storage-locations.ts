@@ -294,6 +294,36 @@ async function statCapacityAsync(targetPath: string): Promise<{
 	usedPercent: number | null;
 }> {
 	const offline = { online: false, totalBytes: null, freeBytes: null, usedBytes: null, usedPercent: null };
+	// For /Volumes/* mounts (external USB / SMB NAS), probe via short-lived `df -k` child process
+	// so a slow/sleeping SMB share or macOS TCC dialog can NEVER block Node's main thread or libuv pool.
+	if (targetPath.startsWith('/Volumes/')) {
+		const mounts = readMountTable();
+		if (!mounts.has(resolve(targetPath))) return offline;
+		try {
+			const { stdout } = await execFileAsync('df', ['-k', targetPath], {
+				timeout: 2500,
+				killSignal: 'SIGKILL'
+			});
+			const lines = stdout.trim().split('\n');
+			const row = lines.at(-1)?.trim();
+			if (row) {
+				const parts = row.split(/\s+/u);
+				// On macOS `df -k`: Filesystem 1024-blocks Used Available Capacity ... Mounted on
+				const blocksIdx = parts.findIndex((p, idx) => idx > 0 && /^\d+$/u.test(p) && /^\d+$/u.test(parts[idx + 1] ?? '') && /^\d+$/u.test(parts[idx + 2] ?? ''));
+				if (blocksIdx >= 1) {
+					const totalBytes = Number(parts[blocksIdx]) * 1024;
+					const usedBytes = Number(parts[blocksIdx + 1]) * 1024;
+					const freeBytes = Number(parts[blocksIdx + 2]) * 1024;
+					const usedPercent = totalBytes > 0 ? Math.round((usedBytes / totalBytes) * 100) : null;
+					return { online: true, totalBytes, freeBytes, usedBytes, usedPercent };
+				}
+			}
+		} catch {
+			// Mounted in kernel table, capacity temporarily unavailable
+		}
+		return { online: true, totalBytes: null, freeBytes: null, usedBytes: null, usedPercent: null };
+	}
+
 	const st = await withTimeout(
 		lstatAsync(targetPath).catch(() => null),
 		1500,
@@ -544,9 +574,17 @@ export function removeStorageLocationById(id: string): {
 	};
 }
 
+export function isStoragePathMounted(targetPath: string): boolean {
+	const resolved = resolve(targetPath);
+	if (resolved.startsWith('/Volumes/')) {
+		return readMountTable().has(resolved);
+	}
+	return existsSync(resolved);
+}
+
 export function getEnabledStorageLocationsForRole(role: StorageRole): StorageLocation[] {
 	return readStorageLocations().filter(
-		(loc) => loc.enabled && loc.roles.includes(role) && existsSync(loc.path)
+		(loc) => loc.enabled && loc.roles.includes(role) && isStoragePathMounted(loc.path)
 	);
 }
 

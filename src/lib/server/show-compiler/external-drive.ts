@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
 	closeSync,
 	existsSync,
-	lstatSync,
 	openSync,
-	readdirSync,
 	readSync,
 	realpathSync,
 	statSync
 } from 'node:fs';
-import { opendir, stat as statAsync } from 'node:fs/promises';
-import { basename, extname, join, relative, resolve, sep } from 'node:path';
-import { getEnabledStorageLocationsForRole } from '../storage-locations.ts';
+import { basename, extname, relative, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
+import {
+	discoverMountedVolumes,
+	getEnabledStorageLocationsForRole
+} from '../storage-locations.ts';
+
+const execFileAsync = promisify(execFile);
 
 const VIDEO_EXT_RE = /\.(mp4|mov|m4v|webm|mkv)$/iu;
 const SKIP_DIR_NAMES = new Set([
@@ -30,7 +33,6 @@ const SKIP_DIR_NAMES = new Set([
 	'@tmp',
 	'.streams'
 ]);
-const SKIP_VOLUMES = new Set(['Macintosh HD', 'Preboot', 'Recovery', 'VM', 'Update']);
 const BUMPER_HINT_RE = /\b(bumper|end\s*cap|endcap|ident|premiere|viewer\s*discretion|parody|sponsor|roku|promo|opening|intro|outro)\b/iu;
 
 export interface ExternalDriveEntry {
@@ -83,6 +85,7 @@ export function discoverMountedExternalVolumes(): ExternalVolumeDescriptor[] {
 	const seenRoots = new Set<string>();
 
 	// 1. User-configured storage locations assigned the `media_library` role come first
+	//    (uses kernel mount table check — zero blocking SMB syscalls on Node main thread!)
 	try {
 		for (const loc of getEnabledStorageLocationsForRole('media_library')) {
 			const root = resolve(loc.path);
@@ -97,44 +100,32 @@ export function discoverMountedExternalVolumes(): ExternalVolumeDescriptor[] {
 			});
 		}
 	} catch {
-		// Fall back to /Volumes discovery
+		// Fall back to mounted volume discovery
 	}
 
 	// 2. Also surface any mounted external volumes under /Volumes not yet configured
-	const volumesRoot = '/Volumes';
-	if (existsSync(volumesRoot)) {
-		try {
-			const discovered = readdirSync(volumesRoot, { withFileTypes: true })
-				.filter((ent) => !ent.name.startsWith('.') && !SKIP_VOLUMES.has(ent.name))
-				.map((ent) => ({ name: ent.name, root: resolve(join(volumesRoot, ent.name)) }))
-				.filter(({ root }) => {
-					if (seenRoots.has(root)) return false;
-					try {
-						const st = lstatSync(root);
-						if (st.isSymbolicLink()) return false;
-						return st.isDirectory();
-					} catch {
-						return false;
-					}
-				});
-			discovered.sort((a, b) => {
+	try {
+		const discovered = discoverMountedVolumes()
+			.filter((vol) => !seenRoots.has(resolve(vol.path)))
+			.sort((a, b) => {
 				const al = /luna/iu.test(a.name) ? 0 : 1;
 				const bl = /luna/iu.test(b.name) ? 0 : 1;
 				return al - bl || a.name.localeCompare(b.name);
 			});
-			for (const vol of discovered) {
-				seenRoots.add(vol.root);
-				results.push({
-					id: `vol-${vol.name}`,
-					name: vol.name,
-					root: vol.root,
-					kind: 'external',
-					maxScanDepth: 6
-				});
-			}
-		} catch {
-			// Ignore /Volumes errors
+		for (const vol of discovered) {
+			const root = resolve(vol.path);
+			if (seenRoots.has(root)) continue;
+			seenRoots.add(root);
+			results.push({
+				id: `vol-${vol.name}`,
+				name: vol.name,
+				root,
+				kind: vol.kind,
+				maxScanDepth: vol.kind === 'nas' ? 3 : 6
+			});
 		}
+	} catch {
+		// Ignore discovery errors
 	}
 
 	return results;
@@ -175,119 +166,156 @@ function parseArtistAndTitle(fileName: string, folder: string): { artist: string
 	};
 }
 
-async function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	try {
-		return await Promise.race([
-			promise,
-			new Promise<T>((resolvePromise) => {
-				timer = setTimeout(() => resolvePromise(fallback), ms);
-			})
-		]);
-	} finally {
-		if (timer) clearTimeout(timer);
-	}
+// Isolated worker script executed in a short-lived child process so SMB/NAS I/O
+// NEVER occupies StudioRuntime's main event loop or libuv threadpool.
+const ISOLATED_SCAN_SCRIPT = `
+const fs = require('node:fs');
+const path = require('node:path');
+const cfg = JSON.parse(process.argv[1]);
+const VIDEO_RE = /\\.(mp4|mov|m4v|webm|mkv)$/iu;
+const SKIP = new Set(cfg.skipDirs);
+const startedAt = Date.now();
+const files = [];
+const topDirs = [];
+const folderCounts = Object.create(null);
+let truncated = false;
+
+// Read immediate top-level folders first so every NAS share folder is visible in the dropdown
+try {
+  const rootDir = fs.opendirSync(cfg.root);
+  let ent;
+  let rootSeen = 0;
+  while ((ent = rootDir.readSync()) && rootSeen < cfg.maxEntriesPerDir) {
+    rootSeen++;
+    if (ent.name.startsWith('.') || SKIP.has(ent.name)) continue;
+    const full = path.join(cfg.root, ent.name);
+    if (ent.isDirectory()) {
+      topDirs.push(ent.name);
+      if (!(ent.name in folderCounts)) folderCounts[ent.name] = 0;
+    } else if (VIDEO_RE.test(ent.name)) {
+      try {
+        const st = fs.statSync(full);
+        if (st.isFile() && st.size > 0) {
+          folderCounts['Root Library'] = (folderCounts['Root Library'] || 0) + 1;
+          files.push({ full, folder: 'Root Library', fileName: ent.name, bytes: st.size, mtimeMs: st.mtimeMs });
+        }
+      } catch {}
+    }
+  }
+  rootDir.closeSync();
+} catch {}
+
+// Build BFS queue: if user selected a specific folder, scan ONLY that folder; otherwise scan all top-level dirs breadth-first
+const queue = [];
+if (cfg.targetFolder && cfg.targetFolder !== 'Root Library') {
+  queue.push({ dir: path.join(cfg.root, cfg.targetFolder), topFolder: cfg.targetFolder, depth: 1 });
+} else if (!cfg.targetFolder) {
+  for (const name of topDirs) {
+    queue.push({ dir: path.join(cfg.root, name), topFolder: name, depth: 1 });
+  }
 }
 
-async function scanVolumeAsync(vol: ExternalVolumeDescriptor): Promise<CachedScan> {
-	const entries: Omit<ExternalDriveEntry, 'admittedId'>[] = [];
-	const folderCounts = new Map<string, number>();
-	const maxFiles = vol.kind === 'nas' ? 1500 : 8000;
-	const maxEntriesPerDir = vol.kind === 'nas' ? 1500 : 20000;
-	const maxDurationMs = vol.kind === 'nas' ? 3500 : 12000;
-	const opTimeoutMs = vol.kind === 'nas' ? 2000 : 5000;
-	const startedAt = Date.now();
-	let truncated = false;
+while (queue.length > 0 && !truncated) {
+  if (files.length >= cfg.maxFiles || Date.now() - startedAt > cfg.maxDurationMs) {
+    truncated = true;
+    break;
+  }
+  const { dir, topFolder, depth } = queue.shift();
+  if (depth > cfg.maxDepth) continue;
+  let handle;
+  try { handle = fs.opendirSync(dir); } catch { continue; }
+  let seen = 0;
+  try {
+    let ent;
+    while ((ent = handle.readSync())) {
+      seen++;
+      if (seen > cfg.maxEntriesPerDir || files.length >= cfg.maxFiles || Date.now() - startedAt > cfg.maxDurationMs) {
+        truncated = true;
+        break;
+      }
+      if (ent.name.startsWith('.') || SKIP.has(ent.name)) continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (depth < cfg.maxDepth) {
+          queue.push({ dir: full, topFolder, depth: depth + 1 });
+        }
+      } else if (VIDEO_RE.test(ent.name)) {
+        try {
+          const st = fs.statSync(full);
+          if (st.isFile() && st.size > 0) {
+            folderCounts[topFolder] = (folderCounts[topFolder] || 0) + 1;
+            files.push({ full, folder: topFolder, fileName: ent.name, bytes: st.size, mtimeMs: st.mtimeMs });
+          }
+        } catch {}
+      }
+    }
+  } finally {
+    try { handle.closeSync(); } catch {}
+  }
+}
 
-	const walk = async (dir: string, topFolder: string, depth: number): Promise<void> => {
-		if (truncated || depth > vol.maxScanDepth) return;
-		if (entries.length >= maxFiles || Date.now() - startedAt > maxDurationMs) {
-			truncated = true;
-			return;
-		}
-		const handle = await withTimeout(
-			opendir(dir).catch(() => null),
-			opTimeoutMs,
-			null
-		);
-		if (!handle) {
-			if (Date.now() - startedAt > maxDurationMs) truncated = true;
-			return;
-		}
-		const subdirs: Array<{ path: string; bucket: string }> = [];
-		let seenInDir = 0;
-		try {
-			for (;;) {
-				if (
-					entries.length >= maxFiles ||
-					seenInDir >= maxEntriesPerDir ||
-					Date.now() - startedAt > maxDurationMs
-				) {
-					truncated = true;
-					break;
-				}
-				const ent = await withTimeout(
-					handle.read().catch(() => null),
-					opTimeoutMs,
-					null
-				);
-				if (!ent) break;
-				seenInDir += 1;
-				if (ent.name.startsWith('.') || SKIP_DIR_NAMES.has(ent.name)) continue;
-				const full = join(dir, ent.name);
-				if (ent.isDirectory()) {
-					subdirs.push({ path: full, bucket: topFolder || ent.name });
-				} else if (VIDEO_EXT_RE.test(ent.name)) {
-					const st = await withTimeout(
-						statAsync(full).catch(() => null),
-						opTimeoutMs,
-						null
-					);
-					if (!st || !st.isFile() || st.size <= 0) continue;
-					const folder = topFolder || 'Root Library';
-					folderCounts.set(folder, (folderCounts.get(folder) ?? 0) + 1);
-					const relPath = relative(vol.root, full);
-					const { artist, title } = parseArtistAndTitle(ent.name, folder);
-					const isBumper =
-						folder.toLowerCase().includes('bumper') || BUMPER_HINT_RE.test(ent.name);
-					entries.push({
-						path: full,
-						relPath,
-						fileName: ent.name,
-						folder,
-						title,
-						artist,
-						kind: isBumper ? 'bumper' : 'clip',
-						bytes: st.size,
-						modifiedAt: new Date(st.mtimeMs).toISOString()
-					});
-				}
-			}
-		} finally {
-			await handle.close().catch(() => {});
-		}
-		for (const sub of subdirs) {
-			if (truncated || Date.now() - startedAt > maxDurationMs) {
-				truncated = true;
-				break;
-			}
-			await walk(sub.path, sub.bucket, depth + 1);
-		}
+process.stdout.write(JSON.stringify({ truncated, folderCounts, files }));
+`;
+
+async function scanVolumeAsync(vol: ExternalVolumeDescriptor, targetFolder = ''): Promise<CachedScan> {
+	const cfg = {
+		root: vol.root,
+		targetFolder,
+		skipDirs: [...SKIP_DIR_NAMES],
+		maxDepth: vol.maxScanDepth,
+		maxFiles: vol.kind === 'nas' ? 1500 : 8000,
+		maxEntriesPerDir: vol.kind === 'nas' ? (targetFolder ? 800 : 200) : 20000,
+		maxDurationMs: vol.kind === 'nas' ? 4000 : 10000
 	};
+	const timeoutMs = vol.kind === 'nas' ? 6000 : 14000;
 
-	await walk(vol.root, '', 0);
+	let parsed: {
+		truncated?: boolean;
+		folderCounts?: Record<string, number>;
+		files?: Array<{ full: string; folder: string; fileName: string; bytes: number; mtimeMs: number }>;
+	} = { truncated: true, folderCounts: {}, files: [] };
+
+	try {
+		const { stdout } = await execFileAsync(
+			process.execPath,
+			['-e', ISOLATED_SCAN_SCRIPT, JSON.stringify(cfg)],
+			{ timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 }
+		);
+		parsed = JSON.parse(stdout) as typeof parsed;
+	} catch {
+		// Timed out or inaccessible (e.g. awaiting macOS Network Volumes permission)
+		parsed = { truncated: true, folderCounts: {}, files: [] };
+	}
+
+	const entries: Omit<ExternalDriveEntry, 'admittedId'>[] = (parsed.files ?? []).map((f) => {
+		const relPath = relative(vol.root, f.full);
+		const { artist, title } = parseArtistAndTitle(f.fileName, f.folder);
+		const isBumper =
+			f.folder.toLowerCase().includes('bumper') || BUMPER_HINT_RE.test(f.fileName);
+		return {
+			path: f.full,
+			relPath,
+			fileName: f.fileName,
+			folder: f.folder,
+			title,
+			artist,
+			kind: isBumper ? 'bumper' : 'clip',
+			bytes: f.bytes,
+			modifiedAt: new Date(f.mtimeMs).toISOString()
+		};
+	});
 
 	// Sort newest modified first so fresh files surface quickly
 	entries.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt) || a.title.localeCompare(b.title));
 
-	const folders = [...folderCounts.entries()]
+	const folders = Object.entries(parsed.folderCounts ?? {})
 		.map(([name, count]) => ({ name, count }))
 		.sort((a, b) => {
 			if (a.name === 'Root Library') return -1;
 			if (b.name === 'Root Library') return 1;
 			if (a.name === '_Bumpers') return -1;
 			if (b.name === '_Bumpers') return 1;
-			return b.count - a.count;
+			return b.count - a.count || a.name.localeCompare(b.name);
 		});
 
 	return {
@@ -296,7 +324,7 @@ async function scanVolumeAsync(vol: ExternalVolumeDescriptor): Promise<CachedSca
 		volumeRoot: vol.root,
 		volumeKind: vol.kind,
 		scannedAt: Date.now(),
-		truncated,
+		truncated: Boolean(parsed.truncated),
 		entries,
 		folders
 	};
@@ -333,14 +361,15 @@ export async function listExternalDriveEntries(options: {
 				)
 			: null) ?? volumes[0]!;
 
-	let cached = scanCacheByRoot.get(selected.root);
+	const folder = (options.folder ?? '').trim();
+	const cacheKey = selected.kind === 'nas' && folder ? `${selected.root}::${folder}` : selected.root;
+	let cached = scanCacheByRoot.get(cacheKey);
 	if (options.refresh || !cached || Date.now() - cached.scannedAt > CACHE_TTL_MS) {
-		cached = await scanVolumeAsync(selected);
-		scanCacheByRoot.set(selected.root, cached);
+		cached = await scanVolumeAsync(selected, selected.kind === 'nas' ? folder : '');
+		scanCacheByRoot.set(cacheKey, cached);
 	}
 
 	const q = (options.q ?? '').trim().toLowerCase();
-	const folder = (options.folder ?? '').trim();
 	const kind = (options.kind ?? '').trim();
 	const offset = Math.max(0, Math.trunc(options.offset ?? 0));
 	const limit = Math.max(1, Math.min(200, Math.trunc(options.limit ?? 60)));

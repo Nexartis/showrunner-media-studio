@@ -870,9 +870,10 @@ export function saveWorkingCrates(crates: Record<string, string[]>): void {
 }
 
 export function loadSessionDrafts(): Array<{ before: CompilationRecord; after: CompilationRecord }> {
-	if (typeof sessionStorage === 'undefined') return [];
 	try {
-		const raw = sessionStorage.getItem(ORDER_DRAFTS_KEY);
+		const raw =
+			(typeof localStorage !== 'undefined' ? localStorage.getItem(ORDER_DRAFTS_KEY) : null) ??
+			(typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(ORDER_DRAFTS_KEY) : null);
 		const parsed = raw ? JSON.parse(raw) : [];
 		return Array.isArray(parsed) ? parsed : [];
 	} catch {
@@ -881,10 +882,14 @@ export function loadSessionDrafts(): Array<{ before: CompilationRecord; after: C
 }
 
 export function saveSessionDrafts(drafts: Array<{ before: CompilationRecord; after: CompilationRecord }>): void {
-	if (typeof sessionStorage === 'undefined') return;
 	try {
-		if (!drafts.length) sessionStorage.removeItem(ORDER_DRAFTS_KEY);
-		else sessionStorage.setItem(ORDER_DRAFTS_KEY, JSON.stringify(drafts));
+		if (typeof localStorage !== 'undefined') {
+			if (!drafts.length) localStorage.removeItem(ORDER_DRAFTS_KEY);
+			else localStorage.setItem(ORDER_DRAFTS_KEY, JSON.stringify(drafts));
+		}
+		if (typeof sessionStorage !== 'undefined') {
+			sessionStorage.removeItem(ORDER_DRAFTS_KEY);
+		}
 	} catch {
 		// ignore quota errors
 	}

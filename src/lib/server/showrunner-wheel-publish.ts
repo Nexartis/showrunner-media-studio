@@ -24,7 +24,7 @@ import {
 	readStoredDesktopSession,
 	type StoredDesktopShowrunnerSession
 } from './local-showrunner-session';
-import { prunePublishedWheelArtifacts } from './disk-hygiene';
+import { archiveAndPrunePublishedWheelAsync } from './disk-hygiene';
 import { logger } from './logger';
 import { PLANE_HOSTS } from './studio-env';
 
@@ -586,12 +586,11 @@ class ShowrunnerWheelPublishManager {
 		await this.persistRecord(params.outDir, rec);
 		if (rec.phase === 'published_to_broadcaster' && rec.hlsStatus === 'ready') {
 			// Wheel is verified live on the channel with HLS ready and permanent R2 bytes;
-			// reclaim local MP4s immediately while preserving manifests, cues, and CSVs.
-			try {
-				prunePublishedWheelArtifacts(params.outDir, params.compId);
-			} catch {
+			// archive to configured published_archive storage (e.g. Synology NAS) and reclaim
+			// local SSD MP4s asynchronously without blocking the HTTP response.
+			void archiveAndPrunePublishedWheelAsync(params.outDir, params.compId).catch(() => {
 				// Non-fatal: periodic disk hygiene sweep will retry
-			}
+			});
 		}
 		return structuredClone(rec);
 	}

@@ -3327,21 +3327,6 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						steps: jobs.flatMap((entry) => entry.steps)
 					};
 					await writeFile(`${logFile}.json`, `${JSON.stringify(job, null, 2)}\n`);
-					if (!review) {
-						try {
-							const intakeRoot = resolveDesktopIntakeRoot();
-							const policy = readDiskHygienePolicy(intakeRoot);
-							runDiskHygieneSweep({
-								intakeRoot,
-								outDir: OUT,
-								autoDeletePublishedWheels: policy.autoDeletePublishedWheels,
-								localBrandedCacheLimitGb: policy.localBrandedCacheLimitGb,
-								activeCompIds: selectedWork
-							});
-						} catch (sweepErr) {
-							console.error('[show-compiler] pre-render disk hygiene sweep failed:', sweepErr);
-						}
-					}
 					runDetached(job, release, () => {
 						if (!autoPublish) return;
 						for (const compId of comps) {
@@ -3351,6 +3336,25 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							}).catch((err) => console.error('[show-compiler] autoPublish after render failed:', compId, err));
 						}
 					});
+					if (!review) {
+						// Run hygiene asynchronously right after returning 202 so Approve, Render & Publish
+						// responds instantaneously while protecting active renders from eviction.
+						setImmediate(() => {
+							try {
+								const intakeRoot = resolveDesktopIntakeRoot();
+								const policy = readDiskHygienePolicy(intakeRoot);
+								runDiskHygieneSweep({
+									intakeRoot,
+									outDir: OUT,
+									autoDeletePublishedWheels: policy.autoDeletePublishedWheels,
+									localBrandedCacheLimitGb: policy.localBrandedCacheLimitGb,
+									activeCompIds: selectedWork
+								});
+							} catch (sweepErr) {
+								console.error('[show-compiler] pre-render disk hygiene sweep failed:', sweepErr);
+							}
+						});
+					}
 					return jsonResponse(202, {
 						ok: true,
 						started: true,
