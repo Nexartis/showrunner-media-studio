@@ -95,4 +95,69 @@ describe('show-compiler cloud media streaming for evicted local files', () => {
 		const body = new Uint8Array(await res.arrayBuffer());
 		expect(body.byteLength).toBe(fakeBytes.byteLength);
 	});
+
+	it('allows saving wheel order (PUT /state) when a compilation references evicted cloud-backed tracks', async () => {
+		const outDir = mkdtempSync(join(tmpdir(), 'aimvs-sc-cloud-save-'));
+		tempDirs.push(outDir);
+
+		const evictedPath = join(outDir, 'evicted-branded-save.mp4');
+		const contentDid = 'did:webvh:prod.ocmeregistry.com:content:upload-QmCloudSaveTest789';
+
+		writeFileSync(
+			join(outDir, 'catalog-v2.json'),
+			JSON.stringify({
+				schema: 'dj-sets-catalog/v2',
+				items: [
+					{
+						id: 'clip-cloud-save-1',
+						name: 'Cloud Track For Save',
+						title: 'Cloud Track For Save',
+						path: evictedPath,
+						kind: 'clip',
+						durationSeconds: 185,
+						contentDid
+					}
+				]
+			})
+		);
+
+		const beforeComp = {
+			id: 'comp-01',
+			name: 'Set 01',
+			title: 'Set 01',
+			clipIds: [],
+			items: []
+		};
+		writeFileSync(
+			join(outDir, 'state-v2.json'),
+			JSON.stringify({
+				schema: 'dj-sets-state/v2',
+				revision: 1,
+				comps: [beforeComp]
+			})
+		);
+
+		const engine = createShowCompilerEngine({ out: outDir, repoRoot: process.cwd() });
+		const afterComp = {
+			...beforeComp,
+			title: 'Friday Features | ST^TIC IX',
+			name: 'Friday Features | ST^TIC IX',
+			clipIds: ['clip-cloud-save-1'],
+			items: [{ id: 'clip-cloud-save-1', kind: 'clip' }]
+		};
+		const req = new Request('http://127.0.0.1:5191/api/local/show-compiler/state', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				revision: 1,
+				updates: [{ before: beforeComp, after: afterComp }]
+			})
+		});
+		const res = await engine.handle(req, '/state');
+		const json = (await res.json()) as { ok: boolean; revision?: number; error?: string };
+
+		expect(res.status).toBe(200);
+		expect(json.ok).toBe(true);
+		expect(json.revision).toBe(2);
+	});
 });

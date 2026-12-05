@@ -1509,7 +1509,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						const source = sources.get(id);
 						if (
 							!source ||
-							!realFile(source.path) ||
+							(!realFile(source.path) && !isCloudBackedCatalogItem(source)) ||
 							!Number.isFinite(source.durationSeconds) ||
 							source.durationSeconds <= 0
 						) {
