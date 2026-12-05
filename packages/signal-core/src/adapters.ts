@@ -9,6 +9,12 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import {
+	ClassifiedError,
+	classifyHttpStatus,
+	classifyNetworkError,
+	withRetry
+} from './resilience.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -51,9 +57,14 @@ export interface CapturedPage {
 }
 
 let cachedYtDlpPath: string | null | undefined;
+let cachedYtDlpNullCheckedAtMs = 0;
+const YT_DLP_NULL_TTL_MS = 60_000;
 
 export async function detectYtDlpBinary(): Promise<string | null> {
-	if (cachedYtDlpPath !== undefined) return cachedYtDlpPath;
+	if (typeof cachedYtDlpPath === 'string') return cachedYtDlpPath;
+	if (cachedYtDlpPath === null && Date.now() - cachedYtDlpNullCheckedAtMs < YT_DLP_NULL_TTL_MS) {
+		return null;
+	}
 	for (const candidate of [
 		'/opt/homebrew/bin/yt-dlp',
 		'/usr/local/bin/yt-dlp',
@@ -69,6 +80,7 @@ export async function detectYtDlpBinary(): Promise<string | null> {
 		}
 	}
 	cachedYtDlpPath = null;
+	cachedYtDlpNullCheckedAtMs = Date.now();
 	return null;
 }
 
@@ -212,22 +224,127 @@ export function extractUrlsFromText(text: string, baseUrl: string): {
 	};
 }
 
+async function fetchTransientAware(
+	url: string,
+	init: RequestInit,
+	fetchFn: typeof fetch,
+	opts: { maxAttempts?: number; baseDelayMs?: number; maxDelayMs?: number } = {}
+): Promise<Response> {
+	return withRetry(
+		async () => {
+			const res = await fetchFn(url, init);
+			if (!res.ok) {
+				const info = classifyHttpStatus(res.status, res.headers.get('retry-after'), url);
+				if (info.disposition === 'transient') {
+					try {
+						await res.body?.cancel();
+					} catch {
+						// ignore
+					}
+					throw new ClassifiedError(info);
+				}
+			}
+			return res;
+		},
+		{
+			maxAttempts: opts.maxAttempts ?? 3,
+			baseDelayMs: opts.baseDelayMs ?? 500,
+			maxDelayMs: opts.maxDelayMs ?? 6_000
+		}
+	);
+}
+
+async function readBoundedResponseText(res: Response, maxBytes: number): Promise<string> {
+	if (!res.body) return (await res.text()).slice(0, maxBytes);
+	const reader = res.body.getReader();
+	const decoder = new TextDecoder('utf-8', { fatal: false });
+	let out = '';
+	let total = 0;
+	try {
+		while (total < maxBytes) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (!value || value.byteLength === 0) continue;
+			const remaining = maxBytes - total;
+			const chunk = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+			total += chunk.byteLength;
+			out += decoder.decode(chunk, { stream: true });
+			if (total >= maxBytes) {
+				await reader.cancel().catch(() => undefined);
+				break;
+			}
+		}
+		out += decoder.decode();
+	} finally {
+		try {
+			reader.releaseLock();
+		} catch {
+			// ignore
+		}
+	}
+	return out;
+}
+
+async function fetchPublicUrlSafely(
+	initialUrl: string,
+	headers: Record<string, string>,
+	timeoutMs: number,
+	fetchFn: typeof fetch
+): Promise<{ response: Response; finalUrl: string } | null> {
+	let currentUrl = initialUrl;
+	for (let hop = 0; hop < 5; hop += 1) {
+		if (!isSafePublicResearchUrl(currentUrl)) return null;
+		const res = await fetchTransientAware(
+			currentUrl,
+			{
+				headers,
+				redirect: 'manual',
+				signal: AbortSignal.timeout(timeoutMs)
+			},
+			fetchFn,
+			{ maxAttempts: 2, baseDelayMs: 500, maxDelayMs: 3_000 }
+		);
+		if (res.status >= 300 && res.status < 400) {
+			const loc = res.headers.get('location');
+			try {
+				await res.body?.cancel();
+			} catch {
+				// ignore
+			}
+			if (!loc) return null;
+			try {
+				currentUrl = new URL(loc, currentUrl).href;
+			} catch {
+				return null;
+			}
+			continue;
+		}
+		return { response: res, finalUrl: currentUrl };
+	}
+	return null;
+}
+
 export async function discoverViaExa(
 	query: string,
 	apiKey: string,
 	fetchFn: typeof fetch = fetch
 ): Promise<DiscoveredHit[]> {
 	try {
-		const res = await fetchFn('https://api.exa.ai/search', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json', 'x-api-key': apiKey },
-			body: JSON.stringify({
-				query,
-				numResults: 6,
-				contents: { text: { maxCharacters: 1600 } }
-			}),
-			signal: AbortSignal.timeout(10_000)
-		});
+		const res = await fetchTransientAware(
+			'https://api.exa.ai/search',
+			{
+				method: 'POST',
+				headers: { 'content-type': 'application/json', 'x-api-key': apiKey },
+				body: JSON.stringify({
+					query,
+					numResults: 6,
+					contents: { text: { maxCharacters: 1600 } }
+				}),
+				signal: AbortSignal.timeout(10_000)
+			},
+			fetchFn,
+			{ maxAttempts: 3, baseDelayMs: 600, maxDelayMs: 5_000 }
+		);
 		if (!res.ok) return [];
 		const data = (await res.json()) as {
 			results?: Array<{ url?: string; title?: string; text?: string; score?: number }>;
@@ -257,10 +374,15 @@ export async function discoverViaJinaSearch(
 			'x-respond-with': 'no-content'
 		};
 		if (jinaApiKey) headers.authorization = `Bearer ${jinaApiKey}`;
-		const res = await fetchFn(`https://s.jina.ai/${encodeURIComponent(query)}`, {
-			headers,
-			signal: AbortSignal.timeout(9_000)
-		});
+		const res = await fetchTransientAware(
+			`https://s.jina.ai/${encodeURIComponent(query)}`,
+			{
+				headers,
+				signal: AbortSignal.timeout(9_000)
+			},
+			fetchFn,
+			{ maxAttempts: 3, baseDelayMs: 700, maxDelayMs: 6_000 }
+		);
 		if (!res.ok) return [];
 		const data = (await res.json()) as {
 			data?: Array<{ url?: string; title?: string; description?: string; content?: string }>;
@@ -285,15 +407,21 @@ export async function discoverViaDuckDuckGo(
 	fetchFn: typeof fetch = fetch
 ): Promise<DiscoveredHit[]> {
 	try {
-		const res = await fetchFn(
+		const res = await fetchTransientAware(
 			`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
 			{
 				headers: { 'user-agent': 'Mozilla/5.0 (compatible; ShowrunnerSignalMonster/2.0)' },
 				signal: AbortSignal.timeout(8_000)
-			}
+			},
+			fetchFn,
+			{ maxAttempts: 2, baseDelayMs: 800, maxDelayMs: 3_000 }
 		);
 		if (!res.ok) return [];
-		const html = await res.text();
+		const html = await readBoundedResponseText(res, 256_000);
+		// Detect anti-bot challenge pages immediately without hammering DDG
+		if (/(anomaly\.js|challenge-form|verify you are human|bots use duckduckgo)/i.test(html)) {
+			return [];
+		}
 		const hits: DiscoveredHit[] = [];
 		const regex = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
 		let match: RegExpExecArray | null;
@@ -325,21 +453,62 @@ export async function captureYouTubeWithYtDlp(url: string): Promise<CapturedPage
 	let tempDir: string | null = null;
 	try {
 		tempDir = await mkdtemp(join(tmpdir(), 'signal-ytdlp-'));
-		const { stdout } = await execFileAsync(
-			bin,
-			[
-				'--dump-single-json',
-				'--skip-download',
-				'--write-auto-subs',
-				'--sub-lang',
-				'en.*',
-				'--sub-format',
-				'vtt',
-				'-o',
-				join(tempDir, '%(id)s.%(ext)s'),
-				url
-			],
-			{ timeout: 18_000, maxBuffer: 6 * 1024 * 1024 }
+		const { stdout } = await withRetry(
+			async () => {
+				try {
+					return await execFileAsync(
+						bin,
+						[
+							'--dump-single-json',
+							'--skip-download',
+							'--write-auto-subs',
+							'--sub-lang',
+							'en.*',
+							'--sub-format',
+							'vtt',
+							'-o',
+							join(tempDir!, '%(id)s.%(ext)s'),
+							url
+						],
+						{ timeout: 18_000, maxBuffer: 6 * 1024 * 1024 }
+					);
+				} catch (err) {
+					const rec = err as { stderr?: string; message?: string; code?: string };
+					const text = `${rec?.stderr ?? ''} ${rec?.message ?? ''}`;
+					// Fail fast on private/removed/age-gated/sign-in-required videos
+					if (
+						/(private video|video unavailable|sign in to confirm|age-restricted|not available|404)/i.test(
+							text
+						)
+					) {
+						throw new ClassifiedError(
+							{
+								disposition: 'permanent',
+								code: 'yt_dlp_unavailable',
+								message: text.slice(-240)
+							},
+							err
+						);
+					}
+					if (
+						/(timed out|429|500|502|503|504|connection reset|temporarily unavailable|urlopen error)/i.test(
+							text
+						) ||
+						rec?.code === 'ETIMEDOUT'
+					) {
+						throw new ClassifiedError(
+							{
+								disposition: 'transient',
+								code: 'yt_dlp_transient',
+								message: text.slice(-240)
+							},
+							err
+						);
+					}
+					throw new ClassifiedError(classifyNetworkError(err), err);
+				}
+			},
+			{ maxAttempts: 2, baseDelayMs: 1_000, maxDelayMs: 3_000 }
 		);
 		const info = JSON.parse(stdout) as {
 			title?: string;
@@ -409,7 +578,7 @@ export async function captureUrlMultiAdapter(
 	// 1. YouTube metadata + transcript via yt-dlp when available
 	const yt = await captureYouTubeWithYtDlp(url);
 	if (yt) return yt;
-	// 2. Jina Reader clean Markdown (with optional API key)
+	// 2. Jina Reader clean Markdown (with optional API key + transient retry)
 	try {
 		const headers: Record<string, string> = {
 			accept: 'text/plain',
@@ -417,12 +586,17 @@ export async function captureUrlMultiAdapter(
 			'x-with-images-summary': 'true'
 		};
 		if (env.jinaApiKey) headers.authorization = `Bearer ${env.jinaApiKey}`;
-		const res = await fetchFn(`https://r.jina.ai/${url}`, {
-			headers,
-			signal: AbortSignal.timeout(9_000)
-		});
+		const res = await fetchTransientAware(
+			`https://r.jina.ai/${url}`,
+			{
+				headers,
+				signal: AbortSignal.timeout(9_000)
+			},
+			fetchFn,
+			{ maxAttempts: 2, baseDelayMs: 600, maxDelayMs: 3_500 }
+		);
 		if (res.ok) {
-			const md = (await res.text()).slice(0, 18_000);
+			const md = (await readBoundedResponseText(res, 64_000)).slice(0, 18_000);
 			if (md.trim().length > 140) {
 				const titleMatch = md.match(/^Title:\s*(.+)$/m) ?? md.match(/^#\s+(.+)$/m);
 				const extracted = extractUrlsFromText(md, url);
@@ -440,26 +614,40 @@ export async function captureUrlMultiAdapter(
 	} catch {
 		// fall through to direct fetch
 	}
-	// 3. Direct SSRF-guarded HTTP fetch
+	// 3. Direct SSRF-guarded HTTP fetch with hop-by-hop redirect validation & streaming size cap
 	try {
-		const res = await fetchFn(url, {
-			headers: {
+		const fetched = await fetchPublicUrlSafely(
+			url,
+			{
 				'user-agent': 'nexartis-research-monster/2.0 (+local SIGNAL desktop)',
 				accept: 'text/html,text/plain;q=0.9,*/*;q=0.5'
 			},
-			signal: AbortSignal.timeout(8_000)
-		});
-		if (!res.ok) return null;
-		const html = (await res.text()).slice(0, 160_000);
+			8_000,
+			fetchFn
+		);
+		if (!fetched || !fetched.response.ok) return null;
+		const contentType = (fetched.response.headers.get('content-type') ?? '').toLowerCase();
+		if (
+			contentType &&
+			!/(text\/|html|json|xml|xhtml)/i.test(contentType)
+		) {
+			try {
+				await fetched.response.body?.cancel();
+			} catch {
+				// ignore
+			}
+			return null;
+		}
+		const html = await readBoundedResponseText(fetched.response, 256_000);
 		const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-		const extracted = extractUrlsFromText(html, url);
+		const extracted = extractUrlsFromText(html, fetched.finalUrl);
 		const text = stripHtmlToText(html).slice(0, 14_000);
 		return {
-			url,
-			title: (titleMatch ? stripHtmlToText(titleMatch[1]) : url).slice(0, 180),
+			url: fetched.finalUrl,
+			title: (titleMatch ? stripHtmlToText(titleMatch[1]) : fetched.finalUrl).slice(0, 180),
 			markdown: text,
 			html,
-			httpStatus: res.status,
+			httpStatus: fetched.response.status,
 			retrievalMethod: 'direct_fetch',
 			imageUrls: extracted.imageUrls,
 			outboundUrls: extracted.outboundUrls
@@ -478,25 +666,30 @@ export async function callSignalLlm(
 	if (env.openrouterApiKey) {
 		try {
 			const model = env.openrouterModel || 'anthropic/claude-3.5-sonnet';
-			const res = await fetchFn('https://openrouter.ai/api/v1/chat/completions', {
-				method: 'POST',
-				headers: {
-					'content-type': 'application/json',
-					authorization: `Bearer ${env.openrouterApiKey}`,
-					'http-referer': 'https://musicvideoshow.ai',
-					'x-title': 'Showrunner Media Studio SIGNAL'
+			const res = await fetchTransientAware(
+				'https://openrouter.ai/api/v1/chat/completions',
+				{
+					method: 'POST',
+					headers: {
+						'content-type': 'application/json',
+						authorization: `Bearer ${env.openrouterApiKey}`,
+						'http-referer': 'https://musicvideoshow.ai',
+						'x-title': 'Showrunner Media Studio SIGNAL'
+					},
+					body: JSON.stringify({
+						model,
+						temperature: 0.3,
+						max_tokens: 1800,
+						messages: [
+							{ role: 'system', content: systemPrompt },
+							{ role: 'user', content: userPrompt }
+						]
+					}),
+					signal: AbortSignal.timeout(25_000)
 				},
-				body: JSON.stringify({
-					model,
-					temperature: 0.3,
-					max_tokens: 1800,
-					messages: [
-						{ role: 'system', content: systemPrompt },
-						{ role: 'user', content: userPrompt }
-					]
-				}),
-				signal: AbortSignal.timeout(25_000)
-			});
+				fetchFn,
+				{ maxAttempts: 3, baseDelayMs: 900, maxDelayMs: 8_000 }
+			);
 			if (res.ok) {
 				const data = (await res.json()) as {
 					choices?: Array<{ message?: { content?: string } }>;
@@ -505,56 +698,66 @@ export async function callSignalLlm(
 				if (text) return { text, model };
 			}
 		} catch {
-			// fall through
+			// fall through to next configured provider
 		}
 	}
 	if (env.anthropicApiKey) {
 		try {
 			const model = 'claude-3-5-sonnet-latest';
-			const res = await fetchFn('https://api.anthropic.com/v1/messages', {
-				method: 'POST',
-				headers: {
-					'content-type': 'application/json',
-					'x-api-key': env.anthropicApiKey,
-					'anthropic-version': '2023-06-01'
+			const res = await fetchTransientAware(
+				'https://api.anthropic.com/v1/messages',
+				{
+					method: 'POST',
+					headers: {
+						'content-type': 'application/json',
+						'x-api-key': env.anthropicApiKey,
+						'anthropic-version': '2023-06-01'
+					},
+					body: JSON.stringify({
+						model,
+						max_tokens: 1800,
+						system: systemPrompt,
+						messages: [{ role: 'user', content: userPrompt }]
+					}),
+					signal: AbortSignal.timeout(25_000)
 				},
-				body: JSON.stringify({
-					model,
-					max_tokens: 1800,
-					system: systemPrompt,
-					messages: [{ role: 'user', content: userPrompt }]
-				}),
-				signal: AbortSignal.timeout(25_000)
-			});
+				fetchFn,
+				{ maxAttempts: 3, baseDelayMs: 900, maxDelayMs: 8_000 }
+			);
 			if (res.ok) {
 				const data = (await res.json()) as { content?: Array<{ text?: string }> };
 				const text = data.content?.map((c) => c.text ?? '').join('\n').trim();
 				if (text) return { text, model };
 			}
 		} catch {
-			// fall through
+			// fall through to next configured provider
 		}
 	}
 	if (env.openaiApiKey) {
 		try {
 			const model = 'gpt-4o-mini';
-			const res = await fetchFn('https://api.openai.com/v1/chat/completions', {
-				method: 'POST',
-				headers: {
-					'content-type': 'application/json',
-					authorization: `Bearer ${env.openaiApiKey}`
+			const res = await fetchTransientAware(
+				'https://api.openai.com/v1/chat/completions',
+				{
+					method: 'POST',
+					headers: {
+						'content-type': 'application/json',
+						authorization: `Bearer ${env.openaiApiKey}`
+					},
+					body: JSON.stringify({
+						model,
+						temperature: 0.3,
+						max_tokens: 1800,
+						messages: [
+							{ role: 'system', content: systemPrompt },
+							{ role: 'user', content: userPrompt }
+						]
+					}),
+					signal: AbortSignal.timeout(25_000)
 				},
-				body: JSON.stringify({
-					model,
-					temperature: 0.3,
-					max_tokens: 1800,
-					messages: [
-						{ role: 'system', content: systemPrompt },
-						{ role: 'user', content: userPrompt }
-					]
-				}),
-				signal: AbortSignal.timeout(25_000)
-			});
+				fetchFn,
+				{ maxAttempts: 3, baseDelayMs: 900, maxDelayMs: 8_000 }
+			);
 			if (res.ok) {
 				const data = (await res.json()) as {
 					choices?: Array<{ message?: { content?: string } }>;

@@ -241,7 +241,11 @@
 						<div class="job-status-actions">
 							{#if job.status === 'downloading'}
 								<span class="status-pill active">
-									Downloading {job.totalBytes ? `${job.percent.toFixed(0)}%` : ''}
+									{#if (job.attempts ?? 1) > 1}
+										Retrying {job.attempts}/{job.maxAttempts ?? 4}
+									{:else}
+										Downloading {job.totalBytes ? `${job.percent.toFixed(0)}%` : ''}
+									{/if}
 								</span>
 							{:else if job.status === 'verifying'}
 								<span class="status-pill active">Verifying SHA-256</span>
@@ -251,6 +255,14 @@
 								<span class="status-pill ok">Verified</span>
 							{:else if job.status === 'cancelled'}
 								<span class="status-pill">Cancelled</span>
+							{:else if job.errorCode === 'ocmeco_showrunner_grant_required'}
+								<span class="status-pill warn" title="Permanent permission gate — share to Showrunner on ocmeco.org">
+									Share Grant Needed
+								</span>
+							{:else if job.errorCode === 'showrunner_auth_required'}
+								<span class="status-pill warn">Sign In Needed</span>
+							{:else if job.errorDisposition === 'transient'}
+								<span class="status-pill warn">Transient Error</span>
 							{:else}
 								<span class="status-pill danger">Failed</span>
 							{/if}
@@ -318,6 +330,9 @@
 									<span>{formatEta(job.etaSeconds)}</span>
 								{/if}
 							</div>
+							{#if job.errorMessage}
+								<p class="subtitle">{job.errorMessage}</p>
+							{/if}
 						</div>
 					{:else if job.status === 'completed'}
 						<div class="job-footer mono">

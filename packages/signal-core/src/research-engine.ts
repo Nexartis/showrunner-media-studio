@@ -29,6 +29,7 @@ import {
 	projectDossierToOntology
 } from './ontology-engine.ts';
 import { indexDocumentAndCaptures } from './vector-search.ts';
+import { classifyNetworkError } from './resilience.ts';
 import {
 	SignalCoreError,
 	type ResearchClaimRecord,
@@ -330,6 +331,8 @@ export interface RunResearchOptions {
 	actor?: string;
 	fetchFn?: typeof fetch;
 	skipNetwork?: boolean;
+	/** Wall-clock budget for the research run (default 90_000ms). */
+	deadlineMs?: number;
 }
 
 interface RawTopicRow {
@@ -711,6 +714,43 @@ async function upsertSource(
 	};
 }
 
+async function recordFrontierAttempt(
+	db: SignalDatabase,
+	itemId: string,
+	ok: boolean,
+	errorClass = ''
+): Promise<void> {
+	const now = nowIso();
+	if (ok) {
+		await db
+			.prepare(
+				`UPDATE research_url_frontier
+				 SET status = 'fetched', fetched_at = ?, last_error_class = '', next_retry_at = NULL
+				 WHERE id = ?`
+			)
+			.bind(now, itemId)
+			.run();
+		return;
+	}
+	const row = await db
+		.prepare(`SELECT attempt_count, max_attempts FROM research_url_frontier WHERE id = ?`)
+		.bind(itemId)
+		.first<{ attempt_count?: number; max_attempts?: number }>();
+	const nextAttempts = Number(row?.attempt_count ?? 0) + 1;
+	const maxAttempts = Math.max(1, Number(row?.max_attempts ?? 3));
+	const exhausted = nextAttempts >= maxAttempts;
+	const backoffMs = Math.min(30 * 60_000, 120_000 * Math.pow(2, Math.max(0, nextAttempts - 1)));
+	const nextRetryAt = exhausted ? null : new Date(Date.now() + backoffMs).toISOString();
+	await db
+		.prepare(
+			`UPDATE research_url_frontier
+			 SET status = ?, attempt_count = ?, last_error_class = ?, next_retry_at = ?, fetched_at = ?
+			 WHERE id = ?`
+		)
+		.bind(exhausted ? 'failed' : 'queued', nextAttempts, errorClass || 'fetch_failed', nextRetryAt, now, itemId)
+		.run();
+}
+
 /**
  * Execute a full Research Monster run for a topic:
  * plan -> discover -> capture -> extract -> compile -> verify.
@@ -720,6 +760,7 @@ export async function runTopicResearch(
 	topicId: string,
 	opts: RunResearchOptions = {}
 ): Promise<ResearchTopicDetail> {
+	const deadlineAt = Date.now() + Math.max(10_000, opts.deadlineMs ?? 90_000);
 	const topicRow = await db
 		.prepare('SELECT * FROM research_topics WHERE id = ?')
 		.bind(topicId)
@@ -899,77 +940,82 @@ export async function runTopicResearch(
 		const outboundForFrontier: string[] = [];
 
 		for (const hit of uniqueHits) {
-			const multi = opts.skipNetwork ? null : await captureUrlMultiAdapter(hit.url, providerEnv, fetchFn);
-			const fetched = multi ? null : opts.skipNetwork ? null : await fetchPublicPageText(hit.url, fetchFn);
-			const bodyText = multi?.markdown || fetched?.text || hit.snippet || hit.title;
-			const title = multi?.title || fetched?.title || hit.title;
-			const method = multi?.retrievalMethod ?? hit.adapter;
-			const markdown = `Source: ${hit.url}\nAdapter: ${method}\nTitle: ${title}\n\n${bodyText}\n`;
-			const sha = sha256Hex(markdown);
-			const storageRel = `content/.captures/${sha.slice(0, 2)}/${sha.slice(2, 4)}/${sha}.md`;
+			if (Date.now() >= deadlineAt) break;
+			try {
+				const multi = opts.skipNetwork ? null : await captureUrlMultiAdapter(hit.url, providerEnv, fetchFn);
+				const fetched = multi ? null : opts.skipNetwork ? null : await fetchPublicPageText(hit.url, fetchFn);
+				const bodyText = multi?.markdown || fetched?.text || hit.snippet || hit.title;
+				const title = multi?.title || fetched?.title || hit.title;
+				const method = multi?.retrievalMethod ?? hit.adapter;
+				const markdown = `Source: ${hit.url}\nAdapter: ${method}\nTitle: ${title}\n\n${bodyText}\n`;
+				const sha = sha256Hex(markdown);
+				const storageRel = `content/.captures/${sha.slice(0, 2)}/${sha.slice(2, 4)}/${sha}.md`;
 
-			if (opts.workspaceRoot) {
-				const abs = join(opts.workspaceRoot, storageRel);
-				await mkdir(dirname(abs), { recursive: true });
-				await writeFile(abs, markdown, 'utf8');
-			}
+				if (opts.workspaceRoot) {
+					const abs = join(opts.workspaceRoot, storageRel);
+					await mkdir(dirname(abs), { recursive: true });
+					await writeFile(abs, markdown, 'utf8');
+				}
 
-			const source = await upsertSource(db, { url: hit.url, label: title });
-			const capId = `cap_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-			await db
-				.prepare(
-					`INSERT INTO research_captures (
-						id, topic_id, run_id, canonical_url, normalized_url, content_sha256, storage_path,
-						http_status, retrieval_method, title, byte_size, excerpt, accessed_at, created_at
-					 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-				)
-				.bind(
-					capId,
-					topicId,
-					runId,
-					hit.url,
-					hit.url.toLowerCase(),
-					sha,
-					storageRel,
-					multi?.httpStatus ?? fetched?.status ?? null,
-					method,
+				const source = await upsertSource(db, { url: hit.url, label: title });
+				const capId = `cap_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+				await db
+					.prepare(
+						`INSERT INTO research_captures (
+							id, topic_id, run_id, canonical_url, normalized_url, content_sha256, storage_path,
+							http_status, retrieval_method, title, byte_size, excerpt, accessed_at, created_at
+						 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+					)
+					.bind(
+						capId,
+						topicId,
+						runId,
+						hit.url,
+						hit.url.toLowerCase(),
+						sha,
+						storageRel,
+						multi?.httpStatus ?? fetched?.status ?? null,
+						method,
+						title,
+						Buffer.byteLength(markdown, 'utf8'),
+						bodyText.slice(0, 320),
+						nowIso(),
+						nowIso()
+					)
+					.run();
+
+				await db
+					.prepare(`INSERT OR IGNORE INTO research_topic_captures (topic_id, capture_id, role) VALUES (?, ?, 'source')`)
+					.bind(topicId, capId)
+					.run();
+
+				if (multi?.outboundUrls?.length) {
+					outboundForFrontier.push(...multi.outboundUrls);
+				}
+				if (!opts.skipNetwork && opts.workspaceRoot && multi?.imageUrls?.length && Date.now() < deadlineAt) {
+					await harvestMediaAssets(db, {
+						topicId,
+						captureId: capId,
+						workspaceRoot: opts.workspaceRoot,
+						imageUrls: multi.imageUrls,
+						subject: topic.subject,
+						fetchFn
+					}).catch(() => 0);
+				}
+
+				capturedEvidence.push({
+					source,
 					title,
-					Buffer.byteLength(markdown, 'utf8'),
-					bodyText.slice(0, 320),
-					nowIso(),
-					nowIso()
-				)
-				.run();
-
-			await db
-				.prepare(`INSERT OR IGNORE INTO research_topic_captures (topic_id, capture_id, role) VALUES (?, ?, 'source')`)
-				.bind(topicId, capId)
-				.run();
-
-			if (multi?.outboundUrls?.length) {
-				outboundForFrontier.push(...multi.outboundUrls);
+					excerpt: bodyText.slice(0, 320),
+					text: bodyText
+				});
+			} catch {
+				// Isolate single-URL capture/storage failures so healthy URLs still compile.
 			}
-			if (!opts.skipNetwork && opts.workspaceRoot && multi?.imageUrls?.length) {
-				await harvestMediaAssets(db, {
-					topicId,
-					captureId: capId,
-					workspaceRoot: opts.workspaceRoot,
-					imageUrls: multi.imageUrls,
-					subject: topic.subject,
-					fetchFn
-				}).catch(() => 0);
-			}
-
-			capturedEvidence.push({
-				source,
-				title,
-				excerpt: bodyText.slice(0, 320),
-				text: bodyText
-			});
 		}
 
 		// Recursive Frontier enqueue + optional depth-2/3 wave
-		if (outboundForFrontier.length > 0) {
+		if (outboundForFrontier.length > 0 && Date.now() < deadlineAt) {
 			const queuedCount = await enqueueFrontierUrls(db, {
 				topicId,
 				subject: topic.subject,
@@ -986,32 +1032,35 @@ export async function runTopicResearch(
 					payload: { depth: 2, queuedCount }
 				});
 			}
-			if (!opts.skipNetwork && depthLevel >= 2 && capturedEvidence.length < maxWave1Urls) {
+			if (!opts.skipNetwork && depthLevel >= 2 && capturedEvidence.length < maxWave1Urls && Date.now() < deadlineAt) {
 				const frontier = (await listTopicFrontier(db, topicId))
 					.filter((f) => f.status === 'queued' && f.onTarget)
 					.slice(0, depthLevel >= 3 ? 3 : 2);
 				for (const item of frontier) {
-					const page = await captureUrlMultiAdapter(item.url, providerEnv, fetchFn);
-					await db
-						.prepare(`UPDATE research_url_frontier SET status = ?, fetched_at = ? WHERE id = ?`)
-						.bind(page ? 'fetched' : 'failed', nowIso(), item.id)
-						.run();
-					if (!page) continue;
-					const src = await upsertSource(db, { url: item.url, label: page.title });
-					capturedEvidence.push({
-						source: src,
-						title: page.title,
-						excerpt: page.markdown.slice(0, 320),
-						text: page.markdown
-					});
-					if (depthLevel >= 3 && page.outboundUrls.length > 0) {
-						await enqueueFrontierUrls(db, {
-							topicId,
-							subject: topic.subject,
-							featuredWork: topic.featuredWork,
-							urls: page.outboundUrls,
-							depth: 3
+					if (Date.now() >= deadlineAt) break;
+					try {
+						const page = await captureUrlMultiAdapter(item.url, providerEnv, fetchFn);
+						await recordFrontierAttempt(db, item.id, Boolean(page), page ? '' : 'capture_empty');
+						if (!page) continue;
+						const src = await upsertSource(db, { url: item.url, label: page.title });
+						capturedEvidence.push({
+							source: src,
+							title: page.title,
+							excerpt: page.markdown.slice(0, 320),
+							text: page.markdown
 						});
+						if (depthLevel >= 3 && page.outboundUrls.length > 0) {
+							await enqueueFrontierUrls(db, {
+								topicId,
+								subject: topic.subject,
+								featuredWork: topic.featuredWork,
+								urls: page.outboundUrls,
+								depth: 3
+							});
+						}
+					} catch (err) {
+						const info = classifyNetworkError(err);
+						await recordFrontierAttempt(db, item.id, false, info.code).catch(() => undefined);
 					}
 				}
 			}
@@ -1034,6 +1083,52 @@ export async function runTopicResearch(
 		const handles = extractSocialHandles(combinedText);
 		const slug = `creator-${slugify(topic.subject)}`;
 		const targetRelPath = `content/creators/${slug}.md`;
+		const existingDoc = await getSignalDoc(db, slug);
+
+		// Anti-poisoning guard: during a live network outage (0 sources captured and
+		// 0 handles found), NEVER overwrite an already-verified dossier or delete its
+		// claims, and NEVER pin `source_doc_slug` to an empty skeleton that would
+		// permanently lock out future Auto-Pilot retries.
+		if (!opts.skipNetwork && capturedEvidence.length === 0 && handles.length === 0) {
+			const finishedAt = nowIso();
+			const preserveExistingVerified = Boolean(
+				existingDoc && ['verified', 'published'].includes(existingDoc.researchStatus)
+			);
+			await db
+				.prepare(
+					`UPDATE research_runs
+					 SET status = 'failed', current_step = 'capture', error_class = 'research_no_network_evidence',
+					     error_message = ?, ended_at = ?, updated_at = ?
+					 WHERE id = ?`
+				)
+				.bind(
+					preserveExistingVerified
+						? 'No live sources captured; preserved existing verified dossier.'
+						: 'No live sources or handles captured (network/adapter empty); left topic eligible for retry.',
+					finishedAt,
+					finishedAt,
+					runId
+				)
+				.run();
+			await db
+				.prepare(`UPDATE research_topics SET status = ?, updated_at = ? WHERE id = ?`)
+				.bind(preserveExistingVerified ? 'draft_ready' : 'needs_operator', finishedAt, topicId)
+				.run();
+			await recordRunEvent(db, {
+				runId,
+				topicId,
+				eventType: 'run.no_evidence_preserved',
+				step: 'capture',
+				payload: { preservedExistingVerified: preserveExistingVerified }
+			});
+			const detail = await getTopicDetail(db, topicId);
+			return detail!;
+		}
+
+		// Also protect an already-verified dossier from being downgraded by a thin partial run.
+		const existingVerified = Boolean(
+			existingDoc && ['verified', 'published'].includes(existingDoc.researchStatus)
+		);
 
 		const claimLines: Array<{ text: string; sources: ResearchSourceRecord[]; verified: boolean }> =
 			[];
@@ -1104,6 +1199,31 @@ export async function runTopicResearch(
 		}
 
 		const markdownBody = mdLines.join('\n');
+
+		if (existingVerified && verifiedStatus !== 'verified') {
+			const finishedAt = nowIso();
+			await db
+				.prepare(
+					`UPDATE research_runs
+					 SET status = 'succeeded', current_step = 'verify', ended_at = ?, updated_at = ?
+					 WHERE id = ?`
+				)
+				.bind(finishedAt, finishedAt, runId)
+				.run();
+			await db
+				.prepare(`UPDATE research_topics SET status = 'draft_ready', updated_at = ? WHERE id = ?`)
+				.bind(finishedAt, topicId)
+				.run();
+			await recordRunEvent(db, {
+				runId,
+				topicId,
+				eventType: 'run.preserved_verified_dossier',
+				step: 'verify',
+				payload: { slug, sourcesCaptured: capturedEvidence.length }
+			});
+			const detail = await getTopicDetail(db, topicId);
+			return detail!;
+		}
 
 		if (opts.workspaceRoot) {
 			const abs = join(opts.workspaceRoot, targetRelPath);
@@ -1253,9 +1373,18 @@ export async function deepenTopicFrontier(
 }> {
 	const topic = await getTopicDetail(db, topicId);
 	if (!topic) throw new SignalCoreError(404, 'topic_not_found', `Research topic ${topicId} not found.`);
-	const frontier = (await listTopicFrontier(db, topicId))
-		.filter((f) => f.status === 'queued')
-		.slice(0, Math.min(8, Math.max(1, opts.maxUrls ?? 4)));
+	const now = nowIso();
+	const frontierRows = await db
+		.prepare(
+			`SELECT id, url, depth FROM research_url_frontier
+			 WHERE topic_id = ? AND status = 'queued'
+			   AND (next_retry_at IS NULL OR next_retry_at <= ?)
+			 ORDER BY priority_score DESC, depth ASC
+			 LIMIT ?`
+		)
+		.bind(topicId, now, Math.min(8, Math.max(1, opts.maxUrls ?? 4)))
+		.all<{ id: string; url: string; depth: number }>();
+	const frontier = frontierRows.results ?? [];
 
 	const env: SignalProviderEnv = {
 		...opts.providerEnv,
@@ -1267,61 +1396,64 @@ export async function deepenTopicFrontier(
 	let queuedNext = 0;
 
 	for (const item of frontier) {
-		const page = opts.skipNetwork ? null : await captureUrlMultiAdapter(item.url, env, fetchFn);
-		await db
-			.prepare(`UPDATE research_url_frontier SET status = ?, fetched_at = ? WHERE id = ?`)
-			.bind(page ? 'fetched' : 'failed', nowIso(), item.id)
-			.run();
-		if (!page) {
+		try {
+			const page = opts.skipNetwork ? null : await captureUrlMultiAdapter(item.url, env, fetchFn);
+			await recordFrontierAttempt(db, item.id, Boolean(page), page ? '' : 'capture_empty');
+			if (!page) {
+				failed++;
+				continue;
+			}
+			fetched++;
+			const src = await upsertSource(db, { url: item.url, label: page.title });
+			if (topic.doc?.slug) {
+				const claimId = `clm_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+				await db
+					.prepare(
+						`INSERT INTO research_claims (id, doc_slug, claim_text, confidence, verified, created_at)
+						 VALUES (?, ?, ?, 'observed', ?, ?)`
+					)
+					.bind(
+						claimId,
+						topic.doc.slug,
+						`${page.title}: ${page.markdown.slice(0, 220)}`,
+						src.sourceTier <= 2 ? 1 : 0,
+						nowIso()
+					)
+					.run();
+				await db
+					.prepare(`INSERT OR IGNORE INTO research_claim_sources (claim_id, source_id) VALUES (?, ?)`)
+					.bind(claimId, src.id)
+					.run();
+				await indexDocumentAndCaptures(db, {
+					topicId,
+					docSlug: topic.doc.slug,
+					title: page.title,
+					markdown: page.markdown,
+					sourceKind: 'capture'
+				}).catch(() => undefined);
+			}
+			if (opts.workspaceRoot && page.imageUrls.length > 0) {
+				await harvestMediaAssets(db, {
+					topicId,
+					workspaceRoot: opts.workspaceRoot,
+					imageUrls: page.imageUrls,
+					subject: topic.subject,
+					fetchFn
+				}).catch(() => 0);
+			}
+			if (item.depth < 3 && page.outboundUrls.length > 0) {
+				queuedNext += await enqueueFrontierUrls(db, {
+					topicId,
+					subject: topic.subject,
+					featuredWork: topic.featuredWork,
+					urls: page.outboundUrls,
+					depth: item.depth + 1
+				});
+			}
+		} catch (err) {
 			failed++;
-			continue;
-		}
-		fetched++;
-		const src = await upsertSource(db, { url: item.url, label: page.title });
-		if (topic.doc?.slug) {
-			const claimId = `clm_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-			await db
-				.prepare(
-					`INSERT INTO research_claims (id, doc_slug, claim_text, confidence, verified, created_at)
-					 VALUES (?, ?, ?, 'observed', ?, ?)`
-				)
-				.bind(
-					claimId,
-					topic.doc.slug,
-					`${page.title}: ${page.markdown.slice(0, 220)}`,
-					src.sourceTier <= 2 ? 1 : 0,
-					nowIso()
-				)
-				.run();
-			await db
-				.prepare(`INSERT OR IGNORE INTO research_claim_sources (claim_id, source_id) VALUES (?, ?)`)
-				.bind(claimId, src.id)
-				.run();
-			await indexDocumentAndCaptures(db, {
-				topicId,
-				docSlug: topic.doc.slug,
-				title: page.title,
-				markdown: page.markdown,
-				sourceKind: 'capture'
-			}).catch(() => undefined);
-		}
-		if (opts.workspaceRoot && page.imageUrls.length > 0) {
-			await harvestMediaAssets(db, {
-				topicId,
-				workspaceRoot: opts.workspaceRoot,
-				imageUrls: page.imageUrls,
-				subject: topic.subject,
-				fetchFn
-			}).catch(() => 0);
-		}
-		if (item.depth < 3 && page.outboundUrls.length > 0) {
-			queuedNext += await enqueueFrontierUrls(db, {
-				topicId,
-				subject: topic.subject,
-				featuredWork: topic.featuredWork,
-				urls: page.outboundUrls,
-				depth: item.depth + 1
-			});
+			const info = classifyNetworkError(err);
+			await recordFrontierAttempt(db, item.id, false, info.code).catch(() => undefined);
 		}
 	}
 

@@ -77,7 +77,7 @@ export interface BrandingReviewList {
 
 export interface RebrandJob {
 	id: string;
-	status: 'running' | 'completed' | 'failed';
+	status: 'running' | 'completed' | 'completed_with_errors' | 'failed';
 	/**
 	 * Deterministic identity of the approved-label set that produced this job.
 	 * A retry of the same set replays the existing job instead of spawning a
@@ -97,6 +97,31 @@ export interface RebrandJob {
 	progress?: number;
 	logTail?: string;
 	error?: string;
+}
+
+const rebrandCompletionListeners = new Set<(job: RebrandJob) => void>();
+
+export function onRebrandJobCompleted(listener: (job: RebrandJob) => void): () => void {
+	rebrandCompletionListeners.add(listener);
+	return () => {
+		rebrandCompletionListeners.delete(listener);
+	};
+}
+
+function notifyRebrandJobCompleted(jobId: string): void {
+	let snapshot: RebrandJob;
+	try {
+		snapshot = readRebrandJob(jobId);
+	} catch {
+		return;
+	}
+	for (const listener of rebrandCompletionListeners) {
+		try {
+			listener(snapshot);
+		} catch {
+			// Listener failure never invalidates a completed branding job.
+		}
+	}
 }
 
 /**
@@ -511,6 +536,10 @@ export async function validateBrandingReviews(
 		// `needs_review` backed by the authoritative Showrunner intake metadata
 		// (when present) so curators can perform direct accuracy review and
 		// approve labels without fabricating a SIGNAL `verified` claim.
+		// Never downgrade an already-verified label to a transient SIGNAL outage.
+		if (saved?.researchStatus === 'verified' && valid.status === 'unavailable') {
+			return;
+		}
 		if (valid.status === 'unavailable' && valid.errorClass === 'research_unreachable') {
 			const conflictNotes: string[] = [
 				'SIGNAL research service is offline on this workstation. Verify title, artist, and social handle directly against the Showrunner submission metadata and video credits before approving.'
@@ -950,22 +979,40 @@ export function startRebrandJob(
 	// realpath is allowed downstream — the raw stored string is never written to
 	// the manifest (a relative path resolves against the child's cwd, and an
 	// absolute path skips symlink canonicalisation).
+	// Batch isolation: when multiple approved clips are queued, skip any single
+	// missing/outside-root clip with a warning instead of aborting healthy siblings.
 	const canonicalSources = new Map<string, string>();
-	const outsideRoots = approved.find((row) => {
+	const validApproved: BrandingReviewRecord[] = [];
+	const skippedOutsideRoots: BrandingReviewRecord[] = [];
+	for (const row of approved) {
 		const candidate = isAbsolute(row.sourcePath) ? row.sourcePath : resolve(root, row.sourcePath);
 		const containment = checkContainment(candidate, mediaRoots.roots);
-		if (!containment.allowed || !containment.canonical) return true;
+		if (!containment.allowed || !containment.canonical || !existsSync(containment.canonical)) {
+			skippedOutsideRoots.push(row);
+			continue;
+		}
 		canonicalSources.set(row.sourceSha256, containment.canonical);
-		return false;
-	});
-	if (outsideRoots) {
+		validApproved.push(row);
+	}
+	if (validApproved.length === 0) {
+		const outside = skippedOutsideRoots[0];
 		throw new BrandingReviewError(
 			'branding_source_outside_media_roots',
-			`The branding source is outside the media roots: ${outsideRoots.sourcePath}`,
+			`The branding source is outside the media roots: ${outside?.sourcePath ?? 'unknown'}`,
 			422
 		);
 	}
-	const requestKey = rebrandRequestKey(approved);
+	if (skippedOutsideRoots.length > 0) {
+		logger.warn('branding_batch_skipped_missing_or_outside_sources', {
+			skippedCount: skippedOutsideRoots.length,
+			remainingCount: validApproved.length,
+			skippedPaths: skippedOutsideRoots
+				.slice(0, 5)
+				.map((r) => r.sourcePath)
+				.join(', ')
+		});
+	}
+	const requestKey = rebrandRequestKey(validApproved);
 	const replay = findReplayableRebrandJob(requestKey);
 	if (replay) return replay;
 
@@ -998,7 +1045,7 @@ export function startRebrandJob(
 	const logPath = join(dir, 'brand.log');
 	const jobPath = join(dir, 'job.json');
 	const outDir = join(root, `_branded_curated_${id.slice(6)}`);
-	const entries = approved
+	const entries = validApproved
 		.map((row) => {
 			const canonicalSource = canonicalSources.get(row.sourceSha256);
 			if (!canonicalSource) {
@@ -1088,16 +1135,10 @@ export function startRebrandJob(
 			completedAt: new Date().toISOString(),
 			error: `branding_job_spawn_failed: ${error.message}`
 		});
+		notifyRebrandJobCompleted(id);
 	});
 	child.on('exit', (code, signal) => {
-		if (code === 0 && !signal) {
-			// A clean child exit is terminal even if the results projection is
-			// unreadable, so a replay cannot leave the durable record 'running'.
-			persistJobOutcome(
-				jobPath,
-				{ status: 'completed', completedAt: new Date().toISOString() },
-				true
-			);
+		const maybePruneSuperseded = () => {
 			try {
 				const gc = pruneSupersededBrandedOutputs(root, runningRebrandOutDirs());
 				if (gc.removedFiles > 0) {
@@ -1111,19 +1152,55 @@ export function startRebrandJob(
 			} catch {
 				// Superseded cleanup is best-effort and never invalidates a completed render.
 			}
+		};
+
+		if (code === 0 && !signal) {
+			persistJobOutcome(
+				jobPath,
+				{ status: 'completed', completedAt: new Date().toISOString() },
+				true
+			);
+			maybePruneSuperseded();
+			notifyRebrandJobCompleted(id);
 			return;
 		}
+
+		// Inspect results.json so partial batch successes still prune superseded outputs
+		// and classify clearly as `completed_with_errors` instead of hiding completed clips.
+		let partialOk = 0;
+		let partialFailed = 0;
+		if (existsSync(resultsPath)) {
+			try {
+				const parsed = JSON.parse(readFileSync(resultsPath, 'utf8')) as {
+					ok?: number;
+					failed?: number;
+				};
+				partialOk = Number(parsed.ok ?? 0);
+				partialFailed = Number(parsed.failed ?? 0);
+			} catch {
+				// Ignore unreadable results.json
+			}
+		}
+
+		const finalStatus: RebrandJob['status'] =
+			!signal && partialOk > 0 && partialFailed > 0 ? 'completed_with_errors' : 'failed';
 		persistJobOutcome(
 			jobPath,
 			{
-				status: 'failed',
+				status: finalStatus,
 				completedAt: new Date().toISOString(),
 				error: signal
 					? `branding_job_signaled: ${signal}`
-					: `branding_job_exited: ${code ?? 'unknown'}`
+					: finalStatus === 'completed_with_errors'
+						? `branding_job_partial: ${partialOk} succeeded, ${partialFailed} failed`
+						: `branding_job_exited: ${code ?? 'unknown'}`
 			},
 			true
 		);
+		if (partialOk > 0) {
+			maybePruneSuperseded();
+		}
+		notifyRebrandJobCompleted(id);
 	});
 	child.unref();
 	closeSync(logFd);
@@ -1153,16 +1230,11 @@ export function readRebrandJob(id: string): RebrandJob {
 			job.failed = failed;
 			job.progress = job.itemCount ? Math.min(1, completed / job.itemCount) : 0;
 			if (failed > 0) {
-				// A failure inside an in-flight batch is partial progress, not a
-				// verdict: a single early skip would otherwise mark the job failed
-				// and let findReplayableRebrandJob spawn a second concurrent batch.
-				// Terminal failure requires every item to be accounted for (or a
-				// job.json that is already terminal).
 				if (recordedStatus === 'running' && completed + failed < job.itemCount) {
 					job.status = 'running';
 					delete job.completedAt;
 				} else {
-					job.status = 'failed';
+					job.status = completed > 0 ? 'completed_with_errors' : 'failed';
 					job.completedAt = statSync(resultsPath).mtime.toISOString();
 				}
 			} else if (completed >= job.itemCount) {
@@ -1186,9 +1258,29 @@ export function readRebrandJob(id: string): RebrandJob {
 	}
 	if (job.status === 'running') {
 		let staleOrDead = false;
+		let latestActivityMs = Date.parse(job.startedAt) || 0;
+		for (const candidatePath of [job.logPath, resultsPath, jobPath]) {
+			try {
+				const mtime = statSync(candidatePath).mtimeMs;
+				if (mtime > latestActivityMs) latestActivityMs = mtime;
+			} catch {
+				// File may not exist yet
+			}
+		}
 		if (typeof job.pid === 'number' && job.pid > 0) {
 			try {
 				process.kill(job.pid, 0);
+				// Even if the PID is alive, a wedged FFmpeg worker with zero log/result
+				// progress for 20 minutes must be terminated so future batches aren't blocked.
+				const HUNG_PID_STALE_MS = 20 * 60 * 1000;
+				if (latestActivityMs > 0 && Date.now() - latestActivityMs > HUNG_PID_STALE_MS) {
+					try {
+						process.kill(job.pid, 'SIGTERM');
+					} catch {
+						// Ignore if already exited
+					}
+					staleOrDead = true;
+				}
 			} catch (err) {
 				const code = (err as NodeJS.ErrnoException)?.code;
 				if (code === 'ESRCH') staleOrDead = true;
@@ -1197,15 +1289,6 @@ export function readRebrandJob(id: string): RebrandJob {
 			// Legacy job.json recorded before PID tracking: if neither job.json nor brand.log
 			// has been touched in over 5 minutes, the detached worker is no longer running.
 			const STALE_MS = 5 * 60 * 1000;
-			let latestActivityMs = Date.parse(job.startedAt) || 0;
-			for (const candidatePath of [job.logPath, resultsPath, jobPath]) {
-				try {
-					const mtime = statSync(candidatePath).mtimeMs;
-					if (mtime > latestActivityMs) latestActivityMs = mtime;
-				} catch {
-					// File may not exist yet
-				}
-			}
 			if (latestActivityMs > 0 && Date.now() - latestActivityMs > STALE_MS) {
 				staleOrDead = true;
 			}

@@ -38,6 +38,13 @@ import {
 } from './disk-hygiene';
 import { logger } from './logger';
 import { PLANE_HOSTS } from './studio-env';
+import {
+	ClassifiedError,
+	SingleFlight,
+	classifyHttpStatus,
+	classifyNetworkError,
+	withRetry
+} from './resilience';
 
 const execFileAsync = promisify(execFile);
 
@@ -196,6 +203,103 @@ async function extractPosterDataUrl(
 	}
 }
 
+async function showrunnerApiFetch(params: {
+	url: string;
+	init?: RequestInit;
+	getSession: () => Promise<StoredDesktopShowrunnerSession>;
+	forceRefreshSession: () => Promise<StoredDesktopShowrunnerSession | null>;
+	updateSession: (session: StoredDesktopShowrunnerSession) => void;
+	fetchFn: typeof fetch;
+	signal?: AbortSignal;
+	timeoutMs?: number;
+	maxAttempts?: number;
+}): Promise<Response> {
+	const {
+		url,
+		init = {},
+		getSession,
+		forceRefreshSession,
+		updateSession,
+		fetchFn,
+		signal,
+		timeoutMs = 20_000,
+		maxAttempts = 3
+	} = params;
+	let refreshedOn401 = false;
+
+	return withRetry(
+		async () => {
+			let session = await getSession();
+			const headers = new Headers(init.headers);
+			for (const [k, v] of Object.entries(buildDesktopAuthHeaders(session))) {
+				headers.set(k, v);
+			}
+			const reqSignal = signal
+				? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+				: AbortSignal.timeout(timeoutMs);
+
+			let res = await fetchFn(url, {
+				...init,
+				headers,
+				redirect: 'error',
+				cache: 'no-store',
+				signal: reqSignal
+			});
+			session = absorbDesktopSetCookieRotation(res, session);
+			updateSession(session);
+
+			if (res.status === 401 && !refreshedOn401 && !signal?.aborted) {
+				refreshedOn401 = true;
+				try {
+					await res.body?.cancel();
+				} catch {
+					// ignore
+				}
+				const refreshed = await forceRefreshSession();
+				if (refreshed) {
+					session = refreshed;
+					updateSession(session);
+					const retryHeaders = new Headers(init.headers);
+					for (const [k, v] of Object.entries(buildDesktopAuthHeaders(session))) {
+						retryHeaders.set(k, v);
+					}
+					const retrySignal = signal
+						? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+						: AbortSignal.timeout(timeoutMs);
+					res = await fetchFn(url, {
+						...init,
+						headers: retryHeaders,
+						redirect: 'error',
+						cache: 'no-store',
+						signal: retrySignal
+					});
+					session = absorbDesktopSetCookieRotation(res, session);
+					updateSession(session);
+				}
+			}
+
+			if (!res.ok) {
+				const info = classifyHttpStatus(res.status, res.headers.get('retry-after'), url);
+				if (info.disposition === 'transient') {
+					try {
+						await res.body?.cancel();
+					} catch {
+						// ignore
+					}
+					throw new ClassifiedError(info);
+				}
+			}
+			return res;
+		},
+		{
+			maxAttempts,
+			baseDelayMs: 800,
+			maxDelayMs: 8_000,
+			signal
+		}
+	);
+}
+
 async function fetchAllRemoteAssignments(
 	baseUrl: string,
 	session: StoredDesktopShowrunnerSession,
@@ -215,18 +319,26 @@ async function fetchAllRemoteAssignments(
 	for (let page = 0; page < 15; page += 1) {
 		const offset = page * pageSize;
 		const url = `${baseUrl}/api/showrunner/assignments?limit=${pageSize}${offset > 0 ? `&offset=${offset}` : ''}`;
-		const res = await fetchFn(url, {
-			headers: buildDesktopAuthHeaders(current),
-			redirect: 'error',
-			cache: 'no-store',
-			signal: AbortSignal.timeout(15_000)
+		const res = await showrunnerApiFetch({
+			url,
+			getSession: async () => current,
+			forceRefreshSession: async () => {
+				const refreshed = await ensureFreshDesktopSession({
+					session: readStoredDesktopSession() ?? current,
+					fetchFn,
+					minTtlSeconds: 3600
+				});
+				return refreshed.ok ? refreshed.session : null;
+			},
+			updateSession: (s) => {
+				current = s;
+			},
+			fetchFn,
+			timeoutMs: 15_000,
+			maxAttempts: 3
 		});
-		current = absorbDesktopSetCookieRotation(res, current);
 		if (!res.ok) {
-			if (page === 0) {
-				throw new Error(`showrunner_assignments_http_${res.status}`);
-			}
-			break;
+			throw new Error(`showrunner_assignments_http_${res.status}_page_${page}`);
 		}
 		const body = (await res.json()) as { success?: boolean; data?: RemoteAssignmentRow[] };
 		const rows = Array.isArray(body.data) ? body.data : [];
@@ -277,6 +389,7 @@ export class ShowrunnerBrandedUploadManager {
 	private lastJob: BrandedUploadJobSnapshot | null = null;
 	private abortController: AbortController | null = null;
 	private starting = false;
+	private readonly sessionRefreshFlight = new SingleFlight<StoredDesktopShowrunnerSession>();
 	private completionListeners = new Set<(job: BrandedUploadJobSnapshot) => void>();
 
 	onJobCompleted(listener: (job: BrandedUploadJobSnapshot) => void): () => void {
@@ -587,14 +700,25 @@ export class ShowrunnerBrandedUploadManager {
 						statusRow,
 						reviewItem,
 						remoteAssignments: remote.byContentDid,
-						getSession: async () => {
-							const refreshed = await ensureFreshDesktopSession({
-								session: latestSession,
-								fetchFn
-							});
-							if (refreshed.ok) latestSession = refreshed.session;
-							return latestSession;
-						},
+						getSession: () =>
+							this.sessionRefreshFlight.run('fresh', async () => {
+								const refreshed = await ensureFreshDesktopSession({
+									session: latestSession,
+									fetchFn
+								});
+								if (refreshed.ok) latestSession = refreshed.session;
+								return latestSession;
+							}),
+						forceRefreshSession: () =>
+							this.sessionRefreshFlight.run('force-refresh', async () => {
+								const refreshed = await ensureFreshDesktopSession({
+									session: readStoredDesktopSession() ?? latestSession,
+									fetchFn,
+									minTtlSeconds: 3600
+								});
+								if (refreshed.ok) latestSession = refreshed.session;
+								return latestSession;
+							}),
 						updateSession: (s) => {
 							latestSession = s;
 						},
@@ -664,6 +788,7 @@ export class ShowrunnerBrandedUploadManager {
 		reviewItem: BrandingReviewItem;
 		remoteAssignments: Map<string, RemoteAssignmentRow>;
 		getSession: () => Promise<StoredDesktopShowrunnerSession>;
+		forceRefreshSession: () => Promise<StoredDesktopShowrunnerSession>;
 		updateSession: (session: StoredDesktopShowrunnerSession) => void;
 		baseUrl: string;
 		gatewayUrl: string;
@@ -678,6 +803,7 @@ export class ShowrunnerBrandedUploadManager {
 			reviewItem,
 			remoteAssignments,
 			getSession,
+			forceRefreshSession,
 			updateSession,
 			baseUrl,
 			gatewayUrl,
@@ -739,22 +865,25 @@ export class ShowrunnerBrandedUploadManager {
 
 			// Ensure an assignment row exists on the Showrunner before registering
 			if (!existingRemote) {
-				const assignRes = await fetchFn(`${baseUrl}/api/showrunner/content/assign`, {
-					method: 'POST',
-					headers: {
-						...buildDesktopAuthHeaders(session),
-						'content-type': 'application/json'
+				const assignRes = await showrunnerApiFetch({
+					url: `${baseUrl}/api/showrunner/content/assign`,
+					init: {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({
+							contentDids: [originalContentDid],
+							assignedTo: session.email,
+							notes: 'Auto-assigned by Showrunner Media Studio for branded broadcast upload.'
+						})
 					},
-					body: JSON.stringify({
-						contentDids: [originalContentDid],
-						assignedTo: session.email,
-						notes: 'Auto-assigned by Showrunner Media Studio for branded broadcast upload.'
-					}),
-					redirect: 'error',
-					signal: AbortSignal.timeout(15_000)
+					getSession,
+					forceRefreshSession,
+					updateSession,
+					fetchFn,
+					signal,
+					timeoutMs: 15_000,
+					maxAttempts: 3
 				});
-				session = absorbDesktopSetCookieRotation(assignRes, session);
-				updateSession(session);
 				if (!assignRes.ok) {
 					const errText = await assignRes.text().catch(() => '');
 					throw new Error(`Could not create Showrunner assignment (HTTP ${assignRes.status}): ${errText.slice(0, 160)}`);
@@ -825,46 +954,71 @@ export class ShowrunnerBrandedUploadManager {
 						}
 					}
 
-					// Retry transient upstream 5xx / 401 token expiry on non-streaming requests
+					// Retry transient upstream 408/429/5xx, network throws, and 401 token expiry
 					const isStreamBody =
 						typeof ReadableStream !== 'undefined' && requestInit.body instanceof ReadableStream;
-					let res: Response | null = null;
 					let refreshedOn401 = false;
-					for (let attempt = 1; attempt <= 3; attempt += 1) {
-						res = await fetchFn(resource, { ...requestInit, headers });
-						if (res.status === 401 && !isStreamBody && !refreshedOn401 && !signal.aborted) {
-							refreshedOn401 = true;
-							const latest = await ensureFreshDesktopSession({
-								session: readStoredDesktopSession() ?? session,
-								fetchFn,
-								minTtlSeconds: 3600
-							});
-							if (latest.ok) {
-								session = latest.session;
-								updateSession(session);
+					return withRetry(
+						async () => {
+							const reqSignal = signal
+								? AbortSignal.any([signal, AbortSignal.timeout(45_000)])
+								: AbortSignal.timeout(45_000);
+							let res = await fetchFn(resource, { ...requestInit, headers, signal: reqSignal });
+							if (res.status === 401 && !isStreamBody && !refreshedOn401 && !signal.aborted) {
+								refreshedOn401 = true;
+								try {
+									await res.body?.cancel();
+								} catch {
+									// ignore
+								}
+								session = await forceRefreshSession();
 								headers.set('Authorization', `Bearer ${session.accessToken}`);
-								continue;
+								const retrySignal = signal
+									? AbortSignal.any([signal, AbortSignal.timeout(45_000)])
+									: AbortSignal.timeout(45_000);
+								res = await fetchFn(resource, { ...requestInit, headers, signal: retrySignal });
 							}
-						}
-						if (res.ok || res.status < 500 || isStreamBody || attempt === 3 || signal.aborted) {
+							if (!res.ok && !isStreamBody) {
+								const info = classifyHttpStatus(
+									res.status,
+									res.headers.get('retry-after'),
+									urlStr
+								);
+								if (info.disposition === 'transient') {
+									try {
+										await res.body?.cancel();
+									} catch {
+										// ignore
+									}
+									throw new ClassifiedError(info);
+								}
+							}
 							return res;
+						},
+						{
+							maxAttempts: isStreamBody ? 1 : 4,
+							baseDelayMs: 900,
+							maxDelayMs: 12_000,
+							signal
 						}
-						await new Promise((r) => setTimeout(r, attempt * 1500));
-					}
-					return res!;
+					);
 				};
 
+				let lastProgressAtMs = Date.now();
 				const pipeline = new UploadPipeline({
 					gatewayUrl,
 					accessToken: session.accessToken,
 					fetchFn: gatewayFetch,
 					persistence: 'none',
+					continuousNetworkRecovery: false,
+					maxRetries: 4,
 					uploadCorrelationId: `studio-branded-${localBrandedSha256.slice(0, 24)}`,
 					onPipelineProgress: (event) => {
+						lastProgressAtMs = Date.now();
 						const pct = Math.min(95, Math.max(5, Math.round(event.percent * 100)));
 						touch({ phase: 'uploading', percent: pct });
 					}
-				});
+				} as ConstructorParameters<typeof UploadPipeline>[0]);
 
 				const blob = await openAsBlob(filePath, { type: 'video/mp4' });
 				const file = new File([blob], fileName, { type: 'video/mp4' });
@@ -878,12 +1032,30 @@ export class ShowrunnerBrandedUploadManager {
 						: {}),
 					...(thumbnailBase64 ? { thumbnailBase64 } : {})
 				});
+				let stalledUpload = false;
+				const STALL_MS = 180_000;
+				const stallCheckTimer = setInterval(() => {
+					if (Date.now() - lastProgressAtMs > STALL_MS) {
+						stalledUpload = true;
+						handle.cancel();
+					}
+				}, 15_000);
+				stallCheckTimer.unref?.();
 				const onAbort = () => handle.cancel();
 				signal.addEventListener('abort', onAbort, { once: true });
 				let uploaded;
 				try {
 					uploaded = await handle.complete;
+				} catch (uploadErr) {
+					if (stalledUpload && !signal.aborted) {
+						throw new Error(
+							`Upload stalled with no progress for ${Math.round(STALL_MS / 1000)}s.`,
+							{ cause: uploadErr }
+						);
+					}
+					throw uploadErr;
 				} finally {
+					clearInterval(stallCheckTimer);
 					signal.removeEventListener('abort', onAbort);
 				}
 
@@ -898,40 +1070,40 @@ export class ShowrunnerBrandedUploadManager {
 				let brandedMediaDid = uploaded.contentDid;
 				if (!isCanonicalDid(uploaded.contentDid)) {
 					touch({ phase: 'publishing', percent: 97, message: 'Publishing branded variant to Registry…' });
-					let lastPublishErr: unknown = null;
-					for (let attempt = 1; attempt <= 3; attempt += 1) {
-						try {
-							const published = await pipeline.publish(uploaded.contentDid, {
-								title: ricTitle,
-								surfaceClass: BRANDED_VARIANT_SURFACE_CLASS,
-								derivedFrom: originalContentDid
-							} as never);
-							brandedMediaDid = published.mediaDid || published.contentDid || uploaded.contentDid;
-							lastPublishErr = null;
-							break;
-						} catch (err) {
-							lastPublishErr = err;
-							const msg = err instanceof Error ? err.message : String(err);
-							if (attempt < 3 && /\b5\d\d\b|upstream 500|timeout|network/i.test(msg) && !signal.aborted) {
-								await new Promise((r) => setTimeout(r, attempt * 1800));
-								continue;
+					const published = await withRetry(
+						async () => {
+							try {
+								return await pipeline.publish(uploaded.contentDid, {
+									title: ricTitle,
+									surfaceClass: BRANDED_VARIANT_SURFACE_CLASS,
+									derivedFrom: originalContentDid
+								} as never);
+							} catch (err) {
+								const msg = err instanceof Error ? err.message : String(err);
+								// 409 Conflict means already published — treat as idempotent success
+								if (/\b409\b|already published|conflict/i.test(msg)) {
+									return { mediaDid: uploaded.contentDid, contentDid: uploaded.contentDid };
+								}
+								if (/\b(408|429|5\d\d)\b|upstream 5|timeout|network|reset/i.test(msg)) {
+									throw new ClassifiedError(
+										{ disposition: 'transient', code: 'publish_transient', message: msg },
+										err
+									);
+								}
+								throw new ClassifiedError(classifyNetworkError(err, signal), err);
 							}
-							throw err;
-						}
-					}
-					if (lastPublishErr) throw lastPublishErr;
+						},
+						{ maxAttempts: 3, baseDelayMs: 1_200, maxDelayMs: 8_000, signal }
+					);
+					brandedMediaDid = published.mediaDid || published.contentDid || uploaded.contentDid;
 				}
 
 				touch({ phase: 'registering', percent: 98, message: 'Registering in Showrunner Branded Library…' });
-				let registerRes: Response | null = null;
-				for (let attempt = 1; attempt <= 3; attempt += 1) {
-					session = await getSession();
-					registerRes = await fetchFn(`${baseUrl}/api/showrunner/branded/register`, {
+				const registerRes = await showrunnerApiFetch({
+					url: `${baseUrl}/api/showrunner/branded/register`,
+					init: {
 						method: 'POST',
-						headers: {
-							...buildDesktopAuthHeaders(session),
-							'content-type': 'application/json'
-						},
+						headers: { 'content-type': 'application/json' },
 						body: JSON.stringify({
 							originalContentDid,
 							brandedMediaDid,
@@ -942,18 +1114,19 @@ export class ShowrunnerBrandedUploadManager {
 							brandedDescription: buildBrandedDescription(reviewItem),
 							brandedDurationSeconds: resolvedDurationSeconds ?? null,
 							...(thumbnailBase64 ? { thumbnailBase64 } : {})
-						}),
-						redirect: 'error',
-						signal: AbortSignal.timeout(20_000)
-					});
-					session = absorbDesktopSetCookieRotation(registerRes, session);
-					updateSession(session);
-					if (registerRes.ok || registerRes.status < 500 || attempt === 3 || signal.aborted) break;
-					await new Promise((r) => setTimeout(r, attempt * 1500));
-				}
-				if (!registerRes || !registerRes.ok) {
-					const errBody = registerRes ? await registerRes.text().catch(() => '') : '';
-					throw new Error(`Showrunner register failed (HTTP ${registerRes?.status ?? 0}): ${errBody.slice(0, 180)}`);
+						})
+					},
+					getSession,
+					forceRefreshSession,
+					updateSession,
+					fetchFn,
+					signal,
+					timeoutMs: 20_000,
+					maxAttempts: 3
+				});
+				if (!registerRes.ok) {
+					const errBody = await registerRes.text().catch(() => '');
+					throw new Error(`Showrunner register failed (HTTP ${registerRes.status}): ${errBody.slice(0, 180)}`);
 				}
 				statusRow.brandedMediaDid = brandedMediaDid;
 			} else {
@@ -962,30 +1135,27 @@ export class ShowrunnerBrandedUploadManager {
 
 			if (job.autoApprove) {
 				touch({ phase: 'approving', percent: 99, message: 'Approving in Showrunner Branded Library…' });
-				let approveRes: Response | null = null;
-				for (let attempt = 1; attempt <= 3; attempt += 1) {
-					session = await getSession();
-					approveRes = await fetchFn(`${baseUrl}/api/showrunner/branded/approve`, {
+				const approveRes = await showrunnerApiFetch({
+					url: `${baseUrl}/api/showrunner/branded/approve`,
+					init: {
 						method: 'POST',
-						headers: {
-							...buildDesktopAuthHeaders(session),
-							'content-type': 'application/json'
-						},
+						headers: { 'content-type': 'application/json' },
 						body: JSON.stringify({
 							contentDids: [originalContentDid],
 							action: 'approve'
-						}),
-						redirect: 'error',
-						signal: AbortSignal.timeout(20_000)
-					});
-					session = absorbDesktopSetCookieRotation(approveRes, session);
-					updateSession(session);
-					if (approveRes.ok || approveRes.status < 500 || attempt === 3 || signal.aborted) break;
-					await new Promise((r) => setTimeout(r, attempt * 1500));
-				}
-				if (!approveRes || !approveRes.ok) {
-					const errBody = approveRes ? await approveRes.text().catch(() => '') : '';
-					throw new Error(`Showrunner approve failed (HTTP ${approveRes?.status ?? 0}): ${errBody.slice(0, 180)}`);
+						})
+					},
+					getSession,
+					forceRefreshSession,
+					updateSession,
+					fetchFn,
+					signal,
+					timeoutMs: 20_000,
+					maxAttempts: 3
+				});
+				if (!approveRes.ok) {
+					const errBody = await approveRes.text().catch(() => '');
+					throw new Error(`Showrunner approve failed (HTTP ${approveRes.status}): ${errBody.slice(0, 180)}`);
 				}
 			}
 
@@ -1011,6 +1181,14 @@ export class ShowrunnerBrandedUploadManager {
 				}
 			}
 		} catch (cause) {
+			if (signal.aborted) {
+				touch({
+					phase: 'cancelled',
+					error: undefined,
+					message: 'Cancelled by operator.'
+				});
+				return;
+			}
 			touch({
 				phase: 'failed',
 				error: cause instanceof Error ? cause.message : String(cause),

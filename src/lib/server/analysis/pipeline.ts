@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { analysisRecordSchema, type AnalysisRecord } from './contracts.ts';
@@ -48,6 +48,14 @@ function frameTimes(durationSeconds: number, count: number): number[] {
 	);
 }
 
+function hasNonEmptyFile(filePath: string): boolean {
+	try {
+		return existsSync(filePath) && statSync(filePath).size > 0;
+	} catch {
+		return false;
+	}
+}
+
 async function ensureFrames(options: {
 	path: string;
 	sha256: string;
@@ -60,16 +68,26 @@ async function ensureFrames(options: {
 	const directory = join(options.artifactRoot, 'analysis', 'frames', options.sha256);
 	const complete =
 		existsSync(directory) &&
-		paths.every((path) => existsSync(path)) &&
+		paths.every((path) => hasNonEmptyFile(path)) &&
 		readdirSync(directory).length >= options.count;
 	if (complete) return paths;
 	mkdirSync(directory, { recursive: true, mode: 0o700 });
 	const times = frameTimes(options.durationSeconds, options.count);
 	for (let index = 0; index < paths.length; index += 1) {
-		if (existsSync(paths[index])) continue;
-		await extractPoster(options.path, times[index], paths[index], {
-			...(options.run === undefined ? {} : { run: options.run })
-		});
+		if (hasNonEmptyFile(paths[index])) continue;
+		const tmpPath = `${paths[index]}.${process.pid}.tmp.jpg`;
+		try {
+			await extractPoster(options.path, times[index], tmpPath, {
+				...(options.run === undefined ? {} : { run: options.run })
+			});
+			if (!hasNonEmptyFile(tmpPath)) {
+				throw new Error('analysis_frame_empty');
+			}
+			renameSync(tmpPath, paths[index]);
+		} catch (err) {
+			rmSync(tmpPath, { force: true });
+			throw err;
+		}
 	}
 	return paths;
 }

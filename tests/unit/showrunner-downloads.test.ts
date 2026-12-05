@@ -157,6 +157,9 @@ describe('ShowrunnerDownloadManager', () => {
 		const fetchMock = vi.fn(async () => {
 			attempt += 1;
 			if (attempt === 1) {
+				return new Response('not ready yet', { status: 404 });
+			}
+			if (attempt === 2) {
 				return new Response('upstream error', { status: 502 });
 			}
 			return new Response(Buffer.from('OK-VIDEO'), {
@@ -168,16 +171,21 @@ describe('ShowrunnerDownloadManager', () => {
 		const manager = new ShowrunnerDownloadManager({
 			intakeRoot,
 			sessionPath,
-			fetchFn: fetchMock
+			fetchFn: fetchMock,
+			retryBaseDelayMs: 25
 		});
 		manager.enqueue([{ contentDid: 'did:webvh:content:retry-1', title: 'Retry Track' }]);
 
+		// Permanent 404 fails fast without wasted retries
 		await waitFor(() => manager.getSnapshot().summary.failedCount === 1);
 		const failedJob = manager.getSnapshot().jobs[0];
-		expect(failedJob.errorCode).toBe('http_502');
+		expect(failedJob.errorCode).toBe('http_404');
+		expect(failedJob.errorDisposition).toBe('permanent');
 
+		// Manual Retry encounters a transient 502 and auto-heals on the next attempt
 		manager.retry(failedJob.id);
 		await waitFor(() => manager.getSnapshot().summary.completedCount === 1);
 		expect(manager.getSnapshot().jobs[0].status).toBe('completed');
+		expect(attempt).toBe(3);
 	});
 });

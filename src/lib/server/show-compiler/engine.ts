@@ -80,8 +80,10 @@ import {
 } from '../showrunner-broadcast-history.ts';
 import {
 	analyzeMediaIntelligence,
+	intelligenceCachePath,
 	readCachedMediaIntelligence
 } from '../analysis/contextual-intelligence.ts';
+import { runBatchIsolated } from '../resilience.ts';
 
 function sha256LocalFile(filePath: string): string {
 	const hash = createHash('sha256');
@@ -2812,20 +2814,41 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					targetIds = catalogItems.map((it) => String(it.id));
 				}
 				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
-				const selected = targetIds.slice(0, limit);
-				const analyzed: Array<Record<string, unknown>> = [];
+				// Filter out already-cached clips BEFORE slicing `limit` so large libraries
+				// progress through clips 21+ instead of re-selecting the first 20 forever.
+				const candidates: Array<{ id: string; item: Record<string, any>; sha: string }> = [];
 				const failed: Array<{ id: string; error: string }> = [];
-				for (const id of selected) {
+				let skippedCachedCount = 0;
+				for (const id of targetIds) {
 					const item = byId.get(id);
 					if (!item || typeof item.path !== 'string' || !existsSync(item.path)) {
 						failed.push({ id, error: 'source_file_missing' });
 						continue;
 					}
-					const sha =
-						typeof item.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(item.sha256)
-							? item.sha256
-							: sha256LocalFile(item.path);
+					let sha: string;
 					try {
+						sha =
+							typeof item.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(item.sha256)
+								? item.sha256
+								: sha256LocalFile(item.path);
+					} catch (err) {
+						failed.push({ id, error: err instanceof Error ? err.message : 'sha256_failed' });
+						continue;
+					}
+					if (!force && existsSync(intelligenceCachePath(artifactRoot, sha))) {
+						skippedCachedCount += 1;
+						continue;
+					}
+					candidates.push({ id, item, sha });
+				}
+
+				const selected = candidates.slice(0, limit);
+				const remainingUncachedCount = Math.max(0, candidates.length - selected.length);
+				const analyzed: Array<Record<string, unknown>> = [];
+
+				const batchResults = await runBatchIsolated(
+					selected,
+					async ({ id, item, sha }) => {
 						const record = await analyzeMediaIntelligence({
 							filePath: item.path,
 							sha256: sha,
@@ -2835,14 +2858,27 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							metadataText: `${item.title ?? item.name ?? ''} ${item.description ?? ''} ${item.genre ?? ''} ${(item.tags ?? []).join(' ')}`,
 							force
 						});
-						analyzed.push({ id, title: item.title ?? item.name ?? id, ...record });
-					} catch (err) {
-						failed.push({ id, error: err instanceof Error ? err.message : String(err) });
+						return { id, title: item.title ?? item.name ?? id, ...record };
+					},
+					{ concurrency: 2 }
+				);
+
+				for (const result of batchResults) {
+					if (result.ok) {
+						analyzed.push(result.value);
+					} else {
+						failed.push({
+							id: result.item.id,
+							error: result.error.message || result.error.code
+						});
 					}
 				}
+
 				return jsonResponse(200, {
 					ok: true,
 					analyzedCount: analyzed.length,
+					skippedCachedCount,
+					remainingUncachedCount,
 					failedCount: failed.length,
 					analyzed,
 					failed

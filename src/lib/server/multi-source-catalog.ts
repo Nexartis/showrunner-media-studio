@@ -16,10 +16,12 @@ import {
 	ensureFreshDesktopSession,
 	markDesktopSessionNeedsReconnect,
 	readStoredDesktopSession,
+	refreshDesktopShowrunnerTokens,
 	resolveConfiguredSources,
 	type ConfiguredContentSource,
 	type StoredDesktopShowrunnerSession
 } from './local-showrunner-session';
+import { ClassifiedError, classifyHttpStatus, withRetry } from './resilience';
 import { fetchLiveShowrunnerCommand, type LiveCommandResult } from './showrunner-live';
 
 export interface SourceFetchSummary {
@@ -307,14 +309,34 @@ export async function fetchOcmeSourceItems(
 	for (let page = 0; page < maxPages; page += 1) {
 		const offset = page * pageSize;
 		const url = `${source.baseUrl}/api/content/all?limit=${pageSize}&offset=${offset}`;
+		const fetchPage = async () =>
+			withRetry(
+				async () => {
+					const res = await fetchFn(url, {
+						headers: buildDesktopAuthHeaders(currentSession),
+						redirect: 'error',
+						cache: 'no-store',
+						signal: AbortSignal.timeout(15_000)
+					});
+					if (!res.ok) {
+						const info = classifyHttpStatus(res.status, res.headers.get('retry-after'), url);
+						if (info.disposition === 'transient') {
+							try {
+								await res.body?.cancel();
+							} catch {
+								// ignore
+							}
+							throw new ClassifiedError(info);
+						}
+					}
+					return res;
+				},
+				{ maxAttempts: 3, baseDelayMs: 600, maxDelayMs: 5_000 }
+			);
+
 		let response: Response;
 		try {
-			response = await fetchFn(url, {
-				headers: buildDesktopAuthHeaders(currentSession),
-				redirect: 'error',
-				cache: 'no-store',
-				signal: AbortSignal.timeout(15_000)
-			});
+			response = await fetchPage();
 		} catch (cause) {
 			return {
 				ok: page > 0,
@@ -326,6 +348,33 @@ export async function fetchOcmeSourceItems(
 		}
 
 		currentSession = absorbDesktopSetCookieRotation(response, currentSession, options.sessionPath);
+
+		if (response.status === 401 || response.status === 403) {
+			const refreshed = await refreshDesktopShowrunnerTokens({
+				session: currentSession,
+				sessionPath: options.sessionPath,
+				fetchFn
+			});
+			if (refreshed.ok) {
+				currentSession = refreshed.session;
+				try {
+					response = await fetchPage();
+					currentSession = absorbDesktopSetCookieRotation(
+						response,
+						currentSession,
+						options.sessionPath
+					);
+				} catch (cause) {
+					return {
+						ok: page > 0,
+						items,
+						totalScanned,
+						code: 'ocmeco_unreachable',
+						message: cause instanceof Error ? cause.message : 'Unable to reach ocmeco.org'
+					};
+				}
+			}
+		}
 
 		if (response.status === 401 || response.status === 403) {
 			return {

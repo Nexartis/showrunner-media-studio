@@ -10,6 +10,7 @@ import {
 	refreshDesktopShowrunnerTokens,
 	type StoredDesktopShowrunnerSession
 } from './local-showrunner-session';
+import { ClassifiedError, classifyHttpStatus, withRetry } from './resilience';
 
 export interface LiveCommandResult {
 	source: 'live' | 'preview';
@@ -408,20 +409,38 @@ export async function fetchLiveShowrunnerCommand(
 	}
 
 	const fetchFn = options.fetchFn ?? fetch;
+	const fetchJsonEndpoint = async (
+		url: string,
+		requestHeaders: Record<string, string>
+	): Promise<Response> =>
+		withRetry(
+			async () => {
+				const res = await fetchFn(url, {
+					headers: requestHeaders,
+					redirect: 'error',
+					cache: 'no-store',
+					signal: AbortSignal.timeout(SHOWRUNNER_LIVE_TIMEOUT_MS)
+				});
+				if (!res.ok) {
+					const info = classifyHttpStatus(res.status, res.headers.get('retry-after'), url);
+					if (info.disposition === 'transient') {
+						try {
+							await res.body?.cancel();
+						} catch {
+							// ignore
+						}
+						throw new ClassifiedError(info);
+					}
+				}
+				return res;
+			},
+			{ maxAttempts: 3, baseDelayMs: 600, maxDelayMs: 5_000 }
+		);
+
 	const requestBoth = async (requestHeaders: Record<string, string>) =>
 		Promise.all([
-			fetchFn(`${base.baseUrl}/api/showrunner/content/list?limit=200`, {
-				headers: requestHeaders,
-				redirect: 'error',
-				cache: 'no-store',
-				signal: AbortSignal.timeout(SHOWRUNNER_LIVE_TIMEOUT_MS)
-			}),
-			fetchFn(`${base.baseUrl}/api/showrunner/assignments?limit=200`, {
-				headers: requestHeaders,
-				redirect: 'error',
-				cache: 'no-store',
-				signal: AbortSignal.timeout(SHOWRUNNER_LIVE_TIMEOUT_MS)
-			})
+			fetchJsonEndpoint(`${base.baseUrl}/api/showrunner/content/list?limit=200`, requestHeaders),
+			fetchJsonEndpoint(`${base.baseUrl}/api/showrunner/assignments?limit=200`, requestHeaders)
 		]);
 
 	try {
@@ -505,42 +524,35 @@ export async function fetchLiveShowrunnerCommand(
 		if (contentBody.data.length >= PAGE_SIZE) {
 			for (let page = 1; page <= MAX_EXTRA_PAGES; page += 1) {
 				const offset = page * PAGE_SIZE;
-				try {
-					const pageRes = await fetchFn(
-						`${base.baseUrl}/api/showrunner/content/list?limit=${PAGE_SIZE}&offset=${offset}`,
-						{
-							headers,
-							redirect: 'error',
-							cache: 'no-store',
-							signal: AbortSignal.timeout(SHOWRUNNER_LIVE_TIMEOUT_MS)
-						}
-					);
-					if (desktopSession) {
-						desktopSession = absorbDesktopSetCookieRotation(
-							pageRes,
-							desktopSession,
-							options.sessionPath
-						);
-					}
-					if (!pageRes.ok) break;
-					const pageBody = (await readBoundedJsonResponse(
+				const pageRes = await fetchJsonEndpoint(
+					`${base.baseUrl}/api/showrunner/content/list?limit=${PAGE_SIZE}&offset=${offset}`,
+					headers
+				);
+				if (desktopSession) {
+					desktopSession = absorbDesktopSetCookieRotation(
 						pageRes,
-						SHOWRUNNER_LIVE_MAX_BODY_BYTES
-					)) as { success?: boolean; data?: LiveContent[] };
-					if (!pageBody.success || !Array.isArray(pageBody.data) || pageBody.data.length === 0) {
-						break;
-					}
-					let added = 0;
-					for (const row of pageBody.data) {
-						if (row.did && seenDids.has(row.did)) continue;
-						if (row.did) seenDids.add(row.did);
-						allContents.push(row);
-						added += 1;
-					}
-					if (pageBody.data.length < PAGE_SIZE || added === 0) break;
-				} catch {
+						desktopSession,
+						options.sessionPath
+					);
+				}
+				if (!pageRes.ok) {
+					throw new Error(`Showrunner content page ${page} returned HTTP ${pageRes.status}.`);
+				}
+				const pageBody = (await readBoundedJsonResponse(
+					pageRes,
+					SHOWRUNNER_LIVE_MAX_BODY_BYTES
+				)) as { success?: boolean; data?: LiveContent[] };
+				if (!pageBody.success || !Array.isArray(pageBody.data) || pageBody.data.length === 0) {
 					break;
 				}
+				let added = 0;
+				for (const row of pageBody.data) {
+					if (row.did && seenDids.has(row.did)) continue;
+					if (row.did) seenDids.add(row.did);
+					allContents.push(row);
+					added += 1;
+				}
+				if (pageBody.data.length < PAGE_SIZE || added === 0) break;
 			}
 		}
 		// Paginate assignments across all pages too so older branded_approved rows
@@ -551,36 +563,29 @@ export async function fetchLiveShowrunnerCommand(
 		if ((assignmentBody.data?.length ?? 0) >= PAGE_SIZE) {
 			for (let page = 1; page <= MAX_EXTRA_ASSIGNMENT_PAGES; page += 1) {
 				const offset = page * PAGE_SIZE;
-				try {
-					const aRes = await fetchFn(
-						`${base.baseUrl}/api/showrunner/assignments?limit=${PAGE_SIZE}&offset=${offset}`,
-						{
-							headers,
-							redirect: 'error',
-							cache: 'no-store',
-							signal: AbortSignal.timeout(SHOWRUNNER_LIVE_TIMEOUT_MS)
-						}
-					);
-					if (desktopSession) {
-						desktopSession = absorbDesktopSetCookieRotation(aRes, desktopSession, options.sessionPath);
-					}
-					if (!aRes.ok) break;
-					const aBody = (await readBoundedJsonResponse(
-						aRes,
-						SHOWRUNNER_LIVE_MAX_BODY_BYTES
-					)) as { success?: boolean; data?: LiveAssignment[] };
-					if (!aBody.success || !Array.isArray(aBody.data) || aBody.data.length === 0) break;
-					let added = 0;
-					for (const row of aBody.data) {
-						if (row.contentDid && seenAssignmentDids.has(row.contentDid)) continue;
-						if (row.contentDid) seenAssignmentDids.add(row.contentDid);
-						allAssignments.push(row);
-						added += 1;
-					}
-					if (aBody.data.length < PAGE_SIZE || added === 0) break;
-				} catch {
-					break;
+				const aRes = await fetchJsonEndpoint(
+					`${base.baseUrl}/api/showrunner/assignments?limit=${PAGE_SIZE}&offset=${offset}`,
+					headers
+				);
+				if (desktopSession) {
+					desktopSession = absorbDesktopSetCookieRotation(aRes, desktopSession, options.sessionPath);
 				}
+				if (!aRes.ok) {
+					throw new Error(`Showrunner assignments page ${page} returned HTTP ${aRes.status}.`);
+				}
+				const aBody = (await readBoundedJsonResponse(
+					aRes,
+					SHOWRUNNER_LIVE_MAX_BODY_BYTES
+				)) as { success?: boolean; data?: LiveAssignment[] };
+				if (!aBody.success || !Array.isArray(aBody.data) || aBody.data.length === 0) break;
+				let added = 0;
+				for (const row of aBody.data) {
+					if (row.contentDid && seenAssignmentDids.has(row.contentDid)) continue;
+					if (row.contentDid) seenAssignmentDids.add(row.contentDid);
+					allAssignments.push(row);
+					added += 1;
+				}
+				if (aBody.data.length < PAGE_SIZE || added === 0) break;
 			}
 		}
 

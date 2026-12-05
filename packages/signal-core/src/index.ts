@@ -6,6 +6,7 @@
 // one canonical SIGNAL 2.0 research + ontology + editorial + flipper publishing core).
 
 export * from './types.ts';
+export * from './resilience.ts';
 export * from './schema.ts';
 export * from './adapters.ts';
 export * from './vector-search.ts';

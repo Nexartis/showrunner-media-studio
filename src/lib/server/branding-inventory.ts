@@ -16,6 +16,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { extractSocialHandles } from '../../../packages/signal-core/src/index';
 import { lookupCreatorAttribution } from './creator-attributions';
+import { classifyFfmpegError } from './resilience';
 
 export interface BrandingInventoryLabel {
 	title: string;
@@ -411,19 +412,45 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 		};
 	}
 	const ffprobeBin = process.env.MEDIA_STUDIO_FFPROBE_PATH?.trim() || 'ffprobe';
-	const result = spawnSync(
-		ffprobeBin,
-		[
-			'-v',
-			'error',
-			'-show_entries',
-			'format=duration:stream=codec_type,codec_name,width,height',
-			'-of',
-			'json',
-			filePath
-		],
-		{ encoding: 'utf8', timeout: 20_000 }
-	);
+	const runProbeOnce = () =>
+		spawnSync(
+			ffprobeBin,
+			[
+				'-v',
+				'error',
+				'-show_entries',
+				'format=duration:stream=codec_type,codec_name,width,height',
+				'-of',
+				'json',
+				filePath
+			],
+			{ encoding: 'utf8', timeout: 20_000 }
+		);
+
+	let result = runProbeOnce();
+	let timedOut =
+		(result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ||
+		result.signal === 'SIGTERM' ||
+		result.signal === 'SIGKILL';
+	let transientFailure =
+		result.status !== 0 &&
+		(timedOut ||
+			classifyFfmpegError(result.stderr ?? '', result.status, timedOut).disposition ===
+				'transient');
+
+	if (transientFailure) {
+		result = runProbeOnce();
+		timedOut =
+			(result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ||
+			result.signal === 'SIGTERM' ||
+			result.signal === 'SIGKILL';
+		transientFailure =
+			result.status !== 0 &&
+			(timedOut ||
+				classifyFfmpegError(result.stderr ?? '', result.status, timedOut).disposition ===
+					'transient');
+	}
+
 	let probeResult: ProbeResult;
 	if (result.status !== 0) {
 		probeResult = {
@@ -432,7 +459,9 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 			height: null,
 			codec: null,
 			audioCodec: null,
-			error: result.stderr?.trim().slice(0, 400) || 'probe_failed'
+			error: timedOut
+				? 'probe_timeout'
+				: result.stderr?.trim().slice(0, 400) || 'probe_failed'
 		};
 	} else {
 		try {
@@ -467,13 +496,15 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 			};
 		}
 	}
-	probeCache.delete(filePath);
-	while (probeCache.size >= MAX_PROBE_CACHE_ENTRIES) {
-		const oldest = probeCache.keys().next();
-		if (oldest.done) break;
-		probeCache.delete(oldest.value);
+	if (!transientFailure) {
+		probeCache.delete(filePath);
+		while (probeCache.size >= MAX_PROBE_CACHE_ENTRIES) {
+			const oldest = probeCache.keys().next();
+			if (oldest.done) break;
+			probeCache.delete(oldest.value);
+		}
+		probeCache.set(filePath, { ...probeResult, size, mtimeMs });
 	}
-	probeCache.set(filePath, { ...probeResult, size, mtimeMs });
 	return probeResult;
 }
 
@@ -553,9 +584,16 @@ export function scanIncomingVideos(
 	let hashCacheDirty = false;
 	const entries = collectVideoFiles(root);
 
-	const items = entries.map((entry) => {
+	const items: BrandingInventoryItem[] = [];
+	for (const entry of entries) {
 		const filePath = entry.filePath;
-		const stat = statSync(filePath);
+		let stat: ReturnType<typeof statSync>;
+		try {
+			stat = statSync(filePath);
+		} catch {
+			// File vanished or was archived mid-scan; skip cleanly without aborting the batch.
+			continue;
+		}
 		const sidecar = readSidecarMeta(filePath);
 		const probeResult =
 			stat.size > 0
@@ -569,7 +607,12 @@ export function scanIncomingVideos(
 						error: 'zero_byte_source'
 					};
 		const before = hashCache[filePath];
-		const hash = contentSha(filePath, stat.size, stat.mtimeMs, hashCache);
+		let hash: string;
+		try {
+			hash = contentSha(filePath, stat.size, stat.mtimeMs, hashCache);
+		} catch {
+			continue;
+		}
 		if (!before || before.sha256 !== hash) hashCacheDirty = true;
 		const label = labelFor(filePath, entry.name, manifest, sidecar);
 		if (
@@ -589,7 +632,7 @@ export function scanIncomingVideos(
 			audioCodec: probeResult.audioCodec,
 			probeError: probeResult.error
 		});
-		return {
+		items.push({
 			sourceSha256: hash,
 			fileName: entry.name,
 			filePath,
@@ -613,8 +656,8 @@ export function scanIncomingVideos(
 			probeError: probeResult.error,
 			brandedPath: findBrandedPath(root, entry.name),
 			label
-		};
-	});
+		});
+	}
 	if (hashCacheDirty) saveHashCache(hashCache);
 	// Deduplicate byte-identical source files (same sourceSha256) so duplicate uploads
 	// under multiple contentDids never double up in Review, Show Compiler, or Cloud Sync.

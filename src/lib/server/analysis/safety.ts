@@ -11,6 +11,7 @@ import {
 	SAFETY_MODEL_DIR_ENV,
 	type LocalVisionOptions
 } from './local-vision.ts';
+import { ClassifiedError, classifyHttpStatus, withRetry } from '../resilience.ts';
 
 export interface SafetyClassifier {
 	classify(framePaths: readonly string[]): Promise<SafetyVerdict>;
@@ -276,15 +277,25 @@ export function createHostedFallback(options: HostedFallbackOptions): SafetyClas
 			assertFrames(framePaths);
 			let response: HostedFetchResponse;
 			try {
-				response = await fetchFn(endpoint, {
-					method: 'POST',
-					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({ frames: [...framePaths] })
-				});
+				response = await withRetry(
+					async () => {
+						const res = await fetchFn(endpoint, {
+							method: 'POST',
+							headers: { 'content-type': 'application/json' },
+							body: JSON.stringify({ frames: [...framePaths] }),
+							signal: AbortSignal.timeout(20_000)
+						} as { method: 'POST'; headers: Record<string, string>; body: string });
+						if (!res.ok) {
+							const info = classifyHttpStatus(res.status);
+							throw new ClassifiedError(info);
+						}
+						return res;
+					},
+					{ maxAttempts: 3, baseDelayMs: 500, maxDelayMs: 4_000 }
+				);
 			} catch {
 				throw new Error('analysis_hosted_failed');
 			}
-			if (!response.ok) throw new Error('analysis_hosted_failed');
 			let body: unknown;
 			try {
 				body = await response.json();

@@ -26,6 +26,12 @@ import type {
 	OpeningCadence
 } from '../../show-compiler/transition-templates';
 import { extractContextualFacets } from '../showrunner-broadcast-history';
+import {
+	ClassifiedError,
+	classifyFfmpegError,
+	isClassifiedError,
+	withRetry
+} from '../resilience';
 
 export const CONTEXTUAL_INTELLIGENCE_SCHEMA = 'aimvs-media-intelligence/v1' as const;
 
@@ -68,6 +74,32 @@ function resolveFfmpegBin(): string {
 	return process.env.MEDIA_STUDIO_FFMPEG_PATH?.trim() || 'ffmpeg';
 }
 
+function extractExecStderr(error: unknown): {
+	stderr: string;
+	exitCode: number | null;
+	timedOut: boolean;
+} {
+	const rec = error as {
+		stderr?: string | Buffer;
+		code?: number | string;
+		killed?: boolean;
+		signal?: string | null;
+		message?: string;
+	};
+	const stderr =
+		typeof rec?.stderr === 'string'
+			? rec.stderr
+			: Buffer.isBuffer(rec?.stderr)
+				? rec.stderr.toString('utf8')
+				: (rec?.message ?? '');
+	const exitCode = typeof rec?.code === 'number' ? rec.code : null;
+	const timedOut =
+		Boolean(rec?.killed && rec?.signal === 'SIGTERM') ||
+		rec?.code === 'ETIMEDOUT' ||
+		/timed?\s*out/i.test(rec?.message ?? '');
+	return { stderr, exitCode, timedOut };
+}
+
 function runFfmpegText(args: readonly string[], timeoutMs = 120_000): Promise<{ stdout: string; stderr: string }> {
 	return new Promise((resolve, reject) => {
 		execFile(
@@ -75,8 +107,14 @@ function runFfmpegText(args: readonly string[], timeoutMs = 120_000): Promise<{ 
 			[...args],
 			{ maxBuffer: 64 * 1024 * 1024, timeout: timeoutMs },
 			(error, stdout, stderr) => {
-				if (error) reject(error);
-				else resolve({ stdout: String(stdout), stderr: String(stderr) });
+				if (error) {
+					const detail = extractExecStderr(error);
+					const combinedStderr = String(stderr || detail.stderr || '');
+					const info = classifyFfmpegError(combinedStderr, detail.exitCode, detail.timedOut);
+					reject(new ClassifiedError(info, error));
+				} else {
+					resolve({ stdout: String(stdout), stderr: String(stderr) });
+				}
 			}
 		);
 	});
@@ -88,9 +126,18 @@ function runFfmpegBuffer(args: readonly string[], timeoutMs = 120_000): Promise<
 			resolveFfmpegBin(),
 			[...args],
 			{ encoding: 'buffer', maxBuffer: 128 * 1024 * 1024, timeout: timeoutMs },
-			(error, stdout) => {
-				if (error) reject(error);
-				else resolve(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout));
+			(error, stdout, stderr) => {
+				if (error) {
+					const detail = extractExecStderr(error);
+					const combinedStderr =
+						Buffer.isBuffer(stderr)
+							? stderr.toString('utf8')
+							: String(stderr || detail.stderr || '');
+					const info = classifyFfmpegError(combinedStderr, detail.exitCode, detail.timedOut);
+					reject(new ClassifiedError(info, error));
+				} else {
+					resolve(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout));
+				}
 			}
 		);
 	});
@@ -396,11 +443,22 @@ export interface AnalyzeMediaIntelligenceOptions {
 	hasAudio?: boolean;
 	metadataText?: string;
 	force?: boolean;
+	runText?: (args: readonly string[], timeoutMs?: number) => Promise<{ stdout: string; stderr: string }>;
+	runBuffer?: (args: readonly string[], timeoutMs?: number) => Promise<Buffer>;
+}
+
+function isMissingAudioStreamError(err: unknown): boolean {
+	const msg = err instanceof Error ? err.message : String(err);
+	return /does not contain any stream|matches no streams/i.test(msg);
 }
 
 /**
  * Run fast FFmpeg loudness, silence/black boundary detection, and PCM BPM/energy
  * analysis on a local video file and cache the result by SHA-256.
+ *
+ * Resilient contract: transient FFmpeg timeouts/IO errors auto-retry once with
+ * backoff; if real signal passes fail, this throws instead of writing fabricated
+ * defaults into the durable SHA-256 cache.
  */
 export async function analyzeMediaIntelligence(
 	options: AnalyzeMediaIntelligenceOptions
@@ -412,11 +470,30 @@ export async function analyzeMediaIntelligence(
 
 	const duration = Math.max(0.1, options.durationSeconds);
 	const hasAudio = options.hasAudio !== false;
+	const execText = options.runText ?? runFfmpegText;
+	const execBuffer = options.runBuffer ?? runFfmpegBuffer;
 
-	// Run audio loudness + silence pass, video blackdetect pass, and mono 8kHz PCM pass in parallel
-	const [audioDiag, videoDiag, pcmBuf] = await Promise.all([
+	const runTextWithRetry = (args: readonly string[]) =>
+		withRetry(() => execText(args), {
+			maxAttempts: 2,
+			baseDelayMs: 600,
+			maxDelayMs: 3_000,
+			classify: (err) =>
+				isClassifiedError(err) ? err.toInfo() : classifyFfmpegError(String(err), null, false)
+		});
+
+	const runBufferWithRetry = (args: readonly string[]) =>
+		withRetry(() => execBuffer(args), {
+			maxAttempts: 2,
+			baseDelayMs: 600,
+			maxDelayMs: 3_000,
+			classify: (err) =>
+				isClassifiedError(err) ? err.toInfo() : classifyFfmpegError(String(err), null, false)
+		});
+
+	const [audioResult, videoResult, pcmResult] = await Promise.allSettled([
 		hasAudio
-			? runFfmpegText([
+			? runTextWithRetry([
 					'-nostdin',
 					'-hide_banner',
 					'-i',
@@ -427,9 +504,9 @@ export async function analyzeMediaIntelligence(
 					'-f',
 					'null',
 					'-'
-				]).catch(() => ({ stdout: '', stderr: '' }))
+				])
 			: Promise.resolve({ stdout: '', stderr: '' }),
-		runFfmpegText([
+		runTextWithRetry([
 			'-nostdin',
 			'-hide_banner',
 			'-loglevel',
@@ -442,9 +519,9 @@ export async function analyzeMediaIntelligence(
 			'-f',
 			'null',
 			'-'
-		]).catch(() => ({ stdout: '', stderr: '' })),
+		]),
 		hasAudio
-			? runFfmpegBuffer([
+			? runBufferWithRetry([
 					'-nostdin',
 					'-hide_banner',
 					'-loglevel',
@@ -459,9 +536,29 @@ export async function analyzeMediaIntelligence(
 					'-f',
 					'f32le',
 					'pipe:1'
-				]).catch(() => Buffer.alloc(0))
+				])
 			: Promise.resolve(Buffer.alloc(0))
 	]);
+
+	if (videoResult.status === 'rejected') {
+		throw videoResult.reason;
+	}
+	const audioSilentTrack =
+		audioResult.status === 'rejected' && isMissingAudioStreamError(audioResult.reason);
+	const pcmSilentTrack =
+		pcmResult.status === 'rejected' && isMissingAudioStreamError(pcmResult.reason);
+
+	if (hasAudio && audioResult.status === 'rejected' && !audioSilentTrack) {
+		throw audioResult.reason;
+	}
+	if (hasAudio && pcmResult.status === 'rejected' && !pcmSilentTrack) {
+		throw pcmResult.reason;
+	}
+
+	const audioDiag =
+		audioResult.status === 'fulfilled' ? audioResult.value : { stdout: '', stderr: '' };
+	const videoDiag = videoResult.value;
+	const pcmBuf = pcmResult.status === 'fulfilled' ? pcmResult.value : Buffer.alloc(0);
 
 	const loudness = parseLoudnormJson(audioDiag.stderr);
 	const silenceIntervals = parseSilenceIntervals(audioDiag.stderr, duration);

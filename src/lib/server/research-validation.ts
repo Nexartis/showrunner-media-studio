@@ -8,7 +8,8 @@ import {
 	searchSignalCorpus
 } from '../../../packages/signal-core/src/index';
 import { resolveDesktopIntakeRoot } from './local-showrunner-session';
-import { getEmbeddedSignalRuntime } from './signal-runtime';
+import { getEmbeddedSignalRuntime, resolveSignalProviderEnv } from './signal-runtime';
+import { ClassifiedError, SingleFlight, classifyHttpStatus, withRetry } from './resilience';
 
 /**
  * The SIGNAL research outcome vocabulary. Branding review states extend this
@@ -297,18 +298,46 @@ export function extractSocialHandleFromBody(
 }
 
 async function jsonFetch<T>(url: string, timeoutMs = 5000): Promise<T> {
-	const response = await fetch(url, {
-		headers: { accept: 'application/json' },
-		signal: AbortSignal.timeout(timeoutMs)
-	});
-	if (!response.ok) {
+	return withRetry(
+		async () => {
+			const response = await fetch(url, {
+				headers: { accept: 'application/json' },
+				signal: AbortSignal.timeout(timeoutMs)
+			});
+			if (!response.ok) {
+				const info = classifyHttpStatus(response.status, response.headers.get('retry-after'), url);
+				if (info.disposition === 'transient') {
+					throw new ClassifiedError(info);
+				}
+				const statusCode =
+					response.status === 401 || response.status === 403
+						? response.status
+						: response.status === 404
+							? 404
+							: 503;
+				const errorCode =
+					response.status === 401 || response.status === 403
+						? 'research_auth_failed'
+						: response.status === 404
+							? 'research_not_found'
+							: 'research_unreachable';
+				throw new ResearchValidationError(
+					errorCode,
+					`SIGNAL research returned HTTP ${response.status}`,
+					statusCode
+				);
+			}
+			return (await response.json()) as T;
+		},
+		{ maxAttempts: 3, baseDelayMs: 400, maxDelayMs: 3_000 }
+	).catch((err) => {
+		if (err instanceof ResearchValidationError) throw err;
 		throw new ResearchValidationError(
 			'research_unreachable',
-			`SIGNAL research returned HTTP ${response.status}`,
+			err instanceof Error ? err.message : 'SIGNAL research request failed',
 			503
 		);
-	}
-	return (await response.json()) as T;
+	});
 }
 
 function cleanLine(value: string): string {
@@ -441,6 +470,8 @@ async function fetchDocBody(slug: string): Promise<string | null> {
 	return typeof detail.doc?.body === 'string' && detail.doc.body.trim() ? detail.doc.body : null;
 }
 
+const validationFlight = new SingleFlight<ResearchValidation>();
+
 export function clearResearchValidationCache(): void {
 	cache.clear();
 }
@@ -452,95 +483,101 @@ export async function validateLabel(input: ResearchValidationInput): Promise<Res
 	const cached = cache.get(cacheKey);
 	if (cached && cached.expires > Date.now()) return cached.value;
 
-	const checkedAt = new Date().toISOString();
-	let hits: SearchHit[];
-	try {
-		hits = await queryHits([artist, title].filter(Boolean).join(' '));
-		if (!hits.some((hit) => hit.kind === 'doc') && artist) hits = await queryHits(artist);
-	} catch (error) {
-		const failure: ResearchValidation = {
-			status: 'unavailable',
-			researchStatus: 'unavailable',
-			dossier: null,
-			sources: [],
-			conflictNotes: [],
-			excerpt: '',
-			checkedAt,
-			errorClass: error instanceof ResearchValidationError ? error.code : 'research_unreachable'
-		};
-		cacheSet(cacheKey, failure, 10_000);
-		return failure;
-	}
+	return validationFlight.run(cacheKey, async () => {
+		const rechecked = cache.get(cacheKey);
+		if (rechecked && rechecked.expires > Date.now()) return rechecked.value;
 
-	const docs = hits
-		.filter((hit) => hit.kind === 'doc' && hit.slug)
-		.sort((a, b) => scoreDoc(b, artist, title) - scoreDoc(a, artist, title));
-	const best = docs[0];
+		const checkedAt = new Date().toISOString();
+		let hits: SearchHit[];
+		try {
+			hits = await queryHits([artist, title].filter(Boolean).join(' '));
+			if (!hits.some((hit) => hit.kind === 'doc') && artist) hits = await queryHits(artist);
+		} catch (error) {
+			// Do NOT negative-cache transient unavailability so immediate recovery works on next call
+			return {
+				status: 'unavailable',
+				researchStatus: 'unavailable',
+				dossier: null,
+				sources: [],
+				conflictNotes: [],
+				excerpt: '',
+				checkedAt,
+				errorClass: error instanceof ResearchValidationError ? error.code : 'research_unreachable'
+			};
+		}
 
-	if (!best?.slug) {
-		const topicHit = hits.find((hit) => hit.kind === 'chunk' && hit.href);
+		const docs = hits
+			.filter((hit) => hit.kind === 'doc' && hit.slug)
+			.sort((a, b) => scoreDoc(b, artist, title) - scoreDoc(a, artist, title));
+		const best = docs[0];
+
+		if (!best?.slug) {
+			const topicHit = hits.find((hit) => hit.kind === 'chunk' && hit.href);
+			const result: ResearchValidation = {
+				status: 'unverified',
+				researchStatus: 'unverified',
+				dossier: null,
+				sources: topicHit?.excerpt ? extractSources(topicHit.excerpt) : [],
+				conflictNotes: [],
+				excerpt: topicHit?.excerpt ? cleanLine(topicHit.excerpt).slice(0, 500) : '',
+				checkedAt,
+				...(topicHit?.href ? { topicHref: `${baseUrl()}${topicHit.href}` } : {})
+			};
+			cacheSet(cacheKey, result, CACHE_TTL_MS);
+			return result;
+		}
+
+		let body = best.excerpt ?? '';
+		let docBodyFetchFailed = false;
+		try {
+			const fullBody = await fetchDocBody(best.slug);
+			if (fullBody) body = fullBody;
+		} catch {
+			// The search hit remains useful evidence, but do NOT cache degraded excerpt-only verdicts!
+			docBodyFetchFailed = true;
+		}
+
+		const match = matchDossier(best, body, artist, title);
+		if (!match.matched) {
+			const topicHit = hits.find((hit) => hit.kind === 'chunk' && hit.href);
+			const result: ResearchValidation = {
+				status: 'unverified',
+				researchStatus: 'unverified',
+				dossier: null,
+				sources: [],
+				conflictNotes: [],
+				excerpt: '',
+				checkedAt,
+				...(topicHit?.href ? { topicHref: `${baseUrl()}${topicHit.href}` } : {})
+			};
+			if (!docBodyFetchFailed) cacheSet(cacheKey, result, CACHE_TTL_MS);
+			return result;
+		}
+		const exactTitle = match.titleMatch;
+		const verifiedStatus =
+			['verified', 'published'].includes(String(best.research_status ?? '')) &&
+			match.artistInTitle &&
+			exactTitle;
+		const researchStatus = String(best.research_status ?? 'unknown');
 		const result: ResearchValidation = {
-			status: 'unverified',
-			researchStatus: 'unverified',
-			dossier: null,
-			sources: topicHit?.excerpt ? extractSources(topicHit.excerpt) : [],
-			conflictNotes: [],
-			excerpt: topicHit?.excerpt ? cleanLine(topicHit.excerpt).slice(0, 500) : '',
-			checkedAt,
-			...(topicHit?.href ? { topicHref: `${baseUrl()}${topicHit.href}` } : {})
+			status: verifiedStatus ? 'verified' : 'needs_review',
+			researchStatus,
+			dossier: {
+				slug: best.slug,
+				title: best.title ?? best.slug,
+				href: isEmbeddedSignalMode()
+					? `/?station=signal&doc=${encodeURIComponent(best.slug)}`
+					: `${baseUrl()}${best.href ?? `/research/doc/${best.slug}`}`,
+				researchStatus
+			},
+			sources: extractSources(body),
+			conflictNotes: conflictNotes(body),
+			excerpt: cleanLine(body).slice(0, 600),
+			checkedAt
 		};
-		cacheSet(cacheKey, result, CACHE_TTL_MS);
+		if (!docBodyFetchFailed) cacheSet(cacheKey, result, CACHE_TTL_MS);
 		return result;
-	}
-
-	let body = best.excerpt ?? '';
-	try {
-		const fullBody = await fetchDocBody(best.slug);
-		if (fullBody) body = fullBody;
-	} catch {
-		// The search hit remains useful evidence even when the reader is unavailable.
-	}
-
-	const match = matchDossier(best, body, artist, title);
-	if (!match.matched) {
-		const topicHit = hits.find((hit) => hit.kind === 'chunk' && hit.href);
-		const result: ResearchValidation = {
-			status: 'unverified',
-			researchStatus: 'unverified',
-			dossier: null,
-			sources: [],
-			conflictNotes: [],
-			excerpt: '',
-			checkedAt,
-			...(topicHit?.href ? { topicHref: `${baseUrl()}${topicHit.href}` } : {})
-		};
-		cacheSet(cacheKey, result, CACHE_TTL_MS);
-		return result;
-	}
-	const exactTitle = match.titleMatch;
-	const verifiedStatus =
-		['verified', 'published'].includes(String(best.research_status ?? '')) &&
-		match.artistInTitle &&
-		exactTitle;
-	const researchStatus = String(best.research_status ?? 'unknown');
-	const result: ResearchValidation = {
-		status: verifiedStatus ? 'verified' : 'needs_review',
-		researchStatus,
-		dossier: {
-			slug: best.slug,
-			title: best.title ?? best.slug,
-			href: isEmbeddedSignalMode()
-				? `/?station=signal&doc=${encodeURIComponent(best.slug)}`
-				: `${baseUrl()}${best.href ?? `/research/doc/${best.slug}`}`,
-			researchStatus
-		},
-		sources: extractSources(body),
-		conflictNotes: conflictNotes(body),
-		excerpt: cleanLine(body).slice(0, 600),
-		checkedAt
-	};
-	cacheSet(cacheKey, result, CACHE_TTL_MS);
-	return result;
+	});
 }
 
 export async function validateLabels(
@@ -552,7 +589,20 @@ export async function validateLabels(
 	async function worker(): Promise<void> {
 		while (cursor < items.length) {
 			const index = cursor++;
-			results[index] = await validateLabel(items[index]);
+			try {
+				results[index] = await validateLabel(items[index]);
+			} catch (err) {
+				results[index] = {
+					status: 'unavailable',
+					researchStatus: 'unavailable',
+					dossier: null,
+					sources: [],
+					conflictNotes: [],
+					excerpt: '',
+					checkedAt: new Date().toISOString(),
+					errorClass: err instanceof ResearchValidationError ? err.code : 'research_unreachable'
+				};
+			}
 		}
 	}
 	await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
@@ -588,9 +638,11 @@ export async function createResearchTopic(input: {
 		});
 		let docSlug = topic.sourceDocSlug;
 		if (input.runImmediately !== false) {
+			const providerEnv = await resolveSignalProviderEnv();
 			const detail = await runTopicResearch(db, topic.id, {
 				workspaceRoot,
-				exaApiKey: resolveExaApiKey(),
+				exaApiKey: providerEnv.exaApiKey ?? resolveExaApiKey(),
+				providerEnv,
 				actor: 'branding-review-operator'
 			});
 			docSlug = detail.sourceDocSlug;
@@ -603,18 +655,30 @@ export async function createResearchTopic(input: {
 		};
 	}
 
-	const response = await fetch(`${baseUrl()}/api/monster/topics`, {
-		method: 'POST',
-		headers: { 'content-type': 'application/json', accept: 'application/json' },
-		body: JSON.stringify({
-			subject,
-			featured_work: input.featuredWork ?? '',
-			topic_kind: 'new-creator',
-			notes: input.notes ?? 'AIMVS branding review validation request',
-			link_pipeline: false
-		}),
-		signal: AbortSignal.timeout(8000)
-	});
+	const response = await withRetry(
+		async () => {
+			const res = await fetch(`${baseUrl()}/api/monster/topics`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', accept: 'application/json' },
+				body: JSON.stringify({
+					subject,
+					featured_work: input.featuredWork ?? '',
+					topic_kind: 'new-creator',
+					notes: input.notes ?? 'AIMVS branding review validation request',
+					link_pipeline: false
+				}),
+				signal: AbortSignal.timeout(8000)
+			});
+			if (!res.ok) {
+				const info = classifyHttpStatus(res.status, res.headers.get('retry-after'));
+				if (info.disposition === 'transient') {
+					throw new ClassifiedError(info);
+				}
+			}
+			return res;
+		},
+		{ maxAttempts: 3, baseDelayMs: 500, maxDelayMs: 4_000 }
+	);
 	if (!response.ok) {
 		throw new ResearchValidationError(
 			'research_topic_create_failed',

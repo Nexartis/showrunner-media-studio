@@ -28,10 +28,23 @@ import {
 	refreshDesktopShowrunnerTokens,
 	resolveConfiguredSources,
 	resolveDesktopIntakeRoot,
-	type ContentSourceType
+	type ContentSourceType,
+	type StoredDesktopShowrunnerSession
 } from './local-showrunner-session';
 import { resolveLocalShowrunnerSession } from './showrunner-live';
 import { PLANE_HOSTS } from './studio-env';
+import {
+	ClassifiedError,
+	SingleFlight,
+	classifyDownloadErrorCode,
+	classifyHttpStatus,
+	classifyNetworkError,
+	createStreamWatchdog,
+	isClassifiedError,
+	isTransientDownloadErrorCode,
+	withRetry,
+	type ErrorDisposition
+} from './resilience';
 
 export type DownloadJobStatus =
 	| 'queued'
@@ -66,6 +79,12 @@ export interface ShowrunnerDownloadJob {
 	localPath: string | null;
 	errorCode: string | null;
 	errorMessage: string | null;
+	errorDisposition?: ErrorDisposition | null;
+	attempts?: number;
+	maxAttempts?: number;
+	partPath?: string | null;
+	etag?: string | null;
+	lastAttemptAt?: string | null;
 	createdAt: string;
 	startedAt: string | null;
 	completedAt: string | null;
@@ -112,6 +131,10 @@ export interface DownloadManagerOptions {
 	maxConcurrent?: number;
 	sessionPath?: string;
 	fetchFn?: typeof fetch;
+	autoResumeOnStartup?: boolean;
+	maxAttempts?: number;
+	retryBaseDelayMs?: number;
+	stallTimeoutMs?: number;
 }
 
 interface JournalFile {
@@ -202,6 +225,14 @@ export class ShowrunnerDownloadManager {
 	private readonly maxConcurrent: number;
 	private readonly sessionPath?: string;
 	private readonly fetchFn: typeof fetch;
+	private readonly autoResumeOnStartup: boolean;
+	private readonly maxAttempts: number;
+	private readonly retryBaseDelayMs: number;
+	private readonly stallTimeoutMs: number;
+	private readonly refreshFlight = new SingleFlight<
+		| { ok: true; session: StoredDesktopShowrunnerSession }
+		| { ok: false; code: string; message: string }
+	>();
 	private jobs: ShowrunnerDownloadJob[] = [];
 	private readonly activeControllers = new Map<string, AbortController>();
 	private readonly runningIds = new Set<string>();
@@ -231,6 +262,10 @@ export class ShowrunnerDownloadManager {
 		this.maxConcurrent = Math.max(1, Math.min(4, options.maxConcurrent ?? 2));
 		this.sessionPath = options.sessionPath;
 		this.fetchFn = options.fetchFn ?? fetch;
+		this.autoResumeOnStartup = options.autoResumeOnStartup ?? true;
+		this.maxAttempts = Math.max(1, Math.min(8, options.maxAttempts ?? 4));
+		this.retryBaseDelayMs = Math.max(25, options.retryBaseDelayMs ?? 1_500);
+		this.stallTimeoutMs = Math.max(1_000, options.stallTimeoutMs ?? 45_000);
 		this.loadJournal();
 	}
 
@@ -241,23 +276,72 @@ export class ShowrunnerDownloadManager {
 			if (!Array.isArray(parsed.jobs)) return;
 			const now = new Date().toISOString();
 			let changed = false;
+			let hasAutoResumable = false;
 			this.jobs = parsed.jobs.map((job) => {
 				if (job.status === 'downloading' || job.status === 'verifying' || job.status === 'queued') {
 					changed = true;
+					hasAutoResumable = true;
+					const hasPart = Boolean(job.partPath && existsSync(job.partPath));
+					const resumedBytes = hasPart
+						? (() => {
+								try {
+									return statSync(job.partPath!).size;
+								} catch {
+									return 0;
+								}
+							})()
+						: 0;
 					return {
 						...job,
-						status: 'failed',
+						status: 'queued' as DownloadJobStatus,
+						bytesDownloaded: resumedBytes,
+						percent:
+							job.totalBytes && job.totalBytes > 0 && resumedBytes > 0
+								? Math.min(99.9, Math.round((resumedBytes / job.totalBytes) * 1000) / 10)
+								: 0,
 						speedBytesPerSec: 0,
 						etaSeconds: null,
-						errorCode: 'interrupted_by_restart',
-						errorMessage: 'Download was interrupted when Media Studio restarted. Click Retry to resume.',
+						errorCode: null,
+						errorMessage: hasPart
+							? 'Resuming interrupted download from saved partial file…'
+							: 'Resuming queued download after restart…',
+						errorDisposition: null,
 						updatedAt: now
+					};
+				}
+				if (job.status === 'failed' && isTransientDownloadErrorCode(job.errorCode)) {
+					changed = true;
+					hasAutoResumable = true;
+					return {
+						...job,
+						status: 'queued' as DownloadJobStatus,
+						speedBytesPerSec: 0,
+						etaSeconds: null,
+						attempts: 0,
+						errorCode: null,
+						errorMessage: `Auto-retrying previous transient error (${job.errorCode})…`,
+						errorDisposition: 'transient' as ErrorDisposition,
+						completedAt: null,
+						updatedAt: now
+					};
+				}
+				if (job.status === 'failed' && !job.errorDisposition) {
+					changed = true;
+					return {
+						...job,
+						errorDisposition: classifyDownloadErrorCode(job.errorCode)
 					};
 				}
 				return job;
 			});
+			if (this.deduplicateJobs()) changed = true;
 			if (changed) this.persistJournal(true);
-			if (this.deduplicateJobs()) this.persistJournal(true);
+			if (hasAutoResumable && this.autoResumeOnStartup) {
+				const timer = setTimeout(() => {
+					this.pumpQueue();
+				}, 1_500);
+				timer.unref?.();
+			}
 		} catch {
 			this.jobs = [];
 		}
@@ -470,6 +554,12 @@ export class ShowrunnerDownloadManager {
 				localPath: null,
 				errorCode: null,
 				errorMessage: null,
+				errorDisposition: null,
+				attempts: 0,
+				maxAttempts: this.maxAttempts,
+				partPath: null,
+				etag: null,
+				lastAttemptAt: null,
 				createdAt: now,
 				startedAt: null,
 				completedAt: null,
@@ -496,13 +586,19 @@ export class ShowrunnerDownloadManager {
 		for (const job of this.jobs) {
 			if (id && job.id !== id) continue;
 			if (job.status === 'failed' || job.status === 'cancelled') {
+				const hasPart = Boolean(job.partPath && existsSync(job.partPath));
 				job.status = 'queued';
-				job.bytesDownloaded = 0;
-				job.percent = 0;
+				if (!hasPart) {
+					job.bytesDownloaded = 0;
+					job.percent = 0;
+				}
 				job.speedBytesPerSec = 0;
 				job.etaSeconds = null;
+				job.attempts = 0;
+				job.maxAttempts = this.maxAttempts;
 				job.errorCode = null;
 				job.errorMessage = null;
+				job.errorDisposition = null;
 				job.completedAt = null;
 				job.updatedAt = now;
 			}
@@ -512,24 +608,67 @@ export class ShowrunnerDownloadManager {
 		return this.getSnapshot();
 	}
 
-	retryAuthFailed(): number {
+	retryTransientFailed(): number {
 		this.deduplicateJobs();
-		const recoverable = new Set([
-			'showrunner_auth_required',
-			'interrupted_by_restart',
-			'download_failed'
-		]);
 		const now = new Date().toISOString();
 		let retried = 0;
 		for (const job of this.jobs) {
-			if (job.status === 'failed' && job.errorCode && recoverable.has(job.errorCode)) {
+			if (
+				job.status === 'failed' &&
+				(job.errorDisposition === 'transient' || isTransientDownloadErrorCode(job.errorCode))
+			) {
+				const hasPart = Boolean(job.partPath && existsSync(job.partPath));
 				job.status = 'queued';
-				job.bytesDownloaded = 0;
-				job.percent = 0;
+				if (!hasPart) {
+					job.bytesDownloaded = 0;
+					job.percent = 0;
+				}
 				job.speedBytesPerSec = 0;
 				job.etaSeconds = null;
+				job.attempts = 0;
+				job.maxAttempts = this.maxAttempts;
 				job.errorCode = null;
 				job.errorMessage = null;
+				job.errorDisposition = null;
+				job.completedAt = null;
+				job.updatedAt = now;
+				retried += 1;
+			}
+		}
+		if (retried > 0) {
+			this.persistJournal(true);
+			this.pumpQueue();
+		}
+		return retried;
+	}
+
+	retryAuthFailed(): number {
+		this.deduplicateJobs();
+		const now = new Date().toISOString();
+		let retried = 0;
+		for (const job of this.jobs) {
+			if (
+				job.status === 'failed' &&
+				(job.errorCode === 'showrunner_auth_required' ||
+					job.errorCode === 'http_401' ||
+					job.errorCode === 'download_failed' ||
+					job.errorDisposition === 'auth' ||
+					job.errorDisposition === 'transient' ||
+					isTransientDownloadErrorCode(job.errorCode))
+			) {
+				const hasPart = Boolean(job.partPath && existsSync(job.partPath));
+				job.status = 'queued';
+				if (!hasPart) {
+					job.bytesDownloaded = 0;
+					job.percent = 0;
+				}
+				job.speedBytesPerSec = 0;
+				job.etaSeconds = null;
+				job.attempts = 0;
+				job.maxAttempts = this.maxAttempts;
+				job.errorCode = null;
+				job.errorMessage = null;
+				job.errorDisposition = null;
 				job.completedAt = null;
 				job.updatedAt = now;
 				retried += 1;
@@ -634,28 +773,54 @@ export class ShowrunnerDownloadManager {
 		this.activeControllers.set(job.id, controller);
 
 		job.status = 'downloading';
-		job.startedAt = new Date().toISOString();
-		job.updatedAt = job.startedAt;
+		job.startedAt = job.startedAt ?? new Date().toISOString();
+		job.updatedAt = new Date().toISOString();
 		job.errorCode = null;
 		job.errorMessage = null;
+		job.errorDisposition = null;
+		job.maxAttempts = this.maxAttempts;
 		this.persistJournal(true);
 
-		let partPath: string | null = null;
+		const pinnedDateFolder = todayFolder();
+		let activePartPath: string | null =
+			job.partPath && existsSync(job.partPath) ? job.partPath : null;
+
+		const parseContentRange = (
+			header: string | null
+		): { start: number; end: number; total: number | null } | null => {
+			if (!header) return null;
+			const match = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/iu.exec(header.trim());
+			if (!match) return null;
+			const start = Number(match[1]);
+			const end = Number(match[2]);
+			const total = match[3] === '*' ? null : Number(match[3]);
+			if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+			return { start, end, total: total !== null && Number.isFinite(total) ? total : null };
+		};
+
 		try {
 			const session = resolveLocalShowrunnerSession(job.showrunnerBaseUrl, this.sessionPath);
 			if (!session.ok) {
-				throw Object.assign(new Error(session.message), { code: session.code });
+				throw new ClassifiedError({
+					disposition: 'auth',
+					code: session.code,
+					message: session.message
+				});
 			}
 
 			let storedSession =
 				'storedSession' in session && session.storedSession ? session.storedSession : null;
 			if (storedSession) {
-				const fresh = await ensureFreshDesktopSession({
-					session: storedSession,
-					sessionPath: this.sessionPath,
-					fetchFn: this.fetchFn
-				});
-				if (fresh.ok) storedSession = fresh.session;
+				const fresh = await this.refreshFlight.run(
+					`ensure:${this.sessionPath ?? 'default'}`,
+					() =>
+						ensureFreshDesktopSession({
+							session: storedSession!,
+							sessionPath: this.sessionPath,
+							fetchFn: this.fetchFn
+						})
+				);
+				if (fresh.ok && fresh.session) storedSession = fresh.session;
 			}
 
 			if (storedSession) {
@@ -690,348 +855,618 @@ export class ShowrunnerDownloadManager {
 						requestedOrigin = '';
 					}
 					if (!requestedOrigin || !allowedOrigins.has(requestedOrigin)) {
-						throw Object.assign(
-							new Error('Download source origin is not in configured Showrunner sources.'),
-							{ code: 'untrusted_download_source' }
-						);
-					}
-				}
-			}
-
-			// F-03: Never send long-lived refresh_token on media downloads; use Bearer + access_token only
-			const buildDownloadHeaders = (): Record<string, string> => {
-				if (storedSession) {
-					return {
-						authorization: `Bearer ${storedSession.accessToken}`,
-						cookie: `access_token=${storedSession.accessToken}`
-					};
-				}
-				return { cookie: session.cookie };
-			};
-
-			const fetchFollowingSafeRedirects = async (
-				initialUrl: string,
-				initialHeaders: Record<string, string>
-			): Promise<Response> => {
-				let currentUrl = initialUrl;
-				const initialOrigin = new URL(initialUrl).origin;
-				let headers: Record<string, string> = { ...initialHeaders };
-				for (let hop = 0; hop < 6; hop++) {
-					const res = await this.fetchFn(currentUrl, {
-						headers,
-						redirect: 'manual',
-						signal: controller.signal
-					});
-					const isSameOrigin = new URL(currentUrl).origin === initialOrigin;
-					if (storedSession && isSameOrigin) {
-						storedSession = absorbDesktopSetCookieRotation(res, storedSession, this.sessionPath);
-					}
-					if (res.status >= 300 && res.status < 400) {
-						const loc = res.headers.get('location');
-						if (!loc) return res;
-						const nextUrl = new URL(loc, currentUrl);
-						const crossesOrigin = nextUrl.origin !== initialOrigin;
-						if (crossesOrigin) {
-							if (
-								(nextUrl.protocol !== 'https:' && nextUrl.protocol !== 'http:') ||
-								isDisallowedRedirectHost(nextUrl.hostname)
-							) {
-								throw Object.assign(
-									new Error(`Blocked unsafe cross-origin download redirect to ${nextUrl.hostname}.`),
-									{ code: 'unsafe_download_redirect' }
-								);
-							}
-							// Strip credentials before following any cross-origin CDN/R2/S3 presigned URL
-							headers = {};
-						}
-						currentUrl = nextUrl.toString();
-						continue;
-					}
-					return res;
-				}
-				throw Object.assign(new Error('Too many redirects during video download.'), {
-					code: 'download_too_many_redirects'
-				});
-			};
-
-			const fetchWithAuthRetry = async (targetUrl: string): Promise<Response> => {
-				let res = await fetchFollowingSafeRedirects(targetUrl, buildDownloadHeaders());
-				if ((res.status === 401 || res.status === 403) && storedSession) {
-					const refreshed = await refreshDesktopShowrunnerTokens({
-						session: storedSession,
-						sessionPath: this.sessionPath,
-						fetchFn: this.fetchFn
-					});
-					if (refreshed.ok) {
-						storedSession = refreshed.session;
-						res = await fetchFollowingSafeRedirects(targetUrl, buildDownloadHeaders());
-					}
-				}
-				return res;
-			};
-
-			let response: Response;
-			if (job.sourceType === 'ocmeco' && job.kind !== 'branded') {
-				// Custody-compliant sanctioned download order for ocmeco.org items:
-				// 1. Owner direct download (if signed-in producer is the creator)
-				// 2. Site-distribution download via any connected Showrunner
-				// 3. Public creator_showcase stream via RIC Gateway
-				const candidates: string[] = [];
-				const isOwner =
-					Boolean(storedSession?.email) &&
-					Boolean(job.creatorEmail) &&
-					storedSession!.email.trim().toLowerCase() === job.creatorEmail.trim().toLowerCase();
-				if (isOwner) {
-					candidates.push(
-						`${job.showrunnerBaseUrl}/api/content/${encodeURIComponent(job.contentDid)}/media/${encodeURIComponent(job.mediaDid)}/download`
-					);
-				}
-				if (storedSession) {
-					const srSources = resolveConfiguredSources(storedSession).filter(
-						(s) => s.type === 'showrunner' && s.enabled
-					);
-					for (const sr of srSources) {
-						candidates.push(`${sr.baseUrl}/api/download/${encodeURIComponent(job.contentDid)}`);
-					}
-					const gatewayOrigin = PLANE_HOSTS[storedSession.plane].gateway;
-					candidates.push(
-						`${gatewayOrigin}/api/public/content/${encodeURIComponent(job.contentDid)}/stream`
-					);
-				}
-
-				let resolvedResponse: Response | null = null;
-				for (const candidateUrl of candidates) {
-					const res = await fetchWithAuthRetry(candidateUrl);
-					if (res.ok && res.body) {
-						resolvedResponse = res;
-						break;
-					}
-					try {
-						await res.body?.cancel();
-					} catch {
-						// ignore cancel
-					}
-				}
-				if (!resolvedResponse) {
-					throw Object.assign(
-						new Error(
-							`"${job.title}" is tagged on ocmeco.org but has not yet been shared to a connected Showrunner or public showcase. Share/assign it to a Showrunner on ocmeco.org to authorize broadcast download.`
-						),
-						{ code: 'ocmeco_showrunner_grant_required' }
-					);
-				}
-				response = resolvedResponse;
-			} else {
-				const downloadUrl =
-					job.kind === 'branded'
-						? `${session.baseUrl}/api/showrunner/branded/stream?mediaDid=${encodeURIComponent(job.mediaDid)}&download=1`
-						: `${session.baseUrl}/api/download/${encodeURIComponent(job.contentDid)}`;
-				response = await fetchWithAuthRetry(downloadUrl);
-			}
-
-			if (!response.ok) {
-				throw Object.assign(
-					new Error(`Showrunner returned HTTP ${response.status} for ${job.title}.`),
-					{ code: response.status === 401 || response.status === 403 ? 'showrunner_auth_required' : `http_${response.status}` }
-				);
-			}
-			if (!response.body) {
-				throw Object.assign(new Error('Showrunner returned an empty download stream.'), {
-					code: 'empty_stream'
-				});
-			}
-
-			const contentLengthHeader = response.headers.get('content-length');
-			const declaredLength =
-				contentLengthHeader && /^\d+$/u.test(contentLengthHeader)
-					? Number(contentLengthHeader)
-					: null;
-			job.totalBytes = declaredLength;
-
-			const dispositionName = parseContentDispositionFilename(
-				response.headers.get('content-disposition')
-			);
-			const ext = inferExtension(dispositionName, response.headers.get('content-type'));
-			const baseTitle = sanitizeSegment(
-				dispositionName ? dispositionName.replace(/\.[^.]+$/u, '') : job.title,
-				'video'
-			);
-			const fileName = `${didSlug(job.contentDid)}__${baseTitle}${ext}`;
-			const targetDir = join(this.intakeRoot, hostSlug(session.baseUrl), todayFolder());
-			mkdirSync(targetDir, { recursive: true });
-			const finalPath = join(targetDir, fileName);
-			job.fileName = fileName;
-			job.localPath = finalPath;
-
-			// If an identical verified file already exists on disk, verify SHA-256 without re-transferring.
-			if (existsSync(finalPath)) {
-				const existingStat = statSync(finalPath);
-				if (
-					existingStat.size > 0 &&
-					(declaredLength === null || existingStat.size === declaredLength)
-				) {
-					try {
-						await response.body.cancel();
-					} catch {
-						// Ignore cancel error on fast skip.
-					}
-					job.status = 'verifying';
-					job.bytesDownloaded = existingStat.size;
-					job.totalBytes = existingStat.size;
-					job.percent = 100;
-					job.updatedAt = new Date().toISOString();
-					this.persistJournal(true);
-
-					const sha256 = await hashFileSha256(finalPath);
-					job.sha256 = sha256;
-					job.status = 'completed';
-					job.speedBytesPerSec = 0;
-					job.etaSeconds = 0;
-					job.completedAt = new Date().toISOString();
-					job.updatedAt = job.completedAt;
-					this.writeMetaSidecar(finalPath, job);
-					this.persistJournal(true);
-					return;
-				}
-			}
-
-			partPath = `${finalPath}.${job.id}.part`;
-			const writer = createWriteStream(partPath);
-			let writerError: Error | null = null;
-			writer.on('error', (err) => {
-				writerError = err instanceof Error ? err : new Error(String(err));
-				controller.abort();
-			});
-			const hash = createHash('sha256');
-			const reader = response.body.getReader();
-
-			let sampleBytes = 0;
-			let sampleStartMs = Date.now();
-			let ewmaSpeed = 0;
-
-			try {
-				while (true) {
-					if (writerError) throw writerError;
-					const { done, value } = await reader.read();
-					if (done) break;
-					if (!value || value.byteLength === 0) continue;
-
-					hash.update(value);
-					if (!writer.write(value)) {
-						await new Promise<void>((resolveDrain, rejectDrain) => {
-							if (writerError) {
-								rejectDrain(writerError);
-								return;
-							}
-							const onDrain = () => {
-								writer.off('error', onErr);
-								resolveDrain();
-							};
-							const onErr = (err: Error) => {
-								writer.off('drain', onDrain);
-								rejectDrain(err);
-							};
-							writer.once('drain', onDrain);
-							writer.once('error', onErr);
+						throw new ClassifiedError({
+							disposition: 'permanent',
+							code: 'untrusted_download_source',
+							message: 'Download source origin is not in configured Showrunner sources.'
 						});
 					}
+				}
+			}
 
-					job.bytesDownloaded += value.byteLength;
-					sampleBytes += value.byteLength;
-					const nowMs = Date.now();
-					const elapsedMs = nowMs - sampleStartMs;
-					if (elapsedMs >= 500) {
-						const instant = (sampleBytes * 1000) / elapsedMs;
-						ewmaSpeed = ewmaSpeed > 0 ? ewmaSpeed * 0.65 + instant * 0.35 : instant;
-						job.speedBytesPerSec = Math.round(ewmaSpeed);
-						if (job.totalBytes && job.totalBytes > 0) {
-							job.percent = Math.min(
-								99.9,
-								Math.round((job.bytesDownloaded / job.totalBytes) * 1000) / 10
-							);
-							const remaining = Math.max(0, job.totalBytes - job.bytesDownloaded);
-							job.etaSeconds = ewmaSpeed > 0 ? Math.ceil(remaining / ewmaSpeed) : null;
+			const refreshSessionOnce = async (): Promise<boolean> => {
+				if (!storedSession) return false;
+				const refreshed = await this.refreshFlight.run(
+					`refresh:${this.sessionPath ?? 'default'}`,
+					() =>
+						refreshDesktopShowrunnerTokens({
+							session: storedSession!,
+							sessionPath: this.sessionPath,
+							fetchFn: this.fetchFn
+						})
+				);
+				if (refreshed.ok && refreshed.session) {
+					storedSession = refreshed.session;
+					return true;
+				}
+				return false;
+			};
+
+			// F-03: Never send long-lived refresh_token on media downloads; use Bearer + access_token only
+			const buildDownloadHeaders = (rangeOffset: number): Record<string, string> => {
+				const headers: Record<string, string> = storedSession
+					? {
+							authorization: `Bearer ${storedSession.accessToken}`,
+							cookie: `access_token=${storedSession.accessToken}`
 						}
-						job.updatedAt = new Date().toISOString();
-						sampleBytes = 0;
-						sampleStartMs = nowMs;
-						this.persistJournal(false);
+					: { cookie: session.cookie };
+				if (rangeOffset > 0) {
+					headers.range = `bytes=${rangeOffset}-`;
+					if (job.etag) {
+						headers['if-range'] = job.etag;
 					}
 				}
-			} finally {
-				try {
-					reader.releaseLock();
-				} catch {
-					// Already released.
+				return headers;
+			};
+
+			await withRetry(
+				async (attempt) => {
+					job.attempts = attempt;
+					job.maxAttempts = this.maxAttempts;
+					job.lastAttemptAt = new Date().toISOString();
+					job.status = 'downloading';
+					job.updatedAt = job.lastAttemptAt;
+					this.persistJournal(false);
+
+					const watchdog = createStreamWatchdog(this.stallTimeoutMs, controller.signal);
+					let rangeOffset = 0;
+					if (activePartPath && existsSync(activePartPath)) {
+						try {
+							const partSize = statSync(activePartPath).size;
+							if (partSize > 0) rangeOffset = partSize;
+						} catch {
+							rangeOffset = 0;
+						}
+					}
+
+					const fetchFollowingSafeRedirects = async (
+						initialUrl: string,
+						initialHeaders: Record<string, string>
+					): Promise<Response> => {
+						let currentUrl = initialUrl;
+						const initialOrigin = new URL(initialUrl).origin;
+						let headers: Record<string, string> = { ...initialHeaders };
+						for (let hop = 0; hop < 6; hop++) {
+							watchdog.touch();
+							const res = await this.fetchFn(currentUrl, {
+								headers,
+								redirect: 'manual',
+								signal: watchdog.signal
+							});
+							watchdog.touch();
+							const isSameOrigin = new URL(currentUrl).origin === initialOrigin;
+							if (storedSession && isSameOrigin) {
+								storedSession = absorbDesktopSetCookieRotation(res, storedSession, this.sessionPath);
+							}
+							if (res.status >= 300 && res.status < 400) {
+								const loc = res.headers.get('location');
+								if (!loc) return res;
+								const nextUrl = new URL(loc, currentUrl);
+								const crossesOrigin = nextUrl.origin !== initialOrigin;
+								if (crossesOrigin) {
+									if (
+										(nextUrl.protocol !== 'https:' && nextUrl.protocol !== 'http:') ||
+										isDisallowedRedirectHost(nextUrl.hostname)
+									) {
+										throw new ClassifiedError({
+											disposition: 'permanent',
+											code: 'unsafe_download_redirect',
+											message: `Blocked unsafe cross-origin download redirect to ${nextUrl.hostname}.`
+										});
+									}
+									// Strip credentials before following any cross-origin CDN/R2/S3 presigned URL,
+									// but preserve Range / If-Range headers so CDN resume works.
+									const preserved: Record<string, string> = {};
+									if (headers.range) preserved.range = headers.range;
+									if (headers['if-range']) preserved['if-range'] = headers['if-range'];
+									headers = preserved;
+								}
+								currentUrl = nextUrl.toString();
+								continue;
+							}
+							return res;
+						}
+						throw new ClassifiedError({
+							disposition: 'permanent',
+							code: 'download_too_many_redirects',
+							message: 'Too many redirects during video download.'
+						});
+					};
+
+					const fetchWithAuthRetry = async (targetUrl: string): Promise<Response> => {
+						let res = await fetchFollowingSafeRedirects(
+							targetUrl,
+							buildDownloadHeaders(rangeOffset)
+						);
+						if ((res.status === 401 || res.status === 403) && storedSession) {
+							if (await refreshSessionOnce()) {
+								try {
+									await res.body?.cancel();
+								} catch {
+									// ignore
+								}
+								res = await fetchFollowingSafeRedirects(
+									targetUrl,
+									buildDownloadHeaders(rangeOffset)
+								);
+							}
+						}
+						return res;
+					};
+
+					try {
+						let response: Response;
+						if (job.sourceType === 'ocmeco' && job.kind !== 'branded') {
+							// Custody-compliant sanctioned download order for ocmeco.org items:
+							// 1. Owner direct download (if signed-in producer is the creator)
+							// 2. Site-distribution download via any connected Showrunner
+							// 3. Public creator_showcase stream via RIC Gateway
+							const candidates: string[] = [];
+							const isOwner =
+								Boolean(storedSession?.email) &&
+								Boolean(job.creatorEmail) &&
+								storedSession!.email.trim().toLowerCase() ===
+									job.creatorEmail.trim().toLowerCase();
+							if (isOwner) {
+								candidates.push(
+									`${job.showrunnerBaseUrl}/api/content/${encodeURIComponent(job.contentDid)}/media/${encodeURIComponent(job.mediaDid)}/download`
+								);
+							}
+							if (storedSession) {
+								const srSources = resolveConfiguredSources(storedSession).filter(
+									(s) => s.type === 'showrunner' && s.enabled
+								);
+								for (const sr of srSources) {
+									candidates.push(
+										`${sr.baseUrl}/api/download/${encodeURIComponent(job.contentDid)}`
+									);
+								}
+								const gatewayOrigin = PLANE_HOSTS[storedSession.plane].gateway;
+								candidates.push(
+									`${gatewayOrigin}/api/public/content/${encodeURIComponent(job.contentDid)}/stream`
+								);
+							}
+
+							let resolvedResponse: Response | null = null;
+							let transientError: ClassifiedError | null = null;
+							for (const candidateUrl of candidates) {
+								try {
+									const res = await fetchWithAuthRetry(candidateUrl);
+									if ((res.ok || res.status === 206) && res.body) {
+										resolvedResponse = res;
+										break;
+									}
+									if (res.status === 416 && rangeOffset > 0 && activePartPath) {
+										rmSync(activePartPath, { force: true });
+										activePartPath = null;
+										job.partPath = null;
+										rangeOffset = 0;
+										transientError = new ClassifiedError({
+											disposition: 'transient',
+											code: 'range_reset',
+											message: 'Partial file out of range; retrying full download.'
+										});
+									} else {
+										const info = classifyHttpStatus(
+											res.status,
+											res.headers.get('retry-after'),
+											job.title
+										);
+										if (info.disposition === 'transient' && !transientError) {
+											transientError = new ClassifiedError(info);
+										}
+									}
+									try {
+										await res.body?.cancel();
+									} catch {
+										// ignore cancel
+									}
+								} catch (candidateErr) {
+									if (watchdog.isCancelled()) throw candidateErr;
+									const info = watchdog.isStalled()
+										? {
+												disposition: 'transient' as const,
+												code: 'stream_stalled',
+												message: `Stream stalled connecting to download source for ${job.title}.`
+											}
+										: classifyNetworkError(candidateErr, controller.signal);
+									if (info.disposition === 'transient' && !transientError) {
+										transientError = new ClassifiedError(info, candidateErr);
+									}
+								}
+							}
+							if (!resolvedResponse) {
+								if (transientError) {
+									throw transientError;
+								}
+								throw new ClassifiedError({
+									disposition: 'permanent',
+									code: 'ocmeco_showrunner_grant_required',
+									message: `"${job.title}" is tagged on ocmeco.org but has not yet been shared to a connected Showrunner or public showcase. Share/assign it to a Showrunner on ocmeco.org to authorize broadcast download.`
+								});
+							}
+							response = resolvedResponse;
+						} else {
+							const downloadUrl =
+								job.kind === 'branded'
+									? `${session.baseUrl}/api/showrunner/branded/stream?mediaDid=${encodeURIComponent(job.mediaDid)}&download=1`
+									: `${session.baseUrl}/api/download/${encodeURIComponent(job.contentDid)}`;
+							response = await fetchWithAuthRetry(downloadUrl);
+						}
+
+						if (response.status === 416 && rangeOffset > 0) {
+							if (activePartPath) {
+								rmSync(activePartPath, { force: true });
+								activePartPath = null;
+								job.partPath = null;
+							}
+							try {
+								await response.body?.cancel();
+							} catch {
+								// ignore
+							}
+							throw new ClassifiedError({
+								disposition: 'transient',
+								code: 'range_reset',
+								message: 'Saved partial file did not match remote byte range; restarting transfer.'
+							});
+						}
+
+						if (!response.ok) {
+							try {
+								await response.body?.cancel();
+							} catch {
+								// ignore
+							}
+							if (response.status === 401) {
+								throw new ClassifiedError({
+									disposition: 'auth',
+									code: 'showrunner_auth_required',
+									httpStatus: 401,
+									message: `Showrunner returned HTTP 401 for ${job.title}. Sign in again to resume.`
+								});
+							}
+							if (response.status === 403) {
+								throw new ClassifiedError({
+									disposition: 'permanent',
+									code: 'showrunner_forbidden',
+									httpStatus: 403,
+									message: `Showrunner denied access (HTTP 403) for ${job.title}. Check channel permissions or share grant.`
+								});
+							}
+							const statusInfo = classifyHttpStatus(
+								response.status,
+								response.headers.get('retry-after'),
+								job.title
+							);
+							throw new ClassifiedError({
+								...statusInfo,
+								message: `Showrunner returned HTTP ${response.status} for ${job.title}.`
+							});
+						}
+
+						if (!response.body) {
+							throw new ClassifiedError({
+								disposition: 'transient',
+								code: 'empty_stream',
+								message: 'Showrunner returned an empty download stream.'
+							});
+						}
+
+						const etag = response.headers.get('etag');
+						if (etag) job.etag = etag;
+
+						const contentRange =
+							response.status === 206
+								? parseContentRange(response.headers.get('content-range'))
+								: null;
+						const contentLengthHeader = response.headers.get('content-length');
+						const headerLength =
+							contentLengthHeader && /^\d+$/u.test(contentLengthHeader)
+								? Number(contentLengthHeader)
+								: null;
+
+						const resumedFromPart =
+							response.status === 206 &&
+							rangeOffset > 0 &&
+							Boolean(activePartPath && existsSync(activePartPath)) &&
+							(contentRange === null || contentRange.start === rangeOffset);
+
+						const expectedTotalBytes = resumedFromPart
+							? (contentRange?.total ??
+								(headerLength !== null ? rangeOffset + headerLength : job.totalBytes))
+							: headerLength;
+						job.totalBytes = expectedTotalBytes;
+
+						let finalPath = job.localPath;
+						if (!finalPath || !job.fileName) {
+							const dispositionName = parseContentDispositionFilename(
+								response.headers.get('content-disposition')
+							);
+							const ext = inferExtension(dispositionName, response.headers.get('content-type'));
+							const baseTitle = sanitizeSegment(
+								dispositionName ? dispositionName.replace(/\.[^.]+$/u, '') : job.title,
+								'video'
+							);
+							const fileName = `${didSlug(job.contentDid)}__${baseTitle}${ext}`;
+							const targetDir = join(
+								this.intakeRoot,
+								hostSlug(session.baseUrl),
+								pinnedDateFolder
+							);
+							mkdirSync(targetDir, { recursive: true });
+							finalPath = join(targetDir, fileName);
+							job.fileName = fileName;
+							job.localPath = finalPath;
+						} else {
+							mkdirSync(dirname(finalPath), { recursive: true });
+						}
+
+						// If an identical verified file already exists on disk, verify SHA-256 without re-transferring.
+						if (existsSync(finalPath)) {
+							const existingStat = statSync(finalPath);
+							if (
+								existingStat.size > 0 &&
+								(expectedTotalBytes === null || existingStat.size === expectedTotalBytes)
+							) {
+								try {
+									await response.body.cancel();
+								} catch {
+									// Ignore cancel error on fast skip.
+								}
+								job.status = 'verifying';
+								job.bytesDownloaded = existingStat.size;
+								job.totalBytes = existingStat.size;
+								job.percent = 100;
+								job.updatedAt = new Date().toISOString();
+								this.persistJournal(true);
+
+								const sha256 = await hashFileSha256(finalPath);
+								if (activePartPath && existsSync(activePartPath)) {
+									rmSync(activePartPath, { force: true });
+								}
+								activePartPath = null;
+								job.partPath = null;
+								job.sha256 = sha256;
+								job.status = 'completed';
+								job.speedBytesPerSec = 0;
+								job.etaSeconds = 0;
+								job.errorCode = null;
+								job.errorMessage = null;
+								job.errorDisposition = null;
+								job.completedAt = new Date().toISOString();
+								job.updatedAt = job.completedAt;
+								this.writeMetaSidecar(finalPath, job);
+								this.persistJournal(true);
+								this.notifyCompleted(job);
+								return;
+							}
+						}
+
+						if (!activePartPath) {
+							activePartPath = `${finalPath}.${job.id}.part`;
+						}
+						job.partPath = activePartPath;
+
+						if (resumedFromPart) {
+							job.bytesDownloaded = rangeOffset;
+						} else {
+							job.bytesDownloaded = 0;
+						}
+
+						const writer = createWriteStream(activePartPath, {
+							flags: resumedFromPart ? 'a' : 'w'
+						});
+						let writerError: Error | null = null;
+						const reader = response.body.getReader();
+						writer.on('error', (err) => {
+							writerError = err instanceof Error ? err : new Error(String(err));
+							void reader.cancel(writerError).catch(() => undefined);
+						});
+						const hash = resumedFromPart ? null : createHash('sha256');
+
+						let sampleBytes = 0;
+						let sampleStartMs = Date.now();
+						let ewmaSpeed = 0;
+
+						try {
+							while (true) {
+								if (writerError) throw writerError;
+								const { done, value } = await reader.read();
+								if (done) break;
+								if (!value || value.byteLength === 0) continue;
+								watchdog.touch();
+
+								hash?.update(value);
+								if (!writer.write(value)) {
+									await new Promise<void>((resolveDrain, rejectDrain) => {
+										if (writerError) {
+											rejectDrain(writerError);
+											return;
+										}
+										const onDrain = () => {
+											writer.off('error', onErr);
+											resolveDrain();
+										};
+										const onErr = (err: Error) => {
+											writer.off('drain', onDrain);
+											rejectDrain(err);
+										};
+										writer.once('drain', onDrain);
+										writer.once('error', onErr);
+									});
+								}
+
+								job.bytesDownloaded += value.byteLength;
+								sampleBytes += value.byteLength;
+								const nowMs = Date.now();
+								const elapsedMs = nowMs - sampleStartMs;
+								if (elapsedMs >= 500) {
+									const instant = (sampleBytes * 1000) / elapsedMs;
+									ewmaSpeed = ewmaSpeed > 0 ? ewmaSpeed * 0.65 + instant * 0.35 : instant;
+									job.speedBytesPerSec = Math.round(ewmaSpeed);
+									if (job.totalBytes && job.totalBytes > 0) {
+										job.percent = Math.min(
+											99.9,
+											Math.round((job.bytesDownloaded / job.totalBytes) * 1000) / 10
+										);
+										const remaining = Math.max(0, job.totalBytes - job.bytesDownloaded);
+										job.etaSeconds = ewmaSpeed > 0 ? Math.ceil(remaining / ewmaSpeed) : null;
+									}
+									job.updatedAt = new Date().toISOString();
+									sampleBytes = 0;
+									sampleStartMs = nowMs;
+									this.persistJournal(false);
+								}
+							}
+						} catch (streamErr) {
+							if (writerError) {
+								const fsInfo = classifyNetworkError(writerError);
+								throw new ClassifiedError(fsInfo, writerError);
+							}
+							if (watchdog.isCancelled() || (job.status as DownloadJobStatus) === 'cancelled') {
+								throw new ClassifiedError({
+									disposition: 'cancelled',
+									code: 'aborted',
+									message: 'Download cancelled'
+								});
+							}
+							if (watchdog.isStalled()) {
+								throw new ClassifiedError({
+									disposition: 'transient',
+									code: 'stream_stalled',
+									message: `Download stream stalled after ${Math.round(this.stallTimeoutMs / 1000)}s of inactivity.`
+								});
+							}
+							throw streamErr;
+						} finally {
+							try {
+								reader.releaseLock();
+							} catch {
+								// Already released.
+							}
+						}
+
+						if (writerError) {
+							const fsInfo = classifyNetworkError(writerError);
+							throw new ClassifiedError(fsInfo, writerError);
+						}
+						await new Promise<void>((resolveClose, rejectClose) => {
+							writer.once('finish', resolveClose);
+							writer.once('error', rejectClose);
+							writer.end();
+						});
+
+						if ((job.status as DownloadJobStatus) === 'cancelled' || watchdog.isCancelled()) {
+							throw new ClassifiedError({
+								disposition: 'cancelled',
+								code: 'aborted',
+								message: 'Download cancelled'
+							});
+						}
+
+						if (
+							job.bytesDownloaded <= 0 ||
+							(expectedTotalBytes !== null &&
+								expectedTotalBytes > 0 &&
+								job.bytesDownloaded < expectedTotalBytes)
+						) {
+							throw new ClassifiedError({
+								disposition: 'transient',
+								code: 'download_truncated',
+								message: `Download truncated (${job.bytesDownloaded} of ${expectedTotalBytes ?? '?'} bytes received).`
+							});
+						}
+
+						job.status = 'verifying';
+						job.updatedAt = new Date().toISOString();
+						this.persistJournal(true);
+
+						renameSync(activePartPath, finalPath);
+						activePartPath = null;
+						job.partPath = null;
+
+						job.sha256 = hash ? hash.digest('hex') : await hashFileSha256(finalPath);
+						job.totalBytes = job.totalBytes ?? job.bytesDownloaded;
+						job.percent = 100;
+						job.speedBytesPerSec = 0;
+						job.etaSeconds = 0;
+						job.errorCode = null;
+						job.errorMessage = null;
+						job.errorDisposition = null;
+						job.status = 'completed';
+						job.completedAt = new Date().toISOString();
+						job.updatedAt = job.completedAt;
+						this.writeMetaSidecar(finalPath, job);
+						this.persistJournal(true);
+						this.notifyCompleted(job);
+					} finally {
+						watchdog.stop();
+					}
+				},
+				{
+					maxAttempts: this.maxAttempts,
+					baseDelayMs: this.retryBaseDelayMs,
+					maxDelayMs: 20_000,
+					signal: controller.signal,
+					onRetry: ({ attempt, maxAttempts, delayMs, error }) => {
+						const waitSec = Math.max(1, Math.round(delayMs / 1000));
+						job.errorCode = error.code;
+						job.errorDisposition = 'transient';
+						job.errorMessage = `Transient error (${error.code}) — retrying (${attempt + 1}/${maxAttempts}) in ${waitSec}s…`;
+						job.speedBytesPerSec = 0;
+						job.etaSeconds = null;
+						job.updatedAt = new Date().toISOString();
+						this.persistJournal(true);
+					}
 				}
-			}
-
-			if (writerError) throw writerError;
-			await new Promise<void>((resolveClose, rejectClose) => {
-				writer.once('finish', resolveClose);
-				writer.once('error', rejectClose);
-				writer.end();
-			});
-
-			if ((job.status as DownloadJobStatus) === 'cancelled') {
-				rmSync(partPath, { force: true });
-				this.persistJournal(true);
-				return;
-			}
-
-			if (
-				job.bytesDownloaded <= 0 ||
-				(declaredLength !== null && declaredLength > 0 && job.bytesDownloaded < declaredLength)
-			) {
-				throw Object.assign(
-					new Error(
-						`Download truncated (${job.bytesDownloaded} of ${declaredLength ?? '?'} bytes received).`
-					),
-					{ code: 'download_truncated' }
-				);
-			}
-
-			job.status = 'verifying';
-			job.updatedAt = new Date().toISOString();
-			this.persistJournal(true);
-
-			renameSync(partPath, finalPath);
-			partPath = null;
-
-			job.sha256 = hash.digest('hex');
-			job.totalBytes = job.totalBytes ?? job.bytesDownloaded;
-			job.percent = 100;
-			job.speedBytesPerSec = 0;
-			job.etaSeconds = 0;
-			job.status = 'completed';
-			job.completedAt = new Date().toISOString();
-			job.updatedAt = job.completedAt;
-			this.writeMetaSidecar(finalPath, job);
-			this.persistJournal(true);
-			this.notifyCompleted(job);
+			);
 		} catch (error) {
-			if (partPath && existsSync(partPath)) {
-				rmSync(partPath, { force: true });
-			}
+			const classified = isClassifiedError(error)
+				? error.toInfo()
+				: classifyNetworkError(error, controller.signal);
+
 			if (
 				(job.status as DownloadJobStatus) === 'cancelled' ||
-				(error instanceof Error && error.name === 'AbortError')
+				controller.signal.aborted ||
+				classified.disposition === 'cancelled'
 			) {
+				if (activePartPath && existsSync(activePartPath)) {
+					rmSync(activePartPath, { force: true });
+				}
+				job.partPath = null;
 				job.status = 'cancelled';
 				job.speedBytesPerSec = 0;
 				job.etaSeconds = null;
 				job.errorCode = null;
 				job.errorMessage = null;
+				job.errorDisposition = 'cancelled';
 				job.updatedAt = new Date().toISOString();
 				this.persistJournal(true);
 				return;
 			}
+
+			// Preserve `.part` file on disk for transient errors so the next auto-retry
+			// or manual Retry resumes via HTTP Range instead of discarding downloaded bytes.
+			if (classified.disposition !== 'transient' && activePartPath && existsSync(activePartPath)) {
+				rmSync(activePartPath, { force: true });
+				job.partPath = null;
+			}
+
 			const err = error as Error & { code?: string };
+			const resolvedCode =
+				classified.code !== 'unclassified_error'
+					? classified.code
+					: (err.code ?? 'download_failed');
 			job.status = 'failed';
 			job.speedBytesPerSec = 0;
 			job.etaSeconds = null;
-			job.errorCode = err.code ?? 'download_failed';
-			job.errorMessage = err.message || 'Download failed.';
+			job.errorCode = resolvedCode;
+			job.errorMessage = classified.message || err.message || 'Download failed.';
+			job.errorDisposition =
+				classified.disposition !== 'permanent'
+					? classified.disposition
+					: classifyDownloadErrorCode(resolvedCode);
 			job.updatedAt = new Date().toISOString();
 			this.persistJournal(true);
 		}

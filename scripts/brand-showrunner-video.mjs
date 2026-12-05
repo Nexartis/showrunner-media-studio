@@ -56,30 +56,119 @@ function resolveFontFile(fileName, explicitPath) {
 }
 
 export function probeVideo(file) {
-	const result = spawnSync(
-		resolveBinary('MEDIA_STUDIO_FFPROBE_PATH', 'ffprobe'),
-		[
-			'-v',
-			'error',
-			'-select_streams',
-			'v:0',
-			'-show_entries',
-			'stream=width,height',
-			'-show_entries',
-			'format=duration',
-			'-of',
-			'json',
-			file
-		],
-		{ encoding: 'utf8' }
-	);
-	if (result.status !== 0) throw new Error(`ffprobe_failed: ${result.stderr.trim()}`);
+	const ffprobeBin = resolveBinary('MEDIA_STUDIO_FFPROBE_PATH', 'ffprobe');
+	const args = [
+		'-v',
+		'error',
+		'-select_streams',
+		'v:0',
+		'-show_entries',
+		'stream=width,height',
+		'-show_entries',
+		'format=duration',
+		'-of',
+		'json',
+		file
+	];
+	let result = spawnSync(ffprobeBin, args, { encoding: 'utf8', timeout: 30_000 });
+	if (
+		result.status !== 0 &&
+		(result.error?.code === 'ETIMEDOUT' ||
+			result.signal === 'SIGTERM' ||
+			/(input\/output error|resource temporarily unavailable|stale file handle)/i.test(
+				result.stderr ?? ''
+			))
+	) {
+		result = spawnSync(ffprobeBin, args, { encoding: 'utf8', timeout: 30_000 });
+	}
+	if (result.status !== 0) {
+		const reason =
+			result.error?.code === 'ETIMEDOUT'
+				? 'timeout'
+				: (result.stderr ?? '').trim().slice(-300) || `exit ${result.status}`;
+		throw new Error(`ffprobe_failed: ${reason}`);
+	}
 	const parsed = JSON.parse(result.stdout);
 	const stream = parsed.streams?.[0] ?? {};
 	const durationSeconds = Number(parsed.format?.duration);
 	if (!Number.isFinite(durationSeconds) || durationSeconds <= 0)
 		throw new Error('source_duration_invalid');
 	return { width: Number(stream.width), height: Number(stream.height), durationSeconds };
+}
+
+function classifyBrandFfmpegFailure(run) {
+	const stderr = String(run.stderr ?? '').trim();
+	const timedOut = run.error?.code === 'ETIMEDOUT' || run.signal === 'SIGTERM';
+	if (timedOut) {
+		return { kind: 'transient', code: 'ffmpeg_timeout', detail: stderr.slice(-300) || 'timed out' };
+	}
+	if (/(no space left on device|enospc|read-only file system|permission denied)/i.test(stderr)) {
+		return { kind: 'permanent', code: 'disk_or_permission_error', detail: stderr.slice(-300) };
+	}
+	if (
+		/(invalid data found|moov atom not found|does not contain any stream|no such file or directory|could not find codec parameters)/i.test(
+			stderr
+		)
+	) {
+		return { kind: 'permanent', code: 'corrupt_or_missing_input', detail: stderr.slice(-300) };
+	}
+	if (/(videotoolbox|vtenc|h264_videotoolbox|cannot create compression session)/i.test(stderr)) {
+		return { kind: 'hardware_fallback', code: 'encoder_videotoolbox_failed', detail: stderr.slice(-300) };
+	}
+	if (/(resource temporarily unavailable|input\/output error|stale file handle|broken pipe)/i.test(stderr)) {
+		return { kind: 'transient', code: 'ffmpeg_transient_io', detail: stderr.slice(-300) };
+	}
+	return { kind: 'unknown', code: `ffmpeg_exit_${run.status ?? 'null'}`, detail: stderr.slice(-300) };
+}
+
+function runFfmpegWithRecovery(ffmpegBin, primaryArgs, fallbackArgs, tmpOutputFile, durationSeconds) {
+	const timeoutMs = Math.min(30 * 60_000, Math.max(180_000, Math.round(durationSeconds * 6_000)));
+	const invoke = (args) =>
+		spawnSync(ffmpegBin, args, {
+			encoding: 'utf8',
+			stdio: ['ignore', 'ignore', 'pipe'],
+			maxBuffer: 16 * 1024 * 1024,
+			timeout: timeoutMs
+		});
+	const cleanTmp = () => {
+		try {
+			if (existsSync(tmpOutputFile)) unlinkSync(tmpOutputFile);
+		} catch {
+			// ignore
+		}
+	};
+
+	let run = invoke(primaryArgs);
+	if (run.status === 0) return run;
+
+	const failure = classifyBrandFfmpegFailure(run);
+	if (failure.detail) process.stderr.write(`[brand-ffmpeg] primary failed (${failure.code}): ${failure.detail}\n`);
+
+	// Fail fast on permanent disk/corrupt-input errors without wasting CPU on software fallback
+	if (failure.kind === 'permanent') {
+		throw new Error(`${failure.code}: ${failure.detail}`);
+	}
+
+	// Retry once on transient I/O or timeout with primary encoder
+	if (failure.kind === 'transient') {
+		cleanTmp();
+		run = invoke(primaryArgs);
+		if (run.status === 0) return run;
+	}
+
+	// Automatic software fallback when VideoToolbox fails (headless Mac / session exhaustion / encoder glitch)
+	if (fallbackArgs) {
+		cleanTmp();
+		run = invoke(fallbackArgs);
+		if (run.status === 0) return run;
+		const fallbackFail = classifyBrandFfmpegFailure(run);
+		if (fallbackFail.detail) {
+			process.stderr.write(`[brand-ffmpeg] software fallback failed (${fallbackFail.code}): ${fallbackFail.detail}\n`);
+		}
+		throw new Error(`${fallbackFail.code}: ${fallbackFail.detail || `exit ${run.status}`}`);
+	}
+
+	throw new Error(`${failure.code}: ${failure.detail || `exit ${run.status}`}`);
 }
 
 export function titleFromFileName(fileName) {
@@ -360,31 +449,26 @@ export function brandVideo(options) {
 				attribution: options.attribution,
 				handleOnly
 			});
-			let run = spawnSync(ffmpegBin, built.args, {
-				stdio: ['ignore', 'ignore', 'inherit']
-			});
-			// Automatic software fallback if VideoToolbox fails (headless Mac / session exhaustion)
-			if (run.status !== 0 && encoder === 'mac-hardware-h264') {
-				try {
-					if (existsSync(tmpOutputFile)) unlinkSync(tmpOutputFile);
-				} catch {
-					// ignore
-				}
-				const fallbackBuilt = buildCollectionStandardArgs({
-					source,
-					outputFile: tmpOutputFile,
-					durationSeconds: probe.durationSeconds,
-					logoPath,
-					fontPath: poppinsPrimary,
-					encoder: 'software-h264',
-					attribution: options.attribution,
-					handleOnly
-				});
-				run = spawnSync(ffmpegBin, fallbackBuilt.args, {
-					stdio: ['ignore', 'ignore', 'inherit']
-				});
-			}
-			if (run.status !== 0) throw new Error(`ffmpeg_failed: exit ${run.status}`);
+			const fallbackBuilt =
+				encoder === 'mac-hardware-h264'
+					? buildCollectionStandardArgs({
+							source,
+							outputFile: tmpOutputFile,
+							durationSeconds: probe.durationSeconds,
+							logoPath,
+							fontPath: poppinsPrimary,
+							encoder: 'software-h264',
+							attribution: options.attribution,
+							handleOnly
+						})
+					: null;
+			runFfmpegWithRecovery(
+				ffmpegBin,
+				built.args,
+				fallbackBuilt?.args ?? null,
+				tmpOutputFile,
+				probe.durationSeconds
+			);
 			if (!existsSync(tmpOutputFile) || statSync(tmpOutputFile).size <= 0) {
 				throw new Error('ffmpeg_empty_output');
 			}
@@ -430,28 +514,24 @@ export function brandVideo(options) {
 			fontFiles,
 			hardwareH264Available: encoder === 'mac-hardware-h264'
 		});
-		let run = spawnSync(ffmpegBin, compiled.args, {
-			stdio: ['ignore', 'ignore', 'inherit']
-		});
-		if (run.status !== 0 && encoder === 'mac-hardware-h264') {
-			try {
-				if (existsSync(tmpOutputFile)) unlinkSync(tmpOutputFile);
-			} catch {
-				// ignore
-			}
-			const fallbackCompiled = compileNativeFinishingCommand(plan, {
-				inputFile: source,
-				outputFile: tmpOutputFile,
-				mainDimensions: { width: probe.width, height: probe.height },
-				...(existsSync(logoPath) ? { logoFiles: { 'aimvs-channel-mark': logoPath } } : {}),
-				fontFiles,
-				hardwareH264Available: false
-			});
-			run = spawnSync(ffmpegBin, fallbackCompiled.args, {
-				stdio: ['ignore', 'ignore', 'inherit']
-			});
-		}
-		if (run.status !== 0) throw new Error(`ffmpeg_failed: exit ${run.status}`);
+		const fallbackCompiled =
+			encoder === 'mac-hardware-h264'
+				? compileNativeFinishingCommand(plan, {
+						inputFile: source,
+						outputFile: tmpOutputFile,
+						mainDimensions: { width: probe.width, height: probe.height },
+						...(existsSync(logoPath) ? { logoFiles: { 'aimvs-channel-mark': logoPath } } : {}),
+						fontFiles,
+						hardwareH264Available: false
+					})
+				: null;
+		runFfmpegWithRecovery(
+			ffmpegBin,
+			compiled.args,
+			fallbackCompiled?.args ?? null,
+			tmpOutputFile,
+			probe.durationSeconds
+		);
 		if (!existsSync(tmpOutputFile) || statSync(tmpOutputFile).size <= 0) {
 			throw new Error('ffmpeg_empty_output');
 		}

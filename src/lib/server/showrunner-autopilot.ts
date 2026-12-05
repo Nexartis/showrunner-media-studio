@@ -16,6 +16,7 @@ import {
 	analyzeBrandingReviews,
 	listBrandingReviews,
 	listRebrandJobs,
+	onRebrandJobCompleted,
 	saveBrandingReview,
 	startRebrandJob,
 	validateBrandingReviews
@@ -43,7 +44,7 @@ import {
 	isAlreadyBrandedSubmission,
 	passesSourceTagEligibility
 } from './multi-source-catalog';
-import { getEmbeddedSignalRuntime } from './signal-runtime';
+import { getEmbeddedSignalRuntime, resolveSignalProviderEnv } from './signal-runtime';
 import { getShowrunnerBrandedUploadManager } from './showrunner-branded-upload';
 import { getOrCreateShowCompilerEngine } from './show-compiler/engine';
 import {
@@ -61,6 +62,7 @@ import {
 	analyzeMediaIntelligence,
 	readCachedMediaIntelligence
 } from './analysis/contextual-intelligence';
+import { FailureCooldown, classifyNetworkError } from './resilience';
 
 export interface AutopilotConfig {
 	enabled: boolean;
@@ -288,8 +290,20 @@ export class ShowrunnerAutopilot {
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private downloadDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 	private uploadDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+	private continuationTimer: ReturnType<typeof setTimeout> | null = null;
 	private unsubDownloads: (() => void) | null = null;
 	private unsubUploads: (() => void) | null = null;
+	private unsubRebrands: (() => void) | null = null;
+	private readonly researchCooldown = new FailureCooldown({
+		transientBaseMs: 2 * 60_000,
+		transientMaxMs: 30 * 60_000,
+		permanentCooldownMs: 6 * 60 * 60_000
+	});
+	private readonly intelCooldown = new FailureCooldown({
+		transientBaseMs: 2 * 60_000,
+		transientMaxMs: 30 * 60_000,
+		permanentCooldownMs: 6 * 60 * 60_000
+	});
 	private lastPollAt: string | null = null;
 	private nextPollAt: string | null = null;
 	private lastError: string | null = null;
@@ -332,14 +346,60 @@ export class ShowrunnerAutopilot {
 		this.config = loadConfig();
 		this.scheduleTimer();
 		if (!this.unsubDownloads) {
-			this.unsubDownloads = getShowrunnerDownloadManager().onJobCompleted(() => {
-				if (!this.config.enabled) return;
+			this.unsubDownloads = getShowrunnerDownloadManager().onJobCompleted((job) => {
+				// Harvest creator social handles even for manual downloads when remote polling is paused
+				if (job.description?.trim()) {
+					const extracted = rankSocialHandles(extractSocialHandles(job.description));
+					if (extracted.length > 0) {
+						try {
+							upsertCreatorAttribution({
+								displayName: job.creatorName,
+								creatorDid: job.creatorDid,
+								creatorEmail: job.creatorEmail,
+								handle: extracted[0].handle,
+								platform: extracted[0].platform,
+								allHandles: extracted,
+								verificationSource: 'submission',
+								overwriteCurator: false
+							});
+						} catch {
+							// Best-effort attribution harvest
+						}
+					}
+				}
+				// Always chain local QC/Research/Auto-Brand/Intelligence after a completed download
+				// when any local automation stage is enabled, even if remote polling is paused.
+				if (!this.config.autoAnalyzeQc && !this.config.autoResearch && !this.config.autoBrand) {
+					return;
+				}
 				if (this.downloadDebounceTimer) clearTimeout(this.downloadDebounceTimer);
 				this.downloadDebounceTimer = setTimeout(() => {
 					this.downloadDebounceTimer = null;
 					void this.processIntakeOnly();
-				}, 4_000);
+				}, 3_500);
 				this.downloadDebounceTimer.unref?.();
+			});
+		}
+		if (!this.unsubRebrands) {
+			this.unsubRebrands = onRebrandJobCompleted((job) => {
+				if (job.status === 'completed' || job.status === 'completed_with_errors') {
+					this.record(
+						'brand',
+						job.status === 'completed_with_errors'
+							? `Rebrand job ${job.id} finished with partial errors (${job.completed ?? 0} ok, ${job.failed ?? 0} failed) — chaining intelligence & upload.`
+							: `Rebrand job ${job.id} completed (${job.completed ?? job.itemCount} video(s)) — chaining intelligence & upload.`
+					);
+				}
+				// Drain any intake that arrived while rebranding + run Step D intelligence on new branded files
+				if (this.downloadDebounceTimer) clearTimeout(this.downloadDebounceTimer);
+				this.downloadDebounceTimer = setTimeout(() => {
+					this.downloadDebounceTimer = null;
+					void this.processIntakeOnly();
+				}, 2_000);
+				this.downloadDebounceTimer.unref?.();
+				if (this.config.autoUploadBranded) {
+					this.scheduleBrandedUploadSync(3_000);
+				}
 			});
 		}
 		if (!this.unsubUploads) {
@@ -382,9 +442,17 @@ export class ShowrunnerAutopilot {
 			clearTimeout(this.uploadDebounceTimer);
 			this.uploadDebounceTimer = null;
 		}
+		if (this.continuationTimer) {
+			clearTimeout(this.continuationTimer);
+			this.continuationTimer = null;
+		}
 		if (this.unsubDownloads) {
 			this.unsubDownloads();
 			this.unsubDownloads = null;
+		}
+		if (this.unsubRebrands) {
+			this.unsubRebrands();
+			this.unsubRebrands = null;
 		}
 		if (this.unsubUploads) {
 			this.unsubUploads();
@@ -794,25 +862,7 @@ export class ShowrunnerAutopilot {
 			}
 
 			this.state = remotePollError ? 'error' : this.config.enabled ? 'idle' : 'paused';
-			if (!this.unsubUploads) {
-			this.unsubUploads = getShowrunnerBrandedUploadManager().onJobCompleted((job) => {
-				if (job.counts.uploaded > 0) {
-					this.stats.videosUploadedToLibrary += job.counts.uploaded;
-				}
-				try {
-					this.runDiskSweep(false);
-				} catch {
-					// Non-fatal
-				}
-				if (this.pendingBrandedUploadRescan) {
-					this.pendingBrandedUploadRescan = false;
-					if (this.config.enabled && this.config.autoUploadBranded) {
-						this.scheduleBrandedUploadSync(1_500);
-					}
-				}
-			});
-		}
-		if (this.config.enabled) {
+			if (this.config.enabled) {
 				this.nextPollAt = new Date(Date.now() + this.config.intervalMinutes * 60_000).toISOString();
 			}
 			return this.getSnapshot();
@@ -857,18 +907,25 @@ export class ShowrunnerAutopilot {
 			}
 			const generic = new Set(['aimvs creator', 'aimvs', 'unknown', 'unknown artist', 'creator']);
 			const runtime = await getEmbeddedSignalRuntime();
+			const providerEnv = await resolveSignalProviderEnv();
 			const seenSubjects = new Set<string>();
 			let researchedThisPass = 0;
+			let moreResearchPending = false;
 
 			// Prioritize unbranded videos first so their creator dossiers & handles are ready before auto-brand
 			const prioritized = [...real].sort((a, b) => Number(Boolean(a.brandedPath)) - Number(Boolean(b.brandedPath)));
 			for (const item of prioritized) {
-				if (researchedThisPass >= 12) break;
 				const artist = item.label.artist.trim();
 				if (!artist || generic.has(artist.toLowerCase())) continue;
 				const key = artist.toLowerCase();
 				if (seenSubjects.has(key)) continue;
 				seenSubjects.add(key);
+				if (this.researchCooldown.isCoolingDown(key)) continue;
+
+				if (researchedThisPass >= 12) {
+					moreResearchPending = true;
+					break;
+				}
 
 				try {
 					const { topic } = await createOrFindTopic(runtime.db, {
@@ -883,9 +940,11 @@ export class ShowrunnerAutopilot {
 
 					const detail = await runTopicResearch(runtime.db, topic.id, {
 						workspaceRoot: runtime.workspaceRoot,
-						exaApiKey: resolveExaApiKey(),
+						exaApiKey: providerEnv.exaApiKey ?? resolveExaApiKey(),
+						providerEnv,
 						actor: 'showrunner-autopilot'
 					});
+					this.researchCooldown.recordSuccess(key);
 					researchedThisPass += 1;
 					this.stats.creatorsResearched += 1;
 
@@ -928,8 +987,9 @@ export class ShowrunnerAutopilot {
 							}
 						}
 					}
-				} catch {
-					// Keep going for other creators
+				} catch (err) {
+					const info = classifyNetworkError(err);
+					this.researchCooldown.recordFailure(key, info.disposition, info.message);
 				}
 			}
 			if (researchedThisPass > 0) {
@@ -938,6 +998,13 @@ export class ShowrunnerAutopilot {
 					'research',
 					`SIGNAL Research Monster compiled ${researchedThisPass} creator dossier(s).`
 				);
+			}
+			if (moreResearchPending && !this.continuationTimer) {
+				this.continuationTimer = setTimeout(() => {
+					this.continuationTimer = null;
+					void this.processIntakeOnly();
+				}, 15_000);
+				this.continuationTimer.unref?.();
 			}
 		}
 
@@ -1092,14 +1159,24 @@ export class ShowrunnerAutopilot {
 		if (this.config.autoAnalyzeQc) {
 			const artifactRoot = resolveArtifactRoot(runtimeEnv);
 			let analyzedIntelCount = 0;
+			let moreIntelPending = false;
 			for (const item of itemsForIntelligence) {
-				if (analyzedIntelCount >= 6) break;
 				if (item.isTest || item.probeError || item.decision === 'held') continue;
 				const filePath = item.brandedPath || item.filePath;
 				if (!filePath || !existsSync(filePath)) continue;
-				const targetSha = item.brandedPath ? sha256FileSync(filePath) : item.sourceSha256;
+				let targetSha: string;
+				try {
+					targetSha = item.brandedPath ? sha256FileSync(filePath) : item.sourceSha256;
+				} catch {
+					continue;
+				}
+				if (this.intelCooldown.isCoolingDown(targetSha)) continue;
 				const existingIntel = await readCachedMediaIntelligence(artifactRoot, targetSha);
 				if (existingIntel) continue;
+				if (analyzedIntelCount >= 6) {
+					moreIntelPending = true;
+					break;
+				}
 				try {
 					await analyzeMediaIntelligence({
 						filePath,
@@ -1108,9 +1185,11 @@ export class ShowrunnerAutopilot {
 						artifactRoot,
 						metadataText: `${item.label.title} ${item.label.artist} ${item.note ?? ''}`
 					});
+					this.intelCooldown.recordSuccess(targetSha);
 					analyzedIntelCount += 1;
-				} catch {
-					// Non-fatal: will retry on a later poll or on-demand in Show Compiler
+				} catch (err) {
+					const info = classifyNetworkError(err);
+					this.intelCooldown.recordFailure(targetSha, info.disposition, info.message);
 				}
 			}
 			if (analyzedIntelCount > 0) {
@@ -1118,6 +1197,13 @@ export class ShowrunnerAutopilot {
 					'qc',
 					`Computed contextual intelligence (LUFS/BPM/energy/ending cadence) for ${analyzedIntelCount} video(s).`
 				);
+			}
+			if (moreIntelPending && !this.continuationTimer) {
+				this.continuationTimer = setTimeout(() => {
+					this.continuationTimer = null;
+					void this.processIntakeOnly();
+				}, 15_000);
+				this.continuationTimer.unref?.();
 			}
 		}
 	}

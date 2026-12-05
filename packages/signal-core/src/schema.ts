@@ -616,6 +616,10 @@ CREATE TABLE IF NOT EXISTS research_url_frontier (
 	category TEXT NOT NULL DEFAULT 'profile',
 	status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'fetched', 'skipped', 'failed')),
 	reject_reason TEXT NOT NULL DEFAULT '',
+	attempt_count INTEGER NOT NULL DEFAULT 0,
+	max_attempts INTEGER NOT NULL DEFAULT 3,
+	last_error_class TEXT NOT NULL DEFAULT '',
+	next_retry_at TEXT,
 	discovered_at TEXT NOT NULL,
 	fetched_at TEXT,
 	UNIQUE (topic_id, url)
@@ -787,6 +791,10 @@ export async function ensureSignalSchema(db: SignalDatabase): Promise<void> {
 	await safeAlterColumn(db, 'pipeline_tasks', `hero_media_uri TEXT NOT NULL DEFAULT ''`);
 	await safeAlterColumn(db, 'issue_publications', `pdf_path TEXT`);
 	await safeAlterColumn(db, 'issue_publications', `receipt_id TEXT`);
+	await safeAlterColumn(db, 'research_url_frontier', `attempt_count INTEGER NOT NULL DEFAULT 0`);
+	await safeAlterColumn(db, 'research_url_frontier', `max_attempts INTEGER NOT NULL DEFAULT 3`);
+	await safeAlterColumn(db, 'research_url_frontier', `last_error_class TEXT NOT NULL DEFAULT ''`);
+	await safeAlterColumn(db, 'research_url_frontier', `next_retry_at TEXT`);
 	const now = new Date().toISOString();
 	await db
 		.prepare(
