@@ -1546,7 +1546,7 @@
 	<div class="review-toolbar">
 		<div class="toolbar-status">
 			<span class="verdict-pill" class:ready role="status">
-				{ready ? 'READY FOR FINISHING' : 'REVIEW IN PROGRESS'} · {readyCount}/{realItems.length} approved
+				{ready ? 'READY FOR SHOW COMPILER' : 'REVIEW IN PROGRESS'} · {readyCount}/{realItems.length} approved
 			</span>
 			<span class="toolbar-metric">{brandedCount}/{realItems.length} branded</span>
 			{#if filterCounts.flagged > 0}
@@ -1651,8 +1651,18 @@
 				onclick={() => void syncToCatalog()}
 				disabled={syncingCatalog || !brandedCount}
 			>
-				{syncingCatalog ? 'Syncing…' : 'Send to Show Catalog'}
+				{syncingCatalog ? 'Syncing…' : 'Sync to Show Compiler'}
 			</button>
+			{#if onNavigateStation && brandedCount > 0}
+				<button
+					type="button"
+					class="btn-ghost"
+					onclick={() => onNavigateStation('compiler')}
+					title="Open Show Compiler with your branded catalog"
+				>
+					Open Compiler →
+				</button>
+			{/if}
 		</div>
 	</div>
 
@@ -2800,6 +2810,7 @@
 		border: 0;
 	}
 	.review-shell {
+		position: relative;
 		display: flex;
 		flex-direction: column;
 		height: 100%;
@@ -3035,7 +3046,7 @@
 	.status-banner {
 		position: fixed;
 		bottom: var(--space-6);
-		right: var(--space-6);
+		right: calc(var(--space-6) + var(--codrive-active-width, 0px));
 		z-index: var(--z-toast);
 		display: inline-flex;
 		align-items: center;
@@ -3269,7 +3280,7 @@
 	.video-frame {
 		width: 100%;
 		aspect-ratio: 16 / 9;
-		max-height: clamp(270px, 41vh, 420px);
+		max-height: clamp(210px, 34vh, 380px);
 		background: var(--color-surface-bg);
 		border-radius: var(--radius-md);
 		border: 1px solid var(--color-border-subtle);
@@ -3716,23 +3727,22 @@
 		cursor: pointer;
 	}
 	.creators-slideover-backdrop {
-		position: fixed;
+		position: absolute;
 		inset: 0;
 		z-index: var(--z-drawer);
 		background: var(--color-surface-scrim);
 	}
 	.creators-slideover {
-		position: fixed;
-		top: 3.75rem;
-		right: 1rem;
-		bottom: 1rem;
-		width: min(520px, 92vw);
-		z-index: var(--z-overlay);
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		width: min(500px, 92vw);
+		z-index: var(--z-drawer-panel);
 		display: flex;
 		flex-direction: column;
 		background: var(--color-surface-card);
-		border: 1px solid var(--color-border-strong);
-		border-radius: var(--radius-lg);
+		border-left: 1px solid var(--color-border-strong);
 		box-shadow: var(--shadow-lg);
 		overflow: hidden;
 	}
@@ -3860,6 +3870,13 @@
 		.studio-grid {
 			grid-template-columns: 1fr;
 			overflow: auto;
+		}
+		.stage-pane {
+			overflow: visible;
+		}
+		.queue-pane {
+			overflow: visible;
+			max-height: none;
 		}
 		.editor-fields,
 		.details-grid {

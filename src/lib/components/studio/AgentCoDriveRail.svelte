@@ -631,24 +631,40 @@
 
 <style>
 	.codrive-rail {
-		position: fixed;
-		top: 64px;
-		right: 12px;
-		bottom: 12px;
-		width: 360px;
-		max-width: calc(100vw - 24px);
+		grid-column: 2;
+		width: 100%;
+		height: 100%;
+		min-height: 0;
 		display: flex;
 		flex-direction: column;
-		border: 1px solid var(--color-border-glass-strong);
-		border-radius: var(--radius-2xl);
-		background: var(--color-surface-glass);
-		backdrop-filter: blur(22px) saturate(165%);
-		-webkit-backdrop-filter: blur(22px) saturate(165%);
-		box-shadow: var(--shadow-dock);
-		z-index: var(--z-overlay);
+		border-left: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-sunken);
+		z-index: var(--z-rail);
 		overflow: hidden;
 		font-family: var(--font-sans);
 		color: var(--color-text-primary);
+	}
+
+	@media (max-width: 1180px) {
+		.codrive-rail {
+			position: fixed;
+			top: var(--shell-topbar-height);
+			right: 0;
+			bottom: 0;
+			width: min(360px, 100vw);
+			border-left: 1px solid var(--color-border-strong);
+			background: var(--color-surface-glass-strong);
+			backdrop-filter: blur(22px) saturate(165%);
+			-webkit-backdrop-filter: blur(22px) saturate(165%);
+			box-shadow: var(--shadow-lg);
+			z-index: var(--z-drawer-panel);
+		}
+	}
+
+	@media print {
+		.codrive-rail {
+			display: none !important;
+		}
 	}
 
 	.rail-header {

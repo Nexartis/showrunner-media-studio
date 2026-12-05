@@ -2,20 +2,43 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { page } from '$app/state';
+	import { StationSubnav } from '$lib/components/shared';
 	import ProviderSettingsPanel from './ProviderSettingsPanel.svelte';
 	import StorageLocationsPanel from './StorageLocationsPanel.svelte';
+	import type { DesktopShowrunnerConnection } from './auth/DesktopShowrunnerConnectModal.svelte';
 	import type {
 		AgentBackendPatch,
 		AgentBackendProvider,
 		AgentBackendPublicView
 	} from '$lib/server/agent-os/agent-backend';
 
+	type SettingsTab = 'general' | 'storage' | 'providers' | 'agent' | 'runtime';
+
 	interface Props {
-		onNavigateStation?: (station: string) => void;
+		initialTab?: SettingsTab;
+		desktopConnection?: DesktopShowrunnerConnection | null;
+		onOpenConnect?: () => void;
+		onNavigateStation?: (
+			station: string,
+			options?: { finalReview?: boolean; projectId?: string; tab?: string }
+		) => void;
 		embedded?: boolean;
 	}
 
-	let { onNavigateStation, embedded = false }: Props = $props();
+	let {
+		initialTab = 'general',
+		desktopConnection = null,
+		onOpenConnect,
+		onNavigateStation,
+		embedded = false
+	}: Props = $props();
+
+	let activeTab = $derived<SettingsTab>(initialTab);
+
+	function selectTab(next: SettingsTab): void {
+		activeTab = next;
+		onNavigateStation?.('settings', { tab: next });
+	}
 
 	let splitMode = $state<'pro-rata' | 'equal'>('pro-rata');
 	let curatorReservePercent = $state(10);
@@ -314,130 +337,110 @@
 	});
 </script>
 
-<div class="settings-viewport">
-	{#if toastMessage}
-		<div class="studio-toast" role="status">
-			<span>{toastMessage}</span>
-		</div>
-	{/if}
+<div class="settings-shell" class:embedded>
+	<h1 class="sr-only">Workstation Settings</h1>
+	<StationSubnav
+		label="Settings sections"
+		tabs={[
+			{ id: 'general', label: 'General & Account' },
+			{ id: 'storage', label: 'Storage & NAS' },
+			{ id: 'providers', label: 'API Keychain' },
+			{
+				id: 'agent',
+				label: 'Agent OS & MCP',
+				...(agentOsInfo?.toolCount ? { badge: agentOsInfo.toolCount } : {})
+			},
+			{ id: 'runtime', label: 'Desktop Runtime' }
+		]}
+		activeId={activeTab}
+		onSelect={(id) => selectTab(id as SettingsTab)}
+	/>
 
-	<header class="settings-header">
-		<div>
-			{#if !embedded}
-				<div class="brand-tag-row">
-					<span class="brand-eyebrow">SHOWRUNNER MEDIA STUDIO</span>
-				</div>
-			{/if}
-			<h1 class="settings-title">Workstation Settings</h1>
-			<p class="settings-sub">
-				Configure storage locations, Agent OS backends, video providers, split-sheet defaults, and
-				inspect verified desktop runtime capabilities.
-			</p>
-		</div>
-
-		<div class="settings-header-actions">
-			<button type="button" class="btn-secondary" onclick={resetDefaults}>Reset Defaults</button>
-			<button
-				type="button"
-				class="btn-primary"
-				disabled={saveStatus !== 'dirty'}
-				onclick={() => saveSettings(false)}
-			>
-				{saveStatus === 'saving'
-					? 'Saving…'
-					: saveStatus === 'saved'
-						? 'Preferences Saved'
-						: 'Save Preferences'}
-			</button>
-		</div>
-	</header>
-
-	{#if loadNotice}<p class="prefs-error" role="alert">{loadNotice}</p>{/if}
-
-	<div class="settings-content-grid">
-		<!-- Section 1: Verified Desktop Runtime & Host Capabilities -->
-		<section class="settings-card">
-			<div class="card-header">
-				<div>
-					<h2 class="card-title">Desktop Runtime & Host Capabilities</h2>
-					<p class="card-desc">
-						Live probed capabilities for this workstation (macOS &amp; Linux).
-					</p>
-				</div>
+	<div class="settings-viewport">
+		{#if toastMessage}
+			<div class="studio-toast" role="status">
+				<span>{toastMessage}</span>
 			</div>
+		{/if}
 
-			<dl class="runtime-facts">
-				<div class="fact-row">
-					<dt>Platform</dt>
-					<dd class="mono">
-						{#if hostCapabilities}
-							{hostCapabilities.platform}{hostCapabilities.arch ? ` (${hostCapabilities.arch})` : ''}
-						{:else}
-							Checking…
+		{#if loadNotice}<p class="prefs-error" role="alert">{loadNotice}</p>{/if}
+
+		{#if activeTab === 'general'}
+			<div class="settings-content-grid">
+				<!-- Showrunner Account & Connection -->
+				<section class="settings-card">
+					<div class="card-header">
+						<div>
+							<h2 class="card-title">Showrunner Channel Connection</h2>
+							<p class="card-desc">
+								Manage the connected Showrunner workspace used for Inbox downloads, branded library
+								sync, and broadcast publishing.
+							</p>
+						</div>
+					</div>
+					<dl class="runtime-facts">
+						<div class="fact-row">
+							<dt>Connection Status</dt>
+							<dd class="mono">
+								{desktopConnection?.needsReconnect
+									? 'Session expired — reconnect required'
+									: desktopConnection?.connected
+										? 'Connected'
+										: 'Not connected'}
+							</dd>
+						</div>
+						<div class="fact-row">
+							<dt>Showrunner</dt>
+							<dd class="mono">
+								{desktopConnection?.showrunnerName ?? desktopConnection?.showrunnerBaseUrl ?? '—'}
+							</dd>
+						</div>
+						<div class="fact-row">
+							<dt>Operator Email</dt>
+							<dd class="mono">{desktopConnection?.email ?? '—'}</dd>
+						</div>
+					</dl>
+					<div class="card-actions-bar">
+						{#if onOpenConnect}
+							<button type="button" class="btn-primary" onclick={onOpenConnect}>
+								{desktopConnection?.needsReconnect
+									? 'Reconnect Showrunner'
+									: desktopConnection?.connected
+										? 'Switch Showrunner'
+										: 'Connect Showrunner'}
+							</button>
 						{/if}
-					</dd>
-				</div>
-				<div class="fact-row">
-					<dt>Video Encoder</dt>
-					<dd class="mono">{hostCapabilities?.hardwareAcceleration ?? 'Checking…'}</dd>
-				</div>
-				<div class="fact-row">
-					<dt>FFmpeg Text Overlays (drawtext)</dt>
-					<dd class="mono">
-						{#if hostCapabilities?.ffmpegDrawtext === true}
-							Available
-						{:else if hostCapabilities?.ffmpegDrawtext === false}
-							Missing — install ffmpeg with libfreetype
-						{:else}
-							Checking…
+						{#if onNavigateStation}
+							<button
+								type="button"
+								class="btn-chip"
+								onclick={() => onNavigateStation('inbox', { tab: 'downloads' })}
+							>
+								Open Downloads
+							</button>
 						{/if}
-					</dd>
-				</div>
-				<div class="fact-row">
-					<dt>FFmpeg Binary</dt>
-					<dd class="mono">{hostCapabilities?.ffmpegPath ?? 'ffmpeg'}</dd>
-				</div>
-				<div class="fact-row">
-					<dt>Protocol Schemes</dt>
-					<dd class="mono">showrunner:// · aimvs://</dd>
-				</div>
-				<div class="fact-row">
-					<dt>Preference Store</dt>
-					<dd class="mono">
-						{hydrated ? (preferencesReadBack ? 'Saved locally' : 'Defaults') : 'Loading…'}
-					</dd>
-				</div>
-			</dl>
+					</div>
+				</section>
 
-			{#if hostCheckedAt}
-				<p class="checked-at">Last probed: {new Date(hostCheckedAt).toLocaleString()}</p>
-			{/if}
-
-			<div class="card-actions-bar">
-				<button type="button" class="btn-chip" onclick={copyProtocolLink}>
-					Copy <code>showrunner://downloads</code>
-				</button>
-				{#if onNavigateStation}
-					<button type="button" class="btn-chip" onclick={() => onNavigateStation('downloads')}>
-						Open Downloads
-					</button>
-					<button type="button" class="btn-chip" onclick={() => onNavigateStation('branding')}>
-						Open Brand & Label
-					</button>
-				{/if}
-			</div>
-		</section>
-
-		<!-- Section 2: OCME Registry & W3C Split Sheets -->
-		<section class="settings-card">
-			<div class="card-header">
-				<div>
-					<h2 class="card-title">OCME Registry & Royalty Split Engine</h2>
-					<p class="card-desc">
-						OCME-bound did:webvh attribution and default split calculation parameters.
-					</p>
-				</div>
-			</div>
+				<!-- OCME Registry & W3C Split Sheets -->
+				<section class="settings-card">
+					<div class="card-header">
+						<div>
+							<h2 class="card-title">OCME Registry &amp; Royalty Split Engine</h2>
+							<p class="card-desc">
+								OCME-bound did:webvh attribution and default split calculation parameters (autosaved
+								locally).
+							</p>
+						</div>
+						<div class="inline-card-actions">
+							<span class="autosave-pill">
+								{saveStatus === 'saving' ? 'Saving…' : 'Autosaved'}
+							</span>
+							<button type="button" class="btn-chip" onclick={resetDefaults}>
+								Reset Splits
+							</button>
+						</div>
+					</div>
 
 			<div class="options-list">
 				<div class="field-row">
@@ -510,21 +513,30 @@
 						<span class="range-val mono">{curatorReservePercent}%</span>
 					</div>
 				</div>
-			</div>
-		</section>
-
-		<!-- Section 3: Agent OS & Live Streamable HTTP MCP Control Plane -->
-		{#if agentOsInfo}
-			<section class="settings-card" data-testid="agent-os-settings-card" data-oaei-target="settings-agent-os">
-				<div class="card-header">
-					<div>
-						<h2 class="card-title">Agent OS & Live MCP Control Plane</h2>
-						<p class="card-desc">
-							Uniform Streamable HTTP MCP + OAEI co-driving plane shared by external agents
-							(Antigravity, Claude, Cursor, Kilo) and internal Studio Directors.
-						</p>
 					</div>
-				</div>
+				</section>
+			</div>
+		{:else if activeTab === 'storage'}
+			<StorageLocationsPanel />
+		{:else if activeTab === 'providers'}
+			<ProviderSettingsPanel {onNavigateStation} />
+		{:else if activeTab === 'agent'}
+			<div class="settings-content-single">
+				<!-- Agent OS & Live Streamable HTTP MCP Control Plane -->
+				{#if agentOsInfo}
+					<section class="settings-card" data-testid="agent-os-settings-card" data-oaei-target="settings-agent-os">
+						<div class="card-header">
+							<div>
+								<h2 class="card-title">Agent OS &amp; Live MCP Control Plane</h2>
+								<p class="card-desc">
+									Uniform Streamable HTTP MCP + OAEI co-driving plane shared by external agents
+									(Antigravity, Claude, Cursor, Kilo) and internal Studio Directors.
+								</p>
+							</div>
+							<button type="button" class="btn-chip" onclick={() => selectTab('providers')}>
+								Manage AI Keychain →
+							</button>
+						</div>
 
 				<dl class="runtime-facts">
 					<div class="fact-row">
@@ -728,24 +740,149 @@
 					</div>
 				{/if}
 			</section>
+				{:else}
+					<section class="settings-card">
+						<p class="card-desc">Agent OS MCP status is loading or unavailable on this host.</p>
+					</section>
+				{/if}
+			</div>
+		{:else if activeTab === 'runtime'}
+			<div class="settings-content-single">
+				<section class="settings-card">
+					<div class="card-header">
+						<div>
+							<h2 class="card-title">Desktop Runtime &amp; Host Capabilities</h2>
+							<p class="card-desc">
+								Live probed capabilities for this workstation (macOS &amp; Linux).
+							</p>
+						</div>
+					</div>
+
+					<dl class="runtime-facts">
+						<div class="fact-row">
+							<dt>Platform</dt>
+							<dd class="mono">
+								{#if hostCapabilities}
+									{hostCapabilities.platform}{hostCapabilities.arch ? ` (${hostCapabilities.arch})` : ''}
+								{:else}
+									Checking…
+								{/if}
+							</dd>
+						</div>
+						<div class="fact-row">
+							<dt>Video Encoder</dt>
+							<dd class="mono">{hostCapabilities?.hardwareAcceleration ?? 'Checking…'}</dd>
+						</div>
+						<div class="fact-row">
+							<dt>FFmpeg Text Overlays (drawtext)</dt>
+							<dd class="mono">
+								{#if hostCapabilities?.ffmpegDrawtext === true}
+									Available
+								{:else if hostCapabilities?.ffmpegDrawtext === false}
+									Missing — install ffmpeg with libfreetype
+								{:else}
+									Checking…
+								{/if}
+							</dd>
+						</div>
+						<div class="fact-row">
+							<dt>FFmpeg Binary</dt>
+							<dd class="mono">{hostCapabilities?.ffmpegPath ?? 'ffmpeg'}</dd>
+						</div>
+						<div class="fact-row">
+							<dt>Protocol Schemes</dt>
+							<dd class="mono">showrunner:// · aimvs://</dd>
+						</div>
+						<div class="fact-row">
+							<dt>Preference Store</dt>
+							<dd class="mono">
+								{hydrated ? (preferencesReadBack ? 'Saved locally' : 'Defaults') : 'Loading…'}
+							</dd>
+						</div>
+					</dl>
+
+					{#if hostCheckedAt}
+						<p class="checked-at">Last probed: {new Date(hostCheckedAt).toLocaleString()}</p>
+					{/if}
+
+					<div class="card-actions-bar">
+						<button type="button" class="btn-chip" onclick={copyProtocolLink}>
+							Copy <code>showrunner://downloads</code>
+						</button>
+						{#if onNavigateStation}
+							<button
+								type="button"
+								class="btn-chip"
+								onclick={() => onNavigateStation('inbox', { tab: 'downloads' })}
+							>
+								Open Downloads
+							</button>
+							<button type="button" class="btn-chip" onclick={() => onNavigateStation('branding')}>
+								Open Brand &amp; Label
+							</button>
+						{/if}
+					</div>
+				</section>
+			</div>
 		{/if}
 	</div>
-
-	<StorageLocationsPanel />
-
-	<ProviderSettingsPanel {onNavigateStation} />
 </div>
 
 <style>
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		padding: 0;
+		margin: -1px;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
+		border: 0;
+	}
+
+	.settings-shell {
+		display: flex;
+		flex-direction: column;
+		flex: 1;
+		height: 100%;
+		min-height: 0;
+		overflow: hidden;
+		background: var(--color-surface-bg);
+	}
+
 	.settings-viewport {
 		flex: 1;
+		min-height: 0;
 		overflow-y: auto;
 		background: var(--color-surface-bg);
 		color: var(--color-text-secondary);
-		padding: var(--space-6);
+		padding: var(--space-5) var(--space-6);
 		display: flex;
 		flex-direction: column;
-		gap: var(--space-6);
+		gap: var(--space-5);
+	}
+
+	.settings-content-single {
+		max-width: 880px;
+		width: 100%;
+	}
+
+	.inline-card-actions {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+		flex-shrink: 0;
+	}
+
+	.autosave-pill {
+		padding: 2px 8px;
+		border-radius: var(--radius-full);
+		background: var(--color-status-ok-soft);
+		border: 1px solid var(--color-status-ok-border);
+		color: var(--color-status-ok);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-semibold);
 	}
 
 	.settings-header {

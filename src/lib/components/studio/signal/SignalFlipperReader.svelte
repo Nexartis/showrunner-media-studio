@@ -16,6 +16,7 @@
 		latestPublication: PublishedIssueRecord | null;
 		onSpreadChange: (idx: number) => void;
 		onEditSpread: (taskId: string) => void;
+		onApproveSpread?: (taskId: string) => void;
 		onPublish: () => void;
 		onOpenBundle: (htmlPath: string) => void;
 		onCopySocialPack: () => void;
@@ -30,10 +31,20 @@
 		latestPublication,
 		onSpreadChange,
 		onEditSpread,
+		onApproveSpread,
 		onPublish,
 		onOpenBundle,
 		onCopySocialPack
 	}: Props = $props();
+
+	function escapeHtml(raw: string): string {
+		return raw
+			.replaceAll('&', '&amp;')
+			.replaceAll('<', '&lt;')
+			.replaceAll('>', '&gt;')
+			.replaceAll('"', '&quot;')
+			.replaceAll("'", '&#39;');
+	}
 
 	let singlePage = $state(false);
 
@@ -65,7 +76,7 @@
 			dek:
 				workspace.issue.mission ||
 				(showTitle ? `Companion digital edition for ${showTitle}` : 'Independent AI Music Video Broadcast Edition'),
-			bodyHtml: `<p><strong>Featured Broadcast:</strong> ${showTitle || workspace.issue.linkedShow?.showTitle || 'Standalone Edition'}</p><p>${lineup.length} scheduled music videos · ${workspace.tasks.length} editorial spreads.</p>`,
+			bodyHtml: `<p><strong>Featured Broadcast:</strong> ${escapeHtml(showTitle || workspace.issue.linkedShow?.showTitle || 'Standalone Edition')}</p><p>${lineup.length} scheduled music videos · ${workspace.tasks.length} editorial spreads.</p>`,
 			thumbUrl: heroTrack?.thumbUrl,
 			approved: true
 		});
@@ -74,7 +85,7 @@
 			const rows = lineup
 				.map(
 					(t) =>
-						`<li><strong>${String(t.position).padStart(2, '0')} · ${t.timecode}</strong> — <em>${t.title}</em> by ${t.artist}${t.handle ? ` (<code>${t.handle}</code>)` : ''}${t.isPremiere ? ' · <strong>PREMIERE</strong>' : ''}</li>`
+						`<li><strong>${String(t.position).padStart(2, '0')} · ${escapeHtml(t.timecode)}</strong> — <em>${escapeHtml(t.title)}</em> by ${escapeHtml(t.artist)}${t.handle ? ` (<code>${escapeHtml(t.handle)}</code>)` : ''}${t.isPremiere ? ' · <strong>PREMIERE</strong>' : ''}</li>`
 				)
 				.join('');
 			list.push({
@@ -114,7 +125,10 @@
 
 		const didRows = lineup
 			.filter((t) => t.contentDid)
-			.map((t) => `<li><strong>${t.title}</strong> (${t.artist}) — <code>${t.contentDid}</code></li>`)
+			.map(
+				(t) =>
+					`<li><strong>${escapeHtml(t.title)}</strong> (${escapeHtml(t.artist)}) — <code>${escapeHtml(t.contentDid)}</code></li>`
+			)
 			.join('');
 		list.push({
 			kind: 'colophon',
@@ -141,6 +155,18 @@
 	const totalArticleCount = $derived(workspace?.tasks.length ?? 0);
 
 	function handleKeydown(e: KeyboardEvent) {
+		if (document.querySelector('dialog[open]')) return;
+		const target = e.target as HTMLElement | null;
+		const tag = target?.tagName ?? '';
+		if (
+			tag === 'INPUT' ||
+			tag === 'TEXTAREA' ||
+			tag === 'SELECT' ||
+			target?.isContentEditable ||
+			target?.closest('[role="tablist"]')
+		) {
+			return;
+		}
 		if (e.key === 'ArrowRight') {
 			e.preventDefault();
 			onSpreadChange(Math.min(spreads.length - 1, safeIdx + 1));
@@ -195,6 +221,16 @@
 				>
 					{singlePage ? '2-Page Spread' : '1-Page Focus'}
 				</button>
+				{#if currentSpread?.taskId && !currentSpread.approved && onApproveSpread}
+					<button
+						type="button"
+						class="btn-ctrl accent"
+						disabled={busy}
+						onclick={() => onApproveSpread(currentSpread.taskId!)}
+					>
+						Approve Spread
+					</button>
+				{/if}
 			</div>
 		</div>
 
@@ -283,6 +319,11 @@
 			>
 				{busy ? 'Publishing Edition…' : 'Publish SIGNAL Flipper Edition'}
 			</button>
+			{#if workspace && approvedArticleCount === 0}
+				<p class="publish-blocker-hint">
+					Approve at least 1 article spread to unlock publication.
+				</p>
+			{/if}
 
 			<div class="export-stack">
 				<button type="button" class="btn-ctrl" onclick={() => window.print()}>
@@ -384,7 +425,7 @@
 	}
 	.spread-book {
 		flex: 1;
-		min-height: 440px;
+		min-height: 300px;
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		border-radius: var(--radius-xl);
@@ -394,7 +435,41 @@
 		box-shadow: var(--shadow-card);
 	}
 	.spread-book.single {
-		grid-template-columns: 1fr;
+		display: block;
+		overflow-y: auto;
+	}
+	.spread-book.single .book-page {
+		overflow: visible;
+		border-right: 0;
+	}
+	.publish-blocker-hint {
+		margin: 0;
+		font-size: var(--text-2xs);
+		color: var(--color-status-warn);
+	}
+	@media print {
+		.flipper-layout {
+			display: block !important;
+			padding: 0 !important;
+			overflow: visible !important;
+		}
+		.flipper-bar,
+		.filmstrip,
+		.publish-desk {
+			display: none !important;
+		}
+		.spread-book {
+			display: block !important;
+			min-height: 0 !important;
+			border: 0 !important;
+			box-shadow: none;
+			overflow: visible !important;
+		}
+		.book-page {
+			overflow: visible !important;
+			border: 0 !important;
+			break-after: page;
+		}
 	}
 	.book-page {
 		padding: var(--space-6);

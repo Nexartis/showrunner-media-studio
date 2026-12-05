@@ -99,7 +99,7 @@
 	}
 
 	let {
-		initialTab = 'wheels',
+		initialTab = 'final-review',
 		showrunnerBaseUrl = null,
 		showrunnerName = null,
 		onNavigateStation,
@@ -111,6 +111,7 @@
 	);
 
 	let activeTab = $derived<MasterTab>(initialTab);
+	let previewingCompId = $state<string | null>(null);
 
 	let plan = $state<PlanStatusResponse | null>(null);
 	let broadcastRecords = $state<Record<string, CompilationBroadcastRecord>>({});
@@ -338,9 +339,22 @@
 	<StationSubnav
 		label="Master and Deliver sections"
 		tabs={[
-			{ id: 'wheels', label: 'Broadcast Wheels & Delivery' },
-			{ id: 'final-review', label: 'Final Review & OCME Handoff' },
-			{ id: 'splitsheets', label: 'Split Sheets & DID Gate' }
+			{
+				id: 'final-review',
+				label: '1. Final Review & QC',
+				...(plan?.comps.length ? { badge: plan.comps.length } : {})
+			},
+			{ id: 'splitsheets', label: '2. Split Sheets & DID Gate' },
+			{
+				id: 'wheels',
+				label: '3. Broadcast & Delivery',
+				...(plan?.comps.filter((c) => c.matchesRender && c.broadcastMaster?.profileCurrent).length
+					? {
+							badge: plan.comps.filter((c) => c.matchesRender && c.broadcastMaster?.profileCurrent)
+								.length
+						}
+					: {})
+			}
 		]}
 		activeId={activeTab}
 		onSelect={(id) => {
@@ -356,12 +370,24 @@
 					Open {showrunnerName ?? 'Showrunner'}
 				</a>
 			{/if}
-			<button type="button" class="btn-ghost" onclick={() => void refresh()}>Refresh</button>
+			{#if activeTab !== 'splitsheets'}
+				<button type="button" class="btn-ghost" onclick={() => void refresh()}>Refresh</button>
+			{/if}
 		{/snippet}
 	</StationSubnav>
 
 	{#if statusMessage}
-		<p class="status-banner" role="status">{statusMessage}</p>
+		<div class="status-banner" role="status">
+			<span>{statusMessage}</span>
+			<button
+				type="button"
+				class="status-dismiss"
+				aria-label="Dismiss status message"
+				onclick={() => (statusMessage = '')}
+			>
+				×
+			</button>
+		</div>
 	{/if}
 
 	{#if activeTab === 'wheels' && brandedSummary}
@@ -408,7 +434,9 @@
 					{:else}
 						<button
 							type="button"
-							class="btn-primary"
+							class={brandedSummary.pendingUploadCount > 0 || brandedSummary.pendingApprovalCount > 0
+								? 'btn-primary'
+								: 'btn-ghost'}
 							disabled={!brandedSummary.connected ||
 								brandedUploadBusy ||
 								brandedSummary.totalApprovedBranded === 0}
@@ -610,7 +638,29 @@
 								oninput={(e) => updateSignoff(comp, { notes: e.currentTarget.value })}
 							></textarea>
 
+							{#if previewingCompId === comp.compId && comp.matchesRender}
+								<div class="qc-preview-box">
+									<video
+										controls
+										preload="metadata"
+										src={`/api/local/show-compiler/media?comp=${encodeURIComponent(comp.compId)}&profile=broadcast`}
+									>
+										<track kind="captions" />
+									</video>
+								</div>
+							{/if}
+
 							<footer class="review-actions">
+								{#if comp.matchesRender}
+									<button
+										type="button"
+										class="btn-ghost"
+										onclick={() =>
+											(previewingCompId = previewingCompId === comp.compId ? null : comp.compId)}
+									>
+										{previewingCompId === comp.compId ? 'Hide Master Preview' : 'Preview Master'}
+									</button>
+								{/if}
 								<button
 									type="button"
 									class="btn-primary"
@@ -662,10 +712,27 @@
 			{#each plan.comps as comp (comp.compId)}
 				{@const master = comp.broadcastMaster}
 				{@const ready = Boolean(comp.matchesRender && master?.profileCurrent && comp.deliveryReadiness.ok)}
+				{@const isMastered = Boolean(comp.matchesRender && master?.profileCurrent)}
 				{@const pkg = deliveries[comp.compId]}
+				{@const bcast = broadcastRecords[comp.compId]}
 				<DeliveryPanel
 					title={`${comp.compId} · ${comp.title || comp.name}`}
-					status={ready ? 'Broadcast ready' : comp.matchesRender ? 'Needs DID/master check' : 'Needs render'}
+					status={bcast?.phase === 'published_to_broadcaster' || bcast?.phase === 'ready_for_broadcast'
+						? 'Broadcast live'
+						: ready
+							? 'Broadcast ready'
+							: comp.matchesRender
+								? 'Needs DID/master check'
+								: 'Needs render'}
+					statusTone={bcast?.phase === 'published_to_broadcaster' ||
+					bcast?.phase === 'ready_for_broadcast' ||
+					ready
+						? 'ok'
+						: bcast?.phase === 'failed'
+							? 'danger'
+							: comp.matchesRender
+								? 'warn'
+								: 'neutral'}
 					items={[
 						{ label: 'Runtime', value: formatDuration(comp.runtimeSeconds) },
 						{
@@ -680,15 +747,49 @@
 								? 'All registered works verified'
 								: `${comp.deliveryReadiness.issues?.length ?? 1} metadata finding(s)`
 						},
+						...(bcast
+							? [
+									{
+										label: 'Broadcaster',
+										value: `${bcast.phase}${bcast.channelName ? ` · ${bcast.channelName}` : ''}`
+									}
+								]
+							: []),
 						...(pkg ? [{ label: 'Package version', value: pkg.version.slice(0, 16) }] : [])
 					]}
-					primaryLabel={busyCompId === comp.compId ? 'Preparing…' : 'Send to Broadcast & Sync Library'}
-					disabled={!comp.matchesRender || !master?.profileCurrent || busyCompId === comp.compId}
-					onPrimary={() => void preparePackage(comp.compId, comp.plan?.digest)}
+					primaryLabel={!isMastered
+						? 'Render in Show Compiler →'
+						: busyCompId === comp.compId
+							? 'Preparing…'
+							: 'Prepare Local Delivery Package'}
+					disabled={busyCompId === comp.compId}
+					onPrimary={() => {
+						if (!isMastered) {
+							onNavigateStation?.('compiler');
+							return;
+						}
+						void preparePackage(comp.compId, comp.plan?.digest);
+					}}
 				>
 					{#if pkg}
 						<div class="pkg-links">
-							<input type="text" readonly value={pkg.masterPath} aria-label="Broadcast master path" />
+							<div class="pkg-path-row">
+								<input type="text" readonly value={pkg.masterPath} aria-label="Broadcast master path" />
+								<button
+									type="button"
+									class="btn-ghost"
+									onclick={async () => {
+										try {
+											await navigator.clipboard.writeText(pkg.masterPath);
+											statusMessage = `Copied master path for ${comp.compId}.`;
+										} catch {
+											statusMessage = 'Copy failed — select path manually.';
+										}
+									}}
+								>
+									Copy
+								</button>
+							</div>
 							<div>
 								<a href={pkg.playlistUrl}>Download CSV</a> ·
 								<a href={pkg.cuesUrl}>Download Cue JSON</a>
@@ -728,9 +829,41 @@
 		color: var(--color-text-primary);
 	}
 	.subview {
+		display: flex;
+		flex-direction: column;
 		flex: 1;
 		min-height: 0;
-		overflow: auto;
+		overflow: hidden;
+	}
+	.qc-preview-box {
+		border-radius: var(--radius-md);
+		overflow: hidden;
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-sunken);
+	}
+	.qc-preview-box video {
+		display: block;
+		width: 100%;
+		max-height: 260px;
+		object-fit: contain;
+	}
+	.pkg-path-row {
+		display: flex;
+		gap: var(--space-2);
+		align-items: center;
+	}
+	.pkg-path-row input {
+		flex: 1;
+		min-width: 0;
+	}
+	.status-dismiss {
+		border: 0;
+		background: transparent;
+		color: inherit;
+		font-size: var(--text-base);
+		line-height: 1;
+		padding: 0 0.25rem;
+		cursor: pointer;
 	}
 	.panel-grid {
 		flex: 1;

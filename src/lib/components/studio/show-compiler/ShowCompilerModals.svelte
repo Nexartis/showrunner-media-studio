@@ -817,7 +817,7 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		z-index: var(--z-overlay);
+		z-index: var(--z-modal);
 		padding: 1rem;
 	}
 	.dialog {

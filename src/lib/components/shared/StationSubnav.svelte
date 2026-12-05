@@ -28,6 +28,7 @@
 		else if (event.key === 'End') nextIndex = tabs.length - 1;
 		if (nextIndex === null) return;
 		event.preventDefault();
+		event.stopPropagation();
 		const target = tabs[nextIndex];
 		if (!target) return;
 		onSelect(target.id);

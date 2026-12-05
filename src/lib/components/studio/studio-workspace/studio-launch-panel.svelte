@@ -345,12 +345,12 @@
 	.launch-request pre {
 		margin: 0;
 		padding: 0.75rem;
-		overflow: visible;
+		overflow: auto;
 		border-top: 1px solid var(--color-border-subtle);
 		white-space: pre-wrap;
 		color: var(--color-text-secondary);
 		font:
-			0.58rem/1.55 ui-monospace,
+			0.6875rem/1.55 ui-monospace,
 			SFMono-Regular,
 			Menlo,
 			monospace;

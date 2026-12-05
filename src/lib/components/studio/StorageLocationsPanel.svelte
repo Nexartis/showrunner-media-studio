@@ -395,10 +395,21 @@
 						<span class="mono smb-text">{loc.smbUrl}</span>
 					{/if}
 					{#if loc.online && loc.totalBytes !== null}
-						<span class="cap-text">
-							{formatBytes(loc.freeBytes)} free · {formatBytes(loc.usedBytes)} / {formatBytes(loc.totalBytes)}
-							({loc.usedPercent ?? 0}% used)
-						</span>
+						{@const pctUsed = Math.min(100, Math.max(0, loc.usedPercent ?? 0))}
+						<div class="capacity-meter-wrap">
+							<div class="capacity-meter-track" aria-hidden="true">
+								<div
+									class="capacity-meter-fill"
+									class:warn={pctUsed >= 85 && pctUsed < 95}
+									class:danger={pctUsed >= 95}
+									style:width={`${pctUsed}%`}
+								></div>
+							</div>
+							<span class="cap-text">
+								{formatBytes(loc.freeBytes)} free · {formatBytes(loc.usedBytes)} / {formatBytes(loc.totalBytes)}
+								({pctUsed}% used)
+							</span>
+						</div>
 					{/if}
 				</div>
 
@@ -910,5 +921,36 @@
 	.btn-danger:disabled {
 		opacity: 0.55;
 		cursor: not-allowed;
+	}
+
+	.capacity-meter-wrap {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		margin-top: 2px;
+	}
+
+	.capacity-meter-track {
+		width: 100%;
+		max-width: 340px;
+		height: 6px;
+		border-radius: var(--radius-full);
+		background: var(--color-surface-inset);
+		border: 1px solid var(--color-border-subtle);
+		overflow: hidden;
+	}
+
+	.capacity-meter-fill {
+		height: 100%;
+		background: var(--color-status-ok);
+		border-radius: var(--radius-full);
+	}
+
+	.capacity-meter-fill.warn {
+		background: var(--color-status-warn);
+	}
+
+	.capacity-meter-fill.danger {
+		background: var(--color-status-danger);
 	}
 </style>

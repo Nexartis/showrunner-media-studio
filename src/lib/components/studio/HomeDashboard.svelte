@@ -417,7 +417,7 @@
 					? `${approvedReal}/${realItems.length} approved · ${realNeedsReview} need review`
 					: 'Awaiting intake',
 			state: labelsDone ? 'done' : realItems.length ? 'active' : 'waiting',
-			action: 'Label Review',
+			action: 'Brand & Label',
 			station: 'branding'
 		},
 		{
@@ -461,8 +461,7 @@
 			state: latestWheel ? 'done' : readyForFinal ? 'active' : 'waiting',
 			action: latestWheel ? 'Open master wheel' : 'Master & Deliver',
 			station: 'master',
-			tab: 'wheels',
-			finalReview: !latestWheel,
+			tab: latestWheel ? 'wheels' : 'final-review',
 			...(latestWheel && wheelArtifactHref ? { artifactHref: wheelArtifactHref } : {})
 		}
 	]);
@@ -477,7 +476,7 @@
 			station: 'branding'
 		},
 		{
-			label: currentDraft ? 'Open Show Compiler' : 'Open Show Compiler',
+			label: 'Open Show Compiler',
 			detail: currentDraft
 				? `${currentDraft.clips.length} clips · ${currentDraftHoldClips} ${currentDraftHoldClips === 1 ? 'clip with holds' : 'clips with holds'}`
 				: 'Build and verify this week’s broadcast lineup',
@@ -648,8 +647,8 @@
 							No compilation draft exists yet. Open Show Compiler to assemble this week's running
 							order, or ask the Co-Drive agent to start one for you.
 						</p>
-						<Button variant="secondary" size="sm" onclick={() => navigate('compilation')}>
-							Open Compilation
+						<Button variant="secondary" size="sm" onclick={() => navigate('compiler')}>
+							Open Show Compiler
 						</Button>
 					{/if}
 				</section>
@@ -686,7 +685,7 @@
 						<p class="empty-copy">Re-brand activity unavailable: {failures.jobs}</p>
 					{:else}
 						<p class="empty-copy">
-							No re-brand job has run yet. Approved labels can be re-branded from the Label Review
+							No re-brand job has run yet. Approved labels can be re-branded from the Brand &amp; Label
 							station.
 						</p>
 					{/if}

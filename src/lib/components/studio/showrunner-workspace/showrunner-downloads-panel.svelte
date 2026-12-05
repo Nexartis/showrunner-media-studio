@@ -120,6 +120,12 @@
 					Clear Finished
 				</button>
 			{/if}
+
+			{#if summary.completedCount > 0 && onOpenBrandReview}
+				<button type="button" class="btn-primary" onclick={onOpenBrandReview}>
+					Brand &amp; Label ({summary.completedCount}) →
+				</button>
+			{/if}
 		</div>
 	</header>
 

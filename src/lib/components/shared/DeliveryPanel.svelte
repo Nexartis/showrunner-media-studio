@@ -10,6 +10,7 @@
 	interface Props {
 		title: string;
 		status: string;
+		statusTone?: 'ok' | 'warn' | 'danger' | 'neutral';
 		items: DeliveryItem[];
 		onPrimary?: () => void;
 		primaryLabel?: string;
@@ -20,6 +21,7 @@
 	let {
 		title,
 		status,
+		statusTone = 'neutral',
 		items,
 		onPrimary,
 		primaryLabel = 'Export',
@@ -32,7 +34,7 @@
 	<header class="delivery-header">
 		<h3 class="delivery-title">{title}</h3>
 		{#if status}
-			<span class="delivery-status">{status}</span>
+			<span class="delivery-status tone-{statusTone}">{status}</span>
 		{/if}
 	</header>
 
@@ -105,6 +107,24 @@
 		letter-spacing: 0.04em;
 		text-transform: uppercase;
 		white-space: nowrap;
+	}
+
+	.delivery-status.tone-ok {
+		border-color: var(--color-status-ok-border);
+		background: var(--color-status-ok-soft);
+		color: var(--color-status-ok);
+	}
+
+	.delivery-status.tone-warn {
+		border-color: var(--color-status-warn-border);
+		background: var(--color-status-warn-soft);
+		color: var(--color-status-warn);
+	}
+
+	.delivery-status.tone-danger {
+		border-color: var(--color-status-danger-border);
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
 	}
 
 	.delivery-items {

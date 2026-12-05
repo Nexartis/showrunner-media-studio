@@ -300,55 +300,46 @@
 		</header>
 	{/if}
 
-	<div
-		class="verdict"
+	<section
+		class="summary compact-status-bar"
 		class:ready={verdict.label === 'QUEUE CLEAR'}
 		class:blocked={verdict.label === 'REVIEW REQUIRED' ||
 			verdict.label === 'CHANGES NEEDED' ||
 			verdict.label === 'QUEUE UNAVAILABLE'}
-		role="status"
+		aria-label="Queue summary and filters"
 	>
-		<strong>{verdict.label}</strong>
-		<span class="verdict-stats">
-			<span class:zero={items.length === 0}>{items.length} candidates</span> ·
-			<span class:zero={readyCount === 0}>{readyCount} ready</span> ·
-			<span class:zero={attentionCount === 0}>{attentionCount} need work</span> ·
-			<span class:zero={processingCount === 0}>{processingCount} processing</span>
-		</span>
-		<span class="verdict-next">Next: {verdict.next}</span>
-	</div>
+		<div class="verdict-inline" role="status">
+			<strong class="verdict-badge">{verdict.label}</strong>
+			<span class="verdict-stats">
+				<span class:zero={items.length === 0}>{items.length} candidates</span> ·
+				<span class:zero={readyCount === 0}>{readyCount} ready</span> ·
+				<span class:zero={attentionCount === 0}>{attentionCount} need work</span> ·
+				<span class:zero={processingCount === 0}>{processingCount} processing</span>
+			</span>
+			<span class="verdict-next">Next: {verdict.next}</span>
+		</div>
+		<div class="summary-controls">
+			<label class="filter-inline">
+				<span>Show</span>
+				<select bind:value={filter}>
+					<option value="all">Everything</option>
+					<option value="ready">Ready to review</option>
+					<option value="needs-work">Needs work</option>
+					<option value="use-source">Use source</option>
+					<option value="deferred">Deferred</option>
+					<option value="approved">Approved</option>
+					<option value="rejected">Rejected</option>
+					<option value="failed">Failed</option>
+					<option value="processing">Processing</option>
+				</select>
+			</label>
+			<label class="scope-toggle">
+				<input type="checkbox" bind:checked={latestBatchOnly} /> Latest intake batch
+			</label>
+		</div>
+	</section>
 
 	{#if loadError}<p class="load-error" role="alert">{loadError}</p>{/if}
-
-	<section class="summary" aria-label="Queue summary">
-		<div class:zero={items.length === 0}>
-			<strong>{items.length}</strong><span>Candidates</span>
-		</div>
-		<div class:zero={readyCount === 0}><strong>{readyCount}</strong><span>Ready</span></div>
-		<div class:zero={attentionCount === 0}>
-			<strong>{attentionCount}</strong><span>Needs work</span>
-		</div>
-		<div class:zero={processingCount === 0}>
-			<strong>{processingCount}</strong><span>Processing</span>
-		</div>
-		<label>
-			<span>Show</span>
-			<select bind:value={filter}>
-				<option value="all">Everything</option>
-				<option value="ready">Ready to review</option>
-				<option value="needs-work">Needs work</option>
-				<option value="use-source">Use source</option>
-				<option value="deferred">Deferred</option>
-				<option value="approved">Approved</option>
-				<option value="rejected">Rejected</option>
-				<option value="failed">Failed</option>
-				<option value="processing">Processing</option>
-			</select>
-		</label>
-		<label class="scope-toggle">
-			<input type="checkbox" bind:checked={latestBatchOnly} /> Latest intake batch
-		</label>
-	</section>
 
 	{#if loading && items.length === 0}
 		<p class="empty" aria-live="polite">Loading the durable queue…</p>
@@ -500,24 +491,24 @@
 </section>
 
 <style>
-	:global(body) {
-		margin: 0;
-		background: var(--color-surface-bg);
-		color: var(--color-text-primary);
-		font-family: var(--font-sans);
-	}
 	.review-shell {
 		min-height: 100vh;
 		padding: clamp(1rem, 3vw, 2.5rem);
 		background:
 			radial-gradient(circle at 15% 0%, var(--color-accent-signal-soft), transparent 30rem),
 			var(--color-surface-bg);
+		color: var(--color-text-primary);
+		font-family: var(--font-sans);
 	}
 	.review-shell.embedded {
-		min-height: auto;
-		padding: 1.25rem 1.75rem 3rem 1.75rem;
+		min-height: 0;
+		flex: 1;
 		height: 100%;
-		overflow-y: auto;
+		padding: 0.75rem 1rem;
+		display: flex;
+		flex-direction: column;
+		overflow: hidden;
+		background: var(--color-surface-bg);
 	}
 	.review-header,
 	.summary,
@@ -552,36 +543,55 @@
 		font-weight: var(--weight-bold);
 		letter-spacing: var(--tracking-wide);
 	}
-	.summary {
-		align-items: end;
+	.summary.compact-status-bar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
 		gap: 0.75rem;
-		margin: 2rem 0 1rem;
-		padding: 1rem;
-		border: 1px solid var(--color-border-subtle);
-		border-radius: var(--radius-xl);
-		background: var(--color-surface-card);
-		flex-wrap: wrap;
-	}
-	.verdict {
-		display: grid;
-		gap: 0.2rem;
-		margin-top: 1rem;
-		padding: 0.7rem 0.9rem;
+		margin: 0 0 0.75rem;
+		padding: 0.55rem 0.85rem;
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-lg);
-		background: var(--color-surface-sunken);
+		background: var(--color-surface-card);
+		flex-wrap: wrap;
+		flex-shrink: 0;
 	}
-	.verdict.ready {
+	.summary.compact-status-bar.ready {
 		border-color: var(--color-status-ok-border);
 		background: var(--color-status-ok-soft);
 	}
-	.verdict.blocked {
+	.summary.compact-status-bar.blocked {
 		border-color: var(--color-status-warn-border);
 		background: var(--color-status-warn-soft);
 	}
-	.verdict strong {
-		font-size: var(--text-sm);
+	.verdict-inline {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 0.5rem 0.75rem;
+	}
+	.verdict-badge {
+		font-size: var(--text-xs);
+		font-weight: var(--weight-bold);
 		letter-spacing: var(--tracking-wide);
+		color: var(--color-text-primary);
+	}
+	.summary-controls {
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+		flex-wrap: wrap;
+	}
+	.filter-inline {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
+		font-size: var(--text-xs);
+		color: var(--color-text-muted);
+	}
+	.filter-inline select {
+		width: auto;
+		padding: 0.35rem 0.55rem;
 	}
 	.verdict-stats,
 	.verdict-next {
@@ -591,10 +601,6 @@
 	.zero {
 		color: var(--color-text-muted);
 		font-weight: 500;
-	}
-	.summary .zero strong,
-	.summary .zero span {
-		color: var(--color-text-muted);
 	}
 	.load-error {
 		margin: 0.75rem 0 0;
@@ -653,13 +659,31 @@
 	.review-workspace {
 		align-items: flex-start;
 		gap: 1rem;
+		flex: 1;
+		min-height: 0;
+	}
+	.review-shell.embedded .review-workspace {
+		align-items: stretch;
+		overflow: hidden;
 	}
 	.queue {
 		position: sticky;
 		top: 1rem;
 		width: min(22rem, 32vw);
-		max-height: calc(100vh - 2rem);
+		max-height: calc(100vh - 8rem);
 		overflow: auto;
+	}
+	.review-shell.embedded .queue {
+		position: static;
+		max-height: none;
+		height: 100%;
+		flex-shrink: 0;
+	}
+	.review-shell.embedded :global(.candidate) {
+		flex: 1;
+		min-width: 0;
+		height: 100%;
+		overflow-y: auto;
 	}
 	.queue button {
 		display: grid;

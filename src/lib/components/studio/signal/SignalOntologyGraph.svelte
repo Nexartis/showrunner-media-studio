@@ -33,24 +33,35 @@
 			: graph.entities.filter((e) => e.entityType === typeFilter)
 	);
 
-	// Radial SVG layout: shows/creators inner ring, works/tools/networks outer ring
+	const typeCounts = $derived.by(() => {
+		const counts: Record<string, number> = { all: graph.entities.length };
+		for (const e of graph.entities) {
+			counts[e.entityType] = (counts[e.entityType] ?? 0) + 1;
+		}
+		return counts;
+	});
+
+	const GRAPH_NODE_CAP = 32;
+	const hiddenEntityCount = $derived(Math.max(0, filteredEntities.length - GRAPH_NODE_CAP));
+
+	// Radial SVG layout with generous margins so labels never clip off left/right edges
 	const positionedNodes = $derived.by(() => {
-		const slice = filteredEntities.slice(0, 28);
-		const cx = 260;
-		const cy = 155;
+		const slice = filteredEntities.slice(0, GRAPH_NODE_CAP);
+		const cx = 320;
+		const cy = 190;
 		const inner = slice.filter((e) => e.entityType === 'show' || e.entityType === 'creator');
 		const outer = slice.filter((e) => e.entityType !== 'show' && e.entityType !== 'creator');
 		const map = new SvelteMap<string, { x: number; y: number; entity: SignalEntityNode }>();
 
 		inner.forEach((e, idx) => {
 			const angle = (idx / Math.max(1, inner.length)) * Math.PI * 2 - Math.PI / 2;
-			const r = inner.length === 1 ? 0 : 64;
+			const r = inner.length === 1 ? 0 : 78;
 			map.set(e.id, { x: cx + Math.cos(angle) * r, y: cy + Math.sin(angle) * r, entity: e });
 		});
 		outer.forEach((e, idx) => {
 			const angle = (idx / Math.max(1, outer.length)) * Math.PI * 2 - Math.PI / 3;
-			const rx = 210;
-			const ry = 122;
+			const rx = 225;
+			const ry = 138;
 			map.set(e.id, { x: cx + Math.cos(angle) * rx, y: cy + Math.sin(angle) * ry, entity: e });
 		});
 		return map;
@@ -75,12 +86,15 @@
 					class:active={typeFilter === kind}
 					onclick={() => (typeFilter = kind)}
 				>
-					{kind === 'all' ? `All (${graph.entities.length})` : kind}
+					{kind === 'all' ? `All (${typeCounts.all ?? 0})` : `${kind} (${typeCounts[kind] ?? 0})`}
 				</button>
 			{/each}
 		</div>
 		<span class="onto-stats">
 			{graph.entities.length} entities · {graph.relationships.length} links
+			{#if hiddenEntityCount > 0}
+				· +{hiddenEntityCount} more (filter to inspect)
+			{/if}
 		</span>
 	</div>
 
@@ -92,7 +106,7 @@
 					<p class="muted">Run Research Monster on any show cast member to populate creators, works, AI tools, and networks.</p>
 				</div>
 			{:else}
-				<svg viewBox="0 0 520 310" class="onto-svg" role="img" aria-label="SIGNAL Entity Ontology Graph">
+				<svg viewBox="0 0 640 380" class="onto-svg" role="img" aria-label="SIGNAL Entity Ontology Graph">
 					{#each visibleEdges as edge (edge.id)}
 						{@const src = positionedNodes.get(edge.sourceEntityId)}
 						{@const tgt = positionedNodes.get(edge.targetEntityId)}
@@ -109,6 +123,8 @@
 						{/if}
 					{/each}
 					{#each [...positionedNodes.values()] as node (node.entity.id)}
+						{@const shortLabel = node.entity.canonicalName.slice(0, 18)}
+						{@const pillW = Math.max(46, shortLabel.length * 5.8 + 10)}
 						<g
 							class="onto-node type-{node.entity.entityType}"
 							class:selected={selectedEntityId === node.entity.id}
@@ -125,8 +141,16 @@
 							}}
 						>
 							<circle r={node.entity.entityType === 'creator' || node.entity.entityType === 'show' ? 10 : 7} />
-							<text y="20" text-anchor="middle">
-								{node.entity.canonicalName.slice(0, 18)}
+							<rect
+								class="label-pill"
+								x={(-pillW / 2).toFixed(1)}
+								y="13"
+								width={pillW.toFixed(1)}
+								height="14"
+								rx="4"
+							/>
+							<text y="23" text-anchor="middle">
+								{shortLabel}
 							</text>
 						</g>
 					{/each}
@@ -310,7 +334,8 @@
 	}
 	.onto-svg {
 		width: 100%;
-		height: 310px;
+		min-height: 360px;
+		flex: 1;
 		display: block;
 	}
 	.onto-edge {
@@ -347,13 +372,28 @@
 		fill: var(--color-status-warn-soft);
 		stroke: var(--color-status-warn);
 	}
+	.onto-node.type-network circle {
+		fill: var(--color-status-ok-soft);
+		stroke: var(--color-status-ok);
+	}
+	.onto-node.type-genre circle {
+		fill: var(--color-surface-overlay);
+		stroke: var(--color-text-muted);
+	}
 	.onto-node.selected circle {
 		stroke-width: 3;
 		fill: var(--color-accent-interactive);
 	}
+	.label-pill {
+		fill: var(--color-surface-bg);
+		stroke: var(--color-border-subtle);
+		stroke-width: 0.75;
+		opacity: 0.88;
+		pointer-events: none;
+	}
 	.onto-node text {
 		fill: var(--color-text-secondary);
-		font-size: 9px;
+		font-size: 9.5px;
 		font-family: var(--font-sans);
 		pointer-events: none;
 	}

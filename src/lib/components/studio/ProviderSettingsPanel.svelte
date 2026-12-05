@@ -8,12 +8,36 @@
 	let view = $state<ProviderSettingsView | null>(null);
 	let selectedId = $state<ProviderId>('fal');
 	let credential = $state('');
+	let showCredential = $state(false);
 	let modelId = $state('');
 	let enabled = $state(true);
 	let busy = $state(false);
 	let error = $state('');
 	let notice = $state('');
 	const selected = $derived(view?.providers.find((provider) => provider.id === selectedId));
+
+	const CATEGORY_GROUPS: ReadonlyArray<{
+		id: 'video' | 'ai' | 'research';
+		label: string;
+		subtitle: string;
+	}> = [
+		{ id: 'video', label: 'Video & Diffusion', subtitle: 'AI bumper & fill-in video generators' },
+		{ id: 'ai', label: 'AI & Editorial LLMs', subtitle: 'Research Monster & SIGNAL editorial models' },
+		{ id: 'research', label: 'Research & Search', subtitle: 'Semantic search, web capture & embeddings' }
+	];
+
+	function providersInCategory(category: 'video' | 'ai' | 'research'): ProviderView[] {
+		return (view?.providers ?? []).filter((p) => (p.category ?? 'video') === category);
+	}
+
+	function categoryBadge(provider: ProviderView): string {
+		if (provider.category === 'ai') return 'AI & Editorial LLM · Research & SIGNAL';
+		if (provider.category === 'research') return 'Research & Semantic Search · Research Monster';
+		if (provider.id === 'comfy') return 'Diffusion workflows';
+		return provider.generationSupported
+			? 'Motion generation supported'
+			: 'Motion generation unavailable';
+	}
 	function connectionLabel(status: ProviderView['status']): string {
 		return {
 			connected: 'Verified',
@@ -44,8 +68,17 @@
 		return result;
 	}
 	function selectProvider(id: ProviderId): void {
+		if (id !== selectedId && credential.trim().length > 0) {
+			if (
+				typeof window !== 'undefined' &&
+				!window.confirm('You have an unsaved API key in the form. Discard it and switch provider?')
+			) {
+				return;
+			}
+		}
 		selectedId = id;
 		credential = '';
+		showCredential = false;
 		const provider = view?.providers.find((item) => item.id === id);
 		modelId = provider?.defaultModelId ?? '';
 		enabled = provider?.enabled ?? false;
@@ -132,10 +165,10 @@
 <section class="providers" aria-labelledby="providers-title">
 	<header>
 		<div>
-			<h2 id="providers-title">Video Generation Providers</h2>
+			<h2 id="providers-title">API Keychain — Video, AI &amp; Research Providers</h2>
 			<p>
-				Connect providers, verify access, and choose models or diffusion workflows. Credentials are
-				saved by the server and never read back.
+				Unified macOS Keychain-backed vault for video generators, SIGNAL editorial LLMs, and
+				Research Monster search adapters. Stored credentials are never read back.
 			</p>
 		</div>
 		<div class="actions">
@@ -162,23 +195,36 @@
 		</p>
 	{:else}
 		<div class="provider-layout">
-			<nav aria-label="Video providers">
-				{#each view.providers as provider (provider.id)}<button
-						type="button"
-						class:active={selectedId === provider.id}
-						aria-pressed={selectedId === provider.id}
-						disabled={busy}
-						onclick={() => selectProvider(provider.id)}
-						><strong>{provider.label}</strong><span
-							class="provider-pill"
-							class:ok={provider.status === 'connected'}
-							class:danger={provider.status === 'error'}
-							class:warn={provider.status !== 'connected' && provider.status !== 'error'}
-							>{provider.configured ? 'Configured' : 'Needs setup'} · {connectionLabel(
-								provider.status
-							)}</span
-						></button
-					>{/each}
+			<nav aria-label="API Keychain providers">
+				{#each CATEGORY_GROUPS as group (group.id)}
+					{@const groupProviders = providersInCategory(group.id)}
+					{#if groupProviders.length > 0}
+						<div class="provider-group">
+							<span class="provider-group-heading">{group.label}</span>
+							{#each groupProviders as provider (provider.id)}
+								<button
+									type="button"
+									class:active={selectedId === provider.id}
+									aria-pressed={selectedId === provider.id}
+									disabled={busy}
+									onclick={() => selectProvider(provider.id)}
+								>
+									<strong>{provider.label}</strong>
+									<span
+										class="provider-pill"
+										class:ok={provider.status === 'connected'}
+										class:danger={provider.status === 'error'}
+										class:warn={provider.status !== 'connected' && provider.status !== 'error'}
+									>
+										{provider.configured ? 'Configured' : 'Needs setup'} · {connectionLabel(
+											provider.status
+										)}
+									</span>
+								</button>
+							{/each}
+						</div>
+					{/if}
+				{/each}
 			</nav>
 			{#if selected}<form
 					onsubmit={(event) => {
@@ -188,13 +234,7 @@
 				>
 					<div class="provider-heading">
 						<h3>{selected.label}</h3>
-						<span
-							>{selected.id === 'comfy'
-								? 'Diffusion workflows'
-								: selected.generationSupported
-									? 'Motion generation supported'
-									: 'Motion generation unavailable'}</span
-						>
+						<span>{categoryBadge(selected)}</span>
 					</div>
 					<dl>
 						<div>
@@ -227,53 +267,80 @@
 							This credential is managed in the server environment. Replacing a stored key does not
 							override it.
 						</p>{/if}
-					<label
-						>API key<input
-							type="password"
-							bind:value={credential}
-							autocomplete="new-password"
-							spellcheck="false"
-							placeholder={selected.configured
-								? 'Leave blank to keep the current key'
-								: 'Enter a provider API key'}
-							disabled={busy || selected.source === 'env'}
-						/></label
-					>
-					<label class="checkbox"
-						><input
-							type="checkbox"
-							bind:checked={enabled}
-							disabled={busy || !selected.generationSupported}
-						/>Enable this provider for motion generation</label
-					>
-					{#if selected.id === 'comfy'}<p class="hint">
-							Save your Comfy Cloud API key here. Choose a registered diffusion workflow in the DJ
-							Mix track recipe panel. Node and model readiness is checked separately from this
-							connection.
-						</p>{:else}
+					<label>
+						API key
+						<div class="key-input-row">
+							<input
+								type={showCredential ? 'text' : 'password'}
+								bind:value={credential}
+								autocomplete="new-password"
+								spellcheck="false"
+								placeholder={selected.configured
+									? 'Leave blank to keep the current key'
+									: 'Enter a provider API key'}
+								disabled={busy || selected.source === 'env'}
+							/>
+							<button
+								type="button"
+								class="reveal-key-btn"
+								disabled={busy || selected.source === 'env'}
+								onclick={() => (showCredential = !showCredential)}
+							>
+								{showCredential ? 'Hide' : 'Show'}
+							</button>
+						</div>
+					</label>
+					{#if (selected.category ?? 'video') === 'video'}
+						<label class="checkbox"
+							><input
+								type="checkbox"
+								bind:checked={enabled}
+								disabled={busy || !selected.generationSupported}
+							/>Enable this provider for motion generation</label
+						>
+						{#if selected.id === 'comfy'}
+							<p class="hint">
+								Save your Comfy Cloud API key here. Choose a registered diffusion workflow in the DJ
+								Mix track recipe panel. Node and model readiness is checked separately from this
+								connection.
+							</p>
+						{:else}
+							<label
+								>Default motion model<select
+									bind:value={modelId}
+									disabled={busy || !selected.models.length}
+									><option value="" disabled>Choose a model</option
+									>{#each selected.models as model (model.id)}<option
+											value={model.id}
+											disabled={!model.generationSupported}
+											>{model.label}{model.generationSupported ? '' : ' — unavailable'}</option
+										>{/each}</select
+								></label
+							>
+						{/if}
+					{:else if selected.category === 'ai' && selected.models.length > 0}
 						<label
-							>Default motion model<select
-								bind:value={modelId}
-								disabled={busy || !selected.models.length}
+							>Default AI / editorial model<select bind:value={modelId} disabled={busy}
 								><option value="" disabled>Choose a model</option
-								>{#each selected.models as model (model.id)}<option
-										value={model.id}
-										disabled={!model.generationSupported}
-										>{model.label}{model.generationSupported ? '' : ' — unavailable'}</option
+								>{#each selected.models as model (model.id)}<option value={model.id}
+										>{model.label}</option
 									>{/each}</select
 							></label
 						>
 					{/if}
-					{#if selected.models.find((model) => model.id === modelId)}{@const model =
-							selected.models.find((item) => item.id === modelId)!}
+					{#if selected.models.find((model) => model.id === modelId)}
+						{@const model = selected.models.find((item) => item.id === modelId)!}
 						<p class="hint">
-							{model.durations.join(', ')} second clips · {model.resolutions.join(', ')}.
+							{#if model.durations.length > 0 || model.resolutions.length > 0}
+								{model.durations.join(', ')} second clips · {model.resolutions.join(', ')}.
+							{/if}
 							<!-- Catalog URLs are official external documentation, not application routes. -->
 							<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
 							<a href={model.docsUrl} target="_blank" rel="noreferrer"
 								>Official model documentation</a
 							>
-						</p>{/if}
+						</p>
+					{/if}
 					<div class="actions">
 						<Button size="sm" type="submit" disabled={busy}>Save provider settings</Button><Button
 							size="sm"
@@ -387,7 +454,43 @@
 	nav {
 		display: flex;
 		flex-direction: column;
+		gap: var(--space-3);
+	}
+	.provider-group {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+	}
+	.provider-group-heading {
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-bold);
+		letter-spacing: var(--tracking-wide);
+		text-transform: uppercase;
+		color: var(--color-text-faint);
+		padding: 0 2px var(--space-1);
+	}
+	.key-input-row {
+		display: flex;
 		gap: var(--space-2);
+		align-items: stretch;
+	}
+	.key-input-row input {
+		flex: 1;
+		min-width: 0;
+	}
+	.reveal-key-btn {
+		padding: 0 10px;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-strong);
+		background: var(--color-surface-sunken);
+		color: var(--color-text-secondary);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+		cursor: pointer;
+	}
+	.reveal-key-btn:hover:not(:disabled) {
+		background: var(--color-surface-overlay);
+		color: var(--color-text-primary);
 	}
 	nav button {
 		display: grid;

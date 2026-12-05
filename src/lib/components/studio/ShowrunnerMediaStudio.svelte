@@ -308,8 +308,10 @@
 	let currentStation = $state<ShowrunnerStation>(DEFAULT_STATION);
 	let inboxSubTab = $state<'downloads' | 'submissions' | 'ingest' | 'overview'>('downloads');
 	let compilerSubView = $state<'order' | 'bumper' | 'review'>('order');
-	let masterSubTab = $state<'wheels' | 'final-review' | 'splitsheets'>('wheels');
-	let signalSubTab = $state<'research' | 'composer' | 'flipper' | 'magazine'>('magazine');
+	let masterSubTab = $state<'final-review' | 'splitsheets' | 'wheels'>('final-review');
+	let signalSubTab = $state<'research' | 'composer' | 'flipper'>('research');
+	let settingsSubTab = $state<'general' | 'storage' | 'providers' | 'agent' | 'runtime'>('general');
+	let topBarCompact = $state(false);
 	let activeShowCompId = $state<string | null>(null);
 	let paletteOpen = $state(false);
 	let codriveOpen = $state(false);
@@ -341,7 +343,9 @@
 					? masterSubTab
 					: currentStation === 'signal'
 						? signalSubTab
-						: null
+						: currentStation === 'settings'
+							? settingsSubTab
+							: null
 	);
 
 	$effect(() => {
@@ -656,6 +660,7 @@
 		compilerSubView?: typeof compilerSubView;
 		masterSubTab?: typeof masterSubTab;
 		signalSubTab?: typeof signalSubTab;
+		settingsSubTab?: typeof settingsSubTab;
 	}
 
 	/** Pure station + sub-tab resolver — never mutates state until admitStation succeeds. */
@@ -723,8 +728,22 @@
 		if (raw === 'signal') {
 			return {
 				station: 'signal',
-				...(tab === 'research' || tab === 'composer' || tab === 'flipper' || tab === 'magazine'
+				...(tab === 'research' || tab === 'composer' || tab === 'flipper'
 					? { signalSubTab: tab }
+					: tab === 'magazine'
+						? { signalSubTab: 'composer' as const }
+						: {})
+			};
+		}
+		if (raw === 'settings') {
+			return {
+				station: 'settings',
+				...(tab === 'general' ||
+				tab === 'storage' ||
+				tab === 'providers' ||
+				tab === 'agent' ||
+				tab === 'runtime'
+					? { settingsSubTab: tab }
 					: {})
 			};
 		}
@@ -736,13 +755,15 @@
 		if (normalized.compilerSubView) compilerSubView = normalized.compilerSubView;
 		if (normalized.masterSubTab) masterSubTab = normalized.masterSubTab;
 		if (normalized.signalSubTab) signalSubTab = normalized.signalSubTab;
+		if (normalized.settingsSubTab) settingsSubTab = normalized.settingsSubTab;
 	}
 
 	function activeTabForUrl(station: ShowrunnerStation): string | undefined {
 		if (station === 'inbox') return inboxSubTab === 'downloads' ? undefined : inboxSubTab;
 		if (station === 'compiler') return compilerSubView === 'order' ? undefined : compilerSubView;
-		if (station === 'master') return masterSubTab === 'wheels' ? undefined : masterSubTab;
-		if (station === 'signal') return signalSubTab === 'magazine' ? undefined : signalSubTab;
+		if (station === 'master') return masterSubTab === 'final-review' ? undefined : masterSubTab;
+		if (station === 'signal') return signalSubTab === 'research' ? undefined : signalSubTab;
+		if (station === 'settings') return settingsSubTab === 'general' ? undefined : settingsSubTab;
 		return undefined;
 	}
 
@@ -967,6 +988,11 @@
 			codriveOpen = !codriveOpen;
 			return;
 		}
+		if ((event.metaKey || event.ctrlKey) && event.key === '\\') {
+			event.preventDefault();
+			topBarCompact = !topBarCompact;
+			return;
+		}
 		if (!remote && codriveOpen && event.key === 'Escape') {
 			event.preventDefault();
 			codriveOpen = false;
@@ -1157,8 +1183,12 @@
 	}
 </script>
 
-<div class="showrunner-media-studio-app">
-	<!-- Auto-Hiding Sliding Top Navigation Dock with Magnification -->
+<div
+	class="showrunner-media-studio-app"
+	class:compact-topbar={topBarCompact}
+	style:--codrive-active-width={!remote && codriveOpen ? 'var(--shell-codrive-width)' : '0px'}
+>
+	<!-- Zero-occlusion, permanent in-flow Studio Top Bar -->
 	<TopNavigationDock
 		stations={STATIONS}
 		{currentStation}
@@ -1174,12 +1204,14 @@
 		{health}
 		healthLabel={HEALTH_LABEL[health.state]}
 		{accelerationLabel}
+		compact={topBarCompact}
 		onSelectStation={(station) => setStation(station)}
 		onOpenPalette={() => (paletteOpen = true)}
 		onOpenSwitcher={() => (switcherOpen = true)}
 		onOpenPicker={() => (pickerOpen = true)}
 		onOpenDesktopConnect={() => (desktopConnectOpen = true)}
 		onOpenDownloads={() => setStation('inbox', { tab: 'downloads' })}
+		onToggleCompact={() => (topBarCompact = !topBarCompact)}
 		{codriveOpen}
 		{codriveAgentConnected}
 		{codrivePendingPrompts}
@@ -1202,7 +1234,20 @@
 		open={paletteOpen}
 		onClose={() => (paletteOpen = false)}
 		onNavigate={(intent) => {
-			const station = isShowrunnerStation(intent.station) ? intent.station : 'inbox';
+			if (intent.command === 'toggle-codrive') {
+				if (!remote) codriveOpen = !codriveOpen;
+				return;
+			}
+			if (intent.command === 'connect-showrunner') {
+				if (remote) pickerOpen = true;
+				else desktopConnectOpen = true;
+				return;
+			}
+			if (intent.command === 'toggle-compact-topbar') {
+				topBarCompact = !topBarCompact;
+				return;
+			}
+			const station = isShowrunnerStation(intent.station) ? intent.station : DEFAULT_STATION;
 			setStation(station, {
 				finalReview: intent.finalReview,
 				projectId: intent.finalReview ? activeProjectId() : intent.projectId,
@@ -1211,8 +1256,9 @@
 		}}
 	/>
 
-	<!-- Master Viewport Area -->
-	<main class="master-viewport" aria-label="Active station">
+	<!-- Deterministic Push-Layout Workspace Frame (Master Viewport + Docked Co-Drive Rail) -->
+	<div class="workspace-frame" class:codrive-open={!remote && codriveOpen}>
+		<main class="master-viewport" aria-label="Active station">
 		{#if currentStation === 'inbox'}
 			<StationSubnav
 				label="Inbox and Sync views"
@@ -1303,11 +1349,32 @@
 			/>
 		{:else if currentStation === 'settings'}
 			<ShowrunnerSettings
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+				initialTab={settingsSubTab}
+				{desktopConnection}
+				onOpenConnect={() => (desktopConnectOpen = true)}
+				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
 				embedded={true}
 			/>
 		{/if}
-	</main>
+		</main>
+
+		{#if !remote}
+			<AgentCoDriveRail
+				open={codriveOpen}
+				snapshot={agentOsSnapshot}
+				backend={agentBackend}
+				onClose={() => (codriveOpen = false)}
+				onSendMessage={sendCodriveMessage}
+				onRespondPrompt={respondCodrivePrompt}
+				onSetMode={setCodriveMode}
+				onTakeWheel={takeCodriveWheel}
+				onResumeAgent={resumeCodriveAgent}
+				onToggleSignals={toggleCodriveSignals}
+				onSaveBackend={saveAgentBackend}
+				onTestBackend={testAgentBackend}
+			/>
+		{/if}
+	</div>
 
 	{#if remote}
 		<EnvironmentSwitcher
@@ -1349,20 +1416,6 @@
 			}}
 		/>
 		<AgentPresenceOverlay cursor={agentOsSnapshot?.cursor ?? null} />
-		<AgentCoDriveRail
-			open={codriveOpen}
-			snapshot={agentOsSnapshot}
-			backend={agentBackend}
-			onClose={() => (codriveOpen = false)}
-			onSendMessage={sendCodriveMessage}
-			onRespondPrompt={respondCodrivePrompt}
-			onSetMode={setCodriveMode}
-			onTakeWheel={takeCodriveWheel}
-			onResumeAgent={resumeCodriveAgent}
-			onToggleSignals={toggleCodriveSignals}
-			onSaveBackend={saveAgentBackend}
-			onTestBackend={testAgentBackend}
-		/>
 	{/if}
 </div>
 
@@ -1393,9 +1446,11 @@
 		background: var(--color-surface-overlay);
 	}
 	.station-subbody {
+		display: flex;
+		flex-direction: column;
 		flex: 1;
 		min-height: 0;
-		overflow: auto;
+		overflow: hidden;
 	}
 	/* Palette is token-only. `scripts/design-token-gate.mjs` pins raw-hex debt. */
 	.showrunner-media-studio-app {
@@ -1409,6 +1464,29 @@
 		overflow: hidden;
 	}
 
+	.showrunner-media-studio-app.compact-topbar {
+		--shell-topbar-height: 32px;
+	}
+
+	.workspace-frame {
+		flex: 1;
+		min-height: 0;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) var(--codrive-track, 0px);
+		overflow: hidden;
+		transition: grid-template-columns var(--duration-slow) var(--ease-dock);
+	}
+
+	.workspace-frame.codrive-open {
+		--codrive-track: clamp(320px, 26vw, var(--shell-codrive-width));
+	}
+
+	@media (max-width: 1180px) {
+		.workspace-frame.codrive-open {
+			--codrive-track: 0px;
+		}
+	}
+
 	.read-only-banner {
 		margin: 0;
 		padding: 0.45rem 1.25rem;
@@ -1416,6 +1494,7 @@
 		border-bottom: 1px solid var(--color-status-warn-border);
 		color: var(--color-status-warn);
 		font-size: var(--text-xs);
+		flex-shrink: 0;
 	}
 	.read-only-banner code {
 		font-family: var(--font-mono);
@@ -1423,11 +1502,26 @@
 	}
 
 	.master-viewport {
-		flex: 1;
+		grid-column: 1;
+		min-width: 0;
+		min-height: 0;
 		overflow: hidden;
 		position: relative;
 		display: flex;
 		flex-direction: column;
-		min-height: 0;
+	}
+
+	@media print {
+		.showrunner-media-studio-app,
+		.workspace-frame,
+		.master-viewport {
+			display: block !important;
+			height: auto !important;
+			overflow: visible !important;
+		}
+		.station-notice,
+		.read-only-banner {
+			display: none !important;
+		}
 	}
 </style>

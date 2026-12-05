@@ -255,19 +255,19 @@
 	}
 
 	.role-pill.primary {
-		background: rgba(56, 189, 248, 0.2);
+		background: var(--color-accent-interactive-soft);
 		color: var(--color-accent-interactive);
 	}
 
 	.status-pill {
-		font-size: 11px;
+		font-size: var(--text-2xs);
 		font-weight: 600;
 		padding: 3px 8px;
-		border-radius: 4px;
+		border-radius: var(--radius-sm);
 	}
 
 	.status-pill.green {
-		background: rgba(16, 185, 129, 0.15);
+		background: var(--color-status-ok-soft);
 		color: var(--color-status-ok);
 	}
 

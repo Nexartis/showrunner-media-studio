@@ -60,28 +60,14 @@
 					SHOWRUNNER
 				{/if}
 			</span>
-			{#if (needsReconnect || !connected) && onConnect}
-				<button type="button" class="btn-flow-primary" onclick={onConnect}>
-					{needsReconnect ? 'Reconnect Showrunner' : 'Connect Showrunner'}
-				</button>
-			{:else if onDownloadAll && activeTab !== 'downloads'}
-				<button
-					type="button"
-					class="btn-flow-primary"
-					disabled={contentCount === 0}
-					onclick={onDownloadAll}
-				>
-					Download All ({contentCount})
-				</button>
-			{/if}
-			{#if onViewDownloads && activeTab !== 'downloads'}
+			{#if onViewDownloads && activeTab !== 'downloads' && activeDownloadsCount > 0}
 				<button type="button" class="btn-flow-secondary" onclick={onViewDownloads}>
-					Watch Downloads
+					Downloads ({activeDownloadsCount})
 				</button>
 			{/if}
 			{#if onOpenBrandReview}
-				<button type="button" class="btn-flow-secondary" onclick={onOpenBrandReview}>
-					Brand & Label
+				<button type="button" class="btn-flow-primary" onclick={onOpenBrandReview}>
+					Brand &amp; Label →
 				</button>
 			{/if}
 		</div>

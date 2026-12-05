@@ -315,7 +315,7 @@
 	<div class="finishing-heading">
 		<div>
 			<span>FINISHING</span>
-			<h2 id="finishing-title">Brand, label & deliver</h2>
+			<h2 id="finishing-title">Overlay &amp; delivery treatment</h2>
 			<p>Place approved artwork and type, then lock the delivery treatment.</p>
 		</div>
 		<strong>{normalized.overlays.length} layer{normalized.overlays.length === 1 ? '' : 's'}</strong>
@@ -440,7 +440,7 @@
 
 			<div class="layers">
 				{#each normalized.overlays as overlay (overlay.id)}
-					<details open>
+					<details>
 						<summary
 							><strong
 								>{overlay.kind === 'text'
@@ -846,12 +846,13 @@
 
 <style>
 	.finishing-workspace {
+		container-type: inline-size;
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-2xl);
-		padding: 1.35rem;
+		padding: 1.15rem;
 		background: var(--color-surface-card);
 		color: var(--color-text-primary);
-		margin: 1rem 1.25rem;
+		margin: 0;
 	}
 	.finishing-heading,
 	.control-row,
@@ -995,7 +996,7 @@
 	}
 	select,
 	input[type='number'],
-	.layer-fields input:not([type='range']) {
+	.layer-fields input:not([type='range']):not([type='checkbox']):not([type='color']) {
 		width: 100%;
 		box-sizing: border-box;
 		border: 1px solid var(--color-border-subtle);
@@ -1003,6 +1004,20 @@
 		background: var(--color-surface-card);
 		color: var(--color-text-primary);
 		padding: 0.55rem;
+	}
+	.layer-fields input[type='color'] {
+		width: 44px;
+		height: 32px;
+		padding: 2px;
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-sm);
+		background: var(--color-surface-card);
+		cursor: pointer;
+	}
+	.layer-fields input[type='checkbox'] {
+		width: auto;
+		padding: 0;
+		margin: 0;
 	}
 	button {
 		border: 1px solid var(--color-border-tint-violet);
@@ -1099,7 +1114,7 @@
 		color: var(--color-text-secondary);
 		font-size: var(--text-xs);
 	}
-	@media (max-width: 820px) {
+	@container (max-width: 660px) {
 		.finishing-grid {
 			grid-template-columns: 1fr;
 		}

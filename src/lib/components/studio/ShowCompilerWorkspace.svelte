@@ -125,7 +125,7 @@
 	let broadcastChannels = $state<BroadcastChannelSummary[]>([]);
 	let defaultChannelId = $state<string | null>(null);
 	let broadcastRecords = $state<Record<string, CompilationBroadcastRecord>>({});
-	let nightStripCollapsed = $state(false);
+	let nightStripCollapsed = $state(true);
 
 	// Preview player state
 	let playerSource = $state<PlayerSource>('playlist');
@@ -2310,10 +2310,12 @@
 			return;
 		}
 		if (e.key === ' ' && videoEl && activePlayerUrl) {
+			if (target?.closest('button, a, [role="tab"], [role="button"], summary')) return;
 			e.preventDefault();
 			if (videoEl.paused) triggerVideoPlay();
 			else videoEl.pause();
 		} else if (e.key === 'ArrowLeft') {
+			if (target?.closest('[role="tablist"], [role="slider"], button')) return;
 			e.preventDefault();
 			if (e.shiftKey && videoEl) {
 				videoEl.currentTime = Math.max(0, videoEl.currentTime - 10);
@@ -2321,6 +2323,7 @@
 				stepPlayback(-1);
 			}
 		} else if (e.key === 'ArrowRight') {
+			if (target?.closest('[role="tablist"], [role="slider"], button')) return;
 			e.preventDefault();
 			if (e.shiftKey && videoEl) {
 				videoEl.currentTime = Math.min(videoEl.duration || Infinity, videoEl.currentTime + 10);
@@ -2404,8 +2407,9 @@
 					class="btn-ghost toolbar-btn"
 					disabled={reviewOnly}
 					onclick={() => (modal = { kind: 'create' })}
+					title="Create a new show compilation"
 				>
-					New compilation
+					+ New
 				</button>
 				<button type="button" class="btn-ghost toolbar-btn" onclick={() => void openAuditModal()}>
 					Audit
@@ -2417,7 +2421,7 @@
 					title={comps.length === 0 ? 'Create a compilation first' : 'Render local review preview'}
 					onclick={() => (modal = { kind: 'render', purpose: 'review' })}
 				>
-					Render preview
+					Preview
 				</button>
 				<button
 					type="button"
@@ -2426,7 +2430,7 @@
 					title={comps.length === 0 ? 'Create a compilation first' : 'Render broadcast master'}
 					onclick={() => (modal = { kind: 'render', purpose: 'broadcast' })}
 				>
-					Render master
+					Render Master
 				</button>
 				<button type="button" class="btn-ghost toolbar-btn" onclick={() => void openQueueModal()}>
 					Queue
@@ -2438,18 +2442,8 @@
 					onclick={() => void openSignalMagazineForActiveShow()}
 					title="Sync this show lineup into its companion SIGNAL Magazine issue & creator research"
 				>
-					{syncingSignal ? 'Syncing SIGNAL…' : 'SIGNAL'}
+					{syncingSignal ? 'Syncing…' : 'SIGNAL'}
 				</button>
-				{#if onOpenCodrive}
-					<button
-						type="button"
-						class="btn-ghost toolbar-btn"
-						onclick={() => onOpenCodrive?.()}
-						title="Open Agent Co-Drive rail (⌘.)"
-					>
-						Co-Drive
-					</button>
-				{/if}
 				{#if reviewOnly}
 					<span class="chip warn">Read-only review</span>
 				{:else if pendingConflicts.length > 0}
@@ -2523,7 +2517,7 @@
 			/>
 		</div>
 	{:else if subView === 'review'}
-		<div class="subview-body">
+		<div class="subview-body review-host">
 			<ReviewQueue embedded={true} />
 		</div>
 	{:else if loading}
@@ -2538,7 +2532,7 @@
 			<p class="hint">
 				Initialize a clean empty show workspace here, point <code>DJ_SETS_OUT</code> to an existing
 				drafts directory containing <code>state-v2.json</code> and <code>catalog-v2.json</code>, or
-				switch to the <strong>Multi-Track NLE</strong> or <strong>AI Bumper &amp; Fill-In</strong> tabs
+				switch to the <strong>AI Bumper &amp; Fill-In</strong> or <strong>AI Clip Review</strong> tabs
 				above.
 			</p>
 			<div class="empty-actions">
@@ -3116,6 +3110,16 @@
 									>
 										Publish to Broadcast
 									</button>
+									{#if onNavigateStation}
+										<button
+											type="button"
+											class="btn-ghost"
+											onclick={() => onNavigateStation('master', { tab: 'final-review' })}
+											title="Proceed to Master & Deliver for dual-role QC sign-off and OCME handoff"
+										>
+											Final Review →
+										</button>
+									{/if}
 									<button
 										type="button"
 										class="btn-ghost"
@@ -4425,6 +4429,11 @@
 		min-height: 0;
 		overflow: auto;
 	}
+	.subview-body.review-host {
+		display: flex;
+		flex-direction: column;
+		overflow: hidden;
+	}
 	.empty-state {
 		padding: 2rem;
 		max-width: 600px;
@@ -4437,9 +4446,9 @@
 		flex: 1;
 		min-height: 0;
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) 410px;
+		grid-template-columns: minmax(0, 1fr) clamp(320px, 27vw, 395px);
 		gap: 0.75rem;
-		padding: 0.75rem 1rem;
+		padding: 0.65rem 1rem;
 		overflow: hidden;
 	}
 	.video-stage {
@@ -4492,7 +4501,8 @@
 		background: var(--color-surface-inset);
 	}
 	.sc-tl-block {
-		min-width: 6px;
+		min-width: 2px;
+		flex-shrink: 1;
 		height: 100%;
 		padding: 0 0.35rem;
 		border: 0;
@@ -4554,9 +4564,25 @@
 	.order-pane {
 		display: flex;
 		flex-direction: column;
-		gap: 0.75rem;
+		gap: 0.65rem;
+		min-height: 0;
+		overflow: hidden;
+	}
+	.order-pane > .player-card {
+		flex-shrink: 0;
+	}
+	.order-pane > .comp-card {
+		flex: 1;
 		min-height: 0;
 		overflow-y: auto;
+	}
+	@media (max-width: 1080px) {
+		.order-pane {
+			overflow-y: auto;
+		}
+		.order-pane > .comp-card {
+			overflow: visible;
+		}
 	}
 	.catalog-pane {
 		display: flex;

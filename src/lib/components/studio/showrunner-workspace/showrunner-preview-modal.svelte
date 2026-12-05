@@ -99,20 +99,31 @@
 
 <style>
 	.modal-dialog {
+		display: flex;
+		flex-direction: column;
 		background: var(--color-surface-bg);
 		border: 1px solid var(--color-border-strong);
-		border-radius: 10px;
+		border-radius: var(--radius-xl);
 		width: 580px;
 		max-width: 90vw;
 		max-height: 90vh;
 		padding: 0;
 		color: var(--color-text-secondary);
-		box-shadow: 0 20px 40px rgba(0, 0, 0, 0.8);
+		box-shadow: var(--shadow-lg);
 		overflow: hidden;
 	}
 
+	.modal-dialog:not([open]) {
+		display: none;
+	}
+
+	.modal-dialog .modal-body {
+		overflow-y: auto;
+		min-height: 0;
+	}
+
 	.modal-dialog::backdrop {
-		background: rgba(0, 0, 0, 0.75);
+		background: var(--color-surface-scrim);
 		backdrop-filter: blur(4px);
 	}
 

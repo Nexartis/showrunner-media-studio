@@ -215,7 +215,7 @@
 		bottom: calc(0px - var(--playhead-extent));
 		width: 2px;
 		background: var(--color-accent-interactive);
-		z-index: 30;
+		z-index: var(--z-playhead);
 		pointer-events: none;
 	}
 

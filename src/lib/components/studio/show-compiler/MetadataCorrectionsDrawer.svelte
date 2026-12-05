@@ -303,20 +303,23 @@
 <style>
 	.drawer-backdrop {
 		position: fixed;
-		inset: 0;
+		top: var(--shell-topbar-height, 0px);
+		left: 0;
+		right: 0;
+		bottom: 0;
 		background: var(--color-surface-scrim);
 		z-index: var(--z-drawer);
 	}
 	.drawer {
 		position: fixed;
-		top: 0;
+		top: var(--shell-topbar-height, 0px);
 		right: 0;
 		bottom: 0;
 		width: min(460px, 95vw);
 		background: var(--color-surface-card);
 		border-left: 1px solid var(--color-border-strong);
 		box-shadow: var(--shadow-lg);
-		z-index: var(--z-overlay);
+		z-index: var(--z-drawer-panel);
 		overflow-y: auto;
 		padding: 0 1rem 1rem;
 		display: flex;

@@ -192,6 +192,17 @@
 		}
 		articleDirty = false;
 		rewriteProposal = null;
+		if (t && ctx) {
+			const subjLower = t.subject.trim().toLowerCase();
+			const matchedCast = ctx.cast.find((c) => c.artist.trim().toLowerCase() === subjLower);
+			const matchedTopicId =
+				matchedCast?.topicId ??
+				ctx.topics.find((top) => top.subject.trim().toLowerCase() === subjLower)?.id ??
+				null;
+			if (matchedTopicId && matchedTopicId !== activeTopicId) {
+				void openTopic(matchedTopicId);
+			}
+		}
 	}
 
 	async function loadShowContext(compId?: string | null, issueNum?: number | null) {
@@ -258,13 +269,19 @@
 		}
 	}
 
+	let selectedPendingCast = $state<ShowLineupEntry | null>(null);
+
 	async function selectCastMember(member: ShowLineupEntry) {
 		if (member.topicId) {
+			selectedPendingCast = null;
 			await openTopic(member.topicId);
 			return;
 		}
-		// Seed & research on demand if cast member has no topic yet
-		await runResearchForCastMember(member);
+		selectedPendingCast = member;
+		activeTopicId = null;
+		topicDetail = null;
+		topicFrontier = [];
+		topicMedia = [];
 	}
 
 	async function runResearchForCastMember(member: ShowLineupEntry) {
@@ -411,7 +428,7 @@
 		}
 	}
 
-	async function syncShowAndAssemble(runAll = false) {
+	async function syncShowAndAssemble(runAll = false, switchToComposer = false) {
 		if (!activeShow) {
 			setNotice('Select a broadcast show in Show Compiler first.', 'warn');
 			return;
@@ -478,7 +495,7 @@
 				`Bound "${activeShow.title}" → Issue #${issueNum}: ${data.researchedCount ?? 0} researched, ${data.tasksCreated ?? 0} new spread(s)${remNote}.`,
 				'ok'
 			);
-			if (runAll) selectWorkspaceTab('composer');
+			if (switchToComposer) selectWorkspaceTab('composer');
 		} finally {
 			busy = false;
 		}
@@ -865,47 +882,27 @@
 		tabs={[
 			{
 				id: 'research',
-				label: 'Research & Ontology',
+				label: '1. Research & Ontology',
 				...(coverage?.unresearchedCreators ? { badge: coverage.unresearchedCreators } : {})
 			},
 			{
 				id: 'composer',
-				label: 'Edition Composer',
+				label: '2. Edition Composer',
 				...(tasks.length > 0 ? { badge: tasks.length } : {})
 			},
-			{ id: 'flipper', label: 'SIGNAL Flipper & Publish' }
+			{
+				id: 'flipper',
+				label: '3. Flipper & Publish',
+				...(coverage?.approvedSpreads ? { badge: `${coverage.approvedSpreads}/${coverage.totalSpreads}` } : {})
+			}
 		]}
 		activeId={activeTab}
 		onSelect={(id) => selectWorkspaceTab(id as SignalWorkspaceTab)}
 	>
 		{#snippet actions()}
-			<button
-				type="button"
-				class="btn-hub"
-				disabled={busy}
-				onclick={() => void loadShowContext(selectedCompId, selectedIssueNumber)}
-			>
-				Refresh
-			</button>
-			<button
-				type="button"
-				class="btn-hub-primary"
-				data-oaei-target="signal-autopilot-assemble-btn"
-				disabled={busy || !activeShow}
-				onclick={() => void syncShowAndAssemble(true)}
-				title="Reconcile bound show lineup, run Research Monster on all unverified cast, and seed spreads"
-			>
-				{busy ? 'Assembling…' : 'Autopilot Assemble Issue'}
-			</button>
-		{/snippet}
-	</StationSubnav>
-
-	<!-- Persistent Show Editorial Hub Bar -->
-	<section class="show-hub-bar" aria-label="Bound show editorial hub">
-		<div class="hub-left">
-			<label class="hub-select-wrap" data-oaei-target="signal-show-selector">
-				<span class="hub-kicker">BOUND SHOW</span>
+			<div class="subnav-show-picker" data-oaei-target="signal-show-selector">
 				<select
+					class="show-select-inline"
 					aria-label="Bound broadcast show"
 					value={selectedCompId ?? ''}
 					onchange={(e) => {
@@ -923,72 +920,41 @@
 						</option>
 					{/each}
 				</select>
-			</label>
-
-			{#if activeShow}
-				<span class="hub-chip signal">{activeShow.broadcastPhase.replaceAll('_', ' ')}</span>
-			{/if}
-			{#if workspace}
-				<span class="hub-chip">Issue #{workspace.issue.issueNumber} · {workspace.issue.status}</span>
-			{/if}
-		</div>
-
-		{#if coverage}
-			<div class="hub-metrics">
-				<button
-					type="button"
-					class="metric-pill"
-					data-oaei-target="signal-coverage-meter"
-					onclick={() => {
-						selectWorkspaceTab('research');
-						castFilter = coverage.unresearchedCreators > 0 ? 'unresearched' : 'all';
-					}}
-				>
-					Research {coverage.researchedCreators}/{coverage.totalCreators}
-				</button>
-				<button
-					type="button"
-					class="metric-pill"
-					onclick={() => {
-						selectWorkspaceTab('research');
-						researchSubView = 'ontology';
-					}}
-				>
-					Ontology {coverage.entityCount} · {coverage.relationshipCount} links
-				</button>
-				<button
-					type="button"
-					class="metric-pill"
-					class:warn={coverage.pendingBrandSyncs > 0}
-					data-oaei-target="signal-brand-sync-pill"
-					onclick={() => selectWorkspaceTab('research')}
-				>
-					{coverage.pendingBrandSyncs > 0
-						? `${coverage.pendingBrandSyncs} handle sync(s)`
-						: 'Brand handles synced'}
-				</button>
-				<button
-					type="button"
-					class="metric-pill"
-					class:ok={coverage.approvedSpreads > 0 && coverage.approvedSpreads === coverage.totalSpreads}
-					onclick={() => selectWorkspaceTab('flipper')}
-				>
-					Spreads {coverage.approvedSpreads}/{coverage.totalSpreads}
-				</button>
-				{#if ctx?.lineupDiff.stale || (activeShow && !workspace?.issue.linkedShow)}
-					<button
-						type="button"
-						class="btn-reconcile"
-						data-oaei-target="signal-reconcile-btn"
-						disabled={busy}
-						onclick={() => void syncShowAndAssemble(false)}
-					>
-						{workspace?.issue.linkedShow ? 'Reconcile lineup' : 'Bind show → Issue'}
-					</button>
+				{#if workspace}
+					<span class="hub-chip">Issue #{workspace.issue.issueNumber}</span>
 				{/if}
 			</div>
-		{/if}
-	</section>
+			{#if ctx?.lineupDiff.stale || (activeShow && !workspace?.issue.linkedShow)}
+				<button
+					type="button"
+					class="btn-reconcile"
+					data-oaei-target="signal-reconcile-btn"
+					disabled={busy}
+					onclick={() => void syncShowAndAssemble(false, false)}
+				>
+					{workspace?.issue.linkedShow ? 'Reconcile lineup' : 'Bind Show → Issue'}
+				</button>
+			{/if}
+			<button
+				type="button"
+				class="btn-hub"
+				disabled={busy}
+				onclick={() => void loadShowContext(selectedCompId, selectedIssueNumber)}
+			>
+				Refresh
+			</button>
+			<button
+				type="button"
+				class="btn-hub-primary"
+				data-oaei-target="signal-autopilot-assemble-btn"
+				disabled={busy || !activeShow}
+				onclick={() => void syncShowAndAssemble(true, true)}
+				title="Reconcile bound show lineup, run Research Monster on all unverified cast, and seed spreads"
+			>
+				{busy ? 'Assembling…' : 'Autopilot Assemble'}
+			</button>
+		{/snippet}
+	</StationSubnav>
 
 	{#if statusMessage}
 		<div
@@ -1085,6 +1051,30 @@
 					</button>
 				</div>
 
+				{#if coverage}
+					<div class="rail-coverage-strip" data-oaei-target="signal-coverage-meter">
+						<button
+							type="button"
+							class="metric-pill"
+							onclick={() => (castFilter = coverage.unresearchedCreators > 0 ? 'unresearched' : 'all')}
+						>
+							Research {coverage.researchedCreators}/{coverage.totalCreators}
+						</button>
+						<button
+							type="button"
+							class="metric-pill"
+							onclick={() => (researchSubView = 'ontology')}
+						>
+							Graph {coverage.entityCount}
+						</button>
+						{#if coverage.pendingBrandSyncs > 0}
+							<span class="metric-pill warn" data-oaei-target="signal-brand-sync-pill">
+								{coverage.pendingBrandSyncs} sync(s)
+							</span>
+						{/if}
+					</div>
+				{/if}
+
 				<div class="filter-row">
 					{#each ['all', 'unresearched', 'verified'] as f (f)}
 						<button
@@ -1140,7 +1130,7 @@
 						type="button"
 						class="btn-hub-primary full-w"
 						disabled={busy}
-						onclick={() => void syncShowAndAssemble(true)}
+						onclick={() => void syncShowAndAssemble(true, false)}
 					>
 						Research All Remaining ({coverage.unresearchedCreators})
 					</button>
@@ -1269,6 +1259,35 @@
 							<p class="empty-note">Click <strong>Run Research Monster</strong> above to compile a grounded dossier.</p>
 						{/if}
 					</article>
+				{:else if selectedPendingCast}
+					<div class="empty-stage">
+						<span class="kicker-tag">UNRESEARCHED CAST · CUE #{selectedPendingCast.position}</span>
+						<h3>{selectedPendingCast.artist}</h3>
+						<p class="muted">
+							Featured work: <strong>{selectedPendingCast.title}</strong>
+							{#if selectedPendingCast.handle} · {selectedPendingCast.handle}{/if}
+						</p>
+						<p class="muted">
+							No compiled SIGNAL dossier exists yet for this creator. Run Research Monster at
+							<strong>{researchDepth}</strong> depth to extract verified handles, claims, media, and
+							ontology entities.
+						</p>
+						<button
+							type="button"
+							class="btn-hub-primary"
+							disabled={runningTopicId !== null}
+							onclick={async () => {
+								const target = selectedPendingCast;
+								if (!target) return;
+								selectedPendingCast = null;
+								await runResearchForCastMember(target);
+							}}
+						>
+							{runningTopicId === selectedPendingCast.cueId
+								? 'Running Research Monster…'
+								: `Run Research Monster (${researchDepth})`}
+						</button>
+					</div>
 				{:else}
 					<div class="empty-stage">
 						<h3>Select a Creator from the Show Cast</h3>
@@ -1543,6 +1562,33 @@
 					</div>
 
 					<footer class="composer-footer">
+						{#if !activeTask.article}
+							<div class="promote-hint-row">
+								<span class="muted">
+									Previewing draft angle — promote it to unlock Save &amp; Approve.
+								</span>
+								{#if activeTask.drafts?.[0]}
+									{@const firstDraft = activeTask.drafts[0]}
+									<button
+										type="button"
+										class="btn-hub-primary"
+										disabled={busy}
+										onclick={() => void promoteDraft(firstDraft.id)}
+									>
+										Promote Angle to Editable Spread
+									</button>
+								{:else}
+									<button
+										type="button"
+										class="btn-hub-primary"
+										disabled={busy}
+										onclick={() => void generateThreeAngles()}
+									>
+										Generate Draft Angles
+									</button>
+								{/if}
+							</div>
+						{/if}
 						<span class="muted">
 							{editorBody.trim() ? editorBody.trim().split(/\s+/).length : 0} words
 							{#if articleDirty} · Unsaved changes{/if}
@@ -1592,7 +1638,31 @@
 
 			{#if composerLayout !== 'focus'}
 				<aside class="right-rail" aria-label="Editorial inspector">
-					<div class="filter-row">
+					{#if coverage}
+					<div class="rail-coverage-strip" data-oaei-target="signal-coverage-meter">
+						<button
+							type="button"
+							class="metric-pill"
+							onclick={() => (castFilter = coverage.unresearchedCreators > 0 ? 'unresearched' : 'all')}
+						>
+							Research {coverage.researchedCreators}/{coverage.totalCreators}
+						</button>
+						<button
+							type="button"
+							class="metric-pill"
+							onclick={() => (researchSubView = 'ontology')}
+						>
+							Graph {coverage.entityCount}
+						</button>
+						{#if coverage.pendingBrandSyncs > 0}
+							<span class="metric-pill warn" data-oaei-target="signal-brand-sync-pill">
+								{coverage.pendingBrandSyncs} sync(s)
+							</span>
+						{/if}
+					</div>
+				{/if}
+
+				<div class="filter-row">
 						{#each ['research', 'media', 'voice'] as tab (tab)}
 							<button
 								type="button"
@@ -1700,6 +1770,16 @@
 				syncEditorFromTask(taskId);
 				selectWorkspaceTab('composer');
 			}}
+			onApproveSpread={async (taskId) => {
+				const t = tasks.find((row) => row.id === taskId);
+				if (!t?.article) {
+					syncEditorFromTask(taskId);
+					selectWorkspaceTab('composer');
+					return;
+				}
+				syncEditorFromTask(taskId);
+				await saveActiveArticle('approve');
+			}}
 			onPublish={() => void publishCurrentIssue()}
 			onOpenBundle={(p) => void openPublishedBundle(p)}
 			onCopySocialPack={() => void copySocialSnippets()}
@@ -1755,7 +1835,6 @@
 		letter-spacing: var(--tracking-wider);
 		color: var(--color-accent-portfolio);
 	}
-	.hub-select-wrap select,
 	.depth-controls select {
 		background: var(--color-surface-inset);
 		color: var(--color-text-primary);
@@ -1899,7 +1978,45 @@
 			overflow-y: auto;
 		}
 	}
-	.left-rail,
+	.subnav-show-picker {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+		min-width: 0;
+	}
+	.show-select-inline {
+		background: var(--color-surface-inset);
+		border: 1px solid var(--color-border-strong);
+		color: var(--color-text-primary);
+		border-radius: var(--radius-md);
+		padding: 0.28rem 0.55rem;
+		font-size: var(--text-xs);
+		font-weight: var(--weight-medium);
+		max-width: 280px;
+	}
+	.rail-coverage-strip {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-1);
+	}
+	.promote-hint-row {
+		width: 100%;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+		padding: 0.45rem 0.65rem;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-status-warn-border);
+		background: var(--color-status-warn-soft);
+	}
+	.left-rail {
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		overflow: hidden;
+	}
 	.right-rail,
 	.center-stage {
 		min-height: 0;

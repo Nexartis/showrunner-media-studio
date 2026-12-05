@@ -115,42 +115,36 @@ test('unknown station falls back to a clean URL and a visible notice', async ({ 
 	).toHaveAttribute('aria-current', 'page');
 });
 
-test('sliding top navigation dock auto-hides, reveals on top hover, magnifies, and pins', async ({
+test('permanent in-flow top navigation bar stays visible without occluding subnav and toggles compact mode', async ({
 	page
 }) => {
 	await page.goto('/');
 	await expect(page.locator('#studio-boot')).toHaveCount(0, { timeout: 15_000 });
 	const dockStage = page.locator('.dock-stage');
-	await expect(dockStage).toHaveAttribute('data-dock-state', 'revealed');
+	await expect(dockStage).toHaveAttribute('data-dock-state', 'docked');
 
-	// Move pointer into the workspace canvas — dock should smoothly auto-hide
+	// Moving pointer into the workspace canvas keeps the docked bar visible and in-flow (zero occlusion)
 	await page.mouse.move(640, 320);
-	await expect(dockStage).toHaveAttribute('data-dock-state', 'hidden', { timeout: 3000 });
-	await expect(page.getByTestId('dock-peek-pill')).toBeVisible();
+	await page.waitForTimeout(400);
+	await expect(dockStage).toHaveAttribute('data-dock-state', 'docked');
 
-	// Hover top edge — dock slides smoothly back out
-	await page.mouse.move(640, 6);
-	await expect(dockStage).toHaveAttribute('data-dock-state', 'revealed', { timeout: 2000 });
-	await page.waitForTimeout(320);
-
-	// Hovering over a station button engages magnification (--dock-mag > 0)
-	const brandingBtn = page
-		.getByRole('navigation', { name: 'Showrunner workstation stations' })
-		.getByRole('button', { name: 'Brand & Label', exact: true });
-	const box = await brandingBtn.boundingBox();
-	expect(box).not.toBeNull();
-	if (box) {
-		await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 4 });
-		const magValue = await brandingBtn.evaluate((el) =>
-			Number(el.style.getPropertyValue('--dock-mag') || '0')
-		);
-		expect(magValue).toBeGreaterThan(0.5);
+	// Verify the dock sits strictly above the active viewport (no overlap with StationSubnav)
+	const dockBox = await dockStage.boundingBox();
+	const viewportBox = await page.locator('main.master-viewport').boundingBox();
+	expect(dockBox).not.toBeNull();
+	expect(viewportBox).not.toBeNull();
+	if (dockBox && viewportBox) {
+		expect(Math.round(dockBox.y + dockBox.height)).toBeLessThanOrEqual(Math.ceil(viewportBox.y) + 1);
 	}
 
-	// Pin toggle locks dock open even when moving back into the canvas
-	await page.getByTestId('dock-pin-button').click();
-	await expect(dockStage).toHaveAttribute('data-dock-state', 'pinned');
-	await page.mouse.move(640, 320);
-	await page.waitForTimeout(500);
-	await expect(dockStage).toHaveAttribute('data-dock-state', 'pinned');
+	// Compact toggle shrinks the bar cleanly in-flow without hiding navigation
+	const compactBtn = page.getByTestId('dock-compact-button');
+	await compactBtn.click();
+	await expect(dockStage).toHaveAttribute('data-dock-state', 'compact');
+	const compactBox = await dockStage.boundingBox();
+	if (dockBox && compactBox) {
+		expect(compactBox.height).toBeLessThan(dockBox.height);
+	}
+	await compactBtn.click();
+	await expect(dockStage).toHaveAttribute('data-dock-state', 'docked');
 });

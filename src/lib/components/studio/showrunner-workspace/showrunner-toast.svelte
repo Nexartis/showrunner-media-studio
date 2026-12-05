@@ -33,7 +33,7 @@
 	.showrunner-toast {
 		position: fixed;
 		bottom: var(--space-6);
-		right: var(--space-6);
+		right: calc(var(--space-6) + var(--codrive-active-width, 0px));
 		background: var(--color-surface-glass-strong);
 		border: 1px solid var(--color-accent-interactive-border);
 		box-shadow: var(--shadow-dock);

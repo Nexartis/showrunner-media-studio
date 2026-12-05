@@ -9,6 +9,7 @@
 		finalReview?: boolean;
 		projectId?: string;
 		tab?: string;
+		command?: 'toggle-codrive' | 'connect-showrunner' | 'toggle-compact-topbar';
 	}
 
 	interface Props {
@@ -70,28 +71,108 @@
 	];
 	const GLOBAL_ACTIONS: Action[] = [
 		{
-			id: 'action:final-review',
-			label: 'Open Final Review & OCME Handoff',
-			description: 'Jump to Master & Deliver for broadcast sign-off, wheels and OCME handoff',
-			intent: { station: 'master', tab: 'final-review' }
+			id: 'action:inbox-downloads',
+			label: 'Inbox → Downloads Monitor',
+			description: 'Monitor incoming Showrunner video downloads and local verification',
+			intent: { station: 'inbox', tab: 'downloads' }
+		},
+		{
+			id: 'action:inbox-submissions',
+			label: 'Inbox → Showrunner Submissions',
+			description: 'Browse submitted creator videos and queue downloads',
+			intent: { station: 'inbox', tab: 'submissions' }
+		},
+		{
+			id: 'action:inbox-overview',
+			label: 'Inbox → Weekly Overview',
+			description: 'Pipeline health, broadcast readiness & quick handoff links',
+			intent: { station: 'inbox', tab: 'overview' }
 		},
 		{
 			id: 'action:reload-intake',
-			label: 'Open Media Ingest',
+			label: 'Inbox → Media Ingest',
 			description: 'Upload and ffprobe-verify incoming media in Inbox & Sync',
 			intent: { station: 'inbox', tab: 'ingest' }
 		},
 		{
 			id: 'action:bumper-studio',
-			label: 'Open AI Bumper & Fill-In Studio',
+			label: 'Show Compiler → AI Bumper & Fill-In Studio',
 			description: 'Generate station bumpers, idents and fill-in clips inside Show Compiler',
 			intent: { station: 'compiler', tab: 'bumper' }
 		},
 		{
 			id: 'action:bumper-review',
-			label: 'Open AI Clip Review Queue',
+			label: 'Show Compiler → AI Clip Review Queue',
 			description: 'Review and approve generated AI bumper candidates inside Show Compiler',
 			intent: { station: 'compiler', tab: 'review' }
+		},
+		{
+			id: 'action:final-review',
+			label: 'Master & Deliver → Final Review & OCME Handoff',
+			description: 'Dual-role QC sign-off, master playback, and OCME handoff exports',
+			intent: { station: 'master', tab: 'final-review' }
+		},
+		{
+			id: 'action:splitsheets',
+			label: 'Master & Deliver → Split Sheets & DID Gate',
+			description: 'Review creator royalty splits and OCME DID clearances',
+			intent: { station: 'master', tab: 'splitsheets' }
+		},
+		{
+			id: 'action:broadcast-wheels',
+			label: 'Master & Deliver → Broadcast & Delivery',
+			description: 'Deliver rendered broadcast wheels and sync branded catalog',
+			intent: { station: 'master', tab: 'wheels' }
+		},
+		{
+			id: 'action:signal-research',
+			label: 'Research & SIGNAL → Deep Research & Ontology',
+			description: 'Run Research Monster, explore entity ontology graph & sync brand handles',
+			intent: { station: 'signal', tab: 'research' }
+		},
+		{
+			id: 'action:signal-composer',
+			label: 'Research & SIGNAL → Edition Composer',
+			description: 'Draft, rewrite, and approve show-bound magazine spreads',
+			intent: { station: 'signal', tab: 'composer' }
+		},
+		{
+			id: 'action:signal-flipper',
+			label: 'Research & SIGNAL → SIGNAL Flipper & Publish',
+			description: 'Preview 2-page magazine spreads, print PDF, and publish HTML edition',
+			intent: { station: 'signal', tab: 'flipper' }
+		},
+		{
+			id: 'action:settings-storage',
+			label: 'Settings → Storage & NAS Locations',
+			description: 'Manage local media libraries, external drives, and Synology SMB shares',
+			intent: { station: 'settings', tab: 'storage' }
+		},
+		{
+			id: 'action:settings-providers',
+			label: 'Settings → API Keychain (Video, AI & Research)',
+			description: 'Configure Keychain-backed fal, OpenRouter, Anthropic, OpenAI, Exa & Jina keys',
+			intent: { station: 'settings', tab: 'providers' }
+		},
+		{
+			id: 'action:toggle-codrive',
+			label: 'Toggle Agent OS Co-Drive Rail',
+			description: 'Open or close the docked AI Co-Drive assistant rail',
+			hotkey: '⌘.',
+			intent: { station: '', command: 'toggle-codrive' }
+		},
+		{
+			id: 'action:connect-showrunner',
+			label: 'Connect or Switch Showrunner',
+			description: 'Sign in or switch the connected Showrunner channel workspace',
+			intent: { station: '', command: 'connect-showrunner' }
+		},
+		{
+			id: 'action:toggle-compact-topbar',
+			label: 'Toggle Compact Top Navigation Bar',
+			description: 'Switch between standard 44px and compact 32px in-flow top bar',
+			hotkey: '⌘\\',
+			intent: { station: '', command: 'toggle-compact-topbar' }
 		},
 		{
 			id: 'action:dj-mix',

@@ -1326,22 +1326,6 @@
 					{removeReference}
 				/>
 
-				<FinishingWorkspace
-					profile={draft.finishing ?? createDefaultFinishingProfile()}
-					durationSeconds={draft.durationSeconds}
-					logoAssets={draft.references
-						.filter(
-							(reference) =>
-								reference.kind === 'image' && reference.use === 'logo' && reference.assetId
-						)
-						.map((reference) => ({
-							assetId: reference.assetId!,
-							name: reference.name,
-							previewUrl: reference.previewUrl
-						}))}
-					onchange={setFinishingProfile}
-				/>
-
 				<StudioDirectionDrawer
 					{draft}
 					prompt={promptComposition.prompt}
@@ -1352,6 +1336,33 @@
 					{enableAdvancedPrompt}
 					{disableAdvancedPrompt}
 				/>
+
+				<details class="focus-finishing-drawer">
+					<summary>
+						<span>Overlays &amp; delivery finishing</span>
+						<span class="focus-drawer-meta">
+							Optional · {draft.finishing?.overlays.length ?? 0}
+							{(draft.finishing?.overlays.length ?? 0) === 1 ? ' layer' : ' layers'}
+						</span>
+					</summary>
+					<div class="focus-finishing-body">
+						<FinishingWorkspace
+							profile={draft.finishing ?? createDefaultFinishingProfile()}
+							durationSeconds={draft.durationSeconds}
+							logoAssets={draft.references
+								.filter(
+									(reference) =>
+										reference.kind === 'image' && reference.use === 'logo' && reference.assetId
+								)
+								.map((reference) => ({
+									assetId: reference.assetId!,
+									name: reference.name,
+									previewUrl: reference.previewUrl
+								}))}
+							onchange={setFinishingProfile}
+						/>
+					</div>
+				</details>
 
 				{#if promptComposition.analysis.issues.length > 0}
 					<div class="focus-issues" role="alert" aria-label="Prompt directions to correct">
@@ -1438,7 +1449,7 @@
 		</svelte:element>
 	</div>
 {:else}
-	<div class="studio-shell">
+	<div class="studio-shell" class:embedded>
 		<StudioConsoleTopbar
 			{embedded}
 			projectName={draft.projectName}
@@ -1453,7 +1464,7 @@
 			onSwitchEnvironment={() => (switcherOpen = true)}
 		/>
 
-		<svelte:element this={embedded ? 'section' : 'main'} aria-label="Clip studio">
+		<svelte:element this={embedded ? 'section' : 'main'} class="console-main" aria-label="Clip studio">
 			<StudioCollaborationBar
 				status={collaborationState.status}
 				detail={collaborationState.detail}
@@ -1462,7 +1473,10 @@
 
 			<StudioPageIntro {generationMode} projectKind={draft.projectKind} />
 
-			<div class="workspace-grid" class:direction-mode={section === 'direction'}>
+			<div
+				class="workspace-grid"
+				class:direction-mode={section === 'direction' || section === 'finishing'}
+			>
 				<section class="panel brief-panel" aria-labelledby="brief-heading">
 					<div class="panel-heading">
 						<div>
@@ -1620,19 +1634,23 @@
 			var(--color-surface-bg);
 		font-family: Inter, ui-sans-serif, system-ui, sans-serif;
 	}
-	main {
+	.studio-shell.embedded {
+		min-height: auto;
+		background: transparent;
+	}
+	.console-main {
 		width: min(100% - 2rem, 1560px);
 		margin: 0 auto;
 		padding: 1.7rem 0 2.5rem;
 	}
 	.workspace-grid {
 		display: grid;
-		grid-template-columns: minmax(250px, 0.9fr) minmax(480px, 1.55fr) minmax(270px, 0.9fr);
+		grid-template-columns: minmax(250px, 0.9fr) minmax(460px, 1.5fr) minmax(260px, 0.9fr);
 		gap: 0.8rem;
 		align-items: stretch;
 	}
 	.workspace-grid.direction-mode {
-		grid-template-columns: minmax(520px, 1.35fr) minmax(420px, 1.05fr) minmax(270px, 0.75fr);
+		grid-template-columns: minmax(420px, 1.3fr) minmax(360px, 1.05fr) minmax(250px, 0.75fr);
 	}
 	.panel {
 		min-width: 0;
@@ -1723,16 +1741,16 @@
 		white-space: nowrap;
 		border: 0;
 	}
-	@media (max-width: 1150px) {
+	@media (max-width: 1200px) {
 		.workspace-grid {
-			grid-template-columns: minmax(250px, 0.85fr) minmax(470px, 1.4fr);
+			grid-template-columns: minmax(250px, 0.85fr) minmax(440px, 1.4fr);
 		}
 		.workspace-grid.direction-mode {
-			grid-template-columns: minmax(360px, 1fr) minmax(420px, 1fr);
+			grid-template-columns: minmax(360px, 1fr) minmax(380px, 1fr);
 		}
 	}
 	@media (max-width: 780px) {
-		main {
+		.console-main {
 			width: min(100% - 1rem, 1560px);
 			padding-top: 1rem;
 		}
@@ -1763,6 +1781,31 @@
 		width: min(100% - 2rem, 880px);
 		margin: 0 auto;
 		padding: 1.25rem 0 3rem;
+	}
+	.focus-finishing-drawer {
+		margin-top: 0.85rem;
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-xl);
+		background: var(--color-surface-card);
+		overflow: hidden;
+	}
+	.focus-finishing-drawer > summary {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+		padding: 0.75rem 1rem;
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+		color: var(--color-text-primary);
+		cursor: pointer;
+	}
+	.focus-drawer-meta {
+		color: var(--color-text-muted);
+		font-weight: var(--weight-medium);
+	}
+	.focus-finishing-body {
+		padding: 0 0.75rem 0.75rem;
 	}
 	.share-message {
 		margin: 0 0 0.7rem;

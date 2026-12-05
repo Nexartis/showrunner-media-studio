@@ -51,6 +51,12 @@
 	--tracking-tight: -0.01em;
 	--tracking-normal: 0em;
 	--tracking-wide: 0.05em;
+	--tracking-wider: 0.12em;
+
+	/* Shell geometry */
+	--shell-topbar-height: 44px;
+	--shell-subnav-height: 40px;
+	--shell-codrive-width: 360px;
 
 	/* ── 2. Layout, Spacing & Radii ──────────────────────────────────────── */
 	--space-1: 0.25rem; /* 4px */
@@ -71,6 +77,7 @@
 
 	--shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.5);
 	--shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.5), 0 2px 4px -1px rgba(0, 0, 0, 0.3);
+	--shadow-card: 0 4px 10px -2px rgba(0, 0, 0, 0.45), 0 2px 4px -1px rgba(0, 0, 0, 0.3);
 	--shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.5), 0 4px 6px -2px rgba(0, 0, 0, 0.3);
 	--shadow-dock:
 		0 18px 42px -12px rgba(0, 0, 0, 0.78),
@@ -159,12 +166,19 @@
 	--ease-dock: cubic-bezier(0.22, 1, 0.36, 1);
 	--ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 
-	/* ── 10. Layering ────────────────────────────────────────────────────── */
+	/* ── 10. Layering (strict non-colliding z-index ladder) ──────────────── */
 	/* The one modal scrim wash (dialog::backdrop). */
 	--color-surface-scrim: rgba(9, 9, 11, 0.72);
 	--z-base: 0;
 	--z-sticky: 10;
+	--z-playhead: 20;
+	--z-chrome: 25;
+	--z-dock: 30;
+	--z-rail: 35;
 	--z-drawer: 40;
+	--z-drawer-panel: 45;
+	--z-popover: 55;
 	--z-overlay: 60;
+	--z-modal: 70;
 	--z-toast: 80;
 }
