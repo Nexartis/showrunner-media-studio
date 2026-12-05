@@ -243,7 +243,7 @@ export async function refineConceptToV4(
 					});
 					return { item, sha, record };
 				},
-				{ concurrency: 2 }
+				{ concurrency: 3 }
 			);
 			for (const res of results) {
 				if (!res.ok) continue;
