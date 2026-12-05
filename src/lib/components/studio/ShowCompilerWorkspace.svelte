@@ -2,11 +2,9 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
-	import { StationSubnav } from '$lib/components/shared';
+	import { StationSubnav, TimelineRulerHeader } from '$lib/components/shared';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import { formatBytes } from '$lib/utils/format';
-	import AgentStudioCoPilot from './AgentStudioCoPilot.svelte';
-	import CompilationWorkspace from './CompilationWorkspace.svelte';
 	import ReviewQueue from './ReviewQueue.svelte';
 	import StudioWorkspace from './StudioWorkspace.svelte';
 	import MetadataCorrectionsDrawer from './show-compiler/MetadataCorrectionsDrawer.svelte';
@@ -53,7 +51,7 @@
 		getTransitionTemplate
 	} from '$lib/show-compiler/transition-templates';
 
-	type SubView = 'order' | 'nle' | 'bumper' | 'review';
+	type SubView = 'order' | 'bumper' | 'review';
 	type LibrarySource =
 		| 'local'
 		| 'recent_30d'
@@ -77,6 +75,7 @@
 		onActiveCompChange?: (compId: string | null) => void;
 		onDraftStateChange?: (state: { dirty: boolean; summary?: string }) => void;
 		onNavigateStation?: (station: string, options?: { finalReview?: boolean; projectId?: string; tab?: string }) => void;
+		onOpenCodrive?: () => void;
 		embedded?: boolean;
 	}
 
@@ -85,6 +84,7 @@
 		onActiveCompChange,
 		onDraftStateChange,
 		onNavigateStation,
+		onOpenCodrive,
 		embedded = false
 	}: Props = $props();
 
@@ -94,7 +94,9 @@
 	let loadError = $state('');
 	let resolvedOut = $state('');
 	let initializing = $state(false);
-	let copilotOpen = $state(false);
+	let showSafeGuides = $state(false);
+	let showShortsGuide = $state(false);
+	let showTimelineScrubber = $state(true);
 	let externalRevisionNotice = $state<number | null>(null);
 	let statusBar = $state('');
 	let statusTone = $state<StatusTone>('info');
@@ -2232,80 +2234,59 @@
 		}
 	}
 
-	const copilotCanvasState = $derived({
-		station: 'compiler',
-		subView,
-		compId: activeComp?.id ?? null,
-		compTitle: activeComp?.title || activeComp?.name || null,
-		revision,
-		itemCount: activeItems.length,
-		clipCount: activeItems.filter((i) => i.kind === 'clip').length,
-		bumperCount: activeItems.filter((i) => i.kind === 'bumper').length,
-		catalogCount: catalogItems.length,
-		catalogBumperCount: catalogItems.filter((i) => i.kind === 'bumper').length,
-		missingMetadataCount: catalogItems.filter(
-			(i) => missingMetadataFields(i, corrections.entries[i.id]).length > 0
-		).length,
-		reviewRenderReady: Boolean(activeSummary?.reviewRender),
-		totalDuration: activeSummary?.plan
-			? activeSummary.plan.totalFrames / (activeSummary.plan.fps || 30)
-			: programmeTotalSeconds,
-		planDigest: activeSummary?.plan?.digest ?? null,
-		blockerCount: planStatus?.programming?.issues?.length ?? 0,
-		dirty: dirtyIds.size > 0,
-		isPlaying
-	});
+	function seekProgrammeTime(targetSeconds: number) {
+		const clamped = Math.max(0, Math.min(programmeTotalSeconds, targetSeconds));
+		if (playerSource === 'review' || playerSource === 'rendered') {
+			if (videoEl) {
+				videoEl.currentTime = clamped;
+				playerCurrentTime = clamped;
+			}
+			return;
+		}
+		auditionItem = null;
+		let cursor = 0;
+		for (let i = 0; i < activeItems.length; i++) {
+			const dur = Math.max(1, catalogById.get(activeItems[i].id)?.durationSeconds ?? 10);
+			if (clamped <= cursor + dur || i === activeItems.length - 1) {
+				const offset = Math.max(0, Math.min(dur, clamped - cursor));
+				if (playerIndex !== i) {
+					playerIndex = i;
+					pendingSeekSeconds = offset;
+				} else if (videoEl) {
+					videoEl.currentTime = offset;
+					playerCurrentTime = offset;
+				}
+				return;
+			}
+			cursor += dur;
+		}
+	}
 
-	function handleCopilotAction(action: { type: string; payload?: Record<string, unknown> }) {
-		switch (action.type) {
-			case 'open_programming_audit':
-				void openAuditModal();
-				break;
-			case 'open_create_compilation':
-				modal = { kind: 'create' };
-				break;
-			case 'open_render_queue':
-				void openQueueModal();
-				break;
-			case 'open_publish_handoff':
-				if (activeComp) void openPlaylistModal(activeComp.id, true);
-				break;
-			case 'request_export_review':
-			case 'open_render_dialog':
-				// Operator-gated: open the Review Render modal, never auto-start ffmpeg.
-				modal = { kind: 'render', purpose: 'review' };
-				break;
-			case 'refresh_show_compiler':
-				void loadAll();
-				break;
-			case 'sync_local_media':
-				void handleSyncLocalMedia();
-				break;
-			case 'auto_build_draft':
-				void handleAutoBuildWeeklyDraft();
-				break;
-			case 'select_compilation': {
-				const compId = typeof action.payload?.compId === 'string' ? action.payload.compId : null;
-				if (compId && comps.some((c) => c.id === compId)) {
-					activeCompId = compId;
-					playerIndex = 0;
-					auditionItem = null;
-				}
-				break;
-			}
-			case 'switch_compiler_subview': {
-				const target = action.payload?.subView;
-				if (target === 'order' || target === 'nle' || target === 'bumper') {
-					subView = target;
-				}
-				break;
-			}
-			case 'navigate_station': {
-				const station = typeof action.payload?.station === 'string' ? action.payload.station : null;
-				const tab = typeof action.payload?.tab === 'string' ? action.payload.tab : undefined;
-				if (station) onNavigateStation?.(station, { tab });
-				break;
-			}
+	async function copyRenderPlanJson() {
+		if (!activeSummary?.plan) {
+			setStatus('No compiled render plan yet for this show.', 'warn');
+			return;
+		}
+		const payload = JSON.stringify(
+			{
+				compId: activeComp?.id ?? null,
+				title: activeComp?.title || activeComp?.name || null,
+				revision,
+				plan: activeSummary.plan,
+				broadcastMaster: activeSummary.broadcastMaster,
+				deliveryReadiness: activeSummary.deliveryReadiness
+			},
+			null,
+			2
+		);
+		try {
+			await navigator.clipboard.writeText(payload);
+			setStatus(
+				`Copied deterministic render plan JSON (#${activeSummary.plan.digest.slice(0, 8)}) to clipboard.`,
+				'ok'
+			);
+		} catch {
+			setStatus('Clipboard access unavailable in this window.', 'warn');
 		}
 	}
 
@@ -2386,7 +2367,6 @@
 		label="Show Compiler modes"
 		tabs={[
 			{ id: 'order', label: 'Running Order & Library' },
-			{ id: 'nle', label: 'Multi-Track NLE' },
 			{ id: 'bumper', label: 'AI Bumper & Fill-In' },
 			{ id: 'review', label: 'AI Clip Review' }
 		]}
@@ -2460,14 +2440,16 @@
 				>
 					{syncingSignal ? 'Syncing SIGNAL…' : 'SIGNAL'}
 				</button>
-				<button
-					type="button"
-					class="btn-ghost toolbar-btn"
-					aria-pressed={copilotOpen}
-					onclick={() => (copilotOpen = !copilotOpen)}
-				>
-					Director
-				</button>
+				{#if onOpenCodrive}
+					<button
+						type="button"
+						class="btn-ghost toolbar-btn"
+						onclick={() => onOpenCodrive?.()}
+						title="Open Agent Co-Drive rail (⌘.)"
+					>
+						Co-Drive
+					</button>
+				{/if}
 				{#if reviewOnly}
 					<span class="chip warn">Read-only review</span>
 				{:else if pendingConflicts.length > 0}
@@ -2527,11 +2509,7 @@
 		</div>
 	{/if}
 
-	{#if subView === 'nle'}
-		<div class="subview-body">
-			<CompilationWorkspace {onDraftStateChange} {onNavigateStation} embedded={true} />
-		</div>
-	{:else if subView === 'bumper'}
+	{#if subView === 'bumper'}
 		<div class="subview-body">
 			<StudioWorkspace
 				embedded={true}
@@ -2689,7 +2667,7 @@
 				{/if}
 			</section>
 		{/if}
-		<div class="compiler-grid" class:with-copilot={copilotOpen}>
+		<div class="compiler-grid">
 			<!-- Left column: Preview player + Active compilation running order -->
 			<section class="order-pane">
 				{#if comps.length === 0 && !auditionItem}
@@ -2820,6 +2798,33 @@
 								>
 									{playerMuted ? 'Sound on' : 'Mute'}
 								</button>
+								<button
+									type="button"
+									class="btn-mini"
+									aria-pressed={showSafeGuides}
+									onclick={() => (showSafeGuides = !showSafeGuides)}
+									title="Toggle Action (90%) and Title (80%) broadcast safe-area guides"
+								>
+									Safe
+								</button>
+								<button
+									type="button"
+									class="btn-mini"
+									aria-pressed={showShortsGuide}
+									onclick={() => (showShortsGuide = !showShortsGuide)}
+									title="Toggle 9:16 vertical Shorts/Reels crop guide"
+								>
+									9:16
+								</button>
+								<button
+									type="button"
+									class="btn-mini"
+									aria-pressed={showTimelineScrubber}
+									onclick={() => (showTimelineScrubber = !showTimelineScrubber)}
+									title="Toggle horizontal programme timeline scrubber"
+								>
+									Timeline
+								</button>
 								{#if activeComp}
 									<button
 										type="button"
@@ -2850,31 +2855,40 @@
 						</div>
 						{#if !previewCollapsed}
 							{#if activePlayerUrl}
-								<video
-									bind:this={videoEl}
-									src={activePlayerUrl}
-									muted={playerMuted}
-									controls
-									playsinline
-									preload="metadata"
-									onloadedmetadata={handleVideoLoadedMetadata}
-									onplay={() => (isPlaying = true)}
-									onpause={() => (isPlaying = false)}
-									ontimeupdate={() => {
-										if (videoEl) playerCurrentTime = videoEl.currentTime;
-									}}
-									onvolumechange={() => {
-										if (videoEl) playerMuted = videoEl.muted;
-									}}
-									onended={handleVideoEnded}
-									onerror={() =>
-										(videoError =
-											playerSource === 'rendered' &&
-											activeComp &&
-											broadcastRecords[activeComp.id]?.phase === 'published_to_broadcaster'
-												? 'Published broadcast wheel was pruned locally after publishing to the channel. Switch to Current order to preview tracks via Showrunner cloud.'
-												: 'Source media file is offline on disk. Connect the source archive drive or download from Showrunner.')}
-								></video>
+								<div class="video-stage">
+									<video
+										bind:this={videoEl}
+										src={activePlayerUrl}
+										muted={playerMuted}
+										controls
+										playsinline
+										preload="metadata"
+										onloadedmetadata={handleVideoLoadedMetadata}
+										onplay={() => (isPlaying = true)}
+										onpause={() => (isPlaying = false)}
+										ontimeupdate={() => {
+											if (videoEl) playerCurrentTime = videoEl.currentTime;
+										}}
+										onvolumechange={() => {
+											if (videoEl) playerMuted = videoEl.muted;
+										}}
+										onended={handleVideoEnded}
+										onerror={() =>
+											(videoError =
+												playerSource === 'rendered' &&
+												activeComp &&
+												broadcastRecords[activeComp.id]?.phase === 'published_to_broadcaster'
+													? 'Published broadcast wheel was pruned locally after publishing to the channel. Switch to Current order to preview tracks via Showrunner cloud.'
+													: 'Source media file is offline on disk. Connect the source archive drive or download from Showrunner.')}
+									></video>
+									{#if showSafeGuides}
+										<div class="sc-safe-action" aria-hidden="true"></div>
+										<div class="sc-safe-title" aria-hidden="true"></div>
+									{/if}
+									{#if showShortsGuide}
+										<div class="sc-safe-vertical" aria-hidden="true"></div>
+									{/if}
+								</div>
 								{#if videoError}
 									<p class="video-offline-note" role="status">{videoError}</p>
 								{/if}
@@ -2883,6 +2897,50 @@
 									Drag videos from the catalog on the right or click <strong>+ Add cue</strong> to preview playback.
 								</div>
 							{/if}
+						{/if}
+						{#if showTimelineScrubber && activeItems.length > 0 && programmeTotalSeconds > 0}
+							<div class="sc-timeline-scrubber" aria-label="Programme timeline scrubber">
+								<TimelineRulerHeader
+									currentTime={programmeElapsedSeconds}
+									duration={programmeTotalSeconds}
+									fps={activeSummary?.plan?.fps ?? 30}
+									formatTime={formatDuration}
+									onSeek={seekProgrammeTime}
+									playheadExtent={36}
+									label="Programme timeline"
+								/>
+								<div class="sc-timeline-blocks">
+									{#each activeItems as cue, cueIdx (`${cue.id}-${cueIdx}`)}
+										{@const item = catalogById.get(cue.id)}
+										{@const dur = Math.max(1, item?.durationSeconds ?? 10)}
+										{@const widthPct = (dur / Math.max(1, programmeTotalSeconds)) * 100}
+										<button
+											type="button"
+											class="sc-tl-block"
+											class:bumper={cue.kind === 'bumper'}
+											class:active={activeChapterIndex === cueIdx && !auditionItem}
+											style={`flex: 0 0 ${widthPct.toFixed(3)}%;`}
+											title={`#${cueIdx + 1} ${item?.title || item?.name || cue.id} (${formatDuration(dur)})`}
+											onclick={() => {
+												auditionItem = null;
+												if (playerSource === 'playlist') {
+													playerIndex = cueIdx;
+													pendingSeekSeconds = 0;
+													triggerVideoPlay();
+												} else {
+													const seg = activeMediaSegments[cueIdx];
+													const fps = activeSummary?.plan?.fps || 30;
+													if (seg && videoEl) {
+														videoEl.currentTime = seg.startFrame / fps;
+													}
+												}
+											}}
+										>
+											<span>{cueIdx + 1}. {item?.title || item?.name || cue.id}</span>
+										</button>
+									{/each}
+								</div>
+							</div>
 						{/if}
 						<div class="player-caption">
 							<span class="caption-label">{activeCueLabel}</span>
@@ -2974,9 +3032,14 @@
 									<span class="chip">Awaiting render</span>
 								{/if}
 								{#if activeSummary?.plan?.digest}
-									<span class="mono-id" title="Compiled plan digest">
-										#{activeSummary.plan.digest.slice(0, 8)}
-									</span>
+									<button
+										type="button"
+										class="btn-mini mono-id"
+										title="Copy deterministic render plan JSON"
+										onclick={() => void copyRenderPlanJson()}
+									>
+										Plan #{activeSummary.plan.digest.slice(0, 8)}
+									</button>
 								{/if}
 							</div>
 							<div class="comp-actions">
@@ -4244,16 +4307,6 @@
 					{/if}
 				</section>
 			</aside>
-			{#if copilotOpen}
-				<div class="copilot-column">
-					<AgentStudioCoPilot
-						isOpen={copilotOpen}
-						onClose={() => (copilotOpen = false)}
-						canvasState={copilotCanvasState}
-						onAction={handleCopilotAction}
-					/>
-				</div>
-			{/if}
 		</div>
 	{/if}
 </div>
@@ -4389,14 +4442,91 @@
 		padding: 0.75rem 1rem;
 		overflow: hidden;
 	}
-	.compiler-grid.with-copilot {
-		grid-template-columns: minmax(0, 1fr) 360px 340px;
+	.video-stage {
+		position: relative;
+		width: 100%;
+		overflow: hidden;
+		background: var(--color-surface-sunken);
 	}
-	.copilot-column {
-		min-height: 0;
+	.sc-safe-action,
+	.sc-safe-title,
+	.sc-safe-vertical {
+		position: absolute;
+		pointer-events: none;
+		z-index: 3;
+	}
+	.sc-safe-action {
+		inset: 5%;
+		border: 1px dashed var(--color-accent-interactive);
+		opacity: 0.7;
+	}
+	.sc-safe-title {
+		inset: 10%;
+		border: 1px dashed var(--color-accent-signal);
+		opacity: 0.65;
+	}
+	.sc-safe-vertical {
+		top: 0;
+		bottom: 0;
+		left: 34.18%;
+		right: 34.18%;
+		border-left: 1px dashed var(--color-status-warn);
+		border-right: 1px dashed var(--color-status-warn);
+		opacity: 0.85;
+	}
+	.sc-timeline-scrubber {
+		padding: 0.35rem 0.6rem 0.5rem;
+		border-top: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-sunken);
 		display: flex;
 		flex-direction: column;
+		gap: 0.3rem;
+	}
+	.sc-timeline-blocks {
+		display: flex;
+		width: 100%;
+		height: 26px;
+		border-radius: var(--radius-sm);
 		overflow: hidden;
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-inset);
+	}
+	.sc-tl-block {
+		min-width: 6px;
+		height: 100%;
+		padding: 0 0.35rem;
+		border: 0;
+		border-right: 1px solid var(--color-surface-bg);
+		background: var(--color-surface-raised);
+		color: var(--color-text-secondary);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-medium);
+		cursor: pointer;
+		overflow: hidden;
+		text-align: left;
+		display: flex;
+		align-items: center;
+		transition:
+			background var(--duration-fast) var(--ease-standard),
+			color var(--duration-fast) var(--ease-standard);
+	}
+	.sc-tl-block span {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.sc-tl-block.bumper {
+		background: var(--color-surface-tint-violet);
+		color: var(--color-text-primary);
+	}
+	.sc-tl-block:hover {
+		background: var(--color-surface-overlay);
+		color: var(--color-text-primary);
+	}
+	.sc-tl-block.active {
+		background: var(--color-accent-interactive);
+		color: var(--color-text-on-accent);
+		font-weight: var(--weight-semibold);
 	}
 	.external-sync-banner {
 		display: flex;
@@ -4416,8 +4546,7 @@
 		margin-top: 0.75rem;
 	}
 	@media (max-width: 1080px) {
-		.compiler-grid,
-		.compiler-grid.with-copilot {
+		.compiler-grid {
 			grid-template-columns: 1fr;
 			overflow-y: auto;
 		}
@@ -4644,7 +4773,7 @@
 		opacity: 1;
 		background: var(--color-surface-overlay);
 	}
-	.toolbar-btn[aria-pressed='true'] {
+	.btn-mini[aria-pressed='true'] {
 		background: var(--color-accent-interactive-soft);
 		border-color: var(--color-accent-interactive-border);
 		color: var(--color-accent-interactive);

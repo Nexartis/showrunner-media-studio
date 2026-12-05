@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { describe, expect, it } from 'vitest';
-import AgentStudioCoPilot from '../../src/lib/components/studio/AgentStudioCoPilot.svelte';
-import CompilationWorkspace from '../../src/lib/components/studio/CompilationWorkspace.svelte';
 import FinishingWorkspace from '../../src/lib/components/studio/FinishingWorkspace.svelte';
 import GenerationStatus from '../../src/lib/components/studio/GenerationStatus.svelte';
 import ReviewQueue from '../../src/lib/components/studio/ReviewQueue.svelte';
+import ShowCompilerWorkspace from '../../src/lib/components/studio/ShowCompilerWorkspace.svelte';
+import MasterDeliverWorkspace from '../../src/lib/components/studio/MasterDeliverWorkspace.svelte';
 import ShowrunnerMediaStudio from '../../src/lib/components/studio/ShowrunnerMediaStudio.svelte';
 import ShowrunnerSettings from '../../src/lib/components/studio/ShowrunnerSettings.svelte';
 import ShowrunnerWorkspace from '../../src/lib/components/studio/ShowrunnerWorkspace.svelte';
@@ -34,11 +34,11 @@ describe('Operator Surfaces & Workstations', () => {
 			expect(ShowrunnerMediaStudio).toBeDefined();
 			expect(StudioWorkspace).toBeDefined();
 			expect(ShowrunnerWorkspace).toBeDefined();
-			expect(CompilationWorkspace).toBeDefined();
+			expect(ShowCompilerWorkspace).toBeDefined();
+			expect(MasterDeliverWorkspace).toBeDefined();
 			expect(FinishingWorkspace).toBeDefined();
 			expect(ReviewQueue).toBeDefined();
 			expect(ShowrunnerSettings).toBeDefined();
-			expect(AgentStudioCoPilot).toBeDefined();
 			expect(GenerationStatus).toBeDefined();
 		});
 	});

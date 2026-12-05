@@ -307,7 +307,7 @@
 
 	let currentStation = $state<ShowrunnerStation>(DEFAULT_STATION);
 	let inboxSubTab = $state<'downloads' | 'submissions' | 'ingest' | 'overview'>('downloads');
-	let compilerSubView = $state<'order' | 'nle' | 'bumper' | 'review'>('order');
+	let compilerSubView = $state<'order' | 'bumper' | 'review'>('order');
 	let masterSubTab = $state<'wheels' | 'final-review' | 'splitsheets'>('wheels');
 	let signalSubTab = $state<'research' | 'composer' | 'flipper' | 'magazine'>('magazine');
 	let activeShowCompId = $state<string | null>(null);
@@ -325,7 +325,7 @@
 	let agentOsStream: EventSource | null = null;
 	let agentOsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 	let pendingStationUiCommands: Array<{ station: string; cmd: AgentUiCommand }> = [];
-	const mountedStations = new Set<string>();
+	const mountedStations: Record<string, boolean> = {};
 
 	const codriveAgentConnected = $derived(
 		Boolean(agentOsSnapshot?.agents.some((a) => a.transport !== 'internal-director'))
@@ -423,7 +423,7 @@
 	function handleStationReady(event: Event): void {
 		const station = (event as CustomEvent<{ station?: string }>).detail?.station;
 		if (station) {
-			mountedStations.add(station);
+			mountedStations[station] = true;
 			flushPendingStationUiCommands(station);
 		}
 	}
@@ -431,7 +431,7 @@
 	function handleStationUnmounted(event: Event): void {
 		const station = (event as CustomEvent<{ station?: string }>).detail?.station;
 		if (station) {
-			mountedStations.delete(station);
+			delete mountedStations[station];
 		}
 	}
 
@@ -471,7 +471,7 @@
 			cmd.type === 'refresh_station';
 		const waitsForMount =
 			requestedStation === 'branding' || requestedStation === 'signal';
-		if (isStationScoped && waitsForMount && (currentStation !== requestedStation || !mountedStations.has(requestedStation))) {
+		if (isStationScoped && waitsForMount && (currentStation !== requestedStation || !mountedStations[requestedStation])) {
 			pendingStationUiCommands.push({ station: requestedStation, cmd });
 			if (pendingStationUiCommands.length > 20) {
 				pendingStationUiCommands = pendingStationUiCommands.slice(-20);
@@ -681,7 +681,7 @@
 		if (raw === 'compilation') {
 			return finalReview
 				? { station: 'master', masterSubTab: 'final-review' }
-				: { station: 'compiler', compilerSubView: 'nle' };
+				: { station: 'compiler', compilerSubView: 'order' };
 		}
 		if (raw === 'studio') return { station: 'compiler', compilerSubView: 'bumper' };
 		if (raw === 'splitsheets') return { station: 'master', masterSubTab: 'splitsheets' };
@@ -705,9 +705,11 @@
 			if (finalReview) return { station: 'master', masterSubTab: 'final-review' };
 			return {
 				station: 'compiler',
-				...(tab === 'nle' || tab === 'bumper' || tab === 'order' || tab === 'review'
+				...(tab === 'bumper' || tab === 'order' || tab === 'review'
 					? { compilerSubView: tab }
-					: {})
+					: tab === 'nle'
+						? { compilerSubView: 'order' as const }
+						: {})
 			};
 		}
 		if (raw === 'master') {
@@ -1274,6 +1276,7 @@
 				onActiveCompChange={(compId) => (activeShowCompId = compId)}
 				onDraftStateChange={(state) => (compilationDraftState = { dirty: state.dirty, busy: false })}
 				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+				onOpenCodrive={() => (codriveOpen = !codriveOpen)}
 				embedded={true}
 			/>
 		{:else if currentStation === 'master'}

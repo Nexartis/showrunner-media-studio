@@ -7,9 +7,49 @@
 	import {
 		formatDuration,
 		showCompilerApi,
+		type CompPlanSummary,
+		type CompilationBroadcastRecord,
 		type DeliveryPackageResult,
 		type PlanStatusResponse
 	} from '$lib/show-compiler/client';
+
+	type SignoffDecision = 'pending' | 'approved' | 'needs_work';
+	interface CompQcSignoff {
+		operatorName: string;
+		operatorDecision: SignoffDecision;
+		operatorAt: string | null;
+		curatorName: string;
+		curatorDecision: SignoffDecision;
+		curatorAt: string | null;
+		notes: string;
+		holdsCleared: boolean;
+		holdsClearedAt: string | null;
+	}
+	const SIGNOFF_STORAGE_KEY = 'aimvs_master_deliver_qc_signoffs_v1';
+
+	function blankSignoff(): CompQcSignoff {
+		return {
+			operatorName: '',
+			operatorDecision: 'pending',
+			operatorAt: null,
+			curatorName: '',
+			curatorDecision: 'pending',
+			curatorAt: null,
+			notes: '',
+			holdsCleared: false,
+			holdsClearedAt: null
+		};
+	}
+
+	function loadSignoffs(): Record<string, CompQcSignoff> {
+		if (typeof localStorage === 'undefined') return {};
+		try {
+			const raw = localStorage.getItem(SIGNOFF_STORAGE_KEY);
+			return raw ? (JSON.parse(raw) as Record<string, CompQcSignoff>) : {};
+		} catch {
+			return {};
+		}
+	}
 
 	interface BrandedUploadItem {
 		sourceSha256: string;
@@ -73,14 +113,90 @@
 	let activeTab = $derived<MasterTab>(initialTab);
 
 	let plan = $state<PlanStatusResponse | null>(null);
+	let broadcastRecords = $state<Record<string, CompilationBroadcastRecord>>({});
+	let signoffs = $state<Record<string, CompQcSignoff>>(loadSignoffs());
 	let loading = $state(true);
 	let statusMessage = $state('');
 	let busyCompId = $state<string | null>(null);
 	let deliveries = $state<Record<string, DeliveryPackageResult>>({});
-	let latestWheel = $state<Record<string, unknown> | null>(null);
 	let brandedSummary = $state<BrandedLibrarySummary | null>(null);
 	let brandedUploadBusy = $state(false);
 	let uploadPollTimer: ReturnType<typeof setInterval> | null = null;
+
+	function signoffKey(comp: CompPlanSummary): string {
+		return `${comp.compId}:${comp.plan?.digest ?? 'draft'}`;
+	}
+
+	function getSignoff(comp: CompPlanSummary): CompQcSignoff {
+		return signoffs[signoffKey(comp)] ?? blankSignoff();
+	}
+
+	function updateSignoff(comp: CompPlanSummary, patch: Partial<CompQcSignoff>) {
+		const key = signoffKey(comp);
+		const next: Record<string, CompQcSignoff> = {
+			...signoffs,
+			[key]: { ...getSignoff(comp), ...patch }
+		};
+		signoffs = next;
+		try {
+			localStorage.setItem(SIGNOFF_STORAGE_KEY, JSON.stringify(next));
+		} catch {
+			// Ignore storage quota errors
+		}
+	}
+
+	function buildOcmeHandoffPayload(comp: CompPlanSummary) {
+		const record = broadcastRecords[comp.compId] ?? null;
+		const signoff = getSignoff(comp);
+		return {
+			schema: 'showrunner-playlist-handoff@2.0',
+			generatedAt: new Date().toISOString(),
+			compId: comp.compId,
+			title: comp.title || comp.name,
+			revision: plan?.revision ?? null,
+			planDigest: comp.plan?.digest ?? null,
+			runtimeSeconds: comp.runtimeSeconds,
+			matchesRender: comp.matchesRender,
+			broadcastMaster: comp.broadcastMaster,
+			deliveryReadiness: comp.deliveryReadiness,
+			technicalIssues: comp.technicalIssues,
+			broadcastRecord: record
+				? {
+						phase: record.phase,
+						masterSha256: record.masterSha256,
+						masterPath: record.masterPath,
+						playlistId: record.playlistId ?? null,
+						playlistDid: record.playlistDid ?? null,
+						wheelContentDid: record.wheelContentDid ?? null,
+						channelId: record.channelId ?? null,
+						hlsReady: record.phase === 'ready_for_broadcast' || record.phase === 'published_to_broadcaster'
+					}
+				: null,
+			qcSignoff: signoff
+		};
+	}
+
+	async function copyOcmeHandoffJson(comp: CompPlanSummary) {
+		const text = JSON.stringify(buildOcmeHandoffPayload(comp), null, 2);
+		try {
+			await navigator.clipboard.writeText(text);
+			statusMessage = `Copied OCME handoff JSON for ${comp.compId} to clipboard.`;
+		} catch {
+			statusMessage = 'Clipboard unavailable in this window.';
+		}
+	}
+
+	function downloadOcmeHandoffJson(comp: CompPlanSummary) {
+		const text = JSON.stringify(buildOcmeHandoffPayload(comp), null, 2);
+		const blob = new Blob([text], { type: 'application/json' });
+		const url = URL.createObjectURL(blob);
+		const link = document.createElement('a');
+		link.href = url;
+		link.download = `showrunner-playlist-handoff-${comp.compId}.json`;
+		link.click();
+		URL.revokeObjectURL(url);
+		statusMessage = `Downloaded showrunner-playlist-handoff-${comp.compId}.json.`;
+	}
 
 	function stopUploadPolling() {
 		if (uploadPollTimer) {
@@ -167,15 +283,15 @@
 		loading = true;
 		statusMessage = '';
 		try {
-			const [planRes, wheelRes] = await Promise.all([
+			const [planRes, bcastRes] = await Promise.all([
 				showCompilerApi.fetchPlan(),
-				fetch('/api/compilation/final-wheel/latest', { cache: 'no-store' })
-					.then((r) => (r.ok ? r.json() : null))
-					.catch(() => null),
+				showCompilerApi.fetchBroadcastStatus(),
 				refreshBrandedSummary()
 			]);
 			if (planRes.ok) plan = planRes.data;
-			latestWheel = wheelRes;
+			if (bcastRes.ok && bcastRes.data.records) {
+				broadcastRecords = bcastRes.data.records;
+			}
 		} finally {
 			loading = false;
 		}
@@ -339,28 +455,197 @@
 			/>
 		</div>
 	{:else if activeTab === 'final-review'}
-		<section class="panel-grid">
-			<DeliveryPanel
-				title="Studio Final Wheel Custody"
-				status={latestWheel ? 'Final wheel recorded' : 'No final wheel yet'}
-				items={[
-					{
-						label: 'Compilation ID',
-						value: String((latestWheel as { compilationId?: string } | null)?.compilationId ?? '—')
-					},
-					{
-						label: 'Playlist status',
-						value: String((latestWheel as { playlist?: { status?: string } } | null)?.playlist?.status ?? '—')
-					},
-					{
-						label: 'Action',
-						value: 'Open final review in Multi-Track NLE or verify handoff JSON before Showrunner upload'
-					}
-				]}
-				primaryLabel="Open Final Review in Show Compiler"
-				onPrimary={() => onNavigateStation?.('compiler', { finalReview: true })}
-			/>
-		</section>
+		{#if loading}
+			<p class="empty" role="status">Loading final review status…</p>
+		{:else if !plan || plan.comps.length === 0}
+			<div class="empty">
+				<h3>No Broadcast Compilations to Review</h3>
+				<p>Build and render a broadcast show in <strong>Show Compiler</strong> first.</p>
+				<button type="button" class="btn-primary" onclick={() => onNavigateStation?.('compiler')}>
+					Go to Show Compiler
+				</button>
+			</div>
+		{:else}
+			<section class="final-review-shell" aria-label="Final Review and OCME Handoff">
+				{#if plan.programming.issues.length > 0}
+					<div class="audit-banner warn" role="alert">
+						<strong>Programming Audit ({plan.programming.issues.length} finding{plan.programming.issues.length === 1 ? '' : 's'})</strong>
+						<ul>
+							{#each plan.programming.issues.slice(0, 6) as issue, idx (`${issue.code}-${idx}`)}
+								<li><code>{issue.code}</code> — {issue.message}</li>
+							{/each}
+						</ul>
+					</div>
+				{:else}
+					<div class="audit-banner ok" role="status">
+						<strong>Programming Audit Clear</strong> — 0 cross-set blockers across {plan.comps.length} show{plan.comps.length === 1 ? '' : 's'}.
+					</div>
+				{/if}
+
+				<div class="review-grid">
+					{#each plan.comps as comp (comp.compId)}
+						{@const master = comp.broadcastMaster}
+						{@const pub = broadcastRecords[comp.compId] ?? null}
+						{@const signoff = getSignoff(comp)}
+						{@const bothApproved = signoff.operatorDecision === 'approved' && signoff.curatorDecision === 'approved'}
+						{@const issueCount = comp.technicalIssues.length + (comp.deliveryReadiness.issues?.length ?? 0)}
+						<article class="review-card">
+							<header class="review-card-head">
+								<div>
+									<h3>{comp.compId} · {comp.title || comp.name}</h3>
+									<p class="review-sub">
+										{formatDuration(comp.runtimeSeconds)}
+										{#if comp.plan?.digest} · Plan <code>#{comp.plan.digest.slice(0, 8)}</code>{/if}
+										{#if master} · {master.integratedLufs.toFixed(1)} LUFS / {master.truePeakDbtp.toFixed(1)} dBTP{/if}
+									</p>
+								</div>
+								<span class="review-pill" class:ok={bothApproved && comp.matchesRender} class:warn={!bothApproved}>
+									{bothApproved ? 'Dual QC Approved' : 'Awaiting QC Sign-off'}
+								</span>
+							</header>
+
+							<dl class="custody-facts">
+								<div>
+									<dt>Master Render</dt>
+									<dd>{comp.matchesRender && master?.profileCurrent ? 'Verified current' : comp.matchesRender ? 'Rendered (needs master)' : 'Pending render'}</dd>
+								</div>
+								<div>
+									<dt>Broadcast Status</dt>
+									<dd>{pub ? pub.phase.replaceAll('_', ' ') : 'Local only'}</dd>
+								</div>
+								<div>
+									<dt>Issues & Holds</dt>
+									<dd>
+										{#if issueCount === 0}
+											0 blockers
+										{:else}
+											{issueCount} finding{issueCount === 1 ? '' : 's'}
+											{#if signoff.holdsCleared}(acknowledged){/if}
+										{/if}
+									</dd>
+								</div>
+							</dl>
+
+							{#if issueCount > 0}
+								<div class="hold-log">
+									<ul>
+										{#each comp.technicalIssues as issue, idx (`tech-${idx}`)}
+											<li><code>{issue.code}</code> · {issue.message}</li>
+										{/each}
+										{#each comp.deliveryReadiness.issues ?? [] as issue, idx (`did-${idx}`)}
+											<li><code>{issue.code}</code> · {issue.message}</li>
+										{/each}
+									</ul>
+									<label class="hold-check">
+										<input
+											type="checkbox"
+											checked={signoff.holdsCleared}
+											onchange={(e) =>
+												updateSignoff(comp, {
+													holdsCleared: e.currentTarget.checked,
+													holdsClearedAt: e.currentTarget.checked ? new Date().toISOString() : null
+												})}
+										/>
+										<span>Acknowledge & clear review holds for OCME handoff</span>
+									</label>
+								</div>
+							{/if}
+
+							<div class="signoff-grid">
+								<div class="signoff-role">
+									<label>
+										<span>Operator</span>
+										<input
+											type="text"
+											placeholder="Operator name"
+											value={signoff.operatorName}
+											oninput={(e) => updateSignoff(comp, { operatorName: e.currentTarget.value })}
+										/>
+									</label>
+									<select
+										aria-label={`Operator decision for ${comp.compId}`}
+										value={signoff.operatorDecision}
+										onchange={(e) =>
+											updateSignoff(comp, {
+												operatorDecision: e.currentTarget.value as SignoffDecision,
+												operatorAt: new Date().toISOString()
+											})}
+									>
+										<option value="pending">Pending</option>
+										<option value="approved">Approved</option>
+										<option value="needs_work">Needs work</option>
+									</select>
+								</div>
+								<div class="signoff-role">
+									<label>
+										<span>Curator</span>
+										<input
+											type="text"
+											placeholder="Curator name"
+											value={signoff.curatorName}
+											oninput={(e) => updateSignoff(comp, { curatorName: e.currentTarget.value })}
+										/>
+									</label>
+									<select
+										aria-label={`Curator decision for ${comp.compId}`}
+										value={signoff.curatorDecision}
+										onchange={(e) =>
+											updateSignoff(comp, {
+												curatorDecision: e.currentTarget.value as SignoffDecision,
+												curatorAt: new Date().toISOString()
+											})}
+									>
+										<option value="pending">Pending</option>
+										<option value="approved">Approved</option>
+										<option value="needs_work">Needs work</option>
+									</select>
+								</div>
+							</div>
+
+							<textarea
+								class="signoff-notes"
+								rows="2"
+								placeholder="QC / mastering sign-off notes (included in OCME handoff JSON)…"
+								value={signoff.notes}
+								oninput={(e) => updateSignoff(comp, { notes: e.currentTarget.value })}
+							></textarea>
+
+							<footer class="review-actions">
+								<button
+									type="button"
+									class="btn-primary"
+									onclick={() => downloadOcmeHandoffJson(comp)}
+								>
+									Download OCME Handoff JSON
+								</button>
+								<button
+									type="button"
+									class="btn-ghost"
+									onclick={() => void copyOcmeHandoffJson(comp)}
+								>
+									Copy JSON
+								</button>
+								{#if comp.plan}
+									<a
+										class="btn-link"
+										href={showCompilerApi.showrunnerCsvUrl(comp.compId, plan.revision, comp.plan.digest)}
+									>
+										Showrunner CSV
+									</a>
+								{/if}
+								<button
+									type="button"
+									class="btn-ghost"
+									onclick={() => onNavigateStation?.('compiler')}
+								>
+									Edit in Show Compiler
+								</button>
+							</footer>
+						</article>
+					{/each}
+				</div>
+			</section>
+		{/if}
 	{:else if loading}
 		<p class="empty" role="status">Loading broadcast wheels…</p>
 	{:else if !plan || plan.comps.length === 0}
@@ -548,5 +833,174 @@
 	.sync-item-state {
 		flex-shrink: 0;
 		font-variant-numeric: tabular-nums;
+	}
+	.final-review-shell {
+		flex: 1;
+		overflow-y: auto;
+		padding: 1rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.9rem;
+	}
+	.audit-banner {
+		padding: 0.75rem 1rem;
+		border-radius: var(--radius-lg);
+		border: 1px solid var(--color-border-subtle);
+		font-size: var(--text-xs);
+	}
+	.audit-banner.ok {
+		background: var(--color-status-ok-soft);
+		border-color: var(--color-status-ok);
+		color: var(--color-status-ok);
+	}
+	.audit-banner.warn {
+		background: var(--color-status-warn-soft);
+		border-color: var(--color-status-warn);
+		color: var(--color-status-warn);
+	}
+	.audit-banner ul {
+		margin: 0.45rem 0 0;
+		padding-left: 1.2rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.2rem;
+	}
+	.review-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr));
+		gap: 0.9rem;
+	}
+	.review-card {
+		background: var(--color-surface-card);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
+		padding: 1rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.75rem;
+	}
+	.review-card-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: flex-start;
+		gap: 0.75rem;
+	}
+	.review-card-head h3 {
+		margin: 0;
+		font-size: var(--text-sm);
+		font-weight: var(--weight-semibold);
+	}
+	.review-sub {
+		margin: 0.2rem 0 0;
+		font-size: var(--text-xs);
+		color: var(--color-text-secondary);
+		font-variant-numeric: tabular-nums;
+	}
+	.review-pill {
+		flex-shrink: 0;
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-semibold);
+		padding: 0.2rem 0.55rem;
+		border-radius: var(--radius-full);
+		background: var(--color-surface-inset);
+		color: var(--color-text-secondary);
+		border: 1px solid var(--color-border-subtle);
+	}
+	.review-pill.ok {
+		background: var(--color-status-ok-soft);
+		border-color: var(--color-status-ok);
+		color: var(--color-status-ok);
+	}
+	.review-pill.warn {
+		background: var(--color-status-warn-soft);
+		border-color: var(--color-status-warn);
+		color: var(--color-status-warn);
+	}
+	.custody-facts {
+		margin: 0;
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 0.5rem;
+		padding: 0.6rem 0.75rem;
+		border-radius: var(--radius-md);
+		background: var(--color-surface-sunken);
+		border: 1px solid var(--color-border-subtle);
+	}
+	.custody-facts dt {
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+		text-transform: uppercase;
+		letter-spacing: var(--tracking-wide);
+	}
+	.custody-facts dd {
+		margin: 0.15rem 0 0;
+		font-size: var(--text-xs);
+		font-weight: var(--weight-medium);
+		color: var(--color-text-primary);
+	}
+	.hold-log {
+		padding: 0.6rem 0.75rem;
+		border-radius: var(--radius-md);
+		background: var(--color-status-warn-soft);
+		border: 1px solid var(--color-status-warn);
+		font-size: var(--text-xs);
+		display: flex;
+		flex-direction: column;
+		gap: 0.45rem;
+	}
+	.hold-log ul {
+		margin: 0;
+		padding-left: 1.1rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.2rem;
+	}
+	.hold-check {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+		cursor: pointer;
+		font-weight: var(--weight-medium);
+	}
+	.signoff-grid {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 0.65rem;
+	}
+	.signoff-role {
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+	}
+	.signoff-role label {
+		display: flex;
+		flex-direction: column;
+		gap: 0.2rem;
+		font-size: var(--text-2xs);
+		color: var(--color-text-secondary);
+		text-transform: uppercase;
+		letter-spacing: var(--tracking-wide);
+	}
+	.signoff-role input,
+	.signoff-role select,
+	.signoff-notes {
+		background: var(--color-surface-inset);
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-sm);
+		color: var(--color-text-primary);
+		padding: 0.4rem 0.55rem;
+		font-size: var(--text-xs);
+		font-family: inherit;
+	}
+	.signoff-notes {
+		resize: vertical;
+		width: 100%;
+		box-sizing: border-box;
+	}
+	.review-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.45rem;
+		align-items: center;
 	}
 </style>

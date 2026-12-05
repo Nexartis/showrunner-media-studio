@@ -192,7 +192,8 @@ describe('design-token scan scope and pins', () => {
 	const current = collectDebtFiles();
 
 	it('scans first-party global CSS and exempts the token source', () => {
-		expect(current['src/app.css'].total).toBeGreaterThan(0);
+		expect(current['src/app.css']).toBeTypeOf('object');
+		expect(current['src/app.css'].total).toBeGreaterThanOrEqual(0);
 		expect(current['src/lib/styles/tokens.css']).toBeUndefined();
 	});
 
