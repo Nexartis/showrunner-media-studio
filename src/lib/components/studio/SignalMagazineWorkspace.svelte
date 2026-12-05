@@ -1634,11 +1634,13 @@
 						<div class="rail-card">
 							<h3>Bound Show Track Media</h3>
 							{#if activeTrackForTask}
-								<img
-									class="track-still"
-									src={activeTrackForTask.thumbUrl}
-									alt={activeTrackForTask.title}
-								/>
+								{#if activeTrackForTask.thumbUrl}
+									<img
+										class="track-still"
+										src={activeTrackForTask.thumbUrl}
+										alt={activeTrackForTask.title}
+									/>
+								{/if}
 								<p><strong>{activeTrackForTask.title}</strong> · {activeTrackForTask.artist}</p>
 								<p class="muted">
 									Cue #{activeTrackForTask.position} · {activeTrackForTask.timecode}

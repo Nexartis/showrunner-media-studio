@@ -30,6 +30,7 @@ interface RawCompilerComp {
 	name?: string;
 	title?: string;
 	targetMinutes?: number;
+	clipIds?: string[];
 	items?: Array<{ id: string; kind: string; role?: string }>;
 }
 
@@ -40,15 +41,19 @@ interface RawCatalogItem {
 	artist?: string;
 	creatorName?: string;
 	handle?: string;
+	brandingLabel?: string;
 	contentDid?: string;
 	creatorDid?: string;
 	sourceSha256?: string;
+	originalSha256?: string;
+	sha256?: string;
 	durationSeconds?: number;
 	genre?: string;
 	bpm?: number;
 	energyBand?: string;
 	moods?: string[];
 	themes?: string[];
+	isPremiere?: boolean;
 	neverAired?: boolean;
 	airingCount?: number;
 }
@@ -67,12 +72,15 @@ export const GET: RequestHandler = async (event) => {
 	const requestedCompId = event.url.searchParams.get('compId')?.trim() || null;
 	const requestedIssueParam = event.url.searchParams.get('issue')?.trim() || null;
 
-	const [runtime, providerEnv, stateRes, broadcastRes] = await Promise.all([
+	const [runtime, providerEnv, stateRes, catalogRes, broadcastRes] = await Promise.all([
 		getEmbeddedSignalRuntime(),
 		resolveSignalProviderEnv(),
 		event.fetch('/api/local/show-compiler/state', { headers: { accept: 'application/json' } }).catch(
 			() => null
 		),
+		event
+			.fetch('/api/local/show-compiler/catalog', { headers: { accept: 'application/json' } })
+			.catch(() => null),
 		event
 			.fetch('/api/local/show-compiler/broadcast/status', {
 				headers: { accept: 'application/json' }
@@ -82,7 +90,14 @@ export const GET: RequestHandler = async (event) => {
 
 	const stateData = stateRes?.ok
 		? ((await stateRes.json().catch(() => null)) as {
+				comps?: RawCompilerComp[];
 				state?: { comps?: RawCompilerComp[] };
+				catalog?: RawCatalogItem[];
+			} | null)
+		: null;
+	const catalogData = catalogRes?.ok
+		? ((await catalogRes.json().catch(() => null)) as {
+				items?: RawCatalogItem[];
 				catalog?: RawCatalogItem[];
 			} | null)
 		: null;
@@ -92,16 +107,31 @@ export const GET: RequestHandler = async (event) => {
 			} | null)
 		: null;
 
-	const comps = stateData?.state?.comps ?? [];
-	const catalogById = new Map((stateData?.catalog ?? []).map((item) => [item.id, item]));
+	const comps = stateData?.comps ?? stateData?.state?.comps ?? [];
+	const catalogItems = catalogData?.items ?? catalogData?.catalog ?? stateData?.catalog ?? [];
+	const catalogById = new Map(catalogItems.map((item) => [item.id, item]));
 	const broadcastByComp = broadcastData?.records ?? {};
 
-	const [issues, topics, graph, adapters] = await Promise.all([
+	const [issues, topics, graph, adapters, mediaRes] = await Promise.all([
 		listIssues(runtime.db),
 		listTopics(runtime.db, { limit: 150 }),
 		listOntologyGraph(runtime.db, { limit: 120 }),
-		probeSignalAdapters(providerEnv)
+		probeSignalAdapters(providerEnv),
+		runtime.db
+			.prepare(
+				`SELECT id, topic_id FROM research_media
+				 WHERE topic_id IS NOT NULL AND local_path IS NOT NULL
+				 ORDER BY created_at DESC LIMIT 300`
+			)
+			.all<{ id: string; topic_id: string }>()
+			.catch(() => ({ results: [] as Array<{ id: string; topic_id: string }> }))
 	]);
+	const firstMediaByTopic = new Map<string, string>();
+	for (const row of mediaRes.results ?? []) {
+		if (row.topic_id && !firstMediaByTopic.has(row.topic_id)) {
+			firstMediaByTopic.set(row.topic_id, row.id);
+		}
+	}
 
 	const issueByComp = new Map(
 		issues
@@ -112,7 +142,7 @@ export const GET: RequestHandler = async (event) => {
 
 	// Brand & Label attribution state
 	const runtimeEnv = { ...privateEnv, ...(typeof process !== 'undefined' ? process.env : {}) };
-	let brandReviews: ReturnType<typeof listBrandingReviews>['items'] = [];
+	let brandReviews: ReturnType<typeof listBrandingReviews>['items'];
 	try {
 		brandReviews = listBrandingReviews(runtimeEnv).items.filter((i) => !i.isTest);
 	} catch {
@@ -122,8 +152,11 @@ export const GET: RequestHandler = async (event) => {
 	const brandBySha = new Map(brandReviews.map((b) => [b.sourceSha256, b]));
 
 	const shows = comps.map((c) => {
-		const clipItems = (c.items ?? []).filter((i) => i.kind === 'clip');
-		const runtimeSeconds = (c.items ?? []).reduce(
+		const clipItems =
+			c.items && c.items.length > 0
+				? c.items.filter((i) => i.kind === 'clip')
+				: (c.clipIds ?? []).map((id) => ({ id, kind: 'clip' }));
+		const runtimeSeconds = clipItems.reduce(
 			(sum, i) => sum + (catalogById.get(i.id)?.durationSeconds ?? 0),
 			0
 		);
@@ -168,9 +201,11 @@ export const GET: RequestHandler = async (event) => {
 
 	// Build enriched lineup for the bound show
 	let cumulativeSec = 0;
-	const lineup = (activeComp?.items ?? [])
-		.filter((i) => i.kind === 'clip')
-		.map((cue, idx) => {
+	const activeClipCues =
+		activeComp?.items && activeComp.items.length > 0
+			? activeComp.items.filter((i) => i.kind === 'clip')
+			: (activeComp?.clipIds ?? []).map((id) => ({ id, kind: 'clip', role: undefined as string | undefined }));
+	const lineup = activeClipCues.map((cue, idx) => {
 			const cat = catalogById.get(cue.id);
 			const dur = Math.max(0, Math.round(cat?.durationSeconds ?? 0));
 			const startTimecode = formatTimecodeShort(cumulativeSec);
@@ -180,8 +215,17 @@ export const GET: RequestHandler = async (event) => {
 			const creatorKey = normalizeCreatorKey(artist);
 			const topic = topicByNorm.get(normKey) ?? null;
 			const attr = attrByCreator.get(creatorKey) ?? null;
-			const brandItem = cat?.sourceSha256 ? brandBySha.get(cat.sourceSha256) ?? null : null;
-			const currentHandle = (brandItem?.label.handle || attr?.primaryHandle || cat?.handle || '').trim();
+			const shaCandidates = [cat?.originalSha256, cat?.sourceSha256, cat?.sha256].filter(
+				(s): s is string => Boolean(s)
+			);
+			const brandItem = shaCandidates.map((s) => brandBySha.get(s)).find(Boolean) ?? null;
+			const currentHandle = (
+				brandItem?.label.handle ||
+				attr?.primaryHandle ||
+				cat?.handle ||
+				cat?.brandingLabel ||
+				''
+			).trim();
 			const entity = graph.entities.find(
 				(e) => e.entityType === 'creator' && e.normalizedName === normKey
 			);
@@ -189,6 +233,7 @@ export const GET: RequestHandler = async (event) => {
 			const handleSyncPending = Boolean(
 				monsterHandle && monsterHandle.toLowerCase() !== currentHandle.toLowerCase()
 			);
+			const harvestedMediaId = topic ? firstMediaByTopic.get(topic.id) : undefined;
 
 			return {
 				position: idx + 1,
@@ -200,7 +245,7 @@ export const GET: RequestHandler = async (event) => {
 				handleSyncPending,
 				contentDid: cat?.contentDid || '',
 				creatorDid: cat?.creatorDid || '',
-				sourceSha256: cat?.sourceSha256 || '',
+				sourceSha256: cat?.originalSha256 || cat?.sourceSha256 || cat?.sha256 || '',
 				durationSeconds: dur,
 				timecode: startTimecode,
 				genre: cat?.genre || '',
@@ -208,8 +253,8 @@ export const GET: RequestHandler = async (event) => {
 				energyBand: cat?.energyBand ?? null,
 				moods: cat?.moods ?? [],
 				themes: cat?.themes ?? [],
-				isPremiere: cue.role === 'premiere' || Boolean(cat?.neverAired),
-				thumbUrl: `/api/local/show-compiler/thumb/${encodeURIComponent(cue.id)}`,
+				isPremiere: Boolean(cat?.isPremiere || cue.role === 'premiere' || cat?.neverAired),
+				thumbUrl: harvestedMediaId ? `/api/local/signal/media/${encodeURIComponent(harvestedMediaId)}` : '',
 				brandDecision: brandItem?.decision ?? 'untracked',
 				topicId: topic?.id ?? null,
 				topicStatus: topic?.status ?? 'untracked',
