@@ -93,12 +93,21 @@
 	const chatEntries = $derived<AgentChatEntry[]>(snapshot?.recentChat ?? []);
 	const telemetry = $derived(snapshot?.telemetry ?? null);
 
-	const QUICK_ACTIONS = [
-		{ label: 'What do you see?', text: 'What do you see?' },
-		{ label: 'Check outro', text: 'Check outro' },
-		{ label: 'Creator handles', text: 'Open creator directory' },
-		{ label: 'Poll Showrunner', text: 'Poll showrunner' }
-	];
+	const QUICK_ACTIONS = $derived(
+		telemetry?.station === 'signal'
+			? [
+					{ label: 'Assemble show issue', text: 'Inspect SIGNAL overview and research unverified cast' },
+					{ label: 'Entity ontology', text: 'Inspect SIGNAL entity ontology graph' },
+					{ label: 'Sync handles → Brand', text: 'Sync verified SIGNAL handles to Brand Review' },
+					{ label: 'Open Flipper', text: 'Switch SIGNAL to Flipper view' }
+				]
+			: [
+					{ label: 'What do you see?', text: 'What do you see?' },
+					{ label: 'Check outro', text: 'Check outro' },
+					{ label: 'Creator handles', text: 'Open creator directory' },
+					{ label: 'Poll Showrunner', text: 'Poll showrunner' }
+				]
+	);
 
 	async function scrollBottom(): Promise<void> {
 		await tick();

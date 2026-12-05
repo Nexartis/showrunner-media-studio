@@ -4,6 +4,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import {
+	getIssueWorkspace,
 	listTopics,
 	runTopicResearch,
 	SignalCoreError,
@@ -11,7 +12,7 @@ import {
 	type ShowLineupTrack
 } from '@nexartis/signal-core';
 import { clearResearchValidationCache } from '$lib/server/research-validation';
-import { getEmbeddedSignalRuntime } from '$lib/server/signal-runtime';
+import { getEmbeddedSignalRuntime, resolveSignalProviderEnv } from '$lib/server/signal-runtime';
 import { readStoredDesktopSession } from '$lib/server/local-showrunner-session';
 import { isResponse, localApiError, requireLocalControlPlane } from '../../../_control-plane';
 
@@ -29,7 +30,10 @@ export const POST: RequestHandler = async (event) => {
 	}
 
 	try {
-		const runtime = await getEmbeddedSignalRuntime();
+		const [runtime, providerEnv] = await Promise.all([
+			getEmbeddedSignalRuntime(),
+			resolveSignalProviderEnv()
+		]);
 		const session = readStoredDesktopSession();
 		const rawTracks = Array.isArray(body.tracks) ? body.tracks : [];
 		const tracks: ShowLineupTrack[] = rawTracks
@@ -47,9 +51,11 @@ export const POST: RequestHandler = async (event) => {
 				position: typeof t.position === 'number' ? t.position : index
 			}));
 
+		const compId = typeof body.compId === 'string' ? body.compId : '';
+		const showTitle = typeof body.showTitle === 'string' ? body.showTitle : '';
 		const synced = await syncShowToIssue(runtime.db, {
-			compId: typeof body.compId === 'string' ? body.compId : '',
-			showTitle: typeof body.showTitle === 'string' ? body.showTitle : '',
+			compId,
+			showTitle,
 			broadcastDate: typeof body.broadcastDate === 'string' ? body.broadcastDate : undefined,
 			showrunnerName:
 				typeof body.showrunnerName === 'string'
@@ -60,17 +66,33 @@ export const POST: RequestHandler = async (event) => {
 			actor: 'showrunner-operator'
 		});
 
-		// Auto-run Research Monster on newly seeded open topics (up to 4 per sync call to stay snappy)
 		const autoRun = body.autoResearch !== false;
+		const depth =
+			body.depth === 'standard' || body.depth === 'exhaustive' ? body.depth : 'deep';
+		const maxResearch =
+			typeof body.maxResearch === 'number' && Number.isFinite(body.maxResearch)
+				? Math.min(30, Math.max(0, Math.round(body.maxResearch)))
+				: body.runAll === true
+					? 30
+					: 6;
+
 		let researchedCount = 0;
-		if (autoRun) {
-			const openTopics = (await listTopics(runtime.db, { status: 'open', limit: 20 })).filter(
+		let remainingUnresearched = 0;
+		if (autoRun && maxResearch > 0) {
+			const openTopics = (await listTopics(runtime.db, { status: 'open', limit: 40 })).filter(
 				(t) => !t.sourceDocSlug
 			);
-			for (const topic of openTopics.slice(0, 4)) {
+			const batch = openTopics.slice(0, maxResearch);
+			remainingUnresearched = Math.max(0, openTopics.length - batch.length);
+			for (const topic of batch) {
 				try {
 					await runTopicResearch(runtime.db, topic.id, {
 						workspaceRoot: runtime.workspaceRoot,
+						providerEnv,
+						exaApiKey: providerEnv.exaApiKey,
+						depth,
+						compId,
+						showTitle,
 						actor: 'signal-show-sync'
 					});
 					researchedCount += 1;
@@ -81,8 +103,6 @@ export const POST: RequestHandler = async (event) => {
 			if (researchedCount > 0) clearResearchValidationCache();
 		}
 
-		// Reload workspace so newly compiled dossiers are reflected immediately
-		const { getIssueWorkspace } = await import('@nexartis/signal-core');
 		const freshWorkspace =
 			(await getIssueWorkspace(runtime.db, synced.workspace.issue.issueNumber)) ?? synced.workspace;
 
@@ -92,7 +112,8 @@ export const POST: RequestHandler = async (event) => {
 				workspace: freshWorkspace,
 				topicsCreated: synced.topicsCreated,
 				tasksCreated: synced.tasksCreated,
-				researchedCount
+				researchedCount,
+				remainingUnresearched
 			},
 			{ headers: NO_STORE }
 		);

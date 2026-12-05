@@ -1,9 +1,21 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-export type ProviderId = 'fal' | 'runway' | 'kling' | 'replicate' | 'comfy';
+export type ProviderCategory = 'video' | 'ai' | 'research';
+export type ProviderId =
+	| 'fal'
+	| 'runway'
+	| 'kling'
+	| 'replicate'
+	| 'comfy'
+	| 'openrouter'
+	| 'anthropic'
+	| 'openai'
+	| 'exa'
+	| 'jina'
+	| 'voyage';
 export interface ProviderModel {
 	id: string;
 	label: string;
-	kind: 'video';
+	kind: 'video' | 'ai' | 'research';
 	durations: number[];
 	resolutions: string[];
 	generationSupported: boolean;
@@ -12,6 +24,7 @@ export interface ProviderModel {
 export interface ProviderView {
 	id: ProviderId;
 	label: string;
+	category: ProviderCategory;
 	configured: boolean;
 	credentialHint?: string;
 	source: 'env' | 'credential-store' | 'none';
@@ -33,11 +46,13 @@ export interface ProviderSettingsView {
 export const PROVIDER_CATALOG: ReadonlyArray<{
 	id: ProviderId;
 	label: string;
+	category: ProviderCategory;
 	models: ProviderModel[];
 }> = [
 	{
 		id: 'fal',
 		label: 'fal',
+		category: 'video',
 		models: [
 			{
 				id: 'fal-ai/kling-video/v3/pro/image-to-video',
@@ -77,10 +92,11 @@ export const PROVIDER_CATALOG: ReadonlyArray<{
 			}
 		]
 	},
-	{ id: 'comfy', label: 'Comfy Cloud', models: [] },
+	{ id: 'comfy', label: 'Comfy Cloud', category: 'video', models: [] },
 	{
 		id: 'runway',
 		label: 'Runway',
+		category: 'video',
 		models: [
 			{
 				id: 'gen4.5',
@@ -105,6 +121,7 @@ export const PROVIDER_CATALOG: ReadonlyArray<{
 	{
 		id: 'kling',
 		label: 'Kling direct',
+		category: 'video',
 		models: [
 			{
 				id: 'kling-3.0',
@@ -129,6 +146,7 @@ export const PROVIDER_CATALOG: ReadonlyArray<{
 	{
 		id: 'replicate',
 		label: 'Replicate',
+		category: 'video',
 		models: [
 			{
 				id: 'kwaivgi/kling-v3-video',
@@ -153,11 +171,86 @@ export const PROVIDER_CATALOG: ReadonlyArray<{
 				label: 'Wan 3',
 				kind: 'video',
 				durations: [],
-				resolutions: ['480p', '720p', '1080p'],
+				resolutions: [],
 				generationSupported: false,
 				docsUrl: 'https://replicate.com/alibaba/wan-3'
 			}
 		]
+	},
+	{
+		id: 'openrouter',
+		label: 'OpenRouter (SIGNAL AI)',
+		category: 'ai',
+		models: [
+			{
+				id: 'anthropic/claude-3.5-sonnet',
+				label: 'Claude 3.5 Sonnet',
+				kind: 'ai',
+				durations: [],
+				resolutions: [],
+				generationSupported: false,
+				docsUrl: 'https://openrouter.ai/models'
+			},
+			{
+				id: 'google/gemini-2.5-flash',
+				label: 'Gemini 2.5 Flash',
+				kind: 'ai',
+				durations: [],
+				resolutions: [],
+				generationSupported: false,
+				docsUrl: 'https://openrouter.ai/models'
+			}
+		]
+	},
+	{
+		id: 'anthropic',
+		label: 'Anthropic (SIGNAL AI)',
+		category: 'ai',
+		models: [
+			{
+				id: 'claude-3-5-sonnet-latest',
+				label: 'Claude 3.5 Sonnet',
+				kind: 'ai',
+				durations: [],
+				resolutions: [],
+				generationSupported: false,
+				docsUrl: 'https://docs.anthropic.com/'
+			}
+		]
+	},
+	{
+		id: 'openai',
+		label: 'OpenAI (SIGNAL AI)',
+		category: 'ai',
+		models: [
+			{
+				id: 'gpt-4o-mini',
+				label: 'GPT-4o mini',
+				kind: 'ai',
+				durations: [],
+				resolutions: [],
+				generationSupported: false,
+				docsUrl: 'https://platform.openai.com/docs'
+			}
+		]
+	},
+	{
+		id: 'exa',
+		label: 'Exa Search (Research Monster)',
+		category: 'research',
+		models: []
+	},
+	{
+		id: 'jina',
+		label: 'Jina Reader & Search',
+		category: 'research',
+		models: []
+	},
+	{
+		id: 'voyage',
+		label: 'Voyage Embeddings',
+		category: 'research',
+		models: []
 	}
 ];
 export function isProviderId(value: unknown): value is ProviderId {

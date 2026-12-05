@@ -13,13 +13,25 @@
 import { join, resolve } from 'node:path';
 import { coinReceiptId } from '@nexartis/receipts';
 import {
+	approveArticle,
 	createOrFindTopic,
+	decideEntityMergeProposal,
+	deepenTopicFrontier,
 	generateDraftsForTask,
+	getEntityKnowledgeCard,
+	hybridSearchChunks,
 	listIssues,
+	listOntologyGraph,
 	listSignalDocs,
+	listTopicFrontier,
 	listTopics,
+	probeSignalAdapters,
+	publishIssue,
+	rewriteArticleSelection,
 	runTopicResearch,
-	searchSignalCorpus
+	searchSignalCorpus,
+	selectDraft,
+	updateIssueEdition
 } from '@nexartis/signal-core';
 import { z } from 'zod';
 import {
@@ -50,7 +62,7 @@ import { fetchUnifiedMultiSourceCatalog } from '../multi-source-catalog';
 import { clearResearchValidationCache, resolveExaApiKey } from '../research-validation';
 import { getShowrunnerAutopilot } from '../showrunner-autopilot';
 import { getShowrunnerDownloadManager } from '../showrunner-downloads';
-import { getEmbeddedSignalRuntime } from '../signal-runtime';
+import { getEmbeddedSignalRuntime, resolveSignalProviderEnv } from '../signal-runtime';
 import { resolveArtifactRoot } from '../media-boundary';
 import { getOrCreateShowCompilerEngine } from '../show-compiler/engine';
 import {
@@ -1135,27 +1147,54 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 		}),
 
 		// ────────────────────────────────────────────────────────────────────────
-		// 4. EMBEDDED SIGNAL RESEARCH MONSTER & MAGAZINE
+		// 4. EMBEDDED SIGNAL RESEARCH MONSTER, ONTOLOGY & MAGAZINE FLIPPER
 		// ────────────────────────────────────────────────────────────────────────
+		makeAction({
+			name: 'signal_health',
+			family: 'signal',
+			description:
+				'Check embedded SIGNAL adapter health (Exa, Jina, yt-dlp, LLM, Hybrid Vectors) and ontology graph counts.',
+			authorityTier: 'read',
+			schema: z.object({}),
+			async execute() {
+				const [rt, env] = await Promise.all([
+					getEmbeddedSignalRuntime(),
+					resolveSignalProviderEnv()
+				]);
+				const [adapters, graph] = await Promise.all([
+					probeSignalAdapters(env),
+					listOntologyGraph(rt.db, { limit: 100 })
+				]);
+				return {
+					layer1: `SIGNAL adapters checked (${adapters.filter((a) => a.status === 'ready').length} keyed ready) · ${graph.entities.length} entities · ${graph.relationships.length} ontology links.`,
+					data: { adapters, entityCount: graph.entities.length, relationshipCount: graph.relationships.length }
+				};
+			}
+		}),
+
 		makeAction({
 			name: 'signal_overview',
 			family: 'signal',
 			description:
-				'Inspect embedded SIGNAL Research Monster dossiers, open research topics, and SIGNAL Magazine issues.',
+				'Inspect embedded SIGNAL Research Monster dossiers, open research topics, ontology counts, and SIGNAL Magazine issues.',
 			authorityTier: 'read',
 			schema: z.object({}),
 			async execute() {
 				const rt = await getEmbeddedSignalRuntime();
-				const [docs, topics, issues] = await Promise.all([
+				const [docs, topics, issues, graph] = await Promise.all([
 					listSignalDocs(rt.db, { limit: 60 }),
 					listTopics(rt.db, { limit: 60 }),
-					listIssues(rt.db)
+					listIssues(rt.db),
+					listOntologyGraph(rt.db, { limit: 100 })
 				]);
 				return {
-					layer1: `SIGNAL Embedded: ${docs.length} dossiers · ${topics.length} topics · ${issues.length} magazine issue(s).`,
+					layer1: `SIGNAL Embedded: ${docs.length} dossiers · ${topics.length} topics · ${graph.entities.length} entities · ${issues.length} magazine issue(s).`,
 					data: {
 						docCount: docs.length,
 						topicCount: topics.length,
+						entityCount: graph.entities.length,
+						relationshipCount: graph.relationships.length,
+						pendingMerges: graph.proposals.filter((p) => p.status === 'pending').length,
 						issues,
 						recentDocs: docs.slice(0, 15).map((d) => ({
 							slug: d.slug,
@@ -1171,7 +1210,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 		makeAction({
 			name: 'signal_search',
 			family: 'signal',
-			description: 'Search the embedded SIGNAL creator research corpus (FTS5 + title coverage ranking).',
+			description: 'Hybrid search (FTS5 + local packed Float32 vectors + RRF) across SIGNAL dossiers and captures.',
 			authorityTier: 'read',
 			schema: z.object({
 				query: z.string().trim().min(1).max(200),
@@ -1179,10 +1218,13 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			}),
 			async execute(args) {
 				const rt = await getEmbeddedSignalRuntime();
-				const hits = await searchSignalCorpus(rt.db, { query: args.query, limit: args.limit });
+				const [hits, hybridHits] = await Promise.all([
+					searchSignalCorpus(rt.db, { query: args.query, limit: args.limit }),
+					hybridSearchChunks(rt.db, args.query, { limit: args.limit })
+				]);
 				return {
-					layer1: `SIGNAL search for "${args.query}" returned ${hits.length} dossier hit(s).`,
-					data: { hits }
+					layer1: `SIGNAL hybrid search for "${args.query}" returned ${hits.length} dossier hit(s) and ${hybridHits.length} vector chunk(s).`,
+					data: { hits, hybridHits }
 				};
 			}
 		}),
@@ -1191,15 +1233,25 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'signal_run_topic_research',
 			family: 'signal',
 			description:
-				'Run the embedded SIGNAL Research Monster for a creator or track, compile a verified dossier, and sync any discovered social handles into the Creator Attribution Registry.',
+				'Run recursive SIGNAL Research Monster (depth 1..3) for a creator/track, harvest media, project entities & ontology links, and sync social handles.',
 			authorityTier: 'codrive_safe',
-			spotlightTarget: () => ({ target: 'station-signal', caption: 'Running SIGNAL research' }),
+			drivesUi: true,
+			spotlightTarget: (args) => ({
+				target: 'signal-monster-wire',
+				caption: `Researching ${args.subject}`
+			}),
 			schema: z.object({
 				subject: z.string().trim().min(1).max(160),
-				featuredWork: z.string().max(200).optional()
+				featuredWork: z.string().max(200).optional(),
+				depth: z.enum(['standard', 'deep', 'exhaustive']).default('deep'),
+				compId: z.string().max(40).optional(),
+				showTitle: z.string().max(180).optional()
 			}),
-			async execute(args, { agentId }) {
-				const rt = await getEmbeddedSignalRuntime();
+			async execute(args, { agentId, hub, agentLabel }) {
+				const [rt, providerEnv] = await Promise.all([
+					getEmbeddedSignalRuntime(),
+					resolveSignalProviderEnv()
+				]);
 				const { topic } = await createOrFindTopic(rt.db, {
 					subject: args.subject,
 					topicKind: 'creator',
@@ -1207,19 +1259,161 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				});
 				const detail = await runTopicResearch(rt.db, topic.id, {
 					workspaceRoot: rt.workspaceRoot,
-					exaApiKey: resolveExaApiKey(),
+					providerEnv,
+					exaApiKey: providerEnv.exaApiKey ?? resolveExaApiKey(),
+					depth: args.depth,
+					compId: args.compId ?? null,
+					showTitle: args.showTitle ?? null,
 					actor: agentId
 				});
 				await syncAttributionsFromSignalDb().catch(() => {});
 				clearResearchValidationCache();
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'signal' }
+				});
 				return {
-					layer1: `Compiled SIGNAL dossier for ${args.subject} (${detail.extractedHandles.length} handle(s) found).`,
+					layer1: `Compiled SIGNAL dossier for ${args.subject} (${detail.sources.length} source(s), ${detail.extractedHandles.length} handle(s), depth=${args.depth}).`,
 					data: {
 						topicId: detail.id,
 						slug: detail.sourceDocSlug,
 						extractedHandles: detail.extractedHandles,
-						claimCount: detail.claims.length
+						claimCount: detail.claims.length,
+						sourceCount: detail.sources.length
 					}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'signal_research_deepen',
+			family: 'signal',
+			description:
+				'Recursively crawl queued depth-2/depth-3 frontier URLs for a research topic, harvest media, and update the ontology graph.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: () => ({ target: 'signal-frontier-queue', caption: 'Deepening research frontier' }),
+			schema: z.object({
+				topicId: z.string().trim().min(1).max(80),
+				maxUrls: z.number().int().min(1).max(8).default(4)
+			}),
+			async execute(args, { hub, agentId, agentLabel }) {
+				const [rt, providerEnv] = await Promise.all([
+					getEmbeddedSignalRuntime(),
+					resolveSignalProviderEnv()
+				]);
+				const res = await deepenTopicFrontier(rt.db, args.topicId, {
+					workspaceRoot: rt.workspaceRoot,
+					providerEnv,
+					exaApiKey: providerEnv.exaApiKey ?? resolveExaApiKey(),
+					maxUrls: args.maxUrls
+				});
+				const frontier = await listTopicFrontier(rt.db, args.topicId);
+				clearResearchValidationCache();
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'signal' }
+				});
+				return {
+					layer1: `Deepened frontier for ${args.topicId}: fetched ${res.fetched} page(s), queued ${res.queuedNext} next-hop URL(s).`,
+					data: { fetched: res.fetched, failed: res.failed, queuedNext: res.queuedNext, frontier }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'signal_entity_graph',
+			family: 'signal',
+			description: 'Inspect the canonical SIGNAL Entity & Ontology Knowledge Graph (creators, works, AI tools, shows, relationships, merge proposals).',
+			authorityTier: 'read',
+			spotlightTarget: () => ({ target: 'signal-ontology-graph', caption: 'Inspecting entity ontology' }),
+			schema: z.object({
+				entityType: z.enum(['creator', 'work', 'tool', 'network', 'genre', 'event', 'sponsor', 'show']).optional(),
+				limit: z.number().int().min(5).max(150).default(60)
+			}),
+			async execute(args) {
+				const rt = await getEmbeddedSignalRuntime();
+				const graph = await listOntologyGraph(rt.db, {
+					entityType: args.entityType ?? null,
+					limit: args.limit
+				});
+				return {
+					layer1: `Ontology graph: ${graph.entities.length} entities · ${graph.relationships.length} relationships · ${graph.proposals.filter((p) => p.status === 'pending').length} pending merge proposal(s).`,
+					data: graph
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'signal_entity_card',
+			family: 'signal',
+			description: 'Inspect a full Entity Knowledge Card (aliases, relationships, claims, show appearances, conflicts, media).',
+			authorityTier: 'read',
+			schema: z.object({
+				entityId: z.string().trim().min(1).max(160)
+			}),
+			async execute(args) {
+				const rt = await getEmbeddedSignalRuntime();
+				const card = await getEntityKnowledgeCard(rt.db, args.entityId);
+				if (!card) throw new Error(`Entity ${args.entityId} not found.`);
+				return {
+					layer1: `Entity Card "${card.entity.canonicalName}" (${card.entity.entityType}): ${card.relationships.length} links · ${card.claims.length} claims · ${card.appearances.length} issue appearance(s).`,
+					data: { card }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'signal_entity_merge_decide',
+			family: 'signal',
+			description: 'Approve, reject, or reverse (unmerge) an entity merge proposal in the SIGNAL ontology graph (operator confirmed).',
+			authorityTier: 'operator_confirm',
+			drivesUi: true,
+			spotlightTarget: () => ({ target: 'signal-entity-merge-card', caption: 'Entity merge decision' }),
+			schema: z.object({
+				proposalId: z.string().trim().min(1).max(80),
+				decision: z.enum(['approve', 'reject', 'reverse'])
+			}),
+			async execute(args, { agentId, hub, agentLabel }) {
+				const rt = await getEmbeddedSignalRuntime();
+				const res = await decideEntityMergeProposal(rt.db, args.proposalId, args.decision, agentId);
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'signal' }
+				});
+				return {
+					layer1: `Entity merge proposal ${args.proposalId}: ${res.status}.`,
+					data: res
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'signal_sync_handles_to_branding',
+			family: 'signal',
+			description: 'Sync verified SIGNAL creator social handles into the Creator Attribution Registry and Brand & Label queue.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: () => ({ target: 'signal-verify-sync-branding-btn', caption: 'Syncing verified handles to Brand Review' }),
+			schema: z.object({}),
+			async execute(_args, { hub, agentId, agentLabel }) {
+				const res = await syncAttributionsFromSignalDb();
+				clearResearchValidationCache();
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'branding' }
+				});
+				return {
+					layer1: `Synced SIGNAL verified handles into Brand & Label (${res.syncedCreators.length} updated across ${res.scannedDocs} dossier(s)).`,
+					data: res
 				};
 			}
 		}),
@@ -1227,8 +1421,10 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 		makeAction({
 			name: 'signal_generate_draft',
 			family: 'signal',
-			description: 'Generate editorial article draft variants for a SIGNAL Magazine pipeline task.',
+			description: 'Generate 3 editorial article draft variants (creator-first, work-first, digest) for a SIGNAL Magazine task.',
 			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: () => ({ target: 'signal-draft-angles-tray', caption: 'Generating 3 editorial angles' }),
 			schema: z.object({
 				taskId: z.string().trim().min(1).max(80)
 			}),
@@ -1238,6 +1434,173 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				return {
 					layer1: `Generated ${drafts.length} editorial draft variant(s) for task ${args.taskId}.`,
 					data: { count: drafts.length, drafts }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'signal_select_draft',
+			family: 'signal',
+			description: 'Promote a generated SIGNAL draft variant into the active article canvas for a task.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: () => ({ target: 'signal-editorial-canvas', caption: 'Promoting draft to spread canvas' }),
+			schema: z.object({
+				draftId: z.string().trim().min(1).max(80)
+			}),
+			async execute(args, { agentId, hub, agentLabel }) {
+				const rt = await getEmbeddedSignalRuntime();
+				const article = await selectDraft(rt.db, args.draftId, agentId);
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'signal' }
+				});
+				return {
+					layer1: `Promoted draft ${args.draftId} into spread article "${article.title}".`,
+					data: { article }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'signal_article_rewrite',
+			family: 'signal',
+			description: 'Rewrite a passage in crisp SIGNAL editorial voice (tighten, remove_hype, ground_citation, punch_dek).',
+			authorityTier: 'codrive_safe',
+			schema: z.object({
+				text: z.string().trim().min(1).max(6000),
+				preset: z.enum(['tighten', 'remove_hype', 'ground_citation', 'punch_dek']).default('tighten')
+			}),
+			async execute(args) {
+				const env = await resolveSignalProviderEnv();
+				const res = await rewriteArticleSelection(env, { text: args.text, preset: args.preset });
+				return {
+					layer1: `Rewrote passage (${args.preset}) via ${res.model}.`,
+					data: res
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'signal_reorder_spreads',
+			family: 'signal',
+			description: 'Reorder spreads and assign sections/templates in a SIGNAL Magazine issue.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: () => ({ target: 'signal-spread-sequencer', caption: 'Updating spread sequence' }),
+			schema: z.object({
+				issueNumber: z.number().int().min(1),
+				spreads: z.array(
+					z.object({
+						taskId: z.string().min(1),
+						editorialSection: z.string().optional(),
+						spreadTemplate: z.string().optional(),
+						sortOrder: z.number().int().min(0)
+					})
+				)
+			}),
+			async execute(args, { hub, agentId, agentLabel }) {
+				const rt = await getEmbeddedSignalRuntime();
+				const ws = await updateIssueEdition(rt.db, args.issueNumber, { spreads: args.spreads });
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'signal' }
+				});
+				return {
+					layer1: `Updated ${args.spreads.length} spread(s) in Issue #${args.issueNumber}.`,
+					data: { issueNumber: args.issueNumber, spreadCount: ws?.tasks.length ?? 0 }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'signal_approve_article',
+			family: 'signal',
+			description: 'Run Voice & Citation gates and approve a SIGNAL article for publication (operator confirmed).',
+			authorityTier: 'operator_confirm',
+			drivesUi: true,
+			spotlightTarget: () => ({ target: 'signal-article-approve-btn', caption: 'Approving SIGNAL spread' }),
+			schema: z.object({
+				articleId: z.string().trim().min(1).max(80)
+			}),
+			async execute(args, { agentId, hub, agentLabel }) {
+				const rt = await getEmbeddedSignalRuntime();
+				const article = await approveArticle(rt.db, args.articleId, agentId);
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'signal' }
+				});
+				return {
+					layer1: `Approved SIGNAL article "${article.title}".`,
+					data: { article }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'signal_publish_issue',
+			family: 'signal',
+			description: 'Publish an approved SIGNAL Magazine issue to interactive Flipper HTML, Markdown, and OCME manifest (operator confirmed).',
+			authorityTier: 'operator_confirm',
+			drivesUi: true,
+			spotlightTarget: () => ({ target: 'signal-publish-btn', caption: 'Publishing SIGNAL Flipper edition' }),
+			schema: z.object({
+				issueNumber: z.number().int().min(1)
+			}),
+			async execute(args, { agentId, hub, agentLabel }) {
+				const rt = await getEmbeddedSignalRuntime();
+				const pub = await publishIssue(rt.db, args.issueNumber, {
+					workspaceRoot: rt.workspaceRoot,
+					actor: agentId
+				});
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'signal' }
+				});
+				return {
+					layer1: `Published SIGNAL Issue ${pub.label} (${pub.articleCount} spreads) -> ${pub.htmlPath}`,
+					data: { publication: pub }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'signal_flipper_navigate',
+			family: 'signal',
+			description: 'Navigate the live Research & SIGNAL station between Research & Ontology, Edition Composer, and Interactive Flipper spreads.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: () => ({ target: 'signal-flipper-stage', caption: 'Navigating SIGNAL Flipper' }),
+			schema: z.object({
+				tab: z.enum(['research', 'composer', 'flipper']).default('flipper'),
+				spreadIndex: z.number().int().min(0).optional()
+			}),
+			async execute(args, { hub, agentId, agentLabel }) {
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'navigate_station',
+					payload: { station: 'signal', tab: args.tab }
+				});
+				if (args.spreadIndex !== undefined) {
+					hub.dispatchUiCommand({
+						agentId,
+						agentLabel,
+						type: 'select_item',
+						payload: { station: 'signal', spreadIndex: args.spreadIndex }
+					});
+				}
+				return {
+					layer1: `Switched Research & SIGNAL to ${args.tab}${args.spreadIndex !== undefined ? ` (spread #${args.spreadIndex + 1})` : ''}.`,
+					data: args
 				};
 			}
 		}),

@@ -11,12 +11,24 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
+	captureUrlMultiAdapter,
+	discoverViaJinaSearch,
+	type SignalProviderEnv
+} from './adapters.ts';
+import {
 	extractSocialHandles,
 	getSignalDoc,
 	normalizeSubjectKey,
 	slugify,
 	upsertSignalDoc
 } from './corpus.ts';
+import {
+	enqueueFrontierUrls,
+	harvestMediaAssets,
+	listTopicFrontier,
+	projectDossierToOntology
+} from './ontology-engine.ts';
+import { indexDocumentAndCaptures } from './vector-search.ts';
 import {
 	SignalCoreError,
 	type ResearchClaimRecord,
@@ -308,6 +320,13 @@ export interface CreateTopicInput {
 export interface RunResearchOptions {
 	workspaceRoot?: string;
 	exaApiKey?: string;
+	providerEnv?: SignalProviderEnv;
+	depth?: 'standard' | 'deep' | 'exhaustive';
+	compId?: string | null;
+	showTitle?: string | null;
+	genre?: string;
+	contentDid?: string | null;
+	creatorDid?: string | null;
 	actor?: string;
 	fetchFn?: typeof fetch;
 	skipNetwork?: boolean;
@@ -778,11 +797,16 @@ export async function runTopicResearch(
 				`"${topic.subject}" (site:youtube.com OR site:instagram.com OR site:tiktok.com OR site:suno.com)`
 			];
 
-			const exaKey =
-				opts.exaApiKey?.trim() ||
-				process.env.EXA_API_KEY?.trim() ||
-				process.env.SIGNAL_EXA_API_KEY?.trim() ||
-				'';
+			const env: SignalProviderEnv = {
+				...opts.providerEnv,
+				exaApiKey:
+					opts.providerEnv?.exaApiKey?.trim() ||
+					opts.exaApiKey?.trim() ||
+					process.env.EXA_API_KEY?.trim() ||
+					process.env.SIGNAL_EXA_API_KEY?.trim() ||
+					undefined
+			};
+			const exaKey = env.exaApiKey ?? '';
 
 			if (exaKey) {
 				let exaTotal = 0;
@@ -790,7 +814,7 @@ export async function runTopicResearch(
 					const exaHits = await discoverViaExa(q, exaKey, fetchFn).catch(() => []);
 					discovered.push(...exaHits);
 					exaTotal += exaHits.length;
-					if (discovered.length >= 6) break;
+					if (discovered.length >= 8) break;
 				}
 				await recordRunEvent(db, {
 					runId,
@@ -800,6 +824,26 @@ export async function runTopicResearch(
 					adapter: 'exa',
 					payload: { count: exaTotal, queries }
 				});
+			}
+
+			if (discovered.length < 4) {
+				let jinaTotal = 0;
+				for (const q of queries.slice(0, 2)) {
+					const jinaHits = await discoverViaJinaSearch(q, env.jinaApiKey, fetchFn).catch(() => []);
+					discovered.push(...jinaHits);
+					jinaTotal += jinaHits.length;
+					if (discovered.length >= 6) break;
+				}
+				if (jinaTotal > 0) {
+					await recordRunEvent(db, {
+						runId,
+						topicId,
+						eventType: 'discover.completed',
+						step: 'discover',
+						adapter: 'jina_search',
+						payload: { count: jinaTotal }
+					});
+				}
 			}
 
 			if (discovered.length < 3) {
@@ -821,6 +865,9 @@ export async function runTopicResearch(
 			}
 		}
 
+		const depthLevel = opts.depth === 'exhaustive' ? 3 : opts.depth === 'standard' ? 1 : 2;
+		const maxWave1Urls = depthLevel >= 3 ? 7 : depthLevel === 2 ? 6 : 5;
+
 		// Deduplicate discovered URLs
 		const uniqueHits: DiscoveredHit[] = [];
 		const seenUrls = new Set<string>();
@@ -829,14 +876,19 @@ export async function runTopicResearch(
 			if (seenUrls.has(norm)) continue;
 			seenUrls.add(norm);
 			uniqueHits.push(h);
-			if (uniqueHits.length >= 5) break;
+			if (uniqueHits.length >= maxWave1Urls) break;
 		}
 
-		// Capture stage
+		// Capture stage (multi-adapter: yt-dlp YouTube + Jina Reader + SSRF Direct)
 		await db
 			.prepare("UPDATE research_runs SET current_step = 'capture', updated_at = ? WHERE id = ?")
 			.bind(nowIso(), runId)
 			.run();
+
+		const providerEnv: SignalProviderEnv = {
+			...opts.providerEnv,
+			exaApiKey: opts.providerEnv?.exaApiKey || opts.exaApiKey
+		};
 
 		const capturedEvidence: Array<{
 			source: ResearchSourceRecord;
@@ -844,12 +896,15 @@ export async function runTopicResearch(
 			excerpt: string;
 			text: string;
 		}> = [];
+		const outboundForFrontier: string[] = [];
 
 		for (const hit of uniqueHits) {
-			const fetched = opts.skipNetwork ? null : await fetchPublicPageText(hit.url, fetchFn);
-			const bodyText = fetched?.text || hit.snippet || hit.title;
-			const title = fetched?.title || hit.title;
-			const markdown = `Source: ${hit.url}\nAdapter: ${hit.adapter}\nTitle: ${title}\n\n${bodyText}\n`;
+			const multi = opts.skipNetwork ? null : await captureUrlMultiAdapter(hit.url, providerEnv, fetchFn);
+			const fetched = multi ? null : opts.skipNetwork ? null : await fetchPublicPageText(hit.url, fetchFn);
+			const bodyText = multi?.markdown || fetched?.text || hit.snippet || hit.title;
+			const title = multi?.title || fetched?.title || hit.title;
+			const method = multi?.retrievalMethod ?? hit.adapter;
+			const markdown = `Source: ${hit.url}\nAdapter: ${method}\nTitle: ${title}\n\n${bodyText}\n`;
 			const sha = sha256Hex(markdown);
 			const storageRel = `content/.captures/${sha.slice(0, 2)}/${sha.slice(2, 4)}/${sha}.md`;
 
@@ -860,6 +915,7 @@ export async function runTopicResearch(
 			}
 
 			const source = await upsertSource(db, { url: hit.url, label: title });
+			const capId = `cap_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
 			await db
 				.prepare(
 					`INSERT INTO research_captures (
@@ -868,15 +924,15 @@ export async function runTopicResearch(
 					 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 				)
 				.bind(
-					`cap_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
+					capId,
 					topicId,
 					runId,
 					hit.url,
 					hit.url.toLowerCase(),
 					sha,
 					storageRel,
-					fetched?.status ?? null,
-					hit.adapter,
+					multi?.httpStatus ?? fetched?.status ?? null,
+					method,
 					title,
 					Buffer.byteLength(markdown, 'utf8'),
 					bodyText.slice(0, 320),
@@ -885,12 +941,80 @@ export async function runTopicResearch(
 				)
 				.run();
 
+			await db
+				.prepare(`INSERT OR IGNORE INTO research_topic_captures (topic_id, capture_id, role) VALUES (?, ?, 'source')`)
+				.bind(topicId, capId)
+				.run();
+
+			if (multi?.outboundUrls?.length) {
+				outboundForFrontier.push(...multi.outboundUrls);
+			}
+			if (!opts.skipNetwork && opts.workspaceRoot && multi?.imageUrls?.length) {
+				await harvestMediaAssets(db, {
+					topicId,
+					captureId: capId,
+					workspaceRoot: opts.workspaceRoot,
+					imageUrls: multi.imageUrls,
+					subject: topic.subject,
+					fetchFn
+				}).catch(() => 0);
+			}
+
 			capturedEvidence.push({
 				source,
 				title,
 				excerpt: bodyText.slice(0, 320),
 				text: bodyText
 			});
+		}
+
+		// Recursive Frontier enqueue + optional depth-2/3 wave
+		if (outboundForFrontier.length > 0) {
+			const queuedCount = await enqueueFrontierUrls(db, {
+				topicId,
+				subject: topic.subject,
+				featuredWork: topic.featuredWork,
+				urls: outboundForFrontier.filter((u) => !seenUrls.has(u.replace(/\/+$/, '').toLowerCase())),
+				depth: 2
+			});
+			if (queuedCount > 0) {
+				await recordRunEvent(db, {
+					runId,
+					topicId,
+					eventType: 'frontier.queued',
+					step: 'deepen',
+					payload: { depth: 2, queuedCount }
+				});
+			}
+			if (!opts.skipNetwork && depthLevel >= 2 && capturedEvidence.length < maxWave1Urls) {
+				const frontier = (await listTopicFrontier(db, topicId))
+					.filter((f) => f.status === 'queued' && f.onTarget)
+					.slice(0, depthLevel >= 3 ? 3 : 2);
+				for (const item of frontier) {
+					const page = await captureUrlMultiAdapter(item.url, providerEnv, fetchFn);
+					await db
+						.prepare(`UPDATE research_url_frontier SET status = ?, fetched_at = ? WHERE id = ?`)
+						.bind(page ? 'fetched' : 'failed', nowIso(), item.id)
+						.run();
+					if (!page) continue;
+					const src = await upsertSource(db, { url: item.url, label: page.title });
+					capturedEvidence.push({
+						source: src,
+						title: page.title,
+						excerpt: page.markdown.slice(0, 320),
+						text: page.markdown
+					});
+					if (depthLevel >= 3 && page.outboundUrls.length > 0) {
+						await enqueueFrontierUrls(db, {
+							topicId,
+							subject: topic.subject,
+							featuredWork: topic.featuredWork,
+							urls: page.outboundUrls,
+							depth: 3
+						});
+					}
+				}
+			}
 		}
 
 		// Extract & Compile stage
@@ -1020,6 +1144,29 @@ export async function runTopicResearch(
 			}
 		}
 
+		// Project canonical entities, mentions, relationships & local hybrid vectors
+		const onto = await projectDossierToOntology(db, {
+			docSlug: slug,
+			subject: topic.subject,
+			topicKind: topic.topicKind,
+			featuredWork: topic.featuredWork,
+			markdown: markdownBody,
+			handles,
+			genre: opts.genre,
+			compId: opts.compId,
+			showTitle: opts.showTitle,
+			contentDid: opts.contentDid,
+			creatorDid: opts.creatorDid
+		}).catch(() => null);
+
+		await indexDocumentAndCaptures(db, {
+			topicId,
+			docSlug: slug,
+			title: topic.subject,
+			markdown: markdownBody,
+			sourceKind: 'doc'
+		}).catch(() => undefined);
+
 		const finishedAt = nowIso();
 		const finalTopicStatus: TopicStatus =
 			verifiedStatus === 'verified' ? 'draft_ready' : 'needs_operator';
@@ -1061,6 +1208,8 @@ export async function runTopicResearch(
 				slug,
 				sourcesCaptured: capturedEvidence.length,
 				handlesFound: handles.map((h) => h.handle),
+				entitiesExtracted: onto?.extractedCount ?? 0,
+				relationshipsCreated: onto?.relationshipsCreated ?? 0,
 				researchStatus: verifiedStatus
 			}
 		});
@@ -1090,4 +1239,104 @@ export async function runTopicResearch(
 		});
 		throw new SignalCoreError(500, 'research_run_failed', msg);
 	}
+}
+
+export async function deepenTopicFrontier(
+	db: SignalDatabase,
+	topicId: string,
+	opts: RunResearchOptions & { maxUrls?: number } = {}
+): Promise<{
+	fetched: number;
+	failed: number;
+	queuedNext: number;
+	detail: ResearchTopicDetail | null;
+}> {
+	const topic = await getTopicDetail(db, topicId);
+	if (!topic) throw new SignalCoreError(404, 'topic_not_found', `Research topic ${topicId} not found.`);
+	const frontier = (await listTopicFrontier(db, topicId))
+		.filter((f) => f.status === 'queued')
+		.slice(0, Math.min(8, Math.max(1, opts.maxUrls ?? 4)));
+
+	const env: SignalProviderEnv = {
+		...opts.providerEnv,
+		exaApiKey: opts.providerEnv?.exaApiKey || opts.exaApiKey
+	};
+	const fetchFn = opts.fetchFn ?? fetch;
+	let fetched = 0;
+	let failed = 0;
+	let queuedNext = 0;
+
+	for (const item of frontier) {
+		const page = opts.skipNetwork ? null : await captureUrlMultiAdapter(item.url, env, fetchFn);
+		await db
+			.prepare(`UPDATE research_url_frontier SET status = ?, fetched_at = ? WHERE id = ?`)
+			.bind(page ? 'fetched' : 'failed', nowIso(), item.id)
+			.run();
+		if (!page) {
+			failed++;
+			continue;
+		}
+		fetched++;
+		const src = await upsertSource(db, { url: item.url, label: page.title });
+		if (topic.doc?.slug) {
+			const claimId = `clm_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+			await db
+				.prepare(
+					`INSERT INTO research_claims (id, doc_slug, claim_text, confidence, verified, created_at)
+					 VALUES (?, ?, ?, 'observed', ?, ?)`
+				)
+				.bind(
+					claimId,
+					topic.doc.slug,
+					`${page.title}: ${page.markdown.slice(0, 220)}`,
+					src.sourceTier <= 2 ? 1 : 0,
+					nowIso()
+				)
+				.run();
+			await db
+				.prepare(`INSERT OR IGNORE INTO research_claim_sources (claim_id, source_id) VALUES (?, ?)`)
+				.bind(claimId, src.id)
+				.run();
+			await indexDocumentAndCaptures(db, {
+				topicId,
+				docSlug: topic.doc.slug,
+				title: page.title,
+				markdown: page.markdown,
+				sourceKind: 'capture'
+			}).catch(() => undefined);
+		}
+		if (opts.workspaceRoot && page.imageUrls.length > 0) {
+			await harvestMediaAssets(db, {
+				topicId,
+				workspaceRoot: opts.workspaceRoot,
+				imageUrls: page.imageUrls,
+				subject: topic.subject,
+				fetchFn
+			}).catch(() => 0);
+		}
+		if (item.depth < 3 && page.outboundUrls.length > 0) {
+			queuedNext += await enqueueFrontierUrls(db, {
+				topicId,
+				subject: topic.subject,
+				featuredWork: topic.featuredWork,
+				urls: page.outboundUrls,
+				depth: item.depth + 1
+			});
+		}
+	}
+
+	const refreshed = await getTopicDetail(db, topicId);
+	if (refreshed?.doc) {
+		await projectDossierToOntology(db, {
+			docSlug: refreshed.doc.slug,
+			subject: refreshed.subject,
+			topicKind: refreshed.topicKind,
+			featuredWork: refreshed.featuredWork,
+			markdown: refreshed.doc.body,
+			handles: refreshed.extractedHandles,
+			compId: opts.compId,
+			showTitle: opts.showTitle
+		}).catch(() => undefined);
+	}
+	return { fetched, failed, queuedNext, detail: refreshed };
 }

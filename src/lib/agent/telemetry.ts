@@ -21,6 +21,11 @@ export interface StationContextPatch {
 	dirty?: boolean;
 	openDrawers?: string[];
 	player?: Partial<OperatorPlayerState> | null;
+	activeCompId?: string | null;
+	activeIssueNumber?: number | null;
+	activeTopicId?: string | null;
+	activeSpreadId?: string | null;
+	flipperSpreadIndex?: number | null;
 }
 
 export function publishOperatorContext(patch: StationContextPatch): void {

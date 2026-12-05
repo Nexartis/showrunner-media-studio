@@ -20,7 +20,13 @@ const ENV_NAMES: Record<ProviderId, string> = {
 	comfy: 'COMFY_API_KEY',
 	runway: 'RUNWAY_API_KEY',
 	kling: 'KLING_API_KEY',
-	replicate: 'REPLICATE_API_TOKEN'
+	replicate: 'REPLICATE_API_TOKEN',
+	openrouter: 'OPENROUTER_API_KEY',
+	anthropic: 'ANTHROPIC_API_KEY',
+	openai: 'OPENAI_API_KEY',
+	exa: 'EXA_API_KEY',
+	jina: 'JINA_API_KEY',
+	voyage: 'VOYAGE_API_KEY'
 };
 const SERVICE = 'com.nexartis.aimvs.media-studio.providers';
 export class ProviderSettingsError extends Error {
@@ -318,7 +324,7 @@ export function createProviderSettingsService(options: ProviderSettingsOptions) 
 			const catalog = PROVIDER_CATALOG.find((p) => p.id === input.providerId)!;
 			if (
 				input.defaultModelId !== undefined &&
-				!(input.providerId === 'comfy' && input.defaultModelId === '') &&
+				!(catalog.models.length === 0 && input.defaultModelId === '') &&
 				!catalog.models.some((m) => m.id === input.defaultModelId)
 			)
 				throw new ProviderSettingsError('provider_model_invalid', 400, 'Select a listed model');
@@ -475,6 +481,55 @@ export function probeRequest(id: ProviderId, key: string): { url: string; init: 
 						'Content-Type': 'application/json'
 					},
 					body: JSON.stringify({ limit: 1 })
+				}
+			};
+		case 'openrouter':
+			return {
+				url: 'https://openrouter.ai/api/v1/auth/key',
+				init: { headers: { Authorization: `Bearer ${key}` } }
+			};
+		case 'anthropic':
+			return {
+				url: 'https://api.anthropic.com/v1/models',
+				init: {
+					headers: {
+						'x-api-key': key,
+						'anthropic-version': '2023-06-01'
+					}
+				}
+			};
+		case 'openai':
+			return {
+				url: 'https://api.openai.com/v1/models',
+				init: { headers: { Authorization: `Bearer ${key}` } }
+			};
+		case 'exa':
+			return {
+				url: 'https://api.exa.ai/search',
+				init: {
+					method: 'POST',
+					headers: {
+						'x-api-key': key,
+						'Content-Type': 'application/json'
+					},
+					body: JSON.stringify({ query: 'music video', numResults: 1 })
+				}
+			};
+		case 'jina':
+			return {
+				url: 'https://r.jina.ai/https://example.com',
+				init: { headers: { Authorization: `Bearer ${key}` } }
+			};
+		case 'voyage':
+			return {
+				url: 'https://api.voyageai.com/v1/embeddings',
+				init: {
+					method: 'POST',
+					headers: {
+						Authorization: `Bearer ${key}`,
+						'Content-Type': 'application/json'
+					},
+					body: JSON.stringify({ input: ['ping'], model: 'voyage-3-lite' })
 				}
 			};
 	}

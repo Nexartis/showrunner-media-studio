@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { callSignalLlm, type SignalProviderEnv } from './adapters.ts';
 import { countWords, getSignalDoc, normalizeSubjectKey, slugify } from './corpus.ts';
 import { createOrFindTopic } from './research-engine.ts';
 import { DEFAULT_SIGNAL_VOICE_MODEL } from './schema.ts';
@@ -1314,55 +1315,119 @@ export async function publishIssue(
 	];
 	await writeFile(markdownPath, mdSections.join('\n'), 'utf8');
 
-	// Build clean print-ready editorial HTML magazine edition
-	const htmlArticles = publishable
+	// Build self-contained interactive 2-page SIGNAL Magazine Flipper HTML edition (with print layout)
+	const flipperSpreads = [
+		{
+			kicker: `SIGNAL MAGAZINE · ISSUE ${label}${workspace.issue.linkedShow ? ` · ${workspace.issue.linkedShow.showrunnerName}` : ''}`,
+			title: workspace.issue.title,
+			dek: workspace.issue.mission || `Published ${now.slice(0, 10)}`,
+			bodyHtml: workspace.issue.linkedShow
+				? `<p><strong>Companion Broadcast:</strong> ${escapeHtml(workspace.issue.linkedShow.showTitle)} · ${workspace.issue.linkedShow.trackCount} featured tracks · ${escapeHtml(workspace.issue.linkedShow.broadcastDate)}</p><p>Flip through spreads with your keyboard <code>&larr;</code> / <code>&rarr;</code> arrows or the issue filmstrip below.</p>`
+				: `<p>Flip through spreads with your keyboard <code>&larr;</code> / <code>&rarr;</code> arrows or the issue filmstrip below.</p>`,
+			section: 'Cover'
+		},
+		...publishable.map((t) => ({
+			kicker: t.editorialSection || 'Feature',
+			title: t.article!.title,
+			dek: t.article!.dek || '',
+			bodyHtml: markdownToSimpleHtml(t.article!.body),
+			section: t.editorialSection || 'Feature'
+		}))
+	];
+
+	const htmlSpreads = flipperSpreads
 		.map(
-			(t) => `
-		<article class="story">
-			<div class="section-tag">${escapeHtml(t.editorialSection || 'Feature')}</div>
-			<h2>${escapeHtml(t.article!.title)}</h2>
-			${t.article!.dek ? `<p class="dek">${escapeHtml(t.article!.dek)}</p>` : ''}
-			<div class="story-body">${markdownToSimpleHtml(t.article!.body)}</div>
-		</article>`
+			(s, idx) => `
+		<section class="spread" data-spread="${idx}" ${idx === 0 ? 'data-active="true"' : ''}>
+			<div class="page page-left">
+				<div class="kicker">${escapeHtml(s.kicker)}</div>
+				<h2>${escapeHtml(s.title)}</h2>
+				${s.dek ? `<p class="dek">${escapeHtml(s.dek)}</p>` : ''}
+				<div class="page-num">Page ${idx * 2 + 1}</div>
+			</div>
+			<div class="page page-right">
+				<div class="story-body">${s.bodyHtml}</div>
+				<div class="page-num">Page ${idx * 2 + 2}</div>
+			</div>
+		</section>`
 		)
 		.join('\n');
+
+	const htmlFilmstrip = flipperSpreads
+		.map(
+			(s, idx) =>
+				`<button type="button" class="strip-btn${idx === 0 ? ' active' : ''}" data-jump="${idx}">${String(idx + 1).padStart(2, '0')} · ${escapeHtml(s.section)}</button>`
+		)
+		.join('');
 
 	const htmlDoc = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>${escapeHtml(workspace.issue.title)} — Issue ${label}</title>
+<title>${escapeHtml(workspace.issue.title)} — SIGNAL Issue ${label}</title>
 <style>
-  body { margin: 0; font-family: Georgia, 'Times New Roman', serif; background: #faf9f6; color: #171717; line-height: 1.65; }
-  .masthead { background: #111318; color: #f6f7f9; padding: 3rem 2rem 2.5rem; border-bottom: 4px solid #d4af37; }
-  .masthead-inner { max-width: 820px; margin: 0 auto; }
-  .kicker { font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 0.78rem; letter-spacing: 0.16em; text-transform: uppercase; color: #d4af37; font-weight: 700; }
-  .masthead h1 { margin: 0.5rem 0 0.6rem; font-size: 2.35rem; line-height: 1.15; }
-  .masthead p { margin: 0; color: #c7cbd4; font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 0.96rem; }
-  main { max-width: 820px; margin: 0 auto; padding: 2.5rem 2rem 4rem; }
-  .story { padding-bottom: 2.5rem; margin-bottom: 2.5rem; border-bottom: 1px solid #dedad2; }
-  .section-tag { font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 0.72rem; letter-spacing: 0.14em; text-transform: uppercase; color: #7a5f11; font-weight: 700; }
-  .story h2 { margin: 0.35rem 0 0.5rem; font-size: 1.75rem; line-height: 1.25; }
-  .dek { font-size: 1.12rem; color: #474747; font-style: italic; margin: 0 0 1.25rem; }
-  .story-body h2, .story-body h3 { font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 1.05rem; margin-top: 1.4rem; }
-  .story-body a { color: #1d4ed8; }
-  footer { max-width: 820px; margin: 0 auto; padding: 1.5rem 2rem 3rem; font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 0.8rem; color: #666; }
-  @media print { body { background: #fff; } .story { break-inside: avoid; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: Georgia, 'Times New Roman', serif; background: #0d0d10; color: #171717; min-height: 100vh; display: flex; flex-direction: column; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; padding: 0.75rem 1.25rem; background: #141418; color: #f4f4f5; border-bottom: 1px solid #27272a; font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 0.82rem; }
+  .brand { font-weight: 700; letter-spacing: 0.14em; color: #ff582d; text-transform: uppercase; }
+  .nav-btns { display: flex; gap: 0.5rem; align-items: center; }
+  .nav-btns button { background: #27272a; color: #f4f4f5; border: 1px solid #3f3f46; border-radius: 6px; padding: 0.35rem 0.7rem; cursor: pointer; font-size: 0.78rem; }
+  .nav-btns button:hover { background: #3f3f46; }
+  main { flex: 1; display: flex; align-items: center; justify-content: center; padding: 1.5rem; }
+  .spread { display: none; width: min(1120px, 100%); min-height: 620px; grid-template-columns: 1fr 1fr; background: #faf9f6; border-radius: 10px; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,0.55); }
+  .spread[data-active="true"] { display: grid; }
+  .page { padding: 2.5rem 2.25rem; display: flex; flex-direction: column; position: relative; }
+  .page-left { border-right: 1px solid #e5e1d8; background: linear-gradient(90deg, #faf9f6 94%, #ece7dd 100%); }
+  .page-right { background: linear-gradient(90deg, #f0ece3 0%, #faf9f6 6%); overflow-y: auto; max-height: 74vh; }
+  .kicker { font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 0.72rem; letter-spacing: 0.16em; text-transform: uppercase; color: #ff582d; font-weight: 700; }
+  .page h2 { margin: 0.65rem 0; font-size: 2rem; line-height: 1.15; color: #111114; }
+  .dek { font-size: 1.08rem; color: #52525b; font-style: italic; line-height: 1.5; margin: 0.25rem 0 0; }
+  .story-body { font-size: 0.98rem; line-height: 1.68; color: #1f1f23; }
+  .story-body h2, .story-body h3 { font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 1rem; margin-top: 1.25rem; }
+  .story-body a { color: #0284c7; }
+  .page-num { margin-top: auto; padding-top: 1.5rem; font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 0.7rem; color: #71717a; letter-spacing: 0.08em; text-transform: uppercase; }
+  .filmstrip { display: flex; gap: 0.4rem; overflow-x: auto; padding: 0.75rem 1.25rem; background: #141418; border-top: 1px solid #27272a; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+  .strip-btn { background: #1f1f23; color: #a1a1aa; border: 1px solid #27272a; border-radius: 999px; padding: 0.3rem 0.75rem; font-size: 0.74rem; cursor: pointer; white-space: nowrap; }
+  .strip-btn.active { background: #ff582d; color: #09090b; border-color: #ff582d; font-weight: 700; }
+  @media (max-width: 820px) { .spread { grid-template-columns: 1fr; } .page-right { max-height: none; } }
+  @media print { body { background: #fff; } .topbar, .filmstrip { display: none; } main { display: block; padding: 0; } .spread { display: grid !important; box-shadow: none; break-after: page; margin-bottom: 1rem; } .page-right { max-height: none; } }
 </style>
 </head>
 <body>
-  <header class="masthead">
-    <div class="masthead-inner">
-      <div class="kicker">SIGNAL MAGAZINE · ISSUE ${label}${workspace.issue.linkedShow ? ` · ${escapeHtml(workspace.issue.linkedShow.showrunnerName)}` : ''}</div>
-      <h1>${escapeHtml(workspace.issue.title)}</h1>
-      <p>${escapeHtml(workspace.issue.mission || `Published ${now.slice(0, 10)}`)}</p>
+  <header class="topbar">
+    <div class="brand">SIGNAL · ISSUE ${label}</div>
+    <div>${escapeHtml(workspace.issue.title)}</div>
+    <div class="nav-btns">
+      <button type="button" id="prevBtn">&larr; Prev</button>
+      <span id="counter">1 / ${flipperSpreads.length}</span>
+      <button type="button" id="nextBtn">Next &rarr;</button>
+      <button type="button" onclick="window.print()">Print / PDF</button>
     </div>
   </header>
-  <main>
-    ${htmlArticles}
-  </main>
-  <footer>Published by Showrunner Media Studio · SIGNAL Editorial Desk · ${escapeHtml(now)}</footer>
+  <main>${htmlSpreads}</main>
+  <nav class="filmstrip" aria-label="Issue spreads">${htmlFilmstrip}</nav>
+  <script>
+    (function(){
+      var spreads = Array.from(document.querySelectorAll('.spread'));
+      var btns = Array.from(document.querySelectorAll('.strip-btn'));
+      var counter = document.getElementById('counter');
+      var idx = 0;
+      function show(n){
+        idx = Math.max(0, Math.min(spreads.length - 1, n));
+        spreads.forEach(function(el, i){ if (i === idx) el.setAttribute('data-active','true'); else el.removeAttribute('data-active'); });
+        btns.forEach(function(b, i){ b.classList.toggle('active', i === idx); });
+        if (counter) counter.textContent = (idx + 1) + ' / ' + spreads.length;
+      }
+      document.getElementById('prevBtn').addEventListener('click', function(){ show(idx - 1); });
+      document.getElementById('nextBtn').addEventListener('click', function(){ show(idx + 1); });
+      btns.forEach(function(b){ b.addEventListener('click', function(){ show(Number(b.getAttribute('data-jump'))); }); });
+      window.addEventListener('keydown', function(e){
+        if (e.key === 'ArrowRight') show(idx + 1);
+        else if (e.key === 'ArrowLeft') show(idx - 1);
+      });
+    })();
+  </script>
 </body>
 </html>`;
 	await writeFile(htmlPath, htmlDoc, 'utf8');
@@ -1454,4 +1519,113 @@ export async function publishIssue(
 		articleCount: publishable.length,
 		compId: workspace.issue.linkedShow?.compId ?? null
 	};
+}
+
+/**
+ * Reorder spreads and assign sections/templates for a SIGNAL Magazine issue,
+ * persisting directly into `issue_workspaces.edition_json` and `pipeline_tasks`.
+ */
+export async function updateIssueEdition(
+	db: SignalDatabase,
+	issueNumber: number,
+	input: {
+		spreads: Array<{
+			taskId: string;
+			editorialSection?: string;
+			spreadTemplate?: string;
+			sortOrder: number;
+		}>;
+		title?: string;
+		mission?: string;
+	}
+): Promise<SignalIssueWorkspace | null> {
+	const now = nowIso();
+	for (const s of input.spreads) {
+		await db
+			.prepare(
+				`UPDATE pipeline_tasks
+				 SET sort_order = ?,
+				     editorial_section = COALESCE(?, editorial_section),
+				     spread_template = COALESCE(?, spread_template),
+				     updated_at = ?
+				 WHERE id = ? AND issue_number = ?`
+			)
+			.bind(
+				s.sortOrder,
+				s.editorialSection ?? null,
+				s.spreadTemplate ?? null,
+				now,
+				s.taskId,
+				issueNumber
+			)
+			.run();
+	}
+	await db
+		.prepare(
+			`UPDATE issue_workspaces
+			 SET edition_json = ?,
+			     title = COALESCE(?, title),
+			     mission = COALESCE(?, mission),
+			     updated_at = ?
+			 WHERE issue_number = ?`
+		)
+		.bind(
+			JSON.stringify({ spreads: input.spreads, updatedAt: now }),
+			input.title?.trim() || null,
+			input.mission !== undefined ? input.mission : null,
+			now,
+			issueNumber
+		)
+		.run();
+	return getIssueWorkspace(db, issueNumber);
+}
+
+/**
+ * Voice-aware SIGNAL editorial rewrite: uses configured LLM (OpenRouter / Anthropic / OpenAI)
+ * when keyed, and falls back deterministically (stripping banned hype phrases & tightening cadence)
+ * when running 100% offline.
+ */
+export async function rewriteArticleSelection(
+	env: SignalProviderEnv,
+	input: {
+		text: string;
+		preset: 'tighten' | 'remove_hype' | 'ground_citation' | 'punch_dek';
+		context?: string;
+		citations?: Array<{ label: string; url: string }>;
+	}
+): Promise<{ rewritten: string; model: string }> {
+	const banned = DEFAULT_SIGNAL_VOICE_MODEL.vocabulary.banned;
+	const instructionMap: Record<typeof input.preset, string> = {
+		tighten: 'Tighten this passage to crisp SIGNAL editorial cadence. Cut filler, preserve every factual detail and markdown link.',
+		remove_hype: `Remove promotional hype and banned AI buzzwords (${banned.join(', ')}). Keep tone direct, craft-focused, and factual.`,
+		ground_citation: 'Rewrite this passage so claims are anchored to the supplied source citations using inline markdown links.',
+		punch_dek: 'Rewrite this as a sharp, intriguing 1-sentence magazine dek (under 24 words) with zero buzzwords.'
+	};
+	const citationBlock = input.citations?.length
+		? `\nAvailable verified sources:\n${input.citations.map((c) => `- [${c.label}](${c.url})`).join('\n')}`
+		: '';
+
+	const llm = await callSignalLlm(
+		env,
+		'You are the senior copy editor for SIGNAL Magazine (AI Music Video Show). Return ONLY the rewritten text without preamble or quotes.',
+		`${instructionMap[input.preset]}${citationBlock}\n\nText to rewrite:\n${input.text}`
+	);
+	if (llm?.text) {
+		return { rewritten: llm.text, model: llm.model };
+	}
+
+	// Deterministic offline SIGNAL voice tightening
+	let cleaned = input.text.trim();
+	for (const phrase of banned) {
+		cleaned = cleaned.replace(new RegExp(`\\b${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi'), 'distinctive');
+	}
+	cleaned = cleaned
+		.replace(/\b(in order to)\b/gi, 'to')
+		.replace(/\b(very|really|extremely|incredibly|truly)\s+/gi, '')
+		.replace(/\s{2,}/g, ' ')
+		.trim();
+	if (input.preset === 'ground_citation' && input.citations?.[0] && !cleaned.includes('](')) {
+		cleaned = `${cleaned} ([${input.citations[0].label}](${input.citations[0].url}))`;
+	}
+	return { rewritten: cleaned, model: 'signal-voice-offline' };
 }
