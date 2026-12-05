@@ -20,6 +20,22 @@ export type {
 	TransitionSuggestion
 };
 
+import type {
+	AdvisoryDisposition,
+	CrossShowOverlap,
+	NightAnalyticsReport,
+	ProgrammingInsight,
+	ShowAnalyticsReport
+} from './analytics';
+export type {
+	AdvisoryDisposition,
+	CrossShowOverlap,
+	NightAnalyticsReport,
+	ProgrammingInsight,
+	ShowAnalyticsReport
+};
+export { analyzeNightLineup, analyzeShow, computeAutoSeparatedCueIndex } from './analytics';
+
 export const SHOW_COMPILER_API_BASE = '/api/local/show-compiler';
 const WORKING_CRATE_KEY = 'dj-sets-working-crates';
 const ORDER_DRAFTS_KEY = 'aimvs-operator-order-drafts-v1';
@@ -45,6 +61,7 @@ export interface CompilationRecord {
 	bookends?: { intro: string | null; end: string | null };
 	premiereChoices?: Record<string, string>;
 	defaultTransitionTemplate?: BroadcastTransitionTemplateId;
+	advisoryDispositions?: Record<string, AdvisoryDisposition>;
 }
 
 export interface CatalogItem {
@@ -1006,4 +1023,37 @@ export async function fetchTransitionSuggestions(compId: string): Promise<Transi
 	return requestCompilerEndpoint<TransitionSuggestionsResponse>(
 		`/transition-suggestions?compId=${encodeURIComponent(compId)}`
 	);
+}
+
+export interface ProgrammingAnalyticsResponse extends NightAnalyticsReport {
+	ok: boolean;
+	schema: string;
+	revision: number;
+	generatedAt: string;
+	activeShow: ShowAnalyticsReport | null;
+}
+
+export async function fetchProgrammingAnalytics(compId?: string): Promise<ProgrammingAnalyticsResponse> {
+	const qs = compId ? `?compId=${encodeURIComponent(compId)}` : '';
+	return requestCompilerEndpoint<ProgrammingAnalyticsResponse>(`/analytics${qs}`);
+}
+
+export async function keepAdvisoryChoice(options: {
+	compId: string;
+	insightId: string;
+	keep?: boolean;
+	reason?: string;
+}): Promise<{
+	ok: boolean;
+	compId: string;
+	insightId: string;
+	kept: boolean;
+	revision: number;
+	advisoryDispositions: Record<string, AdvisoryDisposition>;
+}> {
+	return requestCompilerEndpoint('/advisories/keep', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify(options)
+	});
 }

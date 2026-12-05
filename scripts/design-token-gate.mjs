@@ -98,6 +98,7 @@ export const PINNED = {
 	"src/lib/components/studio/ProductionClipTiming.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/ProviderSettingsPanel.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/ReviewQueue.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
+	"src/lib/components/studio/show-compiler/CompilationInsightsPanel.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/show-compiler/MetadataCorrectionsDrawer.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/show-compiler/ShowCompilerModals.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/show-compiler/studio-controls.css": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },

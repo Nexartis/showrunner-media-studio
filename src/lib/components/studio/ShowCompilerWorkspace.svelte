@@ -8,10 +8,13 @@
 	import ReviewQueue from './ReviewQueue.svelte';
 	import StudioWorkspace from './StudioWorkspace.svelte';
 	import MetadataCorrectionsDrawer from './show-compiler/MetadataCorrectionsDrawer.svelte';
+	import CompilationInsightsPanel from './show-compiler/CompilationInsightsPanel.svelte';
 	import ShowCompilerModals, { type ActiveCompilerModal } from './show-compiler/ShowCompilerModals.svelte';
 	import './show-compiler/studio-controls.css';
 	import {
 		analyzeCatalogIntelligence,
+		analyzeNightLineup,
+		computeAutoSeparatedCueIndex,
 		effectiveCatalogItem,
 		fetchBroadcastHistory,
 		fetchTransitionSuggestions,
@@ -20,6 +23,7 @@
 		humanAssetTypeLabel,
 		humanCueRoleLabel,
 		hydrateCompilationRecord,
+		keepAdvisoryChoice,
 		loadSessionDrafts,
 		loadWorkingCrates,
 		matchesCatalogSearch,
@@ -84,7 +88,6 @@
 		onActiveCompChange,
 		onDraftStateChange,
 		onNavigateStation,
-		onOpenCodrive,
 		embedded = false
 	}: Props = $props();
 
@@ -126,6 +129,7 @@
 	let defaultChannelId = $state<string | null>(null);
 	let broadcastRecords = $state<Record<string, CompilationBroadcastRecord>>({});
 	let nightStripCollapsed = $state(true);
+	let insightsExpanded = $state(false);
 
 	// Preview player state
 	let playerSource = $state<PlayerSource>('playlist');
@@ -783,6 +787,115 @@
 				? 'over'
 				: 'short'
 	);
+
+	// Live isomorphic Programming Intelligence & Analytics (updates instantaneously on every edit, never blocks)
+	const nightAnalytics = $derived.by(() =>
+		analyzeNightLineup({
+			comps: comps.map((c) => {
+				const hydrated = hydrateCompilationRecord(c);
+				return {
+					id: hydrated.id,
+					title: hydrated.title || hydrated.name || hydrated.id,
+					name: hydrated.name,
+					targetMinutes: hydrated.targetMinutes,
+					defaultTransitionTemplate: hydrated.defaultTransitionTemplate,
+					advisoryDispositions: hydrated.advisoryDispositions,
+					items: Array.isArray(hydrated.items)
+						? hydrated.items
+						: hydrated.clipIds.map((id) => ({ id, kind: 'clip' as const }))
+				};
+			}),
+			catalog: catalogItems.map((item) => {
+				const eff = effectiveCatalogById.get(item.id) ?? item;
+				return {
+					...eff,
+					sentBack: corrections.entries[item.id]?.review?.state === 'sent_back'
+				};
+			}),
+			externalAuditFindings: (planStatus?.programming?.issues ?? []).map((iss) => ({
+				code: iss.code,
+				message: iss.message,
+				compIds: iss.compIds,
+				itemId: iss.id,
+				severity: iss.severity
+			}))
+		})
+	);
+
+	const activeShowAnalytics = $derived(
+		activeComp
+			? (nightAnalytics.shows.find((s) => s.compId === activeComp.id) ?? null)
+			: null
+	);
+
+	async function handleKeepAdvisory(insightId: string, keep: boolean) {
+		if (!activeComp) return;
+		const compId = activeComp.id;
+		try {
+			const res = await keepAdvisoryChoice({ compId, insightId, keep });
+			if (res.ok) {
+				comps = comps.map((c) =>
+					c.id === compId ? { ...c, advisoryDispositions: res.advisoryDispositions } : c
+				);
+				revision = res.revision;
+				setStatus(
+					keep
+						? 'Curator choice kept — advisory acknowledged and remembered.'
+						: 'Advisory reopened for review.',
+					'ok'
+				);
+			}
+		} catch (err) {
+			setStatus(err instanceof Error ? err.message : 'Could not save curator choice.', 'error');
+		}
+	}
+
+	function handleAutoSeparateCue(cueIndex: number) {
+		if (reviewOnly || !activeComp) return;
+		const dest = computeAutoSeparatedCueIndex(activeItems, effectiveCatalogById, cueIndex);
+		if (dest === null) {
+			setStatus('No non-adjacent slot found in this show — you can keep this double-feature as intended.', 'info');
+			return;
+		}
+		reorderCue(cueIndex, dest > cueIndex ? dest + 1 : dest);
+		setStatus(`Moved cue #${cueIndex + 1} to #${dest + 1} to space out the creator.`, 'ok');
+	}
+
+	function handleApplySingleTransition(suggestion: import('$lib/show-compiler/client').TransitionSuggestion) {
+		if (reviewOnly || !activeComp) return;
+		mutateActiveComp((draft) => {
+			const items = [...(draft.items ?? activeItems)];
+			if (items[suggestion.index]) {
+				items[suggestion.index] = {
+					...items[suggestion.index],
+					transitionToNext: { ...suggestion.suggested, source: 'auto' }
+				};
+			}
+			return { ...draft, items };
+		});
+		setStatus(`Applied ${suggestion.suggested.templateId.replaceAll('_', ' ')} after cue #${suggestion.index + 1}.`, 'ok');
+	}
+
+	function handleApplyAnalyticsTransitions() {
+		if (reviewOnly || !activeComp || !activeShowAnalytics) return;
+		const changes = activeShowAnalytics.pacing.transitionSuggestions.filter(
+			(s) => s.suggested.templateId !== s.currentTemplateId
+		);
+		if (!changes.length) return;
+		mutateActiveComp((draft) => {
+			const items = [...(draft.items ?? activeItems)];
+			for (const s of changes) {
+				if (items[s.index]) {
+					items[s.index] = {
+						...items[s.index],
+						transitionToNext: { ...s.suggested, source: 'auto' }
+					};
+				}
+			}
+			return { ...draft, items };
+		});
+		setStatus(`Applied ${changes.length} transition pacing suggestion(s).`, 'ok');
+	}
 
 	const nightOverview = $derived.by(() => {
 		const seenClips = new SvelteMap<string, string[]>();
@@ -2411,8 +2524,21 @@
 				>
 					+ New
 				</button>
-				<button type="button" class="btn-ghost toolbar-btn" onclick={() => void openAuditModal()}>
-					Audit
+				<button
+					type="button"
+					class="btn-ghost toolbar-btn"
+					onclick={() => (insightsExpanded = !insightsExpanded)}
+					title="Toggle live Compilation Intelligence & Analytics (advisory only — never blocks)"
+				>
+					Insights{#if activeShowAnalytics && activeShowAnalytics.openAdvisoryCount > 0} ({activeShowAnalytics.openAdvisoryCount}){/if}
+				</button>
+				<button
+					type="button"
+					class="btn-ghost toolbar-btn"
+					onclick={() => void openAuditModal()}
+					title="View full night-wide advisory summary"
+				>
+					Night Report
 				</button>
 				<button
 					type="button"
@@ -3132,15 +3258,41 @@
 							</div>
 						</header>
 
+						{#if activeShowAnalytics}
+							<CompilationInsightsPanel
+								analytics={activeShowAnalytics}
+								crossShowOverlaps={nightAnalytics.crossShowOverlaps}
+								expanded={insightsExpanded}
+								{busy}
+								onToggleExpanded={() => (insightsExpanded = !insightsExpanded)}
+								onSelectCue={(idx) => {
+									auditionItem = null;
+									playerSource = 'playlist';
+									playerIndex = idx;
+									previewCollapsed = false;
+								}}
+								onKeepAdvisory={(id, keep) => void handleKeepAdvisory(id, keep)}
+								onAutoSeparateCue={(idx) => handleAutoSeparateCue(idx)}
+								onApplyTransition={(sug) => handleApplySingleTransition(sug)}
+								onApplyAllTransitions={() => handleApplyAnalyticsTransitions()}
+								onAnalyzeAudio={() => void handleSuggestPacing()}
+								onInspectItem={(id) => (drawerItemId = id)}
+								onFilterLibrary={(q) => {
+									searchQuery = q;
+									librarySource = 'local';
+								}}
+							/>
+						{/if}
+
 						{#if activeSummary?.refusal}
-							<div class="diag-banner error" role="alert">
-								<strong>Plan blocked ({activeSummary.refusal.code}):</strong>
+							<div class="diag-banner warn" role="status">
+								<strong>Plan note ({activeSummary.refusal.code}):</strong>
 								<span>{activeSummary.refusal.message}</span>
 							</div>
 						{/if}
 						{#if (activeSummary?.technicalIssues?.length ?? 0) > 0}
 							<div class="diag-banner warn" role="status">
-								<strong>{activeSummary!.technicalIssues.length} technical issue(s):</strong>
+								<strong>{activeSummary!.technicalIssues.length} media integrity note(s):</strong>
 								<span>{activeSummary!.technicalIssues.map((t) => t.message).join(' · ')}</span>
 							</div>
 						{/if}

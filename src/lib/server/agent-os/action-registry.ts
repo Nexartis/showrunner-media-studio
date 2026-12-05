@@ -2050,7 +2050,14 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						const meta = byId.get(c.id);
 						if (typeof meta?.energy === 'number') energies.push(meta.energy);
 						if (typeof meta?.bpm === 'number') bpms.push(meta.bpm);
-						if (String(meta?.genre ?? '').toLowerCase() === 'premiere') premiereCount += 1;
+						if (
+							meta?.isPremiere ||
+							c.role === 'premiere' ||
+							(Array.isArray(meta?.tags) && meta.tags.some((t: string) => /premiere/iu.test(t))) ||
+							String(meta?.genre ?? '').toLowerCase() === 'premiere'
+						) {
+							premiereCount += 1;
+						}
 					}
 					const p = planById.get(comp.id);
 					const pub = pubRecords[comp.id] ?? null;
@@ -2087,8 +2094,44 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						totalCatalogClips,
 						duplicateClipIds: [...duplicateClipIds],
 						programmingOk: Boolean(plan?.programming?.ok),
+						advisoryOnly: true,
 						shows
 					}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_programming_analytics',
+			family: 'compiler',
+			description:
+				'Run the non-blocking Programming Intelligence & Compilation Analytics Service across the active show or entire night lineup: returns live energy/BPM curves, loudness profile, freshness/premiere ratios, mood/genre/theme diversity, artist spacing, cross-show overlaps, and curator-kept advisory choices. Never blocks curator workflows.',
+			authorityTier: 'read',
+			schema: z.object({
+				compId: z.string().regex(/^comp-\d{2}$/u).optional()
+			}),
+			async execute(args, ctx) {
+				const out =
+					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
+						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
+						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
+				const engine = getOrCreateShowCompilerEngine({
+					out,
+					repoRoot: process.cwd(),
+					baseApiPath: '/api/local/show-compiler'
+				});
+				const qs = args.compId ? `?compId=${encodeURIComponent(args.compId)}` : '';
+				const res = await engine.handle(
+					new Request(`http://127.0.0.1/api/local/show-compiler/analytics${qs}`, {
+						headers: { origin: 'http://127.0.0.1' }
+					}),
+					'analytics'
+				);
+				const data = (await res.json()) as Record<string, any>;
+				if (!res.ok) throw new Error(String(data.message ?? data.error ?? 'Analytics unavailable.'));
+				return {
+					layer1: String(data.summary ?? 'Programming analytics computed (advisory only).'),
+					data
 				};
 			}
 		}),

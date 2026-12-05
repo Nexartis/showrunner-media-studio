@@ -42,6 +42,12 @@ import {
 	showrunnerPlaylistCsv
 } from '../../../../scripts/dj-sets-delivery-package.mjs';
 import { SHOW_COMPILER_OPERATOR_ACTIONS } from '../../show-compiler/operator-actions.ts';
+import {
+	analyzeNightLineup,
+	type AdvisoryDisposition,
+	type AnalyticsCatalogCue,
+	type AnalyticsCompInput
+} from '../../show-compiler/analytics.ts';
 import { writeJsonAtomic } from '../atomic-file.ts';
 import { scanIncomingVideos } from '../branding-inventory.ts';
 import { brandingStore, resolveIncomingRoot } from '../branding-service.ts';
@@ -1119,10 +1125,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			(!bookends ||
 				typeof bookends !== 'object' ||
 				Array.isArray(bookends) ||
-				!catalog.programmeMedia ||
 				!validStationCue(bookends.intro) ||
-				!validStationCue(bookends.end) ||
-				(bookends.intro !== null && bookends.intro === bookends.end))
+				!validStationCue(bookends.end))
 		) {
 			throw new Error('invalid_station_bookends');
 		}
@@ -1131,10 +1135,33 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			throw new Error('invalid_premiere_choices');
 		}
 		const premiereChoices = Object.fromEntries(
-			Object.entries(choices ?? {}).filter(([clipId]) => clipIds.includes(clipId))
+			Object.entries(choices ?? {}).filter(
+				([clipId, bumperId]) => clipIds.includes(clipId) && typeof bumperId === 'string' && lookup.get(bumperId) === 'bumper'
+			)
 		);
-		if (Object.values(premiereChoices).some((id) => !catalog.programmeMedia?.premiereIds.includes(id))) {
-			throw new Error('invalid_premiere_choice');
+		const rawDispositions = comp.advisoryDispositions;
+		const advisoryDispositions: Record<string, AdvisoryDisposition> = {};
+		if (rawDispositions && typeof rawDispositions === 'object' && !Array.isArray(rawDispositions)) {
+			for (const [key, val] of Object.entries(rawDispositions)) {
+				if (
+					typeof key === 'string' &&
+					key.length > 0 &&
+					key.length <= 240 &&
+					val &&
+					typeof val === 'object' &&
+					(val as AdvisoryDisposition).decision === 'kept'
+				) {
+					const d = val as AdvisoryDisposition;
+					advisoryDispositions[key] = {
+						decision: 'kept',
+						decidedAt: typeof d.decidedAt === 'string' ? d.decidedAt : new Date().toISOString(),
+						...(typeof d.reason === 'string' && d.reason.trim() ? { reason: d.reason.trim().slice(0, 240) } : {}),
+						...(typeof d.decidedBy === 'string' && d.decidedBy.trim()
+							? { decidedBy: d.decidedBy.trim().slice(0, 80) }
+							: {})
+					};
+				}
+			}
 		}
 		return {
 			id: comp.id,
@@ -1144,6 +1171,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			...(targetFrames === undefined ? {} : { targetMinutes: targetFrames / (DJ_SETS_FPS * 60) }),
 			...(comp.defaultTransitionTemplate ? { defaultTransitionTemplate: comp.defaultTransitionTemplate } : {}),
 			...(comp.items ? { items: normalizedItems } : {}),
+			...(Object.keys(advisoryDispositions).length ? { advisoryDispositions } : {}),
 			...(comp.explicitStationCues === true || normalizedItems.some(({ role }: any) => role)
 				? { explicitStationCues: true }
 				: {
@@ -1774,7 +1802,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		const current = currentPlan(comp, inputs);
 		const rendered = await readRenderedPlan(compId);
 		const master = await readMaster(compId, rendered);
-		if (!current.plan?.productionMedia || current.plan.digest !== rendered.plan?.digest || !master?.profileCurrent) {
+		if (!current.plan || current.plan.digest !== rendered.plan?.digest || !master?.profileCurrent) {
 			return;
 		}
 		const pkg = await prepareDeliveryPackage({
@@ -1851,6 +1879,68 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				});
 		}
 		await recoveredPromise;
+	}
+
+	async function loadEnrichedCatalog(inputs: any) {
+		const base = replacementCatalog(inputs);
+		const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
+		const history = await readCachedBroadcastHistory(OUT);
+		const enrichedItems = await Promise.all(
+			(base.items ?? []).map(async (item: any) => {
+				const hist = item.contentDid ? history?.byContentDid?.[item.contentDid] : undefined;
+				const intel =
+					typeof item.sha256 === 'string'
+						? await readCachedMediaIntelligence(artifactRoot, item.sha256)
+						: null;
+				const textFacets = extractContextualFacets(
+					`${item.title ?? item.name ?? ''} ${item.description ?? ''} ${item.genre ?? ''} ${(item.tags ?? []).join(' ')}`
+				);
+				const seasons = [
+					...new Set([...(hist?.seasonalTags ?? []), ...(intel?.seasons ?? []), ...textFacets.seasons])
+				].sort();
+				const moods = [...new Set([...(intel?.moods ?? []), ...textFacets.moods])].sort();
+				const themes = [...new Set([...(intel?.themes ?? []), ...textFacets.themes])].sort();
+				return {
+					...item,
+					...(intel?.integratedLufs !== null && intel?.integratedLufs !== undefined
+						? { integratedLufs: intel.integratedLufs }
+						: {}),
+					...(intel?.truePeakDbtp !== null && intel?.truePeakDbtp !== undefined
+						? { truePeakDbtp: intel.truePeakDbtp }
+						: {}),
+					...(intel?.bpm && !item.bpm ? { bpm: intel.bpm } : {}),
+					...(intel
+						? {
+								energy: intel.energy,
+								energyBand: intel.energyBand,
+								openingCadence: intel.openingCadence,
+								endingCadence: intel.endingCadence,
+								headSilenceSeconds: intel.headSilenceSeconds,
+								tailSilenceSeconds: intel.tailSilenceSeconds,
+								headBlackSeconds: intel.headBlackSeconds,
+								tailBlackSeconds: intel.tailBlackSeconds,
+								recommendedExitTemplate: intel.recommendedExitTemplate,
+								intelligenceAnalyzedAt: intel.analyzedAt
+							}
+						: {}),
+					...(seasons.length > 0 ? { seasonalTags: seasons } : {}),
+					...(moods.length > 0 ? { moods } : {}),
+					...(themes.length > 0 ? { themes } : {}),
+					...(history
+						? {
+								airingCount: hist?.airingCount ?? 0,
+								playlistAppearances: hist?.playlistAppearances ?? 0,
+								lastAiredAt: hist?.lastAiredAt ?? null,
+								daysSinceLastAired: hist?.daysSinceLastAired ?? null,
+								neverAired: hist ? hist.neverAired : true,
+								isFavorite: hist?.isFavorite ?? false,
+								priorEpisodes: hist?.episodeTitles ?? []
+							}
+						: {})
+				};
+			})
+		);
+		return { base, enrichedItems, history };
 	}
 
 	async function handle(request: Request, rawSubPath: string): Promise<Response> {
@@ -2541,69 +2631,127 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				if (!existsSync(CATALOG_FILE)) {
 					return jsonResponse(404, { ok: false, error: 'catalog_missing', out: OUT });
 				}
-				const base = replacementCatalog(await programmingInputs());
-				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
-				const history = await readCachedBroadcastHistory(OUT);
-				const enrichedItems = await Promise.all(
-					(base.items ?? []).map(async (item: any) => {
-						const hist = item.contentDid ? history?.byContentDid?.[item.contentDid] : undefined;
-						const intel =
-							typeof item.sha256 === 'string'
-								? await readCachedMediaIntelligence(artifactRoot, item.sha256)
-								: null;
-						const textFacets = extractContextualFacets(
-							`${item.title ?? item.name ?? ''} ${item.description ?? ''} ${item.genre ?? ''} ${(item.tags ?? []).join(' ')}`
-						);
-						const seasons = [
-							...new Set([...(hist?.seasonalTags ?? []), ...(intel?.seasons ?? []), ...textFacets.seasons])
-						].sort();
-						const moods = [...new Set([...(intel?.moods ?? []), ...textFacets.moods])].sort();
-						const themes = [...new Set([...(intel?.themes ?? []), ...textFacets.themes])].sort();
-						return {
-							...item,
-							...(intel?.integratedLufs !== null && intel?.integratedLufs !== undefined
-								? { integratedLufs: intel.integratedLufs }
-								: {}),
-							...(intel?.truePeakDbtp !== null && intel?.truePeakDbtp !== undefined
-								? { truePeakDbtp: intel.truePeakDbtp }
-								: {}),
-							...(intel?.bpm && !item.bpm ? { bpm: intel.bpm } : {}),
-							...(intel
-								? {
-										energy: intel.energy,
-										energyBand: intel.energyBand,
-										openingCadence: intel.openingCadence,
-										endingCadence: intel.endingCadence,
-										headSilenceSeconds: intel.headSilenceSeconds,
-										tailSilenceSeconds: intel.tailSilenceSeconds,
-										headBlackSeconds: intel.headBlackSeconds,
-										tailBlackSeconds: intel.tailBlackSeconds,
-										recommendedExitTemplate: intel.recommendedExitTemplate,
-										intelligenceAnalyzedAt: intel.analyzedAt
-									}
-								: {}),
-							...(seasons.length > 0 ? { seasonalTags: seasons } : {}),
-							...(moods.length > 0 ? { moods } : {}),
-							...(themes.length > 0 ? { themes } : {}),
-							...(history
-								? {
-										airingCount: hist?.airingCount ?? 0,
-										playlistAppearances: hist?.playlistAppearances ?? 0,
-										lastAiredAt: hist?.lastAiredAt ?? null,
-										daysSinceLastAired: hist?.daysSinceLastAired ?? null,
-										neverAired: hist ? hist.neverAired : true,
-										isFavorite: hist?.isFavorite ?? false,
-										priorEpisodes: hist?.episodeTitles ?? []
-									}
-								: {})
-						};
-					})
-				);
+				const { base, enrichedItems, history } = await loadEnrichedCatalog(await programmingInputs());
 				return jsonResponse(200, {
 					...base,
 					items: enrichedItems,
 					broadcastHistorySyncedAt: history?.fetchedAt ?? null,
 					transitionTemplates: BROADCAST_TRANSITION_TEMPLATES
+				});
+			}
+
+			if (normalized === '/analytics' && method === 'GET') {
+				if (!existsSync(CATALOG_FILE) || !existsSync(STATE_FILE)) {
+					return jsonResponse(404, { ok: false, error: 'state_missing', out: OUT });
+				}
+				const requestedCompId = url.searchParams.get('compId')?.trim() || null;
+				const [state, inputs, corrected] = await Promise.all([
+					readJson(STATE_FILE),
+					programmingInputs(),
+					readCorrections()
+				]);
+				const [{ enrichedItems }, audit] = await Promise.all([
+					loadEnrichedCatalog(inputs),
+					auditStateProgramming(state, inputs)
+				]);
+				const catalogCues: AnalyticsCatalogCue[] = enrichedItems.map((item: any) => {
+					const corr = corrected.entries?.[item.id];
+					return {
+						...item,
+						...(corr?.artist ? { artist: corr.artist } : {}),
+						...(corr?.creatorName ? { creatorName: corr.creatorName } : {}),
+						...(corr?.creatorDid ? { creatorDid: corr.creatorDid } : {}),
+						...(corr?.contentDid ? { contentDid: corr.contentDid } : {}),
+						...(corr?.genre ? { genre: corr.genre } : {}),
+						sentBack: corr?.review?.state === 'sent_back'
+					};
+				});
+				const compInputs: AnalyticsCompInput[] = (state.comps ?? []).map((c: any) => ({
+					id: c.id,
+					title: c.title || c.name || c.id,
+					name: c.name,
+					targetMinutes: c.targetMinutes,
+					defaultTransitionTemplate: c.defaultTransitionTemplate,
+					advisoryDispositions: c.advisoryDispositions,
+					items: Array.isArray(c.items)
+						? c.items
+						: (c.clipIds ?? []).map((id: string) => ({ id, kind: 'clip' as const }))
+				}));
+				const report = analyzeNightLineup({
+					comps: compInputs,
+					catalog: catalogCues,
+					externalAuditFindings: (audit.issues ?? []).map((iss: any) => ({
+						code: iss.code,
+						message: iss.message,
+						compIds: iss.compIds,
+						itemId: iss.id,
+						severity: iss.severity
+					}))
+				});
+				const activeShow = requestedCompId
+					? (report.shows.find((s) => s.compId === requestedCompId) ?? null)
+					: (report.shows[0] ?? null);
+				return jsonResponse(200, {
+					ok: true,
+					schema: 'aimvs-programming-analytics/v1',
+					revision: state.revision,
+					generatedAt: new Date().toISOString(),
+					...report,
+					activeShow
+				});
+			}
+
+			if (normalized === '/advisories/keep' && method === 'POST') {
+				let body: any;
+				try {
+					body = JSON.parse(await readBoundedText(request));
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const compId = typeof body?.compId === 'string' ? body.compId.trim() : '';
+				const insightId = typeof body?.insightId === 'string' ? body.insightId.trim() : '';
+				const keep = body?.keep !== false;
+				if (!/^comp-\d{2}$/u.test(compId) || !insightId || insightId.length > 240) {
+					return jsonResponse(400, { ok: false, error: 'invalid_advisory_disposition' });
+				}
+				const state = await readJson(STATE_FILE);
+				const idx = (state.comps ?? []).findIndex((c: any) => c.id === compId);
+				if (idx < 0) return jsonResponse(404, { ok: false, error: 'comp_not_in_state' });
+				const comp = state.comps[idx];
+				const nextDispositions: Record<string, AdvisoryDisposition> = {
+					...(comp.advisoryDispositions ?? {})
+				};
+				if (keep) {
+					nextDispositions[insightId] = {
+						decision: 'kept',
+						decidedAt: new Date().toISOString(),
+						...(typeof body?.reason === 'string' && body.reason.trim()
+							? { reason: body.reason.trim().slice(0, 240) }
+							: {}),
+						decidedBy: typeof body?.decidedBy === 'string' ? body.decidedBy.trim().slice(0, 80) : 'curator'
+					};
+				} else {
+					delete nextDispositions[insightId];
+				}
+				const nextComps = [...state.comps];
+				nextComps[idx] = {
+					...comp,
+					advisoryDispositions: nextDispositions
+				};
+				const nextState = {
+					...state,
+					revision: Number(state.revision ?? 0) + 1,
+					updatedAt: new Date().toISOString(),
+					comps: nextComps
+				};
+				await writeJsonAtomic(STATE_FILE, nextState);
+				return jsonResponse(200, {
+					ok: true,
+					compId,
+					insightId,
+					kept: keep,
+					revision: nextState.revision,
+					advisoryDispositions: nextDispositions
 				});
 			}
 
@@ -2862,20 +3010,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				}
 				const rendered = await readRenderedPlan(compId);
 				const master = await readMaster(compId, rendered);
-				if (!current.plan?.productionMedia || current.plan.digest !== rendered.plan?.digest || !master?.profileCurrent) {
+				if (!current.plan || current.plan.digest !== rendered.plan?.digest || !master?.profileCurrent) {
 					return jsonResponse(409, {
 						ok: false,
 						error: 'delivery_master_not_current',
 						message: 'Render and master this compilation for broadcast first before uploading to Showrunner.'
-					});
-				}
-				const issues = blockersFor(await auditStateProgramming(state, inputs), [compId]);
-				if (issues.length) {
-					return jsonResponse(409, {
-						ok: false,
-						error: 'programming_audit_failed',
-						message: 'Resolve programming audit blockers before publishing.',
-						issues
 					});
 				}
 				try {
@@ -2985,7 +3124,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					return jsonResponse(404, { ok: false, error: 'state_missing', out: OUT });
 				}
 				const [state, inputs] = await Promise.all([readJson(STATE_FILE), programmingInputs()]);
-				return jsonResponse(200, await auditStateProgramming(state, inputs));
+				return jsonResponse(200, {
+					...(await auditStateProgramming(state, inputs)),
+					advisoryOnly: true
+				});
 			}
 
 			if (normalized === '/operator-actions' && method === 'GET') {
@@ -3189,7 +3331,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				}
 				const rendered = await readRenderedPlan(compId);
 				const master = await readMaster(compId, rendered);
-				if (!current.plan?.productionMedia || current.plan.digest !== rendered.plan?.digest || !master?.profileCurrent) {
+				if (!current.plan || current.plan.digest !== rendered.plan?.digest || !master?.profileCurrent) {
 					return jsonResponse(409, {
 						ok: false,
 						error: 'delivery_master_not_current',
@@ -3197,15 +3339,6 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					});
 				}
 				try {
-					const issues = blockersFor(await auditStateProgramming(state, inputs), [compId]);
-					if (issues.length) {
-						return jsonResponse(409, {
-							ok: false,
-							error: 'programming_audit_failed',
-							message: 'Resolve the station programming findings before preparing this wheel.',
-							issues
-						});
-					}
 					const result = await prepareDeliveryPackage({
 						out: OUT,
 						compId,
@@ -3315,13 +3448,15 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				if (body.purpose !== undefined && !['review', 'broadcast'].includes(body.purpose)) {
 					return jsonResponse(400, { ok: false, error: 'render_purpose_invalid' });
 				}
-				const issues = blockersFor(await auditStateProgramming(state, inputs, plans), comps);
-				if (!review && issues.length) {
-					return jsonResponse(409, {
+				// Editorial/programming insights are advisory-only and never block an approved render.
+				// Only physical catalog absence (`source_missing`) stops FFmpeg from starting.
+				const physicalIssues = blockersFor(await auditStateProgramming(state, inputs, plans), comps);
+				if (!review && physicalIssues.length) {
+					return jsonResponse(422, {
 						ok: false,
-						error: 'programming_audit_failed',
-						message: 'Resolve the station programming findings before rendering.',
-						issues
+						error: 'render_source_missing',
+						message: 'One or more referenced files are absent from the catalog.',
+						issues: physicalIssues
 					});
 				}
 				const audio = body?.audio === true;

@@ -496,8 +496,8 @@
 		{:else}
 			<section class="final-review-shell" aria-label="Final Review and OCME Handoff">
 				{#if plan.programming.issues.length > 0}
-					<div class="audit-banner warn" role="alert">
-						<strong>Programming Audit ({plan.programming.issues.length} finding{plan.programming.issues.length === 1 ? '' : 's'})</strong>
+					<div class="audit-banner warn" role="status">
+						<strong>Programming Advisory Notes ({plan.programming.issues.length} note{plan.programming.issues.length === 1 ? '' : 's'} · non-blocking)</strong>
 						<ul>
 							{#each plan.programming.issues.slice(0, 6) as issue, idx (`${issue.code}-${idx}`)}
 								<li><code>{issue.code}</code> — {issue.message}</li>
@@ -506,7 +506,7 @@
 					</div>
 				{:else}
 					<div class="audit-banner ok" role="status">
-						<strong>Programming Audit Clear</strong> — 0 cross-set blockers across {plan.comps.length} show{plan.comps.length === 1 ? '' : 's'}.
+						<strong>Programming Intelligence Clear</strong> — balanced across {plan.comps.length} show{plan.comps.length === 1 ? '' : 's'}.
 					</div>
 				{/if}
 
@@ -542,13 +542,13 @@
 									<dd>{pub ? pub.phase.replaceAll('_', ' ') : 'Local only'}</dd>
 								</div>
 								<div>
-									<dt>Issues & Holds</dt>
+									<dt>Advisory Notes</dt>
 									<dd>
 										{#if issueCount === 0}
-											0 blockers
+											All clear
 										{:else}
-											{issueCount} finding{issueCount === 1 ? '' : 's'}
-											{#if signoff.holdsCleared}(acknowledged){/if}
+											{issueCount} advisory note{issueCount === 1 ? '' : 's'}
+											{#if signoff.holdsCleared}(reviewed ✓){/if}
 										{/if}
 									</dd>
 								</div>
@@ -574,7 +574,7 @@
 													holdsClearedAt: e.currentTarget.checked ? new Date().toISOString() : null
 												})}
 										/>
-										<span>Acknowledge & clear review holds for OCME handoff</span>
+										<span>Mark advisory notes reviewed for OCME handoff</span>
 									</label>
 								</div>
 							{/if}

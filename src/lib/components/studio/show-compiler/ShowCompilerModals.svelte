@@ -115,24 +115,21 @@
 	let selectedChannelId = $state('');
 	let autoPublishToChannel = $state(true);
 
-	function isCompRenderBlocked(compId: string, purpose: 'broadcast' | 'review'): string | null {
+	/** Only physical impossibility blocks a render — editorial/programming findings are advisory only. */
+	function isCompRenderBlocked(compId: string): string | null {
 		const summary = planByCompId.get(compId);
-		if (!summary?.planned || !summary.plan) return summary?.refusal?.message || 'empty / unplanned';
+		if (!summary?.planned || !summary.plan) return summary?.refusal?.message || 'empty / add a clip first';
 		if (summary.renderJob?.status === 'running') return 'render already running';
 		if ((summary.technicalIssues?.length ?? 0) > 0) {
-			return `${summary.technicalIssues.length} technical issue(s)`;
-		}
-		if (purpose === 'broadcast') {
-			if (approvalPending) return 'approval pending';
-			const compBlockers = programmingIssues.filter(
-				(i) =>
-					i.severity !== 'warning' &&
-					i.code !== 'programming_source_repeated' &&
-					(!i.compIds?.length || i.compIds.includes(compId))
-			);
-			if (compBlockers.length > 0) return `${compBlockers.length} programming blocker(s)`;
+			return `${summary.technicalIssues.length} missing/unreadable source file(s)`;
 		}
 		return null;
+	}
+
+	function compAdvisoryCount(compId: string): number {
+		return programmingIssues.filter(
+			(i) => !i.compIds?.length || i.compIds.includes(compId)
+		).length;
 	}
 
 	function compLabel(compId: string): string {
@@ -186,20 +183,20 @@
 			videoReencode = false;
 			audioMaster = true;
 			masterTarget = 'broadcast';
-			if (activeCompId && !isCompRenderBlocked(activeCompId, modal.purpose)) {
+			if (activeCompId && !isCompRenderBlocked(activeCompId)) {
 				selectedRenderComps = [activeCompId];
 			} else {
 				selectedRenderComps = comps
-					.filter((c) => !isCompRenderBlocked(c.id, modal.purpose))
+					.filter((c) => !isCompRenderBlocked(c.id))
 					.slice(0, 1)
 					.map((c) => c.id);
 			}
 		}
 	});
 
-	function selectAllRenderable(purpose: 'broadcast' | 'review') {
+	function selectAllRenderable() {
 		selectedRenderComps = comps
-			.filter((c) => !isCompRenderBlocked(c.id, purpose))
+			.filter((c) => !isCompRenderBlocked(c.id))
 			.map((c) => c.id);
 	}
 
@@ -320,45 +317,45 @@
 			{:else if modal.kind === 'audit'}
 				<header class="dialog-header">
 					<div>
-						<h2>Programming Audit{modal.isDraft ? ' (Includes Unsaved Drafts)' : ''}</h2>
+						<h2>Night Programming Report{modal.isDraft ? ' (Includes Unsaved Drafts)' : ''}</h2>
 						{#if modal.revision !== undefined}
-							<p class="spec-note">Revision {modal.revision}</p>
+							<p class="spec-note">Revision {modal.revision} · Advisory analytics (never blocks rendering or publishing)</p>
 						{/if}
 					</div>
 					<button type="button" class="btn-ghost" onclick={onClose}>Close</button>
 				</header>
 				<div class="dialog-body">
 					{#if (modal.planRefusals?.length ?? 0) > 0}
-						<h4>Plan Refusals ({modal.planRefusals!.length})</h4>
+						<h4>Empty / Unplanned Shows ({modal.planRefusals!.length})</h4>
 						<ul class="issue-list">
 							{#each modal.planRefusals! as ref, i (`ref-${i}`)}
-								<li><strong>{ref.compId} · {ref.code}</strong>: {ref.message}</li>
+								<li class="warn"><strong>{ref.compId} · {ref.code}</strong>: {ref.message}</li>
 							{/each}
 						</ul>
 					{/if}
 					{#if (modal.technicalIssues?.length ?? 0) > 0}
-						<h4>Technical Issues ({modal.technicalIssues!.length})</h4>
+						<h4>Media Integrity Notes ({modal.technicalIssues!.length})</h4>
 						<ul class="issue-list">
 							{#each modal.technicalIssues! as issue, i (`tech-${i}`)}
 								<li><strong>{issue.compId} · {issue.code}</strong>: {issue.message}</li>
 							{/each}
 						</ul>
 					{/if}
-					<h4>Programming Findings ({modal.issues.length})</h4>
+					<h4>Programming &amp; Cross-Show Advisories ({modal.issues.length})</h4>
 					{#if modal.issues.length === 0}
-						<p class="ok-note">No programming issues found.</p>
+						<p class="ok-note">All sets look balanced with zero cross-show notes.</p>
 					{:else}
 						<ul class="issue-list">
 							{#each modal.issues as issue, i (`${issue.code}-${i}`)}
-								<li class:warn={issue.code === 'programming_source_repeated' || issue.severity === 'warning'}>
+								<li class="warn">
 									<strong>{issue.compIds?.length ? `${issue.compIds.join(', ')} · ` : ''}{issue.code}</strong>: {issue.message}
 								</li>
 							{/each}
 						</ul>
 					{/if}
-					<h4>Before Broadcaster Delivery ({modal.deliveryIssues.length})</h4>
+					<h4>Attribution &amp; DID Notes ({modal.deliveryIssues.length})</h4>
 					{#if modal.deliveryIssues.length === 0}
-						<p class="ok-note">All delivery DIDs and review states are ready.</p>
+						<p class="ok-note">All tracks have verified OCME DIDs and attribution metadata.</p>
 					{:else}
 						<ul class="issue-list">
 							{#each modal.deliveryIssues as issue, i (`${issue.code}-${i}`)}
@@ -381,8 +378,8 @@
 							: '−23 LUFS integrated · ≤ −2 dBTP broadcast'} · 48 kHz 256 kb/s AAC-LC.
 					</p>
 					{#if modal.purpose === 'broadcast' && approvalPending}
-						<p class="error-note" role="alert">
-							Running order approval is pending. Broadcast renders are locked until approved.
+						<p class="spec-note" role="status">
+							Approval status note: environment approval flag is set; you can still queue renders here.
 						</p>
 					{/if}
 					<div class="batch-bar">
@@ -391,7 +388,7 @@
 							<button
 								type="button"
 								class="btn-ghost"
-								onclick={() => selectAllRenderable(modal.purpose)}
+								onclick={() => selectAllRenderable()}
 							>
 								Select all ready
 							</button>
@@ -407,11 +404,12 @@
 					<div class="comp-checklist">
 						{#each comps as comp (comp.id)}
 							{@const summary = planByCompId.get(comp.id)}
-							{@const blockReason = isCompRenderBlocked(comp.id, modal.purpose)}
+							{@const blockReason = isCompRenderBlocked(comp.id)}
 							{@const clipCount =
 								summary?.plan?.segments.filter((s) => s.kind === 'clip').length ?? comp.clipIds.length}
 							{@const bumperCount =
 								summary?.plan?.segments.filter((s) => s.kind === 'bumper').length ?? 0}
+							{@const advisoryNotes = compAdvisoryCount(comp.id)}
 							<label class="check-row" class:disabled={Boolean(blockReason)}>
 								<input
 									type="checkbox"
@@ -424,7 +422,7 @@
 									{clipCount} clip{clipCount === 1 ? '' : 's'}{bumperCount ? `, ${bumperCount} bumper${bumperCount === 1 ? '' : 's'}` : ''} ·
 									{formatDuration(summary?.runtimeSeconds)}
 									{#if summary?.matchesRender} · {summary.exact ? 'render up to date' : 'rendered'}{/if}
-									{#if blockReason} · <em>blocked: {blockReason}</em>{/if}
+									{#if blockReason} · <em>cannot render: {blockReason}</em>{:else if advisoryNotes > 0} · <em>{advisoryNotes} advisory note{advisoryNotes === 1 ? '' : 's'}</em>{/if}
 								</span>
 							</label>
 						{/each}

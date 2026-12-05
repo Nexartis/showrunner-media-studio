@@ -438,9 +438,9 @@
 			detail: readyForFinal
 				? 'Operator and Curator approved'
 				: currentDraft
-					? `${currentDraftHoldClips} ${currentDraftHoldClips === 1 ? 'clip with holds' : 'clips with holds'} · Final Sign-off pending`
+					? `${currentDraftHoldClips} ${currentDraftHoldClips === 1 ? 'advisory note' : 'advisory notes'} · Ready for Curator sign-off`
 					: 'Waiting for a compilation draft',
-			state: readyForFinal ? 'done' : currentDraft ? 'blocked' : 'waiting',
+			state: readyForFinal ? 'done' : currentDraft ? 'active' : 'waiting',
 			action: 'Final review',
 			station: 'master',
 			tab: 'final-review',
@@ -457,7 +457,7 @@
 					? 'Master wheel lookup unavailable'
 					: readyForFinal
 						? 'Ready to finalize and prepare the OCME handoff'
-						: 'Blocked until Final Sign-off is ready',
+						: 'Ready once Final Sign-off is recorded',
 			state: latestWheel ? 'done' : readyForFinal ? 'active' : 'waiting',
 			action: latestWheel ? 'Open master wheel' : 'Master & Deliver',
 			station: 'master',

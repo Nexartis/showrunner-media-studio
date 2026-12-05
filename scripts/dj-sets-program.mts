@@ -16,7 +16,7 @@ export type ProgrammingIssue = ProgrammingLocation & {
 	code: 'source_missing' | 'source_digest_missing' | 'source_provenance_invalid' |
 		'station_composite_forbidden' | 'source_window_unreviewed' | 'programming_source_repeated';
 	message: string;
-	severity?: 'warning';
+	severity?: 'blocker' | 'warning' | 'advisory';
 	previous?: ProgrammingLocation;
 };
 export type ProgrammingAssetAudit = ProgrammingLocation & {
@@ -35,7 +35,9 @@ export type ProgrammingPlan = { compId: string; plan: {
 	segments: readonly Omit<CompilationFitSegment, 'role'>[];
 }; draft?: Program } | { compId: string; plan: null; draft: Program };
 
-export const isProgrammingBlocker = ({ severity }: ProgrammingIssue) => severity !== 'warning';
+/** Only physical catalog absence (`source_missing`) is a hard blocker; all editorial/provenance notes are advisory. */
+export const isProgrammingBlocker = ({ code, severity }: ProgrammingIssue) =>
+	code === 'source_missing' && severity !== 'warning';
 
 export class ProgrammingAuditError extends Error {
 	readonly code = 'programming_audit_failed';
@@ -87,7 +89,14 @@ export function auditProgramming(plans: readonly ProgrammingPlan[], sources: Pro
 		for (const segment of auditedSegments) {
 			if (segment.kind !== 'clip' && segment.kind !== 'bumper') continue;
 			const location = { compId, id: segment.id, startFrame: segment.startFrame };
-			const issue = (code: ProgrammingIssue['code'], message: string) => issues.push({ ...location, compIds: [compId], code, message });
+			const issue = (code: ProgrammingIssue['code'], message: string) =>
+				issues.push({
+					...location,
+					compIds: [compId],
+					code,
+					severity: code === 'source_missing' ? 'blocker' : 'warning',
+					message
+				});
 			const media = byId.get(segment.id);
 			if (!media) {
 				issue('source_missing', 'Source is absent from the catalog: ' + segment.id);
@@ -241,18 +250,16 @@ export function compileProgram(comp: Program, sources: ProgrammingInputs) {
 		intro: comp.items?.some(({ id }) => id === defaults.intro) ? null : defaults.intro,
 		end: comp.items?.some(({ id }) => id === defaults.end) ? null : defaults.end
 	};
-	if (production && !explicit && !assigned) throw new Error(`Missing review video assignments for ${comp.id}.`);
 	const requireMedia = (id: string) => {
 		const media = byId.get(id);
-		if (media?.kind !== 'bumper' || !/^[a-f0-9]{64}$/u.test(media.sha256 ?? '')) {
-			throw new Error(`Unverified review video: ${basename(id)}`);
+		if (!media || media.kind !== 'bumper') {
+			throw new Error(`Unknown station bumper: ${basename(id)}`);
 		}
 		return media;
 	};
-	const premiereMedia = production?.premiereIds.map(requireMedia) ?? [];
-	if (production && (
-		premiereMedia.length < 1 || new Set(premiereMedia.map(({ id }) => id)).size !== premiereMedia.length
-	)) throw new Error('Select distinct premiere idents for the programme.');
+	const premiereMedia = (production?.premiereIds ?? [])
+		.map((id) => byId.get(id))
+		.filter((m): m is NonNullable<typeof m> => Boolean(m && m.kind === 'bumper'));
 	let items: ProgramItem[] | undefined = explicit ? comp.items ?? [] : comp.rotateBumpers ? undefined :
 		comp.items ?? (programItems(comp, legacy) ?? comp.clipIds.map((id) => ({ id, kind: 'clip' as const })))
 			.filter(({ id }) => !fixedIds.has(id) && id !== assigned?.intro && id !== assigned?.end);
@@ -260,10 +267,6 @@ export function compileProgram(comp: Program, sources: ProgrammingInputs) {
 	const clips = clipIds.map((id) => {
 		const item = byId.get(id);
 		if (item?.kind !== 'clip') throw new Error(`Unknown video: ${basename(id)}`);
-		const issue = clipProgrammingIssue(sources, id, index);
-		if (issue || (item.safety && !['clear', 'safe', 'ok'].includes(item.safety))) {
-			throw new Error(`Video needs review: ${item.name} (${issue ?? item.safety})`);
-		}
 		return item;
 	});
 	const premiereIds = new Set(premiereMedia.map(({ id }) => id));
@@ -273,11 +276,19 @@ export function compileProgram(comp: Program, sources: ProgrammingInputs) {
 	const manualPremieres = new Set((items ?? []).flatMap(({ id }, index) =>
 		premiereIds.has(id) && items?.[index + 1]?.kind === 'clip' ? [items[index + 1].id] : []));
 	const autoPremiereClips = explicit ? [] : premiereClipIds.filter((id) => !manualPremieres.has(id));
-	const worldPremiereBumperByClipId = production ? Object.fromEntries(premiereClipIds.map((clipId, index) => {
-		const id = comp.premiereChoices?.[clipId] ?? premiereMedia[index % premiereMedia.length].id;
-		if (!premiereIds.has(id)) throw new Error(`Unknown premiere ident for ${basename(clipId)}.`);
-		return [clipId, id];
-	})) : undefined;
+	const worldPremiereBumperByClipId =
+		production && premiereMedia.length > 0
+			? Object.fromEntries(
+					premiereClipIds.map((clipId, index) => {
+						const requested = comp.premiereChoices?.[clipId];
+						const id =
+							requested && premiereIds.has(requested)
+								? requested
+								: premiereMedia[index % premiereMedia.length].id;
+						return [clipId, id];
+					})
+				)
+			: undefined;
 	const rotationPool = bumpers.filter((item) =>
 		item === premiereBumper || premiereIds.has(item.id) || (/(bumper|aimvs|aimvc)/iu.test(item.name) &&
 			!/TheBass|EndCap|Opening|ViewerDiscretion|Parody|_promo_|sponsor/iu.test(item.name) &&

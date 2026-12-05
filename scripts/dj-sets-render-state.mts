@@ -216,7 +216,6 @@ export async function renderComp(
 		if (!media) throw new Error(`render_source_missing: ${id}`);
 		sourceWitnesses.set(id, await sourceWitness(media.path));
 		if (!media.sha256) {
-			if (production && !review) throw new Error(`render_source_hash_missing: ${id}`);
 			continue;
 		}
 		const hash = createHash('sha256');

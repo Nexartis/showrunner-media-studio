@@ -195,10 +195,7 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 	const assignedPremieres = input.worldPremiereBumperByClipId ?? {};
 	const premiereBumperFor = (clipId: string) => {
 		const assigned = assignedPremieres[clipId];
-		if (assigned && !byId.has(assigned)) {
-			refusal('compilation_fit_invalid_input', `Unknown World Premiere bumper: ${assigned}`);
-		}
-		return assigned ? byId.get(assigned) : worldPremiereBumper;
+		return assigned && byId.has(assigned) ? byId.get(assigned) : worldPremiereBumper;
 	};
 	const reservedPremieres = new Set([...Object.values(assignedPremieres), ...(input.worldPremiereBumperIds ?? [])]);
 	if (worldPremiereBumper) reservedPremieres.add(worldPremiereBumper.id);
@@ -206,10 +203,6 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 	const newestPool = interludePool.slice(0, Math.min(input.newestBumperPool, interludePool.length));
 	const olderPool = interludePool.slice(newestPool.length);
 	const premiereSet = new Set(input.premiereClipIds);
-
-	if (input.broadcast && clipFrames.some((clip) => premiereSet.has(clip.id) && !premiereBumperFor(clip.id))) {
-		refusal('compilation_fit_invalid_input', 'The World Premiere bumper is missing.');
-	}
 	const legacy = !input.broadcast && reservedPremieres.size === 0 && !endBumper;
 	// Build the automatic order for shows without a saved sequence.
 	const items: PlannedItem[] = [];

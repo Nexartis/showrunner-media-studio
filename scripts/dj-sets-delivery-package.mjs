@@ -90,38 +90,37 @@ function buildCueSheet(plan, catalog, corrections) {
 
 /** @param {any} plan @param {any} catalog @param {Record<string, any>} corrections */
 export function assessDeliveryPackage(plan, catalog, corrections) {
-	if (!plan?.productionMedia) {
+	if (!plan) {
 		return {
 			ok: false,
+			advisoryCount: 1,
 			issues: [
 				{
-					code: 'delivery_programme_not_configured',
-					message: 'A planned broadcast programme is required.'
+					code: 'delivery_plan_missing',
+					message: 'Add at least one cue to compile a broadcast plan.'
 				}
 			]
 		};
 	}
 	const { issues } = buildCueSheet(plan, catalog, corrections);
-	return { ok: issues.length === 0, issues };
+	// Editorial/attribution findings are strictly advisory — never block a curator's approved wheel.
+	return { ok: true, advisoryCount: issues.length, issues };
 }
 
 /** @param {any} plan @param {any} catalog @param {Record<string, any>} corrections */
 export function buildRegisteredTrackList(plan, catalog, corrections) {
-	if (!plan?.productionMedia) {
+	if (!plan) {
 		throw new DeliveryPackageError(
-			'delivery_programme_not_configured',
-			'A planned broadcast programme is required.'
+			'delivery_plan_missing',
+			'A compiled programme plan is required.'
 		);
 	}
 	const { cues, issues } = buildCueSheet(plan, catalog, corrections);
-	const blocked = issues.find(
-		(issue) =>
-			issue.code !== 'delivery_clip_identity_unresolved' ||
-			!issue.missing.includes('content DID') ||
-			issue.missing.includes('review')
+	const omittedByOrder = new Map(
+		issues
+			.filter((issue) => issue.code === 'delivery_clip_identity_unresolved' && issue.missing?.includes('content DID'))
+			.map((issue) => [issue.order, issue])
 	);
-	if (blocked) throw new DeliveryPackageError(blocked.code, blocked.message);
-	const omittedByOrder = new Map(issues.map((issue) => [issue.order, issue]));
 	const tracks = cues.filter((/** @type {any} */ entry) => entry.order !== undefined);
 	const entries = tracks
 		.filter((/** @type {any} */ entry) => !omittedByOrder.has(entry.order))
@@ -130,12 +129,6 @@ export function buildRegisteredTrackList(plan, catalog, corrections) {
 			programmeOrder: entry.order,
 			order: index + 1
 		}));
-	if (!entries.length) {
-		throw new DeliveryPackageError(
-			'delivery_empty_registered_playlist',
-			'This programme has no registered music-video entries to export.'
-		);
-	}
 	const omitted = tracks
 		.filter((/** @type {any} */ entry) => omittedByOrder.has(entry.order))
 		.map((/** @type {any} */ entry) => ({
@@ -146,7 +139,7 @@ export function buildRegisteredTrackList(plan, catalog, corrections) {
 			frameCount: entry.frameCount,
 			missing: omittedByOrder.get(entry.order).missing
 		}));
-	return { entries, omitted, timecodedProgramme: cues };
+	return { entries, omitted, advisories: issues, timecodedProgramme: cues };
 }
 
 /** @param {string} title @param {any[]} entries */
@@ -191,7 +184,6 @@ export async function prepareDeliveryPackage({
 	master
 }) {
 	const { cues, issues } = buildCueSheet(plan, catalog, corrections);
-	if (issues.length) throw new DeliveryPackageError(issues[0].code, issues[0].message);
 	const entries = cues.filter((/** @type {any} */ entry) => entry.order !== undefined);
 	const proof = {
 		schema: 'aimvs-dj-sets-delivery/v1',
@@ -202,6 +194,7 @@ export async function prepareDeliveryPackage({
 		planDigest: plan.digest,
 		fps: plan.fps,
 		targetFrames: plan.targetFrames,
+		advisories: issues,
 		master: {
 			sha256: master.sha256,
 			bytes: master.bytes,

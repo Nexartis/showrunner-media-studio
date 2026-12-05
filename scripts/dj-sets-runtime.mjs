@@ -81,8 +81,7 @@ export function playlistMediaChoices(catalog, compilation, plan, kind) {
 		return catalog.items.filter((item) => item.kind === kind && !reserved.has(item.id));
 	}
 	if (kind !== 'clip') return [];
-	return catalog.items.filter((item) => item.kind === 'clip' && !item.programmingIssue &&
-		(!item.safety || ['clear', 'safe', 'ok'].includes(item.safety)));
+	return catalog.items.filter((item) => item.kind === 'clip');
 }
 
 /** @param {MediaCatalog} catalog @param {Playlist} compilation @param {ReplacementPlan | null} plan @param {ReplacementTarget} target */
