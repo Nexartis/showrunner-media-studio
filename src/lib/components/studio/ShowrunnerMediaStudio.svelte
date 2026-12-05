@@ -1164,7 +1164,19 @@
 		{codrivePendingPrompts}
 		onToggleCodrive={() => (codriveOpen = !codriveOpen)}
 	/>
-	{#if stationNotice}<p class="station-notice" role="status">{stationNotice}</p>{/if}
+	{#if stationNotice}
+		<div class="station-notice" role="status">
+			<span>{stationNotice}</span>
+			<button
+				type="button"
+				class="station-notice-dismiss"
+				aria-label="Dismiss notice"
+				onclick={() => (stationNotice = '')}
+			>
+				×
+			</button>
+		</div>
+	{/if}
 	<CommandPalette
 		open={paletteOpen}
 		onClose={() => (paletteOpen = false)}
@@ -1186,10 +1198,10 @@
 				tabs={[
 					{
 						id: 'downloads',
-						label:
-							downloadSummary && downloadSummary.activeCount > 0
-								? `Downloads (${downloadSummary.activeCount} active)`
-								: 'Downloads'
+						label: 'Downloads',
+						...(downloadSummary && downloadSummary.activeCount > 0
+							? { badge: downloadSummary.activeCount }
+							: {})
 					},
 					{ id: 'submissions', label: 'Submissions' },
 					{ id: 'ingest', label: 'Media Ingest' },
@@ -1197,7 +1209,7 @@
 					{ id: 'overview', label: 'Weekly Overview' }
 				]}
 				activeId={inboxSubTab}
-				onSelect={(id) => (inboxSubTab = id as typeof inboxSubTab)}
+				onSelect={(id) => setStation('inbox', { tab: id })}
 			/>
 			<div class="station-subbody">
 				{#if inboxSubTab === 'overview'}
@@ -1245,7 +1257,7 @@
 				onSelect={(id) => {
 					const nextTab = id as typeof brandingSubTab;
 					if (admitStation('branding', { nextBrandingSubTab: nextTab })) {
-						brandingSubTab = nextTab;
+						setStation('branding', { tab: nextTab });
 					}
 				}}
 			/>
@@ -1273,7 +1285,7 @@
 					{ id: 'branded', label: 'Showrunner Branded Library' }
 				]}
 				activeId={librarySubTab}
-				onSelect={(id) => (librarySubTab = id as typeof librarySubTab)}
+				onSelect={(id) => setStation('library', { tab: id })}
 			/>
 			<div class="station-subbody">
 				{#if librarySubTab === 'branded'}
@@ -1382,12 +1394,29 @@
 
 <style>
 	.station-notice {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
 		margin: 0;
 		padding: 0.45rem 1.25rem;
 		color: var(--color-status-warn);
 		background: var(--color-status-warn-soft);
 		border-bottom: 1px solid var(--color-status-warn-border);
 		font-size: var(--text-xs);
+	}
+	.station-notice-dismiss {
+		border: 0;
+		background: transparent;
+		color: inherit;
+		font-size: var(--text-base);
+		line-height: 1;
+		padding: 0 0.25rem;
+		cursor: pointer;
+		border-radius: var(--radius-sm);
+	}
+	.station-notice-dismiss:hover {
+		background: var(--color-surface-overlay);
 	}
 	.station-subbody {
 		flex: 1;
@@ -1399,6 +1428,7 @@
 		display: flex;
 		flex-direction: column;
 		height: 100vh;
+		height: 100dvh;
 		background: var(--color-surface-bg);
 		color: var(--color-text-secondary);
 		font-family: var(--font-sans);

@@ -528,9 +528,14 @@
 			<div class="skeleton hero-skeleton"></div>
 			<div class="skeleton rail-skeleton"></div>
 			<div class="skeleton-grid">
-				<div class="skeleton panel-skeleton"></div>
-				<div class="skeleton panel-skeleton"></div>
-				<div class="skeleton panel-skeleton"></div>
+				<div class="skeleton-col">
+					<div class="skeleton panel-skeleton"></div>
+					<div class="skeleton panel-skeleton"></div>
+				</div>
+				<div class="skeleton-col">
+					<div class="skeleton panel-skeleton"></div>
+					<div class="skeleton panel-skeleton"></div>
+				</div>
 			</div>
 		</div>
 	{:else}
@@ -564,7 +569,7 @@
 
 		{#if hasFailure}
 			<div class="home-error" role="alert">
-				<p>{error || 'Some Home data could not be loaded.'}</p>
+				<p>Some production sources could not be reached.</p>
 				<ul class="failure-list">
 					{#if failures.branding}<li>Label Review — {failures.branding}</li>{/if}
 					{#if failures.drafts}<li>Compilation drafts — {failures.drafts}</li>{/if}
@@ -702,19 +707,21 @@
 						{#if latestWheel}
 							<span class="mono">{basenameOf(wheelArtifactLabel) || wheelArtifactLabel}</span>
 							{#if wheelArtifactHref}
-								<a
-									class="wheel-artifact-link"
-									href={resolve(wheelArtifactHref as '/')}
-									target="_blank"
-									rel="noreferrer">Open wheel</a
-								>
-								<a
-									class="wheel-artifact-link"
-									href={resolve(
-										`${wheelArtifactHref}${wheelArtifactHref.includes('?') ? '&' : '?'}download=1` as '/'
-									)}
-									download={wheelDownloadName}>Download</a
-								>
+								<div class="activity-actions">
+									<a
+										class="wheel-artifact-link"
+										href={resolve(wheelArtifactHref as '/')}
+										target="_blank"
+										rel="noreferrer">Open wheel</a
+									>
+									<a
+										class="wheel-artifact-link"
+										href={resolve(
+											`${wheelArtifactHref}${wheelArtifactHref.includes('?') ? '&' : '?'}download=1` as '/'
+										)}
+										download={wheelDownloadName}>Download</a
+									>
+								</div>
 							{/if}
 							{#if latestWheel.artifact?.totalDurationSeconds != null}
 								<span class="mono">
@@ -729,7 +736,7 @@
 							{/if}
 						{/if}
 					</div>
-					<div class="activity-row">
+					<div class="activity-row activity-row-split">
 						<div>
 							<strong>SIGNAL research</strong>
 							<span>
@@ -752,9 +759,21 @@
 							<strong
 								>{health.state === 'ok'
 									? 'Media Studio ready'
-									: 'Media Studio ' + health.state}</strong
+									: health.state === 'checking'
+										? 'Checking Media Studio…'
+										: health.state === 'degraded'
+											? 'Media Studio degraded'
+											: 'Media Studio offline'}</strong
 							>
-							<span>{health.hardwareAcceleration ?? 'encoder not reported'}</span>
+							<span
+								>{health.hardwareAcceleration === 'videotoolbox'
+									? 'Apple VideoToolbox hardware encoding'
+									: health.hardwareAcceleration === 'nvenc'
+										? 'NVIDIA NVENC hardware encoding'
+										: health.hardwareAcceleration === 'vaapi'
+											? 'VA-API hardware encoding'
+											: (health.hardwareAcceleration ?? 'Encoder not reported')}</span
+							>
 						</div>
 					</div>
 					<dl class="detail-list">
@@ -788,6 +807,8 @@
 						{:else}
 							<span class="shortcut-unavailable">Station shortcuts unavailable.</span>
 						{/each}
+						<span><kbd>⌘</kbd><kbd>K</kbd> Command palette</span>
+						<span><kbd>⌘</kbd><kbd>.</kbd> Agent Co-Drive</span>
 					</div>
 				</section>
 
@@ -860,7 +881,7 @@
 	}
 	.home-hero h1 {
 		margin: 0;
-		font-size: var(--text-4xl);
+		font-size: var(--text-2xl);
 		line-height: var(--leading-tight);
 		letter-spacing: var(--tracking-tight);
 	}
@@ -886,13 +907,14 @@
 	}
 	.hero-week strong {
 		font-size: var(--text-lg);
+		font-variant-numeric: tabular-nums;
 	}
 	.hero-week span {
 		color: var(--color-text-muted);
 		font-size: var(--text-xs);
 	}
-	.week-label {
-		color: var(--color-accent-interactive) !important;
+	.hero-week .week-label {
+		color: var(--color-accent-interactive);
 		font-weight: var(--weight-bold);
 		letter-spacing: var(--tracking-wide);
 		text-transform: uppercase;
@@ -1224,11 +1246,26 @@
 	.guide-list span {
 		color: var(--color-text-muted);
 	}
+	.activity-row-split {
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: center;
+		gap: var(--space-3);
+	}
+	.activity-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-2);
+		align-items: center;
+	}
 	.skeleton-grid {
 		display: grid;
 		grid-template-columns: 1.55fr 0.8fr;
-		gap: 0.8rem;
-		margin-top: 0.8rem;
+		gap: var(--space-4);
+		margin-top: var(--space-4);
+	}
+	.skeleton-col {
+		display: grid;
+		gap: var(--space-4);
 	}
 	.skeleton {
 		border-radius: var(--radius-xl);

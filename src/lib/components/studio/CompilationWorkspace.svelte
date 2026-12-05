@@ -1651,20 +1651,20 @@
 		top: 60px;
 		left: 50%;
 		transform: translateX(-50%);
-		background: rgba(15, 23, 42, 0.95);
-		border: 1px solid var(--color-accent-interactive);
+		background: var(--color-surface-glass-strong);
+		border: 1px solid var(--color-accent-interactive-border);
 		color: var(--color-text-primary);
 		padding: 8px 18px;
-		border-radius: 24px;
+		border-radius: var(--radius-full);
 		font-size: 0.85rem;
-		font-weight: 600;
+		font-weight: var(--weight-semibold);
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		z-index: 50;
-		box-shadow: 0 8px 24px rgba(56, 189, 248, 0.3);
+		z-index: var(--z-toast);
+		box-shadow: var(--shadow-glow-interactive);
 		backdrop-filter: blur(8px);
-		animation: toastSlide 0.25s ease-out;
+		animation: toastSlide var(--duration-slow) var(--ease-standard);
 	}
 
 	@keyframes toastSlide {
@@ -1897,22 +1897,21 @@
 	.compilation-studio :global(.control-group select) {
 		background: var(--color-surface-card);
 		border: 1px solid var(--color-surface-overlay);
-		border-radius: 6px;
+		border-radius: var(--radius-md);
 		color: var(--color-text-primary);
 		padding: 8px 10px;
 		font-size: 0.85rem;
-		outline: none;
 	}
 
-	.compilation-studio :global(.control-group input[type='text']:focus),
-	.compilation-studio :global(.control-group select:focus) {
+	.compilation-studio :global(.control-group input[type='text']:focus-visible),
+	.compilation-studio :global(.control-group select:focus-visible) {
 		border-color: var(--color-accent-interactive);
 	}
 
 	.compilation-studio :global(.spec-card) {
 		background: var(--color-surface-card);
 		border: 1px solid var(--color-surface-overlay);
-		border-radius: 6px;
+		border-radius: var(--radius-md);
 		padding: 10px;
 		display: grid;
 		grid-template-columns: auto 1fr;
@@ -1955,7 +1954,7 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		z-index: 100;
+		z-index: var(--z-overlay);
 	}
 	.compilation-studio :global(.modal-backdrop::backdrop) {
 		background: var(--color-surface-bg);

@@ -54,8 +54,8 @@
 		align-items: center;
 		justify-content: center;
 		gap: 0.5rem;
-		min-height: 44px;
-		padding: 0.5rem 1rem;
+		min-height: 38px;
+		padding: 0.45rem 1rem;
 		font-weight: var(--weight-medium);
 		font-size: var(--text-sm);
 		border: 1px solid transparent;
@@ -92,23 +92,45 @@
 		border-color: var(--color-status-ok-border);
 	}
 	.sm {
-		padding-inline: 0.75rem;
+		min-height: 32px;
+		padding: 0.35rem 0.75rem;
 		font-size: var(--text-xs);
 	}
 	.lg {
+		min-height: 44px;
 		padding: 0.75rem 1.5rem;
 		font-size: var(--text-base);
 	}
+	@media (pointer: coarse) {
+		.studio-button {
+			min-height: 44px;
+		}
+	}
 	button:hover:not(:disabled) {
-		filter: brightness(1.12);
+		filter: brightness(1.1);
+	}
+	.secondary:hover:not(:disabled) {
+		filter: none;
+		background: var(--color-surface-overlay);
+		border-color: var(--color-border-glass-strong);
+		color: var(--color-text-primary);
+	}
+	.ghost:hover:not(:disabled) {
+		filter: none;
+		background: var(--color-surface-overlay);
+		color: var(--color-text-primary);
 	}
 	/* Disabled is not colour-only: dimmed weight, no elevation, a pointer cue,
 	   and the native disabled/aria-busy semantics announce the state. */
-	button:disabled {
+	button:disabled:not([aria-busy='true']) {
 		opacity: 0.5;
 		filter: grayscale(1) saturate(0.6);
 		box-shadow: none;
 		cursor: not-allowed;
+	}
+	button[aria-busy='true'] {
+		opacity: 0.85;
+		cursor: progress;
 	}
 	button:focus-visible {
 		outline: var(--focus-ring-width) solid var(--focus-ring-color);

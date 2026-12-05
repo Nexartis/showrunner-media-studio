@@ -63,6 +63,8 @@
 	let backendApiKeyDraft = $state('');
 	let backendBusy = $state(false);
 	let backendStatusText = $state('');
+	let backendStatusTone = $state<'info' | 'ok' | 'error'>('info');
+	let confirmClearBackendKey = $state(false);
 
 	const showrunnerIdentity = $derived(page.data.showrunnerIdentity);
 
@@ -217,9 +219,12 @@
 			}
 			agentBackend = body.backend;
 			backendApiKeyDraft = '';
+			confirmClearBackendKey = false;
+			backendStatusTone = 'ok';
 			backendStatusText = body.backend.statusNote;
 			showToast('Agent OS backend saved.');
 		} catch (cause) {
+			backendStatusTone = 'error';
 			backendStatusText = cause instanceof Error ? cause.message : 'Save failed.';
 		} finally {
 			backendBusy = false;
@@ -242,12 +247,15 @@
 			} | null;
 			if (body?.backend) agentBackend = body.backend;
 			if (body?.test?.ok) {
+				backendStatusTone = 'ok';
 				backendStatusText = `Verified (${body.test.latencyMs}ms): ${body.test.replyPreview ?? 'OK'}`;
 				showToast('Agent OS backend verified.');
 			} else {
+				backendStatusTone = 'error';
 				backendStatusText = body?.test?.error || 'Backend verification failed.';
 			}
 		} catch (cause) {
+			backendStatusTone = 'error';
 			backendStatusText = cause instanceof Error ? cause.message : 'Backend verification failed.';
 		} finally {
 			backendBusy = false;
@@ -322,18 +330,23 @@
 			{/if}
 			<h1 class="settings-title">Workstation Settings</h1>
 			<p class="settings-sub">
-				Configure media providers, split-sheet allocation defaults, and inspect verified desktop
-				runtime capabilities.
+				Configure storage locations, Agent OS backends, video providers, split-sheet defaults, and
+				inspect verified desktop runtime capabilities.
 			</p>
 		</div>
 
 		<div class="settings-header-actions">
 			<button type="button" class="btn-secondary" onclick={resetDefaults}>Reset Defaults</button>
-			<button type="button" class="btn-primary" onclick={() => saveSettings(false)}>
+			<button
+				type="button"
+				class="btn-primary"
+				disabled={saveStatus !== 'dirty'}
+				onclick={() => saveSettings(false)}
+			>
 				{saveStatus === 'saving'
 					? 'Saving…'
 					: saveStatus === 'saved'
-						? 'Saved'
+						? 'Preferences Saved'
 						: 'Save Preferences'}
 			</button>
 		</div>
@@ -348,8 +361,7 @@
 				<div>
 					<h2 class="card-title">Desktop Runtime & Host Capabilities</h2>
 					<p class="card-desc">
-						Live probed capabilities for this workstation (macOS Apple Silicon / Intel & Linux /
-						Omarchy).
+						Live probed capabilities for this workstation (macOS &amp; Linux).
 					</p>
 				</div>
 			</div>
@@ -367,7 +379,7 @@
 				</div>
 				<div class="fact-row">
 					<dt>Video Encoder</dt>
-					<dd class="mono">{hostCapabilities?.hardwareAcceleration ?? 'checking'}</dd>
+					<dd class="mono">{hostCapabilities?.hardwareAcceleration ?? 'Checking…'}</dd>
 				</div>
 				<div class="fact-row">
 					<dt>FFmpeg Text Overlays (drawtext)</dt>
@@ -398,7 +410,7 @@
 			</dl>
 
 			{#if hostCheckedAt}
-				<p class="checked-at">Last probed: {hostCheckedAt}</p>
+				<p class="checked-at">Last probed: {new Date(hostCheckedAt).toLocaleString()}</p>
 			{/if}
 
 			<div class="card-actions-bar">
@@ -446,6 +458,9 @@
 						type="text"
 						class="settings-input mono"
 						value={showrunnerIdentity?.status === 'resolved'
+							? showrunnerIdentity.identity.did
+							: 'Not resolved'}
+						title={showrunnerIdentity?.status === 'resolved'
 							? showrunnerIdentity.identity.did
 							: (showrunnerIdentity?.code ?? 'showrunner_identity_required')}
 						readonly
@@ -670,21 +685,45 @@
 								Test Connection
 							</button>
 							{#if (backendProviderDraft === 'gemini' && agentBackend.geminiKeySource === 'stored') || (backendProviderDraft === 'openrouter' && agentBackend.openrouterKeySource === 'stored')}
-								<button
-									type="button"
-									class="btn-chip"
-									disabled={backendBusy}
-									onclick={() => void saveAgentBackendSettings(true)}
-								>
-									Clear Stored Key
-								</button>
+								{#if confirmClearBackendKey}
+									<button
+										type="button"
+										class="btn-danger"
+										disabled={backendBusy}
+										onclick={() => void saveAgentBackendSettings(true)}
+									>
+										Confirm Clear Key
+									</button>
+									<button
+										type="button"
+										class="btn-secondary"
+										disabled={backendBusy}
+										onclick={() => (confirmClearBackendKey = false)}
+									>
+										Cancel
+									</button>
+								{:else}
+									<button
+										type="button"
+										class="btn-danger"
+										disabled={backendBusy}
+										onclick={() => (confirmClearBackendKey = true)}
+									>
+										Clear Stored Key
+									</button>
+								{/if}
 							{/if}
 						</div>
 
-						{#if backendStatusText || agentBackend.statusNote}
-							<p class="checked-at" role="status">
-								{backendStatusText || agentBackend.statusNote}
+						{#if backendStatusText}
+							<p
+								class="backend-alert {backendStatusTone}"
+								role={backendStatusTone === 'error' ? 'alert' : 'status'}
+							>
+								{backendStatusText}
 							</p>
+						{:else if agentBackend.statusNote}
+							<p class="checked-at" role="status">{agentBackend.statusNote}</p>
 						{/if}
 					</div>
 				{/if}
@@ -707,21 +746,6 @@
 		display: flex;
 		flex-direction: column;
 		gap: var(--space-6);
-	}
-
-	.studio-toast {
-		position: fixed;
-		right: var(--space-5);
-		bottom: var(--space-5);
-		z-index: 40;
-		padding: var(--space-3) var(--space-4);
-		border: 1px solid var(--color-status-ok-border);
-		border-radius: var(--radius-lg);
-		background: var(--color-surface-card);
-		color: var(--color-status-ok);
-		font-size: var(--text-xs);
-		font-weight: var(--weight-semibold);
-		box-shadow: var(--shadow-lg);
 	}
 
 	.settings-header {
@@ -779,29 +803,91 @@
 
 	.btn-primary {
 		background: var(--color-accent-interactive);
-		color: var(--color-text-inverse);
-		border: none;
+		color: var(--color-text-on-accent);
+		border: 1px solid var(--color-accent-interactive);
 		border-radius: var(--radius-md);
 		font-size: var(--text-xs);
 		font-weight: var(--weight-bold);
-		padding: 8px 16px;
+		padding: var(--space-2) var(--space-4);
 		cursor: pointer;
+		transition:
+			filter var(--duration-fast) var(--ease-standard),
+			opacity var(--duration-fast) var(--ease-standard);
+	}
+
+	.btn-primary:hover:not(:disabled) {
+		filter: brightness(1.08);
 	}
 
 	.btn-secondary {
 		background: var(--color-surface-card);
 		color: var(--color-text-secondary);
-		border: 1px solid var(--color-border-subtle);
+		border: 1px solid var(--color-border-strong);
 		border-radius: var(--radius-md);
 		font-size: var(--text-xs);
 		font-weight: var(--weight-semibold);
-		padding: 8px 14px;
+		padding: var(--space-2) var(--space-3);
 		cursor: pointer;
+		transition:
+			background var(--duration-fast) var(--ease-standard),
+			border-color var(--duration-fast) var(--ease-standard),
+			color var(--duration-fast) var(--ease-standard);
+	}
+
+	.btn-secondary:hover:not(:disabled) {
+		background: var(--color-surface-overlay);
+		border-color: var(--color-border-glass-strong);
+		color: var(--color-text-primary);
+	}
+
+	.btn-danger {
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
+		border: 1px solid var(--color-status-danger-border);
+		border-radius: var(--radius-md);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+		padding: var(--space-2) var(--space-3);
+		cursor: pointer;
+		transition: filter var(--duration-fast) var(--ease-standard);
+	}
+
+	.btn-danger:hover:not(:disabled) {
+		filter: brightness(1.12);
+	}
+
+	.btn-primary:disabled,
+	.btn-secondary:disabled,
+	.btn-danger:disabled {
+		opacity: 0.5;
+		cursor: not-allowed;
+	}
+
+	.backend-alert {
+		margin: 0;
+		padding: var(--space-2) var(--space-3);
+		border-radius: var(--radius-md);
+		font-size: var(--text-xs);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-sunken);
+		color: var(--color-text-secondary);
+	}
+
+	.backend-alert.ok {
+		border-color: var(--color-status-ok-border);
+		background: var(--color-status-ok-soft);
+		color: var(--color-status-ok);
+	}
+
+	.backend-alert.error {
+		border-color: var(--color-status-danger-border);
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
 	}
 
 	.settings-content-grid {
 		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
 		gap: var(--space-5);
 	}
 
@@ -909,12 +995,19 @@
 
 	.settings-input {
 		min-height: 38px;
-		padding: 6px 10px;
+		padding: var(--space-2) var(--space-3);
 		border: 1px solid var(--color-border-strong);
 		border-radius: var(--radius-md);
 		background: var(--color-surface-inset);
 		color: var(--color-text-primary);
 		font-size: var(--text-xs);
+	}
+
+	.settings-input[readonly] {
+		background: var(--color-surface-sunken);
+		border-color: var(--color-border-subtle);
+		color: var(--color-text-secondary);
+		cursor: default;
 	}
 
 	.range-row {
@@ -925,6 +1018,7 @@
 
 	.range-row input {
 		flex: 1;
+		accent-color: var(--color-accent-interactive);
 	}
 
 	.range-val {

@@ -4,32 +4,43 @@
 
 	interface Props {
 		message: string;
+		tone?: 'info' | 'danger';
+		onDismiss?: () => void;
 	}
 
-	let { message }: Props = $props();
+	let { message, tone = 'info', onDismiss }: Props = $props();
 </script>
 
 {#if message}
-	<div class="showrunner-toast" role="status">
+	<div
+		class="showrunner-toast"
+		class:danger={tone === 'danger'}
+		role={tone === 'danger' ? 'alert' : 'status'}
+	>
 		<span class="toast-indicator" aria-hidden="true">
 			<StudioIcon name="zap" size={14} />
 		</span>
 		<span>{message}</span>
+		{#if onDismiss}
+			<button type="button" class="toast-close" aria-label="Dismiss notification" onclick={onDismiss}>
+				×
+			</button>
+		{/if}
 	</div>
 {/if}
 
 <style>
 	.showrunner-toast {
 		position: fixed;
-		bottom: 24px;
-		right: 24px;
+		bottom: var(--space-6);
+		right: var(--space-6);
 		background: var(--color-surface-glass-strong);
 		border: 1px solid var(--color-accent-interactive-border);
 		box-shadow: var(--shadow-dock);
 		backdrop-filter: blur(16px);
 		-webkit-backdrop-filter: blur(16px);
 		color: var(--color-text-primary);
-		padding: 10px 18px;
+		padding: 10px 16px;
 		border-radius: var(--radius-full);
 		display: inline-flex;
 		align-items: center;
@@ -38,6 +49,30 @@
 		font-weight: var(--weight-semibold);
 		z-index: var(--z-toast);
 		animation: toastSlideIn var(--duration-base) var(--ease-dock);
+	}
+
+	.showrunner-toast.danger {
+		border-color: var(--color-status-danger-border);
+		color: var(--color-status-danger);
+	}
+
+	.showrunner-toast.danger .toast-indicator {
+		color: var(--color-status-danger);
+	}
+
+	.toast-close {
+		border: 0;
+		background: transparent;
+		color: var(--color-text-muted);
+		font-size: var(--text-sm);
+		line-height: 1;
+		padding: 0 2px;
+		cursor: pointer;
+		border-radius: var(--radius-sm);
+	}
+
+	.toast-close:hover {
+		color: var(--color-text-primary);
 	}
 
 	@keyframes toastSlideIn {

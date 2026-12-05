@@ -338,7 +338,7 @@
 	.tag-chip {
 		font-size: var(--text-2xs);
 		padding: 1px 6px;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		border: 1px solid var(--color-border-subtle);
 		background: var(--color-surface-raised);
 		color: var(--color-text-secondary);
@@ -386,17 +386,25 @@
 		display: flex;
 		flex-direction: column;
 		gap: 2px;
+		max-width: 24rem;
+		min-width: 0;
 	}
 
 	.item-title {
 		font-weight: var(--weight-semibold);
 		color: var(--color-text-primary);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.did-code-sub {
 		font-size: var(--text-2xs);
 		font-family: var(--font-mono);
 		color: var(--color-text-muted);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.creator-cell {

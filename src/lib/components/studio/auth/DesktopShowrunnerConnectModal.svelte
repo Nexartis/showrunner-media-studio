@@ -395,7 +395,9 @@
 				<div class="plane-row" role="radiogroup" aria-label="Environment">
 					<button
 						type="button"
-						class="plane-btn"
+						role="radio"
+						aria-checked={plane === 'prod'}
+						class="plane-btn prod"
 						class:active={plane === 'prod'}
 						onclick={() => (plane = 'prod')}
 						disabled={busy || polling}
@@ -404,7 +406,9 @@
 					</button>
 					<button
 						type="button"
-						class="plane-btn"
+						role="radio"
+						aria-checked={plane === 'dev'}
+						class="plane-btn dev"
 						class:active={plane === 'dev'}
 						onclick={() => (plane = 'dev')}
 						disabled={busy || polling}
@@ -478,7 +482,9 @@
 			<section class="picker-section" aria-label="Choose your Showrunner">
 				<div class="picker-toolbar">
 					<h3>Select Your Showrunner</h3>
+					<label class="sr-only" for="connect-showrunner-search">Search Showrunners or domains</label>
 					<input
+						id="connect-showrunner-search"
 						type="search"
 						class="search-input"
 						placeholder="Search Showrunners or domains…"
@@ -528,8 +534,10 @@
 							</li>
 						{/each}
 					</ul>
+				{:else if searchQuery.trim()}
+					<p class="notice" role="status">No Showrunners match "{searchQuery.trim()}".</p>
 				{:else if directoryNote}
-					<p class="notice">{directoryNote}</p>
+					<p class="notice" role="status">{directoryNote}</p>
 				{/if}
 
 				<form class="custom-connect-form" onsubmit={connectCustomUrl}>
@@ -604,11 +612,13 @@
 		margin: var(--space-1) 0 0;
 		color: var(--color-text-primary);
 		font-size: var(--text-lg);
+		font-weight: var(--weight-bold);
 	}
 	h3 {
 		margin: 0;
 		color: var(--color-text-primary);
 		font-size: var(--text-sm);
+		font-weight: var(--weight-bold);
 	}
 	.subtitle {
 		margin: var(--space-1) 0 0;
@@ -683,11 +693,35 @@
 		font-size: var(--text-xs);
 		font-weight: var(--weight-semibold);
 		cursor: pointer;
+		transition:
+			background var(--duration-fast) var(--ease-standard),
+			border-color var(--duration-fast) var(--ease-standard),
+			color var(--duration-fast) var(--ease-standard);
+	}
+	.plane-btn:hover:not(:disabled) {
+		border-color: var(--color-border-strong);
+		color: var(--color-text-primary);
 	}
 	.plane-btn.active {
 		border-color: var(--color-accent-interactive-border);
 		background: var(--color-accent-interactive-soft);
 		color: var(--color-accent-interactive);
+	}
+	.plane-btn.prod.active {
+		border-color: var(--color-env-prod-border);
+		background: var(--color-env-prod-soft);
+		color: var(--color-env-prod);
+	}
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		padding: 0;
+		margin: -1px;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
+		border: 0;
 	}
 	.field {
 		display: flex;
@@ -812,6 +846,10 @@
 		font-weight: var(--weight-bold);
 		cursor: pointer;
 		white-space: nowrap;
+		transition:
+			background var(--duration-fast) var(--ease-standard),
+			border-color var(--duration-fast) var(--ease-standard),
+			filter var(--duration-fast) var(--ease-standard);
 	}
 	.btn-primary.small {
 		min-height: 34px;
@@ -822,10 +860,18 @@
 		background: var(--color-accent-interactive-soft);
 		color: var(--color-accent-interactive);
 	}
+	.btn-primary:hover:not(:disabled),
+	.btn-danger:hover:not(:disabled) {
+		filter: brightness(1.12);
+	}
 	.btn-secondary {
 		border: 1px solid var(--color-border-strong);
 		background: var(--color-surface-card);
 		color: var(--color-text-secondary);
+	}
+	.btn-secondary:hover:not(:disabled) {
+		background: var(--color-surface-overlay);
+		color: var(--color-text-primary);
 	}
 	.btn-danger {
 		border: 1px solid var(--color-status-danger-border);

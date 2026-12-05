@@ -110,7 +110,13 @@
 <svelte:window onkeydown={handleWindowKeydown} />
 
 {#if item}
-	<div class="drawer-backdrop" role="presentation" onclick={onClose}></div>
+	<div
+		class="drawer-backdrop"
+		role="presentation"
+		onclick={() => {
+			if (!saving) onClose();
+		}}
+	></div>
 	<div
 		class="drawer"
 		role="dialog"
@@ -118,7 +124,7 @@
 		aria-label="Media metadata and review drawer"
 	>
 		<header class="drawer-header">
-			<div>
+			<div class="drawer-title-wrap">
 				<h2>{item.title || item.name}</h2>
 				<p class="subtitle">{item.kind} · {formatDuration(item.durationSeconds)}</p>
 			</div>
@@ -128,7 +134,13 @@
 						Play video
 					</button>
 				{/if}
-				<button type="button" class="btn-ghost" onclick={onClose} aria-label="Close drawer">
+				<button
+					type="button"
+					class="btn-ghost"
+					disabled={saving}
+					onclick={onClose}
+					aria-label="Close drawer"
+				>
 					Close
 				</button>
 			</div>
@@ -176,7 +188,7 @@
 				</button>
 				<button
 					type="button"
-					class="btn-primary"
+					class="btn-ghost"
 					disabled={saving || readOnly}
 					onclick={() => void setReview('resolved')}
 				>
@@ -202,7 +214,7 @@
 					type="text"
 					bind:value={creatorDid}
 					maxlength="300"
-					placeholder="did:webvh:..."
+					placeholder="did:ric:..."
 					disabled={readOnly}
 				/>
 			</label>
@@ -212,7 +224,7 @@
 					type="text"
 					bind:value={contentDid}
 					maxlength="300"
-					placeholder="did:webvh:..."
+					placeholder="did:ric:..."
 					disabled={readOnly}
 				/>
 			</label>
@@ -292,8 +304,8 @@
 	.drawer-backdrop {
 		position: fixed;
 		inset: 0;
-		background: color-mix(in srgb, var(--color-surface-bg) 55%, transparent);
-		z-index: 59;
+		background: var(--color-surface-scrim);
+		z-index: var(--z-drawer);
 	}
 	.drawer {
 		position: fixed;
@@ -304,9 +316,9 @@
 		background: var(--color-surface-card);
 		border-left: 1px solid var(--color-border-strong);
 		box-shadow: var(--shadow-lg);
-		z-index: 60;
+		z-index: var(--z-overlay);
 		overflow-y: auto;
-		padding: 1rem;
+		padding: 0 1rem 1rem;
 		display: flex;
 		flex-direction: column;
 		gap: 1rem;
@@ -327,16 +339,26 @@
 		margin-top: 0.4rem;
 	}
 	.drawer-header {
+		position: sticky;
+		top: 0;
+		z-index: var(--z-sticky);
+		background: var(--color-surface-card);
 		display: flex;
 		justify-content: space-between;
 		align-items: flex-start;
 		gap: 0.75rem;
 		border-bottom: 1px solid var(--color-border-subtle);
-		padding-bottom: 0.75rem;
+		padding: 1rem 0 0.75rem;
+	}
+	.drawer-title-wrap {
+		min-width: 0;
+		flex: 1;
 	}
 	.drawer-header h2 {
 		margin: 0;
 		font-size: var(--text-md);
+		font-weight: var(--weight-bold);
+		overflow-wrap: anywhere;
 	}
 	.subtitle {
 		margin: 0.25rem 0 0;
@@ -387,8 +409,8 @@
 		color: var(--color-status-warn);
 	}
 	.chip[data-state='resolved'] {
-		background: var(--color-accent-signal-soft);
-		color: var(--color-accent-signal);
+		background: var(--color-status-ok-soft);
+		color: var(--color-status-ok);
 	}
 	label {
 		display: flex;

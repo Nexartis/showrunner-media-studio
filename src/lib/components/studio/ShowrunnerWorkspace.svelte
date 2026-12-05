@@ -832,7 +832,7 @@
 		<ShowrunnerStationHeader />
 	{/if}
 
-	{#if activeTab === 'submissions' || activeTab === 'downloads'}
+	{#if activeTab === 'submissions'}
 		<ShowrunnerKpiStrip
 			contentCount={contentItems.length}
 			{approvedCount}
@@ -884,7 +884,7 @@
 					</span>
 				</div>
 				<div class="autopilot-strip-actions">
-					{#if authExpired && onOpenConnect}
+					{#if authExpired && onOpenConnect && activeTab !== 'submissions'}
 						<button type="button" class="btn-flow-primary" onclick={onOpenConnect}>
 							Reconnect
 						</button>
@@ -1372,17 +1372,30 @@
 	}
 
 	.showrunner-station-shell :global(.btn-flow-primary) {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
 		background: var(--color-accent-interactive);
 		color: var(--color-text-on-accent);
-		border: none;
+		border: 1px solid var(--color-accent-interactive);
 		border-radius: var(--radius-md);
 		font-size: var(--text-xs);
 		font-weight: var(--weight-bold);
 		padding: 8px 14px;
 		cursor: pointer;
+		transition:
+			filter var(--duration-fast) var(--ease-standard),
+			opacity var(--duration-fast) var(--ease-standard);
+	}
+
+	.showrunner-station-shell :global(.btn-flow-primary:hover:not(:disabled)) {
+		filter: brightness(1.08);
 	}
 
 	.showrunner-station-shell :global(.btn-flow-secondary) {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
 		background: var(--color-surface-card);
 		color: var(--color-text-secondary);
 		border: 1px solid var(--color-border-strong);
@@ -1391,11 +1404,23 @@
 		font-weight: var(--weight-semibold);
 		padding: 8px 14px;
 		cursor: pointer;
+		transition:
+			background var(--duration-fast) var(--ease-standard),
+			border-color var(--duration-fast) var(--ease-standard),
+			color var(--duration-fast) var(--ease-standard),
+			opacity var(--duration-fast) var(--ease-standard);
 	}
 
-	.showrunner-station-shell :global(.btn-flow-secondary:hover) {
+	.showrunner-station-shell :global(.btn-flow-secondary:hover:not(:disabled)) {
 		background: var(--color-surface-overlay);
+		border-color: var(--color-border-glass-strong);
 		color: var(--color-text-primary);
+	}
+
+	.showrunner-station-shell :global(.btn-flow-primary:disabled),
+	.showrunner-station-shell :global(.btn-flow-secondary:disabled) {
+		opacity: 0.45;
+		cursor: not-allowed;
 	}
 
 	.showrunner-station-shell :global(.btn-flow-secondary.green) {

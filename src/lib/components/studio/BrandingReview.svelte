@@ -1996,10 +1996,20 @@
 	{/if}
 
 	{#if toast}
-		<div class="status-banner" role="status">{toast}</div>
+		<div class="status-banner" role="status" aria-live="polite">
+			<span>{toast}</span>
+			<button type="button" class="banner-dismiss" aria-label="Dismiss message" onclick={() => (toast = '')}>
+				×
+			</button>
+		</div>
 	{/if}
 	{#if error}
-		<div class="error-banner" role="alert">{error}</div>
+		<div class="error-banner" role="alert">
+			<span>{error}</span>
+			<button type="button" class="banner-dismiss" aria-label="Dismiss error" onclick={() => (error = '')}>
+				×
+			</button>
+		</div>
 	{/if}
 
 	{#if job}
@@ -2011,6 +2021,15 @@
 					{job.failed ? ` · ${job.failed} failed` : ''}
 				</span>
 				<span class="mono">{job.outDir}</span>
+				{#if job.status !== 'running'}
+					<button
+						type="button"
+						class="btn-mini job-dismiss"
+						onclick={() => (job = null)}
+					>
+						Dismiss
+					</button>
+				{/if}
 			</div>
 			<progress value={job.progress ?? 0} max="1"></progress>
 		</div>
@@ -2055,6 +2074,7 @@
 									aria-selected={effectivePreviewVariant === 'branded'}
 									class:active={effectivePreviewVariant === 'branded'}
 									disabled={!selectedItem.brandedPath}
+									title={!selectedItem.brandedPath ? 'Render a branded preview first' : 'Preview branded video (B)'}
 									onclick={() => (previewVariant = 'branded')}
 								>
 									Branded
@@ -2068,13 +2088,6 @@
 								>
 									Original
 								</button>
-								<span
-									class="zone-chip"
-									class:active={focusZone === 'monitor'}
-									title="Click monitor for ←/→ 10-second scrubbing"
-								>
-									{focusZone === 'monitor' ? '←/→ 10s scrub' : 'Click for 10s scrub'}
-								</span>
 							</div>
 
 							<div class="transport">
@@ -2297,11 +2310,17 @@
 									<span class="badge warn">No handle</span>
 								{/if}
 							</div>
-							<span class="save-state">
+							<span
+								class="save-state"
+								class:saving={savingSha === selectedItem.sourceSha256 || selectedDirty}
+								class:saved={savingSha !== selectedItem.sourceSha256 && !selectedDirty && (autoSavedSha === selectedItem.sourceSha256 || selectedItem.saved)}
+								role="status"
+								aria-live="polite"
+							>
 								{savingSha === selectedItem.sourceSha256
 									? 'Saving…'
 									: selectedDirty
-										? 'Auto-saving…'
+										? 'Unsaved changes'
 										: autoSavedSha === selectedItem.sourceSha256
 											? 'Auto-saved'
 											: selectedItem.saved
@@ -2397,7 +2416,11 @@
 										savingSha === selectedItem.sourceSha256 ||
 										job?.status === 'running'
 									}
-									title="Save edits and re-render this video (⌘↵)"
+									title={
+										job?.status === 'running'
+											? 'Wait for the active re-brand job to finish'
+											: 'Save edits and re-render this video (⌘↵)'
+									}
 								>
 									{rerenderingSha === selectedItem.sourceSha256
 										? 'Starting render…'
@@ -2407,7 +2430,8 @@
 									type="button"
 									class="btn-ghost"
 									onclick={() => void saveItem(selectedItem)}
-									disabled={savingSha === selectedItem.sourceSha256}
+									disabled={savingSha === selectedItem.sourceSha256 || !selectedDirty}
+									title={!selectedDirty ? 'All changes are saved' : 'Save metadata edits now'}
 								>
 									{savingSha === selectedItem.sourceSha256 ? 'Saving…' : 'Save'}
 								</button>
@@ -2423,7 +2447,7 @@
 								</button>
 								<button
 									type="button"
-									class="btn-ghost"
+									class="btn-approve"
 									onclick={() => void quickTriage(selectedItem, 'approved', true)}
 									disabled={
 										savingSha === selectedItem.sourceSha256 ||
@@ -2436,7 +2460,9 @@
 											? 'Render a branded preview before approving for broadcast'
 											: !selectedItem.label.handle.trim()
 												? 'Add a creator social handle before approving for broadcast'
-												: 'Approve for broadcast & advance (A)'
+												: !selectedResearchReady
+													? 'Run SIGNAL validation before approving for broadcast'
+													: 'Approve for broadcast & advance (A)'
 									}
 								>
 									Approve &amp; Next
@@ -2444,7 +2470,7 @@
 								{#if selectedItem.decision !== 'held'}
 									<button
 										type="button"
-										class="btn-ghost"
+										class="btn-ghost btn-hold"
 										onclick={() => void quickTriage(selectedItem, 'held', true)}
 										disabled={savingSha === selectedItem.sourceSha256}
 										title="Hold this video and advance to the next (H)"
@@ -2596,6 +2622,27 @@
 							<span><kbd>⌘↵</kbd> Re-render</span>
 						</div>
 					</section>
+				{:else}
+					<div class="empty-state stage-empty">
+						<h2>{search.trim() ? 'No matching videos' : 'All caught up'}</h2>
+						<p>
+							{search.trim()
+								? `No videos match "${search.trim()}" in the current queue filter.`
+								: 'No videos remain in this filter bucket.'}
+						</p>
+						<div class="empty-actions">
+							{#if search.trim()}
+								<button type="button" class="btn-ghost" onclick={() => (search = '')}>
+									Clear search
+								</button>
+							{/if}
+							{#if filter !== 'all'}
+								<button type="button" class="btn-primary" onclick={() => (filter = 'all')}>
+									Show all ({realItems.length})
+								</button>
+							{/if}
+						</div>
+					</div>
 				{/if}
 			</section>
 
@@ -2647,7 +2694,7 @@
 				</div>
 
 				<div class="queue-meta">
-					<span>Showing {visible.length} of {items.length}</span>
+					<span>Showing {visible.length} of {filter === 'test' ? filterCounts.test : realItems.length}</span>
 					<div class="queue-meta-right">
 						<span class="zone-chip" class:active={focusZone === 'queue'}>
 							{focusZone === 'queue' ? '← Intro · → Outro' : 'Click for Intro/Outro'}
@@ -2688,10 +2735,10 @@
 								onclick={() => selectItem(item, 'queue')}
 							>
 								<div class="row-top">
-									<strong class="row-title">{item.label.title}</strong>
+									<strong class="row-title" title={item.label.title}>{item.label.title}</strong>
 									<span class="row-dur">{formatDuration(item.durationSeconds)}</span>
 								</div>
-								<div class="row-sub">
+								<div class="row-sub" title={item.label.handle ? `${item.label.artist} · ${item.label.handle}` : item.label.artist}>
 									<span>
 										{item.label.artist}{#if item.label.handle} · {item.label.handle}{/if}
 									</span>
@@ -2708,9 +2755,7 @@
 									{#if !item.label.handle.trim()}
 										<span class="mini-pill warn">No handle</span>
 									{/if}
-									{#if item.analysis?.safetyStatus === 'clear'}
-										<span class="mini-pill ok">QC Clear</span>
-									{:else if item.analysis}
+									{#if item.analysis && item.analysis.safetyStatus !== 'clear'}
 										<span class="mini-pill {safetyBadgeClass(item.analysis.safetyStatus)}">
 											{SAFETY_LABEL[item.analysis.safetyStatus] ?? item.analysis.safetyStatus}
 										</span>
@@ -2733,6 +2778,8 @@
 								<StudioIcon name="play" size={14} />
 							</span>
 						</li>
+					{:else}
+						<li class="queue-empty">No videos in this view.</li>
 					{/each}
 				</ul>
 			</aside>
@@ -2812,7 +2859,7 @@
 	.status-pill {
 		font: inherit;
 		font-size: var(--text-2xs);
-		font-weight: 600;
+		font-weight: var(--weight-semibold);
 		padding: 0.2rem 0.55rem;
 		border-radius: var(--radius-full);
 		border: 1px solid var(--color-border-subtle);
@@ -2820,6 +2867,19 @@
 		color: var(--color-text-secondary);
 		cursor: pointer;
 		white-space: nowrap;
+		transition:
+			background var(--duration-fast) var(--ease-standard),
+			border-color var(--duration-fast) var(--ease-standard),
+			color var(--duration-fast) var(--ease-standard);
+	}
+	.status-pill:hover {
+		border-color: var(--color-border-strong);
+		color: var(--color-text-primary);
+	}
+	.status-pill[aria-expanded='true'] {
+		border-color: var(--color-accent-interactive-border);
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
 	}
 	.status-pill.ok {
 		background: var(--color-status-ok-soft);
@@ -2869,14 +2929,22 @@
 		font-size: var(--text-2xs);
 		color: var(--color-text-secondary);
 	}
+	.inline-field.grow {
+		flex: 1 1 16rem;
+		min-width: 0;
+	}
+	.inline-field.grow .inline-url-input {
+		width: 100%;
+		min-width: 0;
+	}
 	.inline-field select,
 	.inline-url-input {
 		font: inherit;
 		font-size: var(--text-xs);
 		padding: 0.18rem 0.4rem;
 		border-radius: var(--radius-sm);
-		border: 1px solid var(--color-border-subtle);
-		background: var(--color-surface-bg);
+		border: 1px solid var(--color-border-strong);
+		background: var(--color-surface-inset);
 		color: var(--color-text-primary);
 	}
 	.inline-url-input {
@@ -2892,37 +2960,64 @@
 	}
 	.btn-ghost,
 	.btn-primary,
+	.btn-approve,
 	.btn-mini {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.3rem;
 		font: inherit;
 		font-size: var(--text-xs);
-		border-radius: var(--radius-sm);
-		padding: 0.32rem 0.6rem;
+		min-height: 32px;
+		border-radius: var(--radius-md);
+		padding: 0 var(--space-3);
 		cursor: pointer;
 		border: 1px solid var(--color-border-subtle);
 		background: var(--color-surface-raised);
 		color: var(--color-text-primary);
-		transition: background 120ms ease, border-color 120ms ease;
+		transition:
+			background var(--duration-fast) var(--ease-standard),
+			border-color var(--duration-fast) var(--ease-standard),
+			color var(--duration-fast) var(--ease-standard),
+			opacity var(--duration-fast) var(--ease-standard);
 	}
 	.btn-ghost:hover:not(:disabled),
 	.btn-mini:hover:not(:disabled) {
 		border-color: var(--color-border-strong);
 		background: var(--color-surface-overlay);
 	}
+	.btn-ghost.btn-hold:hover:not(:disabled) {
+		border-color: var(--color-status-warn-border);
+		background: var(--color-status-warn-soft);
+		color: var(--color-status-warn);
+	}
 	.btn-primary {
 		background: var(--color-accent-interactive);
 		border-color: var(--color-accent-interactive);
-		color: var(--color-surface-bg);
-		font-weight: 600;
+		color: var(--color-text-on-accent);
+		font-weight: var(--weight-semibold);
 	}
 	.btn-primary:hover:not(:disabled) {
-		opacity: 0.92;
+		filter: brightness(1.08);
+	}
+	.btn-approve {
+		background: var(--color-status-ok-soft);
+		border-color: var(--color-status-ok-border);
+		color: var(--color-status-ok);
+		font-weight: var(--weight-semibold);
+	}
+	.btn-approve:hover:not(:disabled) {
+		filter: brightness(1.12);
 	}
 	.btn-mini {
+		min-height: 26px;
 		font-size: var(--text-2xs);
-		padding: 0.22rem 0.48rem;
+		padding: 0 var(--space-2);
+		border-radius: var(--radius-sm);
 	}
 	.btn-ghost:disabled,
 	.btn-primary:disabled,
+	.btn-approve:disabled,
 	.btn-mini:disabled {
 		opacity: 0.45;
 		cursor: not-allowed;
@@ -2937,19 +3032,52 @@
 		background: var(--color-border-subtle);
 		margin: 0 0.1rem;
 	}
-	.status-banner,
+	.status-banner {
+		position: fixed;
+		bottom: var(--space-6);
+		right: var(--space-6);
+		z-index: var(--z-toast);
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+		padding: var(--space-2) var(--space-4);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+		background: var(--color-surface-glass-strong);
+		border: 1px solid var(--color-accent-interactive-border);
+		border-radius: var(--radius-full);
+		box-shadow: var(--shadow-dock);
+		color: var(--color-text-primary);
+		animation: studioSlideUp var(--duration-base) var(--ease-standard);
+	}
 	.error-banner {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
 		padding: 0.42rem 1rem;
 		font-size: var(--text-xs);
-		border-bottom: 1px solid var(--color-border-subtle);
-	}
-	.status-banner {
-		background: var(--color-accent-interactive-soft);
-		color: var(--color-text-primary);
-	}
-	.error-banner {
+		border-bottom: 1px solid var(--color-status-danger-border);
 		background: var(--color-status-danger-soft);
 		color: var(--color-status-danger);
+	}
+	.banner-dismiss {
+		border: 0;
+		background: transparent;
+		color: inherit;
+		font-size: var(--text-base);
+		line-height: 1;
+		padding: 0 0.25rem;
+		cursor: pointer;
+		border-radius: var(--radius-sm);
+		opacity: 0.8;
+	}
+	.banner-dismiss:hover {
+		opacity: 1;
+		background: var(--color-surface-overlay);
+	}
+	.job-dismiss {
+		margin-left: auto;
 	}
 	.job-strip {
 		display: grid;
@@ -3198,36 +3326,59 @@
 		align-items: center;
 	}
 	.save-state {
+		padding: 0.1rem 0.5rem;
+		border-radius: var(--radius-full);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-raised);
 		font-size: var(--text-2xs);
+		font-weight: var(--weight-semibold);
 		color: var(--color-text-muted);
+	}
+	.save-state.saving {
+		background: var(--color-status-warn-soft);
+		border-color: var(--color-status-warn-border);
+		color: var(--color-status-warn);
+	}
+	.save-state.saved {
+		background: var(--color-status-ok-soft);
+		border-color: var(--color-status-ok-border);
+		color: var(--color-status-ok);
 	}
 	.editor-fields {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
+		align-items: start;
 		gap: 0.45rem 0.6rem;
 	}
 	.field {
 		display: grid;
-		gap: 0.18rem;
+		gap: 0.2rem;
 		font-size: var(--text-2xs);
 		color: var(--color-text-muted);
+	}
+	.field > span {
+		min-height: 1.15rem;
+		display: flex;
+		align-items: center;
 	}
 	.field input,
 	.field select,
 	.search-input {
 		width: 100%;
-		background: var(--color-surface-bg);
+		height: 30px;
+		box-sizing: border-box;
+		background: var(--color-surface-inset);
 		color: var(--color-text-primary);
-		border: 1px solid var(--color-border-subtle);
-		border-radius: var(--radius-sm);
-		padding: 0.32rem 0.5rem;
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-md);
+		padding: 0 0.55rem;
 		font: inherit;
 		font-size: var(--text-xs);
 	}
 	.field input:focus-visible,
 	.field select:focus-visible,
 	.search-input:focus-visible {
-		outline: 2px solid var(--color-accent-interactive);
+		outline: var(--focus-ring-width) solid var(--focus-ring-color);
 		outline-offset: 1px;
 		border-color: var(--color-accent-interactive);
 	}
@@ -3240,6 +3391,7 @@
 	}
 	.editor-primary-actions {
 		display: flex;
+		align-items: center;
 		gap: 0.45rem;
 		flex-wrap: wrap;
 	}
@@ -3247,19 +3399,20 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0.3rem;
-		padding: 0.45rem 0.78rem;
+		min-height: 32px;
+		padding: 0 var(--space-3);
 		border-radius: var(--radius-md);
 		border: 1px solid var(--color-border-strong);
 		background: var(--color-surface-raised);
 		color: var(--color-text-secondary);
 		font: inherit;
 		font-size: var(--text-xs);
-		font-weight: 600;
+		font-weight: var(--weight-semibold);
 		cursor: pointer;
 		transition:
-			background 0.14s ease,
-			border-color 0.14s ease,
-			color 0.14s ease;
+			background var(--duration-fast) var(--ease-standard),
+			border-color var(--duration-fast) var(--ease-standard),
+			color var(--duration-fast) var(--ease-standard);
 	}
 	.btn-premiere:hover:not(:disabled) {
 		border-color: var(--color-accent-interactive-border);
@@ -3271,7 +3424,7 @@
 		color: var(--color-accent-interactive);
 	}
 	.btn-premiere:disabled {
-		opacity: 0.55;
+		opacity: 0.45;
 		cursor: not-allowed;
 	}
 	.details-toggle,
@@ -3282,7 +3435,12 @@
 		font: inherit;
 		font-size: var(--text-xs);
 		cursor: pointer;
-		padding: 0.2rem 0;
+		padding: 0;
+		line-height: 1;
+	}
+	.details-toggle:hover,
+	.link-btn:hover {
+		text-decoration: underline;
 	}
 	.details-drawer {
 		display: grid;
@@ -3292,7 +3450,7 @@
 	}
 	.details-grid {
 		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
+		grid-template-columns: repeat(3, minmax(0, 1fr));
 		gap: 0.6rem;
 	}
 	.detail-line {
@@ -3560,7 +3718,7 @@
 	.creators-slideover-backdrop {
 		position: fixed;
 		inset: 0;
-		z-index: 44;
+		z-index: var(--z-drawer);
 		background: var(--color-surface-scrim);
 	}
 	.creators-slideover {
@@ -3569,7 +3727,7 @@
 		right: 1rem;
 		bottom: 1rem;
 		width: min(520px, 92vw);
-		z-index: 45;
+		z-index: var(--z-overlay);
 		display: flex;
 		flex-direction: column;
 		background: var(--color-surface-card);
@@ -3613,14 +3771,14 @@
 		font: inherit;
 		font-size: var(--text-xs);
 		padding: 0.34rem 0.55rem;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--color-border-subtle);
-		background: var(--color-surface-bg);
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-strong);
+		background: var(--color-surface-inset);
 		color: var(--color-text-primary);
 	}
 	.creators-search-input:focus-visible,
 	.creator-handle-input:focus-visible {
-		outline: 2px solid var(--color-accent-interactive);
+		outline: var(--focus-ring-width) solid var(--focus-ring-color);
 		outline-offset: 1px;
 		border-color: var(--color-accent-interactive);
 	}
@@ -3668,6 +3826,23 @@
 	.creator-dir-meta strong {
 		font-size: var(--text-xs);
 		color: var(--color-text-primary);
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.creator-dir-meta span {
+		flex-shrink: 0;
+		white-space: nowrap;
+	}
+	.queue-empty {
+		padding: var(--space-5) var(--space-3);
+		text-align: center;
+		font-size: var(--text-xs);
+		color: var(--color-text-muted);
+	}
+	.stage-empty {
+		margin: auto;
 	}
 	.creator-dir-controls {
 		display: grid;

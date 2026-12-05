@@ -154,12 +154,28 @@
 		);
 	}
 
+	let dialogEl = $state<HTMLDivElement | null>(null);
+	let lastFocusedEl: HTMLElement | null = null;
+
 	$effect(() => {
-		if (modal?.kind === 'create') {
-			newTitle = '';
-			newTargetMinutes = 30;
-			queueMicrotask(() => newTitleInput?.focus());
-		} else if (modal?.kind === 'playlist') {
+		if (modal) {
+			if (!lastFocusedEl && typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+				lastFocusedEl = document.activeElement;
+			}
+			if (modal.kind === 'create') {
+				newTitle = '';
+				newTargetMinutes = 30;
+				queueMicrotask(() => newTitleInput?.focus());
+			} else {
+				queueMicrotask(() => dialogEl?.focus());
+			}
+		} else if (lastFocusedEl) {
+			const toRestore = lastFocusedEl;
+			lastFocusedEl = null;
+			queueMicrotask(() => toRestore.focus());
+		}
+
+		if (modal?.kind === 'playlist') {
 			const existing = broadcastRecords[modal.data.compId];
 			selectedChannelId =
 				existing?.channelId ||
@@ -196,10 +212,27 @@
 	}
 
 	function handleKeydown(event: KeyboardEvent) {
-		if (event.key === 'Escape' && modal && !(modal.kind === 'create' && busy)) {
+		if (event.key === 'Escape' && modal && !busy) {
 			event.preventDefault();
 			onClose();
 		}
+	}
+
+	function formatPublishPhase(phase: string): string {
+		const map: Record<string, string> = {
+			idle: 'Ready',
+			registering_playlist: 'Registering playlist',
+			probing_master: 'Probing master',
+			uploading_wheel: 'Uploading wheel',
+			publishing_registry: 'Publishing to Registry',
+			linking_wheel: 'Linking wheel',
+			encoding_hls: 'Encoding HLS',
+			attaching_channel: 'Attaching channel',
+			ready_for_broadcast: 'HLS Ready',
+			published_to_broadcaster: 'Live on Broadcaster',
+			failed: 'Publish failed'
+		};
+		return map[phase] ?? phase.replaceAll('_', ' ');
 	}
 
 	function downloadRundownJson(data: ShowrunnerPlaylistResult) {
@@ -220,10 +253,11 @@
 		class="backdrop"
 		role="presentation"
 		onclick={() => {
-			if (!(modal.kind === 'create' && busy)) onClose();
+			if (!busy) onClose();
 		}}
 	>
 		<div
+			bind:this={dialogEl}
 			class="dialog"
 			role="dialog"
 			aria-modal="true"
@@ -247,7 +281,7 @@
 			{#if modal.kind === 'create'}
 				<header class="dialog-header">
 					<h2>New Compilation</h2>
-					<button type="button" class="btn-ghost" onclick={onClose}>Close</button>
+					<button type="button" class="btn-ghost" disabled={busy} onclick={onClose}>Close</button>
 				</header>
 				<form
 					class="dialog-body"
@@ -348,7 +382,7 @@
 					</p>
 					{#if modal.purpose === 'broadcast' && approvalPending}
 						<p class="error-note" role="alert">
-							Running order approval is pending (DJ_SETS_APPROVAL_PENDING=1). Broadcast renders are locked.
+							Running order approval is pending. Broadcast renders are locked until approved.
 						</p>
 					{/if}
 					<div class="batch-bar">
@@ -389,7 +423,7 @@
 									<strong>{comp.title || comp.name}</strong> ({comp.id}) ·
 									{clipCount} clip{clipCount === 1 ? '' : 's'}{bumperCount ? `, ${bumperCount} bumper${bumperCount === 1 ? '' : 's'}` : ''} ·
 									{formatDuration(summary?.runtimeSeconds)}
-									{#if summary?.matchesRender} · rendered{summary.exact ? ' · exact' : ''}{/if}
+									{#if summary?.matchesRender} · {summary.exact ? 'render up to date' : 'rendered'}{/if}
 									{#if blockReason} · <em>blocked: {blockReason}</em>{/if}
 								</span>
 							</label>
@@ -538,7 +572,7 @@
 											{/each}
 										{/if}
 										{#if job.status !== 'running'}
-											<button type="button" class="btn-ghost" onclick={() => void onRemoveJob(job.log)}>
+											<button type="button" class="btn-danger" onclick={() => void onRemoveJob(job.log)}>
 												Remove
 											</button>
 										{/if}
@@ -562,7 +596,7 @@
 								<strong>End-to-End Broadcast Delivery</strong>
 								{#if pubRec && pubMatchesMaster}
 									<span class="badge" data-status={pubRec.phase === 'published_to_broadcaster' || pubRec.phase === 'ready_for_broadcast' ? 'complete' : pubRec.phase === 'failed' ? 'failed' : ''}>
-										{pubRec.phase.replaceAll('_', ' ')}
+										{formatPublishPhase(pubRec.phase)}
 									</span>
 								{:else}
 									<span class="badge">Master ready for upload</span>
@@ -789,7 +823,9 @@
 	.dialog {
 		width: min(680px, 95vw);
 		max-height: 85vh;
-		overflow-y: auto;
+		display: flex;
+		flex-direction: column;
+		overflow: hidden;
 		background: var(--color-surface-card);
 		border: 1px solid var(--color-border-strong);
 		border-radius: var(--radius-lg);
@@ -797,6 +833,7 @@
 		color: var(--color-text-primary);
 	}
 	.dialog-header {
+		flex-shrink: 0;
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
@@ -806,12 +843,16 @@
 	.dialog-header h2 {
 		margin: 0;
 		font-size: var(--text-md);
+		font-weight: var(--weight-bold);
 	}
 	.header-actions {
 		display: flex;
 		gap: 0.5rem;
 	}
 	.dialog-body {
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
 		padding: 1rem;
 		display: flex;
 		flex-direction: column;
@@ -831,14 +872,15 @@
 	.ok-note {
 		margin: 0;
 		font-size: var(--text-xs);
-		color: var(--color-accent-signal);
+		color: var(--color-status-ok);
 	}
 	.error-note {
 		margin: 0;
 		padding: 0.5rem 0.65rem;
 		border-radius: var(--radius-sm);
-		background: var(--color-status-warn-soft);
-		color: var(--color-status-warn);
+		border: 1px solid var(--color-status-danger-border);
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
 		font-size: var(--text-xs);
 	}
 	label {
@@ -898,6 +940,11 @@
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-sm);
 	}
+	.track-list code {
+		word-break: break-all;
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
 	.badge {
 		display: inline-block;
 		margin-left: 0.35rem;
@@ -907,12 +954,12 @@
 		background: var(--color-surface-overlay);
 	}
 	.badge[data-status='complete'] {
-		background: var(--color-accent-signal-soft);
-		color: var(--color-accent-signal);
+		background: var(--color-status-ok-soft);
+		color: var(--color-status-ok);
 	}
 	.badge[data-status='failed'] {
-		background: var(--color-status-warn-soft);
-		color: var(--color-status-warn);
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
 	}
 	.meta-line,
 	.detail-line {
@@ -951,21 +998,36 @@
 		grid-template-columns: 1fr 1fr;
 		gap: 0.75rem;
 		font-size: var(--text-xs);
+		margin-top: 0.4rem;
+	}
+	.conflict-cols h5 {
+		margin: 0 0 0.35rem;
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+		color: var(--color-text-secondary);
+	}
+	.conflict-cols ol {
+		margin: 0;
+		padding-left: 1.2rem;
+		max-height: 220px;
+		overflow-y: auto;
 	}
 	.target-select {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.45rem;
+		display: flex;
+		flex-direction: column;
+		align-items: stretch;
+		width: 100%;
+		gap: 0.25rem;
 		font-size: var(--text-xs);
-		color: var(--color-text-secondary);
+		color: var(--color-text-muted);
 	}
 	.target-select select {
 		background: var(--color-surface-inset);
 		border: 1px solid var(--color-border-strong);
 		border-radius: var(--radius-sm);
 		color: var(--color-text-primary);
-		padding: 0.28rem 0.5rem;
-		font-size: var(--text-xs);
+		padding: 0.45rem 0.6rem;
+		font-size: var(--text-sm);
 	}
 	.batch-bar,
 	.broadcast-pipeline-header {
@@ -989,9 +1051,9 @@
 		border: 1px solid var(--color-border-subtle);
 	}
 	.pipe-step.done {
-		background: var(--color-accent-signal-soft);
-		color: var(--color-accent-signal);
-		border-color: var(--color-accent-signal);
+		background: var(--color-status-ok-soft);
+		color: var(--color-status-ok);
+		border-color: var(--color-status-ok-border);
 	}
 	.broadcast-controls {
 		display: flex;

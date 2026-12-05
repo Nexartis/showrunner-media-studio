@@ -265,7 +265,7 @@
 <section class="storage-card" data-testid="settings-storage-locations">
 	<div class="storage-head">
 		<div>
-			<h2 class="storage-title">Storage Locations &amp; Network Drives (NAS / USB / Local)</h2>
+			<h2 class="storage-title">Storage Locations</h2>
 			<p class="storage-desc">
 				Attach external drives, SMB network shares, or local folders and choose what Showrunner Media
 				Studio uses each volume for — media library browsing or automatic archive of published
@@ -322,7 +322,9 @@
 	{/if}
 
 	<div class="configured-list">
-		{#if locations.length === 0 && !loading}
+		{#if loading && locations.length === 0}
+			<p class="empty-note" role="status">Scanning storage locations…</p>
+		{:else if locations.length === 0}
 			<p class="empty-note">
 				No custom storage locations configured yet. Add a detected volume above or register a local/NAS
 				path below.
@@ -497,7 +499,13 @@
 				Opens macOS Finder&apos;s native sign-in window so your NAS credentials stay in Apple Keychain.
 				Once mounted, click <strong>Refresh Volumes</strong> above to assign roles.
 			</p>
-			<div class="smb-connect-row">
+			<form
+				class="smb-connect-row"
+				onsubmit={(e) => {
+					e.preventDefault();
+					void openSmbDialog();
+				}}
+			>
 				<label class="sr-only" for="smb-connect-host">NAS hostname or IP address</label>
 				<input
 					id="smb-connect-host"
@@ -506,15 +514,10 @@
 					placeholder="e.g. nas.local or 192.168.1.10"
 					bind:value={smbConnectHost}
 				/>
-				<button
-					type="button"
-					class="btn-secondary"
-					disabled={isMutating}
-					onclick={() => void openSmbDialog()}
-				>
+				<button type="submit" class="btn-secondary" disabled={isMutating}>
 					{connectingSmb ? 'Opening…' : 'Connect SMB Share…'}
 				</button>
-			</div>
+			</form>
 		</div>
 	</div>
 </section>
@@ -578,7 +581,7 @@
 		padding: var(--space-3);
 		border: 1px dashed var(--color-border-subtle);
 		border-radius: var(--radius-lg);
-		background: var(--color-surface-bg);
+		background: var(--color-surface-sunken);
 	}
 
 	.strip-label {
@@ -628,7 +631,7 @@
 		padding: var(--space-4);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-lg);
-		background: var(--color-surface-bg);
+		background: var(--color-surface-sunken);
 	}
 
 	.location-card.disabled {
@@ -676,11 +679,13 @@
 
 	.status-pill.online {
 		border-color: var(--color-status-ok-border);
+		background: var(--color-status-ok-soft);
 		color: var(--color-status-ok);
 	}
 
 	.status-pill.offline {
 		border-color: var(--color-status-danger-border);
+		background: var(--color-status-danger-soft);
 		color: var(--color-status-danger);
 	}
 
@@ -738,7 +743,7 @@
 
 	.add-storage-grid {
 		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
 		gap: var(--space-4);
 		padding-top: var(--space-3);
 		border-top: 1px solid var(--color-border-subtle);
@@ -804,26 +809,30 @@
 	}
 
 	.settings-input {
+		min-height: 38px;
 		padding: var(--space-2) var(--space-3);
 		border: 1px solid var(--color-border-strong);
 		border-radius: var(--radius-md);
-		background: var(--color-surface-bg);
+		background: var(--color-surface-inset);
 		color: var(--color-text-primary);
 		font-size: var(--text-xs);
-	}
-
-	.settings-input:focus-visible,
-	.btn-primary:focus-visible,
-	.btn-secondary:focus-visible,
-	.btn-danger:focus-visible {
-		outline: 2px solid var(--color-accent-interactive);
-		outline-offset: 2px;
 	}
 
 	.new-roles-row {
 		display: flex;
 		gap: var(--space-2);
 		flex-wrap: wrap;
+	}
+
+	.role-toggle input[type='checkbox'],
+	.role-chip input[type='checkbox'] {
+		accent-color: var(--color-accent-interactive);
+	}
+
+	.role-toggle:has(input:checked),
+	.role-chip:has(input:checked) {
+		border-color: var(--color-accent-interactive-border);
+		background: var(--color-accent-interactive-soft);
 	}
 
 	.role-chip {
@@ -833,7 +842,7 @@
 		padding: var(--space-1) var(--space-2);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-md);
-		background: var(--color-surface-bg);
+		background: var(--color-surface-sunken);
 		font-size: var(--text-xs);
 		cursor: pointer;
 	}
@@ -856,8 +865,8 @@
 
 	.btn-primary {
 		background: var(--color-accent-interactive);
-		color: var(--color-text-inverse);
-		border: none;
+		color: var(--color-text-on-accent);
+		border: 1px solid var(--color-accent-interactive);
 		border-radius: var(--radius-md);
 		font-size: var(--text-xs);
 		font-weight: var(--weight-bold);

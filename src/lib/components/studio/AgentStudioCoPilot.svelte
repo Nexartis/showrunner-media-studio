@@ -1263,16 +1263,15 @@
 	.input-form input {
 		flex: 1;
 		min-width: 0;
-		background: var(--color-surface-bg);
+		background: var(--color-surface-inset);
 		border: 1px solid var(--color-border-subtle);
-		border-radius: 6px;
+		border-radius: var(--radius-md);
 		padding: 8px 12px;
 		color: var(--color-text-primary);
 		font-size: 0.82rem;
-		outline: none;
 	}
 
-	.input-form input:focus {
+	.input-form input:focus-visible {
 		border-color: var(--color-accent-interactive);
 	}
 	.command-choices summary {

@@ -415,7 +415,7 @@
 	}
 	.stat-sub {
 		font-size: var(--text-xs);
-		font-weight: var(--weight-normal);
+		font-weight: var(--weight-regular);
 		color: var(--color-text-muted);
 	}
 	.overall-progress,
@@ -519,6 +519,10 @@
 	.job-title {
 		font-size: var(--text-sm);
 		color: var(--color-text-primary);
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.job-creator {
 		font-size: var(--text-xs);
@@ -572,7 +576,7 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		max-width: 28rem;
+		max-width: min(28rem, 100%);
 	}
 	.job-error {
 		margin: 0;
@@ -588,27 +592,44 @@
 		font-weight: var(--weight-semibold);
 		cursor: pointer;
 		white-space: nowrap;
+		transition:
+			background var(--duration-fast) var(--ease-standard),
+			border-color var(--duration-fast) var(--ease-standard),
+			color var(--duration-fast) var(--ease-standard),
+			filter var(--duration-fast) var(--ease-standard);
 	}
 	.btn-primary,
 	.btn-secondary,
 	.btn-danger {
-		min-height: 36px;
+		min-height: 34px;
 		padding: 0 var(--space-3);
 	}
 	.btn-primary {
-		border: 1px solid var(--color-accent-interactive-border);
-		background: var(--color-accent-interactive-soft);
-		color: var(--color-accent-interactive);
+		border: 1px solid var(--color-accent-interactive);
+		background: var(--color-accent-interactive);
+		color: var(--color-text-on-accent);
+	}
+	.btn-primary:hover:not(:disabled) {
+		filter: brightness(1.08);
 	}
 	.btn-secondary {
 		border: 1px solid var(--color-border-strong);
 		background: var(--color-surface-card);
 		color: var(--color-text-secondary);
 	}
+	.btn-secondary:hover:not(:disabled),
+	.btn-row:hover:not(:disabled) {
+		background: var(--color-surface-overlay);
+		color: var(--color-text-primary);
+		border-color: var(--color-border-glass-strong);
+	}
 	.btn-danger {
 		border: 1px solid var(--color-status-danger-border);
 		background: var(--color-status-danger-soft);
 		color: var(--color-status-danger);
+	}
+	.btn-danger:hover:not(:disabled) {
+		filter: brightness(1.12);
 	}
 	.btn-row {
 		min-height: 28px;
@@ -621,6 +642,9 @@
 		border-color: var(--color-accent-interactive-border);
 		background: var(--color-accent-interactive-soft);
 		color: var(--color-accent-interactive);
+	}
+	.btn-row.primary:hover:not(:disabled) {
+		filter: brightness(1.12);
 	}
 	button:disabled {
 		opacity: 0.5;

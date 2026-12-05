@@ -286,7 +286,7 @@
 		padding: 0.5rem;
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-sm);
-		background: var(--color-surface-1);
+		background: var(--color-surface-inset);
 	}
 	button {
 		justify-self: start;

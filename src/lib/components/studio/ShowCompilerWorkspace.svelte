@@ -749,6 +749,18 @@
 		return base + playerCurrentTime;
 	});
 
+	const activePub = $derived(activeComp ? (broadcastRecords[activeComp.id] ?? null) : null);
+	const activePubCurrent = $derived(
+		Boolean(
+			activeComp &&
+				activePub &&
+				!dirtyIds.has(activeComp.id) &&
+				(!activeSummary?.plan?.digest ||
+					!activePub.planDigest ||
+					activePub.planDigest === activeSummary.plan.digest)
+		)
+	);
+
 	const activeTargetMinutes = $derived(activeComp?.targetMinutes ?? 30);
 	const activeTargetSeconds = $derived(activeTargetMinutes * 60);
 	const durationMeterPct = $derived(
@@ -813,22 +825,49 @@
 									? 'Mid'
 									: 'Chill';
 			const pub = broadcastRecords[comp.id] ?? null;
-			const stageLabel =
-				pub?.phase === 'published_to_broadcaster'
-					? 'On Broadcaster'
-					: pub?.phase === 'encoding_hls'
-						? `HLS ${pub.hlsPercent ?? 0}%`
-						: pub?.phase === 'uploading_wheel'
-							? `Upload ${pub.percent}%`
-							: pub?.phase === 'ready_for_broadcast'
-								? 'HLS Ready'
-								: summary?.broadcastMaster?.profileCurrent && summary?.matchesRender
-									? 'Mastered'
-									: summary?.matchesRender
-										? 'Rendered'
-										: dirtyIds.has(comp.id)
-											? 'Unsaved'
-											: 'Draft';
+			const isRendering = summary?.renderJob?.status === 'running';
+			const isDirty = dirtyIds.has(comp.id);
+			const pubCurrent = Boolean(
+				pub &&
+					!isDirty &&
+					(!summary?.plan?.digest || !pub.planDigest || pub.planDigest === summary.plan.digest)
+			);
+			const stageTone: 'signal' | 'ok' | 'info' | 'warn' | 'danger' | 'muted' = isRendering
+				? 'info'
+				: isDirty
+					? 'warn'
+					: pubCurrent && pub?.phase === 'failed'
+						? 'danger'
+						: pubCurrent && pub?.phase === 'published_to_broadcaster'
+							? 'signal'
+							: pubCurrent && (pub?.phase === 'encoding_hls' || pub?.phase === 'uploading_wheel')
+								? 'info'
+								: pubCurrent && pub?.phase === 'ready_for_broadcast'
+									? 'ok'
+									: summary?.broadcastMaster?.profileCurrent && summary?.matchesRender
+										? 'ok'
+										: summary?.matchesRender
+											? 'muted'
+											: 'muted';
+			const stageLabel = isRendering
+				? 'Rendering…'
+				: isDirty
+					? 'Unsaved'
+					: pubCurrent && pub?.phase === 'failed'
+						? 'Publish failed'
+						: pubCurrent && pub?.phase === 'published_to_broadcaster'
+							? 'On Broadcaster'
+							: pubCurrent && pub?.phase === 'encoding_hls'
+								? `HLS ${pub.hlsPercent ?? 0}%`
+								: pubCurrent && pub?.phase === 'uploading_wheel'
+									? `Upload ${pub.percent}%`
+									: pubCurrent && pub?.phase === 'ready_for_broadcast'
+										? 'HLS Ready'
+										: summary?.broadcastMaster?.profileCurrent && summary?.matchesRender
+											? 'Mastered'
+											: summary?.matchesRender
+												? 'Rendered'
+												: 'Draft';
 			return {
 				order: idx + 1,
 				comp,
@@ -840,8 +879,9 @@
 				avgBpm,
 				energyLabel,
 				stageLabel,
+				stageTone,
 				isMastered: Boolean(summary?.broadcastMaster?.profileCurrent && summary?.matchesRender),
-				isPublished: pub?.phase === 'published_to_broadcaster',
+				isPublished: Boolean(pubCurrent && pub?.phase === 'published_to_broadcaster'),
 				deliveryOk: Boolean(summary?.deliveryReadiness?.ok)
 			};
 		});
@@ -2438,13 +2478,21 @@
 
 	{#if statusBar}
 		<div
-			class="status-banner"
+			class="status-banner sc-status-banner"
 			class:ok={statusTone === 'ok'}
 			class:warn={statusTone === 'warn'}
 			class:error={statusTone === 'error'}
-			role="status"
+			role={statusTone === 'error' ? 'alert' : 'status'}
 		>
-			{statusBar}
+			<span>{statusBar}</span>
+			<button
+				type="button"
+				class="status-dismiss"
+				aria-label="Dismiss status message"
+				onclick={() => (statusBar = '')}
+			>
+				×
+			</button>
 		</div>
 	{/if}
 	{#if externalRevisionNotice !== null}
@@ -2574,11 +2622,8 @@
 										{#if card.avgBpm}<span>· {card.avgBpm} BPM</span>{/if}
 									</div>
 									<div class="night-card-badges">
-										<span class="mini-badge">{card.energyLabel}</span>
-										<span
-											class="mini-badge"
-											class:ok={card.isPublished || card.isMastered}
-										>
+										<span class="mini-badge muted">{card.energyLabel}</span>
+										<span class="mini-badge {card.stageTone}">
 											{card.stageLabel}
 										</span>
 									</div>
@@ -2639,7 +2684,7 @@
 								disabled={reviewOnly || autoBuilding || catalogItems.length === 0}
 								onclick={() => void handleAutoBuildWeeklyDraft()}
 							>
-								{autoBuilding ? 'Building 60m draft…' : 'Auto-build 60m weekly show'}
+								{autoBuilding ? 'Building draft…' : 'Auto-build weekly show'}
 							</button>
 							<button
 								type="button"
@@ -2887,6 +2932,18 @@
 									<span class="chip info">Rendering…</span>
 								{:else if dirtyIds.has(activeComp.id)}
 									<span class="chip warn">Unsaved</span>
+								{:else if activePubCurrent && activePub?.phase === 'published_to_broadcaster'}
+									<span class="chip signal">On Broadcaster</span>
+								{:else if activePubCurrent && activePub?.phase === 'failed'}
+									<span class="chip danger">Publish failed</span>
+								{:else if activePubCurrent && activePub?.phase === 'encoding_hls'}
+									<span class="chip info">HLS {activePub.hlsPercent ?? 0}%</span>
+								{:else if activePubCurrent && activePub?.phase === 'uploading_wheel'}
+									<span class="chip info">Uploading {activePub.percent}%</span>
+								{:else if activePubCurrent && activePub?.phase === 'ready_for_broadcast'}
+									<span class="chip ok">HLS Ready</span>
+								{:else if activeSummary?.broadcastMaster?.profileCurrent && activeSummary?.matchesRender}
+									<span class="chip ok">Master ready</span>
 								{:else if activeSummary?.matchesRender}
 									<span class="chip ok">Matches render</span>
 								{:else}
@@ -3023,7 +3080,7 @@
 						{/if}
 
 						{#if transitionAdvice && transitionAdvice.compId === activeComp.id}
-							<div class="pacing-advice-banner">
+							<div class="pacing-advice-banner" role="status">
 								<div class="pacing-advice-head">
 									<div>
 										<strong>Transition Pacing Advisor</strong>
@@ -3080,14 +3137,17 @@
 									class:is-bumper={cue.kind === 'bumper'}
 									class:active={!auditionItem && activeChapterIndex === index}
 									class:drag-over={dragOverIndex === index}
+									class:is-dragging={dragPayload?.kind === 'cue' && dragPayload.cueIndex === index}
 									draggable={!reviewOnly}
 									ondragstart={() => (dragPayload = { kind: 'cue', cueIndex: index })}
 									ondragover={(e) => {
 										e.preventDefault();
 										dragOverIndex = index;
 									}}
-									ondragleave={() => {
-										if (dragOverIndex === index) dragOverIndex = null;
+									ondragleave={(e) => {
+										if (!e.currentTarget.contains(e.relatedTarget as Node | null) && dragOverIndex === index) {
+											dragOverIndex = null;
+										}
 									}}
 									ondrop={(e) => {
 										e.preventDefault();
@@ -3099,7 +3159,7 @@
 									}}
 								>
 									<div class="cue-row">
-										<span class="drag-handle" aria-hidden="true">⋮⋮</span>
+										{#if !reviewOnly}<span class="drag-handle" aria-hidden="true">⋮⋮</span>{/if}
 										<span class="cue-idx">{index + 1}</span>
 										<button
 											type="button"
@@ -3116,7 +3176,9 @@
 														title={`QC safety: ${safety}`}
 													></span>
 												{/if}
-												{item?.title || item?.name || cue.id}
+												<span class="cue-title-text" title={item?.title || item?.name || cue.id}>
+													{item?.title || item?.name || cue.id}
+												</span>
 											</span>
 											<span class="cue-sub">
 												{item?.creatorName || item?.artist || 'Unknown creator'}
@@ -3476,12 +3538,16 @@
 											}}
 										>
 											<div class="cat-info">
-												<strong>{item.title || item.name}</strong>
-												<span>
-													{item.kind === 'bumper' ? 'Bumper' : 'Video'} ·
+												<div class="cat-title-line">
+													<strong title={item.title || item.name}>{item.title || item.name}</strong>
 													<span class="mono-dur">{formatDuration(item.durationSeconds)}</span>
-													{#if item.creatorName || item.artist} · {item.creatorName || item.artist}{/if}
-												</span>
+												</div>
+												<div class="cat-sub-line">
+													<span>
+														{item.kind === 'bumper' ? 'Bumper' : 'Video'}
+														{#if item.creatorName || item.artist} · {item.creatorName || item.artist}{/if}
+													</span>
+												</div>
 											</div>
 											<div class="cat-actions">
 												<button type="button" class="btn-mini" onclick={() => startAudition(raw)} aria-label="Audition">
@@ -4533,13 +4599,47 @@
 		color: var(--color-text-secondary);
 		font-size: var(--text-2xs);
 	}
+	.sc-status-banner {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+	}
+	.status-dismiss {
+		border: 0;
+		background: transparent;
+		color: inherit;
+		font-size: var(--text-base);
+		line-height: 1;
+		padding: 0 0.25rem;
+		cursor: pointer;
+		border-radius: var(--radius-sm);
+		opacity: 0.8;
+	}
+	.status-dismiss:hover {
+		opacity: 1;
+		background: var(--color-surface-overlay);
+	}
+	.toolbar-btn[aria-pressed='true'] {
+		background: var(--color-accent-interactive-soft);
+		border-color: var(--color-accent-interactive-border);
+		color: var(--color-accent-interactive);
+	}
 	.chip.warn {
 		background: var(--color-status-warn-soft);
 		color: var(--color-status-warn);
 	}
 	.chip.ok {
+		background: var(--color-status-ok-soft);
+		color: var(--color-status-ok);
+	}
+	.chip.signal {
 		background: var(--color-accent-signal-soft);
 		color: var(--color-accent-signal);
+	}
+	.chip.danger {
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
 	}
 	.chip.info {
 		background: var(--color-accent-interactive-soft);
@@ -4612,15 +4712,22 @@
 		border-radius: var(--radius-sm);
 		transition:
 			border-color var(--duration-fast) var(--ease-standard),
-			background-color var(--duration-fast) var(--ease-standard);
+			background-color var(--duration-fast) var(--ease-standard),
+			opacity var(--duration-fast) var(--ease-standard);
+	}
+	.cue-row-wrap:hover {
+		border-color: var(--color-border-strong);
+	}
+	.cue-row-wrap.is-dragging {
+		opacity: 0.45;
 	}
 	.cue-row-wrap.active {
 		border-color: var(--color-accent-interactive);
 		background: var(--color-accent-interactive-soft);
 	}
 	.cue-row-wrap.drag-over {
-		border-color: var(--color-accent-signal);
-		border-style: dashed;
+		border-top: 2px solid var(--color-accent-interactive);
+		background: var(--color-accent-interactive-soft);
 	}
 	.cue-row {
 		display: grid;
@@ -4653,11 +4760,15 @@
 		cursor: pointer;
 	}
 	.cue-name {
-		display: inline-flex;
+		display: flex;
 		align-items: center;
 		gap: 0.35rem;
+		min-width: 0;
 		font-size: var(--text-sm);
 		color: var(--color-text-primary);
+	}
+	.cue-title-text {
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -4829,7 +4940,19 @@
 		background: var(--color-surface-raised);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-sm);
+		transition:
+			border-color var(--duration-fast) var(--ease-standard),
+			background-color var(--duration-fast) var(--ease-standard);
+	}
+	.catalog-row:hover {
+		border-color: var(--color-border-strong);
+		background: var(--color-surface-overlay);
+	}
+	.catalog-row[draggable='true'] {
 		cursor: grab;
+	}
+	.catalog-row[draggable='true']:active {
+		cursor: grabbing;
 	}
 	.catalog-row.in-order {
 		border-color: var(--color-accent-interactive-border);
@@ -4877,6 +5000,8 @@
 	.mini-badge {
 		padding: 0.04rem 0.34rem;
 		border-radius: var(--radius-full);
+		background: var(--color-surface-overlay);
+		color: var(--color-text-secondary);
 		font-size: var(--text-2xs);
 		white-space: nowrap;
 	}
@@ -4884,9 +5009,21 @@
 		background: var(--color-status-ok-soft);
 		color: var(--color-status-ok);
 	}
+	.mini-badge.signal {
+		background: var(--color-accent-signal-soft);
+		color: var(--color-accent-signal);
+	}
+	.mini-badge.info {
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
+	}
 	.mini-badge.warn {
 		background: var(--color-status-warn-soft);
 		color: var(--color-status-warn);
+	}
+	.mini-badge.danger {
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
 	}
 	.mini-badge.muted {
 		background: var(--color-surface-overlay);
@@ -5084,9 +5221,9 @@
 		color: var(--color-text-muted);
 	}
 	.night-lineup-bar {
-		padding: 0.55rem 0.9rem;
+		padding: 0.55rem 1rem;
 		border-bottom: 1px solid var(--color-border-subtle);
-		background: var(--color-surface-raised);
+		background: var(--color-surface-sunken);
 		display: flex;
 		flex-direction: column;
 		gap: 0.45rem;
@@ -5123,6 +5260,12 @@
 		flex-direction: column;
 		justify-content: space-between;
 		overflow: hidden;
+		transition:
+			border-color var(--duration-fast) var(--ease-standard),
+			background-color var(--duration-fast) var(--ease-standard);
+	}
+	.night-card:hover {
+		border-color: var(--color-border-strong);
 	}
 	.night-card.active {
 		border-color: var(--color-accent-interactive);
@@ -5130,6 +5273,9 @@
 	}
 	.night-card-select {
 		all: unset;
+		box-sizing: border-box;
+		width: 100%;
+		min-width: 0;
 		cursor: pointer;
 		padding: 0.45rem 0.55rem;
 		display: flex;
@@ -5137,13 +5283,14 @@
 		gap: 0.22rem;
 	}
 	.night-card-select:focus-visible {
-		outline: 2px solid var(--color-accent-interactive);
+		outline: var(--focus-ring-width) solid var(--focus-ring-color);
 		outline-offset: -2px;
 	}
 	.night-card-top {
 		display: flex;
 		align-items: baseline;
 		gap: 0.35rem;
+		min-width: 0;
 		font-size: var(--text-xs);
 	}
 	.night-order-num {

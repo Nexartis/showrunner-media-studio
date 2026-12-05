@@ -124,8 +124,18 @@
 					type="button"
 					class="btn-flow-primary"
 					disabled={intakeBusy ||
+						!ingestFile ||
+						!ingestTitle.trim() ||
+						!ingestArtist.trim() ||
 						!ingestCreatorEmail.trim().includes('@') ||
 						!ingestCreatorDid.trim().startsWith('did:')}
+					title={!ingestFile
+						? 'Select a video file first'
+						: !ingestTitle.trim() || !ingestArtist.trim()
+							? 'Enter both title and artist'
+							: !ingestCreatorEmail.trim().includes('@') || !ingestCreatorDid.trim().startsWith('did:')
+								? 'Enter creator email and valid did: identifier'
+								: 'Admit file to local custody and run ffprobe QC'}
 					onclick={onFinalize}
 				>
 					<StudioIcon name="check" size={14} />
@@ -134,7 +144,7 @@
 				<button
 					type="button"
 					class="btn-flow-secondary"
-					disabled={intakeBusy || !ingestTitle.trim() || !ingestArtist.trim()}
+					disabled={intakeBusy}
 					onclick={onAnalyze}
 				>
 					<StudioIcon name="search" size={14} />
@@ -143,7 +153,16 @@
 			</div>
 
 			{#if intakeNotice}
-				<div class="ingest-notice" role="alert">
+				{@const noticeTone =
+					intakeNotice.code === 'intake_source_admitted'
+						? 'ok'
+						: intakeNotice.code === 'intake_uploading'
+							? 'info'
+							: 'warn'}
+				<div
+					class="ingest-notice {noticeTone}"
+					role={noticeTone === 'warn' ? 'alert' : 'status'}
+				>
 					<span class="ingest-notice-code mono">{intakeNotice.code}</span>
 					<p>{intakeNotice.message}</p>
 				</div>
@@ -177,15 +196,21 @@
 	.ingest-grid {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
-		gap: 20px;
+		gap: var(--space-5);
+	}
+
+	@media (max-width: 1080px) {
+		.ingest-grid {
+			grid-template-columns: 1fr;
+		}
 	}
 
 	.ingest-form-card,
 	.ingest-analysis-card {
-		background: var(--color-surface-bg);
-		border: 1px solid var(--color-surface-raised);
-		border-radius: 8px;
-		padding: 16px;
+		background: var(--color-surface-card);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
+		padding: var(--space-4);
 		display: flex;
 		flex-direction: column;
 		gap: 14px;
@@ -222,19 +247,19 @@
 
 	.text-input {
 		background: var(--color-surface-inset);
-		border: 1px solid var(--color-surface-raised);
-		border-radius: 6px;
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-md);
 		color: var(--color-text-primary);
-		font-size: 12px;
+		font-size: var(--text-xs);
 		padding: 8px 12px;
 	}
 
 	.select-input {
 		background: var(--color-surface-inset);
-		border: 1px solid var(--color-surface-raised);
-		border-radius: 6px;
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-md);
 		color: var(--color-text-secondary);
-		font-size: 12px;
+		font-size: var(--text-xs);
 		padding: 8px 12px;
 	}
 
@@ -242,6 +267,7 @@
 		display: flex;
 		gap: 10px;
 		margin-top: 10px;
+		flex-wrap: wrap;
 	}
 
 	.analysis-unavailable,
@@ -251,8 +277,26 @@
 		gap: 6px;
 		background: var(--color-status-warn-soft);
 		border: 1px solid var(--color-status-warn-border);
-		border-radius: 6px;
+		border-radius: var(--radius-md);
 		padding: 12px;
+	}
+
+	.ingest-notice.ok {
+		background: var(--color-status-ok-soft);
+		border-color: var(--color-status-ok-border);
+	}
+
+	.ingest-notice.ok .ingest-notice-code {
+		color: var(--color-status-ok);
+	}
+
+	.ingest-notice.info {
+		background: var(--color-accent-interactive-soft);
+		border-color: var(--color-accent-interactive-border);
+	}
+
+	.ingest-notice.info .ingest-notice-code {
+		color: var(--color-accent-interactive);
 	}
 
 	.analysis-unavailable p,

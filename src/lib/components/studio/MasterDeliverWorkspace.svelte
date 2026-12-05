@@ -513,14 +513,14 @@
 	}
 	.sync-progress-track {
 		height: 5px;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		background: var(--color-surface-inset);
 		overflow: hidden;
 	}
 	.sync-progress-fill {
 		height: 100%;
 		background: var(--color-accent-interactive);
-		transition: width 0.25s ease;
+		transition: width var(--duration-slow) var(--ease-standard);
 	}
 	.sync-items {
 		display: flex;
@@ -535,7 +535,7 @@
 		color: var(--color-text-secondary);
 	}
 	.sync-item-row.err {
-		color: var(--color-status-danger-text);
+		color: var(--color-status-danger);
 	}
 	.sync-item-title {
 		overflow: hidden;

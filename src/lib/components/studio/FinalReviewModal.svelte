@@ -807,7 +807,7 @@
 		box-shadow: var(--shadow-lg);
 	}
 	.final-review-dialog::backdrop {
-		background: rgba(0, 0, 0, 0.72);
+		background: var(--color-surface-scrim);
 	}
 	.final-review-shell {
 		display: grid;

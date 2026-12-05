@@ -1294,9 +1294,9 @@
 	}
 	.status-pill {
 		font-size: var(--text-2xs);
-		font-weight: 600;
+		font-weight: var(--weight-semibold);
 		padding: 0.22rem 0.55rem;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		border: 1px solid var(--color-border-subtle);
 	}
 	.status-pill.ok {
@@ -1504,9 +1504,9 @@
 	}
 	.badge {
 		font-size: var(--text-2xs);
-		font-weight: 600;
+		font-weight: var(--weight-semibold);
 		padding: 0.12rem 0.45rem;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		border: 1px solid var(--color-border-subtle);
 		text-transform: capitalize;
 	}
@@ -1708,7 +1708,7 @@
 		font: inherit;
 		font-size: var(--text-2xs);
 		padding: 0.18rem 0.5rem;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		border: 1px solid var(--color-border-subtle);
 		background: var(--color-surface-bg);
 		color: var(--color-text-secondary);
@@ -1717,8 +1717,8 @@
 	.filter-pill.active {
 		background: var(--color-accent-interactive);
 		border-color: var(--color-accent-interactive);
-		color: var(--color-surface-bg);
-		font-weight: 600;
+		color: var(--color-text-on-accent);
+		font-weight: var(--weight-semibold);
 	}
 	.handle-row {
 		display: flex;
@@ -1729,9 +1729,9 @@
 	.handle-chip {
 		font: inherit;
 		font-size: var(--text-xs);
-		font-weight: 600;
+		font-weight: var(--weight-semibold);
 		padding: 0.22rem 0.55rem;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		border: 1px solid var(--color-status-ok-border);
 		background: var(--color-status-ok-soft);
 		color: var(--color-status-ok);

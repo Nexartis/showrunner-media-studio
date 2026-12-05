@@ -83,16 +83,25 @@
 	data-testid="env-switcher"
 	use:openModal={open}
 	aria-labelledby="env-switcher-title"
+	oncancel={(event) => {
+		if (busy) event.preventDefault();
+	}}
 	onclose={onDialogClose}
 	onclick={(event) => {
 		if (event.target === event.currentTarget) close();
 	}}
 >
-	<div class="env-dialog-body">
+	<form
+		class="env-dialog-body"
+		onsubmit={(event) => {
+			event.preventDefault();
+			if (canConfirm) void confirm();
+		}}
+	>
 		<header class="env-dialog-head">
 			<p class="eyebrow">Environment</p>
 			<h2 id="env-switcher-title">{SWITCHER_COPY.title}</h2>
-			<p class="transition" data-testid="env-transition">
+			<p class="transition" class:prod={target === 'prod'} data-testid="env-transition">
 				{envBadgeLabel(current)} → {envBadgeLabel(target)}
 			</p>
 		</header>
@@ -150,16 +159,15 @@
 				{SWITCHER_COPY.cancel}
 			</button>
 			<button
-				type="button"
+				type="submit"
 				class="btn-primary"
 				data-testid="env-confirm"
-				onclick={confirm}
 				disabled={!canConfirm}
 			>
 				{busy ? 'Switching…' : SWITCHER_COPY.confirm}
 			</button>
 		</div>
-	</div>
+	</form>
 </dialog>
 
 <style>
@@ -193,6 +201,7 @@
 		margin: 0.2rem 0 0;
 		color: var(--color-text-primary);
 		font-size: var(--text-lg);
+		font-weight: var(--weight-bold);
 	}
 	.transition {
 		margin: 0.25rem 0 0;
@@ -200,6 +209,9 @@
 		font-size: var(--text-xs);
 		color: var(--color-accent-interactive);
 		letter-spacing: var(--tracking-wide);
+	}
+	.transition.prod {
+		color: var(--color-env-prod);
 	}
 	.env-facts {
 		display: grid;
@@ -274,6 +286,10 @@
 	}
 	.env-error {
 		margin: 0;
+		padding: var(--space-2) var(--space-3);
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-status-danger-border);
+		background: var(--color-status-danger-soft);
 		color: var(--color-status-danger);
 		font-size: var(--text-xs);
 	}
@@ -290,16 +306,27 @@
 		font-size: var(--text-sm);
 		font-weight: var(--weight-semibold);
 		cursor: pointer;
+		transition:
+			background var(--duration-fast) var(--ease-standard),
+			border-color var(--duration-fast) var(--ease-standard),
+			filter var(--duration-fast) var(--ease-standard);
 	}
 	.btn-secondary {
 		border: 1px solid var(--color-border-strong);
 		background: var(--color-surface-card);
 		color: var(--color-text-secondary);
 	}
+	.btn-secondary:hover:not(:disabled) {
+		background: var(--color-surface-overlay);
+		color: var(--color-text-primary);
+	}
 	.btn-primary {
 		border: 1px solid var(--color-accent-interactive-border);
 		background: var(--color-accent-interactive-soft);
 		color: var(--color-accent-interactive);
+	}
+	.btn-primary:hover:not(:disabled) {
+		filter: brightness(1.12);
 	}
 	.env-actions button:disabled {
 		opacity: 0.5;

@@ -350,7 +350,7 @@
 				}}
 			>
 				<div class="brand-avatar" aria-hidden="true">
-					<img src="/assets/channel-logo.png" alt="Showrunner Logo" class="brand-logo-img" />
+					<img src="/assets/channel-logo.png" alt="" class="brand-logo-img" />
 				</div>
 				<span class="brand-title">Media Studio</span>
 			</a>
@@ -496,7 +496,8 @@
 			</button>
 
 			<!-- Compact runtime status dot + glass popover -->
-			<div class="runtime-anchor" aria-live="polite" aria-atomic="true">
+			<div class="runtime-anchor">
+				<span class="sr-only" aria-live="polite" aria-atomic="true">{healthLabel}</span>
 				<button
 					type="button"
 					class="dock-icon-btn runtime-dot-btn {health.state}"
@@ -567,12 +568,12 @@
 		z-index: var(--z-overlay);
 	}
 
-	/* Top-center whisper-thin peek handle */
+	/* Top-center whisper-thin peek handle anchored flush to top edge so it never blocks subnav controls */
 	.dock-peek-shell {
 		position: fixed;
-		top: 6px;
+		top: 0;
 		left: 50%;
-		transform: translate(-50%, -44px);
+		transform: translate(-50%, -32px);
 		opacity: 0;
 		pointer-events: none;
 		z-index: var(--z-overlay);
@@ -591,10 +592,12 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 7px;
-		height: 26px;
+		height: 20px;
 		padding: 0 12px;
 		border: 1px solid var(--color-border-glass);
-		border-radius: var(--radius-full);
+		border-top: 0;
+		border-bottom-left-radius: var(--radius-lg);
+		border-bottom-right-radius: var(--radius-lg);
 		background: var(--color-surface-glass);
 		backdrop-filter: blur(18px) saturate(160%);
 		-webkit-backdrop-filter: blur(18px) saturate(160%);
@@ -655,6 +658,7 @@
 		background: var(--color-accent-interactive-soft);
 		color: var(--color-accent-interactive);
 		font-family: var(--font-mono);
+		font-variant-numeric: tabular-nums;
 		font-size: var(--text-2xs);
 		font-weight: var(--weight-bold);
 	}
@@ -811,8 +815,8 @@
 		user-select: none;
 		cursor: pointer;
 		transform-origin: center top;
-		transform: translateY(calc(var(--dock-mag, 0) * 2.5px))
-			scale(calc(1 + var(--dock-mag, 0) * 0.13));
+		transform: translateY(calc(var(--dock-mag, 0) * 1.5px))
+			scale(calc(1 + var(--dock-mag, 0) * 0.06));
 		will-change: transform;
 		transition:
 			transform 85ms linear,
@@ -933,6 +937,7 @@
 		background: var(--color-accent-interactive-soft);
 		color: var(--color-accent-interactive);
 		font-family: var(--font-mono);
+		font-variant-numeric: tabular-nums;
 		font-size: var(--text-2xs);
 		font-weight: var(--weight-bold);
 		cursor: pointer;
@@ -966,6 +971,7 @@
 
 	.palette-trigger kbd {
 		font-family: var(--font-mono);
+		font-variant-numeric: tabular-nums;
 		font-size: var(--text-2xs);
 		color: var(--color-text-secondary);
 	}
@@ -1050,6 +1056,32 @@
 		background: currentColor;
 	}
 
+	@keyframes dockPulse {
+		0%,
+		100% {
+			opacity: 1;
+		}
+		50% {
+			opacity: 0.35;
+		}
+	}
+
+	.runtime-dot-btn.checking .pulse-dot {
+		animation: dockPulse 1.4s ease-in-out infinite;
+	}
+
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		padding: 0;
+		margin: -1px;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
+		border: 0;
+	}
+
 	.runtime-popover {
 		position: absolute;
 		top: calc(100% + 10px);
@@ -1095,6 +1127,7 @@
 
 	.popover-mono {
 		font-family: var(--font-mono);
+		font-variant-numeric: tabular-nums;
 		font-size: var(--text-2xs);
 		color: var(--color-text-secondary);
 	}
@@ -1123,24 +1156,38 @@
 		white-space: nowrap;
 	}
 
-	@media (max-width: 1320px) {
+	@media (max-width: 1440px) {
 		.brand-title {
 			display: none;
 		}
 		.station-nav-btn {
-			padding: 5px 6px;
+			padding: 5px 7px;
+			gap: 4px;
 		}
 		.desktop-showrunner-pill .conn-label {
-			max-width: 84px;
+			max-width: 96px;
 		}
 	}
 
-	@media (max-width: 1060px) {
-		.brand-title {
+	@media (max-width: 1360px) {
+		.station-nav-btn {
+			transform: none;
+		}
+	}
+
+	@media (max-width: 1280px) {
+		.palette-trigger kbd {
 			display: none;
 		}
 		.station-nav-btn {
 			padding: 5px 6px;
+			font-size: var(--text-2xs);
+		}
+		.station-nav-btn:not(.active) .station-icon {
+			display: none;
+		}
+		.desktop-showrunner-pill .conn-label {
+			max-width: 76px;
 		}
 	}
 

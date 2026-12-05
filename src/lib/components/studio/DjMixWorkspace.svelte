@@ -2629,6 +2629,7 @@
 						<h3>fal · seed → motion candidate</h3>
 						{#if draft?.production?.designContext?.generationRoute.provider && draft.production.designContext.generationRoute.provider !== 'fal'}<p
 								class="notice"
+								role="status"
 							>
 								This panel submits through fal. The Context provider choice does not reroute these
 								controls. Choose fal in Context or use the selected provider’s dedicated tools.
@@ -2690,7 +2691,7 @@
 									(!!draft?.production?.designContext &&
 										draft.production.designContext.generationRoute.provider !== 'fal')}
 								>Generate fal candidate</Button
-							>{:else}<p class="notice">
+							>{:else}<p class="notice" role="status">
 								{generationCapabilities?.reason === 'generation_bridge_unbound'
 									? 'Connect a video provider to generate motion here.'
 									: generationCapabilities
@@ -2716,7 +2717,7 @@
 							>
 								{generationError}
 							</p>{/if}{#each generationJobs as job (job.id)}<div class="job-card">
-								<strong>{job.status}</strong><code>{job.id}</code>{#if job.error}<p>
+								<strong>{job.status}</strong><code>{job.id}</code>{#if job.error}<p role="alert">
 										{typeof job.error === 'string' ? job.error : job.error.message}
 									</p>{/if}{#if job.asset}<Button
 										size="sm"
@@ -3402,7 +3403,7 @@
 		border-bottom: 1px solid var(--color-border-subtle);
 	}
 	.readiness .done {
-		color: var(--color-status-success);
+		color: var(--color-status-ok);
 	}
 	.editor-grid {
 		display: grid;
@@ -3608,7 +3609,7 @@
 		flex: 0 0 8px;
 		cursor: row-resize;
 		touch-action: none;
-		background: var(--color-surface-elevated);
+		background: var(--color-surface-raised);
 		border-block: 1px solid var(--color-border-subtle);
 	}
 	.panel-splitter:hover,
@@ -3837,7 +3838,7 @@
 	.preview-expanded {
 		position: fixed;
 		inset: 0;
-		z-index: 100;
+		z-index: var(--z-overlay);
 		box-sizing: border-box;
 		width: 100vw;
 		height: 100dvh;
@@ -4072,7 +4073,7 @@
 		font-size: var(--text-sm);
 	}
 	.annotation-lane .confirmed {
-		color: var(--color-status-success);
+		color: var(--color-status-ok);
 	}
 	.track-markers {
 		height: 27px;

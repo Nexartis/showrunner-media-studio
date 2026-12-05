@@ -120,12 +120,19 @@
 			credential = '';
 		};
 	});
+	let confirmRemoveKey = $state(false);
+
+	$effect(() => {
+		const _id = selectedId;
+		void _id;
+		confirmRemoveKey = false;
+	});
 </script>
 
 <section class="providers" aria-labelledby="providers-title">
 	<header>
 		<div>
-			<h2 id="providers-title">Video generation providers</h2>
+			<h2 id="providers-title">Video Generation Providers</h2>
 			<p>
 				Connect providers, verify access, and choose models or diffusion workflows. Credentials are
 				saved by the server and never read back.
@@ -134,12 +141,14 @@
 		<div class="actions">
 			<Button
 				size="sm"
-				variant="ghost"
+				variant="secondary"
 				onclick={() => void refresh()}
-				disabled={busy || !!credential}>Refresh status</Button
+				disabled={busy || !!credential}
+				title={credential ? 'Save or clear the entered key before refreshing' : 'Refresh provider status'}
+				>Refresh status</Button
 			>{#if onNavigateStation}<Button
 					size="sm"
-					variant="ghost"
+					variant="secondary"
 					onclick={() => onNavigateStation?.('compiler')}>Back to Show Compiler</Button
 				>{/if}
 		</div>
@@ -161,7 +170,11 @@
 						disabled={busy}
 						onclick={() => selectProvider(provider.id)}
 						><strong>{provider.label}</strong><span
-							>{provider.configured ? 'Configured' : 'Needs configuration'} · {connectionLabel(
+							class="provider-pill"
+							class:ok={provider.status === 'connected'}
+							class:danger={provider.status === 'error'}
+							class:warn={provider.status !== 'connected' && provider.status !== 'error'}
+							>{provider.configured ? 'Configured' : 'Needs setup'} · {connectionLabel(
 								provider.status
 							)}</span
 						></button
@@ -264,15 +277,34 @@
 					<div class="actions">
 						<Button size="sm" type="submit" disabled={busy}>Save provider settings</Button><Button
 							size="sm"
-							variant="ghost"
+							variant="secondary"
 							onclick={() => void test()}
 							disabled={busy || !!credential || !selected.configured}>Test connection</Button
-						>{#if selected.source === 'credential-store'}<Button
-								size="sm"
-								variant="ghost"
-								onclick={() => void save(true)}
-								disabled={busy}>Remove stored key</Button
-							>{/if}
+						>{#if selected.source === 'credential-store'}
+							{#if confirmRemoveKey}
+								<Button
+									size="sm"
+									variant="danger"
+									onclick={() => {
+										confirmRemoveKey = false;
+										void save(true);
+									}}
+									disabled={busy}>Confirm remove key</Button
+								><Button
+									size="sm"
+									variant="secondary"
+									onclick={() => (confirmRemoveKey = false)}
+									disabled={busy}>Cancel</Button
+								>
+							{:else}
+								<Button
+									size="sm"
+									variant="danger"
+									onclick={() => (confirmRemoveKey = true)}
+									disabled={busy}>Remove stored key</Button
+								>
+							{/if}
+						{/if}
 					</div>
 					{#if credential}<p class="hint">
 							Save the new key before testing. The key is cleared from this form after a successful
@@ -288,21 +320,32 @@
 
 <style>
 	.providers {
-		padding: 20px;
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-4);
+		padding: var(--space-5);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-xl);
 		background: var(--color-surface-card);
-		margin-bottom: 20px;
 		color: var(--color-text-primary);
 	}
-	header,
+	header {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: var(--space-3);
+		flex-wrap: wrap;
+	}
 	.actions,
 	.provider-heading {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 12px;
+		gap: var(--space-2);
 		flex-wrap: wrap;
+	}
+	.actions {
+		justify-content: flex-start;
 	}
 	h2,
 	h3,
@@ -310,10 +353,12 @@
 		margin: 0;
 	}
 	h2 {
-		font-size: var(--text-lg);
+		font-size: var(--text-md);
+		font-weight: var(--weight-bold);
 	}
 	h3 {
-		font-size: var(--text-base);
+		font-size: var(--text-sm);
+		font-weight: var(--weight-bold);
 	}
 	p,
 	.hint,
@@ -327,69 +372,112 @@
 	.hint,
 	header p,
 	dt,
-	nav span,
 	.provider-heading span {
 		color: var(--color-text-muted);
 	}
 	header p {
-		margin-top: 6px;
+		margin-top: var(--space-1);
 		max-width: 720px;
 	}
 	.provider-layout {
 		display: grid;
 		grid-template-columns: 220px minmax(0, 1fr);
-		gap: 24px;
-		margin-top: 20px;
+		gap: var(--space-5);
 	}
 	nav {
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
+		gap: var(--space-2);
 	}
 	nav button {
 		display: grid;
-		gap: 4px;
+		gap: var(--space-1);
 		text-align: left;
-		padding: 12px;
-		background: var(--color-surface-overlay);
+		padding: var(--space-3);
+		background: var(--color-surface-sunken);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-md);
 		color: var(--color-text-primary);
 		cursor: pointer;
+		transition:
+			background var(--duration-fast) var(--ease-standard),
+			border-color var(--duration-fast) var(--ease-standard);
+	}
+	nav button:hover:not(:disabled) {
+		background: var(--color-surface-overlay);
+		border-color: var(--color-border-strong);
 	}
 	nav button.active {
-		border-color: var(--color-accent-interactive);
+		background: var(--color-accent-interactive-soft);
+		border-color: var(--color-accent-interactive-border);
+	}
+	.provider-pill {
+		display: inline-flex;
+		width: fit-content;
+		padding: 1px 7px;
+		border-radius: var(--radius-full);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-semibold);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-card);
+		color: var(--color-text-muted);
+	}
+	.provider-pill.ok {
+		background: var(--color-status-ok-soft);
+		border-color: var(--color-status-ok-border);
+		color: var(--color-status-ok);
+	}
+	.provider-pill.warn {
+		background: var(--color-status-warn-soft);
+		border-color: var(--color-status-warn-border);
+		color: var(--color-status-warn);
+	}
+	.provider-pill.danger {
+		background: var(--color-status-danger-soft);
+		border-color: var(--color-status-danger-border);
+		color: var(--color-status-danger);
 	}
 	form {
 		display: flex;
 		flex-direction: column;
-		gap: 14px;
+		gap: var(--space-3);
 		min-width: 0;
 	}
 	label {
 		display: grid;
-		gap: 6px;
+		gap: var(--space-1);
 		font-size: var(--text-xs);
+		color: var(--color-text-secondary);
 	}
 	input[type='password'],
 	select {
 		width: 100%;
-		padding: 10px;
-		background: var(--color-surface-overlay);
+		min-height: 38px;
+		padding: var(--space-2) var(--space-3);
+		background: var(--color-surface-inset);
 		color: var(--color-text-primary);
-		border: 1px solid var(--color-border-subtle);
+		border: 1px solid var(--color-border-strong);
 		border-radius: var(--radius-md);
+		font-size: var(--text-xs);
 	}
 	.checkbox {
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		gap: var(--space-2);
+		color: var(--color-text-primary);
+	}
+	.checkbox input {
+		accent-color: var(--color-accent-interactive);
 	}
 	dl {
 		display: flex;
-		gap: 20px;
+		gap: var(--space-5);
 		flex-wrap: wrap;
 		margin: 0;
+		padding: var(--space-3);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface-sunken);
 	}
 	dd {
 		margin: 0;
@@ -399,24 +487,23 @@
 	}
 	.notice,
 	.error {
-		padding: 10px;
-		margin-top: 12px;
-		border: 1px solid var(--color-border-subtle);
+		padding: var(--space-2) var(--space-3);
 		border-radius: var(--radius-md);
+		font-size: var(--text-xs);
+	}
+	.notice {
+		border: 1px solid var(--color-status-ok-border);
+		background: var(--color-status-ok-soft);
+		color: var(--color-status-ok);
 	}
 	.error {
+		border: 1px solid var(--color-status-danger-border);
+		background: var(--color-status-danger-soft);
 		color: var(--color-status-danger);
 	}
-	button:focus-visible,
-	input:focus-visible,
-	select:focus-visible,
-	a:focus-visible {
-		outline: 2px solid var(--color-accent-interactive);
-		outline-offset: 3px;
-	}
 	button:disabled {
-		opacity: 0.55;
-		cursor: default;
+		opacity: 0.5;
+		cursor: not-allowed;
 	}
 	@media (max-width: 760px) {
 		.provider-layout {

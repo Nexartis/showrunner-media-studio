@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import { tick } from 'svelte';
+	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 
 	/** The palette emits navigation intent; the shell owns SPA history. */
 	interface PaletteNavigateIntent {
@@ -61,9 +62,15 @@
 			hotkey: 'Alt+5'
 		},
 		{
+			id: 'signal',
+			label: 'Research & SIGNAL',
+			description: 'Creator attribution dossiers, Research Monster & magazine features',
+			hotkey: 'Alt+6'
+		},
+		{
 			id: 'settings',
 			label: 'Settings',
-			description: 'Operator preferences, provider keys & desktop runtime',
+			description: 'Operator preferences, storage locations, provider keys & desktop runtime',
 			hotkey: 'Alt+9'
 		}
 	];
@@ -103,6 +110,7 @@
 
 	let dialogEl = $state<HTMLDialogElement | null>(null);
 	let inputEl = $state<HTMLInputElement | null>(null);
+	let listEl = $state<HTMLUListElement | null>(null);
 	let query = $state('');
 	let active = $state(0);
 	const filtered = $derived(
@@ -110,6 +118,15 @@
 			`${action.label} ${action.description}`.toLowerCase().includes(query.trim().toLowerCase())
 		)
 	);
+
+	$effect(() => {
+		if (!open) return;
+		const idx = active;
+		void tick().then(() => {
+			const items = listEl?.querySelectorAll<HTMLButtonElement>('button[role="option"]');
+			items?.[idx]?.scrollIntoView({ block: 'nearest' });
+		});
+	});
 
 	$effect(() => {
 		if (!open) {
@@ -163,12 +180,13 @@
 >
 	<div class="palette-shell">
 		<div class="palette-search">
-			<span class="search-mark" aria-hidden="true">⌘K</span>
+			<span class="search-mark" aria-hidden="true"><StudioIcon name="search" size={15} /></span>
 			<input
 				bind:this={inputEl}
 				type="search"
 				aria-label="Search stations and actions"
 				aria-controls="command-palette-actions"
+				aria-activedescendant={filtered[active] ? `palette-opt-${filtered[active].id}` : undefined}
 				placeholder="Search stations, actions and workflows…"
 				value={query}
 				oninput={(event) => {
@@ -176,13 +194,22 @@
 					active = 0;
 				}}
 			/>
-			<button type="button" class="close" aria-label="Close (esc)" onclick={onClose}> esc </button>
+			<button type="button" class="close" aria-label="Close (Esc)" onclick={onClose}>Esc</button>
 		</div>
-		<ul id="command-palette-actions" class="palette-actions" aria-label="Actions">
+		<ul
+			bind:this={listEl}
+			id="command-palette-actions"
+			class="palette-actions"
+			role="listbox"
+			aria-label="Actions"
+		>
 			{#each filtered as action, index (action.id)}
-				<li>
+				<li role="presentation">
 					<button
+						id={`palette-opt-${action.id}`}
 						type="button"
+						role="option"
+						aria-selected={index === active}
 						class:active={index === active}
 						onmouseenter={() => (active = index)}
 						onclick={() => choose(action)}
