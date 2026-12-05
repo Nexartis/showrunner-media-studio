@@ -1889,6 +1889,9 @@
 		audio: boolean;
 		video: boolean;
 		target?: 'broadcast' | 'publication';
+		autoPublish?: boolean;
+		channelId?: string | null;
+		channelName?: string | null;
 	}) {
 		busy = true;
 		try {
@@ -1910,19 +1913,27 @@
 				purpose: opts.purpose,
 				audio: opts.audio,
 				video: opts.video,
-				target: opts.target ?? 'broadcast'
+				target: opts.target ?? 'broadcast',
+				autoPublish: opts.autoPublish,
+				channelId: opts.channelId,
+				channelName: opts.channelName
 			});
 			if (!res.ok) {
 				setStatus(res.data.message ?? res.data.error ?? 'Render refused.', 'error');
 				return;
 			}
-			if (res.data.current) {
+			if (res.data.current && !res.data.autoPublish) {
 				setStatus('Render is already up to date for this exact order.', 'ok');
 				modal = null;
 				return;
 			}
 			if (res.data.log) watchRenderJob(res.data.log);
-			setStatus(`Started ${opts.purpose} render (${opts.comps.join(', ')}).`, 'ok');
+			setStatus(
+				opts.autoPublish
+					? `Approved & started autonomous render → master → HLS → channel publish (${opts.comps.join(', ')}).`
+					: `Started ${opts.purpose} render (${opts.comps.join(', ')}).`,
+				'ok'
+			);
 			await openQueueModal();
 		} finally {
 			busy = false;

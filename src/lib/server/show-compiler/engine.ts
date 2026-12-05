@@ -167,12 +167,14 @@ const CORRECTION_TEXT_LIMITS: Record<string, number> = {
  */
 const JOB_RUNNER = `const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const path = require('node:path');
 const job = JSON.parse(process.argv[1]);
 const log = fs.openSync(job.logFile, 'a');
 const write = (line) => fs.writeSync(log, line + '\\n');
 write('# ' + job.schema + ' ' + job.at + ' comps=' + job.comps.join(',') + ' pid=' + process.pid);
 const failed = [];
 const failedRender = new Set();
+const outDir = process.env.DJ_SETS_OUT || '';
 for (const step of job.steps) {
 	if (failedRender.has(step.compId)) continue;
 	write('$ ' + step.display);
@@ -181,6 +183,14 @@ for (const step of job.steps) {
 		failed.push(step.compId);
 		failedRender.add(step.compId);
 		write('# refused ' + step.compId + ' exit=' + (result.status || 1));
+	} else if (outDir && !job.review) {
+		// Automatically reclaim multi-GB scratch artifacts after each stage succeeds so
+		// back-to-back broadcast wheels never exhaust workstation disk space.
+		if (step.kind === 'render') {
+			try { fs.rmSync(path.join(outDir, step.compId, '.segment-cache'), { recursive: true, force: true }); } catch {}
+		} else if (step.kind === 'master') {
+			try { fs.rmSync(path.join(outDir, step.compId, 'programme-audio.wav'), { force: true }); } catch {}
+		}
 	}
 }
 write('# done ' + new Date().toISOString() + (failed.length ? ' failed=' + failed.join(',') : ' ok'));
@@ -1319,14 +1329,68 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		return steps;
 	}
 
-	function runDetached(job: any, release: () => void) {
+	async function autoPublishMasteredComp(
+		compId: string,
+		opts: { channelId?: string | null; channelName?: string | null }
+	): Promise<void> {
+		const [state, inputs, corrected] = await Promise.all([
+			readJson(STATE_FILE),
+			programmingInputs(),
+			readCorrections()
+		]);
+		const comp = state.comps.find(({ id }: any) => id === compId);
+		if (!comp) return;
+		const current = currentPlan(comp, inputs);
+		const rendered = await readRenderedPlan(compId);
+		const master = await readMaster(compId, rendered);
+		if (!current.plan?.productionMedia || current.plan.digest !== rendered.plan?.digest || !master?.profileCurrent) {
+			return;
+		}
+		const pkg = await prepareDeliveryPackage({
+			out: OUT,
+			compId,
+			revision: state.revision,
+			correctionsRevision: corrected.revision,
+			plan: current.plan,
+			catalog: inputs.catalog,
+			corrections: corrected.entries,
+			master
+		});
+		const selection = buildRegisteredTrackList(current.plan, inputs.catalog, corrected.entries);
+		const csvText = showrunnerPlaylistCsv(current.plan.title, selection.entries);
+		await getShowrunnerWheelPublishManager().startPublish({
+			outDir: OUT,
+			compId,
+			title: current.plan.title,
+			planDigest: current.plan.digest,
+			masterPath: pkg.masterPath,
+			masterSha256: master.sha256,
+			entries: selection.entries.map((e: any) => ({
+				order: e.order,
+				title: e.title,
+				creatorName: e.creatorName,
+				contentDid: e.contentDid,
+				durationSeconds: e.durationSeconds
+			})),
+			originalCsv: csvText,
+			channelId: opts.channelId ?? null,
+			channelName: opts.channelName ?? null,
+			publishToBroadcaster: true,
+			fetchFn: options.fetchFn
+		});
+	}
+
+	function runDetached(job: any, release: () => void, onComplete?: (code: number | null) => void) {
 		const child = spawn(process.execPath, ['-e', JOB_RUNNER, JSON.stringify(job)], {
 			cwd: job.cwd,
 			detached: true,
 			stdio: 'ignore',
 			env: { ...process.env, DJ_SETS_OUT: OUT }
 		});
-		child.once('exit', release);
+		child.once('exit', (code) => {
+			release();
+			if (onComplete) onComplete(code);
+		});
 		child.once('error', (error: NodeJS.ErrnoException) => {
 			release();
 			void writeFile(
@@ -1342,6 +1406,14 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			recoveredPromise = recoverActiveJobs(OUT)
 				.then((recovered: Map<string, string>) => {
 					for (const [compId, log] of recovered) activeRenders.set(compId, { log, local: false });
+					const pendingHls = Object.values(
+						getShowrunnerWheelPublishManager().getPersistedRecords?.(OUT) ?? {}
+					).some(
+						(r: any) => r.phase === 'encoding_hls' || r.channelAttachStatus === 'deferred_pending_hls'
+					);
+					if (pendingHls) {
+						getShowrunnerWheelPublishManager().ensureHlsWatcher(OUT, options.fetchFn);
+					}
 				})
 				.catch(() => {});
 		}
@@ -2860,7 +2932,25 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					);
 					return jsonResponse(200, { ok: true, dryRun: true, revision: state.revision, deliveryReadiness, jobs });
 				}
+				const autoPublish = !review && body?.autoPublish === true && target === 'broadcast';
+				const autoChannelId = typeof body?.channelId === 'string' ? body.channelId : null;
+				const autoChannelName = typeof body?.channelName === 'string' ? body.channelName : null;
 				if (jobs.every((entry) => entry.steps.length === 0)) {
+					if (autoPublish) {
+						for (const compId of comps) {
+							void autoPublishMasteredComp(compId, {
+								channelId: autoChannelId,
+								channelName: autoChannelName
+							}).catch((err) => console.error('[show-compiler] autoPublish failed:', compId, err));
+						}
+						return jsonResponse(202, {
+							ok: true,
+							started: true,
+							current: true,
+							autoPublish: true,
+							comps
+						});
+					}
 					return jsonResponse(200, { ok: true, started: false, current: true, comps });
 				}
 				if (APPROVAL_PENDING && !review) {
@@ -2901,17 +2991,27 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						schema: RENDER_JOB_SCHEMA,
 						at,
 						purpose: review ? 'review' : 'broadcast',
+						review,
 						comps,
 						activeComps: selectedWork,
 						audio,
 						video,
 						target,
+						autoPublish,
 						logFile,
 						cwd: RUNTIME_ROOT ?? REPO,
 						steps: jobs.flatMap((entry) => entry.steps)
 					};
 					await writeFile(`${logFile}.json`, `${JSON.stringify(job, null, 2)}\n`);
-					runDetached(job, release);
+					runDetached(job, release, () => {
+						if (!autoPublish) return;
+						for (const compId of comps) {
+							void autoPublishMasteredComp(compId, {
+								channelId: autoChannelId,
+								channelName: autoChannelName
+							}).catch((err) => console.error('[show-compiler] autoPublish after render failed:', compId, err));
+						}
+					});
 					return jsonResponse(202, {
 						ok: true,
 						started: true,
@@ -2919,6 +3019,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						audio,
 						video,
 						target,
+						autoPublish,
 						log: logFile.slice(OUT.length + 1)
 					});
 				} catch (error) {

@@ -44,6 +44,7 @@ import {
 } from './multi-source-catalog';
 import { getEmbeddedSignalRuntime } from './signal-runtime';
 import { getShowrunnerBrandedUploadManager } from './showrunner-branded-upload';
+import { getOrCreateShowCompilerEngine } from './show-compiler/engine';
 import { resolveArtifactRoot } from './media-boundary';
 import {
 	analyzeMediaIntelligence,
@@ -328,12 +329,55 @@ export class ShowrunnerAutopilot {
 		this.nextPollAt = null;
 	}
 
+	private async syncApprovedToShowCompiler(): Promise<void> {
+		try {
+			const runtime = { ...process.env } as Record<string, unknown>;
+			const configuredOut = typeof runtime.DJ_SETS_OUT === 'string' ? runtime.DJ_SETS_OUT.trim() : '';
+			const out = configuredOut
+				? resolve(configuredOut)
+				: join(resolveArtifactRoot(runtime), 'dj-sets-drafts-v2');
+			const repoRoot =
+				typeof runtime.MEDIA_STUDIO_REPO_ROOT === 'string' && runtime.MEDIA_STUDIO_REPO_ROOT.trim()
+					? runtime.MEDIA_STUDIO_REPO_ROOT.trim()
+					: process.cwd();
+			const runtimeRoot =
+				typeof runtime.MEDIA_STUDIO_RUNTIME_ROOT === 'string' &&
+				runtime.MEDIA_STUDIO_RUNTIME_ROOT.trim()
+					? runtime.MEDIA_STUDIO_RUNTIME_ROOT.trim()
+					: undefined;
+			const engine = getOrCreateShowCompilerEngine({
+				out,
+				repoRoot,
+				runtimeRoot,
+				reviewOnly: runtime.DJ_SETS_REVIEW_ONLY === '1',
+				approvalPending: runtime.DJ_SETS_APPROVAL_PENDING === '1',
+				baseApiPath: '/api/local/show-compiler'
+			});
+			const res = await engine.handle(
+				new Request('http://127.0.0.1/api/local/show-compiler/sync-local', { method: 'POST' }),
+				'sync-local'
+			);
+			if (res.ok) {
+				const data = (await res.json().catch(() => ({}))) as { synced?: number };
+				if (typeof data.synced === 'number' && data.synced > 0) {
+					this.record(
+						'upload',
+						`Auto-synced ${data.synced} approved branded video(s) into Show Compiler Library.`
+					);
+				}
+			}
+		} catch {
+			// Best-effort sync; retries on next approval or poll
+		}
+	}
+
 	scheduleBrandedUploadSync(delayMs = 5_000): void {
 		if (process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') return;
 		if (!this.config.enabled || !this.config.autoUploadBranded) return;
 		if (this.uploadDebounceTimer) clearTimeout(this.uploadDebounceTimer);
 		this.uploadDebounceTimer = setTimeout(() => {
 			this.uploadDebounceTimer = null;
+			void this.syncApprovedToShowCompiler();
 			void this.uploadApprovedBrandedLibrary();
 		}, delayMs);
 		this.uploadDebounceTimer.unref?.();
@@ -397,6 +441,7 @@ export class ShowrunnerAutopilot {
 				'upload',
 				`Auto-uploading ${needed} approved branded video(s) to ${summary.showrunnerName ?? 'Showrunner'} Branded & Labeled Library (job ${job.id}).`
 			);
+			void this.syncApprovedToShowCompiler();
 		} catch (cause) {
 			const msg = cause instanceof Error ? cause.message : String(cause);
 			this.record('error', `Branded library auto-upload skipped: ${msg}`);

@@ -594,12 +594,16 @@ export const showCompilerApi = {
 		audio?: boolean;
 		video?: boolean;
 		target?: 'broadcast' | 'publication';
+		autoPublish?: boolean;
+		channelId?: string | null;
+		channelName?: string | null;
 		dryRun?: boolean;
 	}) =>
 		apiJson<{
 			ok: boolean;
 			started?: boolean;
 			current?: boolean;
+			autoPublish?: boolean;
 			log?: string;
 			error?: string;
 			message?: string;

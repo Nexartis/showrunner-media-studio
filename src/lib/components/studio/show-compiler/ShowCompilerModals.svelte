@@ -54,6 +54,9 @@
 			audio: boolean;
 			video: boolean;
 			target?: 'broadcast' | 'publication';
+			autoPublish?: boolean;
+			channelId?: string | null;
+			channelName?: string | null;
 		}) => Promise<void>;
 		onOpenAudit?: () => Promise<void>;
 		onOpenQueue?: () => Promise<void>;
@@ -406,6 +409,14 @@
 								<option value="publication">Publication (−14 LUFS / −1 dBTP)</option>
 							</select>
 						</label>
+						{#if masterTarget === 'broadcast'}
+							<label class="check-row">
+								<input type="checkbox" bind:checked={autoPublishToChannel} />
+								<span>
+									Auto-publish to {broadcastChannels.find((c) => c.id === (selectedChannelId || defaultChannelId))?.name || 'Broadcaster Channel'} (register → upload → HLS → attach channel)
+								</span>
+							</label>
+						{/if}
 					{/if}
 					{#if statusMessage}<p class="status-note" role="status">{statusMessage}</p>{/if}
 					<div class="dialog-actions">
@@ -424,16 +435,29 @@
 							type="button"
 							class="btn-primary"
 							disabled={busy || selectedRenderComps.length === 0}
-							onclick={() =>
+							onclick={() => {
+								const chosenChannelId = selectedChannelId || defaultChannelId || broadcastChannels[0]?.id || null;
+								const chosenChannelName =
+									broadcastChannels.find((c) => c.id === chosenChannelId)?.name ?? null;
+								const shouldAutoPublish =
+									modal.purpose === 'broadcast' && masterTarget === 'broadcast' && autoPublishToChannel;
 								void onStartRender({
 									comps: selectedRenderComps,
 									purpose: modal.purpose,
 									audio: modal.purpose === 'broadcast' ? audioMaster : true,
 									video: modal.purpose === 'broadcast' && videoReencode,
-									target: modal.purpose === 'broadcast' ? masterTarget : 'broadcast'
-								})}
+									target: modal.purpose === 'broadcast' ? masterTarget : 'broadcast',
+									autoPublish: shouldAutoPublish,
+									channelId: shouldAutoPublish ? chosenChannelId : null,
+									channelName: shouldAutoPublish ? chosenChannelName : null
+								});
+							}}
 						>
-							{busy ? 'Starting…' : `Start ${modal.purpose} render (${selectedRenderComps.length})`}
+							{busy
+								? 'Starting…'
+								: modal.purpose === 'broadcast' && masterTarget === 'broadcast' && autoPublishToChannel
+									? `Approve, Render & Publish (${selectedRenderComps.length})`
+									: `Start ${modal.purpose} render (${selectedRenderComps.length})`}
 						</button>
 					</div>
 				</div>

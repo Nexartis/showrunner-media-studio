@@ -102,8 +102,9 @@ async function renderSegment(options: {
 		'setsar=1',
 		'format=yuv420p',
 		// Frame-lock base video to segment.frameCount (mirrors audio's apad+atrim symmetry)
-		// so 1-2 frame AAC container padding differences never fail render_source_clock_mismatch.
-		'tpad=stop_mode=clone:stop_duration=2',
+		// so AAC container padding or trailing audio fade-outs (up to 60s) hold the final
+		// frame cleanly instead of failing render_source_clock_mismatch.
+		'tpad=stop_mode=clone:stop_duration=60',
 		`trim=end_frame=${segment.frameCount}`,
 		'setpts=PTS-STARTPTS',
 		...(holdFrames > 0 ? [`tpad=stop_mode=clone:stop=${holdFrames}`] : []),
