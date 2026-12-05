@@ -778,6 +778,10 @@ class ShowrunnerWheelPublishManager {
 			});
 			await refreshSession(true);
 			const fileName = basename(params.masterPath);
+			const finalizeState: { pollUrl: string | null; storageKey: string | null } = {
+				pollUrl: null,
+				storageKey: null
+			};
 
 			const gatewayFetch: typeof fetch = async (resource, init = {}) => {
 				// Proactively refresh the desktop session during long 2+ GB uploads so
@@ -843,6 +847,30 @@ class ShowrunnerWheelPublishManager {
 						continue;
 					}
 					if (res.ok || res.status < 500 || isStreamBody || attempt === 3) {
+						if (res.ok && (urlStr.includes('/api/upload/init') || urlStr.includes('/api/upload/finalize'))) {
+							try {
+								const peek = (await res.clone().json()) as {
+									data?: {
+										storageKey?: string;
+										jobId?: string;
+										pollUrl?: string;
+										status?: string;
+									};
+								};
+								if (peek?.data?.storageKey) {
+									finalizeState.storageKey = peek.data.storageKey;
+								}
+								if (urlStr.includes('/api/upload/finalize') && peek?.data) {
+									if (typeof peek.data.pollUrl === 'string' && peek.data.pollUrl.trim()) {
+										finalizeState.pollUrl = peek.data.pollUrl.trim();
+									} else if (typeof peek.data.jobId === 'string' && peek.data.jobId.trim()) {
+										finalizeState.pollUrl = `/api/upload/finalize/status?jobId=${encodeURIComponent(peek.data.jobId.trim())}`;
+									}
+								}
+							} catch {
+								// Non-JSON or already consumed
+							}
+						}
 						return res;
 					}
 					await new Promise((r) => setTimeout(r, attempt * 1500));
@@ -876,37 +904,73 @@ class ShowrunnerWheelPublishManager {
 			});
 			const uploaded = await handle.complete;
 			let uploadedContentDid = uploaded.contentDid?.trim() || '';
-			let uploadedStorageKey = uploaded.storageKey?.trim() || '';
+			let uploadedStorageKey = uploaded.storageKey?.trim() || finalizeState.storageKey || '';
 			if (!uploadedContentDid || !uploadedStorageKey) {
-				// On multi-GB finalize responses where Gateway already committed bytes to R2
-				// but omitted contentDid/storageKey in the finalizer envelope, recover the
-				// canonical draft identity via check-duplicate instead of failing the upload.
-				await refreshSession(true);
-				const dupRes = await gatewayFetch(`${gatewayUrl}/api/upload/check-duplicate`, {
-					method: 'POST',
-					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({
-						fileHash: uploaded.fileHash || params.masterSha256,
-						fileName,
-						fileSize: file.size
-					})
+				// Large (>1 GB) uploads return HTTP 202 async finalize from RIC Gateway while R2
+				// checksum verification & draft creation finish in the background (~15–45s).
+				// Poll the finalize job status endpoint (when provided) and check-duplicate with
+				// the canonical SHA-256 until the draft DID & storageKey materialize.
+				await touch({
+					phase: 'uploading_wheel',
+					percent: 80,
+					message: 'Verifying uploaded broadcast wheel checksum on RIC Gateway…'
 				});
-				const dupJson = (await dupRes.json().catch(() => ({}))) as {
-					data?: {
+				const deadline = Date.now() + 3 * 60_000;
+				while ((!uploadedContentDid || !uploadedStorageKey) && Date.now() < deadline) {
+					await refreshSession(false);
+					const pollUrl = finalizeState.pollUrl;
+					if (pollUrl) {
+						const pollTarget = pollUrl.startsWith('http') ? pollUrl : `${gatewayUrl}${pollUrl}`;
+						const pollRes = await gatewayFetch(pollTarget, { method: 'GET' });
+						const pollJson = (await pollRes.json().catch(() => ({}))) as {
+							data?: {
+								status?: string;
+								error?: string;
+								contentDid?: string;
+								draftId?: string;
+								storageKey?: string;
+								result?: { contentDid?: string; draftId?: string; storageKey?: string };
+							};
+						};
+						const pd = pollJson.data;
+						if (pd?.status === 'failed') {
+							throw new Error(pd.error || 'RIC Gateway async finalize failed.');
+						}
+						const candDid =
+							pd?.contentDid || pd?.draftId || pd?.result?.contentDid || pd?.result?.draftId || '';
+						const candKey = pd?.storageKey || pd?.result?.storageKey || '';
+						if (candDid.trim()) uploadedContentDid = candDid.trim();
+						if (candKey.trim()) uploadedStorageKey = candKey.trim();
+						if (uploadedContentDid && uploadedStorageKey) break;
+					}
+					const dupRes = await gatewayFetch(`${gatewayUrl}/api/upload/check-duplicate`, {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({
+							fileHash: params.masterSha256,
+							fileName,
+							fileSize: file.size
+						})
+					});
+					const dupJson = (await dupRes.json().catch(() => ({}))) as {
+						data?: {
+							isDuplicate?: boolean;
+							existingContentDid?: string;
+							existingStorageKey?: string;
+							existingFiles?: string[];
+						};
 						isDuplicate?: boolean;
 						existingContentDid?: string;
 						existingStorageKey?: string;
 						existingFiles?: string[];
 					};
-					isDuplicate?: boolean;
-					existingContentDid?: string;
-					existingStorageKey?: string;
-					existingFiles?: string[];
-				};
-				const dup = dupJson.data ?? dupJson;
-				uploadedContentDid = uploadedContentDid || dup.existingContentDid?.trim() || '';
-				uploadedStorageKey =
-					uploadedStorageKey || dup.existingStorageKey?.trim() || dup.existingFiles?.[0]?.trim() || '';
+					const dup = dupJson.data ?? dupJson;
+					uploadedContentDid = uploadedContentDid || dup.existingContentDid?.trim() || '';
+					uploadedStorageKey =
+						uploadedStorageKey || dup.existingStorageKey?.trim() || dup.existingFiles?.[0]?.trim() || '';
+					if (uploadedContentDid && uploadedStorageKey) break;
+					await new Promise((r) => setTimeout(r, 3_000));
+				}
 			}
 			if (!uploadedContentDid || !uploadedStorageKey) {
 				throw new Error('RIC Gateway upload completed without contentDid or storageKey.');
