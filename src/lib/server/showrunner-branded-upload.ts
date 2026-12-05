@@ -29,8 +29,10 @@ import {
 	buildDesktopAuthHeaders,
 	ensureFreshDesktopSession,
 	readStoredDesktopSession,
+	resolveDesktopIntakeRoot,
 	type StoredDesktopShowrunnerSession
 } from './local-showrunner-session';
+import { recordCloudVerifiedBranded } from './disk-hygiene';
 import { logger } from './logger';
 import { PLANE_HOSTS } from './studio-env';
 
@@ -666,6 +668,18 @@ export class ShowrunnerBrandedUploadManager {
 					brandedMediaDid: existingRemote?.brandedMediaDid ?? undefined,
 					message: 'Already uploaded & approved in Showrunner Branded Library.'
 				});
+				try {
+					recordCloudVerifiedBranded(resolveDesktopIntakeRoot(), {
+						sourcePath: reviewItem.filePath,
+						brandedPath: filePath,
+						contentDid: originalContentDid,
+						title: reviewItem.label.title,
+						creatorName: reviewItem.label.artist,
+						verifiedAt: new Date().toISOString()
+					});
+				} catch {
+					// Non-fatal
+				}
 				return;
 			}
 
@@ -915,6 +929,18 @@ export class ShowrunnerBrandedUploadManager {
 					? 'Uploaded, registered & approved in Showrunner Branded Library.'
 					: 'Uploaded & registered (pending approval on Showrunner).'
 			});
+			try {
+				recordCloudVerifiedBranded(resolveDesktopIntakeRoot(), {
+					sourcePath: reviewItem.filePath,
+					brandedPath: filePath,
+					contentDid: originalContentDid,
+					title: reviewItem.label.title,
+					creatorName: reviewItem.label.artist,
+					verifiedAt: new Date().toISOString()
+				});
+			} catch {
+				// Non-fatal
+			}
 		} catch (cause) {
 			touch({
 				phase: 'failed',

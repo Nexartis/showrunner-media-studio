@@ -49,11 +49,13 @@ import {
 	fetchBroadcastChannels,
 	getShowrunnerWheelPublishManager
 } from '../showrunner-wheel-publish.ts';
+import { readDiskHygienePolicy, runDiskHygieneSweep } from '../disk-hygiene.ts';
 import {
 	absorbDesktopSetCookieRotation,
 	buildDesktopAuthHeaders,
 	ensureFreshDesktopSession,
-	readStoredDesktopSession
+	readStoredDesktopSession,
+	resolveDesktopIntakeRoot
 } from '../local-showrunner-session.ts';
 import {
 	BROADCAST_TRANSITION_TEMPLATES,
@@ -3003,6 +3005,21 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						steps: jobs.flatMap((entry) => entry.steps)
 					};
 					await writeFile(`${logFile}.json`, `${JSON.stringify(job, null, 2)}\n`);
+					if (!review) {
+						try {
+							const intakeRoot = resolveDesktopIntakeRoot();
+							const policy = readDiskHygienePolicy(intakeRoot);
+							runDiskHygieneSweep({
+								intakeRoot,
+								outDir: OUT,
+								autoDeletePublishedWheels: policy.autoDeletePublishedWheels,
+								localBrandedCacheLimitGb: policy.localBrandedCacheLimitGb,
+								activeCompIds: selectedWork
+							});
+						} catch (sweepErr) {
+							console.error('[show-compiler] pre-render disk hygiene sweep failed:', sweepErr);
+						}
+					}
 					runDetached(job, release, () => {
 						if (!autoPublish) return;
 						for (const compId of comps) {

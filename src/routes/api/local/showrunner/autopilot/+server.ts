@@ -43,6 +43,15 @@ export const POST: RequestHandler = async (event) => {
 		return json({ ok: true, ...snapshot }, { headers: NO_STORE });
 	}
 
+	if (action === 'sweep_disk') {
+		const dryRun = body.dryRun === true;
+		const sweep = autopilot.runDiskSweep(dryRun);
+		return json(
+			{ ok: true, sweep, diskUsage: autopilot.getDiskUsage(), ...autopilot.getSnapshot() },
+			{ headers: NO_STORE }
+		);
+	}
+
 	if (action === 'update') {
 		const patch =
 			body.config && typeof body.config === 'object'
@@ -59,9 +68,21 @@ export const POST: RequestHandler = async (event) => {
 				? { autoAnalyzeQc: patch.autoAnalyzeQc }
 				: {}),
 			...(typeof patch.autoResearch === 'boolean' ? { autoResearch: patch.autoResearch } : {}),
-			...(typeof patch.autoBrand === 'boolean' ? { autoBrand: patch.autoBrand } : {})
+			...(typeof patch.autoBrand === 'boolean' ? { autoBrand: patch.autoBrand } : {}),
+			...(typeof patch.autoDeletePublishedWheels === 'boolean'
+				? { autoDeletePublishedWheels: patch.autoDeletePublishedWheels }
+				: {}),
+			...(patch.localBrandedCacheLimitGb !== undefined
+				? { localBrandedCacheLimitGb: Number(patch.localBrandedCacheLimitGb) }
+				: {})
 		});
-		return json({ ok: true, ...snapshot }, { headers: NO_STORE });
+		if (
+			patch.localBrandedCacheLimitGb !== undefined ||
+			patch.autoDeletePublishedWheels === true
+		) {
+			autopilot.runDiskSweep(false);
+		}
+		return json({ ok: true, diskUsage: autopilot.getDiskUsage(), ...snapshot }, { headers: NO_STORE });
 	}
 
 	return localApiError('autopilot_action_invalid', 400, `Unsupported autopilot action: ${action}`);

@@ -1724,6 +1724,36 @@
 					/>
 					<span>Auto-brand</span>
 				</label>
+				<label class="inline-check">
+					<input
+						type="checkbox"
+						checked={autopilot.config.autoDeletePublishedWheels ?? true}
+						disabled={autopilotBusy}
+						onchange={(event) =>
+							void autopilotAction('update', {
+								autoDeletePublishedWheels: event.currentTarget.checked
+							})}
+					/>
+					<span>Prune published wheels</span>
+				</label>
+				<label class="inline-field">
+					<span>Local cap</span>
+					<select
+						aria-label="Local branded media cache size limit"
+						value={String(autopilot.config.localBrandedCacheLimitGb ?? 25)}
+						disabled={autopilotBusy}
+						onchange={(event) =>
+							void autopilotAction('update', {
+								localBrandedCacheLimitGb: Number(event.currentTarget.value)
+							})}
+					>
+						<option value="10">10 GB</option>
+						<option value="25">25 GB</option>
+						<option value="50">50 GB</option>
+						<option value="100">100 GB</option>
+						<option value="0">Off</option>
+					</select>
+				</label>
 			</div>
 			<div class="inline-drawer-meta">
 				{#if autopilot.recentEvents[0]}

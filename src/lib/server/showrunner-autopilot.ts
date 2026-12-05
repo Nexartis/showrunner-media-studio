@@ -45,6 +45,12 @@ import {
 import { getEmbeddedSignalRuntime } from './signal-runtime';
 import { getShowrunnerBrandedUploadManager } from './showrunner-branded-upload';
 import { getOrCreateShowCompilerEngine } from './show-compiler/engine';
+import {
+	getDiskUsageSummary,
+	readEvictedIntakeLedger,
+	runDiskHygieneSweep,
+	type DiskHygieneSweepResult
+} from './disk-hygiene';
 import { resolveArtifactRoot } from './media-boundary';
 import {
 	analyzeMediaIntelligence,
@@ -60,6 +66,8 @@ export interface AutopilotConfig {
 	autoResearch: boolean;
 	autoBrand: boolean;
 	autoUploadBranded: boolean;
+	autoDeletePublishedWheels: boolean;
+	localBrandedCacheLimitGb: number;
 	defaultPreset: 'collection-standard' | 'music-video';
 }
 
@@ -104,6 +112,8 @@ const DEFAULT_CONFIG: AutopilotConfig = {
 	autoResearch: true,
 	autoBrand: true,
 	autoUploadBranded: true,
+	autoDeletePublishedWheels: true,
+	localBrandedCacheLimitGb: 25,
 	defaultPreset: 'collection-standard'
 };
 
@@ -141,6 +151,19 @@ function sanitizeConfig(raw: Partial<AutopilotConfig> | null | undefined): Autop
 			typeof raw?.autoUploadBranded === 'boolean'
 				? raw.autoUploadBranded
 				: DEFAULT_CONFIG.autoUploadBranded,
+		autoDeletePublishedWheels:
+			typeof raw?.autoDeletePublishedWheels === 'boolean'
+				? raw.autoDeletePublishedWheels
+				: DEFAULT_CONFIG.autoDeletePublishedWheels,
+		localBrandedCacheLimitGb:
+			raw?.localBrandedCacheLimitGb === 0
+				? 0
+				: clampInt(
+						raw?.localBrandedCacheLimitGb,
+						0,
+						500,
+						DEFAULT_CONFIG.localBrandedCacheLimitGb
+					),
 		defaultPreset:
 			raw?.defaultPreset === 'music-video' ? 'music-video' : 'collection-standard'
 	};
@@ -329,6 +352,40 @@ export class ShowrunnerAutopilot {
 		this.nextPollAt = null;
 	}
 
+	runDiskSweep(dryRun = false): DiskHygieneSweepResult {
+		const runtime = { ...process.env } as Record<string, unknown>;
+		const intakeRoot = resolveDesktopIntakeRoot();
+		const configuredOut = typeof runtime.DJ_SETS_OUT === 'string' ? runtime.DJ_SETS_OUT.trim() : '';
+		const outDir = configuredOut
+			? resolve(configuredOut)
+			: join(resolveArtifactRoot(runtime), 'dj-sets-drafts-v2');
+		const result = runDiskHygieneSweep({
+			intakeRoot,
+			outDir,
+			autoDeletePublishedWheels: this.config.autoDeletePublishedWheels,
+			localBrandedCacheLimitGb: this.config.localBrandedCacheLimitGb,
+			dryRun
+		});
+		if (!dryRun && result.freedBytes > 0) {
+			const freedGb = (result.freedBytes / 1_073_741_824).toFixed(2);
+			this.record(
+				'config',
+				`Disk hygiene reclaimed ${freedGb} GB (wheels=${result.publishedWheelsPruned.length}, raw=${result.rawIntakeRemoved}, branded=${result.brandedCacheEvicted + result.supersededBrandedRemoved}, cache=${result.showrunnerCacheEvicted}).`
+			);
+		}
+		return result;
+	}
+
+	getDiskUsage() {
+		const runtime = { ...process.env } as Record<string, unknown>;
+		const intakeRoot = resolveDesktopIntakeRoot();
+		const configuredOut = typeof runtime.DJ_SETS_OUT === 'string' ? runtime.DJ_SETS_OUT.trim() : '';
+		const outDir = configuredOut
+			? resolve(configuredOut)
+			: join(resolveArtifactRoot(runtime), 'dj-sets-drafts-v2');
+		return getDiskUsageSummary(intakeRoot, outDir);
+	}
+
 	private async syncApprovedToShowCompiler(): Promise<void> {
 		try {
 			const runtime = { ...process.env } as Record<string, unknown>;
@@ -442,6 +499,11 @@ export class ShowrunnerAutopilot {
 				`Auto-uploading ${needed} approved branded video(s) to ${summary.showrunnerName ?? 'Showrunner'} Branded & Labeled Library (job ${job.id}).`
 			);
 			void this.syncApprovedToShowCompiler();
+			try {
+				this.runDiskSweep(false);
+			} catch {
+				// Non-fatal
+			}
 		} catch (cause) {
 			const msg = cause instanceof Error ? cause.message : String(cause);
 			this.record('error', `Branded library auto-upload skipped: ${msg}`);
@@ -582,6 +644,10 @@ export class ShowrunnerAutopilot {
 					const k = normTitleCreator(item.label.title, item.label.artist);
 					if (k) knownTitleCreatorKeys.add(k);
 				}
+				// Respect evicted cloud-uploaded content so disk cleanup never triggers re-downloads
+				const evictedLedger = readEvictedIntakeLedger(resolveDesktopIntakeRoot());
+				for (const did of evictedLedger.contentDids) knownDids.add(did);
+				for (const key of evictedLedger.titleCreatorKeys) knownTitleCreatorKeys.add(key);
 
 				const seenUnseenKeys = new Set<string>();
 				const unseen = pending.filter((item) => {
