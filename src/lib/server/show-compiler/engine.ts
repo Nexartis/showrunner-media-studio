@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
 	closeSync,
 	createReadStream,
+	createWriteStream,
 	existsSync,
 	lstatSync,
 	openSync,
@@ -16,6 +17,7 @@ import {
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 
 import { auditProgramming, compileProgram, isProgrammingBlocker } from '../../../../scripts/dj-sets-program.mts';
 import {
@@ -448,12 +450,21 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		...(options.fetchFn ? { fetchFn: options.fetchFn } : {})
 	});
 
+	type CatalogCloudMeta = {
+		id: string;
+		title?: string;
+		contentDid?: string;
+		mediaDid?: string;
+		cloudKey?: string;
+	};
+
 	let catalogCache = {
 		signature: '',
 		declaredPaths: new Set<string>(),
 		paths: new Map<string, string>(),
 		previews: new Map<string, { path: string; bytes: number; mtimeMs: number; ctimeMs: number }>(),
-		shaByPath: new Map<string, string>()
+		shaByPath: new Map<string, string>(),
+		metaByPath: new Map<string, CatalogCloudMeta>()
 	};
 
 	function catalogPaths() {
@@ -464,24 +475,322 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			const paths = new Map<string, string>();
 			const previews = new Map<string, { path: string; bytes: number; mtimeMs: number; ctimeMs: number }>();
 			const shaByPath = new Map<string, string>();
+			const metaByPath = new Map<string, CatalogCloudMeta>();
 			for (const item of Array.isArray(catalog.items) ? catalog.items : []) {
 				const path = typeof item.path === 'string' ? item.path : item.id;
 				if (typeof path !== 'string' || !path) continue;
 				const resolvedPath = resolve(path);
 				declaredPaths.add(resolvedPath);
 				if (typeof item.sha256 === 'string') shaByPath.set(item.id, item.sha256);
+				const cloudMeta: CatalogCloudMeta = {
+					id: typeof item.id === 'string' ? item.id : resolvedPath,
+					title: typeof item.title === 'string' ? item.title : typeof item.name === 'string' ? item.name : undefined,
+					contentDid: typeof item.contentDid === 'string' && item.contentDid.startsWith('did:') ? item.contentDid.trim() : undefined,
+					mediaDid: typeof item.mediaDid === 'string' && item.mediaDid.startsWith('did:') ? item.mediaDid.trim() : undefined,
+					cloudKey: typeof item.cloudKey === 'string' ? item.cloudKey : undefined
+				};
+				if (cloudMeta.contentDid || cloudMeta.mediaDid) {
+					metaByPath.set(resolvedPath, cloudMeta);
+				}
 				try {
 					paths.set(resolvedPath, realpathSync(path));
 				} catch {
-					// offline catalog entries are still recognized as declared so /media returns 404 instead of 403
+					// offline catalog entries are still recognized as declared so /media can cloud-stream or return 404
 				}
 				const preview = item.browserPreview;
 				const previewPath = preview ? showrunnerBrowserPreviewPath(OUT, item.cloudKey, item.sha256) : null;
-				if (previewPath && preview.path === previewPath) previews.set(previewPath, preview);
+				if (previewPath && preview.path === previewPath) {
+					previews.set(previewPath, preview);
+					if (cloudMeta.contentDid || cloudMeta.mediaDid) {
+						metaByPath.set(resolve(previewPath), cloudMeta);
+					}
+				}
 			}
-			catalogCache = { signature: fileSignature(info), declaredPaths, paths, previews, shaByPath };
+			catalogCache = { signature: fileSignature(info), declaredPaths, paths, previews, shaByPath, metaByPath };
 		}
 		return catalogCache;
+	}
+
+	type CloudStreamTarget = { url: string; auth: boolean; expiresAt: number };
+	const cloudStreamTargetCache = new Map<string, CloudStreamTarget>();
+	const CLOUD_STREAM_TTL_MS = 8 * 60_000;
+
+	function isCloudBackedCatalogItem(item: any): boolean {
+		return Boolean(
+			item &&
+				((typeof item.contentDid === 'string' && item.contentDid.startsWith('did:')) ||
+					(typeof item.mediaDid === 'string' && item.mediaDid.startsWith('did:')))
+		);
+	}
+
+	function lookupIndexedMediaDid(contentDid: string): string | undefined {
+		const indexPath = join(OUT, 'showrunner-cache', 'library-index.json');
+		if (!existsSync(indexPath)) return undefined;
+		try {
+			const parsed = JSON.parse(readFileSync(indexPath, 'utf8')) as {
+				items?: Array<{ contentDid?: string; mediaDid?: string }>;
+			};
+			for (const entry of parsed.items ?? []) {
+				if (
+					entry?.contentDid === contentDid &&
+					typeof entry.mediaDid === 'string' &&
+					entry.mediaDid.startsWith('did:')
+				) {
+					return entry.mediaDid.trim();
+				}
+			}
+		} catch {
+			// ignore malformed index
+		}
+		return undefined;
+	}
+
+	function isTrustedR2PresignedUrl(rawUrl: string): boolean {
+		try {
+			const parsed = new URL(rawUrl);
+			return (
+				parsed.protocol === 'https:' &&
+				!parsed.username &&
+				!parsed.password &&
+				!parsed.port &&
+				/^[a-z0-9.-]+\.[a-f0-9]{32}\.r2\.cloudflarestorage\.com$/u.test(parsed.hostname) &&
+				Boolean(parsed.searchParams.get('X-Amz-Signature'))
+			);
+		} catch {
+			return false;
+		}
+	}
+
+	async function probeCloudVideoUrl(
+		targetUrl: string,
+		headers: Record<string, string>,
+		fetchImpl: typeof fetch
+	): Promise<boolean> {
+		try {
+			const res = await fetchImpl(targetUrl, {
+				method: 'GET',
+				headers: { ...headers, range: 'bytes=0-1' },
+				redirect: 'error',
+				cache: 'no-store',
+				signal: AbortSignal.timeout(12_000)
+			});
+			const ct = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+			await res.body?.cancel().catch(() => {});
+			return (res.status === 200 || res.status === 206) && (ct.startsWith('video/') || ct === 'application/octet-stream');
+		} catch {
+			return false;
+		}
+	}
+
+	async function resolveCloudStreamTarget(
+		meta: CatalogCloudMeta,
+		forceRefresh = false
+	): Promise<{ target: CloudStreamTarget; authHeaders: Record<string, string> } | null> {
+		const cacheKey = meta.mediaDid || meta.contentDid || meta.id;
+		const fetchImpl = options.fetchFn ?? fetch;
+		const stored = readStoredDesktopSession();
+		const origin = (stored?.showrunnerBaseUrl || process.env.SHOWRUNNER_BASE_URL || 'https://musicvideoshow.ai').replace(/\/+$/u, '');
+		const ensured = stored
+			? await ensureFreshDesktopSession({ session: stored, fetchFn: fetchImpl }).catch(() => null)
+			: null;
+		const freshSession = ensured && ensured.ok ? ensured.session : stored;
+		const authHeaders: Record<string, string> = freshSession ? buildDesktopAuthHeaders(freshSession) : {};
+
+		if (!forceRefresh) {
+			const cached = cloudStreamTargetCache.get(cacheKey);
+			if (cached && cached.expiresAt > Date.now()) {
+				return { target: cached, authHeaders };
+			}
+		}
+
+		const cacheAndReturn = (url: string, auth: boolean) => {
+			const target: CloudStreamTarget = { url, auth, expiresAt: Date.now() + CLOUD_STREAM_TTL_MS };
+			cloudStreamTargetCache.set(cacheKey, target);
+			return { target, authHeaders };
+		};
+
+		// 1. Prefer approved branded mediaDid (local metadata -> cached library index -> live Showrunner search)
+		let mediaDid = meta.mediaDid || (meta.contentDid ? lookupIndexedMediaDid(meta.contentDid) : undefined);
+		if (!mediaDid && meta.contentDid && meta.title && freshSession) {
+			try {
+				const live = await cloudLibrary.list({
+					q: meta.title.slice(0, 120),
+					kind: '',
+					offset: 0,
+					cacheOnly: false,
+					published: false
+				});
+				const match = (live.items as Array<{ contentDid?: string; mediaDid?: string }>).find(
+					(entry) => entry.contentDid === meta.contentDid && typeof entry.mediaDid === 'string' && entry.mediaDid.startsWith('did:')
+				);
+				if (match?.mediaDid) mediaDid = match.mediaDid.trim();
+			} catch {
+				// proceed to fallback probes
+			}
+		}
+		if (mediaDid && freshSession) {
+			const mediaUrl = `${origin}/api/media/${encodeURIComponent(mediaDid)}/stream`;
+			if (await probeCloudVideoUrl(mediaUrl, authHeaders, fetchImpl)) {
+				return cacheAndReturn(mediaUrl, true);
+			}
+		}
+
+		// 2. Presigned Cloudflare R2 URL for Showrunner branded master
+		if (meta.contentDid && freshSession) {
+			try {
+				const presignRes = await fetchImpl(
+					`${origin}/api/showrunner/branded/presigned-url?contentDid=${encodeURIComponent(meta.contentDid)}`,
+					{ headers: authHeaders, redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(12_000) }
+				);
+				absorbDesktopSetCookieRotation(presignRes, freshSession);
+				if (presignRes.ok) {
+					const payload = (await presignRes.json().catch(() => null)) as { success?: boolean; url?: string } | null;
+					if (payload?.success === true && typeof payload.url === 'string' && isTrustedR2PresignedUrl(payload.url)) {
+						return cacheAndReturn(payload.url, false);
+					}
+				}
+			} catch {
+				// continue to next source
+			}
+		}
+
+		// 3. Public branded gallery stream
+		if (meta.contentDid) {
+			const publicUrl = `${origin}/api/public/branded/stream?contentDid=${encodeURIComponent(meta.contentDid)}`;
+			if (await probeCloudVideoUrl(publicUrl, {}, fetchImpl)) {
+				return cacheAndReturn(publicUrl, false);
+			}
+		}
+
+		// 4. Direct Showrunner media stream derived from contentDid (:content: -> :media:)
+		if (meta.contentDid && meta.contentDid.includes(':content:') && freshSession) {
+			const derivedMediaDid = meta.contentDid.replace(':content:', ':media:');
+			const derivedUrl = `${origin}/api/media/${encodeURIComponent(derivedMediaDid)}/stream`;
+			if (await probeCloudVideoUrl(derivedUrl, authHeaders, fetchImpl)) {
+				return cacheAndReturn(derivedUrl, true);
+			}
+		}
+
+		return null;
+	}
+
+	async function proxyCloudMediaResponse(request: Request, meta: CatalogCloudMeta): Promise<Response> {
+		const fetchImpl = options.fetchFn ?? fetch;
+		const method = request.method === 'HEAD' ? 'HEAD' : 'GET';
+		const range = request.headers.get('range');
+
+		for (let attempt = 0; attempt < 2; attempt += 1) {
+			const resolved = await resolveCloudStreamTarget(meta, attempt > 0);
+			if (!resolved) return new Response('source media offline', { status: 404 });
+			const reqHeaders: Record<string, string> = resolved.target.auth ? { ...resolved.authHeaders } : {};
+			if (range) reqHeaders.range = range;
+			try {
+				const upstream = await fetchImpl(resolved.target.url, {
+					method,
+					headers: reqHeaders,
+					redirect: 'error',
+					cache: 'no-store',
+					signal: AbortSignal.timeout(30_000)
+				});
+				if (upstream.status === 200 || upstream.status === 206) {
+					const headers = new Headers();
+					const ct = upstream.headers.get('content-type') || 'video/mp4';
+					headers.set('content-type', ct);
+					const cl = upstream.headers.get('content-length');
+					if (cl) headers.set('content-length', cl);
+					const cr = upstream.headers.get('content-range');
+					if (cr) headers.set('content-range', cr);
+					headers.set('accept-ranges', upstream.headers.get('accept-ranges') || 'bytes');
+					headers.set('cache-control', 'private, max-age=300');
+					headers.set('x-show-compiler-media-source', 'showrunner-cloud');
+					return new Response(method === 'HEAD' ? null : upstream.body, {
+						status: upstream.status,
+						headers
+					});
+				}
+				await upstream.body?.cancel().catch(() => {});
+				// Evict stale cached presigned URL or expired token and retry once
+				cloudStreamTargetCache.delete(meta.mediaDid || meta.contentDid || meta.id);
+			} catch {
+				cloudStreamTargetCache.delete(meta.mediaDid || meta.contentDid || meta.id);
+			}
+		}
+
+		return new Response('source media offline', { status: 404 });
+	}
+
+	async function hydrateMissingCloudSources(compIds: string[], plans: Map<string, any>, catalog: any): Promise<number> {
+		const itemById = new Map<string, any>((catalog.items ?? []).map((item: any) => [item.id, item]));
+		const neededIds = new Set<string>();
+		for (const compId of compIds) {
+			const plan = plans.get(compId)?.plan;
+			if (!plan) continue;
+			for (const seg of plan.segments ?? []) {
+				if (seg.kind !== 'clip' && seg.kind !== 'bumper') continue;
+				const item = itemById.get(seg.id);
+				if (item && !realFile(item.path) && isCloudBackedCatalogItem(item)) {
+					neededIds.add(seg.id);
+				}
+			}
+		}
+		if (!neededIds.size) return 0;
+
+		const fetchImpl = options.fetchFn ?? fetch;
+		const cacheDir = join(OUT, 'showrunner-cache');
+		await mkdir(cacheDir, { recursive: true });
+		let hydrated = 0;
+
+		for (const id of neededIds) {
+			const item = itemById.get(id);
+			if (!item) continue;
+			const resolved = await resolveCloudStreamTarget(
+				{
+					id: item.id,
+					title: item.title ?? item.name,
+					contentDid: item.contentDid,
+					mediaDid: item.mediaDid,
+					cloudKey: item.cloudKey
+				},
+				true
+			);
+			if (!resolved) continue;
+			const safeKey = createHash('sha256').update(String(item.contentDid || item.id)).digest('hex');
+			const destPath = join(cacheDir, `${safeKey}-hydrated.mp4`);
+			const tmpPath = `${destPath}.${randomUUID()}.part`;
+			try {
+				const res = await fetchImpl(resolved.target.url, {
+					headers: resolved.target.auth ? resolved.authHeaders : {},
+					redirect: 'error',
+					cache: 'no-store',
+					signal: AbortSignal.timeout(30 * 60_000)
+				});
+				if (!res.ok || !res.body) {
+					await res.body?.cancel().catch(() => {});
+					continue;
+				}
+				await pipeline(Readable.fromWeb(res.body as unknown as Parameters<typeof Readable.fromWeb>[0]), createWriteStream(tmpPath));
+				const st = await stat(tmpPath);
+				if (st.size <= 0) {
+					await rm(tmpPath, { force: true }).catch(() => {});
+					continue;
+				}
+				await rename(tmpPath, destPath);
+				item.path = destPath;
+				item.bytes = st.size;
+				item.mtimeMs = st.mtimeMs;
+				hydrated += 1;
+			} catch {
+				await rm(tmpPath, { force: true }).catch(() => {});
+			}
+		}
+
+		if (hydrated > 0) {
+			const tmpCatalog = `${CATALOG_FILE}.${randomUUID()}.tmp`;
+			await writeFile(tmpCatalog, `${JSON.stringify(catalog, null, 2)}\n`);
+			await rename(tmpCatalog, CATALOG_FILE);
+			catalogCache.signature = '';
+		}
+		return hydrated;
 	}
 
 	function resolveCatalogMediaState(requested: string): 'admitted' | 'offline' | 'forbidden' {
@@ -876,7 +1185,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		audit.issues.filter(({ compIds }: any) => compIds.some((id: string) => comps.includes(id)));
 	const blockersFor = (audit: any, comps: string[]) => findingsFor(audit, comps).filter(isProgrammingBlocker);
 
-	function sourceProblems(plan: any, catalog: any) {
+	function sourceProblems(plan: any, catalog: any, opts: { allowCloudBacked?: boolean } = {}) {
 		if (!plan) return [];
 		const items = new Map<string, any>(catalog.items.map((item: any) => [item.id, item]));
 		const used = new Set<string>(
@@ -884,7 +1193,12 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		);
 		return [...used].flatMap((id) => {
 			const item = items.get(id);
-			if (item && Number.isFinite(item.durationSeconds) && item.durationSeconds > 0 && realFile(item.path)) {
+			if (
+				item &&
+				Number.isFinite(item.durationSeconds) &&
+				item.durationSeconds > 0 &&
+				(realFile(item.path) || (opts.allowCloudBacked && isCloudBackedCatalogItem(item)))
+			) {
 				return [];
 			}
 			return [{ code: 'render_source_not_readable', id, message: `Replace the unreadable source: ${item?.name ?? id}.` }];
@@ -931,7 +1245,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					refusal,
 					rendered,
 					renderedPlan,
-					technicalIssues: sourceProblems(plan, inputs.catalog),
+					technicalIssues: sourceProblems(plan, inputs.catalog, { allowCloudBacked: true }),
 					deliveryReadiness: assessDeliveryPackage(plan, inputs.catalog, corrected.entries),
 					renderJob,
 					reviewRender: reviewRender.plan && {
@@ -2597,7 +2911,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				return jsonResponse(200, {
 					...preview,
 					revision: state.revision,
-					technicalIssues: sourceProblems(preview.plan, inputs.catalog),
+					technicalIssues: sourceProblems(preview.plan, inputs.catalog, { allowCloudBacked: true }),
 					programming: { ok: !preview.refusal && !issues.some(isProgrammingBlocker), issues },
 					deliveryReadiness: assessDeliveryPackage(preview.plan, inputs.catalog, corrected.entries)
 				});
@@ -2872,8 +3186,13 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				if (body.purpose !== undefined && !['review', 'broadcast'].includes(body.purpose)) {
 					return jsonResponse(400, { ok: false, error: 'render_purpose_invalid' });
 				}
+				if (body?.dryRun !== true) {
+					await hydrateMissingCloudSources(comps, plans, inputs.catalog);
+				}
 				const technicalIssues = comps.flatMap((compId) =>
-					sourceProblems(plans.get(compId)!.plan, inputs.catalog).map((issue) => ({ ...issue, compId }))
+					sourceProblems(plans.get(compId)!.plan, inputs.catalog, {
+						allowCloudBacked: body?.dryRun === true
+					}).map((issue) => ({ ...issue, compId }))
 				);
 				if (technicalIssues.length) {
 					return jsonResponse(422, {
@@ -3106,6 +3425,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				const mediaState = resolveCatalogMediaState(requested);
 				if (mediaState === 'forbidden') return new Response('path is not in the catalog', { status: 403 });
 				if (mediaState === 'offline' || !realFile(requested)) {
+					const cloudMeta = catalogPaths().metaByPath.get(resolve(requested));
+					if (cloudMeta?.contentDid || cloudMeta?.mediaDid) {
+						return proxyCloudMediaResponse(request, cloudMeta);
+					}
 					return new Response('source media offline', { status: 404 });
 				}
 				return serveFileResponse(request, requested);

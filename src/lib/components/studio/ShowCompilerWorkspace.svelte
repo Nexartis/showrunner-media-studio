@@ -2777,7 +2777,11 @@
 									onended={handleVideoEnded}
 									onerror={() =>
 										(videoError =
-											'Source media file is offline on disk. Connect the source archive drive or download from Showrunner.')}
+											playerSource === 'rendered' &&
+											activeComp &&
+											broadcastRecords[activeComp.id]?.phase === 'published_to_broadcaster'
+												? 'Published broadcast wheel was pruned locally after publishing to the channel. Switch to Playlist view to preview tracks via Showrunner cloud.'
+												: 'Source media file is offline on disk. Connect the source archive drive or download from Showrunner.')}
 								></video>
 								{#if videoError}
 									<p class="video-offline-note" role="status">{videoError}</p>

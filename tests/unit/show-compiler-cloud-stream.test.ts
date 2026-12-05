@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// Copyright (c) 2026 Nexartis, LLC. All rights reserved.
+
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createShowCompilerEngine } from '$lib/server/show-compiler/engine';
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+	while (tempDirs.length) {
+		const dir = tempDirs.pop();
+		if (dir) rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+describe('show-compiler cloud media streaming for evicted local files', () => {
+	it('transparently streams 206 Partial Content from Showrunner when a cloud-backed catalog file was evicted locally', async () => {
+		const outDir = mkdtempSync(join(tmpdir(), 'aimvs-sc-cloud-stream-'));
+		tempDirs.push(outDir);
+
+		const evictedPath = join(outDir, 'evicted-branded.mp4');
+		const contentDid = 'did:webvh:prod.ocmeregistry.com:content:upload-QmCloudStreamTest123';
+		const mediaDid = 'did:webvh:prod.ocmeregistry.com:media:upload-QmCloudStreamBranded456';
+
+		writeFileSync(
+			join(outDir, 'catalog-v2.json'),
+			JSON.stringify({
+				schema: 'dj-sets-catalog/v2',
+				items: [
+					{
+						id: 'clip-cloud-1',
+						name: 'Cloud Track',
+						title: 'Cloud Track',
+						path: evictedPath,
+						kind: 'clip',
+						durationSeconds: 180,
+						contentDid,
+						mediaDid
+					}
+				]
+			})
+		);
+
+		mkdirSync(join(outDir, 'showrunner-cache'), { recursive: true });
+		writeFileSync(
+			join(outDir, 'showrunner-cache', 'library-index.json'),
+			JSON.stringify({
+				origin: 'https://musicvideoshow.ai',
+				items: [{ contentDid, mediaDid, title: 'Cloud Track' }]
+			})
+		);
+
+		const fakeBytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
+		const fakeFetch: typeof fetch = async (input, init) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+			if (url.includes('/api/public/branded/stream') || url.includes('/api/media/')) {
+				const range = new Headers(init?.headers).get('range');
+				if (range === 'bytes=0-1') {
+					return new Response(fakeBytes.slice(0, 2), {
+						status: 206,
+						headers: {
+							'content-type': 'video/mp4',
+							'content-range': `bytes 0-1/${fakeBytes.byteLength}`,
+							'content-length': '2',
+							'accept-ranges': 'bytes'
+						}
+					});
+				}
+				return new Response(fakeBytes, {
+					status: 206,
+					headers: {
+						'content-type': 'video/mp4',
+						'content-range': `bytes 0-${fakeBytes.byteLength - 1}/${fakeBytes.byteLength}`,
+						'content-length': String(fakeBytes.byteLength),
+						'accept-ranges': 'bytes'
+					}
+				});
+			}
+			return new Response('not found', { status: 404 });
+		};
+
+		const engine = createShowCompilerEngine({ out: outDir, repoRoot: process.cwd(), fetchFn: fakeFetch });
+		const req = new Request(
+			`http://127.0.0.1:5191/api/local/show-compiler/media?path=${encodeURIComponent(evictedPath)}`,
+			{ headers: { range: 'bytes=0-7' } }
+		);
+		const res = await engine.handle(req, '/media');
+
+		expect(res.status).toBe(206);
+		expect(res.headers.get('content-type')).toBe('video/mp4');
+		expect(res.headers.get('x-show-compiler-media-source')).toBe('showrunner-cloud');
+		const body = new Uint8Array(await res.arrayBuffer());
+		expect(body.byteLength).toBe(fakeBytes.byteLength);
+	});
+});
