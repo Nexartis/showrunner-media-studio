@@ -180,11 +180,10 @@
 	let detailsOpen = $state(false);
 
 	interface AutopilotDiskUsage {
-		rawIntakeBytes: number;
-		brandedBytes: number;
+		intakeBytes: number;
 		showrunnerCacheBytes: number;
-		wheelsBytes: number;
-		totalManagedBytes: number;
+		totalManagedCacheBytes: number;
+		publishedWheelMp4Bytes: number;
 	}
 	let autopilot = $state<AutopilotSnapshot | null>(null);
 	let autopilotDiskUsage = $state<AutopilotDiskUsage | null>(null);
@@ -1806,8 +1805,8 @@
 				{/if}
 				{#if autopilotDiskUsage}
 					<span>
-						· Local cache: {formatBytes(autopilotDiskUsage.totalManagedBytes)}
-						(branded {formatBytes(autopilotDiskUsage.brandedBytes)}, wheels {formatBytes(autopilotDiskUsage.wheelsBytes)})
+						· Local cache: {formatBytes(autopilotDiskUsage.totalManagedCacheBytes)}
+						(intake {formatBytes(autopilotDiskUsage.intakeBytes)}, wheels {formatBytes(autopilotDiskUsage.publishedWheelMp4Bytes)})
 					</span>
 				{/if}
 			</div>
