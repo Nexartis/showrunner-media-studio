@@ -177,9 +177,9 @@ export const POST: RequestHandler = async (event) => {
 			toolCall = { name: 'station_navigate', args: { station: 'inbox' }, status: 'completed' };
 			reply = 'Requested navigating to the Inbox & Sync station.';
 		} else if (/\b(?:open|go\s+to|switch\s+to)\b.*\b(?:library|curation)\b/.test(message)) {
-			action = { type: 'navigate_station', payload: { station: 'library' } };
-			toolCall = { name: 'station_navigate', args: { station: 'library' }, status: 'completed' };
-			reply = 'Requested navigating to the Library & Curation station.';
+			action = { type: 'navigate_station', payload: { station: 'compiler' } };
+			toolCall = { name: 'station_navigate', args: { station: 'compiler' }, status: 'completed' };
+			reply = 'Requested navigating to the Show Compiler library & running order station.';
 		} else if (/\b(?:refresh|reload)\b.*\b(?:compiler|order|state)\b/.test(message)) {
 			action = { type: 'refresh_show_compiler' };
 			toolCall = { name: 'dj_sets_inspect', args: {}, status: 'completed' };
@@ -651,11 +651,12 @@ export const POST: RequestHandler = async (event) => {
 				doors: {
 					inbox: '/?station=inbox',
 					branding: '/?station=branding',
-					library: '/?station=library',
 					compiler: '/?station=compiler',
 					master: '/?station=master',
-					showrunnerPortal: '/studio/showrunner',
-					compilationWorkstation: '/studio/compilation'
+					signal: '/?station=signal',
+					settings: '/?station=settings',
+					showrunnerPortal: '/?station=inbox&tab=submissions',
+					compilationWorkstation: '/?station=compiler'
 				}
 			}),
 			{

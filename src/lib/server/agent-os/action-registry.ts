@@ -428,7 +428,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			}),
 			schema: z.object({
 				station: z
-					.enum(['inbox', 'branding', 'library', 'compiler', 'master', 'signal', 'settings'])
+					.enum(['inbox', 'branding', 'compiler', 'master', 'signal', 'settings'])
 					.optional(),
 				subTab: z.string().max(64).optional(),
 				selectItemId: z.string().max(200).optional(),

@@ -173,11 +173,11 @@ export async function handleOperatorCoDriveMessage(
 				receipt: res.receipt
 			});
 		}
-		const stationMap: Record<string, 'inbox' | 'branding' | 'library' | 'compiler' | 'master' | 'signal' | 'settings'> = {
+		const stationMap: Record<string, 'inbox' | 'branding' | 'compiler' | 'master' | 'signal' | 'settings'> = {
 			inbox: 'inbox',
 			branding: 'branding',
 			'brand & label': 'branding',
-			library: 'library',
+			library: 'compiler',
 			compiler: 'compiler',
 			'show compiler': 'compiler',
 			master: 'master',

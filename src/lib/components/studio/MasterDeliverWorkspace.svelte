@@ -227,7 +227,10 @@
 			{ id: 'splitsheets', label: 'Split Sheets & DID Gate' }
 		]}
 		activeId={activeTab}
-		onSelect={(id) => (activeTab = id as MasterTab)}
+		onSelect={(id) => {
+			activeTab = id as MasterTab;
+			onNavigateStation?.('master', { tab: id });
+		}}
 	>
 		{#snippet actions()}
 			{#if showrunnerPlaylistsUrl}

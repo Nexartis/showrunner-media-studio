@@ -191,7 +191,7 @@ describe('agent chat route', () => {
 		expect(data.action?.type).toBe('request_export_review');
 		expect(data.toolCall).toBeNull();
 		expect(data.kymIdentity?.agentId).toBe('kym:agent:aimvs-showrunner-director:v1');
-		expect(data.doors?.showrunnerPortal).toBe('/studio/showrunner');
+		expect(data.doors?.showrunnerPortal).toBe('/?station=inbox&tab=submissions');
 	});
 
 	it('handles showrunner auto-assign and split sheet directives', async () => {

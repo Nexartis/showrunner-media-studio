@@ -8,7 +8,6 @@
 	export type ShowrunnerStation =
 		| 'inbox'
 		| 'branding'
-		| 'library'
 		| 'compiler'
 		| 'master'
 		| 'signal'
@@ -17,12 +16,15 @@
 		// Legacy aliases preserved for bookmarks, deep links, and protocol handlers
 		| 'home'
 		| 'command'
+		| 'library'
 		| 'compilation'
 		| 'curation'
 		| 'studio'
 		| 'intake'
 		| 'downloads'
-		| 'review';
+		| 'review'
+		| 'splitsheets'
+		| 'final-review';
 
 	export interface ShowrunnerStationDef {
 		id: ShowrunnerStation;
@@ -31,56 +33,49 @@
 		hotkey: string;
 	}
 
-	/** Primary 5-station AIMVS Media Studio navigation + Settings. */
+	/** Primary 5-station AIMVS Media Studio navigation + Settings (contiguous Alt+1..6). */
 	export const STATIONS: ShowrunnerStationDef[] = [
 		{
 			id: 'inbox',
 			label: 'Inbox & Sync',
-			title: 'Showrunner Submissions, Local Media Ingest, Review Queue & Weekly Overview',
+			title: 'Showrunner Submissions, Downloads, Local Media Ingest & Weekly Overview',
 			hotkey: 'Alt+1'
 		},
 		{
 			id: 'branding',
 			label: 'Brand & Label',
-			title: 'Curator Branding Review, SIGNAL Research & Finishing Overlay Designer',
+			title: 'Curator Branding Review, SIGNAL Validation & Creator Attribution Registry',
 			hotkey: 'Alt+2'
-		},
-		{
-			id: 'library',
-			label: 'Library & Curation',
-			title: 'Local Curation Inventory & Showrunner Branded Library',
-			hotkey: 'Alt+3'
 		},
 		{
 			id: 'compiler',
 			label: 'Show Compiler',
-			title: 'Broadcast Running Order, Multi-Track NLE & AI Bumper / Fill-In Studio',
-			hotkey: 'Alt+4'
+			title: 'Unified Media Library, Broadcast Running Order & AI Bumper Studio',
+			hotkey: 'Alt+3'
 		},
 		{
 			id: 'master',
 			label: 'Master & Deliver',
-			title: 'Broadcast Masters, Final Review, Split Sheets & Showrunner Delivery',
-			hotkey: 'Alt+5'
+			title: 'Broadcast Masters, Final Review, Branded Library Sync & Split Sheets',
+			hotkey: 'Alt+4'
 		},
 		{
 			id: 'signal',
 			label: 'Research & SIGNAL',
-			title: 'Embedded SIGNAL Research Monster, Creator Dossiers & Show Magazine Publishing',
-			hotkey: 'Alt+6'
+			title: 'Show-Bound Research Monster, Entity Ontology & SIGNAL Magazine Flipper',
+			hotkey: 'Alt+5'
 		},
 		{
 			id: 'settings',
 			label: 'Settings',
-			title: 'Operator Preferences, Providers & Desktop Runtime',
-			hotkey: 'Alt+9'
+			title: 'Operator Preferences, Storage Locations, Providers & Desktop Runtime',
+			hotkey: 'Alt+6'
 		}
 	];
 
 	const VALID_STATION_IDS = new Set<string>([
 		'inbox',
 		'branding',
-		'library',
 		'compiler',
 		'master',
 		'signal',
@@ -88,12 +83,15 @@
 		'dj-mix',
 		'home',
 		'command',
+		'library',
 		'compilation',
 		'curation',
 		'studio',
 		'intake',
 		'downloads',
-		'review'
+		'review',
+		'splitsheets',
+		'final-review'
 	]);
 
 	/** KeyboardEvent.code → station. Option+digit yields ¡™£… on macOS, so the
@@ -130,15 +128,11 @@
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { pushState } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import CurationWorkspace from './CurationWorkspace.svelte';
 	import DjMixWorkspace from './DjMixWorkspace.svelte';
 	import { StationSubnav } from '$lib/components/shared';
-	import FinishingWorkspace from './FinishingWorkspace.svelte';
-	import { createShowFinishingProfile, type FinishingProfile } from '$lib/finishing';
 	import MasterDeliverWorkspace from './MasterDeliverWorkspace.svelte';
 	import ShowCompilerWorkspace from './ShowCompilerWorkspace.svelte';
 	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
-	import ReviewQueue from './ReviewQueue.svelte';
 	import BrandingReview from './BrandingReview.svelte';
 	import SignalMagazineWorkspace from './SignalMagazineWorkspace.svelte';
 	import HomeDashboard from './HomeDashboard.svelte';
@@ -224,9 +218,6 @@
 	let desktopConnection = $state<DesktopShowrunnerConnection | null>(null);
 	let downloadSummary = $state<DownloadQueueSummary | null>(null);
 	let pickerAutoOpened = false;
-	let designerProfile = $state<FinishingProfile>(
-		createShowFinishingProfile({ presetId: 'music-video', durationSeconds: 180 })
-	);
 
 	interface CatalogSiteHint {
 		siteDid?: string;
@@ -306,34 +297,35 @@
 		});
 	}
 
-	/** Open the picker once when Command is first visited with no selection. */
+	/** Open the picker once when Inbox is first visited with no selection on remote deployments. */
 	function maybeAutoOpenPicker(station: ShowrunnerStation): void {
-		if (station !== 'command' || !remote || !authenticated) return;
+		if (station !== 'inbox' || !remote || !authenticated) return;
 		if (selected || pickerAutoOpened) return;
 		pickerAutoOpened = true;
 		pickerOpen = true;
 	}
 
 	let currentStation = $state<ShowrunnerStation>(DEFAULT_STATION);
-	let inboxSubTab = $state<'downloads' | 'submissions' | 'ingest' | 'review' | 'overview'>('downloads');
-	let brandingSubTab = $state<'review' | 'designer'>('review');
-	let librarySubTab = $state<'curation' | 'branded'>('curation');
-	let compilerSubView = $state<'order' | 'nle' | 'bumper'>('order');
+	let inboxSubTab = $state<'downloads' | 'submissions' | 'ingest' | 'overview'>('downloads');
+	let compilerSubView = $state<'order' | 'nle' | 'bumper' | 'review'>('order');
 	let masterSubTab = $state<'wheels' | 'final-review' | 'splitsheets'>('wheels');
+	let signalSubTab = $state<'research' | 'composer' | 'flipper' | 'magazine'>('magazine');
+	let activeShowCompId = $state<string | null>(null);
 	let paletteOpen = $state(false);
 	let codriveOpen = $state(false);
 	let agentOsSnapshot = $state<AgentOsHubSnapshot | null>(null);
 	let agentBackend = $state<AgentBackendPublicView | null>(null);
 	let compilationDraftState = $state({ dirty: false, busy: false });
 	let brandingDraftState = $state({ dirty: false, busy: false });
+	let signalDraftState = $state({ dirty: false, busy: false });
 	let djMixDraftState = $state({ dirty: false, busy: false });
 	let stationNotice = $state('');
 	let admittedUrl = '';
 	let telemetryController: OperatorTelemetryController | null = null;
 	let agentOsStream: EventSource | null = null;
 	let agentOsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
-	let pendingStationUiCommands: AgentUiCommand[] = [];
-	let brandingReviewMounted = false;
+	let pendingStationUiCommands: Array<{ station: string; cmd: AgentUiCommand }> = [];
+	const mountedStations = new Set<string>();
 
 	const codriveAgentConnected = $derived(
 		Boolean(agentOsSnapshot?.agents.some((a) => a.transport !== 'internal-director'))
@@ -343,15 +335,13 @@
 	const activeSubTab = $derived(
 		currentStation === 'inbox'
 			? inboxSubTab
-			: currentStation === 'branding'
-				? brandingSubTab
-				: currentStation === 'library'
-					? librarySubTab
-					: currentStation === 'compiler'
-						? compilerSubView
-						: currentStation === 'master'
-							? masterSubTab
-							: null
+			: currentStation === 'compiler'
+				? compilerSubView
+				: currentStation === 'master'
+					? masterSubTab
+					: currentStation === 'signal'
+						? signalSubTab
+						: null
 	);
 
 	$effect(() => {
@@ -417,26 +407,31 @@
 		}
 	}
 
-	function flushPendingStationUiCommands(): void {
+	function flushPendingStationUiCommands(readyStation: string): void {
 		if (typeof window === 'undefined' || pendingStationUiCommands.length === 0) return;
-		const queued = pendingStationUiCommands.splice(0, 20);
-		for (const cmd of queued) {
-			window.dispatchEvent(new CustomEvent('agent-os:ui-command', { detail: cmd }));
+		const remaining: Array<{ station: string; cmd: AgentUiCommand }> = [];
+		for (const entry of pendingStationUiCommands) {
+			if (entry.station === readyStation) {
+				window.dispatchEvent(new CustomEvent('agent-os:ui-command', { detail: entry.cmd }));
+			} else {
+				remaining.push(entry);
+			}
 		}
+		pendingStationUiCommands = remaining;
 	}
 
 	function handleStationReady(event: Event): void {
 		const station = (event as CustomEvent<{ station?: string }>).detail?.station;
-		if (station === 'branding') {
-			brandingReviewMounted = true;
-			flushPendingStationUiCommands();
+		if (station) {
+			mountedStations.add(station);
+			flushPendingStationUiCommands(station);
 		}
 	}
 
 	function handleStationUnmounted(event: Event): void {
 		const station = (event as CustomEvent<{ station?: string }>).detail?.station;
-		if (station === 'branding') {
-			brandingReviewMounted = false;
+		if (station) {
+			mountedStations.delete(station);
 		}
 	}
 
@@ -463,21 +458,23 @@
 			if (msg) stationNotice = msg;
 			return;
 		}
-		// Station-scoped commands targeting BrandingReview wait cleanly if it is mounting
-		const needsBrandingReview =
+		const requestedStation =
+			typeof cmd.payload.station === 'string' && cmd.payload.station
+				? cmd.payload.station
+				: currentStation;
+		const isStationScoped =
 			cmd.type === 'open_drawer' ||
 			cmd.type === 'close_drawers' ||
 			cmd.type === 'select_item' ||
 			cmd.type === 'set_filter' ||
 			cmd.type === 'player_control' ||
 			cmd.type === 'refresh_station';
-		if (needsBrandingReview && (currentStation !== 'branding' || brandingSubTab !== 'review' || !brandingReviewMounted)) {
-			pendingStationUiCommands.push(cmd);
+		const waitsForMount =
+			requestedStation === 'branding' || requestedStation === 'signal';
+		if (isStationScoped && waitsForMount && (currentStation !== requestedStation || !mountedStations.has(requestedStation))) {
+			pendingStationUiCommands.push({ station: requestedStation, cmd });
 			if (pendingStationUiCommands.length > 20) {
 				pendingStationUiCommands = pendingStationUiCommands.slice(-20);
-			}
-			if (currentStation === 'branding' && brandingSubTab !== 'review') {
-				setStation('branding', { tab: 'review', agentInitiated: true });
 			}
 			return;
 		}
@@ -656,10 +653,9 @@
 	interface NormalizedStation {
 		station: ShowrunnerStation;
 		inboxSubTab?: typeof inboxSubTab;
-		brandingSubTab?: typeof brandingSubTab;
-		librarySubTab?: typeof librarySubTab;
 		compilerSubView?: typeof compilerSubView;
 		masterSubTab?: typeof masterSubTab;
+		signalSubTab?: typeof signalSubTab;
 	}
 
 	/** Pure station + sub-tab resolver — never mutates state until admitStation succeeds. */
@@ -669,19 +665,33 @@
 		finalReview?: boolean
 	): NormalizedStation {
 		if (raw === 'home') return { station: 'inbox', inboxSubTab: 'overview' };
-		if (raw === 'command') return { station: 'inbox', inboxSubTab: 'submissions' };
+		if (raw === 'command') {
+			if (tab === 'splitsheets') return { station: 'master', masterSubTab: 'splitsheets' };
+			if (tab === 'downloads' || tab === 'ingest' || tab === 'overview') {
+				return { station: 'inbox', inboxSubTab: tab };
+			}
+			return { station: 'inbox', inboxSubTab: 'submissions' };
+		}
 		if (raw === 'downloads') return { station: 'inbox', inboxSubTab: 'downloads' };
 		if (raw === 'intake') return { station: 'inbox', inboxSubTab: 'ingest' };
-		if (raw === 'review') return { station: 'inbox', inboxSubTab: 'review' };
-		if (raw === 'curation') return { station: 'library', librarySubTab: 'curation' };
-		if (raw === 'compilation') return { station: 'compiler', compilerSubView: 'nle' };
+		if (raw === 'review') return { station: 'compiler', compilerSubView: 'review' };
+		if (raw === 'library' || raw === 'curation') {
+			return { station: 'compiler', compilerSubView: 'order' };
+		}
+		if (raw === 'compilation') {
+			return finalReview
+				? { station: 'master', masterSubTab: 'final-review' }
+				: { station: 'compiler', compilerSubView: 'nle' };
+		}
 		if (raw === 'studio') return { station: 'compiler', compilerSubView: 'bumper' };
+		if (raw === 'splitsheets') return { station: 'master', masterSubTab: 'splitsheets' };
+		if (raw === 'final-review') return { station: 'master', masterSubTab: 'final-review' };
 		if (raw === 'inbox') {
+			if (tab === 'review') return { station: 'compiler', compilerSubView: 'review' };
 			return {
 				station: 'inbox',
 				...(tab === 'downloads' ||
 				tab === 'ingest' ||
-				tab === 'review' ||
 				tab === 'overview' ||
 				tab === 'submissions'
 					? { inboxSubTab: tab }
@@ -689,25 +699,15 @@
 			};
 		}
 		if (raw === 'branding') {
-			return {
-				station: 'branding',
-				...(tab === 'designer' || tab === 'review' ? { brandingSubTab: tab } : {})
-			};
-		}
-		if (raw === 'library') {
-			return {
-				station: 'library',
-				...(tab === 'branded' || tab === 'curation' ? { librarySubTab: tab } : {})
-			};
+			return { station: 'branding' };
 		}
 		if (raw === 'compiler') {
+			if (finalReview) return { station: 'master', masterSubTab: 'final-review' };
 			return {
 				station: 'compiler',
-				...(finalReview
-					? { compilerSubView: 'nle' as const }
-					: tab === 'nle' || tab === 'bumper' || tab === 'order'
-						? { compilerSubView: tab }
-						: {})
+				...(tab === 'nle' || tab === 'bumper' || tab === 'order' || tab === 'review'
+					? { compilerSubView: tab }
+					: {})
 			};
 		}
 		if (raw === 'master') {
@@ -718,35 +718,49 @@
 					: {})
 			};
 		}
+		if (raw === 'signal') {
+			return {
+				station: 'signal',
+				...(tab === 'research' || tab === 'composer' || tab === 'flipper' || tab === 'magazine'
+					? { signalSubTab: tab }
+					: {})
+			};
+		}
 		return { station: raw };
 	}
 
 	function applyNormalizedSubTabs(normalized: NormalizedStation): void {
 		if (normalized.inboxSubTab) inboxSubTab = normalized.inboxSubTab;
-		if (normalized.brandingSubTab) brandingSubTab = normalized.brandingSubTab;
-		if (normalized.librarySubTab) librarySubTab = normalized.librarySubTab;
 		if (normalized.compilerSubView) compilerSubView = normalized.compilerSubView;
 		if (normalized.masterSubTab) masterSubTab = normalized.masterSubTab;
+		if (normalized.signalSubTab) signalSubTab = normalized.signalSubTab;
+	}
+
+	function activeTabForUrl(station: ShowrunnerStation): string | undefined {
+		if (station === 'inbox') return inboxSubTab === 'downloads' ? undefined : inboxSubTab;
+		if (station === 'compiler') return compilerSubView === 'order' ? undefined : compilerSubView;
+		if (station === 'master') return masterSubTab === 'wheels' ? undefined : masterSubTab;
+		if (station === 'signal') return signalSubTab === 'magazine' ? undefined : signalSubTab;
+		return undefined;
 	}
 
 	function admitStation(
 		station: ShowrunnerStation,
-		options: { nextBrandingSubTab?: typeof brandingSubTab; agentInitiated?: boolean } = {}
+		options: { agentInitiated?: boolean } = {}
 	): boolean {
-		const leavingBrandingReview =
-			currentStation === 'branding' &&
-			brandingSubTab === 'review' &&
-			(station !== 'branding' || options.nextBrandingSubTab === 'designer');
-		if (currentStation === station && !leavingBrandingReview) return true;
+		if (currentStation === station) return true;
 		const leavingCompilation = currentStation === 'compiler' && station !== 'compiler';
-		const leavingBranding = leavingBrandingReview;
+		const leavingBranding = currentStation === 'branding' && station !== 'branding';
+		const leavingSignal = currentStation === 'signal' && station !== 'signal';
 		const leavingDjMix = currentStation === 'dj-mix' && station !== 'dj-mix';
-		if (!leavingCompilation && !leavingBranding && !leavingDjMix) return true;
+		if (!leavingCompilation && !leavingBranding && !leavingSignal && !leavingDjMix) return true;
 		const draftState = leavingDjMix
 			? djMixDraftState
-			: leavingCompilation
-				? compilationDraftState
-				: brandingDraftState;
+			: leavingSignal
+				? signalDraftState
+				: leavingCompilation
+					? compilationDraftState
+					: brandingDraftState;
 		if (draftState.busy) {
 			stationNotice = 'Wait for the current operation to finish before changing stations.';
 			return false;
@@ -759,7 +773,11 @@
 			}
 			if (
 				!window.confirm(
-					leavingBranding ? 'Leave with unsaved label edits?' : 'Leave with unsaved draft edits?'
+					leavingBranding
+						? 'Leave with unsaved label edits?'
+						: leavingSignal
+							? 'Leave with unsaved SIGNAL editorial edits?'
+							: 'Leave with unsaved draft edits?'
 				)
 			) {
 				stationNotice = 'Stayed in the editor. Your unsaved edits are preserved.';
@@ -768,6 +786,7 @@
 		}
 		if (leavingCompilation) compilationDraftState = { dirty: false, busy: false };
 		if (leavingBranding) brandingDraftState = { dirty: false, busy: false };
+		if (leavingSignal) signalDraftState = { dirty: false, busy: false };
 		if (leavingDjMix) djMixDraftState = { dirty: false, busy: false };
 		stationNotice = '';
 		return true;
@@ -889,7 +908,7 @@
 	}
 
 	function stationLabel(station: ShowrunnerStation): string {
-		return STATIONS.find((entry) => entry.id === station)?.label ?? 'Home';
+		return STATIONS.find((entry) => entry.id === station)?.label ?? 'Show Compiler';
 	}
 
 	function syncFromUrl(): void {
@@ -897,11 +916,15 @@
 		const rawStation = params.get('station');
 		const tabParam = params.get('tab') ?? undefined;
 		const finalReviewParam = params.get('finalReview') === '1';
+		const compIdParam = params.get('compId')?.trim() || null;
+		if (compIdParam) activeShowCompId = compIdParam;
 		const fromUrl = readStationFromUrl();
-		const unknownStation = rawStation && !isShowrunnerStation(rawStation) ? rawStation : null;
+		const aliasFromUrl = rawStation && !isShowrunnerStation(rawStation) ? STATION_ALIASES[rawStation] : null;
+		const unknownStation = rawStation && !isShowrunnerStation(rawStation) && !aliasFromUrl ? rawStation : null;
 		if (unknownStation) replaceUrlSafely(cleanStationUrl());
 		const rawRequested =
 			fromUrl ??
+			aliasFromUrl?.station ??
 			(params.has('project')
 				? 'studio'
 				: unknownStation
@@ -909,9 +932,13 @@
 					: isShowrunnerStation(initialStation)
 						? initialStation
 						: DEFAULT_STATION);
-		const normalized = normalizeStation(rawRequested, tabParam, finalReviewParam);
+		const normalized = normalizeStation(
+			rawRequested,
+			tabParam ?? aliasFromUrl?.tab,
+			finalReviewParam
+		);
 		const requested = normalized.station;
-		if (!admitStation(requested, { nextBrandingSubTab: normalized.brandingSubTab })) {
+		if (!admitStation(requested)) {
 			if (admittedUrl) replaceUrlSafely(resolve(`/${admittedUrl}` as '/'));
 			return;
 		}
@@ -1100,7 +1127,6 @@
 		station = normalized.station;
 		if (
 			!admitStation(station, {
-				nextBrandingSubTab: normalized.brandingSubTab,
 				agentInitiated: options.agentInitiated
 			})
 		) {
@@ -1117,7 +1143,8 @@
 		} else {
 			url.searchParams.set('station', station);
 		}
-		if (options.tab) url.searchParams.set('tab', options.tab);
+		const effectiveTab = options.tab ?? activeTabForUrl(station);
+		if (effectiveTab) url.searchParams.set('tab', effectiveTab);
 		else url.searchParams.delete('tab');
 		if (options.projectId) url.searchParams.set('projectId', options.projectId);
 		if (options.finalReview) url.searchParams.set('finalReview', '1');
@@ -1173,7 +1200,7 @@
 		open={paletteOpen}
 		onClose={() => (paletteOpen = false)}
 		onNavigate={(intent) => {
-			const station = isShowrunnerStation(intent.station) ? intent.station : 'command';
+			const station = isShowrunnerStation(intent.station) ? intent.station : 'inbox';
 			setStation(station, {
 				finalReview: intent.finalReview,
 				projectId: intent.finalReview ? activeProjectId() : intent.projectId,
@@ -1197,7 +1224,6 @@
 					},
 					{ id: 'submissions', label: 'Submissions' },
 					{ id: 'ingest', label: 'Media Ingest' },
-					{ id: 'review', label: 'Review Queue' },
 					{ id: 'overview', label: 'Weekly Overview' }
 				]}
 				activeId={inboxSubTab}
@@ -1208,8 +1234,6 @@
 					<HomeDashboard
 						onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
 					/>
-				{:else if inboxSubTab === 'review'}
-					<ReviewQueue embedded={true} />
 				{:else if inboxSubTab === 'ingest'}
 					<ShowrunnerWorkspace
 						initialTab="ingest"
@@ -1239,61 +1263,15 @@
 				{/if}
 			</div>
 		{:else if currentStation === 'branding'}
-			<StationSubnav
-				label="Brand and Label views"
-				tabs={[
-					{ id: 'review', label: 'Branding Review & SIGNAL' },
-					{ id: 'designer', label: 'Overlay & Template Designer' }
-				]}
-				activeId={brandingSubTab}
-				onSelect={(id) => {
-					const nextTab = id as typeof brandingSubTab;
-					if (admitStation('branding', { nextBrandingSubTab: nextTab })) {
-						setStation('branding', { tab: nextTab });
-					}
-				}}
+			<BrandingReview
+				onDraftStateChange={(state) => (brandingDraftState = state)}
+				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+				embedded={true}
 			/>
-			<div class="station-subbody">
-				{#if brandingSubTab === 'designer'}
-					<h1 class="sr-only">Overlay and Template Designer</h1>
-					<FinishingWorkspace
-						profile={designerProfile}
-						durationSeconds={180}
-						onchange={(next) => (designerProfile = next)}
-					/>
-				{:else}
-					<BrandingReview
-						onDraftStateChange={(state) => (brandingDraftState = state)}
-						onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
-						embedded={true}
-					/>
-				{/if}
-			</div>
-		{:else if currentStation === 'library'}
-			<StationSubnav
-				label="Library and Curation views"
-				tabs={[
-					{ id: 'curation', label: 'Local Curation' },
-					{ id: 'branded', label: 'Showrunner Branded Library' }
-				]}
-				activeId={librarySubTab}
-				onSelect={(id) => setStation('library', { tab: id })}
-			/>
-			<div class="station-subbody">
-				{#if librarySubTab === 'branded'}
-					<ShowrunnerWorkspace
-						initialTab="branded"
-						onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
-						embedded={true}
-						hideTabs={true}
-					/>
-				{:else}
-					<CurationWorkspace embedded={true} />
-				{/if}
-			</div>
 		{:else if currentStation === 'compiler'}
 			<ShowCompilerWorkspace
 				initialSubView={compilerSubView}
+				onActiveCompChange={(compId) => (activeShowCompId = compId)}
 				onDraftStateChange={(state) => (compilationDraftState = { dirty: state.dirty, busy: false })}
 				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
 				embedded={true}
@@ -1308,7 +1286,10 @@
 			/>
 		{:else if currentStation === 'signal'}
 			<SignalMagazineWorkspace
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+				boundCompId={activeShowCompId}
+				initialTab={signalSubTab}
+				onDraftStateChange={(state) => (signalDraftState = state)}
+				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
 				embedded={true}
 			/>
 		{:else if currentStation === 'dj-mix'}

@@ -131,6 +131,7 @@
 		deploymentEnv?: DeploymentStudioEnv;
 		authenticated?: boolean;
 		userEmail?: string | null;
+		onBumperRegistered?: (payload: { jobId: string; title: string; sha256: string }) => void;
 	}
 
 	let {
@@ -138,7 +139,8 @@
 		studioEnv = 'local',
 		deploymentEnv = studioEnv,
 		authenticated = studioEnv === 'local',
-		userEmail = null
+		userEmail = null,
+		onBumperRegistered
 	}: Props = $props();
 
 	let switcherOpen = $state(false);
@@ -1234,7 +1236,12 @@
 			await store.acknowledge(outbox.id);
 			handoffState = 'visible';
 			announcement =
-				'Approved master is visible on the local RIC projection. It is not scheduled or aired.';
+				'Approved master is visible on the local RIC projection and bridged to Show Compiler bumpers.';
+			onBumperRegistered?.({
+				jobId: job.id,
+				title: draft.projectName || draft.id,
+				sha256: outputSha256
+			});
 		} catch (error) {
 			await store.markFailed(outbox.id, error instanceof Error ? error.message : 'handoff_failed');
 			handoffState = 'error';
@@ -1414,17 +1421,19 @@
 				openConsole={() => (minimalInterface = false)}
 			/>
 
-			<footer>
-				<span
-					><i class:offline={runtimeStatus === 'unavailable'}></i>
-					{runtimeStatus === 'online'
-						? 'Runtime checked'
-						: runtimeStatus === 'checking'
-							? 'Checking runtime'
-							: 'Runtime status unavailable'}</span
-				>
-				<span>{runtimeOrigin}</span>
-			</footer>
+			{#if !embedded}
+				<footer>
+					<span
+						><i class:offline={runtimeStatus === 'unavailable'}></i>
+						{runtimeStatus === 'online'
+							? 'Runtime checked'
+							: runtimeStatus === 'checking'
+								? 'Checking runtime'
+								: 'Runtime status unavailable'}</span
+					>
+					<span>{runtimeOrigin}</span>
+				</footer>
+			{/if}
 			<p class="sr-only" aria-live="polite">{announcement}</p>
 		</svelte:element>
 	</div>
@@ -1573,14 +1582,16 @@
 				{handoffToRic}
 			/>
 
-			<StudioConsoleFooter
-				{generationMode}
-				realSpendLocked={generationAvailability?.realSpendLocked}
-				{approvedSpendLabel}
-				{persistenceMode}
-				{runtimeStatus}
-				{runtimeOrigin}
-			/>
+			{#if !embedded}
+				<StudioConsoleFooter
+					{generationMode}
+					realSpendLocked={generationAvailability?.realSpendLocked}
+					{approvedSpendLabel}
+					{persistenceMode}
+					{runtimeStatus}
+					{runtimeOrigin}
+				/>
+			{/if}
 		</svelte:element>
 
 		<div class="sr-only" aria-live="polite">{announcement}</div>

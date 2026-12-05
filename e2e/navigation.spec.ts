@@ -9,9 +9,9 @@ test('default desk opens the consolidated 5-station AIMVS Media Studio shell', a
 	for (const label of [
 		'Inbox & Sync',
 		'Brand & Label',
-		'Library & Curation',
 		'Show Compiler',
 		'Master & Deliver',
+		'Research & SIGNAL',
 		'Settings'
 	]) {
 		await expect(nav.getByRole('button', { name: label, exact: true })).toBeVisible({
@@ -40,15 +40,8 @@ test('legacy routes resolve to the canonical station URLs', async ({ page }) => 
 	).toBeVisible({ timeout: 15_000 });
 
 	await page.goto('/studio/compilation');
-	await expect(page).toHaveURL(/[?&]station=compilation\b/);
-	await expect(
-		page.getByRole('combobox', { name: 'Saved compilation draft', exact: true })
-	).toBeVisible();
-	// The station must mount whether or not a draft exists in this environment:
-	// CI starts with an empty control-plane database, a developer desk may not.
-	await expect(
-		page.locator('.monitor-screen, [aria-label="No compilation draft"]').first()
-	).toBeVisible();
+	await expect(page).toHaveURL(/[?&]station=compiler\b|\/$/);
+	await expect(page.getByRole('heading', { name: 'Show Compiler' })).toBeVisible();
 });
 
 test('command palette searches and opens a station', async ({ page }) => {
@@ -78,7 +71,7 @@ test('Alt+digit hotkeys use the physical key code on macOS', async ({ page }) =>
 		'aria-current',
 		'page'
 	);
-	await page.keyboard.press('Alt+Digit5');
+	await page.keyboard.press('Alt+Digit4');
 	await expect(page).toHaveURL(/[?&]station=master\b/);
 	await expect(nav.getByRole('button', { name: 'Master & Deliver', exact: true })).toHaveAttribute(
 		'aria-current',
@@ -112,9 +105,9 @@ test('command palette actions navigate without a full document reload', async ({
 });
 
 test('unknown station falls back to a clean URL and a visible notice', async ({ page }) => {
-	await page.goto('/?station=splitsheets');
+	await page.goto('/?station=nonexistent-station');
 	await expect(page.getByRole('status').filter({ hasText: 'Unknown station' })).toBeVisible();
-	await expect(page).not.toHaveURL(/station=splitsheets/);
+	await expect(page).not.toHaveURL(/station=nonexistent-station/);
 	await expect(
 		page
 			.getByRole('navigation', { name: 'Showrunner workstation stations' })

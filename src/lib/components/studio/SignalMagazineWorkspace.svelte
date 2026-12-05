@@ -15,10 +15,28 @@
 
 	interface Props {
 		embedded?: boolean;
-		onNavigateStation?: (station: string) => void;
+		boundCompId?: string | null;
+		initialTab?: 'research' | 'composer' | 'flipper' | 'magazine';
+		onDraftStateChange?: (state: { dirty: boolean; busy: boolean }) => void;
+		onNavigateStation?: (
+			station: string,
+			options?: { finalReview?: boolean; projectId?: string; tab?: string }
+		) => void;
 	}
 
-	let { embedded = false, onNavigateStation }: Props = $props();
+	let {
+		embedded = false,
+		boundCompId = null,
+		initialTab = 'magazine',
+		onDraftStateChange,
+		onNavigateStation
+	}: Props = $props();
+
+	$effect(() => {
+		void boundCompId;
+		void initialTab;
+		onDraftStateChange?.({ dirty: articleDirty, busy });
+	});
 
 	interface ShowTrackRef {
 		id: string;

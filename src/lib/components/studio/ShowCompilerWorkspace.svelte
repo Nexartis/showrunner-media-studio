@@ -7,6 +7,7 @@
 	import { formatBytes } from '$lib/utils/format';
 	import AgentStudioCoPilot from './AgentStudioCoPilot.svelte';
 	import CompilationWorkspace from './CompilationWorkspace.svelte';
+	import ReviewQueue from './ReviewQueue.svelte';
 	import StudioWorkspace from './StudioWorkspace.svelte';
 	import MetadataCorrectionsDrawer from './show-compiler/MetadataCorrectionsDrawer.svelte';
 	import ShowCompilerModals, { type ActiveCompilerModal } from './show-compiler/ShowCompilerModals.svelte';
@@ -52,7 +53,7 @@
 		getTransitionTemplate
 	} from '$lib/show-compiler/transition-templates';
 
-	type SubView = 'order' | 'nle' | 'bumper';
+	type SubView = 'order' | 'nle' | 'bumper' | 'review';
 	type LibrarySource =
 		| 'local'
 		| 'recent_30d'
@@ -73,6 +74,7 @@
 
 	interface Props {
 		initialSubView?: SubView;
+		onActiveCompChange?: (compId: string | null) => void;
 		onDraftStateChange?: (state: { dirty: boolean; summary?: string }) => void;
 		onNavigateStation?: (station: string, options?: { finalReview?: boolean; projectId?: string; tab?: string }) => void;
 		embedded?: boolean;
@@ -80,6 +82,7 @@
 
 	let {
 		initialSubView = 'order',
+		onActiveCompChange,
 		onDraftStateChange,
 		onNavigateStation,
 		embedded = false
@@ -747,6 +750,10 @@
 					.slice(0, playerIndex)
 					.reduce((sum, cue) => sum + (catalogById.get(cue.id)?.durationSeconds ?? 0), 0);
 		return base + playerCurrentTime;
+	});
+
+	$effect(() => {
+		onActiveCompChange?.(activeCompId || null);
 	});
 
 	const activePub = $derived(activeComp ? (broadcastRecords[activeComp.id] ?? null) : null);
@@ -2378,12 +2385,16 @@
 	<StationSubnav
 		label="Show Compiler modes"
 		tabs={[
-			{ id: 'order', label: 'Running Order' },
+			{ id: 'order', label: 'Running Order & Library' },
 			{ id: 'nle', label: 'Multi-Track NLE' },
-			{ id: 'bumper', label: 'AI Bumper & Fill-In' }
+			{ id: 'bumper', label: 'AI Bumper & Fill-In' },
+			{ id: 'review', label: 'AI Clip Review' }
 		]}
 		activeId={subView}
-		onSelect={(id) => (subView = id as SubView)}
+		onSelect={(id) => {
+			subView = id as SubView;
+			onNavigateStation?.('compiler', { tab: id });
+		}}
 	>
 		{#snippet actions()}
 			{#if subView === 'order' && !loadError}
@@ -2522,7 +2533,20 @@
 		</div>
 	{:else if subView === 'bumper'}
 		<div class="subview-body">
-			<StudioWorkspace embedded={true} />
+			<StudioWorkspace
+				embedded={true}
+				onBumperRegistered={(info) => {
+					setStatus(
+						`Registered AI bumper “${info.title}” — refreshing Show Compiler catalog…`,
+						'ok'
+					);
+					void loadAll();
+				}}
+			/>
+		</div>
+	{:else if subView === 'review'}
+		<div class="subview-body">
+			<ReviewQueue embedded={true} />
 		</div>
 	{:else if loading}
 		<div class="empty-state" role="status">Loading show compiler…</div>

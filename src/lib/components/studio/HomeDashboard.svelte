@@ -13,7 +13,7 @@
 	interface Props {
 		onNavigateStation?: (
 			station: string,
-			options?: { projectId?: string; finalReview?: boolean }
+			options?: { projectId?: string; finalReview?: boolean; tab?: string }
 		) => void;
 	}
 	let { onNavigateStation }: Props = $props();
@@ -335,20 +335,11 @@
 	}
 
 	function openFinalReview(): void {
-		if (!currentDraft || !currentRecord) {
-			navigate('compilation');
-			return;
-		}
-		const projectId = currentRecord.projectId;
 		if (onNavigateStation) {
-			onNavigateStation('compilation', { projectId, finalReview: true });
+			onNavigateStation('master', { tab: 'final-review' });
 			return;
 		}
-		void goto(
-			resolve(
-				`/?station=compilation&projectId=${encodeURIComponent(projectId)}&finalReview=1` as '/'
-			)
-		);
+		void goto(resolve('/?station=master&tab=final-review' as '/'));
 	}
 
 	const wheelRecorded = $derived(
@@ -413,8 +404,9 @@
 					? `${realItems.length} videos received`
 					: 'Waiting for this week’s intake',
 			state: realItems.length ? 'done' : 'waiting',
-			action: 'Intake',
-			station: 'intake'
+			action: 'Media Ingest',
+			station: 'inbox',
+			tab: 'ingest'
 		},
 		{
 			number: '02',
@@ -437,8 +429,8 @@
 					? 'Compilation drafts unavailable'
 					: 'No compilation draft opened',
 			state: currentDraft ? 'active' : 'waiting',
-			action: 'Compilation',
-			station: 'compilation'
+			action: 'Show Compiler',
+			station: 'compiler'
 		},
 		{
 			number: '04',
@@ -450,7 +442,8 @@
 					: 'Waiting for a compilation draft',
 			state: readyForFinal ? 'done' : currentDraft ? 'blocked' : 'waiting',
 			action: 'Final review',
-			station: 'compilation',
+			station: 'master',
+			tab: 'final-review',
 			finalReview: true
 		},
 		{
@@ -466,8 +459,9 @@
 						? 'Ready to finalize and prepare the OCME handoff'
 						: 'Blocked until Final Sign-off is ready',
 			state: latestWheel ? 'done' : readyForFinal ? 'active' : 'waiting',
-			action: latestWheel ? 'Open master wheel' : 'Finalize',
-			station: 'compilation',
+			action: latestWheel ? 'Open master wheel' : 'Master & Deliver',
+			station: 'master',
+			tab: 'wheels',
 			finalReview: !latestWheel,
 			...(latestWheel && wheelArtifactHref ? { artifactHref: wheelArtifactHref } : {})
 		}
@@ -483,11 +477,11 @@
 			station: 'branding'
 		},
 		{
-			label: currentDraft ? 'Open the compilation' : 'Open the compilation NLE',
+			label: currentDraft ? 'Open Show Compiler' : 'Open Show Compiler',
 			detail: currentDraft
 				? `${currentDraft.clips.length} clips · ${currentDraftHoldClips} ${currentDraftHoldClips === 1 ? 'clip with holds' : 'clips with holds'}`
-				: 'No compilation draft has been opened yet',
-			station: 'compilation'
+				: 'Build and verify this week’s broadcast lineup',
+			station: 'compiler'
 		},
 		latestWheel && wheelArtifactHref
 			? {
@@ -502,13 +496,15 @@
 					detail: readyForFinal
 						? 'The master wheel is approved for export'
 						: 'Resolve holds and complete Final Sign-off',
-					station: 'compilation',
+					station: 'master',
+					tab: 'final-review',
 					finalReview: true
 				}
 	]);
 
 	function openAction(action: {
 		station?: string;
+		tab?: string;
 		finalReview?: boolean;
 		artifactHref?: string;
 	}): void {
@@ -517,7 +513,10 @@
 			return;
 		}
 		if (action.finalReview) openFinalReview();
-		else if (action.station) navigate(action.station);
+		else if (action.station) {
+			if (onNavigateStation) onNavigateStation(action.station, action.tab ? { tab: action.tab } : undefined);
+			else navigate(action.station);
+		}
 	}
 </script>
 
@@ -551,8 +550,8 @@
 					<Button variant="primary" onclick={() => navigate('branding')}>
 						Review incoming labels
 					</Button>
-					<Button variant="secondary" onclick={() => navigate('compilation')}>
-						Open compilation
+					<Button variant="secondary" onclick={() => navigate('compiler')}>
+						Open Show Compiler
 					</Button>
 				</div>
 			</div>

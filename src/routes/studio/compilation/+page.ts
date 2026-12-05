@@ -4,6 +4,6 @@ import type { PageLoad } from './$types';
 
 export const load: PageLoad = ({ url }) => {
 	const params = new URLSearchParams(url.searchParams);
-	params.set('station', 'compilation');
+	params.set('station', 'compiler');
 	redirect(307, `/?${params.toString()}`);
 };

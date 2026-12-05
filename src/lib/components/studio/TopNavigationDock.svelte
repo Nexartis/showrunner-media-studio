@@ -81,7 +81,6 @@
 	const STATION_ICON: Record<string, StudioIconName> = {
 		inbox: 'inbox',
 		branding: 'tag',
-		library: 'library',
 		compiler: 'layers',
 		master: 'send',
 		signal: 'file-text',

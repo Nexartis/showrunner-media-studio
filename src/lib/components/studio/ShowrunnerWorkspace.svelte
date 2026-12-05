@@ -22,19 +22,12 @@
 	import ShowrunnerToast from './showrunner-workspace/showrunner-toast.svelte';
 	import ShowrunnerKpiStrip from './showrunner-workspace/showrunner-kpi-strip.svelte';
 	import ShowrunnerSubmissionsPanel from './showrunner-workspace/showrunner-submissions-panel.svelte';
-	import ShowrunnerBrandedLibrary from './showrunner-workspace/showrunner-branded-library.svelte';
 	import ShowrunnerDownloadsPanel from './showrunner-workspace/showrunner-downloads-panel.svelte';
 	import ShowrunnerIngestPanel from './showrunner-workspace/showrunner-ingest-panel.svelte';
 	import ShowrunnerSplitsheetsPanel from './showrunner-workspace/showrunner-splitsheets-panel.svelte';
 	import ShowrunnerPreviewModal from './showrunner-workspace/showrunner-preview-modal.svelte';
 
-	const SHOWRUNNER_TABS = [
-		'submissions',
-		'branded',
-		'downloads',
-		'ingest',
-		'splitsheets'
-	] as const;
+	const SHOWRUNNER_TABS = ['submissions', 'downloads', 'ingest', 'splitsheets'] as const;
 	type ShowrunnerTab = (typeof SHOWRUNNER_TABS)[number];
 	function isShowrunnerTab(value: string | null): value is ShowrunnerTab {
 		return value !== null && (SHOWRUNNER_TABS as readonly string[]).includes(value);
@@ -1064,10 +1057,6 @@
 				onDownloadAll={() => void enqueueItems(filteredContent)}
 				onInspect={inspectContent}
 			/>
-		{/if}
-
-		{#if activeTab === 'branded'}
-			<ShowrunnerBrandedLibrary />
 		{/if}
 
 		{#if activeTab === 'ingest'}

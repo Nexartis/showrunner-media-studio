@@ -27,59 +27,53 @@
 		intent?: PaletteNavigateIntent;
 	}
 	/**
-	 * Keyboard order is the array order: the nine stations keep Alt+1..9, then
-	 * the global actions follow. Every action below resolves to a real door.
+	 * Keyboard order is the array order: the 6 stations keep contiguous Alt+1..6,
+	 * then the global actions follow. Every action below resolves to a real door.
 	 */
 	const STATION_ACTIONS: Action[] = [
 		{
 			id: 'inbox',
 			label: 'Inbox & Sync',
-			description: 'Showrunner submissions, local custody ingest, review queue & overview',
+			description: 'Showrunner submissions, downloads, local custody ingest & weekly overview',
 			hotkey: 'Alt+1'
 		},
 		{
 			id: 'branding',
 			label: 'Brand & Label',
-			description: 'Review labels, SIGNAL research validation & overlay designer',
+			description: 'Curator label review, SIGNAL research validation & creator attribution registry',
 			hotkey: 'Alt+2'
-		},
-		{
-			id: 'library',
-			label: 'Library & Curation',
-			description: 'Curate local media and search the Showrunner branded library',
-			hotkey: 'Alt+3'
 		},
 		{
 			id: 'compiler',
 			label: 'Show Compiler',
-			description: 'Running-order wheel compiler, Multi-Track NLE & AI Bumper studio',
-			hotkey: 'Alt+4'
+			description: 'Unified media library, broadcast running order & AI Bumper studio',
+			hotkey: 'Alt+3'
 		},
 		{
 			id: 'master',
 			label: 'Master & Deliver',
-			description: 'Broadcast masters, final review, split sheets & Showrunner delivery',
-			hotkey: 'Alt+5'
+			description: 'Broadcast masters, final review, branded library sync & split sheets',
+			hotkey: 'Alt+4'
 		},
 		{
 			id: 'signal',
 			label: 'Research & SIGNAL',
-			description: 'Creator attribution dossiers, Research Monster & magazine features',
-			hotkey: 'Alt+6'
+			description: 'Show-bound Research Monster, entity ontology & SIGNAL magazine flipper',
+			hotkey: 'Alt+5'
 		},
 		{
 			id: 'settings',
 			label: 'Settings',
 			description: 'Operator preferences, storage locations, provider keys & desktop runtime',
-			hotkey: 'Alt+9'
+			hotkey: 'Alt+6'
 		}
 	];
 	const GLOBAL_ACTIONS: Action[] = [
 		{
 			id: 'action:final-review',
-			label: 'Open Final Review & Delivery',
-			description: 'Jump to Master & Deliver for weekly broadcast wheels and OCME handoff',
-			intent: { station: 'master' }
+			label: 'Open Final Review & OCME Handoff',
+			description: 'Jump to Master & Deliver for broadcast sign-off, wheels and OCME handoff',
+			intent: { station: 'master', tab: 'final-review' }
 		},
 		{
 			id: 'action:reload-intake',
@@ -88,16 +82,16 @@
 			intent: { station: 'inbox', tab: 'ingest' }
 		},
 		{
-			id: 'action:compilation-nle',
-			label: 'Open Multi-Track NLE',
-			description: 'Open the multi-track compilation timeline inside Show Compiler',
-			intent: { station: 'compiler', tab: 'nle' }
-		},
-		{
 			id: 'action:bumper-studio',
 			label: 'Open AI Bumper & Fill-In Studio',
 			description: 'Generate station bumpers, idents and fill-in clips inside Show Compiler',
 			intent: { station: 'compiler', tab: 'bumper' }
+		},
+		{
+			id: 'action:bumper-review',
+			label: 'Open AI Clip Review Queue',
+			description: 'Review and approve generated AI bumper candidates inside Show Compiler',
+			intent: { station: 'compiler', tab: 'review' }
 		},
 		{
 			id: 'action:dj-mix',
