@@ -101,12 +101,19 @@
 					{ label: 'Sync handles → Brand', text: 'Sync verified SIGNAL handles to Brand Review' },
 					{ label: 'Open Flipper', text: 'Switch SIGNAL to Flipper view' }
 				]
-			: [
-					{ label: 'What do you see?', text: 'What do you see?' },
-					{ label: 'Check outro', text: 'Check outro' },
-					{ label: 'Creator handles', text: 'Open creator directory' },
-					{ label: 'Poll Showrunner', text: 'Poll showrunner' }
-				]
+			: telemetry?.station === 'compiler'
+				? [
+						{ label: 'Draft from concept', text: 'Use compiler_draft_from_concept to propose a themed compilation from unplayed & rested gems' },
+						{ label: 'Search all sources', text: 'Query compiler_contextual_catalog across all local and remote sources for narrative & cinematic tracks' },
+						{ label: 'Analyze show flow', text: 'Run compiler_programming_analytics on the active show and suggest pacing improvements' },
+						{ label: 'Suggest transitions', text: 'Run compiler_suggest_transitions on the active show and recommend boundary fades' }
+					]
+				: [
+						{ label: 'What do you see?', text: 'What do you see?' },
+						{ label: 'Check outro', text: 'Check outro' },
+						{ label: 'Creator handles', text: 'Open creator directory' },
+						{ label: 'Poll Showrunner', text: 'Poll showrunner' }
+					]
 	);
 
 	async function scrollBottom(): Promise<void> {

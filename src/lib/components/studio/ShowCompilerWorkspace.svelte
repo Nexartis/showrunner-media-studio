@@ -9,7 +9,9 @@
 	import StudioWorkspace from './StudioWorkspace.svelte';
 	import MetadataCorrectionsDrawer from './show-compiler/MetadataCorrectionsDrawer.svelte';
 	import CompilationInsightsPanel from './show-compiler/CompilationInsightsPanel.svelte';
+	import ConceptArchitectDrawer from './show-compiler/ConceptArchitectDrawer.svelte';
 	import ShowCompilerModals, { type ActiveCompilerModal } from './show-compiler/ShowCompilerModals.svelte';
+	import { publishOperatorContext } from '$lib/agent/telemetry';
 	import './show-compiler/studio-controls.css';
 	import {
 		analyzeCatalogIntelligence,
@@ -88,6 +90,7 @@
 		onActiveCompChange,
 		onDraftStateChange,
 		onNavigateStation,
+		onOpenCodrive,
 		embedded = false
 	}: Props = $props();
 
@@ -130,6 +133,8 @@
 	let broadcastRecords = $state<Record<string, CompilationBroadcastRecord>>({});
 	let nightStripCollapsed = $state(true);
 	let insightsExpanded = $state(false);
+	let conceptDrawerOpen = $state(false);
+	let pullingConceptRemote = $state(false);
 
 	// Preview player state
 	let playerSource = $state<PlayerSource>('playlist');
@@ -2460,13 +2465,83 @@
 		window.addEventListener('focus', onFocus);
 		window.addEventListener('keydown', handleGlobalKeydown);
 		window.addEventListener('beforeunload', onBeforeUnload);
+		const onAgentUiCommand = (event: Event) => {
+			const cmd = (event as CustomEvent<{ type?: string; payload?: Record<string, unknown> }>).detail;
+			if (!cmd || !cmd.type) return;
+			const p = cmd.payload ?? {};
+			if (p.station && p.station !== 'compiler') return;
+			if (cmd.type === 'refresh_station') {
+				void syncExternalRevision();
+			} else if (cmd.type === 'select_item' && typeof p.itemId === 'string') {
+				if (/^comp-\d{2}$/u.test(p.itemId)) {
+					activeCompId = p.itemId;
+					playerIndex = 0;
+					auditionItem = null;
+					void syncExternalRevision();
+				} else {
+					drawerItemId = p.itemId;
+				}
+			} else if (cmd.type === 'open_drawer') {
+				const d = typeof p.drawer === 'string' ? p.drawer : '';
+				if (d === 'concept' || d === 'concept_architect') conceptDrawerOpen = true;
+				else if (d === 'insights') insightsExpanded = true;
+				else if (typeof p.itemId === 'string') drawerItemId = p.itemId;
+			} else if (cmd.type === 'close_drawers') {
+				conceptDrawerOpen = false;
+				drawerItemId = null;
+			} else if (cmd.type === 'set_filter') {
+				if (typeof p.search === 'string') searchQuery = p.search;
+				if (typeof p.query === 'string') searchQuery = p.query;
+			}
+		};
+		window.addEventListener('agent-os:ui-command', onAgentUiCommand);
+		window.dispatchEvent(new CustomEvent('agent-os:station-ready', { detail: { station: 'compiler' } }));
 		externalSyncTimer = setInterval(() => void syncExternalRevision(), 10_000);
 		return () => {
 			window.removeEventListener('focus', onFocus);
 			window.removeEventListener('keydown', handleGlobalKeydown);
 			window.removeEventListener('beforeunload', onBeforeUnload);
+			window.removeEventListener('agent-os:ui-command', onAgentUiCommand);
+			window.dispatchEvent(new CustomEvent('agent-os:station-unmounted', { detail: { station: 'compiler' } }));
 		};
 	});
+
+	$effect(() => {
+		const drawers: string[] = [];
+		if (conceptDrawerOpen) drawers.push('concept_architect');
+		if (insightsExpanded) drawers.push('insights');
+		if (drawerItemId) drawers.push('metadata');
+		const selectedCue = activeItems[playerIndex];
+		const selectedCatalog = selectedCue ? catalogById.get(selectedCue.id) : null;
+		publishOperatorContext({
+			station: 'compiler',
+			subTab: subView,
+			activeCompId: activeComp?.id ?? null,
+			selectedItemId: selectedCue?.id ?? null,
+			selectedTitle: selectedCatalog?.title ?? selectedCatalog?.name ?? activeComp?.title ?? null,
+			selectedArtist: selectedCatalog?.creatorName ?? selectedCatalog?.artist ?? null,
+			search: searchQuery || null,
+			dirty: dirtyIds.size > 0,
+			openDrawers: drawers
+		});
+	});
+
+	async function handlePullCompRemotePending(compId: string) {
+		pullingConceptRemote = true;
+		try {
+			const res = await showCompilerApi.pullRemoteClips({ compId });
+			if (res.ok && res.data.ok) {
+				setStatus(
+					`Queued ${res.data.added ?? 0} remote gem(s) for local download (${res.data.skipped ?? 0} already present).`,
+					'ok'
+				);
+			} else {
+				setStatus(res.data.message ?? res.data.code ?? 'Could not pull remote clips.', 'error');
+			}
+		} finally {
+			pullingConceptRemote = false;
+		}
+	}
 
 	onDestroy(() => {
 		if (autosaveTimer) clearTimeout(autosaveTimer);
@@ -2515,6 +2590,15 @@
 						{/each}
 					</select>
 				{/if}
+				<button
+					type="button"
+					class="btn-ghost toolbar-btn concept-btn"
+					onclick={() => (conceptDrawerOpen = true)}
+					title="Draft a show from a concept using full multi-source catalog & play history, or browse all remote/local sources"
+				>
+					<StudioIcon name="sparkles" size={14} />
+					Concept
+				</button>
 				<button
 					type="button"
 					class="btn-ghost toolbar-btn"
@@ -3258,6 +3342,36 @@
 							</div>
 						</header>
 
+						{#if activeComp.concept}
+							<div class="concept-ribbon" role="region" aria-label="Show concept brief">
+								<div class="concept-ribbon-main">
+									<div class="concept-ribbon-head">
+										<span class="concept-badge">
+											<StudioIcon name="sparkles" size={12} />
+											{activeComp.concept.companionGroup || 'Concept Draft'}
+										</span>
+										{#if activeComp.concept.curatorialNotes}
+											<span class="concept-notes">{activeComp.concept.curatorialNotes}</span>
+										{/if}
+									</div>
+									<p class="concept-brief">{activeComp.concept.brief}</p>
+								</div>
+								{#if (activeComp.concept.remotePending?.length ?? 0) > 0}
+									<button
+										type="button"
+										class="btn-ghost btn-concept-pull"
+										disabled={pullingConceptRemote}
+										onclick={() => void handlePullCompRemotePending(activeComp.id)}
+										title="Queue recommended remote clips for local download"
+									>
+										{pullingConceptRemote
+											? 'Queuing…'
+											: `Pull ${activeComp.concept.remotePending!.length} Remote Gem${activeComp.concept.remotePending!.length === 1 ? '' : 's'}`}
+									</button>
+								{/if}
+							</div>
+						{/if}
+
 						{#if activeShowAnalytics}
 							<CompilationInsightsPanel
 								analytics={activeShowAnalytics}
@@ -3428,6 +3542,11 @@
 												{#if item?.genre} · {item.genre}{/if}
 												{#if corr?.review?.state === 'sent_back'} · sent back{/if}
 											</span>
+											{#if activeComp.concept?.rationaleByClipId?.[cue.id]}
+												<span class="cue-rationale">
+													{activeComp.concept.rationaleByClipId[cue.id]}
+												</span>
+											{/if}
 										</button>
 										<div class="cue-badges">
 											{#if cue.kind === 'bumper'}
@@ -4466,6 +4585,35 @@
 		</div>
 	{/if}
 </div>
+
+<ConceptArchitectDrawer
+	open={conceptDrawerOpen}
+	{comps}
+	activeCompId={activeComp?.id ?? null}
+	readOnly={reviewOnly}
+	onClose={() => (conceptDrawerOpen = false)}
+	onDraftMaterialized={async (compId, compTitle) => {
+		await loadAll();
+		activeCompId = compId;
+		playerIndex = 0;
+		auditionItem = null;
+		conceptDrawerOpen = false;
+		setStatus(`Opened drafted show ${compId} (${compTitle}).`, 'ok');
+	}}
+	onAddLocalClip={(catalogId) => {
+		const target = catalogById.get(catalogId);
+		if (target) {
+			addCueToActive(target);
+			setStatus(`Added "${target.title || target.name}" to ${activeComp?.id ?? 'active show'}.`, 'ok');
+		}
+	}}
+	onOpenCodrive={onOpenCodrive
+		? () => {
+				conceptDrawerOpen = false;
+				onOpenCodrive();
+			}
+		: undefined}
+/>
 
 <MetadataCorrectionsDrawer
 	item={drawerItem}
@@ -5672,5 +5820,63 @@
 	}
 	.move-comp-select {
 		max-width: 6.2rem;
+	}
+	.concept-btn {
+		border-color: var(--color-border-tint-violet);
+		background: var(--color-surface-tint-violet-subtle);
+		color: var(--color-brand-accent);
+	}
+	.concept-ribbon {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+		padding: var(--space-2) var(--space-3);
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-tint-violet);
+		background: var(--color-surface-tint-violet-subtle);
+	}
+	.concept-ribbon-main {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+		min-width: 0;
+	}
+	.concept-ribbon-head {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		flex-wrap: wrap;
+	}
+	.concept-badge {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-semibold);
+		color: var(--color-brand-accent);
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+	}
+	.concept-notes {
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+	.concept-brief {
+		margin: 0;
+		font-size: var(--text-xs);
+		color: var(--color-text-secondary);
+		line-height: 1.4;
+	}
+	.btn-concept-pull {
+		flex-shrink: 0;
+		font-size: var(--text-2xs);
+		padding: var(--space-1) var(--space-2);
+	}
+	.cue-rationale {
+		display: block;
+		font-size: var(--text-2xs);
+		color: var(--color-brand-accent);
+		margin-top: 2px;
 	}
 </style>

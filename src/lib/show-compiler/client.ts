@@ -34,6 +34,31 @@ export type {
 	ProgrammingInsight,
 	ShowAnalyticsReport
 };
+
+import type {
+	CompilationConceptMetadata,
+	ConceptArcStyle,
+	ConceptDraftProposal,
+	ConceptDraftRequest,
+	ContextualAvailability,
+	ContextualCatalogItem,
+	ContextualCatalogStore,
+	NarrativeFormat,
+	RemotePendingItem,
+	ScoredContextualItem
+} from './concept-drafter';
+export type {
+	CompilationConceptMetadata,
+	ConceptArcStyle,
+	ConceptDraftProposal,
+	ConceptDraftRequest,
+	ContextualAvailability,
+	ContextualCatalogItem,
+	ContextualCatalogStore,
+	NarrativeFormat,
+	RemotePendingItem,
+	ScoredContextualItem
+};
 export { analyzeNightLineup, analyzeShow, computeAutoSeparatedCueIndex } from './analytics';
 
 export const SHOW_COMPILER_API_BASE = '/api/local/show-compiler';
@@ -62,6 +87,7 @@ export interface CompilationRecord {
 	premiereChoices?: Record<string, string>;
 	defaultTransitionTemplate?: BroadcastTransitionTemplateId;
 	advisoryDispositions?: Record<string, AdvisoryDisposition>;
+	concept?: CompilationConceptMetadata;
 }
 
 export interface CatalogItem {
@@ -677,6 +703,90 @@ export const showCompilerApi = {
 			'sync-local',
 			{ method: 'POST' }
 		),
+	fetchContextualCatalog: (params: {
+		q?: string;
+		refresh?: boolean;
+		availability?: string;
+		format?: string;
+		mood?: string;
+		theme?: string;
+		season?: string;
+		energyBand?: string;
+		neverAiredOnly?: boolean;
+		favoritesOnly?: boolean;
+		limit?: number;
+	} = {}) => {
+		const qs = new URLSearchParams();
+		if (params.q) qs.set('q', params.q);
+		if (params.refresh) qs.set('refresh', '1');
+		if (params.availability && params.availability !== 'all') qs.set('availability', params.availability);
+		if (params.format && params.format !== 'all') qs.set('format', params.format);
+		if (params.mood) qs.set('mood', params.mood);
+		if (params.theme) qs.set('theme', params.theme);
+		if (params.season) qs.set('season', params.season);
+		if (params.energyBand && params.energyBand !== 'all') qs.set('energyBand', params.energyBand);
+		if (params.neverAiredOnly) qs.set('neverAiredOnly', '1');
+		if (params.favoritesOnly) qs.set('favoritesOnly', '1');
+		if (params.limit) qs.set('limit', String(params.limit));
+		const query = qs.toString();
+		return apiJson<{
+			ok: boolean;
+			schema: string;
+			syncedAt: string;
+			broadcastHistorySyncedAt: string | null;
+			sources: ContextualCatalogStore['sources'];
+			totals: ContextualCatalogStore['totals'];
+			matchCount: number;
+			matches: ScoredContextualItem[];
+			error?: string;
+		}>(`contextual-catalog${query ? `?${query}` : ''}`);
+	},
+	syncContextualCatalog: () =>
+		apiJson<{
+			ok: boolean;
+			syncedAt: string;
+			totals: ContextualCatalogStore['totals'];
+			sources: ContextualCatalogStore['sources'];
+			error?: string;
+		}>('contextual-catalog/sync', { method: 'POST' }),
+	draftFromConcept: (
+		payload: ConceptDraftRequest & {
+			mode?: 'preview' | 'create' | 'apply';
+			compId?: string;
+			excludeCompIds?: string[] | 'all_existing';
+			refreshCatalog?: boolean;
+		}
+	) =>
+		apiJson<{
+			ok: boolean;
+			mode: 'preview' | 'create' | 'apply';
+			revision?: number;
+			compilation?: CompilationRecord;
+			proposal?: ConceptDraftProposal;
+			error?: string;
+		}>('concept-draft', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(payload)
+		}),
+	pullRemoteClips: (payload: {
+		compId?: string;
+		contentDids?: string[];
+		items?: RemotePendingItem[];
+	}) =>
+		apiJson<{
+			ok: boolean;
+			added: number;
+			skipped: number;
+			requestedCount?: number;
+			titles?: string[];
+			code?: string;
+			message?: string;
+		}>('pull-remote', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(payload)
+		}),
 	mediaUrlForComp: (compId: string, profile: 'draft' | 'broadcast' | 'review' = 'broadcast') =>
 		`${SHOW_COMPILER_API_BASE}/media?comp=${encodeURIComponent(compId)}&profile=${profile}`,
 	mediaUrlForPath: (filePath: string) =>

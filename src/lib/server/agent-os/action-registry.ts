@@ -2289,6 +2289,227 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					data: { records: statusData.records ?? {}, channels: chData.channels ?? [], defaultChannelId: chData.defaultChannelId ?? null }
 				};
 			}
+		}),
+
+		makeAction({
+			name: 'compiler_contextual_catalog',
+			family: 'compiler',
+			description:
+				'Query or refresh the unified Local Contextual Catalog Store spanning local ready clips, local Brand & Label intake, all connected Showrunners and ocmeco.org, historical play records, SIGNAL dossiers, and audio/video intelligence.',
+			authorityTier: 'read',
+			schema: z.object({
+				q: z.string().max(240).optional().describe('Concept, title, creator, theme, or narrative query'),
+				refresh: z.boolean().optional().default(false).describe('Force live resync across all sources'),
+				availability: z
+					.enum(['all', 'local_ready', 'local_pending_approval', 'remote_downloadable', 'remote_grant_required', 'playable_or_pullable'])
+					.optional()
+					.default('all'),
+				format: z
+					.enum(['all', 'narrative_or_film', 'short_film', 'narrative', 'music_video', 'visualizer', 'trailer', 'bumper', 'documentary', 'spoken_word'])
+					.optional()
+					.default('all'),
+				theme: z.string().max(48).optional(),
+				mood: z.string().max(48).optional(),
+				season: z.string().max(48).optional(),
+				energyBand: z.enum(['all', 'chill', 'mid', 'upbeat', 'high']).optional().default('all'),
+				neverAiredOnly: z.boolean().optional().default(false),
+				restedMinDays: z.number().int().min(1).max(365).optional(),
+				limit: z.number().int().min(1).max(100).optional().default(25)
+			}),
+			async execute(args, ctx) {
+				const out =
+					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
+						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
+						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
+				const engine = getOrCreateShowCompilerEngine({
+					out,
+					repoRoot: process.cwd(),
+					baseApiPath: '/api/local/show-compiler'
+				});
+				const qs = new URLSearchParams();
+				if (args.q) qs.set('q', args.q);
+				if (args.refresh) qs.set('refresh', '1');
+				if (args.availability) qs.set('availability', args.availability);
+				if (args.format) qs.set('format', args.format);
+				if (args.theme) qs.set('theme', args.theme);
+				if (args.mood) qs.set('mood', args.mood);
+				if (args.season) qs.set('season', args.season);
+				if (args.energyBand) qs.set('energyBand', args.energyBand);
+				if (args.neverAiredOnly) qs.set('neverAiredOnly', '1');
+				if (args.restedMinDays !== undefined) qs.set('restedMinDays', String(args.restedMinDays));
+				qs.set('limit', String(args.limit ?? 25));
+
+				const res = await engine.handle(
+					new Request(`http://127.0.0.1/api/local/show-compiler/contextual-catalog?${qs.toString()}`, {
+						headers: { origin: 'http://127.0.0.1' }
+					}),
+					'contextual-catalog'
+				);
+				const data = (await res.json()) as Record<string, any>;
+				const t = data.totals ?? {};
+				return {
+					layer1: `Contextual catalog: ${data.matchCount ?? 0} match(es) across ${t.total ?? 0} unified items (${t.localReady ?? 0} local ready, ${t.remoteDownloadable ?? 0} remote downloadable, ${t.narrativeOrFilm ?? 0} narrative/film).`,
+					data: {
+						syncedAt: data.syncedAt,
+						totals: t,
+						sources: data.sources ?? [],
+						matches: (data.matches ?? []).map((m: any) => ({
+							score: m.score,
+							reasons: m.reasons,
+							localCatalogId: m.item?.localCatalogId,
+							contentDid: m.item?.contentDid,
+							title: m.item?.title,
+							creatorName: m.item?.creatorName,
+							availability: m.item?.availability,
+							format: m.item?.format,
+							durationSeconds: m.item?.durationSeconds,
+							energyBand: m.item?.energyBand,
+							bpm: m.item?.bpm,
+							neverAired: m.item?.neverAired,
+							airingCount: m.item?.airingCount,
+							daysSinceLastAired: m.item?.daysSinceLastAired,
+							themes: m.item?.themes,
+							moods: m.item?.moods,
+							primarySourceName: m.item?.primarySourceName
+						}))
+					}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_draft_from_concept',
+			family: 'compiler',
+			description:
+				'Analyze the unified contextual catalog and broadcast play history to preview or materialize a concept-driven compilation draft (with pacing arc, per-track curatorial rationale, companion deduplication, and remote gem recommendations).',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: () => ({
+				target: 'compiler-concept-architect',
+				caption: 'Concept Architect'
+			}),
+			schema: z.object({
+				mode: z.enum(['preview', 'create', 'apply']).optional().default('preview'),
+				compId: z.string().regex(/^comp-\d{2}$/u).optional().describe('Required when mode is apply'),
+				title: z.string().max(180).optional(),
+				concept: z.string().min(4).max(1000).describe('Creative brief, mood, narrative angle, or show theme'),
+				role: z.string().max(120).optional(),
+				arcStyle: z
+					.enum([
+						'movie_night_preshow',
+						'narrative_feature_companion',
+						'midnight_afterglow',
+						'premiere_showcase',
+						'high_voltage_peak',
+						'balanced_journey',
+						'custom'
+					])
+					.optional()
+					.default('balanced_journey'),
+				companionGroup: z.string().max(140).optional(),
+				targetMinutes: z.number().int().min(10).max(120).optional().default(30),
+				preferFresh: z.boolean().optional().default(true),
+				restedMinDays: z.number().int().min(7).max(365).optional().default(30),
+				includeRemoteCandidates: z.boolean().optional().default(true),
+				maxPerArtist: z.number().int().min(1).max(3).optional().default(1),
+				excludeCompIds: z.array(z.string().regex(/^comp-\d{2}$/u)).optional(),
+				preferredThemes: z.array(z.string().max(48)).optional(),
+				preferredMoods: z.array(z.string().max(48)).optional(),
+				refreshCatalog: z.boolean().optional().default(false)
+			}),
+			async execute(args, ctx) {
+				const out =
+					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
+						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
+						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
+				const engine = getOrCreateShowCompilerEngine({
+					out,
+					repoRoot: process.cwd(),
+					baseApiPath: '/api/local/show-compiler'
+				});
+				const res = await engine.handle(
+					new Request('http://127.0.0.1/api/local/show-compiler/concept-draft', {
+						method: 'POST',
+						headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1' },
+						body: JSON.stringify({ ...args, draftedBy: 'Agent Co-Drive' })
+					}),
+					'concept-draft'
+				);
+				const data = (await res.json()) as Record<string, any>;
+				if (!data.ok) {
+					throw new Error(data.error || 'concept_draft_failed');
+				}
+				const prop = data.proposal;
+				if (args.mode === 'create' || args.mode === 'apply') {
+					ctx.hub.dispatchUiCommand({
+						agentId: ctx.agentId,
+						agentLabel: ctx.agentLabel,
+						type: 'refresh_station',
+						payload: { station: 'compiler' }
+					});
+					if (data.compilation?.id) {
+						ctx.hub.dispatchUiCommand({
+							agentId: ctx.agentId,
+							agentLabel: ctx.agentLabel,
+							type: 'select_item',
+							payload: { station: 'compiler', itemId: data.compilation.id }
+						});
+					}
+				}
+				return {
+					layer1:
+						args.mode === 'preview'
+							? `Previewed "${prop?.title}": ${prop?.stats?.trackCount ?? 0} tracks (${prop?.estimatedMinutes ?? 0}m), ${prop?.stats?.neverAiredCount ?? 0} fresh, ${prop?.remoteRecommendations?.length ?? 0} remote gem(s).`
+							: `${args.mode === 'create' ? 'Created' : 'Updated'} ${data.compilation?.id} ("${prop?.title}") with ${prop?.stats?.trackCount ?? 0} tracks (${prop?.estimatedMinutes ?? 0}m) at rev ${data.revision}.`,
+					data: {
+						mode: data.mode,
+						revision: data.revision ?? null,
+						compId: data.compilation?.id ?? null,
+						title: prop?.title,
+						estimatedMinutes: prop?.estimatedMinutes,
+						stats: prop?.stats,
+						slots: prop?.slots ?? [],
+						remoteRecommendations: prop?.remoteRecommendations ?? []
+					}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_pull_remote_clips',
+			family: 'compiler',
+			description:
+				'Queue remote-only contextual catalog videos (by contentDids or from a drafted compilation remotePending list) for local download via ShowrunnerDownloadManager.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			schema: z.object({
+				compId: z.string().regex(/^comp-\d{2}$/u).optional(),
+				contentDids: z.array(z.string().min(4).max(240)).optional()
+			}),
+			async execute(args, ctx) {
+				const out =
+					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
+						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
+						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
+				const engine = getOrCreateShowCompilerEngine({
+					out,
+					repoRoot: process.cwd(),
+					baseApiPath: '/api/local/show-compiler'
+				});
+				const res = await engine.handle(
+					new Request('http://127.0.0.1/api/local/show-compiler/pull-remote', {
+						method: 'POST',
+						headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1' },
+						body: JSON.stringify(args)
+					}),
+					'pull-remote'
+				);
+				const data = (await res.json()) as Record<string, any>;
+				return {
+					layer1: `Queued ${data.added ?? 0} remote clip(s) for local download (${data.skipped ?? 0} already present/queued).`,
+					data
+				};
+			}
 		})
 	];
 }

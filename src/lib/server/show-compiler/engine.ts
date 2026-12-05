@@ -84,6 +84,21 @@ import {
 	readCachedMediaIntelligence
 } from '../analysis/contextual-intelligence.ts';
 import { runBatchIsolated } from '../resilience.ts';
+import {
+	draftCompilationFromConcept,
+	queryContextualCatalog,
+	type CompilationConceptMetadata,
+	type ConceptArcStyle,
+	type ConceptDraftRequest,
+	type ContextualAvailability,
+	type NarrativeFormat,
+	type RemotePendingItem
+} from '../../show-compiler/concept-drafter.ts';
+import {
+	getOrSyncContextualCatalog,
+	pullRemoteContextualItems,
+	syncContextualCatalog
+} from '../contextual-catalog.ts';
 
 function sha256LocalFile(filePath: string): string {
 	const hash = createHash('sha256');
@@ -1079,6 +1094,61 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		};
 	}
 
+	function normalizeConcept(raw: unknown): CompilationConceptMetadata | undefined {
+		if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+		const rec = raw as Record<string, unknown>;
+		const brief = typeof rec.brief === 'string' ? rec.brief.trim().slice(0, 1200) : '';
+		if (!brief) return undefined;
+		const rationaleByClipId: Record<string, string> = {};
+		if (rec.rationaleByClipId && typeof rec.rationaleByClipId === 'object' && !Array.isArray(rec.rationaleByClipId)) {
+			for (const [k, v] of Object.entries(rec.rationaleByClipId as Record<string, unknown>)) {
+				if (typeof k === 'string' && k.trim() && typeof v === 'string' && v.trim()) {
+					rationaleByClipId[k.trim().slice(0, 120)] = v.trim().slice(0, 320);
+				}
+			}
+		}
+		const remotePending: RemotePendingItem[] = [];
+		if (Array.isArray(rec.remotePending)) {
+			for (const entry of rec.remotePending.slice(0, 24)) {
+				if (!entry || typeof entry !== 'object') continue;
+				const e = entry as Record<string, unknown>;
+				const contentDid = typeof e.contentDid === 'string' ? e.contentDid.trim() : '';
+				const title = typeof e.title === 'string' ? e.title.trim().slice(0, 200) : '';
+				const creatorName = typeof e.creatorName === 'string' ? e.creatorName.trim().slice(0, 160) : '';
+				if (!contentDid || !title) continue;
+				remotePending.push({
+					contentDid,
+					...(typeof e.mediaDid === 'string' && e.mediaDid.trim() ? { mediaDid: e.mediaDid.trim() } : {}),
+					title,
+					creatorName: creatorName || 'Unknown creator',
+					...(typeof e.sourceBaseUrl === 'string' && e.sourceBaseUrl.trim() ? { sourceBaseUrl: e.sourceBaseUrl.trim() } : {}),
+					...(typeof e.sourceName === 'string' && e.sourceName.trim() ? { sourceName: e.sourceName.trim().slice(0, 120) } : {}),
+					...(e.sourceType === 'ocmeco' || e.sourceType === 'showrunner' ? { sourceType: e.sourceType } : {}),
+					...(e.kind === 'branded' || e.kind === 'original' ? { kind: e.kind } : {}),
+					...(typeof e.durationSeconds === 'number' && Number.isFinite(e.durationSeconds) && e.durationSeconds > 0
+						? { durationSeconds: Math.round(e.durationSeconds) }
+						: {}),
+					...(typeof e.rationale === 'string' && e.rationale.trim() ? { rationale: e.rationale.trim().slice(0, 320) } : {})
+				});
+			}
+		}
+		return {
+			brief,
+			...(typeof rec.role === 'string' && rec.role.trim() ? { role: rec.role.trim().slice(0, 120) } : {}),
+			...(typeof rec.arcStyle === 'string' && rec.arcStyle.trim() ? { arcStyle: rec.arcStyle.trim().slice(0, 80) } : {}),
+			...(typeof rec.companionGroup === 'string' && rec.companionGroup.trim()
+				? { companionGroup: rec.companionGroup.trim().slice(0, 140) }
+				: {}),
+			...(typeof rec.curatorialNotes === 'string' && rec.curatorialNotes.trim()
+				? { curatorialNotes: rec.curatorialNotes.trim().slice(0, 600) }
+				: {}),
+			...(Object.keys(rationaleByClipId).length ? { rationaleByClipId } : {}),
+			...(remotePending.length ? { remotePending } : {}),
+			...(typeof rec.draftedBy === 'string' && rec.draftedBy.trim() ? { draftedBy: rec.draftedBy.trim().slice(0, 80) } : {}),
+			...(typeof rec.draftedAt === 'string' && rec.draftedAt.trim() ? { draftedAt: rec.draftedAt.trim().slice(0, 64) } : {})
+		};
+	}
+
 	function normalizeComp(comp: any, catalog: any, { preview = false } = {}) {
 		if (!comp || !/^comp-\d{2}$/u.test(comp.id) || typeof comp.name !== 'string') {
 			throw new Error('invalid_comp');
@@ -1165,6 +1235,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				}
 			}
 		}
+		const cleanConcept = normalizeConcept(comp.concept);
 		return {
 			id: comp.id,
 			name: comp.name,
@@ -1173,6 +1244,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			...(targetFrames === undefined ? {} : { targetMinutes: targetFrames / (DJ_SETS_FPS * 60) }),
 			...(comp.defaultTransitionTemplate ? { defaultTransitionTemplate: comp.defaultTransitionTemplate } : {}),
 			...(comp.items ? { items: normalizedItems } : {}),
+			...(cleanConcept ? { concept: cleanConcept } : {}),
 			...(Object.keys(advisoryDispositions).length ? { advisoryDispositions } : {}),
 			...(comp.explicitStationCues === true || normalizedItems.some(({ role }: any) => role)
 				? { explicitStationCues: true }
@@ -2716,44 +2788,53 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				if (!/^comp-\d{2}$/u.test(compId) || !insightId || insightId.length > 240) {
 					return jsonResponse(400, { ok: false, error: 'invalid_advisory_disposition' });
 				}
-				const state = await readJson(STATE_FILE);
-				const idx = (state.comps ?? []).findIndex((c: any) => c.id === compId);
-				if (idx < 0) return jsonResponse(404, { ok: false, error: 'comp_not_in_state' });
-				const comp = state.comps[idx];
-				const nextDispositions: Record<string, AdvisoryDisposition> = {
-					...(comp.advisoryDispositions ?? {})
-				};
-				if (keep) {
-					nextDispositions[insightId] = {
-						decision: 'kept',
-						decidedAt: new Date().toISOString(),
-						...(typeof body?.reason === 'string' && body.reason.trim()
-							? { reason: body.reason.trim().slice(0, 240) }
-							: {}),
-						decidedBy: typeof body?.decidedBy === 'string' ? body.decidedBy.trim().slice(0, 80) : 'curator'
+				const outcome = await queueStateWrite(async () => {
+					const state = await readJson(STATE_FILE);
+					const idx = (state.comps ?? []).findIndex((c: any) => c.id === compId);
+					if (idx < 0) return { notFound: true as const };
+					const comp = state.comps[idx];
+					const nextDispositions: Record<string, AdvisoryDisposition> = {
+						...(comp.advisoryDispositions ?? {})
 					};
-				} else {
-					delete nextDispositions[insightId];
-				}
-				const nextComps = [...state.comps];
-				nextComps[idx] = {
-					...comp,
-					advisoryDispositions: nextDispositions
-				};
-				const nextState = {
-					...state,
-					revision: Number(state.revision ?? 0) + 1,
-					updatedAt: new Date().toISOString(),
-					comps: nextComps
-				};
-				await writeJsonAtomic(STATE_FILE, nextState);
+					if (keep) {
+						nextDispositions[insightId] = {
+							decision: 'kept',
+							decidedAt: new Date().toISOString(),
+							...(typeof body?.reason === 'string' && body.reason.trim()
+								? { reason: body.reason.trim().slice(0, 240) }
+								: {}),
+							decidedBy:
+								typeof body?.decidedBy === 'string' ? body.decidedBy.trim().slice(0, 80) : 'curator'
+						};
+					} else {
+						delete nextDispositions[insightId];
+					}
+					const nextComps = [...state.comps];
+					nextComps[idx] = {
+						...comp,
+						advisoryDispositions: nextDispositions
+					};
+					const nextState = {
+						...state,
+						revision: Number(state.revision ?? 0) + 1,
+						updatedAt: new Date().toISOString(),
+						comps: nextComps
+					};
+					await writeJsonAtomic(STATE_FILE, nextState);
+					return {
+						notFound: false as const,
+						revision: nextState.revision,
+						advisoryDispositions: nextDispositions
+					};
+				});
+				if (outcome.notFound) return jsonResponse(404, { ok: false, error: 'comp_not_in_state' });
 				return jsonResponse(200, {
 					ok: true,
 					compId,
 					insightId,
 					kept: keep,
-					revision: nextState.revision,
-					advisoryDispositions: nextDispositions
+					revision: outcome.revision,
+					advisoryDispositions: outcome.advisoryDispositions
 				});
 			}
 
@@ -2778,6 +2859,353 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					showrunnerBaseUrl: snapshot.showrunnerBaseUrl,
 					warnings: snapshot.warnings,
 					...discovery
+				});
+			}
+
+			if (normalized === '/contextual-catalog' && method === 'GET') {
+				const forceRefresh =
+					url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+				const localCatalogItems = existsSync(CATALOG_FILE)
+					? (((await loadEnrichedCatalog(await programmingInputs())).enrichedItems ?? []) as Array<Record<string, any>>)
+					: [];
+				const store = await getOrSyncContextualCatalog({
+					outDir: OUT,
+					localCatalogItems,
+					forceRefresh
+				});
+				const q = url.searchParams.get('q') ?? undefined;
+				const availability = (url.searchParams.get('availability') ?? 'all') as
+					| ContextualAvailability
+					| 'all'
+					| 'playable_or_pullable';
+				const kind = (url.searchParams.get('kind') ?? 'all') as 'clip' | 'bumper' | 'all';
+				const format = (url.searchParams.get('format') ?? 'all') as
+					| NarrativeFormat
+					| 'narrative_or_film'
+					| 'all';
+				const sourceName = url.searchParams.get('sourceName') ?? undefined;
+				const moods = url.searchParams.get('mood') ? [url.searchParams.get('mood')!] : undefined;
+				const themes = url.searchParams.get('theme') ? [url.searchParams.get('theme')!] : undefined;
+				const seasons = url.searchParams.get('season') ? [url.searchParams.get('season')!] : undefined;
+				const energyBand = (url.searchParams.get('energyBand') ?? 'all') as any;
+				const neverAiredOnly = url.searchParams.get('neverAiredOnly') === '1';
+				const favoritesOnly = url.searchParams.get('favoritesOnly') === '1';
+				const restedMinDaysRaw = url.searchParams.get('restedMinDays');
+				const restedMinDays =
+					restedMinDaysRaw !== null && Number.isFinite(Number(restedMinDaysRaw))
+						? Number(restedMinDaysRaw)
+						: undefined;
+				const limitRaw = Number(url.searchParams.get('limit') ?? 80);
+				const limit = Number.isFinite(limitRaw) ? Math.min(200, Math.max(1, limitRaw)) : 80;
+
+				const matches = queryContextualCatalog(store, {
+					q,
+					availability,
+					kind,
+					format,
+					sourceName,
+					moods,
+					themes,
+					seasons,
+					energyBand,
+					neverAiredOnly,
+					favoritesOnly,
+					restedMinDays,
+					limit
+				});
+				return jsonResponse(200, {
+					ok: true,
+					schema: store.schema,
+					syncedAt: store.syncedAt,
+					broadcastHistorySyncedAt: store.broadcastHistorySyncedAt,
+					sources: store.sources,
+					totals: store.totals,
+					matchCount: matches.length,
+					matches
+				});
+			}
+
+			if (normalized === '/contextual-catalog/sync' && method === 'POST') {
+				const localCatalogItems = existsSync(CATALOG_FILE)
+					? (((await loadEnrichedCatalog(await programmingInputs())).enrichedItems ?? []) as Array<Record<string, any>>)
+					: [];
+				const store = await syncContextualCatalog({
+					outDir: OUT,
+					localCatalogItems,
+					forceRefresh: true
+				});
+				return jsonResponse(200, {
+					ok: true,
+					schema: store.schema,
+					syncedAt: store.syncedAt,
+					broadcastHistorySyncedAt: store.broadcastHistorySyncedAt,
+					sources: store.sources,
+					totals: store.totals
+				});
+			}
+
+			if (normalized === '/concept-draft' && method === 'POST') {
+				let body: Record<string, any>;
+				try {
+					body = JSON.parse(await readBoundedText(request));
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const concept = typeof body?.concept === 'string' ? body.concept.trim() : '';
+				if (!concept) {
+					return jsonResponse(400, { ok: false, error: 'concept_required' });
+				}
+				const mode =
+					body.mode === 'create' || body.mode === 'apply' ? (body.mode as 'create' | 'apply') : 'preview';
+				const forceRefresh = body.refreshCatalog === true;
+				const localCatalogItems = existsSync(CATALOG_FILE)
+					? (((await loadEnrichedCatalog(await programmingInputs())).enrichedItems ?? []) as Array<Record<string, any>>)
+					: [];
+				const store = await getOrSyncContextualCatalog({
+					outDir: OUT,
+					localCatalogItems,
+					forceRefresh
+				});
+
+				// Collect excluded catalog IDs / contentDids / titles from specified companion comps
+				const excludeCatalogIds = new Set<string>(
+					Array.isArray(body.excludeCatalogIds)
+						? body.excludeCatalogIds.filter((v: unknown): v is string => typeof v === 'string')
+						: []
+				);
+				const excludeContentDids = new Set<string>(
+					Array.isArray(body.excludeContentDids)
+						? body.excludeContentDids.filter((v: unknown): v is string => typeof v === 'string')
+						: []
+				);
+				const excludeTitles = new Set<string>(
+					Array.isArray(body.excludeTitles)
+						? body.excludeTitles.filter((v: unknown): v is string => typeof v === 'string')
+						: []
+				);
+				if (existsSync(STATE_FILE) && body.excludeCompIds) {
+					const curState = await readJson(STATE_FILE);
+					const byLocalId = new Map(localCatalogItems.map((it) => [String(it.id), it]));
+					const compList: any[] = curState.comps ?? [];
+					const targetExcludeComps =
+						body.excludeCompIds === 'all_existing'
+							? compList
+							: Array.isArray(body.excludeCompIds)
+								? compList.filter((c: any) => body.excludeCompIds.includes(c.id))
+								: [];
+					for (const c of targetExcludeComps) {
+						const cues: string[] = Array.isArray(c.items)
+							? c.items.filter((it: any) => it.kind === 'clip').map((it: any) => String(it.id))
+							: Array.isArray(c.clipIds)
+								? c.clipIds.map(String)
+								: [];
+						for (const id of cues) {
+							excludeCatalogIds.add(id);
+							const item = byLocalId.get(id);
+							if (item?.contentDid) excludeContentDids.add(String(item.contentDid));
+							if (item?.title) excludeTitles.add(String(item.title));
+						}
+					}
+				}
+
+				const draftReq: ConceptDraftRequest = {
+					title: typeof body.title === 'string' ? body.title.trim() : undefined,
+					concept,
+					role: typeof body.role === 'string' ? body.role.trim() : undefined,
+					arcStyle: (typeof body.arcStyle === 'string' ? body.arcStyle.trim() : undefined) as
+						| ConceptArcStyle
+						| undefined,
+					companionGroup:
+						typeof body.companionGroup === 'string' ? body.companionGroup.trim() : undefined,
+					targetMinutes:
+						typeof body.targetMinutes === 'number' && Number.isFinite(body.targetMinutes)
+							? body.targetMinutes
+							: 30,
+					preferFresh: body.preferFresh !== false,
+					restedMinDays:
+						typeof body.restedMinDays === 'number' && Number.isFinite(body.restedMinDays)
+							? body.restedMinDays
+							: 30,
+					includeRemoteCandidates: body.includeRemoteCandidates !== false,
+					maxRemoteRecommendations:
+						typeof body.maxRemoteRecommendations === 'number' ? body.maxRemoteRecommendations : 4,
+					maxPerArtist: typeof body.maxPerArtist === 'number' ? body.maxPerArtist : 1,
+					minDurationSeconds:
+						typeof body.minDurationSeconds === 'number' ? body.minDurationSeconds : undefined,
+					maxDurationSeconds:
+						typeof body.maxDurationSeconds === 'number' ? body.maxDurationSeconds : undefined,
+					preferredThemes: Array.isArray(body.preferredThemes) ? body.preferredThemes : undefined,
+					preferredMoods: Array.isArray(body.preferredMoods) ? body.preferredMoods : undefined,
+					preferredFormats: Array.isArray(body.preferredFormats) ? body.preferredFormats : undefined,
+					excludeCatalogIds: [...excludeCatalogIds],
+					excludeContentDids: [...excludeContentDids],
+					excludeTitles: [...excludeTitles],
+					excludeArtists: Array.isArray(body.excludeArtists) ? body.excludeArtists : undefined,
+					draftedBy: typeof body.draftedBy === 'string' ? body.draftedBy.trim() : 'Concept Architect'
+				};
+
+				const proposal = draftCompilationFromConcept(store, draftReq);
+
+				if (mode === 'preview') {
+					return jsonResponse(200, {
+						ok: true,
+						mode: 'preview',
+						proposal,
+						catalogSyncedAt: store.syncedAt,
+						catalogTotals: store.totals
+					});
+				}
+
+				if (!existsSync(STATE_FILE) || !existsSync(CATALOG_FILE)) {
+					return jsonResponse(404, { ok: false, error: 'state_missing', out: OUT });
+				}
+
+				// Build suggested transitions from cached intelligence so drafted shows start smoothly paced
+				const byLocalId = new Map(localCatalogItems.map((it) => [String(it.id), it]));
+				const transitionSuggestions = suggestCompilationTransitions(
+					proposal.slots.map((slot) => {
+						const item = byLocalId.get(slot.localCatalogId);
+						return {
+							id: slot.localCatalogId,
+							kind: 'clip' as const,
+							title: slot.title,
+							durationSeconds: slot.durationSeconds,
+							energy: typeof item?.energy === 'number' ? item.energy : undefined,
+							energyBand: item?.energyBand,
+							bpm: typeof item?.bpm === 'number' ? item.bpm : undefined,
+							openingCadence: item?.openingCadence,
+							endingCadence: item?.endingCadence,
+							moods: Array.isArray(item?.moods) ? item.moods : undefined
+						};
+					})
+				);
+				const itemsWithTransitions = proposal.slots.map((slot, idx) => {
+					const sug = transitionSuggestions.suggestions[idx];
+					const cleanTr = sug ? normalizeTransitionSpec(sug.suggested) : undefined;
+					return {
+						id: slot.localCatalogId,
+						kind: 'clip' as const,
+						...(cleanTr ? { transitionToNext: cleanTr } : {})
+					};
+				});
+
+				const inputs = await programmingInputs();
+				const persisted = await queueStateWrite(async () => {
+					const current = await readJson(STATE_FILE);
+					const nextComps = [...(current.comps ?? [])];
+					let compId: string;
+
+					if (mode === 'create') {
+						const number = Math.max(0, ...nextComps.map(({ id }: any) => Number(id.slice(5)))) + 1;
+						if (number > 99) throw new Error('compilation_capacity_exhausted');
+						compId = `comp-${String(number).padStart(2, '0')}`;
+						const candidate = normalizeComp(
+							{
+								id: compId,
+								name: proposal.title,
+								title: proposal.title,
+								targetMinutes: proposal.targetMinutes,
+								items: itemsWithTransitions,
+								clipIds: proposal.slots.map((s) => s.localCatalogId),
+								explicitStationCues: true,
+								concept: proposal.concept
+							},
+							inputs.catalog
+						);
+						nextComps.push(candidate);
+					} else {
+						compId = typeof body.compId === 'string' ? body.compId.trim() : '';
+						const idx = nextComps.findIndex((c: any) => c.id === compId);
+						if (idx < 0) throw new Error('comp_not_found');
+						const prev = nextComps[idx];
+						nextComps[idx] = normalizeComp(
+							{
+								...prev,
+								...(body.title ? { title: proposal.title, name: proposal.title } : {}),
+								targetMinutes: proposal.targetMinutes,
+								items: itemsWithTransitions,
+								clipIds: proposal.slots.map((s) => s.localCatalogId),
+								explicitStationCues: true,
+								concept: proposal.concept
+							},
+							inputs.catalog
+						);
+					}
+
+					const nextRevision = Number(current.revision ?? 0) + 1;
+					const nextState = {
+						...current,
+						revision: nextRevision,
+						updatedAt: new Date().toISOString(),
+						comps: nextComps
+					};
+					await writeJsonAtomic(STATE_FILE, nextState);
+					return {
+						revision: nextRevision,
+						compilation: nextComps.find((c: any) => c.id === compId)
+					};
+				});
+
+				return jsonResponse(mode === 'create' ? 201 : 200, {
+					ok: true,
+					mode,
+					revision: persisted.revision,
+					compilation: persisted.compilation,
+					proposal
+				});
+			}
+
+			if (normalized === '/pull-remote' && method === 'POST') {
+				let body: Record<string, any>;
+				try {
+					body = JSON.parse(await readBoundedText(request));
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const toPull: RemotePendingItem[] = [];
+				if (typeof body?.compId === 'string' && /^comp-\d{2}$/u.test(body.compId) && existsSync(STATE_FILE)) {
+					const state = await readJson(STATE_FILE);
+					const comp = (state.comps ?? []).find((c: any) => c.id === body.compId);
+					if (!comp) return jsonResponse(404, { ok: false, error: 'comp_not_found' });
+					const pending = Array.isArray(comp.concept?.remotePending) ? comp.concept.remotePending : [];
+					toPull.push(...pending);
+				}
+				if (Array.isArray(body?.items)) {
+					for (const item of body.items) {
+						if (item && typeof item.contentDid === 'string' && typeof item.title === 'string') {
+							toPull.push(item as RemotePendingItem);
+						}
+					}
+				}
+				if (Array.isArray(body?.contentDids) && body.contentDids.length > 0) {
+					const localCatalogItems = existsSync(CATALOG_FILE)
+						? (((await loadEnrichedCatalog(await programmingInputs())).enrichedItems ?? []) as Array<Record<string, any>>)
+						: [];
+					const store = await getOrSyncContextualCatalog({ outDir: OUT, localCatalogItems });
+					const wanted = new Set<string>(
+						body.contentDids.filter((d: unknown): d is string => typeof d === 'string')
+					);
+					for (const item of store.items) {
+						if (item.contentDid && wanted.has(item.contentDid)) {
+							toPull.push({
+								contentDid: item.contentDid,
+								mediaDid: item.mediaDid ?? undefined,
+								title: item.title,
+								creatorName: item.creatorName,
+								sourceBaseUrl: item.primarySourceBaseUrl ?? undefined,
+								sourceName: item.primarySourceName,
+								sourceType: item.primarySourceType === 'ocmeco' ? 'ocmeco' : 'showrunner',
+								kind: item.remoteStatus === 'branded_approved' ? 'branded' : 'original',
+								durationSeconds: item.durationSeconds ?? undefined
+							});
+						}
+					}
+				}
+				const pullRes = pullRemoteContextualItems(toPull);
+				return jsonResponse(pullRes.ok ? 200 : 422, {
+					...pullRes,
+					requestedCount: toPull.length,
+					titles: toPull.map((i) => i.title)
 				});
 			}
 

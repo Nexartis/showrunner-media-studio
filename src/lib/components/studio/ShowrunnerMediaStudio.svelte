@@ -474,7 +474,7 @@
 			cmd.type === 'player_control' ||
 			cmd.type === 'refresh_station';
 		const waitsForMount =
-			requestedStation === 'branding' || requestedStation === 'signal';
+			requestedStation === 'branding' || requestedStation === 'signal' || requestedStation === 'compiler';
 		if (isStationScoped && waitsForMount && (currentStation !== requestedStation || !mountedStations[requestedStation])) {
 			pendingStationUiCommands.push({ station: requestedStation, cmd });
 			if (pendingStationUiCommands.length > 20) {
