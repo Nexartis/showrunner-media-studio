@@ -1,17 +1,26 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import type {
-		PublishedIssueRecord,
-		ResearchTopic,
-		ResearchTopicDetail,
-		SignalArticle,
-		SignalDraft,
-		SignalEditorialTask,
-		SignalIssueSummary,
-		SignalIssueWorkspace,
-		SignalSearchHit
-	} from '@nexartis/signal-core';
+	import { onDestroy, onMount } from 'svelte';
+	import { SvelteURLSearchParams } from 'svelte/reactivity';
+	import { StationSubnav } from '$lib/components/shared';
+	import { publishOperatorContext } from '$lib/agent/telemetry';
+	import type { AgentUiCommand } from '$lib/server/agent-os/types';
+	import { formatDuration } from '$lib/show-compiler/client';
+	import SignalFlipperReader from './signal/SignalFlipperReader.svelte';
+	import SignalOntologyGraph from './signal/SignalOntologyGraph.svelte';
+	import {
+		renderEditorialHtml,
+		type EntityKnowledgeCard,
+		type FrontierItem,
+		type HarvestedMediaItem,
+		type HybridSearchHit,
+		type PublishedIssueRecord,
+		type ResearchTopicDetail,
+		type ShowContextResponse,
+		type ShowLineupEntry,
+		type SignalSearchHit,
+		type SignalWorkspaceTab
+	} from './signal/signal-types';
 
 	interface Props {
 		embedded?: boolean;
@@ -27,498 +36,483 @@
 	let {
 		embedded = false,
 		boundCompId = null,
-		initialTab = 'magazine',
+		initialTab = 'research',
 		onDraftStateChange,
 		onNavigateStation
 	}: Props = $props();
 
+	function normalizeTab(raw: Props['initialTab']): SignalWorkspaceTab {
+		if (raw === 'research' || raw === 'composer' || raw === 'flipper') return raw;
+		return 'composer';
+	}
+
+	let activeTab = $derived<SignalWorkspaceTab>(normalizeTab(initialTab));
+
+	// Show-bound context state
+	let loading = $state(true);
+	let busy = $state(false);
+	let statusTone = $state<'info' | 'ok' | 'warn' | 'error'>('info');
+	let statusMessage = $state('');
+	let ctx = $state<ShowContextResponse | null>(null);
+	let selectedCompId = $state<string | null>(null);
+	let selectedIssueNumber = $state<number | null>(null);
+
+	// Screen 1: Deep Research & Ontology state
+	let researchSubView = $state<'dossier' | 'frontier' | 'ontology'>('dossier');
+	let researchDepth = $state<'standard' | 'deep' | 'exhaustive'>('deep');
+	let castFilter = $state<'all' | 'unresearched' | 'verified'>('all');
+	let activeTopicId = $state<string | null>(null);
+	let topicDetail = $state<ResearchTopicDetail | null>(null);
+	let topicFrontier = $state<FrontierItem[]>([]);
+	let topicMedia = $state<HarvestedMediaItem[]>([]);
+	let runningTopicId = $state<string | null>(null);
+	let deepeningFrontier = $state(false);
+	let syncingBrandTopicId = $state<string | null>(null);
+
+	// Hybrid search & manual topic state
+	let searchQuery = $state('');
+	let searchHits = $state<SignalSearchHit[]>([]);
+	let hybridHits = $state<HybridSearchHit[]>([]);
+	let showManualTopicForm = $state(false);
+	let newTopicSubject = $state('');
+	let newTopicWork = $state('');
+	let newTopicHandle = $state('');
+
+	// Ontology graph state
+	let selectedEntityId = $state<string | null>(null);
+	let entityCard = $state<EntityKnowledgeCard | null>(null);
+	let loadingEntityCard = $state(false);
+
+	// Screen 2: Edition Composer state
+	let activeTaskId = $state<string | null>(null);
+	let editorTitle = $state('');
+	let editorDek = $state('');
+	let editorBody = $state('');
+	let articleDirty = $state(false);
+	let composerLayout = $state<'split' | 'edit' | 'focus'>('split');
+	let inspectorTab = $state<'research' | 'media' | 'voice'>('research');
+	let showAnglesDrawer = $state(false);
+	let editorTextarea = $state<HTMLTextAreaElement | null>(null);
+	let rewriteBusy = $state(false);
+	let rewriteProposal = $state<{ original: string; rewritten: string; model: string; preset: string } | null>(null);
+	let savingEditionOrder = $state(false);
+
+	// Screen 3: Flipper state
+	let flipperSpreadIndex = $state(0);
+	let latestPublication = $state<PublishedIssueRecord | null>(null);
+
+	const workspace = $derived(ctx?.workspace ?? null);
+	const tasks = $derived(workspace?.tasks ?? []);
+	const activeTask = $derived(tasks.find((t) => t.id === activeTaskId) ?? tasks[0] ?? null);
+	const activeShow = $derived(ctx?.activeShow ?? null);
+	const lineup = $derived(ctx?.lineup ?? []);
+	const cast = $derived(ctx?.cast ?? []);
+	const coverage = $derived(ctx?.coverage ?? null);
+
+	const filteredCast = $derived.by(() => {
+		if (castFilter === 'unresearched') return cast.filter((c) => !c.sourceDocSlug);
+		if (castFilter === 'verified') {
+			return cast.filter((c) => c.topicStatus === 'draft_ready' || c.topicStatus === 'handed_off');
+		}
+		return cast;
+	});
+
+	const activeTrackForTask = $derived.by<ShowLineupEntry | null>(() => {
+		if (!activeTask) return null;
+		return (
+			lineup.find(
+				(l) =>
+					l.artist.toLowerCase() === activeTask.subject.toLowerCase() ||
+					(activeTask.featuredWork && l.title.toLowerCase() === activeTask.featuredWork.toLowerCase())
+			) ?? null
+		);
+	});
+
+	const renderedArticlePreview = $derived(renderEditorialHtml(editorBody));
+	const renderedDossierHtml = $derived(
+		topicDetail?.doc?.body ? renderEditorialHtml(topicDetail.doc.body) : ''
+	);
+
+	// Dirty state + OAEI telemetry publishing
 	$effect(() => {
-		void boundCompId;
-		void initialTab;
 		onDraftStateChange?.({ dirty: articleDirty, busy });
 	});
 
-	interface ShowTrackRef {
-		id: string;
-		kind?: string;
-		role?: string;
-		label?: string;
-		title?: string;
-		artist?: string;
-		creatorName?: string;
-		handle?: string;
-		contentDid?: string;
-		sourceSha256?: string;
-		durationSeconds?: number;
-		genre?: string;
-	}
-
-	interface ShowCompSummary {
-		id: string;
-		name?: string;
-		title?: string;
-		clipIds?: string[];
-		items?: ShowTrackRef[];
-	}
-
-	interface CatalogSummaryItem {
-		id: string;
-		label?: string;
-		title?: string;
-		artist?: string;
-		creatorName?: string;
-		brandingCredits?: string;
-		contentDid?: string;
-		sha256?: string;
-		durationSeconds?: number;
-		genre?: string;
-	}
-
-	type DeskMode = 'magazine' | 'research';
-
-	let mode = $state<DeskMode>('magazine');
-	let loading = $state(true);
-	let busy = $state(false);
-	let toast = $state('');
-	let toastTimer: ReturnType<typeof setTimeout> | null = null;
-	let error = $state('');
-
-	let signalMode = $state<'embedded' | 'remote'>('embedded');
-	let exaConfigured = $state(false);
-	let counts = $state({
-		topics: 0,
-		verifiedDocs: 0,
-		totalDocs: 0,
-		issues: 0,
-		publishedIssues: 0
-	});
-
-	// Magazine / Show-linked Editorial state
-	let shows = $state<ShowCompSummary[]>([]);
-	let showCatalogById = $state<Map<string, CatalogSummaryItem>>(new Map());
-	let issues = $state<SignalIssueSummary[]>([]);
-	let selectedIssueNumber = $state<number | null>(null);
-	let workspace = $state<SignalIssueWorkspace | null>(null);
-	let selectedTaskId = $state('');
-	let editorPreview = $state(false);
-	let draftTitle = $state('');
-	let draftDek = $state('');
-	let draftBody = $state('');
-	let articleDirty = $state(false);
-	let syncingShowId = $state('');
-	let publishing = $state(false);
-	let newIssueTitle = $state('');
-	let showCreateIssue = $state(false);
-
-	// Research Monster Desk state
-	let topics = $state<ResearchTopic[]>([]);
-	let searchQuery = $state('');
-	let searchHits = $state<SignalSearchHit[]>([]);
-	let topicFilter = $state<'all' | 'verified' | 'review' | 'open'>('all');
-	let selectedTopicId = $state('');
-	let topicDetail = $state<ResearchTopicDetail | null>(null);
-	let newTopicSubject = $state('');
-	let newTopicWork = $state('');
-	let runningTopicId = $state('');
-
-	const activeTask = $derived<SignalEditorialTask | null>(
-		workspace?.tasks.find((t) => t.id === selectedTaskId) ?? workspace?.tasks[0] ?? null
-	);
-
-	const filteredTopics = $derived.by(() => {
-		const q = searchQuery.trim().toLowerCase();
-		return topics.filter((t) => {
-			if (topicFilter === 'verified' && t.status !== 'draft_ready' && t.status !== 'handed_off') {
-				return false;
-			}
-			if (topicFilter === 'review' && t.status !== 'needs_operator') return false;
-			if (topicFilter === 'open' && t.status !== 'open' && t.status !== 'running') return false;
-			if (!q) return true;
-			return `${t.subject} ${t.featuredWork} ${t.seedHandles.join(' ')}`.toLowerCase().includes(q);
+	$effect(() => {
+		publishOperatorContext({
+			station: 'signal',
+			subTab: activeTab,
+			activeCompId: activeShow?.compId ?? selectedCompId,
+			activeIssueNumber: workspace?.issue.issueNumber ?? selectedIssueNumber,
+			activeTopicId,
+			activeSpreadId: activeTask?.id ?? null,
+			flipperSpreadIndex,
+			selectedTitle: activeTask?.article?.title ?? activeTask?.title ?? activeShow?.title ?? null,
+			selectedArtist: topicDetail?.subject ?? activeTask?.subject ?? null,
+			dirty: articleDirty
 		});
 	});
 
-	const issueByCompId = $derived(
-		new Map(
-			issues
-				.filter((i) => i.linkedShow?.compId)
-				.map((i) => [i.linkedShow!.compId, i] as [string, SignalIssueSummary])
-		)
-	);
-
-	function showToast(msg: string): void {
-		toast = msg;
-		if (toastTimer) clearTimeout(toastTimer);
-		toastTimer = setTimeout(() => {
-			toast = '';
-		}, 4200);
-	}
-
-	function stageBadgeClass(stage: string): string {
-		if (stage === 'published' || stage === 'approved' || stage === 'draft_ready') return 'ok';
-		if (stage === 'review' || stage === 'drafting' || stage === 'needs_operator' || stage === 'running') {
-			return 'warn';
+	// Follow Show Compiler active compilation changes automatically
+	$effect(() => {
+		if (boundCompId && boundCompId !== selectedCompId) {
+			selectedCompId = boundCompId;
+			void loadShowContext(boundCompId, null);
 		}
-		return 'neutral';
+	});
+
+	function setNotice(message: string, tone: 'info' | 'ok' | 'warn' | 'error' = 'info') {
+		statusMessage = message;
+		statusTone = tone;
 	}
 
-	function syncEditorFields(article: SignalArticle | null | undefined): void {
-		draftTitle = article?.title ?? '';
-		draftDek = article?.dek ?? '';
-		draftBody = article?.body ?? '';
+	function selectWorkspaceTab(next: SignalWorkspaceTab) {
+		activeTab = next;
+		onNavigateStation?.('signal', { tab: next });
+	}
+
+	function syncEditorFromTask(taskId: string | null) {
+		const t = tasks.find((row) => row.id === taskId) ?? tasks[0] ?? null;
+		activeTaskId = t?.id ?? null;
+		if (t?.article) {
+			editorTitle = t.article.title;
+			editorDek = t.article.dek;
+			editorBody = t.article.body;
+			showAnglesDrawer = false;
+		} else if (t?.drafts?.[0]) {
+			editorTitle = t.drafts[0].title;
+			editorDek = t.drafts[0].dek;
+			editorBody = t.drafts[0].body;
+			showAnglesDrawer = true;
+		} else {
+			editorTitle = t?.title ?? '';
+			editorDek = t?.featuredWork ?? '';
+			editorBody = '';
+			showAnglesDrawer = Boolean(t);
+		}
 		articleDirty = false;
+		rewriteProposal = null;
 	}
 
-	async function loadOverview(): Promise<void> {
+	async function loadShowContext(compId?: string | null, issueNum?: number | null) {
 		loading = true;
-		error = '';
 		try {
-			const [overviewRes, showsRes] = await Promise.all([
-				fetch('/api/local/signal/overview'),
-				fetch('/api/local/show-compiler/state').catch(() => null)
-			]);
-			const overview = (await overviewRes.json()) as {
-				ok?: boolean;
-				mode?: 'embedded' | 'remote';
-				exaConfigured?: boolean;
-				counts?: typeof counts;
-				topics?: ResearchTopic[];
-				issues?: SignalIssueSummary[];
-				message?: string;
-			};
-			if (!overviewRes.ok || !overview.ok) {
-				throw new Error(overview.message ?? 'SIGNAL desk unavailable');
+			const params = new SvelteURLSearchParams();
+			if (compId) params.set('compId', compId);
+			if (issueNum) params.set('issue', String(issueNum));
+			const res = await fetch(`/api/local/signal/show-context?${params.toString()}`, {
+				cache: 'no-store'
+			});
+			const data = (await res.json()) as ShowContextResponse & { message?: string };
+			if (!res.ok || !data.ok) {
+				setNotice(data.message ?? 'Could not load SIGNAL show context.', 'error');
+				return;
 			}
-			signalMode = overview.mode ?? 'embedded';
-			exaConfigured = Boolean(overview.exaConfigured);
-			if (overview.counts) counts = overview.counts;
-			topics = overview.topics ?? [];
-			issues = overview.issues ?? [];
-
-			if (showsRes?.ok) {
-				const showData = (await showsRes.json()) as {
-					data?: { comps?: ShowCompSummary[]; catalog?: CatalogSummaryItem[] };
-					comps?: ShowCompSummary[];
-					catalog?: CatalogSummaryItem[];
-				};
-				shows = showData.data?.comps ?? showData.comps ?? [];
-				const cat = showData.data?.catalog ?? showData.catalog ?? [];
-				showCatalogById = new Map(cat.map((c) => [c.id, c]));
+			ctx = data;
+			selectedCompId = data.activeShow?.compId ?? compId ?? null;
+			selectedIssueNumber = data.workspace?.issue.issueNumber ?? issueNum ?? null;
+			if (data.workspace?.publications?.[0]) {
+				latestPublication = data.workspace.publications[0];
 			}
-
-			// Honor URL params (?topic=... or ?issue=...) when deep-linked from Brand & Label / Show Compiler
-			if (typeof window !== 'undefined') {
-				const params = new URLSearchParams(window.location.search);
-				const topicParam = params.get('topic');
-				const issueParam = Number(params.get('issue') || 0);
-				if (topicParam && topics.some((t) => t.id === topicParam)) {
-					mode = 'research';
-					selectedTopicId = topicParam;
-				}
-				if (issueParam > 0 && issues.some((i) => i.issueNumber === issueParam)) {
-					mode = 'magazine';
-					selectedIssueNumber = issueParam;
-				}
+			// Keep or auto-select first topic
+			const defaultTopic =
+				(activeTopicId && data.topics.find((t) => t.id === activeTopicId)?.id) ||
+				data.cast.find((c) => c.topicId)?.topicId ||
+				data.topics[0]?.id ||
+				null;
+			if (defaultTopic) {
+				await openTopic(defaultTopic);
 			}
-
-			if (!selectedIssueNumber && issues.length > 0) {
-				selectedIssueNumber = issues[0].issueNumber;
-			}
-			if (selectedIssueNumber) {
-				await loadIssueWorkspace(selectedIssueNumber);
-			}
-			if (!selectedTopicId && topics.length > 0) {
-				selectedTopicId = topics[0].id;
-			}
-			if (selectedTopicId) {
-				await loadTopicDetail(selectedTopicId);
-			}
-		} catch (cause) {
-			error = cause instanceof Error ? cause.message : String(cause);
+			// Keep or auto-select active editorial task
+			const nextTask =
+				(activeTaskId && data.workspace?.tasks.find((t) => t.id === activeTaskId)?.id) ||
+				data.workspace?.tasks[0]?.id ||
+				null;
+			syncEditorFromTask(nextTask);
+		} catch (err) {
+			setNotice(err instanceof Error ? err.message : 'Failed to reach SIGNAL runtime.', 'error');
 		} finally {
 			loading = false;
 		}
 	}
 
-	async function loadIssueWorkspace(issueNumber: number): Promise<void> {
-		selectedIssueNumber = issueNumber;
+	async function openTopic(topicId: string) {
+		activeTopicId = topicId;
 		try {
-			const res = await fetch(`/api/local/signal/issues/${issueNumber}`);
+			const res = await fetch(`/api/local/signal/topics/${encodeURIComponent(topicId)}`, {
+				cache: 'no-store'
+			});
 			const data = (await res.json()) as {
 				ok?: boolean;
-				workspace?: SignalIssueWorkspace;
-				message?: string;
+				detail?: ResearchTopicDetail;
+				frontier?: FrontierItem[];
+				media?: HarvestedMediaItem[];
 			};
-			if (!res.ok || !data.ok || !data.workspace) {
-				throw new Error(data.message ?? 'Could not load issue');
+			if (res.ok && data.ok && data.detail) {
+				topicDetail = data.detail;
+				topicFrontier = data.frontier ?? [];
+				topicMedia = data.media ?? [];
 			}
-			workspace = data.workspace;
-			const nextTask =
-				data.workspace.tasks.find((t) => t.id === selectedTaskId) ??
-				data.workspace.tasks[0] ??
-				null;
-			selectedTaskId = nextTask?.id ?? '';
-			syncEditorFields(nextTask?.article);
-		} catch (cause) {
-			error = cause instanceof Error ? cause.message : String(cause);
+		} catch {
+			// Ignore transient load error
 		}
 	}
 
-	function selectTask(task: SignalEditorialTask): void {
-		selectedTaskId = task.id;
-		editorPreview = false;
-		syncEditorFields(task.article);
+	async function selectCastMember(member: ShowLineupEntry) {
+		if (member.topicId) {
+			await openTopic(member.topicId);
+			return;
+		}
+		// Seed & research on demand if cast member has no topic yet
+		await runResearchForCastMember(member);
 	}
 
-	async function syncShowToMagazine(show: ShowCompSummary): Promise<void> {
-		syncingShowId = show.id;
-		error = '';
+	async function runResearchForCastMember(member: ShowLineupEntry) {
+		runningTopicId = member.topicId ?? member.cueId;
+		setNotice(`Running Research Monster (${researchDepth}) for ${member.artist}…`, 'info');
 		try {
-			const rawRefs: ShowTrackRef[] =
-				Array.isArray(show.items) && show.items.length > 0
-					? show.items
-					: (show.clipIds ?? []).map((id) => ({ id, kind: 'clip' }));
-			const tracks = rawRefs.map((ref, position) => {
-				const cat = showCatalogById.get(ref.id);
-				return {
-					title: ref.title || ref.label || cat?.label || cat?.title || `Track ${position + 1}`,
-					artist: ref.artist || ref.creatorName || cat?.artist || cat?.creatorName || '',
-					handle: ref.handle || cat?.brandingCredits,
-					contentDid: ref.contentDid || cat?.contentDid,
-					sourceSha256: ref.sourceSha256 || cat?.sha256,
-					durationSeconds: ref.durationSeconds || cat?.durationSeconds,
-					genre: ref.genre || cat?.genre,
-					isPremiere: ref.role === 'premiere' || ref.kind === 'premiere',
-					position
-				};
-			});
-			const res = await fetch('/api/local/signal/issues/sync-show', {
+			const res = await fetch('/api/local/signal/topics', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({
-					compId: show.id,
-					showTitle: show.title || show.name || show.id,
-					tracks,
-					autoResearch: true
+					subject: member.artist,
+					featuredWork: member.title,
+					topicKind: member.isPremiere ? 'premiere' : 'creator',
+					seedHandles: member.handle ? [member.handle] : [],
+					depth: researchDepth,
+					compId: activeShow?.compId ?? null,
+					showTitle: activeShow?.title ?? null,
+					genre: member.genre,
+					contentDid: member.contentDid,
+					creatorDid: member.creatorDid,
+					runNow: true
+				})
+			});
+			const data = (await res.json()) as { ok?: boolean; detail?: ResearchTopicDetail; message?: string };
+			if (!res.ok || !data.ok || !data.detail) {
+				setNotice(data.message ?? `Research failed for ${member.artist}.`, 'error');
+				return;
+			}
+			topicDetail = data.detail;
+			activeTopicId = data.detail.id;
+			setNotice(
+				`Compiled dossier for ${member.artist} (${data.detail.sources.length} sources, ${data.detail.extractedHandles.length} handles).`,
+				'ok'
+			);
+			await loadShowContext(selectedCompId, selectedIssueNumber);
+		} finally {
+			runningTopicId = null;
+		}
+	}
+
+	async function rerunActiveTopic() {
+		if (!topicDetail) return;
+		runningTopicId = topicDetail.id;
+		setNotice(`Running recursive Research Monster (${researchDepth}) for ${topicDetail.subject}…`, 'info');
+		try {
+			const res = await fetch(`/api/local/signal/topics/${encodeURIComponent(topicDetail.id)}`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					depth: researchDepth,
+					compId: activeShow?.compId ?? null,
+					showTitle: activeShow?.title ?? null
 				})
 			});
 			const data = (await res.json()) as {
 				ok?: boolean;
-				workspace?: SignalIssueWorkspace;
-				tasksCreated?: number;
+				detail?: ResearchTopicDetail;
+				frontier?: FrontierItem[];
+				message?: string;
+			};
+			if (!res.ok || !data.ok || !data.detail) {
+				setNotice(data.message ?? 'Research Monster run failed.', 'error');
+				return;
+			}
+			topicDetail = data.detail;
+			topicFrontier = data.frontier ?? [];
+			setNotice(
+				`Updated ${data.detail.subject}: ${data.detail.sources.length} source(s), ${topicFrontier.length} frontier link(s).`,
+				'ok'
+			);
+			await loadShowContext(selectedCompId, selectedIssueNumber);
+		} finally {
+			runningTopicId = null;
+		}
+	}
+
+	async function deepenFrontier() {
+		if (!topicDetail) return;
+		deepeningFrontier = true;
+		setNotice(`Deepening recursive frontier for ${topicDetail.subject}…`, 'info');
+		try {
+			const res = await fetch(`/api/local/signal/topics/${encodeURIComponent(topicDetail.id)}/deepen`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					maxUrls: researchDepth === 'exhaustive' ? 6 : 4,
+					compId: activeShow?.compId ?? null,
+					showTitle: activeShow?.title ?? null
+				})
+			});
+			const data = (await res.json()) as {
+				ok?: boolean;
+				fetched?: number;
+				queuedNext?: number;
+				detail?: ResearchTopicDetail;
+				frontier?: FrontierItem[];
+				message?: string;
+			};
+			if (!res.ok || !data.ok) {
+				setNotice(data.message ?? 'Frontier deepen failed.', 'error');
+				return;
+			}
+			if (data.detail) topicDetail = data.detail;
+			topicFrontier = data.frontier ?? [];
+			setNotice(
+				`Deepened frontier: captured ${data.fetched ?? 0} page(s), queued ${data.queuedNext ?? 0} next-hop URL(s).`,
+				'ok'
+			);
+			await loadShowContext(selectedCompId, selectedIssueNumber);
+		} finally {
+			deepeningFrontier = false;
+		}
+	}
+
+	async function verifyAndSyncToBrandReview(handle?: string, platform?: string) {
+		if (!topicDetail) return;
+		syncingBrandTopicId = topicDetail.id;
+		try {
+			const res = await fetch(
+				`/api/local/signal/topics/${encodeURIComponent(topicDetail.id)}/sync-branding`,
+				{
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ handle, platform })
+				}
+			);
+			const data = (await res.json()) as {
+				ok?: boolean;
+				handle?: string;
+				cascadedClips?: number;
+				message?: string;
+			};
+			if (!res.ok || !data.ok) {
+				setNotice(data.message ?? 'Could not sync handle to Brand Review.', 'error');
+				return;
+			}
+			setNotice(
+				`Verified ${data.handle} and synced across ${data.cascadedClips ?? 0} clip(s) in Brand & Label.`,
+				'ok'
+			);
+			await loadShowContext(selectedCompId, selectedIssueNumber);
+		} finally {
+			syncingBrandTopicId = null;
+		}
+	}
+
+	async function syncShowAndAssemble(runAll = false) {
+		if (!activeShow) {
+			setNotice('Select a broadcast show in Show Compiler first.', 'warn');
+			return;
+		}
+		busy = true;
+		setNotice(
+			runAll
+				? `Autopilot assembling SIGNAL edition for "${activeShow.title}" (researching all unverified cast)…`
+				: `Reconciling "${activeShow.title}" lineup into SIGNAL issue…`,
+			'info'
+		);
+		try {
+			const res = await fetch('/api/local/signal/issues/sync-show', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					compId: activeShow.compId,
+					showTitle: activeShow.title,
+					depth: researchDepth,
+					autoResearch: true,
+					runAll,
+					tracks: lineup.map((t) => ({
+						title: t.title,
+						artist: t.artist,
+						handle: t.handle,
+						contentDid: t.contentDid,
+						sourceSha256: t.sourceSha256,
+						durationSeconds: t.durationSeconds,
+						genre: t.genre,
+						isPremiere: t.isPremiere,
+						position: t.position - 1
+					}))
+				})
+			});
+			const data = (await res.json()) as {
+				ok?: boolean;
+				workspace?: ShowContextResponse['workspace'];
 				researchedCount?: number;
+				remainingUnresearched?: number;
+				tasksCreated?: number;
 				message?: string;
 			};
-			if (!res.ok || !data.ok || !data.workspace) {
-				throw new Error(data.message ?? 'Show sync failed');
+			if (!res.ok || !data.ok) {
+				setNotice(data.message ?? 'Show sync failed.', 'error');
+				return;
 			}
-			workspace = data.workspace;
-			selectedIssueNumber = data.workspace.issue.issueNumber;
-			selectedTaskId = data.workspace.tasks[0]?.id ?? '';
-			syncEditorFields(data.workspace.tasks[0]?.article);
-			await loadOverview();
-			showToast(
-				`Synced "${show.name || show.id}" → Issue ${data.workspace.issue.label} (${data.tasksCreated ?? 0} article(s) seeded, ${data.researchedCount ?? 0} creator(s) researched).`
+			const issueNum = data.workspace?.issue.issueNumber ?? selectedIssueNumber;
+			// Generate drafts for any tasks lacking articles/drafts when assembling
+			if (runAll && data.workspace?.tasks) {
+				for (const t of data.workspace.tasks) {
+					if (!t.article && (t.drafts?.length ?? 0) === 0) {
+						await fetch(`/api/local/signal/tasks/${encodeURIComponent(t.id)}/drafts`, {
+							method: 'POST'
+						}).catch(() => null);
+					}
+				}
+			}
+			await loadShowContext(activeShow.compId, issueNum);
+			const remNote =
+				data.remainingUnresearched && data.remainingUnresearched > 0
+					? ` · ${data.remainingUnresearched} cast left`
+					: '';
+			setNotice(
+				`Bound "${activeShow.title}" → Issue #${issueNum}: ${data.researchedCount ?? 0} researched, ${data.tasksCreated ?? 0} new spread(s)${remNote}.`,
+				'ok'
 			);
-		} catch (cause) {
-			error = cause instanceof Error ? cause.message : String(cause);
-		} finally {
-			syncingShowId = '';
-		}
-	}
-
-	async function createStandaloneIssue(): Promise<void> {
-		if (!newIssueTitle.trim()) return;
-		busy = true;
-		error = '';
-		try {
-			const res = await fetch('/api/local/signal/issues', {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ title: newIssueTitle.trim() })
-			});
-			const data = (await res.json()) as {
-				ok?: boolean;
-				issue?: SignalIssueSummary;
-				message?: string;
-			};
-			if (!res.ok || !data.ok || !data.issue) {
-				throw new Error(data.message ?? 'Could not create issue');
-			}
-			newIssueTitle = '';
-			showCreateIssue = false;
-			selectedIssueNumber = data.issue.issueNumber;
-			await loadOverview();
-			showToast(`Created SIGNAL Issue ${data.issue.label}.`);
-		} catch (cause) {
-			error = cause instanceof Error ? cause.message : String(cause);
+			if (runAll) selectWorkspaceTab('composer');
 		} finally {
 			busy = false;
 		}
 	}
 
-	async function generateDrafts(task: SignalEditorialTask): Promise<void> {
-		busy = true;
-		error = '';
-		try {
-			const res = await fetch(`/api/local/signal/tasks/${encodeURIComponent(task.id)}/drafts`, {
-				method: 'POST'
-			});
-			const data = (await res.json()) as { ok?: boolean; drafts?: SignalDraft[]; message?: string };
-			if (!res.ok || !data.ok) throw new Error(data.message ?? 'Draft generation failed');
-			if (selectedIssueNumber) await loadIssueWorkspace(selectedIssueNumber);
-			showToast(`Generated ${data.drafts?.length ?? 3} SIGNAL draft angles for "${task.subject}".`);
-		} catch (cause) {
-			error = cause instanceof Error ? cause.message : String(cause);
-		} finally {
-			busy = false;
-		}
-	}
-
-	async function selectDraftIntoEditor(draft: SignalDraft): Promise<void> {
-		busy = true;
-		error = '';
-		try {
-			const res = await fetch(`/api/local/signal/drafts/${encodeURIComponent(draft.id)}/select`, {
-				method: 'POST'
-			});
-			const data = (await res.json()) as { ok?: boolean; article?: SignalArticle; message?: string };
-			if (!res.ok || !data.ok) throw new Error(data.message ?? 'Could not select draft');
-			if (selectedIssueNumber) await loadIssueWorkspace(selectedIssueNumber);
-			syncEditorFields(data.article);
-			showToast(`Loaded "${draft.variant}" draft into editor.`);
-		} catch (cause) {
-			error = cause instanceof Error ? cause.message : String(cause);
-		} finally {
-			busy = false;
-		}
-	}
-
-	async function saveArticle(): Promise<void> {
-		if (!activeTask?.article) return;
-		busy = true;
-		error = '';
-		try {
-			const res = await fetch(`/api/local/signal/articles/${encodeURIComponent(activeTask.article.id)}`, {
-				method: 'PUT',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ title: draftTitle, dek: draftDek, body: draftBody })
-			});
-			const data = (await res.json()) as { ok?: boolean; article?: SignalArticle; message?: string };
-			if (!res.ok || !data.ok) throw new Error(data.message ?? 'Save failed');
-			articleDirty = false;
-			if (selectedIssueNumber) await loadIssueWorkspace(selectedIssueNumber);
-			showToast(`Saved revision ${data.article?.revision ?? ''}.`);
-		} catch (cause) {
-			error = cause instanceof Error ? cause.message : String(cause);
-		} finally {
-			busy = false;
-		}
-	}
-
-	async function runArticleAction(action: 'quality' | 'submit' | 'approve' | 'reopen'): Promise<void> {
-		if (!activeTask?.article) return;
-		if (articleDirty) await saveArticle();
-		busy = true;
-		error = '';
-		try {
-			const res = await fetch(`/api/local/signal/articles/${encodeURIComponent(activeTask.article.id)}`, {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ action })
-			});
-			const data = (await res.json()) as { ok?: boolean; message?: string };
-			if (!res.ok || !data.ok) throw new Error(data.message ?? `Action ${action} refused`);
-			if (selectedIssueNumber) await loadIssueWorkspace(selectedIssueNumber);
-			const labels: Record<typeof action, string> = {
-				quality: 'Voice & citation check updated.',
-				submit: 'Submitted article for review.',
-				approve: 'Article approved for magazine publication.',
-				reopen: 'Article reopened for editing.'
-			};
-			showToast(labels[action]);
-		} catch (cause) {
-			error = cause instanceof Error ? cause.message : String(cause);
-		} finally {
-			busy = false;
-		}
-	}
-
-	async function publishCurrentIssue(): Promise<void> {
-		if (!workspace) return;
-		publishing = true;
-		error = '';
-		try {
-			const res = await fetch(`/api/local/signal/issues/${workspace.issue.issueNumber}/publish`, {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ action: 'publish' })
-			});
-			const data = (await res.json()) as {
-				ok?: boolean;
-				publication?: PublishedIssueRecord;
-				workspace?: SignalIssueWorkspace;
-				message?: string;
-			};
-			if (!res.ok || !data.ok) throw new Error(data.message ?? 'Publish refused');
-			if (data.workspace) workspace = data.workspace;
-			await loadOverview();
-			showToast(
-				`Published SIGNAL Issue ${data.publication?.label} (${data.publication?.articleCount ?? 0} article(s)) — HTML, Markdown & JSON bundle exported.`
-			);
-		} catch (cause) {
-			error = cause instanceof Error ? cause.message : String(cause);
-		} finally {
-			publishing = false;
-		}
-	}
-
-	async function openPublicationArtifact(issueNumber: number, path: string): Promise<void> {
-		try {
-			const res = await fetch(`/api/local/signal/issues/${issueNumber}/publish`, {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ action: 'open_bundle', path })
-			});
-			if (!res.ok) throw new Error('Could not open publication file');
-		} catch (cause) {
-			error = cause instanceof Error ? cause.message : String(cause);
-		}
-	}
-
-	// Research Monster actions
-	async function loadTopicDetail(topicId: string): Promise<void> {
-		selectedTopicId = topicId;
-		try {
-			const res = await fetch(`/api/local/signal/topics/${encodeURIComponent(topicId)}`);
-			const data = (await res.json()) as { ok?: boolean; detail?: ResearchTopicDetail };
-			if (res.ok && data.ok && data.detail) {
-				topicDetail = data.detail;
-			}
-		} catch {
-			// Keep previous detail
-		}
-	}
-
-	async function runCorpusSearch(): Promise<void> {
+	async function runHybridSearch() {
 		const q = searchQuery.trim();
 		if (!q) {
 			searchHits = [];
+			hybridHits = [];
 			return;
 		}
 		try {
-			const res = await fetch(`/api/local/signal/topics?q=${encodeURIComponent(q)}`);
-			const data = (await res.json()) as { ok?: boolean; hits?: SignalSearchHit[] };
-			if (res.ok && data.ok) searchHits = data.hits ?? [];
+			const res = await fetch(`/api/local/signal/search?q=${encodeURIComponent(q)}`, {
+				cache: 'no-store'
+			});
+			const data = (await res.json()) as {
+				ok?: boolean;
+				hits?: SignalSearchHit[];
+				hybridHits?: HybridSearchHit[];
+			};
+			if (res.ok && data.ok) {
+				searchHits = data.hits ?? [];
+				hybridHits = data.hybridHits ?? [];
+			}
 		} catch {
-			searchHits = [];
+			// ignore
 		}
 	}
 
-	async function createAndResearchTopic(): Promise<void> {
+	async function createManualTopic(e: SubmitEvent) {
+		e.preventDefault();
 		if (!newTopicSubject.trim()) return;
 		busy = true;
-		error = '';
 		try {
 			const res = await fetch('/api/local/signal/topics', {
 				method: 'POST',
@@ -526,727 +520,1188 @@
 				body: JSON.stringify({
 					subject: newTopicSubject.trim(),
 					featuredWork: newTopicWork.trim(),
-					topicKind: 'creator',
+					seedHandles: newTopicHandle.trim() ? [newTopicHandle.trim()] : [],
+					depth: researchDepth,
+					compId: activeShow?.compId ?? null,
+					showTitle: activeShow?.title ?? null,
 					runNow: true
 				})
 			});
-			const data = (await res.json()) as {
-				ok?: boolean;
-				detail?: ResearchTopicDetail;
-				message?: string;
-			};
-			if (!res.ok || !data.ok) throw new Error(data.message ?? 'Research Monster failed');
+			const data = (await res.json()) as { ok?: boolean; detail?: ResearchTopicDetail; message?: string };
+			if (!res.ok || !data.ok) {
+				setNotice(data.message ?? 'Could not create topic.', 'error');
+				return;
+			}
 			newTopicSubject = '';
 			newTopicWork = '';
+			newTopicHandle = '';
+			showManualTopicForm = false;
 			if (data.detail) {
-				selectedTopicId = data.detail.id;
 				topicDetail = data.detail;
+				activeTopicId = data.detail.id;
 			}
-			await loadOverview();
-			showToast(`Compiled SIGNAL dossier for "${data.detail?.subject ?? 'creator'}".`);
-		} catch (cause) {
-			error = cause instanceof Error ? cause.message : String(cause);
+			setNotice(`Research Monster compiled dossier for "${data.detail?.subject ?? ''}".`, 'ok');
+			await loadShowContext(selectedCompId, selectedIssueNumber);
 		} finally {
 			busy = false;
 		}
 	}
 
-	async function rerunResearch(topicId: string): Promise<void> {
-		runningTopicId = topicId;
-		error = '';
+	async function loadEntityCard(entityId: string) {
+		selectedEntityId = entityId;
+		loadingEntityCard = true;
 		try {
-			const res = await fetch(`/api/local/signal/topics/${encodeURIComponent(topicId)}`, {
+			const res = await fetch(`/api/local/signal/entities/${encodeURIComponent(entityId)}`, {
+				cache: 'no-store'
+			});
+			const data = (await res.json()) as { ok?: boolean; card?: EntityKnowledgeCard };
+			if (res.ok && data.ok && data.card) {
+				entityCard = data.card;
+			}
+		} finally {
+			loadingEntityCard = false;
+		}
+	}
+
+	async function handleMergeDecision(proposalId: string, decision: 'approve' | 'reject' | 'reverse') {
+		busy = true;
+		try {
+			const res = await fetch('/api/local/signal/entities', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ proposalId, decision })
+			});
+			const data = (await res.json()) as { ok?: boolean; decision?: string; message?: string };
+			if (!res.ok || !data.ok) {
+				setNotice(data.message ?? 'Could not apply merge decision.', 'error');
+				return;
+			}
+			setNotice(`Entity merge proposal ${data.decision}.`, 'ok');
+			await loadShowContext(selectedCompId, selectedIssueNumber);
+		} finally {
+			busy = false;
+		}
+	}
+
+	// Screen 2: Edition Composer actions
+	async function generateThreeAngles() {
+		if (!activeTask) return;
+		busy = true;
+		try {
+			const res = await fetch(`/api/local/signal/tasks/${encodeURIComponent(activeTask.id)}/drafts`, {
 				method: 'POST'
 			});
+			const data = (await res.json()) as { ok?: boolean; message?: string };
+			if (!res.ok || !data.ok) {
+				setNotice(data.message ?? 'Draft generation failed.', 'error');
+				return;
+			}
+			showAnglesDrawer = true;
+			setNotice(`Generated 3 SIGNAL draft angles for "${activeTask.subject}".`, 'ok');
+			await loadShowContext(selectedCompId, selectedIssueNumber);
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function promoteDraft(draftId: string) {
+		busy = true;
+		try {
+			const res = await fetch(`/api/local/signal/drafts/${encodeURIComponent(draftId)}/select`, {
+				method: 'POST'
+			});
+			const data = (await res.json()) as { ok?: boolean; message?: string };
+			if (!res.ok || !data.ok) {
+				setNotice(data.message ?? 'Could not promote draft.', 'error');
+				return;
+			}
+			showAnglesDrawer = false;
+			setNotice('Promoted draft into active spread canvas.', 'ok');
+			await loadShowContext(selectedCompId, selectedIssueNumber);
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function saveActiveArticle(nextAction?: 'save' | 'review' | 'approve') {
+		if (!activeTask?.article) {
+			setNotice('Select a draft angle first to create the spread article.', 'warn');
+			return;
+		}
+		busy = true;
+		try {
+			const res = await fetch(`/api/local/signal/articles/${encodeURIComponent(activeTask.article.id)}`, {
+				method: 'PATCH',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					action: nextAction ?? 'save',
+					title: editorTitle,
+					dek: editorDek,
+					body: editorBody
+				})
+			});
+			const data = (await res.json()) as { ok?: boolean; message?: string };
+			if (!res.ok || !data.ok) {
+				setNotice(data.message ?? 'Could not save spread article.', 'error');
+				return;
+			}
+			articleDirty = false;
+			setNotice(
+				nextAction === 'approve'
+					? `Approved spread "${editorTitle}" for SIGNAL Flipper publication.`
+					: nextAction === 'review'
+						? `Submitted "${editorTitle}" for editorial review.`
+						: `Saved spread "${editorTitle}".`,
+				'ok'
+			);
+			await loadShowContext(selectedCompId, selectedIssueNumber);
+		} finally {
+			busy = false;
+		}
+	}
+
+	function insertMarkdownSnippet(prefix: string, suffix = '') {
+		const el = editorTextarea;
+		if (!el) {
+			editorBody = `${editorBody}\n${prefix}${suffix}`;
+			articleDirty = true;
+			return;
+		}
+		const start = el.selectionStart ?? editorBody.length;
+		const end = el.selectionEnd ?? editorBody.length;
+		const selected = editorBody.slice(start, end);
+		editorBody = `${editorBody.slice(0, start)}${prefix}${selected}${suffix}${editorBody.slice(end)}`;
+		articleDirty = true;
+	}
+
+	async function triggerVoiceRewrite(preset: 'tighten' | 'remove_hype' | 'ground_citation' | 'punch_dek') {
+		const el = editorTextarea;
+		const start = el?.selectionStart ?? 0;
+		const end = el?.selectionEnd ?? 0;
+		const targetText =
+			preset === 'punch_dek'
+				? editorDek || editorTitle
+				: end > start
+					? editorBody.slice(start, end)
+					: editorBody;
+		if (!targetText.trim()) {
+			setNotice('Add or select editorial prose before running SIGNAL Voice rewrite.', 'warn');
+			return;
+		}
+		rewriteBusy = true;
+		try {
+			const res = await fetch(
+				`/api/local/signal/articles/${encodeURIComponent(activeTask?.article?.id ?? 'draft')}/rewrite`,
+				{
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						text: targetText,
+						preset,
+						citations: (topicDetail?.sources ?? []).slice(0, 5).map((s) => ({
+							label: s.label || s.domain,
+							url: s.url
+						}))
+					})
+				}
+			);
 			const data = (await res.json()) as {
 				ok?: boolean;
-				detail?: ResearchTopicDetail;
+				rewritten?: string;
+				model?: string;
 				message?: string;
 			};
-			if (!res.ok || !data.ok) throw new Error(data.message ?? 'Research run failed');
-			if (data.detail) topicDetail = data.detail;
-			await loadOverview();
-			showToast(
-				`Research Monster updated "${data.detail?.subject ?? ''}" (${data.detail?.sources.length ?? 0} source(s)).`
-			);
-		} catch (cause) {
-			error = cause instanceof Error ? cause.message : String(cause);
+			if (!res.ok || !data.ok || !data.rewritten) {
+				setNotice(data.message ?? 'SIGNAL Voice rewrite failed.', 'error');
+				return;
+			}
+			rewriteProposal = {
+				original: targetText,
+				rewritten: data.rewritten,
+				model: data.model ?? 'signal-voice',
+				preset
+			};
 		} finally {
-			runningTopicId = '';
+			rewriteBusy = false;
 		}
 	}
 
-	function copyText(text: string): void {
-		if (typeof navigator !== 'undefined' && navigator.clipboard) {
-			void navigator.clipboard.writeText(text);
-			showToast(`Copied "${text}".`);
+	function acceptRewriteProposal() {
+		if (!rewriteProposal) return;
+		if (rewriteProposal.preset === 'punch_dek') {
+			editorDek = rewriteProposal.rewritten;
+		} else {
+			editorBody = editorBody.replace(rewriteProposal.original, rewriteProposal.rewritten);
+		}
+		articleDirty = true;
+		rewriteProposal = null;
+		setNotice('Applied SIGNAL Voice rewrite.', 'ok');
+	}
+
+	async function moveSpread(index: number, delta: -1 | 1) {
+		if (!workspace) return;
+		const target = index + delta;
+		if (target < 0 || target >= tasks.length) return;
+		const reordered = [...tasks];
+		const [moved] = reordered.splice(index, 1);
+		reordered.splice(target, 0, moved);
+		savingEditionOrder = true;
+		try {
+			await fetch(`/api/local/signal/issues/${workspace.issue.issueNumber}/edition`, {
+				method: 'PATCH',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					spreads: reordered.map((t, idx) => ({
+						taskId: t.id,
+						editorialSection: t.editorialSection,
+						sortOrder: idx
+					}))
+				})
+			});
+			await loadShowContext(selectedCompId, workspace.issue.issueNumber);
+		} finally {
+			savingEditionOrder = false;
 		}
 	}
 
-	function formatStatusLabel(status: string): string {
-		const map: Record<string, string> = {
-			needs_operator: 'Needs Review',
-			needs_review: 'Needs Review',
-			draft_ready: 'Draft Ready',
-			verified: 'Verified',
-			approved: 'Approved',
-			published: 'Published',
-			in_review: 'In Review',
-			draft: 'Draft',
-			open: 'Open'
-		};
-		const key = status.toLowerCase();
-		if (map[key]) return map[key];
-		return status
-			.replace(/[_-]+/gu, ' ')
-			.replace(/\b\w/gu, (ch) => ch.toUpperCase());
+	// Screen 3: Flipper & Publisher actions
+	async function publishCurrentIssue() {
+		if (!workspace) return;
+		busy = true;
+		setNotice(`Publishing SIGNAL Issue #${workspace.issue.issueNumber} Flipper bundle…`, 'info');
+		try {
+			const res = await fetch(
+				`/api/local/signal/issues/${workspace.issue.issueNumber}/publish`,
+				{ method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }
+			);
+			const data = (await res.json()) as {
+				ok?: boolean;
+				publication?: PublishedIssueRecord;
+				message?: string;
+			};
+			if (!res.ok || !data.ok || !data.publication) {
+				setNotice(data.message ?? 'Could not publish SIGNAL edition.', 'error');
+				return;
+			}
+			latestPublication = data.publication;
+			setNotice(
+				`Published SIGNAL Issue ${data.publication.label} (${data.publication.articleCount} spreads) -> ${data.publication.htmlPath}`,
+				'ok'
+			);
+			await loadShowContext(selectedCompId, workspace.issue.issueNumber);
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function openPublishedBundle(htmlPath: string) {
+		if (!workspace) return;
+		await fetch(`/api/local/signal/issues/${workspace.issue.issueNumber}/publish`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ action: 'open_bundle', path: htmlPath })
+		}).catch(() => null);
+	}
+
+	async function copySocialSnippets() {
+		if (!workspace) return;
+		const lines = workspace.tasks
+			.filter((t) => t.article)
+			.map(
+				(t) =>
+					`[${t.editorialSection || 'SIGNAL'}] ${t.article!.title} — ${t.article!.dek || t.featuredWork}`
+			);
+		try {
+			await navigator.clipboard.writeText(lines.join('\n\n'));
+			setNotice(`Copied ${lines.length} social/newsletter snippet(s) to clipboard.`, 'ok');
+		} catch {
+			setNotice('Clipboard unavailable.', 'warn');
+		}
+	}
+
+	function handleAgentUiCommand(event: Event) {
+		const cmd = (event as CustomEvent<AgentUiCommand>).detail;
+		if (!cmd) return;
+		if (cmd.type === 'refresh_station') {
+			void loadShowContext(selectedCompId, selectedIssueNumber);
+		} else if (cmd.type === 'select_item') {
+			if (typeof cmd.payload.spreadIndex === 'number') {
+				flipperSpreadIndex = cmd.payload.spreadIndex;
+			} else if (typeof cmd.payload.topicId === 'string') {
+				void openTopic(cmd.payload.topicId);
+			}
+		}
 	}
 
 	onMount(() => {
-		void loadOverview();
+		if (typeof window !== 'undefined') {
+			window.dispatchEvent(new CustomEvent('agent-os:station-ready', { detail: { station: 'signal' } }));
+			window.addEventListener('agent-os:ui-command', handleAgentUiCommand);
+			const params = new URLSearchParams(window.location.search);
+			const urlComp = params.get('compId')?.trim() || boundCompId;
+			const urlIssue = params.get('issue') ? Number(params.get('issue')) : null;
+			void loadShowContext(urlComp, urlIssue);
+		}
+		return () => {
+			if (typeof window !== 'undefined') {
+				window.removeEventListener('agent-os:ui-command', handleAgentUiCommand);
+				window.dispatchEvent(
+					new CustomEvent('agent-os:station-unmounted', { detail: { station: 'signal' } })
+				);
+			}
+		};
+	});
+
+	onDestroy(() => {
+		onDraftStateChange?.({ dirty: false, busy: false });
 	});
 </script>
 
 <div class="signal-shell" class:embedded>
-	<h1 class="sr-only">Research and SIGNAL Magazine</h1>
+	<h1 class="sr-only">Research and SIGNAL Studio</h1>
 
-	<div class="signal-toolbar">
-		<div class="toolbar-left">
-			<div class="mode-tabs" role="tablist" aria-label="SIGNAL workspace mode">
-				<button
-					type="button"
-					role="tab"
-					aria-selected={mode === 'magazine'}
-					class:active={mode === 'magazine'}
-					onclick={() => (mode = 'magazine')}
-				>
-					Show &amp; Broadcast Magazine
-				</button>
-				<button
-					type="button"
-					role="tab"
-					aria-selected={mode === 'research'}
-					class:active={mode === 'research'}
-					onclick={() => (mode = 'research')}
-				>
-					Research Monster ({counts.topics})
-				</button>
-			</div>
-			<span class="status-pill ok">
-				SIGNAL {signalMode === 'embedded' ? 'Native Embedded' : 'Remote'} · {counts.totalDocs} dossier{counts.totalDocs === 1 ? '' : 's'} · {counts.issues} issue{counts.issues === 1 ? '' : 's'}
-			</span>
-			{#if exaConfigured}
-				<span class="toolbar-note">Exa neural search active</span>
-			{:else}
-				<span class="toolbar-note">Public web capture active</span>
-			{/if}
-		</div>
-
-		<div class="toolbar-right">
-			{#if onNavigateStation}
-				<button type="button" class="btn-ghost" onclick={() => onNavigateStation('compiler')}>
-					Show Compiler
-				</button>
-				<button type="button" class="btn-ghost" onclick={() => onNavigateStation('branding')}>
-					Brand &amp; Label
-				</button>
-			{/if}
-			<button type="button" class="btn-ghost" onclick={() => void loadOverview()} disabled={loading}>
+	<StationSubnav
+		label="Research and SIGNAL screens"
+		tabs={[
+			{
+				id: 'research',
+				label: 'Research & Ontology',
+				...(coverage?.unresearchedCreators ? { badge: coverage.unresearchedCreators } : {})
+			},
+			{
+				id: 'composer',
+				label: 'Edition Composer',
+				...(tasks.length > 0 ? { badge: tasks.length } : {})
+			},
+			{ id: 'flipper', label: 'SIGNAL Flipper & Publish' }
+		]}
+		activeId={activeTab}
+		onSelect={(id) => selectWorkspaceTab(id as SignalWorkspaceTab)}
+	>
+		{#snippet actions()}
+			<button
+				type="button"
+				class="btn-hub"
+				disabled={busy}
+				onclick={() => void loadShowContext(selectedCompId, selectedIssueNumber)}
+			>
 				Refresh
 			</button>
+			<button
+				type="button"
+				class="btn-hub-primary"
+				data-oaei-target="signal-autopilot-assemble-btn"
+				disabled={busy || !activeShow}
+				onclick={() => void syncShowAndAssemble(true)}
+				title="Reconcile bound show lineup, run Research Monster on all unverified cast, and seed spreads"
+			>
+				{busy ? 'Assembling…' : 'Autopilot Assemble Issue'}
+			</button>
+		{/snippet}
+	</StationSubnav>
+
+	<!-- Persistent Show Editorial Hub Bar -->
+	<section class="show-hub-bar" aria-label="Bound show editorial hub">
+		<div class="hub-left">
+			<label class="hub-select-wrap" data-oaei-target="signal-show-selector">
+				<span class="hub-kicker">BOUND SHOW</span>
+				<select
+					aria-label="Bound broadcast show"
+					value={selectedCompId ?? ''}
+					onchange={(e) => {
+						const next = e.currentTarget.value || null;
+						selectedCompId = next;
+						void loadShowContext(next, null);
+					}}
+				>
+					{#if !ctx?.shows.length}
+						<option value="">No Show Compiler broadcasts yet</option>
+					{/if}
+					{#each ctx?.shows ?? [] as s (s.compId)}
+						<option value={s.compId}>
+							{s.compId} · {s.title} ({s.clipCount} clips · {formatDuration(s.runtimeSeconds)})
+						</option>
+					{/each}
+				</select>
+			</label>
+
+			{#if activeShow}
+				<span class="hub-chip signal">{activeShow.broadcastPhase.replaceAll('_', ' ')}</span>
+			{/if}
+			{#if workspace}
+				<span class="hub-chip">Issue #{workspace.issue.issueNumber} · {workspace.issue.status}</span>
+			{/if}
 		</div>
-	</div>
 
-	{#if toast}
-		<div class="banner info" role="status">{toast}</div>
-	{/if}
-	{#if error}
-		<div class="banner danger" role="alert">{error}</div>
+		{#if coverage}
+			<div class="hub-metrics">
+				<button
+					type="button"
+					class="metric-pill"
+					data-oaei-target="signal-coverage-meter"
+					onclick={() => {
+						selectWorkspaceTab('research');
+						castFilter = coverage.unresearchedCreators > 0 ? 'unresearched' : 'all';
+					}}
+				>
+					Research {coverage.researchedCreators}/{coverage.totalCreators}
+				</button>
+				<button
+					type="button"
+					class="metric-pill"
+					onclick={() => {
+						selectWorkspaceTab('research');
+						researchSubView = 'ontology';
+					}}
+				>
+					Ontology {coverage.entityCount} · {coverage.relationshipCount} links
+				</button>
+				<button
+					type="button"
+					class="metric-pill"
+					class:warn={coverage.pendingBrandSyncs > 0}
+					data-oaei-target="signal-brand-sync-pill"
+					onclick={() => selectWorkspaceTab('research')}
+				>
+					{coverage.pendingBrandSyncs > 0
+						? `${coverage.pendingBrandSyncs} handle sync(s)`
+						: 'Brand handles synced'}
+				</button>
+				<button
+					type="button"
+					class="metric-pill"
+					class:ok={coverage.approvedSpreads > 0 && coverage.approvedSpreads === coverage.totalSpreads}
+					onclick={() => selectWorkspaceTab('flipper')}
+				>
+					Spreads {coverage.approvedSpreads}/{coverage.totalSpreads}
+				</button>
+				{#if ctx?.lineupDiff.stale || (activeShow && !workspace?.issue.linkedShow)}
+					<button
+						type="button"
+						class="btn-reconcile"
+						data-oaei-target="signal-reconcile-btn"
+						disabled={busy}
+						onclick={() => void syncShowAndAssemble(false)}
+					>
+						{workspace?.issue.linkedShow ? 'Reconcile lineup' : 'Bind show → Issue'}
+					</button>
+				{/if}
+			</div>
+		{/if}
+	</section>
+
+	{#if statusMessage}
+		<div
+			class="signal-banner {statusTone}"
+			role={statusTone === 'error' ? 'alert' : 'status'}
+		>
+			<span>{statusMessage}</span>
+			<button type="button" class="banner-x" aria-label="Dismiss" onclick={() => (statusMessage = '')}>
+				×
+			</button>
+		</div>
 	{/if}
 
-	{#if loading}
-		<div class="empty-card" role="status">Loading SIGNAL Research &amp; Magazine Desk…</div>
-	{:else if mode === 'magazine'}
-		<div class="studio-split">
-			<!-- Left Rail: Shows/Broadcasts + Linked SIGNAL Magazine Issues + Issue Articles -->
-			<aside class="rail-pane" aria-label="Shows and Magazine Issues">
-				<div class="rail-section">
-					<div class="rail-head">
-						<h2>Shows &amp; Broadcasts</h2>
+	{#if loading && !ctx}
+		<div class="loading-pane" role="status">Hydrating bound show, ontology graph, and SIGNAL edition…</div>
+	{:else if activeTab === 'research'}
+		<!-- SCREEN 1: DEEP RESEARCH & ONTOLOGY DESK -->
+		<div class="three-pane">
+			<aside class="left-rail" aria-label="Show cast and corpus search" data-oaei-target="signal-cast-roster">
+				<form
+					class="search-box"
+					data-oaei-target="signal-corpus-search"
+					onsubmit={(e) => {
+						e.preventDefault();
+						void runHybridSearch();
+					}}
+				>
+					<input
+						type="search"
+						placeholder="Hybrid search corpus & vectors…"
+						bind:value={searchQuery}
+						oninput={() => {
+							if (!searchQuery.trim()) {
+								searchHits = [];
+								hybridHits = [];
+							}
+						}}
+					/>
+					<button type="submit" class="btn-mini">Go</button>
+				</form>
+
+				{#if searchHits.length > 0 || hybridHits.length > 0}
+					<div class="search-results">
+						<div class="rail-head">
+							<span>Hybrid Hits ({searchHits.length + hybridHits.length})</span>
+							<button
+								type="button"
+								class="link-btn"
+								onclick={() => {
+									searchQuery = '';
+									searchHits = [];
+									hybridHits = [];
+								}}
+							>
+								Clear
+							</button>
+						</div>
+						{#each searchHits.slice(0, 6) as hit (hit.key)}
+							<button
+								type="button"
+								class="hit-row"
+								onclick={() => {
+									const matched = ctx?.topics.find((t) => t.sourceDocSlug === hit.slug || t.id === hit.id);
+									if (matched) void openTopic(matched.id);
+								}}
+							>
+								<strong>{hit.title}</strong>
+								<span>{hit.excerpt.slice(0, 90)}</span>
+							</button>
+						{/each}
+						{#each hybridHits.slice(0, 4) as h (h.chunkId)}
+							<button
+								type="button"
+								class="hit-row"
+								onclick={() => {
+									if (h.topicId) void openTopic(h.topicId);
+								}}
+							>
+								<strong>Vector ({Math.round(h.vectorScore * 100)}%)</strong>
+								<span>{h.excerpt.slice(0, 90)}</span>
+							</button>
+						{/each}
+					</div>
+				{/if}
+
+				<div class="rail-head">
+					<span>Bound Show Cast ({filteredCast.length})</span>
+					<button
+						type="button"
+						class="link-btn"
+						onclick={() => (showManualTopicForm = !showManualTopicForm)}
+					>
+						{showManualTopicForm ? 'Cancel' : '+ Manual'}
+					</button>
+				</div>
+
+				<div class="filter-row">
+					{#each ['all', 'unresearched', 'verified'] as f (f)}
 						<button
 							type="button"
-							class="btn-mini"
-							onclick={() => (showCreateIssue = !showCreateIssue)}
+							class="tab-chip"
+							class:active={castFilter === f}
+							onclick={() => (castFilter = f as typeof castFilter)}
 						>
-							{showCreateIssue ? 'Cancel' : '+ New Issue'}
+							{f}
+						</button>
+					{/each}
+				</div>
+
+				{#if showManualTopicForm}
+					<form class="manual-form" onsubmit={createManualTopic}>
+						<input type="text" required placeholder="Creator / subject name" bind:value={newTopicSubject} />
+						<input type="text" placeholder="Featured work (optional)" bind:value={newTopicWork} />
+						<input type="text" placeholder="Seed @handle (optional)" bind:value={newTopicHandle} />
+						<button type="submit" class="btn-hub-primary" disabled={busy}>Run Research Monster</button>
+					</form>
+				{/if}
+
+				<div class="cast-list">
+					{#each filteredCast as member (member.cueId)}
+						<button
+							type="button"
+							class="cast-row"
+							class:active={member.topicId !== null && member.topicId === activeTopicId}
+							data-oaei-target="signal-cast-row"
+							data-oaei-item-id={member.topicId ?? member.cueId}
+							onclick={() => void selectCastMember(member)}
+						>
+							<span class="cast-num">{String(member.position).padStart(2, '0')}</span>
+							<div class="cast-meta">
+								<strong>{member.artist}</strong>
+								<span>{member.title}</span>
+							</div>
+							<span
+								class="cast-dot"
+								class:ok={member.topicStatus === 'draft_ready' || member.topicStatus === 'handed_off'}
+								class:warn={Boolean(member.sourceDocSlug) && member.topicStatus === 'needs_operator'}
+								title={member.topicStatus}
+							></span>
+						</button>
+					{/each}
+					{#if filteredCast.length === 0}
+						<p class="empty-note">No cast entries match this filter.</p>
+					{/if}
+				</div>
+
+				{#if coverage && coverage.unresearchedCreators > 0}
+					<button
+						type="button"
+						class="btn-hub-primary full-w"
+						disabled={busy}
+						onclick={() => void syncShowAndAssemble(true)}
+					>
+						Research All Remaining ({coverage.unresearchedCreators})
+					</button>
+				{/if}
+			</aside>
+
+			<section class="center-stage">
+				<div class="subview-bar">
+					<div class="subview-tabs" role="tablist">
+						<button
+							type="button"
+							role="tab"
+							aria-selected={researchSubView === 'dossier'}
+							class:active={researchSubView === 'dossier'}
+							onclick={() => (researchSubView = 'dossier')}
+						>
+							Dossier & Monster
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={researchSubView === 'frontier'}
+							class:active={researchSubView === 'frontier'}
+							onclick={() => (researchSubView = 'frontier')}
+						>
+							Recursive Frontier ({topicFrontier.length})
+						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={researchSubView === 'ontology'}
+							class:active={researchSubView === 'ontology'}
+							onclick={() => (researchSubView = 'ontology')}
+						>
+							Entity Ontology ({ctx?.graph.entities.length ?? 0})
 						</button>
 					</div>
 
-					{#if showCreateIssue}
-						<div class="inline-form">
-							<input
-								type="text"
-								bind:value={newIssueTitle}
-								placeholder="e.g. SIGNAL · Weekly Broadcast #12"
-								aria-label="New magazine issue title"
-							/>
+					<div class="depth-controls" data-oaei-target="signal-depth-selector">
+						<select aria-label="Research crawl depth" bind:value={researchDepth}>
+							<option value="standard">Depth 1 · Standard</option>
+							<option value="deep">Depth 2 · Deep Recursive</option>
+							<option value="exhaustive">Depth 3 · Exhaustive</option>
+						</select>
+						{#if topicDetail}
 							<button
 								type="button"
-								class="btn-primary"
-								disabled={busy || !newIssueTitle.trim()}
-								onclick={() => void createStandaloneIssue()}
+								class="btn-hub-primary"
+								data-oaei-target="signal-monster-wire"
+								disabled={runningTopicId === topicDetail.id}
+								onclick={() => void rerunActiveTopic()}
 							>
-								Create
+								{runningTopicId === topicDetail.id ? 'Crawling…' : 'Run Research Monster'}
 							</button>
-						</div>
-					{/if}
+						{/if}
+					</div>
+				</div>
 
-					{#if shows.length > 0}
-						<ul class="compact-list">
-							{#each shows as show (show.id)}
-								{@const linked = issueByCompId.get(show.id)}
-								<li
-									class="list-item"
-									class:active={linked && linked.issueNumber === selectedIssueNumber}
-								>
-									<div class="item-main">
-										<span class="item-title">{show.title || show.name || show.id}</span>
-										<span class="item-sub">
-											{show.items?.length ?? show.clipIds?.length ?? 0} clips
-											{#if linked}
-												· Issue {linked.label} ({linked.status})
-											{/if}
-										</span>
+				{#if researchSubView === 'ontology' && ctx}
+					<SignalOntologyGraph
+						graph={ctx.graph}
+						{selectedEntityId}
+						{entityCard}
+						loadingCard={loadingEntityCard}
+						onSelectEntity={(id) => void loadEntityCard(id)}
+						onMergeDecision={(id, dec) => void handleMergeDecision(id, dec)}
+					/>
+				{:else if researchSubView === 'frontier'}
+					<div class="frontier-panel" data-oaei-target="signal-frontier-queue">
+						<header class="frontier-head">
+							<div>
+								<h3>Recursive Discovery Frontier</h3>
+								<p class="muted">
+									Outbound profile, interview, and reference URLs scored by relevance + depth priority.
+								</p>
+							</div>
+							<button
+								type="button"
+								class="btn-hub-primary"
+								disabled={deepeningFrontier || !topicDetail || topicFrontier.filter((f) => f.status === 'queued').length === 0}
+								onclick={() => void deepenFrontier()}
+							>
+								{deepeningFrontier ? 'Deepening…' : 'Deepen Frontier Wave'}
+							</button>
+						</header>
+						{#if topicFrontier.length === 0}
+							<p class="empty-note">
+								Run Research Monster at Depth 2 or 3 to harvest next-hop frontier URLs.
+							</p>
+						{:else}
+							<ul class="frontier-list">
+								{#each topicFrontier as item (item.id)}
+									<li>
+										<span class="depth-badge">d{item.depth}</span>
+										<span class="cat-badge">{item.category}</span>
+										<a href={item.url} target="_blank" rel="noopener noreferrer">{item.url}</a>
+										<span class="score-meta">{Math.round(item.priorityScore * 100)}% · {item.status}</span>
+									</li>
+								{/each}
+							</ul>
+						{/if}
+					</div>
+				{:else if topicDetail}
+					<article class="dossier-reader">
+						<header class="dossier-head">
+							<div>
+								<span class="kicker-tag">{topicDetail.topicKind} · {topicDetail.status}</span>
+								<h2>{topicDetail.subject}</h2>
+								{#if topicDetail.featuredWork}
+									<p class="muted">Featured work: <strong>{topicDetail.featuredWork}</strong></p>
+								{/if}
+							</div>
+							<div class="dossier-stats">
+								<span>{topicDetail.sources.length} sources</span>
+								<span>{topicDetail.claims.length} claims</span>
+								<span>{topicDetail.extractedHandles.length} handles</span>
+							</div>
+						</header>
+
+						{#if renderedDossierHtml}
+							<div class="prose-body">
+								<!-- eslint-disable-next-line svelte/no-at-html-tags -->
+								{@html renderedDossierHtml}
+							</div>
+						{:else}
+							<p class="empty-note">Click <strong>Run Research Monster</strong> above to compile a grounded dossier.</p>
+						{/if}
+					</article>
+				{:else}
+					<div class="empty-stage">
+						<h3>Select a Creator from the Show Cast</h3>
+						<p class="muted">
+							Choose any artist on the left to inspect their compiled SIGNAL dossier, recursive crawl frontier, and entity ontology graph.
+						</p>
+					</div>
+				{/if}
+			</section>
+
+			<aside class="right-rail" aria-label="Provenance and Brand Review sync" data-oaei-target="signal-provenance-drawer">
+				<div class="rail-card">
+					<h3>Verified Handles & Brand Sync</h3>
+					{#if topicDetail && topicDetail.extractedHandles.length > 0}
+						<div class="handle-stack">
+							{#each topicDetail.extractedHandles as h (`${h.platform}:${h.handle}`)}
+								<div class="handle-row">
+									<div>
+										<strong>{h.handle}</strong>
+										<span class="muted">· {h.platform}</span>
 									</div>
-									<div class="item-actions">
-										{#if linked}
-											<button
-												type="button"
-												class="btn-mini"
-												onclick={() => void loadIssueWorkspace(linked.issueNumber)}
-											>
-												Open
-											</button>
-										{/if}
-										<button
-											type="button"
-											class="btn-mini"
-											disabled={syncingShowId === show.id}
-											onclick={() => void syncShowToMagazine(show)}
-										>
-											{syncingShowId === show.id ? 'Syncing…' : linked ? 'Re-sync' : 'Sync → Issue'}
-										</button>
-									</div>
+									<button
+										type="button"
+										class="btn-sync-brand"
+										data-oaei-target="signal-verify-sync-branding-btn"
+										disabled={syncingBrandTopicId === topicDetail.id}
+										onclick={() => void verifyAndSyncToBrandReview(h.handle, h.platform)}
+									>
+										{syncingBrandTopicId === topicDetail.id ? 'Syncing…' : 'Verify & Sync'}
+									</button>
+								</div>
+							{/each}
+						</div>
+						<button
+							type="button"
+							class="link-btn"
+							onclick={() => onNavigateStation?.('branding')}
+						>
+							Open Brand & Label ↗
+						</button>
+					{:else}
+						<p class="empty-note">No verified social handles extracted yet for this topic.</p>
+					{/if}
+				</div>
+
+				{#if topicMedia.length > 0}
+					<div class="rail-card">
+						<h3>Harvested Media ({topicMedia.length})</h3>
+						<div class="media-grid">
+							{#each topicMedia.slice(0, 4) as med (med.id)}
+								<img src={`/api/local/signal/media/${encodeURIComponent(med.id)}`} alt={med.altText} />
+							{/each}
+						</div>
+					</div>
+				{/if}
+
+				<div class="rail-card">
+					<h3>Captured Sources ({topicDetail?.sources.length ?? 0})</h3>
+					{#if topicDetail?.sources.length}
+						<ul class="source-list">
+							{#each topicDetail.sources as src (src.id)}
+								<li>
+									<span class="tier-pill">T{src.sourceTier}</span>
+									<a href={src.url} target="_blank" rel="noopener noreferrer">
+										{src.label || src.domain}
+									</a>
 								</li>
 							{/each}
 						</ul>
 					{:else}
-						<p class="muted-copy">
-							Build a show in Show Compiler to sync its lineup directly into a companion SIGNAL
-							magazine issue, or create a standalone issue above.
-						</p>
+						<p class="empty-note">Sources appear here with tier badges after capture.</p>
 					{/if}
 				</div>
 
-				{#if issues.length > 0}
-					<div class="rail-section">
-						<div class="rail-head">
-							<h2>Magazine Issues</h2>
-						</div>
-						<ul class="compact-list">
-							{#each issues as iss (iss.issueNumber)}
-								<li class="list-item" class:active={iss.issueNumber === selectedIssueNumber}>
-									<button
-										type="button"
-										class="item-btn"
-										onclick={() => void loadIssueWorkspace(iss.issueNumber)}
-									>
-										<span class="item-title">Issue {iss.label} · {iss.title}</span>
-										<span class="item-sub">
-											{iss.approvedTopics + iss.publishedTopics}/{iss.topicCount} approved · {iss.status}
-										</span>
-									</button>
-								</li>
-							{/each}
-						</ul>
-					</div>
-				{/if}
-
-				{#if workspace}
-					<div class="rail-section grow">
-						<div class="rail-head">
-							<h2>Issue {workspace.issue.label} Articles</h2>
-							<span class="count-tag">{workspace.tasks.length}</span>
-						</div>
-						<ul class="compact-list">
-							{#each workspace.tasks as task (task.id)}
-								<li class="list-item" class:active={activeTask?.id === task.id}>
-									<button type="button" class="item-btn" onclick={() => selectTask(task)}>
-										<div class="item-top-row">
-											<span class="section-kicker">{task.editorialSection || 'Feature'}</span>
-											<span class="badge {stageBadgeClass(task.stage)}">{task.stage}</span>
-										</div>
-										<span class="item-title">{task.title}</span>
-										<span class="item-sub">
-											{task.sourceCount} source{task.sourceCount === 1 ? '' : 's'} · {task.draftCount} draft{task.draftCount === 1 ? '' : 's'}
-										</span>
-									</button>
+				{#if ctx?.adapters.length}
+					<div class="rail-card">
+						<h3>Desktop Adapters</h3>
+						<ul class="adapter-list">
+							{#each ctx.adapters as ad (ad.id)}
+								<li>
+									<span class="ad-dot {ad.status}"></span>
+									<strong>{ad.label}</strong>
+									<span class="muted">{ad.detail}</span>
 								</li>
 							{/each}
 						</ul>
 					</div>
 				{/if}
 			</aside>
-
-			<!-- Main Editorial Stage -->
-			<section class="stage-pane" aria-label="Editorial Article Studio">
-				{#if !workspace}
-					<div class="empty-card">
-						<h2>Link a Show to Start Its SIGNAL Magazine Issue</h2>
-						<p>
-							Click <strong>Sync → Issue</strong> on any show in the left rail (or open a show in
-							<strong>Show Compiler</strong> and click <strong>SIGNAL Magazine</strong>) to
-							automatically seed the broadcast cover story, creator spotlights, and Research Monster
-							dossiers.
-						</p>
+		</div>
+	{:else if activeTab === 'composer'}
+		<!-- SCREEN 2: EDITION COMPOSER & SPREAD STUDIO -->
+		<div class="three-pane" class:focus-mode={composerLayout === 'focus'}>
+			{#if composerLayout !== 'focus'}
+				<aside class="left-rail" aria-label="Spread floor sequencer" data-oaei-target="signal-spread-sequencer">
+					<div class="rail-head">
+						<span>Issue Spreads ({tasks.length})</span>
+						{#if savingEditionOrder}<span class="muted">Saving…</span>{/if}
 					</div>
-				{:else}
-					<div class="issue-header-card">
-						<div class="issue-header-info">
-							<span class="section-kicker">
-								SIGNAL MAGAZINE · ISSUE {workspace.issue.label}
-								{#if workspace.issue.linkedShow}
-									· {workspace.issue.linkedShow.showTitle} ({workspace.issue.linkedShow.broadcastDate})
-								{/if}
-							</span>
-							<h2>{workspace.issue.title}</h2>
-							<p>{workspace.issue.mission}</p>
-						</div>
-						<div class="issue-header-actions">
-							<button
-								type="button"
-								class="btn-primary"
-								disabled={publishing || workspace.issue.approvedTopics + workspace.issue.publishedTopics === 0}
-								onclick={() => void publishCurrentIssue()}
+					<div class="cast-list">
+						{#each tasks as task, idx (task.id)}
+							<div
+								class="spread-seq-row"
+								class:active={activeTask?.id === task.id}
+								data-oaei-target="signal-spread-card"
+								data-oaei-item-id={task.id}
 							>
-								{publishing ? 'Publishing…' : 'Publish & Export Magazine'}
-							</button>
-						</div>
-					</div>
-
-					{#if workspace.publications.length > 0}
-						{@const latestPub = workspace.publications[0]}
-						<div class="pub-strip" role="status">
-							<span>
-								<strong>Published Edition Ready</strong> · {latestPub.articleCount} article(s) ·
-								{latestPub.publishedAt.slice(0, 10)}
-							</span>
-							<div class="pub-actions">
 								<button
 									type="button"
-									class="btn-mini"
-									onclick={() =>
-										void openPublicationArtifact(workspace!.issue.issueNumber, latestPub.htmlPath)}
+									class="spread-seq-btn"
+									onclick={() => syncEditorFromTask(task.id)}
 								>
-									Open Magazine HTML
+									<span class="cast-num">{String(idx + 1).padStart(2, '0')}</span>
+									<div class="cast-meta">
+										<strong>{task.article?.title || task.title}</strong>
+										<span>{task.editorialSection || 'Feature'} · {task.article?.status ?? task.stage}</span>
+									</div>
 								</button>
-								<button
-									type="button"
-									class="btn-mini"
-									onclick={() =>
-										void openPublicationArtifact(workspace!.issue.issueNumber, latestPub.bundleDir)}
-								>
-									Open Export Folder
-								</button>
-							</div>
-						</div>
-					{/if}
-
-					{#if activeTask}
-						<div class="editor-card">
-							<div class="card-head">
-								<div>
-									<span class="section-kicker">{activeTask.editorialSection || 'Feature'}</span>
-									<h3>{activeTask.title}</h3>
-									<span class="item-sub">
-										Dossier: {activeTask.sourceDocSlug ?? 'Unlinked'} · {activeTask.sourceCount} cited source(s) · Stage: <strong>{activeTask.stage}</strong>
-									</span>
-								</div>
-								<div class="card-actions">
+								<div class="seq-arrows">
 									<button
 										type="button"
-										class="btn-ghost"
-										disabled={busy}
-										onclick={() => void generateDrafts(activeTask)}
+										class="btn-mini"
+										aria-label="Move spread up"
+										disabled={idx === 0 || savingEditionOrder}
+										onclick={() => void moveSpread(idx, -1)}
 									>
-										{busy ? 'Working…' : activeTask.drafts?.length ? 'Regenerate 3 Drafts' : 'Generate 3 Drafts'}
+										↑
+									</button>
+									<button
+										type="button"
+										class="btn-mini"
+										aria-label="Move spread down"
+										disabled={idx === tasks.length - 1 || savingEditionOrder}
+										onclick={() => void moveSpread(idx, 1)}
+									>
+										↓
 									</button>
 								</div>
 							</div>
-
-							{#if activeTask.drafts && activeTask.drafts.length > 0 && !activeTask.article}
-								<div class="draft-grid">
-									{#each activeTask.drafts.slice(0, 3) as draft (draft.id)}
-										<div class="draft-card">
-											<span class="badge neutral">{draft.variant}</span>
-											<h4>{draft.title}</h4>
-											<p class="draft-angle">{draft.angle}</p>
-											<p class="draft-dek">{draft.dek}</p>
-											<button
-												type="button"
-												class="btn-primary"
-												disabled={busy}
-												onclick={() => void selectDraftIntoEditor(draft)}
-											>
-												Select into Editor
-											</button>
-										</div>
-									{/each}
-								</div>
-							{:else if activeTask.article}
-								<div class="article-editor">
-									<div class="editor-bar">
-										<div class="mode-tabs">
-											<button
-												type="button"
-												class:active={!editorPreview}
-												onclick={() => (editorPreview = false)}
-											>
-												Edit
-											</button>
-											<button
-												type="button"
-												class:active={editorPreview}
-												onclick={() => (editorPreview = true)}
-											>
-												Preview
-											</button>
-										</div>
-										<div class="editor-stats">
-											<span>Rev {activeTask.article.revision}</span>
-											<span>{activeTask.article.wordCount} words</span>
-											<span class="badge {stageBadgeClass(activeTask.article.status)}">
-												{formatStatusLabel(activeTask.article.status)}
-											</span>
-										</div>
-									</div>
-
-									{#if editorPreview}
-										<div class="article-preview">
-											<h1>{draftTitle}</h1>
-											{#if draftDek}
-												<p class="preview-dek">{draftDek}</p>
-											{/if}
-											<pre class="preview-body">{draftBody}</pre>
-										</div>
-									{:else}
-										<label class="field">
-											<span>Headline</span>
-											<input
-												type="text"
-												value={draftTitle}
-												oninput={(e) => {
-													draftTitle = e.currentTarget.value;
-													articleDirty = true;
-												}}
-											/>
-										</label>
-										<label class="field">
-											<span>Subhead / Dek</span>
-											<input
-												type="text"
-												value={draftDek}
-												oninput={(e) => {
-													draftDek = e.currentTarget.value;
-													articleDirty = true;
-												}}
-											/>
-										</label>
-										<label class="field">
-											<span>Article Body (Markdown)</span>
-											<textarea
-												rows={14}
-												value={draftBody}
-												oninput={(e) => {
-													draftBody = e.currentTarget.value;
-													articleDirty = true;
-												}}
-											></textarea>
-										</label>
-									{/if}
-
-									{#if activeTask.article.latestQuality}
-										{@const q = activeTask.article.latestQuality}
-										<div class="quality-panel">
-											<div class="quality-scores">
-												<span class="badge {q.voiceScore >= 85 ? 'ok' : 'warn'}">
-													Voice {q.voiceScore}/100
-												</span>
-												<span class="badge {q.citationScore >= 60 ? 'ok' : 'warn'}">
-													Citation {q.citationScore}/100
-												</span>
-											</div>
-											{#if q.findings.length > 0}
-												<ul class="findings-list">
-													{#each q.findings as finding, fIdx (`${fIdx}:${finding.label}`)}
-														<li>
-															<strong>{finding.label}:</strong> {finding.detail}
-														</li>
-													{/each}
-												</ul>
-											{:else}
-												<p class="muted-copy">SIGNAL editorial voice &amp; citation check clean.</p>
-											{/if}
-										</div>
-									{/if}
-
-									<div class="editor-actions">
-										<button
-											type="button"
-											class="btn-ghost"
-											disabled={busy || !articleDirty}
-											onclick={() => void saveArticle()}
-										>
-											Save Revision
-										</button>
-										<button
-											type="button"
-											class="btn-ghost"
-											disabled={busy}
-											onclick={() => void runArticleAction('quality')}
-										>
-											Voice &amp; Citation Check
-										</button>
-										{#if activeTask.article.status === 'draft'}
-											<button
-												type="button"
-												class="btn-ghost"
-												disabled={busy}
-												onclick={() => void runArticleAction('submit')}
-											>
-												Submit for Review
-											</button>
-										{/if}
-										{#if activeTask.article.status !== 'approved' && activeTask.article.status !== 'published'}
-											<button
-												type="button"
-												class="btn-primary"
-												disabled={busy}
-												onclick={() => void runArticleAction('approve')}
-											>
-												Approve Article
-											</button>
-										{:else}
-											<button
-												type="button"
-												class="btn-ghost"
-												disabled={busy}
-												onclick={() => void runArticleAction('reopen')}
-											>
-												Reopen Draft
-											</button>
-										{/if}
-									</div>
-								</div>
-							{:else}
-								<p class="muted-copy">
-									Click <strong>Generate 3 Drafts</strong> to synthesize grounded creator-first,
-									work-first, and digest editorial drafts directly from this show's lineup and
-									compiled SIGNAL creator dossier.
-								</p>
-							{/if}
-						</div>
-					{/if}
-				{/if}
-			</section>
-		</div>
-	{:else}
-		<!-- Mode 2: Embedded Research Monster & Creator Dossiers -->
-		<div class="studio-split">
-			<aside class="rail-pane" aria-label="Research Monster Topics">
-				<div class="rail-section">
-					<div class="rail-head">
-						<h2>Research a Creator</h2>
+						{/each}
 					</div>
-					<div class="research-add-form">
-						<input
-							type="text"
-							bind:value={newTopicSubject}
-							placeholder="Artist or creator name…"
-							aria-label="Creator name"
-						/>
-						<input
-							type="text"
-							bind:value={newTopicWork}
-							placeholder="Featured track / video (optional)"
-							aria-label="Featured work"
-						/>
+				</aside>
+			{/if}
+
+			<section class="center-stage" data-oaei-target="signal-editorial-canvas">
+				<div class="subview-bar">
+					<div class="format-bar">
+						<button type="button" class="btn-mini" onclick={() => insertMarkdownSnippet('## ')}>H2</button>
+						<button type="button" class="btn-mini" onclick={() => insertMarkdownSnippet('**', '**')}>B</button>
+						<button type="button" class="btn-mini" onclick={() => insertMarkdownSnippet('*', '*')}>I</button>
+						<button type="button" class="btn-mini" onclick={() => insertMarkdownSnippet('> ')}>Quote</button>
+						<button type="button" class="btn-mini" onclick={() => insertMarkdownSnippet('[label](https://)')}>Link</button>
+						<span class="bar-sep"></span>
 						<button
 							type="button"
-							class="btn-primary"
-							disabled={busy || !newTopicSubject.trim()}
-							onclick={() => void createAndResearchTopic()}
+							class="btn-mini"
+							onclick={() => (showAnglesDrawer = !showAnglesDrawer)}
 						>
-							{busy ? 'Researching…' : 'Run Research Monster'}
+							3 Angles ({activeTask?.drafts?.length ?? 0})
+						</button>
+						<button
+							type="button"
+							class="btn-mini"
+							disabled={rewriteBusy}
+							onclick={() => void triggerVoiceRewrite('tighten')}
+						>
+							{rewriteBusy ? 'Rewriting…' : 'Tighten Voice'}
+						</button>
+						<button
+							type="button"
+							class="btn-mini"
+							disabled={rewriteBusy}
+							onclick={() => void triggerVoiceRewrite('remove_hype')}
+						>
+							Remove Hype
+						</button>
+					</div>
+
+					<div class="format-bar">
+						<button
+							type="button"
+							class="btn-mini"
+							aria-pressed={composerLayout === 'split'}
+							onclick={() => (composerLayout = composerLayout === 'split' ? 'edit' : 'split')}
+						>
+							{composerLayout === 'split' ? 'Split On' : 'Side-by-Side'}
+						</button>
+						<button
+							type="button"
+							class="btn-mini"
+							aria-pressed={composerLayout === 'focus'}
+							onclick={() => (composerLayout = composerLayout === 'focus' ? 'split' : 'focus')}
+						>
+							{composerLayout === 'focus' ? 'Exit Focus' : 'Focus'}
 						</button>
 					</div>
 				</div>
 
-				<div class="rail-section grow">
-					<div class="search-row">
+				{#if showAnglesDrawer && activeTask}
+					<div class="angles-tray" data-oaei-target="signal-draft-angles-tray">
+						<div class="rail-head">
+							<strong>Editorial Draft Angles · {activeTask.subject}</strong>
+							<button type="button" class="btn-mini" disabled={busy} onclick={() => void generateThreeAngles()}>
+								{(activeTask.drafts?.length ?? 0) > 0 ? 'Regenerate 3 Angles' : 'Generate 3 Angles'}
+							</button>
+						</div>
+						<div class="angles-grid">
+							{#each activeTask.drafts ?? [] as d (d.id)}
+								<div class="angle-card">
+									<span class="kicker-tag">{d.variant}</span>
+									<h4>{d.title}</h4>
+									<p class="muted">{d.dek}</p>
+									<button type="button" class="btn-hub" disabled={busy} onclick={() => void promoteDraft(d.id)}>
+										Use this angle
+									</button>
+								</div>
+							{/each}
+						</div>
+					</div>
+				{/if}
+
+				{#if rewriteProposal}
+					<div class="rewrite-box" data-oaei-target="signal-rewrite-popover">
+						<div class="rail-head">
+							<strong>SIGNAL Voice Suggestion ({rewriteProposal.model})</strong>
+							<div class="format-bar">
+								<button type="button" class="btn-sync-brand" onclick={acceptRewriteProposal}>Accept</button>
+								<button type="button" class="btn-mini" onclick={() => (rewriteProposal = null)}>Discard</button>
+							</div>
+						</div>
+						<p class="rewrite-text">{rewriteProposal.rewritten}</p>
+					</div>
+				{/if}
+
+				{#if activeTask}
+					<div class="composer-inputs">
 						<input
-							type="search"
-							bind:value={searchQuery}
-							placeholder="Search dossiers & handles…"
-							aria-label="Search SIGNAL dossiers"
-							oninput={() => void runCorpusSearch()}
+							class="headline-input"
+							type="text"
+							placeholder="Spread headline"
+							bind:value={editorTitle}
+							oninput={() => (articleDirty = true)}
+						/>
+						<input
+							class="dek-input"
+							type="text"
+							placeholder="Subhead / dek"
+							bind:value={editorDek}
+							oninput={() => (articleDirty = true)}
 						/>
 					</div>
 
-					<div class="filter-pills">
-						{#each [['all', 'All'], ['verified', 'Verified'], ['review', 'Needs review'], ['open', 'Open']] as [id, label] (id)}
+					<div class="editor-split" class:split={composerLayout === 'split'}>
+						<textarea
+							bind:this={editorTextarea}
+							class="prose-textarea"
+							placeholder="Compose grounded SIGNAL editorial prose…"
+							bind:value={editorBody}
+							oninput={() => (articleDirty = true)}
+						></textarea>
+						{#if composerLayout === 'split'}
+							<div class="live-preview">
+								<span class="kicker-tag">{activeTask.editorialSection || 'FEATURE'}</span>
+								<h3>{editorTitle || 'Untitled Spread'}</h3>
+								{#if editorDek}<p class="preview-dek">{editorDek}</p>{/if}
+								<div class="prose-body">
+									<!-- eslint-disable-next-line svelte/no-at-html-tags -->
+									{@html renderedArticlePreview}
+								</div>
+							</div>
+						{/if}
+					</div>
+
+					<footer class="composer-footer">
+						<span class="muted">
+							{editorBody.trim() ? editorBody.trim().split(/\s+/).length : 0} words
+							{#if articleDirty} · Unsaved changes{/if}
+						</span>
+						<div class="format-bar">
 							<button
 								type="button"
-								class="filter-pill"
-								class:active={topicFilter === id}
-								onclick={() => (topicFilter = id as typeof topicFilter)}
+								class="btn-hub"
+								disabled={busy || !activeTask.article}
+								onclick={() => void saveActiveArticle('save')}
 							>
-								{label}
+								Save Draft
+							</button>
+							<button
+								type="button"
+								class="btn-hub"
+								disabled={busy || !activeTask.article}
+								onclick={() => void saveActiveArticle('review')}
+							>
+								Submit Review
+							</button>
+							<button
+								type="button"
+								class="btn-sync-brand"
+								data-oaei-target="signal-article-approve-btn"
+								disabled={busy || !activeTask.article}
+								onclick={() => void saveActiveArticle('approve')}
+							>
+								Approve Spread
+							</button>
+							<button
+								type="button"
+								class="btn-hub-primary"
+								onclick={() => selectWorkspaceTab('flipper')}
+							>
+								Preview Flipper →
+							</button>
+						</div>
+					</footer>
+				{:else}
+					<div class="empty-stage">
+						<h3>No Spreads Yet</h3>
+						<p class="muted">Click <strong>Autopilot Assemble Issue</strong> above to seed cover, lineup, and spotlight spreads from your active show.</p>
+					</div>
+				{/if}
+			</section>
+
+			{#if composerLayout !== 'focus'}
+				<aside class="right-rail" aria-label="Editorial inspector">
+					<div class="filter-row">
+						{#each ['research', 'media', 'voice'] as tab (tab)}
+							<button
+								type="button"
+								class="tab-chip"
+								class:active={inspectorTab === tab}
+								onclick={() => (inspectorTab = tab as typeof inspectorTab)}
+							>
+								{tab}
 							</button>
 						{/each}
 					</div>
 
-					{#if searchHits.length > 0 && searchQuery.trim()}
-						<div class="search-hits">
-							<span class="section-kicker">Corpus Matches ({searchHits.length})</span>
-							<ul class="compact-list">
-								{#each searchHits as hit (hit.key)}
-									<li class="list-item">
-										<div class="item-main">
-											<span class="item-title">{hit.title}</span>
-											<span class="item-sub">{hit.excerpt.slice(0, 120)}</span>
-										</div>
-									</li>
+					{#if inspectorTab === 'research'}
+						<div class="rail-card" data-oaei-target="signal-citation-inspector">
+							<h3>Insert Grounded Citations</h3>
+							{#if topicDetail?.claims.length}
+								{#each topicDetail.claims.slice(0, 6) as claim (claim.id)}
+									<div class="cite-card">
+										<p>{claim.claimText}</p>
+										<button
+											type="button"
+											class="btn-mini"
+											onclick={() => {
+												const cite = claim.sources[0]
+													? ` ([${claim.sources[0].domain}](${claim.sources[0].url}))`
+													: '';
+												insertMarkdownSnippet(`\n> ${claim.claimText}${cite}\n`);
+											}}
+										>
+											+ Insert Quote
+										</button>
+									</div>
 								{/each}
-							</ul>
+							{:else}
+								<p class="empty-note">Run Research Monster on this creator to populate clickable citations.</p>
+							{/if}
+						</div>
+					{:else if inspectorTab === 'media'}
+						<div class="rail-card">
+							<h3>Bound Show Track Media</h3>
+							{#if activeTrackForTask}
+								<img
+									class="track-still"
+									src={activeTrackForTask.thumbUrl}
+									alt={activeTrackForTask.title}
+								/>
+								<p><strong>{activeTrackForTask.title}</strong> · {activeTrackForTask.artist}</p>
+								<p class="muted">
+									Cue #{activeTrackForTask.position} · {activeTrackForTask.timecode}
+									{#if activeTrackForTask.bpm} · {activeTrackForTask.bpm} BPM{/if}
+								</p>
+								{#if activeTrackForTask.contentDid}
+									<code class="did-mini">{activeTrackForTask.contentDid}</code>
+								{/if}
+								<button
+									type="button"
+									class="link-btn"
+									onclick={() => onNavigateStation?.('compiler')}
+								>
+									Open Cue in Show Compiler ↗
+								</button>
+							{:else}
+								<p class="empty-note">This spread is not bound to an individual video cue.</p>
+							{/if}
+						</div>
+					{:else}
+						<div class="rail-card" data-oaei-target="signal-quality-gate">
+							<h3>SIGNAL Voice & Citation Gate</h3>
+							{#if activeTask?.article?.latestQuality}
+								{@const review = activeTask.article.latestQuality}
+								<div class="score-row">
+									<span class="hub-chip ok">Voice {review.voiceScore}/100</span>
+									<span class="hub-chip">Cite {review.citationScore}/100</span>
+								</div>
+								{#if review.findings.length === 0}
+									<p class="empty-note">Zero voice or citation issues found.</p>
+								{:else}
+									<ul class="source-list">
+										{#each review.findings as f, idx (`${f.label}-${idx}`)}
+											<li><strong>{f.label}:</strong> {f.detail}</li>
+										{/each}
+									</ul>
+								{/if}
+							{:else}
+								<p class="empty-note">Save or submit this spread to run the SIGNAL voice & citation gate.</p>
+							{/if}
 						</div>
 					{/if}
-
-					<ul class="compact-list">
-						{#each filteredTopics as topic (topic.id)}
-							<li class="list-item" class:active={selectedTopicId === topic.id}>
-								<button
-									type="button"
-									class="item-btn"
-									onclick={() => void loadTopicDetail(topic.id)}
-								>
-									<div class="item-top-row">
-										<span class="item-title">{topic.subject}</span>
-										<span class="badge {stageBadgeClass(topic.status)}">{formatStatusLabel(topic.status)}</span>
-									</div>
-									<span class="item-sub">
-										{topic.featuredWork || topic.topicKind} · {topic.sourceCount ?? 0} source(s)
-									</span>
-								</button>
-							</li>
-						{/each}
-					</ul>
-				</div>
-			</aside>
-
-			<section class="stage-pane" aria-label="Creator Dossier">
-				{#if !topicDetail}
-					<div class="empty-card">
-						<h2>SIGNAL Research Monster Ready</h2>
-						<p>
-							Auto-Pilot automatically researches new creators as uploads arrive, or enter any
-							artist on the left to capture sources, extract verified handles, and compile a SIGNAL
-							dossier right now.
-						</p>
-					</div>
-				{:else}
-					<div class="editor-card">
-						<div class="card-head">
-							<div>
-								<span class="section-kicker">{topicDetail.topicKind} · {topicDetail.id}</span>
-								<h2>{topicDetail.subject}</h2>
-								{#if topicDetail.featuredWork}
-									<p class="item-sub">Featured work: {topicDetail.featuredWork}</p>
-								{/if}
-							</div>
-							<div class="card-actions">
-								<span class="badge {stageBadgeClass(topicDetail.status)}">{formatStatusLabel(topicDetail.status)}</span>
-								<button
-									type="button"
-									class="btn-primary"
-									disabled={runningTopicId === topicDetail.id}
-									onclick={() => void rerunResearch(topicDetail!.id)}
-								>
-									{runningTopicId === topicDetail.id ? 'Capturing…' : 'Re-run Research Monster'}
-								</button>
-							</div>
-						</div>
-
-						{#if topicDetail.extractedHandles.length > 0}
-							<div class="handle-row">
-								<span class="section-kicker">Verified Handles:</span>
-								{#each topicDetail.extractedHandles as h, hIdx (`${hIdx}:${h.platform}:${h.handle}`)}
-									<button
-										type="button"
-										class="handle-chip"
-										onclick={() => copyText(h.handle)}
-										title="Copy handle"
-									>
-										{h.handle}
-									</button>
-								{/each}
-							</div>
-						{/if}
-
-						{#if topicDetail.claims.length > 0}
-							<div class="dossier-section">
-								<h3>Claims &amp; Evidence ({topicDetail.claims.length})</h3>
-								<ul class="claims-list">
-									{#each topicDetail.claims as claim (claim.id)}
-										<li>
-											<span>{claim.claimText}</span>
-											{#if claim.sources.length > 0}
-												<span class="claim-sources">
-													{#each claim.sources as s (s.id)}
-														<a href={s.url} target="_blank" rel="noopener noreferrer">{s.domain}</a>
-													{/each}
-												</span>
-											{/if}
-										</li>
-									{/each}
-								</ul>
-							</div>
-						{/if}
-
-						{#if topicDetail.sources.length > 0}
-							<div class="dossier-section">
-								<h3>Captured Sources ({topicDetail.sources.length})</h3>
-								<ul class="sources-list">
-									{#each topicDetail.sources as s (s.id)}
-										<li>
-											<span class="badge neutral">Tier {s.sourceTier}</span>
-											<a href={s.url} target="_blank" rel="noopener noreferrer">{s.label || s.url}</a>
-										</li>
-									{/each}
-								</ul>
-							</div>
-						{/if}
-
-						{#if topicDetail.doc}
-							<div class="dossier-section">
-								<h3>Compiled Dossier ({topicDetail.doc.sourcePath})</h3>
-								<pre class="dossier-body">{topicDetail.doc.body}</pre>
-							</div>
-						{/if}
-					</div>
-				{/if}
-			</section>
+				</aside>
+			{/if}
 		</div>
+	{:else}
+		<!-- SCREEN 3: INTERACTIVE 2-PAGE SIGNAL FLIPPER & PUBLISHER -->
+		<SignalFlipperReader
+			{workspace}
+			showTitle={activeShow?.title ?? null}
+			{lineup}
+			spreadIndex={flipperSpreadIndex}
+			{busy}
+			{latestPublication}
+			onSpreadChange={(idx) => (flipperSpreadIndex = idx)}
+			onEditSpread={(taskId) => {
+				syncEditorFromTask(taskId);
+				selectWorkspaceTab('composer');
+			}}
+			onPublish={() => void publishCurrentIssue()}
+			onOpenBundle={(p) => void openPublishedBundle(p)}
+			onCopySocialPack={() => void copySocialSnippets()}
+		/>
 	{/if}
 </div>
 
@@ -1270,501 +1725,674 @@
 		background: var(--color-surface-bg);
 		color: var(--color-text-primary);
 	}
-	.signal-toolbar {
+	.show-hub-bar {
 		display: flex;
-		flex-wrap: wrap;
+		align-items: center;
 		justify-content: space-between;
-		align-items: center;
-		gap: 0.5rem;
-		padding: 0.55rem 1rem;
+		gap: var(--space-3);
+		padding: var(--space-2) var(--space-4);
+		background: var(--color-surface-sunken);
 		border-bottom: 1px solid var(--color-border-subtle);
-		background: var(--color-surface-card);
-	}
-	.toolbar-left,
-	.toolbar-right {
-		display: flex;
 		flex-wrap: wrap;
-		align-items: center;
-		gap: 0.5rem;
 	}
-	.mode-tabs {
+	.hub-left,
+	.hub-metrics {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		flex-wrap: wrap;
+	}
+	.hub-select-wrap {
 		display: inline-flex;
-		padding: 0.15rem;
+		align-items: center;
+		gap: var(--space-2);
+	}
+	.hub-kicker {
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-bold);
+		letter-spacing: var(--tracking-wider);
+		color: var(--color-accent-portfolio);
+	}
+	.hub-select-wrap select,
+	.depth-controls select {
+		background: var(--color-surface-inset);
+		color: var(--color-text-primary);
+		border: 1px solid var(--color-border-strong);
 		border-radius: var(--radius-md);
-		background: var(--color-surface-raised);
-		border: 1px solid var(--color-border-subtle);
-		gap: 0.15rem;
-	}
-	.mode-tabs button {
-		font: inherit;
+		padding: 0.3rem 0.6rem;
 		font-size: var(--text-xs);
-		padding: 0.28rem 0.65rem;
-		border: 0;
-		border-radius: var(--radius-sm);
-		background: transparent;
-		color: var(--color-text-secondary);
-		cursor: pointer;
+		max-width: 320px;
 	}
-	.mode-tabs button.active {
-		background: var(--color-accent-interactive);
-		color: var(--color-surface-bg);
-		font-weight: 600;
-	}
-	.status-pill {
+	.hub-chip,
+	.metric-pill {
 		font-size: var(--text-2xs);
 		font-weight: var(--weight-semibold);
-		padding: 0.22rem 0.55rem;
+		padding: 0.22rem 0.6rem;
 		border-radius: var(--radius-full);
-		border: 1px solid var(--color-border-subtle);
-	}
-	.status-pill.ok {
-		background: var(--color-status-ok-soft);
-		border-color: var(--color-status-ok-border);
-		color: var(--color-status-ok);
-	}
-	.toolbar-note {
-		font-size: var(--text-2xs);
-		color: var(--color-text-secondary);
-	}
-	.banner {
-		padding: 0.45rem 1rem;
-		font-size: var(--text-xs);
-		border-bottom: 1px solid var(--color-border-subtle);
-	}
-	.banner.info {
-		background: var(--color-accent-interactive-soft);
-		color: var(--color-text-primary);
-	}
-	.banner.danger {
-		background: var(--color-status-danger-soft);
-		color: var(--color-status-danger);
-	}
-	.studio-split {
-		flex: 1;
-		min-height: 0;
-		display: grid;
-		grid-template-columns: 350px minmax(0, 1fr);
-		gap: 0.75rem;
-		padding: 0.75rem 1rem;
-		overflow: hidden;
-	}
-	.rail-pane {
-		min-height: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 0.65rem;
-		overflow-y: auto;
-	}
-	.rail-section {
 		background: var(--color-surface-card);
 		border: 1px solid var(--color-border-subtle);
-		border-radius: var(--radius-lg);
-		padding: 0.7rem;
-		display: flex;
-		flex-direction: column;
-		gap: 0.5rem;
-	}
-	.rail-section.grow {
-		flex: 1;
-		min-height: 0;
-	}
-	.rail-head {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 0.5rem;
-	}
-	.rail-head h2 {
-		margin: 0;
-		font-size: var(--text-xs);
-		text-transform: uppercase;
-		letter-spacing: var(--tracking-wide);
 		color: var(--color-text-secondary);
+		font-variant-numeric: tabular-nums;
 	}
-	.count-tag {
-		font-size: var(--text-2xs);
-		color: var(--color-text-secondary);
+	.metric-pill {
+		cursor: pointer;
 	}
-	.stage-pane {
-		min-height: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
-		overflow-y: auto;
-	}
-	.issue-header-card,
-	.editor-card,
-	.empty-card {
-		background: var(--color-surface-card);
-		border: 1px solid var(--color-border-subtle);
-		border-radius: var(--radius-lg);
-		padding: 0.9rem 1rem;
-		display: flex;
-		flex-direction: column;
-		gap: 0.7rem;
-	}
-	.issue-header-card {
-		flex-direction: row;
-		justify-content: space-between;
-		align-items: center;
-		flex-wrap: wrap;
-	}
-	.issue-header-info h2,
-	.card-head h2,
-	.card-head h3,
-	.empty-card h2 {
-		margin: 0.15rem 0;
-		font-size: var(--text-lg);
-	}
-	.issue-header-info p,
-	.empty-card p,
-	.muted-copy {
-		margin: 0;
-		font-size: var(--text-xs);
-		color: var(--color-text-secondary);
-	}
-	.pub-strip {
-		display: flex;
-		flex-wrap: wrap;
-		justify-content: space-between;
-		align-items: center;
-		gap: 0.5rem;
-		padding: 0.55rem 0.9rem;
-		border-radius: var(--radius-md);
-		background: var(--color-status-ok-soft);
-		border: 1px solid var(--color-status-ok-border);
-		color: var(--color-status-ok);
-		font-size: var(--text-xs);
-	}
-	.pub-actions,
-	.card-actions,
-	.editor-actions,
-	.item-actions {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 0.4rem;
-	}
-	.card-head {
-		display: flex;
-		flex-wrap: wrap;
-		justify-content: space-between;
-		align-items: flex-start;
-		gap: 0.65rem;
-		padding-bottom: 0.6rem;
-		border-bottom: 1px solid var(--color-border-subtle);
-	}
-	.section-kicker {
-		font-size: var(--text-2xs);
-		text-transform: uppercase;
-		letter-spacing: var(--tracking-wide);
-		color: var(--color-accent-interactive);
-		font-weight: 600;
-	}
-	.compact-list {
-		list-style: none;
-		margin: 0;
-		padding: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 0.35rem;
-	}
-	.list-item {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 0.45rem;
-		padding: 0.45rem 0.55rem;
-		border-radius: var(--radius-md);
-		border: 1px solid var(--color-border-subtle);
-		background: var(--color-surface-raised);
-	}
-	.list-item.active {
+	.metric-pill:hover {
 		border-color: var(--color-accent-interactive);
-		background: var(--color-accent-interactive-soft);
-	}
-	.item-btn {
-		width: 100%;
-		text-align: left;
-		background: transparent;
-		border: 0;
-		padding: 0;
-		color: inherit;
-		font: inherit;
-		cursor: pointer;
-		display: flex;
-		flex-direction: column;
-		gap: 0.15rem;
-	}
-	.item-main {
-		display: flex;
-		flex-direction: column;
-		gap: 0.12rem;
-		min-width: 0;
-	}
-	.item-top-row {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 0.35rem;
-	}
-	.item-title {
-		font-size: var(--text-xs);
-		font-weight: 600;
 		color: var(--color-text-primary);
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
-	.item-sub {
-		font-size: var(--text-2xs);
-		color: var(--color-text-secondary);
+	.hub-chip.signal {
+		background: var(--color-accent-signal-soft);
+		color: var(--color-accent-signal);
+		border-color: var(--color-accent-signal);
 	}
-	.badge {
-		font-size: var(--text-2xs);
-		font-weight: var(--weight-semibold);
-		padding: 0.12rem 0.45rem;
-		border-radius: var(--radius-full);
-		border: 1px solid var(--color-border-subtle);
-		text-transform: capitalize;
-	}
-	.badge.ok {
+	.hub-chip.ok,
+	.metric-pill.ok {
 		background: var(--color-status-ok-soft);
-		border-color: var(--color-status-ok-border);
 		color: var(--color-status-ok);
+		border-color: var(--color-status-ok);
 	}
-	.badge.warn {
+	.metric-pill.warn {
 		background: var(--color-status-warn-soft);
-		border-color: var(--color-status-warn-border);
 		color: var(--color-status-warn);
+		border-color: var(--color-status-warn);
 	}
-	.badge.neutral {
-		background: var(--color-surface-bg);
-		color: var(--color-text-secondary);
-	}
-	.btn-ghost,
-	.btn-primary,
+	.btn-hub,
+	.btn-hub-primary,
+	.btn-reconcile,
+	.btn-sync-brand,
 	.btn-mini {
-		font: inherit;
+		border-radius: var(--radius-md);
 		font-size: var(--text-xs);
-		border-radius: var(--radius-sm);
-		padding: 0.34rem 0.65rem;
+		font-weight: var(--weight-semibold);
 		cursor: pointer;
-		border: 1px solid var(--color-border-subtle);
-		background: var(--color-surface-raised);
+		padding: 0.34rem 0.68rem;
+		border: 1px solid var(--color-border-strong);
+		background: var(--color-surface-card);
 		color: var(--color-text-primary);
 	}
-	.btn-primary {
+	.btn-hub-primary {
 		background: var(--color-accent-interactive);
 		border-color: var(--color-accent-interactive);
-		color: var(--color-surface-bg);
-		font-weight: 600;
+		color: var(--color-text-on-accent);
+	}
+	.btn-reconcile {
+		background: var(--color-accent-portfolio);
+		border-color: var(--color-accent-portfolio);
+		color: var(--color-text-on-accent);
+	}
+	.btn-sync-brand {
+		background: var(--color-status-ok-soft);
+		border-color: var(--color-status-ok);
+		color: var(--color-status-ok);
+		padding: 0.25rem 0.55rem;
+		font-size: var(--text-2xs);
 	}
 	.btn-mini {
+		padding: 0.22rem 0.48rem;
 		font-size: var(--text-2xs);
-		padding: 0.2rem 0.48rem;
+		border-radius: var(--radius-sm);
+	}
+	.btn-mini[aria-pressed='true'] {
+		background: var(--color-accent-interactive-soft);
+		border-color: var(--color-accent-interactive-border);
+		color: var(--color-accent-interactive);
 	}
 	button:disabled {
 		opacity: 0.45;
 		cursor: not-allowed;
 	}
-	.inline-form,
-	.research-add-form {
-		display: flex;
-		flex-direction: column;
-		gap: 0.4rem;
-	}
-	.inline-form input,
-	.research-add-form input,
-	.search-row input,
-	.field input,
-	.field textarea {
+	.full-w {
 		width: 100%;
-		font: inherit;
+	}
+	.signal-banner {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+		padding: 0.45rem var(--space-4);
 		font-size: var(--text-xs);
-		padding: 0.42rem 0.55rem;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--color-border-subtle);
-		background: var(--color-surface-bg);
-		color: var(--color-text-primary);
-		box-sizing: border-box;
+		background: var(--color-surface-card);
+		border-bottom: 1px solid var(--color-border-subtle);
 	}
-	.field {
-		display: flex;
-		flex-direction: column;
-		gap: 0.25rem;
+	.signal-banner.ok {
+		background: var(--color-status-ok-soft);
+		color: var(--color-status-ok);
 	}
-	.field span {
-		font-size: var(--text-2xs);
-		font-weight: 600;
+	.signal-banner.warn {
+		background: var(--color-status-warn-soft);
+		color: var(--color-status-warn);
+	}
+	.signal-banner.error {
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
+	}
+	.banner-x {
+		background: none;
+		border: 0;
+		color: inherit;
+		font-size: var(--text-base);
+		cursor: pointer;
+	}
+	.loading-pane {
+		margin: auto;
 		color: var(--color-text-secondary);
-	}
-	.field textarea {
-		font-family: var(--font-mono);
-		line-height: 1.5;
-		resize: vertical;
-	}
-	.draft-grid {
-		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-		gap: 0.65rem;
-	}
-	.draft-card {
-		padding: 0.75rem;
-		border-radius: var(--radius-md);
-		border: 1px solid var(--color-border-subtle);
-		background: var(--color-surface-raised);
-		display: flex;
-		flex-direction: column;
-		gap: 0.45rem;
-	}
-	.draft-card h4 {
-		margin: 0;
 		font-size: var(--text-sm);
 	}
-	.draft-angle,
-	.draft-dek {
-		margin: 0;
-		font-size: var(--text-xs);
-		color: var(--color-text-secondary);
+	.three-pane {
+		flex: 1;
+		min-height: 0;
+		display: grid;
+		grid-template-columns: 280px minmax(0, 1fr) 310px;
+		gap: var(--space-3);
+		padding: var(--space-3) var(--space-4);
+		overflow: hidden;
 	}
-	.article-editor {
+	.three-pane.focus-mode {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	@media (max-width: 1120px) {
+		.three-pane {
+			grid-template-columns: 1fr;
+			overflow-y: auto;
+		}
+	}
+	.left-rail,
+	.right-rail,
+	.center-stage {
+		min-height: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 0.65rem;
+		gap: var(--space-3);
+		overflow-y: auto;
 	}
-	.editor-bar {
+	.left-rail,
+	.right-rail {
+		background: var(--color-surface-sunken);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
+		padding: var(--space-3);
+	}
+	.center-stage {
+		background: var(--color-surface-card);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-lg);
+		padding: var(--space-4);
+	}
+	.search-box {
+		display: flex;
+		gap: var(--space-1);
+	}
+	.search-box input,
+	.manual-form input,
+	.headline-input,
+	.dek-input,
+	.prose-textarea {
+		background: var(--color-surface-inset);
+		color: var(--color-text-primary);
+		border: 1px solid var(--color-border-strong);
+		border-radius: var(--radius-md);
+		padding: 0.4rem 0.6rem;
+		font-size: var(--text-xs);
+		font-family: inherit;
+	}
+	.search-box input {
+		flex: 1;
+		min-width: 0;
+	}
+	.rail-head {
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
-		gap: 0.5rem;
+		gap: var(--space-2);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-bold);
+		text-transform: uppercase;
+		letter-spacing: var(--tracking-wide);
+		color: var(--color-text-muted);
 	}
-	.editor-stats {
+	.link-btn {
+		background: none;
+		border: 0;
+		padding: 0;
+		color: var(--color-accent-interactive);
+		font-size: var(--text-2xs);
+		cursor: pointer;
+	}
+	.filter-row {
 		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		font-size: var(--text-xs);
-		color: var(--color-text-secondary);
+		gap: var(--space-1);
 	}
-	.article-preview {
-		padding: 1rem;
+	.tab-chip {
+		flex: 1;
+		padding: 0.25rem 0.4rem;
+		border-radius: var(--radius-full);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-inset);
+		color: var(--color-text-secondary);
+		font-size: var(--text-2xs);
+		text-transform: capitalize;
+		cursor: pointer;
+	}
+	.tab-chip.active {
+		background: var(--color-accent-interactive);
+		color: var(--color-text-on-accent);
+		border-color: var(--color-accent-interactive);
+		font-weight: var(--weight-semibold);
+	}
+	.manual-form {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		padding: var(--space-2);
+		background: var(--color-surface-card);
 		border-radius: var(--radius-md);
 		border: 1px solid var(--color-border-subtle);
-		background: var(--color-surface-bg);
 	}
-	.article-preview h1 {
-		margin: 0 0 0.4rem;
+	.cast-list {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+		flex: 1;
+		overflow-y: auto;
+	}
+	.cast-row,
+	.hit-row,
+	.spread-seq-row {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		padding: 0.45rem 0.55rem;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-card);
+		color: var(--color-text-primary);
+		text-align: left;
+		cursor: pointer;
+	}
+	.hit-row {
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 0.15rem;
+		font-size: var(--text-2xs);
+	}
+	.cast-row.active,
+	.spread-seq-row.active {
+		border-color: var(--color-accent-interactive);
+		background: var(--color-accent-interactive-soft);
+	}
+	.spread-seq-btn {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		background: none;
+		border: 0;
+		padding: 0;
+		color: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+	.seq-arrows {
+		display: flex;
+		gap: 0.2rem;
+	}
+	.cast-num {
+		font-family: var(--font-mono);
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+	}
+	.cast-meta {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+	}
+	.cast-meta strong,
+	.cast-meta span {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.cast-meta strong {
+		font-size: var(--text-xs);
+	}
+	.cast-meta span {
+		font-size: var(--text-2xs);
+		color: var(--color-text-secondary);
+	}
+	.cast-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: var(--radius-full);
+		background: var(--color-border-strong);
+		flex-shrink: 0;
+	}
+	.cast-dot.ok {
+		background: var(--color-status-ok);
+	}
+	.cast-dot.warn {
+		background: var(--color-status-warn);
+	}
+	.subview-bar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+		flex-wrap: wrap;
+		padding-bottom: var(--space-2);
+		border-bottom: 1px solid var(--color-border-subtle);
+	}
+	.subview-tabs,
+	.depth-controls,
+	.format-bar {
+		display: flex;
+		align-items: center;
+		gap: var(--space-1);
+		flex-wrap: wrap;
+	}
+	.subview-tabs button {
+		padding: 0.3rem 0.65rem;
+		border-radius: var(--radius-md);
+		border: 1px solid transparent;
+		background: transparent;
+		color: var(--color-text-secondary);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+		cursor: pointer;
+	}
+	.subview-tabs button.active {
+		background: var(--color-surface-inset);
+		border-color: var(--color-border-strong);
+		color: var(--color-text-primary);
+	}
+	.dossier-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: flex-start;
+		gap: var(--space-3);
+		padding-bottom: var(--space-3);
+		border-bottom: 1px solid var(--color-border-subtle);
+	}
+	.dossier-head h2 {
+		margin: 0.25rem 0;
 		font-size: var(--text-xl);
 	}
-	.preview-dek {
-		margin: 0 0 1rem;
-		font-size: var(--text-sm);
+	.dossier-stats {
+		display: flex;
+		gap: var(--space-2);
+		font-size: var(--text-xs);
 		color: var(--color-text-secondary);
-		font-style: italic;
+		font-variant-numeric: tabular-nums;
 	}
-	.preview-body,
-	.dossier-body {
-		margin: 0;
-		white-space: pre-wrap;
-		font-family: var(--font-mono);
-		font-size: var(--text-xs);
-		line-height: 1.55;
+	.kicker-tag {
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-bold);
+		text-transform: uppercase;
+		letter-spacing: var(--tracking-wider);
+		color: var(--color-accent-portfolio);
+	}
+	.prose-body {
+		font-size: var(--text-sm);
+		line-height: 1.65;
 		color: var(--color-text-primary);
-		background: var(--color-surface-raised);
-		padding: 0.75rem;
-		border-radius: var(--radius-md);
-		border: 1px solid var(--color-border-subtle);
-		overflow-x: auto;
 	}
-	.quality-panel {
-		padding: 0.65rem 0.8rem;
-		border-radius: var(--radius-md);
-		border: 1px solid var(--color-border-subtle);
-		background: var(--color-surface-raised);
-		display: flex;
-		flex-direction: column;
-		gap: 0.4rem;
-	}
-	.quality-scores {
-		display: flex;
-		gap: 0.45rem;
-	}
-	.findings-list,
-	.claims-list,
-	.sources-list {
-		margin: 0;
-		padding-left: 1.1rem;
-		font-size: var(--text-xs);
-		display: flex;
-		flex-direction: column;
-		gap: 0.3rem;
-	}
-	.sources-list {
-		list-style: none;
-		padding-left: 0;
-	}
-	.sources-list li {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-	}
-	.sources-list a,
-	.claim-sources a {
+	.prose-body :global(a) {
 		color: var(--color-accent-interactive);
 	}
-	.claim-sources {
-		margin-left: 0.4rem;
-		display: inline-flex;
-		gap: 0.35rem;
-	}
-	.filter-pills {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.3rem;
-	}
-	.filter-pill {
-		font: inherit;
-		font-size: var(--text-2xs);
-		padding: 0.18rem 0.5rem;
-		border-radius: var(--radius-full);
-		border: 1px solid var(--color-border-subtle);
-		background: var(--color-surface-bg);
+	.prose-body :global(blockquote) {
+		margin: 0.7rem 0;
+		padding: 0.45rem 0.8rem;
+		border-left: 3px solid var(--color-accent-portfolio);
+		background: var(--color-surface-inset);
 		color: var(--color-text-secondary);
-		cursor: pointer;
 	}
-	.filter-pill.active {
-		background: var(--color-accent-interactive);
-		border-color: var(--color-accent-interactive);
-		color: var(--color-text-on-accent);
-		font-weight: var(--weight-semibold);
-	}
-	.handle-row {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 0.4rem;
-	}
-	.handle-chip {
-		font: inherit;
-		font-size: var(--text-xs);
-		font-weight: var(--weight-semibold);
-		padding: 0.22rem 0.55rem;
-		border-radius: var(--radius-full);
-		border: 1px solid var(--color-status-ok-border);
-		background: var(--color-status-ok-soft);
-		color: var(--color-status-ok);
-		cursor: pointer;
-	}
-	.dossier-section {
+	.rail-card {
+		background: var(--color-surface-card);
+		border: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-md);
+		padding: var(--space-3);
 		display: flex;
 		flex-direction: column;
-		gap: 0.4rem;
+		gap: var(--space-2);
 	}
-	.dossier-section h3 {
+	.rail-card h3 {
 		margin: 0;
 		font-size: var(--text-xs);
+		font-weight: var(--weight-bold);
 		text-transform: uppercase;
 		letter-spacing: var(--tracking-wide);
 		color: var(--color-text-secondary);
+	}
+	.handle-stack {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+	}
+	.handle-row {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: var(--space-2);
+		font-size: var(--text-xs);
+	}
+	.media-grid {
+		display: grid;
+		grid-template-columns: repeat(2, 1fr);
+		gap: var(--space-1);
+	}
+	.media-grid img,
+	.track-still {
+		width: 100%;
+		border-radius: var(--radius-sm);
+		aspect-ratio: 16 / 9;
+		object-fit: cover;
+		display: block;
+		border: 1px solid var(--color-border-subtle);
+	}
+	.source-list,
+	.adapter-list,
+	.frontier-list {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		display: flex;
+		flex-direction: column;
+		gap: 0.4rem;
+		font-size: var(--text-xs);
+	}
+	.source-list li,
+	.frontier-list li {
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+	}
+	.source-list a,
+	.frontier-list a {
+		color: var(--color-accent-interactive);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.tier-pill,
+	.depth-badge,
+	.cat-badge {
+		font-size: var(--text-2xs);
+		font-family: var(--font-mono);
+		padding: 0.1rem 0.35rem;
+		border-radius: var(--radius-sm);
+		background: var(--color-surface-inset);
+		border: 1px solid var(--color-border-subtle);
+		flex-shrink: 0;
+	}
+	.score-meta {
+		margin-left: auto;
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+		flex-shrink: 0;
+	}
+	.adapter-list li {
+		display: flex;
+		flex-direction: column;
+		gap: 0.1rem;
+		padding-bottom: 0.3rem;
+		border-bottom: 1px solid var(--color-border-subtle);
+	}
+	.ad-dot {
+		width: 7px;
+		height: 7px;
+		border-radius: var(--radius-full);
+		display: inline-block;
+		margin-right: 0.3rem;
+	}
+	.ad-dot.ready {
+		background: var(--color-status-ok);
+	}
+	.ad-dot.fallback {
+		background: var(--color-accent-interactive);
+	}
+	.ad-dot.unconfigured {
+		background: var(--color-border-strong);
+	}
+	.frontier-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: flex-start;
+		gap: var(--space-3);
+	}
+	.frontier-head h3 {
+		margin: 0;
+		font-size: var(--text-md);
+	}
+	.angles-tray,
+	.rewrite-box {
+		padding: var(--space-3);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-sunken);
+		border: 1px solid var(--color-border-strong);
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+	}
+	.angles-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+		gap: var(--space-2);
+	}
+	.angle-card {
+		padding: var(--space-2);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-card);
+		border: 1px solid var(--color-border-subtle);
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+	}
+	.angle-card h4 {
+		margin: 0;
+		font-size: var(--text-xs);
+	}
+	.rewrite-text {
+		margin: 0;
+		font-size: var(--text-xs);
+		color: var(--color-text-primary);
+		line-height: 1.5;
+	}
+	.composer-inputs {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+	}
+	.headline-input {
+		font-size: var(--text-lg);
+		font-weight: var(--weight-bold);
+	}
+	.dek-input {
+		font-style: italic;
+	}
+	.editor-split {
+		flex: 1;
+		min-height: 280px;
+		display: grid;
+		grid-template-columns: 1fr;
+		gap: var(--space-3);
+	}
+	.editor-split.split {
+		grid-template-columns: 1fr 1fr;
+	}
+	.prose-textarea {
+		resize: none;
+		width: 100%;
+		height: 100%;
+		min-height: 280px;
+		line-height: 1.65;
+		font-size: var(--text-sm);
+	}
+	.live-preview {
+		padding: var(--space-4);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-sunken);
+		border: 1px solid var(--color-border-subtle);
+		overflow-y: auto;
+	}
+	.live-preview h3 {
+		margin: 0.25rem 0;
+		font-size: var(--text-lg);
+	}
+	.preview-dek {
+		margin: 0 0 var(--space-3);
+		font-style: italic;
+		color: var(--color-text-secondary);
+		font-size: var(--text-xs);
+	}
+	.composer-footer {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: var(--space-2);
+		flex-wrap: wrap;
+		padding-top: var(--space-2);
+		border-top: 1px solid var(--color-border-subtle);
+	}
+	.bar-sep {
+		width: 1px;
+		height: 16px;
+		background: var(--color-border-subtle);
+		margin: 0 0.25rem;
+	}
+	.cite-card {
+		padding: var(--space-2);
+		border-radius: var(--radius-sm);
+		background: var(--color-surface-sunken);
+		border: 1px solid var(--color-border-subtle);
+		font-size: var(--text-2xs);
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+	}
+	.cite-card p {
+		margin: 0;
+		color: var(--color-text-secondary);
+	}
+	.did-mini {
+		font-size: var(--text-2xs);
+		overflow-wrap: anywhere;
+		color: var(--color-text-muted);
+	}
+	.score-row {
+		display: flex;
+		gap: var(--space-2);
+	}
+	.empty-stage {
+		margin: auto;
+		text-align: center;
+		max-width: 420px;
+	}
+	.muted,
+	.empty-note {
+		color: var(--color-text-muted);
+		font-size: var(--text-xs);
+		margin: 0;
 	}
 </style>
