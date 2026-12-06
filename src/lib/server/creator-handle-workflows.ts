@@ -16,7 +16,8 @@ import {
 } from './creator-attributions';
 import { fetchUnifiedMultiSourceCatalog } from './multi-source-catalog';
 import { clearResearchValidationCache, resolveExaApiKey } from './research-validation';
-import { getEmbeddedSignalRuntime } from './signal-runtime';
+import { getEmbeddedSignalRuntime, resolveSignalProviderEnv } from './signal-runtime';
+import { getShowrunnerAutopilot } from './showrunner-autopilot';
 
 export function cascadeHandleToCreatorVideos(
 	runtime: Record<string, unknown>,
@@ -86,12 +87,15 @@ export async function researchCreatorHandle(
 		featuredWork: cleanWork,
 		notes: `Targeted social attribution discovery for ${cleanArtist}${cleanWork ? ` ("${cleanWork}")` : ''}.`
 	});
+	const providerEnv = await resolveSignalProviderEnv();
 	const detail = await runTopicResearch(sigRuntime.db, topic.id, {
 		workspaceRoot: sigRuntime.workspaceRoot,
-		exaApiKey: resolveExaApiKey(),
+		exaApiKey: providerEnv.exaApiKey ?? resolveExaApiKey(),
+		providerEnv,
 		actor: 'branding-handle-research'
 	});
 	clearResearchValidationCache();
+	getShowrunnerAutopilot().markKnowledgeGraphDirty();
 
 	const candidates: CreatorHandleCandidate[] = rankSocialHandles(
 		detail.extractedHandles.map((h) => ({

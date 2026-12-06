@@ -95,6 +95,12 @@ export const POST: RequestHandler = async (event) => {
 			...(typeof patch.autoAnalyzeQc === 'boolean'
 				? { autoAnalyzeQc: patch.autoAnalyzeQc }
 				: {}),
+			...(typeof patch.autoDeepCatalog === 'boolean'
+				? { autoDeepCatalog: patch.autoDeepCatalog }
+				: {}),
+			...(typeof patch.autoKnowledgeGraphSync === 'boolean'
+				? { autoKnowledgeGraphSync: patch.autoKnowledgeGraphSync }
+				: {}),
 			...(typeof patch.autoResearch === 'boolean' ? { autoResearch: patch.autoResearch } : {}),
 			...(typeof patch.autoBrand === 'boolean' ? { autoBrand: patch.autoBrand } : {}),
 			...(typeof patch.autoUploadBranded === 'boolean'

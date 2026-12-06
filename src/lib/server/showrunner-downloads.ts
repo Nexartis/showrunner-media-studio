@@ -647,15 +647,14 @@ export class ShowrunnerDownloadManager {
 		const now = new Date().toISOString();
 		let retried = 0;
 		for (const job of this.jobs) {
-			if (
-				job.status === 'failed' &&
-				(job.errorCode === 'showrunner_auth_required' ||
-					job.errorCode === 'http_401' ||
-					job.errorCode === 'download_failed' ||
-					job.errorDisposition === 'auth' ||
-					job.errorDisposition === 'transient' ||
-					isTransientDownloadErrorCode(job.errorCode))
-			) {
+			const isAuthFailure =
+				job.errorCode === 'showrunner_auth_required' ||
+				job.errorCode === 'http_401' ||
+				job.errorDisposition === 'auth';
+			const isRetryableTransient =
+				(job.errorDisposition === 'transient' || isTransientDownloadErrorCode(job.errorCode)) &&
+				(job.attempts ?? 0) < this.maxAttempts;
+			if (job.status === 'failed' && (isAuthFailure || isRetryableTransient)) {
 				const hasPart = Boolean(job.partPath && existsSync(job.partPath));
 				job.status = 'queued';
 				if (!hasPart) {

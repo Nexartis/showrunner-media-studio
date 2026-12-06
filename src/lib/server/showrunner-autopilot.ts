@@ -9,7 +9,12 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { createOrFindTopic, extractSocialHandles, runTopicResearch } from '@nexartis/signal-core';
+import {
+	createOrFindTopic,
+	extractSocialHandles,
+	normalizeSubjectKey,
+	runTopicResearch
+} from '@nexartis/signal-core';
 import { writeJsonAtomicSync } from './atomic-file';
 import { BUMPER_MAX_DURATION_SECONDS, sha256FileSync } from './branding-inventory';
 import {
@@ -66,6 +71,19 @@ import {
 	batchUpsertEnrichedMetadata,
 	type EnrichedMetadataPatch
 } from './enriched-metadata-store';
+import { getOrSyncContextualCatalog } from './contextual-catalog';
+import {
+	CatalogIntelligenceStore,
+	catalogIntelligenceDbPath
+} from './catalog-intelligence/store';
+import {
+	resolveWhisperCapabilities,
+	runDeepCatalogAnalysisBatch
+} from './catalog-intelligence/deep-analyzer';
+import {
+	discoverSignalResearchGaps,
+	syncUnifiedKnowledgeGraph
+} from './catalog-intelligence/knowledge-graph-bridge';
 import { FailureCooldown, classifyNetworkError } from './resilience';
 
 export interface AutopilotConfig {
@@ -74,6 +92,8 @@ export interface AutopilotConfig {
 	lookbackDays: number;
 	autoDownload: boolean;
 	autoAnalyzeQc: boolean;
+	autoDeepCatalog: boolean;
+	autoKnowledgeGraphSync: boolean;
 	autoResearch: boolean;
 	autoBrand: boolean;
 	autoUploadBranded: boolean;
@@ -90,15 +110,63 @@ export type AutopilotState =
 	| 'processing'
 	| 'error';
 
+export type AutopilotStage =
+	| 'idle'
+	| 'polling'
+	| 'qc'
+	| 'research'
+	| 'branding'
+	| 'deep_analyze'
+	| 'knowledge_graph'
+	| 'uploading'
+	| 'sweeping';
+
 export interface AutopilotEvent {
 	at: string;
-	kind: 'poll' | 'download' | 'qc' | 'research' | 'brand' | 'upload' | 'error' | 'config';
+	kind:
+		| 'poll'
+		| 'download'
+		| 'qc'
+		| 'research'
+		| 'brand'
+		| 'deep_analyze'
+		| 'knowledge_graph'
+		| 'upload'
+		| 'error'
+		| 'config';
 	message: string;
+}
+
+export interface AutopilotHealthSummary {
+	downloads: { active: number; queued: number; failed: number };
+	intake: { total: number; unbranded: number; missingHandle: number };
+	deepCatalog: {
+		total: number;
+		showrunnerTotal: number;
+		showrunnerDossiers: number;
+		withTranscript: number;
+		withContactSheet: number;
+		whisperModel: string | null;
+	};
+	knowledgeGraph: {
+		textNeuralCount: number;
+		visualClipCount: number;
+		sonicDspCount: number;
+		similarityEdgeCount: number;
+		dirty: boolean;
+		lastSyncedAt: string | null;
+	};
+	signalResearch: {
+		unresearchedCreators: number;
+		queuedTopics: number;
+		researchedCreators: number;
+	};
 }
 
 export interface AutopilotSnapshot {
 	config: AutopilotConfig;
 	state: AutopilotState;
+	currentStage: AutopilotStage;
 	running: boolean;
 	lastPollAt: string | null;
 	nextPollAt: string | null;
@@ -107,10 +175,14 @@ export interface AutopilotSnapshot {
 		totalPolls: number;
 		uploadsEnqueued: number;
 		videosAnalyzed: number;
+		deepCatalogAnalyzed: number;
+		knowledgeGraphSyncs: number;
 		creatorsResearched: number;
+		signalGapsInitiated: number;
 		videosBranded: number;
 		videosUploadedToLibrary: number;
 	};
+	health: AutopilotHealthSummary | null;
 	recentEvents: AutopilotEvent[];
 }
 
@@ -120,6 +192,8 @@ const DEFAULT_CONFIG: AutopilotConfig = {
 	lookbackDays: 7,
 	autoDownload: true,
 	autoAnalyzeQc: true,
+	autoDeepCatalog: true,
+	autoKnowledgeGraphSync: true,
 	autoResearch: true,
 	autoBrand: true,
 	autoUploadBranded: true,
@@ -170,6 +244,14 @@ function sanitizeConfig(raw: Partial<AutopilotConfig> | null | undefined): Autop
 			typeof raw?.autoDownload === 'boolean' ? raw.autoDownload : DEFAULT_CONFIG.autoDownload,
 		autoAnalyzeQc:
 			typeof raw?.autoAnalyzeQc === 'boolean' ? raw.autoAnalyzeQc : DEFAULT_CONFIG.autoAnalyzeQc,
+		autoDeepCatalog:
+			typeof raw?.autoDeepCatalog === 'boolean'
+				? raw.autoDeepCatalog
+				: DEFAULT_CONFIG.autoDeepCatalog,
+		autoKnowledgeGraphSync:
+			typeof raw?.autoKnowledgeGraphSync === 'boolean'
+				? raw.autoKnowledgeGraphSync
+				: DEFAULT_CONFIG.autoKnowledgeGraphSync,
 		autoResearch:
 			typeof raw?.autoResearch === 'boolean' ? raw.autoResearch : DEFAULT_CONFIG.autoResearch,
 		autoBrand: typeof raw?.autoBrand === 'boolean' ? raw.autoBrand : DEFAULT_CONFIG.autoBrand,
@@ -288,10 +370,20 @@ function saveConfig(config: AutopilotConfig): void {
 export class ShowrunnerAutopilot {
 	private config: AutopilotConfig = loadConfig();
 	private state: AutopilotState = this.config.enabled ? 'idle' : 'paused';
+	private currentStage: AutopilotStage = 'idle';
 	private running = false;
+	private pendingPollTrigger: 'manual' | 'scheduled' | 'boot' | null = null;
 	private pendingIntakePass = false;
 	private pendingIntakeSafeCodriveOnly = false;
 	private pendingBrandedUploadRescan = false;
+	private kgSyncDirty = false;
+	private lastKgSyncAt: string | null = null;
+	private lastHealth: AutopilotHealthSummary | null = null;
+	private lastSignalGapSummary = {
+		unresearchedCreators: 0,
+		queuedTopics: 0,
+		researchedCreators: 0
+	};
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private downloadDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 	private uploadDebounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -309,6 +401,16 @@ export class ShowrunnerAutopilot {
 		transientMaxMs: 30 * 60_000,
 		permanentCooldownMs: 6 * 60 * 60_000
 	});
+	private readonly deepCatalogCooldown = new FailureCooldown({
+		transientBaseMs: 5 * 60_000,
+		transientMaxMs: 60 * 60_000,
+		permanentCooldownMs: 12 * 60 * 60_000
+	});
+	private readonly kgCooldown = new FailureCooldown({
+		transientBaseMs: 2 * 60_000,
+		transientMaxMs: 30 * 60_000,
+		permanentCooldownMs: 2 * 60 * 60_000
+	});
 	private lastPollAt: string | null = null;
 	private nextPollAt: string | null = null;
 	private lastError: string | null = null;
@@ -316,11 +418,18 @@ export class ShowrunnerAutopilot {
 		totalPolls: 0,
 		uploadsEnqueued: 0,
 		videosAnalyzed: 0,
+		deepCatalogAnalyzed: 0,
+		knowledgeGraphSyncs: 0,
 		creatorsResearched: 0,
+		signalGapsInitiated: 0,
 		videosBranded: 0,
 		videosUploadedToLibrary: 0
 	};
 	private recentEvents: AutopilotEvent[] = [];
+
+	markKnowledgeGraphDirty(): void {
+		this.kgSyncDirty = true;
+	}
 
 	private record(kind: AutopilotEvent['kind'], message: string): void {
 		this.recentEvents.unshift({ at: new Date().toISOString(), kind, message });
@@ -372,9 +481,15 @@ export class ShowrunnerAutopilot {
 						}
 					}
 				}
-				// Always chain local QC/Research/Auto-Brand/Intelligence after a completed download
+				// Always chain local QC/Research/Auto-Brand/Deep Intelligence after a completed download
 				// when any local automation stage is enabled, even if remote polling is paused.
-				if (!this.config.autoAnalyzeQc && !this.config.autoResearch && !this.config.autoBrand) {
+				if (
+					!this.config.autoAnalyzeQc &&
+					!this.config.autoDeepCatalog &&
+					!this.config.autoKnowledgeGraphSync &&
+					!this.config.autoResearch &&
+					!this.config.autoBrand
+				) {
 					return;
 				}
 				if (this.downloadDebounceTimer) clearTimeout(this.downloadDebounceTimer);
@@ -651,8 +766,16 @@ export class ShowrunnerAutopilot {
 			this.record('error', `Intake processing error: ${this.lastError}`);
 		} finally {
 			this.running = false;
+			this.currentStage = 'idle';
 			this.state = passError ? 'error' : this.config.enabled ? 'idle' : 'paused';
-			if (this.pendingIntakePass) {
+			if (this.pendingPollTrigger) {
+				const trigger = this.pendingPollTrigger;
+				this.pendingPollTrigger = null;
+				const followUp = setTimeout(() => {
+					void this.pollNow(trigger);
+				}, 1_000);
+				followUp.unref?.();
+			} else if (this.pendingIntakePass) {
 				const followUpSafe = this.pendingIntakeSafeCodriveOnly;
 				this.pendingIntakePass = false;
 				this.pendingIntakeSafeCodriveOnly = false;
@@ -678,15 +801,94 @@ export class ShowrunnerAutopilot {
 		return this.getSnapshot();
 	}
 
+	private computeHealthSummary(runtimeEnv: Record<string, unknown> = { ...process.env }): AutopilotHealthSummary {
+		const dlSnap = getShowrunnerDownloadManager().getSnapshot();
+		const downloads = {
+			active: dlSnap.jobs.filter((j) => j.status === 'downloading' || j.status === 'verifying').length,
+			queued: dlSnap.jobs.filter((j) => j.status === 'queued').length,
+			failed: dlSnap.jobs.filter((j) => j.status === 'failed').length
+		};
+		let intake = { total: 0, unbranded: 0, missingHandle: 0 };
+		try {
+			const inv = listBrandingReviews(runtimeEnv);
+			const real = inv.items.filter((i) => !i.isTest && !i.probeError && i.byteLength > 0);
+			intake = {
+				total: real.length,
+				unbranded: real.filter((i) => !i.brandedPath).length,
+				missingHandle: real.filter((i) => !i.label.handle?.trim()).length
+			};
+		} catch {
+			// non-fatal
+		}
+		const whisperCaps = resolveWhisperCapabilities();
+		let deepCatalog = {
+			total: 0,
+			showrunnerTotal: 0,
+			showrunnerDossiers: 0,
+			withTranscript: 0,
+			withContactSheet: 0,
+			whisperModel: whisperCaps.modelName
+		};
+		let knowledgeGraph = {
+			textNeuralCount: 0,
+			visualClipCount: 0,
+			sonicDspCount: 0,
+			similarityEdgeCount: 0,
+			dirty: this.kgSyncDirty,
+			lastSyncedAt: this.lastKgSyncAt
+		};
+		try {
+			const dbPath = catalogIntelligenceDbPath(resolveArtifactRoot(runtimeEnv));
+			if (existsSync(dbPath)) {
+				const store = new CatalogIntelligenceStore(dbPath);
+				try {
+					const cov = store.getCoverageSummary();
+					const emb = store.getEmbeddingStats();
+					deepCatalog = {
+						total: cov.totalItems,
+						showrunnerTotal: cov.showrunnerCloudTotal,
+						showrunnerDossiers: cov.showrunnerCloudWithDossier,
+						withTranscript: cov.withTranscript,
+						withContactSheet: cov.withContactSheet,
+						whisperModel: whisperCaps.modelName
+					};
+					knowledgeGraph = {
+						textNeuralCount: emb.textNeuralCount,
+						visualClipCount: emb.visualClipCount,
+						sonicDspCount: emb.sonicDspCount,
+						similarityEdgeCount: emb.similarityEdgeCount,
+						dirty: this.kgSyncDirty,
+						lastSyncedAt: this.lastKgSyncAt
+					};
+				} finally {
+					store.close();
+				}
+			}
+		} catch {
+			// non-fatal
+		}
+		const summary: AutopilotHealthSummary = {
+			downloads,
+			intake,
+			deepCatalog,
+			knowledgeGraph,
+			signalResearch: { ...this.lastSignalGapSummary }
+		};
+		this.lastHealth = summary;
+		return summary;
+	}
+
 	getSnapshot(): AutopilotSnapshot {
 		return {
 			config: { ...this.config },
 			state: this.state,
+			currentStage: this.currentStage,
 			running: this.running,
 			lastPollAt: this.lastPollAt,
 			nextPollAt: this.nextPollAt,
 			lastError: this.lastError,
 			stats: { ...this.stats },
+			health: this.lastHealth ?? this.computeHealthSummary(),
 			recentEvents: [...this.recentEvents]
 		};
 	}
@@ -695,10 +897,15 @@ export class ShowrunnerAutopilot {
 		trigger: 'manual' | 'scheduled' | 'boot' = 'manual',
 		options?: { safeCodriveOnly?: boolean }
 	): Promise<AutopilotSnapshot> {
-		if (this.running) return this.getSnapshot();
+		if (this.running) {
+			// Never silently drop a scheduled/manual poll while heavy maintenance is running
+			this.pendingPollTrigger = trigger === 'manual' ? 'manual' : (this.pendingPollTrigger ?? trigger);
+			return this.getSnapshot();
+		}
 		const safeCodriveOnly = options?.safeCodriveOnly === true;
 		this.running = true;
 		this.state = 'polling';
+		this.currentStage = 'polling';
 		this.lastError = null;
 		this.stats.totalPolls += 1;
 
@@ -862,14 +1069,18 @@ export class ShowrunnerAutopilot {
 			this.state = 'processing';
 			await this.processPendingIntake(options);
 
-			// 3. Automatically upload & register approved v3-branded videos to the connected
-			// Showrunner's Branded & Labeled Library (linked to original contentDid for royalty & attribution).
+			// 3. Keep Show Compiler synced with approved branded videos & upload to Showrunner Library
+			if (!safeCodriveOnly) {
+				await this.syncApprovedToShowCompiler();
+			}
 			if (!safeCodriveOnly && this.config.autoUploadBranded && !remotePollError) {
+				this.currentStage = 'uploading';
 				await this.uploadApprovedBrandedLibrary();
 			}
 
 			// 4. Steady-state disk hygiene sweep (protects active uploads & rebrand jobs automatically)
 			if (!safeCodriveOnly) {
+				this.currentStage = 'sweeping';
 				try {
 					this.runDiskSweep(false);
 				} catch {
@@ -877,6 +1088,7 @@ export class ShowrunnerAutopilot {
 				}
 			}
 
+			this.computeHealthSummary();
 			this.state = remotePollError ? 'error' : this.config.enabled ? 'idle' : 'paused';
 			if (this.config.enabled) {
 				this.nextPollAt = new Date(Date.now() + this.config.intervalMinutes * 60_000).toISOString();
@@ -889,6 +1101,15 @@ export class ShowrunnerAutopilot {
 			return this.getSnapshot();
 		} finally {
 			this.running = false;
+			this.currentStage = 'idle';
+			if (this.pendingPollTrigger) {
+				const followUpTrigger = this.pendingPollTrigger;
+				this.pendingPollTrigger = null;
+				const followUp = setTimeout(() => {
+					void this.pollNow(followUpTrigger, options);
+				}, 1_500);
+				followUp.unref?.();
+			}
 		}
 	}
 
@@ -897,11 +1118,13 @@ export class ShowrunnerAutopilot {
 		const runtimeEnv: Record<string, unknown> = { ...process.env };
 		const current = listBrandingReviews(runtimeEnv);
 		const real = current.items.filter((item) => !item.isTest && !item.probeError && item.byteLength > 0);
-		if (real.length === 0) return;
+		let researchedTotalThisTick = 0;
 
-		// Step A: Local ONNX + ffprobe QC analysis on any unanalyzed videos
+		if (real.length > 0) {
+		// Step A: Local ONNX + ffprobe QC analysis on any unanalyzed videos (capped at 4/tick to stay responsive)
 		if (this.config.autoAnalyzeQc) {
-			const unanalyzed = real.filter((item) => !item.analysis);
+			this.currentStage = 'qc';
+			const unanalyzed = real.filter((item) => !item.analysis).slice(0, 4);
 			if (unanalyzed.length > 0) {
 				const res = await analyzeBrandingReviews(
 					runtimeEnv,
@@ -915,8 +1138,9 @@ export class ShowrunnerAutopilot {
 		}
 
 		// Step B: Sync existing SIGNAL dossier handles into Creator Attribution Registry
-		// and run Research Monster for unresearched creators
+		// and run bounded Research Monster (max 2 creators/tick) ONLY for genuinely unresearched creators
 		if (this.config.autoResearch && isEmbeddedSignalMode()) {
+			this.currentStage = 'research';
 			try {
 				await syncAttributionsFromSignalDb();
 			} catch {
@@ -925,6 +1149,15 @@ export class ShowrunnerAutopilot {
 			const generic = new Set(['aimvs creator', 'aimvs', 'unknown', 'unknown artist', 'creator']);
 			const runtime = await getEmbeddedSignalRuntime();
 			const providerEnv = await resolveSignalProviderEnv();
+			const existingDocs = await runtime.db
+				.prepare(`SELECT doc_slug, subject_key FROM research_documents`)
+				.all<{ doc_slug: string; subject_key: string }>()
+				.catch(() => ({ results: [] as Array<{ doc_slug: string; subject_key: string }> }));
+			const researchedSubjectKeys = new Set<string>();
+			for (const d of existingDocs.results) {
+				const norm = normalizeSubjectKey(d.subject_key || d.doc_slug);
+				if (norm) researchedSubjectKeys.add(norm);
+			}
 			const seenSubjects = new Set<string>();
 			let researchedThisPass = 0;
 			let moreResearchPending = false;
@@ -934,12 +1167,13 @@ export class ShowrunnerAutopilot {
 			for (const item of prioritized) {
 				const artist = item.label.artist.trim();
 				if (!artist || generic.has(artist.toLowerCase())) continue;
-				const key = artist.toLowerCase();
+				const key = normalizeSubjectKey(artist) || artist.toLowerCase();
 				if (seenSubjects.has(key)) continue;
 				seenSubjects.add(key);
+				if (researchedSubjectKeys.has(key)) continue; // Already has a SIGNAL research document
 				if (this.researchCooldown.isCoolingDown(key)) continue;
 
-				if (researchedThisPass >= 12) {
+				if (researchedThisPass >= 2) {
 					moreResearchPending = true;
 					break;
 				}
@@ -953,16 +1187,22 @@ export class ShowrunnerAutopilot {
 						seedUrls: [],
 						notes: `Auto-queued by Showrunner Auto-Pilot from intake file ${item.fileName}.`
 					});
-					if (topic.sourceDocSlug) continue; // Already researched & compiled
+					if (topic.sourceDocSlug) {
+						researchedSubjectKeys.add(key);
+						continue;
+					}
 
 					const detail = await runTopicResearch(runtime.db, topic.id, {
 						workspaceRoot: runtime.workspaceRoot,
 						exaApiKey: providerEnv.exaApiKey ?? resolveExaApiKey(),
 						providerEnv,
-						actor: 'showrunner-autopilot'
+						actor: 'showrunner-autopilot',
+						deadlineMs: 45_000
 					});
 					this.researchCooldown.recordSuccess(key);
 					researchedThisPass += 1;
+					researchedTotalThisTick += 1;
+					this.kgSyncDirty = true;
 					this.stats.creatorsResearched += 1;
 
 					// Feed newly discovered handle into the Creator Attribution Registry & review item
@@ -1239,6 +1479,218 @@ export class ShowrunnerAutopilot {
 				this.continuationTimer.unref?.();
 			}
 		}
+		} // end if (real.length > 0)
+
+		// Catalog-wide always-on intelligence (runs even when local intake queue is empty!):
+		// Step D2: Highest-standard Deep Catalog Analysis (FFmpeg DSP + Visual v2 + 3x3 Keyframe Sheet + Whisper small + Director's Dossier)
+		const artifactRoot = resolveArtifactRoot(runtimeEnv);
+		const djSetsOutDir = resolveShowCompilerOutDir(runtimeEnv);
+
+		if (this.config.autoDeepCatalog) {
+			this.currentStage = 'deep_analyze';
+			try {
+				const catalogFile = join(djSetsOutDir, 'catalog-v2.json');
+				let localCatalogItems: Array<Record<string, unknown>> = [];
+				if (existsSync(catalogFile)) {
+					try {
+						const parsed = JSON.parse(readFileSync(catalogFile, 'utf8')) as {
+							items?: Array<Record<string, unknown>>;
+						};
+						if (Array.isArray(parsed?.items)) localCatalogItems = parsed.items;
+					} catch {
+						// ignore corrupt local catalog json
+					}
+				}
+				const localPathById = new Map<string, string>();
+				for (const it of localCatalogItems) {
+					if (typeof it.id === 'string' && typeof it.path === 'string' && it.path) {
+						localPathById.set(it.id, it.path);
+					}
+				}
+				const contextual = await getOrSyncContextualCatalog({
+					outDir: djSetsOutDir,
+					localCatalogItems: localCatalogItems as Array<Record<string, any>>,
+					forceRefresh: false
+				});
+				if (contextual.items.length > 0) {
+					const eligibleKeys = contextual.items
+						.filter((it) => !this.deepCatalogCooldown.isCoolingDown(it.key))
+						.map((it) => it.key);
+					const excludeKeys = contextual.items
+						.filter((it) => this.deepCatalogCooldown.isCoolingDown(it.key))
+						.map((it) => it.key);
+					if (eligibleKeys.length > 0) {
+						const deepRes = await runDeepCatalogAnalysisBatch({
+							artifactRoot,
+							outDir: djSetsOutDir,
+							contextualItems: contextual.items,
+							localPathById,
+							scope: 'all',
+							limit: 2,
+							concurrency: 1,
+							includeWhisper: true,
+							includeContactSheet: true,
+							excludeKeys
+						});
+						for (const okItem of deepRes.succeeded) {
+							this.deepCatalogCooldown.recordSuccess(okItem.itemKey);
+						}
+						for (const failItem of deepRes.failed) {
+							const info = classifyNetworkError(new Error(failItem.error));
+							this.deepCatalogCooldown.recordFailure(failItem.itemKey, info.disposition, failItem.error);
+						}
+						if (deepRes.succeededCount > 0) {
+							this.stats.deepCatalogAnalyzed += deepRes.succeededCount;
+							this.kgSyncDirty = true;
+							this.record(
+								'deep_analyze',
+								`Deep-analyzed ${deepRes.succeededCount} catalog video(s) (FFmpeg DSP + Visual v2 + Keyframes + ${deepRes.whisperModel ?? 'Whisper'}; ${deepRes.remainingCount} remaining).`
+							);
+						}
+					}
+				}
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				this.record('error', `Always-on deep catalog pass skipped: ${msg}`);
+			}
+		}
+
+		// Step F: Brand-New Creator Detection across Catalog -> Automatic SIGNAL Research Initiation
+		if (this.config.autoResearch && isEmbeddedSignalMode()) {
+			this.currentStage = 'research';
+			try {
+				const runtime = await getEmbeddedSignalRuntime();
+				const gapRes = await discoverSignalResearchGaps({
+					artifactRoot,
+					signalDb: runtime.db,
+					onlyShowrunnerCloud: false,
+					minVideos: 1,
+					limit: 30,
+					queueTopN: 0
+				});
+				this.lastSignalGapSummary = {
+					unresearchedCreators: gapRes.unresearchedCount,
+					queuedTopics: gapRes.alreadyQueuedCount,
+					researchedCreators: gapRes.researchedCount
+				};
+				const remainingResearchBudget = Math.max(0, 2 - researchedTotalThisTick);
+				if (remainingResearchBudget > 0) {
+					const candidates = gapRes.gaps
+						.filter(
+							(g) =>
+								g.signalStatus === 'unresearched' &&
+								!this.researchCooldown.isCoolingDown(g.normalizedKey)
+						)
+						.slice(0, remainingResearchBudget);
+					if (candidates.length > 0) {
+						const providerEnv = await resolveSignalProviderEnv();
+						let initiated = 0;
+						for (const gap of candidates) {
+							try {
+								const { topic } = await createOrFindTopic(runtime.db, {
+									subject: gap.creatorName,
+									topicKind: 'new-creator',
+									featuredWork: gap.sampleTitles[0] ?? '',
+									seedHandles: gap.handles,
+									seedUrls: [],
+									notes: `Auto-initiated by Showrunner Auto-Pilot for new catalog creator (${gap.rationale})`
+								});
+								await runTopicResearch(runtime.db, topic.id, {
+									workspaceRoot: runtime.workspaceRoot,
+									exaApiKey: providerEnv.exaApiKey ?? resolveExaApiKey(),
+									providerEnv,
+									actor: 'showrunner-autopilot',
+									deadlineMs: 45_000
+								});
+								this.researchCooldown.recordSuccess(gap.normalizedKey);
+								initiated += 1;
+								this.stats.creatorsResearched += 1;
+								this.stats.signalGapsInitiated += 1;
+								this.kgSyncDirty = true;
+							} catch (err) {
+								const info = classifyNetworkError(err);
+								this.researchCooldown.recordFailure(
+									gap.normalizedKey,
+									info.disposition,
+									info.message
+								);
+							}
+						}
+						if (initiated > 0) {
+							clearResearchValidationCache();
+							this.record(
+								'research',
+								`Initiated SIGNAL research for ${initiated} newly discovered catalog creator(s).`
+							);
+						}
+					}
+				}
+			} catch {
+				// Non-fatal: SIGNAL gap check will retry next tick
+			}
+		}
+
+		// Step E: Incremental Unified Multimodal Knowledge Graph + SIGNAL Ontology Sync
+		if (this.config.autoKnowledgeGraphSync && !this.kgCooldown.isCoolingDown('kg-sync')) {
+			try {
+				// Also detect cold-start lag where catalog items lack embeddings
+				let needsSync = this.kgSyncDirty;
+				if (!needsSync) {
+					const dbPath = catalogIntelligenceDbPath(artifactRoot);
+					if (existsSync(dbPath)) {
+						const store = new CatalogIntelligenceStore(dbPath);
+						try {
+							const cov = store.getCoverageSummary();
+							const emb = store.getEmbeddingStats();
+							if (
+								cov.totalItems > 0 &&
+								(emb.textNeuralCount < cov.totalItems ||
+									emb.visualClipCount < cov.withContactSheet)
+							) {
+								needsSync = true;
+							}
+						} finally {
+							store.close();
+						}
+					}
+				}
+				if (needsSync) {
+					this.currentStage = 'knowledge_graph';
+					const signalRt = isEmbeddedSignalMode()
+						? await getEmbeddedSignalRuntime().catch(() => null)
+						: null;
+					const syncRes = await syncUnifiedKnowledgeGraph({
+						artifactRoot,
+						signalDb: signalRt?.db ?? null,
+						includeTextEmbeddings: true,
+						includeVisualEmbeddings: true,
+						includeSonicVectors: true,
+						recomputeSimilarityEdges: true,
+						projectToSignalOntology: true,
+						upgradeSignalChunks: true
+					});
+					this.kgSyncDirty = false;
+					this.lastKgSyncAt = new Date().toISOString();
+					this.stats.knowledgeGraphSyncs += 1;
+					this.kgCooldown.recordSuccess('kg-sync');
+					if (
+						syncRes.textEmbedded > 0 ||
+						syncRes.visualEmbedded > 0 ||
+						syncRes.signalChunksUpgraded > 0
+					) {
+						this.record(
+							'knowledge_graph',
+							`Synced Unified Knowledge Graph (+${syncRes.textEmbedded} text, +${syncRes.visualEmbedded} CLIP visual, ${syncRes.similarityEdgesWritten} similarity edges, ${syncRes.signalEntitiesProjected} SIGNAL entities).`
+						);
+					}
+				}
+			} catch (err) {
+				const info = classifyNetworkError(err);
+				this.kgCooldown.recordFailure('kg-sync', info.disposition, info.message);
+			}
+		}
+
+		this.computeHealthSummary(runtimeEnv);
 	}
 }
 
