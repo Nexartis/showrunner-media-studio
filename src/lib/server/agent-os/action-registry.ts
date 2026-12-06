@@ -89,6 +89,7 @@ import {
 	type EnqueueDownloadInput
 } from '../showrunner-downloads';
 import { getEmbeddedSignalRuntime, resolveSignalProviderEnv } from '../signal-runtime';
+import { createDesktopSignalEmbedder } from '../catalog-intelligence/knowledge-graph-bridge';
 import {
 	addOrUpdateStorageLocation,
 	discoverMountedVolumesAsync,
@@ -1942,13 +1943,67 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			}),
 			async execute(args) {
 				const rt = await getEmbeddedSignalRuntime();
+				const embedder = createDesktopSignalEmbedder();
 				const [hits, hybridHits] = await Promise.all([
 					searchSignalCorpus(rt.db, { query: args.query, limit: args.limit }),
-					hybridSearchChunks(rt.db, args.query, { limit: args.limit })
+					hybridSearchChunks(rt.db, args.query, { limit: args.limit, embedder })
 				]);
 				return {
-					layer1: `SIGNAL hybrid search for "${args.query}" returned ${hits.length} dossier hit(s) and ${hybridHits.length} vector chunk(s).`,
+					layer1: `SIGNAL hybrid search for "${args.query}" returned ${hits.length} dossier hit(s) and ${hybridHits.length} neural vector chunk(s).`,
 					data: { hits, hybridHits }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_sync_knowledge_graph',
+			family: 'signal',
+			description:
+				'Build or refresh the unified Catalog + SIGNAL Multimodal Knowledge Graph: computes local ONNX multilingual text embeddings (384-dim), CLIP visual keyframe embeddings (512-dim), sonic/pacing DSP vectors (16-dim), top-K similarity edges, upgrades SIGNAL chunks to neural vectors, and projects catalog works/creators/tools/shows into SIGNAL ontology.',
+			authorityTier: 'codrive_safe',
+			timeoutMs: 900_000,
+			schema: z.object({
+				includeTextEmbeddings: z.boolean().optional().default(true),
+				includeVisualEmbeddings: z.boolean().optional().default(true),
+				includeSonicVectors: z.boolean().optional().default(true),
+				recomputeSimilarityEdges: z.boolean().optional().default(true),
+				projectToSignalOntology: z.boolean().optional().default(true),
+				upgradeSignalChunks: z.boolean().optional().default(true),
+				topKPerModality: z.number().int().min(2).max(15).optional().default(8),
+				maxItems: z.number().int().min(1).max(2000).optional()
+			}),
+			async execute(args, ctx) {
+				const data = await callCompilerEngine<Record<string, any>>(ctx, 'knowledge-graph/sync', {
+					method: 'POST',
+					body: JSON.stringify(args)
+				});
+				return {
+					layer1: `Unified Knowledge Graph synced (${data.textEmbedded ?? 0} text + ${data.visualEmbedded ?? 0} CLIP visual + ${data.sonicEmbedded ?? 0} sonic embedded, ${data.similarityEdgesWritten ?? 0} similarity edges, ${data.signalEntitiesProjected ?? 0} SIGNAL entities, ${data.signalRelationshipsLinked ?? 0} edges).`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'signal_discover_research_gaps',
+			family: 'signal',
+			description:
+				'Cross-reference Showrunner Media Studio Catalog Intelligence against SIGNAL Research to discover prolific or high-value creators missing SIGNAL dossiers, ranked by priority, and optionally queue the top N into SIGNAL research_topics.',
+			authorityTier: 'codrive_safe',
+			schema: z.object({
+				onlyShowrunnerCloud: z.boolean().optional().default(true),
+				minVideos: z.number().int().min(1).max(20).optional().default(1),
+				limit: z.number().int().min(1).max(100).optional().default(25),
+				queueTopN: z.number().int().min(0).max(25).optional().default(0)
+			}),
+			async execute(args, ctx) {
+				const data = await callCompilerEngine<Record<string, any>>(ctx, 'knowledge-graph/signal-gaps', {
+					method: 'POST',
+					body: JSON.stringify(args)
+				});
+				return {
+					layer1: `SIGNAL gap scan evaluated ${data.totalCreatorsEvaluated ?? 0} creator(s): ${data.unresearchedCount ?? 0} unresearched, ${data.researchedCount ?? 0} researched${data.queuedNowCount ? `, queued ${data.queuedNowCount} new SIGNAL topic(s)` : ''}.`,
+					data
 				};
 			}
 		}),
@@ -2993,6 +3048,79 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					layer1: rec
 						? `Director Dossier for "${rec.title}" (${rec.artStyle ?? 'unclassified'}, ${rec.bpm ?? '?'} BPM, ${rec.transcriptWordCount ?? 0} transcript words).`
 						: `No dossier found for ${args.key}.`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_knowledge_search',
+			family: 'compiler',
+			description:
+				'4-way Multimodal Hybrid RRF + SIGNAL Knowledge Graph + Local Cross-Encoder Reranked search across ALL Catalog Videos, Whisper Lyrics, CLIP Keyframe Visuals, and SIGNAL Research Dossiers in one unified query.',
+			authorityTier: 'read',
+			schema: z.object({
+				query: z.string().trim().min(1).max(300),
+				limit: z.number().int().min(1).max(40).optional().default(12),
+				includeVisualSearch: z.boolean().optional().default(true),
+				includeSignalSearch: z.boolean().optional().default(true),
+				rerank: z.boolean().optional().default(true),
+				onlyShowrunnerCloud: z.boolean().optional().default(false),
+				kind: z.enum(['clip', 'bumper']).optional(),
+				energyBand: z.string().max(40).optional(),
+				visualTone: z.string().max(40).optional(),
+				dominantPalette: z.string().max(40).optional(),
+				explicitFlag: z.enum(['clean', 'mild', 'viewer_discretion']).optional(),
+				language: z.string().max(12).optional(),
+				idealShowSlot: z
+					.enum([
+						'cold_open_hook',
+						'energy_spike',
+						'mid_show_breather',
+						'story_centerpiece',
+						'late_night_vibe',
+						'finale_closer',
+						'station_ident',
+						'premiere_showcase'
+					])
+					.optional(),
+				bpmMin: z.number().min(30).max(260).optional(),
+				bpmMax: z.number().min(30).max(260).optional()
+			}),
+			async execute(args, ctx) {
+				const data = await callCompilerEngine<Record<string, any>>(ctx, 'knowledge-graph/search', {
+					method: 'POST',
+					body: JSON.stringify(args)
+				});
+				return {
+					layer1: `Unified Knowledge Search for "${args.query}" returned ${(data.videoHits ?? []).length} ranked video hit(s), ${(data.signalDossierHits ?? []).length} SIGNAL dossier hit(s), and ${(data.connectedEntities ?? []).length} graph entit(ies) in ${data.elapsedMs ?? 0}ms.`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_find_related',
+			family: 'compiler',
+			description:
+				'Traverse the unified Catalog + SIGNAL Knowledge Graph for any video or creator to find visually similar next clips (CLIP keyframes), semantic/lyrical twins, sonic/BPM DJ-flow matches, and 2-hop SIGNAL ontology neighbors & research dossiers.',
+			authorityTier: 'read',
+			schema: z.object({
+				key: z.string().trim().min(1).max(512).optional(),
+				creatorName: z.string().trim().min(1).max(200).optional(),
+				limit: z.number().int().min(1).max(20).optional().default(8)
+			}),
+			async execute(args, ctx) {
+				const qs = new URLSearchParams();
+				if (args.key) qs.set('key', args.key);
+				if (args.creatorName) qs.set('creatorName', args.creatorName);
+				qs.set('limit', String(args.limit));
+				const data = await callCompilerEngine<Record<string, any>>(
+					ctx,
+					`knowledge-graph/related?${qs.toString()}`
+				);
+				return {
+					layer1: `Graph traversal found ${(data.visuallySimilarClips ?? []).length} visual twin(s), ${(data.semanticallyRelatedClips ?? []).length} semantic match(es), ${(data.sonicFlowMatches ?? []).length} sonic flow match(es), and ${(data.signalGraphNeighbors ?? []).length} SIGNAL graph edge(s).`,
 					data
 				};
 			}

@@ -23,6 +23,14 @@ import {
 import { parseRenderLogProgress } from '../../scripts/dj-sets-job-evidence.mjs';
 import { CatalogIntelligenceStore } from '../../src/lib/server/catalog-intelligence/store';
 import { synthesizeDirectorDossier } from '../../src/lib/server/catalog-intelligence/deep-analyzer';
+import {
+	discoverSignalResearchGaps,
+	findRelatedAcrossGraph,
+	syncUnifiedKnowledgeGraph,
+	unifiedKnowledgeSearch
+} from '../../src/lib/server/catalog-intelligence/knowledge-graph-bridge';
+import { createBetterSqliteD1 } from '../../packages/signal-core/src/d1-sqlite';
+import { ensureSignalSchema } from '../../packages/signal-core/src/schema';
 
 const tempDirs: string[] = [];
 function makeDbPath(): string {
@@ -38,11 +46,11 @@ afterEach(() => {
 });
 
 describe('OAEI 2.0 & Agent OS Overhaul contracts', () => {
-	it('exposes all 81 unique tools across all 8 studio families with Zod 4 io:input schemas', () => {
+	it('exposes all 85 unique tools across all 8 studio families with Zod 4 io:input schemas', () => {
 		const registry = getStudioActionRegistry();
 		const mcpTools = listStudioMcpTools();
-		expect(registry.size).toBe(81);
-		expect(mcpTools).toHaveLength(81);
+		expect(registry.size).toBe(85);
+		expect(mcpTools).toHaveLength(85);
 
 		const families = new Set([...registry.values()].map((t) => t.family));
 		expect([...families].sort()).toEqual([
@@ -377,7 +385,7 @@ describe('OAEI 2.0 & Agent OS Overhaul contracts', () => {
 
 	it('exposes tightened Agent OS loop tools (catalog coverage, deep analysis, semantic search, dossier, export, atomic set_order, 1024-char cue IDs, bulk transitions, and structured render-job progress)', () => {
 		const registry = getStudioActionRegistry();
-		expect(registry.size).toBe(81);
+		expect(registry.size).toBe(85);
 		expect(registry.has('compiler_catalog_coverage')).toBe(true);
 		expect(registry.has('compiler_deep_analyze_catalog')).toBe(true);
 		expect(registry.has('compiler_semantic_search')).toBe(true);
@@ -538,5 +546,222 @@ describe('OAEI 2.0 & Agent OS Overhaul contracts', () => {
 		} finally {
 			store.close();
 		}
+	});
+
+	it('unifies Catalog Intelligence + SIGNAL ontology graph, multimodal search, related traversal, and gap queueing', async () => {
+		const registry = getStudioActionRegistry();
+		for (const toolName of [
+			'studio_knowledge_search',
+			'studio_find_related',
+			'studio_sync_knowledge_graph',
+			'signal_discover_research_gaps'
+		]) {
+			expect(registry.has(toolName), `${toolName} registered`).toBe(true);
+		}
+
+		const dir = mkdtempSync(join(tmpdir(), 'unified-kg-test-'));
+		tempDirs.push(dir);
+		const catStore = new CatalogIntelligenceStore(join(dir, 'catalog-intelligence.db'));
+		const signalDb = createBetterSqliteD1(join(dir, 'signal.sqlite'));
+		await ensureSignalSchema(signalDb);
+
+		try {
+			catStore.upsertFromContextualItems([
+				{
+					key: 'did:test:neon-1',
+					contentDid: 'did:test:neon-1',
+					mediaDid: null,
+					sha256: '1'.repeat(64),
+					localCatalogId: null,
+					title: 'Midnight Neon Overdrive',
+					creatorName: 'Binary Beats',
+					creatorDid: null,
+					creatorEmail: null,
+					handle: '@binarybeats',
+					platform: 'youtube',
+					kind: 'clip',
+					format: 'music_video',
+					genre: 'Cyberpunk Synthwave',
+					durationSeconds: 210,
+					width: 1920,
+					height: 1080,
+					hasAudio: true,
+					availability: 'remote_downloadable',
+					localPath: null,
+					brandedPath: null,
+					reviewDecision: null,
+					researchStatus: null,
+					safetyStatus: null,
+					isPremiere: false,
+					primarySourceType: 'showrunner',
+					primarySourceName: 'musicvideoshow.ai',
+					primarySourceBaseUrl: 'https://musicvideoshow.ai',
+					sourceIds: ['showrunner:mvs'],
+					sourceNames: ['musicvideoshow.ai'],
+					downloadPolicy: 'showrunner',
+					remoteStatus: 'published',
+					uploadedAt: null,
+					thumbnailUrl: null,
+					description: 'Cyberpunk rain anthem crafted with Suno and Kling neon cinema',
+					airingCount: 2,
+					playlistAppearances: 2,
+					lastAiredAt: null,
+					daysSinceLastAired: null,
+					neverAired: false,
+					isFavorite: true,
+					priorEpisodes: ['Episode 12'],
+					integratedLufs: -14,
+					bpm: 124,
+					energy: 0.85,
+					energyBand: 'high',
+					openingCadence: null,
+					endingCadence: null,
+					recommendedExitTemplate: null,
+					tags: ['cyberpunk', 'suno', 'kling'],
+					moods: ['electric'],
+					themes: ['sci_fi'],
+					seasons: [],
+					narrativeWeight: 0.7,
+					signalDossierSlug: null,
+					signalSummary: null,
+					searchText: 'midnight neon overdrive binary beats suno kling',
+					visualAnalysisVersion: 2,
+					visualPacing: 'kinetic',
+					visualTone: 'noir_dark',
+					colorSaturation: 'neon_vivid',
+					dominantPalette: 'neon_magenta',
+					cutsPerMinute: 24,
+					averageLuminance: 65,
+					averageSaturation: 180,
+					speechVsMusicHint: 'balanced_vocal',
+					editorialTags: [],
+					cinematicNotes: [],
+					suitability: [],
+					enrichmentCount: 0
+				},
+				{
+					key: 'did:test:neon-2',
+					contentDid: 'did:test:neon-2',
+					mediaDid: null,
+					sha256: '2'.repeat(64),
+					localCatalogId: null,
+					title: 'Tokyo Chrome Rain',
+					creatorName: 'Vespera AI',
+					creatorDid: null,
+					creatorEmail: null,
+					handle: '@vespera',
+					platform: 'x',
+					kind: 'clip',
+					format: 'music_video',
+					genre: 'Cyberpunk Synthwave',
+					durationSeconds: 195,
+					width: 1920,
+					height: 1080,
+					hasAudio: true,
+					availability: 'remote_downloadable',
+					localPath: null,
+					brandedPath: null,
+					reviewDecision: null,
+					researchStatus: null,
+					safetyStatus: null,
+					isPremiere: false,
+					primarySourceType: 'showrunner',
+					primarySourceName: 'musicvideoshow.ai',
+					primarySourceBaseUrl: 'https://musicvideoshow.ai',
+					sourceIds: ['showrunner:mvs'],
+					sourceNames: ['musicvideoshow.ai'],
+					downloadPolicy: 'showrunner',
+					remoteStatus: 'published',
+					uploadedAt: null,
+					thumbnailUrl: null,
+					description: 'Dark cyberpunk neon streetlights rendered with Kling',
+					airingCount: 1,
+					playlistAppearances: 1,
+					lastAiredAt: null,
+					daysSinceLastAired: null,
+					neverAired: false,
+					isFavorite: false,
+					priorEpisodes: ['Episode 12'],
+					integratedLufs: -14.5,
+					bpm: 122,
+					energy: 0.82,
+					energyBand: 'high',
+					openingCadence: null,
+					endingCadence: null,
+					recommendedExitTemplate: null,
+					tags: ['cyberpunk', 'kling'],
+					moods: ['moody'],
+					themes: ['sci_fi'],
+					seasons: [],
+					narrativeWeight: 0.65,
+					signalDossierSlug: null,
+					signalSummary: null,
+					searchText: 'tokyo chrome rain vespera kling',
+					visualAnalysisVersion: 2,
+					visualPacing: 'kinetic',
+					visualTone: 'noir_dark',
+					colorSaturation: 'neon_vivid',
+					dominantPalette: 'neon_magenta',
+					cutsPerMinute: 22,
+					averageLuminance: 60,
+					averageSaturation: 175,
+					speechVsMusicHint: 'balanced_vocal',
+					editorialTags: [],
+					cinematicNotes: [],
+					suitability: [],
+					enrichmentCount: 0
+				}
+			]);
+		} finally {
+			catStore.close();
+		}
+
+		// Sync embeddings + similarity edges + SIGNAL ontology projection (offline test seam)
+		const syncRes = await syncUnifiedKnowledgeGraph({
+			artifactRoot: dir,
+			signalDb,
+			includeVisualEmbeddings: false,
+			modelOptions: { allowDownload: false }
+		});
+		expect(syncRes.textEmbedded).toBe(2);
+		expect(syncRes.sonicEmbedded).toBe(2);
+		expect(syncRes.similarityEdgesWritten).toBeGreaterThan(0);
+		expect(syncRes.signalEntitiesProjected).toBeGreaterThanOrEqual(4);
+		expect(syncRes.signalRelationshipsLinked).toBeGreaterThanOrEqual(4);
+
+		// Unified 4-way GraphRAG search
+		const searchRes = await unifiedKnowledgeSearch({
+			artifactRoot: dir,
+			signalDb,
+			query: 'cyberpunk neon Kling Suno',
+			includeVisualSearch: false,
+			modelOptions: { allowDownload: false }
+		});
+		expect(searchRes.videoHits.length).toBe(2);
+		expect(searchRes.videoHits[0].detectedTools).toContain('Kling');
+		expect(searchRes.connectedEntities.some((e) => e.canonicalName === 'Kling')).toBe(true);
+
+		// Graph traversal + sonic/semantic neighbors
+		const relRes = await findRelatedAcrossGraph({
+			artifactRoot: dir,
+			signalDb,
+			itemKeyOrDid: 'did:test:neon-1'
+		});
+		expect(relRes.anchorVideo?.title).toBe('Midnight Neon Overdrive');
+		expect(relRes.sonicFlowMatches.some((m) => m.itemKey === 'did:test:neon-2')).toBe(true);
+		expect(relRes.signalGraphNeighbors.length).toBeGreaterThan(0);
+
+		// Closed-loop SIGNAL research gap discovery & queueing
+		const gapRes = await discoverSignalResearchGaps({
+			artifactRoot: dir,
+			signalDb,
+			onlyShowrunnerCloud: true,
+			queueTopN: 1
+		});
+		expect(gapRes.totalCreatorsEvaluated).toBe(2);
+		expect(gapRes.queuedNowCount).toBe(1);
+		expect(gapRes.queuedTopicIds).toHaveLength(1);
+		expect(gapRes.gaps[0].creatorName).toBe('Binary Beats');
+		expect(gapRes.gaps[0].signalStatus).toBe('topic_queued');
 	});
 });

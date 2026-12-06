@@ -96,6 +96,11 @@ export function chunkMarkdown(markdown: string, maxChars = 700): Array<{
 	return chunks;
 }
 
+export type SignalTextEmbedder = (
+	text: string,
+	kind: 'query' | 'passage'
+) => Promise<{ modelId: string; vector: Float32Array }>;
+
 export async function indexDocumentAndCaptures(
 	db: SignalDatabase,
 	input: {
@@ -104,8 +109,9 @@ export async function indexDocumentAndCaptures(
 		title: string;
 		markdown: string;
 		sourceKind?: 'doc' | 'capture' | 'transcript' | 'media';
+		embedder?: SignalTextEmbedder;
 	}
-): Promise<{ chunkCount: number }> {
+): Promise<{ chunkCount: number; embedModel: string }> {
 	const now = new Date().toISOString();
 	const sourceKind = input.sourceKind ?? 'doc';
 	const chunks = chunkMarkdown(input.markdown);
@@ -120,10 +126,20 @@ export async function indexDocumentAndCaptures(
 	}
 
 	let count = 0;
+	let usedModel = 'hash_ngram_v1';
 	for (let i = 0; i < chunks.length; i++) {
 		const c = chunks[i];
 		const contextual = `${input.title} · ${c.headingPath}\n${c.body}`;
-		const vec = hashNgramEmbed(contextual);
+		let vec: Float32Array;
+		let embedModel = 'hash_ngram_v1';
+		if (input.embedder) {
+			const res = await input.embedder(contextual, 'passage');
+			vec = res.vector;
+			embedModel = res.modelId;
+			usedModel = embedModel;
+		} else {
+			vec = hashNgramEmbed(contextual);
+		}
 		const vecB64 = packFloat32(vec);
 		const id = `chk-${createHash('sha256')
 			.update(`${input.docSlug ?? ''}:${input.topicId ?? ''}:${sourceKind}:${i}:${c.body.slice(0, 80)}`)
@@ -152,9 +168,9 @@ export async function indexDocumentAndCaptures(
 			.prepare(
 				`INSERT OR REPLACE INTO research_index_chunks
 				 (id, topic_id, doc_slug, source_kind, modality, chunk_text, embed_model, embed_dim, vector_b64, vector_norm, created_at)
-				 VALUES (?, ?, ?, ?, 'text', ?, 'hash_ngram_v1', ?, ?, 1.0, ?)`
+				 VALUES (?, ?, ?, ?, 'text', ?, ?, ?, ?, 1.0, ?)`
 			)
-			.bind(id, input.topicId ?? null, input.docSlug ?? null, sourceKind, contextual, EMBED_DIM, vecB64, now)
+			.bind(id, input.topicId ?? null, input.docSlug ?? null, sourceKind, contextual, embedModel, vec.length, vecB64, now)
 			.run();
 
 		await db.prepare(`DELETE FROM research_chunk_fts WHERE chunk_id = ?`).bind(id).run();
@@ -171,13 +187,54 @@ export async function indexDocumentAndCaptures(
 		await db
 			.prepare(
 				`INSERT INTO research_index_jobs (id, topic_id, embed_model, chunk_count, status, created_at, completed_at)
-				 VALUES (?, ?, 'hash_ngram_v1', ?, 'succeeded', ?, ?)`
+				 VALUES (?, ?, ?, ?, 'succeeded', ?, ?)`
 			)
-			.bind(`idx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, input.topicId, count, now, now)
+			.bind(`idx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, input.topicId, usedModel, count, now, now)
 			.run();
 	}
 
-	return { chunkCount: count };
+	return { chunkCount: count, embedModel: usedModel };
+}
+
+/** Upgrade legacy hash_ngram_v1 SIGNAL chunks in-place to real neural embeddings. */
+export async function reembedSignalChunks(
+	db: SignalDatabase,
+	embedder: SignalTextEmbedder,
+	options: { targetModelId?: string; limit?: number } = {}
+): Promise<{ upgradedCount: number; skippedCount: number; modelId: string }> {
+	const limit = Math.max(1, Math.min(2000, options.limit ?? 500));
+	const targetModelId = options.targetModelId;
+	const rows = await db
+		.prepare(
+			targetModelId
+				? `SELECT id, chunk_text, embed_model FROM research_index_chunks WHERE embed_model != ? LIMIT ?`
+				: `SELECT id, chunk_text, embed_model FROM research_index_chunks WHERE embed_model = 'hash_ngram_v1' LIMIT ?`
+		)
+		.bind(...(targetModelId ? [targetModelId, limit] : [limit]))
+		.all<{ id: string; chunk_text: string; embed_model: string }>();
+
+	let upgradedCount = 0;
+	let skippedCount = 0;
+	let usedModel = targetModelId ?? 'hash_ngram_v1';
+
+	for (const row of rows.results) {
+		if (!row.chunk_text?.trim()) {
+			skippedCount += 1;
+			continue;
+		}
+		const embedded = await embedder(row.chunk_text, 'passage');
+		usedModel = embedded.modelId;
+		await db
+			.prepare(
+				`UPDATE research_index_chunks
+				 SET embed_model = ?, embed_dim = ?, vector_b64 = ?, vector_norm = 1.0
+				 WHERE id = ?`
+			)
+			.bind(embedded.modelId, embedded.vector.length, packFloat32(embedded.vector), row.id)
+			.run();
+		upgradedCount += 1;
+	}
+	return { upgradedCount, skippedCount, modelId: usedModel };
 }
 
 export interface HybridSearchHit {
@@ -194,12 +251,13 @@ export interface HybridSearchHit {
 export async function hybridSearchChunks(
 	db: SignalDatabase,
 	query: string,
-	options: { topicId?: string | null; limit?: number } = {}
+	options: { topicId?: string | null; limit?: number; embedder?: SignalTextEmbedder } = {}
 ): Promise<HybridSearchHit[]> {
 	const clean = query.trim();
 	if (!clean) return [];
 	const limit = Math.min(30, Math.max(1, options.limit ?? 12));
-	const qVec = hashNgramEmbed(clean);
+	const hashVec = hashNgramEmbed(clean);
+	const neuralQuery = options.embedder ? await options.embedder(clean, 'query').catch(() => null) : null;
 	const ftsTerms = clean
 		.replace(/[^a-zA-Z0-9@#_\s]+/g, ' ')
 		.split(/\s+/)
@@ -226,12 +284,12 @@ export async function hybridSearchChunks(
 		}
 	}
 
-	// 2. Vector cosine scan over local chunks
+	// 2. Vector cosine scan over local chunks (dimension/model matched)
 	const chunkRows = await db
 		.prepare(
 			options.topicId
-				? `SELECT id, topic_id, doc_slug, source_kind, chunk_text, vector_b64 FROM research_index_chunks WHERE topic_id = ? LIMIT 400`
-				: `SELECT id, topic_id, doc_slug, source_kind, chunk_text, vector_b64 FROM research_index_chunks ORDER BY created_at DESC LIMIT 600`
+				? `SELECT id, topic_id, doc_slug, source_kind, chunk_text, embed_model, embed_dim, vector_b64 FROM research_index_chunks WHERE topic_id = ? LIMIT 400`
+				: `SELECT id, topic_id, doc_slug, source_kind, chunk_text, embed_model, embed_dim, vector_b64 FROM research_index_chunks ORDER BY created_at DESC LIMIT 600`
 		)
 		.bind(...(options.topicId ? [options.topicId] : []))
 		.all<{
@@ -240,11 +298,19 @@ export async function hybridSearchChunks(
 			doc_slug: string | null;
 			source_kind: string;
 			chunk_text: string;
+			embed_model: string | null;
+			embed_dim: number | null;
 			vector_b64: string;
 		}>();
 
 	const scored = chunkRows.results.map((row) => {
-		const vecScore = cosineSimilarity(qVec, unpackFloat32(row.vector_b64));
+		const chunkVec = unpackFloat32(row.vector_b64);
+		let vecScore = 0;
+		if (neuralQuery && chunkVec.length === neuralQuery.vector.length && row.embed_model === neuralQuery.modelId) {
+			vecScore = cosineSimilarity(neuralQuery.vector, chunkVec);
+		} else if (chunkVec.length === hashVec.length) {
+			vecScore = cosineSimilarity(hashVec, chunkVec);
+		}
 		return { row, vecScore };
 	});
 	scored.sort((a, b) => b.vecScore - a.vecScore);

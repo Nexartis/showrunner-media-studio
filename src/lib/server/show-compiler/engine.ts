@@ -118,6 +118,13 @@ import {
 	type IdealShowSlot
 } from '../catalog-intelligence/store.ts';
 import { runDeepCatalogAnalysisBatch } from '../catalog-intelligence/deep-analyzer.ts';
+import {
+	discoverSignalResearchGaps,
+	findRelatedAcrossGraph,
+	syncUnifiedKnowledgeGraph,
+	unifiedKnowledgeSearch
+} from '../catalog-intelligence/knowledge-graph-bridge.ts';
+import { getEmbeddedSignalRuntime } from '../signal-runtime.ts';
 
 function sha256LocalFile(filePath: string): string {
 	const hash = createHash('sha256');
@@ -3878,6 +3885,111 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				} finally {
 					store.close();
 				}
+			}
+
+			if (normalized === '/knowledge-graph/sync' && method === 'POST') {
+				let body: Record<string, unknown> = {};
+				try {
+					const raw = await readBoundedText(request);
+					body = raw.trim() ? (JSON.parse(raw) as Record<string, unknown>) : {};
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
+				const signalRt = await getEmbeddedSignalRuntime().catch(() => null);
+				const result = await syncUnifiedKnowledgeGraph({
+					artifactRoot,
+					signalDb: signalRt?.db ?? null,
+					includeTextEmbeddings: body.includeTextEmbeddings !== false,
+					includeVisualEmbeddings: body.includeVisualEmbeddings !== false,
+					includeSonicVectors: body.includeSonicVectors !== false,
+					recomputeSimilarityEdges: body.recomputeSimilarityEdges !== false,
+					projectToSignalOntology: body.projectToSignalOntology !== false,
+					upgradeSignalChunks: body.upgradeSignalChunks !== false,
+					topKPerModality:
+						typeof body.topKPerModality === 'number' ? body.topKPerModality : undefined,
+					maxItems: typeof body.maxItems === 'number' ? body.maxItems : undefined
+				});
+				return jsonResponse(200, result);
+			}
+
+			if (normalized === '/knowledge-graph/search' && method === 'POST') {
+				let body: Record<string, unknown> = {};
+				try {
+					const raw = await readBoundedText(request);
+					body = raw.trim() ? (JSON.parse(raw) as Record<string, unknown>) : {};
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const query = typeof body.query === 'string' ? body.query.trim() : '';
+				if (!query) return jsonResponse(400, { ok: false, error: 'query_required' });
+				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
+				const signalRt = await getEmbeddedSignalRuntime().catch(() => null);
+				const result = await unifiedKnowledgeSearch({
+					artifactRoot,
+					signalDb: signalRt?.db ?? null,
+					query,
+					limit: typeof body.limit === 'number' ? body.limit : 12,
+					includeVisualSearch: body.includeVisualSearch !== false,
+					includeSignalSearch: body.includeSignalSearch !== false,
+					rerank: body.rerank !== false,
+					onlyShowrunnerCloud: body.onlyShowrunnerCloud === true,
+					kind: body.kind === 'clip' || body.kind === 'bumper' ? body.kind : undefined,
+					energyBand: typeof body.energyBand === 'string' ? body.energyBand : undefined,
+					visualTone: typeof body.visualTone === 'string' ? body.visualTone : undefined,
+					dominantPalette: typeof body.dominantPalette === 'string' ? body.dominantPalette : undefined,
+					explicitFlag:
+						body.explicitFlag === 'clean' ||
+						body.explicitFlag === 'mild' ||
+						body.explicitFlag === 'viewer_discretion'
+							? body.explicitFlag
+							: undefined,
+					language: typeof body.language === 'string' ? body.language : undefined,
+					idealShowSlot: typeof body.idealShowSlot === 'string' ? (body.idealShowSlot as IdealShowSlot) : undefined,
+					bpmMin: typeof body.bpmMin === 'number' ? body.bpmMin : undefined,
+					bpmMax: typeof body.bpmMax === 'number' ? body.bpmMax : undefined
+				});
+				return jsonResponse(200, result);
+			}
+
+			if (normalized === '/knowledge-graph/related' && method === 'GET') {
+				const key = url.searchParams.get('key')?.trim() || undefined;
+				const creatorName = url.searchParams.get('creatorName')?.trim() || undefined;
+				if (!key && !creatorName) {
+					return jsonResponse(400, { ok: false, error: 'key_or_creator_required' });
+				}
+				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
+				const signalRt = await getEmbeddedSignalRuntime().catch(() => null);
+				const limit = url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : 8;
+				const result = await findRelatedAcrossGraph({
+					artifactRoot,
+					signalDb: signalRt?.db ?? null,
+					itemKeyOrDid: key,
+					creatorName,
+					limit
+				});
+				return jsonResponse(200, result);
+			}
+
+			if (normalized === '/knowledge-graph/signal-gaps' && method === 'POST') {
+				let body: Record<string, unknown> = {};
+				try {
+					const raw = await readBoundedText(request);
+					body = raw.trim() ? (JSON.parse(raw) as Record<string, unknown>) : {};
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
+				const signalRt = await getEmbeddedSignalRuntime();
+				const result = await discoverSignalResearchGaps({
+					artifactRoot,
+					signalDb: signalRt.db,
+					onlyShowrunnerCloud: body.onlyShowrunnerCloud === true,
+					minVideos: typeof body.minVideos === 'number' ? body.minVideos : 1,
+					limit: typeof body.limit === 'number' ? body.limit : 25,
+					queueTopN: typeof body.queueTopN === 'number' ? body.queueTopN : 0
+				});
+				return jsonResponse(200, result);
 			}
 
 			if (normalized === '/transition-suggestions' && method === 'GET') {

@@ -177,6 +177,29 @@ export interface DeepCatalogSearchFilters {
 	limit?: number;
 }
 
+export type EmbeddingModality = 'text_neural' | 'visual_clip' | 'sonic_dsp';
+
+export interface CatalogEmbeddingRow {
+	itemKey: string;
+	modality: EmbeddingModality;
+	modelId: string;
+	dim: number;
+	vectorBlob: Buffer;
+	contentHash: string;
+	updatedAt: string;
+}
+
+export type SimilarityEdgeType = 'semantic' | 'visual' | 'sonic' | 'blended';
+
+export interface CatalogSimilarityEdge {
+	sourceKey: string;
+	targetKey: string;
+	edgeType: SimilarityEdgeType;
+	score: number;
+	reason: string;
+	updatedAt: string;
+}
+
 export interface DeepCatalogCoverageSummary {
 	schema: typeof CATALOG_INTELLIGENCE_DB_SCHEMA;
 	dbPath: string;
@@ -311,6 +334,31 @@ CREATE VIRTUAL TABLE IF NOT EXISTS catalog_fts USING fts5(
 	art_style,
 	facets_text
 );
+
+CREATE TABLE IF NOT EXISTS catalog_embeddings (
+	item_key TEXT NOT NULL REFERENCES catalog_items(item_key) ON DELETE CASCADE,
+	modality TEXT NOT NULL CHECK (modality IN ('text_neural', 'visual_clip', 'sonic_dsp')),
+	model_id TEXT NOT NULL,
+	dim INTEGER NOT NULL,
+	vector_blob BLOB NOT NULL,
+	content_hash TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	PRIMARY KEY (item_key, modality)
+);
+
+CREATE INDEX IF NOT EXISTS idx_catalog_embeddings_modality ON catalog_embeddings(modality, model_id);
+
+CREATE TABLE IF NOT EXISTS catalog_similarity_edges (
+	source_key TEXT NOT NULL REFERENCES catalog_items(item_key) ON DELETE CASCADE,
+	target_key TEXT NOT NULL REFERENCES catalog_items(item_key) ON DELETE CASCADE,
+	edge_type TEXT NOT NULL CHECK (edge_type IN ('semantic', 'visual', 'sonic', 'blended')),
+	score REAL NOT NULL,
+	reason TEXT NOT NULL DEFAULT '',
+	updated_at TEXT NOT NULL,
+	PRIMARY KEY (source_key, target_key, edge_type)
+);
+
+CREATE INDEX IF NOT EXISTS idx_catalog_sim_edges_source ON catalog_similarity_edges(source_key, edge_type, score DESC);
 `;
 
 function parseJsonArray<T>(raw: unknown): T[] {
@@ -1231,5 +1279,183 @@ export class CatalogIntelligenceStore {
 			byVisualTone,
 			byDominantPalette
 		};
+	}
+
+	upsertEmbedding(input: {
+		itemKey: string;
+		modality: EmbeddingModality;
+		modelId: string;
+		dim: number;
+		vectorBlob: Buffer;
+		contentHash: string;
+	}): void {
+		const now = new Date().toISOString();
+		this.db
+			.prepare(
+				`INSERT INTO catalog_embeddings (item_key, modality, model_id, dim, vector_blob, content_hash, updated_at)
+				 VALUES (@itemKey, @modality, @modelId, @dim, @vectorBlob, @contentHash, @updatedAt)
+				 ON CONFLICT(item_key, modality) DO UPDATE SET
+				   model_id = excluded.model_id,
+				   dim = excluded.dim,
+				   vector_blob = excluded.vector_blob,
+				   content_hash = excluded.content_hash,
+				   updated_at = excluded.updated_at`
+			)
+			.run({
+				itemKey: input.itemKey,
+				modality: input.modality,
+				modelId: input.modelId,
+				dim: input.dim,
+				vectorBlob: input.vectorBlob,
+				contentHash: input.contentHash,
+				updatedAt: now
+			});
+	}
+
+	getEmbeddingMeta(
+		itemKey: string,
+		modality: EmbeddingModality
+	): { contentHash: string; modelId: string } | null {
+		const row = this.db
+			.prepare(`SELECT content_hash, model_id FROM catalog_embeddings WHERE item_key = ? AND modality = ?`)
+			.get(itemKey, modality) as { content_hash: string; model_id: string } | undefined;
+		return row ? { contentHash: row.content_hash, modelId: row.model_id } : null;
+	}
+
+	listEmbeddings(modality: EmbeddingModality): CatalogEmbeddingRow[] {
+		const rows = this.db
+			.prepare(
+				`SELECT item_key, modality, model_id, dim, vector_blob, content_hash, updated_at
+				 FROM catalog_embeddings
+				 WHERE modality = ?`
+			)
+			.all(modality) as Array<Record<string, unknown>>;
+		return rows.map((r) => ({
+			itemKey: String(r.item_key),
+			modality: r.modality as EmbeddingModality,
+			modelId: String(r.model_id),
+			dim: Number(r.dim),
+			vectorBlob: Buffer.from(r.vector_blob as Uint8Array),
+			contentHash: String(r.content_hash),
+			updatedAt: String(r.updated_at)
+		}));
+	}
+
+	getEmbeddingStats(): {
+		textNeuralCount: number;
+		visualClipCount: number;
+		sonicDspCount: number;
+		similarityEdgeCount: number;
+		modelsByModality: Record<string, string>;
+	} {
+		const counts = this.db
+			.prepare(
+				`SELECT modality, model_id, COUNT(*) AS c FROM catalog_embeddings GROUP BY modality, model_id`
+			)
+			.all() as Array<{ modality: string; model_id: string; c: number }>;
+		let textNeuralCount = 0;
+		let visualClipCount = 0;
+		let sonicDspCount = 0;
+		const modelsByModality: Record<string, string> = {};
+		for (const row of counts) {
+			if (row.modality === 'text_neural') textNeuralCount += row.c;
+			if (row.modality === 'visual_clip') visualClipCount += row.c;
+			if (row.modality === 'sonic_dsp') sonicDspCount += row.c;
+			modelsByModality[row.modality] = row.model_id;
+		}
+		const edgeRow = this.db
+			.prepare(`SELECT COUNT(*) AS c FROM catalog_similarity_edges`)
+			.get() as { c: number } | undefined;
+		return {
+			textNeuralCount,
+			visualClipCount,
+			sonicDspCount,
+			similarityEdgeCount: edgeRow?.c ?? 0,
+			modelsByModality
+		};
+	}
+
+	replaceAllSimilarityEdges(
+		edges: readonly Omit<CatalogSimilarityEdge, 'updatedAt'>[]
+	): number {
+		const now = new Date().toISOString();
+		const tx = this.db.transaction(() => {
+			this.db.prepare(`DELETE FROM catalog_similarity_edges`).run();
+			const insert = this.db.prepare(
+				`INSERT OR REPLACE INTO catalog_similarity_edges
+				 (source_key, target_key, edge_type, score, reason, updated_at)
+				 VALUES (@sourceKey, @targetKey, @edgeType, @score, @reason, @updatedAt)`
+			);
+			for (const e of edges) {
+				insert.run({ ...e, updatedAt: now });
+			}
+		});
+		tx();
+		return edges.length;
+	}
+
+	getSimilarityNeighbors(
+		sourceKey: string,
+		options?: { edgeType?: SimilarityEdgeType; limit?: number }
+	): Array<CatalogSimilarityEdge & { target: DeepCatalogRecord }> {
+		const limit = Math.max(1, Math.min(30, options?.limit ?? 10));
+		const rows = options?.edgeType
+			? (this.db
+					.prepare(
+						`SELECT e.*, ci.item_key AS t_item_key
+						 FROM catalog_similarity_edges e
+						 JOIN catalog_items ci ON ci.item_key = e.target_key
+						 WHERE e.source_key = ? AND e.edge_type = ?
+						 ORDER BY e.score DESC
+						 LIMIT ?`
+					)
+					.all(sourceKey, options.edgeType, limit) as Array<Record<string, unknown>>)
+			: (this.db
+					.prepare(
+						`SELECT e.*, ci.item_key AS t_item_key
+						 FROM catalog_similarity_edges e
+						 JOIN catalog_items ci ON ci.item_key = e.target_key
+						 WHERE e.source_key = ?
+						 ORDER BY e.score DESC
+						 LIMIT ?`
+					)
+					.all(sourceKey, limit) as Array<Record<string, unknown>>);
+
+		const out: Array<CatalogSimilarityEdge & { target: DeepCatalogRecord }> = [];
+		for (const row of rows) {
+			const target = this.getByIdOrKey(String(row.target_key));
+			if (!target) continue;
+			out.push({
+				sourceKey: String(row.source_key),
+				targetKey: String(row.target_key),
+				edgeType: row.edge_type as SimilarityEdgeType,
+				score: Number(row.score),
+				reason: String(row.reason ?? ''),
+				updatedAt: String(row.updated_at),
+				target
+			});
+		}
+		return out;
+	}
+
+	searchFtsRanked(query: string, limit = 50): Array<{ itemKey: string; rank: number }> {
+		const tokens = query
+			.trim()
+			.replace(/[^\p{L}\p{N}_]+/gu, ' ')
+			.split(/\s+/)
+			.filter((t) => t.length >= 2)
+			.slice(0, 10);
+		if (tokens.length === 0) return [];
+		const matchExpr = tokens.map((t) => `"${t}"*`).join(' OR ');
+		try {
+			const rows = this.db
+				.prepare(
+					`SELECT item_key FROM catalog_fts WHERE catalog_fts MATCH ? ORDER BY bm25(catalog_fts) ASC LIMIT ?`
+				)
+				.all(matchExpr, limit) as Array<{ item_key: string }>;
+			return rows.map((r, idx) => ({ itemKey: r.item_key, rank: idx + 1 }));
+		} catch {
+			return [];
+		}
 	}
 }
