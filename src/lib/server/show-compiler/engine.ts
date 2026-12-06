@@ -3809,6 +3809,9 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					force: body.force === true,
 					...(Array.isArray(body.itemKeys)
 						? { itemKeys: body.itemKeys.filter((v): v is string => typeof v === 'string') }
+						: {}),
+					...(Array.isArray(body.excludeKeys)
+						? { excludeKeys: body.excludeKeys.filter((v): v is string => typeof v === 'string') }
 						: {})
 				});
 				return jsonResponse(200, result);

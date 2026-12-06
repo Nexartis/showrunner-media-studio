@@ -235,7 +235,7 @@ export async function generateKeyframeContactSheet(input: {
 				'4',
 				tmpPath
 			],
-			{ timeout: 60_000, maxBuffer: 4 * 1024 * 1024 }
+			{ timeout: 180_000, maxBuffer: 4 * 1024 * 1024 }
 		);
 		if (existsSync(tmpPath) && statSync(tmpPath).size > 1024) {
 			const { renameSync } = await import('node:fs');
@@ -295,7 +295,7 @@ export async function transcribeWithLocalWhisper(input: {
 				'pcm_s16le',
 				wavPath
 			],
-			{ timeout: 60_000, maxBuffer: 4 * 1024 * 1024 }
+			{ timeout: 180_000, maxBuffer: 4 * 1024 * 1024 }
 		);
 		if (!existsSync(wavPath)) return null;
 
@@ -642,7 +642,7 @@ async function resolveShowrunnerDownloadUrl(
 			const res = await fetch(candidate.url, {
 				method: 'GET',
 				headers,
-				redirect: candidate.auth ? 'follow' : 'error',
+				redirect: 'follow',
 				cache: 'no-store',
 				signal: AbortSignal.timeout(15_000)
 			});
@@ -668,32 +668,48 @@ async function downloadToTempScratch(input: {
 }): Promise<{ filePath: string; sha256: string; bytes: number }> {
 	mkdirSync(input.scratchDir, { recursive: true });
 	const tempPath = join(input.scratchDir, `stream-${randomUUID().slice(0, 12)}.mp4`);
-	const res = await fetch(input.url, {
-		method: 'GET',
-		headers: input.auth ? input.authHeaders : {},
-		redirect: input.auth ? 'follow' : 'error',
-		cache: 'no-store',
-		signal: AbortSignal.timeout(180_000)
-	});
-	if (input.auth && input.session) absorbDesktopSetCookieRotation(res, input.session);
-	if (!res.ok || !res.body) {
-		await res.body?.cancel().catch(() => {});
-		throw new Error(`cloud_download_http_${res.status}`);
-	}
-	const hash = createHash('sha256');
-	let bytes = 0;
-	const writer = createWriteStream(tempPath);
-	const nodeStream = Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream);
-	nodeStream.on('data', (chunk: Buffer) => {
-		hash.update(chunk);
-		bytes += chunk.length;
-	});
+	const controller = new AbortController();
+	const HARD_CAP_MS = 25 * 60_000;
+	const STALL_TIMEOUT_MS = 90_000;
+	const hardTimer = setTimeout(() => controller.abort(new Error('cloud_download_hard_timeout')), HARD_CAP_MS);
+	let stallTimer: ReturnType<typeof setTimeout> | null = null;
+	const armStall = () => {
+		if (stallTimer) clearTimeout(stallTimer);
+		stallTimer = setTimeout(() => controller.abort(new Error('cloud_download_stalled')), STALL_TIMEOUT_MS);
+	};
+	armStall();
 	try {
-		await pipeline(nodeStream, writer);
-		return { filePath: tempPath, sha256: hash.digest('hex'), bytes };
-	} catch (err) {
-		rmSync(tempPath, { force: true });
-		throw err;
+		const res = await fetch(input.url, {
+			method: 'GET',
+			headers: input.auth ? input.authHeaders : {},
+			redirect: 'follow',
+			cache: 'no-store',
+			signal: controller.signal
+		});
+		if (input.auth && input.session) absorbDesktopSetCookieRotation(res, input.session);
+		if (!res.ok || !res.body) {
+			await res.body?.cancel().catch(() => {});
+			throw new Error(`cloud_download_http_${res.status}`);
+		}
+		const hash = createHash('sha256');
+		let bytes = 0;
+		const writer = createWriteStream(tempPath);
+		const nodeStream = Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream);
+		nodeStream.on('data', (chunk: Buffer) => {
+			armStall();
+			hash.update(chunk);
+			bytes += chunk.length;
+		});
+		try {
+			await pipeline(nodeStream, writer);
+			return { filePath: tempPath, sha256: hash.digest('hex'), bytes };
+		} catch (err) {
+			rmSync(tempPath, { force: true });
+			throw err;
+		}
+	} finally {
+		clearTimeout(hardTimer);
+		if (stallTimer) clearTimeout(stallTimer);
 	}
 }
 
@@ -709,6 +725,7 @@ export interface DeepAnalyzeBatchOptions {
 	includeContactSheet?: boolean;
 	force?: boolean;
 	itemKeys?: readonly string[];
+	excludeKeys?: readonly string[];
 	onProgress?: (event: {
 		completed: number;
 		total: number;
@@ -785,8 +802,12 @@ export async function runDeepCatalogAnalysisBatch(
 
 		const allRecords = store.listAll();
 		const explicitKeys = options.itemKeys?.length ? new Set(options.itemKeys) : null;
+		const excludedKeys = options.excludeKeys?.length ? new Set(options.excludeKeys) : null;
 
 		const candidates = allRecords.filter((rec) => {
+			if (excludedKeys && (excludedKeys.has(rec.itemKey) || (rec.contentDid && excludedKeys.has(rec.contentDid)))) {
+				return false;
+			}
 			if (explicitKeys && !explicitKeys.has(rec.itemKey) && (!rec.contentDid || !explicitKeys.has(rec.contentDid))) {
 				return false;
 			}
@@ -805,6 +826,18 @@ export async function runDeepCatalogAnalysisBatch(
 			const needsTranscript = whisperActive && !rec.analyzedTranscriptAt;
 			const needsDossier = rec.dossierTier === 'none';
 			return needsDspOrVisual || needsSheet || needsTranscript || needsDossier;
+		});
+
+		// Prioritize instant local-disk items first, then shorter cloud videos before huge full-length episodes
+		candidates.sort((a, b) => {
+			const aLocal =
+				localPathByKey.has(a.itemKey) || (a.contentDid ? localPathByKey.has(a.contentDid) : false) ? 0 : 1;
+			const bLocal =
+				localPathByKey.has(b.itemKey) || (b.contentDid ? localPathByKey.has(b.contentDid) : false) ? 0 : 1;
+			if (aLocal !== bLocal) return aLocal - bLocal;
+			const aDur = a.durationSeconds ?? 240;
+			const bDur = b.durationSeconds ?? 240;
+			return aDur - bDur;
 		});
 
 		const selected = candidates.slice(0, limit);

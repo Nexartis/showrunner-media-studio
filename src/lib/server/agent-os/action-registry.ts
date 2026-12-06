@@ -2871,7 +2871,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description:
 				'Run the highest-quality Stream-Analyze-Evict deep catalog analysis pipeline (FFmpeg Audio DSP + Visual Cinematography v2 + 3x3 keyframe contact sheet + local Whisper small multilingual lyric/speech transcription + Director Dossier) persisted in the local SQLite catalog-intelligence.db knowledge store.',
 			authorityTier: 'codrive_safe',
-			timeoutMs: 600_000,
+			timeoutMs: 1_800_000,
 			schema: z.object({
 				scope: z.enum(['showrunner_cloud', 'on_disk', 'all']).optional().default('showrunner_cloud'),
 				limit: z.number().int().min(1).max(300).optional().default(20),
@@ -2880,7 +2880,8 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				includeContactSheet: z.boolean().optional().default(true),
 				syncSources: z.boolean().optional().default(false),
 				force: z.boolean().optional().default(false),
-				itemKeys: z.array(z.string().min(1).max(512)).max(100).optional()
+				itemKeys: z.array(z.string().min(1).max(512)).max(100).optional(),
+				excludeKeys: z.array(z.string().min(1).max(512)).max(300).optional()
 			}),
 			async execute(args, ctx) {
 				const data = await callCompilerEngine<Record<string, any>>(ctx, 'deep-analyze-catalog', {
