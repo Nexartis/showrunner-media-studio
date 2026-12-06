@@ -2,7 +2,7 @@
 <script lang="ts">
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
-	import { TimelineRulerHeader, WorkspaceHeader } from '$lib/components/shared';
+	import { TimelineRulerHeader, VideoScrubOverlay, WorkspaceHeader } from '$lib/components/shared';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import { formatBytes } from '$lib/utils/format';
 	import ReviewQueue from './ReviewQueue.svelte';
@@ -11,7 +11,11 @@
 	import CompilationInsightsPanel from './show-compiler/CompilationInsightsPanel.svelte';
 	import ConceptArchitectDrawer from './show-compiler/ConceptArchitectDrawer.svelte';
 	import ShowCompilerModals, { type ActiveCompilerModal } from './show-compiler/ShowCompilerModals.svelte';
-	import { studioLayout } from '$lib/studio/workspace-preferences.svelte';
+	import {
+		DEFAULT_CATALOG_WIDTH,
+		DEFAULT_STUDIO_MONITOR_HEIGHT,
+		studioLayout
+	} from '$lib/studio/workspace-preferences.svelte';
 	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
 	import './show-compiler/studio-controls.css';
 	import {
@@ -189,7 +193,7 @@
 			const nextH = startHeight + (moveEv.clientY - startY);
 			studioLayout.patchCompiler({
 				monitorHeight: nextH,
-				monitorMode: nextH >= 340 ? 'theater' : 'standard'
+				monitorMode: nextH >= 490 ? 'theater' : 'standard'
 			});
 		};
 		const onUp = () => {
@@ -207,6 +211,8 @@
 	let playerMuted = $state(true);
 	let isPlaying = $state(false);
 	let playerCurrentTime = $state(0);
+	let playerDuration = $state(0);
+	let videoStageHovered = $state(false);
 	let lastTelemetryTimeBucket = -1;
 	let videoEl = $state<HTMLVideoElement | null>(null);
 	let auditionItem = $state<CatalogItem | null>(null);
@@ -1165,6 +1171,9 @@
 	}
 
 	function handleVideoLoadedMetadata() {
+		if (videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
+			playerDuration = videoEl.duration;
+		}
 		if (videoEl && pendingSeekAction !== null) {
 			const action = pendingSeekAction;
 			pendingSeekAction = null;
@@ -3753,58 +3762,94 @@
 								</div>
 							</div>
 							{#if activePlayerUrl}
+								{@const fallbackMediaDuration =
+									auditionItem?.durationSeconds ??
+									(playerSource === 'playlist'
+										? catalogById.get(activeItems[playerIndex]?.id ?? '')?.durationSeconds
+										: programmeTotalSeconds) ??
+									0}
+								{@const effectiveMediaDuration =
+									playerDuration > 0 ? playerDuration : fallbackMediaDuration}
 								<div class="video-stage">
-									<video
-										bind:this={videoEl}
-										src={activePlayerUrl}
-										muted={playerMuted}
-										controls
-										playsinline
-										preload="metadata"
-										onloadedmetadata={handleVideoLoadedMetadata}
-										onplay={() => (isPlaying = true)}
-										onpause={() => (isPlaying = false)}
-										ontimeupdate={() => {
+									<!-- svelte-ignore a11y_click_events_have_key_events -->
+									<!-- svelte-ignore a11y_no_static_element_interactions -->
+									<div
+										class="video-frame-box"
+										onpointerenter={() => (videoStageHovered = true)}
+										onpointerleave={() => (videoStageHovered = false)}
+										onclick={() => {
 											if (!videoEl) return;
-											const nextTime = videoEl.currentTime;
-											playerCurrentTime = nextTime;
-											const bucket = Math.floor(nextTime / 2);
-											if (bucket !== lastTelemetryTimeBucket && activePlayerUrl) {
-												lastTelemetryTimeBucket = bucket;
-												const dur =
-													Number.isFinite(videoEl.duration) && videoEl.duration > 0
-														? videoEl.duration
-														: programmeTotalSeconds;
-												publishOperatorContext({
-													player: {
-														currentTime: Math.round(nextTime * 10) / 10,
-														duration: dur,
-														isPlaying,
-														muted: playerMuted,
-														variant: 'branded'
-													}
-												});
-											}
+											if (videoEl.paused) triggerVideoPlay();
+											else videoEl.pause();
 										}}
-										onvolumechange={() => {
-											if (videoEl) playerMuted = videoEl.muted;
-										}}
-										onended={handleVideoEnded}
-										onerror={() =>
-											(videoError =
-												playerSource === 'rendered' &&
-												activeComp &&
-												broadcastRecords[activeComp.id]?.phase === 'published_to_broadcaster'
-													? 'Published broadcast wheel was pruned locally after publishing to the channel. Switch to Order to preview tracks via Showrunner cloud.'
-													: 'Source media file is offline on disk. Connect the source archive drive or download from Showrunner.')}
-									></video>
-									{#if showSafeGuides}
-										<div class="sc-safe-action" aria-hidden="true"></div>
-										<div class="sc-safe-title" aria-hidden="true"></div>
-									{/if}
-									{#if showShortsGuide}
-										<div class="sc-safe-vertical" aria-hidden="true"></div>
-									{/if}
+									>
+										<video
+											bind:this={videoEl}
+											src={activePlayerUrl}
+											muted={playerMuted}
+											playsinline
+											preload="metadata"
+											onloadedmetadata={handleVideoLoadedMetadata}
+											ondurationchange={() => {
+												if (videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
+													playerDuration = videoEl.duration;
+												}
+											}}
+											onplay={() => (isPlaying = true)}
+											onpause={() => (isPlaying = false)}
+											ontimeupdate={() => {
+												if (!videoEl) return;
+												const nextTime = videoEl.currentTime;
+												playerCurrentTime = nextTime;
+												const bucket = Math.floor(nextTime / 2);
+												if (bucket !== lastTelemetryTimeBucket && activePlayerUrl) {
+													lastTelemetryTimeBucket = bucket;
+													const dur =
+														Number.isFinite(videoEl.duration) && videoEl.duration > 0
+															? videoEl.duration
+															: programmeTotalSeconds;
+													publishOperatorContext({
+														player: {
+															currentTime: Math.round(nextTime * 10) / 10,
+															duration: dur,
+															isPlaying,
+															muted: playerMuted,
+															variant: 'branded'
+														}
+													});
+												}
+											}}
+											onvolumechange={() => {
+												if (videoEl) playerMuted = videoEl.muted;
+											}}
+											onended={handleVideoEnded}
+											onerror={() =>
+												(videoError =
+													playerSource === 'rendered' &&
+													activeComp &&
+													broadcastRecords[activeComp.id]?.phase === 'published_to_broadcaster'
+														? 'Published broadcast wheel was pruned locally after publishing to the channel. Switch to Order to preview tracks via Showrunner cloud.'
+														: 'Source media file is offline on disk. Connect the source archive drive or download from Showrunner.')}
+										></video>
+										{#if showSafeGuides}
+											<div class="sc-safe-action" aria-hidden="true"></div>
+											<div class="sc-safe-title" aria-hidden="true"></div>
+										{/if}
+										{#if showShortsGuide}
+											<div class="sc-safe-vertical" aria-hidden="true"></div>
+										{/if}
+										<VideoScrubOverlay
+											currentTime={playerCurrentTime}
+											duration={effectiveMediaDuration}
+											hoverText={activeCueLabel}
+											stageHovered={videoStageHovered}
+											onSeek={(sec) => {
+												if (!videoEl) return;
+												videoEl.currentTime = sec;
+												playerCurrentTime = sec;
+											}}
+										/>
+									</div>
 								</div>
 								{#if videoError}
 									<p class="video-offline-note" role="status">{videoError}</p>
@@ -3880,7 +3925,10 @@
 								title="Drag to resize monitor height (double-click to reset)"
 								onpointerdown={startMonitorResize}
 								ondblclick={() =>
-									studioLayout.patchCompiler({ monitorHeight: 230, monitorMode: 'standard' })}
+									studioLayout.patchCompiler({
+										monitorHeight: DEFAULT_STUDIO_MONITOR_HEIGHT,
+										monitorMode: 'standard'
+									})}
 							></div>
 						{/if}
 					</div>
@@ -4227,6 +4275,7 @@
 								>
 									<div
 										class="cue-row"
+										class:review-only={reviewOnly}
 										class:menu-open={openCueMenuKey === cueKey}
 										role="presentation"
 										onclick={(e) => {
@@ -4655,7 +4704,7 @@
 					aria-label="Drag to resize Media Library rail"
 					title="Drag to resize Library width (double-click to reset)"
 					onpointerdown={startCatalogResize}
-					ondblclick={() => studioLayout.patchCompiler({ catalogWidth: 336 })}
+					ondblclick={() => studioLayout.patchCompiler({ catalogWidth: DEFAULT_CATALOG_WIDTH })}
 				></div>
 
 				<!-- Right column: Collapsible Working Crate + Sticky-filter Media Library -->
@@ -5233,7 +5282,7 @@
 												<span class="mono-dur">{formatBytes(entry.bytes, '')}</span>
 											</div>
 											<div class="cat-sub-line">
-												<span>
+												<span class="cat-sub-text">
 													{entry.kind === 'bumper' ? 'Bumper' : 'Video'} · {entry.artist}
 												</span>
 												<span class="mini-badge muted">{entry.folder}</span>
@@ -5316,7 +5365,7 @@
 												<span class="mono-dur">{formatDuration(entry.durationSeconds)}</span>
 											</div>
 											<div class="cat-sub-line">
-												<span>
+												<span class="cat-sub-text">
 													{humanAssetTypeLabel(entry.assetType, entry.kind)} · {entry.creatorName || 'Showrunner'}
 												</span>
 												{#if entry.kind === 'bumper'}
@@ -5690,8 +5739,25 @@
 	.video-stage {
 		position: relative;
 		width: 100%;
+		display: flex;
+		align-items: center;
+		justify-content: center;
 		overflow: hidden;
 		background: var(--color-surface-sunken);
+		border-radius: var(--radius-sm);
+	}
+	.video-frame-box {
+		position: relative;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 100%;
+		max-height: var(--monitor-max-h, 430px);
+		height: var(--monitor-max-h, 430px);
+		aspect-ratio: 16 / 9;
+		max-width: min(100%, calc(var(--monitor-max-h, 430px) * 16 / 9));
+		overflow: hidden;
+		cursor: pointer;
 	}
 	.sc-safe-action,
 	.sc-safe-title,
@@ -5910,6 +5976,10 @@
 		font-size: var(--text-xs);
 		font-weight: var(--weight-semibold);
 		cursor: pointer;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.crate-list {
 		list-style: none;
@@ -5935,12 +6005,15 @@
 	}
 	.player-card video {
 		width: 100%;
-		max-height: var(--monitor-max-h, 230px);
+		height: 100%;
+		max-height: var(--monitor-max-h, 430px);
+		object-fit: contain;
+		display: block;
 		background: var(--color-surface-sunken);
 		border-radius: var(--radius-sm);
 	}
 	.player-card.expanded video {
-		max-height: var(--monitor-max-h, 400px);
+		max-height: var(--monitor-max-h, 540px);
 	}
 	.video-empty {
 		height: 78px;
@@ -6178,6 +6251,12 @@
 		flex-direction: column;
 		gap: 0.35rem;
 	}
+	.cue-list {
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow-y: auto;
+		overflow-x: hidden;
+	}
 	.catalog-list {
 		list-style: none;
 		margin: 0;
@@ -6223,6 +6302,9 @@
 		line-height: var(--leading-snug);
 		cursor: pointer;
 	}
+	.cue-row.review-only {
+		grid-template-columns: 24px minmax(0, 1fr) auto auto auto;
+	}
 	.drag-handle {
 		cursor: grab;
 		color: var(--color-text-muted);
@@ -6258,13 +6340,17 @@
 		opacity: 1;
 		pointer-events: auto;
 	}
+	.cue-row-wrap:hover .cue-badges,
 	.cue-row-wrap:hover .cue-clock,
 	.cue-row-wrap:hover .cue-dur,
+	.cue-row-wrap:focus-within .cue-badges,
 	.cue-row-wrap:focus-within .cue-clock,
 	.cue-row-wrap:focus-within .cue-dur,
+	.cue-row.menu-open .cue-badges,
 	.cue-row.menu-open .cue-clock,
 	.cue-row.menu-open .cue-dur {
 		opacity: 0;
+		pointer-events: none;
 	}
 	.cue-idx,
 	.cue-clock,
@@ -6700,15 +6786,10 @@
 	}
 	.discovery-pill-row {
 		display: flex;
-		flex-wrap: nowrap;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.24rem;
-		overflow-x: auto;
-		scrollbar-width: none;
+		gap: 0.3rem;
 		padding-top: 0.15rem;
-	}
-	.discovery-pill-row::-webkit-scrollbar {
-		display: none;
 	}
 	.transition-default-select {
 		max-width: 14rem;

@@ -86,9 +86,10 @@
 	.focus-preview > span {
 		position: absolute;
 		left: 1rem;
-		bottom: 0.75rem;
+		top: 0.75rem;
 		font-size: 0.75rem;
 		letter-spacing: 0.08em;
+		pointer-events: none;
 	}
 	.preview-glow {
 		position: absolute;

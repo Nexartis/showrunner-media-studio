@@ -70,7 +70,7 @@
 	--density-row-px: 0.65rem;
 	--density-control-h: 30px;
 	--density-mini-h: 26px;
-	--monitor-max-h: 260px;
+	--monitor-max-h: 430px;
 
 	/* ── 2. Layout, Spacing & Radii ──────────────────────────────────────── */
 	--space-1: 0.25rem; /* 4px */
@@ -208,7 +208,7 @@
 	--density-row-px: 0.65rem;
 	--density-control-h: 28px;
 	--density-mini-h: 24px;
-	--monitor-max-h: 220px;
+	--monitor-max-h: 320px;
 }
 
 [data-ui-density='compact'] {
@@ -221,7 +221,7 @@
 	--density-row-px: 0.5rem;
 	--density-control-h: 27px;
 	--density-mini-h: 24px;
-	--monitor-max-h: 210px;
+	--monitor-max-h: 320px;
 }
 
 [data-ui-density='expanded'] {
@@ -234,5 +234,5 @@
 	--density-row-px: 0.75rem;
 	--density-control-h: 32px;
 	--density-mini-h: 28px;
-	--monitor-max-h: 400px;
+	--monitor-max-h: 540px;
 }

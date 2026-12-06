@@ -1024,7 +1024,7 @@
 					{/each}
 				</select>
 				{#if workspace}
-					<span class="wh-meta-pill">Issue #{workspace.issue.issueNumber}</span>
+					<span class="wh-meta-pill wh-center-opt">Issue #{workspace.issue.issueNumber}</span>
 				{/if}
 			</div>
 		{/snippet}
@@ -1908,6 +1908,8 @@
 		border: 0;
 	}
 	.signal-shell {
+		container-type: inline-size;
+		container-name: signal-shell;
 		display: flex;
 		flex-direction: column;
 		height: 100%;
@@ -2080,7 +2082,7 @@
 	.three-pane.focus-mode {
 		grid-template-columns: minmax(0, 1fr);
 	}
-	@media (max-width: 1120px) {
+	@container signal-shell (max-width: 1080px) {
 		.three-pane {
 			grid-template-columns: 1fr;
 			overflow-y: auto;
@@ -2437,6 +2439,8 @@
 	}
 	.source-list a,
 	.frontier-list a {
+		flex: 1;
+		min-width: 0;
 		color: var(--color-accent-interactive);
 		overflow: hidden;
 		text-overflow: ellipsis;

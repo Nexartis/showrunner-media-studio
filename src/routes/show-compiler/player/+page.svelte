@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { VideoScrubOverlay } from '$lib/components/shared';
 	import '$lib/components/studio/show-compiler/studio-controls.css';
 	import {
 		effectiveCatalogItem,
@@ -37,6 +38,8 @@
 	let playerMuted = $state(false);
 	let isPlaying = $state(false);
 	let currentTime = $state(0);
+	let mediaDuration = $state(0);
+	let stageHovered = $state(false);
 	let pendingAutoplay = $state(false);
 	let videoEl = $state<HTMLVideoElement | null>(null);
 	let videoError = $state('');
@@ -297,37 +300,62 @@
 		<div class="popout-grid">
 			<main class="stage">
 				{#if activePlayerUrl}
-					<video
-						bind:this={videoEl}
-						src={activePlayerUrl}
-						muted={playerMuted}
-						controls
-						playsinline
-						preload="metadata"
-						onloadedmetadata={() => {
-							videoError = '';
-							if (pendingAutoplay) {
-								pendingAutoplay = false;
-								triggerPlay();
-							}
+					<!-- svelte-ignore a11y_click_events_have_key_events -->
+					<!-- svelte-ignore a11y_no_static_element_interactions -->
+					<div
+						class="popout-video-frame"
+						onpointerenter={() => (stageHovered = true)}
+						onpointerleave={() => (stageHovered = false)}
+						onclick={() => {
+							if (!videoEl) return;
+							if (videoEl.paused) triggerPlay();
+							else videoEl.pause();
 						}}
-						onplay={() => (isPlaying = true)}
-						onpause={() => (isPlaying = false)}
-						ontimeupdate={() => {
-							if (videoEl) currentTime = videoEl.currentTime;
-						}}
-						onvolumechange={() => {
-							if (videoEl) playerMuted = videoEl.muted;
-						}}
-						onended={() => {
-							isPlaying = false;
-							if (playerSource === 'playlist' && playerIndex + 1 < activeItems.length) {
-								pendingAutoplay = true;
-								playerIndex += 1;
-							}
-						}}
-						onerror={() => (videoError = 'Media file could not be loaded.')}
-					></video>
+					>
+						<video
+							bind:this={videoEl}
+							src={activePlayerUrl}
+							muted={playerMuted}
+							playsinline
+							preload="metadata"
+							onloadedmetadata={() => {
+								videoError = '';
+								if (videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
+									mediaDuration = videoEl.duration;
+								}
+								if (pendingAutoplay) {
+									pendingAutoplay = false;
+									triggerPlay();
+								}
+							}}
+							onplay={() => (isPlaying = true)}
+							onpause={() => (isPlaying = false)}
+							ontimeupdate={() => {
+								if (videoEl) currentTime = videoEl.currentTime;
+							}}
+							onvolumechange={() => {
+								if (videoEl) playerMuted = videoEl.muted;
+							}}
+							onended={() => {
+								isPlaying = false;
+								if (playerSource === 'playlist' && playerIndex + 1 < activeItems.length) {
+									pendingAutoplay = true;
+									playerIndex += 1;
+								}
+							}}
+							onerror={() => (videoError = 'Media file could not be loaded.')}
+						></video>
+						<VideoScrubOverlay
+							{currentTime}
+							duration={mediaDuration || totalDuration}
+							{stageHovered}
+							onSeek={(sec) => {
+								if (!videoEl) return;
+								videoEl.currentTime = sec;
+								currentTime = sec;
+							}}
+						/>
+					</div>
 					{#if videoError}
 						<p class="err-note">{videoError}</p>
 					{/if}
@@ -446,6 +474,19 @@
 		background: var(--color-surface-sunken);
 		padding: 0.75rem;
 		min-height: 0;
+	}
+	.popout-video-frame {
+		position: relative;
+		width: 100%;
+		height: 100%;
+		max-height: 100%;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		overflow: hidden;
+		border-radius: var(--radius-sm);
+		background: var(--color-surface-bg);
+		cursor: pointer;
 	}
 	.stage video {
 		width: 100%;

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
-	import { DeliveryPanel, WorkspaceHeader } from '$lib/components/shared';
+	import { DeliveryPanel, VideoScrubOverlay, WorkspaceHeader } from '$lib/components/shared';
 	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
 	import './show-compiler/studio-controls.css';
 	import {
@@ -115,6 +115,10 @@
 
 	let activeTab = $derived<MasterTab>(initialTab);
 	let previewingCompId = $state<string | null>(null);
+	let qcVideoEl = $state<HTMLVideoElement | null>(null);
+	let qcCurrentTime = $state(0);
+	let qcDuration = $state(0);
+	let qcStageHovered = $state(false);
 	let pendingSelectCompId = $state<string | null>(null);
 
 	let plan = $state<PlanStatusResponse | null>(null);
@@ -724,14 +728,44 @@
 							></textarea>
 
 							{#if previewingCompId === comp.compId && comp.matchesRender}
-								<div class="qc-preview-box">
+								<!-- svelte-ignore a11y_click_events_have_key_events -->
+								<!-- svelte-ignore a11y_no_static_element_interactions -->
+								<div
+									class="qc-preview-box"
+									onpointerenter={() => (qcStageHovered = true)}
+									onpointerleave={() => (qcStageHovered = false)}
+									onclick={() => {
+										if (!qcVideoEl) return;
+										if (qcVideoEl.paused) void qcVideoEl.play().catch(() => {});
+										else qcVideoEl.pause();
+									}}
+								>
 									<video
-										controls
+										bind:this={qcVideoEl}
+										playsinline
 										preload="metadata"
 										src={`/api/local/show-compiler/media?comp=${encodeURIComponent(comp.compId)}&profile=broadcast`}
+										onloadedmetadata={(e) => {
+											const d = e.currentTarget.duration;
+											if (Number.isFinite(d) && d > 0) qcDuration = d;
+										}}
+										ontimeupdate={(e) => {
+											qcCurrentTime = e.currentTarget.currentTime;
+										}}
 									>
 										<track kind="captions" />
 									</video>
+									<VideoScrubOverlay
+										currentTime={qcCurrentTime}
+										duration={qcDuration || comp.runtimeSeconds || 0}
+										hoverText={comp.title || comp.name}
+										stageHovered={qcStageHovered}
+										onSeek={(sec) => {
+											if (!qcVideoEl) return;
+											qcVideoEl.currentTime = sec;
+											qcCurrentTime = sec;
+										}}
+									/>
 								</div>
 							{/if}
 
@@ -927,15 +961,17 @@
 		overflow: hidden;
 	}
 	.qc-preview-box {
+		position: relative;
 		border-radius: var(--radius-md);
 		overflow: hidden;
 		border: 1px solid var(--color-border-subtle);
 		background: var(--color-surface-sunken);
+		cursor: pointer;
 	}
 	.qc-preview-box video {
 		display: block;
 		width: 100%;
-		max-height: 260px;
+		max-height: 460px;
 		object-fit: contain;
 	}
 	.pkg-path-row {
@@ -1112,6 +1148,10 @@
 		justify-content: space-between;
 		align-items: flex-start;
 		gap: 0.75rem;
+	}
+	.review-card-head > div {
+		min-width: 0;
+		flex: 1;
 	}
 	.review-card-head h3 {
 		margin: 0;

@@ -104,8 +104,8 @@
 		background: var(--color-surface-bg);
 		border: 1px solid var(--color-border-strong);
 		border-radius: var(--radius-xl);
-		width: 580px;
-		max-width: 90vw;
+		width: 780px;
+		max-width: 92vw;
 		max-height: 90vh;
 		padding: 0;
 		color: var(--color-text-secondary);
@@ -195,7 +195,7 @@
 		background: var(--color-surface-bg);
 		border: 1px solid var(--color-surface-raised);
 		aspect-ratio: 16 / 9;
-		max-height: 280px;
+		max-height: 440px;
 		display: flex;
 		align-items: center;
 		justify-content: center;

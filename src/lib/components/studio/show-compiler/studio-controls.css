@@ -21,6 +21,7 @@
 	cursor: pointer;
 	text-decoration: none;
 	white-space: nowrap;
+	flex-shrink: 0;
 	transition:
 		background-color var(--duration-fast) var(--ease-standard),
 		border-color var(--duration-fast) var(--ease-standard),
@@ -81,6 +82,7 @@
 	color: var(--color-text-muted);
 	cursor: pointer;
 	white-space: nowrap;
+	flex-shrink: 0;
 	transition:
 		background-color var(--duration-fast) var(--ease-standard),
 		color var(--duration-fast) var(--ease-standard),

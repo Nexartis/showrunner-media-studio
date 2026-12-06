@@ -4,7 +4,7 @@
 	import { beforeNavigate } from '$app/navigation';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { Button } from '$lib/components/ui';
-	import { WorkspaceHeader } from '$lib/components/shared';
+	import { VideoScrubOverlay, WorkspaceHeader } from '$lib/components/shared';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import type { BrandingReviewItem, RebrandJob } from '$lib/server/branding-service';
 	import type { AutopilotSnapshot } from '$lib/server/showrunner-autopilot';
@@ -27,6 +27,7 @@
 	}: Props = $props();
 
 	let headerMenuOpen = $state(false);
+	let videoStageHovered = $state(false);
 
 	$effect(() => {
 		if (!headerMenuOpen || typeof document === 'undefined') return;
@@ -2306,11 +2307,12 @@
 						<!-- svelte-ignore a11y_no_static_element_interactions -->
 						<div
 							class="video-frame"
+							onpointerenter={() => (videoStageHovered = true)}
+							onpointerleave={() => (videoStageHovered = false)}
 							onclick={() => {
 								focusZone = 'monitor';
 								togglePlayPause();
 							}}
-							title="Click video to Play / Pause"
 						>
 							{#key previewSrc}
 								<video
@@ -2358,6 +2360,17 @@
 									<track kind="captions" />
 								</video>
 							{/key}
+							<VideoScrubOverlay
+								{currentTime}
+								duration={effectiveDuration}
+								stageHovered={videoStageHovered}
+								onSeek={(sec) => {
+									focusZone = 'monitor';
+									if (!previewVideoEl) return;
+									previewVideoEl.currentTime = sec;
+									currentTime = sec;
+								}}
+							/>
 						</div>
 
 						<div class="player-caption">
@@ -3377,9 +3390,10 @@
 		white-space: nowrap;
 	}
 	.video-frame {
+		position: relative;
 		width: 100%;
 		aspect-ratio: 16 / 9;
-		max-height: clamp(210px, 34vh, 380px);
+		max-height: clamp(320px, 50vh, 560px);
 		background: var(--color-surface-bg);
 		border-radius: var(--radius-md);
 		border: 1px solid var(--color-border-subtle);

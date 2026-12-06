@@ -272,12 +272,13 @@
 		position: absolute;
 		left: 0.75rem;
 		right: 0.75rem;
-		bottom: 0.6rem;
+		top: 0.6rem;
 		display: flex;
 		justify-content: space-between;
-		color: rgba(255, 255, 255, 0.6);
+		color: var(--color-text-muted);
 		font-size: 0.5rem;
 		letter-spacing: 0.13em;
+		pointer-events: none;
 	}
 	.transport {
 		display: grid;

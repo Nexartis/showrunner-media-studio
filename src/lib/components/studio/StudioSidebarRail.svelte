@@ -5,6 +5,8 @@
 	import { resolve } from '$app/paths';
 	import StudioIcon, { type StudioIconName } from '$lib/components/ui/StudioIcon.svelte';
 	import {
+		DEFAULT_STUDIO_MONITOR_HEIGHT,
+		DEFAULT_THEATER_MONITOR_HEIGHT,
 		UI_DENSITY_PRESETS,
 		UI_FONT_SCALES,
 		studioLayout,
@@ -151,12 +153,10 @@
 	function setMonitorMode(mode: CompilerMonitorMode): void {
 		studioLayout.patchCompiler({
 			monitorMode: mode,
-			...(mode === 'theater' && studioLayout.compiler.monitorHeight < 340
-				? { monitorHeight: 380 }
+			...(mode === 'theater' && studioLayout.compiler.monitorHeight < DEFAULT_THEATER_MONITOR_HEIGHT
+				? { monitorHeight: DEFAULT_THEATER_MONITOR_HEIGHT }
 				: {}),
-			...(mode === 'standard' && studioLayout.compiler.monitorHeight > 320
-				? { monitorHeight: 220 }
-				: {})
+			...(mode === 'standard' ? { monitorHeight: DEFAULT_STUDIO_MONITOR_HEIGHT } : {})
 		});
 	}
 
@@ -192,6 +192,7 @@
 	bind:this={railEl}
 	class="studio-sidebar-rail"
 	class:expanded
+	class:popover-open={displayPopoverOpen}
 	data-sidebar-state={expanded ? 'expanded' : 'collapsed'}
 	aria-label="Studio navigation rail"
 >
@@ -645,6 +646,10 @@
 
 	.studio-sidebar-rail.expanded {
 		width: var(--shell-sidebar-expanded, 208px);
+	}
+
+	.studio-sidebar-rail.popover-open {
+		z-index: var(--z-popover);
 	}
 
 	.rail-top {

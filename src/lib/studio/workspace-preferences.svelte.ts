@@ -31,7 +31,15 @@ export interface StudioWorkspacePrefsSnapshot {
 	compiler: CompilerLayoutPrefs;
 }
 
-const STORAGE_KEY = 'aimvs.studio.layout.v2';
+const STORAGE_KEY = 'aimvs.studio.layout.v3';
+const PREV_STORAGE_KEY = 'aimvs.studio.layout.v2';
+
+export const DEFAULT_STUDIO_MONITOR_HEIGHT = 430;
+export const DEFAULT_THEATER_MONITOR_HEIGHT = 540;
+export const DEFAULT_COMPACT_MONITOR_HEIGHT = 320;
+export const DEFAULT_CATALOG_WIDTH = 360;
+export const MIN_MONITOR_HEIGHT = 180;
+export const MAX_MONITOR_HEIGHT = 680;
 
 export const UI_FONT_SCALES: readonly { value: UiFontScale; label: string }[] = [
 	{ value: 0.92, label: '92%' },
@@ -77,7 +85,7 @@ export function presetCompilerDefaults(preset: UiDensityPreset): CompilerLayoutP
 		case 'minimal':
 			return {
 				monitorMode: 'mini',
-				monitorHeight: 190,
+				monitorHeight: DEFAULT_COMPACT_MONITOR_HEIGHT,
 				scrubberOpen: false,
 				nightOpen: false,
 				conceptExpanded: false,
@@ -90,20 +98,20 @@ export function presetCompilerDefaults(preset: UiDensityPreset): CompilerLayoutP
 		case 'compact':
 			return {
 				monitorMode: 'standard',
-				monitorHeight: 190,
+				monitorHeight: DEFAULT_COMPACT_MONITOR_HEIGHT,
 				scrubberOpen: false,
 				nightOpen: false,
 				conceptExpanded: false,
 				insightsVisible: false,
 				catalogOpen: true,
-				catalogWidth: 300,
+				catalogWidth: 320,
 				showAllBoundaries: false,
 				showCueRationales: false
 			};
 		case 'expanded':
 			return {
 				monitorMode: 'theater',
-				monitorHeight: 400,
+				monitorHeight: DEFAULT_THEATER_MONITOR_HEIGHT,
 				scrubberOpen: true,
 				nightOpen: true,
 				conceptExpanded: true,
@@ -117,13 +125,13 @@ export function presetCompilerDefaults(preset: UiDensityPreset): CompilerLayoutP
 		default:
 			return {
 				monitorMode: 'standard',
-				monitorHeight: 260,
+				monitorHeight: DEFAULT_STUDIO_MONITOR_HEIGHT,
 				scrubberOpen: false,
 				nightOpen: false,
 				conceptExpanded: false,
 				insightsVisible: false,
 				catalogOpen: true,
-				catalogWidth: 360,
+				catalogWidth: DEFAULT_CATALOG_WIDTH,
 				showAllBoundaries: false,
 				showCueRationales: false
 			};
@@ -161,13 +169,23 @@ function readPersistedSnapshot(): StudioWorkspacePrefsSnapshot {
 	const fallback = defaultSnapshot();
 	if (typeof window === 'undefined') return fallback;
 	try {
-		const raw = window.localStorage.getItem(STORAGE_KEY);
+		const rawV3 = window.localStorage.getItem(STORAGE_KEY);
+		const migratingFromV2 = !rawV3;
+		const raw = rawV3 ?? window.localStorage.getItem(PREV_STORAGE_KEY);
 		if (!raw) return fallback;
 		const parsed = JSON.parse(raw) as Partial<StudioWorkspacePrefsSnapshot>;
 		const preset: UiDensityPreset = isValidPreset(parsed.preset) ? parsed.preset : fallback.preset;
 		const baseComp = presetCompilerDefaults(preset);
 		const inc = (parsed.compiler ?? {}) as Partial<CompilerLayoutPrefs>;
-		return {
+		// On v2 -> v3 upgrade, adopt the larger video-first default monitorHeight
+		// while preserving operator preferences (scale, sidebar, pane toggles).
+		const resolvedMonitorHeight =
+			!migratingFromV2 &&
+			typeof inc.monitorHeight === 'number' &&
+			Number.isFinite(inc.monitorHeight)
+				? clamp(inc.monitorHeight, MIN_MONITOR_HEIGHT, MAX_MONITOR_HEIGHT)
+				: baseComp.monitorHeight;
+		const migrated: StudioWorkspacePrefsSnapshot = {
 			preset,
 			uiScale: isValidScale(parsed.uiScale) ? parsed.uiScale : fallback.uiScale,
 			focusMode: typeof parsed.focusMode === 'boolean' ? parsed.focusMode : preset === 'minimal',
@@ -180,10 +198,7 @@ function readPersistedSnapshot(): StudioWorkspacePrefsSnapshot {
 					: fallback.sidebarExpanded,
 			compiler: {
 				monitorMode: isValidMonitorMode(inc.monitorMode) ? inc.monitorMode : baseComp.monitorMode,
-				monitorHeight:
-					typeof inc.monitorHeight === 'number' && Number.isFinite(inc.monitorHeight)
-						? clamp(inc.monitorHeight, 140, 520)
-						: baseComp.monitorHeight,
+				monitorHeight: resolvedMonitorHeight,
 				scrubberOpen:
 					typeof inc.scrubberOpen === 'boolean' ? inc.scrubberOpen : baseComp.scrubberOpen,
 				nightOpen: typeof inc.nightOpen === 'boolean' ? inc.nightOpen : baseComp.nightOpen,
@@ -210,6 +225,11 @@ function readPersistedSnapshot(): StudioWorkspacePrefsSnapshot {
 						: baseComp.showCueRationales
 			}
 		};
+		if (migratingFromV2) {
+			window.localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
+			window.localStorage.removeItem(PREV_STORAGE_KEY);
+		}
+		return migrated;
 	} catch {
 		return fallback;
 	}
@@ -305,7 +325,7 @@ class StudioWorkspacePreferences {
 			...this.compiler,
 			...patch
 		};
-		next.monitorHeight = clamp(next.monitorHeight, 140, 520);
+		next.monitorHeight = clamp(next.monitorHeight, MIN_MONITOR_HEIGHT, MAX_MONITOR_HEIGHT);
 		next.catalogWidth = clamp(next.catalogWidth, 260, 540);
 		this.compiler = next;
 		this.persist();
@@ -316,8 +336,10 @@ class StudioWorkspacePreferences {
 		const next = order[(order.indexOf(this.compiler.monitorMode) + 1) % order.length];
 		this.patchCompiler({
 			monitorMode: next,
-			...(next === 'theater' && this.compiler.monitorHeight < 340 ? { monitorHeight: 380 } : {}),
-			...(next === 'standard' && this.compiler.monitorHeight > 320 ? { monitorHeight: 220 } : {})
+			...(next === 'theater' && this.compiler.monitorHeight < DEFAULT_THEATER_MONITOR_HEIGHT
+				? { monitorHeight: DEFAULT_THEATER_MONITOR_HEIGHT }
+				: {}),
+			...(next === 'standard' ? { monitorHeight: DEFAULT_STUDIO_MONITOR_HEIGHT } : {})
 		});
 	}
 

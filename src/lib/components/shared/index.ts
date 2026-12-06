@@ -7,6 +7,7 @@ export { default as StationSubnav } from './StationSubnav.svelte';
 export type { StationSubnavTab } from './StationSubnav.svelte';
 export { default as WorkspaceHeader } from './WorkspaceHeader.svelte';
 export type { WorkspaceHeaderTab } from './WorkspaceHeader.svelte';
+export { default as VideoScrubOverlay } from './VideoScrubOverlay.svelte';
 
 export {
 	chooseTickStep,
