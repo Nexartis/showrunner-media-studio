@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// Copyright (c) 2026 Nexartis, LLC. All rights reserved.
+//
+// DRY Workspace Layout, Density, Typography Scale & Panel Visibility Store.
+// Shared across the Studio shell and station workspaces (starting with Show
+// Compiler) so operator preferences stay unified, reactive, and persisted.
+
+export type UiDensityPreset = 'minimal' | 'compact' | 'studio' | 'expanded';
+export type UiFontScale = 0.92 | 1 | 1.08 | 1.16;
+export type CompilerMonitorMode = 'mini' | 'standard' | 'theater';
+
+export interface CompilerLayoutPrefs {
+	monitorMode: CompilerMonitorMode;
+	monitorHeight: number;
+	scrubberOpen: boolean;
+	nightOpen: boolean;
+	conceptExpanded: boolean;
+	insightsVisible: boolean;
+	catalogOpen: boolean;
+	catalogWidth: number;
+	showAllBoundaries: boolean;
+	showCueRationales: boolean;
+}
+
+export interface StudioWorkspacePrefsSnapshot {
+	preset: UiDensityPreset;
+	uiScale: UiFontScale;
+	focusMode: boolean;
+	previousPresetBeforeFocus: UiDensityPreset;
+	compiler: CompilerLayoutPrefs;
+}
+
+const STORAGE_KEY = 'aimvs.studio.layout.v1';
+
+export const UI_FONT_SCALES: readonly { value: UiFontScale; label: string }[] = [
+	{ value: 0.92, label: '92%' },
+	{ value: 1, label: '100%' },
+	{ value: 1.08, label: '108%' },
+	{ value: 1.16, label: '116%' }
+];
+
+export const UI_DENSITY_PRESETS: readonly {
+	id: UiDensityPreset;
+	label: string;
+	shortLabel: string;
+	hint: string;
+}[] = [
+	{
+		id: 'minimal',
+		label: 'Focus',
+		shortLabel: 'Focus',
+		hint: 'Distraction-free running order · mini transport · library hidden'
+	},
+	{
+		id: 'compact',
+		label: 'Compact',
+		shortLabel: 'Compact',
+		hint: 'High-density editing · slim monitor · compact rows'
+	},
+	{
+		id: 'studio',
+		label: 'Studio',
+		shortLabel: 'Studio',
+		hint: 'Balanced default · standard monitor · timeline & library open'
+	},
+	{
+		id: 'expanded',
+		label: 'Expanded',
+		shortLabel: 'Expanded',
+		hint: 'Review & pitch · theater monitor · rationales & boundaries shown'
+	}
+];
+
+export function presetCompilerDefaults(preset: UiDensityPreset): CompilerLayoutPrefs {
+	switch (preset) {
+		case 'minimal':
+			return {
+				monitorMode: 'mini',
+				monitorHeight: 190,
+				scrubberOpen: false,
+				nightOpen: false,
+				conceptExpanded: false,
+				insightsVisible: false,
+				catalogOpen: false,
+				catalogWidth: 320,
+				showAllBoundaries: false,
+				showCueRationales: false
+			};
+		case 'compact':
+			return {
+				monitorMode: 'standard',
+				monitorHeight: 190,
+				scrubberOpen: false,
+				nightOpen: false,
+				conceptExpanded: false,
+				insightsVisible: false,
+				catalogOpen: true,
+				catalogWidth: 300,
+				showAllBoundaries: false,
+				showCueRationales: false
+			};
+		case 'expanded':
+			return {
+				monitorMode: 'theater',
+				monitorHeight: 400,
+				scrubberOpen: true,
+				nightOpen: true,
+				conceptExpanded: true,
+				insightsVisible: true,
+				catalogOpen: true,
+				catalogWidth: 380,
+				showAllBoundaries: true,
+				showCueRationales: true
+			};
+		case 'studio':
+		default:
+			return {
+				monitorMode: 'standard',
+				monitorHeight: 230,
+				scrubberOpen: true,
+				nightOpen: false,
+				conceptExpanded: false,
+				insightsVisible: true,
+				catalogOpen: true,
+				catalogWidth: 336,
+				showAllBoundaries: false,
+				showCueRationales: false
+			};
+	}
+}
+
+function clamp(val: number, min: number, max: number): number {
+	return Math.min(max, Math.max(min, Math.round(val)));
+}
+
+function isValidPreset(v: unknown): v is UiDensityPreset {
+	return v === 'minimal' || v === 'compact' || v === 'studio' || v === 'expanded';
+}
+
+function isValidScale(v: unknown): v is UiFontScale {
+	return v === 0.92 || v === 1 || v === 1.08 || v === 1.16;
+}
+
+function isValidMonitorMode(v: unknown): v is CompilerMonitorMode {
+	return v === 'mini' || v === 'standard' || v === 'theater';
+}
+
+function defaultSnapshot(): StudioWorkspacePrefsSnapshot {
+	return {
+		preset: 'compact',
+		uiScale: 1,
+		focusMode: false,
+		previousPresetBeforeFocus: 'compact',
+		compiler: presetCompilerDefaults('compact')
+	};
+}
+
+function readPersistedSnapshot(): StudioWorkspacePrefsSnapshot {
+	const fallback = defaultSnapshot();
+	if (typeof window === 'undefined') return fallback;
+	try {
+		const raw = window.localStorage.getItem(STORAGE_KEY);
+		if (!raw) return fallback;
+		const parsed = JSON.parse(raw) as Partial<StudioWorkspacePrefsSnapshot>;
+		const preset: UiDensityPreset = isValidPreset(parsed.preset) ? parsed.preset : fallback.preset;
+		const baseComp = presetCompilerDefaults(preset);
+		const inc = (parsed.compiler ?? {}) as Partial<CompilerLayoutPrefs>;
+		return {
+			preset,
+			uiScale: isValidScale(parsed.uiScale) ? parsed.uiScale : fallback.uiScale,
+			focusMode: typeof parsed.focusMode === 'boolean' ? parsed.focusMode : preset === 'minimal',
+			previousPresetBeforeFocus: isValidPreset(parsed.previousPresetBeforeFocus)
+				? parsed.previousPresetBeforeFocus
+				: 'compact',
+			compiler: {
+				monitorMode: isValidMonitorMode(inc.monitorMode) ? inc.monitorMode : baseComp.monitorMode,
+				monitorHeight:
+					typeof inc.monitorHeight === 'number' && Number.isFinite(inc.monitorHeight)
+						? clamp(inc.monitorHeight, 140, 520)
+						: baseComp.monitorHeight,
+				scrubberOpen:
+					typeof inc.scrubberOpen === 'boolean' ? inc.scrubberOpen : baseComp.scrubberOpen,
+				nightOpen: typeof inc.nightOpen === 'boolean' ? inc.nightOpen : baseComp.nightOpen,
+				conceptExpanded:
+					typeof inc.conceptExpanded === 'boolean'
+						? inc.conceptExpanded
+						: baseComp.conceptExpanded,
+				insightsVisible:
+					typeof inc.insightsVisible === 'boolean'
+						? inc.insightsVisible
+						: baseComp.insightsVisible,
+				catalogOpen: typeof inc.catalogOpen === 'boolean' ? inc.catalogOpen : baseComp.catalogOpen,
+				catalogWidth:
+					typeof inc.catalogWidth === 'number' && Number.isFinite(inc.catalogWidth)
+						? clamp(inc.catalogWidth, 260, 540)
+						: baseComp.catalogWidth,
+				showAllBoundaries:
+					typeof inc.showAllBoundaries === 'boolean'
+						? inc.showAllBoundaries
+						: baseComp.showAllBoundaries,
+				showCueRationales:
+					typeof inc.showCueRationales === 'boolean'
+						? inc.showCueRationales
+						: baseComp.showCueRationales
+			}
+		};
+	} catch {
+		return fallback;
+	}
+}
+
+class StudioWorkspacePreferences {
+	preset = $state<UiDensityPreset>('compact');
+	uiScale = $state<UiFontScale>(1);
+	focusMode = $state(false);
+	previousPresetBeforeFocus = $state<UiDensityPreset>('compact');
+	compiler = $state<CompilerLayoutPrefs>(presetCompilerDefaults('compact'));
+
+	private hydrated = false;
+
+	hydrate(): void {
+		if (this.hydrated || typeof window === 'undefined') return;
+		this.hydrated = true;
+		const loaded = readPersistedSnapshot();
+		this.preset = loaded.preset;
+		this.uiScale = loaded.uiScale;
+		this.focusMode = loaded.focusMode;
+		this.previousPresetBeforeFocus = loaded.previousPresetBeforeFocus;
+		this.compiler = loaded.compiler;
+	}
+
+	private persist(): void {
+		if (typeof window === 'undefined') return;
+		try {
+			const snapshot: StudioWorkspacePrefsSnapshot = {
+				preset: this.preset,
+				uiScale: this.uiScale,
+				focusMode: this.focusMode,
+				previousPresetBeforeFocus: this.previousPresetBeforeFocus,
+				compiler: { ...this.compiler }
+			};
+			window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+		} catch {
+			// Ignore quota / private browsing storage refusals
+		}
+	}
+
+	applyPreset(next: UiDensityPreset): void {
+		if (next === 'minimal' && this.preset !== 'minimal') {
+			this.previousPresetBeforeFocus = this.preset;
+		}
+		this.preset = next;
+		this.focusMode = next === 'minimal';
+		this.compiler = presetCompilerDefaults(next);
+		this.persist();
+	}
+
+	toggleFocusMode(): void {
+		if (this.focusMode || this.preset === 'minimal') {
+			const restore =
+				this.previousPresetBeforeFocus === 'minimal' ? 'compact' : this.previousPresetBeforeFocus;
+			this.applyPreset(restore);
+		} else {
+			this.previousPresetBeforeFocus = this.preset;
+			this.applyPreset('minimal');
+		}
+	}
+
+	setScale(next: UiFontScale): void {
+		this.uiScale = next;
+		this.persist();
+	}
+
+	stepScale(delta: -1 | 1): void {
+		const idx = UI_FONT_SCALES.findIndex((s) => s.value === this.uiScale);
+		const safeIdx = idx === -1 ? 1 : idx;
+		const nextIdx = Math.min(UI_FONT_SCALES.length - 1, Math.max(0, safeIdx + delta));
+		this.setScale(UI_FONT_SCALES[nextIdx].value);
+	}
+
+	patchCompiler(patch: Partial<CompilerLayoutPrefs>): void {
+		const next: CompilerLayoutPrefs = {
+			...this.compiler,
+			...patch
+		};
+		next.monitorHeight = clamp(next.monitorHeight, 140, 520);
+		next.catalogWidth = clamp(next.catalogWidth, 260, 540);
+		this.compiler = next;
+		this.persist();
+	}
+
+	cycleMonitorMode(): void {
+		const order: CompilerMonitorMode[] = ['mini', 'standard', 'theater'];
+		const next = order[(order.indexOf(this.compiler.monitorMode) + 1) % order.length];
+		this.patchCompiler({
+			monitorMode: next,
+			...(next === 'theater' && this.compiler.monitorHeight < 340 ? { monitorHeight: 380 } : {}),
+			...(next === 'standard' && this.compiler.monitorHeight > 320 ? { monitorHeight: 220 } : {})
+		});
+	}
+
+	reset(): void {
+		const fresh = defaultSnapshot();
+		this.preset = fresh.preset;
+		this.uiScale = fresh.uiScale;
+		this.focusMode = fresh.focusMode;
+		this.previousPresetBeforeFocus = fresh.previousPresetBeforeFocus;
+		this.compiler = fresh.compiler;
+		this.persist();
+	}
+}
+
+export const studioLayout = new StudioWorkspacePreferences();

@@ -25,17 +25,21 @@
 		ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
 	--font-display: 'Inter', ui-sans-serif, system-ui, sans-serif;
 
-	--text-2xs: 0.625rem; /* 10px */
-	--text-xs: 0.75rem; /* 12px */
-	--text-sm: 0.8125rem; /* 13px */
-	--text-base: 0.9375rem; /* 15px */
-	--text-md: 1rem; /* 16px */
-	--text-lg: 1.125rem; /* 18px */
-	--text-xl: 1.375rem; /* 22px */
-	--text-2xl: 1.625rem; /* 26px */
-	--text-3xl: 2rem; /* 32px */
-	--text-4xl: 2.5rem; /* 40px */
-	--text-5xl: 3.25rem; /* 52px */
+	/* User-configurable UI font scale (0.92 | 1 | 1.08 | 1.16) */
+	--ui-scale: 1;
+
+	--text-2xs: calc(0.625rem * var(--ui-scale)); /* 10px — micro badges */
+	--text-caption: calc(0.6875rem * var(--ui-scale)); /* 11px — secondary metadata */
+	--text-xs: calc(0.75rem * var(--ui-scale)); /* 12px */
+	--text-sm: calc(0.8125rem * var(--ui-scale)); /* 13px */
+	--text-base: calc(0.9375rem * var(--ui-scale)); /* 15px */
+	--text-md: calc(1rem * var(--ui-scale)); /* 16px */
+	--text-lg: calc(1.125rem * var(--ui-scale)); /* 18px */
+	--text-xl: calc(1.375rem * var(--ui-scale)); /* 22px */
+	--text-2xl: calc(1.625rem * var(--ui-scale)); /* 26px */
+	--text-3xl: calc(2rem * var(--ui-scale)); /* 32px */
+	--text-4xl: calc(2.5rem * var(--ui-scale)); /* 40px */
+	--text-5xl: calc(3.25rem * var(--ui-scale)); /* 52px */
 
 	--weight-regular: 400;
 	--weight-medium: 500;
@@ -53,10 +57,18 @@
 	--tracking-wide: 0.05em;
 	--tracking-wider: 0.12em;
 
-	/* Shell geometry */
+	/* Shell geometry & semantic density defaults (Studio) */
 	--shell-topbar-height: 44px;
-	--shell-subnav-height: 40px;
+	--shell-subnav-height: 38px;
 	--shell-codrive-width: 360px;
+	--density-pad-grid: 0.5rem;
+	--density-pad-panel: 0.65rem;
+	--density-gap-panel: 0.5rem;
+	--density-row-py: 0.34rem;
+	--density-row-px: 0.5rem;
+	--density-control-h: 28px;
+	--density-mini-h: 24px;
+	--monitor-max-h: 230px;
 
 	/* ── 2. Layout, Spacing & Radii ──────────────────────────────────────── */
 	--space-1: 0.25rem; /* 4px */
@@ -181,4 +193,32 @@
 	--z-overlay: 60;
 	--z-modal: 70;
 	--z-toast: 80;
+}
+
+/* ── 11. Operator Density Presets (inherited cleanly across all stations) ─── */
+[data-ui-density='minimal'],
+[data-ui-density='compact'] {
+	--shell-topbar-height: 32px;
+	--shell-subnav-height: 34px;
+	--density-pad-grid: 0.35rem;
+	--density-pad-panel: 0.48rem;
+	--density-gap-panel: 0.35rem;
+	--density-row-py: 0.22rem;
+	--density-row-px: 0.42rem;
+	--density-control-h: 26px;
+	--density-mini-h: 22px;
+	--monitor-max-h: 190px;
+}
+
+[data-ui-density='expanded'] {
+	--shell-topbar-height: 44px;
+	--shell-subnav-height: 40px;
+	--density-pad-grid: 0.7rem;
+	--density-pad-panel: 0.8rem;
+	--density-gap-panel: 0.65rem;
+	--density-row-py: 0.45rem;
+	--density-row-px: 0.6rem;
+	--density-control-h: 30px;
+	--density-mini-h: 26px;
+	--monitor-max-h: 400px;
 }

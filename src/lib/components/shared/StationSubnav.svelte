@@ -74,9 +74,9 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 0.75rem;
-		padding: 0.375rem 1rem;
-		min-height: 40px;
+		gap: 0.5rem;
+		padding: 0.25rem 0.75rem;
+		min-height: var(--shell-subnav-height, 38px);
 		background: var(--color-surface-bg);
 		border-bottom: 1px solid var(--color-border-subtle);
 		flex-wrap: wrap;

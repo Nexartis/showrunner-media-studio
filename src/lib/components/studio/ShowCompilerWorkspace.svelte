@@ -11,6 +11,8 @@
 	import CompilationInsightsPanel from './show-compiler/CompilationInsightsPanel.svelte';
 	import ConceptArchitectDrawer from './show-compiler/ConceptArchitectDrawer.svelte';
 	import ShowCompilerModals, { type ActiveCompilerModal } from './show-compiler/ShowCompilerModals.svelte';
+	import WorkspaceLayoutPopover from './WorkspaceLayoutPopover.svelte';
+	import { studioLayout } from '$lib/studio/workspace-preferences.svelte';
 	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
 	import './show-compiler/studio-controls.css';
 	import {
@@ -102,7 +104,6 @@
 	let initializing = $state(false);
 	let showSafeGuides = $state(false);
 	let showShortsGuide = $state(false);
-	let showTimelineScrubber = $state(true);
 	let externalRevisionNotice = $state<number | null>(null);
 	let statusBar = $state('');
 	let statusTone = $state<StatusTone>('info');
@@ -131,11 +132,76 @@
 	let broadcastChannels = $state<BroadcastChannelSummary[]>([]);
 	let defaultChannelId = $state<string | null>(null);
 	let broadcastRecords = $state<Record<string, CompilationBroadcastRecord>>({});
-	let nightStripCollapsed = $state(true);
 	let insightsExpanded = $state(false);
 	let conceptDrawerOpen = $state(false);
 	let pullingConceptRemote = $state(false);
 	let refiningCompV4 = $state(false);
+
+	// Progressive-disclosure menus, boundary overrides, and resizable splitters
+	let subnavMenuOpen = $state(false);
+	let compUtilsOpen = $state(false);
+	let openCueMenuKey = $state<string | null>(null);
+	let revealedBoundaries = new SvelteSet<number>();
+	let resizingCatalog = $state(false);
+	let resizingMonitor = $state(false);
+
+	const monitorMode = $derived(studioLayout.compiler.monitorMode);
+	const previewCollapsed = $derived(monitorMode === 'mini');
+	const previewExpanded = $derived(monitorMode === 'theater');
+	const showTimelineScrubber = $derived(studioLayout.compiler.scrubberOpen);
+	const nightStripOpen = $derived(studioLayout.compiler.nightOpen);
+	const catalogOpen = $derived(studioLayout.compiler.catalogOpen);
+
+	function ensureMonitorVisible(): void {
+		if (studioLayout.compiler.monitorMode === 'mini') {
+			studioLayout.patchCompiler({ monitorMode: 'standard' });
+		}
+	}
+
+	function revealBoundaryEditor(index: number): void {
+		revealedBoundaries.add(index);
+	}
+
+	function startCatalogResize(ev: PointerEvent): void {
+		if (!studioLayout.compiler.catalogOpen) return;
+		ev.preventDefault();
+		const startX = ev.clientX;
+		const startWidth = studioLayout.compiler.catalogWidth;
+		resizingCatalog = true;
+		const onMove = (moveEv: PointerEvent) => {
+			const delta = startX - moveEv.clientX;
+			studioLayout.patchCompiler({ catalogWidth: startWidth + delta });
+		};
+		const onUp = () => {
+			resizingCatalog = false;
+			window.removeEventListener('pointermove', onMove);
+			window.removeEventListener('pointerup', onUp);
+		};
+		window.addEventListener('pointermove', onMove);
+		window.addEventListener('pointerup', onUp);
+	}
+
+	function startMonitorResize(ev: PointerEvent): void {
+		if (studioLayout.compiler.monitorMode === 'mini') return;
+		ev.preventDefault();
+		const startY = ev.clientY;
+		const startHeight = studioLayout.compiler.monitorHeight;
+		resizingMonitor = true;
+		const onMove = (moveEv: PointerEvent) => {
+			const nextH = startHeight + (moveEv.clientY - startY);
+			studioLayout.patchCompiler({
+				monitorHeight: nextH,
+				monitorMode: nextH >= 340 ? 'theater' : 'standard'
+			});
+		};
+		const onUp = () => {
+			resizingMonitor = false;
+			window.removeEventListener('pointermove', onMove);
+			window.removeEventListener('pointerup', onUp);
+		};
+		window.addEventListener('pointermove', onMove);
+		window.addEventListener('pointerup', onUp);
+	}
 
 	// Preview player state
 	let playerSource = $state<PlayerSource>('playlist');
@@ -144,8 +210,6 @@
 	let isPlaying = $state(false);
 	let playerCurrentTime = $state(0);
 	let lastTelemetryTimeBucket = -1;
-	let previewCollapsed = $state(false);
-	let previewExpanded = $state(false);
 	let videoEl = $state<HTMLVideoElement | null>(null);
 	let auditionItem = $state<CatalogItem | null>(null);
 	let savedBeforeAudition = $state<{ source: PlayerSource; index: number; time: number } | null>(null);
@@ -192,7 +256,7 @@
 	let driveAdmittingPath = $state<string | null>(null);
 	let downloadJobs = $state<Record<string, ShowrunnerDownloadJob>>({});
 	let workingCrates = $state<Record<string, string[]>>({});
-	let crateExpanded = $state(true);
+	let crateExpanded = $state(false);
 
 	// Inline cue picker & inline track metadata accordion state
 	let pickerTarget = $state<{ compId: string; index: number | null; cueKind: 'clip' | 'bumper' | 'opening' | 'signoff' | 'premiere' } | null>(null);
@@ -1152,7 +1216,7 @@
 				time: videoEl?.currentTime ?? 0
 			};
 		}
-		previewCollapsed = false;
+		ensureMonitorVisible();
 		pendingAutoplay = true;
 		auditionItem = item;
 	}
@@ -1170,7 +1234,7 @@
 	function selectCueForPlayback(index: number, autoplay = true) {
 		if (index < 0 || index >= activeItems.length) return;
 		auditionItem = null;
-		previewCollapsed = false;
+		ensureMonitorVisible();
 		if (playerSource === 'review' || playerSource === 'rendered') {
 			const fps = activeSummary?.plan?.fps || 30;
 			const seg = activeMediaSegments[index];
@@ -2464,6 +2528,13 @@
 		if (targetEl?.closest('.dock-stage, .dock-peek-shell, dialog')) return;
 		if (modal !== null) return;
 		if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+			if (subnavMenuOpen || compUtilsOpen || openCueMenuKey !== null) {
+				e.preventDefault();
+				subnavMenuOpen = false;
+				compUtilsOpen = false;
+				openCueMenuKey = null;
+				return;
+			}
 			if (conceptDrawerOpen) {
 				e.preventDefault();
 				conceptDrawerOpen = false;
@@ -2484,6 +2555,11 @@
 		if (inCodriveRail) return;
 		if (subView !== 'order') return;
 		if (drawerItemId !== null || conceptDrawerOpen) return;
+		if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
+			e.preventDefault();
+			studioLayout.patchCompiler({ catalogOpen: !studioLayout.compiler.catalogOpen });
+			return;
+		}
 		const target = e.target as HTMLElement | null;
 		const tag = target?.tagName ?? '';
 		if (
@@ -2493,6 +2569,44 @@
 			target?.isContentEditable
 		) {
 			return;
+		}
+		if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+			if (e.key === ']') {
+				e.preventDefault();
+				studioLayout.patchCompiler({ catalogOpen: !studioLayout.compiler.catalogOpen });
+				return;
+			}
+			if (e.key === 'v') {
+				e.preventDefault();
+				studioLayout.cycleMonitorMode();
+				return;
+			}
+			if (e.key === 'V') {
+				e.preventDefault();
+				studioLayout.patchCompiler({
+					monitorMode: studioLayout.compiler.monitorMode === 'mini' ? 'standard' : 'mini'
+				});
+				return;
+			}
+			if (e.key === 't') {
+				e.preventDefault();
+				studioLayout.patchCompiler({ scrubberOpen: !studioLayout.compiler.scrubberOpen });
+				return;
+			}
+			if (e.key === 'N' && e.shiftKey) {
+				e.preventDefault();
+				studioLayout.patchCompiler({ nightOpen: !studioLayout.compiler.nightOpen });
+				return;
+			}
+			if (e.key === 'i') {
+				e.preventDefault();
+				const nextExp = !insightsExpanded;
+				insightsExpanded = nextExp;
+				if (nextExp && !studioLayout.compiler.insightsVisible) {
+					studioLayout.patchCompiler({ insightsVisible: true });
+				}
+				return;
+			}
 		}
 		if (e.key === ' ' && videoEl && activePlayerUrl) {
 			if (target?.closest('button, a, [role="tab"], [role="button"], summary')) return;
@@ -2561,13 +2675,13 @@
 			} else if (action === 'prev') {
 				stepPlayback(-1);
 			} else if (action === 'play') {
-				previewCollapsed = false;
+				ensureMonitorVisible();
 				if (videoEl) triggerVideoPlay();
 				else pendingAutoplay = true;
 			} else if (action === 'pause') {
 				videoEl?.pause();
 			} else if (action === 'intro') {
-				previewCollapsed = false;
+				ensureMonitorVisible();
 				if (videoEl && videoEl.readyState >= 1) {
 					pendingSeekAction = null;
 					pendingSeekSeconds = null;
@@ -2580,7 +2694,7 @@
 					pendingAutoplay = true;
 				}
 			} else if (action === 'outro') {
-				previewCollapsed = false;
+				ensureMonitorVisible();
 				if (videoEl && videoEl.readyState >= 1) {
 					pendingSeekAction = null;
 					pendingSeekSeconds = null;
@@ -2601,7 +2715,7 @@
 					pendingAutoplay = true;
 				}
 			} else if (action === 'seek' && typeof p.seconds === 'number') {
-				previewCollapsed = false;
+				ensureMonitorVisible();
 				pendingSeekAction = null;
 				const targetSec = Math.max(0, p.seconds);
 				if (videoEl && videoEl.readyState >= 1) {
@@ -2747,6 +2861,20 @@
 		}
 	}
 
+	$effect(() => {
+		if (!subnavMenuOpen && !compUtilsOpen && openCueMenuKey === null) return;
+		if (typeof document === 'undefined') return;
+		const onDocDown = (ev: MouseEvent) => {
+			const el = ev.target instanceof Element ? ev.target : null;
+			if (el?.closest('[data-compiler-menu]')) return;
+			subnavMenuOpen = false;
+			compUtilsOpen = false;
+			openCueMenuKey = null;
+		};
+		document.addEventListener('mousedown', onDocDown);
+		return () => document.removeEventListener('mousedown', onDocDown);
+	});
+
 	onDestroy(() => {
 		if (autosaveTimer) clearTimeout(autosaveTimer);
 		if (searchTimer) clearTimeout(searchTimer);
@@ -2756,14 +2884,19 @@
 	});
 </script>
 
-<div class="compiler-shell" class:embedded>
+<div
+	class="compiler-shell"
+	class:embedded
+	class:resizing={resizingCatalog || resizingMonitor}
+	data-testid="show-compiler-shell"
+>
 	<h1 class="sr-only">Show Compiler</h1>
 	<StationSubnav
 		label="Show Compiler modes"
 		tabs={[
-			{ id: 'order', label: 'Running Order & Library' },
-			{ id: 'bumper', label: 'AI Bumper & Fill-In' },
-			{ id: 'review', label: 'AI Clip Review' }
+			{ id: 'order', label: 'Running Order' },
+			{ id: 'bumper', label: 'AI Bumper' },
+			{ id: 'review', label: 'Clip Review' }
 		]}
 		activeId={subView}
 		onSelect={(id) => {
@@ -2794,51 +2927,27 @@
 							</option>
 						{/each}
 					</select>
+					<button
+						type="button"
+						class="btn-ghost toolbar-btn night-pill-btn"
+						class:active-pill={nightStripOpen}
+						aria-expanded={nightStripOpen}
+						data-testid="compiler-night-toggle"
+						onclick={() => studioLayout.patchCompiler({ nightOpen: !nightStripOpen })}
+						title="Toggle Night Lineup strip (⇧N)"
+					>
+						Night · {comps.length} ({formatDuration(nightOverview.totalRuntimeSec)})
+					</button>
 				{/if}
 				<button
 					type="button"
 					class="btn-ghost toolbar-btn concept-btn"
 					data-oaei-target="compiler-concept-btn"
 					onclick={() => (conceptDrawerOpen = true)}
-					title="Draft a show from a concept using full multi-source catalog & play history, or browse all remote/local sources"
+					title="Draft a show from a concept using full multi-source catalog & play history"
 				>
-					<StudioIcon name="sparkles" size={14} />
+					<StudioIcon name="sparkles" size={13} />
 					Concept
-				</button>
-				<button
-					type="button"
-					class="btn-ghost toolbar-btn"
-					disabled={reviewOnly}
-					onclick={() => (modal = { kind: 'create' })}
-					title="Create a new show compilation"
-				>
-					+ New
-				</button>
-				<button
-					type="button"
-					class="btn-ghost toolbar-btn"
-					data-oaei-target="compiler-insights-btn"
-					onclick={() => (insightsExpanded = !insightsExpanded)}
-					title="Toggle live Compilation Intelligence & Analytics (advisory only — never blocks)"
-				>
-					Insights{#if activeShowAnalytics && activeShowAnalytics.openAdvisoryCount > 0} ({activeShowAnalytics.openAdvisoryCount}){/if}
-				</button>
-				<button
-					type="button"
-					class="btn-ghost toolbar-btn"
-					onclick={() => void openAuditModal()}
-					title="View full night-wide advisory summary"
-				>
-					Night Report
-				</button>
-				<button
-					type="button"
-					class="btn-ghost toolbar-btn"
-					disabled={comps.length === 0}
-					title={comps.length === 0 ? 'Create a compilation first' : 'Render local review preview'}
-					onclick={() => (modal = { kind: 'render', purpose: 'review' })}
-				>
-					Preview
 				</button>
 				<button
 					type="button"
@@ -2850,50 +2959,144 @@
 				>
 					Render Master
 				</button>
-				<button type="button" class="btn-ghost toolbar-btn" onclick={() => void openQueueModal()}>
-					Queue
-				</button>
-				<button
-					type="button"
-					class="btn-ghost toolbar-btn"
-					data-oaei-target="compiler-signal-btn"
-					disabled={syncingSignal || !activeComp}
-					onclick={() => void openSignalMagazineForActiveShow()}
-					title="Sync this show lineup into its companion SIGNAL Magazine issue & creator research"
-				>
-					{syncingSignal ? 'Syncing…' : 'SIGNAL'}
-				</button>
 				{#if reviewOnly}
-					<span class="chip warn">Read-only review</span>
+					<span class="chip warn">Read-only</span>
 				{:else if pendingConflicts.length > 0}
 					<button
 						type="button"
-						class="btn-warn"
+						class="btn-warn toolbar-btn"
 						onclick={() => (modal = { kind: 'conflict', conflicts: pendingConflicts })}
 					>
-						Review save conflict
+						Conflict
 					</button>
 				{:else if dirtyIds.size > 0}
-					<button type="button" class="btn-ghost" onclick={() => void flushSave()}>
-						Save now ({dirtyIds.size})
+					<button type="button" class="btn-ghost toolbar-btn" onclick={() => void flushSave()}>
+						Save ({dirtyIds.size})
 					</button>
 				{/if}
-			{/if}
-			{#if onOpenCodrive}
 				<button
 					type="button"
 					class="btn-ghost toolbar-btn"
-					data-oaei-target="compiler-ask-codrive-btn"
-					onclick={() =>
-						onOpenCodrive?.(
-							activeComp
-								? `Analyze flow and refine ${activeComp.title || activeComp.name} (${activeComp.id})`
-								: 'Draft a themed compilation from unplayed gems'
-						)}
-					title="Ask AI Co-Drive to analyze flow, pacing, or draft a compilation"
+					class:active-pill={catalogOpen}
+					aria-pressed={catalogOpen}
+					data-testid="compiler-library-toggle"
+					onclick={() => studioLayout.patchCompiler({ catalogOpen: !catalogOpen })}
+					title="Hide or expand Media Library rail (⌘B or ])"
 				>
-					Ask Co-Drive
+					<StudioIcon name="library" size={13} />
+					Library
 				</button>
+				<WorkspaceLayoutPopover showCompilerPanes={true} />
+				<div class="overflow-menu-wrap" data-compiler-menu="subnav">
+					<button
+						type="button"
+						class="btn-ghost toolbar-btn"
+						aria-expanded={subnavMenuOpen}
+						aria-haspopup="menu"
+						data-testid="compiler-more-menu-btn"
+						onclick={() => {
+							subnavMenuOpen = !subnavMenuOpen;
+							compUtilsOpen = false;
+							openCueMenuKey = null;
+						}}
+						title="More show actions"
+					>
+						⋯
+					</button>
+					{#if subnavMenuOpen}
+						<div class="dropdown-menu" role="menu">
+							<button
+								type="button"
+								class="dropdown-item"
+								role="menuitem"
+								disabled={reviewOnly}
+								onclick={() => {
+									subnavMenuOpen = false;
+									modal = { kind: 'create' };
+								}}
+							>
+								<span>+ New Compilation</span>
+							</button>
+							<button
+								type="button"
+								class="dropdown-item"
+								role="menuitem"
+								disabled={comps.length === 0}
+								onclick={() => {
+									subnavMenuOpen = false;
+									modal = { kind: 'render', purpose: 'review' };
+								}}
+							>
+								<span>Render Review Preview</span>
+							</button>
+							<button
+								type="button"
+								class="dropdown-item"
+								role="menuitem"
+								onclick={() => {
+									subnavMenuOpen = false;
+									void openQueueModal();
+								}}
+							>
+								<span>Render Queue</span>
+							</button>
+							<button
+								type="button"
+								class="dropdown-item"
+								role="menuitem"
+								onclick={() => {
+									subnavMenuOpen = false;
+									void openAuditModal();
+								}}
+							>
+								<span>Night Advisory Report</span>
+							</button>
+							<button
+								type="button"
+								class="dropdown-item"
+								role="menuitem"
+								data-oaei-target="compiler-signal-btn"
+								disabled={syncingSignal || !activeComp}
+								onclick={() => {
+									subnavMenuOpen = false;
+									void openSignalMagazineForActiveShow();
+								}}
+							>
+								<span>{syncingSignal ? 'Syncing SIGNAL…' : 'Sync to SIGNAL Magazine'}</span>
+							</button>
+							<button
+								type="button"
+								class="dropdown-item"
+								role="menuitem"
+								onclick={() => {
+									subnavMenuOpen = false;
+									void loadBroadcastState(true);
+								}}
+							>
+								<span>Refresh Broadcast Status</span>
+							</button>
+							{#if onOpenCodrive}
+								<div class="dropdown-divider"></div>
+								<button
+									type="button"
+									class="dropdown-item accent"
+									role="menuitem"
+									data-oaei-target="compiler-ask-codrive-btn"
+									onclick={() => {
+										subnavMenuOpen = false;
+										onOpenCodrive?.(
+											activeComp
+												? `Analyze flow and refine ${activeComp.title || activeComp.name} (${activeComp.id})`
+												: 'Draft a themed compilation from unplayed gems'
+										);
+									}}
+								>
+									<span>Ask AI Co-Drive…</span>
+								</button>
+							{/if}
+						</div>
+					{/if}
+				</div>
 			{/if}
 		{/snippet}
 	</StationSubnav>
@@ -2991,7 +3194,7 @@
 			</div>
 		</div>
 	{:else}
-		{#if comps.length > 0}
+		{#if comps.length > 0 && nightStripOpen}
 			<section
 				class="night-lineup-bar"
 				aria-label="Night lineup compilations"
@@ -3000,37 +3203,38 @@
 				<div class="night-lineup-head">
 					<div class="night-summary-pills">
 						<strong>Night Lineup</strong>
-						<span class="chip">{comps.length} show{comps.length === 1 ? '' : 's'}</span>
-						<span class="chip">{formatDuration(nightOverview.totalRuntimeSec)} total</span>
-						<span class="chip ok">
-							{nightOverview.uniqueScheduledClips}/{nightOverview.totalCatalogClips} videos scheduled
+						<span class="chip tabular">{comps.length} show{comps.length === 1 ? '' : 's'}</span>
+						<span class="chip tabular">{formatDuration(nightOverview.totalRuntimeSec)} total</span>
+						<span class="chip ok tabular">
+							{nightOverview.uniqueScheduledClips}/{nightOverview.totalCatalogClips} videos
 						</span>
 						{#if nightOverview.duplicateCount > 0}
-							<span class="chip warn">{nightOverview.duplicateCount} duplicate{nightOverview.duplicateCount === 1 ? '' : 's'} across set</span>
+							<span class="chip warn tabular">{nightOverview.duplicateCount} dup{nightOverview.duplicateCount === 1 ? '' : 's'}</span>
 						{:else}
-							<span class="chip ok">0 cross-set duplicates</span>
+							<span class="chip ok">0 duplicates</span>
 						{/if}
 					</div>
 					<div class="night-head-actions">
 						<button
 							type="button"
-							class="btn-mini"
+							class="btn-icon-ghost"
 							onclick={() => void loadBroadcastState(true)}
 							title="Refresh Showrunner playlist registration & HLS transcode status"
 						>
-							Refresh broadcast
+							<StudioIcon name="refresh" size={13} />
+							Refresh
 						</button>
 						<button
 							type="button"
-							class="btn-mini"
-							onclick={() => (nightStripCollapsed = !nightStripCollapsed)}
+							class="btn-icon-ghost"
+							onclick={() => studioLayout.patchCompiler({ nightOpen: false })}
+							title="Hide Night Lineup (⇧N)"
 						>
-							{nightStripCollapsed ? 'Show strip' : 'Collapse'}
+							<StudioIcon name="close" size={13} />
 						</button>
 					</div>
 				</div>
-				{#if !nightStripCollapsed}
-					<div class="night-cards-scroll">
+				<div class="night-cards-scroll">
 						{#each nightOverview.cards as card, idx (card.comp.id)}
 							<div
 								class="night-card"
@@ -3096,11 +3300,14 @@
 								{/if}
 							</div>
 						{/each}
-					</div>
-				{/if}
+				</div>
 			</section>
 		{/if}
-		<div class="compiler-grid">
+		<div
+			class="compiler-grid"
+			class:catalog-collapsed={!catalogOpen}
+			style:--catalog-col-width={`${studioLayout.compiler.catalogWidth}px`}
+		>
 			<!-- Left column: Preview player + Active compilation running order -->
 			<section class="order-pane">
 				{#if comps.length === 0 && !auditionItem}
@@ -3142,155 +3349,236 @@
 				{:else}
 					<div
 						class="player-card"
+						class:mini={previewCollapsed}
 						class:expanded={previewExpanded}
+						style:--monitor-max-h={`${studioLayout.compiler.monitorHeight}px`}
 						data-oaei-target="compiler-video-monitor"
 					>
-						<div class="player-bar">
-							<div class="source-tabs" role="tablist" aria-label="Preview source">
-								<button
-									type="button"
-									role="tab"
-									aria-selected={playerSource === 'playlist' && !auditionItem}
-									class:active={playerSource === 'playlist' && !auditionItem}
-									onclick={() => {
-										auditionItem = null;
-										playerSource = 'playlist';
-									}}
-								>
-									Current order
-								</button>
-								{#if activeSummary?.reviewRender}
+						{#if previewCollapsed}
+							<!-- 34px single-line Mini Transport Bar -->
+							<div class="player-mini-bar" data-testid="compiler-player-mini">
+								<div class="mini-transport">
 									<button
 										type="button"
-										role="tab"
-										aria-selected={playerSource === 'review' && !auditionItem}
-										class:active={playerSource === 'review' && !auditionItem}
-										onclick={() => {
-											auditionItem = null;
-											playerSource = 'review';
-										}}
+										class="btn-icon-ghost"
+										disabled={Boolean(auditionItem) || activeChapterIndex <= 0}
+										onclick={() => stepPlayback(-1)}
+										title="Previous cue (←)"
+										aria-label="Previous cue"
 									>
-										Review render
+										<StudioIcon name="back" size={13} />
 									</button>
-								{/if}
-								{#if activeSummary?.rendered}
 									<button
 										type="button"
-										role="tab"
-										aria-selected={playerSource === 'rendered' && !auditionItem}
-										class:active={playerSource === 'rendered' && !auditionItem}
+										class="btn-icon-ghost mini-play-btn"
+										disabled={!activePlayerUrl}
 										onclick={() => {
-											auditionItem = null;
-											playerSource = 'rendered';
+											if (!videoEl) {
+												ensureMonitorVisible();
+												pendingAutoplay = true;
+												return;
+											}
+											if (videoEl.paused) triggerVideoPlay();
+											else videoEl.pause();
 										}}
+										title="Play or pause (Space)"
+										aria-label={isPlaying ? 'Pause' : 'Play'}
 									>
-										Last render
+										<StudioIcon name={isPlaying ? 'pause' : 'play'} size={13} />
 									</button>
-								{/if}
-							</div>
-							<div class="transport">
-								{#if auditionItem}
-									<button type="button" class="btn-warn" onclick={returnFromAudition}>
-										Back to compilation
+									<button
+										type="button"
+										class="btn-icon-ghost"
+										disabled={Boolean(auditionItem) || activeChapterIndex < 0 || activeChapterIndex + 1 >= activeItems.length}
+										onclick={() => stepPlayback(1)}
+										title="Next cue (→)"
+										aria-label="Next cue"
+									>
+										<StudioIcon name="forward" size={13} />
 									</button>
-								{/if}
-								<button
-									type="button"
-									class="btn-ghost"
-									disabled={Boolean(auditionItem) || activeChapterIndex <= 0}
-									onclick={() => stepPlayback(-1)}
-									title="Previous cue (Left arrow)"
-								>
-									Prev
-								</button>
-								<button
-									type="button"
-									class="btn-ghost"
-									disabled={!activePlayerUrl}
-									onclick={() => {
-										if (!videoEl) return;
-										if (videoEl.paused) triggerVideoPlay();
-										else videoEl.pause();
-									}}
-									title="Play or pause (Space)"
-								>
-									{isPlaying ? 'Pause' : 'Play'}
-								</button>
-								<button
-									type="button"
-									class="btn-ghost"
-									disabled={Boolean(auditionItem) || activeChapterIndex < 0 || activeChapterIndex + 1 >= activeItems.length}
-									onclick={() => stepPlayback(1)}
-									title="Next cue (Right arrow)"
-								>
-									Next
-								</button>
-								<button
-									type="button"
-									class="btn-ghost"
-									onclick={() => {
-										playerMuted = !playerMuted;
-										if (videoEl) videoEl.muted = playerMuted;
-									}}
-								>
-									{playerMuted ? 'Sound on' : 'Mute'}
-								</button>
-								<button
-									type="button"
-									class="btn-mini"
-									aria-pressed={showSafeGuides}
-									onclick={() => (showSafeGuides = !showSafeGuides)}
-									title="Toggle Action (90%) and Title (80%) broadcast safe-area guides"
-								>
-									Safe
-								</button>
-								<button
-									type="button"
-									class="btn-mini"
-									aria-pressed={showShortsGuide}
-									onclick={() => (showShortsGuide = !showShortsGuide)}
-									title="Toggle 9:16 vertical Shorts/Reels crop guide"
-								>
-									9:16
-								</button>
-								<button
-									type="button"
-									class="btn-mini"
-									aria-pressed={showTimelineScrubber}
-									onclick={() => (showTimelineScrubber = !showTimelineScrubber)}
-									title="Toggle horizontal programme timeline scrubber"
-								>
-									Timeline
-								</button>
-								{#if activeComp}
+								</div>
+								<span class="mini-caption" title={activeCueLabel}>{activeCueLabel}</span>
+								<div class="mini-right">
+									<span class="prog-clock">
+										{formatDuration(programmeElapsedSeconds)} / {formatDuration(programmeTotalSeconds)}
+									</span>
+									{#if activeComp}
+										<button
+											type="button"
+											class="btn-icon-ghost"
+											onclick={openPopoutPlayer}
+											title="Open full-window QC player"
+										>
+											Pop out
+										</button>
+									{/if}
 									<button
 										type="button"
 										class="btn-mini"
-										onclick={openPopoutPlayer}
-										title="Open full-window QC player"
+										data-testid="compiler-player-expand"
+										onclick={() => studioLayout.patchCompiler({ monitorMode: 'standard' })}
+										title="Expand preview monitor (V)"
 									>
-										Pop out
+										Show Monitor
 									</button>
-								{/if}
-								<button
-									type="button"
-									class="btn-mini"
-									onclick={() => (previewExpanded = !previewExpanded)}
-									title={previewExpanded ? 'Standard player size' : 'Expand theater view'}
-								>
-									{previewExpanded ? 'Compact' : 'Theater'}
-								</button>
-								<button
-									type="button"
-									class="btn-mini"
-									onclick={() => (previewCollapsed = !previewCollapsed)}
-									title={previewCollapsed ? 'Show preview player' : 'Collapse preview player'}
-								>
-									{previewCollapsed ? 'Show' : 'Hide'}
-								</button>
+								</div>
 							</div>
-						</div>
-						{#if !previewCollapsed}
+						{:else}
+							<div class="player-bar">
+								<div class="source-tabs" role="tablist" aria-label="Preview source">
+									<button
+										type="button"
+										role="tab"
+										aria-selected={playerSource === 'playlist' && !auditionItem}
+										class:active={playerSource === 'playlist' && !auditionItem}
+										onclick={() => {
+											auditionItem = null;
+											playerSource = 'playlist';
+										}}
+									>
+										Order
+									</button>
+									{#if activeSummary?.reviewRender}
+										<button
+											type="button"
+											role="tab"
+											aria-selected={playerSource === 'review' && !auditionItem}
+											class:active={playerSource === 'review' && !auditionItem}
+											onclick={() => {
+												auditionItem = null;
+												playerSource = 'review';
+											}}
+										>
+											Review
+										</button>
+									{/if}
+									{#if activeSummary?.rendered}
+										<button
+											type="button"
+											role="tab"
+											aria-selected={playerSource === 'rendered' && !auditionItem}
+											class:active={playerSource === 'rendered' && !auditionItem}
+											onclick={() => {
+												auditionItem = null;
+												playerSource = 'rendered';
+											}}
+										>
+											Render
+										</button>
+									{/if}
+								</div>
+								<div class="transport">
+									{#if auditionItem}
+										<button type="button" class="btn-warn" onclick={returnFromAudition}>
+											Back to order
+										</button>
+									{/if}
+									<button
+										type="button"
+										class="btn-icon-ghost"
+										disabled={Boolean(auditionItem) || activeChapterIndex <= 0}
+										onclick={() => stepPlayback(-1)}
+										title="Previous cue (←)"
+										aria-label="Previous cue"
+									>
+										<StudioIcon name="back" size={13} />
+									</button>
+									<button
+										type="button"
+										class="btn-icon-ghost"
+										disabled={!activePlayerUrl}
+										onclick={() => {
+											if (!videoEl) return;
+											if (videoEl.paused) triggerVideoPlay();
+											else videoEl.pause();
+										}}
+										title="Play or pause (Space)"
+										aria-label={isPlaying ? 'Pause' : 'Play'}
+									>
+										<StudioIcon name={isPlaying ? 'pause' : 'play'} size={13} />
+									</button>
+									<button
+										type="button"
+										class="btn-icon-ghost"
+										disabled={Boolean(auditionItem) || activeChapterIndex < 0 || activeChapterIndex + 1 >= activeItems.length}
+										onclick={() => stepPlayback(1)}
+										title="Next cue (→)"
+										aria-label="Next cue"
+									>
+										<StudioIcon name="forward" size={13} />
+									</button>
+									<button
+										type="button"
+										class="btn-icon-ghost"
+										onclick={() => {
+											playerMuted = !playerMuted;
+											if (videoEl) videoEl.muted = playerMuted;
+										}}
+										title={playerMuted ? 'Unmute preview' : 'Mute preview'}
+									>
+										{playerMuted ? 'Unmute' : 'Mute'}
+									</button>
+									<span class="bar-sep" aria-hidden="true"></span>
+									<button
+										type="button"
+										class="btn-icon-ghost"
+										class:active-pill={showSafeGuides}
+										aria-pressed={showSafeGuides}
+										onclick={() => (showSafeGuides = !showSafeGuides)}
+										title="Toggle Action (90%) and Title (80%) broadcast safe-area guides"
+									>
+										Safe
+									</button>
+									<button
+										type="button"
+										class="btn-icon-ghost"
+										class:active-pill={showShortsGuide}
+										aria-pressed={showShortsGuide}
+										onclick={() => (showShortsGuide = !showShortsGuide)}
+										title="Toggle 9:16 vertical Shorts/Reels crop guide"
+									>
+										9:16
+									</button>
+									<button
+										type="button"
+										class="btn-icon-ghost"
+										class:active-pill={showTimelineScrubber}
+										aria-pressed={showTimelineScrubber}
+										onclick={() =>
+											studioLayout.patchCompiler({ scrubberOpen: !showTimelineScrubber })}
+										title="Toggle horizontal programme timeline scrubber (T)"
+									>
+										Timeline
+									</button>
+									{#if activeComp}
+										<button
+											type="button"
+											class="btn-icon-ghost"
+											onclick={openPopoutPlayer}
+											title="Open full-window QC player"
+										>
+											Pop out
+										</button>
+									{/if}
+									<button
+										type="button"
+										class="btn-icon-ghost"
+										onclick={() => studioLayout.cycleMonitorMode()}
+										title="Cycle monitor size: Mini / Standard / Theater (V)"
+									>
+										{previewExpanded ? 'Standard' : 'Theater'}
+									</button>
+									<button
+										type="button"
+										class="btn-icon-ghost"
+										data-testid="compiler-player-collapse"
+										onclick={() => studioLayout.patchCompiler({ monitorMode: 'mini' })}
+										title="Collapse to mini transport bar (⇧V)"
+									>
+										Hide
+									</button>
+								</div>
+							</div>
 							{#if activePlayerUrl}
 								<div class="video-stage">
 									<video
@@ -3334,7 +3622,7 @@
 												playerSource === 'rendered' &&
 												activeComp &&
 												broadcastRecords[activeComp.id]?.phase === 'published_to_broadcaster'
-													? 'Published broadcast wheel was pruned locally after publishing to the channel. Switch to Current order to preview tracks via Showrunner cloud.'
+													? 'Published broadcast wheel was pruned locally after publishing to the channel. Switch to Order to preview tracks via Showrunner cloud.'
 													: 'Source media file is offline on disk. Connect the source archive drive or download from Showrunner.')}
 									></video>
 									{#if showSafeGuides}
@@ -3350,69 +3638,78 @@
 								{/if}
 							{:else}
 								<div class="video-empty">
-									Drag videos from the catalog on the right or click <strong>+ Add cue</strong> to preview playback.
+									Drag videos from Library or click <strong>+ Add cue</strong> to preview playback.
 								</div>
 							{/if}
-						{/if}
-						{#if showTimelineScrubber && activeItems.length > 0 && programmeTotalSeconds > 0}
-							<div class="sc-timeline-scrubber" aria-label="Programme timeline scrubber">
-								<TimelineRulerHeader
-									currentTime={programmeElapsedSeconds}
-									duration={programmeTotalSeconds}
-									fps={activeSummary?.plan?.fps ?? 30}
-									formatTime={formatDuration}
-									onSeek={seekProgrammeTime}
-									playheadExtent={36}
-									label="Programme timeline"
-								/>
-								<div class="sc-timeline-blocks">
-									{#each activeItems as cue, cueIdx (`${cue.id}-${cueIdx}`)}
-										{@const item = catalogById.get(cue.id)}
-										{@const dur = Math.max(1, item?.durationSeconds ?? 10)}
-										{@const widthPct = (dur / Math.max(1, programmeTotalSeconds)) * 100}
-										<button
-											type="button"
-											class="sc-tl-block"
-											class:bumper={cue.kind === 'bumper'}
-											class:active={activeChapterIndex === cueIdx && !auditionItem}
-											style={`flex: 0 0 ${widthPct.toFixed(3)}%;`}
-											title={`#${cueIdx + 1} ${item?.title || item?.name || cue.id} (${formatDuration(dur)})`}
-											onclick={() => {
-												auditionItem = null;
-												if (playerSource === 'playlist') {
-													playerIndex = cueIdx;
-													pendingSeekSeconds = 0;
-													triggerVideoPlay();
-												} else {
-													const seg = activeMediaSegments[cueIdx];
-													const fps = activeSummary?.plan?.fps || 30;
-													if (seg && videoEl) {
-														videoEl.currentTime = seg.startFrame / fps;
+							{#if showTimelineScrubber && activeItems.length > 0 && programmeTotalSeconds > 0}
+								<div class="sc-timeline-scrubber" aria-label="Programme timeline scrubber">
+									<TimelineRulerHeader
+										currentTime={programmeElapsedSeconds}
+										duration={programmeTotalSeconds}
+										fps={activeSummary?.plan?.fps ?? 30}
+										formatTime={formatDuration}
+										onSeek={seekProgrammeTime}
+										playheadExtent={36}
+										label="Programme timeline"
+									/>
+									<div class="sc-timeline-blocks">
+										{#each activeItems as cue, cueIdx (`${cue.id}-${cueIdx}`)}
+											{@const item = catalogById.get(cue.id)}
+											{@const dur = Math.max(1, item?.durationSeconds ?? 10)}
+											{@const widthPct = (dur / Math.max(1, programmeTotalSeconds)) * 100}
+											<button
+												type="button"
+												class="sc-tl-block"
+												class:bumper={cue.kind === 'bumper'}
+												class:active={activeChapterIndex === cueIdx && !auditionItem}
+												style={`flex: 0 0 ${widthPct.toFixed(3)}%;`}
+												title={`#${cueIdx + 1} ${item?.title || item?.name || cue.id} (${formatDuration(dur)})`}
+												onclick={() => {
+													auditionItem = null;
+													if (playerSource === 'playlist') {
+														playerIndex = cueIdx;
+														pendingSeekSeconds = 0;
+														triggerVideoPlay();
+													} else {
+														const seg = activeMediaSegments[cueIdx];
+														const fps = activeSummary?.plan?.fps || 30;
+														if (seg && videoEl) {
+															videoEl.currentTime = seg.startFrame / fps;
+														}
 													}
-												}
-											}}
-										>
-											<span>{cueIdx + 1}. {item?.title || item?.name || cue.id}</span>
-										</button>
-									{/each}
+												}}
+											>
+												<span>{cueIdx + 1}. {item?.title || item?.name || cue.id}</span>
+											</button>
+										{/each}
+									</div>
+								</div>
+							{/if}
+							<div class="player-caption">
+								<span class="caption-label">{activeCueLabel}</span>
+								<div class="caption-right">
+									<span class="kbd-hint" title="Keyboard shortcuts">Space · ←/→ · V · ⌘B</span>
+									<span class="prog-clock" title="Cumulative programme time">
+										{formatDuration(programmeElapsedSeconds)} / {formatDuration(programmeTotalSeconds)}
+									</span>
+									{#if activeSummary?.broadcastMaster}
+										<span class="lufs-readout">
+											{activeSummary.broadcastMaster.integratedLufs.toFixed(1)} LUFS
+										</span>
+									{/if}
 								</div>
 							</div>
+							<div
+								class="monitor-resize-handle"
+								role="separator"
+								aria-orientation="horizontal"
+								aria-label="Drag to resize preview monitor height"
+								title="Drag to resize monitor height (double-click to reset)"
+								onpointerdown={startMonitorResize}
+								ondblclick={() =>
+									studioLayout.patchCompiler({ monitorHeight: 230, monitorMode: 'standard' })}
+							></div>
 						{/if}
-						<div class="player-caption">
-							<span class="caption-label">{activeCueLabel}</span>
-							<div class="caption-right">
-								<span class="kbd-hint" title="Keyboard shortcuts">Space Play · ←/→ Step · ⇧←/→ 10s</span>
-								<span class="prog-clock" title="Cumulative programme time">
-									{formatDuration(programmeElapsedSeconds)} / {formatDuration(programmeTotalSeconds)}
-								</span>
-								{#if activeSummary?.broadcastMaster}
-									<span>
-										Master: {activeSummary.broadcastMaster.integratedLufs.toFixed(1)} LUFS ·
-										{activeSummary.broadcastMaster.truePeakDbtp.toFixed(1)} dBTP
-									</span>
-								{/if}
-							</div>
-						</div>
 					</div>
 				{/if}
 
@@ -3436,6 +3733,56 @@
 									}}
 									aria-label="Compilation title"
 								/>
+								<div class="comp-inline-meta">
+									<span class="mono-id meta-subtle">{activeComp.id}</span>
+									<span class="meta-subtle tabular">
+										{activeItems.filter((i) => i.kind === 'clip').length}v · {activeItems.filter((i) => i.kind === 'bumper').length}b
+									</span>
+									{#if activeSummary?.renderJob?.status === 'running'}
+										<span class="chip info">Rendering…</span>
+									{:else if dirtyIds.has(activeComp.id)}
+										<button type="button" class="chip warn clickable-chip" onclick={() => void flushSave()}>
+											Unsaved · Save
+										</button>
+									{:else if activePubCurrent && activePub?.phase === 'published_to_broadcaster'}
+										<span class="chip signal">On Broadcaster</span>
+									{:else if activePubCurrent && activePub?.phase === 'failed'}
+										<span class="chip danger">Publish failed</span>
+									{:else if activePubCurrent && activePub?.phase === 'encoding_hls'}
+										<span class="chip info tabular">HLS {activePub.hlsPercent ?? 0}%</span>
+									{:else if activePubCurrent && activePub?.phase === 'uploading_wheel'}
+										<span class="chip info tabular">Uploading {activePub.percent}%</span>
+									{:else if activePubCurrent && activePub?.phase === 'ready_for_broadcast'}
+										<span class="chip ok">HLS Ready</span>
+									{:else if activeSummary?.broadcastMaster?.profileCurrent && activeSummary?.matchesRender}
+										<span class="chip ok">Master ready</span>
+									{:else if activeSummary?.matchesRender}
+										<span class="chip ok">Rendered</span>
+									{:else}
+										<span class="chip">Draft</span>
+									{/if}
+									{#if activeShowAnalytics}
+										<button
+											type="button"
+											class="chip clickable-chip"
+											class:warn={activeShowAnalytics.openAdvisoryCount > 0}
+											class:ok={activeShowAnalytics.openAdvisoryCount === 0}
+											data-oaei-target="compiler-insights-btn"
+											onclick={() => {
+												const nextExp = !insightsExpanded;
+												insightsExpanded = nextExp;
+												if (nextExp && !studioLayout.compiler.insightsVisible) {
+													studioLayout.patchCompiler({ insightsVisible: true });
+												}
+											}}
+											title="Toggle Compilation Intelligence & Pacing Insights (I)"
+										>
+											{activeShowAnalytics.openAdvisoryCount > 0
+												? `${activeShowAnalytics.openAdvisoryCount} note${activeShowAnalytics.openAdvisoryCount === 1 ? '' : 's'}`
+												: 'Balanced ✓'}
+										</button>
+									{/if}
+								</div>
 								<div class="duration-meter" title={`Programme runtime ${formatDuration(programmeTotalSeconds)} toward ${activeTargetMinutes}:00 broadcast target`}>
 									<div class="meter-head-row">
 										<span class="meter-label">{formatDuration(programmeTotalSeconds)} / {activeTargetMinutes}:00</span>
@@ -3461,204 +3808,234 @@
 										></div>
 									</div>
 								</div>
-							</div>
-							<div class="comp-meta">
-								<span class="mono-id">{activeComp.id}</span>
-								<span>{activeItems.filter((i) => i.kind === 'clip').length} videos</span>
-								<span>{activeItems.filter((i) => i.kind === 'bumper').length} bumpers</span>
-								{#if activeSummary?.renderJob?.status === 'running'}
-									<span class="chip info">Rendering…</span>
-								{:else if dirtyIds.has(activeComp.id)}
-									<span class="chip warn">Unsaved</span>
-								{:else if activePubCurrent && activePub?.phase === 'published_to_broadcaster'}
-									<span class="chip signal">On Broadcaster</span>
-								{:else if activePubCurrent && activePub?.phase === 'failed'}
-									<span class="chip danger">Publish failed</span>
-								{:else if activePubCurrent && activePub?.phase === 'encoding_hls'}
-									<span class="chip info">HLS {activePub.hlsPercent ?? 0}%</span>
-								{:else if activePubCurrent && activePub?.phase === 'uploading_wheel'}
-									<span class="chip info">Uploading {activePub.percent}%</span>
-								{:else if activePubCurrent && activePub?.phase === 'ready_for_broadcast'}
-									<span class="chip ok">HLS Ready</span>
-								{:else if activeSummary?.broadcastMaster?.profileCurrent && activeSummary?.matchesRender}
-									<span class="chip ok">Master ready</span>
-								{:else if activeSummary?.matchesRender}
-									<span class="chip ok">Matches render</span>
-								{:else}
-									<span class="chip">Awaiting render</span>
-								{/if}
-								{#if activeSummary?.plan?.digest}
-									<button
-										type="button"
-										class="btn-mini mono-id"
-										title="Copy deterministic render plan JSON"
-										onclick={() => void copyRenderPlanJson()}
-									>
-										Plan #{activeSummary.plan.digest.slice(0, 8)}
-									</button>
-								{/if}
-							</div>
-							<div class="comp-actions">
-								{#if programmeTotalSeconds < activeTargetSeconds * 0.85}
-									<button
-										type="button"
-										class="btn-ghost"
-										disabled={reviewOnly || autoBuilding || catalogItems.length === 0}
-										onclick={() => void handleAutoBuildWeeklyDraft()}
-										title={`Fill running order to ~${activeTargetMinutes}m with diverse, QC-clear branded videos`}
-									>
-										{autoBuilding ? 'Filling…' : `Auto-fill to ${activeTargetMinutes}m`}
-									</button>
-								{/if}
-								<button
-									type="button"
-									class="btn-ghost"
-									disabled={reviewOnly || rotatingBumpers || activeItems.length === 0}
-									onclick={() => void refreshPreviewPlan(activeComp, true)}
-								>
-									{rotatingBumpers ? 'Rotating…' : 'Rotate bumpers'}
-								</button>
-								<select
-									class="transition-default-select"
-									aria-label="Default show transition template"
-									disabled={reviewOnly}
-									value={activeComp.defaultTransitionTemplate ?? 'standard_broadcast'}
-									onchange={(e) =>
-										setDefaultTransitionTemplate(e.currentTarget.value as BroadcastTransitionTemplateId)}
-									title="Consistent default transition template applied across this compilation"
-								>
-									{#each BROADCAST_TRANSITION_TEMPLATES as tpl (tpl.id)}
-										<option value={tpl.id}>Pacing: {tpl.label}</option>
-									{/each}
-								</select>
-								<button
-									type="button"
-									class="btn-ghost"
-									disabled={reviewOnly || analyzingPacing || activeItems.length < 2}
-									onclick={() => void handleSuggestPacing()}
-									title="Analyze clip endings, silence tails, and energy to recommend per-boundary transition templates"
-								>
-									{analyzingPacing ? 'Analyzing pacing…' : 'Suggest pacing'}
-								</button>
-								{#if activeSummary?.reviewRender}
-									<button
-										type="button"
-										class="btn-ghost"
-										onclick={() => {
-											auditionItem = null;
-											playerSource = 'review';
-											previewCollapsed = false;
-											pendingAutoplay = true;
-										}}
-									>
-										Play review render
-									</button>
-								{/if}
-								<button
-									type="button"
-									class="btn-ghost"
-									disabled={!activeSummary?.planned}
-									onclick={() => void openPlaylistModal(activeComp.id, false)}
-								>
-									Showrunner track list
-								</button>
-								{#if activeSummary?.matchesRender && activeSummary?.broadcastMaster?.profileCurrent}
-									<button
-										type="button"
-										class="btn-primary"
-										disabled={busy || dirtyIds.has(activeComp.id)}
-										onclick={() => void openPlaylistModal(activeComp.id, true)}
-										title="Register playlist, upload mastered wheel to RIC/Showrunner, encode HLS, and send to broadcaster"
-									>
-										Publish to Broadcast
-									</button>
-									{#if onNavigateStation}
+								<div class="comp-quick-actions">
+									{#if activeSummary?.matchesRender && activeSummary?.broadcastMaster?.profileCurrent}
 										<button
 											type="button"
-											class="btn-ghost"
-											onclick={() => onNavigateStation('master', { tab: 'final-review' })}
-											title="Proceed to Master & Deliver for dual-role QC sign-off and OCME handoff"
+											class="btn-primary"
+											disabled={busy || dirtyIds.has(activeComp.id)}
+											onclick={() => void openPlaylistModal(activeComp.id, true)}
+											title="Register playlist, upload mastered wheel to RIC/Showrunner, encode HLS, and send to broadcaster"
 										>
-											Final Review →
+											Publish
 										</button>
 									{/if}
-									<button
-										type="button"
-										class="btn-ghost"
-										disabled={busy || dirtyIds.has(activeComp.id)}
-										onclick={() => void handlePrepareDelivery(activeComp.id)}
-									>
-										Local package
-									</button>
-								{/if}
+									<div class="overflow-menu-wrap" data-compiler-menu="comp-utils">
+										<button
+											type="button"
+											class="btn-icon-ghost"
+											aria-expanded={compUtilsOpen}
+											aria-haspopup="menu"
+											data-testid="compiler-comp-utils-btn"
+											onclick={() => {
+												compUtilsOpen = !compUtilsOpen;
+												subnavMenuOpen = false;
+												openCueMenuKey = null;
+											}}
+											title="Compilation utilities (pacing, bumpers, track list, package)"
+										>
+											⋯
+										</button>
+										{#if compUtilsOpen}
+											<div class="dropdown-menu wide" role="menu">
+												{#if programmeTotalSeconds < activeTargetSeconds * 0.85}
+													<button
+														type="button"
+														class="dropdown-item"
+														role="menuitem"
+														disabled={reviewOnly || autoBuilding || catalogItems.length === 0}
+														onclick={() => {
+															compUtilsOpen = false;
+															void handleAutoBuildWeeklyDraft();
+														}}
+													>
+														<span>{autoBuilding ? 'Filling…' : `Auto-fill to ${activeTargetMinutes}m`}</span>
+													</button>
+												{/if}
+												<button
+													type="button"
+													class="dropdown-item"
+													role="menuitem"
+													disabled={reviewOnly || rotatingBumpers || activeItems.length === 0}
+													onclick={() => {
+														compUtilsOpen = false;
+														void refreshPreviewPlan(activeComp, true);
+													}}
+												>
+													<span>{rotatingBumpers ? 'Rotating…' : 'Rotate bumpers'}</span>
+												</button>
+												<button
+													type="button"
+													class="dropdown-item"
+													role="menuitem"
+													disabled={reviewOnly || analyzingPacing || activeItems.length < 2}
+													onclick={() => {
+														compUtilsOpen = false;
+														void handleSuggestPacing();
+													}}
+												>
+													<span>{analyzingPacing ? 'Analyzing pacing…' : 'Suggest transition pacing'}</span>
+												</button>
+												<div class="dropdown-field">
+													<label for="comp-default-pacing">Default transition</label>
+													<select
+														id="comp-default-pacing"
+														class="transition-default-select"
+														disabled={reviewOnly}
+														value={activeComp.defaultTransitionTemplate ?? 'standard_broadcast'}
+														onchange={(e) =>
+															setDefaultTransitionTemplate(
+																e.currentTarget.value as BroadcastTransitionTemplateId
+															)}
+													>
+														{#each BROADCAST_TRANSITION_TEMPLATES as tpl (tpl.id)}
+															<option value={tpl.id}>{tpl.label}</option>
+														{/each}
+													</select>
+												</div>
+												<div class="dropdown-divider"></div>
+												<button
+													type="button"
+													class="dropdown-item"
+													role="menuitem"
+													disabled={!activeSummary?.planned}
+													onclick={() => {
+														compUtilsOpen = false;
+														void openPlaylistModal(activeComp.id, false);
+													}}
+												>
+													<span>Showrunner track list</span>
+												</button>
+												{#if activeSummary?.plan?.digest}
+													<button
+														type="button"
+														class="dropdown-item"
+														role="menuitem"
+														onclick={() => {
+															compUtilsOpen = false;
+															void copyRenderPlanJson();
+														}}
+													>
+														<span>Copy Plan #{activeSummary.plan.digest.slice(0, 8)}</span>
+													</button>
+												{/if}
+												{#if activeSummary?.matchesRender && activeSummary?.broadcastMaster?.profileCurrent}
+													{#if onNavigateStation}
+														<button
+															type="button"
+															class="dropdown-item"
+															role="menuitem"
+															onclick={() => {
+																compUtilsOpen = false;
+																onNavigateStation('master', { tab: 'final-review' });
+															}}
+														>
+															<span>Open Final Review →</span>
+														</button>
+													{/if}
+													<button
+														type="button"
+														class="dropdown-item"
+														role="menuitem"
+														disabled={busy || dirtyIds.has(activeComp.id)}
+														onclick={() => {
+															compUtilsOpen = false;
+															void handlePrepareDelivery(activeComp.id);
+														}}
+													>
+														<span>Prepare local delivery package</span>
+													</button>
+												{/if}
+											</div>
+										{/if}
+									</div>
+								</div>
 							</div>
 						</header>
 
 						{#if activeComp.concept}
 							{@const trace = activeComp.concept.refinementTrace}
-							<div class="concept-ribbon" role="region" aria-label="Show concept brief">
+							<div
+								class="concept-ribbon"
+								class:collapsed={!studioLayout.compiler.conceptExpanded}
+								role="region"
+								aria-label="Show concept brief"
+							>
 								<div class="concept-ribbon-main">
 									<div class="concept-ribbon-head">
-										<span class="concept-badge">
+										<button
+											type="button"
+											class="concept-toggle-btn"
+											aria-expanded={studioLayout.compiler.conceptExpanded}
+											onclick={() =>
+												studioLayout.patchCompiler({
+													conceptExpanded: !studioLayout.compiler.conceptExpanded
+												})}
+										>
 											<StudioIcon name="sparkles" size={12} />
-											{activeComp.concept.companionGroup || 'Concept Draft'}
-										</span>
-										{#if trace}
-											<span class="concept-v4-pill">
-												V{trace.version} · {trace.roundsCompleted} Review Rounds ({trace.initialScore} → {trace.finalScore})
+											<span>{activeComp.concept.companionGroup || 'Concept Draft'}</span>
+											{#if trace}
+												<span class="concept-v4-pill">
+													V{trace.version} · {trace.initialScore}→{trace.finalScore}
+												</span>
+											{/if}
+											<span class="concept-chevron">
+												{studioLayout.compiler.conceptExpanded ? '▴' : '▾'}
 											</span>
-										{/if}
-										{#if activeComp.concept.curatorialNotes}
+										</button>
+										{#if studioLayout.compiler.conceptExpanded && activeComp.concept.curatorialNotes}
 											<span class="concept-notes">{activeComp.concept.curatorialNotes}</span>
 										{/if}
 									</div>
-									<p class="concept-brief">{activeComp.concept.brief}</p>
-									{#if trace && trace.rounds.length > 0}
-										<details class="concept-trace-details">
-											<summary>
-												Inspect 3-round review log ({trace.totalNewChallengersEvaluated} fresh challengers · {trace.totalClipsAnalyzed} clips deep-analyzed)
-											</summary>
-											<div class="concept-trace-list">
-												{#each trace.rounds as r (r.round)}
-													<div class="concept-trace-item">
-														<strong>R{r.round} → V{r.resultingVersion}:</strong>
-														<span>{r.focus} — {r.summary}</span>
-													</div>
-												{/each}
-											</div>
-										</details>
+									{#if studioLayout.compiler.conceptExpanded}
+										<p class="concept-brief">{activeComp.concept.brief}</p>
+										{#if trace && trace.rounds.length > 0}
+											<details class="concept-trace-details">
+												<summary>
+													Inspect 3-round review log ({trace.totalNewChallengersEvaluated} fresh challengers · {trace.totalClipsAnalyzed} clips deep-analyzed)
+												</summary>
+												<div class="concept-trace-list">
+													{#each trace.rounds as r (r.round)}
+														<div class="concept-trace-item">
+															<strong>R{r.round} → V{r.resultingVersion}:</strong>
+															<span>{r.focus} — {r.summary}</span>
+														</div>
+													{/each}
+												</div>
+											</details>
+										{/if}
 									{/if}
 								</div>
 								<div class="concept-ribbon-actions">
 									{#if !reviewOnly}
 										<button
 											type="button"
-											class="btn-ghost btn-concept-pull"
+											class="btn-icon-ghost btn-concept-pull"
 											disabled={refiningCompV4 || busy}
 											onclick={() => void handleRefineCompToV4(activeComp.id)}
 											title="Run 3 automated rounds of deep visual/audio analysis and fresh untouched challengers to produce Version 4"
 										>
-											{refiningCompV4 ? 'Refining V4…' : trace ? 'Re-run 3-Round V4' : 'Polish to V4 (3 Rounds)'}
+											{refiningCompV4 ? 'Refining…' : trace ? 'Re-run V4' : 'Polish V4'}
 										</button>
 									{/if}
 									{#if (activeComp.concept.remotePending?.length ?? 0) > 0}
 										<button
 											type="button"
-											class="btn-ghost btn-concept-pull"
+											class="btn-icon-ghost btn-concept-pull"
 											disabled={pullingConceptRemote}
 											onclick={() => void handlePullCompRemotePending(activeComp.id)}
 											title="Queue recommended remote clips for local download"
 										>
 											{pullingConceptRemote
 												? 'Queuing…'
-												: `Pull ${activeComp.concept.remotePending!.length} Remote Gem${activeComp.concept.remotePending!.length === 1 ? '' : 's'}`}
+												: `Pull ${activeComp.concept.remotePending!.length} Gem${activeComp.concept.remotePending!.length === 1 ? '' : 's'}`}
 										</button>
 									{/if}
 								</div>
 							</div>
 						{/if}
 
-						{#if activeShowAnalytics}
+						{#if activeShowAnalytics && (studioLayout.compiler.insightsVisible || insightsExpanded)}
 							<CompilationInsightsPanel
 								analytics={activeShowAnalytics}
 								crossShowOverlaps={nightAnalytics.crossShowOverlaps}
@@ -3669,7 +4046,7 @@
 									auditionItem = null;
 									playerSource = 'playlist';
 									playerIndex = idx;
-									previewCollapsed = false;
+									ensureMonitorVisible();
 								}}
 								onKeepAdvisory={(id, keep) => void handleKeepAdvisory(id, keep)}
 								onAutoSeparateCue={(idx) => handleAutoSeparateCue(idx)}
@@ -3680,6 +4057,7 @@
 								onFilterLibrary={(q) => {
 									searchQuery = q;
 									librarySource = 'local';
+									studioLayout.patchCompiler({ catalogOpen: true });
 								}}
 							/>
 						{/if}
@@ -3830,7 +4208,7 @@
 												{#if item?.genre} · {item.genre}{/if}
 												{#if corr?.review?.state === 'sent_back'} · sent back{/if}
 											</span>
-											{#if activeComp.concept?.rationaleByClipId?.[cue.id]}
+											{#if studioLayout.compiler.showCueRationales && activeComp.concept?.rationaleByClipId?.[cue.id]}
 												<span class="cue-rationale">
 													{activeComp.concept.rationaleByClipId[cue.id]}
 												</span>
@@ -3852,7 +4230,7 @@
 											{/if}
 											{#if repeatArtist}
 												<span class="gap-chip" title="Back-to-back tracks by the same creator — drag to separate">
-													Repeat artist
+													Repeat
 												</span>
 											{/if}
 											{#if gaps.length > 0}
@@ -3870,41 +4248,30 @@
 											{seg ? formatTimecode(seg.startFrame / (activeSummary?.plan?.fps ?? 30)) : '--:--'}
 										</span>
 										<span class="cue-dur">{formatDuration(item?.durationSeconds)}</span>
-										<div class="cue-buttons">
-											{#if !reviewOnly && comps.length > 1}
-												<select
-													class="move-comp-select"
-													aria-label="Move cue to another compilation"
-													value=""
-													disabled={busy}
-													onchange={(e) => {
-														const targetId = e.currentTarget.value;
-														e.currentTarget.value = '';
-														if (targetId) void handleMoveCueToComp(index, targetId);
-													}}
-												>
-													<option value="">Move →</option>
-													{#each comps as targetComp (targetComp.id)}
-														{#if targetComp.id !== activeComp.id}
-															<option value={targetComp.id}>
-																{targetComp.id} · {targetComp.title || targetComp.name}
-															</option>
-														{/if}
-													{/each}
-												</select>
-											{/if}
+										<div class="cue-buttons" class:menu-open={openCueMenuKey === cueKey}>
 											<button
 												type="button"
-												class="btn-mini"
-												onclick={() => toggleInlineMeta(cueKey, rawItem)}
-												aria-expanded={isExpanded}
-												title="Quick edit track metadata"
+												class="btn-icon-ghost"
+												disabled={reviewOnly || index === 0}
+												onclick={() => moveCue(index, -1)}
+												aria-label="Move cue up"
+												title="Move up"
 											>
-												{isExpanded ? '▴' : '▾'}
+												<StudioIcon name="arrow-up" size={13} />
 											</button>
 											<button
 												type="button"
-												class="btn-mini"
+												class="btn-icon-ghost"
+												disabled={reviewOnly || index + 1 >= activeItems.length}
+												onclick={() => moveCue(index, 1)}
+												aria-label="Move cue down"
+												title="Move down"
+											>
+												<StudioIcon name="arrow-down" size={13} />
+											</button>
+											<button
+												type="button"
+												class="btn-icon-ghost"
 												disabled={reviewOnly}
 												onclick={() => {
 													pickerQuery = '';
@@ -3921,44 +4288,105 @@
 																		: cue.kind
 													};
 												}}
+												title="Replace cue"
 											>
 												Replace
 											</button>
-											<button
-												type="button"
-												class="btn-mini"
-												disabled={reviewOnly || index === 0}
-												onclick={() => moveCue(index, -1)}
-												aria-label="Move cue up"
-											>
-												<StudioIcon name="arrow-up" size={14} />
-											</button>
-											<button
-												type="button"
-												class="btn-mini"
-												disabled={reviewOnly || index + 1 >= activeItems.length}
-												onclick={() => moveCue(index, 1)}
-												aria-label="Move cue down"
-											>
-												<StudioIcon name="arrow-down" size={14} />
-											</button>
-											<button
-												type="button"
-												class="btn-mini"
-												onclick={() => (drawerItemId = cue.id)}
-												aria-label="Inspect metadata"
-											>
-												<StudioIcon name="info" size={14} />
-											</button>
-											<button
-												type="button"
-												class="btn-mini"
-												disabled={reviewOnly}
-												onclick={() => removeCue(index)}
-												aria-label="Remove cue"
-											>
-												<StudioIcon name="close" size={14} />
-											</button>
+											<div class="overflow-menu-wrap" data-compiler-menu={`cue-${cueKey}`}>
+												<button
+													type="button"
+													class="btn-icon-ghost"
+													aria-expanded={openCueMenuKey === cueKey}
+													aria-haspopup="menu"
+													aria-label="More cue actions"
+													onclick={() => {
+														openCueMenuKey = openCueMenuKey === cueKey ? null : cueKey;
+														subnavMenuOpen = false;
+														compUtilsOpen = false;
+													}}
+													title="More cue actions (inspect, quick edit, move to show, remove)"
+												>
+													⋯
+												</button>
+												{#if openCueMenuKey === cueKey}
+													<div class="dropdown-menu" role="menu">
+														<button
+															type="button"
+															class="dropdown-item"
+															role="menuitem"
+															onclick={() => {
+																openCueMenuKey = null;
+																toggleInlineMeta(cueKey, rawItem);
+															}}
+														>
+															<span>{isExpanded ? 'Hide quick edit' : 'Quick edit metadata'}</span>
+														</button>
+														<button
+															type="button"
+															class="dropdown-item"
+															role="menuitem"
+															onclick={() => {
+																openCueMenuKey = null;
+																drawerItemId = cue.id;
+															}}
+														>
+															<span>Full metadata inspector…</span>
+														</button>
+														{#if index < activeItems.length - 1}
+															<button
+																type="button"
+																class="dropdown-item"
+																role="menuitem"
+																onclick={() => {
+																	openCueMenuKey = null;
+																	revealBoundaryEditor(index);
+																}}
+															>
+																<span>Edit transition after cue</span>
+															</button>
+														{/if}
+														{#if !reviewOnly && comps.length > 1}
+															<div class="dropdown-field">
+																<label for={`move-comp-${cueKey}`}>Move to show</label>
+																<select
+																	id={`move-comp-${cueKey}`}
+																	class="move-comp-select"
+																	value=""
+																	disabled={busy}
+																	onchange={(e) => {
+																		const targetId = e.currentTarget.value;
+																		e.currentTarget.value = '';
+																		openCueMenuKey = null;
+																		if (targetId) void handleMoveCueToComp(index, targetId);
+																	}}
+																>
+																	<option value="">Choose compilation…</option>
+																	{#each comps as targetComp (targetComp.id)}
+																		{#if targetComp.id !== activeComp.id}
+																			<option value={targetComp.id}>
+																				{targetComp.id} · {targetComp.title || targetComp.name}
+																			</option>
+																		{/if}
+																	{/each}
+																</select>
+															</div>
+														{/if}
+														<div class="dropdown-divider"></div>
+														<button
+															type="button"
+															class="dropdown-item danger"
+															role="menuitem"
+															disabled={reviewOnly}
+															onclick={() => {
+																openCueMenuKey = null;
+																removeCue(index);
+															}}
+														>
+															<span>Remove from order</span>
+														</button>
+													</div>
+												{/if}
+											</div>
 										</div>
 									</div>
 									{#if isExpanded && rawItem}
@@ -4021,35 +4449,57 @@
 									{#if index < activeItems.length - 1}
 										{@const boundarySpec = cue.transitionToNext}
 										{@const activeTplId = boundarySpec?.templateId ?? ''}
+										{@const isCustomBoundary = Boolean(
+											(activeTplId &&
+												activeTplId !== (activeComp.defaultTransitionTemplate ?? 'standard_broadcast')) ||
+												boundarySpec?.rationale
+										)}
+										{@const showBoundaryRow =
+											isCustomBoundary ||
+											studioLayout.compiler.showAllBoundaries ||
+											revealedBoundaries.has(index)}
 										{@const resolvedTpl = getTransitionTemplate(
 											boundarySpec?.templateId ?? activeComp.defaultTransitionTemplate ?? 'standard_broadcast'
 										)}
-										<div class="cue-boundary-strip">
-											<span class="boundary-arrow" aria-hidden="true">↳</span>
-											<select
-												class="boundary-select"
-												class:custom={Boolean(activeTplId && activeTplId !== (activeComp.defaultTransitionTemplate ?? 'standard_broadcast'))}
-												aria-label={`Transition after cue ${index + 1}`}
-												disabled={reviewOnly}
-												value={activeTplId}
-												onchange={(e) =>
-													setBoundaryTransition(
-														index,
-														e.currentTarget.value as BroadcastTransitionTemplateId | ''
-													)}
-												title={boundarySpec?.rationale || resolvedTpl.description}
-											>
-												<option value="">Default ({getTransitionTemplate(activeComp.defaultTransitionTemplate ?? 'standard_broadcast').shortBadge})</option>
-												{#each BROADCAST_TRANSITION_TEMPLATES as tpl (tpl.id)}
-													<option value={tpl.id}>{tpl.label} · {tpl.shortBadge}</option>
-												{/each}
-											</select>
-											{#if boundarySpec?.rationale}
-												<span class="boundary-note" title={boundarySpec.rationale}>
-													{boundarySpec.rationale}
-												</span>
-											{/if}
-										</div>
+										{#if showBoundaryRow}
+											<div class="cue-boundary-strip">
+												<span class="boundary-arrow" aria-hidden="true">↳</span>
+												<select
+													class="boundary-select"
+													class:custom={Boolean(activeTplId && activeTplId !== (activeComp.defaultTransitionTemplate ?? 'standard_broadcast'))}
+													aria-label={`Transition after cue ${index + 1}`}
+													disabled={reviewOnly}
+													value={activeTplId}
+													onchange={(e) =>
+														setBoundaryTransition(
+															index,
+															e.currentTarget.value as BroadcastTransitionTemplateId | ''
+														)}
+													title={boundarySpec?.rationale || resolvedTpl.description}
+												>
+													<option value="">Default ({getTransitionTemplate(activeComp.defaultTransitionTemplate ?? 'standard_broadcast').shortBadge})</option>
+													{#each BROADCAST_TRANSITION_TEMPLATES as tpl (tpl.id)}
+														<option value={tpl.id}>{tpl.label} · {tpl.shortBadge}</option>
+													{/each}
+												</select>
+												{#if boundarySpec?.rationale}
+													<span class="boundary-note" title={boundarySpec.rationale}>
+														{boundarySpec.rationale}
+													</span>
+												{/if}
+											</div>
+										{:else if !reviewOnly}
+											<div class="cue-boundary-seam">
+												<button
+													type="button"
+													class="seam-add-btn"
+													onclick={() => revealBoundaryEditor(index)}
+													title="Customize transition after this cue"
+												>
+													+ Transition
+												</button>
+											</div>
+										{/if}
 									{/if}
 								</li>
 							{/each}
@@ -4155,12 +4605,24 @@
 				{/if}
 			</section>
 
-			<!-- Right column: Collapsible Working Crate + Sticky-filter 4-mode Library -->
-			<aside
-				class="catalog-pane"
-				aria-label="Media library and working crate"
-				data-oaei-target="compiler-catalog-rail"
-			>
+			{#if catalogOpen}
+				<!-- Draggable horizontal splitter between Running Order and Media Library -->
+				<div
+					class="catalog-resize-handle"
+					role="separator"
+					aria-orientation="vertical"
+					aria-label="Drag to resize Media Library rail"
+					title="Drag to resize Library width (double-click to reset)"
+					onpointerdown={startCatalogResize}
+					ondblclick={() => studioLayout.patchCompiler({ catalogWidth: 336 })}
+				></div>
+
+				<!-- Right column: Collapsible Working Crate + Sticky-filter Media Library -->
+				<aside
+					class="catalog-pane"
+					aria-label="Media library and working crate"
+					data-oaei-target="compiler-catalog-rail"
+				>
 				{#if activeCrateIds.length > 0}
 					<section class="crate-card">
 						<header class="crate-head">
@@ -4637,52 +5099,31 @@
 											<span class="mono-dur">{formatDuration(item.durationSeconds)}</span>
 										</div>
 										<div class="cat-sub-line">
-											<span>
-												{item.kind === 'bumper' ? 'Bumper' : 'Video'}
-												{#if item.creatorName || item.artist} · {item.creatorName || item.artist}{/if}
-												{#if item.genre} · {item.genre}{/if}
+											<span class="cat-sub-text">
+												{item.creatorName || item.artist || (item.kind === 'bumper' ? 'Bumper' : 'Video')}
+												{#if item.bpm} · {item.bpm} BPM{/if}
+												{#if (item.airingCount ?? 0) > 0} · {item.airingCount}×{/if}
+												{#if formatShortUploadDate(item)} · {formatShortUploadDate(item)}{/if}
 											</span>
 											{#if inActive}
 												<span class="mini-badge ok">In order</span>
-											{/if}
-											{#if isPremiereClip(item)}
-												<span class="mini-badge ok" title="Tagged as World Premiere in Brand & Label Review">★ Premiere</span>
-											{/if}
-											{#if item.isFavorite}
-												<span class="mini-badge ok" title="Showrunner curator favorite">★ Fav</span>
-											{/if}
-											{#if (item.airingCount ?? 0) > 0}
-												<span
-													class="mini-badge muted"
-													title={`Aired ${item.airingCount}× across ${item.playlistAppearances ?? 1} show(s)`}
-												>
-													Played {item.airingCount}×
-												</span>
-											{:else if item.neverAired === true && item.kind !== 'bumper'}
-												<span class="mini-badge ok" title="Never aired in prior synced broadcasts">
-													Unplayed gem
-												</span>
-											{/if}
-											{#if item.bpm}
-												<span class="mini-badge muted">{item.bpm} BPM</span>
-											{/if}
-											{#if formatShortUploadDate(item)}
-												<span class="mini-badge muted" title={`Uploaded ${item.uploadedAt ?? item.publishedAt ?? ''}`}>
-													{formatShortUploadDate(item)}
-												</span>
-											{/if}
-											{#if item.seasonalTags && item.seasonalTags.length > 0}
-												<span class="mini-badge warn">{item.seasonalTags[0]}</span>
-											{/if}
-											{#if otherComps.length > 0}
+											{:else if otherComps.length > 0}
 												<span
 													class="mini-badge warn"
 													title={`Also used in: ${otherComps.join(', ')}`}
 												>
-													In {otherComps.length} other
+													+{otherComps.length} show
 												</span>
 											{/if}
-											{#if gaps.length > 0}
+											{#if isPremiereClip(item)}
+												<span class="mini-badge ok" title="Tagged as World Premiere in Brand & Label Review">★ Premiere</span>
+											{:else if item.neverAired === true && item.kind !== 'bumper'}
+												<span class="mini-badge ok" title="Never aired in prior synced broadcasts">
+													Unplayed
+												</span>
+											{:else if item.isFavorite}
+												<span class="mini-badge ok" title="Showrunner curator favorite">★ Fav</span>
+											{:else if gaps.length > 0}
 												<span class="mini-badge muted" title={`Missing: ${gaps.join(', ')}`}>
 													{gaps.length} gap
 												</span>
@@ -4690,28 +5131,30 @@
 										</div>
 									</div>
 									<div class="cat-actions">
-										<button type="button" class="btn-mini" onclick={() => startAudition(rawItem)} aria-label="Audition">
-											<StudioIcon name="play" size={14} />
+										<button type="button" class="btn-icon-ghost cat-reveal-btn" onclick={() => startAudition(rawItem)} aria-label="Audition" title="Audition">
+											<StudioIcon name="play" size={13} />
 										</button>
 										<button
 											type="button"
-											class="btn-mini"
+											class="btn-icon-ghost cat-reveal-btn"
 											onclick={() => toggleCrate(rawItem.id)}
 											aria-label="Toggle working crate"
+											title="Toggle working crate"
 										>
-											<StudioIcon name={activeCrateIds.includes(rawItem.id) ? 'star-filled' : 'star'} size={14} />
+											<StudioIcon name={activeCrateIds.includes(rawItem.id) ? 'star-filled' : 'star'} size={13} />
 										</button>
-										<button type="button" class="btn-mini" onclick={() => (drawerItemId = rawItem.id)} aria-label="Metadata">
-											<StudioIcon name="info" size={14} />
+										<button type="button" class="btn-icon-ghost cat-reveal-btn" onclick={() => (drawerItemId = rawItem.id)} aria-label="Metadata" title="Inspect metadata">
+											<StudioIcon name="info" size={13} />
 										</button>
 										<button
 											type="button"
-											class="btn-mini"
+											class="btn-icon-ghost cat-add-btn"
 											disabled={reviewOnly || !activeComp}
 											onclick={() => addCueToActive(rawItem)}
 											aria-label="Add to order"
+											title="Add to running order"
 										>
-											<StudioIcon name="plus" size={14} />
+											<StudioIcon name="plus" size={13} />
 										</button>
 									</div>
 								</li>
@@ -4884,6 +5327,7 @@
 					{/if}
 				</section>
 			</aside>
+			{/if}
 		</div>
 	{/if}
 </div>
@@ -4960,7 +5404,7 @@
 		activeCompId = compId;
 		auditionItem = null;
 		playerSource = purpose === 'review' ? 'review' : 'rendered';
-		previewCollapsed = false;
+		ensureMonitorVisible();
 		pendingAutoplay = true;
 		modal = null;
 	}}
@@ -4995,6 +5439,102 @@
 		min-height: 0;
 		background: var(--color-surface-bg);
 		color: var(--color-text-primary);
+		container-type: inline-size;
+		container-name: compiler;
+	}
+	.compiler-shell.resizing {
+		user-select: none;
+	}
+	.tabular {
+		font-variant-numeric: tabular-nums;
+	}
+	.active-pill {
+		background: var(--color-accent-interactive-soft);
+		border-color: var(--color-accent-interactive-border);
+		color: var(--color-accent-interactive);
+	}
+	.night-pill-btn {
+		font-variant-numeric: tabular-nums;
+	}
+	.bar-sep {
+		width: 1px;
+		height: 14px;
+		background: var(--color-border-subtle);
+		margin: 0 0.1rem;
+	}
+	.overflow-menu-wrap {
+		position: relative;
+		display: inline-flex;
+	}
+	.dropdown-menu {
+		position: absolute;
+		top: calc(100% + var(--space-1));
+		right: 0;
+		z-index: var(--z-popover);
+		min-width: 196px;
+		padding: var(--space-1);
+		border-radius: var(--radius-lg);
+		background: var(--color-surface-glass-strong);
+		border: 1px solid var(--color-border-strong);
+		box-shadow: var(--shadow-dock);
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+	.dropdown-menu.wide {
+		min-width: 230px;
+	}
+	.dropdown-item {
+		width: 100%;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+		padding: var(--space-1) var(--space-2);
+		border: none;
+		border-radius: var(--radius-md);
+		background: transparent;
+		color: var(--color-text-secondary);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-medium);
+		text-align: left;
+		cursor: pointer;
+		white-space: nowrap;
+	}
+	.dropdown-item:hover:not(:disabled) {
+		background: var(--color-surface-overlay);
+		color: var(--color-text-primary);
+	}
+	.dropdown-item.accent {
+		color: var(--color-accent-interactive);
+	}
+	.dropdown-item.danger {
+		color: var(--color-status-danger);
+	}
+	.dropdown-item:disabled {
+		opacity: 0.45;
+		cursor: not-allowed;
+	}
+	.dropdown-divider {
+		height: 1px;
+		background: var(--color-border-subtle);
+		margin: var(--space-1) 0;
+	}
+	.dropdown-field {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+		padding: var(--space-1) var(--space-2);
+	}
+	.dropdown-field label {
+		font-size: var(--text-2xs);
+		text-transform: uppercase;
+		letter-spacing: var(--tracking-wide);
+		color: var(--color-text-muted);
+	}
+	.dropdown-field select {
+		width: 100%;
+		max-width: none;
 	}
 	.source-tabs,
 	.transport,
@@ -5048,10 +5588,57 @@
 		flex: 1;
 		min-height: 0;
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) clamp(320px, 27vw, 395px);
-		gap: 0.75rem;
-		padding: 0.65rem 1rem;
+		grid-template-columns: minmax(0, 1fr) 6px var(--catalog-col-width, 336px);
+		gap: 0;
+		padding: var(--density-pad-grid) var(--space-3);
 		overflow: hidden;
+	}
+	.compiler-grid.catalog-collapsed {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.catalog-resize-handle {
+		cursor: col-resize;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		position: relative;
+		z-index: var(--z-chrome);
+	}
+	.catalog-resize-handle::after {
+		content: '';
+		width: 2px;
+		height: 36px;
+		border-radius: var(--radius-full);
+		background: var(--color-border-subtle);
+		transition:
+			background var(--duration-fast) var(--ease-standard),
+			height var(--duration-fast) var(--ease-standard);
+	}
+	.catalog-resize-handle:hover::after {
+		background: var(--color-accent-interactive);
+		height: 56px;
+	}
+	.monitor-resize-handle {
+		height: 6px;
+		cursor: row-resize;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		margin: 0 calc(var(--density-pad-panel) * -1) calc(var(--density-pad-panel) * -1);
+	}
+	.monitor-resize-handle::after {
+		content: '';
+		width: 40px;
+		height: 2px;
+		border-radius: var(--radius-full);
+		background: var(--color-border-subtle);
+		transition:
+			background var(--duration-fast) var(--ease-standard),
+			width var(--duration-fast) var(--ease-standard);
+	}
+	.monitor-resize-handle:hover::after {
+		background: var(--color-accent-interactive);
+		width: 64px;
 	}
 	.video-stage {
 		position: relative;
@@ -5157,16 +5744,35 @@
 		flex-wrap: wrap;
 		margin-top: 0.75rem;
 	}
-	@media (max-width: 1080px) {
+	@container compiler (max-width: 960px) {
 		.compiler-grid {
-			grid-template-columns: 1fr;
+			grid-template-columns: minmax(0, 1fr);
+			gap: var(--density-gap-panel);
 			overflow-y: auto;
+		}
+		.catalog-resize-handle {
+			display: none;
+		}
+		.order-pane {
+			overflow: visible;
+		}
+		.order-pane > .comp-card {
+			overflow: visible;
+		}
+	}
+	@container compiler (max-width: 740px) {
+		.kbd-hint,
+		.lufs-readout {
+			display: none;
+		}
+		.cue-clock {
+			display: none;
 		}
 	}
 	.order-pane {
 		display: flex;
 		flex-direction: column;
-		gap: 0.65rem;
+		gap: var(--density-gap-panel);
 		min-height: 0;
 		overflow: hidden;
 	}
@@ -5176,20 +5782,12 @@
 	.order-pane > .comp-card {
 		flex: 1;
 		min-height: 0;
-		overflow-y: auto;
-	}
-	@media (max-width: 1080px) {
-		.order-pane {
-			overflow-y: auto;
-		}
-		.order-pane > .comp-card {
-			overflow: visible;
-		}
+		overflow: hidden;
 	}
 	.catalog-pane {
 		display: flex;
 		flex-direction: column;
-		gap: 0.65rem;
+		gap: var(--density-gap-panel);
 		min-height: 0;
 		overflow: hidden;
 	}
@@ -5201,10 +5799,40 @@
 		background: var(--color-surface-card);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-md);
-		padding: 0.75rem;
+		padding: var(--density-pad-panel);
 		display: flex;
 		flex-direction: column;
-		gap: 0.6rem;
+		gap: var(--density-gap-panel);
+	}
+	.player-card.mini {
+		padding: 0.25rem var(--density-pad-panel);
+		gap: 0;
+	}
+	.player-mini-bar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+		min-height: 28px;
+	}
+	.mini-transport,
+	.mini-right {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+		flex-shrink: 0;
+	}
+	.mini-play-btn {
+		color: var(--color-accent-interactive);
+	}
+	.mini-caption {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: var(--text-xs);
+		color: var(--color-text-secondary);
 	}
 	.guided-empty-card {
 		padding: 1.4rem;
@@ -5260,15 +5888,15 @@
 	}
 	.player-card video {
 		width: 100%;
-		max-height: 280px;
+		max-height: var(--monitor-max-h, 230px);
 		background: var(--color-surface-sunken);
 		border-radius: var(--radius-sm);
 	}
 	.player-card.expanded video {
-		max-height: 480px;
+		max-height: var(--monitor-max-h, 400px);
 	}
 	.video-empty {
-		height: 140px;
+		height: 78px;
 		padding: 0 1rem;
 		text-align: center;
 		display: flex;
@@ -5277,7 +5905,7 @@
 		gap: 0.3rem;
 		background: var(--color-surface-sunken);
 		color: var(--color-text-muted);
-		font-size: var(--text-sm);
+		font-size: var(--text-xs);
 		border-radius: var(--radius-sm);
 	}
 	.player-caption {
@@ -5314,30 +5942,64 @@
 	.comp-head {
 		display: flex;
 		flex-direction: column;
-		gap: 0.5rem;
+		gap: var(--space-1);
+		flex-shrink: 0;
+		padding-bottom: var(--space-1);
+		border-bottom: 1px solid var(--color-border-subtle);
 	}
 	.comp-title-row {
 		display: flex;
 		align-items: center;
-		gap: 0.75rem;
+		gap: var(--space-2);
 		flex-wrap: wrap;
 	}
 	.comp-title-input {
-		flex: 1;
-		min-width: 220px;
-		font-size: var(--text-lg);
+		flex: 1 1 180px;
+		min-width: 140px;
+		font-size: var(--text-base);
 		font-weight: var(--weight-semibold);
-		background: var(--color-surface-inset);
-		border: 1px solid var(--color-border-strong);
+		line-height: var(--leading-tight);
+		background: transparent;
+		border: 1px solid transparent;
 		border-radius: var(--radius-sm);
 		color: var(--color-text-primary);
-		padding: 0.35rem 0.55rem;
+		padding: 0.2rem 0.4rem;
+		transition:
+			background var(--duration-fast) var(--ease-standard),
+			border-color var(--duration-fast) var(--ease-standard);
+	}
+	.comp-title-input:hover:not(:disabled),
+	.comp-title-input:focus {
+		background: var(--color-surface-inset);
+		border-color: var(--color-border-strong);
+	}
+	.comp-inline-meta {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+		flex-wrap: wrap;
+		font-size: var(--text-caption);
+		color: var(--color-text-muted);
+	}
+	.meta-subtle {
+		font-size: var(--text-caption);
+		color: var(--color-text-muted);
+		white-space: nowrap;
+	}
+	.clickable-chip {
+		cursor: pointer;
+	}
+	.comp-quick-actions {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+		flex-shrink: 0;
 	}
 	.duration-meter {
 		display: flex;
 		flex-direction: column;
-		gap: 0.2rem;
-		min-width: 138px;
+		gap: 0.15rem;
+		min-width: 122px;
 	}
 	.meter-label {
 		font-family: var(--font-mono);
@@ -5400,11 +6062,6 @@
 	.status-dismiss:hover {
 		opacity: 1;
 		background: var(--color-surface-overlay);
-	}
-	.btn-mini[aria-pressed='true'] {
-		background: var(--color-accent-interactive-soft);
-		border-color: var(--color-accent-interactive-border);
-		color: var(--color-accent-interactive);
 	}
 	.chip.warn {
 		background: var(--color-status-warn-soft);
@@ -5480,7 +6137,7 @@
 		padding: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 0.3rem;
+		gap: 0;
 		flex: 1;
 		min-height: 0;
 		overflow-y: auto;
@@ -5488,22 +6145,21 @@
 	.cue-row-wrap {
 		display: flex;
 		flex-direction: column;
-		background: var(--color-surface-raised);
-		border: 1px solid var(--color-border-subtle);
-		border-radius: var(--radius-sm);
+		background: transparent;
+		border: none;
+		border-bottom: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-none);
 		transition:
-			border-color var(--duration-fast) var(--ease-standard),
 			background-color var(--duration-fast) var(--ease-standard),
 			opacity var(--duration-fast) var(--ease-standard);
 	}
 	.cue-row-wrap:hover {
-		border-color: var(--color-border-strong);
+		background: var(--color-surface-raised);
 	}
 	.cue-row-wrap.is-dragging {
 		opacity: 0.45;
 	}
 	.cue-row-wrap.active {
-		border-color: var(--color-accent-interactive);
 		background: var(--color-accent-interactive-soft);
 	}
 	.cue-row-wrap.drag-over {
@@ -5511,23 +6167,55 @@
 		background: var(--color-accent-interactive-soft);
 	}
 	.cue-row {
+		position: relative;
 		display: grid;
-		grid-template-columns: auto 24px minmax(0, 1fr) auto auto auto auto;
+		grid-template-columns: 16px 22px minmax(0, 1fr) auto auto auto;
 		align-items: center;
-		gap: 0.45rem;
-		padding: 0.38rem 0.55rem;
+		gap: 0.4rem;
+		padding: var(--density-row-py) var(--density-row-px);
+		line-height: var(--leading-snug);
 	}
 	.drag-handle {
 		cursor: grab;
-		color: var(--color-text-faint);
-		font-size: var(--text-xs);
+		color: var(--color-text-muted);
+		font-size: var(--text-caption);
+		opacity: 0;
+		transition: opacity var(--duration-fast) var(--ease-standard);
+	}
+	.cue-row-wrap:hover .drag-handle,
+	.cue-row-wrap:focus-within .drag-handle,
+	.cue-row-wrap.active .drag-handle {
+		opacity: 0.75;
+	}
+	.cue-buttons {
+		position: absolute;
+		right: var(--density-row-px);
+		top: 50%;
+		transform: translateY(-50%);
+		display: inline-flex;
+		align-items: center;
+		gap: 2px;
+		padding: 2px var(--space-1);
+		border-radius: var(--radius-md);
+		background: var(--color-surface-overlay);
+		border: 1px solid var(--color-border-strong);
+		opacity: 0;
+		pointer-events: none;
+		transition: opacity var(--duration-fast) var(--ease-standard);
+		z-index: var(--z-sticky);
+	}
+	.cue-row-wrap:hover .cue-buttons,
+	.cue-row-wrap:focus-within .cue-buttons,
+	.cue-buttons.menu-open {
+		opacity: 1;
+		pointer-events: auto;
 	}
 	.cue-idx,
 	.cue-clock,
 	.cue-dur {
 		font-family: var(--font-mono);
 		font-variant-numeric: tabular-nums;
-		font-size: var(--text-xs);
+		font-size: var(--text-caption);
 		color: var(--color-text-muted);
 	}
 	.cue-main {
@@ -5546,6 +6234,7 @@
 		gap: 0.35rem;
 		min-width: 0;
 		font-size: var(--text-sm);
+		font-weight: var(--weight-medium);
 		color: var(--color-text-primary);
 	}
 	.cue-title-text {
@@ -5555,7 +6244,7 @@
 		white-space: nowrap;
 	}
 	.cue-sub {
-		font-size: var(--text-2xs);
+		font-size: var(--text-caption);
 		color: var(--color-text-muted);
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -5704,7 +6393,8 @@
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
-		font-size: var(--text-xs);
+		font-size: var(--text-caption);
+		font-variant-numeric: tabular-nums;
 		color: var(--color-text-muted);
 		flex-shrink: 0;
 	}
@@ -5716,18 +6406,17 @@
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
-		gap: 0.45rem;
-		padding: 0.36rem 0.5rem;
-		background: var(--color-surface-raised);
-		border: 1px solid var(--color-border-subtle);
-		border-radius: var(--radius-sm);
-		transition:
-			border-color var(--duration-fast) var(--ease-standard),
-			background-color var(--duration-fast) var(--ease-standard);
+		gap: 0.35rem;
+		padding: var(--density-row-py) var(--density-row-px);
+		background: transparent;
+		border: none;
+		border-bottom: 1px solid var(--color-border-subtle);
+		border-radius: var(--radius-none);
+		line-height: var(--leading-snug);
+		transition: background-color var(--duration-fast) var(--ease-standard);
 	}
 	.catalog-row:hover {
-		border-color: var(--color-border-strong);
-		background: var(--color-surface-overlay);
+		background: var(--color-surface-raised);
 	}
 	.catalog-row[draggable='true'] {
 		cursor: grab;
@@ -5736,14 +6425,29 @@
 		cursor: grabbing;
 	}
 	.catalog-row.in-order {
-		border-color: var(--color-accent-interactive-border);
+		background: var(--color-surface-tint-subtle);
+	}
+	.cat-reveal-btn {
+		opacity: 0;
+		transition: opacity var(--duration-fast) var(--ease-standard);
+	}
+	.catalog-row:hover .cat-reveal-btn,
+	.catalog-row:focus-within .cat-reveal-btn {
+		opacity: 1;
+	}
+	.cat-add-btn {
+		opacity: 0.72;
+		color: var(--color-accent-interactive);
+	}
+	.catalog-row:hover .cat-add-btn {
+		opacity: 1;
 	}
 	.cat-info {
 		min-width: 0;
 		flex: 1;
 		display: flex;
 		flex-direction: column;
-		gap: 0.14rem;
+		gap: 0.1rem;
 	}
 	.cat-title-line {
 		display: flex;
@@ -5755,12 +6459,13 @@
 		flex: 1;
 		min-width: 0;
 		font-size: var(--text-xs);
+		font-weight: var(--weight-medium);
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 	.cat-title-line .mono-dur {
-		font-size: var(--text-2xs);
+		font-size: var(--text-caption);
 		color: var(--color-text-muted);
 		flex-shrink: 0;
 	}
@@ -5768,15 +6473,18 @@
 		display: flex;
 		align-items: center;
 		gap: 0.3rem;
-		flex-wrap: wrap;
-		font-size: var(--text-2xs);
+		flex-wrap: nowrap;
+		font-size: var(--text-caption);
 		color: var(--color-text-muted);
+		min-width: 0;
 	}
-	.cat-sub-line > span:first-child {
+	.cat-sub-text {
+		flex: 1;
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		max-width: 100%;
+		font-variant-numeric: tabular-nums;
 	}
 	.mini-badge {
 		padding: 0.04rem 0.34rem;
@@ -5847,8 +6555,8 @@
 		color: var(--color-text-secondary);
 	}
 	.kbd-hint {
-		font-size: var(--text-2xs);
-		color: var(--color-text-faint);
+		font-size: var(--text-caption);
+		color: var(--color-text-muted);
 		white-space: nowrap;
 	}
 	.cue-row-wrap.is-bumper {
@@ -5911,10 +6619,15 @@
 	}
 	.discovery-pill-row {
 		display: flex;
-		flex-wrap: wrap;
+		flex-wrap: nowrap;
 		align-items: center;
-		gap: 0.28rem;
-		padding-top: 0.2rem;
+		gap: 0.24rem;
+		overflow-x: auto;
+		scrollbar-width: none;
+		padding-top: 0.15rem;
+	}
+	.discovery-pill-row::-webkit-scrollbar {
+		display: none;
 	}
 	.transition-default-select {
 		max-width: 14rem;
@@ -5972,10 +6685,38 @@
 		display: flex;
 		align-items: center;
 		gap: 0.4rem;
-		padding: 0.18rem 0.65rem 0.26rem 2.3rem;
+		padding: 0.14rem 0.65rem 0.2rem 2.3rem;
 		border-top: 1px dashed var(--color-border-subtle);
-		font-size: var(--text-2xs);
+		font-size: var(--text-caption);
 		color: var(--color-text-muted);
+	}
+	.cue-boundary-seam {
+		position: relative;
+		height: 3px;
+		display: flex;
+		justify-content: flex-start;
+		padding-left: 2.3rem;
+		align-items: center;
+	}
+	.seam-add-btn {
+		opacity: 0;
+		pointer-events: none;
+		padding: 0 var(--space-2);
+		border-radius: var(--radius-full);
+		border: 1px solid var(--color-border-strong);
+		background: var(--color-surface-overlay);
+		color: var(--color-text-secondary);
+		font-size: var(--text-2xs);
+		line-height: var(--leading-normal);
+		cursor: pointer;
+		z-index: var(--z-sticky);
+		transition: opacity var(--duration-fast) var(--ease-standard);
+	}
+	.cue-boundary-seam:hover .seam-add-btn,
+	.cue-boundary-seam:focus-within .seam-add-btn,
+	.seam-add-btn:focus-visible {
+		opacity: 1;
+		pointer-events: auto;
 	}
 	.boundary-arrow {
 		opacity: 0.65;
@@ -6076,8 +6817,9 @@
 	}
 	.night-order-num {
 		font-size: var(--text-2xs);
+		font-variant-numeric: tabular-nums;
 		color: var(--color-text-muted);
-		font-weight: 700;
+		font-weight: var(--weight-bold);
 	}
 	.night-card-title {
 		overflow: hidden;
@@ -6086,7 +6828,8 @@
 		font-size: var(--text-xs);
 	}
 	.night-card-meta {
-		font-size: var(--text-2xs);
+		font-size: var(--text-caption);
+		font-variant-numeric: tabular-nums;
 		color: var(--color-text-muted);
 		display: flex;
 		gap: 0.25rem;
@@ -6132,11 +6875,28 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: var(--space-3);
-		padding: var(--space-2) var(--space-3);
+		gap: var(--space-2);
+		padding: var(--space-1) var(--space-2);
 		border-radius: var(--radius-md);
 		border: 1px solid var(--color-border-tint-violet);
 		background: var(--color-surface-tint-violet-subtle);
+		flex-shrink: 0;
+	}
+	.concept-toggle-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+		background: transparent;
+		border: none;
+		padding: 0;
+		font-size: var(--text-caption);
+		font-weight: var(--weight-semibold);
+		color: var(--color-brand-accent);
+		cursor: pointer;
+	}
+	.concept-chevron {
+		color: var(--color-text-muted);
+		font-size: var(--text-2xs);
 	}
 	.concept-ribbon-main {
 		display: flex;
@@ -6150,35 +6910,24 @@
 		gap: var(--space-2);
 		flex-wrap: wrap;
 	}
-	.concept-badge {
-		display: inline-flex;
-		align-items: center;
-		gap: var(--space-1);
-		font-size: var(--text-2xs);
-		font-weight: var(--weight-semibold);
-		color: var(--color-brand-accent);
-		text-transform: uppercase;
-		letter-spacing: 0.04em;
-	}
 	.concept-notes {
-		font-size: var(--text-2xs);
+		font-size: var(--text-caption);
 		color: var(--color-text-muted);
 	}
 	.concept-brief {
 		margin: 0;
 		font-size: var(--text-xs);
 		color: var(--color-text-secondary);
-		line-height: 1.4;
+		line-height: var(--leading-snug);
 	}
 	.btn-concept-pull {
 		flex-shrink: 0;
-		font-size: var(--text-2xs);
-		padding: var(--space-1) var(--space-2);
+		font-size: var(--text-caption);
 	}
 	.concept-ribbon-actions {
 		display: flex;
 		align-items: center;
-		gap: var(--space-2);
+		gap: var(--space-1);
 		flex-wrap: wrap;
 		flex-shrink: 0;
 	}
@@ -6186,17 +6935,18 @@
 		display: inline-flex;
 		align-items: center;
 		padding: 1px var(--space-2);
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-full);
 		font-size: var(--text-2xs);
 		font-family: var(--font-mono);
+		font-variant-numeric: tabular-nums;
 		font-weight: var(--weight-semibold);
 		color: var(--color-brand-accent);
-		background: var(--color-brand-accent-tint);
-		border: 1px solid var(--color-border-accent);
+		background: var(--color-surface-tint-violet);
+		border: 1px solid var(--color-border-tint-violet);
 	}
 	.concept-trace-details {
 		margin-top: var(--space-1);
-		font-size: var(--text-2xs);
+		font-size: var(--text-caption);
 		color: var(--color-text-muted);
 	}
 	.concept-trace-details summary {
@@ -6209,7 +6959,7 @@
 		gap: 2px;
 		margin-top: var(--space-1);
 		padding-left: var(--space-2);
-		border-left: 2px solid var(--color-border-accent);
+		border-left: 2px solid var(--color-border-tint-violet);
 	}
 	.concept-trace-item strong {
 		color: var(--color-brand-accent);

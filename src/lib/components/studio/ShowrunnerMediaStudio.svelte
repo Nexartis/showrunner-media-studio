@@ -141,6 +141,7 @@
 	import TopNavigationDock from './TopNavigationDock.svelte';
 	import AgentCoDriveRail from './AgentCoDriveRail.svelte';
 	import ConnectAgentModal from './ConnectAgentModal.svelte';
+	import { studioLayout } from '$lib/studio/workspace-preferences.svelte';
 	import AgentPresenceOverlay from './AgentPresenceOverlay.svelte';
 	import {
 		createOperatorTelemetryController,
@@ -1177,6 +1178,11 @@
 			codriveOpen = !codriveOpen;
 			return;
 		}
+		if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'f') {
+			event.preventDefault();
+			studioLayout.toggleFocusMode();
+			return;
+		}
 		if ((event.metaKey || event.ctrlKey) && event.key === '\\') {
 			event.preventDefault();
 			topBarCompact = !topBarCompact;
@@ -1215,6 +1221,17 @@
 		// Station switching is Alt-only and must not fire while another
 		// modifier is engaged (⌘/Ctrl+digit belongs to the host OS/browser).
 		if (!event.altKey || event.ctrlKey || event.metaKey) return;
+		// Alt+- / Alt+= steps global UI font scale smoothly (92%..116%)
+		if (event.code === 'Minus') {
+			event.preventDefault();
+			studioLayout.stepScale(-1);
+			return;
+		}
+		if (event.code === 'Equal') {
+			event.preventDefault();
+			studioLayout.stepScale(1);
+			return;
+		}
 		// Use the physical key code: macOS Option+digit produces ¡™£… as
 		// event.key, so key lookup silently never matches.
 		const station = STATION_BY_CODE.get(event.code);
@@ -1388,11 +1405,20 @@
 		admittedUrl = url.search;
 		return true;
 	}
+	const effectiveTopBarCompact = $derived(
+		topBarCompact || studioLayout.preset === 'minimal' || studioLayout.preset === 'compact'
+	);
+
+	onMount(() => {
+		studioLayout.hydrate();
+	});
 </script>
 
 <div
 	class="showrunner-media-studio-app"
-	class:compact-topbar={topBarCompact}
+	data-ui-density={studioLayout.preset}
+	style:--ui-scale={studioLayout.uiScale}
+	class:compact-topbar={effectiveTopBarCompact}
 	class:codrive-open={!remote && codriveOpen}
 >
 	<!-- Zero-occlusion, permanent in-flow Studio Top Bar -->
@@ -1411,7 +1437,7 @@
 		{health}
 		healthLabel={HEALTH_LABEL[health.state]}
 		{accelerationLabel}
-		compact={topBarCompact}
+		compact={effectiveTopBarCompact}
 		onSelectStation={(station) => setStation(station)}
 		onOpenPalette={() => (paletteOpen = true)}
 		onOpenSwitcher={() => (switcherOpen = true)}
