@@ -2926,7 +2926,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description:
 				'Run the highest-quality Stream-Analyze-Evict deep catalog analysis pipeline (FFmpeg Audio DSP + Visual Cinematography v2 + 3x3 keyframe contact sheet + local Whisper small multilingual lyric/speech transcription + Director Dossier) persisted in the local SQLite catalog-intelligence.db knowledge store.',
 			authorityTier: 'codrive_safe',
-			timeoutMs: 1_800_000,
+			timeoutMs: 3_600_000,
 			schema: z.object({
 				scope: z.enum(['showrunner_cloud', 'on_disk', 'all']).optional().default('showrunner_cloud'),
 				limit: z.number().int().min(1).max(300).optional().default(20),

@@ -714,7 +714,7 @@ async function downloadToTempScratch(input: {
 	mkdirSync(input.scratchDir, { recursive: true });
 	const tempPath = join(input.scratchDir, `stream-${randomUUID().slice(0, 12)}.mp4`);
 	const controller = new AbortController();
-	const HARD_CAP_MS = 25 * 60_000;
+	const HARD_CAP_MS = 90 * 60_000;
 	const STALL_TIMEOUT_MS = 90_000;
 	const hardTimer = setTimeout(() => controller.abort(new Error('cloud_download_hard_timeout')), HARD_CAP_MS);
 	let stallTimer: ReturnType<typeof setTimeout> | null = null;
@@ -811,9 +811,19 @@ export interface DeepAnalyzeBatchResult {
 	coverage: DeepCatalogCoverageSummary;
 }
 
+const activeDeepAnalysisKeys = new Set<string>();
+let activeDeepBatchCount = 0;
+
+/** True while any deep catalog analysis batch is actively running in this process. */
+export function isDeepCatalogBatchRunning(): boolean {
+	return activeDeepBatchCount > 0;
+}
+
 export async function runDeepCatalogAnalysisBatch(
 	options: DeepAnalyzeBatchOptions
 ): Promise<DeepAnalyzeBatchResult> {
+	activeDeepBatchCount += 1;
+	const claimedKeys: string[] = [];
 	const scope = options.scope ?? 'showrunner_cloud';
 	const limit = Math.max(1, Math.min(300, options.limit ?? 25));
 	const concurrency = Math.max(1, Math.min(4, options.concurrency ?? 2));
@@ -864,6 +874,9 @@ export async function runDeepCatalogAnalysisBatch(
 		const excludedKeys = options.excludeKeys?.length ? new Set(options.excludeKeys) : null;
 
 		const candidates = allRecords.filter((rec) => {
+			if (activeDeepAnalysisKeys.has(rec.itemKey)) {
+				return false;
+			}
 			if (excludedKeys && (excludedKeys.has(rec.itemKey) || (rec.contentDid && excludedKeys.has(rec.contentDid)))) {
 				return false;
 			}
@@ -900,6 +913,10 @@ export async function runDeepCatalogAnalysisBatch(
 		});
 
 		const selected = candidates.slice(0, limit);
+		for (const rec of selected) {
+			activeDeepAnalysisKeys.add(rec.itemKey);
+			claimedKeys.push(rec.itemKey);
+		}
 		const remainingCount = Math.max(0, candidates.length - selected.length);
 
 		// Refresh Showrunner desktop auth once upfront
@@ -1115,6 +1132,10 @@ export async function runDeepCatalogAnalysisBatch(
 			coverage
 		};
 	} finally {
+		for (const key of claimedKeys) {
+			activeDeepAnalysisKeys.delete(key);
+		}
+		activeDeepBatchCount = Math.max(0, activeDeepBatchCount - 1);
 		store.close();
 	}
 }

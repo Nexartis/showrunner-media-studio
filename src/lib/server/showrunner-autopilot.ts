@@ -77,6 +77,7 @@ import {
 	catalogIntelligenceDbPath
 } from './catalog-intelligence/store';
 import {
+	isDeepCatalogBatchRunning,
 	resolveWhisperCapabilities,
 	runDeepCatalogAnalysisBatch
 } from './catalog-intelligence/deep-analyzer';
@@ -1508,7 +1509,7 @@ export class ShowrunnerAutopilot {
 		const artifactRoot = resolveArtifactRoot(runtimeEnv);
 		const djSetsOutDir = resolveShowCompilerOutDir(runtimeEnv);
 
-		if (this.config.autoDeepCatalog) {
+		if (this.config.autoDeepCatalog && !isDeepCatalogBatchRunning()) {
 			this.currentStage = 'deep_analyze';
 			try {
 				const catalogFile = join(djSetsOutDir, 'catalog-v2.json');
