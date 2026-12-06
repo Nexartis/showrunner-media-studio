@@ -10,7 +10,8 @@ import { invokeStudioAction } from '../../src/lib/server/agent-os/action-registr
 import {
 	getAgentBackendPublicView,
 	normalizeLoopbackOllamaUrl,
-	saveAgentBackendConfig
+	saveAgentBackendConfig,
+	testAgentBackendConnection
 } from '../../src/lib/server/agent-os/agent-backend';
 import {
 	buildCursorDeepLink,
@@ -403,5 +404,73 @@ describe('Agent OS OAuth 2.1 + 1-Click Connectors', () => {
 		);
 		expect(ollamaProbe.available).toBe(true);
 		expect(ollamaProbe.models).toEqual(['qwen2.5:14b']);
+	});
+
+	it('supports Fireworks AI, xAI, Groq, Mistral, DeepSeek brains and Gemini CLI / OpenAI Codex 1-click connectors', async () => {
+		expect(isAllowedExternalLaunchUrl('https://app.fireworks.ai/settings/users/api-keys')).toBe(true);
+		expect(isAllowedExternalLaunchUrl('https://console.x.ai/')).toBe(true);
+		expect(isAllowedExternalLaunchUrl('https://console.groq.com/keys')).toBe(true);
+		expect(isAllowedExternalLaunchUrl('https://console.mistral.ai/api-keys')).toBe(true);
+		expect(isAllowedExternalLaunchUrl('https://platform.deepseek.com/api_keys')).toBe(true);
+
+		// Save & test Fireworks AI endpoint (`https://api.fireworks.ai/inference/v1/chat/completions`)
+		saveAgentBackendConfig(
+			{
+				provider: 'fireworks',
+				fireworksApiKey: 'fw_test_0123456789abcdef',
+				fireworksModel: 'accounts/fireworks/models/kimi-k2-instruct-0905'
+			},
+			tempDir
+		);
+		const fwView = getAgentBackendPublicView({}, tempDir);
+		expect(fwView.provider).toBe('fireworks');
+		expect(fwView.ready).toBe(true);
+		expect(fwView.hasFireworksKey).toBe(true);
+		expect(fwView.fireworksModels.length).toBeGreaterThanOrEqual(4);
+
+		const fwFetch = vi.fn(async (url: string | URL | Request) => {
+			expect(String(url)).toBe('https://api.fireworks.ai/inference/v1/chat/completions');
+			return new Response(
+				JSON.stringify({ choices: [{ message: { content: 'OK' } }] }),
+				{ status: 200, headers: { 'content-type': 'application/json' } }
+			);
+		});
+		const fwTest = await testAgentBackendConnection({}, tempDir, fwFetch as unknown as typeof fetch);
+		expect(fwTest.ok).toBe(true);
+		expect(fwTest.provider).toBe('fireworks');
+
+		// 1-Click Google Gemini CLI (`~/.gemini/settings.json` with `httpUrl`)
+		const geminiRes = installLocalAgentConnector('gemini-cli', 'http://127.0.0.1:5191', {
+			customHomeDir: tempHome
+		});
+		expect(geminiRes.ok).toBe(true);
+		const geminiJson = JSON.parse(readFileSync(geminiRes.configPath!, 'utf8')) as {
+			mcpServers: Record<string, { httpUrl: string; headers: { Authorization: string } }>;
+		};
+		expect(geminiJson.mcpServers['showrunner-media-studio'].httpUrl).toBe(
+			'http://127.0.0.1:5191/api/mcp'
+		);
+		expect(
+			verifyAnyAgentOsToken(
+				geminiJson.mcpServers['showrunner-media-studio'].headers.Authorization.replace('Bearer ', '')
+			).ok
+		).toBe(true);
+
+		// 1-Click OpenAI Codex CLI (`~/.codex/config.toml` preserves existing TOML tables)
+		const codexDir = join(tempHome, '.codex');
+		mkdirSync(codexDir, { recursive: true });
+		const codexTomlPath = join(codexDir, 'config.toml');
+		writeFileSync(codexTomlPath, 'model = "gpt-5"\n\n[mcp_servers.other]\nurl = "http://127.0.0.1:9000"\n');
+
+		const codexRes = installLocalAgentConnector('openai-codex', 'http://127.0.0.1:5191', {
+			customHomeDir: tempHome
+		});
+		expect(codexRes.ok).toBe(true);
+		const tomlOut = readFileSync(codexTomlPath, 'utf8');
+		expect(tomlOut).toContain('model = "gpt-5"');
+		expect(tomlOut).toContain('[mcp_servers.other]');
+		expect(tomlOut).toContain('[mcp_servers."showrunner-media-studio"]');
+		expect(tomlOut).toContain('url = "http://127.0.0.1:5191/api/mcp"');
+		expect(listAgentConnectors('http://127.0.0.1:5191', tempHome).find((c) => c.id === 'openai-codex')?.configured).toBe(true);
 	});
 });

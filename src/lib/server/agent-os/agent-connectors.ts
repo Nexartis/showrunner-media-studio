@@ -32,6 +32,8 @@ import {
 export type AgentConnectorId =
 	| 'claude-desktop'
 	| 'claude-code'
+	| 'gemini-cli'
+	| 'openai-codex'
 	| 'cursor'
 	| 'antigravity'
 	| 'windsurf'
@@ -63,12 +65,14 @@ interface ConnectorSpec {
 	category: 'desktop_app' | 'ide' | 'cli' | 'web_oauth';
 	configPath: (home: string) => string | null;
 	detectPaths: (home: string) => string[];
-	rootKey: 'mcpServers' | 'servers' | null;
+	rootKey: 'mcpServers' | 'servers' | 'toml_mcp_servers' | null;
 	entryFormat:
 		| 'http_type'
 		| 'http_url'
+		| 'gemini_http_url'
 		| 'server_url'
 		| 'mcp_remote_stdio'
+		| 'codex_toml'
 		| 'oauth_url_only';
 	supportsOAuthDiscovery: boolean;
 	supportsDeepLink: boolean;
@@ -103,6 +107,32 @@ const CONNECTOR_SPECS: readonly ConnectorSpec[] = [
 		supportsOAuthDiscovery: true,
 		supportsDeepLink: false,
 		restartHint: 'Start a new `claude` session or run `/mcp` to see Showrunner Media Studio.'
+	},
+	{
+		id: 'gemini-cli',
+		name: 'Google Gemini CLI',
+		tagline: 'Auto-install into ~/.gemini/settings.json (`httpUrl`) or run `gemini mcp add`',
+		category: 'cli',
+		configPath: (h) => join(h, '.gemini', 'settings.json'),
+		detectPaths: (h) => [join(h, '.gemini'), join(h, '.gemini', 'settings.json')],
+		rootKey: 'mcpServers',
+		entryFormat: 'gemini_http_url',
+		supportsOAuthDiscovery: true,
+		supportsDeepLink: false,
+		restartHint: 'Start a new `gemini` CLI session or run `/mcp` to use Showrunner Media Studio.'
+	},
+	{
+		id: 'openai-codex',
+		name: 'OpenAI Codex CLI',
+		tagline: 'Auto-install into ~/.codex/config.toml or run `codex mcp add`',
+		category: 'cli',
+		configPath: (h) => join(h, '.codex', 'config.toml'),
+		detectPaths: (h) => [join(h, '.codex'), join(h, '.codex', 'config.toml')],
+		rootKey: 'toml_mcp_servers',
+		entryFormat: 'codex_toml',
+		supportsOAuthDiscovery: true,
+		supportsDeepLink: false,
+		restartHint: 'Start a new `codex` session to load Showrunner Media Studio.'
 	},
 	{
 		id: 'claude-desktop',
@@ -194,6 +224,14 @@ function buildServerEntry(
 			}
 		};
 	}
+	if (format === 'gemini_http_url') {
+		return {
+			httpUrl: mcpUrl,
+			headers: {
+				Authorization: authHeader
+			}
+		};
+	}
 	if (format === 'server_url') {
 		return {
 			serverUrl: mcpUrl,
@@ -234,10 +272,60 @@ export function buildCursorDeepLink(mcpUrl: string, accessToken?: string): strin
 	return `cursor://anysphere.cursor-deeplink/mcp/install?name=${encodeURIComponent(SERVER_KEY)}&config=${encodeURIComponent(encoded)}`;
 }
 
-function checkConfigured(filePath: string | null, rootKey: 'mcpServers' | 'servers' | null): boolean {
+function escapeTomlString(value: string): string {
+	return value.replace(/\\/gu, '\\\\').replace(/"/gu, '\\"');
+}
+
+function buildCodexTomlBlock(mcpUrl: string, accessToken: string): string {
+	return [
+		`[mcp_servers."${SERVER_KEY}"]`,
+		`url = "${escapeTomlString(mcpUrl)}"`,
+		`http_headers = { Authorization = "Bearer ${escapeTomlString(accessToken)}" }`
+	].join('\n');
+}
+
+function upsertCodexTomlConfig(existingRaw: string, mcpUrl: string, accessToken: string): string {
+	const block = buildCodexTomlBlock(mcpUrl, accessToken);
+	const lines = existingRaw ? existingRaw.split(/\r?\n/u) : [];
+	const out: string[] = [];
+	let skipping = false;
+	for (const line of lines) {
+		const trimmed = line.trim();
+		if (trimmed.startsWith('[')) {
+			const isTargetHeader =
+				trimmed === `[mcp_servers."${SERVER_KEY}"]` ||
+				trimmed === `[mcp_servers.${SERVER_KEY}]` ||
+				trimmed.startsWith(`[mcp_servers."${SERVER_KEY}".`) ||
+				trimmed.startsWith(`[mcp_servers.${SERVER_KEY}.`);
+			skipping = isTargetHeader;
+			if (skipping) continue;
+		}
+		if (!skipping) {
+			out.push(line);
+		}
+	}
+	while (out.length > 0 && out[out.length - 1].trim() === '') {
+		out.pop();
+	}
+	if (out.length > 0) out.push('');
+	out.push(block, '');
+	return out.join('\n');
+}
+
+function checkConfigured(
+	filePath: string | null,
+	rootKey: 'mcpServers' | 'servers' | 'toml_mcp_servers' | null
+): boolean {
 	if (!filePath || !rootKey || !existsSync(filePath)) return false;
 	try {
-		const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Record<string, unknown>;
+		const raw = readFileSync(filePath, 'utf8');
+		if (rootKey === 'toml_mcp_servers') {
+			return (
+				raw.includes(`[mcp_servers."${SERVER_KEY}"]`) ||
+				raw.includes(`[mcp_servers.${SERVER_KEY}]`)
+			);
+		}
+		const parsed = JSON.parse(raw) as Record<string, unknown>;
 		const section = parsed?.[rootKey];
 		return Boolean(
 			section && typeof section === 'object' && !Array.isArray(section) && SERVER_KEY in section
@@ -271,7 +359,11 @@ export function listAgentConnectors(
 		const cliCommand =
 			spec.id === 'claude-code'
 				? `claude mcp add --transport http ${SERVER_KEY} ${mcpUrl}`
-				: null;
+				: spec.id === 'gemini-cli'
+					? `gemini mcp add --transport http ${SERVER_KEY} ${mcpUrl}`
+					: spec.id === 'openai-codex'
+						? `codex mcp add ${SERVER_KEY} --url ${mcpUrl}`
+						: null;
 
 		return {
 			id: spec.id,
@@ -358,19 +450,21 @@ export function installLocalAgentConnector(
 		}
 		try {
 			existingRawText = readFileSync(resolvedCfgPath, 'utf8');
-			const raw = existingRawText.trim();
-			if (raw) {
-				const parsed = JSON.parse(raw);
-				if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-					return {
-						ok: false,
-						connectorId,
-						connectorName: spec.name,
-						configPath: cfgPath,
-						error: `Existing config file ${cfgPath} is not a JSON object; refusing to overwrite.`
-					};
+			if (spec.rootKey !== 'toml_mcp_servers') {
+				const raw = existingRawText.trim();
+				if (raw) {
+					const parsed = JSON.parse(raw);
+					if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+						return {
+							ok: false,
+							connectorId,
+							connectorName: spec.name,
+							configPath: cfgPath,
+							error: `Existing config file ${cfgPath} is not a JSON object; refusing to overwrite.`
+						};
+					}
+					existing = parsed as Record<string, unknown>;
 				}
-				existing = parsed as Record<string, unknown>;
 			}
 		} catch (err) {
 			return {
@@ -391,19 +485,25 @@ export function installLocalAgentConnector(
 		revokeExisting: false
 	});
 
-	const existingSection =
-		existing[spec.rootKey] &&
-		typeof existing[spec.rootKey] === 'object' &&
-		!Array.isArray(existing[spec.rootKey])
-			? ({ ...(existing[spec.rootKey] as Record<string, unknown>) } as Record<string, unknown>)
-			: {};
+	let outputText: string;
+	if (spec.rootKey === 'toml_mcp_servers') {
+		outputText = upsertCodexTomlConfig(existingRawText ?? '', mcpUrl, minted.access_token);
+	} else {
+		const existingSection =
+			existing[spec.rootKey] &&
+			typeof existing[spec.rootKey] === 'object' &&
+			!Array.isArray(existing[spec.rootKey])
+				? ({ ...(existing[spec.rootKey] as Record<string, unknown>) } as Record<string, unknown>)
+				: {};
 
-	existingSection[SERVER_KEY] = buildServerEntry(spec.entryFormat, mcpUrl, minted.access_token);
+		existingSection[SERVER_KEY] = buildServerEntry(spec.entryFormat, mcpUrl, minted.access_token);
 
-	const merged: Record<string, unknown> = {
-		...existing,
-		[spec.rootKey]: existingSection
-	};
+		const merged: Record<string, unknown> = {
+			...existing,
+			[spec.rootKey]: existingSection
+		};
+		outputText = `${JSON.stringify(merged, null, 2)}\n`;
+	}
 
 	try {
 		mkdirSync(dirname(resolvedCfgPath), { recursive: true, mode: 0o700 });
@@ -419,7 +519,7 @@ export function installLocalAgentConnector(
 			}
 		}
 		const tmp = `${resolvedCfgPath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-		writeFileSync(tmp, `${JSON.stringify(merged, null, 2)}\n`, { mode: 0o600 });
+		writeFileSync(tmp, outputText, { mode: 0o600 });
 		chmodSync(tmp, 0o600);
 		renameSync(tmp, resolvedCfgPath);
 	} catch (err) {
@@ -449,7 +549,11 @@ export function installLocalAgentConnector(
 		cliCommand:
 			spec.id === 'claude-code'
 				? `claude mcp add --transport http ${SERVER_KEY} ${mcpUrl}`
-				: null,
+				: spec.id === 'gemini-cli'
+					? `gemini mcp add --transport http ${SERVER_KEY} ${mcpUrl}`
+					: spec.id === 'openai-codex'
+						? `codex mcp add ${SERVER_KEY} --url ${mcpUrl}`
+						: null,
 		restartHint: spec.restartHint
 	};
 }

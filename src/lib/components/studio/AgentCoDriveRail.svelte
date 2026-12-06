@@ -180,6 +180,23 @@
 		if (backend.provider === 'openai') {
 			return backend.ready ? `OpenAI · ${backend.openaiModel}` : 'OpenAI (no key)';
 		}
+		if (backend.provider === 'fireworks') {
+			const short = backend.fireworksModel.split('/').pop() || backend.fireworksModel;
+			return backend.ready ? `Fireworks · ${short.slice(0, 16)}` : 'Fireworks (no key)';
+		}
+		if (backend.provider === 'xai') {
+			return backend.ready ? `Grok · ${backend.xaiModel}` : 'xAI (no key)';
+		}
+		if (backend.provider === 'groq') {
+			const short = backend.groqModel.split('/').pop() || backend.groqModel;
+			return backend.ready ? `Groq · ${short.slice(0, 16)}` : 'Groq (no key)';
+		}
+		if (backend.provider === 'mistral') {
+			return backend.ready ? `Mistral · ${backend.mistralModel.replace('-latest', '')}` : 'Mistral (no key)';
+		}
+		if (backend.provider === 'deepseek') {
+			return backend.ready ? `DeepSeek · ${backend.deepseekModel}` : 'DeepSeek (no key)';
+		}
 		if (backend.provider === 'ollama') {
 			return `Ollama · ${backend.ollamaModel}`;
 		}
@@ -190,11 +207,8 @@
 	const isLlmBrainActive = $derived(
 		Boolean(
 			backend &&
-				(backend.provider === 'gemini' ||
-					backend.provider === 'openrouter' ||
-					backend.provider === 'anthropic' ||
-					backend.provider === 'openai' ||
-					backend.provider === 'ollama') &&
+				backend.provider !== 'local' &&
+				backend.provider !== 'external' &&
 				backend.ready
 		)
 	);

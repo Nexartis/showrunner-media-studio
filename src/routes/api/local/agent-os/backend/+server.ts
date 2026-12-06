@@ -20,22 +20,50 @@ const NO_STORE = { 'cache-control': 'no-store' } as const;
 
 const putSchema = z.object({
 	provider: z
-		.enum(['gemini', 'openrouter', 'anthropic', 'openai', 'ollama', 'local', 'external'])
+		.enum([
+			'gemini',
+			'openrouter',
+			'anthropic',
+			'openai',
+			'fireworks',
+			'xai',
+			'groq',
+			'mistral',
+			'deepseek',
+			'ollama',
+			'local',
+			'external'
+		])
 		.optional(),
 	geminiModel: z.string().trim().min(1).max(120).optional(),
 	openrouterModel: z.string().trim().min(1).max(160).optional(),
 	anthropicModel: z.string().trim().min(1).max(120).optional(),
 	openaiModel: z.string().trim().min(1).max(120).optional(),
+	fireworksModel: z.string().trim().min(1).max(200).optional(),
+	xaiModel: z.string().trim().min(1).max(120).optional(),
+	groqModel: z.string().trim().min(1).max(160).optional(),
+	mistralModel: z.string().trim().min(1).max(120).optional(),
+	deepseekModel: z.string().trim().min(1).max(120).optional(),
 	ollamaModel: z.string().trim().min(1).max(160).optional(),
 	ollamaBaseUrl: z.string().trim().min(1).max(200).optional(),
 	geminiApiKey: z.string().trim().max(256).optional(),
 	openrouterApiKey: z.string().trim().max(256).optional(),
 	anthropicApiKey: z.string().trim().max(256).optional(),
 	openaiApiKey: z.string().trim().max(256).optional(),
+	fireworksApiKey: z.string().trim().max(256).optional(),
+	xaiApiKey: z.string().trim().max(256).optional(),
+	groqApiKey: z.string().trim().max(256).optional(),
+	mistralApiKey: z.string().trim().max(256).optional(),
+	deepseekApiKey: z.string().trim().max(256).optional(),
 	clearGeminiApiKey: z.boolean().optional(),
 	clearOpenrouterApiKey: z.boolean().optional(),
 	clearAnthropicApiKey: z.boolean().optional(),
 	clearOpenaiApiKey: z.boolean().optional(),
+	clearFireworksApiKey: z.boolean().optional(),
+	clearXaiApiKey: z.boolean().optional(),
+	clearGroqApiKey: z.boolean().optional(),
+	clearMistralApiKey: z.boolean().optional(),
+	clearDeepseekApiKey: z.boolean().optional(),
 	temperature: z.number().min(0).max(1).optional(),
 	maxToolSteps: z.number().int().min(1).max(10).optional()
 });

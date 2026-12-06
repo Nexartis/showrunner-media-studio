@@ -34,9 +34,34 @@ export type AgentBackendProvider =
 	| 'openrouter'
 	| 'anthropic'
 	| 'openai'
+	| 'fireworks'
+	| 'xai'
+	| 'groq'
+	| 'mistral'
+	| 'deepseek'
 	| 'ollama'
 	| 'local'
 	| 'external';
+
+export type KeyedAgentBackendProvider =
+	| 'gemini'
+	| 'openrouter'
+	| 'anthropic'
+	| 'openai'
+	| 'fireworks'
+	| 'xai'
+	| 'groq'
+	| 'mistral'
+	| 'deepseek';
+
+type OpenAiCompatProviderId =
+	| 'openrouter'
+	| 'openai'
+	| 'fireworks'
+	| 'xai'
+	| 'groq'
+	| 'mistral'
+	| 'deepseek';
 
 export interface AgentBackendModelOption {
 	id: string;
@@ -123,8 +148,158 @@ export const OPENAI_MODELS: readonly AgentBackendModelOption[] = [
 		id: 'gpt-4o',
 		label: 'GPT-4o',
 		note: 'Versatile multimodal studio assistant'
+	},
+	{
+		id: 'o4-mini',
+		label: 'o4-mini',
+		note: 'Fast reasoning model for multi-step show planning'
 	}
 ];
+
+export const FIREWORKS_MODELS: readonly AgentBackendModelOption[] = [
+	{
+		id: 'accounts/fireworks/models/kimi-k2-instruct-0905',
+		label: 'Kimi K2 Instruct',
+		note: 'Recommended — top Fireworks function calling & agentic speed'
+	},
+	{
+		id: 'accounts/fireworks/models/deepseek-v3p1-terminus',
+		label: 'DeepSeek V3.1 Terminus',
+		note: 'Strong multi-step reasoning & tool calling on Fireworks'
+	},
+	{
+		id: 'accounts/fireworks/models/qwen3-235b-a22b',
+		label: 'Qwen3 235B A22B',
+		note: 'Flagship open-weights MoE on Fireworks'
+	},
+	{
+		id: 'accounts/fireworks/models/llama4-maverick-instruct-basic',
+		label: 'Llama 4 Maverick',
+		note: 'Fast high-throughput instruction & tool calling'
+	},
+	{
+		id: 'accounts/fireworks/models/llama-v3p3-70b-instruct',
+		label: 'Llama 3.3 70B Instruct',
+		note: 'Ultra-low latency studio co-driving'
+	}
+];
+
+export const XAI_MODELS: readonly AgentBackendModelOption[] = [
+	{
+		id: 'grok-3',
+		label: 'Grok 3',
+		note: 'Recommended — strong tool calling & real-time reasoning'
+	},
+	{
+		id: 'grok-3-mini',
+		label: 'Grok 3 Mini',
+		note: 'Fast low-latency studio assistant'
+	},
+	{
+		id: 'grok-4',
+		label: 'Grok 4',
+		note: 'Flagship xAI frontier reasoning'
+	}
+];
+
+export const GROQ_MODELS: readonly AgentBackendModelOption[] = [
+	{
+		id: 'llama-3.3-70b-versatile',
+		label: 'Llama 3.3 70B Versatile',
+		note: 'Recommended — ultra-fast Groq LPU tool calling'
+	},
+	{
+		id: 'moonshotai/kimi-k2-instruct',
+		label: 'Kimi K2 Instruct',
+		note: 'Agentic tool calling at Groq speed'
+	},
+	{
+		id: 'qwen/qwen3-32b',
+		label: 'Qwen3 32B',
+		note: 'Fast structured reasoning on Groq'
+	}
+];
+
+export const MISTRAL_MODELS: readonly AgentBackendModelOption[] = [
+	{
+		id: 'mistral-large-latest',
+		label: 'Mistral Large',
+		note: 'Recommended — flagship Mistral tool calling'
+	},
+	{
+		id: 'mistral-medium-latest',
+		label: 'Mistral Medium',
+		note: 'Balanced speed & editorial quality'
+	},
+	{
+		id: 'devstral-medium-latest',
+		label: 'Devstral Medium',
+		note: 'Agentic tool orchestration specialist'
+	}
+];
+
+export const DEEPSEEK_MODELS: readonly AgentBackendModelOption[] = [
+	{
+		id: 'deepseek-chat',
+		label: 'DeepSeek V3 (Chat)',
+		note: 'Recommended — fast native function calling'
+	},
+	{
+		id: 'deepseek-reasoner',
+		label: 'DeepSeek R1 (Reasoner)',
+		note: 'Deep chain-of-thought reasoning'
+	}
+];
+
+const OPENAI_COMPAT_SPECS: Record<
+	OpenAiCompatProviderId,
+	{
+		label: string;
+		endpointUrl: string;
+		extraHeaders?: Record<string, string>;
+		apiKeyUrl: string;
+	}
+> = {
+	openrouter: {
+		label: 'OpenRouter',
+		endpointUrl: 'https://openrouter.ai/api/v1/chat/completions',
+		extraHeaders: {
+			'http-referer': 'https://musicvideoshow.ai',
+			'x-title': 'Showrunner Media Studio Agent OS'
+		},
+		apiKeyUrl: 'https://openrouter.ai/keys'
+	},
+	openai: {
+		label: 'OpenAI',
+		endpointUrl: 'https://api.openai.com/v1/chat/completions',
+		apiKeyUrl: 'https://platform.openai.com/api-keys'
+	},
+	fireworks: {
+		label: 'Fireworks AI',
+		endpointUrl: 'https://api.fireworks.ai/inference/v1/chat/completions',
+		apiKeyUrl: 'https://app.fireworks.ai/settings/users/api-keys'
+	},
+	xai: {
+		label: 'xAI Grok',
+		endpointUrl: 'https://api.x.ai/v1/chat/completions',
+		apiKeyUrl: 'https://console.x.ai/'
+	},
+	groq: {
+		label: 'Groq',
+		endpointUrl: 'https://api.groq.com/openai/v1/chat/completions',
+		apiKeyUrl: 'https://console.groq.com/keys'
+	},
+	mistral: {
+		label: 'Mistral AI',
+		endpointUrl: 'https://api.mistral.ai/v1/chat/completions',
+		apiKeyUrl: 'https://console.mistral.ai/api-keys'
+	},
+	deepseek: {
+		label: 'DeepSeek',
+		endpointUrl: 'https://api.deepseek.com/chat/completions',
+		apiKeyUrl: 'https://platform.deepseek.com/api_keys'
+	}
+};
 
 export const DEFAULT_OLLAMA_BASE_URL = 'http://127.0.0.1:11434';
 
@@ -154,12 +329,22 @@ interface StoredAgentBackendConfig {
 	openrouterModel: string;
 	anthropicModel: string;
 	openaiModel: string;
+	fireworksModel: string;
+	xaiModel: string;
+	groqModel: string;
+	mistralModel: string;
+	deepseekModel: string;
 	ollamaModel: string;
 	ollamaBaseUrl: string;
 	geminiApiKey?: string;
 	openrouterApiKey?: string;
 	anthropicApiKey?: string;
 	openaiApiKey?: string;
+	fireworksApiKey?: string;
+	xaiApiKey?: string;
+	groqApiKey?: string;
+	mistralApiKey?: string;
+	deepseekApiKey?: string;
 	temperature: number;
 	maxToolSteps: number;
 	updatedAt: string;
@@ -174,6 +359,11 @@ export interface AgentBackendPublicView {
 	openrouterModel: string;
 	anthropicModel: string;
 	openaiModel: string;
+	fireworksModel: string;
+	xaiModel: string;
+	groqModel: string;
+	mistralModel: string;
+	deepseekModel: string;
 	ollamaModel: string;
 	ollamaBaseUrl: string;
 	hasGeminiKey: boolean;
@@ -188,6 +378,21 @@ export interface AgentBackendPublicView {
 	hasOpenaiKey: boolean;
 	openaiKeySource: 'stored' | 'env' | 'none';
 	openaiKeyPreview: string | null;
+	hasFireworksKey: boolean;
+	fireworksKeySource: 'stored' | 'env' | 'none';
+	fireworksKeyPreview: string | null;
+	hasXaiKey: boolean;
+	xaiKeySource: 'stored' | 'env' | 'none';
+	xaiKeyPreview: string | null;
+	hasGroqKey: boolean;
+	groqKeySource: 'stored' | 'env' | 'none';
+	groqKeyPreview: string | null;
+	hasMistralKey: boolean;
+	mistralKeySource: 'stored' | 'env' | 'none';
+	mistralKeyPreview: string | null;
+	hasDeepseekKey: boolean;
+	deepseekKeySource: 'stored' | 'env' | 'none';
+	deepseekKeyPreview: string | null;
 	temperature: number;
 	maxToolSteps: number;
 	updatedAt: string | null;
@@ -195,6 +400,11 @@ export interface AgentBackendPublicView {
 	openrouterModels: readonly AgentBackendModelOption[];
 	anthropicModels: readonly AgentBackendModelOption[];
 	openaiModels: readonly AgentBackendModelOption[];
+	fireworksModels: readonly AgentBackendModelOption[];
+	xaiModels: readonly AgentBackendModelOption[];
+	groqModels: readonly AgentBackendModelOption[];
+	mistralModels: readonly AgentBackendModelOption[];
+	deepseekModels: readonly AgentBackendModelOption[];
 }
 
 export interface AgentBackendPatch {
@@ -203,16 +413,31 @@ export interface AgentBackendPatch {
 	openrouterModel?: string;
 	anthropicModel?: string;
 	openaiModel?: string;
+	fireworksModel?: string;
+	xaiModel?: string;
+	groqModel?: string;
+	mistralModel?: string;
+	deepseekModel?: string;
 	ollamaModel?: string;
 	ollamaBaseUrl?: string;
 	geminiApiKey?: string;
 	openrouterApiKey?: string;
 	anthropicApiKey?: string;
 	openaiApiKey?: string;
+	fireworksApiKey?: string;
+	xaiApiKey?: string;
+	groqApiKey?: string;
+	mistralApiKey?: string;
+	deepseekApiKey?: string;
 	clearGeminiApiKey?: boolean;
 	clearOpenrouterApiKey?: boolean;
 	clearAnthropicApiKey?: boolean;
 	clearOpenaiApiKey?: boolean;
+	clearFireworksApiKey?: boolean;
+	clearXaiApiKey?: boolean;
+	clearGroqApiKey?: boolean;
+	clearMistralApiKey?: boolean;
+	clearDeepseekApiKey?: boolean;
 	temperature?: number;
 	maxToolSteps?: number;
 }
@@ -223,6 +448,11 @@ const DEFAULT_CONFIG: StoredAgentBackendConfig = {
 	openrouterModel: 'google/gemini-2.5-flash',
 	anthropicModel: 'claude-sonnet-4-20250514',
 	openaiModel: 'gpt-4.1-mini',
+	fireworksModel: 'accounts/fireworks/models/kimi-k2-instruct-0905',
+	xaiModel: 'grok-3',
+	groqModel: 'llama-3.3-70b-versatile',
+	mistralModel: 'mistral-large-latest',
+	deepseekModel: 'deepseek-chat',
 	ollamaModel: 'llama3.2',
 	ollamaBaseUrl: DEFAULT_OLLAMA_BASE_URL,
 	temperature: 0.2,
@@ -456,43 +686,48 @@ function maskKey(raw: string | null | undefined): string | null {
 	return `${trimmed.slice(0, 6)}…${trimmed.slice(-4)}`;
 }
 
+const VALID_PROVIDERS = new Set<AgentBackendProvider>([
+	'gemini',
+	'openrouter',
+	'anthropic',
+	'openai',
+	'fireworks',
+	'xai',
+	'groq',
+	'mistral',
+	'deepseek',
+	'ollama',
+	'local',
+	'external'
+]);
+
+const ENV_KEY_MAP: Record<KeyedAgentBackendProvider, readonly string[]> = {
+	gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'],
+	openrouter: ['OPENROUTER_API_KEY'],
+	anthropic: ['ANTHROPIC_API_KEY'],
+	openai: ['OPENAI_API_KEY'],
+	fireworks: ['FIREWORKS_API_KEY'],
+	xai: ['XAI_API_KEY'],
+	groq: ['GROQ_API_KEY'],
+	mistral: ['MISTRAL_API_KEY'],
+	deepseek: ['DEEPSEEK_API_KEY']
+};
+
 function resolveEnvKey(
-	provider: 'gemini' | 'openrouter' | 'anthropic' | 'openai',
+	provider: KeyedAgentBackendProvider,
 	runtimeEnv: Record<string, unknown>
 ): string {
-	if (provider === 'gemini') {
-		const candidates = [
-			runtimeEnv.GEMINI_API_KEY,
-			runtimeEnv.GOOGLE_API_KEY,
-			runtimeEnv.GOOGLE_GENERATIVE_AI_API_KEY,
-			process.env.GEMINI_API_KEY,
-			process.env.GOOGLE_API_KEY,
-			process.env.GOOGLE_GENERATIVE_AI_API_KEY
-		];
-		for (const c of candidates) {
-			if (typeof c === 'string' && c.trim().length > 0) return c.trim();
-		}
-		return '';
-	}
-	if (provider === 'anthropic') {
-		const candidates = [runtimeEnv.ANTHROPIC_API_KEY, process.env.ANTHROPIC_API_KEY];
-		for (const c of candidates) {
-			if (typeof c === 'string' && c.trim().length > 0) return c.trim();
-		}
-		return '';
-	}
-	if (provider === 'openai') {
-		const candidates = [runtimeEnv.OPENAI_API_KEY, process.env.OPENAI_API_KEY];
-		for (const c of candidates) {
-			if (typeof c === 'string' && c.trim().length > 0) return c.trim();
-		}
-		return '';
-	}
-	const candidates = [runtimeEnv.OPENROUTER_API_KEY, process.env.OPENROUTER_API_KEY];
-	for (const c of candidates) {
-		if (typeof c === 'string' && c.trim().length > 0) return c.trim();
+	for (const envName of ENV_KEY_MAP[provider]) {
+		const rVal = runtimeEnv[envName];
+		if (typeof rVal === 'string' && rVal.trim().length > 0) return rVal.trim();
+		const pVal = process.env[envName];
+		if (typeof pVal === 'string' && pVal.trim().length > 0) return pVal.trim();
 	}
 	return '';
+}
+
+function nonEmptyModel(val: unknown, fallback: string): string {
+	return typeof val === 'string' && val.trim() ? val.trim() : fallback;
 }
 
 export function readStoredAgentBackendConfig(
@@ -504,37 +739,22 @@ export function readStoredAgentBackendConfig(
 		if (existsSync(file)) {
 			const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<StoredAgentBackendConfig>;
 			const provider: AgentBackendProvider =
-				parsed.provider === 'gemini' ||
-				parsed.provider === 'openrouter' ||
-				parsed.provider === 'anthropic' ||
-				parsed.provider === 'openai' ||
-				parsed.provider === 'ollama' ||
-				parsed.provider === 'local' ||
-				parsed.provider === 'external'
-					? parsed.provider
+				typeof parsed.provider === 'string' &&
+				VALID_PROVIDERS.has(parsed.provider as AgentBackendProvider)
+					? (parsed.provider as AgentBackendProvider)
 					: DEFAULT_CONFIG.provider;
 			return {
 				provider,
-				geminiModel:
-					typeof parsed.geminiModel === 'string' && parsed.geminiModel.trim()
-						? parsed.geminiModel.trim()
-						: DEFAULT_CONFIG.geminiModel,
-				openrouterModel:
-					typeof parsed.openrouterModel === 'string' && parsed.openrouterModel.trim()
-						? parsed.openrouterModel.trim()
-						: DEFAULT_CONFIG.openrouterModel,
-				anthropicModel:
-					typeof parsed.anthropicModel === 'string' && parsed.anthropicModel.trim()
-						? parsed.anthropicModel.trim()
-						: DEFAULT_CONFIG.anthropicModel,
-				openaiModel:
-					typeof parsed.openaiModel === 'string' && parsed.openaiModel.trim()
-						? parsed.openaiModel.trim()
-						: DEFAULT_CONFIG.openaiModel,
-				ollamaModel:
-					typeof parsed.ollamaModel === 'string' && parsed.ollamaModel.trim()
-						? parsed.ollamaModel.trim()
-						: DEFAULT_CONFIG.ollamaModel,
+				geminiModel: nonEmptyModel(parsed.geminiModel, DEFAULT_CONFIG.geminiModel),
+				openrouterModel: nonEmptyModel(parsed.openrouterModel, DEFAULT_CONFIG.openrouterModel),
+				anthropicModel: nonEmptyModel(parsed.anthropicModel, DEFAULT_CONFIG.anthropicModel),
+				openaiModel: nonEmptyModel(parsed.openaiModel, DEFAULT_CONFIG.openaiModel),
+				fireworksModel: nonEmptyModel(parsed.fireworksModel, DEFAULT_CONFIG.fireworksModel),
+				xaiModel: nonEmptyModel(parsed.xaiModel, DEFAULT_CONFIG.xaiModel),
+				groqModel: nonEmptyModel(parsed.groqModel, DEFAULT_CONFIG.groqModel),
+				mistralModel: nonEmptyModel(parsed.mistralModel, DEFAULT_CONFIG.mistralModel),
+				deepseekModel: nonEmptyModel(parsed.deepseekModel, DEFAULT_CONFIG.deepseekModel),
+				ollamaModel: nonEmptyModel(parsed.ollamaModel, DEFAULT_CONFIG.ollamaModel),
 				ollamaBaseUrl: normalizeLoopbackOllamaUrl(parsed.ollamaBaseUrl),
 				...(typeof parsed.geminiApiKey === 'string' && parsed.geminiApiKey.trim()
 					? { geminiApiKey: parsed.geminiApiKey.trim() }
@@ -547,6 +767,21 @@ export function readStoredAgentBackendConfig(
 					: {}),
 				...(typeof parsed.openaiApiKey === 'string' && parsed.openaiApiKey.trim()
 					? { openaiApiKey: parsed.openaiApiKey.trim() }
+					: {}),
+				...(typeof parsed.fireworksApiKey === 'string' && parsed.fireworksApiKey.trim()
+					? { fireworksApiKey: parsed.fireworksApiKey.trim() }
+					: {}),
+				...(typeof parsed.xaiApiKey === 'string' && parsed.xaiApiKey.trim()
+					? { xaiApiKey: parsed.xaiApiKey.trim() }
+					: {}),
+				...(typeof parsed.groqApiKey === 'string' && parsed.groqApiKey.trim()
+					? { groqApiKey: parsed.groqApiKey.trim() }
+					: {}),
+				...(typeof parsed.mistralApiKey === 'string' && parsed.mistralApiKey.trim()
+					? { mistralApiKey: parsed.mistralApiKey.trim() }
+					: {}),
+				...(typeof parsed.deepseekApiKey === 'string' && parsed.deepseekApiKey.trim()
+					? { deepseekApiKey: parsed.deepseekApiKey.trim() }
 					: {}),
 				temperature:
 					typeof parsed.temperature === 'number' && Number.isFinite(parsed.temperature)
@@ -564,17 +799,20 @@ export function readStoredAgentBackendConfig(
 	}
 
 	// Auto-select first available env key on first run
-	if (resolveEnvKey('gemini', runtimeEnv)) {
-		return { ...DEFAULT_CONFIG, provider: 'gemini' };
-	}
-	if (resolveEnvKey('openrouter', runtimeEnv)) {
-		return { ...DEFAULT_CONFIG, provider: 'openrouter' };
-	}
-	if (resolveEnvKey('anthropic', runtimeEnv)) {
-		return { ...DEFAULT_CONFIG, provider: 'anthropic' };
-	}
-	if (resolveEnvKey('openai', runtimeEnv)) {
-		return { ...DEFAULT_CONFIG, provider: 'openai' };
+	for (const candidate of [
+		'gemini',
+		'openrouter',
+		'anthropic',
+		'openai',
+		'fireworks',
+		'xai',
+		'groq',
+		'mistral',
+		'deepseek'
+	] as const) {
+		if (resolveEnvKey(candidate, runtimeEnv)) {
+			return { ...DEFAULT_CONFIG, provider: candidate };
+		}
 	}
 	return { ...DEFAULT_CONFIG };
 }
@@ -592,6 +830,11 @@ export function saveAgentBackendConfig(
 		...(patch.openrouterModel?.trim() ? { openrouterModel: patch.openrouterModel.trim() } : {}),
 		...(patch.anthropicModel?.trim() ? { anthropicModel: patch.anthropicModel.trim() } : {}),
 		...(patch.openaiModel?.trim() ? { openaiModel: patch.openaiModel.trim() } : {}),
+		...(patch.fireworksModel?.trim() ? { fireworksModel: patch.fireworksModel.trim() } : {}),
+		...(patch.xaiModel?.trim() ? { xaiModel: patch.xaiModel.trim() } : {}),
+		...(patch.groqModel?.trim() ? { groqModel: patch.groqModel.trim() } : {}),
+		...(patch.mistralModel?.trim() ? { mistralModel: patch.mistralModel.trim() } : {}),
+		...(patch.deepseekModel?.trim() ? { deepseekModel: patch.deepseekModel.trim() } : {}),
 		...(patch.ollamaModel?.trim() ? { ollamaModel: patch.ollamaModel.trim() } : {}),
 		...(patch.ollamaBaseUrl?.trim()
 			? { ollamaBaseUrl: normalizeLoopbackOllamaUrl(patch.ollamaBaseUrl) }
@@ -605,29 +848,36 @@ export function saveAgentBackendConfig(
 		updatedAt: new Date().toISOString()
 	};
 
-	if (patch.clearGeminiApiKey) {
-		delete next.geminiApiKey;
-	} else if (patch.geminiApiKey?.trim()) {
-		next.geminiApiKey = patch.geminiApiKey.trim();
-	}
+	const applyKeyPatch = (
+		field:
+			| 'geminiApiKey'
+			| 'openrouterApiKey'
+			| 'anthropicApiKey'
+			| 'openaiApiKey'
+			| 'fireworksApiKey'
+			| 'xaiApiKey'
+			| 'groqApiKey'
+			| 'mistralApiKey'
+			| 'deepseekApiKey',
+		clearFlag: boolean | undefined,
+		incoming: string | undefined
+	) => {
+		if (clearFlag) {
+			delete next[field];
+		} else if (incoming?.trim()) {
+			next[field] = incoming.trim();
+		}
+	};
 
-	if (patch.clearOpenrouterApiKey) {
-		delete next.openrouterApiKey;
-	} else if (patch.openrouterApiKey?.trim()) {
-		next.openrouterApiKey = patch.openrouterApiKey.trim();
-	}
-
-	if (patch.clearAnthropicApiKey) {
-		delete next.anthropicApiKey;
-	} else if (patch.anthropicApiKey?.trim()) {
-		next.anthropicApiKey = patch.anthropicApiKey.trim();
-	}
-
-	if (patch.clearOpenaiApiKey) {
-		delete next.openaiApiKey;
-	} else if (patch.openaiApiKey?.trim()) {
-		next.openaiApiKey = patch.openaiApiKey.trim();
-	}
+	applyKeyPatch('geminiApiKey', patch.clearGeminiApiKey, patch.geminiApiKey);
+	applyKeyPatch('openrouterApiKey', patch.clearOpenrouterApiKey, patch.openrouterApiKey);
+	applyKeyPatch('anthropicApiKey', patch.clearAnthropicApiKey, patch.anthropicApiKey);
+	applyKeyPatch('openaiApiKey', patch.clearOpenaiApiKey, patch.openaiApiKey);
+	applyKeyPatch('fireworksApiKey', patch.clearFireworksApiKey, patch.fireworksApiKey);
+	applyKeyPatch('xaiApiKey', patch.clearXaiApiKey, patch.xaiApiKey);
+	applyKeyPatch('groqApiKey', patch.clearGroqApiKey, patch.groqApiKey);
+	applyKeyPatch('mistralApiKey', patch.clearMistralApiKey, patch.mistralApiKey);
+	applyKeyPatch('deepseekApiKey', patch.clearDeepseekApiKey, patch.deepseekApiKey);
 
 	const file = configPath(customDir);
 	mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
@@ -639,19 +889,23 @@ export function saveAgentBackendConfig(
 }
 
 export function resolveEffectiveKey(
-	provider: 'gemini' | 'openrouter' | 'anthropic' | 'openai',
+	provider: KeyedAgentBackendProvider,
 	runtimeEnv: Record<string, unknown> = {},
 	customDir?: string
 ): { key: string; source: 'stored' | 'env' | 'none' } {
 	const stored = readStoredAgentBackendConfig(customDir, runtimeEnv);
-	const storedKey =
-		provider === 'gemini'
-			? stored.geminiApiKey
-			: provider === 'openrouter'
-				? stored.openrouterApiKey
-				: provider === 'anthropic'
-					? stored.anthropicApiKey
-					: stored.openaiApiKey;
+	const keyMap: Record<KeyedAgentBackendProvider, string | undefined> = {
+		gemini: stored.geminiApiKey,
+		openrouter: stored.openrouterApiKey,
+		anthropic: stored.anthropicApiKey,
+		openai: stored.openaiApiKey,
+		fireworks: stored.fireworksApiKey,
+		xai: stored.xaiApiKey,
+		groq: stored.groqApiKey,
+		mistral: stored.mistralApiKey,
+		deepseek: stored.deepseekApiKey
+	};
+	const storedKey = keyMap[provider];
 	if (storedKey?.trim()) {
 		return { key: storedKey.trim(), source: 'stored' };
 	}
@@ -671,36 +925,63 @@ export function getAgentBackendPublicView(
 	const openrouterKey = resolveEffectiveKey('openrouter', runtimeEnv, customDir);
 	const anthropicKey = resolveEffectiveKey('anthropic', runtimeEnv, customDir);
 	const openaiKey = resolveEffectiveKey('openai', runtimeEnv, customDir);
+	const fireworksKey = resolveEffectiveKey('fireworks', runtimeEnv, customDir);
+	const xaiKey = resolveEffectiveKey('xai', runtimeEnv, customDir);
+	const groqKey = resolveEffectiveKey('groq', runtimeEnv, customDir);
+	const mistralKey = resolveEffectiveKey('mistral', runtimeEnv, customDir);
+	const deepseekKey = resolveEffectiveKey('deepseek', runtimeEnv, customDir);
 
 	let activeModel = 'rule-director';
 	let ready = true;
 	let statusNote =
-		'Local Director ready (instant commands · connect OpenRouter OAuth, Ollama, Claude, Gemini, or OpenAI for full LLM reasoning).';
+		'Local Director ready (instant commands · connect OpenRouter OAuth, Gemini, OpenAI, Claude, Fireworks AI, xAI, Groq, Mistral, DeepSeek, or Ollama for full LLM reasoning).';
+
+	const keyStatus = (
+		label: string,
+		model: string,
+		resolved: { key: string; source: 'stored' | 'env' | 'none' },
+		hint: string
+	) => {
+		activeModel = model;
+		ready = Boolean(resolved.key);
+		statusNote = ready
+			? `${label} (${model}) ready via ${resolved.source === 'stored' ? 'saved key' : 'environment key'}.`
+			: `${label} selected — ${hint}`;
+	};
 
 	if (cfg.provider === 'gemini') {
-		activeModel = cfg.geminiModel;
-		ready = Boolean(geminiKey.key);
-		statusNote = ready
-			? `Google Gemini (${cfg.geminiModel}) ready via ${geminiKey.source === 'stored' ? 'saved key' : 'environment key'}.`
-			: 'Google Gemini selected — add a Gemini API key to activate.';
+		keyStatus('Google Gemini', cfg.geminiModel, geminiKey, 'add a Gemini API key to activate.');
 	} else if (cfg.provider === 'openrouter') {
-		activeModel = cfg.openrouterModel;
-		ready = Boolean(openrouterKey.key);
-		statusNote = ready
-			? `OpenRouter (${cfg.openrouterModel}) ready via ${openrouterKey.source === 'stored' ? 'connected OAuth/key' : 'environment key'}.`
-			: 'OpenRouter selected — click Sign in with OpenRouter (1-click OAuth) or add a key.';
+		keyStatus(
+			'OpenRouter',
+			cfg.openrouterModel,
+			openrouterKey,
+			'click Sign in with OpenRouter (1-click OAuth) or add a key.'
+		);
 	} else if (cfg.provider === 'anthropic') {
-		activeModel = cfg.anthropicModel;
-		ready = Boolean(anthropicKey.key);
-		statusNote = ready
-			? `Anthropic Claude (${cfg.anthropicModel}) ready via ${anthropicKey.source === 'stored' ? 'saved key' : 'environment key'}.`
-			: 'Anthropic Claude selected — import from Studio Vault or add an API key.';
+		keyStatus(
+			'Anthropic Claude',
+			cfg.anthropicModel,
+			anthropicKey,
+			'import from Studio Vault or add an API key.'
+		);
 	} else if (cfg.provider === 'openai') {
-		activeModel = cfg.openaiModel;
-		ready = Boolean(openaiKey.key);
-		statusNote = ready
-			? `OpenAI (${cfg.openaiModel}) ready via ${openaiKey.source === 'stored' ? 'saved key' : 'environment key'}.`
-			: 'OpenAI selected — import from Studio Vault or add an API key.';
+		keyStatus('OpenAI', cfg.openaiModel, openaiKey, 'import from Studio Vault or add an API key.');
+	} else if (cfg.provider === 'fireworks') {
+		keyStatus(
+			'Fireworks AI',
+			cfg.fireworksModel,
+			fireworksKey,
+			'add a Fireworks API key (fw_…) to activate.'
+		);
+	} else if (cfg.provider === 'xai') {
+		keyStatus('xAI Grok', cfg.xaiModel, xaiKey, 'add an xAI API key to activate.');
+	} else if (cfg.provider === 'groq') {
+		keyStatus('Groq', cfg.groqModel, groqKey, 'add a Groq API key to activate.');
+	} else if (cfg.provider === 'mistral') {
+		keyStatus('Mistral AI', cfg.mistralModel, mistralKey, 'add a Mistral API key to activate.');
+	} else if (cfg.provider === 'deepseek') {
+		keyStatus('DeepSeek', cfg.deepseekModel, deepseekKey, 'add a DeepSeek API key to activate.');
 	} else if (cfg.provider === 'ollama') {
 		activeModel = cfg.ollamaModel;
 		ready = Boolean(cfg.ollamaModel.trim());
@@ -709,7 +990,7 @@ export function getAgentBackendPublicView(
 		activeModel = 'external-mcp';
 		ready = true;
 		statusNote =
-			'External MCP mode — messages queue for Antigravity / Claude / Cursor / ChatGPT attached to /api/mcp.';
+			'External MCP mode — messages queue for Antigravity / Claude / Cursor / Gemini CLI / Codex attached to /api/mcp.';
 	}
 
 	return {
@@ -721,6 +1002,11 @@ export function getAgentBackendPublicView(
 		openrouterModel: cfg.openrouterModel,
 		anthropicModel: cfg.anthropicModel,
 		openaiModel: cfg.openaiModel,
+		fireworksModel: cfg.fireworksModel,
+		xaiModel: cfg.xaiModel,
+		groqModel: cfg.groqModel,
+		mistralModel: cfg.mistralModel,
+		deepseekModel: cfg.deepseekModel,
 		ollamaModel: cfg.ollamaModel,
 		ollamaBaseUrl: cfg.ollamaBaseUrl,
 		hasGeminiKey: Boolean(geminiKey.key),
@@ -735,13 +1021,33 @@ export function getAgentBackendPublicView(
 		hasOpenaiKey: Boolean(openaiKey.key),
 		openaiKeySource: openaiKey.source,
 		openaiKeyPreview: maskKey(openaiKey.key),
+		hasFireworksKey: Boolean(fireworksKey.key),
+		fireworksKeySource: fireworksKey.source,
+		fireworksKeyPreview: maskKey(fireworksKey.key),
+		hasXaiKey: Boolean(xaiKey.key),
+		xaiKeySource: xaiKey.source,
+		xaiKeyPreview: maskKey(xaiKey.key),
+		hasGroqKey: Boolean(groqKey.key),
+		groqKeySource: groqKey.source,
+		groqKeyPreview: maskKey(groqKey.key),
+		hasMistralKey: Boolean(mistralKey.key),
+		mistralKeySource: mistralKey.source,
+		mistralKeyPreview: maskKey(mistralKey.key),
+		hasDeepseekKey: Boolean(deepseekKey.key),
+		deepseekKeySource: deepseekKey.source,
+		deepseekKeyPreview: maskKey(deepseekKey.key),
 		temperature: cfg.temperature,
 		maxToolSteps: cfg.maxToolSteps,
 		updatedAt: cfg.updatedAt || null,
 		geminiModels: GEMINI_MODELS,
 		openrouterModels: OPENROUTER_MODELS,
 		anthropicModels: ANTHROPIC_MODELS,
-		openaiModels: OPENAI_MODELS
+		openaiModels: OPENAI_MODELS,
+		fireworksModels: FIREWORKS_MODELS,
+		xaiModels: XAI_MODELS,
+		groqModels: GROQ_MODELS,
+		mistralModels: MISTRAL_MODELS,
+		deepseekModels: DEEPSEEK_MODELS
 	};
 }
 
@@ -755,6 +1061,11 @@ export function toBackendUpdatedEventData(view: AgentBackendPublicView): AgentBa
 		openrouterModel: view.openrouterModel,
 		anthropicModel: view.anthropicModel,
 		openaiModel: view.openaiModel,
+		fireworksModel: view.fireworksModel,
+		xaiModel: view.xaiModel,
+		groqModel: view.groqModel,
+		mistralModel: view.mistralModel,
+		deepseekModel: view.deepseekModel,
 		ollamaModel: view.ollamaModel,
 		ollamaBaseUrl: view.ollamaBaseUrl,
 		hasGeminiKey: view.hasGeminiKey,
@@ -769,6 +1080,21 @@ export function toBackendUpdatedEventData(view: AgentBackendPublicView): AgentBa
 		hasOpenaiKey: view.hasOpenaiKey,
 		openaiKeySource: view.openaiKeySource,
 		openaiKeyPreview: view.openaiKeyPreview,
+		hasFireworksKey: view.hasFireworksKey,
+		fireworksKeySource: view.fireworksKeySource,
+		fireworksKeyPreview: view.fireworksKeyPreview,
+		hasXaiKey: view.hasXaiKey,
+		xaiKeySource: view.xaiKeySource,
+		xaiKeyPreview: view.xaiKeyPreview,
+		hasGroqKey: view.hasGroqKey,
+		groqKeySource: view.groqKeySource,
+		groqKeyPreview: view.groqKeyPreview,
+		hasMistralKey: view.hasMistralKey,
+		mistralKeySource: view.mistralKeySource,
+		mistralKeyPreview: view.mistralKeyPreview,
+		hasDeepseekKey: view.hasDeepseekKey,
+		deepseekKeySource: view.deepseekKeySource,
+		deepseekKeyPreview: view.deepseekKeyPreview,
 		temperature: view.temperature,
 		maxToolSteps: view.maxToolSteps,
 		updatedAt: view.updatedAt
@@ -2726,64 +3052,6 @@ export async function testAgentBackendConnection(
 		}
 	}
 
-	if (cfg.provider === 'openai') {
-		const { key } = resolveEffectiveKey('openai', runtimeEnv, customDir);
-		if (!key) {
-			return {
-				ok: false,
-				provider: 'openai',
-				model: cfg.openaiModel,
-				latencyMs: Date.now() - startedAt,
-				error: 'No OpenAI API key configured.'
-			};
-		}
-		try {
-			const res = await fetchImpl('https://api.openai.com/v1/chat/completions', {
-				method: 'POST',
-				headers: {
-					'content-type': 'application/json',
-					authorization: `Bearer ${key}`
-				},
-				signal: AbortSignal.timeout(15_000),
-				body: JSON.stringify({
-					model: cfg.openaiModel,
-					messages: [{ role: 'user', content: 'Reply with OK in two words max.' }],
-					max_tokens: 32,
-					temperature: 0
-				})
-			});
-			const body = (await res.json().catch(() => null)) as {
-				error?: { message?: string };
-				choices?: Array<{ message?: { content?: string } }>;
-			} | null;
-			if (!res.ok || body?.error) {
-				return {
-					ok: false,
-					provider: 'openai',
-					model: cfg.openaiModel,
-					latencyMs: Date.now() - startedAt,
-					error: scrubSecretFromText(body?.error?.message || `OpenAI HTTP ${res.status}`, key)
-				};
-			}
-			const reply = body?.choices?.[0]?.message?.content?.trim() || 'OK';
-			return {
-				ok: true,
-				provider: 'openai',
-				model: cfg.openaiModel,
-				latencyMs: Date.now() - startedAt,
-				replyPreview: reply
-			};
-		} catch (err) {
-			return {
-				ok: false,
-				provider: 'openai',
-				model: cfg.openaiModel,
-				latencyMs: Date.now() - startedAt,
-				error: scrubSecretFromText(err instanceof Error ? err.message : String(err), key)
-			};
-		}
-	}
-
 	if (cfg.provider === 'ollama') {
 		const baseUrl = normalizeLoopbackOllamaUrl(cfg.ollamaBaseUrl);
 		try {
@@ -2825,29 +3093,44 @@ export async function testAgentBackendConnection(
 		}
 	}
 
-	// OpenRouter
-	const { key } = resolveEffectiveKey('openrouter', runtimeEnv, customDir);
+	// OpenAI-compatible cloud providers (OpenRouter, OpenAI, Fireworks AI, xAI, Groq, Mistral, DeepSeek)
+	const compatProvider = cfg.provider as OpenAiCompatProviderId;
+	const compatSpec = OPENAI_COMPAT_SPECS[compatProvider];
+	const compatModel =
+		compatProvider === 'openrouter'
+			? cfg.openrouterModel
+			: compatProvider === 'openai'
+				? cfg.openaiModel
+				: compatProvider === 'fireworks'
+					? cfg.fireworksModel
+					: compatProvider === 'xai'
+						? cfg.xaiModel
+						: compatProvider === 'groq'
+							? cfg.groqModel
+							: compatProvider === 'mistral'
+								? cfg.mistralModel
+								: cfg.deepseekModel;
+	const { key } = resolveEffectiveKey(compatProvider, runtimeEnv, customDir);
 	if (!key) {
 		return {
 			ok: false,
-			provider: 'openrouter',
-			model: cfg.openrouterModel,
+			provider: compatProvider,
+			model: compatModel,
 			latencyMs: Date.now() - startedAt,
-			error: 'No OpenRouter API key configured.'
+			error: `No ${compatSpec.label} API key configured.`
 		};
 	}
 	try {
-		const res = await fetchImpl('https://openrouter.ai/api/v1/chat/completions', {
+		const res = await fetchImpl(compatSpec.endpointUrl, {
 			method: 'POST',
 			headers: {
 				'content-type': 'application/json',
 				authorization: `Bearer ${key}`,
-				'http-referer': 'https://musicvideoshow.ai',
-				'x-title': 'Showrunner Media Studio Agent OS'
+				...(compatSpec.extraHeaders ?? {})
 			},
 			signal: AbortSignal.timeout(15_000),
 			body: JSON.stringify({
-				model: cfg.openrouterModel,
+				model: compatModel,
 				messages: [{ role: 'user', content: 'Reply with OK in two words max.' }],
 				max_tokens: 64,
 				temperature: 0
@@ -2860,25 +3143,28 @@ export async function testAgentBackendConnection(
 		if (!res.ok || body?.error) {
 			return {
 				ok: false,
-				provider: 'openrouter',
-				model: cfg.openrouterModel,
+				provider: compatProvider,
+				model: compatModel,
 				latencyMs: Date.now() - startedAt,
-				error: scrubSecretFromText(body?.error?.message || `OpenRouter HTTP ${res.status}`, key)
+				error: scrubSecretFromText(
+					body?.error?.message || `${compatSpec.label} HTTP ${res.status}`,
+					key
+				)
 			};
 		}
 		const reply = body?.choices?.[0]?.message?.content?.trim() || 'OK';
 		return {
 			ok: true,
-			provider: 'openrouter',
-			model: cfg.openrouterModel,
+			provider: compatProvider,
+			model: compatModel,
 			latencyMs: Date.now() - startedAt,
 			replyPreview: reply
 		};
 	} catch (err) {
 		return {
 			ok: false,
-			provider: 'openrouter',
-			model: cfg.openrouterModel,
+			provider: compatProvider,
+			model: compatModel,
 			latencyMs: Date.now() - startedAt,
 			error: scrubSecretFromText(err instanceof Error ? err.message : String(err), key)
 		};
@@ -2896,18 +3182,12 @@ export async function dispatchConfiguredAgentBackend(
 	if (cfg.provider === 'external') {
 		const entry = hub.appendChat({
 			sender: 'system',
-			text: 'Queued for connected external MCP agent (/api/mcp). Switch backend to Google Gemini, OpenRouter, or Local Director in Co-Drive Config for instant in-app replies.'
+			text: 'Queued for connected external MCP agent (/api/mcp). Switch backend to Google Gemini, OpenAI, Fireworks AI, OpenRouter, Claude, or Local Director in Connect Agent for instant in-app replies.'
 		});
 		return { handled: true, entry };
 	}
 
-	if (
-		cfg.provider !== 'gemini' &&
-		cfg.provider !== 'openrouter' &&
-		cfg.provider !== 'anthropic' &&
-		cfg.provider !== 'openai' &&
-		cfg.provider !== 'ollama'
-	) {
+	if (cfg.provider === 'local') {
 		return { handled: false, entry: null };
 	}
 
@@ -2924,27 +3204,33 @@ export async function dispatchConfiguredAgentBackend(
 			? Math.min(10, Math.max(1, Math.round(options.maxToolStepsOverride)))
 			: cfg.maxToolSteps;
 	const agentId = `internal-${cfg.provider}`;
-	const activeModel =
-		cfg.provider === 'gemini'
-			? cfg.geminiModel
-			: cfg.provider === 'openrouter'
-				? cfg.openrouterModel
-				: cfg.provider === 'anthropic'
-					? cfg.anthropicModel
-					: cfg.provider === 'openai'
-						? cfg.openaiModel
-						: cfg.ollamaModel;
+	const modelMap: Record<Exclude<AgentBackendProvider, 'local' | 'external'>, string> = {
+		gemini: cfg.geminiModel,
+		openrouter: cfg.openrouterModel,
+		anthropic: cfg.anthropicModel,
+		openai: cfg.openaiModel,
+		fireworks: cfg.fireworksModel,
+		xai: cfg.xaiModel,
+		groq: cfg.groqModel,
+		mistral: cfg.mistralModel,
+		deepseek: cfg.deepseekModel,
+		ollama: cfg.ollamaModel
+	};
+	const activeModel = modelMap[cfg.provider];
 	const shortModel = activeModel.split('/').pop() || activeModel;
-	const agentLabel =
-		cfg.provider === 'gemini'
-			? `Gemini (${cfg.geminiModel})`
-			: cfg.provider === 'openrouter'
-				? `OpenRouter (${shortModel})`
-				: cfg.provider === 'anthropic'
-					? `Claude (${cfg.anthropicModel})`
-					: cfg.provider === 'openai'
-						? `OpenAI (${cfg.openaiModel})`
-						: `Ollama (${cfg.ollamaModel})`;
+	const labelPrefixMap: Record<Exclude<AgentBackendProvider, 'local' | 'external'>, string> = {
+		gemini: 'Gemini',
+		openrouter: 'OpenRouter',
+		anthropic: 'Claude',
+		openai: 'OpenAI',
+		fireworks: 'Fireworks',
+		xai: 'Grok',
+		groq: 'Groq',
+		mistral: 'Mistral',
+		deepseek: 'DeepSeek',
+		ollama: 'Ollama'
+	};
+	const agentLabel = `${labelPrefixMap[cfg.provider]} (${shortModel})`;
 
 	const turn = hub.beginTurn({
 		mutexKey: 'internal',
@@ -2976,27 +3262,29 @@ export async function dispatchConfiguredAgentBackend(
 			turnId: turn.turnId,
 			excludeChatId: options?.excludeChatId
 		};
-		const res =
-			cfg.provider === 'gemini'
-				? await runGeminiCoDriveTurn(commonOpts)
-				: cfg.provider === 'openrouter'
-					? await runOpenRouterCoDriveTurn(commonOpts)
-					: cfg.provider === 'anthropic'
-						? await runAnthropicCoDriveTurn(commonOpts)
-						: cfg.provider === 'openai'
-							? await runOpenAiCompatCoDriveTurn({
-									...commonOpts,
-									endpointUrl: 'https://api.openai.com/v1/chat/completions',
-									agentId: 'internal-openai',
-									providerLabel: 'OpenAI'
-								})
-							: await runOpenAiCompatCoDriveTurn({
-									...commonOpts,
-									apiKey: '',
-									endpointUrl: `${normalizeLoopbackOllamaUrl(cfg.ollamaBaseUrl)}/v1/chat/completions`,
-									agentId: 'internal-ollama',
-									providerLabel: 'Ollama'
-								});
+		let res: LlmCoDriveTurnResult;
+		if (cfg.provider === 'gemini') {
+			res = await runGeminiCoDriveTurn(commonOpts);
+		} else if (cfg.provider === 'anthropic') {
+			res = await runAnthropicCoDriveTurn(commonOpts);
+		} else if (cfg.provider === 'ollama') {
+			res = await runOpenAiCompatCoDriveTurn({
+				...commonOpts,
+				apiKey: '',
+				endpointUrl: `${normalizeLoopbackOllamaUrl(cfg.ollamaBaseUrl)}/v1/chat/completions`,
+				agentId: 'internal-ollama',
+				providerLabel: 'Ollama'
+			});
+		} else {
+			const spec = OPENAI_COMPAT_SPECS[cfg.provider];
+			res = await runOpenAiCompatCoDriveTurn({
+				...commonOpts,
+				endpointUrl: spec.endpointUrl,
+				agentId,
+				providerLabel: spec.label,
+				extraHeaders: spec.extraHeaders
+			});
+		}
 
 		if (res.aborted || turn.signal.aborted) {
 			finalPhase = 'aborted';

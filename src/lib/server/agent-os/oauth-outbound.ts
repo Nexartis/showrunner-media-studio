@@ -295,6 +295,12 @@ const ALLOWED_EXTERNAL_HTTPS_HOSTS = new Set([
 	'aistudio.google.com',
 	'console.anthropic.com',
 	'platform.openai.com',
+	'app.fireworks.ai',
+	'fireworks.ai',
+	'console.x.ai',
+	'console.groq.com',
+	'console.mistral.ai',
+	'platform.deepseek.com',
 	'ollama.com'
 ]);
 

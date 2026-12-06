@@ -120,6 +120,16 @@ const PREDEFINED_CLIENTS: ReadonlyArray<{
 		]
 	},
 	{
+		clientId: 'gemini-cli',
+		clientName: 'Google Gemini CLI',
+		redirectUris: ['http://127.0.0.1/callback', 'http://localhost/callback']
+	},
+	{
+		clientId: 'openai-codex',
+		clientName: 'OpenAI Codex CLI',
+		redirectUris: ['http://127.0.0.1/callback', 'http://localhost/callback']
+	},
+	{
 		clientId: 'chatgpt',
 		clientName: 'ChatGPT',
 		redirectUris: [

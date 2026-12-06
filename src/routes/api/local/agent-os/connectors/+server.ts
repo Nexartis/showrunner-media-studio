@@ -48,6 +48,8 @@ const NO_STORE = { 'cache-control': 'no-store' } as const;
 const CONNECTOR_IDS = [
 	'claude-desktop',
 	'claude-code',
+	'gemini-cli',
+	'openai-codex',
 	'cursor',
 	'antigravity',
 	'windsurf',

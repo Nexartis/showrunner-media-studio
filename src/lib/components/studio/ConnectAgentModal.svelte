@@ -39,26 +39,165 @@
 	let ollama = $state<LocalOllamaProbeResult | null>(null);
 	let showOAuthDetails = $state(false);
 
+	type DirectProviderKey =
+		| 'gemini'
+		| 'openai'
+		| 'anthropic'
+		| 'fireworks'
+		| 'xai'
+		| 'groq'
+		| 'mistral'
+		| 'deepseek';
+
+	interface DirectProviderMeta {
+		id: DirectProviderKey;
+		name: string;
+		desc: string;
+		placeholder: string;
+		keyUrl: string;
+		keyLabel: string;
+		vaultId?: 'anthropic' | 'openai';
+		allowCustomModel?: boolean;
+	}
+
+	const DIRECT_PROVIDERS: readonly DirectProviderMeta[] = [
+		{
+			id: 'gemini',
+			name: 'Google Gemini',
+			desc: 'Fast native Gemini 2.5 Flash / Pro tool calling directly from Google AI Studio.',
+			placeholder: 'AIza…',
+			keyUrl: 'https://aistudio.google.com/apikey',
+			keyLabel: 'Google AI Studio'
+		},
+		{
+			id: 'openai',
+			name: 'OpenAI',
+			desc: 'Direct GPT-4.1 / GPT-4o / o4-mini structured tool calling over your live studio.',
+			placeholder: 'sk-…',
+			keyUrl: 'https://platform.openai.com/api-keys',
+			keyLabel: 'OpenAI Keys',
+			vaultId: 'openai'
+		},
+		{
+			id: 'anthropic',
+			name: 'Anthropic Claude',
+			desc: 'Direct Claude Sonnet 4 / Opus 4 Messages API with native studio tool calling.',
+			placeholder: 'sk-ant-…',
+			keyUrl: 'https://console.anthropic.com/settings/keys',
+			keyLabel: 'Anthropic Keys',
+			vaultId: 'anthropic'
+		},
+		{
+			id: 'fireworks',
+			name: 'Fireworks AI',
+			desc: 'Ultra-fast OpenAI-compatible function calling (Kimi K2, DeepSeek V3.1, Qwen3, Llama 4).',
+			placeholder: 'fw_…',
+			keyUrl: 'https://app.fireworks.ai/settings/users/api-keys',
+			keyLabel: 'Fireworks API Keys',
+			allowCustomModel: true
+		},
+		{
+			id: 'xai',
+			name: 'xAI Grok',
+			desc: 'Grok 3 / Grok 4 frontier tool calling via api.x.ai.',
+			placeholder: 'xai-…',
+			keyUrl: 'https://console.x.ai/',
+			keyLabel: 'xAI Console'
+		},
+		{
+			id: 'groq',
+			name: 'Groq',
+			desc: 'Ultra-low-latency LPU inference (Llama 3.3 70B, Kimi K2, Qwen3).',
+			placeholder: 'gsk_…',
+			keyUrl: 'https://console.groq.com/keys',
+			keyLabel: 'Groq Console'
+		},
+		{
+			id: 'mistral',
+			name: 'Mistral AI',
+			desc: 'Mistral Large / Devstral native tool orchestration via api.mistral.ai.',
+			placeholder: 'mistral key…',
+			keyUrl: 'https://console.mistral.ai/api-keys',
+			keyLabel: 'Mistral Console'
+		},
+		{
+			id: 'deepseek',
+			name: 'DeepSeek',
+			desc: 'Direct DeepSeek V3 Chat & R1 Reasoner via api.deepseek.com.',
+			placeholder: 'sk-…',
+			keyUrl: 'https://platform.deepseek.com/api_keys',
+			keyLabel: 'DeepSeek Platform'
+		}
+	];
+
 	// Direct provider key inputs (never pre-populated with stored secrets)
-	let keyDrafts = $state<Record<'gemini' | 'anthropic' | 'openai' | 'openrouter', string>>({
+	let keyDrafts = $state<Record<DirectProviderKey | 'openrouter', string>>({
 		gemini: '',
 		anthropic: '',
 		openai: '',
-		openrouter: ''
+		openrouter: '',
+		fireworks: '',
+		xai: '',
+		groq: '',
+		mistral: '',
+		deepseek: ''
 	});
-	let modelDrafts = $state<{
-		gemini: string;
-		openrouter: string;
-		anthropic: string;
-		openai: string;
-		ollama: string;
-	}>({
+	let modelDrafts = $state<Record<DirectProviderKey | 'openrouter' | 'ollama', string>>({
 		gemini: 'gemini-2.5-flash',
 		openrouter: 'google/gemini-2.5-flash',
 		anthropic: 'claude-sonnet-4-20250514',
 		openai: 'gpt-4.1-mini',
+		fireworks: 'accounts/fireworks/models/kimi-k2-instruct-0905',
+		xai: 'grok-3',
+		groq: 'llama-3.3-70b-versatile',
+		mistral: 'mistral-large-latest',
+		deepseek: 'deepseek-chat',
 		ollama: 'llama3.2'
 	});
+
+	function getProviderKeyState(id: DirectProviderKey): { hasKey: boolean; preview: string | null } {
+		if (!backend) return { hasKey: false, preview: null };
+		switch (id) {
+			case 'gemini':
+				return { hasKey: backend.hasGeminiKey, preview: backend.geminiKeyPreview };
+			case 'openai':
+				return { hasKey: backend.hasOpenaiKey, preview: backend.openaiKeyPreview };
+			case 'anthropic':
+				return { hasKey: backend.hasAnthropicKey, preview: backend.anthropicKeyPreview };
+			case 'fireworks':
+				return { hasKey: backend.hasFireworksKey, preview: backend.fireworksKeyPreview };
+			case 'xai':
+				return { hasKey: backend.hasXaiKey, preview: backend.xaiKeyPreview };
+			case 'groq':
+				return { hasKey: backend.hasGroqKey, preview: backend.groqKeyPreview };
+			case 'mistral':
+				return { hasKey: backend.hasMistralKey, preview: backend.mistralKeyPreview };
+			case 'deepseek':
+				return { hasKey: backend.hasDeepseekKey, preview: backend.deepseekKeyPreview };
+		}
+	}
+
+	function getProviderModels(id: DirectProviderKey) {
+		if (!backend) return [];
+		switch (id) {
+			case 'gemini':
+				return backend.geminiModels;
+			case 'openai':
+				return backend.openaiModels;
+			case 'anthropic':
+				return backend.anthropicModels;
+			case 'fireworks':
+				return backend.fireworksModels;
+			case 'xai':
+				return backend.xaiModels;
+			case 'groq':
+				return backend.groqModels;
+			case 'mistral':
+				return backend.mistralModels;
+			case 'deepseek':
+				return backend.deepseekModels;
+		}
+	}
 
 	let oauthPollTimer: ReturnType<typeof setInterval> | null = null;
 	let modalPanelEl = $state<HTMLDivElement | null>(null);
@@ -122,7 +261,17 @@
 			void tick().then(() => modalPanelEl?.focus());
 		} else {
 			stopOAuthPoll();
-			keyDrafts = { gemini: '', anthropic: '', openai: '', openrouter: '' };
+			keyDrafts = {
+				gemini: '',
+				anthropic: '',
+				openai: '',
+				openrouter: '',
+				fireworks: '',
+				xai: '',
+				groq: '',
+				mistral: '',
+				deepseek: ''
+			};
 			if (previousFocusEl && previousFocusEl.isConnected) {
 				previousFocusEl.focus();
 			}
@@ -166,6 +315,11 @@
 					openrouter: data.backend.openrouterModel,
 					anthropic: data.backend.anthropicModel,
 					openai: data.backend.openaiModel,
+					fireworks: data.backend.fireworksModel,
+					xai: data.backend.xaiModel,
+					groq: data.backend.groqModel,
+					mistral: data.backend.mistralModel,
+					deepseek: data.backend.deepseekModel,
 					ollama: preferredOllama
 				};
 				onBackendChanged?.(data.backend);
@@ -444,6 +598,21 @@
 			} else if (provider === 'openai') {
 				patch.openaiModel = modelDrafts.openai;
 				if (keyDrafts.openai.trim()) patch.openaiApiKey = keyDrafts.openai.trim();
+			} else if (provider === 'fireworks') {
+				patch.fireworksModel = modelDrafts.fireworks;
+				if (keyDrafts.fireworks.trim()) patch.fireworksApiKey = keyDrafts.fireworks.trim();
+			} else if (provider === 'xai') {
+				patch.xaiModel = modelDrafts.xai;
+				if (keyDrafts.xai.trim()) patch.xaiApiKey = keyDrafts.xai.trim();
+			} else if (provider === 'groq') {
+				patch.groqModel = modelDrafts.groq;
+				if (keyDrafts.groq.trim()) patch.groqApiKey = keyDrafts.groq.trim();
+			} else if (provider === 'mistral') {
+				patch.mistralModel = modelDrafts.mistral;
+				if (keyDrafts.mistral.trim()) patch.mistralApiKey = keyDrafts.mistral.trim();
+			} else if (provider === 'deepseek') {
+				patch.deepseekModel = modelDrafts.deepseek;
+				if (keyDrafts.deepseek.trim()) patch.deepseekApiKey = keyDrafts.deepseek.trim();
 			} else if (provider === 'ollama') {
 				patch.ollamaModel = modelDrafts.ollama;
 			}
@@ -463,12 +632,7 @@
 			}
 			backend = data.backend;
 			onBackendChanged?.(data.backend);
-			if (
-				provider === 'gemini' ||
-				provider === 'openrouter' ||
-				provider === 'anthropic' ||
-				provider === 'openai'
-			) {
+			if (provider in keyDrafts) {
 				keyDrafts = { ...keyDrafts, [provider]: '' };
 			}
 			feedback = { tone: 'ok', text: data.backend.statusNote };
@@ -535,8 +699,9 @@
 					<div class="eyebrow">OAuth 2.1 + 1-Click Local Connectors</div>
 					<h2>Connect Your Agent to Co-Drive</h2>
 					<p>
-						Attach Claude, Cursor, Antigravity, Windsurf, VS Code, or ChatGPT in one click — or
-						sign into OpenRouter / Ollama / Claude / Gemini / OpenAI for the built-in Co-Drive rail.
+						Attach Claude, Cursor, Gemini CLI, Codex CLI, Antigravity, Windsurf, or VS Code in one
+						click — or connect OpenRouter OAuth, Google Gemini, OpenAI, Anthropic, Fireworks AI,
+						xAI Grok, Groq, Mistral, DeepSeek, or Local Ollama to the built-in Co-Drive rail.
 					</p>
 				</div>
 				<button type="button" class="close-btn" aria-label="Close" onclick={onClose}>
@@ -882,168 +1047,93 @@
 							</div>
 						</article>
 
-						<!-- Direct AI Accounts Grid -->
+						<!-- Direct Major Model Providers Grid (Gemini, OpenAI, Claude, Fireworks AI, xAI, Groq, Mistral, DeepSeek) -->
 						<div class="brain-grid">
-							<!-- Anthropic Claude -->
-							<article class="brain-card">
-								<div class="card-top">
-									<div class="card-title-row">
-										<strong>Anthropic Claude</strong>
-										{#if backend?.provider === 'anthropic' && backend.ready}
-											<span class="badge ok">Active</span>
-										{:else if backend?.hasAnthropicKey}
-											<span class="badge info">Key Saved</span>
-										{/if}
+							{#each DIRECT_PROVIDERS as p (p.id)}
+								{@const keyState = getProviderKeyState(p.id)}
+								{@const models = getProviderModels(p.id)}
+								{@const isActive = backend?.provider === p.id && backend.ready}
+								<article class="brain-card" data-testid={`brain-card-${p.id}`}>
+									<div class="card-top">
+										<div class="card-title-row">
+											<strong>{p.name}</strong>
+											{#if isActive}
+												<span class="badge ok">Active</span>
+											{:else if keyState.hasKey}
+												<span class="badge info">Key Saved</span>
+											{/if}
+										</div>
+										<p class="card-desc">{p.desc}</p>
 									</div>
-									<p class="card-desc">Direct Claude Sonnet 4 / Opus 4 Messages API with native studio tool calling.</p>
-								</div>
-								<select bind:value={modelDrafts.anthropic} aria-label="Anthropic model">
-									{#each backend?.anthropicModels ?? [] as m (m.id)}
-										<option value={m.id}>{m.label}</option>
-									{/each}
-								</select>
-								<input
-									type="password"
-									class="key-input"
-									placeholder={backend?.hasAnthropicKey
-										? `Saved (${backend.anthropicKeyPreview}) — paste to replace`
-										: 'sk-ant-…'}
-									bind:value={keyDrafts.anthropic}
-									autocomplete="off"
-								/>
-								<div class="card-actions">
-									<button
-										type="button"
-										class="btn primary"
-										disabled={busyId !== null}
-										onclick={() => void saveProvider('anthropic')}
-									>
-										{backend?.hasAnthropicKey && !keyDrafts.anthropic ? 'Activate Claude' : 'Save & Activate'}
-									</button>
-									{#if vaultAvailability.anthropic}
+									{#if p.allowCustomModel}
+										<input
+											type="text"
+											list={`connect-models-${p.id}`}
+											class="key-input"
+											aria-label={`${p.name} model`}
+											bind:value={modelDrafts[p.id]}
+										/>
+										<datalist id={`connect-models-${p.id}`}>
+											{#each models as m (m.id)}
+												<option value={m.id}>{m.label}</option>
+											{/each}
+										</datalist>
+									{:else}
+										<select bind:value={modelDrafts[p.id]} aria-label={`${p.name} model`}>
+											{#each models as m (m.id)}
+												<option value={m.id}>{m.label}</option>
+											{/each}
+										</select>
+									{/if}
+									<input
+										type="password"
+										class="key-input"
+										placeholder={keyState.hasKey
+											? `Saved (${keyState.preview}) — paste to replace`
+											: p.placeholder}
+										bind:value={keyDrafts[p.id]}
+										autocomplete="off"
+									/>
+									<div class="card-actions">
+										<button
+											type="button"
+											class="btn primary"
+											disabled={busyId !== null}
+											data-testid={`brain-save-${p.id}`}
+											onclick={() => void saveProvider(p.id)}
+										>
+											{keyState.hasKey && !keyDrafts[p.id] ? `Activate ${p.name}` : 'Save & Activate'}
+										</button>
+										{#if isActive}
+											<button
+												type="button"
+												class="btn subtle"
+												disabled={busyId !== null}
+												onclick={() => void testActiveBackend()}
+											>
+												Test Live
+											</button>
+										{/if}
+										{#if p.vaultId && vaultAvailability[p.vaultId]}
+											<button
+												type="button"
+												class="btn subtle"
+												disabled={busyId !== null}
+												onclick={() => void importVaultKey(p.vaultId!)}
+											>
+												Import Vault Key
+											</button>
+										{/if}
 										<button
 											type="button"
 											class="btn subtle"
-											disabled={busyId !== null}
-											onclick={() => void importVaultKey('anthropic')}
+											onclick={() => void openExternalUrl(p.keyUrl, p.keyLabel)}
 										>
-											Import Vault Key
+											Get Key ↗
 										</button>
-									{/if}
-									<button
-										type="button"
-										class="btn subtle"
-										onclick={() =>
-											void openExternalUrl('https://console.anthropic.com/settings/keys', 'Anthropic Keys')}
-									>
-										Get Key ↗
-									</button>
-								</div>
-							</article>
-
-							<!-- Google Gemini -->
-							<article class="brain-card">
-								<div class="card-top">
-									<div class="card-title-row">
-										<strong>Google Gemini</strong>
-										{#if backend?.provider === 'gemini' && backend.ready}
-											<span class="badge ok">Active</span>
-										{:else if backend?.hasGeminiKey}
-											<span class="badge info">Key Saved</span>
-										{/if}
 									</div>
-									<p class="card-desc">Fast native Gemini 2.5 Flash / Pro tool calling directly from Google AI Studio.</p>
-								</div>
-								<select bind:value={modelDrafts.gemini} aria-label="Gemini model">
-									{#each backend?.geminiModels ?? [] as m (m.id)}
-										<option value={m.id}>{m.label}</option>
-									{/each}
-								</select>
-								<input
-									type="password"
-									class="key-input"
-									placeholder={backend?.hasGeminiKey
-										? `Saved (${backend.geminiKeyPreview}) — paste to replace`
-										: 'AIza…'}
-									bind:value={keyDrafts.gemini}
-									autocomplete="off"
-								/>
-								<div class="card-actions">
-									<button
-										type="button"
-										class="btn primary"
-										disabled={busyId !== null}
-										onclick={() => void saveProvider('gemini')}
-									>
-										{backend?.hasGeminiKey && !keyDrafts.gemini ? 'Activate Gemini' : 'Save & Activate'}
-									</button>
-									<button
-										type="button"
-										class="btn subtle"
-										onclick={() =>
-											void openExternalUrl('https://aistudio.google.com/apikey', 'Google AI Studio')}
-									>
-										Get Key ↗
-									</button>
-								</div>
-							</article>
-
-							<!-- OpenAI -->
-							<article class="brain-card">
-								<div class="card-top">
-									<div class="card-title-row">
-										<strong>OpenAI</strong>
-										{#if backend?.provider === 'openai' && backend.ready}
-											<span class="badge ok">Active</span>
-										{:else if backend?.hasOpenaiKey}
-											<span class="badge info">Key Saved</span>
-										{/if}
-									</div>
-									<p class="card-desc">Direct GPT-4.1 / GPT-4o structured tool calling over your live studio.</p>
-								</div>
-								<select bind:value={modelDrafts.openai} aria-label="OpenAI model">
-									{#each backend?.openaiModels ?? [] as m (m.id)}
-										<option value={m.id}>{m.label}</option>
-									{/each}
-								</select>
-								<input
-									type="password"
-									class="key-input"
-									placeholder={backend?.hasOpenaiKey
-										? `Saved (${backend.openaiKeyPreview}) — paste to replace`
-										: 'sk-…'}
-									bind:value={keyDrafts.openai}
-									autocomplete="off"
-								/>
-								<div class="card-actions">
-									<button
-										type="button"
-										class="btn primary"
-										disabled={busyId !== null}
-										onclick={() => void saveProvider('openai')}
-									>
-										{backend?.hasOpenaiKey && !keyDrafts.openai ? 'Activate OpenAI' : 'Save & Activate'}
-									</button>
-									{#if vaultAvailability.openai}
-										<button
-											type="button"
-											class="btn subtle"
-											disabled={busyId !== null}
-											onclick={() => void importVaultKey('openai')}
-										>
-											Import Vault Key
-										</button>
-									{/if}
-									<button
-										type="button"
-										class="btn subtle"
-										onclick={() =>
-											void openExternalUrl('https://platform.openai.com/api-keys', 'OpenAI API Keys')}
-									>
-										Get Key ↗
-									</button>
-								</div>
-							</article>
+								</article>
+							{/each}
 						</div>
 					</div>
 				{/if}

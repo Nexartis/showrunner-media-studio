@@ -233,7 +233,19 @@ export interface AgentTurnState {
 }
 
 export interface AgentBackendUpdatedEventData {
-	provider: 'gemini' | 'openrouter' | 'anthropic' | 'openai' | 'ollama' | 'local' | 'external';
+	provider:
+		| 'gemini'
+		| 'openrouter'
+		| 'anthropic'
+		| 'openai'
+		| 'fireworks'
+		| 'xai'
+		| 'groq'
+		| 'mistral'
+		| 'deepseek'
+		| 'ollama'
+		| 'local'
+		| 'external';
 	activeModel: string;
 	ready: boolean;
 	statusNote: string;
@@ -241,6 +253,11 @@ export interface AgentBackendUpdatedEventData {
 	openrouterModel: string;
 	anthropicModel?: string;
 	openaiModel?: string;
+	fireworksModel?: string;
+	xaiModel?: string;
+	groqModel?: string;
+	mistralModel?: string;
+	deepseekModel?: string;
 	ollamaModel?: string;
 	ollamaBaseUrl?: string;
 	hasGeminiKey: boolean;
@@ -255,6 +272,21 @@ export interface AgentBackendUpdatedEventData {
 	hasOpenaiKey?: boolean;
 	openaiKeySource?: 'stored' | 'env' | 'none';
 	openaiKeyPreview?: string | null;
+	hasFireworksKey?: boolean;
+	fireworksKeySource?: 'stored' | 'env' | 'none';
+	fireworksKeyPreview?: string | null;
+	hasXaiKey?: boolean;
+	xaiKeySource?: 'stored' | 'env' | 'none';
+	xaiKeyPreview?: string | null;
+	hasGroqKey?: boolean;
+	groqKeySource?: 'stored' | 'env' | 'none';
+	groqKeyPreview?: string | null;
+	hasMistralKey?: boolean;
+	mistralKeySource?: 'stored' | 'env' | 'none';
+	mistralKeyPreview?: string | null;
+	hasDeepseekKey?: boolean;
+	deepseekKeySource?: 'stored' | 'env' | 'none';
+	deepseekKeyPreview?: string | null;
 	temperature: number;
 	maxToolSteps: number;
 	updatedAt: string | null;
