@@ -39,6 +39,7 @@
 		loadSessionDrafts,
 		loadWorkingCrates,
 		matchesCatalogSearch,
+		knowledgeGraphSearch,
 		missingMetadataFields,
 		programmeMediaSegments,
 		saveSessionDrafts,
@@ -58,6 +59,7 @@
 		type DeliveryPackageResult,
 		type ExternalDriveEntry,
 		type ExternalDriveVolumeInfo,
+		type KnowledgeGraphVideoHit,
 		type PlanStatusResponse,
 		type ShowrunnerCloudEntry,
 		type ShowrunnerDownloadJob,
@@ -1989,7 +1991,79 @@
 		}
 	}
 
+	let aiSearchMode = $state(false);
+	let aiSearchLoading = $state(false);
+	let aiSearchHits = $state<KnowledgeGraphVideoHit[]>([]);
+	let aiSearchElapsedMs = $state<number | null>(null);
+	let aiSearchTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function resolveCatalogItemForGraphHit(ref: {
+		itemKey: string;
+		localCatalogId: string | null;
+		contentDid: string | null;
+		title: string;
+	}): CatalogItem | null {
+		if (ref.localCatalogId) {
+			const exact = catalogById.get(ref.localCatalogId);
+			if (exact) return exact;
+		}
+		if (ref.contentDid) {
+			const byDid = catalogItems.find((c) => c.contentDid === ref.contentDid);
+			if (byDid) return byDid;
+		}
+		const normTitle = ref.title.trim().toLowerCase();
+		return catalogItems.find((c) => (c.title || c.name || '').trim().toLowerCase() === normTitle) ?? null;
+	}
+
+	function handleSelectRelatedClip(
+		ref: { itemKey: string; localCatalogId: string | null; contentDid: string | null; title: string },
+		action: 'audition' | 'add'
+	): void {
+		const matched = resolveCatalogItemForGraphHit(ref);
+		if (!matched) {
+			setStatus(`"${ref.title}" is in Showrunner Cloud — switch to Showrunner Cloud tab to download it locally.`, 'info');
+			return;
+		}
+		if (action === 'audition') {
+			startAudition(matched);
+		} else if (!reviewOnly && activeComp) {
+			addCueToActive(matched);
+			setStatus(`Added "${matched.title || matched.name}" to ${activeComp.name}.`, 'ok');
+		}
+	}
+
+	async function runAiKnowledgeSearch(): Promise<void> {
+		const q = searchQuery.trim();
+		if (!aiSearchMode || q.length < 2) {
+			aiSearchHits = [];
+			aiSearchElapsedMs = null;
+			return;
+		}
+		aiSearchLoading = true;
+		try {
+			const res = await knowledgeGraphSearch({
+				query: q,
+				limit: 12,
+				includeVisualSearch: true,
+				includeSignalSearch: true,
+				rerank: true,
+				onlyShowrunnerCloud: librarySource === 'published' || librarySource === 'private',
+				kind: kindFilter === 'clip' || kindFilter === 'bumper' ? kindFilter : undefined
+			});
+			aiSearchHits = res.videoHits ?? [];
+			aiSearchElapsedMs = res.elapsedMs ?? null;
+		} catch {
+			aiSearchHits = [];
+		} finally {
+			aiSearchLoading = false;
+		}
+	}
+
 	function scheduleCloudSearch() {
+		if (aiSearchMode) {
+			if (aiSearchTimer) clearTimeout(aiSearchTimer);
+			aiSearchTimer = setTimeout(() => void runAiKnowledgeSearch(), 280);
+		}
 		if (isLocalLibraryView) {
 			localPage = 0;
 			return;
@@ -5114,10 +5188,32 @@
 								aria-label="Search library catalog"
 								bind:value={searchQuery}
 								oninput={scheduleCloudSearch}
-								placeholder={librarySource === 'external_drive'
-									? `Search ${driveVolume?.totalFiles.toLocaleString() ?? ''} drive files…`
-									: 'Search title, creator, DID, tag…'}
+								placeholder={aiSearchMode
+									? 'Describe visuals, lyrics, mood, or AI tool…'
+									: librarySource === 'external_drive'
+										? `Search ${driveVolume?.totalFiles.toLocaleString() ?? ''} drive files…`
+										: 'Search title, creator, DID, tag…'}
 							/>
+							{#if librarySource !== 'external_drive'}
+								<button
+									type="button"
+									class="btn-mini"
+									class:active-filter-btn={aiSearchMode}
+									aria-pressed={aiSearchMode}
+									onclick={() => {
+										aiSearchMode = !aiSearchMode;
+										if (aiSearchMode && searchQuery.trim().length >= 2) {
+											void runAiKnowledgeSearch();
+										} else {
+											aiSearchHits = [];
+										}
+									}}
+									title="Toggle Multimodal AI Search (CLIP visuals + Whisper lyrics + SIGNAL graph)"
+								>
+									<StudioIcon name="sparkles" size={13} />
+									AI
+								</button>
+							{/if}
 							{#if isLocalLibraryView}
 								<button
 									type="button"
@@ -5420,6 +5516,71 @@
 								</span>
 							{/if}
 						</div>
+						{#if aiSearchMode && searchQuery.trim().length >= 2}
+							<div class="ai-hits-panel" role="region" aria-label="AI Multimodal search results">
+								<div class="ai-hits-head">
+									<span>
+										AI Visual + Lyric + SIGNAL Matches
+										{#if aiSearchElapsedMs !== null}
+											· {aiSearchElapsedMs}ms
+										{/if}
+									</span>
+									{#if aiSearchLoading}
+										<span class="ai-hits-muted">Searching…</span>
+									{:else}
+										<span class="ai-hits-muted">{aiSearchHits.length} hit(s)</span>
+									{/if}
+								</div>
+								{#if !aiSearchLoading && aiSearchHits.length === 0}
+									<p class="ai-hits-muted">No multimodal matches yet — sync Knowledge Graph in SIGNAL or try another phrase.</p>
+								{:else if aiSearchHits.length > 0}
+									<ul class="ai-hits-list">
+										{#each aiSearchHits.slice(0, 8) as hit (hit.itemKey)}
+											{@const localMatch = resolveCatalogItemForGraphHit(hit)}
+											<li class="ai-hit-row" title={hit.matchReasons.join(' · ')}>
+												<div class="ai-hit-main">
+													<strong>{hit.title}</strong>
+													<span class="ai-hit-sub">
+														{hit.creatorName}
+														{#if hit.bpm} · {Math.round(hit.bpm)} BPM{/if}
+														{#if hit.visualTone} · {hit.visualTone.replace(/_/g, ' ')}{/if}
+														{#if hit.scores.visualClip >= 0.2} · CLIP {Math.round(hit.scores.visualClip * 100)}%{/if}
+														{#if hit.scores.semanticVector >= 0.5} · Sem {Math.round(hit.scores.semanticVector * 100)}%{/if}
+													</span>
+													{#if hit.oneLinePitch}
+														<span class="ai-hit-pitch">{hit.oneLinePitch}</span>
+													{/if}
+												</div>
+												<div class="ai-hit-actions">
+													{#if localMatch}
+														<button type="button" class="btn-mini" onclick={() => startAudition(localMatch)}>
+															Play
+														</button>
+														<button
+															type="button"
+															class="btn-mini"
+															onclick={() => {
+																drawerItemId = localMatch.id;
+																drawerConflict = null;
+															}}
+														>
+															Dossier
+														</button>
+														{#if !reviewOnly && activeComp}
+															<button type="button" class="btn-mini" onclick={() => addCueToActive(localMatch)}>
+																+
+															</button>
+														{/if}
+													{:else}
+														<span class="mini-badge muted">Cloud</span>
+													{/if}
+												</div>
+											</li>
+										{/each}
+									</ul>
+								{/if}
+							</div>
+						{/if}
 						<ul class="catalog-list">
 							{#each pagedLocalCatalog as rawItem (rawItem.id)}
 								{@const item = effectiveCatalogById.get(rawItem.id) ?? rawItem}
@@ -5536,7 +5697,72 @@
 							<div class="list-meta">
 								Showing {driveItems.length} of {driveTotal.toLocaleString()} on {driveVolume?.name ?? 'drive'}
 							</div>
-							<ul class="catalog-list">
+							{#if aiSearchMode && searchQuery.trim().length >= 2}
+							<div class="ai-hits-panel" role="region" aria-label="AI Multimodal search results">
+								<div class="ai-hits-head">
+									<span>
+										AI Visual + Lyric + SIGNAL Matches
+										{#if aiSearchElapsedMs !== null}
+											· {aiSearchElapsedMs}ms
+										{/if}
+									</span>
+									{#if aiSearchLoading}
+										<span class="ai-hits-muted">Searching…</span>
+									{:else}
+										<span class="ai-hits-muted">{aiSearchHits.length} hit(s)</span>
+									{/if}
+								</div>
+								{#if !aiSearchLoading && aiSearchHits.length === 0}
+									<p class="ai-hits-muted">No multimodal matches yet — sync Knowledge Graph in SIGNAL or try another phrase.</p>
+								{:else if aiSearchHits.length > 0}
+									<ul class="ai-hits-list">
+										{#each aiSearchHits.slice(0, 8) as hit (hit.itemKey)}
+											{@const localMatch = resolveCatalogItemForGraphHit(hit)}
+											<li class="ai-hit-row" title={hit.matchReasons.join(' · ')}>
+												<div class="ai-hit-main">
+													<strong>{hit.title}</strong>
+													<span class="ai-hit-sub">
+														{hit.creatorName}
+														{#if hit.bpm} · {Math.round(hit.bpm)} BPM{/if}
+														{#if hit.visualTone} · {hit.visualTone.replace(/_/g, ' ')}{/if}
+														{#if hit.scores.visualClip >= 0.2} · CLIP {Math.round(hit.scores.visualClip * 100)}%{/if}
+														{#if hit.scores.semanticVector >= 0.5} · Sem {Math.round(hit.scores.semanticVector * 100)}%{/if}
+													</span>
+													{#if hit.oneLinePitch}
+														<span class="ai-hit-pitch">{hit.oneLinePitch}</span>
+													{/if}
+												</div>
+												<div class="ai-hit-actions">
+													{#if localMatch}
+														<button type="button" class="btn-mini" onclick={() => startAudition(localMatch)}>
+															Play
+														</button>
+														<button
+															type="button"
+															class="btn-mini"
+															onclick={() => {
+																drawerItemId = localMatch.id;
+																drawerConflict = null;
+															}}
+														>
+															Dossier
+														</button>
+														{#if !reviewOnly && activeComp}
+															<button type="button" class="btn-mini" onclick={() => addCueToActive(localMatch)}>
+																+
+															</button>
+														{/if}
+													{:else}
+														<span class="mini-badge muted">Cloud</span>
+													{/if}
+												</div>
+											</li>
+										{/each}
+									</ul>
+								{/if}
+							</div>
+						{/if}
+						<ul class="catalog-list">
 								{#each driveItems as entry (entry.path)}
 									{@const busyHere = driveAdmittingPath === entry.path}
 									<li
@@ -5611,7 +5837,72 @@
 							<p class="hint">Searching Showrunner…</p>
 						{:else}
 							<div class="list-meta">{cloudItems.length} of {cloudTotal} Showrunner results</div>
-							<ul class="catalog-list">
+							{#if aiSearchMode && searchQuery.trim().length >= 2}
+							<div class="ai-hits-panel" role="region" aria-label="AI Multimodal search results">
+								<div class="ai-hits-head">
+									<span>
+										AI Visual + Lyric + SIGNAL Matches
+										{#if aiSearchElapsedMs !== null}
+											· {aiSearchElapsedMs}ms
+										{/if}
+									</span>
+									{#if aiSearchLoading}
+										<span class="ai-hits-muted">Searching…</span>
+									{:else}
+										<span class="ai-hits-muted">{aiSearchHits.length} hit(s)</span>
+									{/if}
+								</div>
+								{#if !aiSearchLoading && aiSearchHits.length === 0}
+									<p class="ai-hits-muted">No multimodal matches yet — sync Knowledge Graph in SIGNAL or try another phrase.</p>
+								{:else if aiSearchHits.length > 0}
+									<ul class="ai-hits-list">
+										{#each aiSearchHits.slice(0, 8) as hit (hit.itemKey)}
+											{@const localMatch = resolveCatalogItemForGraphHit(hit)}
+											<li class="ai-hit-row" title={hit.matchReasons.join(' · ')}>
+												<div class="ai-hit-main">
+													<strong>{hit.title}</strong>
+													<span class="ai-hit-sub">
+														{hit.creatorName}
+														{#if hit.bpm} · {Math.round(hit.bpm)} BPM{/if}
+														{#if hit.visualTone} · {hit.visualTone.replace(/_/g, ' ')}{/if}
+														{#if hit.scores.visualClip >= 0.2} · CLIP {Math.round(hit.scores.visualClip * 100)}%{/if}
+														{#if hit.scores.semanticVector >= 0.5} · Sem {Math.round(hit.scores.semanticVector * 100)}%{/if}
+													</span>
+													{#if hit.oneLinePitch}
+														<span class="ai-hit-pitch">{hit.oneLinePitch}</span>
+													{/if}
+												</div>
+												<div class="ai-hit-actions">
+													{#if localMatch}
+														<button type="button" class="btn-mini" onclick={() => startAudition(localMatch)}>
+															Play
+														</button>
+														<button
+															type="button"
+															class="btn-mini"
+															onclick={() => {
+																drawerItemId = localMatch.id;
+																drawerConflict = null;
+															}}
+														>
+															Dossier
+														</button>
+														{#if !reviewOnly && activeComp}
+															<button type="button" class="btn-mini" onclick={() => addCueToActive(localMatch)}>
+																+
+															</button>
+														{/if}
+													{:else}
+														<span class="mini-badge muted">Cloud</span>
+													{/if}
+												</div>
+											</li>
+										{/each}
+									</ul>
+								{/if}
+							</div>
+						{/if}
+						<ul class="catalog-list">
 								{#each cloudItems as entry (entry.key)}
 									{@const dl = downloadJobs[entry.key]}
 									{@const dlProgress = formatDownloadProgress(dl)}
@@ -5737,6 +6028,7 @@
 	}}
 	onSave={handleSaveCorrection}
 	onAudition={(item) => startAudition(item)}
+	onSelectRelated={handleSelectRelatedClip}
 />
 
 <ShowCompilerModals
@@ -7494,5 +7786,74 @@
 		font-size: var(--text-2xs);
 		color: var(--color-brand-accent);
 		margin-top: 2px;
+	}
+	.ai-hits-panel {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		padding: var(--space-2);
+		margin-bottom: var(--space-2);
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-tint-violet);
+		background: var(--color-surface-sunken);
+	}
+	.ai-hits-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		font-size: var(--text-caption);
+		font-weight: var(--weight-semibold);
+		color: var(--color-brand-accent);
+	}
+	.ai-hits-muted {
+		font-size: var(--text-caption);
+		color: var(--color-text-muted);
+		margin: 0;
+	}
+	.ai-hits-list {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+		max-height: 260px;
+		overflow-y: auto;
+	}
+	.ai-hit-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+		padding: var(--space-2);
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-card);
+	}
+	.ai-hit-main {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		min-width: 0;
+	}
+	.ai-hit-main strong {
+		font-size: var(--text-xs);
+		color: var(--color-text-primary);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.ai-hit-sub,
+	.ai-hit-pitch {
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.ai-hit-actions {
+		display: flex;
+		gap: var(--space-1);
+		flex-shrink: 0;
 	}
 </style>

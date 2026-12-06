@@ -4,6 +4,11 @@
 	import { SvelteURLSearchParams } from 'svelte/reactivity';
 	import { WorkspaceHeader } from '$lib/components/shared';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
+	import {
+		discoverSignalResearchGaps,
+		syncKnowledgeGraph,
+		type SignalCreatorGapEntry
+	} from '$lib/show-compiler/client';
 	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
 	import type { AgentUiCommand } from '$lib/server/agent-os/types';
 	import { formatDuration } from '$lib/show-compiler/client';
@@ -62,7 +67,17 @@
 	let pendingSelectItemId = $state<string | null>(null);
 
 	// Screen 1: Deep Research & Ontology state
-	let researchSubView = $state<'dossier' | 'frontier' | 'ontology'>('dossier');
+	let researchSubView = $state<'dossier' | 'frontier' | 'ontology' | 'gaps'>('dossier');
+	let catalogGaps = $state<SignalCreatorGapEntry[]>([]);
+	let catalogGapsSummary = $state<{
+		totalCreatorsEvaluated: number;
+		unresearchedCount: number;
+		researchedCount: number;
+	} | null>(null);
+	let loadingCatalogGaps = $state(false);
+	let queueingGaps = $state(false);
+	let syncingKnowledgeGraph = $state(false);
+	let researchingGapCreator = $state<string | null>(null);
 	let researchDepth = $state<'standard' | 'deep' | 'exhaustive'>('deep');
 	let castFilter = $state<'all' | 'unresearched' | 'verified'>('all');
 	let activeTopicId = $state<string | null>(null);
@@ -609,6 +624,92 @@
 			await loadShowContext(selectedCompId, selectedIssueNumber);
 		} finally {
 			busy = false;
+		}
+	}
+
+	async function loadCatalogGaps(queueTopN = 0) {
+		if (queueTopN > 0) queueingGaps = true;
+		else loadingCatalogGaps = true;
+		try {
+			const res = await discoverSignalResearchGaps({
+				onlyShowrunnerCloud: true,
+				minVideos: 1,
+				limit: 30,
+				queueTopN
+			});
+			catalogGaps = res.gaps ?? [];
+			catalogGapsSummary = {
+				totalCreatorsEvaluated: res.totalCreatorsEvaluated ?? 0,
+				unresearchedCount: res.unresearchedCount ?? 0,
+				researchedCount: res.researchedCount ?? 0
+			};
+			if (queueTopN > 0) {
+				setNotice(
+					res.queuedNowCount > 0
+						? `Queued ${res.queuedNowCount} unresearched Showrunner creator(s) into SIGNAL research topics.`
+						: 'All top Showrunner creators are already queued or researched in SIGNAL.',
+					'ok'
+				);
+				await loadShowContext(selectedCompId, selectedIssueNumber);
+			}
+		} catch (err) {
+			setNotice(err instanceof Error ? err.message : 'Could not scan Catalog Intelligence gaps.', 'error');
+		} finally {
+			loadingCatalogGaps = false;
+			queueingGaps = false;
+		}
+	}
+
+	async function handleSyncKnowledgeGraph() {
+		syncingKnowledgeGraph = true;
+		try {
+			const res = await syncKnowledgeGraph({
+				includeTextEmbeddings: true,
+				includeVisualEmbeddings: true,
+				projectToSignalOntology: true
+			});
+			setNotice(
+				`Knowledge Graph synced in ${(res.elapsedMs / 1000).toFixed(1)}s (${res.signalEntitiesProjected} entities, ${res.signalRelationshipsLinked} edges, ${res.similarityEdgesWritten} similarity links).`,
+				'ok'
+			);
+			await loadShowContext(selectedCompId, selectedIssueNumber);
+		} catch (err) {
+			setNotice(err instanceof Error ? err.message : 'Knowledge Graph sync failed.', 'error');
+		} finally {
+			syncingKnowledgeGraph = false;
+		}
+	}
+
+	async function researchGapCreatorNow(gap: SignalCreatorGapEntry) {
+		researchingGapCreator = gap.creatorName;
+		try {
+			const res = await fetch('/api/local/signal/topics', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					subject: gap.creatorName,
+					featuredWork: gap.sampleTitles[0] ?? '',
+					seedHandles: gap.handles,
+					depth: researchDepth,
+					compId: activeShow?.compId ?? null,
+					showTitle: activeShow?.title ?? null,
+					runNow: true
+				})
+			});
+			const data = (await res.json()) as { ok?: boolean; detail?: ResearchTopicDetail; message?: string };
+			if (!res.ok || !data.ok) {
+				setNotice(data.message ?? `Could not research "${gap.creatorName}".`, 'error');
+				return;
+			}
+			if (data.detail) {
+				topicDetail = data.detail;
+				activeTopicId = data.detail.id;
+				researchSubView = 'dossier';
+			}
+			setNotice(`Research Monster compiled dossier for "${gap.creatorName}".`, 'ok');
+			await Promise.all([loadShowContext(selectedCompId, selectedIssueNumber), loadCatalogGaps(0)]);
+		} finally {
+			researchingGapCreator = null;
 		}
 	}
 
@@ -1275,6 +1376,18 @@
 						>
 							Entity Ontology ({ctx?.graph.entities.length ?? 0})
 						</button>
+						<button
+							type="button"
+							role="tab"
+							aria-selected={researchSubView === 'gaps'}
+							class:active={researchSubView === 'gaps'}
+							onclick={() => {
+								researchSubView = 'gaps';
+								if (catalogGaps.length === 0) void loadCatalogGaps(0);
+							}}
+						>
+							Catalog Gaps{catalogGapsSummary ? ` (${catalogGapsSummary.unresearchedCount})` : ''}
+						</button>
 					</div>
 
 					<div class="depth-controls" data-oaei-target="signal-depth-selector">
@@ -1297,7 +1410,89 @@
 					</div>
 				</div>
 
-				{#if researchSubView === 'ontology' && ctx}
+				{#if researchSubView === 'gaps'}
+					<div class="frontier-panel" data-oaei-target="signal-catalog-gaps">
+						<header class="frontier-head">
+							<div>
+								<h3>Showrunner Catalog Research Gaps</h3>
+								<p class="muted">
+									Prolific Showrunner Cloud creators cross-referenced against SIGNAL dossiers, ranked by video depth &amp; broadcast airings.
+									{#if catalogGapsSummary}
+										· {catalogGapsSummary.unresearchedCount} unresearched / {catalogGapsSummary.totalCreatorsEvaluated} evaluated
+									{/if}
+								</p>
+							</div>
+							<div class="gap-head-actions">
+								<button
+									type="button"
+									class="btn-hub-secondary"
+									disabled={syncingKnowledgeGraph}
+									onclick={() => void handleSyncKnowledgeGraph()}
+								>
+									{syncingKnowledgeGraph ? 'Syncing Graph…' : 'Sync Knowledge Graph'}
+								</button>
+								<button
+									type="button"
+									class="btn-hub-primary"
+									disabled={queueingGaps || loadingCatalogGaps}
+									onclick={() => void loadCatalogGaps(5)}
+								>
+									{queueingGaps ? 'Queueing…' : 'Queue Top 5 Gaps'}
+								</button>
+							</div>
+						</header>
+						{#if loadingCatalogGaps}
+							<p class="empty-note">Scanning Showrunner Cloud catalog vs SIGNAL dossiers…</p>
+						{:else if catalogGaps.length === 0}
+							<p class="empty-note">No Showrunner creator gaps detected yet.</p>
+						{:else}
+							<ul class="gap-list">
+								{#each catalogGaps as gap (gap.normalizedKey)}
+									<li class="gap-row">
+										<div class="gap-main">
+											<div class="gap-title-line">
+												<strong>{gap.creatorName}</strong>
+												<span class="cat-badge">{gap.signalStatus.replace(/_/g, ' ')}</span>
+												<span class="score-meta">Priority {gap.priorityScore}</span>
+											</div>
+											<p class="muted">
+												{gap.showrunnerVideoCount} Showrunner video(s) · {gap.deepAnalyzedCount} deep-analyzed · {gap.totalBroadcastAirings} airing(s)
+												{#if gap.detectedTools.length > 0} · Tools: {gap.detectedTools.join(', ')}{/if}
+												{#if gap.languages.length > 0} · Lang: {gap.languages.join(', ').toUpperCase()}{/if}
+											</p>
+											{#if gap.sampleTitles.length > 0}
+												<p class="gap-samples">Works: {gap.sampleTitles.slice(0, 3).join(' · ')}</p>
+											{/if}
+										</div>
+										<div class="gap-actions">
+											{#if gap.signalStatus === 'unresearched'}
+												<button
+													type="button"
+													class="btn-hub-primary"
+													disabled={researchingGapCreator === gap.creatorName}
+													onclick={() => void researchGapCreatorNow(gap)}
+												>
+													{researchingGapCreator === gap.creatorName ? 'Researching…' : 'Research Now'}
+												</button>
+											{:else if gap.signalTopicId}
+												<button
+													type="button"
+													class="btn-hub-secondary"
+													onclick={() => {
+														if (gap.signalTopicId) void openTopic(gap.signalTopicId);
+														researchSubView = 'dossier';
+													}}
+												>
+													Open Topic
+												</button>
+											{/if}
+										</div>
+									</li>
+								{/each}
+							</ul>
+						{/if}
+					</div>
+				{:else if researchSubView === 'ontology' && ctx}
 					<SignalOntologyGraph
 						graph={ctx.graph}
 						{selectedEntityId}
@@ -2625,5 +2820,51 @@
 		color: var(--color-text-muted);
 		font-size: var(--text-xs);
 		margin: 0;
+	}
+	.gap-head-actions {
+		display: flex;
+		gap: var(--space-2);
+		flex-shrink: 0;
+	}
+	.gap-list {
+		list-style: none;
+		margin: var(--space-3) 0 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+	}
+	.gap-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
+		padding: var(--space-3);
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-card);
+	}
+	.gap-main {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+		min-width: 0;
+	}
+	.gap-title-line {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
+		flex-wrap: wrap;
+	}
+	.gap-samples {
+		margin: 0;
+		font-size: var(--text-caption);
+		color: var(--color-text-secondary);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.gap-actions {
+		flex-shrink: 0;
 	}
 </style>

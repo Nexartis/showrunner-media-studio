@@ -113,6 +113,7 @@ import { refineConceptToV4 } from '../concept-refinement.ts';
 import {
 	CatalogIntelligenceStore,
 	catalogIntelligenceDbPath,
+	catalogKeyframesDir,
 	type DeepCatalogSearchFilters,
 	type ExplicitFlag,
 	type IdealShowSlot
@@ -2177,7 +2178,12 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		}
 		const normalized = '/' + decodedSubPath.replace(/^\/+/u, '');
 
-		if (REVIEW_ONLY && !['GET', 'HEAD'].includes(method) && normalized !== '/plan') {
+		if (
+			REVIEW_ONLY &&
+			!['GET', 'HEAD'].includes(method) &&
+			normalized !== '/plan' &&
+			normalized !== '/knowledge-graph/search'
+		) {
 			return jsonResponse(403, { ok: false, error: 'proposal_read_only' });
 		}
 
@@ -3885,6 +3891,43 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				} finally {
 					store.close();
 				}
+			}
+
+			if (normalized === '/contact-sheet' && (method === 'GET' || method === 'HEAD')) {
+				const key = url.searchParams.get('key')?.trim() ?? '';
+				if (!key) return jsonResponse(400, { ok: false, error: 'key_required' });
+				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
+				const keyframesRoot = resolve(catalogKeyframesDir(artifactRoot));
+				let sheetPath: string | null = null;
+				if (/^[a-f0-9]{64}$/u.test(key)) {
+					sheetPath = join(keyframesRoot, `${key}.jpg`);
+				} else {
+					const store = new CatalogIntelligenceStore(catalogIntelligenceDbPath(artifactRoot));
+					try {
+						const record = store.getByIdOrKey(key);
+						sheetPath = record?.contactSheetPath ?? null;
+					} finally {
+						store.close();
+					}
+				}
+				if (!sheetPath) return jsonResponse(404, { ok: false, error: 'contact_sheet_not_found' });
+				const resolvedSheet = resolve(sheetPath);
+				if (
+					!resolvedSheet.startsWith(`${keyframesRoot}${sep}`) ||
+					!existsSync(resolvedSheet)
+				) {
+					return jsonResponse(404, { ok: false, error: 'contact_sheet_not_found' });
+				}
+				const bytes = method === 'HEAD' ? null : readFileSync(resolvedSheet);
+				const st = statSync(resolvedSheet);
+				return new Response(bytes, {
+					status: 200,
+					headers: {
+						'Content-Type': 'image/jpeg',
+						'Content-Length': String(st.size),
+						'Cache-Control': 'private, max-age=86400'
+					}
+				});
 			}
 
 			if (normalized === '/knowledge-graph/sync' && method === 'POST') {

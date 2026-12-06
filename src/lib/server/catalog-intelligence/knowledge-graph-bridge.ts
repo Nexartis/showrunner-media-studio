@@ -18,7 +18,6 @@ import {
 	getEntityKnowledgeCard,
 	hybridSearchChunks,
 	linkOntologyRelationship,
-	listOntologyGraph,
 	normalizeSubjectKey,
 	reembedSignalChunks,
 	slugify,
@@ -26,6 +25,7 @@ import {
 	type EntityKnowledgeCard,
 	type HybridSearchHit,
 	type SignalDatabase,
+	type SignalEntityNode,
 	type SignalTextEmbedder
 } from '../../../../packages/signal-core/src/index';
 import {
@@ -113,12 +113,16 @@ export function buildCatalogSemanticDocument(rec: DeepCatalogRecord): string {
 	return parts.join('\n').slice(0, 2400);
 }
 
+const COMPILED_CREATOR_TOOL_PATTERNS = KNOWN_CREATOR_TOOLS.map((tool) => ({
+	tool,
+	re: new RegExp(`\\b${tool.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i')
+}));
+
 export function detectMentionedAiTools(rec: DeepCatalogRecord): string[] {
-	const haystack = `${rec.title} ${rec.description} ${rec.tags.join(' ')} ${rec.signalSummary ?? ''} ${rec.transcriptText ?? ''}`.toLowerCase();
+	// Intentionally exclude raw song lyrics (`transcriptText`) so words like "runway", "flux", or "wan" in songs don't create false tool edges.
+	const haystack = `${rec.title} ${rec.description} ${rec.tags.join(' ')} ${rec.signalSummary ?? ''}`;
 	const found: string[] = [];
-	for (const tool of KNOWN_CREATOR_TOOLS) {
-		const escaped = tool.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-		const re = new RegExp(`\\b${escaped}\\b`, 'i');
+	for (const { tool, re } of COMPILED_CREATOR_TOOL_PATTERNS) {
 		if (re.test(haystack)) found.push(tool);
 	}
 	return found;
@@ -237,10 +241,10 @@ export async function syncUnifiedKnowledgeGraph(
 			if (includeSonic) {
 				const sonicVec = buildSonicDspVector(rec);
 				const sonicHash = sha16(
-					`sonic:${rec.bpm}:${rec.energyBand}:${rec.visualTone}:${rec.dominantPalette}:${rec.cutsPerMinute}:${rec.transcriptWordCount}`
+					`${SONIC_DSP_MODEL_ID}:${rec.bpm}:${rec.integratedLufs}:${rec.loudnessRangeLu}:${rec.energy}:${rec.energyBand}:${rec.visualTone}:${rec.colorSaturation}:${rec.dominantPalette}:${rec.visualPacing}:${rec.cutsPerMinute}:${rec.averageLuminance}:${rec.averageSaturation}:${rec.averageMotionDelta}:${rec.speechVsMusicHint}:${rec.tailDecayDb}:${rec.transcriptWordCount}`
 				);
 				const existing = store.getEmbeddingMeta(rec.itemKey, 'sonic_dsp');
-				if (!existing || existing.contentHash !== sonicHash) {
+				if (!existing || existing.contentHash !== sonicHash || existing.modelId !== SONIC_DSP_MODEL_ID) {
 					store.upsertEmbedding({
 						itemKey: rec.itemKey,
 						modality: 'sonic_dsp',
@@ -561,7 +565,7 @@ export async function syncUnifiedKnowledgeGraph(
 					const srcEntityId = projectedWorkIds.get(srcKey);
 					if (!srcEntityId) continue;
 					for (const twin of twins) {
-						if (twin.score < 0.78) continue;
+						if (twin.score < 0.68) continue;
 						const dstEntityId = projectedWorkIds.get(twin.targetKey);
 						if (!dstEntityId) continue;
 						await linkOntologyRelationship(options.signalDb, {
@@ -638,7 +642,9 @@ export interface UnifiedKnowledgeSearchOptions {
 
 export interface UnifiedVideoHit {
 	itemKey: string;
+	localCatalogId: string | null;
 	contentDid: string | null;
+	sha256: string | null;
 	title: string;
 	creatorName: string;
 	kind: 'clip' | 'bumper';
@@ -734,35 +740,77 @@ export async function unifiedKnowledgeSearch(
 			query && includeSignal && options.signalDb
 				? (async () => {
 						const embedder = createDesktopSignalEmbedder(options.modelOptions);
-						const [chunks, rawGraph] = await Promise.all([
-							hybridSearchChunks(options.signalDb!, query, { limit: 10, embedder }).catch(() => []),
-							listOntologyGraph(options.signalDb!, { limit: 300 }).catch(() => ({
-								entities: [],
-								relationships: [],
-								proposals: []
-							}))
-						]);
 						const qTokens = query
 							.toLowerCase()
 							.replace(/[^\p{L}\p{N}_]+/gu, ' ')
 							.split(/\s+/)
-							.filter((t) => t.length >= 3);
-						const scoredEnts: Array<{ ent: (typeof rawGraph.entities)[number]; hits: number }> = [];
-						for (const ent of rawGraph.entities) {
-							const nameLow = ent.canonicalName.toLowerCase();
-							const aliasLow = ent.aliases.join(' ').toLowerCase();
-							const sumLow = ent.summary.toLowerCase();
-							let hits = 0;
+							.filter((t) => t.length >= 3)
+							.slice(0, 8);
+						const chunksPromise = hybridSearchChunks(options.signalDb!, query, { limit: 10, embedder }).catch(
+							() => []
+						);
+						// Direct parameterized SQL search over ALL SIGNAL entities (never truncated at 300 rows)
+						let matchedRows: Array<Record<string, unknown>> = [];
+						if (qTokens.length > 0) {
+							const clauses = qTokens
+								.map(
+									() =>
+										`(LOWER(canonical_name) LIKE ? OR LOWER(aliases_json) LIKE ? OR LOWER(summary) LIKE ?)`
+								)
+								.join(' OR ');
+							const binds: string[] = [];
 							for (const tok of qTokens) {
-								if (nameLow.includes(tok) || aliasLow.includes(tok)) hits += 3;
-								else if (sumLow.includes(tok)) hits += 1;
+								const pat = `%${tok}%`;
+								binds.push(pat, pat, pat);
 							}
-							const minRequired = qTokens.length >= 3 ? 2 : 1;
-							if (hits >= minRequired) scoredEnts.push({ ent, hits });
+							const res = await options.signalDb!
+								.prepare(`SELECT * FROM research_entities WHERE ${clauses} LIMIT 80`)
+								.bind(...binds)
+								.all<Record<string, unknown>>()
+								.catch(() => ({ results: [] as Array<Record<string, unknown>> }));
+							matchedRows = res.results;
 						}
-						scoredEnts.sort((a, b) => b.hits - a.hits);
+						const parseEntityRow = (row: Record<string, unknown>) => ({
+							id: String(row.id ?? ''),
+							canonicalName: String(row.canonical_name ?? ''),
+							normalizedName: String(row.normalized_name ?? ''),
+							entityType: String(row.entity_type ?? 'work') as SignalEntityNode['entityType'],
+							entitySubtype: String(row.entity_subtype ?? ''),
+							summary: String(row.summary ?? ''),
+							aliases: (() => {
+								try {
+									return JSON.parse(String(row.aliases_json ?? '[]')) as string[];
+								} catch {
+									return [];
+								}
+							})(),
+							metadata: (() => {
+								try {
+									return JSON.parse(String(row.metadata_json ?? '{}')) as Record<string, unknown>;
+								} catch {
+									return {};
+								}
+							})(),
+							updatedAt: String(row.updated_at ?? '')
+						});
+
+						const scoredEnts = matchedRows
+							.map(parseEntityRow)
+							.map((ent) => {
+								const nameLow = ent.canonicalName.toLowerCase();
+								const aliasLow = ent.aliases.join(' ').toLowerCase();
+								const sumLow = ent.summary.toLowerCase();
+								let hits = 0;
+								for (const tok of qTokens) {
+									if (nameLow.includes(tok) || aliasLow.includes(tok)) hits += 3;
+									else if (sumLow.includes(tok)) hits += 1;
+								}
+								return { ent, hits };
+							})
+							.filter((s) => s.hits >= (qTokens.length >= 3 ? 2 : 1))
+							.sort((a, b) => b.hits - a.hits);
+
 						const matched = scoredEnts.slice(0, 12).map((s) => s.ent);
-						// Expand 1 hop across direct SQL relationships for top matched entities
 						const matchedIds = new Set(matched.map((e) => e.id));
 						const expanded = [...matched];
 						if (matched.length > 0) {
@@ -780,37 +828,16 @@ export async function unifiedKnowledgeSearch(
 								.all<Record<string, unknown>>()
 								.catch(() => ({ results: [] as Array<Record<string, unknown>> }));
 							for (const row of hopRows.results) {
-								const id = String(row.id ?? '');
-								if (!id || matchedIds.has(id)) continue;
-								matchedIds.add(id);
-								expanded.push({
-									id,
-									canonicalName: String(row.canonical_name ?? ''),
-									normalizedName: String(row.normalized_name ?? ''),
-									entityType: String(row.entity_type ?? 'work') as (typeof matched)[number]['entityType'],
-									entitySubtype: String(row.entity_subtype ?? ''),
-									summary: String(row.summary ?? ''),
-									aliases: (() => {
-										try {
-											return JSON.parse(String(row.aliases_json ?? '[]')) as string[];
-										} catch {
-											return [];
-										}
-									})(),
-									metadata: (() => {
-										try {
-											return JSON.parse(String(row.metadata_json ?? '{}')) as Record<string, unknown>;
-										} catch {
-											return {};
-										}
-									})(),
-									updatedAt: String(row.updated_at ?? '')
-								});
+								const parsed = parseEntityRow(row);
+								if (!parsed.id || matchedIds.has(parsed.id)) continue;
+								matchedIds.add(parsed.id);
+								expanded.push(parsed);
 							}
 						}
+						const chunks = await chunksPromise;
 						return { chunks, entities: expanded };
 					})()
-				: Promise.resolve({ chunks: [] as HybridSearchHit[], entities: [] as Awaited<ReturnType<typeof listOntologyGraph>>['entities'] })
+				: Promise.resolve({ chunks: [] as HybridSearchHit[], entities: [] as SignalEntityNode[] })
 		]);
 
 		// Leg 1: FTS5 BM25
@@ -831,6 +858,7 @@ export async function unifiedKnowledgeSearch(
 			const scored: Array<{ itemKey: string; score: number }> = [];
 			for (const row of storedText) {
 				if (!eligibleByKey.has(row.itemKey)) continue;
+				if (row.modelId !== textQueryEmb.modelId) continue;
 				const vec = bufferToFloat32(row.vectorBlob);
 				if (vec.length !== textQueryEmb.vector.length) continue;
 				const s = dotSimilarity(textQueryEmb.vector, vec);
@@ -977,7 +1005,9 @@ export async function unifiedKnowledgeSearch(
 			}
 			return {
 				itemKey: c.rec.itemKey,
+				localCatalogId: c.rec.localCatalogId,
 				contentDid: c.rec.contentDid,
+				sha256: c.rec.sha256,
 				title: c.rec.title,
 				creatorName: c.rec.creatorName,
 				kind: c.rec.kind,
@@ -1044,6 +1074,8 @@ export interface FindRelatedResult {
 	} | null;
 	visuallySimilarClips: Array<{
 		itemKey: string;
+		localCatalogId: string | null;
+		contentDid: string | null;
 		title: string;
 		creatorName: string;
 		score: number;
@@ -1054,6 +1086,8 @@ export interface FindRelatedResult {
 	}>;
 	semanticallyRelatedClips: Array<{
 		itemKey: string;
+		localCatalogId: string | null;
+		contentDid: string | null;
 		title: string;
 		creatorName: string;
 		score: number;
@@ -1062,6 +1096,8 @@ export interface FindRelatedResult {
 	}>;
 	sonicFlowMatches: Array<{
 		itemKey: string;
+		localCatalogId: string | null;
+		contentDid: string | null;
 		title: string;
 		creatorName: string;
 		score: number;
@@ -1072,6 +1108,8 @@ export interface FindRelatedResult {
 	}>;
 	blendedNextClips: Array<{
 		itemKey: string;
+		localCatalogId: string | null;
+		contentDid: string | null;
 		title: string;
 		creatorName: string;
 		score: number;
@@ -1228,6 +1266,8 @@ export async function findRelatedAcrossGraph(options: {
 				: null,
 			visuallySimilarClips: visNeighbors.map((n) => ({
 				itemKey: n.target.itemKey,
+				localCatalogId: n.target.localCatalogId,
+				contentDid: n.target.contentDid,
 				title: n.target.title,
 				creatorName: n.target.creatorName,
 				score: n.score,
@@ -1238,6 +1278,8 @@ export async function findRelatedAcrossGraph(options: {
 			})),
 			semanticallyRelatedClips: semNeighbors.map((n) => ({
 				itemKey: n.target.itemKey,
+				localCatalogId: n.target.localCatalogId,
+				contentDid: n.target.contentDid,
 				title: n.target.title,
 				creatorName: n.target.creatorName,
 				score: n.score,
@@ -1246,6 +1288,8 @@ export async function findRelatedAcrossGraph(options: {
 			})),
 			sonicFlowMatches: sonNeighbors.map((n) => ({
 				itemKey: n.target.itemKey,
+				localCatalogId: n.target.localCatalogId,
+				contentDid: n.target.contentDid,
 				title: n.target.title,
 				creatorName: n.target.creatorName,
 				score: n.score,
@@ -1256,6 +1300,8 @@ export async function findRelatedAcrossGraph(options: {
 			})),
 			blendedNextClips: blendNeighbors.map((n) => ({
 				itemKey: n.target.itemKey,
+				localCatalogId: n.target.localCatalogId,
+				contentDid: n.target.contentDid,
 				title: n.target.title,
 				creatorName: n.target.creatorName,
 				score: n.score,

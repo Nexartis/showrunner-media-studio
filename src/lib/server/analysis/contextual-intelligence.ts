@@ -108,7 +108,16 @@ export interface MediaIntelligenceRecord {
 }
 
 function resolveFfmpegBin(): string {
-	return process.env.MEDIA_STUDIO_FFMPEG_PATH?.trim() || 'ffmpeg';
+	for (const candidate of [
+		process.env.MEDIA_STUDIO_FFMPEG_PATH?.trim(),
+		'/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg',
+		'/opt/homebrew/bin/ffmpeg',
+		'ffmpeg'
+	]) {
+		if (!candidate) continue;
+		if (candidate === 'ffmpeg' || existsSync(candidate)) return candidate;
+	}
+	return 'ffmpeg';
 }
 
 function extractExecStderr(error: unknown): {
@@ -123,17 +132,28 @@ function extractExecStderr(error: unknown): {
 		signal?: string | null;
 		message?: string;
 	};
-	const stderr =
+	const rawStderr =
 		typeof rec?.stderr === 'string'
 			? rec.stderr
 			: Buffer.isBuffer(rec?.stderr)
 				? rec.stderr.toString('utf8')
-				: (rec?.message ?? '');
-	const exitCode = typeof rec?.code === 'number' ? rec.code : null;
+				: '';
+	const isMaxBuffer = rec?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+	const stderr = isMaxBuffer
+		? `${rawStderr.trim()} ${rec?.message ?? 'stdout/stderr maxBuffer exceeded'}`.trim()
+		: rawStderr.trim() || (rec?.message ?? '');
 	const timedOut =
 		Boolean(rec?.killed && rec?.signal === 'SIGTERM') ||
 		rec?.code === 'ETIMEDOUT' ||
 		/timed?\s*out/i.test(rec?.message ?? '');
+	const exitCode =
+		typeof rec?.code === 'number'
+			? rec.code
+			: rec?.signal === 'SIGKILL'
+				? 137
+				: rec?.signal === 'SIGTERM' && !timedOut
+					? 143
+					: null;
 	return { stderr, exitCode, timedOut };
 }
 
@@ -166,10 +186,8 @@ function runFfmpegBuffer(args: readonly string[], timeoutMs = 360_000): Promise<
 			(error, stdout, stderr) => {
 				if (error) {
 					const detail = extractExecStderr(error);
-					const combinedStderr =
-						Buffer.isBuffer(stderr)
-							? stderr.toString('utf8')
-							: String(stderr || detail.stderr || '');
+					const stderrText = Buffer.isBuffer(stderr) ? stderr.toString('utf8') : String(stderr || '');
+					const combinedStderr = stderrText.trim() || detail.stderr || '';
 					const info = classifyFfmpegError(combinedStderr, detail.exitCode, detail.timedOut);
 					reject(new ClassifiedError(info, error));
 				} else {
@@ -635,11 +653,13 @@ export async function analyzeMediaIntelligence(
 	// Keyframe-only decode (`-skip_frame nokey`) cuts 1080p/4K visual cinematography
 	// analysis CPU by 3–5x while capturing every encoder scene cut and palette shift.
 
+	const isLongForm = duration > 600;
 	const [audioResult, videoResult, pcmResult, visualResult] = await Promise.allSettled([
 		hasAudio
 			? runTextWithRetry([
 					'-nostdin',
 					'-hide_banner',
+					'-nostats',
 					'-i',
 					options.filePath,
 					'-vn',
@@ -653,13 +673,15 @@ export async function analyzeMediaIntelligence(
 		runTextWithRetry([
 			'-nostdin',
 			'-hide_banner',
+			'-nostats',
 			'-loglevel',
 			'info',
+			...(isLongForm ? ['-skip_frame', 'nokey'] : []),
 			'-i',
 			options.filePath,
 			'-an',
 			'-vf',
-			'blackdetect=d=0.15:pix_th=0.10',
+			'scale=160:-2,blackdetect=d=0.15:pix_th=0.10',
 			'-f',
 			'null',
 			'-'
@@ -672,6 +694,9 @@ export async function analyzeMediaIntelligence(
 					'error',
 					'-i',
 					options.filePath,
+					// Cap raw 8kHz f32le PCM extraction at 15 min (~28.8 MB) to eliminate the 69.9-min 128 MB maxBuffer wall on feature-length episodes
+					'-t',
+					'900',
 					'-vn',
 					'-ac',
 					'1',
@@ -686,6 +711,7 @@ export async function analyzeMediaIntelligence(
 			? runTextWithRetry([
 					'-nostdin',
 					'-hide_banner',
+					'-nostats',
 					'-loglevel',
 					'error',
 					'-skip_frame',
@@ -694,7 +720,7 @@ export async function analyzeMediaIntelligence(
 					options.filePath,
 					'-an',
 					'-vf',
-					'scale=160:-2,signalstats,metadata=print:file=-',
+					"select='isnan(prev_selected_t)+gte(t-prev_selected_t,1)',scale=160:-2,signalstats,metadata=print:file=-",
 					'-f',
 					'null',
 					'-'

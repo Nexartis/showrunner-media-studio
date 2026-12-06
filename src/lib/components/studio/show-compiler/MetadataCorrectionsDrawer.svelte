@@ -10,8 +10,20 @@
 	import { onDestroy } from 'svelte';
 	import './studio-controls.css';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
-	import type { CatalogItem, CorrectionEntry } from '$lib/show-compiler/client';
-	import { formatDuration, synthesizedTags } from '$lib/show-compiler/client';
+	import type {
+		CatalogItem,
+		CorrectionEntry,
+		DirectorDossierRecord,
+		KnowledgeGraphRelatedResponse
+	} from '$lib/show-compiler/client';
+	import {
+		contactSheetUrl,
+		fetchDirectorDossier,
+		fetchKnowledgeGraphRelated,
+		formatDuration,
+		runDeepAnalyzeCatalogItem,
+		synthesizedTags
+	} from '$lib/show-compiler/client';
 
 	interface Props {
 		item: CatalogItem | null;
@@ -22,6 +34,7 @@
 		onClose: () => void;
 		onSave: (itemId: string, patch: CorrectionEntry) => Promise<void>;
 		onAudition?: (item: CatalogItem) => void;
+		onSelectRelated?: (ref: { itemKey: string; localCatalogId: string | null; contentDid: string | null; title: string }, action: 'audition' | 'add') => void;
 	}
 
 	let {
@@ -32,8 +45,20 @@
 		readOnly = false,
 		onClose,
 		onSave,
-		onAudition
+		onAudition,
+		onSelectRelated
 	}: Props = $props();
+
+	let activeTab = $state<'edit' | 'dossier' | 'related'>('edit');
+	let dossierRecord = $state<DirectorDossierRecord | null>(null);
+	let dossierLoading = $state(false);
+	let dossierLoadedForKey = $state<string | null>(null);
+	let analyzingDossier = $state(false);
+	let lyricFilter = $state('');
+	let sheetBroken = $state(false);
+	let relatedData = $state<KnowledgeGraphRelatedResponse | null>(null);
+	let relatedLoading = $state(false);
+	let relatedLoadedForKey = $state<string | null>(null);
 
 	let creatorName = $state('');
 	let label = $state('');
@@ -93,6 +118,78 @@
 					: 'clear';
 		reviewReason = correction?.review?.reason ?? '';
 		dirty = false;
+		if (!sameItem) {
+			dossierRecord = null;
+			dossierLoadedForKey = null;
+			relatedData = null;
+			relatedLoadedForKey = null;
+			lyricFilter = '';
+			sheetBroken = false;
+		}
+	});
+
+	const lookupKey = $derived(
+		item ? (item.contentDid || item.sha256 || item.id) : null
+	);
+
+	async function ensureDossierLoaded(force = false): Promise<void> {
+		const key = lookupKey;
+		if (!key) return;
+		if (!force && dossierLoadedForKey === key) return;
+		dossierLoading = true;
+		try {
+			const res = await fetchDirectorDossier(key);
+			dossierRecord = res?.record ?? null;
+			dossierLoadedForKey = key;
+			sheetBroken = false;
+		} finally {
+			dossierLoading = false;
+		}
+	}
+
+	async function ensureRelatedLoaded(force = false): Promise<void> {
+		const key = lookupKey;
+		if (!key || !item) return;
+		if (!force && relatedLoadedForKey === key) return;
+		relatedLoading = true;
+		try {
+			relatedData = await fetchKnowledgeGraphRelated({
+				key,
+				creatorName: item.creatorName ?? item.artist ?? undefined,
+				limit: 6
+			});
+			relatedLoadedForKey = key;
+		} finally {
+			relatedLoading = false;
+		}
+	}
+
+	$effect(() => {
+		if (!item || !lookupKey) return;
+		if (activeTab === 'dossier') {
+			void ensureDossierLoaded();
+		} else if (activeTab === 'related') {
+			void ensureRelatedLoaded();
+		}
+	});
+
+	async function triggerDeepAnalyze(): Promise<void> {
+		const key = dossierRecord?.itemKey || lookupKey;
+		if (!key || analyzingDossier) return;
+		analyzingDossier = true;
+		try {
+			await runDeepAnalyzeCatalogItem(key);
+			await ensureDossierLoaded(true);
+		} finally {
+			analyzingDossier = false;
+		}
+	}
+
+	const filteredSegments = $derived.by(() => {
+		const segs = dossierRecord?.transcriptSegments ?? [];
+		const q = lyricFilter.trim().toLowerCase();
+		if (!q) return segs.slice(0, 80);
+		return segs.filter((s) => s.text.toLowerCase().includes(q)).slice(0, 80);
 	});
 
 	function buildPatch(): CorrectionEntry {
@@ -254,7 +351,237 @@
 			</div>
 		</header>
 
+		<div class="inspector-tabs" role="tablist" aria-label="Inspector sections">
+			<button
+				type="button"
+				role="tab"
+				class="itab"
+				class:active={activeTab === 'edit'}
+				aria-selected={activeTab === 'edit'}
+				onclick={() => (activeTab = 'edit')}
+			>
+				Edit
+			</button>
+			<button
+				type="button"
+				role="tab"
+				class="itab"
+				class:active={activeTab === 'dossier'}
+				aria-selected={activeTab === 'dossier'}
+				onclick={() => (activeTab = 'dossier')}
+			>
+				Dossier &amp; Lyrics
+			</button>
+			<button
+				type="button"
+				role="tab"
+				class="itab"
+				class:active={activeTab === 'related'}
+				aria-selected={activeTab === 'related'}
+				onclick={() => (activeTab = 'related')}
+			>
+				Similar &amp; Flow
+			</button>
+		</div>
+
 		<div class="inspector-body">
+			{#if activeTab === 'dossier'}
+				{#if dossierLoading}
+					<p class="intel-muted">Loading Director’s Dossier &amp; Whisper transcript…</p>
+				{:else if !dossierRecord || dossierRecord.dossierTier === 'none'}
+					<div class="intel-empty">
+						<p class="intel-muted">
+							No deep analysis dossier stored for this video yet.
+						</p>
+						{#if !readOnly}
+							<button
+								type="button"
+								class="intel-cta"
+								disabled={analyzingDossier}
+								onclick={() => void triggerDeepAnalyze()}
+							>
+								{analyzingDossier ? 'Running FFmpeg + Whisper…' : 'Run Deep Analysis Now'}
+							</button>
+						{/if}
+					</div>
+				{:else}
+					{#if dossierRecord.contactSheetPath && !sheetBroken}
+						<div class="sheet-wrap">
+							<img
+								src={contactSheetUrl(dossierRecord.sha256 || dossierRecord.itemKey)}
+								alt="3×3 keyframe contact sheet"
+								class="sheet-img"
+								onerror={() => (sheetBroken = true)}
+							/>
+						</div>
+					{/if}
+
+					{#if dossierRecord.oneLinePitch}
+						<p class="dossier-pitch">{dossierRecord.oneLinePitch}</p>
+					{/if}
+
+					<div class="badge-row">
+						{#if dossierRecord.artStyle}
+							<span class="intel-badge">{dossierRecord.artStyle.replace(/_/g, ' ')}</span>
+						{/if}
+						{#if dossierRecord.visualTone}
+							<span class="intel-badge">{dossierRecord.visualTone.replace(/_/g, ' ')}</span>
+						{/if}
+						{#if dossierRecord.dominantPalette}
+							<span class="intel-badge">{dossierRecord.dominantPalette.replace(/_/g, ' ')}</span>
+						{/if}
+						{#if dossierRecord.bpm}
+							<span class="intel-badge">{Math.round(dossierRecord.bpm)} BPM</span>
+						{/if}
+						{#if dossierRecord.transcriptLanguage}
+							<span class="intel-badge">{dossierRecord.transcriptLanguage.toUpperCase()}</span>
+						{/if}
+						{#if dossierRecord.explicitFlag !== 'clean'}
+							<span class="intel-badge warn">{dossierRecord.explicitFlag.replace(/_/g, ' ')}</span>
+						{/if}
+					</div>
+
+					{#if dossierRecord.idealShowSlots.length > 0}
+						<div class="intel-section">
+							<span class="field-label">Ideal Show Slots</span>
+							<div class="badge-row">
+								{#each dossierRecord.idealShowSlots as slot (slot)}
+									<span class="intel-badge accent">{slot.replace(/_/g, ' ')}</span>
+								{/each}
+							</div>
+						</div>
+					{/if}
+
+					{#if dossierRecord.recommendedTransitionsOut.length > 0}
+						<div class="intel-section">
+							<span class="field-label">Recommended Exit Transitions</span>
+							<div class="badge-row">
+								{#each dossierRecord.recommendedTransitionsOut as tr (tr)}
+									<span class="intel-badge">{tr}</span>
+								{/each}
+							</div>
+						</div>
+					{/if}
+
+					<div class="intel-section">
+						<div class="lyric-head">
+							<span class="field-label">
+								Whisper Transcript ({dossierRecord.transcriptWordCount} words)
+							</span>
+							{#if dossierRecord.transcriptSegments.length > 4}
+								<input
+									type="search"
+									class="lyric-search"
+									bind:value={lyricFilter}
+									placeholder="Filter lyrics…"
+								/>
+							{/if}
+						</div>
+						{#if filteredSegments.length > 0}
+							<div class="lyric-list">
+								{#each filteredSegments as seg, idx (`${seg.startSec}-${idx}`)}
+									<div class="lyric-line">
+										<span class="lyric-ts">{formatDuration(seg.startSec)}</span>
+										<span>{seg.text}</span>
+									</div>
+								{/each}
+							</div>
+						{:else if dossierRecord.transcriptText}
+							<p class="lyric-blob">{dossierRecord.transcriptText}</p>
+						{:else}
+							<p class="intel-muted">Instrumental or no spoken lyrics detected.</p>
+						{/if}
+					</div>
+				{/if}
+			{:else if activeTab === 'related'}
+				{#if relatedLoading}
+					<p class="intel-muted">Querying CLIP visual twins, sonic flow &amp; SIGNAL graph…</p>
+				{:else if !relatedData}
+					<p class="intel-muted">No knowledge graph connections indexed yet.</p>
+				{:else}
+					{#if relatedData.visuallySimilarClips.length > 0}
+						<div class="intel-section">
+							<span class="field-label">Visually Similar Next Clips (CLIP)</span>
+							<div class="rel-list">
+								{#each relatedData.visuallySimilarClips as rel (rel.itemKey)}
+									<div class="rel-row">
+										<div class="rel-info">
+											<strong>{rel.title}</strong>
+											<span class="rel-sub">
+												{rel.creatorName} · {Math.round(rel.score * 100)}% visual{rel.bpm ? ` · ${Math.round(rel.bpm)} BPM` : ''}
+											</span>
+										</div>
+										{#if onSelectRelated}
+											<div class="rel-actions">
+												<button type="button" class="rel-btn" onclick={() => onSelectRelated(rel, 'audition')}>
+													Play
+												</button>
+												{#if !readOnly}
+													<button type="button" class="rel-btn accent" onclick={() => onSelectRelated(rel, 'add')}>
+														+ Add
+													</button>
+												{/if}
+											</div>
+										{/if}
+									</div>
+								{/each}
+							</div>
+						</div>
+					{/if}
+
+					{#if relatedData.sonicFlowMatches.length > 0}
+						<div class="intel-section">
+							<span class="field-label">Smooth Sonic &amp; Pacing Matches</span>
+							<div class="rel-list">
+								{#each relatedData.sonicFlowMatches as rel (rel.itemKey)}
+									<div class="rel-row">
+										<div class="rel-info">
+											<strong>{rel.title}</strong>
+											<span class="rel-sub">
+												{rel.creatorName} · {rel.reason}
+											</span>
+										</div>
+										{#if onSelectRelated}
+											<div class="rel-actions">
+												<button type="button" class="rel-btn" onclick={() => onSelectRelated(rel, 'audition')}>
+													Play
+												</button>
+												{#if !readOnly}
+													<button type="button" class="rel-btn accent" onclick={() => onSelectRelated(rel, 'add')}>
+														+ Add
+													</button>
+												{/if}
+											</div>
+										{/if}
+									</div>
+								{/each}
+							</div>
+						</div>
+					{/if}
+
+					{#if relatedData.signalGraphNeighbors.length > 0}
+						<div class="intel-section">
+							<span class="field-label">SIGNAL Knowledge Graph Connections</span>
+							<div class="rel-list">
+								{#each relatedData.signalGraphNeighbors.slice(0, 10) as edge, idx (`${edge.relationshipType}-${edge.targetName}-${idx}`)}
+									<div class="rel-row">
+										<div class="rel-info">
+											<strong>{edge.targetName}</strong>
+											<span class="rel-sub">
+												{edge.relationshipType.replace(/_/g, ' ')} · {edge.targetType}
+											</span>
+										</div>
+									</div>
+								{/each}
+							</div>
+						</div>
+					{/if}
+
+					{#if relatedData.visuallySimilarClips.length === 0 && relatedData.sonicFlowMatches.length === 0 && relatedData.signalGraphNeighbors.length === 0}
+						<p class="intel-muted">Run Knowledge Graph Sync from SIGNAL or Co-Drive to compute visual &amp; sonic similarity links.</p>
+					{/if}
+				{/if}
+			{:else}
 			{#if conflictLatest}
 				<div class="conflict-banner" role="alert">
 					Updated elsewhere while editing. Your edits below will overwrite on your next change.
@@ -429,6 +756,7 @@
 					{/if}
 				</div>
 			</details>
+			{/if}
 		</div>
 	</div>
 {/if}
@@ -751,5 +1079,228 @@
 
 	.break-all {
 		word-break: break-all;
+	}
+
+	.inspector-tabs {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: var(--space-1);
+		padding: var(--space-2) var(--space-4);
+		border-bottom: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-sunken);
+		flex-shrink: 0;
+	}
+
+	.itab {
+		padding: var(--space-1) var(--space-2);
+		border-radius: var(--radius-sm);
+		border: 1px solid transparent;
+		background: transparent;
+		color: var(--color-text-muted);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-medium);
+		cursor: pointer;
+	}
+
+	.itab.active {
+		background: var(--color-surface-card);
+		border-color: var(--color-border-strong);
+		color: var(--color-text-primary);
+	}
+
+	.sheet-wrap {
+		border-radius: var(--radius-md);
+		overflow: hidden;
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-sunken);
+	}
+
+	.sheet-img {
+		display: block;
+		width: 100%;
+		height: auto;
+	}
+
+	.dossier-pitch {
+		margin: 0;
+		font-size: var(--text-xs);
+		line-height: 1.45;
+		color: var(--color-text-secondary);
+	}
+
+	.badge-row {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-1);
+	}
+
+	.intel-badge {
+		padding: var(--space-1) var(--space-2);
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-sunken);
+		color: var(--color-text-secondary);
+		font-size: var(--text-caption);
+		text-transform: capitalize;
+	}
+
+	.intel-badge.accent {
+		background: var(--color-accent-interactive-soft);
+		border-color: var(--color-accent-interactive-border);
+		color: var(--color-accent-interactive);
+	}
+
+	.intel-badge.warn {
+		background: var(--color-status-warn-soft);
+		border-color: var(--color-status-warn-border);
+		color: var(--color-status-warn);
+	}
+
+	.intel-section {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+		padding-top: var(--space-2);
+		border-top: 1px solid var(--color-border-subtle);
+	}
+
+	.intel-muted {
+		margin: 0;
+		font-size: var(--text-xs);
+		color: var(--color-text-muted);
+	}
+
+	.intel-empty {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-3);
+		padding: var(--space-4);
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-sunken);
+	}
+
+	.intel-cta {
+		align-self: flex-start;
+		padding: var(--space-2) var(--space-3);
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--color-accent-interactive-border);
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-medium);
+		cursor: pointer;
+	}
+
+	.lyric-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+	}
+
+	.lyric-search {
+		width: 130px;
+		padding: var(--space-1) var(--space-2);
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-sunken);
+		color: var(--color-text-primary);
+		font-size: var(--text-caption);
+	}
+
+	.lyric-list {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+		max-height: 220px;
+		overflow-y: auto;
+		padding: var(--space-2);
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-sunken);
+		font-size: var(--text-caption);
+	}
+
+	.lyric-line {
+		display: grid;
+		grid-template-columns: 44px minmax(0, 1fr);
+		gap: var(--space-2);
+		color: var(--color-text-secondary);
+	}
+
+	.lyric-ts {
+		color: var(--color-text-muted);
+		font-family: var(--font-mono);
+	}
+
+	.lyric-blob {
+		margin: 0;
+		font-size: var(--text-caption);
+		line-height: 1.5;
+		color: var(--color-text-secondary);
+		white-space: pre-wrap;
+	}
+
+	.rel-list {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+	}
+
+	.rel-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+		padding: var(--space-2);
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-sunken);
+	}
+
+	.rel-info {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+		min-width: 0;
+	}
+
+	.rel-info strong {
+		font-size: var(--text-xs);
+		color: var(--color-text-primary);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.rel-sub {
+		font-size: var(--text-caption);
+		color: var(--color-text-muted);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.rel-actions {
+		display: flex;
+		gap: var(--space-1);
+		flex-shrink: 0;
+	}
+
+	.rel-btn {
+		padding: var(--space-1) var(--space-2);
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-card);
+		color: var(--color-text-secondary);
+		font-size: var(--text-caption);
+		cursor: pointer;
+	}
+
+	.rel-btn.accent {
+		border-color: var(--color-accent-interactive-border);
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
 	}
 </style>

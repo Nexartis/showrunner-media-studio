@@ -19,7 +19,7 @@ export const NEURAL_TEXT_DIM = 384;
 export const VISUAL_CLIP_MODEL_ID = 'Xenova/clip-vit-base-patch32';
 export const VISUAL_CLIP_DIM = 512;
 export const RERANKER_MODEL_ID = 'Xenova/ms-marco-MiniLM-L-6-v2';
-export const SONIC_DSP_MODEL_ID = 'dsp-sonic-pacing-v1';
+export const SONIC_DSP_MODEL_ID = 'dsp-sonic-pacing-v2';
 export const SONIC_DSP_DIM = 16;
 
 export interface LocalModelRuntimeOptions {
@@ -126,38 +126,54 @@ export function buildSonicDspVector(record: DeepCatalogRecord): Float32Array {
 	const energy =
 		record.energy !== null
 			? clamp01(record.energy)
-			: record.energyBand === 'peak'
-				? 0.92
-				: record.energyBand === 'high'
-					? 0.76
+			: record.energyBand === 'high'
+				? 0.88
+				: record.energyBand === 'upbeat'
+					? 0.68
 					: record.energyBand === 'mid'
-						? 0.5
-						: 0.25;
+						? 0.48
+						: 0.24;
 	const cutsPerMin = record.cutsPerMinute !== null ? clamp01(record.cutsPerMinute / 45) : 0.35;
-	const luminance = record.averageLuminance !== null ? clamp01(record.averageLuminance / 255) : 0.45;
-	const saturation = record.averageSaturation !== null ? clamp01(record.averageSaturation / 255) : 0.45;
+	// contextual-intelligence.ts emits luminance & saturation normalized to [0..1] (fall back to /255 only if > 1)
+	const luminance =
+		record.averageLuminance !== null
+			? clamp01(record.averageLuminance > 1 ? record.averageLuminance / 255 : record.averageLuminance)
+			: 0.45;
+	const saturation =
+		record.averageSaturation !== null
+			? clamp01(record.averageSaturation > 1 ? record.averageSaturation / 255 : record.averageSaturation)
+			: 0.45;
 	const motion = record.averageMotionDelta !== null ? clamp01(record.averageMotionDelta / 45) : 0.35;
 	const speechWeight =
-		record.speechVsMusicHint === 'speech_heavy'
-			? 0.9
-			: record.speechVsMusicHint === 'lyric_vocal'
+		record.speechVsMusicHint === 'spoken_narrative'
+			? 0.92
+			: record.speechVsMusicHint === 'balanced_vocal'
 				? 0.55
 				: 0.2;
+	const effectiveAudioSec =
+		record.durationSeconds && record.durationSeconds > 10 ? Math.min(record.durationSeconds, 480) : 0;
 	const lyricDensity =
-		record.durationSeconds && record.durationSeconds > 10
-			? clamp01((record.transcriptWordCount / record.durationSeconds) / 3.5)
+		effectiveAudioSec > 0
+			? clamp01((record.transcriptWordCount / effectiveAudioSec) / 3.5)
 			: 0.25;
 	const tailDecay = record.tailDecayDb !== null ? clamp01((record.tailDecayDb + 20) / 30) : 0.5;
 	const isNoir = record.visualTone === 'noir_dark' ? 1 : record.visualTone === 'moody_twilight' ? 0.65 : 0.15;
-	const isVivid = record.visualTone === 'vivid_bright' ? 1 : record.colorSaturation === 'vibrant' ? 0.75 : 0.2;
+	const isVivid =
+		record.visualTone === 'vivid_bright' || record.colorSaturation === 'neon_vivid'
+			? 1
+			: record.colorSaturation === 'rich'
+				? 0.7
+				: 0.2;
 	const isNeon = record.dominantPalette === 'neon_magenta' || record.dominantPalette === 'cool_cyan' ? 0.95 : 0.15;
 	const isWarm = record.dominantPalette === 'warm_amber' || record.dominantPalette === 'golden_earth' ? 0.95 : 0.15;
 	const isFastPacing =
-		record.visualPacing === 'kinetic'
-			? 0.95
-			: record.visualPacing === 'steady'
-				? 0.55
-				: 0.2;
+		record.visualPacing === 'frenetic'
+			? 1
+			: record.visualPacing === 'kinetic'
+				? 0.8
+				: record.visualPacing === 'measured'
+					? 0.5
+					: 0.2;
 
 	return l2Normalize(
 		new Float32Array([

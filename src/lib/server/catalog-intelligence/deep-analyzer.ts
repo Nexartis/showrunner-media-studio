@@ -17,7 +17,9 @@ import {
 	createWriteStream,
 	existsSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	statSync
 } from 'node:fs';
@@ -225,6 +227,7 @@ export async function generateKeyframeContactSheet(input: {
 				'-loglevel',
 				'error',
 				'-y',
+				...(dur > 30 ? ['-skip_frame', 'nokey'] : []),
 				'-i',
 				input.filePath,
 				'-vf',
@@ -238,7 +241,6 @@ export async function generateKeyframeContactSheet(input: {
 			{ timeout: 180_000, maxBuffer: 4 * 1024 * 1024 }
 		);
 		if (existsSync(tmpPath) && statSync(tmpPath).size > 1024) {
-			const { renameSync } = await import('node:fs');
 			renameSync(tmpPath, outPath);
 			return outPath;
 		}
@@ -262,7 +264,9 @@ export async function transcribeWithLocalWhisper(input: {
 	model: string;
 	segments: TranscriptSegment[];
 } | null> {
-	if (!input.hasAudio) return null;
+	if (!input.hasAudio) {
+		return { text: '', language: null, wordCount: 0, model: 'no_audio', segments: [] };
+	}
 	const { whisperBin, modelPath, modelName } = resolveWhisperCapabilities();
 	if (!whisperBin || !modelPath || !modelName) return null;
 
@@ -308,6 +312,9 @@ export async function transcribeWithLocalWhisper(input: {
 				wavPath,
 				'-l',
 				'auto',
+				'-mc',
+				'0',
+				'-sns',
 				'-oj',
 				'-of',
 				outPrefix,
@@ -327,22 +334,13 @@ export async function transcribeWithLocalWhisper(input: {
 			}>;
 		};
 		const rawSegments = parsed.transcription ?? [];
-		const segments: TranscriptSegment[] = [];
-		const cleanChunks: string[] = [];
-		for (const seg of rawSegments) {
-			const cleaned = String(seg.text ?? '')
-				.replace(/\[(?:BLANK_AUDIO|MUSIC|APPLAUSE|SILENCE|♪|♫)[^\]]*\]/giu, '')
-				.replace(/\((?:music|singing|instrumental|upbeat music|soft music)[^)]*\)/giu, '')
-				.replace(/\s+/gu, ' ')
-				.trim();
-			if (!cleaned || /^[\s♪♫.,!?\-–—]+$/u.test(cleaned)) continue;
-			const startSec = Math.round(((seg.offsets?.from ?? 0) / 1000) * 10) / 10;
-			const endSec = Math.round(((seg.offsets?.to ?? 0) / 1000) * 10) / 10;
-			segments.push({ startSec, endSec, text: cleaned });
-			cleanChunks.push(cleaned);
-		}
-		const text = cleanChunks.join(' ').trim();
-		const wordCount = text ? text.split(/\s+/u).filter(Boolean).length : 0;
+		const { segments, text, wordCount } = sanitizeWhisperSegments(
+			rawSegments.map((seg) => ({
+				startSec: Math.round(((seg.offsets?.from ?? 0) / 1000) * 10) / 10,
+				endSec: Math.round(((seg.offsets?.to ?? 0) / 1000) * 10) / 10,
+				text: String(seg.text ?? '')
+			}))
+		);
 		const language = parsed.result?.language?.trim() || null;
 		return {
 			text,
@@ -357,6 +355,53 @@ export async function transcribeWithLocalWhisper(input: {
 		rmSync(wavPath, { force: true });
 		rmSync(jsonPath, { force: true });
 	}
+}
+
+/**
+ * Strip non-lyric Whisper stage-direction noise (`(upbeat electronic music)`, `[BLANK_AUDIO]`, etc.)
+ * and collapse repetitive Whisper hallucination loops while preserving real choruses & lyrics.
+ */
+export function sanitizeWhisperSegments(
+	rawSegments: readonly TranscriptSegment[]
+): { segments: TranscriptSegment[]; text: string; wordCount: number } {
+	const segments: TranscriptSegment[] = [];
+	const cleanChunks: string[] = [];
+	let prevNorm = '';
+	let sameSegStreak = 0;
+
+	for (const seg of rawSegments) {
+		const cleaned = String(seg.text ?? '')
+			.replace(/\[[^\]]{1,60}\]/gu, ' ')
+			.replace(
+				/\([^()]{0,48}\b(?:music|singing|instrumental|applause|cheering|laughter|silence|synth|guitar|drums|piano|beat|vocals|humming|chimes|sound|audio|electronic|ambient|bass|melody)\b[^()]{0,48}\)/giu,
+				' '
+			)
+			// Collapse intra-segment 1-4 word hallucination loops (>3 consecutive identical repeats)
+			.replace(/\b((?:[\p{L}\p{N}']+\s+){0,3}[\p{L}\p{N}']+)(?:[\s,;]+\1){3,}\b/giu, '$1, $1')
+			.replace(/\s+/gu, ' ')
+			.trim();
+		if (!cleaned || /^[\s♪♫.,!?\-–—()'"]+$/u.test(cleaned)) continue;
+
+		const norm = cleaned.toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, '').trim();
+		if (!norm) continue;
+		if (norm === prevNorm) {
+			sameSegStreak += 1;
+			if (sameSegStreak >= 2) continue;
+		} else {
+			prevNorm = norm;
+			sameSegStreak = 0;
+		}
+		segments.push({ startSec: seg.startSec, endSec: seg.endSec, text: cleaned });
+		cleanChunks.push(cleaned);
+	}
+
+	const text = cleanChunks
+		.join(' ')
+		.replace(/\b((?:[\p{L}\p{N}']+\s+){0,3}[\p{L}\p{N}']+)(?:[\s,;.]+\1){3,}\b/giu, '$1, $1')
+		.replace(/\s+/gu, ' ')
+		.trim();
+	const wordCount = text ? text.split(/\s+/u).filter(Boolean).length : 0;
+	return { segments, text, wordCount };
 }
 
 const STRONG_EXPLICIT_PATTERNS = [
@@ -779,6 +824,20 @@ export async function runDeepCatalogAnalysisBatch(
 	const store = new CatalogIntelligenceStore(catalogIntelligenceDbPath(options.artifactRoot));
 	const scratchDir = join(options.artifactRoot, '.deep-analysis-scratch');
 	mkdirSync(scratchDir, { recursive: true });
+	// Prune any orphaned temp files older than 2 hours from prior interrupted runs
+	const orphanCutoffMs = Date.now() - 2 * 3600_000;
+	try {
+		for (const entry of readdirSync(scratchDir)) {
+			const p = join(scratchDir, entry);
+			try {
+				if (statSync(p).mtimeMs < orphanCutoffMs) rmSync(p, { force: true });
+			} catch {
+				// ignore race
+			}
+		}
+	} catch {
+		// ignore
+	}
 
 	try {
 		// Tier 1 fusion: always sync latest unified metadata first
@@ -877,14 +936,15 @@ export async function runDeepCatalogAnalysisBatch(
 								: await computeFileSha256(localFile);
 						sourceMode = 'local_disk';
 					} else {
-						const target = await resolveShowrunnerDownloadUrl(rec, freshSession, authHeaders);
+						const itemAuthHeaders = freshSession ? buildDesktopAuthHeaders(freshSession) : authHeaders;
+						const target = await resolveShowrunnerDownloadUrl(rec, freshSession, itemAuthHeaders);
 						if (!target) {
 							throw new Error('cloud_stream_unavailable');
 						}
 						const dl = await downloadToTempScratch({
 							url: target.url,
 							auth: target.auth,
-							authHeaders,
+							authHeaders: itemAuthHeaders,
 							session: freshSession,
 							scratchDir
 						});

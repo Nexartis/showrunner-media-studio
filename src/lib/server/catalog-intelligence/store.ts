@@ -413,6 +413,7 @@ export class CatalogIntelligenceStore {
 		this.db = new Database(dbPath);
 		this.db.pragma('journal_mode = WAL');
 		this.db.pragma('synchronous = NORMAL');
+		this.db.pragma('foreign_keys = ON');
 		this.db.pragma('busy_timeout = 8000');
 		this.db.exec(SCHEMA_SQL);
 	}

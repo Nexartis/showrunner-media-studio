@@ -1220,3 +1220,312 @@ export async function keepAdvisoryChoice(options: {
 		body: JSON.stringify(options)
 	});
 }
+
+export interface DirectorDossierRecord {
+	itemKey: string;
+	contentDid: string | null;
+	sha256: string | null;
+	localCatalogId: string | null;
+	title: string;
+	creatorName: string;
+	handle: string | null;
+	kind: 'clip' | 'bumper';
+	genre: string;
+	durationSeconds: number | null;
+	bpm: number | null;
+	energyBand: string | null;
+	visualTone: string | null;
+	dominantPalette: string | null;
+	visualPacing: string | null;
+	contactSheetPath: string | null;
+	transcriptText: string | null;
+	transcriptLanguage: string | null;
+	transcriptWordCount: number;
+	transcriptModel: string | null;
+	transcriptSegments: Array<{ startSec: number; endSec: number; text: string }>;
+	dossierTier: string;
+	artStyle: string | null;
+	oneLinePitch: string | null;
+	emotionalArc: string | null;
+	explicitFlag: 'clean' | 'mild' | 'viewer_discretion';
+	explicitReasons: string[];
+	idealShowSlots: string[];
+	recommendedTransitionsIn: string[];
+	recommendedTransitionsOut: string[];
+	visualMotifs: string[];
+	lyricalThemes: string[];
+	hookQuote: string | null;
+	bestTrailerWindow: { startSec: number; endSec: number; reason: string } | null;
+	signalDossierSlug: string | null;
+	signalSummary: string | null;
+}
+
+export interface KnowledgeGraphVideoHit {
+	itemKey: string;
+	localCatalogId: string | null;
+	contentDid: string | null;
+	sha256: string | null;
+	title: string;
+	creatorName: string;
+	kind: 'clip' | 'bumper';
+	durationSeconds: number | null;
+	bpm: number | null;
+	energyBand: string | null;
+	visualTone: string | null;
+	dominantPalette: string | null;
+	explicitFlag: 'clean' | 'mild' | 'viewer_discretion';
+	transcriptLanguage: string | null;
+	transcriptWordCount: number;
+	oneLinePitch: string | null;
+	hookQuote: string | null;
+	idealShowSlots: string[];
+	recommendedTransitionsOut: string[];
+	contactSheetPath: string | null;
+	signalDossierSlug: string | null;
+	detectedTools: string[];
+	scores: {
+		final: number;
+		rrf: number;
+		semanticVector: number;
+		visualClip: number;
+		lexicalRank: number | null;
+		graphBoost: number;
+		reranker: number | null;
+	};
+	matchReasons: string[];
+}
+
+export interface KnowledgeGraphSearchResponse {
+	ok: boolean;
+	query: string;
+	modelsUsed: {
+		textEmbedding: string;
+		visualSearch: string | null;
+		reranker: string | null;
+	};
+	totalCatalogCandidates: number;
+	videoHits: KnowledgeGraphVideoHit[];
+	signalDossierHits: Array<{
+		chunkId: string;
+		docSlug: string | null;
+		topicId: string | null;
+		sourceKind: string;
+		excerpt: string;
+		rrfScore: number;
+	}>;
+	connectedEntities: Array<{
+		id: string;
+		canonicalName: string;
+		entityType: string;
+		summary: string;
+	}>;
+	elapsedMs: number;
+}
+
+export interface KnowledgeGraphRelatedResponse {
+	ok: boolean;
+	anchorVideo: {
+		itemKey: string;
+		title: string;
+		creatorName: string;
+		bpm: number | null;
+		energyBand: string | null;
+		visualTone: string | null;
+		dominantPalette: string | null;
+		idealShowSlots: string[];
+	} | null;
+	visuallySimilarClips: Array<{
+		itemKey: string;
+		localCatalogId: string | null;
+		contentDid: string | null;
+		title: string;
+		creatorName: string;
+		score: number;
+		reason: string;
+		visualTone: string | null;
+		dominantPalette: string | null;
+		bpm: number | null;
+	}>;
+	semanticallyRelatedClips: Array<{
+		itemKey: string;
+		localCatalogId: string | null;
+		contentDid: string | null;
+		title: string;
+		creatorName: string;
+		score: number;
+		reason: string;
+		oneLinePitch: string | null;
+	}>;
+	sonicFlowMatches: Array<{
+		itemKey: string;
+		localCatalogId: string | null;
+		contentDid: string | null;
+		title: string;
+		creatorName: string;
+		score: number;
+		reason: string;
+		bpm: number | null;
+		energyBand: string | null;
+		recommendedTransitionsOut: string[];
+	}>;
+	blendedNextClips: Array<{
+		itemKey: string;
+		localCatalogId: string | null;
+		contentDid: string | null;
+		title: string;
+		creatorName: string;
+		score: number;
+		reason: string;
+	}>;
+	signalEntityCard: {
+		entity: { id: string; canonicalName: string; entityType: string; summary: string };
+		documents: Array<{ slug: string; title: string; role: string; researchStatus: string }>;
+	} | null;
+	signalGraphNeighbors: Array<{
+		relationshipType: string;
+		direction: 'outbound' | 'inbound';
+		targetName: string;
+		targetType: string;
+		context: string;
+		confidence: number;
+	}>;
+}
+
+export interface SignalCreatorGapEntry {
+	creatorName: string;
+	normalizedKey: string;
+	handles: string[];
+	showrunnerVideoCount: number;
+	totalVideoCount: number;
+	deepAnalyzedCount: number;
+	totalBroadcastAirings: number;
+	totalTranscriptWords: number;
+	languages: string[];
+	detectedTools: string[];
+	sampleTitles: string[];
+	signalStatus: 'unresearched' | 'topic_queued' | 'researched';
+	signalDocSlug: string | null;
+	signalTopicId: string | null;
+	priorityScore: number;
+	rationale: string;
+}
+
+export interface SignalResearchGapsResponse {
+	ok: boolean;
+	totalCreatorsEvaluated: number;
+	unresearchedCount: number;
+	alreadyQueuedCount: number;
+	researchedCount: number;
+	queuedNowCount: number;
+	queuedTopicIds: string[];
+	gaps: SignalCreatorGapEntry[];
+}
+
+export function contactSheetUrl(key: string): string {
+	return `${SHOW_COMPILER_API_BASE}/contact-sheet?key=${encodeURIComponent(key)}`;
+}
+
+export async function fetchDirectorDossier(
+	key: string
+): Promise<{ ok: boolean; record: DirectorDossierRecord } | null> {
+	try {
+		return await requestCompilerEndpoint<{ ok: boolean; record: DirectorDossierRecord }>(
+			`/director-dossier?key=${encodeURIComponent(key)}`
+		);
+	} catch {
+		return null;
+	}
+}
+
+export async function runDeepAnalyzeCatalogItem(
+	itemKey: string
+): Promise<{ ok: boolean; succeededCount: number; failedCount: number }> {
+	return requestCompilerEndpoint('/deep-analyze-catalog', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({
+			scope: 'all',
+			limit: 1,
+			concurrency: 1,
+			includeWhisper: true,
+			includeContactSheet: true,
+			itemKeys: [itemKey]
+		})
+	});
+}
+
+export async function knowledgeGraphSearch(options: {
+	query: string;
+	limit?: number;
+	includeVisualSearch?: boolean;
+	includeSignalSearch?: boolean;
+	rerank?: boolean;
+	onlyShowrunnerCloud?: boolean;
+	kind?: 'clip' | 'bumper';
+	energyBand?: string;
+	visualTone?: string;
+	dominantPalette?: string;
+	explicitFlag?: 'clean' | 'mild' | 'viewer_discretion';
+	language?: string;
+}): Promise<KnowledgeGraphSearchResponse> {
+	return requestCompilerEndpoint<KnowledgeGraphSearchResponse>('/knowledge-graph/search', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify(options)
+	});
+}
+
+export async function fetchKnowledgeGraphRelated(options: {
+	key?: string;
+	creatorName?: string;
+	limit?: number;
+}): Promise<KnowledgeGraphRelatedResponse | null> {
+	const qs = new URLSearchParams();
+	if (options.key) qs.set('key', options.key);
+	if (options.creatorName) qs.set('creatorName', options.creatorName);
+	if (options.limit) qs.set('limit', String(options.limit));
+	try {
+		return await requestCompilerEndpoint<KnowledgeGraphRelatedResponse>(
+			`/knowledge-graph/related?${qs.toString()}`
+		);
+	} catch {
+		return null;
+	}
+}
+
+export async function syncKnowledgeGraph(
+	options: {
+		includeTextEmbeddings?: boolean;
+		includeVisualEmbeddings?: boolean;
+		projectToSignalOntology?: boolean;
+	} = {}
+): Promise<{
+	ok: boolean;
+	textEmbedded: number;
+	visualEmbedded: number;
+	similarityEdgesWritten: number;
+	signalEntitiesProjected: number;
+	signalRelationshipsLinked: number;
+	elapsedMs: number;
+}> {
+	return requestCompilerEndpoint('/knowledge-graph/sync', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify(options)
+	});
+}
+
+export async function discoverSignalResearchGaps(
+	options: {
+		onlyShowrunnerCloud?: boolean;
+		minVideos?: number;
+		limit?: number;
+		queueTopN?: number;
+	} = {}
+): Promise<SignalResearchGapsResponse> {
+	return requestCompilerEndpoint<SignalResearchGapsResponse>('/knowledge-graph/signal-gaps', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify(options)
+	});
+}
