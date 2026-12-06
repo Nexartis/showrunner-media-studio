@@ -2866,6 +2866,138 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 		}),
 
 		makeAction({
+			name: 'compiler_deep_analyze_catalog',
+			family: 'compiler',
+			description:
+				'Run the highest-quality Stream-Analyze-Evict deep catalog analysis pipeline (FFmpeg Audio DSP + Visual Cinematography v2 + 3x3 keyframe contact sheet + local Whisper small multilingual lyric/speech transcription + Director Dossier) persisted in the local SQLite catalog-intelligence.db knowledge store.',
+			authorityTier: 'codrive_safe',
+			timeoutMs: 600_000,
+			schema: z.object({
+				scope: z.enum(['showrunner_cloud', 'on_disk', 'all']).optional().default('showrunner_cloud'),
+				limit: z.number().int().min(1).max(300).optional().default(20),
+				concurrency: z.number().int().min(1).max(4).optional().default(2),
+				includeWhisper: z.boolean().optional().default(true),
+				includeContactSheet: z.boolean().optional().default(true),
+				syncSources: z.boolean().optional().default(false),
+				force: z.boolean().optional().default(false),
+				itemKeys: z.array(z.string().min(1).max(512)).max(100).optional()
+			}),
+			async execute(args, ctx) {
+				const data = await callCompilerEngine<Record<string, any>>(ctx, 'deep-analyze-catalog', {
+					method: 'POST',
+					body: JSON.stringify(args)
+				});
+				return {
+					layer1: `Deep analyzed ${data.succeededCount ?? 0}/${data.processedCount ?? 0} ${args.scope} video(s) (${data.remainingCount ?? 0} remaining, ${data.failedCount ?? 0} failed${data.whisperModel ? `, Whisper=${data.whisperModel}` : ''}).`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_semantic_search',
+			family: 'compiler',
+			description:
+				'Search the local SQLite FTS5 catalog-intelligence.db knowledge store across titles, descriptions, Whisper speech/lyric transcripts, SIGNAL dossiers, visual motifs, art styles, energy bands, ideal show slots, explicit advisories, language, and BPM.',
+			authorityTier: 'read',
+			schema: z.object({
+				query: z.string().max(240).optional(),
+				kind: z.enum(['clip', 'bumper']).optional(),
+				sourceType: z.string().max(60).optional(),
+				energyBand: z.enum(['chill', 'mid', 'upbeat', 'high']).optional(),
+				visualTone: z.enum(['noir_dark', 'moody_twilight', 'balanced_cinema', 'vivid_bright']).optional(),
+				visualPacing: z.enum(['contemplative', 'measured', 'kinetic', 'frenetic']).optional(),
+				dominantPalette: z.string().max(60).optional(),
+				mood: z.string().max(60).optional(),
+				theme: z.string().max(60).optional(),
+				season: z.string().max(60).optional(),
+				idealShowSlot: z
+					.enum([
+						'cold_opener',
+						'energy_spike',
+						'midshow_breather',
+						'story_centerpiece',
+						'late_night_closer',
+						'holiday_special',
+						'premiere_showcase',
+						'station_ident'
+					])
+					.optional(),
+				explicitFlag: z.enum(['clean', 'mild', 'viewer_discretion']).optional(),
+				language: z.string().max(16).optional(),
+				neverAired: z.boolean().optional(),
+				onlyWithTranscript: z.boolean().optional(),
+				onlyWithVisualV2: z.boolean().optional(),
+				onlyWithContactSheet: z.boolean().optional(),
+				onlyShowrunnerCloud: z.boolean().optional(),
+				bpmMin: z.number().min(40).max(240).optional(),
+				bpmMax: z.number().min(40).max(240).optional(),
+				durationMin: z.number().min(0).max(7200).optional(),
+				durationMax: z.number().min(1).max(7200).optional(),
+				limit: z.number().int().min(1).max(150).optional().default(30)
+			}),
+			async execute(args, ctx) {
+				const qs = new URLSearchParams();
+				if (args.query) qs.set('q', args.query);
+				if (args.kind) qs.set('kind', args.kind);
+				if (args.sourceType) qs.set('sourceType', args.sourceType);
+				if (args.energyBand) qs.set('energyBand', args.energyBand);
+				if (args.visualTone) qs.set('visualTone', args.visualTone);
+				if (args.visualPacing) qs.set('visualPacing', args.visualPacing);
+				if (args.dominantPalette) qs.set('dominantPalette', args.dominantPalette);
+				if (args.mood) qs.set('mood', args.mood);
+				if (args.theme) qs.set('theme', args.theme);
+				if (args.season) qs.set('season', args.season);
+				if (args.idealShowSlot) qs.set('idealShowSlot', args.idealShowSlot);
+				if (args.explicitFlag) qs.set('explicitFlag', args.explicitFlag);
+				if (args.language) qs.set('language', args.language);
+				if (args.neverAired !== undefined) qs.set('neverAired', String(args.neverAired));
+				if (args.onlyWithTranscript) qs.set('onlyWithTranscript', 'true');
+				if (args.onlyWithVisualV2) qs.set('onlyWithVisualV2', 'true');
+				if (args.onlyWithContactSheet) qs.set('onlyWithContactSheet', 'true');
+				if (args.onlyShowrunnerCloud) qs.set('onlyShowrunnerCloud', 'true');
+				if (args.bpmMin !== undefined) qs.set('bpmMin', String(args.bpmMin));
+				if (args.bpmMax !== undefined) qs.set('bpmMax', String(args.bpmMax));
+				if (args.durationMin !== undefined) qs.set('durationMin', String(args.durationMin));
+				if (args.durationMax !== undefined) qs.set('durationMax', String(args.durationMax));
+				qs.set('limit', String(args.limit));
+				const data = await callCompilerEngine<{
+					total?: number;
+					items?: Array<Record<string, any>>;
+					coverage?: Record<string, any>;
+				}>(ctx, `semantic-search?${qs.toString()}`);
+				return {
+					layer1: `Semantic search matched ${data.total ?? 0} deep-indexed item(s) (showing ${(data.items ?? []).length}).`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_get_director_dossier',
+			family: 'compiler',
+			description:
+				'Fetch the full deep Director Dossier for a catalog item (by itemKey, contentDid, sha256, or localCatalogId), including FFmpeg Visual v2 metrics, Whisper speech/lyric transcript, 3x3 keyframe contact sheet path, explicit advisory, and recommended FFmpeg xfade transition pairings.',
+			authorityTier: 'read',
+			schema: z.object({
+				key: z.string().trim().min(1).max(512)
+			}),
+			async execute(args, ctx) {
+				const data = await callCompilerEngine<{ record?: Record<string, any> }>(
+					ctx,
+					`director-dossier?key=${encodeURIComponent(args.key)}`
+				);
+				const rec = data.record;
+				return {
+					layer1: rec
+						? `Director Dossier for "${rec.title}" (${rec.artStyle ?? 'unclassified'}, ${rec.bpm ?? '?'} BPM, ${rec.transcriptWordCount ?? 0} transcript words).`
+						: `No dossier found for ${args.key}.`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
 			name: 'compiler_suggest_transitions',
 			family: 'compiler',
 			description:

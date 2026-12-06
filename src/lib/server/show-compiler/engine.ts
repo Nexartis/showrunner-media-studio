@@ -110,6 +110,14 @@ import {
 	syncContextualCatalog
 } from '../contextual-catalog.ts';
 import { refineConceptToV4 } from '../concept-refinement.ts';
+import {
+	CatalogIntelligenceStore,
+	catalogIntelligenceDbPath,
+	type DeepCatalogSearchFilters,
+	type ExplicitFlag,
+	type IdealShowSlot
+} from '../catalog-intelligence/store.ts';
+import { runDeepCatalogAnalysisBatch } from '../catalog-intelligence/deep-analyzer.ts';
 
 function sha256LocalFile(filePath: string): string {
 	const hash = createHash('sha256');
@@ -3761,6 +3769,112 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					analyzed,
 					failed
 				});
+			}
+
+			if (normalized === '/deep-analyze-catalog' && method === 'POST') {
+				let body: Record<string, unknown> = {};
+				try {
+					const raw = await readBoundedText(request);
+					body = raw.trim() ? (JSON.parse(raw) as Record<string, unknown>) : {};
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
+				const localCatalogItems = existsSync(CATALOG_FILE)
+					? (((await loadEnrichedCatalog(await programmingInputs())).enrichedItems ?? []) as Array<Record<string, any>>)
+					: [];
+				const contextual = await getOrSyncContextualCatalog({
+					outDir: OUT,
+					localCatalogItems,
+					forceRefresh: body.syncSources === true
+				});
+				const localPathById = new Map<string, string>();
+				for (const it of localCatalogItems) {
+					if (typeof it.id === 'string' && typeof it.path === 'string' && it.path) {
+						localPathById.set(it.id, it.path);
+					}
+				}
+				const scope =
+					body.scope === 'on_disk' || body.scope === 'all' ? body.scope : 'showrunner_cloud';
+				const result = await runDeepCatalogAnalysisBatch({
+					artifactRoot,
+					outDir: OUT,
+					contextualItems: contextual.items,
+					localPathById,
+					scope,
+					limit: Math.min(300, Math.max(1, Number(body.limit ?? 20) || 20)),
+					concurrency: Math.min(4, Math.max(1, Number(body.concurrency ?? 2) || 2)),
+					includeWhisper: body.includeWhisper !== false,
+					includeContactSheet: body.includeContactSheet !== false,
+					force: body.force === true,
+					...(Array.isArray(body.itemKeys)
+						? { itemKeys: body.itemKeys.filter((v): v is string => typeof v === 'string') }
+						: {})
+				});
+				return jsonResponse(200, result);
+			}
+
+			if (normalized === '/semantic-search' && method === 'GET') {
+				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
+				const store = new CatalogIntelligenceStore(catalogIntelligenceDbPath(artifactRoot));
+				try {
+					const filters: DeepCatalogSearchFilters = {
+						query: url.searchParams.get('q') ?? undefined,
+						kind:
+							url.searchParams.get('kind') === 'clip' || url.searchParams.get('kind') === 'bumper'
+								? (url.searchParams.get('kind') as 'clip' | 'bumper')
+								: undefined,
+						sourceType: url.searchParams.get('sourceType') ?? undefined,
+						energyBand: url.searchParams.get('energyBand') ?? undefined,
+						visualTone: url.searchParams.get('visualTone') ?? undefined,
+						visualPacing: url.searchParams.get('visualPacing') ?? undefined,
+						dominantPalette: url.searchParams.get('dominantPalette') ?? undefined,
+						mood: url.searchParams.get('mood') ?? undefined,
+						theme: url.searchParams.get('theme') ?? undefined,
+						season: url.searchParams.get('season') ?? undefined,
+						idealShowSlot: (url.searchParams.get('idealShowSlot') as IdealShowSlot | null) ?? undefined,
+						explicitFlag: (url.searchParams.get('explicitFlag') as ExplicitFlag | null) ?? undefined,
+						language: url.searchParams.get('language') ?? undefined,
+						neverAired:
+							url.searchParams.get('neverAired') === 'true'
+								? true
+								: url.searchParams.get('neverAired') === 'false'
+									? false
+									: undefined,
+						onlyWithTranscript: url.searchParams.get('onlyWithTranscript') === 'true',
+						onlyWithVisualV2: url.searchParams.get('onlyWithVisualV2') === 'true',
+						onlyWithContactSheet: url.searchParams.get('onlyWithContactSheet') === 'true',
+						onlyShowrunnerCloud: url.searchParams.get('onlyShowrunnerCloud') === 'true',
+						bpmMin: url.searchParams.get('bpmMin') ? Number(url.searchParams.get('bpmMin')) : undefined,
+						bpmMax: url.searchParams.get('bpmMax') ? Number(url.searchParams.get('bpmMax')) : undefined,
+						durationMin: url.searchParams.get('durationMin')
+							? Number(url.searchParams.get('durationMin'))
+							: undefined,
+						durationMax: url.searchParams.get('durationMax')
+							? Number(url.searchParams.get('durationMax'))
+							: undefined,
+						limit: url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : 30
+					};
+					const res = store.search(filters);
+					const coverage = store.getCoverageSummary();
+					return jsonResponse(200, { ok: true, ...res, coverage });
+				} finally {
+					store.close();
+				}
+			}
+
+			if (normalized === '/director-dossier' && method === 'GET') {
+				const key = url.searchParams.get('key')?.trim() ?? '';
+				if (!key) return jsonResponse(400, { ok: false, error: 'key_required' });
+				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
+				const store = new CatalogIntelligenceStore(catalogIntelligenceDbPath(artifactRoot));
+				try {
+					const record = store.getByIdOrKey(key);
+					if (!record) return jsonResponse(404, { ok: false, error: 'dossier_not_found' });
+					return jsonResponse(200, { ok: true, record });
+				} finally {
+					store.close();
+				}
 			}
 
 			if (normalized === '/transition-suggestions' && method === 'GET') {

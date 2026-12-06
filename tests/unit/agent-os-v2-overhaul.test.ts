@@ -21,6 +21,8 @@ import {
 	canonicalJsonStringify
 } from '../../src/lib/server/agent-os/session-hub';
 import { parseRenderLogProgress } from '../../scripts/dj-sets-job-evidence.mjs';
+import { CatalogIntelligenceStore } from '../../src/lib/server/catalog-intelligence/store';
+import { synthesizeDirectorDossier } from '../../src/lib/server/catalog-intelligence/deep-analyzer';
 
 const tempDirs: string[] = [];
 function makeDbPath(): string {
@@ -36,11 +38,11 @@ afterEach(() => {
 });
 
 describe('OAEI 2.0 & Agent OS Overhaul contracts', () => {
-	it('exposes all 78 unique tools across all 8 studio families with Zod 4 io:input schemas', () => {
+	it('exposes all 81 unique tools across all 8 studio families with Zod 4 io:input schemas', () => {
 		const registry = getStudioActionRegistry();
 		const mcpTools = listStudioMcpTools();
-		expect(registry.size).toBe(78);
-		expect(mcpTools).toHaveLength(78);
+		expect(registry.size).toBe(81);
+		expect(mcpTools).toHaveLength(81);
 
 		const families = new Set([...registry.values()].map((t) => t.family));
 		expect([...families].sort()).toEqual([
@@ -373,10 +375,13 @@ describe('OAEI 2.0 & Agent OS Overhaul contracts', () => {
 		}
 	});
 
-	it('exposes tightened Agent OS loop tools (catalog coverage, export, atomic set_order, 1024-char cue IDs, bulk transitions, and structured render-job progress)', () => {
+	it('exposes tightened Agent OS loop tools (catalog coverage, deep analysis, semantic search, dossier, export, atomic set_order, 1024-char cue IDs, bulk transitions, and structured render-job progress)', () => {
 		const registry = getStudioActionRegistry();
-		expect(registry.size).toBe(78);
+		expect(registry.size).toBe(81);
 		expect(registry.has('compiler_catalog_coverage')).toBe(true);
+		expect(registry.has('compiler_deep_analyze_catalog')).toBe(true);
+		expect(registry.has('compiler_semantic_search')).toBe(true);
+		expect(registry.has('compiler_get_director_dossier')).toBe(true);
 		expect(registry.has('master_export_compilation')).toBe(true);
 
 		const editSchema = registry.get('compiler_edit_running_order')?.inputSchema as Record<string, any>;
@@ -419,5 +424,119 @@ describe('OAEI 2.0 & Agent OS Overhaul contracts', () => {
 			integratedLufs: -23.06,
 			truePeakDbtp: -9.09
 		});
+
+		// SQLite FTS5 catalog-intelligence store + Director's Dossier round-trip
+		const intelDbPath = join(mkdtempSync(join(tmpdir(), 'catalog-intel-test-')), 'catalog-intelligence.db');
+		tempDirs.push(join(intelDbPath, '..'));
+		const store = new CatalogIntelligenceStore(intelDbPath);
+		try {
+			store.upsertFromContextualItems([
+				{
+					key: 'did:test:cyber-1',
+					localCatalogId: null,
+					contentDid: 'did:test:cyber-1',
+					mediaDid: 'did:test:media-1',
+					sha256: null,
+					title: 'Neon Ghost in the Wire',
+					creatorName: 'Binary Beats',
+					creatorDid: null,
+					creatorEmail: null,
+					handle: '@binarybeats',
+					platform: 'X',
+					description: 'Cyberpunk anthem about digital memory in neon rain.',
+					genre: 'music_video',
+					kind: 'clip',
+					format: 'music_video',
+					durationSeconds: 215,
+					width: 1920,
+					height: 1080,
+					hasAudio: true,
+					availability: 'remote_downloadable',
+					localPath: null,
+					brandedPath: null,
+					reviewDecision: null,
+					researchStatus: null,
+					safetyStatus: null,
+					isPremiere: false,
+					sourceIds: ['showrunner:aimv'],
+					sourceNames: ['AI Music Video Show'],
+					primarySourceType: 'showrunner',
+					primarySourceName: 'AI Music Video Show',
+					primarySourceBaseUrl: 'https://musicvideoshow.ai',
+					downloadPolicy: 'showrunner',
+					remoteStatus: 'published',
+					uploadedAt: null,
+					thumbnailUrl: null,
+					airingCount: 0,
+					playlistAppearances: 0,
+					lastAiredAt: null,
+					daysSinceLastAired: null,
+					neverAired: true,
+					isFavorite: false,
+					priorEpisodes: [],
+					integratedLufs: null,
+					bpm: null,
+					energy: null,
+					energyBand: null,
+					openingCadence: null,
+					endingCadence: null,
+					recommendedExitTemplate: null,
+					tags: ['cyberpunk'],
+					moods: ['dark'],
+					themes: ['sci_fi'],
+					seasons: [],
+					narrativeWeight: 0.6,
+					signalDossierSlug: null,
+					signalSummary: null,
+					searchText: 'neon ghost binary beats',
+					visualAnalysisVersion: 0,
+					visualPacing: null,
+					visualTone: null,
+					colorSaturation: null,
+					dominantPalette: null,
+					cutsPerMinute: null,
+					averageLuminance: null,
+					averageSaturation: null,
+					speechVsMusicHint: null,
+					editorialTags: [],
+					cinematicNotes: [],
+					suitability: [],
+					enrichmentCount: 0
+				}
+			]);
+			const rec = store.getByIdOrKey('did:test:cyber-1')!;
+			const dossier = synthesizeDirectorDossier({
+				record: rec,
+				intelligence: null,
+				transcript: {
+					text: 'We are electric ghosts dancing in the neon rain tonight',
+					language: 'en',
+					wordCount: 10,
+					model: 'whisper-small',
+					segments: [{ startSec: 12, endSec: 18, text: 'We are electric ghosts dancing in the neon rain tonight' }]
+				}
+			});
+			store.saveDeepAnalysis({
+				itemKey: rec.itemKey,
+				sha256: 'a'.repeat(64),
+				transcript: {
+					text: 'We are electric ghosts dancing in the neon rain tonight',
+					language: 'en',
+					wordCount: 10,
+					model: 'whisper-small',
+					segments: [{ startSec: 12, endSec: 18, text: 'We are electric ghosts dancing in the neon rain tonight' }]
+				},
+				dossier
+			});
+			const hit = store.search({ query: 'electric ghosts', onlyWithTranscript: true, onlyShowrunnerCloud: true });
+			expect(hit.total).toBe(1);
+			expect(hit.items[0].artStyle).toBe('cyberpunk_neon_scifi');
+			expect(hit.items[0].recommendedTransitionsIn).toContain('pixelize');
+			const cov = store.getCoverageSummary();
+			expect(cov.showrunnerCloudWithTranscript).toBe(1);
+			expect(cov.showrunnerCloudWithDossier).toBe(1);
+		} finally {
+			store.close();
+		}
 	});
 });
