@@ -8,10 +8,13 @@
 export type UiDensityPreset = 'minimal' | 'compact' | 'studio' | 'expanded';
 export type UiFontScale = 0.92 | 1 | 1.08 | 1.16;
 export type CompilerMonitorMode = 'mini' | 'standard' | 'theater';
+export type CompilerOrderView = 'list' | 'strip';
 
 export interface CompilerLayoutPrefs {
 	monitorMode: CompilerMonitorMode;
 	monitorHeight: number;
+	orderView: CompilerOrderView;
+	timelineZoom: number;
 	scrubberOpen: boolean;
 	nightOpen: boolean;
 	conceptExpanded: boolean;
@@ -40,6 +43,9 @@ export const DEFAULT_COMPACT_MONITOR_HEIGHT = 320;
 export const DEFAULT_CATALOG_WIDTH = 360;
 export const MIN_MONITOR_HEIGHT = 180;
 export const MAX_MONITOR_HEIGHT = 680;
+export const MIN_TIMELINE_ZOOM = 0.5;
+export const MAX_TIMELINE_ZOOM = 2.5;
+export const DEFAULT_TIMELINE_ZOOM = 1;
 
 export const UI_FONT_SCALES: readonly { value: UiFontScale; label: string }[] = [
 	{ value: 0.92, label: '92%' },
@@ -86,6 +92,8 @@ export function presetCompilerDefaults(preset: UiDensityPreset): CompilerLayoutP
 			return {
 				monitorMode: 'mini',
 				monitorHeight: DEFAULT_COMPACT_MONITOR_HEIGHT,
+				orderView: 'list',
+				timelineZoom: DEFAULT_TIMELINE_ZOOM,
 				scrubberOpen: false,
 				nightOpen: false,
 				conceptExpanded: false,
@@ -99,6 +107,8 @@ export function presetCompilerDefaults(preset: UiDensityPreset): CompilerLayoutP
 			return {
 				monitorMode: 'standard',
 				monitorHeight: DEFAULT_COMPACT_MONITOR_HEIGHT,
+				orderView: 'list',
+				timelineZoom: DEFAULT_TIMELINE_ZOOM,
 				scrubberOpen: false,
 				nightOpen: false,
 				conceptExpanded: false,
@@ -112,6 +122,8 @@ export function presetCompilerDefaults(preset: UiDensityPreset): CompilerLayoutP
 			return {
 				monitorMode: 'theater',
 				monitorHeight: DEFAULT_THEATER_MONITOR_HEIGHT,
+				orderView: 'strip',
+				timelineZoom: 1.2,
 				scrubberOpen: true,
 				nightOpen: true,
 				conceptExpanded: true,
@@ -126,6 +138,8 @@ export function presetCompilerDefaults(preset: UiDensityPreset): CompilerLayoutP
 			return {
 				monitorMode: 'standard',
 				monitorHeight: DEFAULT_STUDIO_MONITOR_HEIGHT,
+				orderView: 'list',
+				timelineZoom: DEFAULT_TIMELINE_ZOOM,
 				scrubberOpen: false,
 				nightOpen: false,
 				conceptExpanded: false,
@@ -140,6 +154,14 @@ export function presetCompilerDefaults(preset: UiDensityPreset): CompilerLayoutP
 
 function clamp(val: number, min: number, max: number): number {
 	return Math.min(max, Math.max(min, Math.round(val)));
+}
+
+function clampZoom(val: number): number {
+	return Math.round(Math.min(MAX_TIMELINE_ZOOM, Math.max(MIN_TIMELINE_ZOOM, val)) * 20) / 20;
+}
+
+function isValidOrderView(v: unknown): v is CompilerOrderView {
+	return v === 'list' || v === 'strip';
 }
 
 function isValidPreset(v: unknown): v is UiDensityPreset {
@@ -199,6 +221,11 @@ function readPersistedSnapshot(): StudioWorkspacePrefsSnapshot {
 			compiler: {
 				monitorMode: isValidMonitorMode(inc.monitorMode) ? inc.monitorMode : baseComp.monitorMode,
 				monitorHeight: resolvedMonitorHeight,
+				orderView: isValidOrderView(inc.orderView) ? inc.orderView : baseComp.orderView,
+				timelineZoom:
+					typeof inc.timelineZoom === 'number' && Number.isFinite(inc.timelineZoom)
+						? clampZoom(inc.timelineZoom)
+						: baseComp.timelineZoom,
 				scrubberOpen:
 					typeof inc.scrubberOpen === 'boolean' ? inc.scrubberOpen : baseComp.scrubberOpen,
 				nightOpen: typeof inc.nightOpen === 'boolean' ? inc.nightOpen : baseComp.nightOpen,
@@ -327,6 +354,7 @@ class StudioWorkspacePreferences {
 		};
 		next.monitorHeight = clamp(next.monitorHeight, MIN_MONITOR_HEIGHT, MAX_MONITOR_HEIGHT);
 		next.catalogWidth = clamp(next.catalogWidth, 260, 540);
+		next.timelineZoom = clampZoom(next.timelineZoom);
 		this.compiler = next;
 		this.persist();
 	}

@@ -11,9 +11,13 @@
 	import CompilationInsightsPanel from './show-compiler/CompilationInsightsPanel.svelte';
 	import ConceptArchitectDrawer from './show-compiler/ConceptArchitectDrawer.svelte';
 	import ShowCompilerModals, { type ActiveCompilerModal } from './show-compiler/ShowCompilerModals.svelte';
+	import HorizontalCueStrip from './show-compiler/HorizontalCueStrip.svelte';
 	import {
 		DEFAULT_CATALOG_WIDTH,
 		DEFAULT_STUDIO_MONITOR_HEIGHT,
+		DEFAULT_TIMELINE_ZOOM,
+		MAX_TIMELINE_ZOOM,
+		MIN_TIMELINE_ZOOM,
 		studioLayout
 	} from '$lib/studio/workspace-preferences.svelte';
 	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
@@ -153,6 +157,8 @@
 	const showTimelineScrubber = $derived(studioLayout.compiler.scrubberOpen);
 	const nightStripOpen = $derived(studioLayout.compiler.nightOpen);
 	const catalogOpen = $derived(studioLayout.compiler.catalogOpen);
+	const orderView = $derived(studioLayout.compiler.orderView);
+	const timelineZoom = $derived(studioLayout.compiler.timelineZoom);
 
 	function ensureMonitorVisible(): void {
 		if (studioLayout.compiler.monitorMode === 'mini') {
@@ -3994,54 +4000,134 @@
 								</div>
 							</div>
 							<div class="comp-inline-meta">
-								<span class="mono-id meta-subtle">{activeComp.id}</span>
-								<span class="meta-subtle tabular">
-									{activeItems.filter((i) => i.kind === 'clip').length} videos · {activeItems.filter((i) => i.kind === 'bumper').length} bumpers
-								</span>
-								{#if activeSummary?.renderJob?.status === 'running'}
-									<span class="chip info">Rendering…</span>
-								{:else if dirtyIds.has(activeComp.id)}
-									<button type="button" class="chip warn clickable-chip" onclick={() => void flushSave()}>
-										Unsaved · Save
-									</button>
-								{:else if activePubCurrent && activePub?.phase === 'published_to_broadcaster'}
-									<span class="chip signal">On Broadcaster</span>
-								{:else if activePubCurrent && activePub?.phase === 'failed'}
-									<span class="chip danger">Publish failed</span>
-								{:else if activePubCurrent && activePub?.phase === 'encoding_hls'}
-									<span class="chip info tabular">HLS {activePub.hlsPercent ?? 0}%</span>
-								{:else if activePubCurrent && activePub?.phase === 'uploading_wheel'}
-									<span class="chip info tabular">Uploading {activePub.percent}%</span>
-								{:else if activePubCurrent && activePub?.phase === 'ready_for_broadcast'}
-									<span class="chip ok">HLS Ready</span>
-								{:else if activeSummary?.broadcastMaster?.profileCurrent && activeSummary?.matchesRender}
-									<span class="chip ok">Master ready</span>
-								{:else if activeSummary?.matchesRender}
-									<span class="chip ok">Rendered</span>
-								{:else}
-									<span class="chip">Draft</span>
-								{/if}
-								{#if activeShowAnalytics}
-									<button
-										type="button"
-										class="chip clickable-chip"
-										class:warn={activeShowAnalytics.openAdvisoryCount > 0}
-										class:ok={activeShowAnalytics.openAdvisoryCount === 0}
-										data-oaei-target="compiler-insights-btn"
-										onclick={() => {
-											const nextExp = !insightsExpanded;
-											insightsExpanded = nextExp;
-											if (nextExp && !studioLayout.compiler.insightsVisible) {
-												studioLayout.patchCompiler({ insightsVisible: true });
-											}
-										}}
-										title="Toggle Compilation Intelligence & Pacing Insights (I)"
-									>
-										{activeShowAnalytics.openAdvisoryCount > 0
-											? `${activeShowAnalytics.openAdvisoryCount} note${activeShowAnalytics.openAdvisoryCount === 1 ? '' : 's'}`
-											: 'Balanced ✓'}
-									</button>
-								{/if}
+								<div class="comp-meta-left">
+									<span class="mono-id meta-subtle">{activeComp.id}</span>
+									<span class="meta-subtle tabular">
+										{activeItems.filter((i) => i.kind === 'clip').length} videos · {activeItems.filter((i) => i.kind === 'bumper').length} bumpers
+									</span>
+									{#if activeSummary?.renderJob?.status === 'running'}
+										<span class="chip info">Rendering…</span>
+									{:else if dirtyIds.has(activeComp.id)}
+										<button type="button" class="chip warn clickable-chip" onclick={() => void flushSave()}>
+											Unsaved · Save
+										</button>
+									{:else if activePubCurrent && activePub?.phase === 'published_to_broadcaster'}
+										<span class="chip signal">On Broadcaster</span>
+									{:else if activePubCurrent && activePub?.phase === 'failed'}
+										<span class="chip danger">Publish failed</span>
+									{:else if activePubCurrent && activePub?.phase === 'encoding_hls'}
+										<span class="chip info tabular">HLS {activePub.hlsPercent ?? 0}%</span>
+									{:else if activePubCurrent && activePub?.phase === 'uploading_wheel'}
+										<span class="chip info tabular">Uploading {activePub.percent}%</span>
+									{:else if activePubCurrent && activePub?.phase === 'ready_for_broadcast'}
+										<span class="chip ok">HLS Ready</span>
+									{:else if activeSummary?.broadcastMaster?.profileCurrent && activeSummary?.matchesRender}
+										<span class="chip ok">Master ready</span>
+									{:else if activeSummary?.matchesRender}
+										<span class="chip ok">Rendered</span>
+									{:else}
+										<span class="chip">Draft</span>
+									{/if}
+									{#if activeShowAnalytics}
+										<button
+											type="button"
+											class="chip clickable-chip"
+											class:warn={activeShowAnalytics.openAdvisoryCount > 0}
+											class:ok={activeShowAnalytics.openAdvisoryCount === 0}
+											data-oaei-target="compiler-insights-btn"
+											onclick={() => {
+												const nextExp = !insightsExpanded;
+												insightsExpanded = nextExp;
+												if (nextExp && !studioLayout.compiler.insightsVisible) {
+													studioLayout.patchCompiler({ insightsVisible: true });
+												}
+											}}
+											title="Toggle Compilation Intelligence & Pacing Insights (I)"
+										>
+											{activeShowAnalytics.openAdvisoryCount > 0
+												? `${activeShowAnalytics.openAdvisoryCount} note${activeShowAnalytics.openAdvisoryCount === 1 ? '' : 's'}`
+												: 'Balanced ✓'}
+										</button>
+									{/if}
+								</div>
+
+								<div class="comp-layout-controls" aria-label="Running order layout options">
+									{#if orderView === 'strip'}
+										<div class="timeline-zoom-cluster" aria-label="Timeline zoom">
+											<button
+												type="button"
+												class="zoom-step-btn"
+												disabled={timelineZoom <= MIN_TIMELINE_ZOOM}
+												onclick={() =>
+													studioLayout.patchCompiler({ timelineZoom: timelineZoom - 0.2 })}
+												aria-label="Zoom out timeline"
+												title="Zoom out timeline"
+											>
+												<StudioIcon name="minus" size={11} />
+											</button>
+											<input
+												class="timeline-zoom-slider"
+												type="range"
+												min={MIN_TIMELINE_ZOOM}
+												max={MAX_TIMELINE_ZOOM}
+												step="0.05"
+												value={timelineZoom}
+												aria-label="Timeline zoom level"
+												oninput={(e) =>
+													studioLayout.patchCompiler({
+														timelineZoom: Number(e.currentTarget.value)
+													})}
+											/>
+											<button
+												type="button"
+												class="zoom-pct-btn"
+												onclick={() =>
+													studioLayout.patchCompiler({ timelineZoom: DEFAULT_TIMELINE_ZOOM })}
+												title="Reset timeline zoom to 100%"
+											>
+												{Math.round(timelineZoom * 100)}%
+											</button>
+											<button
+												type="button"
+												class="zoom-step-btn"
+												disabled={timelineZoom >= MAX_TIMELINE_ZOOM}
+												onclick={() =>
+													studioLayout.patchCompiler({ timelineZoom: timelineZoom + 0.2 })}
+												aria-label="Zoom in timeline"
+												title="Zoom in timeline"
+											>
+												<StudioIcon name="plus" size={11} />
+											</button>
+										</div>
+									{/if}
+
+									<div class="order-view-switch" role="group" aria-label="Running order layout">
+										<button
+											type="button"
+											class="view-switch-btn"
+											class:active={orderView === 'list'}
+											aria-pressed={orderView === 'list'}
+											data-testid="compiler-layout-list"
+											onclick={() => studioLayout.patchCompiler({ orderView: 'list' })}
+											title="Vertical cue list"
+										>
+											<StudioIcon name="list" size={12} />
+											<span>List</span>
+										</button>
+										<button
+											type="button"
+											class="view-switch-btn"
+											class:active={orderView === 'strip'}
+											aria-pressed={orderView === 'strip'}
+											data-testid="compiler-layout-strip"
+											onclick={() => studioLayout.patchCompiler({ orderView: 'strip' })}
+											title="Horizontal scrolling card timeline with transition cards"
+										>
+											<StudioIcon name="columns" size={12} />
+											<span>Strip</span>
+										</button>
+									</div>
+								</div>
 							</div>
 						</header>
 
@@ -4234,6 +4320,43 @@
 							</div>
 						{/if}
 
+						{#if orderView === 'strip'}
+							<HorizontalCueStrip
+								items={activeItems}
+								{catalogById}
+								{effectiveCatalogById}
+								{corrections}
+								segments={activeMediaSegments}
+								fps={activeSummary?.plan?.fps ?? 30}
+								defaultTransitionTemplate={activeComp.defaultTransitionTemplate ?? 'standard_broadcast'}
+								rationaleByClipId={activeComp.concept?.rationaleByClipId}
+								{activeChapterIndex}
+								auditionActive={Boolean(auditionItem)}
+								{playerCurrentTime}
+								{reviewOnly}
+								zoom={timelineZoom}
+								showCueRationales={studioLayout.compiler.showCueRationales}
+								{dragOverIndex}
+								onSelectCue={(idx, play) => selectCueForPlayback(idx, play)}
+								onOpenMetadata={(itemId) => (drawerItemId = itemId)}
+								onMoveCue={(idx, delta) => moveCue(idx, delta)}
+								onRemoveCue={(idx) => removeCue(idx)}
+								onCycleBumperRole={(idx) => cycleBumperRole(idx)}
+								onSetBoundaryTransition={(idx, tpl) => setBoundaryTransition(idx, tpl)}
+								onZoomChange={(nextZoom) => studioLayout.patchCompiler({ timelineZoom: nextZoom })}
+								onDragStartCue={(idx) => (dragPayload = { kind: 'cue', cueIndex: idx })}
+								onDragOverTarget={(target) => (dragOverIndex = target)}
+								onDropOnTarget={(target) => void handleDropOnTimeline(target)}
+								onDragEnd={() => {
+									dragPayload = null;
+									dragOverIndex = null;
+								}}
+								onOpenAddPicker={() => {
+									pickerQuery = '';
+									pickerTarget = { compId: activeComp.id, index: null, cueKind: 'clip' };
+								}}
+							/>
+						{:else}
 						<ol class="cue-list" data-oaei-target="compiler-running-order">
 							{#each activeItems as cue, index (`${cue.id}-${index}`)}
 								{@const rawItem = catalogById.get(cue.id)}
@@ -4283,6 +4406,12 @@
 											if (el?.closest('.cue-buttons, .role-pill, .gap-chip, button, select, input')) return;
 											selectCueForPlayback(index, true);
 										}}
+										oncontextmenu={(e) => {
+											e.preventDefault();
+											e.stopPropagation();
+											drawerItemId = cue.id;
+										}}
+										title="Click to play · Right-click for full metadata card"
 									>
 										{#if !reviewOnly}<span class="drag-handle" aria-hidden="true">⋮⋮</span>{/if}
 										<span class="cue-idx">{index + 1}</span>
@@ -4626,6 +4755,7 @@
 								</button>
 							</div>
 						{/if}
+						{/if}
 
 						{#if pickerTarget && pickerTarget.compId === activeComp.id}
 							<div class="inline-picker">
@@ -4750,7 +4880,12 @@
 												type="button"
 												class="cat-play-body"
 												onclick={() => startAudition(raw)}
-												title={`Click to preview ${item.title || item.name}`}
+												oncontextmenu={(e) => {
+													e.preventDefault();
+													e.stopPropagation();
+													drawerItemId = raw.id;
+												}}
+												title={`Click to preview ${item.title || item.name} · Right-click for full metadata`}
 											>
 												<span class="cat-title-line">
 													<strong title={item.title || item.name}>{item.title || item.name}</strong>
@@ -5183,7 +5318,12 @@
 										type="button"
 										class="cat-play-body"
 										onclick={() => startAudition(rawItem)}
-										title={`Click to preview ${item.title || item.name}`}
+										oncontextmenu={(e) => {
+											e.preventDefault();
+											e.stopPropagation();
+											drawerItemId = rawItem.id;
+										}}
+										title={`Click to preview ${item.title || item.name} · Right-click for full metadata`}
 									>
 										<span class="cat-title-line">
 											{#if safety === 'clear' || safety === 'needs_review' || safety === 'blocked'}
@@ -6094,12 +6234,117 @@
 		border-color: var(--color-border-strong);
 	}
 	.comp-inline-meta {
-		display: inline-flex;
+		display: flex;
 		align-items: center;
+		justify-content: space-between;
 		gap: var(--space-2);
 		flex-wrap: wrap;
 		font-size: var(--text-caption);
 		color: var(--color-text-muted);
+	}
+	.comp-meta-left {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+		flex-wrap: wrap;
+		min-width: 0;
+	}
+	.comp-layout-controls {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-2);
+		margin-left: auto;
+		flex-shrink: 0;
+	}
+	.timeline-zoom-cluster {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		padding: 2px 6px;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-sunken);
+	}
+	.zoom-step-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 20px;
+		height: 20px;
+		padding: 0;
+		border: none;
+		border-radius: var(--radius-sm);
+		background: transparent;
+		color: var(--color-text-muted);
+		cursor: pointer;
+	}
+	.zoom-step-btn:hover:not(:disabled) {
+		background: var(--color-surface-overlay);
+		color: var(--color-text-primary);
+	}
+	.zoom-step-btn:disabled {
+		opacity: 0.35;
+		cursor: not-allowed;
+	}
+	.timeline-zoom-slider {
+		width: 72px;
+		height: 4px;
+		accent-color: var(--color-accent-interactive);
+		cursor: pointer;
+		margin: 0;
+	}
+	.zoom-pct-btn {
+		border: none;
+		background: transparent;
+		padding: 0 3px;
+		font-family: var(--font-mono);
+		font-size: var(--text-2xs);
+		font-variant-numeric: tabular-nums;
+		color: var(--color-text-secondary);
+		cursor: pointer;
+		min-width: 34px;
+		text-align: center;
+	}
+	.zoom-pct-btn:hover {
+		color: var(--color-accent-interactive);
+	}
+	.order-view-switch {
+		display: inline-flex;
+		align-items: center;
+		gap: 2px;
+		padding: 2px;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-sunken);
+	}
+	.view-switch-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		height: 22px;
+		padding: 0 8px;
+		border: 1px solid transparent;
+		border-radius: var(--radius-sm);
+		background: transparent;
+		color: var(--color-text-muted);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-medium);
+		cursor: pointer;
+		white-space: nowrap;
+		transition:
+			background-color var(--duration-fast) var(--ease-standard),
+			border-color var(--duration-fast) var(--ease-standard),
+			color var(--duration-fast) var(--ease-standard);
+	}
+	.view-switch-btn:hover {
+		background: var(--color-surface-overlay);
+		color: var(--color-text-primary);
+	}
+	.view-switch-btn.active {
+		background: var(--color-accent-interactive-soft);
+		border-color: var(--color-accent-interactive-border);
+		color: var(--color-accent-interactive);
+		font-weight: var(--weight-semibold);
 	}
 	.meta-subtle {
 		font-size: var(--text-caption);

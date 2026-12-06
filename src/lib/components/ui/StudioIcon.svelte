@@ -42,7 +42,10 @@
 		| 'globe'
 		| 'chevron-down'
 		| 'panel-left'
-		| 'more';
+		| 'more'
+		| 'list'
+		| 'columns'
+		| 'minus';
 	let { name, size = 16 }: { name: StudioIconName; size?: number } = $props();
 	const paths: Record<StudioIconName, string> = {
 		close: 'M6 6l12 12M18 6L6 18',
@@ -86,7 +89,10 @@
 		globe: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z',
 		'chevron-down': 'M6 9l6 6 6-6',
 		'panel-left': 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5zM9 3v18',
-		more: 'M5 12h.01M12 12h.01M19 12h.01'
+		more: 'M5 12h.01M12 12h.01M19 12h.01',
+		list: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
+		columns: 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5zM9 3v18M15 3v18',
+		minus: 'M5 12h14'
 	};
 </script>
 
