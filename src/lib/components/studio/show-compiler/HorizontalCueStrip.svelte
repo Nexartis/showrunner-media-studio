@@ -92,6 +92,11 @@
 
 	let scrollerEl = $state<HTMLDivElement | null>(null);
 	let draggingIdx = $state<number | null>(null);
+	let isZooming = $state(false);
+	let zoomIdleTimer: ReturnType<typeof setTimeout> | null = null;
+	let panning = $state(false);
+	let panStartX = 0;
+	let panStartScroll = 0;
 	let openTransitionPopover = $state<{ index: number; x: number; y: number } | null>(null);
 
 	function cardWidthPx(item: CatalogItem | undefined, cue: CompItemRef): number {
@@ -126,17 +131,64 @@
 
 	function handleWheel(event: WheelEvent): void {
 		if (!scrollerEl) return;
+		// Trackpad pinch (ctrlKey on macOS WebKit) or Ctrl/Cmd + mouse wheel -> smooth proportional zoom
 		if (event.ctrlKey || event.metaKey) {
 			event.preventDefault();
-			const delta = event.deltaY < 0 ? 0.15 : -0.15;
-			const next = Math.min(MAX_TIMELINE_ZOOM, Math.max(MIN_TIMELINE_ZOOM, zoom + delta));
+			const scaleFactor = event.deltaMode === 1 ? 0.08 : 0.0085;
+			const step = Math.max(-0.14, Math.min(0.14, -event.deltaY * scaleFactor));
+			if (Math.abs(step) < 0.002) return;
+			const next = Math.min(MAX_TIMELINE_ZOOM, Math.max(MIN_TIMELINE_ZOOM, zoom + step));
+			// Anchor zoom smoothly around the cursor's horizontal position in the strip
+			const rect = scrollerEl.getBoundingClientRect();
+			const cursorOffset = event.clientX - rect.left;
+			const prevScrollWidth = scrollerEl.scrollWidth;
+			const ratio =
+				prevScrollWidth > 0 ? (scrollerEl.scrollLeft + cursorOffset) / prevScrollWidth : 0;
+			isZooming = true;
+			if (zoomIdleTimer) clearTimeout(zoomIdleTimer);
+			zoomIdleTimer = setTimeout(() => {
+				isZooming = false;
+				zoomIdleTimer = null;
+			}, 140);
 			onZoomChange(next);
+			requestAnimationFrame(() => {
+				if (!scrollerEl) return;
+				const nextScrollWidth = scrollerEl.scrollWidth;
+				scrollerEl.scrollLeft = Math.max(0, ratio * nextScrollWidth - cursorOffset);
+			});
 			return;
 		}
-		// Map vertical mouse wheel smoothly onto horizontal scroll when there is horizontal overflow
-		if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && scrollerEl.scrollWidth > scrollerEl.clientWidth) {
+		// Never hijack native macOS two-finger horizontal trackpad inertia/momentum
+		if (Math.abs(event.deltaX) > 0) return;
+		// Pure vertical mouse wheel smoothly scrolls the horizontal strip
+		if (Math.abs(event.deltaY) > 0 && scrollerEl.scrollWidth > scrollerEl.clientWidth) {
 			event.preventDefault();
-			scrollerEl.scrollLeft += event.deltaY;
+			const multiplier = event.deltaMode === 1 ? 28 : 1;
+			scrollerEl.scrollLeft += event.deltaY * multiplier;
+		}
+	}
+
+	function handleStripPointerDown(event: PointerEvent): void {
+		if (event.button !== 0 || !scrollerEl) return;
+		const el = event.target instanceof Element ? event.target : null;
+		// Only drag-pan when grabbing empty track / ruler surface (never intercept cards or buttons)
+		if (el?.closest('.strip-card, .transition-card, .strip-append-card, button')) return;
+		panning = true;
+		panStartX = event.clientX;
+		panStartScroll = scrollerEl.scrollLeft;
+		scrollerEl.setPointerCapture?.(event.pointerId);
+	}
+
+	function handleStripPointerMove(event: PointerEvent): void {
+		if (!panning || !scrollerEl) return;
+		scrollerEl.scrollLeft = panStartScroll - (event.clientX - panStartX);
+	}
+
+	function handleStripPointerUp(event: PointerEvent): void {
+		if (!panning || !scrollerEl) return;
+		panning = false;
+		if (scrollerEl.hasPointerCapture?.(event.pointerId)) {
+			scrollerEl.releasePointerCapture(event.pointerId);
 		}
 	}
 
@@ -192,14 +244,21 @@
 	const defaultTpl = $derived(getTransitionTemplate(defaultTransitionTemplate));
 </script>
 
+<!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
 	bind:this={scrollerEl}
 	class="horizontal-cue-strip"
 	class:zoom-compact={zoom < 0.8}
 	class:zoom-detailed={zoom >= 1.35}
+	class:zooming={isZooming}
+	class:panning
 	data-testid="compiler-horizontal-strip"
 	data-oaei-target="compiler-running-order"
 	onwheel={handleWheel}
+	onpointerdown={handleStripPointerDown}
+	onpointermove={handleStripPointerMove}
+	onpointerup={handleStripPointerUp}
+	onpointercancel={handleStripPointerUp}
 >
 	<div class="strip-track">
 		{#each items as cue, index (`${cue.id}-${index}`)}
@@ -235,7 +294,6 @@
 					class:is-dragging={draggingIdx === index}
 					class:drag-over={dragOverIndex === index}
 					draggable={!reviewOnly}
-					title="Click to play · Right-click for full metadata card"
 					ondragstart={() => {
 						draggingIdx = index;
 						onDragStartCue(index);
@@ -258,8 +316,15 @@
 					}}
 					onclick={(e) => {
 						const el = e.target instanceof Element ? e.target : null;
-						if (el?.closest('.card-quick-actions, .role-pill, .gap-chip')) return;
+						if (el?.closest('.card-quick-actions, .role-pill')) return;
 						onSelectCue(index, true);
+					}}
+					ondblclick={(e) => {
+						const el = e.target instanceof Element ? e.target : null;
+						if (el?.closest('.card-quick-actions, .role-pill')) return;
+						e.preventDefault();
+						e.stopPropagation();
+						onOpenMetadata(cue.id);
 					}}
 					oncontextmenu={(e) => {
 						e.preventDefault();
@@ -275,20 +340,18 @@
 								class:clear={safety === 'clear'}
 								class:warn={safety === 'needs_review'}
 								class:danger={safety === 'blocked'}
-								title={`QC safety: ${safety}`}
 							></span>
 						{/if}
 						<span class="card-dur">{formatDuration(item?.durationSeconds)}</span>
 
-						<div class="card-quick-actions">
-							{#if !reviewOnly}
+						{#if !reviewOnly}
+							<div class="card-quick-actions">
 								<button
 									type="button"
 									class="card-mini-btn"
 									disabled={index === 0}
 									onclick={() => onMoveCue(index, -1)}
 									aria-label="Move cue earlier"
-									title="Move left"
 								>
 									<StudioIcon name="back" size={11} />
 								</button>
@@ -298,45 +361,32 @@
 									disabled={index === items.length - 1}
 									onclick={() => onMoveCue(index, 1)}
 									aria-label="Move cue later"
-									title="Move right"
 								>
 									<StudioIcon name="forward" size={11} />
 								</button>
-							{/if}
-							<button
-								type="button"
-								class="card-mini-btn"
-								onclick={() => onOpenMetadata(cue.id)}
-								aria-label="Open full metadata card"
-								title="Full metadata (Right-click)"
-							>
-								<StudioIcon name="info" size={11} />
-							</button>
-							{#if !reviewOnly}
 								<button
 									type="button"
 									class="card-mini-btn danger"
 									onclick={() => onRemoveCue(index)}
 									aria-label="Remove cue"
-									title="Remove from order"
 								>
 									<StudioIcon name="close" size={11} />
 								</button>
-							{/if}
-						</div>
+							</div>
+						{/if}
 					</div>
 
 					<div class="card-body">
-						<strong class="card-title" title={item?.title || item?.name || cue.id}>
+						<strong class="card-title">
 							{item?.title || item?.name || cue.id}
 						</strong>
-						<span class="card-artist" title={item?.creatorName || item?.artist || ''}>
+						<span class="card-artist">
 							{item?.creatorName || item?.artist || (cue.kind === 'bumper' ? 'Station Bumper' : 'Unknown creator')}
 							{#if zoom >= 1.25 && item?.genre} · {item.genre}{/if}
 							{#if zoom >= 1.5 && item?.bpm} · {item.bpm} BPM{/if}
 						</span>
 						{#if (showCueRationales || zoom >= 1.75) && rationaleByClipId?.[cue.id]}
-							<p class="card-rationale" title={rationaleByClipId[cue.id]}>
+							<p class="card-rationale">
 								{rationaleByClipId[cue.id]}
 							</p>
 						{/if}
@@ -349,27 +399,19 @@
 								class="role-pill bumper"
 								disabled={reviewOnly}
 								onclick={() => onCycleBumperRole(index)}
-								title="Click to cycle bumper role"
 							>
 								{humanCueRoleLabel(cue.role) || 'Bumper'}
 							</button>
 						{:else if cue.role}
 							<span class="role-pill">{humanCueRoleLabel(cue.role)}</span>
-						{:else}
-							<span class="card-hint-subtle">Right-click · meta</span>
 						{/if}
 						{#if repeatArtist}
-							<span class="gap-chip" title="Back-to-back tracks by same creator">Repeat</span>
+							<span class="gap-chip">Repeat</span>
 						{/if}
 						{#if gaps.length > 0}
-							<button
-								type="button"
-								class="gap-chip"
-								onclick={() => onOpenMetadata(cue.id)}
-								title={`Missing: ${gaps.join(', ')}`}
-							>
+							<span class="gap-chip">
 								{gaps.length} gap{gaps.length === 1 ? '' : 's'}
-							</button>
+							</span>
 						{/if}
 					</div>
 
@@ -527,12 +569,21 @@
 		min-height: 152px;
 		overflow-x: auto;
 		overflow-y: hidden;
+		overscroll-behavior-x: contain;
+		touch-action: pan-x;
+		-webkit-overflow-scrolling: touch;
 		padding: 0.25rem 0.25rem 0.65rem;
 		background: var(--color-surface-sunken);
 		border: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-md);
 		display: flex;
 		align-items: stretch;
+		cursor: grab;
+	}
+
+	.horizontal-cue-strip.panning {
+		cursor: grabbing;
+		user-select: none;
 	}
 
 	.strip-track {
@@ -550,6 +601,11 @@
 		flex-shrink: 0;
 		gap: 0.3rem;
 		transition: width var(--duration-fast) var(--ease-standard);
+	}
+
+	.horizontal-cue-strip.zooming .strip-slot,
+	.horizontal-cue-strip.zooming .transition-slot {
+		transition: none;
 	}
 
 	.append-slot {
@@ -798,18 +854,6 @@
 		min-height: 20px;
 	}
 
-	.card-hint-subtle {
-		font-size: var(--text-2xs);
-		color: var(--color-text-faint);
-		opacity: 0;
-		white-space: nowrap;
-		transition: opacity var(--duration-fast) var(--ease-standard);
-	}
-
-	.strip-card:hover .card-hint-subtle {
-		opacity: 0.85;
-	}
-
 	.role-pill {
 		font-size: var(--text-2xs);
 		font-weight: var(--weight-semibold);
@@ -839,7 +883,6 @@
 		color: var(--color-status-warn);
 		white-space: nowrap;
 		flex-shrink: 0;
-		cursor: pointer;
 	}
 
 	.card-playhead-track {

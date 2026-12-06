@@ -1,6 +1,15 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- Copyright (c) 2026 Nexartis, LLC. All rights reserved. -->
+<!--
+  Streamlined, auto-saving Full Metadata Inspector Card.
+  - Opened strictly via right-click or double-tap.
+  - Every edit auto-saves cleanly (450ms debounce + flush on blur/close) — no Save button required.
+  - Shows only essential editorial/attribution fields by default; technical specs & DIDs stay neatly collapsed.
+-->
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import './studio-controls.css';
+	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import type { CatalogItem, CorrectionEntry } from '$lib/show-compiler/client';
 	import { formatDuration, synthesizedTags } from '$lib/show-compiler/client';
 
@@ -27,84 +36,150 @@
 	}: Props = $props();
 
 	let creatorName = $state('');
-	let creatorDid = $state('');
 	let label = $state('');
-	let contentDid = $state('');
 	let genre = $state('');
+	let note = $state('');
+	let creatorDid = $state('');
+	let contentDid = $state('');
+	let reviewStatus = $state<'clear' | 'sent_back' | 'resolved'>('clear');
 	let reviewReason = $state('');
+
 	let hydratedItemId = $state<string | null>(null);
 	let hydratedUpdatedAt = $state<string | null>(null);
+	let dirty = $state(false);
+	let justSaved = $state(false);
+	let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
+	let savedBadgeTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function clearTimers(): void {
+		if (autoSaveTimer) {
+			clearTimeout(autoSaveTimer);
+			autoSaveTimer = null;
+		}
+		if (savedBadgeTimer) {
+			clearTimeout(savedBadgeTimer);
+			savedBadgeTimer = null;
+		}
+	}
+
+	onDestroy(clearTimers);
 
 	$effect(() => {
 		if (!item) {
+			clearTimers();
 			hydratedItemId = null;
 			hydratedUpdatedAt = null;
+			dirty = false;
+			justSaved = false;
 			return;
 		}
-		// Never clobber unsaved user edits when a 409 conflict brings back latest server data!
 		const sameItem = hydratedItemId === item.id;
 		if (sameItem && conflictLatest) return;
 		const corrStamp = correction?.updatedAt ?? null;
-		if (sameItem && hydratedUpdatedAt === corrStamp) return;
+		if (sameItem && (hydratedUpdatedAt === corrStamp || dirty)) return;
 		hydratedItemId = item.id;
 		hydratedUpdatedAt = corrStamp;
 		creatorName = correction?.creatorName ?? item.creatorName ?? item.artist ?? '';
-		creatorDid = correction?.creatorDid ?? item.creatorDid ?? '';
 		label = correction?.label ?? item.label ?? item.brandingLabel ?? '';
-		contentDid = correction?.contentDid ?? item.contentDid ?? '';
 		genre = correction?.genre ?? item.genre ?? '';
+		note = correction?.note ?? '';
+		creatorDid = correction?.creatorDid ?? item.creatorDid ?? '';
+		contentDid = correction?.contentDid ?? item.contentDid ?? '';
+		reviewStatus =
+			correction?.review?.state === 'sent_back'
+				? 'sent_back'
+				: correction?.review?.state === 'resolved'
+					? 'resolved'
+					: 'clear';
 		reviewReason = correction?.review?.reason ?? '';
+		dirty = false;
 	});
 
-	function handleWindowKeydown(event: KeyboardEvent) {
+	function buildPatch(): CorrectionEntry {
+		return {
+			creatorName: creatorName.trim(),
+			label: label.trim(),
+			...(genre.trim() ? { genre: genre.trim() } : { genre: '' }),
+			...(note.trim() ? { note: note.trim() } : { note: '' }),
+			creatorDid: creatorDid.trim(),
+			contentDid: contentDid.trim(),
+			flaggedForReview: reviewStatus === 'sent_back',
+			review:
+				reviewStatus === 'clear'
+					? null
+					: {
+							state: reviewStatus,
+							...(reviewStatus === 'sent_back' && reviewReason.trim()
+								? { reason: reviewReason.trim() }
+								: {}),
+							at: new Date().toISOString()
+						}
+		};
+	}
+
+	async function persistNow(): Promise<void> {
+		if (autoSaveTimer) {
+			clearTimeout(autoSaveTimer);
+			autoSaveTimer = null;
+		}
+		if (!item || readOnly || !dirty) return;
+		const targetId = item.id;
+		dirty = false;
+		await onSave(targetId, buildPatch());
+		justSaved = true;
+		if (savedBadgeTimer) clearTimeout(savedBadgeTimer);
+		savedBadgeTimer = setTimeout(() => {
+			justSaved = false;
+			savedBadgeTimer = null;
+		}, 1800);
+	}
+
+	function scheduleAutoSave(): void {
+		if (!item || readOnly) return;
+		dirty = true;
+		justSaved = false;
+		if (autoSaveTimer) clearTimeout(autoSaveTimer);
+		autoSaveTimer = setTimeout(() => {
+			autoSaveTimer = null;
+			void persistNow();
+		}, 450);
+	}
+
+	function selectReviewStatus(next: 'clear' | 'sent_back' | 'resolved'): void {
+		if (!item || readOnly) return;
+		reviewStatus = next;
+		dirty = true;
+		void persistNow();
+	}
+
+	async function handleClose(): Promise<void> {
+		if (dirty && item && !readOnly) {
+			await persistNow();
+		}
+		onClose();
+	}
+
+	function handleWindowKeydown(event: KeyboardEvent): void {
 		if (event.key === 'Escape' && item) {
 			event.preventDefault();
-			onClose();
+			void handleClose();
 		}
 	}
 
-	const missingFields = $derived.by(() => {
-		if (!item || item.kind !== 'clip') return [];
-		const missing: string[] = [];
-		if (!creatorName.trim()) missing.push('creator');
-		if (!creatorDid.trim()) missing.push('creator DID');
-		if (!contentDid.trim()) missing.push('content DID');
-		if (!label.trim()) missing.push('label');
-		return missing;
-	});
-
-	const reviewState = $derived(correction?.review?.state ?? null);
-
-	async function submitMetadata(event: SubmitEvent) {
-		event.preventDefault();
-		if (!item || readOnly) return;
-		await onSave(item.id, {
-			creatorName: creatorName.trim(),
-			creatorDid: creatorDid.trim(),
-			label: label.trim(),
-			contentDid: contentDid.trim(),
-			...(genre.trim() ? { genre: genre.trim() } : {})
-		});
-	}
-
-	async function setReview(state: 'sent_back' | 'resolved') {
-		if (!item || readOnly) return;
-		await onSave(item.id, {
-			flaggedForReview: state === 'sent_back',
-			review: {
-				state,
-				...(reviewReason.trim() ? { reason: reviewReason.trim() } : {}),
-				at: new Date().toISOString()
-			}
-		});
-	}
-
-	const rawFields = $derived.by(() => {
-		if (!item) return [];
-		return Object.entries(item)
-			.filter(([k, v]) => v !== undefined && v !== null && v !== '' && k !== 'browserPreview')
-			.map(([k, v]) => [k, typeof v === 'object' ? JSON.stringify(v) : String(v)] as const);
-	});
+	const kindLabel = $derived(item?.kind === 'bumper' ? 'Bumper' : 'Music Video');
+	const safetyLabel = $derived(item?.safetyStatus ?? item?.safety ?? null);
+	const tagsList = $derived(item ? synthesizedTags(item) : []);
+	const hasTechnicalSpecs = $derived(
+		Boolean(
+			item &&
+				(item.width ||
+					item.videoCodec ||
+					item.integratedLufs !== undefined ||
+					item.bpm !== undefined ||
+					tagsList.length > 0 ||
+					item.path)
+		)
+	);
 </script>
 
 <svelte:window onkeydown={handleWindowKeydown} />
@@ -113,345 +188,568 @@
 	<div
 		class="drawer-backdrop"
 		role="presentation"
-		onclick={() => {
-			if (!saving) onClose();
-		}}
+		onclick={() => void handleClose()}
 	></div>
 	<div
-		class="drawer"
+		class="inspector-panel"
 		role="dialog"
 		aria-modal="true"
-		aria-label="Media metadata and review drawer"
+		aria-label="Media metadata editor"
+		data-testid="metadata-inspector-drawer"
 	>
-		<header class="drawer-header">
-			<div class="drawer-title-wrap">
+		<!-- Clean Sticky Header -->
+		<header class="inspector-head">
+			<div class="inspector-title-block">
 				<h2>{item.title || item.name}</h2>
-				<p class="subtitle">{item.kind} · {formatDuration(item.durationSeconds)}</p>
+				<div class="inspector-meta-line">
+					<span>{kindLabel}</span>
+					<span>·</span>
+					<span class="mono">{formatDuration(item.durationSeconds)}</span>
+					{#if item.width && item.height}
+						<span>·</span>
+						<span class="mono">{item.width}×{item.height}</span>
+					{/if}
+					{#if safetyLabel && safetyLabel !== 'unknown'}
+						<span
+							class="safety-pill"
+							class:ok={safetyLabel === 'clear'}
+							class:warn={safetyLabel === 'needs_review'}
+							class:danger={safetyLabel === 'blocked'}
+						>
+							{safetyLabel === 'clear' ? 'QC Clear' : safetyLabel.replaceAll('_', ' ')}
+						</span>
+					{/if}
+				</div>
 			</div>
-			<div class="header-actions">
+
+			<div class="inspector-head-actions">
+				{#if readOnly}
+					<span class="save-pill">Read-only</span>
+				{:else if saving || dirty}
+					<span class="save-pill active" role="status">Saving…</span>
+				{:else if justSaved}
+					<span class="save-pill saved" role="status">Saved</span>
+				{/if}
+
 				{#if onAudition}
-					<button type="button" class="btn-ghost" onclick={() => onAudition?.(item)}>
-						Play video
+					<button
+						type="button"
+						class="head-icon-btn"
+						onclick={() => onAudition?.(item)}
+						aria-label="Play video"
+						title="Play video"
+					>
+						<StudioIcon name="play" size={14} />
 					</button>
 				{/if}
 				<button
 					type="button"
-					class="btn-ghost"
-					disabled={saving}
-					onclick={onClose}
-					aria-label="Close drawer"
+					class="head-icon-btn"
+					onclick={() => void handleClose()}
+					aria-label="Close inspector"
+					title="Close (Esc)"
 				>
-					Close
+					<StudioIcon name="close" size={15} />
 				</button>
 			</div>
 		</header>
 
-		{#if conflictLatest}
-			<div class="conflict-alert" role="alert">
-				<strong>Corrections updated elsewhere.</strong> Your unsaved edits are preserved below.
-				Latest saved — creator: <code>{conflictLatest.creatorName ?? '—'}</code>, creator DID:
-				<code>{conflictLatest.creatorDid ?? '—'}</code>, content DID:
-				<code>{conflictLatest.contentDid ?? '—'}</code>, label:
-				<code>{conflictLatest.label ?? '—'}</code>. Save again to apply your changes.
-			</div>
-		{/if}
+		<div class="inspector-body">
+			{#if conflictLatest}
+				<div class="conflict-banner" role="alert">
+					Updated elsewhere while editing. Your edits below will overwrite on your next change.
+				</div>
+			{/if}
 
-		<section class="section">
-			<div class="section-head">
-				<h4>Review Status</h4>
-				<span class="chip" data-state={reviewState ?? 'pending'}>
-					{#if reviewState === 'sent_back'}
-						Sent back for review
-					{:else if reviewState === 'resolved'}
+			<!-- Primary Editorial Fields (Auto-Save) -->
+			<section class="field-group" aria-label="Primary metadata">
+				<label class="field">
+					<span class="field-label">Artist / Creator</span>
+					<input
+						type="text"
+						bind:value={creatorName}
+						maxlength="300"
+						placeholder="Creator or band name"
+						disabled={readOnly}
+						oninput={scheduleAutoSave}
+						onblur={() => void persistNow()}
+					/>
+				</label>
+
+				<label class="field">
+					<span class="field-label">On-Screen Label / Handle</span>
+					<input
+						type="text"
+						bind:value={label}
+						maxlength="200"
+						placeholder="@handle or credit label"
+						disabled={readOnly}
+						oninput={scheduleAutoSave}
+						onblur={() => void persistNow()}
+					/>
+				</label>
+
+				<label class="field">
+					<span class="field-label">Genre</span>
+					<input
+						type="text"
+						bind:value={genre}
+						maxlength="120"
+						placeholder="e.g. Synthwave, Indie Pop, Hip-Hop"
+						disabled={readOnly}
+						oninput={scheduleAutoSave}
+						onblur={() => void persistNow()}
+					/>
+				</label>
+
+				<label class="field">
+					<span class="field-label">Producer Note</span>
+					<textarea
+						rows="2"
+						bind:value={note}
+						maxlength="500"
+						placeholder="Optional pacing, vibe, or broadcast note…"
+						disabled={readOnly}
+						oninput={scheduleAutoSave}
+						onblur={() => void persistNow()}
+					></textarea>
+				</label>
+			</section>
+
+			<!-- Clean 3-State Review Status -->
+			<section class="field-group" aria-label="Curator review status">
+				<span class="field-label">Review Status</span>
+				<div class="status-segmented" role="group" aria-label="Set review status">
+					<button
+						type="button"
+						class="seg-btn"
+						class:active={reviewStatus === 'clear'}
+						disabled={readOnly}
+						onclick={() => selectReviewStatus('clear')}
+					>
+						Clear
+					</button>
+					<button
+						type="button"
+						class="seg-btn warn"
+						class:active={reviewStatus === 'sent_back'}
+						disabled={readOnly}
+						onclick={() => selectReviewStatus('sent_back')}
+					>
+						Needs Fix
+					</button>
+					<button
+						type="button"
+						class="seg-btn ok"
+						class:active={reviewStatus === 'resolved'}
+						disabled={readOnly}
+						onclick={() => selectReviewStatus('resolved')}
+					>
 						Reviewed
-					{:else if missingFields.length > 0}
-						Needs metadata ({missingFields.join(', ')})
-					{:else}
-						Ready
-					{/if}
-				</span>
-			</div>
-			<textarea
-				rows="2"
-				bind:value={reviewReason}
-				placeholder="Review note or send-back reason…"
-				aria-label="Review note"
-			></textarea>
-			<div class="button-row">
-				<button
-					type="button"
-					class="btn-warn"
-					disabled={saving || readOnly}
-					onclick={() => void setReview('sent_back')}
-				>
-					Send back for review
-				</button>
-				<button
-					type="button"
-					class="btn-ghost"
-					disabled={saving || readOnly}
-					onclick={() => void setReview('resolved')}
-				>
-					Mark reviewed
-				</button>
-			</div>
-		</section>
+					</button>
+				</div>
 
-		<form class="section" onsubmit={submitMetadata}>
-			<div class="section-head">
-				<h4>Identity &amp; Attribution Corrections</h4>
-				{#if correction?.updatedAt}
-					<span class="chip" data-state="resolved">Correction saved</span>
+				{#if reviewStatus === 'sent_back'}
+					<label class="field">
+						<span class="field-label">Fix Reason</span>
+						<textarea
+							rows="2"
+							bind:value={reviewReason}
+							placeholder="Describe what needs attention before broadcast…"
+							disabled={readOnly}
+							oninput={scheduleAutoSave}
+							onblur={() => void persistNow()}
+						></textarea>
+					</label>
 				{/if}
-			</div>
-			<label>
-				<span>Creator name</span>
-				<input type="text" bind:value={creatorName} maxlength="300" disabled={readOnly} />
-			</label>
-			<label>
-				<span>Creator DID</span>
-				<input
-					type="text"
-					bind:value={creatorDid}
-					maxlength="300"
-					placeholder="did:ric:..."
-					disabled={readOnly}
-				/>
-			</label>
-			<label>
-				<span>Content DID</span>
-				<input
-					type="text"
-					bind:value={contentDid}
-					maxlength="300"
-					placeholder="did:ric:..."
-					disabled={readOnly}
-				/>
-			</label>
-			<label>
-				<span>Label / Branding</span>
-				<input type="text" bind:value={label} maxlength="200" disabled={readOnly} />
-			</label>
-			<label>
-				<span>Genre</span>
-				<input type="text" bind:value={genre} maxlength="120" disabled={readOnly} />
-			</label>
-			<button type="submit" class="btn-primary" disabled={saving || readOnly}>
-				{saving ? 'Saving…' : 'Save correction'}
-			</button>
-		</form>
+			</section>
 
-		<section class="section">
-			<h4>Technical &amp; Custody</h4>
-			<dl class="meta-grid">
-				<dt>SHA-256</dt>
-				<dd class="path-cell"><code>{item.sha256 || 'missing'}</code></dd>
-				<dt>Resolution</dt>
-				<dd>
-					{item.width && item.height ? `${item.width}×${item.height}` : '—'}
-					{item.fps ? ` · ${item.fps.toFixed(2)} fps` : ''}
-				</dd>
-				<dt>Codecs</dt>
-				<dd>
-					{item.videoCodec ?? '—'} / {item.audioCodec ?? (item.hasAudio ? 'audio' : 'silent')}
-					{item.audioChannels ? ` (${item.audioChannels}ch)` : ''}
-					{item.audioSampleRate ? ` · ${item.audioSampleRate} Hz` : ''}
-				</dd>
-				<dt>Loudness</dt>
-				<dd>
-					{item.integratedLufs !== undefined ? `${item.integratedLufs.toFixed(1)} LUFS` : '—'}
-					{item.truePeakDbtp !== undefined ? ` · ${item.truePeakDbtp.toFixed(1)} dBTP` : ''}
-				</dd>
-				<dt>Safety</dt>
-				<dd>
-					{item.safetyStatus ?? item.safety ?? 'unscreened'}
-					{#if typeof item.safetyConfidence === 'number'}
-						({Math.round(item.safetyConfidence * 100)}%)
+			<!-- Optional Collapsed Identifiers & Technical Specs -->
+			<details class="advanced-disclosure">
+				<summary>Identifiers &amp; Technical</summary>
+				<div class="advanced-content">
+					<div class="field-row-2">
+						<label class="field">
+							<span class="field-label">Creator DID</span>
+							<input
+								type="text"
+								class="mono-input"
+								bind:value={creatorDid}
+								maxlength="300"
+								placeholder="did:webvh:…"
+								disabled={readOnly}
+								oninput={scheduleAutoSave}
+								onblur={() => void persistNow()}
+							/>
+						</label>
+						<label class="field">
+							<span class="field-label">Content DID</span>
+							<input
+								type="text"
+								class="mono-input"
+								bind:value={contentDid}
+								maxlength="300"
+								placeholder="did:ric:…"
+								disabled={readOnly}
+								oninput={scheduleAutoSave}
+								onblur={() => void persistNow()}
+							/>
+						</label>
+					</div>
+
+					{#if hasTechnicalSpecs}
+						<dl class="spec-list">
+							{#if item.bpm !== undefined || item.key}
+								<dt>Tempo / Key</dt>
+								<dd>{item.bpm ? `${item.bpm} BPM` : '—'}{item.key ? ` · ${item.key}` : ''}</dd>
+							{/if}
+							{#if item.integratedLufs !== undefined}
+								<dt>Loudness</dt>
+								<dd class="mono">
+									{item.integratedLufs.toFixed(1)} LUFS{item.truePeakDbtp !== undefined
+										? ` · ${item.truePeakDbtp.toFixed(1)} dBTP`
+										: ''}
+								</dd>
+							{/if}
+							{#if item.videoCodec || item.audioCodec}
+								<dt>Codecs</dt>
+								<dd class="mono">
+									{item.videoCodec ?? '—'} / {item.audioCodec ?? (item.hasAudio ? 'audio' : 'silent')}
+								</dd>
+							{/if}
+							{#if tagsList.length > 0}
+								<dt>Tags</dt>
+								<dd>{tagsList.join(', ')}</dd>
+							{/if}
+							{#if item.path}
+								<dt>File</dt>
+								<dd class="mono break-all">{item.path}</dd>
+							{/if}
+						</dl>
 					{/if}
-					{#if item.safetyProvider} · {item.safetyProvider}{/if}
-				</dd>
-				{#if item.handle}
-					<dt>Attribution</dt>
-					<dd>{item.handle}</dd>
-				{/if}
-				{#if item.bpm !== undefined || item.key}
-					<dt>BPM / Key</dt>
-					<dd>{item.bpm ?? '—'} / {item.key ?? '—'}</dd>
-				{/if}
-				{#if item.isrc}
-					<dt>ISRC</dt>
-					<dd><code>{item.isrc}</code></dd>
-				{/if}
-				<dt>Tags</dt>
-				<dd>{synthesizedTags(item).join(', ') || '—'}</dd>
-				<dt>Path</dt>
-				<dd class="path-cell"><code>{item.path}</code></dd>
-			</dl>
-			<details class="raw-details">
-				<summary>Raw catalog fields ({rawFields.length})</summary>
-				<dl class="meta-grid raw-grid">
-					{#each rawFields as [k, v] (k)}
-						<dt>{k}</dt>
-						<dd class="path-cell"><code>{v}</code></dd>
-					{/each}
-				</dl>
+				</div>
 			</details>
-		</section>
+		</div>
 	</div>
 {/if}
 
 <style>
 	.drawer-backdrop {
 		position: fixed;
-		top: var(--shell-topbar-height, 0px);
-		left: 0;
-		right: 0;
-		bottom: 0;
-		background: var(--color-surface-scrim);
+		inset: 0;
+		background: var(--color-overlay-scrim-soft);
 		z-index: var(--z-drawer);
 	}
-	.drawer {
+
+	.inspector-panel {
 		position: fixed;
-		top: var(--shell-topbar-height, 0px);
+		top: var(--shell-topbar-height, 44px);
 		right: 0;
 		bottom: 0;
-		width: min(460px, 95vw);
+		width: min(408px, 94vw);
 		background: var(--color-surface-card);
 		border-left: 1px solid var(--color-border-strong);
-		box-shadow: var(--shadow-lg);
+		box-shadow: var(--shadow-dock);
 		z-index: var(--z-drawer-panel);
-		overflow-y: auto;
-		padding: 0 1rem 1rem;
 		display: flex;
 		flex-direction: column;
-		gap: 1rem;
 		color: var(--color-text-primary);
+		overflow: hidden;
 	}
-	.raw-details {
-		margin-top: 0.4rem;
-		border-top: 1px solid var(--color-border-subtle);
-		padding-top: 0.45rem;
-		font-size: var(--text-2xs);
-	}
-	.raw-details summary {
-		cursor: pointer;
-		color: var(--color-text-secondary);
-		font-weight: 500;
-	}
-	.raw-grid {
-		margin-top: 0.4rem;
-	}
-	.drawer-header {
-		position: sticky;
-		top: 0;
-		z-index: var(--z-sticky);
-		background: var(--color-surface-card);
+
+	.inspector-head {
 		display: flex;
-		justify-content: space-between;
 		align-items: flex-start;
-		gap: 0.75rem;
+		justify-content: space-between;
+		gap: var(--space-3);
+		padding: var(--space-4) var(--space-4) var(--space-3);
 		border-bottom: 1px solid var(--color-border-subtle);
-		padding: 1rem 0 0.75rem;
+		background: var(--color-surface-sunken);
+		flex-shrink: 0;
 	}
-	.drawer-title-wrap {
+
+	.inspector-title-block {
 		min-width: 0;
 		flex: 1;
 	}
-	.drawer-header h2 {
+
+	.inspector-title-block h2 {
 		margin: 0;
 		font-size: var(--text-md);
-		font-weight: var(--weight-bold);
+		font-weight: var(--weight-semibold);
+		line-height: var(--leading-snug);
+		color: var(--color-text-primary);
 		overflow-wrap: anywhere;
 	}
-	.subtitle {
-		margin: 0.25rem 0 0;
-		font-size: var(--text-xs);
+
+	.inspector-meta-line {
+		margin-top: 4px;
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 6px;
+		font-size: var(--text-caption);
 		color: var(--color-text-muted);
 	}
-	.header-actions {
-		display: flex;
-		gap: 0.5rem;
+
+	.mono {
+		font-family: var(--font-mono);
+		font-variant-numeric: tabular-nums;
 	}
-	.conflict-alert {
-		background: var(--color-status-warn-soft);
-		border: 1px solid var(--color-status-warn);
-		color: var(--color-text-primary);
-		padding: 0.65rem;
-		border-radius: var(--radius-md);
-		font-size: var(--text-xs);
-	}
-	.section {
-		display: flex;
-		flex-direction: column;
-		gap: 0.5rem;
-		background: var(--color-surface-raised);
-		border: 1px solid var(--color-border-subtle);
-		border-radius: var(--radius-md);
-		padding: 0.75rem;
-	}
-	.section h4 {
-		margin: 0;
-		font-size: var(--text-sm);
-		color: var(--color-text-secondary);
-	}
-	.section-head {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		gap: 0.5rem;
-	}
-	.chip {
-		font-size: var(--text-xs);
-		padding: 0.15rem 0.5rem;
+
+	.safety-pill {
+		padding: 1px 6px;
 		border-radius: var(--radius-full);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-semibold);
 		background: var(--color-surface-overlay);
 		color: var(--color-text-secondary);
 	}
-	.chip[data-state='sent_back'] {
-		background: var(--color-status-warn-soft);
-		color: var(--color-status-warn);
-	}
-	.chip[data-state='resolved'] {
+
+	.safety-pill.ok {
 		background: var(--color-status-ok-soft);
 		color: var(--color-status-ok);
 	}
-	label {
+
+	.safety-pill.warn {
+		background: var(--color-status-warn-soft);
+		color: var(--color-status-warn);
+	}
+
+	.safety-pill.danger {
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
+	}
+
+	.inspector-head-actions {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		flex-shrink: 0;
+	}
+
+	.save-pill {
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-semibold);
+		padding: 2px 8px;
+		border-radius: var(--radius-full);
+		background: var(--color-surface-overlay);
+		color: var(--color-text-muted);
+		white-space: nowrap;
+	}
+
+	.save-pill.active {
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
+	}
+
+	.save-pill.saved {
+		background: var(--color-status-ok-soft);
+		color: var(--color-status-ok);
+	}
+
+	.head-icon-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 28px;
+		height: 28px;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-card);
+		color: var(--color-text-muted);
+		cursor: pointer;
+		transition:
+			background-color var(--duration-fast) var(--ease-standard),
+			color var(--duration-fast) var(--ease-standard),
+			border-color var(--duration-fast) var(--ease-standard);
+	}
+
+	.head-icon-btn:hover {
+		background: var(--color-surface-overlay);
+		border-color: var(--color-border-strong);
+		color: var(--color-text-primary);
+	}
+
+	.inspector-body {
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow-y: auto;
+		padding: var(--space-4);
 		display: flex;
 		flex-direction: column;
-		gap: 0.2rem;
+		gap: var(--space-4);
+	}
+
+	.conflict-banner {
+		padding: var(--space-2) var(--space-3);
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-status-warn-border);
+		background: var(--color-status-warn-soft);
+		color: var(--color-status-warn);
 		font-size: var(--text-xs);
-		color: var(--color-text-muted);
+		line-height: var(--leading-snug);
 	}
-	input,
-	textarea {
-		background: var(--color-surface-inset);
-		border: 1px solid var(--color-border-strong);
-		border-radius: var(--radius-sm);
-		color: var(--color-text-primary);
-		padding: 0.45rem 0.55rem;
-		font-size: var(--text-sm);
-		font-family: inherit;
-	}
-	.button-row {
+
+	.field-group {
 		display: flex;
-		gap: 0.5rem;
-		flex-wrap: wrap;
+		flex-direction: column;
+		gap: var(--space-3);
 	}
-	.meta-grid {
-		display: grid;
-		grid-template-columns: 92px 1fr;
-		gap: 0.35rem 0.5rem;
-		margin: 0;
-		font-size: var(--text-xs);
+
+	.field {
+		display: flex;
+		flex-direction: column;
+		gap: 5px;
 	}
-	.meta-grid dt {
+
+	.field-label {
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-semibold);
+		text-transform: uppercase;
+		letter-spacing: var(--tracking-wide);
 		color: var(--color-text-muted);
 	}
-	.meta-grid dd {
-		margin: 0;
-		word-break: break-word;
+
+	.field input,
+	.field textarea {
+		width: 100%;
+		padding: 8px 10px;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-inset);
+		color: var(--color-text-primary);
+		font-size: var(--text-sm);
+		line-height: var(--leading-snug);
+		transition:
+			border-color var(--duration-fast) var(--ease-standard),
+			background-color var(--duration-fast) var(--ease-standard);
 	}
-	.path-cell code {
-		font-size: var(--text-2xs);
+
+	.field input:hover:not(:disabled),
+	.field textarea:hover:not(:disabled) {
+		border-color: var(--color-border-strong);
+	}
+
+	.field input:focus,
+	.field textarea:focus {
+		outline: none;
+		border-color: var(--color-accent-interactive);
+		background: var(--color-surface-sunken);
+	}
+
+	.field textarea {
+		resize: vertical;
+		min-height: 58px;
+	}
+
+	.mono-input {
+		font-family: var(--font-mono);
+		font-size: var(--text-xs);
+	}
+
+	.status-segmented {
+		display: grid;
+		grid-template-columns: repeat(3, 1fr);
+		gap: 4px;
+		padding: 3px;
+		border-radius: var(--radius-lg);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-sunken);
+	}
+
+	.seg-btn {
+		height: 30px;
+		border-radius: var(--radius-md);
+		border: 1px solid transparent;
+		background: transparent;
+		color: var(--color-text-muted);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-medium);
+		cursor: pointer;
+		transition:
+			background-color var(--duration-fast) var(--ease-standard),
+			border-color var(--duration-fast) var(--ease-standard),
+			color var(--duration-fast) var(--ease-standard);
+	}
+
+	.seg-btn:hover:not(:disabled) {
+		background: var(--color-surface-overlay);
+		color: var(--color-text-primary);
+	}
+
+	.seg-btn.active {
+		background: var(--color-accent-interactive-soft);
+		border-color: var(--color-accent-interactive-border);
+		color: var(--color-accent-interactive);
+		font-weight: var(--weight-semibold);
+	}
+
+	.seg-btn.warn.active {
+		background: var(--color-status-warn-soft);
+		border-color: var(--color-status-warn-border);
+		color: var(--color-status-warn);
+	}
+
+	.seg-btn.ok.active {
+		background: var(--color-status-ok-soft);
+		border-color: var(--color-status-ok-border);
+		color: var(--color-status-ok);
+	}
+
+	.advanced-disclosure {
+		border-top: 1px solid var(--color-border-subtle);
+		padding-top: var(--space-3);
+	}
+
+	.advanced-disclosure summary {
+		cursor: pointer;
+		font-size: var(--text-xs);
+		font-weight: var(--weight-medium);
+		color: var(--color-text-muted);
+		user-select: none;
+	}
+
+	.advanced-disclosure summary:hover {
+		color: var(--color-text-primary);
+	}
+
+	.advanced-content {
+		margin-top: var(--space-3);
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-3);
+	}
+
+	.field-row-2 {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-2);
+	}
+
+	.spec-list {
+		margin: 0;
+		padding: var(--space-3);
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-sunken);
+		display: grid;
+		grid-template-columns: 82px minmax(0, 1fr);
+		gap: 6px 10px;
+		font-size: var(--text-caption);
+	}
+
+	.spec-list dt {
+		color: var(--color-text-muted);
+	}
+
+	.spec-list dd {
+		margin: 0;
+		color: var(--color-text-secondary);
+		min-width: 0;
+	}
+
+	.break-all {
+		word-break: break-all;
 	}
 </style>

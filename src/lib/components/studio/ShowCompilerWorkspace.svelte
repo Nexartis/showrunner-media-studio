@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
-	import { onDestroy, onMount, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { TimelineRulerHeader, VideoScrubOverlay, WorkspaceHeader } from '$lib/components/shared';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
@@ -1244,8 +1244,14 @@
 				time: videoEl?.currentTime ?? 0
 			};
 		}
+		videoError = '';
+		playerCurrentTime = 0;
+		playerDuration = item.durationSeconds ?? 0;
 		pendingAutoplay = true;
 		auditionItem = item;
+		void tick().then(() => {
+			if (videoEl && videoEl.paused) triggerVideoPlay();
+		});
 		scrollActiveRowIntoView(`[data-oaei-target="compiler-catalog-item"][data-oaei-item-id="${CSS.escape(item.id)}"]`);
 	}
 
@@ -1276,6 +1282,8 @@
 			return;
 		}
 		const sameIndex = playerIndex === index;
+		const nextItem = catalogById.get(activeItems[index]?.id ?? '');
+		videoError = '';
 		playerIndex = index;
 		if (sameIndex && !wasAuditioning) {
 			if (videoEl) {
@@ -1290,7 +1298,14 @@
 				}
 			}
 		} else {
+			playerCurrentTime = 0;
+			playerDuration = nextItem?.durationSeconds ?? 0;
 			pendingAutoplay = autoplay;
+			if (autoplay) {
+				void tick().then(() => {
+					if (videoEl && videoEl.paused) triggerVideoPlay();
+				});
+			}
 		}
 		scrollActiveRowIntoView('[data-oaei-target="compiler-cue-row"].active');
 	}
@@ -1506,7 +1521,7 @@
 		if (autosaveTimer) clearTimeout(autosaveTimer);
 		autosaveTimer = setTimeout(() => {
 			if (dragPayload === null) void flushSave();
-		}, 700);
+		}, 400);
 	}
 
 	async function refreshPreviewPlan(comp: CompilationRecord, rotateBumpers = false) {
@@ -1610,7 +1625,6 @@
 				if (!updates.length) return true;
 
 				const sentSnapshots = new Map(updates.map((u) => [u.after.id, JSON.stringify(u.after)]));
-				setStatus('Saving order…', 'info');
 				const res = await showCompilerApi.saveStateUpdates(revision, updates);
 				if (res.ok && res.data.revision !== undefined) {
 					revision = res.data.revision;
@@ -1641,7 +1655,6 @@
 						.filter((u): u is { before: CompilationRecord; after: CompilationRecord } => Boolean(u));
 					saveSessionDrafts(remainingDrafts);
 					if (stillDirty.size === 0) {
-						setStatus(`Saved order (rev ${revision})`, 'ok');
 						const planRes = await showCompilerApi.fetchPlan();
 						if (planRes.ok) planStatus = planRes.data;
 						return true;
@@ -2007,7 +2020,7 @@
 		expandedCueKey = cueKey;
 	}
 
-	async function saveInlineMeta(item: CatalogItem) {
+	async function saveInlineMeta(item: CatalogItem, closeAfter = false) {
 		const existing = corrections.entries[item.id] ?? {};
 		await handleSaveCorrection(item.id, {
 			...existing,
@@ -2017,7 +2030,7 @@
 			contentDid: inlineMetaDraft.contentDid.trim() || undefined,
 			genre: inlineMetaDraft.genre.trim() || undefined
 		});
-		expandedCueKey = null;
+		if (closeAfter) expandedCueKey = null;
 	}
 
 	async function loadBroadcastState(poll = false) {
@@ -2433,7 +2446,6 @@
 					updatedAt: res.data.updatedAt,
 					entries: res.data.entries
 				};
-				setStatus('Correction saved.', 'ok');
 				const planRes = await showCompilerApi.fetchPlan();
 				if (planRes.ok) planStatus = planRes.data;
 			} else if (res.status === 409) {
@@ -3067,9 +3079,7 @@
 						Conflict
 					</button>
 				{:else if dirtyIds.size > 0}
-					<button type="button" class="wh-btn" onclick={() => void flushSave()}>
-						Save ({dirtyIds.size})
-					</button>
+					<span class="wh-meta-pill" role="status">Saving…</span>
 				{/if}
 				<button
 					type="button"
@@ -3789,54 +3799,66 @@
 											else videoEl.pause();
 										}}
 									>
-										<video
-											bind:this={videoEl}
-											src={activePlayerUrl}
-											muted={playerMuted}
-											playsinline
-											preload="metadata"
-											onloadedmetadata={handleVideoLoadedMetadata}
-											ondurationchange={() => {
-												if (videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
-													playerDuration = videoEl.duration;
-												}
-											}}
-											onplay={() => (isPlaying = true)}
-											onpause={() => (isPlaying = false)}
-											ontimeupdate={() => {
-												if (!videoEl) return;
-												const nextTime = videoEl.currentTime;
-												playerCurrentTime = nextTime;
-												const bucket = Math.floor(nextTime / 2);
-												if (bucket !== lastTelemetryTimeBucket && activePlayerUrl) {
-													lastTelemetryTimeBucket = bucket;
-													const dur =
-														Number.isFinite(videoEl.duration) && videoEl.duration > 0
-															? videoEl.duration
-															: programmeTotalSeconds;
-													publishOperatorContext({
-														player: {
-															currentTime: Math.round(nextTime * 10) / 10,
-															duration: dur,
-															isPlaying,
-															muted: playerMuted,
-															variant: 'branded'
-														}
-													});
-												}
-											}}
-											onvolumechange={() => {
-												if (videoEl) playerMuted = videoEl.muted;
-											}}
-											onended={handleVideoEnded}
-											onerror={() =>
-												(videoError =
-													playerSource === 'rendered' &&
-													activeComp &&
-													broadcastRecords[activeComp.id]?.phase === 'published_to_broadcaster'
-														? 'Published broadcast wheel was pruned locally after publishing to the channel. Switch to Order to preview tracks via Showrunner cloud.'
-														: 'Source media file is offline on disk. Connect the source archive drive or download from Showrunner.')}
-										></video>
+										{#key activePlayerUrl}
+											<video
+												bind:this={videoEl}
+												src={activePlayerUrl}
+												muted={playerMuted}
+												autoplay={pendingAutoplay}
+												playsinline
+												preload="auto"
+												onloadedmetadata={handleVideoLoadedMetadata}
+												oncanplay={() => {
+													if (pendingAutoplay && videoEl && videoEl.paused) {
+														pendingAutoplay = false;
+														triggerVideoPlay();
+													}
+												}}
+												ondurationchange={() => {
+													if (videoEl && Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
+														playerDuration = videoEl.duration;
+													}
+												}}
+												onplay={() => {
+													isPlaying = true;
+													pendingAutoplay = false;
+												}}
+												onpause={() => (isPlaying = false)}
+												ontimeupdate={() => {
+													if (!videoEl) return;
+													const nextTime = videoEl.currentTime;
+													playerCurrentTime = nextTime;
+													const bucket = Math.floor(nextTime / 2);
+													if (bucket !== lastTelemetryTimeBucket && activePlayerUrl) {
+														lastTelemetryTimeBucket = bucket;
+														const dur =
+															Number.isFinite(videoEl.duration) && videoEl.duration > 0
+																? videoEl.duration
+																: programmeTotalSeconds;
+														publishOperatorContext({
+															player: {
+																currentTime: Math.round(nextTime * 10) / 10,
+																duration: dur,
+																isPlaying,
+																muted: playerMuted,
+																variant: 'branded'
+															}
+														});
+													}
+												}}
+												onvolumechange={() => {
+													if (videoEl) playerMuted = videoEl.muted;
+												}}
+												onended={handleVideoEnded}
+												onerror={() =>
+													(videoError =
+														playerSource === 'rendered' &&
+														activeComp &&
+														broadcastRecords[activeComp.id]?.phase === 'published_to_broadcaster'
+															? 'Published broadcast wheel was pruned locally after publishing to the channel. Switch to Order to preview tracks via Showrunner cloud.'
+															: 'Source media file is offline on disk. Connect the source archive drive or download from Showrunner.')}
+											></video>
+										{/key}
 										{#if showSafeGuides}
 											<div class="sc-safe-action" aria-hidden="true"></div>
 											<div class="sc-safe-title" aria-hidden="true"></div>
@@ -3958,6 +3980,7 @@
 											name: draft.name || nextTitle.trim()
 										}));
 									}}
+									onblur={() => void flushSave()}
 									aria-label="Compilation title"
 								/>
 								<div class="duration-meter" title={`Programme runtime ${formatDuration(programmeTotalSeconds)} toward ${activeTargetMinutes}:00 broadcast target`}>
@@ -4007,10 +4030,8 @@
 									</span>
 									{#if activeSummary?.renderJob?.status === 'running'}
 										<span class="chip info">Rendering…</span>
-									{:else if dirtyIds.has(activeComp.id)}
-										<button type="button" class="chip warn clickable-chip" onclick={() => void flushSave()}>
-											Unsaved · Save
-										</button>
+									{:else if dirtyIds.size > 0 && dirtyIds.has(activeComp.id)}
+										<span class="chip info" role="status">Saving…</span>
 									{:else if activePubCurrent && activePub?.phase === 'published_to_broadcaster'}
 										<span class="chip signal">On Broadcaster</span>
 									{:else if activePubCurrent && activePub?.phase === 'failed'}
@@ -4403,15 +4424,21 @@
 										role="presentation"
 										onclick={(e) => {
 											const el = e.target instanceof Element ? e.target : null;
-											if (el?.closest('.cue-buttons, .role-pill, .gap-chip, button, select, input')) return;
+											if (el?.closest('.cue-buttons, .role-pill, button, select, input')) return;
 											selectCueForPlayback(index, true);
+										}}
+										ondblclick={(e) => {
+											const el = e.target instanceof Element ? e.target : null;
+											if (el?.closest('.cue-buttons, .role-pill, button, select, input')) return;
+											e.preventDefault();
+											e.stopPropagation();
+											drawerItemId = cue.id;
 										}}
 										oncontextmenu={(e) => {
 											e.preventDefault();
 											e.stopPropagation();
 											drawerItemId = cue.id;
 										}}
-										title="Click to play · Right-click for full metadata card"
 									>
 										{#if !reviewOnly}<span class="drag-handle" aria-hidden="true">⋮⋮</span>{/if}
 										<span class="cue-idx">{index + 1}</span>
@@ -4465,14 +4492,9 @@
 												</span>
 											{/if}
 											{#if gaps.length > 0}
-												<button
-													type="button"
-													class="gap-chip"
-													onclick={() => (drawerItemId = cue.id)}
-													title={`Missing: ${gaps.join(', ')} — click to edit`}
-												>
+												<span class="gap-chip">
 													{gaps.length} gap{gaps.length === 1 ? '' : 's'}
-												</button>
+												</span>
 											{/if}
 										</div>
 										<span class="cue-clock">
@@ -4628,6 +4650,8 @@
 													disabled={reviewOnly}
 													bind:value={inlineMetaDraft.creatorName}
 													placeholder="Creator / artist"
+													onchange={() => void saveInlineMeta(rawItem)}
+													onblur={() => void saveInlineMeta(rawItem)}
 												/>
 											</label>
 											<label>
@@ -4637,6 +4661,8 @@
 													disabled={reviewOnly}
 													bind:value={inlineMetaDraft.genre}
 													placeholder="Genre"
+													onchange={() => void saveInlineMeta(rawItem)}
+													onblur={() => void saveInlineMeta(rawItem)}
 												/>
 											</label>
 											<label>
@@ -4646,6 +4672,8 @@
 													disabled={reviewOnly}
 													bind:value={inlineMetaDraft.creatorDid}
 													placeholder="did:webvh:…"
+													onchange={() => void saveInlineMeta(rawItem)}
+													onblur={() => void saveInlineMeta(rawItem)}
 												/>
 											</label>
 											<label>
@@ -4655,23 +4683,25 @@
 													disabled={reviewOnly}
 													bind:value={inlineMetaDraft.contentDid}
 													placeholder="did:ric:…"
+													onchange={() => void saveInlineMeta(rawItem)}
+													onblur={() => void saveInlineMeta(rawItem)}
 												/>
 											</label>
 											<div class="inline-meta-actions">
-												<button
-													type="button"
-													class="btn-primary"
-													disabled={reviewOnly || drawerSaving}
-													onclick={() => void saveInlineMeta(rawItem)}
-												>
-													{drawerSaving ? 'Saving…' : 'Save metadata'}
-												</button>
+												<span class="meta-subtle">{drawerSaving ? 'Saving…' : 'Changes auto-save'}</span>
 												<button
 													type="button"
 													class="btn-ghost"
 													onclick={() => (drawerItemId = rawItem.id)}
 												>
 													Full inspector…
+												</button>
+												<button
+													type="button"
+													class="btn-mini"
+													onclick={() => void saveInlineMeta(rawItem, true)}
+												>
+													Done
 												</button>
 											</div>
 										</div>
@@ -4880,12 +4910,16 @@
 												type="button"
 												class="cat-play-body"
 												onclick={() => startAudition(raw)}
+												ondblclick={(e) => {
+													e.preventDefault();
+													e.stopPropagation();
+													drawerItemId = raw.id;
+												}}
 												oncontextmenu={(e) => {
 													e.preventDefault();
 													e.stopPropagation();
 													drawerItemId = raw.id;
 												}}
-												title={`Click to preview ${item.title || item.name} · Right-click for full metadata`}
 											>
 												<span class="cat-title-line">
 													<strong title={item.title || item.name}>{item.title || item.name}</strong>
@@ -5318,12 +5352,16 @@
 										type="button"
 										class="cat-play-body"
 										onclick={() => startAudition(rawItem)}
+										ondblclick={(e) => {
+											e.preventDefault();
+											e.stopPropagation();
+											drawerItemId = rawItem.id;
+										}}
 										oncontextmenu={(e) => {
 											e.preventDefault();
 											e.stopPropagation();
 											drawerItemId = rawItem.id;
 										}}
-										title={`Click to preview ${item.title || item.name} · Right-click for full metadata`}
 									>
 										<span class="cat-title-line">
 											{#if safety === 'clear' || safety === 'needs_review' || safety === 'blocked'}
@@ -5378,9 +5416,6 @@
 											title="Toggle working crate"
 										>
 											<StudioIcon name={activeCrateIds.includes(rawItem.id) ? 'star-filled' : 'star'} size={13} />
-										</button>
-										<button type="button" class="btn-icon-ghost cat-reveal-btn" onclick={() => (drawerItemId = rawItem.id)} aria-label="Metadata" title="Inspect metadata">
-											<StudioIcon name="info" size={13} />
 										</button>
 										<button
 											type="button"
