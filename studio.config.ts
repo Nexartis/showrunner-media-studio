@@ -26,6 +26,10 @@ const config: Config = {
 	preprocess: vitePreprocess(),
 
 	adapter,
+	// Desktop Node build enforces strict loopback + Origin CSRF in `src/hooks.server.ts`
+	// so native OAuth 2.1 MCP clients can POST `application/x-www-form-urlencoded`
+	// to `/api/oauth/token` and `/api/oauth/revoke` without a browser Origin header.
+	...(target === 'node' ? { csrf: { trustedOrigins: ['*'] } } : {}),
 	csp: {
 		mode: 'auto',
 		directives: {

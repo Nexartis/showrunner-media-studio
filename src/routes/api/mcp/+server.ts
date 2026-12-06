@@ -15,7 +15,11 @@ import {
 	listStudioMcpTools,
 	type AgentCallContext
 } from '$lib/server/agent-os/action-registry';
-import { getAgentOsHub, verifyAgentOsBearerToken } from '$lib/server/agent-os/session-hub';
+import { getAgentOsHub } from '$lib/server/agent-os/session-hub';
+import {
+	verifyAnyAgentOsToken,
+	type VerifiedAgentToken
+} from '$lib/server/agent-os/oauth-store';
 import {
 	MAX_LOCAL_JSON_BYTES,
 	RequestBodyError,
@@ -25,22 +29,40 @@ import { requireLocalControlPlane } from '../local/_control-plane';
 
 const NO_STORE = { 'cache-control': 'no-store' } as const;
 
-function requireMcpBearer(request: Request): Response | null {
+function authenticateMcpRequest(
+	request: Request,
+	origin: string
+): { ok: true; auth: VerifiedAgentToken } | { ok: false; response: Response } {
 	const authHeader = request.headers.get('authorization') ?? '';
 	const bearer = authHeader.toLowerCase().startsWith('bearer ')
 		? authHeader.slice(7).trim()
 		: request.headers.get('x-agent-os-token')?.trim();
-	if (!verifyAgentOsBearerToken(bearer)) {
-		return json(
-			{
-				jsonrpc: '2.0',
-				id: null,
-				error: { code: -32001, message: 'Unauthorized: valid Agent OS Bearer token required.' }
-			},
-			{ status: 401, headers: NO_STORE }
-		);
+	const verified = verifyAnyAgentOsToken(bearer);
+	if (!verified.ok) {
+		const resourceMetadataUrl = `${origin.replace(/\/+$/u, '')}/.well-known/oauth-protected-resource/api/mcp`;
+		return {
+			ok: false,
+			response: json(
+				{
+					jsonrpc: '2.0',
+					id: null,
+					error: {
+						code: -32001,
+						message:
+							'Unauthorized: valid Agent OS OAuth 2.1 or machine Bearer token required. Discover OAuth metadata via WWW-Authenticate.'
+					}
+				},
+				{
+					status: 401,
+					headers: {
+						...NO_STORE,
+						'www-authenticate': `Bearer realm="showrunner-media-studio", resource_metadata="${resourceMetadataUrl}", scope="studio:read studio:codrive studio:confirm"`
+					}
+				}
+			)
+		};
 	}
-	return null;
+	return { ok: true, auth: verified };
 }
 
 const MCP_PROTOCOL_VERSION = '2025-03-26';
@@ -87,8 +109,8 @@ function rpcError(
 export const GET: RequestHandler = async (event) => {
 	const ctx = requireLocalControlPlane(event);
 	if (ctx instanceof Response) return ctx;
-	const denied = requireMcpBearer(event.request);
-	if (denied) return denied;
+	const authCheck = authenticateMcpRequest(event.request, event.url.origin);
+	if (!authCheck.ok) return authCheck.response;
 	const accept = (event.request.headers.get('accept') ?? '').toLowerCase();
 	if (accept.includes('text/event-stream') && !accept.includes('application/json')) {
 		return new Response('SSE stream not offered on /api/mcp; use POST JSON-RPC 2.0', {
@@ -116,8 +138,9 @@ export const GET: RequestHandler = async (event) => {
 export const POST: RequestHandler = async (event) => {
 	const ctx = requireLocalControlPlane(event);
 	if (ctx instanceof Response) return ctx;
-	const denied = requireMcpBearer(event.request);
-	if (denied) return denied;
+	const authCheck = authenticateMcpRequest(event.request, event.url.origin);
+	if (!authCheck.ok) return authCheck.response;
+	const tokenAuth = authCheck.auth;
 
 	let body: JsonRpcRequest | null;
 	try {
@@ -139,15 +162,24 @@ export const POST: RequestHandler = async (event) => {
 	const transport: 'http-mcp' | 'stdio-mcp' =
 		transportHeader === 'stdio-mcp' ? 'stdio-mcp' : 'http-mcp';
 
-	const rawAgentId =
-		event.request.headers.get('x-agent-id')?.trim() ||
-		(typeof body.params?.clientInfo === 'object' &&
+	const clientInfoName =
+		typeof body.params?.clientInfo === 'object' &&
 		body.params.clientInfo !== null &&
 		typeof (body.params.clientInfo as Record<string, unknown>).name === 'string'
 			? String((body.params.clientInfo as Record<string, unknown>).name)
-			: 'external-mcp-agent');
+			: null;
+	const rawAgentId =
+		tokenAuth.agentId ||
+		event.request.headers.get('x-agent-id')?.trim() ||
+		clientInfoName ||
+		'external-mcp-agent';
 	const agentId = rawAgentId.slice(0, 64);
-	const agentLabel = (event.request.headers.get('x-agent-label')?.trim() || agentId).slice(0, 80);
+	const agentLabel = (
+		tokenAuth.agentLabel ||
+		event.request.headers.get('x-agent-label')?.trim() ||
+		clientInfoName ||
+		agentId
+	).slice(0, 80);
 
 	// Standard MCP Streamable HTTP: JSON-RPC notifications (no id) return 202 Accepted
 	if (body.id === undefined && body.method.startsWith('notifications/')) {
@@ -265,6 +297,7 @@ export const POST: RequestHandler = async (event) => {
 				transport,
 				runtimeEnv,
 				hub,
+				grantedScopes: tokenAuth.scopes,
 				...(approvedPromptId ? { approvedPromptId } : {}),
 				signal: event.request.signal
 			};

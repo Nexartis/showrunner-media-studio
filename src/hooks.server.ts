@@ -3,7 +3,6 @@ import * as privateEnv from '$app/env/private';
 import type { Handle } from '@sveltejs/kit/hooks';
 import { createAuthHandle } from '$lib/auth/hooks';
 import { isLocalRuntime, mergeDefinedRuntimeEnv } from '$lib/config/runtime';
-import { verifyAgentOsBearerToken } from '$lib/server/agent-os/session-hub';
 import { getLocalControlPlaneStore } from '$lib/server/local-sqlite/host';
 import { logger } from '$lib/server/logger';
 import {
@@ -113,9 +112,22 @@ const localPlatformServices: NonNullable<App.Locals['platformServices']> = {
 	}
 };
 
-function securityHeaders(response: Response, isLocal = false): Response {
+function securityHeaders(response: Response, isLocal = false, pathname = ''): Response {
 	response.headers.set('x-content-type-options', 'nosniff');
-	if (isLocal) {
+	if (pathname === '/oauth/authorize') {
+		response.headers.set('x-frame-options', 'DENY');
+		const existingCsp = response.headers.get('content-security-policy');
+		if (existingCsp) {
+			response.headers.set(
+				'content-security-policy',
+				existingCsp.includes('frame-ancestors')
+					? existingCsp.replace(/frame-ancestors[^;]*/iu, "frame-ancestors 'none'")
+					: `${existingCsp}; frame-ancestors 'none'`
+			);
+		} else {
+			response.headers.set('content-security-policy', "frame-ancestors 'none'");
+		}
+	} else if (isLocal) {
 		response.headers.set('x-frame-options', 'SAMEORIGIN');
 	} else {
 		response.headers.set('x-frame-options', 'DENY');
@@ -161,7 +173,8 @@ export function validLocalRequest(
 		fetchSite === 'cross-site' &&
 		(event.url.pathname.startsWith('/api/local/') ||
 			event.url.pathname.startsWith('/api/branding/') ||
-			event.url.pathname === '/api/mcp')
+			event.url.pathname === '/api/mcp' ||
+			event.url.pathname.startsWith('/api/oauth/'))
 	) {
 		return false;
 	}
@@ -169,20 +182,27 @@ export function validLocalRequest(
 	const origin = event.request.headers.get('origin');
 	// A mutating loopback request must carry an Origin, or prove same-origin
 	// with the browser-controlled Sec-Fetch-Site header. Requests with neither
-	// (a bare curl/script) are refused rather than assumed safe — EXCEPT the
-	// local Streamable HTTP MCP endpoint (`/api/mcp`), which requires a verified
-	// per-machine loopback bearer token (`Authorization: Bearer <token>`).
-	if (event.url.pathname === '/api/mcp') {
-		const authHeader = event.request.headers.get('authorization') ?? '';
-		const bearer = authHeader.toLowerCase().startsWith('bearer ')
-			? authHeader.slice(7).trim()
-			: event.request.headers.get('x-agent-os-token')?.trim();
-		if (!verifyAgentOsBearerToken(bearer)) return false;
+	// (a bare curl/script) are refused rather than assumed safe — EXCEPT:
+	//  - `/api/mcp` (enforces OAuth 2.1 / machine Bearer auth inside the handler
+	//    and returns RFC 9728 `401` + `WWW-Authenticate` when unauthenticated)
+	//  - `/api/oauth/register`, `/api/oauth/token`, `/api/oauth/revoke`
+	//    (RFC 7591 / OAuth 2.1 PKCE / RFC 7009 endpoints invoked by native MCP
+	//    hosts without a browser Origin). Note `/api/oauth/authorize` stays
+	//    strictly same-origin browser-only.
+	if (
+		event.url.pathname === '/api/mcp' ||
+		event.url.pathname === '/api/oauth/register' ||
+		event.url.pathname === '/api/oauth/token' ||
+		event.url.pathname === '/api/oauth/revoke'
+	) {
 		if (!origin) return true;
-		// Even with a valid token, refuse non-loopback browser Origins on /api/mcp
+		// When a browser Origin IS present on MCP/OAuth protocol routes, require exact same-origin
 		try {
 			const o = new URL(origin);
-			return isLoopbackHostname(o.hostname);
+			if (o.username || o.password) return false;
+			if (o.pathname !== '/' && o.pathname !== '') return false;
+			const httpProto = o.protocol === 'http:' || o.protocol === 'https:';
+			return httpProto && isLoopbackHostname(o.hostname) && webviewOrigin(o) === webviewOrigin(event.url);
 		} catch {
 			return false;
 		}
@@ -354,5 +374,5 @@ export const handle: Handle = async ({ event, resolve }) => {
 		status: response.status,
 		durationMs: Date.now() - start
 	});
-	return securityHeaders(response, local);
+	return securityHeaders(response, local, event.url.pathname);
 };

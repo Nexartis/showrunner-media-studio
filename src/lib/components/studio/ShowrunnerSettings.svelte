@@ -25,6 +25,7 @@
 			options?: { finalReview?: boolean; projectId?: string; tab?: string }
 		) => void;
 		onOpenCodrive?: (prefillPrompt?: string) => void;
+		onOpenConnectAgent?: (tab?: 'agents' | 'brain') => void;
 		embedded?: boolean;
 	}
 
@@ -34,6 +35,7 @@
 		onOpenConnect,
 		onNavigateStation,
 		onOpenCodrive,
+		onOpenConnectAgent,
 		embedded = false
 	}: Props = $props();
 
@@ -668,6 +670,23 @@
 				</dl>
 
 				<div class="card-actions-bar">
+					{#if onOpenConnectAgent}
+						<button
+							type="button"
+							class="btn-chip"
+							data-testid="settings-connect-agent-btn"
+							onclick={() => onOpenConnectAgent('agents')}
+						>
+							1-Click Connect Agent (OAuth 2.1)
+						</button>
+						<button
+							type="button"
+							class="btn-chip"
+							onclick={() => onOpenConnectAgent('brain')}
+						>
+							Sign in to AI Brain (OpenRouter / Ollama / Claude)
+						</button>
+					{/if}
 					<button
 						type="button"
 						class="btn-chip"

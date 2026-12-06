@@ -105,6 +105,7 @@ import {
 	getTransitionTemplate
 } from '../../show-compiler/transition-templates';
 import { getAgentOsHub, type AgentOsSessionHub } from './session-hub';
+import { requiredScopeForTier, scopeAllowsAuthorityTier } from './oauth-store';
 import type { AuthorityTier, OaeiReceiptEnvelope } from './types';
 
 export interface AgentCallContext {
@@ -113,6 +114,8 @@ export interface AgentCallContext {
 	transport: 'http-mcp' | 'stdio-mcp' | 'internal-director';
 	runtimeEnv?: Record<string, unknown>;
 	hub?: AgentOsSessionHub;
+	/** Optional OAuth 2.1 granted scopes enforced against the action's authorityTier. */
+	grantedScopes?: readonly string[];
 	/** Optional promptId previously approved by the operator to authorize an operator_confirm action. */
 	approvedPromptId?: string;
 	/** Optional AbortSignal (e.g. operator Take the Wheel / Stop button). */
@@ -4967,6 +4970,49 @@ export async function invokeStudioAction(
 			ok: false,
 			receipt,
 			error: { code: 'tool_not_found', message: `Studio action not found: ${name}` }
+		};
+	}
+	if (ctx.grantedScopes && !scopeAllowsAuthorityTier(ctx.grantedScopes, action.authorityTier)) {
+		const hub = ctx.hub ?? getAgentOsHub();
+		const receiptId = coinReceiptId();
+		const timestamp = new Date().toISOString();
+		const driving = hub.getDrivingState();
+		const neededScope = requiredScopeForTier(action.authorityTier);
+		const msg = `OAuth token lacks required scope "${neededScope}" for ${name} (tier: ${action.authorityTier}). Re-authorize with "${neededScope}".`;
+		const receipt: OaeiReceiptEnvelope = {
+			receiptId,
+			timestamp,
+			agentId: ctx.agentId,
+			agentLabel: ctx.agentLabel,
+			transport: ctx.transport,
+			tool: name,
+			authorityTier: action.authorityTier,
+			drivingMode: driving.drivingMode,
+			status: 'refused',
+			executionLatencyMs: 0,
+			layer1: msg,
+			layer2: {
+				action: name,
+				args:
+					args && typeof args === 'object' && !Array.isArray(args)
+						? (args as Record<string, unknown>)
+						: {}
+			},
+			layer3: {
+				receiptId,
+				timestamp,
+				agentId: ctx.agentId,
+				authorityTier: action.authorityTier,
+				drivingMode: driving.drivingMode,
+				executionLatencyMs: 0,
+				errorClass: 'oauth_insufficient_scope'
+			}
+		};
+		hub.recordReceipt(receipt);
+		return {
+			ok: false,
+			receipt,
+			error: { code: 'oauth_insufficient_scope', message: msg }
 		};
 	}
 	return action.invoke(args, ctx);

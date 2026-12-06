@@ -33,6 +33,7 @@
 		onClearThread?: () => Promise<void>;
 		onSaveBackend?: (patch: AgentBackendPatch) => Promise<AgentBackendPublicView>;
 		onTestBackend?: () => Promise<{ ok: boolean; latencyMs: number; replyPreview?: string; error?: string }>;
+		onOpenConnectAgent?: (tab?: 'agents' | 'brain') => void;
 	}
 
 	let {
@@ -51,7 +52,8 @@
 		onAbortTurn,
 		onClearThread,
 		onSaveBackend,
-		onTestBackend
+		onTestBackend,
+		onOpenConnectAgent
 	}: Props = $props();
 
 	type OaeiDepth = 'L1' | 'L2' | 'L3';
@@ -172,9 +174,30 @@
 			const short = backend.openrouterModel.split('/').pop() || backend.openrouterModel;
 			return backend.ready ? `OR · ${short}` : 'OpenRouter (no key)';
 		}
+		if (backend.provider === 'anthropic') {
+			return backend.ready ? `Claude · ${backend.anthropicModel.replace('claude-', '').slice(0, 14)}` : 'Claude (no key)';
+		}
+		if (backend.provider === 'openai') {
+			return backend.ready ? `OpenAI · ${backend.openaiModel}` : 'OpenAI (no key)';
+		}
+		if (backend.provider === 'ollama') {
+			return `Ollama · ${backend.ollamaModel}`;
+		}
 		if (backend.provider === 'external') return 'External MCP';
 		return 'Local Director';
 	});
+
+	const isLlmBrainActive = $derived(
+		Boolean(
+			backend &&
+				(backend.provider === 'gemini' ||
+					backend.provider === 'openrouter' ||
+					backend.provider === 'anthropic' ||
+					backend.provider === 'openai' ||
+					backend.provider === 'ollama') &&
+				backend.ready
+		)
+	);
 
 	const drivingMode = $derived<DrivingMode>(snapshot?.drivingMode ?? 'codrive');
 	const wheelHeld = $derived(Boolean(snapshot?.wheelHeldByOperator));
@@ -191,9 +214,7 @@
 	const activeBannerAgentLabel = $derived(
 		turnState?.agentLabel ||
 			activeAgent?.label ||
-			(backend?.provider === 'gemini' || backend?.provider === 'openrouter'
-				? backendBadgeLabel
-				: 'Director')
+			(isLlmBrainActive ? backendBadgeLabel : 'Director')
 	);
 	const activeBannerStatusText = $derived(
 		turnState?.statusText || activeAgent?.currentAction || 'Thinking & running tools…'
@@ -510,12 +531,12 @@
 				<div class="rail-title-text">
 					<div class="rail-title">Agent OS Co-Drive</div>
 					<div class="rail-sub">
-						{#if backend?.provider === 'gemini' || backend?.provider === 'openrouter'}
+						{#if isLlmBrainActive}
 							{backendBadgeLabel}{#if externalAgents.length > 0} · MCP live{/if}
 						{:else if externalAgents.length > 0}
 							{externalAgents.map((a) => a.label).join(', ')} · MCP live
 						{:else}
-							Director ready · HTTP MCP active
+							Director ready · OAuth 2.1 MCP active
 						{/if}
 					</div>
 				</div>
@@ -625,14 +646,25 @@
 					{/if}
 				</span>
 			</div>
+			{#if onOpenConnectAgent}
+				<button
+					type="button"
+					class="signals-toggle on"
+					data-testid="codrive-connect-agent-btn"
+					onclick={() => onOpenConnectAgent('agents')}
+					title="1-click OAuth 2.1 connect for Claude, Cursor, Antigravity, OpenRouter, Ollama, or OpenAI"
+				>
+					Connect
+				</button>
+			{/if}
 			<button
 				type="button"
 				class="signals-toggle"
-				class:on={backendPanelOpen || Boolean(backend && (backend.provider === 'gemini' || backend.provider === 'openrouter') && backend.ready)}
+				class:on={backendPanelOpen || isLlmBrainActive}
 				aria-expanded={backendPanelOpen}
 				data-testid="codrive-backend-toggle"
 				onclick={() => (backendPanelOpen = !backendPanelOpen)}
-				title="Configure Agent LLM backend (Google Gemini, OpenRouter, Local Director, or External MCP)"
+				title="Configure Agent LLM backend (OpenRouter OAuth, Gemini, Claude, OpenAI, Ollama, Local Director, or External MCP)"
 			>
 				Backend
 			</button>
@@ -746,6 +778,18 @@
 					>
 						{backendSaving ? 'Saving…' : 'Save'}
 					</button>
+					{#if onOpenConnectAgent}
+						<button
+							type="button"
+							class="backend-btn"
+							onclick={() => {
+								backendPanelOpen = false;
+								onOpenConnectAgent('brain');
+							}}
+						>
+							1-Click OAuth / All Brains…
+						</button>
+					{/if}
 					{#if onTestBackend}
 						<button
 							type="button"

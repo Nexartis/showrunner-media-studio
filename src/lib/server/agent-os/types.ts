@@ -233,18 +233,28 @@ export interface AgentTurnState {
 }
 
 export interface AgentBackendUpdatedEventData {
-	provider: 'gemini' | 'openrouter' | 'local' | 'external';
+	provider: 'gemini' | 'openrouter' | 'anthropic' | 'openai' | 'ollama' | 'local' | 'external';
 	activeModel: string;
 	ready: boolean;
 	statusNote: string;
 	geminiModel: string;
 	openrouterModel: string;
+	anthropicModel?: string;
+	openaiModel?: string;
+	ollamaModel?: string;
+	ollamaBaseUrl?: string;
 	hasGeminiKey: boolean;
 	geminiKeySource: 'stored' | 'env' | 'none';
 	geminiKeyPreview: string | null;
 	hasOpenrouterKey: boolean;
 	openrouterKeySource: 'stored' | 'env' | 'none';
 	openrouterKeyPreview: string | null;
+	hasAnthropicKey?: boolean;
+	anthropicKeySource?: 'stored' | 'env' | 'none';
+	anthropicKeyPreview?: string | null;
+	hasOpenaiKey?: boolean;
+	openaiKeySource?: 'stored' | 'env' | 'none';
+	openaiKeyPreview?: string | null;
 	temperature: number;
 	maxToolSteps: number;
 	updatedAt: string | null;

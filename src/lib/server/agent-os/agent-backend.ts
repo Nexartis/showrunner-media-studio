@@ -29,7 +29,14 @@ import type {
 	OaeiReceiptEnvelope
 } from './types';
 
-export type AgentBackendProvider = 'gemini' | 'openrouter' | 'local' | 'external';
+export type AgentBackendProvider =
+	| 'gemini'
+	| 'openrouter'
+	| 'anthropic'
+	| 'openai'
+	| 'ollama'
+	| 'local'
+	| 'external';
 
 export interface AgentBackendModelOption {
 	id: string;
@@ -83,12 +90,76 @@ export const OPENROUTER_MODELS: readonly AgentBackendModelOption[] = [
 	}
 ];
 
+export const ANTHROPIC_MODELS: readonly AgentBackendModelOption[] = [
+	{
+		id: 'claude-sonnet-4-20250514',
+		label: 'Claude Sonnet 4',
+		note: 'Recommended — top tool calling & editorial precision'
+	},
+	{
+		id: 'claude-opus-4-20250514',
+		label: 'Claude Opus 4',
+		note: 'Deep multi-step reasoning & show curation'
+	},
+	{
+		id: 'claude-3-5-haiku-20241022',
+		label: 'Claude 3.5 Haiku',
+		note: 'Fast low-latency studio co-driving'
+	}
+];
+
+export const OPENAI_MODELS: readonly AgentBackendModelOption[] = [
+	{
+		id: 'gpt-4.1-mini',
+		label: 'GPT-4.1 Mini',
+		note: 'Recommended — fast structured tool calls'
+	},
+	{
+		id: 'gpt-4.1',
+		label: 'GPT-4.1',
+		note: 'Flagship reasoning & editorial writing'
+	},
+	{
+		id: 'gpt-4o',
+		label: 'GPT-4o',
+		note: 'Versatile multimodal studio assistant'
+	}
+];
+
+export const DEFAULT_OLLAMA_BASE_URL = 'http://127.0.0.1:11434';
+
+export function normalizeLoopbackOllamaUrl(raw?: string | null): string {
+	const candidate = (raw ?? '').trim();
+	if (!candidate) return DEFAULT_OLLAMA_BASE_URL;
+	try {
+		const parsed = new URL(candidate);
+		const host = parsed.hostname.toLowerCase();
+		if (
+			(parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+			!parsed.username &&
+			!parsed.password &&
+			(host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1')
+		) {
+			return `${parsed.protocol}//${parsed.host}`;
+		}
+	} catch {
+		// fall back to default loopback
+	}
+	return DEFAULT_OLLAMA_BASE_URL;
+}
+
 interface StoredAgentBackendConfig {
 	provider: AgentBackendProvider;
 	geminiModel: string;
 	openrouterModel: string;
+	anthropicModel: string;
+	openaiModel: string;
+	ollamaModel: string;
+	ollamaBaseUrl: string;
 	geminiApiKey?: string;
 	openrouterApiKey?: string;
+	anthropicApiKey?: string;
+	openaiApiKey?: string;
 	temperature: number;
 	maxToolSteps: number;
 	updatedAt: string;
@@ -101,27 +172,47 @@ export interface AgentBackendPublicView {
 	statusNote: string;
 	geminiModel: string;
 	openrouterModel: string;
+	anthropicModel: string;
+	openaiModel: string;
+	ollamaModel: string;
+	ollamaBaseUrl: string;
 	hasGeminiKey: boolean;
 	geminiKeySource: 'stored' | 'env' | 'none';
 	geminiKeyPreview: string | null;
 	hasOpenrouterKey: boolean;
 	openrouterKeySource: 'stored' | 'env' | 'none';
 	openrouterKeyPreview: string | null;
+	hasAnthropicKey: boolean;
+	anthropicKeySource: 'stored' | 'env' | 'none';
+	anthropicKeyPreview: string | null;
+	hasOpenaiKey: boolean;
+	openaiKeySource: 'stored' | 'env' | 'none';
+	openaiKeyPreview: string | null;
 	temperature: number;
 	maxToolSteps: number;
 	updatedAt: string | null;
 	geminiModels: readonly AgentBackendModelOption[];
 	openrouterModels: readonly AgentBackendModelOption[];
+	anthropicModels: readonly AgentBackendModelOption[];
+	openaiModels: readonly AgentBackendModelOption[];
 }
 
 export interface AgentBackendPatch {
 	provider?: AgentBackendProvider;
 	geminiModel?: string;
 	openrouterModel?: string;
+	anthropicModel?: string;
+	openaiModel?: string;
+	ollamaModel?: string;
+	ollamaBaseUrl?: string;
 	geminiApiKey?: string;
 	openrouterApiKey?: string;
+	anthropicApiKey?: string;
+	openaiApiKey?: string;
 	clearGeminiApiKey?: boolean;
 	clearOpenrouterApiKey?: boolean;
+	clearAnthropicApiKey?: boolean;
+	clearOpenaiApiKey?: boolean;
 	temperature?: number;
 	maxToolSteps?: number;
 }
@@ -130,6 +221,10 @@ const DEFAULT_CONFIG: StoredAgentBackendConfig = {
 	provider: 'local',
 	geminiModel: 'gemini-2.5-flash',
 	openrouterModel: 'google/gemini-2.5-flash',
+	anthropicModel: 'claude-sonnet-4-20250514',
+	openaiModel: 'gpt-4.1-mini',
+	ollamaModel: 'llama3.2',
+	ollamaBaseUrl: DEFAULT_OLLAMA_BASE_URL,
 	temperature: 0.2,
 	maxToolSteps: 5,
 	updatedAt: ''
@@ -362,7 +457,7 @@ function maskKey(raw: string | null | undefined): string | null {
 }
 
 function resolveEnvKey(
-	provider: 'gemini' | 'openrouter',
+	provider: 'gemini' | 'openrouter' | 'anthropic' | 'openai',
 	runtimeEnv: Record<string, unknown>
 ): string {
 	if (provider === 'gemini') {
@@ -374,6 +469,20 @@ function resolveEnvKey(
 			process.env.GOOGLE_API_KEY,
 			process.env.GOOGLE_GENERATIVE_AI_API_KEY
 		];
+		for (const c of candidates) {
+			if (typeof c === 'string' && c.trim().length > 0) return c.trim();
+		}
+		return '';
+	}
+	if (provider === 'anthropic') {
+		const candidates = [runtimeEnv.ANTHROPIC_API_KEY, process.env.ANTHROPIC_API_KEY];
+		for (const c of candidates) {
+			if (typeof c === 'string' && c.trim().length > 0) return c.trim();
+		}
+		return '';
+	}
+	if (provider === 'openai') {
+		const candidates = [runtimeEnv.OPENAI_API_KEY, process.env.OPENAI_API_KEY];
 		for (const c of candidates) {
 			if (typeof c === 'string' && c.trim().length > 0) return c.trim();
 		}
@@ -397,6 +506,9 @@ export function readStoredAgentBackendConfig(
 			const provider: AgentBackendProvider =
 				parsed.provider === 'gemini' ||
 				parsed.provider === 'openrouter' ||
+				parsed.provider === 'anthropic' ||
+				parsed.provider === 'openai' ||
+				parsed.provider === 'ollama' ||
 				parsed.provider === 'local' ||
 				parsed.provider === 'external'
 					? parsed.provider
@@ -411,11 +523,30 @@ export function readStoredAgentBackendConfig(
 					typeof parsed.openrouterModel === 'string' && parsed.openrouterModel.trim()
 						? parsed.openrouterModel.trim()
 						: DEFAULT_CONFIG.openrouterModel,
+				anthropicModel:
+					typeof parsed.anthropicModel === 'string' && parsed.anthropicModel.trim()
+						? parsed.anthropicModel.trim()
+						: DEFAULT_CONFIG.anthropicModel,
+				openaiModel:
+					typeof parsed.openaiModel === 'string' && parsed.openaiModel.trim()
+						? parsed.openaiModel.trim()
+						: DEFAULT_CONFIG.openaiModel,
+				ollamaModel:
+					typeof parsed.ollamaModel === 'string' && parsed.ollamaModel.trim()
+						? parsed.ollamaModel.trim()
+						: DEFAULT_CONFIG.ollamaModel,
+				ollamaBaseUrl: normalizeLoopbackOllamaUrl(parsed.ollamaBaseUrl),
 				...(typeof parsed.geminiApiKey === 'string' && parsed.geminiApiKey.trim()
 					? { geminiApiKey: parsed.geminiApiKey.trim() }
 					: {}),
 				...(typeof parsed.openrouterApiKey === 'string' && parsed.openrouterApiKey.trim()
 					? { openrouterApiKey: parsed.openrouterApiKey.trim() }
+					: {}),
+				...(typeof parsed.anthropicApiKey === 'string' && parsed.anthropicApiKey.trim()
+					? { anthropicApiKey: parsed.anthropicApiKey.trim() }
+					: {}),
+				...(typeof parsed.openaiApiKey === 'string' && parsed.openaiApiKey.trim()
+					? { openaiApiKey: parsed.openaiApiKey.trim() }
 					: {}),
 				temperature:
 					typeof parsed.temperature === 'number' && Number.isFinite(parsed.temperature)
@@ -432,14 +563,18 @@ export function readStoredAgentBackendConfig(
 		// Fall back to default config on unreadable JSON
 	}
 
-	// Auto-select Gemini or OpenRouter on first run if an env key is already present
-	const envGemini = resolveEnvKey('gemini', runtimeEnv);
-	if (envGemini) {
+	// Auto-select first available env key on first run
+	if (resolveEnvKey('gemini', runtimeEnv)) {
 		return { ...DEFAULT_CONFIG, provider: 'gemini' };
 	}
-	const envOpenRouter = resolveEnvKey('openrouter', runtimeEnv);
-	if (envOpenRouter) {
+	if (resolveEnvKey('openrouter', runtimeEnv)) {
 		return { ...DEFAULT_CONFIG, provider: 'openrouter' };
+	}
+	if (resolveEnvKey('anthropic', runtimeEnv)) {
+		return { ...DEFAULT_CONFIG, provider: 'anthropic' };
+	}
+	if (resolveEnvKey('openai', runtimeEnv)) {
+		return { ...DEFAULT_CONFIG, provider: 'openai' };
 	}
 	return { ...DEFAULT_CONFIG };
 }
@@ -455,6 +590,12 @@ export function saveAgentBackendConfig(
 		...(patch.provider ? { provider: patch.provider } : {}),
 		...(patch.geminiModel?.trim() ? { geminiModel: patch.geminiModel.trim() } : {}),
 		...(patch.openrouterModel?.trim() ? { openrouterModel: patch.openrouterModel.trim() } : {}),
+		...(patch.anthropicModel?.trim() ? { anthropicModel: patch.anthropicModel.trim() } : {}),
+		...(patch.openaiModel?.trim() ? { openaiModel: patch.openaiModel.trim() } : {}),
+		...(patch.ollamaModel?.trim() ? { ollamaModel: patch.ollamaModel.trim() } : {}),
+		...(patch.ollamaBaseUrl?.trim()
+			? { ollamaBaseUrl: normalizeLoopbackOllamaUrl(patch.ollamaBaseUrl) }
+			: {}),
 		...(patch.temperature !== undefined
 			? { temperature: Math.min(1, Math.max(0, Number(patch.temperature))) }
 			: {}),
@@ -476,6 +617,18 @@ export function saveAgentBackendConfig(
 		next.openrouterApiKey = patch.openrouterApiKey.trim();
 	}
 
+	if (patch.clearAnthropicApiKey) {
+		delete next.anthropicApiKey;
+	} else if (patch.anthropicApiKey?.trim()) {
+		next.anthropicApiKey = patch.anthropicApiKey.trim();
+	}
+
+	if (patch.clearOpenaiApiKey) {
+		delete next.openaiApiKey;
+	} else if (patch.openaiApiKey?.trim()) {
+		next.openaiApiKey = patch.openaiApiKey.trim();
+	}
+
 	const file = configPath(customDir);
 	mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
 	const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
@@ -486,12 +639,19 @@ export function saveAgentBackendConfig(
 }
 
 export function resolveEffectiveKey(
-	provider: 'gemini' | 'openrouter',
+	provider: 'gemini' | 'openrouter' | 'anthropic' | 'openai',
 	runtimeEnv: Record<string, unknown> = {},
 	customDir?: string
 ): { key: string; source: 'stored' | 'env' | 'none' } {
 	const stored = readStoredAgentBackendConfig(customDir, runtimeEnv);
-	const storedKey = provider === 'gemini' ? stored.geminiApiKey : stored.openrouterApiKey;
+	const storedKey =
+		provider === 'gemini'
+			? stored.geminiApiKey
+			: provider === 'openrouter'
+				? stored.openrouterApiKey
+				: provider === 'anthropic'
+					? stored.anthropicApiKey
+					: stored.openaiApiKey;
 	if (storedKey?.trim()) {
 		return { key: storedKey.trim(), source: 'stored' };
 	}
@@ -509,29 +669,47 @@ export function getAgentBackendPublicView(
 	const cfg = readStoredAgentBackendConfig(customDir, runtimeEnv);
 	const geminiKey = resolveEffectiveKey('gemini', runtimeEnv, customDir);
 	const openrouterKey = resolveEffectiveKey('openrouter', runtimeEnv, customDir);
+	const anthropicKey = resolveEffectiveKey('anthropic', runtimeEnv, customDir);
+	const openaiKey = resolveEffectiveKey('openai', runtimeEnv, customDir);
 
 	let activeModel = 'rule-director';
 	let ready = true;
 	let statusNote =
-		'Local Director ready (instant commands · add Gemini or OpenRouter key for full LLM reasoning).';
+		'Local Director ready (instant commands · connect OpenRouter OAuth, Ollama, Claude, Gemini, or OpenAI for full LLM reasoning).';
 
 	if (cfg.provider === 'gemini') {
 		activeModel = cfg.geminiModel;
 		ready = Boolean(geminiKey.key);
 		statusNote = ready
 			? `Google Gemini (${cfg.geminiModel}) ready via ${geminiKey.source === 'stored' ? 'saved key' : 'environment key'}.`
-			: 'Google Gemini selected — add a Gemini API key in Settings or Co-Drive Config to activate.';
+			: 'Google Gemini selected — add a Gemini API key to activate.';
 	} else if (cfg.provider === 'openrouter') {
 		activeModel = cfg.openrouterModel;
 		ready = Boolean(openrouterKey.key);
 		statusNote = ready
-			? `OpenRouter (${cfg.openrouterModel}) ready via ${openrouterKey.source === 'stored' ? 'saved key' : 'environment key'}.`
-			: 'OpenRouter selected — add an OpenRouter API key in Settings or Co-Drive Config to activate.';
+			? `OpenRouter (${cfg.openrouterModel}) ready via ${openrouterKey.source === 'stored' ? 'connected OAuth/key' : 'environment key'}.`
+			: 'OpenRouter selected — click Sign in with OpenRouter (1-click OAuth) or add a key.';
+	} else if (cfg.provider === 'anthropic') {
+		activeModel = cfg.anthropicModel;
+		ready = Boolean(anthropicKey.key);
+		statusNote = ready
+			? `Anthropic Claude (${cfg.anthropicModel}) ready via ${anthropicKey.source === 'stored' ? 'saved key' : 'environment key'}.`
+			: 'Anthropic Claude selected — import from Studio Vault or add an API key.';
+	} else if (cfg.provider === 'openai') {
+		activeModel = cfg.openaiModel;
+		ready = Boolean(openaiKey.key);
+		statusNote = ready
+			? `OpenAI (${cfg.openaiModel}) ready via ${openaiKey.source === 'stored' ? 'saved key' : 'environment key'}.`
+			: 'OpenAI selected — import from Studio Vault or add an API key.';
+	} else if (cfg.provider === 'ollama') {
+		activeModel = cfg.ollamaModel;
+		ready = Boolean(cfg.ollamaModel.trim());
+		statusNote = `Local Ollama (${cfg.ollamaModel}) on ${cfg.ollamaBaseUrl} — zero API key required.`;
 	} else if (cfg.provider === 'external') {
 		activeModel = 'external-mcp';
 		ready = true;
 		statusNote =
-			'External MCP mode — messages queue for Antigravity / Claude / Cursor attached to /api/mcp.';
+			'External MCP mode — messages queue for Antigravity / Claude / Cursor / ChatGPT attached to /api/mcp.';
 	}
 
 	return {
@@ -541,17 +719,29 @@ export function getAgentBackendPublicView(
 		statusNote,
 		geminiModel: cfg.geminiModel,
 		openrouterModel: cfg.openrouterModel,
+		anthropicModel: cfg.anthropicModel,
+		openaiModel: cfg.openaiModel,
+		ollamaModel: cfg.ollamaModel,
+		ollamaBaseUrl: cfg.ollamaBaseUrl,
 		hasGeminiKey: Boolean(geminiKey.key),
 		geminiKeySource: geminiKey.source,
 		geminiKeyPreview: maskKey(geminiKey.key),
 		hasOpenrouterKey: Boolean(openrouterKey.key),
 		openrouterKeySource: openrouterKey.source,
 		openrouterKeyPreview: maskKey(openrouterKey.key),
+		hasAnthropicKey: Boolean(anthropicKey.key),
+		anthropicKeySource: anthropicKey.source,
+		anthropicKeyPreview: maskKey(anthropicKey.key),
+		hasOpenaiKey: Boolean(openaiKey.key),
+		openaiKeySource: openaiKey.source,
+		openaiKeyPreview: maskKey(openaiKey.key),
 		temperature: cfg.temperature,
 		maxToolSteps: cfg.maxToolSteps,
 		updatedAt: cfg.updatedAt || null,
 		geminiModels: GEMINI_MODELS,
-		openrouterModels: OPENROUTER_MODELS
+		openrouterModels: OPENROUTER_MODELS,
+		anthropicModels: ANTHROPIC_MODELS,
+		openaiModels: OPENAI_MODELS
 	};
 }
 
@@ -563,12 +753,22 @@ export function toBackendUpdatedEventData(view: AgentBackendPublicView): AgentBa
 		statusNote: view.statusNote,
 		geminiModel: view.geminiModel,
 		openrouterModel: view.openrouterModel,
+		anthropicModel: view.anthropicModel,
+		openaiModel: view.openaiModel,
+		ollamaModel: view.ollamaModel,
+		ollamaBaseUrl: view.ollamaBaseUrl,
 		hasGeminiKey: view.hasGeminiKey,
 		geminiKeySource: view.geminiKeySource,
 		geminiKeyPreview: view.geminiKeyPreview,
 		hasOpenrouterKey: view.hasOpenrouterKey,
 		openrouterKeySource: view.openrouterKeySource,
 		openrouterKeyPreview: view.openrouterKeyPreview,
+		hasAnthropicKey: view.hasAnthropicKey,
+		anthropicKeySource: view.anthropicKeySource,
+		anthropicKeyPreview: view.anthropicKeyPreview,
+		hasOpenaiKey: view.hasOpenaiKey,
+		openaiKeySource: view.openaiKeySource,
+		openaiKeyPreview: view.openaiKeyPreview,
 		temperature: view.temperature,
 		maxToolSteps: view.maxToolSteps,
 		updatedAt: view.updatedAt
@@ -1642,7 +1842,15 @@ export async function runGeminiCoDriveTurn(options: {
 	}
 }
 
-export async function runOpenRouterCoDriveTurn(options: {
+function buildAnthropicTools(tools: readonly StudioActionDefinition[]) {
+	return tools.map((t) => ({
+		name: t.name,
+		description: formatToolDescription(t),
+		input_schema: t.inputSchema
+	}));
+}
+
+async function runOpenAiCompatCoDriveTurn(options: {
 	userMessage: string;
 	apiKey: string;
 	model: string;
@@ -1650,15 +1858,24 @@ export async function runOpenRouterCoDriveTurn(options: {
 	maxToolSteps: number;
 	runtimeEnv: Record<string, unknown>;
 	hub: AgentOsSessionHub;
+	endpointUrl: string;
+	agentId: string;
+	providerLabel: string;
+	extraHeaders?: Record<string, string>;
 	fetchFn?: typeof fetch;
 	signal?: AbortSignal;
 	turnId?: string;
 	excludeChatId?: string;
 }): Promise<LlmCoDriveTurnResult> {
 	const fetchImpl = options.fetchFn ?? fetch;
-	const agentId = 'internal-openrouter';
+	const agentId = options.agentId;
 	const shortModel = options.model.split('/').pop() || options.model;
-	const agentLabel = `OpenRouter (${shortModel})`;
+	const agentLabel = `${options.providerLabel} (${shortModel})`;
+	const authHeaders: Record<string, string> = {
+		'content-type': 'application/json',
+		...(options.apiKey ? { authorization: `Bearer ${options.apiKey}` } : {}),
+		...(options.extraHeaders ?? {})
+	};
 	const ctx: ExtendedAgentCallContext = {
 		agentId,
 		agentLabel,
@@ -1723,15 +1940,10 @@ export async function runOpenRouterCoDriveTurn(options: {
 			let res: Response;
 			try {
 				res = await fetchLlmWithRetry({
-					url: 'https://openrouter.ai/api/v1/chat/completions',
+					url: options.endpointUrl,
 					init: {
 						method: 'POST',
-						headers: {
-							'content-type': 'application/json',
-							authorization: `Bearer ${options.apiKey}`,
-							'http-referer': 'https://musicvideoshow.ai',
-							'x-title': 'Showrunner Media Studio Agent OS'
-						},
+						headers: authHeaders,
 						body: JSON.stringify({
 							model: options.model,
 							messages,
@@ -1741,7 +1953,7 @@ export async function runOpenRouterCoDriveTurn(options: {
 							max_tokens: 4096
 						})
 					},
-					providerLabel: 'OpenRouter',
+					providerLabel: options.providerLabel,
 					fetchImpl,
 					turnSignal: options.signal,
 					turnId: options.turnId,
@@ -1757,7 +1969,7 @@ export async function runOpenRouterCoDriveTurn(options: {
 					agentLabel,
 					toolCallsCount,
 					lastReceipt,
-					errorMessage: `OpenRouter request failed: ${scrubSecretFromText(
+					errorMessage: `${options.providerLabel} request failed: ${scrubSecretFromText(
 						err instanceof Error ? err.message : String(err),
 						options.apiKey
 					)}`
@@ -1783,7 +1995,7 @@ export async function runOpenRouterCoDriveTurn(options: {
 
 			if (!res.ok || payload?.error) {
 				const errMsg = scrubSecretFromText(
-					payload?.error?.message || `OpenRouter API HTTP ${res.status}`,
+					payload?.error?.message || `${options.providerLabel} API HTTP ${res.status}`,
 					options.apiKey
 				);
 				return {
@@ -1792,7 +2004,7 @@ export async function runOpenRouterCoDriveTurn(options: {
 					agentLabel,
 					toolCallsCount,
 					lastReceipt,
-					errorMessage: `OpenRouter error: ${errMsg}`
+					errorMessage: `${options.providerLabel} error: ${errMsg}`
 				};
 			}
 
@@ -1804,7 +2016,7 @@ export async function runOpenRouterCoDriveTurn(options: {
 					agentLabel,
 					toolCallsCount,
 					lastReceipt,
-					errorMessage: 'OpenRouter returned an empty response.'
+					errorMessage: `${options.providerLabel} returned an empty response.`
 				};
 			}
 			const toolCalls = assistantMsg.tool_calls ?? [];
@@ -1946,15 +2158,10 @@ export async function runOpenRouterCoDriveTurn(options: {
 			}
 			try {
 				const synthRes = await fetchLlmWithRetry({
-					url: 'https://openrouter.ai/api/v1/chat/completions',
+					url: options.endpointUrl,
 					init: {
 						method: 'POST',
-						headers: {
-							'content-type': 'application/json',
-							authorization: `Bearer ${options.apiKey}`,
-							'http-referer': 'https://musicvideoshow.ai',
-							'x-title': 'Showrunner Media Studio Agent OS'
-						},
+						headers: authHeaders,
 						body: JSON.stringify({
 							model: options.model,
 							messages,
@@ -1964,7 +2171,7 @@ export async function runOpenRouterCoDriveTurn(options: {
 							max_tokens: 2048
 						})
 					},
-					providerLabel: 'OpenRouter',
+					providerLabel: options.providerLabel,
 					fetchImpl,
 					turnSignal: options.signal,
 					turnId: options.turnId,
@@ -1991,6 +2198,350 @@ export async function runOpenRouterCoDriveTurn(options: {
 					return { handled: true, aborted: true, agentId, agentLabel, toolCallsCount, lastReceipt };
 				}
 				// Fall through gracefully to receipt summary
+			}
+		}
+
+		return {
+			handled: true,
+			agentId,
+			agentLabel,
+			replyText: lastReceipt?.layer1 || 'Completed tool actions.',
+			toolCallsCount,
+			lastReceipt
+		};
+	} finally {
+		if (!waitingForOperator) {
+			options.hub.touchAgent({
+				agentId,
+				label: agentLabel,
+				transport: 'internal-director',
+				status: 'idle',
+				currentAction: null
+			});
+		}
+	}
+}
+
+export async function runOpenRouterCoDriveTurn(options: {
+	userMessage: string;
+	apiKey: string;
+	model: string;
+	temperature: number;
+	maxToolSteps: number;
+	runtimeEnv: Record<string, unknown>;
+	hub: AgentOsSessionHub;
+	fetchFn?: typeof fetch;
+	signal?: AbortSignal;
+	turnId?: string;
+	excludeChatId?: string;
+}): Promise<LlmCoDriveTurnResult> {
+	return runOpenAiCompatCoDriveTurn({
+		...options,
+		endpointUrl: 'https://openrouter.ai/api/v1/chat/completions',
+		agentId: 'internal-openrouter',
+		providerLabel: 'OpenRouter',
+		extraHeaders: {
+			'http-referer': 'https://musicvideoshow.ai',
+			'x-title': 'Showrunner Media Studio Agent OS'
+		}
+	});
+}
+
+export async function runAnthropicCoDriveTurn(options: {
+	userMessage: string;
+	apiKey: string;
+	model: string;
+	temperature: number;
+	maxToolSteps: number;
+	runtimeEnv: Record<string, unknown>;
+	hub: AgentOsSessionHub;
+	fetchFn?: typeof fetch;
+	signal?: AbortSignal;
+	turnId?: string;
+	excludeChatId?: string;
+}): Promise<LlmCoDriveTurnResult> {
+	const fetchImpl = options.fetchFn ?? fetch;
+	const agentId = 'internal-anthropic';
+	const agentLabel = `Claude (${options.model})`;
+	const ctx: ExtendedAgentCallContext = {
+		agentId,
+		agentLabel,
+		transport: 'internal-director',
+		runtimeEnv: options.runtimeEnv,
+		hub: options.hub,
+		...(options.signal ? { signal: options.signal } : {}),
+		...(options.turnId ? { turnId: options.turnId } : {})
+	};
+
+	const allRegistryTools = [...getStudioActionRegistry().values()];
+	const initialTelemetry = options.hub.getSnapshot().telemetry;
+	let activeStation = initialTelemetry.station;
+	let activeSubTab = initialTelemetry.subTab;
+	let scopedTools = selectScopedToolsForTurn(allRegistryTools, {
+		station: activeStation,
+		subTab: activeSubTab,
+		userMessage: options.userMessage
+	});
+	let tools = buildAnthropicTools(scopedTools);
+
+	const history = buildConversationHistory(
+		options.hub,
+		options.userMessage,
+		options.excludeChatId
+	);
+	const messages: Array<{ role: 'user' | 'assistant'; content: unknown }> = history.map((h) => ({
+		role: h.role === 'assistant' ? 'assistant' : 'user',
+		content: h.text
+	}));
+
+	let lastReceipt: OaeiReceiptEnvelope | undefined;
+	let toolCallsCount = 0;
+	let waitingForOperator = false;
+	let lastStepExecutedTools = false;
+
+	options.hub.touchAgent({
+		agentId,
+		label: agentLabel,
+		transport: 'internal-director',
+		status: 'thinking',
+		currentAction: `Reasoning via ${options.model}`
+	});
+
+	try {
+		for (let step = 0; step < options.maxToolSteps; step++) {
+			if (options.signal?.aborted) {
+				return { handled: true, aborted: true, agentId, agentLabel, toolCallsCount, lastReceipt };
+			}
+			if (options.turnId) {
+				options.hub.updateTurn(options.turnId, (cur) => ({
+					...cur,
+					phase: 'thinking',
+					stepIndex: step + 1,
+					statusText:
+						step === 0
+							? `Thinking with ${agentLabel}…`
+							: `Reasoning step ${step + 1}/${options.maxToolSteps}…`
+				}));
+			}
+
+			let res: Response;
+			try {
+				res = await fetchLlmWithRetry({
+					url: 'https://api.anthropic.com/v1/messages',
+					init: {
+						method: 'POST',
+						headers: {
+							'content-type': 'application/json',
+							'x-api-key': options.apiKey,
+							'anthropic-version': '2023-06-01'
+						},
+						body: JSON.stringify({
+							model: options.model,
+							system: buildSystemInstruction(options.hub, activeStation),
+							messages,
+							tools,
+							temperature: options.temperature,
+							max_tokens: 4096
+						})
+					},
+					providerLabel: 'Anthropic Claude',
+					fetchImpl,
+					turnSignal: options.signal,
+					turnId: options.turnId,
+					hub: options.hub
+				});
+			} catch (err) {
+				if (isTurnAbortedError(err, options.signal)) {
+					return { handled: true, aborted: true, agentId, agentLabel, toolCallsCount, lastReceipt };
+				}
+				return {
+					handled: true,
+					agentId,
+					agentLabel,
+					toolCallsCount,
+					lastReceipt,
+					errorMessage: `Anthropic Claude request failed: ${scrubSecretFromText(
+						err instanceof Error ? err.message : String(err),
+						options.apiKey
+					)}`
+				};
+			}
+
+			const payload = (await res.json().catch(() => null)) as {
+				error?: { message?: string };
+				content?: Array<{
+					type: string;
+					text?: string;
+					id?: string;
+					name?: string;
+					input?: Record<string, unknown>;
+				}>;
+			} | null;
+
+			if (!res.ok || payload?.error) {
+				const errMsg = scrubSecretFromText(
+					payload?.error?.message || `Anthropic API HTTP ${res.status}`,
+					options.apiKey
+				);
+				return {
+					handled: true,
+					agentId,
+					agentLabel,
+					toolCallsCount,
+					lastReceipt,
+					errorMessage: `Anthropic Claude error: ${errMsg}`
+				};
+			}
+
+			const blocks = payload?.content ?? [];
+			const toolUses = blocks.filter((b) => b.type === 'tool_use' && b.id && b.name);
+			const textReply = blocks
+				.filter((b) => b.type === 'text' && typeof b.text === 'string')
+				.map((b) => b.text ?? '')
+				.join('\n')
+				.trim();
+
+			if (toolUses.length === 0) {
+				lastStepExecutedTools = false;
+				return {
+					handled: true,
+					agentId,
+					agentLabel,
+					replyText: textReply || lastReceipt?.layer1 || 'Done.',
+					toolCallsCount,
+					lastReceipt
+				};
+			}
+
+			lastStepExecutedTools = true;
+			messages.push({ role: 'assistant', content: blocks });
+
+			const toolResults: Array<Record<string, unknown>> = [];
+			let pendingApproval = false;
+			let navigatedStation: string | null = null;
+			let navigatedSubTab: string | null | undefined;
+
+			for (const use of toolUses) {
+				if (options.signal?.aborted) {
+					return { handled: true, aborted: true, agentId, agentLabel, toolCallsCount, lastReceipt };
+				}
+				toolCallsCount += 1;
+				const parsedArgs =
+					use.input && typeof use.input === 'object' && !Array.isArray(use.input) ? use.input : {};
+				const outcome = await invokeStudioAction(use.name!, parsedArgs, ctx);
+				lastReceipt = outcome.receipt;
+				if (
+					outcome.ok &&
+					use.name === 'studio_codrive_navigate' &&
+					typeof parsedArgs.station === 'string' &&
+					parsedArgs.station.trim()
+				) {
+					navigatedStation = parsedArgs.station.trim().toLowerCase();
+					if (typeof parsedArgs.subTab === 'string') {
+						navigatedSubTab = parsedArgs.subTab.trim();
+					}
+				}
+				if (outcome.awaitingApproval) {
+					pendingApproval = true;
+					waitingForOperator = true;
+				}
+				toolResults.push({
+					type: 'tool_result',
+					tool_use_id: use.id,
+					content: JSON.stringify(
+						compactToolResultForLlm({
+							ok: outcome.ok,
+							layer1: outcome.receipt.layer1,
+							...(outcome.awaitingApproval ? { awaitingApproval: outcome.awaitingApproval } : {}),
+							...(outcome.result ? { result: outcome.result } : {}),
+							...(outcome.error ? { error: outcome.error } : {})
+						})
+					)
+				});
+				if (pendingApproval) break;
+			}
+
+			messages.push({ role: 'user', content: toolResults });
+
+			if (pendingApproval) {
+				return {
+					handled: true,
+					agentId,
+					agentLabel,
+					awaitingApproval: true,
+					toolCallsCount,
+					lastReceipt
+				};
+			}
+
+			if (navigatedStation && navigatedStation !== activeStation) {
+				activeStation = navigatedStation;
+				if (navigatedSubTab !== undefined) activeSubTab = navigatedSubTab;
+				scopedTools = selectScopedToolsForTurn(allRegistryTools, {
+					station: activeStation,
+					subTab: activeSubTab,
+					userMessage: options.userMessage
+				});
+				tools = buildAnthropicTools(scopedTools);
+			}
+		}
+
+		if (lastStepExecutedTools && !options.signal?.aborted) {
+			if (options.turnId) {
+				options.hub.updateTurn(options.turnId, (cur) => ({
+					...cur,
+					phase: 'synthesizing',
+					statusText: 'Synthesizing final summary…'
+				}));
+			}
+			try {
+				const synthRes = await fetchLlmWithRetry({
+					url: 'https://api.anthropic.com/v1/messages',
+					init: {
+						method: 'POST',
+						headers: {
+							'content-type': 'application/json',
+							'x-api-key': options.apiKey,
+							'anthropic-version': '2023-06-01'
+						},
+						body: JSON.stringify({
+							model: options.model,
+							system: buildSystemInstruction(options.hub, activeStation),
+							messages,
+							temperature: options.temperature,
+							max_tokens: 2048
+						})
+					},
+					providerLabel: 'Anthropic Claude',
+					fetchImpl,
+					turnSignal: options.signal,
+					turnId: options.turnId,
+					hub: options.hub
+				});
+				if (synthRes.ok) {
+					const synthPayload = (await synthRes.json().catch(() => null)) as {
+						content?: Array<{ type: string; text?: string }>;
+					} | null;
+					const synthText = (synthPayload?.content ?? [])
+						.filter((b) => b.type === 'text' && typeof b.text === 'string')
+						.map((b) => b.text ?? '')
+						.join('\n')
+						.trim();
+					if (synthText) {
+						return {
+							handled: true,
+							agentId,
+							agentLabel,
+							replyText: synthText,
+							toolCallsCount,
+							lastReceipt
+						};
+					}
+				}
+			} catch (err) {
+				if (isTurnAbortedError(err, options.signal)) {
+					return { handled: true, aborted: true, agentId, agentLabel, toolCallsCount, lastReceipt };
+				}
 			}
 		}
 
@@ -2115,6 +2666,165 @@ export async function testAgentBackendConnection(
 		}
 	}
 
+	if (cfg.provider === 'anthropic') {
+		const { key } = resolveEffectiveKey('anthropic', runtimeEnv, customDir);
+		if (!key) {
+			return {
+				ok: false,
+				provider: 'anthropic',
+				model: cfg.anthropicModel,
+				latencyMs: Date.now() - startedAt,
+				error: 'No Anthropic API key configured.'
+			};
+		}
+		try {
+			const res = await fetchImpl('https://api.anthropic.com/v1/messages', {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/json',
+					'x-api-key': key,
+					'anthropic-version': '2023-06-01'
+				},
+				signal: AbortSignal.timeout(15_000),
+				body: JSON.stringify({
+					model: cfg.anthropicModel,
+					messages: [{ role: 'user', content: 'Reply with OK in two words max.' }],
+					max_tokens: 32,
+					temperature: 0
+				})
+			});
+			const body = (await res.json().catch(() => null)) as {
+				error?: { message?: string };
+				content?: Array<{ type: string; text?: string }>;
+			} | null;
+			if (!res.ok || body?.error) {
+				return {
+					ok: false,
+					provider: 'anthropic',
+					model: cfg.anthropicModel,
+					latencyMs: Date.now() - startedAt,
+					error: scrubSecretFromText(body?.error?.message || `Anthropic HTTP ${res.status}`, key)
+				};
+			}
+			const reply =
+				body?.content?.find((b) => b.type === 'text' && b.text)?.text?.trim() || 'OK';
+			return {
+				ok: true,
+				provider: 'anthropic',
+				model: cfg.anthropicModel,
+				latencyMs: Date.now() - startedAt,
+				replyPreview: reply
+			};
+		} catch (err) {
+			return {
+				ok: false,
+				provider: 'anthropic',
+				model: cfg.anthropicModel,
+				latencyMs: Date.now() - startedAt,
+				error: scrubSecretFromText(err instanceof Error ? err.message : String(err), key)
+			};
+		}
+	}
+
+	if (cfg.provider === 'openai') {
+		const { key } = resolveEffectiveKey('openai', runtimeEnv, customDir);
+		if (!key) {
+			return {
+				ok: false,
+				provider: 'openai',
+				model: cfg.openaiModel,
+				latencyMs: Date.now() - startedAt,
+				error: 'No OpenAI API key configured.'
+			};
+		}
+		try {
+			const res = await fetchImpl('https://api.openai.com/v1/chat/completions', {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/json',
+					authorization: `Bearer ${key}`
+				},
+				signal: AbortSignal.timeout(15_000),
+				body: JSON.stringify({
+					model: cfg.openaiModel,
+					messages: [{ role: 'user', content: 'Reply with OK in two words max.' }],
+					max_tokens: 32,
+					temperature: 0
+				})
+			});
+			const body = (await res.json().catch(() => null)) as {
+				error?: { message?: string };
+				choices?: Array<{ message?: { content?: string } }>;
+			} | null;
+			if (!res.ok || body?.error) {
+				return {
+					ok: false,
+					provider: 'openai',
+					model: cfg.openaiModel,
+					latencyMs: Date.now() - startedAt,
+					error: scrubSecretFromText(body?.error?.message || `OpenAI HTTP ${res.status}`, key)
+				};
+			}
+			const reply = body?.choices?.[0]?.message?.content?.trim() || 'OK';
+			return {
+				ok: true,
+				provider: 'openai',
+				model: cfg.openaiModel,
+				latencyMs: Date.now() - startedAt,
+				replyPreview: reply
+			};
+		} catch (err) {
+			return {
+				ok: false,
+				provider: 'openai',
+				model: cfg.openaiModel,
+				latencyMs: Date.now() - startedAt,
+				error: scrubSecretFromText(err instanceof Error ? err.message : String(err), key)
+			};
+		}
+	}
+
+	if (cfg.provider === 'ollama') {
+		const baseUrl = normalizeLoopbackOllamaUrl(cfg.ollamaBaseUrl);
+		try {
+			const res = await fetchImpl(`${baseUrl}/api/tags`, {
+				method: 'GET',
+				signal: AbortSignal.timeout(4_000)
+			});
+			if (!res.ok) {
+				return {
+					ok: false,
+					provider: 'ollama',
+					model: cfg.ollamaModel,
+					latencyMs: Date.now() - startedAt,
+					error: `Ollama HTTP ${res.status} on ${baseUrl}`
+				};
+			}
+			const body = (await res.json().catch(() => null)) as {
+				models?: Array<{ name?: string }>;
+			} | null;
+			const names = (body?.models ?? []).map((m) => m.name).filter(Boolean) as string[];
+			return {
+				ok: true,
+				provider: 'ollama',
+				model: cfg.ollamaModel,
+				latencyMs: Date.now() - startedAt,
+				replyPreview:
+					names.length > 0
+						? `Ollama reachable (${names.length} local model(s): ${names.slice(0, 3).join(', ')})`
+						: 'Ollama reachable (no models pulled yet — run `ollama pull llama3.2`).'
+			};
+		} catch (err) {
+			return {
+				ok: false,
+				provider: 'ollama',
+				model: cfg.ollamaModel,
+				latencyMs: Date.now() - startedAt,
+				error: `Ollama not reachable on ${baseUrl}: ${err instanceof Error ? err.message : String(err)}`
+			};
+		}
+	}
+
 	// OpenRouter
 	const { key } = resolveEffectiveKey('openrouter', runtimeEnv, customDir);
 	if (!key) {
@@ -2191,26 +2901,50 @@ export async function dispatchConfiguredAgentBackend(
 		return { handled: true, entry };
 	}
 
-	if (cfg.provider !== 'gemini' && cfg.provider !== 'openrouter') {
+	if (
+		cfg.provider !== 'gemini' &&
+		cfg.provider !== 'openrouter' &&
+		cfg.provider !== 'anthropic' &&
+		cfg.provider !== 'openai' &&
+		cfg.provider !== 'ollama'
+	) {
 		return { handled: false, entry: null };
 	}
 
-	const { key } = resolveEffectiveKey(cfg.provider, runtimeEnv);
-	if (!key) {
-		return { handled: false, entry: null }; // Fall back gracefully to local Director + setup hint
+	let key = '';
+	if (cfg.provider !== 'ollama') {
+		key = resolveEffectiveKey(cfg.provider, runtimeEnv).key;
+		if (!key) {
+			return { handled: false, entry: null }; // Fall back gracefully to local Director + setup hint
+		}
 	}
 
 	const effectiveMaxSteps =
 		options?.maxToolStepsOverride !== undefined
 			? Math.min(10, Math.max(1, Math.round(options.maxToolStepsOverride)))
 			: cfg.maxToolSteps;
-	const agentId = cfg.provider === 'gemini' ? 'internal-gemini' : 'internal-openrouter';
-	const shortModel =
+	const agentId = `internal-${cfg.provider}`;
+	const activeModel =
 		cfg.provider === 'gemini'
 			? cfg.geminiModel
-			: cfg.openrouterModel.split('/').pop() || cfg.openrouterModel;
+			: cfg.provider === 'openrouter'
+				? cfg.openrouterModel
+				: cfg.provider === 'anthropic'
+					? cfg.anthropicModel
+					: cfg.provider === 'openai'
+						? cfg.openaiModel
+						: cfg.ollamaModel;
+	const shortModel = activeModel.split('/').pop() || activeModel;
 	const agentLabel =
-		cfg.provider === 'gemini' ? `Gemini (${cfg.geminiModel})` : `OpenRouter (${shortModel})`;
+		cfg.provider === 'gemini'
+			? `Gemini (${cfg.geminiModel})`
+			: cfg.provider === 'openrouter'
+				? `OpenRouter (${shortModel})`
+				: cfg.provider === 'anthropic'
+					? `Claude (${cfg.anthropicModel})`
+					: cfg.provider === 'openai'
+						? `OpenAI (${cfg.openaiModel})`
+						: `Ollama (${cfg.ollamaModel})`;
 
 	const turn = hub.beginTurn({
 		mutexKey: 'internal',
@@ -2230,32 +2964,39 @@ export async function dispatchConfiguredAgentBackend(
 	let finalStatusText = 'Completed';
 
 	try {
+		const commonOpts = {
+			userMessage: rawMessage,
+			apiKey: key,
+			model: activeModel,
+			temperature: cfg.temperature,
+			maxToolSteps: effectiveMaxSteps,
+			runtimeEnv,
+			hub,
+			signal: turn.signal,
+			turnId: turn.turnId,
+			excludeChatId: options?.excludeChatId
+		};
 		const res =
 			cfg.provider === 'gemini'
-				? await runGeminiCoDriveTurn({
-						userMessage: rawMessage,
-						apiKey: key,
-						model: cfg.geminiModel,
-						temperature: cfg.temperature,
-						maxToolSteps: effectiveMaxSteps,
-						runtimeEnv,
-						hub,
-						signal: turn.signal,
-						turnId: turn.turnId,
-						excludeChatId: options?.excludeChatId
-					})
-				: await runOpenRouterCoDriveTurn({
-						userMessage: rawMessage,
-						apiKey: key,
-						model: cfg.openrouterModel,
-						temperature: cfg.temperature,
-						maxToolSteps: effectiveMaxSteps,
-						runtimeEnv,
-						hub,
-						signal: turn.signal,
-						turnId: turn.turnId,
-						excludeChatId: options?.excludeChatId
-					});
+				? await runGeminiCoDriveTurn(commonOpts)
+				: cfg.provider === 'openrouter'
+					? await runOpenRouterCoDriveTurn(commonOpts)
+					: cfg.provider === 'anthropic'
+						? await runAnthropicCoDriveTurn(commonOpts)
+						: cfg.provider === 'openai'
+							? await runOpenAiCompatCoDriveTurn({
+									...commonOpts,
+									endpointUrl: 'https://api.openai.com/v1/chat/completions',
+									agentId: 'internal-openai',
+									providerLabel: 'OpenAI'
+								})
+							: await runOpenAiCompatCoDriveTurn({
+									...commonOpts,
+									apiKey: '',
+									endpointUrl: `${normalizeLoopbackOllamaUrl(cfg.ollamaBaseUrl)}/v1/chat/completions`,
+									agentId: 'internal-ollama',
+									providerLabel: 'Ollama'
+								});
 
 		if (res.aborted || turn.signal.aborted) {
 			finalPhase = 'aborted';

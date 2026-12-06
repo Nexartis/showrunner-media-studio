@@ -140,6 +140,7 @@
 	import ShowrunnerSettings from './ShowrunnerSettings.svelte';
 	import TopNavigationDock from './TopNavigationDock.svelte';
 	import AgentCoDriveRail from './AgentCoDriveRail.svelte';
+	import ConnectAgentModal from './ConnectAgentModal.svelte';
 	import AgentPresenceOverlay from './AgentPresenceOverlay.svelte';
 	import {
 		createOperatorTelemetryController,
@@ -316,6 +317,13 @@
 	let activeShowCompId = $state<string | null>(null);
 	let paletteOpen = $state(false);
 	let codriveOpen = $state(false);
+	let connectAgentOpen = $state(false);
+	let connectAgentInitialTab = $state<'agents' | 'brain'>('agents');
+
+	function openConnectAgentModal(tab: 'agents' | 'brain' = 'agents'): void {
+		connectAgentInitialTab = tab;
+		connectAgentOpen = true;
+	}
 	let codrivePrefill = $state<{ text: string; seq: number } | null>(null);
 	let activeTurnState = $state<AgentTurnState | null>(null);
 	let agentOsSnapshot = $state<AgentOsHubSnapshot | null>(null);
@@ -414,8 +422,20 @@
 			const incoming = event.data as Partial<AgentBackendPublicView>;
 			agentBackend = {
 				...event.data,
+				anthropicModel: incoming.anthropicModel ?? agentBackend?.anthropicModel ?? 'claude-sonnet-4-20250514',
+				openaiModel: incoming.openaiModel ?? agentBackend?.openaiModel ?? 'gpt-4.1-mini',
+				ollamaModel: incoming.ollamaModel ?? agentBackend?.ollamaModel ?? 'llama3.2',
+				ollamaBaseUrl: incoming.ollamaBaseUrl ?? agentBackend?.ollamaBaseUrl ?? 'http://127.0.0.1:11434',
+				hasAnthropicKey: incoming.hasAnthropicKey ?? agentBackend?.hasAnthropicKey ?? false,
+				anthropicKeySource: incoming.anthropicKeySource ?? agentBackend?.anthropicKeySource ?? 'none',
+				anthropicKeyPreview: incoming.anthropicKeyPreview ?? agentBackend?.anthropicKeyPreview ?? null,
+				hasOpenaiKey: incoming.hasOpenaiKey ?? agentBackend?.hasOpenaiKey ?? false,
+				openaiKeySource: incoming.openaiKeySource ?? agentBackend?.openaiKeySource ?? 'none',
+				openaiKeyPreview: incoming.openaiKeyPreview ?? agentBackend?.openaiKeyPreview ?? null,
 				geminiModels: incoming.geminiModels ?? agentBackend?.geminiModels ?? [],
-				openrouterModels: incoming.openrouterModels ?? agentBackend?.openrouterModels ?? []
+				openrouterModels: incoming.openrouterModels ?? agentBackend?.openrouterModels ?? [],
+				anthropicModels: incoming.anthropicModels ?? agentBackend?.anthropicModels ?? [],
+				openaiModels: incoming.openaiModels ?? agentBackend?.openaiModels ?? []
 			};
 			if (typeof window !== 'undefined') {
 				window.dispatchEvent(new CustomEvent('agent-os:backend-updated', { detail: event.data }));
@@ -1522,6 +1542,7 @@
 				onOpenConnect={() => (desktopConnectOpen = true)}
 				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
 				onOpenCodrive={remote ? undefined : openCodrive}
+				onOpenConnectAgent={remote ? undefined : openConnectAgentModal}
 				embedded={true}
 			/>
 		{/if}
@@ -1545,9 +1566,21 @@
 				onToggleSignals={toggleCodriveSignals}
 				onSaveBackend={saveAgentBackend}
 				onTestBackend={testAgentBackend}
+				onOpenConnectAgent={openConnectAgentModal}
 			/>
 		{/if}
 	</div>
+
+	{#if !remote}
+		<ConnectAgentModal
+			open={connectAgentOpen}
+			initialTab={connectAgentInitialTab}
+			onClose={() => (connectAgentOpen = false)}
+			onBackendChanged={(nextBackend) => {
+				agentBackend = nextBackend;
+			}}
+		/>
+	{/if}
 
 	{#if remote}
 		<EnvironmentSwitcher
