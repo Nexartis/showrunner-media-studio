@@ -3669,13 +3669,19 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
 				// Filter out already-cached clips BEFORE slicing `limit` so large libraries
 				// progress through clips 21+ instead of re-selecting the first 20 forever.
+				const explicitTargets = Array.isArray(body.ids) || typeof body.compId === 'string';
 				const candidates: Array<{ id: string; item: Record<string, any>; sha: string }> = [];
 				const failed: Array<{ id: string; error: string }> = [];
 				let skippedCachedCount = 0;
+				let skippedUnavailableCount = 0;
 				for (const id of targetIds) {
 					const item = byId.get(id);
 					if (!item || typeof item.path !== 'string' || !existsSync(item.path)) {
-						failed.push({ id, error: 'source_file_missing' });
+						if (explicitTargets) {
+							failed.push({ id, error: 'source_file_missing' });
+						} else {
+							skippedUnavailableCount += 1;
+						}
 						continue;
 					}
 					let sha: string;
@@ -3749,6 +3755,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					ok: true,
 					analyzedCount: analyzed.length,
 					skippedCachedCount,
+					skippedUnavailableCount,
 					remainingUncachedCount,
 					failedCount: failed.length,
 					analyzed,

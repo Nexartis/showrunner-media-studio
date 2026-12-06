@@ -8,6 +8,64 @@ const run = promisify(execFile);
 const schema = 'aimvs-render-job/v1';
 const logName = /^[0-9T-Z-]+-[0-9a-f-]{36}\.log$/u;
 
+/** @param {string} tail */
+export function parseRenderLogProgress(tail) {
+	const lines = tail
+		.split('\n')
+		.map((line) => line.trim())
+		.filter(Boolean);
+	let currentStep = null;
+	let currentComp = null;
+	/** @type {string[]} */
+	const renderedComps = [];
+	/** @type {string[]} */
+	const masteredComps = [];
+	/** @type {string[]} */
+	const failedComps = [];
+	/** @type {Record<string, { integratedLufs: number | null; truePeakDbtp: number | null }>} */
+	const masteredReadbacks = {};
+
+	for (const line of lines) {
+		if (line.startsWith('$ ')) {
+			currentStep = line.slice(2).trim();
+			const compMatch = /--comp\s+(comp-\d{2})\b/u.exec(currentStep);
+			if (compMatch) currentComp = compMatch[1];
+			continue;
+		}
+		const renderedMatch = /^rendered\s+dj-sets-(comp-\d{2})-v2\.mp4\b/u.exec(line);
+		if (renderedMatch) {
+			if (!renderedComps.includes(renderedMatch[1])) renderedComps.push(renderedMatch[1]);
+			continue;
+		}
+		const masterMatch =
+			/^(comp-\d{2}):\s+dj-sets-\1-mastered[^\s]*\.mp4\s+target=\S+\s+verified\s+I=([-\d.]+)\s+TP=([-\d.]+)/u.exec(
+				line
+			);
+		if (masterMatch) {
+			const compId = masterMatch[1];
+			if (!masteredComps.includes(compId)) masteredComps.push(compId);
+			masteredReadbacks[compId] = {
+				integratedLufs: Number.isFinite(Number(masterMatch[2])) ? Number(masterMatch[2]) : null,
+				truePeakDbtp: Number.isFinite(Number(masterMatch[3])) ? Number(masterMatch[3]) : null
+			};
+			continue;
+		}
+		const refusedMatch = /^# refused\s+(comp-\d{2})\b/u.exec(line);
+		if (refusedMatch && !failedComps.includes(refusedMatch[1])) {
+			failedComps.push(refusedMatch[1]);
+		}
+	}
+	return {
+		currentStep,
+		currentComp,
+		renderedComps,
+		masteredComps,
+		failedComps,
+		masteredReadbacks,
+		recentLines: lines.slice(-8)
+	};
+}
+
 /** @param {string} logFile @param {{pending?: boolean}} [options] */
 export async function inspectRenderJob(logFile, { pending = false } = {}) {
 	let header = '';
@@ -28,19 +86,24 @@ export async function inspectRenderJob(logFile, { pending = false } = {}) {
 	} catch (error) {
 		if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error;
 	}
+	const progress = parseRenderLogProgress(tail);
 	const done = tail.trimEnd().split('\n').at(-1) ?? '';
 	if (done.startsWith('# done ')) {
 		const succeeded = done.endsWith(' ok');
 		const diagnostic = tail.trimEnd().split('\n').reverse().find((line) =>
 			/^(?:Error:|\[[^\]]+\].*\bError\b)/iu.test(line));
-		return { status: succeeded ? 'complete' : 'failed', detail: succeeded ? done : diagnostic?.slice(0, 360) ?? done };
+		return {
+			status: succeeded ? 'complete' : 'failed',
+			detail: succeeded ? done : diagnostic?.slice(0, 360) ?? done,
+			progress
+		};
 	}
 	const match = new RegExp('^# ' + schema + ' .+ pid=([0-9]+)(?: |$)', 'u').exec(header);
-	if (!match) return pending ? { status: 'running', detail: null } :
-		{ status: 'failed', detail: 'render_job_owner_missing: the incomplete job has no recorded runner.' };
+	if (!match) return pending ? { status: 'running', detail: null, progress } :
+		{ status: 'failed', detail: 'render_job_owner_missing: the incomplete job has no recorded runner.', progress };
 	const pid = Number(match[1]);
 	if (!Number.isSafeInteger(pid) || pid < 1) {
-		return { status: 'failed', detail: 'render_job_owner_invalid: the incomplete job has an invalid runner.' };
+		return { status: 'failed', detail: 'render_job_owner_invalid: the incomplete job has an invalid runner.', progress };
 	}
 	try {
 		const { stdout } = await run('ps', ['-ww', '-p', String(pid), '-o', 'args='], {
@@ -49,12 +112,12 @@ export async function inspectRenderJob(logFile, { pending = false } = {}) {
 		// The detached Node runner carries the exact job JSON in argv. Check both
 		// identifiers so an unrelated process reusing a PID cannot own this job.
 		if (stdout.includes(JSON.stringify(logFile)) && stdout.includes(schema)) {
-			return { status: 'running', detail: null };
+			return { status: 'running', detail: null, progress };
 		}
 	} catch (error) {
 		if (!(error instanceof Error) || !('code' in error) || (error.code !== 1 && error.code !== 'ESRCH')) throw error;
 	}
-	return { status: 'failed', detail: 'render_job_runner_exited: the incomplete job runner is no longer active.' };
+	return { status: 'failed', detail: 'render_job_runner_exited: the incomplete job runner is no longer active.', progress };
 }
 
 /** @param {string} out @param {Set<string>} pendingLogs */

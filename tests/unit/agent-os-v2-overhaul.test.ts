@@ -20,6 +20,7 @@ import {
 	AgentOsSessionHub,
 	canonicalJsonStringify
 } from '../../src/lib/server/agent-os/session-hub';
+import { parseRenderLogProgress } from '../../scripts/dj-sets-job-evidence.mjs';
 
 const tempDirs: string[] = [];
 function makeDbPath(): string {
@@ -35,11 +36,11 @@ afterEach(() => {
 });
 
 describe('OAEI 2.0 & Agent OS Overhaul contracts', () => {
-	it('exposes all 76 unique tools across all 8 studio families with Zod 4 io:input schemas', () => {
+	it('exposes all 78 unique tools across all 8 studio families with Zod 4 io:input schemas', () => {
 		const registry = getStudioActionRegistry();
 		const mcpTools = listStudioMcpTools();
-		expect(registry.size).toBe(76);
-		expect(mcpTools).toHaveLength(76);
+		expect(registry.size).toBe(78);
+		expect(mcpTools).toHaveLength(78);
 
 		const families = new Set([...registry.values()].map((t) => t.family));
 		expect([...families].sort()).toEqual([
@@ -370,5 +371,53 @@ describe('OAEI 2.0 & Agent OS Overhaul contracts', () => {
 		} finally {
 			hub.close();
 		}
+	});
+
+	it('exposes tightened Agent OS loop tools (catalog coverage, export, atomic set_order, 1024-char cue IDs, bulk transitions, and structured render-job progress)', () => {
+		const registry = getStudioActionRegistry();
+		expect(registry.size).toBe(78);
+		expect(registry.has('compiler_catalog_coverage')).toBe(true);
+		expect(registry.has('master_export_compilation')).toBe(true);
+
+		const editSchema = registry.get('compiler_edit_running_order')?.inputSchema as Record<string, any>;
+		expect(editSchema?.properties?.operation?.enum).toContain('set_order');
+		expect(editSchema?.properties?.itemId?.maxLength).toBe(1024);
+		expect(editSchema?.properties?.items).toBeDefined();
+		expect(editSchema?.properties?.concept).toBeDefined();
+
+		const applyTrSchema = registry.get('compiler_apply_transitions')?.inputSchema as Record<string, any>;
+		expect(applyTrSchema?.properties?.applyAll?.properties?.visualEffect).toBeDefined();
+		expect(applyTrSchema?.properties?.applyAll?.properties?.dipColor).toBeDefined();
+		expect(applyTrSchema?.properties?.applyAll?.properties?.edgeEffect).toBeDefined();
+
+		const searchSchema = registry.get('compiler_search_catalog')?.inputSchema as Record<string, any>;
+		expect(searchSchema?.properties?.onlyAvailableOnDisk?.type).toBe('boolean');
+		expect(searchSchema?.properties?.sortBy?.enum).toContain('duration');
+
+		const exportSchema = registry.get('master_export_compilation')?.inputSchema as Record<string, any>;
+		expect(exportSchema?.properties?.destinationDir?.type).toBe('string');
+		expect(exportSchema?.properties?.openInQuickTime?.type).toBe('boolean');
+
+		// Structured render-job progress parsing
+		const sampleLog = [
+			'# aimvs-render-job/v1 2026-12-06T05:46:09.666Z comps=comp-17,comp-18 pid=98684',
+			'$ show-compiler-render --comp comp-17',
+			'segments reused=0 rendered=6',
+			'rendered dj-sets-comp-17-v2.mp4 frames=17463 exact=true digest=abc',
+			'$ show-compiler-master --comp comp-17 --target broadcast --video copy',
+			'comp-17: dj-sets-comp-17-mastered-broadcast.mp4 target=broadcast verified I=-23.06 TP=-9.09 (36s)',
+			'report written: mastering-report-broadcast-comp-17.json',
+			'$ show-compiler-render --comp comp-18'
+		].join('\n');
+		const progress = parseRenderLogProgress(sampleLog);
+		expect(progress.currentComp).toBe('comp-18');
+		expect(progress.currentStep).toBe('show-compiler-render --comp comp-18');
+		expect(progress.renderedComps).toEqual(['comp-17']);
+		expect(progress.masteredComps).toEqual(['comp-17']);
+		expect(progress.failedComps).toEqual([]);
+		expect(progress.masteredReadbacks['comp-17']).toEqual({
+			integratedLufs: -23.06,
+			truePeakDbtp: -9.09
+		});
 	});
 });

@@ -2766,9 +2766,101 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					method: 'POST',
 					body: JSON.stringify(args)
 				});
+				const unavailableNote =
+					typeof data.skippedUnavailableCount === 'number' && data.skippedUnavailableCount > 0
+						? `, ${data.skippedUnavailableCount} offline/unmounted skipped`
+						: '';
 				return {
-					layer1: `Analyzed ${data.analyzedCount ?? 0} video(s) (${data.failedCount ?? 0} failed) for loudness, BPM, energy, and ending cadence.`,
+					layer1: `Analyzed ${data.analyzedCount ?? 0} video(s) (${data.skippedCachedCount ?? 0} already cached${unavailableNote}, ${data.remainingUncachedCount ?? 0} remaining, ${data.failedCount ?? 0} failed) for loudness, BPM, energy, visual cinematography, and ending cadence.`,
 					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_catalog_coverage',
+			family: 'compiler',
+			description:
+				'Measure deep catalog coverage and intelligence readiness across all local, offline/unmounted, remote Showrunner, OCME, SIGNAL, and enriched metadata sources so Co-Drive agents can plan and track full-catalog analysis.',
+			authorityTier: 'read',
+			schema: z.object({}).strict(),
+			async execute(_args, ctx) {
+				const [catalog, contextual, enriched] = await Promise.all([
+					callCompilerEngine<{ items?: Array<Record<string, any>> }>(ctx, 'catalog'),
+					callCompilerEngine<Record<string, any>>(ctx, 'contextual-catalog').catch(() => null),
+					callCompilerEngine<Record<string, any>>(ctx, 'enriched-metadata').catch(() => null)
+				]);
+				const items = Array.isArray(catalog.items) ? catalog.items : [];
+				let onDiskClips = 0;
+				let onDiskBumpers = 0;
+				let offlineClips = 0;
+				let offlineBumpers = 0;
+				let audioDspAnalyzed = 0;
+				let visualV2Analyzed = 0;
+				let pendingOnDiskClips = 0;
+				let pendingOnDiskBumpers = 0;
+				const byEnergyBand: Record<string, number> = {};
+				const byVisualTone: Record<string, number> = {};
+				const byMood: Record<string, number> = {};
+				const byDominantPalette: Record<string, number> = {};
+
+				for (const item of items) {
+					const isBumper = item.kind === 'bumper';
+					const onDisk = typeof item.path === 'string' && item.path.length > 0 && existsSync(item.path);
+					if (onDisk) {
+						if (isBumper) onDiskBumpers += 1;
+						else onDiskClips += 1;
+					} else {
+						if (isBumper) offlineBumpers += 1;
+						else offlineClips += 1;
+					}
+					const hasAudio = Boolean(item.intelligenceAnalyzedAt);
+					const hasVisualV2 = Number(item.visualAnalysisVersion ?? 0) >= 2;
+					if (hasAudio) audioDspAnalyzed += 1;
+					if (hasVisualV2) visualV2Analyzed += 1;
+					if (onDisk && !hasVisualV2) {
+						if (isBumper) pendingOnDiskBumpers += 1;
+						else pendingOnDiskClips += 1;
+					}
+					if (typeof item.energyBand === 'string' && item.energyBand) {
+						byEnergyBand[item.energyBand] = (byEnergyBand[item.energyBand] ?? 0) + 1;
+					}
+					if (typeof item.visualTone === 'string' && item.visualTone) {
+						byVisualTone[item.visualTone] = (byVisualTone[item.visualTone] ?? 0) + 1;
+					}
+					if (typeof item.dominantPalette === 'string' && item.dominantPalette) {
+						byDominantPalette[item.dominantPalette] = (byDominantPalette[item.dominantPalette] ?? 0) + 1;
+					}
+					for (const mood of Array.isArray(item.moods) ? item.moods : []) {
+						if (typeof mood === 'string' && mood) {
+							byMood[mood] = (byMood[mood] ?? 0) + 1;
+						}
+					}
+				}
+
+				const summary = {
+					localCatalogTotal: items.length,
+					onDiskClips,
+					onDiskBumpers,
+					offlineClips,
+					offlineBumpers,
+					audioDspAnalyzed,
+					visualV2Analyzed,
+					pendingOnDiskClips,
+					pendingOnDiskBumpers,
+					enrichedLibraryEntries: Number(enriched?.totalEntries ?? enriched?.library?.totalEntries ?? 0),
+					contextualTotals: contextual?.totals ?? null,
+					contextualSources: Array.isArray(contextual?.sources) ? contextual.sources : [],
+					facets: {
+						byEnergyBand,
+						byVisualTone,
+						byDominantPalette,
+						byMood
+					}
+				};
+				return {
+					layer1: `Catalog coverage: ${onDiskClips} on-disk clips (${pendingOnDiskClips} pending v2 visual), ${onDiskBumpers} on-disk bumpers, ${offlineClips + offlineBumpers} offline, ${visualV2Analyzed} v2-analyzed, ${summary.contextualTotals?.total ?? items.length} unified multi-source items.`,
+					data: summary
 				};
 			}
 		}),
@@ -4108,14 +4200,30 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					}
 				}
 
-				const readyCount = selectedComps.filter((c) => Boolean(c.deliveryReadiness?.ok)).length;
-				const masteredCount = selectedComps.filter((c) => Boolean(c.broadcastMaster?.profileCurrent)).length;
+				const enrichedComps = selectedComps.map((c) => {
+					const p = c.plan;
+					if (p && typeof p.totalFrames === 'number' && typeof p.fps === 'number' && p.fps > 0) {
+						return {
+							...c,
+							plan: {
+								...p,
+								totalSeconds:
+									typeof p.totalSeconds === 'number'
+										? p.totalSeconds
+										: Math.round((p.totalFrames / p.fps) * 100) / 100
+							}
+						};
+					}
+					return c;
+				});
+				const readyCount = enrichedComps.filter((c) => Boolean(c.deliveryReadiness?.ok)).length;
+				const masteredCount = enrichedComps.filter((c) => Boolean(c.broadcastMaster?.profileCurrent)).length;
 				return {
-					layer1: `Master preflight (${selectedComps.length} show(s), rev ${plan.revision ?? 0}): ${masteredCount} mastered, ${readyCount} delivery-ready.`,
+					layer1: `Master preflight (${enrichedComps.length} show(s), rev ${plan.revision ?? 0}): ${masteredCount} mastered, ${readyCount} delivery-ready.`,
 					data: {
 						revision: plan.revision ?? null,
 						programming: plan.programming ?? null,
-						comps: selectedComps,
+						comps: enrichedComps,
 						...(dryRun ? { dryRun } : {}),
 						...(showrunnerPlaylist ? { showrunnerPlaylist } : {})
 					}
@@ -4134,12 +4242,22 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			}),
 			async execute(args, ctx) {
 				if (args.log?.trim()) {
-					const data = await callCompilerEngine(
-						ctx,
-						`render-job?log=${encodeURIComponent(args.log.trim())}`
-					);
+					const data = await callCompilerEngine<{
+						status?: string;
+						detail?: string | null;
+						progress?: {
+							currentComp?: string | null;
+							renderedComps?: string[];
+							masteredComps?: string[];
+							failedComps?: string[];
+						};
+					}>(ctx, `render-job?log=${encodeURIComponent(args.log.trim())}`);
+					const prog = data.progress;
+					const progSummary = prog
+						? ` (rendered=${prog.renderedComps?.length ?? 0}, mastered=${prog.masteredComps?.length ?? 0}${prog.currentComp && data.status === 'running' ? `, current=${prog.currentComp}` : ''}${(prog.failedComps?.length ?? 0) > 0 ? `, failed=${prog.failedComps!.join(',')}` : ''})`
+						: '';
 					return {
-						layer1: `Render job ${args.log}: status=${data.status ?? 'unknown'}.`,
+						layer1: `Render job ${args.log}: status=${data.status ?? 'unknown'}${progSummary}.`,
 						data
 					};
 				}
