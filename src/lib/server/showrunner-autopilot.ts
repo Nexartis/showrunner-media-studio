@@ -378,6 +378,7 @@ export class ShowrunnerAutopilot {
 	private pendingBrandedUploadRescan = false;
 	private kgSyncDirty = false;
 	private lastKgSyncAt: string | null = null;
+	private lastSyncedApprovedCount = -1;
 	private lastHealth: AutopilotHealthSummary | null = null;
 	private lastSignalGapSummary = {
 		unresearchedCreators: 0,
@@ -658,11 +659,15 @@ export class ShowrunnerAutopilot {
 				'sync-local'
 			);
 			if (res.ok) {
-				const data = (await res.json().catch(() => ({}))) as { synced?: number };
-				if (typeof data.synced === 'number' && data.synced > 0) {
+				const data = (await res.json().catch(() => ({}))) as { synced?: number; added?: number };
+				const added = typeof data.added === 'number' ? data.added : null;
+				const synced = typeof data.synced === 'number' ? data.synced : 0;
+				const changed = added !== null ? added > 0 : synced > 0 && synced !== this.lastSyncedApprovedCount;
+				this.lastSyncedApprovedCount = synced;
+				if (changed) {
 					this.record(
 						'upload',
-						`Auto-synced ${data.synced} approved branded video(s) into Show Compiler Library.`
+						`Auto-synced ${added ?? synced} approved branded video(s) into Show Compiler Library.`
 					);
 				}
 			}
@@ -1191,6 +1196,15 @@ export class ShowrunnerAutopilot {
 						researchedSubjectKeys.add(key);
 						continue;
 					}
+					const updatedMs = Date.parse(topic.updatedAt || '');
+					if (
+						topic.status === 'needs_operator' &&
+						Number.isFinite(updatedMs) &&
+						Date.now() - updatedMs < 12 * 3600_000
+					) {
+						this.researchCooldown.recordFailure(key, 'permanent', 'awaiting_operator_sources');
+						continue;
+					}
 
 					const detail = await runTopicResearch(runtime.db, topic.id, {
 						workspaceRoot: runtime.workspaceRoot,
@@ -1199,7 +1213,11 @@ export class ShowrunnerAutopilot {
 						actor: 'showrunner-autopilot',
 						deadlineMs: 45_000
 					});
-					this.researchCooldown.recordSuccess(key);
+					if (!detail.sourceDocSlug || detail.status === 'needs_operator') {
+						this.researchCooldown.recordFailure(key, 'permanent', 'needs_operator');
+					} else {
+						this.researchCooldown.recordSuccess(key);
+					}
 					researchedThisPass += 1;
 					researchedTotalThisTick += 1;
 					this.kgSyncDirty = true;

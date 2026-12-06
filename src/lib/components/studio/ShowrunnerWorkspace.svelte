@@ -962,15 +962,22 @@
 						class:warn={autopilot.running || autopilot.state === 'polling' || autopilot.state === 'processing'}
 					></span>
 					<strong>
-						{autopilot.config.enabled
-							? `Auto-Pilot active · every ${autopilot.config.intervalMinutes}m`
-							: 'Auto-Pilot paused'}
+						{#if autopilot.running && autopilot.currentStage && autopilot.currentStage !== 'idle'}
+							Auto-Pilot · {autopilot.currentStage.replace(/_/g, ' ')}…
+						{:else if autopilot.config.enabled}
+							Auto-Pilot active · every {autopilot.config.intervalMinutes}m
+						{:else}
+							Auto-Pilot paused
+						{/if}
 					</strong>
 					<span class="autopilot-detail">
 						{#if autopilot.recentEvents[0]}
 							{autopilot.recentEvents[0].message}
 						{:else}
-							Automatically downloads, runs QC, and pre-brands new uploads for review.
+							Automatically downloads, runs QC, deep analysis, SIGNAL research, and pre-brands new uploads.
+						{/if}
+						{#if autopilot.health}
+							· Deep {autopilot.health.deepCatalog.showrunnerDossiers}/{autopilot.health.deepCatalog.showrunnerTotal} · Graph {autopilot.health.knowledgeGraph.visualClipCount} CLIP · Intake {autopilot.health.intake.unbranded} unbranded
 						{/if}
 					</span>
 				</div>
