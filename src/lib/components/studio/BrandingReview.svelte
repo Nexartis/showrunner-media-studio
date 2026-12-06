@@ -17,11 +17,13 @@
 		embedded?: boolean;
 		onNavigateStation?: (station: string) => void;
 		onDraftStateChange?: (state: { dirty: boolean; busy: boolean }) => void;
+		onOpenCodrive?: (prefillPrompt?: string) => void;
 	}
 	let {
 		embedded = false,
 		onNavigateStation,
-		onDraftStateChange
+		onDraftStateChange,
+		onOpenCodrive
 	}: Props = $props();
 
 	type Filter =
@@ -397,6 +399,7 @@
 	function handleAgentUiCommand(event: Event): void {
 		const cmd = (event as CustomEvent<AgentUiCommand>).detail;
 		if (!cmd) return;
+		if (cmd.payload?.station && cmd.payload.station !== 'branding') return;
 		if (cmd.type === 'select_item') {
 			const sha =
 				typeof cmd.payload.sourceSha256 === 'string'
@@ -687,8 +690,23 @@
 		if (event.defaultPrevented) return;
 		if (document.querySelector('dialog[open]')) return;
 		const targetEl = event.target instanceof Element ? event.target : null;
+		const inCodriveRail = Boolean(targetEl?.closest('.codrive-rail'));
+		if (
+			event.key === 'Escape' &&
+			!event.metaKey &&
+			!event.ctrlKey &&
+			!event.altKey &&
+			inCodriveRail &&
+			(creatorsDrawerOpen || autopilotDrawerOpen || signalDrawerOpen)
+		) {
+			event.preventDefault();
+			creatorsDrawerOpen = false;
+			autopilotDrawerOpen = false;
+			signalDrawerOpen = false;
+			return;
+		}
 		// Never hijack keys while operator is interacting with Co-Drive rail, top dock, or dialogs
-		if (targetEl?.closest('.codrive-rail, .dock-stage, .dock-peek-shell, dialog')) return;
+		if (inCodriveRail || targetEl?.closest('.dock-stage, .dock-peek-shell, dialog')) return;
 
 		if (event.metaKey || event.ctrlKey) {
 			if (
@@ -1648,6 +1666,7 @@
 			<button
 				type="button"
 				class="btn-primary"
+				data-oaei-target="branding-sync-compiler-btn"
 				onclick={() => void syncToCatalog()}
 				disabled={syncingCatalog || !brandedCount}
 			>
@@ -1663,11 +1682,32 @@
 					Open Compiler →
 				</button>
 			{/if}
+			{#if onOpenCodrive}
+				<button
+					type="button"
+					class="btn-ghost"
+					data-oaei-target="branding-ask-codrive-btn"
+					onclick={() =>
+						onOpenCodrive?.(
+							selectedItem
+								? `Inspect "${selectedItem.label.title}" by ${selectedItem.label.artist} — check outro and handle`
+								: 'Check missing creator handles and QC flags'
+						)}
+					title="Ask AI Co-Drive about the current video or review queue"
+				>
+					Ask Co-Drive
+				</button>
+			{/if}
 		</div>
 	</div>
 
 	{#if autopilotDrawerOpen}
-		<div class="inline-drawer" role="region" aria-label="Showrunner Auto-Pilot settings">
+		<div
+			class="inline-drawer"
+			role="region"
+			aria-label="Showrunner Auto-Pilot settings"
+			data-oaei-drawer-open="true"
+		>
 			{#if !autopilot}
 				<div class="inline-drawer-controls">
 					<span class="inline-drawer-meta">Auto-Pilot status unavailable.</span>
@@ -1835,6 +1875,7 @@
 			role="dialog"
 			aria-modal="false"
 			aria-label="Creator Attribution Directory"
+			data-oaei-drawer-open="true"
 		>
 			<header class="creators-slideover-head">
 				<div>
@@ -1937,7 +1978,12 @@
 	{/if}
 
 	{#if signalDrawerOpen}
-		<div class="inline-drawer" role="region" aria-label="SIGNAL Research Desk connection">
+		<div
+			class="inline-drawer"
+			role="region"
+			aria-label="SIGNAL Research Desk connection"
+			data-oaei-drawer-open="true"
+		>
 			<div class="inline-drawer-controls">
 				<label class="inline-field grow">
 					<span>SIGNAL Desk URL</span>

@@ -5,7 +5,11 @@ import { json } from '@sveltejs/kit';
 import { z } from 'zod';
 import type { RequestHandler } from './$types';
 import { getAgentOsHub } from '$lib/server/agent-os/session-hub';
-import { requireLocalControlPlane } from '../../_control-plane';
+import { RequestBodyError, readBoundedJson } from '$lib/server/local-request-guard';
+import { localApiError, requireLocalControlPlane } from '../../_control-plane';
+
+const MAX_TELEMETRY_BYTES = 128 * 1024;
+const NO_STORE = { 'cache-control': 'no-store' } as const;
 
 const pointerSchema = z
 	.object({
@@ -67,31 +71,49 @@ const telemetrySchema = z.object({
 	scrollYPct: z.number().min(0).max(100).optional(),
 	pointer: pointerSchema.optional(),
 	player: playerSchema.optional(),
+	activeCompId: z.string().max(64).nullable().optional(),
+	activeIssueNumber: z.number().int().min(0).max(100_000).nullable().optional(),
+	activeTopicId: z.string().max(120).nullable().optional(),
+	activeSpreadId: z.string().max(120).nullable().optional(),
+	flipperSpreadIndex: z.number().int().min(0).max(10_000).nullable().optional(),
 	gestures: z.array(gestureSchema).max(20).optional()
 });
 
 export const GET: RequestHandler = async (event) => {
 	const ctx = requireLocalControlPlane(event);
 	if (ctx instanceof Response) return ctx;
-	return json({ ok: true, snapshot: getAgentOsHub().getSnapshot() });
+	return json({ ok: true, snapshot: getAgentOsHub().getSnapshot() }, { headers: NO_STORE });
 };
 
 export const POST: RequestHandler = async (event) => {
 	const ctx = requireLocalControlPlane(event);
 	if (ctx instanceof Response) return ctx;
-	const raw = await event.request.json().catch(() => null);
+
+	let raw: unknown;
+	try {
+		raw = await readBoundedJson(event.request, MAX_TELEMETRY_BYTES);
+	} catch (err) {
+		if (err instanceof RequestBodyError) {
+			return localApiError(err.errorClass, err.status, err.message);
+		}
+		raw = null;
+	}
+
 	const parsed = telemetrySchema.safeParse(raw);
 	if (!parsed.success) {
 		return json(
 			{ ok: false, error: 'telemetry_invalid', message: 'Invalid telemetry payload.' },
-			{ status: 400 }
+			{ status: 400, headers: NO_STORE }
 		);
 	}
 	const hub = getAgentOsHub();
 	const telemetry = hub.ingestTelemetry(parsed.data);
-	return json({
-		ok: true,
-		telemetry,
-		drivingState: hub.getDrivingState()
-	});
+	return json(
+		{
+			ok: true,
+			telemetry,
+			drivingState: hub.getDrivingState()
+		},
+		{ headers: NO_STORE }
+	);
 };

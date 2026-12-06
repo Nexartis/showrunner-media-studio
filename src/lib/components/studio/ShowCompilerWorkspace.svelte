@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { StationSubnav, TimelineRulerHeader } from '$lib/components/shared';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
@@ -11,7 +11,7 @@
 	import CompilationInsightsPanel from './show-compiler/CompilationInsightsPanel.svelte';
 	import ConceptArchitectDrawer from './show-compiler/ConceptArchitectDrawer.svelte';
 	import ShowCompilerModals, { type ActiveCompilerModal } from './show-compiler/ShowCompilerModals.svelte';
-	import { publishOperatorContext } from '$lib/agent/telemetry';
+	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
 	import './show-compiler/studio-controls.css';
 	import {
 		analyzeCatalogIntelligence,
@@ -81,7 +81,7 @@
 		onActiveCompChange?: (compId: string | null) => void;
 		onDraftStateChange?: (state: { dirty: boolean; summary?: string }) => void;
 		onNavigateStation?: (station: string, options?: { finalReview?: boolean; projectId?: string; tab?: string }) => void;
-		onOpenCodrive?: () => void;
+		onOpenCodrive?: (prefillPrompt?: string) => void;
 		embedded?: boolean;
 	}
 
@@ -143,13 +143,16 @@
 	let playerMuted = $state(true);
 	let isPlaying = $state(false);
 	let playerCurrentTime = $state(0);
+	let lastTelemetryTimeBucket = -1;
 	let previewCollapsed = $state(false);
 	let previewExpanded = $state(false);
 	let videoEl = $state<HTMLVideoElement | null>(null);
 	let auditionItem = $state<CatalogItem | null>(null);
 	let savedBeforeAudition = $state<{ source: PlayerSource; index: number; time: number } | null>(null);
 	let pendingSeekSeconds = $state<number | null>(null);
+	let pendingSeekAction = $state<'intro' | 'outro' | null>(null);
 	let pendingAutoplay = $state(false);
+	let pendingSelectItemId = $state<string | null>(null);
 	let videoError = $state('');
 
 	// Catalog & Showrunner library state
@@ -1100,9 +1103,36 @@
 	}
 
 	function handleVideoLoadedMetadata() {
-		if (videoEl && pendingSeekSeconds !== null) {
+		if (videoEl && pendingSeekAction !== null) {
+			const action = pendingSeekAction;
+			pendingSeekAction = null;
+			pendingSeekSeconds = null;
 			try {
-				videoEl.currentTime = pendingSeekSeconds;
+				if (action === 'intro') {
+					videoEl.currentTime = 0;
+					playerCurrentTime = 0;
+				} else if (action === 'outro') {
+					const currentCue = activeItems[playerIndex];
+					const dur =
+						Number.isFinite(videoEl.duration) && videoEl.duration > 0
+							? videoEl.duration
+							: (auditionItem?.durationSeconds ??
+								(currentCue ? catalogById.get(currentCue.id)?.durationSeconds : undefined) ??
+								programmeTotalSeconds);
+					const targetSec = Math.max(0, dur - 5.5);
+					videoEl.currentTime = targetSec;
+					playerCurrentTime = targetSec;
+				}
+			} catch {
+				// ignore seek errors before duration ready
+			}
+		} else if (videoEl && pendingSeekSeconds !== null) {
+			try {
+				const maxDur =
+					Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : Infinity;
+				const clamped = Math.min(Math.max(0, pendingSeekSeconds), maxDur);
+				videoEl.currentTime = clamped;
+				playerCurrentTime = clamped;
 			} catch {
 				// ignore seek errors before duration ready
 			}
@@ -1216,6 +1246,23 @@
 			restoreDraftsFromSession();
 			attachRunningRenderWatchers();
 			void loadBroadcastState(false);
+			if (pendingSelectItemId) {
+				const targetId = pendingSelectItemId;
+				pendingSelectItemId = null;
+				if (comps.some((c) => c.id === targetId)) {
+					activeCompId = targetId;
+					playerIndex = 0;
+					auditionItem = null;
+				} else {
+					const cueIdx = activeItems.findIndex((c) => c.id === targetId);
+					if (cueIdx >= 0) {
+						selectCueForPlayback(cueIdx, false);
+					}
+					if (cueIdx >= 0 || catalogById.has(targetId)) {
+						drawerItemId = targetId;
+					}
+				}
+			}
 		} catch (error) {
 			loadError = error instanceof Error ? error.message : 'Failed to connect to local show compiler.';
 		} finally {
@@ -2410,7 +2457,33 @@
 	}
 
 	function handleGlobalKeydown(e: KeyboardEvent) {
-		if (subView !== 'order' || modal !== null || drawerItemId !== null) return;
+		if (e.defaultPrevented) return;
+		if (document.querySelector('dialog[open]')) return;
+		const targetEl = e.target instanceof Element ? e.target : null;
+		const inCodriveRail = Boolean(targetEl?.closest('.codrive-rail'));
+		if (targetEl?.closest('.dock-stage, .dock-peek-shell, dialog')) return;
+		if (modal !== null) return;
+		if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+			if (conceptDrawerOpen) {
+				e.preventDefault();
+				conceptDrawerOpen = false;
+				return;
+			}
+			if (drawerItemId !== null) {
+				e.preventDefault();
+				drawerItemId = null;
+				drawerConflict = null;
+				return;
+			}
+			if (pickerTarget) {
+				e.preventDefault();
+				pickerTarget = null;
+				return;
+			}
+		}
+		if (inCodriveRail) return;
+		if (subView !== 'order') return;
+		if (drawerItemId !== null || conceptDrawerOpen) return;
 		const target = e.target as HTMLElement | null;
 		const tag = target?.tagName ?? '';
 		if (
@@ -2419,13 +2492,6 @@
 			tag === 'SELECT' ||
 			target?.isContentEditable
 		) {
-			if (e.key === 'Escape' && pickerTarget) {
-				pickerTarget = null;
-			}
-			return;
-		}
-		if (e.key === 'Escape' && pickerTarget) {
-			pickerTarget = null;
 			return;
 		}
 		if (e.key === ' ' && videoEl && activePlayerUrl) {
@@ -2452,6 +2518,124 @@
 		}
 	}
 
+	function handleAgentUiCommand(event: Event) {
+		const cmd = (event as CustomEvent<{ type?: string; payload?: Record<string, unknown> }>).detail;
+		if (!cmd || !cmd.type) return;
+		if (cmd.payload?.station && cmd.payload.station !== 'compiler') return;
+		const p = cmd.payload ?? {};
+		if (cmd.type === 'refresh_station') {
+			void syncExternalRevision();
+		} else if (cmd.type === 'select_item') {
+			const compTarget =
+				typeof p.compId === 'string'
+					? p.compId
+					: typeof p.itemId === 'string' && /^comp-\d{2,}$/u.test(p.itemId)
+						? p.itemId
+						: '';
+			if (compTarget) {
+				if (loading || comps.length === 0) {
+					pendingSelectItemId = compTarget;
+				} else {
+					pendingSelectItemId = null;
+					activeCompId = compTarget;
+					playerIndex = 0;
+					auditionItem = null;
+					void syncExternalRevision();
+				}
+			} else if (typeof p.itemId === 'string' && p.itemId) {
+				if (loading || (comps.length === 0 && catalogById.size === 0)) {
+					pendingSelectItemId = p.itemId;
+				} else {
+					pendingSelectItemId = null;
+					const cueIdx = activeItems.findIndex((c) => c.id === p.itemId);
+					if (cueIdx >= 0) {
+						selectCueForPlayback(cueIdx, false);
+					}
+					drawerItemId = p.itemId;
+				}
+			}
+		} else if (cmd.type === 'player_control') {
+			const action = String(p.action ?? '');
+			if (action === 'next') {
+				stepPlayback(1);
+			} else if (action === 'prev') {
+				stepPlayback(-1);
+			} else if (action === 'play') {
+				previewCollapsed = false;
+				if (videoEl) triggerVideoPlay();
+				else pendingAutoplay = true;
+			} else if (action === 'pause') {
+				videoEl?.pause();
+			} else if (action === 'intro') {
+				previewCollapsed = false;
+				if (videoEl && videoEl.readyState >= 1) {
+					pendingSeekAction = null;
+					pendingSeekSeconds = null;
+					videoEl.currentTime = 0;
+					playerCurrentTime = 0;
+					triggerVideoPlay();
+				} else {
+					pendingSeekAction = 'intro';
+					pendingSeekSeconds = null;
+					pendingAutoplay = true;
+				}
+			} else if (action === 'outro') {
+				previewCollapsed = false;
+				if (videoEl && videoEl.readyState >= 1) {
+					pendingSeekAction = null;
+					pendingSeekSeconds = null;
+					const currentCue = activeItems[playerIndex];
+					const dur =
+						Number.isFinite(videoEl.duration) && videoEl.duration > 0
+							? videoEl.duration
+							: (auditionItem?.durationSeconds ??
+								(currentCue ? catalogById.get(currentCue.id)?.durationSeconds : undefined) ??
+								programmeTotalSeconds);
+					const targetSec = Math.max(0, dur - 5.5);
+					videoEl.currentTime = targetSec;
+					playerCurrentTime = targetSec;
+					triggerVideoPlay();
+				} else {
+					pendingSeekAction = 'outro';
+					pendingSeekSeconds = null;
+					pendingAutoplay = true;
+				}
+			} else if (action === 'seek' && typeof p.seconds === 'number') {
+				previewCollapsed = false;
+				pendingSeekAction = null;
+				const targetSec = Math.max(0, p.seconds);
+				if (videoEl && videoEl.readyState >= 1) {
+					const maxDur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : Infinity;
+					const clamped = Math.min(targetSec, maxDur);
+					videoEl.currentTime = clamped;
+					playerCurrentTime = clamped;
+				} else {
+					pendingSeekSeconds = targetSec;
+				}
+			}
+		} else if (cmd.type === 'open_drawer') {
+			const d = typeof p.drawer === 'string' ? p.drawer : '';
+			if (d === 'concept' || d === 'concept_architect') conceptDrawerOpen = true;
+			else if (d === 'insights') insightsExpanded = true;
+			else if (d === 'metadata') {
+				drawerItemId =
+					typeof p.itemId === 'string' && p.itemId
+						? p.itemId
+						: (drawerItemId ?? activeItems[playerIndex]?.id ?? null);
+			} else if (typeof p.itemId === 'string') {
+				drawerItemId = p.itemId;
+			}
+		} else if (cmd.type === 'close_drawers') {
+			conceptDrawerOpen = false;
+			drawerItemId = null;
+			drawerConflict = null;
+			insightsExpanded = false;
+		} else if (cmd.type === 'set_filter') {
+			if (typeof p.search === 'string') searchQuery = p.search;
+			if (typeof p.query === 'string') searchQuery = p.query;
+		}
+	}
+
 	onMount(() => {
 		workingCrates = loadWorkingCrates();
 		void loadAll();
@@ -2466,44 +2650,16 @@
 		window.addEventListener('focus', onFocus);
 		window.addEventListener('keydown', handleGlobalKeydown);
 		window.addEventListener('beforeunload', onBeforeUnload);
-		const onAgentUiCommand = (event: Event) => {
-			const cmd = (event as CustomEvent<{ type?: string; payload?: Record<string, unknown> }>).detail;
-			if (!cmd || !cmd.type) return;
-			const p = cmd.payload ?? {};
-			if (p.station && p.station !== 'compiler') return;
-			if (cmd.type === 'refresh_station') {
-				void syncExternalRevision();
-			} else if (cmd.type === 'select_item' && typeof p.itemId === 'string') {
-				if (/^comp-\d{2}$/u.test(p.itemId)) {
-					activeCompId = p.itemId;
-					playerIndex = 0;
-					auditionItem = null;
-					void syncExternalRevision();
-				} else {
-					drawerItemId = p.itemId;
-				}
-			} else if (cmd.type === 'open_drawer') {
-				const d = typeof p.drawer === 'string' ? p.drawer : '';
-				if (d === 'concept' || d === 'concept_architect') conceptDrawerOpen = true;
-				else if (d === 'insights') insightsExpanded = true;
-				else if (typeof p.itemId === 'string') drawerItemId = p.itemId;
-			} else if (cmd.type === 'close_drawers') {
-				conceptDrawerOpen = false;
-				drawerItemId = null;
-			} else if (cmd.type === 'set_filter') {
-				if (typeof p.search === 'string') searchQuery = p.search;
-				if (typeof p.query === 'string') searchQuery = p.query;
-			}
-		};
-		window.addEventListener('agent-os:ui-command', onAgentUiCommand);
+		window.addEventListener('agent-os:ui-command', handleAgentUiCommand);
 		window.dispatchEvent(new CustomEvent('agent-os:station-ready', { detail: { station: 'compiler' } }));
 		externalSyncTimer = setInterval(() => void syncExternalRevision(), 10_000);
 		return () => {
 			window.removeEventListener('focus', onFocus);
 			window.removeEventListener('keydown', handleGlobalKeydown);
 			window.removeEventListener('beforeunload', onBeforeUnload);
-			window.removeEventListener('agent-os:ui-command', onAgentUiCommand);
+			window.removeEventListener('agent-os:ui-command', handleAgentUiCommand);
 			window.dispatchEvent(new CustomEvent('agent-os:station-unmounted', { detail: { station: 'compiler' } }));
+			clearOperatorContext();
 		};
 	});
 
@@ -2514,6 +2670,12 @@
 		if (drawerItemId) drawers.push('metadata');
 		const selectedCue = activeItems[playerIndex];
 		const selectedCatalog = selectedCue ? catalogById.get(selectedCue.id) : null;
+		const snapshotTime = untrack(() => Math.round(playerCurrentTime * 10) / 10);
+		const playerDuration =
+			auditionItem?.durationSeconds ??
+			(playerSource === 'playlist'
+				? (selectedCatalog?.durationSeconds ?? 0)
+				: programmeTotalSeconds);
 		publishOperatorContext({
 			station: 'compiler',
 			subTab: subView,
@@ -2523,7 +2685,16 @@
 			selectedArtist: selectedCatalog?.creatorName ?? selectedCatalog?.artist ?? null,
 			search: searchQuery || null,
 			dirty: dirtyIds.size > 0,
-			openDrawers: drawers
+			openDrawers: drawers,
+			player: activePlayerUrl
+				? {
+						currentTime: snapshotTime,
+						duration: playerDuration,
+						isPlaying,
+						muted: playerMuted,
+						variant: 'branded'
+					}
+				: null
 		});
 	});
 
@@ -2606,6 +2777,7 @@
 					<select
 						class="comp-select"
 						aria-label="Select compilation"
+						data-oaei-target="compiler-comp-select"
 						value={activeComp?.id ?? ''}
 						onchange={(e) => {
 							activeCompId = e.currentTarget.value;
@@ -2626,6 +2798,7 @@
 				<button
 					type="button"
 					class="btn-ghost toolbar-btn concept-btn"
+					data-oaei-target="compiler-concept-btn"
 					onclick={() => (conceptDrawerOpen = true)}
 					title="Draft a show from a concept using full multi-source catalog & play history, or browse all remote/local sources"
 				>
@@ -2644,6 +2817,7 @@
 				<button
 					type="button"
 					class="btn-ghost toolbar-btn"
+					data-oaei-target="compiler-insights-btn"
 					onclick={() => (insightsExpanded = !insightsExpanded)}
 					title="Toggle live Compilation Intelligence & Analytics (advisory only — never blocks)"
 				>
@@ -2669,6 +2843,7 @@
 				<button
 					type="button"
 					class="btn-primary toolbar-btn"
+					data-oaei-target="compiler-render-master-btn"
 					disabled={comps.length === 0}
 					title={comps.length === 0 ? 'Create a compilation first' : 'Render broadcast master'}
 					onclick={() => (modal = { kind: 'render', purpose: 'broadcast' })}
@@ -2681,6 +2856,7 @@
 				<button
 					type="button"
 					class="btn-ghost toolbar-btn"
+					data-oaei-target="compiler-signal-btn"
 					disabled={syncingSignal || !activeComp}
 					onclick={() => void openSignalMagazineForActiveShow()}
 					title="Sync this show lineup into its companion SIGNAL Magazine issue & creator research"
@@ -2702,6 +2878,22 @@
 						Save now ({dirtyIds.size})
 					</button>
 				{/if}
+			{/if}
+			{#if onOpenCodrive}
+				<button
+					type="button"
+					class="btn-ghost toolbar-btn"
+					data-oaei-target="compiler-ask-codrive-btn"
+					onclick={() =>
+						onOpenCodrive?.(
+							activeComp
+								? `Analyze flow and refine ${activeComp.title || activeComp.name} (${activeComp.id})`
+								: 'Draft a themed compilation from unplayed gems'
+						)}
+					title="Ask AI Co-Drive to analyze flow, pacing, or draft a compilation"
+				>
+					Ask Co-Drive
+				</button>
 			{/if}
 		{/snippet}
 	</StationSubnav>
@@ -2800,7 +2992,11 @@
 		</div>
 	{:else}
 		{#if comps.length > 0}
-			<section class="night-lineup-bar" aria-label="Night lineup compilations">
+			<section
+				class="night-lineup-bar"
+				aria-label="Night lineup compilations"
+				data-oaei-target="compiler-night-lineup"
+			>
 				<div class="night-lineup-head">
 					<div class="night-summary-pills">
 						<strong>Night Lineup</strong>
@@ -2944,7 +3140,11 @@
 						</div>
 					</div>
 				{:else}
-					<div class="player-card" class:expanded={previewExpanded}>
+					<div
+						class="player-card"
+						class:expanded={previewExpanded}
+						data-oaei-target="compiler-video-monitor"
+					>
 						<div class="player-bar">
 							<div class="source-tabs" role="tablist" aria-label="Preview source">
 								<button
@@ -3104,7 +3304,26 @@
 										onplay={() => (isPlaying = true)}
 										onpause={() => (isPlaying = false)}
 										ontimeupdate={() => {
-											if (videoEl) playerCurrentTime = videoEl.currentTime;
+											if (!videoEl) return;
+											const nextTime = videoEl.currentTime;
+											playerCurrentTime = nextTime;
+											const bucket = Math.floor(nextTime / 2);
+											if (bucket !== lastTelemetryTimeBucket && activePlayerUrl) {
+												lastTelemetryTimeBucket = bucket;
+												const dur =
+													Number.isFinite(videoEl.duration) && videoEl.duration > 0
+														? videoEl.duration
+														: programmeTotalSeconds;
+												publishOperatorContext({
+													player: {
+														currentTime: Math.round(nextTime * 10) / 10,
+														duration: dur,
+														isPlaying,
+														muted: playerMuted,
+														variant: 'branded'
+													}
+												});
+											}
 										}}
 										onvolumechange={() => {
 											if (videoEl) playerMuted = videoEl.muted;
@@ -3545,7 +3764,7 @@
 							</div>
 						{/if}
 
-						<ol class="cue-list">
+						<ol class="cue-list" data-oaei-target="compiler-running-order">
 							{#each activeItems as cue, index (`${cue.id}-${index}`)}
 								{@const rawItem = catalogById.get(cue.id)}
 								{@const item = rawItem ? effectiveCatalogById.get(rawItem.id) ?? rawItem : undefined}
@@ -3562,6 +3781,8 @@
 									class:active={!auditionItem && activeChapterIndex === index}
 									class:drag-over={dragOverIndex === index}
 									class:is-dragging={dragPayload?.kind === 'cue' && dragPayload.cueIndex === index}
+									data-oaei-target="compiler-cue-row"
+									data-oaei-item-id={cue.id}
 									draggable={!reviewOnly}
 									ondragstart={() => (dragPayload = { kind: 'cue', cueIndex: index })}
 									ondragover={(e) => {
@@ -3935,7 +4156,11 @@
 			</section>
 
 			<!-- Right column: Collapsible Working Crate + Sticky-filter 4-mode Library -->
-			<aside class="catalog-pane" aria-label="Media library and working crate">
+			<aside
+				class="catalog-pane"
+				aria-label="Media library and working crate"
+				data-oaei-target="compiler-catalog-rail"
+			>
 				{#if activeCrateIds.length > 0}
 					<section class="crate-card">
 						<header class="crate-head">
@@ -3959,6 +4184,8 @@
 									{#if raw && item}
 										<li
 											class="catalog-row"
+											data-oaei-target="compiler-catalog-item"
+											data-oaei-item-id={item.id}
 											draggable={!reviewOnly}
 											ondragstart={() => (dragPayload = { kind: 'catalog', itemId: raw.id })}
 											ondragend={() => {
@@ -4386,6 +4613,8 @@
 								<li
 									class="catalog-row"
 									class:in-order={inActive}
+									data-oaei-target="compiler-catalog-item"
+									data-oaei-item-id={item.id}
 									draggable={!reviewOnly}
 									ondragstart={() => (dragPayload = { kind: 'catalog', itemId: rawItem.id })}
 									ondragend={() => {
@@ -4503,7 +4732,11 @@
 							<ul class="catalog-list">
 								{#each driveItems as entry (entry.path)}
 									{@const busyHere = driveAdmittingPath === entry.path}
-									<li class="catalog-row">
+									<li
+										class="catalog-row"
+										data-oaei-target="compiler-catalog-item"
+										data-oaei-item-id={entry.admittedId ?? entry.path}
+									>
 										<div class="cat-info">
 											<div class="cat-title-line">
 												<strong title={entry.relPath}>{entry.title}</strong>
@@ -4578,6 +4811,8 @@
 									{@const isCached = Boolean(entry.cachedLocally || dl?.phase === 'complete')}
 									<li
 										class="catalog-row"
+										data-oaei-target="compiler-catalog-item"
+										data-oaei-item-id={entry.key}
 										draggable={!reviewOnly}
 										ondragstart={() => (dragPayload = { kind: 'cloud', cloudKey: entry.key })}
 										ondragend={() => {
@@ -4675,9 +4910,9 @@
 		}
 	}}
 	onOpenCodrive={onOpenCodrive
-		? () => {
+		? (prefillPrompt) => {
 				conceptDrawerOpen = false;
-				onOpenCodrive();
+				onOpenCodrive(prefillPrompt);
 			}
 		: undefined}
 />

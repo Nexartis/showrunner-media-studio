@@ -11,6 +11,8 @@
 		SplitSheetIdentityError
 	} from '$lib/showrunner/contracts';
 	import { formatBytes } from '$lib/utils/format';
+	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
+	import type { AgentUiCommand } from '$lib/server/agent-os/types';
 	import type {
 		DownloadQueueSummary,
 		ShowrunnerDownloadJob
@@ -56,6 +58,8 @@
 		onOpenConnect?: () => void;
 		onRefreshConnection?: () => void;
 		onDownloadSummaryChange?: (summary: DownloadQueueSummary) => void;
+		onOpenCodrive?: (prefillPrompt?: string) => void;
+		oaeiStation?: 'inbox' | null;
 	}
 
 	let {
@@ -66,7 +70,9 @@
 		desktopConnection = null,
 		onOpenConnect,
 		onRefreshConnection,
-		onDownloadSummaryChange
+		onDownloadSummaryChange,
+		onOpenCodrive,
+		oaeiStation = 'inbox'
 	}: Props = $props();
 
 	let toastMessage = $state('');
@@ -109,6 +115,7 @@
 	}
 
 	let contentItems = $state<ShowrunnerContentItem[]>([]);
+	let pendingSelectItemId = $state<string | null>(null);
 	let commandSource = $state<'connecting' | 'live' | 'preview'>('connecting');
 	let commandErrorCode = $state<string | null>(null);
 	let commandErrorMessage = $state<string | null>(null);
@@ -385,6 +392,16 @@
 				commandErrorCode = null;
 				commandErrorMessage = null;
 				commandSource = 'live';
+				if (pendingSelectItemId) {
+					const targetId = pendingSelectItemId;
+					pendingSelectItemId = null;
+					const match = contentItems.find(
+						(item) => item.contentDid === targetId || item.mediaDid === targetId
+					);
+					if (match) {
+						inspectContent(match);
+					}
+				}
 				if (wasExpired) onRefreshConnection?.();
 				return;
 			}
@@ -761,6 +778,107 @@
 		}
 	}
 
+	function handleAgentUiCommand(event: Event): void {
+		if (oaeiStation !== 'inbox') return;
+		const cmd = (event as CustomEvent<AgentUiCommand>).detail;
+		if (!cmd || !cmd.type) return;
+		const p = cmd.payload ?? {};
+		if (p.station && p.station !== 'inbox') return;
+		if (cmd.type === 'refresh_station') {
+			void loadLiveCommand();
+			void loadDownloads();
+			void loadAutopilot();
+			void loadConfiguredSources();
+		} else if (cmd.type === 'set_filter') {
+			if (typeof p.searchQuery === 'string') searchQuery = p.searchQuery;
+			else if (typeof p.search === 'string') searchQuery = p.search;
+			else if (typeof p.query === 'string') searchQuery = p.query;
+			if (typeof p.statusFilter === 'string') statusFilter = p.statusFilter;
+			else if (typeof p.status === 'string') statusFilter = p.status;
+			else if (typeof p.filter === 'string') statusFilter = p.filter;
+			if (typeof p.genreFilter === 'string') genreFilter = p.genreFilter;
+			else if (typeof p.genre === 'string') genreFilter = p.genre;
+			if (typeof p.sourceFilter === 'string') sourceFilter = p.sourceFilter;
+			else if (typeof p.source === 'string') sourceFilter = p.source;
+		} else if (cmd.type === 'select_item') {
+			const targetId =
+				typeof p.contentDid === 'string'
+					? p.contentDid
+					: typeof p.mediaDid === 'string'
+						? p.mediaDid
+						: typeof p.itemId === 'string'
+							? p.itemId
+							: '';
+			if (targetId) {
+				const match = contentItems.find(
+					(item) => item.contentDid === targetId || item.mediaDid === targetId
+				);
+				if (match) {
+					pendingSelectItemId = null;
+					inspectContent(match);
+				} else if (commandSource === 'connecting' || contentItems.length === 0) {
+					pendingSelectItemId = targetId;
+				}
+			}
+		} else if (cmd.type === 'open_drawer') {
+			const drawer = typeof p.drawer === 'string' ? p.drawer : '';
+			if (drawer === 'sources' || drawer === 'content_sources') {
+				sourcesDrawerOpen = true;
+			} else if (drawer === 'preview' && selectedContent) {
+				showPreviewModal = true;
+			}
+		} else if (cmd.type === 'close_drawers') {
+			sourcesDrawerOpen = false;
+			showPreviewModal = false;
+		}
+	}
+
+	$effect(() => {
+		if (oaeiStation !== 'inbox') return;
+		const openDrawers: string[] = [];
+		if (sourcesDrawerOpen) openDrawers.push('sources');
+		if (showPreviewModal) openDrawers.push('preview');
+		const activeFilterParts = [
+			statusFilter !== 'all' ? `status:${statusFilter}` : '',
+			genreFilter !== 'all' ? `genre:${genreFilter}` : '',
+			sourceFilter !== 'all' ? `source:${sourceFilter}` : ''
+		].filter(Boolean);
+		const ingestDirty =
+			activeTab === 'ingest' &&
+			Boolean(
+				ingestTitle.trim() ||
+					ingestArtist.trim() ||
+					ingestCreatorEmail.trim() ||
+					ingestCreatorDid.trim() ||
+					ingestFile
+			);
+		publishOperatorContext({
+			station: 'inbox',
+			subTab: activeTab,
+			selectedItemId: selectedContent?.contentDid ?? selectedContent?.mediaDid ?? null,
+			selectedTitle: selectedContent?.title ?? null,
+			selectedArtist: selectedContent?.creatorName ?? null,
+			filter: activeFilterParts.length > 0 ? activeFilterParts.join(',') : null,
+			search: searchQuery.trim() || null,
+			dirty: ingestDirty,
+			openDrawers
+		});
+	});
+
+	function handleGlobalKeydown(e: KeyboardEvent): void {
+		if (e.defaultPrevented || e.key !== 'Escape') return;
+		if (showPreviewModal) {
+			e.preventDefault();
+			showPreviewModal = false;
+			return;
+		}
+		if (document.querySelector('dialog[open]')) return;
+		if (sourcesDrawerOpen) {
+			e.preventDefault();
+			sourcesDrawerOpen = false;
+		}
+	}
+
 	onMount(() => {
 		readSplitPreferences();
 		if (!hideTabs) {
@@ -774,6 +892,14 @@
 		activeTab = readTabFromUrl();
 		window.addEventListener('popstate', syncTabFromUrl);
 		window.addEventListener('showrunner-settings-updated', handleSettingsUpdated);
+		const oaeiEnabled = oaeiStation === 'inbox';
+		if (oaeiEnabled) {
+			window.addEventListener('keydown', handleGlobalKeydown);
+			window.addEventListener('agent-os:ui-command', handleAgentUiCommand);
+			window.dispatchEvent(
+				new CustomEvent('agent-os:station-ready', { detail: { station: 'inbox' } })
+			);
+		}
 		void loadLiveCommand();
 		void loadDownloads();
 		void loadAutopilot();
@@ -784,6 +910,14 @@
 			if (pollTimer) clearInterval(pollTimer);
 			window.removeEventListener('popstate', syncTabFromUrl);
 			window.removeEventListener('showrunner-settings-updated', handleSettingsUpdated);
+			if (oaeiEnabled) {
+				window.removeEventListener('keydown', handleGlobalKeydown);
+				window.removeEventListener('agent-os:ui-command', handleAgentUiCommand);
+				window.dispatchEvent(
+					new CustomEvent('agent-os:station-unmounted', { detail: { station: 'inbox' } })
+				);
+				clearOperatorContext();
+			}
 		};
 	});
 
@@ -817,7 +951,11 @@
 
 	<section class="tab-viewport" aria-label="Showrunner workspace">
 		{#if (activeTab === 'submissions' || activeTab === 'downloads') && autopilot}
-			<div class="autopilot-strip" role="status">
+			<div
+				class="autopilot-strip"
+				role="status"
+				data-oaei-target={oaeiStation === 'inbox' ? 'inbox-autopilot-strip' : undefined}
+			>
 				<div class="autopilot-strip-info">
 					<span
 						class="autopilot-dot"
@@ -847,6 +985,7 @@
 						<button
 							type="button"
 							class="btn-flow-secondary"
+							data-oaei-target={oaeiStation === 'inbox' ? 'inbox-sources-btn' : undefined}
 							aria-expanded={sourcesDrawerOpen}
 							onclick={() => (sourcesDrawerOpen = !sourcesDrawerOpen)}
 						>
@@ -856,6 +995,7 @@
 					<button
 						type="button"
 						class="btn-flow-secondary"
+						data-oaei-target={oaeiStation === 'inbox' ? 'inbox-poll-btn' : undefined}
 						disabled={autopilotBusy || autopilot.running}
 						onclick={() => void runAutopilotAction('poll_now')}
 					>
@@ -869,11 +1009,31 @@
 					>
 						{autopilot.config.enabled ? 'Pause' : 'Resume'}
 					</button>
+					{#if onOpenCodrive}
+						<button
+							type="button"
+							class="btn-flow-secondary"
+							onclick={() =>
+								onOpenCodrive(
+									activeTab === 'downloads'
+										? 'Inspect Showrunner download queue, failed jobs, and intake readiness'
+										: 'Review incoming Showrunner submissions and prioritize downloads'
+								)}
+						>
+							Ask Co-Drive
+						</button>
+					{/if}
 				</div>
 			</div>
 
 			{#if sourcesDrawerOpen}
-				<div class="sources-drawer" role="region" aria-label="Connected content sources">
+				<div
+					class="sources-drawer"
+					role="region"
+					aria-label="Connected content sources"
+					data-oaei-target={oaeiStation === 'inbox' ? 'inbox-sources-drawer' : undefined}
+					data-oaei-drawer-open={oaeiStation === 'inbox' ? 'true' : undefined}
+				>
 					<div class="sources-drawer-head">
 						<div>
 							<strong>Multi-Source Content Catalog &amp; OCME Registry (ocmeco.org)</strong>
@@ -994,111 +1154,119 @@
 		{/if}
 
 		{#if activeTab === 'downloads'}
-			<ShowrunnerDownloadsPanel
-				jobs={downloadJobs}
-				summary={downloadSummary}
-				{intakeDir}
-				connected={isConnected}
-				needsReconnect={authExpired}
-				showrunnerName={showrunnerDisplayName}
-				availableSubmissionCount={contentItems.length}
-				busy={downloadBusy}
-				onConnect={onOpenConnect}
-				onDownloadAll={() => void enqueueItems(contentItems)}
-				onRetry={(id) => void postDownloadAction({ action: 'retry', ...(id ? { id } : {}) })}
-				onCancel={(id) => void postDownloadAction({ action: 'cancel', ...(id ? { id } : {}) })}
-				onClearFinished={() => void postDownloadAction({ action: 'clear_finished' })}
-				onOpenFolder={(path) =>
-					void postDownloadAction({ action: 'open_folder', ...(path ? { path } : {}) })}
-				onOpenBrandReview={openLabelReview}
-			/>
+			<div data-oaei-target={oaeiStation === 'inbox' ? 'inbox-downloads-panel' : undefined}>
+				<ShowrunnerDownloadsPanel
+					jobs={downloadJobs}
+					summary={downloadSummary}
+					{intakeDir}
+					connected={isConnected}
+					needsReconnect={authExpired}
+					showrunnerName={showrunnerDisplayName}
+					availableSubmissionCount={contentItems.length}
+					busy={downloadBusy}
+					onConnect={onOpenConnect}
+					onDownloadAll={() => void enqueueItems(contentItems)}
+					onRetry={(id) => void postDownloadAction({ action: 'retry', ...(id ? { id } : {}) })}
+					onCancel={(id) => void postDownloadAction({ action: 'cancel', ...(id ? { id } : {}) })}
+					onClearFinished={() => void postDownloadAction({ action: 'clear_finished' })}
+					onOpenFolder={(path) =>
+						void postDownloadAction({ action: 'open_folder', ...(path ? { path } : {}) })}
+					onOpenBrandReview={openLabelReview}
+				/>
+			</div>
 		{/if}
 
 		{#if activeTab === 'submissions'}
-			{#if activeDownloadsCount > 0}
-				<div class="inline-download-banner" role="status">
-					<span>
-						<strong>Downloading {downloadSummary.activeCount}</strong>
-						{#if downloadSummary.queuedCount > 0}
-							· {downloadSummary.queuedCount} queued
-						{/if}
-						{#if downloadSummary.overallPercent !== null}
-							· {downloadSummary.overallPercent.toFixed(0)}% complete
-						{/if}
-					</span>
-					<button
-						type="button"
-						class="btn-flow-secondary"
-						onclick={() =>
-							onNavigateStation ? onNavigateStation('downloads') : selectTab('downloads')}
-					>
-						Watch Downloads
-					</button>
-				</div>
-			{/if}
+			<div data-oaei-target={oaeiStation === 'inbox' ? 'inbox-submissions-panel' : undefined}>
+				{#if activeDownloadsCount > 0}
+					<div class="inline-download-banner" role="status">
+						<span>
+							<strong>Downloading {downloadSummary.activeCount}</strong>
+							{#if downloadSummary.queuedCount > 0}
+								· {downloadSummary.queuedCount} queued
+							{/if}
+							{#if downloadSummary.overallPercent !== null}
+								· {downloadSummary.overallPercent.toFixed(0)}% complete
+							{/if}
+						</span>
+						<button
+							type="button"
+							class="btn-flow-secondary"
+							onclick={() =>
+								onNavigateStation ? onNavigateStation('downloads') : selectTab('downloads')}
+						>
+							Watch Downloads
+						</button>
+					</div>
+				{/if}
 
-			<ShowrunnerSubmissionsPanel
-				{filteredContent}
-				totalCount={contentItems.length}
-				bind:searchQuery
-				bind:statusFilter
-				bind:genreFilter
-				bind:sourceFilter
-				genres={genreOptions}
-				sources={sourceOptions}
-				{downloadJobsByDid}
-				connected={isConnected}
-				loading={commandSource === 'connecting'}
-				{authExpired}
-				errorMessage={commandErrorMessage}
-				onRefresh={() => void loadLiveCommand()}
-				onConnect={onOpenConnect}
-				onDownloadItem={(item) => void enqueueItems([item])}
-				onDownloadAll={() => void enqueueItems(filteredContent)}
-				onInspect={inspectContent}
-			/>
+				<ShowrunnerSubmissionsPanel
+					{filteredContent}
+					totalCount={contentItems.length}
+					bind:searchQuery
+					bind:statusFilter
+					bind:genreFilter
+					bind:sourceFilter
+					genres={genreOptions}
+					sources={sourceOptions}
+					{downloadJobsByDid}
+					connected={isConnected}
+					loading={commandSource === 'connecting'}
+					{authExpired}
+					errorMessage={commandErrorMessage}
+					onRefresh={() => void loadLiveCommand()}
+					onConnect={onOpenConnect}
+					onDownloadItem={(item) => void enqueueItems([item])}
+					onDownloadAll={() => void enqueueItems(filteredContent)}
+					onInspect={inspectContent}
+				/>
+			</div>
 		{/if}
 
 		{#if activeTab === 'ingest'}
-			<ShowrunnerIngestPanel
-				bind:ingestTitle
-				bind:ingestArtist
-				bind:ingestCreatorEmail
-				bind:ingestCreatorDid
-				bind:ingestGenre
-				bind:ingestFile
-				{intakeBusy}
-				{ingestAnalysisNotice}
-				{intakeNotice}
-				onAnalyze={analyzeIngestSource}
-				onFinalize={finalizeUpload}
-			/>
-			{#if intakeBrandingReady !== null}
-				<div class="label-review-handoff">
-					{#if intakeBrandingReady}
-						<button type="button" class="btn-flow-primary" onclick={openLabelReview}>
-							Open Label Review
-						</button>
-					{:else}
-						<button
-							type="button"
-							class="btn-flow-primary"
-							disabled
-							aria-describedby="label-review-unavailable"
-						>
-							Open Label Review
-						</button>
-						<span id="label-review-unavailable" class="label-review-reason">
-							Label Review is unavailable: the custody route reported {intakeBrandingError ??
-								'incoming_root_unavailable'}.
-						</span>
-					{/if}
-				</div>
-			{/if}
+			<div data-oaei-target={oaeiStation === 'inbox' ? 'inbox-ingest-panel' : undefined}>
+				<ShowrunnerIngestPanel
+					bind:ingestTitle
+					bind:ingestArtist
+					bind:ingestCreatorEmail
+					bind:ingestCreatorDid
+					bind:ingestGenre
+					bind:ingestFile
+					{intakeBusy}
+					{ingestAnalysisNotice}
+					{intakeNotice}
+					onAnalyze={analyzeIngestSource}
+					onFinalize={finalizeUpload}
+				/>
+				{#if intakeBrandingReady !== null}
+					<div class="label-review-handoff">
+						{#if intakeBrandingReady}
+							<button type="button" class="btn-flow-primary" onclick={openLabelReview}>
+								Open Label Review
+							</button>
+						{:else}
+							<button
+								type="button"
+								class="btn-flow-primary"
+								disabled
+								aria-describedby="label-review-unavailable"
+							>
+								Open Label Review
+							</button>
+							<span id="label-review-unavailable" class="label-review-reason">
+								Label Review is unavailable: the custody route reported {intakeBrandingError ??
+									'incoming_root_unavailable'}.
+							</span>
+						{/if}
+					</div>
+				{/if}
+			</div>
 		{/if}
 
 		{#if activeTab === 'splitsheets'}
-			<ShowrunnerSplitsheetsPanel {activeCompilationSplit} {curatorReservePercent} {splitMode} />
+			<div data-oaei-target={oaeiStation === 'inbox' ? 'inbox-splitsheets-panel' : undefined}>
+				<ShowrunnerSplitsheetsPanel {activeCompilationSplit} {curatorReservePercent} {splitMode} />
+			</div>
 		{/if}
 	</section>
 

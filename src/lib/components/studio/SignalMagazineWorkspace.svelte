@@ -3,7 +3,7 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { SvelteURLSearchParams } from 'svelte/reactivity';
 	import { StationSubnav } from '$lib/components/shared';
-	import { publishOperatorContext } from '$lib/agent/telemetry';
+	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
 	import type { AgentUiCommand } from '$lib/server/agent-os/types';
 	import { formatDuration } from '$lib/show-compiler/client';
 	import SignalFlipperReader from './signal/SignalFlipperReader.svelte';
@@ -31,6 +31,7 @@
 			station: string,
 			options?: { finalReview?: boolean; projectId?: string; tab?: string }
 		) => void;
+		onOpenCodrive?: (prefillPrompt?: string) => void;
 	}
 
 	let {
@@ -38,7 +39,8 @@
 		boundCompId = null,
 		initialTab = 'research',
 		onDraftStateChange,
-		onNavigateStation
+		onNavigateStation,
+		onOpenCodrive
 	}: Props = $props();
 
 	function normalizeTab(raw: Props['initialTab']): SignalWorkspaceTab {
@@ -56,6 +58,8 @@
 	let ctx = $state<ShowContextResponse | null>(null);
 	let selectedCompId = $state<string | null>(null);
 	let selectedIssueNumber = $state<number | null>(null);
+	let pendingSelectTaskId = $state<string | null>(null);
+	let pendingSelectItemId = $state<string | null>(null);
 
 	// Screen 1: Deep Research & Ontology state
 	let researchSubView = $state<'dossier' | 'frontier' | 'ontology'>('dossier');
@@ -139,6 +143,9 @@
 	});
 
 	$effect(() => {
+		const openDrawers: string[] = [];
+		if (showManualTopicForm) openDrawers.push('manual_topic');
+		if (showAnglesDrawer) openDrawers.push('angles');
 		publishOperatorContext({
 			station: 'signal',
 			subTab: activeTab,
@@ -147,8 +154,12 @@
 			activeTopicId,
 			activeSpreadId: activeTask?.id ?? null,
 			flipperSpreadIndex,
+			selectedItemId: activeTask?.id ?? activeTopicId ?? null,
 			selectedTitle: activeTask?.article?.title ?? activeTask?.title ?? activeShow?.title ?? null,
 			selectedArtist: topicDetail?.subject ?? activeTask?.subject ?? null,
+			filter: castFilter,
+			search: searchQuery || null,
+			openDrawers,
 			dirty: articleDirty
 		});
 	});
@@ -225,21 +236,58 @@
 			if (data.workspace?.publications?.[0]) {
 				latestPublication = data.workspace.publications[0];
 			}
-			// Keep or auto-select first topic
-			const defaultTopic =
-				(activeTopicId && data.topics.find((t) => t.id === activeTopicId)?.id) ||
-				data.cast.find((c) => c.topicId)?.topicId ||
-				data.topics[0]?.id ||
-				null;
-			if (defaultTopic) {
-				await openTopic(defaultTopic);
+			if (pendingSelectTaskId) {
+				const targetTaskId = pendingSelectTaskId;
+				pendingSelectTaskId = null;
+				pendingSelectItemId = null;
+				syncEditorFromTask(targetTaskId);
+				if (!activeTopicId) {
+					const fallbackTopic =
+						data.cast.find((c) => c.topicId)?.topicId || data.topics[0]?.id || null;
+					if (fallbackTopic) {
+						await openTopic(fallbackTopic);
+					}
+				}
+			} else if (pendingSelectItemId) {
+				const targetItemId = pendingSelectItemId;
+				pendingSelectItemId = null;
+				const matchedTask = tasks.find((t) => t.id === targetItemId);
+				if (matchedTask) {
+					syncEditorFromTask(matchedTask.id);
+					if (!activeTopicId) {
+						const fallbackTopic =
+							data.cast.find((c) => c.topicId)?.topicId || data.topics[0]?.id || null;
+						if (fallbackTopic) {
+							await openTopic(fallbackTopic);
+						}
+					}
+				} else {
+					const nextTask =
+						(activeTaskId && data.workspace?.tasks.find((t) => t.id === activeTaskId)?.id) ||
+						data.workspace?.tasks[0]?.id ||
+						null;
+					if (nextTask) {
+						activeTaskId = nextTask;
+					}
+					await openTopic(targetItemId);
+				}
+			} else {
+				// Keep or auto-select first topic
+				const defaultTopic =
+					(activeTopicId && data.topics.find((t) => t.id === activeTopicId)?.id) ||
+					data.cast.find((c) => c.topicId)?.topicId ||
+					data.topics[0]?.id ||
+					null;
+				if (defaultTopic) {
+					await openTopic(defaultTopic);
+				}
+				// Keep or auto-select active editorial task
+				const nextTask =
+					(activeTaskId && data.workspace?.tasks.find((t) => t.id === activeTaskId)?.id) ||
+					data.workspace?.tasks[0]?.id ||
+					null;
+				syncEditorFromTask(nextTask);
 			}
-			// Keep or auto-select active editorial task
-			const nextTask =
-				(activeTaskId && data.workspace?.tasks.find((t) => t.id === activeTaskId)?.id) ||
-				data.workspace?.tasks[0]?.id ||
-				null;
-			syncEditorFromTask(nextTask);
 		} catch (err) {
 			setNotice(err instanceof Error ? err.message : 'Failed to reach SIGNAL runtime.', 'error');
 		} finally {
@@ -839,21 +887,75 @@
 	function handleAgentUiCommand(event: Event) {
 		const cmd = (event as CustomEvent<AgentUiCommand>).detail;
 		if (!cmd) return;
+		if (cmd.payload?.station && cmd.payload.station !== 'signal') return;
+		const p = cmd.payload ?? {};
 		if (cmd.type === 'refresh_station') {
 			void loadShowContext(selectedCompId, selectedIssueNumber);
 		} else if (cmd.type === 'select_item') {
-			if (typeof cmd.payload.spreadIndex === 'number') {
-				flipperSpreadIndex = cmd.payload.spreadIndex;
-			} else if (typeof cmd.payload.topicId === 'string') {
-				void openTopic(cmd.payload.topicId);
+			if (typeof p.compId === 'string' && p.compId) {
+				selectedCompId = p.compId;
+				void loadShowContext(p.compId, null);
 			}
+			if (typeof p.spreadIndex === 'number') {
+				flipperSpreadIndex = p.spreadIndex;
+			}
+			if (typeof p.taskId === 'string' && p.taskId) {
+				if (!ctx) {
+					pendingSelectTaskId = p.taskId;
+					pendingSelectItemId = null;
+				} else {
+					pendingSelectTaskId = null;
+					syncEditorFromTask(p.taskId);
+				}
+			} else if (typeof p.topicId === 'string' && p.topicId) {
+				void openTopic(p.topicId);
+			} else if (typeof p.itemId === 'string' && p.itemId) {
+				if (!ctx) {
+					pendingSelectItemId = p.itemId;
+					pendingSelectTaskId = null;
+				} else {
+					pendingSelectItemId = null;
+					const matchedTask = tasks.find((t) => t.id === p.itemId);
+					if (matchedTask) {
+						syncEditorFromTask(matchedTask.id);
+					} else {
+						void openTopic(p.itemId);
+					}
+				}
+			}
+		} else if (cmd.type === 'set_filter') {
+			const nextQuery =
+				typeof p.search === 'string'
+					? p.search
+					: typeof p.query === 'string'
+						? p.query
+						: null;
+			if (nextQuery !== null) {
+				searchQuery = nextQuery;
+				if (nextQuery.trim()) {
+					void runHybridSearch();
+				} else {
+					searchHits = [];
+					hybridHits = [];
+				}
+			}
+			if (p.filter === 'all' || p.filter === 'unresearched' || p.filter === 'verified') {
+				castFilter = p.filter;
+			}
+		} else if (cmd.type === 'open_drawer') {
+			const drawer = typeof p.drawer === 'string' ? p.drawer : '';
+			if (drawer === 'manual_topic') showManualTopicForm = true;
+			else if (drawer === 'angles') showAnglesDrawer = true;
+		} else if (cmd.type === 'close_drawers') {
+			showManualTopicForm = false;
+			showAnglesDrawer = false;
 		}
 	}
 
 	onMount(() => {
 		if (typeof window !== 'undefined') {
-			window.dispatchEvent(new CustomEvent('agent-os:station-ready', { detail: { station: 'signal' } }));
 			window.addEventListener('agent-os:ui-command', handleAgentUiCommand);
+			window.dispatchEvent(new CustomEvent('agent-os:station-ready', { detail: { station: 'signal' } }));
 			const params = new URLSearchParams(window.location.search);
 			const urlComp = params.get('compId')?.trim() || boundCompId;
 			const urlIssue = params.get('issue') ? Number(params.get('issue')) : null;
@@ -865,6 +967,7 @@
 				window.dispatchEvent(
 					new CustomEvent('agent-os:station-unmounted', { detail: { station: 'signal' } })
 				);
+				clearOperatorContext();
 			}
 		};
 	});
@@ -953,6 +1056,24 @@
 			>
 				{busy ? 'Assembling…' : 'Autopilot Assemble'}
 			</button>
+			{#if onOpenCodrive}
+				<button
+					type="button"
+					class="btn-hub"
+					data-oaei-target="signal-ask-codrive-btn"
+					onclick={() =>
+						onOpenCodrive?.(
+							activeTab === 'research'
+								? 'Research unverified cast and inspect SIGNAL ontology'
+								: activeTab === 'composer'
+									? 'Review active SIGNAL spread draft and citations'
+									: 'Inspect SIGNAL Flipper spreads and publish checklist'
+						)}
+					title="Ask AI Co-Drive about SIGNAL research, spread drafts, or Flipper publishing"
+				>
+					Ask Co-Drive
+				</button>
+			{/if}
 		{/snippet}
 	</StationSubnav>
 

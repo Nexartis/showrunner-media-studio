@@ -95,6 +95,38 @@
 
 	const isQuarantinedDjMix = $derived(currentStation === 'dj-mix');
 
+	const codrivePendingLabel = $derived(
+		codrivePendingPrompts > 9 ? '9+' : String(codrivePendingPrompts)
+	);
+
+	const codriveAriaLabel = $derived.by(() => {
+		const parts: string[] = ['Toggle Agent OS Co-Drive'];
+		if (codrivePendingPrompts > 0) {
+			parts.push(
+				`${codrivePendingPrompts} pending ${codrivePendingPrompts === 1 ? 'approval' : 'approvals'}`
+			);
+		}
+		if (codriveAgentConnected) {
+			parts.push('external MCP agent connected');
+		}
+		return parts.join(' — ');
+	});
+
+	const codriveTitle = $derived.by(() => {
+		const details: string[] = [];
+		if (codrivePendingPrompts > 0) {
+			details.push(
+				`${codrivePendingPrompts} pending ${codrivePendingPrompts === 1 ? 'approval' : 'approvals'}`
+			);
+		}
+		if (codriveAgentConnected) {
+			details.push('external MCP agent connected');
+		}
+		return details.length > 0
+			? `Agent OS Co-Drive — ${details.join(' · ')} (⌘.)`
+			: 'Agent OS Co-Drive (⌘.)';
+	});
+
 	function handleWindowClick(event: MouseEvent): void {
 		if (!runtimePopoverOpen) return;
 		const target = event.target as Node | null;
@@ -105,6 +137,7 @@
 
 	function handleWindowKeydown(event: KeyboardEvent): void {
 		if (event.key === 'Escape' && runtimePopoverOpen) {
+			event.preventDefault();
 			runtimePopoverOpen = false;
 			barEl?.querySelector<HTMLElement>('.runtime-dot-btn')?.focus();
 		}
@@ -130,6 +163,7 @@
 <div
 	class="dock-stage"
 	class:compact
+	class:popover-open={runtimePopoverOpen}
 	data-dock-state={compact ? 'compact' : 'docked'}
 >
 	<header bind:this={barEl} class="master-header">
@@ -249,25 +283,28 @@
 					class="dock-icon-btn codrive-btn"
 					class:active={codriveOpen}
 					class:live={codriveAgentConnected}
+					class:has-pending={codrivePendingPrompts > 0}
 					data-testid="dock-codrive-button"
 					data-oaei-target="dock-codrive-trigger"
-					aria-label="Toggle Agent OS Co-Drive"
+					aria-label={codriveAriaLabel}
 					aria-pressed={codriveOpen}
 					onclick={onToggleCodrive}
-					title={codriveAgentConnected
-						? 'Agent OS Co-Drive — external MCP agent connected (⌘.)'
-						: 'Agent OS Co-Drive (⌘.)'}
+					title={codriveTitle}
 				>
 					<StudioIcon name="sparkles" size={14} />
 					{#if !compact}
 						<span class="utility-label">Co-Drive</span>
 					{/if}
-					{#if codriveAgentConnected || codrivePendingPrompts > 0}
+					{#if codrivePendingPrompts > 0}
 						<span
-							class="codrive-live-dot"
-							class:pending={codrivePendingPrompts > 0}
+							class="codrive-pending-badge"
+							data-testid="dock-codrive-pending-badge"
 							aria-hidden="true"
-						></span>
+						>
+							{codrivePendingLabel}
+						</span>
+					{:else if codriveAgentConnected}
+						<span class="codrive-live-dot" aria-hidden="true"></span>
 					{/if}
 				</button>
 			{/if}
@@ -358,6 +395,10 @@
 		width: 100%;
 		background: var(--color-surface-sunken);
 		border-bottom: 1px solid var(--color-border-subtle);
+	}
+
+	.dock-stage.popover-open {
+		z-index: var(--z-popover);
 	}
 
 	.master-header {
@@ -662,8 +703,27 @@
 		background: var(--color-status-ok);
 	}
 
-	.codrive-live-dot.pending {
+	.codrive-pending-badge {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-width: 16px;
+		height: 16px;
+		padding: 0 4px;
+		border-radius: var(--radius-full);
 		background: var(--color-status-warn);
+		color: var(--color-text-on-accent);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-bold);
+		font-variant-numeric: tabular-nums;
+		line-height: 1;
+		flex-shrink: 0;
+	}
+
+	.dock-stage.compact .codrive-pending-badge {
+		min-width: 14px;
+		height: 14px;
+		padding: 0 3px;
 	}
 
 	.palette-trigger kbd {

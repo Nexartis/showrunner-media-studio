@@ -11,24 +11,22 @@
 import * as env from '$app/env/private';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { createOrFindTopic, extractSocialHandles, runTopicResearch } from '@nexartis/signal-core';
 import {
 	listBrandingReviews,
-	saveBrandingReview,
 	startRebrandJob
 } from '$lib/server/branding-service';
 import {
 	listCreatorAttributions,
 	normalizeAttributionHandle,
 	normalizeCreatorKey,
-	rankSocialHandles,
-	syncAttributionsFromSignalDb,
 	upsertCreatorAttribution,
 	type CreatorHandleCandidate
 } from '$lib/server/creator-attributions';
-import { fetchUnifiedMultiSourceCatalog } from '$lib/server/multi-source-catalog';
-import { clearResearchValidationCache, resolveExaApiKey } from '$lib/server/research-validation';
-import { getEmbeddedSignalRuntime } from '$lib/server/signal-runtime';
+import {
+	cascadeHandleToCreatorVideos,
+	researchCreatorHandle,
+	syncAllCreatorAttributions
+} from '$lib/server/creator-handle-workflows';
 import { isResponse, localApiError, requireLocalControlPlane } from '../../local/_control-plane';
 
 const NO_STORE = { 'cache-control': 'no-store' } as const;
@@ -104,55 +102,6 @@ function buildCreatorDirectory(runtime: Record<string, unknown>): {
 			missingVideos: real.filter((i) => !i.label.handle.trim()).length
 		}
 	};
-}
-
-function cascadeHandleToCreatorVideos(
-	runtime: Record<string, unknown>,
-	artistName: string,
-	handle: string,
-	platform: string,
-	overwriteExisting = false
-): { updatedShas: string[]; skippedCount: number } {
-	const targetKey = normalizeCreatorKey(artistName);
-	if (!targetKey || !handle.trim()) return { updatedShas: [], skippedCount: 0 };
-
-	const reviews = listBrandingReviews(runtime);
-	const updatedShas: string[] = [];
-	let skippedCount = 0;
-
-	for (const item of reviews.items) {
-		if (item.isTest || item.probeError) continue;
-		if (normalizeCreatorKey(item.label.artist) !== targetKey) continue;
-		if (!overwriteExisting && item.label.handle.trim() === handle.trim()) continue;
-		if (!overwriteExisting && item.label.handle.trim() && item.label.handle.trim() !== handle.trim()) {
-			continue;
-		}
-		try {
-			const nextDecision =
-				item.decision === 'needs_correction' &&
-				['verified', 'needs_review'].includes(item.researchStatus)
-					? 'approved'
-					: item.decision;
-			saveBrandingReview(runtime, {
-				sourceSha256: item.sourceSha256,
-				sourcePath: item.filePath,
-				title: item.label.title,
-				artist: item.label.artist,
-				handle,
-				platform,
-				template: item.label.template || 'collection-standard',
-				decision: nextDecision,
-				note: item.note,
-				reviewerName: item.reviewerName || 'Curator',
-				expectedUpdatedAt: item.updatedAt
-			});
-			updatedShas.push(item.sourceSha256);
-		} catch {
-			skippedCount += 1;
-		}
-	}
-
-	return { updatedShas, skippedCount };
 }
 
 export const GET: RequestHandler = async (event) => {
@@ -258,53 +207,8 @@ export const POST: RequestHandler = async (event) => {
 		}
 
 		try {
-			const sigRuntime = await getEmbeddedSignalRuntime();
-			const { topic } = await createOrFindTopic(sigRuntime.db, {
-				subject: artist,
-				topicKind: 'new-creator',
-				featuredWork,
-				notes: `Targeted social attribution discovery for ${artist}${featuredWork ? ` ("${featuredWork}")` : ''}.`
-			});
-			const detail = await runTopicResearch(sigRuntime.db, topic.id, {
-				workspaceRoot: sigRuntime.workspaceRoot,
-				exaApiKey: resolveExaApiKey(),
-				actor: 'branding-handle-research'
-			});
-			clearResearchValidationCache();
-
-			const candidates: CreatorHandleCandidate[] = rankSocialHandles(
-				detail.extractedHandles.map((h) => ({
-					handle: h.handle,
-					platform: h.platform,
-					sourceUrl: detail.sources.find((s) =>
-						s.url.toLowerCase().includes(h.handle.split('@')[1]?.toLowerCase() ?? '___')
-					)?.url
-				}))
-			);
-
-			if (candidates.length > 0) {
-				upsertCreatorAttribution({
-					displayName: artist,
-					handle: candidates[0].handle,
-					platform: candidates[0].platform,
-					allHandles: candidates,
-					sourceUrl: candidates[0].sourceUrl,
-					verificationSource: 'signal',
-					overwriteCurator: false
-				});
-			}
-
-			return json(
-				{
-					ok: true,
-					artist,
-					topicId: detail.id,
-					candidates,
-					sources: detail.sources.slice(0, 8),
-					exaConfigured: Boolean(resolveExaApiKey())
-				},
-				{ headers: NO_STORE }
-			);
+			const res = await researchCreatorHandle(artist, featuredWork);
+			return json({ ok: true, ...res }, { headers: NO_STORE });
 		} catch (error) {
 			return localApiError(
 				'handle_research_failed',
@@ -317,55 +221,12 @@ export const POST: RequestHandler = async (event) => {
 	if (action === 'sync_all') {
 		const rebrand = body.rebrand === true;
 		try {
-			const fromSignal = await syncAttributionsFromSignalDb();
-			const fromSubmissions: string[] = [];
-
-			// Also harvest any social handles present in live Showrunner/OCMECO submission descriptions
-			try {
-				const live = await fetchUnifiedMultiSourceCatalog({ fetchFn: event.fetch });
-				if (live.source === 'live') {
-					for (const item of live.items) {
-						if (!item.description?.trim()) continue;
-						const found = rankSocialHandles(extractSocialHandles(item.description));
-						if (found.length === 0) continue;
-						const saved = upsertCreatorAttribution({
-							displayName: item.creatorName,
-							creatorDid: item.creatorDid,
-							creatorEmail: item.creatorEmail,
-							handle: found[0].handle,
-							platform: found[0].platform,
-							allHandles: found,
-							verificationSource: 'submission',
-							overwriteCurator: false
-						});
-						if (saved?.primaryHandle) {
-							fromSubmissions.push(`${saved.displayName} (${saved.primaryHandle})`);
-						}
-					}
-				}
-			} catch {
-				// Live Showrunner may be offline; SIGNAL dossier sync still succeeds.
-			}
-
-			// Cascade every known creator attribution to any blank-handle videos on disk
-			const allAttr = listCreatorAttributions();
-			const allUpdatedShas: string[] = [];
-			for (const attr of allAttr) {
-				if (!attr.primaryHandle) continue;
-				const { updatedShas } = cascadeHandleToCreatorVideos(
-					runtime,
-					attr.displayName,
-					attr.primaryHandle,
-					attr.primaryPlatform,
-					false
-				);
-				allUpdatedShas.push(...updatedShas);
-			}
+			const synced = await syncAllCreatorAttributions(runtime, event.fetch);
 
 			let job = null;
-			if (rebrand && allUpdatedShas.length > 0) {
+			if (rebrand && synced.updatedShas.length > 0) {
 				try {
-					job = startRebrandJob(runtime, [...new Set(allUpdatedShas)], {
+					job = startRebrandJob(runtime, synced.updatedShas, {
 						includeNeedsCorrection: true
 					});
 				} catch {
@@ -377,10 +238,10 @@ export const POST: RequestHandler = async (event) => {
 			return json(
 				{
 					ok: true,
-					scannedDocs: fromSignal.scannedDocs,
-					syncedFromSignal: fromSignal.syncedCreators,
-					syncedFromSubmissions: [...new Set(fromSubmissions)],
-					updatedVideosCount: allUpdatedShas.length,
+					scannedDocs: synced.scannedDocs,
+					syncedFromSignal: synced.syncedFromSignal,
+					syncedFromSubmissions: synced.syncedFromSubmissions,
+					updatedVideosCount: synced.updatedVideosCount,
 					job,
 					...dir
 				},

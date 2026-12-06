@@ -3,15 +3,24 @@
 //
 // Live Streamable HTTP MCP Endpoint (JSON-RPC 2.0).
 // Lets external agents (Antigravity, Claude Code, Cursor, Kilo, custom MCP clients)
-// and internal roadmap agents control ALL 7 Showrunner Media Studio stations,
+// and internal roadmap agents control ALL Showrunner Media Studio stations,
 // read real-time operator telemetry/cursor/chat signals, and co-drive the live
 // desktop UI with uniform OAEI L1/L2/L3 cryptographic receipts.
 
 import * as env from '$app/env/private';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { invokeStudioAction, listStudioMcpTools } from '$lib/server/agent-os/action-registry';
+import {
+	invokeStudioAction,
+	listStudioMcpTools,
+	type AgentCallContext
+} from '$lib/server/agent-os/action-registry';
 import { getAgentOsHub, verifyAgentOsBearerToken } from '$lib/server/agent-os/session-hub';
+import {
+	MAX_LOCAL_JSON_BYTES,
+	RequestBodyError,
+	readBoundedJson
+} from '$lib/server/local-request-guard';
 import { requireLocalControlPlane } from '../local/_control-plane';
 
 const NO_STORE = { 'cache-control': 'no-store' } as const;
@@ -52,7 +61,8 @@ function rpcResult(id: string | number | null | undefined, result: unknown): Res
 		},
 		{
 			headers: {
-				'mcp-protocol-version': MCP_PROTOCOL_VERSION
+				'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+				...NO_STORE
 			}
 		}
 	);
@@ -70,7 +80,7 @@ function rpcError(
 			id: id ?? null,
 			error: { code, message }
 		},
-		{ status }
+		{ status, headers: NO_STORE }
 	);
 }
 
@@ -109,10 +119,25 @@ export const POST: RequestHandler = async (event) => {
 	const denied = requireMcpBearer(event.request);
 	if (denied) return denied;
 
-	const body = (await event.request.json().catch(() => null)) as JsonRpcRequest | null;
+	let body: JsonRpcRequest | null;
+	try {
+		body = (await readBoundedJson(event.request, MAX_LOCAL_JSON_BYTES)) as JsonRpcRequest | null;
+	} catch (err) {
+		if (err instanceof RequestBodyError) {
+			return rpcError(null, -32600, err.message, err.status);
+		}
+		body = null;
+	}
+
 	if (!body || typeof body !== 'object' || typeof body.method !== 'string') {
 		return rpcError(null, -32600, 'Invalid JSON-RPC 2.0 MCP request', 400);
 	}
+
+	const transportHeader = (event.request.headers.get('x-agent-os-transport') ?? '')
+		.trim()
+		.toLowerCase();
+	const transport: 'http-mcp' | 'stdio-mcp' =
+		transportHeader === 'stdio-mcp' ? 'stdio-mcp' : 'http-mcp';
 
 	const rawAgentId =
 		event.request.headers.get('x-agent-id')?.trim() ||
@@ -140,7 +165,7 @@ export const POST: RequestHandler = async (event) => {
 			hub.touchAgent({
 				agentId,
 				label: agentLabel,
-				transport: 'http-mcp',
+				transport,
 				status: 'idle',
 				currentAction: null
 			});
@@ -155,19 +180,22 @@ export const POST: RequestHandler = async (event) => {
 					version: '1.0.0'
 				},
 				instructions:
-					'Showrunner Media Studio Live Agent OS. Call studio_codrive_get_state to read real-time operator telemetry (station, selected clip, player timecode, cursor location, hovered target, and live chat), studio_codrive_wait_signal to react to live operator signals, and studio_codrive_* / showrunner_* / branding_* / signal_* tools to co-drive.'
+					'Showrunner Media Studio Live Agent OS. Call studio_codrive_get_state to read real-time operator telemetry (station, selected clip, player timecode, cursor location, hovered target, and live chat), studio_codrive_wait_signal to react to live operator signals, and studio_codrive_* / showrunner_* / branding_* / signal_* / compiler_* / master_* / settings_* / workflow_* tools to co-drive.'
 			});
 		}
 
 		case 'notifications/initialized':
-			return new Response(null, { status: 202 });
+			if (body.id !== undefined) {
+				return rpcResult(body.id, {});
+			}
+			return new Response(null, { status: 202, headers: NO_STORE });
 
 		case 'ping':
-			hub.touchAgent({ agentId, label: agentLabel, transport: 'http-mcp' });
+			hub.touchAgent({ agentId, label: agentLabel, transport });
 			return rpcResult(body.id, { ok: true, at: new Date().toISOString() });
 
 		case 'tools/list':
-			hub.touchAgent({ agentId, label: agentLabel, transport: 'http-mcp' });
+			hub.touchAgent({ agentId, label: agentLabel, transport });
 			return rpcResult(body.id, { tools: listStudioMcpTools() });
 
 		case 'resources/list':
@@ -213,17 +241,59 @@ export const POST: RequestHandler = async (event) => {
 
 		case 'tools/call': {
 			const toolName = typeof body.params?.name === 'string' ? body.params.name : '';
-			const toolArgs = body.params?.arguments ?? {};
+			const rawToolArgs = body.params?.arguments ?? {};
 			if (!toolName) {
 				return rpcError(body.id, -32602, 'tools/call requires params.name');
 			}
-			const outcome = await invokeStudioAction(toolName, toolArgs, {
+
+			let approvedPromptId = event.request.headers.get('x-agent-os-approved-prompt')?.trim() || undefined;
+			let cleanedToolArgs: unknown = rawToolArgs;
+			if (rawToolArgs && typeof rawToolArgs === 'object' && !Array.isArray(rawToolArgs)) {
+				const copy = { ...(rawToolArgs as Record<string, unknown>) };
+				if (typeof copy._approvedPromptId === 'string' && copy._approvedPromptId.trim()) {
+					approvedPromptId = copy._approvedPromptId.trim();
+				}
+				if ('_approvedPromptId' in copy) {
+					delete copy._approvedPromptId;
+				}
+				cleanedToolArgs = copy;
+			}
+
+			const callCtx: AgentCallContext & { signal?: AbortSignal } = {
 				agentId,
 				agentLabel,
-				transport: 'http-mcp',
+				transport,
 				runtimeEnv,
-				hub
-			});
+				hub,
+				...(approvedPromptId ? { approvedPromptId } : {}),
+				signal: event.request.signal
+			};
+
+			const outcome = await invokeStudioAction(toolName, cleanedToolArgs, callCtx);
+
+			if (outcome.awaitingApproval) {
+				const approvalPayload = {
+					ok: true,
+					status: 'awaiting_approval',
+					awaitingApproval: true,
+					promptId: outcome.awaitingApproval.promptId,
+					title: outcome.awaitingApproval.title,
+					question: outcome.awaitingApproval.question,
+					message: `Action "${toolName}" paused for human confirmation in the Studio Co-Drive rail (promptId: ${outcome.awaitingApproval.promptId}). Clicking Approve & Run in the desktop Co-Drive rail automatically executes the action and records its receipt; wait via studio_codrive_wait_signal or inspect studio_codrive_get_state for the result rather than re-invoking blindly.`,
+					receipt: outcome.receipt
+				};
+				return rpcResult(body.id, {
+					isError: false,
+					structuredContent: approvalPayload,
+					content: [
+						{
+							type: 'text',
+							text: JSON.stringify(approvalPayload, null, 2)
+						}
+					]
+				});
+			}
+
 			return rpcResult(body.id, {
 				isError: !outcome.ok,
 				structuredContent: outcome,

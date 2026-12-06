@@ -12,6 +12,8 @@
 		type DeliveryPackageResult,
 		type PlanStatusResponse
 	} from '$lib/show-compiler/client';
+	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
+	import type { AgentUiCommand } from '$lib/server/agent-os/types';
 
 	type SignoffDecision = 'pending' | 'approved' | 'needs_work';
 	interface CompQcSignoff {
@@ -95,6 +97,7 @@
 		showrunnerBaseUrl?: string | null;
 		showrunnerName?: string | null;
 		onNavigateStation?: (station: string, options?: { finalReview?: boolean; projectId?: string; tab?: string }) => void;
+		onOpenCodrive?: (prefillPrompt?: string) => void;
 		embedded?: boolean;
 	}
 
@@ -103,6 +106,7 @@
 		showrunnerBaseUrl = null,
 		showrunnerName = null,
 		onNavigateStation,
+		onOpenCodrive,
 		embedded = false
 	}: Props = $props();
 
@@ -112,6 +116,7 @@
 
 	let activeTab = $derived<MasterTab>(initialTab);
 	let previewingCompId = $state<string | null>(null);
+	let pendingSelectCompId = $state<string | null>(null);
 
 	let plan = $state<PlanStatusResponse | null>(null);
 	let broadcastRecords = $state<Record<string, CompilationBroadcastRecord>>({});
@@ -289,7 +294,17 @@
 				showCompilerApi.fetchBroadcastStatus(),
 				refreshBrandedSummary()
 			]);
-			if (planRes.ok) plan = planRes.data;
+			if (planRes.ok) {
+				plan = planRes.data;
+				if (pendingSelectCompId) {
+					const targetId = pendingSelectCompId;
+					pendingSelectCompId = null;
+					const match = (plan.comps ?? []).find((comp) => comp.compId === targetId);
+					if (match) {
+						previewingCompId = match.compId;
+					}
+				}
+			}
 			if (bcastRes.ok && bcastRes.data.records) {
 				broadcastRecords = bcastRes.data.records;
 			}
@@ -326,8 +341,65 @@
 		}
 	}
 
+	function handleAgentUiCommand(event: Event): void {
+		const cmd = (event as CustomEvent<AgentUiCommand>).detail;
+		if (!cmd || !cmd.type) return;
+		const p = cmd.payload ?? {};
+		if (p.station && p.station !== 'master') return;
+		if (cmd.type === 'refresh_station') {
+			void refresh();
+		} else if (cmd.type === 'select_item') {
+			const targetId =
+				typeof p.compId === 'string'
+					? p.compId
+					: typeof p.itemId === 'string'
+						? p.itemId
+						: '';
+			if (targetId) {
+				if (!plan) {
+					pendingSelectCompId = targetId;
+				} else {
+					const match = (plan.comps ?? []).find((comp) => comp.compId === targetId);
+					if (match) {
+						pendingSelectCompId = null;
+						previewingCompId = match.compId;
+					}
+				}
+			}
+		} else if (cmd.type === 'close_drawers') {
+			pendingSelectCompId = null;
+			previewingCompId = null;
+		}
+	}
+
+	$effect(() => {
+		const comps = plan?.comps ?? [];
+		const activeComp =
+			(previewingCompId ? comps.find((comp) => comp.compId === previewingCompId) : comps[0]) ??
+			null;
+		publishOperatorContext({
+			station: 'master',
+			subTab: activeTab,
+			activeCompId: previewingCompId ?? comps[0]?.compId ?? null,
+			selectedItemId: previewingCompId ?? null,
+			selectedTitle: activeComp ? activeComp.title || activeComp.name : null,
+			openDrawers: previewingCompId ? ['master_preview'] : []
+		});
+	});
+
 	onMount(() => {
+		window.addEventListener('agent-os:ui-command', handleAgentUiCommand);
+		window.dispatchEvent(
+			new CustomEvent('agent-os:station-ready', { detail: { station: 'master' } })
+		);
 		void refresh();
+		return () => {
+			window.removeEventListener('agent-os:ui-command', handleAgentUiCommand);
+			window.dispatchEvent(
+				new CustomEvent('agent-os:station-unmounted', { detail: { station: 'master' } })
+			);
+			clearOperatorContext();
+		};
 	});
 	onDestroy(() => {
 		stopUploadPolling();
@@ -373,6 +445,16 @@
 			{#if activeTab !== 'splitsheets'}
 				<button type="button" class="btn-ghost" onclick={() => void refresh()}>Refresh</button>
 			{/if}
+			{#if onOpenCodrive}
+				<button
+					type="button"
+					class="btn-ghost"
+					onclick={() =>
+						onOpenCodrive('Verify broadcast master readiness, QC sign-off, and delivery status')}
+				>
+					Ask Co-Drive
+				</button>
+			{/if}
 		{/snippet}
 	</StationSubnav>
 
@@ -402,7 +484,11 @@
 				: brandedSummary.totalApprovedBranded > 0
 					? Math.round((brandedSummary.syncedCount / brandedSummary.totalApprovedBranded) * 100)
 					: 100}
-		<section class="branded-sync-bar" aria-label="Showrunner Branded Library Upload">
+		<section
+			class="branded-sync-bar"
+			aria-label="Showrunner Branded Library Upload"
+			data-oaei-target="master-branded-sync-bar"
+		>
 			<div class="sync-head">
 				<div>
 					<h2>Showrunner Branded &amp; Labeled Library</h2>
@@ -437,6 +523,7 @@
 							class={brandedSummary.pendingUploadCount > 0 || brandedSummary.pendingApprovalCount > 0
 								? 'btn-primary'
 								: 'btn-ghost'}
+							data-oaei-target="master-upload-branded-btn"
 							disabled={!brandedSummary.connected ||
 								brandedUploadBusy ||
 								brandedSummary.totalApprovedBranded === 0}
@@ -474,10 +561,11 @@
 	{/if}
 
 	{#if activeTab === 'splitsheets'}
-		<div class="subview">
+		<div class="subview" data-oaei-target="master-splitsheets">
 			<ShowrunnerWorkspace
 				initialTab="splitsheets"
 				{onNavigateStation}
+				oaeiStation={null}
 				embedded={true}
 				hideTabs={true}
 			/>
@@ -494,7 +582,11 @@
 				</button>
 			</div>
 		{:else}
-			<section class="final-review-shell" aria-label="Final Review and OCME Handoff">
+			<section
+				class="final-review-shell"
+				aria-label="Final Review and OCME Handoff"
+				data-oaei-target="master-final-review"
+			>
 				{#if plan.programming.issues.length > 0}
 					<div class="audit-banner warn" role="status">
 						<strong>Programming Advisory Notes ({plan.programming.issues.length} note{plan.programming.issues.length === 1 ? '' : 's'} · non-blocking)</strong>
@@ -517,7 +609,11 @@
 						{@const signoff = getSignoff(comp)}
 						{@const bothApproved = signoff.operatorDecision === 'approved' && signoff.curatorDecision === 'approved'}
 						{@const issueCount = comp.technicalIssues.length + (comp.deliveryReadiness.issues?.length ?? 0)}
-						<article class="review-card">
+						<article
+							class="review-card"
+							data-oaei-target="master-review-card"
+							data-oaei-item-id={comp.compId}
+						>
 							<header class="review-card-head">
 								<div>
 									<h3>{comp.compId} · {comp.title || comp.name}</h3>
@@ -707,7 +803,7 @@
 			</button>
 		</div>
 	{:else}
-		<section class="panel-grid">
+		<section class="panel-grid" data-oaei-target="master-delivery-grid">
 			<h2 class="sr-only">Broadcast Wheels and Delivery</h2>
 			{#each plan.comps as comp (comp.compId)}
 				{@const master = comp.broadcastMaster}
@@ -715,6 +811,11 @@
 				{@const isMastered = Boolean(comp.matchesRender && master?.profileCurrent)}
 				{@const pkg = deliveries[comp.compId]}
 				{@const bcast = broadcastRecords[comp.compId]}
+				<div
+					class="delivery-card-slot"
+					data-oaei-target="master-delivery-card"
+					data-oaei-item-id={comp.compId}
+				>
 				<DeliveryPanel
 					title={`${comp.compId} · ${comp.title || comp.name}`}
 					status={bcast?.phase === 'published_to_broadcaster' || bcast?.phase === 'ready_for_broadcast'
@@ -803,6 +904,7 @@
 						</div>
 					{/if}
 				</DeliveryPanel>
+				</div>
 			{/each}
 		</section>
 	{/if}
@@ -873,6 +975,10 @@
 		grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
 		gap: 0.85rem;
 		align-content: start;
+	}
+	.delivery-card-slot {
+		display: flex;
+		min-width: 0;
 	}
 	.pkg-links {
 		display: flex;

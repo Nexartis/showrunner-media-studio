@@ -148,6 +148,7 @@
 	import type {
 		AgentOsHubSnapshot,
 		AgentOsStreamEvent,
+		AgentTurnState,
 		AgentUiCommand,
 		DrivingMode
 	} from '$lib/server/agent-os/types';
@@ -315,6 +316,8 @@
 	let activeShowCompId = $state<string | null>(null);
 	let paletteOpen = $state(false);
 	let codriveOpen = $state(false);
+	let codrivePrefill = $state<{ text: string; seq: number } | null>(null);
+	let activeTurnState = $state<AgentTurnState | null>(null);
 	let agentOsSnapshot = $state<AgentOsHubSnapshot | null>(null);
 	let agentBackend = $state<AgentBackendPublicView | null>(null);
 	let compilationDraftState = $state({ dirty: false, busy: false });
@@ -327,7 +330,38 @@
 	let agentOsStream: EventSource | null = null;
 	let agentOsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 	let pendingStationUiCommands: Array<{ station: string; cmd: AgentUiCommand }> = [];
-	const mountedStations: Record<string, boolean> = {};
+	const MOUNT_BUFFERED_STATIONS = new Set<string>([
+		'inbox',
+		'branding',
+		'compiler',
+		'master',
+		'signal',
+		'settings'
+	]);
+	const mountedStations: Record<string, number> = {};
+	let inboxPendingSubSwap = false;
+
+	function inboxBranchKey(tab: typeof inboxSubTab): 'overview' | 'ingest' | 'workspace' {
+		if (tab === 'overview') return 'overview';
+		if (tab === 'ingest') return 'ingest';
+		return 'workspace';
+	}
+
+	function updateInboxPendingSubSwap(
+		prevStation: ShowrunnerStation,
+		prevTab: typeof inboxSubTab,
+		nextStation: ShowrunnerStation,
+		nextTab: typeof inboxSubTab
+	): void {
+		if (nextStation !== 'inbox') {
+			inboxPendingSubSwap = false;
+			return;
+		}
+		if (prevStation === 'inbox' && inboxBranchKey(prevTab) !== inboxBranchKey(nextTab)) {
+			// Only mark pending when the incoming branch emits `agent-os:station-ready`
+			inboxPendingSubSwap = nextTab === 'overview' || nextTab === 'ingest' || authenticated;
+		}
+	}
 
 	const codriveAgentConnected = $derived(
 		Boolean(agentOsSnapshot?.agents.some((a) => a.transport !== 'internal-director'))
@@ -357,10 +391,64 @@
 		}
 	});
 
+	function openCodrive(prefillPrompt?: string): void {
+		if (remote) return;
+		codriveOpen = true;
+		const trimmed = prefillPrompt?.trim();
+		if (trimmed) {
+			codrivePrefill = {
+				text: trimmed,
+				seq: (codrivePrefill?.seq ?? 0) + 1
+			};
+		}
+	}
+
 	function applyAgentOsEvent(event: AgentOsStreamEvent): void {
 		if (event.type === 'snapshot') {
 			agentOsSnapshot = event.data;
+			activeTurnState = event.data.activeTurns?.find((t) => t.active) ?? null;
 			telemetryController?.setSignalsEnabled(event.data.signalsEnabled);
+			return;
+		}
+		if (event.type === 'backend_updated') {
+			const incoming = event.data as Partial<AgentBackendPublicView>;
+			agentBackend = {
+				...event.data,
+				geminiModels: incoming.geminiModels ?? agentBackend?.geminiModels ?? [],
+				openrouterModels: incoming.openrouterModels ?? agentBackend?.openrouterModels ?? []
+			};
+			if (typeof window !== 'undefined') {
+				window.dispatchEvent(new CustomEvent('agent-os:backend-updated', { detail: event.data }));
+			}
+			return;
+		}
+		if (event.type === 'turn_state') {
+			if (agentOsSnapshot) {
+				const others = (agentOsSnapshot.activeTurns ?? []).filter(
+					(t) => t.turnId !== event.data.turnId
+				);
+				const nextTurns = event.data.active ? [...others, event.data] : others;
+				agentOsSnapshot = {
+					...agentOsSnapshot,
+					activeTurns: nextTurns
+				};
+				activeTurnState = event.data.active
+					? event.data
+					: (nextTurns.find((t) => t.active) ?? null);
+			} else {
+				activeTurnState = event.data.active
+					? event.data
+					: activeTurnState?.turnId === event.data.turnId
+						? null
+						: activeTurnState;
+			}
+			return;
+		}
+		if (event.type === 'chat_cleared') {
+			activeTurnState = null;
+			if (agentOsSnapshot) {
+				agentOsSnapshot = { ...agentOsSnapshot, recentChat: [] };
+			}
 			return;
 		}
 		if (!agentOsSnapshot) return;
@@ -427,7 +515,10 @@
 	function handleStationReady(event: Event): void {
 		const station = (event as CustomEvent<{ station?: string }>).detail?.station;
 		if (station) {
-			mountedStations[station] = true;
+			mountedStations[station] = (mountedStations[station] ?? 0) + 1;
+			if (station === 'inbox') {
+				inboxPendingSubSwap = false;
+			}
 			flushPendingStationUiCommands(station);
 		}
 	}
@@ -435,7 +526,12 @@
 	function handleStationUnmounted(event: Event): void {
 		const station = (event as CustomEvent<{ station?: string }>).detail?.station;
 		if (station) {
-			delete mountedStations[station];
+			const next = (mountedStations[station] ?? 0) - 1;
+			if (next <= 0) {
+				delete mountedStations[station];
+			} else {
+				mountedStations[station] = next;
+			}
 		}
 	}
 
@@ -466,6 +562,9 @@
 			typeof cmd.payload.station === 'string' && cmd.payload.station
 				? cmd.payload.station
 				: currentStation;
+		if (cmd.type === 'refresh_station' && currentStation !== requestedStation) {
+			return;
+		}
 		const isStationScoped =
 			cmd.type === 'open_drawer' ||
 			cmd.type === 'close_drawers' ||
@@ -473,9 +572,15 @@
 			cmd.type === 'set_filter' ||
 			cmd.type === 'player_control' ||
 			cmd.type === 'refresh_station';
-		const waitsForMount =
-			requestedStation === 'branding' || requestedStation === 'signal' || requestedStation === 'compiler';
-		if (isStationScoped && waitsForMount && (currentStation !== requestedStation || !mountedStations[requestedStation])) {
+		const waitsForMount = MOUNT_BUFFERED_STATIONS.has(requestedStation);
+		const waitingOnInboxSwap = requestedStation === 'inbox' && inboxPendingSubSwap;
+		if (
+			isStationScoped &&
+			waitsForMount &&
+			(currentStation !== requestedStation ||
+				(mountedStations[requestedStation] ?? 0) <= 0 ||
+				waitingOnInboxSwap)
+		) {
 			pendingStationUiCommands.push({ station: requestedStation, cmd });
 			if (pendingStationUiCommands.length > 20) {
 				pendingStationUiCommands = pendingStationUiCommands.slice(-20);
@@ -571,13 +676,19 @@
 		return body.test;
 	}
 
-	async function sendCodriveMessage(text: string): Promise<void> {
+	async function sendCodriveMessage(text: string, signal?: AbortSignal): Promise<void> {
 		const res = await fetch('/api/local/agent-os/chat', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ kind: 'message', text })
+			body: JSON.stringify({ kind: 'message', text }),
+			signal
 		});
-		const body = (await res.json().catch(() => null)) as {
+		const body = (await res.json().catch((error: unknown) => {
+			if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+				throw error;
+			}
+			return null;
+		})) as {
 			ok?: boolean;
 			message?: string;
 			entry?: AgentOsHubSnapshot['recentChat'][number];
@@ -600,6 +711,35 @@
 				}
 				agentOsSnapshot = { ...agentOsSnapshot, recentChat: nextChat.slice(-120) };
 			}
+		}
+	}
+
+	async function abortCodriveTurn(): Promise<void> {
+		const res = await fetch('/api/local/agent-os/chat', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ kind: 'abort' })
+		});
+		const body = (await res.json().catch(() => null)) as { ok?: boolean; message?: string } | null;
+		if (!res.ok || body?.ok === false) {
+			throw new Error(body?.message || `Failed to abort Co-Drive turn (HTTP ${res.status}).`);
+		}
+		activeTurnState = null;
+	}
+
+	async function clearCodriveThread(): Promise<void> {
+		const res = await fetch('/api/local/agent-os/chat', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ kind: 'clear_history' })
+		});
+		const body = (await res.json().catch(() => null)) as { ok?: boolean; message?: string } | null;
+		if (!res.ok || body?.ok === false) {
+			throw new Error(body?.message || `Failed to clear Co-Drive thread (HTTP ${res.status}).`);
+		}
+		activeTurnState = null;
+		if (agentOsSnapshot) {
+			agentOsSnapshot = { ...agentOsSnapshot, recentChat: [] };
 		}
 	}
 
@@ -965,7 +1105,10 @@
 			if (admittedUrl) replaceUrlSafely(resolve(`/${admittedUrl}` as '/'));
 			return;
 		}
+		const prevStation = currentStation;
+		const prevInboxTab = inboxSubTab;
 		applyNormalizedSubTabs(normalized);
+		updateInboxPendingSubSwap(prevStation, prevInboxTab, requested, inboxSubTab);
 		currentStation = requested;
 		if (unknownStation) {
 			stationNotice = `Unknown station “${unknownStation}”. Showing ${stationLabel(currentStation)}.`;
@@ -977,6 +1120,7 @@
 	}
 
 	function handleGlobalKeys(event: KeyboardEvent): void {
+		if (event.defaultPrevented) return;
 		if (document.querySelector('dialog[open]')) return;
 		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
 			event.preventDefault();
@@ -993,19 +1137,34 @@
 			topBarCompact = !topBarCompact;
 			return;
 		}
+		const target = event.target as HTMLElement | null;
+		const isEditable =
+			target instanceof HTMLInputElement ||
+			target instanceof HTMLTextAreaElement ||
+			target instanceof HTMLSelectElement ||
+			Boolean(target?.isContentEditable);
 		if (!remote && codriveOpen && event.key === 'Escape') {
+			if (isEditable) return;
+			// Yield to modals, popovers, backend panel, and any open station drawer
+			// (`[data-oaei-drawer-open="true"]`) — including when focus is inside
+			// `.codrive-rail`, so the station closes its open drawer cleanly first.
+			if (
+				paletteOpen ||
+				switcherOpen ||
+				pickerOpen ||
+				desktopConnectOpen ||
+				document.querySelector(
+					'dialog[open], [role="dialog"], [aria-modal="true"], [data-testid="codrive-backend-panel"], .runtime-popover, [data-oaei-drawer-open="true"]'
+				)
+			) {
+				return;
+			}
 			event.preventDefault();
 			codriveOpen = false;
 			document.querySelector<HTMLElement>('[data-testid="dock-codrive-button"]')?.focus();
 			return;
 		}
-		const target = event.target as HTMLElement | null;
-		if (
-			target instanceof HTMLInputElement ||
-			target instanceof HTMLTextAreaElement ||
-			target instanceof HTMLSelectElement ||
-			target?.isContentEditable
-		) {
+		if (isEditable) {
 			return;
 		}
 		// Station switching is Alt-only and must not fire while another
@@ -1160,7 +1319,10 @@
 		) {
 			return false;
 		}
+		const prevStation = currentStation;
+		const prevInboxTab = inboxSubTab;
 		applyNormalizedSubTabs(normalized);
+		updateInboxPendingSubSwap(prevStation, prevInboxTab, station, inboxSubTab);
 		stationNotice = fallbackNotice;
 		currentStation = station;
 		maybeAutoOpenPicker(station);
@@ -1186,7 +1348,7 @@
 <div
 	class="showrunner-media-studio-app"
 	class:compact-topbar={topBarCompact}
-	style:--codrive-active-width={!remote && codriveOpen ? 'var(--shell-codrive-width)' : '0px'}
+	class:codrive-open={!remote && codriveOpen}
 >
 	<!-- Zero-occlusion, permanent in-flow Studio Top Bar -->
 	<TopNavigationDock
@@ -1281,11 +1443,13 @@
 				{#if inboxSubTab === 'overview'}
 					<HomeDashboard
 						onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+						onOpenCodrive={remote ? undefined : openCodrive}
 					/>
 				{:else if inboxSubTab === 'ingest'}
 					<ShowrunnerWorkspace
 						initialTab="ingest"
 						onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+						onOpenCodrive={remote ? undefined : openCodrive}
 						embedded={true}
 						hideTabs={true}
 					/>
@@ -1301,6 +1465,7 @@
 					<ShowrunnerWorkspace
 						initialTab={inboxSubTab === 'downloads' ? 'downloads' : 'submissions'}
 						onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+						onOpenCodrive={remote ? undefined : openCodrive}
 						embedded={true}
 						hideTabs={true}
 						{desktopConnection}
@@ -1314,6 +1479,7 @@
 			<BrandingReview
 				onDraftStateChange={(state) => (brandingDraftState = state)}
 				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+				onOpenCodrive={remote ? undefined : openCodrive}
 				embedded={true}
 			/>
 		{:else if currentStation === 'compiler'}
@@ -1322,7 +1488,7 @@
 				onActiveCompChange={(compId) => (activeShowCompId = compId)}
 				onDraftStateChange={(state) => (compilationDraftState = { dirty: state.dirty, busy: false })}
 				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
-				onOpenCodrive={() => (codriveOpen = !codriveOpen)}
+				onOpenCodrive={remote ? undefined : openCodrive}
 				embedded={true}
 			/>
 		{:else if currentStation === 'master'}
@@ -1331,6 +1497,7 @@
 				showrunnerBaseUrl={desktopConnection?.showrunnerBaseUrl ?? null}
 				showrunnerName={desktopConnection?.showrunnerName ?? null}
 				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+				onOpenCodrive={remote ? undefined : openCodrive}
 				embedded={true}
 			/>
 		{:else if currentStation === 'signal'}
@@ -1339,6 +1506,7 @@
 				initialTab={signalSubTab}
 				onDraftStateChange={(state) => (signalDraftState = state)}
 				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+				onOpenCodrive={remote ? undefined : openCodrive}
 				embedded={true}
 			/>
 		{:else if currentStation === 'dj-mix'}
@@ -1353,6 +1521,7 @@
 				{desktopConnection}
 				onOpenConnect={() => (desktopConnectOpen = true)}
 				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+				onOpenCodrive={remote ? undefined : openCodrive}
 				embedded={true}
 			/>
 		{/if}
@@ -1363,8 +1532,12 @@
 				open={codriveOpen}
 				snapshot={agentOsSnapshot}
 				backend={agentBackend}
+				prefillPrompt={codrivePrefill}
+				turnState={activeTurnState}
 				onClose={() => (codriveOpen = false)}
 				onSendMessage={sendCodriveMessage}
+				onAbortTurn={abortCodriveTurn}
+				onClearThread={clearCodriveThread}
 				onRespondPrompt={respondCodrivePrompt}
 				onSetMode={setCodriveMode}
 				onTakeWheel={takeCodriveWheel}
@@ -1454,6 +1627,7 @@
 	}
 	/* Palette is token-only. `scripts/design-token-gate.mjs` pins raw-hex debt. */
 	.showrunner-media-studio-app {
+		--codrive-active-width: 0px;
 		display: flex;
 		flex-direction: column;
 		height: 100vh;
@@ -1464,6 +1638,16 @@
 		overflow: hidden;
 	}
 
+	.showrunner-media-studio-app.codrive-open {
+		--codrive-active-width: clamp(320px, 26vw, var(--shell-codrive-width));
+	}
+
+	@media (max-width: 1180px) {
+		.showrunner-media-studio-app.codrive-open {
+			--codrive-active-width: 0px;
+		}
+	}
+
 	.showrunner-media-studio-app.compact-topbar {
 		--shell-topbar-height: 32px;
 	}
@@ -1472,19 +1656,9 @@
 		flex: 1;
 		min-height: 0;
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) var(--codrive-track, 0px);
+		grid-template-columns: minmax(0, 1fr) var(--codrive-active-width);
 		overflow: hidden;
 		transition: grid-template-columns var(--duration-slow) var(--ease-dock);
-	}
-
-	.workspace-frame.codrive-open {
-		--codrive-track: clamp(320px, 26vw, var(--shell-codrive-width));
-	}
-
-	@media (max-width: 1180px) {
-		.workspace-frame.codrive-open {
-			--codrive-track: 0px;
-		}
 	}
 
 	.read-only-banner {

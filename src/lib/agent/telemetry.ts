@@ -33,12 +33,31 @@ export function publishOperatorContext(patch: StationContextPatch): void {
 	window.dispatchEvent(new CustomEvent('agent-os:context', { detail: patch }));
 }
 
+export function clearOperatorContext(): void {
+	publishOperatorContext({
+		selectedItemId: null,
+		selectedTitle: null,
+		selectedArtist: null,
+		selectedHandle: null,
+		filter: null,
+		search: null,
+		dirty: false,
+		openDrawers: [],
+		player: null,
+		activeCompId: null,
+		activeIssueNumber: null,
+		activeTopicId: null,
+		activeSpreadId: null,
+		flipperSpreadIndex: null
+	});
+}
+
 function describeElement(el: Element | null): {
 	target: string | null;
 	itemId: string | null;
 	label: string | null;
 } {
-	if (!(el instanceof HTMLElement)) {
+	if (!(el instanceof Element)) {
 		return { target: null, itemId: null, label: null };
 	}
 	const semantic = el.closest<HTMLElement>('[data-oaei-target]');
@@ -119,15 +138,15 @@ export function createOperatorTelemetryController(options: {
 		if (!enabled || destroyed) return;
 		const vw = Math.max(1, window.innerWidth);
 		const vh = Math.max(1, window.innerHeight);
-		const xPct = Math.round((event.clientX / vw) * 1000) / 10;
-		const yPct = Math.round((event.clientY / vh) * 1000) / 10;
-		const meta = describeElement(event.target as Element | null);
+		const xPct = Math.min(100, Math.max(0, Math.round((event.clientX / vw) * 1000) / 10));
+		const yPct = Math.min(100, Math.max(0, Math.round((event.clientY / vh) * 1000) / 10));
+		const meta = describeElement(event.target instanceof Element ? event.target : null);
 		const hoverKey = `${meta.target ?? ''}|${meta.itemId ?? ''}|${meta.label ?? ''}`;
 		if (hoverKey !== lastHoveredKey) {
 			lastHoveredKey = hoverKey;
 			hoverStartedAt = Date.now();
 		}
-		const dwellMs = Date.now() - hoverStartedAt;
+		const dwellMs = Math.min(3_600_000, Math.max(0, Date.now() - hoverStartedAt));
 		pendingPatch.pointer = {
 			xPct,
 			yPct,
@@ -143,7 +162,7 @@ export function createOperatorTelemetryController(options: {
 
 	const onClick = (event: MouseEvent) => {
 		if (!enabled || destroyed) return;
-		const el = event.target as HTMLElement | null;
+		const el = event.target instanceof Element ? event.target : null;
 		if (el?.closest('.codrive-rail')) return;
 		const meta = describeElement(el);
 		pendingGestures.push({

@@ -11,6 +11,8 @@
 		AgentBackendProvider,
 		AgentBackendPublicView
 	} from '$lib/server/agent-os/agent-backend';
+	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
+	import type { AgentUiCommand } from '$lib/server/agent-os/types';
 
 	type SettingsTab = 'general' | 'storage' | 'providers' | 'agent' | 'runtime';
 
@@ -22,6 +24,7 @@
 			station: string,
 			options?: { finalReview?: boolean; projectId?: string; tab?: string }
 		) => void;
+		onOpenCodrive?: (prefillPrompt?: string) => void;
 		embedded?: boolean;
 	}
 
@@ -30,6 +33,7 @@
 		desktopConnection = null,
 		onOpenConnect,
 		onNavigateStation,
+		onOpenCodrive,
 		embedded = false
 	}: Props = $props();
 
@@ -241,6 +245,9 @@
 				throw new Error(body?.message || 'Failed to save Agent OS backend.');
 			}
 			agentBackend = body.backend;
+			if (typeof window !== 'undefined') {
+				window.dispatchEvent(new CustomEvent('agent-os:backend-updated', { detail: body.backend }));
+			}
 			backendApiKeyDraft = '';
 			confirmClearBackendKey = false;
 			backendStatusTone = 'ok';
@@ -268,7 +275,14 @@
 				backend?: AgentBackendPublicView;
 				test?: { ok: boolean; latencyMs: number; replyPreview?: string; error?: string };
 			} | null;
-			if (body?.backend) agentBackend = body.backend;
+			if (body?.backend) {
+				agentBackend = body.backend;
+				if (typeof window !== 'undefined') {
+					window.dispatchEvent(
+						new CustomEvent('agent-os:backend-updated', { detail: body.backend })
+					);
+				}
+			}
 			if (body?.test?.ok) {
 				backendStatusTone = 'ok';
 				backendStatusText = `Verified (${body.test.latencyMs}ms): ${body.test.replyPreview ?? 'OK'}`;
@@ -303,19 +317,76 @@
 			.catch(() => showToast('Could not copy MCP endpoint URL.'));
 	}
 
+	function handleAgentUiCommand(event: Event): void {
+		const cmd = (event as CustomEvent<AgentUiCommand>).detail;
+		if (!cmd || !cmd.type) return;
+		const p = cmd.payload ?? {};
+		if (p.station && p.station !== 'settings') return;
+		if (cmd.type === 'refresh_station') {
+			void probeHost();
+			void probeAgentOs();
+		}
+	}
+
+	function handleBackendUpdated(event: Event): void {
+		const detail = (event as CustomEvent<Partial<AgentBackendPublicView> | null>).detail;
+		if (!detail || typeof detail !== 'object') {
+			void probeAgentOs();
+			return;
+		}
+		if (agentBackend) {
+			agentBackend = {
+				...agentBackend,
+				...detail,
+				geminiModels: detail.geminiModels ?? agentBackend.geminiModels,
+				openrouterModels: detail.openrouterModels ?? agentBackend.openrouterModels
+			};
+		} else if (Array.isArray(detail.geminiModels) && Array.isArray(detail.openrouterModels)) {
+			agentBackend = detail as AgentBackendPublicView;
+		} else {
+			void probeAgentOs();
+		}
+		if (!backendBusy) {
+			if (detail.provider) backendProviderDraft = detail.provider;
+			if (typeof detail.geminiModel === 'string') backendGeminiModelDraft = detail.geminiModel;
+			if (typeof detail.openrouterModel === 'string') {
+				backendOpenrouterModelDraft = detail.openrouterModel;
+			}
+		}
+	}
+
+	$effect(() => {
+		const backendDirty = Boolean(
+			agentBackend &&
+				(backendProviderDraft !== agentBackend.provider ||
+					backendGeminiModelDraft !== agentBackend.geminiModel ||
+					backendOpenrouterModelDraft !== agentBackend.openrouterModel ||
+					backendApiKeyDraft.trim().length > 0)
+		);
+		publishOperatorContext({
+			station: 'settings',
+			subTab: activeTab,
+			dirty: saveStatus === 'dirty' || backendDirty
+		});
+	});
+
 	onMount(() => {
+		window.addEventListener('agent-os:ui-command', handleAgentUiCommand);
+		window.addEventListener('agent-os:backend-updated', handleBackendUpdated);
+		window.dispatchEvent(
+			new CustomEvent('agent-os:station-ready', { detail: { station: 'settings' } })
+		);
 		void probeHost();
 		void probeAgentOs();
-		if (typeof window === 'undefined') return;
-		let saved: string | null;
+		let saved: string | null = null;
+		let storageAvailable = true;
 		try {
 			saved = localStorage.getItem(PREFERENCES_KEY);
 		} catch {
+			storageAvailable = false;
 			loadNotice = 'Browser storage is unavailable; defaults are shown.';
-			hydrated = true;
-			return;
 		}
-		if (saved) {
+		if (storageAvailable && saved) {
 			try {
 				const data = JSON.parse(saved) as Record<string, unknown>;
 				if (typeof data.registryDomain === 'string') registryDomain = data.registryDomain;
@@ -334,6 +405,14 @@
 			}
 		}
 		hydrated = true;
+		return () => {
+			window.removeEventListener('agent-os:ui-command', handleAgentUiCommand);
+			window.removeEventListener('agent-os:backend-updated', handleBackendUpdated);
+			window.dispatchEvent(
+				new CustomEvent('agent-os:station-unmounted', { detail: { station: 'settings' } })
+			);
+			clearOperatorContext();
+		};
 	});
 </script>
 
@@ -354,7 +433,20 @@
 		]}
 		activeId={activeTab}
 		onSelect={(id) => selectTab(id as SettingsTab)}
-	/>
+	>
+		{#snippet actions()}
+			{#if onOpenCodrive}
+				<button
+					type="button"
+					class="btn-chip"
+					data-oaei-target="settings-open-codrive-btn"
+					onclick={() => onOpenCodrive()}
+				>
+					Open Co-Drive
+				</button>
+			{/if}
+		{/snippet}
+	</StationSubnav>
 
 	<div class="settings-viewport">
 		{#if toastMessage}
@@ -368,7 +460,7 @@
 		{#if activeTab === 'general'}
 			<div class="settings-content-grid">
 				<!-- Showrunner Account & Connection -->
-				<section class="settings-card">
+				<section class="settings-card" data-oaei-target="settings-showrunner-connection">
 					<div class="card-header">
 						<div>
 							<h2 class="card-title">Showrunner Channel Connection</h2>
@@ -423,7 +515,7 @@
 				</section>
 
 				<!-- OCME Registry & W3C Split Sheets -->
-				<section class="settings-card">
+				<section class="settings-card" data-oaei-target="settings-ocme-splits">
 					<div class="card-header">
 						<div>
 							<h2 class="card-title">OCME Registry &amp; Royalty Split Engine</h2>
@@ -517,9 +609,13 @@
 				</section>
 			</div>
 		{:else if activeTab === 'storage'}
-			<StorageLocationsPanel />
+			<div data-oaei-target="settings-storage">
+				<StorageLocationsPanel />
+			</div>
 		{:else if activeTab === 'providers'}
-			<ProviderSettingsPanel {onNavigateStation} />
+			<div data-oaei-target="settings-providers">
+				<ProviderSettingsPanel {onNavigateStation} />
+			</div>
 		{:else if activeTab === 'agent'}
 			<div class="settings-content-single">
 				<!-- Agent OS & Live Streamable HTTP MCP Control Plane -->
@@ -576,6 +672,7 @@
 						type="button"
 						class="btn-chip"
 						data-testid="copy-mcp-config-btn"
+						data-oaei-target="settings-mcp-config-btn"
 						onclick={copyMcpClientConfig}
 					>
 						Copy MCP Client Config JSON
@@ -586,10 +683,19 @@
 					<button type="button" class="btn-chip" onclick={() => void probeAgentOs()}>
 						Refresh Status
 					</button>
+					{#if onOpenCodrive}
+						<button type="button" class="btn-chip" onclick={() => onOpenCodrive()}>
+							Open Co-Drive
+						</button>
+					{/if}
 				</div>
 
 				{#if agentBackend}
-					<div class="options-list" data-testid="settings-agent-backend">
+					<div
+						class="options-list"
+						data-testid="settings-agent-backend"
+						data-oaei-target="settings-agent-backend"
+					>
 						<div class="field-row">
 							<label class="field-label" for="settings-agent-provider">
 								In-App Co-Drive LLM Backend
@@ -748,7 +854,7 @@
 			</div>
 		{:else if activeTab === 'runtime'}
 			<div class="settings-content-single">
-				<section class="settings-card">
+				<section class="settings-card" data-oaei-target="settings-runtime">
 					<div class="card-header">
 						<div>
 							<h2 class="card-title">Desktop Runtime &amp; Host Capabilities</h2>

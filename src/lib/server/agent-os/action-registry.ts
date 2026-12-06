@@ -18,7 +18,9 @@ import {
 	decideEntityMergeProposal,
 	deepenTopicFrontier,
 	generateDraftsForTask,
+	getArticleDetail,
 	getEntityKnowledgeCard,
+	getIssueWorkspace,
 	hybridSearchChunks,
 	listIssues,
 	listOntologyGraph,
@@ -27,11 +29,17 @@ import {
 	listTopics,
 	probeSignalAdapters,
 	publishIssue,
+	reopenArticle,
+	reviewArticleQuality,
 	rewriteArticleSelection,
 	runTopicResearch,
+	saveArticleRevision,
 	searchSignalCorpus,
 	selectDraft,
-	updateIssueEdition
+	submitArticleForReview,
+	syncShowToIssue,
+	updateIssueEdition,
+	type ShowLineupTrack
 } from '@nexartis/signal-core';
 import { z } from 'zod';
 import {
@@ -54,17 +62,44 @@ import {
 	upsertCreatorAttribution
 } from '../creator-attributions';
 import {
+	cascadeHandleToCreatorVideos,
+	researchCreatorHandle,
+	syncAllCreatorAttributions
+} from '../creator-handle-workflows';
+import {
+	discoverAccessibleShowrunners,
 	readStoredDesktopSession,
+	removeDesktopContentSource,
 	resolveConfiguredSources,
-	toPublicDesktopSession
+	toPublicDesktopSession,
+	upsertDesktopContentSource
 } from '../local-showrunner-session';
 import { fetchUnifiedMultiSourceCatalog } from '../multi-source-catalog';
+import { createProviderSettingsService } from '../provider-settings';
 import { clearResearchValidationCache, resolveExaApiKey } from '../research-validation';
+import { ClassifiedError, isClassifiedError } from '../resilience';
 import { getShowrunnerAutopilot } from '../showrunner-autopilot';
-import { getShowrunnerDownloadManager } from '../showrunner-downloads';
+import { getShowrunnerBrandedUploadManager } from '../showrunner-branded-upload';
+import {
+	getShowrunnerDownloadManager,
+	type EnqueueDownloadInput
+} from '../showrunner-downloads';
 import { getEmbeddedSignalRuntime, resolveSignalProviderEnv } from '../signal-runtime';
+import {
+	addOrUpdateStorageLocation,
+	discoverMountedVolumesAsync,
+	listStorageLocationStatusesAsync,
+	readMountTableAsync,
+	reconnectNasStorageLocation,
+	removeStorageLocationById,
+	STORAGE_ROLE_CATALOG,
+	updateStorageLocationById,
+	type StorageKind,
+	type StorageRole
+} from '../storage-locations';
 import { resolveArtifactRoot } from '../media-boundary';
 import { getOrCreateShowCompilerEngine } from '../show-compiler/engine';
+import { invalidateExternalDriveCache } from '../show-compiler/external-drive';
 import {
 	BROADCAST_TRANSITION_TEMPLATE_IDS,
 	getTransitionTemplate
@@ -80,6 +115,10 @@ export interface AgentCallContext {
 	hub?: AgentOsSessionHub;
 	/** Optional promptId previously approved by the operator to authorize an operator_confirm action. */
 	approvedPromptId?: string;
+	/** Optional AbortSignal (e.g. operator Take the Wheel / Stop button). */
+	signal?: AbortSignal;
+	/** Optional active turnId managed by the caller for live turn_state step reporting. */
+	turnId?: string;
 }
 
 export interface AgentToolInvocationResult {
@@ -96,7 +135,15 @@ export interface AgentToolInvocationResult {
 
 export interface StudioActionDefinition {
 	name: string;
-	family: 'codrive' | 'showrunner' | 'branding' | 'signal' | 'compiler';
+	family:
+		| 'codrive'
+		| 'showrunner'
+		| 'branding'
+		| 'compiler'
+		| 'master'
+		| 'signal'
+		| 'settings'
+		| 'workflow';
 	description: string;
 	authorityTier: AuthorityTier;
 	/** True when the tool drives the live desktop UI (paused while operator holds the wheel). */
@@ -105,13 +152,63 @@ export interface StudioActionDefinition {
 	invoke(args: unknown, ctx: AgentCallContext): Promise<AgentToolInvocationResult>;
 }
 
+const DEFAULT_ACTION_TIMEOUT_MS = 30_000;
+
+function resolveCompilerOutDir(runtimeEnv: Record<string, unknown>): string {
+	return typeof runtimeEnv.DJ_SETS_OUT === 'string' && runtimeEnv.DJ_SETS_OUT.trim()
+		? resolve(runtimeEnv.DJ_SETS_OUT.trim())
+		: join(resolveArtifactRoot(runtimeEnv), 'dj-sets-drafts-v2');
+}
+
+async function callCompilerEngine<T extends Record<string, any> = Record<string, any>>(
+	ctx: { runtimeEnv: Record<string, unknown> },
+	subPath: string,
+	init?: RequestInit
+): Promise<T> {
+	const out = resolveCompilerOutDir(ctx.runtimeEnv);
+	const engine = getOrCreateShowCompilerEngine({
+		out,
+		repoRoot: process.cwd(),
+		baseApiPath: '/api/local/show-compiler'
+	});
+	const cleanPath = subPath.replace(/^\/+/u, '');
+	const pathOnly = cleanPath.split('?')[0];
+	const headers = new Headers(init?.headers);
+	if (!headers.has('origin')) headers.set('origin', 'http://127.0.0.1');
+	if (init?.body !== undefined && !headers.has('content-type')) {
+		headers.set('content-type', 'application/json');
+	}
+	const res = await engine.handle(
+		new Request(`http://127.0.0.1/api/local/show-compiler/${cleanPath}`, {
+			...init,
+			headers
+		}),
+		pathOnly
+	);
+	let data: Record<string, any> | null;
+	try {
+		data = (await res.json()) as Record<string, any>;
+	} catch {
+		data = null;
+	}
+	if (!res.ok || data?.ok === false) {
+		throw new Error(
+			String(data?.message ?? data?.error ?? `Show Compiler HTTP ${res.status} on ${subPath}`)
+		);
+	}
+	return (data ?? {}) as T;
+}
+
 function makeAction<Schema extends z.ZodType>(spec: {
 	name: string;
 	family: StudioActionDefinition['family'];
 	description: string;
 	authorityTier: AuthorityTier;
 	drivesUi?: boolean;
-	spotlightTarget?: (args: z.output<Schema>) => { target?: string; caption: string } | null;
+	timeoutMs?: number;
+	spotlightTarget?: (
+		args: z.output<Schema>
+	) => { target?: string; itemId?: string; caption: string } | null;
 	approvalPrompt?: (args: z.output<Schema>) => { title: string; question: string };
 	schema: Schema;
 	execute: (
@@ -119,10 +216,11 @@ function makeAction<Schema extends z.ZodType>(spec: {
 		ctx: Required<Pick<AgentCallContext, 'agentId' | 'agentLabel' | 'transport'>> & {
 			runtimeEnv: Record<string, unknown>;
 			hub: AgentOsSessionHub;
+			signal: AbortSignal;
 		}
 	) => Promise<{ layer1: string; data: Record<string, unknown> }>;
 }): StudioActionDefinition {
-	const jsonSchema = z.toJSONSchema(spec.schema) as Record<string, unknown>;
+	const jsonSchema = z.toJSONSchema(spec.schema, { io: 'input' }) as Record<string, unknown>;
 
 	return {
 		name: spec.name,
@@ -138,14 +236,6 @@ function makeAction<Schema extends z.ZodType>(spec: {
 			const receiptId = coinReceiptId();
 			const timestamp = new Date().toISOString();
 			const drivingState = hub.getDrivingState();
-
-			hub.touchAgent({
-				agentId: ctx.agentId,
-				label: ctx.agentLabel,
-				transport: ctx.transport,
-				status: spec.authorityTier === 'read' ? 'thinking' : 'driving',
-				currentAction: spec.name
-			});
 
 			const makeReceipt = (
 				status: OaeiReceiptEnvelope['status'],
@@ -248,10 +338,37 @@ function makeAction<Schema extends z.ZodType>(spec: {
 			// Authority Check 3: High-impact actions in Co-Drive mode require single-use,
 			// argument-bound, agent-bound 1-click OAEI approval.
 			if (spec.authorityTier === 'operator_confirm' && drivingState.drivingMode === 'codrive') {
-				const isApproved = ctx.approvedPromptId
-					? hub.consumeApprovedPrompt(ctx.approvedPromptId, spec.name, argsObj, ctx.agentId)
-					: false;
-				if (!isApproved) {
+				if (ctx.approvedPromptId) {
+					const isApproved = hub.consumeApprovedPrompt(
+						ctx.approvedPromptId,
+						spec.name,
+						argsObj,
+						ctx.agentId
+					);
+					if (!isApproved) {
+						const msg =
+							'Approval prompt is invalid, expired, rejected, mismatched, or already consumed.';
+						const receipt = makeReceipt(
+							'refused',
+							msg,
+							argsObj,
+							{ promptId: ctx.approvedPromptId },
+							'approval_invalid_or_consumed'
+						);
+						hub.touchAgent({
+							agentId: ctx.agentId,
+							label: ctx.agentLabel,
+							transport: ctx.transport,
+							status: 'idle',
+							currentAction: null
+						});
+						return {
+							ok: false,
+							receipt,
+							error: { code: 'approval_invalid_or_consumed', message: msg }
+						};
+					}
+				} else {
 					const promptMeta = spec.approvalPrompt?.(parsed.data) ?? {
 						title: `Approve ${spec.name}`,
 						question: `${ctx.agentLabel} wants to run ${spec.name}. Approve to proceed?`
@@ -286,6 +403,18 @@ function makeAction<Schema extends z.ZodType>(spec: {
 						argsObj,
 						{ promptId: card.promptId }
 					);
+					if (ctx.turnId) {
+						const approvalStepId = hub.recordTurnStepStart(ctx.turnId, {
+							tool: spec.name,
+							label: `Awaiting approval: ${promptMeta.title}`
+						});
+						hub.recordTurnStepEnd(ctx.turnId, approvalStepId, {
+							status: 'awaiting_approval',
+							summary: `Awaiting operator approval (${card.promptId}) for ${spec.name}.`,
+							receiptId,
+							durationMs: receipt.executionLatencyMs
+						});
+					}
 					hub.touchAgent({
 						agentId: ctx.agentId,
 						label: ctx.agentLabel,
@@ -310,29 +439,152 @@ function makeAction<Schema extends z.ZodType>(spec: {
 				}
 			}
 
-			// Optional visual spotlight cue before executing
-			const spot = spec.spotlightTarget?.(parsed.data);
+			// Abort pre-check before touching agent as driving or executing
+			if (ctx.signal?.aborted) {
+				const reason = ctx.signal.reason;
+				const message =
+					reason instanceof Error
+						? reason.message
+						: typeof reason === 'string' && reason.trim()
+							? reason
+							: 'Turn aborted by operator.';
+				const receipt = makeReceipt(
+					'refused',
+					`${spec.name} aborted: ${message}`,
+					argsObj,
+					undefined,
+					'turn_aborted'
+				);
+				hub.touchAgent({
+					agentId: ctx.agentId,
+					label: ctx.agentLabel,
+					transport: ctx.transport,
+					status: 'idle',
+					currentAction: null
+				});
+				return { ok: false, receipt, error: { code: 'turn_aborted', message } };
+			}
+
+			hub.touchAgent({
+				agentId: ctx.agentId,
+				label: ctx.agentLabel,
+				transport: ctx.transport,
+				status: spec.drivesUi || spec.authorityTier !== 'read' ? 'driving' : 'thinking',
+				currentAction: spec.name
+			});
+
+			// Optional visual spotlight cue before executing (never on read-only tools)
+			const spot =
+				spec.authorityTier !== 'read' ? (spec.spotlightTarget?.(parsed.data) ?? null) : null;
 			if (spot) {
 				hub.setAgentCursor({
 					agentId: ctx.agentId,
 					agentLabel: ctx.agentLabel,
 					target: spot.target ?? null,
+					itemId: spot.itemId ?? null,
 					caption: spot.caption,
 					ttlMs: 6_500
 				});
 			}
 
+			// Live turn_state reporting (caller turn or lightweight synthetic MCP turn)
+			const stepLabel = spot?.caption ?? spec.name;
+			let activeTurnId: string | null = ctx.turnId ?? null;
+			let syntheticRelease:
+				| ((
+						finalPhase: 'completed' | 'aborted' | 'error' | 'awaiting_approval',
+						finalStatusText: string
+				  ) => void)
+				| null = null;
+			if (
+				!activeTurnId &&
+				ctx.transport !== 'internal-director' &&
+				spec.name !== 'studio_codrive_wait_signal' &&
+				spec.name !== 'studio_codrive_get_state'
+			) {
+				const synthetic = hub.beginTurn({
+					mutexKey: `mcp:${ctx.agentId}:${receiptId}`,
+					agentId: ctx.agentId,
+					agentLabel: ctx.agentLabel,
+					transport: ctx.transport,
+					maxSteps: 1,
+					statusText: stepLabel,
+					abortable: false
+				});
+				if (synthetic.ok) {
+					activeTurnId = synthetic.turnId;
+					syntheticRelease = synthetic.release;
+				}
+			}
+			const stepId = activeTurnId
+				? hub.recordTurnStepStart(activeTurnId, { tool: spec.name, label: stepLabel })
+				: null;
+
+			const timeoutMs = spec.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS;
+			const execController = new AbortController();
+			let timedOut = false;
+			let onParentAbort: (() => void) | null = null;
+
+			const raceAbort = new Promise<never>((_resolve, reject) => {
+				execController.signal.addEventListener(
+					'abort',
+					() => {
+						const reason = execController.signal.reason;
+						reject(
+							reason instanceof Error
+								? reason
+								: new Error(
+										timedOut
+											? `Tool ${spec.name} timed out after ${timeoutMs}ms.`
+											: 'Turn aborted by operator.'
+									)
+						);
+					},
+					{ once: true }
+				);
+			});
+			raceAbort.catch(() => {});
+
+			if (ctx.signal) {
+				onParentAbort = () => {
+					execController.abort(ctx.signal?.reason ?? new Error('Turn aborted by operator.'));
+				};
+				if (ctx.signal.aborted) {
+					onParentAbort();
+				} else {
+					ctx.signal.addEventListener('abort', onParentAbort, { once: true });
+				}
+			}
+
+			const timeoutHandle = setTimeout(() => {
+				timedOut = true;
+				execController.abort(new Error(`Tool ${spec.name} timed out after ${timeoutMs}ms.`));
+			}, timeoutMs);
+			timeoutHandle.unref?.();
+
 			try {
-				const outcome = await spec.execute(parsed.data, {
+				const execPromise = spec.execute(parsed.data, {
 					agentId: ctx.agentId,
 					agentLabel: ctx.agentLabel,
 					transport: ctx.transport,
 					runtimeEnv,
-					hub
+					hub,
+					signal: execController.signal
 				});
+				execPromise.catch(() => {});
+				const outcome = await Promise.race([execPromise, raceAbort]);
 				const receipt = makeReceipt('succeeded', outcome.layer1, argsObj, {
 					keys: Object.keys(outcome.data)
 				});
+				if (activeTurnId) {
+					hub.recordTurnStepEnd(activeTurnId, stepId, {
+						status: 'succeeded',
+						summary: outcome.layer1,
+						receiptId,
+						durationMs: receipt.executionLatencyMs
+					});
+				}
+				syntheticRelease?.('completed', outcome.layer1);
 				hub.touchAgent({
 					agentId: ctx.agentId,
 					label: ctx.agentLabel,
@@ -342,14 +594,42 @@ function makeAction<Schema extends z.ZodType>(spec: {
 				});
 				return { ok: true, receipt, result: outcome.data };
 			} catch (err) {
-				const message = err instanceof Error ? err.message : String(err);
+				const isAborted =
+					!timedOut &&
+					(Boolean(ctx.signal?.aborted) ||
+						(err instanceof Error && err.name === 'AbortError') ||
+						(typeof err === 'object' &&
+							err !== null &&
+							'code' in err &&
+							(err as { code?: unknown }).code === 'turn_aborted'));
+				const errorCode = timedOut
+					? 'tool_timeout'
+					: isAborted
+						? 'turn_aborted'
+						: isClassifiedError(err) && err.code
+							? err.code
+							: 'action_execution_failed';
+				const message = timedOut
+					? `Tool ${spec.name} timed out after ${timeoutMs}ms.`
+					: err instanceof Error
+						? err.message
+						: String(err);
 				const receipt = makeReceipt(
 					'refused',
 					`${spec.name} failed: ${message}`,
 					argsObj,
 					undefined,
-					'action_execution_failed'
+					errorCode
 				);
+				if (activeTurnId) {
+					hub.recordTurnStepEnd(activeTurnId, stepId, {
+						status: isAborted ? 'aborted' : 'failed',
+						summary: message,
+						receiptId,
+						durationMs: receipt.executionLatencyMs
+					});
+				}
+				syntheticRelease?.(isAborted ? 'aborted' : 'error', message);
 				hub.touchAgent({
 					agentId: ctx.agentId,
 					label: ctx.agentLabel,
@@ -357,7 +637,12 @@ function makeAction<Schema extends z.ZodType>(spec: {
 					status: 'idle',
 					currentAction: null
 				});
-				return { ok: false, receipt, error: { code: 'action_execution_failed', message } };
+				return { ok: false, receipt, error: { code: errorCode, message } };
+			} finally {
+				if (timeoutHandle) clearTimeout(timeoutHandle);
+				if (ctx.signal && onParentAbort) {
+					ctx.signal.removeEventListener('abort', onParentAbort);
+				}
 			}
 		}
 	};
@@ -403,6 +688,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description:
 				'Wait reactively (long-poll) for the next live signal from the operator (chat message, click, prompt/approval response, clip selection, seek, or take-wheel override).',
 			authorityTier: 'read',
+			timeoutMs: 35_000,
 			schema: z.object({
 				afterSeq: z.number().int().nonnegative().optional(),
 				timeoutMs: z.number().int().min(250).max(25_000).default(12_000),
@@ -427,11 +713,12 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'studio_codrive_navigate',
 			family: 'codrive',
 			description:
-				'Navigate the live desktop UI to a station, optional sub-tab, select a specific video/item by SHA or ID, apply a queue filter, or open an inline drawer (creators, autopilot, signal).',
+				'Navigate the live desktop UI to a station, optional sub-tab, select a specific video/item by SHA or ID, apply a queue filter, or open an inline drawer (creators, autopilot, signal, concept_architect, insights, metadata, sources, manual_topic, angles, none).',
 			authorityTier: 'codrive_safe',
 			drivesUi: true,
 			spotlightTarget: (args) => ({
 				target: args.station ? `station-${args.station}` : undefined,
+				itemId: args.selectItemId,
 				caption: args.drawer
 					? `Opening ${args.drawer} drawer`
 					: args.selectItemId
@@ -446,7 +733,20 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				selectItemId: z.string().max(200).optional(),
 				filter: z.string().max(64).optional(),
 				search: z.string().max(200).optional(),
-				drawer: z.enum(['creators', 'autopilot', 'signal', 'none']).optional()
+				drawer: z
+					.enum([
+						'creators',
+						'autopilot',
+						'signal',
+						'concept_architect',
+						'insights',
+						'metadata',
+						'sources',
+						'manual_topic',
+						'angles',
+						'none'
+					])
+					.optional()
 			}),
 			async execute(args, { hub, agentId, agentLabel }) {
 				const commands: unknown[] = [];
@@ -467,6 +767,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 							agentLabel,
 							type: 'set_filter',
 							payload: {
+								...(args.station ? { station: args.station } : {}),
 								...(args.filter !== undefined ? { filter: args.filter } : {}),
 								...(args.search !== undefined ? { search: args.search } : {})
 							}
@@ -479,7 +780,10 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 							agentId,
 							agentLabel,
 							type: 'select_item',
-							payload: { itemId: args.selectItemId }
+							payload: {
+								...(args.station ? { station: args.station } : {}),
+								itemId: args.selectItemId
+							}
 						})
 					);
 				}
@@ -493,7 +797,11 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 							agentId,
 							agentLabel,
 							type: 'open_drawer',
-							payload: { drawer: args.drawer }
+							payload: {
+								...(args.station ? { station: args.station } : {}),
+								...(args.selectItemId ? { itemId: args.selectItemId } : {}),
+								drawer: args.drawer
+							}
 						})
 					);
 				}
@@ -549,11 +857,12 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'studio_codrive_point',
 			family: 'codrive',
 			description:
-				'Move the non-blocking virtual Agent Spotlight Cursor to highlight a semantic UI target (`data-oaei-target`) or viewport coordinates `(xPct, yPct)` with a caption for the operator.',
+				'Move the non-blocking virtual Agent Spotlight Cursor to highlight a semantic UI target (`data-oaei-target`), specific item (`data-oaei-item-id`), or viewport coordinates `(xPct, yPct)` with a caption for the operator.',
 			authorityTier: 'codrive_safe',
 			drivesUi: true,
 			schema: z.object({
 				target: z.string().max(120).optional(),
+				itemId: z.string().max(200).optional(),
 				xPct: z.number().min(0).max(100).optional(),
 				yPct: z.number().min(0).max(100).optional(),
 				caption: z.string().trim().min(1).max(140),
@@ -564,13 +873,14 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					agentId,
 					agentLabel,
 					target: args.target ?? null,
+					itemId: args.itemId ?? null,
 					xPct: args.xPct,
 					yPct: args.yPct,
 					caption: args.caption,
 					ttlMs: args.ttlMs
 				});
 				return {
-					layer1: `Highlighted ${args.target ?? `(${cursor.xPct}%, ${cursor.yPct}%)`}: "${args.caption}".`,
+					layer1: `Highlighted ${args.target ?? args.itemId ?? `(${cursor.xPct}%, ${cursor.yPct}%)`}: "${args.caption}".`,
 					data: { cursor }
 				};
 			}
@@ -605,6 +915,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description:
 				'Present an interactive OAEI choice card to the operator in the Co-Drive rail and optionally wait for their click/selection.',
 			authorityTier: 'read',
+			timeoutMs: 35_000,
 			schema: z.object({
 				title: z.string().trim().min(1).max(120),
 				question: z.string().trim().min(1).max(500),
@@ -622,11 +933,12 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				waitForResponse: z.boolean().default(false),
 				timeoutMs: z.number().int().min(500).max(25_000).default(15_000)
 			}),
-			async execute(args, { hub, agentId, agentLabel }) {
+			async execute(args, { hub, agentId, agentLabel, transport }) {
 				const card = hub.createPrompt({
 					kind: 'choice',
 					agentId,
 					agentLabel,
+					transport,
 					title: args.title,
 					question: args.question,
 					options: args.options
@@ -736,10 +1048,196 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 		}),
 
 		makeAction({
+			name: 'showrunner_downloads_manage',
+			family: 'showrunner',
+			description:
+				'Manage the local Showrunner download queue: enqueue submissions by contentDid, retry failed transfers, cancel active/queued downloads, or clear completed entries.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: () => ({ target: 'station-inbox', caption: 'Managing Showrunner downloads' }),
+			schema: z.object({
+				action: z.enum(['enqueue', 'retry', 'cancel', 'clear_finished']),
+				id: z.string().trim().min(1).max(160).optional(),
+				items: z
+					.array(
+						z.object({
+							contentDid: z.string().trim().min(1).max(240),
+							mediaDid: z.string().max(240).optional(),
+							title: z.string().max(240).optional(),
+							creatorName: z.string().max(200).optional(),
+							creatorEmail: z.string().max(200).optional(),
+							genre: z.string().max(120).optional(),
+							sourceType: z.enum(['showrunner', 'ocmeco']).optional().default('showrunner'),
+							sourceBaseUrl: z.string().max(400).optional(),
+							sourceName: z.string().max(160).optional(),
+							kind: z.enum(['original', 'branded']).optional().default('original')
+						})
+					)
+					.max(100)
+					.optional()
+			}),
+			async execute(args, { hub, agentId, agentLabel }) {
+				const manager = getShowrunnerDownloadManager();
+				let data: Record<string, unknown>;
+				let layer1: string;
+				if (args.action === 'enqueue') {
+					const rawItems = args.items ?? [];
+					if (rawItems.length === 0) {
+						throw new Error('Provide at least one submission with a contentDid to enqueue.');
+					}
+					const enqueueItems: EnqueueDownloadInput[] = rawItems.map((entry) => ({
+						contentDid: entry.contentDid,
+						mediaDid: entry.mediaDid,
+						title: entry.title ?? '',
+						creatorName: entry.creatorName,
+						creatorEmail: entry.creatorEmail,
+						genre: entry.genre,
+						sourceType: entry.sourceType,
+						sourceBaseUrl: entry.sourceBaseUrl,
+						sourceName: entry.sourceName,
+						kind: entry.kind
+					}));
+					const result = manager.enqueue(enqueueItems);
+					if (!result.ok) {
+						throw new Error(
+							result.message ?? result.code ?? 'Connect your Showrunner before starting downloads.'
+						);
+					}
+					data = {
+						added: result.added,
+						skipped: result.skipped,
+						...result.snapshot
+					};
+					layer1 = `Enqueued ${result.added} download(s) (${result.skipped} skipped).`;
+				} else if (args.action === 'retry') {
+					const snap = manager.retry(args.id);
+					data = snap as unknown as Record<string, unknown>;
+					layer1 = `Retried download(s)${args.id ? ` (${args.id})` : ''}: ${snap.summary.activeCount} active, ${snap.summary.queuedCount} queued.`;
+				} else if (args.action === 'cancel') {
+					const snap = manager.cancel(args.id);
+					data = snap as unknown as Record<string, unknown>;
+					layer1 = `Cancelled download(s)${args.id ? ` (${args.id})` : ''}.`;
+				} else {
+					const snap = manager.clearFinished();
+					data = snap as unknown as Record<string, unknown>;
+					layer1 = `Cleared finished downloads (${snap.jobs.length} job(s) remaining).`;
+				}
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'inbox' }
+				});
+				return { layer1, data };
+			}
+		}),
+
+		makeAction({
+			name: 'showrunner_sources_manage',
+			family: 'showrunner',
+			description:
+				'List, auto-discover accessible Showrunners, upsert a Showrunner or OCMECO tag content source, or remove a configured multi-source feed.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: () => ({ target: 'station-inbox', caption: 'Managing Showrunner sources' }),
+			schema: z.object({
+				action: z.enum(['list', 'discover', 'upsert', 'remove']),
+				autoEnableAccessible: z.boolean().optional().default(true),
+				id: z.string().max(160).optional(),
+				type: z.enum(['showrunner', 'ocmeco']).optional().default('showrunner'),
+				name: z.string().max(160).optional(),
+				baseUrl: z.string().max(400).optional(),
+				slug: z.string().max(120).optional(),
+				showrunnerDid: z.string().max(240).optional(),
+				enabled: z.boolean().optional(),
+				autoDownload: z.boolean().optional(),
+				tags: z.array(z.string().max(64)).max(32).optional(),
+				includeAllOriginUploads: z.boolean().optional()
+			}),
+			async execute(args, { hub, agentId, agentLabel }) {
+				if (args.action === 'list') {
+					const session = readStoredDesktopSession();
+					const sources = session ? resolveConfiguredSources(session) : [];
+					return {
+						layer1: `${sources.length} configured source(s)${session ? ` on ${session.showrunnerName}` : ''}.`,
+						data: { session: session ? toPublicDesktopSession(session) : null, sources }
+					};
+				}
+				if (args.action === 'discover') {
+					const result = await discoverAccessibleShowrunners({
+						autoEnableAccessible: args.autoEnableAccessible
+					});
+					if (!result.ok) {
+						throw new Error(result.message || result.code || 'Source discovery failed.');
+					}
+					hub.dispatchUiCommand({
+						agentId,
+						agentLabel,
+						type: 'refresh_station',
+						payload: { station: 'inbox' }
+					});
+					return {
+						layer1: `Discovered ${result.discovered.length} accessible Showrunner source(s) (${result.session.sources.length} total configured).`,
+						data: result as unknown as Record<string, unknown>
+					};
+				}
+				if (args.action === 'upsert') {
+					if (!args.baseUrl?.trim()) {
+						throw new Error('baseUrl is required to upsert a content source.');
+					}
+					const result = upsertDesktopContentSource({
+						id: args.id,
+						type: args.type,
+						name: args.name,
+						baseUrl: args.baseUrl,
+						slug: args.slug,
+						showrunnerDid: args.showrunnerDid,
+						enabled: args.enabled,
+						autoDownload: args.autoDownload,
+						tags: args.tags,
+						includeAllOriginUploads: args.includeAllOriginUploads
+					});
+					if (!result.ok) {
+						throw new Error(result.message || result.code || 'Failed to save content source.');
+					}
+					hub.dispatchUiCommand({
+						agentId,
+						agentLabel,
+						type: 'refresh_station',
+						payload: { station: 'inbox' }
+					});
+					return {
+						layer1: `Saved content source "${result.source.name}" (${result.source.type}).`,
+						data: result as unknown as Record<string, unknown>
+					};
+				}
+				if (!args.id?.trim()) {
+					throw new Error('id is required to remove a content source.');
+				}
+				const result = removeDesktopContentSource(args.id.trim());
+				if (!result.ok) {
+					throw new Error(result.message || result.code || 'Failed to remove content source.');
+				}
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'inbox' }
+				});
+				return {
+					layer1: `Removed content source ${args.id} (${result.session.sources.length} remaining).`,
+					data: result as unknown as Record<string, unknown>
+				};
+			}
+		}),
+
+		makeAction({
 			name: 'showrunner_autopilot_control',
 			family: 'showrunner',
 			description: 'Trigger an immediate Showrunner Auto-Pilot poll, pause/resume, or update Auto-Pilot settings.',
 			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			timeoutMs: 120_000,
 			spotlightTarget: () => ({ target: 'autopilot-pill', caption: 'Updating Auto-Pilot' }),
 			schema: z.object({
 				action: z.enum(['poll_now', 'pause', 'resume', 'update']),
@@ -750,20 +1248,50 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						autoDownload: z.boolean().optional(),
 						autoAnalyzeQc: z.boolean().optional(),
 						autoResearch: z.boolean().optional(),
-						autoBrand: z.boolean().optional()
+						autoBrand: z.boolean().optional(),
+						autoUploadBranded: z.boolean().optional(),
+						autoDeletePublishedWheels: z.boolean().optional(),
+						localBrandedCacheLimitGb: z.number().min(1).max(2000).optional(),
+						defaultPreset: z.enum(['collection-standard', 'music-video']).optional()
 					})
 					.optional()
 			}),
-			async execute(args) {
+			async execute(args, { hub, agentId, agentLabel }) {
 				const pilot = getShowrunnerAutopilot();
+				const drivingMode = hub.getDrivingState().drivingMode;
+				if (args.action === 'update' && drivingMode === 'codrive' && args.config) {
+					const restrictedFields = [
+						'autoBrand',
+						'autoUploadBranded',
+						'autoDeletePublishedWheels',
+						'localBrandedCacheLimitGb'
+					] as const;
+					const touched = restrictedFields.filter((field) => args.config?.[field] !== undefined);
+					if (touched.length > 0) {
+						throw new ClassifiedError({
+							disposition: 'permanent',
+							code: 'operator_confirmation_required',
+							message: `Use operator-confirmed Settings or Autopilot mode to change unattended re-branding, remote upload, or disk deletion policies (${touched.join(', ')}).`
+						});
+					}
+				}
 				const snap =
 					args.action === 'poll_now'
-						? await pilot.pollNow('manual')
+						? await pilot.pollNow(
+								'manual',
+								drivingMode === 'codrive' ? { safeCodriveOnly: true } : undefined
+							)
 						: args.action === 'pause'
 							? pilot.updateConfig({ enabled: false })
 							: args.action === 'resume'
 								? pilot.updateConfig({ enabled: true })
 								: pilot.updateConfig(args.config ?? {});
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'inbox' }
+				});
 				return {
 					layer1: `Auto-Pilot ${args.action}: state=${snap.state}.`,
 					data: { autopilot: snap }
@@ -848,14 +1376,21 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'branding_save_label',
 			family: 'branding',
 			description:
-				'Save a standardized title, artist, social handle (`X: @...`, `YT: @...`, `IG: @...`, `TikTok: @...`, `Suno: @...`, `Udio: @...`), and review decision for a video, automatically updating the creator attribution registry and refreshing the UI.',
+				'Save a standardized title, artist, social handle (`X: @...`, `YT: @...`, `IG: @...`, `TikTok: @...`, `Suno: @...`, `Udio: @...`), template, premiere flag, and review decision for a video, automatically updating the creator attribution registry and refreshing the UI.',
 			authorityTier: 'codrive_safe',
-			spotlightTarget: () => ({ target: 'branding-editor', caption: 'Updating broadcast label' }),
+			drivesUi: true,
+			spotlightTarget: (args) => ({
+				target: 'branding-editor',
+				itemId: args.sourceSha256,
+				caption: 'Updating clip label'
+			}),
 			schema: z.object({
 				sourceSha256: z.string().regex(/^[a-f0-9]{64}$/u),
 				title: z.string().trim().min(1).max(200).optional(),
 				artist: z.string().trim().min(1).max(200).optional(),
 				handle: z.string().max(160).optional(),
+				template: z.enum(['collection-standard', 'music-video', 'bumper']).optional(),
+				isPremiere: z.boolean().optional(),
 				decision: z.enum(BRANDING_DECISIONS).optional(),
 				note: z.string().max(2000).optional()
 			}),
@@ -884,7 +1419,8 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					artist: args.artist ?? current.label.artist,
 					handle: normalizedHandle,
 					platform,
-					template: current.label.template || 'collection-standard',
+					template: args.template ?? current.label.template ?? 'collection-standard',
+					...(args.isPremiere !== undefined ? { isPremiere: args.isPremiere } : {}),
 					decision: args.decision ?? current.decision,
 					note: args.note ?? current.note,
 					reviewerName: agentLabel,
@@ -910,6 +1446,8 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			family: 'branding',
 			description: 'Run local ONNX safety + technical ffprobe QC analysis on one or more intake videos.',
 			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			timeoutMs: 300_000,
 			spotlightTarget: () => ({ target: 'branding-analyze-btn', caption: 'Running local QC scan' }),
 			schema: z
 				.object({
@@ -941,6 +1479,9 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			family: 'branding',
 			description: 'Validate one or more video labels against the embedded SIGNAL research corpus.',
 			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			timeoutMs: 120_000,
+			spotlightTarget: () => ({ target: 'signal-pill', caption: 'Validating labels against SIGNAL' }),
 			schema: z
 				.object({
 					sourceShas: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).optional()
@@ -967,6 +1508,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description:
 				'Start a native FFmpeg collection-standard re-brand job for specific video SHAs or all approved videos. Requires 1-click operator approval in Co-Drive mode.',
 			authorityTier: 'operator_confirm',
+			drivesUi: true,
 			spotlightTarget: () => ({ target: 'branding-rebrand-btn', caption: 'Starting FFmpeg re-brand' }),
 			approvalPrompt: (args) => ({
 				title: 'Start FFmpeg Re-Brand Batch',
@@ -1079,6 +1621,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description:
 				'Save a verified social handle (or full profile URL) for a creator in SQLite and cascade it across every matching video on disk.',
 			authorityTier: 'codrive_safe',
+			drivesUi: true,
 			spotlightTarget: () => ({ target: 'handles-pill', caption: 'Cascading creator handle' }),
 			schema: z.object({
 				displayName: z.string().trim().min(1).max(160),
@@ -1142,6 +1685,177 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				return {
 					layer1: `Saved ${args.displayName} → ${norm.handle} and cascaded across ${updatedCount} video(s).`,
 					data: { attribution: saved, updatedCount }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'branding_creators_research_and_sync',
+			family: 'branding',
+			description:
+				'Research a creator’s verified social attribution handles via SIGNAL + Exa (`research`) or run a full multi-source attribution sync across SIGNAL dossiers, Showrunner submissions, and local intake videos (`sync_all`).',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			timeoutMs: 120_000,
+			spotlightTarget: (args) => ({
+				target: 'handles-pill',
+				caption:
+					args.action === 'research' && args.artist
+						? `Researching handle for ${args.artist}`
+						: 'Syncing all creator attributions'
+			}),
+			schema: z.object({
+				action: z.enum(['research', 'sync_all']),
+				artist: z.string().trim().min(1).max(160).optional(),
+				featuredWork: z.string().max(200).optional(),
+				cascade: z.boolean().optional().default(true)
+			}),
+			async execute(args, { runtimeEnv, hub, agentId, agentLabel }) {
+				if (args.action === 'research') {
+					if (!args.artist?.trim()) {
+						throw new Error('artist is required when action is "research".');
+					}
+					const res = await researchCreatorHandle(args.artist, args.featuredWork ?? '');
+					let cascadedShas: string[] = [];
+					if (args.cascade && res.candidates.length > 0) {
+						const top = res.candidates[0];
+						const cascaded = cascadeHandleToCreatorVideos(
+							runtimeEnv,
+							args.artist,
+							top.handle,
+							top.platform,
+							false
+						);
+						cascadedShas = cascaded.updatedShas;
+					}
+					hub.dispatchUiCommand({
+						agentId,
+						agentLabel,
+						type: 'refresh_station',
+						payload: { station: 'branding' }
+					});
+					return {
+						layer1:
+							res.candidates.length > 0
+								? `Found ${res.candidates.length} handle candidate(s) for ${res.artist} (top: ${res.candidates[0].handle}); cascaded to ${cascadedShas.length} video(s).`
+								: `Researched ${res.artist} (${res.sources.length} source(s)), no social handle extracted.`,
+						data: { ...res, cascadedShas }
+					};
+				}
+				const synced = await syncAllCreatorAttributions(runtimeEnv);
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'branding' }
+				});
+				return {
+					layer1: `Synced creator attributions (${synced.syncedFromSignal.length} SIGNAL, ${synced.syncedFromSubmissions.length} submissions) and updated ${synced.updatedVideosCount} video(s).`,
+					data: synced as unknown as Record<string, unknown>
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'branding_library_sync_status',
+			family: 'branding',
+			description:
+				'Inspect sync status between local approved branded videos and the connected Showrunner Branded Library, plus active/last upload job progress.',
+			authorityTier: 'read',
+			schema: z.object({
+				live: z.boolean().optional().default(true)
+			}),
+			async execute(args, { runtimeEnv }) {
+				const manager = getShowrunnerBrandedUploadManager();
+				if (!args.live) {
+					const activeJob = manager.getActiveJob();
+					const lastJob = manager.getLastJob();
+					return {
+						layer1: activeJob
+							? `Branded upload job ${activeJob.id} is ${activeJob.status} (${activeJob.counts.uploaded}/${activeJob.counts.total}).`
+							: lastJob
+								? `No active upload; last job ${lastJob.id} finished (${lastJob.status}).`
+								: 'No active or recent branded upload jobs.',
+						data: { activeJob, lastJob }
+					};
+				}
+				const summary = await manager.inspectSyncSummary(runtimeEnv);
+				return {
+					layer1: `Branded library sync: ${summary.syncedCount}/${summary.totalApprovedBranded} synced, ${summary.pendingUploadCount} pending upload.`,
+					data: {
+						summary,
+						activeJob: manager.getActiveJob(),
+						lastJob: manager.getLastJob()
+					}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'branding_upload_to_showrunner',
+			family: 'branding',
+			description:
+				'Start uploading approved branded videos to the connected Showrunner Branded Library, or cancel an in-flight upload job (operator confirmed).',
+			authorityTier: 'operator_confirm',
+			drivesUi: true,
+			spotlightTarget: () => ({
+				target: 'station-branding',
+				caption: 'Uploading branded library to Showrunner'
+			}),
+			approvalPrompt: (args) => ({
+				title:
+					args.action === 'cancel'
+						? 'Cancel Branded Library Upload'
+						: 'Upload Branded Videos to Showrunner',
+				question:
+					args.action === 'cancel'
+						? 'Cancel the active Showrunner branded library upload job?'
+						: args.sourceShas?.length
+							? `Upload ${args.sourceShas.length} branded video(s) to the connected Showrunner library?`
+							: 'Upload all approved branded videos to the connected Showrunner library?'
+			}),
+			schema: z
+				.object({
+					action: z.enum(['start', 'cancel']).default('start'),
+					sourceShas: z.array(z.string().regex(/^[a-f0-9]{64}$/u)).max(500).optional(),
+					autoApprove: z.boolean().optional().default(true),
+					compId: z.string().regex(/^comp-\d{2}$/u).optional(),
+					trigger: z.enum(['manual', 'broadcast-delivery']).optional().default('manual')
+				})
+				.strict(),
+			async execute(args, { runtimeEnv, hub, agentId, agentLabel }) {
+				const manager = getShowrunnerBrandedUploadManager();
+				if (args.action === 'cancel') {
+					const cancelled = manager.cancel();
+					hub.dispatchUiCommand({
+						agentId,
+						agentLabel,
+						type: 'refresh_station',
+						payload: { station: 'branding' }
+					});
+					return {
+						layer1: cancelled
+							? 'Cancelled active Showrunner branded library upload job.'
+							: 'No active branded library upload job to cancel.',
+						data: { cancelled }
+					};
+				}
+				const job = await manager.startUpload({
+					runtime: runtimeEnv,
+					sourceShas: args.sourceShas,
+					autoApprove: args.autoApprove,
+					compId: args.compId ?? null,
+					trigger: args.trigger
+				});
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'branding' }
+				});
+				return {
+					layer1: `Started Showrunner branded upload job ${job.id} (${job.counts.total} video(s)).`,
+					data: { job }
 				};
 			}
 		}),
@@ -1236,6 +1950,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				'Run recursive SIGNAL Research Monster (depth 1..3) for a creator/track, harvest media, project entities & ontology links, and sync social handles.',
 			authorityTier: 'codrive_safe',
 			drivesUi: true,
+			timeoutMs: 300_000,
 			spotlightTarget: (args) => ({
 				target: 'signal-monster-wire',
 				caption: `Researching ${args.subject}`
@@ -1294,6 +2009,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				'Recursively crawl queued depth-2/depth-3 frontier URLs for a research topic, harvest media, and update the ontology graph.',
 			authorityTier: 'codrive_safe',
 			drivesUi: true,
+			timeoutMs: 300_000,
 			spotlightTarget: () => ({ target: 'signal-frontier-queue', caption: 'Deepening research frontier' }),
 			schema: z.object({
 				topicId: z.string().trim().min(1).max(80),
@@ -1330,7 +2046,6 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			family: 'signal',
 			description: 'Inspect the canonical SIGNAL Entity & Ontology Knowledge Graph (creators, works, AI tools, shows, relationships, merge proposals).',
 			authorityTier: 'read',
-			spotlightTarget: () => ({ target: 'signal-ontology-graph', caption: 'Inspecting entity ontology' }),
 			schema: z.object({
 				entityType: z.enum(['creator', 'work', 'tool', 'network', 'genre', 'event', 'sponsor', 'show']).optional(),
 				limit: z.number().int().min(5).max(150).default(60)
@@ -1374,6 +2089,10 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			authorityTier: 'operator_confirm',
 			drivesUi: true,
 			spotlightTarget: () => ({ target: 'signal-entity-merge-card', caption: 'Entity merge decision' }),
+			approvalPrompt: (args) => ({
+				title: `${args.decision === 'approve' ? 'Approve' : args.decision === 'reject' ? 'Reject' : 'Reverse'} Entity Merge`,
+				question: `${args.decision.toUpperCase()} ontology merge proposal ${args.proposalId} in SIGNAL?`
+			}),
 			schema: z.object({
 				proposalId: z.string().trim().min(1).max(80),
 				decision: z.enum(['approve', 'reject', 'reverse'])
@@ -1419,18 +2138,182 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 		}),
 
 		makeAction({
+			name: 'signal_sync_show_issue',
+			family: 'signal',
+			description:
+				'Sync a Show Compiler compilation lineup into a linked SIGNAL Magazine issue, creating creator research topics & spread tasks and optionally running batch SIGNAL Research Monster runs.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			timeoutMs: 120_000,
+			spotlightTarget: (args) => ({
+				target: 'signal-show-selector',
+				itemId: args.compId,
+				caption: `Syncing ${args.compId} to SIGNAL issue`
+			}),
+			schema: z.object({
+				compId: z.string().regex(/^comp-\d{2}$/u),
+				broadcastDate: z.string().max(64).optional(),
+				autoResearch: z.boolean().optional().default(true),
+				depth: z.enum(['standard', 'deep', 'exhaustive']).optional().default('deep'),
+				maxResearch: z.number().int().min(0).max(30).optional().default(6)
+			}),
+			async execute(args, ctx) {
+				const [state, catalog, rt, providerEnv] = await Promise.all([
+					callCompilerEngine<{ comps?: Array<Record<string, any>> }>(ctx, 'state'),
+					callCompilerEngine<{ items?: Array<Record<string, any>> }>(ctx, 'catalog'),
+					getEmbeddedSignalRuntime(),
+					resolveSignalProviderEnv()
+				]);
+				const comp = (state.comps ?? []).find((c) => c.id === args.compId);
+				if (!comp) throw new Error(`Compilation ${args.compId} not found in Show Compiler state.`);
+
+				const catalogById = new Map<string, Record<string, any>>(
+					(catalog.items ?? []).map((item) => [String(item.id), item])
+				);
+				const clipCues: Array<{ id: string; kind: string; role?: string }> =
+					Array.isArray(comp.items) && comp.items.length > 0
+						? comp.items.filter((i: any) => i.kind === 'clip')
+						: (comp.clipIds ?? []).map((id: string) => ({ id, kind: 'clip' }));
+
+				const tracks: ShowLineupTrack[] = clipCues.map((cue, index) => {
+					const cat = catalogById.get(cue.id);
+					return {
+						title: String(cat?.title ?? cat?.name ?? cue.id),
+						artist: String(cat?.artist ?? cat?.creatorName ?? '').trim() || 'Independent Creator',
+						handle: typeof cat?.handle === 'string' ? cat.handle : typeof cat?.brandingLabel === 'string' ? cat.brandingLabel : undefined,
+						contentDid: typeof cat?.contentDid === 'string' ? cat.contentDid : undefined,
+						sourceSha256:
+							typeof cat?.originalSha256 === 'string'
+								? cat.originalSha256
+								: typeof cat?.sourceSha256 === 'string'
+									? cat.sourceSha256
+									: typeof cat?.sha256 === 'string'
+										? cat.sha256
+										: undefined,
+						durationSeconds: typeof cat?.durationSeconds === 'number' ? cat.durationSeconds : undefined,
+						genre: typeof cat?.genre === 'string' ? cat.genre : undefined,
+						isPremiere: Boolean(cat?.isPremiere || cue.role === 'premiere' || cat?.neverAired),
+						position: index
+					};
+				});
+
+				const session = readStoredDesktopSession();
+				const showTitle = String(comp.title || comp.name || args.compId);
+				const synced = await syncShowToIssue(rt.db, {
+					compId: args.compId,
+					showTitle,
+					broadcastDate: args.broadcastDate,
+					showrunnerName: session?.showrunnerName || 'AI Music Video Show',
+					showrunnerBaseUrl: session?.showrunnerBaseUrl || undefined,
+					tracks,
+					actor: ctx.agentId
+				});
+
+				let researchedCount = 0;
+				let remainingUnresearched = 0;
+				if (args.autoResearch && args.maxResearch > 0) {
+					const openTopics = (await listTopics(rt.db, { status: 'open', limit: 40 })).filter(
+						(t) => !t.sourceDocSlug
+					);
+					const batch = openTopics.slice(0, args.maxResearch);
+					remainingUnresearched = Math.max(0, openTopics.length - batch.length);
+					for (const topic of batch) {
+						if (ctx.signal.aborted) break;
+						try {
+							await runTopicResearch(rt.db, topic.id, {
+								workspaceRoot: rt.workspaceRoot,
+								providerEnv,
+								exaApiKey: providerEnv.exaApiKey ?? resolveExaApiKey(),
+								depth: args.depth,
+								compId: args.compId,
+								showTitle,
+								actor: ctx.agentId
+							});
+							researchedCount += 1;
+						} catch {
+							// Individual topic failure never blocks the show sync
+						}
+					}
+				}
+				clearResearchValidationCache();
+				const freshWorkspace =
+					(await getIssueWorkspace(rt.db, synced.workspace.issue.issueNumber)) ?? synced.workspace;
+				ctx.hub.dispatchUiCommand({
+					agentId: ctx.agentId,
+					agentLabel: ctx.agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'signal' }
+				});
+				return {
+					layer1: `Synced ${args.compId} ("${showTitle}") to SIGNAL Issue #${freshWorkspace.issue.issueNumber}: ${synced.topicsCreated} topic(s) created, ${synced.tasksCreated} spread(s) created, ${researchedCount} researched.`,
+					data: {
+						issueNumber: freshWorkspace.issue.issueNumber,
+						topicsCreated: synced.topicsCreated,
+						tasksCreated: synced.tasksCreated,
+						researchedCount,
+						remainingUnresearched,
+						workspace: freshWorkspace
+					}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'signal_issue_workspace',
+			family: 'signal',
+			description:
+				'Inspect SIGNAL Magazine issues list, a full issue workspace (spreads, tasks, drafts, linked show), or a specific article detail.',
+			authorityTier: 'read',
+			schema: z.object({
+				issueNumber: z.number().int().min(1).optional(),
+				articleId: z.string().trim().min(1).max(80).optional()
+			}),
+			async execute(args) {
+				const rt = await getEmbeddedSignalRuntime();
+				if (args.articleId) {
+					const article = await getArticleDetail(rt.db, args.articleId);
+					if (!article) throw new Error(`SIGNAL article ${args.articleId} not found.`);
+					return {
+						layer1: `Loaded SIGNAL article "${article.title}" (${article.status}, rev ${article.revision}, ${article.wordCount} words).`,
+						data: { article }
+					};
+				}
+				if (args.issueNumber !== undefined) {
+					const workspace = await getIssueWorkspace(rt.db, args.issueNumber);
+					if (!workspace) throw new Error(`SIGNAL issue #${args.issueNumber} not found.`);
+					return {
+						layer1: `SIGNAL Issue #${workspace.issue.issueNumber} ("${workspace.issue.title}"): ${workspace.tasks.length} spread task(s), status=${workspace.issue.status}.`,
+						data: { workspace }
+					};
+				}
+				const issues = await listIssues(rt.db);
+				return {
+					layer1: `Loaded ${issues.length} SIGNAL Magazine issue(s).`,
+					data: { issues }
+				};
+			}
+		}),
+
+		makeAction({
 			name: 'signal_generate_draft',
 			family: 'signal',
 			description: 'Generate 3 editorial article draft variants (creator-first, work-first, digest) for a SIGNAL Magazine task.',
 			authorityTier: 'codrive_safe',
 			drivesUi: true,
+			timeoutMs: 120_000,
 			spotlightTarget: () => ({ target: 'signal-draft-angles-tray', caption: 'Generating 3 editorial angles' }),
 			schema: z.object({
 				taskId: z.string().trim().min(1).max(80)
 			}),
-			async execute(args) {
+			async execute(args, { hub, agentId, agentLabel }) {
 				const rt = await getEmbeddedSignalRuntime();
 				const drafts = await generateDraftsForTask(rt.db, args.taskId);
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'signal' }
+				});
 				return {
 					layer1: `Generated ${drafts.length} editorial draft variant(s) for task ${args.taskId}.`,
 					data: { count: drafts.length, drafts }
@@ -1465,10 +2348,68 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 		}),
 
 		makeAction({
+			name: 'signal_article_edit_and_gate',
+			family: 'signal',
+			description:
+				'Save an editorial revision (`save`), run Voice & Citation quality gates (`quality`), submit for review (`submit`), or reopen an article (`reopen`) in SIGNAL Magazine.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: (args) => ({
+				target: 'signal-editorial-canvas',
+				itemId: args.articleId,
+				caption: `SIGNAL editorial: ${args.action}`
+			}),
+			schema: z.object({
+				articleId: z.string().trim().min(1).max(80),
+				action: z.enum(['save', 'quality', 'submit', 'reopen']),
+				title: z.string().trim().min(1).max(240).optional(),
+				dek: z.string().max(600).optional(),
+				body: z.string().max(40_000).optional(),
+				note: z.string().max(500).optional()
+			}),
+			async execute(args, { agentId, hub, agentLabel }) {
+				const rt = await getEmbeddedSignalRuntime();
+				let data: Record<string, unknown>;
+				let layer1: string;
+				if (args.action === 'save') {
+					const article = await saveArticleRevision(rt.db, args.articleId, {
+						...(args.title !== undefined ? { title: args.title } : {}),
+						...(args.dek !== undefined ? { dek: args.dek } : {}),
+						...(args.body !== undefined ? { body: args.body } : {}),
+						...(args.note !== undefined ? { note: args.note } : {}),
+						actor: agentId
+					});
+					data = { article };
+					layer1 = `Saved revision ${article.revision} of "${article.title}".`;
+				} else if (args.action === 'quality') {
+					const quality = await reviewArticleQuality(rt.db, args.articleId, agentId);
+					data = { quality };
+					layer1 = `Quality gate for ${args.articleId}: voice=${quality.voiceScore}, citation=${quality.citationScore}, ${quality.findings.length} finding(s).`;
+				} else if (args.action === 'submit') {
+					const article = await submitArticleForReview(rt.db, args.articleId, agentId);
+					data = { article };
+					layer1 = `Submitted "${article.title}" for editorial review.`;
+				} else {
+					const article = await reopenArticle(rt.db, args.articleId, agentId);
+					data = { article };
+					layer1 = `Reopened "${article.title}" for editing.`;
+				}
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'signal' }
+				});
+				return { layer1, data };
+			}
+		}),
+
+		makeAction({
 			name: 'signal_article_rewrite',
 			family: 'signal',
 			description: 'Rewrite a passage in crisp SIGNAL editorial voice (tighten, remove_hype, ground_citation, punch_dek).',
 			authorityTier: 'codrive_safe',
+			timeoutMs: 120_000,
 			schema: z.object({
 				text: z.string().trim().min(1).max(6000),
 				preset: z.enum(['tighten', 'remove_hype', 'ground_citation', 'punch_dek']).default('tighten')
@@ -1523,7 +2464,15 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description: 'Run Voice & Citation gates and approve a SIGNAL article for publication (operator confirmed).',
 			authorityTier: 'operator_confirm',
 			drivesUi: true,
-			spotlightTarget: () => ({ target: 'signal-article-approve-btn', caption: 'Approving SIGNAL spread' }),
+			spotlightTarget: (args) => ({
+				target: 'signal-article-approve-btn',
+				itemId: args.articleId,
+				caption: 'Approving SIGNAL spread'
+			}),
+			approvalPrompt: (args) => ({
+				title: 'Approve SIGNAL Article',
+				question: `Run Voice & Citation gates and approve article ${args.articleId} for publication?`
+			}),
 			schema: z.object({
 				articleId: z.string().trim().min(1).max(80)
 			}),
@@ -1550,6 +2499,10 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			authorityTier: 'operator_confirm',
 			drivesUi: true,
 			spotlightTarget: () => ({ target: 'signal-publish-btn', caption: 'Publishing SIGNAL Flipper edition' }),
+			approvalPrompt: (args) => ({
+				title: `Publish SIGNAL Issue #${args.issueNumber}`,
+				question: `Publish approved SIGNAL Magazine Issue #${args.issueNumber} to interactive Flipper HTML, Markdown, and OCME manifest?`
+			}),
 			schema: z.object({
 				issueNumber: z.number().int().min(1)
 			}),
@@ -1616,25 +2569,10 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				compId: z.string().regex(/^comp-\d{2}$/u).optional()
 			}),
 			async execute(args, ctx) {
-				const out =
-					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
-						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
-						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
-				const engine = getOrCreateShowCompilerEngine({
-					out,
-					repoRoot: process.cwd(),
-					baseApiPath: '/api/local/show-compiler'
-				});
-				const call = async (subPath: string) => {
-					const res = await engine.handle(
-						new Request(`http://127.0.0.1/api/local/show-compiler/${subPath}`, {
-							headers: { origin: 'http://127.0.0.1' }
-						}),
-						subPath
-					);
-					return (await res.json()) as Record<string, any>;
-				};
-				const [state, plan] = await Promise.all([call('state'), call('plan')]);
+				const [state, plan] = await Promise.all([
+					callCompilerEngine(ctx, 'state'),
+					callCompilerEngine(ctx, 'plan')
+				]);
 				const comps = Array.isArray(state.comps) ? state.comps : [];
 				if (args.compId) {
 					const comp = comps.find((c: any) => c.id === args.compId);
@@ -1676,27 +2614,12 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				limit: z.number().int().min(5).max(100).optional().default(20)
 			}),
 			async execute(args, ctx) {
-				const out =
-					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
-						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
-						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
-				const engine = getOrCreateShowCompilerEngine({
-					out,
-					repoRoot: process.cwd(),
-					baseApiPath: '/api/local/show-compiler'
-				});
 				const qs = new URLSearchParams();
 				if (args.refresh) qs.set('refresh', '1');
 				if (args.season) qs.set('season', args.season);
 				qs.set('restedMinDays', String(args.restedMinDays));
 				qs.set('limit', String(args.limit));
-				const res = await engine.handle(
-					new Request(`http://127.0.0.1/api/local/show-compiler/broadcast-history?${qs.toString()}`, {
-						headers: { origin: 'http://127.0.0.1' }
-					}),
-					'broadcast-history'
-				);
-				const data = (await res.json()) as Record<string, any>;
+				const data = await callCompilerEngine(ctx, `broadcast-history?${qs.toString()}`);
 				const totals = data.totals ?? {};
 				return {
 					layer1: `Broadcast history (${data.source}): ${totals.episodes ?? 0} prior episodes, ${totals.totalVerifiedAirings ?? 0} airings, ${totals.localUnplayedGems ?? 0} local unplayed gems, ${(data.greatestHits ?? []).length} greatest hits.`,
@@ -1729,22 +2652,10 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				limit: z.number().int().min(1).max(100).optional().default(30)
 			}),
 			async execute(args, ctx) {
-				const out =
-					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
-						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
-						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
-				const engine = getOrCreateShowCompilerEngine({
-					out,
-					repoRoot: process.cwd(),
-					baseApiPath: '/api/local/show-compiler'
-				});
-				const res = await engine.handle(
-					new Request('http://127.0.0.1/api/local/show-compiler/catalog', {
-						headers: { origin: 'http://127.0.0.1' }
-					}),
+				const catalog = await callCompilerEngine<{ items?: Array<Record<string, any>> }>(
+					ctx,
 					'catalog'
 				);
-				const catalog = (await res.json()) as { items?: Array<Record<string, any>> };
 				let items = Array.isArray(catalog.items) ? [...catalog.items] : [];
 				const q = (args.query ?? '').trim().toLowerCase();
 				if (q) {
@@ -1823,6 +2734,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description:
 				'Analyze local compilation or catalog videos with FFmpeg to measure EBU R128 loudness, BPM, energy band, silence/black boundary tails, and opening/ending cadence for contextual search and smart transitions.',
 			authorityTier: 'codrive_safe',
+			timeoutMs: 300_000,
 			schema: z.object({
 				compId: z.string().regex(/^comp-\d{2}$/u).optional(),
 				ids: z.array(z.string().min(1)).max(40).optional(),
@@ -1830,24 +2742,10 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				force: z.boolean().optional().default(false)
 			}),
 			async execute(args, ctx) {
-				const out =
-					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
-						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
-						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
-				const engine = getOrCreateShowCompilerEngine({
-					out,
-					repoRoot: process.cwd(),
-					baseApiPath: '/api/local/show-compiler'
+				const data = await callCompilerEngine(ctx, 'analyze-intelligence', {
+					method: 'POST',
+					body: JSON.stringify(args)
 				});
-				const res = await engine.handle(
-					new Request('http://127.0.0.1/api/local/show-compiler/analyze-intelligence', {
-						method: 'POST',
-						headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1' },
-						body: JSON.stringify(args)
-					}),
-					'analyze-intelligence'
-				);
-				const data = (await res.json()) as Record<string, any>;
 				return {
 					layer1: `Analyzed ${data.analyzedCount ?? 0} video(s) (${data.failedCount ?? 0} failed) for loudness, BPM, energy, and ending cadence.`,
 					data
@@ -1865,23 +2763,10 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				compId: z.string().regex(/^comp-\d{2}$/u)
 			}),
 			async execute(args, ctx) {
-				const out =
-					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
-						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
-						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
-				const engine = getOrCreateShowCompilerEngine({
-					out,
-					repoRoot: process.cwd(),
-					baseApiPath: '/api/local/show-compiler'
-				});
-				const res = await engine.handle(
-					new Request(
-						`http://127.0.0.1/api/local/show-compiler/transition-suggestions?compId=${encodeURIComponent(args.compId)}`,
-						{ headers: { origin: 'http://127.0.0.1' } }
-					),
-					'transition-suggestions'
+				const data = await callCompilerEngine(
+					ctx,
+					`transition-suggestions?compId=${encodeURIComponent(args.compId)}`
 				);
-				const data = (await res.json()) as Record<string, any>;
 				return {
 					layer1: String(data.summary ?? `Computed transition suggestions for ${args.compId}.`),
 					data
@@ -1896,6 +2781,11 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				'Apply a show-level default transition template, specific per-boundary transition templates, or all recommended pacing suggestions to a saved Show Compiler compilation.',
 			authorityTier: 'codrive_safe',
 			drivesUi: true,
+			spotlightTarget: (args) => ({
+				target: 'station-compiler',
+				itemId: args.compId,
+				caption: `Updating transitions on ${args.compId}`
+			}),
 			schema: z.object({
 				compId: z.string().regex(/^comp-\d{2}$/u),
 				defaultTransitionTemplate: z.enum(BROADCAST_TRANSITION_TEMPLATE_IDS).optional(),
@@ -1915,22 +2805,10 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					.optional()
 			}),
 			async execute(args, ctx) {
-				const out =
-					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
-						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
-						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
-				const engine = getOrCreateShowCompilerEngine({
-					out,
-					repoRoot: process.cwd(),
-					baseApiPath: '/api/local/show-compiler'
-				});
-				const stateRes = await engine.handle(
-					new Request('http://127.0.0.1/api/local/show-compiler/state', {
-						headers: { origin: 'http://127.0.0.1' }
-					}),
-					'state'
-				);
-				const state = (await stateRes.json()) as { revision: number; comps: Array<Record<string, any>> };
+				const state = await callCompilerEngine<{
+					revision: number;
+					comps: Array<Record<string, any>>;
+				}>(ctx, 'state');
 				const comp = (state.comps ?? []).find((c) => c.id === args.compId);
 				if (!comp) throw new Error(`Compilation ${args.compId} not found.`);
 				const items: Array<Record<string, any>> = Array.isArray(comp.items)
@@ -1939,14 +2817,9 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 
 				let appliedCount = 0;
 				if (args.applyAllSuggested) {
-					const sugRes = await engine.handle(
-						new Request(
-							`http://127.0.0.1/api/local/show-compiler/transition-suggestions?compId=${encodeURIComponent(args.compId)}`,
-							{ headers: { origin: 'http://127.0.0.1' } }
-						),
-						'transition-suggestions'
-					);
-					const sugData = (await sugRes.json()) as { suggestions?: Array<{ index: number; suggested: any }> };
+					const sugData = await callCompilerEngine<{
+						suggestions?: Array<{ index: number; suggested: any }>;
+					}>(ctx, `transition-suggestions?compId=${encodeURIComponent(args.compId)}`);
 					for (const s of sugData.suggestions ?? []) {
 						if (items[s.index]) {
 							items[s.index] = { ...items[s.index], transitionToNext: { ...s.suggested, source: 'agent' } };
@@ -1979,24 +2852,27 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						? { defaultTransitionTemplate: args.defaultTransitionTemplate }
 						: {})
 				};
-				const saveRes = await engine.handle(
-					new Request('http://127.0.0.1/api/local/show-compiler/state', {
-						method: 'PUT',
-						headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1' },
-						body: JSON.stringify({
-							revision: state.revision,
-							comps: state.comps.map((c) => (c.id === args.compId ? updatedComp : c))
-						})
-					}),
-					'state'
-				);
-				const saved = (await saveRes.json()) as Record<string, any>;
-				if (!saveRes.ok) {
-					throw new Error(String(saved.message ?? saved.error ?? 'Failed to save transition changes.'));
-				}
+				const saved = await callCompilerEngine(ctx, 'state', {
+					method: 'PUT',
+					body: JSON.stringify({
+						revision: state.revision,
+						comps: state.comps.map((c) => (c.id === args.compId ? updatedComp : c))
+					})
+				});
+				ctx.hub.dispatchUiCommand({
+					agentId: ctx.agentId,
+					agentLabel: ctx.agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'compiler', compId: args.compId }
+				});
 				return {
 					layer1: `Saved ${appliedCount} boundary transition update(s) on ${args.compId} (revision ${saved.revision}).`,
-					data: { compId: args.compId, appliedCount, revision: saved.revision, defaultTransitionTemplate: updatedComp.defaultTransitionTemplate ?? 'standard_broadcast' }
+					data: {
+						compId: args.compId,
+						appliedCount,
+						revision: saved.revision,
+						defaultTransitionTemplate: updatedComp.defaultTransitionTemplate ?? 'standard_broadcast'
+					}
 				};
 			}
 		}),
@@ -2011,24 +2887,11 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				pollRemoteHls: z.boolean().optional().default(false)
 			}),
 			async execute(args, ctx) {
-				const out =
-					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
-						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
-						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
-				const engine = getOrCreateShowCompilerEngine({
-					out,
-					repoRoot: process.cwd(),
-					baseApiPath: '/api/local/show-compiler'
-				});
-				const req = (p: string) =>
-					engine
-						.handle(new Request(`http://127.0.0.1/api/local/show-compiler/${p}`, { headers: { origin: 'http://127.0.0.1' } }), p)
-						.then((r) => r.json());
 				const [state, plan, catalog, broadcast] = await Promise.all([
-					req('state'),
-					req('plan'),
-					req('catalog'),
-					req(`broadcast/status${args.pollRemoteHls ? '?poll=1' : ''}`)
+					callCompilerEngine(ctx, 'state'),
+					callCompilerEngine(ctx, 'plan'),
+					callCompilerEngine(ctx, 'catalog'),
+					callCompilerEngine(ctx, `broadcast/status${args.pollRemoteHls ? '?poll=1' : ''}`)
 				]);
 				const byId = new Map<string, any>((catalog.items ?? []).map((it: any) => [String(it.id), it]));
 				const planById = new Map<string, any>((plan.comps ?? []).map((p: any) => [String(p.compId), p]));
@@ -2111,24 +2974,8 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				compId: z.string().regex(/^comp-\d{2}$/u).optional()
 			}),
 			async execute(args, ctx) {
-				const out =
-					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
-						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
-						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
-				const engine = getOrCreateShowCompilerEngine({
-					out,
-					repoRoot: process.cwd(),
-					baseApiPath: '/api/local/show-compiler'
-				});
 				const qs = args.compId ? `?compId=${encodeURIComponent(args.compId)}` : '';
-				const res = await engine.handle(
-					new Request(`http://127.0.0.1/api/local/show-compiler/analytics${qs}`, {
-						headers: { origin: 'http://127.0.0.1' }
-					}),
-					'analytics'
-				);
-				const data = (await res.json()) as Record<string, any>;
-				if (!res.ok) throw new Error(String(data.message ?? data.error ?? 'Analytics unavailable.'));
+				const data = await callCompilerEngine(ctx, `analytics${qs}`);
 				return {
 					layer1: String(data.summary ?? 'Programming analytics computed (advisory only).'),
 					data
@@ -2140,12 +2987,17 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'compiler_manage_lineup',
 			family: 'compiler',
 			description:
-				'Manage a multi-compilation night lineup in Co-Drive: create a compilation, rename/set targetMinutes, reorder compilations across the night, move a clip/cue between compilations, or delete an unused draft compilation.',
+				'Manage a multi-compilation night lineup in Co-Drive: create a compilation, rename a compilation, set targetMinutes, reorder compilations across the night, or move a clip/cue between compilations. (To delete a compilation, use compiler_delete_compilation.)',
 			authorityTier: 'codrive_safe',
 			drivesUi: true,
+			spotlightTarget: (args) => ({
+				target: 'station-compiler',
+				itemId: args.compId ?? args.toCompId ?? args.fromCompId,
+				caption: `Lineup: ${args.operation}`
+			}),
 			schema: z.object({
-				operation: z.enum(['create', 'reorder', 'move_cue', 'delete', 'set_target']),
-				title: z.string().min(1).max(200).optional(),
+				operation: z.enum(['create', 'rename', 'reorder', 'move_cue', 'set_target']),
+				title: z.string().trim().min(1).max(200).optional(),
 				targetMinutes: z.number().int().min(5).max(180).optional(),
 				compId: z.string().regex(/^comp-\d{2}$/u).optional(),
 				order: z.array(z.string().regex(/^comp-\d{2}$/u)).optional(),
@@ -2155,90 +3007,542 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				toIndex: z.number().int().nonnegative().optional()
 			}),
 			async execute(args, ctx) {
-				const out =
-					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
-						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
-						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
-				const engine = getOrCreateShowCompilerEngine({
-					out,
-					repoRoot: process.cwd(),
-					baseApiPath: '/api/local/show-compiler'
-				});
-				const stateRes = await engine.handle(
-					new Request('http://127.0.0.1/api/local/show-compiler/state', { headers: { origin: 'http://127.0.0.1' } }),
-					'state'
-				);
-				const state = (await stateRes.json()) as { revision: number; comps: Array<Record<string, any>> };
+				const state = await callCompilerEngine<{
+					revision: number;
+					comps: Array<Record<string, any>>;
+				}>(ctx, 'state');
 
-				let res: Response;
+				let data: Record<string, any>;
 				if (args.operation === 'create') {
 					if (!args.title) throw new Error('title is required to create a compilation.');
-					res = await engine.handle(
-						new Request('http://127.0.0.1/api/local/show-compiler/compilations', {
-							method: 'POST',
-							headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1' },
-							body: JSON.stringify({
-								title: args.title,
-								revision: state.revision,
-								...(args.targetMinutes ? { targetMinutes: args.targetMinutes } : {})
-							})
-						}),
-						'compilations'
-					);
-				} else if (args.operation === 'delete') {
-					if (!args.compId) throw new Error('compId is required to delete a compilation.');
-					res = await engine.handle(
-						new Request(
-							`http://127.0.0.1/api/local/show-compiler/compilations?compId=${encodeURIComponent(args.compId)}&revision=${state.revision}`,
-							{ method: 'DELETE', headers: { origin: 'http://127.0.0.1' } }
-						),
-						'compilations'
-					);
+					data = await callCompilerEngine(ctx, 'compilations', {
+						method: 'POST',
+						body: JSON.stringify({
+							title: args.title,
+							revision: state.revision,
+							...(args.targetMinutes ? { targetMinutes: args.targetMinutes } : {})
+						})
+					});
 				} else if (args.operation === 'reorder') {
 					if (!args.order?.length) throw new Error('order array is required.');
-					res = await engine.handle(
-						new Request('http://127.0.0.1/api/local/show-compiler/compilations/reorder', {
-							method: 'POST',
-							headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1' },
-							body: JSON.stringify({ revision: state.revision, order: args.order })
-						}),
-						'compilations/reorder'
-					);
+					data = await callCompilerEngine(ctx, 'compilations/reorder', {
+						method: 'POST',
+						body: JSON.stringify({ revision: state.revision, order: args.order })
+					});
 				} else if (args.operation === 'move_cue') {
-					res = await engine.handle(
-						new Request('http://127.0.0.1/api/local/show-compiler/compilations/move-cue', {
-							method: 'POST',
-							headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1' },
-							body: JSON.stringify({
-								revision: state.revision,
-								fromCompId: args.fromCompId,
-								fromIndex: args.fromIndex,
-								toCompId: args.toCompId,
-								...(args.toIndex !== undefined ? { toIndex: args.toIndex } : {})
-							})
-						}),
-						'compilations/move-cue'
-					);
+					data = await callCompilerEngine(ctx, 'compilations/move-cue', {
+						method: 'POST',
+						body: JSON.stringify({
+							revision: state.revision,
+							fromCompId: args.fromCompId,
+							fromIndex: args.fromIndex,
+							toCompId: args.toCompId,
+							...(args.toIndex !== undefined ? { toIndex: args.toIndex } : {})
+						})
+					});
+				} else if (args.operation === 'rename') {
+					if (!args.compId || !args.title) {
+						throw new Error('compId and title are required to rename a compilation.');
+					}
+					if (!state.comps.some((c) => c.id === args.compId)) {
+						throw new Error(`Compilation ${args.compId} not found.`);
+					}
+					data = await callCompilerEngine(ctx, 'state', {
+						method: 'PUT',
+						body: JSON.stringify({
+							revision: state.revision,
+							comps: state.comps.map((c) =>
+								c.id === args.compId
+									? {
+											...c,
+											name: args.title,
+											title: args.title,
+											...(args.targetMinutes !== undefined
+												? { targetMinutes: args.targetMinutes }
+												: {})
+										}
+									: c
+							)
+						})
+					});
 				} else {
-					if (!args.compId || !args.targetMinutes) throw new Error('compId and targetMinutes are required.');
-					res = await engine.handle(
-						new Request('http://127.0.0.1/api/local/show-compiler/state', {
-							method: 'PUT',
-							headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1' },
-							body: JSON.stringify({
-								revision: state.revision,
-								comps: state.comps.map((c) =>
-									c.id === args.compId ? { ...c, targetMinutes: args.targetMinutes } : c
-								)
-							})
-						}),
-						'state'
-					);
+					if (!args.compId || (args.targetMinutes === undefined && !args.title)) {
+						throw new Error('compId and targetMinutes (or title) are required.');
+					}
+					if (!state.comps.some((c) => c.id === args.compId)) {
+						throw new Error(`Compilation ${args.compId} not found.`);
+					}
+					data = await callCompilerEngine(ctx, 'state', {
+						method: 'PUT',
+						body: JSON.stringify({
+							revision: state.revision,
+							comps: state.comps.map((c) =>
+								c.id === args.compId
+									? {
+											...c,
+											...(args.targetMinutes !== undefined
+												? { targetMinutes: args.targetMinutes }
+												: {}),
+											...(args.title ? { name: args.title, title: args.title } : {})
+										}
+									: c
+							)
+						})
+					});
 				}
-				const data = (await res.json()) as Record<string, any>;
-				if (!res.ok) throw new Error(String(data.message ?? data.error ?? 'Lineup operation failed.'));
+
+				ctx.hub.dispatchUiCommand({
+					agentId: ctx.agentId,
+					agentLabel: ctx.agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'compiler' }
+				});
+				if (args.operation === 'create' && data.compilation?.id) {
+					ctx.hub.dispatchUiCommand({
+						agentId: ctx.agentId,
+						agentLabel: ctx.agentLabel,
+						type: 'select_item',
+						payload: { station: 'compiler', itemId: data.compilation.id }
+					});
+				}
 				return {
 					layer1: `Completed lineup ${args.operation} (revision ${data.revision ?? state.revision}).`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_delete_compilation',
+			family: 'compiler',
+			description:
+				'Permanently delete a Show Compiler compilation from the lineup (operator confirmed).',
+			authorityTier: 'operator_confirm',
+			drivesUi: true,
+			spotlightTarget: (args) => ({
+				target: 'station-compiler',
+				itemId: args.compId,
+				caption: `Deleting ${args.compId}`
+			}),
+			approvalPrompt: (args) => ({
+				title: `Delete Compilation ${args.compId}`,
+				question: `Permanently delete compilation ${args.compId} from the Show Compiler lineup?`
+			}),
+			schema: z
+				.object({
+					compId: z.string().regex(/^comp-\d{2}$/u)
+				})
+				.strict(),
+			async execute(args, ctx) {
+				const state = await callCompilerEngine<{ revision: number }>(ctx, 'state');
+				const data = await callCompilerEngine(
+					ctx,
+					`compilations?compId=${encodeURIComponent(args.compId)}&revision=${state.revision}`,
+					{ method: 'DELETE' }
+				);
+				ctx.hub.dispatchUiCommand({
+					agentId: ctx.agentId,
+					agentLabel: ctx.agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'compiler' }
+				});
+				return {
+					layer1: `Deleted compilation ${args.compId} (revision ${data.revision ?? state.revision}).`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_sync_local_catalog',
+			family: 'compiler',
+			description:
+				'Sync newly approved/branded local intake videos into the Show Compiler catalog (`POST /sync-local`), and optionally refresh the unified Contextual Catalog Store (`POST /contextual-catalog/sync`).',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: () => ({
+				target: 'station-compiler',
+				caption: 'Syncing local catalog to Show Compiler'
+			}),
+			schema: z.object({
+				syncContextualStore: z.boolean().optional().default(false)
+			}),
+			async execute(args, ctx) {
+				const localSync = await callCompilerEngine(ctx, 'sync-local', { method: 'POST' });
+				const contextualSync = args.syncContextualStore
+					? await callCompilerEngine(ctx, 'contextual-catalog/sync', { method: 'POST' })
+					: null;
+				ctx.hub.dispatchUiCommand({
+					agentId: ctx.agentId,
+					agentLabel: ctx.agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'compiler' }
+				});
+				return {
+					layer1: `Synced local Show Compiler catalog (${localSync.synced ?? 0} synced, ${localSync.total ?? 0} total)${contextualSync ? ' + contextual store refreshed' : ''}.`,
+					data: { localSync, ...(contextualSync ? { contextualSync } : {}) }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_edit_running_order',
+			family: 'compiler',
+			description:
+				'Edit a compilation’s running order directly: insert a clip/bumper, remove a cue by index or itemId, move a cue between positions, replace a cue at an index, or set intro/end bumper bookends.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: (args) => ({
+				target: 'station-compiler',
+				itemId: args.compId,
+				caption: `Editing running order (${args.operation})`
+			}),
+			schema: z.object({
+				compId: z.string().regex(/^comp-\d{2}$/u),
+				operation: z.enum(['insert', 'remove', 'move', 'replace', 'set_bookends']),
+				itemId: z.string().min(1).max(200).optional(),
+				kind: z.enum(['clip', 'bumper']).optional(),
+				role: z.enum(['intro', 'end', 'premiere']).optional(),
+				index: z.number().int().nonnegative().optional(),
+				fromIndex: z.number().int().nonnegative().optional(),
+				toIndex: z.number().int().nonnegative().optional(),
+				introBumperId: z.string().max(200).nullable().optional(),
+				endBumperId: z.string().max(200).nullable().optional()
+			}),
+			async execute(args, ctx) {
+				const [state, catalog] = await Promise.all([
+					callCompilerEngine<{ revision: number; comps: Array<Record<string, any>> }>(ctx, 'state'),
+					callCompilerEngine<{ items?: Array<Record<string, any>> }>(ctx, 'catalog')
+				]);
+				const comp = (state.comps ?? []).find((c) => c.id === args.compId);
+				if (!comp) throw new Error(`Compilation ${args.compId} not found.`);
+
+				const catalogKinds = new Map<string, 'clip' | 'bumper'>(
+					(catalog.items ?? []).map((it) => [String(it.id), it.kind === 'bumper' ? 'bumper' : 'clip'])
+				);
+				const resolveKind = (id: string, explicit?: 'clip' | 'bumper'): 'clip' | 'bumper' => {
+					const found = catalogKinds.get(id);
+					if (explicit) return explicit;
+					if (found) return found;
+					throw new Error(`Catalog item ${id} not found; sync catalog or admit drive media first.`);
+				};
+
+				const items: Array<Record<string, any>> = Array.isArray(comp.items)
+					? comp.items.map((it: any) => ({ ...it }))
+					: (comp.clipIds ?? []).map((id: string) => ({ id, kind: 'clip' }));
+				let nextComp: Record<string, any> = { ...comp, items };
+
+				if (args.operation === 'insert') {
+					if (!args.itemId) throw new Error('itemId is required for insert.');
+					const kind = resolveKind(args.itemId, args.kind);
+					const entry: Record<string, any> = {
+						id: args.itemId,
+						kind,
+						...(kind === 'bumper' && args.role ? { role: args.role } : {})
+					};
+					const pos = args.index !== undefined ? Math.min(items.length, Math.max(0, args.index)) : items.length;
+					items.splice(pos, 0, entry);
+				} else if (args.operation === 'remove') {
+					if (args.index !== undefined) {
+						if (args.index < 0 || args.index >= items.length) {
+							throw new Error(`Index ${args.index} is out of bounds (0..${items.length - 1}).`);
+						}
+						items.splice(args.index, 1);
+					} else if (args.itemId) {
+						const foundIdx = items.findIndex((it) => it.id === args.itemId);
+						if (foundIdx < 0) throw new Error(`Item ${args.itemId} not found in ${args.compId}.`);
+						items.splice(foundIdx, 1);
+					} else {
+						throw new Error('Provide either index or itemId to remove a cue.');
+					}
+				} else if (args.operation === 'move') {
+					if (args.fromIndex === undefined || args.toIndex === undefined) {
+						throw new Error('fromIndex and toIndex are required for move.');
+					}
+					if (args.fromIndex < 0 || args.fromIndex >= items.length) {
+						throw new Error(`fromIndex ${args.fromIndex} is out of bounds.`);
+					}
+					const [moved] = items.splice(args.fromIndex, 1);
+					const dest = Math.min(items.length, Math.max(0, args.toIndex));
+					items.splice(dest, 0, moved);
+				} else if (args.operation === 'replace') {
+					if (args.index === undefined || !args.itemId) {
+						throw new Error('index and itemId are required for replace.');
+					}
+					if (args.index < 0 || args.index >= items.length) {
+						throw new Error(`Index ${args.index} is out of bounds.`);
+					}
+					const kind = resolveKind(args.itemId, args.kind);
+					const prev = items[args.index];
+					items[args.index] = {
+						id: args.itemId,
+						kind,
+						...(kind === 'bumper' && args.role ? { role: args.role } : {}),
+						...(prev?.transitionToNext ? { transitionToNext: prev.transitionToNext } : {})
+					};
+				} else {
+					// set_bookends
+					const usesExplicit = comp.explicitStationCues === true || items.some((it) => Boolean(it.role));
+					if (usesExplicit) {
+						if (args.introBumperId !== undefined) {
+							for (let i = items.length - 1; i >= 0; i -= 1) {
+								if (items[i].role === 'intro') items.splice(i, 1);
+							}
+							const normalizedIntro = args.introBumperId?.trim() || null;
+							if (normalizedIntro) {
+								items.unshift({ id: normalizedIntro, kind: 'bumper', role: 'intro' });
+							}
+						}
+						if (args.endBumperId !== undefined) {
+							for (let i = items.length - 1; i >= 0; i -= 1) {
+								if (items[i].role === 'end') items.splice(i, 1);
+							}
+							const normalizedEnd = args.endBumperId?.trim() || null;
+							if (normalizedEnd) {
+								items.push({ id: normalizedEnd, kind: 'bumper', role: 'end' });
+							}
+						}
+					} else {
+						nextComp = {
+							...nextComp,
+							bookends: {
+								intro:
+									args.introBumperId !== undefined
+										? args.introBumperId?.trim() || null
+										: (comp.bookends?.intro ?? null),
+								end:
+									args.endBumperId !== undefined
+										? args.endBumperId?.trim() || null
+										: (comp.bookends?.end ?? null)
+							}
+						};
+					}
+				}
+
+				const saved = await callCompilerEngine(ctx, 'state', {
+					method: 'PUT',
+					body: JSON.stringify({
+						revision: state.revision,
+						comps: state.comps.map((c) => (c.id === args.compId ? nextComp : c))
+					})
+				});
+				ctx.hub.dispatchUiCommand({
+					agentId: ctx.agentId,
+					agentLabel: ctx.agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'compiler', compId: args.compId }
+				});
+				return {
+					layer1: `Updated running order for ${args.compId} (${args.operation}; ${items.length} cue(s), revision ${saved.revision}).`,
+					data: {
+						compId: args.compId,
+						operation: args.operation,
+						cueCount: items.length,
+						revision: saved.revision
+					}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_advisory_disposition',
+			family: 'compiler',
+			description:
+				'Mark a non-blocking programming advisory insight as intentionally kept by the curator (`keep: true`) or clear a previous disposition (`keep: false`).',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: (args) => ({
+				target: 'station-compiler',
+				itemId: args.compId,
+				caption: args.keep ? 'Keeping advisory choice' : 'Clearing advisory disposition'
+			}),
+			schema: z.object({
+				compId: z.string().regex(/^comp-\d{2}$/u),
+				insightId: z.string().trim().min(1).max(240),
+				keep: z.boolean().optional().default(true),
+				reason: z.string().max(240).optional()
+			}),
+			async execute(args, ctx) {
+				const data = await callCompilerEngine(ctx, 'advisories/keep', {
+					method: 'POST',
+					body: JSON.stringify({
+						compId: args.compId,
+						insightId: args.insightId,
+						keep: args.keep,
+						...(args.reason ? { reason: args.reason } : {}),
+						decidedBy: ctx.agentLabel
+					})
+				});
+				ctx.hub.dispatchUiCommand({
+					agentId: ctx.agentId,
+					agentLabel: ctx.agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'compiler', compId: args.compId }
+				});
+				return {
+					layer1: `${args.keep ? 'Kept' : 'Cleared'} advisory "${args.insightId}" on ${args.compId} (revision ${data.revision}).`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_corrections_manage',
+			family: 'compiler',
+			description:
+				'Read (`get`), update (`set`), or clear (`clear`) Show Compiler per-clip metadata & broadcast custody corrections (creatorName, creatorDid, contentDid, label, genre, brandingLabel, BPM, tags, note).',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: () => ({
+				target: 'station-compiler',
+				caption: 'Managing metadata corrections'
+			}),
+			schema: z.object({
+				action: z.enum(['get', 'set', 'clear']),
+				itemId: z.string().min(1).max(4096).optional(),
+				patch: z
+					.object({
+						creatorName: z.string().max(300).optional(),
+						creatorDid: z.string().max(300).optional(),
+						contentDid: z.string().max(300).optional(),
+						label: z.string().max(200).optional(),
+						artist: z.string().max(300).optional(),
+						genre: z.string().max(120).optional(),
+						brandingLabel: z.string().max(200).optional(),
+						brandingCatalog: z.string().max(80).optional(),
+						brandingStation: z.string().max(120).optional(),
+						brandingCredits: z.string().max(500).optional(),
+						isrc: z.string().max(32).optional(),
+						key: z.string().max(32).optional(),
+						bpm: z.number().min(20).max(400).optional(),
+						tags: z.array(z.string().max(64)).max(32).optional(),
+						flaggedForReview: z.boolean().optional(),
+						note: z.string().max(2000).optional()
+					})
+					.optional()
+			}),
+			async execute(args, ctx) {
+				const current = await callCompilerEngine<{
+					revision: number;
+					entries: Record<string, any>;
+				}>(ctx, 'corrections');
+				if (args.action === 'get') {
+					if (args.itemId) {
+						const entry = current.entries?.[args.itemId] ?? null;
+						return {
+							layer1: entry
+								? `Loaded metadata correction for ${args.itemId} (rev ${current.revision}).`
+								: `No metadata correction recorded for ${args.itemId}.`,
+							data: { revision: current.revision, itemId: args.itemId, entry }
+						};
+					}
+					const count = Object.keys(current.entries ?? {}).length;
+					return {
+						layer1: `Loaded ${count} Show Compiler metadata correction(s) (rev ${current.revision}).`,
+						data: current
+					};
+				}
+				if (!args.itemId) {
+					throw new Error(`itemId is required for action "${args.action}".`);
+				}
+				if (args.action === 'set' && !args.patch) {
+					throw new Error('patch object is required when action is "set".');
+				}
+				const saved = await callCompilerEngine(ctx, 'corrections', {
+					method: 'PUT',
+					body: JSON.stringify({
+						revision: current.revision,
+						entries: {
+							[args.itemId]: args.action === 'clear' ? null : args.patch
+						}
+					})
+				});
+				ctx.hub.dispatchUiCommand({
+					agentId: ctx.agentId,
+					agentLabel: ctx.agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'compiler' }
+				});
+				return {
+					layer1: `${args.action === 'clear' ? 'Cleared' : 'Saved'} metadata correction for ${args.itemId} (rev ${saved.revision}).`,
+					data: saved
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_external_drive',
+			family: 'compiler',
+			description:
+				'Browse videos on configured external USB drives / NAS media libraries (`list`) or probe and admit a drive video into the Show Compiler catalog (`admit`).',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: () => ({
+				target: 'station-compiler',
+				caption: 'External drive & NAS media'
+			}),
+			schema: z.object({
+				action: z.enum(['list', 'admit']),
+				q: z.string().max(300).optional(),
+				folder: z.string().max(200).optional(),
+				kind: z.enum(['clip', 'bumper']).optional(),
+				volume: z.string().max(300).optional(),
+				offset: z.number().int().min(0).optional().default(0),
+				limit: z.number().int().min(1).max(150).optional().default(50),
+				refresh: z.boolean().optional().default(false),
+				path: z.string().min(1).max(4096).optional()
+			}),
+			async execute(args, ctx) {
+				if (args.action === 'list') {
+					const qs = new URLSearchParams();
+					if (args.q) qs.set('q', args.q);
+					if (args.folder) qs.set('folder', args.folder);
+					if (args.kind) qs.set('kind', args.kind);
+					if (args.volume) qs.set('volume', args.volume);
+					qs.set('offset', String(args.offset));
+					qs.set('limit', String(args.limit));
+					if (args.refresh) qs.set('refresh', '1');
+					const data = await callCompilerEngine(ctx, `external-drive?${qs.toString()}`);
+					return {
+						layer1: `External drives: ${(data.items ?? []).length} item(s) listed (total ${data.total ?? 0}).`,
+						data
+					};
+				}
+				if (!args.path?.trim()) {
+					throw new Error('path is required to admit an external drive video.');
+				}
+				const data = await callCompilerEngine(ctx, 'external-drive/admit', {
+					method: 'POST',
+					body: JSON.stringify({ path: args.path.trim() })
+				});
+				ctx.hub.dispatchUiCommand({
+					agentId: ctx.agentId,
+					agentLabel: ctx.agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'compiler' }
+				});
+				return {
+					layer1: data.alreadyAdmitted
+						? `Drive video already admitted as ${data.item?.id}.`
+						: `Admitted external drive video as ${data.item?.id} ("${data.item?.title ?? ''}").`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'compiler_enriched_metadata',
+			family: 'compiler',
+			description:
+				'Inspect the cumulative local Enriched Video Metadata Library (v2 visual cinematography, audio loudness, BPM, energy, cadence, themes/moods).',
+			authorityTier: 'read',
+			schema: z.object({
+				limit: z.number().int().min(1).max(200).optional().default(50)
+			}),
+			async execute(args, ctx) {
+				const data = await callCompilerEngine(ctx, `enriched-metadata?limit=${args.limit}`);
+				return {
+					layer1: `Enriched metadata library: ${data.totalEntries ?? 0} total (${data.withVisualAnalysis ?? 0} with v2 visual analysis), returning ${(data.entries ?? []).length}.`,
 					data
 				};
 			}
@@ -2255,38 +3559,26 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				pollRemoteHls: z.boolean().optional().default(true)
 			}),
 			async execute(args, ctx) {
-				const out =
-					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
-						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
-						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
-				const engine = getOrCreateShowCompilerEngine({
-					out,
-					repoRoot: process.cwd(),
-					baseApiPath: '/api/local/show-compiler'
-				});
 				const qs = new URLSearchParams();
 				if (args.compId) qs.set('compId', args.compId);
 				if (args.pollRemoteHls) qs.set('poll', '1');
-				const [statusRes, chRes] = await Promise.all([
-					engine.handle(
-						new Request(`http://127.0.0.1/api/local/show-compiler/broadcast/status?${qs.toString()}`, {
-							headers: { origin: 'http://127.0.0.1' }
-						}),
-						'broadcast/status'
-					),
-					engine.handle(
-						new Request('http://127.0.0.1/api/local/show-compiler/broadcast/channels', {
-							headers: { origin: 'http://127.0.0.1' }
-						}),
-						'broadcast/channels'
-					)
+				const [statusData, chData] = await Promise.all([
+					callCompilerEngine(ctx, `broadcast/status?${qs.toString()}`),
+					callCompilerEngine(ctx, 'broadcast/channels').catch((err) => ({
+						ok: false,
+						channels: [],
+						defaultChannelId: null,
+						warning: err instanceof Error ? err.message : String(err)
+					}))
 				]);
-				const statusData = (await statusRes.json()) as Record<string, any>;
-				const chData = (await chRes.json()) as Record<string, any>;
 				const count = Object.keys(statusData.records ?? {}).length;
 				return {
 					layer1: `Broadcast pipeline: ${count} published/active wheel(s), ${(chData.channels ?? []).length} broadcaster channel(s) available.`,
-					data: { records: statusData.records ?? {}, channels: chData.channels ?? [], defaultChannelId: chData.defaultChannelId ?? null }
+					data: {
+						records: statusData.records ?? {},
+						channels: chData.channels ?? [],
+						defaultChannelId: chData.defaultChannelId ?? null
+					}
 				};
 			}
 		}),
@@ -2297,6 +3589,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			description:
 				'Query or refresh the unified Local Contextual Catalog Store spanning local ready clips, local Brand & Label intake, all connected Showrunners and ocmeco.org, historical play records, SIGNAL dossiers, and audio/video intelligence.',
 			authorityTier: 'read',
+			timeoutMs: 120_000,
 			schema: z.object({
 				q: z.string().max(240).optional().describe('Concept, title, creator, theme, or narrative query'),
 				refresh: z.boolean().optional().default(false).describe('Force live resync across all sources'),
@@ -2317,15 +3610,6 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				limit: z.number().int().min(1).max(100).optional().default(25)
 			}),
 			async execute(args, ctx) {
-				const out =
-					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
-						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
-						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
-				const engine = getOrCreateShowCompilerEngine({
-					out,
-					repoRoot: process.cwd(),
-					baseApiPath: '/api/local/show-compiler'
-				});
 				const qs = new URLSearchParams();
 				if (args.q) qs.set('q', args.q);
 				if (args.refresh) qs.set('refresh', '1');
@@ -2339,13 +3623,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				if (args.restedMinDays !== undefined) qs.set('restedMinDays', String(args.restedMinDays));
 				qs.set('limit', String(args.limit ?? 25));
 
-				const res = await engine.handle(
-					new Request(`http://127.0.0.1/api/local/show-compiler/contextual-catalog?${qs.toString()}`, {
-						headers: { origin: 'http://127.0.0.1' }
-					}),
-					'contextual-catalog'
-				);
-				const data = (await res.json()) as Record<string, any>;
+				const data = await callCompilerEngine(ctx, `contextual-catalog?${qs.toString()}`);
 				const t = data.totals ?? {};
 				return {
 					layer1: `Contextual catalog: ${data.matchCount ?? 0} match(es) across ${t.total ?? 0} unified items (${t.localReady ?? 0} local ready, ${t.remoteDownloadable ?? 0} remote downloadable, ${t.narrativeOrFilm ?? 0} narrative/film).`,
@@ -2384,6 +3662,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				'Analyze the unified contextual catalog and broadcast play history to preview or materialize a concept-driven compilation draft (with pacing arc, per-track curatorial rationale, companion deduplication, and remote gem recommendations).',
 			authorityTier: 'codrive_safe',
 			drivesUi: true,
+			timeoutMs: 120_000,
 			spotlightTarget: () => ({
 				target: 'compiler-concept-architect',
 				caption: 'Concept Architect'
@@ -2418,27 +3697,10 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				refreshCatalog: z.boolean().optional().default(false)
 			}),
 			async execute(args, ctx) {
-				const out =
-					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
-						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
-						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
-				const engine = getOrCreateShowCompilerEngine({
-					out,
-					repoRoot: process.cwd(),
-					baseApiPath: '/api/local/show-compiler'
+				const data = await callCompilerEngine(ctx, 'concept-draft', {
+					method: 'POST',
+					body: JSON.stringify({ ...args, draftedBy: 'Agent Co-Drive' })
 				});
-				const res = await engine.handle(
-					new Request('http://127.0.0.1/api/local/show-compiler/concept-draft', {
-						method: 'POST',
-						headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1' },
-						body: JSON.stringify({ ...args, draftedBy: 'Agent Co-Drive' })
-					}),
-					'concept-draft'
-				);
-				const data = (await res.json()) as Record<string, any>;
-				if (!data.ok) {
-					throw new Error(data.error || 'concept_draft_failed');
-				}
 				const prop = data.proposal;
 				if (args.mode === 'create' || args.mode === 'apply') {
 					ctx.hub.dispatchUiCommand({
@@ -2482,6 +3744,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				'Run the automated 3-round deep video analysis & fresh-content critique workflow (Seed V1 -> Round 1 V2 -> Round 2 V3 -> Round 3 Version 4 operator first draft). Evaluates brand-new untouched challengers on every round, extracts FFmpeg v2 visual cinematography, and cumulatively enriches the local metadata library.',
 			authorityTier: 'codrive_safe',
 			drivesUi: true,
+			timeoutMs: 300_000,
 			spotlightTarget: () => ({
 				target: 'compiler-concept-architect',
 				caption: 'Concept Architect · 3-Round V4'
@@ -2522,27 +3785,10 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				maxAnalyzePerRound: z.number().int().min(2).max(20).optional().default(10)
 			}),
 			async execute(args, ctx) {
-				const out =
-					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
-						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
-						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
-				const engine = getOrCreateShowCompilerEngine({
-					out,
-					repoRoot: process.cwd(),
-					baseApiPath: '/api/local/show-compiler'
+				const data = await callCompilerEngine(ctx, 'concept-refine', {
+					method: 'POST',
+					body: JSON.stringify({ ...args, draftedBy: 'Agent Co-Drive · 3-Round V4' })
 				});
-				const res = await engine.handle(
-					new Request('http://127.0.0.1/api/local/show-compiler/concept-refine', {
-						method: 'POST',
-						headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1' },
-						body: JSON.stringify({ ...args, draftedBy: 'Agent Co-Drive · 3-Round V4' })
-					}),
-					'concept-refine'
-				);
-				const data = (await res.json()) as Record<string, any>;
-				if (!data.ok) {
-					throw new Error(data.error || 'concept_refine_failed');
-				}
 				const prop = data.proposal;
 				const trace = data.refinementTrace;
 				if (args.mode === 'create' || args.mode === 'apply') {
@@ -2586,32 +3832,1066 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				'Queue remote-only contextual catalog videos (by contentDids or from a drafted compilation remotePending list) for local download via ShowrunnerDownloadManager.',
 			authorityTier: 'codrive_safe',
 			drivesUi: true,
+			spotlightTarget: (args) => ({
+				target: 'station-compiler',
+				itemId: args.compId,
+				caption: 'Pulling remote clips to local intake'
+			}),
 			schema: z.object({
 				compId: z.string().regex(/^comp-\d{2}$/u).optional(),
 				contentDids: z.array(z.string().min(4).max(240)).optional()
 			}),
 			async execute(args, ctx) {
-				const out =
-					typeof ctx.runtimeEnv.DJ_SETS_OUT === 'string' && ctx.runtimeEnv.DJ_SETS_OUT.trim()
-						? resolve(ctx.runtimeEnv.DJ_SETS_OUT.trim())
-						: join(resolveArtifactRoot(ctx.runtimeEnv), 'dj-sets-drafts-v2');
-				const engine = getOrCreateShowCompilerEngine({
-					out,
-					repoRoot: process.cwd(),
-					baseApiPath: '/api/local/show-compiler'
+				const data = await callCompilerEngine(ctx, 'pull-remote', {
+					method: 'POST',
+					body: JSON.stringify(args)
 				});
-				const res = await engine.handle(
-					new Request('http://127.0.0.1/api/local/show-compiler/pull-remote', {
-						method: 'POST',
-						headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1' },
-						body: JSON.stringify(args)
-					}),
-					'pull-remote'
-				);
-				const data = (await res.json()) as Record<string, any>;
+				ctx.hub.dispatchUiCommand({
+					agentId: ctx.agentId,
+					agentLabel: ctx.agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'compiler' }
+				});
 				return {
 					layer1: `Queued ${data.added ?? 0} remote clip(s) for local download (${data.skipped ?? 0} already present/queued).`,
 					data
+				};
+			}
+		}),
+
+		// ────────────────────────────────────────────────────────────────────────
+		// 6. MASTER & DELIVER (PREFLIGHT, RENDER QUEUE, DELIVERY, BROADCAST)
+		// ────────────────────────────────────────────────────────────────────────
+		makeAction({
+			name: 'master_plan_preflight',
+			family: 'master',
+			description:
+				'Inspect broadcast render & mastering plan (`GET /plan`), optionally run a dry-run render preflight (`POST /render` with `dryRun: true`) and fetch the registered Showrunner playlist JSON (`GET /showrunner-playlist?format=json`).',
+			authorityTier: 'read',
+			schema: z.object({
+				compId: z.string().regex(/^comp-\d{2}$/u).optional(),
+				includeDryRun: z.boolean().optional().default(false),
+				includeShowrunnerPlaylist: z.boolean().optional().default(false),
+				purpose: z.enum(['broadcast', 'review']).optional().default('broadcast'),
+				audio: z.boolean().optional().default(true),
+				video: z.boolean().optional().default(false),
+				target: z.enum(['broadcast', 'publication']).optional().default('broadcast')
+			}),
+			async execute(args, ctx) {
+				const plan = await callCompilerEngine<{
+					revision?: number;
+					programming?: Record<string, any>;
+					comps?: Array<Record<string, any>>;
+				}>(ctx, 'plan');
+				const allComps = Array.isArray(plan.comps) ? plan.comps : [];
+				const selectedComps = args.compId
+					? allComps.filter((c) => c.compId === args.compId)
+					: allComps;
+				if (args.compId && selectedComps.length === 0) {
+					throw new Error(`Compilation ${args.compId} not found in render plan.`);
+				}
+				const targetIds = selectedComps.map((c) => String(c.compId));
+
+				let dryRun: Record<string, unknown> | undefined;
+				if (args.includeDryRun && targetIds.length > 0) {
+					try {
+						dryRun = await callCompilerEngine(ctx, 'render', {
+							method: 'POST',
+							body: JSON.stringify({
+								comps: targetIds,
+								dryRun: true,
+								purpose: args.purpose,
+								audio: args.audio,
+								video: args.video,
+								target: args.target
+							})
+						});
+					} catch (err) {
+						dryRun = {
+							ok: false,
+							error: err instanceof Error ? err.message : String(err)
+						};
+					}
+				}
+
+				let showrunnerPlaylist: Record<string, unknown> | undefined;
+				if (args.includeShowrunnerPlaylist && args.compId) {
+					const compPlan = selectedComps[0];
+					const digest = compPlan?.plan?.digest;
+					const revision = plan.revision;
+					if (typeof digest === 'string' && Number.isSafeInteger(revision)) {
+						try {
+							const qs = new URLSearchParams({
+								compId: args.compId,
+								revision: String(revision),
+								digest,
+								format: 'json'
+							});
+							showrunnerPlaylist = await callCompilerEngine(
+								ctx,
+								`showrunner-playlist?${qs.toString()}`
+							);
+						} catch (err) {
+							showrunnerPlaylist = {
+								ok: false,
+								error: err instanceof Error ? err.message : String(err)
+							};
+						}
+					} else {
+						showrunnerPlaylist = {
+							ok: false,
+							error: 'Compilation has no valid plan digest yet.'
+						};
+					}
+				}
+
+				const readyCount = selectedComps.filter((c) => Boolean(c.deliveryReadiness?.ok)).length;
+				const masteredCount = selectedComps.filter((c) => Boolean(c.broadcastMaster?.profileCurrent)).length;
+				return {
+					layer1: `Master preflight (${selectedComps.length} show(s), rev ${plan.revision ?? 0}): ${masteredCount} mastered, ${readyCount} delivery-ready.`,
+					data: {
+						revision: plan.revision ?? null,
+						programming: plan.programming ?? null,
+						comps: selectedComps,
+						...(dryRun ? { dryRun } : {}),
+						...(showrunnerPlaylist ? { showrunnerPlaylist } : {})
+					}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'master_render_queue_status',
+			family: 'master',
+			description:
+				'Inspect the FFmpeg compilation render & mastering queue (`GET /render-queue`) or detailed progress/logs for a specific render job (`GET /render-job?log=`).',
+			authorityTier: 'read',
+			schema: z.object({
+				log: z.string().max(300).optional()
+			}),
+			async execute(args, ctx) {
+				if (args.log?.trim()) {
+					const data = await callCompilerEngine(
+						ctx,
+						`render-job?log=${encodeURIComponent(args.log.trim())}`
+					);
+					return {
+						layer1: `Render job ${args.log}: status=${data.status ?? 'unknown'}.`,
+						data
+					};
+				}
+				const data = await callCompilerEngine<{ jobs?: Array<Record<string, any>> }>(
+					ctx,
+					'render-queue'
+				);
+				const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+				const running = jobs.filter((j) => j.status === 'running').length;
+				return {
+					layer1: `Render queue: ${running} running, ${jobs.length} total job(s).`,
+					data: { runningCount: running, jobs }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'master_start_render',
+			family: 'master',
+			description:
+				'Start a native FFmpeg compilation render + mastering job (auto-resolves state revision & plan digests). Requires 1-click operator approval in Co-Drive mode.',
+			authorityTier: 'operator_confirm',
+			drivesUi: true,
+			spotlightTarget: (args) => ({
+				target: 'station-master',
+				itemId: args.comps[0],
+				caption: `Starting ${args.purpose} render for ${args.comps.join(', ')}`
+			}),
+			approvalPrompt: (args) => ({
+				title: `Start ${args.purpose === 'review' ? 'Review' : 'Broadcast'} Render`,
+				question: `Start FFmpeg render${args.audio ? ' + audio mastering' : ''}${args.video ? ' + video re-encode' : ''}${args.autoPublish ? ' + auto-publish' : ''} for ${args.comps.join(', ')}?`
+			}),
+			schema: z
+				.object({
+					comps: z.array(z.string().regex(/^comp-\d{2}$/u)).min(1).max(20),
+					purpose: z.enum(['broadcast', 'review']).optional().default('broadcast'),
+					audio: z.boolean().optional().default(true),
+					video: z.boolean().optional().default(false),
+					target: z.enum(['broadcast', 'publication']).optional().default('broadcast'),
+					autoPublish: z.boolean().optional().default(false),
+					channelId: z.string().max(160).optional(),
+					channelName: z.string().max(160).optional()
+				})
+				.strict(),
+			async execute(args, ctx) {
+				const [state, plan] = await Promise.all([
+					callCompilerEngine<{ revision: number }>(ctx, 'state'),
+					callCompilerEngine<{ comps?: Array<Record<string, any>> }>(ctx, 'plan')
+				]);
+				const planById = new Map<string, any>(
+					(plan.comps ?? []).map((p) => [String(p.compId), p])
+				);
+				const expectedDigests: Record<string, string> = {};
+				for (const compId of args.comps) {
+					const digest = planById.get(compId)?.plan?.digest;
+					if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/u.test(digest)) {
+						throw new Error(`No valid render plan digest available for ${compId}.`);
+					}
+					expectedDigests[compId] = digest;
+				}
+				const data = await callCompilerEngine(ctx, 'render', {
+					method: 'POST',
+					body: JSON.stringify({
+						comps: args.comps,
+						revision: state.revision,
+						expectedDigests,
+						purpose: args.purpose,
+						audio: args.audio,
+						video: args.video,
+						target: args.target,
+						autoPublish: args.autoPublish,
+						...(args.channelId ? { channelId: args.channelId } : {}),
+						...(args.channelName ? { channelName: args.channelName } : {})
+					})
+				});
+				ctx.hub.dispatchUiCommand({
+					agentId: ctx.agentId,
+					agentLabel: ctx.agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'master' }
+				});
+				return {
+					layer1: data.started
+						? `Started ${args.purpose} render for ${args.comps.join(', ')}${data.log ? ` (log: ${data.log})` : ''}.`
+						: `Render already current for ${args.comps.join(', ')}.`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'master_prepare_delivery_package',
+			family: 'master',
+			description:
+				'Build the verified broadcast delivery package (playlist CSV, cues, custody manifest, and optional Showrunner branded library sync) for a mastered compilation (operator confirmed).',
+			authorityTier: 'operator_confirm',
+			drivesUi: true,
+			spotlightTarget: (args) => ({
+				target: 'station-master',
+				itemId: args.compId,
+				caption: `Preparing delivery package for ${args.compId}`
+			}),
+			approvalPrompt: (args) => ({
+				title: `Prepare Delivery Package (${args.compId})`,
+				question: `Prepare the broadcast delivery package for ${args.compId}${args.syncBrandedLibrary ? ' and sync approved branded clips to Showrunner' : ''}?`
+			}),
+			schema: z
+				.object({
+					compId: z.string().regex(/^comp-\d{2}$/u),
+					syncBrandedLibrary: z.boolean().optional().default(true)
+				})
+				.strict(),
+			async execute(args, ctx) {
+				const [state, plan] = await Promise.all([
+					callCompilerEngine<{ revision: number }>(ctx, 'state'),
+					callCompilerEngine<{ comps?: Array<Record<string, any>> }>(ctx, 'plan')
+				]);
+				const planEntry = (plan.comps ?? []).find((p) => p.compId === args.compId);
+				const expectedDigest = planEntry?.plan?.digest;
+				if (typeof expectedDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(expectedDigest)) {
+					throw new Error(`No valid plan digest available for ${args.compId}.`);
+				}
+				const data = await callCompilerEngine(ctx, 'delivery-package', {
+					method: 'POST',
+					body: JSON.stringify({
+						compId: args.compId,
+						revision: state.revision,
+						expectedDigest,
+						syncBrandedLibrary: args.syncBrandedLibrary
+					})
+				});
+				ctx.hub.dispatchUiCommand({
+					agentId: ctx.agentId,
+					agentLabel: ctx.agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'master', compId: args.compId }
+				});
+				return {
+					layer1: `Prepared broadcast delivery package for ${args.compId} (rev ${state.revision}).`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'master_broadcast_publish',
+			family: 'master',
+			description:
+				'Upload a mastered compilation wheel to Showrunner, trigger HLS encoding & broadcaster publish (`publish`), or attach an already-published wheel to a broadcaster channel (`attach_channel`). Operator confirmed.',
+			authorityTier: 'operator_confirm',
+			drivesUi: true,
+			spotlightTarget: (args) => ({
+				target: 'station-master',
+				itemId: args.compId,
+				caption:
+					args.action === 'attach_channel'
+						? `Attaching ${args.compId} to channel`
+						: `Publishing ${args.compId} to broadcast`
+			}),
+			approvalPrompt: (args) => ({
+				title:
+					args.action === 'attach_channel'
+						? `Attach ${args.compId} to Channel`
+						: `Publish ${args.compId} to Broadcast`,
+				question:
+					args.action === 'attach_channel'
+						? `Attach published wheel ${args.compId} to broadcaster channel ${args.channelName || args.channelId || '(unspecified)'}?`
+						: `Upload mastered wheel ${args.compId} to Showrunner, encode HLS${args.publishToBroadcaster ? `, and publish to broadcaster${args.channelName ? ` (${args.channelName})` : ''}` : ''}?`
+			}),
+			schema: z
+				.object({
+					action: z.enum(['publish', 'attach_channel']).default('publish'),
+					compId: z.string().regex(/^comp-\d{2}$/u),
+					channelId: z.string().max(160).optional(),
+					channelName: z.string().max(160).optional(),
+					description: z.string().max(1000).optional(),
+					publishToBroadcaster: z.boolean().optional().default(true),
+					syncBrandedLibrary: z.boolean().optional().default(true)
+				})
+				.strict(),
+			async execute(args, ctx) {
+				let data: Record<string, any>;
+				let layer1: string;
+				if (args.action === 'attach_channel') {
+					if (!args.channelId?.trim()) {
+						throw new Error('channelId is required when action is "attach_channel".');
+					}
+					data = await callCompilerEngine(ctx, 'broadcast/attach-channel', {
+						method: 'POST',
+						body: JSON.stringify({
+							compId: args.compId,
+							channelId: args.channelId.trim(),
+							...(args.channelName ? { channelName: args.channelName } : {})
+						})
+					});
+					layer1 = `Attached ${args.compId} to channel ${args.channelName || args.channelId}.`;
+				} else {
+					const [state, plan] = await Promise.all([
+						callCompilerEngine<{ revision: number }>(ctx, 'state'),
+						callCompilerEngine<{ comps?: Array<Record<string, any>> }>(ctx, 'plan')
+					]);
+					const planEntry = (plan.comps ?? []).find((p) => p.compId === args.compId);
+					const expectedDigest = planEntry?.plan?.digest;
+					data = await callCompilerEngine(ctx, 'broadcast/publish', {
+						method: 'POST',
+						body: JSON.stringify({
+							compId: args.compId,
+							revision: state.revision,
+							...(typeof expectedDigest === 'string' ? { expectedDigest } : {}),
+							...(args.description ? { description: args.description } : {}),
+							...(args.channelId ? { channelId: args.channelId } : {}),
+							...(args.channelName ? { channelName: args.channelName } : {}),
+							publishToBroadcaster: args.publishToBroadcaster,
+							syncBrandedLibrary: args.syncBrandedLibrary
+						})
+					});
+					layer1 = `Started broadcast publish pipeline for ${args.compId} (phase=${data.record?.phase ?? 'started'}).`;
+				}
+				ctx.hub.dispatchUiCommand({
+					agentId: ctx.agentId,
+					agentLabel: ctx.agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'master', compId: args.compId }
+				});
+				return { layer1, data };
+			}
+		}),
+
+		// ────────────────────────────────────────────────────────────────────────
+		// 7. SETTINGS, STORAGE LOCATIONS, DISK HYGIENE & PROVIDERS
+		// ────────────────────────────────────────────────────────────────────────
+		makeAction({
+			name: 'settings_system_status',
+			family: 'settings',
+			description:
+				'Inspect configured storage locations, discovered mounted volumes (USB/NAS), local disk usage & hygiene stats, optional dry-run sweep preview, and configured AI/video/research provider status.',
+			authorityTier: 'read',
+			schema: z.object({
+				includeDryRunSweep: z.boolean().optional().default(false)
+			}),
+			async execute(args, { runtimeEnv }) {
+				const mounts = await readMountTableAsync();
+				const providerService = createProviderSettingsService({
+					root: join(process.cwd(), '.media-studio', 'provider-settings'),
+					environment: runtimeEnv
+				});
+				const [locations, discoveredVolumes, providers] = await Promise.all([
+					listStorageLocationStatusesAsync(mounts),
+					discoverMountedVolumesAsync(mounts),
+					providerService.view().catch(() => null)
+				]);
+				const autopilot = getShowrunnerAutopilot();
+				const diskUsage = autopilot.getDiskUsage();
+				const dryRunSweep = args.includeDryRunSweep ? autopilot.runDiskSweep(true) : undefined;
+				const onlineCount = locations.filter((l) => l.online).length;
+				const configuredProviders = (providers?.providers ?? []).filter((p) => p.configured).length;
+				return {
+					layer1: `System status: ${onlineCount}/${locations.length} storage location(s) online, ${discoveredVolumes.length} mounted volume(s), ${configuredProviders} configured provider(s).`,
+					data: {
+						locations,
+						discoveredVolumes,
+						rolesCatalog: STORAGE_ROLE_CATALOG,
+						diskUsage,
+						...(dryRunSweep ? { dryRunSweep } : {}),
+						providers
+					}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'settings_storage_manage',
+			family: 'settings',
+			description:
+				'Add, update, remove, or reconnect a local/external/NAS storage location (`media_library` or `published_archive`), automatically invalidating the external drive cache.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: () => ({ target: 'station-settings', caption: 'Updating storage locations' }),
+			schema: z.object({
+				action: z.enum(['add', 'update', 'remove', 'reconnect']),
+				id: z.string().max(160).optional(),
+				label: z.string().max(160).optional(),
+				path: z.string().max(4096).optional(),
+				kind: z.enum(['local', 'external', 'nas']).optional(),
+				smbUrl: z.string().max(500).nullable().optional(),
+				roles: z.array(z.enum(['media_library', 'published_archive'])).optional(),
+				enabled: z.boolean().optional(),
+				maxScanDepth: z.number().int().min(1).max(10).optional()
+			}),
+			async execute(args, { hub, agentId, agentLabel }) {
+				let layer1: string;
+				let data: Record<string, unknown>;
+				if (args.action === 'add') {
+					if (!args.path?.trim()) throw new Error('path is required to add a storage location.');
+					const res = addOrUpdateStorageLocation({
+						id: args.id,
+						label: args.label,
+						path: args.path,
+						kind: args.kind as StorageKind | undefined,
+						smbUrl: args.smbUrl ?? null,
+						roles: args.roles as StorageRole[] | undefined,
+						enabled: args.enabled ?? true,
+						maxScanDepth: args.maxScanDepth
+					});
+					if (!res.ok) throw new Error(res.error);
+					layer1 = `Added storage location "${res.location.label}" (${res.location.path}).`;
+					data = { location: res.location };
+				} else if (args.action === 'update') {
+					if (!args.id?.trim()) throw new Error('id is required to update a storage location.');
+					const res = updateStorageLocationById(args.id.trim(), {
+						...(args.label !== undefined ? { label: args.label } : {}),
+						...(args.kind !== undefined ? { kind: args.kind as StorageKind } : {}),
+						...(args.smbUrl !== undefined ? { smbUrl: args.smbUrl } : {}),
+						...(args.roles !== undefined ? { roles: args.roles as StorageRole[] } : {}),
+						...(args.enabled !== undefined ? { enabled: args.enabled } : {}),
+						...(args.maxScanDepth !== undefined ? { maxScanDepth: args.maxScanDepth } : {})
+					});
+					if (!res.ok) throw new Error(res.error);
+					layer1 = `Updated storage location "${res.location.label}".`;
+					data = { location: res.location };
+				} else if (args.action === 'remove') {
+					if (!args.id?.trim()) throw new Error('id is required to remove a storage location.');
+					const res = removeStorageLocationById(args.id.trim());
+					layer1 = res.removed
+						? `Removed storage location ${args.id}.`
+						: `Storage location ${args.id} was not found.`;
+					data = { removed: res.removed };
+				} else {
+					if (!args.id?.trim()) throw new Error('id is required to reconnect a NAS storage location.');
+					const res = await reconnectNasStorageLocation(args.id.trim());
+					if (!res.ok) throw new Error(res.message || 'NAS reconnect failed.');
+					layer1 = res.message || `Reconnected NAS storage location ${args.id}.`;
+					data = res as unknown as Record<string, unknown>;
+				}
+				invalidateExternalDriveCache();
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'settings' }
+				});
+				return { layer1, data };
+			}
+		}),
+
+		makeAction({
+			name: 'settings_disk_hygiene_sweep',
+			family: 'settings',
+			description:
+				'Run the studio disk hygiene sweep to archive & prune eligible published broadcast wheels and trim local branded video cache (operator confirmed).',
+			authorityTier: 'operator_confirm',
+			drivesUi: true,
+			spotlightTarget: () => ({ target: 'station-settings', caption: 'Running disk hygiene sweep' }),
+			approvalPrompt: (args) => ({
+				title: args.dryRun ? 'Preview Disk Hygiene Sweep' : 'Run Disk Hygiene Sweep',
+				question: args.dryRun
+					? 'Run a non-destructive dry-run disk hygiene sweep preview?'
+					: 'Archive & prune eligible published broadcast wheels and enforce local branded cache limits now?'
+			}),
+			schema: z
+				.object({
+					dryRun: z.boolean().optional().default(false)
+				})
+				.strict(),
+			async execute(args, { hub, agentId, agentLabel }) {
+				const autopilot = getShowrunnerAutopilot();
+				const sweep = autopilot.runDiskSweep(args.dryRun);
+				const diskUsage = autopilot.getDiskUsage();
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'settings' }
+				});
+				const reclaimedMb = Math.round((sweep.freedBytes / (1024 * 1024)) * 10) / 10;
+				return {
+					layer1: `${args.dryRun ? 'Dry-run disk' : 'Disk'} hygiene sweep: ${reclaimedMb} MB ${args.dryRun ? 'reclaimable' : 'reclaimed'} (${sweep.publishedWheelsPruned.length} wheel(s), ${sweep.brandedCacheEvicted} branded clip(s)).`,
+					data: { sweep, diskUsage }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'settings_provider_test',
+			family: 'settings',
+			description:
+				'Test live read-only credential connectivity for a configured video, AI, or research provider (fal, runway, kling, replicate, comfy, openrouter, anthropic, openai, exa, jina, voyage).',
+			authorityTier: 'codrive_safe',
+			schema: z.object({
+				providerId: z.enum([
+					'fal',
+					'runway',
+					'kling',
+					'replicate',
+					'comfy',
+					'openrouter',
+					'anthropic',
+					'openai',
+					'exa',
+					'jina',
+					'voyage'
+				])
+			}),
+			async execute(args, { runtimeEnv }) {
+				const svc = createProviderSettingsService({
+					root: join(process.cwd(), '.media-studio', 'provider-settings'),
+					environment: runtimeEnv
+				});
+				const view = await svc.test(args.providerId);
+				const tested = view.providers.find((p) => p.id === args.providerId);
+				return {
+					layer1: `Provider ${args.providerId} test: ${tested?.status ?? 'unknown'}${tested?.message ? ` — ${tested.message}` : ''}.`,
+					data: { provider: tested ?? null, revision: view.revision }
+				};
+			}
+		}),
+
+		// ────────────────────────────────────────────────────────────────────────
+		// 8. END-TO-END WORKFLOW MACROS
+		// ────────────────────────────────────────────────────────────────────────
+		makeAction({
+			name: 'studio_workflow_triage_uploads',
+			family: 'workflow',
+			description:
+				'End-to-end incoming uploads triage macro: poll Showrunner, run local QC on unanalyzed clips, sync creator attribution handles, validate against SIGNAL, sync local Show Compiler catalog, refresh Branding UI, and return exact SHAs ready for approval/rebrand.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			timeoutMs: 120_000,
+			spotlightTarget: () => ({ target: 'station-branding', caption: 'Triaging incoming uploads' }),
+			schema: z.object({
+				pollShowrunner: z.boolean().optional().default(true),
+				analyzeQc: z.boolean().optional().default(true),
+				syncHandles: z.boolean().optional().default(true),
+				validateSignal: z.boolean().optional().default(true),
+				syncCompilerCatalog: z.boolean().optional().default(true)
+			}),
+			async execute(args, ctx) {
+				const warnings: string[] = [];
+				let polled = false;
+				if (args.pollShowrunner) {
+					try {
+						const safeCodriveOnly = ctx.hub.getDrivingState().drivingMode === 'codrive';
+						await getShowrunnerAutopilot().pollNow(
+							'manual',
+							safeCodriveOnly ? { safeCodriveOnly: true } : undefined
+						);
+						polled = true;
+					} catch (err) {
+						warnings.push(`pollNow: ${err instanceof Error ? err.message : String(err)}`);
+					}
+				}
+
+				const initialList = listBrandingReviews(ctx.runtimeEnv);
+				const unanalyzedShas = initialList.items
+					.filter((it) => !it.isTest && !it.probeError && !it.analysis)
+					.map((it) => it.sourceSha256);
+
+				let qcResult: {
+					analyzedCount: number;
+					cachedCount: number;
+					warnings: Array<{ fileName: string; message: string }>;
+				} | null = null;
+				if (args.analyzeQc && unanalyzedShas.length > 0 && !ctx.signal.aborted) {
+					try {
+						const res = await analyzeBrandingReviews(ctx.runtimeEnv, unanalyzedShas, false);
+						qcResult = {
+							analyzedCount: res.analyzedCount,
+							cachedCount: res.cachedCount,
+							warnings: res.warnings
+						};
+					} catch (err) {
+						warnings.push(`analyzeQc: ${err instanceof Error ? err.message : String(err)}`);
+					}
+				}
+
+				let handleSync: Awaited<ReturnType<typeof syncAllCreatorAttributions>> | null = null;
+				if (args.syncHandles && !ctx.signal.aborted) {
+					try {
+						handleSync = await syncAllCreatorAttributions(ctx.runtimeEnv);
+					} catch (err) {
+						warnings.push(`syncHandles: ${err instanceof Error ? err.message : String(err)}`);
+					}
+				}
+
+				let signalSummary: Record<string, unknown> | null = null;
+				if (args.validateSignal && !ctx.signal.aborted) {
+					try {
+						const validated = await validateBrandingReviews(ctx.runtimeEnv);
+						signalSummary = validated.summary as unknown as Record<string, unknown>;
+					} catch (err) {
+						warnings.push(`validateSignal: ${err instanceof Error ? err.message : String(err)}`);
+					}
+				}
+
+				let compilerSync: Record<string, unknown> | null = null;
+				if (args.syncCompilerCatalog && !ctx.signal.aborted) {
+					try {
+						compilerSync = await callCompilerEngine(ctx, 'sync-local', { method: 'POST' });
+					} catch (err) {
+						warnings.push(`syncCompilerCatalog: ${err instanceof Error ? err.message : String(err)}`);
+					}
+				}
+
+				const finalList = listBrandingReviews(ctx.runtimeEnv);
+				const realItems = finalList.items.filter((it) => !it.isTest);
+				const flaggedShas: string[] = [];
+				const missingHandleShas: string[] = [];
+				const readyToApproveShas: string[] = [];
+				const readyToRebrandShas: string[] = [];
+
+				for (const it of realItems) {
+					const isFlagged = Boolean(
+						it.probeError ||
+							it.contextFlags?.length ||
+							it.analysis?.safetyStatus === 'needs_review' ||
+							it.analysis?.safetyStatus === 'blocked'
+					);
+					if (isFlagged) flaggedShas.push(it.sourceSha256);
+					if (!it.label.handle.trim()) missingHandleShas.push(it.sourceSha256);
+					if (it.decision === 'approved' && !it.brandedPath) {
+						readyToRebrandShas.push(it.sourceSha256);
+					} else if (!isFlagged && it.label.handle.trim() && it.decision !== 'approved' && it.decision !== 'held') {
+						readyToApproveShas.push(it.sourceSha256);
+					}
+				}
+
+				ctx.hub.dispatchUiCommand({
+					agentId: ctx.agentId,
+					agentLabel: ctx.agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'branding' }
+				});
+
+				return {
+					layer1: `Triage complete: ${readyToApproveShas.length} ready to approve, ${readyToRebrandShas.length} ready to re-brand, ${missingHandleShas.length} missing handles, ${flaggedShas.length} flagged.`,
+					data: {
+						polled,
+						qcResult,
+						handleSync,
+						signalSummary,
+						compilerSync,
+						summary: finalList.summary,
+						readyToApproveShas,
+						readyToRebrandShas,
+						missingHandleShas,
+						flaggedShas,
+						warnings
+					}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_workflow_point_and_fix',
+			family: 'workflow',
+			description:
+				'Co-Drive precision macro: navigate to a station, select an item, spotlight it with the virtual Agent Cursor, optionally control the preview player, apply a Branding label fix or Show Compiler metadata correction, and refresh the live UI.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			timeoutMs: 120_000,
+			spotlightTarget: (args) => ({
+				target: args.spotlightTarget ?? `station-${args.station}`,
+				itemId: args.selectItemId,
+				caption: args.caption
+			}),
+			schema: z.object({
+				station: z.enum(['inbox', 'branding', 'compiler', 'master', 'signal', 'settings']),
+				selectItemId: z.string().max(200).optional(),
+				spotlightTarget: z.string().max(120).optional(),
+				caption: z.string().trim().min(1).max(140),
+				playerControl: z
+					.object({
+						action: z.enum(['play', 'pause', 'intro', 'outro', 'seek', 'variant']),
+						seconds: z.number().finite().min(-3600).max(14400).optional(),
+						variant: z.enum(['branded', 'original']).optional()
+					})
+					.optional(),
+				brandingFix: z
+					.object({
+						sourceSha256: z.string().regex(/^[a-f0-9]{64}$/u),
+						title: z.string().trim().min(1).max(200).optional(),
+						artist: z.string().trim().min(1).max(200).optional(),
+						handle: z.string().max(160).optional(),
+						template: z.enum(['collection-standard', 'music-video', 'bumper']).optional(),
+						isPremiere: z.boolean().optional(),
+						decision: z.enum(BRANDING_DECISIONS).optional(),
+						note: z.string().max(2000).optional()
+					})
+					.optional(),
+				compilerFix: z
+					.object({
+						itemId: z.string().min(1).max(4096),
+						patch: z.object({
+							creatorName: z.string().max(300).optional(),
+							creatorDid: z.string().max(300).optional(),
+							contentDid: z.string().max(300).optional(),
+							label: z.string().max(200).optional(),
+							artist: z.string().max(300).optional(),
+							genre: z.string().max(120).optional(),
+							brandingLabel: z.string().max(200).optional(),
+							note: z.string().max(2000).optional()
+						})
+					})
+					.optional()
+			}),
+			async execute(args, ctx) {
+				const { hub, agentId, agentLabel } = ctx;
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'navigate_station',
+					payload: { station: args.station }
+				});
+				if (args.selectItemId) {
+					hub.dispatchUiCommand({
+						agentId,
+						agentLabel,
+						type: 'select_item',
+						payload: { station: args.station, itemId: args.selectItemId }
+					});
+				}
+				const cursor = hub.setAgentCursor({
+					agentId,
+					agentLabel,
+					target: args.spotlightTarget ?? null,
+					itemId: args.selectItemId ?? null,
+					caption: args.caption,
+					ttlMs: 8_000
+				});
+				if (args.playerControl) {
+					hub.dispatchUiCommand({
+						agentId,
+						agentLabel,
+						type: 'player_control',
+						payload: {
+							action: args.playerControl.action,
+							...(args.playerControl.seconds !== undefined ? { seconds: args.playerControl.seconds } : {}),
+							...(args.playerControl.variant ? { variant: args.playerControl.variant } : {})
+						}
+					});
+				}
+
+				let savedBranding: Record<string, unknown> | null = null;
+				if (args.brandingFix) {
+					const bf = args.brandingFix;
+					const list = listBrandingReviews(ctx.runtimeEnv);
+					const current = list.items.find((i) => i.sourceSha256 === bf.sourceSha256);
+					if (!current) throw new Error(`Video ${bf.sourceSha256} not found in intake.`);
+					let normalizedHandle = current.label.handle;
+					let platform = current.label.platform || 'X';
+					if (bf.handle !== undefined) {
+						if (bf.handle.trim() === '') {
+							normalizedHandle = '';
+						} else {
+							const norm = normalizeAttributionHandle(bf.handle, platform);
+							if (!norm) throw new Error(`Invalid attribution handle: ${bf.handle}`);
+							normalizedHandle = norm.handle;
+							platform = norm.platform;
+						}
+					}
+					const saved = saveBrandingReview(ctx.runtimeEnv, {
+						sourceSha256: current.sourceSha256,
+						sourcePath: current.filePath,
+						title: bf.title ?? current.label.title,
+						artist: bf.artist ?? current.label.artist,
+						handle: normalizedHandle,
+						platform,
+						template: bf.template ?? current.label.template ?? 'collection-standard',
+						...(bf.isPremiere !== undefined ? { isPremiere: bf.isPremiere } : {}),
+						decision: bf.decision ?? current.decision,
+						note: bf.note ?? current.note,
+						reviewerName: agentLabel,
+						expectedUpdatedAt: current.updatedAt
+					});
+					savedBranding = projectBrandingReviewRecord(saved) as unknown as Record<string, unknown>;
+				}
+
+				let savedCompilerFix: Record<string, unknown> | null = null;
+				if (args.compilerFix) {
+					const current = await callCompilerEngine<{ revision: number }>(ctx, 'corrections');
+					savedCompilerFix = await callCompilerEngine(ctx, 'corrections', {
+						method: 'PUT',
+						body: JSON.stringify({
+							revision: current.revision,
+							entries: { [args.compilerFix.itemId]: args.compilerFix.patch }
+						})
+					});
+				}
+
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: {
+						station: args.station,
+						...(args.selectItemId ? { selectItemId: args.selectItemId } : {})
+					}
+				});
+
+				return {
+					layer1: `Point-and-fix on ${args.station}${args.selectItemId ? ` (${args.selectItemId})` : ''}: "${args.caption}"${savedBranding ? ' · branding updated' : ''}${savedCompilerFix ? ' · compiler correction saved' : ''}.`,
+					data: {
+						station: args.station,
+						cursor,
+						...(savedBranding ? { brandingFix: savedBranding } : {}),
+						...(savedCompilerFix ? { compilerFix: savedCompilerFix } : {})
+					}
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_workflow_prep_broadcast',
+			family: 'workflow',
+			description:
+				'End-to-end broadcast readiness macro: sync local catalog, analyze missing clips, compute (and optionally apply) transition suggestions, run plan/analytics/dry-run/channels/broadcast status/branded upload sync preflights, optionally navigate to Master & Deliver, and return a clean Go/No-Go checklist.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			timeoutMs: 120_000,
+			spotlightTarget: (args) => ({
+				target: 'station-master',
+				itemId: args.compId,
+				caption: `Preparing broadcast checklist for ${args.compId}`
+			}),
+			schema: z.object({
+				compId: z.string().regex(/^comp-\d{2}$/u),
+				syncLocal: z.boolean().optional().default(true),
+				analyzeMissing: z.boolean().optional().default(true),
+				applySuggestedTransitions: z.boolean().optional().default(false),
+				navigateToMaster: z.boolean().optional().default(true)
+			}),
+			async execute(args, ctx) {
+				const blockers: string[] = [];
+				const advisories: string[] = [];
+				const nextRecommendedActions: string[] = [];
+
+				let localSync: Record<string, unknown> | null = null;
+				if (args.syncLocal) {
+					try {
+						localSync = await callCompilerEngine(ctx, 'sync-local', { method: 'POST' });
+					} catch (err) {
+						advisories.push(`sync-local skipped: ${err instanceof Error ? err.message : String(err)}`);
+					}
+				}
+
+				let analysis: Record<string, unknown> | null = null;
+				if (args.analyzeMissing && !ctx.signal.aborted) {
+					try {
+						analysis = await callCompilerEngine(ctx, 'analyze-intelligence', {
+							method: 'POST',
+							body: JSON.stringify({ compId: args.compId, force: false })
+						});
+					} catch (err) {
+						advisories.push(`analyze-intelligence: ${err instanceof Error ? err.message : String(err)}`);
+					}
+				}
+
+				let transitionSuggestions: Record<string, any> | null = null;
+				let appliedTransitionCount = 0;
+				if (!ctx.signal.aborted) {
+					try {
+						transitionSuggestions = await callCompilerEngine(
+							ctx,
+							`transition-suggestions?compId=${encodeURIComponent(args.compId)}`
+						);
+						if (
+							args.applySuggestedTransitions &&
+							Array.isArray(transitionSuggestions?.suggestions) &&
+							transitionSuggestions.suggestions.length > 0
+						) {
+							const state = await callCompilerEngine<{
+								revision: number;
+								comps: Array<Record<string, any>>;
+							}>(ctx, 'state');
+							const comp = (state.comps ?? []).find((c) => c.id === args.compId);
+							if (comp) {
+								const items: Array<Record<string, any>> = Array.isArray(comp.items)
+									? comp.items.map((it: any) => ({ ...it }))
+									: (comp.clipIds ?? []).map((id: string) => ({ id, kind: 'clip' }));
+								for (const s of transitionSuggestions.suggestions) {
+									if (items[s.index]) {
+										items[s.index] = {
+											...items[s.index],
+											transitionToNext: { ...s.suggested, source: 'agent' }
+										};
+										appliedTransitionCount += 1;
+									}
+								}
+								await callCompilerEngine(ctx, 'state', {
+									method: 'PUT',
+									body: JSON.stringify({
+										revision: state.revision,
+										comps: state.comps.map((c) => (c.id === args.compId ? { ...comp, items } : c))
+									})
+								});
+							}
+						}
+					} catch (err) {
+						advisories.push(`transitions: ${err instanceof Error ? err.message : String(err)}`);
+					}
+				}
+
+				const [plan, analytics, dryRun, channels, broadcastStatus, brandedUploadSync] =
+					await Promise.all([
+						callCompilerEngine(ctx, 'plan').catch((err) => ({
+							ok: false,
+							error: err instanceof Error ? err.message : String(err)
+						})),
+						callCompilerEngine(ctx, `analytics?compId=${encodeURIComponent(args.compId)}`).catch(
+							(err) => ({
+								ok: false,
+								error: err instanceof Error ? err.message : String(err)
+							})
+						),
+						callCompilerEngine(ctx, 'render', {
+							method: 'POST',
+							body: JSON.stringify({ comps: [args.compId], dryRun: true, audio: true })
+						}).catch((err) => ({
+							ok: false,
+							error: err instanceof Error ? err.message : String(err)
+						})),
+						callCompilerEngine(ctx, 'broadcast/channels').catch((err) => ({
+							ok: false,
+							channels: [],
+							error: err instanceof Error ? err.message : String(err)
+						})),
+						callCompilerEngine(
+							ctx,
+							`broadcast/status?compId=${encodeURIComponent(args.compId)}&poll=1`
+						).catch((err) => ({
+							ok: false,
+							records: {},
+							error: err instanceof Error ? err.message : String(err)
+						})),
+						getShowrunnerBrandedUploadManager()
+							.inspectSyncSummary(ctx.runtimeEnv)
+							.catch(() => null)
+					]);
+
+				const planComp = Array.isArray((plan as any).comps)
+					? (plan as any).comps.find((p: any) => p.compId === args.compId)
+					: null;
+				if (!planComp) {
+					blockers.push(`Compilation ${args.compId} not found in Show Compiler plan.`);
+				} else {
+					if (planComp.refusal) {
+						blockers.push(`Plan refused: ${planComp.refusal.message ?? planComp.refusal.code}`);
+					}
+					if (Array.isArray(planComp.technicalIssues) && planComp.technicalIssues.length > 0) {
+						blockers.push(`${planComp.technicalIssues.length} technical source issue(s) found.`);
+					}
+					if (!planComp.deliveryReadiness?.ok) {
+						const issueCount = (planComp.deliveryReadiness?.issues ?? []).length;
+						advisories.push(`Delivery readiness reports ${issueCount} metadata/custody issue(s).`);
+					}
+					if (!planComp.broadcastMaster?.profileCurrent) {
+						nextRecommendedActions.push(`Run master_start_render for ${args.compId}`);
+					} else {
+						nextRecommendedActions.push(`Run master_broadcast_publish for ${args.compId}`);
+					}
+				}
+
+				if ((dryRun as any).ok === false) {
+					blockers.push(`Render dry-run failed: ${(dryRun as any).error}`);
+				}
+				if (brandedUploadSync && brandedUploadSync.pendingUploadCount > 0) {
+					advisories.push(
+						`${brandedUploadSync.pendingUploadCount} approved branded video(s) still pending Showrunner library upload.`
+					);
+				}
+				if (!Array.isArray((channels as any).channels) || (channels as any).channels.length === 0) {
+					advisories.push('No broadcaster channels returned (verify Showrunner connection before publish).');
+				}
+
+				if (args.navigateToMaster) {
+					ctx.hub.dispatchUiCommand({
+						agentId: ctx.agentId,
+						agentLabel: ctx.agentLabel,
+						type: 'navigate_station',
+						payload: { station: 'master' }
+					});
+					ctx.hub.dispatchUiCommand({
+						agentId: ctx.agentId,
+						agentLabel: ctx.agentLabel,
+						type: 'select_item',
+						payload: { station: 'master', itemId: args.compId }
+					});
+					ctx.hub.dispatchUiCommand({
+						agentId: ctx.agentId,
+						agentLabel: ctx.agentLabel,
+						type: 'refresh_station',
+						payload: { station: 'master', compId: args.compId }
+					});
+				}
+
+				const go = blockers.length === 0;
+				return {
+					layer1: `Broadcast preflight for ${args.compId}: ${go ? 'GO' : 'NO-GO'} (${blockers.length} blocker(s), ${advisories.length} advisory item(s)).`,
+					data: {
+						compId: args.compId,
+						go,
+						blockers,
+						advisories,
+						nextRecommendedActions,
+						localSync,
+						analysis,
+						transitionSuggestions,
+						appliedTransitionCount,
+						plan: planComp,
+						analytics,
+						dryRun,
+						channels: (channels as any).channels ?? [],
+						broadcastRecord: (broadcastStatus as any).records?.[args.compId] ?? null,
+						brandedUploadSync
+					}
 				};
 			}
 		})
@@ -2629,12 +4909,16 @@ export function getStudioActionRegistry(): Map<string, StudioActionDefinition> {
 
 export function listStudioMcpTools(): Array<{
 	name: string;
+	family: StudioActionDefinition['family'];
+	authorityTier: AuthorityTier;
 	description: string;
 	inputSchema: Record<string, unknown>;
 	annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
 }> {
 	return [...getStudioActionRegistry().values()].map((a) => ({
 		name: a.name,
+		family: a.family,
+		authorityTier: a.authorityTier,
 		description: `[${a.family} · ${a.authorityTier}] ${a.description}`,
 		inputSchema: a.inputSchema,
 		annotations: {

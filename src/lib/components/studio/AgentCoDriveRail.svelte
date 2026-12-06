@@ -1,12 +1,13 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <!-- Copyright (c) 2026 Nexartis, LLC. All rights reserved. -->
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import type {
 		AgentChatEntry,
 		AgentOsHubSnapshot,
 		AgentPromptCard,
+		AgentTurnState,
 		DrivingMode
 	} from '$lib/server/agent-os/types';
 	import type {
@@ -19,13 +20,17 @@
 		open: boolean;
 		snapshot: AgentOsHubSnapshot | null;
 		backend?: AgentBackendPublicView | null;
+		prefillPrompt?: { text: string; seq: number } | null;
+		turnState?: AgentTurnState | null;
 		onClose: () => void;
-		onSendMessage: (text: string) => Promise<void>;
+		onSendMessage: (text: string, signal?: AbortSignal) => Promise<void>;
 		onRespondPrompt: (promptId: string, optionId: string) => Promise<void>;
 		onSetMode: (mode: DrivingMode) => Promise<void>;
 		onTakeWheel: () => Promise<void>;
 		onResumeAgent: () => Promise<void>;
 		onToggleSignals: (enabled: boolean) => Promise<void>;
+		onAbortTurn?: () => Promise<void>;
+		onClearThread?: () => Promise<void>;
 		onSaveBackend?: (patch: AgentBackendPatch) => Promise<AgentBackendPublicView>;
 		onTestBackend?: () => Promise<{ ok: boolean; latencyMs: number; replyPreview?: string; error?: string }>;
 	}
@@ -34,6 +39,8 @@
 		open,
 		snapshot,
 		backend = null,
+		prefillPrompt = null,
+		turnState = null,
 		onClose,
 		onSendMessage,
 		onRespondPrompt,
@@ -41,17 +48,91 @@
 		onTakeWheel,
 		onResumeAgent,
 		onToggleSignals,
+		onAbortTurn,
+		onClearThread,
 		onSaveBackend,
 		onTestBackend
 	}: Props = $props();
 
 	type OaeiDepth = 'L1' | 'L2' | 'L3';
+	type StationKey = 'inbox' | 'branding' | 'compiler' | 'master' | 'signal' | 'settings';
+
+	interface QuickAction {
+		label: string;
+		text: string;
+	}
+
+	const STATION_CONFIG: Record<StationKey, { placeholder: string; actions: QuickAction[] }> = {
+		inbox: {
+			placeholder: 'Poll Showrunner, check downloads, or triage inbox…',
+			actions: [
+				{ label: 'Poll Showrunner', text: 'Poll Showrunner' },
+				{ label: 'Check downloads', text: 'Check downloads' },
+				{ label: 'Missing handles', text: 'Check missing handles' },
+				{ label: 'Open Brand & Label', text: 'Open Brand & Label' }
+			]
+		},
+		branding: {
+			placeholder: 'Check outro, research handle, run QC, or re-brand…',
+			actions: [
+				{ label: 'Check outro', text: 'Check outro' },
+				{ label: 'Run QC', text: 'Run QC' },
+				{ label: 'Find handle', text: 'Research creator handle for this clip' },
+				{ label: 'Re-brand clip', text: 'Re-brand this clip' }
+			]
+		},
+		compiler: {
+			placeholder: 'Draft a V4 show, analyze flow, or control playback…',
+			actions: [
+				{ label: 'Draft V4 from concept', text: 'Draft a V4 show from concept' },
+				{ label: 'Analyze show flow', text: 'Analyze show flow and pacing' },
+				{ label: 'Suggest transitions', text: 'Suggest transitions for this show' },
+				{ label: 'What do you see?', text: 'What do you see?' }
+			]
+		},
+		master: {
+			placeholder: 'Check broadcast readiness, HLS status, or jump stations…',
+			actions: [
+				{ label: 'Broadcast status', text: 'Check broadcast readiness and HLS status' },
+				{ label: 'Night overview', text: 'Show night overview' },
+				{ label: 'Open Compiler', text: 'Open Show Compiler' },
+				{ label: 'Open SIGNAL', text: 'Open SIGNAL' }
+			]
+		},
+		signal: {
+			placeholder: 'Research cast, inspect ontology, sync handles, or open Flipper…',
+			actions: [
+				{ label: 'SIGNAL overview', text: 'Inspect SIGNAL overview' },
+				{ label: 'Entity ontology', text: 'Inspect SIGNAL entity ontology' },
+				{ label: 'Sync handles → Brand', text: 'Sync verified SIGNAL handles to Brand Review' },
+				{ label: 'Open Flipper', text: 'Open SIGNAL Flipper' }
+			]
+		},
+		settings: {
+			placeholder: 'Inspect system health, MCP status, or switch stations…',
+			actions: [
+				{ label: 'System health', text: 'Inspect system health and MCP status' },
+				{ label: 'Poll Showrunner', text: 'Poll Showrunner' },
+				{ label: 'Missing handles', text: 'Check missing handles' },
+				{ label: 'Open Compiler', text: 'Open Show Compiler' }
+			]
+		}
+	};
+
 	let depth = $state<OaeiDepth>('L1');
 	let draft = $state('');
 	let sending = $state(false);
 	let sendError = $state('');
 	let busyPromptId = $state('');
+	let promptErrors = $state<Record<string, string>>({});
 	let feedEl = $state<HTMLElement | null>(null);
+	let composerInputEl = $state<HTMLInputElement | null>(null);
+	let activeAbortController: AbortController | null = null;
+
+	// Two-step inline Clear Thread state (zero window.confirm)
+	let clearConfirmArmed = $state(false);
+	let clearingThread = $state(false);
+	let clearConfirmTimer: ReturnType<typeof setTimeout> | null = null;
 
 	// Inline Agent Backend configurator (Google Gemini / OpenRouter / Local Director / External MCP)
 	let backendPanelOpen = $state(false);
@@ -62,6 +143,17 @@
 	let backendSaving = $state(false);
 	let backendTesting = $state(false);
 	let backendFeedback = $state<{ tone: 'ok' | 'err'; text: string } | null>(null);
+
+	onDestroy(() => {
+		if (clearConfirmTimer) {
+			clearTimeout(clearConfirmTimer);
+			clearConfirmTimer = null;
+		}
+		if (activeAbortController) {
+			activeAbortController.abort();
+			activeAbortController = null;
+		}
+	});
 
 	$effect(() => {
 		if (backend && !backendSaving) {
@@ -90,35 +182,62 @@
 	const agents = $derived(snapshot?.agents ?? []);
 	const externalAgents = $derived(agents.filter((a) => a.transport !== 'internal-director'));
 	const anyDriving = $derived(agents.some((a) => a.status === 'driving'));
+	const activeAgent = $derived(
+		agents.find((a) => a.status === 'thinking' || a.status === 'driving') ?? null
+	);
+	const showActiveTurnBanner = $derived(
+		sending || Boolean(turnState?.active) || Boolean(activeAgent)
+	);
+	const activeBannerAgentLabel = $derived(
+		turnState?.agentLabel ||
+			activeAgent?.label ||
+			(backend?.provider === 'gemini' || backend?.provider === 'openrouter'
+				? backendBadgeLabel
+				: 'Director')
+	);
+	const activeBannerStatusText = $derived(
+		turnState?.statusText || activeAgent?.currentAction || 'Thinking & running tools…'
+	);
+	const activeStepBadge = $derived.by(() => {
+		if (!turnState || turnState.stepIndex <= 0) return '';
+		return turnState.maxSteps
+			? `Step ${turnState.stepIndex}/${turnState.maxSteps}`
+			: `Step ${turnState.stepIndex}`;
+	});
+	const recentTurnSteps = $derived((turnState?.steps ?? []).slice(-3));
+	const pendingPrompts = $derived<AgentPromptCard[]>(snapshot?.pendingPrompts ?? []);
 	const chatEntries = $derived<AgentChatEntry[]>(snapshot?.recentChat ?? []);
 	const telemetry = $derived(snapshot?.telemetry ?? null);
 
-	const QUICK_ACTIONS = $derived(
-		telemetry?.station === 'signal'
-			? [
-					{ label: 'Assemble show issue', text: 'Inspect SIGNAL overview and research unverified cast' },
-					{ label: 'Entity ontology', text: 'Inspect SIGNAL entity ontology graph' },
-					{ label: 'Sync handles → Brand', text: 'Sync verified SIGNAL handles to Brand Review' },
-					{ label: 'Open Flipper', text: 'Switch SIGNAL to Flipper view' }
-				]
-			: telemetry?.station === 'compiler'
-				? [
-						{ label: 'Draft from concept', text: 'Use compiler_draft_from_concept to propose a themed compilation from unplayed & rested gems' },
-						{ label: 'Search all sources', text: 'Query compiler_contextual_catalog across all local and remote sources for narrative & cinematic tracks' },
-						{ label: 'Analyze show flow', text: 'Run compiler_programming_analytics on the active show and suggest pacing improvements' },
-						{ label: 'Suggest transitions', text: 'Run compiler_suggest_transitions on the active show and recommend boundary fades' }
-					]
-				: [
-						{ label: 'What do you see?', text: 'What do you see?' },
-						{ label: 'Check outro', text: 'Check outro' },
-						{ label: 'Creator handles', text: 'Open creator directory' },
-						{ label: 'Poll Showrunner', text: 'Poll showrunner' }
-					]
+	const activeStationKey = $derived.by<StationKey>(() => {
+		const raw = telemetry?.station ?? 'compiler';
+		if (raw in STATION_CONFIG) return raw as StationKey;
+		return 'compiler';
+	});
+	const QUICK_ACTIONS = $derived(STATION_CONFIG[activeStationKey].actions);
+	const composerPlaceholder = $derived(STATION_CONFIG[activeStationKey].placeholder);
+
+	const agentDotStatusLabel = $derived(
+		anyDriving
+			? 'Agent actively driving studio'
+			: showActiveTurnBanner
+				? 'Agent thinking or running tools'
+				: externalAgents.length > 0
+					? 'External MCP agent connected'
+					: 'Director idle and ready'
 	);
 
 	async function scrollBottom(): Promise<void> {
 		await tick();
 		if (feedEl) feedEl.scrollTop = feedEl.scrollHeight;
+	}
+
+	async function focusComposerAtEnd(): Promise<void> {
+		await tick();
+		if (!composerInputEl) return;
+		composerInputEl.focus();
+		const len = composerInputEl.value.length;
+		composerInputEl.setSelectionRange(len, len);
 	}
 
 	$effect(() => {
@@ -127,20 +246,126 @@
 		}
 	});
 
+	let prevOpen = false;
+	$effect(() => {
+		if (open && !prevOpen) {
+			void focusComposerAtEnd();
+		}
+		prevOpen = open;
+	});
+
+	let lastPrefillSeq = 0;
+	$effect(() => {
+		const next = prefillPrompt;
+		if (!next || next.seq <= lastPrefillSeq) return;
+		lastPrefillSeq = next.seq;
+		draft = next.text;
+		if (open) {
+			void focusComposerAtEnd();
+		}
+	});
+
+	function isAbortError(cause: unknown): boolean {
+		return Boolean(cause && typeof cause === 'object' && (cause as { name?: string }).name === 'AbortError');
+	}
+
 	async function submit(customText?: string): Promise<void> {
 		const text = (customText ?? draft).trim();
 		if (!text || sending) return;
+		const ctrl = new AbortController();
+		activeAbortController = ctrl;
 		sending = true;
 		sendError = '';
 		if (!customText) draft = '';
 		try {
-			await onSendMessage(text);
+			await onSendMessage(text, ctrl.signal);
 			await scrollBottom();
 		} catch (cause) {
-			sendError = cause instanceof Error ? cause.message : 'Could not deliver Co-Drive message.';
-			if (!customText) draft = text;
+			if (ctrl.signal.aborted || isAbortError(cause)) {
+				// Clean cancellation: suppress red error banner and keep draft cleared.
+			} else {
+				sendError = cause instanceof Error ? cause.message : 'Could not deliver Co-Drive message.';
+				if (!customText) draft = text;
+			}
 		} finally {
+			if (activeAbortController === ctrl) {
+				activeAbortController = null;
+			}
 			sending = false;
+		}
+	}
+
+	$effect(() => {
+		if (!open || !backendPanelOpen || typeof window === 'undefined') return;
+		const onWindowKeydown = (e: KeyboardEvent) => {
+			if (e.key !== 'Escape' || e.defaultPrevented) return;
+			if (document.querySelector('dialog[open], [role="dialog"], [aria-modal="true"]')) return;
+			e.preventDefault();
+			e.stopPropagation();
+			backendPanelOpen = false;
+		};
+		window.addEventListener('keydown', onWindowKeydown, { capture: true });
+		return () => {
+			window.removeEventListener('keydown', onWindowKeydown, { capture: true });
+		};
+	});
+
+	async function abortActiveTurn(): Promise<void> {
+		if (activeAbortController) {
+			activeAbortController.abort();
+			activeAbortController = null;
+		}
+		if (!onAbortTurn) return;
+		try {
+			await onAbortTurn();
+		} catch (cause) {
+			sendError = cause instanceof Error ? cause.message : 'Failed to stop active Co-Drive turn.';
+		}
+	}
+
+	function resetClearConfirm(): void {
+		if (clearConfirmTimer) {
+			clearTimeout(clearConfirmTimer);
+			clearConfirmTimer = null;
+		}
+		clearConfirmArmed = false;
+	}
+
+	async function handleClearClick(): Promise<void> {
+		if (chatEntries.length === 0 || sending || clearingThread) return;
+		if (!clearConfirmArmed) {
+			clearConfirmArmed = true;
+			if (clearConfirmTimer) clearTimeout(clearConfirmTimer);
+			clearConfirmTimer = setTimeout(() => {
+				clearConfirmArmed = false;
+				clearConfirmTimer = null;
+			}, 3000);
+			return;
+		}
+		resetClearConfirm();
+		clearingThread = true;
+		sendError = '';
+		try {
+			await onClearThread?.();
+		} catch (cause) {
+			sendError = cause instanceof Error ? cause.message : 'Failed to clear Co-Drive thread.';
+		} finally {
+			clearingThread = false;
+		}
+	}
+
+	function handleRailKeydown(e: KeyboardEvent): void {
+		if (e.key !== 'Escape') return;
+		if (backendPanelOpen) {
+			e.preventDefault();
+			e.stopPropagation();
+			backendPanelOpen = false;
+			return;
+		}
+		if (composerInputEl && document.activeElement === composerInputEl) {
+			e.preventDefault();
+			e.stopPropagation();
+			composerInputEl.blur();
 		}
 	}
 
@@ -204,11 +429,43 @@
 
 	async function respond(card: AgentPromptCard, optionId: string): Promise<void> {
 		busyPromptId = card.promptId;
+		if (promptErrors[card.promptId]) {
+			const nextErrors = { ...promptErrors };
+			delete nextErrors[card.promptId];
+			promptErrors = nextErrors;
+		}
 		try {
 			await onRespondPrompt(card.promptId, optionId);
+		} catch (cause) {
+			promptErrors = {
+				...promptErrors,
+				[card.promptId]:
+					cause instanceof Error ? cause.message : 'Could not submit approval decision.'
+			};
 		} finally {
 			busyPromptId = '';
 		}
+	}
+
+	const SHA_64_RE = /^[0-9a-f]{64}$/i;
+
+	function formatApprovalArg(value: unknown): { display: string; full: string } {
+		if (typeof value === 'string') {
+			if (SHA_64_RE.test(value)) {
+				return { display: `${value.slice(0, 12)}…`, full: value };
+			}
+			return { display: value, full: value };
+		}
+		if (value === null || value === undefined) {
+			const text = String(value);
+			return { display: text, full: text };
+		}
+		if (typeof value === 'number' || typeof value === 'boolean') {
+			const text = String(value);
+			return { display: text, full: text };
+		}
+		const compact = JSON.stringify(value);
+		return { display: compact, full: compact };
 	}
 
 	function formatTime(iso: string): string {
@@ -230,16 +487,27 @@
 </script>
 
 {#if open}
+	<div class="codrive-backdrop" role="presentation" onclick={onClose}></div>
+
+	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 	<aside
 		class="codrive-rail"
 		aria-label="Agent OS Co-Drive"
 		data-testid="agent-codrive-rail"
 		data-oaei-target="codrive-rail"
+		onkeydown={handleRailKeydown}
 	>
 		<header class="rail-header">
 			<div class="rail-title-block">
-				<span class="agent-dot" class:live={externalAgents.length > 0} class:driving={anyDriving}></span>
-				<div>
+				<span
+					class="agent-dot"
+					class:live={externalAgents.length > 0}
+					class:driving={anyDriving || showActiveTurnBanner}
+					title={agentDotStatusLabel}
+				>
+					<span class="sr-only">{agentDotStatusLabel}</span>
+				</span>
+				<div class="rail-title-text">
 					<div class="rail-title">Agent OS Co-Drive</div>
 					<div class="rail-sub">
 						{#if backend?.provider === 'gemini' || backend?.provider === 'openrouter'}
@@ -253,6 +521,18 @@
 				</div>
 			</div>
 			<div class="rail-head-actions">
+				<button
+					type="button"
+					class="clear-btn"
+					class:armed={clearConfirmArmed}
+					data-testid="codrive-clear-thread"
+					disabled={chatEntries.length === 0 || sending || clearingThread}
+					title={clearConfirmArmed ? 'Click again to confirm clearing thread' : 'Clear conversation thread'}
+					onclick={() => void handleClearClick()}
+					onblur={resetClearConfirm}
+				>
+					{clearConfirmArmed ? 'Confirm?' : 'Clear'}
+				</button>
 				{#if wheelHeld}
 					<button
 						type="button"
@@ -503,8 +783,115 @@
 			</div>
 		{/if}
 
-		<!-- Unified Live Chat + OAEI Receipts + Approval Cards -->
-		<div class="chat-feed" bind:this={feedEl}>
+		<!-- Live Active Execution Banner -->
+		{#if showActiveTurnBanner}
+			<div
+				class="active-turn-banner"
+				role="status"
+				aria-live="polite"
+				data-testid="codrive-active-turn"
+			>
+				<div class="active-turn-top">
+					<div class="active-turn-meta">
+						<span class="active-turn-dot" aria-hidden="true"></span>
+						<strong class="active-turn-agent">{activeBannerAgentLabel}</strong>
+						{#if activeStepBadge}
+							<span class="active-turn-step-badge">{activeStepBadge}</span>
+						{/if}
+					</div>
+					{#if sending || Boolean(turnState?.abortable)}
+						<button
+							type="button"
+							class="abort-btn"
+							data-testid="codrive-abort-btn"
+							onclick={() => void abortActiveTurn()}
+						>
+							Stop
+						</button>
+					{/if}
+				</div>
+				<div class="active-turn-status">{activeBannerStatusText}</div>
+				{#if recentTurnSteps.length > 0}
+					<div class="active-turn-steps">
+						{#each recentTurnSteps as step (step.stepId)}
+							<span class="turn-step-chip {step.status}" title={step.summary ?? step.tool}>
+								{step.label || step.tool}
+							</span>
+						{/each}
+					</div>
+				{/if}
+			</div>
+		{/if}
+
+		<!-- Pinned Pending Approvals Tray -->
+		{#if pendingPrompts.length > 0}
+			<div
+				class="pending-approvals-tray"
+				data-testid="codrive-pending-approvals"
+				role="region"
+				aria-label="Pending agent approvals"
+			>
+				<div class="pending-approvals-head">
+					<span class="pending-approvals-badge">Pending Approvals ({pendingPrompts.length})</span>
+				</div>
+				<div class="pending-approvals-list">
+					{#each pendingPrompts as card (card.promptId)}
+						{@const argEntries = card.actionArgs ? Object.entries(card.actionArgs) : []}
+						<div class="approval-card" data-testid={`codrive-prompt-${card.promptId}`}>
+							<div class="approval-head">
+								<strong class="approval-title">{card.title}</strong>
+								<span class="approval-agent">{card.agentLabel}</span>
+							</div>
+							{#if card.question}
+								<p class="approval-question">{card.question}</p>
+							{/if}
+							{#if card.actionName}
+								<div class="approval-tool-row">
+									<code class="approval-tool">{card.actionName}</code>
+								</div>
+							{/if}
+							{#if argEntries.length > 0}
+								<dl class="approval-args">
+									{#each argEntries as [argKey, argVal] (argKey)}
+										{@const formatted = formatApprovalArg(argVal)}
+										<dt>{argKey}</dt>
+										<dd title={formatted.full}>{formatted.display}</dd>
+									{/each}
+								</dl>
+							{/if}
+							<div class="prompt-options">
+								{#each card.options as opt (opt.id)}
+									<button
+										type="button"
+										class="prompt-opt-btn {opt.tone ?? 'neutral'}"
+										disabled={busyPromptId === card.promptId}
+										onclick={() => void respond(card, opt.id)}
+									>
+										<span class="prompt-opt-label">{opt.label}</span>
+										{#if opt.description}
+											<span class="prompt-opt-desc">{opt.description}</span>
+										{/if}
+									</button>
+								{/each}
+							</div>
+							{#if promptErrors[card.promptId]}
+								<p class="prompt-error" role="alert">{promptErrors[card.promptId]}</p>
+							{/if}
+						</div>
+					{/each}
+				</div>
+			</div>
+		{/if}
+
+		<!-- Unified Live Chat + OAEI Receipts + Approval History -->
+		<div
+			class="chat-feed"
+			role="log"
+			aria-live="polite"
+			aria-relevant="additions text"
+			aria-label="Co-Drive conversation and receipts"
+			bind:this={feedEl}
+		>
 			{#if chatEntries.length === 0}
 				<div class="empty-chat">
 					<p>
@@ -536,62 +923,65 @@
 					</p>
 
 					{#if entry.receipt}
-						{#if depth === 'L1'}
+						<div class="oaei-stack">
 							<div class="oaei-chip {entry.receipt.status}">
 								{entry.receipt.layer1}
 							</div>
-						{:else if depth === 'L2'}
-							<div class="oaei-detail">
-								<div class="oaei-detail-head">
-									<code>{entry.receipt.tool}</code>
-									<span>{entry.receipt.executionLatencyMs}ms</span>
+
+							{#if depth === 'L2' || depth === 'L3'}
+								<div class="oaei-detail">
+									<div class="oaei-detail-head">
+										<code>{entry.receipt.tool}</code>
+										<span>{entry.receipt.executionLatencyMs}ms</span>
+									</div>
+									<pre>{JSON.stringify(entry.receipt.layer2.args, null, 2)}</pre>
+									{#if entry.receipt.layer2.resultSummary && Object.keys(entry.receipt.layer2.resultSummary).length > 0}
+										<div class="oaei-detail-subhead">Result</div>
+										<pre>{JSON.stringify(entry.receipt.layer2.resultSummary, null, 2)}</pre>
+									{/if}
 								</div>
-								<pre>{JSON.stringify(entry.receipt.layer2.args, null, 2)}</pre>
-							</div>
-						{:else}
-							<div class="oaei-detail">
-								<div class="oaei-detail-head">
-									<code>{entry.receipt.receiptId}</code>
-									<span>{entry.receipt.authorityTier} · {entry.receipt.drivingMode}</span>
+							{/if}
+
+							{#if depth === 'L3'}
+								<div class="oaei-detail oaei-detail-l3">
+									<div class="oaei-detail-head">
+										<code>{entry.receipt.receiptId}</code>
+										<span>{entry.receipt.authorityTier} · {entry.receipt.drivingMode}</span>
+									</div>
+									{#if entry.receipt.layer3.errorClass}
+										<div class="oaei-error-class">
+											errorClass: <code>{entry.receipt.layer3.errorClass}</code>
+										</div>
+									{/if}
+									<pre>{JSON.stringify(entry.receipt.layer3, null, 2)}</pre>
 								</div>
-								<pre>{JSON.stringify(entry.receipt.layer3, null, 2)}</pre>
-							</div>
-						{/if}
+							{/if}
+						</div>
 					{/if}
 
 					{#if entry.prompt}
 						{@const card = entry.prompt}
-						<div class="prompt-card" data-testid={`codrive-prompt-${card.promptId}`}>
-							<div class="prompt-head">
-								<strong>{card.title}</strong>
-								<span class="prompt-status {card.status}">{card.status}</span>
+						{#if card.status === 'pending'}
+							<div class="prompt-pending-ref">
+								<span class="prompt-pending-ref-badge">
+									Awaiting your decision in Pending Approvals above
+								</span>
 							</div>
-							{#if card.status === 'pending'}
-								<div class="prompt-options">
-									{#each card.options as opt (opt.id)}
-										<button
-											type="button"
-											class="prompt-opt-btn {opt.tone ?? 'neutral'}"
-											disabled={busyPromptId === card.promptId}
-											onclick={() => void respond(card, opt.id)}
-										>
-											{opt.label}
-										</button>
-									{/each}
+						{:else}
+							<div class="prompt-card" data-testid={`codrive-prompt-${card.promptId}`}>
+								<div class="prompt-head">
+									<strong>{card.title}</strong>
+									<span class="prompt-status {card.status}">{card.status}</span>
 								</div>
-							{:else if card.selectedOptionId}
-								<div class="prompt-resolved">Selected: {card.selectedOptionId}</div>
-							{/if}
-						</div>
+								{#if card.selectedOptionId}
+									<div class="prompt-resolved">Selected: {card.selectedOptionId}</div>
+								{/if}
+							</div>
+						{/if}
 					{/if}
 				</article>
 			{/each}
 
-			{#if sending}
-				<div class="thinking-pill" role="status">
-					Thinking &amp; running tools…
-				</div>
-			{/if}
 			{#if sendError}
 				<div class="error-banner" role="alert">
 					{sendError}
@@ -625,7 +1015,8 @@
 				type="text"
 				class="composer-input"
 				aria-label="Send Co-Drive signal or instruction"
-				placeholder="Guide agent or ask about this clip…"
+				placeholder={composerPlaceholder}
+				bind:this={composerInputEl}
 				bind:value={draft}
 				disabled={sending}
 			/>
@@ -637,6 +1028,22 @@
 {/if}
 
 <style>
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		padding: 0;
+		margin: -1px;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
+		border: 0;
+	}
+
+	.codrive-backdrop {
+		display: none;
+	}
+
 	.codrive-rail {
 		grid-column: 2;
 		width: 100%;
@@ -653,11 +1060,20 @@
 	}
 
 	@media (max-width: 1180px) {
+		.codrive-backdrop {
+			display: block;
+			position: fixed;
+			inset: var(--shell-topbar-height) 0 0 0;
+			background: var(--color-overlay-scrim-soft);
+			z-index: var(--z-drawer);
+		}
+
 		.codrive-rail {
 			position: fixed;
 			top: var(--shell-topbar-height);
 			right: 0;
 			bottom: 0;
+			height: auto;
 			width: min(360px, 100vw);
 			border-left: 1px solid var(--color-border-strong);
 			background: var(--color-surface-glass-strong);
@@ -669,6 +1085,7 @@
 	}
 
 	@media print {
+		.codrive-backdrop,
 		.codrive-rail {
 			display: none !important;
 		}
@@ -687,10 +1104,18 @@
 		display: flex;
 		align-items: center;
 		gap: 10px;
+		flex: 1;
 		min-width: 0;
+		overflow: hidden;
+	}
+
+	.rail-title-text {
+		min-width: 0;
+		flex: 1;
 	}
 
 	.agent-dot {
+		position: relative;
 		width: 9px;
 		height: 9px;
 		border-radius: var(--radius-full);
@@ -710,6 +1135,9 @@
 		font-size: var(--text-sm);
 		font-weight: var(--weight-bold);
 		letter-spacing: var(--tracking-tight);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 
 	.rail-sub {
@@ -718,7 +1146,6 @@
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
-		max-width: 175px;
 	}
 
 	.rail-head-actions {
@@ -726,6 +1153,34 @@
 		align-items: center;
 		gap: 6px;
 		flex-shrink: 0;
+	}
+
+	.clear-btn {
+		padding: 4px 8px;
+		border-radius: var(--radius-full);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-card);
+		color: var(--color-text-muted);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-semibold);
+		white-space: nowrap;
+		cursor: pointer;
+	}
+
+	.clear-btn:hover:not(:disabled) {
+		border-color: var(--color-border-strong);
+		color: var(--color-text-primary);
+	}
+
+	.clear-btn.armed {
+		border-color: var(--color-status-danger-border);
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
+	}
+
+	.clear-btn:disabled {
+		opacity: 0.45;
+		cursor: not-allowed;
 	}
 
 	.wheel-btn {
@@ -736,6 +1191,7 @@
 		color: var(--color-text-secondary);
 		font-size: var(--text-2xs);
 		font-weight: var(--weight-semibold);
+		white-space: nowrap;
 		cursor: pointer;
 	}
 
@@ -792,6 +1248,7 @@
 		color: var(--color-text-muted);
 		font-size: var(--text-2xs);
 		font-weight: var(--weight-semibold);
+		white-space: nowrap;
 		cursor: pointer;
 	}
 
@@ -858,6 +1315,270 @@
 		font-weight: var(--weight-semibold);
 	}
 
+	.active-turn-banner {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		padding: 8px 12px;
+		background: var(--color-surface-card);
+		border-bottom: 1px solid var(--color-accent-interactive-border);
+		font-size: var(--text-2xs);
+		flex-shrink: 0;
+	}
+
+	.active-turn-top {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+
+	.active-turn-meta {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		min-width: 0;
+	}
+
+	.active-turn-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: var(--radius-full);
+		background: var(--color-accent-interactive);
+		flex-shrink: 0;
+		animation: codrive-pulse 1.3s var(--ease-standard) infinite;
+	}
+
+	@keyframes codrive-pulse {
+		0%,
+		100% {
+			opacity: 1;
+			transform: scale(1);
+		}
+		50% {
+			opacity: 0.4;
+			transform: scale(0.85);
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.active-turn-dot {
+			animation: none;
+		}
+	}
+
+	.active-turn-agent {
+		color: var(--color-text-primary);
+		font-weight: var(--weight-semibold);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.active-turn-step-badge {
+		padding: 1px 6px;
+		border-radius: var(--radius-full);
+		background: var(--color-accent-interactive-soft);
+		border: 1px solid var(--color-accent-interactive-border);
+		color: var(--color-accent-interactive);
+		font-family: var(--font-mono);
+		white-space: nowrap;
+		flex-shrink: 0;
+	}
+
+	.active-turn-status {
+		color: var(--color-text-secondary);
+		line-height: 1.35;
+		word-break: break-word;
+	}
+
+	.active-turn-steps {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px;
+	}
+
+	.turn-step-chip {
+		padding: 2px 6px;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-sunken);
+		color: var(--color-text-secondary);
+		font-family: var(--font-mono);
+		max-width: 100%;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.turn-step-chip.running {
+		border-color: var(--color-accent-interactive-border);
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
+	}
+
+	.turn-step-chip.succeeded {
+		border-color: var(--color-status-ok-border);
+		background: var(--color-status-ok-soft);
+		color: var(--color-status-ok);
+	}
+
+	.turn-step-chip.awaiting_approval {
+		border-color: var(--color-status-warn-border);
+		background: var(--color-status-warn-soft);
+		color: var(--color-status-warn);
+	}
+
+	.turn-step-chip.failed,
+	.turn-step-chip.aborted {
+		border-color: var(--color-status-danger-border);
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
+	}
+
+	.abort-btn {
+		padding: 3px 9px;
+		border-radius: var(--radius-full);
+		border: 1px solid var(--color-status-danger-border);
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-semibold);
+		cursor: pointer;
+		flex-shrink: 0;
+	}
+
+	.abort-btn:hover {
+		border-color: var(--color-status-danger);
+	}
+
+	.pending-approvals-tray {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 10px 12px;
+		background: var(--color-surface-raised);
+		border-bottom: 1px solid var(--color-status-warn-border);
+		max-height: 44%;
+		overflow-y: auto;
+		flex-shrink: 0;
+	}
+
+	.pending-approvals-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.pending-approvals-badge {
+		display: inline-flex;
+		align-items: center;
+		padding: 2px 8px;
+		border-radius: var(--radius-full);
+		border: 1px solid var(--color-status-warn-border);
+		background: var(--color-status-warn-soft);
+		color: var(--color-status-warn);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-bold);
+		letter-spacing: var(--tracking-wide);
+		text-transform: uppercase;
+	}
+
+	.pending-approvals-list {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+
+	.approval-card {
+		display: flex;
+		flex-direction: column;
+		gap: 7px;
+		padding: 9px 10px;
+		border-radius: var(--radius-lg);
+		border: 1px solid var(--color-status-warn-border);
+		background: var(--color-surface-sunken);
+	}
+
+	.approval-head {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 8px;
+	}
+
+	.approval-title {
+		font-size: var(--text-xs);
+		font-weight: var(--weight-bold);
+		color: var(--color-text-primary);
+	}
+
+	.approval-agent {
+		font-size: var(--text-2xs);
+		color: var(--color-text-muted);
+		flex-shrink: 0;
+	}
+
+	.approval-question {
+		margin: 0;
+		font-size: var(--text-xs);
+		line-height: 1.4;
+		color: var(--color-text-secondary);
+		word-break: break-word;
+	}
+
+	.approval-tool-row {
+		display: flex;
+		align-items: center;
+	}
+
+	.approval-tool {
+		padding: 2px 6px;
+		border-radius: var(--radius-sm);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-inset);
+		color: var(--color-accent-interactive);
+		font-family: var(--font-mono);
+		font-size: var(--text-2xs);
+	}
+
+	.approval-args {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr);
+		gap: 3px 8px;
+		margin: 0;
+		padding: 6px 8px;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-inset);
+		font-family: var(--font-mono);
+		font-size: var(--text-2xs);
+	}
+
+	.approval-args dt {
+		color: var(--color-text-muted);
+		white-space: nowrap;
+	}
+
+	.approval-args dd {
+		margin: 0;
+		color: var(--color-text-secondary);
+		word-break: break-word;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.prompt-error {
+		margin: 0;
+		padding: 5px 8px;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-status-danger-border);
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
+		font-size: var(--text-2xs);
+		line-height: 1.35;
+	}
+
 	.backend-drawer {
 		display: flex;
 		flex-direction: column;
@@ -865,6 +1586,9 @@
 		padding: 10px 12px;
 		background: var(--color-surface-card);
 		border-bottom: 1px solid var(--color-border-subtle);
+		flex-shrink: 0;
+		max-height: 45%;
+		overflow-y: auto;
 	}
 
 	.backend-row {
@@ -936,16 +1660,6 @@
 		color: var(--color-status-danger);
 	}
 
-	.thinking-pill {
-		align-self: flex-start;
-		padding: 5px 10px;
-		border-radius: var(--radius-full);
-		border: 1px solid var(--color-border-subtle);
-		background: var(--color-surface-card);
-		color: var(--color-text-muted);
-		font-size: var(--text-2xs);
-	}
-
 	.error-banner {
 		padding: 7px 10px;
 		border-radius: var(--radius-lg);
@@ -1007,6 +1721,12 @@
 		word-break: break-word;
 	}
 
+	.oaei-stack {
+		display: flex;
+		flex-direction: column;
+		gap: 5px;
+	}
+
 	.oaei-chip {
 		padding: 4px 8px;
 		border-radius: var(--radius-md);
@@ -1016,8 +1736,21 @@
 		color: var(--color-text-secondary);
 	}
 
+	.oaei-chip.succeeded {
+		border-color: var(--color-status-ok-border);
+		background: var(--color-status-ok-soft);
+		color: var(--color-status-ok);
+	}
+
+	.oaei-chip.awaiting_approval {
+		border-color: var(--color-status-warn-border);
+		background: var(--color-status-warn-soft);
+		color: var(--color-status-warn);
+	}
+
 	.oaei-chip.refused {
-		border-color: var(--color-status-danger);
+		border-color: var(--color-status-danger-border);
+		background: var(--color-status-danger-soft);
 		color: var(--color-status-danger);
 	}
 
@@ -1030,6 +1763,10 @@
 		font-size: var(--text-2xs);
 	}
 
+	.oaei-detail-l3 {
+		background: var(--color-surface-inset);
+	}
+
 	.oaei-detail-head {
 		display: flex;
 		justify-content: space-between;
@@ -1038,11 +1775,41 @@
 		color: var(--color-text-muted);
 	}
 
+	.oaei-detail-subhead {
+		margin-top: 6px;
+		margin-bottom: 2px;
+		color: var(--color-text-muted);
+		text-transform: uppercase;
+		letter-spacing: var(--tracking-wide);
+	}
+
+	.oaei-error-class {
+		margin-bottom: 4px;
+		color: var(--color-status-danger);
+	}
+
 	.oaei-detail pre {
 		margin: 0;
 		white-space: pre-wrap;
 		word-break: break-word;
 		color: var(--color-text-secondary);
+	}
+
+	.prompt-pending-ref {
+		display: flex;
+		align-items: center;
+	}
+
+	.prompt-pending-ref-badge {
+		display: inline-flex;
+		align-items: center;
+		padding: 4px 8px;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-status-warn-border);
+		background: var(--color-status-warn-soft);
+		color: var(--color-status-warn);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-semibold);
 	}
 
 	.prompt-card {
@@ -1072,6 +1839,11 @@
 		color: var(--color-status-ok);
 	}
 
+	.prompt-status.expired,
+	.prompt-status.cancelled {
+		color: var(--color-text-muted);
+	}
+
 	.prompt-options {
 		display: flex;
 		flex-wrap: wrap;
@@ -1079,6 +1851,10 @@
 	}
 
 	.prompt-opt-btn {
+		display: inline-flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 2px;
 		padding: 5px 10px;
 		border-radius: var(--radius-md);
 		border: 1px solid var(--color-border-strong);
@@ -1086,13 +1862,28 @@
 		color: var(--color-text-primary);
 		font-size: var(--text-2xs);
 		font-weight: var(--weight-semibold);
+		text-align: left;
 		cursor: pointer;
+	}
+
+	.prompt-opt-btn:disabled {
+		opacity: 0.55;
+		cursor: not-allowed;
+	}
+
+	.prompt-opt-desc {
+		font-weight: var(--weight-regular);
+		color: var(--color-text-muted);
 	}
 
 	.prompt-opt-btn.primary {
 		border-color: var(--color-accent-interactive);
 		background: var(--color-accent-interactive);
-		color: var(--color-surface-sunken);
+		color: var(--color-text-on-accent);
+	}
+
+	.prompt-opt-btn.primary .prompt-opt-desc {
+		color: var(--color-text-on-accent);
 	}
 
 	.prompt-opt-btn.danger {
@@ -1123,9 +1914,14 @@
 		cursor: pointer;
 	}
 
-	.quick-chip:hover {
+	.quick-chip:hover:not(:disabled) {
 		border-color: var(--color-accent-interactive);
 		color: var(--color-text-primary);
+	}
+
+	.quick-chip:disabled {
+		opacity: 0.45;
+		cursor: not-allowed;
 	}
 
 	.rail-composer {
@@ -1150,7 +1946,7 @@
 		border-radius: var(--radius-lg);
 		border: 1px solid var(--color-accent-interactive);
 		background: var(--color-accent-interactive);
-		color: var(--color-surface-sunken);
+		color: var(--color-text-on-accent);
 		font-size: var(--text-xs);
 		font-weight: var(--weight-bold);
 		cursor: pointer;

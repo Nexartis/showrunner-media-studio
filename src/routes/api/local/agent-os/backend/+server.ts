@@ -8,9 +8,15 @@ import type { RequestHandler } from './$types';
 import {
 	getAgentBackendPublicView,
 	saveAgentBackendConfig,
-	testAgentBackendConnection
+	testAgentBackendConnection,
+	toBackendUpdatedEventData
 } from '$lib/server/agent-os/agent-backend';
-import { requireLocalControlPlane } from '../../_control-plane';
+import { getAgentOsHub } from '$lib/server/agent-os/session-hub';
+import { RequestBodyError, readBoundedJson } from '$lib/server/local-request-guard';
+import { localApiError, requireLocalControlPlane } from '../../_control-plane';
+
+const MAX_BACKEND_BYTES = 64 * 1024;
+const NO_STORE = { 'cache-control': 'no-store' } as const;
 
 const putSchema = z.object({
 	provider: z.enum(['gemini', 'openrouter', 'local', 'external']).optional(),
@@ -31,17 +37,29 @@ function buildRuntimeEnv(event: Parameters<RequestHandler>[0]): Record<string, u
 export const GET: RequestHandler = async (event) => {
 	const ctx = requireLocalControlPlane(event);
 	if (ctx instanceof Response) return ctx;
-	return json({
-		ok: true,
-		backend: getAgentBackendPublicView(buildRuntimeEnv(event))
-	});
+	return json(
+		{
+			ok: true,
+			backend: getAgentBackendPublicView(buildRuntimeEnv(event))
+		},
+		{ headers: NO_STORE }
+	);
 };
 
 export const PUT: RequestHandler = async (event) => {
 	const ctx = requireLocalControlPlane(event);
 	if (ctx instanceof Response) return ctx;
 
-	const raw = await event.request.json().catch(() => null);
+	let raw: unknown;
+	try {
+		raw = await readBoundedJson(event.request, MAX_BACKEND_BYTES);
+	} catch (err) {
+		if (err instanceof RequestBodyError) {
+			return localApiError(err.errorClass, err.status, err.message);
+		}
+		raw = null;
+	}
+
 	const parsed = putSchema.safeParse(raw);
 	if (!parsed.success) {
 		return json(
@@ -50,24 +68,35 @@ export const PUT: RequestHandler = async (event) => {
 				error: 'agent_os_backend_invalid',
 				message: 'Invalid Agent OS backend configuration.'
 			},
-			{ status: 400 }
+			{ status: 400, headers: NO_STORE }
 		);
 	}
 
-	saveAgentBackendConfig(parsed.data);
-	return json({
-		ok: true,
-		backend: getAgentBackendPublicView(buildRuntimeEnv(event))
-	});
+	const runtimeEnv = buildRuntimeEnv(event);
+	saveAgentBackendConfig(parsed.data, undefined, runtimeEnv);
+	const backend = getAgentBackendPublicView(runtimeEnv);
+	getAgentOsHub().notifyBackendUpdated(toBackendUpdatedEventData(backend));
+
+	return json(
+		{
+			ok: true,
+			backend
+		},
+		{ headers: NO_STORE }
+	);
 };
 
 export const POST: RequestHandler = async (event) => {
 	const ctx = requireLocalControlPlane(event);
 	if (ctx instanceof Response) return ctx;
-	const result = await testAgentBackendConnection(buildRuntimeEnv(event));
-	return json({
-		ok: result.ok,
-		test: result,
-		backend: getAgentBackendPublicView(buildRuntimeEnv(event))
-	});
+	const runtimeEnv = buildRuntimeEnv(event);
+	const result = await testAgentBackendConnection(runtimeEnv);
+	return json(
+		{
+			ok: result.ok,
+			test: result,
+			backend: getAgentBackendPublicView(runtimeEnv)
+		},
+		{ headers: NO_STORE }
+	);
 };

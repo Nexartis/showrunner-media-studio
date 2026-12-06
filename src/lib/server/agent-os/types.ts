@@ -53,6 +53,11 @@ export interface OperatorTelemetrySnapshot {
 	scrollYPct: number;
 	pointer: OperatorPointerState | null;
 	player: OperatorPlayerState | null;
+	activeCompId: string | null;
+	activeIssueNumber: number | null;
+	activeTopicId: string | null;
+	activeSpreadId: string | null;
+	flipperSpreadIndex: number | null;
 	signalsEnabled: boolean;
 	updatedAt: string;
 }
@@ -86,6 +91,8 @@ export interface AgentCursorState {
 	agentLabel: string;
 	/** Optional semantic `[data-oaei-target]` for exact DOM spotlight alignment. */
 	target: string | null;
+	/** Optional semantic `[data-oaei-item-id]` for item-level DOM spotlight alignment. */
+	itemId?: string | null;
 	/** Fallback normalized viewport coordinates (0..100). */
 	xPct: number;
 	yPct: number;
@@ -186,6 +193,63 @@ export interface AgentUiCommand {
 	payload: Record<string, unknown>;
 }
 
+export type AgentTurnPhase =
+	| 'idle'
+	| 'thinking'
+	| 'calling_tool'
+	| 'synthesizing'
+	| 'awaiting_approval'
+	| 'aborted'
+	| 'completed'
+	| 'error';
+
+export interface AgentTurnStep {
+	stepId: string;
+	tool: string;
+	label: string;
+	status: 'running' | 'succeeded' | 'failed' | 'awaiting_approval' | 'aborted';
+	startedAt: string;
+	finishedAt: string | null;
+	durationMs: number | null;
+	summary: string | null;
+	receiptId?: string;
+}
+
+export interface AgentTurnState {
+	turnId: string;
+	active: boolean;
+	agentId: string;
+	agentLabel: string;
+	transport: 'http-mcp' | 'stdio-mcp' | 'internal-director';
+	phase: AgentTurnPhase;
+	statusText: string;
+	stepIndex: number;
+	maxSteps: number | null;
+	activeTool: string | null;
+	steps: AgentTurnStep[];
+	startedAt: string;
+	updatedAt: string;
+	abortable: boolean;
+}
+
+export interface AgentBackendUpdatedEventData {
+	provider: 'gemini' | 'openrouter' | 'local' | 'external';
+	activeModel: string;
+	ready: boolean;
+	statusNote: string;
+	geminiModel: string;
+	openrouterModel: string;
+	hasGeminiKey: boolean;
+	geminiKeySource: 'stored' | 'env' | 'none';
+	geminiKeyPreview: string | null;
+	hasOpenrouterKey: boolean;
+	openrouterKeySource: 'stored' | 'env' | 'none';
+	openrouterKeyPreview: string | null;
+	temperature: number;
+	maxToolSteps: number;
+	updatedAt: string | null;
+}
+
 export interface AgentOsHubSnapshot {
 	seq: number;
 	drivingMode: DrivingMode;
@@ -196,6 +260,7 @@ export interface AgentOsHubSnapshot {
 	telemetry: OperatorTelemetrySnapshot;
 	recentGestures: OperatorGestureEvent[];
 	agents: AgentSessionPresence[];
+	activeTurns: AgentTurnState[];
 	cursor: AgentCursorState | null;
 	pendingPrompts: AgentPromptCard[];
 	recentChat: AgentChatEntry[];
@@ -206,6 +271,9 @@ export type AgentOsStreamEvent =
 	| { type: 'snapshot'; data: AgentOsHubSnapshot }
 	| { type: 'mode'; data: { drivingMode: DrivingMode; wheelHeldByOperator: boolean; wheelHeldReason: string | null; wheelHeldUntil: string | null; signalsEnabled: boolean } }
 	| { type: 'presence'; data: { agents: AgentSessionPresence[] } }
+	| { type: 'turn_state'; data: AgentTurnState }
+	| { type: 'backend_updated'; data: AgentBackendUpdatedEventData }
+	| { type: 'chat_cleared'; data: { at: string } }
 	| { type: 'cursor'; data: AgentCursorState | null }
 	| { type: 'ui_command'; data: AgentUiCommand }
 	| { type: 'chat'; data: AgentChatEntry }

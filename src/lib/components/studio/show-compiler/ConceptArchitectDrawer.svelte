@@ -20,7 +20,7 @@
 		onClose: () => void;
 		onDraftMaterialized: (compId: string, title: string, revision: number) => Promise<void> | void;
 		onAddLocalClip: (catalogId: string) => void;
-		onOpenCodrive?: () => void;
+		onOpenCodrive?: (prefillPrompt?: string) => void;
 	}
 
 	let {
@@ -308,6 +308,7 @@
 			aria-modal="true"
 			aria-label="Concept Architect and Full Contextual Catalog"
 			data-oaei-target="compiler-concept-architect"
+			data-oaei-drawer-open="true"
 		>
 			<header class="drawer-head">
 				<div class="drawer-title-group">
@@ -319,7 +320,18 @@
 				</div>
 				<div class="drawer-head-actions">
 					{#if onOpenCodrive}
-						<button type="button" class="btn-ghost btn-sm" onclick={onOpenCodrive}>
+						<button
+							type="button"
+							class="btn-ghost btn-sm"
+							onclick={() =>
+								onOpenCodrive?.(
+									concept.trim()
+										? `Refine this concept brief and draft a ${targetMinutes}m show (${arcStyle}): ${concept.trim()}`
+										: activeCompId
+											? `Analyze and suggest fresh tracks for ${activeCompId} using the all-sources catalog`
+											: 'Draft a themed compilation from unplayed gems across the all-sources catalog'
+								)}
+						>
 							AI Co-Drive
 						</button>
 					{/if}

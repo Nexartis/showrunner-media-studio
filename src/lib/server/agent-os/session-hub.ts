@@ -13,7 +13,9 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { dirname, join, resolve } from 'node:path';
 import Database from 'better-sqlite3';
 import { resolveDesktopIntakeRoot } from '../local-showrunner-session';
+import { ClassifiedError } from '../resilience';
 import type {
+	AgentBackendUpdatedEventData,
 	AgentChatEntry,
 	AgentCursorState,
 	AgentOsHubSnapshot,
@@ -22,6 +24,9 @@ import type {
 	AgentPromptCard,
 	AgentPromptOption,
 	AgentSessionPresence,
+	AgentTurnPhase,
+	AgentTurnState,
+	AgentTurnStep,
 	AgentUiCommand,
 	DrivingMode,
 	OaeiReceiptEnvelope,
@@ -59,7 +64,70 @@ CREATE TABLE IF NOT EXISTS agent_os_receipts (
   envelope_json TEXT NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS idx_agent_os_receipts_ts ON agent_os_receipts(timestamp DESC);
+
+CREATE TABLE IF NOT EXISTS agent_os_state (
+  key TEXT PRIMARY KEY,
+  value_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS agent_os_prompts (
+  prompt_id TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT NOT NULL DEFAULT '',
+  consumed_at TEXT NOT NULL DEFAULT '',
+  card_json TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS idx_agent_os_prompts_status ON agent_os_prompts(status, created_at DESC);
 `;
+
+const MAX_STORED_CHAT_ROWS = 500;
+const MAX_STORED_RECEIPT_ROWS = 1000;
+const MAX_STORED_PROMPT_ROWS = 200;
+const PENDING_PROMPT_MAX_AGE_MS = 24 * 60 * 60_000;
+const NON_YIELDING_TARGETS = new Set(['codrive-rail', 'dock-codrive-trigger']);
+
+function safeJsonParse<T>(raw: string | null | undefined): T | null {
+	if (!raw || !raw.trim()) return null;
+	try {
+		return JSON.parse(raw) as T;
+	} catch {
+		return null;
+	}
+}
+
+export function canonicalJsonStringify(value: unknown): string {
+	if (value === null || typeof value !== 'object') return JSON.stringify(value);
+	if (Array.isArray(value)) {
+		return `[${value.map((v) => (v === undefined ? 'null' : canonicalJsonStringify(v))).join(',')}]`;
+	}
+	const entries = Object.entries(value as Record<string, unknown>)
+		.filter(([, v]) => v !== undefined)
+		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+	return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJsonStringify(v)}`).join(',')}}`;
+}
+
+function isAutoYieldExemptGesture(g: Omit<OperatorGestureEvent, 'seq' | 'at'>): boolean {
+	if (g.kind !== 'click' && g.kind !== 'edit' && g.kind !== 'seek') return true;
+	const target = g.target?.trim() ?? '';
+	if (target && (NON_YIELDING_TARGETS.has(target) || target.startsWith('codrive-'))) return true;
+	if (
+		g.detail?.inCodriveRail === true ||
+		g.detail?.ignoreAutoYield === true ||
+		g.detail?.passive === true
+	) {
+		return true;
+	}
+	if (g.kind === 'click' && !target && !g.itemId && g.detail?.interactive === false) {
+		return true;
+	}
+	return false;
+}
+
+function isActiveTurnPhase(phase: AgentTurnPhase): boolean {
+	return phase === 'thinking' || phase === 'calling_tool' || phase === 'synthesizing';
+}
 
 export function agentOsDataDir(): string {
 	const explicit = process.env.MEDIA_STUDIO_AGENT_OS_DIR?.trim();
@@ -155,6 +223,11 @@ const DEFAULT_TELEMETRY = (): OperatorTelemetrySnapshot => ({
 	scrollYPct: 0,
 	pointer: null,
 	player: null,
+	activeCompId: null,
+	activeIssueNumber: null,
+	activeTopicId: null,
+	activeSpreadId: null,
+	flipperSpreadIndex: null,
 	signalsEnabled: true,
 	updatedAt: new Date().toISOString()
 });
@@ -171,6 +244,17 @@ export class AgentOsSessionHub {
 	private telemetry: OperatorTelemetrySnapshot = DEFAULT_TELEMETRY();
 	private recentGestures: OperatorGestureEvent[] = [];
 	private agents = new Map<string, AgentSessionPresence>();
+	private activeTurns = new Map<string, AgentTurnState>();
+	private turnClearTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	private turnControllers = new Map<
+		string,
+		{
+			turnId: string;
+			agentId: string;
+			transport: AgentSessionPresence['transport'];
+			controller: AbortController;
+		}
+	>();
 	private cursor: AgentCursorState | null = null;
 	private cursorClearTimer: ReturnType<typeof setTimeout> | null = null;
 	private pendingPrompts = new Map<string, AgentPromptCard>();
@@ -180,6 +264,7 @@ export class AgentOsSessionHub {
 	private listeners = new Set<StreamListener>();
 	private signalWaiters = new Set<SignalWaiter>();
 	private hydrated = false;
+	private writesSincePrune = 0;
 
 	constructor(private readonly explicitDbPath?: string) {}
 
@@ -200,8 +285,13 @@ export class AgentOsSessionHub {
 			db.exec(CREATE_SCHEMA);
 			this.db = db;
 			if (!this.hydrated) {
-				this.hydrateFromDb(db);
-				this.hydrated = true;
+				try {
+					this.hydrateFromDb(db);
+				} catch {
+					// Never disable DB connection if hydration encounters malformed rows
+				} finally {
+					this.hydrated = true;
+				}
 			}
 			return db;
 		} catch {
@@ -209,51 +299,188 @@ export class AgentOsSessionHub {
 		}
 	}
 
-	private hydrateFromDb(db: Database.Database): void {
-		const chatRows = db
-			.prepare(
-				`SELECT id, seq, sender, agent_id, agent_label, text, receipt_json, prompt_json, created_at
-				 FROM agent_os_chat ORDER BY seq DESC LIMIT 40`
-			)
-			.all() as Array<{
-			id: string;
-			seq: number;
-			sender: 'operator' | 'agent' | 'system';
-			agent_id: string;
-			agent_label: string;
-			text: string;
-			receipt_json: string;
-			prompt_json: string;
-			created_at: string;
-		}>;
-		this.recentChat = chatRows.reverse().map((row) => ({
-			id: row.id,
-			seq: Number(row.seq),
-			sender: row.sender,
-			...(row.agent_id ? { agentId: row.agent_id } : {}),
-			...(row.agent_label ? { agentLabel: row.agent_label } : {}),
-			text: row.text,
-			createdAt: row.created_at,
-			...(row.receipt_json
-				? { receipt: JSON.parse(row.receipt_json) as OaeiReceiptEnvelope }
-				: {}),
-			...(row.prompt_json ? { prompt: JSON.parse(row.prompt_json) as AgentPromptCard } : {})
-		}));
-		const maxSeq = chatRows.reduce((max, r) => Math.max(max, Number(r.seq)), 1);
-		this.seq = Math.max(this.seq, maxSeq + 1);
+	private persistStateKey(key: string, value: unknown): void {
+		const db = this.ensureDb();
+		if (!db) return;
+		try {
+			db.prepare(
+				`INSERT OR REPLACE INTO agent_os_state (key, value_json, updated_at) VALUES (?, ?, ?)`
+			).run(key, JSON.stringify(value), new Date().toISOString());
+		} catch {
+			// Best-effort persistence
+		}
+	}
 
-		const receiptRows = db
-			.prepare(`SELECT envelope_json FROM agent_os_receipts ORDER BY timestamp DESC LIMIT 40`)
-			.all() as Array<{ envelope_json: string }>;
-		this.recentReceipts = receiptRows
-			.map((r) => {
-				try {
-					return JSON.parse(r.envelope_json) as OaeiReceiptEnvelope;
-				} catch {
-					return null;
+	private persistPrompt(card: AgentPromptCard): void {
+		const db = this.ensureDb();
+		if (!db) return;
+		try {
+			db.prepare(
+				`INSERT OR REPLACE INTO agent_os_prompts
+				 (prompt_id, status, created_at, resolved_at, consumed_at, card_json)
+				 VALUES (?, ?, ?, ?, ?, ?)`
+			).run(
+				card.promptId,
+				card.status,
+				card.createdAt,
+				card.resolvedAt ?? '',
+				card.consumedAt ?? '',
+				JSON.stringify(card)
+			);
+			this.maybePruneRetention(db);
+		} catch {
+			// Best-effort persistence
+		}
+	}
+
+	private maybePruneRetention(db: Database.Database): void {
+		this.writesSincePrune += 1;
+		if (this.writesSincePrune < 25) return;
+		this.writesSincePrune = 0;
+		this.pruneRetention(db);
+	}
+
+	private pruneRetention(db: Database.Database): void {
+		try {
+			db.prepare(
+				`DELETE FROM agent_os_chat WHERE id NOT IN (SELECT id FROM agent_os_chat ORDER BY seq DESC LIMIT ?)`
+			).run(MAX_STORED_CHAT_ROWS);
+			db.prepare(
+				`DELETE FROM agent_os_receipts WHERE receipt_id NOT IN (SELECT receipt_id FROM agent_os_receipts ORDER BY timestamp DESC LIMIT ?)`
+			).run(MAX_STORED_RECEIPT_ROWS);
+			db.prepare(
+				`DELETE FROM agent_os_prompts WHERE status != 'pending' AND prompt_id NOT IN (SELECT prompt_id FROM agent_os_prompts WHERE status != 'pending' ORDER BY created_at DESC LIMIT ?)`
+			).run(MAX_STORED_PROMPT_ROWS);
+		} catch {
+			// Best-effort retention pruning
+		}
+	}
+
+	private hydrateFromDb(db: Database.Database): void {
+		// 1. Durable mode / signals preferences
+		try {
+			const stateRows = db
+				.prepare(`SELECT key, value_json FROM agent_os_state`)
+				.all() as Array<{ key: string; value_json: string }>;
+			for (const row of stateRows) {
+				const parsed = safeJsonParse<unknown>(row.value_json);
+				if (
+					row.key === 'drivingMode' &&
+					(parsed === 'observe' || parsed === 'codrive' || parsed === 'autopilot')
+				) {
+					this.drivingMode = parsed;
+				} else if (row.key === 'signalsEnabled' && typeof parsed === 'boolean') {
+					this.signalsEnabled = parsed;
+					this.telemetry = {
+						...this.telemetry,
+						signalsEnabled: parsed,
+						...(parsed ? {} : { pointer: null })
+					};
 				}
-			})
-			.filter((x): x is OaeiReceiptEnvelope => Boolean(x));
+			}
+		} catch {
+			// Ignore malformed state table rows
+		}
+
+		// 2. Durable chat entries (row-by-row JSON safe)
+		try {
+			const chatRows = db
+				.prepare(
+					`SELECT id, seq, sender, agent_id, agent_label, text, receipt_json, prompt_json, created_at
+					 FROM agent_os_chat ORDER BY seq DESC LIMIT 40`
+				)
+				.all() as Array<{
+				id: string;
+				seq: number;
+				sender: 'operator' | 'agent' | 'system';
+				agent_id: string;
+				agent_label: string;
+				text: string;
+				receipt_json: string;
+				prompt_json: string;
+				created_at: string;
+			}>;
+			this.recentChat = chatRows.reverse().map((row) => {
+				const receipt = safeJsonParse<OaeiReceiptEnvelope>(row.receipt_json);
+				const prompt = safeJsonParse<AgentPromptCard>(row.prompt_json);
+				return {
+					id: row.id,
+					seq: Number.isFinite(Number(row.seq)) ? Number(row.seq) : 1,
+					sender: row.sender,
+					...(row.agent_id ? { agentId: row.agent_id } : {}),
+					...(row.agent_label ? { agentLabel: row.agent_label } : {}),
+					text: row.text,
+					createdAt: row.created_at,
+					...(receipt ? { receipt } : {}),
+					...(prompt ? { prompt } : {})
+				};
+			});
+			const maxSeq = chatRows.reduce(
+				(max, r) => (Number.isFinite(Number(r.seq)) ? Math.max(max, Number(r.seq)) : max),
+				1
+			);
+			this.seq = Math.max(this.seq, maxSeq + 1);
+		} catch {
+			// Continue hydrating other tables
+		}
+
+		// 3. Durable receipts
+		try {
+			const receiptRows = db
+				.prepare(`SELECT envelope_json FROM agent_os_receipts ORDER BY timestamp DESC LIMIT 40`)
+				.all() as Array<{ envelope_json: string }>;
+			this.recentReceipts = receiptRows
+				.map((r) => safeJsonParse<OaeiReceiptEnvelope>(r.envelope_json))
+				.filter((x): x is OaeiReceiptEnvelope => Boolean(x));
+		} catch {
+			// Continue hydrating prompts
+		}
+
+		// 4. Durable prompts (rehydrates pending approvals AND 24h consumed replay guards)
+		try {
+			const cutoffIso = new Date(Date.now() - PENDING_PROMPT_MAX_AGE_MS).toISOString();
+			const promptRows = db
+				.prepare(
+					`SELECT prompt_id, status, created_at, resolved_at, consumed_at, card_json
+					 FROM agent_os_prompts
+					 WHERE status = 'pending' OR created_at >= ?
+					 ORDER BY created_at DESC LIMIT 100`
+				)
+				.all(cutoffIso) as Array<{
+				prompt_id: string;
+				status: string;
+				created_at: string;
+				resolved_at: string;
+				consumed_at: string;
+				card_json: string;
+			}>;
+			const nowMs = Date.now();
+			for (const row of promptRows) {
+				const parsed = safeJsonParse<AgentPromptCard>(row.card_json);
+				if (!parsed || !parsed.promptId) continue;
+				if (
+					parsed.status === 'pending' &&
+					Number.isFinite(Date.parse(parsed.createdAt)) &&
+					nowMs - Date.parse(parsed.createdAt) > PENDING_PROMPT_MAX_AGE_MS
+				) {
+					const expired: AgentPromptCard = { ...parsed, status: 'expired' };
+					this.pendingPrompts.set(expired.promptId, expired);
+					try {
+						db.prepare(
+							`UPDATE agent_os_prompts SET status = 'expired', card_json = ? WHERE prompt_id = ?`
+						).run(JSON.stringify(expired), expired.promptId);
+					} catch {
+						// Best-effort update
+					}
+					continue;
+				}
+				this.pendingPrompts.set(parsed.promptId, parsed);
+			}
+		} catch {
+			// Ignore malformed prompt rows
+		}
+
+		this.pruneRetention(db);
 	}
 
 	private nextSeq(): number {
@@ -306,6 +533,330 @@ export class AgentOsSessionHub {
 		};
 	}
 
+	getSeq(): number {
+		return this.seq;
+	}
+
+	notifyBackendUpdated(view: AgentBackendUpdatedEventData): void {
+		this.broadcast({ type: 'backend_updated', data: view });
+	}
+
+	isTurnActive(mutexKey = 'internal'): boolean {
+		return this.turnControllers.has(mutexKey);
+	}
+
+	beginTurn(opts: {
+		mutexKey: string;
+		agentId: string;
+		agentLabel: string;
+		transport: AgentSessionPresence['transport'];
+		maxSteps?: number | null;
+		statusText?: string;
+		abortable?: boolean;
+	}):
+		| { ok: false; error: 'agent_turn_busy'; activeTurnId: string }
+		| {
+				ok: true;
+				turnId: string;
+				signal: AbortSignal;
+				release: (
+					finalPhase: 'completed' | 'aborted' | 'error' | 'awaiting_approval',
+					finalStatusText: string
+				) => void;
+		  } {
+		const existing = this.turnControllers.get(opts.mutexKey);
+		if (existing) {
+			return { ok: false, error: 'agent_turn_busy', activeTurnId: existing.turnId };
+		}
+		const turnId = `trn_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+		const controller = new AbortController();
+		this.turnControllers.set(opts.mutexKey, {
+			turnId,
+			agentId: opts.agentId,
+			transport: opts.transport,
+			controller
+		});
+		const now = new Date().toISOString();
+		const state: AgentTurnState = {
+			turnId,
+			active: true,
+			agentId: opts.agentId,
+			agentLabel: opts.agentLabel,
+			transport: opts.transport,
+			phase: 'thinking',
+			statusText: opts.statusText || `Thinking with ${opts.agentLabel}…`,
+			stepIndex: 0,
+			maxSteps: opts.maxSteps ?? null,
+			activeTool: null,
+			steps: [],
+			startedAt: now,
+			updatedAt: now,
+			abortable: opts.abortable ?? true
+		};
+		this.activeTurns.set(turnId, state);
+		this.broadcast({ type: 'turn_state', data: state });
+		return {
+			ok: true,
+			turnId,
+			signal: controller.signal,
+			release: (finalPhase, finalStatusText) => {
+				this.finishTurn(opts.mutexKey, turnId, finalPhase, finalStatusText);
+			}
+		};
+	}
+
+	updateTurn(turnId: string, mutator: (cur: AgentTurnState) => AgentTurnState): AgentTurnState | null {
+		const cur = this.activeTurns.get(turnId);
+		if (!cur) return null;
+		const mutated = mutator(cur);
+		const next: AgentTurnState = {
+			...mutated,
+			active: isActiveTurnPhase(mutated.phase),
+			updatedAt: new Date().toISOString()
+		};
+		this.activeTurns.set(turnId, next);
+		this.broadcast({ type: 'turn_state', data: next });
+		return next;
+	}
+
+	recordTurnStepStart(
+		turnId: string,
+		input: { tool: string; label: string; stepIndex?: number }
+	): string | null {
+		const cur = this.activeTurns.get(turnId);
+		if (!cur) return null;
+		const stepId = `stp_${randomUUID().replace(/-/g, '').slice(0, 8)}`;
+		const step: AgentTurnStep = {
+			stepId,
+			tool: input.tool,
+			label: input.label,
+			status: 'running',
+			startedAt: new Date().toISOString(),
+			finishedAt: null,
+			durationMs: null,
+			summary: null
+		};
+		this.updateTurn(turnId, (prev) => ({
+			...prev,
+			phase: 'calling_tool',
+			activeTool: input.tool,
+			statusText: input.label,
+			stepIndex: input.stepIndex ?? prev.steps.length + 1,
+			steps: [...prev.steps.slice(-11), step]
+		}));
+		return stepId;
+	}
+
+	recordTurnStepEnd(
+		turnId: string,
+		stepId: string | null,
+		input: {
+			status: 'succeeded' | 'failed' | 'awaiting_approval' | 'aborted';
+			summary: string;
+			receiptId?: string;
+			durationMs?: number;
+		}
+	): void {
+		if (!stepId) return;
+		const now = new Date().toISOString();
+		this.updateTurn(turnId, (prev) => ({
+			...prev,
+			phase:
+				input.status === 'awaiting_approval'
+					? 'awaiting_approval'
+					: input.status === 'aborted'
+						? 'aborted'
+						: 'thinking',
+			activeTool: null,
+			statusText:
+				input.status === 'succeeded'
+					? `Done · ${input.summary.slice(0, 90)}`
+					: input.summary.slice(0, 100),
+			steps: prev.steps.map((s) =>
+				s.stepId === stepId
+					? {
+							...s,
+							status: input.status,
+							finishedAt: now,
+							durationMs: input.durationMs ?? s.durationMs,
+							summary: input.summary.slice(0, 220),
+							...(input.receiptId ? { receiptId: input.receiptId } : {})
+						}
+					: s
+			)
+		}));
+	}
+
+	finishTurn(
+		mutexKey: string,
+		turnId: string,
+		phase: 'completed' | 'aborted' | 'error' | 'awaiting_approval',
+		statusText: string
+	): void {
+		const holder = this.turnControllers.get(mutexKey);
+		if (holder?.turnId === turnId) {
+			this.turnControllers.delete(mutexKey);
+		}
+		const prevTimer = this.turnClearTimers.get(turnId);
+		if (prevTimer) {
+			clearTimeout(prevTimer);
+			this.turnClearTimers.delete(turnId);
+		}
+		const cur = this.activeTurns.get(turnId);
+		if (cur) {
+			const finalState: AgentTurnState = {
+				...cur,
+				active: false,
+				phase,
+				activeTool: null,
+				abortable: false,
+				statusText: statusText.slice(0, 140),
+				updatedAt: new Date().toISOString()
+			};
+			this.activeTurns.set(turnId, finalState);
+			this.broadcast({ type: 'turn_state', data: finalState });
+			const timer = setTimeout(() => {
+				this.turnClearTimers.delete(turnId);
+				this.activeTurns.delete(turnId);
+			}, 4_000);
+			timer.unref?.();
+			this.turnClearTimers.set(turnId, timer);
+		}
+	}
+
+	abortTurn(
+		target?: { agentId?: string; mutexKey?: string; allInternal?: boolean },
+		reason = 'Stopped by operator'
+	): { abortedCount: number; abortedTurnIds: string[] } {
+		const abortedTurnIds: string[] = [];
+		for (const [key, entry] of [...this.turnControllers.entries()]) {
+			const matches =
+				(target?.mutexKey && key === target.mutexKey) ||
+				(target?.agentId && entry.agentId === target.agentId) ||
+				(target?.allInternal && (key === 'internal' || entry.transport === 'internal-director')) ||
+				(!target?.mutexKey && !target?.agentId && !target?.allInternal);
+			if (!matches) continue;
+			this.turnControllers.delete(key);
+			abortedTurnIds.push(entry.turnId);
+			try {
+				entry.controller.abort(
+					new ClassifiedError({
+						disposition: 'cancelled',
+						code: 'turn_aborted',
+						message: reason
+					})
+				);
+			} catch {
+				// Best-effort abort
+			}
+			const cur = this.activeTurns.get(entry.turnId);
+			if (cur) {
+				const now = new Date().toISOString();
+				const abortedState: AgentTurnState = {
+					...cur,
+					active: false,
+					phase: 'aborted',
+					activeTool: null,
+					abortable: false,
+					statusText: reason.slice(0, 140),
+					steps: cur.steps.map((s) =>
+						s.status === 'running'
+							? { ...s, status: 'aborted', finishedAt: now, summary: reason }
+							: s
+					),
+					updatedAt: now
+				};
+				this.activeTurns.set(entry.turnId, abortedState);
+				this.broadcast({ type: 'turn_state', data: abortedState });
+				const timer = setTimeout(() => {
+					this.turnClearTimers.delete(entry.turnId);
+					this.activeTurns.delete(entry.turnId);
+				}, 4_000);
+				timer.unref?.();
+				this.turnClearTimers.set(entry.turnId, timer);
+			}
+			const existingAgent = this.agents.get(entry.agentId);
+			if (existingAgent) {
+				this.touchAgent({
+					agentId: existingAgent.agentId,
+					label: existingAgent.label,
+					transport: existingAgent.transport,
+					status: 'idle',
+					currentAction: null
+				});
+			}
+		}
+		if (abortedTurnIds.length > 0) {
+			this.clearCursor();
+		}
+		return { abortedCount: abortedTurnIds.length, abortedTurnIds };
+	}
+
+	clearHistory(opts?: { keepPendingPrompts?: boolean; clearReceipts?: boolean }): {
+		clearedChatCount: number;
+		cancelledPromptCount: number;
+	} {
+		const db = this.ensureDb();
+		const clearedChatCount = this.recentChat.length;
+		this.recentChat = [];
+		let cancelledPromptCount = 0;
+
+		if (db) {
+			try {
+				db.prepare(`DELETE FROM agent_os_chat`).run();
+			} catch {
+				// Best-effort
+			}
+		}
+
+		if (opts?.keepPendingPrompts !== true) {
+			for (const [id, card] of this.pendingPrompts.entries()) {
+				if (card.status !== 'pending') continue;
+				const cancelled: AgentPromptCard = {
+					...card,
+					status: 'cancelled',
+					resolvedAt: new Date().toISOString()
+				};
+				this.pendingPrompts.set(id, cancelled);
+				this.persistPrompt(cancelled);
+				cancelledPromptCount += 1;
+				const waiters = this.promptWaiters.get(id) ?? [];
+				this.promptWaiters.delete(id);
+				for (const w of waiters) {
+					clearTimeout(w.timer);
+					w.resolve(cancelled);
+				}
+				const existingAgent = this.agents.get(card.agentId);
+				if (existingAgent?.status === 'waiting_for_operator') {
+					this.touchAgent({
+						agentId: existingAgent.agentId,
+						label: existingAgent.label,
+						transport: existingAgent.transport,
+						status: 'idle',
+						currentAction: null
+					});
+				}
+			}
+		}
+
+		if (opts?.clearReceipts === true) {
+			this.recentReceipts = [];
+			if (db) {
+				try {
+					db.prepare(`DELETE FROM agent_os_receipts`).run();
+				} catch {
+					// Best-effort
+				}
+			}
+		}
+
+		this.nextSeq();
+		const at = new Date().toISOString();
+		this.broadcast({ type: 'chat_cleared', data: { at } });
+		this.broadcast({ type: 'snapshot', data: this.getSnapshot() });
+		return { clearedChatCount, cancelledPromptCount };
+	}
+
 	getSnapshot(): AgentOsHubSnapshot {
 		this.ensureDb();
 		this.refreshWheelHold();
@@ -320,6 +871,7 @@ export class AgentOsSessionHub {
 			telemetry: this.telemetry,
 			recentGestures: this.recentGestures.slice(-30),
 			agents: [...this.agents.values()],
+			activeTurns: [...this.activeTurns.values()],
 			cursor: this.cursor,
 			pendingPrompts: [...this.pendingPrompts.values()].filter((p) => p.status === 'pending'),
 			recentChat: this.recentChat.slice(-40),
@@ -345,8 +897,14 @@ export class AgentOsSessionHub {
 	}
 
 	setDrivingMode(mode: DrivingMode, actor = 'operator'): void {
+		this.ensureDb();
 		this.drivingMode = mode;
+		this.persistStateKey('drivingMode', mode);
 		if (mode !== 'observe') {
+			if (this.wheelHoldTimer) {
+				clearTimeout(this.wheelHoldTimer);
+				this.wheelHoldTimer = null;
+			}
 			this.wheelHeldByOperator = false;
 			this.wheelHeldReason = null;
 			this.wheelHeldUntilMs = null;
@@ -361,7 +919,9 @@ export class AgentOsSessionHub {
 	}
 
 	setSignalsEnabled(enabled: boolean): void {
+		this.ensureDb();
 		this.signalsEnabled = enabled;
+		this.persistStateKey('signalsEnabled', enabled);
 		this.telemetry = {
 			...this.telemetry,
 			signalsEnabled: enabled,
@@ -374,9 +934,10 @@ export class AgentOsSessionHub {
 
 	/**
 	 * Operator immediately takes the wheel. When `durationMs` is null/undefined,
-	 * holds indefinitely until the operator explicitly clicks Resume Agent.
+	 * holds indefinitely until the operator explicitly clicks Resume Agent and
+	 * aborts any in-flight internal turns cleanly.
 	 */
-	takeWheel(reason = 'Operator took the wheel', durationMs?: number): void {
+	takeWheel(reason = 'Operator took the wheel', durationMs?: number): { abortedTurnIds: string[] } {
 		if (this.wheelHoldTimer) {
 			clearTimeout(this.wheelHoldTimer);
 			this.wheelHoldTimer = null;
@@ -392,6 +953,7 @@ export class AgentOsSessionHub {
 			}, durationMs + 25);
 			this.wheelHoldTimer.unref?.();
 		}
+		const aborted = durationMs === undefined ? this.abortTurn({ allInternal: true }, reason) : { abortedTurnIds: [] };
 		this.clearCursor();
 		this.recordGesture({
 			kind: 'take_wheel',
@@ -400,6 +962,7 @@ export class AgentOsSessionHub {
 			detail: { temporary: Boolean(durationMs), durationMs: durationMs ?? null }
 		});
 		this.broadcast({ type: 'mode', data: this.getDrivingState() });
+		return { abortedTurnIds: aborted.abortedTurnIds };
 	}
 
 	resumeAgent(): void {
@@ -458,6 +1021,7 @@ export class AgentOsSessionHub {
 		agentId: string;
 		agentLabel?: string;
 		target?: string | null;
+		itemId?: string | null;
 		xPct?: number;
 		yPct?: number;
 		caption: string;
@@ -472,6 +1036,7 @@ export class AgentOsSessionHub {
 			agentId: input.agentId,
 			agentLabel: input.agentLabel || input.agentId,
 			target: input.target ?? null,
+			itemId: input.itemId ?? null,
 			xPct: Math.min(98, Math.max(2, Number.isFinite(input.xPct) ? Number(input.xPct) : 50)),
 			yPct: Math.min(96, Math.max(4, Number.isFinite(input.yPct) ? Number(input.yPct) : 50)),
 			caption: input.caption.slice(0, 140),
@@ -531,6 +1096,11 @@ export class AgentOsSessionHub {
 		scrollYPct?: number;
 		pointer?: Partial<OperatorPointerState> | null;
 		player?: Partial<OperatorPlayerState> | null;
+		activeCompId?: string | null;
+		activeIssueNumber?: number | null;
+		activeTopicId?: string | null;
+		activeSpreadId?: string | null;
+		flipperSpreadIndex?: number | null;
 		gestures?: Array<Omit<OperatorGestureEvent, 'seq' | 'at'>>;
 	}): OperatorTelemetrySnapshot {
 		const now = new Date().toISOString();
@@ -602,20 +1172,30 @@ export class AgentOsSessionHub {
 			scrollYPct: patch.scrollYPct !== undefined ? patch.scrollYPct : this.telemetry.scrollYPct,
 			pointer: nextPointer,
 			player: nextPlayer,
+			activeCompId:
+				patch.activeCompId !== undefined ? patch.activeCompId : this.telemetry.activeCompId,
+			activeIssueNumber:
+				patch.activeIssueNumber !== undefined
+					? patch.activeIssueNumber
+					: this.telemetry.activeIssueNumber,
+			activeTopicId:
+				patch.activeTopicId !== undefined ? patch.activeTopicId : this.telemetry.activeTopicId,
+			activeSpreadId:
+				patch.activeSpreadId !== undefined ? patch.activeSpreadId : this.telemetry.activeSpreadId,
+			flipperSpreadIndex:
+				patch.flipperSpreadIndex !== undefined
+					? patch.flipperSpreadIndex
+					: this.telemetry.flipperSpreadIndex,
 			signalsEnabled: this.signalsEnabled,
 			updatedAt: now
 		};
 
 		if (Array.isArray(patch.gestures)) {
 			for (const g of patch.gestures) {
-				// If an agent is actively driving and the operator clicks/edits/seeks,
-				// yield automatically for 5s so the agent never fights human hands.
+				// If an agent is actively driving and the operator clicks/edits/seeks on
+				// workspace surfaces (excluding Co-Drive HUD & passive clicks), yield for 5s.
 				const anyDriving = [...this.agents.values()].some((a) => a.status === 'driving');
-				if (
-					anyDriving &&
-					!this.wheelHeldByOperator &&
-					(g.kind === 'click' || g.kind === 'edit' || g.kind === 'seek')
-				) {
+				if (anyDriving && !this.wheelHeldByOperator && !isAutoYieldExemptGesture(g)) {
 					this.takeWheel('Yielded automatically to operator input', 5_000);
 				}
 				this.recordGesture({
@@ -747,6 +1327,7 @@ export class AgentOsSessionHub {
 					entry.prompt ? JSON.stringify(entry.prompt) : '',
 					entry.createdAt
 				);
+				this.maybePruneRetention(db);
 			} catch {
 				// Best-effort persistence
 			}
@@ -788,6 +1369,7 @@ export class AgentOsSessionHub {
 					receipt.executionLatencyMs,
 					JSON.stringify(receipt)
 				);
+				this.maybePruneRetention(db);
 			} catch {
 				// Best-effort persistence
 			}
@@ -836,7 +1418,9 @@ export class AgentOsSessionHub {
 			resolvedAt: null,
 			consumedAt: null
 		};
+		this.ensureDb();
 		this.pendingPrompts.set(card.promptId, card);
+		this.persistPrompt(card);
 		this.appendChat({
 			sender: 'agent',
 			agentId: card.agentId,
@@ -852,10 +1436,20 @@ export class AgentOsSessionHub {
 		promptId: string,
 		optionId: string,
 		operatorNote?: string
-	): { card: AgentPromptCard | null; transitioned: boolean } {
+	): {
+		card: AgentPromptCard | null;
+		transitioned: boolean;
+		errorCode?: 'prompt_not_found' | 'prompt_already_resolved' | 'invalid_prompt_option';
+	} {
+		this.ensureDb();
 		const card = this.pendingPrompts.get(promptId);
-		if (!card) return { card: null, transitioned: false };
-		if (card.status !== 'pending') return { card, transitioned: false };
+		if (!card) return { card: null, transitioned: false, errorCode: 'prompt_not_found' };
+		if (card.status !== 'pending') {
+			return { card, transitioned: false, errorCode: 'prompt_already_resolved' };
+		}
+		if (!card.options.some((opt) => opt.id === optionId)) {
+			return { card, transitioned: false, errorCode: 'invalid_prompt_option' };
+		}
 		const resolved: AgentPromptCard = {
 			...card,
 			status: 'resolved',
@@ -864,6 +1458,7 @@ export class AgentOsSessionHub {
 			resolvedAt: new Date().toISOString()
 		};
 		this.pendingPrompts.set(promptId, resolved);
+		this.persistPrompt(resolved);
 		// Update embedded prompt reference in recentChat and SQLite so resolved state survives restarts
 		this.recentChat = this.recentChat.map((entry) => {
 			if (entry.prompt?.promptId !== promptId) return entry;
@@ -880,6 +1475,20 @@ export class AgentOsSessionHub {
 			}
 			return { ...entry, prompt: resolved };
 		});
+		// Clear waiting_for_operator presence when no other pending prompts remain for this agent
+		const stillWaiting = [...this.pendingPrompts.values()].some(
+			(p) => p.agentId === card.agentId && p.status === 'pending'
+		);
+		const existingAgent = this.agents.get(card.agentId);
+		if (!stillWaiting && existingAgent?.status === 'waiting_for_operator') {
+			this.touchAgent({
+				agentId: existingAgent.agentId,
+				label: existingAgent.label,
+				transport: existingAgent.transport,
+				status: 'idle',
+				currentAction: null
+			});
+		}
 		this.recordGesture({
 			kind: 'prompt_response',
 			station: this.telemetry.station,
@@ -910,6 +1519,7 @@ export class AgentOsSessionHub {
 		argsObj: Record<string, unknown>,
 		agentId: string
 	): boolean {
+		this.ensureDb();
 		const card = this.pendingPrompts.get(promptId);
 		if (!card) return false;
 		if (card.kind !== 'approval' || card.status !== 'resolved') return false;
@@ -918,14 +1528,17 @@ export class AgentOsSessionHub {
 		if (card.actionName !== actionName) return false;
 		if (card.agentId !== agentId) return false;
 		if (card.resolvedAt && Date.now() - Date.parse(card.resolvedAt) > 15 * 60_000) return false;
-		const expectedArgs = JSON.stringify(card.actionArgs ?? {});
-		const actualArgs = JSON.stringify(argsObj ?? {});
+		const expectedArgs = canonicalJsonStringify(card.actionArgs ?? {});
+		const actualArgs = canonicalJsonStringify(argsObj ?? {});
 		if (expectedArgs !== actualArgs) return false;
-		this.pendingPrompts.set(promptId, { ...card, consumedAt: new Date().toISOString() });
+		const consumed: AgentPromptCard = { ...card, consumedAt: new Date().toISOString() };
+		this.pendingPrompts.set(promptId, consumed);
+		this.persistPrompt(consumed);
 		return true;
 	}
 
 	getPrompt(promptId: string): AgentPromptCard | null {
+		this.ensureDb();
 		return this.pendingPrompts.get(promptId) ?? null;
 	}
 
@@ -949,8 +1562,11 @@ export class AgentOsSessionHub {
 	}
 
 	close(): void {
+		this.abortTurn(undefined, 'Session hub closed');
 		if (this.cursorClearTimer) clearTimeout(this.cursorClearTimer);
 		if (this.wheelHoldTimer) clearTimeout(this.wheelHoldTimer);
+		for (const timer of this.turnClearTimers.values()) clearTimeout(timer);
+		this.turnClearTimers.clear();
 		for (const w of this.signalWaiters) clearTimeout(w.timer);
 		this.signalWaiters.clear();
 		for (const list of this.promptWaiters.values()) {

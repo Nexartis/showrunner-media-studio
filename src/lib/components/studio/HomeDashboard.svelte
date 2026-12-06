@@ -8,6 +8,8 @@
 	import { evaluateFinalReview, type FinalReviewReadiness } from '$lib/compilation/final-review';
 	import type { CompilationDraft } from '$lib/compilation/draft';
 	import { formatDuration } from '$lib/studio/shared';
+	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
+	import type { AgentUiCommand } from '$lib/server/agent-os/types';
 	import type { ShowrunnerStationDef } from './ShowrunnerMediaStudio.svelte';
 
 	interface Props {
@@ -15,8 +17,9 @@
 			station: string,
 			options?: { projectId?: string; finalReview?: boolean; tab?: string }
 		) => void;
+		onOpenCodrive?: (prefillPrompt?: string) => void;
 	}
-	let { onNavigateStation }: Props = $props();
+	let { onNavigateStation, onOpenCodrive }: Props = $props();
 
 	interface BrandItem {
 		sourceSha256: string;
@@ -93,6 +96,7 @@
 	let root = $state('');
 	let manifestPath = $state<string | null>(null);
 	let drafts = $state<DraftListItem[]>([]);
+	let pendingSelectProjectId = $state<string | null>(null);
 	let currentDraft = $state<CompilationDraft | null>(null);
 	let currentRecord = $state<{ projectId: string; revision: number; sha256: string } | null>(null);
 	let readiness = $state<FinalReviewReadiness | null>(null);
@@ -175,7 +179,90 @@
 		}).format(monday)}`;
 	});
 
+	async function loadDraftDetail(projectId: string): Promise<void> {
+		try {
+			const detail = await readJson(
+				`/api/local/compilations?projectId=${encodeURIComponent(projectId)}`
+			);
+			if (detail.draft) {
+				currentDraft = detail.draft as CompilationDraft;
+				currentRecord = detail.record as {
+					projectId: string;
+					revision: number;
+					sha256: string;
+				};
+				readiness = evaluateFinalReview(currentDraft, currentDraft.finalReview ?? null);
+			}
+		} catch (cause) {
+			failures.draftDetail = messageOf(cause);
+		}
+
+		// Only a wheel that belongs to the open compilation is shown. The route
+		// accepts a projectId filter; when it ignores it, the client-side
+		// projectId comparison above still keeps the card honest.
+		latestWheel = null;
+		if (currentRecord) {
+			try {
+				const wheel = await readJson(
+					`/api/compilation/final-wheel/latest?projectId=${encodeURIComponent(currentRecord.projectId)}`
+				);
+				const candidate = (wheel.wheel as FinalWheel | null) ?? null;
+				latestWheel =
+					candidate && (!candidate.projectId || candidate.projectId === currentRecord.projectId)
+						? candidate
+						: null;
+			} catch (cause) {
+				failures.wheel = messageOf(cause);
+			}
+		}
+	}
+
+	function handleAgentUiCommand(event: Event): void {
+		const cmd = (event as CustomEvent<AgentUiCommand>).detail;
+		if (!cmd || !cmd.type) return;
+		const p = cmd.payload ?? {};
+		if (p.station && p.station !== 'inbox') return;
+		if (cmd.type === 'refresh_station') {
+			void load();
+		} else if (cmd.type === 'select_item') {
+			const targetId =
+				typeof p.projectId === 'string'
+					? p.projectId
+					: typeof p.compId === 'string'
+						? p.compId
+						: typeof p.itemId === 'string'
+							? p.itemId
+							: '';
+			if (targetId) {
+				const match = drafts.find(
+					(draft) =>
+						draft.projectId === targetId || draft.title.toLowerCase() === targetId.toLowerCase()
+				);
+				if (match) {
+					pendingSelectProjectId = null;
+					void loadDraftDetail(match.projectId);
+				} else if (loading || drafts.length === 0) {
+					pendingSelectProjectId = targetId;
+				}
+			}
+		}
+	}
+
+	$effect(() => {
+		publishOperatorContext({
+			station: 'inbox',
+			subTab: 'overview',
+			activeCompId: currentRecord?.projectId ?? null,
+			selectedTitle: currentDraft?.title ?? null,
+			dirty: false
+		});
+	});
+
 	onMount(() => {
+		window.addEventListener('agent-os:ui-command', handleAgentUiCommand);
+		window.dispatchEvent(
+			new CustomEvent('agent-os:station-ready', { detail: { station: 'inbox' } })
+		);
 		void load();
 		void import('./ShowrunnerMediaStudio.svelte')
 			.then((module) => {
@@ -184,6 +271,13 @@
 			.catch(() => {
 				navStations = [];
 			});
+		return () => {
+			window.removeEventListener('agent-os:ui-command', handleAgentUiCommand);
+			window.dispatchEvent(
+				new CustomEvent('agent-os:station-unmounted', { detail: { station: 'inbox' } })
+			);
+			clearOperatorContext();
+		};
 	});
 
 	type JsonRecord = Record<string, unknown>;
@@ -267,50 +361,28 @@
 				if (healthResult.status === 'rejected') failures.health = messageOf(healthResult.reason);
 			}
 
+			const pendingTarget = pendingSelectProjectId;
+			pendingSelectProjectId = null;
+			const pendingMatch = pendingTarget
+				? drafts.find(
+						(draft) =>
+							draft.projectId === pendingTarget ||
+							draft.title.toLowerCase() === pendingTarget.toLowerCase()
+					)
+				: null;
 			const requestedProjectId =
 				typeof window !== 'undefined'
 					? new URL(window.location.href).searchParams.get('projectId')
 					: null;
 			const activeProjectId =
-				requestedProjectId && drafts.some((draft) => draft.projectId === requestedProjectId)
+				pendingMatch?.projectId ??
+				(requestedProjectId && drafts.some((draft) => draft.projectId === requestedProjectId)
 					? requestedProjectId
-					: drafts[0]?.projectId;
+					: drafts[0]?.projectId);
 			if (activeProjectId) {
-				try {
-					const detail = await readJson(
-						`/api/local/compilations?projectId=${encodeURIComponent(activeProjectId)}`
-					);
-					if (detail.draft) {
-						currentDraft = detail.draft as CompilationDraft;
-						currentRecord = detail.record as {
-							projectId: string;
-							revision: number;
-							sha256: string;
-						};
-						readiness = evaluateFinalReview(currentDraft, currentDraft.finalReview ?? null);
-					}
-				} catch (cause) {
-					failures.draftDetail = messageOf(cause);
-				}
-			}
-
-			// Only a wheel that belongs to the open compilation is shown. The route
-			// accepts a projectId filter; when it ignores it, the client-side
-			// projectId comparison above still keeps the card honest.
-			latestWheel = null;
-			if (currentRecord) {
-				try {
-					const wheel = await readJson(
-						`/api/compilation/final-wheel/latest?projectId=${encodeURIComponent(currentRecord.projectId)}`
-					);
-					const candidate = (wheel.wheel as FinalWheel | null) ?? null;
-					latestWheel =
-						candidate && (!candidate.projectId || candidate.projectId === currentRecord.projectId)
-							? candidate
-							: null;
-				} catch (cause) {
-					failures.wheel = messageOf(cause);
-				}
+				await loadDraftDetail(activeProjectId);
+			} else {
+				latestWheel = null;
 			}
 		} catch (cause) {
 			error = messageOf(cause);
@@ -537,7 +609,7 @@
 			</div>
 		</div>
 	{:else}
-		<header class="home-hero">
+		<header class="home-hero" data-oaei-target="inbox-overview-hero">
 			<div class="hero-copy">
 				<p class="eyebrow">SHOWRUNNER MEDIA STUDIO · WEEKLY PRODUCTION</p>
 				<h1>Every video. One broadcast. Ready to air.</h1>
@@ -552,6 +624,16 @@
 					<Button variant="secondary" onclick={() => navigate('compiler')}>
 						Open Show Compiler
 					</Button>
+					{#if onOpenCodrive}
+						<Button
+							variant="ghost"
+							size="sm"
+							onclick={() =>
+								onOpenCodrive('Summarize weekly production readiness and next actions')}
+						>
+							Ask Co-Drive
+						</Button>
+					{/if}
 				</div>
 			</div>
 			<div class="hero-week">
@@ -582,7 +664,7 @@
 			</div>
 		{/if}
 
-		<ol class="stage-rail" aria-label="Weekly production stages">
+		<ol class="stage-rail" aria-label="Weekly production stages" data-oaei-target="inbox-overview-stages">
 			{#each stages as stage (stage.number)}
 				<li class="stage {stage.state}">
 					<div class="stage-number">{stage.number}</div>
@@ -599,7 +681,11 @@
 
 		<div class="home-grid">
 			<div class="home-main">
-				<section class="home-card current-show" aria-label="Current weekly compilation">
+				<section
+					class="home-card current-show"
+					aria-label="Current weekly compilation"
+					data-oaei-target="inbox-overview-current-show"
+				>
 					<div class="card-heading">
 						<div>
 							<p class="eyebrow">CURRENT SHOW</p>
@@ -653,7 +739,7 @@
 					{/if}
 				</section>
 
-				<section class="home-card" aria-label="Next actions">
+				<section class="home-card" aria-label="Next actions" data-oaei-target="inbox-overview-next-actions">
 					<div class="card-heading"><h2>Next actions</h2></div>
 					<div class="action-list">
 						{#each nextActions as action (action.label)}
@@ -749,7 +835,11 @@
 			</div>
 
 			<aside class="home-side">
-				<section class="home-card readiness" aria-label="System readiness">
+				<section
+					class="home-card readiness"
+					aria-label="System readiness"
+					data-oaei-target="inbox-overview-readiness"
+				>
 					<div class="card-heading"><h2>Readiness</h2></div>
 					<div class="readiness-row">
 						<span class="status-dot {health.state}"></span>

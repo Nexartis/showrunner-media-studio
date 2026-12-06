@@ -290,6 +290,7 @@ export class ShowrunnerAutopilot {
 	private state: AutopilotState = this.config.enabled ? 'idle' : 'paused';
 	private running = false;
 	private pendingIntakePass = false;
+	private pendingIntakeSafeCodriveOnly = false;
 	private pendingBrandedUploadRescan = false;
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private downloadDebounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -631,16 +632,19 @@ export class ShowrunnerAutopilot {
 		}
 	}
 
-	async processIntakeOnly(): Promise<AutopilotSnapshot> {
+	async processIntakeOnly(options?: { safeCodriveOnly?: boolean }): Promise<AutopilotSnapshot> {
 		if (this.running) {
 			this.pendingIntakePass = true;
+			if (options?.safeCodriveOnly) {
+				this.pendingIntakeSafeCodriveOnly = true;
+			}
 			return this.getSnapshot();
 		}
 		this.running = true;
 		this.state = 'processing';
 		let passError = false;
 		try {
-			await this.processPendingIntake();
+			await this.processPendingIntake(options);
 		} catch (cause) {
 			passError = true;
 			this.lastError = cause instanceof Error ? cause.message : String(cause);
@@ -649,9 +653,11 @@ export class ShowrunnerAutopilot {
 			this.running = false;
 			this.state = passError ? 'error' : this.config.enabled ? 'idle' : 'paused';
 			if (this.pendingIntakePass) {
+				const followUpSafe = this.pendingIntakeSafeCodriveOnly;
 				this.pendingIntakePass = false;
+				this.pendingIntakeSafeCodriveOnly = false;
 				const followUp = setTimeout(() => {
-					void this.processIntakeOnly();
+					void this.processIntakeOnly(followUpSafe ? { safeCodriveOnly: true } : undefined);
 				}, 1_000);
 				followUp.unref?.();
 			}
@@ -685,8 +691,12 @@ export class ShowrunnerAutopilot {
 		};
 	}
 
-	async pollNow(trigger: 'manual' | 'scheduled' | 'boot' = 'manual'): Promise<AutopilotSnapshot> {
+	async pollNow(
+		trigger: 'manual' | 'scheduled' | 'boot' = 'manual',
+		options?: { safeCodriveOnly?: boolean }
+	): Promise<AutopilotSnapshot> {
 		if (this.running) return this.getSnapshot();
+		const safeCodriveOnly = options?.safeCodriveOnly === true;
 		this.running = true;
 		this.state = 'polling';
 		this.lastError = null;
@@ -850,19 +860,21 @@ export class ShowrunnerAutopilot {
 			// 2. ALWAYS process downloaded videos already on disk (QC + Research + Auto-Brand)
 			// even if remote Showrunner auth is temporarily waiting for reconnect.
 			this.state = 'processing';
-			await this.processPendingIntake();
+			await this.processPendingIntake(options);
 
 			// 3. Automatically upload & register approved v3-branded videos to the connected
 			// Showrunner's Branded & Labeled Library (linked to original contentDid for royalty & attribution).
-			if (this.config.autoUploadBranded && !remotePollError) {
+			if (!safeCodriveOnly && this.config.autoUploadBranded && !remotePollError) {
 				await this.uploadApprovedBrandedLibrary();
 			}
 
 			// 4. Steady-state disk hygiene sweep (protects active uploads & rebrand jobs automatically)
-			try {
-				this.runDiskSweep(false);
-			} catch {
-				// Non-fatal
+			if (!safeCodriveOnly) {
+				try {
+					this.runDiskSweep(false);
+				} catch {
+					// Non-fatal
+				}
 			}
 
 			this.state = remotePollError ? 'error' : this.config.enabled ? 'idle' : 'paused';
@@ -880,7 +892,8 @@ export class ShowrunnerAutopilot {
 		}
 	}
 
-	private async processPendingIntake(): Promise<void> {
+	private async processPendingIntake(options?: { safeCodriveOnly?: boolean }): Promise<void> {
+		const safeCodriveOnly = options?.safeCodriveOnly === true;
 		const runtimeEnv: Record<string, unknown> = { ...process.env };
 		const current = listBrandingReviews(runtimeEnv);
 		const real = current.items.filter((item) => !item.isTest && !item.probeError && item.byteLength > 0);
@@ -1006,7 +1019,7 @@ export class ShowrunnerAutopilot {
 			if (moreResearchPending && !this.continuationTimer) {
 				this.continuationTimer = setTimeout(() => {
 					this.continuationTimer = null;
-					void this.processIntakeOnly();
+					void this.processIntakeOnly(safeCodriveOnly ? { safeCodriveOnly: true } : undefined);
 				}, 15_000);
 				this.continuationTimer.unref?.();
 			}
@@ -1016,7 +1029,7 @@ export class ShowrunnerAutopilot {
 		let itemsForIntelligence = current.items;
 		const jobs = listRebrandJobs();
 		const hasRunningRebrand = jobs.some((job) => job.status === 'running');
-		if (this.config.autoBrand && !hasRunningRebrand) {
+		if (!safeCodriveOnly && this.config.autoBrand && !hasRunningRebrand) {
 			const refreshed = listBrandingReviews(runtimeEnv);
 			itemsForIntelligence = refreshed.items;
 			const unbranded = refreshed.items.filter(
@@ -1221,7 +1234,7 @@ export class ShowrunnerAutopilot {
 			if (moreIntelPending && !this.continuationTimer) {
 				this.continuationTimer = setTimeout(() => {
 					this.continuationTimer = null;
-					void this.processIntakeOnly();
+					void this.processIntakeOnly(safeCodriveOnly ? { safeCodriveOnly: true } : undefined);
 				}, 15_000);
 				this.continuationTimer.unref?.();
 			}
