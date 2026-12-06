@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
-	import { DeliveryPanel, StationSubnav } from '$lib/components/shared';
+	import { DeliveryPanel, WorkspaceHeader } from '$lib/components/shared';
 	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
 	import './show-compiler/studio-controls.css';
 	import {
@@ -106,7 +106,6 @@
 		showrunnerBaseUrl = null,
 		showrunnerName = null,
 		onNavigateStation,
-		onOpenCodrive,
 		embedded = false
 	}: Props = $props();
 
@@ -408,18 +407,18 @@
 
 <div class="master-shell" class:embedded>
 	<h1 class="sr-only">Master and Deliver</h1>
-	<StationSubnav
+	<WorkspaceHeader
 		label="Master and Deliver sections"
 		tabs={[
 			{
 				id: 'final-review',
-				label: '1. Final Review & QC',
+				label: 'Final Review',
 				...(plan?.comps.length ? { badge: plan.comps.length } : {})
 			},
-			{ id: 'splitsheets', label: '2. Split Sheets & DID Gate' },
+			{ id: 'splitsheets', label: 'Split Sheets' },
 			{
 				id: 'wheels',
-				label: '3. Broadcast & Delivery',
+				label: 'Broadcast & Sync',
 				...(plan?.comps.filter((c) => c.matchesRender && c.broadcastMaster?.profileCurrent).length
 					? {
 							badge: plan.comps.filter((c) => c.matchesRender && c.broadcastMaster?.profileCurrent)
@@ -438,25 +437,15 @@
 			{#if showrunnerPlaylistsUrl}
 				<!-- External Showrunner URL derived from connected Showrunner base URL -->
 				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
-				<a class="btn-link" href={showrunnerPlaylistsUrl} target="_blank" rel="noreferrer">
+				<a class="wh-btn" href={showrunnerPlaylistsUrl} target="_blank" rel="noreferrer">
 					Open {showrunnerName ?? 'Showrunner'}
 				</a>
 			{/if}
 			{#if activeTab !== 'splitsheets'}
-				<button type="button" class="btn-ghost" onclick={() => void refresh()}>Refresh</button>
-			{/if}
-			{#if onOpenCodrive}
-				<button
-					type="button"
-					class="btn-ghost"
-					onclick={() =>
-						onOpenCodrive('Verify broadcast master readiness, QC sign-off, and delivery status')}
-				>
-					Ask Co-Drive
-				</button>
+				<button type="button" class="wh-btn" onclick={() => void refresh()}>Refresh</button>
 			{/if}
 		{/snippet}
-	</StationSubnav>
+	</WorkspaceHeader>
 
 	{#if statusMessage}
 		<div class="status-banner" role="status">

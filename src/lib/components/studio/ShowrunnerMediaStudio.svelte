@@ -129,7 +129,7 @@
 	import { pushState } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import DjMixWorkspace from './DjMixWorkspace.svelte';
-	import { StationSubnav } from '$lib/components/shared';
+	import { WorkspaceHeader } from '$lib/components/shared';
 	import MasterDeliverWorkspace from './MasterDeliverWorkspace.svelte';
 	import ShowCompilerWorkspace from './ShowCompilerWorkspace.svelte';
 	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
@@ -138,10 +138,11 @@
 	import HomeDashboard from './HomeDashboard.svelte';
 	import CommandPalette from './CommandPalette.svelte';
 	import ShowrunnerSettings from './ShowrunnerSettings.svelte';
-	import TopNavigationDock from './TopNavigationDock.svelte';
+	import StudioSidebarRail from './StudioSidebarRail.svelte';
 	import AgentCoDriveRail from './AgentCoDriveRail.svelte';
 	import ConnectAgentModal from './ConnectAgentModal.svelte';
 	import { studioLayout } from '$lib/studio/workspace-preferences.svelte';
+	import { setStudioShellHeaderContext } from '$lib/studio/shell-header-context';
 	import AgentPresenceOverlay from './AgentPresenceOverlay.svelte';
 	import {
 		createOperatorTelemetryController,
@@ -314,7 +315,7 @@
 	let masterSubTab = $state<'final-review' | 'splitsheets' | 'wheels'>('final-review');
 	let signalSubTab = $state<'research' | 'composer' | 'flipper'>('research');
 	let settingsSubTab = $state<'general' | 'storage' | 'providers' | 'agent' | 'runtime'>('general');
-	let topBarCompact = $state(false);
+	// Sidebar rail collapse state lives in studioLayout.sidebarExpanded (default slim 52px).
 	let activeShowCompId = $state<string | null>(null);
 	let paletteOpen = $state(false);
 	let codriveOpen = $state(false);
@@ -1185,7 +1186,12 @@
 		}
 		if ((event.metaKey || event.ctrlKey) && event.key === '\\') {
 			event.preventDefault();
-			topBarCompact = !topBarCompact;
+			studioLayout.toggleSidebar();
+			return;
+		}
+		if ((event.metaKey || event.ctrlKey) && event.key === ',') {
+			event.preventDefault();
+			setStation('settings');
 			return;
 		}
 		const target = event.target as HTMLElement | null;
@@ -1405,9 +1411,23 @@
 		admittedUrl = url.search;
 		return true;
 	}
-	const effectiveTopBarCompact = $derived(
-		topBarCompact || studioLayout.preset === 'minimal' || studioLayout.preset === 'compact'
-	);
+	setStudioShellHeaderContext({
+		get codriveAvailable() {
+			return !remote;
+		},
+		get codriveOpen() {
+			return codriveOpen;
+		},
+		get codriveAgentConnected() {
+			return codriveAgentConnected;
+		},
+		get codrivePendingPrompts() {
+			return codrivePendingPrompts;
+		},
+		onToggleCodrive: () => {
+			if (!remote) codriveOpen = !codriveOpen;
+		}
+	});
 
 	onMount(() => {
 		studioLayout.hydrate();
@@ -1418,15 +1438,14 @@
 	class="showrunner-media-studio-app"
 	data-ui-density={studioLayout.preset}
 	style:--ui-scale={studioLayout.uiScale}
-	class:compact-topbar={effectiveTopBarCompact}
+	class:sidebar-expanded={studioLayout.sidebarExpanded}
 	class:codrive-open={!remote && codriveOpen}
 >
-	<!-- Zero-occlusion, permanent in-flow Studio Top Bar -->
-	<TopNavigationDock
+	<!-- Collapsible Left Studio Sidebar Rail (52px icons ↔ 208px expanded, ⌘\) -->
+	<StudioSidebarRail
 		stations={STATIONS}
 		{currentStation}
 		{studioEnv}
-		{deploymentEnv}
 		{authenticated}
 		{userEmail}
 		{remote}
@@ -1437,79 +1456,81 @@
 		{health}
 		healthLabel={HEALTH_LABEL[health.state]}
 		{accelerationLabel}
-		compact={effectiveTopBarCompact}
+		expanded={studioLayout.sidebarExpanded}
+		onToggleExpanded={() => studioLayout.toggleSidebar()}
 		onSelectStation={(station) => setStation(station)}
 		onOpenPalette={() => (paletteOpen = true)}
 		onOpenSwitcher={() => (switcherOpen = true)}
 		onOpenPicker={() => (pickerOpen = true)}
 		onOpenDesktopConnect={() => (desktopConnectOpen = true)}
 		onOpenDownloads={() => setStation('inbox', { tab: 'downloads' })}
-		onToggleCompact={() => (topBarCompact = !topBarCompact)}
-		{codriveOpen}
-		{codriveAgentConnected}
-		{codrivePendingPrompts}
-		onToggleCodrive={() => (codriveOpen = !codriveOpen)}
-	/>
-	{#if stationNotice}
-		<div class="station-notice" role="status">
-			<span>{stationNotice}</span>
-			<button
-				type="button"
-				class="station-notice-dismiss"
-				aria-label="Dismiss notice"
-				onclick={() => (stationNotice = '')}
-			>
-				×
-			</button>
-		</div>
-	{/if}
-	<CommandPalette
-		open={paletteOpen}
-		onClose={() => (paletteOpen = false)}
-		onNavigate={(intent) => {
-			if (intent.command === 'toggle-codrive') {
-				if (!remote) codriveOpen = !codriveOpen;
-				return;
-			}
-			if (intent.command === 'connect-showrunner') {
-				if (remote) pickerOpen = true;
-				else desktopConnectOpen = true;
-				return;
-			}
-			if (intent.command === 'toggle-compact-topbar') {
-				topBarCompact = !topBarCompact;
-				return;
-			}
-			const station = isShowrunnerStation(intent.station) ? intent.station : DEFAULT_STATION;
-			setStation(station, {
-				finalReview: intent.finalReview,
-				projectId: intent.finalReview ? activeProjectId() : intent.projectId,
-				tab: intent.tab
-			});
-		}}
 	/>
 
-	<!-- Deterministic Push-Layout Workspace Frame (Master Viewport + Docked Co-Drive Rail) -->
-	<div class="workspace-frame" class:codrive-open={!remote && codriveOpen}>
-		<main class="master-viewport" aria-label="Active station">
-		{#if currentStation === 'inbox'}
-			<StationSubnav
-				label="Inbox and Sync views"
-				tabs={[
-					{
-						id: 'downloads',
-						label: 'Downloads',
-						...(downloadSummary && downloadSummary.activeCount > 0
-							? { badge: downloadSummary.activeCount }
-							: {})
-					},
-					{ id: 'submissions', label: 'Submissions' },
-					{ id: 'ingest', label: 'Media Ingest' },
-					{ id: 'overview', label: 'Weekly Overview' }
-				]}
-				activeId={inboxSubTab}
-				onSelect={(id) => setStation('inbox', { tab: id })}
-			/>
+	<div class="studio-main-column">
+		{#if stationNotice}
+			<div class="station-notice" role="status">
+				<span>{stationNotice}</span>
+				<button
+					type="button"
+					class="station-notice-dismiss"
+					aria-label="Dismiss notice"
+					onclick={() => (stationNotice = '')}
+				>
+					×
+				</button>
+			</div>
+		{/if}
+		<CommandPalette
+			open={paletteOpen}
+			onClose={() => (paletteOpen = false)}
+			onNavigate={(intent) => {
+				if (intent.command === 'toggle-codrive') {
+					if (!remote) codriveOpen = !codriveOpen;
+					return;
+				}
+				if (intent.command === 'connect-showrunner') {
+					if (remote) pickerOpen = true;
+					else desktopConnectOpen = true;
+					return;
+				}
+				if (intent.command === 'toggle-sidebar' || intent.command === 'toggle-compact-topbar') {
+					studioLayout.toggleSidebar();
+					return;
+				}
+				if (intent.command === 'toggle-focus-mode') {
+					studioLayout.toggleFocusMode();
+					return;
+				}
+				const station = isShowrunnerStation(intent.station) ? intent.station : DEFAULT_STATION;
+				setStation(station, {
+					finalReview: intent.finalReview,
+					projectId: intent.finalReview ? activeProjectId() : intent.projectId,
+					tab: intent.tab
+				});
+			}}
+		/>
+
+		<!-- Deterministic Push-Layout Workspace Frame (Master Viewport + Docked Co-Drive Rail) -->
+		<div class="workspace-frame" class:codrive-open={!remote && codriveOpen}>
+			<main class="master-viewport" aria-label="Active station">
+			{#if currentStation === 'inbox'}
+				<WorkspaceHeader
+					label="Inbox and Sync views"
+					tabs={[
+						{
+							id: 'downloads',
+							label: 'Downloads',
+							...(downloadSummary && downloadSummary.activeCount > 0
+								? { badge: downloadSummary.activeCount }
+								: {})
+						},
+						{ id: 'submissions', label: 'Submissions' },
+						{ id: 'ingest', label: 'Ingest' },
+						{ id: 'overview', label: 'Overview' }
+					]}
+					activeId={inboxSubTab}
+					onSelect={(id) => setStation('inbox', { tab: id })}
+				/>
 			<div class="station-subbody">
 				{#if inboxSubTab === 'overview'}
 					<HomeDashboard
@@ -1581,11 +1602,14 @@
 				embedded={true}
 			/>
 		{:else if currentStation === 'dj-mix'}
-			<DjMixWorkspace
-				onDraftStateChange={(state) => (djMixDraftState = state)}
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
-				embedded={true}
-			/>
+			<WorkspaceHeader label="DJ Mix workstation" title="DJ Mix Workstation" />
+			<div class="station-subbody">
+				<DjMixWorkspace
+					onDraftStateChange={(state) => (djMixDraftState = state)}
+					onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+					embedded={true}
+				/>
+			</div>
 		{:else if currentStation === 'settings'}
 			<ShowrunnerSettings
 				initialTab={settingsSubTab}
@@ -1620,6 +1644,7 @@
 				onOpenConnectAgent={openConnectAgentModal}
 			/>
 		{/if}
+		</div>
 	</div>
 
 	{#if !remote}
@@ -1713,12 +1738,21 @@
 	.showrunner-media-studio-app {
 		--codrive-active-width: 0px;
 		display: flex;
-		flex-direction: column;
+		flex-direction: row;
 		height: 100vh;
 		height: 100dvh;
 		background: var(--color-surface-bg);
 		color: var(--color-text-secondary);
 		font-family: var(--font-sans);
+		overflow: hidden;
+	}
+
+	.studio-main-column {
+		flex: 1 1 auto;
+		min-width: 0;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
 		overflow: hidden;
 	}
 
@@ -1730,10 +1764,6 @@
 		.showrunner-media-studio-app.codrive-open {
 			--codrive-active-width: 0px;
 		}
-	}
-
-	.showrunner-media-studio-app.compact-topbar {
-		--shell-topbar-height: 32px;
 	}
 
 	.workspace-frame {

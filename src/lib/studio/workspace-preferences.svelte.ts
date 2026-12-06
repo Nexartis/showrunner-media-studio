@@ -27,6 +27,7 @@ export interface StudioWorkspacePrefsSnapshot {
 	uiScale: UiFontScale;
 	focusMode: boolean;
 	previousPresetBeforeFocus: UiDensityPreset;
+	sidebarExpanded: boolean;
 	compiler: CompilerLayoutPrefs;
 }
 
@@ -151,6 +152,7 @@ function defaultSnapshot(): StudioWorkspacePrefsSnapshot {
 		uiScale: 1,
 		focusMode: false,
 		previousPresetBeforeFocus: 'studio',
+		sidebarExpanded: false,
 		compiler: presetCompilerDefaults('studio')
 	};
 }
@@ -171,7 +173,11 @@ function readPersistedSnapshot(): StudioWorkspacePrefsSnapshot {
 			focusMode: typeof parsed.focusMode === 'boolean' ? parsed.focusMode : preset === 'minimal',
 			previousPresetBeforeFocus: isValidPreset(parsed.previousPresetBeforeFocus)
 				? parsed.previousPresetBeforeFocus
-				: 'compact',
+				: 'studio',
+			sidebarExpanded:
+				typeof parsed.sidebarExpanded === 'boolean'
+					? parsed.sidebarExpanded
+					: fallback.sidebarExpanded,
 			compiler: {
 				monitorMode: isValidMonitorMode(inc.monitorMode) ? inc.monitorMode : baseComp.monitorMode,
 				monitorHeight:
@@ -214,6 +220,7 @@ class StudioWorkspacePreferences {
 	uiScale = $state<UiFontScale>(1);
 	focusMode = $state(false);
 	previousPresetBeforeFocus = $state<UiDensityPreset>('studio');
+	sidebarExpanded = $state(false);
 	compiler = $state<CompilerLayoutPrefs>(presetCompilerDefaults('studio'));
 
 	private hydrated = false;
@@ -226,6 +233,7 @@ class StudioWorkspacePreferences {
 		this.uiScale = loaded.uiScale;
 		this.focusMode = loaded.focusMode;
 		this.previousPresetBeforeFocus = loaded.previousPresetBeforeFocus;
+		this.sidebarExpanded = loaded.sidebarExpanded;
 		this.compiler = loaded.compiler;
 	}
 
@@ -237,6 +245,7 @@ class StudioWorkspacePreferences {
 				uiScale: this.uiScale,
 				focusMode: this.focusMode,
 				previousPresetBeforeFocus: this.previousPresetBeforeFocus,
+				sidebarExpanded: this.sidebarExpanded,
 				compiler: { ...this.compiler }
 			};
 			window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
@@ -251,7 +260,20 @@ class StudioWorkspacePreferences {
 		}
 		this.preset = next;
 		this.focusMode = next === 'minimal';
+		if (next === 'minimal') {
+			this.sidebarExpanded = false;
+		}
 		this.compiler = presetCompilerDefaults(next);
+		this.persist();
+	}
+
+	toggleSidebar(): void {
+		this.sidebarExpanded = !this.sidebarExpanded;
+		this.persist();
+	}
+
+	setSidebarExpanded(expanded: boolean): void {
+		this.sidebarExpanded = expanded;
 		this.persist();
 	}
 
@@ -305,6 +327,7 @@ class StudioWorkspacePreferences {
 		this.uiScale = fresh.uiScale;
 		this.focusMode = fresh.focusMode;
 		this.previousPresetBeforeFocus = fresh.previousPresetBeforeFocus;
+		this.sidebarExpanded = fresh.sidebarExpanded;
 		this.compiler = fresh.compiler;
 		this.persist();
 	}

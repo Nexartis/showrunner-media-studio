@@ -59,7 +59,9 @@
 
 	/* Shell geometry & semantic density defaults (Balanced Studio) */
 	--shell-topbar-height: 44px;
-	--shell-subnav-height: 42px;
+	--shell-subnav-height: 44px;
+	--shell-sidebar-collapsed: 52px;
+	--shell-sidebar-expanded: 208px;
 	--shell-codrive-width: 360px;
 	--density-pad-grid: 0.75rem;
 	--density-pad-panel: 0.85rem;
@@ -197,7 +199,7 @@
 
 /* ── 11. Operator Density Presets (inherited cleanly across all stations) ─── */
 [data-ui-density='minimal'] {
-	--shell-topbar-height: 34px;
+	--shell-topbar-height: 38px;
 	--shell-subnav-height: 38px;
 	--density-pad-grid: 0.65rem;
 	--density-pad-panel: 0.75rem;
@@ -210,8 +212,8 @@
 }
 
 [data-ui-density='compact'] {
-	--shell-topbar-height: 34px;
-	--shell-subnav-height: 36px;
+	--shell-topbar-height: 40px;
+	--shell-subnav-height: 40px;
 	--density-pad-grid: 0.5rem;
 	--density-pad-panel: 0.6rem;
 	--density-gap-panel: 0.45rem;
@@ -223,8 +225,8 @@
 }
 
 [data-ui-density='expanded'] {
-	--shell-topbar-height: 44px;
-	--shell-subnav-height: 44px;
+	--shell-topbar-height: 48px;
+	--shell-subnav-height: 48px;
 	--density-pad-grid: 0.9rem;
 	--density-pad-panel: 1rem;
 	--density-gap-panel: 0.8rem;

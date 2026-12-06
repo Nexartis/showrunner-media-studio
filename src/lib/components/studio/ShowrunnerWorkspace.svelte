@@ -71,7 +71,6 @@
 		onOpenConnect,
 		onRefreshConnection,
 		onDownloadSummaryChange,
-		onOpenCodrive,
 		oaeiStation = 'inbox'
 	}: Props = $props();
 
@@ -1009,20 +1008,6 @@
 					>
 						{autopilot.config.enabled ? 'Pause' : 'Resume'}
 					</button>
-					{#if onOpenCodrive}
-						<button
-							type="button"
-							class="btn-flow-secondary"
-							onclick={() =>
-								onOpenCodrive(
-									activeTab === 'downloads'
-										? 'Inspect Showrunner download queue, failed jobs, and intake readiness'
-										: 'Review incoming Showrunner submissions and prioritize downloads'
-								)}
-						>
-							Ask Co-Drive
-						</button>
-					{/if}
 				</div>
 			</div>
 

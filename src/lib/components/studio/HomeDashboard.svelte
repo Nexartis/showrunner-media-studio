@@ -19,7 +19,7 @@
 		) => void;
 		onOpenCodrive?: (prefillPrompt?: string) => void;
 	}
-	let { onNavigateStation, onOpenCodrive }: Props = $props();
+	let { onNavigateStation }: Props = $props();
 
 	interface BrandItem {
 		sourceSha256: string;
@@ -624,16 +624,6 @@
 					<Button variant="secondary" onclick={() => navigate('compiler')}>
 						Open Show Compiler
 					</Button>
-					{#if onOpenCodrive}
-						<Button
-							variant="ghost"
-							size="sm"
-							onclick={() =>
-								onOpenCodrive('Summarize weekly production readiness and next actions')}
-						>
-							Ask Co-Drive
-						</Button>
-					{/if}
 				</div>
 			</div>
 			<div class="hero-week">

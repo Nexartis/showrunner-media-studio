@@ -4,6 +4,7 @@
 	import { beforeNavigate } from '$app/navigation';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { Button } from '$lib/components/ui';
+	import { WorkspaceHeader } from '$lib/components/shared';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import type { BrandingReviewItem, RebrandJob } from '$lib/server/branding-service';
 	import type { AutopilotSnapshot } from '$lib/server/showrunner-autopilot';
@@ -22,9 +23,32 @@
 	let {
 		embedded = false,
 		onNavigateStation,
-		onDraftStateChange,
-		onOpenCodrive
+		onDraftStateChange
 	}: Props = $props();
+
+	let headerMenuOpen = $state(false);
+
+	$effect(() => {
+		if (!headerMenuOpen || typeof document === 'undefined') return;
+		const onDocDown = (ev: MouseEvent) => {
+			const el = ev.target instanceof Element ? ev.target : null;
+			if (el?.closest('.branding-menu-wrap')) return;
+			headerMenuOpen = false;
+		};
+		const onKey = (ev: KeyboardEvent) => {
+			if (ev.key === 'Escape') {
+				ev.preventDefault();
+				ev.stopPropagation();
+				headerMenuOpen = false;
+			}
+		};
+		document.addEventListener('mousedown', onDocDown);
+		document.addEventListener('keydown', onKey, true);
+		return () => {
+			document.removeEventListener('mousedown', onDocDown);
+			document.removeEventListener('keydown', onKey, true);
+		};
+	});
 
 	type Filter =
 		| 'review'
@@ -1146,18 +1170,6 @@
 		}
 	}
 
-	function autopilotPillClass(): string {
-		if (!autopilot) return 'muted';
-		if (autopilot.state === 'error') return 'danger';
-		if (autopilot.running || autopilot.state === 'polling' || autopilot.state === 'processing') {
-			return 'warn';
-		}
-		if (!autopilot.config.enabled || autopilot.state === 'paused' || autopilot.state === 'disconnected') {
-			return 'muted';
-		}
-		return 'ok';
-	}
-
 	function autopilotPillLabel(): string {
 		if (!autopilot) return 'Auto-Pilot';
 		if (autopilot.state === 'processing') return 'Auto-Pilot · Branding…';
@@ -1560,31 +1572,60 @@
 <div class="review-shell" class:embedded>
 	<h1 class="sr-only">Label Review</h1>
 
-	<!-- Single streamlined operator toolbar (zero double-subnav chrome) -->
-	<div class="review-toolbar">
-		<div class="toolbar-status">
-			<span class="verdict-pill" class:ready role="status">
-				{ready ? 'READY FOR SHOW COMPILER' : 'REVIEW IN PROGRESS'} · {readyCount}/{realItems.length} approved
+	<!-- Unified 44px Studio Workspace Header -->
+	<WorkspaceHeader
+		label="Brand and Label review filters"
+		tabs={[
+			{
+				id: 'review',
+				label: 'Review',
+				...(filterCounts.review > 0 ? { badge: filterCounts.review } : {})
+			},
+			{
+				id: 'flagged',
+				label: 'Flagged',
+				...(filterCounts.flagged > 0 ? { badge: filterCounts.flagged, tone: 'warn' as const } : {})
+			},
+			{
+				id: 'approved',
+				label: 'Approved',
+				...(filterCounts.approved > 0 ? { badge: filterCounts.approved, tone: 'ok' as const } : {})
+			},
+			{
+				id: 'branded',
+				label: 'Branded',
+				...(filterCounts.branded > 0 ? { badge: filterCounts.branded } : {})
+			},
+			{ id: 'all', label: 'All', ...(filterCounts.all > 0 ? { badge: filterCounts.all } : {}) }
+		]}
+		activeId={filter === 'review' ||
+		filter === 'flagged' ||
+		filter === 'approved' ||
+		filter === 'branded' ||
+		filter === 'all'
+			? filter
+			: 'all'}
+		onSelect={(id) => {
+			filter = id as Filter;
+			focusZone = 'queue';
+		}}
+	>
+		{#snippet center()}
+			<span class="wh-meta-pill branding-verdict-chip wh-center-opt" class:ready role="status">
+				<span class="verdict-dot" aria-hidden="true"></span>
+				<span>{readyCount}/{realItems.length} approved · {brandedCount} branded</span>
 			</span>
-			<span class="toolbar-metric">{brandedCount}/{realItems.length} branded</span>
-			{#if filterCounts.flagged > 0}
-				<button
-					type="button"
-					class="flag-jump"
-					onclick={() => {
-						filter = filter === 'flagged' ? 'all' : 'flagged';
-						focusZone = 'queue';
-					}}
-				>
-					{filterCounts.flagged} flagged
-				</button>
-			{/if}
+		{/snippet}
+
+		{#snippet actions()}
 			<button
 				type="button"
-				class="status-pill {filterCounts.no_handle > 0 ? 'warn' : 'ok'}"
+				class="wh-btn"
+				class:active={creatorsDrawerOpen}
 				data-oaei-target="handles-pill"
 				aria-expanded={creatorsDrawerOpen}
 				onclick={() => {
+					headerMenuOpen = false;
 					creatorsDrawerOpen = !creatorsDrawerOpen;
 					if (creatorsDrawerOpen) {
 						autopilotDrawerOpen = false;
@@ -1594,69 +1635,11 @@
 				}}
 				title="Manage creator social handles across all videos"
 			>
-				{filterCounts.no_handle > 0
-					? `Handles · ${filterCounts.no_handle} missing`
-					: 'Handles · Complete'}
+				<span>{filterCounts.no_handle > 0 ? `Handles (${filterCounts.no_handle})` : 'Handles'}</span>
 			</button>
 			<button
 				type="button"
-				class="status-pill {autopilotPillClass()}"
-				data-oaei-target="autopilot-pill"
-				aria-expanded={autopilotDrawerOpen}
-				onclick={() => {
-					autopilotDrawerOpen = !autopilotDrawerOpen;
-					if (autopilotDrawerOpen) {
-						signalDrawerOpen = false;
-						creatorsDrawerOpen = false;
-					}
-				}}
-				title="Showrunner upload polling and auto-branding settings"
-			>
-				{autopilotPillLabel()}
-			</button>
-			<button
-				type="button"
-				class="status-pill {signalHealth?.connected ? 'ok' : 'muted'}"
-				data-oaei-target="signal-pill"
-				aria-expanded={signalDrawerOpen}
-				onclick={() => {
-					signalDrawerOpen = !signalDrawerOpen;
-					if (signalDrawerOpen) {
-						autopilotDrawerOpen = false;
-						creatorsDrawerOpen = false;
-					}
-				}}
-				title="SIGNAL Research Desk connection"
-			>
-				{signalHealth?.connected
-					? signalHealth.mode === 'embedded'
-						? 'SIGNAL Embedded'
-						: 'SIGNAL Connected'
-					: 'SIGNAL Offline'}
-			</button>
-		</div>
-		<div class="toolbar-actions">
-			<button
-				type="button"
-				class="btn-ghost"
-				data-oaei-target="branding-analyze-btn"
-				onclick={() => void analyzeVideos(selected.size ? [...selected] : undefined)}
-				disabled={analyzing || !realItems.length}
-			>
-				{analyzing ? 'Analyzing…' : 'Analyze QC'}
-			</button>
-			<button
-				type="button"
-				class="btn-ghost"
-				data-oaei-target="branding-validate-btn"
-				onclick={() => void validateMany([...selected])}
-				disabled={validating || !realItems.length}
-			>
-				{validating ? 'Validating…' : `Validate ${selected.size || 'all'}`}
-			</button>
-			<button
-				type="button"
-				class="btn-ghost"
+				class="wh-btn"
 				data-oaei-target="branding-rebrand-btn"
 				onclick={() => void rebrand()}
 				disabled={validating || !approvedRealCount}
@@ -1665,41 +1648,101 @@
 			</button>
 			<button
 				type="button"
-				class="btn-primary"
+				class="wh-btn-primary"
 				data-oaei-target="branding-sync-compiler-btn"
 				onclick={() => void syncToCatalog()}
 				disabled={syncingCatalog || !brandedCount}
 			>
-				{syncingCatalog ? 'Syncing…' : 'Sync to Show Compiler'}
+				{syncingCatalog ? 'Syncing…' : 'Sync to Compiler'}
 			</button>
-			{#if onNavigateStation && brandedCount > 0}
+			<div class="branding-menu-wrap">
 				<button
 					type="button"
-					class="btn-ghost"
-					onclick={() => onNavigateStation('compiler')}
-					title="Open Show Compiler with your branded catalog"
+					class="wh-icon-btn"
+					class:active={headerMenuOpen || autopilotDrawerOpen || signalDrawerOpen}
+					aria-expanded={headerMenuOpen}
+					aria-haspopup="menu"
+					aria-label="More branding and QC tools"
+					data-testid="branding-more-menu-btn"
+					onclick={() => (headerMenuOpen = !headerMenuOpen)}
+					title="QC analysis, validation, Auto-Pilot & SIGNAL desk"
 				>
-					Open Compiler →
+					<StudioIcon name="more" size={15} />
 				</button>
-			{/if}
-			{#if onOpenCodrive}
-				<button
-					type="button"
-					class="btn-ghost"
-					data-oaei-target="branding-ask-codrive-btn"
-					onclick={() =>
-						onOpenCodrive?.(
-							selectedItem
-								? `Inspect "${selectedItem.label.title}" by ${selectedItem.label.artist} — check outro and handle`
-								: 'Check missing creator handles and QC flags'
-						)}
-					title="Ask AI Co-Drive about the current video or review queue"
-				>
-					Ask Co-Drive
-				</button>
-			{/if}
-		</div>
-	</div>
+				{#if headerMenuOpen}
+					<div class="branding-dropdown" role="menu">
+						<button
+							type="button"
+							class="branding-dropdown-item"
+							role="menuitem"
+							data-oaei-target="branding-analyze-btn"
+							disabled={analyzing || !realItems.length}
+							onclick={() => {
+								headerMenuOpen = false;
+								void analyzeVideos(selected.size ? [...selected] : undefined);
+							}}
+						>
+							<span>{analyzing ? 'Analyzing…' : 'Analyze QC'}</span>
+						</button>
+						<button
+							type="button"
+							class="branding-dropdown-item"
+							role="menuitem"
+							data-oaei-target="branding-validate-btn"
+							disabled={validating || !realItems.length}
+							onclick={() => {
+								headerMenuOpen = false;
+								void validateMany([...selected]);
+							}}
+						>
+							<span>{validating ? 'Validating…' : `Validate ${selected.size || 'all'}`}</span>
+						</button>
+						<div class="branding-dropdown-sep"></div>
+						<button
+							type="button"
+							class="branding-dropdown-item"
+							role="menuitem"
+							data-oaei-target="autopilot-pill"
+							aria-expanded={autopilotDrawerOpen}
+							onclick={() => {
+								headerMenuOpen = false;
+								autopilotDrawerOpen = !autopilotDrawerOpen;
+								if (autopilotDrawerOpen) {
+									signalDrawerOpen = false;
+									creatorsDrawerOpen = false;
+								}
+							}}
+						>
+							<span>{autopilotPillLabel()}</span>
+						</button>
+						<button
+							type="button"
+							class="branding-dropdown-item"
+							role="menuitem"
+							data-oaei-target="signal-pill"
+							aria-expanded={signalDrawerOpen}
+							onclick={() => {
+								headerMenuOpen = false;
+								signalDrawerOpen = !signalDrawerOpen;
+								if (signalDrawerOpen) {
+									autopilotDrawerOpen = false;
+									creatorsDrawerOpen = false;
+								}
+							}}
+						>
+							<span>
+								{signalHealth?.connected
+									? signalHealth.mode === 'embedded'
+										? 'SIGNAL Embedded'
+										: 'SIGNAL Connected'
+									: 'SIGNAL Desk'}
+							</span>
+						</button>
+					</div>
+				{/if}
+			</div>
+		{/snippet}
+	</WorkspaceHeader>
 
 	{#if autopilotDrawerOpen}
 		<div
@@ -2864,54 +2907,69 @@
 		background: var(--color-surface-bg);
 		color: var(--color-text-primary);
 	}
-	.review-toolbar {
-		display: flex;
-		flex-wrap: wrap;
-		justify-content: space-between;
-		align-items: center;
-		gap: 0.5rem;
-		padding: 0.5rem 1rem;
-		border-bottom: 1px solid var(--color-border-subtle);
-		background: var(--color-surface-card);
-	}
-	.toolbar-status,
-	.toolbar-actions {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 0.45rem;
-	}
-	.toolbar-metric {
-		font-size: var(--text-xs);
-		color: var(--color-text-secondary);
-		font-variant-numeric: tabular-nums;
-	}
-	.flag-jump {
-		font: inherit;
-		font-size: var(--text-2xs);
-		font-weight: 600;
-		padding: 0.2rem 0.5rem;
+	.branding-verdict-chip .verdict-dot {
+		width: 7px;
+		height: 7px;
 		border-radius: var(--radius-full);
-		background: var(--color-status-warn-soft);
-		border: 1px solid var(--color-status-warn-border);
-		color: var(--color-status-warn);
+		background: var(--color-status-warn);
+		flex-shrink: 0;
+	}
+	.branding-verdict-chip.ready .verdict-dot {
+		background: var(--color-status-ok);
+	}
+	.branding-verdict-chip.ready {
+		color: var(--color-status-ok);
+		border-color: var(--color-status-ok-border);
+		background: var(--color-status-ok-soft);
+	}
+	.branding-menu-wrap {
+		position: relative;
+		display: inline-flex;
+	}
+	.branding-dropdown {
+		position: absolute;
+		top: calc(100% + 6px);
+		right: 0;
+		min-width: 200px;
+		padding: var(--space-1);
+		border-radius: var(--radius-xl);
+		border: 1px solid var(--color-border-strong);
+		background: var(--color-surface-glass-strong);
+		backdrop-filter: blur(18px);
+		-webkit-backdrop-filter: blur(18px);
+		box-shadow: var(--shadow-lg);
+		z-index: var(--z-popover);
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+	.branding-dropdown-item {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		width: 100%;
+		padding: 6px 10px;
+		border-radius: var(--radius-md);
+		border: 1px solid transparent;
+		background: transparent;
+		color: var(--color-text-secondary);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-medium);
+		text-align: left;
 		cursor: pointer;
 	}
-	.verdict-pill {
-		font-size: var(--text-2xs);
-		font-weight: 600;
-		letter-spacing: var(--tracking-wide);
-		padding: 0.22rem 0.55rem;
-		border-radius: var(--radius-full);
-		background: var(--color-status-warn-soft);
-		border: 1px solid var(--color-status-warn-border);
-		color: var(--color-status-warn);
-		white-space: nowrap;
+	.branding-dropdown-item:hover:not(:disabled) {
+		background: var(--color-surface-overlay);
+		color: var(--color-text-primary);
 	}
-	.verdict-pill.ready {
-		background: var(--color-status-ok-soft);
-		border-color: var(--color-status-ok-border);
-		color: var(--color-status-ok);
+	.branding-dropdown-item:disabled {
+		opacity: 0.45;
+		cursor: not-allowed;
+	}
+	.branding-dropdown-sep {
+		height: 1px;
+		margin: 4px 6px;
+		background: var(--color-border-subtle);
 	}
 	.status-pill {
 		font: inherit;
@@ -2932,11 +2990,6 @@
 	.status-pill:hover {
 		border-color: var(--color-border-strong);
 		color: var(--color-text-primary);
-	}
-	.status-pill[aria-expanded='true'] {
-		border-color: var(--color-accent-interactive-border);
-		background: var(--color-accent-interactive-soft);
-		color: var(--color-accent-interactive);
 	}
 	.status-pill.ok {
 		background: var(--color-status-ok-soft);

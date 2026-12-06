@@ -2,7 +2,7 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { page } from '$app/state';
-	import { StationSubnav } from '$lib/components/shared';
+	import { WorkspaceHeader } from '$lib/components/shared';
 	import ProviderSettingsPanel from './ProviderSettingsPanel.svelte';
 	import StorageLocationsPanel from './StorageLocationsPanel.svelte';
 	import type { DesktopShowrunnerConnection } from './auth/DesktopShowrunnerConnectModal.svelte';
@@ -34,7 +34,6 @@
 		desktopConnection = null,
 		onOpenConnect,
 		onNavigateStation,
-		onOpenCodrive,
 		onOpenConnectAgent,
 		embedded = false
 	}: Props = $props();
@@ -420,7 +419,7 @@
 
 <div class="settings-shell" class:embedded>
 	<h1 class="sr-only">Workstation Settings</h1>
-	<StationSubnav
+	<WorkspaceHeader
 		label="Settings sections"
 		tabs={[
 			{ id: 'general', label: 'General & Account' },
@@ -431,24 +430,11 @@
 				label: 'Agent OS & MCP',
 				...(agentOsInfo?.toolCount ? { badge: agentOsInfo.toolCount } : {})
 			},
-			{ id: 'runtime', label: 'Desktop Runtime' }
+			{ id: 'runtime', label: 'Runtime' }
 		]}
 		activeId={activeTab}
 		onSelect={(id) => selectTab(id as SettingsTab)}
-	>
-		{#snippet actions()}
-			{#if onOpenCodrive}
-				<button
-					type="button"
-					class="btn-chip"
-					data-oaei-target="settings-open-codrive-btn"
-					onclick={() => onOpenCodrive()}
-				>
-					Open Co-Drive
-				</button>
-			{/if}
-		{/snippet}
-	</StationSubnav>
+	/>
 
 	<div class="settings-viewport">
 		{#if toastMessage}
@@ -702,11 +688,6 @@
 					<button type="button" class="btn-chip" onclick={() => void probeAgentOs()}>
 						Refresh Status
 					</button>
-					{#if onOpenCodrive}
-						<button type="button" class="btn-chip" onclick={() => onOpenCodrive()}>
-							Open Co-Drive
-						</button>
-					{/if}
 				</div>
 
 				{#if agentBackend}

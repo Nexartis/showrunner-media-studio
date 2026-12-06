@@ -2,7 +2,7 @@
 <script lang="ts">
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
-	import { StationSubnav, TimelineRulerHeader } from '$lib/components/shared';
+	import { TimelineRulerHeader, WorkspaceHeader } from '$lib/components/shared';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import { formatBytes } from '$lib/utils/format';
 	import ReviewQueue from './ReviewQueue.svelte';
@@ -11,7 +11,6 @@
 	import CompilationInsightsPanel from './show-compiler/CompilationInsightsPanel.svelte';
 	import ConceptArchitectDrawer from './show-compiler/ConceptArchitectDrawer.svelte';
 	import ShowCompilerModals, { type ActiveCompilerModal } from './show-compiler/ShowCompilerModals.svelte';
-	import WorkspaceLayoutPopover from './WorkspaceLayoutPopover.svelte';
 	import { studioLayout } from '$lib/studio/workspace-preferences.svelte';
 	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
 	import './show-compiler/studio-controls.css';
@@ -139,7 +138,6 @@
 
 	// Progressive-disclosure menus, boundary overrides, and resizable splitters
 	let subnavMenuOpen = $state(false);
-	let compUtilsOpen = $state(false);
 	let openCueMenuKey = $state<string | null>(null);
 	let revealedBoundaries = new SvelteSet<number>();
 	let resizingCatalog = $state(false);
@@ -2591,10 +2589,9 @@
 		if (targetEl?.closest('.dock-stage, .dock-peek-shell, dialog')) return;
 		if (modal !== null) return;
 		if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-			if (subnavMenuOpen || compUtilsOpen || openCueMenuKey !== null) {
+			if (subnavMenuOpen || openCueMenuKey !== null) {
 				e.preventDefault();
 				subnavMenuOpen = false;
-				compUtilsOpen = false;
 				openCueMenuKey = null;
 				return;
 			}
@@ -2945,13 +2942,12 @@
 	}
 
 	$effect(() => {
-		if (!subnavMenuOpen && !compUtilsOpen && openCueMenuKey === null) return;
+		if (!subnavMenuOpen && openCueMenuKey === null) return;
 		if (typeof document === 'undefined') return;
 		const onDocDown = (ev: MouseEvent) => {
 			const el = ev.target instanceof Element ? ev.target : null;
 			if (el?.closest('[data-compiler-menu]')) return;
 			subnavMenuOpen = false;
-			compUtilsOpen = false;
 			openCueMenuKey = null;
 		};
 		document.addEventListener('mousedown', onDocDown);
@@ -2974,7 +2970,7 @@
 	data-testid="show-compiler-shell"
 >
 	<h1 class="sr-only">Show Compiler</h1>
-	<StationSubnav
+	<WorkspaceHeader
 		label="Show Compiler modes"
 		tabs={[
 			{ id: 'order', label: 'Running Order' },
@@ -2987,54 +2983,57 @@
 			onNavigateStation?.('compiler', { tab: id });
 		}}
 	>
-		{#snippet actions()}
-			{#if subView === 'order' && !loadError}
-				{#if comps.length > 0}
-					<select
-						class="comp-select"
-						aria-label="Select compilation"
-						data-oaei-target="compiler-comp-select"
-						value={activeComp?.id ?? ''}
-						onchange={(e) => {
-							activeCompId = e.currentTarget.value;
-							playerIndex = 0;
-							auditionItem = null;
-						}}
-					>
-						{#each comps as comp (comp.id)}
-							{@const compPlan = planByCompId.get(comp.id)}
-							<option value={comp.id}>
-								{comp.id} · {comp.title || comp.name}{compPlan?.runtimeSeconds
-									? ` (${formatDuration(compPlan.runtimeSeconds)})`
-									: ''}
-							</option>
-						{/each}
-					</select>
-					<button
-						type="button"
-						class="btn-ghost toolbar-btn night-pill-btn"
-						class:active-pill={nightStripOpen}
-						aria-expanded={nightStripOpen}
-						data-testid="compiler-night-toggle"
-						onclick={() => studioLayout.patchCompiler({ nightOpen: !nightStripOpen })}
-						title="Toggle Night Lineup strip (⇧N)"
-					>
-						Night · {comps.length} ({formatDuration(nightOverview.totalRuntimeSec)})
-					</button>
-				{/if}
+		{#snippet center()}
+			{#if subView === 'order' && !loadError && comps.length > 0}
+				<select
+					class="wh-select comp-select"
+					aria-label="Select compilation"
+					data-oaei-target="compiler-comp-select"
+					value={activeComp?.id ?? ''}
+					onchange={(e) => {
+						activeCompId = e.currentTarget.value;
+						playerIndex = 0;
+						auditionItem = null;
+					}}
+				>
+					{#each comps as comp (comp.id)}
+						{@const compPlan = planByCompId.get(comp.id)}
+						<option value={comp.id}>
+							{comp.id} · {comp.title || comp.name}{compPlan?.runtimeSeconds
+								? ` (${formatDuration(compPlan.runtimeSeconds)})`
+								: ''}
+						</option>
+					{/each}
+				</select>
 				<button
 					type="button"
-					class="btn-ghost toolbar-btn concept-btn"
+					class="wh-pill night-pill-btn wh-center-opt"
+					class:active={nightStripOpen}
+					aria-expanded={nightStripOpen}
+					data-testid="compiler-night-toggle"
+					onclick={() => studioLayout.patchCompiler({ nightOpen: !nightStripOpen })}
+					title="Toggle Night Lineup strip (⇧N)"
+				>
+					Night · {comps.length} ({formatDuration(nightOverview.totalRuntimeSec)})
+				</button>
+			{/if}
+		{/snippet}
+
+		{#snippet actions()}
+			{#if subView === 'order' && !loadError}
+				<button
+					type="button"
+					class="wh-btn concept-btn"
 					data-oaei-target="compiler-concept-btn"
 					onclick={() => (conceptDrawerOpen = true)}
 					title="Draft a show from a concept using full multi-source catalog & play history"
 				>
 					<StudioIcon name="sparkles" size={13} />
-					Concept
+					<span class="wh-label-opt">Concept</span>
 				</button>
 				<button
 					type="button"
-					class="btn-primary toolbar-btn"
+					class="wh-btn-primary"
 					data-oaei-target="compiler-render-master-btn"
 					disabled={comps.length === 0}
 					title={comps.length === 0 ? 'Create a compilation first' : 'Render broadcast master'}
@@ -3053,41 +3052,40 @@
 						Conflict
 					</button>
 				{:else if dirtyIds.size > 0}
-					<button type="button" class="btn-ghost toolbar-btn" onclick={() => void flushSave()}>
+					<button type="button" class="wh-btn" onclick={() => void flushSave()}>
 						Save ({dirtyIds.size})
 					</button>
 				{/if}
 				<button
 					type="button"
-					class="btn-ghost toolbar-btn"
-					class:active-pill={catalogOpen}
+					class="wh-btn"
+					class:active={catalogOpen}
 					aria-pressed={catalogOpen}
 					data-testid="compiler-library-toggle"
 					onclick={() => studioLayout.patchCompiler({ catalogOpen: !catalogOpen })}
 					title="Hide or expand Media Library rail (⌘B or ])"
 				>
 					<StudioIcon name="library" size={13} />
-					Library
+					<span class="wh-label-opt">Library</span>
 				</button>
-				<WorkspaceLayoutPopover showCompilerPanes={true} />
 				<div class="overflow-menu-wrap" data-compiler-menu="subnav">
 					<button
 						type="button"
-						class="btn-ghost toolbar-btn"
+						class="wh-icon-btn"
 						aria-expanded={subnavMenuOpen}
 						aria-haspopup="menu"
+						aria-label="More show and compilation actions"
 						data-testid="compiler-more-menu-btn"
 						onclick={() => {
 							subnavMenuOpen = !subnavMenuOpen;
-							compUtilsOpen = false;
 							openCueMenuKey = null;
 						}}
-						title="More show actions"
+						title="More show & compilation actions"
 					>
-						⋯
+						<StudioIcon name="more" size={15} />
 					</button>
 					{#if subnavMenuOpen}
-						<div class="dropdown-menu" role="menu">
+						<div class="dropdown-menu wide" role="menu">
 							<button
 								type="button"
 								class="dropdown-item"
@@ -3158,31 +3156,123 @@
 							>
 								<span>Refresh Broadcast Status</span>
 							</button>
-							{#if onOpenCodrive}
+							{#if activeComp}
+								<div class="dropdown-divider"></div>
+								{#if programmeTotalSeconds < activeTargetSeconds * 0.85}
+									<button
+										type="button"
+										class="dropdown-item"
+										role="menuitem"
+										disabled={reviewOnly || autoBuilding || catalogItems.length === 0}
+										onclick={() => {
+											subnavMenuOpen = false;
+											void handleAutoBuildWeeklyDraft();
+										}}
+									>
+										<span>{autoBuilding ? 'Filling…' : `Auto-fill to ${activeTargetMinutes}m`}</span>
+									</button>
+								{/if}
+								<button
+									type="button"
+									class="dropdown-item"
+									role="menuitem"
+									disabled={reviewOnly || rotatingBumpers || activeItems.length === 0}
+									onclick={() => {
+										subnavMenuOpen = false;
+										void refreshPreviewPlan(activeComp, true);
+									}}
+								>
+									<span>{rotatingBumpers ? 'Rotating…' : 'Rotate bumpers'}</span>
+								</button>
+								<button
+									type="button"
+									class="dropdown-item"
+									role="menuitem"
+									disabled={reviewOnly || analyzingPacing || activeItems.length < 2}
+									onclick={() => {
+										subnavMenuOpen = false;
+										void handleSuggestPacing();
+									}}
+								>
+									<span>{analyzingPacing ? 'Analyzing pacing…' : 'Suggest transition pacing'}</span>
+								</button>
+								<div class="dropdown-field">
+									<label for="comp-default-pacing">Default transition</label>
+									<select
+										id="comp-default-pacing"
+										class="transition-default-select"
+										disabled={reviewOnly}
+										value={activeComp.defaultTransitionTemplate ?? 'standard_broadcast'}
+										onchange={(e) =>
+											setDefaultTransitionTemplate(
+												e.currentTarget.value as BroadcastTransitionTemplateId
+											)}
+									>
+										{#each BROADCAST_TRANSITION_TEMPLATES as tpl (tpl.id)}
+											<option value={tpl.id}>{tpl.label}</option>
+										{/each}
+									</select>
+								</div>
 								<div class="dropdown-divider"></div>
 								<button
 									type="button"
-									class="dropdown-item accent"
+									class="dropdown-item"
 									role="menuitem"
-									data-oaei-target="compiler-ask-codrive-btn"
+									disabled={!activeSummary?.planned}
 									onclick={() => {
 										subnavMenuOpen = false;
-										onOpenCodrive?.(
-											activeComp
-												? `Analyze flow and refine ${activeComp.title || activeComp.name} (${activeComp.id})`
-												: 'Draft a themed compilation from unplayed gems'
-										);
+										void openPlaylistModal(activeComp.id, false);
 									}}
 								>
-									<span>Ask AI Co-Drive…</span>
+									<span>Showrunner track list</span>
 								</button>
+								{#if activeSummary?.plan?.digest}
+									<button
+										type="button"
+										class="dropdown-item"
+										role="menuitem"
+										onclick={() => {
+											subnavMenuOpen = false;
+											void copyRenderPlanJson();
+										}}
+									>
+										<span>Copy Plan #{activeSummary.plan.digest.slice(0, 8)}</span>
+									</button>
+								{/if}
+								{#if activeSummary?.matchesRender && activeSummary?.broadcastMaster?.profileCurrent}
+									{#if onNavigateStation}
+										<button
+											type="button"
+											class="dropdown-item"
+											role="menuitem"
+											onclick={() => {
+												subnavMenuOpen = false;
+												onNavigateStation('master', { tab: 'final-review' });
+											}}
+										>
+											<span>Open Final Review →</span>
+										</button>
+									{/if}
+									<button
+										type="button"
+										class="dropdown-item"
+										role="menuitem"
+										disabled={busy || dirtyIds.has(activeComp.id)}
+										onclick={() => {
+											subnavMenuOpen = false;
+											void handlePrepareDelivery(activeComp.id);
+										}}
+									>
+										<span>Prepare local delivery package</span>
+									</button>
+								{/if}
 							{/if}
 						</div>
 					{/if}
 				</div>
 			{/if}
 		{/snippet}
-	</StationSubnav>
+	</WorkspaceHeader>
 
 	{#if statusBar}
 		<div
@@ -3853,135 +3943,6 @@
 											Publish
 										</button>
 									{/if}
-									<div class="overflow-menu-wrap" data-compiler-menu="comp-utils">
-										<button
-											type="button"
-											class="btn-icon-ghost"
-											aria-expanded={compUtilsOpen}
-											aria-haspopup="menu"
-											data-testid="compiler-comp-utils-btn"
-											onclick={() => {
-												compUtilsOpen = !compUtilsOpen;
-												subnavMenuOpen = false;
-												openCueMenuKey = null;
-											}}
-											title="Compilation utilities (pacing, bumpers, track list, package)"
-										>
-											⋯
-										</button>
-										{#if compUtilsOpen}
-											<div class="dropdown-menu wide" role="menu">
-												{#if programmeTotalSeconds < activeTargetSeconds * 0.85}
-													<button
-														type="button"
-														class="dropdown-item"
-														role="menuitem"
-														disabled={reviewOnly || autoBuilding || catalogItems.length === 0}
-														onclick={() => {
-															compUtilsOpen = false;
-															void handleAutoBuildWeeklyDraft();
-														}}
-													>
-														<span>{autoBuilding ? 'Filling…' : `Auto-fill to ${activeTargetMinutes}m`}</span>
-													</button>
-												{/if}
-												<button
-													type="button"
-													class="dropdown-item"
-													role="menuitem"
-													disabled={reviewOnly || rotatingBumpers || activeItems.length === 0}
-													onclick={() => {
-														compUtilsOpen = false;
-														void refreshPreviewPlan(activeComp, true);
-													}}
-												>
-													<span>{rotatingBumpers ? 'Rotating…' : 'Rotate bumpers'}</span>
-												</button>
-												<button
-													type="button"
-													class="dropdown-item"
-													role="menuitem"
-													disabled={reviewOnly || analyzingPacing || activeItems.length < 2}
-													onclick={() => {
-														compUtilsOpen = false;
-														void handleSuggestPacing();
-													}}
-												>
-													<span>{analyzingPacing ? 'Analyzing pacing…' : 'Suggest transition pacing'}</span>
-												</button>
-												<div class="dropdown-field">
-													<label for="comp-default-pacing">Default transition</label>
-													<select
-														id="comp-default-pacing"
-														class="transition-default-select"
-														disabled={reviewOnly}
-														value={activeComp.defaultTransitionTemplate ?? 'standard_broadcast'}
-														onchange={(e) =>
-															setDefaultTransitionTemplate(
-																e.currentTarget.value as BroadcastTransitionTemplateId
-															)}
-													>
-														{#each BROADCAST_TRANSITION_TEMPLATES as tpl (tpl.id)}
-															<option value={tpl.id}>{tpl.label}</option>
-														{/each}
-													</select>
-												</div>
-												<div class="dropdown-divider"></div>
-												<button
-													type="button"
-													class="dropdown-item"
-													role="menuitem"
-													disabled={!activeSummary?.planned}
-													onclick={() => {
-														compUtilsOpen = false;
-														void openPlaylistModal(activeComp.id, false);
-													}}
-												>
-													<span>Showrunner track list</span>
-												</button>
-												{#if activeSummary?.plan?.digest}
-													<button
-														type="button"
-														class="dropdown-item"
-														role="menuitem"
-														onclick={() => {
-															compUtilsOpen = false;
-															void copyRenderPlanJson();
-														}}
-													>
-														<span>Copy Plan #{activeSummary.plan.digest.slice(0, 8)}</span>
-													</button>
-												{/if}
-												{#if activeSummary?.matchesRender && activeSummary?.broadcastMaster?.profileCurrent}
-													{#if onNavigateStation}
-														<button
-															type="button"
-															class="dropdown-item"
-															role="menuitem"
-															onclick={() => {
-																compUtilsOpen = false;
-																onNavigateStation('master', { tab: 'final-review' });
-															}}
-														>
-															<span>Open Final Review →</span>
-														</button>
-													{/if}
-													<button
-														type="button"
-														class="dropdown-item"
-														role="menuitem"
-														disabled={busy || dirtyIds.has(activeComp.id)}
-														onclick={() => {
-															compUtilsOpen = false;
-															void handlePrepareDelivery(activeComp.id);
-														}}
-													>
-														<span>Prepare local delivery package</span>
-													</button>
-												{/if}
-											</div>
-										{/if}
-									</div>
 								</div>
 							</div>
 							<div class="comp-inline-meta">
@@ -4394,7 +4355,6 @@
 													onclick={() => {
 														openCueMenuKey = openCueMenuKey === cueKey ? null : cueKey;
 														subnavMenuOpen = false;
-														compUtilsOpen = false;
 													}}
 													title="More cue actions (inspect, quick edit, move to show, remove)"
 												>

@@ -2,7 +2,8 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { SvelteURLSearchParams } from 'svelte/reactivity';
-	import { StationSubnav } from '$lib/components/shared';
+	import { WorkspaceHeader } from '$lib/components/shared';
+	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
 	import { clearOperatorContext, publishOperatorContext } from '$lib/agent/telemetry';
 	import type { AgentUiCommand } from '$lib/server/agent-os/types';
 	import { formatDuration } from '$lib/show-compiler/client';
@@ -39,8 +40,7 @@
 		boundCompId = null,
 		initialTab = 'research',
 		onDraftStateChange,
-		onNavigateStation,
-		onOpenCodrive
+		onNavigateStation
 	}: Props = $props();
 
 	function normalizeTab(raw: Props['initialTab']): SignalWorkspaceTab {
@@ -980,32 +980,32 @@
 <div class="signal-shell" class:embedded>
 	<h1 class="sr-only">Research and SIGNAL Studio</h1>
 
-	<StationSubnav
+	<WorkspaceHeader
 		label="Research and SIGNAL screens"
 		tabs={[
 			{
 				id: 'research',
-				label: '1. Research & Ontology',
+				label: 'Research',
 				...(coverage?.unresearchedCreators ? { badge: coverage.unresearchedCreators } : {})
 			},
 			{
 				id: 'composer',
-				label: '2. Edition Composer',
+				label: 'Composer',
 				...(tasks.length > 0 ? { badge: tasks.length } : {})
 			},
 			{
 				id: 'flipper',
-				label: '3. Flipper & Publish',
+				label: 'Flipper',
 				...(coverage?.approvedSpreads ? { badge: `${coverage.approvedSpreads}/${coverage.totalSpreads}` } : {})
 			}
 		]}
 		activeId={activeTab}
 		onSelect={(id) => selectWorkspaceTab(id as SignalWorkspaceTab)}
 	>
-		{#snippet actions()}
+		{#snippet center()}
 			<div class="subnav-show-picker" data-oaei-target="signal-show-selector">
 				<select
-					class="show-select-inline"
+					class="wh-select show-select-inline"
 					aria-label="Bound broadcast show"
 					value={selectedCompId ?? ''}
 					onchange={(e) => {
@@ -1024,31 +1024,26 @@
 					{/each}
 				</select>
 				{#if workspace}
-					<span class="hub-chip">Issue #{workspace.issue.issueNumber}</span>
+					<span class="wh-meta-pill">Issue #{workspace.issue.issueNumber}</span>
 				{/if}
 			</div>
+		{/snippet}
+
+		{#snippet actions()}
 			{#if ctx?.lineupDiff.stale || (activeShow && !workspace?.issue.linkedShow)}
 				<button
 					type="button"
-					class="btn-reconcile"
+					class="wh-btn btn-reconcile"
 					data-oaei-target="signal-reconcile-btn"
 					disabled={busy}
 					onclick={() => void syncShowAndAssemble(false, false)}
 				>
-					{workspace?.issue.linkedShow ? 'Reconcile lineup' : 'Bind Show → Issue'}
+					{workspace?.issue.linkedShow ? 'Reconcile' : 'Bind Show'}
 				</button>
 			{/if}
 			<button
 				type="button"
-				class="btn-hub"
-				disabled={busy}
-				onclick={() => void loadShowContext(selectedCompId, selectedIssueNumber)}
-			>
-				Refresh
-			</button>
-			<button
-				type="button"
-				class="btn-hub-primary"
+				class="wh-btn-primary"
 				data-oaei-target="signal-autopilot-assemble-btn"
 				disabled={busy || !activeShow}
 				onclick={() => void syncShowAndAssemble(true, true)}
@@ -1056,26 +1051,18 @@
 			>
 				{busy ? 'Assembling…' : 'Autopilot Assemble'}
 			</button>
-			{#if onOpenCodrive}
-				<button
-					type="button"
-					class="btn-hub"
-					data-oaei-target="signal-ask-codrive-btn"
-					onclick={() =>
-						onOpenCodrive?.(
-							activeTab === 'research'
-								? 'Research unverified cast and inspect SIGNAL ontology'
-								: activeTab === 'composer'
-									? 'Review active SIGNAL spread draft and citations'
-									: 'Inspect SIGNAL Flipper spreads and publish checklist'
-						)}
-					title="Ask AI Co-Drive about SIGNAL research, spread drafts, or Flipper publishing"
-				>
-					Ask Co-Drive
-				</button>
-			{/if}
+			<button
+				type="button"
+				class="wh-icon-btn"
+				disabled={busy}
+				aria-label="Refresh SIGNAL workspace"
+				title="Refresh SIGNAL workspace"
+				onclick={() => void loadShowContext(selectedCompId, selectedIssueNumber)}
+			>
+				<StudioIcon name="refresh" size={14} />
+			</button>
 		{/snippet}
-	</StationSubnav>
+	</WorkspaceHeader>
 
 	{#if statusMessage}
 		<div
