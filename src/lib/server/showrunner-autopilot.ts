@@ -504,6 +504,9 @@ export class ShowrunnerAutopilot {
 		if (!this.unsubRebrands) {
 			this.unsubRebrands = onRebrandJobCompleted((job) => {
 				if (job.status === 'completed' || job.status === 'completed_with_errors') {
+					if ((job.completed ?? job.itemCount ?? 0) > 0) {
+						this.markKnowledgeGraphDirty();
+					}
 					this.record(
 						'brand',
 						job.status === 'completed_with_errors'
@@ -527,6 +530,7 @@ export class ShowrunnerAutopilot {
 			this.unsubUploads = getShowrunnerBrandedUploadManager().onJobCompleted((job) => {
 				if (job.counts.uploaded > 0) {
 					this.stats.videosUploadedToLibrary += job.counts.uploaded;
+					this.markKnowledgeGraphDirty();
 				}
 				try {
 					this.runDiskSweep(false);
