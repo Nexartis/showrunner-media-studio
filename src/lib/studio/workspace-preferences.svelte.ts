@@ -30,7 +30,7 @@ export interface StudioWorkspacePrefsSnapshot {
 	compiler: CompilerLayoutPrefs;
 }
 
-const STORAGE_KEY = 'aimvs.studio.layout.v1';
+const STORAGE_KEY = 'aimvs.studio.layout.v2';
 
 export const UI_FONT_SCALES: readonly { value: UiFontScale; label: string }[] = [
 	{ value: 0.92, label: '92%' },
@@ -116,13 +116,13 @@ export function presetCompilerDefaults(preset: UiDensityPreset): CompilerLayoutP
 		default:
 			return {
 				monitorMode: 'standard',
-				monitorHeight: 230,
-				scrubberOpen: true,
+				monitorHeight: 260,
+				scrubberOpen: false,
 				nightOpen: false,
 				conceptExpanded: false,
-				insightsVisible: true,
+				insightsVisible: false,
 				catalogOpen: true,
-				catalogWidth: 336,
+				catalogWidth: 360,
 				showAllBoundaries: false,
 				showCueRationales: false
 			};
@@ -147,11 +147,11 @@ function isValidMonitorMode(v: unknown): v is CompilerMonitorMode {
 
 function defaultSnapshot(): StudioWorkspacePrefsSnapshot {
 	return {
-		preset: 'compact',
+		preset: 'studio',
 		uiScale: 1,
 		focusMode: false,
-		previousPresetBeforeFocus: 'compact',
-		compiler: presetCompilerDefaults('compact')
+		previousPresetBeforeFocus: 'studio',
+		compiler: presetCompilerDefaults('studio')
 	};
 }
 
@@ -210,11 +210,11 @@ function readPersistedSnapshot(): StudioWorkspacePrefsSnapshot {
 }
 
 class StudioWorkspacePreferences {
-	preset = $state<UiDensityPreset>('compact');
+	preset = $state<UiDensityPreset>('studio');
 	uiScale = $state<UiFontScale>(1);
 	focusMode = $state(false);
-	previousPresetBeforeFocus = $state<UiDensityPreset>('compact');
-	compiler = $state<CompilerLayoutPrefs>(presetCompilerDefaults('compact'));
+	previousPresetBeforeFocus = $state<UiDensityPreset>('studio');
+	compiler = $state<CompilerLayoutPrefs>(presetCompilerDefaults('studio'));
 
 	private hydrated = false;
 

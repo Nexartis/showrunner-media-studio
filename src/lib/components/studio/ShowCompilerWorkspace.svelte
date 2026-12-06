@@ -1208,7 +1208,22 @@
 		}
 	}
 
+	function scrollActiveRowIntoView(selector: string) {
+		if (typeof document === 'undefined') return;
+		requestAnimationFrame(() => {
+			document
+				.querySelector<HTMLElement>(selector)
+				?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+		});
+	}
+
 	function startAudition(item: CatalogItem) {
+		ensureMonitorVisible();
+		if (auditionItem?.id === item.id && videoEl) {
+			if (videoEl.paused) triggerVideoPlay();
+			else videoEl.pause();
+			return;
+		}
 		if (!auditionItem) {
 			savedBeforeAudition = {
 				source: playerSource,
@@ -1216,9 +1231,9 @@
 				time: videoEl?.currentTime ?? 0
 			};
 		}
-		ensureMonitorVisible();
 		pendingAutoplay = true;
 		auditionItem = item;
+		scrollActiveRowIntoView(`[data-oaei-target="compiler-catalog-item"][data-oaei-item-id="${CSS.escape(item.id)}"]`);
 	}
 
 	function returnFromAudition() {
@@ -1233,6 +1248,7 @@
 
 	function selectCueForPlayback(index: number, autoplay = true) {
 		if (index < 0 || index >= activeItems.length) return;
+		const wasAuditioning = auditionItem !== null;
 		auditionItem = null;
 		ensureMonitorVisible();
 		if (playerSource === 'review' || playerSource === 'rendered') {
@@ -1243,22 +1259,44 @@
 				playerCurrentTime = seg.startFrame / fps;
 				if (autoplay) triggerVideoPlay();
 			}
+			scrollActiveRowIntoView('[data-oaei-target="compiler-cue-row"].active');
 			return;
 		}
 		const sameIndex = playerIndex === index;
 		playerIndex = index;
-		if (sameIndex) {
+		if (sameIndex && !wasAuditioning) {
 			if (videoEl) {
-				videoEl.currentTime = 0;
-				if (autoplay) triggerVideoPlay();
+				if (videoEl.paused) {
+					if (videoEl.ended) videoEl.currentTime = 0;
+					triggerVideoPlay();
+				} else if (!autoplay) {
+					videoEl.pause();
+				} else {
+					videoEl.currentTime = 0;
+					triggerVideoPlay();
+				}
 			}
 		} else {
 			pendingAutoplay = autoplay;
 		}
+		scrollActiveRowIntoView('[data-oaei-target="compiler-cue-row"].active');
 	}
 
 	function stepPlayback(delta: -1 | 1) {
-		if (auditionItem) return;
+		if (auditionItem) {
+			const list = isLocalLibraryView ? pagedLocalCatalog : [];
+			if (list.length > 0) {
+				const curIdx = list.findIndex((it) => it.id === auditionItem?.id);
+				const nextIdx =
+					curIdx < 0
+						? 0
+						: Math.max(0, Math.min(list.length - 1, curIdx + delta));
+				if (nextIdx !== curIdx || curIdx < 0) {
+					startAudition(list[nextIdx]);
+				}
+			}
+			return;
+		}
 		if (playerSource === 'review' || playerSource === 'rendered') {
 			const current = activeChapterIndex >= 0 ? activeChapterIndex : 0;
 			const next = Math.max(0, Math.min(activeItems.length - 1, current + delta));
@@ -1267,6 +1305,31 @@
 		}
 		const next = Math.max(0, Math.min(activeItems.length - 1, playerIndex + delta));
 		if (next !== playerIndex) selectCueForPlayback(next, true);
+		else if (activeItems.length > 0) selectCueForPlayback(next, true);
+	}
+
+	function scrubActiveVideoBy(deltaSec: number) {
+		if (!videoEl || !activePlayerUrl) return;
+		const maxDur =
+			Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : Infinity;
+		const nextTime = Math.min(maxDur, Math.max(0, videoEl.currentTime + deltaSec));
+		videoEl.currentTime = nextTime;
+		playerCurrentTime = nextTime;
+	}
+
+	function jumpActiveVideoBoundary(which: 'intro' | 'outro') {
+		if (!videoEl || !activePlayerUrl) return;
+		const currentCue = activeItems[playerIndex];
+		const dur =
+			Number.isFinite(videoEl.duration) && videoEl.duration > 0
+				? videoEl.duration
+				: (auditionItem?.durationSeconds ??
+					(currentCue ? catalogById.get(currentCue.id)?.durationSeconds : undefined) ??
+					programmeTotalSeconds);
+		const targetSec = which === 'intro' ? 0 : Math.max(0, dur - 5.5);
+		videoEl.currentTime = targetSec;
+		playerCurrentTime = targetSec;
+		triggerVideoPlay();
 	}
 
 	function openPopoutPlayer() {
@@ -2608,26 +2671,46 @@
 				return;
 			}
 		}
-		if (e.key === ' ' && videoEl && activePlayerUrl) {
-			if (target?.closest('button, a, [role="tab"], [role="button"], summary')) return;
+		if (e.key === 'ArrowDown' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+			if (target?.closest('[role="menu"], [role="listbox"]')) return;
 			e.preventDefault();
+			stepPlayback(1);
+			return;
+		}
+		if (e.key === 'ArrowUp' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+			if (target?.closest('[role="menu"], [role="listbox"]')) return;
+			e.preventDefault();
+			stepPlayback(-1);
+			return;
+		}
+		if (e.key === ' ' && activePlayerUrl) {
+			const isRowPlayBtn = Boolean(target?.closest('.cue-main, .cat-play-body'));
+			if (!isRowPlayBtn && target?.closest('button, a, [role="tab"], [role="button"], summary')) {
+				return;
+			}
+			e.preventDefault();
+			if (!videoEl) {
+				ensureMonitorVisible();
+				pendingAutoplay = true;
+				return;
+			}
 			if (videoEl.paused) triggerVideoPlay();
 			else videoEl.pause();
 		} else if (e.key === 'ArrowLeft') {
-			if (target?.closest('[role="tablist"], [role="slider"], button')) return;
+			if (target?.closest('[role="tablist"], [role="slider"]')) return;
 			e.preventDefault();
-			if (e.shiftKey && videoEl) {
-				videoEl.currentTime = Math.max(0, videoEl.currentTime - 10);
+			if (e.shiftKey) {
+				jumpActiveVideoBoundary('intro');
 			} else {
-				stepPlayback(-1);
+				scrubActiveVideoBy(-10);
 			}
 		} else if (e.key === 'ArrowRight') {
-			if (target?.closest('[role="tablist"], [role="slider"], button')) return;
+			if (target?.closest('[role="tablist"], [role="slider"]')) return;
 			e.preventDefault();
-			if (e.shiftKey && videoEl) {
-				videoEl.currentTime = Math.min(videoEl.duration || Infinity, videoEl.currentTime + 10);
+			if (e.shiftKey) {
+				jumpActiveVideoBoundary('outro');
 			} else {
-				stepPlayback(1);
+				scrubActiveVideoBy(10);
 			}
 		}
 	}
@@ -3688,7 +3771,7 @@
 							<div class="player-caption">
 								<span class="caption-label">{activeCueLabel}</span>
 								<div class="caption-right">
-									<span class="kbd-hint" title="Keyboard shortcuts">Space · ←/→ · V · ⌘B</span>
+									<span class="kbd-hint" title="Keyboard shortcuts">↑/↓ Video · ←/→ ±10s · ⇧←/→ Intro/Outro · Space Play</span>
 									<span class="prog-clock" title="Cumulative programme time">
 										{formatDuration(programmeElapsedSeconds)} / {formatDuration(programmeTotalSeconds)}
 									</span>
@@ -3733,56 +3816,6 @@
 									}}
 									aria-label="Compilation title"
 								/>
-								<div class="comp-inline-meta">
-									<span class="mono-id meta-subtle">{activeComp.id}</span>
-									<span class="meta-subtle tabular">
-										{activeItems.filter((i) => i.kind === 'clip').length}v · {activeItems.filter((i) => i.kind === 'bumper').length}b
-									</span>
-									{#if activeSummary?.renderJob?.status === 'running'}
-										<span class="chip info">Rendering…</span>
-									{:else if dirtyIds.has(activeComp.id)}
-										<button type="button" class="chip warn clickable-chip" onclick={() => void flushSave()}>
-											Unsaved · Save
-										</button>
-									{:else if activePubCurrent && activePub?.phase === 'published_to_broadcaster'}
-										<span class="chip signal">On Broadcaster</span>
-									{:else if activePubCurrent && activePub?.phase === 'failed'}
-										<span class="chip danger">Publish failed</span>
-									{:else if activePubCurrent && activePub?.phase === 'encoding_hls'}
-										<span class="chip info tabular">HLS {activePub.hlsPercent ?? 0}%</span>
-									{:else if activePubCurrent && activePub?.phase === 'uploading_wheel'}
-										<span class="chip info tabular">Uploading {activePub.percent}%</span>
-									{:else if activePubCurrent && activePub?.phase === 'ready_for_broadcast'}
-										<span class="chip ok">HLS Ready</span>
-									{:else if activeSummary?.broadcastMaster?.profileCurrent && activeSummary?.matchesRender}
-										<span class="chip ok">Master ready</span>
-									{:else if activeSummary?.matchesRender}
-										<span class="chip ok">Rendered</span>
-									{:else}
-										<span class="chip">Draft</span>
-									{/if}
-									{#if activeShowAnalytics}
-										<button
-											type="button"
-											class="chip clickable-chip"
-											class:warn={activeShowAnalytics.openAdvisoryCount > 0}
-											class:ok={activeShowAnalytics.openAdvisoryCount === 0}
-											data-oaei-target="compiler-insights-btn"
-											onclick={() => {
-												const nextExp = !insightsExpanded;
-												insightsExpanded = nextExp;
-												if (nextExp && !studioLayout.compiler.insightsVisible) {
-													studioLayout.patchCompiler({ insightsVisible: true });
-												}
-											}}
-											title="Toggle Compilation Intelligence & Pacing Insights (I)"
-										>
-											{activeShowAnalytics.openAdvisoryCount > 0
-												? `${activeShowAnalytics.openAdvisoryCount} note${activeShowAnalytics.openAdvisoryCount === 1 ? '' : 's'}`
-												: 'Balanced ✓'}
-										</button>
-									{/if}
-								</div>
 								<div class="duration-meter" title={`Programme runtime ${formatDuration(programmeTotalSeconds)} toward ${activeTargetMinutes}:00 broadcast target`}>
 									<div class="meter-head-row">
 										<span class="meter-label">{formatDuration(programmeTotalSeconds)} / {activeTargetMinutes}:00</span>
@@ -3950,6 +3983,56 @@
 										{/if}
 									</div>
 								</div>
+							</div>
+							<div class="comp-inline-meta">
+								<span class="mono-id meta-subtle">{activeComp.id}</span>
+								<span class="meta-subtle tabular">
+									{activeItems.filter((i) => i.kind === 'clip').length} videos · {activeItems.filter((i) => i.kind === 'bumper').length} bumpers
+								</span>
+								{#if activeSummary?.renderJob?.status === 'running'}
+									<span class="chip info">Rendering…</span>
+								{:else if dirtyIds.has(activeComp.id)}
+									<button type="button" class="chip warn clickable-chip" onclick={() => void flushSave()}>
+										Unsaved · Save
+									</button>
+								{:else if activePubCurrent && activePub?.phase === 'published_to_broadcaster'}
+									<span class="chip signal">On Broadcaster</span>
+								{:else if activePubCurrent && activePub?.phase === 'failed'}
+									<span class="chip danger">Publish failed</span>
+								{:else if activePubCurrent && activePub?.phase === 'encoding_hls'}
+									<span class="chip info tabular">HLS {activePub.hlsPercent ?? 0}%</span>
+								{:else if activePubCurrent && activePub?.phase === 'uploading_wheel'}
+									<span class="chip info tabular">Uploading {activePub.percent}%</span>
+								{:else if activePubCurrent && activePub?.phase === 'ready_for_broadcast'}
+									<span class="chip ok">HLS Ready</span>
+								{:else if activeSummary?.broadcastMaster?.profileCurrent && activeSummary?.matchesRender}
+									<span class="chip ok">Master ready</span>
+								{:else if activeSummary?.matchesRender}
+									<span class="chip ok">Rendered</span>
+								{:else}
+									<span class="chip">Draft</span>
+								{/if}
+								{#if activeShowAnalytics}
+									<button
+										type="button"
+										class="chip clickable-chip"
+										class:warn={activeShowAnalytics.openAdvisoryCount > 0}
+										class:ok={activeShowAnalytics.openAdvisoryCount === 0}
+										data-oaei-target="compiler-insights-btn"
+										onclick={() => {
+											const nextExp = !insightsExpanded;
+											insightsExpanded = nextExp;
+											if (nextExp && !studioLayout.compiler.insightsVisible) {
+												studioLayout.patchCompiler({ insightsVisible: true });
+											}
+										}}
+										title="Toggle Compilation Intelligence & Pacing Insights (I)"
+									>
+										{activeShowAnalytics.openAdvisoryCount > 0
+											? `${activeShowAnalytics.openAdvisoryCount} note${activeShowAnalytics.openAdvisoryCount === 1 ? '' : 's'}`
+											: 'Balanced ✓'}
+									</button>
+								{/if}
 							</div>
 						</header>
 
@@ -4181,7 +4264,16 @@
 										dragOverIndex = null;
 									}}
 								>
-									<div class="cue-row">
+									<div
+										class="cue-row"
+										class:menu-open={openCueMenuKey === cueKey}
+										role="presentation"
+										onclick={(e) => {
+											const el = e.target instanceof Element ? e.target : null;
+											if (el?.closest('.cue-buttons, .role-pill, .gap-chip, button, select, input')) return;
+											selectCueForPlayback(index, true);
+										}}
+									>
 										{#if !reviewOnly}<span class="drag-handle" aria-hidden="true">⋮⋮</span>{/if}
 										<span class="cue-idx">{index + 1}</span>
 										<button
@@ -4488,17 +4580,6 @@
 													</span>
 												{/if}
 											</div>
-										{:else if !reviewOnly}
-											<div class="cue-boundary-seam">
-												<button
-													type="button"
-													class="seam-add-btn"
-													onclick={() => revealBoundaryEditor(index)}
-													title="Customize transition after this cue"
-												>
-													+ Transition
-												</button>
-											</div>
 										{/if}
 									{/if}
 								</li>
@@ -4646,6 +4727,7 @@
 									{#if raw && item}
 										<li
 											class="catalog-row"
+											class:auditioning={auditionItem?.id === raw.id}
 											data-oaei-target="compiler-catalog-item"
 											data-oaei-item-id={item.id}
 											draggable={!reviewOnly}
@@ -4655,33 +4737,36 @@
 												dragOverIndex = null;
 											}}
 										>
-											<div class="cat-info">
-												<div class="cat-title-line">
+											<button
+												type="button"
+												class="cat-play-body"
+												onclick={() => startAudition(raw)}
+												title={`Click to preview ${item.title || item.name}`}
+											>
+												<span class="cat-title-line">
 													<strong title={item.title || item.name}>{item.title || item.name}</strong>
 													<span class="mono-dur">{formatDuration(item.durationSeconds)}</span>
-												</div>
-												<div class="cat-sub-line">
-													<span>
+												</span>
+												<span class="cat-sub-line">
+													<span class="cat-sub-text">
 														{item.kind === 'bumper' ? 'Bumper' : 'Video'}
 														{#if item.creatorName || item.artist} · {item.creatorName || item.artist}{/if}
 													</span>
-												</div>
-											</div>
+												</span>
+											</button>
 											<div class="cat-actions">
-												<button type="button" class="btn-mini" onclick={() => startAudition(raw)} aria-label="Audition">
-													<StudioIcon name="play" size={14} />
-												</button>
-												<button type="button" class="btn-mini" onclick={() => toggleCrate(raw.id)} aria-label="Remove from crate">
-													<StudioIcon name="star-filled" size={14} />
+												<button type="button" class="btn-icon-ghost cat-reveal-btn" onclick={() => toggleCrate(raw.id)} aria-label="Remove from crate" title="Remove from crate">
+													<StudioIcon name="star-filled" size={13} />
 												</button>
 												<button
 													type="button"
-													class="btn-mini"
+													class="btn-icon-ghost cat-add-btn"
 													disabled={reviewOnly || !activeComp}
 													onclick={() => addCueToActive(raw)}
 													aria-label="Add to order"
+													title="Add to running order"
 												>
-													<StudioIcon name="plus" size={14} />
+													<StudioIcon name="plus" size={13} />
 												</button>
 											</div>
 										</li>
@@ -5075,6 +5160,7 @@
 								<li
 									class="catalog-row"
 									class:in-order={inActive}
+									class:auditioning={auditionItem?.id === rawItem.id}
 									data-oaei-target="compiler-catalog-item"
 									data-oaei-item-id={item.id}
 									draggable={!reviewOnly}
@@ -5084,8 +5170,13 @@
 										dragOverIndex = null;
 									}}
 								>
-									<div class="cat-info">
-										<div class="cat-title-line">
+									<button
+										type="button"
+										class="cat-play-body"
+										onclick={() => startAudition(rawItem)}
+										title={`Click to preview ${item.title || item.name}`}
+									>
+										<span class="cat-title-line">
 											{#if safety === 'clear' || safety === 'needs_review' || safety === 'blocked'}
 												<span
 													class="safety-dot"
@@ -5097,8 +5188,8 @@
 											{/if}
 											<strong title={item.title || item.name}>{item.title || item.name}</strong>
 											<span class="mono-dur">{formatDuration(item.durationSeconds)}</span>
-										</div>
-										<div class="cat-sub-line">
+										</span>
+										<span class="cat-sub-line">
 											<span class="cat-sub-text">
 												{item.creatorName || item.artist || (item.kind === 'bumper' ? 'Bumper' : 'Video')}
 												{#if item.bpm} · {item.bpm} BPM{/if}
@@ -5114,8 +5205,7 @@
 												>
 													+{otherComps.length} show
 												</span>
-											{/if}
-											{#if isPremiereClip(item)}
+											{:else if isPremiereClip(item)}
 												<span class="mini-badge ok" title="Tagged as World Premiere in Brand & Label Review">★ Premiere</span>
 											{:else if item.neverAired === true && item.kind !== 'bumper'}
 												<span class="mini-badge ok" title="Never aired in prior synced broadcasts">
@@ -5128,12 +5218,9 @@
 													{gaps.length} gap
 												</span>
 											{/if}
-										</div>
-									</div>
+										</span>
+									</button>
 									<div class="cat-actions">
-										<button type="button" class="btn-icon-ghost cat-reveal-btn" onclick={() => startAudition(rawItem)} aria-label="Audition" title="Audition">
-											<StudioIcon name="play" size={13} />
-										</button>
 										<button
 											type="button"
 											class="btn-icon-ghost cat-reveal-btn"
@@ -5942,28 +6029,28 @@
 	.comp-head {
 		display: flex;
 		flex-direction: column;
-		gap: var(--space-1);
+		gap: var(--space-2);
 		flex-shrink: 0;
-		padding-bottom: var(--space-1);
+		padding-bottom: var(--space-2);
 		border-bottom: 1px solid var(--color-border-subtle);
 	}
 	.comp-title-row {
 		display: flex;
 		align-items: center;
-		gap: var(--space-2);
+		gap: var(--space-3);
 		flex-wrap: wrap;
 	}
 	.comp-title-input {
-		flex: 1 1 180px;
-		min-width: 140px;
-		font-size: var(--text-base);
+		flex: 1 1 200px;
+		min-width: 160px;
+		font-size: var(--text-md);
 		font-weight: var(--weight-semibold);
-		line-height: var(--leading-tight);
+		line-height: var(--leading-snug);
 		background: transparent;
 		border: 1px solid transparent;
 		border-radius: var(--radius-sm);
 		color: var(--color-text-primary);
-		padding: 0.2rem 0.4rem;
+		padding: 0.25rem 0.45rem;
 		transition:
 			background var(--duration-fast) var(--ease-standard),
 			border-color var(--duration-fast) var(--ease-standard);
@@ -6169,11 +6256,12 @@
 	.cue-row {
 		position: relative;
 		display: grid;
-		grid-template-columns: 16px 22px minmax(0, 1fr) auto auto auto;
+		grid-template-columns: 16px 24px minmax(0, 1fr) auto auto auto;
 		align-items: center;
-		gap: 0.4rem;
+		gap: 0.6rem;
 		padding: var(--density-row-py) var(--density-row-px);
 		line-height: var(--leading-snug);
+		cursor: pointer;
 	}
 	.drag-handle {
 		cursor: grab;
@@ -6194,10 +6282,10 @@
 		transform: translateY(-50%);
 		display: inline-flex;
 		align-items: center;
-		gap: 2px;
-		padding: 2px var(--space-1);
+		gap: 3px;
+		padding: 2px var(--space-2);
 		border-radius: var(--radius-md);
-		background: var(--color-surface-overlay);
+		background: var(--color-surface-card);
 		border: 1px solid var(--color-border-strong);
 		opacity: 0;
 		pointer-events: none;
@@ -6210,6 +6298,14 @@
 		opacity: 1;
 		pointer-events: auto;
 	}
+	.cue-row-wrap:hover .cue-clock,
+	.cue-row-wrap:hover .cue-dur,
+	.cue-row-wrap:focus-within .cue-clock,
+	.cue-row-wrap:focus-within .cue-dur,
+	.cue-row.menu-open .cue-clock,
+	.cue-row.menu-open .cue-dur {
+		opacity: 0;
+	}
 	.cue-idx,
 	.cue-clock,
 	.cue-dur {
@@ -6217,6 +6313,7 @@
 		font-variant-numeric: tabular-nums;
 		font-size: var(--text-caption);
 		color: var(--color-text-muted);
+		transition: opacity var(--duration-fast) var(--ease-standard);
 	}
 	.cue-main {
 		text-align: left;
@@ -6225,16 +6322,18 @@
 		padding: 0;
 		display: flex;
 		flex-direction: column;
+		gap: 0.18rem;
 		min-width: 0;
 		cursor: pointer;
 	}
 	.cue-name {
 		display: flex;
 		align-items: center;
-		gap: 0.35rem;
+		gap: 0.4rem;
 		min-width: 0;
 		font-size: var(--text-sm);
 		font-weight: var(--weight-medium);
+		line-height: 1.32;
 		color: var(--color-text-primary);
 	}
 	.cue-title-text {
@@ -6245,6 +6344,7 @@
 	}
 	.cue-sub {
 		font-size: var(--text-caption);
+		line-height: 1.32;
 		color: var(--color-text-muted);
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -6406,13 +6506,13 @@
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
-		gap: 0.35rem;
+		gap: 0.45rem;
 		padding: var(--density-row-py) var(--density-row-px);
 		background: transparent;
 		border: none;
 		border-bottom: 1px solid var(--color-border-subtle);
 		border-radius: var(--radius-none);
-		line-height: var(--leading-snug);
+		line-height: 1.35;
 		transition: background-color var(--duration-fast) var(--ease-standard);
 	}
 	.catalog-row:hover {
@@ -6427,39 +6527,59 @@
 	.catalog-row.in-order {
 		background: var(--color-surface-tint-subtle);
 	}
+	.catalog-row.auditioning {
+		background: var(--color-accent-interactive-soft);
+	}
+	.cat-info,
+	.cat-play-body {
+		min-width: 0;
+		flex: 1;
+		display: flex;
+		flex-direction: column;
+		gap: 0.2rem;
+	}
+	.cat-play-body {
+		text-align: left;
+		background: transparent;
+		border: none;
+		padding: 0;
+		color: inherit;
+		cursor: pointer;
+	}
+	.cat-play-body:focus-visible {
+		outline: var(--focus-ring-width) solid var(--focus-ring-color);
+		outline-offset: 2px;
+		border-radius: var(--radius-sm);
+	}
 	.cat-reveal-btn {
 		opacity: 0;
 		transition: opacity var(--duration-fast) var(--ease-standard);
 	}
 	.catalog-row:hover .cat-reveal-btn,
-	.catalog-row:focus-within .cat-reveal-btn {
+	.catalog-row:focus-within .cat-reveal-btn,
+	.catalog-row.auditioning .cat-reveal-btn {
 		opacity: 1;
 	}
 	.cat-add-btn {
-		opacity: 0.72;
+		opacity: 0.8;
 		color: var(--color-accent-interactive);
 	}
 	.catalog-row:hover .cat-add-btn {
 		opacity: 1;
 	}
-	.cat-info {
-		min-width: 0;
-		flex: 1;
-		display: flex;
-		flex-direction: column;
-		gap: 0.1rem;
-	}
 	.cat-title-line {
 		display: flex;
 		align-items: center;
-		gap: 0.35rem;
+		gap: 0.4rem;
 		min-width: 0;
+		line-height: 1.32;
 	}
 	.cat-title-line strong {
 		flex: 1;
 		min-width: 0;
 		font-size: var(--text-xs);
 		font-weight: var(--weight-medium);
+		color: var(--color-text-primary);
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -6472,9 +6592,10 @@
 	.cat-sub-line {
 		display: flex;
 		align-items: center;
-		gap: 0.3rem;
+		gap: 0.4rem;
 		flex-wrap: nowrap;
 		font-size: var(--text-caption);
+		line-height: 1.32;
 		color: var(--color-text-muted);
 		min-width: 0;
 	}
@@ -6684,39 +6805,11 @@
 	.cue-boundary-strip {
 		display: flex;
 		align-items: center;
-		gap: 0.4rem;
-		padding: 0.14rem 0.65rem 0.2rem 2.3rem;
+		gap: 0.45rem;
+		padding: 0.25rem 0.65rem 0.3rem 2.4rem;
 		border-top: 1px dashed var(--color-border-subtle);
 		font-size: var(--text-caption);
 		color: var(--color-text-muted);
-	}
-	.cue-boundary-seam {
-		position: relative;
-		height: 3px;
-		display: flex;
-		justify-content: flex-start;
-		padding-left: 2.3rem;
-		align-items: center;
-	}
-	.seam-add-btn {
-		opacity: 0;
-		pointer-events: none;
-		padding: 0 var(--space-2);
-		border-radius: var(--radius-full);
-		border: 1px solid var(--color-border-strong);
-		background: var(--color-surface-overlay);
-		color: var(--color-text-secondary);
-		font-size: var(--text-2xs);
-		line-height: var(--leading-normal);
-		cursor: pointer;
-		z-index: var(--z-sticky);
-		transition: opacity var(--duration-fast) var(--ease-standard);
-	}
-	.cue-boundary-seam:hover .seam-add-btn,
-	.cue-boundary-seam:focus-within .seam-add-btn,
-	.seam-add-btn:focus-visible {
-		opacity: 1;
-		pointer-events: auto;
 	}
 	.boundary-arrow {
 		opacity: 0.65;

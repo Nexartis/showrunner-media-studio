@@ -57,18 +57,18 @@
 	--tracking-wide: 0.05em;
 	--tracking-wider: 0.12em;
 
-	/* Shell geometry & semantic density defaults (Studio) */
+	/* Shell geometry & semantic density defaults (Balanced Studio) */
 	--shell-topbar-height: 44px;
-	--shell-subnav-height: 38px;
+	--shell-subnav-height: 42px;
 	--shell-codrive-width: 360px;
-	--density-pad-grid: 0.5rem;
-	--density-pad-panel: 0.65rem;
-	--density-gap-panel: 0.5rem;
-	--density-row-py: 0.34rem;
-	--density-row-px: 0.5rem;
-	--density-control-h: 28px;
-	--density-mini-h: 24px;
-	--monitor-max-h: 230px;
+	--density-pad-grid: 0.75rem;
+	--density-pad-panel: 0.85rem;
+	--density-gap-panel: 0.65rem;
+	--density-row-py: 0.5rem;
+	--density-row-px: 0.65rem;
+	--density-control-h: 30px;
+	--density-mini-h: 26px;
+	--monitor-max-h: 260px;
 
 	/* ── 2. Layout, Spacing & Radii ──────────────────────────────────────── */
 	--space-1: 0.25rem; /* 4px */
@@ -196,29 +196,41 @@
 }
 
 /* ── 11. Operator Density Presets (inherited cleanly across all stations) ─── */
-[data-ui-density='minimal'],
+[data-ui-density='minimal'] {
+	--shell-topbar-height: 34px;
+	--shell-subnav-height: 38px;
+	--density-pad-grid: 0.65rem;
+	--density-pad-panel: 0.75rem;
+	--density-gap-panel: 0.55rem;
+	--density-row-py: 0.45rem;
+	--density-row-px: 0.65rem;
+	--density-control-h: 28px;
+	--density-mini-h: 24px;
+	--monitor-max-h: 220px;
+}
+
 [data-ui-density='compact'] {
-	--shell-topbar-height: 32px;
-	--shell-subnav-height: 34px;
-	--density-pad-grid: 0.35rem;
-	--density-pad-panel: 0.48rem;
-	--density-gap-panel: 0.35rem;
-	--density-row-py: 0.22rem;
-	--density-row-px: 0.42rem;
-	--density-control-h: 26px;
-	--density-mini-h: 22px;
-	--monitor-max-h: 190px;
+	--shell-topbar-height: 34px;
+	--shell-subnav-height: 36px;
+	--density-pad-grid: 0.5rem;
+	--density-pad-panel: 0.6rem;
+	--density-gap-panel: 0.45rem;
+	--density-row-py: 0.34rem;
+	--density-row-px: 0.5rem;
+	--density-control-h: 27px;
+	--density-mini-h: 24px;
+	--monitor-max-h: 210px;
 }
 
 [data-ui-density='expanded'] {
 	--shell-topbar-height: 44px;
-	--shell-subnav-height: 40px;
-	--density-pad-grid: 0.7rem;
-	--density-pad-panel: 0.8rem;
-	--density-gap-panel: 0.65rem;
-	--density-row-py: 0.45rem;
-	--density-row-px: 0.6rem;
-	--density-control-h: 30px;
-	--density-mini-h: 26px;
+	--shell-subnav-height: 44px;
+	--density-pad-grid: 0.9rem;
+	--density-pad-panel: 1rem;
+	--density-gap-panel: 0.8rem;
+	--density-row-py: 0.6rem;
+	--density-row-px: 0.75rem;
+	--density-control-h: 32px;
+	--density-mini-h: 28px;
 	--monitor-max-h: 400px;
 }
