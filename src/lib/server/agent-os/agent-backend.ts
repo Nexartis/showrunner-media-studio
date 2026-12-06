@@ -934,7 +934,7 @@ export function getAgentBackendPublicView(
 	let activeModel = 'rule-director';
 	let ready = true;
 	let statusNote =
-		'Local Director ready (instant commands · connect OpenRouter OAuth, Gemini, OpenAI, Claude, Fireworks AI, xAI, Groq, Mistral, DeepSeek, or Ollama for full LLM reasoning).';
+		'Quick actions ready — connect OpenRouter (1-click), Claude, Cursor, Gemini, OpenAI, or Fireworks for full AI co-driving.';
 
 	const keyStatus = (
 		label: string,
@@ -990,7 +990,7 @@ export function getAgentBackendPublicView(
 		activeModel = 'external-mcp';
 		ready = true;
 		statusNote =
-			'External MCP mode — messages queue for Antigravity / Claude / Cursor / Gemini CLI / Codex attached to /api/mcp.';
+			'Waiting for your connected desktop agent (Claude, Cursor, Gemini CLI, Codex, or Antigravity).';
 	}
 
 	return {
@@ -3182,7 +3182,7 @@ export async function dispatchConfiguredAgentBackend(
 	if (cfg.provider === 'external') {
 		const entry = hub.appendChat({
 			sender: 'system',
-			text: 'Queued for connected external MCP agent (/api/mcp). Switch backend to Google Gemini, OpenAI, Fireworks AI, OpenRouter, Claude, or Local Director in Connect Agent for instant in-app replies.'
+			text: 'Sent to your connected desktop agent. Click Switch AI above anytime to use Google Gemini, OpenAI, OpenRouter, Claude, or Fireworks directly inside Co-Drive.'
 		});
 		return { handled: true, entry };
 	}

@@ -548,19 +548,32 @@ export async function handleOperatorCoDriveMessage(
 		return replyFromAction(hub, ctx, res, undefined, 'Could not inspect creators.');
 	}
 
-	// Helpful contextual response when running in Local Director mode (or LLM selected without API key)
+	// Helpful, friendly response when no AI model or external agent is connected yet
 	const backend = getAgentBackendPublicView(runtimeEnv);
 	const res = await invokeStudioAction('studio_codrive_get_state', { includeHistory: false }, ctx);
+	const providerNames: Record<string, string> = {
+		gemini: 'Google Gemini',
+		openrouter: 'OpenRouter',
+		openai: 'OpenAI',
+		anthropic: 'Claude',
+		fireworks: 'Fireworks AI',
+		xai: 'xAI Grok',
+		groq: 'Groq',
+		mistral: 'Mistral AI',
+		deepseek: 'DeepSeek',
+		ollama: 'Ollama'
+	};
+	const selectedName = providerNames[backend.provider];
 	const backendHint =
-		backend.provider === 'gemini' || backend.provider === 'openrouter'
-			? `**${backend.provider === 'gemini' ? 'Google Gemini' : 'OpenRouter'}** is selected but needs an API key — click **Backend** above to paste your key.`
-			: `For full conversational co-driving, click **Backend** above to connect **Google Gemini** or **OpenRouter**.`;
+		selectedName && !backend.ready
+			? `**${selectedName}** needs to finish connecting — click **Connect AI** above to sign in with 1 click or add your key.`
+			: `Click **Connect AI** above to sign in with **OpenRouter (1-Click)**, link **Claude / Cursor / Gemini CLI / Codex**, or pick **Google Gemini, OpenAI, or Fireworks**.`;
 	return {
 		entry: hub.appendChat({
 			sender: 'agent',
 			agentId: ctx.agentId,
-			agentLabel: ctx.agentLabel,
-			text: `Watching **${snap.telemetry.station}**${activeTitle ? ` ("${activeTitle}")` : ''}. Quick commands work immediately (**"what do you see"**, **"check outro"**, **"showrunner status"**, **"list reviews"**, **"run qc"**, **"analyze show flow"**, **"suggest transitions"**, **"signal overview"**). ${backendHint}`,
+			agentLabel: 'Co-Drive',
+			text: `No AI assistant is connected yet${activeTitle ? ` while viewing "${activeTitle}"` : ''}. ${backendHint} You can also tap any quick action below right away.`,
 			receipt: res.receipt
 		})
 	};

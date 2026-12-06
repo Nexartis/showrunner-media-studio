@@ -33,7 +33,8 @@
 		onClearThread?: () => Promise<void>;
 		onSaveBackend?: (patch: AgentBackendPatch) => Promise<AgentBackendPublicView>;
 		onTestBackend?: () => Promise<{ ok: boolean; latencyMs: number; replyPreview?: string; error?: string }>;
-		onOpenConnectAgent?: (tab?: 'agents' | 'brain') => void;
+		onOpenConnectAgent?: (tab?: 'agents' | 'brain', focusProvider?: string | null) => void;
+		onBackendChanged?: (next: AgentBackendPublicView) => void;
 	}
 
 	let {
@@ -53,7 +54,8 @@
 		onClearThread,
 		onSaveBackend,
 		onTestBackend,
-		onOpenConnectAgent
+		onOpenConnectAgent,
+		onBackendChanged
 	}: Props = $props();
 
 	type OaeiDepth = 'L1' | 'L2' | 'L3';
@@ -63,6 +65,15 @@
 		label: string;
 		text: string;
 	}
+
+	const STATION_DISPLAY_NAME: Record<StationKey, string> = {
+		inbox: 'Inbox & Sync',
+		branding: 'Brand & Label',
+		compiler: 'Show Compiler',
+		master: 'Master & Deliver',
+		signal: 'SIGNAL',
+		settings: 'Settings'
+	};
 
 	const STATION_CONFIG: Record<StationKey, { placeholder: string; actions: QuickAction[] }> = {
 		inbox: {
@@ -136,7 +147,7 @@
 	let clearingThread = $state(false);
 	let clearConfirmTimer: ReturnType<typeof setTimeout> | null = null;
 
-	// Inline Agent Backend configurator (Google Gemini / OpenRouter / Local Director / External MCP)
+	// Inline Agent Backend configurator & 1-click onboarding state
 	let backendPanelOpen = $state(false);
 	let providerDraft = $state<AgentBackendProvider>('local');
 	let geminiModelDraft = $state('gemini-2.5-flash');
@@ -145,8 +156,19 @@
 	let backendSaving = $state(false);
 	let backendTesting = $state(false);
 	let backendFeedback = $state<{ tone: 'ok' | 'err'; text: string } | null>(null);
+	let quickConnectBusy = $state<string | null>(null);
+	let quickConnectNotice = $state<{ tone: 'ok' | 'err' | 'info'; text: string } | null>(null);
+	let quickOAuthPollTimer: ReturnType<typeof setInterval> | null = null;
+
+	function stopQuickOAuthPoll(): void {
+		if (quickOAuthPollTimer) {
+			clearInterval(quickOAuthPollTimer);
+			quickOAuthPollTimer = null;
+		}
+	}
 
 	onDestroy(() => {
+		stopQuickOAuthPoll();
 		if (clearConfirmTimer) {
 			clearTimeout(clearConfirmTimer);
 			clearConfirmTimer = null;
@@ -156,6 +178,117 @@
 			activeAbortController = null;
 		}
 	});
+
+	async function startQuickOpenRouterOAuth(): Promise<void> {
+		if (quickConnectBusy) return;
+		quickConnectBusy = 'openrouter-oauth';
+		quickConnectNotice = null;
+		try {
+			const prevUpdated = backend?.updatedAt ?? '';
+			const res = await fetch('/api/local/agent-os/connectors', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ action: 'start_openrouter_oauth', openInBrowser: true })
+			});
+			const data = (await res.json().catch(() => null)) as {
+				ok?: boolean;
+				authUrl?: string;
+				openedInBrowser?: boolean;
+				error?: string;
+			} | null;
+			if (!res.ok || !data?.ok || !data.authUrl) {
+				quickConnectNotice = {
+					tone: 'err',
+					text: data?.error || 'Could not start OpenRouter sign-in. Try Connect AI to pick another option.'
+				};
+				return;
+			}
+			if (!data.openedInBrowser) {
+				window.open(data.authUrl, '_blank');
+			}
+			quickConnectNotice = {
+				tone: 'info',
+				text: 'Finish approving in your browser — Co-Drive will connect automatically.'
+			};
+			stopQuickOAuthPoll();
+			let ticks = 0;
+			quickOAuthPollTimer = setInterval(async () => {
+				ticks += 1;
+				if (ticks > 150) {
+					stopQuickOAuthPoll();
+					quickConnectNotice = {
+						tone: 'info',
+						text: 'Still waiting for browser sign-in. Click Sign in with OpenRouter to try again.'
+					};
+					return;
+				}
+				try {
+					const probe = await fetch('/api/local/agent-os/connectors', {
+						headers: { accept: 'application/json' }
+					});
+					const body = (await probe.json().catch(() => null)) as {
+						ok?: boolean;
+						backend?: AgentBackendPublicView;
+					} | null;
+					if (
+						body?.ok &&
+						body.backend &&
+						body.backend.provider === 'openrouter' &&
+						body.backend.ready &&
+						body.backend.updatedAt !== prevUpdated
+					) {
+						stopQuickOAuthPoll();
+						onBackendChanged?.(body.backend);
+						quickConnectNotice = {
+							tone: 'ok',
+							text: 'Connected to OpenRouter — ready to co-drive!'
+						};
+					}
+				} catch {
+					// Keep polling calmly
+				}
+			}, 2000);
+		} catch {
+			quickConnectNotice = {
+				tone: 'err',
+				text: 'Could not reach the local studio server. Please try again.'
+			};
+		} finally {
+			quickConnectBusy = null;
+		}
+	}
+
+	async function quickInstallDesktopAgent(connectorId: string, label: string): Promise<void> {
+		if (quickConnectBusy) return;
+		quickConnectBusy = connectorId;
+		quickConnectNotice = null;
+		try {
+			const res = await fetch('/api/local/agent-os/connectors', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ action: 'install_connector', connectorId })
+			});
+			const data = (await res.json().catch(() => null)) as {
+				ok?: boolean;
+				connectorName?: string;
+				restartHint?: string;
+				error?: string;
+			} | null;
+			if (!res.ok || !data?.ok) {
+				// Fall back smoothly to the full Connect modal so the user can see guided setup steps
+				onOpenConnectAgent?.('agents');
+				return;
+			}
+			quickConnectNotice = {
+				tone: 'ok',
+				text: `Connected ${data.connectorName ?? label}! ${data.restartHint ?? 'Open it to start co-driving.'}`
+			};
+		} catch {
+			onOpenConnectAgent?.('agents');
+		} finally {
+			quickConnectBusy = null;
+		}
+	}
 
 	$effect(() => {
 		if (backend && !backendSaving) {
@@ -218,6 +351,7 @@
 	const signalsEnabled = $derived(snapshot?.signalsEnabled ?? true);
 	const agents = $derived(snapshot?.agents ?? []);
 	const externalAgents = $derived(agents.filter((a) => a.transport !== 'internal-director'));
+	const isAiConnected = $derived(isLlmBrainActive || externalAgents.length > 0);
 	const anyDriving = $derived(agents.some((a) => a.status === 'driving'));
 	const activeAgent = $derived(
 		agents.find((a) => a.status === 'thinking' || a.status === 'driving') ?? null
@@ -254,12 +388,12 @@
 
 	const agentDotStatusLabel = $derived(
 		anyDriving
-			? 'Agent actively driving studio'
+			? 'Co-Drive is working in the studio'
 			: showActiveTurnBanner
-				? 'Agent thinking or running tools'
-				: externalAgents.length > 0
-					? 'External MCP agent connected'
-					: 'Director idle and ready'
+				? 'Co-Drive is thinking'
+				: isAiConnected
+					? 'AI assistant connected'
+					: 'Not connected — choose an AI assistant'
 	);
 
 	async function scrollBottom(): Promise<void> {
@@ -536,63 +670,68 @@
 			<div class="rail-title-block">
 				<span
 					class="agent-dot"
-					class:live={externalAgents.length > 0}
+					class:live={isAiConnected}
+					class:unconnected={!isAiConnected}
 					class:driving={anyDriving || showActiveTurnBanner}
 					title={agentDotStatusLabel}
 				>
 					<span class="sr-only">{agentDotStatusLabel}</span>
 				</span>
 				<div class="rail-title-text">
-					<div class="rail-title">Agent OS Co-Drive</div>
+					<div class="rail-title">Co-Drive</div>
 					<div class="rail-sub">
 						{#if isLlmBrainActive}
-							{backendBadgeLabel}{#if externalAgents.length > 0} · MCP live{/if}
+							Connected · {backendBadgeLabel}{#if externalAgents.length > 0} + {externalAgents[0].label}{/if}
 						{:else if externalAgents.length > 0}
-							{externalAgents.map((a) => a.label).join(', ')} · MCP live
+							Connected · {externalAgents.map((a) => a.label).join(', ')}
 						{:else}
-							Director ready · OAuth 2.1 MCP active
+							Not connected · Choose an AI assistant
 						{/if}
 					</div>
 				</div>
 			</div>
 			<div class="rail-head-actions">
-				<button
-					type="button"
-					class="clear-btn"
-					class:armed={clearConfirmArmed}
-					data-testid="codrive-clear-thread"
-					disabled={chatEntries.length === 0 || sending || clearingThread}
-					title={clearConfirmArmed ? 'Click again to confirm clearing thread' : 'Clear conversation thread'}
-					onclick={() => void handleClearClick()}
-					onblur={resetClearConfirm}
-				>
-					{clearConfirmArmed ? 'Confirm?' : 'Clear'}
-				</button>
-				{#if wheelHeld}
+				{#if chatEntries.length > 0}
 					<button
 						type="button"
-						class="wheel-btn resume"
-						data-testid="codrive-resume-wheel"
-						onclick={() => void onResumeAgent()}
+						class="clear-btn"
+						class:armed={clearConfirmArmed}
+						data-testid="codrive-clear-thread"
+						disabled={sending || clearingThread}
+						title={clearConfirmArmed ? 'Click again to clear messages' : 'Clear conversation'}
+						onclick={() => void handleClearClick()}
+						onblur={resetClearConfirm}
 					>
-						Resume
+						{clearConfirmArmed ? 'Confirm?' : 'Clear'}
 					</button>
-				{:else}
-					<button
-						type="button"
-						class="wheel-btn"
-						class:urgent={anyDriving}
-						data-testid="codrive-take-wheel"
-						onclick={() => void onTakeWheel()}
-						title="Immediately pause agent UI control"
-					>
-						Take Wheel
-					</button>
+				{/if}
+				{#if isAiConnected || wheelHeld || anyDriving}
+					{#if wheelHeld}
+						<button
+							type="button"
+							class="wheel-btn resume"
+							data-testid="codrive-resume-wheel"
+							onclick={() => void onResumeAgent()}
+						>
+							Resume
+						</button>
+					{:else}
+						<button
+							type="button"
+							class="wheel-btn"
+							class:urgent={anyDriving}
+							data-testid="codrive-take-wheel"
+							onclick={() => void onTakeWheel()}
+							title="Pause Co-Drive actions right away"
+						>
+							Pause AI
+						</button>
+					{/if}
 				{/if}
 				<button
 					type="button"
 					class="icon-close-btn"
-					aria-label="Close Agent OS Co-Drive"
+					aria-label="Close Co-Drive"
 					onclick={onClose}
 				>
 					<StudioIcon name="close" size={14} />
@@ -600,100 +739,109 @@
 			</div>
 		</header>
 
-		<!-- Shared-wheel Authority Switcher + OAEI Depth -->
-		<div class="rail-controls">
-			<div class="segmented" role="group" aria-label="Co-Drive authority mode">
-				{#each (['observe', 'codrive', 'autopilot'] as const) as mode (mode)}
+		{#if isAiConnected}
+			<!-- Authority Mode + Detail Level (shown cleanly once an AI assistant is connected) -->
+			<div class="rail-controls">
+				<div class="segmented" role="group" aria-label="Co-Drive authority mode">
+					{#each (['observe', 'codrive', 'autopilot'] as const) as mode (mode)}
+						<button
+							type="button"
+							class="seg-btn"
+							class:active={drivingMode === mode}
+							aria-pressed={drivingMode === mode}
+							data-testid={`codrive-mode-${mode}`}
+							onclick={() => void onSetMode(mode)}
+						>
+							{mode === 'observe' ? 'Observe' : mode === 'codrive' ? 'Co-Drive' : 'Autopilot'}
+						</button>
+					{/each}
+				</div>
+
+				<div class="segmented compact" role="group" aria-label="Reply detail level">
 					<button
 						type="button"
 						class="seg-btn"
-						class:active={drivingMode === mode}
-						aria-pressed={drivingMode === mode}
-						data-testid={`codrive-mode-${mode}`}
-						onclick={() => void onSetMode(mode)}
+						class:active={depth === 'L1'}
+						aria-pressed={depth === 'L1'}
+						onclick={() => (depth = 'L1')}
+						title="Clean human-friendly summaries"
 					>
-						{mode === 'observe' ? 'Observe' : mode === 'codrive' ? 'Co-Drive' : 'Autopilot'}
+						Simple
 					</button>
-				{/each}
+					<button
+						type="button"
+						class="seg-btn"
+						class:active={depth === 'L2'}
+						aria-pressed={depth === 'L2'}
+						onclick={() => (depth = 'L2')}
+						title="Show tool steps and results"
+					>
+						Details
+					</button>
+					<button
+						type="button"
+						class="seg-btn"
+						class:active={depth === 'L3'}
+						aria-pressed={depth === 'L3'}
+						onclick={() => (depth = 'L3')}
+						title="Show full technical receipts"
+					>
+						Raw
+					</button>
+				</div>
 			</div>
 
-			<div class="segmented compact" role="group" aria-label="OAEI evidence depth">
+			<!-- Live Context Strip -->
+			<div class="telemetry-strip" data-testid="codrive-telemetry-strip">
+				<div class="telemetry-meta">
+					<span class="telemetry-label">Viewing</span>
+					<span class="telemetry-value">
+						{#if telemetry}
+							{STATION_DISPLAY_NAME[activeStationKey]}{#if telemetry.selectedTitle} · {telemetry.selectedTitle}{/if}{#if depth !== 'L1' && telemetry.player} · {telemetry.player.currentTime.toFixed(1)}s{/if}
+						{:else}
+							Studio
+						{/if}
+					</span>
+				</div>
+				{#if onOpenConnectAgent}
+					<button
+						type="button"
+						class="signals-toggle on"
+						data-testid="codrive-connect-agent-btn"
+						onclick={() => onOpenConnectAgent('brain')}
+						title="Switch AI provider, connect desktop agents, or manage 1-click OAuth"
+					>
+						Switch AI
+					</button>
+				{/if}
 				<button
 					type="button"
-					class="seg-btn"
-					class:active={depth === 'L1'}
-					aria-pressed={depth === 'L1'}
-					onclick={() => (depth = 'L1')}
+					class="signals-toggle"
+					class:on={signalsEnabled}
+					aria-pressed={signalsEnabled}
+					data-testid="codrive-signals-toggle"
+					onclick={() => void onToggleSignals(!signalsEnabled)}
+					title="Share what you are viewing with your AI assistant"
 				>
-					L1
-				</button>
-				<button
-					type="button"
-					class="seg-btn"
-					class:active={depth === 'L2'}
-					aria-pressed={depth === 'L2'}
-					onclick={() => (depth = 'L2')}
-				>
-					L2
-				</button>
-				<button
-					type="button"
-					class="seg-btn"
-					class:active={depth === 'L3'}
-					aria-pressed={depth === 'L3'}
-					onclick={() => (depth = 'L3')}
-				>
-					L3
+					{signalsEnabled ? 'Live Context' : 'Context Off'}
 				</button>
 			</div>
-		</div>
-
-		<!-- Live Operator Telemetry Context Bar -->
-		<div class="telemetry-strip" data-testid="codrive-telemetry-strip">
-			<div class="telemetry-meta">
-				<span class="telemetry-label">Agent sees</span>
-				<span class="telemetry-value">
-					{#if telemetry}
-						{telemetry.station}{#if telemetry.selectedTitle} · {telemetry.selectedTitle}{/if}{#if telemetry.player} · {telemetry.player.currentTime.toFixed(1)}s{/if}{#if telemetry.pointer && signalsEnabled} · ({telemetry.pointer.xPct.toFixed(0)}%,{telemetry.pointer.yPct.toFixed(0)}%){/if}
-					{:else}
-						Connecting…
-					{/if}
-				</span>
+		{:else if chatEntries.length > 0}
+			<!-- Slim reconnect nudge strip when user has already started using quick actions -->
+			<div class="connect-nudge-bar" data-testid="codrive-telemetry-strip">
+				<span>Connect an AI for full conversation</span>
+				{#if onOpenConnectAgent}
+					<button
+						type="button"
+						class="nudge-connect-btn"
+						data-testid="codrive-connect-agent-btn"
+						onclick={() => onOpenConnectAgent('brain')}
+					>
+						Connect AI
+					</button>
+				{/if}
 			</div>
-			{#if onOpenConnectAgent}
-				<button
-					type="button"
-					class="signals-toggle on"
-					data-testid="codrive-connect-agent-btn"
-					onclick={() => onOpenConnectAgent('agents')}
-					title="1-click OAuth 2.1 connect for Claude, Cursor, Antigravity, OpenRouter, Ollama, or OpenAI"
-				>
-					Connect
-				</button>
-			{/if}
-			<button
-				type="button"
-				class="signals-toggle"
-				class:on={backendPanelOpen || isLlmBrainActive}
-				aria-expanded={backendPanelOpen}
-				data-testid="codrive-backend-toggle"
-				onclick={() => (backendPanelOpen = !backendPanelOpen)}
-				title="Configure Agent LLM backend (OpenRouter OAuth, Gemini, Claude, OpenAI, Ollama, Local Director, or External MCP)"
-			>
-				Backend
-			</button>
-			<button
-				type="button"
-				class="signals-toggle"
-				class:on={signalsEnabled}
-				aria-pressed={signalsEnabled}
-				data-testid="codrive-signals-toggle"
-				onclick={() => void onToggleSignals(!signalsEnabled)}
-				title="Stream pointer, hover target, and station telemetry to connected agents"
-			>
-				{signalsEnabled ? 'Signals: Live' : 'Signals: Off'}
-			</button>
-		</div>
+		{/if}
 
 		{#if backendPanelOpen && onSaveBackend}
 			<div class="backend-drawer" data-testid="codrive-backend-panel">
@@ -837,7 +985,7 @@
 
 		{#if wheelHeld}
 			<div class="wheel-banner" role="status">
-				<span>Human holds the wheel — agent UI driving paused.</span>
+				<span>You have control — Co-Drive actions are paused.</span>
 			</div>
 		{/if}
 
@@ -951,15 +1099,164 @@
 			bind:this={feedEl}
 		>
 			{#if chatEntries.length === 0}
-				<div class="empty-chat">
-					<p>
-						Shared channel for you, internal Director, and any external MCP agent attached to
-						<code>/api/mcp</code>.
-					</p>
-					<p class="empty-hint">
-						Point at any clip or control and ask to inspect, fix, research, or re-brand.
-					</p>
-				</div>
+				{#if !isAiConnected}
+					<div class="onboarding-card" data-testid="codrive-onboarding-card">
+						<div class="onboarding-head">
+							<h3>Connect your AI assistant</h3>
+							<p>
+								Sign in with 1 click, link your desktop agent, or choose a model provider to
+								co-drive shows together.
+							</p>
+						</div>
+
+						<!-- Path 1: 1-Click OAuth Sign-In -->
+						<div class="onboarding-section">
+							<span class="onboarding-kicker">Fastest · 1-Click Sign-In</span>
+							<button
+								type="button"
+								class="onboard-primary-btn"
+								data-testid="codrive-quick-openrouter-oauth"
+								disabled={quickConnectBusy !== null}
+								onclick={() => void startQuickOpenRouterOAuth()}
+							>
+								<StudioIcon name="sparkles" size={14} />
+								<span>
+									{quickConnectBusy === 'openrouter-oauth'
+										? 'Opening browser…'
+										: 'Sign in with OpenRouter'}
+								</span>
+							</button>
+							<span class="onboarding-micro">
+								Instant OAuth access to Gemini, Claude, OpenAI, Fireworks &amp; more.
+							</span>
+						</div>
+
+						<!-- Path 2: Connect Your Desktop / CLI Agent -->
+						<div class="onboarding-section">
+							<span class="onboarding-kicker">Or Connect Your Agent (1-Click)</span>
+							<div class="onboard-pill-grid">
+								<button
+									type="button"
+									class="onboard-choice-btn"
+									disabled={quickConnectBusy !== null}
+									onclick={() => void quickInstallDesktopAgent('claude-desktop', 'Claude Desktop')}
+								>
+									Claude
+								</button>
+								<button
+									type="button"
+									class="onboard-choice-btn"
+									disabled={quickConnectBusy !== null}
+									onclick={() => void quickInstallDesktopAgent('cursor', 'Cursor')}
+								>
+									Cursor
+								</button>
+								<button
+									type="button"
+									class="onboard-choice-btn"
+									disabled={quickConnectBusy !== null}
+									onclick={() => void quickInstallDesktopAgent('gemini-cli', 'Gemini CLI')}
+								>
+									Gemini CLI
+								</button>
+								<button
+									type="button"
+									class="onboard-choice-btn"
+									disabled={quickConnectBusy !== null}
+									onclick={() => void quickInstallDesktopAgent('openai-codex', 'OpenAI Codex')}
+								>
+									Codex
+								</button>
+								<button
+									type="button"
+									class="onboard-choice-btn"
+									disabled={quickConnectBusy !== null}
+									onclick={() => void quickInstallDesktopAgent('antigravity', 'Antigravity')}
+								>
+									Antigravity
+								</button>
+								{#if onOpenConnectAgent}
+									<button
+										type="button"
+										class="onboard-choice-btn accent"
+										data-testid="codrive-connect-agent-btn"
+										onclick={() => onOpenConnectAgent('agents')}
+									>
+										All Agents…
+									</button>
+								{/if}
+							</div>
+						</div>
+
+						<!-- Path 3: Direct Model Provider -->
+						<div class="onboarding-section">
+							<span class="onboarding-kicker">Or Choose a Model Provider</span>
+							<div class="onboard-pill-grid">
+								{#if onOpenConnectAgent}
+									<button
+										type="button"
+										class="onboard-choice-btn"
+										onclick={() => onOpenConnectAgent('brain', 'gemini')}
+									>
+										Google Gemini
+									</button>
+									<button
+										type="button"
+										class="onboard-choice-btn"
+										onclick={() => onOpenConnectAgent('brain', 'openai')}
+									>
+										OpenAI
+									</button>
+									<button
+										type="button"
+										class="onboard-choice-btn"
+										onclick={() => onOpenConnectAgent('brain', 'fireworks')}
+									>
+										Fireworks AI
+									</button>
+									<button
+										type="button"
+										class="onboard-choice-btn"
+										onclick={() => onOpenConnectAgent('brain', 'anthropic')}
+									>
+										Claude
+									</button>
+									<button
+										type="button"
+										class="onboard-choice-btn"
+										onclick={() => onOpenConnectAgent('brain', 'ollama')}
+									>
+										Ollama (Local)
+									</button>
+									<button
+										type="button"
+										class="onboard-choice-btn accent"
+										onclick={() => onOpenConnectAgent('brain', null)}
+									>
+										More…
+									</button>
+								{/if}
+							</div>
+						</div>
+
+						{#if quickConnectNotice}
+							<p class="onboard-notice {quickConnectNotice.tone}" role="status">
+								{quickConnectNotice.text}
+							</p>
+						{/if}
+
+						<p class="onboard-footnote">
+							Built-in quick actions below still work right away without connecting.
+						</p>
+					</div>
+				{:else}
+					<div class="empty-chat">
+						<p>Ready to help on <strong>{STATION_DISPLAY_NAME[activeStationKey]}</strong>.</p>
+						<p class="empty-hint">
+							Ask me to draft a show, review clips, fix labels, suggest transitions, or run QC.
+						</p>
+					</div>
+				{/if}
 			{/if}
 
 			{#each chatEntries as entry (entry.id)}
@@ -1042,7 +1339,16 @@
 
 			{#if sendError}
 				<div class="error-banner" role="alert">
-					{sendError}
+					<span>{sendError}</span>
+					{#if !isAiConnected && onOpenConnectAgent}
+						<button
+							type="button"
+							class="error-connect-btn"
+							onclick={() => onOpenConnectAgent('brain')}
+						>
+							Connect AI
+						</button>
+					{/if}
 				</div>
 			{/if}
 		</div>
@@ -2013,5 +2319,189 @@
 	.composer-send:disabled {
 		opacity: 0.45;
 		cursor: not-allowed;
+	}
+
+	/* ── Friendly Disconnected Onboarding Card ────────────────────────────── */
+	.agent-dot.unconnected {
+		background: var(--color-status-warn);
+	}
+
+	.connect-nudge-bar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-2);
+		padding: 8px 12px;
+		border-bottom: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-card);
+		font-size: var(--text-caption);
+		color: var(--color-text-secondary);
+	}
+
+	.nudge-connect-btn,
+	.error-connect-btn {
+		padding: 3px 9px;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-accent-interactive);
+		background: var(--color-accent-interactive);
+		color: var(--color-text-on-accent);
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-semibold);
+		cursor: pointer;
+		white-space: nowrap;
+		flex-shrink: 0;
+	}
+
+	.error-connect-btn {
+		margin-left: auto;
+	}
+
+	.onboarding-card {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-3);
+		padding: var(--space-3);
+		border-radius: var(--radius-lg);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-card);
+	}
+
+	.onboarding-head h3 {
+		margin: 0 0 4px;
+		font-size: var(--text-sm);
+		font-weight: var(--weight-semibold);
+		color: var(--color-text-primary);
+	}
+
+	.onboarding-head p {
+		margin: 0;
+		font-size: var(--text-xs);
+		line-height: var(--leading-normal);
+		color: var(--color-text-muted);
+	}
+
+	.onboarding-section {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		padding-top: var(--space-2);
+		border-top: 1px solid var(--color-border-subtle);
+	}
+
+	.onboarding-kicker {
+		font-size: var(--text-2xs);
+		font-weight: var(--weight-semibold);
+		text-transform: uppercase;
+		letter-spacing: var(--tracking-wide);
+		color: var(--color-text-muted);
+	}
+
+	.onboard-primary-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 6px;
+		width: 100%;
+		height: 34px;
+		padding: 0 12px;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-accent-interactive);
+		background: var(--color-accent-interactive);
+		color: var(--color-text-on-accent);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+		cursor: pointer;
+		transition: filter var(--duration-fast) var(--ease-standard);
+	}
+
+	.onboard-primary-btn:hover:not(:disabled) {
+		filter: brightness(1.08);
+	}
+
+	.onboard-primary-btn:disabled {
+		opacity: 0.55;
+		cursor: not-allowed;
+	}
+
+	.onboarding-micro {
+		font-size: var(--text-2xs);
+		color: var(--color-text-faint);
+		line-height: var(--leading-snug);
+	}
+
+	.onboard-pill-grid {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 6px;
+	}
+
+	.onboard-choice-btn {
+		height: 30px;
+		padding: 0 8px;
+		border-radius: var(--radius-md);
+		border: 1px solid var(--color-border-subtle);
+		background: var(--color-surface-raised);
+		color: var(--color-text-secondary);
+		font-size: var(--text-caption);
+		font-weight: var(--weight-medium);
+		cursor: pointer;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		transition:
+			background-color var(--duration-fast) var(--ease-standard),
+			border-color var(--duration-fast) var(--ease-standard),
+			color var(--duration-fast) var(--ease-standard);
+	}
+
+	.onboard-choice-btn:hover:not(:disabled) {
+		background: var(--color-surface-overlay);
+		border-color: var(--color-border-strong);
+		color: var(--color-text-primary);
+	}
+
+	.onboard-choice-btn.accent {
+		border-color: var(--color-accent-interactive-border);
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
+		font-weight: var(--weight-semibold);
+	}
+
+	.onboard-choice-btn:disabled {
+		opacity: 0.5;
+		cursor: not-allowed;
+	}
+
+	.onboard-notice {
+		margin: 0;
+		padding: 8px 10px;
+		border-radius: var(--radius-md);
+		font-size: var(--text-caption);
+		line-height: var(--leading-snug);
+		background: var(--color-surface-raised);
+		color: var(--color-text-secondary);
+	}
+
+	.onboard-notice.ok {
+		background: var(--color-status-ok-soft);
+		color: var(--color-status-ok);
+	}
+
+	.onboard-notice.err {
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
+	}
+
+	.onboard-notice.info {
+		background: var(--color-accent-interactive-soft);
+		color: var(--color-accent-interactive);
+	}
+
+	.onboard-footnote {
+		margin: 0;
+		padding-top: var(--space-1);
+		font-size: var(--text-2xs);
+		color: var(--color-text-faint);
+		text-align: center;
 	}
 </style>

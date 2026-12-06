@@ -15,11 +15,18 @@
 	interface Props {
 		open: boolean;
 		initialTab?: 'agents' | 'brain';
+		focusProvider?: string | null;
 		onClose: () => void;
 		onBackendChanged?: (backend: AgentBackendPublicView) => void;
 	}
 
-	let { open, initialTab = 'agents', onClose, onBackendChanged }: Props = $props();
+	let {
+		open,
+		initialTab = 'agents',
+		focusProvider = null,
+		onClose,
+		onBackendChanged
+	}: Props = $props();
 
 	let activeTab = $state<'agents' | 'brain'>('agents');
 	let loading = $state(false);
@@ -257,8 +264,27 @@
 			}
 			activeTab = initialTab;
 			feedback = null;
-			void loadAll();
-			void tick().then(() => modalPanelEl?.focus());
+			const targetProvider = focusProvider;
+			void loadAll().then(async () => {
+				await tick();
+				if (targetProvider && modalPanelEl) {
+					const card = modalPanelEl.querySelector<HTMLElement>(
+						`[data-testid="brain-card-${targetProvider}"]`
+					);
+					if (card) {
+						card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+						const focusable = card.querySelector<HTMLElement>(
+							'input[type="password"], input[type="text"], button.btn.primary, select, button'
+						);
+						focusable?.focus();
+						return;
+					}
+				}
+				modalPanelEl?.focus();
+			});
+			void tick().then(() => {
+				if (!targetProvider) modalPanelEl?.focus();
+			});
 		} else {
 			stopOAuthPoll();
 			keyDrafts = {
@@ -986,7 +1012,7 @@
 						</div>
 
 						<!-- Local Ollama Zero-Key Card -->
-						<article class="brain-card">
+						<article class="brain-card" data-testid="brain-card-ollama">
 							<div class="card-top">
 								<div class="card-title-row">
 									<strong>Local Ollama (100% Private · Zero Key)</strong>

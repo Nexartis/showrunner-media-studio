@@ -321,9 +321,14 @@
 	let codriveOpen = $state(false);
 	let connectAgentOpen = $state(false);
 	let connectAgentInitialTab = $state<'agents' | 'brain'>('agents');
+	let connectAgentFocusProvider = $state<string | null>(null);
 
-	function openConnectAgentModal(tab: 'agents' | 'brain' = 'agents'): void {
+	function openConnectAgentModal(
+		tab: 'agents' | 'brain' = 'agents',
+		focusProvider: string | null = null
+	): void {
 		connectAgentInitialTab = tab;
+		connectAgentFocusProvider = focusProvider;
 		connectAgentOpen = true;
 	}
 	let codrivePrefill = $state<{ text: string; seq: number } | null>(null);
@@ -1642,6 +1647,9 @@
 				onSaveBackend={saveAgentBackend}
 				onTestBackend={testAgentBackend}
 				onOpenConnectAgent={openConnectAgentModal}
+				onBackendChanged={(nextBackend) => {
+					agentBackend = nextBackend;
+				}}
 			/>
 		{/if}
 		</div>
@@ -1651,7 +1659,11 @@
 		<ConnectAgentModal
 			open={connectAgentOpen}
 			initialTab={connectAgentInitialTab}
-			onClose={() => (connectAgentOpen = false)}
+			focusProvider={connectAgentFocusProvider}
+			onClose={() => {
+				connectAgentOpen = false;
+				connectAgentFocusProvider = null;
+			}}
 			onBackendChanged={(nextBackend) => {
 				agentBackend = nextBackend;
 			}}
