@@ -746,28 +746,66 @@ export async function unifiedKnowledgeSearch(
 							.toLowerCase()
 							.replace(/[^\p{L}\p{N}_]+/gu, ' ')
 							.split(/\s+/)
-							.filter((t) => t.length >= 2);
-						const matched = rawGraph.entities.filter((ent) => {
-							const hay = `${ent.canonicalName} ${ent.summary} ${ent.aliases.join(' ')}`.toLowerCase();
-							return qTokens.some((tok) => hay.includes(tok));
-						});
-						// Expand 1 hop across relationships to surface connected works/creators/tools
+							.filter((t) => t.length >= 3);
+						const scoredEnts: Array<{ ent: (typeof rawGraph.entities)[number]; hits: number }> = [];
+						for (const ent of rawGraph.entities) {
+							const nameLow = ent.canonicalName.toLowerCase();
+							const aliasLow = ent.aliases.join(' ').toLowerCase();
+							const sumLow = ent.summary.toLowerCase();
+							let hits = 0;
+							for (const tok of qTokens) {
+								if (nameLow.includes(tok) || aliasLow.includes(tok)) hits += 3;
+								else if (sumLow.includes(tok)) hits += 1;
+							}
+							const minRequired = qTokens.length >= 3 ? 2 : 1;
+							if (hits >= minRequired) scoredEnts.push({ ent, hits });
+						}
+						scoredEnts.sort((a, b) => b.hits - a.hits);
+						const matched = scoredEnts.slice(0, 12).map((s) => s.ent);
+						// Expand 1 hop across direct SQL relationships for top matched entities
 						const matchedIds = new Set(matched.map((e) => e.id));
-						const byId = new Map(rawGraph.entities.map((e) => [e.id, e]));
 						const expanded = [...matched];
-						for (const rel of rawGraph.relationships) {
-							if (matchedIds.has(rel.sourceEntityId) && !matchedIds.has(rel.targetEntityId)) {
-								const target = byId.get(rel.targetEntityId);
-								if (target) {
-									matchedIds.add(target.id);
-									expanded.push(target);
-								}
-							} else if (matchedIds.has(rel.targetEntityId) && !matchedIds.has(rel.sourceEntityId)) {
-								const src = byId.get(rel.sourceEntityId);
-								if (src) {
-									matchedIds.add(src.id);
-									expanded.push(src);
-								}
+						if (matched.length > 0) {
+							const placeholders = matched.map(() => '?').join(',');
+							const hopRows = await options.signalDb!
+								.prepare(
+									`SELECT DISTINCT e.*
+									 FROM research_relationships r
+									 JOIN research_entities e
+									   ON (r.source_entity_id IN (${placeholders}) AND e.id = r.target_entity_id)
+									   OR (r.target_entity_id IN (${placeholders}) AND e.id = r.source_entity_id)
+									 LIMIT 20`
+								)
+								.bind(...matched.map((e) => e.id), ...matched.map((e) => e.id))
+								.all<Record<string, unknown>>()
+								.catch(() => ({ results: [] as Array<Record<string, unknown>> }));
+							for (const row of hopRows.results) {
+								const id = String(row.id ?? '');
+								if (!id || matchedIds.has(id)) continue;
+								matchedIds.add(id);
+								expanded.push({
+									id,
+									canonicalName: String(row.canonical_name ?? ''),
+									normalizedName: String(row.normalized_name ?? ''),
+									entityType: String(row.entity_type ?? 'work') as (typeof matched)[number]['entityType'],
+									entitySubtype: String(row.entity_subtype ?? ''),
+									summary: String(row.summary ?? ''),
+									aliases: (() => {
+										try {
+											return JSON.parse(String(row.aliases_json ?? '[]')) as string[];
+										} catch {
+											return [];
+										}
+									})(),
+									metadata: (() => {
+										try {
+											return JSON.parse(String(row.metadata_json ?? '{}')) as Record<string, unknown>;
+										} catch {
+											return {};
+										}
+									})(),
+									updatedAt: String(row.updated_at ?? '')
+								});
 							}
 						}
 						return { chunks, entities: expanded };
@@ -1091,32 +1129,85 @@ export async function findRelatedAcrossGraph(options: {
 			}
 			const rootId = workEntityId ?? creatorEntityId;
 			if (rootId) {
-				const graph = await listOntologyGraph(options.signalDb, {
-					limit: 300
-				}).catch(() => ({ entities: [], relationships: [], proposals: [] }));
-				const nodeMap = new Map(graph.entities.map((n) => [n.id, n]));
-				const hop1Ids = new Set<string>([rootId]);
-				for (const edge of graph.relationships) {
-					if (edge.sourceEntityId === rootId) hop1Ids.add(edge.targetEntityId);
-					if (edge.targetEntityId === rootId) hop1Ids.add(edge.sourceEntityId);
-				}
-				const relevantEdges = graph.relationships.filter(
-					(e) => hop1Ids.has(e.sourceEntityId) || hop1Ids.has(e.targetEntityId)
-				);
-				for (const edge of relevantEdges.slice(0, 20)) {
-					const outbound: boolean = edge.sourceEntityId === rootId || hop1Ids.has(edge.sourceEntityId);
-					const peerId: string = outbound ? edge.targetEntityId : edge.sourceEntityId;
-					if (peerId === rootId) continue;
-					const peer = nodeMap.get(peerId);
-					if (!peer) continue;
+				// Direct indexed 1-hop + 2-hop SQL traversal (scales cleanly past 100k+ entities without limit truncation)
+				const hop1Rows = await options.signalDb
+					.prepare(
+						`SELECT r.source_entity_id, r.target_entity_id, r.relationship_type, r.context, r.confidence,
+						        s.canonical_name AS src_name, s.entity_type AS src_type,
+						        t.canonical_name AS tgt_name, t.entity_type AS tgt_type
+						 FROM research_relationships r
+						 JOIN research_entities s ON s.id = r.source_entity_id
+						 JOIN research_entities t ON t.id = r.target_entity_id
+						 WHERE r.source_entity_id = ? OR r.target_entity_id = ?
+						 ORDER BY r.confidence DESC
+						 LIMIT 25`
+					)
+					.bind(rootId, rootId)
+					.all<Record<string, unknown>>()
+					.catch(() => ({ results: [] as Array<Record<string, unknown>> }));
+
+				const seenEdge = new Set<string>();
+				const hop1Peers: string[] = [];
+				for (const r of hop1Rows.results) {
+					const outbound = String(r.source_entity_id) === rootId;
+					const peerId = String(outbound ? r.target_entity_id : r.source_entity_id);
+					const peerName = String(outbound ? r.tgt_name : r.src_name);
+					const peerType = String(outbound ? r.tgt_type : r.src_type);
+					const relType = String(r.relationship_type);
+					const sig = `${relType}:${peerId}`;
+					if (seenEdge.has(sig)) continue;
+					seenEdge.add(sig);
+					hop1Peers.push(peerId);
 					signalGraphNeighbors.push({
-						relationshipType: edge.relationshipType,
+						relationshipType: relType,
 						direction: outbound ? 'outbound' : 'inbound',
-						targetName: peer.canonicalName,
-						targetType: peer.entityType,
-						context: edge.context,
-						confidence: edge.confidence
+						targetName: peerName,
+						targetType: peerType,
+						context: String(r.context ?? ''),
+						confidence: Number(r.confidence ?? 0.85)
 					});
+				}
+
+				if (hop1Peers.length > 0 && signalGraphNeighbors.length < 20) {
+					const limitedPeers = hop1Peers.slice(0, 6);
+					const ph = limitedPeers.map(() => '?').join(',');
+					const hop2Rows = await options.signalDb
+						.prepare(
+							`SELECT r.source_entity_id, r.target_entity_id, r.relationship_type, r.context, r.confidence,
+							        s.canonical_name AS src_name, s.entity_type AS src_type,
+							        t.canonical_name AS tgt_name, t.entity_type AS tgt_type
+							 FROM research_relationships r
+							 JOIN research_entities s ON s.id = r.source_entity_id
+							 JOIN research_entities t ON t.id = r.target_entity_id
+							 WHERE (r.source_entity_id IN (${ph}) OR r.target_entity_id IN (${ph}))
+							   AND r.source_entity_id != ? AND r.target_entity_id != ?
+							 ORDER BY r.confidence DESC
+							 LIMIT 15`
+						)
+						.bind(...limitedPeers, ...limitedPeers, rootId, rootId)
+						.all<Record<string, unknown>>()
+						.catch(() => ({ results: [] as Array<Record<string, unknown>> }));
+
+					const peerSet = new Set(limitedPeers);
+					for (const r of hop2Rows.results) {
+						if (signalGraphNeighbors.length >= 20) break;
+						const outbound = peerSet.has(String(r.source_entity_id));
+						const peerId = String(outbound ? r.target_entity_id : r.source_entity_id);
+						const peerName = String(outbound ? r.tgt_name : r.src_name);
+						const peerType = String(outbound ? r.tgt_type : r.src_type);
+						const relType = String(r.relationship_type);
+						const sig = `${relType}:${peerId}`;
+						if (seenEdge.has(sig)) continue;
+						seenEdge.add(sig);
+						signalGraphNeighbors.push({
+							relationshipType: relType,
+							direction: outbound ? 'outbound' : 'inbound',
+							targetName: peerName,
+							targetType: peerType,
+							context: String(r.context ?? ''),
+							confidence: Number(r.confidence ?? 0.8)
+						});
+					}
 				}
 			}
 		}
