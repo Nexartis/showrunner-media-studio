@@ -1354,6 +1354,7 @@ export async function discoverSignalResearchGaps(options: {
 	artifactRoot: string;
 	signalDb: SignalDatabase;
 	onlyShowrunnerCloud?: boolean;
+	onlyUnresearched?: boolean;
 	minVideos?: number;
 	limit?: number;
 	queueTopN?: number;
@@ -1491,7 +1492,11 @@ export async function discoverSignalResearchGaps(options: {
 			});
 		}
 
-		allGaps.sort((a, b) => b.priorityScore - a.priorityScore);
+		const statusRank = (s: SignalCreatorGap['signalStatus']) =>
+			s === 'unresearched' ? 0 : s === 'topic_queued' ? 1 : 2;
+		allGaps.sort(
+			(a, b) => statusRank(a.signalStatus) - statusRank(b.signalStatus) || b.priorityScore - a.priorityScore
+		);
 
 		// Optional: idempotently enqueue top N unresearched creators into SIGNAL `research_topics`
 		const queuedTopicIds: string[] = [];
@@ -1525,6 +1530,10 @@ export async function discoverSignalResearchGaps(options: {
 			}
 		}
 
+		const visibleGaps = options.onlyUnresearched
+			? allGaps.filter((g) => g.signalStatus === 'unresearched')
+			: allGaps;
+
 		return {
 			ok: true,
 			totalCreatorsEvaluated: allGaps.length,
@@ -1533,7 +1542,7 @@ export async function discoverSignalResearchGaps(options: {
 			researchedCount,
 			queuedNowCount: queuedTopicIds.length,
 			queuedTopicIds,
-			gaps: allGaps.slice(0, limit)
+			gaps: visibleGaps.slice(0, limit)
 		};
 	} finally {
 		store.close();

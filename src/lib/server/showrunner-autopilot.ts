@@ -1587,8 +1587,9 @@ export class ShowrunnerAutopilot {
 					artifactRoot,
 					signalDb: runtime.db,
 					onlyShowrunnerCloud: false,
+					onlyUnresearched: true,
 					minVideos: 1,
-					limit: 30,
+					limit: 50,
 					queueTopN: 0
 				});
 				this.lastSignalGapSummary = {
