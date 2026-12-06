@@ -9,6 +9,7 @@
 
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -69,12 +70,36 @@ function note(msg) {
 	logLines.push(`[${new Date().toISOString()}] ${msg}`);
 }
 
+function buildUpdaterEnv(extra = {}) {
+	const home = homedir();
+	const required = [
+		'/opt/homebrew/bin',
+		'/opt/homebrew/sbin',
+		'/usr/local/bin',
+		join(home, '.local', 'share', 'pnpm'),
+		join(home, '.volta', 'bin'),
+		'/usr/bin',
+		'/bin',
+		'/usr/sbin',
+		'/sbin'
+	];
+	const existing = String(extra.PATH ?? process.env.PATH ?? '')
+		.split(':')
+		.map((s) => s.trim())
+		.filter(Boolean);
+	const merged = [];
+	for (const p of [...required, ...existing]) {
+		if (!merged.includes(p)) merged.push(p);
+	}
+	return { ...process.env, ...extra, PATH: merged.join(':') };
+}
+
 async function runCmd(bin, cmdArgs, opts = {}) {
 	const res = await execFileAsync(bin, cmdArgs, {
 		maxBuffer: 16 * 1024 * 1024,
 		timeout: opts.timeoutMs ?? 600_000,
 		cwd: opts.cwd ?? worktreePath,
-		env: { ...process.env, ...(opts.env ?? {}) }
+		env: buildUpdaterEnv(opts.env ?? {})
 	});
 	return { stdout: String(res.stdout ?? ''), stderr: String(res.stderr ?? '') };
 }

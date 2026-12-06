@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
 	applySelfDevPatch,
 	assertValidWorkspaceSlug,
+	buildDevToolEnv,
 	checkoutSelfDevWorkspace,
 	commitSelfDevWorkspace,
 	diffSelfDevWorkspace,
@@ -15,6 +16,7 @@ import {
 	openSelfDevPullRequest,
 	readSelfDevFile,
 	resolveContainedRepoPath,
+	resolveDetachedNodeBin,
 	searchSelfDevCode,
 	SelfEvolutionError
 } from '../../src/lib/server/agent-os/self-evolution';
@@ -162,5 +164,43 @@ describe('Co-Drive Self-Evolution & Delivery Plane', () => {
 		await expect(
 			launchSelfUpdateInstall({ workspaceSlug: 'improve-greeting', dryRun: true }, env)
 		).rejects.toMatchObject({ code: 'verification_required' });
+	});
+
+	it('keeps multi-file applySelfDevPatch atomic on failure and resolves LaunchServices PATH & external node', async () => {
+		const { env } = makeFixtureRepo();
+		const wt = await checkoutSelfDevWorkspace({ slug: 'atomic-patch-check' }, env);
+
+		// First edit matches, second edit fails -> first file MUST remain completely unmodified!
+		await expect(
+			applySelfDevPatch(
+				{
+					workspaceSlug: 'atomic-patch-check',
+					edits: [
+						{
+							path: 'src/hello.ts',
+							target: 'export const greeting = "hello";',
+							replacement: 'export const greeting = "should-not-write";'
+						},
+						{
+							path: 'src/hello.ts',
+							target: 'NON_EXISTENT_LINE_THAT_FAILS',
+							replacement: 'boom'
+						}
+					]
+				},
+				env
+			)
+		).rejects.toMatchObject({ code: 'patch_target_not_found' });
+
+		expect(readFileSync(join(wt.worktreePath, 'src', 'hello.ts'), 'utf8')).toContain('"hello"');
+
+		// macOS GUI LaunchServices minimal PATH hardening
+		const toolEnv = buildDevToolEnv({ PATH: '/usr/bin:/bin' });
+		expect(toolEnv.PATH).toContain('/opt/homebrew/bin');
+		expect(toolEnv.PATH).toContain('/usr/local/bin');
+
+		// Detached self-update must resolve a Node binary outside any .app bundle
+		const detachedNode = resolveDetachedNodeBin();
+		expect(detachedNode).not.toContain('.app/Contents/');
 	});
 });

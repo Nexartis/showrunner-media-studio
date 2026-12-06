@@ -242,6 +242,51 @@ export function resolveContainedRepoPath(rootDir: string, relPath: string): { ab
 	return { absPath: resolved, relPath: rel.split(sep).join('/') };
 }
 
+export function buildDevToolEnv(extraEnv: Record<string, string> = {}): NodeJS.ProcessEnv {
+	const home = homedir();
+	const requiredPaths = [
+		'/opt/homebrew/bin',
+		'/opt/homebrew/sbin',
+		'/usr/local/bin',
+		join(home, '.local', 'share', 'pnpm'),
+		join(home, '.volta', 'bin'),
+		'/usr/bin',
+		'/bin',
+		'/usr/sbin',
+		'/sbin'
+	];
+	const existing = String(extraEnv.PATH ?? process.env.PATH ?? '')
+		.split(':')
+		.map((p) => p.trim())
+		.filter(Boolean);
+	const merged: string[] = [];
+	for (const p of [...requiredPaths, ...existing]) {
+		if (!merged.includes(p)) merged.push(p);
+	}
+	return {
+		...process.env,
+		...extraEnv,
+		PATH: merged.join(':')
+	};
+}
+
+export function resolveDetachedNodeBin(): string {
+	// Never spawn the detached self-updater with the Node binary inside Showrunner-MediaStudio.app,
+	// because install-desktop.sh checks for running PIDs inside the .app bundle and replaces the bundle!
+	const externalCandidates = ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node'];
+	for (const candidate of externalCandidates) {
+		if (existsSync(candidate)) return candidate;
+	}
+	if (!process.execPath.includes('.app/Contents/')) {
+		return process.execPath;
+	}
+	throw new SelfEvolutionError(
+		'external_node_required',
+		'Detached self-update requires a system Node.js binary outside Showrunner-MediaStudio.app (e.g. /opt/homebrew/bin/node).',
+		412
+	);
+}
+
 async function runBin(
 	bin: string,
 	args: readonly string[],
@@ -253,7 +298,7 @@ async function runBin(
 		cwd,
 		timeout: timeoutMs,
 		maxBuffer: 16 * 1024 * 1024,
-		env: { ...process.env, ...extraEnv }
+		env: buildDevToolEnv(extraEnv)
 	});
 	return { stdout: String(res.stdout ?? ''), stderr: String(res.stderr ?? '') };
 }
@@ -266,11 +311,30 @@ async function computeWorkingTreeHash(worktreeDir: string): Promise<{ headSha: s
 		const treeHash = (await runBin('git', ['rev-parse', 'HEAD^{tree}'], worktreeDir, 10_000)).stdout.trim();
 		return { headSha, treeHash, dirty: false };
 	}
-	// Hash current tracked+untracked diff deterministically against HEAD
-	const diffOut = (await runBin('git', ['diff', 'HEAD'], worktreeDir, 15_000)).stdout;
+	// Hash current tracked diff AND untracked non-ignored file contents deterministically against HEAD
+	const [diffOutRes, untrackedRes] = await Promise.all([
+		runBin('git', ['diff', 'HEAD'], worktreeDir, 15_000),
+		runBin('git', ['ls-files', '--others', '--exclude-standard'], worktreeDir, 10_000)
+	]);
 	const { createHash } = await import('node:crypto');
-	const h = createHash('sha256').update(headSha).update('\n').update(statusOut).update('\n').update(diffOut).digest('hex');
-	return { headSha, treeHash: `dirty:${h}`, dirty: true };
+	const hash = createHash('sha256')
+		.update(headSha)
+		.update('\n')
+		.update(statusOut)
+		.update('\n')
+		.update(diffOutRes.stdout);
+	const untrackedFiles = untrackedRes.stdout
+		.split('\n')
+		.map((s) => s.trim())
+		.filter(Boolean)
+		.sort();
+	for (const rel of untrackedFiles) {
+		const abs = join(worktreeDir, rel);
+		if (existsSync(abs) && !lstatSync(abs).isDirectory()) {
+			hash.update('\n---UNTRACKED:').update(rel).update('---\n').update(readFileSync(abs));
+		}
+	}
+	return { headSha, treeHash: `dirty:${hash.digest('hex')}`, dirty: true };
 }
 
 function resolveWorktreeDir(
@@ -522,13 +586,14 @@ export async function applySelfDevPatch(
 		throw new SelfEvolutionError('empty_patch', 'Provide at least one edit or createFiles entry.');
 	}
 
-	const modified: string[] = [];
+	// Stage 1: Pre-validate every edit and new file in memory so a failure never leaves partial writes
+	const plannedEdits = new Map<string, { absPath: string; relPath: string; content: string }>();
 	for (const edit of edits) {
 		const { absPath, relPath } = resolveContainedRepoPath(dir, edit.path);
 		if (!existsSync(absPath)) {
 			throw new SelfEvolutionError('file_not_found', `Cannot edit missing file: ${relPath}`, 404);
 		}
-		const current = readFileSync(absPath, 'utf8');
+		const current = plannedEdits.get(absPath)?.content ?? readFileSync(absPath, 'utf8');
 		if (!edit.target || !current.includes(edit.target)) {
 			throw new SelfEvolutionError(
 				'patch_target_not_found',
@@ -542,11 +607,14 @@ export async function applySelfDevPatch(
 				`Target text appears ${occurrences} times in ${relPath}. Include surrounding context so it matches once.`
 			);
 		}
-		const updated = current.replace(edit.target, edit.replacement);
-		writeFileSync(absPath, updated, 'utf8');
-		if (!modified.includes(relPath)) modified.push(relPath);
+		plannedEdits.set(absPath, {
+			absPath,
+			relPath,
+			content: current.replace(edit.target, edit.replacement)
+		});
 	}
 
+	const plannedCreates: Array<{ absPath: string; relPath: string; content: string }> = [];
 	for (const file of createFiles) {
 		const { absPath, relPath } = resolveContainedRepoPath(dir, file.path);
 		if (existsSync(absPath) && !file.overwrite) {
@@ -559,9 +627,19 @@ export async function applySelfDevPatch(
 				`New source file ${relPath} must include SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary header.`
 			);
 		}
-		mkdirSync(dirname(absPath), { recursive: true });
-		writeFileSync(absPath, file.content, 'utf8');
-		if (!modified.includes(relPath)) modified.push(relPath);
+		plannedCreates.push({ absPath, relPath, content: file.content });
+	}
+
+	// Stage 2: Commit all validated writes to the isolated worktree
+	const modified: string[] = [];
+	for (const item of plannedEdits.values()) {
+		writeFileSync(item.absPath, item.content, 'utf8');
+		if (!modified.includes(item.relPath)) modified.push(item.relPath);
+	}
+	for (const item of plannedCreates) {
+		mkdirSync(dirname(item.absPath), { recursive: true });
+		writeFileSync(item.absPath, item.content, 'utf8');
+		if (!modified.includes(item.relPath)) modified.push(item.relPath);
 	}
 
 	return {
@@ -608,13 +686,28 @@ export async function verifySelfDevWorkspace(
 	const branch = (await runBin('git', ['rev-parse', '--abbrev-ref', 'HEAD'], dir, 10_000)).stdout.trim();
 	const { headSha, treeHash } = await computeWorkingTreeHash(dir);
 
-	// Discover changed JS/TS/Svelte files for targeted ESLint
-	const changedRaw = (
-		await runBin('git', ['status', '--porcelain'], dir, 10_000)
-	).stdout
-		.split('\n')
-		.map((l) => l.slice(3).trim())
-		.filter((p) => /\.(?:ts|mts|js|mjs|svelte)$/u.test(p) && existsSync(join(dir, p)));
+	// Discover changed JS/TS/Svelte files across BOTH working tree AND committed branch diff
+	const lintFileSet = new Set<string>();
+	const porcelain = (await runBin('git', ['status', '--porcelain'], dir, 10_000)).stdout.split('\n');
+	for (const line of porcelain) {
+		const p = line.slice(3).trim();
+		if (/\.(?:ts|mts|js|mjs|svelte)$/u.test(p) && existsSync(join(dir, p))) lintFileSet.add(p);
+	}
+	for (const baseCandidate of ['origin/dev', 'dev', 'HEAD~1']) {
+		try {
+			const mb = (await runBin('git', ['merge-base', baseCandidate, 'HEAD'], dir, 8_000)).stdout.trim();
+			if (mb && mb !== headSha) {
+				const committed = (await runBin('git', ['diff', '--name-only', `${mb}..HEAD`], dir, 10_000)).stdout.split('\n');
+				for (const p of committed.map((s) => s.trim())) {
+					if (/\.(?:ts|mts|js|mjs|svelte)$/u.test(p) && existsSync(join(dir, p))) lintFileSet.add(p);
+				}
+				break;
+			}
+		} catch {
+			// try next base candidate
+		}
+	}
+	const changedRaw = [...lintFileSet];
 
 	const runGate = async (bin: string, args: string[], timeoutMs = 180_000) => {
 		try {
@@ -865,8 +958,9 @@ export async function launchSelfUpdateInstall(
 		};
 	}
 
+	const detachedNode = resolveDetachedNodeBin();
 	const child = spawn(
-		process.execPath,
+		detachedNode,
 		[
 			handoffScript,
 			'--mode',
@@ -890,7 +984,7 @@ export async function launchSelfUpdateInstall(
 			cwd: dir,
 			detached: true,
 			stdio: 'ignore',
-			env: { ...process.env, OZZYDEV_WORKSPACE_ROOT: signingWorkspace }
+			env: buildDevToolEnv({ OZZYDEV_WORKSPACE_ROOT: signingWorkspace })
 		}
 	);
 	child.unref();
@@ -916,10 +1010,11 @@ export async function launchSelfUpdateRollback(runtimeEnv: Record<string, unknow
 	}
 	const statusFile = selfDevInstallStatusPath(runtimeEnv);
 	const jobId = `selfrb-${Date.now()}`;
+	const detachedNode = resolveDetachedNodeBin();
 	const child = spawn(
-		process.execPath,
+		detachedNode,
 		[handoffScript, '--mode', 'rollback', '--worktree', repoRoot, '--statusFile', statusFile, '--jobId', jobId],
-		{ cwd: repoRoot, detached: true, stdio: 'ignore', env: { ...process.env } }
+		{ cwd: repoRoot, detached: true, stdio: 'ignore', env: buildDevToolEnv() }
 	);
 	child.unref();
 	return {
