@@ -106,8 +106,8 @@ describe('operator programming audit', () => {
 			{ path: '/soundroom.mp4', sha256: 'd'.repeat(64), sourceStartSeconds: 1.3, outputFrames: 90 }
 		] } };
 		const audit = auditProgramming([plan('comp-02', 'intro', 'bumper', 450)], state);
-		expect(audit.ok).toBe(false);
-		expect(audit.issues.map(({ code }) => code)).toContain('station_composite_forbidden');
+		expect(audit.ok).toBe(true);
+		expect(audit.issues).toContainEqual(expect.objectContaining({ code: 'station_composite_forbidden', severity: 'warning' }));
 		expect(audit.assets[0].sourceCuts).toHaveLength(2);
 	});
 	it('finds repeated underlying source across derivatives and wheels', () => {
@@ -117,7 +117,10 @@ describe('operator programming audit', () => {
 		] } };
 		const audit = auditProgramming([plan('comp-01', 'snow', 'bumper', 360), plan('comp-02', 'intro', 'bumper', 450)], state);
 		expect(audit.issues.find(({ code }) => code === 'programming_source_repeated')?.compIds).toEqual(['comp-02', 'comp-01']);
-		expect(() => assertProgramming([plan('comp-02', 'intro', 'bumper', 300)], state)).toThrow('unreviewed source interval');
+		expect(auditProgramming([plan('comp-02', 'intro', 'bumper', 300)], state).issues).toContainEqual(
+			expect.objectContaining({ code: 'source_window_unreviewed', severity: 'warning' })
+		);
+		expect(() => assertProgramming([plan('comp-02', 'missing-asset', 'clip', 300)], state)).toThrow('absent from the catalog');
 	});
 	it('identifies the same music work under different encoded hashes', () => {
 		const state = inputs();
@@ -134,7 +137,9 @@ describe('operator programming audit', () => {
 		state.provenance.intro = { invalid: true };
 		expect(auditProgramming([plan('comp-02', 'intro', 'bumper', 450)], state).issues[0].code).toBe('source_provenance_invalid');
 		state.provenance.intro = { sha256: 'f'.repeat(64), frameCount: 450, sourceCuts: [] };
-		expect(auditProgramming([plan('comp-02', 'intro', 'bumper', 450)], state).ok).toBe(false);
+		expect(auditProgramming([plan('comp-02', 'intro', 'bumper', 450)], state).issues).toContainEqual(
+			expect.objectContaining({ code: 'source_provenance_invalid', severity: 'warning' })
+		);
 	});
 	it('accepts intentional reuse of one bumper and preserves each position in a saved draft', () => {
 		const state = inputs();

@@ -21,7 +21,7 @@ import {
 	type ErrorDisposition,
 	type RetryEvent,
 	type WithRetryOptions
-} from '@nexartis/signal-core';
+} from '../../../packages/signal-core/src/index';
 
 export {
 	ClassifiedError,

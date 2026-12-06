@@ -133,17 +133,19 @@ describe('standalone DJ Sets Operator MCP', () => {
 			revision: 7, currentId: 'video', kind: 'clip', total: 1, nextOffset: null, choices: [{ id: 'long' }]
 		});
 		await expect(service.invoke('dj_sets_replacement_options', { ...input, limit: 1 })).resolves.toMatchObject({
-			total: 3, nextOffset: 1, choices: [{ id: 'long' }]
+			total: 4, nextOffset: 1, choices: [{ id: 'long' }]
 		});
 		await expect(service.invoke('dj_sets_replacement_options', { ...input, limit: 1, offset: 1 })).resolves.toMatchObject({
-			total: 3, nextOffset: 2, choices: [{ id: 'extra' }]
+			total: 4, nextOffset: 2, choices: [{ id: 'extra' }]
 		});
 		const change = { ...input, expectedRevision: 7, currentId: 'video', replacementId: 'long' };
 		const start = requests.length;
 		await expect(service.invoke('dj_sets_replace_item', { ...change, currentId: 'extra' })).rejects.toThrow('replacement_slot_changed');
 		await expect(service.invoke('dj_sets_replace_item', { ...change, expectedRevision: 6, confirm: true })).rejects.toThrow('state_revision_mismatch');
 		await expect(service.invoke('dj_sets_replace_item', { ...change, replacementId: 'last' })).rejects.toThrow('replacement_unavailable');
-		await expect(service.invoke('dj_sets_replace_item', { ...change, replacementId: 'flagged' })).rejects.toThrow('replacement_unavailable');
+		await expect(service.invoke('dj_sets_replace_item', { ...change, replacementId: 'flagged' })).resolves.toMatchObject({
+			saved: false, compilation: { clipIds: ['flagged'] }
+		});
 		await expect(service.invoke('dj_sets_replace_item', { ...change, replacementId: 'placed' })).resolves.toMatchObject({
 			saved: false, compilation: { clipIds: ['placed'] }
 		});

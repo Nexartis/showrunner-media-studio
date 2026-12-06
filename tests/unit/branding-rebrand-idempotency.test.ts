@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const spawnMock = vi.hoisted(() => vi.fn(() => ({ on: vi.fn(), unref: vi.fn() })));
 
-vi.mock('node:child_process', () => ({ spawn: spawnMock }));
+vi.mock('node:child_process', async (importOriginal) => ({
+	...(await importOriginal<typeof import('node:child_process')>()),
+	spawn: spawnMock
+}));
 
 import {
 	brandingStore,
@@ -46,6 +49,7 @@ describe('re-brand request idempotency (NEE-P-IDEMPOTENT)', () => {
 			sourcePath: join(root, 'clip.mp4'),
 			title: 'Gold Hour',
 			artist: 'Blake Brody',
+			handle: 'X: @blakebrody',
 			decision: 'approved',
 			researchStatus: 'verified'
 		});

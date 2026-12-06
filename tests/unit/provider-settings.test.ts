@@ -8,7 +8,7 @@ import {
 	probeRequest,
 	type ProviderSecretPort
 } from '../../src/lib/server/provider-settings';
-import type { ProviderId } from '../../src/lib/providers/catalog';
+import { PROVIDER_CATALOG, type ProviderId } from '../../src/lib/providers/catalog';
 const roots: string[] = [];
 afterEach(() => {
 	roots.forEach((root) => rmSync(root, { recursive: true, force: true }));
@@ -47,7 +47,7 @@ describe('local provider settings', () => {
 		const { service } = setup();
 		const view = await service.view();
 		expect(view.defaultProviderId).toBe('fal');
-		expect(view.providers).toHaveLength(5);
+		expect(view.providers).toHaveLength(PROVIDER_CATALOG.length);
 		expect(view.providers.every((p) => !p.configured && p.status === 'unconfigured')).toBe(true);
 	});
 	it('environment has priority and cannot duplicate into secret storage', async () => {

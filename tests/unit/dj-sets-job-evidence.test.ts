@@ -31,7 +31,7 @@ describe('durable DJ Sets render job evidence', () => {
 	});
 	it('allows only a known pending launch to lack its initial owner record', async () => {
 		const missing = join(root, 'missing.log');
-		expect(await inspectRenderJob(missing, { pending: true })).toEqual({ status: 'running', detail: null });
+		expect(await inspectRenderJob(missing, { pending: true })).toMatchObject({ status: 'running', detail: null, progress: expect.any(Object) });
 		expect(await inspectRenderJob(missing)).toMatchObject({ status: 'failed', detail: expect.stringContaining('owner_missing') });
 		await writeFile(log, '# aimvs-render-job/v1 old incomplete job\n');
 		expect(await inspectRenderJob(log)).toMatchObject({ status: 'failed', detail: expect.stringContaining('owner_missing') });
@@ -48,7 +48,7 @@ describe('durable DJ Sets render job evidence', () => {
 		});
 		const [pid] = await once(runner.stdout!, 'data');
 		await writeFile(log, '# aimvs-render-job/v1 now comps=comp-01,comp-02 pid=' + String(pid) + '\n');
-		expect(await inspectRenderJob(log)).toEqual({ status: 'running', detail: null });
+		expect(await inspectRenderJob(log)).toMatchObject({ status: 'running', detail: null, progress: expect.any(Object) });
 		expect(await recoverActiveJobs(root)).toEqual(new Map([['comp-01', 'render-jobs/' + filename]]));
 		const exited = once(runner, 'exit'); runner.kill('SIGTERM'); await exited;
 		expect(await inspectRenderJob(log)).toMatchObject({ status: 'failed', detail: expect.stringContaining('runner_exited') });

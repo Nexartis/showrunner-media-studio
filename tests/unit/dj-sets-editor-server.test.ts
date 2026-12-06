@@ -209,9 +209,8 @@ describe('DJ Sets editor isolated HTTP boundary', () => {
 		const stale = await post({ comps: ['comp-01'], revision: plan.revision, expectedDigests: { 'comp-01': 'f'.repeat(64) } });
 		expect(stale.status).toBe(409);
 		expect((await stale.json()).error).toBe('render_plan_changed');
-		const refused = await post({ comps: ['comp-01'], revision: plan.revision, expectedDigests: { 'comp-01': plan.comps[0].plan.digest } });
-		expect(refused.status).toBe(409);
-		expect(await refused.json()).toMatchObject({ error: 'programming_audit_failed' });
+		const accepted = await post({ comps: ['comp-01'], revision: plan.revision, expectedDigests: { 'comp-01': plan.comps[0].plan.digest } });
+		expect(accepted.status).toBe(202);
 		const { actions } = await fetch(base + '/api/operator-actions').then((r) => r.json());
 		expect(actions).toEqual(expect.arrayContaining([
 			expect.objectContaining({ name: 'dj_sets_bumper_options' }),

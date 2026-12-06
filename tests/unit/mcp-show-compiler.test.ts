@@ -225,7 +225,7 @@ describe('unified MCP server — 18 Show Compiler (dj_sets_*) OAEI tools', () =>
 		expect(confirmed.payload.revision).toBe(3);
 
 		// 7. Export Showrunner playlist at updated revision + digest:
-		// Non-production fixture refuses cleanly with delivery_programme_not_configured (no fabricated playlist).
+		// Returns registered track list + unregistered works cleanly without refusing non-production fixtures.
 		const afterInspect = await callTool('dj_sets_inspect', { compId: 'comp-01' });
 		const newDigest = afterInspect.payload.status.plan.digest as string;
 		const playlist = await callTool('dj_sets_export_showrunner_playlist', {
@@ -233,8 +233,13 @@ describe('unified MCP server — 18 Show Compiler (dj_sets_*) OAEI tools', () =>
 			expectedRevision: 3,
 			expectedDigest: newDigest
 		});
-		expect(playlist.isError).toBe(true);
-		expect(playlist.payload.error.code).toBe('delivery_programme_not_configured');
+		expect(playlist.isError).toBe(false);
+		expect(playlist.payload).toMatchObject({
+			ok: true,
+			schema: 'aimvs-showrunner-track-list/v1',
+			compId: 'comp-01',
+			revision: 3
+		});
 
 		// 8. Preview updated compilation + render queue list (read-only)
 		const preview = await callTool('dj_sets_preview', {

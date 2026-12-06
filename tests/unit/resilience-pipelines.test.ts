@@ -415,6 +415,7 @@ describe('analyzeMediaIntelligence cache-poisoning prevention', () => {
 			durationSeconds: 60,
 			artifactRoot: dir,
 			hasAudio: false,
+			deepVisual: false,
 			runText: async () => {
 				videoCalls += 1;
 				if (videoCalls === 1) {

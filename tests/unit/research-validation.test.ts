@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	createResearchTopic,
 	validateLabel
 } from '../../src/lib/server/research-validation';
 
+const priorSignalUrl = process.env.SIGNAL_RESEARCH_URL;
+
+beforeEach(() => {
+	process.env.SIGNAL_RESEARCH_URL = 'http://signal.test';
+});
+
 afterEach(() => {
 	vi.unstubAllGlobals();
+	if (priorSignalUrl === undefined) delete process.env.SIGNAL_RESEARCH_URL;
+	else process.env.SIGNAL_RESEARCH_URL = priorSignalUrl;
 });
 
 function response(body: unknown, status = 200): Response {

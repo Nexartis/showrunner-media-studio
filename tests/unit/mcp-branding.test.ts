@@ -14,11 +14,14 @@ import { closeBrandingStore } from '../../src/lib/server/branding-service.ts';
 import { openBrandingReviewStore } from '../../src/lib/server/branding-reviews.ts';
 
 const roots: string[] = [];
+const priorSignalUrl = process.env.SIGNAL_RESEARCH_URL;
 afterEach(() => {
 	closeBrandingStore();
 	vi.unstubAllGlobals();
 	delete process.env.MEDIA_STUDIO_BRANDING_DB_PATH;
 	delete process.env.MEDIA_STUDIO_BRANDING_HASH_CACHE;
+	if (priorSignalUrl === undefined) delete process.env.SIGNAL_RESEARCH_URL;
+	else process.env.SIGNAL_RESEARCH_URL = priorSignalUrl;
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -175,6 +178,7 @@ describe('branding tools over the Media Studio MCP wire', () => {
 		expect(refused.isError).toBe(true);
 		expect(refused.payload.error).toMatchObject({ code: 'confirmation_required' });
 
+		process.env.SIGNAL_RESEARCH_URL = 'http://signal.test';
 		vi.stubGlobal(
 			'fetch',
 			vi.fn().mockResolvedValue(

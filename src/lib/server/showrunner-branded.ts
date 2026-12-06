@@ -61,7 +61,7 @@ const BUMPER_GENRE_RE = /^(?:bumper|station bumper|interlude|ident|drop|intro|ou
 const PREMIERE_BUMPER_RE = /\b(?:world\s+premiere\s+(?:bumper|drop|ident|intro)|premiere\s+(?:bumper|drop|ident|intro)|wp[-_\s]?drop)\b/iu;
 const OPENING_RE = /\b(?:channel\s*intro|show\s*intro|intro\s*bumper|opening\s*(?:bumper|ident|theme)?)\b/iu;
 const SIGNOFF_RE = /\b(?:end\s*cap|sign[- ]?off|show\s*outro|outro\s*bumper)\b/iu;
-const BUMPER_TITLE_RE = /\b(?:bumper|station\s*id|ident|interlude|end\s*cap|sign[- ]?off|wp[-_\s]?drop)\b/iu;
+const BUMPER_TITLE_RE = /(?:bumper|\b(?:station\s*id|ident|interlude|end\s*cap|sign[- ]?off|wp[-_\s]?drop)\b)/iu;
 const PROMO_TITLE_RE = /\b(?:promo|sponsor|commercial|trailer|teaser)\b/iu;
 
 export function classifyShowrunnerAssetType(
