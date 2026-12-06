@@ -34,6 +34,7 @@
 		desktopConnection = null,
 		onOpenConnect,
 		onNavigateStation,
+		onOpenCodrive,
 		onOpenConnectAgent,
 		embedded = false
 	}: Props = $props();
@@ -83,7 +84,40 @@
 		}>;
 		mcpClientConfig: Record<string, unknown>;
 	}
+	interface SelfDevSettingsInfo {
+		ok: boolean;
+		repoRoot: string;
+		activeBranch: string;
+		headShort: string;
+		dirtyFileCount: number;
+		worktrees: Array<{
+			slug: string;
+			path: string;
+			branch: string;
+			head: string;
+			verified: boolean;
+		}>;
+		ghAuthenticated: boolean;
+		signingReady: boolean;
+		installStatus: {
+			jobId: string;
+			mode: 'install' | 'rollback';
+			slug: string | null;
+			branch: string | null;
+			commitSha: string | null;
+			phase: string;
+			updatedAt: string;
+			error?: string;
+			backupAvailable?: string | null;
+		} | null;
+		pullRequests: Record<
+			string,
+			{ url: string; number: number | null; openedAt: string; headSha: string }
+		>;
+	}
+
 	let agentOsInfo = $state<AgentOsSettingsInfo | null>(null);
+	let selfDevInfo = $state<SelfDevSettingsInfo | null>(null);
 	let agentBackend = $state<AgentBackendPublicView | null>(null);
 	let backendProviderDraft = $state<AgentBackendProvider>('local');
 	let backendGeminiModelDraft = $state('gemini-2.5-flash');
@@ -192,9 +226,12 @@
 
 	async function probeAgentOs(): Promise<void> {
 		try {
-			const [modeRes, backendRes] = await Promise.all([
+			const [modeRes, backendRes, selfDevRes] = await Promise.all([
 				fetch('/api/local/agent-os/mode', { headers: { accept: 'application/json' } }),
-				fetch('/api/local/agent-os/backend', { headers: { accept: 'application/json' } })
+				fetch('/api/local/agent-os/backend', { headers: { accept: 'application/json' } }),
+				fetch('/api/local/agent-os/self-dev', { headers: { accept: 'application/json' } }).catch(
+					() => null
+				)
 			]);
 			if (modeRes.ok) {
 				const body = (await modeRes.json()) as Partial<AgentOsSettingsInfo> & { ok?: boolean };
@@ -209,6 +246,12 @@
 					backendProviderDraft = bBody.backend.provider;
 					backendGeminiModelDraft = bBody.backend.geminiModel;
 					backendOpenrouterModelDraft = bBody.backend.openrouterModel;
+				}
+			}
+			if (selfDevRes && selfDevRes.ok) {
+				const sdBody = (await selfDevRes.json()) as Partial<SelfDevSettingsInfo>;
+				if (sdBody.ok && sdBody.repoRoot) {
+					selfDevInfo = sdBody as SelfDevSettingsInfo;
 				}
 			}
 		} catch {
@@ -846,6 +889,112 @@
 					</div>
 				{/if}
 			</section>
+				{#if selfDevInfo}
+					<section
+						class="settings-card"
+						data-testid="self-dev-settings-card"
+						data-oaei-target="settings-self-dev"
+					>
+						<div class="card-header">
+							<div>
+								<h2 class="card-title">Co-Drive Self-Evolution &amp; Delivery Plane</h2>
+								<p class="card-desc">
+									Allows the Co-Drive Agent to inspect source code, check out isolated git
+									worktrees, run the 5-gate verification battery, install signed desktop updates
+									with automatic rollback, and open GitHub Pull Requests on operator approval.
+								</p>
+							</div>
+						</div>
+
+						<dl class="runtime-facts">
+							<div class="fact-row">
+								<dt>Studio Source Branch</dt>
+								<dd class="mono">
+									{selfDevInfo.activeBranch} @ {selfDevInfo.headShort}{selfDevInfo.dirtyFileCount > 0
+										? ` · ${selfDevInfo.dirtyFileCount} local change${selfDevInfo.dirtyFileCount === 1 ? '' : 's'}`
+										: ' · clean'}
+								</dd>
+							</div>
+							<div class="fact-row">
+								<dt>GitHub PR Delivery</dt>
+								<dd class="mono">
+									{selfDevInfo.ghAuthenticated
+										? 'Authenticated (operator_confirm gated)'
+										: 'Sign in via gh auth login to enable PRs'}
+								</dd>
+							</div>
+							<div class="fact-row">
+								<dt>Signed Desktop Updater</dt>
+								<dd class="mono">
+									{selfDevInfo.signingReady
+										? 'Ready (detached handoff + health-probe rollback)'
+										: 'Signing workspace root not detected'}
+								</dd>
+							</div>
+							<div class="fact-row">
+								<dt>Isolated Worktrees</dt>
+								<dd class="mono">
+									{#if selfDevInfo.worktrees.length > 0}
+										{selfDevInfo.worktrees
+											.map(
+												(w) =>
+													`${w.branch} (${w.head}${w.verified ? ', verified' : ', unverified'})`
+											)
+											.join(', ')}
+									{:else}
+										None active (created on demand under codrive/&lt;slug&gt;)
+									{/if}
+								</dd>
+							</div>
+							{#if Object.keys(selfDevInfo.pullRequests).length > 0}
+								<div class="fact-row">
+									<dt>Co-Drive Pull Requests</dt>
+									<dd class="mono">
+										{#each Object.entries(selfDevInfo.pullRequests) as [slug, pr] (slug)}
+											<div>
+												<a href={pr.url} target="_blank" rel="noopener noreferrer">
+													{slug}{pr.number ? ` (#${pr.number})` : ''}
+												</a>
+											</div>
+										{/each}
+									</dd>
+								</div>
+							{/if}
+							{#if selfDevInfo.installStatus}
+								<div class="fact-row">
+									<dt>Last Self-Update Handoff</dt>
+									<dd class="mono">
+										{selfDevInfo.installStatus.mode} · {selfDevInfo.installStatus.phase}
+										{#if selfDevInfo.installStatus.branch}
+											· {selfDevInfo.installStatus.branch}
+										{/if}
+										{#if selfDevInfo.installStatus.error}
+											· {selfDevInfo.installStatus.error}
+										{/if}
+									</dd>
+								</div>
+							{/if}
+						</dl>
+
+						<div class="card-actions-bar">
+							{#if onOpenCodrive}
+								<button
+									type="button"
+									class="btn-chip"
+									onclick={() =>
+										onOpenCodrive?.(
+											'Inspect the Studio codebase with studio_dev_status and propose one high-impact improvement we can verify in an isolated codrive worktree.'
+										)}
+								>
+									Ask Co-Drive to Audit &amp; Improve App
+								</button>
+							{/if}
+							<button type="button" class="btn-chip" onclick={() => void probeAgentOs()}>
+								Refresh Self-Dev Status
+							</button>
+						</div>
+					</section>
+				{/if}
 				{:else}
 					<section class="settings-card">
 						<p class="card-desc">Agent OS MCP status is loading or unavailable on this host.</p>

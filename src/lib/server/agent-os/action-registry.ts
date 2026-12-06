@@ -114,6 +114,19 @@ import {
 } from '../../show-compiler/transition-templates';
 import { getAgentOsHub, type AgentOsSessionHub } from './session-hub';
 import { requiredScopeForTier, scopeAllowsAuthorityTier } from './oauth-store';
+import {
+	applySelfDevPatch,
+	checkoutSelfDevWorkspace,
+	commitSelfDevWorkspace,
+	diffSelfDevWorkspace,
+	getSelfDevStatus,
+	launchSelfUpdateInstall,
+	launchSelfUpdateRollback,
+	openSelfDevPullRequest,
+	readSelfDevFile,
+	searchSelfDevCode,
+	verifySelfDevWorkspace
+} from './self-evolution';
 import type { AuthorityTier, OaeiReceiptEnvelope } from './types';
 
 export interface AgentCallContext {
@@ -154,7 +167,8 @@ export interface StudioActionDefinition {
 		| 'master'
 		| 'signal'
 		| 'settings'
-		| 'workflow';
+		| 'workflow'
+		| 'self_dev';
 	description: string;
 	authorityTier: AuthorityTier;
 	/** True when the tool drives the live desktop UI (paused while operator holds the wheel). */
@@ -5536,6 +5550,287 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						broadcastRecord: (broadcastStatus as any).records?.[args.compId] ?? null,
 						brandedUploadSync
 					}
+				};
+			}
+		}),
+
+		// =========================================================================
+		// 9. CO-DRIVE SELF-EVOLUTION & DELIVERY PLANE (11 tools — family: self_dev)
+		// =========================================================================
+
+		makeAction({
+			name: 'studio_dev_status',
+			family: 'self_dev',
+			description:
+				'Inspect the Showrunner Media Studio git repository root, active branch/HEAD, isolated Co-Drive worktrees, GitHub CLI auth, desktop signing readiness, PR links, and detached self-update status.',
+			authorityTier: 'read',
+			schema: z.object({}).strict(),
+			async execute(_args, ctx) {
+				const data = await getSelfDevStatus(ctx.runtimeEnv);
+				return {
+					layer1: `Repo on ${data.activeBranch} (${data.headShort}) · ${data.worktrees.length} worktree(s) · gh=${data.ghAuthenticated ? 'ok' : 'unauth'} · signer=${data.signingReady ? 'ready' : 'missing'}${data.installStatus ? ` · update=${data.installStatus.phase}` : ''}`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_dev_search_code',
+			family: 'self_dev',
+			description:
+				'Search the Showrunner Media Studio codebase (or a specific Co-Drive worktree) with bounded git grep.',
+			authorityTier: 'read',
+			schema: z
+				.object({
+					query: z.string().min(1).max(200),
+					workspaceSlug: z.string().min(2).max(49).optional(),
+					pathPrefix: z.string().min(1).max(260).optional(),
+					maxResults: z.number().int().min(1).max(80).optional()
+				})
+				.strict(),
+			async execute(args, ctx) {
+				const data = await searchSelfDevCode(args, ctx.runtimeEnv);
+				return {
+					layer1: `Found ${data.totalReturned} code match(es) for "${data.query}".`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_dev_read_file',
+			family: 'self_dev',
+			description:
+				'Read a line-bounded slice (max 400 lines) of a source file inside the repository or Co-Drive worktree. Blocks secrets and .env files.',
+			authorityTier: 'read',
+			schema: z
+				.object({
+					path: z.string().min(1).max(320),
+					workspaceSlug: z.string().min(2).max(49).optional(),
+					startLine: z.number().int().min(1).optional(),
+					endLine: z.number().int().min(1).optional()
+				})
+				.strict(),
+			async execute(args, ctx) {
+				const data = await readSelfDevFile(args, ctx.runtimeEnv);
+				return {
+					layer1: `Read ${data.path} lines ${data.startLine}-${data.endLine} of ${data.totalLines}.`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_dev_diff',
+			family: 'self_dev',
+			description:
+				'Inspect git status, diff --stat, unified patch preview, and recent commits for an isolated Co-Drive worktree.',
+			authorityTier: 'read',
+			schema: z
+				.object({
+					workspaceSlug: z.string().min(2).max(49),
+					baseRef: z.string().min(1).max(120).optional()
+				})
+				.strict(),
+			async execute(args, ctx) {
+				const data = await diffSelfDevWorkspace(args, ctx.runtimeEnv);
+				return {
+					layer1: `Diff for worktree "${data.workspaceSlug}" (${data.recentCommits.length} recent commit(s)).`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_dev_checkout_workspace',
+			family: 'self_dev',
+			description:
+				'Create or resume an isolated git worktree on branch codrive/<slug> without modifying the operator working tree or protected branches.',
+			authorityTier: 'codrive_safe',
+			schema: z
+				.object({
+					slug: z.string().min(2).max(49),
+					baseRef: z.string().min(1).max(120).optional()
+				})
+				.strict(),
+			async execute(args, ctx) {
+				const data = await checkoutSelfDevWorkspace(args, ctx.runtimeEnv);
+				return {
+					layer1: `${data.reused ? 'Reused' : 'Checked out'} isolated worktree "${data.slug}" on ${data.branch} (${data.headSha.slice(0, 10)}).`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_dev_apply_patch',
+			family: 'self_dev',
+			description:
+				'Apply atomic exact-match edits or create SPDX-compliant files strictly inside an isolated Co-Drive worktree (codrive/<slug>).',
+			authorityTier: 'codrive_safe',
+			schema: z
+				.object({
+					workspaceSlug: z.string().min(2).max(49),
+					edits: z
+						.array(
+							z
+								.object({
+									path: z.string().min(1).max(320),
+									target: z.string().min(1).max(40_000),
+									replacement: z.string().max(40_000)
+								})
+								.strict()
+						)
+						.max(25)
+						.optional(),
+					createFiles: z
+						.array(
+							z
+								.object({
+									path: z.string().min(1).max(320),
+									content: z.string().max(120_000),
+									overwrite: z.boolean().optional()
+								})
+								.strict()
+						)
+						.max(10)
+						.optional()
+				})
+				.strict(),
+			async execute(args, ctx) {
+				const data = await applySelfDevPatch(args, ctx.runtimeEnv);
+				return {
+					layer1: `Patched ${data.modifiedFiles.length} file(s) in worktree "${data.workspaceSlug}" (${data.branch}).`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_dev_verify',
+			family: 'self_dev',
+			description:
+				'Run the canonical 5-gate verification battery (svelte-check+tsc, eslint, design:tokens, license:check, vitest) in a Co-Drive worktree and record a verified tree receipt required before PR or install.',
+			authorityTier: 'codrive_safe',
+			timeoutMs: 360_000,
+			schema: z
+				.object({
+					workspaceSlug: z.string().min(2).max(49),
+					runFullUnitSuite: z.boolean().optional().default(false),
+					testFiles: z.array(z.string().min(1).max(320)).max(25).optional()
+				})
+				.strict(),
+			async execute(args, ctx) {
+				const data = await verifySelfDevWorkspace(args, ctx.runtimeEnv);
+				return {
+					layer1: data.passed
+						? `All 5 verification gates PASSED for "${args.workspaceSlug}" (${data.receipt.headSha.slice(0, 10)}).`
+						: `Verification FAILED for "${args.workspaceSlug}" — inspect receipt.gates before committing or installing.`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_dev_commit',
+			family: 'self_dev',
+			description:
+				'Stage and commit changes inside an isolated Co-Drive worktree (codrive/<slug>) with a conventional commit message, preserving verified tree binding.',
+			authorityTier: 'codrive_safe',
+			schema: z
+				.object({
+					workspaceSlug: z.string().min(2).max(49),
+					message: z.string().min(4).max(300)
+				})
+				.strict(),
+			async execute(args, ctx) {
+				const data = await commitSelfDevWorkspace(args, ctx.runtimeEnv);
+				return {
+					layer1: `Committed ${data.commitSha.slice(0, 10)} on ${data.branch}${data.verifiedForHead ? ' (verification binding preserved)' : ''}.`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_dev_open_pr',
+			family: 'self_dev',
+			description:
+				'Push a verified Co-Drive branch to origin and open (or update) a GitHub Pull Request to dev with verification evidence. Requires operator approval.',
+			authorityTier: 'operator_confirm',
+			timeoutMs: 90_000,
+			schema: z
+				.object({
+					workspaceSlug: z.string().min(2).max(49),
+					title: z.string().min(4).max(180),
+					body: z.string().min(8).max(8000),
+					baseBranch: z.string().min(1).max(80).optional().default('dev'),
+					draft: z.boolean().optional().default(false)
+				})
+				.strict(),
+			approvalPrompt(args) {
+				return {
+					title: `Open Pull Request → ${args.baseBranch ?? 'dev'}`,
+					question: `Push verified Co-Drive worktree "${args.workspaceSlug}" to GitHub and open PR "${args.title}" targeting ${args.baseBranch ?? 'dev'}?`
+				};
+			},
+			async execute(args, ctx) {
+				const data = await openSelfDevPullRequest(args, ctx.runtimeEnv);
+				return {
+					layer1: `${data.updatedExisting ? 'Updated' : 'Opened'} PR ${data.prUrl} (${data.branch} @ ${data.headSha.slice(0, 10)}).`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_dev_install_update',
+			family: 'self_dev',
+			description:
+				'Build, sign, install, relaunch, and health-verify a verified Co-Drive update to /Applications/Showrunner-MediaStudio.app via detached handoff with automatic backup rollback. Requires operator approval.',
+			authorityTier: 'operator_confirm',
+			timeoutMs: 60_000,
+			schema: z
+				.object({
+					workspaceSlug: z.string().min(2).max(49),
+					dryRun: z.boolean().optional().default(false)
+				})
+				.strict(),
+			approvalPrompt(args) {
+				return {
+					title: 'Install & Relaunch Showrunner Media Studio Update',
+					question: `Pre-build, sign, install, and relaunch /Applications/Showrunner-MediaStudio.app from verified Co-Drive worktree "${args.workspaceSlug}"? (Automatic backup & health-probe rollback is armed.)`
+				};
+			},
+			async execute(args, ctx) {
+				const data = await launchSelfUpdateInstall(args, ctx.runtimeEnv);
+				return {
+					layer1: data.dryRun
+						? `Dry-run install ready for "${data.slug}" (${data.headSha.slice(0, 10)}).`
+						: `Launched detached self-update job ${data.jobId} from ${data.branch} (${data.headSha.slice(0, 10)}).`,
+					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'studio_dev_rollback_update',
+			family: 'self_dev',
+			description:
+				'Restore the most recent /Applications/Showrunner-MediaStudio.app.backup-* bundle and relaunch cleanly. Requires operator approval.',
+			authorityTier: 'operator_confirm',
+			schema: z.object({}).strict(),
+			approvalPrompt() {
+				return {
+					title: 'Rollback Desktop App Update',
+					question: 'Stop Showrunner Media Studio, restore the most recent backup bundle in /Applications, and relaunch?'
+				};
+			},
+			async execute(_args, ctx) {
+				const data = await launchSelfUpdateRollback(ctx.runtimeEnv);
+				return {
+					layer1: `Launched detached rollback job ${data.jobId}.`,
+					data
 				};
 			}
 		})
