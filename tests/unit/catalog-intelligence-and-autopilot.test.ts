@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { sanitizeWhisperSegments } from '../../src/lib/server/catalog-intelligence/deep-analyzer';
+import {
+	downloadToTempScratch,
+	sanitizeWhisperSegments
+} from '../../src/lib/server/catalog-intelligence/deep-analyzer';
 import {
 	buildSonicDspVector,
 	bufferToFloat32,
@@ -259,5 +263,75 @@ describe('CatalogIntelligenceStore (multimodal embeddings, FTS5 & similarity gra
 		} finally {
 			store.close();
 		}
+	});
+});
+
+describe('downloadToTempScratch (HTTP Range resume for multi-GB cloud streams)', () => {
+	it('resumes losslessly via HTTP 206 Range after a mid-stream CDN termination and preserves exact SHA-256', async () => {
+		const dir = makeTempDir('range-resume-');
+		const fullPayload = Buffer.from('A'.repeat(4096) + 'B'.repeat(4096) + 'C'.repeat(2048));
+		const expectedSha = createHash('sha256').update(fullPayload).digest('hex');
+		const rangeHeaders: Array<string | null> = [];
+		let callCount = 0;
+
+		const mockFetch: typeof fetch = async (_url, init) => {
+			callCount += 1;
+			const hdrs = new Headers(init?.headers);
+			rangeHeaders.push(hdrs.get('Range'));
+
+			if (callCount === 1) {
+				// First request: deliver first 4096 bytes to disk, then terminate mid-stream (simulating Cloudflare 15m cutoff)
+				let sent = false;
+				const body = new ReadableStream<Uint8Array>({
+					async pull(controller) {
+						if (!sent) {
+							sent = true;
+							controller.enqueue(fullPayload.subarray(0, 4096));
+							return;
+						}
+						await new Promise((r) => setTimeout(r, 15));
+						controller.error(
+							new Error('terminated | Response body length does not match content-length header')
+						);
+					}
+				});
+				return new Response(body, {
+					status: 200,
+					headers: { 'content-length': String(fullPayload.length) }
+				});
+			}
+
+			// Second request: must ask for Range: bytes=4096- and return 206 Partial Content
+			const remaining = fullPayload.subarray(4096);
+			const body = new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(remaining);
+					controller.close();
+				}
+			});
+			return new Response(body, {
+				status: 206,
+				headers: {
+					'content-length': String(remaining.length),
+					'content-range': `bytes 4096-${fullPayload.length - 1}/${fullPayload.length}`
+				}
+			});
+		};
+
+		const res = await downloadToTempScratch({
+			url: 'https://musicvideoshow.ai/api/media/test.mp4',
+			auth: false,
+			authHeaders: {},
+			session: null,
+			scratchDir: dir,
+			fetchImpl: mockFetch,
+			retryDelayMs: 0
+		});
+
+		expect(callCount).toBe(2);
+		expect(rangeHeaders).toEqual([null, 'bytes=4096-']);
+		expect(res.bytes).toBe(fullPayload.length);
+		expect(res.sha256).toBe(expectedSha);
+		expect(readFileSync(res.filePath).equals(fullPayload)).toBe(true);
 	});
 });

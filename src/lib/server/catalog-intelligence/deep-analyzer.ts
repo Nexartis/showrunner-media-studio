@@ -704,57 +704,153 @@ async function resolveShowrunnerDownloadUrl(
 	return null;
 }
 
-async function downloadToTempScratch(input: {
+function isResumableStreamError(err: unknown): boolean {
+	const msg = err instanceof Error ? `${err.message} ${String((err as { cause?: unknown }).cause ?? '')}` : String(err);
+	return /terminated|content-length|premature close|econnreset|etimedout|socket|cloud_download_stalled|aborted|und_err/iu.test(
+		msg
+	);
+}
+
+export async function downloadToTempScratch(input: {
 	url: string;
 	auth: boolean;
 	authHeaders: Record<string, string>;
 	session: StoredDesktopShowrunnerSession | null;
 	scratchDir: string;
+	fetchImpl?: typeof fetch;
+	retryDelayMs?: number;
 }): Promise<{ filePath: string; sha256: string; bytes: number }> {
 	mkdirSync(input.scratchDir, { recursive: true });
 	const tempPath = join(input.scratchDir, `stream-${randomUUID().slice(0, 12)}.mp4`);
-	const controller = new AbortController();
+	const fetchFn = input.fetchImpl ?? fetch;
 	const HARD_CAP_MS = 90 * 60_000;
 	const STALL_TIMEOUT_MS = 90_000;
-	const hardTimer = setTimeout(() => controller.abort(new Error('cloud_download_hard_timeout')), HARD_CAP_MS);
-	let stallTimer: ReturnType<typeof setTimeout> | null = null;
-	const armStall = () => {
-		if (stallTimer) clearTimeout(stallTimer);
-		stallTimer = setTimeout(() => controller.abort(new Error('cloud_download_stalled')), STALL_TIMEOUT_MS);
-	};
-	armStall();
+	const MAX_RESUME_ATTEMPTS = 5;
+	const hardDeadline = Date.now() + HARD_CAP_MS;
+
+	let expectedTotalBytes: number | null = null;
+	let resumed = false;
+
 	try {
-		const res = await fetch(input.url, {
-			method: 'GET',
-			headers: input.auth ? input.authHeaders : {},
-			redirect: 'follow',
-			cache: 'no-store',
-			signal: controller.signal
-		});
-		if (input.auth && input.session) absorbDesktopSetCookieRotation(res, input.session);
-		if (!res.ok || !res.body) {
-			await res.body?.cancel().catch(() => {});
-			throw new Error(`cloud_download_http_${res.status}`);
-		}
-		const hash = createHash('sha256');
-		let bytes = 0;
-		const writer = createWriteStream(tempPath);
-		const nodeStream = Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream);
-		nodeStream.on('data', (chunk: Buffer) => {
+		for (let attempt = 0; attempt <= MAX_RESUME_ATTEMPTS; attempt += 1) {
+			const remainingHardMs = hardDeadline - Date.now();
+			if (remainingHardMs <= 1000) {
+				throw new Error('cloud_download_hard_timeout');
+			}
+			const existingBytes = existsSync(tempPath) ? statSync(tempPath).size : 0;
+			if (expectedTotalBytes !== null && existingBytes >= expectedTotalBytes && existingBytes > 0) {
+				break;
+			}
+
+			const controller = new AbortController();
+			const hardTimer = setTimeout(
+				() => controller.abort(new Error('cloud_download_hard_timeout')),
+				remainingHardMs
+			);
+			let stallTimer: ReturnType<typeof setTimeout> | null = null;
+			const armStall = () => {
+				if (stallTimer) clearTimeout(stallTimer);
+				stallTimer = setTimeout(
+					() => controller.abort(new Error('cloud_download_stalled')),
+					STALL_TIMEOUT_MS
+				);
+			};
 			armStall();
-			hash.update(chunk);
-			bytes += chunk.length;
-		});
-		try {
-			await pipeline(nodeStream, writer);
-			return { filePath: tempPath, sha256: hash.digest('hex'), bytes };
-		} catch (err) {
-			rmSync(tempPath, { force: true });
-			throw err;
+
+			try {
+				const headers: Record<string, string> = input.auth ? { ...input.authHeaders } : {};
+				if (existingBytes > 0) {
+					headers.Range = `bytes=${existingBytes}-`;
+				}
+				const res = await fetchFn(input.url, {
+					method: 'GET',
+					headers,
+					redirect: 'follow',
+					cache: 'no-store',
+					signal: controller.signal
+				});
+				if (input.auth && input.session) absorbDesktopSetCookieRotation(res, input.session);
+
+				if (res.status === 416 && expectedTotalBytes !== null && existingBytes >= expectedTotalBytes) {
+					await res.body?.cancel().catch(() => {});
+					break;
+				}
+				if (!res.ok || !res.body) {
+					await res.body?.cancel().catch(() => {});
+					throw new Error(`cloud_download_http_${res.status}`);
+				}
+
+				const isPartial = res.status === 206 && existingBytes > 0;
+				if (isPartial) {
+					const contentRange = res.headers.get('content-range') || '';
+					const m = contentRange.match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/iu);
+					if (m && Number(m[1]) !== existingBytes) {
+						await res.body.cancel().catch(() => {});
+						throw new Error(`cloud_download_range_mismatch_${m[1]}_expected_${existingBytes}`);
+					}
+					if (m && m[3] !== '*') {
+						const parsedTotal = Number(m[3]);
+						if (Number.isFinite(parsedTotal) && parsedTotal > 0) expectedTotalBytes = parsedTotal;
+					}
+					resumed = true;
+				} else {
+					const cl = Number(res.headers.get('content-length') || '');
+					if (Number.isFinite(cl) && cl > 0) expectedTotalBytes = cl;
+				}
+
+				const hash = !isPartial ? createHash('sha256') : null;
+				let streamBytes = 0;
+				const writer = createWriteStream(tempPath, { flags: isPartial ? 'a' : 'w' });
+				const nodeStream = Readable.fromWeb(
+					res.body as unknown as import('node:stream/web').ReadableStream
+				);
+				nodeStream.on('data', (chunk: Buffer) => {
+					armStall();
+					hash?.update(chunk);
+					streamBytes += chunk.length;
+				});
+
+				await pipeline(nodeStream, writer);
+				const diskBytes = existsSync(tempPath) ? statSync(tempPath).size : 0;
+
+				// If server ended cleanly early (short of expected Content-Length), resume the remaining tail
+				if (expectedTotalBytes !== null && diskBytes < expectedTotalBytes && attempt < MAX_RESUME_ATTEMPTS) {
+					resumed = true;
+					const waitMs = input.retryDelayMs ?? Math.min(8_000, 1500 * (attempt + 1));
+					if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+					continue;
+				}
+
+				const finalSha = !resumed && hash ? hash.digest('hex') : await computeFileSha256(tempPath);
+				return { filePath: tempPath, sha256: finalSha, bytes: diskBytes || streamBytes };
+			} catch (err) {
+				const diskBytes = existsSync(tempPath) ? statSync(tempPath).size : 0;
+				const canResume =
+					attempt < MAX_RESUME_ATTEMPTS &&
+					diskBytes > 0 &&
+					Date.now() < hardDeadline - 5000 &&
+					isResumableStreamError(err);
+				if (!canResume) {
+					throw err;
+				}
+				resumed = true;
+				const waitMs = input.retryDelayMs ?? Math.min(10_000, 1500 * (attempt + 1));
+				if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+			} finally {
+				clearTimeout(hardTimer);
+				if (stallTimer) clearTimeout(stallTimer);
+			}
 		}
-	} finally {
-		clearTimeout(hardTimer);
-		if (stallTimer) clearTimeout(stallTimer);
+
+		const finalBytes = existsSync(tempPath) ? statSync(tempPath).size : 0;
+		if (finalBytes <= 0 || (expectedTotalBytes !== null && finalBytes < expectedTotalBytes)) {
+			throw new Error('cloud_download_incomplete_after_resumes');
+		}
+		const finalSha = await computeFileSha256(tempPath);
+		return { filePath: tempPath, sha256: finalSha, bytes: finalBytes };
+	} catch (err) {
+		rmSync(tempPath, { force: true });
+		throw err;
 	}
 }
 
