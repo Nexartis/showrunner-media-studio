@@ -137,7 +137,7 @@ function extractExecStderr(error: unknown): {
 	return { stderr, exitCode, timedOut };
 }
 
-function runFfmpegText(args: readonly string[], timeoutMs = 120_000): Promise<{ stdout: string; stderr: string }> {
+function runFfmpegText(args: readonly string[], timeoutMs = 360_000): Promise<{ stdout: string; stderr: string }> {
 	return new Promise((resolve, reject) => {
 		execFile(
 			resolveFfmpegBin(),
@@ -157,7 +157,7 @@ function runFfmpegText(args: readonly string[], timeoutMs = 120_000): Promise<{ 
 	});
 }
 
-function runFfmpegBuffer(args: readonly string[], timeoutMs = 120_000): Promise<Buffer> {
+function runFfmpegBuffer(args: readonly string[], timeoutMs = 360_000): Promise<Buffer> {
 	return new Promise((resolve, reject) => {
 		execFile(
 			resolveFfmpegBin(),
