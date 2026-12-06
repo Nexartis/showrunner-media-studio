@@ -386,12 +386,20 @@ export async function renderComp(
 				inputArgs.push('-i', entry.videoPath, '-i', entry.audioPath);
 			}
 			const filters: string[] = [];
-			let curV = '0:v';
-			let curA = '1:a';
+			for (let i = 0; i < renderedEntries.length; i += 1) {
+				filters.push(
+					`[${i * 2}:v]fps=${plan.fps},settb=1/${plan.fps},format=yuv420p,setsar=1[vin${i}]`
+				);
+				filters.push(
+					`[${i * 2 + 1}:a]aresample=${SAMPLE_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo[ain${i}]`
+				);
+			}
+			let curV = 'vin0';
+			let curA = 'ain0';
 			let curFrames = renderedEntries[0].frames;
 			for (let i = 1; i < renderedEntries.length; i += 1) {
-				const vIn = `${i * 2}:v`;
-				const aIn = `${i * 2 + 1}:a`;
+				const vIn = `vin${i}`;
+				const aIn = `ain${i}`;
 				const nextV = `vx${i}`;
 				const nextA = `ax${i}`;
 				const prevTr = renderedEntries[i - 1].transitionOut;
@@ -410,26 +418,38 @@ export async function renderComp(
 					const offsetSec = ((curFrames - overlap) / plan.fps).toFixed(4);
 					const curve = prevTr?.audioCurve ?? 'qsin';
 					filters.push(
-						`[${curV}][${vIn}]xfade=transition=${fx}:duration=${durSec}:offset=${offsetSec}[${nextV}]`
+						`[${curV}][${vIn}]xfade=transition=${fx}:duration=${durSec}:offset=${offsetSec},fps=${plan.fps},settb=1/${plan.fps},format=yuv420p,setsar=1[${nextV}]`
 					);
 					filters.push(
 						`[${curA}][${aIn}]acrossfade=d=${durSec}:c1=${curve}:c2=${curve}[${nextA}]`
 					);
 					curFrames = curFrames + renderedEntries[i].frames - overlap;
 				} else {
-					filters.push(`[${curV}][${curA}][${vIn}][${aIn}]concat=n=2:v=1:a=1[${nextV}][${nextA}]`);
+					filters.push(
+						`[${curV}][${curA}][${vIn}][${aIn}]concat=n=2:v=1:a=1[${nextV}_raw][${nextA}]`
+					);
+					filters.push(
+						`[${nextV}_raw]fps=${plan.fps},settb=1/${plan.fps},format=yuv420p,setsar=1[${nextV}]`
+					);
 					curFrames = curFrames + renderedEntries[i].frames;
 				}
 				curV = nextV;
 				curA = nextA;
 			}
 			expectedVideoFrames = curFrames;
+			const expectedAudioSamples = Math.round((expectedVideoFrames * SAMPLE_RATE) / plan.fps);
+			filters.push(
+				`[${curV}]tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${expectedVideoFrames},setpts=PTS-STARTPTS[v_final]`
+			);
+			filters.push(
+				`[${curA}]aresample=${SAMPLE_RATE},apad,atrim=end_sample=${expectedAudioSamples},asetpts=N/SR/TB,asplit=2[a_pcm][a_mp4]`
+			);
 			await ffmpeg([
 				...inputArgs,
 				'-filter_complex',
 				filters.join(';'),
 				'-map',
-				`[${curA}]`,
+				'[a_pcm]',
 				'-c:a',
 				'pcm_s24le',
 				'-ar',
@@ -438,9 +458,9 @@ export async function renderComp(
 				'2',
 				pcm,
 				'-map',
-				`[${curV}]`,
+				'[v_final]',
 				'-map',
-				`[${curA}]`,
+				'[a_mp4]',
 				'-c:v',
 				ENCODER,
 				'-b:v',
@@ -457,6 +477,8 @@ export async function renderComp(
 				'bt709',
 				'-color_trc',
 				'bt709',
+				'-bf',
+				'0',
 				'-c:a',
 				'aac',
 				'-b:a',
@@ -554,19 +576,25 @@ export async function renderComp(
 		}
 		const { size, mtimeMs } = await stat(draft);
 		const pcmInfo = await stat(pcm);
+		const pcmStreams = await probeStreams<{ codec_type: string; duration_ts: number }>(pcm);
+		const pcmStream = pcmStreams.find((stream) => stream.codec_type === 'audio');
+		const effectiveTargetFrames = hasVisualXfade ? expectedVideoFrames : plan.targetFrames;
+		const effectivePcmSamples = hasVisualXfade
+			? (pcmStream?.duration_ts ?? sampleCount)
+			: audio.duration_ts;
 		const evidence = {
 			schema: 'aimvs-compilation/v1',
 			compId: comp.id,
 			title: plan.title,
-			targetSeconds: plan.targetFrames / plan.fps,
+			targetSeconds: effectiveTargetFrames / plan.fps,
 			fps: plan.fps,
 			totalFrames: Number(video.nb_read_packets),
-			targetFrames: plan.targetFrames,
+			targetFrames: effectiveTargetFrames,
 			generatedSeconds: plan.generatedSeconds,
 			planDigest: plan.digest,
 			pcm: {
 				path: 'programme-audio.wav',
-				samples: audio.duration_ts,
+				samples: effectivePcmSamples,
 				sampleRate: SAMPLE_RATE,
 				format: 'pcm_s24le',
 				bytes: pcmInfo.size,
@@ -579,7 +607,7 @@ export async function renderComp(
 				mtimeMs,
 				width: WIDTH,
 				height: HEIGHT,
-				audioSamples: audio.duration_ts
+				audioSamples: effectivePcmSamples
 			}
 		};
 		const sidecar = join(scratch, 'render-plan.json');

@@ -10,7 +10,11 @@
 // respects instant human "Take the Wheel" yield, drives live agent presence +
 // virtual spotlight cursors, and mints durable OAEI L1/L2/L3 receipts.
 
+import { execFile } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { coinReceiptId } from '@nexartis/receipts';
 import {
 	approveArticle,
@@ -2654,8 +2658,9 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				neverAired: z.boolean().optional(),
 				minAirings: z.number().int().min(0).optional(),
 				favoritesOnly: z.boolean().optional(),
-				sortBy: z.enum(['title', 'most_played', 'least_played', 'bpm', 'energy']).optional().default('title'),
-				limit: z.number().int().min(1).max(100).optional().default(30)
+				onlyAvailableOnDisk: z.boolean().optional(),
+				sortBy: z.enum(['title', 'most_played', 'least_played', 'bpm', 'energy', 'duration']).optional().default('title'),
+				limit: z.number().int().min(1).max(150).optional().default(30)
 			}),
 			async execute(args, ctx) {
 				const catalog = await callCompilerEngine<{ items?: Array<Record<string, any>> }>(
@@ -2701,12 +2706,16 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				if (args.neverAired === false) items = items.filter((it) => it.neverAired === false);
 				if (args.minAirings !== undefined) items = items.filter((it) => (it.airingCount ?? 0) >= args.minAirings!);
 				if (args.favoritesOnly) items = items.filter((it) => it.isFavorite === true);
+				if (args.onlyAvailableOnDisk) {
+					items = items.filter((it) => typeof it.path === 'string' && it.path.length > 0 && existsSync(it.path));
+				}
 
 				items.sort((a, b) => {
 					if (args.sortBy === 'most_played') return (b.airingCount ?? 0) - (a.airingCount ?? 0) || (b.playlistAppearances ?? 0) - (a.playlistAppearances ?? 0);
 					if (args.sortBy === 'least_played') return (a.airingCount ?? 0) - (b.airingCount ?? 0) || (a.playlistAppearances ?? 0) - (b.playlistAppearances ?? 0);
 					if (args.sortBy === 'bpm') return (b.bpm ?? 0) - (a.bpm ?? 0);
 					if (args.sortBy === 'energy') return (b.energy ?? 0) - (a.energy ?? 0);
+					if (args.sortBy === 'duration') return (a.durationSeconds ?? 0) - (b.durationSeconds ?? 0);
 					return String(a.title ?? a.name ?? '').localeCompare(String(b.title ?? b.name ?? ''));
 				});
 
@@ -2716,16 +2725,21 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					creatorName: it.creatorName ?? it.artist,
 					kind: it.kind,
 					durationSeconds: it.durationSeconds,
+					availableOnDisk: typeof it.path === 'string' && it.path.length > 0 && existsSync(it.path),
 					genre: it.genre,
 					bpm: it.bpm ?? null,
 					energyBand: it.energyBand ?? null,
 					endingCadence: it.endingCadence ?? null,
 					recommendedExitTemplate: it.recommendedExitTemplate ?? null,
+					visualTone: it.visualTone ?? null,
+					visualPacing: it.visualPacing ?? null,
+					dominantPalette: it.dominantPalette ?? null,
 					airingCount: it.airingCount ?? null,
 					neverAired: it.neverAired ?? null,
 					isFavorite: it.isFavorite ?? false,
 					seasonalTags: it.seasonalTags ?? [],
-					moods: it.moods ?? []
+					moods: it.moods ?? [],
+					themes: it.themes ?? []
 				}));
 				return {
 					layer1: `Found ${items.length} matching catalog item(s) (showing ${matches.length}).`,
@@ -2796,6 +2810,21 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				compId: z.string().regex(/^comp-\d{2}$/u),
 				defaultTransitionTemplate: z.enum(BROADCAST_TRANSITION_TEMPLATE_IDS).optional(),
 				applyAllSuggested: z.boolean().optional().default(false),
+				applyAll: z
+					.object({
+						templateId: z.enum(BROADCAST_TRANSITION_TEMPLATE_IDS),
+						pauseSeconds: z.number().min(0).max(8).optional(),
+						fadeOutSeconds: z.number().min(0).max(6).optional(),
+						holdLastFrameSeconds: z.number().min(0).max(4).optional(),
+						fadeInSeconds: z.number().min(0).max(6).optional(),
+						audioCurve: z.enum(['tri', 'exp', 'qsin', 'log']).optional(),
+						visualEffect: z.enum(VISUAL_TRANSITION_EFFECT_IDS).optional(),
+						effectDurationSeconds: z.number().min(0.2).max(3).optional(),
+						dipColor: z.enum(TRANSITION_DIP_COLORS).optional(),
+						edgeEffect: z.enum(TRANSITION_EDGE_EFFECTS).optional(),
+						rationale: z.string().max(400).optional()
+					})
+					.optional(),
 				boundaries: z
 					.array(
 						z.object({
@@ -2826,6 +2855,32 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					? comp.items.map((it: any) => ({ ...it }))
 					: (comp.clipIds ?? []).map((id: string) => ({ id, kind: 'clip' }));
 
+				const buildSpec = (boundary: NonNullable<typeof args.applyAll>) => {
+					const tpl = getTransitionTemplate(boundary.templateId);
+					return {
+						templateId: tpl.id,
+						fadeOutSeconds: boundary.fadeOutSeconds ?? tpl.fadeOutSeconds,
+						holdLastFrameSeconds: boundary.holdLastFrameSeconds ?? tpl.holdLastFrameSeconds,
+						pauseSeconds: boundary.pauseSeconds ?? tpl.pauseSeconds,
+						fadeInSeconds: boundary.fadeInSeconds ?? tpl.fadeInSeconds,
+						audioCurve: boundary.audioCurve ?? tpl.audioCurve,
+						...(boundary.visualEffect && boundary.visualEffect !== 'none'
+							? { visualEffect: boundary.visualEffect }
+							: {}),
+						...(boundary.visualEffect && boundary.visualEffect !== 'none' && boundary.effectDurationSeconds !== undefined
+							? { effectDurationSeconds: boundary.effectDurationSeconds }
+							: {}),
+						...(boundary.dipColor && boundary.dipColor !== 'black'
+							? { dipColor: boundary.dipColor }
+							: {}),
+						...(boundary.edgeEffect && boundary.edgeEffect !== 'none'
+							? { edgeEffect: boundary.edgeEffect }
+							: {}),
+						...(boundary.rationale ? { rationale: boundary.rationale } : {}),
+						source: 'agent' as const
+					};
+				};
+
 				let appliedCount = 0;
 				if (args.applyAllSuggested) {
 					const sugData = await callCompilerEngine<{
@@ -2838,33 +2893,18 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						}
 					}
 				}
+				if (args.applyAll) {
+					const sharedSpec = buildSpec(args.applyAll);
+					for (let i = 0; i < items.length - 1; i += 1) {
+						items[i] = { ...items[i], transitionToNext: { ...sharedSpec } };
+						appliedCount += 1;
+					}
+				}
 				for (const boundary of args.boundaries ?? []) {
 					if (!items[boundary.index]) continue;
-					const tpl = getTransitionTemplate(boundary.templateId);
 					items[boundary.index] = {
 						...items[boundary.index],
-						transitionToNext: {
-							templateId: tpl.id,
-							fadeOutSeconds: boundary.fadeOutSeconds ?? tpl.fadeOutSeconds,
-							holdLastFrameSeconds: boundary.holdLastFrameSeconds ?? tpl.holdLastFrameSeconds,
-							pauseSeconds: boundary.pauseSeconds ?? tpl.pauseSeconds,
-							fadeInSeconds: boundary.fadeInSeconds ?? tpl.fadeInSeconds,
-							audioCurve: boundary.audioCurve ?? tpl.audioCurve,
-							...(boundary.visualEffect && boundary.visualEffect !== 'none'
-								? { visualEffect: boundary.visualEffect }
-								: {}),
-							...(boundary.visualEffect && boundary.visualEffect !== 'none' && boundary.effectDurationSeconds !== undefined
-								? { effectDurationSeconds: boundary.effectDurationSeconds }
-								: {}),
-							...(boundary.dipColor && boundary.dipColor !== 'black'
-								? { dipColor: boundary.dipColor }
-								: {}),
-							...(boundary.edgeEffect && boundary.edgeEffect !== 'none'
-								? { edgeEffect: boundary.edgeEffect }
-								: {}),
-							...(boundary.rationale ? { rationale: boundary.rationale } : {}),
-							source: 'agent'
-						}
+						transitionToNext: buildSpec(boundary)
 					};
 					appliedCount += 1;
 				}
@@ -3212,7 +3252,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'compiler_edit_running_order',
 			family: 'compiler',
 			description:
-				'Edit a compilation’s running order directly: insert a clip/bumper, remove a cue by index or itemId, move a cue between positions, replace a cue at an index, or set intro/end bumper bookends.',
+				'Edit a compilation’s running order directly: insert a clip/bumper, remove a cue by index or itemId, move a cue between positions, replace a cue at an index, set intro/end bumper bookends, or atomically author the full running order (`set_order`) with per-boundary transitions and concept metadata.',
 			authorityTier: 'codrive_safe',
 			drivesUi: true,
 			spotlightTarget: (args) => ({
@@ -3222,15 +3262,49 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			}),
 			schema: z.object({
 				compId: z.string().regex(/^comp-\d{2}$/u),
-				operation: z.enum(['insert', 'remove', 'move', 'replace', 'set_bookends']),
-				itemId: z.string().min(1).max(200).optional(),
+				operation: z.enum(['insert', 'remove', 'move', 'replace', 'set_bookends', 'set_order']),
+				itemId: z.string().min(1).max(1024).optional(),
 				kind: z.enum(['clip', 'bumper']).optional(),
 				role: z.enum(['intro', 'end', 'premiere']).optional(),
 				index: z.number().int().nonnegative().optional(),
 				fromIndex: z.number().int().nonnegative().optional(),
 				toIndex: z.number().int().nonnegative().optional(),
-				introBumperId: z.string().max(200).nullable().optional(),
-				endBumperId: z.string().max(200).nullable().optional()
+				introBumperId: z.string().max(1024).nullable().optional(),
+				endBumperId: z.string().max(1024).nullable().optional(),
+				explicitStationCues: z.boolean().optional(),
+				defaultTransitionTemplate: z.enum(BROADCAST_TRANSITION_TEMPLATE_IDS).optional(),
+				concept: z
+					.object({
+						brief: z.string().min(1).max(1200),
+						rationaleByClipId: z.record(z.string(), z.string().max(320)).optional()
+					})
+					.optional(),
+				items: z
+					.array(
+						z.object({
+							id: z.string().min(1).max(1024),
+							kind: z.enum(['clip', 'bumper']).optional(),
+							role: z.enum(['intro', 'end', 'premiere']).optional(),
+							transitionToNext: z
+								.object({
+									templateId: z.enum(BROADCAST_TRANSITION_TEMPLATE_IDS),
+									fadeOutSeconds: z.number().min(0).max(6).optional(),
+									holdLastFrameSeconds: z.number().min(0).max(4).optional(),
+									pauseSeconds: z.number().min(0).max(8).optional(),
+									fadeInSeconds: z.number().min(0).max(6).optional(),
+									audioCurve: z.enum(['tri', 'exp', 'qsin', 'log']).optional(),
+									visualEffect: z.enum(VISUAL_TRANSITION_EFFECT_IDS).optional(),
+									effectDurationSeconds: z.number().min(0.2).max(3).optional(),
+									dipColor: z.enum(TRANSITION_DIP_COLORS).optional(),
+									edgeEffect: z.enum(TRANSITION_EDGE_EFFECTS).optional(),
+									rationale: z.string().max(400).optional()
+								})
+								.optional()
+						})
+					)
+					.min(1)
+					.max(80)
+					.optional()
 			}),
 			async execute(args, ctx) {
 				const [state, catalog] = await Promise.all([
@@ -3302,6 +3376,72 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						kind,
 						...(kind === 'bumper' && args.role ? { role: args.role } : {}),
 						...(prev?.transitionToNext ? { transitionToNext: prev.transitionToNext } : {})
+					};
+				} else if (args.operation === 'set_order') {
+					if (!args.items?.length) throw new Error('items array is required for set_order.');
+					items.length = 0;
+					for (const rawEntry of args.items) {
+						const kind = resolveKind(rawEntry.id, rawEntry.kind);
+						const tr = rawEntry.transitionToNext
+							? (() => {
+									const tpl = getTransitionTemplate(rawEntry.transitionToNext.templateId);
+									return {
+										templateId: tpl.id,
+										fadeOutSeconds: rawEntry.transitionToNext.fadeOutSeconds ?? tpl.fadeOutSeconds,
+										holdLastFrameSeconds:
+											rawEntry.transitionToNext.holdLastFrameSeconds ?? tpl.holdLastFrameSeconds,
+										pauseSeconds: rawEntry.transitionToNext.pauseSeconds ?? tpl.pauseSeconds,
+										fadeInSeconds: rawEntry.transitionToNext.fadeInSeconds ?? tpl.fadeInSeconds,
+										audioCurve: rawEntry.transitionToNext.audioCurve ?? tpl.audioCurve,
+										...(rawEntry.transitionToNext.visualEffect &&
+										rawEntry.transitionToNext.visualEffect !== 'none'
+											? { visualEffect: rawEntry.transitionToNext.visualEffect }
+											: {}),
+										...(rawEntry.transitionToNext.visualEffect &&
+										rawEntry.transitionToNext.visualEffect !== 'none' &&
+										rawEntry.transitionToNext.effectDurationSeconds !== undefined
+											? { effectDurationSeconds: rawEntry.transitionToNext.effectDurationSeconds }
+											: {}),
+										...(rawEntry.transitionToNext.dipColor && rawEntry.transitionToNext.dipColor !== 'black'
+											? { dipColor: rawEntry.transitionToNext.dipColor }
+											: {}),
+										...(rawEntry.transitionToNext.edgeEffect && rawEntry.transitionToNext.edgeEffect !== 'none'
+											? { edgeEffect: rawEntry.transitionToNext.edgeEffect }
+											: {}),
+										...(rawEntry.transitionToNext.rationale
+											? { rationale: rawEntry.transitionToNext.rationale }
+											: {}),
+										source: 'agent' as const
+									};
+								})()
+							: undefined;
+						items.push({
+							id: rawEntry.id,
+							kind,
+							...(kind === 'bumper' && rawEntry.role ? { role: rawEntry.role } : {}),
+							...(tr ? { transitionToNext: tr } : {})
+						});
+					}
+					nextComp = {
+						...nextComp,
+						items,
+						clipIds: items.filter((it) => it.kind === 'clip').map((it) => String(it.id)),
+						explicitStationCues:
+							args.explicitStationCues ?? items.some((it) => it.kind === 'bumper'),
+						...(args.defaultTransitionTemplate
+							? { defaultTransitionTemplate: args.defaultTransitionTemplate }
+							: {}),
+						...(args.concept
+							? {
+									concept: {
+										brief: args.concept.brief,
+										...(args.concept.rationaleByClipId
+											? { rationaleByClipId: args.concept.rationaleByClipId }
+											: {}),
+										updatedAt: new Date().toISOString()
+									}
+								}
+							: {})
 					};
 				} else {
 					// set_bookends
@@ -4140,6 +4280,108 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				return {
 					layer1: `Prepared broadcast delivery package for ${args.compId} (rev ${state.revision}).`,
 					data
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'master_export_compilation',
+			family: 'master',
+			description:
+				'Export one or more rendered/mastered Show Compiler MP4 compilations to a user folder (Desktop, Movies, Downloads, or Studio artifacts) with clean slugified filenames, and optionally open them in QuickTime Player on macOS.',
+			authorityTier: 'codrive_safe',
+			drivesUi: false,
+			schema: z
+				.object({
+					comps: z.array(z.string().regex(/^comp-\d{2}$/u)).min(1).max(20),
+					destinationDir: z.string().trim().min(1).max(512),
+					preferMastered: z.boolean().optional().default(true),
+					target: z.enum(['broadcast', 'publication']).optional().default('broadcast'),
+					openInQuickTime: z.boolean().optional().default(false)
+				})
+				.strict(),
+			async execute(args, ctx) {
+				const home = homedir();
+				const expandedDest = args.destinationDir.startsWith('~/')
+					? join(home, args.destinationDir.slice(2))
+					: args.destinationDir;
+				const destDir = resolve(expandedDest);
+				const artifactRoot = resolve(resolveArtifactRoot(ctx.runtimeEnv ?? {}));
+				const allowedRoots = [
+					resolve(home, 'Desktop'),
+					resolve(home, 'Movies'),
+					resolve(home, 'Downloads'),
+					artifactRoot
+				];
+				const inAllowedRoot = allowedRoots.some(
+					(root) => destDir === root || destDir.startsWith(`${root}/`)
+				);
+				if (!inAllowedRoot) {
+					throw new Error(
+						`Export destination must be inside Desktop, Movies, Downloads, or Studio artifacts (${destDir}).`
+					);
+				}
+				mkdirSync(destDir, { recursive: true });
+				const state = await callCompilerEngine<{ comps?: Array<Record<string, any>> }>(ctx, 'state');
+				const compById = new Map<string, Record<string, any>>(
+					(state.comps ?? []).map((c) => [String(c.id), c])
+				);
+				const draftsRoot = join(artifactRoot, 'dj-sets-drafts-v2');
+				const suffix = args.target === 'publication' ? 'mastered' : 'mastered-broadcast';
+				const exported: Array<{
+					compId: string;
+					title: string;
+					sourcePath: string;
+					exportPath: string;
+					bytes: number;
+					mastered: boolean;
+				}> = [];
+				for (let i = 0; i < args.comps.length; i += 1) {
+					const compId = args.comps[i];
+					const comp = compById.get(compId);
+					const title = String(comp?.title || comp?.name || compId);
+					const compDir = join(draftsRoot, compId);
+					const masterPath = join(compDir, `dj-sets-${compId}-${suffix}.mp4`);
+					const draftPath = join(compDir, `dj-sets-${compId}-v2.mp4`);
+					const sourcePath =
+						args.preferMastered && existsSync(masterPath)
+							? masterPath
+							: existsSync(draftPath)
+								? draftPath
+								: null;
+					if (!sourcePath) {
+						throw new Error(`No rendered MP4 found for ${compId}. Run master_start_render first.`);
+					}
+					const slug = title
+						.replace(/[^a-zA-Z0-9]+/gu, '-')
+						.replace(/^-+|-+$/gu, '')
+						.slice(0, 72);
+					const fileName = `${String(i + 1).padStart(2, '0')}-${compId}-${slug || 'compilation'}.mp4`;
+					const exportPath = join(destDir, fileName);
+					copyFileSync(sourcePath, exportPath);
+					const info = statSync(exportPath);
+					exported.push({
+						compId,
+						title,
+						sourcePath,
+						exportPath,
+						bytes: info.size,
+						mastered: sourcePath === masterPath
+					});
+				}
+				let openedQuickTime = false;
+				if (args.openInQuickTime && process.platform === 'darwin' && exported.length > 0) {
+					const execFileAsync = promisify(execFile);
+					await execFileAsync('open', [
+						'-a',
+						'QuickTime Player',
+						...exported.map((entry) => entry.exportPath)
+					]);
+					openedQuickTime = true;
+				}
+				return {
+					layer1: `Exported ${exported.length} compilation(s) to ${destDir}${openedQuickTime ? ' and opened in QuickTime Player' : ''}.`,
+					data: { destinationDir: destDir, exported, openedQuickTime }
 				};
 			}
 		}),
