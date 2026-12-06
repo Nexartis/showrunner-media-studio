@@ -9,6 +9,7 @@
 -->
 <script lang="ts">
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
+	import TransitionConfiguratorPopover from './TransitionConfiguratorPopover.svelte';
 	import {
 		formatDuration,
 		formatTimecode,
@@ -17,11 +18,14 @@
 		type BroadcastTransitionTemplateId,
 		type CatalogItem,
 		type CompItemRef,
-		type CorrectionsState
+		type CorrectionsState,
+		type CueTransitionSpec
 	} from '$lib/show-compiler/client';
 	import {
-		BROADCAST_TRANSITION_TEMPLATES,
-		getTransitionTemplate
+		formatTransitionGlyph,
+		formatTransitionSummaryBadge,
+		isCustomTransitionSpec,
+		resolveBoundaryTransition
 	} from '$lib/show-compiler/transition-templates';
 	import { MAX_TIMELINE_ZOOM, MIN_TIMELINE_ZOOM } from '$lib/studio/workspace-preferences.svelte';
 
@@ -51,7 +55,8 @@
 		onMoveCue: (index: number, delta: -1 | 1) => void;
 		onRemoveCue: (index: number) => void;
 		onCycleBumperRole: (index: number) => void;
-		onSetBoundaryTransition: (index: number, templateId: BroadcastTransitionTemplateId | '') => void;
+		onUpdateBoundaryTransition: (index: number, spec: CueTransitionSpec | null) => void;
+		onApplyTransitionToAll?: (spec: CueTransitionSpec | null) => void;
 		onZoomChange: (nextZoom: number) => void;
 		onDragStartCue: (index: number) => void;
 		onDragOverTarget: (target: number | 'end' | null) => void;
@@ -81,7 +86,8 @@
 		onMoveCue,
 		onRemoveCue,
 		onCycleBumperRole,
-		onSetBoundaryTransition,
+		onUpdateBoundaryTransition,
+		onApplyTransitionToAll,
 		onZoomChange,
 		onDragStartCue,
 		onDragOverTarget,
@@ -201,12 +207,12 @@
 		}
 		const target = event.currentTarget as HTMLElement | null;
 		const rect = target?.getBoundingClientRect();
-		const popW = 264;
-		const popH = 290;
+		const popW = 376;
+		const popH = Math.min(560, window.innerHeight - 24);
 		const rawX = rect ? rect.left + rect.width / 2 - popW / 2 : event.clientX;
 		const x = Math.max(12, Math.min(window.innerWidth - popW - 12, rawX));
 		const aboveY = rect ? rect.top - popH - 8 : event.clientY - popH - 8;
-		const y = aboveY >= 12 ? aboveY : Math.min(window.innerHeight - popH - 12, (rect?.bottom ?? event.clientY) + 8);
+		const y = aboveY >= 12 ? aboveY : Math.max(12, Math.min(window.innerHeight - popH - 12, (rect?.bottom ?? event.clientY) + 8));
 		openTransitionPopover = { index, x, y };
 	}
 
@@ -240,8 +246,6 @@
 			document.removeEventListener('keydown', onKey, true);
 		};
 	});
-
-	const defaultTpl = $derived(getTransitionTemplate(defaultTransitionTemplate));
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -426,9 +430,10 @@
 			<!-- Dedicated Transition Card between Clip i and Clip i+1 -->
 			{#if index < items.length - 1}
 				{@const boundarySpec = cue.transitionToNext}
-				{@const activeTplId = boundarySpec?.templateId ?? ''}
-				{@const isCustom = Boolean(activeTplId && activeTplId !== defaultTransitionTemplate)}
-				{@const resolvedTpl = getTransitionTemplate(activeTplId || defaultTransitionTemplate)}
+				{@const isCustom = isCustomTransitionSpec(boundarySpec, defaultTransitionTemplate)}
+				{@const resolvedTr = resolveBoundaryTransition(boundarySpec, fps, defaultTransitionTemplate)}
+				{@const trGlyph = formatTransitionGlyph(resolvedTr)}
+				{@const trBadge = formatTransitionSummaryBadge(resolvedTr)}
 				{@const isPopOpen = openTransitionPopover?.index === index}
 				<div class="transition-slot" style:width={`${transitionWidthPx}px`}>
 					<div class="slot-ruler-tick transition-tick" aria-hidden="true">
@@ -441,18 +446,18 @@
 						class:has-note={Boolean(boundarySpec?.rationale)}
 						class:open={isPopOpen}
 						aria-expanded={isPopOpen}
-						aria-haspopup="menu"
+						aria-haspopup="dialog"
 						data-testid={`strip-transition-${index}`}
 						title={boundarySpec?.rationale
-							? `${resolvedTpl.label}: ${boundarySpec.rationale} (Click to change)`
-							: `${resolvedTpl.label} — ${resolvedTpl.description} (Click to change transition)`}
+							? `${resolvedTr.label} (${trBadge}): ${boundarySpec.rationale}`
+							: `${resolvedTr.label} · ${trBadge} — Click to configure transitions & effects`}
 						onclick={(e) => openTransitionMenu(index, e)}
 						oncontextmenu={(e) => openTransitionMenu(index, e)}
 					>
-						<span class="tr-glyph" aria-hidden="true">⇄</span>
-						<span class="tr-badge">{resolvedTpl.shortBadge}</span>
+						<span class="tr-glyph" aria-hidden="true">{trGlyph}</span>
+						<span class="tr-badge">{trBadge}</span>
 						{#if zoom >= 0.9}
-							<span class="tr-label">{isCustom ? resolvedTpl.label : 'Default'}</span>
+							<span class="tr-label">{isCustom ? resolvedTr.label : 'Default'}</span>
 						{/if}
 						{#if boundarySpec?.rationale}
 							<span class="tr-note-dot" aria-hidden="true"></span>
@@ -494,73 +499,27 @@
 	</div>
 </div>
 
-<!-- Fixed-position Transition Selector Popover (never clipped by horizontal scroll) -->
+<!-- Actionable Fixed-Position Transition & Effects Configurator Pop-Up -->
 {#if openTransitionPopover}
 	{@const popIdx = openTransitionPopover.index}
 	{@const popCue = items[popIdx]}
-	{@const popSpec = popCue?.transitionToNext}
-	{@const popActiveId = popSpec?.templateId ?? ''}
-	<div
-		class="transition-popover"
-		role="menu"
-		aria-label={`Select transition after cue ${popIdx + 1}`}
-		style:left={`${openTransitionPopover.x}px`}
-		style:top={`${openTransitionPopover.y}px`}
-	>
-		<div class="tr-pop-head">
-			<span>Transition · #{popIdx + 1} → #{popIdx + 2}</span>
-			<button
-				type="button"
-				class="tr-pop-close"
-				aria-label="Close transition selector"
-				onclick={() => (openTransitionPopover = null)}
-			>
-				<StudioIcon name="close" size={12} />
-			</button>
-		</div>
-		{#if popSpec?.rationale}
-			<p class="tr-pop-rationale">{popSpec.rationale}</p>
-		{/if}
-		<div class="tr-pop-list">
-			<button
-				type="button"
-				class="tr-pop-opt"
-				class:selected={popActiveId === ''}
-				role="menuitemradio"
-				aria-checked={popActiveId === ''}
-				disabled={reviewOnly}
-				onclick={() => {
-					onSetBoundaryTransition(popIdx, '');
-					openTransitionPopover = null;
-				}}
-			>
-				<span class="tr-opt-main">
-					<strong>Show Default ({defaultTpl.shortBadge})</strong>
-					<small>{defaultTpl.label}</small>
-				</span>
-			</button>
-			{#each BROADCAST_TRANSITION_TEMPLATES as tpl (tpl.id)}
-				<button
-					type="button"
-					class="tr-pop-opt"
-					class:selected={popActiveId === tpl.id}
-					role="menuitemradio"
-					aria-checked={popActiveId === tpl.id}
-					disabled={reviewOnly}
-					onclick={() => {
-						onSetBoundaryTransition(popIdx, tpl.id);
-						openTransitionPopover = null;
-					}}
-				>
-					<span class="tr-opt-main">
-						<strong>{tpl.label}</strong>
-						<small>{tpl.description}</small>
-					</span>
-					<span class="tr-opt-badge">{tpl.shortBadge}</span>
-				</button>
-			{/each}
-		</div>
-	</div>
+	{@const nextCue = items[popIdx + 1]}
+	{@const fromItem = effectiveCatalogById.get(popCue?.id ?? '') ?? catalogById.get(popCue?.id ?? '')}
+	{@const toItem = effectiveCatalogById.get(nextCue?.id ?? '') ?? catalogById.get(nextCue?.id ?? '')}
+	<TransitionConfiguratorPopover
+		boundaryIndex={popIdx}
+		fromTitle={fromItem?.title || fromItem?.name || popCue?.id || `Cue #${popIdx + 1}`}
+		toTitle={toItem?.title || toItem?.name || nextCue?.id || `Cue #${popIdx + 2}`}
+		spec={popCue?.transitionToNext}
+		defaultTemplateId={defaultTransitionTemplate}
+		totalBoundaries={Math.max(0, items.length - 1)}
+		x={openTransitionPopover.x}
+		y={openTransitionPopover.y}
+		{reviewOnly}
+		onUpdateSpec={(nextSpec) => onUpdateBoundaryTransition(popIdx, nextSpec)}
+		onApplyToAll={onApplyTransitionToAll}
+		onClose={() => (openTransitionPopover = null)}
+	/>
 {/if}
 
 <style>
@@ -1007,127 +966,5 @@
 		border-color: var(--color-accent-interactive);
 		background: var(--color-accent-interactive-soft);
 		color: var(--color-accent-interactive);
-	}
-
-	/* ── Fixed Transition Picker Popover ──────────────────────────────────── */
-	.transition-popover {
-		position: fixed;
-		z-index: var(--z-popover);
-		width: 264px;
-		max-height: 310px;
-		display: flex;
-		flex-direction: column;
-		border-radius: var(--radius-xl);
-		border: 1px solid var(--color-border-strong);
-		background: var(--color-surface-glass-strong);
-		backdrop-filter: blur(20px);
-		-webkit-backdrop-filter: blur(20px);
-		box-shadow: var(--shadow-dock);
-		overflow: hidden;
-	}
-
-	.tr-pop-head {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: var(--space-2);
-		padding: var(--space-2) var(--space-3);
-		border-bottom: 1px solid var(--color-border-subtle);
-		font-size: var(--text-2xs);
-		font-weight: var(--weight-semibold);
-		text-transform: uppercase;
-		letter-spacing: var(--tracking-wide);
-		color: var(--color-text-muted);
-	}
-
-	.tr-pop-close {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 22px;
-		height: 22px;
-		border: none;
-		border-radius: var(--radius-sm);
-		background: transparent;
-		color: var(--color-text-muted);
-		cursor: pointer;
-	}
-
-	.tr-pop-close:hover {
-		background: var(--color-surface-overlay);
-		color: var(--color-text-primary);
-	}
-
-	.tr-pop-rationale {
-		margin: 0;
-		padding: var(--space-2) var(--space-3);
-		border-bottom: 1px solid var(--color-border-subtle);
-		background: var(--color-surface-tint-violet-subtle);
-		color: var(--color-text-secondary);
-		font-size: var(--text-caption);
-		line-height: 1.4;
-	}
-
-	.tr-pop-list {
-		overflow-y: auto;
-		padding: var(--space-1);
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-	}
-
-	.tr-pop-opt {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: var(--space-2);
-		width: 100%;
-		padding: 6px 8px;
-		border-radius: var(--radius-md);
-		border: 1px solid transparent;
-		background: transparent;
-		color: var(--color-text-secondary);
-		text-align: left;
-		cursor: pointer;
-	}
-
-	.tr-pop-opt:hover:not(:disabled) {
-		background: var(--color-surface-overlay);
-		color: var(--color-text-primary);
-	}
-
-	.tr-pop-opt.selected {
-		background: var(--color-accent-interactive-soft);
-		border-color: var(--color-accent-interactive-border);
-		color: var(--color-accent-interactive);
-	}
-
-	.tr-opt-main {
-		display: flex;
-		flex-direction: column;
-		gap: 1px;
-		min-width: 0;
-	}
-
-	.tr-opt-main strong {
-		font-size: var(--text-xs);
-		font-weight: var(--weight-semibold);
-	}
-
-	.tr-opt-main small {
-		font-size: var(--text-2xs);
-		color: var(--color-text-muted);
-		line-height: 1.3;
-	}
-
-	.tr-opt-badge {
-		font-family: var(--font-mono);
-		font-size: var(--text-2xs);
-		padding: 1px 5px;
-		border-radius: var(--radius-sm);
-		background: var(--color-surface-card);
-		border: 1px solid var(--color-border-subtle);
-		color: var(--color-text-muted);
-		flex-shrink: 0;
 	}
 </style>

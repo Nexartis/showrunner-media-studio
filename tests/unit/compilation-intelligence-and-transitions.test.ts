@@ -5,6 +5,10 @@ import { describe, expect, it } from 'vitest';
 import { planCompilationFit } from '../../src/lib/dj-mix/compilation-fit';
 import {
 	BROADCAST_TRANSITION_TEMPLATES,
+	CURATED_TRANSITION_COMBOS,
+	VISUAL_TRANSITION_EFFECTS,
+	formatTransitionSummaryBadge,
+	isCustomTransitionSpec,
 	resolveBoundaryTransition,
 	suggestCompilationTransitions
 } from '../../src/lib/show-compiler/transition-templates';
@@ -128,6 +132,72 @@ describe('Broadcast Transition Templates & Frame-Accurate Pacing Planner', () =>
 		expect(clipSegments[1].fadeInFrames).toBe(12); // 0.4s from dramatic_breath
 		expect(clipSegments[1].transitionOut?.templateId).toBe('hard_cut');
 		expect(clipSegments[2].fadeInFrames).toBe(0);
+	});
+
+	it('exposes the 27 FFmpeg visual xfade effects, dip colors, edge polish FX, and zero-gap xfade planning', () => {
+		expect(VISUAL_TRANSITION_EFFECTS.length).toBe(28);
+		expect(CURATED_TRANSITION_COMBOS.length).toBeGreaterThanOrEqual(6);
+
+		const wipe = resolveBoundaryTransition(
+			{
+				templateId: 'standard_broadcast',
+				visualEffect: 'smoothleft',
+				effectDurationSeconds: 0.75,
+				audioCurve: 'qsin'
+			},
+			30
+		);
+		expect(wipe.visualEffect).toBe('smoothleft');
+		expect(wipe.xfadeFrames).toBe(23);
+		expect(formatTransitionSummaryBadge(wipe)).toBe('Soft ← · 0.75s');
+		expect(
+			isCustomTransitionSpec(
+				{ templateId: 'standard_broadcast', visualEffect: 'smoothleft', effectDurationSeconds: 0.75 },
+				'standard_broadcast'
+			)
+		).toBe(true);
+
+		const blurWhite = resolveBoundaryTransition(
+			{
+				templateId: 'dramatic_breath',
+				dipColor: 'white',
+				edgeEffect: 'blur'
+			},
+			30
+		);
+		expect(blurWhite.dipColor).toBe('white');
+		expect(blurWhite.edgeEffect).toBe('blur');
+		expect(formatTransitionSummaryBadge(blurWhite)).toContain('flash');
+		expect(formatTransitionSummaryBadge(blurWhite)).toContain('Blur');
+
+		const xfadePlan = planCompilationFit({
+			fps: 30,
+			clips: [
+				{ id: 'c1', durationSeconds: 10 },
+				{ id: 'c2', durationSeconds: 10 }
+			],
+			broadcast: {
+				showId: 'comp-01',
+				items: [
+					{
+						id: 'c1',
+						kind: 'clip',
+						transitionToNext: {
+							templateId: 'standard_broadcast',
+							visualEffect: 'circleopen',
+							effectDurationSeconds: 0.8
+						}
+					},
+					{ id: 'c2', kind: 'clip' }
+				]
+			}
+		});
+		// Visual xfade removes black pause gap and zeroes incoming fade-in on c2
+		const clipSegs = xfadePlan.segments.filter((s) => s.kind === 'clip');
+		expect(xfadePlan.segments.filter((s) => s.kind === 'pause').length).toBe(0);
+		expect(clipSegs[0].transitionOut?.visualEffect).toBe('circleopen');
+		expect(clipSegs[0].transitionOut?.xfadeFrames).toBe(24);
+		expect(clipSegs[1].fadeInFrames).toBe(0);
 	});
 });
 

@@ -14,6 +14,9 @@
 import { z } from 'zod';
 import {
 	BROADCAST_TRANSITION_TEMPLATE_IDS,
+	TRANSITION_DIP_COLORS,
+	TRANSITION_EDGE_EFFECTS,
+	VISUAL_TRANSITION_EFFECT_IDS,
 	resolveBoundaryTransition,
 	type BroadcastTransitionTemplateId,
 	type CueTransitionSpec,
@@ -50,6 +53,10 @@ const transitionSpecSchema = z.object({
 	pauseSeconds: finite.refine((value) => value >= 0 && value <= 8, 'must be 0..8s').optional(),
 	fadeInSeconds: finite.refine((value) => value >= 0 && value <= 6, 'must be 0..6s').optional(),
 	audioCurve: z.enum(['tri', 'exp', 'qsin', 'log']).optional(),
+	visualEffect: z.enum(VISUAL_TRANSITION_EFFECT_IDS).optional(),
+	effectDurationSeconds: finite.refine((value) => value >= 0 && value <= 3, 'must be 0..3s').optional(),
+	dipColor: z.enum(TRANSITION_DIP_COLORS).optional(),
+	edgeEffect: z.enum(TRANSITION_EDGE_EFFECTS).optional(),
 	rationale: z.string().max(400).optional(),
 	source: z.enum(['auto', 'agent', 'operator']).optional()
 });
@@ -331,6 +338,7 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 	};
 	const gapFramesAfter = (item: PlannedItem | undefined): number => {
 		const boundary = boundaryFor(item);
+		if (boundary && boundary.visualEffect !== 'none') return 0;
 		return boundary ? boundary.holdLastFrameFrames + boundary.pauseFrames : pauseFrames;
 	};
 	const segments: CompilationFitSegment[] = [];
@@ -374,7 +382,8 @@ export function planCompilationFit(rawInput: CompilationFitInput): CompilationFi
 			});
 			if (index < items.length - 1) {
 				pause(gapFramesAfter(item));
-				incomingFadeFrames = outBoundary?.fadeInFrames;
+				incomingFadeFrames =
+					outBoundary && outBoundary.visualEffect !== 'none' ? 0 : outBoundary?.fadeInFrames;
 			}
 		}
 		if (bookends?.end) {

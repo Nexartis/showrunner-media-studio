@@ -69,6 +69,9 @@ import {
 import {
 	BROADCAST_TRANSITION_TEMPLATES,
 	isBroadcastTransitionTemplateId,
+	isTransitionDipColor,
+	isTransitionEdgeEffect,
+	isVisualTransitionEffectId,
 	suggestCompilationTransitions,
 	type CueTransitionSpec
 } from '../../show-compiler/transition-templates.ts';
@@ -1086,6 +1089,31 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		const holdLastFrameSeconds = cleanNum(rec.holdLastFrameSeconds, 4);
 		const pauseSeconds = cleanNum(rec.pauseSeconds, 8);
 		const fadeInSeconds = cleanNum(rec.fadeInSeconds, 6);
+		const visualEffect =
+			rec.visualEffect !== undefined
+				? isVisualTransitionEffectId(rec.visualEffect)
+					? rec.visualEffect
+					: (() => {
+							throw new Error('invalid_transition_visual_effect');
+						})()
+				: undefined;
+		const effectDurationSeconds = cleanNum(rec.effectDurationSeconds, 3);
+		const dipColor =
+			rec.dipColor !== undefined
+				? isTransitionDipColor(rec.dipColor)
+					? rec.dipColor
+					: (() => {
+							throw new Error('invalid_transition_dip_color');
+						})()
+				: undefined;
+		const edgeEffect =
+			rec.edgeEffect !== undefined
+				? isTransitionEdgeEffect(rec.edgeEffect)
+					? rec.edgeEffect
+					: (() => {
+							throw new Error('invalid_transition_edge_effect');
+						})()
+				: undefined;
 		const rationale =
 			typeof rec.rationale === 'string' && rec.rationale.trim()
 				? rec.rationale.trim().slice(0, 400)
@@ -1097,6 +1125,12 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			...(pauseSeconds !== undefined ? { pauseSeconds } : {}),
 			...(fadeInSeconds !== undefined ? { fadeInSeconds } : {}),
 			...(audioCurve ? { audioCurve } : {}),
+			...(visualEffect && visualEffect !== 'none' ? { visualEffect } : {}),
+			...(visualEffect && visualEffect !== 'none' && effectDurationSeconds !== undefined
+				? { effectDurationSeconds: Math.max(0.2, effectDurationSeconds) }
+				: {}),
+			...(dipColor && dipColor !== 'black' ? { dipColor } : {}),
+			...(edgeEffect && edgeEffect !== 'none' ? { edgeEffect } : {}),
 			...(rationale ? { rationale } : {}),
 			...(source ? { source } : {})
 		};

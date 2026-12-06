@@ -70,16 +70,23 @@ async function renderSegment(options: {
 }): Promise<void> {
 	const { segment, pauseFrames, fps, fadeFrames, media, gainDb, videoPath, audioPath } = options;
 	const transitionOut = 'transitionOut' in segment ? segment.transitionOut : undefined;
-	const holdFrames = Math.min(pauseFrames, Math.max(0, transitionOut?.holdLastFrameFrames ?? 0));
-	const blackPauseFrames = Math.max(0, pauseFrames - holdFrames);
-	const frames = segment.frameCount + pauseFrames;
+	const usesVisualXfade = Boolean(
+		transitionOut && transitionOut.visualEffect && transitionOut.visualEffect !== 'none'
+	);
+	const dipColor = transitionOut?.dipColor === 'white' ? 'white' : 'black';
+	const edgeEffect = transitionOut?.edgeEffect ?? 'none';
+	const holdFrames = usesVisualXfade
+		? 0
+		: Math.min(pauseFrames, Math.max(0, transitionOut?.holdLastFrameFrames ?? 0));
+	const blackPauseFrames = usesVisualXfade ? 0 : Math.max(0, pauseFrames - holdFrames);
+	const frames = segment.frameCount + (usesVisualXfade ? 0 : pauseFrames);
 	const clipWithHoldFrames = segment.frameCount + holdFrames;
 	const seconds = segment.frameCount / fps;
 	const inFadeTargetFrames =
 		'fadeInFrames' in segment && typeof segment.fadeInFrames === 'number'
 			? segment.fadeInFrames
 			: fadeFrames;
-	const outFadeTargetFrames = transitionOut?.fadeOutFrames ?? fadeFrames;
+	const outFadeTargetFrames = usesVisualXfade ? 0 : (transitionOut?.fadeOutFrames ?? fadeFrames);
 	const maxHalfFrames = Math.floor((clipWithHoldFrames - 1) / 2);
 	const pictureFadeInFrames = Math.max(0, Math.min(inFadeTargetFrames, maxHalfFrames));
 	const pictureFadeOutFrames = Math.max(0, Math.min(outFadeTargetFrames, maxHalfFrames));
@@ -87,6 +94,16 @@ async function renderSegment(options: {
 	const audioFadeOutSec = Math.max(0, Math.min(outFadeTargetFrames / fps, seconds / 2));
 	const audioCurve = transitionOut?.audioCurve ?? 'tri';
 	const endFade = Math.max(0, seconds - audioFadeOutSec);
+	const fxStartSec = Math.max(0, (clipWithHoldFrames - Math.max(pictureFadeOutFrames, Math.round(fps * 0.6))) / fps).toFixed(3);
+	const edgeEffectFilter =
+		!usesVisualXfade && edgeEffect === 'blur'
+			? `gblur=sigma=12:enable='gte(t,${fxStartSec})'`
+			: !usesVisualXfade && edgeEffect === 'desaturate'
+				? `hue=s=0:enable='gte(t,${fxStartSec})'`
+				: !usesVisualXfade && edgeEffect === 'vignette'
+					? `vignette=angle=PI/4:enable='gte(t,${fxStartSec})'`
+					: null;
+	const fadeColorSuffix = dipColor === 'white' ? ':color=white' : '';
 	if (!media) throw new Error(`render_source_missing: ${segment.id}`);
 	const input = ['-i', media.path];
 	const hasAudio = media.hasAudio ??
@@ -108,11 +125,12 @@ async function renderSegment(options: {
 		`trim=end_frame=${segment.frameCount}`,
 		'setpts=PTS-STARTPTS',
 		...(holdFrames > 0 ? [`tpad=stop_mode=clone:stop=${holdFrames}`] : []),
+		...(edgeEffectFilter ? [edgeEffectFilter] : []),
 		...(pictureFadeInFrames > 0 ? [`fade=t=in:s=0:n=${pictureFadeInFrames}`] : []),
 		...(pictureFadeOutFrames > 0
-			? [`fade=t=out:s=${Math.max(0, clipWithHoldFrames - pictureFadeOutFrames)}:n=${pictureFadeOutFrames}`]
+			? [`fade=t=out:s=${Math.max(0, clipWithHoldFrames - pictureFadeOutFrames)}:n=${pictureFadeOutFrames}${fadeColorSuffix}`]
 			: []),
-		...(blackPauseFrames > 0 ? [`tpad=stop_mode=add:stop=${blackPauseFrames}:color=black`] : []),
+		...(blackPauseFrames > 0 ? [`tpad=stop_mode=add:stop=${blackPauseFrames}:color=${dipColor}`] : []),
 		`trim=end_frame=${frames}`,
 		'setpts=PTS-STARTPTS'
 	].join(',');
@@ -195,7 +213,6 @@ export async function renderComp(
 	if (plan.segments.some(({ kind }) => kind === 'generated')) {
 		throw new Error('review_video_missing: cannot render a programme with a placeholder');
 	}
-	const production = 'productionMedia' in plan && plan.productionMedia;
 	const usedMedia = new Set(
 		plan.segments.filter(({ kind }) => kind === 'clip' || kind === 'bumper').map(({ id }) => id)
 	);
@@ -246,6 +263,16 @@ export async function renderComp(
 		}
 		const videoList: string[] = [];
 		const audioList: string[] = [];
+		const renderedEntries: Array<{
+			videoPath: string;
+			audioPath: string;
+			frames: number;
+			transitionOut?: {
+				visualEffect?: string;
+				xfadeFrames?: number;
+				audioCurve?: string;
+			};
+		}> = [];
 		const cacheRoot = join(dir, '.segment-cache');
 		const retained = new Set<string>();
 		const renderer = createHash('sha256')
@@ -285,7 +312,19 @@ export async function renderComp(
 							? {
 									fadeOutFrames: segTransitionOut.fadeOutFrames,
 									holdLastFrameFrames: segTransitionOut.holdLastFrameFrames,
-									audioCurve: segTransitionOut.audioCurve
+									audioCurve: segTransitionOut.audioCurve,
+									...(segTransitionOut.dipColor && segTransitionOut.dipColor !== 'black'
+										? { dipColor: segTransitionOut.dipColor }
+										: {}),
+									...(segTransitionOut.edgeEffect && segTransitionOut.edgeEffect !== 'none'
+										? { edgeEffect: segTransitionOut.edgeEffect }
+										: {}),
+									...(segTransitionOut.visualEffect && segTransitionOut.visualEffect !== 'none'
+										? {
+												visualEffect: segTransitionOut.visualEffect,
+												effectDurationSeconds: segTransitionOut.effectDurationSeconds
+											}
+										: {})
 								}
 							: {}),
 						gainDb,
@@ -314,60 +353,174 @@ export async function renderComp(
 				rendered += 1;
 				if (key && keepSegmentCache) await saveSegment(cacheRoot, key, videoPath, audioPath);
 			}
-			const seconds = (segment.frameCount + pauseFrames) / plan.fps;
+			const usesXfadeOut = Boolean(
+				segTransitionOut?.visualEffect && segTransitionOut.visualEffect !== 'none'
+			);
+			const segTotalFrames = segment.frameCount + (usesXfadeOut ? 0 : pauseFrames);
+			const seconds = segTotalFrames / plan.fps;
 			videoList.push(concatEntry(videoPath, seconds));
 			audioList.push(concatEntry(audioPath, seconds));
+			renderedEntries.push({
+				videoPath,
+				audioPath,
+				frames: segTotalFrames,
+				transitionOut: segTransitionOut
+			});
 		}
-		const videoConcat = join(scratch, 'video.txt');
-		const audioConcat = join(scratch, 'audio.txt');
-		await Promise.all([
-			writeFile(videoConcat, videoList.join('\n') + '\n'),
-			writeFile(audioConcat, audioList.join('\n') + '\n')
-		]);
+		const hasVisualXfade =
+			renderedEntries.length > 1 &&
+			renderedEntries
+				.slice(0, -1)
+				.some(
+					(entry) =>
+						entry.transitionOut?.visualEffect &&
+						entry.transitionOut.visualEffect !== 'none' &&
+						(entry.transitionOut.xfadeFrames ?? 0) > 0
+				);
 		const pcm = join(scratch, 'programme-audio.wav');
-		await ffmpeg([
-			'-f',
-			'concat',
-			'-safe',
-			'0',
-			'-i',
-			audioConcat,
-			'-map',
-			'0:a:0',
-			'-c:a',
-			'copy',
-			pcm
-		]);
 		const draft = join(scratch, 'draft.mp4');
-		await ffmpeg([
-			'-f',
-			'concat',
-			'-safe',
-			'0',
-			'-i',
-			videoConcat,
-			'-i',
-			pcm,
-			'-map',
-			'0:v:0',
-			'-map',
-			'1:a:0',
-			'-c:v',
-			'copy',
-			'-c:a',
-			'aac',
-			'-b:a',
-			'256k',
-			'-video_track_timescale',
-			String(plan.fps),
-			'-movie_timescale',
-			String(SAMPLE_RATE),
-			'-metadata',
-			`title=${plan.title}`,
-			'-movflags',
-			'+faststart',
-			draft
-		]);
+		let expectedVideoFrames = plan.totalFrames;
+		if (hasVisualXfade) {
+			const inputArgs: string[] = [];
+			for (const entry of renderedEntries) {
+				inputArgs.push('-i', entry.videoPath, '-i', entry.audioPath);
+			}
+			const filters: string[] = [];
+			let curV = '0:v';
+			let curA = '1:a';
+			let curFrames = renderedEntries[0].frames;
+			for (let i = 1; i < renderedEntries.length; i += 1) {
+				const vIn = `${i * 2}:v`;
+				const aIn = `${i * 2 + 1}:a`;
+				const nextV = `vx${i}`;
+				const nextA = `ax${i}`;
+				const prevTr = renderedEntries[i - 1].transitionOut;
+				const fx = prevTr?.visualEffect;
+				const rawXfade = prevTr?.xfadeFrames ?? 0;
+				if (fx && fx !== 'none' && rawXfade > 0) {
+					const overlap = Math.max(
+						1,
+						Math.min(
+							rawXfade,
+							Math.floor(curFrames / 2),
+							Math.floor(renderedEntries[i].frames / 2)
+						)
+					);
+					const durSec = (overlap / plan.fps).toFixed(4);
+					const offsetSec = ((curFrames - overlap) / plan.fps).toFixed(4);
+					const curve = prevTr?.audioCurve ?? 'qsin';
+					filters.push(
+						`[${curV}][${vIn}]xfade=transition=${fx}:duration=${durSec}:offset=${offsetSec}[${nextV}]`
+					);
+					filters.push(
+						`[${curA}][${aIn}]acrossfade=d=${durSec}:c1=${curve}:c2=${curve}[${nextA}]`
+					);
+					curFrames = curFrames + renderedEntries[i].frames - overlap;
+				} else {
+					filters.push(`[${curV}][${curA}][${vIn}][${aIn}]concat=n=2:v=1:a=1[${nextV}][${nextA}]`);
+					curFrames = curFrames + renderedEntries[i].frames;
+				}
+				curV = nextV;
+				curA = nextA;
+			}
+			expectedVideoFrames = curFrames;
+			await ffmpeg([
+				...inputArgs,
+				'-filter_complex',
+				filters.join(';'),
+				'-map',
+				`[${curA}]`,
+				'-c:a',
+				'pcm_s24le',
+				'-ar',
+				String(SAMPLE_RATE),
+				'-ac',
+				'2',
+				pcm,
+				'-map',
+				`[${curV}]`,
+				'-map',
+				`[${curA}]`,
+				'-c:v',
+				ENCODER,
+				'-b:v',
+				VIDEO_BITRATE,
+				'-profile:v',
+				'high',
+				'-pix_fmt',
+				'yuv420p',
+				'-color_range',
+				'tv',
+				'-colorspace',
+				'bt709',
+				'-color_primaries',
+				'bt709',
+				'-color_trc',
+				'bt709',
+				'-c:a',
+				'aac',
+				'-b:a',
+				'256k',
+				'-video_track_timescale',
+				String(plan.fps),
+				'-movie_timescale',
+				String(SAMPLE_RATE),
+				'-metadata',
+				`title=${plan.title}`,
+				'-movflags',
+				'+faststart',
+				draft
+			]);
+		} else {
+			const videoConcat = join(scratch, 'video.txt');
+			const audioConcat = join(scratch, 'audio.txt');
+			await Promise.all([
+				writeFile(videoConcat, videoList.join('\n') + '\n'),
+				writeFile(audioConcat, audioList.join('\n') + '\n')
+			]);
+			await ffmpeg([
+				'-f',
+				'concat',
+				'-safe',
+				'0',
+				'-i',
+				audioConcat,
+				'-map',
+				'0:a:0',
+				'-c:a',
+				'copy',
+				pcm
+			]);
+			await ffmpeg([
+				'-f',
+				'concat',
+				'-safe',
+				'0',
+				'-i',
+				videoConcat,
+				'-i',
+				pcm,
+				'-map',
+				'0:v:0',
+				'-map',
+				'1:a:0',
+				'-c:v',
+				'copy',
+				'-c:a',
+				'aac',
+				'-b:a',
+				'256k',
+				'-video_track_timescale',
+				String(plan.fps),
+				'-movie_timescale',
+				String(SAMPLE_RATE),
+				'-metadata',
+				`title=${plan.title}`,
+				'-movflags',
+				'+faststart',
+				draft
+			]);
+		}
 		const streams = await probeStreams<{
 			codec_type: string;
 			nb_read_packets: string;
@@ -379,17 +532,19 @@ export async function renderComp(
 		}>(draft, ['-count_packets']);
 		const video = streams.find((stream) => stream.codec_type === 'video');
 		const audio = streams.find((stream) => stream.codec_type === 'audio');
-		const sampleCount = (plan.totalFrames * SAMPLE_RATE) / plan.fps;
+		const sampleCount = (expectedVideoFrames * SAMPLE_RATE) / plan.fps;
 		if (
 			!video ||
 			video.width !== WIDTH ||
 			video.height !== HEIGHT ||
-			Number(video.nb_read_packets) !== plan.totalFrames ||
-			video.duration_ts !== plan.targetFrames ||
+			(!hasVisualXfade &&
+				(Number(video.nb_read_packets) !== plan.totalFrames ||
+					video.duration_ts !== plan.targetFrames ||
+					audio?.duration_ts !== sampleCount)) ||
+			(hasVisualXfade && Math.abs(Number(video.nb_read_packets) - expectedVideoFrames) > 4) ||
 			video.time_base !== `1/${plan.fps}` ||
 			video.start_pts !== 0 ||
 			!audio ||
-			audio.duration_ts !== sampleCount ||
 			audio.time_base !== `1/${SAMPLE_RATE}` ||
 			audio.start_pts !== 0
 		) {

@@ -12,6 +12,7 @@
 	import ConceptArchitectDrawer from './show-compiler/ConceptArchitectDrawer.svelte';
 	import ShowCompilerModals, { type ActiveCompilerModal } from './show-compiler/ShowCompilerModals.svelte';
 	import HorizontalCueStrip from './show-compiler/HorizontalCueStrip.svelte';
+	import TransitionConfiguratorPopover from './show-compiler/TransitionConfiguratorPopover.svelte';
 	import {
 		DEFAULT_CATALOG_WIDTH,
 		DEFAULT_STUDIO_MONITOR_HEIGHT,
@@ -53,6 +54,7 @@
 		type CorrectionEntry,
 		type CorrectionsState,
 		type CueRole,
+		type CueTransitionSpec,
 		type DeliveryPackageResult,
 		type ExternalDriveEntry,
 		type ExternalDriveVolumeInfo,
@@ -63,7 +65,11 @@
 	} from '$lib/show-compiler/client';
 	import {
 		BROADCAST_TRANSITION_TEMPLATES,
-		getTransitionTemplate
+		formatTransitionGlyph,
+		formatTransitionSummaryBadge,
+		getTransitionTemplate,
+		isCustomTransitionSpec,
+		resolveBoundaryTransition
 	} from '$lib/show-compiler/transition-templates';
 
 	type SubView = 'order' | 'bumper' | 'review';
@@ -586,32 +592,99 @@
 		setStatus(`Default show transition set to ${getTransitionTemplate(templateId).label}.`, 'ok');
 	}
 
-	function setBoundaryTransition(index: number, templateId: BroadcastTransitionTemplateId | ''): void {
+	let listTransitionPopover = $state<{ index: number; x: number; y: number } | null>(null);
+
+	function openListTransitionPopover(index: number, event: MouseEvent): void {
+		event.preventDefault();
+		event.stopPropagation();
+		if (listTransitionPopover?.index === index) {
+			listTransitionPopover = null;
+			return;
+		}
+		const target = event.currentTarget as HTMLElement | null;
+		const rect = target?.getBoundingClientRect();
+		const popW = 376;
+		const popH = Math.min(560, window.innerHeight - 24);
+		const rawX = rect ? rect.left : event.clientX;
+		const x = Math.max(12, Math.min(window.innerWidth - popW - 12, rawX));
+		const belowY = rect ? rect.bottom + 6 : event.clientY + 6;
+		const y =
+			belowY + popH <= window.innerHeight - 12
+				? belowY
+				: Math.max(12, (rect?.top ?? event.clientY) - popH - 6);
+		listTransitionPopover = { index, x, y };
+	}
+
+	$effect(() => {
+		if (!listTransitionPopover || typeof document === 'undefined') return;
+		const onDocDown = (ev: MouseEvent) => {
+			const el = ev.target instanceof Element ? ev.target : null;
+			if (el?.closest('.transition-popover, .boundary-select')) return;
+			listTransitionPopover = null;
+		};
+		const onKey = (ev: KeyboardEvent) => {
+			if (ev.key === 'Escape') {
+				ev.preventDefault();
+				ev.stopPropagation();
+				listTransitionPopover = null;
+			}
+		};
+		document.addEventListener('mousedown', onDocDown);
+		document.addEventListener('keydown', onKey, true);
+		return () => {
+			document.removeEventListener('mousedown', onDocDown);
+			document.removeEventListener('keydown', onKey, true);
+		};
+	});
+
+	function setBoundaryTransitionSpec(index: number, spec: CueTransitionSpec | null): void {
 		if (reviewOnly || !activeComp) return;
 		mutateActiveComp((draft) => {
 			const items = [...(draft.items ?? activeItems)];
 			const cue = items[index];
 			if (!cue) return draft;
-			if (!templateId) {
+			if (!spec) {
 				const nextCue: CompItemRef = { id: cue.id, kind: cue.kind, ...(cue.role ? { role: cue.role } : {}) };
 				items[index] = nextCue;
 			} else {
-				const tpl = getTransitionTemplate(templateId);
 				items[index] = {
 					...cue,
-					transitionToNext: {
-						templateId: tpl.id,
-						fadeOutSeconds: tpl.fadeOutSeconds,
-						holdLastFrameSeconds: tpl.holdLastFrameSeconds,
-						pauseSeconds: tpl.pauseSeconds,
-						fadeInSeconds: tpl.fadeInSeconds,
-						audioCurve: tpl.audioCurve,
-						source: 'operator'
-					}
+					transitionToNext: { ...spec, source: spec.source ?? 'operator' }
 				};
 			}
 			return { ...draft, items };
 		});
+	}
+
+	function applyBoundaryTransitionToAll(spec: CueTransitionSpec | null): void {
+		if (reviewOnly || !activeComp) return;
+		const count = Math.max(0, activeItems.length - 1);
+		if (count === 0) return;
+		mutateActiveComp((draft) => {
+			const items = [...(draft.items ?? activeItems)];
+			for (let i = 0; i < items.length - 1; i += 1) {
+				const cue = items[i];
+				if (!spec) {
+					items[i] = { id: cue.id, kind: cue.kind, ...(cue.role ? { role: cue.role } : {}) };
+				} else {
+					items[i] = {
+						...cue,
+						transitionToNext: { ...spec, source: 'operator' }
+					};
+				}
+			}
+			return { ...draft, items };
+		});
+		if (!spec) {
+			setStatus(`Reset all ${count} transitions to Show Default.`, 'ok');
+		} else {
+			const resolved = resolveBoundaryTransition(
+				spec,
+				activeSummary?.plan?.fps ?? 30,
+				activeComp.defaultTransitionTemplate ?? 'standard_broadcast'
+			);
+			setStatus(`Applied ${resolved.label} (${formatTransitionSummaryBadge(resolved)}) to all ${count} boundaries.`, 'ok');
+		}
 	}
 
 	async function handleSuggestPacing(): Promise<void> {
@@ -4363,7 +4436,8 @@
 								onMoveCue={(idx, delta) => moveCue(idx, delta)}
 								onRemoveCue={(idx) => removeCue(idx)}
 								onCycleBumperRole={(idx) => cycleBumperRole(idx)}
-								onSetBoundaryTransition={(idx, tpl) => setBoundaryTransition(idx, tpl)}
+								onUpdateBoundaryTransition={(idx, nextSpec) => setBoundaryTransitionSpec(idx, nextSpec)}
+								onApplyTransitionToAll={(nextSpec) => applyBoundaryTransitionToAll(nextSpec)}
 								onZoomChange={(nextZoom) => studioLayout.patchCompiler({ timelineZoom: nextZoom })}
 								onDragStartCue={(idx) => (dragPayload = { kind: 'cue', cueIndex: idx })}
 								onDragOverTarget={(target) => (dragOverIndex = target)}
@@ -4708,40 +4782,37 @@
 									{/if}
 									{#if index < activeItems.length - 1}
 										{@const boundarySpec = cue.transitionToNext}
-										{@const activeTplId = boundarySpec?.templateId ?? ''}
-										{@const isCustomBoundary = Boolean(
-											(activeTplId &&
-												activeTplId !== (activeComp.defaultTransitionTemplate ?? 'standard_broadcast')) ||
-												boundarySpec?.rationale
-										)}
+										{@const defaultTplId = activeComp.defaultTransitionTemplate ?? 'standard_broadcast'}
+										{@const isCustomBoundary =
+											isCustomTransitionSpec(boundarySpec, defaultTplId) ||
+											Boolean(boundarySpec?.rationale)}
 										{@const showBoundaryRow =
 											isCustomBoundary ||
 											studioLayout.compiler.showAllBoundaries ||
 											revealedBoundaries.has(index)}
-										{@const resolvedTpl = getTransitionTemplate(
-											boundarySpec?.templateId ?? activeComp.defaultTransitionTemplate ?? 'standard_broadcast'
+										{@const resolvedTr = resolveBoundaryTransition(
+											boundarySpec,
+											activeSummary?.plan?.fps ?? 30,
+											defaultTplId
 										)}
 										{#if showBoundaryRow}
 											<div class="cue-boundary-strip">
 												<span class="boundary-arrow" aria-hidden="true">↳</span>
-												<select
+												<button
+													type="button"
 													class="boundary-select"
-													class:custom={Boolean(activeTplId && activeTplId !== (activeComp.defaultTransitionTemplate ?? 'standard_broadcast'))}
-													aria-label={`Transition after cue ${index + 1}`}
+													class:custom={isCustomTransitionSpec(boundarySpec, defaultTplId)}
+													aria-label={`Configure transition after cue ${index + 1}`}
+													aria-haspopup="dialog"
+													aria-expanded={listTransitionPopover?.index === index}
 													disabled={reviewOnly}
-													value={activeTplId}
-													onchange={(e) =>
-														setBoundaryTransition(
-															index,
-															e.currentTarget.value as BroadcastTransitionTemplateId | ''
-														)}
-													title={boundarySpec?.rationale || resolvedTpl.description}
+													onclick={(e) => openListTransitionPopover(index, e)}
+													title={boundarySpec?.rationale || `${resolvedTr.label} · ${formatTransitionSummaryBadge(resolvedTr)} — Click to configure`}
 												>
-													<option value="">Default ({getTransitionTemplate(activeComp.defaultTransitionTemplate ?? 'standard_broadcast').shortBadge})</option>
-													{#each BROADCAST_TRANSITION_TEMPLATES as tpl (tpl.id)}
-														<option value={tpl.id}>{tpl.label} · {tpl.shortBadge}</option>
-													{/each}
-												</select>
+													<span class="boundary-glyph" aria-hidden="true">{formatTransitionGlyph(resolvedTr)}</span>
+													<span>{isCustomTransitionSpec(boundarySpec, defaultTplId) ? resolvedTr.label : 'Default'}</span>
+													<span class="boundary-badge">· {formatTransitionSummaryBadge(resolvedTr)}</span>
+												</button>
 												{#if boundarySpec?.rationale}
 													<span class="boundary-note" title={boundarySpec.rationale}>
 														{boundarySpec.rationale}
@@ -4753,6 +4824,28 @@
 								</li>
 							{/each}
 						</ol>
+
+						{#if listTransitionPopover && activeComp}
+							{@const popIdx = listTransitionPopover.index}
+							{@const popCue = activeItems[popIdx]}
+							{@const nextCue = activeItems[popIdx + 1]}
+							{@const fromItem = effectiveCatalogById.get(popCue?.id ?? '') ?? catalogById.get(popCue?.id ?? '')}
+							{@const toItem = effectiveCatalogById.get(nextCue?.id ?? '') ?? catalogById.get(nextCue?.id ?? '')}
+							<TransitionConfiguratorPopover
+								boundaryIndex={popIdx}
+								fromTitle={fromItem?.title || fromItem?.name || popCue?.id || `Cue #${popIdx + 1}`}
+								toTitle={toItem?.title || toItem?.name || nextCue?.id || `Cue #${popIdx + 2}`}
+								spec={popCue?.transitionToNext}
+								defaultTemplateId={activeComp.defaultTransitionTemplate ?? 'standard_broadcast'}
+								totalBoundaries={Math.max(0, activeItems.length - 1)}
+								x={listTransitionPopover.x}
+								y={listTransitionPopover.y}
+								{reviewOnly}
+								onUpdateSpec={(nextSpec) => setBoundaryTransitionSpec(popIdx, nextSpec)}
+								onApplyToAll={(nextSpec) => applyBoundaryTransitionToAll(nextSpec)}
+								onClose={() => (listTransitionPopover = null)}
+							/>
+						{/if}
 
 						{#if !reviewOnly}
 							<div
@@ -7136,18 +7229,34 @@
 		opacity: 0.65;
 	}
 	.boundary-select {
-		max-width: 15.5rem;
-		padding: 0.12rem 0.35rem;
+		display: inline-flex;
+		align-items: center;
+		gap: 0.3rem;
+		max-width: 19rem;
+		padding: 0.16rem 0.5rem;
 		border-radius: var(--radius-sm);
 		border: 1px solid var(--color-border-subtle);
 		background: var(--color-surface-bg);
 		color: var(--color-text-secondary);
 		font-size: var(--text-2xs);
+		cursor: pointer;
+	}
+	.boundary-select:hover:not(:disabled) {
+		border-color: var(--color-border-strong);
+		color: var(--color-text-primary);
 	}
 	.boundary-select.custom {
 		border-color: var(--color-accent-interactive-border);
 		color: var(--color-accent-interactive);
 		background: var(--color-accent-interactive-soft);
+	}
+	.boundary-glyph {
+		font-size: var(--text-xs);
+		line-height: 1;
+	}
+	.boundary-badge {
+		font-family: var(--font-mono);
+		opacity: 0.85;
 	}
 	.boundary-note {
 		overflow: hidden;

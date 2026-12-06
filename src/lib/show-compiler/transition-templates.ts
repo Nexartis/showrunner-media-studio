@@ -24,6 +24,435 @@ export type BroadcastTransitionTemplateId = (typeof BROADCAST_TRANSITION_TEMPLAT
 
 export type AudioFadeCurve = 'tri' | 'exp' | 'qsin' | 'log';
 
+export const VISUAL_TRANSITION_EFFECT_IDS = [
+	'none',
+	// Dissolves & Fades
+	'fade',
+	'dissolve',
+	'fadeblack',
+	'fadewhite',
+	'hblur',
+	'distance',
+	// Wipes
+	'smoothleft',
+	'smoothright',
+	'smoothup',
+	'smoothdown',
+	'wipeleft',
+	'wiperight',
+	'wipeup',
+	'wipedown',
+	// Slides
+	'slideleft',
+	'slideright',
+	'slideup',
+	'slidedown',
+	// Iris, Doors & Stylized FX
+	'circleopen',
+	'circleclose',
+	'circlecrop',
+	'rectcrop',
+	'vertopen',
+	'vertclose',
+	'horzopen',
+	'horzclose',
+	'radial',
+	'pixelize'
+] as const;
+
+export type VisualTransitionEffectId = (typeof VISUAL_TRANSITION_EFFECT_IDS)[number];
+export type VisualTransitionCategory = 'dissolves' | 'wipes' | 'slides' | 'stylized';
+
+export interface VisualTransitionEffectMeta {
+	readonly id: Exclude<VisualTransitionEffectId, 'none'>;
+	readonly label: string;
+	readonly shortLabel: string;
+	readonly category: VisualTransitionCategory;
+	readonly glyph: string;
+	readonly defaultDurationSeconds: number;
+	readonly description: string;
+}
+
+export const VISUAL_TRANSITION_EFFECTS: readonly VisualTransitionEffectMeta[] = [
+	// Dissolves & Fades
+	{
+		id: 'fade',
+		label: 'Crossfade',
+		shortLabel: 'Crossfade',
+		category: 'dissolves',
+		glyph: '◐',
+		defaultDurationSeconds: 0.75,
+		description: 'Smooth linear opacity crossfade directly from clip A into clip B.'
+	},
+	{
+		id: 'dissolve',
+		label: 'Film Dissolve',
+		shortLabel: 'Dissolve',
+		category: 'dissolves',
+		glyph: '░',
+		defaultDurationSeconds: 0.9,
+		description: 'Organic film-grain speckled dissolve between neighboring videos.'
+	},
+	{
+		id: 'fadeblack',
+		label: 'Dip to Black',
+		shortLabel: 'Dip Black',
+		category: 'dissolves',
+		glyph: '◑',
+		defaultDurationSeconds: 0.8,
+		description: 'Seamless xfade dip through black without a static dead-air gap.'
+	},
+	{
+		id: 'fadewhite',
+		label: 'Flash to White',
+		shortLabel: 'Flash White',
+		category: 'dissolves',
+		glyph: '✦',
+		defaultDurationSeconds: 0.5,
+		description: 'Bright exposure flash transition for high-energy drops and premieres.'
+	},
+	{
+		id: 'hblur',
+		label: 'Motion Blur Dissolve',
+		shortLabel: 'Blur Swap',
+		category: 'dissolves',
+		glyph: '≈',
+		defaultDurationSeconds: 0.65,
+		description: 'Horizontal whip-blur crossfade that melts fast motion smoothly.'
+	},
+	{
+		id: 'distance',
+		label: 'Luma Morph',
+		shortLabel: 'Luma Morph',
+		category: 'dissolves',
+		glyph: '◈',
+		defaultDurationSeconds: 0.85,
+		description: 'Luminance-keyed organic blend between bright and dark regions.'
+	},
+	// Wipes
+	{
+		id: 'smoothleft',
+		label: 'Smooth Wipe Left',
+		shortLabel: 'Soft ←',
+		category: 'wipes',
+		glyph: '◧',
+		defaultDurationSeconds: 0.65,
+		description: 'Feathered soft-edge sweep revealing the next video from the right.'
+	},
+	{
+		id: 'smoothright',
+		label: 'Smooth Wipe Right',
+		shortLabel: 'Soft →',
+		category: 'wipes',
+		glyph: '◨',
+		defaultDurationSeconds: 0.65,
+		description: 'Feathered soft-edge sweep revealing the next video from the left.'
+	},
+	{
+		id: 'smoothup',
+		label: 'Smooth Wipe Up',
+		shortLabel: 'Soft ↑',
+		category: 'wipes',
+		glyph: '⬒',
+		defaultDurationSeconds: 0.65,
+		description: 'Feathered vertical sweep rising smoothly from the bottom edge.'
+	},
+	{
+		id: 'smoothdown',
+		label: 'Smooth Wipe Down',
+		shortLabel: 'Soft ↓',
+		category: 'wipes',
+		glyph: '⬓',
+		defaultDurationSeconds: 0.65,
+		description: 'Feathered vertical sweep descending smoothly from the top edge.'
+	},
+	{
+		id: 'wipeleft',
+		label: 'Hard Wipe Left',
+		shortLabel: 'Wipe ←',
+		category: 'wipes',
+		glyph: '◅',
+		defaultDurationSeconds: 0.5,
+		description: 'Crisp broadcast hard-edge wipe sweeping right-to-left.'
+	},
+	{
+		id: 'wiperight',
+		label: 'Hard Wipe Right',
+		shortLabel: 'Wipe →',
+		category: 'wipes',
+		glyph: '▻',
+		defaultDurationSeconds: 0.5,
+		description: 'Crisp broadcast hard-edge wipe sweeping left-to-right.'
+	},
+	{
+		id: 'wipeup',
+		label: 'Hard Wipe Up',
+		shortLabel: 'Wipe ↑',
+		category: 'wipes',
+		glyph: '△',
+		defaultDurationSeconds: 0.5,
+		description: 'Crisp broadcast hard-edge wipe rising from the bottom.'
+	},
+	{
+		id: 'wipedown',
+		label: 'Hard Wipe Down',
+		shortLabel: 'Wipe ↓',
+		category: 'wipes',
+		glyph: '▽',
+		defaultDurationSeconds: 0.5,
+		description: 'Crisp broadcast hard-edge wipe dropping from the top.'
+	},
+	// Slides
+	{
+		id: 'slideleft',
+		label: 'Slide Left',
+		shortLabel: 'Slide ←',
+		category: 'slides',
+		glyph: '⇐',
+		defaultDurationSeconds: 0.55,
+		description: 'Incoming video pushes in cleanly from the right edge.'
+	},
+	{
+		id: 'slideright',
+		label: 'Slide Right',
+		shortLabel: 'Slide →',
+		category: 'slides',
+		glyph: '⇒',
+		defaultDurationSeconds: 0.55,
+		description: 'Incoming video pushes in cleanly from the left edge.'
+	},
+	{
+		id: 'slideup',
+		label: 'Slide Up',
+		shortLabel: 'Slide ↑',
+		category: 'slides',
+		glyph: '⇑',
+		defaultDurationSeconds: 0.55,
+		description: 'Incoming video rises in from below like a stage curtain.'
+	},
+	{
+		id: 'slidedown',
+		label: 'Slide Down',
+		shortLabel: 'Slide ↓',
+		category: 'slides',
+		glyph: '⇓',
+		defaultDurationSeconds: 0.55,
+		description: 'Incoming video drops in smoothly from the top.'
+	},
+	// Iris, Doors & Stylized FX
+	{
+		id: 'circleopen',
+		label: 'Iris Open',
+		shortLabel: 'Iris Open',
+		category: 'stylized',
+		glyph: '◎',
+		defaultDurationSeconds: 0.75,
+		description: 'Circular iris expands from center to reveal the next video.'
+	},
+	{
+		id: 'circleclose',
+		label: 'Iris Close',
+		shortLabel: 'Iris Close',
+		category: 'stylized',
+		glyph: '◉',
+		defaultDurationSeconds: 0.75,
+		description: 'Circular iris contracts inward onto the next video.'
+	},
+	{
+		id: 'circlecrop',
+		label: 'Iris Pulse',
+		shortLabel: 'Iris Pulse',
+		category: 'stylized',
+		glyph: '⊙',
+		defaultDurationSeconds: 0.8,
+		description: 'Classic circular squeeze through black and re-open into the next track.'
+	},
+	{
+		id: 'rectcrop',
+		label: 'Box Shutter',
+		shortLabel: 'Box Crop',
+		category: 'stylized',
+		glyph: '▣',
+		defaultDurationSeconds: 0.75,
+		description: 'Rectangular cinema shutter squeeze and re-open.'
+	},
+	{
+		id: 'vertopen',
+		label: 'Vertical Split Open',
+		shortLabel: 'Split ↕',
+		category: 'stylized',
+		glyph: '⇕',
+		defaultDurationSeconds: 0.65,
+		description: 'Frame splits open vertically from the center horizon.'
+	},
+	{
+		id: 'vertclose',
+		label: 'Vertical Split Close',
+		shortLabel: 'Close ↕',
+		category: 'stylized',
+		glyph: '⬍',
+		defaultDurationSeconds: 0.65,
+		description: 'Top and bottom curtains close in onto the next video.'
+	},
+	{
+		id: 'horzopen',
+		label: 'Barn Doors Open',
+		shortLabel: 'Doors ↔',
+		category: 'stylized',
+		glyph: '⇔',
+		defaultDurationSeconds: 0.65,
+		description: 'Center curtains part horizontally to reveal the next track.'
+	},
+	{
+		id: 'horzclose',
+		label: 'Barn Doors Close',
+		shortLabel: 'Doors ⬌',
+		category: 'stylized',
+		glyph: '⬌',
+		defaultDurationSeconds: 0.65,
+		description: 'Left and right doors sweep inward onto the next video.'
+	},
+	{
+		id: 'radial',
+		label: 'Clock Wipe',
+		shortLabel: 'Clock Wipe',
+		category: 'stylized',
+		glyph: '◔',
+		defaultDurationSeconds: 0.85,
+		description: '360° radar/clock sweep revealing the incoming video.'
+	},
+	{
+		id: 'pixelize',
+		label: 'Digital Pixelize',
+		shortLabel: 'Pixelize',
+		category: 'stylized',
+		glyph: '⊞',
+		defaultDurationSeconds: 0.7,
+		description: 'Retro mosaic block dissolve — great for synthwave and electronic sets.'
+	}
+] as const;
+
+export const TRANSITION_DIP_COLORS = ['black', 'white'] as const;
+export type TransitionDipColor = (typeof TRANSITION_DIP_COLORS)[number];
+
+export const TRANSITION_EDGE_EFFECTS = ['none', 'blur', 'desaturate', 'vignette'] as const;
+export type TransitionEdgeEffect = (typeof TRANSITION_EDGE_EFFECTS)[number];
+
+export const AUDIO_FADE_CURVE_OPTIONS: readonly {
+	readonly id: AudioFadeCurve;
+	readonly label: string;
+	readonly hint: string;
+}[] = [
+	{ id: 'tri', label: 'Linear', hint: 'Even broadcast fade' },
+	{ id: 'exp', label: 'Warm Exp', hint: 'Natural musical decay' },
+	{ id: 'qsin', label: 'Smooth S', hint: 'Constant-power curve' },
+	{ id: 'log', label: 'Fast Drop', hint: 'Quick punchy rolloff' }
+] as const;
+
+export const EDGE_EFFECT_OPTIONS: readonly {
+	readonly id: TransitionEdgeEffect;
+	readonly label: string;
+	readonly hint: string;
+}[] = [
+	{ id: 'none', label: 'Clean', hint: 'No extra optical filter' },
+	{ id: 'blur', label: 'Focus Blur', hint: 'Soft out-of-focus tail' },
+	{ id: 'desaturate', label: 'Mono Drain', hint: 'Color drains to B&W on fade' },
+	{ id: 'vignette', label: 'Vignette', hint: 'Cinematic edge darken on fade' }
+] as const;
+
+export interface CuratedTransitionCombo {
+	readonly id: string;
+	readonly label: string;
+	readonly glyph: string;
+	readonly badge: string;
+	readonly spec: CueTransitionSpec;
+}
+
+export const CURATED_TRANSITION_COMBOS: readonly CuratedTransitionCombo[] = [
+	{
+		id: 'combo_crossfade',
+		label: 'Smooth Crossfade',
+		glyph: '◐',
+		badge: '0.8s blend',
+		spec: {
+			templateId: 'standard_broadcast',
+			visualEffect: 'fade',
+			effectDurationSeconds: 0.8,
+			audioCurve: 'qsin',
+			source: 'operator'
+		}
+	},
+	{
+		id: 'combo_film_dissolve',
+		label: 'Film Dissolve',
+		glyph: '░',
+		badge: '1.0s film',
+		spec: {
+			templateId: 'standard_broadcast',
+			visualEffect: 'dissolve',
+			effectDurationSeconds: 1.0,
+			audioCurve: 'exp',
+			source: 'operator'
+		}
+	},
+	{
+		id: 'combo_flash_white',
+		label: 'Flash White Drop',
+		glyph: '✦',
+		badge: '0.45s flash',
+		spec: {
+			templateId: 'tight_bumper',
+			visualEffect: 'fadewhite',
+			effectDurationSeconds: 0.45,
+			dipColor: 'white',
+			audioCurve: 'qsin',
+			source: 'operator'
+		}
+	},
+	{
+		id: 'combo_whip_wipe',
+		label: 'Soft Whip Wipe',
+		glyph: '◧',
+		badge: '0.6s sweep',
+		spec: {
+			templateId: 'tight_bumper',
+			visualEffect: 'smoothleft',
+			effectDurationSeconds: 0.6,
+			audioCurve: 'qsin',
+			source: 'operator'
+		}
+	},
+	{
+		id: 'combo_motion_blur',
+		label: 'Motion Blur Swap',
+		glyph: '≈',
+		badge: '0.65s blur',
+		spec: {
+			templateId: 'standard_broadcast',
+			visualEffect: 'hblur',
+			effectDurationSeconds: 0.65,
+			audioCurve: 'qsin',
+			source: 'operator'
+		}
+	},
+	{
+		id: 'combo_focus_breath',
+		label: 'Focus Blur Breath',
+		glyph: '◎',
+		badge: '1.2s blur dip',
+		spec: {
+			templateId: 'dramatic_breath',
+			visualEffect: 'none',
+			edgeEffect: 'blur',
+			fadeOutSeconds: 1.2,
+			pauseSeconds: 1.4,
+			fadeInSeconds: 0.5,
+			audioCurve: 'exp',
+			source: 'operator'
+		}
+	}
+] as const;
+
 export type EndingCadence = 'dramatic_tail' | 'hard_stop' | 'soft_fade' | 'ambient_hold';
 export type OpeningCadence = 'cold_open' | 'fade_in' | 'ambient_build';
 export type EnergyBand = 'chill' | 'mid' | 'upbeat' | 'high';
@@ -140,6 +569,11 @@ const TEMPLATE_BY_ID = new Map<BroadcastTransitionTemplateId, BroadcastTransitio
 	BROADCAST_TRANSITION_TEMPLATES.map((template) => [template.id, template])
 );
 
+const VISUAL_EFFECT_BY_ID = new Map<
+	Exclude<VisualTransitionEffectId, 'none'>,
+	VisualTransitionEffectMeta
+>(VISUAL_TRANSITION_EFFECTS.map((fx) => [fx.id, fx]));
+
 export interface CueTransitionSpec {
 	templateId: BroadcastTransitionTemplateId;
 	fadeOutSeconds?: number;
@@ -147,6 +581,10 @@ export interface CueTransitionSpec {
 	pauseSeconds?: number;
 	fadeInSeconds?: number;
 	audioCurve?: AudioFadeCurve;
+	visualEffect?: VisualTransitionEffectId;
+	effectDurationSeconds?: number;
+	dipColor?: TransitionDipColor;
+	edgeEffect?: TransitionEdgeEffect;
 	rationale?: string;
 	source?: 'auto' | 'agent' | 'operator';
 }
@@ -160,6 +598,11 @@ export interface ResolvedBoundaryTransition {
 	pauseSeconds: number;
 	fadeInSeconds: number;
 	audioCurve: AudioFadeCurve;
+	visualEffect: VisualTransitionEffectId;
+	effectDurationSeconds: number;
+	xfadeFrames: number;
+	dipColor: TransitionDipColor;
+	edgeEffect: TransitionEdgeEffect;
 	fadeOutFrames: number;
 	holdLastFrameFrames: number;
 	pauseFrames: number;
@@ -170,6 +613,25 @@ export interface ResolvedBoundaryTransition {
 
 export function isBroadcastTransitionTemplateId(value: unknown): value is BroadcastTransitionTemplateId {
 	return typeof value === 'string' && TEMPLATE_BY_ID.has(value as BroadcastTransitionTemplateId);
+}
+
+export function isVisualTransitionEffectId(value: unknown): value is VisualTransitionEffectId {
+	return value === 'none' || (typeof value === 'string' && VISUAL_EFFECT_BY_ID.has(value as Exclude<VisualTransitionEffectId, 'none'>));
+}
+
+export function isTransitionDipColor(value: unknown): value is TransitionDipColor {
+	return value === 'black' || value === 'white';
+}
+
+export function isTransitionEdgeEffect(value: unknown): value is TransitionEdgeEffect {
+	return value === 'none' || value === 'blur' || value === 'desaturate' || value === 'vignette';
+}
+
+export function getVisualTransitionEffect(
+	effectId?: VisualTransitionEffectId | string | null
+): VisualTransitionEffectMeta | null {
+	if (!effectId || effectId === 'none') return null;
+	return VISUAL_EFFECT_BY_ID.get(effectId as Exclude<VisualTransitionEffectId, 'none'>) ?? null;
 }
 
 export function getTransitionTemplate(
@@ -192,6 +654,23 @@ export function resolveBoundaryTransition(
 	fallbackTemplateId: BroadcastTransitionTemplateId = 'standard_broadcast'
 ): ResolvedBoundaryTransition {
 	const template = getTransitionTemplate(spec?.templateId ?? fallbackTemplateId);
+	const visualEffect: VisualTransitionEffectId = isVisualTransitionEffectId(spec?.visualEffect)
+		? spec.visualEffect
+		: 'none';
+	const effectMeta = getVisualTransitionEffect(visualEffect);
+	const rawEffectDur =
+		visualEffect !== 'none'
+			? clampSeconds(
+					spec?.effectDurationSeconds,
+					effectMeta?.defaultDurationSeconds ?? 0.75,
+					3.0
+				)
+			: 0;
+	const effectDurationSeconds = visualEffect !== 'none' ? Math.max(0.2, rawEffectDur) : 0;
+	const dipColor: TransitionDipColor = isTransitionDipColor(spec?.dipColor) ? spec.dipColor : 'black';
+	const edgeEffect: TransitionEdgeEffect = isTransitionEdgeEffect(spec?.edgeEffect)
+		? spec.edgeEffect
+		: 'none';
 	const fadeOutSeconds = clampSeconds(spec?.fadeOutSeconds, template.fadeOutSeconds, 6);
 	const holdLastFrameSeconds = clampSeconds(spec?.holdLastFrameSeconds, template.holdLastFrameSeconds, 4);
 	const pauseSeconds = clampSeconds(spec?.pauseSeconds, template.pauseSeconds, 8);
@@ -199,13 +678,20 @@ export function resolveBoundaryTransition(
 	const audioCurve = spec?.audioCurve ?? template.audioCurve;
 	return {
 		templateId: template.id,
-		label: template.label,
-		shortBadge: template.shortBadge,
+		label: effectMeta ? effectMeta.label : template.label,
+		shortBadge: effectMeta
+			? `${effectMeta.shortLabel} · ${effectDurationSeconds.toFixed(effectDurationSeconds % 1 === 0 ? 1 : 2)}s`
+			: template.shortBadge,
 		fadeOutSeconds,
 		holdLastFrameSeconds,
 		pauseSeconds,
 		fadeInSeconds,
 		audioCurve,
+		visualEffect,
+		effectDurationSeconds,
+		xfadeFrames: visualEffect !== 'none' ? Math.round(effectDurationSeconds * fps) : 0,
+		dipColor,
+		edgeEffect,
 		fadeOutFrames: Math.round(fadeOutSeconds * fps),
 		holdLastFrameFrames: Math.round(holdLastFrameSeconds * fps),
 		pauseFrames: Math.round(pauseSeconds * fps),
@@ -213,6 +699,62 @@ export function resolveBoundaryTransition(
 		...(spec?.rationale ? { rationale: spec.rationale } : {}),
 		...(spec?.source ? { source: spec.source } : {})
 	};
+}
+
+export function formatTransitionGlyph(resolved: ResolvedBoundaryTransition): string {
+	const effectMeta = getVisualTransitionEffect(resolved.visualEffect);
+	if (effectMeta) return effectMeta.glyph;
+	if (resolved.dipColor === 'white') return '✦';
+	if (resolved.templateId === 'hard_cut') return '⚡';
+	if (resolved.edgeEffect === 'blur') return '◎';
+	if (resolved.edgeEffect === 'desaturate') return '◐';
+	if (resolved.edgeEffect === 'vignette') return '▣';
+	return '⇄';
+}
+
+export function formatTransitionSummaryBadge(resolved: ResolvedBoundaryTransition): string {
+	const effectMeta = getVisualTransitionEffect(resolved.visualEffect);
+	if (effectMeta) {
+		const dur = `${Number(resolved.effectDurationSeconds.toFixed(2))}s`;
+		return `${effectMeta.shortLabel} · ${dur}`;
+	}
+	const parts: string[] = [];
+	if (resolved.fadeOutSeconds === 0 && resolved.pauseSeconds === 0 && resolved.fadeInSeconds === 0) {
+		parts.push('Hard cut');
+	} else {
+		if (resolved.holdLastFrameSeconds > 0) parts.push(`${Number(resolved.holdLastFrameSeconds.toFixed(2))}s hold`);
+		const dipPrefix = resolved.dipColor === 'white' ? 'flash' : 'dip';
+		parts.push(`${Number(resolved.fadeOutSeconds.toFixed(2))}s ${dipPrefix}`);
+		if (resolved.pauseSeconds > 0) parts.push(`${Number(resolved.pauseSeconds.toFixed(2))}s`);
+	}
+	if (resolved.edgeEffect !== 'none') {
+		const fxName =
+			resolved.edgeEffect === 'blur'
+				? 'Blur'
+				: resolved.edgeEffect === 'desaturate'
+					? 'Mono'
+					: 'Vignette';
+		parts.push(fxName);
+	}
+	return parts.join(' · ');
+}
+
+export function isCustomTransitionSpec(
+	spec: CueTransitionSpec | undefined | null,
+	defaultTemplateId: BroadcastTransitionTemplateId
+): boolean {
+	if (!spec) return false;
+	if (spec.visualEffect && spec.visualEffect !== 'none') return true;
+	if (spec.dipColor && spec.dipColor !== 'black') return true;
+	if (spec.edgeEffect && spec.edgeEffect !== 'none') return true;
+	if (spec.templateId !== defaultTemplateId) return true;
+	const tpl = getTransitionTemplate(defaultTemplateId);
+	if (spec.fadeOutSeconds !== undefined && Math.abs(spec.fadeOutSeconds - tpl.fadeOutSeconds) > 0.001) return true;
+	if (spec.holdLastFrameSeconds !== undefined && Math.abs(spec.holdLastFrameSeconds - tpl.holdLastFrameSeconds) > 0.001) return true;
+	if (spec.pauseSeconds !== undefined && Math.abs(spec.pauseSeconds - tpl.pauseSeconds) > 0.001) return true;
+	if (spec.fadeInSeconds !== undefined && Math.abs(spec.fadeInSeconds - tpl.fadeInSeconds) > 0.001) return true;
+	if (spec.audioCurve !== undefined && spec.audioCurve !== tpl.audioCurve) return true;
+	return false;
 }
 
 export interface BoundaryCueAnalysisContext {

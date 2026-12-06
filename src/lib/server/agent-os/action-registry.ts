@@ -102,6 +102,9 @@ import { getOrCreateShowCompilerEngine } from '../show-compiler/engine';
 import { invalidateExternalDriveCache } from '../show-compiler/external-drive';
 import {
 	BROADCAST_TRANSITION_TEMPLATE_IDS,
+	TRANSITION_DIP_COLORS,
+	TRANSITION_EDGE_EFFECTS,
+	VISUAL_TRANSITION_EFFECT_IDS,
 	getTransitionTemplate
 } from '../../show-compiler/transition-templates';
 import { getAgentOsHub, type AgentOsSessionHub } from './session-hub';
@@ -2802,6 +2805,11 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 							fadeOutSeconds: z.number().min(0).max(6).optional(),
 							holdLastFrameSeconds: z.number().min(0).max(4).optional(),
 							fadeInSeconds: z.number().min(0).max(6).optional(),
+							audioCurve: z.enum(['tri', 'exp', 'qsin', 'log']).optional(),
+							visualEffect: z.enum(VISUAL_TRANSITION_EFFECT_IDS).optional(),
+							effectDurationSeconds: z.number().min(0.2).max(3).optional(),
+							dipColor: z.enum(TRANSITION_DIP_COLORS).optional(),
+							edgeEffect: z.enum(TRANSITION_EDGE_EFFECTS).optional(),
 							rationale: z.string().max(400).optional()
 						})
 					)
@@ -2841,7 +2849,19 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 							holdLastFrameSeconds: boundary.holdLastFrameSeconds ?? tpl.holdLastFrameSeconds,
 							pauseSeconds: boundary.pauseSeconds ?? tpl.pauseSeconds,
 							fadeInSeconds: boundary.fadeInSeconds ?? tpl.fadeInSeconds,
-							audioCurve: tpl.audioCurve,
+							audioCurve: boundary.audioCurve ?? tpl.audioCurve,
+							...(boundary.visualEffect && boundary.visualEffect !== 'none'
+								? { visualEffect: boundary.visualEffect }
+								: {}),
+							...(boundary.visualEffect && boundary.visualEffect !== 'none' && boundary.effectDurationSeconds !== undefined
+								? { effectDurationSeconds: boundary.effectDurationSeconds }
+								: {}),
+							...(boundary.dipColor && boundary.dipColor !== 'black'
+								? { dipColor: boundary.dipColor }
+								: {}),
+							...(boundary.edgeEffect && boundary.edgeEffect !== 'none'
+								? { edgeEffect: boundary.edgeEffect }
+								: {}),
 							...(boundary.rationale ? { rationale: boundary.rationale } : {}),
 							source: 'agent'
 						}
