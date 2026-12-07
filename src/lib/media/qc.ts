@@ -265,11 +265,11 @@ export function inspectDeliveryBumper(options: {
 	}
 
 	const passed = findings.every((item) => item.severity !== 'blocker');
-	const measured = deliveryBroadcastReceipt(options.artifact, profile);
+	const probedReceipt = deliveryBroadcastReceipt(options.artifact, profile);
 	const broadcastReceipt =
-		measured && !passed
-			? { ...measured, status: 'fail' as const, approval: null, allowedClaims: [] as const }
-			: measured;
+		probedReceipt && !passed
+			? { ...probedReceipt, status: 'fail' as const, approval: null, allowedClaims: [] as const }
+			: probedReceipt;
 	return {
 		schema: 'media-studio-quality-report/v1',
 		profileId: profile.id,
@@ -301,7 +301,16 @@ function deliveryBroadcastReceipt(
 		signer: 'media-studio-qc',
 		policy: profile.id,
 		scope: 'delivery-bumper',
-		limits
+		limits,
+		// These values come from a real ffprobe of the custodied artifact, so
+		// the receipt must report them as probed, never caller-declared. The
+		// witness binds that probe to the exact artifact digest and records
+		// the instant this in-process QC consumed the probe result.
+		measurementSource: 'probed',
+		probeEvidence: {
+			artifactSha256: artifact.sha256,
+			measuredAt: new Date().toISOString()
+		}
 	});
 }
 

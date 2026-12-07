@@ -17,7 +17,13 @@ import {
 	type ProviderPollResult,
 	type SafeProviderObservation
 } from './contracts';
-import { D1GenerationLedger, type GenerationJobRecord, type GenerationLedgerPort } from './ledger';
+import {
+	D1GenerationLedger,
+	GENERATION_COST_UNPRICED,
+	GENERATION_COST_UNRECORDED,
+	type GenerationJobRecord,
+	type GenerationLedgerPort
+} from './ledger';
 import {
 	assertProviderAdmission,
 	createGenerationProvider,
@@ -250,24 +256,68 @@ function actualMicrousd(
 	return Math.ceil(usage.completionTokens * rate);
 }
 
-async function reconcileTerminal(input: {
+/**
+ * Terminal budget settlement, shared by every terminal path (success, failure,
+ * cancellation and submission unknowns).
+ *
+ * - priceable usage → reconcile the reservation against the last known usage;
+ * - usage present but unpriceable → record the known tokens on the job, release
+ *   capacity, and emit a `generation_cost_unpriced` finding;
+ * - no usage at all → release capacity and emit `missingUsageClass`
+ *   (`generation_cost_unrecorded` for unknown spend, `generation_cost_unpriced`
+ *   for a terminal success whose usage never arrived).
+ *
+ * Settlement never throws away the obligation: an unpriceable or unknown charge
+ * is receipted as a classified finding instead of being dropped, and the
+ * reservation can never be left `reserved` after the job itself moved terminal.
+ * Exported so the money contract is directly testable.
+ */
+export async function settleTerminalBudget(input: {
 	env: GenerationRuntimeEnv;
 	ledger: GenerationLedgerPort;
 	step: WorkflowStepPort;
 	jobId: string;
-	observation: SafeProviderObservation;
+	observation?: SafeProviderObservation;
+	reason: string;
+	missingUsageClass: typeof GENERATION_COST_UNRECORDED | typeof GENERATION_COST_UNPRICED;
 	stepName: string;
 }): Promise<void> {
-	const usage = input.observation.usage;
+	const usage = input.observation?.usage;
+	const outcome = input.observation?.status ?? input.reason;
 	await input.step.do(input.stepName, async () => {
-		await input.ledger.reconcileBudget({
-			jobId: input.jobId,
-			actualMicrousd: actualMicrousd(input.env, usage),
-			completionTokens: usage?.completionTokens,
-			totalTokens: usage?.totalTokens,
-			outcome: input.observation.status
+		if (usage && Number.isSafeInteger(usage.completionTokens)) {
+			let pricedMicrousd: number;
+			try {
+				// Only pricing failures are handled here. A D1 failure must
+				// propagate so the durable step retries instead of being
+				// misclassified as unpriceable spend.
+				pricedMicrousd = actualMicrousd(input.env, usage);
+			} catch {
+				await input.ledger.releaseBudget(input.jobId, input.reason, {
+					class: GENERATION_COST_UNPRICED,
+					detail: `Provider usage of ${usage.completionTokens} completion / ${usage.totalTokens ?? 'unknown'} total tokens could not be priced under the configured usage rate`,
+					completionTokens: usage.completionTokens,
+					...(usage.totalTokens === undefined ? {} : { totalTokens: usage.totalTokens })
+				});
+				return { released: true, finding: GENERATION_COST_UNPRICED };
+			}
+			await input.ledger.reconcileBudget({
+				jobId: input.jobId,
+				actualMicrousd: pricedMicrousd,
+				completionTokens: usage.completionTokens,
+				totalTokens: usage.totalTokens,
+				outcome
+			});
+			return { reconciled: true };
+		}
+		await input.ledger.releaseBudget(input.jobId, input.reason, {
+			class: input.missingUsageClass,
+			detail:
+				input.missingUsageClass === GENERATION_COST_UNPRICED
+					? 'Provider terminal success carried no priceable token usage; spend is unpriced and recorded as a classified finding'
+					: 'Provider spend is unknown: the terminal outcome carried no usable token usage; recorded as a classified finding rather than assumed zero'
 		});
-		return { reconciled: true };
+		return { released: true, finding: input.missingUsageClass };
 	});
 }
 
@@ -284,24 +334,42 @@ async function processCancellation(input: {
 		input.providerFactory().requestCancellation(input.providerJobId)
 	);
 	if (attempt.outcome === 'cancellation_unknown') {
-		return {
-			job: await input.step.do(`record-cancellation-unknown-${input.stepSuffix}`, () =>
-				input.ledger.markCancellationUnknown(input.job.jobId, attempt.message)
-			),
-			terminal: true
-		};
+		const job = await input.step.do(`record-cancellation-unknown-${input.stepSuffix}`, () =>
+			input.ledger.markCancellationUnknown(input.job.jobId, attempt.message)
+		);
+		// The cancel request may have reached the provider, so the previous
+		// snapshot is the last known usage. Settle it — a terminal state with a
+		// live reservation held forever is the defect this closes.
+		await settleTerminalBudget({
+			env: input.env,
+			ledger: input.ledger,
+			step: input.step,
+			jobId: input.job.jobId,
+			observation: toSafeProviderObservation(attempt.previousSnapshot),
+			reason: 'provider_cancellation_unknown',
+			missingUsageClass: GENERATION_COST_UNRECORDED,
+			stepName: `settle-cancellation-unknown-budget-${input.stepSuffix}`
+		});
+		return { job, terminal: true };
 	}
 	if (attempt.outcome === 'rejected') {
-		return {
-			job: await input.step.do(`record-cancellation-failure-${input.stepSuffix}`, () =>
-				input.ledger.markFailed(
-					input.job.jobId,
-					'provider_cancellation_rejected',
-					attempt.error.message
-				)
-			),
-			terminal: true
-		};
+		const job = await input.step.do(`record-cancellation-failure-${input.stepSuffix}`, () =>
+			input.ledger.markFailed(
+				input.job.jobId,
+				'provider_cancellation_rejected',
+				attempt.error.message
+			)
+		);
+		await settleTerminalBudget({
+			env: input.env,
+			ledger: input.ledger,
+			step: input.step,
+			jobId: input.job.jobId,
+			reason: 'provider_cancellation_rejected',
+			missingUsageClass: GENERATION_COST_UNRECORDED,
+			stepName: `settle-cancellation-rejected-budget-${input.stepSuffix}`
+		});
+		return { job, terminal: true };
 	}
 	const observed = await input.step.do(`record-cancellation-state-${input.stepSuffix}`, () =>
 		input.ledger.recordProviderObservation(
@@ -310,12 +378,14 @@ async function processCancellation(input: {
 		)
 	);
 	if (['cancelled', 'failed', 'expired'].includes(observed.state)) {
-		await reconcileTerminal({
+		await settleTerminalBudget({
 			env: input.env,
 			ledger: input.ledger,
 			step: input.step,
 			jobId: input.job.jobId,
 			observation: toSafeProviderObservation(attempt.snapshot),
+			reason: `provider_${observed.state}`,
+			missingUsageClass: GENERATION_COST_UNRECORDED,
 			stepName: `reconcile-cancellation-budget-${input.stepSuffix}`
 		});
 	}
@@ -376,10 +446,25 @@ export async function runGenerationWorkflow(
 		job.state === 'rejected' ||
 		job.state === 'quarantined' ||
 		job.state === 'failed' ||
-		job.state === 'submission_unknown' ||
-		job.state === 'cancelled' ||
-		job.state === 'cancellation_unknown'
+		job.state === 'cancelled'
 	) {
+		return result(job);
+	}
+	// A previous attempt can move the job terminal before its reservation is
+	// settled (the cancellation-unknown and submission-unknown paths transition
+	// state only). Settlement is idempotent — a released or reconciled
+	// reservation is a no-op — so replay repairs the reservation instead of
+	// leaving it `reserved` forever.
+	if (job.state === 'cancellation_unknown' || job.state === 'submission_unknown') {
+		await settleTerminalBudget({
+			env,
+			ledger,
+			step,
+			jobId: params.jobId,
+			reason: `provider_${job.state}`,
+			missingUsageClass: GENERATION_COST_UNRECORDED,
+			stepName: `settle-${job.state}-replay`
+		});
 		return result(job);
 	}
 	if (job.state === 'ingesting' && job.rawCustody) {
@@ -436,6 +521,19 @@ export async function runGenerationWorkflow(
 			job = await step.do('record-submission-unknown', () =>
 				ledger.recordSubmissionOutcome(params.jobId, unknown)
 			);
+			// A paid call may have started and no provider job id exists, so the
+			// spend is unknown. Release capacity and receipt the classified
+			// finding; late-arriving provider spend still reconciles onto the
+			// released reservation.
+			await settleTerminalBudget({
+				env,
+				ledger,
+				step,
+				jobId: params.jobId,
+				reason: 'provider_submission_unknown',
+				missingUsageClass: GENERATION_COST_UNRECORDED,
+				stepName: 'settle-submission-unknown-budget'
+			});
 			return result(job);
 		}
 
@@ -481,6 +579,18 @@ export async function runGenerationWorkflow(
 			});
 			return result(job);
 		}
+		if (submission.outcome === 'submission_unknown') {
+			await settleTerminalBudget({
+				env,
+				ledger,
+				step,
+				jobId: params.jobId,
+				reason: 'provider_submission_unknown',
+				missingUsageClass: GENERATION_COST_UNRECORDED,
+				stepName: 'settle-submission-unknown-budget'
+			});
+			return result(job);
+		}
 		if (submission.outcome !== 'accepted') return result(job);
 	}
 
@@ -506,6 +616,7 @@ export async function runGenerationWorkflow(
 		if (cancellation.terminal) return result(job);
 	}
 
+	let lastObservation: SafeProviderObservation | undefined;
 	for (let pollNumber = 0; pollNumber < MAX_POLLS; pollNumber += 1) {
 		job = await step.do(`read-cancellation-state-${pollNumber}`, () => ledger.getJob(params.jobId));
 		if (job.state === 'cancel_requested') {
@@ -536,8 +647,18 @@ export async function runGenerationWorkflow(
 			job = await step.do(`record-provider-failure-${pollNumber}`, () =>
 				ledger.markFailed(params.jobId, classified.errorClass, classified.message)
 			);
+			await settleTerminalBudget({
+				env,
+				ledger,
+				step,
+				jobId: params.jobId,
+				reason: classified.errorClass,
+				missingUsageClass: GENERATION_COST_UNRECORDED,
+				stepName: `settle-provider-failure-budget-${pollNumber}`
+			});
 			return result(job);
 		}
+		lastObservation = poll.observation;
 
 		if (poll.observation.status === 'succeeded' && !poll.custody) {
 			const missingOutput = new GenerationWorkerError(
@@ -548,6 +669,16 @@ export async function runGenerationWorkflow(
 			job = await step.do('record-missing-provider-output', () =>
 				ledger.markFailed(params.jobId, missingOutput.errorClass, missingOutput.message)
 			);
+			await settleTerminalBudget({
+				env,
+				ledger,
+				step,
+				jobId: params.jobId,
+				observation: poll.observation,
+				reason: missingOutput.errorClass,
+				missingUsageClass: GENERATION_COST_UNRECORDED,
+				stepName: 'settle-missing-provider-output-budget'
+			});
 			return result(job);
 		}
 		job = await step.do(`record-provider-state-${pollNumber}`, () =>
@@ -556,12 +687,18 @@ export async function runGenerationWorkflow(
 		if (poll.observation.status === 'succeeded' && poll.custody) {
 			const custody = poll.custody;
 			await step.do('mark-output-ingesting', () => ledger.markIngesting(params.jobId));
-			await reconcileTerminal({
+			// A succeeded terminal that cannot be priced (no usage, or no usage
+			// rate) still owns the obligation: record the finding, release the
+			// capacity, and continue the ingest instead of throwing out of the
+			// step and stranding the job `ingesting` with a live reservation.
+			await settleTerminalBudget({
 				env,
 				ledger,
 				step,
 				jobId: params.jobId,
 				observation: poll.observation,
+				reason: 'provider_succeeded',
+				missingUsageClass: GENERATION_COST_UNPRICED,
 				stepName: 'reconcile-success-budget'
 			});
 			job = await step.do('record-raw-r2-custody', () =>
@@ -578,12 +715,14 @@ export async function runGenerationWorkflow(
 			return result(job);
 		}
 		if (poll.observation.status !== 'queued' && poll.observation.status !== 'running') {
-			await reconcileTerminal({
+			await settleTerminalBudget({
 				env,
 				ledger,
 				step,
 				jobId: params.jobId,
 				observation: poll.observation,
+				reason: `provider_${poll.observation.status}`,
+				missingUsageClass: GENERATION_COST_UNRECORDED,
 				stepName: `reconcile-terminal-budget-${pollNumber}`
 			});
 			return result(job);
@@ -599,6 +738,16 @@ export async function runGenerationWorkflow(
 	job = await step.do('record-provider-poll-limit', () =>
 		ledger.markFailed(params.jobId, pollLimit.errorClass, pollLimit.message)
 	);
+	await settleTerminalBudget({
+		env,
+		ledger,
+		step,
+		jobId: params.jobId,
+		observation: lastObservation,
+		reason: pollLimit.errorClass,
+		missingUsageClass: GENERATION_COST_UNRECORDED,
+		stepName: 'settle-provider-poll-limit-budget'
+	});
 	return result(job);
 }
 

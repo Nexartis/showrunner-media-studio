@@ -591,25 +591,36 @@ export class D1CloudGenerationAdmissionStore
 			.bind(jobId)
 			.first<{ reserved_microusd: number }>();
 		if (!reservation) return;
+		// Claim the reservation first and require exactly one changed row. A
+		// concurrent reconcile moves the row out of 'reserved', so a second
+		// release cannot decrement the daily budget for someone else's job.
+		const claim = await this.db
+			.prepare(
+				`UPDATE generation_budget_reservations SET state = 'released', release_reason = ?,
+				 reconciled_at = ? WHERE job_id = ? AND state = 'reserved'`
+			)
+			.bind(reason, at, jobId)
+			.run();
+		if ((claim.meta?.changes ?? 0) !== 1) return;
 		await this.db.batch([
 			this.db
 				.prepare(
 					`UPDATE generation_daily_budgets SET reserved_microusd = reserved_microusd - ?,
 					 updated_at = ? WHERE (tenant_ref, budget_day) = (
 					 SELECT tenant_ref, budget_day FROM generation_budget_reservations
-					 WHERE job_id = ? AND state = 'reserved'
+					 WHERE job_id = ? AND state = 'released' AND release_reason = ? AND reconciled_at = ?
 					 ) AND reserved_microusd >= ?`
 				)
-				.bind(reservation.reserved_microusd, at, jobId, reservation.reserved_microusd),
+				.bind(reservation.reserved_microusd, at, jobId, reason, at, reservation.reserved_microusd),
 			this.db
 				.prepare(
-					`UPDATE generation_budget_reservations SET state = 'released', release_reason = ?,
-					 reconciled_at = ? WHERE job_id = ? AND state = 'reserved'`
+					`UPDATE generation_jobs SET reserved_microusd = 0 WHERE job_id = ?
+					 AND EXISTS (
+					 SELECT 1 FROM generation_budget_reservations
+					 WHERE job_id = ? AND state = 'released' AND release_reason = ? AND reconciled_at = ?
+					 )`
 				)
-				.bind(reason, at, jobId),
-			this.db
-				.prepare('UPDATE generation_jobs SET reserved_microusd = 0 WHERE job_id = ?')
-				.bind(jobId)
+				.bind(jobId, jobId, reason, at)
 		]);
 	}
 

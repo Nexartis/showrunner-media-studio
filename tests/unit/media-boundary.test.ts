@@ -36,6 +36,15 @@ describe('media containment boundary', () => {
 		expect(verdict.allowed === true && verdict.canonical).toBe(realpathSync(media));
 	});
 
+	it('includes the configured incoming root so Label Review can save admitted sources', () => {
+		const incoming = sandbox();
+		const media = join(incoming, 'admitted.mp4');
+		writeFileSync(media, 'x');
+		const roots = resolveMediaRoots({ MEDIA_STUDIO_INCOMING_ROOT: incoming });
+		expect(roots.roots).toContain(resolve(incoming));
+		expect(checkContainment(media, roots.roots).allowed).toBe(true);
+	});
+
 	it('refuses a file outside every allowed root', () => {
 		const root = sandbox();
 		const outside = sandbox();
@@ -57,6 +66,30 @@ describe('media containment boundary', () => {
 			const verdict = checkContainment(join(root, name), [root]);
 			expect(verdict.allowed, `${name} must be refused`).toBe(false);
 		}
+	});
+
+	it('refuses credential files and directories wherever they sit in an allowed root', () => {
+		const root = sandbox();
+		const credentialPaths: Array<[string, string]> = [
+			['.npmrc', '//registry:_authToken=secret'],
+			['.netrc', 'machine example login x password y'],
+			['.git-credentials', 'https://user:pass@example'],
+			[join('.aws', 'credentials'), '[default]'],
+			[join('.ssh', 'id_rsa'), 'PRIVATE KEY'],
+			[join('.docker', 'config.json'), '{}'],
+			[join('.kube', 'config'), 'apiVersion: v1'],
+			[join('.config', 'gcloud', 'credentials.db'), 'gcloud']
+		];
+		for (const [relativePath, contents] of credentialPaths) {
+			const target = join(root, relativePath);
+			mkdirSync(join(target, '..'), { recursive: true });
+			writeFileSync(target, contents);
+			const verdict = checkContainment(target, [root]);
+			expect(verdict.allowed, `${relativePath} must be refused`).toBe(false);
+		}
+		const media = join(root, 'clip.mp4');
+		writeFileSync(media, 'x');
+		expect(checkContainment(media, [root]).allowed).toBe(true);
 	});
 
 	it('refuses a symlink that escapes an allowed root', () => {
@@ -108,5 +141,18 @@ describe('media containment boundary', () => {
 	it('refuses a relative configured artifact root', () => {
 		const { artifactRoot } = resolveMediaRoots({ MEDIA_STUDIO_ARTIFACT_ROOT: 'relative/path' });
 		expect(artifactRoot.endsWith(join('.media-studio', 'artifacts'))).toBe(true);
+	});
+
+	it('emits an absent configured root as an absolute boundary without touching the disk', () => {
+		const missing = join(sandbox(), 'not-created-yet');
+		const { roots } = resolveMediaRoots({
+			MEDIA_STUDIO_SOURCE_ROOTS_JSON: JSON.stringify([missing])
+		});
+		expect(roots).toContain(resolve(missing));
+	});
+
+	it('keeps the default showrunner-uploads root even when the directory is absent', () => {
+		const { roots } = resolveMediaRoots({});
+		expect(roots).toContain(resolve(process.cwd(), 'showrunner-uploads'));
 	});
 });

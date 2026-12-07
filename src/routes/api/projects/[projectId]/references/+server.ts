@@ -1,6 +1,13 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 
-import { platformGuardResponse, requireSentinelActor } from '$lib/auth/platform-guards';
+import {
+	authorizeResolvedPlatformAction,
+	platformGuardResponse,
+	requireSentinelActor
+} from '$lib/auth/platform-guards';
+import { isResponse, requireLocalControlPlane } from '../../../local/_control-plane';
+import { SAFE_SEGMENT_PATTERN } from '$lib/server/safe-segment';
+import { ControlPlaneConflictError } from '$lib/server/local-sqlite/errors';
 import {
 	inspectReferenceImage,
 	MAX_REFERENCE_IMAGE_BYTES,
@@ -12,8 +19,6 @@ import {
 	sha256Hex,
 	StudioProjectAccessError
 } from '$lib/server/studio-project-access';
-
-const PROJECT_ID = /^[a-z0-9](?:[a-z0-9_-]{0,126}[a-z0-9])?$/;
 
 type CloudReferenceRow = {
 	asset_id: string;
@@ -30,11 +35,19 @@ export const POST: RequestHandler = async (event) => {
 		const actor = requireSentinelActor(event.locals.user);
 		const tenantRef = event.locals.tenantRef;
 		const projectId = event.params.projectId ?? '';
-		if (!tenantRef || !PROJECT_ID.test(projectId)) {
+		if (!tenantRef || !SAFE_SEGMENT_PATTERN.test(projectId)) {
 			return problem('reference_project_invalid', 400, 'Project is invalid');
 		}
-		const declaredLength = Number(event.request.headers.get('content-length'));
-		if (Number.isFinite(declaredLength) && declaredLength > MAX_REFERENCE_IMAGE_BYTES + 100_000) {
+		const declaredHeader = event.request.headers.get('content-length');
+		if (declaredHeader === null || !/^\d+$/u.test(declaredHeader.trim())) {
+			return problem(
+				'reference_image_length_required',
+				411,
+				'Reference uploads must declare a Content-Length so the size cap can be enforced'
+			);
+		}
+		const declaredLength = Number(declaredHeader);
+		if (declaredLength > MAX_REFERENCE_IMAGE_BYTES + 100_000) {
 			return problem(
 				'reference_image_size_invalid',
 				413,
@@ -46,23 +59,48 @@ export const POST: RequestHandler = async (event) => {
 		if (!(file instanceof File)) {
 			return problem('reference_image_required', 400, 'Choose a PNG or JPEG image');
 		}
+		if (file.size > MAX_REFERENCE_IMAGE_BYTES) {
+			return problem(
+				'reference_image_size_invalid',
+				413,
+				'Reference image must be smaller than 20 MB'
+			);
+		}
 		const bytes = new Uint8Array(await file.arrayBuffer());
 		inspectReferenceImage(bytes, file.type);
 
-		const localStore = event.locals.platformServices?.localControlPlane;
-		if (actor.id === 'local-sidecar-operator' && localStore) {
-			if (!localStore.getProject(projectId)) {
-				localStore.createProject({ id: projectId, tenantRef, name: projectId });
+		if (actor.id === 'local-sidecar-operator') {
+			const context = requireLocalControlPlane(event);
+			if (isResponse(context)) return context;
+			// Normalise FIRST, then bind authority to the exact bytes custody
+			// will store. The store re-runs the same deterministic pipeline and
+			// asserts the digest before persisting.
+			const normalized = await context.store.normalizeReferenceImage(bytes, file.type);
+			const digest = await sha256Hex(normalized.bytes);
+			const { decision } = await authorizeResolvedPlatformAction({
+				actor,
+				resolver: event.locals.platformServices?.authority,
+				action: 'media-studio.ingest-reference',
+				riskClasses: ['sensitive', 'egress'],
+				resource: { kind: 'media-source-sha256', digest }
+			});
+			if (context.store.listReferenceAssets(projectId).length >= MAX_REFERENCE_IMAGES_PER_PROJECT) {
+				return problem('reference_limit_reached', 409, 'A project can use at most 30 images');
 			}
-			const asset = await localStore.saveReferenceImage({
+			if (!context.store.getProject(projectId)) {
+				context.store.createProject({ id: projectId, tenantRef, name: projectId });
+			}
+			const asset = await context.store.saveReferenceImage({
 				projectId,
 				bytes,
 				declaredMediaType: file.type,
-				createdBy: actor.id
+				createdBy: actor.id,
+				expectedSha256: digest
 			});
 			return json(
 				{
 					ok: true,
+					authorityDecisionId: decision.decisionId,
 					asset: {
 						assetId: asset.id,
 						sha256: asset.sha256,
@@ -133,6 +171,13 @@ export const POST: RequestHandler = async (event) => {
 		}
 		const inspection = inspectReferenceImage(normalized, file.type);
 		const digest = await sha256Hex(normalized);
+		const { decision } = await authorizeResolvedPlatformAction({
+			actor,
+			resolver: event.locals.platformServices?.authority,
+			action: 'media-studio.ingest-reference',
+			riskClasses: ['sensitive', 'egress'],
+			resource: { kind: 'media-source-sha256', digest }
+		});
 		const assetId = `ref-${digest.slice(0, 32)}`;
 		const extension = inspection.mediaType === 'image/png' ? 'png' : 'jpg';
 		const objectKey = `references/${tenantRef}/${projectId}/${digest}.${extension}`;
@@ -162,6 +207,7 @@ export const POST: RequestHandler = async (event) => {
 		return json(
 			{
 				ok: true,
+				authorityDecisionId: decision.decisionId,
 				asset: {
 					assetId,
 					sha256: digest,
@@ -175,7 +221,21 @@ export const POST: RequestHandler = async (event) => {
 			{ status: 201 }
 		);
 	} catch (error) {
-		if (error instanceof ReferenceImageError) return problem(error.errorClass, 400, error.message);
+		if (error instanceof ReferenceImageError) {
+			const status =
+				error.errorClass === 'reference_image_size_invalid'
+					? 413
+					: error.errorClass === 'reference_image_authority_mismatch'
+						? 409
+						: 400;
+			return problem(error.errorClass, status, error.message);
+		}
+		if (error instanceof ControlPlaneConflictError) {
+			if (/at most 30 uploaded images/u.test(error.message)) {
+				return problem('reference_limit_reached', 409, 'A project can use at most 30 images');
+			}
+			return problem('reference_image_conflict', 409, error.message);
+		}
 		if (error instanceof StudioProjectAccessError)
 			return problem(error.errorClass, error.status, error.message);
 		return platformGuardResponse(error);
@@ -187,9 +247,25 @@ export const GET: RequestHandler = async (event) => {
 		const actor = requireSentinelActor(event.locals.user);
 		const tenantRef = event.locals.tenantRef;
 		const projectId = event.params.projectId ?? '';
-		if (!tenantRef || !PROJECT_ID.test(projectId))
+		if (!tenantRef || !SAFE_SEGMENT_PATTERN.test(projectId))
 			return problem('reference_project_invalid', 400, 'Project is invalid');
-		if (actor.id === 'local-sidecar-operator') return json({ ok: true, assets: [] });
+		if (actor.id === 'local-sidecar-operator') {
+			const context = requireLocalControlPlane(event);
+			if (isResponse(context)) return context;
+			return json({
+				ok: true,
+				assets: context.store.listReferenceAssets(projectId).map((asset) => ({
+					assetId: asset.id,
+					sha256: asset.sha256,
+					byteLength: asset.byteLength,
+					mediaType: asset.mediaType,
+					width: asset.width,
+					height: asset.height,
+					createdAt: asset.createdAt,
+					previewUrl: `/api/projects/${encodeURIComponent(projectId)}/references/${encodeURIComponent(asset.id)}`
+				}))
+			});
+		}
 		const db = event.platform?.env.STUDIO_DB;
 		if (!db)
 			return problem(
@@ -225,5 +301,5 @@ export const GET: RequestHandler = async (event) => {
 };
 
 function problem(errorClass: string, status: number, message: string): Response {
-	return json({ ok: false, error_class: errorClass, message }, { status });
+	return json({ ok: false, error: errorClass, error_class: errorClass, message }, { status });
 }

@@ -1,0 +1,11 @@
+{
+	"name": "@nexartis/signal-core",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"description": "Shared Nexartis SIGNAL 2.0 core: canonical SQLite/D1 schema, FTS5 corpus search, Research Monster engine, editorial voice/citation quality gates, and show-linked magazine publishing.",
+	"exports": {
+		".": "./src/index.ts",
+		"./sqlite": "./src/d1-sqlite.ts"
+	}
+}

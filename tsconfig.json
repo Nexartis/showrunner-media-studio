@@ -1,5 +1,5 @@
 {
-	"extends": "./.svelte-kit/tsconfig.json",
+	"extends": "$app/tsconfig",
 	"compilerOptions": {
 		"allowJs": true,
 		"checkJs": true,
@@ -11,7 +11,30 @@
 		"skipLibCheck": true,
 		"sourceMap": true,
 		"strict": true,
-		"types": ["node"]
+		"types": ["$app/types", "node"],
+		"paths": {
+			"$lib": ["./src/lib"],
+			"$lib/*": ["./src/lib/*"],
+			"$studio/platform-bindings": ["./src/lib/server/platform-bindings.local.ts"],
+			"@nexartis/media-engine": ["./packages/media-engine/src/index.ts"],
+			"@nexartis/media-generation": ["./packages/media-generation/src/index.ts"],
+			"@nexartis/media-timeline": ["./packages/media-timeline/src/index.ts"],
+			"@nexartis/platform-ports": ["./packages/platform-ports/src/index.ts"],
+			"@nexartis/desktop-shell": ["./packages/desktop-shell/src/index.ts"],
+			"@nexartis/signal-core": ["./packages/signal-core/src/index.ts"],
+			"@nexartis/signal-core/sqlite": ["./packages/signal-core/src/d1-sqlite.ts"]
+		}
 	},
+	"include": [
+		"src/**/*.js",
+		"src/**/*.ts",
+		"src/**/*.svelte",
+		"packages/**/*.ts",
+		"tests/**/*.js",
+		"tests/**/*.ts",
+		"tests/**/*.svelte",
+		"vite.config.ts",
+		"studio.config.ts"
+	],
 	"exclude": ["workers/**", "tests/worker/**"]
 }

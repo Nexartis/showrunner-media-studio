@@ -11,6 +11,11 @@ import {
 import { fixtureSourceSubmissionDigest, sourceCustodyEvidence } from '$lib/intake/batch';
 import { apiError, apiOk } from '$lib/server/api-response';
 import { ControlPlaneConflictError } from '$lib/server/local-sqlite/errors';
+import {
+	MAX_LOCAL_JSON_BYTES,
+	RequestBodyError,
+	readBoundedJson
+} from '$lib/server/local-request-guard';
 import { isResponse, requireLocalControlPlane } from '../../../_control-plane';
 import {
 	createFixtureJob,
@@ -40,7 +45,7 @@ export const POST: RequestHandler = async (event) => {
 				404
 			);
 		}
-		const body = await event.request.json();
+		const body = await readBoundedJson(event.request, MAX_LOCAL_JSON_BYTES);
 		if (!isRecord(body)) throw new Error('fixture_revision_request_invalid');
 		const submission = parseFixtureSubmission(body.submission);
 		if (
@@ -129,6 +134,9 @@ export const POST: RequestHandler = async (event) => {
 		});
 		return apiOk({ job, feedback, duplicate: false, autoRetry: false }, id, { status: 201 });
 	} catch (error) {
+		if (error instanceof RequestBodyError) {
+			return apiError(error.errorClass, error.message, id, error.status);
+		}
 		if (error instanceof SyntaxError) {
 			return apiError('fixture_revision_request_invalid', 'Revision JSON is malformed.', id, 400);
 		}

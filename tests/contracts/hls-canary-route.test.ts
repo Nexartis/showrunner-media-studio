@@ -247,4 +247,26 @@ describe('hls canary route authority binding', () => {
 		});
 		expect(encoder).not.toHaveBeenCalled();
 	});
+
+	it('classifies a malformed JSON body as hls_canary_invalid instead of an internal error', async () => {
+		const request = new Request('https://studio-dev.musicvideoshow.ai/api/canaries/hls', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: '{not json'
+		});
+		const response = await POST({
+			url: new URL('https://studio-dev.musicvideoshow.ai/api/canaries/hls'),
+			request,
+			locals: {
+				requestId: 'request-hls-canary-invalid',
+				user: { isAuthenticated: true, id: 'actor-a', roles: ['showrunner'] }
+			},
+			platform: { env: { ...CANARY_ENV } }
+		} as never);
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({
+			ok: false,
+			error_class: 'hls_canary_invalid'
+		});
+	});
 });

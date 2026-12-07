@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+import { z } from 'zod';
 
 export const MEDIA_COMPILATION_TRANSITIONS = [
 	'circleopen',
@@ -100,6 +101,153 @@ export interface MediaCompilationRenderPlan {
 	height?: number;
 	stationBug?: MediaCompilationStationBugInput;
 	audioTracks?: readonly MediaCompilationAudioTrackInput[];
+	truePeakDbtp?: number;
+}
+
+function dimensionSchema(name: string) {
+	// `assertDimension` semantics in the native renderer: even, bounded, and a
+	// safe integer. The filtergraph interpolates these numbers directly, so a
+	// non-integer or oversized value must never reach it.
+	return z
+		.number()
+		.int()
+		.refine(Number.isSafeInteger, `${name} must be a safe integer`)
+		.min(64, `${name} must be at least 64`)
+		.max(7680, `${name} must be at most 7680`)
+		.refine((value) => value % 2 === 0, `${name} must be even`);
+}
+
+const transitionSchema = z.object({
+	type: z.enum(MEDIA_COMPILATION_TRANSITIONS),
+	durationSeconds: z.number().finite().positive().max(3600)
+});
+
+const labelSchema = z.object({
+	headline: z.string().trim().min(1).max(160),
+	byline: z.string().max(160).optional(),
+	position: z.enum(['bottom-left', 'center', 'bottom-right', 'top-left']).optional(),
+	isPremiere: z.boolean().optional()
+});
+
+const stationBugSchema = z.object({
+	filePath: z.string().min(1),
+	position: z.enum(['top-right', 'top-left', 'bottom-right', 'bottom-left']).optional(),
+	height: z.number().int().min(16).max(2160).refine((value) => value % 2 === 0, 'height must be even').optional()
+});
+
+const audioTrackSchema = z.object({
+	id: z.string().trim().min(1).max(200),
+	filePath: z.string().min(1),
+	role: z.enum(['voiceover', 'music', 'sfx', 'ambience']),
+	volume: z.number().finite().min(0).max(2).optional(),
+	duckMusic: z.boolean().optional()
+});
+
+const planSegmentSchema = z.object({
+	index: z.number().int().min(0),
+	id: z.string().trim().min(1).max(200),
+	title: z.string().trim().min(1).max(200),
+	creatorDid: z.string().trim().min(1).max(500),
+	filePath: z.string().min(1),
+	startTime: z.number().finite().min(0),
+	endTime: z.number().finite().min(0),
+	durationSeconds: z.number().finite().positive().max(86_400),
+	label: labelSchema.optional(),
+	transitionToNext: transitionSchema.optional()
+});
+
+/**
+ * Strict boundary for a render plan that reaches an ffmpeg filtergraph. The
+ * renderer interpolates transition names, dimensions, durations, and labels
+ * into a command, so the route parses untrusted JSON through this schema before
+ * any renderer call.
+ */
+export const mediaCompilationRenderPlanSchema = z
+	.object({
+		compilationId: z.string().regex(/^media-compilation-[a-f0-9]{32}$/),
+		projectId: z.string().trim().min(1).max(200),
+		title: z.string().trim().min(1).max(300),
+		transitionType: z.enum(MEDIA_COMPILATION_TRANSITIONS),
+		transitionDurationSeconds: z.number().finite().min(0).max(3600),
+		totalDurationSeconds: z.number().finite().positive().max(86_400),
+		segments: z.array(planSegmentSchema).min(1).max(200),
+		encoder: z.enum(['software-h264', 'mac-hardware-h264', 'prores']).optional(),
+		loudnessNormalize: z.boolean().optional(),
+		targetLufs: z.number().finite().min(-30).max(-9).optional(),
+		truePeakDbtp: z.number().finite().min(-6).max(0).optional(),
+		targetStandard: z.enum(['streaming', 'broadcast-tv']).optional(),
+		aspectRatio: z.enum(['16:9', '9:16', '1:1']).optional(),
+		reframeMode: z.enum(['center-crop', 'fit-pad']).optional(),
+		width: dimensionSchema('width').optional(),
+		height: dimensionSchema('height').optional(),
+		stationBug: stationBugSchema.optional(),
+		audioTracks: z.array(audioTrackSchema).max(16).optional()
+	})
+	.superRefine((plan, ctx) => {
+		plan.segments.forEach((segment, position) => {
+			// The renderer maps `segment.index` to an ffmpeg input ordinal, and the
+			// inputs are appended in array order. Only a contiguous 0..n-1 index
+			// can express the plan the caller described.
+			if (segment.index !== position) {
+				ctx.addIssue({
+					code: 'custom',
+					path: ['segments', position, 'index'],
+					message: 'Segment indices must be contiguous, starting at 0'
+				});
+			}
+			if (segment.endTime < segment.startTime) {
+				ctx.addIssue({
+					code: 'custom',
+					path: ['segments', position, 'endTime'],
+					message: 'Segment endTime must not precede startTime'
+				});
+			}
+			if (position < plan.segments.length - 1) {
+				if (!segment.transitionToNext) {
+					ctx.addIssue({
+						code: 'custom',
+						path: ['segments', position, 'transitionToNext'],
+						message: 'Every segment boundary needs an explicit transition'
+					});
+					return;
+				}
+				const next = plan.segments[position + 1];
+				if (
+					segment.transitionToNext.durationSeconds >= segment.durationSeconds ||
+					segment.transitionToNext.durationSeconds >= next.durationSeconds
+				) {
+					ctx.addIssue({
+						code: 'custom',
+						path: ['segments', position, 'transitionToNext', 'durationSeconds'],
+						message: 'Transition duration must be shorter than both neighbouring segments'
+					});
+				}
+			} else if (segment.transitionToNext) {
+				ctx.addIssue({
+					code: 'custom',
+					path: ['segments', position, 'transitionToNext'],
+					message: 'The last segment cannot carry a transition'
+				});
+			}
+		});
+	});
+
+export type MediaCompilationRenderPlanInput = z.input<typeof mediaCompilationRenderPlanSchema>;
+
+export type MediaCompilationRenderPlanParseResult =
+	| { success: true; plan: MediaCompilationRenderPlan }
+	| { success: false; message: string };
+
+export function parseMediaCompilationRenderPlan(
+	value: unknown
+): MediaCompilationRenderPlanParseResult {
+	const parsed = mediaCompilationRenderPlanSchema.safeParse(value);
+	if (!parsed.success) {
+		const first = parsed.error.issues[0];
+		const path = first?.path.length ? `${first.path.join('.')}: ` : '';
+		return { success: false, message: `${path}${first?.message ?? 'invalid render plan'}` };
+	}
+	return { success: true, plan: parsed.data };
 }
 
 export interface MediaCompilationRenderArtifact {

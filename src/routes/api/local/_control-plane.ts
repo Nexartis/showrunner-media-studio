@@ -1,6 +1,7 @@
-import { env } from '$env/dynamic/private';
+import * as env from '$app/env/private';
 import { json, type RequestEvent } from '@sveltejs/kit';
 
+import { refusalBody } from '$lib/server/api-response';
 import type { ControlPlaneStore } from '$lib/server/local-sqlite';
 
 interface LocalControlPlaneLocals {
@@ -15,15 +16,34 @@ export type LocalControlPlaneContext = {
 };
 
 export function localApiError(errorClass: string, status: number, message: string): Response {
-	return json({ ok: false, error_class: errorClass, message }, { status });
+	return json(refusalBody(errorClass, message), { status });
 }
 
 export function requireLocalControlPlane(event: RequestEvent): LocalControlPlaneContext | Response {
 	const runtime =
 		(event.platform?.env as { MEDIA_STUDIO_RUNTIME?: string } | undefined)?.MEDIA_STUDIO_RUNTIME ??
 		env.MEDIA_STUDIO_RUNTIME;
-	const isLoopback = event.url.hostname === '127.0.0.1' || event.url.hostname === 'localhost';
-	if (runtime !== 'local' || !isLoopback) {
+	const isLoopback =
+		event.url.hostname === '127.0.0.1' ||
+		event.url.hostname === 'localhost' ||
+		event.url.hostname === '[::1]';
+	const rawHost = event.request.headers.get('host');
+	let hostLoopback = true;
+	if (rawHost) {
+		try {
+			const parsed = new URL(`http://${rawHost}`);
+			hostLoopback =
+				!parsed.username &&
+				!parsed.password &&
+				parsed.pathname === '/' &&
+				(parsed.hostname === '127.0.0.1' ||
+					parsed.hostname === 'localhost' ||
+					parsed.hostname === '[::1]');
+		} catch {
+			hostLoopback = false;
+		}
+	}
+	if (runtime !== 'local' || !isLoopback || !hostLoopback) {
 		return localApiError(
 			'local_sqlite_unavailable',
 			503,

@@ -35,5 +35,5 @@ export const POST: RequestHandler = async (event) => {
 };
 
 function problem(errorClass: string, status: number, message: string): Response {
-	return json({ ok: false, error_class: errorClass, message }, { status });
+	return json({ ok: false, error: errorClass, error_class: errorClass, message }, { status });
 }

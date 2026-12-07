@@ -1,0 +1,3151 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<link rel="icon" href="data:," />
+		<title>DJ Sets — Compilation Editor</title>
+		<style>
+			.topbar {
+				display: flex;
+				align-items: center;
+				gap: 12px;
+				height: 54px;
+				padding: 0 16px;
+				background: var(--panel);
+				border-bottom: 1px solid var(--line);
+			}
+			.topbar .brand {
+				display: flex;
+				align-items: baseline;
+				gap: 8px;
+				min-width: 0;
+			}
+			.topbar h1 {
+				font-size: 15px;
+				font-weight: 700;
+				letter-spacing: 0.01em;
+			}
+			.topbar .brand span {
+				font-size: 12px;
+				color: var(--muted);
+			}
+			.topbar .spacer {
+				flex: 1;
+			}
+			#status {
+				font-size: 12px;
+				color: var(--muted);
+				max-width: 42vw;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			#status.good {
+				color: var(--good);
+			}
+			#status.bad {
+				color: var(--bad);
+			}
+			.actions {
+				display: flex;
+				gap: 8px;
+			}
+
+
+			main {
+				display: grid;
+				grid-template-columns: minmax(0, 1fr) 440px;
+				height: calc(100dvh - 54px);
+				min-height: 0;
+			}
+			.pane {
+				overflow: auto;
+				padding: 14px 16px 48px;
+			}
+			.pane.catalog {
+				border-left: 1px solid var(--line);
+				background: var(--color-surface-sunken);
+				display: flex;
+				flex-direction: column;
+				min-height: 0;
+				padding-bottom: 14px;
+			}
+			.embedded-order .topbar .brand,
+			.embedded-order #newCompilation,
+			.embedded-order #popout,
+			.embedded-order #compPreview,
+			.embedded-order .open-player { display: none; }
+			.cue-time {
+				padding: 0;
+				border: 0;
+				background: transparent;
+				font: inherit;
+				color: inherit;
+			}
+			.cue-time:hover { color: var(--accent); }
+			#compPreview {
+				flex: none;
+				padding-bottom: 8px;
+			}
+			#compPreview summary {
+				padding: 6px 0;
+				cursor: pointer;
+				font-weight: 600;
+			}
+			#previewPlayer {
+				display: block;
+				width: 100%;
+				height: clamp(17rem, 42dvh, 26rem);
+				border: 1px solid var(--line);
+				border-radius: var(--radius-lg);
+			}
+			@media (max-width: 900px) {
+				.pane.catalog:has(#compPreview[open]) { max-height: 68dvh; }
+			}
+			.pane::-webkit-scrollbar {
+				width: 10px;
+			}
+			.pane::-webkit-scrollbar-thumb {
+				background: var(--line-strong);
+				border-radius: 6px;
+				border: 3px solid transparent;
+				background-clip: padding-box;
+			}
+
+			.comp {
+				background: var(--raise);
+				border: 1px solid var(--line);
+				border-radius: var(--radius);
+				margin-bottom: 12px;
+				overflow: hidden;
+			}
+			.comp.active {
+				border-color: var(--color-accent-interactive-border);
+			}
+			.comp > header {
+				padding: 10px 12px;
+				cursor: pointer;
+			}
+			.comp .head-top {
+				display: flex;
+				align-items: center;
+				gap: 8px;
+			}
+			.comp h2 {
+				font-size: 14px;
+				font-weight: 650;
+			}
+			.comp .count {
+				font-size: 12px;
+				color: var(--muted);
+			}
+			.comp .head-bottom {
+				display: flex;
+				align-items: center;
+				gap: 10px;
+				margin-top: 7px;
+				flex-wrap: wrap;
+			}
+			.meta {
+				font-size: 12px;
+				color: var(--muted);
+			}
+			.meta.bad {
+				color: var(--bad);
+				font-weight: 700;
+			}
+			.meta.ok {
+				color: var(--good);
+			}
+			.comp .head-actions {
+				margin-left: auto;
+				display: flex;
+				gap: 6px;
+			}
+
+			.drop {
+				min-height: 8px;
+				border-top: 1px solid var(--line);
+			}
+			.drop.empty {
+				padding: 10px 12px;
+				font-size: 12px;
+				color: var(--faint);
+			}
+			.drop.over {
+				background: var(--color-accent-interactive-soft);
+			}
+			.track {
+				display: flex;
+				align-items: center;
+				gap: 9px;
+				padding: 7px 10px;
+				border-top: 1px solid var(--line);
+			}
+			.track:first-child {
+				border-top: 0;
+			}
+			.track:hover {
+				background: var(--color-surface-overlay);
+			}
+			.track[aria-current="true"] {
+				border-inline-start: 2px solid var(--accent);
+				background: var(--color-accent-interactive-soft);
+			}
+			.track .handle {
+				color: var(--faint);
+				cursor: grab;
+				letter-spacing: -2px;
+			}
+			.track .idx {
+				font-family: ui-monospace, monospace;
+				color: var(--faint);
+				width: 2.2ch;
+				text-align: right;
+				font-size: 12px;
+			}
+			.track .replacement-trigger {
+				flex: none;
+				white-space: nowrap;
+			}
+			.track .title {
+				flex: 1;
+				min-width: 0;
+			}
+			.track .title .name {
+				display: block;
+				max-width: 100%;
+				padding: 0;
+				border: 0;
+				background: none;
+				color: inherit;
+				font: inherit;
+				text-align: left;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+				font-size: 13px;
+				cursor: pointer;
+			}
+			.track .title .name:disabled { cursor: default; }
+			.track .title .name:not(:disabled):hover {
+				color: #cfe0ff;
+				text-decoration: underline;
+				text-underline-offset: 2px;
+			}
+			.track .title .sub {
+				display: block;
+				font-size: 11px;
+				color: var(--muted);
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			.track .dur {
+				font-size: 12px;
+				color: var(--muted);
+				font-variant-numeric: tabular-nums;
+			}
+			.dot {
+				width: 7px;
+				height: 7px;
+				border-radius: 50%;
+				flex: none;
+				background: var(--faint);
+			}
+			.dot.good {
+				background: var(--good);
+			}
+			.dot.warn {
+				background: var(--warn);
+			}
+			.dot.bad {
+				background: var(--bad);
+			}
+			.chip {
+				display: inline-flex;
+				align-items: center;
+				gap: 4px;
+				font-size: 10px;
+				text-transform: uppercase;
+				letter-spacing: 0.04em;
+				padding: 1px 6px;
+				border-radius: 999px;
+				border: 1px solid var(--line-strong);
+				color: var(--muted);
+				white-space: nowrap;
+			}
+			.chip.warn {
+				color: var(--warn);
+				border-color: rgba(245, 177, 76, 0.4);
+			}
+			.chip.bad {
+				color: var(--bad);
+				border-color: rgba(255, 107, 107, 0.4);
+			}
+			.chip.good {
+				color: var(--good);
+				border-color: rgba(72, 213, 151, 0.4);
+			}
+			.track .start {
+				font-size: 11.5px;
+				color: var(--faint);
+				font-variant-numeric: tabular-nums;
+				min-width: 4.6ch;
+				text-align: right;
+			}
+			.title-input {
+				flex: 1;
+				min-width: 160px;
+				max-width: 320px;
+				padding: 4px 8px;
+				font-size: 12px;
+			}
+			.modal {
+				position: fixed;
+				inset: 0;
+				z-index: 40;
+				display: grid;
+				place-items: center;
+				padding: 24px;
+				background: rgba(4, 6, 10, 0.62);
+				opacity: 0;
+				pointer-events: none;
+				transition: opacity 0.16s;
+			}
+			.modal.open {
+				opacity: 1;
+				pointer-events: auto;
+			}
+			.modal .card {
+				width: min(640px, 100%);
+				max-height: min(82dvh, 780px);
+				overflow: auto;
+				background: var(--panel);
+				border: 1px solid var(--line-strong);
+				border-radius: 12px;
+				box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+			}
+			.modal header {
+				display: flex;
+				align-items: center;
+				gap: 10px;
+				padding: 14px 16px;
+				border-bottom: 1px solid var(--line);
+			}
+			.modal header h2 {
+				flex: 1;
+				font-size: 14px;
+			}
+			.modal .body {
+				display: grid;
+				gap: 10px;
+				padding: 14px 16px;
+			}
+			.modal footer {
+				display: flex;
+				justify-content: flex-end;
+				align-items: center;
+				gap: 8px;
+				padding: 12px 16px;
+				border-top: 1px solid var(--line);
+			}
+			.modal .hint {
+				font-size: 11.5px;
+				color: var(--muted);
+			}
+			.modal .row {
+				display: flex;
+				align-items: flex-start;
+				gap: 10px;
+				padding: 9px 10px;
+				border: 1px solid var(--line);
+				border-radius: 9px;
+				cursor: pointer;
+			}
+			.render-queue { display: grid; gap: 8px; }
+			.modal .queue-job { cursor: default; align-items: center; flex-wrap: wrap; }
+			.queue-job .actions { flex-wrap: wrap; }
+			.publish-wheel, #createCompilationForm { display: grid; gap: 6px; min-width: 0; }
+			.publish-wheel input, #compilationName { width: 100%; min-width: 0; }
+			.modal footer { flex-wrap: wrap; }
+			.modal .row:hover {
+				background: var(--color-surface-overlay);
+			}
+			.modal .row .grow {
+				flex: 1;
+				min-width: 0;
+			}
+			.modal .row .name {
+				display: block;
+				font-size: 12.5px;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			.modal .row .sub {
+				display: block;
+				font-size: 11px;
+				color: var(--muted);
+			}
+			.modal .row .sub.bad {
+				color: var(--bad);
+			}
+			.modal .row .sub.good {
+				color: var(--good);
+			}
+			.modal input[type='checkbox'] {
+				accent-color: var(--accent);
+				width: 15px;
+				height: 15px;
+				margin: 2px 0 0;
+				cursor: pointer;
+				flex: none;
+			}
+
+			.track-details {
+				padding: 10px 12px 12px 40px;
+				background: var(--color-surface-inset);
+				border-top: 1px solid var(--line);
+				display: grid;
+				gap: 9px;
+			}
+			.did-grid {
+				display: grid;
+				grid-template-columns: 90px minmax(0, 1fr);
+				gap: 4px 10px;
+				font-size: 11px;
+			}
+			.did-grid .k {
+				color: var(--muted);
+			}
+			.did-grid .v {
+				font-family: ui-monospace, monospace;
+				overflow-wrap: anywhere;
+				color: #c8d2e0;
+			}
+			.did-grid .v.missing {
+				color: var(--faint);
+				font-style: italic;
+				font-family: inherit;
+			}
+			.inline-form {
+				display: grid;
+				grid-template-columns: 1fr 1fr auto;
+				gap: 8px;
+				align-items: end;
+			}
+			.field {
+				display: grid;
+				gap: 3px;
+			}
+			.field label {
+				font-size: 10px;
+				text-transform: uppercase;
+				letter-spacing: 0.05em;
+				color: var(--muted);
+			}
+			input[type='text'],
+			input[type='search'],
+			select,
+			textarea {
+				width: 100%;
+				background: var(--bg);
+				color: var(--ink);
+				border: 1px solid var(--line-strong);
+				border-radius: 8px;
+				padding: 7px 9px;
+				font-size: 12px;
+			}
+			textarea {
+				resize: vertical;
+				min-height: 62px;
+			}
+			.cat-head {
+				display: flex;
+				align-items: baseline;
+				justify-content: space-between;
+				gap: 8px;
+				margin-bottom: 8px;
+			}
+			.cat-head h2 {
+				font-size: 13px;
+				text-transform: uppercase;
+				letter-spacing: 0.08em;
+				color: var(--muted);
+			}
+			#catMeta {
+				font-size: 11px;
+				color: var(--faint);
+				text-align: right;
+			}
+			#search {
+				margin-bottom: 8px;
+			}
+			.filters {
+				display: grid;
+				grid-template-columns: 1.1fr 1fr 1fr;
+				gap: 6px;
+				margin-bottom: 10px;
+			}
+			.filters select {
+				font-size: 11px;
+				padding: 6px 7px;
+			}
+			.catalog-list {
+				overflow: auto;
+				margin: 0 -6px;
+				padding: 0 6px 8px;
+				flex: 1;
+				min-height: 0;
+			}
+			.cat-item {
+				display: flex;
+				align-items: center;
+				gap: 8px;
+				padding: 6px 7px;
+				border-radius: 8px;
+			}
+			.cat-item:hover {
+				background: var(--color-surface-overlay);
+			}
+			.cat-item .badge {
+				font-size: 9px;
+				text-transform: uppercase;
+				letter-spacing: 0.05em;
+				color: var(--muted);
+				border: 1px solid var(--line-strong);
+				border-radius: 4px;
+				padding: 0 4px;
+				flex: none;
+			}
+			.cat-item .body {
+				flex: 1;
+				min-width: 0;
+				cursor: pointer;
+			}
+			.cat-item .name {
+				display: block;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+				font-size: 12.5px;
+			}
+			.cat-item .sub {
+				display: block;
+				font-size: 10.5px;
+				color: var(--muted);
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			.cat-item .dur {
+				font-size: 11px;
+				color: var(--muted);
+				font-variant-numeric: tabular-nums;
+				flex: none;
+			}
+			.empty {
+				padding: 24px 8px;
+				text-align: center;
+				color: var(--faint);
+				font-size: 12px;
+			}
+
+			.backdrop {
+				position: fixed;
+				inset: 0;
+				background: rgba(4, 6, 10, 0.55);
+				opacity: 0;
+				pointer-events: none;
+				transition: opacity 0.16s;
+				z-index: 20;
+			}
+			.backdrop.open {
+				opacity: 1;
+				pointer-events: auto;
+			}
+			.drawer {
+				position: fixed;
+				top: 0;
+				right: 0;
+				height: 100dvh;
+				width: min(440px, 96vw);
+				background: var(--panel);
+				border-left: 1px solid var(--line);
+				z-index: 30;
+				transform: translateX(102%);
+				transition: transform 0.18s ease;
+				display: flex;
+				flex-direction: column;
+			}
+			.drawer.open {
+				transform: translateX(0);
+			}
+			.drawer > header {
+				display: flex;
+				align-items: flex-start;
+				gap: 10px;
+				padding: 14px 16px;
+				border-bottom: 1px solid var(--line);
+			}
+			.drawer > header .h {
+				flex: 1;
+				min-width: 0;
+			}
+			.drawer > header h2 {
+				font-size: 14px;
+				overflow-wrap: anywhere;
+			}
+			.drawer > header .path {
+				font-size: 10.5px;
+				color: var(--faint);
+				overflow-wrap: anywhere;
+				margin-top: 3px;
+			}
+			.drawer .body {
+				overflow: auto;
+				padding: 14px 16px 40px;
+			}
+			.drawer section {
+				margin-bottom: 18px;
+			}
+			.drawer section h3 {
+				font-size: 10px;
+				text-transform: uppercase;
+				letter-spacing: 0.09em;
+				color: var(--muted);
+				margin-bottom: 7px;
+			}
+			.kv {
+				display: grid;
+				grid-template-columns: 104px minmax(0, 1fr);
+				gap: 6px 10px;
+				font-size: 12px;
+				padding: 3px 0;
+				border-bottom: 1px solid #191f28;
+			}
+			.kv:last-child {
+				border-bottom: 0;
+			}
+			.kv .k {
+				color: var(--muted);
+			}
+			.kv .v {
+				overflow-wrap: anywhere;
+			}
+			.kv .v.missing {
+				color: var(--faint);
+				font-style: italic;
+			}
+			.kv .v.mono {
+				font-family: ui-monospace, monospace;
+				font-size: 11px;
+			}
+			.review-box {
+				display: grid;
+				gap: 8px;
+			}
+			.review-actions {
+				display: flex;
+				gap: 8px;
+				flex-wrap: wrap;
+			}
+			.flag-detail {
+				font-size: 11px;
+				color: var(--warn);
+			}
+			@media (max-width: 900px) {
+				.topbar {
+					gap: 8px;
+					padding: 0 10px;
+				}
+				.topbar .brand span,
+				#status {
+					display: none;
+				}
+				.actions .btn {
+					padding: 6px 8px;
+					font-size: 11px;
+				}
+				main {
+					grid-template-columns: 1fr;
+					grid-template-rows: minmax(0, 1fr) auto;
+				}
+				.pane.catalog {
+					border-left: 0;
+					border-top: 1px solid var(--line);
+					max-height: 40dvh;
+				}
+				.filters {
+					grid-template-columns: 1fr 1fr;
+				}
+				.drawer {
+					width: 100vw;
+				}
+			}
+				#catalogCrate {
+				flex: 0 0 auto;
+				max-height: 9rem;
+				overflow: auto;
+				border-top: 1px solid var(--line);
+				padding: 6px 0;
+			}
+			#catalogCrate summary { cursor: pointer; padding: 5px 8px; }
+			#catalogCrate .cat-item .body { text-align: left; min-width: 0; }
+			#catalogTag { margin: 0 8px 6px; }
+		</style>
+		<link rel="stylesheet" href="/tokens.css" />
+		<link rel="stylesheet" href="/dj-sets-ui.css" />
+	</head>
+	<body>
+		<a class="btn skip-link" href="#comps">Skip to compilations</a>
+		<header class="topbar">
+			<div class="brand">
+				<h1>DJ Sets</h1>
+				<span>Compilation Editor</span>
+			</div>
+			<select id="jumpComp" class="nav-select" aria-label="Jump to compilation"></select>
+			<button id="newCompilation" type="button" class="btn ghost" hidden>New compilation</button>
+			<span id="status" role="status" aria-live="polite"></span>
+			<span class="spacer"></span>
+			<div class="actions">
+				<button
+					id="popout"
+					class="btn ghost"
+					title="Open the filtered catalog in the pop-out player"
+				>
+					Pop out player
+				</button>
+				<button id="save" class="btn ghost">Save now</button>
+				<button id="saveConflict" class="btn" hidden>Review save conflict</button>
+				<button id="programmingAudit" class="btn ghost">Programming audit</button>
+				<button id="render" class="btn">Render…</button>
+				<button id="finalize" class="btn ghost" title="Render the active compilation for local review">Render preview…</button>
+				<button id="renderQueue" class="btn ghost">Render queue</button>
+			</div>
+		</header>
+		<main>
+			<section class="pane" id="comps" tabindex="-1" aria-label="Compilations"></section>
+			<aside class="pane catalog" aria-label="Catalog">
+				<details id="compPreview">
+					<summary>Preview current order</summary>
+					<iframe id="previewPlayer" title="Current order preview"></iframe>
+				</details>
+				<div class="cat-head">
+					<h2>Catalog</h2>
+					<span id="catMeta"></span>
+				</div>
+				<select id="catalogSource" aria-label="Media library">
+					<option value="local">Local media</option>
+					<option value="published">Published Showrunner</option>
+					<option value="showrunner">Private Showrunner</option>
+					<option value="cached">Cached Showrunner library</option>
+				</select>
+				<input
+					id="search"
+					type="search"
+					aria-label="Search media catalog"
+					placeholder="Search title, artist, tags, description…"
+					autocomplete="off"
+				/>
+				<div class="filters">
+					<select id="kind" aria-label="Filter by kind">
+						<option value="">All media</option>
+						<option value="clip">Videos</option>
+						<option value="bumper">Bumpers</option>
+					</select>
+					<select id="safety" aria-label="Filter by safety"></select>
+					<select id="review" aria-label="Filter by review state">
+						<option value="">Any review state</option>
+						<option value="needs">Metadata gaps</option>
+						<option value="sent_back">Sent back</option>
+						<option value="cleared">Reviewed</option>
+					</select>
+				</div>
+				<select id="catalogTag" aria-label="Filter by tag"><option value="">All tags</option></select>
+				<div id="catalog" class="catalog-list"></div>
+				<nav id="catalogPager" class="catalog-pager" aria-label="Catalog pages" hidden></nav>
+				<details id="catalogCrate" hidden open>
+					<summary id="crateTitle">Working crate</summary>
+					<div id="crateItems"></div>
+				</details>
+			</aside>
+		</main>
+
+		<div id="backdrop" class="backdrop"></div>
+		<div id="modal" class="modal" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="modalTitle"></div>
+		<aside id="drawer" class="drawer" inert aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+			<header>
+				<div class="h">
+					<h2 id="drawerTitle">Item</h2>
+					<div id="drawerPath" class="path"></div>
+				</div>
+				<button id="drawerClose" class="btn icon" title="Close" aria-label="Close metadata">
+					✕
+				</button>
+			</header>
+			<div id="drawerBody" class="body"></div>
+		</aside>
+
+		<script src="/dj-sets-ui.js"></script>
+		<script type="module">
+			import { BROADCAST_MASTER, formatCueTime, formatRuntime, playlistMediaChoices, programmeCues, buildCue, cueKind, replacementSlot, replaceCompilationItem, searchReplacementChoices, stationBookends } from '/dj-sets-runtime.mjs';
+
+			const { readMeta, needsReview, safetyTone, catalogTags, matchesMediaSearch, debounce, storage, keyboardActivate, PAGE_SIZE, pager, openDialog, closeDialog } = window.DjSetsUI;
+			const params = new URLSearchParams(location.search);
+			const requestedComp = params.get('comp');
+			const hostedOrder = window.parent !== window && params.get('embed') === 'order';
+			document.body.classList.toggle('embedded-order', hostedOrder);
+			const compPreview = document.getElementById('compPreview');
+			const previewPlayer = document.getElementById('previewPlayer');
+			compPreview.open = params.get('preview') === '1';
+			let previewComp = null;
+			let previewReady = false;
+			let pendingPreviewCue = null;
+			let pendingCatalogPreview = null;
+			let catalogPreviewRequest = 0;
+			let auditioning = false;
+			let announcedComp = null;
+			let activePreviewCue = null;
+
+			function syncPreview() {
+				if (hostedOrder) return;
+				const compId = compPreview.open ? activeComp : null;
+				if (previewComp === compId) return;
+				previewComp = compId;
+				previewReady = false;
+				previewPlayer.src = compId ? `/player.html?${new URLSearchParams({
+					mode: 'comp', comp: compId, source: 'playlist', embed: '1'
+				})}` : 'about:blank';
+			}
+
+			function sendPreviewPlan({ select = false, compId = hostedOrder ? activeComp : previewComp } = {}) {
+				if (!compId || (!hostedOrder && (!previewReady || compId !== previewComp))) return;
+				const info = programById.get(compId);
+				const planning = planRequests.has(compId);
+				const cueFrame = !planning && pendingPreviewCue?.compId === compId ? pendingPreviewCue.frame : null;
+				if (pendingPreviewCue?.compId === compId) pendingPreviewCue = null;
+				(hostedOrder ? window.parent : previewPlayer.contentWindow).postMessage({
+					type: hostedOrder ? 'dj-sets-order-plan' : 'dj-sets-preview-plan',
+					compId, select, planning, plan: planning ? null : info?.plan ?? null,
+					refusal: planning ? null : info?.refusal ?? null, cueFrame
+				}, location.origin);
+			}
+
+			function sendCatalogPreview(item) {
+				const target = hostedOrder ? window.parent : previewReady ? previewPlayer.contentWindow : null;
+				if (!target) return;
+				pendingCatalogPreview = null;
+				auditioning = true;
+				target.postMessage({ type: 'dj-sets-catalog-item', item }, location.origin);
+				target.postMessage({ type: 'dj-sets-catalog-preview', compId: activeComp, itemId: item.id }, location.origin);
+			}
+
+			async function auditionCatalog(entry) {
+				const requested = ++catalogPreviewRequest;
+				const compId = activeComp;
+				const item = entry.key ? cachedCloudItem(entry) ?? await materializeCloud(entry) : entry;
+				if (!item || requested !== catalogPreviewRequest || activeComp !== compId) return;
+				if (!hostedOrder && !previewReady) {
+					pendingCatalogPreview = { compId, item };
+					compPreview.open = true;
+					syncPreview();
+					return;
+				}
+				sendCatalogPreview(item);
+			}
+
+			function focusCompilation() {
+				catalogPreviewRequest += 1;
+				pendingCatalogPreview = null;
+				if (!auditioning) return;
+				auditioning = false;
+				const target = hostedOrder ? window.parent : previewReady ? previewPlayer.contentWindow : null;
+				target?.postMessage({ type: 'dj-sets-return-to-order', compId: activeComp }, location.origin);
+			}
+
+			function previewCue(comp, frame) {
+				focusCompilation();
+				if (activeComp !== comp.id) {
+					activeComp = comp.id;
+					render();
+					renderCatalog();
+				}
+				pendingPreviewCue = { compId: comp.id, frame };
+				if (!hostedOrder) {
+					compPreview.open = true;
+					syncPreview();
+				}
+				sendPreviewPlan();
+			}
+
+			function trackTime(comp, name, { startSeconds, startFrame }) {
+				if (!Number.isInteger(startFrame)) {
+					return el('span', { class: 'start', title: 'Timeline unavailable' }, '—');
+				}
+				const clock = formatCueTime(startSeconds);
+				return el('button', {
+					type: 'button', class: 'start cue-time', 'aria-label': `Preview ${name} at ${clock}`,
+					title: 'Play this cue in the preview', onclick: () => previewCue(comp, startFrame)
+				}, clock);
+			}
+
+			function markPreviewCue() {
+				const active = document.querySelector('#comps .comp.active');
+				document.querySelector('#comps .track[aria-current="true"]')?.removeAttribute('aria-current');
+				if (active?.dataset.compId === activePreviewCue?.compId && Number.isInteger(activePreviewCue?.frame)) {
+					active.querySelector(`.track[data-cue-frame="${activePreviewCue.frame}"]`)?.setAttribute('aria-current', 'true');
+				}
+			}
+
+			function scrollToActive() {
+				const pane = document.getElementById('comps');
+				if (hostedOrder) { pane.scrollTop = 0; return; }
+				const card = pane.querySelector('.comp.active');
+				if (card) pane.scrollTop += card.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+			}
+
+			compPreview.addEventListener('toggle', () => {
+				const url = new URL(location.href);
+				if (compPreview.open) url.searchParams.set('preview', '1');
+				else url.searchParams.delete('preview');
+				history.replaceState(null, '', url);
+				syncPreview();
+			});
+			window.addEventListener('message', (event) => {
+				if (event.origin !== location.origin) return;
+				const message = event.data;
+				if (hostedOrder) {
+					if (event.source !== window.parent || !message) return;
+					if (message.type === 'dj-sets-open-create') {
+						openCreateCompilation();
+						return;
+					}
+					if (!compById(message.compId)) return;
+					if (message.type === 'dj-sets-order-cue') {
+						activePreviewCue = message;
+						markPreviewCue();
+						return;
+					}
+					if (message.type === 'dj-sets-open-publish') {
+						if (dirty.has(message.compId)) {
+							status('Save the order and render it before publishing those edits.', 'bad');
+						} else {
+							void openShowrunnerTrackList(message.compId, message.digest, { handoff: true });
+						}
+						return;
+					}
+					if (message.type !== 'dj-sets-order-select') return;
+					if (activeComp !== message.compId) {
+						activeComp = message.compId;
+						render({ announceSelection: false });
+						renderCatalog();
+						scrollToActive();
+					} else sendPreviewPlan();
+					return;
+				}
+				if (event.source !== previewPlayer.contentWindow || message?.type !== 'dj-sets-preview-ready' ||
+					message.compId !== previewComp) return;
+				previewReady = true;
+				sendPreviewPlan();
+				if (pendingCatalogPreview?.compId === activeComp) sendCatalogPreview(pendingCatalogPreview.item);
+			});
+			let state = null;
+			let catalog = null;
+			let catalogPage = 0;
+			const programById = new Map();
+			const deliveryResults = new Map();
+			const deliveryRequests = new Set();
+			const planRequests = new Map();
+			let savePromise = null;
+			let creatingCompilation = false;
+			let saveTimer;
+			let reviewOnly = false;
+			let saveConflicts = [];
+			const savedComps = new Map();
+			const draftStorageKey = 'aimvs-operator-order-drafts-v1';
+			let corrections = { schema: 'aimvs-dj-sets-corrections/v1', revision: 0, entries: {} };
+			let activeComp = null;
+			let dragging = null;
+			let catalogDrag = null;
+			let cloudOffset = 0;
+			const cloudPages = new Map();
+			const cloudTransfers = new Map();
+			const cloudProgress = new Map();
+			let drawerItemId = null;
+			const watchers = new Map();
+			let refreshOpenRenderQueue = null;
+			let expanded = new Set();
+			const dirty = new Set();
+			const byId = new Map();
+			const effCache = new Map();
+
+			function el(tag, props = {}, ...children) {
+				const node = document.createElement(tag);
+				for (const [key, value] of Object.entries(props)) {
+					if (value === undefined || value === null || value === false) continue;
+					if (key === 'class') node.className = value;
+					else if (key === 'text') node.textContent = value;
+					else if (key.startsWith('on') && typeof value === 'function')
+						node.addEventListener(key.slice(2).toLowerCase(), value);
+					else node.setAttribute(key, value === true ? '' : value);
+				}
+				for (const child of children.flat(Infinity)) {
+					if (child === undefined || child === null || child === false) continue;
+					node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+				}
+				return node;
+			}
+			function fmt(seconds) {
+				const total = Math.max(0, Math.round(Number(seconds) || 0));
+				return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+			}
+			function compById(id) {
+				return state?.comps.find((comp) => comp.id === id);
+			}
+			function itemById(id) {
+				return byId.get(id);
+			}
+			function kindOf(id) {
+				return itemById(id)?.kind === 'bumper' ? 'bumper' : 'clip';
+			}
+			function planFor(compId) {
+				const info = programById.get(compId);
+				return info?.plan ?? info?.lastPlan;
+			}
+			function hydrateComp(comp) {
+				if (!comp.explicitStationCues) {
+					const plan = planFor(comp.id);
+					const raw = comp.items ?? (comp.clipIds || []).map((id) => ({ id, kind: kindOf(id) }));
+					const bookends = stationBookends(catalog, comp);
+					comp.items = plan ? programmeCues(plan).filter(({ kind }) => kind === 'clip' || kind === 'bumper')
+						.map((cue) => buildCue(cue.id, cue.pinned ? 'premiere' : cueKind(cue))) : [
+							...(bookends?.intro ? [buildCue(bookends.intro, 'opening')] : []),
+							...raw.flatMap((item) => {
+								const ident = comp.premiereChoices?.[item.id];
+								return ident ? [buildCue(ident, 'premiere'), item] : [item];
+							}),
+							...(bookends?.end ? [buildCue(bookends.end, 'signoff')] : [])
+						];
+					comp.explicitStationCues = true;
+					delete comp.bookends;
+					delete comp.premiereChoices;
+				}
+				syncClipIds(comp);
+				if (typeof comp.title !== 'string') comp.title = '';
+			}
+			function syncClipIds(comp) {
+				comp.clipIds = comp.items.filter(({ kind }) => kind === 'clip').map(({ id }) => id);
+			}
+			function rememberDrafts() {
+				if (reviewOnly) return;
+				if (!dirty.size) {
+					storage('sessionStorage', 'removeItem', draftStorageKey);
+					return;
+				}
+				const updates = [...dirty].map((id) => ({ before: savedComps.get(id), after: compById(id) }));
+				storage('sessionStorage', 'setItem', draftStorageKey, JSON.stringify(updates));
+			}
+
+			function scheduleSave() {
+				if (reviewOnly || saveConflicts.length) return;
+				clearTimeout(saveTimer);
+				saveTimer = setTimeout(() => {
+					if (dragging || catalogDrag) scheduleSave();
+					else void save();
+				}, 700);
+			}
+
+			function markDirty(compId, { repaint = true, planAccepted = false } = {}) {
+				dirty.add(compId);
+				rememberDrafts();
+				if (!planAccepted) requestDraftPlan(compId, repaint);
+				scheduleSave();
+			}
+
+			function acceptDraftPlan(compId, data) {
+				const info = programById.get(compId) ?? {};
+				programById.set(compId, { ...info, ...data, lastPlan: data.plan ?? info.plan ?? info.lastPlan,
+					matchesRender: Boolean(data.plan && data.plan.digest === info.renderedPlan?.digest) });
+				planRequests.delete(compId);
+				sendPreviewPlan({ compId });
+			}
+
+			function requestDraftPlan(compId, repaint) {
+				const comp = compById(compId);
+				if (!comp) return;
+				const request = Symbol();
+				const revision = state.revision;
+				planRequests.set(compId, request);
+				sendPreviewPlan({ compId });
+				fetch('/api/plan', {
+					method: 'POST', headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ ...comp, expectedRevision: revision, expectedCompilation: savedComps.get(compId) })
+				}).then(async (response) => {
+					const data = await response.json();
+					if (planRequests.get(compId) !== request) return;
+					if (revision !== state.revision) {
+						requestDraftPlan(compId, repaint);
+						return;
+					}
+					if (!response.ok) throw new Error(responseMessage(data, 'Timeline update refused'));
+					acceptDraftPlan(compId, data);
+					if (repaint || !dirty.has(compId)) render();
+				}).catch((error) => {
+					if (planRequests.get(compId) !== request) return;
+					planRequests.delete(compId);
+					const info = programById.get(compId);
+					programById.set(compId, { ...info, plan: null, lastPlan: info?.plan ?? info?.lastPlan,
+						matchesRender: false, refusal: { message: error.message } });
+					sendPreviewPlan({ compId });
+					status(`Timeline update failed: ${error.message}`, 'bad');
+					render();
+				});
+			}
+			function sequenceDiffers(comp) {
+				return !programById.get(comp.id)?.matchesRender;
+			}
+			function status(text, tone = '') {
+				const node = document.getElementById('status');
+				node.textContent = text;
+				node.className = tone;
+				const dialogStatus = document.querySelector('#modal.open .dialog-status');
+				if (dialogStatus) { dialogStatus.textContent = text; dialogStatus.className = `dialog-status ${tone}`; }
+			}
+			function correctionFor(id) {
+				return corrections.entries?.[id] || {};
+			}
+			function effective(item) {
+				if (!item) return null;
+				if (effCache.has(item.id)) return effCache.get(item.id);
+				const base = readMeta(item);
+				const correction = correctionFor(item.id);
+				const merged = {
+					...base,
+					...Object.fromEntries(
+						Object.entries(correction).filter(([, value]) => value !== '' && value !== undefined)
+					),
+					tags: correction.tags ?? base.tags,
+					review: correction.review,
+					flagged: correction.flaggedForReview === true || correction.review?.state === 'sent_back',
+					corrected: Object.keys(correction).length > 0
+				};
+				effCache.set(item.id, merged);
+				return merged;
+			}
+			async function load() {
+				const [stateBody, catalogBody, correctionsBody, plans] = await Promise.all(
+					['/api/state', '/api/catalog', '/api/corrections', '/api/plan'].map(async (url) => {
+						const response = await fetch(url);
+						if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+						return response.json();
+					})
+				);
+				if (stateBody.revision !== plans.revision) throw new Error('Order changed during load. Reload the editor.');
+				state = stateBody;
+				catalog = catalogBody;
+				reviewOnly = plans.reviewOnly === true;
+				document.getElementById('newCompilation').hidden = reviewOnly || hostedOrder;
+				for (const comp of state.comps) savedComps.set(comp.id, structuredClone(comp));
+				if (plans.approvalPending) {
+					document.getElementById('render').hidden = true;
+					status('Final review pending · edits save automatically');
+				}
+				if (plans.reviewOnly) {
+					for (const id of ['save', 'render', 'finalize', 'renderQueue']) document.getElementById(id).hidden = true;
+					status('Lineup proposal · saves and renders disabled');
+				}
+				for (const info of plans.comps) programById.set(info.compId, info);
+				if (correctionsBody) corrections = correctionsBody;
+				for (const item of catalog.items) byId.set(item.id, item);
+				for (const comp of state.comps) hydrateComp(comp);
+				if (!reviewOnly) restoreLocalEdits();
+				if (!activeComp && state.comps.length) {
+					activeComp = state.comps.find((comp) => comp.id === requestedComp)?.id ?? state.comps[0].id;
+				}
+				buildSafetyOptions();
+				render();
+				renderCatalog();
+				if (requestedComp) scrollToActive();
+				if (hostedOrder) window.parent.postMessage({ type: 'dj-sets-order-ready' }, location.origin);
+				for (const info of plans.comps) {
+					const job = info.renderJob;
+					if (job?.log && job.status === 'running') watchJob(job.log, 'Render', [info.compId]);
+				}
+			}
+
+			function buildSafetyOptions() {
+				const select = document.getElementById('safety');
+				const values = [
+					...new Set(catalog.items.map((item) => effective(item).safetyStatus).filter(Boolean))
+				].sort();
+				select.replaceChildren();
+				select.append(el('option', { value: '' }, 'Any safety'));
+				for (const value of values) select.append(el('option', { value }, value));
+			}
+
+			function render({ announceSelection = true } = {}) {
+				document.getElementById('jumpComp').replaceChildren(...state.comps.map((comp) => el('option', { value: comp.id }, comp.title || comp.name)));
+				document.getElementById('jumpComp').value = activeComp || '';
+				syncPreview();
+				if (activeComp) { const url = new URL(location.href); url.searchParams.set('comp', activeComp); history.replaceState(null, '', url); }
+				const root = document.getElementById('comps');
+				const input = document.activeElement;
+				const focused = input?.dataset.replacementPicker;
+				const titleFocus = input?.matches('.title-input') ? {
+					id: input.closest('[data-comp-id]')?.dataset.compId,
+					start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection
+				} : null;
+				root.replaceChildren();
+				for (const comp of state.comps) {
+					if (hostedOrder && comp.id !== activeComp) continue;
+					const title = comp.title || comp.name;
+					const clipCount = comp.items.filter((entry) => entry.kind === 'clip').length;
+					const edited = dirty.has(comp.id);
+					const card = el('div', {
+						'data-comp-id': comp.id, class: `comp${comp.id === activeComp ? ' active' : ''}`
+					});
+					const head = el('header', {
+						tabindex: 0, role: 'button', 'aria-label': 'Select ' + title, 'aria-pressed': String(comp.id === activeComp), onkeydown: keyboardActivate,
+						onclick: (event) => {
+							if (event.target.closest('button, select, input')) return;
+							activeComp = comp.id;
+							render();
+							renderCatalog();
+						}
+					});
+					const top = el(
+						'div',
+						{ class: 'head-top' },
+						el('h2', {}, title),
+						el(
+							'span',
+							{ class: 'count' },
+							`${clipCount} clips · ${comp.items.length - clipCount} bumpers`
+						),
+						edited
+							? el(
+									'span',
+									{
+										class: 'chip warn',
+										title: 'Current plan is awaiting a matching render'
+									},
+									'awaiting render'
+								)
+							: null,
+						el(
+							'div',
+							{ class: 'head-actions' },
+							el('button', {
+								class: 'btn small ghost',
+								title: 'Preview recent and classic bumpers in this order',
+								onclick: (event) => {
+									event.stopPropagation();
+									void rotateBumpers(comp, event.currentTarget);
+								}
+							}, 'Rotate bumpers'),
+							el(
+								'button',
+								{
+									class: 'btn small ghost open-player',
+									title: 'Open this compilation in the pop-out player',
+									onclick: (event) => {
+										event.stopPropagation();
+										popOutComp(comp.id);
+									}
+								},
+								'Player'
+							)
+						)
+					);
+					const readyForDelivery = programById.get(comp.id);
+					const headerActions = top.querySelector('.head-actions');
+					if (readyForDelivery?.renderJob) headerActions.append(el('span', { class: 'chip warn', role: 'status' }, 'Rendering…'));
+					if (readyForDelivery?.reviewRender) headerActions.append(el('button', {
+						class: 'btn small', type: 'button',
+						onclick: (event) => { event.stopPropagation(); showReviewRender(comp.id, readyForDelivery.reviewRender); }
+					}, readyForDelivery.reviewRender.matchesCurrent ? 'Play review render' : 'Play earlier review render'));
+					if (comp.id === activeComp && !edited && readyForDelivery?.plan?.productionMedia) {
+						const handoff = Boolean((readyForDelivery.reviewRender?.matchesCurrent && readyForDelivery.reviewRender.master?.bound) ||
+							(readyForDelivery.matchesRender && readyForDelivery.broadcastMaster?.profileCurrent && readyForDelivery.broadcastMaster.bound));
+						headerActions.append(el('button', {
+							class: 'btn small', type: 'button',
+							onclick: (event) => { event.stopPropagation(); void openShowrunnerTrackList(comp.id, readyForDelivery.plan.digest, { handoff }); }
+						}, handoff ? 'Publish handoff' : 'Showrunner track list'));
+					}
+					if (!edited && readyForDelivery?.matchesRender && readyForDelivery.broadcastMaster && readyForDelivery.broadcastMaster.profileCurrent !== false) top.querySelector('.head-actions').append(el('button', { class: 'btn small', disabled: deliveryRequests.has(comp.id), 'aria-label': 'Prepare delivery for ' + (comp.title || comp.name), onclick: (event) => { event.stopPropagation(); void prepareDelivery(comp.id); } }, deliveryRequests.has(comp.id) ? 'Preparing…' : 'Prepare delivery'));
+					const titleInput = el('input', {
+						type: 'text',
+						class: 'title-input',
+						value: comp.title || '',
+						maxlength: '200',
+						placeholder: `${comp.name} title`,
+						'aria-label': `${comp.name} title`,
+						title: 'Title — carried to the render metadata, split sheet and upload',
+						oninput: (event) => {
+							comp.title = event.target.value;
+							markDirty(comp.id, { repaint: false });
+						}
+					});
+					const info = programById.get(comp.id);
+					const planning = planRequests.has(comp.id);
+					const plan = planning ? null : info?.plan;
+					const refusal = planning ? null : info?.refusal;
+					const meta = el('div', {
+						class: `meta ${refusal && refusal.code !== 'compilation_empty' ? 'bad' : 'ok'}`,
+						'aria-label': `${title} runtime`, 'aria-live': 'polite'
+					}, planning ? 'Calculating timeline…' : refusal ? refusal.message :
+						plan ? `Runtime ${formatRuntime(plan.totalFrames / plan.fps)}` :
+							comp.items.length ? 'Timeline unavailable' : 'Add a cue to start the timeline.');
+					head.append(top, el('div', { class: 'head-bottom' }, titleInput, meta));
+					head.addEventListener('dragover', (event) => event.preventDefault());
+					head.addEventListener('drop', (event) => dropAt(event, comp.id, comp.items.length));
+					card.append(head);
+					const delivery = deliveryResults.get(comp.id);
+					if (delivery && !edited && (delivery.error || (info?.matchesRender && info.plan?.digest === delivery.digest))) card.append(deliveryResult(comp.id, delivery));
+
+					const list = el('div', { class: `drop${comp.items.length ? '' : ' empty'}` });
+					if (!comp.items.length) list.append('Add from the catalog or drop media here.');
+					list.addEventListener('dragover', (event) => {
+						event.preventDefault();
+						list.classList.add('over');
+					});
+					list.addEventListener('dragleave', () => list.classList.remove('over'));
+					list.addEventListener('drop', (event) => {
+						event.preventDefault();
+						list.classList.remove('over');
+						dropAt(event, comp.id, comp.items.length);
+					});
+					const timed = plan ? programmeCues(plan).filter(({ kind }) => kind === 'clip' || kind === 'bumper') : [];
+					for (const [index, item] of comp.items.entries()) {
+						const segment = timed[index]?.id === item.id ? timed[index] : null;
+						list.append(trackRow(comp, { ...segment, ...item }, index));
+					}
+					list.append(el('div', { class: 'track' }, addCueButton(comp)));
+					card.append(list);
+					root.append(card);
+				}
+				if (focused) findPicker(focused)?.focus({ preventScroll: true });
+				if (titleFocus?.id) {
+					const title = root.querySelector('[data-comp-id="' + CSS.escape(titleFocus.id) + '"] .title-input');
+					title?.focus({ preventScroll: true });
+					title?.setSelectionRange(titleFocus.start, titleFocus.end, titleFocus.direction);
+				}
+				reanchorPicker();
+				markPreviewCue();
+				if (hostedOrder && activeComp !== announcedComp) {
+					const select = announceSelection && announcedComp !== null;
+					announcedComp = activeComp;
+					sendPreviewPlan({ select });
+				}
+			}
+
+			const { pickerButton, findPicker, closePicker, reanchorPicker, releasePicker } = window.DjSetsUI.createReplacementPicker({ el, fmt, searchReplacementChoices });
+
+			async function applyCueReplacement(comp, target, currentId, replacementId, downloaded = false) {
+				try {
+					if (compById(comp.id) !== comp) throw new Error('replacement_slot_changed');
+					const next = replaceCompilationItem(catalog, comp, planFor(comp.id),
+						{ target, currentId, replacementId });
+					if (downloaded) return await applyDownloadedDraft(comp, next);
+					Object.assign(comp, next);
+					updateDraft(comp);
+				} catch {
+					status('This selection is no longer available. Choose again.', 'bad');
+				}
+			}
+
+			async function applyDownloadedDraft(comp, next) {
+				const original = JSON.stringify(comp);
+				const revision = state.revision;
+				try {
+					const response = await fetch('/api/plan', {
+						method: 'POST', headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({ ...next, expectedRevision: revision, expectedCompilation: savedComps.get(comp.id) })
+					});
+					const result = await response.json();
+					if (compById(comp.id) !== comp || JSON.stringify(comp) !== original || state.revision !== revision) {
+						throw new Error('The draft changed. Choose the cached video again.');
+					}
+					if (!response.ok || !result.plan || result.technicalIssues?.length) {
+						throw new Error(result.technicalIssues?.[0]?.message ?? result.refusal?.message ??
+							responseMessage(result, 'The cached video cannot be placed in this draft.'));
+					}
+					Object.assign(comp, next);
+					acceptDraftPlan(comp.id, result);
+					markDirty(comp.id, { planAccepted: true });
+					render();
+					renderCatalog();
+					status('Cached video placed');
+				} catch (error) {
+					status(`Cached locally · ${error.message}`, 'bad');
+				}
+			}
+
+			function updateDraft(comp) {
+				markDirty(comp.id);
+				render();
+				renderCatalog();
+				status('Order updated');
+			}
+
+			function addCueButton(comp) {
+				const choices = (kind) => playlistMediaChoices(catalog, comp, planFor(comp.id), kind);
+				return pickerButton({
+					key: `${comp.id}:add-cue`, label: 'Add cue', text: 'Add cue', initialKind: 'clip',
+					cloudSearch: searchCloud,
+					placeholder: 'Search by title or artist', getChoices: choices,
+					select: (choice, kind) => {
+						if (choice.key) return void insertCloudCue(comp, choice, null, kind);
+						const { id, name } = choice;
+						if (compById(comp.id) !== comp || !choices(kind).some((entry) => entry.id === id)) {
+							status(`Cannot add ${name}: it is no longer available.`, 'bad');
+							return;
+						}
+						comp.items.push(buildCue(id, kind));
+						syncClipIds(comp);
+						updateDraft(comp);
+					}
+				});
+			}
+
+			const cueLabels = { clip: 'video', bumper: 'bumper', opening: 'opening', premiere: 'premiere ident', signoff: 'show sign-off' };
+
+			function compilationPicker(comp, target, kind, name) {
+				const label = 'Replace ' + cueLabels[kind] + ': ' + name;
+				let currentId;
+				return pickerButton({
+					key: `${comp.id}:${target.kind}:${target.index ?? target.clipId ?? ''}`,
+					label, text: 'Replace',
+					placeholder: 'Search media for this cue',
+					initialKind: kind, cloudSearch: searchCloud,
+					getChoices: (itemKind) => {
+						const chosenTarget = itemKind ? { ...target, itemKind } : target;
+						const slot = replacementSlot(catalog, comp, planFor(comp.id), chosenTarget);
+						currentId = slot?.currentId;
+						return slot?.choices;
+					},
+					select: async (choice, itemKind) => {
+						const expectedId = currentId;
+						const item = choice.key ? await materializeCloud(choice) : choice;
+						if (item) void applyCueReplacement(comp, itemKind ? { ...target, itemKind } : target, expectedId, item.id, Boolean(choice.key));
+					}
+				});
+			}
+
+			function removeCueButton(label, remove) {
+				return el('button', {
+					class: 'btn icon', type: 'button', title: 'Remove from compilation',
+					'aria-label': 'Remove ' + label,
+					onclick: (event) => { event.stopPropagation(); remove(); }
+				}, '✕');
+			}
+
+			function trackRow(comp, entry, index) {
+				const id = entry.id;
+				const item = itemById(id);
+				const meta = effective(item);
+				const hasCue = Number.isInteger(entry.startFrame);
+				const name = item?.name ?? id;
+				const kind = cueKind(entry);
+				const role = entry.role ? { opening: 'Opening', premiere: 'World Premiere ident', signoff: 'Show sign-off' }[kind] : '';
+				const row = el('div', { class: 'track', 'data-index': index, 'data-cue-kind': kind, 'data-cue-frame': entry.startFrame, draggable: 'true' });
+				row.addEventListener('dragstart', (event) => {
+					dragging = { compId: comp.id, index };
+					catalogDrag = null;
+					event.dataTransfer.effectAllowed = 'move';
+					event.dataTransfer.setData('text/plain', id);
+				});
+				row.addEventListener('dragend', () => {
+					dragging = null;
+				});
+				row.addEventListener('dragover', (event) => {
+					event.preventDefault();
+					event.stopPropagation();
+				});
+				row.addEventListener('drop', (event) => {
+					event.preventDefault();
+					event.stopPropagation();
+					dropAt(event, comp.id, index);
+				});
+				row.addEventListener('click', (event) => {
+					if (event.target.closest('button, input, select')) return;
+					if (hasCue) previewCue(comp, entry.startFrame);
+				});
+				const title = el(
+					'div',
+					{ class: 'title' },
+					el(
+						'button',
+						{
+							class: 'name', type: 'button', disabled: !hasCue,
+							onclick: () => previewCue(comp, entry.startFrame),
+							title: hasCue ? 'Play this cue in the preview' : 'Timeline unavailable'
+						},
+						name
+					),
+					el(
+						'span',
+						{ class: 'sub' },
+						[role, meta?.artist, meta?.label].filter(Boolean).join(' · ') || 'artist / label missing'
+					)
+				);
+				const missing = meta ? needsReview(meta) : ['metadata'];
+				const flag =
+					missing.length || meta?.flagged
+						? el(
+								'span',
+								{
+									class: `chip ${meta?.flagged ? 'bad' : 'warn'}`,
+									title: meta?.flagged ? 'Sent back for review' : `Needs ${missing.join(', ')}`,
+									onclick: () => openDrawer(id)
+								},
+								meta?.flagged ? 'review' : 'metadata'
+							)
+						: null;
+				const toggle = el(
+					'button',
+					{
+						class: 'btn icon',
+						title: 'Show content DID, creator DID and creator',
+						'aria-label': 'Show identity for ' + (item?.name ?? 'item'),
+						'aria-expanded': expanded.has(id) ? 'true' : 'false',
+						onclick: (event) => {
+							event.stopPropagation();
+							expanded.has(id) ? expanded.delete(id) : expanded.add(id);
+							render();
+						}
+					},
+					expanded.has(id) ? '▴' : '▾'
+				);
+				const remove = removeCueButton(role ? role + ': ' + name : name, () => {
+					comp.items.splice(index, 1);
+					syncClipIds(comp);
+					updateDraft(comp);
+				});
+				row.append(
+					el('span', { class: 'handle' }, '⋮⋮'),
+					el('span', { class: 'idx' }, String(index + 1)),
+					el('span', {
+						class: `dot ${safetyTone(meta?.safetyStatus)}`,
+						title: `Safety: ${meta?.safetyStatus || 'unknown'}`
+					}),
+					title,
+					compilationPicker(comp, { kind: 'playlist', index }, kind, name),
+					flag,
+					trackTime(comp, name, entry),
+					el('span', { class: 'dur' }, formatCueTime(entry.durationSeconds ?? meta?.durationSeconds ?? null)),
+					el('span', { class: 'reorder' }, ...[-1, 1].map((delta) => el('button', {
+						class: 'btn icon', disabled: index + delta < 0 || index + delta >= comp.items.length,
+						'aria-label': `Move ${item?.name ?? 'item'} ${delta < 0 ? 'up' : 'down'}`,
+						onclick: (event) => { event.stopPropagation(); const [moved] = comp.items.splice(index, 1); comp.items.splice(index + delta, 0, moved); syncClipIds(comp); markDirty(comp.id); render(); requestAnimationFrame(() => { const card = [...document.querySelectorAll('.comp')].find((entry) => entry.dataset.compId === comp.id); card?.querySelector(`.track[data-index="${index + delta}"] .reorder button:nth-child(${delta < 0 ? 1 : 2})`)?.focus(); }); }
+					}, delta < 0 ? '↑' : '↓'))),
+					el('button', { class: 'btn icon', type: 'button', title: 'Open metadata',
+						'aria-label': 'Metadata for ' + name, onclick: () => openDrawer(id) }, 'ⓘ'),
+					toggle,
+					remove
+				);
+				if (!expanded.has(id)) return row;
+
+				const details = el('div', { class: 'track-details' });
+				/*
+				 * Correction contract (shared with the split-sheet/finalize flow):
+				 * PUT /api/corrections stores entries keyed by the catalog item id (source
+				 * path) in <drafts dir>/corrections.json (aimvs-dj-sets-corrections/v1).
+				 * Consumers overlay: catalog → analysis (U2) → corrections. `creatorName` and
+				 * `creatorDid` here MUST feed the split sheet (`creator_name` / `creator_did`),
+				 * the Registry integer-share file and the DID binding gate. A digest change
+				 * makes a correction stale — refuse with did_doc_sha_mismatch, never silently
+				 * apply corrected rights to different bytes.
+				 */
+				details.append(
+					el(
+						'div',
+						{ class: 'did-grid' },
+						el('span', { class: 'k' }, 'Content DID'),
+						meta?.contentDid
+							? el('span', { class: 'v' }, meta.contentDid)
+							: el('span', { class: 'v missing' }, 'Not bound yet'),
+						el('span', { class: 'k' }, 'Creator DID'),
+						meta?.creatorDid
+							? el('span', { class: 'v' }, meta.creatorDid)
+							: el('span', { class: 'v missing' }, 'Missing'),
+						el('span', { class: 'k' }, 'Creator'),
+						meta?.creatorName
+							? el('span', { class: 'v', style: 'font-family:inherit' }, meta.creatorName)
+							: el('span', { class: 'v missing' }, 'Missing')
+					)
+				);
+				if (missing.length)
+					details.append(
+						el('div', { class: 'flag-detail' }, `Metadata gaps: ${missing.join(', ')}`)
+					);
+				const nameInput = el('input', {
+					type: 'text',
+					value: meta?.creatorName || '',
+					placeholder: 'Creator name',
+					'aria-label': 'Creator name'
+				});
+				const didInput = el('input', {
+					type: 'text',
+					value: meta?.creatorDid || '',
+					placeholder: 'did:ocme:…',
+					'aria-label': 'Creator DID'
+				});
+				const labelInput = el('input', {
+					type: 'text',
+					value: meta?.label || '',
+					placeholder: 'Label',
+					'aria-label': 'Label'
+				});
+				details.append(
+					el(
+						'div',
+						{ class: 'inline-form' },
+						el('div', { class: 'field' }, el('label', {}, 'Creator name'), nameInput),
+						el('div', { class: 'field' }, el('label', {}, 'Creator DID'), didInput),
+						el('div', { class: 'field' }, el('label', {}, 'Label'), labelInput)
+					),
+					el(
+						'div',
+						{ class: 'review-actions' },
+						el(
+							'button',
+							{
+								class: 'btn small primary',
+								onclick: () =>
+									saveCorrection(
+										id,
+										{
+											creatorName: nameInput.value,
+											creatorDid: didInput.value,
+											label: labelInput.value
+										},
+										'Creator correction saved'
+									)
+							},
+							'Save correction'
+						),
+						el(
+							'button',
+							{ class: 'btn small ghost', onclick: () => openDrawer(id) },
+							'All metadata'
+						)
+					)
+				);
+				const fragment = document.createDocumentFragment();
+				fragment.append(row, details);
+				return fragment;
+			}
+
+			async function rotateBumpers(comp, button) {
+				button.disabled = true;
+				const original = JSON.stringify(comp);
+				try {
+					const response = await fetch('/api/plan', {
+						method: 'POST', headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({ ...comp, rotateBumpers: true })
+					});
+					const data = await response.json();
+					if (!response.ok || !data.plan) throw new Error(data.refusal?.message ?? data.error);
+					if (original !== JSON.stringify(comp)) {
+						status('Order changed during rotation. Try the new order.', 'bad');
+						return;
+					}
+					comp.items = data.plan.editableItems;
+					markDirty(comp.id);
+					status('Bumper rotation placed');
+					render();
+				} catch (error) {
+					status(`Bumper rotation failed: ${error.message}`, 'bad');
+				} finally {
+					button.disabled = false;
+				}
+			}
+
+			function dropAt(event, toCompId, toIndex) {
+				focusCompilation();
+				event.preventDefault();
+				event.stopPropagation();
+				const to = compById(toCompId);
+				if (!to) return;
+				const index = Number.isFinite(Number(toIndex)) ? Number(toIndex) : to.items.length;
+				const clamp = (value) => Math.max(0, Math.min(value, to.items.length));
+
+				if (catalogDrag) {
+					const entry = catalogDrag;
+					catalogDrag = null;
+					if (entry.key) {
+						dragging = null;
+						void insertCloudCue(to, entry, to.items[index] ?? null);
+						return;
+					}
+					to.items.splice(clamp(index), 0, { id: entry.id, kind: entry.kind });
+					syncClipIds(to);
+					markDirty(toCompId);
+					activeComp = toCompId;
+					dragging = null;
+					render();
+					renderCatalog();
+					return;
+				}
+
+				if (!dragging) return;
+				const from = compById(dragging.compId);
+				if (!from) return;
+				const fromIndex = dragging.index;
+
+				if (dragging.compId === toCompId) {
+					if (index >= from.items.length) {
+						const [moved] = from.items.splice(fromIndex, 1);
+						from.items.push(moved);
+					} else if (fromIndex !== index) {
+						// Within a compilation a drop swaps the two positions — the
+						// behaviour the operator expects from "swap these two".
+						const target = from.items[index];
+						from.items[index] = from.items[fromIndex];
+						from.items[fromIndex] = target;
+					}
+				} else {
+					const [moved] = from.items.splice(fromIndex, 1);
+					to.items.splice(clamp(index), 0, moved);
+					syncClipIds(to);
+					markDirty(toCompId);
+				}
+				syncClipIds(from);
+				markDirty(dragging.compId);
+				activeComp = toCompId;
+				dragging = null;
+				render();
+				renderCatalog();
+			}
+
+			function currentFilters() {
+				return {
+					q: document.getElementById('search').value.trim(),
+					kind: document.getElementById('kind').value,
+					safety: document.getElementById('safety').value,
+					review: document.getElementById('review').value
+				};
+			}
+
+			async function searchCloud({ q, kind, cacheOnly, published, offset = 0 }) {
+				const query = new URLSearchParams({ q, kind: kind ?? '', offset: String(offset), cache: cacheOnly ? '1' : '0',
+					published: published ? '1' : '0' });
+				const response = await fetch('/api/showrunner-library?' + query);
+				const data = await response.json();
+				if (!response.ok || !data.ok) throw new Error(responseMessage(data, 'Showrunner library unavailable'));
+				return data;
+			}
+
+			function transferLabel(job) {
+				if (!job) return '';
+				if (job.phase === 'complete') return 'Cached locally';
+				if (job.phase === 'queued') return 'Download queued…';
+				if (job.phase === 'verifying') return 'Checking video…';
+				if (job.phase === 'preparing-preview') return 'Preparing preview…';
+				if (job.phase === 'failed') return job.message ?? 'Download failed';
+				return job.bytes ? `Downloading ${Math.floor(job.received * 100 / job.bytes)}%` :
+					`Downloading ${(job.received / 1048576).toFixed(1)} MB`;
+			}
+
+			function materializeCloud(entry) {
+				if (cloudTransfers.has(entry.key)) return cloudTransfers.get(entry.key);
+				const operation = (async () => {
+					const url = '/api/showrunner-library/download?' + new URLSearchParams({ key: entry.key });
+					let method = 'POST';
+					try {
+						for (;;) {
+							const response = await fetch(url, { method });
+							method = 'GET';
+							const data = await response.json();
+							if (!response.ok || !data.ok) throw new Error(responseMessage(data, 'Download unavailable'));
+							const job = data.job;
+							cloudProgress.set(entry.key, job);
+							const label = transferLabel(job);
+							for (const row of document.querySelectorAll(`[data-cloud-progress="${entry.key}"]`)) row.textContent = label;
+							status(`${entry.name} · ${label}`, job.phase === 'failed' ? 'bad' : '');
+							if (job.phase === 'failed') return null;
+							if (job.phase === 'complete') {
+								const item = job.item;
+								const existing = catalog.items.findIndex(({ id }) => id === item.id);
+								if (existing < 0) catalog.items.push(item);
+								else catalog.items[existing] = item;
+								byId.set(item.id, item);
+								effCache.delete(item.id);
+								for (const button of document.querySelectorAll(`[data-cloud-preview="${entry.key}"]`)) {
+									const label = previewLabel(entry, true);
+									button.title = label;
+									button.setAttribute('aria-label', label);
+									button.textContent = '▶';
+								}
+								if (hostedOrder || previewReady) {
+									(hostedOrder ? window.parent : previewPlayer.contentWindow).postMessage({
+										type: 'dj-sets-catalog-item', item
+									}, location.origin);
+								}
+								return item;
+							}
+							await new Promise((resolve) => setTimeout(resolve, 850));
+						}
+					} catch (error) {
+						status(`Download failed · ${entry.name} · ${error.message}`, 'bad');
+						return null;
+					}
+				})().finally(() => cloudTransfers.delete(entry.key));
+				cloudTransfers.set(entry.key, operation);
+				return operation;
+			}
+
+			const crates = (() => {
+				try { return new Map(JSON.parse(storage('localStorage', 'getItem', 'dj-sets-working-crates') || '[]')); }
+				catch { return new Map(); }
+			})();
+			const crateKey = (item) => item.key || item.id;
+			const activeCrate = () => crates.get(activeComp) || [];
+
+			function toggleCrate(item) {
+				if (!activeComp) return;
+				const current = activeCrate();
+				const key = crateKey(item);
+				const kept = current.filter((entry) => crateKey(entry) !== key);
+				const ref = item.key ? item : { id: item.id };
+				crates.set(activeComp, kept.length === current.length ? [...kept, ref] : kept);
+				storage('localStorage', 'setItem', 'dj-sets-working-crates', JSON.stringify([...crates]));
+				renderCatalog();
+			}
+
+			const previewLabel = (item, cached) => (cached ? 'Preview ' : 'Download and preview ') + item.name;
+
+			function previewButton(item, cached = !item.key) {
+				const label = previewLabel(item, cached);
+				return el('button', { class: 'btn small icon', type: 'button', title: label, 'aria-label': label,
+					'data-cloud-preview': item.key ?? null, onclick: () => void auditionCatalog(item) }, cached ? '▶' : '⇩');
+			}
+
+			function crateButton(item) {
+				const kept = activeCrate().some((entry) => crateKey(entry) === crateKey(item));
+				const label = (kept ? 'Remove from working crate: ' : 'Keep in working crate: ') + item.name;
+				return el('button', { class: 'btn small icon', type: 'button', title: label, 'aria-label': label,
+					'aria-pressed': String(kept), onclick: () => toggleCrate(item) }, kept ? '★' : '☆');
+			}
+
+			function addCatalogItem(item) {
+				focusCompilation();
+				const comp = compById(activeComp);
+				if (!comp) return;
+				if (item.key) { void insertCloudCue(comp, item); return; }
+				comp.items.push(buildCue(item.id, item.kind === 'bumper' ? 'bumper' : 'clip'));
+				syncClipIds(comp);
+				markDirty(comp.id);
+				render();
+				renderCatalog();
+			}
+
+			function renderCrate() {
+				const rows = activeCrate().map((entry) => entry.key ? entry : byId.get(entry.id)).filter(Boolean);
+				document.getElementById('catalogCrate').hidden = !rows.length;
+				document.getElementById('crateTitle').textContent = `Working crate · ${rows.length}`;
+				document.getElementById('crateItems').replaceChildren(...rows.map((item) =>
+					el('div', { class: 'cat-item' },
+						el('button', { class: 'btn small body', type: 'button', onclick: () => void auditionCatalog(item) }, item.name),
+						previewButton(item, !item.key || cloudIsCached(item)), crateButton(item),
+						el('button', { class: 'btn small', type: 'button', 'aria-label': 'Add from crate: ' + item.name,
+							onclick: () => addCatalogItem(item) }, 'Add'))));
+			}
+
+			function cachedCloudItem(item) {
+				const job = cloudProgress.get(item.key);
+				if (job?.phase === 'complete') return job.item;
+				return catalog.items.find((entry) => entry.cloudKey === item.key);
+			}
+
+			function cloudIsCached(item) {
+				return item.cachedLocally === true || Boolean(cachedCloudItem(item));
+			}
+
+			function cloudMeta(item) {
+				const local = catalog.items.find(({ cloudKey, contentDid, approvalUpdatedAt }) =>
+					cloudKey === item.key || (item.cachedLocally && contentDid === item.contentDid &&
+						approvalUpdatedAt === item.publishedAt));
+				return local ? effective(local) : readMeta(item);
+			}
+
+			function updateTagOptions(tags) {
+				const field = document.getElementById('catalogTag');
+				const selected = field.value;
+				const options = [...new Set(tags)].sort((a, b) => a.localeCompare(b));
+				if (selected && !options.includes(selected)) options.unshift(selected);
+				field.replaceChildren(el('option', { value: '' }, 'All tags'),
+					...options.map((tag) => el('option', { value: tag }, tag)));
+				field.value = selected;
+			}
+
+			async function insertCloudCue(comp, entry, before = null, cueType = entry.kind) {
+				if (!comp) return;
+				const item = await materializeCloud(entry);
+				if (!item || compById(comp.id) !== comp) return;
+				const index = before ? comp.items.indexOf(before) : comp.items.length;
+				if (index < 0) {
+					status('Cached locally · the drop target changed. Add the cached cue again.', 'bad');
+					return;
+				}
+				if (!playlistMediaChoices(catalog, comp, planFor(comp.id), cueType).some(({ id }) => id === item.id)) {
+					status('Cached locally · this video is unavailable for this cue.', 'bad');
+					return;
+				}
+				const next = { ...comp, items: comp.items.slice() };
+				next.items.splice(index, 0, buildCue(item.id, cueType));
+				syncClipIds(next);
+				await applyDownloadedDraft(comp, next);
+			}
+
+			function renderCloudCatalog(source) {
+				const { q, kind } = currentFilters();
+				const tag = document.getElementById('catalogTag').value;
+				const pageKey = JSON.stringify([source, q, kind, cloudOffset]);
+				const root = document.getElementById('catalog');
+				const caption = document.getElementById('catMeta');
+				document.getElementById('catalogPager').hidden = true;
+				root.replaceChildren();
+				const page = cloudPages.get(pageKey);
+				if (!page) {
+					caption.textContent = 'Searching Showrunner…';
+					cloudPages.set(pageKey, { pending: true });
+					searchCloud({ q, kind, cacheOnly: source === 'cached', published: source === 'published', offset: cloudOffset }).then(
+						(data) => settle({ data }), (error) => settle({ error: error.message })
+					);
+					return;
+
+					function settle(result) {
+						if (cloudPages.size > 40) cloudPages.delete(cloudPages.keys().next().value);
+						cloudPages.set(pageKey, result);
+						const current = currentFilters();
+						if (source === document.getElementById('catalogSource').value &&
+							pageKey === JSON.stringify([source, current.q, current.kind, cloudOffset])) renderCloudCatalog(source);
+					}
+				}
+				if (page.pending) {
+					caption.textContent = 'Searching Showrunner…';
+					return;
+				}
+				if (page.error) {
+					caption.textContent = 'Showrunner unavailable';
+					root.append(el('p', { class: 'empty', role: 'status' }, page.error));
+				} else {
+					const { items, total, nextOffset, notice, source: servedFrom } = page.data;
+					const sourceLabel = { cached: 'Cached results', published: 'Published Showrunner', live: 'Private Showrunner' }[servedFrom];
+					caption.textContent = `${sourceLabel} · ${total} matches`;
+					if (notice) root.append(el('p', { class: 'empty', role: 'status' }, notice));
+					const tagged = items.map((item) => ({ item, tags: catalogTags(cloudMeta(item)) }));
+					updateTagOptions(tagged.flatMap((row) => row.tags));
+					const visible = tag ? tagged.filter((row) => row.tags.includes(tag)) : tagged;
+					if (!visible.length) root.append(el('p', { class: 'empty' }, 'No media matches this page.'));
+					for (const { item, tags } of visible) {
+						const cached = cloudIsCached(item);
+						const row = el('div', { class: 'cat-item', draggable: 'true', tabindex: 0, role: 'button',
+							'aria-label': 'Audition ' + item.name, onkeydown: keyboardActivate,
+							onclick: (event) => { if (!event.target.closest('button')) void auditionCatalog(item); } },
+							el('span', { class: 'badge' }, item.kind),
+							el('div', { class: 'body' }, el('span', { class: 'name' }, item.name),
+								el('span', { class: 'sub' }, [item.creatorName, ...tags.slice(0, 2)].filter(Boolean).join(' · ')),
+								el('span', { class: 'sub', role: 'status', 'data-cloud-progress': item.key },
+									cached ? 'Cached locally' : transferLabel(cloudProgress.get(item.key)))),
+							previewButton(item, cached), crateButton(item),
+							el('button', { class: 'btn small', type: 'button', disabled: !activeComp,
+								'aria-label': 'Add Showrunner video ' + item.name,
+								onclick: () => addCatalogItem(item) }, 'Add'));
+						row.addEventListener('dragstart', (event) => {
+							catalogDrag = item;
+							dragging = null;
+							event.dataTransfer.effectAllowed = 'copy';
+							event.dataTransfer.setData('text/plain', item.name);
+						});
+						row.addEventListener('dragend', () => { catalogDrag = null; });
+						root.append(row);
+					}
+					if (nextOffset !== null) root.append(el('button', { class: 'btn small',
+						onclick: () => { cloudOffset = nextOffset; renderCloudCatalog(source); root.scrollTop = 0; } }, 'More Showrunner results'));
+				}
+				root.append(el('button', { class: 'btn small ghost',
+					onclick: () => { cloudPages.clear(); cloudOffset = 0; renderCloudCatalog(source); } }, 'Refresh library'));
+			}
+
+			function renderCatalog() {
+				const source = document.getElementById('catalogSource').value;
+				renderCrate();
+				for (const id of ['safety', 'review']) document.getElementById(id).disabled = source !== 'local';
+				if (source !== 'local') return renderCloudCatalog(source);
+				const filters = currentFilters();
+				const tag = document.getElementById('catalogTag').value;
+				const tagOptions = [];
+				const root = document.getElementById('catalog');
+				const comp = activeComp ? compById(activeComp) : null;
+				const inComp = new Set(comp?.clipIds ?? []);
+				const placedElsewhere = new Set(state.comps.filter((show) => show.id !== activeComp).flatMap((show) => show.clipIds));
+				root.replaceChildren();
+				let shown = 0;
+				let needsCount = 0;
+				for (const item of catalog.items) {
+					const meta = effective(item);
+					const missing = needsReview(meta);
+					if (missing.length) needsCount += 1;
+					if (filters.kind && item.kind !== filters.kind) continue;
+					if (filters.safety && meta.safetyStatus !== filters.safety) continue;
+					if (filters.review === 'needs' && !missing.length) continue;
+					if (
+						filters.review === 'sent_back' &&
+						!(meta.flagged || meta.review?.state === 'sent_back')
+					)
+						continue;
+					if (filters.review === 'cleared' && meta.review?.state !== 'resolved') continue;
+					if (!matchesMediaSearch(item, meta, filters.q)) continue;
+					const tags = catalogTags(meta);
+					tagOptions.push(...tags);
+					if (tag && !tags.includes(tag)) continue;
+					shown += 1;
+					if (shown <= catalogPage * PAGE_SIZE || shown > (catalogPage + 1) * PAGE_SIZE) continue;
+					const row = el('div', { class: 'cat-item', draggable: 'true', tabindex: 0, role: 'button', onkeydown: keyboardActivate, 'aria-label': 'Audition ' + item.name });
+					row.addEventListener('dragstart', (event) => {
+						catalogDrag = { id: item.id, kind: item.kind === 'bumper' ? 'bumper' : 'clip' };
+						dragging = null;
+						event.dataTransfer.effectAllowed = 'copy';
+						event.dataTransfer.setData('text/plain', item.id);
+					});
+					row.addEventListener('dragend', () => {
+						catalogDrag = null;
+					});
+					row.addEventListener('click', (event) => {
+						if (event.target.closest('button, input, select')) return;
+						void auditionCatalog(item);
+					});
+					const body = el(
+						'div',
+						{
+							class: 'body',
+							title: 'Play in the preview'
+						},
+						el('span', { class: 'name' }, item.name),
+						el(
+							'span',
+							{ class: 'sub' },
+							[meta.artist, meta.label].filter(Boolean).join(' · ') ||
+								(missing.length ? `missing ${missing.join(', ')}` : 'no rights metadata')
+						)
+					);
+					const inOtherShow = item.kind === 'clip' && placedElsewhere.has(item.id);
+					const inThisShow = inComp.has(item.id);
+					if (inThisShow || inOtherShow) body.append(el('span', { class: 'sub warn' }, inThisShow ? 'In this order' : 'In another compilation'));
+					const add = el(
+						'button',
+						{
+							class: 'btn small',
+							title: inThisShow ? 'Add another occurrence' : `Add to ${comp?.name || 'compilation'}`,
+							disabled: !comp,
+							onclick: (event) => {
+								event.stopPropagation();
+								addCatalogItem(item);
+							}
+						},
+						'+'
+					);
+					row.append(
+						el('span', { class: 'badge' }, item.kind),
+						el('span', {
+							class: `dot ${safetyTone(meta.safetyStatus)}`,
+							title: `Safety: ${meta.safetyStatus || 'unknown'}`
+						}),
+						body,
+						meta.flagged
+							? el('span', { class: 'chip bad' }, 'sent back')
+							: missing.length
+								? el('span', { class: 'chip warn' }, `${missing.length} missing`)
+								: null,
+						el('span', { class: 'dur' }, fmt(meta.durationSeconds)),
+						previewButton(item), crateButton(item),
+						el('button', { class: 'btn small icon', type: 'button', 'aria-label': 'Metadata for ' + item.name,
+							title: 'Open metadata', onclick: () => openDrawer(item.id) }, 'ⓘ'),
+						add
+					);
+					root.append(row);
+				}
+				updateTagOptions(tagOptions);
+				if (!shown) root.append(el('div', { class: 'empty' }, 'No media matches these filters.'));
+				document.getElementById('catMeta').textContent =
+					`${shown} of ${catalog.items.length} · ${needsCount} with metadata gaps · ${comp ? comp.title || comp.name : 'no active compilation'}`;
+				const nextPage = pager(document.getElementById('catalogPager'), shown, catalogPage, (page) => { catalogPage = page; renderCatalog(); root.scrollTop = 0; });
+				if (nextPage !== catalogPage) { catalogPage = nextPage; renderCatalog(); }
+			}
+
+			function kv(label, value, opts = {}) {
+				const text =
+					value === undefined || value === null || value === '' ? 'Not provided' : String(value);
+				const missing = value === undefined || value === null || value === '';
+				return el(
+					'div',
+					{ class: 'kv' },
+					el('span', { class: 'k' }, label),
+					el('span', { class: `v${missing ? ' missing' : ''}${opts.mono ? ' mono' : ''}` }, text)
+				);
+			}
+
+			function section(title, ...rows) {
+				return el('section', {}, el('h3', {}, title), ...rows.filter(Boolean));
+			}
+
+			function flattenRaw(value, prefix = '', out = [], depth = 0) {
+				if (value === null || value === undefined) {
+					if (prefix) out.push([prefix, '—']);
+					return out;
+				}
+				if (Array.isArray(value)) {
+					out.push([
+						prefix || 'value',
+						value
+							.map((entry) =>
+								entry && typeof entry === 'object' ? JSON.stringify(entry) : String(entry)
+							)
+							.join(', ') || '—'
+					]);
+					return out;
+				}
+				if (typeof value === 'object') {
+					for (const [key, entry] of Object.entries(value)) {
+						const path = prefix ? `${prefix}.${key}` : key;
+						if (depth < 2 && entry && typeof entry === 'object' && !Array.isArray(entry))
+							flattenRaw(entry, path, out, depth + 1);
+						else if (entry && typeof entry === 'object') out.push([path, JSON.stringify(entry)]);
+						else out.push([path, entry === null || entry === '' ? '—' : String(entry)]);
+					}
+					return out;
+				}
+				out.push([prefix || 'value', String(value)]);
+				return out;
+			}
+
+			function openDrawer(itemId) {
+				drawerItemId = itemId;
+				renderDrawer();
+				document.getElementById('drawer').classList.add('open');
+				document.getElementById('backdrop').classList.add('open');
+				document.getElementById('drawer').setAttribute('aria-hidden', 'false');
+				openDialog(document.getElementById('drawer'), document.getElementById('drawerClose'));
+			}
+			function closeDrawer() {
+				drawerItemId = null;
+				document.getElementById('drawer').classList.remove('open');
+				document.getElementById('backdrop').classList.remove('open');
+				document.getElementById('drawer').setAttribute('aria-hidden', 'true');
+				document.getElementById('drawer').inert = true;
+				closeDialog(document.getElementById('drawer'));
+			}
+
+			function renderDrawer() {
+				const item = itemById(drawerItemId);
+				if (!item) return;
+				const meta = effective(item);
+				const correction = correctionFor(item.id);
+				const missing = needsReview(meta);
+				document.getElementById('drawerTitle').textContent = item.name;
+				document.getElementById('drawerPath').textContent = item.path || item.id;
+				const body = document.getElementById('drawerBody');
+				body.replaceChildren();
+
+				const reviewState =
+					meta.review?.state ||
+					(meta.flagged ? 'sent_back' : missing.length ? 'needs' : 'resolved');
+				const chip = el(
+					'span',
+					{
+						class: `chip ${reviewState === 'sent_back' ? 'bad' : reviewState === 'needs' ? 'warn' : 'good'}`
+					},
+					reviewState === 'sent_back'
+						? 'sent back for review'
+						: reviewState === 'needs'
+							? 'needs branding/label review'
+							: 'reviewed'
+				);
+				body.append(
+					section(
+						'Review',
+						el(
+							'div',
+							{ class: 'review-box' },
+							el(
+								'div',
+								{ class: 'review-actions' },
+								chip,
+								meta.corrected ? el('span', { class: 'chip good' }, 'correction saved') : null
+							),
+							missing.length
+								? el('div', { class: 'flag-detail' }, `Missing: ${missing.join(', ')}`)
+								: null,
+							meta.review?.reason
+								? el('div', { class: 'muted' }, `Reason: ${meta.review.reason}`)
+								: null,
+							el(
+								'textarea',
+								{
+									id: 'reviewReason',
+									placeholder: 'Why does this need to go back? (branding, label, rights…)'
+								},
+								meta.review?.reason || ''
+							),
+							el(
+								'div',
+								{ class: 'review-actions' },
+								el(
+									'button',
+									{
+										class: 'btn small',
+										onclick: () =>
+											saveCorrection(
+												item.id,
+												{
+													review: {
+														state: 'sent_back',
+														reason: document.getElementById('reviewReason').value
+													},
+													flaggedForReview: true
+												},
+												'Sent back for review'
+											)
+									},
+									'Send back for review'
+								),
+								el(
+									'button',
+									{
+										class: 'btn small ghost',
+										onclick: () =>
+											saveCorrection(
+												item.id,
+												{ review: { state: 'resolved' }, flaggedForReview: false },
+												'Marked reviewed'
+											)
+									},
+									'Mark reviewed'
+								)
+							)
+						)
+					)
+				);
+
+				body.append(
+					section(
+						'Identity',
+						kv('Name', item.name),
+						kv('Kind', item.kind),
+						kv('Duration', fmt(meta.durationSeconds)),
+						kv('Title', meta.title),
+						kv('Path', item.path || item.id, { mono: true })
+					)
+				);
+				body.append(
+					section(
+						'Technical',
+						kv('SHA-256', meta.sha256, { mono: true }),
+						kv('Resolution', meta.width && meta.height ? `${meta.width} × ${meta.height}` : null),
+						kv('Frame rate', meta.fps ? `${meta.fps} fps` : null),
+						kv('Video codec', meta.videoCodec),
+						kv('Audio codec', meta.audioCodec),
+						kv('Audio channels', meta.audioChannels),
+						kv(
+							'Audio track',
+							meta.hasAudio === undefined ? null : meta.hasAudio ? 'present' : 'none'
+						),
+						kv('Sample rate', meta.sampleRate ? `${meta.sampleRate} Hz` : null)
+					)
+				);
+				body.append(
+					section(
+						'Loudness',
+						kv(
+							'Integrated',
+							meta.loudnessIntegrated === undefined ? null : `${meta.loudnessIntegrated} LUFS`
+						),
+						kv(
+							'True peak',
+							meta.loudnessTruePeak === undefined ? null : `${meta.loudnessTruePeak} dBTP`
+						)
+					)
+				);
+				body.append(
+					section(
+						'Safety',
+						kv('Status', meta.safetyStatus),
+						kv(
+							'Confidence',
+							meta.safetyConfidence === undefined
+								? null
+								: `${(Number(meta.safetyConfidence) * 100).toFixed(2)}%`
+						),
+						kv('Provider', meta.safetyProvider),
+						kv('Reasons', meta.safetyReasons.length ? meta.safetyReasons.join(' · ') : null)
+					)
+				);
+				body.append(
+					section(
+						'Rights & branding',
+						kv('Artist', meta.artist),
+						kv('Label', meta.label),
+						kv('Genre', meta.genre),
+						kv('Tags', meta.tags.length ? meta.tags.join(', ') : null),
+						kv('ISRC', meta.isrc),
+						kv('BPM', meta.bpm),
+						kv('Key', meta.key),
+						kv('Branding label', meta.brandingLabel),
+						kv('Catalog number', meta.brandingCatalog),
+						kv('Station', meta.brandingStation),
+						kv('Credits line', meta.brandingCredits)
+					)
+				);
+				body.append(
+					section(
+						'DID',
+						kv('Content DID', meta.contentDid, { mono: true }),
+						kv('Creator DID', meta.creatorDid, { mono: true }),
+						kv('Creator name', meta.creatorName)
+					)
+				);
+
+				const nameInput = el('input', {
+					type: 'text',
+					value: meta.creatorName || '',
+					placeholder: 'Creator name',
+					'aria-label': 'Creator name'
+				});
+				const didInput = el('input', {
+					type: 'text',
+					value: meta.creatorDid || '',
+					placeholder: 'did:ocme:…',
+					'aria-label': 'Creator DID'
+				});
+				const labelInput = el('input', {
+					type: 'text',
+					value: meta.label || '',
+					placeholder: 'Label',
+					'aria-label': 'Label'
+				});
+				const contentInput = el('input', {
+					type: 'text',
+					value: meta.contentDid || '',
+					placeholder: 'did:ocme:…',
+					'aria-label': 'Content DID'
+				});
+				body.append(
+					section(
+						'Correct creator / label',
+						el('div', { class: 'field' }, el('label', {}, 'Creator name'), nameInput),
+						el(
+							'div',
+							{ class: 'field', style: 'margin-top:8px' },
+							el('label', {}, 'Creator DID'),
+							didInput
+						),
+						el(
+							'div',
+							{ class: 'field', style: 'margin-top:8px' },
+							el('label', {}, 'Label'),
+							labelInput
+						),
+						el(
+							'div',
+							{ class: 'field', style: 'margin-top:8px' },
+							el('label', {}, 'Content DID'),
+							contentInput
+						),
+						el(
+							'div',
+							{ class: 'review-actions', style: 'margin-top:10px' },
+							el(
+								'button',
+								{
+									class: 'btn small primary',
+									onclick: () =>
+										saveCorrection(
+											item.id,
+											{
+												creatorName: nameInput.value,
+												creatorDid: didInput.value,
+												label: labelInput.value,
+												contentDid: contentInput.value
+											},
+											'Correction saved'
+										)
+								},
+								'Save correction'
+							),
+							el(
+								'button',
+								{ class: 'btn small ghost', onclick: () => popOutItem(item.id) },
+								'Play this video'
+							)
+						),
+						el(
+							'p',
+							{ class: 'muted', style: 'font-size:11px;margin:8px 0 0' },
+							'Saved corrections carry into the split sheet and creator/content identity checks.'
+						)
+					)
+				);
+				const raw = flattenRaw(item);
+				body.append(
+					section(
+						'Raw catalog fields',
+						el(
+							'div',
+							{},
+							...raw.map(([key, value]) =>
+								kv(key, value, { mono: key === 'sha256' || key.endsWith('Did') })
+							)
+						)
+					)
+				);
+			}
+
+			async function putCorrections(patch) {
+				const response = await fetch('/api/corrections', {
+					method: 'PUT', headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ revision: corrections.revision, entries: patch })
+				});
+				const body = await response.json();
+				if (response.ok && body.ok) {
+					corrections = { schema: body.schema || corrections.schema, revision: body.revision, entries: body.entries };
+					effCache.clear();
+					if (hostedOrder || previewReady) {
+						(hostedOrder ? window.parent : previewPlayer.contentWindow).postMessage({
+							type: 'dj-sets-preview-corrections', corrections
+						}, location.origin);
+					}
+					return body;
+				}
+				if (body.error === 'corrections_revision_mismatch') {
+					corrections = { ...corrections, revision: Number(body.revision) || 0, entries: body.entries || corrections.entries };
+					effCache.clear();
+					const latest = { ...readMeta(itemById(drawerItemId) || {}), ...corrections.entries[drawerItemId] };
+					document.getElementById('correctionConflict')?.remove();
+					const notice = el('div', { id: 'correctionConflict', class: 'review-conflict', role: 'alert' },
+						el('p', {}, 'Metadata changed in another tab. Review the latest saved values here; your form retains your edits. Save again only to apply your changes.'),
+						section('Latest saved values', kv('Creator name', latest.creatorName), kv('Creator DID', latest.creatorDid), kv('Label', latest.label), kv('Content DID', latest.contentDid)));
+					document.getElementById('drawerBody').prepend(notice);
+					notice.scrollIntoView({ block: 'nearest' });
+					throw new Error('Metadata changed in another tab · review the latest values; your edits are retained');
+				}
+				throw new Error(body.error || 'correction_failed');
+			}
+
+			async function saveCorrection(itemId, patch, successText) {
+				status('Saving correction…');
+				try {
+					const body = await putCorrections({ [itemId]: patch });
+					status(`${successText} · revision ${body.revision}`, 'good');
+					render();
+					renderCatalog();
+					if (drawerItemId === itemId) renderDrawer();
+				} catch (error) {
+					status(`Correction failed: ${error.message}`, 'bad');
+				}
+			}
+
+			function restoreLocalEdits() {
+				let updates;
+				try { updates = JSON.parse(storage('sessionStorage', 'getItem', draftStorageKey) ?? '[]'); }
+				catch { return; }
+				if (!Array.isArray(updates)) return;
+				for (const { before, after } of updates) {
+					const comp = after && compById(after.id);
+					if (!comp || before?.id !== comp.id || !Array.isArray(after.items)) continue;
+					savedComps.set(comp.id, before);
+					Object.assign(comp, after);
+					markDirty(comp.id);
+				}
+				if (dirty.size) status('Restored order edits from this tab');
+			}
+
+			function showSaveConflicts() {
+				const conflicts = saveConflicts.slice();
+				openModal({
+					title: 'Review save conflict',
+					body: [el('p', {}, 'Another tab saved these compilations. Choose which order to keep.'),
+						...conflicts.map(({ id, latest }) => el('section', {},
+							el('strong', {}, latest.title || latest.name),
+							...[[compById(id), 'Your order'], [latest, 'Latest saved order']].map(([comp, label]) =>
+								el('details', {}, el('summary', {}, label),
+									el('ol', {}, ...(comp.items ?? comp.clipIds.map((clipId) => ({ id: clipId })))
+										.map(({ id: cueId }) => el('li', {}, itemById(cueId)?.name ?? cueId)))))))],
+					actions: [el('button', { class: 'btn', onclick: () => void resolveSaveConflicts(conflicts, false) }, 'Use latest'),
+						el('button', { class: 'btn primary', onclick: () => void resolveSaveConflicts(conflicts, true) }, 'Keep my edits')]
+				});
+			}
+
+			async function resolveSaveConflicts(conflicts, keepEdits) {
+				try {
+					if (!keepEdits) {
+						const [response, plans] = await Promise.all([fetch('/api/state'), fetchPlan()]);
+						const fresh = await response.json();
+						if (!response.ok || fresh.revision !== plans.revision) {
+							throw new Error('The saved order changed. Try again to load the latest revision.');
+						}
+						state.revision = fresh.revision;
+						for (const conflict of conflicts) {
+							const { id } = conflict;
+							const latest = fresh.comps.find((comp) => comp.id === id);
+							if (!latest) throw new Error('The saved compilation is unavailable.');
+							conflict.latest = latest;
+							const info = plans.comps.find(({ compId }) => compId === id);
+							if (info) programById.set(id, info);
+							const index = state.comps.findIndex((comp) => comp.id === id);
+							const comp = structuredClone(latest);
+							hydrateComp(comp);
+							state.comps[index] = comp;
+							planRequests.delete(id);
+							dirty.delete(id);
+						}
+					}
+					for (const { id, latest } of conflicts) savedComps.set(id, latest);
+					saveConflicts = [];
+					document.getElementById('saveConflict').hidden = true;
+					rememberDrafts();
+					closeModal();
+					render();
+					renderCatalog();
+					await save();
+				} catch (error) {
+					status(error.message, 'bad');
+				}
+			}
+
+			async function persistOrder() {
+				const updates = [...dirty].map((id) => ({ before: savedComps.get(id), after: structuredClone(compById(id)) }));
+				status('Saving order…');
+				try {
+					const response = await fetch('/api/state', {
+						method: 'PUT', headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({ revision: state.revision, updates })
+					});
+					const body = await response.json();
+					if (!response.ok || !body.ok) {
+						if (body.error === 'state_edit_conflict') {
+							state.revision = body.revision;
+							saveConflicts = body.conflicts;
+							document.getElementById('saveConflict').hidden = false;
+							status('Another tab saved this order. Review the conflict to continue.', 'bad');
+						} else status('Save failed: ' + responseMessage(body, 'Order could not be saved'), 'bad');
+						return false;
+					}
+					state.revision = body.revision;
+					for (const { after } of updates) {
+						const saved = body.saved.find(({ id }) => id === after.id);
+						if (saved) savedComps.set(after.id, saved);
+						if (JSON.stringify(after) === JSON.stringify(compById(after.id))) dirty.delete(after.id);
+					}
+					rememberDrafts();
+					render();
+					status('Saved order · revision ' + body.revision, 'good');
+					return true;
+				} catch (error) {
+					status('Save failed: ' + error.message, 'bad');
+					return false;
+				}
+			}
+
+			async function save() {
+				clearTimeout(saveTimer);
+				if (reviewOnly || saveConflicts.length) return false;
+				while (dirty.size) {
+					savePromise ??= persistOrder().finally(() => { savePromise = null; });
+					if (!(await savePromise)) return false;
+				}
+				return true;
+			}
+
+			const expectedDigests = (ids, byComp) => Object.fromEntries(ids.map((id) => [id, byComp.get(id)?.plan?.digest]));
+			const programmingIssues = (report, id) => (report.programming?.issues ?? [])
+				.filter(({ compIds, compId }) => (compIds ?? [compId]).includes(id));
+			const renderBlock = (report, info, review = false) => info?.refusal?.message ?? info?.technicalIssues?.[0]?.message ??
+				(review ? null : programmingIssues(report, info?.compId).find(({ severity }) => severity !== 'warning')?.message) ??
+				(info?.renderJob?.status === 'running' ? 'Render already running' :
+					!info?.plan ? 'Timeline unavailable' : null);
+			const responseMessage = (body, fallback) => body.message ||
+				body.issues?.[0]?.message || body.refused?.[0]?.message ||
+				(body.error === 'state_revision_mismatch' ? 'The saved order changed. Reload the latest order and try again.' : body.error) || fallback;
+
+			async function openProgrammingAudit() {
+				try {
+					const saved = await fetchPlan();
+					const comp = compById(activeComp);
+					let info = saved.comps.find(({ compId }) => compId === activeComp);
+					let issues = programmingIssues(saved, activeComp);
+					if (comp && dirty.has(comp.id)) {
+						const response = await fetch('/api/plan', {
+							method: 'POST', headers: { 'content-type': 'application/json' },
+							body: JSON.stringify({ ...comp, expectedRevision: state.revision })
+						});
+						const preview = await response.json();
+						if (!response.ok) throw new Error(responseMessage(preview, 'Draft audit refused'));
+						info = preview;
+						issues = preview.programming?.issues ?? [];
+					}
+					const title = comp?.title || comp?.name || 'Selected compilation';
+					openModal({
+						title: 'Programming audit',
+						body: window.DjSetsUI.programmingAuditContent({ el, title, revision: saved.revision, draft: dirty.has(activeComp), info, issues }),
+						actions: []
+					});
+				} catch (error) {
+					status(`Programming audit unavailable: ${error.message}`, 'bad');
+				}
+			}
+
+			document.getElementById('programmingAudit').addEventListener('click', openProgrammingAudit);
+
+			async function fetchPlan() {
+				const response = await fetch('/api/plan');
+				if (!response.ok) throw new Error('plan_unavailable');
+				return response.json();
+			}
+
+			function plural(count, word) {
+				return `${count} ${word}${count === 1 ? '' : 's'}`;
+			}
+
+			function openModal({ title, body, actions }) {
+				refreshOpenRenderQueue = null;
+				const root = document.getElementById('modal');
+				closePicker();
+				root.replaceChildren(
+					el(
+						'div',
+						{ class: 'card', id: 'modalCard', role: 'document' },
+						el(
+							'header',
+							{},
+							el('h2', { id: 'modalTitle' }, title),
+							el(
+								'button',
+								{
+									class: 'btn icon',
+									title: 'Close',
+									'aria-label': 'Close dialog',
+									onclick: closeModal
+								},
+								'✕'
+							)
+						),
+						el('div', { class: 'body' }, ...body, el('div', { class: 'dialog-status', role: 'status', 'aria-live': 'polite' })),
+						el('footer', {}, ...actions)
+					)
+				);
+				root.classList.add('open');
+				root.setAttribute('aria-hidden', 'false');
+				openDialog(root);
+			}
+			function openCreateCompilation() {
+				if (!state || reviewOnly || document.getElementById('createCompilationForm')) return;
+				const input = el('input', { id: 'compilationName', name: 'title', required: true, maxlength: 200 });
+				const create = el('button', { type: 'submit', form: 'createCompilationForm', class: 'btn primary' }, 'Create compilation');
+				const cancel = el('button', { type: 'button', class: 'btn ghost', onclick: closeModal }, 'Cancel');
+				const form = el('form', { id: 'createCompilationForm' },
+					el('label', { for: input.id }, 'Compilation title'), input);
+				form.addEventListener('submit', async (event) => {
+					event.preventDefault();
+					const title = input.value.trim();
+					if (creatingCompilation) return;
+					if (!title) {
+						status('Enter a compilation title.', 'bad');
+						input.focus();
+						return;
+					}
+					creatingCompilation = true;
+					input.readOnly = create.disabled = cancel.disabled = true;
+					const close = document.querySelector('#modal [aria-label="Close dialog"]');
+					close.disabled = true;
+					try {
+						if (!(await save())) throw new Error('Resolve the saved order before creating a compilation.');
+						status('Creating compilation…');
+						const response = await fetch('/api/compilations', {
+							method: 'POST', headers: { 'content-type': 'application/json' },
+							body: JSON.stringify({ title, revision: state.revision })
+						});
+						const result = await response.json();
+						if (!response.ok) throw new Error(responseMessage(result, 'Could not create compilation.'));
+						const { compilation, revision } = result;
+						state.revision = revision;
+						savedComps.set(compilation.id, structuredClone(compilation));
+						state.comps.push(compilation);
+						activeComp = compilation.id;
+						if (hostedOrder) window.parent.postMessage({ type: 'dj-sets-compilation-created', compilation, revision }, location.origin);
+						creatingCompilation = false;
+						closeModal();
+						render();
+						renderCatalog();
+						scrollToActive();
+						findPicker(`${compilation.id}:add-cue`)?.focus({ preventScroll: true });
+						status('Compilation created. Add your first cue.', 'good');
+					} catch (error) {
+						status(error.message, 'bad');
+					} finally {
+						creatingCompilation = false;
+						input.readOnly = create.disabled = cancel.disabled = close.disabled = false;
+					}
+				});
+				openModal({ title: 'New compilation', body: [form], actions: [cancel, create] });
+				input.focus();
+			}
+
+			function closeModal() {
+				if (creatingCompilation) return;
+				refreshOpenRenderQueue = null;
+				const root = document.getElementById('modal');
+				releasePicker(root);
+				root.classList.remove('open');
+				root.setAttribute('aria-hidden', 'true');
+				closeDialog(root);
+				root.replaceChildren();
+			}
+
+			/**
+			 * Render dialog — per-compilation checkboxes, audio/video mastering.
+			 * Posts to `/api/render`, which runs `dj-sets-render-state.mts` per comp
+			 * and then `dj-sets-master.mts` when either mastering toggle is on.
+			 */
+			async function openRenderDialog({ purpose = 'broadcast' } = {}) {
+				const review = purpose === 'review';
+				if (dirty.size && !(await save())) return;
+				let plan;
+				try {
+					plan = await fetchPlan();
+				} catch (error) {
+					status(`Render unavailable: ${error.message}`, 'bad');
+					return;
+				}
+				if (plan.revision !== state.revision) {
+					status('The saved order changed. Reload the latest order and try again.', 'bad');
+					return;
+				}
+				const statusById = new Map(plan.comps.map((entry) => [entry.compId, entry]));
+				const active = statusById.get(activeComp);
+				const selected = new Set(active && !renderBlock(plan, active, review) ? [activeComp] : []);
+				const videoInput = el('input', { type: 'checkbox', id: 'renderVideo' });
+				const submit = el(
+					'button',
+					{ class: 'btn primary', id: 'renderSubmit' },
+					`Render ${plural(selected.size, 'compilation')}`
+				);
+				const submitLabel = () => {
+					submit.textContent = `Render ${plural(selected.size, 'compilation')}`;
+					submit.disabled = selected.size === 0;
+				};
+				const rows = state.comps.map((comp) => {
+					const info = statusById.get(comp.id);
+					const blocked = renderBlock(plan, info, review);
+					const findings = programmingIssues(plan, comp.id).filter(({ severity }) => review || severity === 'warning');
+					const rendered = review ? info?.reviewRender?.matchesCurrent : info?.rendered;
+					const input = el('input', { type: 'checkbox', 'data-comp': comp.id, disabled: Boolean(blocked) });
+					input.checked = selected.has(comp.id);
+					input.addEventListener('change', () => {
+						input.checked ? selected.add(comp.id) : selected.delete(comp.id);
+						submitLabel();
+					});
+					const detail = blocked ?? (info
+						? `${plural(comp.clipIds.length, 'clip')} · ${plural(comp.items.filter(({ kind }) => kind === 'bumper').length, 'bumper')} · ${formatRuntime(info.runtimeSeconds)} runtime · ${
+								rendered
+									? !review && info.exact === true
+										? 'rendered · exact'
+										: 'rendered'
+									: 'not rendered'
+							}`
+						: 'Timeline unavailable');
+					return el(
+						'label',
+						{ class: 'row', 'data-comp': comp.id },
+						input,
+						el(
+							'span',
+							{ class: 'grow' },
+							el('span', { class: 'name' }, comp.title || comp.name),
+							el('span', { class: `sub${blocked ? ' bad' : ''}` }, detail),
+							...findings.map(({ message }) => el('span', { class: 'sub warn' }, message))
+						)
+					);
+				});
+				const toggle = (input, label, hint) =>
+					el(
+						'label',
+						{ class: 'row' },
+						input,
+						el(
+							'span',
+							{ class: 'grow' },
+							el('span', { class: 'name' }, label),
+							el('span', { class: 'sub' }, hint)
+						)
+					);
+				submit.addEventListener('click', async () => {
+					if (!selected.size) return;
+					submit.disabled = true;
+					const comps = [...selected];
+					status(`Starting render: ${comps.join(', ')}…`);
+					try {
+						const response = await fetch('/api/render', {
+							method: 'POST',
+							headers: { 'content-type': 'application/json' },
+							body: JSON.stringify({
+								revision: state.revision,
+								comps,
+								expectedDigests: expectedDigests([...selected], statusById),
+								purpose, audio: true,
+								video: !review && videoInput.checked,
+								target: 'broadcast'
+							})
+						});
+						const body = await response.json();
+						if (!response.ok || !body.ok) throw new Error(responseMessage(body, 'Render refused'));
+						if (body.current || body.started === false) {
+							closeModal();
+							status('Selected compilations are already current · no render needed', 'good');
+							if (review && comps.length === 1) {
+								const existing = statusById.get(comps[0])?.reviewRender;
+								if (existing?.matchesCurrent) showReviewRender(comps[0], existing);
+							}
+							return;
+						}
+
+						closeModal();
+						render();
+						status(
+							`Render started: ${comps.join(', ')}${body.log ? ` · ${body.log}` : ''}`,
+							'good'
+						);
+						if (body.log) watchJob(body.log, review ? 'Preview render' : 'Render and master', comps);
+					} catch (error) {
+						submit.disabled = false;
+						status(`Render failed: ${error.message}`, 'bad');
+					}
+				});
+				submitLabel();
+				openModal({
+					title: review ? 'Render previews' : 'Render compilations',
+					body: [
+						el(
+							'p',
+							{ class: 'hint' },
+							review ? 'Render the selected orders with final transitions and house mastering. Programming findings are shown beside each order.' :
+								'Select the compilations to render and master. Current timelines will be reused.'
+						),
+						...rows,
+						el('p', { class: 'hint' },
+							`AIMVS broadcast master · ${BROADCAST_MASTER.integratedLufs} LUFS integrated · ${BROADCAST_MASTER.truePeakDbtp} dBTP maximum · stereo AAC-LC at 48 kHz and ${BROADCAST_MASTER.audioBitrateKbps} kb/s`),
+						...(review ? [] : [toggle(
+							videoInput,
+							'Video mastering',
+							'Re-encode the rendered video stream.'
+						)])
+					],
+					actions: [el('button', { class: 'btn ghost', onclick: openRenderQueue }, 'Render queue'),
+						el('button', { class: 'btn ghost', onclick: () => { closeModal(); void openProgrammingAudit(); } }, 'Programming audit'), submit]
+				});
+			}
+
+			function showCompilationRender(compId, source, info) {
+				if (hostedOrder) {
+					window.parent.postMessage({ type: 'dj-sets-play-render', compId, source, info }, location.origin);
+				} else {
+					location.href = '/player.html?' + new URLSearchParams({ mode: 'comp', comp: compId, source });
+				}
+			}
+
+			const showReviewRender = (compId, reviewRender) => showCompilationRender(compId, 'review', { reviewRender });
+
+
+			function openRenderQueue() {
+				const content = el('div', { class: 'render-queue', 'aria-label': 'Recent render jobs' });
+				const refresh = el('button', { class: 'btn ghost' }, 'Refresh');
+				let loading = false;
+				let removing = false;
+				const refreshQueue = async () => {
+					if (loading || removing) return;
+					loading = true;
+					refresh.disabled = true;
+					try {
+						const [response, plans] = await Promise.all([fetch('/api/render-queue'), fetchPlan()]);
+						const queue = await response.json();
+						if (!response.ok || !queue.ok) throw new Error(responseMessage(queue, 'Render queue unavailable'));
+						if (!content.isConnected) return;
+						const currentById = new Map(plans.comps.map((entry) => [entry.compId, entry]));
+						content.replaceChildren(...(queue.jobs.length ? queue.jobs.map((job) => {
+							const names = job.comps.map((id) => {
+								const comp = compById(id);
+								return comp?.title || comp?.name || id;
+							});
+							const title = names.join(' · ') || 'Render job';
+							const tone = job.status === 'failed' ? 'bad' : job.status === 'complete' ? 'good' : 'warn';
+							const label = { running: 'Rendering…', complete: 'Complete', failed: 'Failed' }[job.status];
+							const commands = el('div', { class: 'actions' });
+							for (const id of job.comps) {
+								const info = currentById.get(id);
+								const didRender = job.digests?.[id] && info?.plan?.digest === job.digests[id];
+								const review = job.purpose === 'review';
+								const canPlay = job.status === 'complete' && didRender &&
+									(review ? info.reviewRender?.matchesCurrent : info.matchesRender);
+								if (!canPlay) continue;
+								const name = compById(id)?.title || id;
+								const renderSource = review ? 'review' : 'rendered';
+								commands.append(el('button', {
+									class: 'btn small', 'aria-label': 'Play render for ' + name,
+									onclick: () => {
+										closeModal();
+										showCompilationRender(id, renderSource, {
+											reviewRender: info.reviewRender, rendered: info.rendered,
+											renderedPlan: info.renderedPlan, broadcastMaster: info.broadcastMaster, exact: info.exact,
+											matchesRender: info.matchesRender
+										});
+									}
+								}, 'Play render'));
+								if (review ? info.reviewRender.master?.bound : info.broadcastMaster?.profileCurrent && info.broadcastMaster.bound) {
+									commands.append(el('button', { class: 'btn small', disabled: dirty.has(id), 'aria-label': 'Publish handoff for ' + name,
+										onclick: () => void openShowrunnerTrackList(id, info.plan.digest, { handoff: true }) }, 'Publish handoff'));
+								}
+							}
+							if (job.status !== 'running') commands.append(el('button', {
+								class: 'btn small ghost', 'aria-label': 'Remove render job for ' + title,
+								onclick: async (event) => {
+									if (removing) return;
+									const button = event.currentTarget;
+									removing = true;
+									button.disabled = true;
+									try {
+										const result = await fetch('/api/render-queue?' + new URLSearchParams({ log: job.log }), { method: 'DELETE' });
+										const body = await result.json();
+										if (!result.ok || !body.ok) throw new Error(responseMessage(body, 'Could not remove render job'));
+										status('Removed from queue. Render files and logs are retained.', 'good');
+									} catch (error) {
+										status(error.message, 'bad');
+									} finally {
+										removing = false;
+										button.disabled = false;
+										if (content.isConnected) await refreshQueue();
+										if (content.isConnected && !document.activeElement?.closest('#modal')) refresh.focus();
+									}
+								}
+							}, 'Remove'));
+							return el('article', { class: 'row queue-job' },
+								el('div', { class: 'grow' },
+									el('strong', { class: 'name' }, title),
+									el('span', { class: 'sub ' + tone }, label + (job.purpose ? ' · ' + (job.purpose === 'review' ? 'Preview' : 'Broadcast') : '')),
+									job.status === 'failed' && job.detail ? el('p', { class: 'sub bad' }, job.detail) : null,
+									job.at ? el('time', { class: 'sub', datetime: job.at }, new Date(job.at).toLocaleString()) : null),
+								commands);
+						}) : [el('p', { class: 'hint' }, 'No render jobs in the queue.')]));
+					} catch (error) {
+						status(error.message, 'bad');
+					} finally {
+						loading = false;
+						refresh.disabled = false;
+					}
+				};
+				refresh.addEventListener('click', () => void refreshQueue());
+				openModal({
+					title: 'Render queue',
+					body: [content],
+					actions: [refresh, el('button', { class: 'btn', onclick: () => void openRenderDialog() }, 'New broadcast render'),
+						el('button', { class: 'btn primary', onclick: () => void openRenderDialog({ purpose: 'review' }) }, 'New preview render')]
+				});
+				refreshOpenRenderQueue = refreshQueue;
+				void refreshQueue();
+			}
+
+			function watchJob(log, label, compIds) {
+				const prior = watchers.get(log);
+				if (prior) {
+					compIds.forEach((id) => prior.compIds.add(id));
+					return;
+				}
+				const watched = { compIds: new Set(compIds), timer: null };
+				watchers.set(log, watched);
+				for (const id of watched.compIds) {
+					const info = programById.get(id);
+					if (info) info.renderJob = { log, status: 'running' };
+				}
+				status(`${label} running…`);
+				render();
+				const poll = async () => {
+					try {
+						const response = await fetch(`/api/render-job?${new URLSearchParams({ log })}`);
+						const result = await response.json();
+						if (!response.ok) throw new Error(responseMessage(result, 'Render status unavailable'));
+						if (result.status === 'running') {
+							watched.timer = setTimeout(poll, 3000);
+							return;
+						}
+						watchers.delete(log);
+						for (const id of watched.compIds) {
+							const info = programById.get(id);
+							if (info?.renderJob?.log === log) info.renderJob = null;
+						}
+						const updated = await fetchPlan();
+						for (const info of updated.comps) {
+							const previous = programById.get(info.compId);
+							if (!previous) continue;
+							if (updated.revision === state.revision && !dirty.has(info.compId)) {
+								programById.set(info.compId, info);
+							} else {
+								const { renderJob, reviewRender, rendered, renderedPlan, broadcastMaster } = info;
+								Object.assign(previous, { renderJob, reviewRender, rendered, renderedPlan, broadcastMaster,
+									matchesRender: Boolean(previous.plan && previous.plan.digest === renderedPlan?.digest) });
+							}
+						}
+						status(result.status === 'complete' ? `${label} complete` :
+							`${label} failed · ${result.detail}`, result.status === 'complete' ? 'good' : 'bad');
+						render();
+						void refreshOpenRenderQueue?.();
+					} catch (error) {
+						watchers.delete(log);
+						status(`Could not read render status: ${error.message}`, 'bad');
+					}
+				};
+				void poll();
+			}
+
+			async function openShowrunnerTrackList(compId, digest, { handoff = false } = {}) {
+				const query = new URLSearchParams({ compId, digest, revision: String(state.revision) });
+				if (handoff) query.set('handoff', '1');
+				const url = '/api/showrunner-playlist?' + query;
+				try {
+					const response = await fetch(url);
+					const list = await response.json();
+					if (!response.ok || !list.ok) throw new Error(responseMessage(list, 'Track list unavailable'));
+					openModal({
+						title: handoff ? 'Publish handoff' : 'Showrunner track list',
+						body: [
+							...(list.wheel ? [
+								el('p', {}, 'Review the render and registered tracks, then upload the master in Showrunner for HLS encoding and channel publication.'),
+								el('label', { class: 'publish-wheel' }, 'Verified broadcast master',
+									el('input', { type: 'text', readonly: true, value: list.wheel.path, onfocus: (event) => event.target.select() })),
+								el('p', { class: 'hint' }, list.wheel.integratedLufs + ' LUFS integrated · ' + list.wheel.truePeakDbtp + ' dBTP'),
+							] : []),
+							el('p', {}, `${plural(list.entries.length, 'registered track')} in Showrunner order.`),
+							el('ol', {}, ...list.entries.map(({ title, creatorName }) => el('li', {}, `${title} · ${creatorName}`))),
+							...(list.omitted.length ? [
+								el('h3', {}, 'In the programme only'),
+								el('ul', {}, ...list.omitted.map(({ title, creatorName }) => el('li', {}, `${title} · ${creatorName}`)))
+							] : [])
+						],
+						actions: [
+							el('a', { class: 'btn', href: url + '&format=csv', download: '' }, 'Download Showrunner CSV'),
+							el('a', { class: 'btn ghost', href: '/api/showrunner-playlist?' + new URLSearchParams({ compId, digest, revision: String(list.revision) }), download: compId + '-programme-cues.json' }, 'Download full rundown'),
+							...(list.wheel ? [el('a', { class: 'btn primary', href: 'https://musicvideoshow.ai/showrunner/playlists/builder', target: '_blank', rel: 'noopener noreferrer' }, 'Open Showrunner')] : [])
+						]
+					});
+				} catch (error) {
+					status(`Showrunner track list unavailable: ${error.message}`, 'bad');
+				}
+			}
+
+			function deliveryResult(compId, result) {
+				const root = el('section', { class: 'delivery-result', id: `delivery-${compId}`, tabindex: -1, 'aria-label': 'Prepared delivery package' });
+				if (result.error) { root.append(el('p', { class: 'bad', role: 'alert' }, result.error)); return root; }
+				root.append(el('strong', { role: 'status' }, 'Delivery package ready'),
+					el('label', {}, 'Broadcast master', el('input', { type: 'text', readonly: true, value: result.masterPath, 'aria-label': 'Broadcast master path', onfocus: (event) => event.target.select() })),
+					el('div', { class: 'actions' }, el('a', { class: 'btn small', href: result.playlistUrl, download: '' }, result.playlistUrl.endsWith('.csv') ? 'Download playlist CSV' : 'Download playlist JSON'), el('a', { class: 'btn small', href: result.cuesUrl, download: '' }, result.cuesUrl.endsWith('.json') ? 'Download cue sheet JSON' : 'Download cue sheet CSV')),
+					el('span', { class: 'muted' }, 'Ready for Showrunner upload · this action does not publish.'));
+				return root;
+			}
+			async function prepareDelivery(compId) {
+				if (deliveryRequests.has(compId)) return;
+				if (dirty.size) { const error = 'Save order before preparing delivery · your unsaved edits remain here'; deliveryResults.set(compId, { error }); status(error, 'bad'); render(); document.getElementById(`delivery-${compId}`)?.focus(); return; }
+				const revision = state.revision;
+				const digest = programById.get(compId)?.plan?.digest;
+				deliveryRequests.add(compId);
+				deliveryResults.delete(compId);
+				render();
+				status('Preparing delivery package…');
+				try {
+					const response = await fetch('/api/delivery-package', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ compId, revision, expectedDigest: digest }) });
+					const body = await response.json();
+					if (!response.ok || !body.ok) throw new Error(`Delivery package refused (${response.status}): ${responseMessage(body, 'Delivery preparation failed')}`);
+					if (typeof body.masterPath !== 'string' || ![body.playlistUrl, body.cuesUrl].every((url) => typeof url === 'string' && /^\/(?!\/)/.test(url))) throw new Error('Delivery package returned invalid download locations');
+					deliveryResults.set(compId, { ...body, digest });
+					status('Delivery package ready · master and cue sheet prepared', 'good');
+				} catch (error) {
+					deliveryResults.set(compId, { error: error.message });
+					status(error.message, 'bad');
+				} finally {
+					deliveryRequests.delete(compId);
+					render();
+					document.getElementById(`delivery-${compId}`)?.focus();
+				}
+			}
+
+			async function popOutComp(compId) {
+				const target = window.open('about:blank', '_blank');
+				if (!target) {
+					status('Allow pop-ups for this workstation to open the player.', 'bad');
+					return;
+				}
+				if (dirty.size && !(await save())) {
+					target.close();
+					return;
+				}
+				target.location.href = `/player.html?${new URLSearchParams({ mode: 'comp', comp: compId, source: 'playlist', revision: String(state.revision) })}`;
+			}
+			function popOutItem(itemId) {
+				// Focus one video: clear the filters so the item is always in the set.
+				const filters = { q: '', kind: '', safety: '', review: '', focus: itemId };
+				storage('sessionStorage', 'setItem', 'dj-sets-player-filters', JSON.stringify(filters));
+				window.open(
+					`/player.html?${new URLSearchParams({ mode: 'catalog', focus: itemId })}`,
+					'_blank'
+				);
+			}
+			function popOutFiltered() {
+				const filters = currentFilters();
+				storage('sessionStorage', 'setItem', 'dj-sets-player-filters', JSON.stringify(filters));
+				window.open(
+					`/player.html?${new URLSearchParams({ mode: 'catalog', ...filters })}`,
+					'_blank'
+				);
+			}
+
+			for (const name of ['focusin', 'pointerdown', 'dragenter']) {
+				document.getElementById('comps').addEventListener(name, focusCompilation);
+			}
+			document.getElementById('jumpComp').addEventListener('change', (event) => { focusCompilation(); activeComp = event.target.value; render(); renderCatalog(); scrollToActive(); });
+			document.getElementById('newCompilation').addEventListener('click', openCreateCompilation);
+			document.getElementById('save').addEventListener('click', () => void save());
+			document.getElementById('saveConflict').addEventListener('click', showSaveConflicts);
+			document.getElementById('render').addEventListener('click', () => void openRenderDialog());
+			document.getElementById('finalize').addEventListener('click', () => void openRenderDialog({ purpose: 'review' }));
+			document.getElementById('renderQueue').addEventListener('click', openRenderQueue);
+			document.getElementById('popout').addEventListener('click', popOutFiltered);
+			function updateCatalogFilter() { catalogPage = 0; cloudOffset = 0; renderCatalog(); }
+			document.getElementById('catalogTag').addEventListener('change', () => { catalogPage = 0; renderCatalog(); });
+			document.getElementById('catalogSource').addEventListener('change', () => {
+				document.getElementById('catalogTag').value = '';
+				updateCatalogFilter();
+			});
+			document.getElementById('search').addEventListener('input', debounce(updateCatalogFilter));
+			document.getElementById('kind').addEventListener('change', updateCatalogFilter);
+			document.getElementById('safety').addEventListener('change', () => { catalogPage = 0; renderCatalog(); });
+			document.getElementById('review').addEventListener('change', () => { catalogPage = 0; renderCatalog(); });
+			document.getElementById('drawerClose').addEventListener('click', closeDrawer);
+			document.getElementById('backdrop').addEventListener('click', closeDrawer);
+			document.getElementById('modal').addEventListener('click', (event) => {
+				if (event.target.id === 'modal') closeModal();
+			});
+			document.addEventListener('keydown', (event) => {
+				if (event.key === 'Escape') {
+					if (closePicker(true)) return;
+					closeModal();
+					closeDrawer();
+				}
+			});
+
+			window.addEventListener('beforeunload', (event) => { if (dirty.size) { event.preventDefault(); event.returnValue = ''; } });
+			load().catch((error) => status(`Load failed: ${error.message}`, 'bad'));
+		</script>
+	</body>
+</html>

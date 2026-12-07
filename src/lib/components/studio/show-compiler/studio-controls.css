@@ -1,0 +1,170 @@
+/* SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary */
+/* Shared token-pure operator control primitives for Show Compiler & Master stations. */
+
+.btn-primary,
+.btn-ghost,
+.btn-warn,
+.btn-danger,
+.btn-mini,
+.btn-link {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.3rem;
+	font-size: var(--text-xs);
+	font-weight: var(--weight-medium);
+	line-height: var(--leading-tight);
+	min-height: var(--density-control-h);
+	border-radius: var(--radius-md);
+	border: 1px solid var(--color-border-strong);
+	padding: 0.3rem 0.68rem;
+	cursor: pointer;
+	text-decoration: none;
+	white-space: nowrap;
+	flex-shrink: 0;
+	transition:
+		background-color var(--duration-fast) var(--ease-standard),
+		border-color var(--duration-fast) var(--ease-standard),
+		color var(--duration-fast) var(--ease-standard),
+		filter var(--duration-fast) var(--ease-standard);
+}
+
+.btn-primary {
+	background: var(--color-accent-interactive);
+	border-color: var(--color-accent-interactive);
+	color: var(--color-text-on-accent);
+	font-weight: var(--weight-semibold);
+}
+
+.btn-ghost,
+.btn-link {
+	background: var(--color-surface-raised);
+	color: var(--color-text-primary);
+}
+
+.btn-warn {
+	background: var(--color-status-warn-soft);
+	border-color: var(--color-status-warn-border);
+	color: var(--color-status-warn);
+}
+
+.btn-danger {
+	background: var(--color-status-danger-soft);
+	border-color: var(--color-status-danger-border);
+	color: var(--color-status-danger);
+}
+
+.btn-mini {
+	padding: 0.16rem 0.42rem;
+	min-height: var(--density-mini-h);
+	min-width: var(--density-mini-h);
+	font-size: var(--text-caption);
+	background: var(--color-surface-raised);
+	color: var(--color-text-secondary);
+	border-color: var(--color-border-subtle);
+	border-radius: var(--radius-sm);
+}
+
+.btn-icon-ghost {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.2rem;
+	min-height: var(--density-mini-h);
+	min-width: var(--density-mini-h);
+	padding: 0.14rem 0.32rem;
+	font-size: var(--text-caption);
+	font-weight: var(--weight-medium);
+	line-height: var(--leading-tight);
+	border-radius: var(--radius-sm);
+	border: 1px solid transparent;
+	background: transparent;
+	color: var(--color-text-muted);
+	cursor: pointer;
+	white-space: nowrap;
+	flex-shrink: 0;
+	transition:
+		background-color var(--duration-fast) var(--ease-standard),
+		color var(--duration-fast) var(--ease-standard),
+		border-color var(--duration-fast) var(--ease-standard);
+}
+
+.btn-icon-ghost:hover:not(:disabled) {
+	background: var(--color-surface-overlay);
+	color: var(--color-text-primary);
+}
+
+.btn-icon-ghost:disabled {
+	opacity: 0.4;
+	cursor: not-allowed;
+}
+
+.btn-icon-ghost:focus-visible {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
+}
+
+.btn-primary:hover:not(:disabled),
+.btn-warn:hover:not(:disabled),
+.btn-danger:hover:not(:disabled) {
+	filter: brightness(1.1);
+}
+
+.btn-ghost:hover:not(:disabled),
+.btn-link:hover {
+	background: var(--color-surface-overlay);
+	border-color: var(--color-border-glass-strong);
+	color: var(--color-text-primary);
+}
+
+.btn-mini:hover:not(:disabled) {
+	background: var(--color-surface-overlay);
+	color: var(--color-text-primary);
+	border-color: var(--color-border-strong);
+}
+
+.btn-primary:disabled,
+.btn-ghost:disabled,
+.btn-warn:disabled,
+.btn-danger:disabled,
+.btn-mini:disabled {
+	opacity: 0.48;
+	cursor: not-allowed;
+}
+
+.btn-primary:focus-visible,
+.btn-ghost:focus-visible,
+.btn-warn:focus-visible,
+.btn-danger:focus-visible,
+.btn-mini:focus-visible,
+.btn-link:focus-visible {
+	outline: var(--focus-ring-width) solid var(--focus-ring-color);
+	outline-offset: var(--focus-ring-offset);
+}
+
+.status-banner {
+	margin: 0;
+	padding: 0.42rem 1rem;
+	font-size: var(--text-xs);
+	background: var(--color-surface-raised);
+	border-bottom: 1px solid var(--color-border-subtle);
+	color: var(--color-text-secondary);
+}
+
+.status-banner.ok {
+	background: var(--color-status-ok-soft);
+	border-bottom-color: var(--color-status-ok-border);
+	color: var(--color-status-ok);
+}
+
+.status-banner.warn {
+	background: var(--color-status-warn-soft);
+	border-bottom-color: var(--color-status-warn-border);
+	color: var(--color-status-warn);
+}
+
+.status-banner.error {
+	background: var(--color-status-danger-soft);
+	border-bottom-color: var(--color-status-danger-border);
+	color: var(--color-status-danger);
+}

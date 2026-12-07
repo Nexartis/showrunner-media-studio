@@ -516,5 +516,14 @@ BEFORE DELETE ON project_specs BEGIN
   SELECT RAISE(ABORT, 'project specs are immutable');
 END;
 `
+	},
+	{
+		version: 10,
+		name: 'canonicalize-outbox-aggregate-type-v10',
+		sql: `
+UPDATE outbox
+SET aggregate_type = 'project'
+WHERE aggregate_type = 'studio-project';
+`
 	}
 ];

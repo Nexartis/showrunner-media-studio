@@ -149,4 +149,70 @@ describe('D1 studio project membership', () => {
 			})
 		).resolves.toMatchObject({ role: 'viewer', canEdit: false });
 	});
+
+	it('links clip 1 without a predecessor and refuses a taken clip slot with a classified conflict', async () => {
+		const tenantRef = `tenant-${crypto.randomUUID()}`;
+		const episodeId = `episode-${crypto.randomUUID()}`;
+		const { projectId: sourceProjectId } = await createStudioProject({
+			db: env.STUDIO_DB,
+			tenantRef,
+			actorId: 'owner-1',
+			idPrefix: 'clip'
+		});
+
+		const firstClip = await createLinkedStudioProject({
+			db: env.STUDIO_DB,
+			tenantRef,
+			sourceProjectId,
+			episodeId,
+			clipNumber: 1,
+			actorId: 'owner-1'
+		});
+		const afterFirst = await env.STUDIO_DB.prepare(
+			'SELECT project_id, clip_number FROM studio_project_links WHERE tenant_ref = ? AND episode_id = ? ORDER BY clip_number'
+		)
+			.bind(tenantRef, episodeId)
+			.all<{ project_id: string; clip_number: number }>();
+		expect(afterFirst.results).toEqual([{ project_id: firstClip, clip_number: 1 }]);
+
+		const projectsBeforeConflict = await env.STUDIO_DB.prepare(
+			'SELECT COUNT(*) AS count FROM studio_projects WHERE tenant_ref = ?'
+		)
+			.bind(tenantRef)
+			.first<{ count: number }>();
+		await expect(
+			createLinkedStudioProject({
+				db: env.STUDIO_DB,
+				tenantRef,
+				sourceProjectId,
+				episodeId,
+				clipNumber: 1,
+				actorId: 'owner-1'
+			})
+		).rejects.toMatchObject({ errorClass: 'studio_project_link_conflict', status: 409 });
+		const projectsAfterConflict = await env.STUDIO_DB.prepare(
+			'SELECT COUNT(*) AS count FROM studio_projects WHERE tenant_ref = ?'
+		)
+			.bind(tenantRef)
+			.first<{ count: number }>();
+		expect(projectsAfterConflict?.count).toBe(projectsBeforeConflict?.count);
+
+		const secondClip = await createLinkedStudioProject({
+			db: env.STUDIO_DB,
+			tenantRef,
+			sourceProjectId,
+			episodeId,
+			clipNumber: 2,
+			actorId: 'owner-1'
+		});
+		const afterSecond = await env.STUDIO_DB.prepare(
+			'SELECT project_id, clip_number FROM studio_project_links WHERE tenant_ref = ? AND episode_id = ? ORDER BY clip_number'
+		)
+			.bind(tenantRef, episodeId)
+			.all<{ project_id: string; clip_number: number }>();
+		expect(afterSecond.results).toEqual([
+			{ project_id: firstClip, clip_number: 1 },
+			{ project_id: secondClip, clip_number: 2 }
+		]);
+	});
 });

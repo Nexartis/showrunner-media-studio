@@ -41,7 +41,7 @@ export function resolveStudioProjectAccess(input: {
 	});
 }
 
-const PROJECT_ID = /^[a-z0-9](?:[a-z0-9_-]{0,126}[a-z0-9])?$/;
+import { SAFE_SEGMENT_PATTERN } from './safe-segment.ts';
 
 export class StudioProjectAccessError extends Error {
 	constructor(
@@ -65,7 +65,7 @@ export async function authorizeStudioProject(input: {
 	actorId: string;
 	allowCreate?: false;
 }): Promise<StudioProjectAccess> {
-	if (!PROJECT_ID.test(input.projectId)) {
+	if (!SAFE_SEGMENT_PATTERN.test(input.projectId)) {
 		throw new StudioProjectAccessError('studio_project_invalid', 400, 'Project ID is invalid');
 	}
 	const member = await input.db
@@ -163,7 +163,7 @@ export async function createLinkedStudioProject(input: {
 		);
 	}
 	if (
-		!PROJECT_ID.test(input.episodeId) ||
+		!SAFE_SEGMENT_PATTERN.test(input.episodeId) ||
 		!Number.isSafeInteger(input.clipNumber) ||
 		input.clipNumber < 1 ||
 		input.clipNumber > 10_000
@@ -176,7 +176,7 @@ export async function createLinkedStudioProject(input: {
 	}
 	const projectId = `clip-${crypto.randomUUID()}`;
 	const now = new Date().toISOString();
-	await input.db.batch([
+	const statements = [
 		input.db
 			.prepare(
 				'INSERT INTO studio_projects(tenant_ref, project_id, created_by, created_at) VALUES (?, ?, ?, ?)'
@@ -186,25 +186,52 @@ export async function createLinkedStudioProject(input: {
 			.prepare(
 				'INSERT INTO studio_project_members(tenant_ref, project_id, actor_id, role, created_at) SELECT tenant_ref, ?, actor_id, role, ? FROM studio_project_members WHERE tenant_ref = ? AND project_id = ?'
 			)
-			.bind(projectId, now, input.tenantRef, input.sourceProjectId),
-		input.db
-			.prepare(
-				'INSERT OR IGNORE INTO studio_project_links(tenant_ref, episode_id, project_id, clip_number, created_at) VALUES (?, ?, ?, ?, ?)'
-			)
-			.bind(
-				input.tenantRef,
-				input.episodeId,
-				input.sourceProjectId,
-				Math.max(1, input.clipNumber - 1),
-				now
-			),
+			.bind(projectId, now, input.tenantRef, input.sourceProjectId)
+	];
+	// Clip 1 has no predecessor slot. Linking clip 1 to clip 0 would clamp to
+	// slot 1 and collide with the clip itself on UNIQUE(tenant_ref, episode_id,
+	// clip_number), rolling back the whole batch as an unclassified 500.
+	if (input.clipNumber > 1) {
+		statements.push(
+			input.db
+				.prepare(
+					'INSERT OR IGNORE INTO studio_project_links(tenant_ref, episode_id, project_id, clip_number, created_at) VALUES (?, ?, ?, ?, ?)'
+				)
+				.bind(input.tenantRef, input.episodeId, input.sourceProjectId, input.clipNumber - 1, now)
+		);
+	}
+	// Plain INSERT so a taken clip slot fails the whole atomic batch (D1 batch =
+	// one transaction) instead of silently writing an orphan project.
+	statements.push(
 		input.db
 			.prepare(
 				'INSERT INTO studio_project_links(tenant_ref, episode_id, project_id, clip_number, created_at) VALUES (?, ?, ?, ?, ?)'
 			)
 			.bind(input.tenantRef, input.episodeId, projectId, input.clipNumber, now)
-	]);
+	);
+	try {
+		await input.db.batch(statements);
+	} catch (error) {
+		if (isStudioProjectLinkUniqueViolation(error)) {
+			throw new StudioProjectAccessError(
+				'studio_project_link_conflict',
+				409,
+				'That episode position is already linked to another clip'
+			);
+		}
+		throw error;
+	}
 	return projectId;
+}
+
+/**
+ * Only the clip-slot UNIQUE constraint is a caller-resolvable conflict. A
+ * NOT NULL, CHECK or foreign-key failure is a schema/code defect and must stay
+ * a 500, so the generic `SQLITE_CONSTRAINT` marker alone must never match.
+ */
+function isStudioProjectLinkUniqueViolation(error: unknown): boolean {
+	const message = error instanceof Error ? error.message : String(error);
+	return /unique constraint failed/i.test(message) && /studio_project_links/i.test(message);
 }
 
 export async function acceptStudioProjectInvite(input: {

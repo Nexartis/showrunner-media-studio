@@ -23,6 +23,7 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { parseSourceRoots } from './local-sqlite/source-roots.ts';
+import { getEnabledStorageLocationsForRole } from './storage-locations.ts';
 
 export const ARTIFACT_ROOT_ENV = 'MEDIA_STUDIO_ARTIFACT_ROOT';
 export const SOURCE_ROOTS_ENV = 'MEDIA_STUDIO_SOURCE_ROOTS_JSON';
@@ -49,18 +50,52 @@ const FORBIDDEN_SEGMENTS = new Set([
 	'.serena',
 	'.svelte-kit',
 	'.wrangler',
-	'node_modules'
+	'node_modules',
+	// Credential stores: a configured intake root pointed at a home directory
+	// must never serve these, wherever they sit inside it.
+	'.npmrc',
+	'.netrc',
+	'.git-credentials',
+	'.aws',
+	'.ssh',
+	'.docker',
+	'.kube'
+]);
+
+const FORBIDDEN_SECRET_FILES = new Set([
+	'agent-os-token',
+	'agent-os-backend.json',
+	'showrunner-connection.json',
+	'signal-config.json',
+	'providers.json'
 ]);
 
 function hasForbiddenShape(canonical: string): string | null {
 	const segments = canonical.split(/[/\\]+/);
-	for (const segment of segments) {
-		if (FORBIDDEN_SEGMENTS.has(segment)) return `forbidden_segment:${segment}`;
+	for (let index = 0; index < segments.length; index += 1) {
+		const segment = segments[index]!;
+		// APFS/HFS+ are case-insensitive by default: `.GIT` resolves to `.git`,
+		// so the forbidden check must never depend on the on-disk casing.
 		const lower = segment.toLowerCase();
+		if (FORBIDDEN_SEGMENTS.has(lower)) return `forbidden_segment:${segment}`;
+		if (FORBIDDEN_SECRET_FILES.has(lower)) return `forbidden_secret_file:${segment}`;
+		// GCloud credentials live under `.config/gcloud`; `.config` alone is a
+		// legitimate media-adjacent directory, so match the pair.
+		if (lower === '.config' && segments[index + 1]?.toLowerCase() === 'gcloud') {
+			return `forbidden_segment:${segment}/${segments[index + 1]}`;
+		}
 		if (lower === '.env' || lower.startsWith('.env.')) return 'forbidden_env_file';
 		if (lower.endsWith('.pem') || lower.endsWith('.key')) return 'forbidden_key_file';
 		if (lower === 'id_rsa' || lower === 'id_ed25519') return 'forbidden_private_key';
-		if (lower.endsWith('.sqlite') || lower.endsWith('.sqlite3')) return 'forbidden_database';
+		if (
+			lower.endsWith('.sqlite') ||
+			lower.endsWith('.sqlite3') ||
+			lower.endsWith('.db') ||
+			lower.endsWith('.db-wal') ||
+			lower.endsWith('.db-shm')
+		) {
+			return 'forbidden_database';
+		}
 	}
 	return null;
 }
@@ -92,6 +127,23 @@ export function resolveMediaRoots(runtime: Record<string, unknown> = {}): MediaR
 		resolve(process.cwd(), 'showrunner-uploads'),
 		resolve(tmpdir())
 	]);
+	// The incoming & desktop intake roots hold downloaded/admitted sources for
+	// Label Review and Curation; both must be readable by the same boundary.
+	for (const key of ['MEDIA_STUDIO_INCOMING_ROOT', 'MEDIA_STUDIO_INTAKE_ROOT'] as const) {
+		const dir = runtime[key];
+		if (typeof dir === 'string' && dir.trim().length > 0) {
+			roots.add(resolve(dir));
+		}
+	}
+	// Admit enabled user-configured `media_library` storage locations (external USB, NAS, custom folders)
+	// using kernel mount-table verification so sleeping SMB mounts never stall stream requests.
+	try {
+		for (const loc of getEnabledStorageLocationsForRole('media_library')) {
+			if (loc.path) roots.add(resolve(loc.path));
+		}
+	} catch {
+		// Never break media boundary resolution if storage config is unreadable
+	}
 	try {
 		roots.add(realpathSync(tmpdir()));
 	} catch {

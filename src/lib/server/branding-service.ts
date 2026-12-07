@@ -1,0 +1,1346 @@
+// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+import {
+	closeSync,
+	existsSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	readdirSync,
+	renameSync,
+	rmSync,
+	statSync,
+	statfsSync,
+	writeFileSync
+} from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import Database from 'better-sqlite3';
+import { checkContainment, resolveMediaRoots, type MediaRoots } from './media-boundary';
+import { logger } from './logger';
+import {
+	BRANDING_DECISIONS,
+	BRANDING_HANDLE_ERROR_MESSAGE,
+	BrandingReviewError,
+	isValidBrandingHandle,
+	nextUpdatedAt,
+	openBrandingReviewStore,
+	type BrandingDecision,
+	type BrandingResearchStatus,
+	type BrandingReviewRecord,
+	type BrandingReviewStore
+} from './branding-reviews';
+import {
+	findBrandedPath,
+	scanIncomingVideos,
+	sha256FileSync,
+	type BrandingInventoryItem
+} from './branding-inventory';
+import {
+	createResearchTopic,
+	validateLabels,
+	type ResearchValidation
+} from './research-validation';
+import { readOrAnalyzeClip } from './analysis/pipeline';
+import { createSafetyClassifierFromEnv } from './analysis/safety';
+import { lookupCreatorAttribution, upsertCreatorAttribution } from './creator-attributions';
+import { readStoredDesktopSession, resolveDesktopIntakeRoot } from './local-showrunner-session';
+
+export interface BrandingReviewItem extends BrandingInventoryItem {
+	saved: boolean;
+	decision: BrandingDecision;
+	researchStatus: BrandingResearchStatus;
+	research: ResearchValidation | null;
+	note: string;
+	reviewerName: string;
+	isPremiere: boolean;
+	updatedAt: string | null;
+}
+
+export interface BrandingReviewList {
+	root: string;
+	manifestPath: string | null;
+	items: BrandingReviewItem[];
+	summary: {
+		total: number;
+		approved: number;
+		pending: number;
+		needsCorrection: number;
+		held: number;
+		premiere: number;
+		verified: number;
+		needsReview: number;
+		unverified: number;
+		unavailable: number;
+		test: number;
+	};
+}
+
+export interface RebrandJob {
+	id: string;
+	status: 'running' | 'completed' | 'completed_with_errors' | 'failed';
+	/**
+	 * Deterministic identity of the approved-label set that produced this job.
+	 * A retry of the same set replays the existing job instead of spawning a
+	 * second batch (NEE-P-IDEMPOTENT).
+	 */
+	requestKey?: string;
+	itemCount: number;
+	manifestPath: string;
+	outDir: string;
+	resultsPath: string;
+	logPath: string;
+	startedAt: string;
+	pid?: number;
+	completedAt?: string;
+	completed?: number;
+	failed?: number;
+	progress?: number;
+	logTail?: string;
+	error?: string;
+}
+
+const rebrandCompletionListeners = new Set<(job: RebrandJob) => void>();
+
+export function onRebrandJobCompleted(listener: (job: RebrandJob) => void): () => void {
+	rebrandCompletionListeners.add(listener);
+	return () => {
+		rebrandCompletionListeners.delete(listener);
+	};
+}
+
+function notifyRebrandJobCompleted(jobId: string): void {
+	let snapshot: RebrandJob;
+	try {
+		snapshot = readRebrandJob(jobId);
+	} catch {
+		return;
+	}
+	for (const listener of rebrandCompletionListeners) {
+		try {
+			listener(snapshot);
+		} catch {
+			// Listener failure never invalidates a completed branding job.
+		}
+	}
+}
+
+/**
+ * Approval is only permitted once SIGNAL produced a usable research result.
+ * The same predicate gates both the save path and the re-brand job so a row
+ * that was approved with stale research cannot start a batch.
+ */
+const APPROVAL_RESEARCH_STATUSES = new Set<BrandingResearchStatus>(['verified', 'needs_review']);
+
+/**
+ * Client projection: drop every absolute filesystem path. The intake root and
+ * manifest become names, and each item path becomes root-relative so the
+ * unchanged curators screen can send it straight back to the save route.
+ */
+function relativeToRoot(root: string, target: string): string {
+	const rel = relative(root, target);
+	if (rel === '') return basename(target);
+	if (rel.startsWith('..') || isAbsolute(rel)) return basename(target);
+	return rel;
+}
+
+export function projectBrandingReviewList(list: BrandingReviewList): BrandingReviewList {
+	return {
+		...list,
+		root: basename(list.root),
+		manifestPath: list.manifestPath ? basename(list.manifestPath) : null,
+		items: list.items.map((item) => ({
+			...item,
+			filePath: relativeToRoot(list.root, item.filePath),
+			brandedPath: item.brandedPath ? relativeToRoot(list.root, item.brandedPath) : null
+		}))
+	};
+}
+
+/**
+ * Client projection for a re-brand job: the durable job record keeps absolute
+ * paths, the wire shape carries names only. `outDir` stays the field the
+ * curators screen prints and copies.
+ */
+export function projectBrandingReviewRecord(record: BrandingReviewRecord): BrandingReviewRecord {
+	return { ...record, sourcePath: basename(record.sourcePath) };
+}
+
+export function projectRebrandJob(job: RebrandJob): RebrandJob {
+	return {
+		...job,
+		manifestPath: basename(job.manifestPath),
+		outDir: basename(job.outDir),
+		resultsPath: basename(job.resultsPath),
+		logPath: basename(job.logPath)
+	};
+}
+
+let storeSingleton: BrandingReviewStore | null = null;
+
+function brandingDatabasePath(): string {
+	return (
+		process.env.MEDIA_STUDIO_BRANDING_DB_PATH ??
+		resolve(process.cwd(), '.media-studio/branding-reviews.db')
+	);
+}
+
+function staleReviewError(): BrandingReviewError {
+	return new BrandingReviewError(
+		'branding_review_stale',
+		'This label changed after you opened it; reload before saving.',
+		409
+	);
+}
+
+function assertCasInput(input: {
+	sourceSha256: string;
+	sourcePath: string;
+	title: string;
+	artist: string;
+	handle?: string;
+	decision?: BrandingDecision;
+}): void {
+	if (!/^[a-f0-9]{64}$/.test(input.sourceSha256)) {
+		throw new BrandingReviewError(
+			'branding_source_sha_invalid',
+			'sourceSha256 must be 64 hex characters'
+		);
+	}
+	if (!input.sourcePath.trim()) {
+		throw new BrandingReviewError('branding_source_path_required', 'sourcePath is required');
+	}
+	if (!input.title.trim()) {
+		throw new BrandingReviewError('branding_title_required', 'A label title is required');
+	}
+	if (!input.artist.trim()) {
+		throw new BrandingReviewError('branding_artist_required', 'A label artist is required');
+	}
+	if (input.decision && !BRANDING_DECISIONS.includes(input.decision)) {
+		throw new BrandingReviewError('branding_decision_invalid', 'Unknown branding decision');
+	}
+	if (input.handle && !isValidBrandingHandle(input.handle)) {
+		throw new BrandingReviewError('branding_handle_invalid', BRANDING_HANDLE_ERROR_MESSAGE);
+	}
+}
+
+/**
+ * Atomic compare-and-set. The store's `get` + `upsert` was a TOCTOU: a second
+ * writer could change the row between the revision check and the write. This
+ * runs the revision check and the write in ONE `BEGIN IMMEDIATE` transaction
+ * on the same database file (WAL), so the `updated_at = expected` guard is the
+ * write's own WHERE clause. The store remains the reader/projection owner.
+ */
+function compareAndSetBrandingReview(input: {
+	sourceSha256: string;
+	sourcePath: string;
+	title: string;
+	artist: string;
+	handle?: string;
+	platform?: string;
+	template?: string;
+	decision?: BrandingDecision;
+	note?: string;
+	reviewerName?: string;
+	isPremiere?: boolean;
+	expectedUpdatedAt?: string | null;
+}): BrandingReviewRecord {
+	assertCasInput(input);
+	const db = new Database(brandingDatabasePath());
+	db.pragma('busy_timeout = 5000');
+	try {
+		const write = db.transaction(() => {
+			const current = db
+				.prepare(
+					'SELECT updated_at, research_status, research_json, is_premiere FROM branding_reviews WHERE source_sha256 = ?'
+				)
+				.get(input.sourceSha256) as
+				| {
+						updated_at: string;
+						research_status: BrandingResearchStatus;
+						research_json: string;
+						is_premiere: number;
+				  }
+				| undefined;
+			if (
+				current &&
+				(typeof input.expectedUpdatedAt !== 'string' ||
+					input.expectedUpdatedAt !== current.updated_at)
+			) {
+				throw staleReviewError();
+			}
+			const researchStatus = current?.research_status ?? 'pending';
+			if (input.decision === 'approved' && !APPROVAL_RESEARCH_STATUSES.has(researchStatus)) {
+				throw new BrandingReviewError(
+					'branding_research_validation_required',
+					'Validate the label with SIGNAL before approving it',
+					422
+				);
+			}
+			let research: string = current?.research_json ?? '{}';
+			try {
+				const parsed = JSON.parse(research) as unknown;
+				if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) research = '{}';
+			} catch {
+				research = '{"corrupt":true}';
+			}
+			const isPremiereValue =
+				typeof input.isPremiere === 'boolean'
+					? input.isPremiere
+						? 1
+						: 0
+					: Number(current?.is_premiere ?? 0);
+			const values = {
+				source_sha256: input.sourceSha256,
+				source_path: input.sourcePath,
+				title: input.title.trim(),
+				artist: input.artist.trim(),
+				handle: input.handle?.trim() ?? '',
+				platform: input.platform?.trim() || 'X',
+				template: input.template?.trim() || 'collection-standard',
+				decision: input.decision ?? 'pending',
+				note: input.note?.slice(0, 2000) ?? '',
+				reviewer_name: input.reviewerName?.trim().slice(0, 120) ?? '',
+				research_status: researchStatus,
+				research_json: research,
+				is_premiere: isPremiereValue,
+				updated_at: nextUpdatedAt(current?.updated_at)
+			};
+			if (current) {
+				const result = db
+					.prepare(
+						`UPDATE branding_reviews SET
+						  source_path = @source_path, title = @title, artist = @artist,
+						  handle = @handle, platform = @platform, template = @template,
+						  decision = @decision, note = @note, reviewer_name = @reviewer_name,
+						  research_status = @research_status, research_json = @research_json,
+						  is_premiere = @is_premiere, updated_at = @updated_at
+						 WHERE source_sha256 = @source_sha256 AND updated_at = @expected_updated_at`
+					)
+					.run({ ...values, expected_updated_at: current.updated_at });
+				if (result.changes !== 1) throw staleReviewError();
+			} else {
+				db.prepare(
+					`INSERT INTO branding_reviews (
+					  source_sha256, source_path, title, artist, handle, platform, template,
+					  decision, note, reviewer_name, research_status, research_json, is_premiere, updated_at
+					) VALUES (
+					  @source_sha256, @source_path, @title, @artist, @handle, @platform, @template,
+					  @decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @updated_at
+					)`
+				).run(values);
+			}
+		});
+		write.immediate();
+		const saved = brandingStore().get(input.sourceSha256);
+		if (!saved) {
+			throw new BrandingReviewError('branding_review_not_saved', 'Review did not persist');
+		}
+		return saved;
+	} finally {
+		db.close();
+	}
+}
+
+export function brandingStore(): BrandingReviewStore {
+	if (!storeSingleton) storeSingleton = openBrandingReviewStore();
+	return storeSingleton;
+}
+
+export function closeBrandingStore(): void {
+	storeSingleton?.close();
+	storeSingleton = null;
+}
+
+/**
+ * THE default incoming-root rule. Branding Review scanning and source intake
+ * carry-over both call this, so an admitted source lands exactly where review
+ * looks. A configured MEDIA_STUDIO_INCOMING_ROOT always wins; otherwise the
+ * first non-static, non-branded media root, then the artifact root, then cwd.
+ */
+export function resolveIncomingRoot(roots: MediaRoots): string {
+	const configured = process.env.MEDIA_STUDIO_INCOMING_ROOT || process.env.MEDIA_STUDIO_INTAKE_ROOT;
+	if (configured && configured.trim()) return resolve(configured);
+	const candidate = roots.roots.find((root) => {
+		const segments = root.split(/[/\\]+/);
+		const name = basename(root);
+		return !segments.includes('static') && !name.startsWith('_branded');
+	});
+	return candidate ?? roots.roots[0] ?? process.cwd();
+}
+
+function incomingRoot(roots: MediaRoots): string {
+	return resolveIncomingRoot(roots);
+}
+
+function itemFrom(
+	inventory: BrandingInventoryItem,
+	saved: BrandingReviewRecord | null,
+	root?: string
+): BrandingReviewItem {
+	const brandedPath =
+		inventory.brandedPath ??
+		(root && saved?.sourcePath ? findBrandedPath(root, basename(saved.sourcePath)) : null);
+	return {
+		...inventory,
+		brandedPath,
+		label: saved
+			? {
+					title: saved.title,
+					artist: saved.artist,
+					handle: saved.handle,
+					platform: saved.platform,
+					template: saved.template
+				}
+			: inventory.label,
+		saved: Boolean(saved),
+		decision: saved?.decision ?? 'pending',
+		researchStatus: saved?.researchStatus ?? 'pending',
+		research: (saved?.research as ResearchValidation | undefined) ?? null,
+		note: saved?.note ?? '',
+		reviewerName: saved?.reviewerName ?? '',
+		isPremiere: Boolean(saved?.isPremiere),
+		updatedAt: saved?.updatedAt ?? null
+	};
+}
+
+export function listBrandingReviews(runtime: Record<string, unknown> = {}): BrandingReviewList {
+	const mediaRoots = resolveMediaRoots(runtime);
+	const root = incomingRoot(mediaRoots);
+	const inventory = scanIncomingVideos(root, { artifactRoot: mediaRoots.artifactRoot });
+	const store = brandingStore();
+	const items = inventory.items.map((item) => itemFrom(item, store.get(item.sourceSha256), root));
+	const summary = {
+		total: items.length,
+		approved: items.filter((item) => item.decision === 'approved').length,
+		pending: items.filter((item) => item.decision === 'pending').length,
+		needsCorrection: items.filter((item) => item.decision === 'needs_correction').length,
+		held: items.filter((item) => item.decision === 'held').length,
+		premiere: items.filter((item) => !item.isTest && item.isPremiere).length,
+		verified: items.filter((item) => item.researchStatus === 'verified').length,
+		needsReview: items.filter((item) => item.researchStatus === 'needs_review').length,
+		unverified: items.filter((item) => item.researchStatus === 'unverified').length,
+		unavailable: items.filter((item) => item.researchStatus === 'unavailable').length,
+		test: items.filter((item) => item.isTest).length
+	};
+	return { root, manifestPath: inventory.manifestPath, items, summary };
+}
+
+export function saveBrandingReview(
+	runtime: Record<string, unknown>,
+	input: {
+		sourceSha256: string;
+		sourcePath: string;
+		title: string;
+		artist: string;
+		handle?: string;
+		platform?: string;
+		template?: string;
+		decision?: BrandingDecision;
+		note?: string;
+		reviewerName?: string;
+		isPremiere?: boolean;
+		expectedUpdatedAt?: string | null;
+	}
+) {
+	const mediaRoots = resolveMediaRoots(runtime);
+	// The review list projects `filePath` root-relative (never absolute), so a
+	// save arrives with a relative name; resolve it against the same intake root
+	// before the containment check. Absolute callers (MCP) still pass through.
+	const sourcePath = isAbsolute(input.sourcePath)
+		? input.sourcePath
+		: resolve(incomingRoot(mediaRoots), input.sourcePath);
+	const containment = checkContainment(sourcePath, mediaRoots.roots);
+	if (!containment.allowed) {
+		throw new BrandingReviewError(
+			'branding_source_outside_media_roots',
+			`The branding source is outside the media roots: ${containment.reason}`,
+			422
+		);
+	}
+	const actualSha256 = sha256FileSync(containment.canonical);
+	if (actualSha256 !== input.sourceSha256) {
+		throw new BrandingReviewError(
+			'branding_source_sha_mismatch',
+			'sourceSha256 does not match the current contents of sourcePath; reload the inventory before saving.',
+			422
+		);
+	}
+	if (input.decision === 'approved' && !String(input.handle ?? '').trim()) {
+		throw new BrandingReviewError(
+			'branding_handle_required',
+			'Cannot approve a video for broadcast without a verified creator social handle. Add the creator handle first.',
+			422
+		);
+	}
+	// Ensure the singleton (and its schema) exists before opening the CAS
+	// connection; the CAS itself owns the revision check and the write.
+	brandingStore();
+	const saved = compareAndSetBrandingReview(input);
+	if (saved.handle.trim()) {
+		// Sync single-handle edits to the per-creator registry; leave multi-handle
+		// collaboration attributions scoped to this video without polluting solo defaults.
+		const singleHandle = saved.handle.trim().match(
+			/^(X|IG|YT|TikTok|Suno|Udio):\s*@[A-Za-z0-9_.-]{1,40}$/u
+		);
+		if (singleHandle) {
+			try {
+				upsertCreatorAttribution({
+					displayName: saved.artist,
+					handle: saved.handle.trim(),
+					platform: singleHandle[1],
+					verificationSource: saved.reviewerName === 'Auto-Pilot' ? 'signal' : 'curator',
+					overwriteCurator: saved.reviewerName !== 'Auto-Pilot'
+				});
+			} catch {
+				// Registry sync is best-effort and never blocks a saved label review.
+			}
+		}
+	}
+	return saved;
+}
+
+export async function validateBrandingReviews(
+	runtime: Record<string, unknown> = {},
+	sourceShas?: string[]
+): Promise<BrandingReviewList> {
+	const mediaRoots = resolveMediaRoots(runtime);
+	const root = incomingRoot(mediaRoots);
+	const inventory = scanIncomingVideos(root, { artifactRoot: mediaRoots.artifactRoot });
+	const store = brandingStore();
+	const selected = inventory.items.filter((item) =>
+		sourceShas?.length ? sourceShas.includes(item.sourceSha256) : !item.isTest
+	);
+	// Validate the label that will actually be written. A curator-corrected row
+	// differs from the manifest proposal, so validating `item.label` would attach
+	// research about the manifest text to the corrected label.
+	const targets = selected.map((item) => {
+		const saved = store.get(item.sourceSha256);
+		return {
+			item,
+			saved,
+			label: {
+				title: saved?.title ?? item.label.title,
+				artist: saved?.artist ?? item.label.artist,
+				handle: saved?.handle ?? item.label.handle
+			}
+		};
+	});
+	const validations = await validateLabels(
+		targets.map((target) => target.label),
+		6
+	);
+	const fallbackShowrunnerUrl =
+		readStoredDesktopSession()?.showrunnerBaseUrl?.trim() ||
+		process.env.SHOWRUNNER_BASE_URL?.trim() ||
+		'';
+	targets.forEach(({ item, saved, label }, index) => {
+		let valid = validations[index];
+		// In standalone desktop installs where an internal SIGNAL server is not
+		// running on localhost:5175, downgrade `unavailable` transparently to
+		// `needs_review` backed by the authoritative Showrunner intake metadata
+		// (when present) so curators can perform direct accuracy review and
+		// approve labels without fabricating a SIGNAL `verified` claim.
+		// Never downgrade an already-verified label to a transient SIGNAL outage.
+		if (saved?.researchStatus === 'verified' && valid.status === 'unavailable') {
+			return;
+		}
+		if (valid.status === 'unavailable' && valid.errorClass === 'research_unreachable') {
+			const conflictNotes: string[] = [
+				'SIGNAL research service is offline on this workstation. Verify title, artist, and social handle directly against the Showrunner submission metadata and video credits before approving.'
+			];
+			const sources = [];
+			const intakeSourceUrl = item.showrunnerBaseUrl?.trim() || fallbackShowrunnerUrl;
+			if (item.contentDid && intakeSourceUrl) {
+				sources.push({
+					label: `${item.showrunnerName || 'Showrunner'} intake metadata (${item.contentDid})`,
+					url: intakeSourceUrl
+				});
+			}
+			if (
+				item.label.title &&
+				label.title.trim().toLowerCase() !== item.label.title.trim().toLowerCase()
+			) {
+				conflictNotes.push(
+					`Title updated from intake "${item.label.title}" to "${label.title}".`
+				);
+			}
+			if (
+				item.label.artist &&
+				label.artist.trim().toLowerCase() !== item.label.artist.trim().toLowerCase()
+			) {
+				conflictNotes.push(
+					`Artist updated from intake "${item.label.artist}" to "${label.artist}".`
+				);
+			}
+			valid = {
+				...valid,
+				status: 'needs_review',
+				researchStatus: item.contentDid
+					? 'showrunner_intake_curator_review'
+					: 'offline_curator_review',
+				sources,
+				conflictNotes,
+				excerpt: item.contentDid
+					? `Showrunner intake: "${item.label.title}" by ${item.label.artist} (${item.genre ?? 'music_video'}) · ${item.contentDid}`
+					: `Local intake file: ${item.fileName} — verify credits directly in video preview.`
+			};
+		} else if (valid.status === 'unverified') {
+			// When a creator's handle is already verified in the Creator Attribution
+			// Registry, allow curator review & branding without fabricating a SIGNAL
+			// `verified` dossier claim.
+			const reg = lookupCreatorAttribution({
+				artist: label.artist,
+				creatorDid: item.creatorDid || undefined
+			});
+			const handleMatchesRegistry =
+				Boolean(reg?.primaryHandle) &&
+				Boolean(label.handle.trim()) &&
+				reg!.primaryHandle.trim().toLowerCase() === label.handle.trim().toLowerCase();
+			if (handleMatchesRegistry) {
+				const intakeSourceUrl = item.showrunnerBaseUrl?.trim() || fallbackShowrunnerUrl;
+				valid = {
+					...valid,
+					status: 'needs_review',
+					researchStatus: 'registry_attribution_curator_review',
+					sources: [
+						...valid.sources,
+						...(item.contentDid && intakeSourceUrl
+							? [
+									{
+										label: `${item.showrunnerName || 'Showrunner'} intake (${item.contentDid})`,
+										url: intakeSourceUrl
+									}
+								]
+							: [])
+					],
+					conflictNotes: [
+						...valid.conflictNotes,
+						`Matched Creator Attribution Registry (${reg!.primaryHandle}, source: ${reg!.verificationSource}). Compile a SIGNAL dossier for full editorial verification.`
+					],
+					excerpt:
+						valid.excerpt ||
+						`Creator Attribution Registry match for ${reg!.displayName} (${reg!.primaryHandle}).`
+				};
+			}
+		}
+		if (!saved) {
+			// No curator row yet: record the proposal with the research about it.
+			store.upsert({
+				sourceSha256: item.sourceSha256,
+				sourcePath: item.filePath,
+				title: item.label.title,
+				artist: item.label.artist,
+				handle: item.label.handle,
+				platform: item.label.platform,
+				template: item.label.template,
+				decision: 'pending',
+				note: '',
+				reviewerName: '',
+				researchStatus: valid.status,
+				research: valid
+			});
+			return;
+		}
+		// Research evidence belongs to the triple it was researched for. Never
+		// attach it to a row whose label differs from the validated one.
+		const sameTriple =
+			label.title === saved.title &&
+			label.artist === saved.artist &&
+			label.handle === saved.handle;
+		if (!sameTriple) return;
+		// Research-only CAS: a concurrent save between the read above and this
+		// write wins, and the advisory validation skips the row.
+		store.compareAndSetResearch({
+			sourceSha256: item.sourceSha256,
+			expectedUpdatedAt: saved.updatedAt,
+			researchStatus: valid.status,
+			research: valid
+		});
+	});
+	return listBrandingReviews(runtime);
+}
+
+export async function requestResearchTopic(input: {
+	subject: string;
+	featuredWork?: string;
+}): Promise<{ topicId: string; href: string }> {
+	return createResearchTopic(input);
+}
+
+/**
+ * Run the local-first technical + frame-level visual safety analysis pipeline
+ * over incoming videos. Records are persisted by SHA-256 under artifactRoot
+ * and automatically reused by both Brand & Label and Library & Curation.
+ */
+export async function analyzeBrandingReviews(
+	runtime: Record<string, unknown> = {},
+	sourceShas?: string[],
+	refresh = false
+): Promise<{
+	list: BrandingReviewList;
+	analyzedCount: number;
+	cachedCount: number;
+	warnings: Array<{ fileName: string; message: string }>;
+}> {
+	const mediaRoots = resolveMediaRoots(runtime);
+	const root = incomingRoot(mediaRoots);
+	const inventory = scanIncomingVideos(root, { artifactRoot: mediaRoots.artifactRoot });
+	const targets = inventory.items.filter((item) =>
+		sourceShas?.length ? sourceShas.includes(item.sourceSha256) : !item.isTest
+	);
+	const envStrings: Record<string, string | undefined> = {};
+	for (const [key, value] of Object.entries({ ...process.env, ...runtime })) {
+		if (typeof value === 'string') envStrings[key] = value;
+	}
+	const classifier = createSafetyClassifierFromEnv(envStrings);
+	if (!classifier) {
+		throw new BrandingReviewError(
+			'analysis_classifier_disabled',
+			'Content safety analysis is disabled by MEDIA_STUDIO_SAFETY_PROVIDER=off.',
+			422
+		);
+	}
+	let analyzedCount = 0;
+	let cachedCount = 0;
+	const warnings: Array<{ fileName: string; message: string }> = [];
+	for (const item of targets) {
+		if (item.probeError || item.byteLength === 0) {
+			warnings.push({
+				fileName: item.fileName,
+				message: item.probeError ?? 'zero_byte_source'
+			});
+			continue;
+		}
+		try {
+			const result = await readOrAnalyzeClip({
+				path: item.filePath,
+				sha256: item.sourceSha256,
+				classifier,
+				artifactRoot: mediaRoots.artifactRoot,
+				refresh
+			});
+			if (result.cached) cachedCount += 1;
+			else analyzedCount += 1;
+		} catch (error) {
+			warnings.push({
+				fileName: item.fileName,
+				message: error instanceof Error ? error.message : String(error)
+			});
+		}
+	}
+	return {
+		list: listBrandingReviews(runtime),
+		analyzedCount,
+		cachedCount,
+		warnings
+	};
+}
+
+function safeJobId(): string {
+	const stamp = new Date()
+		.toISOString()
+		.replace(/[-:.TZ]/g, '')
+		.slice(0, 14);
+	return `brand-${stamp}-${randomBytes(3).toString('hex')}`;
+}
+
+function jobsRoot(): string {
+	const configured = process.env.MEDIA_STUDIO_BRANDING_JOBS_ROOT;
+	return configured ? resolve(configured) : resolve(process.cwd(), '.media-studio/branding-jobs');
+}
+
+/**
+ * Identity of a re-brand request: the exact approved label rows and their
+ * review revisions. Changing an approval or its research status is new work;
+ * retrying the same set is a replay.
+ */
+function rebrandRequestKey(rows: BrandingReviewRecord[]): string {
+	const identity = rows
+		.map((row) => ({
+			sourceSha256: row.sourceSha256,
+			updatedAt: row.updatedAt,
+			decision: row.decision,
+			researchStatus: row.researchStatus,
+			template: row.template,
+			renderSpec: 'aimvs-collection-standard-v3'
+		}))
+		.sort((a, b) => a.sourceSha256.localeCompare(b.sourceSha256));
+	return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+}
+
+function findReplayableRebrandJob(requestKey: string): RebrandJob | null {
+	const root = jobsRoot();
+	if (!existsSync(root)) return null;
+	const candidates: RebrandJob[] = [];
+	for (const name of readdirSync(root)) {
+		if (!name.startsWith('brand-')) continue;
+		const jobPath = join(root, name, 'job.json');
+		if (!existsSync(jobPath)) continue;
+		try {
+			const job = JSON.parse(readFileSync(jobPath, 'utf8')) as RebrandJob;
+			if (job.requestKey !== requestKey || job.status === 'failed') continue;
+			const live = readRebrandJob(job.id);
+			if (live.status === 'failed') continue;
+			if (live.status === 'completed' && !existsSync(live.outDir)) continue;
+			candidates.push(live);
+		} catch {
+			// A malformed job record cannot prove identity; a new job is created.
+		}
+	}
+	return candidates.sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null;
+}
+
+function writeJsonAtomic(path: string, value: unknown): void {
+	const temp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+	writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+	renameSync(temp, path);
+}
+
+function writeJobRecord(jobPath: string, job: RebrandJob): void {
+	writeJsonAtomic(jobPath, job);
+}
+
+function persistJobOutcome(
+	jobPath: string,
+	patch: Partial<RebrandJob>,
+	onlyIfRunning = false
+): void {
+	let current: RebrandJob;
+	try {
+		current = JSON.parse(readFileSync(jobPath, 'utf8')) as RebrandJob;
+	} catch {
+		logger.warn('branding_job_record_unreadable', { jobPath });
+		return;
+	}
+	if (onlyIfRunning && current.status !== 'running') return;
+	writeJobRecord(jobPath, { ...current, ...patch });
+}
+
+const BRANDED_SUFFIX_RE = /__(?:bumper|collection-standard|music-video)\.mp4$/iu;
+const DEFAULT_MIN_FREE_DISK_BYTES = Math.round(1.5 * 1024 * 1024 * 1024);
+
+function resolveMinFreeDiskBytes(): number {
+	const raw = process.env.MEDIA_STUDIO_MIN_FREE_DISK_BYTES?.trim();
+	if (raw !== undefined && raw !== '') {
+		const parsed = Number(raw);
+		if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+	}
+	return DEFAULT_MIN_FREE_DISK_BYTES;
+}
+
+export function getAvailableDiskBytes(targetPath: string): number | null {
+	try {
+		const stats = statfsSync(targetPath);
+		const bytes = Number(stats.bavail) * Number(stats.bsize);
+		return Number.isFinite(bytes) && bytes >= 0 ? bytes : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Safely garbage-collect strictly superseded `_branded_curated_*` renders inside
+ * `root`. Never touches raw original incoming videos, never deletes the newest
+ * non-empty branded copy for any source stem, and never touches directories owned
+ * by active running re-brand jobs.
+ */
+export function pruneSupersededBrandedOutputs(
+	root: string,
+	activeOutDirs: Iterable<string> = []
+): { removedFiles: number; removedDirs: number; reclaimedBytes: number } {
+	let removedFiles = 0;
+	let removedDirs = 0;
+	let reclaimedBytes = 0;
+	if (!existsSync(root)) return { removedFiles, removedDirs, reclaimedBytes };
+
+	const activeSet = new Set([...activeOutDirs].map((p) => resolve(p)));
+	let dirNames: string[];
+	try {
+		dirNames = readdirSync(root, { withFileTypes: true })
+			.filter((entry) => entry.isDirectory() && entry.name.startsWith('_branded_curated_'))
+			.map((entry) => entry.name)
+			// Newest directory first — mirrors `findBrandedPath` precedence in branding-inventory.ts
+			.sort((a, b) => b.localeCompare(a));
+	} catch {
+		return { removedFiles, removedDirs, reclaimedBytes };
+	}
+
+	const keptStems = new Set<string>();
+	for (const dirName of dirNames) {
+		const dirPath = resolve(root, dirName);
+		const isActive = activeSet.has(dirPath);
+		let files: string[];
+		try {
+			files = readdirSync(dirPath);
+		} catch {
+			continue;
+		}
+		for (const file of files) {
+			if (!BRANDED_SUFFIX_RE.test(file)) continue;
+			const filePath = join(dirPath, file);
+			let size: number;
+			try {
+				const st = statSync(filePath);
+				if (!st.isFile()) continue;
+				size = st.size;
+			} catch {
+				continue;
+			}
+			const stem = file.replace(BRANDED_SUFFIX_RE, '');
+			if (size === 0) {
+				if (!isActive) {
+					try {
+						rmSync(filePath, { force: true });
+						removedFiles += 1;
+					} catch {
+						// Ignore transient removal errors
+					}
+				}
+				continue;
+			}
+			if (!keptStems.has(stem)) {
+				keptStems.add(stem);
+				continue;
+			}
+			// Strictly superseded by a newer non-empty branded file for the exact same stem.
+			if (!isActive) {
+				try {
+					rmSync(filePath, { force: true });
+					removedFiles += 1;
+					reclaimedBytes += size;
+				} catch {
+					// Ignore transient removal errors
+				}
+			}
+		}
+		if (!isActive) {
+			try {
+				if (readdirSync(dirPath).length === 0) {
+					rmSync(dirPath, { recursive: true, force: true });
+					removedDirs += 1;
+				}
+			} catch {
+				// Best-effort empty directory cleanup
+			}
+		}
+	}
+	return { removedFiles, removedDirs, reclaimedBytes };
+}
+
+function runningRebrandOutDirs(): string[] {
+	return listRebrandJobs()
+		.filter((job) => job.status === 'running' && job.outDir)
+		.map((job) => job.outDir);
+}
+
+export function startRebrandJob(
+	runtime: Record<string, unknown> = {},
+	sourceShas?: string[],
+	options: { includeNeedsCorrection?: boolean; includePending?: boolean } = {}
+): RebrandJob {
+	const mediaRoots = resolveMediaRoots(runtime);
+	const root = incomingRoot(mediaRoots);
+	const store = brandingStore();
+	const selected = sourceShas?.length
+		? sourceShas
+				.map((sha) => store.get(sha))
+				.filter((row): row is BrandingReviewRecord => Boolean(row))
+		: store.list();
+	const eligibleByDecision = selected.filter(
+		(row) =>
+			row.decision === 'approved' ||
+			(options.includePending === true && row.decision === 'pending') ||
+			(options.includeNeedsCorrection === true && row.decision === 'needs_correction')
+	);
+	// Hard handle gate: never burn a branded lower-third missing the creator's social handle
+	const approved = eligibleByDecision.filter((row) => Boolean(row.handle?.trim()));
+	if (!approved.length) {
+		if (eligibleByDecision.length > 0) {
+			throw new BrandingReviewError(
+				'branding_handle_required',
+				'Cannot render branded videos without a creator social handle. Add verified handles first.',
+				422
+			);
+		}
+		throw new BrandingReviewError(
+			'no_approved_branding',
+			'Approve at least one research-reviewed label before re-branding.',
+			422
+		);
+	}
+	// Approval does not outlive the research that justified it: a row approved
+	// while verified can be re-validated to unverified/unavailable. Re-assert
+	// the gate at job start so stale approval cannot reach the batch.
+	const ineligible = approved.filter((row) => !APPROVAL_RESEARCH_STATUSES.has(row.researchStatus));
+	if (ineligible.length > 0) {
+		throw new BrandingReviewError(
+			'branding_research_validation_required',
+			'Re-validate every approved label with SIGNAL before re-branding',
+			422
+		);
+	}
+	// Approval does not outlive the boundary either: a source that sits outside
+	// the configured media roots must never reach the batch manifest. Containment
+	// is checked against the same path the child opens, and only the canonical
+	// realpath is allowed downstream — the raw stored string is never written to
+	// the manifest (a relative path resolves against the child's cwd, and an
+	// absolute path skips symlink canonicalisation).
+	// Batch isolation: when multiple approved clips are queued, skip any single
+	// missing/outside-root clip with a warning instead of aborting healthy siblings.
+	const canonicalSources = new Map<string, string>();
+	const validApproved: BrandingReviewRecord[] = [];
+	const skippedOutsideRoots: BrandingReviewRecord[] = [];
+	for (const row of approved) {
+		const candidate = isAbsolute(row.sourcePath) ? row.sourcePath : resolve(root, row.sourcePath);
+		const containment = checkContainment(candidate, mediaRoots.roots);
+		if (!containment.allowed || !containment.canonical || !existsSync(containment.canonical)) {
+			skippedOutsideRoots.push(row);
+			continue;
+		}
+		canonicalSources.set(row.sourceSha256, containment.canonical);
+		validApproved.push(row);
+	}
+	if (validApproved.length === 0) {
+		const outside = skippedOutsideRoots[0];
+		throw new BrandingReviewError(
+			'branding_source_outside_media_roots',
+			`The branding source is outside the media roots: ${outside?.sourcePath ?? 'unknown'}`,
+			422
+		);
+	}
+	if (skippedOutsideRoots.length > 0) {
+		logger.warn('branding_batch_skipped_missing_or_outside_sources', {
+			skippedCount: skippedOutsideRoots.length,
+			remainingCount: validApproved.length,
+			skippedPaths: skippedOutsideRoots
+				.slice(0, 5)
+				.map((r) => r.sourcePath)
+				.join(', ')
+		});
+	}
+	const requestKey = rebrandRequestKey(validApproved);
+	const replay = findReplayableRebrandJob(requestKey);
+	if (replay) return replay;
+
+	// Pre-flight disk guard: reclaim superseded `_branded_curated_*` outputs first
+	// if free disk space is low, and fail loudly before spawning FFmpeg if the disk
+	// still cannot safely accommodate new renders.
+	const minFreeBytes = resolveMinFreeDiskBytes();
+	if (minFreeBytes > 0) {
+		let available = getAvailableDiskBytes(root);
+		if (available !== null && available < minFreeBytes) {
+			pruneSupersededBrandedOutputs(root, runningRebrandOutDirs());
+			available = getAvailableDiskBytes(root);
+		}
+		if (available !== null && available < minFreeBytes) {
+			const availGib = (available / 1024 ** 3).toFixed(2);
+			const reqGib = (minFreeBytes / 1024 ** 3).toFixed(2);
+			throw new BrandingReviewError(
+				'insufficient_disk_space',
+				`Insufficient free disk space to start branding render (${availGib} GiB free; at least ${reqGib} GiB required). Free disk space and retry.`,
+				507
+			);
+		}
+	}
+
+	const id = safeJobId();
+	const dir = join(jobsRoot(), id);
+	mkdirSync(dir, { recursive: true });
+	const manifestPath = join(dir, 'manifest.json');
+	const resultsPath = join(dir, 'results.json');
+	const logPath = join(dir, 'brand.log');
+	const jobPath = join(dir, 'job.json');
+	const outDir = join(root, `_branded_curated_${id.slice(6)}`);
+	const entries = validApproved
+		.map((row) => {
+			const canonicalSource = canonicalSources.get(row.sourceSha256);
+			if (!canonicalSource) {
+				throw new BrandingReviewError(
+					'branding_source_outside_media_roots',
+					`The branding source has no contained canonical path: ${row.sourcePath}`,
+					422
+				);
+			}
+			// Preserve the operator's exact saved attribution text verbatim (supporting
+			// single or multiple handles across platforms or lines) instead of stripping
+			// and re-synthesizing prefixes.
+			const verbatimHandle = row.handle.trim();
+			const firstPlatform = verbatimHandle.match(
+				/^(X|IG|YT|TikTok|Suno|Udio|YouTube|Instagram|Spotify|FB):/u
+			);
+			const resolvedPlatform = firstPlatform ? firstPlatform[1] : row.platform || 'X';
+			return {
+				source: canonicalSource,
+				title: row.title,
+				creator: row.artist,
+				handles: verbatimHandle,
+				platform: resolvedPlatform,
+				preset:
+					row.template === 'bumper'
+						? 'bumper'
+						: row.template === 'music-video'
+							? 'music-video'
+							: 'collection-standard'
+			};
+		})
+		.sort((a, b) => a.source.localeCompare(b.source));
+	writeJsonAtomic(manifestPath, entries);
+	const job: RebrandJob = {
+		id,
+		status: 'running',
+		requestKey,
+		itemCount: entries.length,
+		manifestPath,
+		outDir,
+		resultsPath,
+		logPath,
+		startedAt: new Date().toISOString()
+	};
+	writeJobRecord(jobPath, job);
+
+	const logFd = openSync(logPath, 'a');
+	const runtimeRoot = process.env.MEDIA_STUDIO_RUNTIME_ROOT?.trim();
+	const bundledWorker = runtimeRoot
+		? join(runtimeRoot, 'workers', 'brand-showrunner-batch.mjs')
+		: null;
+	const useBundledWorker = Boolean(bundledWorker && existsSync(bundledWorker));
+	const childCommand = useBundledWorker ? process.execPath : 'pnpm';
+	const childArgs = useBundledWorker
+		? [
+				bundledWorker!,
+				'--manifest',
+				manifestPath,
+				'--out',
+				outDir,
+				'--results',
+				resultsPath
+			]
+		: [
+				'exec',
+				'tsx',
+				'scripts/brand-showrunner-batch.mjs',
+				'--manifest',
+				manifestPath,
+				'--out',
+				outDir,
+				'--results',
+				resultsPath
+			];
+	const explicitWatermark = process.env.SHOWRUNNER_WATERMARK_LOGO_PATH?.trim();
+	const dataDirWatermark = join(dirname(resolve(resolveDesktopIntakeRoot())), 'brand-watermark.png');
+	const resolvedWatermarkPath =
+		explicitWatermark && existsSync(explicitWatermark)
+			? explicitWatermark
+			: existsSync(dataDirWatermark)
+				? dataDirWatermark
+				: '';
+
+	const child = spawn(childCommand, childArgs, {
+		cwd: useBundledWorker ? runtimeRoot! : process.cwd(),
+		detached: true,
+		stdio: ['ignore', logFd, logFd],
+		env: {
+			...process.env,
+			...(resolvedWatermarkPath ? { SHOWRUNNER_WATERMARK_LOGO_PATH: resolvedWatermarkPath } : {})
+		}
+	});
+	if (typeof child.pid === 'number') {
+		job.pid = child.pid;
+		writeJobRecord(jobPath, job);
+	}
+	child.on('error', (error) => {
+		persistJobOutcome(jobPath, {
+			status: 'failed',
+			completedAt: new Date().toISOString(),
+			error: `branding_job_spawn_failed: ${error.message}`
+		});
+		notifyRebrandJobCompleted(id);
+	});
+	child.on('exit', (code, signal) => {
+		const maybePruneSuperseded = () => {
+			try {
+				const gc = pruneSupersededBrandedOutputs(root, runningRebrandOutDirs());
+				if (gc.removedFiles > 0) {
+					logger.info('branding_superseded_outputs_pruned', {
+						jobId: id,
+						removedFiles: gc.removedFiles,
+						removedDirs: gc.removedDirs,
+						reclaimedBytes: gc.reclaimedBytes
+					});
+				}
+			} catch {
+				// Superseded cleanup is best-effort and never invalidates a completed render.
+			}
+		};
+
+		if (code === 0 && !signal) {
+			persistJobOutcome(
+				jobPath,
+				{ status: 'completed', completedAt: new Date().toISOString() },
+				true
+			);
+			maybePruneSuperseded();
+			notifyRebrandJobCompleted(id);
+			return;
+		}
+
+		// Inspect results.json so partial batch successes still prune superseded outputs
+		// and classify clearly as `completed_with_errors` instead of hiding completed clips.
+		let partialOk = 0;
+		let partialFailed = 0;
+		if (existsSync(resultsPath)) {
+			try {
+				const parsed = JSON.parse(readFileSync(resultsPath, 'utf8')) as {
+					ok?: number;
+					failed?: number;
+				};
+				partialOk = Number(parsed.ok ?? 0);
+				partialFailed = Number(parsed.failed ?? 0);
+			} catch {
+				// Ignore unreadable results.json
+			}
+		}
+
+		const finalStatus: RebrandJob['status'] =
+			!signal && partialOk > 0 && partialFailed > 0 ? 'completed_with_errors' : 'failed';
+		persistJobOutcome(
+			jobPath,
+			{
+				status: finalStatus,
+				completedAt: new Date().toISOString(),
+				error: signal
+					? `branding_job_signaled: ${signal}`
+					: finalStatus === 'completed_with_errors'
+						? `branding_job_partial: ${partialOk} succeeded, ${partialFailed} failed`
+						: `branding_job_exited: ${code ?? 'unknown'}`
+			},
+			true
+		);
+		if (partialOk > 0) {
+			maybePruneSuperseded();
+		}
+		notifyRebrandJobCompleted(id);
+	});
+	child.unref();
+	closeSync(logFd);
+	return projectRebrandJob(job);
+}
+
+export function readRebrandJob(id: string): RebrandJob {
+	if (!/^[a-z0-9-]+$/i.test(id)) throw new Error('branding_job_id_invalid');
+	const dir = join(jobsRoot(), id);
+	const jobPath = join(dir, 'job.json');
+	if (!existsSync(jobPath)) throw new Error('branding_job_not_found');
+	const job = JSON.parse(readFileSync(jobPath, 'utf8')) as RebrandJob;
+	const recordedStatus = job.status;
+	const resultsPath = join(dir, 'results.json');
+	if (existsSync(resultsPath)) {
+		try {
+			const results = JSON.parse(readFileSync(resultsPath, 'utf8')) as {
+				ok?: number | boolean;
+				failed?: number;
+				results?: unknown[];
+			};
+			const completed = Number(
+				results.ok ?? (Array.isArray(results.results) ? results.results.length : 0)
+			);
+			const failed = Number(results.failed ?? 0);
+			job.completed = completed;
+			job.failed = failed;
+			job.progress = job.itemCount ? Math.min(1, completed / job.itemCount) : 0;
+			if (failed > 0) {
+				if (recordedStatus === 'running' && completed + failed < job.itemCount) {
+					job.status = 'running';
+					delete job.completedAt;
+				} else {
+					job.status = completed > 0 ? 'completed_with_errors' : 'failed';
+					job.completedAt = statSync(resultsPath).mtime.toISOString();
+				}
+			} else if (completed >= job.itemCount) {
+				job.status = 'completed';
+				job.completedAt = statSync(resultsPath).mtime.toISOString();
+			} else if (recordedStatus === 'running') {
+				// Partially-written results while the child still runs are progress,
+				// not a verdict. Only a terminal job.json (spawn error/exit) is final.
+				job.status = 'running';
+				delete job.completedAt;
+			}
+		} catch {
+			// Keep the running state; the log remains the evidence while the result is written.
+		}
+	}
+	try {
+		const log = readFileSync(job.logPath, 'utf8');
+		job.logTail = log.slice(-2000);
+	} catch {
+		job.logTail = '';
+	}
+	if (job.status === 'running') {
+		let staleOrDead = false;
+		let latestActivityMs = Date.parse(job.startedAt) || 0;
+		for (const candidatePath of [job.logPath, resultsPath, jobPath]) {
+			try {
+				const mtime = statSync(candidatePath).mtimeMs;
+				if (mtime > latestActivityMs) latestActivityMs = mtime;
+			} catch {
+				// File may not exist yet
+			}
+		}
+		if (typeof job.pid === 'number' && job.pid > 0) {
+			try {
+				process.kill(job.pid, 0);
+				// Even if the PID is alive, a wedged FFmpeg worker with zero log/result
+				// progress for 20 minutes must be terminated so future batches aren't blocked.
+				const HUNG_PID_STALE_MS = 20 * 60 * 1000;
+				if (latestActivityMs > 0 && Date.now() - latestActivityMs > HUNG_PID_STALE_MS) {
+					try {
+						process.kill(job.pid, 'SIGTERM');
+					} catch {
+						// Ignore if already exited
+					}
+					staleOrDead = true;
+				}
+			} catch (err) {
+				const code = (err as NodeJS.ErrnoException)?.code;
+				if (code === 'ESRCH') staleOrDead = true;
+			}
+		} else {
+			// Legacy job.json recorded before PID tracking: if neither job.json nor brand.log
+			// has been touched in over 5 minutes, the detached worker is no longer running.
+			const STALE_MS = 5 * 60 * 1000;
+			if (latestActivityMs > 0 && Date.now() - latestActivityMs > STALE_MS) {
+				staleOrDead = true;
+			}
+		}
+		if (staleOrDead) {
+			const completedAt = new Date().toISOString();
+			job.status = 'failed';
+			job.completedAt = completedAt;
+			job.error = 'branding_job_interrupted';
+			persistJobOutcome(
+				jobPath,
+				{ status: 'failed', completedAt, error: 'branding_job_interrupted' },
+				true
+			);
+		}
+	}
+	return projectRebrandJob(job);
+}
+
+export function listRebrandJobs(): RebrandJob[] {
+	const root = jobsRoot();
+	if (!existsSync(root)) return [];
+	return readdirSync(root)
+		.filter((name) => /^brand-/.test(name))
+		.map((name) => {
+			try {
+				return readRebrandJob(name);
+			} catch {
+				// One unreadable job record must not hide the rest of the history.
+				return null;
+			}
+		})
+		.filter((job): job is RebrandJob => Boolean(job))
+		.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+}

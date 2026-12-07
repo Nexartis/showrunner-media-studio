@@ -18,8 +18,11 @@ Implementation started from the locally refreshed BroadcastCubi development
 baseline `broadcastcubi-link-new@6163ef4` (2026-08-30), including its
 Cloudflare service-binding, Sentinel authentication, observability, custom
 domain, and release-gate conventions. Media Studio advances the framework
-baseline to Svelte 5.57.0, SvelteKit 2.70.3, Vite 8.2.2, Vitest 4.1.11, and
-Wrangler 4.125.0. Product truth and runtime boundaries were re-derived for a
+baseline to Svelte 5.57.1, SvelteKit 3.1.1, Vite 8.2.4, Vitest 4.1.11, and
+Wrangler 4.125.0. SvelteKit configuration lives in `studio.config.ts`, passed
+through the Vite plugin; private configuration is explicitly declared in
+`src/env.ts`. The Node and Cloudflare adapters preserve their separate runtime
+binding seams. Product truth and runtime boundaries were re-derived for a
 generation studio rather than copied from BroadcastCubi's playback domain.
 
 ## Authority boundary

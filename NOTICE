@@ -14,3 +14,6 @@ Secrets Act (18 U.S.C. §1836) and applicable state trade-secret law.
 Third-party open-source components are governed by their own licenses; see
 THIRD-PARTY-NOTICES.md where present, and the license texts bundled with any
 distributed artifact.
+
+The desktop Showrunner library uses devalue 5.9.4 under the MIT license.
+Copyright (c) 2018-19 the devalue contributors. See the package's LICENSE.

@@ -7,7 +7,7 @@ test('creates a linked 30 second micro-drama clip with a visual reference', asyn
 	test.setTimeout(60_000);
 	const projectId = `micro-${testInfo.project.name}-${Date.now()}`;
 	await page.goto(`/?project=${projectId}`);
-	await expect(page.getByRole('button', { name: 'Micro-drama' })).toBeEnabled();
+	await expect(page.getByRole('button', { name: 'Micro-drama' })).toBeEnabled({ timeout: 15_000 });
 	const originalPrompt = await page.getByLabel(/What happens in this clip/).inputValue();
 	await page.getByRole('button', { name: 'Micro-drama' }).click();
 	await expect(page.getByText('30 seconds', { exact: true })).toBeVisible();

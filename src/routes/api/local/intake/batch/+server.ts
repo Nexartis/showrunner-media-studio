@@ -9,6 +9,11 @@ import {
 } from '$lib/intake/batch';
 import type { IntakeBatchItem } from '$lib/intake/contracts';
 import { apiError, apiOk } from '$lib/server/api-response';
+import {
+	MAX_LOCAL_JSON_BYTES,
+	RequestBodyError,
+	readBoundedJson
+} from '$lib/server/local-request-guard';
 import { isResponse, requireLocalControlPlane } from '../../_control-plane';
 import {
 	createFixtureJob,
@@ -70,7 +75,7 @@ export const POST: RequestHandler = async (event) => {
 	try {
 		const context = requireLocalControlPlane(event);
 		if (isResponse(context)) return context;
-		const batch = await parseBatch(await event.request.json());
+		const batch = await parseBatch(await readBoundedJson(event.request, MAX_LOCAL_JSON_BYTES));
 		const { actor, decision } = await authorizeResolvedPlatformAction({
 			actor: event.locals.user,
 			resolver: event.locals.platformServices?.authority,
@@ -105,6 +110,9 @@ export const POST: RequestHandler = async (event) => {
 			{ status: admitted.receipt.createdCount > 0 ? 201 : 200 }
 		);
 	} catch (error) {
+		if (error instanceof RequestBodyError) {
+			return apiError(error.errorClass, error.message, id, error.status);
+		}
 		if (error instanceof SyntaxError) {
 			return apiError('intake_batch_request_invalid', 'Batch intake JSON is malformed.', id, 400);
 		}

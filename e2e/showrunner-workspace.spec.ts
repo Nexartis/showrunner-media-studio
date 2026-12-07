@@ -5,65 +5,52 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 
 test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
-	test('renders Showrunner Workspace with stations, KPIs, and automation controls', async ({ page }) => {
+	test('renders Showrunner Workspace with stations, KPIs, and live download monitor', async ({
+		page
+	}) => {
 		test.setTimeout(45_000);
-		await page.goto('/studio/showrunner', { waitUntil: 'networkidle' });
+		await page.goto('/studio/showrunner');
 
-		// 1. Station branding and hardware badges
-		await expect(page.locator('.station-brand')).toContainText('SHOWRUNNER MEDIA STUDIO');
-		await expect(page.locator('.hardware-tags')).toContainText('APPLE SILICON VIDEOTOOLBOX ACCELERATED');
-		await expect(page.locator('.hardware-tags')).toContainText('W3C DID:WEBVH NATIVE');
-
-		// 2. KPI metrics banner
-		await expect(page.locator('.kpi-card', { hasText: 'SUBMISSIONS' })).toBeVisible();
-		await expect(page.locator('.kpi-card', { hasText: 'PENDING REVIEW' })).toBeVisible();
-		await expect(page.locator('.kpi-card', { hasText: 'DOWNLOAD QUEUE' })).toBeVisible();
-		await expect(page.locator('.kpi-card', { hasText: 'SPLIT SHEETS' })).toContainText('LOCKED');
-		await expect(page.locator('.kpi-card', { hasText: 'SPLIT SHEETS' })).toContainText(
-			'Awaiting OCME identity evidence'
-		);
-		await expect(page.locator('.kpi-card', { hasText: 'TEAM CAPACITY' })).toBeVisible();
-
-		// 3. Real compilation workflow entry point — no simulated packaging claim
-		await expect(page.locator('.one-click-bar')).toContainText('REAL OPERATOR WORKFLOW');
+		// 1. Single shell navigation and the Showrunner workspace
 		await expect(
-			page.getByRole('button', { name: /Open Real Compilation Workstation/ })
+			page.getByRole('link', { name: /Media Studio/ })
 		).toBeVisible();
+		await expect(
+			page.getByRole('navigation', { name: 'Showrunner workstation stations' })
+		).toBeVisible();
+
+		// 2. Focused 4-card KPI metrics banner
+		await expect(page.locator('.kpi-card', { hasText: 'SUBMISSIONS' })).toBeVisible();
+		await expect(page.locator('.kpi-card', { hasText: 'DOWNLOADING' })).toBeVisible();
+		await expect(page.locator('.kpi-card', { hasText: 'VERIFIED ON DISK' })).toBeVisible();
+		await expect(page.locator('.kpi-card', { hasText: 'SHOWRUNNER' })).toBeVisible();
 		await expect(page.getByRole('button', { name: /1-Click Package & Publish/ })).toHaveCount(0);
 
-		// 4. Submissions filtering & search
+		// 3. Submissions filtering & honest empty state (zero preview stubs)
 		const searchInput = page.locator('input[placeholder*="Search by title"]');
 		if (await searchInput.isVisible()) {
 			await searchInput.fill('Zarthion');
-			await expect(page.locator('.data-table')).toContainText('Zarthion');
+			await expect(page.locator('.data-table')).not.toContainText('Zarthion');
 			await searchInput.fill('');
 		}
 
-		// 5. Team Management Tab & Auto-Distribution
-		const teamTabBtn = page.locator('.showrunner-tabs .tab-btn', { hasText: 'Team' });
-		await teamTabBtn.click();
-		await expect(page.locator('.team-grid')).toContainText('Alex Vance');
-		await expect(page.locator('.team-grid')).toContainText('Elena Rostova');
+		// 4. Downloads Queue Tab via Inbox subnav
+		const inboxTabs = page.getByRole('tablist', { name: 'Inbox and Sync views' });
+		await inboxTabs.getByRole('tab', { name: 'Downloads' }).click();
+		await expect(page.getByRole('heading', { name: 'Video Downloads' })).toBeVisible();
 
-		// 6. Downloads Queue Tab
-		const dlTabBtn = page.locator('.showrunner-tabs .tab-btn', { hasText: 'Download' });
-		await dlTabBtn.click();
-		await expect(page.locator('.downloads-list')).toBeVisible();
+		// 5. Media Ingest Tab via Inbox subnav
+		await inboxTabs.getByRole('tab', { name: 'Ingest' }).click();
+		await expect(page.locator('.ingest-grid')).toBeVisible();
 
-		// 7. Split Sheets remain locked until authoritative identity evidence exists
-		const splitsTabBtn = page.locator('.showrunner-tabs .tab-btn', { hasText: 'Split Sheets' });
-		await splitsTabBtn.click();
+		// 6. Split Sheets remain locked in Master & Deliver until authoritative identity evidence exists
+		await page.goto('/?station=master&tab=splitsheets');
 		await expect(page.locator('.panel-section')).toContainText('LOCKED');
 		await expect(page.locator('.panel-section')).toContainText(
 			'Resolve authoritative OCME Showrunner and Creator identity bindings'
 		);
 
-		// 8. Ingest Tab
-		const ingestTabBtn = page.locator('.showrunner-tabs .tab-btn', { hasText: 'Intake' });
-		await ingestTabBtn.click();
-		await expect(page.locator('.ingest-grid')).toBeVisible();
-
-		// 9. Accessibility conformance
+		// 7. Accessibility conformance
 		const accessibility = await new AxeBuilder({ page })
 			.disableRules(['color-contrast', 'region'])
 			.analyze();
@@ -73,7 +60,93 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 	test('direct route /showrunner mounts Showrunner Workspace cleanly', async ({ page }) => {
 		test.setTimeout(30_000);
 		await page.goto('/showrunner');
-		await expect(page.locator('.station-brand')).toContainText('SHOWRUNNER MEDIA STUDIO');
-		await expect(page.locator('.hardware-tags')).toContainText('APPLE SILICON VIDEOTOOLBOX ACCELERATED');
+		await expect(page.getByText('SUBMISSIONS', { exact: true })).toBeVisible();
+		await expect(
+			page.getByRole('navigation', { name: 'Showrunner workstation stations' })
+		).toBeVisible();
+	});
+
+	test('tab selection is a URL param and back/forward restores the tab', async ({ page }) => {
+		await page.goto('/?station=intake');
+		await expect(page.locator('.ingest-grid')).toBeVisible();
+		const inboxTabs = page.getByRole('tablist', { name: 'Inbox and Sync views' });
+		await inboxTabs.getByRole('tab', { name: 'Downloads' }).click();
+		await expect(page.getByRole('heading', { name: 'Video Downloads' })).toBeVisible();
+		await inboxTabs.getByRole('tab', { name: 'Ingest' }).click();
+		await expect(page.locator('.ingest-grid')).toBeVisible();
+	});
+
+	test('intake refuses admission when no source file is chosen', async ({ page }) => {
+		await page.goto('/?station=intake');
+		await page.locator('#work-title').fill('Neon Horizon');
+		await page.locator('#artist-name').fill('CyberDreamer');
+		await page.locator('#creator-email').fill('creator@example.com');
+		await page.locator('#creator-did').fill('did:webvh:prod.example.com:creator:demo');
+		await expect(page.getByRole('button', { name: /Admit source to local custody/ })).toBeDisabled();
+		await expect(page.getByText(/Admission is refused without a source file/)).toBeVisible();
+	});
+
+	test('intake streams the selected file to the local custody route', async ({ page }) => {
+		let capturedHeaders: Record<string, string> = {};
+		let capturedBody: Buffer | null = null;
+		await page.route('**/api/local/intake/source/stream', async (route) => {
+			const request = route.request();
+			capturedHeaders = request.headers();
+			capturedBody = request.postDataBuffer();
+			await route.fulfill({
+				status: 201,
+				contentType: 'application/json',
+				body: JSON.stringify({
+					ok: true,
+					data: {
+						sourceFileName: 'demo.mp4',
+						sourceSha256: 'a'.repeat(64),
+						sourceByteLength: 12,
+						sourceMediaType: 'video/mp4',
+						probe: { width: 1920, height: 1080, framesPerSecond: 24 }
+					}
+				})
+			});
+		});
+		await page.goto('/?station=intake');
+		await page.locator('#work-title').fill('Neon Horizon');
+		await page.locator('#artist-name').fill('CyberDreamer');
+		await page.locator('#creator-email').fill('creator@example.com');
+		await page.locator('#creator-did').fill('did:webvh:prod.example.com:creator:demo');
+		await page.locator('#source-file').setInputFiles({
+			name: 'demo.mp4',
+			mimeType: 'video/mp4',
+			buffer: Buffer.from('fake-mp4-12')
+		});
+		await page.getByRole('button', { name: /Admit source to local custody/ }).click();
+		await expect(page.locator('.ingest-notice')).toContainText('intake_source_admitted');
+		await expect(page.locator('.ingest-notice')).toContainText('1920×1080 24fps');
+		await expect(page.getByRole('button', { name: 'Open Label Review' })).toBeEnabled();
+		expect(capturedHeaders['x-source-file-name']).toBe('demo.mp4');
+		expect(capturedHeaders['x-source-sha256']).toMatch(/^[a-f0-9]{64}$/);
+		expect(capturedBody?.toString()).toBe('fake-mp4-12');
+	});
+
+	test('downloads tab renders real live video downloads monitor without preview stubs', async ({
+		page
+	}) => {
+		await page.goto('/?station=inbox&tab=downloads');
+		await expect(page.getByRole('heading', { name: 'Video Downloads' })).toBeVisible();
+		await expect(page.locator('.downloads-panel')).not.toContainText('Preview entry');
+	});
+
+	test('submissions show an explicit empty/no-match state with a working clear-filters action', async ({
+		page
+	}) => {
+		await page.goto('/?station=command');
+		const search = page.locator('input[placeholder*="Search by title"]');
+		await expect(search).toBeVisible();
+		await search.fill('no-such-submission-title');
+		await expect(page.locator('.submissions-empty')).toContainText(
+			'No submissions match these filters.'
+		);
+		await page.getByRole('button', { name: 'Clear filters' }).click();
+		await expect(search).toHaveValue('');
+		await expect(page.locator('.submissions-empty')).toBeVisible();
 	});
 });

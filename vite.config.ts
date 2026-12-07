@@ -3,12 +3,11 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import { resolve } from 'node:path';
 import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
+import studioConfig from './studio.config.ts';
 
 import { admitWatchedFolderSources } from './src/lib/server/intake/source-media-node.ts';
 import { createWatchedFolderSupervisor } from './src/lib/server/intake/watched-folder-node.ts';
 import { acquireLocalControlPlaneStore } from './src/lib/server/local-sqlite/host.ts';
-import { parseSourceRoots } from './src/lib/server/local-sqlite/source-roots.ts';
-import { loadPackagedFontAssets } from './src/lib/server/quality/packaged-fonts-node.ts';
 
 interface WatchedFolderBinding {
 	id: string;
@@ -56,43 +55,22 @@ function localControlPlaneHost(): Plugin {
 		name: 'media-studio-local-control-plane',
 		apply: 'serve',
 		async configureServer(server) {
-			const runtime = process.env.MEDIA_STUDIO_RUNTIME ?? 'local';
+			const runtime = String(process.env.MEDIA_STUDIO_RUNTIME ?? 'local');
 			if (runtime !== 'local') return;
-			const packagedFonts = loadPackagedFontAssets(resolve(process.cwd(), 'static', 'fonts'));
 			const watchedBinding = parseWatchedFolderBinding(process.env.MEDIA_STUDIO_WATCH_BINDING_JSON);
-			const sourceRoots = parseSourceRoots(process.env.MEDIA_STUDIO_SOURCE_ROOTS_JSON);
-			if (watchedBinding) sourceRoots.push(resolve(watchedBinding.path));
 			// This Node-only module is loaded by Vite's local host lifecycle, never by an app/Worker module.
 			const { createLocalSqliteControlPlaneStore } =
 				await import('./src/lib/server/local-sqlite/node.ts');
+			const { localControlPlaneStoreOptions } =
+				await import('./src/lib/server/local-sqlite/runtime-host.ts');
 			const lease = acquireLocalControlPlaneStore(() =>
-				createLocalSqliteControlPlaneStore({
-					path:
-						process.env.MEDIA_STUDIO_DB_PATH ??
-						resolve(process.cwd(), '.media-studio/control-plane.db'),
-					artifactRoot:
-						process.env.MEDIA_STUDIO_ARTIFACT_ROOT ??
-						resolve(process.cwd(), '.media-studio/artifacts'),
-					ffmpegPath: process.env.MEDIA_STUDIO_FFMPEG_PATH ?? 'ffmpeg',
-					ffprobePath: process.env.MEDIA_STUDIO_FFPROBE_PATH ?? 'ffprobe',
-					whisperPath: process.env.MEDIA_STUDIO_WHISPER_PATH ?? 'whisper-cli',
-					whisperModelPaths: {
-						...(process.env.MEDIA_STUDIO_WHISPER_MODEL_BASE?.trim()
-							? { base: process.env.MEDIA_STUDIO_WHISPER_MODEL_BASE.trim() }
-							: {}),
-						...(process.env.MEDIA_STUDIO_WHISPER_MODEL_SMALL?.trim()
-							? { small: process.env.MEDIA_STUDIO_WHISPER_MODEL_SMALL.trim() }
-							: {})
-					},
-					whisperModelPath: process.env.MEDIA_STUDIO_WHISPER_MODEL,
-					fontFiles: packagedFonts.fontFiles,
-					captionsFontFile:
-						process.env.MEDIA_STUDIO_CAPTIONS_FONT_FILE?.trim() || packagedFonts.captionsFontFile,
-					captionsFontFamily:
-						process.env.MEDIA_STUDIO_CAPTIONS_FONT_FAMILY?.trim() ||
-						packagedFonts.captionsFontFamily,
-					sourceRoots: [...new Set(sourceRoots)]
-				})
+				createLocalSqliteControlPlaneStore(
+					localControlPlaneStoreOptions(
+						process.env,
+						process.cwd(),
+						watchedBinding ? [resolve(watchedBinding.path)] : []
+					)
+				)
 			);
 			const watchedSupervisor = watchedBinding
 				? createWatchedFolderSupervisor({
@@ -124,8 +102,42 @@ function localControlPlaneHost(): Plugin {
 	};
 }
 
-export default defineConfig({
-	plugins: [localControlPlaneHost(), tailwindcss(), sveltekit()],
+export default defineConfig(({ command }) => ({
+	plugins: [localControlPlaneHost(), tailwindcss(), sveltekit(studioConfig)],
+	resolve: {
+		alias: {
+			$lib: resolve('src/lib'),
+			'$studio/platform-bindings': resolve(
+				command === 'build' && process.env.STUDIO_ADAPTER !== 'node'
+					? 'src/lib/server/platform-bindings.cloudflare.ts'
+					: 'src/lib/server/platform-bindings.local.ts'
+			),
+			'@nexartis/media-engine': resolve('packages/media-engine/src/index.ts'),
+			'@nexartis/media-generation': resolve('packages/media-generation/src/index.ts'),
+			'@nexartis/media-timeline': resolve('packages/media-timeline/src/index.ts'),
+			'@nexartis/platform-ports': resolve('packages/platform-ports/src/index.ts'),
+			'@nexartis/desktop-shell': resolve('packages/desktop-shell/src/index.ts'),
+			'@nexartis/signal-core/sqlite': resolve('packages/signal-core/src/d1-sqlite.ts'),
+			'@nexartis/signal-core': resolve('packages/signal-core/src/index.ts')
+		}
+	},
+	// Desktop runtime build: bundle every JS dependency into the server output so
+	// the artifact needs no node_modules on the target machine. Only native
+	// addons stay external (they cannot be bundled) and ship beside the build.
+	...(process.env.STUDIO_ADAPTER === 'node'
+		? {
+				// Bundle every JS dependency, but keep the two NATIVE addons external:
+				// bundling them breaks their own binding resolution. They ship as a
+				// small flat node_modules beside the build (scripts/desktop-runtime.mjs).
+				// adapter-node 6 uses the array form when deciding which production
+				// dependencies stay external. A boolean would leave JS dependencies
+				// outside the self-contained desktop runtime.
+				ssr: {
+					noExternal: [/^(?!sharp$|better-sqlite3$|@huggingface\/transformers$|onnxruntime-node$).+/],
+					external: ['sharp', 'better-sqlite3', '@huggingface/transformers', 'onnxruntime-node']
+				}
+			}
+		: {}),
 	server: { watch: { ignored: ['**/.media-studio/**'] } },
 	test: {
 		expect: { requireAssertions: true },
@@ -138,4 +150,4 @@ export default defineConfig({
 		],
 		exclude: ['src/**/*.svelte.{test,spec}.{js,ts}']
 	}
-});
+}));

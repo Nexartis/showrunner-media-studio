@@ -17,8 +17,8 @@
   BroadcastCubi schedules, Kraken membership or playback evidence. The approved
   handoff is `Media Studio → RIC/Registry → Showrunner Assets → HLS → BroadcastCubi`.
 - Surfaces: SvelteKit web app + four Workers (`wrangler{,.generation,.assets,.quality}.jsonc`;
-  the quality Worker is container-image based and needs Docker to deploy locally)
-  + an MCP control plane (`pnpm mcp`) + a Deno desktop sidecar (`desktop/`).
+  the quality Worker is container-image based and needs Docker to deploy locally),
+  plus an MCP control plane (`pnpm mcp`) and a Deno desktop sidecar (`desktop/`).
 
 ## Commands (non-inferable)
 
@@ -26,7 +26,9 @@
 - test:unit: `pnpm run test:unit`
 - test:e2e: `pnpm run test:e2e`
 - validate: `pnpm run validate`
+- config guard: `pnpm run config:verify` (D1 isolation + Worker-manifest parity; the prod deploy gate is `pnpm run config:verify:deploy`)
 - local doctor: `pnpm run doctor:local` (needs the dev server up on 5173 or 5176)
+- desktop package: `pnpm run desktop:package:plan` (compose only) · `pnpm run desktop:package:mac` (sign → notarize → staple → assess) · `--sign-only` proves the signing leg and is NEVER a release
 
 ## Non-obvious contracts
 
@@ -43,6 +45,17 @@
 - **Never claim evidence the code did not produce.** No fabricated receipts, trust
   tiers, latency figures or "verified"/"live" badges over static data. A trust
   badge must read a real field; a "queued" action must not render as "done".
+- **Desktop signing is delegated.** `desktop/package/build-dmg.sh` builds and
+  stages only; every sign/notarize/staple decision is the house seam
+  (`nexartis-ozzydev/bin/ozzydev-artifact-sign.mjs`). Never add a parallel
+  codesign path, never an ad-hoc fallback for a distributable artifact.
+  Runbook: `docs/operations/macos-distribution.md`.
+- **The desktop bundle carries its own Studio.** The DMG ships a self-contained
+  Node runtime (`Contents/Resources/StudioRuntime`, assembled by
+  `scripts/desktop-runtime.mjs`); `hooks.server.ts` boots the local control plane
+  only when `MEDIA_STUDIO_DESKTOP_RUNTIME=1`, so the Workers build is untouched.
+  Native addons stay external in the node build (`ssr.external`), and the node
+  binary must carry `allow-jit` or hardened runtime kills it at launch.
 - **Fonts:** the UI `Inter` face is `static/fonts/fonts-ui.css`; the burned-in
   caption/overlay catalog is `static/fonts/fonts.css` (`BL <Family>`). Both must be
   linked from `src/app.html` or the finishing preview will not match the render.

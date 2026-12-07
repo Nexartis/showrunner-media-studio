@@ -1,8 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { resolve } from '$app/paths';
 
-	import type { FixtureReviewDecision } from '$lib/intake/contracts';
+	import type { FixtureReviewDecision, FixtureSubmission } from '$lib/intake/contracts';
 	import {
 		filterReviewQueue,
 		reviewQueueLabel,
@@ -11,13 +10,13 @@
 		type ReviewQueueItem
 	} from '$lib/review-queue/contracts';
 	import { Badge, Button } from '$lib/components/ui';
+	import { errorMessage } from '$lib/studio/shared';
 
 	interface Props {
-		onNavigateStation?: (station: string) => void;
 		embedded?: boolean;
 	}
 
-	let { onNavigateStation, embedded = false }: Props = $props();
+	let { embedded = false }: Props = $props();
 
 	let items = $state<ReviewQueueItem[]>([]);
 	let selectedId = $state('');
@@ -25,14 +24,19 @@
 	let latestBatchOnly = $state(false);
 	let loading = $state(true);
 	let working = $state(false);
+	let loadError = $state('');
 	let notes = $state('');
 	let reasonCode = $state('brand-fit');
 	let timecodeText = $state('');
 	let announcement = $state('Opening the durable review queue.');
+	let revisionBusy = $state(false);
 
 	const visibleItems = $derived(filterReviewQueue(items, filter, latestBatchOnly));
 	const selected = $derived(
-		visibleItems.find((item) => item.job.id === selectedId) ?? visibleItems[0] ?? items[0]
+		visibleItems.find((item) => item.job.id === selectedId) ?? visibleItems[0] ?? null
+	);
+	const selectedFeedback = $derived(
+		selected?.latestReview?.decision === 'needs-work' ? selected.latestReview : null
 	);
 	const readyCount = $derived(items.filter((item) => reviewQueueState(item) === 'ready').length);
 	const attentionCount = $derived(
@@ -41,27 +45,38 @@
 	const processingCount = $derived(
 		items.filter((item) => reviewQueueState(item) === 'processing').length
 	);
+	const verdict = $derived.by(() => {
+		if (loading && items.length === 0)
+			return { label: 'CHECKING QUEUE', next: 'Loading the durable queue…' };
+		if (loadError && items.length === 0)
+			return {
+				label: 'QUEUE UNAVAILABLE',
+				next: 'Retry once the local control plane is reachable.'
+			};
+		if (items.length === 0)
+			return {
+				label: 'NO CANDIDATES',
+				next: 'Import or generate a source in Studio, then finish it.'
+			};
+		if (readyCount > 0)
+			return { label: 'REVIEW REQUIRED', next: 'Accept or reject the top ready candidate.' };
+		if (attentionCount > 0)
+			return { label: 'CHANGES NEEDED', next: 'Resolve the candidates marked Needs work.' };
+		if (processingCount > 0)
+			return { label: 'PROCESSING', next: 'Wait for processing to finish, then review.' };
+		return { label: 'QUEUE CLEAR', next: 'No candidate needs an operator decision.' };
+	});
+
+	$effect(() => {
+		const resolved = selected;
+		if (resolved && resolved.job.id !== selectedId) choose(resolved);
+	});
 
 	onMount(() => {
 		void load();
 		const timer = window.setInterval(() => void load(false), 5_000);
 		return () => window.clearInterval(timer);
 	});
-
-	function errorMessage(value: unknown): string {
-		if (!value || typeof value !== 'object') return 'The review action did not complete.';
-		const body = value as {
-			error?: { message?: string };
-			message?: string;
-			error_class?: string;
-		};
-		return (
-			body.error?.message ??
-			body.message ??
-			body.error_class ??
-			'The review action did not complete.'
-		);
-	}
 
 	async function load(showLoading = true): Promise<void> {
 		if (showLoading) loading = true;
@@ -71,11 +86,13 @@
 				data?: { items?: ReviewQueueItem[] };
 				error?: { message?: string };
 			};
-			if (!response.ok || !Array.isArray(body.data?.items)) throw new Error(errorMessage(body));
+			if (!response.ok || !Array.isArray(body.data?.items))
+				throw new Error(errorMessage(body, 'The review action did not complete.'));
 			items = body.data.items;
-			if (!selectedId && items[0]) choose(items[0]);
+			loadError = '';
 		} catch (error) {
-			announcement = error instanceof Error ? error.message : 'The review queue is unavailable.';
+			loadError = error instanceof Error ? error.message : 'The review queue is unavailable.';
+			announcement = loadError;
 		} finally {
 			loading = false;
 		}
@@ -132,7 +149,7 @@
 				}
 			);
 			const body = await response.json();
-			if (!response.ok) throw new Error(errorMessage(body));
+			if (!response.ok) throw new Error(errorMessage(body, 'The review action did not complete.'));
 			announcement =
 				decision === 'needs-work'
 					? 'Needs-work feedback is saved without overwriting candidate history.'
@@ -164,7 +181,7 @@
 				})
 			});
 			const body = await response.json();
-			if (!response.ok) throw new Error(errorMessage(body));
+			if (!response.ok) throw new Error(errorMessage(body, 'The review action did not complete.'));
 			announcement = 'The exact delivery digest is approved and preserved in the queue.';
 			await load(false);
 		} catch (error) {
@@ -172,6 +189,74 @@
 		} finally {
 			working = false;
 		}
+	}
+
+	/**
+	 * Create a successor revision from the selected Needs-work feedback. The
+	 * creative change is the feedback note appended to the prompt, so the server
+	 * can prove the revision is new work rather than a re-run.
+	 */
+	async function createRevision(): Promise<void> {
+		if (!selected || revisionBusy) return;
+		const feedback = selectedFeedback;
+		if (!feedback) {
+			announcement = 'Record Needs work feedback with a note before creating a revision.';
+			return;
+		}
+		const submission: FixtureSubmission = {
+			mode: 'fixture',
+			projectId: selected.job.projectId,
+			briefRevision: selected.job.briefRevision + 1,
+			prompt:
+				`${selected.job.prompt}\n\nRevision ${selected.job.briefRevision + 1} instructions: ${feedback.notes}`.trim(),
+			output: {
+				resolution: selected.job.resolution,
+				aspectRatio: selected.job.aspectRatio,
+				durationSeconds: selected.job.durationSeconds
+			},
+			finishing: selected.job.finishing,
+			referencesRightsComplete: true,
+			spendApproval: { approved: true, amountUsd: 0, currency: 'USD' }
+		};
+		revisionBusy = true;
+		try {
+			const response = await fetch(
+				`/api/local/generations/${encodeURIComponent(selected.job.id)}/revisions`,
+				{
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ submission, feedbackId: feedback.id })
+				}
+			);
+			const body = (await response.json()) as {
+				data?: { job?: { id?: string }; duplicate?: boolean };
+				message?: string;
+			};
+			if (!response.ok) throw new Error(errorMessage(body, 'The revision could not be created.'));
+			announcement = body.data?.duplicate
+				? 'That revision already exists; the existing candidate is shown in the queue.'
+				: `Revision created${body.data?.job?.id ? ` (${body.data.job.id.slice(0, 16)}…)` : ''}. It returns to the queue when processed.`;
+			await load(false);
+		} catch (error) {
+			announcement = error instanceof Error ? error.message : 'The revision could not be created.';
+		} finally {
+			revisionBusy = false;
+		}
+	}
+
+	const SOURCE_SYSTEM_LABEL: Record<string, string> = {
+		showrunner: 'Showrunner',
+		upload: 'Upload',
+		'watched-folder': 'Watched folder'
+	};
+
+	function sourceSystemLabel(value: string | undefined): string {
+		return value ? (SOURCE_SYSTEM_LABEL[value] ?? value.replaceAll('_', ' ')) : 'Studio generation';
+	}
+
+	function decisionLabel(decision: string): string {
+		const spaced = decision.replaceAll('-', ' ');
+		return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 	}
 
 	function title(item: ReviewQueueItem): string {
@@ -200,110 +285,78 @@
 	{/if}
 </svelte:head>
 
-<main class="review-shell" class:embedded>
+<section class="review-shell" class:embedded aria-label="Review queue">
+	{#if embedded}<h1 class="sr-only">Candidate Review</h1>{/if}
 	{#if !embedded}
 		<header class="review-header">
 			<div>
 				<p class="eyebrow">SHOWRUNNER MEDIA STUDIO · ATTENTION QUEUE</p>
-				<h1>Processed candidate review</h1>
+				<h1>Candidate Review</h1>
 				<p>
 					Compare the source with the finished master, preserve feedback history, and approve exact
 					bytes.
 				</p>
 			</div>
-			<nav class="operator-nav-switcher" aria-label="Media Studio Views">
-				<button
-					type="button"
-					class="nav-switch-btn"
-					onclick={() =>
-						onNavigateStation
-							? onNavigateStation('command')
-							: (window.location.href = resolve('/'))}
-					title="Return to Showrunner Command Center"
-				>
-					🛰️ Showrunner
-				</button>
-				<button
-					type="button"
-					class="nav-switch-btn"
-					onclick={() =>
-						onNavigateStation
-							? onNavigateStation('compilation')
-							: (window.location.href = resolve('/studio/compilation'))}
-					title="Go to Compilation Workstation"
-				>
-					🎬 Compilation
-				</button>
-				<button
-					type="button"
-					class="nav-switch-btn"
-					onclick={() =>
-						onNavigateStation
-							? onNavigateStation('downloads')
-							: (window.location.href = `${resolve('/')}?station=downloads`)}
-					title="Go to Downloads Manager"
-				>
-					⬇️ Downloads
-				</button>
-				<button
-					type="button"
-					class="nav-switch-btn"
-					onclick={() =>
-						onNavigateStation
-							? onNavigateStation('team')
-							: (window.location.href = `${resolve('/')}?station=team`)}
-					title="Go to Team Management"
-				>
-					👥 Team
-				</button>
-				<button
-					type="button"
-					class="nav-switch-btn"
-					onclick={() =>
-						onNavigateStation
-							? onNavigateStation('splitsheets')
-							: (window.location.href = `${resolve('/')}?station=splitsheets`)}
-					title="Go to Split Sheets"
-				>
-					📜 Split Sheets
-				</button>
-				<span class="nav-switch-btn active" title="Current View: Media Review Queue">📋 Review Queue</span>
-			</nav>
 		</header>
 	{/if}
 
-	<section class="summary" aria-label="Queue summary">
-		<div><strong>{items.length}</strong><span>Candidates</span></div>
-		<div><strong>{readyCount}</strong><span>Ready</span></div>
-		<div><strong>{attentionCount}</strong><span>Needs work</span></div>
-		<div><strong>{processingCount}</strong><span>Processing</span></div>
-		<label>
-			<span>Show</span>
-			<select bind:value={filter}>
-				<option value="all">Everything</option>
-				<option value="ready">Ready to review</option>
-				<option value="needs-work">Needs work</option>
-				<option value="use-source">Use source</option>
-				<option value="deferred">Deferred</option>
-				<option value="approved">Approved</option>
-				<option value="rejected">Rejected</option>
-				<option value="failed">Failed</option>
-				<option value="processing">Processing</option>
-			</select>
-		</label>
-		<label class="scope-toggle">
-			<input type="checkbox" bind:checked={latestBatchOnly} /> Latest intake batch
-		</label>
+	<section
+		class="summary compact-status-bar"
+		class:ready={verdict.label === 'QUEUE CLEAR'}
+		class:blocked={verdict.label === 'REVIEW REQUIRED' ||
+			verdict.label === 'CHANGES NEEDED' ||
+			verdict.label === 'QUEUE UNAVAILABLE'}
+		aria-label="Queue summary and filters"
+	>
+		<div class="verdict-inline" role="status">
+			<strong class="verdict-badge">{verdict.label}</strong>
+			<span class="verdict-stats">
+				<span class:zero={items.length === 0}>{items.length} candidates</span> ·
+				<span class:zero={readyCount === 0}>{readyCount} ready</span> ·
+				<span class:zero={attentionCount === 0}>{attentionCount} need work</span> ·
+				<span class:zero={processingCount === 0}>{processingCount} processing</span>
+			</span>
+			<span class="verdict-next">Next: {verdict.next}</span>
+		</div>
+		<div class="summary-controls">
+			<label class="filter-inline">
+				<span>Show</span>
+				<select bind:value={filter}>
+					<option value="all">Everything</option>
+					<option value="ready">Ready to review</option>
+					<option value="needs-work">Needs work</option>
+					<option value="use-source">Use source</option>
+					<option value="deferred">Deferred</option>
+					<option value="approved">Approved</option>
+					<option value="rejected">Rejected</option>
+					<option value="failed">Failed</option>
+					<option value="processing">Processing</option>
+				</select>
+			</label>
+			<label class="scope-toggle">
+				<input type="checkbox" bind:checked={latestBatchOnly} /> Latest intake batch
+			</label>
+		</div>
 	</section>
 
-	{#if loading}
+	{#if loadError}<p class="load-error" role="alert">{loadError}</p>{/if}
+
+	{#if loading && items.length === 0}
 		<p class="empty" aria-live="polite">Loading the durable queue…</p>
 	{:else if items.length === 0}
-		<section class="empty">
-			<h2>No processed candidates yet</h2>
-			<p>Import or generate a rights-cleared source in Studio, then return here after finishing.</p>
-		</section>
+		{#if !loadError}
+			<section class="empty">
+				<h2>No processed candidates yet</h2>
+				<p>
+					Import or generate a rights-cleared source in Studio, then return here after finishing.
+				</p>
+			</section>
+		{/if}
 	{:else}
+		<p class="showing">
+			Showing {visibleItems.length} of {items.length} candidates
+			{#if filter !== 'all' || latestBatchOnly}· filtered view{/if}
+		</p>
 		<div class="review-workspace">
 			<aside class="queue" aria-label="Candidate queue">
 				{#each visibleItems as item (item.job.id)}
@@ -325,7 +378,7 @@
 				<section class="candidate" aria-label="Selected candidate review">
 					<div class="candidate-heading">
 						<div>
-							<p class="eyebrow">{selected.job.intake?.sourceSystem ?? 'studio generation'}</p>
+							<p class="eyebrow">{sourceSystemLabel(selected.job.intake?.sourceSystem)}</p>
 							<h2>{title(selected)}</h2>
 							<p>
 								Revision {selected.job.lineage?.version ?? selected.job.briefRevision} ·
@@ -387,15 +440,20 @@
 								onclick={() => void recordReview('deferred')}>Defer</Button
 							>
 							<Button
-								variant="success"
+								variant="primary"
 								disabled={working || !selected.job.deliveryArtifact || Boolean(selected.approval)}
 								onclick={() => void approve()}>Approve exact master</Button
 							>
-							<a
-								class="revise-link"
-								href={resolve(`/?project=${encodeURIComponent(selected.job.projectId)}`)}
-								>Open project to revise</a
+							<Button
+								variant="secondary"
+								disabled={working || revisionBusy || !selectedFeedback}
+								title={selectedFeedback
+									? 'Create a successor revision from the selected Needs-work feedback'
+									: 'Record Needs work feedback with a note first'}
+								onclick={() => void createRevision()}
 							>
+								{revisionBusy ? 'Creating revision…' : 'Create revision'}
+							</Button>
 						</div>
 					</div>
 
@@ -415,7 +473,7 @@
 								{/if}
 								{#each [...selected.reviewHistory].reverse() as event (event.id)}
 									<li>
-										<strong>{event.decision.replace('-', ' ')}</strong>
+										<strong>{decisionLabel(event.decision)}</strong>
 										<span>{new Date(event.createdAt).toLocaleString()}</span>
 										{#if event.timecodeSec !== undefined}<span>@ {event.timecodeSec}s</span>{/if}
 										{#if event.notes}<p>{event.notes}</p>{/if}
@@ -430,27 +488,27 @@
 	{/if}
 
 	<p class="announcement" aria-live="polite">{announcement}</p>
-</main>
+</section>
 
 <style>
-	:global(body) {
-		margin: 0;
-		background: var(--color-surface-bg);
-		color: var(--color-text-primary);
-		font-family: var(--font-sans);
-	}
 	.review-shell {
 		min-height: 100vh;
 		padding: clamp(1rem, 3vw, 2.5rem);
 		background:
 			radial-gradient(circle at 15% 0%, var(--color-accent-signal-soft), transparent 30rem),
 			var(--color-surface-bg);
+		color: var(--color-text-primary);
+		font-family: var(--font-sans);
 	}
 	.review-shell.embedded {
-		min-height: auto;
-		padding: 1.25rem 1.75rem 3rem 1.75rem;
+		min-height: 0;
+		flex: 1;
 		height: 100%;
-		overflow-y: auto;
+		padding: 0.75rem 1rem;
+		display: flex;
+		flex-direction: column;
+		overflow: hidden;
+		background: var(--color-surface-bg);
 	}
 	.review-header,
 	.summary,
@@ -485,22 +543,78 @@
 		font-weight: var(--weight-bold);
 		letter-spacing: var(--tracking-wide);
 	}
-	.revise-link {
-		border: 1px solid var(--color-border-strong);
-		border-radius: var(--radius-full);
-		padding: 0.7rem 1rem;
-		color: var(--color-text-primary);
-		text-decoration: none;
-	}
-	.summary {
-		align-items: end;
+	.summary.compact-status-bar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
 		gap: 0.75rem;
-		margin: 2rem 0 1rem;
-		padding: 1rem;
+		margin: 0 0 0.75rem;
+		padding: 0.55rem 0.85rem;
 		border: 1px solid var(--color-border-subtle);
-		border-radius: var(--radius-xl);
+		border-radius: var(--radius-lg);
 		background: var(--color-surface-card);
 		flex-wrap: wrap;
+		flex-shrink: 0;
+	}
+	.summary.compact-status-bar.ready {
+		border-color: var(--color-status-ok-border);
+		background: var(--color-status-ok-soft);
+	}
+	.summary.compact-status-bar.blocked {
+		border-color: var(--color-status-warn-border);
+		background: var(--color-status-warn-soft);
+	}
+	.verdict-inline {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 0.5rem 0.75rem;
+	}
+	.verdict-badge {
+		font-size: var(--text-xs);
+		font-weight: var(--weight-bold);
+		letter-spacing: var(--tracking-wide);
+		color: var(--color-text-primary);
+	}
+	.summary-controls {
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+		flex-wrap: wrap;
+	}
+	.filter-inline {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
+		font-size: var(--text-xs);
+		color: var(--color-text-muted);
+	}
+	.filter-inline select {
+		width: auto;
+		padding: 0.35rem 0.55rem;
+	}
+	.verdict-stats,
+	.verdict-next {
+		color: var(--color-text-secondary);
+		font-size: var(--text-xs);
+	}
+	.zero {
+		color: var(--color-text-muted);
+		font-weight: 500;
+	}
+	.load-error {
+		margin: 0.75rem 0 0;
+		padding: 0.6rem 0.8rem;
+		border: 1px solid var(--color-status-danger-border);
+		border-radius: var(--radius-md);
+		background: var(--color-status-danger-soft);
+		color: var(--color-status-danger);
+		font-size: var(--text-sm);
+	}
+	.showing {
+		margin: 0.25rem 0 0.75rem;
+		color: var(--color-text-muted);
+		font-size: var(--text-xs);
 	}
 	.summary > div {
 		min-width: 7rem;
@@ -545,13 +659,31 @@
 	.review-workspace {
 		align-items: flex-start;
 		gap: 1rem;
+		flex: 1;
+		min-height: 0;
+	}
+	.review-shell.embedded .review-workspace {
+		align-items: stretch;
+		overflow: hidden;
 	}
 	.queue {
 		position: sticky;
 		top: 1rem;
 		width: min(22rem, 32vw);
-		max-height: calc(100vh - 2rem);
+		max-height: calc(100vh - 8rem);
 		overflow: auto;
+	}
+	.review-shell.embedded .queue {
+		position: static;
+		max-height: none;
+		height: 100%;
+		flex-shrink: 0;
+	}
+	.review-shell.embedded :global(.candidate) {
+		flex: 1;
+		min-width: 0;
+		height: 100%;
+		overflow-y: auto;
 	}
 	.queue button {
 		display: grid;
@@ -670,5 +802,17 @@
 		.summary label {
 			margin-left: 0;
 		}
+	}
+
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		padding: 0;
+		margin: -1px;
+		overflow: hidden;
+		clip: rect(0, 0, 0, 0);
+		white-space: nowrap;
+		border: 0;
 	}
 </style>

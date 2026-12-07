@@ -1,0 +1,1248 @@
+diff --git a/docs/solunaria/native-control.md b/docs/solunaria/native-control.md
+deleted file mode 100644
+index 8c9eead18ab52f835736e472bfa854590b886a0a..0000000000000000000000000000000000000000
+--- a/docs/solunaria/native-control.md
++++ /dev/null
+@@ -1,92 +0,0 @@
+-# Native MCP control
+-
+-Ardour's experimental MCP HTTP surface exposes local session/transport, route and plug-in operations. `tools/solunaria/mcp_client.py` supplies a small Python-standard-library client for explicit inventory, description and editor visibility requests. It does not start Ardour, change its configuration, add processors, set parameters, save sessions, render audio or infer mastering approval.
+-
+-## Capability and identity
+-
+-The client initializes the MCP server, verifies its advertised server name and fetches live `tools/list`. It uses only exact listed names and checks arguments against the supported input-schema subset. Route and processor IDs are decimal object IDs, never names, selection or guessed plug-in indices. `status` returns session and route information plus processor descriptions; use its observed `processorId` and plug-in `uniqueId` for subsequent requests. Descriptions expose only controls published through the host API.
+-
+-`plugin_set_editor_visible` requires `routeId`, `processorId`, `expectedUniqueId` and boolean `visible`. The server validates identity before queueing, then rechecks live-session route membership and processor identity on the GUI callback. Shared request state safely cancels work not started before the deadline. Weak object references alone are insufficient because a removed route can remain alive.
+-
+-Success reports `requestDispatched=true`, `requestState=dispatched`, `visibilityVerified=false`. This means a visibility signal was dispatched, **not** that the editor appeared or became usable. Observe the actual window separately and link that observation to the request receipt. Repeated show uses the host's ShowUI path rather than ToggleUI.
+-
+-The request preserves the processor's saved **custom/native or generic** editor mode. It does not force a native editor or report the current editor type. A session previously saved with generic controls can reopen generic controls. Native editor selection, Ozone internal module/preset/IRC/True Peak controls, Assistant analysis, successful state recall and rendered DSP behavior require separate observed validation. Host-visible preset/automation APIs cannot reveal controls the plug-in does not publish.
+-
+-## Local transport
+-
+-The surface binds 127.0.0.1 and checks the exact local Host with its configured port. An absent Origin supports native clients; a present Origin must equal the same HTTP origin. Foreign or null origins and foreign Host values are rejected. This limits browser cross-origin and DNS-rebinding requests; it is not authentication against other processes running as the local user. Do not expose or forward the port.
+-
+-The client permits only explicit loopback HTTP `/mcp` endpoints, disables proxies and redirects, and refuses credentials, query strings and alternate paths. Use 127.0.0.1 for the current server; client URL acceptance of loopback IPv6 does not establish server IPv6 support. A fresh receipt directory is required. Intent is written before each request; exact responses or classified failures follow. There are no automatic retries or automatic fallback mutations.
+-
+-## Commands
+-
+-Run from the repository root. Replace receipt directories with fresh locations **outside the repository** and use observed object identities:
+-
+-```sh
+-python3 tools/solunaria/mcp_client.py --receipts /outside-repository/control/inventory-01 list
+-python3 tools/solunaria/mcp_client.py --receipts /outside-repository/control/status-01 status
+-python3 tools/solunaria/mcp_client.py --receipts /outside-repository/control/describe-01 describe --route-id ROUTE_ID --processor-id PROCESSOR_ID --unique-id EXPECTED_UNIQUE_ID
+-python3 tools/solunaria/mcp_client.py --receipts /outside-repository/control/editor-plan-01 request-editor --route-id ROUTE_ID --processor-id PROCESSOR_ID --unique-id EXPECTED_UNIQUE_ID --visible true
+-```
+-
+-The last command is a dry run. For an authorized actual request, supply a fresh receipt path and add `--execute`. To request a close, use `--visible false --execute`. The default endpoint is `http://127.0.0.1:4820/mcp`; override `--endpoint` only for a verified owned local instance. Timeout is bounded to 30 seconds.
+-
+-Handle outcomes explicitly:
+-
+-| Outcome | Meaning / next action |
+-| --- | --- |
+-| `-32602` | Invalid input or changed identity; inspect the current session. |
+-| `-32000` | UI/event loop or consumer unavailable, identity changed in callback, or dispatch failed. |
+-| `-32001` | Deadline expired before callback execution; request cancelled. |
+-| `-32002` | Callback started before timeout; outcome indeterminate. Inspect the same window/result before another explicit request. |
+-| Transport failure after editor request | Conservatively indeterminate; no automatic retry. |
+-
+-The property-tree parser does not preserve every JSON scalar token type. Server-side canonical scalar validation and the advertised schema are complemented by client-side JSON type checks. Do not claim strict raw-token typing from property-tree alone.
+-
+-## Tests and verification boundaries
+-
+-```sh
+-python3 -m unittest discover -s tools/solunaria -p 'test_mcp*.py' -v
+-```
+-
+-`test_mcp_client.py` uses an ephemeral synthetic loopback HTTP server, never a real Ardour instance. It exercises discovery and schema handling, invalid identities, missing capabilities, unavailable/cancelled/indeterminate results, explicit repeated visibility requests, receipts and no retries.
+-
+-`test_mcp_dispatch.py` extracts the production helper bodies, compiles a small C++17 fake-loop harness and runs cancellation/lifetime, removed-route/same-ID replacement and Host/Origin cases. It needs a C++17 `clang++` compiler. It also checks the advertised schema and saved-mode contract. These focused tests do not establish actual GUI-thread identity, plug-in window visibility, native/generic type, or audio quality.
+-
+-For native verification use an isolated synthetic session in an owned runtime. Capture read-only inventory, request one show, observe the native window, request one close and observe it. Repeat explicitly to test idempotent behavior. Test a stale/incorrect identity without touching another processor. Save/reopen, latency, parameter state and rendered DSP parity belong to a separate audio validation. Keep runtime logs, sessions, receipts and audio outside this source checkout.
+-
+-## macOS native VST3 lifecycle
+-
+-The NSView host creates a sized editor container, then waits until GTK realization has placed it inside the expected native window before calling the plugin's attachment method. Failed or incomplete attachment is reported without an automatic retry. Successful attachment is recorded separately from realization so teardown calls `removed()` only for an attached view. Resize notifications during attachment defer GTK layout; plugin size acknowledgement still follows the VST3 callback contract.
+-
+-Core teardown suppresses creation of a replacement view and rejects stale resize callbacks before and after notifying the UI. The attachment helper prevents closed state from being resurrected by a returning callback; it does not make destruction of the entire UI object during an active attachment callback safe. These changes require a coherent app/core-library rebuild.
+-
+-Run `python3 -m unittest discover -s tests/solunaria -p test_vst3_view_lifecycle.py -v` for the portable state and core-callback regression tests. They compile actual helper bodies with a mock plugin and supplement them with Cocoa source-order checks. They do not establish native Ozone window visibility or audio behavior. See [macOS reader recursion](native-rwlock.md) for the separate concurrency repair and its sanitizer tests.
+-
+-## Isolated native verification (2026-11-21)
+-
+-A fresh coherent build and a private ad-hoc-signed macOS bundle were tested in an isolated synthetic session. Two launches using the default processing-thread configuration completed startup. Exact-identity MCP requests opened the actual Ozone 12 native editor. Computer use added EQ then Maximizer inside Ozone, selected IRC 5, enabled True Peak and entered a -1.3 dB ceiling. These values identify the control/persistence experiment; they are not an approved mastering recipe or measured output result.
+-
+-The ceiling accepted double-click/text entry followed by visible readback. An accessibility setValue attempt did not change it; command acceptance alone must not be treated as a successful edit. A named session save contained a 13,152-byte opaque VST3 state chunk. Closing the native editor and reopening it through MCP preserved the observed settings. A repeated show while already visible left it visible. Native Command-Q with the editor open exited cleanly.
+-
+-A subsequent full process restart opened the exact saved snapshot. Fresh MCP discovery confirmed the same Master route, processor and Ozone unique identity. Native accessibility readback confirmed Equalizer 1 followed by Maximizer, IRC 5, True Peak enabled, ceiling approximately -1.3 dB (reported -1.299999), and Gain 0. Recall therefore passed for these exact observed fields. It does not establish the complete internal mastering chain or DSP behavior. A direct native offline export of that snapshot produced 576,000 stereo 24-bit frames at 48 kHz (exactly 12 seconds). Independent decoded comparison found finite, non-silent output, zero sample lag and approximately -1.299999 dB gain relative to the exact imported synthetic source. Snapshot and input hashes stayed unchanged. The low-level fixture did not drive limiting: this establishes bounded timing and recalled gain behavior, not limiter stress performance, loudness/true-peak compliance, dropout performance, final master approval, or installed/notarized distribution.
+-
+-An intentional Finder-focus change did not reproduce an activation failure. No activation workaround was applied, and no focus/activation cause has been established.
+-
+-### Native chain verification runbook
+-
+-1. Use only an owned isolated runtime. Discover its live tool list and confirm the process/session path separately: session_get_info reports a name and sample rate, not a unique filesystem identity. Record track_get_info processor IDs and plugin_get_description uniqueId; rediscover after restart or reorder.
+-2. Request the exact editor with plugin_set_editor_visible. Independently observe the actual native Ozone window; the MCP response only confirms dispatch and preserves the saved native/generic mode.
+-3. Refresh the complete accessibility state before using element IDs, especially after a popup, close/reopen or focus change. Never reuse stale IDs. Inspect module order and bypass states, then verify IRC, True Peak, ceiling and each intended correction in the native editor. For text controls, use the observed successful native entry method and read back the visible value. Generic host parameters and a preset label cannot establish the full internal chain.
+-4. Close, observe, reopen and compare; explicitly repeat show while visible. Use fresh request receipts and reconcile indeterminate outcomes without automatic retries.
+-5. Save an explicitly named snapshot using session_save, then read back the correct route/processor/uniqueId and nonempty opaque plugin state. Save success or a mixer scene alone is insufficient: mixer scenes capture exposed Controllable values, not the complete opaque Ozone chain.
+-6. Quit normally, relaunch the exact saved snapshot, rediscover identities and compare all native settings. There are no MCP quit, open-session, preset save/recall or render tools in this surface; use the supported native UI for those actions. Host C++ preset APIs are not automatically MCP capabilities.
+-7. Separately validate rendering with the same source, routing and sample rate. Compare full timing, latency and measured audio behavior before accepting a chain or master. Serialized bytes can contain volatile state and DSP can be nondeterministic, so file/chunk hash equality alone is not a sufficient recall or sound-quality test.
+-
+-Keep the private bundle, session, state chunks, receipts, screenshots and audio outside this source checkout. These tests validate control and limited state recall; collection-wide processing still requires the separate audio checks.
+-
+-### Exact-snapshot diagnostic export
+-
+-Use the bundled native `Contents/lib/ardour9-export -b 24 -s 48000 -o FRESH.wav SESSION_DIRECTORY SNAPSHOT_NAME` after closing the owned GUI; the snapshot name excludes `.ardour`. Use the private runtime environment plus explicit single bundle `ARDOUR_DATA_PATH`, `ARDOUR_CONFIG_PATH`, `ARDOUR_DLL_PATH` and plugin search paths. The utility does not call the GUI bundle-path fixup. Keep the same sample rate and saved markers. Omit `-n`, which would normalize. This diagnostic export applies no new dither; production bit-depth/dither policy is separate.
+-
+-Do not substitute recipe builders that instantiate a new plugin from exposed parameters: those do not preserve the exact native Ozone chunk. The export utility currently ignores the internal export return code, so process exit zero alone is insufficient. Require a fresh output, decoded format/frame checks, non-silence, input/snapshot hash preservation and measured comparison. The active MCP control surface in a saved snapshot also requires the same single-owner/port check for headless rendering.
+diff --git a/docs/solunaria/native-rwlock.md b/docs/solunaria/native-rwlock.md
+deleted file mode 100644
+index 4173413e94f38c3f4e60fc5c6b6d417c30f66233..0000000000000000000000000000000000000000
+--- a/docs/solunaria/native-rwlock.md
++++ /dev/null
+@@ -1,17 +0,0 @@
+-# macOS reader recursion bookkeeping
+-
+-On macOS, PBD RWLock keeps recursion counts in a per-thread map keyed by the mutex address, accessed through one out-of-line libpbd function. Existing PBD::Private uses GLib thread-specific storage with worker-exit deletion. Its trivially destructible process key survives ordinary C++ static teardown. Other platforms retain their previous implementation; this change does not claim to repair them.
+-
+-The first access per thread allocates a map; first access per distinct mutex address allocates a node. Balanced unlock retains zero entries until the thread exits, so warmed acquisitions allocate nothing in the test fixture. A reused address is safe after balanced unlock. Destroying a held mutex remains invalid. Each thread's map can grow with distinct mutex addresses until that thread exits. Writer recursion and read-to-write upgrades remain unsupported.
+-
+-All dependent native objects must be coherently rebuilt because the class layout changes. This is a race/recursion repair, not a hard realtime or starvation guarantee. Native plugin/UI reliability and audio dropout behavior require runtime verification.
+-
+-Run the isolated actual-source checks with `python3 -m unittest discover -s tests/solunaria -p test_rwlock_native.py -v`. CXX and GLIB_FLAGS are supported; ARDOUR_SOURCE_ROOT can select a separate source tree. The fixtures compile normal, ThreadSanitizer and AddressSanitizer variants and test parallel cold readers, recursive acquisition while a writer waits, writer exclusion, reader-only TryLock contention, warmed allocation, worker-map destruction and a late static-object destructor read. The queued-writer test uses a start signal and delay; it does not introspect an OS wait queue. Allocation accounting covers C++ operator new, not every potential C/runtime allocator.
+-
+-A separate default pthread_rwlock_t experiment was rejected on macOS because recursive readers blocked behind queued writers. A shared bookkeeping mutex experiment was rejected because contention introduced substantial reader TryLock failures. These rejected designs are not runtime alternatives or fallback modes.
+-
+-## Verification checkpoint (2026-11-21)
+-
+-The macOS candidate passed 13 actual-source executable runs across normal, ThreadSanitizer and AddressSanitizer builds. Reader-only contention completed 80,000 TryLock attempts with zero failures per run; 20,000 warmed recursive acquisitions allocated nothing through C++ operator new. Tests observed worker-map destruction, late main-thread static-destructor reads, recursive blocking/try acquisition while a writer was induced to wait, writer exclusion and repeated instance lifetime. The portable normal/TSAN/ASAN test suite also passed against the same source.
+-
+-A subsequent fresh coherent native build and private ad-hoc bundle completed two default-thread startups. Its Ozone native editor opened, closed, reopened, stayed visible on repeated show, and the application exited normally with the editor open. A further process restart restored the exact saved snapshot and native Ozone readback confirmed EQ then Maximizer, IRC 5, True Peak enabled, approximately -1.3 dB ceiling and Gain 0. This establishes recall only for those observed fields; a direct native offline export also retained the exact 576,000-frame synthetic duration with zero measured sample lag and the saved -1.3 dB gain behavior. It did not exercise heavy limiting or musical quality. These are bounded integration observations, not a proof of universal race freedom, starvation bounds, allocation-free cold paths or audio dropout performance. Other platforms retain their previous implementation and were not validated by this macOS repair.
+diff --git a/gtk2_ardour/vst3_nsview_plugin_ui.h b/gtk2_ardour/vst3_nsview_plugin_ui.h
+index 4aec731e25308b55f676a6a533a9a8f97a1c60d4..b2c70fb7d3bdcbd66022c66fbb531a75fff3d10a 100644
+--- a/gtk2_ardour/vst3_nsview_plugin_ui.h
++++ b/gtk2_ardour/vst3_nsview_plugin_ui.h
+@@ -39,7 +39,6 @@
+ #include <ytkmm/eventbox.h>
+ 
+ #include "vst3_plugin_ui.h"
+-#include "vst3_view_attach_state.h"
+ 
+ class VST3NSViewPluginUI : public VST3PluginUI
+ {
+@@ -67,7 +66,6 @@ private:
+ 
+ 	Gtk::EventBox _gui_widget;
+ 	NSView*       _ns_view;
+-	VST3ViewAttachState _attachment;
+ };
+ 
+ #endif // VST3_SUPPORT
+diff --git a/gtk2_ardour/vst3_nsview_plugin_ui.mm b/gtk2_ardour/vst3_nsview_plugin_ui.mm
+index 6dadb4b3960133b3dce40a663f736ef6932048ed..6235a210a67b24a082ffa70c2ebda243f9ec894f 100644
+--- a/gtk2_ardour/vst3_nsview_plugin_ui.mm
++++ b/gtk2_ardour/vst3_nsview_plugin_ui.mm
+@@ -53,7 +53,6 @@ create_mac_vst3_gui (std::shared_ptr<PlugInsertBase> pib, Gtk::VBox** box)
+ 
+ VST3NSViewPluginUI::VST3NSViewPluginUI (std::shared_ptr<PlugInsertBase> pib, std::shared_ptr<VST3Plugin> vst3)
+ 	: VST3PluginUI (pib, vst3)
+-	, _ns_view (0)
+ {
+ 	pack_start (_gui_widget, true, true);
+ 
+@@ -68,30 +67,34 @@ VST3NSViewPluginUI::VST3NSViewPluginUI (std::shared_ptr<PlugInsertBase> pib, std
+ 
+ 	//vst->LoadPresetProgram.connect (_program_connection, invalidator (*this), std::bind (&VST3NSViewPluginUI::set_program, this), gui_context());
+ 
+-	// Query preferred size without attaching to a detached, zero-sized NSView.
++	_ns_view = [[NSView new] retain];
++
+ 	IPlugView* view = _vst3->view ();
+-	ViewRect rect;
+-	if (!view || view->getSize (&rect) != kResultOk || rect.getWidth () <= 0 || rect.getHeight () <= 0 || rect.getWidth () > 16384 || rect.getHeight () > 16384) {
+-		error << _("VST3NSViewPluginUI: missing view or invalid initial size; editor not attached") << endmsg;
++
++	if (!view) {
++		printf ("FAILED TO get view.\n");
+ 		return;
+ 	}
+-	_req_width = rect.getWidth ();
+-	_req_height = rect.getHeight ();
+-	_ns_view = [[NSView alloc] initWithFrame:NSMakeRect (0, 0, _req_width, _req_height)];
+-	// Attachment is deferred until view_realized has installed this view in NSWindow.
++
++	if (kResultOk != view->attached (reinterpret_cast<void*> (_ns_view), Steinberg::kPlatformTypeNSView)) {
++		printf ("FAILED TO ATTACH..\n");
++	}
++
++	ViewRect rect;
++	if (view->getSize (&rect) == kResultOk) {
++		_req_width  = rect.right - rect.left;
++		_req_height = rect.bottom - rect.top;
++	}
+ 
+ 	_gui_widget.show ();
+ }
+ 
+ VST3NSViewPluginUI::~VST3NSViewPluginUI ()
+ {
+-	stop_updating (0);
+-	const bool detach = _attachment.close ();
+-	// OnResizeView may reenter while removed/release runs; closed state rejects it.
+-	_vst3->close_view (detach);
++	assert (_view_realized);
++	_vst3->close_view ();
+ 	[_ns_view removeFromSuperview];
+ 	[_ns_view release];
+-	_ns_view = 0;
+ }
+ 
+ void
+@@ -104,9 +107,8 @@ VST3NSViewPluginUI::view_size_request (GtkRequisition* requisition)
+ void
+ VST3NSViewPluginUI::view_size_allocate (Gtk::Allocation& allocation)
+ {
+-	if (!_attachment.attached || _attachment.closed || !_view_realized || !_ns_view) return;
+ 	IPlugView* view = _vst3->view ();
+-	if (!view) {
++	if (!view || !_view_realized) {
+ 		return;
+ 	}
+ 
+@@ -121,10 +123,10 @@ VST3NSViewPluginUI::view_size_allocate (Gtk::Allocation& allocation)
+ 
+ 	ViewRect rect;
+ 	if (view->getSize (&rect) == kResultOk
+-	    && !(rect.right - rect.left == allocation.get_width () && rect.bottom - rect.top ==  allocation.get_height () && rect.left == 0 && rect.top == 0))
++	    && !(rect.right - rect.left == allocation.get_width () && rect.bottom - rect.top ==  allocation.get_height () && rect.left == xx && rect.top == yy))
+ 	{
+-		rect.left   = 0;
+-		rect.top    = 0;
++		rect.left   = xx;
++		rect.top    = yy;
+ 		rect.right  = rect.left + allocation.get_width ();
+ 		rect.bottom = rect.top + allocation.get_height ();
+ #if 0
+@@ -158,15 +160,7 @@ VST3NSViewPluginUI::view_size_allocate (Gtk::Allocation& allocation)
+ void
+ VST3NSViewPluginUI::resize_callback (int width, int height)
+ {
+-	if (!_attachment.can_resize () || width <= 0 || height <= 0 || width > 16384 || height > 16384) return;
+-	// attached() may call IPlugFrame::resizeView. Core calls onSize synchronously;
+-	// only defer our GTK allocation while plugin construction is on the stack.
+-	if (_attachment.attaching) {
+-		_req_width = width;
+-		_req_height = height;
+-		_gui_widget.queue_resize ();
+-		return;
+-	}
++	//printf ("VST3NSViewPluginUI::resize_callback %d x %d\n", width, height);
+ 	IPlugView* view = _vst3->view ();
+ 	if (!view || _resize_in_progress) {
+ 		return;
+@@ -190,42 +184,17 @@ VST3NSViewPluginUI::resize_callback (int width, int height)
+ void
+ VST3NSViewPluginUI::view_realized ()
+ {
+-	if (_attachment.attempted || _attachment.closed || !_ns_view) return;
+ 	NSWindow* win = get_nswindow ();
+-	if (!win || !_gui_widget.get_window ()) {
+-		error << _("VST3NSViewPluginUI: realized parent window unavailable; not attached") << endmsg;
+-		return;
+-	}
+-	NSView* parent = gdk_quartz_window_get_nsview (_gui_widget.get_window()->gobj());
+-	if (!parent || [parent window] != win) {
+-		error << _("VST3NSViewPluginUI: native parent is not in expected window; not attached") << endmsg;
+-		return;
+-	}
+-	[win setAutodisplay:1];
+-	[parent addSubview:_ns_view];
+-	[_ns_view setFrame:NSMakeRect (0, 0, _req_width, _req_height)];
+-	if ([_ns_view window] != win) {
+-		[_ns_view removeFromSuperview];
+-		error << _("VST3NSViewPluginUI: child window attachment failed") << endmsg;
++	if (!win) {
++		printf ("NO WINDOW!\n");
+ 		return;
+ 	}
++
++	[win setAutodisplay:1]; // turn off GTK stuff for this window
++
++	NSView* nsview = gdk_quartz_window_get_nsview (_gui_widget.get_window()->gobj());
++	[nsview addSubview:_ns_view];
+ 	_view_realized = true;
+-	IPlugView* view = _vst3->view ();
+-	bool attached = false;
+-	try {
+-		attached = view && _attachment.try_attach (true, [&] { return view->attached (reinterpret_cast<void*> (_ns_view), Steinberg::kPlatformTypeNSView) == kResultOk; });
+-	} catch (...) {
+-		error << _("VST3NSViewPluginUI: plugin threw during attachment") << endmsg;
+-	}
+-	if (!attached) {
+-		// Retain the failed view until destruction: base size queries must not
+-		// recreate another view and silently retry attachment. Teardown releases
+-		// it without removed(), since attachment never succeeded.
+-		_view_realized = false;
+-		[_ns_view removeFromSuperview];
+-		error << _("VST3NSViewPluginUI: plugin refused attachment; no automatic retry") << endmsg;
+-		return;
+-	}
+ 	_gui_widget.queue_resize ();
+ }
+ 
+@@ -238,22 +207,20 @@ VST3NSViewPluginUI::view_visibility_notify (GdkEventVisibility* ev)
+ void
+ VST3NSViewPluginUI::view_map ()
+ {
+-	if (!_attachment.closed) [_ns_view setHidden:0];
++	[_ns_view setHidden:0];
+ }
+ 
+ void
+ VST3NSViewPluginUI::view_unmap ()
+ {
+-	if (!_attachment.closed) [_ns_view setHidden:1];
++	[_ns_view setHidden:1];
+ }
+ 
+ 
+ bool
+ VST3NSViewPluginUI::on_window_show (const std::string& /*title*/)
+ {
+-	if (_attachment.failed || _attachment.closed || !_ns_view) return false;
+ 	gtk_widget_realize (GTK_WIDGET(_gui_widget.gobj()));
+-	if (!_attachment.attached) return false;
+ 	show_all ();
+ 	_gui_widget.queue_resize ();
+ 	return true;
+@@ -298,7 +265,6 @@ VST3NSViewPluginUI::get_nswindow ()
+ 		error << _("VST3NSViewPluginUI: no top level window!") << endmsg;
+ 		return 0;
+ 	}
+-	if (!toplevel->get_window ()) return 0;
+ 	NSWindow* true_parent = gdk_quartz_window_get_nswindow (toplevel->get_window()->gobj());
+ 
+ 	if (!true_parent) {
+diff --git a/gtk2_ardour/vst3_view_attach_state.h b/gtk2_ardour/vst3_view_attach_state.h
+deleted file mode 100644
+index 44b270865727427e09e1f8fa9bf2d065ffd1d1ec..0000000000000000000000000000000000000000
+--- a/gtk2_ardour/vst3_view_attach_state.h
++++ /dev/null
+@@ -1,75 +0,0 @@
+-/*
+- * Copyright (C) 2026 DJ Squircle contributors
+- *
+- * This program is free software; you can redistribute it and/or modify
+- * it under the terms of the GNU General Public License as published by
+- * the Free Software Foundation; either version 2 of the License, or
+- * (at your option) any later version.
+- *
+- * This program is distributed in the hope that it will be useful,
+- * but WITHOUT ANY WARRANTY; without even the implied warranty of
+- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+- * GNU General Public License for more details.
+- *
+- * You should have received a copy of the GNU General Public License along
+- * with this program; if not, write to the Free Software Foundation, Inc.,
+- * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+- */
+-
+-#ifndef ARDOUR_VST3_VIEW_ATTACH_STATE_H
+-#define ARDOUR_VST3_VIEW_ATTACH_STATE_H
+-
+-/** GUI-thread-only attachment state, independent of platform and plugin code. */
+-class VST3ViewAttachState
+-{
+-public:
+-	bool attempted = false;
+-	bool attaching = false;
+-	bool attached = false;
+-	bool failed = false;
+-	bool closed = false;
+-
+-	template <typename Attach>
+-	bool try_attach (bool parent_ready, Attach attach)
+-	{
+-		if (!parent_ready || attempted || closed) {
+-			return false;
+-		}
+-		attempted = attaching = true;
+-		bool success = false;
+-		try {
+-			success = attach ();
+-		} catch (...) {
+-			attaching = false;
+-			failed = true;
+-			throw;
+-		}
+-		attaching = false;
+-		// Do not resurrect state if a callback requested closure during attached().
+-		// This is not a lifetime guard: destruction of this object mid-call is unsupported.
+-		attached = !closed && success;
+-		failed = !attached;
+-		return attached;
+-	}
+-
+-	/** Mark closed before plugin teardown, which can reenter host callbacks.
+-	 * @return whether a successful attachment requires removed().
+-	 */
+-	bool close ()
+-	{
+-		if (closed) {
+-			return false;
+-		}
+-		closed = true;
+-		bool detach = attached;
+-		attached = false;
+-		return detach;
+-	}
+-
+-	bool can_resize () const
+-	{
+-		return !closed && !failed && (attached || attaching);
+-	}
+-};
+-
+-#endif /* ARDOUR_VST3_VIEW_ATTACH_STATE_H */
+diff --git a/libs/ardour/ardour/vst3_plugin.h b/libs/ardour/ardour/vst3_plugin.h
+index 5206f5622c09ab0b5cbc4511ebd5b1704e687e6d..2b3d116d45c59e17bc1c80805893025e05b7d2e3 100644
+--- a/libs/ardour/ardour/vst3_plugin.h
++++ b/libs/ardour/ardour/vst3_plugin.h
+@@ -98,7 +98,7 @@ public:
+ 	/* GUI */
+ 	bool       has_editor () const;
+ 	IPlugView* view ();
+-	void       close_view (bool attached = true);
++	void       close_view ();
+ 	void       update_contoller_param ();
+ 	PBD::Signal<void(int, int)> OnResizeView;
+ 
+@@ -285,7 +285,6 @@ private:
+ 	Vst::IComponent*      _component;
+ 	Vst::IEditController* _controller;
+ 	IPlugView*            _view;
+-	bool                  _closing_view;
+ 
+ 	IPtr<Vst::IAudioProcessor> _processor;
+ 	Vst::ProcessContext        _context;
+@@ -461,7 +460,7 @@ public:
+ 
+ 	bool                  has_editor () const;
+ 	Steinberg::IPlugView* view ();
+-	void                  close_view (bool attached = true);
++	void                  close_view ();
+ 	void                  update_contoller_param ();
+ 
+ 	PBD::Signal<void(int, int)> OnResizeView;
+diff --git a/libs/ardour/vst3_plugin.cc b/libs/ardour/vst3_plugin.cc
+index 412d5be2bbbf85470023441fec74e19dfe0aeebf..1f2283b4f57ed32f72d14390985aac69e8c7e1c6 100644
+--- a/libs/ardour/vst3_plugin.cc
++++ b/libs/ardour/vst3_plugin.cc
+@@ -358,9 +358,9 @@ VST3Plugin::view ()
+ }
+ 
+ void
+-VST3Plugin::close_view (bool attached)
++VST3Plugin::close_view ()
+ {
+-	_plug->close_view (attached);
++	_plug->close_view ();
+ }
+ 
+ void
+@@ -1176,7 +1176,6 @@ VST3PI::VST3PI (std::shared_ptr<ARDOUR::VST3PluginModule> m, std::string unique_
+ 	, _component (0)
+ 	, _controller (0)
+ 	, _view (0)
+-	, _closing_view (false)
+ 	, _is_loading_state (false)
+ 	, _is_processing (false)
+ 	, _block_size (0)
+@@ -3424,7 +3423,6 @@ VST3PI::setup_psl_info_handler ()
+ IPlugView*
+ VST3PI::try_create_view () const
+ {
+-	if (_closing_view) return 0;
+ 	IPlugView* view = _controller->createView (Vst::ViewType::kEditor);
+ 	if (!view) {
+ 		view = _controller->createView (0);
+@@ -3441,7 +3439,6 @@ VST3PI::try_create_view () const
+ IPlugView*
+ VST3PI::view ()
+ {
+-	if (_closing_view) return 0;
+ 	if (!_view) {
+ 		_view = try_create_view ();
+ 		if (_view) {
+@@ -3452,17 +3449,15 @@ VST3PI::view ()
+ }
+ 
+ void
+-VST3PI::close_view (bool attached)
++VST3PI::close_view ()
+ {
+-	if (_closing_view || !_view) {
++	if (!_view) {
+ 		return;
+ 	}
+-	PBD::Unwinder<bool> closing (_closing_view, true);
+-	IPlugView* view = _view;
+-	_view = 0; // teardown callbacks must not reuse this closing view
+-	if (attached) view->removed ();
+-	view->setFrame (0);
+-	view->release ();
++	_view->removed ();
++	_view->setFrame (0);
++	_view->release ();
++	_view = 0;
+ }
+ 
+ bool
+@@ -3492,14 +3487,7 @@ VST3PI::has_editor () const
+ tresult
+ VST3PI::resizeView (IPlugView* view, ViewRect* new_size)
+ {
+-	if (_closing_view || !view || view != _view || !new_size) return kInvalidArgument;
+-	// Use wide subtraction before plugin helpers to reject overflow/invalid bounds.
+-	const int64_t width = static_cast<int64_t> (new_size->right) - new_size->left;
+-	const int64_t height = static_cast<int64_t> (new_size->bottom) - new_size->top;
+-	if (width <= 0 || height <= 0 || width > 16384 || height > 16384) return kInvalidArgument;
+-	OnResizeView (static_cast<int> (width), static_cast<int> (height)); /* EMIT SIGNAL */
+-	// A callback can close or replace the view; never call a stale plugin pointer.
+-	if (_closing_view || view != _view) return kInvalidArgument;
++	OnResizeView (new_size->getWidth (), new_size->getHeight ()); /* EMIT SIGNAL */
+ 	return view->onSize (new_size);
+ }
+ 
+diff --git a/libs/pbd/pbd/rwlock.h b/libs/pbd/pbd/rwlock.h
+index 2f808bf497ddb5583e0f68aff53ee65f110e5fed..a3dc60cab4e0e9dc85b45858ea8652628174c95f 100644
+--- a/libs/pbd/pbd/rwlock.h
++++ b/libs/pbd/pbd/rwlock.h
+@@ -18,7 +18,6 @@
+ 
+ #pragma once
+ 
+-#include <cassert>
+ #include <map>
+ #include <shared_mutex>
+ #include <thread>
+@@ -70,53 +69,6 @@ public:
+ 	}
+ 
+ private:
+-#ifdef __APPLE__
+-	class shared_recursive_mutex : public std::shared_mutex
+-	{
+-	public:
+-		void lock_shared ()
+-		{
+-			unsigned int& count = thread_counts ()[this];
+-			if (count > 0) {
+-				++count;
+-				return;
+-			}
+-			std::shared_mutex::lock_shared ();
+-			count = 1;
+-		}
+-
+-		bool try_lock_shared ()
+-		{
+-			unsigned int& count = thread_counts ()[this];
+-			if (count > 0) {
+-				++count;
+-				return true;
+-			}
+-			if (!std::shared_mutex::try_lock_shared ()) {
+-				return false;
+-			}
+-			count = 1;
+-			return true;
+-		}
+-
+-		void unlock_shared ()
+-		{
+-			CountMap& counts = thread_counts ();
+-			auto i = counts.find (this);
+-			assert (i != counts.end () && i->second > 0);
+-			if (--i->second == 0) {
+-				std::shared_mutex::unlock_shared ();
+-			}
+-		}
+-
+-	private:
+-		// Zero entries survive balanced release, avoiding warmed-path allocation.
+-		// A reused address is safe after balanced unlock; destroying a held lock is invalid.
+-		typedef std::map<const shared_recursive_mutex*, unsigned int> CountMap;
+-		// One out-of-line TSD key across rebuilt DSOs; worker exit deletes its map.
+-		static CountMap& thread_counts ();
+-	};
+-#else
+ 	class shared_recursive_mutex : public std::shared_mutex
+ 	{
+ 	public:
+@@ -160,8 +112,6 @@ private:
+ 		std::map<std::thread::id, unsigned int> _count;
+ 	};
+ 
+-#endif
+-
+ 	RWLock (const RWLock&)            = delete;
+ 	RWLock& operator= (const RWLock&) = delete;
+ 
+diff --git a/libs/pbd/rwlock.cc b/libs/pbd/rwlock.cc
+index 006e824e19d14de4b700b5886293399cc1d400e0..2cf14aa7bf40a50b971d57e242f03c49c212cf4a 100644
+--- a/libs/pbd/rwlock.cc
++++ b/libs/pbd/rwlock.cc
+@@ -18,31 +18,8 @@
+ 
+ #include "pbd/rwlock.h"
+ 
+-#ifdef __APPLE__
+-#include <type_traits>
+-#include "pbd/private.h"
+-#endif
+-
+ using namespace PBD;
+ 
+-#ifdef __APPLE__
+-RWLock::shared_recursive_mutex::CountMap&
+-RWLock::shared_recursive_mutex::thread_counts ()
+-{
+-	// GPrivate owns each worker map until thread exit. The key wrapper has no
+-	// destructor, so ordinary process/static teardown cannot destroy it early.
+-	static_assert (std::is_trivially_destructible<Private<CountMap>>::value,
+-	               "RWLock recursion key must survive C++ static teardown");
+-	static Private<CountMap> key;
+-	CountMap* counts = key.get ();
+-	if (!counts) {
+-		counts = new CountMap;
+-		key.set (counts);
+-	}
+-	return *counts;
+-}
+-#endif
+-
+ RWLock::RWLock ()
+ {
+ }
+diff --git a/libs/surfaces/mcp_http/mcp_http_server.cc b/libs/surfaces/mcp_http/mcp_http_server.cc
+index 81dd83196bbbf95475bfa271b8bb8e342f109380..d00c6d8f7cc3232b1c1247674483e28c85e9d175 100644
+--- a/libs/surfaces/mcp_http/mcp_http_server.cc
++++ b/libs/surfaces/mcp_http/mcp_http_server.cc
+@@ -23,8 +23,6 @@
+ #include <cmath>
+ #include <condition_variable>
+ #include <cstdlib>
+-#include <functional>
+-#include <limits>
+ #include <ctime>
+ #include <iomanip>
+ #include <map>
+@@ -32,7 +30,6 @@
+ #include <mutex>
+ #include <optional>
+ #include <sstream>
+-#include <set>
+ #include <thread>
+ #include <vector>
+ 
+@@ -98,84 +95,6 @@ get_optional_std (const pt::ptree& tree, const std::string& path)
+ 	return std::nullopt;
+ }
+ 
+-
+-// native-control-01: these pure predicates and lifetime-safe queue are tested
+-// independently of Ardour/plugin construction. No GUI-thread fallback exists.
+-static bool
+-strict_editor_id (const std::string& value)
+-{
+- if (value.empty () || (value.size () > 1 && value[0] == '0')) return false;
+- uint64_t n = 0;
+- for (unsigned char c : value) {
+-  if (c < '0' || c > '9' || n > (std::numeric_limits<uint64_t>::max () - (c - '0')) / 10) return false;
+-  n = n * 10 + (c - '0');
+- }
+- return true;
+-}
+-
+-static bool
+-local_http_origin_allowed (const std::string& host, const std::string& origin, uint16_t port)
+-{
+- const std::string suffix = ":" + std::to_string (port);
+- if (host != "127.0.0.1" + suffix && host != "localhost" + suffix) return false;
+- // Native MCP clients do not send Origin; browser requests must be same-origin.
+- return origin.empty () || origin == "http://" + host;
+-}
+-
+-// Resolve current session membership at execution time, not only within a retained route.
+-template <typename Session, typename Route>
+-static bool
+-editor_route_is_current (Session* session, const std::shared_ptr<Route>& route, const std::string& route_id)
+-{
+- return session && route && session->route_by_id (PBD::ID (route_id)) == route;
+-}
+-
+-struct EditorDispatch {
+- int code = 0;
+- std::string error;
+- bool dispatched = false;
+-};
+-
+-static EditorDispatch
+-queue_editor_request (PBD::EventLoop* loop, std::function<std::string()> action, int timeout_ms = 1500)
+-{
+- if (!loop) return {-32000, "GUI event loop unavailable; request not dispatched", false};
+- struct State {
+-  std::mutex mutex;
+-  std::condition_variable cv;
+-  bool started = false, cancelled = false, done = false;
+-  std::string error;
+- };
+- auto state = std::make_shared<State> ();
+- const bool queued = loop->call_slot (MISSING_INVALIDATOR, [state, action] () {
+-  {
+-   std::lock_guard<std::mutex> lock (state->mutex);
+-   if (state->cancelled) return;
+-   state->started = true;
+-  }
+-  std::string error;
+-  try { error = action (); }
+-  catch (const std::exception& e) { error = std::string ("GUI request failed: ") + e.what (); }
+-  catch (...) { error = "GUI request failed"; }
+-  {
+-   std::lock_guard<std::mutex> lock (state->mutex);
+-   state->error = error;
+-   state->done = true;
+-  }
+-  state->cv.notify_one ();
+- });
+- if (!queued) return {-32000, "GUI dispatch rejected; request not dispatched", false};
+- std::unique_lock<std::mutex> lock (state->mutex);
+- if (!state->cv.wait_for (lock, std::chrono::milliseconds (timeout_ms), [&state] { return state->done; })) {
+-  state->cancelled = true;
+-  if (state->started) return {-32002, "GUI dispatch timed out after starting; outcome indeterminate, do not automatically retry", false};
+-  return {-32001, "GUI dispatch timed out and cancelled before execution", false};
+- }
+- if (!state->error.empty ()) return {-32000, state->error, false};
+- return {0, "", true};
+-}
+-// end native-control-01 helpers
+-
+ class ScopedInstrumentPromptDisable
+ {
+ public:
+@@ -2355,7 +2274,6 @@ plugin_list_json (const std::shared_ptr<ARDOUR::Route>& route)
+ 		first = false;
+ 
+ 		ss << "{\"index\":" << i
+-		   << ",\"processorId\":\"" << p->id ().to_s () << "\""
+ 		   << ",\"name\":\"" << json_escape (p->name ()) << "\""
+ 		   << ",\"displayName\":\"" << json_escape (p->display_name ()) << "\""
+ 		   << ",\"preFader\":" << (p->get_pre_fader () ? "true" : "false")
+@@ -2766,7 +2684,6 @@ plugin_descriptor_json (const std::shared_ptr<ARDOUR::Route>& route, int plugin_
+ 
+ 	std::ostringstream ss;
+ 	ss << "{\"plugin\":{\"index\":" << plugin_index
+-	   << ",\"processorId\":\"" << proc->id ().to_s () << "\""
+ 	   << ",\"name\":\"" << json_escape (proc->name ()) << "\""
+ 	   << ",\"displayName\":\"" << json_escape (proc->display_name ()) << "\""
+ 	   << ",\"enabled\":" << (proc->enabled () ? "true" : "false")
+@@ -3127,7 +3044,6 @@ MCPHttpServer::start ()
+ 	_protocols[0].tx_packet_size = 0;
+ #endif
+ 
+-	_info.iface     = "127.0.0.1"; // private native control only
+ 	_info.port      = _port;
+ 	_info.protocols = _protocols;
+ 	_info.gid       = -1;
+@@ -3228,14 +3144,6 @@ MCPHttpServer::handle_http (struct lws* wsi, ClientContext& ctx)
+ 	ctx.request_body.clear ();
+ 	ctx.response_body.clear ();
+ 
+-	char host[512] = {}, origin[512] = {};
+-	const int host_length = lws_hdr_total_length (wsi, WSI_TOKEN_HOST);
+-	const int origin_length = lws_hdr_total_length (wsi, WSI_TOKEN_ORIGIN);
+-	if (host_length <= 0 || host_length >= (int)sizeof (host) || origin_length >= (int)sizeof (origin)) return send_http_status (wsi, 403);
+-	if (lws_hdr_copy (wsi, host, sizeof (host), WSI_TOKEN_HOST) <= 0) return send_http_status (wsi, 403);
+-	if (origin_length > 0 && lws_hdr_copy (wsi, origin, sizeof (origin), WSI_TOKEN_ORIGIN) <= 0) return send_http_status (wsi, 403);
+-	if (!local_http_origin_allowed (host, origin, _port)) return send_http_status (wsi, 403);
+-
+ 	char        uri[1024];
+ 	std::string path;
+ 
+@@ -5285,50 +5193,6 @@ handle_plugin_tool_call (ARDOUR::Session& session, PBD::EventLoop* event_loop, c
+ 	ARDOUR::Session& _session    = session;
+ 	PBD::EventLoop*  _event_loop = event_loop;
+ 
+-
+- if (tool_name == "plugin/set_editor_visible") {
+-  const auto args = root.get_child_optional ("params.arguments");
+-  if (!args) return jsonrpc_error (id, -32602, "Missing editor arguments");
+-  std::set<std::string> seen;
+-  if (args->size () != 4) return jsonrpc_error (id, -32602, "Exactly four editor arguments required");
+-  for (const auto& item : *args) {
+-   if (!seen.insert (item.first).second) return jsonrpc_error (id, -32602, "Duplicate editor argument");
+-   if (item.first != "routeId" && item.first != "processorId" && item.first != "expectedUniqueId" && item.first != "visible") return jsonrpc_error (id, -32602, "Unknown editor argument");
+-   if (!item.second.empty ()) return jsonrpc_error (id, -32602, "Editor arguments must be scalar values");
+-  }
+-  const std::string rid = args->get<std::string> ("routeId", "");
+-  const std::string pid = args->get<std::string> ("processorId", "");
+-  const std::string uid = args->get<std::string> ("expectedUniqueId", "");
+-  const std::string visibility = args->get<std::string> ("visible", "");
+-  if (!strict_editor_id (rid) || !strict_editor_id (pid) || uid.empty () || (visibility != "true" && visibility != "false")) return jsonrpc_error (id, -32602, "Exact decimal routeId/processorId, expectedUniqueId and boolean visible required");
+-  const bool visible = visibility == "true";
+-  const auto route = route_by_mcp_id (_session, rid);
+-  if (!route) return jsonrpc_error (id, -32602, "Route not found");
+-  const auto processor = route->processor_by_id (PBD::ID (pid));
+-  const auto insert = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (processor);
+-  if (!insert || !insert->plugin () || insert->plugin ()->unique_id () != uid) return jsonrpc_error (id, -32602, "Processor/plugin identity mismatch");
+-  const std::weak_ptr<ARDOUR::Route> weak_route (route);
+-  const std::weak_ptr<ARDOUR::Processor> weak_processor (processor);
+-  // Session belongs to this server: stop joins its service request. Queued work
+-  // is cancelled before request return; running work and session teardown are
+-  // serialized on the GUI thread. Never dereference this pointer off that thread.
+-  ARDOUR::Session* const session = &_session;
+-  const auto outcome = queue_editor_request (_event_loop, [session, weak_route, weak_processor, rid, pid, uid, visible] () -> std::string {
+-   const auto r = weak_route.lock ();
+-   const auto p = weak_processor.lock ();
+-   if (!editor_route_is_current (session, r, rid)) return "Route removed or replaced before GUI dispatch";
+-   if (!p || r->processor_by_id (PBD::ID (pid)) != p) return "Processor removed or route changed before GUI dispatch";
+-   const auto pi = std::dynamic_pointer_cast<ARDOUR::PluginInsert> (p);
+-   if (!pi || !pi->plugin () || pi->plugin ()->unique_id () != uid) return "Plugin identity changed before GUI dispatch";
+-   if (!p->window_proxy ()) return "Plugin GUI consumer unavailable; request not dispatched";
+-   if (visible) p->ShowUI (); else p->HideUI ();
+-   return "";
+-  });
+-  if (outcome.code) return jsonrpc_error (id, outcome.code, outcome.error);
+-  const std::string structured = "{\"routeId\":\"" + rid + "\",\"processorId\":\"" + pid + "\",\"expectedUniqueId\":\"" + json_escape (uid) + "\",\"requestedVisible\":" + (visible ? "true" : "false") + ",\"requestDispatched\":true,\"visibilityVerified\":false,\"requestState\":\"dispatched\"}";
+-  return jsonrpc_result (id, "{\"content\":[{\"type\":\"text\",\"text\":\"Editor request dispatched; verify final window separately\"}],\"structuredContent\":" + structured + "}");
+- }
+-
+ 	if (tool_name == "plugin/list_available") {
+ 		const std::string search           = root.get<std::string> ("params.arguments.search", "");
+ 		const std::string type_token       = root.get<std::string> ("params.arguments.type", "");
+diff --git a/tools/solunaria/mcp_client.py b/tools/solunaria/mcp_client.py
+deleted file mode 100644
+index 8330ff777ff6b3114fd5b81da924432826a0c17b..0000000000000000000000000000000000000000
+--- a/tools/solunaria/mcp_client.py
++++ /dev/null
+@@ -1,226 +0,0 @@
+-#!/usr/bin/env python3
+-"""Loopback-only, no-retry Ardour MCP client. Editor dispatch is not window verification."""
+-import argparse
+-import hashlib
+-import ipaddress
+-import json
+-import math
+-from pathlib import Path
+-import re
+-import time
+-import urllib.error
+-import urllib.parse
+-import urllib.request
+-
+-class ControlError(ValueError):
+-    def __init__(self, message, classification='refused', code=None, details=None):
+-        super().__init__(message)
+-        self.classification, self.code, self.details = classification, code, details
+-
+-def need(condition, message):
+-    if not condition: raise ControlError(message)
+-
+-def endpoint(value):
+-    p = urllib.parse.urlsplit(value)
+-    need(p.scheme == 'http' and p.hostname and not p.username and not p.password,
+-         'Only loopback HTTP without credentials is allowed')
+-    host = p.hostname
+-    try: local = ipaddress.ip_address(host).is_loopback
+-    except ValueError: local = host == 'localhost'
+-    need(local and p.path == '/mcp' and not p.query and not p.fragment, 'Expected loopback /mcp endpoint')
+-    need(p.port is not None and 1 <= p.port <= 65535, 'Explicit valid port required')
+-    return value.replace('://localhost:', '://127.0.0.1:')
+-
+-class NoRedirect(urllib.request.HTTPRedirectHandler):
+-    def redirect_request(self, req, fp, code, msg, headers, newurl): return None
+-
+-def validate(value, schema, path='arguments'):
+-    """Validate the simple JSON Schema subset used by supported tools."""
+-    types = {'object':dict, 'string':str, 'integer':int, 'boolean':bool,
+-             'number':(int,float), 'array':list}
+-    typ = schema.get('type')
+-    need(typ in types, f'{path}: unsupported schema type {typ}')
+-    need(isinstance(value, types[typ]) and not (typ in ('integer','number') and isinstance(value,bool)),
+-         f'{path}: expected {typ}')
+-    if typ == 'object':
+-        props = schema.get('properties', {})
+-        need(all(k in value for k in schema.get('required', [])), f'{path}: required field missing')
+-        need(schema.get('additionalProperties', True) is not False or not set(value)-set(props),
+-             f'{path}: unknown field')
+-        for k,v in value.items():
+-            if k in props: validate(v, props[k], path+'.'+k)
+-    if typ in ('integer','number'):
+-        need(math.isfinite(value), f'{path}: nonfinite number')
+-        need(value >= schema.get('minimum', -math.inf) and value <= schema.get('maximum',math.inf),
+-             f'{path}: value outside schema bounds')
+-    if 'enum' in schema: need(value in schema['enum'], f'{path}: value not enumerated')
+-    if typ == 'string':
+-        need(len(value) >= schema.get('minLength',0), f'{path}: string too short')
+-        if 'pattern' in schema: need(re.search(schema['pattern'],value) is not None, f'{path}: invalid pattern')
+-
+-class Client:
+-    NAMES = {
+-        'session': ('session_get_info','session/get_info'),
+-        'tracks': ('tracks_list','tracks/list'),
+-        'route': ('track_get_info','track/get_info'),
+-        'describe': ('plugin_get_description','plugin/get_description'),
+-        'editor': ('plugin_set_editor_visible','plugin/set_editor_visible'),
+-    }
+-    def __init__(self, url, receipts, timeout=8):
+-        self.url = endpoint(url)
+-        need(0 < timeout <= 30, 'Timeout must be >0 and <=30 seconds')
+-        self.timeout = timeout
+-        self.receipts = Path(receipts).resolve()
+-        self.receipts.mkdir(parents=True, exist_ok=False, mode=0o700)
+-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+-        self.sequence = 0
+-        self.tools = None
+-
+-    def write(self, name, value):
+-        with (self.receipts/name).open('x') as f:
+-            json.dump(value,f,indent=2,allow_nan=False); f.write('\n')
+-
+-    def rpc(self, method, params=None, mutation=False):
+-        self.sequence += 1
+-        rid = 'solunaria-'+str(self.sequence)
+-        request = {'jsonrpc':'2.0','id':rid,'method':method}
+-        if params is not None: request['params'] = params
+-        prefix = f'{self.sequence:04d}'
+-        raw = json.dumps(request,allow_nan=False).encode()
+-        self.write(prefix+'-intent.json', {'endpoint':self.url,'request':request,
+-            'requestSha256':hashlib.sha256(raw).hexdigest(),'mutation':mutation,
+-            'startedUnix':time.time(),'automaticRetry':False})
+-        http = urllib.request.Request(self.url,data=raw,headers={
+-            'Content-Type':'application/json','Accept':'application/json, text/event-stream'},method='POST')
+-        started = time.monotonic()
+-        try:
+-            with self.opener.open(http, timeout=self.timeout) as response:
+-                status = response.status
+-                body = response.read(16*1024*1024+1)
+-                need(len(body)<=16*1024*1024,'Oversized MCP response')
+-            envelope = json.loads(body)
+-            self.write(prefix+'-response.json', {'httpStatus':status,'elapsedSeconds':time.monotonic()-started,
+-                'responseSha256':hashlib.sha256(body).hexdigest(),'response':envelope})
+-            need(envelope.get('jsonrpc')=='2.0' and envelope.get('id')==rid, 'Mismatched JSON-RPC envelope')
+-            if 'error' in envelope:
+-                err = envelope['error']; code = err.get('code')
+-                classification = {-32001:'cancelled_before_dispatch',-32002:'indeterminate_do_not_retry'}.get(code,'provider_refused')
+-                raise ControlError(err.get('message','JSON-RPC error'),classification,code,err)
+-            result = envelope.get('result')
+-            need(isinstance(result,dict), 'Missing object result')
+-            if result.get('isError'): raise ControlError('MCP tool reported isError','provider_refused',details=result)
+-            return result
+-        except ControlError: raise
+-        except urllib.error.HTTPError as e:
+-            body = e.read(1024*1024)
+-            classification = 'indeterminate_do_not_retry' if mutation else 'transport_or_protocol_error'
+-            self.write(prefix+'-failure.json', {'classification':classification,'httpStatus':e.code,
+-                'responseBody':body.decode(errors='replace'),'automaticRetry':False})
+-            raise ControlError('HTTP '+str(e.code),classification) from e
+-        except (OSError,ValueError,urllib.error.URLError) as e:
+-            classification = 'indeterminate_do_not_retry' if mutation else 'transport_or_protocol_error'
+-            self.write(prefix+'-failure.json', {'classification':classification,
+-                'error':type(e).__name__+': '+str(e),'automaticRetry':False})
+-            raise ControlError(str(e),classification) from e
+-
+-    def discover(self):
+-        init = self.rpc('initialize', {'protocolVersion':'2025-03-26','capabilities':{},
+-                                    'clientInfo':{'name':'solunaria-native-control','version':'1'}})
+-        need(init.get('serverInfo',{}).get('name')=='ardour-mcp-http','Unexpected MCP server identity')
+-        result = self.rpc('tools/list')
+-        tools = result.get('tools'); need(isinstance(tools,list),'tools/list missing array')
+-        names = [t.get('name') for t in tools]
+-        need(all(isinstance(n,str) for n in names) and len(set(names))==len(names),'Invalid/duplicate tool names')
+-        self.tools = {t['name']:t for t in tools}
+-        return result
+-
+-    def call(self, logical, arguments, mutation=False):
+-        if self.tools is None: self.discover()
+-        matches = [n for n in self.NAMES[logical] if n in self.tools]
+-        need(len(matches)==1, 'Required tool missing or ambiguous in live tools/list: '+logical)
+-        name = matches[0]
+-        validate(arguments,self.tools[name]['inputSchema'])
+-        return self.rpc('tools/call',{'name':name,'arguments':arguments},mutation)
+-
+-    def status(self):
+-        session = self.call('session',{})
+-        tracks = self.call('tracks',{'includeHidden':True})
+-        routes = tracks.get('structuredContent',{}).get('tracks',[])
+-        need(isinstance(routes,list) and len(routes)<=256,'Too many routes for bounded status inventory')
+-        details = [self.call('route',{'id':str(t['id'])}) for t in routes]
+-        descriptions = []
+-        for d in details:
+-            s = d.get('structuredContent',{})
+-            plugins = s.get('plugins',[])
+-            need(len(plugins)+len(descriptions)<=256,'Too many plugins for bounded status inventory')
+-            for plugin in plugins:
+-                descriptions.append({'routeId':str(s['id']),
+-                    'description':self.call('describe',{'id':str(s['id']),'pluginIndex':plugin['index']})})
+-        return {'session':session,'tracks':tracks,'routeDetails':details,'pluginDescriptions':descriptions}
+-
+-    def describe(self, route, processor, unique):
+-        need(re.fullmatch(r'[0-9]+',route) and re.fullmatch(r'[0-9]+',processor), 'Route/processor IDs must be decimal strings')
+-        need(bool(unique),'Expected unique ID required')
+-        result = self.call('tracks',{'includeHidden':True})
+-        tracks = result.get('structuredContent',{}).get('tracks',[])
+-        routes = [t for t in tracks if str(t.get('id'))==route]
+-        need(len(routes)==1, 'Exact route not found or ambiguous')
+-        route_result = self.call('route',{'id':route})
+-        detail = route_result.get('structuredContent',{})
+-        need(str(detail.get('id'))==route,'Route detail identity differs')
+-        plugins = [p for p in detail.get('plugins',[]) if str(p.get('processorId'))==processor]
+-        need(len(plugins)==1,'Exact stable processor not found; editor bridge build required')
+-        index = plugins[0].get('index')
+-        need(isinstance(index,int) and not isinstance(index,bool) and index>=0,'Invalid discovered plugin index')
+-        result = self.call('describe',{'id':route,'pluginIndex':index})
+-        p = result.get('structuredContent',{}).get('plugin',{})
+-        need(str(p.get('processorId'))==processor and p.get('uniqueId')==unique,
+-             'Processor/plugin identity changed or mismatched')
+-        return result
+-
+-    def request_editor(self, route, processor, unique, visible, execute=False):
+-        need(isinstance(visible,bool), 'Visible must be boolean')
+-        self.describe(route,processor,unique)
+-        args = {'routeId':route,'processorId':processor,'expectedUniqueId':unique,'visible':visible}
+-        if not execute:
+-            planned = {'state':'planned_no_editor_request','arguments':args,'visibilityVerified':False}
+-            self.write('editor-plan.json',planned); return planned
+-        result = self.call('editor',args,mutation=True)
+-        s = result.get('structuredContent',{})
+-        need(s.get('routeId')==route and s.get('processorId')==processor and s.get('expectedUniqueId')==unique,
+-             'Editor response identity mismatch; inspect receipts before further action')
+-        need(s.get('requestedVisible') is visible,'Editor response intent mismatch')
+-        need(s.get('requestDispatched') is True and s.get('requestState')=='dispatched',
+-             'Editor dispatch not established')
+-        return {'state':'dispatched_requires_window_observation','toolResult':result,
+-                'visibilityVerified':False,'automaticRetry':False}
+-
+-def main():
+-    p=argparse.ArgumentParser(description=__doc__)
+-    p.add_argument('--endpoint',default='http://127.0.0.1:4820/mcp')
+-    p.add_argument('--receipts',type=Path,required=True)
+-    p.add_argument('--timeout',type=float,default=8)
+-    sub=p.add_subparsers(dest='command',required=True)
+-    sub.add_parser('list'); sub.add_parser('status')
+-    for name in ['describe','request-editor']:
+-        s=sub.add_parser(name);s.add_argument('--route-id',required=True)
+-        s.add_argument('--processor-id',required=True);s.add_argument('--unique-id',required=True)
+-        if name=='request-editor':
+-            s.add_argument('--visible',choices=['true','false'],required=True)
+-            s.add_argument('--execute',action='store_true',help='Send exactly one authorized editor visibility request')
+-    a=p.parse_args()
+-    try:
+-        c=Client(a.endpoint,a.receipts,a.timeout)
+-        if a.command=='list': result=c.discover()
+-        elif a.command=='status': result=c.status()
+-        elif a.command=='describe': result=c.describe(a.route_id,a.processor_id,a.unique_id)
+-        else: result=c.request_editor(a.route_id,a.processor_id,a.unique_id,a.visible=='true',a.execute)
+-        c.write('outcome.json',result); print(json.dumps(result,indent=2));return 0
+-    except ControlError as e:
+-        result={'state':e.classification,'error':str(e),'code':e.code,'details':e.details,'automaticRetry':False}
+-        if 'c' in locals():c.write('outcome.json',result)
+-        print(json.dumps(result,indent=2));return 2
+-    except (OSError,ValueError,KeyError) as e:
+-        print(json.dumps({'state':'client_setup_or_schema_error','error':str(e),'automaticRetry':False},indent=2));return 2
+-
+-if __name__=='__main__':raise SystemExit(main())
+diff --git a/tools/solunaria/test_mcp_client.py b/tools/solunaria/test_mcp_client.py
+deleted file mode 100644
+index fc4175d3ae5460fc275eac2f30a3721d7709698e..0000000000000000000000000000000000000000
+--- a/tools/solunaria/test_mcp_client.py
++++ /dev/null
+@@ -1,127 +0,0 @@
+-"""Synthetic loopback HTTP integration tests. Never connects to native Ardour."""
+-import json
+-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+-from pathlib import Path
+-import tempfile
+-import threading
+-import unittest
+-import mcp_client as m
+-
+-def schema(props,required=()):
+-    return {'type':'object','properties':props,'required':list(required),'additionalProperties':False}
+-S={'type':'string'}; B={'type':'boolean'}; I={'type':'integer','minimum':0}
+-TOOLS=[{'name':name,'inputSchema':sc} for name,sc in [
+-    ('session_get_info',schema({})),
+-    ('tracks_list',schema({'includeHidden':B})),
+-    ('track_get_info',schema({'id':S},['id'])),
+-    ('plugin_get_description',schema({'id':S,'pluginIndex':I},['id','pluginIndex'])),
+-    ('plugin_set_editor_visible',schema({'routeId':S,'processorId':S,'expectedUniqueId':S,'visible':B},
+-        ['routeId','processorId','expectedUniqueId','visible']))]]
+-
+-class Handler(BaseHTTPRequestHandler):
+-    def log_message(self,*args): pass
+-    def do_POST(self):
+-        req=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+-        self.server.requests.append(req)
+-        response={'jsonrpc':'2.0','id':req['id']}
+-        method=req['method']
+-        if method=='initialize': result={'serverInfo':{'name':'ardour-mcp-http','version':'synthetic'}}
+-        elif method=='tools/list': result={'tools':[t for t in TOOLS if not (self.server.hide_editor and t['name']=='plugin_set_editor_visible')]}
+-        else:
+-            name=req['params']['name']; args=req['params']['arguments']; result={}
+-            if name=='session_get_info': result={'structuredContent':{'name':'Synthetic calibration','sampleRate':48000}}
+-            elif name=='tracks_list': result={'structuredContent':{'tracks':[{'id':'10','name':'Master','type':'master'}]}}
+-            elif name=='track_get_info': result={'structuredContent':{'id':args['id'],'plugins':[{'index':0,'processorId':'20'}]}}
+-            elif name=='plugin_get_description': result={'structuredContent':{'plugin':{'index':0,'processorId':self.server.describe_processor,'uniqueId':'ozone-fixture'},'parameters':[]}}
+-            elif name=='plugin_set_editor_visible':
+-                if args['routeId']!='10' or args['processorId']!='20' or args['expectedUniqueId']!='ozone-fixture':
+-                    response['error']={'code':-32602,'message':'Identity mismatch'}
+-                elif self.server.editor_error:
+-                    response['error']={'code':self.server.editor_error,'message':'Synthetic unavailable/cancelled/indeterminate'}
+-                else:
+-                    self.server.editor_requests.append(args['visible'])
+-                    result={'structuredContent':{**{k:args[k] for k in ['routeId','processorId','expectedUniqueId']},
+-                        'requestedVisible':args['visible'],'requestDispatched':True,'visibilityVerified':False,'requestState':'dispatched'}}
+-        if 'error' not in response: response['result']=result
+-        raw=json.dumps(response).encode()
+-        self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
+-
+-class IntegrationTests(unittest.TestCase):
+-    def setUp(self):
+-        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+-        self.server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+-        self.server.requests=[];self.server.editor_requests=[];self.server.editor_error=None
+-        self.server.hide_editor=False;self.server.describe_processor='20'
+-        self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
+-        self.addCleanup(self.close)
+-        self.url=f'http://127.0.0.1:{self.server.server_port}/mcp'
+-        self.c=m.Client(self.url,Path(self.temp.name)/'receipts')
+-    def close(self):
+-        self.server.shutdown();self.server.server_close();self.thread.join(timeout=2)
+-    def test_status_discovers_actual_tools_and_route_processor(self):
+-        status=self.c.status()
+-        self.assertEqual(status['routeDetails'][0]['structuredContent']['plugins'][0]['processorId'],'20')
+-        self.assertEqual(status['pluginDescriptions'][0]['description']['structuredContent']['plugin']['uniqueId'],'ozone-fixture')
+-        self.assertTrue((self.c.receipts/'0001-intent.json').is_file())
+-        self.assertTrue((self.c.receipts/'0001-response.json').is_file())
+-    def test_dryrun_never_sends_editor_call(self):
+-        r=self.c.request_editor('10','20','ozone-fixture',True)
+-        self.assertEqual(r['state'],'planned_no_editor_request');self.assertEqual(self.server.editor_requests,[])
+-    def test_repeated_open_close_are_explicit_single_dispatches_not_verified_windows(self):
+-        for visible in [True,True,False,False]:
+-            r=self.c.request_editor('10','20','ozone-fixture',visible,True)
+-            self.assertFalse(r['visibilityVerified']);self.assertEqual(r['state'],'dispatched_requires_window_observation')
+-        self.assertEqual(self.server.editor_requests,[True,True,False,False])
+-    def test_bad_decimal_id_refuses_before_network(self):
+-        with self.assertRaises(m.ControlError):self.c.request_editor('Master','20','ozone-fixture',True,True)
+-        self.assertEqual(self.server.requests,[])
+-    def test_unknown_numeric_route_refuses_without_editor_dispatch(self):
+-        with self.assertRaises(m.ControlError):self.c.request_editor('999','20','ozone-fixture',True,True)
+-        self.assertEqual(self.server.editor_requests,[])
+-    def test_processor_identity_change_refuses(self):
+-        self.server.describe_processor='21'
+-        with self.assertRaises(m.ControlError):self.c.request_editor('10','20','ozone-fixture',True,True)
+-        self.assertEqual(self.server.editor_requests,[])
+-    def test_expected_unique_id_refuses(self):
+-        with self.assertRaises(m.ControlError):self.c.request_editor('10','20','wrong-plugin',True,True)
+-        self.assertEqual(self.server.editor_requests,[])
+-    def test_provider_invalid_id_retains_error(self):
+-        with self.assertRaises(m.ControlError) as e:
+-            self.c.call('editor',{'routeId':'999','processorId':'20','expectedUniqueId':'ozone-fixture','visible':True},True)
+-        self.assertEqual(e.exception.code,-32602)
+-    def test_tool_not_advertised_no_guessing(self):
+-        self.server.hide_editor=True
+-        with self.assertRaises(m.ControlError):self.c.request_editor('10','20','ozone-fixture',True,True)
+-        self.assertEqual(self.server.editor_requests,[])
+-    def test_live_schema_rejects_wrong_type_before_call(self):
+-        self.c.discover();before=len(self.server.requests)
+-        with self.assertRaises(m.ControlError):self.c.call('editor',{'routeId':'10','processorId':'20','expectedUniqueId':'ozone-fixture','visible':1},True)
+-        self.assertEqual(before,len(self.server.requests))
+-    def test_unavailable_cancellation_and_indeterminate_never_retry(self):
+-        for code,classification in [(-32000,'provider_refused'),(-32001,'cancelled_before_dispatch'),(-32002,'indeterminate_do_not_retry')]:
+-            self.server.editor_error=code;before=sum(r.get('params',{}).get('name')=='plugin_set_editor_visible' for r in self.server.requests)
+-            with self.assertRaises(m.ControlError) as e:self.c.request_editor('10','20','ozone-fixture',True,True)
+-            self.assertEqual(e.exception.classification,classification)
+-            after=sum(r.get('params',{}).get('name')=='plugin_set_editor_visible' for r in self.server.requests)
+-            self.assertEqual(after-before,1)
+-    def test_endpoint_remote_credentials_and_path_denied(self):
+-        for url in ['https://127.0.0.1:4820/mcp','http://example.com:4820/mcp','http://127.0.0.1.evil:4820/mcp',
+-                    'http://user@127.0.0.1:4820/mcp','http://127.0.0.1:4820/other','http://127.0.0.1:4820/mcp?x=1']:
+-            with self.assertRaises(m.ControlError):m.endpoint(url)
+-    def test_loopback_ipv6_and_localhost(self):
+-        self.assertEqual(m.endpoint('http://localhost:4820/mcp'),'http://127.0.0.1:4820/mcp')
+-        self.assertEqual(m.endpoint('http://[::1]:4820/mcp'),'http://[::1]:4820/mcp')
+-    def test_transport_timeout_has_intent_failure_and_no_retry(self):
+-        class Broken:
+-            calls=0
+-            def open(self,*args,**kw):
+-                self.calls+=1
+-                raise TimeoutError('synthetic request timeout')
+-        broken=Broken();self.c.opener=broken
+-        with self.assertRaises(m.ControlError) as e:self.c.rpc('tools/call',{'name':'plugin_set_editor_visible'},True)
+-        self.assertEqual(e.exception.classification,'indeterminate_do_not_retry')
+-        self.assertEqual(broken.calls,1)
+-        self.assertTrue((self.c.receipts/'0001-intent.json').is_file())
+-        self.assertTrue((self.c.receipts/'0001-failure.json').is_file())
+-
+-if __name__=='__main__':unittest.main()
+diff --git a/tools/solunaria/test_mcp_dispatch.py b/tools/solunaria/test_mcp_dispatch.py
+deleted file mode 100644
+index 341173af4a939e2fcae8e8e7f83934d41594982c..0000000000000000000000000000000000000000
+--- a/tools/solunaria/test_mcp_dispatch.py
++++ /dev/null
+@@ -1,53 +0,0 @@
+-"""Compile/run the actual source helper bodies with a fake EventLoop. No Ardour/GUI."""
+-import json,pathlib,subprocess,tempfile,unittest
+-ROOT=pathlib.Path(__file__).resolve().parents[2]
+-class EditorDispatchTests(unittest.TestCase):
+- def test_compiled_actual_queue_and_security_helpers(self):
+-  source=(ROOT/'libs/surfaces/mcp_http/mcp_http_server.cc').read_text();helpers=source[source.index('static bool\nstrict_editor_id'):source.index('// end native-control-01 helpers')]
+-  harness=r'''
+-#include <cassert>
+-#include <string>
+-#include <functional>
+-#include <condition_variable>
+-#include <mutex>
+-#include <memory>
+-#include <thread>
+-#include <limits>
+-#include <cstdint>
+-#include <stdexcept>
+-#define MISSING_INVALIDATOR nullptr
+-namespace PBD { struct ID { std::string value; explicit ID(std::string v):value(v){} }; struct EventLoop {std::function<void()> pending; std::function<void()> before; int mode=0; std::thread thread; bool call_slot(void*,std::function<void()> f) { if(mode==1)return false; if(mode==2){pending=f;return true;} if(mode==3){thread=std::thread(f);return true;} if(before)before(); f();return true;} ~EventLoop(){if(thread.joinable())thread.join();}}; }
+-'''+helpers+r'''
+-int main(){
+- assert(strict_editor_id("0") && strict_editor_id("18446744073709551615"));
+- for(auto s:{"", "Frank", "-1", "+1", "01", "1.0", "18446744073709551616", "1 ", " 1"}) assert(!strict_editor_id(s));
+- assert(local_http_origin_allowed("127.0.0.1:4820","",4820));
+- assert(local_http_origin_allowed("localhost:4820","http://localhost:4820",4820));
+- for(auto s:{"null","https://evil.test","http://127.0.0.1:4820.evil","http://localhost:4820","http://127.0.0.1:9999"}) assert(!local_http_origin_allowed("127.0.0.1:4820",s,4820));
+- assert(!local_http_origin_allowed("evil.test:4820","",4820));assert(!local_http_origin_allowed("127.0.0.1:4820.evil","",4820));
+- struct Route {};
+- struct Session { std::shared_ptr<Route> member; std::shared_ptr<Route> route_by_id(PBD::ID id) {return id.value=="7"?member:nullptr;} } session;
+- auto retained=std::make_shared<Route>();session.member=retained;assert(editor_route_is_current(&session,retained,"7"));
+- PBD::EventLoop delayed;int opens=0;delayed.before=[&]{session.member.reset();};
+- auto removed=queue_editor_request(&delayed,[&]{if(!editor_route_is_current(&session,retained,"7"))return std::string("route removed");++opens;return std::string();},10);assert(removed.code==-32000 && opens==0); // retained route still alive, session membership gone
+- session.member=std::make_shared<Route>();assert(!editor_route_is_current(&session,retained,"7")); // same ID replaced with other object
+- session.member=retained;assert(!editor_route_is_current(&session,retained,"8"));
+- int calls=0;assert(queue_editor_request(nullptr,[&]{++calls;return "";},5).code==-32000);
+- PBD::EventLoop loop;loop.mode=1;assert(queue_editor_request(&loop,[&]{++calls;return "";},5).code==-32000);assert(calls==0);
+- loop.mode=2;assert(queue_editor_request(&loop,[&]{++calls;return "";},5).code==-32001);loop.pending();assert(calls==0); // late callback after cancelled waiter is safe and inert
+- loop.mode=0;auto success=queue_editor_request(&loop,[&]{++calls;return "";},5);assert(success.dispatched && success.code==0 && calls==1);
+- assert(queue_editor_request(&loop,[]{return "identity changed";},5).code==-32000);
+- assert(queue_editor_request(&loop,[]()->std::string{throw std::runtime_error("GUI failure");},5).code==-32000);
+- loop.mode=3;auto slow=queue_editor_request(&loop,[]{std::this_thread::sleep_for(std::chrono::milliseconds(80));return "";},20);assert(slow.code==-32002);loop.thread.join(); // running GUI work is disclosed, not claimed cancelled
+-}
+-'''
+-  with tempfile.TemporaryDirectory() as t:
+-   p=pathlib.Path(t);(p/'test.cc').write_text(harness);subprocess.run(['clang++','-std=c++17','-Wall','-Wextra','-Werror','-pthread',str(p/'test.cc'),'-o',str(p/'test')],check=True,capture_output=True);subprocess.run([str(p/'test')],check=True)
+- def test_tool_schema_and_exact_discovery(self):
+-  raw=(ROOT/'libs/surfaces/mcp_http/tools_json.inc').read_text();data=json.loads(raw[raw.index('{'):raw.rindex('}')+1]);tool=next(t for t in data['tools'] if t['name']=='plugin_set_editor_visible');schema=tool['inputSchema'];self.assertEqual(set(schema['required']),{'routeId','processorId','expectedUniqueId','visible'});self.assertFalse(schema['additionalProperties']);self.assertEqual(schema['properties']['visible']['type'],'boolean')
+-  source=(ROOT/'libs/surfaces/mcp_http/mcp_http_server.cc').read_text();self.assertIn('p->id ().to_s ()',source);self.assertIn('proc->id ().to_s ()',source);self.assertIn('"127.0.0.1"; // private native control only',source)
+- def test_visibility_contract_does_not_force_native_editor(self):
+-  source=(ROOT/'libs/surfaces/mcp_http/mcp_http_server.cc').read_text();handler=source.split('if (tool_name == "plugin/set_editor_visible") {',1)[1].split('if (tool_name == "plugin/list_available")',1)[0]
+-  self.assertIn('p->ShowUI ()',handler);self.assertNotIn('set_custom_ui_mode',handler);self.assertNotIn('edit_processor',handler)
+-  raw=(ROOT/'libs/surfaces/mcp_http/tools_json.inc').read_text();data=json.loads(raw[raw.index('{'):raw.rindex('}')+1]);tool=next(t for t in data['tools'] if t['name']=='plugin_set_editor_visible');self.assertEqual(set(tool['inputSchema']['properties']),{'routeId','processorId','expectedUniqueId','visible'})
+-if __name__=='__main__':unittest.main()

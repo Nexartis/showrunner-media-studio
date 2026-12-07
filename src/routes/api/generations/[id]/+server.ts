@@ -51,6 +51,10 @@ export const GET: RequestHandler = async (event) => {
 						404
 					);
 		} catch (error) {
+			if (error instanceof StudioProjectAccessError)
+				return apiError(error.errorClass, error.message, requestId(), error.status);
+			if (error instanceof CloudGenerationError)
+				return apiError(error.code, error.message, requestId(), error.status);
 			return platformGuardResponse(error);
 		}
 	}

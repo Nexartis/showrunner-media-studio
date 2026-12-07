@@ -1,11 +1,27 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
-import type {} from './src/deno-desktop.d.ts';
 import { join } from 'node:path';
+import type {} from './src/deno-desktop.d.ts';
 import { resolveStudioOrigin } from './src/attach.ts';
-import { createDesktopHandler } from './src/server.ts';
+import {
+	planBundledRuntime,
+	resolveDesktopDataDir,
+	resolveFfmpegPaths,
+	startBundledStudio,
+	type BundledRuntimeHandle
+} from './src/runtime.ts';
+import {
+	acquireDesktopInstanceLock,
+	createDesktopHandler,
+	createHardwareAccelerationProbe,
+	desktopLockPath,
+	focusExistingDesktopWindow,
+	probeHardwareAcceleration,
+	releaseDesktopInstanceLock,
+	updateDesktopInstanceLockPort
+} from './src/server.ts';
 
 export const WINDOW_CONFIG = {
-	title: 'Showrunner Media Studio · The AI Music Video Show',
+	title: 'Showrunner Media Studio',
 	width: 1480,
 	height: 960
 };
@@ -13,34 +29,138 @@ export const WINDOW_CONFIG = {
 export const DESKTOP_SERVE_PORT = 5180;
 
 async function main(): Promise<void> {
-	const workspaceRoot = Deno.env.get('CUBICLE_WORKSPACE') || Deno.cwd();
-	console.log(`[showrunner-desktop] booting desktop container from workspace: ${workspaceRoot}`);
+	const explicitWorkspace = Deno.env.get('CUBICLE_WORKSPACE')?.trim() || '';
+	const cwd = Deno.cwd();
+	const hasWritableWorkspace = Boolean(explicitWorkspace) || (cwd !== '/' && cwd !== '');
+	const workspaceRoot = explicitWorkspace || (hasWritableWorkspace ? cwd : resolveDesktopDataDir());
+	const lockPath = explicitWorkspace
+		? desktopLockPath(explicitWorkspace)
+		: join(resolveDesktopDataDir(), 'media-studio-desktop.lock.json');
+	console.log(`[showrunner-desktop] booting desktop container (data/workspace: ${workspaceRoot})`);
 
-	const attach = await resolveStudioOrigin(workspaceRoot);
+	// Single-instance guard: classify before binding so a second launch exits
+	// with a clear message instead of an unclassified AddrInUse.
+	const ownership = await acquireDesktopInstanceLock({
+		lockPath,
+		port: DESKTOP_SERVE_PORT,
+		checkout: workspaceRoot
+	});
+	if (ownership.status === 'existing') {
+		const holder = ownership.pid === undefined ? '' : ` (pid ${ownership.pid})`;
+		console.log(
+			`[showrunner-desktop] already running at http://127.0.0.1:${ownership.port}${holder}; focusing the existing window.`
+		);
+		await focusExistingDesktopWindow();
+		return;
+	}
+	if (ownership.status === 'port_in_use') {
+		console.error(
+			`[showrunner-desktop] desktop_port_in_use: 127.0.0.1:${ownership.port} is held by a process this launch cannot prove it owns. Close the other instance or free the port.`
+		);
+		Deno.exit(1);
+	}
+
+	let attach = await resolveStudioOrigin(workspaceRoot);
 	console.log(
 		`[showrunner-desktop] studio origin resolved: ${attach.origin} (online=${attach.ok})`
 	);
+	// A machine that has never run pnpm has no local Studio: start the runtime
+	// that ships inside the bundle, then attach to it.
+	let bundled: BundledRuntimeHandle | null = null;
+	if (!attach.ok) {
+		const plan = planBundledRuntime();
+		if (!plan) {
+			console.log('[showrunner-desktop] bundled_runtime_absent: no StudioRuntime in this bundle');
+		} else {
+			bundled = await startBundledStudio(plan);
+			if (bundled) {
+				attach = { ok: true, origin: bundled.origin, isDev: false };
+				console.log(`[showrunner-desktop] bundled studio runtime ready at ${attach.origin}`);
+			}
+		}
+	}
+
+	const resolvedFfmpeg = resolveFfmpegPaths(Deno.build.os);
+	const probeAcceleration = createHardwareAccelerationProbe(() =>
+		probeHardwareAcceleration(resolvedFfmpeg.ffmpeg)
+	);
+	const acceleration = await probeAcceleration();
+	const accelerationLabel = acceleration === 'videotoolbox'
+		? 'Apple VideoToolbox (h264_videotoolbox probe confirmed)'
+		: acceleration === 'nvenc'
+		? 'NVIDIA NVENC (h264_nvenc probe confirmed)'
+		: acceleration === 'vaapi'
+		? 'Linux VA-API (h264_vaapi probe confirmed)'
+		: acceleration === 'software'
+		? 'software (CPU libx264)'
+		: 'unknown (ffmpeg encoder probe unavailable)';
 
 	const handler = createDesktopHandler({
 		studioOrigin: attach.origin,
 		workspaceRoot,
-		fontFile: join(workspaceRoot, 'static', 'fonts', 'inter-700-normal.ttf')
+		probeHardwareAcceleration: probeAcceleration,
+		resolveStudioOrigin: async () =>
+			bundled?.origin ?? (await resolveStudioOrigin(workspaceRoot)).origin
 	});
 
-	const server = Deno.serve(
-		{
-			port: DESKTOP_SERVE_PORT,
-			hostname: '127.0.0.1'
-		},
-		handler
-	);
+	const controller = new AbortController();
+	let server: Deno.HttpServer;
+	try {
+		server = Deno.serve(
+			{
+				port: DESKTOP_SERVE_PORT,
+				hostname: '127.0.0.1',
+				signal: controller.signal
+			},
+			handler
+		);
+	} catch (error) {
+		bundled?.stop();
+		await releaseDesktopInstanceLock(lockPath);
+		const code = (error as { code?: string } | null)?.code;
+		console.error(
+			`[showrunner-desktop] desktop_port_in_use: cannot bind 127.0.0.1:${DESKTOP_SERVE_PORT}${code ? ` (${code})` : ''}.`
+		);
+		Deno.exit(1);
+	}
 	const activePort = (server.addr as Deno.NetAddr).port;
+	if (activePort !== DESKTOP_SERVE_PORT) {
+		await updateDesktopInstanceLockPort(lockPath, activePort);
+	}
 
 	const appUrl = `http://127.0.0.1:${activePort}/`;
 	console.log(`[showrunner-desktop] local gateway ready at ${appUrl}`);
-	console.log(
-		`[showrunner-desktop] hardware acceleration: ${Deno.build.os === 'darwin' ? 'Apple Silicon VideoToolbox (Enabled)' : 'Software libx264'}`
-	);
+	console.log(`[showrunner-desktop] hardware acceleration: ${accelerationLabel}`);
+
+	let shuttingDown = false;
+	const shutdown = async (signal: string): Promise<void> => {
+		if (shuttingDown) return;
+		shuttingDown = true;
+		console.log(`[showrunner-desktop] received ${signal}; shutting down`);
+		try {
+			controller.abort();
+		} catch {
+			// Already aborted.
+		}
+		try {
+			await server.shutdown();
+		} catch {
+			// Server already stopped.
+		}
+		bundled?.stop();
+		await releaseDesktopInstanceLock(lockPath);
+		Deno.exit(0);
+	};
+
+	for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+		try {
+			Deno.addSignalListener(signal, () => {
+				void shutdown(signal);
+			});
+		} catch {
+			// Signal unsupported on this platform (e.g. SIGTERM on Windows).
+		}
+	}
 
 	// Adopt implicit window when running under `deno desktop`
 	if (typeof Deno.BrowserWindow === 'function') {
@@ -60,7 +180,12 @@ async function main(): Promise<void> {
 		);
 	}
 
-	await server.finished;
+	try {
+		await server.finished;
+	} finally {
+		bundled?.stop();
+		await releaseDesktopInstanceLock(lockPath);
+	}
 }
 
 if (import.meta.main) {

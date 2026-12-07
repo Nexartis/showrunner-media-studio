@@ -34,7 +34,10 @@ let healthError = null;
 
 for (const origin of candidateOrigins) {
 	try {
-		const res = await fetch(`${origin}/api/health`, { redirect: 'error', signal: AbortSignal.timeout(1500) });
+		const res = await fetch(`${origin}/api/health`, {
+			redirect: 'error',
+			signal: AbortSignal.timeout(1500)
+		});
 		if (res.ok) {
 			healthResponse = res;
 			healthBody = await res.json();
@@ -55,8 +58,30 @@ if (healthResponse && healthBody) {
 	]);
 	checks.push(['local runtime', healthBody?.data?.runtime === 'local']);
 } else {
-	checks.push(['loopback health', false, healthError instanceof Error ? healthError.message : String(healthError)]);
+	checks.push([
+		'loopback health',
+		false,
+		healthError instanceof Error ? healthError.message : String(healthError)
+	]);
 }
-for (const [name, passed, detail] of checks)
-	console.log(`${passed ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
-if (checks.some(([, passed]) => !passed)) process.exitCode = 1;
+const failed = checks.some(([, passed]) => !passed);
+if (process.argv.includes('--json')) {
+	console.log(
+		JSON.stringify(
+			{
+				ok: !failed,
+				checks: checks.map(([name, passed, detail]) => ({
+					name,
+					passed,
+					...(detail ? { detail } : {})
+				}))
+			},
+			null,
+			2
+		)
+	);
+} else {
+	for (const [name, passed, detail] of checks)
+		console.log(`${passed ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
+}
+if (failed) process.exitCode = 1;

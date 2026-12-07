@@ -44,11 +44,20 @@ jobs:
       - name: Install ffmpeg (fixture media pipeline runtime)
         run: |
           if [ "$RUNNER_OS" = "macOS" ]; then
-            brew install ffmpeg
+            brew install ffmpeg-full
+            printf '%s\n' "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
           else
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends ffmpeg
           fi
+      - name: Verify FFmpeg text and probe capabilities
+        run: |
+          ffmpeg -hide_banner -filters > "$RUNNER_TEMP/media-studio-ffmpeg-filters.txt"
+          if ! grep -Eq '(^|[[:space:]])drawtext[[:space:]]' "$RUNNER_TEMP/media-studio-ffmpeg-filters.txt"; then
+            echo "::error::FFmpeg drawtext is required by the fixture render pipeline"
+            exit 1
+          fi
+          ffprobe -hide_banner -version
       - run: pnpm run validate:foundation
       - run: pnpm run security:audit
       - run: pnpm run security:secrets
@@ -78,6 +87,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Verify FFmpeg text and probe capabilities
+        run: |
+          ffmpeg -hide_banner -filters > "$RUNNER_TEMP/media-studio-ffmpeg-filters.txt"
+          if ! grep -Eq '(^|[[:space:]])drawtext[[:space:]]' "$RUNNER_TEMP/media-studio-ffmpeg-filters.txt"; then
+            echo "::error::FFmpeg drawtext is required by the fixture render pipeline"
+            exit 1
+          fi
+          ffprobe -hide_banner -version
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm run test:e2e
 

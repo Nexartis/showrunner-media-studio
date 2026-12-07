@@ -1,0 +1,704 @@
+// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// Copyright (c) 2026 Nexartis, LLC. All rights reserved.
+//
+// Unified Multi-Source Showrunner + OCME Registry (ocmeco.org) Catalog Loader.
+// Fans out across all enabled Showrunners AND ocmeco.org (filtered by creator
+// tags like `ocme` / `aimv`) under a single proactively-refreshed Sentinel session,
+// deduplicating by Content DID with Showrunner-first precedence so multi-posted
+// videos inherit both their sanctioned Showrunner download route AND ocmeco tags.
+
+import type { ShowrunnerContentItem } from '$lib/showrunner/contracts';
+import {
+	absorbDesktopSetCookieRotation,
+	buildDesktopAuthHeaders,
+	clearDesktopSessionNeedsReconnect,
+	ensureFreshDesktopSession,
+	markDesktopSessionNeedsReconnect,
+	readStoredDesktopSession,
+	refreshDesktopShowrunnerTokens,
+	resolveConfiguredSources,
+	type ConfiguredContentSource,
+	type StoredDesktopShowrunnerSession
+} from './local-showrunner-session';
+import { ClassifiedError, classifyHttpStatus, withRetry } from './resilience';
+import { fetchLiveShowrunnerCommand, type LiveCommandResult } from './showrunner-live';
+
+export interface SourceFetchSummary {
+	sourceId: string;
+	sourceType: 'showrunner' | 'ocmeco';
+	sourceName: string;
+	baseUrl: string;
+	ok: boolean;
+	itemCount: number;
+	totalScanned?: number;
+	tags?: string[];
+	code?: string;
+	message?: string;
+}
+
+export interface UnifiedCatalogResult extends LiveCommandResult {
+	sourcesSummary: SourceFetchSummary[];
+}
+
+interface RawOcmeMedia {
+	id?: string;
+	did?: string;
+	mediaDid?: string;
+	duration?: number;
+	durationSeconds?: number;
+}
+
+interface RawOcmeContentRow {
+	id?: string;
+	did?: string;
+	title?: string;
+	description?: string | null;
+	keywords?: string | string[] | null;
+	tags?: string[] | null;
+	status?: string | null;
+	createdAt?: string | number | null;
+	creatorEmail?: string | null;
+	creatorName?: string | null;
+	creatorDid?: string | null;
+	contentType?: string | null;
+	genre?: string | null;
+	duration?: number | null;
+	durationSeconds?: number | null;
+	media?: RawOcmeMedia[] | null;
+	mediaIds?: string | string[] | null;
+	originApp?: string | null;
+	originShowrunnerDid?: string | null;
+	surfaceClass?: string | null;
+	derivedFrom?: string | null;
+	brandedMediaDid?: string | null;
+	deactivated?: boolean | number | null;
+}
+
+const BRANDED_TITLE_SUFFIX_RE = /\(\s*branded\s*\)\s*$/iu;
+const DIRECT_AIMVS_HOST_RE = /(?:^|\.)musicvideoshow\.ai$/iu;
+
+export function isDirectMusicVideoShowSource(baseUrl?: string | null): boolean {
+	if (!baseUrl) return false;
+	try {
+		return DIRECT_AIMVS_HOST_RE.test(new URL(baseUrl).hostname);
+	} catch {
+		return false;
+	}
+}
+
+export function isSameSourceOrigin(a?: string | null, b?: string | null): boolean {
+	if (!a || !b) return false;
+	try {
+		return new URL(a).origin.toLowerCase() === new URL(b).origin.toLowerCase();
+	} catch {
+		return a.trim().replace(/\/+$/u, '').toLowerCase() === b.trim().replace(/\/+$/u, '').toLowerCase();
+	}
+}
+
+export function isAlreadyBrandedSubmission(item: {
+	title?: string | null;
+	surfaceClass?: string | null;
+	derivedFrom?: string | null;
+	brandedMediaDid?: string | null;
+	assignmentStatus?: string | null;
+	status?: string | null;
+}): boolean {
+	if (item.surfaceClass && item.surfaceClass !== 'personal_upload') return true;
+	if (item.derivedFrom) return true;
+	if (item.brandedMediaDid) return true;
+	if (
+		item.assignmentStatus === 'branded_approved' ||
+		item.assignmentStatus === 'branded_pending_approval' ||
+		item.assignmentStatus === 'completed' ||
+		item.assignmentStatus === 'source_withdrawn' ||
+		item.assignmentStatus === 'archived'
+	) {
+		return true;
+	}
+	if (item.status === 'approved' || item.status === 'published') return true;
+	if (BRANDED_TITLE_SUFFIX_RE.test(item.title ?? '')) return true;
+	return false;
+}
+
+export function passesSourceTagEligibility(
+	item: {
+		tags?: string[];
+		originApp?: string | null;
+		description?: string | null;
+		title?: string | null;
+		sourceBaseUrl?: string | null;
+		sourceType?: 'showrunner' | 'ocmeco';
+	},
+	filterTags?: readonly string[] | null,
+	options?: { primaryShowrunnerBaseUrl?: string | null }
+): boolean {
+	// Videos in the operator's primary connected Showrunner queue (including musicvideoshow.ai)
+	// were explicitly submitted to that Showrunner and never require extra free-text tags.
+	if (item.sourceType === 'showrunner') {
+		if (
+			(options?.primaryShowrunnerBaseUrl &&
+				isSameSourceOrigin(item.sourceBaseUrl, options.primaryShowrunnerBaseUrl)) ||
+			isDirectMusicVideoShowSource(item.sourceBaseUrl)
+		) {
+			return true;
+		}
+	}
+
+	// Only apply tag filtering when a source explicitly configures non-empty tags
+	// (e.g. an opt-in cross-Showrunner or ocmeco.org discovery feed).
+	const effectiveFilter = Array.isArray(filterTags)
+		? filterTags.map((t) => t.trim().replace(/^#+/u, '')).filter(Boolean)
+		: [];
+	if (effectiveFilter.length === 0) {
+		return true;
+	}
+
+	const tags = item.tags?.length
+		? item.tags
+		: parseOcmeTags({ title: item.title, description: item.description });
+	return matchesOcmeTagFilter(
+		{
+			tags,
+			originApp: item.originApp,
+			description: item.description,
+			title: item.title
+		},
+		effectiveFilter,
+		false
+	);
+}
+
+export function parseOcmeTags(row: {
+	keywords?: string | string[] | null;
+	tags?: string[] | null;
+	description?: string | null;
+	title?: string | null;
+}): string[] {
+	const out: string[] = [];
+	const seen = new Set<string>();
+	const add = (raw: string) => {
+		const clean = raw.trim().replace(/^#+/u, '');
+		if (!clean || clean.length > 64) return;
+		const key = clean.toLowerCase();
+		if (seen.has(key)) return;
+		seen.add(key);
+		out.push(clean);
+	};
+
+	if (Array.isArray(row.keywords)) {
+		for (const k of row.keywords) {
+			if (typeof k === 'string') add(k);
+		}
+	} else if (typeof row.keywords === 'string' && row.keywords.trim()) {
+		const trimmed = row.keywords.trim();
+		if (trimmed.startsWith('[')) {
+			try {
+				const parsed = JSON.parse(trimmed);
+				if (Array.isArray(parsed)) {
+					for (const k of parsed) {
+						if (typeof k === 'string') add(k);
+					}
+				}
+			} catch {
+				for (const part of trimmed.split(',')) add(part);
+			}
+		} else {
+			for (const part of trimmed.split(',')) add(part);
+		}
+	}
+
+	if (Array.isArray(row.tags)) {
+		for (const t of row.tags) {
+			if (typeof t === 'string') add(t);
+		}
+	}
+
+	// Also honor explicit #hashtags in description or title (e.g. #ocme, #aimv, #aimvs)
+	const prose = `${row.title ?? ''} ${row.description ?? ''}`;
+	for (const match of prose.matchAll(/#([A-Za-z0-9_-]{2,40})\b/gu)) {
+		add(match[1]);
+	}
+
+	return out;
+}
+
+export function matchesOcmeTagFilter(
+	row: {
+		tags: string[];
+		originApp?: string | null;
+		description?: string | null;
+		title?: string | null;
+	},
+	filterTags: readonly string[],
+	includeAllOriginUploads = false
+): boolean {
+	if (includeAllOriginUploads && row.originApp === 'ocmeco-org') {
+		return true;
+	}
+	const needles = filterTags
+		.map((t) => t.trim().replace(/^#+/u, '').toLowerCase())
+		.filter(Boolean);
+	if (needles.length === 0) return true;
+
+	const normalizedTags = row.tags.map((t) => t.toLowerCase());
+	const origin = (row.originApp ?? '').trim().toLowerCase();
+	const prose = `${row.title ?? ''} ${row.description ?? ''}`.toLowerCase();
+
+	for (const needle of needles) {
+		if (
+			normalizedTags.some(
+				(t) =>
+					t === needle ||
+					t === `${needle}s` ||
+					(needle === 'aimv' &&
+						(t === 'aimvs' || t === 'ai music video' || t === 'ai music video show')) ||
+					(needle === 'ocme' && (t === 'ocmeco' || t === 'ocme registry'))
+			)
+		) {
+			return true;
+		}
+		if (needle === 'aimv' && (origin === 'musicvideoshow-ai' || origin === 'aimv' || origin === 'aimvs')) {
+			return true;
+		}
+		if (prose.trim()) {
+			const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+			const wordRe =
+				needle === 'aimv'
+					? /\b(?:aimvs?|ai\s+music\s+video(?:\s+show)?|musicvideoshow)\b/iu
+					: needle === 'ocme'
+						? /\b(?:ocme|ocmeco)\b/iu
+						: new RegExp(`\\b${escaped}s?\\b`, 'iu');
+			if (wordRe.test(prose)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+function firstOcmeMediaDid(row: RawOcmeContentRow, contentDid: string): string {
+	if (Array.isArray(row.media) && row.media.length > 0) {
+		const m = row.media[0];
+		const id = m?.did || m?.mediaDid || m?.id;
+		if (typeof id === 'string' && id.trim()) return id.trim();
+	}
+	if (Array.isArray(row.mediaIds) && typeof row.mediaIds[0] === 'string') {
+		return row.mediaIds[0];
+	}
+	if (typeof row.mediaIds === 'string' && row.mediaIds.trim()) {
+		try {
+			const parsed = JSON.parse(row.mediaIds);
+			if (Array.isArray(parsed) && typeof parsed[0] === 'string') return parsed[0];
+		} catch {
+			return row.mediaIds.trim();
+		}
+	}
+	return contentDid.replace(':content:', ':media:');
+}
+
+function normalizeIsoTimestamp(value: string | number | null | undefined): string {
+	if (typeof value === 'number') {
+		const ms = value > 1e12 ? value : value * 1000;
+		return new Date(ms).toISOString();
+	}
+	if (typeof value === 'string' && value.trim()) {
+		const parsed = Date.parse(value);
+		if (!Number.isNaN(parsed)) return new Date(parsed).toISOString();
+	}
+	return new Date().toISOString();
+}
+
+export async function fetchOcmeSourceItems(
+	source: ConfiguredContentSource,
+	session: StoredDesktopShowrunnerSession,
+	options: { sessionPath?: string; fetchFn?: typeof fetch; maxPages?: number } = {}
+): Promise<{
+	ok: boolean;
+	items: ShowrunnerContentItem[];
+	totalScanned: number;
+	code?: string;
+	message?: string;
+}> {
+	const fetchFn = options.fetchFn ?? fetch;
+	const maxPages = Math.max(1, Math.min(8, options.maxPages ?? 4));
+	const pageSize = 100;
+	const filterTags = Array.isArray(source.tags) ? source.tags.filter(Boolean) : [];
+	const items: ShowrunnerContentItem[] = [];
+	let totalScanned = 0;
+	let currentSession = session;
+
+	for (let page = 0; page < maxPages; page += 1) {
+		const offset = page * pageSize;
+		const url = `${source.baseUrl}/api/content/all?limit=${pageSize}&offset=${offset}`;
+		const fetchPage = async () =>
+			withRetry(
+				async () => {
+					const res = await fetchFn(url, {
+						headers: buildDesktopAuthHeaders(currentSession),
+						redirect: 'error',
+						cache: 'no-store',
+						signal: AbortSignal.timeout(15_000)
+					});
+					if (!res.ok) {
+						const info = classifyHttpStatus(res.status, res.headers.get('retry-after'), url);
+						if (info.disposition === 'transient') {
+							try {
+								await res.body?.cancel();
+							} catch {
+								// ignore
+							}
+							throw new ClassifiedError(info);
+						}
+					}
+					return res;
+				},
+				{ maxAttempts: 3, baseDelayMs: 600, maxDelayMs: 5_000 }
+			);
+
+		let response: Response;
+		try {
+			response = await fetchPage();
+		} catch (cause) {
+			return {
+				ok: page > 0,
+				items,
+				totalScanned,
+				code: 'ocmeco_unreachable',
+				message: cause instanceof Error ? cause.message : 'Unable to reach ocmeco.org'
+			};
+		}
+
+		currentSession = absorbDesktopSetCookieRotation(response, currentSession, options.sessionPath);
+
+		if (response.status === 401 || response.status === 403) {
+			const refreshed = await refreshDesktopShowrunnerTokens({
+				session: currentSession,
+				sessionPath: options.sessionPath,
+				fetchFn
+			});
+			if (refreshed.ok) {
+				currentSession = refreshed.session;
+				try {
+					response = await fetchPage();
+					currentSession = absorbDesktopSetCookieRotation(
+						response,
+						currentSession,
+						options.sessionPath
+					);
+				} catch (cause) {
+					return {
+						ok: page > 0,
+						items,
+						totalScanned,
+						code: 'ocmeco_unreachable',
+						message: cause instanceof Error ? cause.message : 'Unable to reach ocmeco.org'
+					};
+				}
+			}
+		}
+
+		if (response.status === 401 || response.status === 403) {
+			return {
+				ok: false,
+				items: [],
+				totalScanned,
+				code: 'showrunner_auth_required',
+				message: `ocmeco.org returned HTTP ${response.status}. Reconnect your Sentinel session or verify broadcaster role.`
+			};
+		}
+		if (!response.ok) {
+			return {
+				ok: page > 0,
+				items,
+				totalScanned,
+				code: `ocmeco_http_${response.status}`,
+				message: `ocmeco.org returned HTTP ${response.status}.`
+			};
+		}
+
+		const payload = (await response.json()) as {
+			data?: { content?: RawOcmeContentRow[]; hasMore?: boolean; total?: number };
+			content?: RawOcmeContentRow[];
+		};
+		const rows = payload.data?.content ?? payload.content ?? [];
+		totalScanned += rows.length;
+
+		for (const row of rows) {
+			const contentDid = (row.did || row.id || '').trim();
+			if (!contentDid) continue;
+			if (row.deactivated) continue;
+			const rawStatus = String(row.status ?? 'active').toLowerCase();
+			if (['deleted', 'deactivated', 'archived', 'pending_deletion'].includes(rawStatus)) continue;
+			// Never re-ingest already branded team variants as raw submissions
+			if (row.surfaceClass && row.surfaceClass !== 'personal_upload') continue;
+			if (row.derivedFrom || row.brandedMediaDid) continue;
+			if (BRANDED_TITLE_SUFFIX_RE.test(row.title ?? '')) continue;
+
+			const tags = parseOcmeTags(row);
+			if (filterTags.length > 0) {
+				const directOriginMvs =
+					isDirectMusicVideoShowSource(currentSession.showrunnerBaseUrl) &&
+					(row.originApp ?? '').trim().toLowerCase() === 'musicvideoshow-ai';
+				if (
+					!directOriginMvs &&
+					!matchesOcmeTagFilter(
+						{ tags, originApp: row.originApp, description: row.description, title: row.title },
+						filterTags,
+						false
+					)
+				) {
+					continue;
+				}
+			}
+
+			const isSelfOwner =
+				Boolean(row.creatorEmail) &&
+				row.creatorEmail!.trim().toLowerCase() === currentSession.email.trim().toLowerCase();
+
+			items.push({
+				contentDid,
+				mediaDid: firstOcmeMediaDid(row, contentDid),
+				title: (row.title || 'Untitled').trim(),
+				description: typeof row.description === 'string' ? row.description : '',
+				creatorName: (row.creatorName || 'Unknown creator').trim(),
+				creatorEmail: (row.creatorEmail || '').trim(),
+				creatorDid: (row.creatorDid || '').trim(),
+				durationSeconds: Number(row.durationSeconds ?? row.duration ?? row.media?.[0]?.durationSeconds ?? row.media?.[0]?.duration ?? 0),
+				genre: row.genre || tags[0] || row.contentType || 'AI Music Video',
+				format: row.contentType || 'music_video',
+				status: 'pending_review',
+				assignedTo: null,
+				thumbnailUrl: '/assets/ai-logo-coral.png',
+				sourceId: source.id,
+				sourceType: 'ocmeco',
+				sourceName: source.name,
+				sourceBaseUrl: source.baseUrl,
+				tags,
+				originApp: row.originApp ?? 'ocmeco-org',
+				downloadPolicy: isSelfOwner ? 'owner' : 'public_showcase',
+				createdAt: normalizeIsoTimestamp(row.createdAt)
+			});
+		}
+
+		if (!payload.data?.hasMore || rows.length < pageSize) break;
+	}
+
+	return { ok: true, items, totalScanned };
+}
+
+/**
+ * Fetch and unify submissions across ALL enabled Showrunners AND OCME Registry
+ * (`ocmeco.org` with `ocme` / `aimv` tag filtering). Deduplicates by `contentDid`
+ * with Showrunner-first precedence while merging `ocmeco.org` tags & `originApp`.
+ */
+export async function fetchUnifiedMultiSourceCatalog(options: {
+	sessionPath?: string;
+	fetchFn?: typeof fetch;
+	sourceFilter?: string | null;
+} = {}): Promise<UnifiedCatalogResult> {
+	const checkedAt = new Date().toISOString();
+	const fetchFn = options.fetchFn ?? fetch;
+
+	// If explicit env cookies are configured without a desktop store, delegate to single-source command
+	const hasExplicitEnvCreds = Boolean(
+		process.env.SHOWRUNNER_COOKIE_HEADER?.trim() || process.env.SHOWRUNNER_STORAGE_STATE?.trim()
+	);
+	const rawSession = hasExplicitEnvCreds ? null : readStoredDesktopSession(options.sessionPath);
+	if (!rawSession) {
+		const single = await fetchLiveShowrunnerCommand({
+			mode: 'local',
+			sessionPath: options.sessionPath,
+			fetchFn
+		});
+		return { ...single, sourcesSummary: [] };
+	}
+
+	// Proactively ensure Sentinel access token is fresh ONCE under mutex BEFORE fanning out
+	const fresh = await ensureFreshDesktopSession({
+		session: rawSession,
+		sessionPath: options.sessionPath,
+		fetchFn
+	});
+	const session = fresh.ok ? fresh.session : rawSession;
+
+	const enabledSources = resolveConfiguredSources(session).filter((s) => {
+		if (!s.enabled) return false;
+		if (options.sourceFilter && options.sourceFilter !== 'all' && s.id !== options.sourceFilter) {
+			return false;
+		}
+		return true;
+	});
+
+	if (enabledSources.length === 0) {
+		return {
+			source: 'preview',
+			transport: 'none',
+			items: [],
+			code: 'showrunner_unresolved',
+			message: 'No content sources are enabled. Enable a Showrunner or ocmeco.org in Sources.',
+			checkedAt,
+			teamPreview: true,
+			sourcesSummary: []
+		};
+	}
+
+	// Fetch Showrunners first, then OCME Registry, so deduplication prefers sanctioned Showrunner routes
+	const showrunnerSources = enabledSources.filter((s) => s.type === 'showrunner');
+	const ocmeSources = enabledSources.filter((s) => s.type === 'ocmeco');
+
+	const byDid = new Map<string, ShowrunnerContentItem>();
+	const sourcesSummary: SourceFetchSummary[] = [];
+	let anyLive = false;
+	let firstFailureCode: LiveCommandResult['code'] | undefined;
+	let firstFailureMessage: string | undefined;
+
+	const srResults = await Promise.all(
+		showrunnerSources.map(async (src) => {
+			const res = await fetchLiveShowrunnerCommand({
+				mode: 'local',
+				baseUrl: src.baseUrl,
+				sessionPath: options.sessionPath,
+				fetchFn
+			});
+			return { src, res };
+		})
+	);
+
+	const primaryBaseUrl = session.showrunnerBaseUrl?.replace(/\/+$/u, '') ?? null;
+	for (const { src, res } of srResults) {
+		if (res.source === 'live') {
+			anyLive = true;
+			const isPrimary = isSameSourceOrigin(src.baseUrl, primaryBaseUrl);
+			const directMvs = isDirectMusicVideoShowSource(src.baseUrl);
+			const configuredTags = Array.isArray(src.tags) ? src.tags.filter(Boolean) : [];
+			const applyTagFilter = !isPrimary && !directMvs && configuredTags.length > 0;
+			let acceptedCount = 0;
+			for (const item of res.items) {
+				const enriched: ShowrunnerContentItem = {
+					...item,
+					sourceId: src.id,
+					sourceType: 'showrunner',
+					sourceName: src.name,
+					sourceBaseUrl: src.baseUrl,
+					downloadPolicy: 'showrunner'
+				};
+				if (
+					applyTagFilter &&
+					!passesSourceTagEligibility(enriched, configuredTags, {
+						primaryShowrunnerBaseUrl: primaryBaseUrl
+					})
+				) {
+					continue;
+				}
+				acceptedCount += 1;
+				if (!byDid.has(item.contentDid)) {
+					byDid.set(item.contentDid, enriched);
+				}
+			}
+			sourcesSummary.push({
+				sourceId: src.id,
+				sourceType: 'showrunner',
+				sourceName: src.name,
+				baseUrl: src.baseUrl,
+				ok: true,
+				itemCount: acceptedCount,
+				...(applyTagFilter ? { totalScanned: res.items.length, tags: configuredTags } : {})
+			});
+		} else {
+			if (!firstFailureCode) {
+				firstFailureCode = res.code;
+				firstFailureMessage = res.message;
+			}
+			sourcesSummary.push({
+				sourceId: src.id,
+				sourceType: 'showrunner',
+				sourceName: src.name,
+				baseUrl: src.baseUrl,
+				ok: false,
+				itemCount: 0,
+				code: res.code,
+				message: res.message
+			});
+		}
+	}
+
+	// Re-read latest session after Showrunner calls in case tokens rotated
+	const latestSession = readStoredDesktopSession(options.sessionPath) ?? session;
+	for (const src of ocmeSources) {
+		const res = await fetchOcmeSourceItems(src, latestSession, {
+			sessionPath: options.sessionPath,
+			fetchFn
+		});
+		if (res.ok) {
+			anyLive = true;
+			sourcesSummary.push({
+				sourceId: src.id,
+				sourceType: 'ocmeco',
+				sourceName: src.name,
+				baseUrl: src.baseUrl,
+				ok: true,
+				itemCount: res.items.length,
+				totalScanned: res.totalScanned,
+				tags: src.tags ?? []
+			});
+			for (const item of res.items) {
+				const existing = byDid.get(item.contentDid);
+				if (existing) {
+					// Merge OCME tags & originApp onto the Showrunner-authoritative item!
+					const mergedTags = [...new Set([...(existing.tags ?? []), ...(item.tags ?? [])])];
+					existing.tags = mergedTags;
+					if (!existing.originApp && item.originApp) existing.originApp = item.originApp;
+				} else {
+					byDid.set(item.contentDid, item);
+				}
+			}
+		} else {
+			if (!firstFailureCode && res.code === 'showrunner_auth_required') {
+				firstFailureCode = 'showrunner_auth_required';
+				firstFailureMessage = res.message;
+			}
+			sourcesSummary.push({
+				sourceId: src.id,
+				sourceType: 'ocmeco',
+				sourceName: src.name,
+				baseUrl: src.baseUrl,
+				ok: false,
+				itemCount: 0,
+				totalScanned: res.totalScanned,
+				tags: src.tags ?? [],
+				code: res.code,
+				message: res.message
+			});
+		}
+	}
+
+	const unifiedItems = [...byDid.values()].sort(
+		(a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+	);
+
+	if (!anyLive) {
+		if (firstFailureCode === 'showrunner_auth_required') {
+			markDesktopSessionNeedsReconnect(rawSession.email);
+		}
+		return {
+			source: 'preview',
+			transport: 'none',
+			items: [],
+			code: firstFailureCode ?? 'showrunner_unreachable',
+			message: firstFailureMessage ?? 'Could not reach any configured content source.',
+			checkedAt,
+			teamPreview: true,
+			sourcesSummary
+		};
+	}
+
+	clearDesktopSessionNeedsReconnect(session.email);
+	return {
+		source: 'live',
+		transport: 'cookie',
+		items: unifiedItems,
+		checkedAt,
+		teamPreview: true,
+		sourcesSummary
+	};
+}

@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import process from 'node:process';
@@ -164,11 +164,13 @@ async function start() {
 	);
 	child.unref();
 	await log.close();
+	const stateTemp = `${statePath}.${process.pid}.tmp`;
 	await writeFile(
-		statePath,
+		stateTemp,
 		`${JSON.stringify({ service, pid: child.pid, nonce, checkout: root, host, port, startedAt: new Date().toISOString() }, null, 2)}\n`,
 		{ mode: 0o600 }
 	);
+	await rename(stateTemp, statePath);
 	const health = await waitForOwned(nonce, startupProbeAttempts);
 	if (!health) {
 		if (!(await terminateOwnedProcess(Number(child.pid)))) {

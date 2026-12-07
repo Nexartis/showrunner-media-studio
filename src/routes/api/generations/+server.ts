@@ -24,12 +24,22 @@ import {
 import {
 	createFixtureJob,
 	fixtureSubmissionDigest,
+	getFixtureJob,
 	listFixtureJobs,
 	parseFixtureSubmission
 } from './fixture-store';
 
 function requestId(): string {
 	return crypto.randomUUID();
+}
+
+/**
+ * Deterministic fixture job identity (NEE-P-IDEMPOTENT): a retry of the same
+ * immutable submission spec resolves to the same job instead of creating a
+ * second candidate. Intake derives its job id the same way.
+ */
+function fixtureJobIdForDigest(specDigest: string): string {
+	return `fixture-generation-${specDigest.slice(0, 40)}`;
 }
 
 function cloudService(input: {
@@ -228,14 +238,60 @@ export const POST: RequestHandler = async (event) => {
 			riskClasses: ['openWorld', 'egress'],
 			resource: { kind: 'generation-spec-sha256', digest: specDigest }
 		});
-		const job = createFixtureJob(context.store, submission, {
-			specDigest,
-			actorId: actor.id,
-			authorityDecisionId: decision.decisionId
-		});
+		const jobId = fixtureJobIdForDigest(specDigest);
+		const replay = getFixtureJob(context.store, jobId);
+		if (replay) {
+			if (replay.specDigest !== specDigest) {
+				return apiError(
+					'fixture_idempotency_conflict',
+					'The deterministic fixture job id is bound to a different spec digest.',
+					id,
+					409
+				);
+			}
+			return apiOk(
+				{
+					job: replay,
+					duplicate: true,
+					quote: { amountUsd: 0, currency: 'USD', mode: 'fixture' },
+					realSpendLocked: true,
+					autoRetry: false
+				},
+				id,
+				{ status: 200 }
+			);
+		}
+		let job;
+		try {
+			job = createFixtureJob(context.store, submission, {
+				id: jobId,
+				specDigest,
+				actorId: actor.id,
+				authorityDecisionId: decision.decisionId
+			});
+		} catch (error) {
+			// A concurrent retry can win the insert between the lookup above and
+			// here; resolve it to the same durable job instead of a 500.
+			const raced = getFixtureJob(context.store, jobId);
+			if (raced && raced.specDigest === specDigest) {
+				return apiOk(
+					{
+						job: raced,
+						duplicate: true,
+						quote: { amountUsd: 0, currency: 'USD', mode: 'fixture' },
+						realSpendLocked: true,
+						autoRetry: false
+					},
+					id,
+					{ status: 200 }
+				);
+			}
+			throw error;
+		}
 		return apiOk(
 			{
 				job,
+				duplicate: false,
 				quote: { amountUsd: 0, currency: 'USD', mode: 'fixture' },
 				realSpendLocked: true,
 				autoRetry: false
