@@ -10,7 +10,7 @@
 // cleanly onto a brand-new machine.
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import Database from 'better-sqlite3';
 import { writeJsonAtomicSync } from './atomic-file';
@@ -110,6 +110,7 @@ export interface StudioProfileBundlePayload {
 	branding: {
 		creatorAttributions: CreatorAttributionRecord[];
 		reviews: BrandingReviewRecord[];
+		watermarkPngBase64?: string | null;
 	};
 	catalogIntelligence: {
 		items: Array<Record<string, unknown>>;
@@ -451,6 +452,19 @@ export function exportStudioProfileBundle(
 		: [];
 	const signalTables = includeSignal ? exportSignalTables(resolveSignalDbPath()) : {};
 
+	let watermarkPngBase64: string | null = null;
+	try {
+		const watermarkPath = join(dirname(resolve(intakeRoot)), 'brand-watermark.png');
+		if (existsSync(watermarkPath)) {
+			const buf = readFileSync(watermarkPath);
+			if (buf.length > 0 && buf.length <= 4 * 1024 * 1024) {
+				watermarkPngBase64 = buf.toString('base64');
+			}
+		}
+	} catch {
+		watermarkPngBase64 = null;
+	}
+
 	const payload: StudioProfileBundlePayload = stripSecretsDeep({
 		identity: {
 			showrunnerName: storedSession?.showrunnerName ?? null,
@@ -467,7 +481,8 @@ export function exportStudioProfileBundle(
 		showCompiler,
 		branding: {
 			creatorAttributions,
-			reviews
+			reviews,
+			...(watermarkPngBase64 ? { watermarkPngBase64 } : {})
 		},
 		catalogIntelligence: {
 			items: catalogItems
@@ -833,6 +848,18 @@ export function importStudioProfileBundle(
 				}
 			} finally {
 				store.close();
+			}
+		}
+		if (typeof payload.branding?.watermarkPngBase64 === 'string' && payload.branding.watermarkPngBase64.length > 0) {
+			try {
+				const buf = Buffer.from(payload.branding.watermarkPngBase64, 'base64');
+				if (buf.length > 0 && buf.length <= 4 * 1024 * 1024) {
+					const dest = join(dirname(resolve(intakeRoot)), 'brand-watermark.png');
+					mkdirSync(dirname(dest), { recursive: true });
+					writeFileSync(dest, buf, { mode: 0o600 });
+				}
+			} catch {
+				// Ignore malformed watermark payload
 			}
 		}
 	}

@@ -306,9 +306,13 @@ export async function getBroadcastHistory(
 	const fetcher = options.fetchImpl ?? fetch;
 	const warnings: string[] = [];
 
-	// 1. Fetch Showrunner playlists + favorites (plus external broadcast channel only if configured) in parallel
+	// 1. Fetch Showrunner playlists + favorites (plus external broadcast channel when configured,
+	// or the companion musicvideochannel.ai broadcaster strictly when connected to musicvideoshow.ai).
+	const isMusicVideoShowHost = /^https?:\/\/(?:[a-z0-9-]+\.)?musicvideoshow\.ai(?:\/|$)/iu.test(baseUrl);
 	const rawChannelOrigin =
-		options.channelOrigin?.trim() || process.env.SHOWRUNNER_CHANNEL_ORIGIN?.trim() || '';
+		options.channelOrigin?.trim() ||
+		process.env.SHOWRUNNER_CHANNEL_ORIGIN?.trim() ||
+		(isMusicVideoShowHost ? 'https://musicvideochannel.ai' : '');
 	const channelOrigin = rawChannelOrigin ? rawChannelOrigin.replace(/\/+$/u, '') : null;
 	let rawPlaylists: Array<Record<string, unknown>> = [];
 	let favorites: string[] = [];

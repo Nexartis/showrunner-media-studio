@@ -12,7 +12,7 @@ import {
 	statfsSync,
 	writeFileSync
 } from 'node:fs';
-import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import Database from 'better-sqlite3';
@@ -44,7 +44,7 @@ import {
 import { readOrAnalyzeClip } from './analysis/pipeline';
 import { createSafetyClassifierFromEnv } from './analysis/safety';
 import { lookupCreatorAttribution, upsertCreatorAttribution } from './creator-attributions';
-import { readStoredDesktopSession } from './local-showrunner-session';
+import { readStoredDesktopSession, resolveDesktopIntakeRoot } from './local-showrunner-session';
 
 export interface BrandingReviewItem extends BrandingInventoryItem {
 	saved: boolean;
@@ -1127,10 +1127,23 @@ export function startRebrandJob(
 				'--results',
 				resultsPath
 			];
+	const explicitWatermark = process.env.SHOWRUNNER_WATERMARK_LOGO_PATH?.trim();
+	const dataDirWatermark = join(dirname(resolve(resolveDesktopIntakeRoot())), 'brand-watermark.png');
+	const resolvedWatermarkPath =
+		explicitWatermark && existsSync(explicitWatermark)
+			? explicitWatermark
+			: existsSync(dataDirWatermark)
+				? dataDirWatermark
+				: '';
+
 	const child = spawn(childCommand, childArgs, {
 		cwd: useBundledWorker ? runtimeRoot! : process.cwd(),
 		detached: true,
-		stdio: ['ignore', logFd, logFd]
+		stdio: ['ignore', logFd, logFd],
+		env: {
+			...process.env,
+			...(resolvedWatermarkPath ? { SHOWRUNNER_WATERMARK_LOGO_PATH: resolvedWatermarkPath } : {})
+		}
 	});
 	if (typeof child.pid === 'number') {
 		job.pid = child.pid;
