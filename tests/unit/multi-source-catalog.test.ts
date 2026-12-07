@@ -114,11 +114,20 @@ describe('multi-source Showrunner + ocmeco.org catalog & auth hardening', () => 
 		).toBe(true);
 	});
 
-	it('seeds primary Showrunner + ocmeco.org (ocme, aimv) and persists additional Showrunners', () => {
+	it('seeds primary Showrunner enabled (tags: []) and ocmeco.org opt-in (disabled, autoDownload: false, tags: []), preserving saved user sources', () => {
 		const stored = readStoredDesktopSession(sessionPath)!;
 		const defaults = resolveConfiguredSources(stored);
 		expect(defaults.map((s) => s.id)).toEqual(['showrunner:aimv', 'ocmeco']);
-		expect(defaults.find((s) => s.id === 'ocmeco')?.tags).toEqual(['ocme', 'aimv']);
+		expect(defaults.find((s) => s.id === 'showrunner:aimv')).toMatchObject({
+			enabled: true,
+			autoDownload: true,
+			tags: []
+		});
+		expect(defaults.find((s) => s.id === 'ocmeco')).toMatchObject({
+			enabled: false,
+			autoDownload: false,
+			tags: []
+		});
 
 		const added = upsertDesktopContentSource({
 			type: 'showrunner',
@@ -127,13 +136,37 @@ describe('multi-source Showrunner + ocmeco.org catalog & auth hardening', () => 
 			slug: 'azu4',
 			enabled: true,
 			autoDownload: true,
+			tags: ['aimv', 'ocme'],
 			sessionPath
 		});
 		expect(added.ok).toBe(true);
 		if (added.ok) {
 			expect(added.session.sources.length).toBe(3);
 			expect(added.session.sources.some((s) => s.baseUrl === 'https://dropasignal.link')).toBe(true);
+			expect(added.session.sources.find((s) => s.id === 'showrunner:azu4')?.tags).toEqual([
+				'aimv',
+				'ocme'
+			]);
 		}
+
+		// Explicitly opted-in ocmeco source is preserved across resolveConfiguredSources calls
+		const enabledOcme = upsertDesktopContentSource({
+			id: 'ocmeco',
+			type: 'ocmeco',
+			name: 'OCME Registry (ocmeco.org)',
+			baseUrl: 'https://ocmeco.org',
+			enabled: true,
+			autoDownload: true,
+			tags: ['ocme', 'aimv'],
+			sessionPath
+		});
+		expect(enabledOcme.ok).toBe(true);
+		const preserved = resolveConfiguredSources(readStoredDesktopSession(sessionPath)!);
+		expect(preserved.find((s) => s.id === 'ocmeco')).toMatchObject({
+			enabled: true,
+			autoDownload: true,
+			tags: ['ocme', 'aimv']
+		});
 
 		const removed = removeDesktopContentSource('showrunner:azu4', sessionPath);
 		expect(removed.ok).toBe(true);
@@ -142,7 +175,7 @@ describe('multi-source Showrunner + ocmeco.org catalog & auth hardening', () => 
 		}
 	});
 
-	it('unifies Showrunners + ocmeco.org tagged videos and deduplicates with Showrunner-first precedence', async () => {
+	it('unifies Showrunners + opted-in ocmeco.org tagged videos and deduplicates with Showrunner-first precedence', async () => {
 		upsertDesktopContentSource({
 			type: 'showrunner',
 			name: 'Drop a Signal',
@@ -150,6 +183,17 @@ describe('multi-source Showrunner + ocmeco.org catalog & auth hardening', () => 
 			slug: 'azu4',
 			enabled: true,
 			autoDownload: true,
+			tags: ['aimv', 'ocme'],
+			sessionPath
+		});
+		upsertDesktopContentSource({
+			id: 'ocmeco',
+			type: 'ocmeco',
+			name: 'OCME Registry (ocmeco.org)',
+			baseUrl: 'https://ocmeco.org',
+			enabled: true,
+			autoDownload: true,
+			tags: ['ocme', 'aimv'],
 			sessionPath
 		});
 
@@ -264,6 +308,69 @@ describe('multi-source Showrunner + ocmeco.org catalog & auth hardening', () => 
 		const ocmeOnly = result.items.find((i) => i.contentDid.endsWith('ocme-only-3'))!;
 		expect(ocmeOnly.sourceType).toBe('ocmeco');
 		expect(ocmeOnly.tags).toEqual(['ocme', 'Electronic']);
+	});
+
+	it('accepts all untagged submissions from any primary connected Showrunner without querying ocmeco.org by default', async () => {
+		const customSessionPath = join(tempDir, 'myshow-connection.json');
+		writeStoredDesktopSession(
+			{
+				schemaVersion: 1,
+				plane: 'prod',
+				email: 'producer@myshow.tv',
+				accessToken: makeJwt(3600),
+				refreshToken: makeFixtureToken('myshow'),
+				showrunnerDid: 'did:webvh:prod.ocmeregistry.com:showrunner:myshow',
+				showrunnerSlug: 'myshow',
+				showrunnerName: 'MyShow TV',
+				siteSlug: 'myshow',
+				siteLabel: 'myshow.tv',
+				showrunnerBaseUrl: 'https://myshow.tv',
+				role: 'producer',
+				connectedAt: '2026-12-03T00:00:00.000Z',
+				updatedAt: '2026-12-03T00:00:00.000Z'
+			},
+			customSessionPath
+		);
+
+		const calledUrls: string[] = [];
+		const mockFetch: typeof fetch = (async (input: RequestInfo | URL) => {
+			const url = String(input);
+			calledUrls.push(url);
+			if (url.startsWith('https://myshow.tv/api/showrunner/content/list')) {
+				return new Response(
+					JSON.stringify({
+						success: true,
+						data: [
+							{
+								did: 'did:webvh:prod.ocmeregistry.com:content:myshow-1',
+								title: 'MyShow Exclusive Track',
+								creatorName: 'Indie Artist',
+								createdAt: '2026-12-03T08:00:00.000Z'
+							}
+						]
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			if (url.startsWith('https://myshow.tv/api/showrunner/assignments')) {
+				return new Response(JSON.stringify({ success: true, data: [] }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			return new Response('unexpected', { status: 404 });
+		}) as typeof fetch;
+
+		const result = await fetchUnifiedMultiSourceCatalog({
+			sessionPath: customSessionPath,
+			fetchFn: mockFetch
+		});
+		expect(result.source).toBe('live');
+		expect(result.items.map((i) => i.contentDid)).toEqual([
+			'did:webvh:prod.ocmeregistry.com:content:myshow-1'
+		]);
+		expect(calledUrls.some((u) => u.includes('ocmeco.org'))).toBe(false);
+		expect(calledUrls.some((u) => u.includes('musicvideoshow.ai'))).toBe(false);
 	});
 
 	it('serializes concurrent Sentinel refresh requests under a single-flight mutex', async () => {

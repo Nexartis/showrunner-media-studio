@@ -15,7 +15,7 @@
 </script>
 
 <svelte:head>
-	<title>Showrunner Media Studio · The AI Music Video Show</title>
+	<title>Showrunner Media Studio</title>
 	<meta
 		name="description"
 		content="Next-generation broadcast workstation for The Showrunner: compilation NLE, 1-click flows, downloads, team, and W3C did:webvh split sheets."

@@ -541,17 +541,17 @@
 						)}
 					><option value="unselected">Choose a route before generation</option><option value="aethr"
 						>Aethr · connected external account</option
-					><option value="fal">fal · AIMVS quoted video</option><option value="comfy"
+					><option value="fal">fal · Showrunner quoted video</option><option value="comfy"
 						>Comfy · workflow generation</option
 					></select
 				></label
 			>
 			{#if design.generationRoute.provider === 'aethr'}<p>
-					Aethr uses the connected Aethr / Solunaria tools. AIMVS fal Generate controls do not
+					Aethr uses the connected Aethr / Solunaria tools. Studio fal Generate controls do not
 					submit to Aethr. Local reference files must first be admitted through the chosen
 					provider’s supported route.
 				</p>{:else if design.generationRoute.provider === 'fal'}<p>
-					Use the AIMVS cloud video controls for a reviewed seed, current quote and explicit cost
+					Use the Showrunner cloud video controls for a reviewed seed, current quote and explicit cost
 					approval.
 				</p>{:else if design.generationRoute.provider === 'comfy'}<p>
 					Use the workflow controls with a reviewed workflow and current provider readiness.

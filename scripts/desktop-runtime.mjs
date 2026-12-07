@@ -19,6 +19,7 @@ import {
 	cpSync,
 	existsSync,
 	mkdirSync,
+	mkdtempSync,
 	readFileSync,
 	readdirSync,
 	renameSync,
@@ -28,7 +29,8 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
-import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve, sep } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -84,9 +86,17 @@ writeFileSync(
 	join(OUT, 'build', 'index.js'),
 	"// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary\nprocess.env.BODY_SIZE_LIMIT ??= '2G';\nawait import('./server.js');\n"
 );
+const excludedAimvsMarketing = join(REPO, 'static', 'assets', 'aimvs-marketing');
 for (const staticDir of ['static/fonts', 'static/assets']) {
 	const src = join(REPO, staticDir);
-	if (existsSync(src)) cpSync(src, join(OUT, staticDir), { recursive: true });
+	if (existsSync(src)) {
+		cpSync(src, join(OUT, staticDir), {
+			recursive: true,
+			filter: (entryPath) =>
+				entryPath !== excludedAimvsMarketing &&
+				!entryPath.startsWith(`${excludedAimvsMarketing}${sep}`)
+		});
+	}
 }
 
 // Bundle self-contained show-compiler render/master workers so the desktop app
@@ -289,9 +299,7 @@ const { port } = reservation.address();
 await new Promise((done, reject) => reservation.close((error) => (error ? reject(error) : done())));
 const origin = `http://${host}:${port}`;
 const nonce = randomUUID();
-const dataDir = join(OUT, '.verify-data');
-rmSync(dataDir, { recursive: true, force: true });
-mkdirSync(dataDir, { recursive: true });
+const dataDir = mkdtempSync(join(tmpdir(), 'showrunner-verify-'));
 
 function startVerification(bodySizeLimit) {
 	const env = {
@@ -375,30 +383,33 @@ async function verify(bodySizeLimit) {
 }
 
 let verificationError;
-for (const bodySizeLimit of [undefined, '1M']) {
-	child = startVerification(bodySizeLimit);
-	child.stdout.on('data', appendLog);
-	child.stderr.on('data', appendLog);
-	child.on('error', appendLog);
-	const closed = new Promise((done) => child.once('close', done));
-	try {
-		await verify(bodySizeLimit);
-	} catch (error) {
-		verificationError = error;
-	} finally {
-		child.kill('SIGTERM');
-		const stopped = await Promise.race([
-			closed.then(() => true),
-			setTimeout(2500, false, { ref: false })
-		]);
-		if (!stopped) {
-			child.kill('SIGKILL');
-			await closed;
+try {
+	for (const bodySizeLimit of [undefined, '1M']) {
+		child = startVerification(bodySizeLimit);
+		child.stdout.on('data', appendLog);
+		child.stderr.on('data', appendLog);
+		child.on('error', appendLog);
+		const closed = new Promise((done) => child.once('close', done));
+		try {
+			await verify(bodySizeLimit);
+		} catch (error) {
+			verificationError = error;
+		} finally {
+			child.kill('SIGTERM');
+			const stopped = await Promise.race([
+				closed.then(() => true),
+				setTimeout(2500, false, { ref: false })
+			]);
+			if (!stopped) {
+				child.kill('SIGKILL');
+				await closed;
+			}
 		}
+		if (verificationError) break;
 	}
-	if (verificationError) break;
+} finally {
+	rmSync(dataDir, { recursive: true, force: true });
 }
-rmSync(dataDir, { recursive: true, force: true });
 if (verificationError) {
 	console.error(log.split('\n').slice(-15).join('\n'));
 	fail(

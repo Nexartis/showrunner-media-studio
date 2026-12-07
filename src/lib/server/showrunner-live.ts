@@ -190,13 +190,14 @@ function resolveCookieHeader(showrunnerHost: string): CookieResolution {
 }
 
 export function resolveLocalShowrunnerSession(baseUrl?: string, sessionPath?: string) {
+	const explicitBaseUrl = typeof baseUrl === 'string' && baseUrl.trim() ? baseUrl.trim() : undefined;
 	const stored = readStoredDesktopSession(sessionPath);
 	const hasExplicitEnvCreds = Boolean(
 		process.env.SHOWRUNNER_COOKIE_HEADER?.trim() || process.env.SHOWRUNNER_STORAGE_STATE?.trim()
 	);
 	if (!hasExplicitEnvCreds && stored?.showrunnerBaseUrl) {
 		const storedBase = resolveBaseUrl({
-			baseUrl: baseUrl ?? stored.showrunnerBaseUrl,
+			baseUrl: explicitBaseUrl ?? stored.showrunnerBaseUrl,
 			mode: 'local'
 		});
 		if (storedBase.state === 'ok') {
@@ -209,8 +210,18 @@ export function resolveLocalShowrunnerSession(baseUrl?: string, sessionPath?: st
 			} as const;
 		}
 	}
-	const base = resolveBaseUrl({ baseUrl, mode: 'local' });
-	if (base.state !== 'ok') return { ok: false, code: 'showrunner_unresolved', message: base.message } as const;
+	const base = resolveBaseUrl({ baseUrl: explicitBaseUrl, mode: 'local' });
+	if (base.state !== 'ok') {
+		if (!explicitBaseUrl && !process.env.SHOWRUNNER_BASE_URL?.trim() && !hasExplicitEnvCreds) {
+			return {
+				ok: false,
+				code: 'showrunner_auth_required',
+				message:
+					'Connect a local Showrunner session to browse the cloud library. Cached media stays available locally.'
+			} as const;
+		}
+		return { ok: false, code: 'showrunner_unresolved', message: base.message } as const;
+	}
 	const cookie = resolveCookieHeader(base.host);
 	if (cookie.state === 'unreadable') {
 		return { ok: false, code: 'showrunner_state_unreadable', message: 'Reconnect the local Showrunner session.' } as const;

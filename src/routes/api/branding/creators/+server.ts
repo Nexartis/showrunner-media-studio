@@ -55,7 +55,7 @@ function buildCreatorDirectory(runtime: Record<string, unknown>): {
 	const byKey = new Map<string, CreatorDirectoryEntry>();
 
 	for (const item of real) {
-		const artist = item.label.artist.trim() || 'AIMVS Creator';
+		const artist = item.label.artist.trim() || 'Unknown Creator';
 		const key = normalizeCreatorKey(artist);
 		if (!key) continue;
 		const reg = registry.get(key);

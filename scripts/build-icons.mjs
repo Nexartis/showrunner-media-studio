@@ -157,54 +157,24 @@ export async function generateMacOsIcns(masterPng = MASTER_ICON_1024) {
 		{ name: 'icon_512x512@2x.png', size: 1024 }
 	];
 
-	for (const item of iconMap) {
-		await sharp(masterPng)
-			.resize(item.size, item.size)
-			.png()
-			.toFile(path.join(iconsetDir, item.name));
-	}
-
-	const tmpIcns = path.join(tmpDir, 'AppIcon.icns');
-	execSync(`iconutil -c icns "${iconsetDir}" -o "${tmpIcns}"`, { stdio: 'pipe' });
-
-	// Copy to destinations
-	copyAtomic(tmpIcns, OUT_ICNS);
-	copyAtomic(tmpIcns, STATIC_ICNS);
-
-	// Also update existing .app bundles
-	const targetAppBundles = [
-		path.join(DESKTOP, 'Showrunner-MediaStudio.app'),
-		path.join(ROOT, 'Showrunner-MediaStudio.app'),
-		path.join(ROOT, 'AIMVS-MediaStudio.app'),
-		path.join(ROOT, 'desktop.app'),
-		path.join('/Applications', 'Showrunner-MediaStudio.app'),
-		path.join(process.env.HOME || '', 'Applications', 'Showrunner-MediaStudio.app')
-	];
-
-	for (const appBundle of targetAppBundles) {
-		if (existsSync(appBundle)) {
-			const resDir = path.join(appBundle, 'Contents', 'Resources');
-			mkdirSync(resDir, { recursive: true });
-			copyAtomic(tmpIcns, path.join(resDir, 'AppIcon.icns'));
-			copyAtomic(masterPng, path.join(resDir, 'AppIcon.png'));
-			copyAtomic(masterPng, path.join(resDir, 'app.png'));
-
-			// Update Info.plist
-			const plistPath = path.join(appBundle, 'Contents', 'Info.plist');
-			if (existsSync(plistPath)) {
-				try {
-					execSync(
-						`/usr/libexec/PlistBuddy -c "Set :CFBundleIconFile 'AppIcon'" "${plistPath}" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string 'AppIcon'" "${plistPath}" 2>/dev/null || true`,
-						{ stdio: 'ignore' }
-					);
-				} catch {
-					// PlistPlistBuddy fallback
-				}
-			}
+	try {
+		for (const item of iconMap) {
+			await sharp(masterPng)
+				.resize(item.size, item.size)
+				.png()
+				.toFile(path.join(iconsetDir, item.name));
 		}
-	}
 
-	rmSync(tmpDir, { recursive: true, force: true });
+		const tmpIcns = path.join(tmpDir, 'AppIcon.icns');
+		execSync(`iconutil -c icns "${iconsetDir}" -o "${tmpIcns}"`, { stdio: 'pipe' });
+
+		// Copy strictly to repo-local icon outputs; never mutate installed .app bundles
+		// in /Applications or ~/Applications (which breaks codesign signatures).
+		copyAtomic(tmpIcns, OUT_ICNS);
+		copyAtomic(tmpIcns, STATIC_ICNS);
+	} finally {
+		rmSync(tmpDir, { recursive: true, force: true });
+	}
 	return OUT_ICNS;
 }
 

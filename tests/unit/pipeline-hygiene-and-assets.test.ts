@@ -38,51 +38,92 @@ describe('intake source & tag eligibility + already-branded guards', () => {
 		).toBe(true);
 	});
 
-	it('requires aimv or ocme tags for non-musicvideoshow.ai Showrunners and ocmeco.org', () => {
-		// Untagged video on third-party Showrunner -> BLOCKED
+	it('exempts any primary connected Showrunner and unrestricted Showrunners, and enforces explicit filter tags', () => {
+		// Primary connected non-AIMVS Showrunner -> ALLOWED even if explicit filterTags are passed
 		expect(
-			passesSourceTagEligibility({
-				sourceType: 'showrunner',
-				sourceBaseUrl: 'https://dropasignal.link',
-				title: 'Random Acoustic Live',
-				description: 'Just uploaded to dropasignal',
-				tags: ['acoustic']
-			})
-		).toBe(false);
-
-		// Tagged `aimv` on third-party Showrunner -> ALLOWED
-		expect(
-			passesSourceTagEligibility({
-				sourceType: 'showrunner',
-				sourceBaseUrl: 'https://thesoundroom.link',
-				title: 'Electric Sky',
-				description: 'Submitting for #aimv',
-				tags: ['aimv']
-			})
+			passesSourceTagEligibility(
+				{
+					sourceType: 'showrunner',
+					sourceBaseUrl: 'https://myshow.tv',
+					title: 'Indie Premiere',
+					description: 'Direct upload to myshow.tv',
+					tags: []
+				},
+				['ocme', 'aimv'],
+				{ primaryShowrunnerBaseUrl: 'https://myshow.tv' }
+			)
 		).toBe(true);
 
-		// Untagged ocmeco-org upload -> BLOCKED (no includeAllOriginUploads bypass!)
+		// Configured Showrunner with empty/no tag filter -> ALLOWED
 		expect(
-			passesSourceTagEligibility({
-				sourceType: 'ocmeco',
-				sourceBaseUrl: 'https://ocmeco.org',
-				originApp: 'ocmeco-org',
-				title: 'Unrelated Demo',
-				description: 'No show tags here',
-				tags: []
-			})
+			passesSourceTagEligibility(
+				{
+					sourceType: 'showrunner',
+					sourceBaseUrl: 'https://dropasignal.link',
+					title: 'Random Acoustic Live',
+					description: 'Just uploaded to dropasignal',
+					tags: ['acoustic']
+				},
+				[]
+			)
+		).toBe(true);
+
+		// Untagged video on tag-restricted secondary Showrunner -> BLOCKED
+		expect(
+			passesSourceTagEligibility(
+				{
+					sourceType: 'showrunner',
+					sourceBaseUrl: 'https://dropasignal.link',
+					title: 'Random Acoustic Live',
+					description: 'Just uploaded to dropasignal',
+					tags: ['acoustic']
+				},
+				['ocme', 'aimv']
+			)
 		).toBe(false);
 
-		// Tagged `ocme` on ocmeco.org -> ALLOWED
+		// Tagged `aimv` on tag-restricted secondary Showrunner -> ALLOWED
 		expect(
-			passesSourceTagEligibility({
-				sourceType: 'ocmeco',
-				sourceBaseUrl: 'https://ocmeco.org',
-				originApp: 'ocmeco-org',
-				title: 'Future Sound',
-				description: 'For the OCME broadcast',
-				tags: ['ocme']
-			})
+			passesSourceTagEligibility(
+				{
+					sourceType: 'showrunner',
+					sourceBaseUrl: 'https://thesoundroom.link',
+					title: 'Electric Sky',
+					description: 'Submitting for #aimv',
+					tags: ['aimv']
+				},
+				['ocme', 'aimv']
+			)
+		).toBe(true);
+
+		// Untagged ocmeco-org upload when tag-filtered -> BLOCKED (no includeAllOriginUploads bypass!)
+		expect(
+			passesSourceTagEligibility(
+				{
+					sourceType: 'ocmeco',
+					sourceBaseUrl: 'https://ocmeco.org',
+					originApp: 'ocmeco-org',
+					title: 'Unrelated Demo',
+					description: 'No show tags here',
+					tags: []
+				},
+				['ocme', 'aimv']
+			)
+		).toBe(false);
+
+		// Tagged `ocme` on tag-filtered ocmeco.org -> ALLOWED
+		expect(
+			passesSourceTagEligibility(
+				{
+					sourceType: 'ocmeco',
+					sourceBaseUrl: 'https://ocmeco.org',
+					originApp: 'ocmeco-org',
+					title: 'Future Sound',
+					description: 'For the OCME broadcast',
+					tags: ['ocme']
+				},
+				['ocme', 'aimv']
+			)
 		).toBe(true);
 	});
 

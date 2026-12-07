@@ -3,7 +3,7 @@ import { z } from 'zod';
 const RuntimeSchema = z.object({
 	ENVIRONMENT: z.enum(['local', 'feature', 'dev', 'prod']).default('local'),
 	MEDIA_STUDIO_RUNTIME: z.enum(['local', 'cloudflare']).default('local'),
-	SITE_NAME: z.string().min(1).default('The AI Music Video Show Media Studio'),
+	SITE_NAME: z.string().min(1).default('Showrunner Media Studio'),
 	VITE_BASE_URL: z.string().url(),
 	SENTINEL_API_URL: z.string().url(),
 	RIC_GATEWAY_URL: z.string().url(),

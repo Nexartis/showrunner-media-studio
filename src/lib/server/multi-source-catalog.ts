@@ -12,7 +12,6 @@ import {
 	absorbDesktopSetCookieRotation,
 	buildDesktopAuthHeaders,
 	clearDesktopSessionNeedsReconnect,
-	DEFAULT_OCMECO_TAGS,
 	ensureFreshDesktopSession,
 	markDesktopSessionNeedsReconnect,
 	readStoredDesktopSession,
@@ -87,6 +86,15 @@ export function isDirectMusicVideoShowSource(baseUrl?: string | null): boolean {
 	}
 }
 
+export function isSameSourceOrigin(a?: string | null, b?: string | null): boolean {
+	if (!a || !b) return false;
+	try {
+		return new URL(a).origin.toLowerCase() === new URL(b).origin.toLowerCase();
+	} catch {
+		return a.trim().replace(/\/+$/u, '').toLowerCase() === b.trim().replace(/\/+$/u, '').toLowerCase();
+	}
+}
+
 export function isAlreadyBrandedSubmission(item: {
 	title?: string | null;
 	surfaceClass?: string | null;
@@ -121,17 +129,30 @@ export function passesSourceTagEligibility(
 		sourceBaseUrl?: string | null;
 		sourceType?: 'showrunner' | 'ocmeco';
 	},
-	filterTags: readonly string[] = DEFAULT_OCMECO_TAGS
+	filterTags?: readonly string[] | null,
+	options?: { primaryShowrunnerBaseUrl?: string | null }
 ): boolean {
-	// Videos in musicvideoshow.ai's own Showrunner submission queue were explicitly
-	// submitted to AIMVS (either directly on musicvideoshow.ai or via ocmeco.org targeting
-	// the `aimv` Showrunner) and are eligible without requiring extra free-text tags.
-	const directToMvs =
-		item.sourceType === 'showrunner' && isDirectMusicVideoShowSource(item.sourceBaseUrl);
-	if (directToMvs) return true;
+	// Videos in the operator's primary connected Showrunner queue (including musicvideoshow.ai)
+	// were explicitly submitted to that Showrunner and never require extra free-text tags.
+	if (item.sourceType === 'showrunner') {
+		if (
+			(options?.primaryShowrunnerBaseUrl &&
+				isSameSourceOrigin(item.sourceBaseUrl, options.primaryShowrunnerBaseUrl)) ||
+			isDirectMusicVideoShowSource(item.sourceBaseUrl)
+		) {
+			return true;
+		}
+	}
 
-	// All other Showrunners (dropasignal.link, centerstageai.link, thesoundroom.link, etc.)
-	// and ocmeco.org MUST explicitly carry `aimv` or `ocme` tags!
+	// Only apply tag filtering when a source explicitly configures non-empty tags
+	// (e.g. an opt-in cross-Showrunner or ocmeco.org discovery feed).
+	const effectiveFilter = Array.isArray(filterTags)
+		? filterTags.map((t) => t.trim().replace(/^#+/u, '')).filter(Boolean)
+		: [];
+	if (effectiveFilter.length === 0) {
+		return true;
+	}
+
 	const tags = item.tags?.length
 		? item.tags
 		: parseOcmeTags({ title: item.title, description: item.description });
@@ -142,7 +163,7 @@ export function passesSourceTagEligibility(
 			description: item.description,
 			title: item.title
 		},
-		filterTags.length ? filterTags : DEFAULT_OCMECO_TAGS,
+		effectiveFilter,
 		false
 	);
 }
@@ -301,7 +322,7 @@ export async function fetchOcmeSourceItems(
 	const fetchFn = options.fetchFn ?? fetch;
 	const maxPages = Math.max(1, Math.min(8, options.maxPages ?? 4));
 	const pageSize = 100;
-	const filterTags = source.tags?.length ? source.tags : [...DEFAULT_OCMECO_TAGS];
+	const filterTags = Array.isArray(source.tags) ? source.tags.filter(Boolean) : [];
 	const items: ShowrunnerContentItem[] = [];
 	let totalScanned = 0;
 	let currentSession = session;
@@ -414,17 +435,20 @@ export async function fetchOcmeSourceItems(
 			if (BRANDED_TITLE_SUFFIX_RE.test(row.title ?? '')) continue;
 
 			const tags = parseOcmeTags(row);
-			// Non-musicvideoshow.ai uploads on ocmeco.org MUST explicitly match `aimv` or `ocme` tags
-			const directOriginMvs = (row.originApp ?? '').trim().toLowerCase() === 'musicvideoshow-ai';
-			if (
-				!directOriginMvs &&
-				!matchesOcmeTagFilter(
-					{ tags, originApp: row.originApp, description: row.description, title: row.title },
-					filterTags,
-					false
-				)
-			) {
-				continue;
+			if (filterTags.length > 0) {
+				const directOriginMvs =
+					isDirectMusicVideoShowSource(currentSession.showrunnerBaseUrl) &&
+					(row.originApp ?? '').trim().toLowerCase() === 'musicvideoshow-ai';
+				if (
+					!directOriginMvs &&
+					!matchesOcmeTagFilter(
+						{ tags, originApp: row.originApp, description: row.description, title: row.title },
+						filterTags,
+						false
+					)
+				) {
+					continue;
+				}
 			}
 
 			const isSelfOwner =
@@ -540,11 +564,14 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 		})
 	);
 
+	const primaryBaseUrl = session.showrunnerBaseUrl?.replace(/\/+$/u, '') ?? null;
 	for (const { src, res } of srResults) {
 		if (res.source === 'live') {
 			anyLive = true;
+			const isPrimary = isSameSourceOrigin(src.baseUrl, primaryBaseUrl);
 			const directMvs = isDirectMusicVideoShowSource(src.baseUrl);
-			const sourceTagFilter = src.tags?.length ? src.tags : [...DEFAULT_OCMECO_TAGS];
+			const configuredTags = Array.isArray(src.tags) ? src.tags.filter(Boolean) : [];
+			const applyTagFilter = !isPrimary && !directMvs && configuredTags.length > 0;
 			let acceptedCount = 0;
 			for (const item of res.items) {
 				const enriched: ShowrunnerContentItem = {
@@ -555,9 +582,12 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 					sourceBaseUrl: src.baseUrl,
 					downloadPolicy: 'showrunner'
 				};
-				// Enforce strict policy: non-musicvideoshow.ai Showrunners ONLY contribute
-				// videos tagged `aimv` or `ocme`!
-				if (!directMvs && !passesSourceTagEligibility(enriched, sourceTagFilter)) {
+				if (
+					applyTagFilter &&
+					!passesSourceTagEligibility(enriched, configuredTags, {
+						primaryShowrunnerBaseUrl: primaryBaseUrl
+					})
+				) {
 					continue;
 				}
 				acceptedCount += 1;
@@ -572,7 +602,7 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 				baseUrl: src.baseUrl,
 				ok: true,
 				itemCount: acceptedCount,
-				...(directMvs ? {} : { totalScanned: res.items.length, tags: sourceTagFilter })
+				...(applyTagFilter ? { totalScanned: res.items.length, tags: configuredTags } : {})
 			});
 		} else {
 			if (!firstFailureCode) {
@@ -609,7 +639,7 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 				ok: true,
 				itemCount: res.items.length,
 				totalScanned: res.totalScanned,
-				tags: src.tags ?? [...DEFAULT_OCMECO_TAGS]
+				tags: src.tags ?? []
 			});
 			for (const item of res.items) {
 				const existing = byDid.get(item.contentDid);
@@ -635,7 +665,7 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 				ok: false,
 				itemCount: 0,
 				totalScanned: res.totalScanned,
-				tags: src.tags ?? [...DEFAULT_OCMECO_TAGS],
+				tags: src.tags ?? [],
 				code: res.code,
 				message: res.message
 			});

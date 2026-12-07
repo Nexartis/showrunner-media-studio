@@ -218,11 +218,6 @@ function resolveShowCompilerOutDir(runtime: Record<string, unknown> = { ...proce
 		: join(resolveArtifactRoot(runtime), 'dj-sets-drafts-v2');
 }
 
-const KNOWN_HANDLES = new Map<string, { handle: string; platform: string }>([
-	['saints of the sage', { handle: 'X: @saintsofthesage', platform: 'X' }],
-	['binary beats', { handle: 'X: @BinaryBeatsAI', platform: 'X' }]
-]);
-
 function autopilotConfigPath(): string {
 	const explicit = process.env.MEDIA_STUDIO_AUTOPILOT_CONFIG_PATH?.trim();
 	if (explicit) return resolve(explicit);
@@ -917,7 +912,6 @@ export class ShowrunnerAutopilot {
 		this.state = 'polling';
 		this.currentStage = 'polling';
 		this.lastError = null;
-		this.stats.totalPolls += 1;
 
 		try {
 			const session = readStoredDesktopSession();
@@ -932,7 +926,8 @@ export class ShowrunnerAutopilot {
 				return this.getSnapshot();
 			}
 
-			// 1. Poll ALL enabled Showrunners + OCME Registry (ocmeco.org) for new uploads
+			// 1. Poll ALL enabled Showrunners + opt-in discovery feeds for new uploads
+			this.stats.totalPolls += 1;
 			const live = await fetchUnifiedMultiSourceCatalog();
 			this.lastPollAt = new Date().toISOString();
 			let remotePollError: string | null = null;
@@ -949,6 +944,8 @@ export class ShowrunnerAutopilot {
 				const ALREADY_RENDERED_RE =
 					/\(\s*branded\s*\)\s*$|\bmastered\s+broadcast\b|\bbroadcast\s*$|\b(bumper|end\s*cap)\s*$/iu;
 				const brandedLibraryIndex = this.readCachedBrandedLibraryIndex();
+				const sourceById = new Map(enabledSources.map((s) => [s.id, s]));
+				const primaryBaseUrl = session.showrunnerBaseUrl?.replace(/\/+$/u, '') ?? null;
 				const pending = live.items.filter((item) => {
 					if (item.status !== 'pending_review' && item.status !== 'draft') return false;
 					// Never re-enter already branded or derived branded assets into the review queue
@@ -957,8 +954,17 @@ export class ShowrunnerAutopilot {
 					if (brandedLibraryIndex.dids.has(item.contentDid)) return false;
 					const titleKey = normalizeTitleCreatorKey(item.title, item.creatorName);
 					if (titleKey && brandedLibraryIndex.titleCreatorKeys.has(titleKey)) return false;
-					// Defense-in-depth: only direct musicvideoshow.ai uploads OR aimv/ocme-tagged Showrunner/OCMECO uploads
-					if (!passesSourceTagEligibility(item)) return false;
+					// Enforce tag filtering only when the source explicitly configures non-empty tags
+					const src = item.sourceId ? sourceById.get(item.sourceId) : undefined;
+					const configuredTags = Array.isArray(src?.tags) ? src.tags.filter(Boolean) : [];
+					if (
+						configuredTags.length > 0 &&
+						!passesSourceTagEligibility(item, configuredTags, {
+							primaryShowrunnerBaseUrl: primaryBaseUrl
+						})
+					) {
+						return false;
+					}
 					if (item.sourceId && !autoDlSourceIds.has(item.sourceId)) return false;
 					const createdMs = Date.parse(item.createdAt);
 					return Number.isNaN(createdMs) || createdMs >= cutoffMs;
@@ -1336,7 +1342,6 @@ export class ShowrunnerAutopilot {
 						artist,
 						creatorDid: item.creatorDid || undefined
 					});
-					const known = KNOWN_HANDLES.get(artist.toLowerCase());
 					const fromResearch =
 						!item.label.handle && item.research?.excerpt
 							? extractSocialHandleFromBody(item.research.excerpt)
@@ -1344,14 +1349,12 @@ export class ShowrunnerAutopilot {
 					const handle =
 						item.label.handle ||
 						fromRegistry?.primaryHandle ||
-						known?.handle ||
 						fromResearch?.handle ||
 						'';
 					const handlePlatformMatch = handle.match(/^(X|IG|YT|TikTok|Suno|Udio):/u);
 					const platform =
 						handlePlatformMatch?.[1] ||
 						fromRegistry?.primaryPlatform ||
-						known?.platform ||
 						fromResearch?.platform ||
 						item.label.platform ||
 						'X';

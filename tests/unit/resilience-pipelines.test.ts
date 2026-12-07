@@ -195,8 +195,8 @@ describe('ShowrunnerDownloadManager resilience', () => {
 				showrunnerDid: 'did:nexartis:sr:mvs',
 				siteSlug: 'musicvideoshow',
 				email: 'producer@musicvideoshow.ai',
-				accessToken: 'test-access-token',
-				refreshToken: 'test-refresh-token',
+				accessToken: 'fixture-access-token',
+				refreshToken: 'fixture-refresh-token',
 				expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
 				updatedAt: new Date().toISOString()
 			})

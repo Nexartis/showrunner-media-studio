@@ -390,7 +390,7 @@ describe('Agent OS OAuth 2.1 + 1-Click Connectors', () => {
 		expect(isAllowedExternalLaunchUrl('file:///etc/passwd')).toBe(false);
 
 		saveAgentBackendConfig(
-			{ provider: 'anthropic', anthropicApiKey: 'sk-ant-test-0123456789abcdef' },
+			{ provider: 'anthropic', anthropicApiKey: 'fixture-anthropic-0123456789abcdef' },
 			tempDir
 		);
 		const view = getAgentBackendPublicView({}, tempDir);
@@ -417,7 +417,7 @@ describe('Agent OS OAuth 2.1 + 1-Click Connectors', () => {
 		saveAgentBackendConfig(
 			{
 				provider: 'fireworks',
-				fireworksApiKey: 'fw_test_0123456789abcdef',
+				fireworksApiKey: 'fixture-fireworks-0123456789abcdef',
 				fireworksModel: 'accounts/fireworks/models/kimi-k2-instruct-0905'
 			},
 			tempDir

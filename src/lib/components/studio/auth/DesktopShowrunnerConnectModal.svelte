@@ -444,7 +444,7 @@
 						<span>Showrunner URL (optional)</span>
 						<input
 							type="url"
-							placeholder="https://musicvideoshow.ai"
+							placeholder="https://your-showrunner.example"
 							bind:value={customUrl}
 							disabled={busy || polling}
 						/>
@@ -546,7 +546,7 @@
 						<div class="inline-row">
 							<input
 								type="url"
-								placeholder="https://musicvideoshow.ai"
+								placeholder="https://your-showrunner.example"
 								bind:value={customUrl}
 								disabled={Boolean(connectingUrl)}
 							/>

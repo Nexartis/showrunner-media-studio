@@ -86,7 +86,7 @@
 	}
 </script>
 
-<svelte:head><title>Still motion · AIMVS Media Studio</title></svelte:head>
+<svelte:head><title>Still motion · Showrunner Media Studio</title></svelte:head>
 <main>
 	<a href="/?station=dj-mix">← DJ mix workspace</a>
 	<h1>Still motion</h1>

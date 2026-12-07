@@ -11,7 +11,7 @@
 </script>
 
 <svelte:head>
-	<title>Showrunner Media Studio · The AI Music Video Show</title>
+	<title>Showrunner Media Studio</title>
 </svelte:head>
 
 {#if isProjectMode}

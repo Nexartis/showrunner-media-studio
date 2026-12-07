@@ -325,6 +325,7 @@ export interface RunResearchOptions {
 	depth?: 'standard' | 'deep' | 'exhaustive';
 	compId?: string | null;
 	showTitle?: string | null;
+	showrunnerName?: string | null;
 	genre?: string;
 	contentDid?: string | null;
 	creatorDid?: string | null;
@@ -1134,8 +1135,9 @@ export async function runTopicResearch(
 			[];
 
 		if (topic.featuredWork) {
+			const publicationName = opts.showrunnerName?.trim() || 'Showrunner';
 			claimLines.push({
-				text: `${topic.subject} submitted the featured work "${topic.featuredWork}" for AI Music Video Show broadcast consideration.`,
+				text: `${topic.subject} submitted the featured work "${topic.featuredWork}" for ${publicationName} broadcast consideration.`,
 				sources: capturedEvidence.slice(0, 2).map((e) => e.source),
 				verified: true
 			});

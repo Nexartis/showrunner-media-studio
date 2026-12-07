@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
+// @ts-nocheck
 //
 // Brand one source video with an AIMVS finishing template using the product's
 // own finishing code path (createShowFinishingProfile -> compileFinishingRenderPlan
@@ -33,14 +34,15 @@ function resolveBinary(envKey, fallback) {
 	return value || fallback;
 }
 
-function resolveBundledAsset(relFromStatic, explicitPath) {
-	if (explicitPath) return resolve(cwd, explicitPath);
-	const runtimeRoot = process.env.MEDIA_STUDIO_RUNTIME_ROOT?.trim();
-	const candidates = [
-		...(runtimeRoot ? [resolve(runtimeRoot, 'static', relFromStatic)] : []),
-		resolve(cwd, 'static', relFromStatic)
-	];
-	return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0];
+export function resolveWatermarkLogoPath(explicitLogoPath, env = process.env) {
+	const raw =
+		(typeof explicitLogoPath === 'string' && explicitLogoPath.trim()) ||
+		(typeof env?.SHOWRUNNER_WATERMARK_LOGO_PATH === 'string' &&
+			env.SHOWRUNNER_WATERMARK_LOGO_PATH.trim()) ||
+		'';
+	if (!raw) return null;
+	const candidate = resolve(cwd, raw);
+	return existsSync(candidate) ? candidate : null;
 }
 
 function resolveFontFile(fileName, explicitPath) {
@@ -364,7 +366,7 @@ export function buildCollectionStandardArgs(options) {
 		'-ar',
 		'48000',
 		'-metadata',
-		'comment=Finished by Showrunner Media Studio — AI Music Video Show (Collection Standard)',
+		'comment=Finished by Showrunner Media Studio (Collection Standard)',
 		'-movflags',
 		'+faststart',
 		'-f',
@@ -393,13 +395,7 @@ export function brandVideo(options) {
 	const presetId = options.presetId ?? 'collection-standard';
 	const encoder =
 		options.encoder ?? (process.platform === 'darwin' ? 'mac-hardware-h264' : 'software-h264');
-	const officialMinimalLogo = resolveBundledAsset(
-		'assets/aimvs-marketing/minimal-logo-white.png',
-		options.logoPath
-	);
-	const logoPath = existsSync(officialMinimalLogo)
-		? officialMinimalLogo
-		: resolveBundledAsset('assets/aimvs-logo-min.png', options.logoPath);
+	const logoPath = resolveWatermarkLogoPath(options.logoPath);
 	const interFontPath = resolveFontFile('inter-700-normal.ttf', options.fontPath);
 	const poppinsMediumPath = resolveFontFile('poppins-500-normal.ttf');
 	const poppinsRegularPath = resolveFontFile('poppins-400-normal.ttf');
@@ -496,7 +492,7 @@ export function brandVideo(options) {
 		presetId,
 		durationSeconds: probe.durationSeconds,
 		...(options.attribution ? { attribution: options.attribution } : {}),
-		...(existsSync(logoPath) ? { logoAssetId: 'aimvs-channel-mark' } : {})
+		...(logoPath ? { logoAssetId: 'aimvs-channel-mark' } : {})
 	});
 	profile.output = { ...profile.output, encoder };
 
@@ -510,7 +506,7 @@ export function brandVideo(options) {
 			inputFile: source,
 			outputFile: tmpOutputFile,
 			mainDimensions: { width: probe.width, height: probe.height },
-			...(existsSync(logoPath) ? { logoFiles: { 'aimvs-channel-mark': logoPath } } : {}),
+			...(logoPath ? { logoFiles: { 'aimvs-channel-mark': logoPath } } : {}),
 			fontFiles,
 			hardwareH264Available: encoder === 'mac-hardware-h264'
 		});
@@ -520,7 +516,7 @@ export function brandVideo(options) {
 						inputFile: source,
 						outputFile: tmpOutputFile,
 						mainDimensions: { width: probe.width, height: probe.height },
-						...(existsSync(logoPath) ? { logoFiles: { 'aimvs-channel-mark': logoPath } } : {}),
+						...(logoPath ? { logoFiles: { 'aimvs-channel-mark': logoPath } } : {}),
 						fontFiles,
 						hardwareH264Available: false
 					})
@@ -590,9 +586,9 @@ function main() {
 		logoPath: args.logo,
 		attribution: {
 			title,
-			creator: args.creator ?? 'AIMVS Creator',
+			creator: args.creator ?? 'Unknown Creator',
 			platform: args.platform ?? 'IG',
-			handles: args.handle ?? '@aimvshow'
+			handles: args.handle ?? ''
 		}
 	});
 	console.log(`template: ${result.template}`);

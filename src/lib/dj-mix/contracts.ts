@@ -150,7 +150,7 @@ export const djMixAudioSourceSchema = z.object({
 export const djMixBrandingSchema = z.object({
 	labelName: z.string().max(200).default(''),
 	catalogNumber: z.string().max(80).default(''),
-	stationName: z.string().max(120).default('The AI Music Video Show'),
+	stationName: z.string().max(120).default('Showrunner Studio'),
 	stationTagline: z.string().max(160).default('Human DJs Meet AI VJs'),
 	logoPath: z.string().min(1).optional(),
 	primaryColor: hexColor.default('#0f172a'),

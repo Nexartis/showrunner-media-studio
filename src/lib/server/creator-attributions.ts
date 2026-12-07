@@ -63,15 +63,6 @@ CREATE INDEX IF NOT EXISTS idx_creator_attributions_did ON creator_attributions(
 CREATE INDEX IF NOT EXISTS idx_creator_attributions_email ON creator_attributions(creator_email);
 `;
 
-const SEED_ATTRIBUTIONS: Array<{
-	displayName: string;
-	handle: string;
-	platform: AttributionPlatform;
-}> = [
-	{ displayName: 'Saints of the Sage', handle: 'X: @saintsofthesage', platform: 'X' },
-	{ displayName: 'Binary Beats', handle: 'X: @BinaryBeatsAI', platform: 'X' }
-];
-
 export function normalizeCreatorKey(name: string): string {
 	return String(name || '')
 		.normalize('NFKD')
@@ -211,28 +202,6 @@ function openAttributionDb(explicitPath?: string, readOnly = false): Database.Da
 			initDb.pragma('synchronous = NORMAL');
 			initDb.pragma('busy_timeout = 10000');
 			initDb.exec(CREATE_TABLE);
-
-			const now = new Date().toISOString();
-			const seedStmt = initDb.prepare(
-				`INSERT OR IGNORE INTO creator_attributions (
-					creator_key, display_name, creator_did, creator_email,
-					primary_handle, primary_platform, all_handles_json,
-					source_url, verification_source, updated_at
-				) VALUES (?, ?, '', '', ?, ?, ?, '', 'seed', ?)`
-			);
-			const seedTx = initDb.transaction(() => {
-				for (const s of SEED_ATTRIBUTIONS) {
-					seedStmt.run(
-						normalizeCreatorKey(s.displayName),
-						s.displayName,
-						s.handle,
-						s.platform,
-						JSON.stringify([{ handle: s.handle, platform: s.platform }]),
-						now
-					);
-				}
-			});
-			seedTx();
 			initializedAttributionDbs.add(dbPath);
 		} finally {
 			initDb.close();

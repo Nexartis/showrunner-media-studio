@@ -207,7 +207,7 @@ function inferLabel(fileName: string): BrandingInventoryLabel {
 	}
 	return {
 		title: stem || fileName,
-		artist: 'AIMVS Creator',
+		artist: 'Unknown Creator',
 		handle: '',
 		platform: 'X',
 		template: 'collection-standard'
@@ -309,7 +309,7 @@ function labelFor(
 	if (entry) {
 		return {
 			title: String(entry.title ?? '').trim() || inferLabel(fileName).title,
-			artist: String(entry.creator ?? entry.artist ?? '').trim() || 'AIMVS Creator',
+			artist: String(entry.creator ?? entry.artist ?? '').trim() || 'Unknown Creator',
 			handle: (() => {
 				const raw = String(entry.handles ?? entry.handle ?? '').trim();
 				if (raw) {

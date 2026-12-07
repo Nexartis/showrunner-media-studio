@@ -449,13 +449,48 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		return value;
 	}
 
+	let initInFlight: Promise<void> | null = null;
+	async function ensureInitialized(): Promise<void> {
+		if (existsSync(CATALOG_FILE) && existsSync(STATE_FILE)) return;
+		if (!initInFlight) {
+			initInFlight = (async () => {
+				await mkdir(OUT, { recursive: true });
+				const now = new Date().toISOString();
+				if (!existsSync(CATALOG_FILE)) {
+					await writeJsonAtomic(CATALOG_FILE, {
+						schema: 'aimvs-dj-sets-catalog/v2',
+						generatedAt: now,
+						items: []
+					});
+					jsonCache.delete(CATALOG_FILE);
+				}
+				if (!existsSync(STATE_FILE)) {
+					await writeJsonAtomic(STATE_FILE, {
+						schema: 'aimvs-dj-sets-state/v2',
+						revision: 0,
+						updatedAt: now,
+						comps: []
+					});
+					jsonCache.delete(STATE_FILE);
+				}
+			})().finally(() => {
+				initInFlight = null;
+			});
+		}
+		await initInFlight;
+	}
+
 	const cloudLibrary = createShowrunnerLibrary({
 		out: OUT,
-		catalog: () => readJson(CATALOG_FILE),
+		catalog: async () => {
+			await ensureInitialized();
+			return readJson(CATALOG_FILE);
+		},
 		admit(item: any) {
 			const result = catalogWrite.then(async () => {
+				await ensureInitialized();
 				let catalog = await readJson(CATALOG_FILE);
-				if (!catalog || !Array.isArray(catalog.items)) catalog = { schema: 'aimvs-catalog/v1', items: [] };
+				if (!catalog || !Array.isArray(catalog.items)) catalog = { schema: 'aimvs-dj-sets-catalog/v2', items: [] };
 				const existing = catalog.items.find(
 					(entry: any) =>
 						entry.id === item.id ||
@@ -519,6 +554,16 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	};
 
 	function catalogPaths() {
+		if (!existsSync(CATALOG_FILE)) {
+			return {
+				signature: '',
+				declaredPaths: new Set<string>(),
+				paths: new Map<string, string>(),
+				previews: new Map<string, { path: string; bytes: number; mtimeMs: number; ctimeMs: number }>(),
+				shaByPath: new Map<string, string>(),
+				metaByPath: new Map<string, CatalogCloudMeta>()
+			};
+		}
 		const info = statSync(CATALOG_FILE);
 		if (fileSignature(info) !== catalogCache.signature) {
 			const catalog = JSON.parse(readFileSync(CATALOG_FILE, 'utf8'));
@@ -648,7 +693,9 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		const cacheKey = meta.mediaDid || meta.contentDid || meta.id;
 		const fetchImpl = options.fetchFn ?? fetch;
 		const stored = readStoredDesktopSession();
-		const origin = (stored?.showrunnerBaseUrl || process.env.SHOWRUNNER_BASE_URL || 'https://musicvideoshow.ai').replace(/\/+$/u, '');
+		const rawOrigin = stored?.showrunnerBaseUrl || process.env.SHOWRUNNER_BASE_URL;
+		if (!rawOrigin || !rawOrigin.trim()) return null;
+		const origin = rawOrigin.trim().replace(/\/+$/u, '');
 		const ensured = stored
 			? await ensureFreshDesktopSession({ session: stored, fetchFn: fetchImpl }).catch(() => null)
 			: null;
@@ -1412,6 +1459,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	let preparedInputs: any;
 	let preparedSources: { catalog: any; manifest: any; metadata: any } | undefined;
 	async function programmingInputs() {
+		await ensureInitialized();
 		const [catalog, manifest, metadata] = await Promise.all(
 			[CATALOG_FILE, MANIFEST_FILE, METADATA_FILE].map(readJson)
 		);
@@ -1477,6 +1525,35 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		};
 	}
 
+	/**
+	 * Exact post-xfade composite frame count for a render plan.
+	 * When cues use visual xfade transitions, adjacent clips overlap by `overlap` frames
+	 * (matching scripts/dj-sets-render-state.mts), so the mastered MP4 has fewer frames
+	 * than the un-overlapped sum `plan.totalFrames`.
+	 */
+	function expectedCompositeFrames(plan: any): number {
+		const segs = Array.isArray(plan?.segments) ? plan.segments : [];
+		if (segs.length === 0) return Number(plan?.totalFrames ?? 0);
+		let cur = 0;
+		for (let i = 0; i < segs.length; i += 1) {
+			const f = Number(segs[i]?.frameCount ?? 0);
+			if (i === 0) {
+				cur = f;
+				continue;
+			}
+			const prevTr = segs[i - 1]?.transitionOut;
+			const fx = prevTr?.visualEffect;
+			const rawXfade = Number(prevTr?.xfadeFrames ?? 0);
+			if (fx && fx !== 'none' && rawXfade > 0 && cur > 1 && f > 1) {
+				const overlap = Math.max(1, Math.min(rawXfade, Math.floor(cur / 2), Math.floor(f / 2)));
+				cur = cur + f - overlap;
+			} else {
+				cur += f;
+			}
+		}
+		return cur > 0 ? cur : Number(plan?.totalFrames ?? 0);
+	}
+
 	async function readMaster(compId: string, rendered: any, target = 'broadcast', review = false) {
 		const { plan, artifact, audioMix } = rendered;
 		const draft = compDraftPath(compId, review);
@@ -1501,6 +1578,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			binding.mtimeMs === artifact.mtimeMs &&
 			JSON.stringify(binding.audioMix) === JSON.stringify(audioMix) &&
 			entry.mtimeMs === masterStat.mtimeMs;
+		const expectedFrames = expectedCompositeFrames(plan);
+		const framesMatch = entry?.frames === plan.totalFrames || entry?.frames === expectedFrames;
 		if (
 			(binding && !bound) ||
 			entry?.planDigest !== plan.digest ||
@@ -1508,7 +1587,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			masterStat.mtimeMs < statSync(draft).mtimeMs ||
 			entry.bytes !== masterStat.size ||
 			!/^[a-f0-9]{64}$/u.test(entry.sha256) ||
-			entry.frames !== plan.totalFrames ||
+			!framesMatch ||
 			entry.fps !== plan.fps ||
 			!Number.isFinite(entry.verified_i) ||
 			Math.abs(entry.verified_i - targetLufs) > 0.5 ||
@@ -1586,6 +1665,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	}
 
 	async function planStatus() {
+		await ensureInitialized();
 		const [state, inputs, corrected] = await Promise.all([
 			readJson(STATE_FILE),
 			programmingInputs(),
@@ -1667,7 +1747,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	}
 
 	async function writeState(current: any, comps: any[]) {
-		const next = { ...current, revision: current.revision + 1, comps };
+		await mkdir(OUT, { recursive: true });
+		const next = { ...current, revision: current.revision + 1, updatedAt: new Date().toISOString(), comps };
 		const tmp = `${STATE_FILE}.${randomUUID()}.tmp`;
 		try {
 			await writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`);
@@ -1684,6 +1765,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			if (!title || title.length > 200 || !Number.isSafeInteger(body?.revision)) {
 				return { status: 400, body: { ok: false, error: 'invalid_compilation_title_or_revision' } };
 			}
+			await ensureInitialized();
 			const current = await readJson(STATE_FILE);
 			if (body.revision !== current.revision) {
 				return { status: 409, body: { ok: false, error: 'state_revision_mismatch', revision: current.revision } };
@@ -1725,6 +1807,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			if (running) {
 				return { status: 409, body: { ok: false, error: 'render_already_running', ...running } };
 			}
+			await ensureInitialized();
 			const current = await readJson(STATE_FILE);
 			if (expectedRevision !== current.revision) {
 				return { status: 409, body: { ok: false, error: 'state_revision_mismatch', revision: current.revision } };
@@ -1743,6 +1826,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			if (!Array.isArray(body?.order) || !Number.isSafeInteger(body?.revision)) {
 				return { status: 400, body: { ok: false, error: 'invalid_reorder_request' } };
 			}
+			await ensureInitialized();
 			const current = await readJson(STATE_FILE);
 			if (body.revision !== current.revision) {
 				return { status: 409, body: { ok: false, error: 'state_revision_mismatch', revision: current.revision } };
@@ -1775,6 +1859,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			) {
 				return { status: 400, body: { ok: false, error: 'invalid_move_cue_request' } };
 			}
+			await ensureInitialized();
 			const current = await readJson(STATE_FILE);
 			if (expectedRevision !== current.revision) {
 				return { status: 409, body: { ok: false, error: 'state_revision_mismatch', revision: current.revision } };
@@ -1823,6 +1908,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 	function saveState(body: any) {
 		return queueStateWrite(async () => {
+			await ensureInitialized();
 			const [current, catalog] = await Promise.all([readJson(STATE_FILE), readJson(CATALOG_FILE)]);
 			const autosave = Array.isArray(body.updates);
 			if (!autosave && body.revision !== current.revision) {
@@ -2019,6 +2105,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		compId: string,
 		opts: { channelId?: string | null; channelName?: string | null }
 	): Promise<void> {
+		await ensureInitialized();
 		const [state, inputs, corrected] = await Promise.all([
 			readJson(STATE_FILE),
 			programmingInputs(),
@@ -2385,7 +2472,6 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 
 			if (normalized === '/init' && method === 'POST') {
-				await mkdir(OUT, { recursive: true });
 				const hasCatalog = existsSync(CATALOG_FILE);
 				const hasState = existsSync(STATE_FILE);
 				if (hasCatalog && hasState) {
@@ -2398,33 +2484,14 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						revision: typeof existing?.revision === 'number' ? existing.revision : 0
 					});
 				}
-				const now = new Date().toISOString();
-				const writeAtomicJson = async (targetPath: string, payload: unknown) => {
-					const tmp = `${targetPath}.${randomUUID()}.tmp`;
-					await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`);
-					await rename(tmp, targetPath);
-				};
-				if (!hasCatalog) {
-					await writeAtomicJson(CATALOG_FILE, {
-						schema: 'aimvs-dj-sets-catalog/v2',
-						generatedAt: now,
-						items: []
-					});
-				}
-				if (!hasState) {
-					await writeAtomicJson(STATE_FILE, {
-						schema: 'aimvs-dj-sets-state/v2',
-						revision: 0,
-						updatedAt: now,
-						comps: []
-					});
-				}
+				await ensureInitialized();
+				const existing = await readJson(STATE_FILE);
 				return jsonResponse(201, {
 					ok: true,
 					initialized: true,
 					alreadyExists: false,
 					out: OUT,
-					revision: 0
+					revision: typeof existing?.revision === 'number' ? existing.revision : 0
 				});
 			}
 
@@ -2877,9 +2944,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 
 			if (normalized === '/catalog' && method === 'GET') {
-				if (!existsSync(CATALOG_FILE)) {
-					return jsonResponse(404, { ok: false, error: 'catalog_missing', out: OUT });
-				}
+				await ensureInitialized();
 				const { base, enrichedItems, history } = await loadEnrichedCatalog(await programmingInputs());
 				return jsonResponse(200, {
 					...base,
@@ -2890,9 +2955,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 
 			if (normalized === '/analytics' && method === 'GET') {
-				if (!existsSync(CATALOG_FILE) || !existsSync(STATE_FILE)) {
-					return jsonResponse(404, { ok: false, error: 'state_missing', out: OUT });
-				}
+				await ensureInitialized();
 				const requestedCompId = url.searchParams.get('compId')?.trim() || null;
 				const [state, inputs, corrected] = await Promise.all([
 					readJson(STATE_FILE),
@@ -2964,6 +3027,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					return jsonResponse(400, { ok: false, error: 'invalid_advisory_disposition' });
 				}
 				const outcome = await queueStateWrite(async () => {
+					await ensureInitialized();
 					const state = await readJson(STATE_FILE);
 					const idx = (state.comps ?? []).findIndex((c: any) => c.id === compId);
 					if (idx < 0) return { notFound: true as const };
@@ -3306,9 +3370,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					});
 				}
 
-				if (!existsSync(STATE_FILE) || !existsSync(CATALOG_FILE)) {
-					return jsonResponse(404, { ok: false, error: 'state_missing', out: OUT });
-				}
+				await ensureInitialized();
 
 				const storeByLocalId = new Map(
 					store.items
@@ -3522,9 +3584,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					});
 				}
 
-				if (!existsSync(STATE_FILE) || !existsSync(CATALOG_FILE)) {
-					return jsonResponse(404, { ok: false, error: 'state_missing', out: OUT });
-				}
+				await ensureInitialized();
 
 				// Build suggested transitions from cached intelligence so drafted shows start smoothly paced
 				const byLocalId = new Map(localCatalogItems.map((it) => [String(it.id), it]));
@@ -3676,9 +3736,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 
 			if (normalized === '/analyze-intelligence' && method === 'POST') {
-				if (!existsSync(CATALOG_FILE)) {
-					return jsonResponse(404, { ok: false, error: 'catalog_missing', out: OUT });
-				}
+				await ensureInitialized();
 				let body: Record<string, unknown> = {};
 				try {
 					const raw = await readBoundedText(request);
@@ -4057,9 +4115,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 
 			if (normalized === '/transition-suggestions' && method === 'GET') {
-				if (!existsSync(CATALOG_FILE) || !existsSync(STATE_FILE)) {
-					return jsonResponse(404, { ok: false, error: 'state_missing', out: OUT });
-				}
+				await ensureInitialized();
 				const compId = url.searchParams.get('compId') ?? '';
 				if (!/^comp-\d{2}$/u.test(compId)) {
 					return jsonResponse(400, { ok: false, error: 'invalid_comp_id' });
@@ -4126,8 +4182,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 
 			if (normalized === '/state' && method === 'GET') {
+				await ensureInitialized();
 				const state = await readJson(STATE_FILE);
-				if (!state) return jsonResponse(404, { ok: false, error: 'state_missing', out: OUT });
 				return jsonResponse(200, { ...state, out: OUT });
 			}
 
@@ -4201,6 +4257,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				if (APPROVAL_PENDING) return jsonResponse(409, { ok: false, error: 'running_order_approval_pending' });
 				const running = await activeRender(compId);
 				if (running) return jsonResponse(409, { ok: false, error: 'render_already_running', ...running });
+				await ensureInitialized();
 				const [state, inputs, corrected] = await Promise.all([
 					readJson(STATE_FILE),
 					programmingInputs(),
@@ -4327,9 +4384,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 
 			if (normalized === '/programming-audit' && method === 'GET') {
-				if (!existsSync(CATALOG_FILE) || !existsSync(STATE_FILE)) {
-					return jsonResponse(404, { ok: false, error: 'state_missing', out: OUT });
-				}
+				await ensureInitialized();
 				const [state, inputs] = await Promise.all([readJson(STATE_FILE), programmingInputs()]);
 				return jsonResponse(200, {
 					...(await auditStateProgramming(state, inputs)),
@@ -4345,9 +4400,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 
 			if (normalized === '/plan' && method === 'GET') {
-				if (!existsSync(CATALOG_FILE) || !existsSync(STATE_FILE)) {
-					return jsonResponse(404, { ok: false, error: 'state_missing', out: OUT });
-				}
+				await ensureInitialized();
 				return jsonResponse(200, await planStatus());
 			}
 
@@ -4355,6 +4408,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				let comp: any;
 				let expectedRevision: number | undefined;
 				let expectedCompilation: any;
+				await ensureInitialized();
 				const [state, inputs, corrected] = await Promise.all([
 					readJson(STATE_FILE),
 					programmingInputs(),
@@ -4432,6 +4486,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				) {
 					return jsonResponse(400, { ok: false, error: 'showrunner_playlist_request_invalid' });
 				}
+				await ensureInitialized();
 				const [state, inputs, corrected] = await Promise.all([
 					readJson(STATE_FILE),
 					programmingInputs(),
@@ -4522,6 +4577,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				if (APPROVAL_PENDING) return jsonResponse(409, { ok: false, error: 'running_order_approval_pending' });
 				const running = await activeRender(compId);
 				if (running) return jsonResponse(409, { ok: false, error: 'render_already_running', ...running });
+				await ensureInitialized();
 				const [state, inputs, corrected] = await Promise.all([
 					readJson(STATE_FILE),
 					programmingInputs(),
@@ -4628,6 +4684,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				if (!comps.length) return jsonResponse(400, { ok: false, error: 'render_comps_required' });
 				const invalid = comps.filter((compId) => !compDraftPath(compId));
 				if (invalid.length) return jsonResponse(400, { ok: false, error: 'invalid_comp', comps: invalid });
+				await ensureInitialized();
 				const [state, inputs] = await Promise.all([readJson(STATE_FILE), programmingInputs()]);
 				if (body.dryRun !== true && !Number.isSafeInteger(body.revision)) {
 					return jsonResponse(400, { ok: false, error: 'render_revision_required' });

@@ -46,6 +46,7 @@
 		broadcastChannels?: BroadcastChannelSummary[];
 		defaultChannelId?: string | null;
 		broadcastRecords?: Record<string, CompilationBroadcastRecord>;
+		showrunnerBaseUrl?: string | null;
 		onClose: () => void;
 		onCreateCompilation: (title: string, targetMinutes?: number) => Promise<void>;
 		onStartRender: (opts: {
@@ -89,6 +90,7 @@
 		broadcastChannels = [],
 		defaultChannelId = null,
 		broadcastRecords = {},
+		showrunnerBaseUrl = null,
 		onClose,
 		onCreateCompilation,
 		onStartRender,
@@ -723,15 +725,22 @@
 							Download full rundown JSON
 						</button>
 						{#if modal.data.wheel}
-							{@const showrunnerOrigin = (broadcastRecords[modal.data.compId]?.showrunnerBaseUrl || 'https://musicvideoshow.ai').replace(/\/+$/u, '')}
-							<a
-								class="btn-link"
-								href={`${showrunnerOrigin}/showrunner/playlists/builder`}
-								target="_blank"
-								rel="noreferrer"
-							>
-								Open Showrunner
-							</a>
+							{@const rawOrigin = (
+								broadcastRecords[modal.data.compId]?.showrunnerBaseUrl ||
+								showrunnerBaseUrl ||
+								''
+							).trim()}
+							{#if rawOrigin}
+								{@const showrunnerOrigin = rawOrigin.replace(/\/+$/u, '')}
+								<a
+									class="btn-link"
+									href={`${showrunnerOrigin}/showrunner/playlists/builder`}
+									target="_blank"
+									rel="noreferrer"
+								>
+									Open Showrunner
+								</a>
+							{/if}
 						{/if}
 					</div>
 					<h4>Registered Works ({modal.data.entries.length})</h4>

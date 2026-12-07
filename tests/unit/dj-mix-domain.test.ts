@@ -455,7 +455,7 @@ describe('compileDjMixBranding', () => {
 		const plan = compileDjMixBranding(makeDraft());
 
 		expect(plan.metadata.comment).toContain('Nightside Records · AIMVS-0007');
-		expect(plan.metadata.comment).toContain('The AI Music Video Show');
+		expect(plan.metadata.comment).toContain('Showrunner Studio');
 		expect(plan.metadata.comment).toContain('Human DJs Meet AI VJs');
 		expect(plan.metadata.comment).toContain('Mixed live in one take.');
 		expect(plan.metadata.comment).toContain('Explicit');
@@ -483,7 +483,7 @@ describe('compileDjMixBranding', () => {
 		const plan = compileDjMixBranding(draft);
 
 		expect(plan.watermark).toEqual({
-			text: 'The AI Music Video Show',
+			text: 'Showrunner Studio',
 			position: 'top-right',
 			primaryColor: '#0f172a',
 			accentColor: '#ff6b81'

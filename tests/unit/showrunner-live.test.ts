@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fetchLiveShowrunnerCommand, mapLiveCommand } from '../../src/lib/server/showrunner-live';
+import {
+	fetchLiveShowrunnerCommand,
+	mapLiveCommand,
+	resolveLocalShowrunnerSession
+} from '../../src/lib/server/showrunner-live';
+import { writeStoredDesktopSession } from '../../src/lib/server/local-showrunner-session';
 
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -264,5 +272,44 @@ describe('Showrunner live command adapter', () => {
 		);
 		const result = await fetchLiveShowrunnerCommand();
 		expect(result).toMatchObject({ source: 'preview', code: 'showrunner_auth_required' });
+	});
+
+	it('resolveLocalShowrunnerSession uses stored.showrunnerBaseUrl when baseUrl is omitted or empty and returns auth_required when disconnected', () => {
+		const disconnected = resolveLocalShowrunnerSession('');
+		expect(disconnected).toMatchObject({ ok: false, code: 'showrunner_auth_required' });
+
+		const dir = mkdtempSync(join(tmpdir(), 'showrunner-live-session-'));
+		try {
+			const sessionPath = join(dir, 'showrunner-connection.json');
+			writeStoredDesktopSession(
+				{
+					schemaVersion: 1,
+					plane: 'prod',
+					email: 'host@myshow.tv',
+					accessToken: 'fixture-access',
+					refreshToken: 'fixture-refresh',
+					showrunnerDid: 'did:webvh:showrunner:myshow',
+					showrunnerSlug: 'myshow',
+					showrunnerName: 'MyShow',
+					siteSlug: 'myshow',
+					siteLabel: 'myshow.tv',
+					showrunnerBaseUrl: 'https://myshow.tv',
+					role: 'producer',
+					connectedAt: '2026-12-01T00:00:00.000Z',
+					updatedAt: '2026-12-01T00:00:00.000Z'
+				},
+				sessionPath
+			);
+			expect(resolveLocalShowrunnerSession(undefined, sessionPath)).toMatchObject({
+				ok: true,
+				baseUrl: 'https://myshow.tv'
+			});
+			expect(resolveLocalShowrunnerSession('   ', sessionPath)).toMatchObject({
+				ok: true,
+				baseUrl: 'https://myshow.tv'
+			});
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

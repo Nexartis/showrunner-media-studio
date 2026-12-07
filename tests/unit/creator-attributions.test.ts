@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { extractSocialHandles } from '@nexartis/signal-core';
 import {
+	listCreatorAttributions,
 	lookupCreatorAttribution,
 	normalizeAttributionHandle,
 	rankSocialHandles,
@@ -113,5 +114,15 @@ describe('creator attributions & multi-platform handle extraction', () => {
 		expect(lookupCreatorAttribution({ artist: 'DANIEL ILCHUK' }, dbPath)?.primaryHandle).toBe(
 			'X: @ILCHUKAI'
 		);
+	});
+
+	it('starts a fresh branding-reviews.db with 0 seeded attribution rows', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'creator-attr-fresh-'));
+		tempDirs.push(dir);
+		const dbPath = join(dir, 'branding-reviews.db');
+
+		expect(listCreatorAttributions(dbPath)).toEqual([]);
+		expect(lookupCreatorAttribution({ artist: 'Saints of the Sage' }, dbPath)).toBeNull();
+		expect(lookupCreatorAttribution({ artist: 'Binary Beats' }, dbPath)).toBeNull();
 	});
 });

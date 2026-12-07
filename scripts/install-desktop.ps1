@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+﻿# SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 # Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
 <#
@@ -95,7 +95,7 @@ if (-not $NoShortcuts) {
         $StartShortcut.TargetPath = $DestExe
         $StartShortcut.WorkingDirectory = $InstallDir
         $StartShortcut.IconLocation = "$DestIco,0"
-        $StartShortcut.Description = "Showrunner Media Studio · The AI Music Video Show"
+        $StartShortcut.Description = "Showrunner Media Studio"
         $StartShortcut.Save()
         Write-Host "✓ Start Menu Shortcut created: $StartShortcutPath" -ForegroundColor Green
     }
@@ -108,7 +108,7 @@ if (-not $NoShortcuts) {
         $DesktopShortcut.TargetPath = $DestExe
         $DesktopShortcut.WorkingDirectory = $InstallDir
         $DesktopShortcut.IconLocation = "$DestIco,0"
-        $DesktopShortcut.Description = "Showrunner Media Studio · The AI Music Video Show"
+        $DesktopShortcut.Description = "Showrunner Media Studio"
         $DesktopShortcut.Save()
         Write-Host "✓ Desktop Shortcut created: $DesktopShortcutPath" -ForegroundColor Green
     }

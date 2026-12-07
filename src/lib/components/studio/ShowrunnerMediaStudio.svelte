@@ -33,7 +33,7 @@
 		hotkey: string;
 	}
 
-	/** Primary 5-station AIMVS Media Studio navigation + Settings (contiguous Alt+1..6). */
+	/** Primary 5-station Showrunner Media Studio navigation + Settings (contiguous Alt+1..6). */
 	export const STATIONS: ShowrunnerStationDef[] = [
 		{
 			id: 'inbox',
@@ -1582,6 +1582,8 @@
 		{:else if currentStation === 'compiler'}
 			<ShowCompilerWorkspace
 				initialSubView={compilerSubView}
+				showrunnerBaseUrl={desktopConnection?.showrunnerBaseUrl ?? null}
+				onOpenConnect={remote ? undefined : () => (desktopConnectOpen = true)}
 				onActiveCompChange={(compId) => (activeShowCompId = compId)}
 				onDraftStateChange={(state) => (compilationDraftState = { dirty: state.dirty, busy: false })}
 				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}

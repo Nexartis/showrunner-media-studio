@@ -860,7 +860,7 @@ export function createDesktopHandler(
       }
       resHeaders.set(
         "content-security-policy",
-        "default-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; frame-ancestors 'self' vscode-webview: http://127.0.0.1:* http://localhost:*; img-src 'self' blob: data:; media-src 'self' blob: data:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* wss://kraken-dev.helixpods.ai",
+        "default-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; frame-ancestors 'self' vscode-webview: http://127.0.0.1:* http://localhost:*; img-src 'self' blob: data:; media-src 'self' blob: data:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*",
       );
       resHeaders.set("x-frame-options", "SAMEORIGIN");
       return new Response(proxyRes.body, {
@@ -935,9 +935,9 @@ export function createDesktopHandler(
       <img src="/assets/channel-logo.png" alt="Showrunner" onerror="this.style.display='none'" />
     </div>
     <h1>SHOWRUNNER MEDIA STUDIO</h1>
-    <div class="sub">The AI Music Video Show · Desktop Workstation</div>
+    <div class="sub">Showrunner Media Studio · Desktop Workstation</div>
     <p>Desktop container is active. Waiting for studio at <code>${studioOrigin}</code>.</p>
-    <p>To start the local workstation, run:<br><code>pnpm run sidecar:start</code> or <code>pnpm run dev</code></p>
+    <p>Showrunner Media Studio runtime is starting… If this persists, restart the app.</p>
     <div class="status">
       <span class="dot"></span>
       <span id="status-text">Waiting for studio to start...</span>
@@ -965,7 +965,7 @@ export function createDesktopHandler(
             if (data.targetOrigin) {
               setStatus(attempts < SLOW_AFTER
                 ? 'Waiting for studio at ' + data.targetOrigin + ' (attempt ' + (attempts + 1) + ')...'
-                : 'Still waiting for studio at ' + data.targetOrigin + '. Start it with pnpm run sidecar:start, then refresh.');
+                : 'Still waiting for studio at ' + data.targetOrigin + '. Showrunner Media Studio runtime is starting… If this persists, restart the app.');
             }
           }
         } catch (err) {}

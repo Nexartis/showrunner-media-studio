@@ -44,6 +44,7 @@ import {
 import { readOrAnalyzeClip } from './analysis/pipeline';
 import { createSafetyClassifierFromEnv } from './analysis/safety';
 import { lookupCreatorAttribution, upsertCreatorAttribution } from './creator-attributions';
+import { readStoredDesktopSession } from './local-showrunner-session';
 
 export interface BrandingReviewItem extends BrandingInventoryItem {
 	saved: boolean;
@@ -529,6 +530,10 @@ export async function validateBrandingReviews(
 		targets.map((target) => target.label),
 		6
 	);
+	const fallbackShowrunnerUrl =
+		readStoredDesktopSession()?.showrunnerBaseUrl?.trim() ||
+		process.env.SHOWRUNNER_BASE_URL?.trim() ||
+		'';
 	targets.forEach(({ item, saved, label }, index) => {
 		let valid = validations[index];
 		// In standalone desktop installs where an internal SIGNAL server is not
@@ -545,10 +550,11 @@ export async function validateBrandingReviews(
 				'SIGNAL research service is offline on this workstation. Verify title, artist, and social handle directly against the Showrunner submission metadata and video credits before approving.'
 			];
 			const sources = [];
-			if (item.contentDid) {
+			const intakeSourceUrl = item.showrunnerBaseUrl?.trim() || fallbackShowrunnerUrl;
+			if (item.contentDid && intakeSourceUrl) {
 				sources.push({
 					label: `${item.showrunnerName || 'Showrunner'} intake metadata (${item.contentDid})`,
-					url: item.showrunnerBaseUrl || 'https://musicvideoshow.ai'
+					url: intakeSourceUrl
 				});
 			}
 			if (
@@ -592,17 +598,18 @@ export async function validateBrandingReviews(
 				Boolean(label.handle.trim()) &&
 				reg!.primaryHandle.trim().toLowerCase() === label.handle.trim().toLowerCase();
 			if (handleMatchesRegistry) {
+				const intakeSourceUrl = item.showrunnerBaseUrl?.trim() || fallbackShowrunnerUrl;
 				valid = {
 					...valid,
 					status: 'needs_review',
 					researchStatus: 'registry_attribution_curator_review',
 					sources: [
 						...valid.sources,
-						...(item.contentDid
+						...(item.contentDid && intakeSourceUrl
 							? [
 									{
 										label: `${item.showrunnerName || 'Showrunner'} intake (${item.contentDid})`,
-										url: item.showrunnerBaseUrl || 'https://musicvideoshow.ai'
+										url: intakeSourceUrl
 									}
 								]
 							: [])

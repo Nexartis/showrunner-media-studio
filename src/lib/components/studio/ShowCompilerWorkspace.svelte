@@ -95,6 +95,8 @@
 
 	interface Props {
 		initialSubView?: SubView;
+		showrunnerBaseUrl?: string | null;
+		onOpenConnect?: () => void;
 		onActiveCompChange?: (compId: string | null) => void;
 		onDraftStateChange?: (state: { dirty: boolean; summary?: string }) => void;
 		onNavigateStation?: (station: string, options?: { finalReview?: boolean; projectId?: string; tab?: string }) => void;
@@ -104,6 +106,8 @@
 
 	let {
 		initialSubView = 'order',
+		showrunnerBaseUrl = null,
+		onOpenConnect,
 		onActiveCompChange,
 		onDraftStateChange,
 		onNavigateStation,
@@ -525,7 +529,7 @@
 					day: 'numeric',
 					year: 'numeric'
 				});
-				await handleCreateCompilation(`AI Music Video Show · Week of ${weekLabel}`);
+				await handleCreateCompilation(`Weekly Show · Week of ${weekLabel}`);
 			}
 			const targetComp = comps.find((c) => c.id === activeCompId) ?? comps[0] ?? null;
 			if (!targetComp) return;
@@ -1455,7 +1459,7 @@
 				resolvedOut = stateRes.data?.out ?? '';
 				loadError =
 					stateRes.status === 404
-						? 'No show-compiler drafts directory initialized yet (missing state-v2.json / catalog-v2.json in DJ_SETS_OUT).'
+						? 'Show compiler workspace is not initialized yet.'
 						: 'Could not load show compiler state from local Studio API.';
 				loading = false;
 				return;
@@ -3513,9 +3517,8 @@
 				<p class="hint">Active drafts path: <code>{resolvedOut}</code></p>
 			{/if}
 			<p class="hint">
-				Initialize a clean empty show workspace here, point <code>DJ_SETS_OUT</code> to an existing
-				drafts directory containing <code>state-v2.json</code> and <code>catalog-v2.json</code>, or
-				switch to the <strong>AI Bumper &amp; Fill-In</strong> or <strong>AI Clip Review</strong> tabs
+				Initialize a clean empty show workspace here, configure your media storage folder in Settings,
+				or switch to the <strong>AI Bumper &amp; Fill-In</strong> or <strong>AI Clip Review</strong> tabs
 				above.
 			</p>
 			<div class="empty-actions">
@@ -3657,39 +3660,85 @@
 			<section class="order-pane">
 				{#if comps.length === 0 && !auditionItem}
 					<div class="guided-empty-card">
-						<div class="guided-head">
-							<h3>Start your first show compilation</h3>
-							<p class="hint">
-								You have <strong>{catalogItems.length}</strong> local media item(s) ready in the catalog on the right.
-								Create a compilation to build a running order, or click Play on any catalog item to audition it now.
-							</p>
-						</div>
-						<div class="empty-actions">
-							<button
-								type="button"
-								class="btn-primary"
-								disabled={reviewOnly || autoBuilding || catalogItems.length === 0}
-								onclick={() => void handleAutoBuildWeeklyDraft()}
-							>
-								{autoBuilding ? 'Building draft…' : 'Auto-build weekly show'}
-							</button>
-							<button
-								type="button"
-								class="btn-ghost"
-								disabled={reviewOnly}
-								onclick={() => (modal = { kind: 'create' })}
-							>
-								+ Blank compilation
-							</button>
-							<button
-								type="button"
-								class="btn-ghost"
-								disabled={syncingLocal}
-								onclick={() => void handleSyncLocalMedia()}
-							>
-								{syncingLocal ? 'Syncing…' : 'Sync local intake'}
-							</button>
-						</div>
+						{#if catalogItems.length === 0}
+							<div class="guided-head">
+								<h3>Welcome to Show Compiler</h3>
+								<p class="hint">
+									Your local catalog is empty. Connect your Showrunner to pull branded submissions,
+									configure your storage locations, or sync videos from your local intake folder.
+								</p>
+							</div>
+							<div class="empty-actions">
+								{#if onOpenConnect && !showrunnerBaseUrl}
+									<button
+										type="button"
+										class="btn-primary"
+										onclick={() => onOpenConnect()}
+									>
+										Connect Showrunner
+									</button>
+								{/if}
+								{#if onNavigateStation}
+									<button
+										type="button"
+										class={onOpenConnect && !showrunnerBaseUrl ? 'btn-ghost' : 'btn-primary'}
+										onclick={() => onNavigateStation('settings', { tab: 'storage' })}
+									>
+										Configure Storage
+									</button>
+								{/if}
+								<button
+									type="button"
+									class="btn-ghost"
+									disabled={syncingLocal}
+									onclick={() => void handleSyncLocalMedia()}
+								>
+									{syncingLocal ? 'Syncing…' : 'Sync local intake'}
+								</button>
+								<button
+									type="button"
+									class="btn-ghost"
+									disabled={reviewOnly}
+									onclick={() => (modal = { kind: 'create' })}
+								>
+									+ Blank compilation
+								</button>
+							</div>
+						{:else}
+							<div class="guided-head">
+								<h3>Start your first show compilation</h3>
+								<p class="hint">
+									You have <strong>{catalogItems.length}</strong> local media item(s) ready in the catalog on the right.
+									Create a compilation to build a running order, or click Play on any catalog item to audition it now.
+								</p>
+							</div>
+							<div class="empty-actions">
+								<button
+									type="button"
+									class="btn-primary"
+									disabled={reviewOnly || autoBuilding || catalogItems.length === 0}
+									onclick={() => void handleAutoBuildWeeklyDraft()}
+								>
+									{autoBuilding ? 'Building draft…' : 'Auto-build weekly show'}
+								</button>
+								<button
+									type="button"
+									class="btn-ghost"
+									disabled={reviewOnly}
+									onclick={() => (modal = { kind: 'create' })}
+								>
+									+ Blank compilation
+								</button>
+								<button
+									type="button"
+									class="btn-ghost"
+									disabled={syncingLocal}
+									onclick={() => void handleSyncLocalMedia()}
+								>
+									{syncingLocal ? 'Syncing…' : 'Sync local intake'}
+								</button>
+							</div>
+						{/if}
 					</div>
 				{:else}
 					<div
@@ -5484,7 +5533,7 @@
 									class="btn-mini"
 									disabled={syncingHistory}
 									onclick={() => void handleSyncBroadcastHistory()}
-									title={historySummary || 'Sync prior broadcasts, airings & favorites from musicvideoshow.ai'}
+									title={historySummary || 'Sync prior broadcasts, airings & favorites from your connected Showrunner'}
 								>
 									{syncingHistory ? 'Syncing…' : 'Sync history'}
 								</button>
@@ -5685,6 +5734,12 @@
 								</li>
 							{/each}
 						</ul>
+						{#if catalogItems.length === 0}
+							<p class="hint">
+								No local media cataloged yet. Connect your Showrunner or configure storage locations in
+								Settings to import videos.
+							</p>
+						{/if}
 					{:else if librarySource === 'external_drive'}
 						{#if driveNotice}<p class="cloud-notice" role="status">{driveNotice}</p>{/if}
 						{#if driveLoading && driveItems.length === 0}
@@ -6044,6 +6099,7 @@
 	{broadcastChannels}
 	{defaultChannelId}
 	{broadcastRecords}
+	{showrunnerBaseUrl}
 	onClose={() => (modal = null)}
 	onCreateCompilation={handleCreateCompilation}
 	onStartRender={handleStartRender}

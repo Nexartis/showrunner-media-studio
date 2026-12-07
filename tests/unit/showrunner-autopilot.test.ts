@@ -127,4 +127,15 @@ describe('showrunner-autopilot & SIGNAL desk config', () => {
 			pilot.stop();
 		}
 	});
+
+	it('does not increment totalPolls when disconnected', async () => {
+		const pilot = new ShowrunnerAutopilot();
+		try {
+			const snap = await pilot.pollNow('manual');
+			expect(snap.state).toBe('disconnected');
+			expect(snap.stats.totalPolls).toBe(0);
+		} finally {
+			pilot.stop();
+		}
+	});
 });

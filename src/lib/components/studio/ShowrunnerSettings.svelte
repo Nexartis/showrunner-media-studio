@@ -86,6 +86,7 @@
 	}
 	interface SelfDevSettingsInfo {
 		ok: boolean;
+		available?: boolean;
 		repoRoot: string;
 		activeBranch: string;
 		headShort: string;
@@ -127,6 +128,32 @@
 	let backendStatusText = $state('');
 	let backendStatusTone = $state<'info' | 'ok' | 'error'>('info');
 	let confirmClearBackendKey = $state(false);
+
+	interface ProfileBundlePreview {
+		mode: 'merge' | 'replace';
+		restored: {
+			sources: number;
+			autopilot: boolean;
+			storageLocations: number;
+			storagePathsMissingOnHost: string[];
+			agentBackend: boolean;
+			compilations: number;
+			creatorAttributions: number;
+			brandingReviews: number;
+			catalogIntelligenceItems: number;
+			signalRows: number;
+			uiPreferencesKeys: string[];
+		};
+		nextSteps: string[];
+	}
+	let profileBusy = $state(false);
+	let profileMode = $state<'merge' | 'replace'>('merge');
+	let profileNotice = $state('');
+	let profileNoticeTone = $state<'info' | 'ok' | 'error'>('info');
+	let pendingImportBundle = $state<unknown>(null);
+	let pendingImportName = $state('');
+	let pendingImportPreview = $state<ProfileBundlePreview | null>(null);
+	let profileFileInputEl = $state<HTMLInputElement | null>(null);
 
 	const showrunnerIdentity = $derived(page.data.showrunnerIdentity);
 
@@ -250,8 +277,10 @@
 			}
 			if (selfDevRes && selfDevRes.ok) {
 				const sdBody = (await selfDevRes.json()) as Partial<SelfDevSettingsInfo>;
-				if (sdBody.ok && sdBody.repoRoot) {
+				if (sdBody.ok && sdBody.available !== false && sdBody.repoRoot) {
 					selfDevInfo = sdBody as SelfDevSettingsInfo;
+				} else {
+					selfDevInfo = null;
 				}
 			}
 		} catch {
@@ -359,6 +388,186 @@
 			.writeText(url)
 			.then(() => showToast(`Copied ${url}`))
 			.catch(() => showToast('Could not copy MCP endpoint URL.'));
+	}
+
+	function collectUiPreferencesForExport(): Record<string, unknown> {
+		const out: Record<string, unknown> = {};
+		if (typeof window === 'undefined') return out;
+		for (const key of [PREFERENCES_KEY, 'show_compiler_layout_v1']) {
+			try {
+				const raw = localStorage.getItem(key);
+				if (raw) out[key] = JSON.parse(raw);
+			} catch {
+				// ignore malformed localStorage key
+			}
+		}
+		return out;
+	}
+
+	function applyRestoredUiPreferences(uiPrefs: Record<string, unknown> | undefined): void {
+		if (!uiPrefs || typeof window === 'undefined') return;
+		for (const [key, val] of Object.entries(uiPrefs)) {
+			if (key !== PREFERENCES_KEY && key !== 'show_compiler_layout_v1') continue;
+			try {
+				localStorage.setItem(key, JSON.stringify(val));
+			} catch {
+				// ignore storage quota errors
+			}
+		}
+		const studioPrefs = uiPrefs[PREFERENCES_KEY] as Record<string, unknown> | undefined;
+		if (studioPrefs && typeof studioPrefs === 'object') {
+			if (typeof studioPrefs.registryDomain === 'string') registryDomain = studioPrefs.registryDomain;
+			if (studioPrefs.splitMode === 'pro-rata' || studioPrefs.splitMode === 'equal') {
+				splitMode = studioPrefs.splitMode;
+			}
+			if (typeof studioPrefs.curatorReservePercent === 'number') {
+				curatorReservePercent = studioPrefs.curatorReservePercent;
+			}
+		}
+	}
+
+	async function exportPortableProfile(): Promise<void> {
+		profileBusy = true;
+		profileNotice = '';
+		try {
+			const res = await fetch('/api/local/studio/profile-bundle', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', accept: 'application/json' },
+				body: JSON.stringify({
+					action: 'export',
+					includeBranding: true,
+					includeCatalogIntelligence: true,
+					includeSignal: true,
+					uiPreferences: collectUiPreferencesForExport()
+				})
+			});
+			const body = (await res.json().catch(() => null)) as {
+				ok?: boolean;
+				bundle?: {
+					counts?: {
+						compilations?: number;
+						creatorAttributions?: number;
+						catalogIntelligenceItems?: number;
+						signalRows?: number;
+					};
+					payload?: { identity?: { showrunnerSlug?: string | null } };
+				};
+				message?: string;
+			} | null;
+			if (!res.ok || !body?.ok || !body.bundle) {
+				throw new Error(body?.message || 'Failed to export Studio profile bundle.');
+			}
+			const slug = (body.bundle.payload?.identity?.showrunnerSlug || 'showrunner')
+				.replace(/[^a-z0-9-]+/giu, '-')
+				.toLowerCase();
+			const day = new Date().toISOString().slice(0, 10);
+			const fileName = `showrunner-studio-profile-${slug}-${day}.json`;
+			const blob = new Blob([`${JSON.stringify(body.bundle, null, 2)}\n`], {
+				type: 'application/json'
+			});
+			const url = URL.createObjectURL(blob);
+			const a = document.createElement('a');
+			a.href = url;
+			a.download = fileName;
+			document.body.appendChild(a);
+			a.click();
+			a.remove();
+			URL.revokeObjectURL(url);
+			const c = body.bundle.counts ?? {};
+			profileNoticeTone = 'ok';
+			profileNotice = `Exported ${fileName} (${c.compilations ?? 0} compilations, ${c.creatorAttributions ?? 0} creator attributions, ${c.catalogIntelligenceItems ?? 0} analyzed catalog items, ${c.signalRows ?? 0} SIGNAL records — zero secrets included).`;
+			showToast('Studio configuration & data exported.');
+		} catch (cause) {
+			profileNoticeTone = 'error';
+			profileNotice = cause instanceof Error ? cause.message : 'Export failed.';
+		} finally {
+			profileBusy = false;
+		}
+	}
+
+	async function handleProfileFilePicked(event: Event): Promise<void> {
+		const input = event.currentTarget as HTMLInputElement | null;
+		const file = input?.files?.[0];
+		if (!file) return;
+		profileBusy = true;
+		profileNotice = '';
+		pendingImportBundle = null;
+		pendingImportPreview = null;
+		pendingImportName = file.name;
+		try {
+			const text = await file.text();
+			const parsed = JSON.parse(text) as unknown;
+			const res = await fetch('/api/local/studio/profile-bundle', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', accept: 'application/json' },
+				body: JSON.stringify({
+					action: 'preview',
+					mode: profileMode,
+					bundle: parsed
+				})
+			});
+			const body = (await res.json().catch(() => null)) as (ProfileBundlePreview & {
+				ok?: boolean;
+				message?: string;
+			}) | null;
+			if (!res.ok || !body?.ok) {
+				throw new Error(body?.message || 'Invalid Studio profile bundle.');
+			}
+			pendingImportBundle = parsed;
+			pendingImportPreview = body;
+			profileNoticeTone = 'info';
+			profileNotice = `Verified "${file.name}" checksum — review contents below and click Apply & Restore.`;
+		} catch (cause) {
+			profileNoticeTone = 'error';
+			profileNotice = cause instanceof Error ? cause.message : 'Could not read Studio profile bundle.';
+		} finally {
+			profileBusy = false;
+			if (input) input.value = '';
+		}
+	}
+
+	async function confirmImportPortableProfile(): Promise<void> {
+		if (!pendingImportBundle) return;
+		profileBusy = true;
+		profileNotice = '';
+		try {
+			const res = await fetch('/api/local/studio/profile-bundle', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', accept: 'application/json' },
+				body: JSON.stringify({
+					action: 'import',
+					mode: profileMode,
+					includeBranding: true,
+					includeCatalogIntelligence: true,
+					includeSignal: true,
+					bundle: pendingImportBundle
+				})
+			});
+			const body = (await res.json().catch(() => null)) as {
+				ok?: boolean;
+				restored?: ProfileBundlePreview['restored'];
+				uiPreferences?: Record<string, unknown>;
+				nextSteps?: string[];
+				message?: string;
+			} | null;
+			if (!res.ok || !body?.ok || !body.restored) {
+				throw new Error(body?.message || 'Failed to restore Studio profile bundle.');
+			}
+			applyRestoredUiPreferences(body.uiPreferences);
+			pendingImportBundle = null;
+			pendingImportPreview = null;
+			pendingImportName = '';
+			const r = body.restored;
+			profileNoticeTone = 'ok';
+			profileNotice = `Restored ${r.compilations} compilations, ${r.creatorAttributions} creator attributions, ${r.catalogIntelligenceItems} catalog dossiers, ${r.storageLocations} storage locations, and presets. ${body.nextSteps?.[0] ?? ''}`;
+			showToast('Studio profile restored! Pre-import backup saved.');
+			void probeAgentOs();
+		} catch (cause) {
+			profileNoticeTone = 'error';
+			profileNotice = cause instanceof Error ? cause.message : 'Restore failed.';
+		} finally {
+			profileBusy = false;
+		}
 	}
 
 	function handleAgentUiCommand(event: Event): void {
@@ -636,6 +845,141 @@
 						<span class="range-val mono">{curatorReservePercent}%</span>
 					</div>
 				</div>
+					</div>
+				</section>
+
+				<!-- Portable Configuration & Machine Migration -->
+				<section
+					class="settings-card"
+					data-testid="portable-profile-settings-card"
+					data-oaei-target="settings-portable-profile"
+				>
+					<div class="card-header">
+						<div>
+							<h2 class="card-title">Backup &amp; Move to Another Machine</h2>
+							<p class="card-desc">
+								Export your presets, Autopilot settings, storage topology, Show Compiler lineups
+								&amp; transitions, creator attributions, SIGNAL research, and Catalog Intelligence
+								dossiers into a single portable file (zero API keys or auth tokens included).
+							</p>
+						</div>
+					</div>
+
+					<div class="options-list">
+						<div class="field-row">
+							<label class="field-label" for="profile-import-mode">Import Mode</label>
+							<select
+								id="profile-import-mode"
+								class="settings-input"
+								bind:value={profileMode}
+								disabled={profileBusy}
+							>
+								<option value="merge">Merge with existing workstation data (recommended)</option>
+								<option value="replace">Replace workstation data (automatic pre-import backup)</option>
+							</select>
+						</div>
+
+						<div class="card-actions-bar">
+							<button
+								type="button"
+								class="btn-primary"
+								data-testid="export-profile-bundle-btn"
+								disabled={profileBusy}
+								onclick={() => void exportPortableProfile()}
+							>
+								{profileBusy ? 'Working…' : 'Export Studio Profile (.json)'}
+							</button>
+							<button
+								type="button"
+								class="btn-secondary"
+								data-testid="import-profile-bundle-btn"
+								disabled={profileBusy}
+								onclick={() => profileFileInputEl?.click()}
+							>
+								Load Studio Profile (.json)…
+							</button>
+							<input
+								bind:this={profileFileInputEl}
+								type="file"
+								accept="application/json,.json"
+								style="display:none"
+								onchange={handleProfileFilePicked}
+							/>
+						</div>
+
+						{#if pendingImportPreview}
+							<dl class="runtime-facts">
+								<div class="fact-row">
+									<dt>Selected Bundle</dt>
+									<dd class="mono">{pendingImportName}</dd>
+								</div>
+								<div class="fact-row">
+									<dt>Compilations &amp; Transitions</dt>
+									<dd class="mono">{pendingImportPreview.restored.compilations}</dd>
+								</div>
+								<div class="fact-row">
+									<dt>Creator Attributions &amp; Reviews</dt>
+									<dd class="mono">
+										{pendingImportPreview.restored.creatorAttributions} attributions ·
+										{pendingImportPreview.restored.brandingReviews} reviews
+									</dd>
+								</div>
+								<div class="fact-row">
+									<dt>Catalog Dossiers &amp; SIGNAL</dt>
+									<dd class="mono">
+										{pendingImportPreview.restored.catalogIntelligenceItems} catalog ·
+										{pendingImportPreview.restored.signalRows} SIGNAL rows
+									</dd>
+								</div>
+								<div class="fact-row">
+									<dt>Storage &amp; Presets</dt>
+									<dd class="mono">
+										{pendingImportPreview.restored.storageLocations} storage ·
+										{pendingImportPreview.restored.sources} sources ·
+										{pendingImportPreview.restored.autopilot ? 'autopilot' : 'no autopilot'}
+									</dd>
+								</div>
+								{#if pendingImportPreview.restored.storagePathsMissingOnHost.length > 0}
+									<div class="fact-row">
+										<dt>Volumes to Reconnect</dt>
+										<dd class="mono">
+											{pendingImportPreview.restored.storagePathsMissingOnHost.join(', ')}
+										</dd>
+									</div>
+								{/if}
+							</dl>
+							<div class="card-actions-bar">
+								<button
+									type="button"
+									class="btn-primary"
+									disabled={profileBusy}
+									onclick={() => void confirmImportPortableProfile()}
+								>
+									Apply &amp; Restore ({profileMode})
+								</button>
+								<button
+									type="button"
+									class="btn-secondary"
+									disabled={profileBusy}
+									onclick={() => {
+										pendingImportBundle = null;
+										pendingImportPreview = null;
+										pendingImportName = '';
+									}}
+								>
+									Cancel
+								</button>
+							</div>
+						{/if}
+
+						{#if profileNotice}
+							<p
+								class="backend-alert {profileNoticeTone}"
+								role={profileNoticeTone === 'error' ? 'alert' : 'status'}
+							>
+								{profileNotice}
+							</p>
+						{/if}
 					</div>
 				</section>
 			</div>

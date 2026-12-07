@@ -2,11 +2,23 @@
 import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
-import { createShowrunnerLibrary } from '../../scripts/dj-sets-showrunner-library.mts';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createShowrunnerLibrary, ShowrunnerLibraryError } from '../../scripts/dj-sets-showrunner-library.mts';
+import { writeStoredDesktopSession } from '../../src/lib/server/local-showrunner-session';
+
+const originalBaseUrl = process.env.SHOWRUNNER_BASE_URL;
+const originalSessionPath = process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH;
+
+afterEach(() => {
+	if (originalBaseUrl === undefined) delete process.env.SHOWRUNNER_BASE_URL;
+	else process.env.SHOWRUNNER_BASE_URL = originalBaseUrl;
+	if (originalSessionPath === undefined) delete process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH;
+	else process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH = originalSessionPath;
+});
 
 it('searches the public catalogue without credentials and keys each observed rendition separately', async () => {
 	const out = await mkdtemp(join(tmpdir(), 'dj-sets-published-library-'));
+	process.env.SHOWRUNNER_BASE_URL = 'https://showrunner.example.test';
 	try {
 		const row = {
 			contentDid: 'did:test:friendsgiving',
@@ -30,7 +42,7 @@ it('searches the public catalogue without credentials and keys each observed ren
 		});
 		expect(first.items[0]).not.toHaveProperty('mediaDid');
 		const [url, request] = fetchFn.mock.calls[0];
-		expect(String(url)).toMatch(/\/api\/public\/branded\?q=Friendsgiving&page=1&limit=50$/u);
+		expect(String(url)).toBe('https://showrunner.example.test/api/public/branded?q=Friendsgiving&page=1&limit=50');
 		expect(new Headers(request?.headers).has('cookie')).toBe(false);
 		expect(new Headers(request?.headers).has('authorization')).toBe(false);
 		row.updatedAt = '2026-11-27T03:55:09.668Z';
@@ -47,6 +59,7 @@ it('searches the public catalogue without credentials and keys each observed ren
 
 it('reuses the verified private file for the same published approval and refuses a stale revision', async () => {
 	const out = await mkdtemp(join(tmpdir(), 'dj-sets-shared-approval-'));
+	process.env.SHOWRUNNER_BASE_URL = 'https://showrunner.example.test';
 	try {
 		const path = join(out, 'verified-private.mp4');
 		await writeFile(path, 'cached fixture');
@@ -84,6 +97,66 @@ it('reuses the verified private file for the same published approval and refuses
 			phase: 'failed', error: 'showrunner_published_refused'
 		}));
 		expect(fetchFn).toHaveBeenCalledTimes(3);
+	} finally {
+		await rm(out, { recursive: true, force: true });
+	}
+});
+
+it('returns showrunner_auth_required when disconnected and dynamically resolves stored showrunnerBaseUrl per call', async () => {
+	const out = await mkdtemp(join(tmpdir(), 'dj-sets-dynamic-origin-'));
+	const sessionPath = join(out, 'showrunner-connection.json');
+	delete process.env.SHOWRUNNER_BASE_URL;
+	process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH = sessionPath;
+	try {
+		const fetchFn = vi.fn<typeof fetch>(async () =>
+			Response.json({
+				success: true,
+				items: [{
+					contentDid: 'did:test:myshow-track',
+					title: 'MyShow Track (Branded)',
+					creatorName: 'Indie Creator',
+					genre: null,
+					durationSeconds: 180,
+					updatedAt: '2026-12-01T00:00:00.000Z'
+				}],
+				total: 1,
+				totalPages: 1
+			})
+		);
+		const library = createShowrunnerLibrary({
+			out, catalog: async () => ({ items: [] }), admit: async (item) => item, fetchFn
+		});
+
+		// Disconnected: never falls back to musicvideoshow.ai
+		await expect(
+			library.list({ q: '', kind: '', offset: 0, cacheOnly: false, published: true })
+		).rejects.toThrowError(ShowrunnerLibraryError);
+		await expect(
+			library.list({ q: '', kind: '', offset: 0, cacheOnly: false, published: false })
+		).rejects.toMatchObject({ code: 'showrunner_auth_required', status: 401 });
+		expect(fetchFn).not.toHaveBeenCalled();
+
+		// After connecting to a custom Showrunner, the SAME library instance uses its origin dynamically
+		writeStoredDesktopSession({
+			schemaVersion: 1,
+			plane: 'prod',
+			email: 'producer@myshow.tv',
+			accessToken: 'fixture-access',
+			refreshToken: 'fixture-refresh',
+			showrunnerDid: 'did:webvh:showrunner:myshow',
+			showrunnerSlug: 'myshow',
+			showrunnerName: 'MyShow TV',
+			siteSlug: 'myshow',
+			siteLabel: 'myshow.tv',
+			showrunnerBaseUrl: 'https://myshow.tv',
+			role: 'producer',
+			connectedAt: '2026-12-01T00:00:00.000Z',
+			updatedAt: '2026-12-01T00:00:00.000Z'
+		}, sessionPath);
+
+		const res = await library.list({ q: '', kind: '', offset: 0, cacheOnly: false, published: true });
+		expect(res.items).toHaveLength(1);
+		expect(String(fetchFn.mock.calls[0][0])).toBe('https://myshow.tv/api/public/branded?q=&page=1&limit=50');
 	} finally {
 		await rm(out, { recursive: true, force: true });
 	}

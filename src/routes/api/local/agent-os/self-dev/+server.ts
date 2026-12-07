@@ -11,9 +11,12 @@ import type { RequestHandler } from './$types';
 export const GET: RequestHandler = async () => {
 	try {
 		const status = await getSelfDevStatus({ ...process.env });
-		return json(status);
+		return json({ ...status, available: true });
 	} catch (err) {
 		if (err instanceof SelfEvolutionError) {
+			if (err.code === 'studio_repo_not_found') {
+				return json({ ok: true, available: false, reason: 'studio_repo_not_found' }, { status: 200 });
+			}
 			return json({ ok: false, error: err.code, message: err.message }, { status: err.status });
 		}
 		return json(

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import { planCompilationFit } from '../../src/lib/dj-mix/compilation-fit';
 import {
 	BROADCAST_TRANSITION_TEMPLATES,
@@ -15,6 +18,7 @@ import {
 import {
 	buildBroadcastDiscoveryReport,
 	extractContextualFacets,
+	getBroadcastHistory,
 	type BroadcastHistorySnapshot
 } from '../../src/lib/server/showrunner-broadcast-history';
 import {
@@ -274,6 +278,77 @@ describe('Prior Broadcast History & Contextual Discovery', () => {
 		expect(report.restedClassics.map((r) => r.contentDid)).toEqual(['did:rested']);
 		expect(report.favorites.map((f) => f.contentDid)).toEqual(['did:hit']);
 		expect(report.seasonalMatches.map((s) => s.contentDid)).toEqual(expect.arrayContaining(['did:gem', 'did:rested']));
+	});
+
+	it('does not fetch musicvideochannel.ai unless channelOrigin or SHOWRUNNER_CHANNEL_ORIGIN is explicitly configured', async () => {
+		const outDir = mkdtempSync(join(tmpdir(), 'broadcast-history-isolation-'));
+		const prevChannelOrigin = process.env.SHOWRUNNER_CHANNEL_ORIGIN;
+		delete process.env.SHOWRUNNER_CHANNEL_ORIGIN;
+		try {
+			const jwtPayload = Buffer.from(
+				JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })
+			).toString('base64url');
+			const session = {
+				schemaVersion: 1 as const,
+				plane: 'prod' as const,
+				email: 'producer@myshow.tv',
+				accessToken: `hdr.${jwtPayload}.sig`,
+				refreshToken: 'fixture-refresh',
+				showrunnerDid: 'did:webvh:showrunner:myshow',
+				showrunnerSlug: 'myshow',
+				showrunnerName: 'MyShow',
+				siteSlug: 'myshow',
+				siteLabel: 'myshow.tv',
+				showrunnerBaseUrl: 'https://myshow.tv',
+				role: 'producer',
+				connectedAt: '2026-12-01T00:00:00.000Z',
+				updatedAt: '2026-12-01T00:00:00.000Z'
+			};
+
+			const calledUrls: string[] = [];
+			const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+				const url = String(input);
+				calledUrls.push(url);
+				if (url.startsWith('https://myshow.tv/api/showrunner/playlists')) {
+					return Response.json({ success: true, data: [] });
+				}
+				if (url.startsWith('https://myshow.tv/api/showrunner/favorites')) {
+					return Response.json({ favorites: [] });
+				}
+				if (url.startsWith('https://channel.myshow.tv/api/broadcasts')) {
+					return Response.json({ broadcasts: [], slots: [] });
+				}
+				return new Response('unexpected', { status: 404 });
+			}) as unknown as typeof fetch;
+
+			const withoutChannel = await getBroadcastHistory({
+				outDir,
+				forceRefresh: true,
+				session,
+				fetchImpl
+			});
+			expect(withoutChannel.episodes).toEqual([]);
+			expect(calledUrls.some((u) => u.includes('musicvideochannel.ai'))).toBe(false);
+			expect(calledUrls).toEqual([
+				'https://myshow.tv/api/showrunner/playlists?includeAll=true',
+				'https://myshow.tv/api/showrunner/favorites'
+			]);
+
+			calledUrls.length = 0;
+			await getBroadcastHistory({
+				outDir,
+				forceRefresh: true,
+				session,
+				channelOrigin: 'https://channel.myshow.tv',
+				fetchImpl
+			});
+			expect(calledUrls).toContain('https://channel.myshow.tv/api/broadcasts');
+			expect(calledUrls).toContain('https://channel.myshow.tv/api/broadcasts/schedule/weekly');
+		} finally {
+			if (prevChannelOrigin === undefined) delete process.env.SHOWRUNNER_CHANNEL_ORIGIN;
+			else process.env.SHOWRUNNER_CHANNEL_ORIGIN = prevChannelOrigin;
+			rmSync(outDir, { recursive: true, force: true });
+		}
 	});
 });
 

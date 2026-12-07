@@ -114,6 +114,7 @@ async function main(): Promise<void> {
 			handler
 		);
 	} catch (error) {
+		bundled?.stop();
 		await releaseDesktopInstanceLock(lockPath);
 		const code = (error as { code?: string } | null)?.code;
 		console.error(
@@ -178,6 +179,7 @@ async function main(): Promise<void> {
 	try {
 		await server.finished;
 	} finally {
+		bundled?.stop();
 		await releaseDesktopInstanceLock(lockPath);
 	}
 }

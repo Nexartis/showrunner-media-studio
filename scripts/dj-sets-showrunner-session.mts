@@ -7,19 +7,29 @@ import { ShowrunnerBrandedError } from '../src/lib/server/showrunner-branded.ts'
 
 const sessionCookies = new Set(['access_token', 'refresh_token', 'remember_me']);
 
-export function createDesktopShowrunnerSession(origin: string, fetchFn: typeof fetch) {
-	let active: { generation: string; cookie: string } | undefined;
+export function createDesktopShowrunnerSession(
+	origin: string | (() => string | undefined) | undefined,
+	fetchFn: typeof fetch
+) {
+	let active: { generation: string; origin: string; cookie: string } | undefined;
 	let requestQueue = Promise.resolve();
 
+	function resolveOrigin(): string | undefined {
+		const raw = typeof origin === 'function' ? origin() : origin;
+		return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+	}
+
 	function connect() {
-		const source = resolveLocalShowrunnerSession(origin);
+		const source = resolveLocalShowrunnerSession(resolveOrigin());
 		if (!source.ok) {
 			active = undefined;
 			throw new ShowrunnerBrandedError(source.code, 401, source.message);
 		}
-		if (!active || active.cookie !== source.cookie) active = { generation: randomUUID(), cookie: source.cookie };
-		const connection = active;
 		const launchOrigin = new URL(source.baseUrl).origin;
+		if (!active || active.cookie !== source.cookie || active.origin !== launchOrigin) {
+			active = { generation: randomUUID(), origin: launchOrigin, cookie: source.cookie };
+		}
+		const connection = active;
 		const storage = process.env.SHOWRUNNER_STORAGE_STATE?.trim();
 		const statePath = !process.env.SHOWRUNNER_COOKIE_HEADER?.trim() && storage && isAbsolute(storage) ? storage : null;
 
@@ -38,7 +48,7 @@ export function createDesktopShowrunnerSession(origin: string, fetchFn: typeof f
 					sessionCookies.has(cookie.slice(0, cookie.indexOf('='))));
 				if (statePath && before && rotation.length) {
 					await saveRotation(statePath, before, url.hostname, rotation);
-					const updated = resolveLocalShowrunnerSession(origin);
+					const updated = resolveLocalShowrunnerSession(resolveOrigin());
 					if (updated.ok) connection.cookie = updated.cookie;
 					else active = undefined;
 				}

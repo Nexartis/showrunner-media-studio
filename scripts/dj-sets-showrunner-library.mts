@@ -5,6 +5,7 @@ import { lstat, mkdir, open, readFile, rename, rm, stat, statfs, writeFile } fro
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { brandedMediaKind, canVerifyBrandedETagFromBytes, classifyShowrunnerAssetType, createShowrunnerBrandedClient, ShowrunnerBrandedError, type BrandedLibraryEntry, type DesktopBrandedLibraryEntry } from '../src/lib/server/showrunner-branded.ts';
+import { readStoredDesktopSession } from '../src/lib/server/local-showrunner-session.ts';
 import { readBoundedJsonResponse } from '../src/lib/server/showrunner-directory.ts';
 import { createDesktopShowrunnerSession } from './dj-sets-showrunner-session.mts';
 
@@ -56,41 +57,69 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 	admit: (item: CachedItem) => Promise<CachedItem>;
 	fetchFn?: typeof fetch;
 }) {
-	const origin = process.env.SHOWRUNNER_BASE_URL?.trim() || 'https://musicvideoshow.ai';
-	const desktopSession = createDesktopShowrunnerSession(origin, fetchFn);
+	function resolveActiveOrigin(): string | null {
+		const hasExplicitEnvCreds = Boolean(
+			process.env.SHOWRUNNER_COOKIE_HEADER?.trim() || process.env.SHOWRUNNER_STORAGE_STATE?.trim()
+		);
+		const envOrigin = process.env.SHOWRUNNER_BASE_URL?.trim();
+		if (hasExplicitEnvCreds && envOrigin) return envOrigin.replace(/\/+$/u, '');
+		const storedOrigin = readStoredDesktopSession()?.showrunnerBaseUrl?.trim();
+		if (storedOrigin) return storedOrigin.replace(/\/+$/u, '');
+		if (envOrigin) return envOrigin.replace(/\/+$/u, '');
+		return null;
+	}
+
+	function requireActiveOrigin(): string {
+		const active = resolveActiveOrigin();
+		if (!active) {
+			throw new ShowrunnerLibraryError(
+				'showrunner_auth_required',
+				401,
+				'Connect a local Showrunner session to browse the cloud library. Cached media stays available locally.'
+			);
+		}
+		return active;
+	}
+
+	const desktopSession = createDesktopShowrunnerSession(() => resolveActiveOrigin() ?? undefined, fetchFn);
 	const root = join(out, 'showrunner-cache');
 	const indexFile = join(root, 'library-index.json');
 	let index: Map<string, Entry> | undefined;
+	let indexOrigin: string | null | undefined;
 	let indexWrite = Promise.resolve();
 	let downloads = Promise.resolve();
 	const jobs = new Map<string, Job>();
 
-	async function readIndex() {
-		if (index) return index;
+	async function readIndex(activeOrigin: string | null = resolveActiveOrigin()) {
+		if (index && indexOrigin === activeOrigin) return index;
 		try {
 			const saved = JSON.parse(await readFile(indexFile, 'utf8'));
-			index = new Map(saved.origin === origin && Array.isArray(saved.items)
+			const matchesOrigin = activeOrigin ? saved.origin === activeOrigin : true;
+			index = new Map(matchesOrigin && Array.isArray(saved.items)
 				? saved.items.map((item: Entry) => [item.key, item]) : []);
+			indexOrigin = activeOrigin;
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
 				throw new ShowrunnerLibraryError('showrunner_cache_invalid', 500, 'The saved Showrunner library index could not be read.');
 			}
 			index = new Map();
+			indexOrigin = activeOrigin;
 		}
 		return index;
 	}
 
-	function remember(entries: Entry[]) {
+	function remember(entries: Entry[], activeOrigin: string) {
 		const write = indexWrite.then(async () => {
-			const previous = await readIndex();
+			const previous = await readIndex(activeOrigin);
 			const updated = new Map(previous);
 			for (const item of entries) updated.set(item.key, item);
 			await mkdir(root, { recursive: true });
 			const temporary = join(root, '.index-' + randomUUID());
 			try {
-				await writeFile(temporary, JSON.stringify({ origin, items: [...updated.values()] }));
+				await writeFile(temporary, JSON.stringify({ origin: activeOrigin, items: [...updated.values()] }));
 				await rename(temporary, indexFile);
 				index = updated;
+				indexOrigin = activeOrigin;
 			} finally { await rm(temporary, { force: true }); }
 		});
 		indexWrite = write.catch(() => {});
@@ -105,15 +134,18 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 			if (cause instanceof ShowrunnerBrandedError) throw new ShowrunnerLibraryError(cause.code, cause.status, cause.message);
 			throw cause;
 		}
-		return createShowrunnerBrandedClient({
-			baseUrl: connection.baseUrl, headers: {}, desktopLibraryPage: true, fetchFn: connection.fetchFn
-		});
+		return {
+			origin: new URL(connection.baseUrl).origin,
+			api: createShowrunnerBrandedClient({
+				baseUrl: connection.baseUrl, headers: {}, desktopLibraryPage: true, fetchFn: connection.fetchFn
+			})
+		};
 	}
 
-	async function publishedRequest(path: string, query: URLSearchParams, timeout: number) {
+	async function publishedRequest(activeOrigin: string, path: string, query: URLSearchParams, timeout: number) {
 		let response: Response;
 		try {
-			response = await fetchFn(new URL(path + '?' + query, origin), {
+			response = await fetchFn(new URL(path + '?' + query, activeOrigin), {
 				redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(timeout)
 			});
 		} catch {
@@ -124,9 +156,9 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		return response;
 	}
 
-	async function listPublished(q: string, offset: number) {
+	async function listPublished(activeOrigin: string, q: string, offset: number) {
 		const page = Math.floor(offset / pageSize) + 1;
-		const response = await publishedRequest('/api/public/branded',
+		const response = await publishedRequest(activeOrigin, '/api/public/branded',
 			new URLSearchParams({ q, page: String(page), limit: String(pageSize) }), 15_000);
 		type GalleryPage = { success?: boolean; items?: Array<{ contentDid?: string; title?: string; creatorName?: string;
 			genre?: string; description?: string; durationSeconds?: number; updatedAt?: string }>; total?: number; totalPages?: number };
@@ -170,14 +202,16 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		q: string; kind: string; offset: number; cacheOnly: boolean; published?: boolean;
 	}) {
 		const useKind = (item: Pick<Entry, 'kind'>) => !kind || item.kind === kind;
-		const local = await readIndex();
+		const activeOrigin = resolveActiveOrigin();
+		const local = await readIndex(activeOrigin);
 		if (published && !cacheOnly) {
-			const page = await listPublished(q, offset);
+			const origin = requireActiveOrigin();
+			const page = await listPublished(origin, q, offset);
 			const items = page.items.filter(useKind).map((item) => ({
 				...item,
 				key: createHash('sha256').update(JSON.stringify([origin, 'published', item.contentDid, item.publishedAt])).digest('hex')
 			}));
-			if (items.length) await remember(items);
+			if (items.length) await remember(items, origin);
 			const localMedia = items.length ? (await catalog()).items : [];
 			return { ...page, source: 'published', items: await Promise.all(items.map(async (item) => ({
 				...item, cachedLocally: Boolean(await cachedSource(item, localMedia))
@@ -189,12 +223,13 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 				// query Showrunner's search with `bumper` (plus `intro` & `premiere` on page 0) so all 65+
 				// bumpers/idents surface immediately instead of filtering only the top 50 music videos.
 				const effectiveQuery = !q.trim() && kind === 'bumper' ? 'bumper' : q;
-				const page = await client().list({ q: effectiveQuery, kind, offset });
+				const { origin, api } = client();
+				const page = await api.list({ q: effectiveQuery, kind, offset });
 				const extraItems: DesktopBrandedLibraryEntry[] = [];
 				if (!q.trim() && kind === 'bumper' && offset === 0) {
 					const [introPage, premierePage] = await Promise.all([
-						client().list({ q: 'intro', kind, offset: 0 }).catch(() => ({ items: [] as DesktopBrandedLibraryEntry[] })),
-						client().list({ q: 'premiere', kind, offset: 0 }).catch(() => ({ items: [] as DesktopBrandedLibraryEntry[] }))
+						api.list({ q: 'intro', kind, offset: 0 }).catch(() => ({ items: [] as DesktopBrandedLibraryEntry[] })),
+						api.list({ q: 'premiere', kind, offset: 0 }).catch(() => ({ items: [] as DesktopBrandedLibraryEntry[] }))
 					]);
 					extraItems.push(...introPage.items, ...premierePage.items);
 				}
@@ -213,7 +248,7 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 						if (item.mediaDid) seenMediaDids.add(item.mediaDid);
 						return true;
 					});
-				if (items.length) await remember(items);
+				if (items.length) await remember(items, origin);
 				const filtered = items.filter(useKind);
 				return { ...page, total: !q.trim() && kind === 'bumper' ? Math.max(page.total, filtered.length) : page.total, source: 'live', items: filtered };
 			} catch (cause) {
@@ -261,8 +296,8 @@ export function createShowrunnerLibrary({ out, catalog, admit, fetchFn = fetch }
 		const budget = Math.min(maximumBytes, space.bavail * space.bsize - reserveBytes);
 		if (budget <= 0) throw new ShowrunnerLibraryError('showrunner_cache_disk_full', 507, 'Free local disk space before downloading this file.');
 		const response = 'publishedAt' in entry
-			? await publishedRequest('/api/public/branded/stream', new URLSearchParams({ contentDid: entry.contentDid }), 30 * 60_000)
-			: await client().downloadDesktop(entry);
+			? await publishedRequest(requireActiveOrigin(), '/api/public/branded/stream', new URLSearchParams({ contentDid: entry.contentDid }), 30 * 60_000)
+			: await client().api.downloadDesktop(entry);
 		const contentType = response.headers.get('content-type')?.split(';')[0] ?? '';
 		if (!response.body || !(contentType.startsWith('video/') || contentType === 'application/octet-stream')) {
 			await response.body?.cancel();

@@ -121,7 +121,6 @@ export function resolveStudioRepoRoot(runtimeEnv: Record<string, unknown> = { ..
 		(typeof runtimeEnv.CUBICLE_WORKSPACE === 'string' && runtimeEnv.CUBICLE_WORKSPACE.trim()) ||
 		'';
 	if (wsRoot) candidates.push(join(resolve(wsRoot), 'musicvideoshow-media-studio'));
-	candidates.push(join(homedir(), 'Desktop', 'CubicleOS', 'musicvideoshow-media-studio'));
 
 	for (const candidate of candidates) {
 		if (isStudioRepoRoot(candidate)) return realpathSync(candidate);
@@ -133,6 +132,15 @@ export function resolveStudioRepoRoot(runtimeEnv: Record<string, unknown> = { ..
 	);
 }
 
+export function isStudioRepoAvailable(runtimeEnv: Record<string, unknown> = { ...process.env }): boolean {
+	try {
+		resolveStudioRepoRoot(runtimeEnv);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 export function resolveSigningWorkspaceRoot(
 	repoRoot: string,
 	runtimeEnv: Record<string, unknown> = { ...process.env }
@@ -140,8 +148,7 @@ export function resolveSigningWorkspaceRoot(
 	const candidates = [
 		typeof runtimeEnv.OZZYDEV_WORKSPACE_ROOT === 'string' ? runtimeEnv.OZZYDEV_WORKSPACE_ROOT.trim() : '',
 		typeof runtimeEnv.CUBICLE_WORKSPACE === 'string' ? runtimeEnv.CUBICLE_WORKSPACE.trim() : '',
-		dirname(repoRoot),
-		join(homedir(), 'Desktop', 'CubicleOS')
+		dirname(repoRoot)
 	].filter(Boolean);
 	for (const c of candidates) {
 		const abs = resolve(c);
@@ -407,6 +414,7 @@ export async function getSelfDevStatus(runtimeEnv: Record<string, unknown> = { .
 
 	return {
 		ok: true as const,
+		available: true as const,
 		repoRoot,
 		activeBranch: branchRes.stdout.trim(),
 		headShort: headRes.stdout.trim(),

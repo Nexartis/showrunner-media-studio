@@ -8,18 +8,25 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createShowCompilerEngine } from '$lib/server/show-compiler/engine';
 
 const tempDirs: string[] = [];
+const prevShowrunnerBaseUrl = process.env.SHOWRUNNER_BASE_URL;
+const prevShowrunnerConnectionFile = process.env.MEDIA_STUDIO_CONNECTION_FILE;
 
 afterEach(() => {
 	while (tempDirs.length) {
 		const dir = tempDirs.pop();
 		if (dir) rmSync(dir, { recursive: true, force: true });
 	}
+	if (prevShowrunnerBaseUrl === undefined) delete process.env.SHOWRUNNER_BASE_URL;
+	else process.env.SHOWRUNNER_BASE_URL = prevShowrunnerBaseUrl;
+	if (prevShowrunnerConnectionFile === undefined) delete process.env.MEDIA_STUDIO_CONNECTION_FILE;
+	else process.env.MEDIA_STUDIO_CONNECTION_FILE = prevShowrunnerConnectionFile;
 });
 
 describe('show-compiler cloud media streaming for evicted local files', () => {
 	it('transparently streams 206 Partial Content from Showrunner when a cloud-backed catalog file was evicted locally', async () => {
 		const outDir = mkdtempSync(join(tmpdir(), 'aimvs-sc-cloud-stream-'));
 		tempDirs.push(outDir);
+		process.env.SHOWRUNNER_BASE_URL = 'https://showrunner.example';
 
 		const evictedPath = join(outDir, 'evicted-branded.mp4');
 		const contentDid = 'did:webvh:prod.ocmeregistry.com:content:upload-QmCloudStreamTest123';
@@ -164,6 +171,7 @@ describe('show-compiler cloud media streaming for evicted local files', () => {
 	it('emulates HEAD via 1-byte Range GET on unauthenticated cloud/R2 streams and serves restored local files without 403', async () => {
 		const outDir = mkdtempSync(join(tmpdir(), 'aimvs-sc-cloud-head-'));
 		tempDirs.push(outDir);
+		process.env.SHOWRUNNER_BASE_URL = 'https://showrunner.example';
 
 		const evictedPath = join(outDir, 'evicted-head-test.mp4');
 		const contentDid = 'did:webvh:prod.ocmeregistry.com:content:upload-QmCloudHeadTest999';
@@ -240,5 +248,46 @@ describe('show-compiler cloud media streaming for evicted local files', () => {
 		const restoredRes = await engine.handle(restoredReq, '/media');
 		expect(restoredRes.status).toBe(200);
 		expect(restoredRes.headers.get('x-show-compiler-media-source')).toBeNull();
+	});
+
+	it('returns 404 without falling back to musicvideoshow.ai when no Showrunner origin is configured', async () => {
+		const outDir = mkdtempSync(join(tmpdir(), 'aimvs-sc-cloud-no-origin-'));
+		tempDirs.push(outDir);
+		delete process.env.SHOWRUNNER_BASE_URL;
+		process.env.MEDIA_STUDIO_CONNECTION_FILE = join(outDir, 'missing-connection.json');
+
+		const evictedPath = join(outDir, 'evicted-no-origin.mp4');
+		writeFileSync(
+			join(outDir, 'catalog-v2.json'),
+			JSON.stringify({
+				schema: 'dj-sets-catalog/v2',
+				items: [
+					{
+						id: 'clip-cloud-no-origin',
+						name: 'Unconfigured Cloud Track',
+						title: 'Unconfigured Cloud Track',
+						path: evictedPath,
+						kind: 'clip',
+						durationSeconds: 180,
+						contentDid: 'did:webvh:prod.ocmeregistry.com:content:upload-QmNoOrigin123'
+					}
+				]
+			})
+		);
+
+		const fetchedUrls: string[] = [];
+		const fakeFetch: typeof fetch = async (input) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+			fetchedUrls.push(url);
+			return new Response('unexpected', { status: 200 });
+		};
+
+		const engine = createShowCompilerEngine({ out: outDir, repoRoot: process.cwd(), fetchFn: fakeFetch });
+		const res = await engine.handle(
+			new Request(`http://127.0.0.1:5191/api/local/show-compiler/media?path=${encodeURIComponent(evictedPath)}`),
+			'/media'
+		);
+		expect(res.status).toBe(404);
+		expect(fetchedUrls).toEqual([]);
 	});
 });

@@ -635,11 +635,12 @@ async function resolveShowrunnerDownloadUrl(
 	authHeaders: Record<string, string>
 ): Promise<{ url: string; auth: boolean } | null> {
 	const origin = (
-		item.primarySourceBaseUrl ||
-		session?.showrunnerBaseUrl ||
-		process.env.SHOWRUNNER_BASE_URL ||
-		'https://musicvideoshow.ai'
+		item.primarySourceBaseUrl?.trim() ||
+		session?.showrunnerBaseUrl?.trim() ||
+		process.env.SHOWRUNNER_BASE_URL?.trim() ||
+		''
 	).replace(/\/+$/u, '');
+	if (!origin) return null;
 
 	const candidates: Array<{ url: string; auth: boolean }> = [];
 	if (item.mediaDid && session) {

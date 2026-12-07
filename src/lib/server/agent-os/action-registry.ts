@@ -2282,7 +2282,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					compId: args.compId,
 					showTitle,
 					broadcastDate: args.broadcastDate,
-					showrunnerName: session?.showrunnerName || 'AI Music Video Show',
+					showrunnerName: session?.showrunnerName || 'Showrunner',
 					showrunnerBaseUrl: session?.showrunnerBaseUrl || undefined,
 					tracks,
 					actor: ctx.agentId
@@ -2306,6 +2306,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 								depth: args.depth,
 								compId: args.compId,
 								showTitle,
+								showrunnerName: session?.showrunnerName || undefined,
 								actor: ctx.agentId
 							});
 							researchedCount += 1;
@@ -2682,7 +2683,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			name: 'compiler_broadcast_history',
 			family: 'compiler',
 			description:
-				'Fetch and query prior broadcast datasets from musicvideoshow.ai, OCME Registry airings, and musicvideochannel.ai schedules to find Greatest Hits (most played), Unplayed Gems (never aired), Rested Classics, Favorites, Seasonal matches, and Past Episodes.',
+				'Fetch and query prior broadcast datasets from your connected Showrunner, OCME Registry airings, and broadcast channel schedules to find Greatest Hits (most played), Unplayed Gems (never aired), Rested Classics, Favorites, Seasonal matches, and Past Episodes.',
 			authorityTier: 'read',
 			schema: z.object({
 				refresh: z.boolean().optional().default(false),

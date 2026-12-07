@@ -32,7 +32,6 @@ export const BROADCAST_HISTORY_SCHEMA = 'aimvs-broadcast-history/v1' as const;
 const DEFAULT_TTL_MS = 15 * 60 * 1000;
 const MAX_AIRING_PLAYLIST_FETCHES = 40;
 const AIRING_FETCH_CONCURRENCY = 4;
-const DEFAULT_CHANNEL_ORIGIN = 'https://musicvideochannel.ai';
 
 export interface HistoricalTrackEntry {
 	contentDid: string;
@@ -256,7 +255,16 @@ export async function getBroadcastHistory(
 	options: FetchBroadcastHistoryOptions
 ): Promise<BroadcastHistorySnapshot> {
 	const ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
-	const cached = await readCachedBroadcastHistory(options.outDir);
+	const stored = options.session ?? readStoredDesktopSession();
+	const storedBaseNormalized = (stored?.showrunnerBaseUrl ?? '').replace(/\/+$/u, '').toLowerCase();
+	const rawCached = await readCachedBroadcastHistory(options.outDir);
+	const cached =
+		rawCached &&
+		(!storedBaseNormalized ||
+			!rawCached.showrunnerBaseUrl ||
+			rawCached.showrunnerBaseUrl.replace(/\/+$/u, '').toLowerCase() === storedBaseNormalized)
+			? rawCached
+			: null;
 	if (!options.forceRefresh && cached) {
 		const ageMs = Date.now() - Date.parse(cached.fetchedAt);
 		if (Number.isFinite(ageMs) && ageMs >= 0 && ageMs < ttlMs) {
@@ -264,7 +272,6 @@ export async function getBroadcastHistory(
 		}
 	}
 
-	const stored = options.session ?? readStoredDesktopSession();
 	if (!stored?.showrunnerBaseUrl) {
 		if (cached) {
 			return {
@@ -299,8 +306,10 @@ export async function getBroadcastHistory(
 	const fetcher = options.fetchImpl ?? fetch;
 	const warnings: string[] = [];
 
-	// 1. Fetch Showrunner playlists + favorites + public live channel broadcasts & weekly schedule in parallel
-	const channelOrigin = (options.channelOrigin ?? DEFAULT_CHANNEL_ORIGIN).replace(/\/+$/u, '');
+	// 1. Fetch Showrunner playlists + favorites (plus external broadcast channel only if configured) in parallel
+	const rawChannelOrigin =
+		options.channelOrigin?.trim() || process.env.SHOWRUNNER_CHANNEL_ORIGIN?.trim() || '';
+	const channelOrigin = rawChannelOrigin ? rawChannelOrigin.replace(/\/+$/u, '') : null;
 	let rawPlaylists: Array<Record<string, unknown>> = [];
 	let favorites: string[] = [];
 	let channelBroadcasts: Array<Record<string, unknown>> = [];
@@ -315,8 +324,12 @@ export async function getBroadcastHistory(
 			warnings.push(`Favorites fetch failed: ${err instanceof Error ? err.message : String(err)}`);
 			return null;
 		}),
-		fetcher(`${channelOrigin}/api/broadcasts`).catch(() => null),
-		fetcher(`${channelOrigin}/api/broadcasts/schedule/weekly`).catch(() => null)
+		channelOrigin
+			? fetcher(`${channelOrigin}/api/broadcasts`).catch(() => null)
+			: Promise.resolve(null),
+		channelOrigin
+			? fetcher(`${channelOrigin}/api/broadcasts/schedule/weekly`).catch(() => null)
+			: Promise.resolve(null)
 	]);
 
 	if (playlistsRes?.ok) {
@@ -553,7 +566,7 @@ export async function getBroadcastHistory(
 		}
 	}
 
-	// Merge public live channel broadcasts & weekly schedule slot counts (musicvideochannel.ai)
+	// Merge configured external broadcast channel lineups & weekly schedule slot counts
 	const weeklySlotsByBroadcastId = new Map<string, number>();
 	const weeklySlotsByPlaylistDid = new Map<string, number>();
 	for (const slot of weeklyScheduleSlots) {

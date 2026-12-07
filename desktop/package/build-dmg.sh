@@ -187,7 +187,7 @@ printf 'bundle version & Info.plist configured: %s (repo version %s)\n' "${NUM_V
 # only walks standard nested-code locations). The notary service scans ALL
 # Mach-O in the bundle, so an unsigned addon here would reject the whole app.
 printf '\n== bundled studio runtime ==\n'
-(cd "${REPO_DIR}" && node scripts/desktop-runtime.mjs)
+(cd "${REPO_DIR}" && node scripts/desktop-runtime.mjs --verify)
 RUNTIME_SRC="${SCRIPT_DIR}/runtime"
 RUNTIME_DEST="${APP}/Contents/Resources/StudioRuntime"
 [ -x "${RUNTIME_SRC}/build/index.js" ] || [ -f "${RUNTIME_SRC}/build/index.js" ] || \

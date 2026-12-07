@@ -113,10 +113,10 @@ export function clearDesktopSessionNeedsReconnect(email?: string | null): void {
 	if (clean) expiredSessionEmails.delete(clean);
 }
 
-export const DEFAULT_OCMECO_TAGS = ['ocme', 'aimv'] as const;
+export const DEFAULT_OCMECO_TAGS: readonly string[] = [] as const;
 
 function sanitizeTags(raw: unknown): string[] {
-	if (!Array.isArray(raw)) return [...DEFAULT_OCMECO_TAGS];
+	if (!Array.isArray(raw)) return [];
 	const clean = [
 		...new Set(
 			raw
@@ -148,9 +148,9 @@ function sanitizeSource(raw: Partial<ConfiguredContentSource>): ConfiguredConten
 		showrunnerDid: typeof raw.showrunnerDid === 'string' ? raw.showrunnerDid : null,
 		enabled: typeof raw.enabled === 'boolean' ? raw.enabled : true,
 		autoDownload: typeof raw.autoDownload === 'boolean' ? raw.autoDownload : true,
+		tags: raw.tags !== undefined ? sanitizeTags(raw.tags) : [],
 		...(raw.type === 'ocmeco'
 			? {
-					tags: raw.tags !== undefined ? sanitizeTags(raw.tags) : [...DEFAULT_OCMECO_TAGS],
 					includeAllOriginUploads: Boolean(raw.includeAllOriginUploads)
 				}
 			: {}),
@@ -192,6 +192,7 @@ export function resolveConfiguredSources(
 				showrunnerDid: session.showrunnerDid,
 				enabled: true,
 				autoDownload: true,
+				tags: [],
 				accessStatus: 'verified',
 				lastCheckedAt: session.updatedAt,
 				itemCount: null
@@ -201,7 +202,9 @@ export function resolveConfiguredSources(
 		}
 	}
 
-	// Ensure OCME Registry (ocmeco.org) source is seeded by default with ['ocme', 'aimv'] tags
+	// Seed OCME Registry (ocmeco.org) as opt-in (disabled, autoDownload off, empty tags)
+	// so fresh Showrunners never auto-subscribe to cross-tenant discovery feeds.
+	// Any existing operator-saved ocmeco entry in session.sources is preserved untouched above.
 	const ocmeOrigin = PLANE_HOSTS[session.plane].ocmeco;
 	if (!byUrl.has(ocmeOrigin.toLowerCase()) && !byId.has('ocmeco')) {
 		const ocmeSource: ConfiguredContentSource = {
@@ -211,9 +214,9 @@ export function resolveConfiguredSources(
 			baseUrl: ocmeOrigin,
 			slug: 'ocmeco',
 			showrunnerDid: null,
-			enabled: true,
-			autoDownload: true,
-			tags: [...DEFAULT_OCMECO_TAGS],
+			enabled: false,
+			autoDownload: false,
+			tags: [],
 			includeAllOriginUploads: false,
 			accessStatus: 'unknown',
 			lastCheckedAt: null,
@@ -1160,12 +1163,9 @@ export function upsertDesktopContentSource(input: {
 		showrunnerDid: input.showrunnerDid !== undefined ? input.showrunnerDid : (prior?.showrunnerDid ?? null),
 		enabled: input.enabled !== undefined ? input.enabled : (prior?.enabled ?? true),
 		autoDownload: input.autoDownload !== undefined ? input.autoDownload : (prior?.autoDownload ?? true),
+		tags: input.tags !== undefined ? sanitizeTags(input.tags) : (prior?.tags ?? []),
 		...(input.type === 'ocmeco'
 			? {
-					tags:
-						input.tags !== undefined
-							? sanitizeTags(input.tags)
-							: (prior?.tags ?? [...DEFAULT_OCMECO_TAGS]),
 					includeAllOriginUploads:
 						input.includeAllOriginUploads !== undefined
 							? Boolean(input.includeAllOriginUploads)
@@ -1293,9 +1293,9 @@ export async function discoverAccessibleShowrunners(options: {
 		baseUrl: ocmeOrigin,
 		slug: 'ocmeco',
 		showrunnerDid: null,
-		enabled: priorOcme ? priorOcme.enabled : ocmeStatus === 'verified' && autoEnable,
-		autoDownload: priorOcme?.autoDownload ?? true,
-		tags: priorOcme?.tags ?? [...DEFAULT_OCMECO_TAGS],
+		enabled: priorOcme ? priorOcme.enabled : false,
+		autoDownload: priorOcme?.autoDownload ?? false,
+		tags: priorOcme?.tags ?? [],
 		includeAllOriginUploads: priorOcme?.includeAllOriginUploads ?? false,
 		accessStatus: ocmeStatus,
 		lastCheckedAt: now,
@@ -1367,6 +1367,7 @@ export async function discoverAccessibleShowrunners(options: {
 			showrunnerDid: c.did,
 			enabled: shouldEnable,
 			autoDownload: prior?.autoDownload ?? true,
+			tags: prior?.tags ?? [],
 			accessStatus,
 			lastCheckedAt: now,
 			itemCount

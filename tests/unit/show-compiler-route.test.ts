@@ -282,10 +282,6 @@ describe('show-compiler SvelteKit engine & route', () => {
 			baseApiPath: '/api/local/show-compiler'
 		});
 
-		const missing = await engine.handle(...req('state'));
-		expect(missing.status).toBe(404);
-		expect((await missing.json()).out).toBe(dir);
-
 		const initFirst = await engine.handle(...req('init', { method: 'POST' }));
 		expect(initFirst.status).toBe(201);
 		expect(await initFirst.json()).toMatchObject({
@@ -322,5 +318,151 @@ describe('show-compiler SvelteKit engine & route', () => {
 			out: dir,
 			revision: 1
 		});
+	});
+
+	it('cold-starts cleanly on a brand-new empty directory across all read and mutation endpoints with zero 404/500 crashes', async () => {
+		const parentDir = await mkdtemp(join(tmpdir(), 'show-compiler-cold-start-'));
+		tempDirs.push(parentDir);
+		const dir = join(parentDir, 'fresh-dj-sets-out');
+		const engine = createShowCompilerEngine({
+			out: dir,
+			repoRoot: process.cwd(),
+			baseApiPath: '/api/local/show-compiler'
+		});
+
+		// Concurrent initial boot reads (mirrors ShowCompilerWorkspace.loadAll())
+		const [stateRes, catalogRes, planRes, auditRes, analyticsRes] = await Promise.all([
+			engine.handle(...req('state')),
+			engine.handle(...req('catalog')),
+			engine.handle(...req('plan')),
+			engine.handle(...req('programming-audit')),
+			engine.handle(...req('analytics'))
+		]);
+		expect(stateRes.status).toBe(200);
+		expect(catalogRes.status).toBe(200);
+		expect(planRes.status).toBe(200);
+		expect(auditRes.status).toBe(200);
+		expect(analyticsRes.status).toBe(200);
+
+		const stateBody = await stateRes.json();
+		expect(stateBody).toMatchObject({ schema: 'aimvs-dj-sets-state/v2', revision: 0, comps: [], out: dir });
+		const catalogBody = await catalogRes.json();
+		expect(catalogBody).toMatchObject({ schema: 'aimvs-dj-sets-catalog/v2', items: [] });
+		const planBody = await planRes.json();
+		expect(planBody).toMatchObject({ revision: 0, comps: [] });
+
+		// Mutations directly on fresh workspace (also verify a second uninitialized engine instance per mutation)
+		const createA = await engine.handle(
+			...req('compilations', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ title: 'Show A', revision: 0 })
+			})
+		);
+		expect(createA.status).toBe(201);
+		const createB = await engine.handle(
+			...req('compilations', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ title: 'Show B', revision: 1 })
+			})
+		);
+		expect(createB.status).toBe(201);
+
+		const reorderRes = await engine.handle(
+			...req('compilations/reorder', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ order: ['comp-02', 'comp-01'], revision: 2 })
+			})
+		);
+		expect(reorderRes.status).toBe(200);
+
+		const moveCueRes = await engine.handle(
+			...req('compilations/move-cue', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					fromCompId: 'comp-01',
+					fromIndex: 0,
+					toCompId: 'comp-02',
+					toIndex: 0,
+					revision: 3
+				})
+			})
+		);
+		expect(moveCueRes.status).toBe(400);
+		expect((await moveCueRes.json()).error).toBe('cue_index_out_of_range');
+
+		const saveRes = await engine.handle(
+			...req('state', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					revision: 3,
+					comps: [
+						{ id: 'comp-02', name: 'Show B', title: 'Show B Renamed', clipIds: [], items: [], explicitStationCues: true },
+						{ id: 'comp-01', name: 'Show A', title: 'Show A', clipIds: [], items: [], explicitStationCues: true }
+					]
+				})
+			})
+		);
+		expect(saveRes.status).toBe(200);
+
+		const postPlanRes = await engine.handle(
+			...req('plan', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					id: 'comp-01',
+					name: 'Show A',
+					title: 'Show A',
+					clipIds: [],
+					items: [],
+					explicitStationCues: true,
+					expectedRevision: 4
+				})
+			})
+		);
+		expect(postPlanRes.status).toBe(200);
+
+		const deliveryRes = await engine.handle(
+			...req('delivery-package', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ compId: 'comp-01', revision: 4 })
+			})
+		);
+		expect(deliveryRes.status).toBe(409);
+		expect((await deliveryRes.json()).error).toBe('delivery_master_not_current');
+
+		const renderRes = await engine.handle(
+			...req('render', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ compId: 'comp-01', revision: 4, dryRun: true })
+			})
+		);
+		expect(renderRes.status).toBe(422);
+		expect((await renderRes.json()).error).toBe('render_plan_refused');
+
+		const deleteRes = await engine.handle(...req('compilations?compId=comp-02&revision=4', { method: 'DELETE' }));
+		expect(deleteRes.status).toBe(200);
+
+		// Also verify a brand-new engine where the VERY FIRST request is a write (POST /compilations)
+		const dir2 = join(parentDir, 'fresh-write-first');
+		const engine2 = createShowCompilerEngine({
+			out: dir2,
+			repoRoot: process.cwd(),
+			baseApiPath: '/api/local/show-compiler'
+		});
+		const firstWrite = await engine2.handle(
+			...req('compilations', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ title: 'First Cold Write', revision: 0 })
+			})
+		);
+		expect(firstWrite.status).toBe(201);
 	});
 });

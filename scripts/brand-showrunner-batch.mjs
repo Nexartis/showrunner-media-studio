@@ -170,7 +170,7 @@ for (const [index, entry] of entries.entries()) {
 			encoder: entry.encoder,
 			attribution: {
 				title: nonEmpty(entry.title) ?? titleFromFileName(entry.source),
-				creator: nonEmpty(entry.creator) ?? 'AIMVS Creator',
+				creator: nonEmpty(entry.creator) ?? 'Unknown Creator',
 				platform: args.platform ?? entry.platform ?? 'X',
 				handles: entry.handles !== undefined ? entry.handles : (args.handle ?? '')
 			}

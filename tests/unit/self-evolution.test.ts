@@ -12,15 +12,18 @@ import {
 	commitSelfDevWorkspace,
 	diffSelfDevWorkspace,
 	getSelfDevStatus,
+	isStudioRepoAvailable,
 	launchSelfUpdateInstall,
 	openSelfDevPullRequest,
 	readSelfDevFile,
 	resolveContainedRepoPath,
 	resolveDetachedNodeBin,
+	resolveSigningWorkspaceRoot,
 	searchSelfDevCode,
 	SelfEvolutionError
 } from '../../src/lib/server/agent-os/self-evolution';
 import { getStudioActionRegistry } from '../../src/lib/server/agent-os/action-registry';
+import { GET as selfDevRouteGet } from '../../src/routes/api/local/agent-os/self-dev/+server';
 
 const tempDirs: string[] = [];
 
@@ -202,5 +205,38 @@ describe('Co-Drive Self-Evolution & Delivery Plane', () => {
 		// Detached self-update must resolve a Node binary outside any .app bundle
 		const detachedNode = resolveDetachedNodeBin();
 		expect(detachedNode).not.toContain('.app/Contents/');
+	});
+
+	it('does not fall back to hardcoded Desktop/CubicleOS paths and returns HTTP 200 available:false on end-user machines', async () => {
+		const emptyDir = makeTempDir('self-dev-end-user-');
+		const originalCwd = process.cwd();
+		const prevRepoRoot = process.env.MEDIA_STUDIO_REPO_ROOT;
+		const prevOzzyWs = process.env.OZZYDEV_WORKSPACE_ROOT;
+		const prevCubicleWs = process.env.CUBICLE_WORKSPACE;
+		try {
+			process.chdir(emptyDir);
+			delete process.env.MEDIA_STUDIO_REPO_ROOT;
+			delete process.env.OZZYDEV_WORKSPACE_ROOT;
+			delete process.env.CUBICLE_WORKSPACE;
+
+			expect(isStudioRepoAvailable({})).toBe(false);
+			expect(resolveSigningWorkspaceRoot(emptyDir, {})).toBeNull();
+
+			const res = await selfDevRouteGet({} as never);
+			expect(res.status).toBe(200);
+			expect(await res.json()).toEqual({
+				ok: true,
+				available: false,
+				reason: 'studio_repo_not_found'
+			});
+		} finally {
+			process.chdir(originalCwd);
+			if (prevRepoRoot === undefined) delete process.env.MEDIA_STUDIO_REPO_ROOT;
+			else process.env.MEDIA_STUDIO_REPO_ROOT = prevRepoRoot;
+			if (prevOzzyWs === undefined) delete process.env.OZZYDEV_WORKSPACE_ROOT;
+			else process.env.OZZYDEV_WORKSPACE_ROOT = prevOzzyWs;
+			if (prevCubicleWs === undefined) delete process.env.CUBICLE_WORKSPACE;
+			else process.env.CUBICLE_WORKSPACE = prevCubicleWs;
+		}
 	});
 });

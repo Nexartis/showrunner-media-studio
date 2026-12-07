@@ -29,8 +29,8 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 				showrunnerDid: 'did:webvh:prod.ocmeregistry.com:showrunner:aimv',
 				showrunnerSlug: 'aimv',
 				siteSlug: 'aimv',
-				accessToken: 'test-access-token',
-				refreshToken: 'test-refresh-token',
+				accessToken: 'fixture-access-token',
+				refreshToken: 'fixture-refresh-token',
 				expiresAt: new Date(Date.now() + 3600_000).toISOString()
 			})
 		);

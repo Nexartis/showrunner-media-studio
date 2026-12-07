@@ -580,7 +580,7 @@ export async function syncShowToIssue(
 	}
 	const showTitle = String(input.showTitle || compId).trim();
 	const broadcastDate = String(input.broadcastDate || new Date().toISOString().slice(0, 10)).trim();
-	const showrunnerName = String(input.showrunnerName || 'AI Music Video Show').trim();
+	const showrunnerName = String(input.showrunnerName || 'Showrunner').trim();
 	const actor = input.actor || 'showrunner-operator';
 	const now = nowIso();
 
@@ -1592,6 +1592,7 @@ export async function rewriteArticleSelection(
 		preset: 'tighten' | 'remove_hype' | 'ground_citation' | 'punch_dek';
 		context?: string;
 		citations?: Array<{ label: string; url: string }>;
+		publicationName?: string;
 	}
 ): Promise<{ rewritten: string; model: string }> {
 	const banned = DEFAULT_SIGNAL_VOICE_MODEL.vocabulary.banned;
@@ -1604,10 +1605,11 @@ export async function rewriteArticleSelection(
 	const citationBlock = input.citations?.length
 		? `\nAvailable verified sources:\n${input.citations.map((c) => `- [${c.label}](${c.url})`).join('\n')}`
 		: '';
+	const publication = input.publicationName?.trim() || 'Showrunner';
 
 	const llm = await callSignalLlm(
 		env,
-		'You are the senior copy editor for SIGNAL Magazine (AI Music Video Show). Return ONLY the rewritten text without preamble or quotes.',
+		`You are the senior copy editor for SIGNAL Magazine (${publication}). Return ONLY the rewritten text without preamble or quotes.`,
 		`${instructionMap[input.preset]}${citationBlock}\n\nText to rewrite:\n${input.text}`
 	);
 	if (llm?.text) {
