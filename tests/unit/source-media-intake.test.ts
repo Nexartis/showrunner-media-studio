@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	readdirSync,
 	rmSync,
+	statSync,
 	symlinkSync,
 	writeFileSync
 } from 'node:fs';
@@ -15,6 +17,8 @@ import { spawnSync } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createLocalSqliteControlPlaneStore } from '$lib/server/local-sqlite/node';
+import { admitSourceMediaToIncoming } from '$lib/server/intake/source-media-node';
+import { checkContainment } from '$lib/server/media-boundary';
 import { createDefaultFinishingProfile } from '$lib/finishing';
 import { POST as postRevision } from '../../src/routes/api/local/generations/[id]/revisions/+server';
 import { POST as postSource } from '../../src/routes/api/local/intake/source/+server';
@@ -210,7 +214,8 @@ describe('local source-media intake', () => {
 		const response = await postSource(event(store, payload(linked)));
 		expect(response.status).toBe(400);
 		expect(await response.json()).toMatchObject({
-			error: { code: 'source_media_regular_file_required' }
+			ok: false,
+			error: 'source_media_regular_file_required'
 		});
 		expect(store.listFixtureGenerationJobs()).toHaveLength(0);
 	});
@@ -247,6 +252,13 @@ describe('local source-media intake', () => {
 			expect(job.rawArtifact.sha256).toBe(originalSha256);
 			expect(job.rawArtifact.privateLocator).not.toBe(sourcePath);
 			expect(job.rawArtifact.privateLocator).toContain('/sources/sha256/');
+			const carryOver = admittedBody.data as unknown as {
+				incomingPath: string;
+				brandingReady: boolean;
+			};
+			expect(carryOver.brandingReady).toBe(true);
+			expect(existsSync(carryOver.incomingPath)).toBe(true);
+			expect(readFileSync(carryOver.incomingPath)).toEqual(readFileSync(sourcePath));
 
 			const replay = await postSource(event(first, payload(sourcePath)));
 			expect(replay.status).toBe(200);
@@ -258,7 +270,8 @@ describe('local source-media intake', () => {
 			const conflict = await postSource(event(first, payload(sourcePath)));
 			expect(conflict.status).toBe(409);
 			expect(await conflict.json()).toMatchObject({
-				error: { code: 'intake_idempotency_conflict' }
+				ok: false,
+				error: 'intake_idempotency_conflict'
 			});
 			rmSync(sourcePath);
 			first.close();
@@ -328,4 +341,260 @@ describe('local source-media intake', () => {
 		},
 		180_000
 	);
+
+	it('maps a missing source to a classified 404 instead of a raw ENOENT 500', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'media-studio-source-missing-'));
+		roots.push(root);
+		const inbox = join(root, 'inbox');
+		mkdirSync(inbox);
+		const store = createLocalSqliteControlPlaneStore({
+			path: join(root, 'control-plane.db'),
+			artifactRoot: join(root, 'artifacts'),
+			sourceRoots: [inbox]
+		});
+		stores.push(store);
+
+		const response = await postSource(event(store, payload(join(inbox, 'missing.mp4'))));
+		expect(response.status).toBe(404);
+		expect(await response.json()).toMatchObject({
+			ok: false,
+			error: 'source_media_missing',
+			error_class: 'source_media_missing'
+		});
+	});
+
+	it.skipIf(process.getuid?.() === 0)(
+		'maps an unreadable source to a classified 403 instead of a raw EACCES 500',
+		async () => {
+			const root = mkdtempSync(join(tmpdir(), 'media-studio-source-unreadable-'));
+			roots.push(root);
+			const inbox = join(root, 'inbox');
+			mkdirSync(inbox);
+			const sourcePath = join(inbox, 'locked.mp4');
+			writeFileSync(sourcePath, 'locked');
+			chmodSync(sourcePath, 0o000);
+			const store = createLocalSqliteControlPlaneStore({
+				path: join(root, 'control-plane.db'),
+				artifactRoot: join(root, 'artifacts'),
+				sourceRoots: [inbox]
+			});
+			stores.push(store);
+
+			const response = await postSource(event(store, payload(sourcePath)));
+			expect(response.status).toBe(403);
+			expect(await response.json()).toMatchObject({
+				ok: false,
+				error: 'source_media_unreadable'
+			});
+			chmodSync(sourcePath, 0o600);
+		}
+	);
+
+	it('maps a probe failure to a classified 422 and leaves no promoted CAS file', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'media-studio-source-probe-'));
+		roots.push(root);
+		const inbox = join(root, 'inbox');
+		mkdirSync(inbox);
+		const sourcePath = join(inbox, 'not-media.mp4');
+		writeFileSync(sourcePath, 'this is not a video container');
+		const store = createLocalSqliteControlPlaneStore({
+			path: join(root, 'control-plane.db'),
+			artifactRoot: join(root, 'artifacts'),
+			sourceRoots: [inbox]
+		});
+		stores.push(store);
+
+		const response = await postSource(event(store, payload(sourcePath)));
+		expect(response.status).toBe(422);
+		expect(await response.json()).toMatchObject({
+			ok: false,
+			error: 'source_media_probe_failed'
+		});
+		const casRoot = join(root, 'artifacts', 'sources', 'sha256');
+		const promoted = existsSync(casRoot)
+			? readdirSync(casRoot).filter((name) => name !== '.tmp')
+			: [];
+		expect(promoted).toEqual([]);
+		expect(store.listFixtureGenerationJobs()).toHaveLength(0);
+	});
+
+	it('refuses a source that changes between inspection and custody', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'media-studio-source-drift-'));
+		roots.push(root);
+		const inbox = join(root, 'inbox');
+		mkdirSync(inbox);
+		const sourcePath = join(inbox, 'drift.mp4');
+		writeFileSync(sourcePath, 'original-source-bytes');
+		const store = createLocalSqliteControlPlaneStore({
+			path: join(root, 'control-plane.db'),
+			artifactRoot: join(root, 'artifacts'),
+			sourceRoots: [inbox]
+		});
+		stores.push(store);
+
+		const driftingEvent = {
+			url: new URL('/api/local/intake/source', 'http://127.0.0.1:5176'),
+			params: {},
+			request: new Request('http://127.0.0.1:5176/api/local/intake/source', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(payload(sourcePath))
+			}),
+			platform: { env: { MEDIA_STUDIO_RUNTIME: 'local' } },
+			locals: {
+				user: { isAuthenticated: true, id: 'local-sidecar-operator', roles: ['owner'] },
+				tenantRef: 'local-musicvideoshow',
+				platformServices: {
+					localControlPlane: store,
+					authority: {
+						async resolveDecision(input: { action: string; riskClasses: readonly string[] }) {
+							// Simulate a concurrent edit after inspection authorized
+							// the evidence but before custody copies the bytes.
+							writeFileSync(sourcePath, 'drifted-source-bytes');
+							return allowDecision(input.action, input.riskClasses);
+						}
+					}
+				}
+			}
+		} as never;
+
+		const response = await postSource(driftingEvent);
+		expect(response.status).toBe(409);
+		expect(await response.json()).toMatchObject({
+			ok: false,
+			error_class: 'source_media_changed_after_authorization'
+		});
+		expect(store.listFixtureGenerationJobs()).toHaveLength(0);
+		const casRoot = join(root, 'artifacts', 'sources', 'sha256');
+		const promoted = existsSync(casRoot)
+			? readdirSync(casRoot).filter((name) => name !== '.tmp')
+			: [];
+		expect(promoted).toEqual([]);
+	});
+
+	it('authorizes before custody so a refused intake leaves no disk write behind', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'media-studio-source-refused-'));
+		roots.push(root);
+		const inbox = join(root, 'inbox');
+		mkdirSync(inbox);
+		const sourcePath = join(inbox, 'refused.mp4');
+		writeFileSync(sourcePath, 'refused-before-custody');
+		const store = createLocalSqliteControlPlaneStore({
+			path: join(root, 'control-plane.db'),
+			artifactRoot: join(root, 'artifacts'),
+			sourceRoots: [inbox]
+		});
+		stores.push(store);
+
+		const refusedEvent = {
+			url: new URL('/api/local/intake/source', 'http://127.0.0.1:5176'),
+			params: {},
+			request: new Request('http://127.0.0.1:5176/api/local/intake/source', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(payload(sourcePath))
+			}),
+			platform: { env: { MEDIA_STUDIO_RUNTIME: 'local' } },
+			locals: {
+				user: { isAuthenticated: true, id: 'local-sidecar-operator', roles: ['owner'] },
+				tenantRef: 'local-musicvideoshow',
+				platformServices: {
+					localControlPlane: store,
+					authority: {
+						async resolveDecision() {
+							return {
+								...allowDecision('media-studio.ingest-source', ['sensitive', 'egress']),
+								outcome: 'deny',
+								reasonCodes: ['intake_not_authorized']
+							};
+						}
+					}
+				}
+			}
+		} as never;
+
+		const response = await postSource(refusedEvent);
+		expect(response.status).toBe(403);
+		expect(await response.json()).toMatchObject({ ok: false, error: 'authority_denied' });
+		expect(existsSync(join(root, 'artifacts', 'sources', 'sha256'))).toBe(false);
+		expect(existsSync(sourcePath)).toBe(true);
+		expect(store.listFixtureGenerationJobs()).toHaveLength(0);
+	});
+});
+
+function errorClassOf(run: () => void): string | undefined {
+	try {
+		run();
+	} catch (error) {
+		return (error as { errorClass?: string }).errorClass;
+	}
+	return undefined;
+}
+
+describe('incoming hard-link admission', () => {
+	it('refuses a symlinked custody locator instead of publishing its target', () => {
+		const root = mkdtempSync(join(tmpdir(), 'media-studio-incoming-symlink-'));
+		roots.push(root);
+		const target = join(root, 'custody.mp4');
+		writeFileSync(target, 'custody-bytes');
+		const linked = join(root, 'locator.mp4');
+		symlinkSync(target, linked);
+		const incoming = join(root, 'incoming');
+
+		expect(
+			errorClassOf(() =>
+				admitSourceMediaToIncoming({
+					sourceMedia: {
+						sourceSha256: sha256(target),
+						sourceByteLength: statSync(target).size,
+						sourceMediaType: 'video/mp4',
+						sourceFileName: 'source.mp4',
+						privateLocator: linked,
+						probe: {}
+					} as never,
+					incomingRoot: incoming
+				})
+			)
+		).toBe('source_media_regular_file_required');
+		expect(existsSync(incoming) ? readdirSync(incoming) : []).toEqual([]);
+	});
+
+	it('removes a linked candidate that does not match the admitted size and digest', () => {
+		const root = mkdtempSync(join(tmpdir(), 'media-studio-incoming-size-'));
+		roots.push(root);
+		const locator = join(root, 'custody.mp4');
+		writeFileSync(locator, 'custody-bytes');
+		const incoming = join(root, 'incoming');
+
+		expect(
+			errorClassOf(() =>
+				admitSourceMediaToIncoming({
+					sourceMedia: {
+						sourceSha256: sha256(locator),
+						sourceByteLength: statSync(locator).size + 1,
+						sourceMediaType: 'video/mp4',
+						sourceFileName: 'source.mp4',
+						privateLocator: locator,
+						probe: {}
+					} as never,
+					incomingRoot: incoming
+				})
+			)
+		).toBe('source_media_custody_link_verification_failed');
+		expect(readdirSync(incoming)).toEqual([]);
+	});
+});
+
+describe('media containment casing', () => {
+	it('refuses a forbidden segment regardless of case', () => {
+		const root = mkdtempSync(join(tmpdir(), 'media-studio-case-'));
+		roots.push(root);
+		const gitDir = join(root, '.GIT');
+		mkdirSync(gitDir);
+		writeFileSync(join(gitDir, 'config'), 'x');
+
+		const verdict = checkContainment(join(gitDir, 'config'), [root]);
+		expect(verdict.allowed).toBe(false);
+		expect(verdict.allowed === false && verdict.reason).toMatch(/^forbidden_segment:/u);
+	});
 });

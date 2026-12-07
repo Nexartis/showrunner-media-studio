@@ -65,6 +65,7 @@ export interface ShowrunnerContentItem {
 	contentDid: string;
 	mediaDid: string;
 	title: string;
+	description?: string;
 	creatorName: string;
 	creatorEmail: string;
 	creatorDid: string;
@@ -81,6 +82,16 @@ export interface ShowrunnerContentItem {
 	splitSheet?: {
 		allocations: SplitSheetCreditItem[];
 	};
+	sourceId?: string;
+	sourceType?: 'showrunner' | 'ocmeco';
+	sourceName?: string;
+	sourceBaseUrl?: string;
+	tags?: string[];
+	originApp?: string | null;
+	surfaceClass?: string | null;
+	brandedMediaDid?: string | null;
+	assignmentStatus?: string | null;
+	downloadPolicy?: 'showrunner' | 'public_showcase' | 'owner' | 'needs_showrunner_grant';
 	createdAt: string;
 }
 
@@ -99,6 +110,7 @@ export interface ShowrunnerDownloadQueueItem {
 	contentDid: string;
 	mediaDid: string;
 	title: string;
+	description?: string;
 	creatorName: string;
 	kind: 'original' | 'branded' | 'preview' | 'metadata_bundle';
 	status: 'pending' | 'downloading' | 'completed' | 'failed';
@@ -113,6 +125,7 @@ export interface ShowrunnerUploadQueueItem {
 	id: string;
 	filePath: string;
 	title: string;
+	description?: string;
 	creatorName: string;
 	creatorEmail: string;
 	genre: string;

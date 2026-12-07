@@ -25,17 +25,21 @@
 		ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
 	--font-display: 'Inter', ui-sans-serif, system-ui, sans-serif;
 
-	--text-2xs: 0.625rem; /* 10px */
-	--text-xs: 0.75rem; /* 12px */
-	--text-sm: 0.8125rem; /* 13px */
-	--text-base: 0.9375rem; /* 15px */
-	--text-md: 1rem; /* 16px */
-	--text-lg: 1.125rem; /* 18px */
-	--text-xl: 1.375rem; /* 22px */
-	--text-2xl: 1.625rem; /* 26px */
-	--text-3xl: 2rem; /* 32px */
-	--text-4xl: 2.5rem; /* 40px */
-	--text-5xl: 3.25rem; /* 52px */
+	/* User-configurable UI font scale (0.92 | 1 | 1.08 | 1.16) */
+	--ui-scale: 1;
+
+	--text-2xs: calc(0.625rem * var(--ui-scale)); /* 10px — micro badges */
+	--text-caption: calc(0.6875rem * var(--ui-scale)); /* 11px — secondary metadata */
+	--text-xs: calc(0.75rem * var(--ui-scale)); /* 12px */
+	--text-sm: calc(0.8125rem * var(--ui-scale)); /* 13px */
+	--text-base: calc(0.9375rem * var(--ui-scale)); /* 15px */
+	--text-md: calc(1rem * var(--ui-scale)); /* 16px */
+	--text-lg: calc(1.125rem * var(--ui-scale)); /* 18px */
+	--text-xl: calc(1.375rem * var(--ui-scale)); /* 22px */
+	--text-2xl: calc(1.625rem * var(--ui-scale)); /* 26px */
+	--text-3xl: calc(2rem * var(--ui-scale)); /* 32px */
+	--text-4xl: calc(2.5rem * var(--ui-scale)); /* 40px */
+	--text-5xl: calc(3.25rem * var(--ui-scale)); /* 52px */
 
 	--weight-regular: 400;
 	--weight-medium: 500;
@@ -51,8 +55,32 @@
 	--tracking-tight: -0.01em;
 	--tracking-normal: 0em;
 	--tracking-wide: 0.05em;
+	--tracking-wider: 0.12em;
 
-	/* ── 2. Layout & Radii ───────────────────────────────────────────────── */
+	/* Shell geometry & semantic density defaults (Balanced Studio) */
+	--shell-topbar-height: 44px;
+	--shell-subnav-height: 44px;
+	--shell-sidebar-collapsed: 52px;
+	--shell-sidebar-expanded: 208px;
+	--shell-codrive-width: 360px;
+	--density-pad-grid: 0.75rem;
+	--density-pad-panel: 0.85rem;
+	--density-gap-panel: 0.65rem;
+	--density-row-py: 0.5rem;
+	--density-row-px: 0.65rem;
+	--density-control-h: 30px;
+	--density-mini-h: 26px;
+	--monitor-max-h: 430px;
+
+	/* ── 2. Layout, Spacing & Radii ──────────────────────────────────────── */
+	--space-1: 0.25rem; /* 4px */
+	--space-2: 0.5rem; /* 8px */
+	--space-3: 0.75rem; /* 12px */
+	--space-4: 1rem; /* 16px */
+	--space-5: 1.25rem; /* 20px */
+	--space-6: 1.5rem; /* 24px */
+	--space-8: 2rem; /* 32px */
+
 	--radius-none: 0;
 	--radius-sm: 0.25rem;
 	--radius-md: 0.375rem;
@@ -63,7 +91,17 @@
 
 	--shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.5);
 	--shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.5), 0 2px 4px -1px rgba(0, 0, 0, 0.3);
+	--shadow-card: 0 4px 10px -2px rgba(0, 0, 0, 0.45), 0 2px 4px -1px rgba(0, 0, 0, 0.3);
 	--shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.5), 0 4px 6px -2px rgba(0, 0, 0, 0.3);
+	--shadow-dock:
+		0 18px 42px -12px rgba(0, 0, 0, 0.78),
+		0 4px 12px -2px rgba(0, 0, 0, 0.5),
+		inset 0 1px 0 rgba(255, 255, 255, 0.08);
+	--shadow-pill:
+		0 8px 24px -6px rgba(0, 0, 0, 0.72),
+		inset 0 1px 0 rgba(255, 255, 255, 0.07);
+	--shadow-glow-interactive: 0 0 18px rgba(56, 189, 248, 0.22);
+	--shadow-glow-violet: 0 0 60px rgba(139, 92, 246, 0.32);
 
 	/* ── 3. Surface ladder (the ratified zinc ramp) ──────────────────────── */
 	--color-surface-bg: #09090b; /* app canvas */
@@ -72,10 +110,20 @@
 	--color-surface-raised: #1f1f23; /* nested panels, popovers */
 	--color-surface-overlay: #27272a; /* hover, selected chrome */
 	--color-surface-inset: #111114; /* inputs, code wells */
+	--color-surface-glass: rgba(18, 18, 22, 0.8); /* frosted dock & floating pills */
+	--color-surface-glass-strong: rgba(14, 14, 18, 0.92); /* popovers & menus */
+	--color-surface-tint-subtle: rgba(255, 255, 255, 0.03);
+	--color-surface-tint-violet: rgba(139, 92, 246, 0.12);
+	--color-surface-tint-violet-subtle: rgba(139, 92, 246, 0.07);
+	--color-overlay-scrim-strong: rgba(0, 0, 0, 0.78);
+	--color-overlay-scrim-soft: rgba(0, 0, 0, 0.52);
 
 	/* ── 4. Borders ──────────────────────────────────────────────────────── */
 	--color-border-subtle: #27272a;
 	--color-border-strong: #3f3f46;
+	--color-border-glass: rgba(255, 255, 255, 0.09);
+	--color-border-glass-strong: rgba(255, 255, 255, 0.16);
+	--color-border-tint-violet: rgba(196, 181, 253, 0.28);
 
 	/* ── 5. Text ladder ──────────────────────────────────────────────────── */
 	--color-text-primary: #f4f4f5;
@@ -83,6 +131,8 @@
 	--color-text-muted: #a1a1aa;
 	--color-text-faint: #71717a;
 	--color-text-inverse: #09090b;
+	/* Dark ink on a filled accent (interactive/signal). */
+	--color-text-on-accent: #09090b;
 
 	/* ── 6. Brand & operator accents ─────────────────────────────────────── */
 	--color-brand-primary: #8b5cf6; /* declared brand violet */
@@ -96,6 +146,13 @@
 	--color-accent-signal-soft: rgba(201, 255, 74, 0.15);
 	/* OCME portfolio accent (external identity, og/theme). */
 	--color-accent-portfolio: #ff582d;
+
+	/* Environment plane badge — PROD only. DEV uses --color-accent-interactive,
+	   LOCAL uses the muted text ladder. AA (>= 4.5:1) on the surface ladder and
+	   on the soft wash, which is this hue at 16% over --color-surface-bg. */
+	--color-env-prod: #fdba74;
+	--color-env-prod-soft: rgba(251, 146, 60, 0.16);
+	--color-env-prod-border: rgba(251, 146, 60, 0.45);
 
 	/* ── 7. Status role tokens ───────────────────────────────────────────── */
 	--color-status-ok: #34d399;
@@ -118,12 +175,64 @@
 	--duration-fast: 120ms;
 	--duration-base: 150ms;
 	--duration-slow: 240ms;
+	--duration-dock: 280ms;
 	--ease-standard: cubic-bezier(0.2, 0, 0, 1);
+	--ease-dock: cubic-bezier(0.22, 1, 0.36, 1);
+	--ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 
-	/* ── 10. Layering ────────────────────────────────────────────────────── */
+	/* ── 10. Layering (strict non-colliding z-index ladder) ──────────────── */
+	/* The one modal scrim wash (dialog::backdrop). */
+	--color-surface-scrim: rgba(9, 9, 11, 0.72);
 	--z-base: 0;
 	--z-sticky: 10;
+	--z-playhead: 20;
+	--z-chrome: 25;
+	--z-dock: 30;
+	--z-rail: 35;
 	--z-drawer: 40;
+	--z-drawer-panel: 45;
+	--z-popover: 55;
 	--z-overlay: 60;
+	--z-modal: 70;
 	--z-toast: 80;
+}
+
+/* ── 11. Operator Density Presets (inherited cleanly across all stations) ─── */
+[data-ui-density='minimal'] {
+	--shell-topbar-height: 38px;
+	--shell-subnav-height: 38px;
+	--density-pad-grid: 0.65rem;
+	--density-pad-panel: 0.75rem;
+	--density-gap-panel: 0.55rem;
+	--density-row-py: 0.45rem;
+	--density-row-px: 0.65rem;
+	--density-control-h: 28px;
+	--density-mini-h: 24px;
+	--monitor-max-h: 320px;
+}
+
+[data-ui-density='compact'] {
+	--shell-topbar-height: 40px;
+	--shell-subnav-height: 40px;
+	--density-pad-grid: 0.5rem;
+	--density-pad-panel: 0.6rem;
+	--density-gap-panel: 0.45rem;
+	--density-row-py: 0.34rem;
+	--density-row-px: 0.5rem;
+	--density-control-h: 27px;
+	--density-mini-h: 24px;
+	--monitor-max-h: 320px;
+}
+
+[data-ui-density='expanded'] {
+	--shell-topbar-height: 48px;
+	--shell-subnav-height: 48px;
+	--density-pad-grid: 0.9rem;
+	--density-pad-panel: 1rem;
+	--density-gap-panel: 0.8rem;
+	--density-row-py: 0.6rem;
+	--density-row-px: 0.75rem;
+	--density-control-h: 32px;
+	--density-mini-h: 28px;
+	--monitor-max-h: 540px;
 }

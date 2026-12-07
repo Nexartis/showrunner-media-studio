@@ -1,8 +1,22 @@
 import type { RequestHandler } from './$types';
 
-import { platformGuardResponse } from '$lib/auth/platform-guards';
+import { authorizeResolvedPlatformAction, platformGuardResponse } from '$lib/auth/platform-guards';
+import * as env from '$app/env/private';
 import { apiError, apiOk } from '$lib/server/api-response';
+import { resolveIncomingRoot } from '$lib/server/branding-service';
+import { resolveMediaRoots } from '$lib/server/media-boundary';
+import {
+	admitSourceMediaToIncoming,
+	SourceMediaError,
+	sourceStreamSubmissionDigest
+} from '$lib/server/intake/source-media-node';
+import {
+	classifiedFilesystemRefusal,
+	classifiedSourceMediaRefusal
+} from '$lib/server/local-request-guard';
 import { isResponse, requireLocalControlPlane } from '../../../_control-plane';
+
+const SHA256_HEX = /^[a-f0-9]{64}$/u;
 
 function requestId(): string {
 	return crypto.randomUUID();
@@ -30,25 +44,80 @@ export const POST: RequestHandler = async (event) => {
 	try {
 		const context = requireLocalControlPlane(event);
 		if (isResponse(context)) return context;
-		const sourceFileName = (
-			event.url.searchParams.get('fileName') ??
-			event.request.headers.get('x-source-file-name') ??
-			''
-		).trim();
+		const sourceFileName = (event.request.headers.get('x-source-file-name') ?? '').trim();
 		if (!sourceFileName) throw new Error('source_media_file_name_invalid');
+		const declaredSha256 = (event.request.headers.get('x-source-sha256') ?? '').trim();
+		if (!SHA256_HEX.test(declaredSha256)) throw new Error('source_media_digest_invalid');
 		const body = event.request.body;
 		if (!body) throw new Error('source_media_request_invalid');
 		const contentLength = event.request.headers.get('content-length');
-		const advertisedByteLength = contentLength === null ? undefined : Number(contentLength);
-		const expectedSha256 =
-			event.request.headers.get('x-source-sha256')?.trim().toLowerCase() || undefined;
+		let advertisedByteLength: number | undefined;
+		if (contentLength !== null) {
+			const parsedLength = Number(contentLength);
+			if (!Number.isSafeInteger(parsedLength) || parsedLength <= 0) {
+				throw new Error('source_media_size_invalid');
+			}
+			advertisedByteLength = parsedLength;
+		}
+		// Authority binds the declared name, advertised length and content digest
+		// BEFORE the stream is consumed, so a denied upload writes zero bytes.
+		const submissionDigest = await sourceStreamSubmissionDigest({
+			fileName: sourceFileName,
+			...(advertisedByteLength === undefined ? {} : { advertisedByteLength }),
+			sha256: declaredSha256
+		});
+		await authorizeResolvedPlatformAction({
+			actor: event.locals.user,
+			resolver: event.locals.platformServices?.authority,
+			action: 'media-studio.ingest-source',
+			riskClasses: ['sensitive', 'egress'],
+			resource: { kind: 'media-source-sha256', digest: submissionDigest }
+		});
 		const sourceMedia = await context.store.custodyRemoteSourceMedia({
 			chunks: readStream(body),
 			sourceFileName,
 			...(advertisedByteLength === undefined ? {} : { advertisedByteLength }),
-			...(expectedSha256 === undefined ? {} : { expectedSha256 })
+			expectedSha256: declaredSha256
 		});
-		return apiOk(sourceMedia, id, { status: 201 });
+		// Custody already verified the declared digest; this is the explicit
+		// post-custody binding of the produced bytes to the authorized ones.
+		if (
+			sourceMedia.sourceSha256 !== declaredSha256 ||
+			(advertisedByteLength !== undefined &&
+				sourceMedia.sourceByteLength !== advertisedByteLength)
+		) {
+			throw new SourceMediaError(
+				'source_media_changed_after_authorization',
+				409,
+				'Custody produced bytes that do not match the digest authority evaluated'
+			);
+		}
+		const incoming = admitSourceMediaToIncoming({
+			sourceMedia,
+			incomingRoot: resolveIncomingRoot(
+				resolveMediaRoots({
+					...env,
+					MEDIA_STUDIO_ARTIFACT_ROOT: context.store.artifactRoot,
+					MEDIA_STUDIO_SOURCE_ROOTS_JSON: JSON.stringify(context.store.sourceRoots),
+					...(event.platform?.env ?? {})
+				})
+			)
+		});
+		return apiOk(
+			{
+				...sourceMedia,
+				incomingPath: incoming.incomingPath,
+				brandingReady: incoming.brandingReady,
+				...(incoming.brandingErrorClass
+					? {
+							brandingErrorClass: incoming.brandingErrorClass,
+							brandingErrorMessage: incoming.brandingErrorMessage
+						}
+					: {})
+			},
+			id,
+			{ status: 201 }
+		);
 	} catch (error) {
 		if (error instanceof SyntaxError) {
 			return apiError(
@@ -58,12 +127,25 @@ export const POST: RequestHandler = async (event) => {
 				400
 			);
 		}
+		const classified = classifiedSourceMediaRefusal(error);
+		if (classified) {
+			return apiError(classified.errorClass, classified.message, id, classified.status);
+		}
 		if (error instanceof Error && error.message.startsWith('source_media_')) {
 			return apiError(
 				error.message,
 				'Streamed source media was refused before custody completed.',
 				id,
 				400
+			);
+		}
+		const fsError = classifiedFilesystemRefusal(error);
+		if (fsError) {
+			return apiError(
+				fsError.errorClass,
+				'Streamed source media could not be written to custody.',
+				id,
+				fsError.status
 			);
 		}
 		return platformGuardResponse(error);

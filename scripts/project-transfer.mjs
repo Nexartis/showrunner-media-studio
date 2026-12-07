@@ -4,11 +4,12 @@ import path from 'node:path';
 import process from 'node:process';
 
 import { assertSafeProjectBundle } from '../src/lib/server/local-sqlite/project-bundle.ts';
+import { isSafeSegment } from '../src/lib/server/safe-segment.ts';
 
 const baseUrl = process.env.MEDIA_STUDIO_LOCAL_URL ?? 'http://127.0.0.1:5176';
 
 function safeProjectId(value) {
-	if (!/^[a-z0-9](?:[a-z0-9_-]{0,126}[a-z0-9])?$/.test(value)) {
+	if (!isSafeSegment(value)) {
 		throw new Error('project_id_invalid');
 	}
 	return value;

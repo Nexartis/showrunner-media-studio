@@ -120,6 +120,8 @@ const app = createMediaStudioMcpApplication({
 	store,
 	sourceSha: 'aa24b4c9094234d7265feede816d447d8e42081c',
 	tenantRef: 'musicvideoshow',
+	artifactRoot: artifactDir,
+	sourceRoots,
 	showrunnerContent: fixtureShowrunnerContent,
 	showrunnerIdentity,
 	renderPort: renderer
@@ -132,7 +134,9 @@ console.log(`✓ Fetched ${contentList.items.length} content items from registry
 const approvedItems = contentList.items.filter((i) => i.status === 'approved');
 console.log(`✓ Identified ${approvedItems.length} approved broadcast-ready submissions`);
 if (contentList.items.length > 0) {
-	console.log(`  Sample item: "${contentList.items[0].title}" by ${contentList.items[0].creatorName}`);
+	console.log(
+		`  Sample item: "${contentList.items[0].title}" by ${contentList.items[0].creatorName}`
+	);
 	console.log(`  DID: ${contentList.items[0].contentDid}`);
 }
 
@@ -143,7 +147,9 @@ const teamDist = await app.showrunnerTeamManage({
 	correlationId: `corr-team-${Date.now()}`,
 	action: 'auto_distribute'
 });
-console.log(`✓ Auto-distribution executed: status = ${teamDist.action}, assigned = ${teamDist.assignedCount}`);
+console.log(
+	`✓ Auto-distribution executed: status = ${teamDist.action}, assigned = ${teamDist.assignedCount}`
+);
 console.log(`✓ Active team members: ${teamDist.teamMembers.length}`);
 for (const member of teamDist.teamMembers) {
 	console.log(`  • ${member.name} (${member.role}): ${member.assignedCount} active assignments`);
@@ -215,7 +221,9 @@ const splitResult = await app.showrunnerSplitsheetCompute({
 console.log(`✓ Split sheet balance verified: isBalanced = ${splitResult.splitSheet.isBalanced}`);
 console.log(`✓ Total percentage = ${splitResult.splitSheet.totalPercentage}%`);
 for (const alloc of splitResult.splitSheet.allocations) {
-	console.log(`  • ${alloc.creatorName} (${alloc.role}): ${alloc.percentage}% [${alloc.creatorEmail}]`);
+	console.log(
+		`  • ${alloc.creatorName} (${alloc.role}): ${alloc.percentage}% [${alloc.creatorEmail}]`
+	);
 }
 
 // 6. Assembling 1-Click Master Compilation Package
@@ -243,27 +251,40 @@ console.log(`✓ 1-Click Package completed successfully: status = ${oneClickResu
 console.log(`✓ Receipt ID: ${oneClickResult.receiptId}`);
 console.log(`✓ Compilation ID: ${oneClickResult.compilationId}`);
 console.log(`✓ Duration: ${oneClickResult.durationSeconds}s`);
-console.log(`✓ Split Sheet Balance: ${oneClickResult.splitSheet.isBalanced} (${oneClickResult.splitSheet.totalPercentage}%)`);
+console.log(
+	`✓ Split Sheet Balance: ${oneClickResult.splitSheet.isBalanced} (${oneClickResult.splitSheet.totalPercentage}%)`
+);
 console.log(`✓ Registry identity: ${oneClickResult.didDocuments.status}`);
 
-if (!oneClickResult.status || (oneClickResult.status !== 'completed' && oneClickResult.status !== 'published')) {
-	throw new Error(`Assertion failed: expected status completed or published, got ${oneClickResult.status}`);
+if (
+	!oneClickResult.status ||
+	(oneClickResult.status !== 'completed' && oneClickResult.status !== 'published')
+) {
+	throw new Error(
+		`Assertion failed: expected status completed or published, got ${oneClickResult.status}`
+	);
 }
 if (!oneClickResult.splitSheet?.isBalanced || oneClickResult.splitSheet.totalPercentage !== 100) {
-	throw new Error(`Assertion failed: unbalanced split sheet: ${JSON.stringify(oneClickResult.splitSheet)}`);
+	throw new Error(
+		`Assertion failed: unbalanced split sheet: ${JSON.stringify(oneClickResult.splitSheet)}`
+	);
 }
 if (oneClickResult.didDocuments?.status !== 'registry_did_unresolved') {
 	throw new Error(`Assertion failed: local mint must not issue registry DIDs`);
 }
 if (oneClickResult.status === 'published') {
-	throw new Error(`Assertion failed: one-click must not report published without a registry roundtrip`);
+	throw new Error(
+		`Assertion failed: one-click must not report published without a registry roundtrip`
+	);
 }
 if (!oneClickResult.compilationId || !oneClickResult.receiptId) {
 	throw new Error(`Assertion failed: missing compilation or receipt ID`);
 }
 
 // 7. Testing 9:16 Vertical Social Re-Framing (TikTok / Reels / Shorts)
-console.log('\n[7/7] Executing 9:16 Vertical Social Re-Framing (M-NLE-10) & Audio DSP (M-NLE-08)...');
+console.log(
+	'\n[7/7] Executing 9:16 Vertical Social Re-Framing (M-NLE-10) & Audio DSP (M-NLE-08)...'
+);
 const verticalPlan = {
 	idempotencyKey: `idemp-social-vertical-${Date.now()}`,
 	correlationId: `corr-social-vertical-${Date.now()}`,
@@ -309,7 +330,12 @@ console.log(`✓ 9:16 Vertical render complete: ${verticalResult.compilationId}`
 console.log(`✓ Artifact bytes: ${verticalResult.artifact.byteLength}`);
 console.log(`✓ SHA-256: ${verticalResult.artifact.sha256}`);
 
-const socialMasterFile = join(artifactDir, 'compilations', verticalResult.compilationId, 'output.mp4');
+const socialMasterFile = join(
+	artifactDir,
+	'compilations',
+	verticalResult.compilationId,
+	'output.mp4'
+);
 const probe = spawnSync(
 	'ffprobe',
 	[
@@ -324,13 +350,26 @@ const probe = spawnSync(
 	{ encoding: 'utf8' }
 );
 
-try {
-	const parsedProbe = JSON.parse(probe.stdout);
-	const videoStream = parsedProbe.streams.find((s) => s.width && s.height);
-	console.log(`✓ Verified video dimensions via ffprobe: ${videoStream.width}x${videoStream.height} (9:16 Vertical)`);
-} catch {
-	console.log('ffprobe stream output:', probe.stdout);
+if (probe.status !== 0) {
+	throw new Error(
+		`showrunner_automation_ffprobe_failed: ${probe.stderr || probe.error?.message || probe.status}`
+	);
 }
+let parsedProbe;
+try {
+	parsedProbe = JSON.parse(probe.stdout);
+} catch {
+	throw new Error('showrunner_automation_ffprobe_json_invalid');
+}
+const videoStream = Array.isArray(parsedProbe.streams)
+	? parsedProbe.streams.find((stream) => stream.width > 0 && stream.height > 0)
+	: undefined;
+if (!videoStream || videoStream.height <= videoStream.width) {
+	throw new Error('showrunner_automation_vertical_dimensions_invalid');
+}
+console.log(
+	`✓ Verified video dimensions via ffprobe: ${videoStream.width}x${videoStream.height} (9:16 Vertical)`
+);
 
 store.close();
 console.log('\n================================================================');

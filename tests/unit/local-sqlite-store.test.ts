@@ -244,6 +244,90 @@ CREATE TABLE schema_migrations (
 		upgraded.close();
 	});
 
+	it('rewrites legacy studio-project outbox aggregate types during the v10 migration', () => {
+		const root = mkdtempSync(join(tmpdir(), 'media-studio-sqlite-v9-'));
+		roots.push(root);
+		const path = join(root, 'control-plane.db');
+		const database = new Database(path);
+		database.exec(
+			'CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL) STRICT'
+		);
+		for (const migration of SQLITE_MIGRATIONS.filter((candidate) => candidate.version <= 9)) {
+			if (migration.requiresForeignKeysOff) database.pragma('foreign_keys = OFF');
+			database.exec(migration.sql);
+			database
+				.prepare('INSERT INTO schema_migrations VALUES (?, ?, ?)')
+				.run(migration.version, migration.name, 'before');
+			if (migration.requiresForeignKeysOff) database.pragma('foreign_keys = ON');
+		}
+		database
+			.prepare(
+				"INSERT INTO outbox(id, kind, aggregate_type, aggregate_id, idempotency_key, payload_json, status, available_at, created_at) VALUES (?, ?, 'studio-project', ?, ?, '{}', 'pending', ?, ?)"
+			)
+			.run(
+				'legacy-outbox',
+				'draft.saved',
+				'legacy-project',
+				'draft:legacy-project:1',
+				'before',
+				'before'
+			);
+		database.close();
+
+		const upgraded = createLocalSqliteControlPlaneStore({ path });
+		expect(
+			upgraded.database
+				.prepare<[string], { aggregate_type: string }>(
+					'SELECT aggregate_type FROM outbox WHERE id = ?'
+				)
+				.get('legacy-outbox')
+		).toEqual({ aggregate_type: 'project' });
+		expect(
+			upgraded.database
+				.prepare<[number], { name: string }>('SELECT name FROM schema_migrations WHERE version = ?')
+				.get(10)
+		).toEqual({ name: 'canonicalize-outbox-aggregate-type-v10' });
+		expect(
+			upgraded.database
+				.prepare<[], { sql: string }>(
+					"SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'outbox'"
+				)
+				.get()?.sql
+		).toContain('STRICT');
+		expect(upgraded.database.pragma('foreign_key_check')).toEqual([]);
+		upgraded.close();
+	});
+
+	it('canonicalizes studio-project outbox writes and refuses other aggregate types', () => {
+		const { store } = fileStore();
+		const entry = store.enqueueOutbox({
+			id: 'outbox-canonical',
+			kind: 'draft.saved',
+			aggregateType: 'studio-project',
+			aggregateId: 'project-1',
+			idempotencyKey: 'draft:project-1:1',
+			payload: { revision: 1 }
+		});
+		expect(entry.aggregateType).toBe('project');
+		expect(
+			store.database
+				.prepare<[string], { aggregate_type: string }>(
+					'SELECT aggregate_type FROM outbox WHERE id = ?'
+				)
+				.get('outbox-canonical')
+		).toEqual({ aggregate_type: 'project' });
+		expect(() =>
+			store.enqueueOutbox({
+				kind: 'draft.saved',
+				aggregateType: 'job',
+				aggregateId: 'project-1',
+				idempotencyKey: 'draft:project-1:2',
+				payload: { revision: 2 }
+			})
+		).toThrow('outbox_aggregate_type_unsupported: job');
+		store.close();
+	});
+
 	it('stores immutable, canonical spec revisions', () => {
 		const { store } = fileStore();
 		const { project, spec } = seeded(store);
@@ -312,7 +396,7 @@ CREATE TABLE schema_migrations (
 		).toThrow(PaidSubmissionOutboxForbiddenError);
 		const queued = recovered.enqueueOutbox({
 			kind: 'asset.index',
-			aggregateType: 'job',
+			aggregateType: 'project',
 			aggregateId: 'job-1',
 			idempotencyKey: 'asset:job-1',
 			payload: { digest }
@@ -320,7 +404,7 @@ CREATE TABLE schema_migrations (
 		expect(
 			recovered.enqueueOutbox({
 				kind: 'asset.index',
-				aggregateType: 'job',
+				aggregateType: 'project',
 				aggregateId: 'job-1',
 				idempotencyKey: 'asset:job-1',
 				payload: { digest }
@@ -329,7 +413,7 @@ CREATE TABLE schema_migrations (
 		expect(() =>
 			recovered.enqueueOutbox({
 				kind: 'asset.index',
-				aggregateType: 'job',
+				aggregateType: 'project',
 				aggregateId: 'job-1',
 				idempotencyKey: 'asset:job-1',
 				payload: { digest: 'b'.repeat(64) }
@@ -482,7 +566,7 @@ CREATE TABLE schema_migrations (
 		const queued = store.enqueueOutbox({
 			id: 'outbox-generation-1',
 			kind: 'fixture.generation.request',
-			aggregateType: 'studio-project',
+			aggregateType: 'project',
 			aggregateId: 'channel-bumper-001',
 			idempotencyKey: 'fixture-submit:channel-bumper-001:1',
 			payload: { prompt: 'Durable fixture generation' }

@@ -87,6 +87,7 @@ export const GET: RequestHandler = async (event) => {
 			return json(
 				{
 					ok: false,
+					error: 'tenant_context_required',
 					error_class: 'tenant_context_required',
 					message: 'Tenant context is required'
 				},
@@ -103,6 +104,7 @@ export const GET: RequestHandler = async (event) => {
 				return json(
 					{
 						ok: false,
+						error: 'studio_project_access_unavailable',
 						error_class: 'studio_project_access_unavailable',
 						message: 'Project collaboration access is not configured'
 					},
@@ -122,6 +124,7 @@ export const GET: RequestHandler = async (event) => {
 			return json(
 				{
 					ok: false,
+					error: 'kraken_unconfigured',
 					error_class: 'kraken_unconfigured',
 					message: 'Kraken collaboration is not configured for this environment'
 				},
@@ -132,6 +135,7 @@ export const GET: RequestHandler = async (event) => {
 			return json(
 				{
 					ok: false,
+					error: 'kraken_unconfigured',
 					error_class: 'kraken_unconfigured',
 					message: 'Kraken collaboration credentials are not configured'
 				},
@@ -158,13 +162,23 @@ export const GET: RequestHandler = async (event) => {
 	} catch (error) {
 		if (error instanceof StudioProjectAccessError) {
 			return json(
-				{ ok: false, error_class: error.errorClass, message: error.message },
+				{
+					ok: false,
+					error: error.errorClass,
+					error_class: error.errorClass,
+					message: error.message
+				},
 				{ status: error.status }
 			);
 		}
 		if (error instanceof KrakenRoomContractError) {
 			return json(
-				{ ok: false, error_class: 'conference_room_required', message: error.message },
+				{
+					ok: false,
+					error: 'conference_room_required',
+					error_class: 'conference_room_required',
+					message: error.message
+				},
 				{ status: 400 }
 			);
 		}

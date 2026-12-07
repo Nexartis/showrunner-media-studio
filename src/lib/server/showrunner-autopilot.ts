@@ -1,0 +1,1733 @@
+// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// Copyright (c) 2026 Nexartis, LLC. All rights reserved.
+//
+// Background Showrunner Upload Poller & Auto-Branding Pipeline.
+// Periodically polls the connected Showrunner for new `pending_review` uploads,
+// streams unseen videos through ShowrunnerDownloadManager, runs local ONNX QC +
+// SIGNAL/metadata validation, and renders default collection-standard branded
+// copies so every new submission is immediately ready for curator review.
+
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import {
+	createOrFindTopic,
+	extractSocialHandles,
+	normalizeSubjectKey,
+	runTopicResearch
+} from '@nexartis/signal-core';
+import { writeJsonAtomicSync } from './atomic-file';
+import { BUMPER_MAX_DURATION_SECONDS, sha256FileSync } from './branding-inventory';
+import {
+	analyzeBrandingReviews,
+	listBrandingReviews,
+	listRebrandJobs,
+	onRebrandJobCompleted,
+	saveBrandingReview,
+	startRebrandJob,
+	validateBrandingReviews
+} from './branding-service';
+import {
+	lookupCreatorAttribution,
+	rankSocialHandles,
+	syncAttributionsFromSignalDb,
+	upsertCreatorAttribution
+} from './creator-attributions';
+import {
+	readStoredDesktopSession,
+	resolveConfiguredSources,
+	resolveDesktopIntakeRoot
+} from './local-showrunner-session';
+import {
+	clearResearchValidationCache,
+	extractSocialHandleFromBody,
+	isEmbeddedSignalMode,
+	resolveExaApiKey
+} from './research-validation';
+import { getShowrunnerDownloadManager } from './showrunner-downloads';
+import {
+	fetchUnifiedMultiSourceCatalog,
+	isAlreadyBrandedSubmission,
+	passesSourceTagEligibility
+} from './multi-source-catalog';
+import { getEmbeddedSignalRuntime, resolveSignalProviderEnv } from './signal-runtime';
+import { getShowrunnerBrandedUploadManager } from './showrunner-branded-upload';
+import { getOrCreateShowCompilerEngine } from './show-compiler/engine';
+import {
+	DEFAULT_AUTO_DELETE_PUBLISHED_WHEELS,
+	DEFAULT_LOCAL_BRANDED_CACHE_LIMIT_GB,
+	extractContentDidFromFileName,
+	getDiskUsageSummary,
+	normalizeTitleCreatorKey,
+	readEvictedIntakeLedger,
+	runDiskHygieneSweep,
+	type DiskHygieneSweepResult
+} from './disk-hygiene';
+import { resolveArtifactRoot } from './media-boundary';
+import {
+	analyzeMediaIntelligence,
+	readCachedMediaIntelligence
+} from './analysis/contextual-intelligence';
+import {
+	batchUpsertEnrichedMetadata,
+	type EnrichedMetadataPatch
+} from './enriched-metadata-store';
+import { getOrSyncContextualCatalog } from './contextual-catalog';
+import {
+	CatalogIntelligenceStore,
+	catalogIntelligenceDbPath
+} from './catalog-intelligence/store';
+import {
+	isDeepCatalogBatchRunning,
+	resolveWhisperCapabilities,
+	runDeepCatalogAnalysisBatch
+} from './catalog-intelligence/deep-analyzer';
+import {
+	discoverSignalResearchGaps,
+	syncUnifiedKnowledgeGraph
+} from './catalog-intelligence/knowledge-graph-bridge';
+import { FailureCooldown, classifyNetworkError } from './resilience';
+
+export interface AutopilotConfig {
+	enabled: boolean;
+	intervalMinutes: number;
+	lookbackDays: number;
+	autoDownload: boolean;
+	autoAnalyzeQc: boolean;
+	autoDeepCatalog: boolean;
+	autoKnowledgeGraphSync: boolean;
+	autoResearch: boolean;
+	autoBrand: boolean;
+	autoUploadBranded: boolean;
+	autoDeletePublishedWheels: boolean;
+	localBrandedCacheLimitGb: number;
+	defaultPreset: 'collection-standard' | 'music-video';
+}
+
+export type AutopilotState =
+	| 'idle'
+	| 'paused'
+	| 'disconnected'
+	| 'polling'
+	| 'processing'
+	| 'error';
+
+export type AutopilotStage =
+	| 'idle'
+	| 'polling'
+	| 'qc'
+	| 'research'
+	| 'branding'
+	| 'deep_analyze'
+	| 'knowledge_graph'
+	| 'uploading'
+	| 'sweeping';
+
+export interface AutopilotEvent {
+	at: string;
+	kind:
+		| 'poll'
+		| 'download'
+		| 'qc'
+		| 'research'
+		| 'brand'
+		| 'deep_analyze'
+		| 'knowledge_graph'
+		| 'upload'
+		| 'error'
+		| 'config';
+	message: string;
+}
+
+export interface AutopilotHealthSummary {
+	downloads: { active: number; queued: number; failed: number };
+	intake: { total: number; unbranded: number; missingHandle: number };
+	deepCatalog: {
+		total: number;
+		showrunnerTotal: number;
+		showrunnerDossiers: number;
+		withTranscript: number;
+		withContactSheet: number;
+		whisperModel: string | null;
+	};
+	knowledgeGraph: {
+		textNeuralCount: number;
+		visualClipCount: number;
+		sonicDspCount: number;
+		similarityEdgeCount: number;
+		dirty: boolean;
+		lastSyncedAt: string | null;
+	};
+	signalResearch: {
+		unresearchedCreators: number;
+		queuedTopics: number;
+		researchedCreators: number;
+	};
+}
+
+export interface AutopilotSnapshot {
+	config: AutopilotConfig;
+	state: AutopilotState;
+	currentStage: AutopilotStage;
+	running: boolean;
+	lastPollAt: string | null;
+	nextPollAt: string | null;
+	lastError: string | null;
+	stats: {
+		totalPolls: number;
+		uploadsEnqueued: number;
+		videosAnalyzed: number;
+		deepCatalogAnalyzed: number;
+		knowledgeGraphSyncs: number;
+		creatorsResearched: number;
+		signalGapsInitiated: number;
+		videosBranded: number;
+		videosUploadedToLibrary: number;
+	};
+	health: AutopilotHealthSummary | null;
+	recentEvents: AutopilotEvent[];
+}
+
+const DEFAULT_CONFIG: AutopilotConfig = {
+	enabled: true,
+	intervalMinutes: 5,
+	lookbackDays: 7,
+	autoDownload: true,
+	autoAnalyzeQc: true,
+	autoDeepCatalog: true,
+	autoKnowledgeGraphSync: true,
+	autoResearch: true,
+	autoBrand: true,
+	autoUploadBranded: true,
+	autoDeletePublishedWheels: DEFAULT_AUTO_DELETE_PUBLISHED_WHEELS,
+	localBrandedCacheLimitGb: DEFAULT_LOCAL_BRANDED_CACHE_LIMIT_GB,
+	defaultPreset: 'collection-standard'
+};
+
+const PERMANENT_DOWNLOAD_FAILURE_CODES = new Set([
+	'ocmeco_showrunner_grant_required',
+	'http_404',
+	'http_410',
+	'empty_stream',
+	'unsafe_download_redirect'
+]);
+
+function resolveShowCompilerOutDir(runtime: Record<string, unknown> = { ...process.env }): string {
+	const configuredOut = typeof runtime.DJ_SETS_OUT === 'string' ? runtime.DJ_SETS_OUT.trim() : '';
+	return configuredOut
+		? resolve(configuredOut)
+		: join(resolveArtifactRoot(runtime), 'dj-sets-drafts-v2');
+}
+
+function autopilotConfigPath(): string {
+	const explicit = process.env.MEDIA_STUDIO_AUTOPILOT_CONFIG_PATH?.trim();
+	if (explicit) return resolve(explicit);
+	const intakeRoot = resolveDesktopIntakeRoot();
+	return join(dirname(intakeRoot), 'showrunner-autopilot.json');
+}
+
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+	const n = Number(value);
+	if (!Number.isFinite(n)) return fallback;
+	return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+function sanitizeConfig(raw: Partial<AutopilotConfig> | null | undefined): AutopilotConfig {
+	return {
+		enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : DEFAULT_CONFIG.enabled,
+		intervalMinutes: clampInt(raw?.intervalMinutes, 1, 120, DEFAULT_CONFIG.intervalMinutes),
+		lookbackDays: clampInt(raw?.lookbackDays, 1, 90, DEFAULT_CONFIG.lookbackDays),
+		autoDownload:
+			typeof raw?.autoDownload === 'boolean' ? raw.autoDownload : DEFAULT_CONFIG.autoDownload,
+		autoAnalyzeQc:
+			typeof raw?.autoAnalyzeQc === 'boolean' ? raw.autoAnalyzeQc : DEFAULT_CONFIG.autoAnalyzeQc,
+		autoDeepCatalog:
+			typeof raw?.autoDeepCatalog === 'boolean'
+				? raw.autoDeepCatalog
+				: DEFAULT_CONFIG.autoDeepCatalog,
+		autoKnowledgeGraphSync:
+			typeof raw?.autoKnowledgeGraphSync === 'boolean'
+				? raw.autoKnowledgeGraphSync
+				: DEFAULT_CONFIG.autoKnowledgeGraphSync,
+		autoResearch:
+			typeof raw?.autoResearch === 'boolean' ? raw.autoResearch : DEFAULT_CONFIG.autoResearch,
+		autoBrand: typeof raw?.autoBrand === 'boolean' ? raw.autoBrand : DEFAULT_CONFIG.autoBrand,
+		autoUploadBranded:
+			typeof raw?.autoUploadBranded === 'boolean'
+				? raw.autoUploadBranded
+				: DEFAULT_CONFIG.autoUploadBranded,
+		autoDeletePublishedWheels:
+			typeof raw?.autoDeletePublishedWheels === 'boolean'
+				? raw.autoDeletePublishedWheels
+				: DEFAULT_CONFIG.autoDeletePublishedWheels,
+		localBrandedCacheLimitGb:
+			raw?.localBrandedCacheLimitGb === 0
+				? 0
+				: clampInt(
+						raw?.localBrandedCacheLimitGb,
+						0,
+						500,
+						DEFAULT_CONFIG.localBrandedCacheLimitGb
+					),
+		defaultPreset:
+			raw?.defaultPreset === 'music-video' ? 'music-video' : 'collection-standard'
+	};
+}
+
+const MINOR_TITLE_WORDS = new Set([
+	'a',
+	'an',
+	'the',
+	'and',
+	'but',
+	'for',
+	'nor',
+	'or',
+	'so',
+	'yet',
+	'in',
+	'on',
+	'of',
+	'to',
+	'at',
+	'by',
+	'from',
+	'with'
+]);
+
+export function polishArtist(rawArtist: string): string {
+	return String(rawArtist || '')
+		.replace(/\p{Extended_Pictographic}/gu, '')
+		.replace(/[\u2018\u2019]/gu, "'")
+		.replace(/\s+/gu, ' ')
+		.trim();
+}
+
+export function polishTitle(rawTitle: string, artist: string): string {
+	let t = String(rawTitle || '')
+		.replace(/\p{Extended_Pictographic}/gu, '')
+		.replace(/[\u2018\u2019]/gu, "'")
+		.replace(/[\u201C\u201D]/gu, '"')
+		.replace(/\u2026/gu, '...')
+		.trim();
+	t = t
+		.replace(/\s*\|\s*[^|]*official\s+music\s+video[^|]*(\|.*)?$/iu, '')
+		.replace(/\s*[-—–]?\s*\(\s*official\s+(?:music\s+)?video\s*\)\s*$/iu, '')
+		.replace(/\s*\[official\s+(?:music\s+)?video\]\s*$/iu, '')
+		.replace(/\s*[-—–]\s*full\s+video\s*$/iu, '')
+		.replace(/\s*\(\d+\)\s*Full\s*Quality\s*$/iu, '')
+		.replace(/\s*Full\s*Quality\s*\(\d+\)\s*$/iu, '')
+		.replace(/\s*Full\s*Quality\s*$/iu, '')
+		.replace(/\s*[-—–]?\s*\b(4k|1080p|master|final)\b\s*$/iu, '')
+		.replace(/\(\s+/gu, '(')
+		.replace(/\s+\)/gu, ')')
+		.replace(/\s+/gu, ' ')
+		.trim();
+	if (artist) {
+		const cleanArtist = polishArtist(artist);
+		const escapedArtist = cleanArtist.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		const prefixRe = new RegExp(`^${escapedArtist}\\s*[-—–:]?\\s+`, 'iu');
+		if (cleanArtist && prefixRe.test(t) && t.replace(prefixRe, '').trim().length >= 3) {
+			t = t.replace(prefixRe, '').trim();
+		}
+	}
+	// Fix broken apostrophe capitalization (e.g. Mary'S -> Mary's, I'M -> I'm, Don'T -> Don't)
+	t = t.replace(/([A-Za-z])'([STMDR]|LL|VE|RE)\b/gu, (_m, lead: string, suffix: string) => {
+		return `${lead}'${suffix.toLowerCase()}`;
+	});
+	// Convert shouty ALL-CAPS titles (4+ letters, no lowercase) into clean broadcast Title Case
+	if (/[A-Z]{4,}/u.test(t) && !/[a-z]/u.test(t)) {
+		const words = t.toLowerCase().split(/\s+/u);
+		t = words
+			.map((w, idx) =>
+				idx > 0 && idx < words.length - 1 && MINOR_TITLE_WORDS.has(w)
+					? w
+					: w.replace(/^[a-z]/u, (ch) => ch.toUpperCase())
+			)
+			.join(' ');
+	}
+	return t || rawTitle.trim();
+}
+
+function loadConfig(): AutopilotConfig {
+	const path = autopilotConfigPath();
+	if (!existsSync(path)) return { ...DEFAULT_CONFIG };
+	try {
+		const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<AutopilotConfig>;
+		return sanitizeConfig(parsed);
+	} catch {
+		return { ...DEFAULT_CONFIG };
+	}
+}
+
+function saveConfig(config: AutopilotConfig): void {
+	writeJsonAtomicSync(autopilotConfigPath(), config, 0o600);
+}
+
+export class ShowrunnerAutopilot {
+	private config: AutopilotConfig = loadConfig();
+	private state: AutopilotState = this.config.enabled ? 'idle' : 'paused';
+	private currentStage: AutopilotStage = 'idle';
+	private running = false;
+	private pendingPollTrigger: 'manual' | 'scheduled' | 'boot' | null = null;
+	private pendingIntakePass = false;
+	private pendingIntakeSafeCodriveOnly = false;
+	private pendingBrandedUploadRescan = false;
+	private kgSyncDirty = false;
+	private lastKgSyncAt: string | null = null;
+	private lastSyncedApprovedCount = -1;
+	private lastHealth: AutopilotHealthSummary | null = null;
+	private lastSignalGapSummary = {
+		unresearchedCreators: 0,
+		queuedTopics: 0,
+		researchedCreators: 0
+	};
+	private timer: ReturnType<typeof setInterval> | null = null;
+	private downloadDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+	private uploadDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+	private continuationTimer: ReturnType<typeof setTimeout> | null = null;
+	private unsubDownloads: (() => void) | null = null;
+	private unsubUploads: (() => void) | null = null;
+	private unsubRebrands: (() => void) | null = null;
+	private readonly researchCooldown = new FailureCooldown({
+		transientBaseMs: 2 * 60_000,
+		transientMaxMs: 30 * 60_000,
+		permanentCooldownMs: 6 * 60 * 60_000
+	});
+	private readonly intelCooldown = new FailureCooldown({
+		transientBaseMs: 2 * 60_000,
+		transientMaxMs: 30 * 60_000,
+		permanentCooldownMs: 6 * 60 * 60_000
+	});
+	private readonly deepCatalogCooldown = new FailureCooldown({
+		transientBaseMs: 5 * 60_000,
+		transientMaxMs: 60 * 60_000,
+		permanentCooldownMs: 12 * 60 * 60_000
+	});
+	private readonly kgCooldown = new FailureCooldown({
+		transientBaseMs: 2 * 60_000,
+		transientMaxMs: 30 * 60_000,
+		permanentCooldownMs: 2 * 60 * 60_000
+	});
+	private lastPollAt: string | null = null;
+	private nextPollAt: string | null = null;
+	private lastError: string | null = null;
+	private stats = {
+		totalPolls: 0,
+		uploadsEnqueued: 0,
+		videosAnalyzed: 0,
+		deepCatalogAnalyzed: 0,
+		knowledgeGraphSyncs: 0,
+		creatorsResearched: 0,
+		signalGapsInitiated: 0,
+		videosBranded: 0,
+		videosUploadedToLibrary: 0
+	};
+	private recentEvents: AutopilotEvent[] = [];
+
+	markKnowledgeGraphDirty(): void {
+		this.kgSyncDirty = true;
+	}
+
+	private record(kind: AutopilotEvent['kind'], message: string): void {
+		this.recentEvents.unshift({ at: new Date().toISOString(), kind, message });
+		if (this.recentEvents.length > 24) this.recentEvents.length = 24;
+	}
+
+	private scheduleTimer(): void {
+		if (this.timer) {
+			clearInterval(this.timer);
+			this.timer = null;
+		}
+		if (!this.config.enabled) {
+			this.nextPollAt = null;
+			if (!this.running) this.state = 'paused';
+			return;
+		}
+		const intervalMs = this.config.intervalMinutes * 60_000;
+		this.nextPollAt = new Date(Date.now() + intervalMs).toISOString();
+		this.timer = setInterval(() => {
+			void this.pollNow('scheduled');
+		}, intervalMs);
+		this.timer.unref?.();
+	}
+
+	start(): void {
+		if (process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') return;
+		if (this.timer) return;
+		this.config = loadConfig();
+		this.scheduleTimer();
+		if (!this.unsubDownloads) {
+			this.unsubDownloads = getShowrunnerDownloadManager().onJobCompleted((job) => {
+				// Harvest creator social handles even for manual downloads when remote polling is paused
+				if (job.description?.trim()) {
+					const extracted = rankSocialHandles(extractSocialHandles(job.description));
+					if (extracted.length > 0) {
+						try {
+							upsertCreatorAttribution({
+								displayName: job.creatorName,
+								creatorDid: job.creatorDid,
+								creatorEmail: job.creatorEmail,
+								handle: extracted[0].handle,
+								platform: extracted[0].platform,
+								allHandles: extracted,
+								verificationSource: 'submission',
+								overwriteCurator: false
+							});
+						} catch {
+							// Best-effort attribution harvest
+						}
+					}
+				}
+				// Always chain local QC/Research/Auto-Brand/Deep Intelligence after a completed download
+				// when any local automation stage is enabled, even if remote polling is paused.
+				if (
+					!this.config.autoAnalyzeQc &&
+					!this.config.autoDeepCatalog &&
+					!this.config.autoKnowledgeGraphSync &&
+					!this.config.autoResearch &&
+					!this.config.autoBrand
+				) {
+					return;
+				}
+				if (this.downloadDebounceTimer) clearTimeout(this.downloadDebounceTimer);
+				this.downloadDebounceTimer = setTimeout(() => {
+					this.downloadDebounceTimer = null;
+					void this.processIntakeOnly();
+				}, 3_500);
+				this.downloadDebounceTimer.unref?.();
+			});
+		}
+		if (!this.unsubRebrands) {
+			this.unsubRebrands = onRebrandJobCompleted((job) => {
+				if (job.status === 'completed' || job.status === 'completed_with_errors') {
+					if ((job.completed ?? job.itemCount ?? 0) > 0) {
+						this.markKnowledgeGraphDirty();
+					}
+					this.record(
+						'brand',
+						job.status === 'completed_with_errors'
+							? `Rebrand job ${job.id} finished with partial errors (${job.completed ?? 0} ok, ${job.failed ?? 0} failed) — chaining intelligence & upload.`
+							: `Rebrand job ${job.id} completed (${job.completed ?? job.itemCount} video(s)) — chaining intelligence & upload.`
+					);
+				}
+				// Drain any intake that arrived while rebranding + run Step D intelligence on new branded files
+				if (this.downloadDebounceTimer) clearTimeout(this.downloadDebounceTimer);
+				this.downloadDebounceTimer = setTimeout(() => {
+					this.downloadDebounceTimer = null;
+					void this.processIntakeOnly();
+				}, 2_000);
+				this.downloadDebounceTimer.unref?.();
+				if (this.config.autoUploadBranded) {
+					this.scheduleBrandedUploadSync(3_000);
+				}
+			});
+		}
+		if (!this.unsubUploads) {
+			this.unsubUploads = getShowrunnerBrandedUploadManager().onJobCompleted((job) => {
+				if (job.counts.uploaded > 0) {
+					this.stats.videosUploadedToLibrary += job.counts.uploaded;
+					this.markKnowledgeGraphDirty();
+				}
+				try {
+					this.runDiskSweep(false);
+				} catch {
+					// Non-fatal
+				}
+				if (this.pendingBrandedUploadRescan) {
+					this.pendingBrandedUploadRescan = false;
+					if (this.config.enabled && this.config.autoUploadBranded) {
+						this.scheduleBrandedUploadSync(1_500);
+					}
+				}
+			});
+		}
+		if (this.config.enabled) {
+			// Run an initial non-blocking check shortly after desktop boot
+			const bootDelay = setTimeout(() => {
+				void this.pollNow('boot');
+			}, 8_000);
+			bootDelay.unref?.();
+		}
+	}
+
+	stop(): void {
+		if (this.timer) {
+			clearInterval(this.timer);
+			this.timer = null;
+		}
+		if (this.downloadDebounceTimer) {
+			clearTimeout(this.downloadDebounceTimer);
+			this.downloadDebounceTimer = null;
+		}
+		if (this.uploadDebounceTimer) {
+			clearTimeout(this.uploadDebounceTimer);
+			this.uploadDebounceTimer = null;
+		}
+		if (this.continuationTimer) {
+			clearTimeout(this.continuationTimer);
+			this.continuationTimer = null;
+		}
+		if (this.unsubDownloads) {
+			this.unsubDownloads();
+			this.unsubDownloads = null;
+		}
+		if (this.unsubRebrands) {
+			this.unsubRebrands();
+			this.unsubRebrands = null;
+		}
+		if (this.unsubUploads) {
+			this.unsubUploads();
+			this.unsubUploads = null;
+		}
+		this.nextPollAt = null;
+	}
+
+	private collectActiveProtectedPaths(): string[] {
+		const paths = new Set<string>();
+		for (const p of getShowrunnerBrandedUploadManager().getActiveUploadPaths()) {
+			paths.add(p);
+		}
+		for (const job of listRebrandJobs()) {
+			if (job.status !== 'running' || !job.manifestPath || !existsSync(job.manifestPath)) continue;
+			try {
+				const manifest = JSON.parse(readFileSync(job.manifestPath, 'utf8')) as {
+					items?: Array<{ sourcePath?: string; outputPath?: string }>;
+				};
+				for (const item of manifest.items ?? []) {
+					if (item.sourcePath) paths.add(item.sourcePath);
+					if (item.outputPath) paths.add(item.outputPath);
+				}
+			} catch {
+				// Best-effort manifest inspection
+			}
+		}
+		return [...paths];
+	}
+
+	runDiskSweep(dryRun = false): DiskHygieneSweepResult {
+		const runtime = { ...process.env } as Record<string, unknown>;
+		const intakeRoot = resolveDesktopIntakeRoot();
+		const outDir = resolveShowCompilerOutDir(runtime);
+		const result = runDiskHygieneSweep({
+			intakeRoot,
+			outDir,
+			autoDeletePublishedWheels: this.config.autoDeletePublishedWheels,
+			localBrandedCacheLimitGb: this.config.localBrandedCacheLimitGb,
+			protectedPaths: this.collectActiveProtectedPaths(),
+			dryRun
+		});
+		if (!dryRun && result.freedBytes > 0) {
+			const freedGb = (result.freedBytes / 1_073_741_824).toFixed(2);
+			this.record(
+				'config',
+				`Disk hygiene reclaimed ${freedGb} GB (wheels=${result.publishedWheelsPruned.length}, raw=${result.rawIntakeRemoved}, branded=${result.brandedCacheEvicted + result.supersededBrandedRemoved}, cache=${result.showrunnerCacheEvicted}).`
+			);
+		}
+		return result;
+	}
+
+	getDiskUsage() {
+		const runtime = { ...process.env } as Record<string, unknown>;
+		const intakeRoot = resolveDesktopIntakeRoot();
+		const outDir = resolveShowCompilerOutDir(runtime);
+		return getDiskUsageSummary(intakeRoot, outDir);
+	}
+
+	private async syncApprovedToShowCompiler(): Promise<void> {
+		try {
+			const runtime = { ...process.env } as Record<string, unknown>;
+			const out = resolveShowCompilerOutDir(runtime);
+			const repoRoot =
+				typeof runtime.MEDIA_STUDIO_REPO_ROOT === 'string' && runtime.MEDIA_STUDIO_REPO_ROOT.trim()
+					? runtime.MEDIA_STUDIO_REPO_ROOT.trim()
+					: process.cwd();
+			const runtimeRoot =
+				typeof runtime.MEDIA_STUDIO_RUNTIME_ROOT === 'string' &&
+				runtime.MEDIA_STUDIO_RUNTIME_ROOT.trim()
+					? runtime.MEDIA_STUDIO_RUNTIME_ROOT.trim()
+					: undefined;
+			const engine = getOrCreateShowCompilerEngine({
+				out,
+				repoRoot,
+				runtimeRoot,
+				reviewOnly: runtime.DJ_SETS_REVIEW_ONLY === '1',
+				approvalPending: runtime.DJ_SETS_APPROVAL_PENDING === '1',
+				baseApiPath: '/api/local/show-compiler'
+			});
+			const res = await engine.handle(
+				new Request('http://127.0.0.1/api/local/show-compiler/sync-local', { method: 'POST' }),
+				'sync-local'
+			);
+			if (res.ok) {
+				const data = (await res.json().catch(() => ({}))) as { synced?: number; added?: number };
+				const added = typeof data.added === 'number' ? data.added : null;
+				const synced = typeof data.synced === 'number' ? data.synced : 0;
+				const changed = added !== null ? added > 0 : synced > 0 && synced !== this.lastSyncedApprovedCount;
+				this.lastSyncedApprovedCount = synced;
+				if (changed) {
+					this.record(
+						'upload',
+						`Auto-synced ${added ?? synced} approved branded video(s) into Show Compiler Library.`
+					);
+				}
+			}
+		} catch {
+			// Best-effort sync; retries on next approval or poll
+		}
+	}
+
+	scheduleBrandedUploadSync(delayMs = 5_000): void {
+		if (process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') return;
+		if (this.uploadDebounceTimer) clearTimeout(this.uploadDebounceTimer);
+		this.uploadDebounceTimer = setTimeout(() => {
+			this.uploadDebounceTimer = null;
+			// Always sync locally approved clips into Show Compiler even if remote Auto-Pilot polling is paused
+			void this.syncApprovedToShowCompiler();
+			if (this.config.enabled && this.config.autoUploadBranded) {
+				void this.uploadApprovedBrandedLibrary();
+			}
+		}, delayMs);
+		this.uploadDebounceTimer.unref?.();
+	}
+
+	private readCachedBrandedLibraryIndex(): {
+		dids: Set<string>;
+		titleCreatorKeys: Set<string>;
+	} {
+		const dids = new Set<string>();
+		const titleCreatorKeys = new Set<string>();
+		try {
+			const outDir = resolveShowCompilerOutDir({ ...process.env } as Record<string, unknown>);
+			const indexPath = join(outDir, 'showrunner-cache', 'library-index.json');
+			if (!existsSync(indexPath)) return { dids, titleCreatorKeys };
+			const parsed = JSON.parse(readFileSync(indexPath, 'utf8')) as {
+				items?: Array<{
+					contentDid?: string;
+					mediaDid?: string;
+					title?: string;
+					creatorName?: string;
+				}>;
+			};
+			for (const entry of parsed.items ?? []) {
+				if (entry.contentDid) dids.add(entry.contentDid);
+				if (entry.mediaDid) dids.add(entry.mediaDid);
+				const k = normalizeTitleCreatorKey(entry.title, entry.creatorName);
+				if (k) titleCreatorKeys.add(k);
+			}
+		} catch {
+			// Best-effort cache lookup
+		}
+		return { dids, titleCreatorKeys };
+	}
+
+	private async uploadApprovedBrandedLibrary(): Promise<void> {
+		if (!this.config.autoUploadBranded) return;
+		try {
+			const session = readStoredDesktopSession();
+			if (!session?.showrunnerBaseUrl) return;
+			const uploader = getShowrunnerBrandedUploadManager();
+			if (uploader.getActiveJob()?.status === 'running') {
+				this.pendingBrandedUploadRescan = true;
+				return;
+			}
+			const summary = await uploader.inspectSyncSummary({ ...process.env } as Record<string, unknown>);
+			if (summary.error) {
+				this.record('error', `Branded library sync check failed: ${summary.error}`);
+				return;
+			}
+			const needed = summary.pendingUploadCount + summary.pendingApprovalCount;
+			if (!summary.connected || needed <= 0) return;
+			const job = await uploader.startUpload({
+				runtime: { ...process.env } as Record<string, unknown>,
+				autoApprove: true,
+				trigger: 'autopilot'
+			});
+			this.record(
+				'upload',
+				`Auto-uploading ${needed} approved branded video(s) to ${summary.showrunnerName ?? 'Showrunner'} Branded & Labeled Library (job ${job.id}).`
+			);
+		} catch (cause) {
+			const msg = cause instanceof Error ? cause.message : String(cause);
+			this.record('error', `Branded library auto-upload skipped: ${msg}`);
+		}
+	}
+
+	async processIntakeOnly(options?: { safeCodriveOnly?: boolean }): Promise<AutopilotSnapshot> {
+		if (this.running) {
+			this.pendingIntakePass = true;
+			if (options?.safeCodriveOnly) {
+				this.pendingIntakeSafeCodriveOnly = true;
+			}
+			return this.getSnapshot();
+		}
+		this.running = true;
+		this.state = 'processing';
+		let passError = false;
+		try {
+			await this.processPendingIntake(options);
+		} catch (cause) {
+			passError = true;
+			this.lastError = cause instanceof Error ? cause.message : String(cause);
+			this.record('error', `Intake processing error: ${this.lastError}`);
+		} finally {
+			this.running = false;
+			this.currentStage = 'idle';
+			this.state = passError ? 'error' : this.config.enabled ? 'idle' : 'paused';
+			if (this.pendingPollTrigger) {
+				const trigger = this.pendingPollTrigger;
+				this.pendingPollTrigger = null;
+				const followUp = setTimeout(() => {
+					void this.pollNow(trigger);
+				}, 1_000);
+				followUp.unref?.();
+			} else if (this.pendingIntakePass) {
+				const followUpSafe = this.pendingIntakeSafeCodriveOnly;
+				this.pendingIntakePass = false;
+				this.pendingIntakeSafeCodriveOnly = false;
+				const followUp = setTimeout(() => {
+					void this.processIntakeOnly(followUpSafe ? { safeCodriveOnly: true } : undefined);
+				}, 1_000);
+				followUp.unref?.();
+			}
+		}
+		return this.getSnapshot();
+	}
+
+	updateConfig(patch: Partial<AutopilotConfig>): AutopilotSnapshot {
+		this.config = sanitizeConfig({ ...this.config, ...patch });
+		saveConfig(this.config);
+		this.record(
+			'config',
+			this.config.enabled
+				? `Auto-Pilot active (every ${this.config.intervalMinutes}m, lookback ${this.config.lookbackDays}d)`
+				: 'Auto-Pilot paused by operator'
+		);
+		this.scheduleTimer();
+		return this.getSnapshot();
+	}
+
+	private computeHealthSummary(runtimeEnv: Record<string, unknown> = { ...process.env }): AutopilotHealthSummary {
+		const dlSnap = getShowrunnerDownloadManager().getSnapshot();
+		const downloads = {
+			active: dlSnap.jobs.filter((j) => j.status === 'downloading' || j.status === 'verifying').length,
+			queued: dlSnap.jobs.filter((j) => j.status === 'queued').length,
+			failed: dlSnap.jobs.filter((j) => j.status === 'failed').length
+		};
+		let intake = { total: 0, unbranded: 0, missingHandle: 0 };
+		try {
+			const inv = listBrandingReviews(runtimeEnv);
+			const real = inv.items.filter((i) => !i.isTest && !i.probeError && i.byteLength > 0);
+			intake = {
+				total: real.length,
+				unbranded: real.filter((i) => !i.brandedPath).length,
+				missingHandle: real.filter((i) => !i.label.handle?.trim()).length
+			};
+		} catch {
+			// non-fatal
+		}
+		const whisperCaps = resolveWhisperCapabilities();
+		let deepCatalog = {
+			total: 0,
+			showrunnerTotal: 0,
+			showrunnerDossiers: 0,
+			withTranscript: 0,
+			withContactSheet: 0,
+			whisperModel: whisperCaps.modelName
+		};
+		let knowledgeGraph = {
+			textNeuralCount: 0,
+			visualClipCount: 0,
+			sonicDspCount: 0,
+			similarityEdgeCount: 0,
+			dirty: this.kgSyncDirty,
+			lastSyncedAt: this.lastKgSyncAt
+		};
+		try {
+			const dbPath = catalogIntelligenceDbPath(resolveArtifactRoot(runtimeEnv));
+			if (existsSync(dbPath)) {
+				const store = new CatalogIntelligenceStore(dbPath);
+				try {
+					const cov = store.getCoverageSummary();
+					const emb = store.getEmbeddingStats();
+					deepCatalog = {
+						total: cov.totalItems,
+						showrunnerTotal: cov.showrunnerCloudTotal,
+						showrunnerDossiers: cov.showrunnerCloudWithDossier,
+						withTranscript: cov.withTranscript,
+						withContactSheet: cov.withContactSheet,
+						whisperModel: whisperCaps.modelName
+					};
+					knowledgeGraph = {
+						textNeuralCount: emb.textNeuralCount,
+						visualClipCount: emb.visualClipCount,
+						sonicDspCount: emb.sonicDspCount,
+						similarityEdgeCount: emb.similarityEdgeCount,
+						dirty: this.kgSyncDirty,
+						lastSyncedAt: this.lastKgSyncAt
+					};
+				} finally {
+					store.close();
+				}
+			}
+		} catch {
+			// non-fatal
+		}
+		const summary: AutopilotHealthSummary = {
+			downloads,
+			intake,
+			deepCatalog,
+			knowledgeGraph,
+			signalResearch: { ...this.lastSignalGapSummary }
+		};
+		this.lastHealth = summary;
+		return summary;
+	}
+
+	getSnapshot(): AutopilotSnapshot {
+		return {
+			config: { ...this.config },
+			state: this.state,
+			currentStage: this.currentStage,
+			running: this.running,
+			lastPollAt: this.lastPollAt,
+			nextPollAt: this.nextPollAt,
+			lastError: this.lastError,
+			stats: { ...this.stats },
+			health: this.lastHealth ?? this.computeHealthSummary(),
+			recentEvents: [...this.recentEvents]
+		};
+	}
+
+	async pollNow(
+		trigger: 'manual' | 'scheduled' | 'boot' = 'manual',
+		options?: { safeCodriveOnly?: boolean }
+	): Promise<AutopilotSnapshot> {
+		if (this.running) {
+			// Never silently drop a scheduled/manual poll while heavy maintenance is running
+			this.pendingPollTrigger = trigger === 'manual' ? 'manual' : (this.pendingPollTrigger ?? trigger);
+			return this.getSnapshot();
+		}
+		const safeCodriveOnly = options?.safeCodriveOnly === true;
+		this.running = true;
+		this.state = 'polling';
+		this.currentStage = 'polling';
+		this.lastError = null;
+
+		try {
+			const session = readStoredDesktopSession();
+			const configuredSources = session ? resolveConfiguredSources(session) : [];
+			const enabledSources = configuredSources.filter((s) => s.enabled);
+			if (!session || enabledSources.length === 0) {
+				this.state = 'disconnected';
+				this.lastPollAt = new Date().toISOString();
+				if (trigger === 'manual') {
+					this.record('poll', 'Connect your Showrunner first to poll for new uploads.');
+				}
+				return this.getSnapshot();
+			}
+
+			// 1. Poll ALL enabled Showrunners + opt-in discovery feeds for new uploads
+			this.stats.totalPolls += 1;
+			const live = await fetchUnifiedMultiSourceCatalog();
+			this.lastPollAt = new Date().toISOString();
+			let remotePollError: string | null = null;
+
+			if (live.source !== 'live') {
+				remotePollError = live.message ?? live.code ?? 'showrunner_poll_failed';
+				this.lastError = remotePollError;
+				this.record('error', `Multi-source poll failed: ${remotePollError}`);
+			} else {
+				const autoDlSourceIds = new Set(
+					enabledSources.filter((s) => s.autoDownload).map((s) => s.id)
+				);
+				const cutoffMs = Date.now() - this.config.lookbackDays * 86_400_000;
+				const ALREADY_RENDERED_RE =
+					/\(\s*branded\s*\)\s*$|\bmastered\s+broadcast\b|\bbroadcast\s*$|\b(bumper|end\s*cap)\s*$/iu;
+				const brandedLibraryIndex = this.readCachedBrandedLibraryIndex();
+				const sourceById = new Map(enabledSources.map((s) => [s.id, s]));
+				const primaryBaseUrl = session.showrunnerBaseUrl?.replace(/\/+$/u, '') ?? null;
+				const pending = live.items.filter((item) => {
+					if (item.status !== 'pending_review' && item.status !== 'draft') return false;
+					// Never re-enter already branded or derived branded assets into the review queue
+					if (isAlreadyBrandedSubmission(item)) return false;
+					if (ALREADY_RENDERED_RE.test(item.title)) return false;
+					if (brandedLibraryIndex.dids.has(item.contentDid)) return false;
+					const titleKey = normalizeTitleCreatorKey(item.title, item.creatorName);
+					if (titleKey && brandedLibraryIndex.titleCreatorKeys.has(titleKey)) return false;
+					// Enforce tag filtering only when the source explicitly configures non-empty tags
+					const src = item.sourceId ? sourceById.get(item.sourceId) : undefined;
+					const configuredTags = Array.isArray(src?.tags) ? src.tags.filter(Boolean) : [];
+					if (
+						configuredTags.length > 0 &&
+						!passesSourceTagEligibility(item, configuredTags, {
+							primaryShowrunnerBaseUrl: primaryBaseUrl
+						})
+					) {
+						return false;
+					}
+					if (item.sourceId && !autoDlSourceIds.has(item.sourceId)) return false;
+					const createdMs = Date.parse(item.createdAt);
+					return Number.isNaN(createdMs) || createdMs >= cutoffMs;
+				});
+
+				// Build set of contentDids and (title, artist) keys already present in intake or download queue
+				const manager = getShowrunnerDownloadManager();
+				const dlSnap = manager.getSnapshot();
+				const knownDids = new Set<string>();
+				const knownTitleCreatorKeys = new Set<string>();
+				for (const job of dlSnap.jobs) {
+					const isPermanentFailure =
+						job.status === 'failed' &&
+						Boolean(job.errorCode && PERMANENT_DOWNLOAD_FAILURE_CODES.has(job.errorCode));
+					if (
+						job.status === 'queued' ||
+						job.status === 'downloading' ||
+						job.status === 'verifying' ||
+						job.status === 'completed' ||
+						job.status === 'cancelled' ||
+						isPermanentFailure
+					) {
+						knownDids.add(job.contentDid);
+						const k = normalizeTitleCreatorKey(job.title, job.creatorName);
+						if (k) knownTitleCreatorKeys.add(k);
+					}
+				}
+				const inventory = listBrandingReviews({ ...process.env } as Record<string, unknown>);
+				for (const item of inventory.items) {
+					if (item.contentDid) knownDids.add(item.contentDid);
+					const inferredDid = extractContentDidFromFileName(item.fileName);
+					if (inferredDid) knownDids.add(inferredDid);
+					const k = normalizeTitleCreatorKey(item.label.title, item.label.artist);
+					if (k) knownTitleCreatorKeys.add(k);
+				}
+				// Respect evicted cloud-uploaded content so disk cleanup never triggers re-downloads
+				const evictedLedger = readEvictedIntakeLedger(resolveDesktopIntakeRoot());
+				for (const did of evictedLedger.contentDids) knownDids.add(did);
+				for (const key of evictedLedger.titleCreatorKeys) knownTitleCreatorKeys.add(key);
+
+				const seenUnseenKeys = new Set<string>();
+				const unseen = pending.filter((item) => {
+					if (knownDids.has(item.contentDid)) return false;
+					const k = normalizeTitleCreatorKey(item.title, item.creatorName);
+					if (k && (knownTitleCreatorKeys.has(k) || seenUnseenKeys.has(k))) return false;
+					if (k) seenUnseenKeys.add(k);
+					return true;
+				});
+				const liveSourcesCount = live.sourcesSummary.filter((s) => s.ok).length || 1;
+				const failedSources = live.sourcesSummary.filter((s) => !s.ok);
+				if (failedSources.length > 0) {
+					const names = failedSources
+						.map((s) => `${s.sourceName} (${s.code ?? 'error'})`)
+						.join(', ');
+					this.record('error', `Partial source outage during poll: ${names}`);
+				}
+				if (this.config.autoDownload) {
+					const resumed = manager.retryAuthFailed();
+					if (resumed > 0) {
+						this.record(
+							'download',
+							`Auto-resumed ${resumed} paused/interrupted download(s) now that Showrunner auth is active.`
+						);
+					}
+				}
+				// Harvest any creator social links present in live Showrunner/OCMECO submission descriptions
+				for (const item of live.items) {
+					if (!item.description?.trim()) continue;
+					const extracted = rankSocialHandles(extractSocialHandles(item.description));
+					if (extracted.length > 0) {
+						upsertCreatorAttribution({
+							displayName: item.creatorName,
+							creatorDid: item.creatorDid,
+							creatorEmail: item.creatorEmail,
+							handle: extracted[0].handle,
+							platform: extracted[0].platform,
+							allHandles: extracted,
+							verificationSource: 'submission',
+							overwriteCurator: false
+						});
+					}
+				}
+
+				if (this.config.autoDownload && unseen.length > 0) {
+					const enq = manager.enqueue(
+						unseen.map((item) => ({
+							contentDid: item.contentDid,
+							mediaDid: item.mediaDid,
+							title: item.title,
+							description: item.description,
+							creatorName: item.creatorName,
+							creatorEmail: item.creatorEmail,
+							creatorDid: item.creatorDid,
+							genre: item.genre,
+							sourceType: item.sourceType,
+							sourceBaseUrl: item.sourceBaseUrl,
+							sourceName: item.sourceName,
+							kind: 'original'
+						}))
+					);
+					if (enq.ok && (enq.added ?? 0) > 0) {
+						this.stats.uploadsEnqueued += enq.added ?? 0;
+						this.record(
+							'download',
+							`Detected ${enq.added} new upload(s) across ${liveSourcesCount} source(s) — queued for download.`
+						);
+					}
+				} else if (trigger === 'manual') {
+					this.record(
+						'poll',
+						`Checked ${liveSourcesCount} source(s): ${pending.length} pending, 0 new downloads needed.`
+					);
+				}
+			}
+
+			// 2. ALWAYS process downloaded videos already on disk (QC + Research + Auto-Brand)
+			// even if remote Showrunner auth is temporarily waiting for reconnect.
+			this.state = 'processing';
+			await this.processPendingIntake(options);
+
+			// 3. Keep Show Compiler synced with approved branded videos & upload to Showrunner Library
+			if (!safeCodriveOnly) {
+				await this.syncApprovedToShowCompiler();
+			}
+			if (!safeCodriveOnly && this.config.autoUploadBranded && !remotePollError) {
+				this.currentStage = 'uploading';
+				await this.uploadApprovedBrandedLibrary();
+			}
+
+			// 4. Steady-state disk hygiene sweep (protects active uploads & rebrand jobs automatically)
+			if (!safeCodriveOnly) {
+				this.currentStage = 'sweeping';
+				try {
+					this.runDiskSweep(false);
+				} catch {
+					// Non-fatal
+				}
+			}
+
+			this.computeHealthSummary();
+			this.state = remotePollError ? 'error' : this.config.enabled ? 'idle' : 'paused';
+			if (this.config.enabled) {
+				this.nextPollAt = new Date(Date.now() + this.config.intervalMinutes * 60_000).toISOString();
+			}
+			return this.getSnapshot();
+		} catch (cause) {
+			this.state = 'error';
+			this.lastError = cause instanceof Error ? cause.message : String(cause);
+			this.record('error', `Auto-Pilot error: ${this.lastError}`);
+			return this.getSnapshot();
+		} finally {
+			this.running = false;
+			this.currentStage = 'idle';
+			if (this.pendingPollTrigger) {
+				const followUpTrigger = this.pendingPollTrigger;
+				this.pendingPollTrigger = null;
+				const followUp = setTimeout(() => {
+					void this.pollNow(followUpTrigger, options);
+				}, 1_500);
+				followUp.unref?.();
+			}
+		}
+	}
+
+	private async processPendingIntake(options?: { safeCodriveOnly?: boolean }): Promise<void> {
+		const safeCodriveOnly = options?.safeCodriveOnly === true;
+		const runtimeEnv: Record<string, unknown> = { ...process.env };
+		const current = listBrandingReviews(runtimeEnv);
+		const real = current.items.filter((item) => !item.isTest && !item.probeError && item.byteLength > 0);
+		let researchedTotalThisTick = 0;
+
+		if (real.length > 0) {
+		// Step A: Local ONNX + ffprobe QC analysis on any unanalyzed videos (capped at 4/tick to stay responsive)
+		if (this.config.autoAnalyzeQc) {
+			this.currentStage = 'qc';
+			const unanalyzed = real.filter((item) => !item.analysis).slice(0, 4);
+			if (unanalyzed.length > 0) {
+				const res = await analyzeBrandingReviews(
+					runtimeEnv,
+					unanalyzed.map((item) => item.sourceSha256)
+				);
+				if (res.analyzedCount > 0) {
+					this.stats.videosAnalyzed += res.analyzedCount;
+					this.record('qc', `Completed QC & ONNX safety scan on ${res.analyzedCount} video(s).`);
+				}
+			}
+		}
+
+		// Step B: Sync existing SIGNAL dossier handles into Creator Attribution Registry
+		// and run bounded Research Monster (max 2 creators/tick) ONLY for genuinely unresearched creators
+		if (this.config.autoResearch && isEmbeddedSignalMode()) {
+			this.currentStage = 'research';
+			try {
+				await syncAttributionsFromSignalDb();
+			} catch {
+				// Best-effort sync before running new topic research
+			}
+			const generic = new Set(['aimvs creator', 'aimvs', 'unknown', 'unknown artist', 'creator']);
+			const runtime = await getEmbeddedSignalRuntime();
+			const providerEnv = await resolveSignalProviderEnv();
+			const existingDocs = await runtime.db
+				.prepare(`SELECT doc_slug, subject_key FROM research_documents`)
+				.all<{ doc_slug: string; subject_key: string }>()
+				.catch(() => ({ results: [] as Array<{ doc_slug: string; subject_key: string }> }));
+			const researchedSubjectKeys = new Set<string>();
+			for (const d of existingDocs.results) {
+				const norm = normalizeSubjectKey(d.subject_key || d.doc_slug);
+				if (norm) researchedSubjectKeys.add(norm);
+			}
+			const seenSubjects = new Set<string>();
+			let researchedThisPass = 0;
+			let moreResearchPending = false;
+
+			// Prioritize unbranded videos first so their creator dossiers & handles are ready before auto-brand
+			const prioritized = [...real].sort((a, b) => Number(Boolean(a.brandedPath)) - Number(Boolean(b.brandedPath)));
+			for (const item of prioritized) {
+				const artist = item.label.artist.trim();
+				if (!artist || generic.has(artist.toLowerCase())) continue;
+				const key = normalizeSubjectKey(artist) || artist.toLowerCase();
+				if (seenSubjects.has(key)) continue;
+				seenSubjects.add(key);
+				if (researchedSubjectKeys.has(key)) continue; // Already has a SIGNAL research document
+				if (this.researchCooldown.isCoolingDown(key)) continue;
+
+				if (researchedThisPass >= 2) {
+					moreResearchPending = true;
+					break;
+				}
+
+				try {
+					const { topic } = await createOrFindTopic(runtime.db, {
+						subject: artist,
+						topicKind: 'new-creator',
+						featuredWork: item.label.title,
+						seedHandles: item.label.handle ? [item.label.handle] : [],
+						seedUrls: [],
+						notes: `Auto-queued by Showrunner Auto-Pilot from intake file ${item.fileName}.`
+					});
+					if (topic.sourceDocSlug) {
+						researchedSubjectKeys.add(key);
+						continue;
+					}
+					const updatedMs = Date.parse(topic.updatedAt || '');
+					if (
+						topic.status === 'needs_operator' &&
+						Number.isFinite(updatedMs) &&
+						Date.now() - updatedMs < 12 * 3600_000
+					) {
+						this.researchCooldown.recordFailure(key, 'permanent', 'awaiting_operator_sources');
+						continue;
+					}
+
+					const detail = await runTopicResearch(runtime.db, topic.id, {
+						workspaceRoot: runtime.workspaceRoot,
+						exaApiKey: providerEnv.exaApiKey ?? resolveExaApiKey(),
+						providerEnv,
+						actor: 'showrunner-autopilot',
+						deadlineMs: 45_000
+					});
+					if (!detail.sourceDocSlug || detail.status === 'needs_operator') {
+						this.researchCooldown.recordFailure(key, 'permanent', 'needs_operator');
+					} else {
+						this.researchCooldown.recordSuccess(key);
+					}
+					researchedThisPass += 1;
+					researchedTotalThisTick += 1;
+					this.kgSyncDirty = true;
+					this.stats.creatorsResearched += 1;
+
+					// Feed newly discovered handle into the Creator Attribution Registry & review item
+					const discoveredHandle = detail.extractedHandles[0];
+					if (discoveredHandle) {
+						upsertCreatorAttribution({
+							displayName: artist,
+							handle: discoveredHandle.handle,
+							platform: discoveredHandle.platform,
+							allHandles: detail.extractedHandles,
+							verificationSource: 'signal',
+							overwriteCurator: false
+						});
+						// Never overwrite a human curator's saved label/title/template/decision
+						const humanSaved =
+							item.saved && Boolean(item.reviewerName?.trim()) && item.reviewerName !== 'Auto-Pilot';
+						if (!item.label.handle && !humanSaved) {
+							try {
+								saveBrandingReview(runtimeEnv, {
+									sourceSha256: item.sourceSha256,
+									sourcePath: item.filePath,
+									title: polishTitle(item.label.title, artist),
+									artist,
+									handle: discoveredHandle.handle,
+									platform: discoveredHandle.platform,
+									template:
+										item.durationSeconds !== null &&
+										item.durationSeconds > 0 &&
+										item.durationSeconds < BUMPER_MAX_DURATION_SECONDS
+											? 'bumper'
+											: item.label.template || this.config.defaultPreset,
+									decision: item.decision,
+									note: item.note,
+									reviewerName: 'Auto-Pilot',
+									expectedUpdatedAt: item.updatedAt
+								});
+							} catch {
+								// Skip if concurrently modified
+							}
+						}
+					}
+				} catch (err) {
+					const info = classifyNetworkError(err);
+					this.researchCooldown.recordFailure(key, info.disposition, info.message);
+				}
+			}
+			if (researchedThisPass > 0) {
+				clearResearchValidationCache();
+				this.record(
+					'research',
+					`SIGNAL Research Monster compiled ${researchedThisPass} creator dossier(s).`
+				);
+			}
+			if (moreResearchPending && !this.continuationTimer) {
+				this.continuationTimer = setTimeout(() => {
+					this.continuationTimer = null;
+					void this.processIntakeOnly(safeCodriveOnly ? { safeCodriveOnly: true } : undefined);
+				}, 15_000);
+				this.continuationTimer.unref?.();
+			}
+		}
+
+		// Step B2 & Step C: Auto-validate and render unbranded previews when enabled and no rebrand job is running
+		let itemsForIntelligence = current.items;
+		const jobs = listRebrandJobs();
+		const hasRunningRebrand = jobs.some((job) => job.status === 'running');
+		if (!safeCodriveOnly && this.config.autoBrand && !hasRunningRebrand) {
+			const refreshed = listBrandingReviews(runtimeEnv);
+			itemsForIntelligence = refreshed.items;
+			const unbranded = refreshed.items.filter(
+				(item) => !item.isTest && !item.probeError && !item.brandedPath && item.decision !== 'held'
+			);
+			if (unbranded.length > 0) {
+				const needValidate = unbranded.filter(
+					(item) => !['verified', 'needs_review'].includes(item.researchStatus)
+				);
+				if (needValidate.length > 0) {
+					await validateBrandingReviews(
+						runtimeEnv,
+						needValidate.map((item) => item.sourceSha256)
+					);
+				}
+
+				const afterVal = listBrandingReviews(runtimeEnv);
+				itemsForIntelligence = afterVal.items;
+				const readyToBrandShas: string[] = [];
+				let firstSaveError: string | null = null;
+				let skippedSaveCount = 0;
+				for (const item of afterVal.items) {
+					if (item.isTest || item.probeError || item.brandedPath || item.decision === 'held') continue;
+					if (!['verified', 'needs_review'].includes(item.researchStatus)) continue;
+
+					// Respect human curator saves: never rewrite a human-saved title, artist, template, or decision.
+					// Note: validateBrandingReviews persists research_status with empty reviewerName + pending decision,
+					// which is NOT a human save.
+					const humanSaved =
+						item.saved && Boolean(item.reviewerName?.trim()) && item.reviewerName !== 'Auto-Pilot';
+					if (humanSaved) {
+						if (item.decision === 'approved') {
+							readyToBrandShas.push(item.sourceSha256);
+						}
+						continue;
+					}
+
+					const artist = polishArtist(item.label.artist) || 'AIMVS Creator';
+					const title = polishTitle(item.label.title, artist);
+					const fromRegistry = lookupCreatorAttribution({
+						artist,
+						creatorDid: item.creatorDid || undefined
+					});
+					const fromResearch =
+						!item.label.handle && item.research?.excerpt
+							? extractSocialHandleFromBody(item.research.excerpt)
+							: null;
+					const handle =
+						item.label.handle ||
+						fromRegistry?.primaryHandle ||
+						fromResearch?.handle ||
+						'';
+					const handlePlatformMatch = handle.match(/^(X|IG|YT|TikTok|Suno|Udio):/u);
+					const platform =
+						handlePlatformMatch?.[1] ||
+						fromRegistry?.primaryPlatform ||
+						fromResearch?.platform ||
+						item.label.platform ||
+						'X';
+
+					// Hard Attribution & Operator Approval Gates:
+					// 1. NEVER brand a video without a creator social handle — hold in `needs_correction`.
+					// 2. NEVER auto-approve (`approved`) without human operator sign-off — render branded
+					//    previews with `decision: 'pending'` so the operator inspects & clicks Approve.
+					const hasHandle = Boolean(handle.trim());
+					const decision = hasHandle ? 'pending' : 'needs_correction';
+					const template =
+						item.durationSeconds !== null &&
+						item.durationSeconds > 0 &&
+						item.durationSeconds < BUMPER_MAX_DURATION_SECONDS
+							? 'bumper'
+							: this.config.defaultPreset;
+					const note =
+						item.note ||
+						(hasHandle
+							? 'Auto-branded preview ready for operator approval.'
+							: 'Blocked from branding — missing creator social handle. Add verified handle before rendering.');
+
+					// Avoid bumping updated_at on every poll when an item is already held in `needs_correction`
+					// with identical metadata, which would otherwise trigger 409 stale-edit conflicts for operators.
+					if (
+						!hasHandle &&
+						item.saved &&
+						item.decision === 'needs_correction' &&
+						item.label.title === title &&
+						item.label.artist === artist &&
+						item.label.handle === handle &&
+						item.label.template === template &&
+						item.note === note
+					) {
+						continue;
+					}
+
+					try {
+						saveBrandingReview(runtimeEnv, {
+							sourceSha256: item.sourceSha256,
+							sourcePath: item.filePath,
+							title,
+							artist,
+							handle,
+							platform,
+							template,
+							decision,
+							note,
+							reviewerName: 'Auto-Pilot',
+							expectedUpdatedAt: item.updatedAt
+						});
+						if (hasHandle) {
+							readyToBrandShas.push(item.sourceSha256);
+						}
+					} catch (error) {
+						skippedSaveCount += 1;
+						if (!firstSaveError) {
+							firstSaveError = error instanceof Error ? error.message : String(error);
+						}
+					}
+				}
+
+				if (firstSaveError && readyToBrandShas.length === 0) {
+					this.record(
+						'error',
+						`Auto-brand label approval skipped ${skippedSaveCount} video(s): ${firstSaveError}`
+					);
+				}
+
+				if (readyToBrandShas.length > 0) {
+					const job = startRebrandJob(runtimeEnv, readyToBrandShas, {
+						includePending: true
+					});
+					this.stats.videosBranded += readyToBrandShas.length;
+					this.record(
+						'brand',
+						`Started auto-branding preview job ${job.id} for ${readyToBrandShas.length} video(s) (${this.config.defaultPreset}) — awaiting operator approval.`
+					);
+				}
+			}
+		}
+
+		// Step D: Deep audio + visual cinematography pass (v2) on up to 6 unanalyzed local videos
+		// per poll, cumulatively enriching the Living Enriched Metadata Library.
+		if (this.config.autoAnalyzeQc) {
+			const artifactRoot = resolveArtifactRoot(runtimeEnv);
+			const djSetsOutDir =
+				typeof runtimeEnv.DJ_SETS_OUT === 'string' && runtimeEnv.DJ_SETS_OUT.trim()
+					? resolve(runtimeEnv.DJ_SETS_OUT.trim())
+					: join(artifactRoot, 'dj-sets-drafts-v2');
+			let analyzedIntelCount = 0;
+			let moreIntelPending = false;
+			const enrichmentPatches: EnrichedMetadataPatch[] = [];
+			for (const item of itemsForIntelligence) {
+				if (item.isTest || item.probeError || item.decision === 'held') continue;
+				const filePath = item.brandedPath || item.filePath;
+				if (!filePath || !existsSync(filePath)) continue;
+				let targetSha: string;
+				try {
+					targetSha = item.brandedPath ? sha256FileSync(filePath) : item.sourceSha256;
+				} catch {
+					continue;
+				}
+				if (this.intelCooldown.isCoolingDown(targetSha)) continue;
+				const existingIntel = await readCachedMediaIntelligence(artifactRoot, targetSha);
+				if (existingIntel && (existingIntel.visualAnalysisVersion ?? 0) >= 2) continue;
+				if (analyzedIntelCount >= 6) {
+					moreIntelPending = true;
+					break;
+				}
+				try {
+					const intel = await analyzeMediaIntelligence({
+						filePath,
+						sha256: targetSha,
+						durationSeconds: item.durationSeconds ?? 180,
+						artifactRoot,
+						deepVisual: true,
+						metadataText: `${item.label.title} ${item.label.artist} ${item.note ?? ''}`
+					});
+					enrichmentPatches.push({
+						sha256: targetSha,
+						contentDid: item.contentDid ?? null,
+						title: item.label.title || item.fileName,
+						creatorName: item.label.artist || 'Unknown creator',
+						intelligence: intel
+					});
+					this.intelCooldown.recordSuccess(targetSha);
+					analyzedIntelCount += 1;
+				} catch (err) {
+					const info = classifyNetworkError(err);
+					this.intelCooldown.recordFailure(targetSha, info.disposition, info.message);
+				}
+			}
+			if (enrichmentPatches.length > 0) {
+				await batchUpsertEnrichedMetadata(djSetsOutDir, enrichmentPatches).catch(() => {});
+			}
+			if (analyzedIntelCount > 0) {
+				this.record(
+					'qc',
+					`Computed deep audio + visual cinematography intelligence (v2) & enriched metadata library for ${analyzedIntelCount} video(s).`
+				);
+			}
+			if (moreIntelPending && !this.continuationTimer) {
+				this.continuationTimer = setTimeout(() => {
+					this.continuationTimer = null;
+					void this.processIntakeOnly(safeCodriveOnly ? { safeCodriveOnly: true } : undefined);
+				}, 15_000);
+				this.continuationTimer.unref?.();
+			}
+		}
+		} // end if (real.length > 0)
+
+		// Catalog-wide always-on intelligence (runs even when local intake queue is empty!):
+		// Step D2: Highest-standard Deep Catalog Analysis (FFmpeg DSP + Visual v2 + 3x3 Keyframe Sheet + Whisper small + Director's Dossier)
+		const artifactRoot = resolveArtifactRoot(runtimeEnv);
+		const djSetsOutDir = resolveShowCompilerOutDir(runtimeEnv);
+
+		if (this.config.autoDeepCatalog && !isDeepCatalogBatchRunning()) {
+			this.currentStage = 'deep_analyze';
+			try {
+				const catalogFile = join(djSetsOutDir, 'catalog-v2.json');
+				let localCatalogItems: Array<Record<string, unknown>> = [];
+				if (existsSync(catalogFile)) {
+					try {
+						const parsed = JSON.parse(readFileSync(catalogFile, 'utf8')) as {
+							items?: Array<Record<string, unknown>>;
+						};
+						if (Array.isArray(parsed?.items)) localCatalogItems = parsed.items;
+					} catch {
+						// ignore corrupt local catalog json
+					}
+				}
+				const localPathById = new Map<string, string>();
+				for (const it of localCatalogItems) {
+					if (typeof it.id === 'string' && typeof it.path === 'string' && it.path) {
+						localPathById.set(it.id, it.path);
+					}
+				}
+				const contextual = await getOrSyncContextualCatalog({
+					outDir: djSetsOutDir,
+					localCatalogItems: localCatalogItems as Array<Record<string, any>>,
+					forceRefresh: false
+				});
+				if (contextual.items.length > 0) {
+					const eligibleKeys = contextual.items
+						.filter((it) => !this.deepCatalogCooldown.isCoolingDown(it.key))
+						.map((it) => it.key);
+					const excludeKeys = contextual.items
+						.filter((it) => this.deepCatalogCooldown.isCoolingDown(it.key))
+						.map((it) => it.key);
+					if (eligibleKeys.length > 0) {
+						const deepRes = await runDeepCatalogAnalysisBatch({
+							artifactRoot,
+							outDir: djSetsOutDir,
+							contextualItems: contextual.items,
+							localPathById,
+							scope: 'all',
+							limit: 2,
+							concurrency: 1,
+							includeWhisper: true,
+							includeContactSheet: true,
+							excludeKeys
+						});
+						for (const okItem of deepRes.succeeded) {
+							this.deepCatalogCooldown.recordSuccess(okItem.itemKey);
+						}
+						for (const failItem of deepRes.failed) {
+							const info = classifyNetworkError(new Error(failItem.error));
+							this.deepCatalogCooldown.recordFailure(failItem.itemKey, info.disposition, failItem.error);
+						}
+						if (deepRes.succeededCount > 0) {
+							this.stats.deepCatalogAnalyzed += deepRes.succeededCount;
+							this.kgSyncDirty = true;
+							this.record(
+								'deep_analyze',
+								`Deep-analyzed ${deepRes.succeededCount} catalog video(s) (FFmpeg DSP + Visual v2 + Keyframes + ${deepRes.whisperModel ?? 'Whisper'}; ${deepRes.remainingCount} remaining).`
+							);
+						}
+					}
+				}
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				this.record('error', `Always-on deep catalog pass skipped: ${msg}`);
+			}
+		}
+
+		// Step F: Brand-New Creator Detection across Catalog -> Automatic SIGNAL Research Initiation
+		if (this.config.autoResearch && isEmbeddedSignalMode()) {
+			this.currentStage = 'research';
+			try {
+				const runtime = await getEmbeddedSignalRuntime();
+				const gapRes = await discoverSignalResearchGaps({
+					artifactRoot,
+					signalDb: runtime.db,
+					onlyShowrunnerCloud: false,
+					onlyUnresearched: true,
+					minVideos: 1,
+					limit: 50,
+					queueTopN: 0
+				});
+				this.lastSignalGapSummary = {
+					unresearchedCreators: gapRes.unresearchedCount,
+					queuedTopics: gapRes.alreadyQueuedCount,
+					researchedCreators: gapRes.researchedCount
+				};
+				const remainingResearchBudget = Math.max(0, 2 - researchedTotalThisTick);
+				if (remainingResearchBudget > 0) {
+					const candidates = gapRes.gaps
+						.filter(
+							(g) =>
+								g.signalStatus === 'unresearched' &&
+								!this.researchCooldown.isCoolingDown(g.normalizedKey)
+						)
+						.slice(0, remainingResearchBudget);
+					if (candidates.length > 0) {
+						const providerEnv = await resolveSignalProviderEnv();
+						let initiated = 0;
+						for (const gap of candidates) {
+							try {
+								const { topic } = await createOrFindTopic(runtime.db, {
+									subject: gap.creatorName,
+									topicKind: 'new-creator',
+									featuredWork: gap.sampleTitles[0] ?? '',
+									seedHandles: gap.handles,
+									seedUrls: [],
+									notes: `Auto-initiated by Showrunner Auto-Pilot for new catalog creator (${gap.rationale})`
+								});
+								await runTopicResearch(runtime.db, topic.id, {
+									workspaceRoot: runtime.workspaceRoot,
+									exaApiKey: providerEnv.exaApiKey ?? resolveExaApiKey(),
+									providerEnv,
+									actor: 'showrunner-autopilot',
+									deadlineMs: 45_000
+								});
+								this.researchCooldown.recordSuccess(gap.normalizedKey);
+								initiated += 1;
+								this.stats.creatorsResearched += 1;
+								this.stats.signalGapsInitiated += 1;
+								this.kgSyncDirty = true;
+							} catch (err) {
+								const info = classifyNetworkError(err);
+								this.researchCooldown.recordFailure(
+									gap.normalizedKey,
+									info.disposition,
+									info.message
+								);
+							}
+						}
+						if (initiated > 0) {
+							clearResearchValidationCache();
+							this.record(
+								'research',
+								`Initiated SIGNAL research for ${initiated} newly discovered catalog creator(s).`
+							);
+						}
+					}
+				}
+			} catch {
+				// Non-fatal: SIGNAL gap check will retry next tick
+			}
+		}
+
+		// Step E: Incremental Unified Multimodal Knowledge Graph + SIGNAL Ontology Sync
+		if (this.config.autoKnowledgeGraphSync && !this.kgCooldown.isCoolingDown('kg-sync')) {
+			try {
+				// Also detect cold-start lag where catalog items lack embeddings
+				let needsSync = this.kgSyncDirty;
+				if (!needsSync) {
+					const dbPath = catalogIntelligenceDbPath(artifactRoot);
+					if (existsSync(dbPath)) {
+						const store = new CatalogIntelligenceStore(dbPath);
+						try {
+							const cov = store.getCoverageSummary();
+							const emb = store.getEmbeddingStats();
+							if (
+								cov.totalItems > 0 &&
+								(emb.textNeuralCount < cov.totalItems ||
+									emb.visualClipCount < cov.withContactSheet)
+							) {
+								needsSync = true;
+							}
+						} finally {
+							store.close();
+						}
+					}
+				}
+				if (needsSync) {
+					this.currentStage = 'knowledge_graph';
+					const signalRt = isEmbeddedSignalMode()
+						? await getEmbeddedSignalRuntime().catch(() => null)
+						: null;
+					const syncRes = await syncUnifiedKnowledgeGraph({
+						artifactRoot,
+						signalDb: signalRt?.db ?? null,
+						includeTextEmbeddings: true,
+						includeVisualEmbeddings: true,
+						includeSonicVectors: true,
+						recomputeSimilarityEdges: true,
+						projectToSignalOntology: true,
+						upgradeSignalChunks: true
+					});
+					this.kgSyncDirty = false;
+					this.lastKgSyncAt = new Date().toISOString();
+					this.stats.knowledgeGraphSyncs += 1;
+					this.kgCooldown.recordSuccess('kg-sync');
+					if (
+						syncRes.textEmbedded > 0 ||
+						syncRes.visualEmbedded > 0 ||
+						syncRes.signalChunksUpgraded > 0
+					) {
+						this.record(
+							'knowledge_graph',
+							`Synced Unified Knowledge Graph (+${syncRes.textEmbedded} text, +${syncRes.visualEmbedded} CLIP visual, ${syncRes.similarityEdgesWritten} similarity edges, ${syncRes.signalEntitiesProjected} SIGNAL entities).`
+						);
+					}
+				}
+			} catch (err) {
+				const info = classifyNetworkError(err);
+				this.kgCooldown.recordFailure('kg-sync', info.disposition, info.message);
+			}
+		}
+
+		this.computeHealthSummary(runtimeEnv);
+	}
+}
+
+let singleton: ShowrunnerAutopilot | null = null;
+
+export function getShowrunnerAutopilot(): ShowrunnerAutopilot {
+	if (!singleton) singleton = new ShowrunnerAutopilot();
+	return singleton;
+}
+
+export function ensureShowrunnerAutopilotStarted(): void {
+	getShowrunnerAutopilot().start();
+}

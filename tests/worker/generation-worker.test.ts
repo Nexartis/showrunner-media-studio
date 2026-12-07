@@ -15,7 +15,11 @@ import {
 	type GenerationWorkflowParams,
 	type SafeProviderObservation
 } from '../../workers/generation/contracts';
-import type { GenerationJobRecord, GenerationLedgerPort } from '../../workers/generation/ledger';
+import type {
+	GenerationBudgetSettlementFinding,
+	GenerationJobRecord,
+	GenerationLedgerPort
+} from '../../workers/generation/ledger';
 import type { MediaQualityDecision } from '../../workers/generation/media-quality';
 import {
 	assertProviderAdmission,
@@ -29,6 +33,7 @@ import {
 } from '../../workers/generation/queue';
 import {
 	runGenerationWorkflow,
+	settleTerminalBudget,
 	type GenerationRuntimeEnv,
 	type WorkflowStepPort
 } from '../../workers/generation/workflow';
@@ -121,6 +126,8 @@ class FakeLedger implements GenerationLedgerPort {
 	providerCallClaims = 0;
 	reconciliations = 0;
 	releases = 0;
+	readonly releaseFindings: GenerationBudgetSettlementFinding[] = [];
+	readonly releaseReasons: string[] = [];
 
 	constructor(initial?: Partial<GenerationJobRecord>) {
 		this.record = makeRecord(initial);
@@ -203,8 +210,14 @@ class FakeLedger implements GenerationLedgerPort {
 		this.reconciliations += 1;
 	}
 
-	async releaseBudget(): Promise<void> {
+	async releaseBudget(
+		_jobId: string,
+		reason: string,
+		finding?: GenerationBudgetSettlementFinding
+	): Promise<void> {
 		this.releases += 1;
+		this.releaseReasons.push(reason);
+		if (finding) this.releaseFindings.push(finding);
 	}
 
 	async markIngesting(): Promise<GenerationJobRecord> {
@@ -393,6 +406,13 @@ describe('generation worker contracts', () => {
 		expect(workflowResult.state).toBe('submission_unknown');
 		expect(submits).toBe(0);
 		expect(ledger.providerCallClaims).toBe(0);
+		// The paid call may have started, so the reservation must not stay live:
+		// capacity is released and the unknown spend is receipted.
+		expect(ledger.releases).toBe(1);
+		expect(ledger.releaseReasons).toEqual(['provider_submission_unknown']);
+		expect(ledger.releaseFindings).toEqual([
+			expect.objectContaining({ class: 'generation_cost_unrecorded' })
+		]);
 	});
 
 	it('refuses live mode when either spend or secret authority is absent', () => {
@@ -421,6 +441,235 @@ describe('generation worker contracts', () => {
 		expect(ledger.record.failureClass).toBe('live_provider_secret_missing');
 		expect(providerFactories).toBe(0);
 		expect(ledger.providerCallClaims).toBe(0);
+	});
+
+	it('releases the reservation when a provider terminal failure ends the job', async () => {
+		const ledger = new FakeLedger();
+		const provider: GenerationProviderPort = {
+			mode: 'fixture',
+			async requestCancellation() {
+				throw new Error('cancellation is unused');
+			},
+			async submit() {
+				return { outcome: 'accepted', providerJobId: 'provider-1' };
+			},
+			async inspectAndCustody() {
+				throw new GenerationWorkerError('provider_poll_failed', 'poll exploded', true);
+			}
+		};
+
+		const workflowResult = await runGenerationWorkflow(PARAMS, {
+			env: runtimeEnv(),
+			ledger,
+			step: new ImmediateStep(),
+			providerFactory: () => provider
+		});
+
+		expect(workflowResult.state).toBe('failed');
+		expect(ledger.record.failureClass).toBe('provider_poll_failed');
+		expect(ledger.releases).toBe(1);
+		expect(ledger.reconciliations).toBe(0);
+	});
+
+	it('settles the reservation with a classified finding when cancellation outcome is unknown', async () => {
+		const ledger = new FakeLedger({
+			state: 'cancel_requested',
+			paidSubmitCount: 1,
+			providerCallAttempts: 1,
+			providerJobId: 'provider-1'
+		});
+		const provider: GenerationProviderPort = {
+			mode: 'fixture',
+			async submit() {
+				throw new Error('must not submit');
+			},
+			async requestCancellation(providerJobId) {
+				return {
+					outcome: 'cancellation_unknown',
+					message: 'Provider cancellation state could not be confirmed',
+					previousSnapshot: {
+						providerJobId,
+						model: 'fixture-video-v1',
+						status: 'running',
+						createdAt: 1,
+						updatedAt: 2
+					}
+				};
+			},
+			async inspectAndCustody() {
+				throw new Error('must not poll');
+			}
+		};
+
+		const workflowResult = await runGenerationWorkflow(PARAMS, {
+			env: runtimeEnv(),
+			ledger,
+			step: new ImmediateStep(),
+			providerFactory: () => provider
+		});
+
+		// The terminal state must not survive with a live reservation: the last
+		// known snapshot carries no priceable usage, so capacity is released and
+		// the unknown spend is receipted as a classified finding.
+		expect(workflowResult.state).toBe('cancellation_unknown');
+		expect(ledger.releases).toBe(1);
+		expect(ledger.reconciliations).toBe(0);
+		expect(ledger.releaseReasons).toEqual(['provider_cancellation_unknown']);
+		expect(ledger.releaseFindings).toEqual([
+			expect.objectContaining({ class: 'generation_cost_unrecorded' })
+		]);
+	});
+
+	it('repairs an unsettled cancellation_unknown reservation on replay', async () => {
+		const ledger = new FakeLedger({
+			state: 'cancellation_unknown',
+			paidSubmitCount: 1,
+			providerCallAttempts: 1,
+			providerJobId: 'provider-1'
+		});
+		const step = new ImmediateStep();
+
+		const workflowResult = await runGenerationWorkflow(PARAMS, {
+			env: runtimeEnv(),
+			ledger,
+			step,
+			providerFactory: () => {
+				throw new Error('must not construct a provider on a terminal replay');
+			}
+		});
+
+		expect(workflowResult.state).toBe('cancellation_unknown');
+		expect(step.names).toContain('settle-cancellation_unknown-replay');
+		expect(ledger.releases).toBe(1);
+		expect(ledger.releaseFindings).toEqual([
+			expect.objectContaining({ class: 'generation_cost_unrecorded' })
+		]);
+	});
+
+	it('settles a succeeded terminal with no usage as unpriced instead of stranding the job ingesting', async () => {
+		const ledger = new FakeLedger();
+		const step = new ImmediateStep();
+		const provider: GenerationProviderPort = {
+			mode: 'live',
+			async requestCancellation() {
+				throw new Error('cancellation is unused');
+			},
+			async submit() {
+				return { outcome: 'accepted', providerJobId: 'provider-1' };
+			},
+			async inspectAndCustody() {
+				return { observation: observation('succeeded'), custody: CUSTODY };
+			}
+		};
+
+		const workflowResult = await runGenerationWorkflow(PARAMS, {
+			env: { ...runtimeEnv('live'), SEEDANCE_API_KEY: 'test-key' },
+			ledger,
+			step,
+			providerFactory: () => provider,
+			qualityGateFactory: () => ({
+				async inspectOrFinish() {
+					return PASSED_QUALITY;
+				}
+			})
+		});
+
+		expect(workflowResult.state).toBe('ready_for_review');
+		expect(step.names).toContain('reconcile-success-budget');
+		expect(ledger.record.rawCustody).toEqual(CUSTODY);
+		expect(ledger.releases).toBe(1);
+		expect(ledger.reconciliations).toBe(0);
+		expect(ledger.releaseFindings).toEqual([
+			expect.objectContaining({ class: 'generation_cost_unpriced' })
+		]);
+	});
+
+	it('records known usage as a generation_cost_unpriced finding when terminal pricing is unavailable', async () => {
+		const ledger = new FakeLedger();
+
+		await settleTerminalBudget({
+			env: { ...runtimeEnv('live'), SEEDANCE_USD_PER_MILLION_COMPLETION_TOKENS: '0' },
+			ledger,
+			step: new ImmediateStep(),
+			jobId: PARAMS.jobId,
+			observation: {
+				...observation('failed'),
+				usage: { completionTokens: 7, totalTokens: 11 }
+			},
+			reason: 'provider_failed',
+			missingUsageClass: 'generation_cost_unrecorded',
+			stepName: 'settle-terminal-pricing-unavailable'
+		});
+
+		// Known usage is retained on the finding and capacity is released; it is
+		// never discarded because pricing is misconfigured.
+		expect(ledger.reconciliations).toBe(0);
+		expect(ledger.releases).toBe(1);
+		expect(ledger.releaseFindings).toEqual([
+			expect.objectContaining({
+				class: 'generation_cost_unpriced',
+				completionTokens: 7,
+				totalTokens: 11
+			})
+		]);
+	});
+
+	it('reconciles priceable terminal usage instead of releasing', async () => {
+		const ledger = new FakeLedger();
+
+		await settleTerminalBudget({
+			env: runtimeEnv('live'),
+			ledger,
+			step: new ImmediateStep(),
+			jobId: PARAMS.jobId,
+			observation: {
+				...observation('failed'),
+				usage: { completionTokens: 7, totalTokens: 11 }
+			},
+			reason: 'provider_failed',
+			missingUsageClass: 'generation_cost_unrecorded',
+			stepName: 'settle-terminal-priceable'
+		});
+
+		expect(ledger.reconciliations).toBe(1);
+		expect(ledger.releases).toBe(0);
+		expect(ledger.releaseFindings).toEqual([]);
+	});
+
+	it('settles a provider submission_unknown terminal with a classified finding', async () => {
+		const ledger = new FakeLedger();
+		const provider: GenerationProviderPort = {
+			mode: 'fixture',
+			async requestCancellation() {
+				throw new Error('cancellation is unused');
+			},
+			async submit() {
+				return {
+					outcome: 'submission_unknown',
+					evidence: {
+						reason: 'network_failure',
+						message: 'Provider did not answer the paid submission'
+					}
+				};
+			},
+			async inspectAndCustody() {
+				throw new Error('must not poll');
+			}
+		};
+
+		const workflowResult = await runGenerationWorkflow(PARAMS, {
+			env: runtimeEnv(),
+			ledger,
+			step: new ImmediateStep(),
+			providerFactory: () => provider
+		});
+
+		expect(workflowResult.state).toBe('submission_unknown');
+		expect(ledger.releases).toBe(1);
+		expect(ledger.releaseReasons).toEqual(['provider_submission_unknown']);
+		expect(ledger.releaseFindings).toEqual([
+			expect.objectContaining({ class: 'generation_cost_unrecorded' })
+		]);
 	});
 
 	it('mints a fresh v2 reference capability only when delayed execution reaches provider submit', async () => {

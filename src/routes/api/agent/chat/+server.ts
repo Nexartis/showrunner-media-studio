@@ -1,6 +1,20 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { coinReceiptId } from '@nexartis/receipts';
+import { z } from 'zod';
 import type { RequestHandler } from './$types';
+import { refusalBody } from '$lib/server/api-response';
+import {
+	MAX_LOCAL_JSON_BYTES,
+	RequestBodyError,
+	readBoundedJson
+} from '$lib/server/local-request-guard';
+import { requireLocalControlPlane } from '../../local/_control-plane';
+
+const agentChatSchema = z.object({
+	message: z.string().trim().min(1).max(4000),
+	sessionId: z.string().max(200).optional(),
+	state: z.record(z.string(), z.unknown()).optional()
+});
 
 interface AgentChatRequest {
 	message: string;
@@ -46,15 +60,47 @@ interface AgentAction {
 		| 'showrunner_compute_splitsheet'
 		| 'navigate_station'
 		| 'set_aspect_ratio'
-		| 'toggle_premiere_badge';
+		| 'toggle_premiere_badge'
+		| 'open_programming_audit'
+		| 'open_create_compilation'
+		| 'open_render_dialog'
+		| 'open_render_queue'
+		| 'open_publish_handoff'
+		| 'refresh_show_compiler'
+		| 'switch_compiler_subview';
 	payload?: Record<string, unknown>;
 }
 
-export const POST: RequestHandler = async ({ request }) => {
+export const POST: RequestHandler = async (event) => {
+	const context = requireLocalControlPlane(event);
+	if (context instanceof Response) return context;
+
 	const startedAt = Date.now();
+	let raw: unknown;
 	try {
-		const body = (await request.json()) as AgentChatRequest;
-		const message = (body.message || '').trim().toLowerCase();
+		raw = await readBoundedJson(event.request, MAX_LOCAL_JSON_BYTES);
+	} catch (error) {
+		if (error instanceof RequestBodyError) {
+			return new Response(JSON.stringify(refusalBody(error.errorClass, error.message)), {
+				status: error.status,
+				headers: { 'content-type': 'application/json' }
+			});
+		}
+		return new Response(
+			JSON.stringify(refusalBody('chat_request_invalid', 'A chat request needs a message string.')),
+			{ status: 400, headers: { 'content-type': 'application/json' } }
+		);
+	}
+	const parsed = agentChatSchema.safeParse(raw);
+	if (!parsed.success) {
+		return new Response(
+			JSON.stringify(refusalBody('chat_request_invalid', 'A chat request needs a message string.')),
+			{ status: 400, headers: { 'content-type': 'application/json' } }
+		);
+	}
+	const body = parsed.data as AgentChatRequest;
+	try {
+		const message = body.message.trim().toLowerCase();
 		const receiptId = coinReceiptId();
 		const timestamp = new Date().toISOString();
 		// Measured for this request — never a constant. The operator reads it as evidence.
@@ -94,6 +140,50 @@ export const POST: RequestHandler = async ({ request }) => {
 			action = { type: 'save_compilation_draft' };
 			reply =
 				'Requested a revision-checked draft save. The canvas will report success or a conflict; this is not approval or export.';
+		} else if (/\b(?:programming\s+audit|run\s+audit|open\s+audit|\baudit\b)\b/.test(message)) {
+			action = { type: 'open_programming_audit' };
+			toolCall = { name: 'dj_sets_programming_audit', args: {}, status: 'completed' };
+			reply = 'Requested the Programming Audit panel for the current running order.';
+		} else if (/\b(?:render\s+queue|show\s+jobs|render\s+jobs)\b/.test(message)) {
+			action = { type: 'open_render_queue' };
+			toolCall = { name: 'dj_sets_render_queue_list', args: {}, status: 'completed' };
+			reply = 'Requested the durable render queue view.';
+		} else if (/\b(?:track\s+list|publish\s+handoff|showrunner\s+playlist|handoff)\b/.test(message)) {
+			action = { type: 'open_publish_handoff' };
+			toolCall = { name: 'dj_sets_export_showrunner_playlist', args: { handoff: true }, status: 'completed' };
+			reply = 'Requested the Showrunner Track List and Publish Handoff modal.';
+		} else if (/\b(?:new|create)\s+compilation\b/.test(message)) {
+			action = { type: 'open_create_compilation' };
+			toolCall = { name: 'dj_sets_create_compilation', args: {}, status: 'completed' };
+			reply = 'Requested the New Compilation dialog. Operator confirmation is required to create a show.';
+		} else if (/\b(?:multi-track|multitrack|\bnle\b)\b/.test(message)) {
+			action = { type: 'switch_compiler_subview', payload: { subView: 'nle' } };
+			toolCall = { name: 'switch_compiler_subview', args: { subView: 'nle' }, status: 'completed' };
+			reply = 'Requested switching Show Compiler to the Multi-Track NLE view.';
+		} else if (/\b(?:bumper\s+studio|fill-in|ai\s+bumper)\b/.test(message)) {
+			action = { type: 'switch_compiler_subview', payload: { subView: 'bumper' } };
+			toolCall = { name: 'switch_compiler_subview', args: { subView: 'bumper' }, status: 'completed' };
+			reply = 'Requested switching Show Compiler to the AI Bumper & Fill-In view.';
+		} else if (/\b(?:open|go\s+to|switch\s+to)\b.*\b(?:master|deliver|delivery)\b|\bmaster\s*&\s*deliver\b/.test(message)) {
+			action = { type: 'navigate_station', payload: { station: 'master' } };
+			toolCall = { name: 'station_navigate', args: { station: 'master' }, status: 'completed' };
+			reply = 'Requested navigating to the Master & Deliver station.';
+		} else if (/\b(?:running\s+order|show\s+compiler)\b/.test(message)) {
+			action = { type: 'navigate_station', payload: { station: 'compiler' } };
+			toolCall = { name: 'station_navigate', args: { station: 'compiler' }, status: 'completed' };
+			reply = 'Requested navigating to the Show Compiler station.';
+		} else if (/\b(?:open|go\s+to|switch\s+to)\b.*\b(?:inbox|submissions)\b/.test(message)) {
+			action = { type: 'navigate_station', payload: { station: 'inbox' } };
+			toolCall = { name: 'station_navigate', args: { station: 'inbox' }, status: 'completed' };
+			reply = 'Requested navigating to the Inbox & Sync station.';
+		} else if (/\b(?:open|go\s+to|switch\s+to)\b.*\b(?:library|curation)\b/.test(message)) {
+			action = { type: 'navigate_station', payload: { station: 'compiler' } };
+			toolCall = { name: 'station_navigate', args: { station: 'compiler' }, status: 'completed' };
+			reply = 'Requested navigating to the Show Compiler library & running order station.';
+		} else if (/\b(?:refresh|reload)\b.*\b(?:compiler|order|state)\b/.test(message)) {
+			action = { type: 'refresh_show_compiler' };
+			toolCall = { name: 'dj_sets_inspect', args: {}, status: 'completed' };
+			reply = 'Requested refreshing Show Compiler state from disk.';
 		} else if (/\b(?:render|export|master|package|publish)\b|1-click|one click/.test(message)) {
 			action = { type: 'request_export_review' };
 			reply =
@@ -135,7 +225,7 @@ export const POST: RequestHandler = async ({ request }) => {
 				args: { action: 'auto_distribute', balanceLoad: true },
 				status: 'completed'
 			};
-			reply = `Auto-distributed all unassigned submissions across active team members using workload balancing. Updated producer queues.`;
+			reply = `Requested preview workload distribution across active team members. The workspace must report the actual assignment result.`;
 		} else if (message.includes('download approved') || message.includes('batch download')) {
 			action = { type: 'showrunner_download_approved' };
 			toolCall = {
@@ -143,7 +233,7 @@ export const POST: RequestHandler = async ({ request }) => {
 				args: { kind: 'original', includeMetadataText: true },
 				status: 'completed'
 			};
-			reply = `Queued batch downloads for all approved broadcast assets with SHA-256 verification and license metadata packages.`;
+			reply = `Added approved records to the preview download queue. No transfer is configured, so no bytes were fetched and no SHA-256 custody or metadata package exists.`;
 		} else if (
 			message.includes('rebalance') ||
 			message.includes('compute split') ||
@@ -157,7 +247,7 @@ export const POST: RequestHandler = async ({ request }) => {
 				args: { mode: 'pro-rata', showrunnerFeePercent: 10 },
 				status: 'completed'
 			};
-			reply = `Recomputed compilation split sheets. Verified **100% balanced allocation** with 10% Showrunner reserve and pro-rata contributor shares. Minted W3C \`did:webvh\` document references.`;
+			reply = `Computed split allocations only. Media Studio performs no payout or playout routing and mints no DIDs; creators without bound identity evidence stay unbound.`;
 		}
 
 		// 2. Smart Mix Presets
@@ -394,10 +484,10 @@ export const POST: RequestHandler = async ({ request }) => {
 		}
 
 		// 8. Station Navigation Directives
-		else if (message.includes('roadmap') || message.includes('board')) {
-			action = { type: 'navigate_station', payload: { station: 'roadmap' } };
-			toolCall = { name: 'station_navigate', args: { station: 'roadmap' }, status: 'completed' };
-			reply = `Switching workstation to **Roadmap & Strategy Review Board** station.`;
+		else if (message.includes('branding') || message.includes('label')) {
+			action = { type: 'navigate_station', payload: { station: 'branding' } };
+			toolCall = { name: 'station_navigate', args: { station: 'branding' }, status: 'completed' };
+			reply = `Opening **Branding Review** for incoming labels and SIGNAL validation.`;
 		} else if (message.includes('settings') || message.includes('preference')) {
 			action = { type: 'navigate_station', payload: { station: 'settings' } };
 			toolCall = { name: 'station_navigate', args: { station: 'settings' }, status: 'completed' };
@@ -411,13 +501,16 @@ export const POST: RequestHandler = async ({ request }) => {
 			toolCall = { name: 'station_navigate', args: { station: 'intake' }, status: 'completed' };
 			reply = `Navigating to **Media Intake & Technical ffprobe QC** station.`;
 		} else if (message.includes('split') && message.includes('sheet')) {
-			action = { type: 'navigate_station', payload: { station: 'splitsheets' } };
+			action = {
+				type: 'navigate_station',
+				payload: { station: 'command', tab: 'splitsheets' }
+			};
 			toolCall = {
 				name: 'station_navigate',
-				args: { station: 'splitsheets' },
+				args: { station: 'command', tab: 'splitsheets' },
 				status: 'completed'
 			};
-			reply = `Navigating to **W3C did:webvh Split Sheets** station.`;
+			reply = `Opening **Command → Split Sheets**. Media Studio shows split allocations only; no payout, playout routing, or DID minting.`;
 		} else if (
 			message.includes('studio') ||
 			message.includes('clip studio') ||
@@ -447,13 +540,20 @@ export const POST: RequestHandler = async ({ request }) => {
 			};
 			reply = `Navigating to **Compilation NLE Workstation** station.`;
 		} else if (message.includes('team') || message.includes('producer')) {
-			action = { type: 'navigate_station', payload: { station: 'team' } };
-			toolCall = { name: 'station_navigate', args: { station: 'team' }, status: 'completed' };
-			reply = `Navigating to **Producer Team Workload** station.`;
+			action = {
+				type: 'navigate_station',
+				payload: { station: 'command', tab: 'team' }
+			};
+			toolCall = {
+				name: 'station_navigate',
+				args: { station: 'command', tab: 'team' },
+				status: 'completed'
+			};
+			reply = `Opening **Command → Team & Assignments**.`;
 		} else if (message.includes('download')) {
 			action = { type: 'navigate_station', payload: { station: 'downloads' } };
 			toolCall = { name: 'station_navigate', args: { station: 'downloads' }, status: 'completed' };
-			reply = `Navigating to **Durable Download Queue & Packages** station.`;
+			reply = `Opening the **Download queue** station. Showrunner transfer is not configured, so entries stay preview-only.`;
 		}
 
 		// 9. Render Master Compilation
@@ -479,7 +579,7 @@ export const POST: RequestHandler = async ({ request }) => {
 
 		// 12. Help / Interactive Chooser
 		else {
-			reply = `I am your **AI Master Director & Flow Co-Pilot**. I have full direct control over the compilation canvas:\n\n- **1-Button Smart Mix**: Ask for *Broadcast Prime*, *Fast Teaser*, *Ambient Flow*, or *Premiere Showcase*.\n- **Showrunner Flows**: Say *"1-Click package"*, *"Auto-distribute workload"*, *"Download approved"*, or *"Check split sheets"*.\n- **Transitions**: Say *"Auto choreograph transitions"*, *"Set circlecrop"*, or *"Set dissolve"*.\n- **Audio DSP**: Say *"Duck -16dB"* or *"Normalize loudness"*.\n- **Sequence**: Say *"Shuffle clips"*, *"Select clip 2"*, or *"Move clip right"*.\n- **Canvas Guides**: Say *"Toggle safe areas"*, *"Toggle 9:16 shorts"*, or *"Move bug to left"*.\n- **Stations**: Say *"Open roadmap"*, *"Open settings"*, *"Open intake"*, or *"Open review queue"*.\n- **Render**: Say *"Render master compilation"* or *"Export ProRes"* to trigger Apple Silicon VideoToolbox export.`;
+			reply = `I am your **AI Master Director & Flow Co-Pilot**. I have full direct control over the compilation canvas:\n\n- **1-Button Smart Mix**: Ask for *Broadcast Prime*, *Fast Teaser*, *Ambient Flow*, or *Premiere Showcase*.\n- **Showrunner Flows**: Say *"1-Click package"*, *"Auto-distribute workload"*, *"Download approved"*, or *"Check split sheets"*.\n- **Transitions**: Say *"Auto choreograph transitions"*, *"Set circlecrop"*, or *"Set dissolve"*.\n- **Audio DSP**: Say *"Duck -16dB"* or *"Normalize loudness"*.\n- **Sequence**: Say *"Shuffle clips"*, *"Select clip 2"*, or *"Move clip right"*.\n- **Canvas Guides**: Say *"Toggle safe areas"*, *"Toggle 9:16 shorts"*, or *"Move bug to left"*.\n- **Stations**: Say *"Open branding review"*, *"Open settings"*, *"Open intake"*, or *"Open review queue"*.\n- **Render**: Say *"Render master compilation"* or *"Export ProRes"* to trigger Apple Silicon VideoToolbox export.`;
 			picker = {
 				question: 'What direction would you like to take this reel?',
 				options: [
@@ -492,11 +592,6 @@ export const POST: RequestHandler = async ({ request }) => {
 						id: 'opt-one-click',
 						label: '🚀 1-Click Package',
 						description: 'Auto-mix, VideoToolbox render, split sheets & RIC publish'
-					},
-					{
-						id: 'opt-roadmap',
-						label: '🗺️ Open Roadmap',
-						description: 'Inspect Horizons 1–4 engineering milestone board'
 					},
 					{
 						id: 'opt-duck',
@@ -554,8 +649,14 @@ export const POST: RequestHandler = async ({ request }) => {
 					authorityScope: ['canvas-operation-proposals']
 				},
 				doors: {
-					showrunnerPortal: '/studio/showrunner',
-					compilationWorkstation: '/studio/compilation'
+					inbox: '/?station=inbox',
+					branding: '/?station=branding',
+					compiler: '/?station=compiler',
+					master: '/?station=master',
+					signal: '/?station=signal',
+					settings: '/?station=settings',
+					showrunnerPortal: '/?station=inbox&tab=submissions',
+					compilationWorkstation: '/?station=compiler'
 				}
 			}),
 			{
@@ -567,11 +668,13 @@ export const POST: RequestHandler = async ({ request }) => {
 				}
 			}
 		);
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		return new Response(JSON.stringify({ ok: false, error: message }), {
-			status: 500,
-			headers: { 'content-type': 'application/json' }
-		});
+	} catch {
+		return new Response(
+			JSON.stringify(refusalBody('chat_failed', 'The chat request could not be processed.')),
+			{
+				status: 500,
+				headers: { 'content-type': 'application/json' }
+			}
+		);
 	}
 };

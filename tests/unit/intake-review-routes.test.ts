@@ -163,7 +163,8 @@ describe('local review events and fixture revisions', () => {
 		);
 		expect(unchangedRevision.status).toBe(409);
 		expect((await unchangedRevision.json()) as object).toMatchObject({
-			error: { code: 'fixture_revision_unchanged' }
+			ok: false,
+			error: 'fixture_revision_unchanged'
 		});
 		const createdRevision = await postRevision(revisionEvent());
 		const createdRevisionBody = (await createdRevision.json()) as {

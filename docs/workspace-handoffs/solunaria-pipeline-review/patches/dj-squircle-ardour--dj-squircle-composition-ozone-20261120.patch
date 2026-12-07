@@ -1,0 +1,467 @@
+diff --git a/docs/solunaria/README.md b/docs/solunaria/README.md
+index fb507aa32a01a431ac5c31b81f1ae73d6b525611..5ae659a02c211669581c71de381405a1559caa13 100644
+--- a/docs/solunaria/README.md
++++ b/docs/solunaria/README.md
+@@ -55,7 +55,7 @@ The native orchestrator and smoke command select the app explicitly:
+ 
+ Native jobs use a checksum-verified private source copy with mode 0444, fresh HOME/config/cache directories and the same processing script. They record executable/library/plug-in identities and recheck source bytes and runtime content after rendering. This isolates job configuration but is not an operating-system or network sandbox. The renderer does not change global audio-device settings or register an application version. Docker options are refused for a native job.
+ 
+-A successful build or AU/VST3 configure flag does not establish plug-in compatibility. Third-party plug-ins, including Ozone, remain untested. This machine-local bundle has not been validated on a clean Mac; dynamic toolkit/font resources and plug-in discovery need separate distribution testing. This adapter does not attach or select candidates in Solunaria.
++A successful build or AU/VST3 configure flag alone does not establish plug-in compatibility. On 2026-11-20, Ozone 12 Advanced 12.2.0 VST3 passed all-in-one factory-default loading/save/reopen/offline export, and its standalone Equalizer component passed intentional -6 dB processing with parameter recall and independent signal/alignment checks. GUI/realtime validation, AU and a configured all-in-one mastering chain remain pending; see [Ozone validation](ozone-validation.md) for measured scope, limitations and the optional diagnostic. This machine-local bundle has not been validated on a clean Mac; dynamic toolkit/font resources and plug-in discovery need separate distribution testing. This adapter does not attach or select candidates in Solunaria.
+ 
+ ## Linux VM alternative on an Apple Silicon Mac
+ 
+@@ -181,4 +181,4 @@ Unity QC used a source-matching −13 LUFS target; conservative QC used −14 LU
+ 
+ The native ARM64 bundle separately passed the synthetic smoke and both full-length paths, with the same rate, channel, frame and independent QC results above. Native unity matched the complete source decoded to PCM32. The native conservative output measured −14.00 LUFS, −2.59 dBTP and 4.0 LU loudness range; its samples matched a −1 dB, zero-offset reference within 0.928 of one PCM24 least-significant bit. Its WAV bytes matched the corresponding Linux conservative output for this tested source/recipe. This is a measured result for these builds, not a cross-platform determinism guarantee. Headless jobs left the real user's Ardour configuration unchanged.
+ 
+-The main supervisor/QC/native suite passed 48 tests and the renderer suite passed two tests. These results establish this runtime's tested import/render/measurement path, not subjective improvement, creative approval, native Ozone compatibility or physical player acceptance. No candidate was attached to or selected in Solunaria. Private source-bound manifests retain exact commands, identities and measurements; source-controlled documentation reports aggregate technical results.
++The main supervisor/QC/native suite passed 48 tests and the renderer suite passed two tests. These FOSS results establish this runtime's tested import/render/measurement path, not subjective improvement, creative approval, general third-party plugin compatibility or physical player acceptance. Separate bounded Ozone VST3 component results are documented above and in [Ozone validation](ozone-validation.md). No candidate was attached to or selected in Solunaria. Private source-bound manifests retain exact commands, identities and measurements; source-controlled documentation reports aggregate technical results.
+diff --git a/docs/solunaria/ozone-validation.md b/docs/solunaria/ozone-validation.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..70a4eee223cc901290671be25127a3e3d6687c41
+--- /dev/null
++++ b/docs/solunaria/ozone-validation.md
+@@ -0,0 +1,123 @@
++# Native Ozone VST3 validation
++
++On 2026-11-20, the native ARM64 Ardour 9.10.46 development bundle loaded Ozone
++12 Advanced 12.2.0 (build 12.2.0.1951) through VST3 on macOS 27.2.1. These are
++measured local compatibility results. The [vendor requirements](https://www.izotope.com/products/ozone-advanced)
++list native Apple Silicon AU/VST3 support, but do not list this OS version or
++Ardour among the supported host combinations. AU was not exercised in this test.
++
++## Measured results
++
++The all-in-one `Ozone 12.vst3` passed targeted scanning, fresh synthetic-session
++creation/import, insertion on a stereo master, save/reopen with parameter recall,
++and offline export. Its factory-default state was active and reported zero
++latency. This proves basic loading and export; factory-default output alone does
++not prove intentional processing or a configured mastering chain.
++
++The Advanced standalone `Ozone 12 Equalizer.vst3` component then passed the same
++path with an intentional gain change. Its exact reported
++`GAIN: Output L (Locked)` control was set to -6 dB in plugin-reported plain units.
++The descriptor reported a -144 to +10 range, and immediate readback was checked.
++After saving/reopening, all captured parameters were retained. An independent
++host-bypassed reference was exported from the same session.
++
++| Check | Measured result |
++| --- | --- |
++| Synthetic fixture | 12 seconds, 48 kHz, stereo, 576,000 frames |
++| Output | 24-bit PCM WAV, same rate/channels/exact frame count |
++| Steady-state gain, left/right | -5.9999962 / -5.9999962 dB |
++| Whole-file fitted gain, left/right | -5.9999963 / -5.9999963 dB |
++| Processed sample peak | -24.41673 dBFS |
++| Clipped samples | 0 |
++| Samples changed versus bypass | 863,861 |
++| Maximum zero-offset residual versus ideal -6 dB reference | 0.683 PCM24 LSB |
++| Best alignment within +/-8 samples, left/right | 0 / 0 samples |
++| Reported component latency | 0 samples |
++| Source and installed main plugin binary | Hashes unchanged |
++
++The successful run used a fresh HOME/config/cache directory and did not copy
++user preferences, credentials or license files. It did not establish paid
++entitlement or test all authorization paths. The installed bundle's strict
++`codesign --verify --strict` check reported FinderInfo/resource metadata; normal
++scanning and loading succeeded without stripping attributes, re-signing or
++applying a security bypass. Signature metadata identified iZotope's Developer ID
++and a stapled notarization ticket. This packaging finding remains distinct from
++the observed host loading result.
++
++Two retained failures clarify the boundary. First, saving immediately after
++VST3 parameter setters captured stale component state; setters enqueue changes
++for an engine process callback. A bounded 250 ms process interval before saving
++allowed correct recall in the tested run. Second, assigning EQ controls in the
++all-in-one factory chain retained values but produced no measurable audio change.
++Those automation parameters did not establish an active internal EQ module.
++The standalone component supplied the intentional-DSP proof. No all-in-one
++mastering recipe or Master Assistant workflow is claimed as validated.
++
++GUI interaction, realtime audio, intentional DSP inside a configured all-in-one
++chain, AU, third-party instrument workflows, arbitrary effects tails and actual
++music mastering remain separate acceptance work. These synthetic results do not
++imply musical quality, creative approval, or release readiness.
++
++## Repeat the diagnostic
++
++`tools/solunaria/ozone_probe.py` uses the existing native Ardour executable tools
++and a user-installed VST3 plugin. Its companion Lua file must remain beside it.
++The Python runner requires only the standard library. Existing unity and
++conservative FOSS render recipes are unchanged. No vendor binary or content is
++included in this repository.
++
++Supply an explicit native app bundle and a fresh private evidence directory
++outside Git checkouts and outside the app/plugin bundles. Without `--execute`,
++the command only generates a quiet deterministic synthetic stereo fixture and
++a prepared summary. Execution also requires `--installer-complete`, set only
++after independently confirming installation completion. That flag does not
++inspect Native Access or establish authorization.
++
++```sh
++python3 tools/solunaria/ozone_probe.py \
++  --app-bundle "/absolute/path/Solunaria Ardour.app" \
++  --plugin-bundle "/Library/Audio/Plug-Ins/VST3/Ozone 12 Equalizer.vst3" \
++  --plugin-name "Ozone 12 Equalizer" \
++  --set-parameter 'GAIN: Output L (Locked)=-6' \
++  --work-dir "/absolute/private/path/fresh-ozone-eq-gain-test" \
++  --execute --installer-complete --timeout 300
++```
++
++The runner explicitly scans only the requested bundle into a fresh private HOME,
++creates/imports a fresh session, inserts the plugin on a stereo master, captures
++identity/parameters/state, reopens it, and exports 24-bit PCM at 48 kHz. It requires
++exact frame/channel/rate continuity and unchanged source/main plugin binary.
++Explicit parameter settings also trigger a host-bypassed export, a required
++measurable signal change, a no-clipping check, and per-channel steady-state gain
++measurement. A total child-process deadline limits execution; timeout cleanup
++targets only owned child process groups.
++
++`--set-parameter 'Exact Parameter Label=Plain Value'` is repeatable. Labels must
++match exactly and uniquely, values must be finite, and the host validates the
++plugin descriptor range and readback. Values use reported plain units, not
++guessed normalized values. Select controls from measured plugin parameters and
++documented units. Ozone's internal chain configuration requires its own explicit
++validation. The script cannot infer active modules from exposed controls.
++
++Optional `--preset-label` requires an exact host-visible preset and fails if
++missing. Ozone's internal preset browser need not expose presets to Ardour's host
++preset API. No preset is selected implicitly.
++
++Evidence stays inside the private work directory: `summary.json`, per-stage
++logs, `insert.tsv`, `reopen.tsv`, `saved-processor.xml`,
++`processed-state.ardour`, the session, fixture and candidate audio. Parameterized
++runs also retain `bypass.tsv` and `bypassed.wav`. The processed snapshot is saved
++before changing the live test session to bypass. Source and plugin binary hashes
++identify the tested inputs; summaries identify the preserved processor state.
++Do not commit generated artifacts. Logs may reveal machine-local paths. Fresh
++HOME can affect license discovery: investigate authorization through supported
++vendor setup rather than copying license or credential files into the job. This
++worker is not an OS/network sandbox.
++
++The local 2026-11-20 evidence is kept outside Git under the workspace's
++`.ozzydev/tmp/dj-squircle-composition/`: `ozone-headless-test-01` records the
++all-in-one default smoke; `ozone-eq-dsp-test-01` and `-02` retain the synchronization
++and inactive-module failures; `ozone-equalizer-gain-test-01` records the measured
++component DSP run and independent `gain-latency-verification.json`;
++`ozone-equalizer-gain-test-02` records the final portable harness regression.
++These are local diagnostic artifacts, not durable public URLs or source assets.
+diff --git a/tools/solunaria/ozone_probe.lua b/tools/solunaria/ozone_probe.lua
+new file mode 100644
+index 0000000000000000000000000000000000000000..644bfe0af2edcfbbcae48e46d323ca34c1a5f1da
+--- /dev/null
++++ b/tools/solunaria/ozone_probe.lua
+@@ -0,0 +1,97 @@
++-- Diagnostic only; operates on a newly generated synthetic test session.
++local directory, action, report, wanted = arg[1], arg[2], arg[3], arg[4]
++local preset_label = arg[5] or ''
++local settings_path = arg[6] or ''
++assert(action == 'insert' or action == 'reopen' or action == 'bypass')
++assert(load_session(directory, 'OzoneProbe'), 'session load failed')
++local out = assert(io.open(report, 'w'))
++local master = Session:master_out()
++assert(not master:isnil(), 'stereo master missing')
++local function describe(processor)
++  local insert = processor:to_plugininsert()
++  assert(not insert:isnil(), 'processor is not plugin insert')
++  local plugin = insert:plugin(0)
++  out:write('name\t', plugin:name(), '\nuniqueId\t', plugin:unique_id(),
++    '\nlatencySamples\t', tostring(insert:signal_latency()),
++    '\nactive\t', tostring(processor:active()), '\n')
++  for index=0,plugin:parameter_count()-1 do
++    if plugin:parameter_is_control(index) then
++      out:write('parameter\t', tostring(index), '\t', plugin:parameter_label(index),
++        '\t', tostring(plugin:get_parameter(index)), '\n')
++    end
++  end
++end
++if action == 'insert' then
++  local matches = {}
++  for info in ARDOUR.LuaAPI.list_plugins():iter() do
++    if info.type == ARDOUR.PluginType.VST3 then
++      out:write('discovered\t', info.name, '\t', info.unique_id, '\t', info.path, '\n')
++      if info.name == wanted or info.unique_id == wanted then table.insert(matches, info) end
++    end
++  end
++  out:flush()
++  assert(#matches == 1, 'required VST3 plugin missing or ambiguous: '..wanted)
++  local processor = ARDOUR.LuaAPI.new_plugin(Session, matches[1].unique_id, ARDOUR.PluginType.VST3, '')
++  assert(not processor:isnil(), 'VST3 instantiation failed')
++  assert(master:add_processor_by_index(processor, -1, nil, true) == 0, 'stereo insertion failed')
++  local plugin = processor:to_plugininsert():plugin(0)
++  if preset_label ~= '' then
++    -- new_plugin's preset argument silently ignores missing labels; explicitly
++    -- validate through the real loaded plugin before applying any preset.
++    local preset = plugin:preset_by_label(preset_label)
++    assert(preset ~= nil and preset.valid, 'requested host-visible preset unavailable')
++    assert(plugin:load_preset(preset), 'preset load failed')
++    out:write('requestedPreset\t', preset_label, '\n')
++    assert(plugin:last_preset().label == preset_label, 'loaded preset label mismatch')
++  end
++  if settings_path ~= '' then
++    for line in io.lines(settings_path) do
++      local label, value_text = line:match('^([^\t]+)\t([^\t]+)$')
++      local value = tonumber(value_text)
++      assert(label and value, 'invalid settings row')
++      local matched = nil
++      for index=0,plugin:parameter_count()-1 do
++        if plugin:parameter_label(index) == label then
++          assert(matched == nil, 'ambiguous parameter label: '..label)
++          matched = index
++        end
++      end
++      assert(matched ~= nil, 'unknown parameter: '..label)
++      local result, refs = plugin:get_parameter_descriptor(matched, ARDOUR.ParameterDescriptor())
++      assert(result == 0, 'descriptor unavailable')
++      local descriptor = refs[2]
++      out:write('requestedParameter\t', label, '\t', tostring(value), '\tlower\t',
++        tostring(descriptor.lower), '\tupper\t', tostring(descriptor.upper), '\n')
++      assert(ARDOUR.LuaAPI.set_plugin_insert_param(processor:to_plugininsert(), matched, value),
++        'parameter rejected: '..label)
++      assert(math.abs(plugin:get_parameter(matched) - value) < 0.0001,
++        'parameter readback mismatch: '..label)
++    end
++  end
++  -- VST3 setters queue parameter changes for the engine process callback.
++  -- Let that callback reach the component before serializing its opaque state.
++  sleep(0.25)
++  describe(processor)
++  assert(Session:save_state('', false, false, false) == 0, 'state save failed')
++else
++  local found = 0
++  for index=0,100 do
++    local processor = master:nth_processor(index)
++    if processor:isnil() then break end
++    local insert = processor:to_plugininsert()
++    if not insert:isnil() then
++      local plugin = insert:plugin(0)
++      if plugin:name() == wanted or plugin:unique_id() == wanted then
++        found = found + 1
++        if action == 'bypass' then processor:deactivate() end
++        describe(processor)
++      end
++    end
++  end
++  assert(found == 1, 'saved Ozone insert missing or ambiguous')
++  if action == 'bypass' then
++    assert(Session:save_state('', false, false, false) == 0, 'bypass state save failed')
++  end
++end
++out:close()
++close_session()
+diff --git a/tools/solunaria/ozone_probe.py b/tools/solunaria/ozone_probe.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..c22cb7f57b06bc0682fd8c88dbe1cb13bb129098
+--- /dev/null
++++ b/tools/solunaria/ozone_probe.py
+@@ -0,0 +1,210 @@
++#!/usr/bin/env python3
++"""Bounded Ozone VST3 diagnostics. Default prepares only; execution requires two flags.
++
++No licenses or user configuration are copied. A fresh HOME can expose authorization
++limitations; classify those as test failures rather than copying credential files.
++"""
++import argparse
++import hashlib
++import json
++import math
++import os
++from pathlib import Path
++import plistlib
++import signal
++import struct
++import subprocess
++import time
++import wave
++import xml.etree.ElementTree as ET
++
++
++def digest(path):
++    h = hashlib.sha256()
++    with path.open('rb') as stream:
++        for data in iter(lambda: stream.read(1024 * 1024), b''):
++            h.update(data)
++    return h.hexdigest()
++
++
++def fixture(path):
++    rate = 48000
++    with wave.open(str(path), 'wb') as stream:
++        stream.setparams((2, 2, rate, 0, 'NONE', 'not compressed'))
++        for second in range(12):
++            block = bytearray()
++            for n in range(second * rate, (second + 1) * rate):
++                t = n / rate
++                amplitude = 0 if second in (0, 5, 11) else (0.04 if second < 6 else 0.1)
++                # About -20dBFS peak; distinct channels and off-center pulses.
++                left = amplitude * math.sin(2 * math.pi * 997 * t)
++                right = amplitude * math.sin(2 * math.pi * 1703 * t)
++                if n == 2 * rate: left = 0.12
++                if n == 8 * rate + 239: right = -0.12
++                block.extend(struct.pack('<hh', round(left * 32767), round(right * 32767)))
++            stream.writeframes(block)
++
++
++def main():
++    p = argparse.ArgumentParser(description=__doc__)
++    p.add_argument('--work-dir', type=Path, required=True, help='Fresh private directory outside source repos')
++    p.add_argument('--app-bundle', type=Path, required=True)
++    p.add_argument('--plugin-bundle', type=Path, default=Path('/Library/Audio/Plug-Ins/VST3/Ozone 12.vst3'))
++    p.add_argument('--plugin-name', default='Ozone 12')
++    p.add_argument('--preset-label', default='', help='Optional exact host-visible preset; missing labels fail explicitly')
++    p.add_argument('--set-parameter', action='append', default=[], metavar='EXACT_LABEL=PLAIN_VALUE',
++                   help='Explicit plugin parameter in reported plain units, validated against plugin range')
++    p.add_argument('--timeout', type=float, default=300, help='Total child-process deadline in seconds')
++    p.add_argument('--execute', action='store_true')
++    p.add_argument('--installer-complete', action='store_true')
++    a = p.parse_args()
++    if a.execute and not a.installer_complete:
++        p.error('Execution requires explicit --installer-complete after installer completion is independently confirmed')
++    if not math.isfinite(a.timeout) or not 1 <= a.timeout <= 1800:
++        p.error('Timeout must be between 1 and 1800 seconds')
++    settings = []
++    for item in a.set_parameter:
++        try:
++            label, raw = item.rsplit('=', 1)
++            value = float(raw)
++            if not label or any(c in label for c in '\t\r\n') or not math.isfinite(value): raise ValueError()
++        except ValueError:
++            p.error('Each parameter must have an exact label and finite plain value')
++        settings.append((label, value))
++    if len({s[0] for s in settings}) != len(settings): p.error('Duplicate parameter labels refused')
++    work = a.work_dir.expanduser().resolve()
++    app = a.app_bundle.expanduser().resolve()
++    plugin = a.plugin_bundle.expanduser().resolve()
++    for protected, label in ((app, 'app'), (plugin, 'plugin')):
++        if work == protected or protected in work.parents or work in protected.parents:
++            p.error('Work directory overlaps ' + label + ' bundle')
++    if any((ancestor / '.git').exists() for ancestor in (work, *work.parents)):
++        p.error('Work directory must be outside Git checkouts')
++    work.mkdir(parents=True, exist_ok=False, mode=0o700)
++    source = work / 'synthetic.wav'
++    fixture(source)
++    source.chmod(0o444)
++    report = {'schemaVersion': 1, 'status': 'prepared', 'approvalGranted': False,
++              'sourceSha256': digest(source), 'sampleRate': 48000, 'frames': 576000,
++              'channels': 2, 'app': str(app), 'pluginBundle': str(plugin),
++              'pluginName': a.plugin_name, 'stages': [],
++              'requestedPreset': a.preset_label,
++              'requestedParameters': settings,
++              'limitations': ['No GUI or realtime validation.', 'Default plugin state is not proof of audible mastering.',
++                              'Fresh HOME may prevent normal license discovery.', 'No source or release approval implied.']}
++    def save():
++        (work / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
++    save()
++    if not a.execute:
++        print(json.dumps({'status': 'prepared', 'workDir': str(work), 'pluginProcessesStarted': False}))
++        return
++    report['status'] = 'running'; save()
++    try:
++        info = plistlib.loads((plugin / 'Contents/Info.plist').read_bytes())
++        binary = plugin / 'Contents/MacOS' / info['CFBundleExecutable']
++        report['pluginIdentity'] = {'version': info.get('CFBundleShortVersionString'),
++                                    'build': info.get('CFBundleVersion'), 'binarySha256': digest(binary)}
++        for folder in ('home', 'cache', 'config', 'tmp'):
++            (work / folder).mkdir(mode=0o700)
++        env = {k: v for k, v in os.environ.items() if not k.startswith(
++            ('DYLD_', 'LD_', 'ARDOUR_', 'GTK_', 'SUIL_', 'VAMP_', 'LV2_'))}
++        env.update(HOME=str(work / 'home'), XDG_CONFIG_HOME=str(work / 'config'),
++                   XDG_CACHE_HOME=str(work / 'cache'), TMPDIR=str(work / 'tmp'),
++                   ARDOUR_NO_PATCHFILES='1', ARDOUR_DATA_PATH=str(app / 'Contents/Resources'),
++                   ARDOUR_CONFIG_PATH=str(app / 'Contents/Resources'), ARDOUR_DLL_PATH=str(app / 'Contents/lib'),
++                   ARDOUR_BUNDLED='true', SUIL_MODULE_DIR=str(app / 'Contents/lib'),
++                   GTK_PATH=str(app / 'Contents/lib/gtkengines'), VAMP_PATH=str(app / 'Contents/lib'),
++                   LV2_PATH=str(app / 'Contents/lib/LV2'))
++        deadline = time.monotonic() + a.timeout
++        def run(name, args):
++            entry = {'name': name, 'status': 'running'}
++            report['stages'].append(entry); save()
++            with (work / (name + '.log')).open('wb') as log:
++                process = subprocess.Popen(list(map(str, args)), env=env, cwd=work,
++                                           stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
++                try:
++                    process.wait(timeout=max(0.1, deadline - time.monotonic()))
++                except BaseException:
++                    # Only this newly launched process group is terminated.
++                    try: os.killpg(process.pid, signal.SIGTERM)
++                    except ProcessLookupError: pass
++                    try: process.wait(timeout=5)
++                    except subprocess.TimeoutExpired:
++                        try: os.killpg(process.pid, signal.SIGKILL)
++                        except ProcessLookupError: pass
++                        process.wait(timeout=5)
++                    raise
++            entry['exitCode'] = process.returncode
++            entry['status'] = 'passed' if process.returncode == 0 else 'failed'; save()
++            if process.returncode: raise RuntimeError('Stage failed: ' + name)
++        lib = app / 'Contents/lib'
++        session = work / 'session'
++        script = Path(__file__).with_name('ozone_probe.lua')
++        settings_file = work / 'requested-settings.tsv'
++        settings_file.write_text(''.join(f'{label}\t{value}\n' for label, value in settings))
++        run('scan', [lib / 'ardour-vst3-scanner', '-v', plugin])
++        run('new-session', [lib / 'ardour9-new_session', '-s', '48000', '-m', '2', session, 'OzoneProbe'])
++        run('import', [lib / 'ardour9-import_audio', session, 'OzoneProbe', source])
++        run('insert', [lib / 'ardour9-lua', '--', script, session, 'insert', work / 'insert.tsv', a.plugin_name, a.preset_label, settings_file])
++        state = session / 'OzoneProbe.ardour'
++        root = ET.parse(state)
++        nodes = root.findall('.//Processor[@type="vst3"]')
++        if len(nodes) != 1: raise RuntimeError('Expected exactly one saved VST3 processor')
++        # Keep potentially large opaque project state in a private artifact,
++        # rather than embedding it in a summary intended for brief readback.
++        processor_state = work / 'saved-processor.xml'
++        processor_state.write_text(ET.tostring(nodes[0], encoding='unicode'))
++        report['savedProcessorState'] = {'path':str(processor_state), 'sha256':digest(processor_state)}
++        processed_state = work / 'processed-state.ardour'
++        processed_state.write_bytes(state.read_bytes())
++        report['sessionStateSha256'] = digest(state)
++        report['processedSessionState'] = str(processed_state); save()
++        run('reopen', [lib / 'ardour9-lua', '--', script, session, 'reopen', work / 'reopen.tsv', a.plugin_name])
++        report['parameterStateRetained'] = (work / 'insert.tsv').read_text().split('name\t', 1)[1] == (work / 'reopen.tsv').read_text().split('name\t', 1)[1]
++        if not report['parameterStateRetained']: raise RuntimeError('Reopened parameter/latency state changed')
++        output = work / 'candidate.wav'
++        run('export', [lib / 'ardour9-export', '-b', '24', '-s', '48000', '-o', output, session, 'OzoneProbe'])
++        with wave.open(str(output), 'rb') as stream:
++            report['output'] = {'frames': stream.getnframes(), 'channels': stream.getnchannels(),
++                                'sampleRate': stream.getframerate(), 'bytesPerSample': stream.getsampwidth(),
++                                'sha256': digest(output)}
++        if any(report['output'][k] != v for k, v in {'frames':576000,'channels':2,'sampleRate':48000,'bytesPerSample':3}.items()):
++            raise RuntimeError('Output continuity or format mismatch')
++        if settings:
++            run('bypass', [lib / 'ardour9-lua', '--', script, session, 'bypass', work / 'bypass.tsv', a.plugin_name])
++            reference = work / 'bypassed.wav'
++            run('export-bypassed', [lib / 'ardour9-export', '-b', '24', '-s', '48000', '-o', reference, session, 'OzoneProbe'])
++            def samples(path):
++                with wave.open(str(path)) as stream:
++                    if (stream.getnframes(),stream.getframerate(),stream.getnchannels(),stream.getsampwidth()) != (576000,48000,2,3):
++                        raise RuntimeError('Comparison output format mismatch')
++                    data = stream.readframes(stream.getnframes())
++                return [int.from_bytes(data[i:i+3], 'little', signed=True) / 8388608 for i in range(0,len(data),3)]
++            actual, baseline = samples(output), samples(reference)
++            peak = max(abs(v) for v in actual)
++            changed = sum(abs(x-y) > 1/8388608 for x,y in zip(actual,baseline))
++            rms_diff = math.sqrt(sum((x-y)**2 for x,y in zip(actual,baseline))/len(actual))
++            ratios=[]
++            for channel in (0,1):
++                # Steady section excludes silence, pulses and startup.
++                x = actual[3*48000*2+channel:4*48000*2:2]
++                y = baseline[3*48000*2+channel:4*48000*2:2]
++                rx,ry=sum(v*v for v in x),sum(v*v for v in y)
++                ratios.append(10*math.log10(rx/ry) if rx>0 and ry>0 else None)
++            report['signalComparison']={'bypassedSha256':digest(reference), 'changedSamples':changed,
++                'rmsDifference':rms_diff,'processedPeakDbfs':20*math.log10(peak) if peak else None,
++                'clippedSamples':sum(abs(v)>=1 for v in actual), 'steadyGainDbLeftRight':ratios}
++            if changed == 0 or rms_diff < 1e-5: raise RuntimeError('Requested processing produced no measurable signal change')
++            if peak >= 1: raise RuntimeError('Processed synthetic render clipped')
++        if digest(source) != report['sourceSha256'] or digest(binary) != report['pluginIdentity']['binarySha256']:
++            raise RuntimeError('Source or installed plugin changed during test')
++        report['status'] = 'passed-headless-smoke'
++    except BaseException as exc:
++        report['status'] = 'error'; report['error'] = type(exc).__name__ + ': ' + str(exc); save()
++        raise
++    save()
++    print(json.dumps({'status':report['status'], 'workDir':str(work)}))
++
++
++if __name__ == '__main__':
++    main()

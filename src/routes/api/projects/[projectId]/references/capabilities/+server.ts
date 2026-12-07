@@ -1,14 +1,12 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 
 import { platformGuardResponse, requireSentinelActor } from '$lib/auth/platform-guards';
+import { REFERENCE_ASSET_ID_PATTERN, SAFE_SEGMENT_PATTERN } from '$lib/server/safe-segment';
 import {
 	authorizeStudioProject,
 	StudioProjectAccessError
 } from '$lib/server/studio-project-access';
 import { signAssetCapability } from '../../../../../../../workers/assets/capability';
-
-const PROJECT_ID = /^[a-z0-9](?:[a-z0-9_-]{0,126}[a-z0-9])?$/;
-const ASSET_ID = /^ref-[a-f0-9]{32}$/;
 
 interface CapabilityEnv extends App.Env {
 	ASSET_BROKER_BASE_URL?: string;
@@ -21,14 +19,16 @@ export const POST: RequestHandler = async (event) => {
 		const actor = requireSentinelActor(event.locals.user);
 		const tenantRef = event.locals.tenantRef;
 		const projectId = event.params.projectId ?? '';
-		if (!tenantRef || !PROJECT_ID.test(projectId))
+		if (!tenantRef || !SAFE_SEGMENT_PATTERN.test(projectId))
 			return problem('reference_project_invalid', 400, 'Project is invalid');
 		const body = (await event.request.json()) as { assetIds?: unknown };
 		if (
 			!Array.isArray(body.assetIds) ||
 			body.assetIds.length === 0 ||
 			body.assetIds.length > 30 ||
-			!body.assetIds.every((value) => typeof value === 'string' && ASSET_ID.test(value))
+			!body.assetIds.every(
+				(value) => typeof value === 'string' && REFERENCE_ASSET_ID_PATTERN.test(value)
+			)
 		) {
 			return problem('reference_capability_request_invalid', 400, 'Choose valid project images');
 		}
@@ -108,5 +108,5 @@ export const POST: RequestHandler = async (event) => {
 };
 
 function problem(errorClass: string, status: number, message: string): Response {
-	return json({ ok: false, error_class: errorClass, message }, { status });
+	return json({ ok: false, error: errorClass, error_class: errorClass, message }, { status });
 }

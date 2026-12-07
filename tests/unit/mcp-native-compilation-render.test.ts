@@ -13,8 +13,13 @@ import { spawnSync } from 'node:child_process';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { FINALIZE_RENDER_TIMEOUT_FLOOR_MS } from '../../src/lib/compilation/render-options';
 import type { MediaCompilationRenderPlan } from '../../mcp/media-studio.ts';
-import { createNativeCompilationRenderPort } from '../../mcp/native-compilation-render.ts';
+import {
+	createNativeCompilationRenderPort,
+	loudnormFilter,
+	renderTimeoutMs
+} from '../../mcp/native-compilation-render.ts';
 
 const roots: string[] = [];
 const ffmpegAvailable = spawnSync('ffmpeg', ['-version']).status === 0;
@@ -114,6 +119,24 @@ function singleSegmentPlan(root: string): MediaCompilationRenderPlan {
 
 afterEach(() => {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+describe('native renderer per-plan timeout', () => {
+	it('gives a long plan a longer timeout than a short plan when the port is shared', () => {
+		const sharedPortOptions = {};
+
+		expect(renderTimeoutMs(sharedPortOptions, { totalDurationSeconds: 2 })).toBe(
+			FINALIZE_RENDER_TIMEOUT_FLOOR_MS
+		);
+		expect(renderTimeoutMs(sharedPortOptions, { totalDurationSeconds: 600 })).toBe(900_000);
+		expect(renderTimeoutMs(sharedPortOptions, { totalDurationSeconds: 600 })).toBeGreaterThan(
+			renderTimeoutMs(sharedPortOptions, { totalDurationSeconds: 2 })
+		);
+	});
+
+	it('keeps an explicit timeout ahead of the plan-derived one', () => {
+		expect(renderTimeoutMs({ timeoutMs: 30_000 }, { totalDurationSeconds: 600 })).toBe(30_000);
+	});
 });
 
 describe.skipIf(!ffmpegAvailable)('native MCP compilation renderer', () => {
@@ -375,4 +398,22 @@ describe.skipIf(!ffmpegAvailable)('native MCP compilation renderer', () => {
 		const output = join(artifacts, 'compilations', verticalPlan.compilationId, 'output.mp4');
 		expect(existsSync(output)).toBe(true);
 	}, 60_000);
+});
+
+describe('loudness normalization filter', () => {
+	it('uses the operator true peak and keeps targetLufs precedence', () => {
+		expect(loudnormFilter({ targetLufs: -16, truePeakDbtp: -2.5 })).toBe(
+			'loudnorm=I=-16:TP=-2.5:LRA=7'
+		);
+		expect(loudnormFilter({ targetLufs: -23, truePeakDbtp: -1 })).toBe(
+			'loudnorm=I=-23:TP=-1:LRA=7'
+		);
+	});
+
+	it('defaults the restored true peak to -2 and derives the target from the standard', () => {
+		expect(loudnormFilter({ targetStandard: 'broadcast-tv' })).toBe(
+			'loudnorm=I=-23:TP=-2:LRA=7'
+		);
+		expect(loudnormFilter({})).toBe('loudnorm=I=-14:TP=-2:LRA=7');
+	});
 });

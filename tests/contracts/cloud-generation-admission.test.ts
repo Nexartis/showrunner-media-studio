@@ -554,9 +554,9 @@ describe('cloud generation admission', () => {
 				MAX_DAILY_SPEND_USD: '0'
 			})
 		);
-		const body = (await response.json()) as { error: { code: string } };
+		const body = (await response.json()) as { error: string };
 		expect(response.status).toBe(403);
-		expect(body.error.code).toBe('live_generation_forbidden');
+		expect(body.error).toBe('live_generation_forbidden');
 	});
 
 	it('fails closed when cloud spend or bindings are not configured', async () => {
@@ -566,9 +566,9 @@ describe('cloud generation admission', () => {
 				MAX_DAILY_SPEND_USD: '0'
 			})
 		);
-		const body = (await response.json()) as { error: { code: string } };
+		const body = (await response.json()) as { error: string };
 		expect(response.status).toBe(503);
-		expect(body.error.code).toBe('live_generation_misconfigured');
+		expect(body.error).toBe('live_generation_misconfigured');
 	});
 
 	it('ignores a forged request-body authority decision', async () => {

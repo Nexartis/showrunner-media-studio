@@ -7,7 +7,7 @@
 // manifest so a run is resumable and auditable.
 
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { brandVideo, brandedOutputPath, titleFromFileName } from './brand-showrunner-video.mjs';
@@ -77,7 +77,9 @@ function loadPriorResults(resultsPath, force) {
 	try {
 		parsed = JSON.parse(readFileSync(resultsPath, 'utf8'));
 	} catch (error) {
-		console.error(`warning: could not read prior results ${resultsPath}: ${error?.message ?? error}`);
+		console.error(
+			`warning: could not read prior results ${resultsPath}: ${error?.message ?? error}`
+		);
 		return priorBySource;
 	}
 	const priorResults = Array.isArray(parsed) ? parsed : parsed?.results;
@@ -106,7 +108,10 @@ const entries = JSON.parse(readFileSync(manifestPath, 'utf8'));
 if (!Array.isArray(entries)) throw new Error('manifest_must_be_array');
 
 const outDir = resolve(cwd, args.out ?? '.media-studio/branded');
-const resultsPath = resolve(cwd, args.results ?? `${manifestPath.replace(/\.json$/u, '')}.results.json`);
+const resultsPath = resolve(
+	cwd,
+	args.results ?? `${manifestPath.replace(/\.json$/u, '')}.results.json`
+);
 
 const outputPlans = planOutputs(entries, outDir, args.preset);
 const priorBySource = loadPriorResults(resultsPath, force);
@@ -118,10 +123,12 @@ let resumed = 0;
 const startedAt = new Date().toISOString();
 
 function writeResults() {
+	const temp = `${resultsPath}.${process.pid}.tmp`;
 	writeFileSync(
-		resultsPath,
+		temp,
 		JSON.stringify({ startedAt, updatedAt: new Date().toISOString(), ok, failed, results }, null, 2)
 	);
+	renameSync(temp, resultsPath);
 }
 
 for (const [index, entry] of entries.entries()) {
@@ -163,9 +170,9 @@ for (const [index, entry] of entries.entries()) {
 			encoder: entry.encoder,
 			attribution: {
 				title: nonEmpty(entry.title) ?? titleFromFileName(entry.source),
-				creator: nonEmpty(entry.creator) ?? 'AIMVS Creator',
-				platform: args.platform ?? entry.platform ?? 'IG',
-				handles: args.handle ?? entry.handles ?? '@aimvshow'
+				creator: nonEmpty(entry.creator) ?? 'Unknown Creator',
+				platform: args.platform ?? entry.platform ?? 'X',
+				handles: entry.handles !== undefined ? entry.handles : (args.handle ?? '')
 			}
 		});
 		ok += 1;

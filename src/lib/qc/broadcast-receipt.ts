@@ -1,8 +1,15 @@
 /**
  * Local broadcast QC and approval receipt.
  *
- * A receipt binds a measured loudness result to an artifact hash and a named
- * signer. It is not a registry publish, a payment proof, or a trust verdict.
+ * A receipt binds a loudness result to an artifact hash and a named signer.
+ * The builder never probes the artifact itself: `measurementSource` says
+ * whether the values were declared by a tool caller or produced by a real
+ * artifact probe, and the receipt reports that provenance verbatim. A
+ * `probed` claim is an in-process witness only: the caller must pass evidence
+ * binding the probe to this exact artifact digest, and the MCP wire never
+ * exposes `measurementSource` or `probeEvidence`, so a remote tool caller can
+ * never mint probed provenance. It is not a registry publish, a payment proof,
+ * or a trust verdict.
  */
 
 export const FORBIDDEN_CLAIM_WORDS = ['published', 'registered', 'paid', 'trusted'] as const;
@@ -11,6 +18,14 @@ export type ForbiddenClaimWord = (typeof FORBIDDEN_CLAIM_WORDS)[number];
 
 export type NamedLoudnessTarget = 'ebu-r128-tv' | 'atsc-a85' | 'streaming-14';
 export type LoudnessTarget = NamedLoudnessTarget | 'custom';
+
+/** Literal provenance of the loudness values on a receipt. */
+export type MeasurementSource = 'probed' | 'caller-declared';
+
+export interface LoudnessValues {
+	integratedLufs: number;
+	truePeakDbtp: number;
+}
 
 export type BroadcastReceiptStatus = 'pass' | 'fail';
 
@@ -63,6 +78,25 @@ export interface BroadcastReceiptInput {
 	signedAt?: string;
 	/** Judged limits. Omit to use the named target table. */
 	limits?: LoudnessLimits;
+	/**
+	 * Where the loudness values came from. Defaults to `caller-declared`, which
+	 * is the only honest label for values supplied by a tool caller. A real
+	 * artifact probe passes `probed` plus `probeEvidence`.
+	 */
+	measurementSource?: MeasurementSource;
+	/**
+	 * In-process witness required exactly when `measurementSource` is `probed`.
+	 * Its digest must equal this receipt's `artifactSha256` and `measuredAt`
+	 * must be an ISO-8601 instant; otherwise the builder refuses
+	 * `probe_evidence_missing`. `caller-declared` needs no evidence.
+	 */
+	probeEvidence?: BroadcastProbeEvidence;
+}
+
+/** Evidence binding a probe's loudness values to the artifact it measured. */
+export interface BroadcastProbeEvidence {
+	artifactSha256: string;
+	measuredAt: string;
 }
 
 export interface BroadcastApproval {
@@ -77,7 +111,26 @@ export interface BroadcastReceipt {
 	status: BroadcastReceiptStatus;
 	artifactSha256: string;
 	target: LoudnessTarget;
-	measured: { integratedLufs: number; truePeakDbtp: number };
+	/**
+	 * Loudness values supplied to the receipt builder. Retained field name for
+	 * every existing consumer; `measurementSource` is the authoritative
+	 * provenance and `probedValues` is present only for a real probe.
+	 */
+	declared: LoudnessValues;
+	/**
+	 * Probe-derived values, present exactly when `measurementSource` is
+	 * `probed`. A caller-declared receipt never carries this field, so a
+	 * declared value can never be read as probed evidence.
+	 */
+	probedValues?: LoudnessValues;
+	/** Literal provenance of the loudness values on this receipt. */
+	measurementSource: MeasurementSource;
+	/**
+	 * In-process witness for `probed` provenance. Present exactly when
+	 * `measurementSource` is `probed`; it binds the probe values to this exact
+	 * artifact digest and the instant the probe ran.
+	 */
+	probeEvidence?: BroadcastProbeEvidence;
 	limits: LoudnessLimits;
 	approval: BroadcastApproval | null;
 	allowedClaims: readonly ['declared-signer-name'] | readonly [];
@@ -117,14 +170,24 @@ export function buildBroadcastReceipt(input: BroadcastReceiptInput): BroadcastRe
 				}
 			: null;
 
+	const measurementSource: MeasurementSource = input.measurementSource ?? 'caller-declared';
+	const probeEvidence =
+		measurementSource === 'probed'
+			? assertProbeEvidence(input.probeEvidence, artifactSha256)
+			: undefined;
+	const values: LoudnessValues = {
+		integratedLufs: input.integratedLufs,
+		truePeakDbtp: input.truePeakDbtp
+	};
+
 	return {
 		status,
 		artifactSha256,
 		target: input.target,
-		measured: {
-			integratedLufs: input.integratedLufs,
-			truePeakDbtp: input.truePeakDbtp
-		},
+		declared: values,
+		...(measurementSource === 'probed' ? { probedValues: { ...values } } : {}),
+		measurementSource,
+		...(probeEvidence !== undefined ? { probeEvidence } : {}),
 		limits,
 		approval,
 		allowedClaims: approval ? ['declared-signer-name'] : [],
@@ -140,6 +203,26 @@ function assertIsoSignedAt(value: string): string {
 		throw new Error('signed_at_invalid');
 	}
 	return signedAt;
+}
+
+/**
+ * A `probed` label is a claim about the bytes, so it is only accepted with an
+ * in-process witness: the digest the probe read must be THIS artifact and the
+ * instant must be parseable. A caller-declared receipt passes no evidence.
+ */
+function assertProbeEvidence(
+	evidence: BroadcastProbeEvidence | undefined,
+	artifactSha256: string
+): BroadcastProbeEvidence {
+	if (evidence === undefined) throw new Error('probe_evidence_missing');
+	const digest =
+		typeof evidence.artifactSha256 === 'string' ? evidence.artifactSha256.trim().toLowerCase() : '';
+	const measuredAt = typeof evidence.measuredAt === 'string' ? evidence.measuredAt.trim() : '';
+	if (digest !== artifactSha256) throw new Error('probe_evidence_missing');
+	if (!ISO_SIGNED_AT.test(measuredAt) || !Number.isFinite(Date.parse(measuredAt))) {
+		throw new Error('probe_evidence_missing');
+	}
+	return { artifactSha256: digest, measuredAt };
 }
 
 function freezeLimits(target: LoudnessTarget): LoudnessLimits {

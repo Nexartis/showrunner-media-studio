@@ -1,17 +1,24 @@
 import type { RequestHandler } from './$types';
 
-import { requireSentinelActor } from '$lib/auth/platform-guards';
+import {
+	PlatformGuardError,
+	platformGuardResponse,
+	requireSentinelActor
+} from '$lib/auth/platform-guards';
+import { REFERENCE_ASSET_ID_PATTERN, SAFE_SEGMENT_PATTERN } from '$lib/server/safe-segment';
 import { authorizeStudioProject } from '$lib/server/studio-project-access';
-
-const PROJECT_ID = /^[a-z0-9](?:[a-z0-9_-]{0,126}[a-z0-9])?$/;
-const ASSET_ID = /^ref-[a-f0-9]{32}$/;
 
 export const GET: RequestHandler = async (event) => {
 	try {
 		const actor = requireSentinelActor(event.locals.user);
 		const tenantRef = event.locals.tenantRef;
 		const { projectId, assetId } = event.params;
-		if (!tenantRef || !PROJECT_ID.test(projectId) || !ASSET_ID.test(assetId)) return missing();
+		if (
+			!tenantRef ||
+			!SAFE_SEGMENT_PATTERN.test(projectId) ||
+			!REFERENCE_ASSET_ID_PATTERN.test(assetId)
+		)
+			return missing();
 
 		const localStore = event.locals.platformServices?.localControlPlane;
 		if (actor.id === 'local-sidecar-operator' && localStore) {
@@ -47,14 +54,29 @@ export const GET: RequestHandler = async (event) => {
 				'content-security-policy': "default-src 'none'; sandbox"
 			}
 		});
-	} catch {
+	} catch (error) {
+		if (error instanceof PlatformGuardError) return platformGuardResponse(error);
+		// Authorization and lookup failures are indistinguishable to the caller:
+		// a 404 never confirms that an asset exists in another tenant/project.
 		return missing();
 	}
 };
 
 function missing(): Response {
-	return new Response('Reference not found', {
-		status: 404,
-		headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
-	});
+	return new Response(
+		JSON.stringify({
+			ok: false,
+			error: 'reference_not_found',
+			error_class: 'reference_not_found',
+			message: 'The reference image was not found.'
+		}),
+		{
+			status: 404,
+			headers: {
+				'content-type': 'application/json',
+				'cache-control': 'no-store',
+				'x-content-type-options': 'nosniff'
+			}
+		}
+	);
 }

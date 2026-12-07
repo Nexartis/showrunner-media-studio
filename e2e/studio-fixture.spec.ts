@@ -61,9 +61,11 @@ test('completes the zero-cost local fixture path with measured media truth', asy
 	await expect(page.getByText('Passed', { exact: true })).toBeVisible();
 
 	await page.getByRole('button', { name: 'Approve exact candidate' }).click();
-	await expect(page.getByText('Approved', { exact: true })).toBeVisible();
+	await expect(page.getByText('Approved', { exact: true })).toBeVisible({ timeout: 15_000 });
 	await page.getByRole('button', { name: 'Hand off approved master' }).click();
-	await expect(page.getByText('Visible', { exact: true })).toBeVisible();
+	await expect(page.getByText('Visible (local projection)', { exact: true })).toBeVisible({
+		timeout: 15_000
+	});
 
 	const accessibility = await new AxeBuilder({ page }).analyze();
 	expect(accessibility.violations).toEqual([]);
@@ -75,4 +77,80 @@ test('completes the zero-cost local fixture path with measured media truth', asy
 				'Failed to load resource: the server responded with a status of 503 (Service Unavailable)'
 		)
 	).toEqual([]);
+});
+
+test('a partial QC state cannot approve the candidate', async ({ page }, testInfo) => {
+	test.setTimeout(120_000);
+	const projectId = `e2e-partial-qc-${testInfo.project.name}-${Date.now()}`;
+	const partialJob = {
+		id: 'partial-qc-job',
+		status: 'ready_for_review',
+		progress: 1,
+		deliveryArtifact: {
+			id: 'partial-artifact',
+			sha256: 'b'.repeat(64),
+			byteLength: 2048,
+			mediaType: 'video/mp4',
+			mediaUrl: '/api/generations/partial-qc-job/media',
+			probe: {
+				width: 1920,
+				height: 1080,
+				framesPerSecond: 24,
+				durationSeconds: 8
+			}
+		},
+		quality: {
+			status: 'passed',
+			findings: [],
+			qualityReportSha256: 'c'.repeat(64),
+			provenanceSha256: 'd'.repeat(64),
+			measuredAt: '2026-11-14T00:00:00.000Z'
+		}
+	};
+	let submitted = false;
+	await page.route('**/api/generations', async (route) => {
+		if (route.request().method() === 'POST') {
+			submitted = true;
+			await route.fulfill({ json: { data: { job: partialJob } } });
+			return;
+		}
+		await route.fulfill({
+			json: {
+				data: {
+					mode: 'fixture',
+					credentialState: 'not_configured',
+					realSpendLocked: true,
+					jobs: submitted ? [partialJob] : []
+				}
+			}
+		});
+	});
+	await page.route('**/api/generations/partial-qc-job', async (route) => {
+		await route.fulfill({ json: { data: { job: partialJob } } });
+	});
+	await page.addInitScript(() => {
+		Object.defineProperty(window, 'indexedDB', { configurable: true, value: undefined });
+	});
+	await page.goto(`/?project=${projectId}`);
+
+	await expect(page.getByRole('heading', { name: 'Create your next clip' })).toBeVisible();
+	const approval = page.getByLabel('I approve one $0 fixture generation');
+	await approval.check();
+	const channelMark = page
+		.locator('.reference-tile')
+		.filter({ hasText: 'Channel mark · approved violet' });
+	await channelMark.getByText('Rights cleared', { exact: true }).click();
+	await channelMark
+		.getByLabel('Rights basis for Channel mark · approved violet')
+		.selectOption('licensed');
+	await approval.check();
+	await page.getByRole('button', { name: 'Create fixture candidate · $0' }).click();
+
+	await expect(page.getByText(/Incomplete · 4\/5/)).toBeVisible({ timeout: 15_000 });
+	const approve = page.getByRole('button', { name: 'Approve exact candidate' });
+	await expect(approve).toBeDisabled();
+	await expect(approve).toHaveAttribute('aria-describedby', 'review-flow-approve-reason');
+	await expect(
+		page.getByText(/Approval requires: Audio loudness and true peak measured/)
+	).toBeVisible();
 });

@@ -1,5 +1,6 @@
 {
 	"service": "musicvideoshow-media-studio",
+	"package_name": "showrunner-media-studio",
 	"version": "1.0.0-rc.0",
 	"runtime": "cloudflare-workers",
 	"local": {
@@ -7,9 +8,14 @@
 		"port": 5176,
 		"health": "/api/health"
 	},
+	"environments": {
+		"dev": "studio-dev.musicvideoshow.ai",
+		"prod": "studio.musicvideoshow.ai (reserved; blocked until a distinct prod D1 database_id is provisioned)"
+	},
 	"workers": [
 		"musicvideoshow-media-studio",
 		"musicvideoshow-media-studio-generation",
-		"musicvideoshow-media-studio-assets"
+		"musicvideoshow-media-studio-assets",
+		"musicvideoshow-media-studio-quality"
 	]
 }

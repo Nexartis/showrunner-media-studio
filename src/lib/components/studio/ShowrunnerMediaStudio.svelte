@@ -1,130 +1,1009 @@
 <!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
-<script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
-	import { resolve } from '$app/paths';
-	import CompilationWorkspace from './CompilationWorkspace.svelte';
-	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
-	import StudioWorkspace from './StudioWorkspace.svelte';
-	import ReviewQueue from './ReviewQueue.svelte';
-	import ShowrunnerSettings from './ShowrunnerSettings.svelte';
-	import RoadmapReviewBoard from './RoadmapReviewBoard.svelte';
-
+<script module lang="ts">
+	/**
+	 * The station registry — the single source of truth for order, labels,
+	 * hotkeys and the Alt+N mapping. The nav, the keyboard handler, the
+	 * deep-link validator and other operator surfaces (HomeDashboard) read it.
+	 */
 	export type ShowrunnerStation =
+		| 'inbox'
+		| 'branding'
+		| 'compiler'
+		| 'master'
+		| 'signal'
+		| 'settings'
+		| 'dj-mix'
+		// Legacy aliases preserved for bookmarks, deep links, and protocol handlers
+		| 'home'
 		| 'command'
+		| 'library'
 		| 'compilation'
+		| 'curation'
 		| 'studio'
 		| 'intake'
 		| 'downloads'
-		| 'team'
-		| 'splitsheets'
 		| 'review'
-		| 'roadmap'
-		| 'settings';
+		| 'splitsheets'
+		| 'final-review';
 
-	interface Props {
-		initialStation?: ShowrunnerStation;
-	}
-
-	let { initialStation = 'command' }: Props = $props();
-
-	interface StationDef {
+	export interface ShowrunnerStationDef {
 		id: ShowrunnerStation;
 		label: string;
 		title: string;
 		hotkey: string;
 	}
 
-	/**
-	 * The station registry — the single source of truth for order, labels,
-	 * hotkeys and the Alt+N mapping. The nav, the keyboard handler and the
-	 * deep-link validator all read this; adding a station is one row.
-	 */
-	const STATIONS: StationDef[] = [
+	/** Primary 5-station Showrunner Media Studio navigation + Settings (contiguous Alt+1..6). */
+	export const STATIONS: ShowrunnerStationDef[] = [
 		{
-			id: 'command',
-			label: 'Command',
-			title: 'Showrunner Command Hub & Submissions',
+			id: 'inbox',
+			label: 'Inbox & Sync',
+			title: 'Showrunner Submissions, Downloads, Local Media Ingest & Weekly Overview',
 			hotkey: 'Alt+1'
 		},
 		{
-			id: 'compilation',
-			label: 'Compilation NLE',
-			title: 'Multi-Track NLE Compilation Timeline & Canvas',
+			id: 'branding',
+			label: 'Brand & Label',
+			title: 'Curator Branding Review, SIGNAL Validation & Creator Attribution Registry',
 			hotkey: 'Alt+2'
 		},
 		{
-			id: 'studio',
-			label: 'Clip Studio',
-			title: 'Clip Generator & Creative Brief Production Studio',
+			id: 'compiler',
+			label: 'Show Compiler',
+			title: 'Unified Media Library, Broadcast Running Order & AI Bumper Studio',
 			hotkey: 'Alt+3'
 		},
 		{
-			id: 'intake',
-			label: 'Intake & QC',
-			title: 'Media Intake & Technical ffprobe QC',
+			id: 'master',
+			label: 'Master & Deliver',
+			title: 'Broadcast Masters, Final Review, Branded Library Sync & Split Sheets',
 			hotkey: 'Alt+4'
 		},
 		{
-			id: 'downloads',
-			label: 'Downloads',
-			title: 'Durable Download Queue & Metadata Packages',
+			id: 'signal',
+			label: 'Research & SIGNAL',
+			title: 'Show-Bound Research Monster, Entity Ontology & SIGNAL Magazine Flipper',
 			hotkey: 'Alt+5'
-		},
-		{
-			id: 'team',
-			label: 'Team',
-			title: 'Producer Team & Review Workload Balancing',
-			hotkey: 'Alt+6'
-		},
-		{
-			id: 'splitsheets',
-			label: 'Split Sheets',
-			title: 'Automated W3C did:webvh Royalty Split Sheets',
-			hotkey: 'Alt+7'
-		},
-		{
-			id: 'review',
-			label: 'Review Queue',
-			title: 'Durable Rights & Quality Review Queue',
-			hotkey: 'Alt+8'
-		},
-		{
-			id: 'roadmap',
-			label: 'Roadmap',
-			title: 'Engineering & Product Roadmap Review Board (Horizons 1–4)',
-			hotkey: 'Alt+9'
 		},
 		{
 			id: 'settings',
 			label: 'Settings',
-			title: 'Operator Preferences & macOS Desktop Levers',
-			hotkey: 'Alt+0'
+			title: 'Operator Preferences, Storage Locations, Providers & Desktop Runtime',
+			hotkey: 'Alt+6'
 		}
 	];
 
-	const STATION_BY_HOTKEY = new Map<string, ShowrunnerStation>(
-		STATIONS.map((station, index) => [String((index + 1) % 10), station.id])
+	const VALID_STATION_IDS = new Set<string>([
+		'inbox',
+		'branding',
+		'compiler',
+		'master',
+		'signal',
+		'settings',
+		'dj-mix',
+		'home',
+		'command',
+		'library',
+		'compilation',
+		'curation',
+		'studio',
+		'intake',
+		'downloads',
+		'review',
+		'splitsheets',
+		'final-review'
+	]);
+
+	/** KeyboardEvent.code → station. Option+digit yields ¡™£… on macOS, so the
+	 * physical code is the only reliable selector. Numpad codes are accepted. */
+	export const STATION_BY_CODE = new Map<string, ShowrunnerStation>(
+		STATIONS.flatMap((station) => {
+			if (!station.hotkey) return [];
+			const digit = station.hotkey.replace(/^Alt\+/, '');
+			return [
+				[`Digit${digit}`, station.id] as [string, ShowrunnerStation],
+				[`Numpad${digit}`, station.id] as [string, ShowrunnerStation]
+			];
+		})
 	);
 
-	function isValidStation(value: string): value is ShowrunnerStation {
-		return STATIONS.some((station) => station.id === value);
+	export function isShowrunnerStation(value: string): value is ShowrunnerStation {
+		return VALID_STATION_IDS.has(value);
 	}
 
-	let currentStation = $state<ShowrunnerStation>('command');
+	export const SHOWRUNNER_TAB_IDS = [
+		'submissions',
+		'downloads',
+		'ingest',
+		'team',
+		'splitsheets'
+	] as const;
+	export type ShowrunnerTabId = (typeof SHOWRUNNER_TAB_IDS)[number];
+	export function isShowrunnerTab(value: string): value is ShowrunnerTabId {
+		return (SHOWRUNNER_TAB_IDS as readonly string[]).includes(value);
+	}
+</script>
+
+<script lang="ts">
+	import { onDestroy, onMount, untrack } from 'svelte';
+	import { pushState } from '$app/navigation';
+	import { resolve } from '$app/paths';
+	import DjMixWorkspace from './DjMixWorkspace.svelte';
+	import { WorkspaceHeader } from '$lib/components/shared';
+	import MasterDeliverWorkspace from './MasterDeliverWorkspace.svelte';
+	import ShowCompilerWorkspace from './ShowCompilerWorkspace.svelte';
+	import ShowrunnerWorkspace from './ShowrunnerWorkspace.svelte';
+	import BrandingReview from './BrandingReview.svelte';
+	import SignalMagazineWorkspace from './SignalMagazineWorkspace.svelte';
+	import HomeDashboard from './HomeDashboard.svelte';
+	import CommandPalette from './CommandPalette.svelte';
+	import ShowrunnerSettings from './ShowrunnerSettings.svelte';
+	import StudioSidebarRail from './StudioSidebarRail.svelte';
+	import AgentCoDriveRail from './AgentCoDriveRail.svelte';
+	import ConnectAgentModal from './ConnectAgentModal.svelte';
+	import { studioLayout } from '$lib/studio/workspace-preferences.svelte';
+	import { setStudioShellHeaderContext } from '$lib/studio/shell-header-context';
+	import AgentPresenceOverlay from './AgentPresenceOverlay.svelte';
+	import {
+		createOperatorTelemetryController,
+		type OperatorTelemetryController
+	} from '$lib/agent/telemetry';
+	import type {
+		AgentOsHubSnapshot,
+		AgentOsStreamEvent,
+		AgentTurnState,
+		AgentUiCommand,
+		DrivingMode
+	} from '$lib/server/agent-os/types';
+	import type {
+		AgentBackendPatch,
+		AgentBackendPublicView
+	} from '$lib/server/agent-os/agent-backend';
+	import EnvironmentSwitcher from './auth/EnvironmentSwitcher.svelte';
+	import SignInPanel from './auth/SignInPanel.svelte';
+	import ShowrunnerPicker from './auth/ShowrunnerPicker.svelte';
+	import DesktopShowrunnerConnectModal, {
+		type DesktopShowrunnerConnection
+	} from './auth/DesktopShowrunnerConnectModal.svelte';
+	import type { DownloadQueueSummary } from '$lib/server/showrunner-downloads';
+	import {
+		envBadgeLabel,
+		hasSiteStep,
+		siteLabelFor,
+		sortSitesDomainFirst
+	} from './auth/environment';
+	import type {
+		DeploymentStudioEnv,
+		SelectedStudioEnv,
+		SelectionView,
+		ShowrunnerSite,
+		StudioSelection
+	} from './auth/types';
+
+	interface Props {
+		initialStation?: ShowrunnerStation;
+		/** Resolved environment from the layout load (SSR value, no flash). */
+		studioEnv?: SelectedStudioEnv;
+		deploymentEnv?: DeploymentStudioEnv;
+		authenticated?: boolean;
+		userEmail?: string | null;
+		/** The server-owned selection (cookie v2: did + slug), never an address. */
+		selection?: StudioSelection | null;
+	}
+
+	const DEFAULT_STATION: ShowrunnerStation = 'compiler';
+	let {
+		initialStation = DEFAULT_STATION,
+		studioEnv = 'local',
+		deploymentEnv = studioEnv,
+		authenticated = studioEnv === 'local',
+		userEmail = null,
+		selection = null
+	}: Props = $props();
+
+	const remote = $derived(studioEnv !== 'local');
+	const envLabel = $derived(envBadgeLabel(studioEnv));
+	let selected = $state<SelectionView | null>(
+		untrack(() =>
+			selection
+				? {
+						did: selection.did,
+						slug: selection.slug,
+						name: selection.slug,
+						siteSlug: selection.siteSlug ?? null,
+						siteLabel: selection.siteLabel ?? null
+					}
+				: null
+		)
+	);
+	let switcherOpen = $state(false);
+	let pickerOpen = $state(false);
+	let desktopConnectOpen = $state(false);
+	let pendingConnectSiteUrl = $state<string | null>(null);
+	let desktopConnection = $state<DesktopShowrunnerConnection | null>(null);
+	let downloadSummary = $state<DownloadQueueSummary | null>(null);
+	let pickerAutoOpened = false;
+
+	interface CatalogSiteHint {
+		siteDid?: string;
+		siteSlug?: string;
+		name?: string;
+		domain?: string;
+		siteOrigin?: string;
+		addressState?: string;
+		status?: string;
+	}
+
+	interface CatalogRowHint {
+		did: string;
+		slug?: string;
+		name?: string;
+		sites?: CatalogSiteHint[];
+	}
+
+	/** Active sites only; a leaked archived row is never a display or a target. */
+	function readSites(row: CatalogRowHint): ShowrunnerSite[] {
+		return (Array.isArray(row.sites) ? row.sites : [])
+			.filter((site) => site.status !== 'archived')
+			.map((site) => ({
+				siteDid: site.siteDid ?? '',
+				siteSlug: site.siteSlug ?? '',
+				name: site.name ?? '',
+				domain: site.domain ?? '',
+				siteOrigin: site.siteOrigin ?? '',
+				addressState:
+					site.addressState === 'ready' || site.addressState === 'invalid'
+						? site.addressState
+						: 'missing'
+			}));
+	}
+
+	/**
+	 * The site label for the badge. The selection cookie carries no site; the
+	 * server re-resolves the primary site on every read (domain-first), so the
+	 * domain-first ready site is the honest default when no site hint is present.
+	 */
+	function resolvedSiteLabel(row: CatalogRowHint, current: StudioSelection): string | null {
+		const sites = readSites(row);
+		if (!hasSiteStep({ sites })) return null;
+		if (current.siteSlug) {
+			const match = sites.find((site) => site.siteSlug === current.siteSlug);
+			if (match) return siteLabelFor({ sites }, match);
+		}
+		const primary = sortSitesDomainFirst(sites.filter((site) => site.addressState === 'ready'))[0];
+		return primary ? siteLabelFor({ sites }, primary) : null;
+	}
+
+	async function resolveSelectionName(): Promise<void> {
+		if (!selection || !remote) return;
+		try {
+			const response = await fetch('/api/showrunners', { headers: { accept: 'application/json' } });
+			if (!response.ok) return;
+			const body = (await response.json()) as { showrunners?: CatalogRowHint[] };
+			const match = body.showrunners?.find((row) => row.did === selection.did);
+			if (match) {
+				selected = {
+					did: selection.did,
+					slug: selection.slug,
+					name: match.name || selection.slug,
+					siteSlug: selection.siteSlug ?? null,
+					siteLabel: resolvedSiteLabel(match, selection)
+				};
+			}
+		} catch {
+			// The slug remains the honest fallback; the picker refreshes the row.
+		}
+	}
+
+	function focusBadge(): void {
+		if (typeof document === 'undefined') return;
+		requestAnimationFrame(() => {
+			document.getElementById('showrunner-badge-button')?.focus();
+		});
+	}
+
+	/** Open the picker once when Inbox is first visited with no selection on remote deployments. */
+	function maybeAutoOpenPicker(station: ShowrunnerStation): void {
+		if (station !== 'inbox' || !remote || !authenticated) return;
+		if (selected || pickerAutoOpened) return;
+		pickerAutoOpened = true;
+		pickerOpen = true;
+	}
+
+	let currentStation = $state<ShowrunnerStation>(DEFAULT_STATION);
+	let inboxSubTab = $state<'downloads' | 'submissions' | 'ingest' | 'overview'>('downloads');
+	let compilerSubView = $state<'order' | 'bumper' | 'review'>('order');
+	let masterSubTab = $state<'final-review' | 'splitsheets' | 'wheels'>('final-review');
+	let signalSubTab = $state<'research' | 'composer' | 'flipper'>('research');
+	let settingsSubTab = $state<'general' | 'storage' | 'providers' | 'agent' | 'runtime'>('general');
+	// Sidebar rail collapse state lives in studioLayout.sidebarExpanded (default slim 52px).
+	let activeShowCompId = $state<string | null>(null);
+	let paletteOpen = $state(false);
+	let codriveOpen = $state(false);
+	let connectAgentOpen = $state(false);
+	let connectAgentInitialTab = $state<'agents' | 'brain'>('agents');
+	let connectAgentFocusProvider = $state<string | null>(null);
+
+	function openConnectAgentModal(
+		tab: 'agents' | 'brain' = 'agents',
+		focusProvider: string | null = null
+	): void {
+		connectAgentInitialTab = tab;
+		connectAgentFocusProvider = focusProvider;
+		connectAgentOpen = true;
+	}
+	let codrivePrefill = $state<{ text: string; seq: number } | null>(null);
+	let activeTurnState = $state<AgentTurnState | null>(null);
+	let agentOsSnapshot = $state<AgentOsHubSnapshot | null>(null);
+	let agentBackend = $state<AgentBackendPublicView | null>(null);
 	let compilationDraftState = $state({ dirty: false, busy: false });
+	let brandingDraftState = $state({ dirty: false, busy: false });
+	let signalDraftState = $state({ dirty: false, busy: false });
+	let djMixDraftState = $state({ dirty: false, busy: false });
 	let stationNotice = $state('');
 	let admittedUrl = '';
-	function admitStation(station: ShowrunnerStation): boolean {
-		if (currentStation !== 'compilation' || station === 'compilation') return true;
-		if (compilationDraftState.busy) {
-			stationNotice = 'Wait for the draft operation to finish before changing stations.';
+	let telemetryController: OperatorTelemetryController | null = null;
+	let agentOsStream: EventSource | null = null;
+	let agentOsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+	let pendingStationUiCommands: Array<{ station: string; cmd: AgentUiCommand }> = [];
+	const MOUNT_BUFFERED_STATIONS = new Set<string>([
+		'inbox',
+		'branding',
+		'compiler',
+		'master',
+		'signal',
+		'settings'
+	]);
+	const mountedStations: Record<string, number> = {};
+	let inboxPendingSubSwap = false;
+
+	function inboxBranchKey(tab: typeof inboxSubTab): 'overview' | 'ingest' | 'workspace' {
+		if (tab === 'overview') return 'overview';
+		if (tab === 'ingest') return 'ingest';
+		return 'workspace';
+	}
+
+	function updateInboxPendingSubSwap(
+		prevStation: ShowrunnerStation,
+		prevTab: typeof inboxSubTab,
+		nextStation: ShowrunnerStation,
+		nextTab: typeof inboxSubTab
+	): void {
+		if (nextStation !== 'inbox') {
+			inboxPendingSubSwap = false;
+			return;
+		}
+		if (prevStation === 'inbox' && inboxBranchKey(prevTab) !== inboxBranchKey(nextTab)) {
+			// Only mark pending when the incoming branch emits `agent-os:station-ready`
+			inboxPendingSubSwap = nextTab === 'overview' || nextTab === 'ingest' || authenticated;
+		}
+	}
+
+	const codriveAgentConnected = $derived(
+		Boolean(agentOsSnapshot?.agents.some((a) => a.transport !== 'internal-director'))
+	);
+	const codrivePendingPrompts = $derived(agentOsSnapshot?.pendingPrompts.length ?? 0);
+
+	const activeSubTab = $derived(
+		currentStation === 'inbox'
+			? inboxSubTab
+			: currentStation === 'compiler'
+				? compilerSubView
+				: currentStation === 'master'
+					? masterSubTab
+					: currentStation === 'signal'
+						? signalSubTab
+						: currentStation === 'settings'
+							? settingsSubTab
+							: null
+	);
+
+	$effect(() => {
+		if (!remote && telemetryController) {
+			telemetryController.updateContext({
+				station: currentStation,
+				subTab: activeSubTab
+			});
+		}
+	});
+
+	function openCodrive(prefillPrompt?: string): void {
+		if (remote) return;
+		codriveOpen = true;
+		const trimmed = prefillPrompt?.trim();
+		if (trimmed) {
+			codrivePrefill = {
+				text: trimmed,
+				seq: (codrivePrefill?.seq ?? 0) + 1
+			};
+		}
+	}
+
+	function applyAgentOsEvent(event: AgentOsStreamEvent): void {
+		if (event.type === 'snapshot') {
+			agentOsSnapshot = event.data;
+			activeTurnState = event.data.activeTurns?.find((t) => t.active) ?? null;
+			telemetryController?.setSignalsEnabled(event.data.signalsEnabled);
+			return;
+		}
+		if (event.type === 'backend_updated') {
+			const incoming = event.data as Partial<AgentBackendPublicView>;
+			agentBackend = {
+				...event.data,
+				anthropicModel: incoming.anthropicModel ?? agentBackend?.anthropicModel ?? 'claude-sonnet-4-20250514',
+				openaiModel: incoming.openaiModel ?? agentBackend?.openaiModel ?? 'gpt-4.1-mini',
+				fireworksModel: incoming.fireworksModel ?? agentBackend?.fireworksModel ?? 'accounts/fireworks/models/kimi-k2-instruct-0905',
+				xaiModel: incoming.xaiModel ?? agentBackend?.xaiModel ?? 'grok-3',
+				groqModel: incoming.groqModel ?? agentBackend?.groqModel ?? 'llama-3.3-70b-versatile',
+				mistralModel: incoming.mistralModel ?? agentBackend?.mistralModel ?? 'mistral-large-latest',
+				deepseekModel: incoming.deepseekModel ?? agentBackend?.deepseekModel ?? 'deepseek-chat',
+				ollamaModel: incoming.ollamaModel ?? agentBackend?.ollamaModel ?? 'llama3.2',
+				ollamaBaseUrl: incoming.ollamaBaseUrl ?? agentBackend?.ollamaBaseUrl ?? 'http://127.0.0.1:11434',
+				hasAnthropicKey: incoming.hasAnthropicKey ?? agentBackend?.hasAnthropicKey ?? false,
+				anthropicKeySource: incoming.anthropicKeySource ?? agentBackend?.anthropicKeySource ?? 'none',
+				anthropicKeyPreview: incoming.anthropicKeyPreview ?? agentBackend?.anthropicKeyPreview ?? null,
+				hasOpenaiKey: incoming.hasOpenaiKey ?? agentBackend?.hasOpenaiKey ?? false,
+				openaiKeySource: incoming.openaiKeySource ?? agentBackend?.openaiKeySource ?? 'none',
+				openaiKeyPreview: incoming.openaiKeyPreview ?? agentBackend?.openaiKeyPreview ?? null,
+				hasFireworksKey: incoming.hasFireworksKey ?? agentBackend?.hasFireworksKey ?? false,
+				fireworksKeySource: incoming.fireworksKeySource ?? agentBackend?.fireworksKeySource ?? 'none',
+				fireworksKeyPreview: incoming.fireworksKeyPreview ?? agentBackend?.fireworksKeyPreview ?? null,
+				hasXaiKey: incoming.hasXaiKey ?? agentBackend?.hasXaiKey ?? false,
+				xaiKeySource: incoming.xaiKeySource ?? agentBackend?.xaiKeySource ?? 'none',
+				xaiKeyPreview: incoming.xaiKeyPreview ?? agentBackend?.xaiKeyPreview ?? null,
+				hasGroqKey: incoming.hasGroqKey ?? agentBackend?.hasGroqKey ?? false,
+				groqKeySource: incoming.groqKeySource ?? agentBackend?.groqKeySource ?? 'none',
+				groqKeyPreview: incoming.groqKeyPreview ?? agentBackend?.groqKeyPreview ?? null,
+				hasMistralKey: incoming.hasMistralKey ?? agentBackend?.hasMistralKey ?? false,
+				mistralKeySource: incoming.mistralKeySource ?? agentBackend?.mistralKeySource ?? 'none',
+				mistralKeyPreview: incoming.mistralKeyPreview ?? agentBackend?.mistralKeyPreview ?? null,
+				hasDeepseekKey: incoming.hasDeepseekKey ?? agentBackend?.hasDeepseekKey ?? false,
+				deepseekKeySource: incoming.deepseekKeySource ?? agentBackend?.deepseekKeySource ?? 'none',
+				deepseekKeyPreview: incoming.deepseekKeyPreview ?? agentBackend?.deepseekKeyPreview ?? null,
+				geminiModels: incoming.geminiModels ?? agentBackend?.geminiModels ?? [],
+				openrouterModels: incoming.openrouterModels ?? agentBackend?.openrouterModels ?? [],
+				anthropicModels: incoming.anthropicModels ?? agentBackend?.anthropicModels ?? [],
+				openaiModels: incoming.openaiModels ?? agentBackend?.openaiModels ?? [],
+				fireworksModels: incoming.fireworksModels ?? agentBackend?.fireworksModels ?? [],
+				xaiModels: incoming.xaiModels ?? agentBackend?.xaiModels ?? [],
+				groqModels: incoming.groqModels ?? agentBackend?.groqModels ?? [],
+				mistralModels: incoming.mistralModels ?? agentBackend?.mistralModels ?? [],
+				deepseekModels: incoming.deepseekModels ?? agentBackend?.deepseekModels ?? []
+			};
+			if (typeof window !== 'undefined') {
+				window.dispatchEvent(new CustomEvent('agent-os:backend-updated', { detail: event.data }));
+			}
+			return;
+		}
+		if (event.type === 'turn_state') {
+			if (agentOsSnapshot) {
+				const others = (agentOsSnapshot.activeTurns ?? []).filter(
+					(t) => t.turnId !== event.data.turnId
+				);
+				const nextTurns = event.data.active ? [...others, event.data] : others;
+				agentOsSnapshot = {
+					...agentOsSnapshot,
+					activeTurns: nextTurns
+				};
+				activeTurnState = event.data.active
+					? event.data
+					: (nextTurns.find((t) => t.active) ?? null);
+			} else {
+				activeTurnState = event.data.active
+					? event.data
+					: activeTurnState?.turnId === event.data.turnId
+						? null
+						: activeTurnState;
+			}
+			return;
+		}
+		if (event.type === 'chat_cleared') {
+			activeTurnState = null;
+			if (agentOsSnapshot) {
+				agentOsSnapshot = { ...agentOsSnapshot, recentChat: [] };
+			}
+			return;
+		}
+		if (!agentOsSnapshot) return;
+		if (event.type === 'mode') {
+			agentOsSnapshot = {
+				...agentOsSnapshot,
+				drivingMode: event.data.drivingMode,
+				wheelHeldByOperator: event.data.wheelHeldByOperator,
+				wheelHeldReason: event.data.wheelHeldReason,
+				wheelHeldUntil: event.data.wheelHeldUntil,
+				signalsEnabled: event.data.signalsEnabled
+			};
+			telemetryController?.setSignalsEnabled(event.data.signalsEnabled);
+		} else if (event.type === 'presence') {
+			agentOsSnapshot = { ...agentOsSnapshot, agents: event.data.agents };
+		} else if (event.type === 'cursor') {
+			agentOsSnapshot = { ...agentOsSnapshot, cursor: event.data };
+		} else if (event.type === 'telemetry') {
+			agentOsSnapshot = { ...agentOsSnapshot, telemetry: event.data };
+		} else if (event.type === 'receipt') {
+			const nextReceipts = [event.data, ...agentOsSnapshot.recentReceipts].slice(0, 80);
+			agentOsSnapshot = { ...agentOsSnapshot, recentReceipts: nextReceipts };
+		} else if (event.type === 'chat') {
+			const existingIdx = agentOsSnapshot.recentChat.findIndex((c) => c.id === event.data.id);
+			const nextChat =
+				existingIdx >= 0
+					? agentOsSnapshot.recentChat.map((c, idx) => (idx === existingIdx ? event.data : c))
+					: [...agentOsSnapshot.recentChat, event.data].slice(-120);
+			agentOsSnapshot = { ...agentOsSnapshot, recentChat: nextChat };
+			if (event.data.prompt?.status === 'pending') {
+				codriveOpen = true;
+			}
+		} else if (event.type === 'prompt') {
+			const prompt = event.data;
+			const nextPending =
+				prompt.status === 'pending'
+					? [...agentOsSnapshot.pendingPrompts.filter((p) => p.promptId !== prompt.promptId), prompt]
+					: agentOsSnapshot.pendingPrompts.filter((p) => p.promptId !== prompt.promptId);
+			const nextChat = agentOsSnapshot.recentChat.map((entry) =>
+				entry.prompt?.promptId === prompt.promptId ? { ...entry, prompt } : entry
+			);
+			agentOsSnapshot = { ...agentOsSnapshot, pendingPrompts: nextPending, recentChat: nextChat };
+			if (prompt.status === 'pending') {
+				codriveOpen = true;
+			}
+		} else if (event.type === 'ui_command') {
+			handleAgentUiCommand(event.data);
+		}
+	}
+
+	function flushPendingStationUiCommands(readyStation: string): void {
+		if (typeof window === 'undefined' || pendingStationUiCommands.length === 0) return;
+		const remaining: Array<{ station: string; cmd: AgentUiCommand }> = [];
+		for (const entry of pendingStationUiCommands) {
+			if (entry.station === readyStation) {
+				window.dispatchEvent(new CustomEvent('agent-os:ui-command', { detail: entry.cmd }));
+			} else {
+				remaining.push(entry);
+			}
+		}
+		pendingStationUiCommands = remaining;
+	}
+
+	function handleStationReady(event: Event): void {
+		const station = (event as CustomEvent<{ station?: string }>).detail?.station;
+		if (station) {
+			mountedStations[station] = (mountedStations[station] ?? 0) + 1;
+			if (station === 'inbox') {
+				inboxPendingSubSwap = false;
+			}
+			flushPendingStationUiCommands(station);
+		}
+	}
+
+	function handleStationUnmounted(event: Event): void {
+		const station = (event as CustomEvent<{ station?: string }>).detail?.station;
+		if (station) {
+			const next = (mountedStations[station] ?? 0) - 1;
+			if (next <= 0) {
+				delete mountedStations[station];
+			} else {
+				mountedStations[station] = next;
+			}
+		}
+	}
+
+	function handleAgentUiCommand(cmd: AgentUiCommand): void {
+		if (cmd.type === 'navigate_station') {
+			const targetStation = typeof cmd.payload.station === 'string' ? cmd.payload.station : '';
+			const tab =
+				typeof cmd.payload.subTab === 'string'
+					? cmd.payload.subTab
+					: typeof cmd.payload.tab === 'string'
+						? cmd.payload.tab
+						: undefined;
+			if (targetStation) {
+				const admitted = setStation(targetStation as ShowrunnerStation, {
+					tab,
+					agentInitiated: true
+				});
+				if (!admitted) return;
+			}
+			return;
+		}
+		if (cmd.type === 'toast') {
+			const msg = typeof cmd.payload.message === 'string' ? cmd.payload.message : '';
+			if (msg) stationNotice = msg;
+			return;
+		}
+		const requestedStation =
+			typeof cmd.payload.station === 'string' && cmd.payload.station
+				? cmd.payload.station
+				: currentStation;
+		if (cmd.type === 'refresh_station' && currentStation !== requestedStation) {
+			return;
+		}
+		const isStationScoped =
+			cmd.type === 'open_drawer' ||
+			cmd.type === 'close_drawers' ||
+			cmd.type === 'select_item' ||
+			cmd.type === 'set_filter' ||
+			cmd.type === 'player_control' ||
+			cmd.type === 'refresh_station';
+		const waitsForMount = MOUNT_BUFFERED_STATIONS.has(requestedStation);
+		const waitingOnInboxSwap = requestedStation === 'inbox' && inboxPendingSubSwap;
+		if (
+			isStationScoped &&
+			waitsForMount &&
+			(currentStation !== requestedStation ||
+				(mountedStations[requestedStation] ?? 0) <= 0 ||
+				waitingOnInboxSwap)
+		) {
+			pendingStationUiCommands.push({ station: requestedStation, cmd });
+			if (pendingStationUiCommands.length > 20) {
+				pendingStationUiCommands = pendingStationUiCommands.slice(-20);
+			}
+			return;
+		}
+		if (typeof window !== 'undefined') {
+			window.dispatchEvent(new CustomEvent('agent-os:ui-command', { detail: cmd }));
+		}
+	}
+
+	function connectAgentOsStream(): void {
+		if (remote || typeof window === 'undefined' || typeof EventSource === 'undefined') return;
+		if (agentOsReconnectTimer) {
+			clearTimeout(agentOsReconnectTimer);
+			agentOsReconnectTimer = null;
+		}
+		agentOsStream?.close();
+		const es = new EventSource('/api/local/agent-os/stream');
+		es.onmessage = (msg) => {
+			try {
+				const parsed = JSON.parse(msg.data) as AgentOsStreamEvent;
+				applyAgentOsEvent(parsed);
+			} catch {
+				// Ignore malformed frames
+			}
+		};
+		es.onerror = () => {
+			if (es.readyState === EventSource.CLOSED && !agentOsReconnectTimer) {
+				agentOsReconnectTimer = setTimeout(() => {
+					agentOsReconnectTimer = null;
+					connectAgentOsStream();
+				}, 2000);
+			}
+		};
+		agentOsStream = es;
+	}
+
+	async function probeAgentBackend(): Promise<void> {
+		if (remote) return;
+		try {
+			const res = await fetch('/api/local/agent-os/backend', {
+				headers: { accept: 'application/json' }
+			});
+			if (!res.ok) return;
+			const body = (await res.json()) as { ok?: boolean; backend?: AgentBackendPublicView };
+			if (body.ok && body.backend) {
+				agentBackend = body.backend;
+			}
+		} catch {
+			// Local backend config unavailable on remote builds
+		}
+	}
+
+	async function saveAgentBackend(patch: AgentBackendPatch): Promise<AgentBackendPublicView> {
+		const res = await fetch('/api/local/agent-os/backend', {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(patch)
+		});
+		const body = (await res.json().catch(() => null)) as {
+			ok?: boolean;
+			backend?: AgentBackendPublicView;
+			message?: string;
+		} | null;
+		if (!res.ok || !body?.ok || !body.backend) {
+			throw new Error(body?.message || `Failed to save agent backend (HTTP ${res.status}).`);
+		}
+		agentBackend = body.backend;
+		return body.backend;
+	}
+
+	async function testAgentBackend(): Promise<{
+		ok: boolean;
+		latencyMs: number;
+		replyPreview?: string;
+		error?: string;
+	}> {
+		const res = await fetch('/api/local/agent-os/backend', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({})
+		});
+		const body = (await res.json().catch(() => null)) as {
+			ok?: boolean;
+			backend?: AgentBackendPublicView;
+			test?: { ok: boolean; latencyMs: number; replyPreview?: string; error?: string };
+		} | null;
+		if (body?.backend) agentBackend = body.backend;
+		if (!body?.test) {
+			return { ok: false, latencyMs: 0, error: `Backend test failed (HTTP ${res.status}).` };
+		}
+		return body.test;
+	}
+
+	async function sendCodriveMessage(text: string, signal?: AbortSignal): Promise<void> {
+		const res = await fetch('/api/local/agent-os/chat', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ kind: 'message', text }),
+			signal
+		});
+		const body = (await res.json().catch((error: unknown) => {
+			if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+				throw error;
+			}
+			return null;
+		})) as {
+			ok?: boolean;
+			message?: string;
+			entry?: AgentOsHubSnapshot['recentChat'][number];
+			reply?: AgentOsHubSnapshot['recentChat'][number] | null;
+		} | null;
+		if (!res.ok || !body?.ok) {
+			throw new Error(body?.message || `Co-Drive chat failed (HTTP ${res.status}).`);
+		}
+		// Ensure both operator message and agent reply appear immediately even if SSE lags
+		if (agentOsSnapshot) {
+			const incoming = [body.entry, body.reply].filter(
+				(e): e is AgentOsHubSnapshot['recentChat'][number] => Boolean(e)
+			);
+			if (incoming.length > 0) {
+				let nextChat = [...agentOsSnapshot.recentChat];
+				for (const item of incoming) {
+					const idx = nextChat.findIndex((c) => c.id === item.id);
+					if (idx >= 0) nextChat[idx] = item;
+					else nextChat.push(item);
+				}
+				agentOsSnapshot = { ...agentOsSnapshot, recentChat: nextChat.slice(-120) };
+			}
+		}
+	}
+
+	async function abortCodriveTurn(): Promise<void> {
+		const res = await fetch('/api/local/agent-os/chat', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ kind: 'abort' })
+		});
+		const body = (await res.json().catch(() => null)) as { ok?: boolean; message?: string } | null;
+		if (!res.ok || body?.ok === false) {
+			throw new Error(body?.message || `Failed to abort Co-Drive turn (HTTP ${res.status}).`);
+		}
+		activeTurnState = null;
+	}
+
+	async function clearCodriveThread(): Promise<void> {
+		const res = await fetch('/api/local/agent-os/chat', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ kind: 'clear_history' })
+		});
+		const body = (await res.json().catch(() => null)) as { ok?: boolean; message?: string } | null;
+		if (!res.ok || body?.ok === false) {
+			throw new Error(body?.message || `Failed to clear Co-Drive thread (HTTP ${res.status}).`);
+		}
+		activeTurnState = null;
+		if (agentOsSnapshot) {
+			agentOsSnapshot = { ...agentOsSnapshot, recentChat: [] };
+		}
+	}
+
+	async function respondCodrivePrompt(promptId: string, optionId: string): Promise<void> {
+		const res = await fetch('/api/local/agent-os/chat', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ kind: 'prompt_response', promptId, optionId })
+		});
+		const body = (await res.json().catch(() => null)) as {
+			ok?: boolean;
+			message?: string;
+			prompt?: AgentOsHubSnapshot['pendingPrompts'][number];
+		} | null;
+		if (body?.prompt && agentOsSnapshot) {
+			const updated = body.prompt;
+			agentOsSnapshot = {
+				...agentOsSnapshot,
+				pendingPrompts: agentOsSnapshot.pendingPrompts.filter((p) => p.promptId !== updated.promptId),
+				recentChat: agentOsSnapshot.recentChat.map((entry) =>
+					entry.prompt?.promptId === updated.promptId ? { ...entry, prompt: updated } : entry
+				)
+			};
+		}
+		if (!res.ok) {
+			throw new Error(body?.message || `Prompt response failed (HTTP ${res.status}).`);
+		}
+	}
+
+	async function postCodriveMode(payload: Record<string, unknown>): Promise<void> {
+		await fetch('/api/local/agent-os/mode', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(payload)
+		});
+	}
+
+	async function setCodriveMode(drivingMode: DrivingMode): Promise<void> {
+		await postCodriveMode({ drivingMode });
+	}
+
+	async function takeCodriveWheel(): Promise<void> {
+		await postCodriveMode({ action: 'take_wheel' });
+	}
+
+	async function resumeCodriveAgent(): Promise<void> {
+		await postCodriveMode({ action: 'resume_agent' });
+	}
+
+	async function toggleCodriveSignals(enabled: boolean): Promise<void> {
+		telemetryController?.setSignalsEnabled(enabled);
+		await postCodriveMode({ signalsEnabled: enabled });
+	}
+
+	interface NormalizedStation {
+		station: ShowrunnerStation;
+		inboxSubTab?: typeof inboxSubTab;
+		compilerSubView?: typeof compilerSubView;
+		masterSubTab?: typeof masterSubTab;
+		signalSubTab?: typeof signalSubTab;
+		settingsSubTab?: typeof settingsSubTab;
+	}
+
+	/** Pure station + sub-tab resolver — never mutates state until admitStation succeeds. */
+	function normalizeStation(
+		raw: ShowrunnerStation,
+		tab?: string,
+		finalReview?: boolean
+	): NormalizedStation {
+		if (raw === 'home') return { station: 'inbox', inboxSubTab: 'overview' };
+		if (raw === 'command') {
+			if (tab === 'splitsheets') return { station: 'master', masterSubTab: 'splitsheets' };
+			if (tab === 'downloads' || tab === 'ingest' || tab === 'overview') {
+				return { station: 'inbox', inboxSubTab: tab };
+			}
+			return { station: 'inbox', inboxSubTab: 'submissions' };
+		}
+		if (raw === 'downloads') return { station: 'inbox', inboxSubTab: 'downloads' };
+		if (raw === 'intake') return { station: 'inbox', inboxSubTab: 'ingest' };
+		if (raw === 'review') return { station: 'compiler', compilerSubView: 'review' };
+		if (raw === 'library' || raw === 'curation') {
+			return { station: 'compiler', compilerSubView: 'order' };
+		}
+		if (raw === 'compilation') {
+			return finalReview
+				? { station: 'master', masterSubTab: 'final-review' }
+				: { station: 'compiler', compilerSubView: 'order' };
+		}
+		if (raw === 'studio') return { station: 'compiler', compilerSubView: 'bumper' };
+		if (raw === 'splitsheets') return { station: 'master', masterSubTab: 'splitsheets' };
+		if (raw === 'final-review') return { station: 'master', masterSubTab: 'final-review' };
+		if (raw === 'inbox') {
+			if (tab === 'review') return { station: 'compiler', compilerSubView: 'review' };
+			return {
+				station: 'inbox',
+				...(tab === 'downloads' ||
+				tab === 'ingest' ||
+				tab === 'overview' ||
+				tab === 'submissions'
+					? { inboxSubTab: tab }
+					: {})
+			};
+		}
+		if (raw === 'branding') {
+			return { station: 'branding' };
+		}
+		if (raw === 'compiler') {
+			if (finalReview) return { station: 'master', masterSubTab: 'final-review' };
+			return {
+				station: 'compiler',
+				...(tab === 'bumper' || tab === 'order' || tab === 'review'
+					? { compilerSubView: tab }
+					: tab === 'nle'
+						? { compilerSubView: 'order' as const }
+						: {})
+			};
+		}
+		if (raw === 'master') {
+			return {
+				station: 'master',
+				...(tab === 'wheels' || tab === 'final-review' || tab === 'splitsheets'
+					? { masterSubTab: tab }
+					: {})
+			};
+		}
+		if (raw === 'signal') {
+			return {
+				station: 'signal',
+				...(tab === 'research' || tab === 'composer' || tab === 'flipper'
+					? { signalSubTab: tab }
+					: tab === 'magazine'
+						? { signalSubTab: 'composer' as const }
+						: {})
+			};
+		}
+		if (raw === 'settings') {
+			return {
+				station: 'settings',
+				...(tab === 'general' ||
+				tab === 'storage' ||
+				tab === 'providers' ||
+				tab === 'agent' ||
+				tab === 'runtime'
+					? { settingsSubTab: tab }
+					: {})
+			};
+		}
+		return { station: raw };
+	}
+
+	function applyNormalizedSubTabs(normalized: NormalizedStation): void {
+		if (normalized.inboxSubTab) inboxSubTab = normalized.inboxSubTab;
+		if (normalized.compilerSubView) compilerSubView = normalized.compilerSubView;
+		if (normalized.masterSubTab) masterSubTab = normalized.masterSubTab;
+		if (normalized.signalSubTab) signalSubTab = normalized.signalSubTab;
+		if (normalized.settingsSubTab) settingsSubTab = normalized.settingsSubTab;
+	}
+
+	function activeTabForUrl(station: ShowrunnerStation): string | undefined {
+		if (station === 'inbox') return inboxSubTab === 'downloads' ? undefined : inboxSubTab;
+		if (station === 'compiler') return compilerSubView === 'order' ? undefined : compilerSubView;
+		if (station === 'master') return masterSubTab === 'final-review' ? undefined : masterSubTab;
+		if (station === 'signal') return signalSubTab === 'research' ? undefined : signalSubTab;
+		if (station === 'settings') return settingsSubTab === 'general' ? undefined : settingsSubTab;
+		return undefined;
+	}
+
+	function admitStation(
+		station: ShowrunnerStation,
+		options: { agentInitiated?: boolean } = {}
+	): boolean {
+		if (currentStation === station) return true;
+		const leavingCompilation = currentStation === 'compiler' && station !== 'compiler';
+		const leavingBranding = currentStation === 'branding' && station !== 'branding';
+		const leavingSignal = currentStation === 'signal' && station !== 'signal';
+		const leavingDjMix = currentStation === 'dj-mix' && station !== 'dj-mix';
+		if (!leavingCompilation && !leavingBranding && !leavingSignal && !leavingDjMix) return true;
+		const draftState = leavingDjMix
+			? djMixDraftState
+			: leavingSignal
+				? signalDraftState
+				: leavingCompilation
+					? compilationDraftState
+					: brandingDraftState;
+		if (draftState.busy) {
+			stationNotice = 'Wait for the current operation to finish before changing stations.';
 			return false;
 		}
-		if (compilationDraftState.dirty && !window.confirm('Leave with unsaved draft edits?')) {
-			stationNotice = 'Stayed on the compilation. Your unsaved edits are preserved.';
-			return false;
+		if (draftState.dirty) {
+			// NEVER freeze the WebView with blocking window.confirm() on agent-initiated navigation!
+			if (options.agentInitiated) {
+				stationNotice = `Kept you in the editor — save or discard unsaved edits before switching to ${stationLabel(station)}.`;
+				return false;
+			}
+			if (
+				!window.confirm(
+					leavingBranding
+						? 'Leave with unsaved label edits?'
+						: leavingSignal
+							? 'Leave with unsaved SIGNAL editorial edits?'
+							: 'Leave with unsaved draft edits?'
+				)
+			) {
+				stationNotice = 'Stayed in the editor. Your unsaved edits are preserved.';
+				return false;
+			}
 		}
-		compilationDraftState = { dirty: false, busy: false };
+		if (leavingCompilation) compilationDraftState = { dirty: false, busy: false };
+		if (leavingBranding) brandingDraftState = { dirty: false, busy: false };
+		if (leavingSignal) signalDraftState = { dirty: false, busy: false };
+		if (leavingDjMix) djMixDraftState = { dirty: false, busy: false };
 		stationNotice = '';
 		return true;
 	}
@@ -138,7 +1017,7 @@
 		runtime?: string;
 		environment?: string;
 		platform?: string;
-		hardwareAcceleration?: 'videotoolbox' | 'software' | 'unknown';
+		hardwareAcceleration?: 'videotoolbox' | 'nvenc' | 'vaapi' | 'software' | 'unknown';
 		checkedAt?: string;
 	}
 
@@ -155,8 +1034,12 @@
 		switch (health.hardwareAcceleration) {
 			case 'videotoolbox':
 				return { text: 'VIDEOTOOLBOX HW', title: 'Apple VideoToolbox hardware encoding available' };
+			case 'nvenc':
+				return { text: 'NVENC HW', title: 'NVIDIA NVENC hardware encoding available' };
+			case 'vaapi':
+				return { text: 'VAAPI HW', title: 'Linux VA-API hardware encoding available' };
 			case 'software':
-				return { text: 'SOFTWARE ENCODE', title: 'No hardware encoder on this host — libx264' };
+				return { text: 'SOFTWARE ENCODE', title: 'CPU software encoding — libx264' };
 			default:
 				return { text: 'ENCODER UNKNOWN', title: 'Encoder capability not yet reported' };
 		}
@@ -205,14 +1088,14 @@
 		if (typeof window === 'undefined') return null;
 		const params = new URLSearchParams(window.location.search);
 		const stationParam = params.get('station');
-		if (stationParam && isValidStation(stationParam)) return stationParam;
+		if (stationParam && isShowrunnerStation(stationParam)) return stationParam;
 		const protocolTarget = params.get('url') || params.get('protocol') || params.get('uri');
 		if (protocolTarget) {
 			try {
 				const parsed = new URL(protocolTarget);
 				if (parsed.protocol === 'showrunner:' || parsed.protocol === 'aimvs:') {
 					const targetStation = parsed.host || parsed.pathname.replace(/^\//, '');
-					if (targetStation && isValidStation(targetStation)) return targetStation;
+					if (targetStation && isShowrunnerStation(targetStation)) return targetStation;
 				}
 			} catch {
 				// invalid URL target
@@ -221,45 +1104,179 @@
 		return null;
 	}
 
+	/** Remove station/deep-link params that no longer describe a real door. */
+	function cleanStationUrl(): string {
+		const url = new URL(window.location.href);
+		for (const key of ['station', 'url', 'protocol', 'uri', 'connect', 'site']) {
+			url.searchParams.delete(key);
+		}
+		return resolve(`/${url.search}` as '/');
+	}
+
+	function parseConnectSiteParam(raw: string | null): string | null {
+		if (!raw) return null;
+		try {
+			const parsed = new URL(raw.trim());
+			if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+				return parsed.origin;
+			}
+		} catch {
+			// Ignore malformed deep-link site parameter.
+		}
+		return null;
+	}
+
+	/**
+	 * URL cleanup must not abort mount. A native replace is the safe primitive
+	 * here: the target is a dynamic path with query params, which typed SvelteKit
+	 * route resolution cannot express, and the invalid station is not a router
+	 * destination we ever want to reload.
+	 */
+	function replaceUrlSafely(path: string): void {
+		window.setTimeout(() => {
+			window.history.replaceState(null, '', path);
+		}, 0);
+	}
+
+	function stationLabel(station: ShowrunnerStation): string {
+		return STATIONS.find((entry) => entry.id === station)?.label ?? 'Show Compiler';
+	}
+
 	function syncFromUrl(): void {
-		const fromUrl = readStationFromUrl();
-		const requested =
-			fromUrl ??
-			(typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('project')
-				? 'studio'
-				: initialStation);
-		if (!admitStation(requested)) {
-			if (admittedUrl) window.history.replaceState(window.history.state, '', admittedUrl);
+		const params = new URLSearchParams(window.location.search);
+		const rawStation = params.get('station');
+		const tabParam = params.get('tab') ?? undefined;
+		const finalReviewParam = params.get('finalReview') === '1';
+		const compIdParam = params.get('compId')?.trim() || null;
+		if (compIdParam) activeShowCompId = compIdParam;
+
+		// Handle `showrunner://connect?site=https://...` deep link from Showrunner v2.
+		if (rawStation === 'connect' || params.get('connect') === '1') {
+			const siteOrigin = parseConnectSiteParam(params.get('site'));
+			if (!remote) {
+				pendingConnectSiteUrl = siteOrigin;
+				desktopConnectOpen = true;
+			}
+			replaceUrlSafely(cleanStationUrl());
+			currentStation = 'inbox';
+			stationNotice = '';
+			if (typeof window !== 'undefined') admittedUrl = '';
 			return;
 		}
-		if (fromUrl) {
-			currentStation = fromUrl;
-		} else if (
-			typeof window !== 'undefined' &&
-			new URLSearchParams(window.location.search).has('project')
-		) {
-			currentStation = 'studio';
-		} else {
-			currentStation = isValidStation(initialStation) ? initialStation : 'command';
+
+		const fromUrl = readStationFromUrl();
+		const aliasFromUrl = rawStation && !isShowrunnerStation(rawStation) ? STATION_ALIASES[rawStation] : null;
+		const unknownStation = rawStation && !isShowrunnerStation(rawStation) && !aliasFromUrl ? rawStation : null;
+		if (unknownStation) replaceUrlSafely(cleanStationUrl());
+		const rawRequested =
+			fromUrl ??
+			aliasFromUrl?.station ??
+			(params.has('project')
+				? 'studio'
+				: unknownStation
+					? DEFAULT_STATION
+					: isShowrunnerStation(initialStation)
+						? initialStation
+						: DEFAULT_STATION);
+		const normalized = normalizeStation(
+			rawRequested,
+			tabParam ?? aliasFromUrl?.tab,
+			finalReviewParam
+		);
+		const requested = normalized.station;
+		if (!admitStation(requested)) {
+			if (admittedUrl) replaceUrlSafely(resolve(`/${admittedUrl}` as '/'));
+			return;
 		}
-		if (typeof window !== 'undefined') admittedUrl = window.location.href;
+		const prevStation = currentStation;
+		const prevInboxTab = inboxSubTab;
+		applyNormalizedSubTabs(normalized);
+		updateInboxPendingSubSwap(prevStation, prevInboxTab, requested, inboxSubTab);
+		currentStation = requested;
+		if (unknownStation) {
+			stationNotice = `Unknown station “${unknownStation}”. Showing ${stationLabel(currentStation)}.`;
+		} else {
+			stationNotice = '';
+		}
+		maybeAutoOpenPicker(currentStation);
+		if (typeof window !== 'undefined') admittedUrl = unknownStation ? '' : window.location.search;
 	}
 
 	function handleGlobalKeys(event: KeyboardEvent): void {
+		if (event.defaultPrevented) return;
 		if (document.querySelector('dialog[open]')) return;
+		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+			event.preventDefault();
+			paletteOpen = true;
+			return;
+		}
+		if (!remote && (event.metaKey || event.ctrlKey) && event.key === '.') {
+			event.preventDefault();
+			codriveOpen = !codriveOpen;
+			return;
+		}
+		if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'f') {
+			event.preventDefault();
+			studioLayout.toggleFocusMode();
+			return;
+		}
+		if ((event.metaKey || event.ctrlKey) && event.key === '\\') {
+			event.preventDefault();
+			studioLayout.toggleSidebar();
+			return;
+		}
+		if ((event.metaKey || event.ctrlKey) && event.key === ',') {
+			event.preventDefault();
+			setStation('settings');
+			return;
+		}
 		const target = event.target as HTMLElement | null;
-		if (
+		const isEditable =
 			target instanceof HTMLInputElement ||
 			target instanceof HTMLTextAreaElement ||
 			target instanceof HTMLSelectElement ||
-			target?.isContentEditable
-		) {
+			Boolean(target?.isContentEditable);
+		if (!remote && codriveOpen && event.key === 'Escape') {
+			if (isEditable) return;
+			// Yield to modals, popovers, backend panel, and any open station drawer
+			// (`[data-oaei-drawer-open="true"]`) — including when focus is inside
+			// `.codrive-rail`, so the station closes its open drawer cleanly first.
+			if (
+				paletteOpen ||
+				switcherOpen ||
+				pickerOpen ||
+				desktopConnectOpen ||
+				document.querySelector(
+					'dialog[open], [role="dialog"], [aria-modal="true"], [data-testid="codrive-backend-panel"], .runtime-popover, [data-oaei-drawer-open="true"]'
+				)
+			) {
+				return;
+			}
+			event.preventDefault();
+			codriveOpen = false;
+			document.querySelector<HTMLElement>('[data-testid="dock-codrive-button"]')?.focus();
+			return;
+		}
+		if (isEditable) {
 			return;
 		}
 		// Station switching is Alt-only and must not fire while another
 		// modifier is engaged (⌘/Ctrl+digit belongs to the host OS/browser).
 		if (!event.altKey || event.ctrlKey || event.metaKey) return;
-		const station = STATION_BY_HOTKEY.get(event.key);
+		// Alt+- / Alt+= steps global UI font scale smoothly (92%..116%)
+		if (event.code === 'Minus') {
+			event.preventDefault();
+			studioLayout.stepScale(-1);
+			return;
+		}
+		if (event.code === 'Equal') {
+			event.preventDefault();
+			studioLayout.stepScale(1);
+			return;
+		}
+		// Use the physical key code: macOS Option+digit produces ¡™£… as
+		// event.key, so key lookup silently never matches.
+		const station = STATION_BY_CODE.get(event.code);
 		if (station) {
 			event.preventDefault();
 			setStation(station);
@@ -267,437 +1284,582 @@
 	}
 
 	let healthAbort: AbortController | undefined;
+	let headerDownloadPoll: ReturnType<typeof setInterval> | null = null;
+
+	async function probeDesktopConnection(): Promise<void> {
+		if (remote) return;
+		try {
+			const res = await fetch('/api/local/showrunner/connection', {
+				headers: { accept: 'application/json' }
+			});
+			if (!res.ok) return;
+			const body = (await res.json()) as {
+				ok?: boolean;
+				session?: DesktopShowrunnerConnection;
+			};
+			if (body.ok && body.session) {
+				desktopConnection = body.session;
+			}
+		} catch {
+			// Local connection endpoint unavailable; stay disconnected.
+		}
+	}
+
+	async function probeDesktopDownloads(): Promise<void> {
+		if (remote) return;
+		try {
+			const res = await fetch('/api/local/showrunner/downloads', {
+				headers: { accept: 'application/json' }
+			});
+			if (!res.ok) return;
+			const body = (await res.json()) as {
+				ok?: boolean;
+				summary?: DownloadQueueSummary;
+			};
+			if (body.ok && body.summary) {
+				downloadSummary = body.summary;
+			}
+		} catch {
+			// Ignore transient poll errors.
+		}
+	}
 
 	onMount(() => {
+		// Test sentinel: a full document reload increments this counter. SPA
+		// station/tab changes must leave it untouched (no-full-reload invariant).
+		const bootWindow = window as Window & { __studioBoots?: number };
+		bootWindow.__studioBoots = (bootWindow.__studioBoots ?? 0) + 1;
 		syncFromUrl();
 		window.addEventListener('popstate', syncFromUrl);
 		window.addEventListener('keydown', handleGlobalKeys);
+		window.addEventListener('agent-os:station-ready', handleStationReady);
+		window.addEventListener('agent-os:station-unmounted', handleStationUnmounted);
 		healthAbort = new AbortController();
 		void probeHealth(healthAbort.signal);
+		void resolveSelectionName();
+		void probeDesktopConnection();
+		void probeDesktopDownloads();
+		if (!remote) {
+			telemetryController = createOperatorTelemetryController({
+				initialStation: currentStation
+			});
+			connectAgentOsStream();
+			void probeAgentBackend();
+			headerDownloadPoll = setInterval(() => {
+				if (
+					downloadSummary &&
+					(downloadSummary.activeCount > 0 || downloadSummary.queuedCount > 0)
+				) {
+					void probeDesktopDownloads();
+				}
+			}, 2500);
+		}
 	});
 
 	onDestroy(() => {
 		if (typeof window !== 'undefined') {
 			window.removeEventListener('popstate', syncFromUrl);
 			window.removeEventListener('keydown', handleGlobalKeys);
+			window.removeEventListener('agent-os:station-ready', handleStationReady);
+			window.removeEventListener('agent-os:station-unmounted', handleStationUnmounted);
 		}
+		if (agentOsReconnectTimer) clearTimeout(agentOsReconnectTimer);
+		telemetryController?.destroy();
+		telemetryController = null;
+		agentOsStream?.close();
+		agentOsStream = null;
+		if (headerDownloadPoll) clearInterval(headerDownloadPoll);
 		healthAbort?.abort();
 	});
 
+	function activeProjectId(): string | undefined {
+		if (typeof window === 'undefined') return undefined;
+		const params = new URLSearchParams(window.location.search);
+		return params.get('projectId') ?? params.get('project') ?? undefined;
+	}
+
 	/**
 	 * Station changes push a real history entry so the operator's back/forward
-	 * gestures walk the stations they actually visited.
+	 * gestures walk the stations they actually visited. Deep-link extras (a
+	 * project + final-review intent) ride the same SPA history entry so the
+	 * station swap never reloads the document.
 	 */
-	function setStation(station: ShowrunnerStation): void {
-		if (!admitStation(station)) return;
+	const STATION_ALIASES: Record<
+		string,
+		{ station: ShowrunnerStation; tab?: string; label: string }
+	> = {
+		splitsheets: { station: 'master', tab: 'splitsheets', label: 'Split Sheets tab' },
+		'final-review': { station: 'master', tab: 'final-review', label: 'Final Review tab' },
+		team: { station: 'inbox', tab: 'submissions', label: 'Inbox & Sync' }
+	};
+
+	function setStation(
+		station: ShowrunnerStation,
+		options: {
+			projectId?: string;
+			finalReview?: boolean;
+			tab?: string;
+			agentInitiated?: boolean;
+		} = {}
+	): boolean {
+		let fallbackNotice = '';
+		const rawStation = station as string;
+		if (!isShowrunnerStation(rawStation)) {
+			const alias = STATION_ALIASES[rawStation];
+			if (alias) {
+				station = alias.station;
+				options = { ...options, tab: alias.tab };
+			} else {
+				station = DEFAULT_STATION;
+				fallbackNotice = `Unknown station “${rawStation}”. Showing ${stationLabel(DEFAULT_STATION)}.`;
+			}
+		}
+		const normalized = normalizeStation(station, options.tab, options.finalReview);
+		station = normalized.station;
+		if (
+			!admitStation(station, {
+				agentInitiated: options.agentInitiated
+			})
+		) {
+			return false;
+		}
+		const prevStation = currentStation;
+		const prevInboxTab = inboxSubTab;
+		applyNormalizedSubTabs(normalized);
+		updateInboxPendingSubSwap(prevStation, prevInboxTab, station, inboxSubTab);
+		stationNotice = fallbackNotice;
 		currentStation = station;
-		if (typeof window === 'undefined') return;
+		maybeAutoOpenPicker(station);
+		if (typeof window === 'undefined') return true;
 		const url = new URL(window.location.href);
-		if (station === 'command') {
+		if (station === DEFAULT_STATION) {
 			url.searchParams.delete('station');
 		} else {
 			url.searchParams.set('station', station);
 		}
-		window.history.pushState({ station }, '', url.toString());
-		admittedUrl = url.toString();
+		const effectiveTab = options.tab ?? activeTabForUrl(station);
+		if (effectiveTab) url.searchParams.set('tab', effectiveTab);
+		else url.searchParams.delete('tab');
+		if (options.projectId) url.searchParams.set('projectId', options.projectId);
+		if (options.finalReview) url.searchParams.set('finalReview', '1');
+		else url.searchParams.delete('finalReview');
+		pushState(resolve(`/${url.search}` as '/'), { station });
+		admittedUrl = url.search;
+		return true;
 	}
+	setStudioShellHeaderContext({
+		get codriveAvailable() {
+			return !remote;
+		},
+		get codriveOpen() {
+			return codriveOpen;
+		},
+		get codriveAgentConnected() {
+			return codriveAgentConnected;
+		},
+		get codrivePendingPrompts() {
+			return codrivePendingPrompts;
+		},
+		onToggleCodrive: () => {
+			if (!remote) codriveOpen = !codriveOpen;
+		}
+	});
+
+	onMount(() => {
+		studioLayout.hydrate();
+	});
 </script>
 
-<div class="showrunner-media-studio-app">
-	<!-- Unified Desktop Command Header -->
-	<header class="master-header">
-		<div class="brand-block">
-			<a
-				href={resolve('/')}
-				class="brand-link"
-				onclick={(event) => {
-					event.preventDefault();
-					setStation('command');
-				}}
-			>
-				<div class="brand-avatar" aria-hidden="true">
-					<img src="/assets/channel-logo.png" alt="Showrunner Logo" class="brand-logo-img" />
-				</div>
-				<div class="brand-text">
-					<div class="brand-headline">
-						<span class="brand-title">Media Studio</span>
-					</div>
-				</div>
-			</a>
-		</div>
+<div
+	class="showrunner-media-studio-app"
+	data-ui-density={studioLayout.preset}
+	style:--ui-scale={studioLayout.uiScale}
+	class:sidebar-expanded={studioLayout.sidebarExpanded}
+	class:codrive-open={!remote && codriveOpen}
+>
+	<!-- Collapsible Left Studio Sidebar Rail (52px icons ↔ 208px expanded, ⌘\) -->
+	<StudioSidebarRail
+		stations={STATIONS}
+		{currentStation}
+		{studioEnv}
+		{authenticated}
+		{userEmail}
+		{remote}
+		{selected}
+		{envLabel}
+		{desktopConnection}
+		{downloadSummary}
+		{health}
+		healthLabel={HEALTH_LABEL[health.state]}
+		{accelerationLabel}
+		expanded={studioLayout.sidebarExpanded}
+		onToggleExpanded={() => studioLayout.toggleSidebar()}
+		onSelectStation={(station) => setStation(station)}
+		onOpenPalette={() => (paletteOpen = true)}
+		onOpenSwitcher={() => (switcherOpen = true)}
+		onOpenPicker={() => (pickerOpen = true)}
+		onOpenDesktopConnect={() => (desktopConnectOpen = true)}
+		onOpenDownloads={() => setStation('inbox', { tab: 'downloads' })}
+	/>
 
-		<!-- Master Station Switcher -->
-		<nav class="master-station-nav" aria-label="Showrunner workstation stations">
-			{#each STATIONS as station (station.id)}
+	<div class="studio-main-column">
+		{#if stationNotice}
+			<div class="station-notice" role="status">
+				<span>{stationNotice}</span>
 				<button
 					type="button"
-					class="station-nav-btn"
-					class:active={currentStation === station.id}
-					aria-current={currentStation === station.id ? 'page' : undefined}
-					aria-keyshortcuts={station.hotkey}
-					aria-label={station.label}
-					onclick={() => setStation(station.id)}
-					title={`${station.title} (${station.hotkey})`}
+					class="station-notice-dismiss"
+					aria-label="Dismiss notice"
+					onclick={() => (stationNotice = '')}
 				>
-					<span class="btn-text">{station.label}</span>
+					×
 				</button>
-			{/each}
-		</nav>
-
-		<!-- System State & Hardware Status — probed, never asserted -->
-		<div class="system-status-cluster" aria-live="polite" aria-atomic="true">
-			<div class="status-pill-group">
-				<span class="status-indicator {health.state}">
-					<span class="pulse-dot" aria-hidden="true"></span>
-					{HEALTH_LABEL[health.state]}
-				</span>
-				<details class="runtime-details">
-					<summary>Runtime</summary><span
-						class="hardware-pill"
-						class:unknown={health.hardwareAcceleration !== 'videotoolbox'}
-						title={accelerationLabel.title}
-					>
-						{accelerationLabel.text}
-					</span>
-					<p>Last checked: {health.checkedAt ?? 'Not yet reported'}</p>
-				</details>
 			</div>
-		</div>
-	</header>
-	{#if stationNotice}<p class="station-notice" role="status">{stationNotice}</p>{/if}
+		{/if}
+		<CommandPalette
+			open={paletteOpen}
+			onClose={() => (paletteOpen = false)}
+			onNavigate={(intent) => {
+				if (intent.command === 'toggle-codrive') {
+					if (!remote) codriveOpen = !codriveOpen;
+					return;
+				}
+				if (intent.command === 'connect-showrunner') {
+					if (remote) pickerOpen = true;
+					else desktopConnectOpen = true;
+					return;
+				}
+				if (intent.command === 'toggle-sidebar' || intent.command === 'toggle-compact-topbar') {
+					studioLayout.toggleSidebar();
+					return;
+				}
+				if (intent.command === 'toggle-focus-mode') {
+					studioLayout.toggleFocusMode();
+					return;
+				}
+				const station = isShowrunnerStation(intent.station) ? intent.station : DEFAULT_STATION;
+				setStation(station, {
+					finalReview: intent.finalReview,
+					projectId: intent.finalReview ? activeProjectId() : intent.projectId,
+					tab: intent.tab
+				});
+			}}
+		/>
 
-	<!-- Master Viewport Area -->
-	<main class="master-viewport">
-		{#if currentStation === 'command'}
-			<ShowrunnerWorkspace
-				initialTab="submissions"
+		<!-- Deterministic Push-Layout Workspace Frame (Master Viewport + Docked Co-Drive Rail) -->
+		<div class="workspace-frame" class:codrive-open={!remote && codriveOpen}>
+			<main class="master-viewport" aria-label="Active station">
+			{#if currentStation === 'inbox'}
+				<WorkspaceHeader
+					label="Inbox and Sync views"
+					tabs={[
+						{
+							id: 'downloads',
+							label: 'Downloads',
+							...(downloadSummary && downloadSummary.activeCount > 0
+								? { badge: downloadSummary.activeCount }
+								: {})
+						},
+						{ id: 'submissions', label: 'Submissions' },
+						{ id: 'ingest', label: 'Ingest' },
+						{ id: 'overview', label: 'Overview' }
+					]}
+					activeId={inboxSubTab}
+					onSelect={(id) => setStation('inbox', { tab: id })}
+				/>
+			<div class="station-subbody">
+				{#if inboxSubTab === 'overview'}
+					<HomeDashboard
+						onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+						onOpenCodrive={remote ? undefined : openCodrive}
+					/>
+				{:else if inboxSubTab === 'ingest'}
+					<ShowrunnerWorkspace
+						initialTab="ingest"
+						onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+						onOpenCodrive={remote ? undefined : openCodrive}
+						embedded={true}
+						hideTabs={true}
+					/>
+				{:else if !authenticated}
+					<SignInPanel {studioEnv} redirectTo="/?station=inbox" />
+				{:else}
+					{#if remote}
+						<p class="read-only-banner" role="status" data-testid="read-only-banner">
+							Release 1 is read-only — Showrunner writes are closed (<code>write_path_not_open</code
+							>). Reads use your signed-in session.
+						</p>
+					{/if}
+					<ShowrunnerWorkspace
+						initialTab={inboxSubTab === 'downloads' ? 'downloads' : 'submissions'}
+						onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+						onOpenCodrive={remote ? undefined : openCodrive}
+						embedded={true}
+						hideTabs={true}
+						{desktopConnection}
+						onOpenConnect={() => (desktopConnectOpen = true)}
+						onRefreshConnection={() => void probeDesktopConnection()}
+						onDownloadSummaryChange={(next) => (downloadSummary = next)}
+					/>
+				{/if}
+			</div>
+		{:else if currentStation === 'branding'}
+			<BrandingReview
+				onDraftStateChange={(state) => (brandingDraftState = state)}
 				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+				onOpenCodrive={remote ? undefined : openCodrive}
 				embedded={true}
 			/>
-		{:else if currentStation === 'compilation'}
-			<CompilationWorkspace
-				onDraftStateChange={(state) => (compilationDraftState = state)}
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+		{:else if currentStation === 'compiler'}
+			<ShowCompilerWorkspace
+				initialSubView={compilerSubView}
+				showrunnerBaseUrl={desktopConnection?.showrunnerBaseUrl ?? null}
+				onOpenConnect={remote ? undefined : () => (desktopConnectOpen = true)}
+				onActiveCompChange={(compId) => (activeShowCompId = compId)}
+				onDraftStateChange={(state) => (compilationDraftState = { dirty: state.dirty, busy: false })}
+				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+				onOpenCodrive={remote ? undefined : openCodrive}
 				embedded={true}
 			/>
-		{:else if currentStation === 'studio'}
-			<StudioWorkspace
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+		{:else if currentStation === 'master'}
+			<MasterDeliverWorkspace
+				initialTab={masterSubTab}
+				showrunnerBaseUrl={desktopConnection?.showrunnerBaseUrl ?? null}
+				showrunnerName={desktopConnection?.showrunnerName ?? null}
+				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+				onOpenCodrive={remote ? undefined : openCodrive}
 				embedded={true}
 			/>
-		{:else if currentStation === 'intake'}
-			<ShowrunnerWorkspace
-				initialTab="ingest"
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+		{:else if currentStation === 'signal'}
+			<SignalMagazineWorkspace
+				boundCompId={activeShowCompId}
+				initialTab={signalSubTab}
+				onDraftStateChange={(state) => (signalDraftState = state)}
+				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+				onOpenCodrive={remote ? undefined : openCodrive}
 				embedded={true}
 			/>
-		{:else if currentStation === 'downloads'}
-			<ShowrunnerWorkspace
-				initialTab="downloads"
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
-				embedded={true}
-			/>
-		{:else if currentStation === 'team'}
-			<ShowrunnerWorkspace
-				initialTab="team"
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
-				embedded={true}
-			/>
-		{:else if currentStation === 'splitsheets'}
-			<ShowrunnerWorkspace
-				initialTab="splitsheets"
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
-				embedded={true}
-			/>
-		{:else if currentStation === 'review'}
-			<ReviewQueue
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
-				embedded={true}
-			/>
-		{:else if currentStation === 'roadmap'}
-			<RoadmapReviewBoard onNavigateStation={(st) => setStation(st as ShowrunnerStation)} />
+		{:else if currentStation === 'dj-mix'}
+			<WorkspaceHeader label="DJ Mix workstation" title="DJ Mix Workstation" />
+			<div class="station-subbody">
+				<DjMixWorkspace
+					onDraftStateChange={(state) => (djMixDraftState = state)}
+					onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+					embedded={true}
+				/>
+			</div>
 		{:else if currentStation === 'settings'}
 			<ShowrunnerSettings
-				onNavigateStation={(st) => setStation(st as ShowrunnerStation)}
+				initialTab={settingsSubTab}
+				{desktopConnection}
+				onOpenConnect={() => (desktopConnectOpen = true)}
+				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
+				onOpenCodrive={remote ? undefined : openCodrive}
+				onOpenConnectAgent={remote ? undefined : openConnectAgentModal}
 				embedded={true}
 			/>
 		{/if}
-	</main>
+		</main>
+
+		{#if !remote}
+			<AgentCoDriveRail
+				open={codriveOpen}
+				snapshot={agentOsSnapshot}
+				backend={agentBackend}
+				prefillPrompt={codrivePrefill}
+				turnState={activeTurnState}
+				onClose={() => (codriveOpen = false)}
+				onSendMessage={sendCodriveMessage}
+				onAbortTurn={abortCodriveTurn}
+				onClearThread={clearCodriveThread}
+				onRespondPrompt={respondCodrivePrompt}
+				onSetMode={setCodriveMode}
+				onTakeWheel={takeCodriveWheel}
+				onResumeAgent={resumeCodriveAgent}
+				onToggleSignals={toggleCodriveSignals}
+				onSaveBackend={saveAgentBackend}
+				onTestBackend={testAgentBackend}
+				onOpenConnectAgent={openConnectAgentModal}
+				onBackendChanged={(nextBackend) => {
+					agentBackend = nextBackend;
+				}}
+			/>
+		{/if}
+		</div>
+	</div>
+
+	{#if !remote}
+		<ConnectAgentModal
+			open={connectAgentOpen}
+			initialTab={connectAgentInitialTab}
+			focusProvider={connectAgentFocusProvider}
+			onClose={() => {
+				connectAgentOpen = false;
+				connectAgentFocusProvider = null;
+			}}
+			onBackendChanged={(nextBackend) => {
+				agentBackend = nextBackend;
+			}}
+		/>
+	{/if}
+
+	{#if remote}
+		<EnvironmentSwitcher
+			open={switcherOpen}
+			current={studioEnv === 'prod' ? 'prod' : 'dev'}
+			{deploymentEnv}
+			{authenticated}
+			onClose={() => (switcherOpen = false)}
+		/>
+	{/if}
+	<ShowrunnerPicker
+		open={pickerOpen}
+		{studioEnv}
+		{authenticated}
+		preselectedDid={selected?.did ?? null}
+		onClose={() => {
+			pickerOpen = false;
+			focusBadge();
+		}}
+		onSelected={(choice) => {
+			selected = choice;
+		}}
+		onSwitchEnvironment={() => {
+			pickerOpen = false;
+			switcherOpen = true;
+		}}
+		onSignedOut={() => window.location.assign('/api/auth/logout')}
+	/>
+	{#if !remote}
+		<DesktopShowrunnerConnectModal
+			open={desktopConnectOpen}
+			connection={desktopConnection}
+			initialSiteUrl={pendingConnectSiteUrl}
+			onClose={() => {
+				desktopConnectOpen = false;
+				pendingConnectSiteUrl = null;
+			}}
+			onConnected={(next) => {
+				desktopConnection = next;
+				pendingConnectSiteUrl = null;
+				if (next.connected) {
+					setStation('inbox', { tab: 'downloads' });
+				}
+			}}
+		/>
+		<AgentPresenceOverlay cursor={agentOsSnapshot?.cursor ?? null} />
+	{/if}
 </div>
 
 <style>
 	.station-notice {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--space-3);
 		margin: 0;
-		padding: 0.5rem 1rem;
+		padding: 0.45rem 1.25rem;
 		color: var(--color-status-warn);
 		background: var(--color-status-warn-soft);
-		font-size: var(--text-sm);
+		border-bottom: 1px solid var(--color-status-warn-border);
+		font-size: var(--text-xs);
+	}
+	.station-notice-dismiss {
+		border: 0;
+		background: transparent;
+		color: inherit;
+		font-size: var(--text-base);
+		line-height: 1;
+		padding: 0 0.25rem;
+		cursor: pointer;
+		border-radius: var(--radius-sm);
+	}
+	.station-notice-dismiss:hover {
+		background: var(--color-surface-overlay);
+	}
+	.station-subbody {
+		display: flex;
+		flex-direction: column;
+		flex: 1;
+		min-height: 0;
+		overflow: hidden;
 	}
 	/* Palette is token-only. `scripts/design-token-gate.mjs` pins raw-hex debt. */
 	.showrunner-media-studio-app {
+		--codrive-active-width: 0px;
 		display: flex;
-		flex-direction: column;
+		flex-direction: row;
 		height: 100vh;
+		height: 100dvh;
 		background: var(--color-surface-bg);
 		color: var(--color-text-secondary);
 		font-family: var(--font-sans);
 		overflow: hidden;
 	}
 
-	.master-header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		padding: 10px 16px;
-		background: var(--color-surface-sunken);
-		border-bottom: 1px solid var(--color-border-subtle);
-		flex-shrink: 0;
-		gap: 12px;
-	}
-
-	.brand-block {
-		display: flex;
-		align-items: center;
+	.studio-main-column {
+		flex: 1 1 auto;
 		min-width: 0;
-	}
-
-	.brand-link {
+		min-height: 0;
 		display: flex;
-		align-items: center;
-		gap: 12px;
-		text-decoration: none;
-		color: inherit;
-		min-width: 0;
-	}
-
-	.brand-avatar {
-		width: 34px;
-		height: 34px;
-		flex-shrink: 0;
-		border-radius: var(--radius-lg);
-		background: var(--color-surface-card);
-		display: flex;
-		align-items: center;
-		justify-content: center;
+		flex-direction: column;
 		overflow: hidden;
 	}
 
-	.brand-logo-img {
-		width: 24px;
-		height: 24px;
-		object-fit: contain;
+	.showrunner-media-studio-app.codrive-open {
+		--codrive-active-width: clamp(320px, 26vw, var(--shell-codrive-width));
 	}
 
-	.brand-text {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		min-width: 0;
+	@media (max-width: 1180px) {
+		.showrunner-media-studio-app.codrive-open {
+			--codrive-active-width: 0px;
+		}
 	}
 
-	.brand-headline {
-		display: flex;
-		align-items: center;
-		gap: 8px;
+	.workspace-frame {
+		flex: 1;
+		min-height: 0;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) var(--codrive-active-width);
+		overflow: hidden;
+		transition: grid-template-columns var(--duration-slow) var(--ease-dock);
 	}
 
-	.brand-title {
-		font-size: var(--text-sm);
-		font-weight: var(--weight-bold);
-		letter-spacing: var(--tracking-wide);
-		color: var(--color-text-primary);
-		white-space: nowrap;
-	}
-
-	/* Master Station Switcher */
-	.master-station-nav {
-		display: flex;
-		background: var(--color-surface-card);
-		padding: 3px;
-		border-radius: var(--radius-lg);
-		border: 1px solid var(--color-border-subtle);
-		gap: 3px;
-		overflow-x: auto;
-		max-width: 100%;
-		scrollbar-width: none;
-	}
-
-	.master-station-nav::-webkit-scrollbar {
-		display: none;
-	}
-
-	.station-nav-btn {
-		min-height: 44px;
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		background: transparent;
-		border: 1px solid transparent;
-		color: var(--color-text-muted);
-		font-family: var(--font-sans);
+	.read-only-banner {
+		margin: 0;
+		padding: 0.45rem 1.25rem;
+		background: var(--color-status-warn-soft);
+		border-bottom: 1px solid var(--color-status-warn-border);
+		color: var(--color-status-warn);
 		font-size: var(--text-xs);
-		font-weight: var(--weight-semibold);
-		padding: 6px 10px;
-		border-radius: var(--radius-md);
-		cursor: pointer;
-		white-space: nowrap;
-		user-select: none;
-		transition:
-			background var(--duration-base) var(--ease-standard),
-			color var(--duration-base) var(--ease-standard),
-			border-color var(--duration-base) var(--ease-standard);
-	}
-
-	.station-nav-btn:hover {
-		color: var(--color-text-primary);
-		background: var(--color-surface-overlay);
-	}
-
-	.station-nav-btn:focus-visible {
-		outline: var(--focus-ring-width) solid var(--focus-ring-color);
-		outline-offset: 1px;
-	}
-
-	.station-nav-btn.active,
-	.station-nav-btn[aria-current='page'] {
-		color: var(--color-accent-interactive);
-		background: var(--color-accent-interactive-soft);
-		border-color: var(--color-accent-interactive-border);
-	}
-
-	.runtime-details {
-		position: relative;
-		font-size: var(--text-xs);
-	}
-	.runtime-details summary {
-		cursor: pointer;
-		min-height: 44px;
-		display: flex;
-		align-items: center;
-		color: var(--color-text-secondary);
-	}
-	.runtime-details[open] {
-		padding: 0.5rem;
-		background: var(--color-surface-card);
-	}
-	.runtime-details p {
-		margin: 0.5rem 0 0;
-		font-size: var(--text-xs);
-	}
-
-	/* System Status Cluster */
-	.system-status-cluster {
-		display: flex;
-		align-items: center;
-		gap: 12px;
 		flex-shrink: 0;
 	}
-
-	.status-pill-group {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-
-	.status-indicator {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		font-size: var(--text-2xs);
+	.read-only-banner code {
 		font-family: var(--font-mono);
-		font-weight: var(--weight-bold);
-		padding: 4px 8px;
-		border-radius: var(--radius-md);
-		white-space: nowrap;
-	}
-
-	.status-indicator.checking,
-	.status-indicator.degraded {
-		background: var(--color-status-warn-soft);
-		color: var(--color-status-warn);
-		border: 1px solid var(--color-status-warn-border);
-	}
-
-	.status-indicator.ok {
-		background: var(--color-status-ok-soft);
-		color: var(--color-status-ok);
-		border: 1px solid var(--color-status-ok-border);
-	}
-
-	.status-indicator.offline {
-		background: var(--color-status-danger-soft);
-		color: var(--color-status-danger);
-		border: 1px solid var(--color-status-danger-border);
-	}
-
-	.status-indicator.offline .pulse-dot,
-	.status-indicator.degraded .pulse-dot {
-		background: currentColor;
-		box-shadow: none;
-		animation: none;
-	}
-
-	.pulse-dot {
-		width: 6px;
-		height: 6px;
-		border-radius: var(--radius-full);
-		background: var(--color-status-ok);
-	}
-
-	@keyframes pulse {
-		0%,
-		100% {
-			opacity: 1;
-			transform: scale(1);
-		}
-		50% {
-			opacity: 0.4;
-			transform: scale(0.85);
-		}
-	}
-
-	.hardware-pill {
 		font-size: var(--text-2xs);
-		font-family: var(--font-mono);
-		font-weight: var(--weight-bold);
-		padding: 4px 8px;
-		border-radius: var(--radius-md);
-		background: var(--color-surface-card);
-		color: var(--color-text-secondary);
-		border: 1px solid var(--color-border-strong);
-		white-space: nowrap;
-	}
-
-	.hardware-pill.unknown {
-		color: var(--color-text-faint);
-		border-color: var(--color-border-subtle);
 	}
 
 	.master-viewport {
-		flex: 1;
+		grid-column: 1;
+		min-width: 0;
+		min-height: 0;
 		overflow: hidden;
 		position: relative;
 		display: flex;
 		flex-direction: column;
 	}
 
-	/* Narrow / mobile: the nav owns its own horizontal scroll, branding yields. */
-	@media (max-width: 900px) {
-		.master-header {
-			flex-wrap: wrap;
+	@media print {
+		.showrunner-media-studio-app,
+		.workspace-frame,
+		.master-viewport {
+			display: block !important;
+			height: auto !important;
+			overflow: visible !important;
 		}
-		.master-station-nav {
-			order: 3;
-			width: 100%;
-		}
-	}
-
-	@media (max-width: 640px) {
-		.brand-title {
-			font-size: var(--text-xs);
-		}
-		.station-nav-btn {
-			padding: 6px 9px;
+		.station-notice,
+		.read-only-banner {
+			display: none !important;
 		}
 	}
 </style>

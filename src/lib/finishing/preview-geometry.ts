@@ -88,7 +88,7 @@ export function pointerFraction(client: number, origin: number, size: number): n
 	return Math.max(0, Math.min(1, (client - origin) / size));
 }
 
-function keyframeAt(
+export function keyframeAt(
 	keyframes: OverlayKeyframe[] | undefined,
 	point: { x: number; y: number },
 	playhead: number

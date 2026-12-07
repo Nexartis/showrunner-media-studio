@@ -3,9 +3,11 @@ import {
 	chmodSync,
 	closeSync,
 	constants,
+	copyFileSync,
 	existsSync,
 	fstatSync,
 	fsyncSync,
+	linkSync,
 	lstatSync,
 	mkdirSync,
 	openSync,
@@ -36,6 +38,37 @@ import { probeMedia, sha256File } from '../local-sqlite/node-media.ts';
 
 const DEFAULT_MAX_SOURCE_BYTES = 512 * 1024 * 1024;
 
+/**
+ * Classified source-media refusal. Carrying the HTTP status with the class
+ * stops filesystem errors (ENOENT/EACCES) and ffprobe failures from surfacing
+ * as an unclassified 500 at the intake routes.
+ */
+export class SourceMediaError extends Error {
+	constructor(
+		readonly errorClass: string,
+		readonly status: number,
+		message: string
+	) {
+		super(message);
+		this.name = 'SourceMediaError';
+	}
+}
+
+function classifySourceFsError(error: unknown): never {
+	const code = (error as { code?: string } | null)?.code;
+	if (code === 'ENOENT') {
+		throw new SourceMediaError('source_media_missing', 404, 'The source media file does not exist');
+	}
+	if (code === 'EACCES' || code === 'EPERM') {
+		throw new SourceMediaError(
+			'source_media_unreadable',
+			403,
+			'The source media file is not readable'
+		);
+	}
+	throw error;
+}
+
 export interface WatchedSourceBinding {
 	id: string;
 	path: string;
@@ -59,17 +92,252 @@ function assertContainedSource(sourcePath: string, sourceRoots: readonly string[
 		throw new Error('source_media_path_invalid');
 	}
 	const lexicalPath = resolve(sourcePath);
-	const info = lstatSync(lexicalPath);
+	let info;
+	try {
+		info = lstatSync(lexicalPath);
+	} catch (error) {
+		classifySourceFsError(error);
+	}
 	if (!info.isFile() || info.isSymbolicLink())
 		throw new Error('source_media_regular_file_required');
-	const realPath = realpathSync(lexicalPath);
+	let realPath: string;
+	try {
+		realPath = realpathSync(lexicalPath);
+	} catch (error) {
+		classifySourceFsError(error);
+	}
 	const contained = sourceRoots.some((root) => {
-		const realRoot = realpathSync(resolve(root));
+		let realRoot: string;
+		try {
+			realRoot = realpathSync(resolve(root));
+		} catch (error) {
+			classifySourceFsError(error);
+		}
 		const fromRoot = relative(realRoot, realPath);
 		return fromRoot !== '..' && !fromRoot.startsWith(`..${sep}`) && !isAbsolute(fromRoot);
 	});
 	if (!contained) throw new Error('source_media_outside_configured_roots');
 	return realPath;
+}
+
+/** Read-only source evidence used to bind authority BEFORE custody writes. */
+export interface SourceMediaInspection {
+	sourceSha256: string;
+	sourceByteLength: number;
+	sourceMediaType: SourceMediaType;
+	sourceFileName: string;
+}
+
+function changedAfterAuthorization(): SourceMediaError {
+	return new SourceMediaError(
+		'source_media_changed_after_authorization',
+		409,
+		'The source media changed after authority evaluation; admit the exact current bytes again'
+	);
+}
+
+/**
+ * Inspect a contained source file WITHOUT writing anything.
+ *
+ * The JSON intake route authorizes on this evidence, then custody re-verifies
+ * the same digest and size before promoting any bytes. That keeps authority
+ * bound to the exact bytes the job will record instead of only the declared
+ * submission metadata.
+ */
+export function inspectLocalSourceMedia(
+	sourcePath: string,
+	sourceRoots: readonly string[]
+): SourceMediaInspection {
+	if (sourceRoots.length === 0) throw new Error('source_media_roots_not_configured');
+	const realPath = assertContainedSource(sourcePath, sourceRoots);
+	const sourceFileName = basename(realPath);
+	const sourceMediaType = mediaTypeForFileName(sourceFileName);
+	const before = statSync(realPath);
+	if (!before.isFile() || before.size <= 0) throw new Error('source_media_size_invalid');
+	const sourceSha256 = sha256File(realPath);
+	const after = statSync(realPath);
+	if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) {
+		throw new SourceMediaError(
+			'source_media_changed_during_inspection',
+			409,
+			'The source media changed while its custody evidence was being read'
+		);
+	}
+	return {
+		sourceSha256,
+		sourceByteLength: after.size,
+		sourceMediaType,
+		sourceFileName
+	};
+}
+
+/**
+ * Digest the streamed-upload authority resource binds to. It covers the file
+ * name, the advertised byte length (when the client declared one) and the
+ * client-declared content digest, so a denied or altered upload cannot be
+ * replayed against a different body.
+ */
+export async function sourceStreamSubmissionDigest(input: {
+	fileName: string;
+	advertisedByteLength?: number;
+	sha256: string;
+}): Promise<string> {
+	return intakeSha256({
+		fileName: input.fileName,
+		advertisedByteLength: input.advertisedByteLength,
+		sha256: input.sha256
+	});
+}
+
+export interface IncomingSourceAdmission {
+	incomingPath: string | null;
+	brandingReady: boolean;
+	brandingErrorClass?: string;
+	brandingErrorMessage?: string;
+}
+
+const INCOMING_STEM_MAX_LENGTH = 96;
+const INCOMING_MAX_COLLISION_SUFFIX = 999;
+
+function safeIncomingStem(fileName: string): string {
+	const raw = basename(fileName);
+	const extension = extname(raw);
+	const withoutExtension = extension ? raw.slice(0, raw.length - extension.length) : raw;
+	const sanitized = withoutExtension
+		.replace(/[^A-Za-z0-9._-]+/gu, '_')
+		.replace(/^[._-]+/u, '')
+		.slice(0, INCOMING_STEM_MAX_LENGTH);
+	return sanitized || 'source';
+}
+
+function incomingAdmissionFailure(error: unknown): IncomingSourceAdmission {
+	const code = (error as { code?: string } | null)?.code;
+	const unwritable =
+		code === 'EACCES' ||
+		code === 'EPERM' ||
+		code === 'EROFS' ||
+		code === 'ENOTDIR' ||
+		code === 'EEXIST' ||
+		code === 'ENOSPC';
+	return {
+		incomingPath: null,
+		brandingReady: false,
+		brandingErrorClass: unwritable
+			? 'branding_incoming_root_unwritable'
+			: 'branding_incoming_link_failed',
+		brandingErrorMessage: unwritable
+			? 'The Branding Review incoming root is not writable, so the source cannot appear for review'
+			: 'The custodied source could not be linked into the Branding Review incoming root'
+	};
+}
+
+/**
+ * Make a custodied source visible to Branding Review. Custody writes into the
+ * content-addressed store; Branding scans the incoming root, so the CAS file is
+ * hard-linked there under a safe basename (collision -> deterministic suffix).
+ *
+ * Never a silent skip: an unwritable or unusable incoming root returns
+ * `brandingReady: false` with a named class so the operator sees the break.
+ */
+export function admitSourceMediaToIncoming(input: {
+	sourceMedia: CustodiedSourceMedia;
+	incomingRoot: string;
+}): IncomingSourceAdmission {
+	const extension = input.sourceMedia.sourceMediaType === 'video/quicktime' ? '.mov' : '.mp4';
+	const stem = safeIncomingStem(input.sourceMedia.sourceFileName);
+	let root: string;
+	try {
+		root = resolve(input.incomingRoot);
+		mkdirSync(root, { recursive: true, mode: 0o700 });
+	} catch (error) {
+		return incomingAdmissionFailure(error);
+	}
+	// `linkSync` follows a symlinked locator, which would publish bytes outside
+	// the custody store under an admitted name. The locator must itself be the
+	// regular CAS file custody produced.
+	let locatorInfo;
+	try {
+		locatorInfo = lstatSync(input.sourceMedia.privateLocator);
+	} catch (error) {
+		return incomingAdmissionFailure(error);
+	}
+	if (!locatorInfo.isFile() || locatorInfo.isSymbolicLink()) {
+		throw new SourceMediaError(
+			'source_media_regular_file_required',
+			400,
+			'The custodied source locator must be a regular file, never a symlink'
+		);
+	}
+	for (let suffix = 1; suffix <= INCOMING_MAX_COLLISION_SUFFIX; suffix += 1) {
+		const name = suffix === 1 ? `${stem}${extension}` : `${stem}-${suffix}${extension}`;
+		const candidate = resolve(root, name);
+		if (existsSync(candidate)) {
+			if (
+				statSync(candidate).size === input.sourceMedia.sourceByteLength &&
+				sha256File(candidate) === input.sourceMedia.sourceSha256
+			) {
+				return { incomingPath: candidate, brandingReady: true };
+			}
+			continue;
+		}
+		try {
+			linkSync(input.sourceMedia.privateLocator, candidate);
+		} catch (error) {
+			const code = (error as { code?: string } | null)?.code;
+			if (code === 'EEXIST') continue;
+			if (code !== 'EXDEV') return incomingAdmissionFailure(error);
+			try {
+				copyFileSync(input.sourceMedia.privateLocator, candidate, constants.COPYFILE_EXCL);
+			} catch (copyError) {
+				if ((copyError as { code?: string } | null)?.code === 'EEXIST') continue;
+				return incomingAdmissionFailure(copyError);
+			}
+			chmodSync(candidate, 0o400);
+			if (
+				statSync(candidate).size !== input.sourceMedia.sourceByteLength ||
+				sha256File(candidate) !== input.sourceMedia.sourceSha256
+			) {
+				rmSync(candidate, { force: true });
+				return {
+					incomingPath: null,
+					brandingReady: false,
+					brandingErrorClass: 'branding_incoming_verification_failed',
+					brandingErrorMessage:
+						'The copied source did not verify against its custody digest and was removed'
+				};
+			}
+			return { incomingPath: candidate, brandingReady: true };
+		}
+		// A hard link is only proof if the linked path is a regular file with the
+		// admitted size and digest. Anything else is removed and refused.
+		const linked = (() => {
+			try {
+				const linkedInfo = lstatSync(candidate);
+				return (
+					linkedInfo.isFile() &&
+					linkedInfo.size === input.sourceMedia.sourceByteLength &&
+					sha256File(candidate) === input.sourceMedia.sourceSha256
+				);
+			} catch {
+				return false;
+			}
+		})();
+		if (!linked) {
+			rmSync(candidate, { force: true });
+			throw new SourceMediaError(
+				'source_media_custody_link_verification_failed',
+				409,
+				'The linked source did not verify against its custody digest and was removed'
+			);
+		}
+		return { incomingPath: candidate, brandingReady: true };
+	}
+	return {
+		incomingPath: null,
+		brandingReady: false,
+		brandingErrorClass: 'branding_incoming_namespace_exhausted',
+		brandingErrorMessage: 'No unique safe file name was available in the Branding Review incoming root'
+	};
 }
 
 function verifiedExistingCas(path: string, sha256: string, byteLength: number): boolean {
@@ -90,6 +358,24 @@ async function finalizeTempSourceMedia(input: {
 	const sourceSha256 = sha256File(input.tempPath);
 	if (input.expectedSha256 && sourceSha256 !== input.expectedSha256) {
 		throw new Error('source_media_digest_mismatch');
+	}
+	// Probe the staged bytes BEFORE promotion: a failed ffprobe must never leave
+	// a content-addressed file behind that no job evidence points at.
+	let probe: Awaited<ReturnType<typeof probeMedia>>;
+	try {
+		probe = await probeMedia(
+			input.ffprobePath,
+			input.ffmpegPath,
+			input.tempPath,
+			input.timeoutMs,
+			false
+		);
+	} catch {
+		throw new SourceMediaError(
+			'source_media_probe_failed',
+			422,
+			'The source media could not be probed as a supported video'
+		);
 	}
 	const extension = input.sourceMediaType === 'video/quicktime' ? '.mov' : '.mp4';
 	const destination = resolve(
@@ -116,13 +402,6 @@ async function finalizeTempSourceMedia(input: {
 	if (!verifiedExistingCas(destination, sourceSha256, input.byteLength)) {
 		throw new Error('source_media_custody_verification_failed');
 	}
-	const probe = await probeMedia(
-		input.ffprobePath,
-		input.ffmpegPath,
-		destination,
-		input.timeoutMs,
-		false
-	);
 	return {
 		sourceSha256,
 		sourceByteLength: input.byteLength,
@@ -141,6 +420,10 @@ export async function custodyLocalSourceMedia(input: {
 	ffprobePath: string;
 	timeoutMs: number;
 	maxBytes?: number;
+	/** Digest authorized before custody; a mismatch means the file drifted. */
+	expectedSha256?: string;
+	/** Byte length authorized before custody; a mismatch means the file drifted. */
+	expectedByteLength?: number;
 }): Promise<CustodiedSourceMedia> {
 	if (input.sourceRoots.length === 0) throw new Error('source_media_roots_not_configured');
 	const sourcePath = assertContainedSource(input.sourcePath, input.sourceRoots);
@@ -152,7 +435,12 @@ export async function custodyLocalSourceMedia(input: {
 	mkdirSync(tempRoot, { recursive: true, mode: 0o700 });
 	const tempPath = resolve(tempRoot, `${randomUUID()}.part`);
 	const sourceFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
-	const sourceDescriptor = openSync(sourcePath, sourceFlags);
+	let sourceDescriptor: number;
+	try {
+		sourceDescriptor = openSync(sourcePath, sourceFlags);
+	} catch (error) {
+		classifySourceFsError(error);
+	}
 	let destinationDescriptor: number | undefined;
 	try {
 		const before = fstatSync(sourceDescriptor);
@@ -185,6 +473,15 @@ export async function custodyLocalSourceMedia(input: {
 			after.ctimeMs !== before.ctimeMs
 		) {
 			throw new Error('source_media_changed_during_custody');
+		}
+		// Re-verify the exact evidence authority evaluated. A concurrent edit
+		// between inspection and custody must refuse, never bind a job to bytes
+		// the operator never authorized.
+		if (input.expectedByteLength !== undefined && copied !== input.expectedByteLength) {
+			throw changedAfterAuthorization();
+		}
+		if (input.expectedSha256 !== undefined && sha256File(tempPath) !== input.expectedSha256) {
+			throw changedAfterAuthorization();
 		}
 		return await finalizeTempSourceMedia({
 			tempPath,

@@ -443,6 +443,59 @@ export class BindingMediaQualityGate implements MediaQualityGatePort {
 				failureClass: 'media_quality_service_unavailable'
 			});
 		}
+		if (response.status === 422) {
+			// The quality Worker answers a content rejection with a 422 carrying
+			// the full failure envelope. Mapping every !ok to `unavailable`
+			// would persist a rejected asset as a service outage, so the
+			// envelope is verified and mapped to a content failure. An
+			// unverifiable 422 envelope is a protocol defect, not an outage.
+			const declaredFailureBytes = Number(response.headers.get('content-length'));
+			let failureEnvelope: MediaQualityServiceResponse | undefined;
+			if (!(Number.isFinite(declaredFailureBytes) && declaredFailureBytes > MAX_RESPONSE_BYTES)) {
+				let failureText: string | undefined;
+				try {
+					failureText = await response.text();
+				} catch {
+					failureText = undefined;
+				}
+				if (failureText !== undefined && failureText.length <= MAX_RESPONSE_BYTES) {
+					try {
+						failureEnvelope = parseServiceResponse(JSON.parse(failureText) as unknown);
+					} catch {
+						failureEnvelope = undefined;
+					}
+				}
+			}
+			if (
+				!failureEnvelope ||
+				failureEnvelope.status !== 'failed' ||
+				failureEnvelope.requestId !== expectedRequestId ||
+				failureEnvelope.sourceArtifactSha256 !== input.source.sha256 ||
+				(await sha256Hex(failureEnvelope.qualityReportJson)) !==
+					failureEnvelope.qualityReportSha256 ||
+				(await sha256Hex(failureEnvelope.provenanceJson)) !== failureEnvelope.provenanceSha256
+			) {
+				return localDecision({
+					status: 'failed',
+					source: input.source,
+					reasonCode: 'media_quality_failure_envelope_invalid',
+					failureClass: 'media_quality_evidence_invalid'
+				});
+			}
+			return {
+				status: 'failed',
+				source: input.source,
+				...(failureEnvelope.inspection ? { inspection: failureEnvelope.inspection } : {}),
+				qualityReportSha256: failureEnvelope.qualityReportSha256,
+				provenanceSha256: failureEnvelope.provenanceSha256,
+				inspectorId: failureEnvelope.inspector.id,
+				inspectorVersion: failureEnvelope.inspector.version,
+				recordedAt: failureEnvelope.recordedAt,
+				reasonCode: failureEnvelope.reasonCode ?? 'media_quality_failed',
+				evidenceJson: JSON.stringify(failureEnvelope),
+				failureClass: 'media_quality_failed'
+			};
+		}
 		if (!response.ok) {
 			return localDecision({
 				status: 'unavailable',

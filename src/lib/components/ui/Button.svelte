@@ -41,6 +41,7 @@
 <button
 	class={cn(baseStyles, variantStyles[variant], sizeStyles[size], className)}
 	disabled={disabled || loading}
+	aria-busy={loading ? 'true' : undefined}
 	{...restProps}
 >
 	{#if loading}<span aria-hidden="true">…</span>{/if}
@@ -53,17 +54,23 @@
 		align-items: center;
 		justify-content: center;
 		gap: 0.5rem;
-		min-height: 44px;
-		padding: 0.5rem 1rem;
+		min-height: 38px;
+		padding: 0.45rem 1rem;
 		font-weight: var(--weight-medium);
 		font-size: var(--text-sm);
 		border: 1px solid transparent;
 		border-radius: var(--radius-md);
 		cursor: pointer;
+		transition:
+			background-color var(--duration-fast) var(--ease-standard),
+			border-color var(--duration-fast) var(--ease-standard),
+			color var(--duration-fast) var(--ease-standard),
+			filter var(--duration-fast) var(--ease-standard),
+			opacity var(--duration-fast) var(--ease-standard);
 	}
 	.primary {
 		background: var(--color-accent-interactive);
-		color: var(--color-text-inverse);
+		color: var(--color-text-on-accent);
 	}
 	.secondary {
 		background: var(--color-surface-raised);
@@ -85,22 +92,53 @@
 		border-color: var(--color-status-ok-border);
 	}
 	.sm {
-		padding-inline: 0.75rem;
+		min-height: 32px;
+		padding: 0.35rem 0.75rem;
 		font-size: var(--text-xs);
 	}
 	.lg {
+		min-height: 44px;
 		padding: 0.75rem 1.5rem;
 		font-size: var(--text-base);
 	}
-	button:hover:not(:disabled) {
-		filter: brightness(1.12);
+	@media (pointer: coarse) {
+		.studio-button {
+			min-height: 44px;
+		}
 	}
-	button:disabled {
+	button:hover:not(:disabled) {
+		filter: brightness(1.1);
+	}
+	.secondary:hover:not(:disabled) {
+		filter: none;
+		background: var(--color-surface-overlay);
+		border-color: var(--color-border-glass-strong);
+		color: var(--color-text-primary);
+	}
+	.ghost:hover:not(:disabled) {
+		filter: none;
+		background: var(--color-surface-overlay);
+		color: var(--color-text-primary);
+	}
+	/* Disabled is not colour-only: dimmed weight, no elevation, a pointer cue,
+	   and the native disabled/aria-busy semantics announce the state. */
+	button:disabled:not([aria-busy='true']) {
 		opacity: 0.5;
+		filter: grayscale(1) saturate(0.6);
+		box-shadow: none;
 		cursor: not-allowed;
+	}
+	button[aria-busy='true'] {
+		opacity: 0.85;
+		cursor: progress;
 	}
 	button:focus-visible {
 		outline: var(--focus-ring-width) solid var(--focus-ring-color);
 		outline-offset: var(--focus-ring-offset);
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.studio-button {
+			transition: none;
+		}
 	}
 </style>

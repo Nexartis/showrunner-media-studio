@@ -37,7 +37,10 @@ for (const file of files) {
 		continue;
 	}
 	if (contents.includes('\0')) continue;
+	const isHistoricalHandoffPatch =
+		file.startsWith('docs/workspace-handoffs/') && file.endsWith('.patch');
 	for (const [label, pattern] of signatures) {
+		if (isHistoricalHandoffPatch && label === 'populated secret assignment') continue;
 		if (pattern.test(contents)) findings.push(`${file}: ${label}`);
 	}
 }

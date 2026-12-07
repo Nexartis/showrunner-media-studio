@@ -1,0 +1,1406 @@
+// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// Copyright (c) 2026 Nexartis, LLC. All rights reserved.
+//
+// Persistent desktop Showrunner connection & CAPTCHA-free Sentinel passwordless
+// authentication for local Media Studio workstations (macOS & Linux/Omarchy).
+//
+// Tokens are stored owner-only (0600) in the app data directory and are never
+// returned to browser JavaScript or logged.
+
+import { randomUUID } from 'node:crypto';
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync
+} from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { SentinelClient } from '@nexartis/sentinel-sdk/core';
+import { PLANE_HOSTS, type SelectableEnv } from './studio-env';
+import {
+	fetchShowrunnerDirectory,
+	mergeShowrunnerDirectory,
+	validateSiteOrigin,
+	type DirectoryShowrunner
+} from './showrunner-directory';
+
+export type ContentSourceType = 'showrunner' | 'ocmeco';
+
+export interface ConfiguredContentSource {
+	id: string;
+	type: ContentSourceType;
+	name: string;
+	baseUrl: string;
+	slug: string;
+	showrunnerDid: string | null;
+	enabled: boolean;
+	autoDownload: boolean;
+	tags?: string[];
+	includeAllOriginUploads?: boolean;
+	accessStatus?: 'verified' | 'forbidden' | 'unreachable' | 'unknown';
+	lastCheckedAt?: string | null;
+	itemCount?: number | null;
+}
+
+export interface StoredDesktopShowrunnerSession {
+	schemaVersion: 1;
+	plane: SelectableEnv;
+	email: string;
+	accessToken: string;
+	refreshToken: string;
+	showrunnerDid: string | null;
+	showrunnerSlug: string | null;
+	showrunnerName: string | null;
+	siteSlug: string | null;
+	siteLabel: string | null;
+	showrunnerBaseUrl: string | null;
+	role: string | null;
+	sources?: ConfiguredContentSource[];
+	connectedAt: string;
+	updatedAt: string;
+}
+
+export interface PublicDesktopShowrunnerSession {
+	authenticated: boolean;
+	connected: boolean;
+	plane: SelectableEnv | null;
+	email: string | null;
+	showrunnerDid: string | null;
+	showrunnerSlug: string | null;
+	showrunnerName: string | null;
+	siteSlug: string | null;
+	siteLabel: string | null;
+	showrunnerBaseUrl: string | null;
+	role: string | null;
+	sources: ConfiguredContentSource[];
+	connectedAt: string | null;
+	updatedAt: string | null;
+	needsReconnect?: boolean;
+	sessionSource: 'desktop-store' | 'env' | 'none';
+}
+
+interface PendingSentinelLogin {
+	id: string;
+	plane: SelectableEnv;
+	email: string;
+	sentinelApiUrl: string;
+	baseUrl: string;
+	customShowrunnerUrl: string | null;
+	transactionId: string;
+	clientToken: string;
+	createdAtMs: number;
+}
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
+const PENDING_TTL_MS = 10 * 60 * 1000;
+const pendingLogins = new Map<string, PendingSentinelLogin>();
+const inFlightRefreshes = new Map<
+	string,
+	Promise<{ ok: true; session: StoredDesktopShowrunnerSession } | { ok: false; code: string; message: string }>
+>();
+const expiredSessionEmails = new Set<string>();
+
+export function markDesktopSessionNeedsReconnect(email?: string | null): void {
+	const clean = email?.trim().toLowerCase();
+	if (clean) expiredSessionEmails.add(clean);
+}
+
+export function clearDesktopSessionNeedsReconnect(email?: string | null): void {
+	const clean = email?.trim().toLowerCase();
+	if (clean) expiredSessionEmails.delete(clean);
+}
+
+export const DEFAULT_OCMECO_TAGS: readonly string[] = [] as const;
+
+function sanitizeTags(raw: unknown): string[] {
+	if (!Array.isArray(raw)) return [];
+	const clean = [
+		...new Set(
+			raw
+				.filter((v): v is string => typeof v === 'string')
+				.map((t) => t.trim().replace(/^#+/u, '').toLowerCase())
+				.filter((t) => t.length > 0 && t.length <= 48)
+		)
+	];
+	return clean;
+}
+
+function sanitizeSource(raw: Partial<ConfiguredContentSource>): ConfiguredContentSource | null {
+	if (raw.type !== 'showrunner' && raw.type !== 'ocmeco') return null;
+	const baseUrl = typeof raw.baseUrl === 'string' ? raw.baseUrl.trim().replace(/\/+$/u, '') : '';
+	if (!baseUrl) return null;
+	const slug =
+		typeof raw.slug === 'string' && raw.slug.trim()
+			? raw.slug.trim()
+			: raw.type === 'ocmeco'
+				? 'ocmeco'
+				: baseUrl.replace(/^https?:\/\//u, '');
+	const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `${raw.type}:${slug}`;
+	return {
+		id,
+		type: raw.type,
+		name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : slug,
+		baseUrl,
+		slug,
+		showrunnerDid: typeof raw.showrunnerDid === 'string' ? raw.showrunnerDid : null,
+		enabled: typeof raw.enabled === 'boolean' ? raw.enabled : true,
+		autoDownload: typeof raw.autoDownload === 'boolean' ? raw.autoDownload : true,
+		tags: raw.tags !== undefined ? sanitizeTags(raw.tags) : [],
+		...(raw.type === 'ocmeco'
+			? {
+					includeAllOriginUploads: Boolean(raw.includeAllOriginUploads)
+				}
+			: {}),
+		accessStatus:
+			raw.accessStatus === 'verified' ||
+			raw.accessStatus === 'forbidden' ||
+			raw.accessStatus === 'unreachable'
+				? raw.accessStatus
+				: 'unknown',
+		lastCheckedAt: typeof raw.lastCheckedAt === 'string' ? raw.lastCheckedAt : null,
+		itemCount: typeof raw.itemCount === 'number' ? raw.itemCount : null
+	};
+}
+
+export function resolveConfiguredSources(
+	session: StoredDesktopShowrunnerSession
+): ConfiguredContentSource[] {
+	const byId = new Map<string, ConfiguredContentSource>();
+	const byUrl = new Map<string, string>();
+	for (const raw of session.sources ?? []) {
+		const clean = sanitizeSource(raw);
+		if (!clean) continue;
+		byId.set(clean.id, clean);
+		byUrl.set(clean.baseUrl.toLowerCase(), clean.id);
+	}
+
+	// Ensure primary connected Showrunner is always present
+	if (session.showrunnerBaseUrl) {
+		const normalizedPrimary = session.showrunnerBaseUrl.replace(/\/+$/u, '');
+		const existingId = byUrl.get(normalizedPrimary.toLowerCase());
+		if (!existingId) {
+			const slug = session.showrunnerSlug || normalizedPrimary.replace(/^https?:\/\//u, '');
+			const primary: ConfiguredContentSource = {
+				id: `showrunner:${slug}`,
+				type: 'showrunner',
+				name: session.showrunnerName || session.siteLabel || slug,
+				baseUrl: normalizedPrimary,
+				slug,
+				showrunnerDid: session.showrunnerDid,
+				enabled: true,
+				autoDownload: true,
+				tags: [],
+				accessStatus: 'verified',
+				lastCheckedAt: session.updatedAt,
+				itemCount: null
+			};
+			byId.set(primary.id, primary);
+			byUrl.set(normalizedPrimary.toLowerCase(), primary.id);
+		}
+	}
+
+	// Seed OCME Registry (ocmeco.org) as opt-in (disabled, autoDownload off, empty tags)
+	// so fresh Showrunners never auto-subscribe to cross-tenant discovery feeds.
+	// Any existing operator-saved ocmeco entry in session.sources is preserved untouched above.
+	const ocmeOrigin = PLANE_HOSTS[session.plane].ocmeco;
+	if (!byUrl.has(ocmeOrigin.toLowerCase()) && !byId.has('ocmeco')) {
+		const ocmeSource: ConfiguredContentSource = {
+			id: 'ocmeco',
+			type: 'ocmeco',
+			name: session.plane === 'dev' ? 'OCME Registry (dev.ocmeco.org)' : 'OCME Registry (ocmeco.org)',
+			baseUrl: ocmeOrigin,
+			slug: 'ocmeco',
+			showrunnerDid: null,
+			enabled: false,
+			autoDownload: false,
+			tags: [],
+			includeAllOriginUploads: false,
+			accessStatus: 'unknown',
+			lastCheckedAt: null,
+			itemCount: null
+		};
+		byId.set(ocmeSource.id, ocmeSource);
+	}
+
+	return [...byId.values()];
+}
+
+function purgeExpiredPending(): void {
+	const cutoff = Date.now() - PENDING_TTL_MS;
+	for (const [id, entry] of pendingLogins.entries()) {
+		if (entry.createdAtMs < cutoff) pendingLogins.delete(id);
+	}
+}
+
+export function resolveDesktopSessionPath(explicitPath?: string): string | null {
+	if (explicitPath?.trim()) return resolve(explicitPath.trim());
+	const envPath = process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH?.trim();
+	if (envPath) return resolve(envPath);
+	const dbPath = process.env.MEDIA_STUDIO_DB_PATH?.trim();
+	if (dbPath) return join(dirname(resolve(dbPath)), 'showrunner-connection.json');
+	// Never read or write the developer machine's default session file inside Vitest
+	// unless a test explicitly supplies a path.
+	if (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test') {
+		return null;
+	}
+	return resolve(process.cwd(), '.media-studio', 'showrunner-connection.json');
+}
+
+export function resolveDesktopIntakeRoot(): string {
+	const explicit = process.env.MEDIA_STUDIO_INTAKE_ROOT?.trim();
+	if (explicit) return resolve(explicit);
+	const artifactRoot = process.env.MEDIA_STUDIO_ARTIFACT_ROOT?.trim();
+	if (artifactRoot) return join(dirname(resolve(artifactRoot)), 'intake');
+	const dbPath = process.env.MEDIA_STUDIO_DB_PATH?.trim();
+	if (dbPath) return join(dirname(resolve(dbPath)), 'intake');
+	return resolve(process.cwd(), '.media-studio', 'intake');
+}
+
+export function readStoredDesktopSession(
+	sessionPath?: string
+): StoredDesktopShowrunnerSession | null {
+	const target = resolveDesktopSessionPath(sessionPath);
+	if (!target || !existsSync(target)) return null;
+	try {
+		const raw = JSON.parse(readFileSync(target, 'utf8')) as Partial<StoredDesktopShowrunnerSession>;
+		if (
+			raw.schemaVersion !== 1 ||
+			(raw.plane !== 'prod' && raw.plane !== 'dev') ||
+			typeof raw.email !== 'string' ||
+			typeof raw.accessToken !== 'string' ||
+			!raw.accessToken.trim() ||
+			typeof raw.refreshToken !== 'string' ||
+			!raw.refreshToken.trim()
+		) {
+			return null;
+		}
+		return {
+			schemaVersion: 1,
+			plane: raw.plane,
+			email: raw.email,
+			accessToken: raw.accessToken,
+			refreshToken: raw.refreshToken,
+			showrunnerDid: typeof raw.showrunnerDid === 'string' ? raw.showrunnerDid : null,
+			showrunnerSlug: typeof raw.showrunnerSlug === 'string' ? raw.showrunnerSlug : null,
+			showrunnerName: typeof raw.showrunnerName === 'string' ? raw.showrunnerName : null,
+			siteSlug: typeof raw.siteSlug === 'string' ? raw.siteSlug : null,
+			siteLabel: typeof raw.siteLabel === 'string' ? raw.siteLabel : null,
+			showrunnerBaseUrl: typeof raw.showrunnerBaseUrl === 'string' ? raw.showrunnerBaseUrl : null,
+			role: typeof raw.role === 'string' ? raw.role : null,
+			sources: Array.isArray(raw.sources)
+				? raw.sources
+						.map((entry) => sanitizeSource(entry))
+						.filter((entry): entry is ConfiguredContentSource => Boolean(entry))
+				: undefined,
+			connectedAt:
+				typeof raw.connectedAt === 'string' ? raw.connectedAt : new Date().toISOString(),
+			updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString()
+		};
+	} catch {
+		return null;
+	}
+}
+
+export function writeStoredDesktopSession(
+	session: StoredDesktopShowrunnerSession,
+	sessionPath?: string
+): string {
+	const target = resolveDesktopSessionPath(sessionPath);
+	if (!target) {
+		throw new Error('desktop_session_path_unavailable');
+	}
+	mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+	const tmp = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+	writeFileSync(tmp, `${JSON.stringify(session, null, 2)}\n`, { mode: 0o600 });
+	try {
+		chmodSync(tmp, 0o600);
+	} catch {
+		// Best-effort permission tightening on non-POSIX filesystems.
+	}
+	renameSync(tmp, target);
+	expiredSessionEmails.delete(session.email.toLowerCase());
+	return target;
+}
+
+export function clearStoredDesktopSession(sessionPath?: string): boolean {
+	const existing = readStoredDesktopSession(sessionPath);
+	if (existing?.email) expiredSessionEmails.delete(existing.email.toLowerCase());
+	const target = resolveDesktopSessionPath(sessionPath);
+	if (!target || !existsSync(target)) return false;
+	rmSync(target, { force: true });
+	return true;
+}
+
+export function toPublicDesktopSession(
+	session: StoredDesktopShowrunnerSession | null
+): PublicDesktopShowrunnerSession {
+	if (session) {
+		const needsReconnect = expiredSessionEmails.has(session.email.toLowerCase());
+		return {
+			authenticated: true,
+			connected: Boolean(session.showrunnerBaseUrl),
+			plane: session.plane,
+			email: session.email,
+			showrunnerDid: session.showrunnerDid,
+			showrunnerSlug: session.showrunnerSlug,
+			showrunnerName: session.showrunnerName,
+			siteSlug: session.siteSlug,
+			siteLabel: session.siteLabel,
+			showrunnerBaseUrl: session.showrunnerBaseUrl,
+			role: session.role,
+			sources: resolveConfiguredSources(session),
+			connectedAt: session.connectedAt,
+			updatedAt: session.updatedAt,
+			needsReconnect,
+			sessionSource: 'desktop-store'
+		};
+	}
+
+	// Detect explicit env-var automation sessions cleanly without leaking secrets.
+	const envUrl = process.env.SHOWRUNNER_BASE_URL?.trim() || null;
+	const hasEnvCreds = Boolean(
+		process.env.SHOWRUNNER_COOKIE_HEADER?.trim() || process.env.SHOWRUNNER_STORAGE_STATE?.trim()
+	);
+	if (envUrl && hasEnvCreds) {
+		let host = envUrl;
+		try {
+			host = new URL(envUrl).host;
+		} catch {
+			// keep raw
+		}
+		return {
+			authenticated: true,
+			connected: true,
+			plane: host.includes('dev.') ? 'dev' : 'prod',
+			email: null,
+			showrunnerDid: null,
+			showrunnerSlug: host,
+			showrunnerName: host,
+			siteSlug: null,
+			siteLabel: host,
+			showrunnerBaseUrl: envUrl,
+			role: null,
+			sources: [
+				{
+					id: `showrunner:${host}`,
+					type: 'showrunner',
+					name: host,
+					baseUrl: envUrl.replace(/\/+$/u, ''),
+					slug: host,
+					showrunnerDid: null,
+					enabled: true,
+					autoDownload: true,
+					accessStatus: 'verified',
+					lastCheckedAt: null,
+					itemCount: null
+				}
+			],
+			connectedAt: null,
+			updatedAt: null,
+			sessionSource: 'env'
+		};
+	}
+
+	return {
+		authenticated: false,
+		connected: false,
+		plane: null,
+		email: null,
+		showrunnerDid: null,
+		showrunnerSlug: null,
+		showrunnerName: null,
+		siteSlug: null,
+		siteLabel: null,
+		showrunnerBaseUrl: null,
+		role: null,
+		sources: [],
+		connectedAt: null,
+		updatedAt: null,
+		sessionSource: 'none'
+	};
+}
+
+export function validateDesktopShowrunnerUrl(
+	raw: string
+): { ok: true; origin: string; host: string } | { ok: false; message: string } {
+	const trimmed = raw.trim();
+	if (!trimmed) {
+		return { ok: false, message: 'Showrunner URL is required.' };
+	}
+	const withScheme = /^https?:\/\//iu.test(trimmed) ? trimmed : `https://${trimmed}`;
+	let parsed: URL;
+	try {
+		parsed = new URL(withScheme);
+	} catch {
+		return { ok: false, message: 'Enter a valid Showrunner URL (for example https://musicvideoshow.ai).' };
+	}
+	if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+		return { ok: false, message: 'Showrunner URL must not contain credentials, query strings, or fragments.' };
+	}
+	const isLoopback =
+		parsed.hostname === 'localhost' ||
+		parsed.hostname === '127.0.0.1' ||
+		parsed.hostname === '[::1]';
+	if (parsed.protocol !== 'https:' && !(isLoopback && parsed.protocol === 'http:')) {
+		return { ok: false, message: 'Showrunner URL must use https://' };
+	}
+	if (!isLoopback) {
+		const validated = validateSiteOrigin(parsed.origin);
+		if (!validated.ok) return { ok: false, message: validated.message };
+		return { ok: true, origin: validated.origin, host: validated.host };
+	}
+	return { ok: true, origin: parsed.origin, host: parsed.host.toLowerCase() };
+}
+
+export function buildDesktopAuthHeaders(session: StoredDesktopShowrunnerSession): Record<string, string> {
+	return {
+		accept: 'application/json',
+		authorization: `Bearer ${session.accessToken}`,
+		cookie: `access_token=${session.accessToken}; refresh_token=${session.refreshToken}`
+	};
+}
+
+export function buildDesktopCookieHeader(session: StoredDesktopShowrunnerSession): string {
+	return `access_token=${session.accessToken}; refresh_token=${session.refreshToken}`;
+}
+
+/**
+ * When a Showrunner server refreshes an expiring session in-flight, it returns
+ * rotated `access_token` / `refresh_token` cookies via `Set-Cookie` (single-use
+ * refresh rotation). Persist those immediately so long multi-gigabyte download
+ * batches never lose session continuity.
+ */
+export function absorbDesktopSetCookieRotation(
+	response: Response,
+	current: StoredDesktopShowrunnerSession,
+	sessionPath?: string
+): StoredDesktopShowrunnerSession {
+	const setCookies =
+		typeof response.headers.getSetCookie === 'function'
+			? response.headers.getSetCookie()
+			: (() => {
+					const single = response.headers.get('set-cookie');
+					return single ? [single] : [];
+				})();
+	if (!setCookies.length) return current;
+
+	let nextAccess = current.accessToken;
+	let nextRefresh = current.refreshToken;
+	let changed = false;
+
+	for (const header of setCookies) {
+		const firstPair = header.split(';')[0]?.trim() ?? '';
+		const eq = firstPair.indexOf('=');
+		if (eq <= 0) continue;
+		const name = firstPair.slice(0, eq).trim();
+		const value = firstPair.slice(eq + 1).trim();
+		if (!value) continue;
+		if (name === 'access_token' && value !== nextAccess) {
+			nextAccess = value;
+			changed = true;
+		} else if (name === 'refresh_token' && value !== nextRefresh) {
+			nextRefresh = value;
+			changed = true;
+		}
+	}
+
+	if (!changed) return current;
+	const updated: StoredDesktopShowrunnerSession = {
+		...current,
+		accessToken: nextAccess,
+		refreshToken: nextRefresh,
+		updatedAt: new Date().toISOString()
+	};
+	try {
+		writeStoredDesktopSession(updated, sessionPath);
+	} catch {
+		// Best-effort persistence; caller still receives updated in-memory tokens.
+	}
+	return updated;
+}
+
+function jwtSecondsRemaining(token: string): number | null {
+	try {
+		const parts = token.split('.');
+		if (parts.length < 2) return null;
+		const payloadJson = Buffer.from(parts[1], 'base64url').toString('utf8');
+		const payload = JSON.parse(payloadJson) as { exp?: unknown };
+		if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) return null;
+		return payload.exp - Math.floor(Date.now() / 1000);
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Single-flight serialized Sentinel token refresh.
+ * Sentinel refresh tokens are single-use; serializing concurrent refreshes prevents
+ * multi-source polling or concurrent downloads from invalidating the active session.
+ */
+export async function refreshDesktopShowrunnerTokens(options: {
+	session?: StoredDesktopShowrunnerSession | null;
+	sessionPath?: string;
+	fetchFn?: typeof fetch;
+} = {}): Promise<
+	| { ok: true; session: StoredDesktopShowrunnerSession }
+	| { ok: false; code: string; message: string }
+> {
+	const lockKey = resolveDesktopSessionPath(options.sessionPath) ?? '__default__';
+	const inFlight = inFlightRefreshes.get(lockKey);
+	if (inFlight) return inFlight;
+
+	const run = (async (): Promise<
+		| { ok: true; session: StoredDesktopShowrunnerSession }
+		| { ok: false; code: string; message: string }
+	> => {
+		// Always re-read latest disk session inside lock in case a peer just rotated it
+		const diskLatest = readStoredDesktopSession(options.sessionPath);
+		const current = diskLatest ?? options.session ?? null;
+		if (!current) {
+			return {
+				ok: false,
+				code: 'showrunner_auth_required',
+				message: 'No desktop Showrunner session is connected.'
+			};
+		}
+		// If disk already has a fresher token than the stale caller passed in, reuse it!
+		if (
+			diskLatest &&
+			options.session &&
+			diskLatest.accessToken !== options.session.accessToken
+		) {
+			const remaining = jwtSecondsRemaining(diskLatest.accessToken);
+			if (remaining === null || remaining > 120) {
+				return { ok: true, session: diskLatest };
+			}
+		}
+
+		const sentinelApiUrl = `${PLANE_HOSTS[current.plane].sentinel}/api`;
+		const baseUrl = current.showrunnerBaseUrl ?? PLANE_HOSTS[current.plane].showrunner;
+		const client = new SentinelClient({ apiUrl: sentinelApiUrl, baseUrl }, options.fetchFn ?? fetch);
+		try {
+			const result = await client.refreshToken(current.refreshToken);
+			if ((result.code === 0 || result.success) && result.access_token) {
+				const next: StoredDesktopShowrunnerSession = {
+					...current,
+					accessToken: result.access_token,
+					refreshToken: result.refresh_token || current.refreshToken,
+					updatedAt: new Date().toISOString()
+				};
+				writeStoredDesktopSession(next, options.sessionPath);
+				return { ok: true, session: next };
+			}
+			markDesktopSessionNeedsReconnect(current.email);
+			return {
+				ok: false,
+				code: 'showrunner_refresh_expired',
+				message: 'Your Showrunner session expired. Sign in again to reconnect.'
+			};
+		} catch (error) {
+			const message =
+				error instanceof Error ? error.message : 'Unable to refresh Showrunner session.';
+			const remaining = jwtSecondsRemaining(current.accessToken);
+			if (
+				(remaining !== null && remaining <= 0) ||
+				/401|403|unauthori|expired|invalid|revoked|refresh/iu.test(message)
+			) {
+				markDesktopSessionNeedsReconnect(current.email);
+			}
+			return {
+				ok: false,
+				code: 'showrunner_refresh_failed',
+				message
+			};
+		}
+	})();
+
+	inFlightRefreshes.set(lockKey, run);
+	try {
+		return await run;
+	} finally {
+		if (inFlightRefreshes.get(lockKey) === run) {
+			inFlightRefreshes.delete(lockKey);
+		}
+	}
+}
+
+/**
+ * Proactively refresh the desktop Sentinel JWT when expiring within `minTtlSeconds`
+ * so parallel multi-source polling never races on mid-flight token rotation.
+ */
+export async function ensureFreshDesktopSession(options: {
+	session?: StoredDesktopShowrunnerSession | null;
+	sessionPath?: string;
+	fetchFn?: typeof fetch;
+	minTtlSeconds?: number;
+} = {}): Promise<
+	| { ok: true; session: StoredDesktopShowrunnerSession }
+	| { ok: false; code: string; message: string }
+> {
+	const current = options.session ?? readStoredDesktopSession(options.sessionPath);
+	if (!current) {
+		return {
+			ok: false,
+			code: 'showrunner_auth_required',
+			message: 'No desktop Showrunner session is connected.'
+		};
+	}
+	const minTtl = options.minTtlSeconds ?? 300;
+	const remaining = jwtSecondsRemaining(current.accessToken);
+	if (remaining !== null && remaining <= minTtl) {
+		return refreshDesktopShowrunnerTokens({
+			session: current,
+			sessionPath: options.sessionPath,
+			fetchFn: options.fetchFn
+		});
+	}
+	return { ok: true, session: current };
+}
+
+export async function startDesktopSentinelLogin(input: {
+	email: string;
+	plane?: SelectableEnv;
+	customShowrunnerUrl?: string | null;
+	fetchFn?: typeof fetch;
+}): Promise<
+	| {
+			ok: true;
+			pendingId: string;
+			plane: SelectableEnv;
+			email: string;
+			pollReady: boolean;
+			message: string;
+	  }
+	| { ok: false; code: string; status: number; message: string }
+> {
+	purgeExpiredPending();
+	const email = input.email.trim();
+	if (!email || email.length > 254 || !EMAIL_REGEX.test(email)) {
+		return {
+			ok: false,
+			code: 'invalid_email',
+			status: 400,
+			message: 'Enter a valid work email address.'
+		};
+	}
+	const plane: SelectableEnv = input.plane === 'dev' ? 'dev' : 'prod';
+	let customShowrunnerUrl: string | null = null;
+	if (input.customShowrunnerUrl && input.customShowrunnerUrl.trim()) {
+		const validated = validateDesktopShowrunnerUrl(input.customShowrunnerUrl);
+		if (!validated.ok) {
+			return {
+				ok: false,
+				code: 'invalid_showrunner_url',
+				status: 400,
+				message: validated.message
+			};
+		}
+		customShowrunnerUrl = validated.origin;
+	}
+
+	const sentinelApiUrl = `${PLANE_HOSTS[plane].sentinel}/api`;
+	const baseUrl = customShowrunnerUrl ?? PLANE_HOSTS[plane].showrunner;
+	const client = new SentinelClient({ apiUrl: sentinelApiUrl, baseUrl }, input.fetchFn ?? fetch);
+
+	try {
+		const result = await client.startLogin(email, { rememberMe: true });
+		if (!((result.code === 0 || result.success) && result.transactionId && result.clientToken)) {
+			return {
+				ok: false,
+				code: 'sentinel_start_failed',
+				status: 502,
+				message:
+					(result as { message?: string; error?: string }).message ??
+					(result as { error?: string }).error ??
+					'Sentinel did not issue a login transaction. Check the email and environment.'
+			};
+		}
+		const id = randomUUID();
+		pendingLogins.set(id, {
+			id,
+			plane,
+			email,
+			sentinelApiUrl,
+			baseUrl,
+			customShowrunnerUrl,
+			transactionId: result.transactionId,
+			clientToken: result.clientToken,
+			createdAtMs: Date.now()
+		});
+		return {
+			ok: true,
+			pendingId: id,
+			plane,
+			email,
+			pollReady: true,
+			message: `Magic link sent to ${email}. Click the link in your email using your regular browser — Media Studio will connect automatically.`
+		};
+	} catch (error) {
+		return {
+			ok: false,
+			code: 'sentinel_unreachable',
+			status: 502,
+			message:
+				error instanceof Error
+					? `Could not reach Sentinel (${error.message}).`
+					: 'Could not reach Sentinel sign-in service.'
+		};
+	}
+}
+
+export async function listDesktopShowrunners(options: {
+	session?: StoredDesktopShowrunnerSession | null;
+	sessionPath?: string;
+	fetchFn?: typeof fetch;
+} = {}): Promise<
+	| {
+			ok: true;
+			plane: SelectableEnv;
+			showrunners: DirectoryShowrunner[];
+			coverage: { total: number; addressable: number; listed: number };
+			note: string;
+	  }
+	| { ok: false; code: string; status: number; message: string }
+> {
+	let session = options.session ?? readStoredDesktopSession(options.sessionPath);
+	if (!session) {
+		return {
+			ok: false,
+			code: 'showrunner_auth_required',
+			status: 401,
+			message: 'Sign in with Sentinel before loading the Showrunner directory.'
+		};
+	}
+	const fetchFn = options.fetchFn ?? fetch;
+	const gatewayOrigin = PLANE_HOSTS[session.plane].gateway;
+	const allowedOrigins = [gatewayOrigin];
+	const { fetchShowrunnerCatalog } = await import('./showrunner-binding');
+
+	const fetchOnce = async (accessToken: string) =>
+		Promise.all([
+			fetchShowrunnerDirectory({
+				baseUrl: gatewayOrigin,
+				accessToken,
+				fetchFn,
+				allowedOrigins
+			}),
+			fetchShowrunnerCatalog({
+				baseUrl: gatewayOrigin,
+				accessToken,
+				fetchFn,
+				allowedOrigins
+			})
+		]);
+
+	let [directoryResult, catalogResult] = await fetchOnce(session.accessToken);
+	if (
+		(!directoryResult.ok && directoryResult.status === 401) ||
+		(!catalogResult.ok && catalogResult.status === 401)
+	) {
+		const refreshed = await refreshDesktopShowrunnerTokens({
+			session,
+			sessionPath: options.sessionPath,
+			fetchFn
+		});
+		if (refreshed.ok) {
+			session = refreshed.session;
+			[directoryResult, catalogResult] = await fetchOnce(session.accessToken);
+		}
+	}
+
+	if (!directoryResult.ok) {
+		return {
+			ok: false,
+			code: directoryResult.class,
+			status: directoryResult.status,
+			message: directoryResult.message
+		};
+	}
+	if (!catalogResult.ok) {
+		return {
+			ok: false,
+			code: catalogResult.class,
+			status: catalogResult.status,
+			message: catalogResult.message
+		};
+	}
+
+	const merged = mergeShowrunnerDirectory(directoryResult.rows, catalogResult.rows);
+	return {
+		ok: true,
+		plane: session.plane,
+		showrunners: merged.showrunners,
+		coverage: merged.coverage,
+		note: merged.note
+	};
+}
+
+export async function selectDesktopShowrunner(input: {
+	showrunnerBaseUrl: string;
+	showrunnerDid?: string | null;
+	showrunnerSlug?: string | null;
+	showrunnerName?: string | null;
+	siteSlug?: string | null;
+	siteLabel?: string | null;
+	sessionPath?: string;
+	fetchFn?: typeof fetch;
+}): Promise<
+	| { ok: true; session: PublicDesktopShowrunnerSession }
+	| { ok: false; code: string; status: number; message: string }
+> {
+	let session = readStoredDesktopSession(input.sessionPath);
+	if (!session) {
+		return {
+			ok: false,
+			code: 'showrunner_auth_required',
+			status: 401,
+			message: 'Sign in with Sentinel before connecting to a Showrunner.'
+		};
+	}
+	const validated = validateDesktopShowrunnerUrl(input.showrunnerBaseUrl);
+	if (!validated.ok) {
+		return {
+			ok: false,
+			code: 'invalid_showrunner_url',
+			status: 400,
+			message: validated.message
+		};
+	}
+
+	const fetchFn = input.fetchFn ?? fetch;
+	let verifiedRole: string | null = null;
+	let resolvedDid = input.showrunnerDid ?? null;
+	const { fetchShowrunnerBinding } = await import('./showrunner-binding');
+
+	// First try the canonical /api/session-binding endpoint (bearer auth).
+	const probeBinding = async (current: StoredDesktopShowrunnerSession) =>
+		fetchShowrunnerBinding({
+			baseUrl: validated.origin,
+			accessToken: current.accessToken,
+			fetchFn,
+			allowedOrigins: [validated.origin]
+		});
+
+	let binding = await probeBinding(session);
+	if (!binding.ok && binding.status === 401) {
+		const refreshed = await refreshDesktopShowrunnerTokens({
+			session,
+			sessionPath: input.sessionPath,
+			fetchFn
+		});
+		if (refreshed.ok) {
+			session = refreshed.session;
+			binding = await probeBinding(session);
+		}
+	}
+
+	if (binding.ok) {
+		const isMember =
+			binding.binding.membershipStatus === 'active' || binding.binding.ownerFallback;
+		if (!isMember) {
+			return {
+				ok: false,
+				code: 'membership_denied',
+				status: 403,
+				message: `Your account (${session.email}) does not have active producer membership on ${validated.host}.`
+			};
+		}
+		verifiedRole = binding.binding.role ?? (binding.binding.ownerFallback ? 'owner' : 'member');
+		resolvedDid = resolvedDid ?? binding.binding.did;
+	} else {
+		// Older or custom Showrunner deployments that authenticate via Sentinel cookies
+		// on /api/showrunner/content/list may not expose /api/session-binding yet.
+		try {
+			const verifyRes = await fetchFn(
+				`${validated.origin}/api/showrunner/content/list?limit=1`,
+				{
+					headers: buildDesktopAuthHeaders(session),
+					redirect: 'error',
+					cache: 'no-store',
+					signal: AbortSignal.timeout(8000)
+				}
+			);
+			if (verifyRes.status === 401 || verifyRes.status === 403) {
+				return {
+					ok: false,
+					code: 'membership_denied',
+					status: verifyRes.status,
+					message: `Your account (${session.email}) was not authorized by ${validated.host}.`
+				};
+			}
+			if (!verifyRes.ok) {
+				return {
+					ok: false,
+					code: 'showrunner_unreachable',
+					status: 502,
+					message: `${validated.host} returned HTTP ${verifyRes.status} while verifying access.`
+				};
+			}
+		} catch (error) {
+			return {
+				ok: false,
+				code: 'showrunner_unreachable',
+				status: 502,
+				message:
+					error instanceof Error
+						? `Could not reach ${validated.host}: ${error.message}`
+						: `Could not reach ${validated.host}.`
+			};
+		}
+	}
+
+	const now = new Date().toISOString();
+	const updated: StoredDesktopShowrunnerSession = {
+		...session,
+		showrunnerDid: resolvedDid,
+		showrunnerSlug: input.showrunnerSlug ?? validated.host,
+		showrunnerName: input.showrunnerName?.trim() || validated.host,
+		siteSlug: input.siteSlug ?? null,
+		siteLabel: input.siteLabel ?? validated.host,
+		showrunnerBaseUrl: validated.origin,
+		role: verifiedRole,
+		updatedAt: now
+	};
+	writeStoredDesktopSession(updated, input.sessionPath);
+	return { ok: true, session: toPublicDesktopSession(updated) };
+}
+
+export async function pollDesktopSentinelLogin(input: {
+	pendingId: string;
+	sessionPath?: string;
+	fetchFn?: typeof fetch;
+}): Promise<
+	| {
+			ok: true;
+			status: 'pending' | 'expired' | 'completed';
+			session?: PublicDesktopShowrunnerSession;
+			showrunners?: DirectoryShowrunner[];
+			directoryNote?: string;
+			message?: string;
+	  }
+	| { ok: false; code: string; status: number; message: string }
+> {
+	purgeExpiredPending();
+	const pending = pendingLogins.get(input.pendingId);
+	if (!pending) {
+		return {
+			ok: true,
+			status: 'expired',
+			message: 'This sign-in request expired. Send a fresh magic link.'
+		};
+	}
+
+	const fetchFn = input.fetchFn ?? fetch;
+	const client = new SentinelClient(
+		{ apiUrl: pending.sentinelApiUrl, baseUrl: pending.baseUrl },
+		fetchFn
+	);
+
+	try {
+		const polled = await client.pollStatus(pending.transactionId, pending.clientToken);
+		if (!(polled.code === 0 || polled.success)) {
+			return {
+				ok: false,
+				code: 'sentinel_poll_failed',
+				status: 400,
+				message: 'Could not check sign-in status with Sentinel.'
+			};
+		}
+		if (polled.status === 'pending') {
+			return { ok: true, status: 'pending' };
+		}
+		if (polled.status !== 'completed') {
+			pendingLogins.delete(pending.id);
+			return {
+				ok: true,
+				status: 'expired',
+				message: 'The magic link expired before it was confirmed. Send a new one.'
+			};
+		}
+
+		const claimed = await client.claimTokens(pending.transactionId, pending.clientToken);
+		pendingLogins.delete(pending.id);
+
+		if (
+			!(
+				(claimed.code === 0 || claimed.success) &&
+				claimed.access_token &&
+				claimed.refresh_token
+			)
+		) {
+			return {
+				ok: false,
+				code: 'sentinel_claim_failed',
+				status: 400,
+				message: 'Sign-in was approved, but tokens could not be claimed. Try sending a fresh link.'
+			};
+		}
+
+		const existing = readStoredDesktopSession(input.sessionPath);
+		const keepSelection =
+			!pending.customShowrunnerUrl &&
+			existing &&
+			existing.plane === pending.plane &&
+			existing.email.toLowerCase() === pending.email.toLowerCase();
+
+		const now = new Date().toISOString();
+		const stored: StoredDesktopShowrunnerSession = {
+			schemaVersion: 1,
+			plane: pending.plane,
+			email: pending.email,
+			accessToken: claimed.access_token,
+			refreshToken: claimed.refresh_token,
+			showrunnerDid: keepSelection ? existing.showrunnerDid : null,
+			showrunnerSlug: keepSelection ? existing.showrunnerSlug : null,
+			showrunnerName: keepSelection ? existing.showrunnerName : null,
+			siteSlug: keepSelection ? existing.siteSlug : null,
+			siteLabel: keepSelection ? existing.siteLabel : null,
+			showrunnerBaseUrl: keepSelection ? existing.showrunnerBaseUrl : null,
+			role: keepSelection ? existing.role : null,
+			sources: keepSelection ? existing.sources : undefined,
+			connectedAt: keepSelection ? existing.connectedAt : now,
+			updatedAt: now
+		};
+		writeStoredDesktopSession(stored, input.sessionPath);
+
+		// If the user explicitly supplied a custom Showrunner URL, bind immediately.
+		if (pending.customShowrunnerUrl) {
+			const selected = await selectDesktopShowrunner({
+				showrunnerBaseUrl: pending.customShowrunnerUrl,
+				sessionPath: input.sessionPath,
+				fetchFn
+			});
+			if (selected.ok) {
+				return {
+					ok: true,
+					status: 'completed',
+					session: selected.session,
+					message: `Connected to ${selected.session.showrunnerName ?? pending.customShowrunnerUrl}.`
+				};
+			}
+		}
+
+		// Load the fleet directory so the operator can pick their Showrunner immediately.
+		const directory = await listDesktopShowrunners({
+			session: stored,
+			sessionPath: input.sessionPath,
+			fetchFn
+		});
+
+		return {
+			ok: true,
+			status: 'completed',
+			session: toPublicDesktopSession(stored),
+			showrunners: directory.ok ? directory.showrunners : [],
+			directoryNote: directory.ok ? directory.note : directory.message,
+			message: `Signed in as ${pending.email}. Choose your Showrunner to start syncing.`
+		};
+	} catch (error) {
+		return {
+			ok: false,
+			code: 'sentinel_poll_error',
+			status: 502,
+			message:
+				error instanceof Error
+					? `Sentinel check failed: ${error.message}`
+					: 'Sentinel check failed.'
+		};
+	}
+}
+
+export function upsertDesktopContentSource(input: {
+	id?: string;
+	type: ContentSourceType;
+	name?: string;
+	baseUrl: string;
+	slug?: string;
+	showrunnerDid?: string | null;
+	enabled?: boolean;
+	autoDownload?: boolean;
+	tags?: string[];
+	includeAllOriginUploads?: boolean;
+	sessionPath?: string;
+}):
+	| { ok: true; session: PublicDesktopShowrunnerSession; source: ConfiguredContentSource }
+	| { ok: false; code: string; status: number; message: string } {
+	const current = readStoredDesktopSession(input.sessionPath);
+	if (!current) {
+		return {
+			ok: false,
+			code: 'showrunner_auth_required',
+			status: 401,
+			message: 'Sign in with Sentinel before configuring content sources.'
+		};
+	}
+
+	const validated = validateDesktopShowrunnerUrl(input.baseUrl);
+	if (!validated.ok) {
+		return { ok: false, code: 'invalid_source_url', status: 400, message: validated.message };
+	}
+
+	const existingList = resolveConfiguredSources(current);
+	const normalizedUrl = validated.origin.replace(/\/+$/u, '');
+	const matchIdx = existingList.findIndex(
+		(s) =>
+			(input.id && s.id === input.id) || s.baseUrl.toLowerCase() === normalizedUrl.toLowerCase()
+	);
+	const prior = matchIdx >= 0 ? existingList[matchIdx] : null;
+	const slug =
+		input.slug?.trim() ||
+		prior?.slug ||
+		(input.type === 'ocmeco' ? 'ocmeco' : validated.host);
+	const id = input.id?.trim() || prior?.id || (input.type === 'ocmeco' ? 'ocmeco' : `showrunner:${slug}`);
+
+	const nextSource: ConfiguredContentSource = {
+		id,
+		type: input.type,
+		name: input.name?.trim() || prior?.name || validated.host,
+		baseUrl: normalizedUrl,
+		slug,
+		showrunnerDid: input.showrunnerDid !== undefined ? input.showrunnerDid : (prior?.showrunnerDid ?? null),
+		enabled: input.enabled !== undefined ? input.enabled : (prior?.enabled ?? true),
+		autoDownload: input.autoDownload !== undefined ? input.autoDownload : (prior?.autoDownload ?? true),
+		tags: input.tags !== undefined ? sanitizeTags(input.tags) : (prior?.tags ?? []),
+		...(input.type === 'ocmeco'
+			? {
+					includeAllOriginUploads:
+						input.includeAllOriginUploads !== undefined
+							? Boolean(input.includeAllOriginUploads)
+							: Boolean(prior?.includeAllOriginUploads)
+				}
+			: {}),
+		accessStatus: prior?.accessStatus ?? 'unknown',
+		lastCheckedAt: prior?.lastCheckedAt ?? null,
+		itemCount: prior?.itemCount ?? null
+	};
+
+	const nextSources =
+		matchIdx >= 0
+			? existingList.map((s, idx) => (idx === matchIdx ? nextSource : s))
+			: [...existingList, nextSource];
+
+	const updated: StoredDesktopShowrunnerSession = {
+		...current,
+		sources: nextSources,
+		updatedAt: new Date().toISOString()
+	};
+	writeStoredDesktopSession(updated, input.sessionPath);
+	return { ok: true, session: toPublicDesktopSession(updated), source: nextSource };
+}
+
+export function removeDesktopContentSource(
+	sourceId: string,
+	sessionPath?: string
+):
+	| { ok: true; session: PublicDesktopShowrunnerSession }
+	| { ok: false; code: string; status: number; message: string } {
+	const current = readStoredDesktopSession(sessionPath);
+	if (!current) {
+		return {
+			ok: false,
+			code: 'showrunner_auth_required',
+			status: 401,
+			message: 'Sign in with Sentinel first.'
+		};
+	}
+	const sources = resolveConfiguredSources(current).filter((s) => s.id !== sourceId);
+	const updated: StoredDesktopShowrunnerSession = {
+		...current,
+		sources,
+		updatedAt: new Date().toISOString()
+	};
+	writeStoredDesktopSession(updated, sessionPath);
+	return { ok: true, session: toPublicDesktopSession(updated) };
+}
+
+/**
+ * Probe the RIC Gateway Showrunner directory + OCME Registry (ocmeco.org) with
+ * the producer's Sentinel session to discover EVERY Showrunner they have producer
+ * access to, and optionally auto-enable all accessible sources in one click.
+ */
+export async function discoverAccessibleShowrunners(options: {
+	autoEnableAccessible?: boolean;
+	sessionPath?: string;
+	fetchFn?: typeof fetch;
+} = {}): Promise<
+	| {
+			ok: true;
+			session: PublicDesktopShowrunnerSession;
+			discovered: ConfiguredContentSource[];
+			accessibleCount: number;
+			checkedCount: number;
+	  }
+	| { ok: false; code: string; status: number; message: string }
+> {
+	const fetchFn = options.fetchFn ?? fetch;
+	const fresh = await ensureFreshDesktopSession({
+		sessionPath: options.sessionPath,
+		fetchFn
+	});
+	if (!fresh.ok) {
+		return { ok: false, code: fresh.code, status: 401, message: fresh.message };
+	}
+
+	let session = fresh.session;
+	const dir = await listDesktopShowrunners({
+		session,
+		sessionPath: options.sessionPath,
+		fetchFn
+	});
+	if (!dir.ok) {
+		return { ok: false, code: dir.code, status: dir.status, message: dir.message };
+	}
+
+	// Re-read latest session in case directory check refreshed tokens
+	session = readStoredDesktopSession(options.sessionPath) ?? session;
+	const existing = resolveConfiguredSources(session);
+	const existingByUrl = new Map(existing.map((s) => [s.baseUrl.toLowerCase(), s]));
+	const headers = buildDesktopAuthHeaders(session);
+	const now = new Date().toISOString();
+	const autoEnable = options.autoEnableAccessible !== false;
+
+	const probed: ConfiguredContentSource[] = [];
+
+	// 1. Probe OCME Registry (ocmeco.org)
+	const ocmeOrigin = PLANE_HOSTS[session.plane].ocmeco;
+	const priorOcme = existingByUrl.get(ocmeOrigin.toLowerCase());
+	let ocmeStatus: ConfiguredContentSource['accessStatus'] = 'unreachable';
+	let ocmeTotal: number | null = priorOcme?.itemCount ?? null;
+	try {
+		const ocmeRes = await fetchFn(`${ocmeOrigin}/api/content/all?limit=1`, {
+			headers,
+			redirect: 'error',
+			signal: AbortSignal.timeout(7_000)
+		});
+		session = absorbDesktopSetCookieRotation(ocmeRes, session, options.sessionPath);
+		if (ocmeRes.ok) {
+			ocmeStatus = 'verified';
+			const body = (await ocmeRes.json().catch(() => ({}))) as { data?: { total?: number } };
+			if (typeof body.data?.total === 'number') ocmeTotal = body.data.total;
+		} else if (ocmeRes.status === 401 || ocmeRes.status === 403) {
+			ocmeStatus = 'forbidden';
+		}
+	} catch {
+		ocmeStatus = 'unreachable';
+	}
+	probed.push({
+		id: priorOcme?.id ?? 'ocmeco',
+		type: 'ocmeco',
+		name: priorOcme?.name ?? (session.plane === 'dev' ? 'OCME Registry (dev.ocmeco.org)' : 'OCME Registry (ocmeco.org)'),
+		baseUrl: ocmeOrigin,
+		slug: 'ocmeco',
+		showrunnerDid: null,
+		enabled: priorOcme ? priorOcme.enabled : false,
+		autoDownload: priorOcme?.autoDownload ?? false,
+		tags: priorOcme?.tags ?? [],
+		includeAllOriginUploads: priorOcme?.includeAllOriginUploads ?? false,
+		accessStatus: ocmeStatus,
+		lastCheckedAt: now,
+		itemCount: ocmeTotal
+	});
+
+	// 2. Probe every addressable Showrunner site in the RIC Gateway directory (concurrency 4)
+	const candidates: Array<{
+		did: string;
+		slug: string;
+		name: string;
+		origin: string;
+		siteLabel: string;
+	}> = [];
+	for (const sr of dir.showrunners) {
+		const site = sr.sites.find((s) => s.addressState === 'ready' && s.siteOrigin);
+		if (!site?.siteOrigin) continue;
+		candidates.push({
+			did: sr.did,
+			slug: sr.slug || site.siteSlug,
+			name: sr.name || site.name || site.domain || sr.slug,
+			origin: site.siteOrigin.replace(/\/+$/u, ''),
+			siteLabel: site.domain || site.siteSlug
+		});
+	}
+
+	const probeOne = async (c: (typeof candidates)[number]): Promise<ConfiguredContentSource> => {
+		const prior = existingByUrl.get(c.origin.toLowerCase());
+		let accessStatus: ConfiguredContentSource['accessStatus'] = 'unreachable';
+		let itemCount: number | null = prior?.itemCount ?? null;
+		try {
+			const res = await fetchFn(`${c.origin}/api/showrunner/content/list?limit=1`, {
+				headers: buildDesktopAuthHeaders(session),
+				redirect: 'error',
+				signal: AbortSignal.timeout(7_000)
+			});
+			session = absorbDesktopSetCookieRotation(res, session, options.sessionPath);
+			if (res.ok) {
+				accessStatus = 'verified';
+				const body = (await res.json().catch(() => ({}))) as {
+					total?: number;
+					data?: { total?: number; content?: unknown[] };
+					content?: unknown[];
+				};
+				if (typeof body.total === 'number') itemCount = body.total;
+				else if (typeof body.data?.total === 'number') itemCount = body.data.total;
+				else if (Array.isArray(body.content)) itemCount = body.content.length;
+			} else if (res.status === 401 || res.status === 403) {
+				accessStatus = 'forbidden';
+			}
+		} catch {
+			accessStatus = 'unreachable';
+		}
+
+		const isPrimary =
+			Boolean(session.showrunnerBaseUrl) &&
+			session.showrunnerBaseUrl!.replace(/\/+$/u, '').toLowerCase() === c.origin.toLowerCase();
+		const shouldEnable =
+			isPrimary ||
+			(prior ? prior.enabled : false) ||
+			(autoEnable && accessStatus === 'verified');
+
+		return {
+			id: prior?.id ?? `showrunner:${c.slug}`,
+			type: 'showrunner',
+			name: c.name !== c.slug ? `${c.name} (${c.siteLabel})` : c.siteLabel,
+			baseUrl: c.origin,
+			slug: c.slug,
+			showrunnerDid: c.did,
+			enabled: shouldEnable,
+			autoDownload: prior?.autoDownload ?? true,
+			tags: prior?.tags ?? [],
+			accessStatus,
+			lastCheckedAt: now,
+			itemCount
+		};
+	};
+
+	const concurrency = 4;
+	for (let i = 0; i < candidates.length; i += concurrency) {
+		const batch = await Promise.all(candidates.slice(i, i + concurrency).map(probeOne));
+		probed.push(...batch);
+	}
+
+	// Preserve any custom user-added sources not in the directory
+	const probedUrls = new Set(probed.map((s) => s.baseUrl.toLowerCase()));
+	const customExtras = existing.filter((s) => !probedUrls.has(s.baseUrl.toLowerCase()));
+	// Keep enabled or verified sources persisted cleanly
+	const merged = [
+		...probed.filter((s) => s.enabled || s.accessStatus === 'verified' || s.type === 'ocmeco'),
+		...customExtras
+	];
+
+	const updated: StoredDesktopShowrunnerSession = {
+		...session,
+		sources: merged,
+		updatedAt: now
+	};
+	writeStoredDesktopSession(updated, options.sessionPath);
+
+	return {
+		ok: true,
+		session: toPublicDesktopSession(updated),
+		discovered: probed,
+		accessibleCount: probed.filter((s) => s.accessStatus === 'verified').length,
+		checkedCount: probed.length
+	};
+}

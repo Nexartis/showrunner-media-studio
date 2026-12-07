@@ -1,13 +1,27 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { describe, expect, it } from 'vitest';
 import { POST } from '../../src/routes/api/agent/chat/+server';
+
+function localEvent(request: Request) {
+	return {
+		request,
+		url: new URL(request.url),
+		platform: { env: { MEDIA_STUDIO_RUNTIME: 'local', ENVIRONMENT: 'local' } },
+		locals: {
+			user: { isAuthenticated: true, id: 'local-sidecar-operator', roles: ['owner'] },
+			tenantRef: 'local-musicvideoshow',
+			platformServices: { localControlPlane: {} }
+		}
+	} as never;
+}
+
 async function directive(message: string) {
 	const request = new Request('http://localhost/api/agent/chat', {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
 		body: JSON.stringify({ message })
 	});
-	return (await POST({ request } as never)).json();
+	return (await POST(localEvent(request))).json();
 }
 describe('operator-owned export and AgentOS draft controls', () => {
 	it.each([

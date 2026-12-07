@@ -12,7 +12,7 @@ const roots: string[] = [];
 afterEach(() => {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
-function fixture() {
+function fixture(options: { seed?: boolean } = {}) {
 	const root = mkdtempSync(join(tmpdir(), 'aimvs-draft-'));
 	roots.push(root);
 	const path = join(root, 'source.mp4');
@@ -52,8 +52,14 @@ function fixture() {
 		brandingPolicy: 'preserve-source',
 		note: 'Not broadcast cleared'
 	};
-	store.createProject({ id: 'weekly', name: 'Weekly', tenantRef: 'local' });
-	store.appendImmutableSpec({ projectId: 'weekly', schema: COMPILATION_DRAFT_SCHEMA, spec: draft });
+	if (options.seed !== false) {
+		store.createProject({ id: 'weekly', name: 'Weekly', tenantRef: 'local' });
+		store.appendImmutableSpec({
+			projectId: 'weekly',
+			schema: COMPILATION_DRAFT_SCHEMA,
+			spec: draft
+		});
+	}
 	return {
 		root,
 		database,
@@ -149,6 +155,108 @@ describe('canonical compilation draft lifecycle', () => {
 		expect(store.getLatestSpec('weekly')?.revision).toBe(1);
 		store.close();
 	});
+	it('records audio custody and refuses a path replacement that keeps the old digest', () => {
+		const { root, draft, service, store } = fixture({ seed: false });
+		const firstAudio = join(root, 'voice-a.mp4');
+		const secondAudio = join(root, 'voice-b.mp4');
+		writeFileSync(firstAudio, 'voice-a');
+		writeFileSync(secondAudio, 'voice-b');
+		const withAudio = {
+			...draft,
+			audioTracks: [{ id: 'a1', role: 'voiceover', filePath: firstAudio, volume: 1 }]
+		};
+		const saved = service.save({ projectId: 'weekly', expectedRevision: 0, draft: withAudio });
+		expect(saved.draft.audioTracks[0].sourceSha256).toMatch(/^[a-f0-9]{64}$/u);
+		expect(() =>
+			service.save({
+				projectId: 'weekly',
+				expectedRevision: 1,
+				draft: {
+					...withAudio,
+					audioTracks: [{ ...withAudio.audioTracks[0], filePath: secondAudio }]
+				}
+			})
+		).toThrow('Audio source custody');
+		expect(store.getLatestSpec('weekly')?.revision).toBe(1);
+		store.close();
+	});
+
+	it('never adopts rewritten audio bytes when an edit drops the recorded digest', () => {
+		const { root, draft, service, store } = fixture({ seed: false });
+		const audioPath = join(root, 'voice-a.mp4');
+		writeFileSync(audioPath, 'original voice bytes');
+		const withAudio = {
+			...draft,
+			audioTracks: [{ id: 'a1', role: 'voiceover', filePath: audioPath, volume: 1 }]
+		};
+		const saved = service.save({ projectId: 'weekly', expectedRevision: 0, draft: withAudio });
+		const recorded = saved.draft.audioTracks[0].sourceSha256;
+		expect(recorded).toMatch(/^[a-f0-9]{64}$/u);
+
+		writeFileSync(audioPath, 'replaced voice bytes');
+		expect(() =>
+			service.save({
+				projectId: 'weekly',
+				expectedRevision: 1,
+				draft: {
+					...withAudio,
+					audioTracks: [{ id: 'a1', role: 'voiceover', filePath: audioPath, volume: 1 }]
+				}
+			})
+		).toThrow('Audio source custody');
+		const latest = store.getLatestSpec('weekly');
+		expect(latest?.revision).toBe(1);
+		expect((latest?.spec as { audioTracks: { sourceSha256: string }[] }).audioTracks[0]).toMatchObject(
+			{ sourceSha256: recorded }
+		);
+		store.close();
+	});
+
+	it('refuses audio bytes that do not match a carried or first-save supplied digest', () => {
+		const { root, draft, service, store } = fixture({ seed: false });
+		const audioPath = join(root, 'voice-a.mp4');
+		writeFileSync(audioPath, 'original voice bytes');
+		const withAudio = {
+			...draft,
+			audioTracks: [{ id: 'a1', role: 'voiceover', filePath: audioPath, volume: 1 }]
+		};
+		let supplied: unknown;
+		try {
+			service.save({
+				projectId: 'weekly',
+				expectedRevision: 0,
+				draft: {
+					...withAudio,
+					audioTracks: [{ ...withAudio.audioTracks[0], sourceSha256: 'b'.repeat(64) }]
+				}
+			});
+		} catch (error) {
+			supplied = error;
+		}
+		expect(supplied).toMatchObject({ code: 'audio_source_digest_mismatch', status: 409 });
+		expect(store.getLatestSpec('weekly')).toBeUndefined();
+
+		const saved = service.save({ projectId: 'weekly', expectedRevision: 0, draft: withAudio });
+		const recorded = saved.draft.audioTracks[0].sourceSha256!;
+		writeFileSync(audioPath, 'replaced voice bytes');
+		let carried: unknown;
+		try {
+			service.save({
+				projectId: 'weekly',
+				expectedRevision: 1,
+				draft: {
+					...withAudio,
+					audioTracks: [{ ...withAudio.audioTracks[0], sourceSha256: recorded }]
+				}
+			});
+		} catch (error) {
+			carried = error;
+		}
+		expect(carried).toMatchObject({ code: 'audio_source_digest_mismatch', status: 409 });
+		expect(store.getLatestSpec('weekly')?.revision).toBe(1);
+		store.close();
+	});
+
 	it('rejects duplicated content and dangling last-clip transitions', () => {
 		const { store, draft } = fixture();
 		expect(
@@ -163,6 +271,76 @@ describe('canonical compilation draft lifecycle', () => {
 				]
 			}).success
 		).toBe(false);
+		store.close();
+	});
+
+	it('creates the project and revision 1 when expectedRevision is 0 on a clean store', () => {
+		const { store, draft, service, root } = fixture({ seed: false });
+		const saved = service.save({ projectId: 'weekly', expectedRevision: 0, draft });
+		expect(saved.record.revision).toBe(1);
+		expect(saved.draft.title).toBe('Weekly draft');
+		expect(saved.project).toMatchObject({ id: 'weekly', tenantRef: 'local' });
+		expect(store.getLatestSpec('weekly')).toMatchObject({ revision: 1 });
+		expect(createCompilationDraftService(store, 'local', [root]).get('weekly').record.revision).toBe(
+			1
+		);
+		store.close();
+	});
+
+	it('refuses a create when that project already carries a different draft', () => {
+		const { store, draft, service } = fixture();
+		let caught: unknown;
+		try {
+			service.save({
+				projectId: 'weekly',
+				expectedRevision: 0,
+				draft: { ...draft, title: 'Replacement draft' }
+			});
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toMatchObject({ code: 'compilation_draft_exists', status: 409 });
+		expect(store.getLatestSpec('weekly')?.revision).toBe(1);
+		store.close();
+	});
+
+	it('replays an identical create instead of conflicting on retry', () => {
+		const { store, draft, service } = fixture({ seed: false });
+		const first = service.save({ projectId: 'weekly', expectedRevision: 0, draft });
+		const second = service.save({ projectId: 'weekly', expectedRevision: 0, draft });
+		expect(second.replayed).toBe(true);
+		expect(second.record.id).toBe(first.record.id);
+		expect(second.record.revision).toBe(1);
+		expect(store.getLatestSpec('weekly')?.revision).toBe(1);
+		expect(store.database.prepare('SELECT COUNT(*) AS count FROM project_specs').get()).toEqual({
+			count: 1
+		});
+		store.close();
+	});
+
+	it('refuses a created draft whose source escapes the configured roots', () => {
+		const { store, draft, service } = fixture({ seed: false });
+		let caught: unknown;
+		try {
+			service.save({
+				projectId: 'weekly',
+				expectedRevision: 0,
+				draft: {
+					...draft,
+					clips: [
+						{
+							...draft.clips[0],
+							filePath: '/etc/passwd',
+							originalFilePath: '/etc/passwd'
+						}
+					]
+				}
+			});
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toMatchObject({ code: 'compilation_draft_source_refused' });
+		expect(store.getProject('weekly')).toBeUndefined();
 		store.close();
 	});
 });

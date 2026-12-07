@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// Copyright (c) 2026 Nexartis, LLC. All rights reserved.
+//
+// The bundled Studio runtime: the self-contained Node server that ships inside
+// Showrunner Media Studio on macOS (`Contents/Resources/StudioRuntime`) and
+// Linux / Omarchy (`<install>/StudioRuntime` or `/opt/showrunner-mediastudio/StudioRuntime`).
+// The desktop shell starts it when no local Studio is already reachable, so the
+// app works standalone on machines that have never run pnpm.
+//
+// Nothing here invents a studio: it either finds the shipped runtime or reports
+// `bundled_runtime_absent` and the launchpad keeps its honest "waiting" face.
+import { dirname, join } from "node:path";
+import { probeHttpOrigin } from "./attach.ts";
+
+export const BUNDLED_STUDIO_PORT = 5191;
+const RUNTIME_DIR_NAME = "StudioRuntime";
+
+export interface BundledRuntimePlan {
+	runtimeRoot: string;
+	nodePath: string;
+	entryPath: string;
+	dataDir: string;
+	port: number;
+}
+
+function exists(path: string): boolean {
+	try {
+		Deno.statSync(path);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+export function resolveDesktopDataDir(
+	os: string = Deno.build.os,
+	env: { get(key: string): string | undefined } = Deno.env
+): string {
+	const home = env.get("HOME") ?? env.get("USERPROFILE") ?? Deno.cwd();
+	if (os === "darwin") {
+		return join(home, "Library", "Application Support", "Showrunner Media Studio");
+	}
+	if (os === "linux") {
+		const xdgData = env.get("XDG_DATA_HOME")?.trim();
+		const base = xdgData && xdgData.length > 0 ? xdgData : join(home, ".local", "share");
+		return join(base, "showrunner-mediastudio", "data");
+	}
+	const localAppData = env.get("LOCALAPPDATA")?.trim();
+	return join(localAppData || home, "Showrunner Media Studio");
+}
+
+export function resolveFfmpegPaths(os: string): { ffmpeg: string; ffprobe: string; extraPathDirs: string[] } {
+	const envFfmpeg = Deno.env.get("MEDIA_STUDIO_FFMPEG_PATH")?.trim();
+	const envFfprobe = Deno.env.get("MEDIA_STUDIO_FFPROBE_PATH")?.trim();
+	if (os === "darwin") {
+		const extraPathDirs = [
+			"/opt/homebrew/opt/ffmpeg-full/bin",
+			"/opt/homebrew/bin",
+			"/usr/local/opt/ffmpeg-full/bin",
+			"/usr/local/bin"
+		];
+		const ffmpegCandidates = [
+			"/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg",
+			"/usr/local/opt/ffmpeg-full/bin/ffmpeg",
+			"/opt/homebrew/bin/ffmpeg",
+			"/usr/local/bin/ffmpeg"
+		];
+		const ffprobeCandidates = [
+			"/opt/homebrew/opt/ffmpeg-full/bin/ffprobe",
+			"/usr/local/opt/ffmpeg-full/bin/ffprobe",
+			"/opt/homebrew/bin/ffprobe",
+			"/usr/local/bin/ffprobe"
+		];
+		return {
+			ffmpeg: envFfmpeg || ffmpegCandidates.find(exists) || "ffmpeg",
+			ffprobe: envFfprobe || ffprobeCandidates.find(exists) || "ffprobe",
+			extraPathDirs
+		};
+	}
+	if (os === "linux") {
+		const extraPathDirs = ["/usr/local/bin", "/usr/bin", "/bin"];
+		return {
+			ffmpeg: envFfmpeg || (exists("/usr/bin/ffmpeg") ? "/usr/bin/ffmpeg" : "ffmpeg"),
+			ffprobe: envFfprobe || (exists("/usr/bin/ffprobe") ? "/usr/bin/ffprobe" : "ffprobe"),
+			extraPathDirs
+		};
+	}
+	return {
+		ffmpeg: envFfmpeg || "ffmpeg",
+		ffprobe: envFfprobe || "ffprobe",
+		extraPathDirs: []
+	};
+}
+
+/**
+ * Resolve the bundled StudioRuntime relative to the running executable, never
+ * relative to cwd: a Finder / Wayland / Hyprland launch may have cwd `/` or
+ * `$HOME`, and a developer's checkout must not be mistaken for shipped bytes.
+ *
+ * Supported layouts:
+ * - macOS `.app`: `<App>.app/Contents/MacOS/<bin>` -> `../Resources/StudioRuntime`
+ * - Linux / Omarchy portable tarball or `/opt`: `<root>/bin/<bin>` -> `<root>/bin/StudioRuntime` or `<root>/StudioRuntime`
+ * - Linux FHS / Arch PKGBUILD: `/usr/bin/<bin>` -> `/usr/lib/showrunner-mediastudio/StudioRuntime`
+ */
+export function planBundledRuntime(
+	execPath: string = Deno.execPath(),
+	os: string = Deno.build.os
+): BundledRuntimePlan | null {
+	const execDir = dirname(execPath);
+	const parentDir = dirname(execDir);
+	const nodeBinName = os === "windows" ? "node.exe" : "node";
+
+	const explicitRoot = Deno.env.get("MEDIA_STUDIO_RUNTIME_ROOT")?.trim();
+	const candidateRoots = [
+		...(explicitRoot ? [explicitRoot] : []),
+		// macOS .app bundle: Contents/MacOS/<bin> -> Contents/Resources/StudioRuntime
+		join(parentDir, "Resources", RUNTIME_DIR_NAME),
+		// Portable Linux / Omarchy layout: <dir>/<bin> + <dir>/StudioRuntime
+		join(execDir, RUNTIME_DIR_NAME),
+		// Tarball / /opt layout: <root>/bin/<bin> + <root>/StudioRuntime
+		join(parentDir, RUNTIME_DIR_NAME),
+		// Arch / Omarchy PKGBUILD / FHS layout: /usr/bin/<bin> + /usr/lib/showrunner-mediastudio/StudioRuntime
+		join(parentDir, "lib", "showrunner-mediastudio", RUNTIME_DIR_NAME),
+		join(parentDir, "share", "showrunner-mediastudio", RUNTIME_DIR_NAME)
+	];
+
+	for (const runtimeRoot of candidateRoots) {
+		const nodePath = join(runtimeRoot, nodeBinName);
+		const entryPath = join(runtimeRoot, "build", "index.js");
+		if (exists(nodePath) && exists(entryPath)) {
+			return {
+				runtimeRoot,
+				nodePath,
+				entryPath,
+				dataDir: resolveDesktopDataDir(os),
+				port: BUNDLED_STUDIO_PORT
+			};
+		}
+	}
+	return null;
+}
+
+export interface BundledRuntimeHandle {
+	origin: string;
+	stop(): void;
+}
+
+/**
+ * Start the shipped runtime and wait for its health endpoint. Returns null when
+ * there is no runtime in the bundle or it fails to become healthy — the caller
+ * then keeps the launchpad, never a fabricated "ready".
+ */
+export async function startBundledStudio(
+	plan: BundledRuntimePlan,
+	timeoutMs = 45_000
+): Promise<BundledRuntimeHandle | null> {
+	const origin = `http://127.0.0.1:${plan.port}`;
+	if (await probeHttpOrigin(origin, 1000)) {
+		// Something already answers on the runtime port; attach to it, never spawn
+		// a second server on the same port.
+		return { origin, stop: () => {} };
+	}
+	const intakeDir = join(plan.dataDir, "intake");
+	const artifactsDir = join(plan.dataDir, "artifacts");
+	const modelsDir = join(plan.dataDir, "models");
+	try {
+		Deno.mkdirSync(plan.dataDir, { recursive: true });
+		Deno.mkdirSync(intakeDir, { recursive: true });
+		Deno.mkdirSync(artifactsDir, { recursive: true });
+		Deno.mkdirSync(modelsDir, { recursive: true });
+	} catch {
+		return null;
+	}
+	const ffmpeg = resolveFfmpegPaths(Deno.build.os);
+	const basePath = Deno.env.get("PATH") ?? "/usr/bin:/bin:/usr/sbin:/sbin";
+	const pathSep = Deno.build.os === "windows" ? ";" : ":";
+	const runtimePath = [...ffmpeg.extraPathDirs, ...basePath.split(pathSep)]
+		.filter((part, index, all) => part && all.indexOf(part) === index)
+		.join(pathSep);
+
+	const optionalEnv: Record<string, string> = {};
+	for (const key of [
+		"SHOWRUNNER_BASE_URL",
+		"SHOWRUNNER_STORAGE_STATE",
+		"SHOWRUNNER_COOKIE_HEADER",
+		"MEDIA_STUDIO_SOURCE_ROOTS_JSON",
+		"MEDIA_STUDIO_CURATION_ROOTS_JSON",
+		"MEDIA_STUDIO_INCOMING_ROOT",
+		"DJ_SETS_OUT",
+		"MEDIA_STUDIO_REPO_ROOT"
+	]) {
+		const value = Deno.env.get(key);
+		if (value) optionalEnv[key] = value;
+	}
+	const optionalKeys = [
+		"TMPDIR",
+		"LANG",
+		"LC_ALL",
+		"TZ",
+		"USER",
+		"HTTP_PROXY",
+		"HTTPS_PROXY",
+		"NO_PROXY",
+		"SSL_CERT_FILE",
+		"GEMINI_API_KEY",
+		"GOOGLE_API_KEY",
+		"OPENROUTER_API_KEY",
+		"EXA_API_KEY",
+		"SIGNAL_RESEARCH_URL"
+	];
+	for (const key of optionalKeys) {
+		const val = Deno.env.get(key);
+		if (val && !(key in optionalEnv)) optionalEnv[key] = val;
+	}
+
+	let child: Deno.ChildProcess;
+	try {
+		child = new Deno.Command(plan.nodePath, {
+			args: [plan.entryPath],
+			cwd: plan.dataDir,
+			env: {
+				HOME: Deno.env.get("HOME") ?? plan.dataDir,
+				PATH: runtimePath,
+				PORT: String(plan.port),
+				HOST: "127.0.0.1",
+				ORIGIN: origin,
+				// Allow streaming local video uploads (>2M) via Media Ingest; JSON endpoints enforce their own 2M cap.
+				BODY_SIZE_LIMIT: Deno.env.get("BODY_SIZE_LIMIT") ?? "2G",
+				ENVIRONMENT: "local",
+				MEDIA_STUDIO_RUNTIME: "local",
+				MEDIA_STUDIO_DESKTOP_RUNTIME: "1",
+				MEDIA_STUDIO_TENANT_REF: Deno.env.get("MEDIA_STUDIO_TENANT_REF") ?? "local-showrunner",
+				MEDIA_STUDIO_RUNTIME_ROOT: plan.runtimeRoot,
+				MEDIA_STUDIO_DB_PATH: join(plan.dataDir, "control-plane.db"),
+				MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH: join(plan.dataDir, "showrunner-connection.json"),
+				MEDIA_STUDIO_INTAKE_ROOT: intakeDir,
+				MEDIA_STUDIO_INCOMING_ROOT: intakeDir,
+				MEDIA_STUDIO_SOURCE_ROOTS_JSON: JSON.stringify([intakeDir, artifactsDir]),
+				MEDIA_STUDIO_CURATION_ROOTS_JSON: JSON.stringify([intakeDir]),
+				MEDIA_STUDIO_BRANDING_DB_PATH: join(plan.dataDir, "branding-reviews.db"),
+				MEDIA_STUDIO_BRANDING_JOBS_ROOT: join(plan.dataDir, "branding-jobs"),
+				MEDIA_STUDIO_BRANDING_HASH_CACHE: join(plan.dataDir, "branding-hashes.json"),
+				MEDIA_STUDIO_ARTIFACT_ROOT: artifactsDir,
+				MEDIA_STUDIO_SAFETY_MODEL_DIR: modelsDir,
+				MEDIA_STUDIO_SAFETY_ALLOW_DOWNLOAD: Deno.env.get("MEDIA_STUDIO_SAFETY_ALLOW_DOWNLOAD") ?? "1",
+				MEDIA_STUDIO_FONT_DIR: join(plan.runtimeRoot, "static", "fonts"),
+				MEDIA_STUDIO_FFMPEG_PATH: ffmpeg.ffmpeg,
+				MEDIA_STUDIO_FFPROBE_PATH: ffmpeg.ffprobe,
+				...optionalEnv
+			},
+			stdout: "inherit",
+			stderr: "inherit"
+		}).spawn();
+	} catch (error) {
+		console.error(
+			`[showrunner-desktop] bundled_runtime_spawn_failed: ${error instanceof Error ? error.message : String(error)}`
+		);
+		return null;
+	}
+
+	const started = Date.now();
+	while (Date.now() - started < timeoutMs) {
+		if (await probeHttpOrigin(origin, 1000)) {
+			return {
+				origin,
+				stop() {
+					try {
+						child.kill("SIGTERM");
+					} catch {
+						// Already exited.
+					}
+				}
+			};
+		}
+		await new Promise((resolve) => setTimeout(resolve, 400));
+	}
+	try {
+		child.kill("SIGTERM");
+	} catch {
+		// Already exited.
+	}
+	console.error(`[showrunner-desktop] bundled_runtime_unhealthy: no /api/health within ${timeoutMs}ms`);
+	return null;
+}

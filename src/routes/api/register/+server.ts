@@ -7,20 +7,26 @@ import {
 } from '$lib/auth/platform-guards';
 import { CloudReviewError } from '$lib/server/generation/cloud-review';
 import { ControlPlaneConflictError } from '$lib/server/local-sqlite/errors';
+import { refusalBody } from '$lib/server/api-response';
 import { isResponse, requireLocalControlPlane } from '../local/_control-plane';
 import {
 	resolveStudioProjectAccess,
 	StudioProjectAccessError
 } from '$lib/server/studio-project-access';
 
+function refusal(errorClass: string, message: string, status: number): Response {
+	return json(refusalBody(errorClass, message), { status });
+}
+
 export const POST: RequestHandler = async (event) => {
 	try {
 		const body = (await event.request.json()) as Record<string, unknown>;
 		if (event.platform?.env.MEDIA_STUDIO_RUNTIME !== 'cloudflare') {
 			if (body.contentDid !== undefined || body.mediaDid !== undefined) {
-				return json(
-					{ ok: false, error_class: 'registration_server_managed_identifiers_required' },
-					{ status: 400 }
+				return refusal(
+					'registration_server_managed_identifiers_required',
+					'Content and media identifiers are server-managed.',
+					400
 				);
 			}
 			const context = requireLocalControlPlane(event);
@@ -33,18 +39,20 @@ export const POST: RequestHandler = async (event) => {
 				evidence.quality.status !== 'passed' ||
 				evidence.approval?.decision !== 'approve'
 			) {
-				return json(
-					{ ok: false, error_class: 'registration_approval_evidence_unavailable' },
-					{ status: 409 }
+				return refusal(
+					'registration_approval_evidence_unavailable',
+					'Exact approved and quality-passed evidence is required before registration.',
+					409
 				);
 			}
 			if (
 				typeof body.outputSha256 === 'string' &&
 				body.outputSha256 !== evidence.deliveryArtifact.sha256
 			) {
-				return json(
-					{ ok: false, error_class: 'registration_output_digest_mismatch' },
-					{ status: 409 }
+				return refusal(
+					'registration_output_digest_mismatch',
+					'The supplied output digest does not match the approved delivery artifact.',
+					409
 				);
 			}
 			const { actor, decision } = await authorizeResolvedPlatformAction({
@@ -76,16 +84,21 @@ export const POST: RequestHandler = async (event) => {
 			body.mediaDid !== undefined ||
 			body.outputSha256 !== undefined
 		) {
-			return json(
-				{ ok: false, error_class: 'registration_server_managed_evidence_required' },
-				{ status: 400 }
+			return refusal(
+				'registration_server_managed_evidence_required',
+				'Registration evidence is server-managed.',
+				400
 			);
 		}
 		const jobId = typeof body.jobId === 'string' ? body.jobId.trim() : '';
 		const tenantRef = event.locals.tenantRef;
 		const store = event.locals.platformServices?.cloudReviewControlPlane;
 		if (!jobId || !tenantRef || !store) {
-			return json({ ok: false, error_class: 'cloud_registration_unavailable' }, { status: 503 });
+			return refusal(
+				'cloud_registration_unavailable',
+				'Cloud registration evidence is not available for this request.',
+				503
+			);
 		}
 		const evidence = await store.resolveReviewEvidence(jobId, tenantRef);
 		const projectActor = requireSentinelActor(event.locals.user);
@@ -97,7 +110,11 @@ export const POST: RequestHandler = async (event) => {
 			actorId: projectActor.id
 		});
 		if (!projectAccess.canEdit) {
-			return json({ ok: false, error_class: 'studio_project_edit_forbidden' }, { status: 403 });
+			return refusal(
+				'studio_project_edit_forbidden',
+				'This actor cannot register output for the project.',
+				403
+			);
 		}
 		const { actor, decision } = await authorizeResolvedPlatformAction({
 			actor: event.locals.user,
@@ -108,7 +125,11 @@ export const POST: RequestHandler = async (event) => {
 		});
 		const registrar = event.locals.platformServices?.teamAssetProjection;
 		if (!registrar) {
-			return json({ ok: false, error_class: 'team_asset_projection_unavailable' }, { status: 503 });
+			return refusal(
+				'team_asset_projection_unavailable',
+				'Team asset projection is not configured for this environment.',
+				503
+			);
 		}
 		const claimed = await store.claimRegistration({
 			jobId,
@@ -152,25 +173,20 @@ export const POST: RequestHandler = async (event) => {
 		);
 	} catch (error) {
 		if (error instanceof StudioProjectAccessError) {
-			return json(
-				{ ok: false, error_class: error.errorClass, message: error.message },
-				{ status: error.status }
-			);
+			return refusal(error.errorClass, error.message, error.status);
 		}
 		if (error instanceof CloudReviewError) {
-			return json(
-				{ ok: false, error_class: error.code, message: error.message },
-				{ status: error.status }
-			);
+			return refusal(error.code, error.message, error.status);
 		}
 		if (error instanceof ControlPlaneConflictError) {
-			return json(
-				{ ok: false, error_class: 'registration_evidence_conflict', message: error.message },
-				{ status: 409 }
-			);
+			return refusal('registration_evidence_conflict', error.message, 409);
 		}
 		if (error instanceof SyntaxError) {
-			return json({ ok: false, error_class: 'registration_request_invalid' }, { status: 400 });
+			return refusal(
+				'registration_request_invalid',
+				'Registration request JSON is malformed.',
+				400
+			);
 		}
 		return platformGuardResponse(error);
 	}

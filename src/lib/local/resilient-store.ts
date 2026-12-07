@@ -68,6 +68,20 @@ export class LocalPersistenceUnavailableError extends Error {
 	}
 }
 
+export class StudioDraftRevisionConflictError extends Error {
+	readonly errorClass = 'studio_draft_revision_conflict';
+
+	constructor(
+		readonly expectedRevision: number,
+		readonly actualRevision: number
+	) {
+		super(
+			`studio_draft_revision_conflict: expected revision ${expectedRevision}, found ${actualRevision}`
+		);
+		this.name = 'StudioDraftRevisionConflictError';
+	}
+}
+
 export class HostSqliteStudioStore implements StudioStorePort {
 	readonly #fetch: Fetcher;
 
@@ -97,7 +111,17 @@ export class HostSqliteStudioStore implements StudioStorePort {
 		};
 	}
 
-	async saveDraft(draft: DraftSaveInput): Promise<StudioDraft> {
+	async saveDraft(draft: DraftSaveInput, expectedRevision?: number): Promise<StudioDraft> {
+		if (expectedRevision !== undefined) {
+			const current = await this.#request<{
+				project: HostProjectRecord | null;
+				spec: HostSpecRecord | null;
+			}>(`/api/local/drafts?projectId=${encodeURIComponent(draft.id)}`);
+			const actualRevision = current.spec?.revision ?? 0;
+			if (actualRevision !== expectedRevision) {
+				throw new StudioDraftRevisionConflictError(expectedRevision, actualRevision);
+			}
+		}
 		const body = await this.#request<{
 			project: HostProjectRecord;
 			spec: HostSpecRecord;
@@ -107,7 +131,9 @@ export class HostSqliteStudioStore implements StudioStorePort {
 				projectId: draft.id,
 				name: draft.projectName,
 				schema: 'media-studio-studio-draft/v1',
-				spec: draft
+				spec: draft,
+				...(expectedRevision === undefined ? {} : { expectedRevision }),
+				replayIfUnchanged: true
 			})
 		});
 		const timestamp = body.spec.createdAt;
@@ -124,7 +150,7 @@ export class HostSqliteStudioStore implements StudioStorePort {
 			method: 'POST',
 			body: JSON.stringify({
 				kind: hostEffectKind(input.kind),
-				aggregateType: 'studio-project',
+				aggregateType: 'project',
 				aggregateId: input.projectId,
 				idempotencyKey: input.idempotencyKey,
 				payload: input.payload

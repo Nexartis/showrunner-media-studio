@@ -7,6 +7,7 @@ import sharp from 'sharp';
 
 import {
 	assertSafeProjectBundle,
+	fixtureReviewEventSha256,
 	localProjectPayloadSha256,
 	type LocalProjectBundleV1
 } from '$lib/server/local-sqlite';
@@ -122,6 +123,290 @@ describe('local project bundles', () => {
 		expect(() => destination.importProjectBundle(bundle, 'trusted-local-tenant')).toThrow(
 			'project_import_would_overwrite'
 		);
+		destination.close();
+	});
+
+	it('round-trips UI-created project outbox rows and fixture review events', () => {
+		const sourceRoot = root();
+		const source = createLocalSqliteControlPlaneStore({
+			path: join(sourceRoot, 'control-plane.db'),
+			artifactRoot: join(sourceRoot, 'artifacts')
+		});
+		source.createProject({
+			id: 'ui-project',
+			tenantRef: 'trusted-local-tenant',
+			name: 'UI Project'
+		});
+		source.createFixtureGenerationJob({
+			id: 'fixture-review',
+			projectId: 'ui-project',
+			briefRevision: 1,
+			prompt: 'Reviewable fixture',
+			resolution: '1080p',
+			aspectRatio: '16:9',
+			durationSeconds: 10,
+			specDigest: 'd'.repeat(64),
+			submittedBy: 'local-sidecar-operator',
+			authorityDecisionId: 'local:allow'
+		});
+		source.enqueueOutbox({
+			id: 'outbox-ui',
+			kind: 'draft.saved',
+			aggregateType: 'project',
+			aggregateId: 'ui-project',
+			idempotencyKey: 'draft:ui-project:1',
+			payload: { revision: 1 }
+		});
+		const reviewCreatedAt = '2026-09-02T00:00:00.000Z';
+		const reviewEventSha256 = fixtureReviewEventSha256({
+			id: 'review-one',
+			idempotencyKey: 'review:fixture-review:1',
+			jobId: 'fixture-review',
+			projectId: 'ui-project',
+			outputSha256: sha256('review-output'),
+			decision: 'needs-work',
+			notes: 'Tighten the final hold',
+			timecodeSec: 3.5,
+			actorId: 'local-sidecar-operator',
+			authorityDecisionId: 'authority-review',
+			createdAt: reviewCreatedAt
+		});
+		source.database
+			.prepare(
+				'INSERT INTO fixture_review_events(id, idempotency_key, job_id, project_id, output_sha256, decision, notes, reason_code, timecode_sec, actor_id, authority_decision_id, event_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+			)
+			.run(
+				'review-one',
+				'review:fixture-review:1',
+				'fixture-review',
+				'ui-project',
+				sha256('review-output'),
+				'needs-work',
+				'Tighten the final hold',
+				null,
+				3.5,
+				'local-sidecar-operator',
+				'authority-review',
+				reviewEventSha256,
+				reviewCreatedAt
+			);
+
+		const bundle = source.exportProjectBundle('ui-project');
+		expect(bundle.payload.outbox).toEqual([expect.objectContaining({ aggregate_type: 'project' })]);
+		expect(bundle.payload.reviewEvents).toEqual([
+			expect.objectContaining({
+				id: 'review-one',
+				job_id: 'fixture-review',
+				project_id: 'ui-project',
+				decision: 'needs-work'
+			})
+		]);
+		expect(() => assertSafeProjectBundle(bundle)).not.toThrow();
+		source.close();
+
+		const destinationRoot = root();
+		const destination = createLocalSqliteControlPlaneStore({
+			path: join(destinationRoot, 'control-plane.db'),
+			artifactRoot: join(destinationRoot, 'artifacts')
+		});
+		expect(destination.importProjectBundle(bundle, 'trusted-local-tenant')).toEqual({
+			projectId: 'ui-project',
+			artifactCount: 0
+		});
+		expect(destination.listFixtureReviewEvents('fixture-review')).toEqual([
+			expect.objectContaining({
+				id: 'review-one',
+				idempotencyKey: 'review:fixture-review:1',
+				jobId: 'fixture-review',
+				projectId: 'ui-project',
+				decision: 'needs-work',
+				notes: 'Tighten the final hold',
+				timecodeSec: 3.5,
+				sha256: reviewEventSha256
+			})
+		]);
+		destination.close();
+	});
+
+	it('canonicalizes legacy studio-project outbox rows through export and import', () => {
+		const sourceRoot = root();
+		const source = createLocalSqliteControlPlaneStore({
+			path: join(sourceRoot, 'control-plane.db'),
+			artifactRoot: join(sourceRoot, 'artifacts')
+		});
+		source.createProject({
+			id: 'canonical-project',
+			tenantRef: 'trusted-local-tenant',
+			name: 'Canonical'
+		});
+		const entry = source.enqueueOutbox({
+			id: 'outbox-studio-project',
+			kind: 'draft.saved',
+			aggregateType: 'studio-project',
+			aggregateId: 'canonical-project',
+			idempotencyKey: 'draft:canonical-project:1',
+			payload: { revision: 1 }
+		});
+		expect(entry.aggregateType).toBe('project');
+		const bundle = source.exportProjectBundle('canonical-project');
+		expect(bundle.payload.outbox).toEqual([
+			expect.objectContaining({ aggregate_type: 'project' })
+		]);
+		source.close();
+
+		const destinationRoot = root();
+		const destination = createLocalSqliteControlPlaneStore({
+			path: join(destinationRoot, 'control-plane.db'),
+			artifactRoot: join(destinationRoot, 'artifacts')
+		});
+		expect(destination.importProjectBundle(bundle, 'trusted-local-tenant')).toEqual({
+			projectId: 'canonical-project',
+			artifactCount: 0
+		});
+		expect(destination.listOutbox({ aggregateId: 'canonical-project' })).toEqual([
+			expect.objectContaining({ id: 'outbox-studio-project', aggregateType: 'project' })
+		]);
+		destination.close();
+	});
+
+	it('imports pending outbox rows as acknowledged evidence that cannot re-fire', () => {
+		const sourceRoot = root();
+		const source = createLocalSqliteControlPlaneStore({
+			path: join(sourceRoot, 'control-plane.db'),
+			artifactRoot: join(sourceRoot, 'artifacts')
+		});
+		source.createProject({
+			id: 'replay-safe',
+			tenantRef: 'trusted-local-tenant',
+			name: 'Replay safe'
+		});
+		source.enqueueOutbox({
+			id: 'outbox-pending',
+			kind: 'draft.saved',
+			aggregateType: 'project',
+			aggregateId: 'replay-safe',
+			idempotencyKey: 'draft:replay-safe:1',
+			payload: { revision: 1 }
+		});
+		const bundle = source.exportProjectBundle('replay-safe');
+		expect(bundle.payload.outbox[0]).toMatchObject({ delivery_state: 'pending' });
+		source.close();
+
+		const destinationRoot = root();
+		const destination = createLocalSqliteControlPlaneStore({
+			path: join(destinationRoot, 'control-plane.db'),
+			artifactRoot: join(destinationRoot, 'artifacts')
+		});
+		expect(destination.importProjectBundle(bundle, 'trusted-local-tenant')).toEqual({
+			projectId: 'replay-safe',
+			artifactCount: 0
+		});
+		expect(destination.listOutbox({ aggregateId: 'replay-safe' })).toEqual([
+			expect.objectContaining({ id: 'outbox-pending', status: 'acknowledged' })
+		]);
+		expect(destination.claimNextOutbox('replay-safe')).toBeUndefined();
+		expect(
+			destination.database
+				.prepare('SELECT effect_started_at FROM outbox WHERE id = ?')
+				.get('outbox-pending')
+		).toEqual({ effect_started_at: null });
+		destination.close();
+	});
+
+	it('refuses to export a project that still has unsupported paid/control-plane rows', () => {
+		const sourceRoot = root();
+		const source = createLocalSqliteControlPlaneStore({
+			path: join(sourceRoot, 'control-plane.db'),
+			artifactRoot: join(sourceRoot, 'artifacts')
+		});
+		source.createProject({
+			id: 'with-generation',
+			tenantRef: 'trusted-local-tenant',
+			name: 'With generation'
+		});
+		source.appendImmutableSpec({
+			id: 'brief-generation',
+			projectId: 'with-generation',
+			schema: 'media-studio-generation-spec/v1',
+			spec: { prompt: 'Paid generation' }
+		});
+		source.createJob({ id: 'job-generation', projectId: 'with-generation', specId: 'brief-generation' });
+		expect(() => source.exportProjectBundle('with-generation')).toThrow(
+			/project_export_unsupported_rows: .*generation_jobs/
+		);
+		source.close();
+	});
+
+	it('refuses a bundle whose review event digest was tampered with', () => {
+		const sourceRoot = root();
+		const source = createLocalSqliteControlPlaneStore({
+			path: join(sourceRoot, 'control-plane.db'),
+			artifactRoot: join(sourceRoot, 'artifacts')
+		});
+		source.createProject({
+			id: 'tamper-review',
+			tenantRef: 'trusted-local-tenant',
+			name: 'Tamper review'
+		});
+		source.createFixtureGenerationJob({
+			id: 'fixture-tamper',
+			projectId: 'tamper-review',
+			briefRevision: 1,
+			prompt: 'Reviewable fixture',
+			resolution: '1080p',
+			aspectRatio: '16:9',
+			durationSeconds: 10,
+			specDigest: 'e'.repeat(64),
+			submittedBy: 'local-sidecar-operator',
+			authorityDecisionId: 'local:allow'
+		});
+		const reviewCreatedAt = '2026-09-02T00:00:00.000Z';
+		source.database
+			.prepare(
+				'INSERT INTO fixture_review_events(id, idempotency_key, job_id, project_id, output_sha256, decision, notes, reason_code, timecode_sec, actor_id, authority_decision_id, event_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+			)
+			.run(
+				'review-tamper',
+				'review:fixture-tamper:1',
+				'fixture-tamper',
+				'tamper-review',
+				sha256('tamper-output'),
+				'deferred',
+				'',
+				null,
+				null,
+				'local-sidecar-operator',
+				'authority-tamper',
+				fixtureReviewEventSha256({
+					id: 'review-tamper',
+					idempotencyKey: 'review:fixture-tamper:1',
+					jobId: 'fixture-tamper',
+					projectId: 'tamper-review',
+					outputSha256: sha256('tamper-output'),
+					decision: 'deferred',
+					notes: '',
+					actorId: 'local-sidecar-operator',
+					authorityDecisionId: 'authority-tamper',
+					createdAt: reviewCreatedAt
+				}),
+				reviewCreatedAt
+			);
+		const bundle = source.exportProjectBundle('tamper-review');
+		source.close();
+
+		const tampered = structuredClone(bundle) as LocalProjectBundleV1;
+		tampered.payload.reviewEvents![0].event_sha256 = sha256('tampered');
+		tampered.payloadSha256 = localProjectPayloadSha256(tampered.payload);
+		expect(() => assertSafeProjectBundle(tampered)).toThrow('project_bundle_digest_invalid');
+		const destinationRoot = root();
+		const destination = createLocalSqliteControlPlaneStore({
+			path: join(destinationRoot, 'control-plane.db'),
+			artifactRoot: join(destinationRoot, 'artifacts')
+		});
+		expect(() => destination.importProjectBundle(tampered, 'trusted-local-tenant')).toThrow(
+			'project_bundle_digest_invalid'
+		);
+		expect(destination.getProject('tamper-review')).toBeUndefined();
 		destination.close();
 	});
 
@@ -516,6 +801,196 @@ describe('local project bundles', () => {
 		expect(destination.getProject('scoped-bundle')).toBeUndefined();
 		expect(destination.getLatestSpec('victim-project')).toBeUndefined();
 		destination.close();
+	});
+
+	it('resumes an import whose artifact directory already matches the bundle', () => {
+		const sourceRoot = root();
+		const sourceArtifacts = join(sourceRoot, 'artifacts');
+		const source = createLocalSqliteControlPlaneStore({
+			path: join(sourceRoot, 'control-plane.db'),
+			artifactRoot: sourceArtifacts
+		});
+		source.createProject({
+			id: 'resume-project',
+			tenantRef: 'trusted-local-tenant',
+			name: 'Resume'
+		});
+		source.createFixtureGenerationJob({
+			id: 'fixture-resume',
+			projectId: 'resume-project',
+			briefRevision: 1,
+			prompt: 'Resumable import',
+			resolution: '1080p',
+			aspectRatio: '16:9',
+			durationSeconds: 10,
+			specDigest: 'f'.repeat(64),
+			submittedBy: 'local-sidecar-operator',
+			authorityDecisionId: 'local:allow'
+		});
+		const media = Buffer.from('resumable-import-bytes');
+		mkdirSync(join(sourceArtifacts, 'fixture-resume'), { recursive: true });
+		writeFileSync(join(sourceArtifacts, 'fixture-resume', 'raw.mp4'), media);
+		source.database
+			.prepare(
+				'INSERT INTO fixture_media_artifacts(id, job_id, role, private_locator, sha256, byte_length, media_type, probe_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+			)
+			.run(
+				'artifact-resume',
+				'fixture-resume',
+				'raw',
+				join(sourceArtifacts, 'fixture-resume', 'raw.mp4'),
+				sha256(media),
+				media.byteLength,
+				'video/mp4',
+				'{}',
+				'2026-09-01T00:00:00.000Z'
+			);
+		const bundle = source.exportProjectBundle('resume-project');
+		source.close();
+
+		// A crash after the rename but before the DB commit leaves this exact
+		// matching directory behind. The retry must accept it, not overwrite or
+		// refuse forever.
+		const matchingRoot = root();
+		const matchingArtifacts = join(matchingRoot, 'artifacts');
+		mkdirSync(join(matchingArtifacts, 'fixture-resume'), { recursive: true });
+		writeFileSync(join(matchingArtifacts, 'fixture-resume', 'raw.mp4'), media);
+		const matching = createLocalSqliteControlPlaneStore({
+			path: join(matchingRoot, 'control-plane.db'),
+			artifactRoot: matchingArtifacts
+		});
+		expect(matching.importProjectBundle(bundle, 'trusted-local-tenant')).toEqual({
+			projectId: 'resume-project',
+			artifactCount: 1
+		});
+		expect(matching.getProject('resume-project')).toBeDefined();
+		matching.close();
+
+		// A directory with different bytes is never accepted.
+		const mismatchedRoot = root();
+		const mismatchedArtifacts = join(mismatchedRoot, 'artifacts');
+		mkdirSync(join(mismatchedArtifacts, 'fixture-resume'), { recursive: true });
+		writeFileSync(join(mismatchedArtifacts, 'fixture-resume', 'raw.mp4'), Buffer.from('other'));
+		const mismatched = createLocalSqliteControlPlaneStore({
+			path: join(mismatchedRoot, 'control-plane.db'),
+			artifactRoot: mismatchedArtifacts
+		});
+		expect(() => mismatched.importProjectBundle(bundle, 'trusted-local-tenant')).toThrow(
+			'project_import_would_overwrite'
+		);
+		expect(mismatched.getProject('resume-project')).toBeUndefined();
+		mismatched.close();
+	});
+
+	it('binds a review event output digest to one of the job artifacts', () => {
+		const { store, bundle } = createTruthfulEvidenceBundle();
+		store.close();
+		const deliverySha256 = String(
+			bundle.payload.mediaArtifacts.find((row) => row.role === 'delivery')!.sha256
+		);
+		const reviewEvent = (outputSha256: string) => {
+			const createdAt = '2026-09-01T00:00:00.000Z';
+			return {
+				id: 'review-bind',
+				idempotency_key: 'review:fixture-truth:1',
+				job_id: 'fixture-truth',
+				project_id: 'truthful-project',
+				output_sha256: outputSha256,
+				decision: 'deferred',
+				notes: '',
+				reason_code: null,
+				timecode_sec: null,
+				actor_id: 'operator-truth',
+				authority_decision_id: 'authority-truth',
+				event_sha256: fixtureReviewEventSha256({
+					id: 'review-bind',
+					idempotencyKey: 'review:fixture-truth:1',
+					jobId: 'fixture-truth',
+					projectId: 'truthful-project',
+					outputSha256,
+					decision: 'deferred',
+					notes: '',
+					actorId: 'operator-truth',
+					authorityDecisionId: 'authority-truth',
+					createdAt
+				}),
+				created_at: createdAt
+			};
+		};
+
+		const bound = structuredClone(bundle) as LocalProjectBundleV1;
+		bound.payload.reviewEvents = [reviewEvent(deliverySha256)];
+		bound.payloadSha256 = localProjectPayloadSha256(bound.payload);
+		expect(() => assertSafeProjectBundle(bound)).not.toThrow();
+
+		const unbound = structuredClone(bundle) as LocalProjectBundleV1;
+		unbound.payload.reviewEvents = [reviewEvent('f'.repeat(64))];
+		unbound.payloadSha256 = localProjectPayloadSha256(unbound.payload);
+		expect(() => assertSafeProjectBundle(unbound)).toThrow(
+			'project_bundle_relationship_invalid'
+		);
+	});
+
+	it('does not require an artifact binding when the job has no artifacts', () => {
+		const sourceRoot = root();
+		const source = createLocalSqliteControlPlaneStore({
+			path: join(sourceRoot, 'control-plane.db'),
+			artifactRoot: join(sourceRoot, 'artifacts')
+		});
+		source.createProject({
+			id: 'empty-review',
+			tenantRef: 'trusted-local-tenant',
+			name: 'Empty review'
+		});
+		source.createFixtureGenerationJob({
+			id: 'fixture-empty-review',
+			projectId: 'empty-review',
+			briefRevision: 1,
+			prompt: 'No media yet',
+			resolution: '1080p',
+			aspectRatio: '16:9',
+			durationSeconds: 10,
+			specDigest: 'b'.repeat(64),
+			submittedBy: 'local-sidecar-operator',
+			authorityDecisionId: 'local:allow'
+		});
+		const createdAt = '2026-09-01T00:00:00.000Z';
+		// The schema requires a 64-char digest, so the "existing fixture" case is
+		// an artifact-unrelated digest on a job that produced no media.
+		const unboundSha256 = sha256('review-before-media');
+		source.database
+			.prepare(
+				'INSERT INTO fixture_review_events(id, idempotency_key, job_id, project_id, output_sha256, decision, notes, reason_code, timecode_sec, actor_id, authority_decision_id, event_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+			)
+			.run(
+				'review-empty',
+				'review:fixture-empty-review:1',
+				'fixture-empty-review',
+				'empty-review',
+				unboundSha256,
+				'deferred',
+				'',
+				null,
+				null,
+				'local-sidecar-operator',
+				'authority-empty',
+				fixtureReviewEventSha256({
+					id: 'review-empty',
+					idempotencyKey: 'review:fixture-empty-review:1',
+					jobId: 'fixture-empty-review',
+					projectId: 'empty-review',
+					outputSha256: unboundSha256,
+					decision: 'deferred',
+					notes: '',
+					actorId: 'local-sidecar-operator',
+					authorityDecisionId: 'authority-empty',
+					createdAt
+				}),
+				createdAt
+			);
+		const bundle = source.exportProjectBundle('empty-review');
+		source.close();
+		expect(() => assertSafeProjectBundle(bundle)).not.toThrow();
 	});
 });
 

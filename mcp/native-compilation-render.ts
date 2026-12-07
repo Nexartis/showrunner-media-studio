@@ -1,9 +1,6 @@
-import { spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
-	createReadStream,
 	existsSync,
-	lstatSync,
 	mkdirSync,
 	readFileSync,
 	realpathSync,
@@ -12,8 +9,25 @@ import {
 	statSync,
 	writeFileSync
 } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
+import { finalizeTimeoutMs } from '../src/lib/compilation/render-options.ts';
+import { buildAudioBus } from './filter-graph.ts';
+import {
+	assertDimension,
+	audioOutputArgs,
+	canonicalJson,
+	createClassifiedErrorFactory,
+	deterministicThreadArgs,
+	faststartOutputArgs,
+	filterPath,
+	runFfmpeg,
+	safeInputPath,
+	sha256File,
+	videoEncoderArgs,
+	verifyPersistedArtifact,
+	writeArtifactEvidence
+} from './render-core.ts';
 import {
 	MediaStudioMcpError,
 	type MediaCompilationRenderArtifact,
@@ -32,176 +46,63 @@ export interface NativeCompilationRenderOptions {
 	timeoutMs?: number;
 }
 
-function canonicalJson(value: unknown): string {
-	if (value === null || typeof value !== 'object') return JSON.stringify(value);
-	if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-	return `{${Object.entries(value as Record<string, unknown>)
-		.filter(([, child]) => child !== undefined)
-		.sort(([left], [right]) => left.localeCompare(right))
-		.map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`)
-		.join(',')}}`;
+/**
+ * The wall-clock budget for one render. An explicit `timeoutMs` always wins;
+ * otherwise the budget tracks the plan so a shared long-lived port (MCP) gets a
+ * proportional timeout per plan instead of one fixed ceiling for every render.
+ */
+export function renderTimeoutMs(
+	options: Pick<NativeCompilationRenderOptions, 'timeoutMs'>,
+	plan: Pick<MediaCompilationRenderPlan, 'totalDurationSeconds'>
+): number {
+	return options.timeoutMs ?? finalizeTimeoutMs(plan.totalDurationSeconds);
 }
 
-async function sha256File(path: string): Promise<string> {
-	const hash = createHash('sha256');
-	for await (const chunk of createReadStream(path)) hash.update(chunk);
-	return hash.digest('hex');
-}
+const makeError = createClassifiedErrorFactory(MediaStudioMcpError);
 
-function isInside(root: string, candidate: string): boolean {
-	const child = relative(root, candidate);
-	return child === '' || (!child.startsWith('..') && !isAbsolute(child));
-}
+const SOURCE_CODES = {
+	missing: 'compilation_source_missing',
+	outside: 'compilation_source_outside_root'
+} as const;
 
-function safeInputPath(path: string, sourceRoots: readonly string[]): string {
-	const absolute = resolve(path);
-	if (!existsSync(absolute) || !lstatSync(absolute).isFile()) {
-		throw new MediaStudioMcpError('compilation_source_missing', `Source is not a file: ${path}`);
-	}
-	const canonical = realpathSync(absolute);
-	if (!sourceRoots.some((root) => isInside(root, canonical))) {
-		throw new MediaStudioMcpError(
-			'compilation_source_outside_root',
-			`Source is outside configured intake roots: ${path}`
-		);
-	}
-	return canonical;
-}
-
-function filterPath(path: string): string {
-	return path.replaceAll('\\', '\\\\').replaceAll(':', '\\:').replaceAll("'", "\\'");
-}
-
-function runFfmpeg(command: string, args: readonly string[], timeoutMs: number): Promise<void> {
-	return new Promise((resolvePromise, reject) => {
-		const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-		let stderr = '';
-		const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
-		child.stderr.on('data', (chunk: Buffer) => {
-			stderr = `${stderr}${chunk.toString()}`.slice(-16_384);
-		});
-		child.once('error', (error) => {
-			clearTimeout(timer);
-			reject(
-				new MediaStudioMcpError(
-					'compilation_renderer_unavailable',
-					`Native renderer could not start: ${error.message}`,
-					true
-				)
-			);
-		});
-		child.once('exit', (code, signal) => {
-			clearTimeout(timer);
-			if (code === 0) resolvePromise();
-			else {
-				if (stderr.includes("No such filter: 'drawtext'")) {
-					reject(
-						new MediaStudioMcpError(
-							'compilation_label_filter_unavailable',
-							'This FFmpeg runtime does not include the drawtext filter required for labels'
-						)
-					);
-					return;
-				}
-				reject(
-					new MediaStudioMcpError(
-						'compilation_render_failed',
-						`Native renderer failed (${signal ?? code ?? 'unknown'}): ${stderr || 'no diagnostic'}`,
-						true
-					)
-				);
-			}
-		});
-	});
-}
-
-function assertDimension(value: number, name: string): number {
-	if (!Number.isSafeInteger(value) || value < 64 || value > 7680 || value % 2 !== 0) {
-		throw new Error(`${name}_must_be_an_even_integer_between_64_and_7680`);
-	}
-	return value;
-}
-
-interface PersistedArtifactEvidence {
-	sha256: string;
-	byteLength: number;
-}
-
-function parseArtifactEvidence(
-	raw: string,
-	compilationId: string
-): Partial<PersistedArtifactEvidence> | null {
+/**
+ * A configured intake root is a boundary, not a promise that the directory
+ * exists. `resolveMediaRoots` deliberately keeps an absent default such as
+ * `showrunner-uploads` in the list so a later intake lands inside the boundary;
+ * canonicalising it must not turn that into a hard ENOENT at construction.
+ */
+function canonicalizeRoot(root: string): string {
+	const absolute = resolve(root);
 	try {
-		return JSON.parse(raw) as Partial<PersistedArtifactEvidence> | null;
+		return realpathSync(absolute);
 	} catch {
-		throw new MediaStudioMcpError(
-			'compilation_artifact_incomplete',
-			`Artifact evidence is unreadable: ${compilationId}`
-		);
+		return absolute;
 	}
 }
 
 /**
- * Proof-of-promotion read. A replay must return the digest that was bound to
- * the promoted artifact, never a freshly computed one: recompute the digest of
- * the bytes on disk and refuse when they no longer match the persisted
- * evidence. A missing or malformed evidence file means the artifact set is
- * incomplete; a digest, byteLength, or non-empty mismatch means the bytes were
- * tampered with or truncated.
+ * The loudness stage is one expression so the tested filter and the rendered
+ * filter cannot drift. `targetLufs` keeps precedence; the true peak defaults to
+ * -2 dBTP when the plan carries none (the prior broadcast mastering target).
  */
-async function verifyPersistedArtifact(
-	destination: string,
-	outputPath: string,
-	compilationId: string
-): Promise<MediaCompilationRenderArtifact> {
-	const evidencePath = join(destination, 'artifact-evidence.json');
-	if (!existsSync(evidencePath)) {
-		throw new MediaStudioMcpError(
-			'compilation_artifact_incomplete',
-			`Existing compilation has no artifact evidence: ${compilationId}`
-		);
-	}
-	const evidence = parseArtifactEvidence(readFileSync(evidencePath, 'utf8'), compilationId);
-	if (
-		evidence === null ||
-		typeof evidence !== 'object' ||
-		typeof evidence.sha256 !== 'string' ||
-		!/^[a-f0-9]{64}$/u.test(evidence.sha256) ||
-		typeof evidence.byteLength !== 'number' ||
-		!Number.isSafeInteger(evidence.byteLength) ||
-		evidence.byteLength <= 0
-	) {
-		throw new MediaStudioMcpError(
-			'compilation_artifact_incomplete',
-			`Artifact evidence is malformed: ${compilationId}`
-		);
-	}
-	const bytes = statSync(outputPath).size;
-	if (bytes === 0) {
-		throw new MediaStudioMcpError(
-			'compilation_artifact_digest_mismatch',
-			`Compilation artifact is empty: ${compilationId}`
-		);
-	}
-	const sha256 = await sha256File(outputPath);
-	if (sha256 !== evidence.sha256 || bytes !== evidence.byteLength) {
-		throw new MediaStudioMcpError(
-			'compilation_artifact_digest_mismatch',
-			`Compilation artifact does not match its promoted digest evidence: ${compilationId}`
-		);
-	}
-	return {
-		artifactUri: `media-studio://compilations/${compilationId}/output.mp4`,
-		byteLength: evidence.byteLength,
-		sha256: evidence.sha256
-	};
+export function loudnormFilter(
+	plan: Pick<MediaCompilationRenderPlan, 'targetLufs' | 'truePeakDbtp' | 'targetStandard'>
+): string {
+	const targetI = plan.targetLufs ?? (plan.targetStandard === 'broadcast-tv' ? -23 : -14);
+	const truePeak = plan.truePeakDbtp ?? -2;
+	return `loudnorm=I=${targetI}:TP=${truePeak}:LRA=7`;
 }
+
+const ARTIFACT_CODES = {
+	incomplete: 'compilation_artifact_incomplete',
+	digestMismatch: 'compilation_artifact_digest_mismatch'
+} as const;
 
 export function createNativeCompilationRenderPort(
 	options: NativeCompilationRenderOptions
 ): MediaCompilationRenderPort {
 	const artifactRoot = resolve(options.artifactRoot);
-	const sourceRoots = options.sourceRoots.map((root) => realpathSync(resolve(root)));
+	const sourceRoots = options.sourceRoots.map(canonicalizeRoot);
 	if (sourceRoots.length === 0) throw new Error('compilation_source_roots_required');
 	const ffmpegPath = options.ffmpegPath ?? 'ffmpeg';
 	const width = assertDimension(options.width ?? 1920, 'compilation_width');
@@ -210,7 +111,6 @@ export function createNativeCompilationRenderPort(
 	if (!Number.isSafeInteger(frameRate) || frameRate < 1 || frameRate > 120) {
 		throw new Error('compilation_frame_rate_must_be_between_1_and_120');
 	}
-	const timeoutMs = options.timeoutMs ?? 3_600_000;
 	mkdirSync(artifactRoot, { recursive: true, mode: 0o700 });
 
 	return {
@@ -220,6 +120,38 @@ export function createNativeCompilationRenderPort(
 			}
 			if (plan.segments.length === 0) {
 				throw new MediaStudioMcpError('invalid_request', 'Compilation has no segments');
+			}
+			if (
+				plan.truePeakDbtp !== undefined &&
+				(!Number.isFinite(plan.truePeakDbtp) || plan.truePeakDbtp < -6 || plan.truePeakDbtp > 0)
+			) {
+				throw new MediaStudioMcpError(
+					'invalid_request',
+					'truePeakDbtp must be between -6 and 0 dBTP'
+				);
+			}
+			// A lone plan dimension is ambiguous: it is neither a full override
+			// nor an aspect-ratio derivation, so it silently loses the other axis.
+			// Refuse it before any filesystem work rather than guessing.
+			const planHasWidth = plan.width !== undefined;
+			const planHasHeight = plan.height !== undefined;
+			if (planHasWidth !== planHasHeight) {
+				throw new MediaStudioMcpError(
+					'invalid_request',
+					'Compilation width and height must be provided together'
+				);
+			}
+			let renderWidth = width;
+			let renderHeight = height;
+			if (plan.width !== undefined && plan.height !== undefined) {
+				renderWidth = assertDimension(plan.width, 'compilation_width');
+				renderHeight = assertDimension(plan.height, 'compilation_height');
+			} else if (plan.aspectRatio === '9:16') {
+				renderWidth = width < height ? width : 1080;
+				renderHeight = height > width ? height : 1920;
+			} else if (plan.aspectRatio === '1:1') {
+				renderWidth = width === height ? width : 1080;
+				renderHeight = renderWidth;
 			}
 			const requestJson = canonicalJson(plan);
 			const destination = join(artifactRoot, 'compilations', plan.compilationId);
@@ -238,14 +170,24 @@ export function createNativeCompilationRenderPort(
 						'The compilation identity is already bound to a different render plan'
 					);
 				}
-				return await verifyPersistedArtifact(destination, outputPath, plan.compilationId);
+				return await verifyPersistedArtifact({
+					destination,
+					outputPath,
+					identifier: plan.compilationId,
+					artifactUri: `media-studio://compilations/${plan.compilationId}/output.mp4`,
+					makeError,
+					codes: ARTIFACT_CODES,
+					label: 'compilation'
+				});
 			}
 
-			const inputs = plan.segments.map((segment) => safeInputPath(segment.filePath, sourceRoots));
+			const inputs = plan.segments.map((segment) =>
+				safeInputPath(segment.filePath, sourceRoots, makeError, SOURCE_CODES)
+			);
 			let stationBugInputIdx: number | null = null;
 			if (plan.stationBug?.filePath) {
 				stationBugInputIdx = inputs.length;
-				inputs.push(safeInputPath(plan.stationBug.filePath, sourceRoots));
+				inputs.push(safeInputPath(plan.stationBug.filePath, sourceRoots, makeError, SOURCE_CODES));
 			}
 
 			interface ResolvedAudioTrackInput {
@@ -258,8 +200,10 @@ export function createNativeCompilationRenderPort(
 			const audioTrackInputs: ResolvedAudioTrackInput[] = [];
 			if (plan.audioTracks && plan.audioTracks.length > 0) {
 				for (const track of plan.audioTracks) {
+					// A muted draft track is custody intent, never a silent mix.
+					if ((track as { muted?: boolean }).muted === true) continue;
 					const inputIdx = inputs.length;
-					inputs.push(safeInputPath(track.filePath, sourceRoots));
+					inputs.push(safeInputPath(track.filePath, sourceRoots, makeError, SOURCE_CODES));
 					audioTrackInputs.push({
 						id: track.id,
 						inputIdx,
@@ -276,21 +220,16 @@ export function createNativeCompilationRenderPort(
 				const args: string[] = ['-nostdin', '-hide_banner', '-loglevel', 'error'];
 				for (const input of inputs) args.push('-i', input);
 
-				let renderWidth = width;
-				let renderHeight = height;
-				if (plan.width && plan.height) {
-					renderWidth = plan.width;
-					renderHeight = plan.height;
-				} else if (plan.aspectRatio === '9:16') {
-					renderWidth = width < height ? width : 1080;
-					renderHeight = height > width ? height : 1920;
-				} else if (plan.aspectRatio === '1:1') {
-					renderWidth = width === height ? width : 1080;
-					renderHeight = renderWidth;
-				}
 				const reframeMode =
 					plan.reframeMode ??
 					(plan.aspectRatio === '9:16' || plan.aspectRatio === '1:1' ? 'center-crop' : 'fit-pad');
+
+				const transitionDurations: number[] = [];
+				for (let index = 1; index < plan.segments.length; index += 1) {
+					const transition = plan.segments[index - 1].transitionToNext;
+					if (!transition) throw new Error('compilation_transition_plan_missing');
+					transitionDurations.push(transition.durationSeconds);
+				}
 
 				const filters: string[] = [];
 				for (const segment of plan.segments) {
@@ -316,9 +255,12 @@ export function createNativeCompilationRenderPort(
 								'A configured font file is required for compilation labels'
 							);
 						}
-						const fontFile = safeInputPath(options.fontFile, [
-							realpathSync(dirname(options.fontFile))
-						]);
+						const fontFile = safeInputPath(
+							options.fontFile,
+							[realpathSync(dirname(options.fontFile))],
+							makeError,
+							SOURCE_CODES
+						);
 						const labelPath = join(work, `label-${segment.index}.txt`);
 						writeFileSync(
 							labelPath,
@@ -345,28 +287,31 @@ export function createNativeCompilationRenderPort(
 						}
 					}
 					filters.push(`${videoInput}${base.join(',')}[${normalizedVideo}]`);
-					filters.push(
-						`[${segment.index}:a]atrim=duration=${segment.durationSeconds},asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a${segment.index}]`
-					);
 				}
 
+				const audioBus = buildAudioBus({
+					sources: plan.segments.map((segment) => ({
+						inputIndex: segment.index,
+						durationSeconds: segment.durationSeconds
+					})),
+					joinMode: plan.segments.length > 1 ? 'acrossfade' : 'concat',
+					crossfadeSeconds: plan.transitionDurationSeconds,
+					crossfades: transitionDurations
+				});
+				filters.push(...audioBus.filters);
+
 				let video = 'v0';
-				let audio = 'a0';
+				let audio = audioBus.outLabel;
 				let compositeDuration = plan.segments[0].durationSeconds;
 				for (let index = 1; index < plan.segments.length; index += 1) {
 					const transition = plan.segments[index - 1].transitionToNext;
 					if (!transition) throw new Error('compilation_transition_plan_missing');
 					const nextVideo = `vx${index}`;
-					const nextAudio = `ax${index}`;
 					const offset = Math.max(0, compositeDuration - transition.durationSeconds);
 					filters.push(
 						`[${video}][v${index}]xfade=transition=${transition.type}:duration=${transition.durationSeconds}:offset=${offset.toFixed(3)}[${nextVideo}]`
 					);
-					filters.push(
-						`[${audio}][a${index}]acrossfade=d=${transition.durationSeconds}:c1=tri:c2=tri[${nextAudio}]`
-					);
 					video = nextVideo;
-					audio = nextAudio;
 					compositeDuration += plan.segments[index].durationSeconds - transition.durationSeconds;
 				}
 
@@ -399,9 +344,7 @@ export function createNativeCompilationRenderPort(
 							filters.push(
 								`[${currentAudio}][${sc}]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=300[${ducked}]`
 							);
-							filters.push(
-								`[${ducked}][${mixIn}]amix=inputs=2:weights=1 1[${mixed}]`
-							);
+							filters.push(`[${ducked}][${mixIn}]amix=inputs=2:weights=1 1[${mixed}]`);
 							currentAudio = mixed;
 							trackCounter += 1;
 						} else {
@@ -418,24 +361,13 @@ export function createNativeCompilationRenderPort(
 				}
 
 				if (plan.loudnessNormalize) {
-					const targetI = plan.targetLufs ?? (plan.targetStandard === 'broadcast-tv' ? -23 : -14);
-					filters.push(`[${audio}]loudnorm=I=${targetI}:TP=-2:LRA=7[aloud]`);
+					filters.push(
+						`[${audio}]${loudnormFilter(plan)},aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[aloud]`
+					);
 					audio = 'aloud';
 				}
 
 				const encoder = plan.encoder ?? 'software-h264';
-				let vcodecArgs: string[];
-				if (encoder === 'mac-hardware-h264' && process.platform === 'darwin') {
-					vcodecArgs = ['-c:v', 'h264_videotoolbox', '-b:v', '14M'];
-				} else if (encoder === 'prores') {
-					vcodecArgs =
-						process.platform === 'darwin'
-							? ['-c:v', 'prores_videotoolbox', '-profile:v', '3']
-							: ['-c:v', 'prores_aw', '-profile:v', '3'];
-				} else {
-					vcodecArgs = ['-c:v', 'libx264', '-preset', 'medium', '-crf', '18'];
-				}
-
 				const workOutput = join(work, 'output.mp4');
 				args.push(
 					'-filter_complex',
@@ -444,19 +376,26 @@ export function createNativeCompilationRenderPort(
 					`[${video}]`,
 					'-map',
 					`[${audio}]`,
-					...vcodecArgs,
+					...videoEncoderArgs(encoder),
+					...audioOutputArgs(),
 					'-c:a',
 					'aac',
 					'-b:a',
 					'192k',
-					'-movflags',
-					'+faststart',
-					'-threads',
-					'1',
+					...faststartOutputArgs(),
+					...deterministicThreadArgs(),
 					'-y',
 					workOutput
 				);
-				await runFfmpeg(ffmpegPath, args, timeoutMs);
+				await runFfmpeg(ffmpegPath, args, renderTimeoutMs(options, plan), {
+					makeError,
+					rendererName: 'Native renderer',
+					startCode: 'compilation_renderer_unavailable',
+					failureCode: 'compilation_render_failed',
+					labelFilterCode: 'compilation_label_filter_unavailable',
+					labelFilterMessage:
+						'This FFmpeg runtime does not include the drawtext filter required for labels'
+				});
 				const stats = statSync(workOutput);
 				if (!stats.isFile() || stats.size === 0) {
 					throw new MediaStudioMcpError(
@@ -472,11 +411,10 @@ export function createNativeCompilationRenderPort(
 				// file so every replay can prove the artifact is the promoted one.
 				// The digest deliberately never rides render-plan.json: that file is
 				// compared byte-for-byte to the request for idempotency.
-				writeFileSync(
-					join(work, 'artifact-evidence.json'),
-					canonicalJson({ byteLength: stats.size, sha256: await sha256File(workOutput) }),
-					{ encoding: 'utf8', mode: 0o600 }
-				);
+				writeArtifactEvidence(work, {
+					byteLength: stats.size,
+					sha256: await sha256File(workOutput)
+				});
 				mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
 				try {
 					renameSync(work, destination);
@@ -494,7 +432,15 @@ export function createNativeCompilationRenderPort(
 						);
 					}
 				}
-				return await verifyPersistedArtifact(destination, outputPath, plan.compilationId);
+				return await verifyPersistedArtifact({
+					destination,
+					outputPath,
+					identifier: plan.compilationId,
+					artifactUri: `media-studio://compilations/${plan.compilationId}/output.mp4`,
+					makeError,
+					codes: ARTIFACT_CODES,
+					label: 'compilation'
+				});
 			} finally {
 				rmSync(work, { recursive: true, force: true });
 			}

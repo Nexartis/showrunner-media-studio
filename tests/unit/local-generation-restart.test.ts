@@ -1,10 +1,11 @@
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createLocalSqliteControlPlaneStore } from '$lib/server/local-sqlite/node';
-import { canonicalJson, sha256Text } from '$lib/server/local-sqlite/node-media';
+import { canonicalJson, probeMedia, sha256Text } from '$lib/server/local-sqlite/node-media';
 import { createDefaultFinishingProfile } from '$lib/finishing';
 import { GET as getGeneration } from '../../src/routes/api/generations/[id]/+server';
 import { POST as decideCandidate } from '../../src/routes/api/approvals/+server';
@@ -17,6 +18,7 @@ import {
 
 const roots: string[] = [];
 const stores: ReturnType<typeof createLocalSqliteControlPlaneStore>[] = [];
+const ffmpegAvailable = spawnSync('ffmpeg', ['-version']).status === 0;
 
 afterEach(() => {
 	for (const store of stores.splice(0)) {
@@ -291,4 +293,64 @@ describe('local fixture generation restart bridge', () => {
 			}
 		});
 	}, 120_000);
+
+	it.skipIf(!ffmpegAvailable)(
+		'claims a queued fixture job exactly once under concurrent processing',
+		async () => {
+			const root = mkdtempSync(join(tmpdir(), 'media-studio-generation-claim-'));
+			roots.push(root);
+			const artifacts = join(root, 'artifacts');
+			const store = createLocalSqliteControlPlaneStore({
+				path: join(root, 'control-plane.db'),
+				artifactRoot: artifacts,
+				mediaProcessTimeoutMs: 120_000
+			});
+			stores.push(store);
+			const created = store.createFixtureGenerationJob({
+				id: 'fixture-concurrent-claim',
+				projectId: 'channel-bumper-concurrent',
+				briefRevision: 1,
+				prompt: 'A rights-cleared concurrent fixture proves one pipeline execution per queued job.',
+				resolution: '1080p',
+				aspectRatio: '16:9',
+				durationSeconds: 8,
+				specDigest: 'c'.repeat(64),
+				submittedBy: 'local-sidecar-operator',
+				authorityDecisionId: 'decision-concurrent-claim'
+			});
+
+			const [left, right] = await Promise.all([
+				store.processFixtureGenerationJob(created.id),
+				store.processFixtureGenerationJob(created.id)
+			]);
+			for (const job of [left, right]) {
+				expect(['running', 'ready_for_review']).toContain(job.status);
+			}
+			const settled = store.getFixtureGenerationJob(created.id)!;
+			expect(settled.status, JSON.stringify(settled.quality?.findings)).toBe('ready_for_review');
+			const claims = store.database
+				.prepare(
+					"SELECT COUNT(*) AS count FROM fixture_generation_state_revisions WHERE job_id = ? AND reason = 'fixture_media_generation_started'"
+				)
+				.get(created.id) as { count: number };
+			expect(claims.count).toBe(1);
+
+			const delivery = store.getFixtureMediaArtifact(created.id, 'delivery')!;
+			const probe = await probeMedia(
+				'ffprobe',
+				'ffmpeg',
+				delivery.privateLocator,
+				120_000,
+				false
+			);
+			expect(probe.durationSeconds).toBeGreaterThan(0);
+			expect(probe.width).toBeGreaterThan(0);
+			expect(probe.videoCodec).toBeTruthy();
+			expect(
+				readdirSync(join(artifacts, created.id)).filter((name) => name.endsWith('.tmp.mp4'))
+			).toEqual([]);
+			store.close();
+		},
+		120_000
+	);
 });

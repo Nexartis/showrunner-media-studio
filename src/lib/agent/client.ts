@@ -2,6 +2,9 @@
 import { z } from 'zod';
 
 const payload = z.record(z.string(), z.unknown());
+const toolCallStatus = z
+	.enum(['proposed', 'running', 'completed'])
+	.refine((status) => status !== 'completed', 'tool_completion_unverified');
 export const directorReplySchema = z.object({
 	ok: z.literal(true),
 	reply: z.string().min(1),
@@ -24,7 +27,16 @@ export const directorReplySchema = z.object({
 			executionLatencyMs: z.number().nonnegative().optional()
 		})
 		.optional(),
-	toolCall: z.object({ name: z.string(), args: payload, status: z.literal('proposed') }).nullish(),
+	requestId: z.string().optional(),
+	kymIdentity: z
+		.object({
+			agentId: z.string().optional(),
+			role: z.string().optional(),
+			trustTier: z.string().optional(),
+			authorityScope: z.array(z.string()).optional()
+		})
+		.optional(),
+	toolCall: z.object({ name: z.string(), args: payload, status: toolCallStatus }).nullish(),
 	picker: z
 		.object({
 			question: z.string(),
