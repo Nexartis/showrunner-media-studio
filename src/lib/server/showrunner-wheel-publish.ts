@@ -196,8 +196,9 @@ async function resolveSession(fetchFn: typeof fetch): Promise<{
 	const baseUrl = session.showrunnerBaseUrl!.replace(/\/+$/u, '');
 	const gatewayUrl = PLANE_HOSTS[session.plane].gateway;
 	const showrunnerDid = session.showrunnerDid ?? '';
+	const storedSiteDid = session.siteDid?.trim() || '';
 	const slug = session.siteSlug || session.showrunnerSlug || '';
-	const siteDid = showrunnerDid && slug ? `${showrunnerDid}:site:${slug}` : '';
+	const siteDid = storedSiteDid || (showrunnerDid && slug ? `${showrunnerDid}:site:${slug}` : '');
 	if (!showrunnerDid || !siteDid) {
 		throw new Error('Could not resolve Showrunner DID / Site DID from the active desktop session.');
 	}

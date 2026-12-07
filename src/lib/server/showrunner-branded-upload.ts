@@ -355,6 +355,9 @@ async function fetchAllRemoteAssignments(
 		if (rows.length < pageSize || added === 0) break;
 	}
 
+	if (!siteDid && session.siteDid?.trim()) {
+		siteDid = session.siteDid.trim();
+	}
 	if (!siteDid && showrunnerDid) {
 		const slug = session.siteSlug || session.showrunnerSlug;
 		if (slug) siteDid = `${showrunnerDid}:site:${slug}`;

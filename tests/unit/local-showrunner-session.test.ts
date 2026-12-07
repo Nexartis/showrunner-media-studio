@@ -280,4 +280,72 @@ describe('Desktop multi-Showrunner Sentinel session', () => {
 		expect(updated.refreshToken).toBe('r-2');
 		expect(readStoredDesktopSession(sessionPath)?.refreshToken).toBe('r-2');
 	});
+
+	it('persists canonical siteDid and derived siteSlug from /api/session-binding on custom-URL connect', async () => {
+		const sessionPath = makeSessionPath();
+		writeStoredDesktopSession(
+			{
+				schemaVersion: 1,
+				plane: 'prod',
+				email: 'producer@mythosengine.link',
+				accessToken: 'fixture-access-jwt',
+				refreshToken: 'fixture-refresh-jwt',
+				showrunnerDid: null,
+				showrunnerSlug: null,
+				showrunnerName: null,
+				siteDid: null,
+				siteSlug: null,
+				siteLabel: null,
+				showrunnerBaseUrl: null,
+				role: null,
+				connectedAt: '2026-12-07T00:00:00.000Z',
+				updatedAt: '2026-12-07T00:00:00.000Z'
+			},
+			sessionPath
+		);
+
+		const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url === 'https://mythosengine.link/api/session-binding') {
+				return jsonRes({
+					ok: true,
+					schemaVersion: 'showrunner-session-binding/1',
+					authenticated: true,
+					actorId: 'actor-w1b7',
+					sub: 'actor-w1b7',
+					email: 'producer@mythosengine.link',
+					did: 'did:webvh:prod.ocmeregistry.com:showrunner:w1b7',
+					siteDid: 'did:webvh:prod.ocmeregistry.com:showrunner:w1b7:site:w1b7',
+					role: 'admin',
+					membershipStatus: 'active',
+					ownerFallback: true,
+					resolvedAt: '2026-12-07T11:45:00.000Z',
+					source: 'sentinel-validate'
+				});
+			}
+			throw new Error(`Unexpected fetch: ${url}`);
+		}) as unknown as typeof fetch;
+
+		const selected = await selectDesktopShowrunner({
+			showrunnerBaseUrl: 'https://mythosengine.link',
+			sessionPath,
+			fetchFn: fetchMock
+		});
+		expect(selected.ok).toBe(true);
+		if (!selected.ok) return;
+
+		expect(selected.session.showrunnerDid).toBe('did:webvh:prod.ocmeregistry.com:showrunner:w1b7');
+		expect(selected.session.siteDid).toBe(
+			'did:webvh:prod.ocmeregistry.com:showrunner:w1b7:site:w1b7'
+		);
+		expect(selected.session.siteSlug).toBe('w1b7');
+
+		const stored = readStoredDesktopSession(sessionPath);
+		expect(stored?.siteDid).toBe('did:webvh:prod.ocmeregistry.com:showrunner:w1b7:site:w1b7');
+		expect(stored?.siteSlug).toBe('w1b7');
+
+		const pub = toPublicDesktopSession(stored);
+		expect(pub.siteDid).toBe('did:webvh:prod.ocmeregistry.com:showrunner:w1b7:site:w1b7');
+		expect(pub.siteSlug).toBe('w1b7');
+	});
 });
