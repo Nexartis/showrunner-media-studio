@@ -1510,13 +1510,14 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			readJson(join(dir, 'compilation.json'))
 		]);
 		const info = statSync(draft);
+		const expectedFrames = expectedCompositeFrames(plan);
 		const verified =
 			plan?.digest &&
 			evidence?.planDigest === plan.digest &&
 			evidence?.artifact?.bytes === info.size &&
 			evidence.artifact.mtimeMs === info.mtimeMs &&
-			evidence.totalFrames === plan.totalFrames &&
-			evidence.targetFrames === plan.targetFrames;
+			(evidence.totalFrames === plan.totalFrames || evidence.totalFrames === expectedFrames) &&
+			(evidence.targetFrames === plan.targetFrames || evidence.targetFrames === expectedFrames);
 		return {
 			rendered: true,
 			plan: verified ? plan : null,
