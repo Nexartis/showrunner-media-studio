@@ -12,6 +12,8 @@
 //     so `pnpm install --frozen-lockfile` works with ZERO GitHub Packages auth
 //   - `SOURCE-KIT-LICENSE.md` (Nexartis Proprietary Local Development License)
 //   - `CONTRIBUTING-SHOWRUNNER.md` (how to develop locally & onboard to GitHub)
+//   - `AGENT-INSTALL.md` (turnkey playbook for Claude Code / Codex / Antigravity / OpenCode)
+//   - `install-studio.sh` (non-developer & AI-agent 1-command macOS + Omarchy Linux installer)
 //   - `setup-source-kit.sh` (initializes local git baseline + installs deps)
 //   - Machine-readable SHA-256 receipt (`showrunner-media-studio-source-kit/v1`)
 //
@@ -297,6 +299,18 @@ with **no GitHub Packages token required**.
 
 ## Quick Start (macOS & Omarchy Linux)
 
+### Non-Developer / Turnkey 1-Command Install (macOS Apple Silicon & Omarchy Linux)
+\`\`\`bash
+# Installs missing prerequisites (Node, pnpm, Deno, FFmpeg), installs vendored
+# dependencies, builds & installs the native desktop app, and verifies health:
+./install-studio.sh --site https://showrunner.link
+\`\`\`
+
+> **Using an AI coding agent (Claude Code, Codex, Antigravity, OpenCode, Cursor)?**
+> Point your agent at \`AGENT-INSTALL.md\` inside this folder — it contains the
+> complete non-interactive install & verification checklist (\`./install-studio.sh --yes\`).
+
+### Developer Setup
 \`\`\`bash
 # 1. Initialize local git baseline + install dependencies + check toolchain
 ./setup-source-kit.sh
@@ -305,7 +319,7 @@ with **no GitHub Packages token required**.
 pnpm run dev
 
 # 3. Or build & install the native desktop app onto your machine
-pnpm run desktop:install
+./install-studio.sh --yes --no-launch
 showrunner-studio --status
 \`\`\`
 
@@ -397,6 +411,406 @@ echo "  See CONTRIBUTING-SHOWRUNNER.md to submit changes or request private GitH
 		'utf8'
 	);
 	chmodSync(setupScriptPath, 0o755);
+
+	writeFileSync(
+		join(stageDir, 'AGENT-INSTALL.md'),
+		`<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+
+# AI Agent Turnkey Install Playbook — Showrunner Media Studio
+
+> **For AI coding agents (Claude Code, Antigravity, Codex, OpenCode, Cursor, Omarchy Agent OS):**
+> Follow these exact steps to install and build **Showrunner Media Studio (\`${version}\`)**
+> locally on the user's **macOS (Apple Silicon / Intel)** or **Omarchy / Arch / Ubuntu Linux**
+> workstation. No GitHub account, no GitHub Packages token, and no Apple Developer ID are
+> required — all \`@nexartis/*\` SDKs are vendored offline in \`vendor/nexartis/\`.
+
+## Confidentiality Rule (MANDATORY)
+
+This archive is proprietary software owned by **Nexartis, LLC** (\`LicenseRef-Nexartis-Proprietary\`).
+- NEVER push this repository to a public GitHub/GitLab repository or publish packages from it.
+- Keep all local changes private unless the Showrunner explicitly asks to export a patch or
+  requests onboarding into the private Nexartis GitHub partner team at \`/showrunner/studio\`.
+
+## Step 1 — Run the Turnkey Cross-Platform Installer
+
+From inside this extracted Source Kit directory, run:
+
+\`\`\`bash
+./install-studio.sh --yes --site "<SHOWRUNNER_URL>"
+\`\`\`
+
+*(Omit \`--site\` if the user did not provide their Showrunner URL; add \`--no-launch\` if running
+in a headless shell.)*
+
+What \`./install-studio.sh\` does automatically:
+1. Detects **macOS** or **Omarchy / Arch / Ubuntu Linux** and installs any missing tools:
+   - **macOS:** Homebrew (if absent), \`node@22\`, \`pnpm\`, \`deno\`, and \`ffmpeg-full\` (for \`drawtext\`).
+   - **Omarchy / Arch Linux:** \`nodejs\`, \`pnpm\`, \`deno\`, \`ffmpeg\`, \`webkit2gtk-4.1\`, \`gtk3\` (respecting existing \`mise\` shims).
+2. Initializes a clean local git baseline on branch \`main\` so \`git diff\`, \`git format-patch\`,
+   and Co-Drive Self-Evolution (\`studio_dev_*\`) work immediately.
+3. Runs \`pnpm install --frozen-lockfile\` using the offline-vendored \`vendor/nexartis/*.tgz\` SDKs.
+4. Builds and verifies the self-contained \`StudioRuntime\` (\`node scripts/desktop-runtime.mjs --verify\`).
+5. Compiles the native Deno Desktop shell:
+   - **Omarchy ARM64 (16 KB pages):** automatically passes \`--engine quickjs\` and stages
+     portable standalone Node + Walker \`.desktop\` entry + \`~/.local/bin/showrunner-studio\`.
+   - **macOS:** compiles \`Showrunner-MediaStudio.app\`, stages \`StudioRuntime\` + portable Node +
+     \`AppIcon.icns\` + \`showrunner://\` / \`aimvs://\` URL schemes, performs local ad-hoc
+     \`/usr/bin/codesign --force --sign - --entitlements desktop/package/entitlements.plist\`
+     + \`codesign --verify --deep --strict\`, installs into \`/Applications\` (or \`~/Applications\`),
+     registers with Launch Services, and creates \`~/.local/bin/showrunner-studio\`.
+
+## Step 2 — Verify Installation
+
+\`\`\`bash
+~/.local/bin/showrunner-studio --status
+\`\`\`
+
+Expected output confirms:
+- Installed binary & bundled \`StudioRuntime\`
+- \`FFmpeg: ... (drawtext OK)\`
+
+Optional deeper check:
+\`\`\`bash
+pnpm run test:desktop
+\`\`\`
+
+## Step 3 — Connect & Launch
+
+\`\`\`bash
+# Launch and auto-connect to the user's Showrunner site:
+~/.local/bin/showrunner-studio "showrunner://connect?site=<SHOWRUNNER_URL>"
+\`\`\`
+
+## Troubleshooting
+- **macOS Xcode CLI tools missing:** Run \`xcode-select --install\`, wait for completion, then re-run \`./install-studio.sh --yes\`.
+- **macOS \`drawtext\` missing:** Ensure \`$(brew --prefix ffmpeg-full)/bin\` is ahead of \`/opt/homebrew/bin\` on \`PATH\` (already handled automatically by \`install-studio.sh\`).
+- **Omarchy blank grey window on Wayland:** The launcher automatically sets \`WEBKIT_DISABLE_DMABUF_RENDERER=1\` and \`WEBKIT_DISABLE_COMPOSITING_MODE=1\`.
+- **Want to customize or contribute upstream?** Create a branch (\`git checkout -b my-feature\`), run \`pnpm run dev\` or \`pnpm run check\`, test locally, and guide the user to request onboarding into Nexartis's private GitHub partner team at \`<SHOWRUNNER_URL>/showrunner/studio\`.
+`,
+		'utf8'
+	);
+
+	const installStudioScriptPath = join(stageDir, 'install-studio.sh');
+	writeFileSync(
+		installStudioScriptPath,
+		`#!/usr/bin/env bash
+# SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+# Copyright (c) 2026 Nexartis, LLC. All rights reserved.
+#
+# Turnkey Non-Developer & AI-Agent Local Installer for Showrunner Media Studio
+# Supports: macOS (Apple Silicon / Intel) & Omarchy / Arch / Ubuntu Linux
+# Zero GitHub Packages token required · Zero Apple Developer ID required (local ad-hoc codesign)
+#
+# Usage:
+#   ./install-studio.sh [--yes] [--site https://your-showrunner.link] [--no-launch] [--dev-only]
+set -euo pipefail
+
+KIT_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+cd "\${KIT_DIR}"
+
+AUTO_YES=0
+NO_LAUNCH=0
+DEV_ONLY=0
+SITE_URL=""
+
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		-y|--yes) AUTO_YES=1; shift ;;
+		--no-launch) NO_LAUNCH=1; shift ;;
+		--dev-only) DEV_ONLY=1; shift ;;
+		--site)
+			SITE_URL="\${2:-}"
+			[ -n "\${SITE_URL}" ] || { echo "Error: --site requires a URL" >&2; exit 2; }
+			shift 2
+			;;
+		--site=*)
+			SITE_URL="\${1#--site=}"
+			shift
+			;;
+		-h|--help)
+			echo "Usage: ./install-studio.sh [--yes] [--site https://your-showrunner.link] [--no-launch] [--dev-only]"
+			exit 0
+			;;
+		*)
+			echo "Unknown option: $1" >&2
+			exit 2
+			;;
+	esac
+done
+
+OS="$(uname -s)"
+ARCH="$(uname -m)"
+
+echo "======================================================================"
+echo "  Showrunner Media Studio — Turnkey Local Installer (${version})"
+echo "  Platform: \${OS} (\${ARCH}) · Source Commit: ${headShort}"
+echo "  License:  Proprietary (Authorized Showrunner Teams — see SOURCE-KIT-LICENSE.md)"
+echo "======================================================================"
+echo ""
+
+# Ensure common user tool shims are on PATH (Homebrew, mise, Deno, pnpm, ~/.local/bin)
+for p in \\
+	"\${HOME}/.local/share/mise/shims" \\
+	"\${HOME}/.local/bin" \\
+	"\${HOME}/.deno/bin" \\
+	"\${HOME}/.local/share/pnpm" \\
+	"/opt/homebrew/opt/ffmpeg-full/bin" \\
+	"/opt/homebrew/opt/node@22/bin" \\
+	"/opt/homebrew/bin" \\
+	"/usr/local/opt/ffmpeg-full/bin" \\
+	"/usr/local/bin"; do
+	if [ -d "\${p}" ]; then
+		case ":\${PATH}:" in
+			*":\${p}:"*) ;;
+			*) export PATH="\${p}:\${PATH}" ;;
+		esac
+	fi
+done
+
+confirm_step() {
+	local prompt="$1"
+	if [ "\${AUTO_YES}" = "1" ] || [ ! -t 0 ]; then
+		return 0
+	fi
+	printf '%s [Y/n] ' "\${prompt}"
+	read -r ans
+	case "\${ans:-Y}" in
+		[Yy]*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+has_ffmpeg_drawtext() {
+	if ! command -v ffmpeg >/dev/null 2>&1; then return 1; fi
+	local filters
+	filters="$(ffmpeg -hide_banner -filters 2>/dev/null || true)"
+	grep -q '\\bdrawtext\\b' <<<"\${filters}"
+}
+
+echo "== Step 1/4: Checking & installing host prerequisites =="
+if [ "\${OS}" = "Darwin" ]; then
+	if ! xcode-select -p >/dev/null 2>&1; then
+		echo "Xcode Command Line Tools are required to compile and locally sign Showrunner Media Studio on macOS."
+		xcode-select --install || true
+		echo "Finish the Apple Command Line Tools dialog, then re-run: ./install-studio.sh"
+		exit 3
+	fi
+	if ! command -v brew >/dev/null 2>&1; then
+		if confirm_step "Homebrew is not installed. Install Homebrew now?"; then
+			NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+			[ -x /opt/homebrew/bin/brew ] && eval "$(/opt/homebrew/bin/brew shellenv)"
+			[ -x /usr/local/bin/brew ] && eval "$(/usr/local/bin/brew shellenv)"
+		else
+			echo "Homebrew is required to install Node, pnpm, Deno, and ffmpeg-full automatically." >&2
+			exit 3
+		fi
+	fi
+
+	MISSING_BREW=()
+	command -v node >/dev/null 2>&1 || MISSING_BREW+=(node@22)
+	command -v pnpm >/dev/null 2>&1 || MISSING_BREW+=(pnpm)
+	command -v deno >/dev/null 2>&1 || MISSING_BREW+=(deno)
+	has_ffmpeg_drawtext || MISSING_BREW+=(ffmpeg-full)
+
+	if [ "\${#MISSING_BREW[@]}" -gt 0 ]; then
+		echo "Installing missing macOS tools via Homebrew: \${MISSING_BREW[*]}"
+		brew install "\${MISSING_BREW[@]}"
+		[ -d "$(brew --prefix ffmpeg-full 2>/dev/null || true)/bin" ] && export PATH="$(brew --prefix ffmpeg-full)/bin:\${PATH}"
+		[ -d "$(brew --prefix node@22 2>/dev/null || true)/bin" ] && export PATH="$(brew --prefix node@22)/bin:\${PATH}"
+	fi
+elif [ "\${OS}" = "Linux" ]; then
+	if command -v pacman >/dev/null 2>&1; then
+		MISSING_PACMAN=()
+		command -v git >/dev/null 2>&1 || MISSING_PACMAN+=(git)
+		command -v node >/dev/null 2>&1 || MISSING_PACMAN+=(nodejs)
+		command -v pnpm >/dev/null 2>&1 || MISSING_PACMAN+=(pnpm)
+		command -v deno >/dev/null 2>&1 || MISSING_PACMAN+=(deno)
+		has_ffmpeg_drawtext || MISSING_PACMAN+=(ffmpeg)
+		pkg-config --exists webkit2gtk-4.1 2>/dev/null || MISSING_PACMAN+=(webkit2gtk-4.1)
+		pkg-config --exists gtk+-3.0 2>/dev/null || MISSING_PACMAN+=(gtk3)
+		if [ "\${#MISSING_PACMAN[@]}" -gt 0 ]; then
+			echo "Installing missing Omarchy / Arch Linux packages: \${MISSING_PACMAN[*]}"
+			if confirm_step "Run 'sudo pacman -S --needed --noconfirm \${MISSING_PACMAN[*]}'?"; then
+				sudo pacman -S --needed --noconfirm "\${MISSING_PACMAN[@]}"
+			else
+				echo "Install the packages above manually and re-run ./install-studio.sh" >&2
+				exit 3
+			fi
+		fi
+	elif command -v apt-get >/dev/null 2>&1; then
+		MISSING_APT=()
+		command -v git >/dev/null 2>&1 || MISSING_APT+=(git)
+		command -v curl >/dev/null 2>&1 || MISSING_APT+=(curl)
+		has_ffmpeg_drawtext || MISSING_APT+=(ffmpeg)
+		dpkg -s libwebkit2gtk-4.1-0 >/dev/null 2>&1 || MISSING_APT+=(libwebkit2gtk-4.1-0)
+		dpkg -s libgtk-3-0 >/dev/null 2>&1 || MISSING_APT+=(libgtk-3-0)
+		if [ "\${#MISSING_APT[@]}" -gt 0 ]; then
+			echo "Installing missing Debian / Ubuntu packages: \${MISSING_APT[*]}"
+			sudo apt-get update && sudo apt-get install -y --no-install-recommends "\${MISSING_APT[@]}"
+		fi
+		if ! command -v deno >/dev/null 2>&1; then
+			curl -fsSL https://deno.land/install.sh | sh -s -- -y
+			export PATH="\${HOME}/.deno/bin:\${PATH}"
+		fi
+	fi
+else
+	echo "Unsupported OS: \${OS}. Use macOS or Linux (Omarchy/Arch/Ubuntu)." >&2
+	exit 3
+fi
+
+for req in git node pnpm deno ffmpeg ffprobe; do
+	command -v "\${req}" >/dev/null 2>&1 || { echo "Error: required tool '\${req}' is still missing on PATH." >&2; exit 3; }
+done
+echo "  ✓ node $(node -v) · pnpm $(pnpm -v) · $(deno --version | head -n 1) · ffmpeg OK"
+
+echo ""
+echo "== Step 2/4: Initializing local git baseline & installing offline-vendored dependencies =="
+if [ ! -d ".git" ]; then
+	git init -b main >/dev/null
+	git config user.name "\${GIT_AUTHOR_NAME:-Showrunner Developer}"
+	git config user.email "\${GIT_AUTHOR_EMAIL:-developer@showrunner.local}"
+	git add -A
+	git commit -m "chore: baseline Showrunner Media Studio Source Kit ${version} (${headShort})" >/dev/null
+	echo "  ✓ Local git baseline initialized (branch 'main')"
+fi
+
+# Keep installs self-contained using vendored ./vendor/nexartis/*.tgz packages
+NPM_CONFIG_USERCONFIG=/dev/null pnpm install --frozen-lockfile
+
+if [ "\${DEV_ONLY}" = "1" ]; then
+	echo ""
+	echo "✓ Dev-only setup complete! Run 'pnpm run dev' to launch local Studio."
+	exit 0
+fi
+
+echo ""
+echo "== Step 3/4: Building & installing native Showrunner Media Studio desktop app =="
+if [ "\${OS}" = "Linux" ]; then
+	node scripts/desktop-installer.mjs install
+elif [ "\${OS}" = "Darwin" ]; then
+	# Standalone macOS local build + built-in ad-hoc codesign (zero Apple Developer ID required)
+	node scripts/build-icons.mjs
+	node scripts/desktop-runtime.mjs --verify
+	(cd desktop && deno task build)
+
+	APP_BUNDLE="\${KIT_DIR}/desktop/Showrunner-MediaStudio.app"
+	[ -d "\${APP_BUNDLE}" ] || APP_BUNDLE="\${KIT_DIR}/Showrunner-MediaStudio.app"
+	[ -d "\${APP_BUNDLE}" ] || { echo "Error: Showrunner-MediaStudio.app was not produced" >&2; exit 3; }
+
+	TARGET_DIR="/Applications"
+	if [ ! -w "\${TARGET_DIR}" ]; then
+		TARGET_DIR="\${HOME}/Applications"
+		mkdir -p "\${TARGET_DIR}"
+	fi
+	DEST_APP="\${TARGET_DIR}/Showrunner-MediaStudio.app"
+	node scripts/desktop-app-lifecycle.mjs check-stopped "\${DEST_APP}"
+
+	STAGING_DIR="$(mktemp -d "\${TARGET_DIR}/.showrunner-install.XXXXXX")"
+	trap 'rm -rf "\${STAGING_DIR}"' EXIT
+	STAGED_APP="\${STAGING_DIR}/Showrunner-MediaStudio.app"
+	cp -R "\${APP_BUNDLE}" "\${STAGED_APP}"
+
+	mkdir -p "\${STAGED_APP}/Contents/Resources"
+	[ -f "\${KIT_DIR}/desktop/AppIcon.icns" ] && cp "\${KIT_DIR}/desktop/AppIcon.icns" "\${STAGED_APP}/Contents/Resources/AppIcon.icns"
+	if [ -f "\${KIT_DIR}/static/assets/app-icon-1024.png" ]; then
+		cp "\${KIT_DIR}/static/assets/app-icon-1024.png" "\${STAGED_APP}/Contents/Resources/AppIcon.png"
+		cp "\${KIT_DIR}/static/assets/app-icon-1024.png" "\${STAGED_APP}/Contents/Resources/app.png"
+	fi
+
+	RUNTIME_SRC="\${KIT_DIR}/desktop/package/runtime"
+	RUNTIME_DEST="\${STAGED_APP}/Contents/Resources/StudioRuntime"
+	rm -rf "\${RUNTIME_DEST}"
+	ditto "\${RUNTIME_SRC}" "\${RUNTIME_DEST}"
+	node scripts/stage-portable-node.mjs "\${RUNTIME_DEST}/node"
+
+	# Configure Info.plist (AppIcon, Display Name, showrunner:// & aimvs:// protocol handlers)
+	INFO_PLIST="\${STAGED_APP}/Contents/Info.plist"
+	if [ -f "\${INFO_PLIST}" ]; then
+		/usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName 'Showrunner Media Studio'" "\${INFO_PLIST}" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string 'Showrunner Media Studio'" "\${INFO_PLIST}" 2>/dev/null || true
+		/usr/libexec/PlistBuddy -c "Set :CFBundleIconFile 'AppIcon'" "\${INFO_PLIST}" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string 'AppIcon'" "\${INFO_PLIST}" 2>/dev/null || true
+		/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier 'com.nexartis.showrunner-media-studio'" "\${INFO_PLIST}" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string 'com.nexartis.showrunner-media-studio'" "\${INFO_PLIST}" 2>/dev/null || true
+		/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes array" "\${INFO_PLIST}" 2>/dev/null || true
+		/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0 dict" "\${INFO_PLIST}" 2>/dev/null || true
+		/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLName string 'com.nexartis.showrunner-media-studio'" "\${INFO_PLIST}" 2>/dev/null || true
+		/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" "\${INFO_PLIST}" 2>/dev/null || true
+		/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string 'showrunner'" "\${INFO_PLIST}" 2>/dev/null || true
+		/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:1 string 'aimvs'" "\${INFO_PLIST}" 2>/dev/null || true
+	fi
+
+	# Local ad-hoc codesign (inside-out Mach-O binaries, then .app bundle with allow-jit entitlement)
+	ENTITLEMENTS="\${KIT_DIR}/desktop/package/entitlements.plist"
+	while IFS= read -r -d '' candidate; do
+		if file -b "\${candidate}" | grep -q "Mach-O"; then
+			/usr/bin/codesign --force --sign - --entitlements "\${ENTITLEMENTS}" "\${candidate}"
+		fi
+	done < <(find "\${STAGED_APP}/Contents" -type f -print0)
+	/usr/bin/codesign --force --sign - --entitlements "\${ENTITLEMENTS}" "\${STAGED_APP}"
+	/usr/bin/codesign --verify --deep --strict "\${STAGED_APP}"
+
+	node scripts/desktop-app-lifecycle.mjs replace "\${STAGED_APP}" "\${DEST_APP}"
+	LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+	[ -x "\${LSREGISTER}" ] && "\${LSREGISTER}" -f "\${DEST_APP}" 2>/dev/null || true
+
+	mkdir -p "\${HOME}/.local/bin"
+	CLI_LAUNCHER="\${HOME}/.local/bin/showrunner-studio"
+	KIT_QUOTED="$(printf '%q' "\${KIT_DIR}")"
+	APP_QUOTED="$(printf '%q' "\${DEST_APP}")"
+	{
+		printf '#!/usr/bin/env bash\nset -euo pipefail\nREPO_DIR=%s\nAPP_PATH=%s\n' "\${KIT_QUOTED}" "\${APP_QUOTED}"
+		cat <<'MACLAUNCHER'
+if [ "\${1:-}" = "--status" ]; then
+	echo "=== Showrunner Media Studio (macOS Local Build) ==="
+	echo "Desktop App: \${APP_PATH}"
+	echo "Source Kit:  \${REPO_DIR}"
+	FFMPEG_FILTERS="$(ffmpeg -hide_banner -filters 2>/dev/null || true)"
+	if grep -q '\\bdrawtext\\b' <<<"\${FFMPEG_FILTERS}"; then
+		echo "FFmpeg:      $(command -v ffmpeg) (drawtext OK)"
+	else
+		echo "FFmpeg:      $(command -v ffmpeg 2>/dev/null || echo 'NOT FOUND') (WARNING: drawtext missing — brew install ffmpeg-full)"
+	fi
+	exit 0
+elif [ "\${1:-}" = "--stop" ]; then
+	node "\${REPO_DIR}/scripts/desktop-app-lifecycle.mjs" stop "\${APP_PATH}" || true
+	exit 0
+fi
+OPEN_ARGS=(-a "\${APP_PATH}" --env "MEDIA_STUDIO_REPO_ROOT=\${REPO_DIR}")
+if [ "$#" -gt 0 ]; then
+	OPEN_ARGS+=(--args "$@")
+fi
+open "\${OPEN_ARGS[@]}"
+MACLAUNCHER
+	} > "\${CLI_LAUNCHER}"
+	chmod 755 "\${CLI_LAUNCHER}"
+	echo "  ✓ macOS local install complete: \${DEST_APP}"
+	echo "  ✓ CLI launcher: \${CLI_LAUNCHER}"
+fi
+
+echo ""
+echo "== Step 4/4: Post-install verification =="
+"\${HOME}/.local/bin/showrunner-studio" --status || true
+
+if [ "\${NO_LAUNCH}" = "0" ]; then
+	if [ -n "\${SITE_URL}" ]; then
+		echo ""
+		echo "Launching Showrunner Media Studio connected to \${SITE_URL}..."
+		"\${HOME}/.local/bin/showrunner-studio" "showrunner://connect?site=\${SITE_URL}" >/dev/null 2>&1 &
+	fi
+fi
+
+echo ""
+echo "======================================================================"
+echo "  ✓ Showrunner Media Studio is installed and ready!"
+echo "  Launch anytime: showrunner-studio (or from Applications / Walker)"
+echo "  Local dev mode: cd \${KIT_DIR} && pnpm run dev"
+echo "======================================================================"
+`,
+		'utf8'
+	);
+	chmodSync(installStudioScriptPath, 0o755);
+
+	// Syntax-check generated shell scripts before archiving so a broken script can never ship.
+	run('bash', ['-n', setupScriptPath]);
+	run('bash', ['-n', installStudioScriptPath]);
 
 	console.log('== Step 5/5: Creating Source Kit archive & SHA-256 receipt ==');
 	mkdirSync(DIST_DIR, { recursive: true });
