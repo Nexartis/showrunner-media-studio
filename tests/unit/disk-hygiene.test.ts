@@ -119,4 +119,28 @@ describe('disk-hygiene automated post-publish and cache-cap management', () => {
 		const ledger = readEvictedIntakeLedger(intakeRoot);
 		expect(ledger.contentDids.has('did:webvh:prod.ocmeregistry.com:content:upload-QmOLD111')).toBe(true);
 	});
+
+	it('protects freshly hydrated showrunner-cache clips from mid-hydration LRU eviction while evicting stale unreferenced ones', () => {
+		const cacheDir = join(outDir, 'showrunner-cache');
+		mkdirSync(cacheDir, { recursive: true });
+		writeFileSync(join(outDir, 'catalog-v2.json'), JSON.stringify({ items: [] }));
+		writeFileSync(join(outDir, 'state-v2.json'), JSON.stringify({ comps: [] }));
+
+		const freshHydrated = join(cacheDir, 'abc123-hydrated.mp4');
+		const staleCached = join(cacheDir, 'old999-cached.mp4');
+		writeFileSync(freshHydrated, Buffer.alloc(16_384, 1));
+		writeFileSync(staleCached, Buffer.alloc(16_384, 2));
+		const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
+		utimesSync(staleCached, twoHoursAgo, twoHoursAgo);
+
+		const res = runDiskHygieneSweep({
+			intakeRoot,
+			outDir,
+			autoDeletePublishedWheels: false,
+			localBrandedCacheLimitGb: 0.000001
+		});
+		expect(res.showrunnerCacheEvicted).toBe(1);
+		expect(existsSync(staleCached)).toBe(false);
+		expect(existsSync(freshHydrated)).toBe(true);
+	});
 });

@@ -57,6 +57,8 @@ export interface DiskHygieneSweepOptions {
 	localBrandedCacheLimitGb: number;
 	activeCompIds?: Iterable<string>;
 	protectedPaths?: Iterable<string>;
+	/** Grace period protecting newly downloaded/hydrated showrunner-cache clips from mid-render LRU eviction (default: 60 min). */
+	minShowrunnerCacheAgeMs?: number;
 	dryRun?: boolean;
 }
 
@@ -656,9 +658,18 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 			}
 		}
 
-		// Priority D: Evict unreferenced showrunner-cache clips oldest-first (already permanent in R2)
+		// Priority D: Evict unreferenced showrunner-cache clips oldest-first (already permanent in R2),
+		// preserving freshly downloaded/hydrated files within the grace window (default 60 min) so
+		// multi-clip compilation hydration never loses clip #1 while downloading clip #4.
 		if (currentBytes > limitBytes) {
-			const sortedCache = [...cacheFiles].sort((a, b) => a.mtimeMs - b.mtimeMs);
+			const minAgeMs =
+				typeof opts.minShowrunnerCacheAgeMs === 'number' && Number.isFinite(opts.minShowrunnerCacheAgeMs)
+					? Math.max(0, opts.minShowrunnerCacheAgeMs)
+					: 60 * 60_000;
+			const nowMs = Date.now();
+			const sortedCache = [...cacheFiles]
+				.filter((f) => nowMs - f.mtimeMs >= minAgeMs)
+				.sort((a, b) => a.mtimeMs - b.mtimeMs);
 			for (const file of sortedCache) {
 				if (currentBytes <= limitBytes) break;
 				if (evictFile(file.path, file.size)) showrunnerCacheEvicted += 1;

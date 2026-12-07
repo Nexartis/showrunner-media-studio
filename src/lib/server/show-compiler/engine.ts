@@ -867,11 +867,56 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		const fetchImpl = options.fetchFn ?? fetch;
 		const cacheDir = join(OUT, 'showrunner-cache');
 		await mkdir(cacheDir, { recursive: true });
-		const hydratedPatches = new Map<string, { path: string; bytes: number; mtimeMs: number }>();
+		let hydratedCount = 0;
+
+		const flushHydratedPatch = async (
+			id: string,
+			patch: { path: string; bytes: number; mtimeMs: number }
+		): Promise<void> => {
+			const op = catalogWrite
+				.catch(() => undefined)
+				.then(async () => {
+					const freshCatalog = (await readJson(CATALOG_FILE)) as {
+						items?: Array<Record<string, unknown>>;
+						[key: string]: unknown;
+					};
+					const items = Array.isArray(freshCatalog.items) ? freshCatalog.items : [];
+					for (const entry of items) {
+						if (String(entry.id ?? '') !== id) continue;
+						entry.path = patch.path;
+						entry.bytes = patch.bytes;
+						entry.mtimeMs = patch.mtimeMs;
+						delete entry.browserPreview;
+					}
+					await writeJsonAtomic(CATALOG_FILE, freshCatalog);
+					catalogCache.signature = '';
+				});
+			catalogWrite = op;
+			await op;
+		};
 
 		for (const id of neededIds) {
 			const item = itemById.get(id);
 			if (!item) continue;
+			const safeKey = createHash('sha256')
+				.update(`${String(item.contentDid || '')}:${String(item.mediaDid || '')}:${String(item.id)}`)
+				.digest('hex');
+			const destPath = join(cacheDir, `${safeKey}-hydrated.mp4`);
+			if (realFile(destPath)) {
+				const existingStat = await stat(destPath).catch(() => null);
+				if (existingStat && existingStat.size > 0) {
+					await flushHydratedPatch(id, {
+						path: destPath,
+						bytes: existingStat.size,
+						mtimeMs:
+							typeof item.mtimeMs === 'number' && Number.isFinite(item.mtimeMs)
+								? item.mtimeMs
+								: existingStat.mtimeMs
+					});
+					hydratedCount += 1;
+					continue;
+				}
+			}
 			const resolved = await resolveCloudStreamTarget(
 				{
 					id: item.id,
@@ -883,10 +928,6 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				true
 			);
 			if (!resolved) continue;
-			const safeKey = createHash('sha256')
-				.update(`${String(item.contentDid || '')}:${String(item.mediaDid || '')}:${String(item.id)}`)
-				.digest('hex');
-			const destPath = join(cacheDir, `${safeKey}-hydrated.mp4`);
 			const tmpPath = `${destPath}.${randomUUID()}.part`;
 			try {
 				const res = await fetchImpl(resolved.target.url, {
@@ -915,41 +956,21 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					continue;
 				}
 				await rename(tmpPath, destPath);
-				hydratedPatches.set(id, {
+				// Persist immediately per clip so background disk-hygiene sweeps protect
+				// freshly hydrated media while remaining clips in the compilation download.
+				await flushHydratedPatch(id, {
 					path: destPath,
 					bytes: st.size,
 					// Preserve prior mtimeMs if present so plan.digest never shifts unexpectedly
 					mtimeMs: typeof item.mtimeMs === 'number' && Number.isFinite(item.mtimeMs) ? item.mtimeMs : st.mtimeMs
 				});
+				hydratedCount += 1;
 			} catch {
 				await rm(tmpPath, { force: true }).catch(() => {});
 			}
 		}
 
-		if (hydratedPatches.size > 0) {
-			const op = catalogWrite
-				.catch(() => undefined)
-				.then(async () => {
-					const freshCatalog = (await readJson(CATALOG_FILE)) as {
-						items?: Array<Record<string, unknown>>;
-						[key: string]: unknown;
-					};
-					const items = Array.isArray(freshCatalog.items) ? freshCatalog.items : [];
-					for (const entry of items) {
-						const patch = hydratedPatches.get(String(entry.id ?? ''));
-						if (!patch) continue;
-						entry.path = patch.path;
-						entry.bytes = patch.bytes;
-						entry.mtimeMs = patch.mtimeMs;
-						delete entry.browserPreview;
-					}
-					await writeJsonAtomic(CATALOG_FILE, freshCatalog);
-					catalogCache.signature = '';
-				});
-			catalogWrite = op;
-			await op;
-		}
-		return hydratedPatches.size;
+		return hydratedCount;
 	}
 
 	function resolveCatalogMediaState(requested: string): 'admitted' | 'offline' | 'forbidden' {
