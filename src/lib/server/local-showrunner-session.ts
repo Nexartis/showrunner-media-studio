@@ -54,6 +54,7 @@ export interface StoredDesktopShowrunnerSession {
 	showrunnerDid: string | null;
 	showrunnerSlug: string | null;
 	showrunnerName: string | null;
+	siteDid?: string | null;
 	siteSlug: string | null;
 	siteLabel: string | null;
 	showrunnerBaseUrl: string | null;
@@ -71,6 +72,7 @@ export interface PublicDesktopShowrunnerSession {
 	showrunnerDid: string | null;
 	showrunnerSlug: string | null;
 	showrunnerName: string | null;
+	siteDid: string | null;
 	siteSlug: string | null;
 	siteLabel: string | null;
 	showrunnerBaseUrl: string | null;
@@ -114,6 +116,13 @@ export function clearDesktopSessionNeedsReconnect(email?: string | null): void {
 }
 
 export const DEFAULT_OCMECO_TAGS: readonly string[] = [] as const;
+
+function extractSiteSlugFromDid(siteDid: string | null | undefined): string | null {
+	const trimmed = typeof siteDid === 'string' ? siteDid.trim() : '';
+	if (!trimmed) return null;
+	const match = /:site:([^:\s]+)$/u.exec(trimmed);
+	return match?.[1]?.trim() || null;
+}
 
 function sanitizeTags(raw: unknown): string[] {
 	if (!Array.isArray(raw)) return [];
@@ -286,6 +295,7 @@ export function readStoredDesktopSession(
 			showrunnerDid: typeof raw.showrunnerDid === 'string' ? raw.showrunnerDid : null,
 			showrunnerSlug: typeof raw.showrunnerSlug === 'string' ? raw.showrunnerSlug : null,
 			showrunnerName: typeof raw.showrunnerName === 'string' ? raw.showrunnerName : null,
+			siteDid: typeof raw.siteDid === 'string' && raw.siteDid.trim() ? raw.siteDid.trim() : null,
 			siteSlug: typeof raw.siteSlug === 'string' ? raw.siteSlug : null,
 			siteLabel: typeof raw.siteLabel === 'string' ? raw.siteLabel : null,
 			showrunnerBaseUrl: typeof raw.showrunnerBaseUrl === 'string' ? raw.showrunnerBaseUrl : null,
@@ -347,6 +357,7 @@ export function toPublicDesktopSession(
 			showrunnerDid: session.showrunnerDid,
 			showrunnerSlug: session.showrunnerSlug,
 			showrunnerName: session.showrunnerName,
+			siteDid: session.siteDid ?? null,
 			siteSlug: session.siteSlug,
 			siteLabel: session.siteLabel,
 			showrunnerBaseUrl: session.showrunnerBaseUrl,
@@ -379,6 +390,7 @@ export function toPublicDesktopSession(
 			showrunnerDid: null,
 			showrunnerSlug: host,
 			showrunnerName: host,
+			siteDid: null,
 			siteSlug: null,
 			siteLabel: host,
 			showrunnerBaseUrl: envUrl,
@@ -412,6 +424,7 @@ export function toPublicDesktopSession(
 		showrunnerDid: null,
 		showrunnerSlug: null,
 		showrunnerName: null,
+		siteDid: null,
 		siteSlug: null,
 		siteLabel: null,
 		showrunnerBaseUrl: null,
@@ -843,6 +856,7 @@ export async function selectDesktopShowrunner(input: {
 	showrunnerDid?: string | null;
 	showrunnerSlug?: string | null;
 	showrunnerName?: string | null;
+	siteDid?: string | null;
 	siteSlug?: string | null;
 	siteLabel?: string | null;
 	sessionPath?: string;
@@ -873,6 +887,7 @@ export async function selectDesktopShowrunner(input: {
 	const fetchFn = input.fetchFn ?? fetch;
 	let verifiedRole: string | null = null;
 	let resolvedDid = input.showrunnerDid ?? null;
+	let resolvedSiteDid = input.siteDid?.trim() || null;
 	const { fetchShowrunnerBinding } = await import('./showrunner-binding');
 
 	// First try the canonical /api/session-binding endpoint (bearer auth).
@@ -910,6 +925,7 @@ export async function selectDesktopShowrunner(input: {
 		}
 		verifiedRole = binding.binding.role ?? (binding.binding.ownerFallback ? 'owner' : 'member');
 		resolvedDid = resolvedDid ?? binding.binding.did;
+		resolvedSiteDid = binding.binding.siteDid?.trim() || resolvedSiteDid;
 	} else {
 		// Older or custom Showrunner deployments that authenticate via Sentinel cookies
 		// on /api/showrunner/content/list may not expose /api/session-binding yet.
@@ -953,12 +969,14 @@ export async function selectDesktopShowrunner(input: {
 	}
 
 	const now = new Date().toISOString();
+	const resolvedSiteSlug = input.siteSlug?.trim() || extractSiteSlugFromDid(resolvedSiteDid) || null;
 	const updated: StoredDesktopShowrunnerSession = {
 		...session,
 		showrunnerDid: resolvedDid,
 		showrunnerSlug: input.showrunnerSlug ?? validated.host,
 		showrunnerName: input.showrunnerName?.trim() || validated.host,
-		siteSlug: input.siteSlug ?? null,
+		siteDid: resolvedSiteDid,
+		siteSlug: resolvedSiteSlug,
 		siteLabel: input.siteLabel ?? validated.host,
 		showrunnerBaseUrl: validated.origin,
 		role: verifiedRole,
@@ -1056,6 +1074,7 @@ export async function pollDesktopSentinelLogin(input: {
 			showrunnerDid: keepSelection ? existing.showrunnerDid : null,
 			showrunnerSlug: keepSelection ? existing.showrunnerSlug : null,
 			showrunnerName: keepSelection ? existing.showrunnerName : null,
+			siteDid: keepSelection ? (existing.siteDid ?? null) : null,
 			siteSlug: keepSelection ? existing.siteSlug : null,
 			siteLabel: keepSelection ? existing.siteLabel : null,
 			showrunnerBaseUrl: keepSelection ? existing.showrunnerBaseUrl : null,

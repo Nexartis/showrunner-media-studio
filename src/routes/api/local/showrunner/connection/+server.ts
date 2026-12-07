@@ -117,6 +117,7 @@ export const POST: RequestHandler = async (event) => {
 			showrunnerDid: typeof body.showrunnerDid === 'string' ? body.showrunnerDid : null,
 			showrunnerSlug: typeof body.showrunnerSlug === 'string' ? body.showrunnerSlug : null,
 			showrunnerName: typeof body.showrunnerName === 'string' ? body.showrunnerName : null,
+			siteDid: typeof body.siteDid === 'string' ? body.siteDid : null,
 			siteSlug: typeof body.siteSlug === 'string' ? body.siteSlug : null,
 			siteLabel: typeof body.siteLabel === 'string' ? body.siteLabel : null,
 			fetchFn: event.fetch
