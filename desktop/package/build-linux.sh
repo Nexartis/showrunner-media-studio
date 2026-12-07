@@ -166,7 +166,8 @@ if [ "${1:-}" = "--status" ]; then
 	echo "Binary:       ${APP_BIN}"
 	echo "Runtime:      ${ROOT_DIR}/StudioRuntime"
 	if command -v ffmpeg >/dev/null 2>&1; then
-		if ffmpeg -hide_banner -filters 2>/dev/null | grep -q '\bdrawtext\b'; then
+		FFMPEG_FILTERS="$(ffmpeg -hide_banner -filters 2>/dev/null || true)"
+		if grep -q '\bdrawtext\b' <<<"${FFMPEG_FILTERS}"; then
 			echo "FFmpeg:       $(command -v ffmpeg) (drawtext OK)"
 		else
 			echo "FFmpeg:       $(command -v ffmpeg) (WARNING: drawtext filter missing)"
@@ -177,6 +178,7 @@ if [ "${1:-}" = "--status" ]; then
 	exit 0
 elif [ "${1:-}" = "--stop" ]; then
 	pkill -f "${APP_BIN}" 2>/dev/null || true
+	pkill -f "${ROOT_DIR}/StudioRuntime/build/index.js" 2>/dev/null || true
 	exit 0
 fi
 
@@ -244,7 +246,8 @@ command -v xdg-mime >/dev/null 2>&1 && {
 echo ""
 echo "Preflight check:"
 if command -v ffmpeg >/dev/null 2>&1; then
-	if ffmpeg -hide_banner -filters 2>/dev/null | grep -q '\bdrawtext\b'; then
+	FFMPEG_FILTERS="$(ffmpeg -hide_banner -filters 2>/dev/null || true)"
+	if grep -q '\bdrawtext\b' <<<"${FFMPEG_FILTERS}"; then
 		echo "  ✓ ffmpeg with drawtext found: $(command -v ffmpeg)"
 	else
 		echo "  ! ffmpeg found, but drawtext filter is missing (branding overlays need libfreetype)."

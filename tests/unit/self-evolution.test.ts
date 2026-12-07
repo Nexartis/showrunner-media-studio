@@ -197,14 +197,17 @@ describe('Co-Drive Self-Evolution & Delivery Plane', () => {
 
 		expect(readFileSync(join(wt.worktreePath, 'src', 'hello.ts'), 'utf8')).toContain('"hello"');
 
-		// macOS GUI LaunchServices minimal PATH hardening
+		// macOS GUI LaunchServices & Linux/Omarchy desktop PATH hardening
 		const toolEnv = buildDevToolEnv({ PATH: '/usr/bin:/bin' });
 		expect(toolEnv.PATH).toContain('/opt/homebrew/bin');
 		expect(toolEnv.PATH).toContain('/usr/local/bin');
+		expect(toolEnv.PATH).toContain('.local/share/mise/shims');
+		expect(toolEnv.PATH).toContain('.local/bin');
 
-		// Detached self-update must resolve a Node binary outside any .app bundle
+		// Detached self-update must resolve a Node binary outside any installed bundle
 		const detachedNode = resolveDetachedNodeBin();
 		expect(detachedNode).not.toContain('.app/Contents/');
+		expect(detachedNode).not.toContain('/StudioRuntime/');
 	});
 
 	it('does not fall back to hardcoded Desktop/CubicleOS paths and returns HTTP 200 available:false on end-user machines', async () => {

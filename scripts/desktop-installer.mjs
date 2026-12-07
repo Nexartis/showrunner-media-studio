@@ -158,6 +158,27 @@ async function handleLinux(action) {
 		// 5. Write Wayland/Hyprland/Omarchy launcher
 		const launcherScript = `#!/usr/bin/env bash
 set -euo pipefail
+if [ "\${1:-}" = "--status" ]; then
+	echo "=== Showrunner Media Studio (Linux / Omarchy) ==="
+	echo "Install Root: ${installRoot}"
+	echo "Binary:       ${destBinary}"
+	echo "Runtime:      ${runtimeDest}"
+	if command -v ffmpeg >/dev/null 2>&1; then
+		FFMPEG_FILTERS="$(ffmpeg -hide_banner -filters 2>/dev/null || true)"
+		if grep -q '\\bdrawtext\\b' <<<"\${FFMPEG_FILTERS}"; then
+			echo "FFmpeg:       $(command -v ffmpeg) (drawtext OK)"
+		else
+			echo "FFmpeg:       $(command -v ffmpeg) (WARNING: drawtext filter missing)"
+		fi
+	else
+		echo "FFmpeg:       NOT FOUND (install ffmpeg)"
+	fi
+	exit 0
+elif [ "\${1:-}" = "--stop" ]; then
+	pkill -f "${destBinary}" 2>/dev/null || true
+	pkill -f "${runtimeDest}/build/index.js" 2>/dev/null || true
+	exit 0
+fi
 export MEDIA_STUDIO_RUNTIME_ROOT="${runtimeDest}"
 export GDK_BACKEND="\${GDK_BACKEND:-wayland,x11}"
 export WEBKIT_DISABLE_DMABUF_RENDERER="\${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"

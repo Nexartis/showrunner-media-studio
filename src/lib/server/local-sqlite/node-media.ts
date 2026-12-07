@@ -16,6 +16,7 @@ import {
 	writeFileSync
 } from 'node:fs';
 import { basename, join } from 'node:path';
+import { tmpdir } from 'node:os';
 
 import type { SourceCustodyEvidence } from '../../intake/contracts.ts';
 
@@ -58,6 +59,60 @@ import {
 } from '../quality/captions.ts';
 
 const MAX_PROCESS_OUTPUT_BYTES = 2 * 1024 * 1024;
+const libx265Main10SupportCache = new Map<string, boolean>();
+
+async function supportsLibx265Main10(ffmpegPath: string, timeoutMs: number): Promise<boolean> {
+	const cached = libx265Main10SupportCache.get(ffmpegPath);
+	if (cached !== undefined) return cached;
+	try {
+		const res = await runProcess(ffmpegPath, ['-hide_banner', '-h', 'encoder=libx265'], Math.min(timeoutMs, 10_000));
+		const supported = /\byuv420p10le\b/u.test(res.stdout);
+		libx265Main10SupportCache.set(ffmpegPath, supported);
+		return supported;
+	} catch {
+		libx265Main10SupportCache.set(ffmpegPath, false);
+		return false;
+	}
+}
+
+async function runWithVaapiLock<T>(timeoutMs: number, fn: () => Promise<T>): Promise<T> {
+	// Stateful V4L2/VA-API hardware encoders (e.g. Apple Silicon Omarchy AVE) can refuse concurrent
+	// sessions with EBUSY across parallel worker processes. Serialize hardware encodes via a lockfile.
+	const lockPath = join(tmpdir(), 'showrunner-media-studio-vaapi-encode.lock');
+	const deadline = Date.now() + Math.max(timeoutMs, 15_000);
+	let fd: number | null = null;
+	while (fd === null) {
+		try {
+			fd = openSync(lockPath, 'wx');
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException | null)?.code;
+			if (code !== 'EEXIST') throw error;
+			try {
+				const st = statSync(lockPath);
+				if (Date.now() - st.mtimeMs > 30_000) {
+					rmSync(lockPath, { force: true });
+					continue;
+				}
+			} catch {
+				continue;
+			}
+			if (Date.now() >= deadline) {
+				throw new Error('vaapi_encode_lock_timeout', { cause: error });
+			}
+			await new Promise((resolve) => setTimeout(resolve, 60));
+		}
+	}
+	try {
+		return await fn();
+	} finally {
+		try {
+			closeSync(fd);
+		} catch {
+			// Already closed.
+		}
+		rmSync(lockPath, { force: true });
+	}
+}
 
 export interface FixturePipelineOptions {
 	artifactRoot: string;
@@ -540,54 +595,98 @@ export async function runFixtureMediaPipeline(
 			raw = { ...options.sourceArtifact, probe: rawProbe };
 			rawFindings = inspectImportedSource(rawProbe);
 		} else {
+			const hasX265Main10 = await supportsLibx265Main10(ffmpegPath, timeoutMs);
+			const vaapiDevice = process.env.MEDIA_STUDIO_VAAPI_DEVICE?.trim() || '/dev/dri/renderD128';
+			const useVaapiMain10 =
+				!hasX265Main10 && process.platform === 'linux' && existsSync(vaapiDevice);
+			const rawVideoEncodingLabel = useVaapiMain10
+				? 'hevc_vaapi-main10'
+				: 'libx265-main10-ultrafast';
 			fixtureRecipeSha256 = sha256Text(
 				canonicalJson({
 					schema: 'media-studio-local-fixture-recipe/v1',
 					video: { source: 'testsrc2', width, height, framesPerSecond: 24 },
 					audio: { source: 'sine', frequencyHz: 440, sampleRateHz: 48_000 },
 					durationSeconds: options.durationSeconds,
-					encoding: { video: 'libx265-main10-ultrafast', audio: 'aac-192k', fastStart: true }
+					encoding: { video: rawVideoEncodingLabel, audio: 'aac-192k', fastStart: true }
 				})
 			);
-			await runProcess(
-				ffmpegPath,
-				[
-					'-nostdin',
-					'-hide_banner',
-					'-loglevel',
-					'error',
-					'-f',
-					'lavfi',
-					'-i',
-					`testsrc2=size=${width}x${height}:rate=24:duration=${options.durationSeconds}`,
-					'-f',
-					'lavfi',
-					'-i',
-					`sine=frequency=440:sample_rate=48000:duration=${options.durationSeconds}`,
-					'-map_metadata',
-					'-1',
-					'-c:v',
-					'libx265',
-					'-preset',
-					'ultrafast',
-					'-pix_fmt',
-					'yuv420p10le',
-					'-x265-params',
-					'log-level=error:repeat-headers=1',
-					'-tag:v',
-					'hvc1',
-					'-c:a',
-					'aac',
-					'-b:a',
-					'192k',
-					'-shortest',
-					'-movflags',
-					'+faststart',
-					'-y',
-					rawTemp
-				],
-				timeoutMs
-			);
+			const rawEncodeArgs = useVaapiMain10
+				? [
+						'-nostdin',
+						'-hide_banner',
+						'-loglevel',
+						'error',
+						'-vaapi_device',
+						vaapiDevice,
+						'-f',
+						'lavfi',
+						'-i',
+						`testsrc2=size=${width}x${height}:rate=24:duration=${options.durationSeconds}`,
+						'-f',
+						'lavfi',
+						'-i',
+						`sine=frequency=440:sample_rate=48000:duration=${options.durationSeconds}`,
+						'-map_metadata',
+						'-1',
+						'-vf',
+						'format=p010,hwupload',
+						'-c:v',
+						'hevc_vaapi',
+						'-profile:v',
+						'main10',
+						'-tag:v',
+						'hvc1',
+						'-c:a',
+						'aac',
+						'-b:a',
+						'192k',
+						'-shortest',
+						'-movflags',
+						'+faststart',
+						'-y',
+						rawTemp
+					]
+				: [
+						'-nostdin',
+						'-hide_banner',
+						'-loglevel',
+						'error',
+						'-f',
+						'lavfi',
+						'-i',
+						`testsrc2=size=${width}x${height}:rate=24:duration=${options.durationSeconds}`,
+						'-f',
+						'lavfi',
+						'-i',
+						`sine=frequency=440:sample_rate=48000:duration=${options.durationSeconds}`,
+						'-map_metadata',
+						'-1',
+						'-c:v',
+						'libx265',
+						'-preset',
+						'ultrafast',
+						'-pix_fmt',
+						'yuv420p10le',
+						'-x265-params',
+						'log-level=error:repeat-headers=1',
+						'-tag:v',
+						'hvc1',
+						'-c:a',
+						'aac',
+						'-b:a',
+						'192k',
+						'-shortest',
+						'-movflags',
+						'+faststart',
+						'-y',
+						rawTemp
+					];
+			if (useVaapiMain10) {
+				await runWithVaapiLock(timeoutMs, () => runProcess(ffmpegPath, rawEncodeArgs, timeoutMs));
+			} else {
+				await runProcess(ffmpegPath, rawEncodeArgs, timeoutMs);
+			}
 			renameSync(rawTemp, rawPath);
 			chmodSync(rawPath, 0o400);
 			const rawProbe = await probeMedia(ffprobePath, ffmpegPath, rawPath, timeoutMs, false);

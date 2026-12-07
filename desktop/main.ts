@@ -16,7 +16,8 @@ import {
 	desktopLockPath,
 	focusExistingDesktopWindow,
 	probeHardwareAcceleration,
-	releaseDesktopInstanceLock
+	releaseDesktopInstanceLock,
+	updateDesktopInstanceLockPort
 } from './src/server.ts';
 
 export const WINDOW_CONFIG = {
@@ -123,6 +124,9 @@ async function main(): Promise<void> {
 		Deno.exit(1);
 	}
 	const activePort = (server.addr as Deno.NetAddr).port;
+	if (activePort !== DESKTOP_SERVE_PORT) {
+		await updateDesktopInstanceLockPort(lockPath, activePort);
+	}
 
 	const appUrl = `http://127.0.0.1:${activePort}/`;
 	console.log(`[showrunner-desktop] local gateway ready at ${appUrl}`);

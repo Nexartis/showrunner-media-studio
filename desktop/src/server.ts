@@ -292,6 +292,30 @@ export async function acquireDesktopInstanceLock(options: {
   return { status: "acquired" };
 }
 
+/** Updates the recorded listening port on a lock owned by this process (e.g. QuickJS ephemeral port). */
+export async function updateDesktopInstanceLockPort(
+  lockPath: string,
+  port: number,
+  pid: number = process.pid,
+): Promise<boolean> {
+  if (!Number.isSafeInteger(port) || port < 1) return false;
+  const lock = await readDesktopLock(lockPath);
+  if (!lock || lock.pid !== pid) return false;
+  const updated: DesktopInstanceLock = {
+    service: lock.service ?? DESKTOP_SERVICE_ID,
+    pid,
+    port,
+    checkout: lock.checkout ?? "",
+    startedAt: lock.startedAt ?? new Date().toISOString(),
+  };
+  const temp = `${lockPath}.${pid}.port.tmp`;
+  await Deno.writeTextFile(temp, `${JSON.stringify(updated, null, 2)}\n`, {
+    mode: 0o600,
+  });
+  await Deno.rename(temp, lockPath);
+  return true;
+}
+
 /** Removes the lock only when this process is recorded as its owner. */
 export async function releaseDesktopInstanceLock(
   lockPath: string,

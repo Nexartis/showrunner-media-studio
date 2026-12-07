@@ -10,6 +10,7 @@ import {
   desktopLockPath,
   probePortInUse,
   releaseDesktopInstanceLock,
+  updateDesktopInstanceLockPort,
 } from "../src/server.ts";
 import { BUNDLED_STUDIO_PORT, planBundledRuntime, resolveDesktopDataDir } from "../src/runtime.ts";
 
@@ -734,6 +735,43 @@ Deno.test("planBundledRuntime resolves Linux / Omarchy portable bundle layout an
       get: (k: string) => (k === "XDG_DATA_HOME" ? "/tmp/xdg-test" : "/tmp/home"),
     });
     assertEquals(xdgDir, "/tmp/xdg-test/showrunner-mediastudio/data");
+  } finally {
+    await Deno.remove(temp, { recursive: true });
+  }
+});
+
+Deno.test("updateDesktopInstanceLockPort syncs QuickJS ephemeral port for single-instance detection", async () => {
+  const temp = await Deno.makeTempDir({ prefix: "desktop-lock-port-" });
+  try {
+    const lockPath = desktopLockPath(temp);
+    const first = await acquireDesktopInstanceLock({
+      lockPath,
+      port: 5180,
+      checkout: temp,
+      pid: 424242,
+      portInUse: async () => false,
+      instanceResponding: async () => false,
+    });
+    assertEquals(first.status, "acquired");
+
+    // Non-owner PID cannot mutate the lock port.
+    assertEquals(await updateDesktopInstanceLockPort(lockPath, 43081, 999999), false);
+    // Owner PID updates the lock port atomically.
+    assertEquals(await updateDesktopInstanceLockPort(lockPath, 43081, 424242), true);
+
+    const probedPorts: number[] = [];
+    const second = await acquireDesktopInstanceLock({
+      lockPath,
+      port: 5180,
+      checkout: temp,
+      pid: 424243,
+      instanceResponding: async (p) => {
+        probedPorts.push(p);
+        return p === 43081;
+      },
+    });
+    assertEquals(second, { status: "existing", pid: 424242, port: 43081 });
+    assertEquals(probedPorts, [43081]);
   } finally {
     await Deno.remove(temp, { recursive: true });
   }

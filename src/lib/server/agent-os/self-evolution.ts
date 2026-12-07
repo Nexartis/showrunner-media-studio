@@ -252,6 +252,9 @@ export function resolveContainedRepoPath(rootDir: string, relPath: string): { ab
 export function buildDevToolEnv(extraEnv: Record<string, string> = {}): NodeJS.ProcessEnv {
 	const home = homedir();
 	const requiredPaths = [
+		join(home, '.local', 'share', 'mise', 'shims'),
+		join(home, '.local', 'bin'),
+		join(home, '.deno', 'bin'),
 		'/opt/homebrew/bin',
 		'/opt/homebrew/sbin',
 		'/usr/local/bin',
@@ -278,18 +281,25 @@ export function buildDevToolEnv(extraEnv: Record<string, string> = {}): NodeJS.P
 }
 
 export function resolveDetachedNodeBin(): string {
-	// Never spawn the detached self-updater with the Node binary inside Showrunner-MediaStudio.app,
-	// because install-desktop.sh checks for running PIDs inside the .app bundle and replaces the bundle!
-	const externalCandidates = ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node'];
+	// Never spawn the detached self-updater with the Node binary inside the installed app bundle
+	// (macOS `.app/Contents/` or Linux `StudioRuntime/node`), because self-update stops and replaces it!
+	const home = homedir();
+	const externalCandidates = [
+		join(home, '.local', 'share', 'mise', 'shims', 'node'),
+		join(home, '.local', 'bin', 'node'),
+		'/opt/homebrew/bin/node',
+		'/usr/local/bin/node',
+		'/usr/bin/node'
+	];
 	for (const candidate of externalCandidates) {
 		if (existsSync(candidate)) return candidate;
 	}
-	if (!process.execPath.includes('.app/Contents/')) {
+	if (!process.execPath.includes('.app/Contents/') && !process.execPath.includes('/StudioRuntime/')) {
 		return process.execPath;
 	}
 	throw new SelfEvolutionError(
 		'external_node_required',
-		'Detached self-update requires a system Node.js binary outside Showrunner-MediaStudio.app (e.g. /opt/homebrew/bin/node).',
+		'Detached self-update requires a system Node.js binary outside the installed Showrunner Media Studio bundle (e.g. /opt/homebrew/bin/node or /usr/bin/node).',
 		412
 	);
 }
@@ -411,6 +421,7 @@ export async function getSelfDevStatus(runtimeEnv: Record<string, unknown> = { .
 
 	const signingWorkspace = resolveSigningWorkspaceRoot(repoRoot, runtimeEnv);
 	const installStatus = readSelfDevInstallStatus(runtimeEnv);
+	const signingReady = process.platform === 'linux' ? true : Boolean(signingWorkspace);
 
 	return {
 		ok: true as const,
@@ -421,7 +432,7 @@ export async function getSelfDevStatus(runtimeEnv: Record<string, unknown> = { .
 		dirtyFileCount: statusRes.stdout.trim() ? statusRes.stdout.trim().split('\n').length : 0,
 		worktrees,
 		ghAuthenticated,
-		signingReady: Boolean(signingWorkspace),
+		signingReady,
 		signingWorkspace,
 		installStatus,
 		pullRequests: state.pullRequests
@@ -733,7 +744,7 @@ export async function verifySelfDevWorkspace(
 	// Gate 2: eslint on changed files
 	const eslintGate =
 		changedRaw.length > 0
-			? await runGate('npx', ['eslint', ...changedRaw], 90_000)
+			? await runGate('pnpm', ['exec', 'eslint', ...changedRaw], 90_000)
 			: { ok: true, summary: 'No changed JS/TS/Svelte files to lint.' };
 	// Gate 3: design token ratchet
 	const designGate = await runGate('pnpm', ['run', 'design:tokens'], 45_000);
@@ -748,10 +759,10 @@ export async function verifySelfDevWorkspace(
 	} else if (input.testFiles?.length) {
 		const safeTests = input.testFiles.map((tf) => resolveContainedRepoPath(dir, tf).relPath);
 		testScope = safeTests.join(', ');
-		testGate = await runGate('npx', ['vitest', 'run', ...safeTests], 180_000);
+		testGate = await runGate('pnpm', ['exec', 'vitest', 'run', ...safeTests], 180_000);
 	} else {
 		testScope = 'catalog-intelligence-and-autopilot.test.ts';
-		testGate = await runGate('npx', ['vitest', 'run', 'tests/unit/catalog-intelligence-and-autopilot.test.ts'], 120_000);
+		testGate = await runGate('pnpm', ['exec', 'vitest', 'run', 'tests/unit/catalog-intelligence-and-autopilot.test.ts'], 120_000);
 	}
 
 	const passed = checkGate.ok && eslintGate.ok && designGate.ok && licenseGate.ok && testGate.ok;
@@ -933,8 +944,9 @@ export async function launchSelfUpdateInstall(
 	const repoRoot = resolveStudioRepoRoot(runtimeEnv);
 	const { dir, slug } = resolveWorktreeDir(input.workspaceSlug, repoRoot, runtimeEnv, true);
 	const { headSha, branch, receipt } = await assertVerifiedCleanHead(slug!, dir, runtimeEnv);
+	const isLinux = process.platform === 'linux';
 	const signingWorkspace = resolveSigningWorkspaceRoot(repoRoot, runtimeEnv);
-	if (!signingWorkspace) {
+	if (!isLinux && !signingWorkspace) {
 		throw new SelfEvolutionError(
 			'desktop_signer_unavailable',
 			'Canonical desktop signer (OZZYDEV_WORKSPACE_ROOT/nexartis-ozzydev/bin/ozzydev-artifact-sign.mjs) not found.',
@@ -950,6 +962,9 @@ export async function launchSelfUpdateInstall(
 		);
 	}
 
+	const appDest = isLinux
+		? join(homedir(), '.local', 'share', 'showrunner-mediastudio')
+		: '/Applications/Showrunner-MediaStudio.app';
 	const statusFile = selfDevInstallStatusPath(runtimeEnv);
 	const jobId = `selfupd-${Date.now()}`;
 	if (input.dryRun) {
@@ -960,6 +975,7 @@ export async function launchSelfUpdateInstall(
 			slug,
 			branch,
 			headSha,
+			appDest,
 			signingWorkspace,
 			verifiedAt: receipt.verifiedAt,
 			statusFile
@@ -967,34 +983,34 @@ export async function launchSelfUpdateInstall(
 	}
 
 	const detachedNode = resolveDetachedNodeBin();
-	const child = spawn(
-		detachedNode,
-		[
-			handoffScript,
-			'--mode',
-			'install',
-			'--worktree',
-			dir,
-			'--statusFile',
-			statusFile,
-			'--signingWorkspace',
-			signingWorkspace,
-			'--jobId',
-			jobId,
-			'--slug',
-			slug!,
-			'--branch',
-			branch,
-			'--commitSha',
-			headSha
-		],
-		{
-			cwd: dir,
-			detached: true,
-			stdio: 'ignore',
-			env: buildDevToolEnv({ OZZYDEV_WORKSPACE_ROOT: signingWorkspace })
-		}
-	);
+	const handoffArgs = [
+		handoffScript,
+		'--mode',
+		'install',
+		'--worktree',
+		dir,
+		'--appDest',
+		appDest,
+		'--statusFile',
+		statusFile,
+		'--jobId',
+		jobId,
+		'--slug',
+		slug!,
+		'--branch',
+		branch,
+		'--commitSha',
+		headSha
+	];
+	if (signingWorkspace) {
+		handoffArgs.push('--signingWorkspace', signingWorkspace);
+	}
+	const child = spawn(detachedNode, handoffArgs, {
+		cwd: dir,
+		detached: true,
+		stdio: 'ignore',
+		env: buildDevToolEnv(signingWorkspace ? { OZZYDEV_WORKSPACE_ROOT: signingWorkspace } : {})
+	});
 	child.unref();
 
 	return {
@@ -1005,8 +1021,9 @@ export async function launchSelfUpdateInstall(
 		branch,
 		headSha,
 		statusFile,
-		message:
-			'Detached self-update launched. Studio will pre-build and verify before stopping, install & sign the new bundle with automatic backup, relaunch, and auto-rollback if health check fails.'
+		message: isLinux
+			? 'Detached self-update launched for Linux / Omarchy. Studio will pre-build and verify before stopping, snapshot the current install, install the new bundle, relaunch, and auto-rollback if health check fails.'
+			: 'Detached self-update launched. Studio will pre-build and verify before stopping, install & sign the new bundle with automatic backup, relaunch, and auto-rollback if health check fails.'
 	};
 }
 
@@ -1016,12 +1033,28 @@ export async function launchSelfUpdateRollback(runtimeEnv: Record<string, unknow
 	if (!existsSync(handoffScript)) {
 		throw new SelfEvolutionError('updater_script_missing', 'scripts/self-update-handoff.mjs not found.', 412);
 	}
+	const isLinux = process.platform === 'linux';
+	const appDest = isLinux
+		? join(homedir(), '.local', 'share', 'showrunner-mediastudio')
+		: '/Applications/Showrunner-MediaStudio.app';
 	const statusFile = selfDevInstallStatusPath(runtimeEnv);
 	const jobId = `selfrb-${Date.now()}`;
 	const detachedNode = resolveDetachedNodeBin();
 	const child = spawn(
 		detachedNode,
-		[handoffScript, '--mode', 'rollback', '--worktree', repoRoot, '--statusFile', statusFile, '--jobId', jobId],
+		[
+			handoffScript,
+			'--mode',
+			'rollback',
+			'--worktree',
+			repoRoot,
+			'--appDest',
+			appDest,
+			'--statusFile',
+			statusFile,
+			'--jobId',
+			jobId
+		],
 		{ cwd: repoRoot, detached: true, stdio: 'ignore', env: buildDevToolEnv() }
 	);
 	child.unref();
@@ -1029,6 +1062,8 @@ export async function launchSelfUpdateRollback(runtimeEnv: Record<string, unknow
 		ok: true as const,
 		jobId,
 		statusFile,
-		message: 'Detached rollback launched. Restoring most recent /Applications/Showrunner-MediaStudio.app.backup-* bundle and relaunching.'
+		message: isLinux
+			? `Detached rollback launched. Restoring most recent ${appDest}.backup-* bundle and relaunching.`
+			: 'Detached rollback launched. Restoring most recent /Applications/Showrunner-MediaStudio.app.backup-* bundle and relaunching.'
 	};
 }
