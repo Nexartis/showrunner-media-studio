@@ -52,7 +52,9 @@ const HEIGHT = 720;
 const FILL_PROMPT =
 	process.env.DJ_SETS_FILL_PROMPT ??
 	'Abstract branded interlude for a DJ set: slow camera drift, stage haze, warm practical lights, no text, no faces.';
-const VIDEO_ARGS = ['-c:v', 'h264_videotoolbox', '-b:v', '3M', '-pix_fmt', 'yuv420p'];
+const VIDEO_ENCODER =
+	process.env.DJ_SETS_VIDEO_ENCODER ?? (process.platform === 'darwin' ? 'h264_videotoolbox' : 'libx264');
+const VIDEO_ARGS = ['-c:v', VIDEO_ENCODER, '-b:v', '3M', '-pix_fmt', 'yuv420p'];
 
 type Clip = { path: string; durationSeconds: number; hasAudio: boolean };
 

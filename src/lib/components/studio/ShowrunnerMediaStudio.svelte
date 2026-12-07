@@ -219,6 +219,7 @@
 	let switcherOpen = $state(false);
 	let pickerOpen = $state(false);
 	let desktopConnectOpen = $state(false);
+	let pendingConnectSiteUrl = $state<string | null>(null);
 	let desktopConnection = $state<DesktopShowrunnerConnection | null>(null);
 	let downloadSummary = $state<DownloadQueueSummary | null>(null);
 	let pickerAutoOpened = false;
@@ -1106,8 +1107,23 @@
 	/** Remove station/deep-link params that no longer describe a real door. */
 	function cleanStationUrl(): string {
 		const url = new URL(window.location.href);
-		for (const key of ['station', 'url', 'protocol', 'uri']) url.searchParams.delete(key);
+		for (const key of ['station', 'url', 'protocol', 'uri', 'connect', 'site']) {
+			url.searchParams.delete(key);
+		}
 		return resolve(`/${url.search}` as '/');
+	}
+
+	function parseConnectSiteParam(raw: string | null): string | null {
+		if (!raw) return null;
+		try {
+			const parsed = new URL(raw.trim());
+			if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+				return parsed.origin;
+			}
+		} catch {
+			// Ignore malformed deep-link site parameter.
+		}
+		return null;
 	}
 
 	/**
@@ -1133,6 +1149,21 @@
 		const finalReviewParam = params.get('finalReview') === '1';
 		const compIdParam = params.get('compId')?.trim() || null;
 		if (compIdParam) activeShowCompId = compIdParam;
+
+		// Handle `showrunner://connect?site=https://...` deep link from Showrunner v2.
+		if (rawStation === 'connect' || params.get('connect') === '1') {
+			const siteOrigin = parseConnectSiteParam(params.get('site'));
+			if (!remote) {
+				pendingConnectSiteUrl = siteOrigin;
+				desktopConnectOpen = true;
+			}
+			replaceUrlSafely(cleanStationUrl());
+			currentStation = 'inbox';
+			stationNotice = '';
+			if (typeof window !== 'undefined') admittedUrl = '';
+			return;
+		}
+
 		const fromUrl = readStationFromUrl();
 		const aliasFromUrl = rawStation && !isShowrunnerStation(rawStation) ? STATION_ALIASES[rawStation] : null;
 		const unknownStation = rawStation && !isShowrunnerStation(rawStation) && !aliasFromUrl ? rawStation : null;
@@ -1703,9 +1734,14 @@
 		<DesktopShowrunnerConnectModal
 			open={desktopConnectOpen}
 			connection={desktopConnection}
-			onClose={() => (desktopConnectOpen = false)}
+			initialSiteUrl={pendingConnectSiteUrl}
+			onClose={() => {
+				desktopConnectOpen = false;
+				pendingConnectSiteUrl = null;
+			}}
 			onConnected={(next) => {
 				desktopConnection = next;
+				pendingConnectSiteUrl = null;
 				if (next.connected) {
 					setStation('inbox', { tab: 'downloads' });
 				}

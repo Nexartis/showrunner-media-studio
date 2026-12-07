@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
-import { clipProgrammingIssue, getProgrammingIndex } from './dj-sets-data-cache.mjs';
+import { getProgrammingIndex } from './dj-sets-data-cache.mjs';
 import { DJ_SETS_FPS, stationBookends } from './dj-sets-runtime.mjs';
 import { planCompilationFit, type CompilationFitSegment } from '../src/lib/dj-mix/compilation-fit.ts';
 import type {

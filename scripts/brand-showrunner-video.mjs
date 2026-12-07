@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
-// @ts-nocheck
 //
 // Brand one source video with an AIMVS finishing template using the product's
 // own finishing code path (createShowFinishingProfile -> compileFinishingRenderPlan
@@ -29,11 +28,19 @@ import { compileNativeFinishingCommand } from '../src/lib/server/quality/native-
 
 const cwd = process.cwd();
 
+/**
+ * @param {string} envKey
+ * @param {string} fallback
+ */
 function resolveBinary(envKey, fallback) {
 	const value = process.env[envKey]?.trim();
 	return value || fallback;
 }
 
+/**
+ * @param {string | null | undefined} explicitLogoPath
+ * @param {Record<string, string | undefined>} [env]
+ */
 export function resolveWatermarkLogoPath(explicitLogoPath, env = process.env) {
 	const raw =
 		(typeof explicitLogoPath === 'string' && explicitLogoPath.trim()) ||
@@ -45,6 +52,10 @@ export function resolveWatermarkLogoPath(explicitLogoPath, env = process.env) {
 	return existsSync(candidate) ? candidate : null;
 }
 
+/**
+ * @param {string} fileName
+ * @param {string} [explicitPath]
+ */
 function resolveFontFile(fileName, explicitPath) {
 	if (explicitPath) return resolve(cwd, explicitPath);
 	const fontDir = process.env.MEDIA_STUDIO_FONT_DIR?.trim();
@@ -57,6 +68,9 @@ function resolveFontFile(fileName, explicitPath) {
 	return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0];
 }
 
+/**
+ * @param {string} file
+ */
 export function probeVideo(file) {
 	const ffprobeBin = resolveBinary('MEDIA_STUDIO_FFPROBE_PATH', 'ffprobe');
 	const args = [
@@ -73,19 +87,22 @@ export function probeVideo(file) {
 		file
 	];
 	let result = spawnSync(ffprobeBin, args, { encoding: 'utf8', timeout: 30_000 });
+	/** @type {NodeJS.ErrnoException | undefined} */
+	let err = result.error;
 	if (
 		result.status !== 0 &&
-		(result.error?.code === 'ETIMEDOUT' ||
+		(err?.code === 'ETIMEDOUT' ||
 			result.signal === 'SIGTERM' ||
 			/(input\/output error|resource temporarily unavailable|stale file handle)/i.test(
 				result.stderr ?? ''
 			))
 	) {
 		result = spawnSync(ffprobeBin, args, { encoding: 'utf8', timeout: 30_000 });
+		err = result.error;
 	}
 	if (result.status !== 0) {
 		const reason =
-			result.error?.code === 'ETIMEDOUT'
+			err?.code === 'ETIMEDOUT'
 				? 'timeout'
 				: (result.stderr ?? '').trim().slice(-300) || `exit ${result.status}`;
 		throw new Error(`ffprobe_failed: ${reason}`);
@@ -98,9 +115,14 @@ export function probeVideo(file) {
 	return { width: Number(stream.width), height: Number(stream.height), durationSeconds };
 }
 
+/**
+ * @param {import('node:child_process').SpawnSyncReturns<string>} run
+ */
 function classifyBrandFfmpegFailure(run) {
 	const stderr = String(run.stderr ?? '').trim();
-	const timedOut = run.error?.code === 'ETIMEDOUT' || run.signal === 'SIGTERM';
+	/** @type {NodeJS.ErrnoException | undefined} */
+	const err = run.error;
+	const timedOut = err?.code === 'ETIMEDOUT' || run.signal === 'SIGTERM';
 	if (timedOut) {
 		return { kind: 'transient', code: 'ffmpeg_timeout', detail: stderr.slice(-300) || 'timed out' };
 	}
@@ -123,8 +145,16 @@ function classifyBrandFfmpegFailure(run) {
 	return { kind: 'unknown', code: `ffmpeg_exit_${run.status ?? 'null'}`, detail: stderr.slice(-300) };
 }
 
+/**
+ * @param {string} ffmpegBin
+ * @param {string[]} primaryArgs
+ * @param {string[] | null} fallbackArgs
+ * @param {string} tmpOutputFile
+ * @param {number} durationSeconds
+ */
 function runFfmpegWithRecovery(ffmpegBin, primaryArgs, fallbackArgs, tmpOutputFile, durationSeconds) {
 	const timeoutMs = Math.min(30 * 60_000, Math.max(180_000, Math.round(durationSeconds * 6_000)));
+	/** @param {string[]} args */
 	const invoke = (args) =>
 		spawnSync(ffmpegBin, args, {
 			encoding: 'utf8',
@@ -173,6 +203,9 @@ function runFfmpegWithRecovery(ffmpegBin, primaryArgs, fallbackArgs, tmpOutputFi
 	throw new Error(`${failure.code}: ${failure.detail || `exit ${run.status}`}`);
 }
 
+/**
+ * @param {string} fileName
+ */
 export function titleFromFileName(fileName) {
 	return basename(fileName, extname(fileName))
 		.replace(/__upload-.*$/u, '')
@@ -184,6 +217,7 @@ export function titleFromFileName(fileName) {
  * Deterministic delivery path for a source/template pair (idempotent re-runs).
  * `variantId` is an optional stable disambiguator so two sources that share a
  * basename (e.g. from different directories) do not resolve to one output.
+ * @param {{ source: string; presetId?: string; outDir?: string; variantId?: string }} options
  */
 export function brandedOutputPath(options) {
 	const source = resolve(cwd, options.source);
@@ -194,6 +228,10 @@ export function brandedOutputPath(options) {
 	return resolve(outDir, `${stem}${variant}__${presetId}.mp4`);
 }
 
+/**
+ * @param {unknown} text
+ * @param {number} [maxChars]
+ */
 function sanitizeBroadcastText(text, maxChars = 120) {
 	const cleaned = String(text)
 		.replace(/\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|[\uFE0E\uFE0F]|\u200D|\u20E3/gu, '')
@@ -203,6 +241,9 @@ function sanitizeBroadcastText(text, maxChars = 120) {
 	return `${cleaned.slice(0, maxChars - 1).trimEnd()}\u2026`;
 }
 
+/**
+ * @param {unknown} text
+ */
 function escapeCollectionDrawtext(text) {
 	// With `expansion=none` on drawtext, `%` is literal (must NOT be replaced with `\%` or `%%`,
 	// which crashes FFmpeg 9+ with `Stray %` or doubles percent signs).
@@ -216,6 +257,9 @@ function escapeCollectionDrawtext(text) {
 		.replace(/\]/gu, '\\]');
 }
 
+/**
+ * @param {unknown} value
+ */
 function escapeFilterFilePath(value) {
 	return String(value)
 		.replace(/\\/gu, '\\\\')
@@ -227,6 +271,9 @@ function escapeFilterFilePath(value) {
 		.replace(/\]/gu, '\\]');
 }
 
+/**
+ * @param {string} filePath
+ */
 function sha256File(filePath) {
 	const hash = createHash('sha256');
 	const fd = openSync(filePath, 'r');
@@ -243,6 +290,18 @@ function sha256File(filePath) {
 	return hash.digest('hex');
 }
 
+/**
+ * @param {{
+ *   source: string;
+ *   outputFile: string;
+ *   durationSeconds: number;
+ *   logoPath?: string | null;
+ *   fontPath: string;
+ *   encoder: import('../src/lib/finishing/contracts.ts').FinishingEncoder;
+ *   attribution?: { title?: string; creator?: string; platform?: string; handles?: string };
+ *   handleOnly?: boolean;
+ * }} options
+ */
 export function buildCollectionStandardArgs(options) {
 	const {
 		source,
@@ -325,7 +384,7 @@ export function buildCollectionStandardArgs(options) {
 	];
 	let current = 'base';
 	const hasLogo = Boolean(logoPath && existsSync(logoPath));
-	if (hasLogo) {
+	if (hasLogo && logoPath) {
 		filterStages.push(
 			`[1:v]scale=${logoWidth}:-2:flags=lanczos,format=rgba,colorchannelmixer=aa=0.95[logo]`,
 			`[${current}][logo]overlay=x=W-w-${logoRightMargin}:y=${logoTopMargin}[bugged]`
@@ -339,7 +398,7 @@ export function buildCollectionStandardArgs(options) {
 	}
 
 	const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-i', source];
-	if (hasLogo) args.push('-i', logoPath);
+	if (hasLogo && logoPath) args.push('-i', logoPath);
 	args.push('-filter_complex', filterStages.join(';'), '-map', '[vout]', '-map', '0:a?');
 	if (encoder === 'mac-hardware-h264') {
 		args.push('-c:v', 'h264_videotoolbox', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
@@ -388,11 +447,23 @@ export function buildCollectionStandardArgs(options) {
 /**
  * Render one source video through the AIMVS finishing template.
  * Returns the delivery path, its digest, and the template's overlay ids.
+ * @param {{
+ *   source: string;
+ *   outDir?: string;
+ *   presetId?: import('../src/lib/finishing/presets.ts').ShowFinishingPresetId;
+ *   encoder?: import('../src/lib/finishing/contracts.ts').FinishingEncoder;
+ *   logoPath?: string | null;
+ *   fontPath?: string;
+ *   variantId?: string;
+ *   attribution?: { title?: string; creator?: string; platform?: string; handles?: string };
+ * }} options
  */
 export function brandVideo(options) {
 	const source = resolve(cwd, options.source);
 	if (!existsSync(source)) throw new Error(`source_not_found: ${source}`);
+	/** @type {import('../src/lib/finishing/presets.ts').ShowFinishingPresetId} */
 	const presetId = options.presetId ?? 'collection-standard';
+	/** @type {import('../src/lib/finishing/contracts.ts').FinishingEncoder} */
 	const encoder =
 		options.encoder ?? (process.platform === 'darwin' ? 'mac-hardware-h264' : 'software-h264');
 	const logoPath = resolveWatermarkLogoPath(options.logoPath);
@@ -494,7 +565,9 @@ export function brandVideo(options) {
 		...(options.attribution ? { attribution: options.attribution } : {}),
 		...(logoPath ? { logoAssetId: 'aimvs-channel-mark' } : {})
 	});
-	profile.output = { ...profile.output, encoder };
+	if (profile.output) {
+		profile.output = { ...profile.output, encoder };
+	}
 
 	const plan = compileFinishingRenderPlan({
 		profile,
@@ -551,7 +624,12 @@ export function brandVideo(options) {
 	}
 }
 
+/**
+ * @param {string[]} argv
+ * @returns {Record<string, string>}
+ */
 function parseArgs(argv) {
+	/** @type {Record<string, string>} */
 	const args = {};
 	for (let index = 0; index < argv.length; index += 1) {
 		const token = argv[index];
@@ -581,8 +659,8 @@ function main() {
 	const result = brandVideo({
 		source,
 		outDir: args.out,
-		presetId: args.preset,
-		encoder: args.encoder,
+		presetId: /** @type {import('../src/lib/finishing/presets.ts').ShowFinishingPresetId | undefined} */ (args.preset),
+		encoder: /** @type {import('../src/lib/finishing/contracts.ts').FinishingEncoder | undefined} */ (args.encoder),
 		logoPath: args.logo,
 		attribution: {
 			title,

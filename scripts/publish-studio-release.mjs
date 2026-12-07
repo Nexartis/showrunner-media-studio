@@ -28,14 +28,23 @@ const DIST_DIR = join(REPO_ROOT, 'desktop', 'dist');
 const APP_NAME = 'Showrunner-MediaStudio';
 
 function parseArgs(argv) {
-	const out = { bucket: process.env.STUDIO_RELEASES_BUCKET || 'nexartis-studio-releases', dryRun: false, notes: '' };
+	const out = {
+		bucket: process.env.STUDIO_RELEASES_BUCKET || 'nexartis-studio-releases',
+		dryRun: false,
+		force: false,
+		notes: ''
+	};
 	for (let i = 2; i < argv.length; i += 1) {
 		const a = argv[i];
+		if (a === '--') continue;
 		if (a === '--dry-run') out.dryRun = true;
+		else if (a === '--force') out.force = true;
 		else if (a === '--bucket' && argv[i + 1]) out.bucket = argv[++i];
 		else if (a === '--notes' && argv[i + 1]) out.notes = argv[++i];
 		else {
-			console.error('Usage: node scripts/publish-studio-release.mjs [--bucket <name>] [--dry-run] [--notes <text>]');
+			console.error(
+				'Usage: node scripts/publish-studio-release.mjs [--bucket <name>] [--dry-run] [--force] [--notes <text>]'
+			);
 			process.exit(2);
 		}
 	}
@@ -211,6 +220,17 @@ try {
 	}
 
 	for (const [id, info] of Object.entries(localArtifacts)) {
+		const prev = existingManifest?.artifacts?.[id];
+		if (
+			!opts.force &&
+			prev &&
+			prev.r2Key === info.r2Key &&
+			prev.sha256 === info.sha256 &&
+			prev.bytes === info.bytes
+		) {
+			console.log(`\n-> Skipping ${id} (${info.r2Key}) — remote SHA-256 already matches (${info.sha256.slice(0, 12)}...)`);
+			continue;
+		}
 		console.log(`\n-> Uploading ${id} (${info.r2Key})...`);
 		const putRes = runWrangler(
 			[

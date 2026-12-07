@@ -26,8 +26,6 @@
 		needsReconnect = false,
 		showrunnerName = null,
 		activeTab = 'submissions',
-		onConnect,
-		onDownloadAll,
 		onViewDownloads,
 		onOpenBrandReview
 	}: Props = $props();

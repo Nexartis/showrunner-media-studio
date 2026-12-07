@@ -326,6 +326,19 @@ Deno.test("desktop server handles showrunner:// and aimvs:// protocol deep links
   const loc = res.headers.get("location");
   assert(loc !== null);
   assert(loc?.includes("station=compilation"));
+
+  const connectRes = await handler(
+    localRequest(
+      "http://127.0.0.1:5180/open?url=" +
+        encodeURIComponent("showrunner://connect?site=https://showrunner.link"),
+    ),
+  );
+  assertEquals(connectRes.status, 302);
+  const connectLoc = connectRes.headers.get("location");
+  assert(connectLoc !== null);
+  const parsedConnect = new URL(connectLoc);
+  assertEquals(parsedConnect.searchParams.get("station"), "connect");
+  assertEquals(parsedConnect.searchParams.get("site"), "https://showrunner.link");
 });
 
 Deno.test("desktop proxy relays local HMR messages in both directions", async () => {

@@ -41,6 +41,12 @@ const HEIGHT = Number(process.env.DJ_SETS_HEIGHT ?? 1080);
 const PAUSE_SECONDS = Number(process.env.DJ_SETS_PAUSE ?? 0.1);
 const FADE_SECONDS = Number(process.env.DJ_SETS_FADE ?? 0.5);
 const PAUSE_FRAMES = Math.round(PAUSE_SECONDS * FPS);
+const VIDEO_ENCODER =
+	process.env.DJ_SETS_VIDEO_ENCODER ?? (process.platform === 'darwin' ? 'h264_videotoolbox' : 'libx264');
+const FALLBACK_FONT =
+	['/System/Library/Fonts/Helvetica.ttc', '/usr/share/fonts/TTF/DejaVuSans.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'].find(
+		(candidate) => existsSync(candidate)
+	) ?? '';
 const EXCLUDED_FILES = new Set(['DJSquircle_Wheel.mp4']);
 const FORCED_PREMIERES = new Set([
 	'BchCityAngel_Fire_To_Valhalla.mp4',
@@ -221,7 +227,7 @@ async function normalizeVideo(
 		'-vf',
 		`scale=${WIDTH}:${HEIGHT}:force_original_aspect_ratio=decrease,pad=${WIDTH}:${HEIGHT}:(ow-iw)/2:(oh-ih)/2,fps=${FPS},format=yuv420p,fade=t=in:st=0:d=${fade},fade=t=out:st=${fadeOutStart}:d=${fade}${pad}`,
 		'-af', `afade=t=in:st=0:d=${fade},afade=t=out:st=${fadeOutStart}:d=${fade}${apad}`,
-		'-c:v', 'h264_videotoolbox', '-b:v', '8M', '-pix_fmt', 'yuv420p',
+		'-c:v', VIDEO_ENCODER, '-b:v', '8M', '-pix_fmt', 'yuv420p',
 		'-c:a', 'aac', '-ar', '48000', '-ac', '2',
 		'-shortest', '-f', 'mpegts', outPath
 	);
@@ -236,7 +242,7 @@ async function renderGenerated(
 	const total = durationSeconds + extraPauseSeconds;
 	const fade = Math.min(FADE_SECONDS, durationSeconds / 2);
 	const pad = extraPauseSeconds > 0 ? `,tpad=stop_mode=add:stop_duration=${extraPauseSeconds}` : '';
-	const font = '/System/Library/Fonts/Helvetica.ttc';
+	const fontArg = FALLBACK_FONT ? `fontfile=${FALLBACK_FONT}:` : '';
 	const fadeFilter = `fade=t=in:st=0:d=${fade},fade=t=out:st=${Math.max(0, durationSeconds - fade)}:d=${fade}${pad}`;
 	const logo = join(REPO, '.media-studio', 'brand', 'aimvc-logo.png');
 	const base = [
@@ -245,14 +251,14 @@ async function renderGenerated(
 		'-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'
 	];
 	const encode = [
-		'-c:v', 'h264_videotoolbox', '-b:v', '8M', '-pix_fmt', 'yuv420p',
+		'-c:v', VIDEO_ENCODER, '-b:v', '8M', '-pix_fmt', 'yuv420p',
 		'-c:a', 'aac', '-ar', '48000', '-ac', '2',
 		'-shortest', '-f', 'mpegts', outPath
 	];
 	if (existsSync(logo)) {
 		const filter =
 			`[2:v]scale=900:-1[lg];[0:v][lg]overlay=(W-w)/2:(H-h)/2-40,` +
-			`drawtext=fontfile=${font}:text='AI MUSIC VIDEO CHANNEL':fontcolor=0xE7E9EE:fontsize=44:x=(w-text_w)/2:y=(h-text_h)/2+150,` +
+			`drawtext=${fontArg}text='AI MUSIC VIDEO CHANNEL':fontcolor=0xE7E9EE:fontsize=44:x=(w-text_w)/2:y=(h-text_h)/2+150,` +
 			`${fadeFilter}[v]`;
 		await run('ffmpeg', [...base, '-i', logo, '-filter_complex', filter, '-map', '[v]', '-map', '1:a', '-t', String(total), ...encode], {
 			maxBuffer: 64 * 1024 * 1024
@@ -260,8 +266,8 @@ async function renderGenerated(
 		return;
 	}
 	const vf =
-		`drawtext=fontfile=${font}:text='AIMVC':fontcolor=0xE7E9EE:fontsize=150:x=(w-text_w)/2:y=(h-text_h)/2-30,` +
-		`drawtext=fontfile=${font}:text='AI MUSIC VIDEO CHANNEL':fontcolor=0x98A2B3:fontsize=36:x=(w-text_w)/2:y=(h-text_h)/2+80,` +
+		`drawtext=${fontArg}text='AIMVC':fontcolor=0xE7E9EE:fontsize=150:x=(w-text_w)/2:y=(h-text_h)/2-30,` +
+		`drawtext=${fontArg}text='AI MUSIC VIDEO CHANNEL':fontcolor=0x98A2B3:fontsize=36:x=(w-text_w)/2:y=(h-text_h)/2+80,` +
 		fadeFilter;
 	await run('ffmpeg', [...base, '-t', String(total), '-vf', vf, ...encode], { maxBuffer: 32 * 1024 * 1024 });
 }
@@ -274,7 +280,7 @@ async function renderTail(outPath: string): Promise<void> {
 		'-f', 'lavfi', '-i', `color=c=black:s=${WIDTH}x${HEIGHT}:r=${FPS}`,
 		'-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
 		'-t', '1.0',
-		'-c:v', 'h264_videotoolbox', '-g', '1', '-b:v', '1M', '-pix_fmt', 'yuv420p',
+		'-c:v', VIDEO_ENCODER, '-g', '1', '-b:v', '1M', '-pix_fmt', 'yuv420p',
 		'-c:a', 'aac', '-ar', '48000', '-ac', '2',
 		'-shortest', '-f', 'mpegts', outPath
 	], { maxBuffer: 16 * 1024 * 1024 });

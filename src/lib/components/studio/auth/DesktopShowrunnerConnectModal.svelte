@@ -25,11 +25,12 @@
 	interface Props {
 		open: boolean;
 		connection: DesktopShowrunnerConnection | null;
+		initialSiteUrl?: string | null;
 		onClose: () => void;
 		onConnected: (connection: DesktopShowrunnerConnection) => void;
 	}
 
-	let { open, connection, onClose, onConnected }: Props = $props();
+	let { open, connection, initialSiteUrl = null, onClose, onConnected }: Props = $props();
 
 	let plane = $state<'prod' | 'dev'>('prod');
 	let email = $state('');
@@ -85,7 +86,26 @@
 			return;
 		}
 		errorMessage = '';
-		if (connection?.plane) plane = connection.plane;
+		const prefillSite = initialSiteUrl?.trim() || '';
+		if (prefillSite) {
+			customUrl = prefillSite;
+			showCustomInput = true;
+			try {
+				const host = new URL(prefillSite).hostname.toLowerCase();
+				if (host.startsWith('dev.') || host.includes('-dev.') || host === 'localhost' || host === '127.0.0.1') {
+					plane = 'dev';
+				} else if (!connection?.plane) {
+					plane = 'prod';
+				}
+			} catch {
+				// Keep existing plane selection if URL cannot be parsed.
+			}
+			if (!connection?.authenticated) {
+				statusMessage = `Sign in to connect directly to ${prefillSite}.`;
+			}
+		} else if (connection?.plane) {
+			plane = connection.plane;
+		}
 		if (connection?.email && !email) email = connection.email;
 		if (connection?.needsReconnect) showReconnectForm = true;
 		if (connection?.authenticated && connection.sessionSource === 'desktop-store') {
