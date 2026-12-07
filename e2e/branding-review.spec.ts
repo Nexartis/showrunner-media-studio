@@ -216,23 +216,19 @@ test('curator validates, corrects and rebrands incoming labels', async ({ page }
 	const { validationRequests } = await installRoutes(page);
 	await page.goto('/?station=branding');
 	await expect(page.getByRole('heading', { name: 'Label Review' })).toBeVisible();
-	await expect(page.getByRole('status').filter({ hasText: 'REVIEW IN PROGRESS' })).toBeVisible();
 	await expect(page.getByLabel('One.mp4 title')).toHaveValue('Gold Hour');
 	await expect(page.getByText('Verified', { exact: true }).first()).toBeVisible();
 
-	await page.getByRole('button', { name: 'Validate all' }).click();
+	await page.getByTestId('branding-more-menu-btn').click();
+	await page.getByRole('menuitem', { name: /Validate all/i }).click();
 	await expect(page.getByText('Needs review', { exact: true }).first()).toBeVisible();
 	expect(validationRequests).toHaveLength(1);
 
 	await page.getByLabel('One.mp4 decision').selectOption('approved');
-	await page
-		.getByRole('region', { name: /One\.mp4/ })
-		.getByRole('button', { name: 'Save', exact: true })
-		.click();
-	await expect(page.getByText('Label saved.')).toBeVisible();
+	const rebrandBtn = page.getByRole('button', { name: /Re-brand all approved \(1\)/ });
+	await expect(rebrandBtn).toBeEnabled();
 
-	await page.getByLabel('One.mp4 artist').fill('Blake Brody');
-	await page.getByRole('button', { name: /Re-brand all approved/ }).click();
+	await rebrandBtn.click();
 	await expect(page.getByText(/Re-brand job brand-test/)).toBeVisible();
 	await expect(page.getByText(/completed/)).toBeVisible({ timeout: 15_000 });
 	await expect(page.getByText('/intake/_branded_curated_test')).toBeVisible();

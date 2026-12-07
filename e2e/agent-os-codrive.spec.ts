@@ -26,15 +26,14 @@ test.describe('Agent OS OAEI Co-Driving & Streamable HTTP MCP', () => {
 		await rail.getByRole('button', { name: 'Send', exact: true }).click();
 		await expect(rail).toContainText('Watching', { timeout: 5_000 });
 
-		// 1c. Verify inline Agent Backend configurator (Google Gemini / OpenRouter / Local Director)
-		await page.getByTestId('codrive-backend-toggle').click();
-		await expect(page.getByTestId('codrive-backend-panel')).toBeVisible();
-		await page.getByTestId('codrive-backend-provider').selectOption('gemini');
-		await expect(page.getByTestId('codrive-backend-apikey')).toBeVisible();
-		await page.getByTestId('codrive-backend-provider').selectOption('openrouter');
-		await expect(page.getByTestId('codrive-backend-apikey')).toBeVisible();
-		await page.getByTestId('codrive-backend-provider').selectOption('local');
-		await page.getByTestId('codrive-backend-toggle').click();
+		// 1c. Verify Connect AI modal opens Built-In Co-Drive Brain providers (Google Gemini / OpenRouter)
+		await rail.getByTestId('codrive-connect-agent-btn').first().click();
+		await expect(page.getByTestId('connect-tab-brain')).toBeVisible();
+		await page.getByTestId('connect-tab-brain').click();
+		await expect(page.getByTestId('openrouter-oauth-btn')).toBeVisible();
+		await expect(page.getByTestId('brain-card-gemini')).toBeVisible();
+		await page.keyboard.press('Escape');
+		await expect(page.getByTestId('connect-tab-brain')).toHaveCount(0);
 
 		// 2. Fetch live loopback MCP endpoint + bearer token from local control plane
 		const modeRes = await request.get('/api/local/agent-os/mode');
@@ -57,7 +56,12 @@ test.describe('Agent OS OAEI Co-Driving & Streamable HTTP MCP', () => {
 			modeJson.mcpClientConfig.mcpServers['showrunner-media-studio'].headers.Authorization;
 		expect(authHeader).toMatch(/^Bearer sms_/);
 
-		// 3. Move pointer over a semantic [data-oaei-target] element and verify telemetry arrives
+		// 3. Close Co-Drive rail if it overlaps the nav rail on narrow viewports, move pointer over [data-oaei-target], and verify telemetry
+		const vpWidth = page.viewportSize()?.width ?? 1280;
+		if (vpWidth < 900) {
+			await rail.getByRole('button', { name: 'Close Co-Drive' }).click();
+			await expect(rail).toHaveCount(0);
+		}
 		const brandNav = page.locator('[data-oaei-target="station-branding"]');
 		const box = await brandNav.boundingBox();
 		expect(box).not.toBeNull();
@@ -76,6 +80,10 @@ test.describe('Agent OS OAEI Co-Driving & Streamable HTTP MCP', () => {
 		};
 		expect(telemJson.snapshot.telemetry.pointer).not.toBeNull();
 		expect(telemJson.snapshot.telemetry.pointer?.hoveredTarget).toBe('station-branding');
+		if (vpWidth < 900) {
+			await trigger.click();
+			await expect(rail).toBeVisible();
+		}
 
 		// 4. External MCP client handshake: initialize + tools/list
 		const mcpHeaders = {
@@ -141,7 +149,18 @@ test.describe('Agent OS OAEI Co-Driving & Streamable HTTP MCP', () => {
 			}
 		});
 		expect(navRes.ok()).toBe(true);
+		await expect(page.getByRole('heading', { name: 'Workstation Settings' })).toBeVisible({
+			timeout: 10_000
+		});
+		if (vpWidth < 900) {
+			await rail.getByRole('button', { name: 'Close Co-Drive' }).click();
+		}
+		await page.getByRole('tab', { name: /Agent OS & MCP/ }).click();
 		await expect(page.getByTestId('agent-os-settings-card')).toBeVisible({ timeout: 10_000 });
+		if (vpWidth < 900) {
+			await page.getByTestId('dock-codrive-button').click();
+			await expect(rail).toBeVisible();
+		}
 
 		// 7. External MCP posts an interactive 1-click choice card and operator clicks it
 		const askRes = await request.post('/api/mcp', {

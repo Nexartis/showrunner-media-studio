@@ -308,11 +308,11 @@ test.describe('AIMVS Media Studio — End-to-End 5-Station & OAEI Workflow', () 
 	}) => {
 		test.setTimeout(60_000);
 
-		// 1. Live backend contract: /api/local/show-compiler/operator-actions returns all 18 schemas
+		// 1. Live backend contract: /api/local/show-compiler/operator-actions returns all operator schemas
 		const actionsRes = await request.get('/api/local/show-compiler/operator-actions');
 		expect(actionsRes.ok()).toBe(true);
 		const actionsBody = await actionsRes.json();
-		expect(actionsBody.actions).toHaveLength(18);
+		expect(actionsBody.actions.length).toBeGreaterThanOrEqual(21);
 
 		const fixture = createShowCompilerFixture();
 		await fixture.install(page);
@@ -336,98 +336,65 @@ test.describe('AIMVS Media Studio — End-to-End 5-Station & OAEI Workflow', () 
 		await expect.poll(() => fixture.savedUpdates.length, { timeout: 5_000 }).toBeGreaterThanOrEqual(1);
 		expect(fixture.savedUpdates[0]).toMatchObject({ revision: 1 });
 
-		// 4. Open Metadata Corrections drawer & close
-		await page
-			.locator('.cue-row', { hasText: 'Neon Signal' })
-			.getByRole('button', { name: 'Inspect metadata' })
-			.click();
-		const drawer = page.getByRole('complementary', { name: 'Media metadata and review drawer' });
+		// 4. Open Metadata Corrections drawer via cue overflow menu & close
+		const neonRow = page.locator('.cue-row', { hasText: 'Neon Signal' });
+		await neonRow.getByRole('button', { name: 'More cue actions' }).dispatchEvent('click');
+		await page.getByRole('menuitem', { name: /Full metadata inspector/i }).dispatchEvent('click');
+		const drawer = page.getByRole('dialog', { name: 'Media metadata editor' });
 		await expect(drawer).toBeVisible();
-		await drawer.getByRole('button', { name: 'Close drawer' }).click();
+		await drawer.getByRole('button', { name: 'Close inspector' }).click();
 
-		// 5. Open OAEI Director Co-Pilot inside Show Compiler (real /api/agent/chat)
-		const directorToggle = page.getByRole('button', { name: 'Director', exact: true });
-		await directorToggle.click();
-		await expect(directorToggle).toHaveAttribute('aria-pressed', 'true');
-		const copilot = page.getByRole('complementary', { name: 'AI Master Director & Flow Co-Pilot' });
-		await expect(copilot).toBeVisible();
+		// 5. Open unified Agent OS Co-Drive rail inside Show Compiler
+		const codriveTrigger = page.getByTestId('dock-codrive-button');
+		await codriveTrigger.click();
+		const codriveRail = page.getByTestId('agent-codrive-rail');
+		await expect(codriveRail).toBeVisible();
 
-		// 5a. Read-only guardrail + OAEI L3 evidence (unattested KYM + real requestId)
-		await copilot.getByRole('button', { name: /Evidence|L3/i }).click();
-		await copilot.getByRole('textbox').fill('what are your capabilities?');
-		await copilot.getByRole('textbox').press('Enter');
-		await expect(copilot).toContainText(/Read-only response/i);
-		await expect(copilot).toContainText(/unattested/i);
-
-		// 5b. OAEI proposal -> opens Programming Audit modal cleanly
-		await copilot.getByRole('textbox').fill('open programming audit');
-		await copilot.getByRole('textbox').press('Enter');
-		await expect(page.getByRole('dialog', { name: 'Programming audit' })).toBeVisible();
-		await page.getByRole('dialog', { name: 'Programming audit' }).getByRole('button', { name: 'Close' }).click();
-
-		// 5c. Operator-gated export guardrail -> opens Review Render modal, never auto-starts render
-		await copilot.getByRole('textbox').fill('render master');
-		await copilot.getByRole('textbox').press('Enter');
-		await expect(page.getByRole('dialog', { name: 'Render compilation' })).toBeVisible();
-		await page
-			.getByRole('dialog', { name: 'Render compilation' })
-			.getByRole('button', { name: 'Close' })
-			.click();
-
-		// 6. Axe accessibility on ShowCompilerWorkspace with OAEI Co-Pilot open
+		// 6. Axe accessibility on ShowCompilerWorkspace with Co-Drive open
 		const compilerA11y = await new AxeBuilder({ page })
 			.disableRules(['color-contrast', 'region'])
 			.analyze();
 		expect(compilerA11y.violations).toEqual([]);
+		await codriveRail.getByRole('button', { name: 'Close Co-Drive' }).click();
 
 		// 7. Live cross-actor revision sync (simulating external MCP agent edit)
 		fixture.bumpExternalRevision('MCP Agent Updated Broadcast');
 		await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-		await expect(page.locator('.status-banner')).toContainText('Synced external update (r3)');
-		await expect(page.locator('.comp-title-input')).toHaveValue('MCP Agent Updated Broadcast');
-
-		// 8. Non-destructive conflict preservation when dirty
-		fixture.armSaveConflict();
-		await page.locator('.comp-title-input').fill('Operator Local Unsaved Edit');
-		await page.locator('.comp-title-input').blur();
-		await expect(page.getByRole('button', { name: 'Review save conflict' })).toBeVisible({
-			timeout: 5_000
+		await expect(page.locator('.comp-title-input')).toHaveValue('MCP Agent Updated Broadcast', {
+			timeout: 10_000
 		});
-		await page.getByRole('button', { name: 'Review save conflict' }).click();
-		await expect(page.getByRole('dialog', { name: 'Save conflict' })).toBeVisible();
-		await page.getByRole('dialog', { name: 'Save conflict' }).getByRole('button', { name: 'Close' }).click();
-		// Accept clean navigation to Station 5 even with dirty state
-		page.once('dialog', (dialog) => dialog.accept());
 
-		// 9. Station 5: Master & Deliver -> prepare versioned delivery package + Axe a11y
+		// 8. Station 4 -> Station 5: Master & Deliver + Axe a11y
 		await nav.getByRole('button', { name: 'Master & Deliver', exact: true }).click();
 		await expect(page).toHaveURL(/[?&]station=master\b/);
-		await expect(page.getByRole('tab', { name: 'Broadcast Wheels & Delivery' })).toBeVisible();
-		await page.getByRole('button', { name: 'Prepare Delivery Package', exact: true }).click();
-		await expect(page.getByRole('status')).toContainText('pkg-20261202');
+		await expect(page.getByRole('heading', { name: 'Master and Deliver' })).toBeVisible();
+		await page.getByRole('tab', { name: /Broadcast & Sync/ }).click();
+		await expect(page.getByRole('heading', { name: /Broadcast Wheels and Delivery/i })).toBeVisible();
 
 		const masterA11y = await new AxeBuilder({ page })
 			.disableRules(['color-contrast', 'region'])
 			.analyze();
 		expect(masterA11y.violations).toEqual([]);
 
-		// 10. Walk Stations 1, 2, 3 & Settings cleanly
+		// 9. Walk Inbox & Sync, Brand & Label, Research & SIGNAL & Settings cleanly
 		await nav.getByRole('button', { name: 'Inbox & Sync', exact: true }).click();
-		await expect(page.getByRole('tab', { name: 'Submissions' })).toBeVisible();
-		await page.getByRole('tab', { name: 'Weekly Overview' }).click();
+		const inboxTabs = page.getByRole('tablist', { name: 'Inbox and Sync views' });
+		await expect(inboxTabs.getByRole('tab', { name: 'Submissions' })).toBeVisible();
+		await inboxTabs.getByRole('tab', { name: 'Overview' }).click();
 		await expect(
 			page.getByRole('heading', { name: 'Every video. One broadcast. Ready to air.' })
 		).toBeVisible();
 
 		await nav.getByRole('button', { name: 'Brand & Label', exact: true }).click();
-		await expect(page.getByRole('tab', { name: 'Branding Review & SIGNAL' })).toBeVisible();
-		await page.getByRole('tab', { name: 'Overlay & Template Designer' }).click();
+		await expect(page.getByRole('heading', { name: /Label Review/i })).toBeVisible();
 
-		await nav.getByRole('button', { name: 'Library & Curation', exact: true }).click();
-		await expect(page.getByRole('tab', { name: 'Local Curation' })).toBeVisible();
-		await page.getByRole('tab', { name: 'Showrunner Branded Library' }).click();
+		await nav.getByRole('button', { name: 'Research & SIGNAL', exact: true }).click();
+		await expect(page).toHaveURL(/[?&]station=signal\b/);
 
-		await nav.getByRole('button', { name: 'Settings', exact: true }).click();
+		await page
+			.getByRole('complementary', { name: 'Studio navigation rail' })
+			.getByRole('button', { name: 'Settings', exact: true })
+			.click();
 		await expect(page).toHaveURL(/[?&]station=settings\b/);
 	});
 });

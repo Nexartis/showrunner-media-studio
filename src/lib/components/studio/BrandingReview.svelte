@@ -2824,7 +2824,7 @@
 				</div>
 
 				<ul class="queue-list" bind:this={queueListEl}>
-					{#each visible as item (item.filePath)}
+					{#each visible as item, idx (item.filePath || item.sourceSha256 || idx)}
 						{@const active = selectedItem?.filePath === item.filePath}
 						{@const flagged = isFlagged(item)}
 						<li

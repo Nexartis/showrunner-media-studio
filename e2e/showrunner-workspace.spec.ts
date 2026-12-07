@@ -9,11 +9,11 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 		page
 	}) => {
 		test.setTimeout(45_000);
-		await page.goto('/studio/showrunner', { waitUntil: 'networkidle' });
+		await page.goto('/studio/showrunner');
 
 		// 1. Single shell navigation and the Showrunner workspace
 		await expect(
-			page.getByRole('banner').getByRole('link', { name: 'Media Studio' })
+			page.getByRole('link', { name: /Media Studio/ })
 		).toBeVisible();
 		await expect(
 			page.getByRole('navigation', { name: 'Showrunner workstation stations' })
@@ -34,16 +34,17 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 			await searchInput.fill('');
 		}
 
-		// 4. Downloads Queue Tab via StationSubnav
-		await page.locator('.station-subnav-tabs [role="tab"]', { hasText: 'Downloads' }).click();
+		// 4. Downloads Queue Tab via Inbox subnav
+		const inboxTabs = page.getByRole('tablist', { name: 'Inbox and Sync views' });
+		await inboxTabs.getByRole('tab', { name: 'Downloads' }).click();
 		await expect(page.getByRole('heading', { name: 'Video Downloads' })).toBeVisible();
 
-		// 5. Media Ingest Tab via StationSubnav
-		await page.locator('.station-subnav-tabs [role="tab"]', { hasText: 'Media Ingest' }).click();
+		// 5. Media Ingest Tab via Inbox subnav
+		await inboxTabs.getByRole('tab', { name: 'Ingest' }).click();
 		await expect(page.locator('.ingest-grid')).toBeVisible();
 
 		// 6. Split Sheets remain locked in Master & Deliver until authoritative identity evidence exists
-		await page.goto('/?station=master&tab=splitsheets', { waitUntil: 'networkidle' });
+		await page.goto('/?station=master&tab=splitsheets');
 		await expect(page.locator('.panel-section')).toContainText('LOCKED');
 		await expect(page.locator('.panel-section')).toContainText(
 			'Resolve authoritative OCME Showrunner and Creator identity bindings'
@@ -68,9 +69,10 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 	test('tab selection is a URL param and back/forward restores the tab', async ({ page }) => {
 		await page.goto('/?station=intake');
 		await expect(page.locator('.ingest-grid')).toBeVisible();
-		await page.locator('.station-subnav-tabs [role="tab"]', { hasText: 'Downloads' }).click();
+		const inboxTabs = page.getByRole('tablist', { name: 'Inbox and Sync views' });
+		await inboxTabs.getByRole('tab', { name: 'Downloads' }).click();
 		await expect(page.getByRole('heading', { name: 'Video Downloads' })).toBeVisible();
-		await page.locator('.station-subnav-tabs [role="tab"]', { hasText: 'Media Ingest' }).click();
+		await inboxTabs.getByRole('tab', { name: 'Ingest' }).click();
 		await expect(page.locator('.ingest-grid')).toBeVisible();
 	});
 
@@ -80,8 +82,8 @@ test.describe('Showrunner Workspace & Workflow Automation E2E', () => {
 		await page.locator('#artist-name').fill('CyberDreamer');
 		await page.locator('#creator-email').fill('creator@example.com');
 		await page.locator('#creator-did').fill('did:webvh:prod.example.com:creator:demo');
-		await page.getByRole('button', { name: /Admit source to local custody/ }).click();
-		await expect(page.locator('.ingest-notice')).toContainText('intake_source_required');
+		await expect(page.getByRole('button', { name: /Admit source to local custody/ })).toBeDisabled();
+		await expect(page.getByText(/Admission is refused without a source file/)).toBeVisible();
 	});
 
 	test('intake streams the selected file to the local custody route', async ({ page }) => {

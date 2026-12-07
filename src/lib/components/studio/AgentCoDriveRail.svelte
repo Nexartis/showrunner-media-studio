@@ -1090,9 +1090,11 @@
 		{/if}
 
 		<!-- Unified Live Chat + OAEI Receipts + Approval History -->
+		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 		<div
 			class="chat-feed"
 			role="log"
+			tabindex="0"
 			aria-live="polite"
 			aria-relevant="additions text"
 			aria-label="Co-Drive conversation and receipts"
