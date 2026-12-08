@@ -70,7 +70,8 @@ const localOperator: NonNullable<App.Locals['user']> = {
 	isAuthenticated: true,
 	id: 'local-sidecar-operator',
 	email: 'local-operator@localhost.invalid',
-	roles: ['owner', 'showrunner']
+	roles: ['owner', 'showrunner'],
+	platformAdmin: false
 };
 
 const localPlatformServices: NonNullable<App.Locals['platformServices']> = {

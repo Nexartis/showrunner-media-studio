@@ -46,6 +46,25 @@ describe('platform Sentinel and authority guards', () => {
 		expect(
 			requireSentinelActor({ isAuthenticated: true, id: 'user-1', roles: ['showrunner'] }).id
 		).toBe('user-1');
+		expect(
+			requireSentinelActor({ isAuthenticated: true, id: 'user-2', roles: [' SHOWRUNNER '] }).id
+		).toBe('user-2');
+		expect(
+			requireSentinelActor({
+				isAuthenticated: true,
+				id: 'admin-1',
+				roles: [],
+				platformAdmin: true
+			}).id
+		).toBe('admin-1');
+		expect(() =>
+			requireSentinelActor({
+				isAuthenticated: true,
+				id: 'spoof-1',
+				roles: [],
+				platformAdmin: 'true' as unknown as boolean
+			})
+		).toThrowError(/role/);
 	});
 
 	it('binds a fresh active decision to the exact action and risk classes', () => {
