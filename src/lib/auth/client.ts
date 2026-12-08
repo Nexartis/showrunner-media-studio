@@ -1,6 +1,5 @@
 import {
 	SentinelClient,
-	decodeTokenLocally,
 	isTokenExpired,
 	validateToken,
 	SentinelError,
@@ -14,7 +13,6 @@ import {
 
 export {
 	SentinelClient,
-	decodeTokenLocally,
 	isTokenExpired,
 	validateToken,
 	SentinelError,

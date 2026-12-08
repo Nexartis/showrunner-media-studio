@@ -24,6 +24,7 @@ declare global {
 				id: string;
 				email: string;
 				roles: string[];
+				platformAdmin?: boolean;
 			} | null;
 			accessToken: string | null;
 			/**
