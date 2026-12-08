@@ -34,7 +34,8 @@ interface Claims {
 	aud: string;
 	sub: string;
 	email: string;
-	roles: string[];
+	roles?: string[];
+	platform_admin?: boolean | string;
 	jti: string;
 	iat: number;
 	exp: number;
@@ -272,5 +273,82 @@ describe('auth handle rejects forged session cookies', () => {
 		});
 		expect(locals.user).toBeNull();
 		expect(response.status).toBe(401);
+	});
+
+	it('maps bearer platform_admin=true and normalizes roles to lowercase', async () => {
+		const pair = await generateKeyPair();
+		const payload: Record<string, unknown> = {
+			...claims({ roles: [' Showrunner ', 'OWNER', 'owner', '  '] }),
+			platform_admin: true
+		};
+		const token = await signToken(pair.privateKey, header(), payload);
+		const { response, locals } = await runHandle('https://auth.test/bearer-admin/jwks.json', {
+			url: 'https://studio.example/api/projects',
+			bearerToken: token,
+			fetchFn: jwksFetch(await publicJwk(pair.publicKey))
+		});
+		expect(response.status).toBe(200);
+		expect(locals.authSource).toBe('bearer');
+		expect(locals.user?.platformAdmin).toBe(true);
+		expect(locals.user?.roles).toEqual(['showrunner', 'owner', 'admin']);
+	});
+
+	it('maps bearer platform_admin=true when roles claim is omitted', async () => {
+		const pair = await generateKeyPair();
+		const base = claims();
+		const payload: Record<string, unknown> = {
+			iss: base.iss,
+			aud: base.aud,
+			sub: base.sub,
+			email: base.email,
+			jti: base.jti,
+			iat: base.iat,
+			exp: base.exp,
+			platform_admin: true
+		};
+		const token = await signToken(pair.privateKey, header(), payload);
+		const { response, locals } = await runHandle('https://auth.test/bearer-admin-only/jwks.json', {
+			url: 'https://studio.example/api/projects',
+			bearerToken: token,
+			fetchFn: jwksFetch(await publicJwk(pair.publicKey))
+		});
+		expect(response.status).toBe(200);
+		expect(locals.authSource).toBe('bearer');
+		expect(locals.user?.platformAdmin).toBe(true);
+		expect(locals.user?.roles).toEqual(['admin']);
+	});
+
+	it('rejects bearer token with non-boolean platform_admin fail-closed', async () => {
+		const pair = await generateKeyPair();
+		const token = await signToken(
+			pair.privateKey,
+			header(),
+			claims({ roles: ['operator'], platform_admin: 'true' })
+		);
+		const { response, locals } = await runHandle('https://auth.test/bearer-bad-admin/jwks.json', {
+			url: 'https://studio.example/api/projects',
+			bearerToken: token,
+			fetchFn: jwksFetch(await publicJwk(pair.publicKey))
+		});
+		expect(locals.user).toBeNull();
+		expect(response.status).toBe(401);
+	});
+
+	it('normalizes session-cookie roles to lowercase and propagates platformAdmin', async () => {
+		const pair = await generateKeyPair();
+		const token = await signToken(
+			pair.privateKey,
+			header(),
+			claims({ roles: [' OWNER ', 'Showrunner'], platform_admin: true })
+		);
+		const { response, locals } = await runHandle('https://auth.test/cookie-admin/jwks.json', {
+			url: 'https://studio.example/api/projects',
+			accessToken: token,
+			fetchFn: jwksFetch(await publicJwk(pair.publicKey))
+		});
+		expect(response.status).toBe(200);
+		expect(locals.authSource).toBe('session-cookie');
+		expect(locals.user?.platformAdmin).toBe(true);
+		expect(locals.user?.roles).toEqual(['owner', 'showrunner', 'admin']);
 	});
 });

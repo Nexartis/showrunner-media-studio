@@ -10,6 +10,7 @@ export interface SentinelPlatformActor {
 	id: string;
 	email?: string;
 	roles: readonly string[];
+	platformAdmin?: boolean;
 	tenantId?: string;
 }
 
@@ -110,7 +111,15 @@ export function requireSentinelActor(
 			'A fresh Sentinel session is required'
 		);
 	}
-	if (!actor.roles.some((role) => allowedRoles.includes(role as MediaStudioRole))) {
+	const normalizedRoles = actor.roles
+		.filter((role): role is string => typeof role === 'string')
+		.map((role) => role.trim().toLowerCase())
+		.filter(Boolean);
+	const effectiveRoles =
+		actor.platformAdmin === true && !normalizedRoles.includes('admin')
+			? [...normalizedRoles, 'admin']
+			: normalizedRoles;
+	if (!effectiveRoles.some((role) => allowedRoles.includes(role as MediaStudioRole))) {
 		throw new PlatformGuardError(
 			'role_required',
 			403,

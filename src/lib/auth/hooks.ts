@@ -63,6 +63,48 @@ function unauthorizedJson(): Response {
 
 type AuthLocals = App.Locals & { authSource?: AuthSource };
 
+function normalizeRoles(rawRoles: unknown, platformAdmin: boolean): string[] {
+	const roles: string[] = [];
+	const seen = new Set<string>();
+	if (Array.isArray(rawRoles)) {
+		for (const entry of rawRoles) {
+			if (typeof entry !== 'string') continue;
+			const normalized = entry.trim().toLowerCase();
+			if (normalized && !seen.has(normalized)) {
+				seen.add(normalized);
+				roles.push(normalized);
+			}
+		}
+	}
+	if (platformAdmin && !seen.has('admin')) {
+		roles.push('admin');
+	}
+	return roles;
+}
+
+function buildVerifiedUser(payload: {
+	sub: string;
+	email: string;
+	roles?: unknown;
+	platform_admin?: unknown;
+}): NonNullable<App.Locals['user']> | null {
+	if (
+		'platform_admin' in payload &&
+		payload.platform_admin !== undefined &&
+		typeof payload.platform_admin !== 'boolean'
+	) {
+		return null;
+	}
+	const platformAdmin = payload.platform_admin === true;
+	return {
+		isAuthenticated: true,
+		id: payload.sub,
+		email: payload.email,
+		roles: normalizeRoles(payload.roles, platformAdmin),
+		platformAdmin
+	};
+}
+
 /**
  * Builds the Sentinel auth handle for ONE request.
  *
@@ -83,15 +125,13 @@ export function createAuthHandle(options: AuthHandleOptions): Handle {
 			});
 			const outcome = await verifier.verify(bearer);
 			if (outcome.status === 'valid') {
-				locals.user = {
-					isAuthenticated: true,
-					id: outcome.payload.sub,
-					email: outcome.payload.email,
-					roles: outcome.payload.roles ?? []
-				};
-				locals.accessToken = bearer;
-				locals.authSource = 'bearer';
-				return resolve(event);
+				const user = buildVerifiedUser(outcome.payload);
+				if (user) {
+					locals.user = user;
+					locals.accessToken = bearer;
+					locals.authSource = 'bearer';
+					return resolve(event);
+				}
 			}
 			// A stale/invalid bearer is not proof of anything; fall through to the
 			// cookie session so a working session is not broken by a bad header.
@@ -109,6 +149,12 @@ export function createAuthHandle(options: AuthHandleOptions): Handle {
 			resolve: async (innerEvent: RequestEvent) => {
 				const innerLocals = innerEvent.locals as AuthLocals;
 				if (innerLocals.user) {
+					const platformAdmin = innerLocals.user.platformAdmin === true;
+					innerLocals.user = {
+						...innerLocals.user,
+						roles: normalizeRoles(innerLocals.user.roles, platformAdmin),
+						platformAdmin
+					};
 					innerLocals.authSource = 'session-cookie';
 				} else if (options.protectedApi !== false && isProtectedApiPath(innerEvent.url.pathname)) {
 					return unauthorizedJson();

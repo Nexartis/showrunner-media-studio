@@ -61,8 +61,8 @@ importers:
         specifier: 3.21.0
         version: 3.21.0(@sveltejs/kit@3.1.1(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.1(@typescript-eslint/types@8.68.0))(vite@8.2.4(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.0)))(svelte@5.57.1(@typescript-eslint/types@8.68.0))(typescript@6.0.3)(vite@8.2.4(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.0)))(crypto-js@4.2.0)
       '@nexartis/sentinel-sdk':
-        specifier: https://registry.npmjs.org/@nexartis/sentinel-sdk/-/sentinel-sdk-1.10.0.tgz
-        version: https://registry.npmjs.org/@nexartis/sentinel-sdk/-/sentinel-sdk-1.10.0.tgz(@sveltejs/kit@3.1.1(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.1(@typescript-eslint/types@8.68.0))(vite@8.2.4(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.0)))(svelte@5.57.1(@typescript-eslint/types@8.68.0))(typescript@6.0.3)(vite@8.2.4(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.0)))
+        specifier: ^1.10.1
+        version: 1.10.1(@sveltejs/kit@3.1.1(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.1(@typescript-eslint/types@8.68.0))(vite@8.2.4(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.0)))(svelte@5.57.1(@typescript-eslint/types@8.68.0))(typescript@6.0.3)(vite@8.2.4(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.0)))
       '@nexartis/trust-contracts':
         specifier: 1.0.0
         version: 1.0.0
@@ -776,15 +776,11 @@ packages:
       '@sveltejs/kit':
         optional: true
 
-  '@nexartis/sentinel-sdk@https://registry.npmjs.org/@nexartis/sentinel-sdk/-/sentinel-sdk-1.10.0.tgz':
-    resolution: {integrity: sha512-lO2L8ryMb1Bzu+Y/79XT98sUYI/1gi0Elbc3N7X0V3/++dq/PDQmN1yI3Rjr0zL5hleORvs0Bi0xK8WEy4ZJZQ==, tarball: https://registry.npmjs.org/@nexartis/sentinel-sdk/-/sentinel-sdk-1.10.0.tgz}
-    version: 1.10.0
+  '@nexartis/sentinel-sdk@1.10.1':
+    resolution: {integrity: sha512-LH/LYLPNCeACAx1NnxJ2jLijcwVuMo2UL48dcPnQ/5Q29277KqI+/jzAFOA5VS0zYXMhD2TRB3pe24OgLJEArg==, tarball: https://npm.pkg.github.com/download/@nexartis/sentinel-sdk/1.10.1/7d183f80a066fdae07e7fc48db5a9e409757f99b}
     engines: {node: '>=20.0.0', pnpm: '>=10.0.0'}
     peerDependencies:
       '@sveltejs/kit': 3.1.1
-    peerDependenciesMeta:
-      '@sveltejs/kit':
-        optional: true
 
   '@nexartis/trust-contracts@1.0.0':
     resolution: {integrity: sha512-R1dhxY02yKlOOPU+eBdjWSGGbQGGsfYIcxpsufvUwiySIBu/TmiJX+kDhyReM0hlptagcevblYyhkxsaPvtnaQ==, tarball: https://npm.pkg.github.com/download/@nexartis/trust-contracts/1.0.0/1c023e150497100f2f33c5e1f54467c72afd5a19}
@@ -2969,8 +2965,8 @@ snapshots:
     optionalDependencies:
       '@sveltejs/kit': 3.1.1(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.1(@typescript-eslint/types@8.68.0))(vite@8.2.4(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.0)))(svelte@5.57.1(@typescript-eslint/types@8.68.0))(typescript@6.0.3)(vite@8.2.4(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.0))
 
-  '@nexartis/sentinel-sdk@https://registry.npmjs.org/@nexartis/sentinel-sdk/-/sentinel-sdk-1.10.0.tgz(@sveltejs/kit@3.1.1(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.1(@typescript-eslint/types@8.68.0))(vite@8.2.4(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.0)))(svelte@5.57.1(@typescript-eslint/types@8.68.0))(typescript@6.0.3)(vite@8.2.4(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.0)))':
-    optionalDependencies:
+  '@nexartis/sentinel-sdk@1.10.1(@sveltejs/kit@3.1.1(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.1(@typescript-eslint/types@8.68.0))(vite@8.2.4(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.0)))(svelte@5.57.1(@typescript-eslint/types@8.68.0))(typescript@6.0.3)(vite@8.2.4(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.0)))':
+    dependencies:
       '@sveltejs/kit': 3.1.1(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.1(@typescript-eslint/types@8.68.0))(vite@8.2.4(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.0)))(svelte@5.57.1(@typescript-eslint/types@8.68.0))(typescript@6.0.3)(vite@8.2.4(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.0))
 
   '@nexartis/trust-contracts@1.0.0':
