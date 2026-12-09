@@ -86,6 +86,28 @@ interface BroadcastStateFile {
 }
 
 const STATE_FILENAME = 'broadcast-publish-state.json';
+export const SHOWRUNNER_SESSION_MISMATCH_CODE = 'showrunner_session_mismatch';
+
+function normalizeShowrunnerBaseUrl(url: string | null | undefined): string | null {
+	if (typeof url !== 'string') return null;
+	const trimmed = url.trim().replace(/\/+$/u, '');
+	if (!trimmed) return null;
+	try {
+		const parsed = new URL(trimmed);
+		return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${parsed.pathname.replace(/\/+$/u, '')}`;
+	} catch {
+		return trimmed.toLowerCase();
+	}
+}
+
+function buildSessionMismatchMessage(
+	recordBaseUrl: string | null,
+	activeBaseUrl: string,
+	action: string
+): string {
+	const expected = recordBaseUrl ?? '(unknown Showrunner tenant)';
+	return `${SHOWRUNNER_SESSION_MISMATCH_CODE}: Cannot ${action} because this compilation belongs to ${expected}, but the active desktop session is connected to ${activeBaseUrl}. Switch back to ${expected} or re-publish to the current Showrunner.`;
+}
 
 function stateFilePath(outDir: string): string {
 	return join(outDir, STATE_FILENAME);
@@ -368,6 +390,18 @@ class ShowrunnerWheelPublishManager {
 		await this.persistRecord(outDir, record);
 	}
 
+	hasActiveHlsWatcher(outDir: string): boolean {
+		return this.hlsWatchers.has(outDir);
+	}
+
+	stopHlsWatcher(outDir: string): void {
+		const timer = this.hlsWatchers.get(outDir);
+		if (timer) {
+			clearInterval(timer);
+			this.hlsWatchers.delete(outDir);
+		}
+	}
+
 	/**
 	 * Starts a lightweight 30-second background watcher for an output directory so
 	 * any wheel in `encoding_hls` / `deferred_pending_hls` automatically calls
@@ -382,16 +416,13 @@ class ShowrunnerWheelPublishManager {
 				const records = await this.getStatus(outDir, undefined, { pollRemoteHls: true, fetchFn });
 				const hasPending = Object.values(records).some(
 					(r) =>
-						r.phase === 'encoding_hls' ||
-						r.channelAttachStatus === 'deferred_pending_hls' ||
-						(r.phase === 'attaching_channel' && r.hlsStatus !== 'ready')
+						!r.error?.startsWith(SHOWRUNNER_SESSION_MISMATCH_CODE) &&
+						(r.phase === 'encoding_hls' ||
+							r.channelAttachStatus === 'deferred_pending_hls' ||
+							(r.phase === 'attaching_channel' && r.hlsStatus !== 'ready'))
 				);
 				if (!hasPending) {
-					const timer = this.hlsWatchers.get(outDir);
-					if (timer) {
-						clearInterval(timer);
-						this.hlsWatchers.delete(outDir);
-					}
+					this.stopHlsWatcher(outDir);
 				}
 			} catch {
 				// Best-effort background poll; retries on next tick
@@ -428,14 +459,10 @@ class ShowrunnerWheelPublishManager {
 			stored[id] = structuredClone(active);
 		}
 		const targetIds = compId ? (stored[compId] ? [compId] : []) : Object.keys(stored);
-		if (options.pollRemoteHls && targetIds.length > 0) {
-			const fetchFn = options.fetchFn ?? fetch;
-			try {
-				const { session, baseUrl } = await resolveSession(fetchFn);
-				let currentSession = session;
-				for (const id of targetIds) {
+		const pollCandidateIds = options.pollRemoteHls
+			? targetIds.filter((id) => {
 					const rec = stored[id];
-					if (!rec?.playlistId) continue;
+					if (!rec?.playlistId) return false;
 					// Never clobber an active pre-HLS upload/publish pipeline with remote HLS polling
 					const activeJob = this.activeJobs.get(id);
 					if (
@@ -443,13 +470,40 @@ class ShowrunnerWheelPublishManager {
 						activeJob.phase !== 'encoding_hls' &&
 						activeJob.phase !== 'published_to_broadcaster'
 					) {
-						continue;
+						return false;
 					}
-					const needsHlsPoll =
+					return (
 						rec.phase === 'encoding_hls' ||
 						rec.channelAttachStatus === 'deferred_pending_hls' ||
-						(rec.phase === 'published_to_broadcaster' && rec.hlsStatus !== 'ready');
-					if (!needsHlsPoll) {
+						(rec.phase === 'published_to_broadcaster' && rec.hlsStatus !== 'ready')
+					);
+				})
+			: [];
+		if (pollCandidateIds.length > 0) {
+			const fetchFn = options.fetchFn ?? fetch;
+			try {
+				const { session, baseUrl } = await resolveSession(fetchFn);
+				const normalizedActiveBaseUrl = normalizeShowrunnerBaseUrl(baseUrl);
+				let currentSession = session;
+				for (const id of pollCandidateIds) {
+					const rec = stored[id];
+					if (!rec?.playlistId) continue;
+					const normalizedRecBaseUrl = normalizeShowrunnerBaseUrl(rec.showrunnerBaseUrl);
+					if (!normalizedRecBaseUrl || normalizedRecBaseUrl !== normalizedActiveBaseUrl) {
+						const diagnostic = buildSessionMismatchMessage(
+							normalizedRecBaseUrl,
+							normalizedActiveBaseUrl ?? baseUrl,
+							'poll remote HLS status'
+						);
+						logger.warn(SHOWRUNNER_SESSION_MISMATCH_CODE, {
+							action: 'poll_hls_status',
+							compId: id,
+							playlistId: rec.playlistId,
+							recordShowrunnerBaseUrl: rec.showrunnerBaseUrl,
+							activeShowrunnerBaseUrl: baseUrl
+						});
+						rec.error = diagnostic;
+						rec.message = diagnostic;
 						continue;
 					}
 					try {
@@ -474,6 +528,9 @@ class ShowrunnerWheelPublishManager {
 							} | null;
 						};
 						if (!data.success) continue;
+						if (rec.error?.startsWith(SHOWRUNNER_SESSION_MISMATCH_CODE)) {
+							rec.error = null;
+						}
 						rec.hlsStatus = data.hlsStatus ?? rec.hlsStatus;
 						if (data.job) {
 							if (typeof data.job.percent === 'number') rec.hlsPercent = data.job.percent;
@@ -566,6 +623,24 @@ class ShowrunnerWheelPublishManager {
 			throw new Error('Register and upload this compilation wheel before attaching a channel.');
 		}
 		const { session: initialSession, baseUrl } = await resolveSession(fetchFn);
+		const normalizedRecBaseUrl = normalizeShowrunnerBaseUrl(rec.showrunnerBaseUrl);
+		const normalizedActiveBaseUrl = normalizeShowrunnerBaseUrl(baseUrl);
+		if (!normalizedRecBaseUrl || normalizedRecBaseUrl !== normalizedActiveBaseUrl) {
+			const diagnostic = buildSessionMismatchMessage(
+				normalizedRecBaseUrl,
+				normalizedActiveBaseUrl ?? baseUrl,
+				'attach this compilation to a broadcaster channel'
+			);
+			logger.warn(SHOWRUNNER_SESSION_MISMATCH_CODE, {
+				action: 'attach_channel',
+				compId: params.compId,
+				playlistId: rec.playlistId,
+				channelId: params.channelId,
+				recordShowrunnerBaseUrl: rec.showrunnerBaseUrl,
+				activeShowrunnerBaseUrl: baseUrl
+			});
+			throw new Error(diagnostic);
+		}
 		let session = initialSession;
 		const callAddToChannel = async () => {
 			const res = await fetchFn(`${baseUrl}/api/showrunner/playlists/add-to-channel`, {
@@ -713,8 +788,15 @@ class ShowrunnerWheelPublishManager {
 
 		const now = new Date().toISOString();
 		const prior = readBroadcastStateFile(params.outDir)[params.compId];
+		const normalizedResolvedBaseUrl = normalizeShowrunnerBaseUrl(resolved.baseUrl);
+		const sameTenantPrior =
+			Boolean(prior) &&
+			normalizeShowrunnerBaseUrl(prior?.showrunnerBaseUrl) === normalizedResolvedBaseUrl;
 		const canReusePlaylist = Boolean(
-			prior?.playlistId && prior.planDigest === params.planDigest && prior.title === params.title
+			sameTenantPrior &&
+				prior?.playlistId &&
+				prior.planDigest === params.planDigest &&
+				prior.title === params.title
 		);
 
 		const record: CompilationBroadcastRecord = {
@@ -738,8 +820,8 @@ class ShowrunnerWheelPublishManager {
 			hlsPercent: null,
 			hlsStageLabel: null,
 			hlsEtaLabel: null,
-			channelId: params.channelId ?? prior?.channelId ?? null,
-			channelName: params.channelName ?? prior?.channelName ?? null,
+			channelId: params.channelId ?? (sameTenantPrior ? prior?.channelId : null) ?? null,
+			channelName: params.channelName ?? (sameTenantPrior ? prior?.channelName : null) ?? null,
 			channelAttachStatus: 'none',
 			showrunnerBaseUrl: resolved.baseUrl,
 			startedAt: now,
@@ -774,16 +856,45 @@ class ShowrunnerWheelPublishManager {
 			await this.persistRecord(params.outDir, record);
 		};
 
+		const pinnedBaseUrl = normalizeShowrunnerBaseUrl(record.showrunnerBaseUrl ?? baseUrl);
+		const assertPinnedTenant = (
+			candidate: StoredDesktopShowrunnerSession | null | undefined,
+			action: string
+		) => {
+			const candidateBaseUrl = normalizeShowrunnerBaseUrl(candidate?.showrunnerBaseUrl);
+			if (!pinnedBaseUrl || !candidateBaseUrl || candidateBaseUrl !== pinnedBaseUrl) {
+				const diagnostic = buildSessionMismatchMessage(
+					pinnedBaseUrl,
+					candidateBaseUrl ?? '(disconnected)',
+					'continue publishing this compilation'
+				);
+				logger.warn(SHOWRUNNER_SESSION_MISMATCH_CODE, {
+					action,
+					compId: params.compId,
+					playlistId: record.playlistId,
+					recordShowrunnerBaseUrl: record.showrunnerBaseUrl,
+					activeShowrunnerBaseUrl: candidate?.showrunnerBaseUrl ?? null
+				});
+				throw new Error(diagnostic);
+			}
+		};
+
 		let lastRefreshAt = Date.now();
 		const refreshSession = async (force = false) => {
+			const storedSession = readStoredDesktopSession();
+			if (storedSession) {
+				assertPinnedTenant(storedSession, 'refresh_session_stored');
+			}
 			if (!force && Date.now() - lastRefreshAt < 60_000) return session;
-			const baseSession = force ? (readStoredDesktopSession() ?? session) : session;
+			const baseSession = force ? (storedSession ?? session) : session;
+			assertPinnedTenant(baseSession, 'refresh_session_pre');
 			const fresh = await ensureFreshDesktopSession({
 				session: baseSession,
 				fetchFn,
 				...(force ? { minTtlSeconds: 3600 } : {})
 			});
 			if (fresh.ok) {
+				assertPinnedTenant(fresh.session, 'refresh_session_post');
 				session = fresh.session;
 				lastRefreshAt = Date.now();
 			}
@@ -899,10 +1010,10 @@ class ShowrunnerWheelPublishManager {
 
 			const gatewayFetch: typeof fetch = async (resource, init = {}) => {
 				// Proactively refresh the desktop session during long 2+ GB uploads so
-				// access tokens never expire mid-upload or before /api/upload/finalize.
-				if (Date.now() - lastRefreshAt > 4 * 60_000) {
-					await refreshSession(true);
-				}
+				// access tokens never expire mid-upload or before /api/upload/finalize,
+				// while verifying on every gateway call that the desktop session has not
+				// switched to a different Showrunner tenant.
+				await refreshSession(Date.now() - lastRefreshAt > 4 * 60_000);
 				const urlStr =
 					typeof resource === 'string'
 						? resource
@@ -1219,7 +1330,18 @@ class ShowrunnerWheelPublishManager {
 				let targetChannelId = params.channelId ?? record.channelId ?? null;
 				let targetChannelName = params.channelName ?? record.channelName ?? null;
 				if (!targetChannelId) {
+					await refreshSession(true);
 					const ch = await fetchBroadcastChannels(fetchFn);
+					const chBaseUrl = normalizeShowrunnerBaseUrl(ch.showrunnerBaseUrl);
+					if (ch.ok && (!pinnedBaseUrl || !chBaseUrl || chBaseUrl !== pinnedBaseUrl)) {
+						throw new Error(
+							buildSessionMismatchMessage(
+								pinnedBaseUrl,
+								chBaseUrl ?? '(disconnected)',
+								'resolve broadcaster channels'
+							)
+						);
+					}
 					targetChannelId = ch.defaultChannelId ?? ch.channels[0]?.id ?? null;
 					targetChannelName =
 						ch.channels.find((c) => c.id === targetChannelId)?.name ?? targetChannelName;
