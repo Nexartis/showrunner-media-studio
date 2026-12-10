@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { BrandingReviewItem } from '../../src/lib/server/branding-service';
 import {
 	buildBrandedDescription,
+	buildBrandedPublishMetadata,
 	isRemoteUpToDate,
 	resolveOriginalContentDid
 } from '../../src/lib/server/showrunner-branded-upload';
@@ -68,6 +69,33 @@ describe('showrunner-branded-upload helpers', () => {
 			}
 		});
 		expect(buildBrandedDescription(bumper)).toBe('X: @higginswerx · Bumper · Rock');
+	});
+
+	it('preserves sourceDescription attribution and forwards description, genre, and keywords on publish', () => {
+		const item = makeReviewItem({
+			genre: 'Action Sports',
+			sourceDescription:
+				'Aerial surf barrels.\n\nAttribution: Video by Joel Holland (Dareful) — CC BY 4.0',
+			keywords: ['Surf', 'action-sports', 'surf', 'CC-BY-4.0']
+		});
+		expect(buildBrandedDescription(item)).toBe(
+			'X: @WyldeChyldeRecs | @LyLLegacy · Action Sports\n\nAerial surf barrels.\n\nAttribution: Video by Joel Holland (Dareful) — CC BY 4.0'
+		);
+		expect(
+			buildBrandedPublishMetadata(
+				item,
+				'Neon Horizon — Wylde Chylde',
+				'did:webvh:prod.ocmeregistry.com:content:upload-ABC123'
+			)
+		).toEqual({
+			title: 'Neon Horizon — Wylde Chylde',
+			surfaceClass: 'branded_variant',
+			derivedFrom: 'did:webvh:prod.ocmeregistry.com:content:upload-ABC123',
+			description:
+				'X: @WyldeChyldeRecs | @LyLLegacy · Action Sports\n\nAerial surf barrels.\n\nAttribution: Video by Joel Holland (Dareful) — CC BY 4.0',
+			genre: 'Action Sports',
+			keywords: ['Surf', 'action-sports', 'CC-BY-4.0']
+		});
 	});
 
 	it('treats remote branded_approved row with matching SHA-256 and metadata as up to date', () => {

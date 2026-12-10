@@ -81,7 +81,12 @@ export const PLANE_ORIGINS: Record<SelectableEnv, ReadonlySet<string>> = {
 	prod: new Set([
 		'https://sentinel.ocmeregistry.com',
 		'https://gateway.theric.link',
-		'https://musicvideoshow.ai'
+		'https://musicvideoshow.ai',
+		// Channel 2 Action Sports Network showrunners
+		'https://surfingvideos.link',
+		'https://redrocksrule.link',
+		'https://popfilms.link',
+		'https://mythosengine.link'
 	])
 };
 
