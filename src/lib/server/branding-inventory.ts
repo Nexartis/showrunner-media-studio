@@ -47,6 +47,8 @@ export interface BrandingInventoryItem {
 	codec: string | null;
 	audioCodec?: string | null;
 	genre?: string | null;
+	sourceDescription?: string | null;
+	keywords?: string[];
 	contentDid?: string | null;
 	creatorDid?: string | null;
 	showrunnerName?: string | null;
@@ -224,6 +226,7 @@ interface SidecarMeta {
 	showrunnerName?: string;
 	showrunnerBaseUrl?: string;
 	genre?: string;
+	keywords?: string[];
 	handles?: string;
 	handle?: string;
 	platform?: string;
@@ -643,6 +646,15 @@ export function scanIncomingVideos(
 			codec: probeResult.codec,
 			audioCodec: probeResult.audioCodec,
 			genre: typeof sidecar?.genre === 'string' ? sidecar.genre : null,
+			sourceDescription:
+				typeof sidecar?.description === 'string' && sidecar.description.trim()
+					? sidecar.description.trim()
+					: null,
+			keywords: Array.isArray(sidecar?.keywords)
+				? sidecar.keywords
+						.map((entry) => (typeof entry === 'string' ? entry.trim() : ''))
+						.filter(Boolean)
+				: undefined,
 			contentDid: typeof sidecar?.contentDid === 'string' ? sidecar.contentDid : null,
 			creatorDid: typeof sidecar?.creatorDid === 'string' ? sidecar.creatorDid : null,
 			showrunnerName:

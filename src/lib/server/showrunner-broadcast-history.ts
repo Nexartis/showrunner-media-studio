@@ -247,6 +247,35 @@ export interface FetchBroadcastHistoryOptions {
 	fetchImpl?: typeof fetch;
 }
 
+const CHANNEL_2_ACTION_SPORTS_SHOWRUNNERS = new Set([
+	'surfingvideos.link',
+	'redrocksrule.link',
+	'popfilms.link',
+	'mythosengine.link'
+]);
+
+/**
+ * Resolves the default companion broadcaster channel origin for known OCME network
+ * showrunners when neither `options.channelOrigin` nor `SHOWRUNNER_CHANNEL_ORIGIN`
+ * is explicitly configured.
+ */
+export function resolveDefaultChannelOrigin(showrunnerBaseUrl: string): string {
+	const trimmed = showrunnerBaseUrl.trim();
+	if (!trimmed) return '';
+	try {
+		const host = new URL(trimmed).hostname.toLowerCase();
+		if (host === 'musicvideoshow.ai' || host.endsWith('.musicvideoshow.ai')) {
+			return 'https://musicvideochannel.ai';
+		}
+		if (CHANNEL_2_ACTION_SPORTS_SHOWRUNNERS.has(host)) {
+			return 'https://ensenadabeach.link';
+		}
+	} catch {
+		return '';
+	}
+	return '';
+}
+
 /**
  * Fetch and cache Showrunner prior broadcast playlists, Registry airing records,
  * and operator favorites, aggregating per-content play counts and recency.
@@ -307,12 +336,11 @@ export async function getBroadcastHistory(
 	const warnings: string[] = [];
 
 	// 1. Fetch Showrunner playlists + favorites (plus external broadcast channel when configured,
-	// or the companion musicvideochannel.ai broadcaster strictly when connected to musicvideoshow.ai).
-	const isMusicVideoShowHost = /^https?:\/\/(?:[a-z0-9-]+\.)?musicvideoshow\.ai(?:\/|$)/iu.test(baseUrl);
+	// or the known companion broadcaster for Channel 1 / Channel 2 showrunners).
 	const rawChannelOrigin =
 		options.channelOrigin?.trim() ||
 		process.env.SHOWRUNNER_CHANNEL_ORIGIN?.trim() ||
-		(isMusicVideoShowHost ? 'https://musicvideochannel.ai' : '');
+		resolveDefaultChannelOrigin(baseUrl);
 	const channelOrigin = rawChannelOrigin ? rawChannelOrigin.replace(/\/+$/u, '') : null;
 	let rawPlaylists: Array<Record<string, unknown>> = [];
 	let favorites: string[] = [];
