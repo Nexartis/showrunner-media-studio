@@ -23,6 +23,15 @@ describe('resolveDefaultChannelOrigin', () => {
 		}
 	});
 
+	it('maps Channel 3 Solunaria and Channel 6 Desert Shack showrunners to their companion broadcasters', () => {
+		expect(resolveDefaultChannelOrigin('https://spacetimeengine.link')).toBe(
+			'https://solunaria.link'
+		);
+		expect(resolveDefaultChannelOrigin('https://captainbrak.link')).toBe(
+			'https://desertshack.link'
+		);
+	});
+
 	it('returns empty string for unknown or invalid hosts', () => {
 		expect(resolveDefaultChannelOrigin('https://other-showrunner.example')).toBe('');
 		expect(resolveDefaultChannelOrigin('')).toBe('');

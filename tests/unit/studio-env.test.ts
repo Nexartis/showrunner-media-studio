@@ -287,6 +287,17 @@ describe('resolveRemotePlane', () => {
 			'remote_origin_not_allowed'
 		);
 	});
+
+	it('allows Channel 3 Solunaria and Channel 6 Desert Shack Showrunners on the prod plane', () => {
+		for (const origin of ['https://spacetimeengine.link', 'https://captainbrak.link']) {
+			const plane = resolveRemotePlane(
+				'prod',
+				'prod',
+				runtime({ ENVIRONMENT: 'prod', SHOWRUNNER_BASE_URL: origin })
+			);
+			expect(plane.showrunnerBaseUrl).toBe(origin);
+		}
+	});
 });
 
 describe('remotePlaneLabel', () => {
