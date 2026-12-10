@@ -64,6 +64,7 @@ export interface ShowrunnerDownloadJob {
 	creatorDid?: string;
 	description?: string;
 	genre: string;
+	keywords?: string[];
 	showrunnerBaseUrl: string;
 	showrunnerName: string;
 	sourceType?: ContentSourceType;
@@ -120,6 +121,7 @@ export interface EnqueueDownloadInput {
 	creatorDid?: string;
 	description?: string;
 	genre?: string;
+	keywords?: string[];
 	sourceType?: ContentSourceType;
 	sourceBaseUrl?: string;
 	sourceName?: string;
@@ -539,6 +541,13 @@ export class ShowrunnerDownloadManager {
 				creatorDid: item.creatorDid?.trim() || '',
 				description: item.description?.trim().slice(0, 4000) || '',
 				genre: item.genre?.trim() || '',
+				...(Array.isArray(item.keywords) && item.keywords.length > 0
+					? {
+							keywords: item.keywords
+								.map((k) => (typeof k === 'string' ? k.trim() : ''))
+								.filter(Boolean)
+						}
+					: {}),
 				showrunnerBaseUrl: itemBaseUrl,
 				showrunnerName: itemSourceName,
 				sourceType: itemSourceType,
@@ -1491,6 +1500,7 @@ export class ShowrunnerDownloadManager {
 						handle: extracted[0]?.handle || '',
 						platform: extracted[0]?.platform || 'X',
 						genre: job.genre,
+						...(job.keywords?.length ? { keywords: job.keywords } : {}),
 						showrunnerBaseUrl: job.showrunnerBaseUrl,
 						showrunnerName: job.showrunnerName,
 						kind: job.kind,

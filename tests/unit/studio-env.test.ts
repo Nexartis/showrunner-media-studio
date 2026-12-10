@@ -200,6 +200,31 @@ describe('resolveRemotePlane', () => {
 		expect(plane.showrunnerBaseUrl).toBe('https://dev.musicvideoshow.ai');
 	});
 
+	it('accepts Channel 2 Action Sports Showrunner overrides on prod and refuses them on dev', () => {
+		for (const origin of [
+			'https://surfingvideos.link',
+			'https://redrocksrule.link',
+			'https://popfilms.link',
+			'https://mythosengine.link'
+		]) {
+			const prodPlane = resolveRemotePlane(
+				'prod',
+				'prod',
+				runtime({ ENVIRONMENT: 'prod', SHOWRUNNER_BASE_URL: origin })
+			);
+			expect(prodPlane.showrunnerBaseUrl).toBe(origin);
+			expectRefusal(
+				() =>
+					resolveRemotePlane(
+						'dev',
+						'dev',
+						runtime({ ENVIRONMENT: 'dev', SHOWRUNNER_BASE_URL: origin })
+					),
+				'remote_origin_not_allowed'
+			);
+		}
+	});
+
 	it('refuses a non-allowlisted override', () => {
 		expectRefusal(
 			() =>

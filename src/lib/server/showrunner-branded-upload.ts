@@ -155,7 +155,50 @@ export function buildBrandedDescription(item: BrandingReviewItem): string {
 	if (item.label.handle.trim()) parts.push(item.label.handle.trim());
 	if (item.label.template === 'bumper') parts.push('Bumper');
 	if (item.genre?.trim()) parts.push(item.genre.trim());
-	return parts.join(' · ');
+	const summary = parts.join(' · ');
+	const sourceDesc = item.sourceDescription?.trim() ?? '';
+	if (!sourceDesc) return summary;
+	if (!summary) return sourceDesc.slice(0, 2000);
+	if (sourceDesc.toLowerCase().includes(summary.toLowerCase())) {
+		return sourceDesc.slice(0, 2000);
+	}
+	return `${summary}\n\n${sourceDesc}`.slice(0, 2000);
+}
+
+export interface BrandedPublishMetadata {
+	title: string;
+	surfaceClass: string;
+	derivedFrom: string;
+	description?: string;
+	genre?: string;
+	keywords?: string[];
+}
+
+export function buildBrandedPublishMetadata(
+	item: BrandingReviewItem,
+	ricTitle: string,
+	originalContentDid: string
+): BrandedPublishMetadata {
+	const description = buildBrandedDescription(item);
+	const genre = item.genre?.trim() || '';
+	const seen = new Set<string>();
+	const keywords: string[] = [];
+	for (const raw of item.keywords ?? []) {
+		const trimmed = typeof raw === 'string' ? raw.trim() : '';
+		if (!trimmed) continue;
+		const key = trimmed.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
+		keywords.push(trimmed);
+	}
+	return {
+		title: ricTitle,
+		surfaceClass: BRANDED_VARIANT_SURFACE_CLASS,
+		derivedFrom: originalContentDid,
+		...(description ? { description } : {}),
+		...(genre ? { genre } : {}),
+		...(keywords.length > 0 ? { keywords } : {})
+	};
 }
 
 function isCanonicalDid(value: string | undefined | null): boolean {
@@ -1076,11 +1119,10 @@ export class ShowrunnerBrandedUploadManager {
 					const published = await withRetry(
 						async () => {
 							try {
-								return await pipeline.publish(uploaded.contentDid, {
-									title: ricTitle,
-									surfaceClass: BRANDED_VARIANT_SURFACE_CLASS,
-									derivedFrom: originalContentDid
-								} as never);
+								return await pipeline.publish(
+									uploaded.contentDid,
+									buildBrandedPublishMetadata(reviewItem, ricTitle, originalContentDid) as never
+								);
 							} catch (err) {
 								const msg = err instanceof Error ? err.message : String(err);
 								// 409 Conflict means already published — treat as idempotent success
