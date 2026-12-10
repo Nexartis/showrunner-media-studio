@@ -254,6 +254,10 @@ const CHANNEL_2_ACTION_SPORTS_SHOWRUNNERS = new Set([
 	'mythosengine.link'
 ]);
 
+const CHANNEL_3_SOLUNARIA_SHOWRUNNERS = new Set(['spacetimeengine.link']);
+
+const CHANNEL_6_DESERT_SHACK_SHOWRUNNERS = new Set(['captainbrak.link']);
+
 /**
  * Resolves the default companion broadcaster channel origin for known OCME network
  * showrunners when neither `options.channelOrigin` nor `SHOWRUNNER_CHANNEL_ORIGIN`
@@ -269,6 +273,12 @@ export function resolveDefaultChannelOrigin(showrunnerBaseUrl: string): string {
 		}
 		if (CHANNEL_2_ACTION_SPORTS_SHOWRUNNERS.has(host)) {
 			return 'https://ensenadabeach.link';
+		}
+		if (CHANNEL_3_SOLUNARIA_SHOWRUNNERS.has(host)) {
+			return 'https://solunaria.link';
+		}
+		if (CHANNEL_6_DESERT_SHACK_SHOWRUNNERS.has(host)) {
+			return 'https://desertshack.link';
 		}
 	} catch {
 		return '';

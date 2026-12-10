@@ -86,7 +86,11 @@ export const PLANE_ORIGINS: Record<SelectableEnv, ReadonlySet<string>> = {
 		'https://surfingvideos.link',
 		'https://redrocksrule.link',
 		'https://popfilms.link',
-		'https://mythosengine.link'
+		'https://mythosengine.link',
+		// Channel 3 Solunaria 24/7 showrunner
+		'https://spacetimeengine.link',
+		// Channel 6 Desert Shack 24/7 showrunner
+		'https://captainbrak.link'
 	])
 };
 
