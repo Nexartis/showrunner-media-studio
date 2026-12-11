@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 
 /**
  * Bounded request-body readers and refusal classifiers for the local sidecar.

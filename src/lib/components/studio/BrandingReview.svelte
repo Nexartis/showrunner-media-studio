@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount, onDestroy, tick, untrack } from 'svelte';
 	import { beforeNavigate } from '$app/navigation';

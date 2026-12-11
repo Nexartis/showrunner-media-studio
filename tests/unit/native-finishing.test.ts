@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { describe, expect, it } from 'vitest';
 import { compileFinishingRenderPlan, createDefaultFinishingProfile } from '$lib/finishing';
 import { compileNativeFinishingCommand } from '$lib/server/quality/native-finishing';

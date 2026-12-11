@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
 import { stationBookends } from './dj-sets-runtime.mjs';

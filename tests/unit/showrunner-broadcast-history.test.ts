@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { describe, expect, it } from 'vitest';
 import { resolveDefaultChannelOrigin } from '../../src/lib/server/showrunner-broadcast-history';
 

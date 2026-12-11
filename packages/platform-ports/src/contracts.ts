@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Typed platform-boundary ports shared by App 1 (AIMVS Media Studio) and
 // App 2 (DJ Set & Video Production Studio).
 

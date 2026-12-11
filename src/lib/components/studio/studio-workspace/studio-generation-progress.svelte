@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { Button } from '$lib/components/ui';
 	import GenerationStatus from '../GenerationStatus.svelte';

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { waveformOverviewPoints } from './dj-mix-editor';

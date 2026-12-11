@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 

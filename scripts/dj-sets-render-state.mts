@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 /** Render the exact saved DJ Sets plan and publish its measured readback. */
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';

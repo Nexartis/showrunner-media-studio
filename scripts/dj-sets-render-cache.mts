@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 /** Verified derived segments, bounded to each programme's latest successful plan. */
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';

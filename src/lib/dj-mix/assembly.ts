@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { z } from 'zod';
 
 export const DJ_SETS_ASSEMBLY_PLAN_SCHEMA = 'aimvs-dj-sets-assembly-plan/v1' as const;

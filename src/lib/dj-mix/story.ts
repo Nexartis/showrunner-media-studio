@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { z } from 'zod';
 import type { DjMixDraft } from './contracts.ts';
 import { compileVisualRecipe, type LibraryTrackRef } from './visual-recipe.ts';

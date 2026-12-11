@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { describe, expect, it } from 'vitest';
 
 import { parseSourceRoots } from '../../src/lib/server/local-sqlite/source-roots.ts';

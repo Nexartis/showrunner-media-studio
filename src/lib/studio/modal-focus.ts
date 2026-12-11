@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 export function openModal(node: HTMLDialogElement): { destroy: () => void } {
 	const previousFocus = document.activeElement;
 	node.showModal();

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Typed audio & DSP worker ports bridging App 2 (DJ Set & Video Production Studio)
 // to Solunaria MIR analysis, dj-squircle-ardour mastering, and dj-squircle-synth.
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // Showrunner Branded & Labeled Library Upload Manager.
@@ -21,7 +21,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, openAsBlob, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import { promisify } from 'node:util';
-import { UploadPipeline } from '@nexartis/ric-sdk/core';
+import { UploadPipeline } from './ric-upload-pipeline';
 import { listBrandingReviews, type BrandingReviewItem } from './branding-service';
 import { sha256FileSync } from './branding-inventory';
 import {

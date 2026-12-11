@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { brandingLinesForTrack } from './branding.ts';
 import { djMixDuration, type DjMixDraft, type DjMixTrack } from './contracts.ts';
 import type {

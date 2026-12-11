@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 
 export type AudioMediaType = 'audio/wav' | 'audio/aiff' | 'audio/flac' | 'audio/mpeg' | 'audio/mp4';
 

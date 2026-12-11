@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { join } from 'node:path';
 import type { RequestEvent } from '@sveltejs/kit';
 import { createDjMixComfyProjectService } from '$lib/server/dj-mix-comfy-project';

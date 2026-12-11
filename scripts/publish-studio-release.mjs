@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // Publish Showrunner Media Studio release artifacts (macOS DMG, Omarchy/Linux
@@ -199,7 +199,7 @@ try {
 		product: 'Showrunner Media Studio',
 		version,
 		commitSha,
-		license: 'LicenseRef-Nexartis-Proprietary',
+		license: 'MIT',
 		licenseSummary:
 			'Proprietary software owned by Nexartis, LLC. Authorized for download, local development, and internal production use by licensed Showrunners and active team members only. No public redistribution.',
 		notes:

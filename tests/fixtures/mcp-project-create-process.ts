@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { existsSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 

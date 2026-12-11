@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { building, dev } from '$app/env';
 import * as privateEnv from '$app/env/private';
 import type { Handle } from '@sveltejs/kit/hooks';
@@ -169,15 +170,18 @@ export function validLocalRequest(
 			return false;
 		}
 	}
-	const fetchSite = event.request.headers.get('sec-fetch-site');
-	if (
-		fetchSite === 'cross-site' &&
-		(event.url.pathname.startsWith('/api/local/') ||
-			event.url.pathname.startsWith('/api/branding/') ||
-			event.url.pathname === '/api/mcp' ||
-			event.url.pathname.startsWith('/api/oauth/'))
-	) {
-		return false;
+	const fetchSite = event.request.headers.get('sec-fetch-site')?.trim().toLowerCase() ?? '';
+	if (fetchSite === 'cross-site') {
+		const fetchMode = event.request.headers.get('sec-fetch-mode')?.trim().toLowerCase() ?? '';
+		const fetchDest = event.request.headers.get('sec-fetch-dest')?.trim().toLowerCase() ?? '';
+		const isTopLevelDocNav =
+			event.request.method === 'GET' &&
+			fetchMode === 'navigate' &&
+			fetchDest === 'document' &&
+			!event.url.pathname.startsWith('/api/');
+		if (!isTopLevelDocNav) {
+			return false;
+		}
 	}
 	if (!mutating.has(event.request.method)) return true;
 	const origin = event.request.headers.get('origin');

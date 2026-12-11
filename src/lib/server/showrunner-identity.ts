@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 
 import type { VerifiedShowrunnerIdentity } from '$lib/showrunner/contracts';
-import { requireSentinelActor, type SentinelPlatformActor } from '$lib/auth/platform-guards';
+import { requireSentinelActor, type SentinelPlatformActor } from '../auth/platform-guards';
 
 export type ShowrunnerIdentityResolutionCode =
 	| 'showrunner_authentication_required'

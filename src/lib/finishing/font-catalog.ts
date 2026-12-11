@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { ResolvedTextStyle, TextFontFamily, TextFontWeight } from './contracts.ts';
 
 export interface FontFamilyOption {

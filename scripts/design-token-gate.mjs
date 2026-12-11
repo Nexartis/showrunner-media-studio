@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+ * SPDX-License-Identifier: MIT
  *
  * design-token-gate — the debt ratchet for palette and shape drift.
  *
@@ -82,6 +82,7 @@ export const PINNED = {
 	"src/lib/components/studio/auth/EnvironmentBadge.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/auth/EnvironmentSwitcher.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/auth/ShowrunnerBadge.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
+	"src/lib/components/studio/auth/ShowrunnerPairingModal.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/auth/ShowrunnerPicker.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/auth/SignInPanel.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },
 	"src/lib/components/studio/BrandingReview.svelte": { hex: 0, colorFunctions: 0, namedColors: 0, rawBorderRadius: 0, rawBoxShadow: 0, total: 0 },

@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: MIT
+name: Bug Report
+description: Report a bug in AIMVS Showrunner Media Studio
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you for reporting an issue. Please share enough detail so contributors can reproduce it locally.
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - macOS (Apple Silicon)
+        - Linux / Omarchy (ARM64)
+        - Linux / Omarchy (x86_64)
+        - Windows 11 (x64)
+        - Source / Cloudflare Worker
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App Version / Commit
+      placeholder: "e.g. v0.1.0 or git rev-parse --short HEAD"
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: "1. Launch Showrunner Media Studio\n2. ...\n3. ..."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Actual Behavior
+    validations:
+      required: true

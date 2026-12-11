@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { RequestHandler } from './$types';
 
 import type { LocalProjectBundleV1 } from '$lib/server/local-sqlite';

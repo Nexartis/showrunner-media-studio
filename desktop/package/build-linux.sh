@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 #
 # Showrunner Media Studio — self-contained Linux & Omarchy (Arch + Hyprland/Wayland)
@@ -145,6 +145,12 @@ chmod 755 "${STAGE}/bin/${APP_NAME}"
 cp -a "${RUNTIME_SRC}" "${STAGE}/StudioRuntime"
 node "${REPO_DIR}/scripts/stage-portable-node.mjs" "${STAGE}/StudioRuntime/node"
 
+for doc in LICENSE NOTICE README.md; do
+	if [ -f "${REPO_DIR}/${doc}" ]; then
+		cp "${REPO_DIR}/${doc}" "${STAGE}/${doc}"
+	fi
+done
+
 if [ -f "${REPO_DIR}/static/assets/app-icon-1024.png" ]; then
 	cp "${REPO_DIR}/static/assets/app-icon-1024.png" "${STAGE}/share/icons/hicolor/1024x1024/apps/${SLUG}.png"
 fi
@@ -152,7 +158,7 @@ fi
 # Launcher wrapper supporting Wayland / Hyprland / Omarchy and protocol URLs
 cat <<'LAUNCHER' > "${STAGE}/bin/showrunner-studio"
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+# SPDX-License-Identifier: MIT
 set -euo pipefail
 
 SELF_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
@@ -183,6 +189,27 @@ elif [ "${1:-}" = "--stop" ]; then
 fi
 
 export MEDIA_STUDIO_RUNTIME_ROOT="${ROOT_DIR}/StudioRuntime"
+ENV_FILE="${XDG_CONFIG_HOME:-${HOME}/.config}/showrunner-media-studio/env"
+if [ -f "${ENV_FILE}" ] && [ -z "${SHOWRUNNER_BASE_URL:-}" ]; then
+	while IFS='=' read -r key val; do
+		case "${key}" in
+			SHOWRUNNER_BASE_URL)
+				val="${val#\'}"
+				val="${val%\'}"
+				val="${val#\"}"
+				val="${val%\"}"
+				[ -n "${val}" ] && export SHOWRUNNER_BASE_URL="${val}"
+				;;
+			SHOWRUNNER_ALLOWED_ORIGINS)
+				val="${val#\'}"
+				val="${val%\'}"
+				val="${val#\"}"
+				val="${val%\"}"
+				[ -n "${val}" ] && export SHOWRUNNER_ALLOWED_ORIGINS="${val}"
+				;;
+		esac
+	done < "${ENV_FILE}"
+fi
 # Preserve Wayland / Hyprland / Omarchy app_id matching Desktop Entry StartupWMClass
 export GDK_BACKEND="${GDK_BACKEND:-wayland,x11}"
 # Prevent blank grey WebKitGTK 2.42+ windows on Wayland / Apple Silicon GPUs
@@ -212,20 +239,54 @@ DESKTOP
 # Standalone user-local installer (works with zero repo / pnpm checkout)
 cat <<'INSTALLER' > "${STAGE}/install.sh"
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 set -euo pipefail
+
+SITE_URL=""
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--site-url)
+			SITE_URL="${2:-}"
+			shift 2
+			;;
+		--site-url=*)
+			SITE_URL="${1#*=}"
+			shift
+			;;
+		*)
+			shift
+			;;
+	esac
+done
 
 BUNDLE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_ROOT="${HOME}/.local/share/showrunner-mediastudio"
 BIN_DIR="${HOME}/.local/bin"
 APPS_DIR="${HOME}/.local/share/applications"
 ICON_DIR="${HOME}/.local/share/icons/hicolor/1024x1024/apps"
+ENV_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/showrunner-media-studio"
 
 echo "=== Installing Showrunner Media Studio (Linux / Omarchy) ==="
-mkdir -p "${INSTALL_ROOT}" "${BIN_DIR}" "${APPS_DIR}" "${ICON_DIR}"
+mkdir -p "${INSTALL_ROOT}" "${BIN_DIR}" "${APPS_DIR}" "${ICON_DIR}" "${ENV_DIR}"
 
 rm -rf "${INSTALL_ROOT}/bin" "${INSTALL_ROOT}/StudioRuntime"
 cp -a "${BUNDLE_DIR}/bin" "${INSTALL_ROOT}/bin"
 cp -a "${BUNDLE_DIR}/StudioRuntime" "${INSTALL_ROOT}/StudioRuntime"
+for doc in LICENSE NOTICE README.md; do
+	[ -f "${BUNDLE_DIR}/${doc}" ] && cp "${BUNDLE_DIR}/${doc}" "${INSTALL_ROOT}/${doc}"
+done
+
+if [ -n "${SITE_URL}" ]; then
+	if [[ "${SITE_URL}" =~ ^https://[^[:space:]\'\"\$\\\`]+$ ]] || [[ "${SITE_URL}" =~ ^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(/[^[:space:]\'\"\$\\\`]*)?$ ]]; then
+		SITE_URL="${SITE_URL%/}"
+		printf "SHOWRUNNER_BASE_URL='%s'\n" "${SITE_URL}" > "${ENV_DIR}/env"
+		chmod 600 "${ENV_DIR}/env"
+		echo "Saved default Showrunner Cubi URL: ${SITE_URL}"
+	else
+		echo "Error: --site-url must be an https:// origin or loopback http:// origin." >&2
+		exit 1
+	fi
+fi
 
 ln -sf "${INSTALL_ROOT}/bin/showrunner-studio" "${BIN_DIR}/showrunner-studio"
 if [ -f "${BUNDLE_DIR}/share/icons/hicolor/1024x1024/apps/showrunner-mediastudio.png" ]; then
@@ -293,14 +354,14 @@ fi
 # Arch Linux / Omarchy PKGBUILD (installs cleanly into /opt/showrunner-mediastudio)
 PKGVER="${VERSION//-/.}"
 cat <<PKGBUILD > "${PKGBUILD_OUT}"
-# Maintainer: Nexartis <ops@nexartis.com>
+# Maintainer: Nexartis <open-source@nexartis.com>
 pkgname=showrunner-mediastudio-bin
 pkgver=${PKGVER}
 pkgrel=1
-pkgdesc="Showrunner Media Studio — multi-Showrunner video intake, download monitor, branding, and compilation workstation"
+pkgdesc="AIMVS Showrunner Media Studio — multi-Showrunner video intake, download monitor, branding, and compilation workstation"
 arch=('${ARCH}')
-url="https://nexartis.com"
-license=('custom:Nexartis-Proprietary')
+url="https://github.com/Nexartis/showrunner-media-studio"
+license=('MIT')
 depends=('ffmpeg' 'webkit2gtk-4.1' 'gtk3')
 optdepends=('libva: VA-API hardware video encoding' 'nvidia-utils: NVIDIA NVENC hardware encoding')
 source=("${BUNDLE_BASE}.tar.gz")
@@ -310,6 +371,11 @@ package() {
 	cd "\${srcdir}/${BUNDLE_BASE}"
 	install -dm755 "\${pkgdir}/opt/${SLUG}"
 	cp -a bin StudioRuntime "\${pkgdir}/opt/${SLUG}/"
+	for doc in LICENSE NOTICE README.md; do
+		if [ -f "\${doc}" ]; then
+			install -Dm644 "\${doc}" "\${pkgdir}/usr/share/licenses/\${pkgname}/\${doc}"
+		fi
+	done
 	install -dm755 "\${pkgdir}/usr/bin"
 	ln -s "/opt/${SLUG}/bin/showrunner-studio" "\${pkgdir}/usr/bin/showrunner-studio"
 	install -Dm644 "share/applications/${SLUG}.desktop" "\${pkgdir}/usr/share/applications/${SLUG}.desktop"
@@ -318,6 +384,16 @@ package() {
 	fi
 }
 PKGBUILD
+
+RELEASE_ARCH="x64"
+[ "${ARCH}" = "aarch64" ] && RELEASE_ARCH="arm64"
+RELEASE_LINUX_DIR="${REPO_DIR}/dist/linux"
+mkdir -p "${RELEASE_LINUX_DIR}"
+cp "${TARBALL}" "${RELEASE_LINUX_DIR}/showrunner-media-studio-${VERSION}-linux-${RELEASE_ARCH}.tar.gz"
+cp "${TARBALL}" "${RELEASE_LINUX_DIR}/showrunner-media-studio-linux-${RELEASE_ARCH}.tar.gz"
+printf '%s  showrunner-media-studio-%s-linux-%s.tar.gz\n' "${DIGEST}" "${VERSION}" "${RELEASE_ARCH}" > "${RELEASE_LINUX_DIR}/showrunner-media-studio-${VERSION}-linux-${RELEASE_ARCH}.tar.gz.sha256"
+printf '%s  showrunner-media-studio-linux-%s.tar.gz\n' "${DIGEST}" "${RELEASE_ARCH}" > "${RELEASE_LINUX_DIR}/showrunner-media-studio-linux-${RELEASE_ARCH}.tar.gz.sha256"
+cp "${PKGBUILD_OUT}" "${RELEASE_LINUX_DIR}/PKGBUILD"
 
 node - "${RECEIPT}" "${VERSION}" "${ARCH}" "${DIGEST}" "${BYTES}" "${TARBALL}" "${SIGNED}" <<'JSON'
 const [, , out, version, arch, sha, bytes, artifact, signedStr] = process.argv;

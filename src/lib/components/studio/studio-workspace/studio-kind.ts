@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import type { StudioProjectKind } from '$lib/local/contracts';
 
 const LABELS: Record<StudioProjectKind, string> = {

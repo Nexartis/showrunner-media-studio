@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import Dexie, { type Table } from 'dexie';
 
 import type {

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createDefaultFinishingProfile } from '$lib/finishing';

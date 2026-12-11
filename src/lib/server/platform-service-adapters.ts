@@ -1,4 +1,5 @@
-import type { AgentEvent } from '@nexartis/agent-events';
+// SPDX-License-Identifier: MIT
+import type { AgentEvent } from '$lib/platform/contracts/agent-events';
 
 import type { ServerAuthorityDecisionResolver } from '$lib/auth/platform-guards';
 import type {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Unified Clip Generation model catalog (absorbed from ClipSmith).
 // One row per selectable model with an explicit capability matrix so UI and MCP
 // only offer controls the model understands.

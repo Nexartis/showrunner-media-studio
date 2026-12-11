@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * DJ Sets — build exact 30:00 compilation drafts from a branded collection.
  *
@@ -40,8 +41,7 @@ const run = promisify(execFile);
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = dirname(HERE);
 const SOURCE =
-	process.env.DJ_SETS_SOURCE ??
-	'/Users/tony/Desktop/My Cubicle OS/ai-music-video-show-broadcast-builder/source-media/lunavega-root-2026-11-21-plus';
+	process.env.DJ_SETS_SOURCE ?? join(REPO, '.media-studio', 'source-media', 'collection');
 const OUT =
 	process.env.DJ_SETS_OUT ?? join(REPO, '.media-studio', 'artifacts', 'dj-sets-drafts');
 const PLANS = process.env.DJ_SETS_PLANS ?? join(OUT, 'plans');

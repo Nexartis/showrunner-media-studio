@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 export type CloudReviewDecision = 'approve' | 'reject';
 export type CloudProjectionStatus = 'visible' | 'pending';
 

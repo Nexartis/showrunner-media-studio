@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // Persistent desktop Showrunner connection & CAPTCHA-free Sentinel passwordless
@@ -281,8 +281,7 @@ export function readStoredDesktopSession(
 			typeof raw.email !== 'string' ||
 			typeof raw.accessToken !== 'string' ||
 			!raw.accessToken.trim() ||
-			typeof raw.refreshToken !== 'string' ||
-			!raw.refreshToken.trim()
+			typeof raw.refreshToken !== 'string'
 		) {
 			return null;
 		}
@@ -577,6 +576,13 @@ export async function refreshDesktopShowrunnerTokens(options: {
 				ok: false,
 				code: 'showrunner_auth_required',
 				message: 'No desktop Showrunner session is connected.'
+			};
+		}
+		if (!current.refreshToken.trim()) {
+			return {
+				ok: false,
+				code: 'showrunner_refresh_missing',
+				message: 'Paired session has no refresh token; please re-pair from your Showrunner site.'
 			};
 		}
 		// If disk already has a fresher token than the stale caller passed in, reuse it!

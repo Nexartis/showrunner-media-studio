@@ -6,5 +6,6 @@
 	"description": "Shared Nexartis FFmpeg/VideoToolbox loudness mastering, render-port, and broadcast QC contracts.",
 	"exports": {
 		".": "./src/index.ts"
-	}
+	},
+	"license": "MIT"
 }

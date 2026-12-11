@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { DJ_MIX_BRANDING_SCHEMA, type DjMixDraft, type DjMixTrack } from './contracts.ts';
 
 type LowerThirdStyle = 'clean' | 'panel' | 'edge';

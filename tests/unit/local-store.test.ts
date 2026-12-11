@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import 'fake-indexeddb/auto';
 
 import { afterEach, describe, expect, it } from 'vitest';

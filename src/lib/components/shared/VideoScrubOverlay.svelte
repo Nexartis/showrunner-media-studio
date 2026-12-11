@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <!-- Copyright (c) 2026 Nexartis, LLC. All rights reserved. -->
 <!--
   Unobstructed, razor-minimal translucent scrub bar for broadcast video review.

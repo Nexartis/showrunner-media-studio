@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 
 # macOS distribution — Showrunner Media Studio desktop
 
@@ -23,12 +23,10 @@ only builds the bundle, stages the DMG, and reads the result back.
 ## Run it
 
 ```sh
-export CUBICLE_WORKSPACE=/Users/tony/Documents/aimvc-automation
-export APPLE_SIGNING_IDENTITY="Developer ID Application: Tony Rose (H74PYNU4D9)"
-export APPLE_NOTARY_PROFILE=cubicle-os-notary
+export APPLE_SIGNING_IDENTITY="Developer ID Application: <Your Name> (<APPLE_TEAM_ID>)"
+export APPLE_NOTARY_PROFILE="<your-notarytool-keychain-profile>"
 
-pnpm run desktop:package:plan    # compose + print; executes nothing
-pnpm run desktop:package:mac     # build → sign → notarize → staple → assess
+pnpm run package:macos            # self-contained MIT DMG (ad-hoc, signed, or notarized)
 ```
 
 `--sign-only` builds, signs and produces a signed DMG but skips notarization.
@@ -118,11 +116,9 @@ appropriate. Software encoding still requires working media tools.
 ## Credentials are account-level, per-app is just a rebuild
 
 The Developer ID identity and the notary profile are account-scoped and stable.
-A new version changes only the artifact: rebuild, re-run the same command. The
-identity string (`Developer ID Application: Tony Rose (H74PYNU4D9)`, team
-`H74PYNU4D9`) is the same one Cubicle OS uses; the notary profile is
-`cubicle-os-notary` (App Store Connect key `G5SFN325KS`, issuer
-`f685772b-c237-4854-ac4e-b31c9fab8281`).
+A new version changes only the artifact: rebuild, re-run the same command with your
+configured `APPLE_SIGNING_IDENTITY` (`Developer ID Application: <Team Name> (<APPLE_TEAM_ID>)`)
+and `APPLE_NOTARY_PROFILE` (`xcrun notarytool store-credentials`).
 
 Never regenerate the signing key to "fix" a certificate: the certificate binds
 to the key that produced the CSR. A new CSR from the SAME key is fine.
@@ -131,7 +127,7 @@ to the key that produced the CSR. A new CSR from the SAME key is fine.
 
 | Leg | Result |
 | --- | --- |
-| `security find-identity -v -p codesigning` | 1 valid: `Developer ID Application: Tony Rose (H74PYNU4D9)` |
+| `security find-identity -v -p codesigning` | Verified with valid `Developer ID Application: <Team Name> (<APPLE_TEAM_ID>)` |
 | App sign (inside-out, hardened runtime, timestamp, allow-jit) | ok — nested `libruntime.dylib` and `laufey_webview` signed, `codesign --verify --strict` valid, satisfies its Designated Requirement |
 | Entitlements readback | exactly `com.apple.security.cs.allow-jit` |
 | DMG (UDZO, app + `/Applications` symlink) | built, signed, `codesign --verify --strict` valid |
@@ -147,7 +143,7 @@ Accept the Apple Developer Program License Agreement — App Store Connect →
 Accepting is the account holder's act; no CLI path exists. Then:
 
 ```sh
-APPLE_NOTARY_PROFILE=cubicle-os-notary pnpm run desktop:package:mac
+APPLE_NOTARY_PROFILE="$APPLE_NOTARY_PROFILE" pnpm run desktop:package:mac
 ```
 
 Notarization typically takes a few minutes; the script submits both the `.app`

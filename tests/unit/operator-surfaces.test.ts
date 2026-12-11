@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { describe, expect, it } from 'vitest';
 import FinishingWorkspace from '../../src/lib/components/studio/FinishingWorkspace.svelte';
 import GenerationStatus from '../../src/lib/components/studio/GenerationStatus.svelte';

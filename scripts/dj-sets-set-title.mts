@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * Set a compilation title in the editor state (carries to render metadata and
  * the delivery/split-sheet flow).

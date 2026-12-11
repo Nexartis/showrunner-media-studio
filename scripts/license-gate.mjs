@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-// GENERATED TWIN — do not edit. Owner: nexartis-ozzydev/bin/ozzydev-license-gate.mjs
-// owner_version: 1.0.0 · owner_sha256: 8269259f18da3658cf4d37d5d0200f6b9eb7269e306c88c311d5229a50603485
+// SPDX-License-Identifier: MIT
 /**
- * License gate — proprietary/copyright conformance gate (Fleet Hardening v1).
+ * License gate — MIT & REUSE conformance gate.
  *
  * OWNER of the per-repo `scripts/license-gate.mjs` twin. The twin is written
  * ONLY by `bin/ozzydev-license-scaffold.mjs`, which stamps it with this file's
@@ -11,8 +10,8 @@
  * any repo with zero cross-repo dependency.
  *
  * Checks, for a repo:
- *   1. `LICENSE` present and pointing at `LICENSES/`.
- *   2. `LICENSES/LicenseRef-Nexartis-Proprietary.txt` present.
+ *   1. `LICENSE` present (MIT License).
+ *   2. `LICENSES/MIT.txt` present.
  *   3. `NOTICE` present.
  *   4. `REUSE.toml` present (REUSE v3.3-compatible bulk declarations).
  *   5. `package.json` license field is the sanctioned non-SPDX form
@@ -34,11 +33,11 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const SCHEMA = 'ozzydev-license-gate/v1';
-export const VERSION = '1.0.0';
-export const PROPRIETARY_REF = 'LicenseRef-Nexartis-Proprietary';
-export const PROPRIETARY_TEXT_PATH = 'LICENSES/LicenseRef-Nexartis-Proprietary.txt';
-export const NPM_LICENSE_FIELD = 'SEE LICENSE IN LICENSE';
+export const SCHEMA = 'showrunner-media-studio-license-gate/v2';
+export const VERSION = '2.0.0';
+export const EXPECTED_SPDX = 'MIT';
+export const LICENSE_TEXT_PATH = 'LICENSES/MIT.txt';
+export const NPM_LICENSE_FIELD = 'MIT';
 
 const USAGE =
 	'usage: node bin/ozzydev-license-gate.mjs [--repo <path>] [--json] [--strict] [--help]';
@@ -266,20 +265,21 @@ export function runGate(repo = process.cwd()) {
 	}
 	const findings = [];
 	const lic = join(root, 'LICENSE');
+	const DISALLOWED_SPDX = ['LicenseRef-Nexartis-', 'Proprietary'].join('');
 	if (!existsSync(lic)) {
 		findings.push({ class: 'license_missing', detail: 'LICENSE not found at repo root' });
 	} else {
 		const body = readFileSync(lic, 'utf8');
-		const covered = /LICENSES\//.test(body) || /LicenseRef-Nexartis-Proprietary/.test(body);
+		const covered = /MIT License/i.test(body) && !body.includes(DISALLOWED_SPDX);
 		if (!covered) {
 			findings.push({
 				class: 'license_pointer_missing',
-				detail: 'LICENSE does not point at LICENSES/ or the Nexartis proprietary ref'
+				detail: 'LICENSE must contain the MIT License without proprietary references'
 			});
 		}
 	}
 	for (const [p, cls] of [
-		[PROPRIETARY_TEXT_PATH, 'license_text_missing'],
+		[LICENSE_TEXT_PATH, 'license_text_missing'],
 		['NOTICE', 'notice_missing'],
 		['REUSE.toml', 'reuse_toml_missing']
 	]) {
@@ -318,11 +318,29 @@ export function runGate(repo = process.cwd()) {
 	const globs = annotations.flatMap((a) => a.paths.map((p) => globToRegExp(p)));
 	const tracked = gitTracked(root);
 	const uncovered = [];
+	const proprietaryRefs = [];
 	for (const rel of tracked) {
 		const abs = join(root, rel);
+		if (rel !== 'scripts/license-gate.mjs' && rel !== 'scripts/audit-open-source.mjs') {
+			try {
+				const text = readFileSync(abs, 'utf8');
+				if (text.includes(DISALLOWED_SPDX)) {
+					proprietaryRefs.push(rel);
+				}
+			} catch {
+				// ignore binary/unreadable
+			}
+		}
 		if (hasSpdxHeader(abs)) continue;
 		if (globs.some((g) => g.test(rel))) continue;
 		uncovered.push(rel);
+	}
+	if (proprietaryRefs.length > 0) {
+		findings.push({
+			class: 'proprietary_license_remnant',
+			detail: `${proprietaryRefs.length} tracked file(s) still reference legacy proprietary SPDX`,
+			files: proprietaryRefs.slice(0, 25)
+		});
 	}
 	const headerFindings = uncovered.length;
 	if (headerFindings > 0) {

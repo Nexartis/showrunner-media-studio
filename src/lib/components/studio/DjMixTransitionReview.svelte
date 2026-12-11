@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import type { DjMixDraft } from '$lib/dj-mix/contracts';
 	import { productionTransitionTreatments, type DjMixProduction } from '$lib/dj-mix/production';

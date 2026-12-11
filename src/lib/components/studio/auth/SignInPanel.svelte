@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { envBadgeLabel, SIGN_IN_COPY } from './environment';

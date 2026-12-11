@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // Portable Showrunner Studio Configuration & Data Bundle (`showrunner-studio-profile/v1`).
@@ -214,7 +214,7 @@ function resolveStudioVersion(): string {
 	} catch {
 		// ignore
 	}
-	return '1.0.0-rc.0';
+	return '1.0.0';
 }
 
 function resolveShowCompilerDir(runtimeEnv: Record<string, unknown>): string {

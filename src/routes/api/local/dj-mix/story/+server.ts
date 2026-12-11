@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { createDjMixStoryService } from '$lib/server/dj-mix-story';
 import { DjMixDraftError } from '$lib/server/dj-mix-drafts';

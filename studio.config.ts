@@ -13,7 +13,7 @@ import type { Config } from '@sveltejs/kit/vite';
 const target = process.env.STUDIO_ADAPTER === 'node' ? 'node' : 'cloudflare';
 const adapter = target === 'node' ? adapterNode({ out: 'build' }) : adapterCloudflare();
 
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 
 const authHarnessPlane = process.env.MEDIA_STUDIO_AUTH_HARNESS_PLANE;
 if (authHarnessPlane && !['local', 'dev', 'prod'].includes(authHarnessPlane)) {

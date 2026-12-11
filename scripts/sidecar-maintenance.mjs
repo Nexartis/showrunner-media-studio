@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import Database from 'better-sqlite3';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';

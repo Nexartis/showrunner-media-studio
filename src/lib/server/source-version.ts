@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 const SOURCE_SHA_PATTERN = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u;
 
 interface CloudflareVersionMetadata {

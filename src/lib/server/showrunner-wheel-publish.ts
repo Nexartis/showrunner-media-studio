@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // End-to-End Compilation Broadcast Publisher.
@@ -14,7 +14,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, openAsBlob, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
-import { UploadPipeline } from '@nexartis/ric-sdk/core';
+import { UploadPipeline } from './ric-upload-pipeline';
 import { writeJsonAtomic } from './atomic-file';
 import {
 	absorbDesktopSetCookieRotation,

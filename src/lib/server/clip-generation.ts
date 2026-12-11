@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Server-side Clip Generation service wiring @nexartis/media-generation
 // (absorbed ClipSmith layer) into AIMVS Media Studio.
 

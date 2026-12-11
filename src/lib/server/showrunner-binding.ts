@@ -1,5 +1,5 @@
+// SPDX-License-Identifier: MIT
 import { mergeDefinedRuntimeEnv } from '../config/runtime';
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 /**
  * The one client for the Showrunner remote plane.
  *
@@ -21,6 +21,7 @@ import { mergeDefinedRuntimeEnv } from '../config/runtime';
 import * as privateEnv from '$app/env/private';
 import {
 	PLANE_ORIGINS,
+	parseExtraShowrunnerOrigins,
 	resolveRemotePlane,
 	type RemotePlane,
 	type SelectableEnv,
@@ -825,6 +826,15 @@ export function resolvePlaneForLocals(
 }
 
 /** The origin allowlist for the plane actually selected. */
-export function planeOrigins(plane: RemotePlane): readonly string[] {
-	return Array.from(PLANE_ORIGINS[plane.target]);
+export function planeOrigins(
+	plane: RemotePlane,
+	extraAllowedOrigins: unknown = typeof process !== 'undefined'
+		? process.env.SHOWRUNNER_ALLOWED_ORIGINS
+		: undefined
+): readonly string[] {
+	const merged = new Set(PLANE_ORIGINS[plane.target]);
+	for (const extra of parseExtraShowrunnerOrigins(extraAllowedOrigins)) {
+		merged.add(extra);
+	}
+	return Array.from(merged);
 }

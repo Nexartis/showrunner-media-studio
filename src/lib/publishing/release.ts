@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { z } from 'zod';
 export const PUBLISHING_DRAFT_SCHEMA = 'showrunner-publishing-draft/v1';
 export const PUBLISHING_RELEASE_SCHEMA = 'showrunner-publishing-release/v1';

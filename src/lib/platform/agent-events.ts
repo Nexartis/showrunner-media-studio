@@ -1,9 +1,10 @@
+// SPDX-License-Identifier: MIT
 import {
 	AGENT_EVENTS_VERSION,
 	type AgentEvent,
 	type JobProgressStatus,
 	type RiskClass
-} from '@nexartis/agent-events';
+} from './contracts/agent-events';
 
 interface EventIdentity {
 	id: string;

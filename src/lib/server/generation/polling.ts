@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { ProviderJobStatus } from './types';
 
 export const PROVIDER_POLL_BASE_MS = 30_000;

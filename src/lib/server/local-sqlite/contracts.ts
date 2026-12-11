@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { GenerationState } from '../generation/state.ts';
 import type { FinishingManifest, MediaProbe, QualityFinding } from '../../media/contracts.ts';
 import type { FinishingProfile as StudioFinishingProfile } from '../../finishing/contracts.ts';

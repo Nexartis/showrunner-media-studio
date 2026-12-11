@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Per-model fal input key mapper (absorbed from ClipSmith).
 
 import { getClipModel } from './catalog.ts';

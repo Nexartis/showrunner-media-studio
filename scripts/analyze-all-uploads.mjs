@@ -1,9 +1,9 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-const baseDir = '/Users/aimvc-base-station/NEXARTIS/AIMVC-BaseStation';
-const testDir = resolve(baseDir, '_WORKSPACE-DOCS/aimvs-test-run-20260917');
+const baseDir = process.env.AIMVS_TEST_RUN_BASE_DIR || resolve(process.cwd(), '.media-studio');
+const testDir = resolve(baseDir, 'test-run');
 const showrunnerUploads = join(testDir, 'showrunner-uploads');
 
 const files = [

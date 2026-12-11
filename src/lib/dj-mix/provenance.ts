@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { z } from 'zod';
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const id = z.string().min(1).max(300);

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Pure batch shot planner (absorbed from ClipSmith).
 
 import type { Intent } from './router.ts';

@@ -1,4 +1,5 @@
-import { canonicaliseJson, type ReceiptEnvelope } from '@nexartis/receipts/portable';
+// SPDX-License-Identifier: MIT
+import { canonicaliseJson, type ReceiptEnvelope } from './contracts/receipts';
 
 export type MediaStudioReceiptOperation =
 	| 'generation_submitted'

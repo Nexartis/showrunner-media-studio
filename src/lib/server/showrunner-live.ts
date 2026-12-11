@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { existsSync, readFileSync } from 'node:fs';
 import type { ShowrunnerContentItem } from '$lib/showrunner/contracts';
 import { readBoundedJsonResponse, validateSiteOrigin } from './showrunner-directory';

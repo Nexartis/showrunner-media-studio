@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { json, type RequestHandler } from '@sveltejs/kit';
 
 import {

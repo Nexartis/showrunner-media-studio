@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { dirname, join } from "node:path";
 import process from "node:process";
 import { probeHttpOrigin } from "./attach.ts";
@@ -608,9 +608,18 @@ export function createDesktopHandler(
       }
     }
 
-    // Reject cross-site browser requests early (CSRF / DNS-rebinding defense in depth)
+    // Reject cross-site browser requests early (CSRF / DNS-rebinding defense in depth),
+    // while allowing top-level document GET navigations (e.g. 1-click browser AEAD
+    // pairing handoff opened via window.open from a Showrunner Cubi v2 tab).
     if (req.headers.get("sec-fetch-site") === "cross-site") {
-      return new Response("Forbidden cross-site request", { status: 403 });
+      const isTopLevelDocNav =
+        req.method === "GET" &&
+        req.headers.get("sec-fetch-mode") === "navigate" &&
+        req.headers.get("sec-fetch-dest") === "document" &&
+        !url.pathname.startsWith("/api/");
+      if (!isTopLevelDocNav) {
+        return new Response("Forbidden cross-site request", { status: 403 });
+      }
     }
 
     // Origin header verification for CSRF/cross-origin protection
