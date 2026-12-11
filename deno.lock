@@ -56,7 +56,7 @@
         "npm:typescript-eslint@8.68.0",
         "npm:typescript@6.0.3",
         "npm:vite@8.2.4",
-        "npm:vitest@4.1.11",
+        "npm:vitest@4.1.12",
         "npm:wrangler@4.125.0",
         "npm:y-websocket@3.1.0",
         "npm:yjs@13.6.32",
