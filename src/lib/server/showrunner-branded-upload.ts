@@ -21,7 +21,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, openAsBlob, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import { promisify } from 'node:util';
-import { UploadPipeline } from '$lib/server/ric-upload-pipeline';
+import { UploadPipeline } from './ric-upload-pipeline';
 import { listBrandingReviews, type BrandingReviewItem } from './branding-service';
 import { sha256FileSync } from './branding-inventory';
 import {

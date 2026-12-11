@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { RequestEvent } from '@sveltejs/kit';
-import { stripTrailingSlashes } from '$lib/collaboration/kraken-client';
+import { stripTrailingSlashes } from '../collaboration/kraken-client';
 
 export interface KrakenHandlersOptions {
 	app_id: string;

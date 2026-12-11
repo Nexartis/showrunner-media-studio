@@ -14,7 +14,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, openAsBlob, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
-import { UploadPipeline } from '$lib/server/ric-upload-pipeline';
+import { UploadPipeline } from './ric-upload-pipeline';
 import { writeJsonAtomic } from './atomic-file';
 import {
 	absorbDesktopSetCookieRotation,

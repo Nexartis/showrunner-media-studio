@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { KrakenClient, type KrakenRoom } from '$lib/collaboration/kraken-client';
+import { KrakenClient, type KrakenRoom } from './kraken-client';
 import * as Y from 'yjs';
 
 import { parseMediaStudioRoomId } from './kraken-room';

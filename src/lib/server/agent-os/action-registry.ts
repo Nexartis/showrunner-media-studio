@@ -15,7 +15,7 @@ import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { coinReceiptId } from '$lib/platform/contracts/receipts';
+import { coinReceiptId } from '../../platform/contracts/receipts';
 import {
 	approveArticle,
 	createOrFindTopic,

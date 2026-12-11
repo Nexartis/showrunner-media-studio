@@ -9,7 +9,7 @@ import type {
 	PublishResponse,
 	UploadMetadata,
 	UploadPipelineConfig
-} from '$lib/platform/contracts/ric-types';
+} from '../platform/contracts/ric-types';
 
 const CANONICAL_CONTENT_DID_PREFIX = 'did:webvh:';
 const CONTENT_DID_SEGMENT = ':content:';

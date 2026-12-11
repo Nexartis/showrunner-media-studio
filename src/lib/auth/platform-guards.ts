@@ -4,7 +4,7 @@ import {
 	isAuthorizationDetail,
 	type AuthorityDecisionV1,
 	type RiskClass
-} from '$lib/platform/contracts/authority-contracts';
+} from '../platform/contracts/authority-contracts';
 
 export interface SentinelPlatformActor {
 	isAuthenticated: boolean;
