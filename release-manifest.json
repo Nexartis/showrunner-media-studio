@@ -1,7 +1,7 @@
 {
 	"service": "musicvideoshow-media-studio",
 	"package_name": "showrunner-media-studio",
-	"version": "1.0.0-rc.0",
+	"version": "1.0.0",
 	"runtime": "cloudflare-workers",
 	"local": {
 		"host": "127.0.0.1",

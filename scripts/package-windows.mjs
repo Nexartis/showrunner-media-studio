@@ -21,7 +21,7 @@ import { stagePortableNode } from './stage-portable-node.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
-const version = pkg.version || '1.0.0-rc.0';
+const version = pkg.version || '1.0.0';
 const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
 const skipBuild = process.argv.includes('--skip-build');
 const bundleName = `showrunner-media-studio-${version}-win32-${arch}`;

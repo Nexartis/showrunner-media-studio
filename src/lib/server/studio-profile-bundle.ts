@@ -214,7 +214,7 @@ function resolveStudioVersion(): string {
 	} catch {
 		// ignore
 	}
-	return '1.0.0-rc.0';
+	return '1.0.0';
 }
 
 function resolveShowCompilerDir(runtimeEnv: Record<string, unknown>): string {
