@@ -126,7 +126,7 @@ jobs:
       - name: Prove web Worker startup
         run: pnpm run check:startup:web
       - name: Upload web Worker startup proof
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: startup-proof-web
           path: dist-ci/web/
@@ -150,7 +150,7 @@ jobs:
       - name: Prove generation Worker startup
         run: pnpm run check:startup:generation
       - name: Upload generation Worker startup proof
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: startup-proof-generation
           path: dist-ci/generation/
@@ -174,7 +174,7 @@ jobs:
       - name: Prove assets Worker startup
         run: pnpm run check:startup:assets
       - name: Upload assets Worker startup proof
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: startup-proof-assets
           path: dist-ci/assets/
@@ -202,7 +202,7 @@ jobs:
       - name: Prove quality Worker startup
         run: pnpm run check:startup:quality
       - name: Upload quality Worker startup proof
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: startup-proof-quality
           path: dist-ci/quality/
