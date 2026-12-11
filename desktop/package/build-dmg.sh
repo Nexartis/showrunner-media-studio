@@ -299,11 +299,13 @@ if [ "${NOTARIZE}" = "1" ]; then
 	xcrun stapler validate "${DMG}"
 	printf '\n== Gatekeeper readback ==\n'
 	spctl --assess --type open --context context:primary-signature -vvv "${DMG}"
-else
+elif [ "${SIGN_MODE}" = "developer-id" ]; then
 	printf '\n== codesign readback (dmg) ==\n'
 	codesign --verify --strict --verbose=2 "${DMG}"
 	printf '\n== Gatekeeper advisory (expected to refuse without notarization) ==\n'
 	spctl --assess --type open --context context:primary-signature -vvv "${DMG}" 2>&1 || true
+else
+	printf '\n== unsigned DMG (Developer ID unset; inner .app is ad-hoc signed and verified) ==\n'
 fi
 
 # --- 8-9. digest + machine-readable distribution receipt --------------------

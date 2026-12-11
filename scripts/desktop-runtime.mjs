@@ -62,9 +62,11 @@ function dirSize(path) {
 }
 
 console.log('== build (adapter-node, bundled deps) ==');
-const build = spawnSync('pnpm', ['run', 'build'], {
+const PNPM_CMD = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
+const build = spawnSync(PNPM_CMD, ['run', 'build'], {
 	cwd: REPO,
 	stdio: 'inherit',
+	shell: process.platform === 'win32',
 	env: { ...process.env, STUDIO_ADAPTER: 'node' }
 });
 if (build.status !== 0)
@@ -186,8 +188,16 @@ for (const [entryRel, outName] of WORKER_ENTRIES) {
 		`--outfile=${outFile}`
 	];
 	const bundled = esbuildBin
-		? spawnSync(esbuildBin, esbuildArgs, { cwd: REPO, stdio: 'inherit' })
-		: spawnSync('pnpm', ['exec', 'esbuild', ...esbuildArgs], { cwd: REPO, stdio: 'inherit' });
+		? spawnSync(esbuildBin, esbuildArgs, {
+				cwd: REPO,
+				stdio: 'inherit',
+				shell: process.platform === 'win32'
+			})
+		: spawnSync(PNPM_CMD, ['exec', 'esbuild', ...esbuildArgs], {
+				cwd: REPO,
+				stdio: 'inherit',
+				shell: process.platform === 'win32'
+			});
 	if (bundled.status !== 0 || !existsSync(outFile)) {
 		fail(
 			'desktop_runtime_worker_bundle_failed',
