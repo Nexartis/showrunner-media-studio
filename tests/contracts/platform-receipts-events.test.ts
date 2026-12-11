@@ -1,6 +1,7 @@
+// SPDX-License-Identifier: MIT
 import { describe, expect, it, vi } from 'vitest';
 
-import { isAgentEvent } from '@nexartis/agent-events';
+import { isAgentEvent } from '../../src/lib/platform/contracts/agent-events';
 
 import {
 	assertAbiOptionChoiceRequest,

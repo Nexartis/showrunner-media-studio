@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Shared browser contract for the DJ Sets editor and player.
 (() => {
 'use strict';

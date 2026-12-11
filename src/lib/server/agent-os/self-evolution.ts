@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // Co-Drive Self-Evolution & Delivery Plane (`self-evolution.ts`).
@@ -643,7 +643,7 @@ export async function applySelfDevPatch(
 		if (/\.(?:ts|mts|js|mjs|svelte|css)$/u.test(relPath) && !file.content.includes('SPDX-License-Identifier:')) {
 			throw new SelfEvolutionError(
 				'spdx_header_required',
-				`New source file ${relPath} must include SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary header.`
+				`New source file ${relPath} must include SPDX-License-Identifier: MIT header.`
 			);
 		}
 		plannedCreates.push({ absPath, relPath, content: file.content });

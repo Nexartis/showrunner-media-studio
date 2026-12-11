@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: read
-  packages: read
 
 concurrency:
   group: media-studio-${{ github.workflow }}-${{ github.ref }}
@@ -32,11 +31,7 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: pnpm
-          registry-url: https://npm.pkg.github.com
       - run: pnpm install --frozen-lockfile
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
       - name: Generate gitignored build inputs (svelte-kit sync + wrangler types)
         run: |
           pnpm exec svelte-kit sync
@@ -74,11 +69,7 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          registry-url: https://npm.pkg.github.com
       - run: pnpm install --frozen-lockfile
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
       - name: Generate gitignored build inputs (svelte-kit sync + wrangler types)
         run: |
           pnpm exec svelte-kit sync
@@ -110,11 +101,7 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          registry-url: https://npm.pkg.github.com
       - run: pnpm install --frozen-lockfile
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
       - run: pnpm exec svelte-kit sync
       - run: pnpm run cf:typegen
       - run: pnpm run test:worker
@@ -131,11 +118,7 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          registry-url: https://npm.pkg.github.com
       - run: pnpm install --frozen-lockfile
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
       - name: Build web Worker
         run: pnpm run build
       - name: Dry-run web Worker deploy
@@ -161,11 +144,7 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          registry-url: https://npm.pkg.github.com
       - run: pnpm install --frozen-lockfile
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
       - name: Dry-run generation Worker deploy
         run: pnpm run deploy:dry-run:generation
       - name: Prove generation Worker startup
@@ -189,11 +168,7 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          registry-url: https://npm.pkg.github.com
       - run: pnpm install --frozen-lockfile
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
       - name: Dry-run assets Worker deploy
         run: pnpm run deploy:dry-run:assets
       - name: Prove assets Worker startup
@@ -217,11 +192,7 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          registry-url: https://npm.pkg.github.com
       - run: pnpm install --frozen-lockfile
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NEXARTIS_PACKAGES_READ_TOKEN || secrets.GITHUB_TOKEN }}
       - name: Generate gitignored build inputs (svelte-kit sync + wrangler types)
         run: |
           pnpm exec svelte-kit sync

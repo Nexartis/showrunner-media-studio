@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 export type RasterPreset = 'sd-480' | 'hd-720' | 'full-hd-1080';
 export type AspectRatio = '21:9' | '16:9' | '4:3' | '1:1' | '3:4' | '9:16' | 'source';
 export type OutputContainer = 'mp4' | 'mov';

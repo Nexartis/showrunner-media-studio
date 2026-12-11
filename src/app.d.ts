@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { ServerAuthorityDecisionResolver } from '$lib/auth/platform-guards';
 import type {
 	CloudGenerationAdmissionService,
@@ -6,7 +7,7 @@ import type {
 } from '$lib/server/generation/cloud-admission';
 import type { ControlPlaneStore } from '$lib/server/local-sqlite';
 import type { CloudReviewControlPlane } from '$lib/server/generation/cloud-review';
-import type { AgentEvent } from '@nexartis/agent-events';
+import type { AgentEvent } from '$lib/platform/contracts/agent-events';
 import type { StudioProjectAccessResolver } from '$lib/server/studio-project-access';
 import type { ShowrunnerIdentityState } from '$lib/showrunner/contracts';
 import type { ShowrunnerIdentityBindingResolver } from '$lib/server/showrunner-identity';

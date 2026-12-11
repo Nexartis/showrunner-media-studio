@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 export type OverlayAnchor = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'center';
 
 export interface OverlayTiming {

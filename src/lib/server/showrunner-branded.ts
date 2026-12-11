@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { unflatten } from 'devalue';
 import { readBoundedJsonResponse } from './showrunner-directory';
 

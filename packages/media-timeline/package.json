@@ -6,5 +6,6 @@
 	"description": "Dual-clock media timeline engine supporting Sequential Cue-Clock (App 1) and Master-Audio Beat-Grid (App 2).",
 	"exports": {
 		".": "./src/index.ts"
-	}
+	},
+	"license": "MIT"
 }

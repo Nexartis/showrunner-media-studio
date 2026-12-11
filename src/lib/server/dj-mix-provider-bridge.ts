@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { configuredCloudDjMixBridge } from './dj-mix-cloud-bridge.ts';

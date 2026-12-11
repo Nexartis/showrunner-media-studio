@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 export type PreferenceActionClass =
 	'read' | 'mutate' | 'device' | 'code-exec' | 'network' | 'destructive';
 

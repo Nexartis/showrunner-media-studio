@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { assert, assertEquals, assertThrows } from "jsr:@std/assert";
 import { join } from "node:path";
 import { brotliCompressSync, deflateSync, gzipSync, inflateSync } from "node:zlib";
@@ -787,5 +787,62 @@ Deno.test("updateDesktopInstanceLockPort syncs QuickJS ephemeral port for single
     assertEquals(probedPorts, [43081]);
   } finally {
     await Deno.remove(temp, { recursive: true });
+  }
+});
+
+Deno.test("createDesktopHandler allows top-level cross-site navigate GET for 1-click pairing while blocking cross-site API/POST", async () => {
+  const { createDesktopHandler } = await import("../src/server.ts");
+  const upstream = Deno.serve({ hostname: "127.0.0.1", port: 0 }, () =>
+    new Response("<html>ok</html>", { headers: { "content-type": "text/html" } })
+  );
+  const addr = upstream.addr as Deno.NetAddr;
+  try {
+    const handler = createDesktopHandler({
+      studioOrigin: `http://127.0.0.1:${addr.port}`,
+      desktopOrigin: "http://127.0.0.1:5180",
+    });
+
+    const navRes = await handler(
+      new Request("http://127.0.0.1:5180/?pair=1", {
+        method: "GET",
+        headers: {
+          host: "127.0.0.1:5180",
+          "sec-fetch-site": "cross-site",
+          "sec-fetch-mode": "navigate",
+          "sec-fetch-dest": "document",
+        },
+      }),
+    );
+    assertEquals(navRes.status, 200);
+    await navRes.body?.cancel();
+
+    const apiRes = await handler(
+      new Request("http://127.0.0.1:5180/api/local/showrunner/connection", {
+        method: "GET",
+        headers: {
+          host: "127.0.0.1:5180",
+          "sec-fetch-site": "cross-site",
+          "sec-fetch-mode": "cors",
+        },
+      }),
+    );
+    assertEquals(apiRes.status, 403);
+    await apiRes.body?.cancel();
+
+    const postRes = await handler(
+      new Request("http://127.0.0.1:5180/?pair=1", {
+        method: "POST",
+        headers: {
+          host: "127.0.0.1:5180",
+          "sec-fetch-site": "cross-site",
+          "sec-fetch-mode": "navigate",
+          "sec-fetch-dest": "document",
+        },
+      }),
+    );
+    assertEquals(postRes.status, 403);
+    await postRes.body?.cancel();
+  } finally {
+    await upstream.shutdown();
   }
 });

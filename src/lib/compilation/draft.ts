@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { z } from 'zod';
 import { MEDIA_COMPILATION_TRANSITIONS } from '../media/compilation';
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+# SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 #
 # Showrunner Media Studio — signed + notarized DMG builder for the Deno desktop shell.
@@ -39,12 +39,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DESKTOP_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_DIR="$(cd "${DESKTOP_DIR}/.." && pwd)"
 WORKSPACE_ROOT="${OZZYDEV_WORKSPACE_ROOT:-${CUBICLE_WORKSPACE:-}}"
+APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:-${APPLE_CODESIGN_IDENTITY:-}}"
+APPLE_NOTARY_PROFILE="${APPLE_NOTARY_PROFILE:-${APPLE_NOTARY_KEYCHAIN_PROFILE:-}}"
 
 APP_NAME="Showrunner-MediaStudio"
+APP_SLUG="showrunner-media-studio"
 APP="${DESKTOP_DIR}/${APP_NAME}.app"
 ENTITLEMENTS="${SCRIPT_DIR}/entitlements.plist"
-SIGN_TOOL="${WORKSPACE_ROOT}/nexartis-ozzydev/bin/ozzydev-artifact-sign.mjs"
+SIGN_TOOL="${WORKSPACE_ROOT:+${WORKSPACE_ROOT}/nexartis-ozzydev/bin/ozzydev-artifact-sign.mjs}"
 DIST_DIR="${DESKTOP_DIR}/dist"
+RELEASE_DIST_DIR="${REPO_DIR}/dist/macos"
 
 PLAN=0
 SIGN_ONLY=0
@@ -69,7 +73,8 @@ RECEIPT="${DIST_DIR}/${APP_NAME}-${VERSION}.receipt.json"
 # `--plan` must work on exactly the machine that has no certificate yet.
 status_of() { if [ -n "${1:-}" ]; then printf 'set'; else printf 'UNSET'; fi; }
 tool_status="absent"
-[ -f "${SIGN_TOOL}" ] && tool_status="present"
+[ -n "${SIGN_TOOL}" ] && [ -f "${SIGN_TOOL}" ] && tool_status="present (optional house seam)"
+[ "${tool_status}" = "absent" ] && tool_status="standalone codesign fallback"
 ent_status="absent"
 [ -f "${ENTITLEMENTS}" ] && ent_status="present"
 deno_status="absent"
@@ -103,39 +108,19 @@ if [ "${PLAN}" = "1" ]; then
 	exit 0
 fi
 
-# --- workspace + toolchain: loud refusals, never defaults -------------------
-if [ -z "${WORKSPACE_ROOT}" ]; then
-	refuse "ms_package_workspace_unresolved" \
-		"neither OZZYDEV_WORKSPACE_ROOT nor CUBICLE_WORKSPACE is set" \
-		"export CUBICLE_WORKSPACE=/absolute/path/to/cubicle-root (a silent default is a foreign-cubicle attach hazard)"
-fi
-if [ ! -d "${WORKSPACE_ROOT}" ]; then
-	refuse "ms_package_workspace_absent" "workspace root is not a directory: ${WORKSPACE_ROOT}"
-fi
-WORKSPACE_ROOT="$(cd "${WORKSPACE_ROOT}" && pwd)"
-if [ "${WORKSPACE_ROOT}" = "/" ] || [ "${WORKSPACE_ROOT}" = "${HOME}" ]; then
-	refuse "ms_package_workspace_too_broad" \
-		"workspace root resolves to ${WORKSPACE_ROOT} — a home or filesystem root is not a cubicle" \
-		"export CUBICLE_WORKSPACE=<abs-path-to-cubicle-root>"
-fi
-if [ ! -f "${SIGN_TOOL}" ]; then
-	refuse "ms_package_sign_tool_absent" \
-		"house signing tool not found: ${SIGN_TOOL}" \
-		"the workspace root must contain the nexartis-ozzydev clone; this script delegates signing and will not invent a parallel path"
-fi
+# --- workspace + toolchain: standalone OSS build, optional house signing ---
 if [ ! -f "${ENTITLEMENTS}" ]; then
 	refuse "ms_package_entitlements_absent" "entitlements plist not found: ${ENTITLEMENTS}"
 fi
-command -v deno >/dev/null 2>&1 || refuse "ms_package_deno_absent" "deno is not on PATH" "install deno 2.x (env-doctor skill)"
-if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
-	refuse "ms_package_signing_identity_unset" \
-		"APPLE_SIGNING_IDENTITY is unset — there is no ad-hoc fallback for a distributable artifact" \
-		"export APPLE_SIGNING_IDENTITY=\"Developer ID Application: <Team> (<TEAMID>)\" (docs/operations/macos-distribution.md)"
+command -v deno >/dev/null 2>&1 || refuse "ms_package_deno_absent" "deno is not on PATH" "install deno 2.x"
+
+SIGN_MODE="adhoc"
+if [ -n "${APPLE_SIGNING_IDENTITY}" ]; then
+	SIGN_MODE="developer-id"
 fi
-if [ "${SIGN_ONLY}" = "0" ] && [ -z "${APPLE_NOTARY_PROFILE:-}" ]; then
-	refuse "ms_package_notary_profile_unset" \
-		"APPLE_NOTARY_PROFILE is unset — notarization is not optional for a macOS 15+ distribution" \
-		"xcrun notarytool store-credentials \"<profile>\" then export APPLE_NOTARY_PROFILE=<profile>"
+NOTARIZE=0
+if [ "${SIGN_MODE}" = "developer-id" ] && [ "${SIGN_ONLY}" = "0" ] && [ -n "${APPLE_NOTARY_PROFILE}" ]; then
+	NOTARIZE=1
 fi
 
 # --- 1. build the .app through the EXISTING repo task -----------------------
@@ -145,7 +130,7 @@ fi
 printf '\n== app icons & deno desktop build ==\n'
 (cd "${REPO_DIR}" && node scripts/build-icons.mjs)
 rm -rf "${APP}"
-(cd "${DESKTOP_DIR}" && CUBICLE_WORKSPACE="${WORKSPACE_ROOT}" deno task build)
+(cd "${DESKTOP_DIR}" && deno task build)
 if [ ! -d "${APP}" ]; then
 	refuse "ms_package_app_absent" "expected bundle was not produced: ${APP}"
 fi
@@ -205,34 +190,56 @@ printf 'runtime staged: %s (%s)\n' "${RUNTIME_DEST}" "$(du -sh "${RUNTIME_DEST}"
 runtime_signed=0
 while IFS= read -r -d '' candidate; do
 	if file -b "${candidate}" | grep -q "Mach-O"; then
-		if [ "$(basename "${candidate}")" = "node" ]; then
-			codesign --force --options runtime --timestamp --sign "${APPLE_SIGNING_IDENTITY}" \
-				--entitlements "${ENTITLEMENTS}" "${candidate}"
+		if [ "${SIGN_MODE}" = "developer-id" ]; then
+			if [ "$(basename "${candidate}")" = "node" ]; then
+				codesign --force --options runtime --timestamp --sign "${APPLE_SIGNING_IDENTITY}" \
+					--entitlements "${ENTITLEMENTS}" "${candidate}"
+			else
+				codesign --force --options runtime --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${candidate}"
+			fi
 		else
-			codesign --force --options runtime --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${candidate}"
+			if [ "$(basename "${candidate}")" = "node" ]; then
+				codesign --force --sign - --entitlements "${ENTITLEMENTS}" "${candidate}"
+			else
+				codesign --force --sign - "${candidate}"
+			fi
 		fi
 		runtime_signed=$((runtime_signed + 1))
 	fi
 done < <(find "${RUNTIME_DEST}" -type f -print0)
 [ "${runtime_signed}" -gt 0 ] || refuse "ms_package_runtime_unsigned" "no Mach-O component found in ${RUNTIME_DEST}; the node binary or the native addons are missing"
-printf 'runtime Mach-O signed: %s component(s)\n' "${runtime_signed}"
+printf 'runtime Mach-O signed: %s component(s) (%s)\n' "${runtime_signed}" "${SIGN_MODE}"
 
-mkdir -p "${DIST_DIR}"
+mkdir -p "${DIST_DIR}" "${RELEASE_DIST_DIR}"
 
-
-# --- 2. sign the inner .app (Developer ID, hardened runtime, timestamp) -----
-# `--notarize --staple` are added only in the default mode; --sign-only proves
-# the signing leg alone. Both go through the SAME house seam.
-NOTARIZE=1
-[ "${SIGN_ONLY}" = "1" ] && NOTARIZE=0
-
-SIGN_APP=(--artifact "${APP}" --identity "${APPLE_SIGNING_IDENTITY}" --entitlements "${ENTITLEMENTS}")
-if [ "${NOTARIZE}" = "1" ]; then
-	SIGN_APP+=(--notarize --keychain-profile "${APPLE_NOTARY_PROFILE}" --staple)
+# --- 2. sign the inner .app --------------------------------------------------
+printf '\n== sign %s (%s) ==\n' "${APP}" "${SIGN_MODE}"
+if [ -n "${SIGN_TOOL}" ] && [ -f "${SIGN_TOOL}" ]; then
+	if [ "${SIGN_MODE}" = "developer-id" ]; then
+		SIGN_APP=(--artifact "${APP}" --identity "${APPLE_SIGNING_IDENTITY}" --entitlements "${ENTITLEMENTS}")
+		if [ "${NOTARIZE}" = "1" ]; then
+			SIGN_APP+=(--notarize --keychain-profile "${APPLE_NOTARY_PROFILE}" --staple)
+		fi
+		node "${SIGN_TOOL}" "${SIGN_APP[@]}"
+	else
+		node "${SIGN_TOOL}" --artifact "${APP}" --ad-hoc
+	fi
+else
+	if [ "${SIGN_MODE}" = "developer-id" ]; then
+		codesign --force --options runtime --entitlements "${ENTITLEMENTS}" --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${APP}"
+		codesign --verify --deep --strict "${APP}"
+		if [ "${NOTARIZE}" = "1" ]; then
+			APP_ZIP="$(mktemp -u).zip"
+			ditto -c -k --keepParent "${APP}" "${APP_ZIP}"
+			xcrun notarytool submit "${APP_ZIP}" --keychain-profile "${APPLE_NOTARY_PROFILE}" --wait
+			rm -f "${APP_ZIP}"
+			xcrun stapler staple "${APP}"
+		fi
+	else
+		codesign --force --deep --sign - --entitlements "${ENTITLEMENTS}" "${APP}"
+		codesign --verify --deep --strict "${APP}"
+	fi
 fi
-
-printf '\n== sign %s ==\n' "${APP}"
-node "${SIGN_TOOL}" "${SIGN_APP[@]}"
 
 if [ "${NOTARIZE}" = "1" ]; then
 	# --- 3. prove the staple on the inner bundle -----------------------------
@@ -257,13 +264,34 @@ ln -s /Applications "${STAGE}/Applications"
 printf '\n== hdiutil create %s ==\n' "${DMG}"
 hdiutil create -volname "${APP_NAME}" -srcfolder "${STAGE}" -ov -format UDZO "${DMG}"
 
-# --- 5. sign the DMG itself; notarize + staple only in the default mode ----
-SIGN_DMG=(--artifact "${DMG}" --identity "${APPLE_SIGNING_IDENTITY}")
-if [ "${NOTARIZE}" = "1" ]; then
-	SIGN_DMG+=(--notarize --keychain-profile "${APPLE_NOTARY_PROFILE}" --staple)
+# --- 5. sign the DMG when Developer ID is configured -------------------------
+if [ "${SIGN_MODE}" = "developer-id" ]; then
+	printf '\n== sign %s ==\n' "${DMG}"
+	if [ -n "${SIGN_TOOL}" ] && [ -f "${SIGN_TOOL}" ]; then
+		SIGN_DMG=(--artifact "${DMG}" --identity "${APPLE_SIGNING_IDENTITY}")
+		if [ "${NOTARIZE}" = "1" ]; then
+			SIGN_DMG+=(--notarize --keychain-profile "${APPLE_NOTARY_PROFILE}" --staple)
+		fi
+		node "${SIGN_TOOL}" "${SIGN_DMG[@]}"
+	else
+		codesign --force --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${DMG}"
+		if [ "${NOTARIZE}" = "1" ]; then
+			xcrun notarytool submit "${DMG}" --keychain-profile "${APPLE_NOTARY_PROFILE}" --wait
+			xcrun stapler staple "${DMG}"
+		fi
+	fi
 fi
-printf '\n== sign %s ==\n' "${DMG}"
-node "${SIGN_TOOL}" "${SIGN_DMG[@]}"
+
+# Copy to release-standard MIT artifact paths (dist/macos/showrunner-media-studio-*.dmg + .sha256)
+RELEASE_VERSIONED_DMG="${RELEASE_DIST_DIR}/${APP_SLUG}-${VERSION}-macos-arm64.dmg"
+RELEASE_STABLE_DMG="${RELEASE_DIST_DIR}/${APP_SLUG}-macos-arm64.dmg"
+cp -f "${DMG}" "${RELEASE_VERSIONED_DMG}"
+cp -f "${DMG}" "${RELEASE_STABLE_DMG}"
+(
+	cd "${RELEASE_DIST_DIR}"
+	shasum -a 256 "$(basename "${RELEASE_VERSIONED_DMG}")" > "$(basename "${RELEASE_VERSIONED_DMG}").sha256"
+	shasum -a 256 "$(basename "${RELEASE_STABLE_DMG}")" > "$(basename "${RELEASE_STABLE_DMG}").sha256"
+)
 
 if [ "${NOTARIZE}" = "1" ]; then
 	# --- 6-7. staple + Gatekeeper readback on the DMG -----------------------
@@ -283,8 +311,8 @@ DIGEST="$(shasum -a 256 "${DMG}" | awk '{print $1}')"
 BYTES="$(stat -f%z "${DMG}")"
 printf '\n== artifact digest ==\n%s  %s\n' "${DIGEST}" "${DMG}"
 
-node - "${RECEIPT}" "${VERSION}" "${APPLE_SIGNING_IDENTITY}" "${DIGEST}" "${BYTES}" "${DMG}" "${NOTARIZE}" <<'JSON'
-const [, , out, version, identity, sha, bytes, artifact, notarize] = process.argv;
+node - "${RECEIPT}" "${VERSION}" "${APPLE_SIGNING_IDENTITY:-ad-hoc}" "${DIGEST}" "${BYTES}" "${DMG}" "${NOTARIZE}" "${SIGN_MODE}" <<'JSON'
+const [, , out, version, identity, sha, bytes, artifact, notarize, signMode] = process.argv;
 const fs = require('node:fs');
 const notarized = notarize === '1';
 fs.writeFileSync(out, JSON.stringify({
@@ -294,7 +322,7 @@ fs.writeFileSync(out, JSON.stringify({
   identity,
   dmg_sha256: sha,
   dmg_bytes: Number(bytes),
-  signed: true,
+  signed: signMode === 'developer-id',
   notarized,
   stapled: notarized,
   distributable: notarized,
@@ -304,26 +332,15 @@ fs.writeFileSync(out, JSON.stringify({
         gatekeeper_readback: 'spctl --assess --type open (accepted)'
       }
     : {
-        refusal: 'notarization_skipped_sign_only',
-        remedy: 'Accept the Apple Developer Program agreement (App Store Connect > Business > Agreements), then run desktop/package/build-dmg.sh with APPLE_NOTARY_PROFILE set'
+        refusal: signMode === 'developer-id' ? 'notarization_skipped_sign_only' : 'unsigned_local_build',
+        remedy: 'Set APPLE_SIGNING_IDENTITY and APPLE_NOTARY_PROFILE for a signed & notarized DMG'
       }),
   recordedAt: new Date().toISOString()
 }, null, 2) + '\n');
 JSON
 
 if [ "${NOTARIZE}" = "0" ]; then
-	cat >&2 <<'WARN'
-
-================================================================
-NOT DISTRIBUTABLE — this run skipped notarization (--sign-only).
-The Developer ID signature verifies locally (app + dmg), but macOS
-Gatekeeper refuses an un-notarized artifact on another Mac (there
-is no Control-click bypass on macOS 15+). Re-run without
---sign-only once the notary credential and the Apple Developer
-Program agreement are in effect.
-================================================================
-WARN
-	printf '\nbuild-dmg: sign-only complete — %s (receipt: %s)\n' "${DMG}" "${RECEIPT}"
+	printf '\nbuild-dmg: local/unsigned build complete — %s (release copy: %s)\n' "${DMG}" "${RELEASE_STABLE_DMG}"
 	exit 0
 fi
 

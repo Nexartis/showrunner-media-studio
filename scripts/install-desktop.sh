@@ -1,22 +1,13 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+# SPDX-License-Identifier: MIT
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# Local installation uses the same signing owner as distribution, in explicit
-# credential-free ad-hoc mode. Resolve it before spending time on a build.
+# Local installation uses the house signing seam when present, or ad-hoc macOS codesign standalone.
 SIGNING_WORKSPACE="${OZZYDEV_WORKSPACE_ROOT:-${CUBICLE_WORKSPACE:-}}"
-if [ -z "$SIGNING_WORKSPACE" ]; then
-    echo "desktop_signing_workspace_required: export OZZYDEV_WORKSPACE_ROOT to the cubicle root" >&2
-    exit 3
-fi
-SIGN_TOOL="$SIGNING_WORKSPACE/nexartis-ozzydev/bin/ozzydev-artifact-sign.mjs"
-if [ ! -f "$SIGN_TOOL" ]; then
-    echo "desktop_signer_unavailable: canonical signer not found at $SIGN_TOOL" >&2
-    exit 3
-fi
+SIGN_TOOL="${SIGNING_WORKSPACE:+${SIGNING_WORKSPACE}/nexartis-ozzydev/bin/ozzydev-artifact-sign.mjs}"
 
 echo "=== Showrunner Media Studio Desktop Installer ==="
 echo "Target Platform: macOS Apple Silicon / Intel"
@@ -132,7 +123,12 @@ touch "$STAGED_APP"
 SIGN_RECEIPT_DIR="$REPO_ROOT/.media-studio/install-receipts"
 mkdir -p "$SIGN_RECEIPT_DIR"
 SIGN_RECEIPT="$(mktemp "$SIGN_RECEIPT_DIR/local-sign-XXXXXXXX")"
-node "$SIGN_TOOL" --artifact "$STAGED_APP" --ad-hoc --json > "$SIGN_RECEIPT"
+if [ -n "$SIGN_TOOL" ] && [ -f "$SIGN_TOOL" ]; then
+    node "$SIGN_TOOL" --artifact "$STAGED_APP" --ad-hoc --json > "$SIGN_RECEIPT"
+else
+    /usr/bin/codesign --force --deep --sign - "$STAGED_APP"
+    printf '{"mode":"ad-hoc-standalone","app":"%s"}\n' "$STAGED_APP" > "$SIGN_RECEIPT"
+fi
 /usr/bin/codesign --verify --deep --strict --verbose=2 "$STAGED_APP"
 echo "Local ad-hoc signature verified; not notarized or distributable. Receipt: $SIGN_RECEIPT"
 

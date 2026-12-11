@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 /**
  * The delivery DID gate: generate, persist and verify the video DID binding for
  * the exact artifact bytes before any Showrunner transport.

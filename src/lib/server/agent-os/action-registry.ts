@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // Unified Studio Agent OS Action Registry.
@@ -15,7 +15,7 @@ import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { coinReceiptId } from '@nexartis/receipts';
+import { coinReceiptId } from '$lib/platform/contracts/receipts';
 import {
 	approveArticle,
 	createOrFindTopic,

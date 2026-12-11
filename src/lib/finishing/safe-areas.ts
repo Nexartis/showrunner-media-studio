@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type { FinishingProfile } from './contracts.ts';
 
 export interface SafeAreaGuide {

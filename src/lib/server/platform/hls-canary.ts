@@ -1,10 +1,11 @@
+// SPDX-License-Identifier: MIT
 import {
 	generateCallbackToken,
 	triggerTranscode,
 	type EncoderConfig,
 	type TranscodeJobPayload,
 	type TriggerResult
-} from '@nexartis/hls-encoder-sdk';
+} from '$lib/server/platform/hls-encoder-client';
 
 const SAFE_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/u;
 const SAFE_KEY = /^[a-zA-Z0-9][a-zA-Z0-9_./=-]{0,1023}$/u;

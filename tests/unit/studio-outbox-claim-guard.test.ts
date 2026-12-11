@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import 'fake-indexeddb/auto';
 
 import { readFileSync } from 'node:fs';

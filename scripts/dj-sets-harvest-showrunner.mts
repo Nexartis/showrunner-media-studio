@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * Reconcile the local collection with the Showrunner prod catalog.
  *

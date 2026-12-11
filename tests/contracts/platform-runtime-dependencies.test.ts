@@ -1,4 +1,5 @@
-import { isTrustEventV1 } from '@nexartis/trust-contracts';
+// SPDX-License-Identifier: MIT
+import { isTrustEventV1 } from '../../src/lib/platform/contracts/trust-contracts';
 import { describe, expect, it } from 'vitest';
 
 import { createGenerationAdmissionTrustEvent } from '../../src/lib/platform/trust-events';

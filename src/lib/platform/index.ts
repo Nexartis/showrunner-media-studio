@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 export * from './abi-option-choice';
 export * from './agent-events';
 export * from './owner-preferences';

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Pure side-effect-free intent router + cost estimator (absorbed from ClipSmith).
 
 import { getClipModel } from './catalog.ts';

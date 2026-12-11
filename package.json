@@ -6,6 +6,8 @@
 	"scripts": {
 		"dev": "vite dev",
 		"build:icons": "node scripts/build-icons.mjs",
+		"audit:oss": "node scripts/audit-open-source.mjs",
+		"desktop:runtime": "node scripts/desktop-runtime.mjs --verify",
 		"desktop:dev": "deno task --config desktop/deno.json dev",
 		"desktop:start": "deno task --config desktop/deno.json start",
 		"desktop:install": "node scripts/desktop-installer.mjs install",
@@ -15,6 +17,10 @@
 		"desktop:package:linux:plan": "bash desktop/package/build-linux.sh --plan",
 		"desktop:package:linux:check": "bash -n desktop/package/build-linux.sh && bash desktop/package/build-linux.sh --plan >/dev/null",
 		"desktop:package:linux": "bash desktop/package/build-linux.sh",
+		"package:linux": "bash desktop/package/build-linux.sh",
+		"package:macos": "bash desktop/package/build-dmg.sh",
+		"package:windows": "node scripts/package-windows.mjs",
+		"package:source-zip": "node scripts/package-source-zip.mjs",
 		"desktop:package:source-kit:plan": "node scripts/build-source-kit.mjs --plan",
 		"desktop:package:source-kit": "node scripts/build-source-kit.mjs",
 		"studio:release:publish": "node scripts/publish-studio-release.mjs",
@@ -88,15 +94,8 @@
 		"@cloudflare/containers": "0.3.7",
 		"@huggingface/transformers": "4.3.2",
 		"@modelcontextprotocol/sdk": "1.32.0",
-		"@nexartis/agent-events": "1.1.0",
-		"@nexartis/authority-contracts": "1.0.0",
-		"@nexartis/hls-encoder-sdk": "0.5.0",
-		"@nexartis/kraken-sdk": "2.1.1",
 		"@nexartis/owner-preferences": "1.0.1",
-		"@nexartis/receipts": "1.1.0",
-		"@nexartis/ric-sdk": "3.21.0",
 		"@nexartis/sentinel-sdk": "^1.10.1",
-		"@nexartis/trust-contracts": "1.0.0",
 		"better-sqlite3": "13.0.3",
 		"clsx": "2.1.1",
 		"devalue": "5.9.4",
@@ -145,7 +144,6 @@
 	},
 	"pnpm": {
 		"overrides": {
-			"@nexartis/agent-events@1.0.0": "1.1.0",
 			"@sveltejs/kit": "3.1.1",
 			"brace-expansion": "5.0.12",
 			"cookie@<0.7.0": "0.7.0",
@@ -176,5 +174,5 @@
 			"better-sqlite3"
 		]
 	},
-	"license": "SEE LICENSE IN LICENSE"
+	"license": "MIT"
 }

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { mediaStreamUrl, type DjMixMediaAsset } from '$lib/components/studio/dj-mix-editor';

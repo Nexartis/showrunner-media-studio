@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { planCompilationFit } from '../../src/lib/dj-mix/compilation-fit.ts';
 import { describe, expect, it } from 'vitest';
 import { auditProgramming, assertProgramming, compileProgram, type ProgrammingInputs, type ProgrammingPlan } from '../../scripts/dj-sets-program.mts';

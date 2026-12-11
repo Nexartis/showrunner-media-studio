@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // RFC 9728 Path-Scoped Protected Resource Metadata (`/.well-known/oauth-protected-resource/api/mcp`)

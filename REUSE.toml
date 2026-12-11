@@ -1,10 +1,4 @@
 # REUSE.toml — bulk license/copyright declarations (REUSE v3.3).
-# Owner: nexartis-ozzydev/bin/ozzydev-license-scaffold.mjs (regenerate on new
-# file classes; a new extension or extensionless path is NOT auto-covered, the
-# license gate will flag it). Path classes that cannot carry an inline comment
-# are declared here; files that CAN carry a header SHOULD declare it inline:
-#   SPDX-FileCopyrightText: 2026 Nexartis, LLC
-#   SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
 version = 1
 
 [[annotations]]
@@ -15,12 +9,27 @@ path = [
   "static/**",
   "static/fonts/README.md",
   ".github/**",
+  "packaging/**",
   "scripts/**",
+  "desktop/**",
+  "mcp/**",
+  "packages/**",
+  "src/**",
+  "tests/**",
+  "e2e/**",
+  "migrations/**",
+  "workers/**",
   "LICENSES/**",
   "LICENSE",
   "NOTICE",
   "REUSE.toml",
   "THIRD-PARTY-NOTICES.md",
+  "CHANGELOG.md",
+  "CODE_OF_CONDUCT.md",
+  "CONTRIBUTING.md",
+  "README.md",
+  "SECURITY.md",
+  "install-studio.sh",
   "**/*.css",
   "**/*.html",
   "**/*.js",
@@ -28,6 +37,7 @@ path = [
   "**/*.jsonc",
   "**/*.md",
   "**/*.mjs",
+  "**/*.mts",
   "**/*.py",
   "**/*.sql",
   "**/*.svelte",
@@ -40,6 +50,7 @@ path = [
   "**/*.png",
   "**/*.plist",
   "**/*.ps1",
+  "**/*.sh",
   ".dev.vars.example",
   ".env.example",
   ".gitignore",
@@ -50,13 +61,10 @@ path = [
   ".prettierrc",
   "workers/quality/Dockerfile"
 ]
-SPDX-FileCopyrightText = "2026 Nexartis, LLC"
-SPDX-License-Identifier = "LicenseRef-Nexartis-Proprietary"
+SPDX-FileCopyrightText = "2026 The AI Music Studios, LLC and Nexartis, LLC"
+SPDX-License-Identifier = "MIT"
 
 [[annotations]]
-path = [
-  "static/fonts/*.ttf",
-  "static/fonts/licenses/**"
-]
-SPDX-FileCopyrightText = "2020 The Inter Project Authors"
+path = ["static/fonts/*.ttf", "static/fonts/licenses/**"]
+SPDX-FileCopyrightText = "Original Font Authors (see static/fonts/licenses/)"
 SPDX-License-Identifier = "OFL-1.1"

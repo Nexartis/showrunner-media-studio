@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 /**
  * DJ Sets mastering — two-pass EBU R128 loudness + true-peak safety, with a
  * measured readback. Video is copied by default (no generational loss).

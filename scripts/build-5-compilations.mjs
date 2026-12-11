@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { resolve } from 'node:path';
 import { writeFileSync, renameSync, existsSync } from 'node:fs';
 import { createNativeCompilationRenderPort } from '../mcp/native-compilation-render.ts';
@@ -14,8 +14,9 @@ const sourceRoots = [
 	resolve(root, '.media-studio/intake/variations'),
 	resolve(root, '.media-studio/downloads'),
 	resolve(root, 'static'),
-	'/Users/aimvc-base-station/NEXARTIS/AIMVC-BaseStation/_WORKSPACE-DOCS/aimvs-test-run-20260917/variations',
-	'/Users/aimvc-base-station/NEXARTIS/AIMVC-BaseStation/_WORKSPACE-DOCS/aimvs-test-run-20260917/showrunner-uploads'
+	...(process.env.AIMVS_EXTRA_SOURCE_ROOTS
+		? process.env.AIMVS_EXTRA_SOURCE_ROOTS.split(':').filter(Boolean)
+		: [])
 ].filter(existsSync);
 
 const fontFile = resolve(root, 'static/fonts/inter-700-normal.ttf');

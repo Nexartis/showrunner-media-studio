@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import type { GenerationState } from '../../src/lib/server/generation/state';

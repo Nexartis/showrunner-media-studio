@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { defineEnvVars } from '@sveltejs/kit/env';
 
 // Explicit private, dynamic configuration. Feature-level readers retain their

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { z } from 'zod';
 
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/u);

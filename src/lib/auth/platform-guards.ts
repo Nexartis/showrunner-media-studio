@@ -1,9 +1,10 @@
+// SPDX-License-Identifier: MIT
 import {
 	AUTHORITY_SCHEMA,
 	isAuthorizationDetail,
 	type AuthorityDecisionV1,
 	type RiskClass
-} from '@nexartis/authority-contracts';
+} from '$lib/platform/contracts/authority-contracts';
 
 export interface SentinelPlatformActor {
 	isAuthenticated: boolean;

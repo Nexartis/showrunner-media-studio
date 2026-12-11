@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { djMixStillMotionRequestSchema } from '../src/lib/server/dj-mix-still-motion.ts';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 
 export type SplitSheetCreditRole = 'primary' | 'collaborator' | 'featured';
 

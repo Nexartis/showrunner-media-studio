@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 /**
  * DJ Sets editor — served by scripts/dj-sets-editor-server.mjs on :8089.
  *

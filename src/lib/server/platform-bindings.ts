@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 
 /** Preserve the established SDK/route seam without mutating shared bindings.
  * Kit 3's Cloudflare adapter exposes bindings through cloudflare:workers.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Measurement tool, not a claim. It reports what the staged collection can
 // actually place into a 30:00 frame-exact programme under the planner's rules.
 //
@@ -10,7 +10,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 
 const DEFAULT_SOURCE_DIR =
-	'/Users/tony/Desktop/My Cubicle OS/ai-music-video-show-broadcast-builder/source-media';
+	process.env.DJ_SETS_SOURCE_DIR || resolve(process.cwd(), '.media-studio/source-media');
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.m4v', '.mkv', '.webm', '.avi']);
 
 let planner;

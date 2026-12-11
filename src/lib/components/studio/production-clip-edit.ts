@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 /** Source-preserving edits shared by production timeline and inspectors. */
 export type ClipEditOperation = 'move' | 'trim-start' | 'trim-end';
 export interface EditableProductionClip {

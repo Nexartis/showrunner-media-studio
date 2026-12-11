@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 
 import { json } from '@sveltejs/kit';
@@ -18,6 +18,7 @@ import {
 } from '$lib/server/local-showrunner-session';
 import { getShowrunnerAutopilot } from '$lib/server/showrunner-autopilot';
 import { getShowrunnerDownloadManager } from '$lib/server/showrunner-downloads';
+import { completeShowrunnerPairing } from '$lib/server/showrunner-pairing-client';
 import { isResponse, localApiError, requireLocalControlPlane } from '../../_control-plane';
 
 const NO_STORE = { 'cache-control': 'no-store' } as const;
@@ -195,6 +196,36 @@ export const POST: RequestHandler = async (event) => {
 		clearStoredDesktopSession();
 		return json(
 			{ ok: true, session: toPublicDesktopSession(null) },
+			{ headers: NO_STORE }
+		);
+	}
+
+	if (action === 'complete_pairing') {
+		const siteUrl = typeof body.siteUrl === 'string' ? body.siteUrl : '';
+		const pairCode = typeof body.pairCode === 'string' ? body.pairCode : '';
+		const ephemeralKey = typeof body.ephemeralKey === 'string' ? body.ephemeralKey : '';
+		const allowCustomOrigin = body.allowCustomOrigin === true;
+		const result = await completeShowrunnerPairing({
+			siteUrl,
+			pairCode,
+			ephemeralKey,
+			allowCustomOrigin,
+			fetchFn: event.fetch
+		});
+		if (!result.ok) {
+			return localApiError(result.code, result.status, result.message);
+		}
+		const retried = getShowrunnerDownloadManager().retryAuthFailed();
+		void getShowrunnerAutopilot().pollNow('boot');
+		return json(
+			{
+				ok: true,
+				siteOrigin: result.siteOrigin,
+				email: result.email,
+				session: result.session,
+				...(result.bindingWarning ? { bindingWarning: result.bindingWarning } : {}),
+				retriedDownloads: retried
+			},
 			{ headers: NO_STORE }
 		);
 	}

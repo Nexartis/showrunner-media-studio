@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+ * SPDX-License-Identifier: MIT
  *
  * design-token-gate — the debt ratchet for palette and shape drift.
  *

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { json, type RequestHandler } from '@sveltejs/kit';
 
 import { platformGuardResponse, requireSentinelActor } from '$lib/auth/platform-guards';

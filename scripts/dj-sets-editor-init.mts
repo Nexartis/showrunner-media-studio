@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * Initialise the compilation editor catalog + state from the v2 plans.
  *
@@ -32,11 +33,9 @@ const run = promisify(execFile);
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = dirname(HERE);
 const COLLECTION =
-	process.env.DJ_SETS_SOURCE ??
-	'/Users/tony/Desktop/My Cubicle OS/ai-music-video-show-broadcast-builder/source-media/lunavega-root-2026-11-21-plus';
+	process.env.DJ_SETS_SOURCE ?? join(REPO, '.media-studio', 'source-media', 'collection');
 const BUMPERS =
-	process.env.DJ_SETS_BUMPERS ??
-	'/Users/tony/Desktop/My Cubicle OS/ai-music-video-show-broadcast-builder/source-media/_Bumpers';
+	process.env.DJ_SETS_BUMPERS ?? join(REPO, '.media-studio', 'source-media', 'bumpers');
 const ARTIFACTS = process.env.MEDIA_STUDIO_ARTIFACT_ROOT
 	? resolve(process.env.MEDIA_STUDIO_ARTIFACT_ROOT)
 	: join(REPO, '.media-studio', 'artifacts');

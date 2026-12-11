@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { describe, expect, it } from 'vitest';
 import { readDirectorReply } from '../../src/lib/agent/client';
 import { POST } from '../../src/routes/api/agent/chat/+server';

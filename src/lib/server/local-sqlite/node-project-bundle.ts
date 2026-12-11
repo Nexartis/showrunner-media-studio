@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import type Database from 'better-sqlite3';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';

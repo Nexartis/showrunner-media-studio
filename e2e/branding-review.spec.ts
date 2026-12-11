@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { expect, test, type Page } from '@playwright/test';
 
 const shaOne = 'a'.repeat(64);

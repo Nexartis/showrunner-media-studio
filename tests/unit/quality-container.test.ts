@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';

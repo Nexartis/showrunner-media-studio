@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { djMixDuration, type DjMixDraft, type DjMixVisualRegion } from './contracts.ts';
 import { snapMusicalTime } from './musical-timing.ts';
 import {

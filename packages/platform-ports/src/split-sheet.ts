@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Exact Hamilton (largest-remainder) integer basis-point split-sheet allocator.
 // Guarantees total === 10_000 bps (100.00%) with deterministic tie-breaking.
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Optimistic revision-fenced timeline mutation guard shared across App 1 and App 2.
 
 export class TimelineRevisionError extends Error {

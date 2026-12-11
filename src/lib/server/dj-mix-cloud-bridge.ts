@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename, open, unlink } from 'node:fs/promises';
 import { join } from 'node:path';

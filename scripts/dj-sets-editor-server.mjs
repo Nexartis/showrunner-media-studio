@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * DJ Sets compilation editor server.
  *

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 
 /** @typedef {'clip' | 'bumper' | 'opening' | 'signoff' | 'premiere'} CueKind */
 /** @typedef {'intro' | 'end' | 'premiere'} CueRole */

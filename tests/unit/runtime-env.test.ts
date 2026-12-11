@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { expect, it } from 'vitest';
 import { isLocalRuntime, mergeDefinedRuntimeEnv } from '../../src/lib/config/runtime';
 

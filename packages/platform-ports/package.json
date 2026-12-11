@@ -6,5 +6,6 @@
 	"description": "Shared Nexartis platform custody ports: Hamilton integer split-sheet math, Showrunner IN/OUT, OCME DID binding, SIGNAL, and broadcast readback.",
 	"exports": {
 		".": "./src/index.ts"
-	}
+	},
+	"license": "MIT"
 }

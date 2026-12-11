@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 export * from './contracts.ts';
 export * from './font-catalog.ts';
 export * from './font-table.ts';

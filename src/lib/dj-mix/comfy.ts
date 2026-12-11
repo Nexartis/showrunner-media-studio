@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import type { DjMixImportedAsset } from '../server/dj-mix-import.ts';
 
 export interface ComfyStoryBinding {

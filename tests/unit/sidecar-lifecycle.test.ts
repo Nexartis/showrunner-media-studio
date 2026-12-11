@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import {
 	chmodSync,

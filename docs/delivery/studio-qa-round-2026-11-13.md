@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary -->
+<!-- SPDX-License-Identifier: MIT -->
 
 # Media Studio QA round — 2026-11-13
 
@@ -81,7 +81,7 @@ suite green.
   48 kHz/`broadcastReady:true` after a timer. Removed; the build now reports
   `technical_probe_unavailable` and never invents measurements.
 - Showrunner `finalizeUpload` inserted a fabricated intake row with a hardcoded
-  `/Users/aimvc-base-station/...` path and toasted admission without persisting.
+  workstation path and toasted admission without persisting.
   Removed; `intake_record_not_created` is shown instead.
 - `queueDownloadFromPreview` marked a download completed with invented bytes;
   now `pending` until a real transfer.

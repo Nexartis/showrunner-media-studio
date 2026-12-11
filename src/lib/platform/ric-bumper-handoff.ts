@@ -1,4 +1,5 @@
-import type { PublishMetadata, UploadMetadata } from '@nexartis/ric-sdk/core';
+// SPDX-License-Identifier: MIT
+import type { PublishMetadata, UploadMetadata } from './contracts/ric-types';
 
 export interface RicUploadCompletion {
 	contentDid: string;

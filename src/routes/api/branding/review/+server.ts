@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import * as env from '$app/env/private';
 import { json } from '@sveltejs/kit';
 import { z } from 'zod';

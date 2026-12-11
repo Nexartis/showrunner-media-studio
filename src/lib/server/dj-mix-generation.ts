@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import type { ControlPlaneStore } from './local-sqlite/contracts.ts';
 import { createDjMixDraftService } from './dj-mix-drafts.ts';
 import { DjMixImportError, type DjMixImportedAsset } from './dj-mix-import.ts';

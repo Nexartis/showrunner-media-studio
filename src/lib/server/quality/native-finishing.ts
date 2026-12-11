@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * Deterministic native-ffmpeg adapter for an approved Media Studio render plan.
  *

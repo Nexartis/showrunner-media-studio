@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import type { AudioFeatureFrame } from './audio-features.ts';
 export const AUDIO_DETAIL_ENGINE = 'aimvs-pcm-detail/v1';
 export const AUDIO_DETAIL_SAMPLE_RATE = 8000;

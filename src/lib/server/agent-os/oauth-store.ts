@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
 // MCP OAuth 2.1 Authorization Server Store (RFC 9728 / RFC 8414 / RFC 7591 / RFC 7009).

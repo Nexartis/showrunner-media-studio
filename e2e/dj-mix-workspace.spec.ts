@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Nexartis-Proprietary
+// SPDX-License-Identifier: MIT
 import { expect, test } from '@playwright/test';
 import { djMixDraftSchema } from '../src/lib/dj-mix/contracts';
 
