@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import {
 	formatOriginAttributionCredit,
+	sanitizeOriginCustodianName,
 	validateOriginAttribution,
 	type OriginAttribution
 } from '../origin-attribution.ts';
@@ -201,6 +202,14 @@ export function normalizeFinishingProfile(profile: FinishingProfile): FinishingP
 				? {
 						attribution: {
 							...overlay.attribution,
+							...(overlay.attribution.custodianName !== undefined &&
+							overlay.attribution.custodianName !== null
+								? {
+										custodianName: sanitizeOriginCustodianName(
+											overlay.attribution.custodianName
+										)
+									}
+								: {}),
 							...(overlay.attribution.originAttribution
 								? { originAttribution: { ...overlay.attribution.originAttribution } }
 								: {})

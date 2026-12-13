@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: MIT
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { compileFinishingRenderPlan, createDefaultFinishingProfile } from '$lib/finishing';
 import { compileNativeFinishingCommand } from '$lib/server/quality/native-finishing';
+
+const ffmpegAvailable = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
 
 const runtime = {
 	inputFile: '/media/raw.mp4',
@@ -221,4 +227,71 @@ describe('native finishing adapter', () => {
 		expect(command.filterComplex).toContain('\\;');
 		expect(command.filterComplex).toContain('expansion=none');
 	});
+
+	it.skipIf(!ffmpegAvailable)(
+		'escapes textfile= paths containing colons and apostrophes for FFmpeg',
+		() => {
+			const dir = mkdtempSync(join(tmpdir(), 'nf-path-'));
+			try {
+				const textFile = join(dir, "credit:a'b,c;d[1].txt");
+				writeFileSync(textFile, 'Apollo 11\nNASA · nasa_av (1969)\nUS-GOV-PD · NARA-255', 'utf8');
+				const profile = createDefaultFinishingProfile();
+				profile.overlays = [
+					{
+						kind: 'text',
+						id: 'origin-credit',
+						content: 'placeholder',
+						fontFamily: 'Inter',
+						fontWeight: 700,
+						fontSizePixels: 24,
+						color: '#ffffff',
+						align: 'left',
+						anchor: 'bottom-left',
+						margin: 0.1,
+						opacity: 1,
+						timing: { startSeconds: 0, endSeconds: 0.2, fadeInSeconds: 0, fadeOutSeconds: 0 }
+					}
+				];
+				const plan = compileFinishingRenderPlan({
+					profile,
+					durationSeconds: 0.2,
+					engine: 'native-ffmpeg'
+				});
+				const fontFile = resolve(process.cwd(), 'static/fonts/inter-700-normal.ttf');
+				const command = compileNativeFinishingCommand(plan, {
+					inputFile: 'lavfi-placeholder',
+					outputFile: join(dir, 'out.mp4'),
+					mainDimensions: { width: 320, height: 180 },
+					fontFiles: { 'Inter:700': fontFile },
+					textFiles: { 'origin-credit': textFile }
+				});
+				expect(command.filterComplex).toContain('textfile=');
+				expect(command.filterComplex).not.toContain('text=placeholder');
+				const res = spawnSync(
+					'ffmpeg',
+					[
+						'-nostdin',
+						'-hide_banner',
+						'-loglevel',
+						'error',
+						'-f',
+						'lavfi',
+						'-i',
+						'color=c=black:s=320x180:d=0.2',
+						'-filter_complex',
+						command.filterComplex!,
+						'-map',
+						'[vout]',
+						'-f',
+						'null',
+						'-'
+					],
+					{ encoding: 'utf8' }
+				);
+				expect(res.status).toBe(0);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		}
+	);
 });

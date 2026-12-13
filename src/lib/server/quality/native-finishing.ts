@@ -36,6 +36,7 @@ export interface NativeFinishingRuntime {
 	mainDimensions: { width: number; height: number };
 	logoFiles?: Readonly<Record<string, string>>;
 	fontFiles?: Readonly<Record<string, string>>;
+	textFiles?: Readonly<Record<string, string>>;
 	hardwareH264Available?: boolean;
 	loudness?: LoudnessMeasurement;
 	captionsAssFile?: string;
@@ -81,16 +82,21 @@ export function escapeDrawtext(value: string): string {
 	return escaped;
 }
 
-function escapeFilterPath(value: string): string {
+export function escapeFilterPath(value: string): string {
 	if (!value.trim()) throw new Error('finishing_filter_path_required');
-	return value
-		.replaceAll('\\', '\\\\')
-		.replaceAll(':', '\\:')
-		.replaceAll("'", "\\'")
-		.replaceAll(',', '\\,')
-		.replaceAll(';', '\\;')
-		.replaceAll('[', '\\[')
-		.replaceAll(']', '\\]');
+	const sanitized = stripUnsafeControlChars(value).replaceAll('\n', '');
+	let escaped = '';
+	for (const character of sanitized) {
+		if (character === '\\') escaped += '\\\\\\\\';
+		else if (character === "'") escaped += "\\\\\\'";
+		else if (character === ':') escaped += '\\\\:';
+		else if (character === ',') escaped += '\\,';
+		else if (character === ';') escaped += '\\;';
+		else if (character === '[') escaped += '\\[';
+		else if (character === ']') escaped += '\\]';
+		else escaped += character;
+	}
+	return escaped;
 }
 
 function normalizedColor(value: string): string {
@@ -344,6 +350,7 @@ export function compileNativeFinishingCommand(
 		{
 			logoFiles: runtime.logoFiles,
 			fontFiles: runtime.fontFiles,
+			textFiles: runtime.textFiles,
 			frameWidth: plan.frame.width ?? runtime.mainDimensions.width
 		},
 		previous

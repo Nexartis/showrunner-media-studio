@@ -246,5 +246,19 @@ describe('media finishing contract', () => {
 		expect(content).toContain('PDM-1.0 · LOC-1924-001 · CUSTODIAN curator');
 		expect(content).not.toContain('@');
 		expect(content).not.toContain('IG:');
+		expect(canonicalFinishingSnapshot(profile)).not.toContain('@');
+		expect(JSON.stringify(profile)).not.toContain('curator@ocmeco.org');
+
+		const nonOriginWithEmail = createShowFinishingProfile({
+			presetId: 'music-video',
+			durationSeconds: 30,
+			attribution: {
+				title: 'Creator Track',
+				creator: 'Creator',
+				custodianName: 'editor@ocmeco.org'
+			}
+		});
+		expect(JSON.stringify(nonOriginWithEmail)).not.toContain('editor@ocmeco.org');
+		expect(canonicalFinishingSnapshot(nonOriginWithEmail)).not.toContain('editor@ocmeco.org');
 	});
 });

@@ -102,7 +102,13 @@ describe('Origin Attribution Canonical Contract & License Firewall', () => {
 			'https://[64:ff9b::127.0.0.1]/item',
 			'https://[64:ff9b:1::127.0.0.1]/item',
 			'https://[2002:7f00:1::]/item',
-			'https://[2002:a9fe:a9fe::]/item'
+			'https://[2002:a9fe:a9fe::]/item',
+			'https://224.0.0.1/item',
+			'https://239.255.255.250/item',
+			'https://198.18.0.1/item',
+			'https://198.19.255.254/item',
+			'https://[2001::1]/item',
+			'https://[ff02::1]/item'
 		];
 
 		for (const badUrl of unsafeUrls) {
@@ -206,8 +212,23 @@ describe('Origin Credit Card Clamped Timing Intervals (1.2s-8.2s + 5.0s Reprise)
 		]);
 	});
 
-	it('clamps intervals cleanly without exceeding bounds or overlapping when clip duration < 14s', () => {
-		for (const duration of [0.5, 1.5, 3, 4, 6, 8.5, 10, 12, 13.5, 13.99]) {
+	it('clamps intervals cleanly without exceeding bounds or overlapping on fractional FFprobe durations', () => {
+		for (const duration of [
+			0.5,
+			1.5,
+			3,
+			4,
+			6,
+			8.5,
+			10,
+			10.416667,
+			12,
+			13.5,
+			13.99,
+			13.9996,
+			14.0006,
+			60.1236
+		]) {
 			const intervals = computeOriginCreditOverlayIntervals(duration);
 			expect(intervals.length).toBeGreaterThanOrEqual(1);
 			for (let i = 0; i < intervals.length; i += 1) {
@@ -220,6 +241,9 @@ describe('Origin Credit Card Clamped Timing Intervals (1.2s-8.2s + 5.0s Reprise)
 				}
 			}
 		}
+
+		expect(computeOriginCreditOverlayIntervals(0.0004)).toEqual([]);
+		expect(computeOriginCreditOverlayIntervals(0.002)).toEqual([]);
 	});
 
 	it('rejects non-positive or non-finite durations', () => {

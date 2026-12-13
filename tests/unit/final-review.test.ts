@@ -15,6 +15,7 @@ import {
 	resolveAllHolds,
 	resolvePersistedFinalReview
 } from '../../src/lib/compilation/final-review';
+import { parseMediaCompilationRenderPlan } from '../../src/lib/media/compilation';
 
 const sha = 'a'.repeat(64);
 
@@ -432,5 +433,38 @@ describe('origin attribution overlays and playlist handoff propagation', () => {
 			originAttribution: validOrigin
 		});
 		expect(handoff.saveCompilation.items[0]).not.toHaveProperty('xHandle');
+	});
+
+	it('passes parseMediaCompilationRenderPlan with zero final_plan_invalid errors across fractional FFprobe durations', () => {
+		const review = approvedReview();
+		const compId = `media-compilation-${'d'.repeat(32)}`;
+		for (const duration of [10.416667, 13.9996, 14.0006, 60.1236, 0.0004]) {
+			const fractionalDraft = compilationDraftSchema.parse({
+				...draft(),
+				clips: [
+					{
+						...draft().clips[0],
+						artist: '',
+						handle: '',
+						durationSeconds: duration,
+						sourceDurationSeconds: Math.max(duration, 120),
+						transitionToNext: undefined,
+						originAttribution: validOrigin
+					}
+				]
+			});
+			const plan = buildFinalPlan(fractionalDraft, review, compId, 'aimvs-weekly');
+			const parsed = parseMediaCompilationRenderPlan(plan);
+			expect(parsed.success).toBe(true);
+			if (duration <= 0.002) {
+				expect(plan.segments[0].originOverlay).toBeUndefined();
+			} else {
+				const intervals = plan.segments[0].originOverlay?.intervals ?? [];
+				expect(intervals.length).toBeGreaterThanOrEqual(1);
+				for (const iv of intervals) {
+					expect(iv.endSeconds).toBeLessThanOrEqual(duration);
+				}
+			}
+		}
 	});
 });

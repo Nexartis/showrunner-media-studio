@@ -211,7 +211,7 @@ describe.skipIf(!ffmpegAvailable || !ffprobeAvailable)('native compilation rende
 	it('renders a segment carrying a safe-area originOverlay via UTF-8 textfile= without filtergraph injection', async () => {
 		const root = tempRoot();
 		const inbox = join(root, 'inbox');
-		const artifacts = join(root, 'artifacts');
+		const artifacts = join(root, "artifacts:1'special");
 		mkdirSync(inbox);
 		renderSource(join(inbox, 'one.mp4'), 'navy', 440);
 

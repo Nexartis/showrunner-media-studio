@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import {
 	formatOriginAttributionCredit,
+	sanitizeOriginCustodianName,
 	validateOriginAttribution,
 	type OriginAttribution
 } from '../origin-attribution.ts';
@@ -255,21 +256,30 @@ export function createShowFinishingProfile(input: {
 		);
 	}
 	const rawOrigin = input.originAttribution ?? input.attribution?.originAttribution ?? null;
-	let mergedAttribution = input.attribution;
+	const rawCustodian = input.custodianName ?? input.attribution?.custodianName;
+	const safeCustodian =
+		rawCustodian !== undefined ? sanitizeOriginCustodianName(rawCustodian) : undefined;
+	let mergedAttribution = input.attribution
+		? {
+				...input.attribution,
+				...(safeCustodian !== undefined ? { custodianName: safeCustodian } : {})
+			}
+		: safeCustodian !== undefined
+			? { custodianName: safeCustodian }
+			: undefined;
 	if (rawOrigin !== null && rawOrigin !== undefined) {
 		const originRes = validateOriginAttribution(rawOrigin);
 		if (!originRes.ok) {
 			throw new Error(`finishing_origin_attribution_invalid:${originRes.error}`);
 		}
-		const custodianName = input.custodianName ?? input.attribution?.custodianName;
-		const credit = formatOriginAttributionCredit(originRes.originAttribution, custodianName);
+		const credit = formatOriginAttributionCredit(originRes.originAttribution, rawCustodian);
 		mergedAttribution = {
 			title: input.attribution?.title ?? credit.headline,
 			creator: input.attribution?.creator ?? credit.byline,
 			platform: input.attribution?.platform ?? '',
 			handles: input.attribution?.handles ?? '',
 			originAttribution: originRes.originAttribution,
-			...(custodianName !== undefined ? { custodianName } : {})
+			custodianName: credit.custodian
 		};
 	}
 

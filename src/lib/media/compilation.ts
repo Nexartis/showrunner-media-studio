@@ -148,7 +148,7 @@ const labelSchema = z.object({
 	isPremiere: z.boolean().optional()
 });
 
-const originOverlaySchema = z.object({
+export const originOverlaySchema = z.object({
 	headline: z
 		.string()
 		.trim()

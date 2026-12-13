@@ -89,6 +89,7 @@ import {
 	evaluateFinalReview,
 	resolvePersistedFinalReview
 } from '../src/lib/compilation/final-review.ts';
+import { originOverlaySchema } from '../src/lib/media/compilation.ts';
 import {
 	compilationId as deriveCompilationId,
 	sha256File,
@@ -1926,6 +1927,33 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 							'invalid_request',
 							`segments[${index}].label fields must not exceed 160 characters`
 						);
+					}
+				}
+				if (segment.originOverlay !== undefined) {
+					const parsedOriginOverlay = originOverlaySchema.safeParse(segment.originOverlay);
+					if (!parsedOriginOverlay.success) {
+						const issue = parsedOriginOverlay.error.issues[0];
+						const path = issue?.path.length ? `.${issue.path.join('.')}` : '';
+						throw new MediaStudioMcpError(
+							'invalid_request',
+							`segments[${index}].originOverlay${path}: ${issue?.message ?? 'invalid originOverlay'}`
+						);
+					}
+					let prevEnd = -1;
+					for (const [ivIdx, iv] of parsedOriginOverlay.data.intervals.entries()) {
+						if (iv.endSeconds > segment.durationSeconds) {
+							throw new MediaStudioMcpError(
+								'invalid_request',
+								`segments[${index}].originOverlay.intervals[${ivIdx}].endSeconds cannot exceed segment duration`
+							);
+						}
+						if (iv.startSeconds < prevEnd) {
+							throw new MediaStudioMcpError(
+								'invalid_request',
+								`segments[${index}].originOverlay.intervals[${ivIdx}].startSeconds overlaps a prior interval`
+							);
+						}
+						prevEnd = iv.endSeconds;
 					}
 				}
 				if (segment.transitionToNext) {

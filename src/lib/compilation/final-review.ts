@@ -391,15 +391,18 @@ export function buildFinalPlan(
 					: undefined) ??
 				(clip.artist.trim() ? clip.artist : undefined);
 			const credit = formatOriginAttributionCredit(validated.originAttribution, rawCustodian);
-			originOverlay = {
-				headline: credit.headline,
-				byline: credit.byline,
-				licenseLine: credit.licenseLine,
-				safeArea: 'broadcast',
-				position: 'bottom-left',
-				box: { ...broadcastSafeBox },
-				intervals: computeOriginCreditOverlayIntervals(clip.durationSeconds)
-			};
+			const intervals = computeOriginCreditOverlayIntervals(clip.durationSeconds);
+			if (intervals.length > 0) {
+				originOverlay = {
+					headline: credit.headline,
+					byline: credit.byline,
+					licenseLine: credit.licenseLine,
+					safeArea: 'broadcast',
+					position: 'bottom-left',
+					box: { ...broadcastSafeBox },
+					intervals
+				};
+			}
 		}
 		return {
 			index,
@@ -439,13 +442,15 @@ export function buildFinalPlan(
 		...(track.duckMusic !== undefined ? { duckMusic: track.duckMusic } : {})
 	}));
 
+	const rawTotalDuration = compilationDuration(draft);
 	return {
 		compilationId,
 		projectId,
 		title: review.playlist.title || draft.title,
 		transitionType: 'circlecrop',
 		transitionDurationSeconds: 0.75,
-		totalDurationSeconds: Number(compilationDuration(draft).toFixed(3)),
+		totalDurationSeconds:
+			rawTotalDuration > 0 ? Math.max(0.001, Number(rawTotalDuration.toFixed(3))) : 0,
 		encoder: review.audioMastering.encoder,
 		loudnessNormalize: review.audioMastering.loudnessNormalize,
 		targetLufs: review.audioMastering.targetLufs,

@@ -64,6 +64,8 @@ function isPrivateOrRestrictedIpv4Octets(a: number, b: number, c: number, d: num
 	if (a === 172 && b >= 16 && b <= 31) return true;
 	if (a === 192 && b === 168) return true;
 	if (a === 100 && b >= 64 && b <= 127) return true;
+	if (a === 198 && (b === 18 || b === 19)) return true;
+	if (a >= 224) return true;
 	return false;
 }
 
@@ -132,9 +134,12 @@ function isPrivateOrRestrictedOriginHostname(rawHostname: string): boolean {
 			const d = groups[2] & 0xff;
 			if (isPrivateOrRestrictedIpv4Octets(a, b, c, d)) return true;
 		}
-		// IPv6 ULA (fc00::/7) and link-local (fe80::/10)
+		// Teredo 2001::/32
+		if (groups[0] === 0x2001 && groups[1] === 0x0000) return true;
+		// IPv6 ULA (fc00::/7), link-local (fe80::/10), and multicast (ff00::/8)
 		if ((groups[0] & 0xfe00) === 0xfc00) return true;
 		if ((groups[0] & 0xffc0) === 0xfe80) return true;
+		if ((groups[0] & 0xff00) === 0xff00) return true;
 		return false;
 	}
 
@@ -348,15 +353,16 @@ export interface OriginCreditOverlayInterval {
 	endSeconds: number;
 }
 
-function round3(value: number): number {
-	return Number(value.toFixed(3));
+function floor3(value: number): number {
+	return Math.floor(value * 1000) / 1000;
 }
 
 /**
  * Computes safe lower-third Origin Credit Card intervals for a segment:
  * 1.2s-8.2s opening card + 5.0s closing reprise when duration >= 14s,
- * and safely clamped non-overlapping intervals within [0, durationSeconds]
- * when duration < 14s.
+ * and safely floor-clamped non-overlapping intervals within [0, durationSeconds]
+ * when duration < 14s. Returns [] if duration is too short (<= 0.002s) for a
+ * valid millisecond-quantized positive interval.
  */
 export function computeOriginCreditOverlayIntervals(
 	durationSeconds: number
@@ -364,38 +370,45 @@ export function computeOriginCreditOverlayIntervals(
 	if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
 		throw new Error('origin_overlay_duration_invalid');
 	}
+	const maxEnd = Math.min(durationSeconds, floor3(durationSeconds));
+	if (durationSeconds <= 0.002 || maxEnd <= 0.001) {
+		return [];
+	}
 	if (durationSeconds >= 14) {
+		const closeEnd = maxEnd;
+		const closeStart = Math.max(8.21, floor3(closeEnd - 5.0));
 		return [
 			{ kind: 'opening', startSeconds: 1.2, endSeconds: 8.2 },
 			{
 				kind: 'closing',
-				startSeconds: round3(durationSeconds - 5.0),
-				endSeconds: round3(durationSeconds)
+				startSeconds: closeStart,
+				endSeconds: closeEnd
 			}
 		];
 	}
 	if (durationSeconds <= 3.0) {
-		const start = Math.min(0.3, round3(durationSeconds * 0.15));
+		const start = durationSeconds <= 0.05 ? 0 : Math.min(0.3, floor3(maxEnd * 0.15));
+		const safeStart = start < maxEnd ? start : 0;
 		return [
 			{
 				kind: 'opening',
-				startSeconds: start,
-				endSeconds: round3(durationSeconds)
+				startSeconds: safeStart,
+				endSeconds: maxEnd
 			}
 		];
 	}
 
-	const openStart = Math.min(1.2, round3(durationSeconds * 0.1));
-	const available = durationSeconds - openStart;
-	const gap = Math.min(0.4, Math.max(0.05, round3(available * 0.05)));
+	const openStart = Math.min(1.2, floor3(maxEnd * 0.1));
+	const available = maxEnd - openStart;
+	const gap = Math.min(0.4, Math.max(0.05, floor3(available * 0.05)));
 	const usable = Math.max(0.2, available - gap);
-	const openDuration = round3(Math.min(7.0, usable * (7 / 12)));
-	const closeDuration = round3(Math.min(5.0, Math.max(0.1, usable - openDuration)));
-	const openEnd = round3(openStart + openDuration);
-	const closeEnd = round3(durationSeconds);
-	const closeStart = round3(Math.max(round3(openEnd + 0.01), closeEnd - closeDuration));
+	const openDuration = floor3(Math.min(7.0, usable * (7 / 12)));
+	const closeDuration = floor3(Math.min(5.0, Math.max(0.1, usable - openDuration)));
+	const openEnd = floor3(openStart + openDuration);
+	const closeEnd = maxEnd;
+	const closeStart = floor3(Math.max(floor3(openEnd + 0.01), floor3(closeEnd - closeDuration)));
 
-	if (closeStart >= closeEnd) {
+	if (openEnd <= openStart || closeStart >= closeEnd || openEnd >= closeStart) {
 		return [{ kind: 'opening', startSeconds: openStart, endSeconds: closeEnd }];
 	}
 

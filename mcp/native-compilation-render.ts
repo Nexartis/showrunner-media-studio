@@ -13,7 +13,9 @@ import {
 import { dirname, join, resolve } from 'node:path';
 
 import { finalizeTimeoutMs } from '../src/lib/compilation/render-options.ts';
+import { originOverlaySchema } from '../src/lib/media/compilation.ts';
 import { stripOriginControlChars } from '../src/lib/origin-attribution.ts';
+import { escapeFilterPath } from '../src/lib/server/quality/native-finishing.ts';
 import { buildAudioBus } from './filter-graph.ts';
 import {
 	assertDimension,
@@ -296,17 +298,36 @@ export function createNativeCompilationRenderPort(
 						}
 					}
 					if (segment.originOverlay) {
+						const parsedOriginOverlay = originOverlaySchema.safeParse(segment.originOverlay);
+						if (!parsedOriginOverlay.success) {
+							throw new MediaStudioMcpError(
+								'invalid_request',
+								`Invalid originOverlay on segment ${segment.index}`
+							);
+						}
 						const fontFile = requireFontFile();
 						const originPath = join(work, `origin-credit-${segment.index}.txt`);
-						const cleanHeadline = stripOriginControlChars(segment.originOverlay.headline);
-						const cleanByline = stripOriginControlChars(segment.originOverlay.byline);
-						const cleanLicenseLine = stripOriginControlChars(segment.originOverlay.licenseLine);
+						const cleanHeadline = stripOriginControlChars(parsedOriginOverlay.data.headline);
+						const cleanByline = stripOriginControlChars(parsedOriginOverlay.data.byline);
+						const cleanLicenseLine = stripOriginControlChars(
+							parsedOriginOverlay.data.licenseLine
+						);
 						writeFileSync(
 							originPath,
 							`${cleanHeadline}\n${cleanByline}\n${cleanLicenseLine}`,
 							{ encoding: 'utf8', mode: 0o600 }
 						);
-						const { box, intervals } = segment.originOverlay;
+						const { box, intervals } = parsedOriginOverlay.data;
+						let prevEnd = -1;
+						for (const iv of intervals) {
+							if (iv.endSeconds > segment.durationSeconds || iv.startSeconds < prevEnd) {
+								throw new MediaStudioMcpError(
+									'invalid_request',
+									`Invalid originOverlay interval bounds on segment ${segment.index}`
+								);
+							}
+							prevEnd = iv.endSeconds;
+						}
 						const safeLeft = Math.max(0, Math.round(renderWidth * box.x));
 						const safeBottom = Math.max(
 							0,
@@ -319,7 +340,7 @@ export function createNativeCompilationRenderPort(
 							.map((iv) => `between(t,${iv.startSeconds},${iv.endSeconds})`)
 							.join('+');
 						base.push(
-							`drawtext=fontfile='${filterPath(fontFile)}':expansion=none:textfile='${filterPath(originPath)}':fontcolor=white:fontsize=${fontSize}:line_spacing=${lineSpacing}:box=1:boxcolor=#0f172a@0.84:boxborderw=${boxBorder}:x=${safeLeft + boxBorder}:y=h-text_h-${safeBottom + boxBorder}:enable='${enableExpr}'`
+							`drawtext=fontfile=${escapeFilterPath(fontFile)}:expansion=none:textfile=${escapeFilterPath(originPath)}:fontcolor=white:fontsize=${fontSize}:line_spacing=${lineSpacing}:box=1:boxcolor=#0f172a@0.84:boxborderw=${boxBorder}:x=${safeLeft + boxBorder}:y=h-text_h-${safeBottom + boxBorder}:enable='${enableExpr}'`
 						);
 					}
 					filters.push(`${videoInput}${base.join(',')}[${normalizedVideo}]`);
