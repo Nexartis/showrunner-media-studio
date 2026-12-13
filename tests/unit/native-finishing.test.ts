@@ -166,4 +166,59 @@ describe('native finishing adapter', () => {
 			/finishing_hardware_encoder_unavailable/
 		);
 	});
+
+	it('strips control characters and masks emails in originAttribution finishing overlays without filtergraph injection', () => {
+		const profile = createDefaultFinishingProfile();
+		profile.overlays = [
+			{
+				kind: 'text',
+				id: 'origin-credit',
+				role: 'attribution',
+				content: '',
+				attribution: {
+					title: '',
+					creator: '',
+					platform: '',
+					handles: '',
+					custodianName: 'editor@musicvideoshow.ai',
+					originAttribution: {
+						originSource: 'nasa_av',
+						originAgencyOrAuthor: 'NASA: MSFC',
+						originTitle: "Apollo 11; 100% [Archive] 'Reel'",
+						originUrl: 'https://images.nasa.gov/details/apollo-11',
+						originYear: 1969,
+						licenseCode: 'US-GOV-PD',
+						licenseUrl: 'https://www.usa.gov/government-copyright',
+						archiveIdentifier: 'NARA-255'
+					}
+				},
+				attributionLayout: 'stacked',
+				stylePreset: 'black-panel',
+				fontFamily: 'Inter',
+				fontWeight: 700,
+				fontSizePixels: 36,
+				color: '#ffffff',
+				align: 'left',
+				anchor: 'bottom-left',
+				margin: 0.1,
+				opacity: 1,
+				timing: { startSeconds: 1.2, endSeconds: 8.2, fadeInSeconds: 0.25, fadeOutSeconds: 0.25 }
+			}
+		];
+		const plan = compileFinishingRenderPlan({
+			profile,
+			durationSeconds: 16,
+			engine: 'native-ffmpeg'
+		});
+		const command = compileNativeFinishingCommand(plan, {
+			...runtime,
+			fontFiles: { 'Inter:700': 'inter-700.ttf' }
+		});
+		expect(command.filterComplex).toContain('CUSTODIAN editor');
+		expect(command.filterComplex).not.toContain('@musicvideoshow.ai');
+		expect(command.filterComplex).toContain('100%%');
+		expect(command.filterComplex).toContain('\\[Archive\\]');
+		expect(command.filterComplex).toContain('\\;');
+		expect(command.filterComplex).toContain('expansion=none');
+	});
 });

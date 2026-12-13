@@ -13,6 +13,7 @@ import {
 import { dirname, join, resolve } from 'node:path';
 
 import { finalizeTimeoutMs } from '../src/lib/compilation/render-options.ts';
+import { stripOriginControlChars } from '../src/lib/origin-attribution.ts';
 import { buildAudioBus } from './filter-graph.ts';
 import {
 	assertDimension,
@@ -249,23 +250,30 @@ export function createNativeCompilationRenderPort(
 						'setsar=1',
 						'format=yuv420p'
 					];
-					if (segment.label) {
+					const requireFontFile = () => {
 						if (!options.fontFile) {
 							throw new MediaStudioMcpError(
 								'compilation_label_font_required',
 								'A configured font file is required for compilation labels'
 							);
 						}
-						const fontFile = safeInputPath(
+						return safeInputPath(
 							options.fontFile,
 							[realpathSync(dirname(options.fontFile))],
 							makeError,
 							SOURCE_CODES
 						);
+					};
+					if (segment.label) {
+						const fontFile = requireFontFile();
 						const labelPath = join(work, `label-${segment.index}.txt`);
+						const cleanHeadline = stripOriginControlChars(segment.label.headline);
+						const cleanByline = segment.label.byline
+							? stripOriginControlChars(segment.label.byline)
+							: '';
 						writeFileSync(
 							labelPath,
-							`${segment.label.headline}${segment.label.byline ? `\n${segment.label.byline}` : ''}`,
+							`${cleanHeadline}${cleanByline ? `\n${cleanByline}` : ''}`,
 							{ encoding: 'utf8', mode: 0o600 }
 						);
 						let posExpr = 'x=96:y=h-text_h-96';
@@ -277,15 +285,42 @@ export function createNativeCompilationRenderPort(
 							posExpr = 'x=96:y=96';
 						}
 						base.push(
-							`drawtext=fontfile='${filterPath(fontFile)}':textfile='${filterPath(labelPath)}':fontcolor=white:fontsize=52:line_spacing=14:box=1:boxcolor=#0f172a@0.80:boxborderw=24:${posExpr}`
+							`drawtext=fontfile='${filterPath(fontFile)}':expansion=none:textfile='${filterPath(labelPath)}':fontcolor=white:fontsize=52:line_spacing=14:box=1:boxcolor=#0f172a@0.80:boxborderw=24:${posExpr}`
 						);
 						if (segment.label.isPremiere) {
 							const premierePath = join(work, `premiere-${segment.index}.txt`);
 							writeFileSync(premierePath, 'WORLD PREMIERE', { encoding: 'utf8', mode: 0o600 });
 							base.push(
-								`drawtext=fontfile='${filterPath(fontFile)}':textfile='${filterPath(premierePath)}':fontcolor=#fbbf24:fontsize=32:box=1:boxcolor=#0f172a@0.85:boxborderw=16:x=96:y=96`
+								`drawtext=fontfile='${filterPath(fontFile)}':expansion=none:textfile='${filterPath(premierePath)}':fontcolor=#fbbf24:fontsize=32:box=1:boxcolor=#0f172a@0.85:boxborderw=16:x=96:y=96`
 							);
 						}
+					}
+					if (segment.originOverlay) {
+						const fontFile = requireFontFile();
+						const originPath = join(work, `origin-credit-${segment.index}.txt`);
+						const cleanHeadline = stripOriginControlChars(segment.originOverlay.headline);
+						const cleanByline = stripOriginControlChars(segment.originOverlay.byline);
+						const cleanLicenseLine = stripOriginControlChars(segment.originOverlay.licenseLine);
+						writeFileSync(
+							originPath,
+							`${cleanHeadline}\n${cleanByline}\n${cleanLicenseLine}`,
+							{ encoding: 'utf8', mode: 0o600 }
+						);
+						const { box, intervals } = segment.originOverlay;
+						const safeLeft = Math.max(0, Math.round(renderWidth * box.x));
+						const safeBottom = Math.max(
+							0,
+							Math.round(renderHeight * (1 - (box.y + box.height)))
+						);
+						const boxBorder = Math.max(6, Math.round(renderHeight * 0.016));
+						const fontSize = Math.max(12, Math.round(renderHeight * 0.03));
+						const lineSpacing = Math.max(4, Math.round(renderHeight * 0.008));
+						const enableExpr = intervals
+							.map((iv) => `between(t,${iv.startSeconds},${iv.endSeconds})`)
+							.join('+');
+						base.push(
+							`drawtext=fontfile='${filterPath(fontFile)}':expansion=none:textfile='${filterPath(originPath)}':fontcolor=white:fontsize=${fontSize}:line_spacing=${lineSpacing}:box=1:boxcolor=#0f172a@0.84:boxborderw=${boxBorder}:x=${safeLeft + boxBorder}:y=h-text_h-${safeBottom + boxBorder}:enable='${enableExpr}'`
+						);
 					}
 					filters.push(`${videoInput}${base.join(',')}[${normalizedVideo}]`);
 				}

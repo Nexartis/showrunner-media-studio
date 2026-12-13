@@ -2144,7 +2144,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				title: e.title,
 				creatorName: e.creatorName,
 				contentDid: e.contentDid,
-				durationSeconds: e.durationSeconds
+				durationSeconds: e.durationSeconds,
+				...(e.originAttribution ? { originAttribution: e.originAttribution } : {})
 			})),
 			originalCsv: csvText,
 			channelId: opts.channelId ?? null,
@@ -4319,7 +4320,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							title: e.title,
 							creatorName: e.creatorName,
 							contentDid: e.contentDid,
-							durationSeconds: e.durationSeconds
+							durationSeconds: e.durationSeconds,
+							...(e.originAttribution ? { originAttribution: e.originAttribution } : {})
 						})),
 						originalCsv: csvText,
 						channelId: typeof body.channelId === 'string' ? body.channelId : null,

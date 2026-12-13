@@ -1999,6 +1999,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					durationSeconds: segment.durationSeconds,
 					filePath: segment.filePath,
 					label: segment.label,
+					originOverlay: segment.originOverlay,
 					transitionToNext: segment.transitionToNext
 				}))
 			});
@@ -2033,6 +2034,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					endTime: parseFloat(end.toFixed(3)),
 					durationSeconds: segment.durationSeconds,
 					...(segment.label ? { label: segment.label } : {}),
+					...(segment.originOverlay ? { originOverlay: segment.originOverlay } : {}),
 					...(index < segments.length - 1
 						? {
 								transitionToNext: segment.transitionToNext ?? {

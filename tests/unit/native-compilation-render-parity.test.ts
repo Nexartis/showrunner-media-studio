@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -206,5 +206,47 @@ describe.skipIf(!ffmpegAvailable || !ffprobeAvailable)('native compilation rende
 		await expect(renderPort.render(plan)).rejects.toMatchObject({
 			code: 'compilation_source_outside_root'
 		});
+	}, 60_000);
+
+	it('renders a segment carrying a safe-area originOverlay via UTF-8 textfile= without filtergraph injection', async () => {
+		const root = tempRoot();
+		const inbox = join(root, 'inbox');
+		const artifacts = join(root, 'artifacts');
+		mkdirSync(inbox);
+		renderSource(join(inbox, 'one.mp4'), 'navy', 440);
+
+		const fontFile = resolve(process.cwd(), 'static/fonts/inter-700-normal.ttf');
+		const renderPort = createNativeCompilationRenderPort({
+			artifactRoot: artifacts,
+			sourceRoots: [inbox],
+			fontFile,
+			width: 320,
+			height: 180,
+			frameRate: 12,
+			timeoutMs: 30_000
+		});
+		const basePlan = singleSegmentPlan(inbox);
+		const plan: MediaCompilationRenderPlan = {
+			...basePlan,
+			compilationId: `media-compilation-${'d'.repeat(32)}`,
+			segments: [
+				{
+					...basePlan.segments[0],
+					originOverlay: {
+						headline: "Apollo 11: 100% [Reel] '69; %{pts}",
+						byline: 'NASA MSFC · nasa_av (1969)',
+						licenseLine: 'US-GOV-PD · NARA-255 · CUSTODIAN OCME Custodian',
+						safeArea: 'broadcast',
+						position: 'bottom-left',
+						box: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
+						intervals: [{ kind: 'opening', startSeconds: 0.15, endSeconds: 1 }]
+					}
+				}
+			]
+		};
+		const artifact = await renderPort.render(plan);
+		const streams = probe(join(artifacts, 'compilations', plan.compilationId, 'output.mp4'));
+		expect(streams.some((stream) => stream.codec_type === 'video')).toBe(true);
+		expect(artifact.byteLength).toBeGreaterThan(0);
 	}, 60_000);
 });

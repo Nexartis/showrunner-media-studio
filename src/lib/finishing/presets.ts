@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MIT
 import {
+	formatOriginAttributionCredit,
+	validateOriginAttribution,
+	type OriginAttribution
+} from '../origin-attribution.ts';
+import {
 	createDefaultFinishingProfile,
 	type AttributionFields,
 	type FinishingOverlay,
@@ -68,19 +73,23 @@ function attributionOverlay(
 	id: string,
 	layout: TextOverlay['attributionLayout'],
 	timing: TextOverlay['timing'],
-	anchor: TextOverlay['anchor'] = 'bottom-left'
+	anchor: TextOverlay['anchor'] = 'bottom-left',
+	attributionOverride?: Partial<AttributionFields>
 ): TextOverlay {
+	const defaultAttribution: AttributionFields = {
+		title: 'VIDEO TITLE',
+		creator: 'Creator name',
+		platform: 'IG',
+		handles: '@socialmediahandle'
+	};
 	return {
 		kind: 'text',
 		id,
 		role: 'attribution',
 		content: '',
-		attribution: {
-			title: 'VIDEO TITLE',
-			creator: 'Creator name',
-			platform: 'IG',
-			handles: '@socialmediahandle'
-		},
+		attribution: attributionOverride
+			? { ...defaultAttribution, ...attributionOverride }
+			: defaultAttribution,
 		attributionLayout: layout,
 		stylePreset: 'black-panel',
 		fontFamily: 'Inter',
@@ -102,6 +111,8 @@ export function createShowFinishingProfile(input: {
 	// Real credit for automated branding. Any omitted field keeps the template
 	// placeholder, so the operator surface still starts from editable defaults.
 	attribution?: Partial<AttributionFields>;
+	originAttribution?: OriginAttribution | null;
+	custodianName?: string | null;
 }): FinishingProfile {
 	if (!Number.isFinite(input.durationSeconds) || input.durationSeconds <= 0)
 		throw new Error('finishing_duration_invalid');
@@ -243,10 +254,29 @@ export function createShowFinishingProfile(input: {
 			)
 		);
 	}
-	profile.overlays = input.attribution
+	const rawOrigin = input.originAttribution ?? input.attribution?.originAttribution ?? null;
+	let mergedAttribution = input.attribution;
+	if (rawOrigin !== null && rawOrigin !== undefined) {
+		const originRes = validateOriginAttribution(rawOrigin);
+		if (!originRes.ok) {
+			throw new Error(`finishing_origin_attribution_invalid:${originRes.error}`);
+		}
+		const custodianName = input.custodianName ?? input.attribution?.custodianName;
+		const credit = formatOriginAttributionCredit(originRes.originAttribution, custodianName);
+		mergedAttribution = {
+			title: input.attribution?.title ?? credit.headline,
+			creator: input.attribution?.creator ?? credit.byline,
+			platform: input.attribution?.platform ?? '',
+			handles: input.attribution?.handles ?? '',
+			originAttribution: originRes.originAttribution,
+			...(custodianName !== undefined ? { custodianName } : {})
+		};
+	}
+
+	profile.overlays = mergedAttribution
 		? overlays.map((overlay) =>
 				overlay.kind === 'text' && overlay.role === 'attribution' && overlay.attribution
-					? { ...overlay, attribution: { ...overlay.attribution, ...input.attribution } }
+					? { ...overlay, attribution: { ...overlay.attribution, ...mergedAttribution } }
 					: overlay
 			)
 		: overlays;

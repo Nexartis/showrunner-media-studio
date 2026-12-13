@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+export * from './channel-brand-presets.ts';
 export * from './contracts.ts';
 export * from './font-catalog.ts';
 export * from './font-table.ts';

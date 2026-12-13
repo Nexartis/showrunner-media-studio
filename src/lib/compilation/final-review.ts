@@ -5,10 +5,17 @@ import {
 	type CompilationDraft,
 	type FinalReview
 } from './draft';
+import { safeAreaGuide } from '../finishing/safe-areas';
 import type {
 	MediaCompilationAudioTrackInput,
 	MediaCompilationRenderPlan
 } from '../media/compilation';
+import {
+	computeOriginCreditOverlayIntervals,
+	formatOriginAttributionCredit,
+	validateOriginAttribution,
+	type CanonicalOriginAttribution
+} from '../origin-attribution';
 
 /**
  * Structural equality for schema-parsed review values. This module is
@@ -89,6 +96,7 @@ export interface FinalReviewBlocker {
 		| 'playlist_title_required'
 		| 'audio_target_invalid'
 		| 'finalization_source_digest_unrecorded'
+		| 'origin_attribution_invalid'
 		| 'no_clips';
 	message: string;
 	clipId?: string;
@@ -146,6 +154,7 @@ export interface ShowrunnerPlaylistHandoff {
 			creatorName: string;
 			order: number;
 			xHandle?: string;
+			originAttribution?: CanonicalOriginAttribution;
 		}>;
 		status: 'approved';
 		publishToBroadcaster: boolean;
@@ -318,6 +327,16 @@ export function evaluateFinalReview(
 				});
 			}
 		}
+		if (clip.originAttribution != null) {
+			const originCheck = validateOriginAttribution(clip.originAttribution);
+			if (!originCheck.ok) {
+				blockers.push({
+					code: 'origin_attribution_invalid',
+					message: `Invalid origin attribution: ${originCheck.error}`,
+					clipId: clip.id
+				});
+			}
+		}
 		if (clip.transitionToNext) {
 			const next = draft.clips[draft.clips.indexOf(clip) + 1];
 			if (!next || clip.transitionToNext.durationSeconds >= Math.min(clip.durationSeconds, next.durationSeconds)) {
@@ -350,6 +369,7 @@ export function buildFinalPlan(
 	compilationId: string,
 	projectId: string
 ): MediaCompilationRenderPlan {
+	const broadcastSafeBox = safeAreaGuide('broadcast').box;
 	let cumulative = 0;
 	const segments = draft.clips.map((clip, index) => {
 		const priorTransitionDuration =
@@ -358,6 +378,29 @@ export function buildFinalPlan(
 		const end = start + clip.durationSeconds;
 		cumulative = end;
 		const byline = [clip.artist, clip.handle].filter(Boolean).join('\n');
+		let originOverlay: MediaCompilationRenderPlan['segments'][number]['originOverlay'];
+		if (clip.originAttribution != null) {
+			const validated = validateOriginAttribution(clip.originAttribution);
+			if (!validated.ok) {
+				throw new Error(`origin_attribution_invalid:${clip.id}:${validated.error}`);
+			}
+			const rawCustodian =
+				clip.custodianName ??
+				(typeof clip.metadataEvidence?.custodianName === 'string'
+					? clip.metadataEvidence.custodianName
+					: undefined) ??
+				(clip.artist.trim() ? clip.artist : undefined);
+			const credit = formatOriginAttributionCredit(validated.originAttribution, rawCustodian);
+			originOverlay = {
+				headline: credit.headline,
+				byline: credit.byline,
+				licenseLine: credit.licenseLine,
+				safeArea: 'broadcast',
+				position: 'bottom-left',
+				box: { ...broadcastSafeBox },
+				intervals: computeOriginCreditOverlayIntervals(clip.durationSeconds)
+			};
+		}
 		return {
 			index,
 			id: clip.id,
@@ -367,7 +410,8 @@ export function buildFinalPlan(
 			startTime: Number(start.toFixed(3)),
 			endTime: Number(end.toFixed(3)),
 			durationSeconds: clip.durationSeconds,
-			...(review.overlays.mode === 'add-labels'
+			...(originOverlay ? { originOverlay } : {}),
+			...(!originOverlay && review.overlays.mode === 'add-labels'
 				? {
 						label: {
 							headline: clip.title,
@@ -431,12 +475,20 @@ export function buildPlaylistHandoff(
 			title: review.playlist.title || draft.title,
 			description: review.playlist.description,
 			genre: review.playlist.genre,
-			items: draft.clips.map((clip, index) => ({
-				title: clip.title,
-				creatorName: clip.artist,
-				order: index + 1,
-				...(clip.handle ? { xHandle: clip.handle.replace(/^X:\s*/, '') } : {})
-			})),
+			items: draft.clips.map((clip, index) => {
+				const resolvedHandle = clip.handle
+					? clip.handle.replace(/^X:\s*/, '')
+					: clip.xHandle
+						? clip.xHandle
+						: '';
+				return {
+					title: clip.title,
+					creatorName: clip.artist || clip.originAttribution?.originAgencyOrAuthor || '',
+					order: index + 1,
+					...(resolvedHandle ? { xHandle: resolvedHandle } : {}),
+					...(clip.originAttribution ? { originAttribution: clip.originAttribution } : {})
+				};
+			}),
 			status: 'approved',
 			publishToBroadcaster: review.playlist.publishToBroadcaster,
 			...(review.playlist.channelId ? { channelId: review.playlist.channelId } : {}),

@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: MIT
+import {
+	formatOriginAttributionCredit,
+	validateOriginAttribution,
+	type OriginAttribution
+} from '../origin-attribution.ts';
+
 export type OverlayAnchor = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'center';
 
 export interface OverlayTiming {
@@ -84,6 +90,8 @@ export interface AttributionFields {
 	creator: string;
 	platform: string;
 	handles: string;
+	originAttribution?: OriginAttribution | null;
+	custodianName?: string | null;
 }
 
 export interface TextOverlay extends OverlayBase {
@@ -190,7 +198,14 @@ export function normalizeFinishingProfile(profile: FinishingProfile): FinishingP
 			...overlay,
 			timing: { ...overlay.timing },
 			...(overlay.kind === 'text' && overlay.attribution
-				? { attribution: { ...overlay.attribution } }
+				? {
+						attribution: {
+							...overlay.attribution,
+							...(overlay.attribution.originAttribution
+								? { originAttribution: { ...overlay.attribution.originAttribution } }
+								: {})
+						}
+					}
 				: {}),
 			...(overlay.keyframes
 				? { keyframes: overlay.keyframes.map((keyframe) => ({ ...keyframe })) }
@@ -214,6 +229,17 @@ export function attributionContent(
 	fields: AttributionFields,
 	layout: AttributionLayout = 'stacked'
 ): string {
+	if (fields.originAttribution) {
+		const credit = formatOriginAttributionCredit(fields.originAttribution, fields.custodianName);
+		if (layout === 'handle-only') return credit.licenseLine;
+		if (layout === 'inline') {
+			return [credit.headline, credit.byline, credit.licenseLine].filter(Boolean).join(' | ');
+		}
+		if (layout === 'title-card') {
+			return [credit.headline, credit.byline].filter(Boolean).join('\n');
+		}
+		return credit.text;
+	}
 	if (layout === 'handle-only') return platformHandle(fields);
 	if (layout === 'inline') {
 		return [fields.title.trim(), fields.creator.trim(), platformHandle(fields)]
@@ -385,7 +411,12 @@ export function validateFinishingProfile(profile: FinishingProfile): string[] {
 				errors.push(`overlay ${index}: attribution style is invalid`);
 			if (overlay.role === 'attribution') {
 				if (!overlay.attribution) errors.push(`overlay ${index}: attribution fields are required`);
-				else {
+				else if (overlay.attribution.originAttribution) {
+					const originRes = validateOriginAttribution(overlay.attribution.originAttribution);
+					if (!originRes.ok) {
+						errors.push(`overlay ${index}: invalid origin attribution: ${originRes.error}`);
+					}
+				} else {
 					if (!overlay.attribution.title.trim())
 						errors.push(`overlay ${index}: attribution title is required`);
 					if (!overlay.attribution.creator.trim())

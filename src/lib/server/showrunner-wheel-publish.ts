@@ -27,6 +27,10 @@ import {
 import { archiveAndPrunePublishedWheelAsync, readDiskHygienePolicy } from './disk-hygiene';
 import { logger } from './logger';
 import { PLANE_HOSTS } from './studio-env';
+import {
+	validateOriginAttribution,
+	type OriginAttribution
+} from '../origin-attribution';
 
 const execFileAsync = promisify(execFile);
 
@@ -301,6 +305,7 @@ export interface StartWheelPublishParams {
 		creatorName: string;
 		contentDid: string;
 		durationSeconds?: number;
+		originAttribution?: OriginAttribution | null;
 	}>;
 	originalCsv?: string;
 	channelId?: string | null;
@@ -783,6 +788,14 @@ class ShowrunnerWheelPublishManager {
 		if (!existsSync(params.masterPath)) {
 			throw new Error('Broadcast master MP4 is missing on disk. Render and master first.');
 		}
+		for (const entry of params.entries) {
+			if (entry.originAttribution != null) {
+				const check = validateOriginAttribution(entry.originAttribution);
+				if (!check.ok) {
+					throw new Error(`Invalid originAttribution for playlist entry ${entry.contentDid}: ${check.error}`);
+				}
+			}
+		}
 		const fetchFn = params.fetchFn ?? fetch;
 		const resolved = await resolveSession(fetchFn);
 
@@ -910,14 +923,25 @@ class ShowrunnerWheelPublishManager {
 					message: 'Registering compilation playlist & creator attribution on Showrunner…'
 				});
 				await refreshSession(true);
-				const broadcastSchedule = params.entries.map((e) => ({
-					broadcastId: e.contentDid,
-					contentDid: e.contentDid,
-					order: e.order,
-					durationSeconds: Math.max(1, Math.round(e.durationSeconds ?? 0)),
-					title: e.title,
-					creatorName: e.creatorName
-				}));
+				const broadcastSchedule = params.entries.map((e) => {
+					let validatedOrigin: OriginAttribution | undefined;
+					if (e.originAttribution != null) {
+						const check = validateOriginAttribution(e.originAttribution);
+						if (!check.ok) {
+							throw new Error(`Invalid originAttribution for playlist entry ${e.contentDid}: ${check.error}`);
+						}
+						validatedOrigin = check.originAttribution;
+					}
+					return {
+						broadcastId: e.contentDid,
+						contentDid: e.contentDid,
+						order: e.order,
+						durationSeconds: Math.max(1, Math.round(e.durationSeconds ?? 0)),
+						title: e.title,
+						creatorName: e.creatorName,
+						...(validatedOrigin ? { originAttribution: validatedOrigin } : {})
+					};
+				});
 				let createRes: Response | null = null;
 				let created: {
 					success?: boolean;
