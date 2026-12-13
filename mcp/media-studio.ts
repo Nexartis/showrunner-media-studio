@@ -89,6 +89,7 @@ import {
 	evaluateFinalReview,
 	resolvePersistedFinalReview
 } from '../src/lib/compilation/final-review.ts';
+import { originOverlaySchema } from '../src/lib/media/compilation.ts';
 import {
 	compilationId as deriveCompilationId,
 	sha256File,
@@ -1928,6 +1929,33 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 						);
 					}
 				}
+				if (segment.originOverlay !== undefined) {
+					const parsedOriginOverlay = originOverlaySchema.safeParse(segment.originOverlay);
+					if (!parsedOriginOverlay.success) {
+						const issue = parsedOriginOverlay.error.issues[0];
+						const path = issue?.path.length ? `.${issue.path.join('.')}` : '';
+						throw new MediaStudioMcpError(
+							'invalid_request',
+							`segments[${index}].originOverlay${path}: ${issue?.message ?? 'invalid originOverlay'}`
+						);
+					}
+					let prevEnd = -1;
+					for (const [ivIdx, iv] of parsedOriginOverlay.data.intervals.entries()) {
+						if (iv.endSeconds > segment.durationSeconds) {
+							throw new MediaStudioMcpError(
+								'invalid_request',
+								`segments[${index}].originOverlay.intervals[${ivIdx}].endSeconds cannot exceed segment duration`
+							);
+						}
+						if (iv.startSeconds < prevEnd) {
+							throw new MediaStudioMcpError(
+								'invalid_request',
+								`segments[${index}].originOverlay.intervals[${ivIdx}].startSeconds overlaps a prior interval`
+							);
+						}
+						prevEnd = iv.endSeconds;
+					}
+				}
 				if (segment.transitionToNext) {
 					if (index === segments.length - 1) {
 						throw new MediaStudioMcpError(
@@ -1999,6 +2027,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					durationSeconds: segment.durationSeconds,
 					filePath: segment.filePath,
 					label: segment.label,
+					originOverlay: segment.originOverlay,
 					transitionToNext: segment.transitionToNext
 				}))
 			});
@@ -2033,6 +2062,7 @@ export function createMediaStudioMcpApplication(options: MediaStudioMcpApplicati
 					endTime: parseFloat(end.toFixed(3)),
 					durationSeconds: segment.durationSeconds,
 					...(segment.label ? { label: segment.label } : {}),
+					...(segment.originOverlay ? { originOverlay: segment.originOverlay } : {}),
 					...(index < segments.length - 1
 						? {
 								transitionToNext: segment.transitionToNext ?? {

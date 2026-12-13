@@ -15,6 +15,7 @@ import {
 	resolveAllHolds,
 	resolvePersistedFinalReview
 } from '../../src/lib/compilation/final-review';
+import { parseMediaCompilationRenderPlan } from '../../src/lib/media/compilation';
 
 const sha = 'a'.repeat(64);
 
@@ -348,5 +349,122 @@ describe('audio source custody', () => {
 		const replayed = await recordAudioSourceDigests(recorded, readDigest);
 		expect(readDigest).not.toHaveBeenCalled();
 		expect(replayed).toBe(recorded);
+	});
+});
+
+describe('origin attribution overlays and playlist handoff propagation', () => {
+	const validOrigin = {
+		originSource: 'nasa_av',
+		originAgencyOrAuthor: 'NASA Goddard Space Flight Center',
+		originTitle: 'Earthrise Archival Reel',
+		originUrl: 'https://images.nasa.gov/details/earthrise-reel',
+		originYear: 1968,
+		licenseCode: 'US-GOV-PD' as const,
+		licenseUrl: 'https://www.usa.gov/government-copyright',
+		archiveIdentifier: 'NARA-255-EARTHRISE',
+		custodianRole: 'archivist_custodian' as const
+	};
+
+	it('emits broadcast safe-area origin credit overlays at 1.2s-8.2s + 5s reprise and clamps <14s clips', () => {
+		const archivalDraft = compilationDraftSchema.parse({
+			...draft(),
+			clips: [
+				{
+					...draft().clips[0],
+					artist: '',
+					handle: '',
+					custodianName: 'archivist@ocme.example.com',
+					durationSeconds: 60,
+					originAttribution: validOrigin
+				},
+				{
+					...draft().clips[1],
+					artist: '',
+					handle: '',
+					durationSeconds: 10,
+					originAttribution: { ...validOrigin, originYear: null, archiveIdentifier: 'SHORT-10S' }
+				}
+			]
+		});
+		const review = approvedReview();
+		expect(evaluateFinalReview(archivalDraft, review).ready).toBe(true);
+
+		const plan = buildFinalPlan(
+			archivalDraft,
+			review,
+			`media-compilation-${'c'.repeat(32)}`,
+			'aimvs-weekly'
+		);
+		expect(plan.segments[0].originOverlay).toMatchObject({
+			headline: 'Earthrise Archival Reel',
+			byline: 'NASA Goddard Space Flight Center · nasa_av (1968)',
+			licenseLine: 'US-GOV-PD · NARA-255-EARTHRISE · CUSTODIAN archivist',
+			safeArea: 'broadcast',
+			position: 'bottom-left',
+			box: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
+			intervals: [
+				{ kind: 'opening', startSeconds: 1.2, endSeconds: 8.2 },
+				{ kind: 'closing', startSeconds: 55, endSeconds: 60 }
+			]
+		});
+		expect(plan.segments[0].originOverlay?.licenseLine).not.toContain('@');
+
+		const shortIntervals = plan.segments[1].originOverlay?.intervals ?? [];
+		expect(shortIntervals).toHaveLength(2);
+		expect(shortIntervals[0].startSeconds).toBeGreaterThanOrEqual(0);
+		expect(shortIntervals[0].endSeconds).toBeLessThan(shortIntervals[1].startSeconds);
+		expect(shortIntervals[1].endSeconds).toBeLessThanOrEqual(10);
+
+		const handoff = buildPlaylistHandoff(
+			archivalDraft,
+			{
+				outputPath: '/artifacts/compilations/final/output.mp4',
+				sha256: 'b'.repeat(64),
+				byteLength: 123456,
+				totalDurationSeconds: 69.25
+			},
+			review,
+			'aimvs-weekly'
+		);
+		expect(handoff.saveCompilation.items[0]).toMatchObject({
+			title: 'Gold Hour',
+			creatorName: 'NASA Goddard Space Flight Center',
+			order: 1,
+			originAttribution: validOrigin
+		});
+		expect(handoff.saveCompilation.items[0]).not.toHaveProperty('xHandle');
+	});
+
+	it('passes parseMediaCompilationRenderPlan with zero final_plan_invalid errors across fractional FFprobe durations', () => {
+		const review = approvedReview();
+		const compId = `media-compilation-${'d'.repeat(32)}`;
+		for (const duration of [10.416667, 13.9996, 14.0006, 60.1236, 0.0004]) {
+			const fractionalDraft = compilationDraftSchema.parse({
+				...draft(),
+				clips: [
+					{
+						...draft().clips[0],
+						artist: '',
+						handle: '',
+						durationSeconds: duration,
+						sourceDurationSeconds: Math.max(duration, 120),
+						transitionToNext: undefined,
+						originAttribution: validOrigin
+					}
+				]
+			});
+			const plan = buildFinalPlan(fractionalDraft, review, compId, 'aimvs-weekly');
+			const parsed = parseMediaCompilationRenderPlan(plan);
+			expect(parsed.success).toBe(true);
+			if (duration <= 0.002) {
+				expect(plan.segments[0].originOverlay).toBeUndefined();
+			} else {
+				const intervals = plan.segments[0].originOverlay?.intervals ?? [];
+				expect(intervals.length).toBeGreaterThanOrEqual(1);
+				for (const iv of intervals) {
+					expect(iv.endSeconds).toBeLessThanOrEqual(duration);
+				}
+			}
+		}
 	});
 });

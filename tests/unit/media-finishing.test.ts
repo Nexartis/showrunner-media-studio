@@ -216,4 +216,49 @@ describe('media finishing contract', () => {
 			compileFinishingRenderPlan({ profile, durationSeconds: 8, engine: 'wasm-ffmpeg' })
 		).toThrow(/finishing_engine_unsupported/);
 	});
+
+	it('formats originAttribution into show finishing profiles without leaking placeholder social handles or raw emails', () => {
+		const profile = createShowFinishingProfile({
+			presetId: 'collection-standard',
+			durationSeconds: 30,
+			originAttribution: {
+				originSource: 'loc_av',
+				originAgencyOrAuthor: 'Library of Congress',
+				originTitle: 'Silent Newsreel 1924',
+				originUrl: 'https://www.loc.gov/item/1924001',
+				originYear: 1924,
+				licenseCode: 'PDM-1.0',
+				licenseUrl: 'https://creativecommons.org/publicdomain/mark/1.0/',
+				archiveIdentifier: 'LOC-1924-001'
+			},
+			custodianName: 'curator@ocmeco.org'
+		});
+		expect(validateFinishingProfile(profile)).toEqual([]);
+		const plan = compileFinishingRenderPlan({
+			profile,
+			durationSeconds: 30,
+			engine: 'native-ffmpeg'
+		});
+		const opening = plan.overlays.find((o) => o.id === 'showrunner-opening-credit');
+		const content = opening?.kind === 'text' ? opening.content : '';
+		expect(content).toContain('Silent Newsreel 1924');
+		expect(content).toContain('Library of Congress · loc_av (1924)');
+		expect(content).toContain('PDM-1.0 · LOC-1924-001 · CUSTODIAN curator');
+		expect(content).not.toContain('@');
+		expect(content).not.toContain('IG:');
+		expect(canonicalFinishingSnapshot(profile)).not.toContain('@');
+		expect(JSON.stringify(profile)).not.toContain('curator@ocmeco.org');
+
+		const nonOriginWithEmail = createShowFinishingProfile({
+			presetId: 'music-video',
+			durationSeconds: 30,
+			attribution: {
+				title: 'Creator Track',
+				creator: 'Creator',
+				custodianName: 'editor@ocmeco.org'
+			}
+		});
+		expect(JSON.stringify(nonOriginWithEmail)).not.toContain('editor@ocmeco.org');
+		expect(canonicalFinishingSnapshot(nonOriginWithEmail)).not.toContain('editor@ocmeco.org');
+	});
 });

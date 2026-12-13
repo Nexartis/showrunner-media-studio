@@ -4,7 +4,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	fetchBroadcastChannels,
 	getShowrunnerWheelPublishManager,
@@ -284,5 +284,110 @@ describe('showrunner-wheel-publish autonomous 1-approval pipeline', () => {
 		expect(attached.phase).toBe('published_to_broadcaster');
 		expect(attached.channelAttachStatus).toBe('published');
 		expect(attached.error).toBeNull();
+	});
+
+	it('propagates optional originAttribution per broadcastSchedule entry to POST /api/showrunner/playlists', async () => {
+		const outDir = join(workDir, 'out-origin-schedule');
+		const { mkdirSync } = await import('node:fs');
+		mkdirSync(outDir, { recursive: true });
+		const masterPath = join(workDir, 'master-origin.mp4');
+		writeFileSync(masterPath, Buffer.from('mock-master-bytes'));
+
+		const captured: { body?: { broadcastSchedule?: Array<Record<string, unknown>> } } = {};
+		const mockFetch: typeof fetch = async (resource, init) => {
+			const url =
+				typeof resource === 'string'
+					? resource
+					: resource instanceof URL
+						? resource.href
+						: resource.url;
+			if (url.endsWith('/api/showrunner/playlists')) {
+				captured.body = JSON.parse(String(init?.body)) as {
+					broadcastSchedule?: Array<Record<string, unknown>>;
+				};
+				return new Response(JSON.stringify({ success: false, error: 'stop_after_stage_1' }), {
+					status: 422,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			return new Response(JSON.stringify({ ok: true }), { status: 200 });
+		};
+
+		const originAttribution = {
+			originSource: 'nasa_av',
+			originAgencyOrAuthor: 'NASA',
+			originTitle: 'Apollo 11 Reel',
+			originUrl: 'https://images.nasa.gov/details/apollo-11',
+			originYear: 1969,
+			licenseCode: 'US-GOV-PD' as const,
+			licenseUrl: 'https://www.usa.gov/government-copyright',
+			archiveIdentifier: 'NARA-255-APOLLO-11'
+		};
+
+		const mgr = getShowrunnerWheelPublishManager();
+		await mgr.startPublish({
+			outDir,
+			compId: 'comp-origin-1',
+			title: 'Archival Reel',
+			planDigest: 'a'.repeat(64),
+			masterPath,
+			masterSha256: 'b'.repeat(64),
+			entries: [
+				{
+					order: 1,
+					title: 'Apollo 11 Reel',
+					creatorName: 'NASA',
+					contentDid: 'did:webvh:prod.ocmeregistry.com:content:apollo-1',
+					durationSeconds: 30,
+					originAttribution
+				},
+				{
+					order: 2,
+					title: 'Creator Track',
+					creatorName: 'Artist',
+					contentDid: 'did:webvh:prod.ocmeregistry.com:content:track-2',
+					durationSeconds: 45
+				}
+			],
+			publishToBroadcaster: false,
+			fetchFn: mockFetch
+		});
+
+		await vi.waitFor(async () => {
+			const status = await mgr.getStatus(outDir, 'comp-origin-1', { pollRemoteHls: false });
+			expect(status['comp-origin-1']?.phase).toBe('failed');
+		});
+		expect(captured.body?.broadcastSchedule).toHaveLength(2);
+		expect(captured.body?.broadcastSchedule?.[0]?.originAttribution).toEqual({
+			...originAttribution,
+			custodianRole: 'archivist_custodian'
+		});
+		expect(captured.body?.broadcastSchedule?.[1]).not.toHaveProperty('originAttribution');
+
+		await expect(
+			mgr.startPublish({
+				outDir,
+				compId: 'comp-origin-invalid',
+				title: 'Invalid License Reel',
+				planDigest: 'c'.repeat(64),
+				masterPath,
+				masterSha256: 'd'.repeat(64),
+				entries: [
+					{
+						order: 1,
+						title: 'Blocked',
+						creatorName: 'Unknown',
+						contentDid: 'did:webvh:prod.ocmeregistry.com:content:bad-1',
+						durationSeconds: 30,
+						originAttribution: {
+							...originAttribution,
+							licenseCode: 'CC-BY-NC-4.0' as 'US-GOV-PD'
+						}
+					}
+				],
+				publishToBroadcaster: false,
+				fetchFn: mockFetch
+			})
+		).rejects.toThrow(/Invalid originAttribution/);
 	});
 });

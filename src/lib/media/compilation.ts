@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { z } from 'zod';
+import { hasOriginControlChars } from '../origin-attribution.ts';
 
 export const MEDIA_COMPILATION_TRANSITIONS = [
 	'circleopen',
@@ -46,6 +47,22 @@ export interface MediaCompilationLabelInput {
 	isPremiere?: boolean;
 }
 
+export interface MediaCompilationOriginOverlayInterval {
+	kind: 'opening' | 'closing';
+	startSeconds: number;
+	endSeconds: number;
+}
+
+export interface MediaCompilationOriginOverlayInput {
+	headline: string;
+	byline: string;
+	licenseLine: string;
+	safeArea: 'broadcast';
+	position: 'bottom-left';
+	box: { x: number; y: number; width: number; height: number };
+	intervals: readonly MediaCompilationOriginOverlayInterval[];
+}
+
 export interface MediaCompilationStationBugInput {
 	filePath: string;
 	position?: 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left';
@@ -67,6 +84,7 @@ export interface MediaCompilationSegmentInput {
 	durationSeconds: number;
 	filePath?: string;
 	label?: MediaCompilationLabelInput;
+	originOverlay?: MediaCompilationOriginOverlayInput;
 	transitionToNext?: MediaCompilationTransitionInput;
 }
 
@@ -80,6 +98,7 @@ export interface MediaCompilationPlanSegment {
 	endTime: number;
 	durationSeconds: number;
 	label?: MediaCompilationLabelInput;
+	originOverlay?: MediaCompilationOriginOverlayInput;
 	transitionToNext?: MediaCompilationTransitionInput;
 }
 
@@ -129,6 +148,47 @@ const labelSchema = z.object({
 	isPremiere: z.boolean().optional()
 });
 
+export const originOverlaySchema = z.object({
+	headline: z
+		.string()
+		.trim()
+		.min(1)
+		.max(320)
+		.refine((v) => !hasOriginControlChars(v), 'Control characters are not allowed'),
+	byline: z
+		.string()
+		.trim()
+		.min(1)
+		.max(400)
+		.refine((v) => !hasOriginControlChars(v), 'Control characters are not allowed'),
+	licenseLine: z
+		.string()
+		.trim()
+		.min(1)
+		.max(400)
+		.refine((v) => !hasOriginControlChars(v), 'Control characters are not allowed'),
+	safeArea: z.literal('broadcast'),
+	position: z.literal('bottom-left'),
+	box: z.object({
+		x: z.number().finite().min(0).max(1),
+		y: z.number().finite().min(0).max(1),
+		width: z.number().finite().positive().max(1),
+		height: z.number().finite().positive().max(1)
+	}),
+	intervals: z
+		.array(
+			z
+				.object({
+					kind: z.enum(['opening', 'closing']),
+					startSeconds: z.number().finite().min(0),
+					endSeconds: z.number().finite().positive()
+				})
+				.refine((iv) => iv.endSeconds > iv.startSeconds, 'Origin overlay interval end must exceed start')
+		)
+		.min(1)
+		.max(4)
+});
+
 const stationBugSchema = z.object({
 	filePath: z.string().min(1),
 	position: z.enum(['top-right', 'top-left', 'bottom-right', 'bottom-left']).optional(),
@@ -153,6 +213,7 @@ const planSegmentSchema = z.object({
 	endTime: z.number().finite().min(0),
 	durationSeconds: z.number().finite().positive().max(86_400),
 	label: labelSchema.optional(),
+	originOverlay: originOverlaySchema.optional(),
 	transitionToNext: transitionSchema.optional()
 });
 
@@ -201,6 +262,26 @@ export const mediaCompilationRenderPlanSchema = z
 					path: ['segments', position, 'endTime'],
 					message: 'Segment endTime must not precede startTime'
 				});
+			}
+			if (segment.originOverlay) {
+				let prevEnd = -1;
+				for (const [ivIdx, iv] of segment.originOverlay.intervals.entries()) {
+					if (iv.endSeconds > segment.durationSeconds) {
+						ctx.addIssue({
+							code: 'custom',
+							path: ['segments', position, 'originOverlay', 'intervals', ivIdx, 'endSeconds'],
+							message: 'Origin overlay interval cannot exceed segment duration'
+						});
+					}
+					if (iv.startSeconds < prevEnd) {
+						ctx.addIssue({
+							code: 'custom',
+							path: ['segments', position, 'originOverlay', 'intervals', ivIdx, 'startSeconds'],
+							message: 'Origin overlay intervals must not overlap'
+						});
+					}
+					prevEnd = iv.endSeconds;
+				}
 			}
 			if (position < plan.segments.length - 1) {
 				if (!segment.transitionToNext) {

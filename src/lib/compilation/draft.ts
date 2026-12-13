@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: MIT
 import { z } from 'zod';
 import { MEDIA_COMPILATION_TRANSITIONS } from '../media/compilation';
+import { originAttributionSchema, validateOriginAttribution } from '../origin-attribution';
 
 export const COMPILATION_DRAFT_SCHEMA = 'aimvs-compilation-draft/v1';
+const isCleanSingleLineText = (v: string) =>
+	v === v.trim() &&
+	Array.from(v).every(
+		(character) => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127
+	);
 const credit = z
 	.string()
 	.min(1)
 	.max(160)
-	.refine(
-		(v) =>
-			v === v.trim() &&
-			Array.from(v).every(
-				(character) => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127
-			),
-		'Credit must be clean, single-line text'
-	);
+	.refine(isCleanSingleLineText, 'Credit must be clean, single-line text');
+const optionalCredit = z
+	.string()
+	.max(160)
+	.refine((v) => v === '' || isCleanSingleLineText(v), 'Credit must be clean, single-line text');
 const sha = z.string().regex(/^[a-f0-9]{64}$/);
 export const FINAL_REVIEW_SCHEMA = 'aimvs-final-review/v1';
 const reviewerSchema = z.object({
@@ -78,7 +81,7 @@ export const compilationClipSchema = z
 		id: z.string().min(1),
 		contentDid: z.string().min(1),
 		title: credit,
-		artist: credit,
+		artist: optionalCredit.default(''),
 		creatorDid: z.string().min(1),
 		handle: z
 			.string()
@@ -86,7 +89,18 @@ export const compilationClipSchema = z
 			.refine(
 				(v) => v === '' || /^X: @[A-Za-z0-9_]{1,15}$/.test(v),
 				'Use X: @handle or leave blank for review'
-			),
+			)
+			.default(''),
+		xHandle: z
+			.string()
+			.max(160)
+			.refine(
+				(v) => v === '' || /^@?[A-Za-z0-9_]{1,15}$/.test(v),
+				'Use @handle or leave blank'
+			)
+			.optional(),
+		originAttribution: originAttributionSchema.nullable().optional(),
+		custodianName: z.string().max(160).nullable().optional(),
 		handleColor: z.string().regex(/^#[a-fA-F0-9]{6}$/),
 		color: z.string().regex(/^#[a-fA-F0-9]{6}$/),
 		durationSeconds: z.number().positive(),
@@ -108,7 +122,26 @@ export const compilationClipSchema = z
 			})
 			.optional()
 	})
-	.passthrough();
+	.passthrough()
+	.superRefine((clip, ctx) => {
+		const hasOrigin = clip.originAttribution !== undefined && clip.originAttribution !== null;
+		if (hasOrigin) {
+			const res = validateOriginAttribution(clip.originAttribution);
+			if (!res.ok) {
+				ctx.addIssue({
+					code: 'custom',
+					path: ['originAttribution'],
+					message: res.error
+				});
+			}
+		} else if (clip.artist.trim().length === 0) {
+			ctx.addIssue({
+				code: 'custom',
+				path: ['artist'],
+				message: 'Artist is required when originAttribution is omitted'
+			});
+		}
+	});
 export const compilationDraftSchema = z
 	.object({
 		schemaVersion: z.literal(1),
