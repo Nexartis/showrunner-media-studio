@@ -25,6 +25,7 @@ import { pathToFileURL } from 'node:url';
 import { createShowFinishingProfile } from '../src/lib/finishing/presets.ts';
 import { compileFinishingRenderPlan } from '../src/lib/finishing/render-plan.ts';
 import { compileNativeFinishingCommand } from '../src/lib/server/quality/native-finishing.ts';
+import { writeOmarchyMediaSidecarAtomicSync } from '../src/lib/server/omarchy-media-sidecar.ts';
 
 const cwd = process.cwd();
 
@@ -541,6 +542,26 @@ export function brandVideo(options) {
 			}
 			renameSync(tmpOutputFile, outputFile);
 			const sha256 = sha256File(outputFile);
+			try {
+				writeOmarchyMediaSidecarAtomicSync(outputFile, {
+					sha256,
+					durationSeconds: probe.durationSeconds,
+					mimeType: 'video/mp4',
+					title: basename(outputFile, extname(outputFile)),
+					projectSlug: presetId || 'showrunner-branded',
+					takeGroupId: `tg_${presetId || 'showrunner'}`,
+					takeNumber: 1,
+					width: built.width,
+					height: built.height,
+					videoCodec: 'h264',
+					audioCodec: 'aac',
+					triageState: 'needs_review',
+					tags: [handleOnly ? 'aimvs-bumper-v1' : 'aimvs-collection-standard-v3'],
+					crateHints: ['showrunner-media-studio']
+				});
+			} catch (err) {
+				console.warn('[omarchy-media-sidecar] brand-showrunner-video sidecar warning:', err);
+			}
 			return {
 				outputFile,
 				sha256,
@@ -606,6 +627,26 @@ export function brandVideo(options) {
 		}
 		renameSync(tmpOutputFile, outputFile);
 		const sha256 = sha256File(outputFile);
+		try {
+			writeOmarchyMediaSidecarAtomicSync(outputFile, {
+				sha256,
+				durationSeconds: probe.durationSeconds,
+				mimeType: 'video/mp4',
+				title: basename(outputFile, extname(outputFile)),
+				projectSlug: profile.id || 'showrunner-branded',
+				takeGroupId: `tg_${profile.id || 'showrunner'}`,
+				takeNumber: 1,
+				width: probe.width,
+				height: probe.height,
+				videoCodec: 'h264',
+				audioCodec: 'aac',
+				triageState: 'needs_review',
+				tags: [profile.id],
+				crateHints: ['showrunner-media-studio']
+			});
+		} catch (err) {
+			console.warn('[omarchy-media-sidecar] brand-showrunner-video sidecar warning:', err);
+		}
 		return {
 			outputFile,
 			sha256,

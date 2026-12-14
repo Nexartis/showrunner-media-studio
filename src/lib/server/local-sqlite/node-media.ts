@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { createHash, randomUUID } from 'node:crypto';
+import { writeOmarchyMediaSidecarAtomic } from '../omarchy-media-sidecar.ts';
 import { spawn } from 'node:child_process';
 import {
 	chmodSync,
@@ -835,6 +836,31 @@ export async function runFixtureMediaPipeline(
 		chmodSync(deliveryPath, 0o400);
 		const deliveryProbe = await probeMedia(ffprobePath, ffmpegPath, deliveryPath, timeoutMs, true);
 		const delivery = artifact(deliveryPath, 'delivery', deliveryProbe);
+		try {
+			await writeOmarchyMediaSidecarAtomic(deliveryPath, {
+				sha256: delivery.sha256,
+				durationSeconds: deliveryProbe.durationSeconds,
+				mimeType: 'video/mp4',
+				title: `${options.jobId} (${finishingProfile.id})`,
+				createdAt: options.createdAt,
+				projectSlug: options.jobId,
+				takeGroupId: `tg_${options.jobId}`,
+				takeNumber: 1,
+				width: deliveryProbe.width,
+				height: deliveryProbe.height,
+				fpsNum: Math.round(deliveryProbe.framesPerSecond) || 24,
+				fpsDen: 1,
+				videoCodec: deliveryProbe.videoCodec,
+				audioCodec: deliveryProbe.audioCodec === 'none' ? null : deliveryProbe.audioCodec,
+				integratedLufs: deliveryProbe.loudnessLufs ?? null,
+				truePeakDbtp: deliveryProbe.truePeakDbtp ?? null,
+				triageState: 'needs_review',
+				tags: [finishingProfile.id, 'showrunner-delivery'],
+				crateHints: ['showrunner-media-studio']
+			});
+		} catch (err) {
+			console.warn('[omarchy-media-sidecar] showrunner delivery sidecar warning:', err);
+		}
 		const deliveryReport = inspectDeliveryBumper({
 			artifact: {
 				custodyId: `${options.jobId}:delivery`,
