@@ -160,7 +160,7 @@ describe('Showrunner Media Studio verified master pull provenance ledger', () =>
 		const outside = mkdtempSync(join(tmpdir(), 'showrunner-outside-'));
 		tempDirs.push(outside);
 		writeFileSync(join(outside, 'secret.mp4'), payload);
-		symlinkSync(outside, join(root, 'linked_dir'));
+		symlinkSync(outside, join(root, 'linked_dir'), process.platform === 'win32' ? 'junction' : 'dir');
 		const escapePull = recordVerifiedMasterPullAtomic(root, {
 			pull_id: 'pull_sr_escape_001',
 			pulled_at: '2026-12-14T09:13:00Z',
