@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Atomic `omarchy.media-sidecar/v1` emission alongside finished Showrunner Media Studio exports.
 
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { chmodSync, closeSync, lstatSync, openSync, readSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { writeJsonAtomic, writeJsonAtomicSync } from './atomic-file.ts';
@@ -147,15 +147,15 @@ function buildSidecarPayload(mediaPath: string, input: OmarchyMediaSidecarEmitIn
 		throw new Error(`Sidecar sha256 mismatch for ${resolvedMedia}`);
 	}
 
-	const rawTg = input.takeGroupId?.trim() || null;
+	const rawTg = input.takeGroupId?.trim().slice(0, 128) || null;
 	const rawTn = rawTg ? (positiveIntOrNull(input.takeNumber ?? 1) ?? 1) : null;
 	const fpsNum = positiveIntOrNull(input.fpsNum);
 	const fpsDen = fpsNum !== null ? (positiveIntOrNull(input.fpsDen) ?? 1) : null;
 	const c2paPresent = Boolean(input.c2paPresent);
-	const c2paDigest =
-		c2paPresent && input.c2paManifestSha256 && SHA256_RE.test(input.c2paManifestSha256)
-			? input.c2paManifestSha256
-			: null;
+	const rawC2paDigest = input.c2paManifestSha256?.trim().toLowerCase() ?? null;
+	const c2paDigest = c2paPresent && rawC2paDigest && SHA256_RE.test(rawC2paDigest) ? rawC2paDigest : null;
+	const rawParentSha = input.parentSha256?.trim().toLowerCase() ?? null;
+	const parentSha = rawParentSha && SHA256_RE.test(rawParentSha) ? rawParentSha : null;
 
 	const sidecar: OmarchyMediaSidecarV1 = {
 		schema: OMARCHY_MEDIA_SIDECAR_SCHEMA_V1,
@@ -177,7 +177,7 @@ function buildSidecarPayload(mediaPath: string, input: OmarchyMediaSidecarEmitIn
 			project_slug: normalizeProjectSlug(input.projectSlug),
 			take_group_id: rawTg,
 			take_number: rawTn,
-			parent_sha256: input.parentSha256 && SHA256_RE.test(input.parentSha256) ? input.parentSha256 : null,
+			parent_sha256: parentSha,
 			source_session_id: input.sourceSessionId?.trim().slice(0, 200) || null,
 			cubicle_thread_id: input.cubicleThreadId?.trim().slice(0, 128) || null
 		},
@@ -209,8 +209,6 @@ function buildSidecarPayload(mediaPath: string, input: OmarchyMediaSidecarEmitIn
 		}
 	};
 
-	const _unused = randomUUID();
-	void _unused;
 	return { sidecarPath: omarchyMediaSidecarPathFor(resolvedMedia), sidecar };
 }
 
@@ -220,7 +218,9 @@ export async function writeOmarchyMediaSidecarAtomic(
 ): Promise<{ sidecarPath: string; sidecar: OmarchyMediaSidecarV1 }> {
 	const { sidecarPath, sidecar } = buildSidecarPayload(mediaPath, input);
 	await writeJsonAtomic(sidecarPath, sidecar, 0o644);
-	chmodSync(sidecarPath, 0o644);
+	if (process.platform !== 'win32') {
+		chmodSync(sidecarPath, 0o644);
+	}
 	return { sidecarPath, sidecar };
 }
 
@@ -230,6 +230,8 @@ export function writeOmarchyMediaSidecarAtomicSync(
 ): { sidecarPath: string; sidecar: OmarchyMediaSidecarV1 } {
 	const { sidecarPath, sidecar } = buildSidecarPayload(mediaPath, input);
 	writeJsonAtomicSync(sidecarPath, sidecar, 0o644);
-	chmodSync(sidecarPath, 0o644);
+	if (process.platform !== 'win32') {
+		chmodSync(sidecarPath, 0o644);
+	}
 	return { sidecarPath, sidecar };
 }

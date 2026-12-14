@@ -51,7 +51,9 @@ describe('Showrunner Media Studio .omarchy-media.json sidecar emission', () => {
 
 		expect(sidecarPath).toBe(omarchyMediaSidecarPathFor(mp4Path));
 		expect(existsSync(sidecarPath)).toBe(true);
-		expect(statSync(sidecarPath).mode & 0o777).toBe(0o644);
+		if (process.platform !== 'win32') {
+			expect(statSync(sidecarPath).mode & 0o777).toBe(0o644);
+		}
 		const parsed = JSON.parse(readFileSync(sidecarPath, 'utf8'));
 		expect(parsed).toEqual(sidecar);
 		expect(parsed.schema).toBe(OMARCHY_MEDIA_SIDECAR_SCHEMA_V1);
