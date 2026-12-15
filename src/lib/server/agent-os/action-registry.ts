@@ -71,10 +71,14 @@ import {
 	syncAllCreatorAttributions
 } from '../creator-handle-workflows';
 import {
+	detectCubiBridgeAvailability,
 	discoverAccessibleShowrunners,
+	importCubiBridgeSession,
+	listDesktopShowrunners,
 	readStoredDesktopSession,
 	removeDesktopContentSource,
 	resolveConfiguredSources,
+	selectDesktopShowrunner,
 	toPublicDesktopSession,
 	upsertDesktopContentSource
 } from '../local-showrunner-session';
@@ -1158,6 +1162,129 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 		}),
 
 		makeAction({
+			name: 'showrunner_select',
+			family: 'showrunner',
+			description:
+				'Switch the active primary Showrunner workspace by showrunnerSlug, showrunnerDid, or baseUrl without re-authenticating.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			spotlightTarget: () => ({ target: 'station-inbox', caption: 'Switching active Showrunner' }),
+			schema: z.object({
+				showrunnerSlug: z.string().max(120).optional(),
+				showrunnerDid: z.string().max(240).optional(),
+				baseUrl: z.string().max(400).optional(),
+				siteDid: z.string().max(240).optional()
+			}),
+			async execute(args, { hub, agentId, agentLabel }) {
+				const session = readStoredDesktopSession();
+				if (!session) {
+					throw new Error('No Showrunner session connected. Sign in or run showrunner_import_cubi_bridge first.');
+				}
+				let targetBaseUrl = args.baseUrl?.trim() || '';
+				let targetDid = args.showrunnerDid?.trim() || null;
+				let targetSlug = args.showrunnerSlug?.trim() || null;
+				let targetName: string | null = null;
+				let targetSiteDid = args.siteDid?.trim() || null;
+				let targetSiteSlug: string | null = null;
+				let targetSiteLabel: string | null = null;
+
+				if (!targetBaseUrl && (targetSlug || targetDid)) {
+					const dir = await listDesktopShowrunners({ session });
+					if (dir.ok) {
+						const match = dir.showrunners.find(
+							(sr) =>
+								(targetDid && sr.did === targetDid) ||
+								(targetSlug && sr.slug.toLowerCase() === targetSlug.toLowerCase())
+						);
+						const readySite = match?.sites.find((s) => s.addressState === 'ready' && s.siteOrigin);
+						if (match && readySite?.siteOrigin) {
+							targetBaseUrl = readySite.siteOrigin;
+							targetDid = match.did;
+							targetSlug = match.slug;
+							targetName = match.name || readySite.name || match.slug;
+							targetSiteDid = readySite.siteDid;
+							targetSiteSlug = readySite.siteSlug;
+							targetSiteLabel = readySite.domain || readySite.siteSlug;
+						}
+					}
+					if (!targetBaseUrl) {
+						const configured = resolveConfiguredSources(session).find(
+							(s) =>
+								s.type === 'showrunner' &&
+								((targetDid && s.showrunnerDid === targetDid) ||
+									(targetSlug && s.slug.toLowerCase() === targetSlug.toLowerCase()))
+						);
+						if (configured) {
+							targetBaseUrl = configured.baseUrl;
+							targetDid = configured.showrunnerDid;
+							targetSlug = configured.slug;
+							targetName = configured.name;
+						}
+					}
+				}
+				if (!targetBaseUrl) {
+					throw new Error('Provide baseUrl, showrunnerSlug, or showrunnerDid matching an accessible Showrunner.');
+				}
+
+				const result = await selectDesktopShowrunner({
+					showrunnerBaseUrl: targetBaseUrl,
+					showrunnerDid: targetDid,
+					showrunnerSlug: targetSlug,
+					showrunnerName: targetName,
+					siteDid: targetSiteDid,
+					siteSlug: targetSiteSlug,
+					siteLabel: targetSiteLabel
+				});
+				if (!result.ok) {
+					throw new Error(result.message || result.code || 'Showrunner selection failed.');
+				}
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'inbox' }
+				});
+				return {
+					layer1: `Switched active Showrunner to ${result.session.showrunnerName || result.session.showrunnerBaseUrl}.`,
+					data: { ok: true, session: result.session }
+				};
+			}
+		}),
+
+		makeAction({
+			name: 'showrunner_import_cubi_bridge',
+			family: 'showrunner',
+			description:
+				'Explicitly import an owner-private ~/.config/nexartis-cubi-bridge session into Showrunner Media Studio without auto-enabling sources.',
+			authorityTier: 'codrive_safe',
+			drivesUi: true,
+			schema: z.object({
+				plane: z.enum(['prod', 'dev']).optional().default('prod'),
+				overwrite: z.boolean().optional().default(false)
+			}),
+			async execute(args, { hub, agentId, agentLabel }) {
+				const availability = detectCubiBridgeAvailability();
+				const result = await importCubiBridgeSession({
+					plane: args.plane,
+					overwrite: args.overwrite
+				});
+				if (!result.ok) {
+					throw new Error(result.message || result.code || 'Cubi Bridge import failed.');
+				}
+				hub.dispatchUiCommand({
+					agentId,
+					agentLabel,
+					type: 'refresh_station',
+					payload: { station: 'inbox' }
+				});
+				return {
+					layer1: `Imported ${args.plane} Cubi Bridge session for ${result.session.email || 'operator'}.`,
+					data: { ok: true, session: result.session, availability }
+				};
+			}
+		}),
+
+		makeAction({
 			name: 'showrunner_sources_manage',
 			family: 'showrunner',
 			description:
@@ -1167,7 +1294,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 			spotlightTarget: () => ({ target: 'station-inbox', caption: 'Managing Showrunner sources' }),
 			schema: z.object({
 				action: z.enum(['list', 'discover', 'upsert', 'remove']),
-				autoEnableAccessible: z.boolean().optional().default(true),
+				autoEnableAccessible: z.boolean().optional().default(false),
 				id: z.string().max(160).optional(),
 				type: z.enum(['showrunner', 'ocmeco']).optional().default('showrunner'),
 				name: z.string().max(160).optional(),

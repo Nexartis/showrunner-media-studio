@@ -46,11 +46,13 @@ afterEach(() => {
 });
 
 describe('OAEI 2.0 & Agent OS Overhaul contracts', () => {
-	it('exposes all 96 unique tools across all 9 studio families with Zod 4 io:input schemas', () => {
+	it('exposes all 98 unique tools across all 9 studio families with Zod 4 io:input schemas', () => {
 		const registry = getStudioActionRegistry();
 		const mcpTools = listStudioMcpTools();
-		expect(registry.size).toBe(96);
-		expect(mcpTools).toHaveLength(96);
+		expect(registry.size).toBe(98);
+		expect(mcpTools).toHaveLength(98);
+		expect(registry.has('showrunner_select')).toBe(true);
+		expect(registry.has('showrunner_import_cubi_bridge')).toBe(true);
 
 		const families = new Set([...registry.values()].map((t) => t.family));
 		expect([...families].sort()).toEqual([
@@ -389,7 +391,7 @@ describe('OAEI 2.0 & Agent OS Overhaul contracts', () => {
 
 	it('exposes tightened Agent OS loop tools (catalog coverage, deep analysis, semantic search, dossier, export, atomic set_order, 1024-char cue IDs, bulk transitions, and structured render-job progress)', () => {
 		const registry = getStudioActionRegistry();
-		expect(registry.size).toBe(96);
+		expect(registry.size).toBe(98);
 		expect(registry.has('compiler_catalog_coverage')).toBe(true);
 		expect(registry.has('compiler_deep_analyze_catalog')).toBe(true);
 		expect(registry.has('compiler_semantic_search')).toBe(true);

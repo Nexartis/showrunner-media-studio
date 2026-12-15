@@ -5,7 +5,9 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import {
 	clearStoredDesktopSession,
+	detectCubiBridgeAvailability,
 	discoverAccessibleShowrunners,
+	importCubiBridgeSession,
 	listDesktopShowrunners,
 	pollDesktopSentinelLogin,
 	readStoredDesktopSession,
@@ -29,6 +31,7 @@ export const GET: RequestHandler = async (event) => {
 
 	const stored = readStoredDesktopSession();
 	const session = toPublicDesktopSession(stored);
+	const cubiBridgeAvailable = detectCubiBridgeAvailability();
 
 	if (event.url.searchParams.get('directory') === '1' && stored) {
 		const directory = await listDesktopShowrunners({
@@ -39,6 +42,7 @@ export const GET: RequestHandler = async (event) => {
 			{
 				ok: true,
 				session,
+				cubiBridgeAvailable,
 				directory: directory.ok
 					? {
 							ok: true,
@@ -57,7 +61,7 @@ export const GET: RequestHandler = async (event) => {
 		);
 	}
 
-	return json({ ok: true, session }, { headers: NO_STORE });
+	return json({ ok: true, session, cubiBridgeAvailable }, { headers: NO_STORE });
 };
 
 export const POST: RequestHandler = async (event) => {
@@ -104,10 +108,25 @@ export const POST: RequestHandler = async (event) => {
 		}
 		if (result.status === 'completed') {
 			const retried = getShowrunnerDownloadManager().retryAuthFailed();
-			void getShowrunnerAutopilot().pollNow('boot');
+			const autopilot = getShowrunnerAutopilot();
+			if (autopilot.getSnapshot().config.enabled) {
+				void autopilot.pollNow('boot');
+			}
 			return json({ ...result, retriedDownloads: retried }, { headers: NO_STORE });
 		}
 		return json(result, { headers: NO_STORE });
+	}
+
+	if (action === 'import_cubi_bridge') {
+		const result = await importCubiBridgeSession({
+			plane: body.plane === 'dev' ? 'dev' : 'prod',
+			overwrite: body.overwrite === true,
+			fetchFn: event.fetch
+		});
+		if (!result.ok) {
+			return localApiError(result.code, result.status, result.message);
+		}
+		return json({ ok: true, session: result.session }, { headers: NO_STORE });
 	}
 
 	if (action === 'select') {
@@ -127,13 +146,16 @@ export const POST: RequestHandler = async (event) => {
 			return localApiError(result.code, result.status, result.message);
 		}
 		getShowrunnerDownloadManager().retryAuthFailed();
-		void getShowrunnerAutopilot().pollNow('boot');
+		const autopilot = getShowrunnerAutopilot();
+		if (autopilot.getSnapshot().config.enabled) {
+			void autopilot.pollNow('boot');
+		}
 		return json(result, { headers: NO_STORE });
 	}
 
 	if (action === 'discover_sources') {
 		const result = await discoverAccessibleShowrunners({
-			autoEnableAccessible: body.autoEnableAccessible !== false,
+			autoEnableAccessible: body.autoEnableAccessible === true,
 			fetchFn: event.fetch
 		});
 		if (!result.ok) {
@@ -185,7 +207,10 @@ export const POST: RequestHandler = async (event) => {
 			return localApiError(result.code, 401, result.message);
 		}
 		const retried = getShowrunnerDownloadManager().retryAuthFailed();
-		void getShowrunnerAutopilot().pollNow('boot');
+		const autopilot = getShowrunnerAutopilot();
+		if (autopilot.getSnapshot().config.enabled) {
+			void autopilot.pollNow('boot');
+		}
 		return json(
 			{ ok: true, session: toPublicDesktopSession(result.session), retriedDownloads: retried },
 			{ headers: NO_STORE }
@@ -216,7 +241,10 @@ export const POST: RequestHandler = async (event) => {
 			return localApiError(result.code, result.status, result.message);
 		}
 		const retried = getShowrunnerDownloadManager().retryAuthFailed();
-		void getShowrunnerAutopilot().pollNow('boot');
+		const autopilot = getShowrunnerAutopilot();
+		if (autopilot.getSnapshot().config.enabled) {
+			void autopilot.pollNow('boot');
+		}
 		return json(
 			{
 				ok: true,
