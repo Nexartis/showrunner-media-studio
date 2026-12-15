@@ -11,6 +11,14 @@ import type {
 	UploadPipelineConfig
 } from '../platform/contracts/ric-types';
 
+interface UploadSource {
+	readonly size: number;
+	readonly name: string;
+	readonly type: string;
+	readonly expectedSha256?: string;
+	slice(start: number, end: number): { arrayBuffer(): Promise<ArrayBuffer> };
+}
+
 const CANONICAL_CONTENT_DID_PREFIX = 'did:webvh:';
 const CONTENT_DID_SEGMENT = ':content:';
 const MB = 1024 * 1024;
@@ -53,7 +61,7 @@ function getOptimalChunkSize(fileSize: number): number {
 }
 
 async function computeFileSha256(
-	file: File,
+	file: UploadSource,
 	chunkSize: number,
 	signal: AbortSignal,
 	onProgress: (ratio: number) => void
@@ -66,6 +74,7 @@ async function computeFileSha256(
 		}
 		const end = Math.min(offset + chunkSize, file.size);
 		const buf = Buffer.from(await file.slice(offset, end).arrayBuffer());
+		if (buf.length !== end - offset) throw new Error('Short read while hashing upload');
 		hash.update(buf);
 		offset = end;
 		onProgress(file.size > 0 ? offset / file.size : 1);
@@ -173,7 +182,7 @@ export class UploadPipeline {
 		return body;
 	}
 
-	start(file: File, metadata: UploadMetadata) {
+	start(file: UploadSource, metadata: UploadMetadata) {
 		const progressCallbacks: Array<(event: PipelineProgressEvent) => void> = [];
 		if (this.config.onPipelineProgress) {
 			progressCallbacks.push(this.config.onPipelineProgress);
@@ -326,7 +335,7 @@ export class UploadPipeline {
 	}
 
 	private async executePipeline(
-		file: File,
+		file: UploadSource,
 		metadata: UploadMetadata,
 		signal: AbortSignal,
 		emitProgress: (partial: Partial<PipelineProgressEvent> & { phase: PipelineProgressEvent['phase'] }) => void,
@@ -344,6 +353,9 @@ export class UploadPipeline {
 			emitProgress({ phase: 'hashing', percent: ratio * 0.15 });
 		});
 
+		if (file.expectedSha256 && fileHash !== file.expectedSha256) {
+			throw new Error('Upload hash differs from the verified master');
+		}
 		// 2. Duplicate preflight
 		emitProgress({ phase: 'checking', percent: 0.15 });
 		const dup = await this.checkDuplicateWithRetry(
@@ -520,6 +532,7 @@ export class UploadPipeline {
 			const start = (partNumber - 1) * chunkSize;
 			const end = Math.min(start + chunkSize, file.size);
 			const chunkBuf = Buffer.from(await file.slice(start, end).arrayBuffer());
+			if (chunkBuf.length !== end - start) throw new Error('Short read while uploading part');
 
 			let lastErr: unknown;
 			for (let attempt = 1; attempt <= this.config.maxRetries + 1; attempt++) {
@@ -659,7 +672,7 @@ export class UploadPipeline {
 		uploadId: string,
 		storageKey: string,
 		parts: Array<{ partNumber: number; etag: string }>,
-		file: File,
+		file: UploadSource,
 		metadata: UploadMetadata,
 		fileHash: string
 	): Promise<{ contentDid?: string; draftId?: string; storageKey?: string }> {

@@ -11,7 +11,8 @@
 //   6. Broadcaster channel attachment (`POST /api/showrunner/playlists/add-to-channel`)
 
 import { execFile } from 'node:child_process';
-import { existsSync, openAsBlob, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { ricDiskSource } from './ric-disk-source';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import { UploadPipeline } from './ric-upload-pipeline';
@@ -1036,6 +1037,28 @@ class ShowrunnerWheelPublishManager {
 				};
 
 				let requestInit = init;
+				// Multipart setup requires the signed-in creator's registry identity.
+				// Do not propagate this context to storage PUTs or unrelated requests.
+				const target = new URL(urlStr);
+				if (
+					target.origin === new URL(gatewayUrl).origin &&
+					['/api/upload/check-duplicate', '/api/upload/init'].includes(target.pathname) &&
+					typeof init.body === 'string' &&
+					session.email?.trim()
+				) {
+					const payload = JSON.parse(init.body);
+					requestInit = {
+						...init,
+						body: JSON.stringify({
+							...payload,
+							creatorDid: 'did:creator:' + session.email.trim().toLowerCase(),
+							identityContext: {
+								surfaceClass: 'showreel',
+								...(record.playlistDid ? { derivedFrom: record.playlistDid } : {})
+							}
+						})
+					};
+				}
 				if (
 					urlStr.includes('/api/upload/finalize') &&
 					typeof init.body === 'string' &&
@@ -1118,8 +1141,7 @@ class ShowrunnerWheelPublishManager {
 				}
 			});
 
-			const blob = await openAsBlob(params.masterPath, { type: 'video/mp4' });
-			const file = new File([blob], fileName, { type: 'video/mp4' });
+			const file = ricDiskSource(params.masterPath, fileName, 'video/mp4', params.masterSha256);
 			const handle = pipeline.start(file, {
 				title: params.title,
 				filename: fileName,
@@ -1346,7 +1368,16 @@ class ShowrunnerWheelPublishManager {
 					targetChannelName =
 						ch.channels.find((c) => c.id === targetChannelId)?.name ?? targetChannelName;
 				}
-				if (targetChannelId) {
+				if (targetChannelId && linked.hlsStatus !== 'ready') {
+					// The broadcaster can reject an immediate attach with "Encoding in progress".
+					// Let the HLS watcher do the first attach once the package is ready.
+					await touch({
+						channelId: targetChannelId,
+						channelName: targetChannelName,
+						channelAttachStatus: 'deferred_pending_hls',
+						message: 'Waiting for HLS before adding the show to the selected channel.'
+					});
+				} else if (targetChannelId) {
 					await touch({
 						phase: 'attaching_channel',
 						percent: 96,

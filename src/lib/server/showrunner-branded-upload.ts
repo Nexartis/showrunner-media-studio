@@ -18,7 +18,8 @@
 
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, openAsBlob, statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
+import { ricDiskSource } from './ric-disk-source';
 import { basename } from 'node:path';
 import { promisify } from 'node:util';
 import { UploadPipeline } from './ric-upload-pipeline';
@@ -1066,8 +1067,7 @@ export class ShowrunnerBrandedUploadManager {
 					}
 				} as ConstructorParameters<typeof UploadPipeline>[0]);
 
-				const blob = await openAsBlob(filePath, { type: 'video/mp4' });
-				const file = new File([blob], fileName, { type: 'video/mp4' });
+				const file = ricDiskSource(filePath, fileName, 'video/mp4');
 				const handle = pipeline.start(file, {
 					title: ricTitle,
 					filename: fileName,
