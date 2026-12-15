@@ -51,6 +51,19 @@ $env:PORT = "$Port"
 $env:ORIGIN = "http://127.0.0.1:$Port"
 $env:MEDIA_STUDIO_RUNTIME_ROOT = $RuntimeDir
 $env:MEDIA_STUDIO_DATA_DIR = $DataDir
+# Runtime assets are read from the bundle. Keep mutable state under the user
+# profile, even when a shortcut or URI handler starts in another directory.
+if (-not $env:MEDIA_STUDIO_FONT_DIR) {
+  $env:MEDIA_STUDIO_FONT_DIR = Join-Path $RuntimeDir "static\fonts"
+}
+if (-not $env:MEDIA_STUDIO_DB_PATH) {
+  $env:MEDIA_STUDIO_DB_PATH = Join-Path $DataDir "control-plane.db"
+}
+if (-not $env:MEDIA_STUDIO_ARTIFACT_ROOT) {
+  $env:MEDIA_STUDIO_ARTIFACT_ROOT = Join-Path $DataDir "artifacts"
+}
+$env:ENVIRONMENT = "local"
+$env:MEDIA_STUDIO_RUNTIME = "local"
 $env:MEDIA_STUDIO_DESKTOP_RUNTIME = "1"
 $env:NODE_ENV = "production"
 
@@ -73,4 +86,11 @@ if (-not $NoBrowser) {
   } -ArgumentList $Port | Out-Null
 }
 
-& $NodeExe $ServerEntry
+Push-Location -LiteralPath $DataDir
+try {
+  & $NodeExe $ServerEntry
+  $ServerExitCode = $LASTEXITCODE
+} finally {
+  Pop-Location
+}
+exit $ServerExitCode

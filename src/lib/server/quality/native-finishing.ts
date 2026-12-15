@@ -51,7 +51,9 @@ function fmt(value: number): string {
 	return String(Math.round(value * 1e6) / 1e6);
 }
 
-export function escapeDrawtext(value: string): string {
+// FFmpeg parses the filter graph and then the individual option value.
+// Drive-letter colons, apostrophes and backslashes must survive both passes.
+function escapeFilterValue(value: string, doublePercent: boolean): string {
 	let escaped = '';
 	for (const character of value) {
 		if (character === '\\') escaped += '\\\\\\\\';
@@ -61,22 +63,19 @@ export function escapeDrawtext(value: string): string {
 		else if (character === ';') escaped += '\\;';
 		else if (character === '[') escaped += '\\[';
 		else if (character === ']') escaped += '\\]';
-		else if (character === '%') escaped += '%%';
+		else if (doublePercent && character === '%') escaped += '%%';
 		else escaped += character;
 	}
 	return escaped;
 }
 
+export function escapeDrawtext(value: string): string {
+	return escapeFilterValue(value, true);
+}
+
 function escapeFilterPath(value: string): string {
 	if (!value.trim()) throw new Error('finishing_filter_path_required');
-	return value
-		.replaceAll('\\', '\\\\')
-		.replaceAll(':', '\\:')
-		.replaceAll("'", "\\'")
-		.replaceAll(',', '\\,')
-		.replaceAll(';', '\\;')
-		.replaceAll('[', '\\[')
-		.replaceAll(']', '\\]');
+	return escapeFilterValue(value, false);
 }
 
 function normalizedColor(value: string): string {

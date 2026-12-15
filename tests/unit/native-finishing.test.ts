@@ -132,6 +132,24 @@ describe('native finishing adapter', () => {
 		).toThrow(/finishing_font_asset_missing:Roboto:700:italic/);
 	});
 
+	it('escapes Windows drive letters and path separators through both FFmpeg parsers', () => {
+		const profile = createDefaultFinishingProfile();
+		profile.output = { ...profile.output!, autoCaptions: true };
+		const plan = compileFinishingRenderPlan({
+			profile,
+			durationSeconds: 8,
+			engine: 'native-ffmpeg'
+		});
+		const command = compileNativeFinishingCommand(plan, {
+			...runtime,
+			captionsAssFile: 'C:\\Studio 100%\\words.ass',
+			captionsFontsDirectory: 'D:\\Studio Fonts'
+		});
+		expect(command.filterComplex).toContain(
+			'ass=filename=C\\\\:\\\\\\\\Studio 100%\\\\\\\\words.ass:fontsdir=D\\\\:\\\\\\\\Studio Fonts'
+		);
+	});
+
 	it('refuses missing sidecar capabilities instead of degrading output', () => {
 		const captions = createDefaultFinishingProfile();
 		captions.output = { ...captions.output!, autoCaptions: true };
