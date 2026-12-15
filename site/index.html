@@ -1,0 +1,1008 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>AIMVS Showrunner Media Studio — MIT Broadcast Curation &amp; Show-Wheel Studio</title>
+		<meta
+			name="description"
+			content="Free, MIT-licensed cross-platform desktop and cloud studio for Showrunner Core Cubi v2: 1-click encrypted pairing, hardware FFmpeg QC, 24/7 HLS Show Wheels, and 10,000-bps split sheets."
+		/>
+		<meta name="theme-color" content="#09090b" />
+		<link rel="canonical" href="https://nexartis.github.io/showrunner-media-studio/" />
+		<meta property="og:type" content="website" />
+		<meta
+			property="og:title"
+			content="AIMVS Showrunner Media Studio v1.0.0 — Broadcast Curation &amp; Show-Wheel Studio"
+		/>
+		<meta
+			property="og:description"
+			content="Pair securely with Showrunner Cubi v2, verify creator rights, master 24/7 broadcast wheels, and publish exact royalty split sheets."
+		/>
+		<meta property="og:url" content="https://nexartis.github.io/showrunner-media-studio/" />
+		<meta
+			property="og:image"
+			content="https://nexartis.github.io/showrunner-media-studio/assets/social-preview.png"
+		/>
+		<meta name="twitter:card" content="summary_large_image" />
+		<meta
+			name="twitter:image"
+			content="https://nexartis.github.io/showrunner-media-studio/assets/social-preview.png"
+		/>
+		<link rel="icon" type="image/svg+xml" href="./assets/favicon.svg" />
+		<link rel="stylesheet" href="./styles.css" />
+		<script src="./app.js" defer></script>
+	</head>
+	<body>
+		<a href="#main-content" class="skip-link">Skip to main content</a>
+
+		<header class="topbar">
+			<div class="wrap topbar-inner">
+				<a href="#top" class="brand">
+					<img src="./assets/aimvs-logo-min.svg" alt="" width="30" height="30" class="brand-mark" />
+					<span class="brand-full">AIMVS Showrunner Media Studio</span>
+					<span class="brand-short">Showrunner Studio</span>
+				</a>
+
+				<nav class="topnav" aria-label="Primary sections">
+					<a href="#stations">Stations</a>
+					<a href="#reels">Video Reels</a>
+					<a href="#download">Install</a>
+					<a href="#capabilities">Architecture</a>
+					<a href="#extend">MCP &amp; Dev</a>
+				</nav>
+
+				<div class="top-actions">
+					<a
+						href="https://github.com/Nexartis/showrunner-media-studio"
+						target="_blank"
+						rel="noopener noreferrer"
+						class="btn btn-sm btn-ghost"
+					>
+						GitHub
+					</a>
+					<a href="#download" class="btn btn-sm btn-primary">Download v1.0.0</a>
+				</div>
+			</div>
+		</header>
+
+		<main id="main-content">
+			<!-- Hero -->
+			<section id="top" class="hero">
+				<div class="wrap hero-grid">
+					<div>
+						<div class="hero-status">
+							<span class="tally-dot" aria-hidden="true"></span>
+							<span>v1.0.0 RELEASED · MIT OPEN SOURCE · OCME TRACK A</span>
+						</div>
+
+						<h1>Curate creators, master 24/7 shows, prove every split.</h1>
+
+						<p class="lead">
+							<strong>AIMVS Showrunner Media Studio</strong> is the free, MIT-licensed desktop and
+							cloud workstation for channel operators on <strong>macOS (Apple Silicon)</strong>,
+							<strong>Linux / Omarchy</strong>, and <strong>Windows 11</strong>. Pair via 1-click
+							encrypted handoff to Showrunner Core Cubi v2, inspect deliveries with
+							hardware-accelerated FFmpeg, assemble 24/7 broadcast wheels, and keep attribution and
+							royalty obligations connected end to end.
+						</p>
+
+						<div class="hero-cta-row">
+							<a href="#download" class="btn btn-primary">Download v1.0.0</a>
+							<button type="button" class="btn btn-signal" data-open-reel>
+								Watch 48s Studio Reel
+							</button>
+							<a href="#stations" class="btn">Explore 5 Stations</a>
+						</div>
+
+						<dl class="hero-facts">
+							<div>
+								<dt>License</dt>
+								<dd>MIT (REUSE-Verified)</dd>
+							</div>
+							<div>
+								<dt>Platforms</dt>
+								<dd>macOS ARM64 · Linux · Win11</dd>
+							</div>
+							<div>
+								<dt>Channel Pairing</dt>
+								<dd>1-Click AES-256-GCM Fragment</dd>
+							</div>
+							<div>
+								<dt>Agent &amp; MCP Plane</dt>
+								<dd>76 Stdio + 96 HTTP Tools</dd>
+							</div>
+						</dl>
+					</div>
+
+					<div class="stage-frame">
+						<div class="frame-chrome">
+							<div class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+							<span class="chrome-url">127.0.0.1:5180/?station=compiler</span>
+							<span class="chrome-live">SHOWRUNNER LOOP</span>
+						</div>
+						<div class="hero-media-box">
+							<video
+								class="hero-ambient-video"
+								src="./assets/media/showrunner-ambient.mp4"
+								poster="./assets/media/showrunner-ambient-poster.webp"
+								autoplay
+								loop
+								muted
+								playsinline
+								aria-label="Ambient preview of AIMVS Showrunner Media Studio broadcast curation pipeline"
+							></video>
+							<img
+								src="./assets/hero-banner.webp"
+								alt="AIMVS Showrunner Media Studio broadcast wheel console artwork"
+								class="hero-static-fallback"
+							/>
+						</div>
+						<div class="hero-stage-footer">
+							<span class="stage-note">
+								Built for <strong>Showrunner Cubi v2</strong> · Hardware VideoToolbox, NVENC &amp;
+								VA-API
+							</span>
+							<button type="button" class="btn btn-sm" data-open-reel>
+								Play Full 48s Walkthrough
+							</button>
+						</div>
+					</div>
+				</div>
+			</section>
+
+			<!-- 5-Station Interactive Explorer -->
+			<section id="stations" class="section section-alt">
+				<div class="wrap">
+					<div class="section-head">
+						<h2>Five focused stations from intake to 24/7 air.</h2>
+						<p>
+							Every operator task lives in one fast desktop shell powered by local SQLite WAL,
+							bundled fonts, and direct RIC Gateway publishing. Select a station below or click the
+							stage frame to inspect full 1440×900 detail.
+						</p>
+					</div>
+
+					<div class="explorer">
+						<div class="shot-list" role="tablist" aria-label="Showrunner workstation stations">
+							<button
+								type="button"
+								class="shot-tab"
+								role="tab"
+								id="tab-compiler"
+								aria-selected="true"
+								tabindex="0"
+								data-station="compiler"
+							>
+								<span class="shot-tab-head">
+									<span class="shot-title">Show Compiler &amp; AI Bumper</span>
+									<span class="shot-hotkey">Alt+3</span>
+								</span>
+								<span class="shot-summary">
+									Build 30-to-60-minute broadcast blocks with 28 visual transitions and create 1080p
+									channel bumpers.
+								</span>
+							</button>
+
+							<button
+								type="button"
+								class="shot-tab"
+								role="tab"
+								id="tab-inbox"
+								aria-selected="false"
+								tabindex="-1"
+								data-station="inbox"
+							>
+								<span class="shot-tab-head">
+									<span class="shot-title">Inbox &amp; Sync</span>
+									<span class="shot-hotkey">Alt+1</span>
+								</span>
+								<span class="shot-summary">
+									Auto-discover paired Showrunners, pull SHA-256 verified deliveries, and admit
+									local assets safely.
+								</span>
+							</button>
+
+							<button
+								type="button"
+								class="shot-tab"
+								role="tab"
+								id="tab-branding"
+								aria-selected="false"
+								tabindex="-1"
+								data-station="branding"
+							>
+								<span class="shot-tab-head">
+									<span class="shot-title">Brand &amp; Label</span>
+									<span class="shot-hotkey">Alt+2</span>
+								</span>
+								<span class="shot-summary">
+									Verify creator handles, burn channel lower-thirds and premiere bugs, and inspect
+									EBU R128 loudness.
+								</span>
+							</button>
+
+							<button
+								type="button"
+								class="shot-tab"
+								role="tab"
+								id="tab-master"
+								aria-selected="false"
+								tabindex="-1"
+								data-station="master"
+							>
+								<span class="shot-tab-head">
+									<span class="shot-title">Master &amp; Deliver</span>
+									<span class="shot-hotkey">Alt+4</span>
+								</span>
+								<span class="shot-summary">
+									Publish finished HLS Show Wheels and compute fail-closed 10,000-bps creator
+									royalty split sheets.
+								</span>
+							</button>
+
+							<button
+								type="button"
+								class="shot-tab"
+								role="tab"
+								id="tab-settings"
+								aria-selected="false"
+								tabindex="-1"
+								data-station="settings"
+							>
+								<span class="shot-tab-head">
+									<span class="shot-title">Agent OS &amp; Live MCP</span>
+									<span class="shot-hotkey">Alt+6</span>
+								</span>
+								<span class="shot-summary">
+									Expose 96 OAuth-scoped HTTP co-drive tools plus self-contained local runtime and
+									worktree controls.
+								</span>
+							</button>
+						</div>
+
+						<div class="stage-wrap">
+							<div class="stage-frame">
+								<button
+									type="button"
+									id="explorer-zoom-btn"
+									class="stage-zoom"
+									data-lightbox-station="compiler"
+									aria-label="Open full-resolution station screenshot"
+								>
+									<img
+										id="explorer-img"
+										src="./assets/screenshots/station-compiler.png"
+										alt="Showrunner Media Studio Show Compiler and AI Bumper workspace with channel brief, candidate monitor, and $0 fixture mode"
+										loading="lazy"
+									/>
+								</button>
+							</div>
+							<p class="stage-caption">
+								<span id="explorer-desc">
+									Unified media library, broadcast running-order timeline with 28 xfade visual
+									transitions, and AI Bumper generator at 1080p.
+								</span>
+								<span class="zoom-cue">Click screenshot to inspect 1440×900</span>
+							</p>
+						</div>
+					</div>
+				</div>
+			</section>
+
+			<!-- Video Theater -->
+			<section id="reels" class="section">
+				<div class="wrap">
+					<div class="section-head">
+						<h2>See the Showrunner &amp; 24/7 broadcast pipeline in motion.</h2>
+						<p>
+							Showrunner Media Studio bridges independent creator releases with always-on channel
+							distribution—preserving provenance, content credentials, and exact split records at
+							every hop.
+						</p>
+					</div>
+
+					<div class="theater-grid">
+						<article class="reel-card">
+							<video
+								controls
+								preload="metadata"
+								poster="./assets/media/showrunner-overview-poster.webp"
+								src="./assets/media/showrunner-overview.mp4"
+								playsinline
+							></video>
+							<div class="reel-meta">
+								<span class="reel-badge">SHOWRUNNER WORKFLOW · 48S</span>
+								<h3>Showrunner Cubi v2: Midnight Curator</h3>
+								<p>
+									Walks through verified creator intake, hardware-accelerated overlay branding,
+									quality verification, and deterministic Show Wheel compilation.
+								</p>
+							</div>
+						</article>
+
+						<article class="reel-card">
+							<video
+								controls
+								preload="metadata"
+								poster="./assets/media/broadcaster-overview-poster.webp"
+								src="./assets/media/broadcaster-overview.mp4"
+								playsinline
+							></video>
+							<div class="reel-meta">
+								<span class="reel-badge">NETWORK PLAYOUT · 48S</span>
+								<h3>Broadcaster Cubi v2: On-Air 24/7</h3>
+								<p>
+									How published Show Wheels stream continuously across the 7-channel OCME television
+									constellation and companion OTT/FAST outlets.
+								</p>
+							</div>
+						</article>
+					</div>
+				</div>
+			</section>
+
+			<!-- Verified v1.0.0 Platform Install Matrix -->
+			<section id="download" class="section section-alt">
+				<div class="wrap">
+					<div class="section-head">
+						<h2>Install v1.0.0 on your desktop or run straight from source.</h2>
+						<p>
+							Every release ships standalone portable runtimes—no Node.js preinstall required for
+							binary bundles—alongside SHA-256 checksums and SLSA build provenance.
+						</p>
+					</div>
+
+					<div class="tab-bar" role="tablist" aria-label="Target operating system">
+						<button
+							type="button"
+							class="tab-btn"
+							role="tab"
+							aria-selected="true"
+							tabindex="0"
+							data-os="linux"
+						>
+							Linux / Omarchy
+						</button>
+						<button
+							type="button"
+							class="tab-btn"
+							role="tab"
+							aria-selected="false"
+							tabindex="-1"
+							data-os="macos"
+						>
+							macOS Apple Silicon
+						</button>
+						<button
+							type="button"
+							class="tab-btn"
+							role="tab"
+							aria-selected="false"
+							tabindex="-1"
+							data-os="windows"
+						>
+							Windows 11 (x64)
+						</button>
+						<button
+							type="button"
+							class="tab-btn"
+							role="tab"
+							aria-selected="false"
+							tabindex="-1"
+							data-os="source"
+						>
+							Build from Source
+						</button>
+					</div>
+
+					<!-- Linux -->
+					<div class="panel-card" data-os-panel="linux">
+						<div class="install-grid">
+							<div class="install-info">
+								<h3>Linux &amp; Omarchy (ARM64 / x86_64)</h3>
+								<p>
+									Tarballs bundle a portable Node.js runtime, Wayland desktop entry, and icon
+									assets. Supports 1-command installation or local Arch/Omarchy packaging via
+									<code>PKGBUILD</code>.
+								</p>
+								<div class="download-actions">
+									<a
+										href="https://github.com/Nexartis/showrunner-media-studio/releases/latest/download/showrunner-media-studio-linux-arm64.tar.gz"
+										class="btn btn-sm btn-primary"
+									>
+										Linux ARM64 (.tar.gz)
+									</a>
+									<a
+										href="https://github.com/Nexartis/showrunner-media-studio/releases/latest/download/showrunner-media-studio-linux-x64.tar.gz"
+										class="btn btn-sm"
+									>
+										Linux x64 (.tar.gz)
+									</a>
+									<a
+										href="https://github.com/Nexartis/showrunner-media-studio/releases/latest/download/PKGBUILD"
+										class="btn btn-sm"
+									>
+										Omarchy PKGBUILD
+									</a>
+									<a
+										href="https://github.com/Nexartis/showrunner-media-studio/releases/latest/download/SHA256SUMS.txt"
+										class="btn btn-sm"
+									>
+										SHA256SUMS.txt
+									</a>
+								</div>
+							</div>
+
+							<div class="code-card">
+								<div class="code-head">
+									<span class="code-label">bash · install &amp; pair custom Showrunner</span>
+									<button type="button" class="copy-btn" data-copy="cmd-linux">Copy</button>
+								</div>
+								<pre><code id="cmd-linux">tar -xzf showrunner-media-studio-linux-arm64.tar.gz
+cd Showrunner-MediaStudio-*-linux-*
+./install.sh --site-url https://your-showrunner-domain.example</code></pre>
+							</div>
+						</div>
+					</div>
+
+					<!-- macOS -->
+					<div class="panel-card" data-os-panel="macos" hidden>
+						<div class="install-grid">
+							<div class="install-info">
+								<h3>macOS (Apple Silicon ARM64)</h3>
+								<p>
+									Universal <code>.dmg</code> installer bundling native WebView shell,
+									<code>StudioRuntime</code>, and hardware VideoToolbox acceleration. Install
+									<code>ffmpeg-full</code> with Homebrew for complete <code>drawtext</code> support.
+								</p>
+								<div class="download-actions">
+									<a
+										href="https://github.com/Nexartis/showrunner-media-studio/releases/latest/download/showrunner-media-studio-macos-arm64.dmg"
+										class="btn btn-sm btn-primary"
+									>
+										macOS ARM64 (.dmg)
+									</a>
+									<a
+										href="https://github.com/Nexartis/showrunner-media-studio/releases/latest/download/SHA256SUMS.txt"
+										class="btn btn-sm"
+									>
+										SHA256SUMS.txt
+									</a>
+								</div>
+							</div>
+
+							<div class="code-card">
+								<div class="code-head">
+									<span class="code-label">zsh · FFmpeg dependency + turnkey installer</span>
+									<button type="button" class="copy-btn" data-copy="cmd-macos">Copy</button>
+								</div>
+								<pre><code id="cmd-macos">brew install ffmpeg-full
+git clone https://github.com/Nexartis/showrunner-media-studio.git
+cd showrunner-media-studio
+./install-studio.sh --site-url https://your-showrunner-domain.example</code></pre>
+							</div>
+						</div>
+					</div>
+
+					<!-- Windows -->
+					<div class="panel-card" data-os-panel="windows" hidden>
+						<div class="install-grid">
+							<div class="install-info">
+								<h3>Windows 11 (x64)</h3>
+								<p>
+									Self-contained zip package with portable <code>node.exe</code>,
+									<code>Showrunner-Media-Studio.cmd</code> launcher, <code>showrunner://</code> URI
+									handler registration, and clean <code>uninstall.ps1</code>.
+								</p>
+								<div class="download-actions">
+									<a
+										href="https://github.com/Nexartis/showrunner-media-studio/releases/latest/download/showrunner-media-studio-win32-x64.zip"
+										class="btn btn-sm btn-primary"
+									>
+										Windows 11 x64 (.zip)
+									</a>
+									<a
+										href="https://github.com/Nexartis/showrunner-media-studio/releases/latest/download/SHA256SUMS.txt"
+										class="btn btn-sm"
+									>
+										SHA256SUMS.txt
+									</a>
+								</div>
+							</div>
+
+							<div class="code-card">
+								<div class="code-head">
+									<span class="code-label">powershell · unzip &amp; register launcher</span>
+									<button type="button" class="copy-btn" data-copy="cmd-win">Copy</button>
+								</div>
+								<pre><code id="cmd-win">Expand-Archive .\showrunner-media-studio-win32-x64.zip -DestinationPath .\ShowrunnerStudio
+cd .\ShowrunnerStudio
+.\install.ps1
+# Or launch directly: .\Showrunner-Media-Studio.cmd</code></pre>
+							</div>
+						</div>
+					</div>
+
+					<!-- Source -->
+					<div class="panel-card" data-os-panel="source" hidden>
+						<div class="install-grid">
+							<div class="install-info">
+								<h3>Run from Source (Zero Cloud Secrets)</h3>
+								<p>
+									Requires Node.js <code>&gt;= 22.17</code>, pnpm <code>10+</code>, and FFmpeg with
+									<code>drawtext</code>. Runs on <code>127.0.0.1:5176</code> with local SQLite WAL,
+									or port <code>5180</code> inside Deno v2 WebView.
+								</p>
+								<div class="download-actions">
+									<a
+										href="https://github.com/Nexartis/showrunner-media-studio/releases/latest/download/showrunner-media-studio-source.zip"
+										class="btn btn-sm btn-primary"
+									>
+										MIT Source Snapshot (.zip)
+									</a>
+									<a
+										href="https://github.com/Nexartis/showrunner-media-studio/blob/main/CHANGELOG.md"
+										target="_blank"
+										rel="noopener noreferrer"
+										class="btn btn-sm"
+									>
+										Read CHANGELOG.md
+									</a>
+								</div>
+							</div>
+
+							<div class="code-card">
+								<div class="code-head">
+									<span class="code-label">bash · clone &amp; launch studio</span>
+									<button type="button" class="copy-btn" data-copy="cmd-src">Copy</button>
+								</div>
+								<pre><code id="cmd-src">git clone https://github.com/Nexartis/showrunner-media-studio.git
+cd showrunner-media-studio
+pnpm install
+pnpm run dev
+# Opens local studio at http://127.0.0.1:5176</code></pre>
+							</div>
+						</div>
+					</div>
+				</div>
+			</section>
+
+			<!-- Capabilities & Trust Architecture -->
+			<section id="capabilities" class="section">
+				<div class="wrap">
+					<div class="section-head">
+						<h2>Accountable broadcast infrastructure, built in the open.</h2>
+						<p>
+							Showrunner Media Studio turns Nexartis Earned Coherence™ and Portable Trust™ into
+							concrete broadcast tooling: every asset stays tied to its creator identity, quality
+							verdict, and settlement obligations.
+						</p>
+					</div>
+
+					<div class="cap-list">
+						<article class="cap-row">
+							<div class="cap-title">
+								<h3>1-Click Encrypted Pairing &amp; Local Control Plane</h3>
+								<span class="cap-kicker">ZERO CLOUD SECRETS REQUIRED</span>
+							</div>
+							<div class="cap-body">
+								<p>
+									Pair directly from any Showrunner Cubi v2 <code>/showrunner/studio</code> console
+									using a single-use 60-second AES-256-GCM handoff whose decryption key never leaves
+									your browser fragment. All intake manifests, curation state, and credentials
+									remain on your workstation with <code>0600</code> session permissions and OS
+									keychain storage.
+								</p>
+								<ul class="pill-list">
+									<li>AES-256-GCM Fragment Pairing</li>
+									<li>Sentinel Magic-Code Fallback</li>
+									<li>SQLite WAL Control Plane</li>
+									<li>macOS Keychain &amp; Linux libsecret</li>
+								</ul>
+							</div>
+						</article>
+
+						<article class="cap-row">
+							<div class="cap-title">
+								<h3>Hardware FFmpeg QC &amp; 24/7 HLS Show Wheels</h3>
+								<span class="cap-kicker">VIDEO-TOOLBOX · NVENC · VA-API</span>
+							</div>
+							<div class="cap-body">
+								<p>
+									Automatic GPU encoder detection drives frame-accurate channel branding overlays,
+									EBU R128 loudness normalization (<code>-23 LUFS</code> broadcast master /
+									<code>-24 LUFS</code> finishing), and 28 <code>xfade</code> transitions. When
+									compiled, shows run cleanly through the 6-step RIC Gateway pipeline straight onto
+									live HLS channel playlists.
+								</p>
+								<ul class="pill-list">
+									<li>28 FFmpeg xfade Transitions</li>
+									<li>EBU R128 Two-Pass Loudnorm</li>
+									<li>Local ONNX Safety &amp; SIGNAL Embeddings</li>
+									<li>6-Step Show Wheel Publisher</li>
+								</ul>
+							</div>
+						</article>
+
+						<article class="cap-row">
+							<div class="cap-title">
+								<h3>Verifiable Attribution &amp; 10,000-bps Split Sheets</h3>
+								<span class="cap-kicker">EARNED COHERENCE™ · PORTABLE TRUST™</span>
+							</div>
+							<div class="cap-body">
+								<p>
+									Never ship unattributed work. Every compiled broadcast embeds dual-bound C2PA 2.4
+									content credentials and calculates deterministic 10,000 basis-point split sheets
+									gated on verified OCME DID and membership evidence before release.
+								</p>
+								<ul class="pill-list">
+									<li>C2PA 2.4 Dual-Binding Manifests</li>
+									<li>10,000-bps Hamilton Allocator</li>
+									<li>Fail-Closed DID Split Guards</li>
+									<li>RIC Gateway Multipart R2 Upload</li>
+								</ul>
+							</div>
+						</article>
+					</div>
+				</div>
+			</section>
+
+			<!-- Developer & Agent Workbench -->
+			<section id="extend" class="section section-alt">
+				<div class="wrap">
+					<div class="section-head">
+						<h2>Connect AI agents, Workers, and contributor checks.</h2>
+						<p>
+							Drive the entire compilation and finishing pipeline over standard MCP (76 stdio tools
+							+ 96 HTTP Agent OS tools), deploy optional Cloudflare Workers, or run full OSS
+							verification locally.
+						</p>
+					</div>
+
+					<div class="tab-bar" role="tablist" aria-label="Developer integration recipes">
+						<button
+							type="button"
+							class="tab-btn"
+							role="tab"
+							aria-selected="true"
+							tabindex="0"
+							data-wb="mcp"
+						>
+							Connect MCP Server
+						</button>
+						<button
+							type="button"
+							class="tab-btn"
+							role="tab"
+							aria-selected="false"
+							tabindex="-1"
+							data-wb="workers"
+						>
+							Desktop &amp; Workers
+						</button>
+						<button
+							type="button"
+							class="tab-btn"
+							role="tab"
+							aria-selected="false"
+							tabindex="-1"
+							data-wb="verify"
+						>
+							Verify &amp; Contribute
+						</button>
+					</div>
+
+					<div class="panel-card" data-wb-panel="mcp">
+						<div class="install-grid">
+							<div class="install-info">
+								<h3>Stdio MCP (76 Tools) &amp; Streamable HTTP (96 Tools)</h3>
+								<p>
+									Run the deterministic stdio MCP server directly with <code>tsx</code>, or connect
+									OAuth 2.1-scoped agents to <code>http://127.0.0.1:5180/api/mcp</code> with instant
+									human “Take the Wheel” abort protection.
+								</p>
+								<div class="download-actions">
+									<a
+										href="https://github.com/Nexartis/showrunner-media-studio/blob/main/docs/architecture/api-surface.md"
+										target="_blank"
+										rel="noopener noreferrer"
+										class="btn btn-sm"
+									>
+										API &amp; MCP Docs
+									</a>
+								</div>
+							</div>
+
+							<div class="code-card">
+								<div class="code-head">
+									<span class="code-label">bash · start stdio MCP &amp; verify pipeline</span>
+									<button type="button" class="copy-btn" data-copy="cmd-wb-mcp">Copy</button>
+								</div>
+								<pre><code id="cmd-wb-mcp">export MEDIA_STUDIO_TENANT_REF=local-musicvideoshow
+pnpm run mcp
+# Or verify end-to-end MCP compilation flow:
+pnpm run test:mcp:flow</code></pre>
+							</div>
+						</div>
+					</div>
+
+					<div class="panel-card" data-wb-panel="workers" hidden>
+						<div class="install-grid">
+							<div class="install-info">
+								<h3>Deno Desktop Runtime &amp; Optional Cloudflare Workers</h3>
+								<p>
+									Package a self-contained native <code>StudioRuntime</code> bundle or deploy the
+									4-worker cloud topology (<code>web</code>, <code>generation</code>,
+									<code>assets</code>, <code>quality</code>) configured across
+									<code>wrangler*.jsonc</code>.
+								</p>
+								<div class="download-actions">
+									<a
+										href="https://github.com/Nexartis/showrunner-media-studio/blob/main/docs/architecture/media-studio-2.0.md"
+										target="_blank"
+										rel="noopener noreferrer"
+										class="btn btn-sm"
+									>
+										Architecture Guide
+									</a>
+								</div>
+							</div>
+
+							<div class="code-card">
+								<div class="code-head">
+									<span class="code-label">bash · build desktop runtime &amp; dry-run workers</span>
+									<button type="button" class="copy-btn" data-copy="cmd-wb-workers">Copy</button>
+								</div>
+								<pre><code id="cmd-wb-workers">pnpm run desktop:runtime
+pnpm run cf:typegen
+pnpm run deploy:dry-run:web
+pnpm run deploy:dry-run:quality</code></pre>
+							</div>
+						</div>
+					</div>
+
+					<div class="panel-card" data-wb-panel="verify" hidden>
+						<div class="install-grid">
+							<div class="install-info">
+								<h3>Pre-PR Foundation &amp; License Gates</h3>
+								<p>
+									Every pull request enforces MIT SPDX headers via REUSE v3.3, design-token
+									ratcheting, secret scanning, Deno desktop tests, and Chromium accessibility/E2E
+									checks.
+								</p>
+								<div class="download-actions">
+									<a
+										href="https://github.com/Nexartis/showrunner-media-studio/blob/main/CONTRIBUTING.md"
+										target="_blank"
+										rel="noopener noreferrer"
+										class="btn btn-sm"
+									>
+										CONTRIBUTING.md
+									</a>
+								</div>
+							</div>
+
+							<div class="code-card">
+								<div class="code-head">
+									<span class="code-label">bash · run local verification suite</span>
+									<button type="button" class="copy-btn" data-copy="cmd-wb-verify">Copy</button>
+								</div>
+								<pre><code id="cmd-wb-verify">pnpm run audit:oss
+pnpm run license:check
+pnpm run validate:foundation</code></pre>
+							</div>
+						</div>
+					</div>
+				</div>
+			</section>
+
+			<!-- Companion Flagship Studio -->
+			<section class="section">
+				<div class="wrap">
+					<div class="companion-banner">
+						<div>
+							<h2>Produce in Open Creator Studio. Broadcast in Showrunner.</h2>
+							<p>
+								Nexartis Cognition ships two free MIT open-source flagship studios that connect
+								directly through OCME: independent music &amp; video artists master originals in
+								<strong>Open Creator Studio v0.3.0</strong>, and channel operators curate, verify,
+								and air 24/7 wheels in <strong>AIMVS Showrunner Media Studio v1.0.0</strong>.
+							</p>
+							<div class="download-actions">
+								<a
+									href="https://nexartis.github.io/open-creator-studio/"
+									target="_blank"
+									rel="noopener noreferrer"
+									class="btn btn-primary"
+								>
+									Explore Open Creator Studio ↗
+								</a>
+								<a href="https://nexartis.ai" target="_blank" rel="noopener noreferrer" class="btn">
+									Visit Nexartis Cognition ↗
+								</a>
+							</div>
+						</div>
+
+						<div class="companion-art">
+							<img
+								src="./assets/hero-banner.webp"
+								alt="AIMVS Showrunner Media Studio multi-track broadcast wheel console"
+								loading="lazy"
+							/>
+						</div>
+					</div>
+				</div>
+			</section>
+		</main>
+
+		<footer class="footer">
+			<div class="wrap">
+				<div class="footer-grid">
+					<div class="footer-brand">
+						<a href="#top" class="brand">
+							<img
+								src="./assets/minimal-logo-white.svg"
+								alt=""
+								width="28"
+								height="28"
+								class="brand-mark"
+							/>
+							<span class="brand-full">AIMVS Showrunner Media Studio</span>
+							<span class="brand-short">Showrunner Studio</span>
+						</a>
+						<p>
+							MIT Open-Source Broadcast Workstation for Showrunner Cubi v2 · Built by The AI Music
+							Studios, LLC and Nexartis LLC.
+						</p>
+					</div>
+
+					<div class="footer-col">
+						<h3>Documentation</h3>
+						<ul>
+							<li>
+								<a
+									href="https://github.com/Nexartis/showrunner-media-studio/blob/main/docs/architecture/api-surface.md"
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									API &amp; MCP Surface
+								</a>
+							</li>
+							<li>
+								<a
+									href="https://github.com/Nexartis/showrunner-media-studio/blob/main/docs/architecture/media-studio-2.0.md"
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									Media Studio Architecture
+								</a>
+							</li>
+							<li>
+								<a
+									href="https://github.com/Nexartis/showrunner-media-studio/blob/main/docs/operations/weekly-broadcast-runbook.md"
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									Weekly Broadcast Runbook
+								</a>
+							</li>
+							<li>
+								<a
+									href="https://github.com/Nexartis/showrunner-media-studio/blob/main/docs/local-maintenance.md"
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									Local Maintenance
+								</a>
+							</li>
+						</ul>
+					</div>
+
+					<div class="footer-col">
+						<h3>Community</h3>
+						<ul>
+							<li>
+								<a
+									href="https://github.com/Nexartis/showrunner-media-studio/releases/latest"
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									Latest Release (v1.0.0)
+								</a>
+							</li>
+							<li>
+								<a
+									href="https://github.com/Nexartis/showrunner-media-studio/blob/main/CONTRIBUTING.md"
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									CONTRIBUTING.md
+								</a>
+							</li>
+							<li>
+								<a
+									href="https://github.com/Nexartis/showrunner-media-studio/blob/main/CODE_OF_CONDUCT.md"
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									Code of Conduct
+								</a>
+							</li>
+							<li>
+								<a
+									href="https://github.com/Nexartis/showrunner-media-studio/blob/main/SECURITY.md"
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									Security Policy
+								</a>
+							</li>
+						</ul>
+					</div>
+
+					<div class="footer-col">
+						<h3>Nexartis &amp; OCME</h3>
+						<ul>
+							<li>
+								<a
+									href="https://nexartis.github.io/open-creator-studio/"
+									target="_blank"
+									rel="noopener noreferrer"
+								>
+									Open Creator Studio
+								</a>
+							</li>
+							<li>
+								<a href="https://nexartis.ai" target="_blank" rel="noopener noreferrer">
+									Nexartis Cognition (nexartis.ai)
+								</a>
+							</li>
+							<li>
+								<a href="https://nexartis.com" target="_blank" rel="noopener noreferrer">
+									Nexartis LLC (nexartis.com)
+								</a>
+							</li>
+							<li>
+								<a href="https://ocmeco.org" target="_blank" rel="noopener noreferrer">
+									OCME Portal (ocmeco.org)
+								</a>
+							</li>
+							<li>
+								<a href="https://lotusai.link" target="_blank" rel="noopener noreferrer">
+									The Lotus Network (lotusai.link)
+								</a>
+							</li>
+						</ul>
+					</div>
+				</div>
+
+				<div class="footer-bottom">
+					<span>&copy; 2026 The AI Music Studios, LLC &amp; Nexartis LLC · MIT License</span>
+					<span>Bundled typography under SIL OFL-1.1</span>
+				</div>
+			</div>
+		</footer>
+
+		<!-- Accessible Lightbox -->
+		<div
+			id="lightbox"
+			class="lightbox"
+			role="dialog"
+			aria-modal="true"
+			aria-labelledby="lightbox-title"
+			hidden
+		>
+			<div class="lightbox-backdrop" data-close-lightbox></div>
+			<div class="lightbox-dialog">
+				<div class="lightbox-head">
+					<h2 id="lightbox-title" class="lightbox-title">Inspect view</h2>
+					<button type="button" class="btn btn-sm lightbox-close" data-close-lightbox>Close</button>
+				</div>
+				<div id="lightbox-body" class="lightbox-body"></div>
+				<p id="lightbox-caption" class="lightbox-caption"></p>
+			</div>
+		</div>
+	</body>
+</html>

@@ -1,5 +1,18 @@
 <!-- SPDX-License-Identifier: MIT -->
+<p align="center">
+  <a href="https://nexartis.github.io/showrunner-media-studio/">
+    <img src="./site/assets/hero-banner.png" alt="AIMVS Showrunner Media Studio — MIT Broadcast Curation and Show-Wheel Studio" width="100%" />
+  </a>
+</p>
+
 # AIMVS Showrunner Media Studio
+
+<p>
+  <a href="https://nexartis.github.io/showrunner-media-studio/"><strong>Website &amp; Interactive Showcase</strong></a> ·
+  <a href="https://github.com/Nexartis/showrunner-media-studio/releases/latest"><strong>Downloads (v1.0.0)</strong></a> ·
+  <a href="https://nexartis.github.io/open-creator-studio/"><strong>Open Creator Studio</strong></a> ·
+  <a href="https://nexartis.ai"><strong>Nexartis Cognition</strong></a>
+</p>
 
 **AIMVS Showrunner Media Studio** is a free, MIT-licensed, cross-platform desktop & cloud media studio for **macOS (Apple Silicon)**, **Linux / Omarchy (ARM64 & x86_64)**, and **Windows 11** — built for **Showrunner Core Cubi v2** and the **Open Commercial Media Ecosystem (OCME)**.
 
@@ -21,15 +34,15 @@ Connect to any Showrunner Cubi v2 site with **1-Click Ephemeral AEAD Browser Pai
 
 Prebuilt, checksum-verified downloads are published on [**GitHub Releases**](https://github.com/Nexartis/showrunner-media-studio/releases/latest) — no Node.js or pnpm required for the binary bundles:
 
-| Platform | Asset | Install |
-|---|---|---|
-| **macOS (Apple Silicon)** | `showrunner-media-studio-macos-arm64.dmg` | Open `.dmg` and drag **Showrunner Media Studio** to `/Applications` |
-| **Windows 11 (x64)** | `showrunner-media-studio-win32-x64.zip` | Unzip & run `Showrunner-Media-Studio.cmd` or `.\install.ps1` (`uninstall.ps1` included) |
-| **Linux / Omarchy (ARM64)** | `showrunner-media-studio-linux-arm64.tar.gz` | Extract & run `./install.sh` (includes portable Node.js runtime) |
-| **Linux / Omarchy (x86_64)** | `showrunner-media-studio-linux-x64.tar.gz` | Extract & run `./install.sh` (includes portable Node.js runtime) |
-| **Arch Linux / Omarchy** | `PKGBUILD` | Build locally with `makepkg -si` |
-| **Complete Source Code** | `showrunner-media-studio-source.zip` | Reproducible MIT-audited source snapshot |
-| **Checksums** | `SHA256SUMS.txt` | Verify downloads with `sha256sum -c SHA256SUMS.txt` |
+| Platform                     | Asset                                        | Install                                                                                 |
+| ---------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------- |
+| **macOS (Apple Silicon)**    | `showrunner-media-studio-macos-arm64.dmg`    | Open `.dmg` and drag **Showrunner Media Studio** to `/Applications`                     |
+| **Windows 11 (x64)**         | `showrunner-media-studio-win32-x64.zip`      | Unzip & run `Showrunner-Media-Studio.cmd` or `.\install.ps1` (`uninstall.ps1` included) |
+| **Linux / Omarchy (ARM64)**  | `showrunner-media-studio-linux-arm64.tar.gz` | Extract & run `./install.sh` (includes portable Node.js runtime)                        |
+| **Linux / Omarchy (x86_64)** | `showrunner-media-studio-linux-x64.tar.gz`   | Extract & run `./install.sh` (includes portable Node.js runtime)                        |
+| **Arch Linux / Omarchy**     | `PKGBUILD`                                   | Build locally with `makepkg -si`                                                        |
+| **Complete Source Code**     | `showrunner-media-studio-source.zip`         | Reproducible MIT-audited source snapshot                                                |
+| **Checksums**                | `SHA256SUMS.txt`                             | Verify downloads with `sha256sum -c SHA256SUMS.txt`                                     |
 
 ### 1-Command Binary Install on Linux / Omarchy
 
@@ -42,6 +55,7 @@ cd Showrunner-MediaStudio-*-linux-*
 ## Quick Start (From Source)
 
 ### Prerequisites
+
 - **Node.js** `>= 22.19.0` and **pnpm** `10+`
 - **FFmpeg / FFprobe** on `PATH` (with `drawtext` / `libfreetype` support; on macOS use `brew install ffmpeg-full`)
 - **Optional:** **Deno** `v2.x` (for native WebView desktop builds & `pnpm run test:desktop`)
@@ -49,11 +63,13 @@ cd Showrunner-MediaStudio-*-linux-*
 Copy `.env.example` to `.env` if you want to customize local ports, `SHOWRUNNER_ALLOWED_ORIGINS`, or FFmpeg binary paths.
 
 ### Turnkey Install (macOS & Linux / Omarchy)
+
 ```bash
 ./install-studio.sh --site-url https://your-showrunner-domain.example
 ```
 
 ### Run from Source (Zero Cloud Secrets Required)
+
 ```bash
 pnpm install
 pnpm run dev
@@ -83,4 +99,4 @@ pnpm run package:source-zip    # Build reproducible MIT source ZIP
 
 We welcome pull requests! See [CONTRIBUTING.md](./CONTRIBUTING.md), [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md), and [SECURITY.md](./SECURITY.md).
 
-Licensed under the [MIT License](./LICENSE). Bundled typography in `static/fonts/` is licensed under [OFL-1.1](./LICENSES/OFL-1.1.txt). See [NOTICE](./NOTICE) and [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md).
+Licensed under the [MIT License](./LICENSE). Bundled typography in `static/fonts/` and `site/fonts/` is licensed under SIL OFL-1.1 (see [`static/fonts/README.md`](./static/fonts/README.md)). See [NOTICE](./NOTICE) and [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md).
