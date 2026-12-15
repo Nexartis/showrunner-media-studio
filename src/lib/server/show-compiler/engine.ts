@@ -2417,7 +2417,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									});
 								}
 							}
-							const matchedCreator = creatorDidByName.get(probed.artist.trim().toLowerCase());
+							// Never inherit an identity or social handle from a display tag alone.
+							const matchedCreator = probed.allowCreatorLookup
+								? creatorDidByName.get(probed.artist.trim().toLowerCase())
+								: undefined;
 							const isHoliday = /holiday|christmas|santa|snow|tree|winter|friendsgiving|xmas/iu.test(
 								probed.title
 							);
