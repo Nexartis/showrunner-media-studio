@@ -53,8 +53,8 @@ describe('Showrunner Media Studio Wave 1 hardening', () => {
 				schemaVersion: 1,
 				plane: 'prod',
 				email: 'op@example.com',
-				accessToken: 'jwt-valid-token-0123456789',
-				refreshToken: 'refresh-secret-do-not-spray',
+				accessToken: 'fixture-jwt-token-0123456789',
+				refreshToken: 'fixture-refresh-do-not-spray',
 				showrunnerDid: 'did:webvh:prod.ocmeregistry.com:showrunner:primary',
 				showrunnerSlug: 'primary',
 				showrunnerName: 'Primary Showrunner',
@@ -145,7 +145,7 @@ describe('Showrunner Media Studio Wave 1 hardening', () => {
 
 		// World-readable file rejected
 		const devFile = join(bridgeDir, 'session-dev.json');
-		writeFileSync(devFile, JSON.stringify({ accessToken: 'dev-jwt-0123456789', plane: 'dev' }), {
+		writeFileSync(devFile, JSON.stringify({ accessToken: 'fixture-dev-jwt-0123456789', plane: 'dev' }), {
 			mode: 0o644
 		});
 		chmodSync(devFile, 0o644);
@@ -157,7 +157,7 @@ describe('Showrunner Media Studio Wave 1 hardening', () => {
 
 		// Symlink on prod rejected
 		const leakTarget = join(dir, 'secret.json');
-		writeFileSync(leakTarget, JSON.stringify({ accessToken: 'sym-jwt-0123456789' }), {
+		writeFileSync(leakTarget, JSON.stringify({ accessToken: 'fixture-sym-jwt-0123456789' }), {
 			mode: 0o600
 		});
 		symlinkSync(leakTarget, join(bridgeDir, 'session.json'));
