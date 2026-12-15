@@ -188,7 +188,7 @@ export interface AutopilotSnapshot {
 }
 
 const DEFAULT_CONFIG: AutopilotConfig = {
-	enabled: true,
+	enabled: false,
 	intervalMinutes: 5,
 	lookbackDays: 7,
 	autoDownload: true,
@@ -197,7 +197,7 @@ const DEFAULT_CONFIG: AutopilotConfig = {
 	autoKnowledgeGraphSync: true,
 	autoResearch: true,
 	autoBrand: true,
-	autoUploadBranded: true,
+	autoUploadBranded: false,
 	autoDeletePublishedWheels: DEFAULT_AUTO_DELETE_PUBLISHED_WHEELS,
 	localBrandedCacheLimitGb: DEFAULT_LOCAL_BRANDED_CACHE_LIMIT_GB,
 	defaultPreset: 'collection-standard'

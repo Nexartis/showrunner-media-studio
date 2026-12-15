@@ -192,7 +192,7 @@
 			const res = await fetch('/api/local/showrunner/connection', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ action: 'discover_sources', autoEnableAccessible: true })
+				body: JSON.stringify({ action: 'discover_sources', autoEnableAccessible: false })
 			});
 			const body = (await res.json()) as {
 				ok?: boolean;

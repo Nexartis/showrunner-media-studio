@@ -108,6 +108,10 @@ export interface DesktopInstanceLock {
   service: string;
   pid: number;
   port: number;
+  runtimePort?: number;
+  runtimeOrigin?: string;
+  mcpUrl?: string;
+  tokenPath?: string;
   checkout: string;
   startedAt: string;
 }
@@ -292,11 +296,12 @@ export async function acquireDesktopInstanceLock(options: {
   return { status: "acquired" };
 }
 
-/** Updates the recorded listening port on a lock owned by this process (e.g. QuickJS ephemeral port). */
+/** Updates the recorded listening port and runtime discovery metadata on a lock owned by this process. */
 export async function updateDesktopInstanceLockPort(
   lockPath: string,
   port: number,
   pid: number = process.pid,
+  extra?: Partial<Pick<DesktopInstanceLock, "runtimePort" | "runtimeOrigin" | "mcpUrl" | "tokenPath">>,
 ): Promise<boolean> {
   if (!Number.isSafeInteger(port) || port < 1) return false;
   const lock = await readDesktopLock(lockPath);
@@ -305,6 +310,10 @@ export async function updateDesktopInstanceLockPort(
     service: lock.service ?? DESKTOP_SERVICE_ID,
     pid,
     port,
+    ...(extra?.runtimePort ?? lock.runtimePort ? { runtimePort: extra?.runtimePort ?? lock.runtimePort } : {}),
+    ...(extra?.runtimeOrigin ?? lock.runtimeOrigin ? { runtimeOrigin: extra?.runtimeOrigin ?? lock.runtimeOrigin } : {}),
+    ...(extra?.mcpUrl ?? lock.mcpUrl ? { mcpUrl: extra?.mcpUrl ?? lock.mcpUrl } : {}),
+    ...(extra?.tokenPath ?? lock.tokenPath ? { tokenPath: extra?.tokenPath ?? lock.tokenPath } : {}),
     checkout: lock.checkout ?? "",
     startedAt: lock.startedAt ?? new Date().toISOString(),
   };

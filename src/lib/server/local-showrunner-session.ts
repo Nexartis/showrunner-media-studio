@@ -10,13 +10,19 @@
 import { randomUUID } from 'node:crypto';
 import {
 	chmodSync,
+	closeSync,
+	constants,
 	existsSync,
+	fstatSync,
+	lstatSync,
 	mkdirSync,
+	openSync,
 	readFileSync,
 	renameSync,
 	rmSync,
 	writeFileSync
 } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { SentinelClient } from '@nexartis/sentinel-sdk/core';
 import { PLANE_HOSTS, type SelectableEnv } from './studio-env';
@@ -235,6 +241,236 @@ export function resolveConfiguredSources(
 	}
 
 	return [...byId.values()];
+}
+
+const MAX_CUBI_BRIDGE_BYTES = 64 * 1024;
+
+function isOwnerPrivateBridgeDir(targetPath: string): boolean {
+	try {
+		const st = lstatSync(targetPath);
+		if (st.isSymbolicLink() || !st.isDirectory()) return false;
+		if (process.platform !== 'win32') {
+			const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+			if (uid !== null && st.uid !== uid) return false;
+			if ((st.mode & 0o077) !== 0) return false;
+		}
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function readOwnerPrivateBridgeFileText(targetPath: string): string | null {
+	let fd: number | undefined;
+	try {
+		const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+		fd = openSync(targetPath, flags);
+		const st = fstatSync(fd);
+		if (!st.isFile() || st.size <= 0 || st.size > MAX_CUBI_BRIDGE_BYTES) return null;
+		if (process.platform !== 'win32') {
+			const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+			if (uid !== null && st.uid !== uid) return null;
+			if ((st.mode & 0o077) !== 0) return null;
+		}
+		return readFileSync(fd, 'utf8');
+	} catch {
+		return null;
+	} finally {
+		if (fd !== undefined) {
+			try {
+				closeSync(fd);
+			} catch {
+				// ignore close error
+			}
+		}
+	}
+}
+
+function resolveCubiBridgeDir(overrideDir?: string): string {
+	if (overrideDir?.trim()) return resolve(overrideDir.trim());
+	const xdgConfig = process.env.XDG_CONFIG_HOME?.trim();
+	const configBase = xdgConfig && xdgConfig.length > 0 ? xdgConfig : join(homedir(), '.config');
+	return join(configBase, 'nexartis-cubi-bridge');
+}
+
+function readPlaneCubiBridgeCandidate(
+	plane: SelectableEnv,
+	overrideDir?: string
+): {
+	accessToken: string;
+	refreshToken: string;
+	email?: string;
+	expiresAt?: string;
+} | null {
+	const dir = resolveCubiBridgeDir(overrideDir);
+	if (!isOwnerPrivateBridgeDir(dir)) return null;
+	const files = plane === 'dev' ? ['session-dev.json'] : ['session-prod.json', 'session.json'];
+	for (const file of files) {
+		const full = join(dir, file);
+		const rawText = readOwnerPrivateBridgeFileText(full);
+		if (!rawText) continue;
+		try {
+			const parsed = JSON.parse(rawText) as {
+				plane?: string;
+				accessToken?: string;
+				access_token?: string;
+				token?: string;
+				refreshToken?: string;
+				refresh_token?: string;
+				expiresAt?: string;
+				email?: string;
+				user?: { email?: string };
+			};
+			if (typeof parsed.plane === 'string' && parsed.plane.trim()) {
+				if (parsed.plane.trim().toLowerCase() !== plane) continue;
+			}
+			const accessToken = (parsed.accessToken || parsed.access_token || parsed.token || '').trim();
+			const refreshToken = (parsed.refreshToken || parsed.refresh_token || '').trim();
+			if (!accessToken) continue;
+			if (parsed.expiresAt) {
+				const ts = Date.parse(parsed.expiresAt);
+				if (Number.isFinite(ts) && ts <= Date.now() + 30_000) continue;
+			}
+			const rem = jwtSecondsRemaining(accessToken);
+			if (rem !== null && rem <= 30 && !refreshToken) continue;
+			const email = (parsed.email || parsed.user?.email || '').trim().toLowerCase() || undefined;
+			return {
+				accessToken,
+				refreshToken,
+				...(email ? { email } : {}),
+				...(parsed.expiresAt ? { expiresAt: parsed.expiresAt } : {})
+			};
+		} catch {
+			// Ignore malformed bridge file
+		}
+	}
+	return null;
+}
+
+/**
+ * Passive non-secret hint indicating whether valid owner-private `cubi-bridge`
+ * session files exist per plane.
+ */
+export function detectCubiBridgeAvailability(options?: { bridgeDir?: string }): {
+	prod: boolean;
+	dev: boolean;
+} {
+	if (!options?.bridgeDir && (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test')) {
+		return { prod: false, dev: false };
+	}
+	return {
+		prod: Boolean(readPlaneCubiBridgeCandidate('prod', options?.bridgeDir)),
+		dev: Boolean(readPlaneCubiBridgeCandidate('dev', options?.bridgeDir))
+	};
+}
+
+/**
+ * Explicit fail-closed operator import from `~/.config/nexartis-cubi-bridge/session*.json`.
+ * Never auto-runs silently on boot, enforces symlink/mode/owner/plane checks, verifies via
+ * Sentinel before persisting atomic `0600` session, and initializes with `sources: []` (R1-P0-5).
+ */
+export async function importCubiBridgeSession(options: {
+	plane?: SelectableEnv;
+	overwrite?: boolean;
+	sessionPath?: string;
+	bridgeDir?: string;
+	fetchFn?: typeof fetch;
+} = {}): Promise<
+	| { ok: true; session: PublicDesktopShowrunnerSession }
+	| { ok: false; code: string; status: number; message: string }
+> {
+	const plane: SelectableEnv = options.plane === 'dev' ? 'dev' : 'prod';
+	const existing = readStoredDesktopSession(options.sessionPath);
+	if (existing && !options.overwrite) {
+		return {
+			ok: false,
+			code: 'session_already_exists',
+			status: 409,
+			message: 'A Showrunner session already exists; pass overwrite: true to replace it.'
+		};
+	}
+
+	const candidate = readPlaneCubiBridgeCandidate(plane, options.bridgeDir);
+	if (!candidate) {
+		return {
+			ok: false,
+			code: 'cubi_bridge_unavailable',
+			status: 404,
+			message: `No valid owner-private cubi-bridge session found for ${plane} plane.`
+		};
+	}
+
+	const fetchFn = options.fetchFn ?? fetch;
+	const sentinelApiUrl = `${PLANE_HOSTS[plane].sentinel}/api`;
+	const client = new SentinelClient(
+		{ apiUrl: sentinelApiUrl, baseUrl: PLANE_HOSTS[plane].showrunner },
+		fetchFn
+	);
+
+	let accessToken = candidate.accessToken;
+	let refreshToken = candidate.refreshToken;
+	let verifiedEmail = candidate.email ?? '';
+
+	const rem = jwtSecondsRemaining(accessToken);
+	if (rem !== null && rem <= 30 && refreshToken) {
+		try {
+			const refreshed = await client.refreshToken(refreshToken);
+			if ((refreshed.code === 0 || refreshed.success) && refreshed.access_token) {
+				accessToken = refreshed.access_token;
+				refreshToken = refreshed.refresh_token || refreshToken;
+			}
+		} catch {
+			// Fall through to token validation / fail-closed rejection
+		}
+	}
+
+	try {
+		const validated = (await client.validateToken(accessToken)) as {
+			email?: string;
+			user?: { email?: string };
+		} | null;
+		const resolvedEmail = (validated?.email || validated?.user?.email || verifiedEmail)
+			.trim()
+			.toLowerCase();
+		if (!validated || !resolvedEmail || !EMAIL_REGEX.test(resolvedEmail)) {
+			return {
+				ok: false,
+				code: 'cubi_bridge_token_invalid',
+				status: 401,
+				message: 'Sentinel rejected the cubi-bridge session token.'
+			};
+		}
+		verifiedEmail = resolvedEmail;
+	} catch {
+		return {
+			ok: false,
+			code: 'cubi_bridge_verification_failed',
+			status: 401,
+			message: 'Unable to verify cubi-bridge session token with Sentinel.'
+		};
+	}
+
+	const now = new Date().toISOString();
+	const stored: StoredDesktopShowrunnerSession = {
+		schemaVersion: 1,
+		plane,
+		email: verifiedEmail,
+		accessToken,
+		refreshToken,
+		showrunnerDid: null,
+		showrunnerSlug: null,
+		showrunnerName: null,
+		siteDid: null,
+		siteSlug: null,
+		siteLabel: null,
+		showrunnerBaseUrl: null,
+		role: null,
+		sources: [],
+		connectedAt: now,
+		updatedAt: now
+	};
+	writeStoredDesktopSession(stored, options.sessionPath);
+	return { ok: true, session: toPublicDesktopSession(stored) };
 }
 
 function purgeExpiredPending(): void {
@@ -857,6 +1093,25 @@ export async function listDesktopShowrunners(options: {
 	};
 }
 
+function resolveOriginPlane(origin: string): SelectableEnv {
+	try {
+		const host = new URL(origin).hostname.toLowerCase();
+		if (
+			host === 'localhost' ||
+			host === '127.0.0.1' ||
+			host === '[::1]' ||
+			host.startsWith('dev.') ||
+			host.includes('.dev.') ||
+			host.endsWith('.cubicubes.ai')
+		) {
+			return 'dev';
+		}
+	} catch {
+		// Unparseable origin conservatively defaults to prod
+	}
+	return 'prod';
+}
+
 export async function selectDesktopShowrunner(input: {
 	showrunnerBaseUrl: string;
 	showrunnerDid?: string | null;
@@ -887,6 +1142,15 @@ export async function selectDesktopShowrunner(input: {
 			code: 'invalid_showrunner_url',
 			status: 400,
 			message: validated.message
+		};
+	}
+	const targetPlane = resolveOriginPlane(validated.origin);
+	if (targetPlane !== session.plane) {
+		return {
+			ok: false,
+			code: 'plane_mismatch',
+			status: 400,
+			message: `Session plane (${session.plane}) does not match Showrunner host ${validated.host}.`
 		};
 	}
 
@@ -939,7 +1203,10 @@ export async function selectDesktopShowrunner(input: {
 			const verifyRes = await fetchFn(
 				`${validated.origin}/api/showrunner/content/list?limit=1`,
 				{
-					headers: buildDesktopAuthHeaders(session),
+					headers: {
+						accept: 'application/json',
+						authorization: `Bearer ${session.accessToken}`
+					},
 					redirect: 'error',
 					cache: 'no-store',
 					signal: AbortSignal.timeout(8000)
@@ -1283,9 +1550,8 @@ export async function discoverAccessibleShowrunners(options: {
 	session = readStoredDesktopSession(options.sessionPath) ?? session;
 	const existing = resolveConfiguredSources(session);
 	const existingByUrl = new Map(existing.map((s) => [s.baseUrl.toLowerCase(), s]));
-	const headers = buildDesktopAuthHeaders(session);
 	const now = new Date().toISOString();
-	const autoEnable = options.autoEnableAccessible !== false;
+	const autoEnable = options.autoEnableAccessible === true;
 
 	const probed: ConfiguredContentSource[] = [];
 
@@ -1296,11 +1562,13 @@ export async function discoverAccessibleShowrunners(options: {
 	let ocmeTotal: number | null = priorOcme?.itemCount ?? null;
 	try {
 		const ocmeRes = await fetchFn(`${ocmeOrigin}/api/content/all?limit=1`, {
-			headers,
+			headers: {
+				accept: 'application/json',
+				authorization: `Bearer ${session.accessToken}`
+			},
 			redirect: 'error',
 			signal: AbortSignal.timeout(7_000)
 		});
-		session = absorbDesktopSetCookieRotation(ocmeRes, session, options.sessionPath);
 		if (ocmeRes.ok) {
 			ocmeStatus = 'verified';
 			const body = (await ocmeRes.json().catch(() => ({}))) as { data?: { total?: number } };
@@ -1338,11 +1606,13 @@ export async function discoverAccessibleShowrunners(options: {
 	for (const sr of dir.showrunners) {
 		const site = sr.sites.find((s) => s.addressState === 'ready' && s.siteOrigin);
 		if (!site?.siteOrigin) continue;
+		const validatedOrigin = validateDesktopShowrunnerUrl(site.siteOrigin);
+		if (!validatedOrigin.ok) continue;
 		candidates.push({
 			did: sr.did,
 			slug: sr.slug || site.siteSlug,
 			name: sr.name || site.name || site.domain || sr.slug,
-			origin: site.siteOrigin.replace(/\/+$/u, ''),
+			origin: validatedOrigin.origin,
 			siteLabel: site.domain || site.siteSlug
 		});
 	}
@@ -1353,11 +1623,13 @@ export async function discoverAccessibleShowrunners(options: {
 		let itemCount: number | null = prior?.itemCount ?? null;
 		try {
 			const res = await fetchFn(`${c.origin}/api/showrunner/content/list?limit=1`, {
-				headers: buildDesktopAuthHeaders(session),
+				headers: {
+					accept: 'application/json',
+					authorization: `Bearer ${session.accessToken}`
+				},
 				redirect: 'error',
 				signal: AbortSignal.timeout(7_000)
 			});
-			session = absorbDesktopSetCookieRotation(res, session, options.sessionPath);
 			if (res.ok) {
 				accessStatus = 'verified';
 				const body = (await res.json().catch(() => ({}))) as {
@@ -1391,7 +1663,7 @@ export async function discoverAccessibleShowrunners(options: {
 			slug: c.slug,
 			showrunnerDid: c.did,
 			enabled: shouldEnable,
-			autoDownload: prior?.autoDownload ?? true,
+			autoDownload: prior?.autoDownload ?? isPrimary,
 			tags: prior?.tags ?? [],
 			accessStatus,
 			lastCheckedAt: now,
