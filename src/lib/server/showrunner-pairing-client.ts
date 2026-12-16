@@ -27,6 +27,7 @@ import {
 	type PublicDesktopShowrunnerSession,
 	type StoredDesktopShowrunnerSession
 } from './local-showrunner-session';
+import { isCanonicalShowrunnerHost } from '../showrunner/canonical-hosts';
 import { parseExtraShowrunnerOrigins, PLANE_ORIGINS, type SelectableEnv } from './studio-env';
 
 export const PAIR_CODE_RE = /^pair_[a-f0-9]{48,64}$/u;
@@ -100,21 +101,10 @@ export function addPairedShowrunnerOrigin(origin: string, filePath?: string): vo
 export function isCanonicalShowrunnerOrigin(rawOrigin: string): boolean {
 	try {
 		const parsed = new URL(rawOrigin);
-		const host = parsed.hostname.toLowerCase();
-		if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
-			return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-		}
-		if (parsed.protocol !== 'https:') return false;
 		if (PLANE_ORIGINS.prod.has(parsed.origin) || PLANE_ORIGINS.dev.has(parsed.origin)) {
 			return true;
 		}
-		return (
-			host === 'musicvideoshow.ai' ||
-			host.endsWith('.musicvideoshow.ai') ||
-			host === 'showrunner.link' ||
-			host.endsWith('.showrunner.link') ||
-			host.endsWith('.theric.link')
-		);
+		return isCanonicalShowrunnerHost(rawOrigin);
 	} catch {
 		return false;
 	}

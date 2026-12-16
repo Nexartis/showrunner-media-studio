@@ -21,6 +21,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { areWebvhDidsEquivalent, didEquivalenceKey } from '../did/ocme-did';
+import { resolveCompanionChannelOrigin } from '../showrunner/canonical-hosts';
 import {
 	buildDesktopAuthHeaders,
 	ensureFreshDesktopSession,
@@ -248,43 +249,13 @@ export interface FetchBroadcastHistoryOptions {
 	fetchImpl?: typeof fetch;
 }
 
-const CHANNEL_2_ACTION_SPORTS_SHOWRUNNERS = new Set([
-	'surfingvideos.link',
-	'redrocksrule.link',
-	'popfilms.link',
-	'mythosengine.link'
-]);
-
-const CHANNEL_3_SOLUNARIA_SHOWRUNNERS = new Set(['spacetimeengine.link']);
-
-const CHANNEL_6_DESERT_SHACK_SHOWRUNNERS = new Set(['captainbrak.link']);
-
 /**
  * Resolves the default companion broadcaster channel origin for known OCME network
  * showrunners when neither `options.channelOrigin` nor `SHOWRUNNER_CHANNEL_ORIGIN`
  * is explicitly configured.
  */
 export function resolveDefaultChannelOrigin(showrunnerBaseUrl: string): string {
-	const trimmed = showrunnerBaseUrl.trim();
-	if (!trimmed) return '';
-	try {
-		const host = new URL(trimmed).hostname.toLowerCase();
-		if (host === 'musicvideoshow.ai' || host.endsWith('.musicvideoshow.ai')) {
-			return 'https://musicvideochannel.ai';
-		}
-		if (CHANNEL_2_ACTION_SPORTS_SHOWRUNNERS.has(host)) {
-			return 'https://ensenadabeach.link';
-		}
-		if (CHANNEL_3_SOLUNARIA_SHOWRUNNERS.has(host)) {
-			return 'https://solunaria.link';
-		}
-		if (CHANNEL_6_DESERT_SHACK_SHOWRUNNERS.has(host)) {
-			return 'https://desertshack.link';
-		}
-	} catch {
-		return '';
-	}
-	return '';
+	return resolveCompanionChannelOrigin(showrunnerBaseUrl);
 }
 
 /**

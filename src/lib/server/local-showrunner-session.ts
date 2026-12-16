@@ -25,6 +25,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { SentinelClient } from '@nexartis/sentinel-sdk/core';
+import { LEGACY_PROD_DID_DOMAIN, parseOcmeWebvhDid } from '../did/ocme-did';
 import { PLANE_HOSTS, type SelectableEnv } from './studio-env';
 import {
 	fetchShowrunnerDirectory,
@@ -839,10 +840,47 @@ export async function refreshDesktopShowrunnerTokens(options: {
 		try {
 			const result = await client.refreshToken(current.refreshToken);
 			if ((result.code === 0 || result.success) && result.access_token) {
+				let hydratedDid = current.showrunnerDid;
+				let hydratedSiteDid = current.siteDid ?? null;
+				let hydratedRole = current.role;
+
+				// Opportunistically upgrade legacy sessions missing `siteDid` or pinned
+				// to legacy SCID-less `prod.ocmeregistry.com` DIDs from live `/api/session-binding`.
+				const parsedCurrentDid = parseOcmeWebvhDid(current.showrunnerDid);
+				const needsDidHydration =
+					Boolean(current.showrunnerBaseUrl) &&
+					(!hydratedSiteDid ||
+						(parsedCurrentDid !== null &&
+							(!parsedCurrentDid.isScidFirst ||
+								parsedCurrentDid.domain === LEGACY_PROD_DID_DOMAIN)));
+				if (needsDidHydration && current.showrunnerBaseUrl) {
+					try {
+						const { fetchShowrunnerBinding } = await import('./showrunner-binding');
+						const origin = current.showrunnerBaseUrl.replace(/\/+$/u, '');
+						const binding = await fetchShowrunnerBinding({
+							baseUrl: origin,
+							accessToken: result.access_token,
+							fetchFn: options.fetchFn ?? fetch,
+							allowedOrigins: [origin],
+							timeoutMs: 4_000
+						});
+						if (binding.ok && binding.binding.authenticated) {
+							if (binding.binding.did?.trim()) hydratedDid = binding.binding.did.trim();
+							if (binding.binding.siteDid?.trim()) hydratedSiteDid = binding.binding.siteDid.trim();
+							if (binding.binding.role) hydratedRole = binding.binding.role;
+						}
+					} catch {
+						// Best-effort DID upgrade: never fail token refresh on transient binding probe error.
+					}
+				}
+
 				const next: StoredDesktopShowrunnerSession = {
 					...current,
 					accessToken: result.access_token,
 					refreshToken: result.refresh_token || current.refreshToken,
+					showrunnerDid: hydratedDid,
+					siteDid: hydratedSiteDid,
+					role: hydratedRole,
 					updatedAt: new Date().toISOString()
 				};
 				writeStoredDesktopSession(next, options.sessionPath);
@@ -1194,7 +1232,7 @@ export async function selectDesktopShowrunner(input: {
 			};
 		}
 		verifiedRole = binding.binding.role ?? (binding.binding.ownerFallback ? 'owner' : 'member');
-		resolvedDid = resolvedDid ?? binding.binding.did;
+		resolvedDid = binding.binding.did?.trim() || resolvedDid;
 		resolvedSiteDid = binding.binding.siteDid?.trim() || resolvedSiteDid;
 	} else {
 		// Older or custom Showrunner deployments that authenticate via Sentinel cookies

@@ -45,6 +45,13 @@ import {
 	buildBroadcastDiscoveryReport,
 	type BroadcastHistorySnapshot
 } from '../../src/lib/server/showrunner-broadcast-history.ts';
+import {
+	isCanonicalShowrunnerHost,
+	resolveCompanionChannelOrigin
+} from '../../src/lib/showrunner/canonical-hosts.ts';
+import { isCanonicalShowrunnerOrigin } from '../../src/lib/server/showrunner-pairing-client.ts';
+import { PLANE_ORIGINS } from '../../src/lib/server/studio-env.ts';
+import { RicHttpError, UploadPipeline } from '../../src/lib/server/ric-upload-pipeline.ts';
 
 // Real production sha2-256 multihash SCIDs observed on live OCME Registry (2026-12-15)
 const SCID_AIMV = 'QmaXnBGtHZWQmHeEUe3E3fCZevNvMTs3o34YanRR7cGPe9';
@@ -431,5 +438,141 @@ describe('Showrunner Studio Wave-2 Integration Equivalence', () => {
 		expect(report.greatestHits[0]!.inLocalCatalog).toBe(true);
 		expect(report.greatestHits[0]!.airingCount).toBe(5);
 		expect(report.favorites).toHaveLength(1);
+	});
+});
+
+describe('Wave 2 — 10-Channel Fleet Hosts & Gateway #531 Upload Preflight', () => {
+	it('recognizes all 10-channel Showrunner fleet hosts and Topology Pattern B upload.<apex> origins uniformly', () => {
+		for (const origin of [
+			'https://musicvideoshow.ai',
+			'https://surfingvideos.link',
+			'https://redrocksrule.link',
+			'https://popfilms.link',
+			'https://mythosengine.link',
+			'https://boutscout.link',
+			'https://upload.thesoundroom.link',
+			'https://spacetimeengine.link',
+			'https://captainbrak.link',
+			'https://futureshow.link',
+			'https://showrunner.link',
+			'https://upload.livewellchannel.com',
+			'https://upload.eacc.tv',
+			'https://upload.eacctv.com'
+		]) {
+			expect(isCanonicalShowrunnerHost(origin)).toBe(true);
+			expect(isCanonicalShowrunnerOrigin(origin)).toBe(true);
+		}
+		expect(PLANE_ORIGINS.prod.has('https://futureshow.link')).toBe(true);
+		expect(PLANE_ORIGINS.prod.has('https://upload.thesoundroom.link')).toBe(true);
+		expect(PLANE_ORIGINS.prod.has('https://showrunner.link')).toBe(true);
+		expect(isCanonicalShowrunnerHost('https://evil.example.com')).toBe(false);
+		expect(isCanonicalShowrunnerHost('https://upload.evil.example.com')).toBe(false);
+		expect(resolveCompanionChannelOrigin('https://futureshow.link')).toBe('https://eacc.tv');
+		expect(resolveCompanionChannelOrigin('https://upload.thesoundroom.link')).toBe(
+			'https://thesoundroom.link'
+		);
+	});
+
+	it('surfaces Gateway #531 HTTP 409 CREATOR_DID_REQUIRED with enrollUrl as non-retryable auth error', async () => {
+		const progressErrors: Array<{ type: string; isRetryable: boolean; message: string }> = [];
+		const fetchMock: typeof fetch = async (input) => {
+			const url = typeof input === 'string' ? input : input.toString();
+			if (url.endsWith('/api/upload/check-duplicate')) {
+				return new Response(JSON.stringify({ success: true, data: { isDuplicate: false } }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				});
+			}
+			if (url.endsWith('/api/upload/init')) {
+				return new Response(
+					JSON.stringify({
+						success: false,
+						error: 'CREATOR_DID_REQUIRED',
+						message:
+							'A Creator DID is required before uploading media. Please initialize your creator identity first.',
+						enrollUrl: 'https://ocmeco.org/auth/identity-init',
+						requestId: 'req-preflight-409'
+					}),
+					{ status: 409, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			throw new Error(`Unexpected URL: ${url}`);
+		};
+
+		const pipeline = new UploadPipeline({
+			gatewayUrl: 'https://gateway.theric.link',
+			accessToken: 'jwt-test',
+			fetchFn: fetchMock,
+			onPipelineProgress: (ev) => {
+				if (ev.phase === 'error' && ev.error) {
+					progressErrors.push({
+						type: ev.error.type,
+						isRetryable: ev.error.isRetryable,
+						message: ev.error.message
+					});
+				}
+			}
+		});
+
+		const file = new File([new Uint8Array([1, 2, 3, 4])], 'sample.mp4', { type: 'video/mp4' });
+		const handle = pipeline.start(file, {
+			title: 'Sample Track',
+			filename: 'sample.mp4',
+			mimeType: 'video/mp4',
+			fileSize: file.size
+		});
+		let caught: unknown;
+		try {
+			await handle.complete;
+		} catch (err) {
+			caught = err;
+		}
+		expect(caught).toBeInstanceOf(RicHttpError);
+		const httpErr = caught as RicHttpError;
+		expect(httpErr.statusCode).toBe(409);
+		expect(httpErr.code).toBe('CREATOR_DID_REQUIRED');
+		expect(httpErr.enrollUrl).toBe('https://ocmeco.org/auth/identity-init');
+		expect(httpErr.message).toContain('https://ocmeco.org/auth/identity-init');
+		expect(progressErrors).toHaveLength(1);
+		expect(progressErrors[0]!.type).toBe('auth');
+		expect(progressErrors[0]!.isRetryable).toBe(false);
+	});
+
+	it('short-circuits duplicate upload cleanly when Gateway returns a SCID-first did.ocmeregistry.com contentDid', async () => {
+		const existingScidDid = `did:webvh:${SCID_CONTENT}:did.ocmeregistry.com:content:upload-dup-1`;
+		const fetchMock: typeof fetch = async (input) => {
+			const url = typeof input === 'string' ? input : input.toString();
+			if (url.endsWith('/api/upload/check-duplicate')) {
+				return new Response(
+					JSON.stringify({
+						success: true,
+						data: {
+							isDuplicate: true,
+							isPartialUpload: false,
+							existingContentDid: existingScidDid,
+							existingFiles: ['uploads/existing.mp4']
+						}
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+			}
+			throw new Error(`Unexpected URL: ${url}`);
+		};
+
+		const pipeline = new UploadPipeline({
+			gatewayUrl: 'https://gateway.theric.link',
+			accessToken: 'jwt-test',
+			fetchFn: fetchMock
+		});
+
+		const file = new File([new Uint8Array([9, 8, 7, 6])], 'dup.mp4', { type: 'video/mp4' });
+		const result = await pipeline.start(file, {
+			title: 'Dup Track',
+			filename: 'dup.mp4',
+			mimeType: 'video/mp4',
+			fileSize: file.size
+		}).complete;
+		expect(result.contentDid).toBe(existingScidDid);
+		expect(result.storageKey).toBe('uploads/existing.mp4');
 	});
 });

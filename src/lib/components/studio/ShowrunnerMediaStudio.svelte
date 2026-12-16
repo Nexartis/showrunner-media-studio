@@ -126,7 +126,7 @@
 
 <script lang="ts">
 	import { onDestroy, onMount, untrack } from 'svelte';
-	import { pushState } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import DjMixWorkspace from './DjMixWorkspace.svelte';
 	import { WorkspaceHeader } from '$lib/components/shared';
@@ -1472,7 +1472,7 @@
 		if (options.projectId) url.searchParams.set('projectId', options.projectId);
 		if (options.finalReview) url.searchParams.set('finalReview', '1');
 		else url.searchParams.delete('finalReview');
-		pushState(resolve(`/${url.search}` as '/'), { station });
+		void goto(resolve(`/${url.search}` as '/'), { state: { station }, shallow: true });
 		admittedUrl = url.search;
 		return true;
 	}

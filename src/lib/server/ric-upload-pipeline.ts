@@ -23,18 +23,28 @@ interface RicGatewayEnvelope<T = unknown> {
 	success: boolean;
 	data?: T;
 	error?: string;
+	message?: string;
+	enrollUrl?: string;
 	requestId?: string;
 }
 
-class RicHttpError extends Error {
+export class RicHttpError extends Error {
 	readonly statusCode: number;
 	readonly requestId?: string;
+	readonly code?: string;
+	readonly enrollUrl?: string;
 
-	constructor(message: string, statusCode: number, requestId?: string) {
+	constructor(
+		message: string,
+		statusCode: number,
+		options?: { requestId?: string; code?: string; enrollUrl?: string }
+	) {
 		super(message);
 		this.name = 'RicHttpError';
 		this.statusCode = statusCode;
-		this.requestId = requestId;
+		this.requestId = options?.requestId;
+		this.code = options?.code;
+		this.enrollUrl = options?.enrollUrl;
 	}
 }
 
@@ -157,11 +167,25 @@ export class UploadPipeline {
 		}
 
 		if (!response.ok) {
-			throw new RicHttpError(
-				body.error || `HTTP ${response.status} ${response.statusText}`,
-				response.status,
-				body.requestId
-			);
+			const code = typeof body.error === 'string' && body.error.trim() ? body.error.trim() : undefined;
+			const detailMessage =
+				typeof body.message === 'string' && body.message.trim() ? body.message.trim() : undefined;
+			const enrollUrl =
+				typeof body.enrollUrl === 'string' && body.enrollUrl.trim()
+					? body.enrollUrl.trim()
+					: undefined;
+			let message =
+				code && detailMessage && detailMessage !== code
+					? `${code}: ${detailMessage}`
+					: detailMessage || code || `HTTP ${response.status} ${response.statusText}`;
+			if (enrollUrl && !message.includes(enrollUrl)) {
+				message = `${message} (Initialize creator identity at ${enrollUrl})`;
+			}
+			throw new RicHttpError(message, response.status, {
+				requestId: body.requestId,
+				code,
+				enrollUrl
+			});
 		}
 		return body;
 	}
@@ -199,13 +223,20 @@ export class UploadPipeline {
 			() => paused
 		).catch((err) => {
 			if (!cancelled) {
+				const isCreatorDidRequired =
+					err instanceof RicHttpError && err.code === 'CREATOR_DID_REQUIRED';
 				emitProgress({
 					phase: 'error',
 					error: {
-						type: err instanceof RicHttpError && (err.statusCode === 401 || err.statusCode === 403)
-							? 'auth'
-							: 'unknown',
-						isRetryable: err instanceof RicHttpError ? isRetryableStatus(err.statusCode) : true,
+						type:
+							err instanceof RicHttpError &&
+							(err.statusCode === 401 || err.statusCode === 403 || isCreatorDidRequired)
+								? 'auth'
+								: 'unknown',
+						isRetryable:
+							err instanceof RicHttpError
+								? !isCreatorDidRequired && isRetryableStatus(err.statusCode)
+								: true,
 						message: err instanceof Error ? err.message : String(err),
 						detail: err instanceof Error ? err.stack ?? err.message : String(err)
 					}
@@ -347,7 +378,9 @@ export class UploadPipeline {
 			signal
 		);
 		if (dup.isDuplicate) {
-			const existingKey = dup.existingFiles[0];
+			const existingKey =
+				(Array.isArray(dup.existingFiles) ? dup.existingFiles[0] : undefined) ||
+				dup.existingStorageKey;
 			if (!existingKey) {
 				throw new Error('Duplicate detected but no existing file reference found.');
 			}
