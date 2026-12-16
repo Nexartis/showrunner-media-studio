@@ -21,6 +21,7 @@ import {
 	absorbDesktopSetCookieRotation,
 	buildDesktopAuthHeaders,
 	ensureFreshDesktopSession,
+	hydrateLegacyDesktopSessionDid,
 	readStoredDesktopSession,
 	resolveDesktopIntakeRoot,
 	type StoredDesktopShowrunnerSession
@@ -41,6 +42,8 @@ export interface BroadcastChannelSummary {
 	broadcasterDID: string;
 	broadcasterDid?: string;
 	status: string;
+	channelNumber?: number | null;
+	sortOrder?: number | null;
 	createdAt?: string;
 }
 
@@ -220,7 +223,10 @@ async function resolveSession(fetchFn: typeof fetch): Promise<{
 		throw new Error('Showrunner is not connected. Sign in from Settings first.');
 	}
 	const fresh = await ensureFreshDesktopSession({ session: raw, fetchFn });
-	const session = fresh.ok ? fresh.session : raw;
+	let session = fresh.ok ? fresh.session : raw;
+	if (!session.siteDid?.trim()) {
+		session = (await hydrateLegacyDesktopSessionDid({ session, fetchFn })) ?? session;
+	}
 	const baseUrl = session.showrunnerBaseUrl!.replace(/\/+$/u, '');
 	const gatewayUrl = PLANE_HOSTS[session.plane].gateway;
 	const showrunnerDid = session.showrunnerDid ?? '';
@@ -266,6 +272,15 @@ export async function fetchBroadcastChannels(
 			defaultChannelId?: string | null;
 		};
 		const defaultChannelId = payload.defaultChannelId ?? null;
+		const channelRank = (ch: BroadcastChannelSummary): number => {
+			if (typeof ch.channelNumber === 'number' && Number.isFinite(ch.channelNumber)) {
+				return ch.channelNumber;
+			}
+			if (typeof ch.sortOrder === 'number' && Number.isFinite(ch.sortOrder)) {
+				return ch.sortOrder;
+			}
+			return Number.MAX_SAFE_INTEGER;
+		};
 		const channels = (Array.isArray(payload.channels) ? [...payload.channels] : []).sort((a, b) => {
 			if (defaultChannelId) {
 				if (a.id === defaultChannelId && b.id !== defaultChannelId) return -1;
@@ -273,7 +288,10 @@ export async function fetchBroadcastChannels(
 			}
 			const aMatchesPlane = didMatchesPlane(a.broadcasterDID || a.broadcasterDid, session.plane) ? 1 : 0;
 			const bMatchesPlane = didMatchesPlane(b.broadcasterDID || b.broadcasterDid, session.plane) ? 1 : 0;
-			return bMatchesPlane - aMatchesPlane;
+			if (bMatchesPlane !== aMatchesPlane) return bMatchesPlane - aMatchesPlane;
+			const rankDiff = channelRank(a) - channelRank(b);
+			if (rankDiff !== 0) return rankDiff;
+			return (a.name ?? '').localeCompare(b.name ?? '');
 		});
 		return {
 			ok: true,

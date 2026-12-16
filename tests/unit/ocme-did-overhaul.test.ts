@@ -52,6 +52,8 @@ import {
 import { isCanonicalShowrunnerOrigin } from '../../src/lib/server/showrunner-pairing-client.ts';
 import { PLANE_ORIGINS } from '../../src/lib/server/studio-env.ts';
 import { RicHttpError, UploadPipeline } from '../../src/lib/server/ric-upload-pipeline.ts';
+import { fetchBroadcastChannels } from '../../src/lib/server/showrunner-wheel-publish.ts';
+import { writeStoredDesktopSession } from '../../src/lib/server/local-showrunner-session.ts';
 
 // Real production sha2-256 multihash SCIDs observed on live OCME Registry (2026-12-15)
 const SCID_AIMV = 'QmaXnBGtHZWQmHeEUe3E3fCZevNvMTs3o34YanRR7cGPe9';
@@ -574,5 +576,86 @@ describe('Wave 2 — 10-Channel Fleet Hosts & Gateway #531 Upload Preflight', ()
 		}).complete;
 		expect(result.contentDid).toBe(existingScidDid);
 		expect(result.storageKey).toBe('uploads/existing.mp4');
+	});
+
+	it('ranks SCID-first did.ocmeregistry.com prod channels in numerical channelNumber order ahead of dev channels', async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'ocme-channels-sort-'));
+		const sessionPath = join(dir, 'showrunner-connection.json');
+		const prevSessionEnv = process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH;
+		process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH = sessionPath;
+		try {
+			const futureExp = Math.floor(Date.now() / 1000) + 3600;
+			const fakeJwt = `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify({ exp: futureExp })).toString('base64url')}.sig`;
+			writeStoredDesktopSession(
+				{
+					schemaVersion: 1,
+					plane: 'prod',
+					email: 'operator@musicvideoshow.ai',
+					accessToken: fakeJwt,
+					refreshToken: 'refresh-tok',
+					showrunnerDid: `did:webvh:${SCID_AIMV}:did.ocmeregistry.com:showrunner:aimv`,
+					showrunnerSlug: 'aimv',
+					showrunnerName: 'AIMVS',
+					siteDid: `did:webvh:${SCID_AIMV}:did.ocmeregistry.com:showrunner:aimv:site:aimv`,
+					siteSlug: 'aimv',
+					siteLabel: 'musicvideoshow.ai',
+					showrunnerBaseUrl: 'https://musicvideoshow.ai',
+					role: 'owner',
+					connectedAt: '2026-12-15T00:00:00.000Z',
+					updatedAt: '2026-12-15T00:00:00.000Z'
+				},
+				sessionPath
+			);
+
+			const mockFetch: typeof fetch = async () =>
+				new Response(
+					JSON.stringify({
+						success: true,
+						defaultChannelId: 'ch-1',
+						channels: [
+							{
+								id: 'ch-dev',
+								name: 'Dev Sandbox',
+								broadcasterDID: 'did:webvh:dev.ocmeregistry.com:broadcaster:dev',
+								status: 'active',
+								channelNumber: 1
+							},
+							{
+								id: 'ch-10',
+								name: 'Channel 10',
+								broadcasterDID: `did:webvh:${SCID_MVC}:did.ocmeregistry.com:broadcaster:eacctv-com`,
+								status: 'active',
+								channelNumber: 10
+							},
+							{
+								id: 'ch-3',
+								name: 'The Live Well Channel',
+								broadcasterDID: `did:webvh:${SCID_CREATOR}:did.ocmeregistry.com:broadcaster:livewellchannel-com`,
+								status: 'active',
+								channelNumber: 3
+							},
+							{
+								id: 'ch-1',
+								name: 'The AI Music and Video Channel',
+								broadcasterDID: `did:webvh:${SCID_MVC}:did.ocmeregistry.com:broadcaster:musicvideochannel`,
+								status: 'active',
+								channelNumber: 1
+							}
+						]
+					}),
+					{ status: 200, headers: { 'content-type': 'application/json' } }
+				);
+
+			const res = await fetchBroadcastChannels(mockFetch);
+			expect(res.ok).toBe(true);
+			expect(res.channels.map((c) => c.id)).toEqual(['ch-1', 'ch-3', 'ch-10', 'ch-dev']);
+		} finally {
+			if (prevSessionEnv === undefined) {
+				delete process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH;
+			} else {
+				process.env.MEDIA_STUDIO_SHOWRUNNER_SESSION_PATH = prevSessionEnv;
+			}
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
