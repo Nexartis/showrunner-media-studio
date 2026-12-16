@@ -11,13 +11,52 @@ export type BrandingResearchStatus = (typeof BRANDING_RESEARCH_STATUSES)[number]
 export const BRANDING_DECISIONS = ['pending', 'approved', 'needs_correction', 'held'] as const;
 export type BrandingDecision = (typeof BRANDING_DECISIONS)[number];
 
-export const BRANDING_CONTENT_TAGS = ['short_film', 'episodic_short'] as const;
+export const BRANDING_CONTENT_TAGS = [
+	'bumper',
+	'short_film',
+	'episodic_short',
+	'drug_use',
+	'explicit_language',
+	'suggestive_nudity',
+	'sexually_explicit',
+	'violence'
+] as const;
 export type BrandingContentTag = (typeof BRANDING_CONTENT_TAGS)[number];
 
 export const BRANDING_CONTENT_TAG_LABELS: Record<BrandingContentTag, string> = {
+	bumper: 'Bumper',
 	short_film: 'Short Film',
-	episodic_short: 'Episodic Short'
+	episodic_short: 'Episodic Short',
+	drug_use: 'Drug Use',
+	explicit_language: 'Explicit Language',
+	suggestive_nudity: 'Suggestive / Partial Nudity',
+	sexually_explicit: 'Sexually Explicit',
+	violence: 'Violence'
 };
+
+export const BRANDING_ADVISORY_TAGS: readonly BrandingContentTag[] = [
+	'drug_use',
+	'explicit_language',
+	'suggestive_nudity',
+	'sexually_explicit',
+	'violence'
+];
+
+export function expandBrandingContentTagAliases(tags: readonly string[]): string[] {
+	const out: string[] = [];
+	for (const t of tags) {
+		out.push(t);
+		if (t === 'bumper') out.push('station bumper');
+		else if (t === 'short_film') out.push('short film');
+		else if (t === 'episodic_short') out.push('episodic short', 'episodic');
+		else if (t === 'drug_use') out.push('drug use', 'advisory:drug_use');
+		else if (t === 'explicit_language') out.push('explicit language', 'bad language', 'advisory:explicit_language');
+		else if (t === 'suggestive_nudity') out.push('partial nudity', 'nudity', 'advisory:suggestive_nudity');
+		else if (t === 'sexually_explicit') out.push('sexually explicit', 'advisory:sexually_explicit');
+		else if (t === 'violence') out.push('violent content', 'graphic violence', 'advisory:violence');
+	}
+	return [...new Set(out)];
+}
 
 export const BRANDING_CONTEXT_FLAGS = [
 	'explicit_title_review',

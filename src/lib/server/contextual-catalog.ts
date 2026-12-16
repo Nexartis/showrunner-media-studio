@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { listSignalDocs } from '../../../packages/signal-core/src/index';
 import { writeJsonAtomic } from './atomic-file';
 import { listBrandingReviews, type BrandingReviewItem } from './branding-service';
+import { expandBrandingContentTagAliases } from './branding-reviews';
 import { listCreatorAttributions, normalizeCreatorKey } from './creator-attributions';
 import {
 	findEnrichedMetadata,
@@ -608,13 +609,7 @@ export async function syncContextualCatalog(
 			openingCadence: null,
 			endingCadence: null,
 			recommendedExitTemplate: null,
-			tags: [
-				...new Set([
-					...contentTags,
-					...(contentTags.includes('short_film') ? ['short film'] : []),
-					...(contentTags.includes('episodic_short') ? ['episodic short', 'episodic'] : [])
-				])
-			],
+			tags: expandBrandingContentTagAliases(contentTags),
 			moods: rich.moods,
 			themes: rich.themes,
 			seasons: [...new Set([...(hist?.seasonalTags ?? []), ...rich.seasons])].sort(),

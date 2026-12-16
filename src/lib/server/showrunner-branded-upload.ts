@@ -22,6 +22,10 @@ import { existsSync, openAsBlob, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import { promisify } from 'node:util';
 import { UploadPipeline } from './ric-upload-pipeline';
+import {
+	BRANDING_CONTENT_TAG_LABELS,
+	type BrandingContentTag
+} from './branding-reviews';
 import { listBrandingReviews, type BrandingReviewItem } from './branding-service';
 import { sha256FileSync } from './branding-inventory';
 import {
@@ -155,8 +159,8 @@ export function buildBrandedDescription(item: BrandingReviewItem): string {
 	if (item.label.handle.trim()) parts.push(item.label.handle.trim());
 	if (item.label.template === 'bumper') parts.push('Bumper');
 	for (const tag of item.contentTags ?? []) {
-		if (tag === 'short_film') parts.push('Short Film');
-		else if (tag === 'episodic_short') parts.push('Episodic Short');
+		const label = BRANDING_CONTENT_TAG_LABELS[tag as BrandingContentTag];
+		if (label) parts.push(label);
 	}
 	if (item.genre?.trim()) parts.push(item.genre.trim());
 	const summary = parts.join(' · ');

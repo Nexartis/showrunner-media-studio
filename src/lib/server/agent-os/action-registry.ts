@@ -2860,6 +2860,8 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				minAirings: z.number().int().min(0).optional(),
 				favoritesOnly: z.boolean().optional(),
 				onlyAvailableOnDisk: z.boolean().optional(),
+				excludePremieres: z.boolean().optional(),
+				excludeTags: z.array(z.string().max(60)).optional(),
 				sortBy: z.enum(['title', 'most_played', 'least_played', 'bpm', 'energy', 'duration']).optional().default('title'),
 				limit: z.number().int().min(1).max(150).optional().default(30)
 			}),
@@ -2909,6 +2911,18 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				if (args.favoritesOnly) items = items.filter((it) => it.isFavorite === true);
 				if (args.onlyAvailableOnDisk) {
 					items = items.filter((it) => typeof it.path === 'string' && it.path.length > 0 && existsSync(it.path));
+				}
+				if (args.excludePremieres === true) {
+					items = items.filter((it) => it.isPremiere !== true && !(it.tags ?? []).includes('premiere'));
+				}
+				if (args.excludeTags && args.excludeTags.length > 0) {
+					const excluded = new Set(args.excludeTags.map((t) => t.trim().toLowerCase()).filter(Boolean));
+					items = items.filter((it) => {
+						const itemTags = [...(it.tags ?? []), ...(it.contentTags ?? [])].map((t: unknown) =>
+							String(t).toLowerCase()
+						);
+						return !itemTags.some((t) => excluded.has(t));
+					});
 				}
 
 				items.sort((a, b) => {

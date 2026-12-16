@@ -445,6 +445,17 @@ export function buildCollectionStandardArgs(options) {
 	};
 }
 
+/**
+ * @param {{
+ *   source: string;
+ *   outputFile: string;
+ *   durationSeconds: number;
+ *   logoPath?: string | null;
+ *   fontPath: string;
+ *   encoder?: import('../src/lib/finishing/contracts.ts').FinishingEncoder | string;
+ *   attribution?: { title?: string; creator?: string; platform?: string; handles?: string };
+ * }} options
+ */
 export function buildShortEpisodicArgs(options) {
 	const {
 		source,
@@ -523,7 +534,15 @@ export function buildShortEpisodicArgs(options) {
 	const outroSlideInEnd = outroStart + outroSlideInDur;
 	const outroHoldEnd = Math.max(outroSlideInEnd, dur - outroSlideOutDur);
 
+	/** @param {number} n */
 	const f = (n) => n.toFixed(3);
+	/**
+	 * @param {number} t0
+	 * @param {number} t1
+	 * @param {number} t2
+	 * @param {number} inDur
+	 * @param {number} outDur
+	 */
 	const slideWindowX = (t0, t1, t2, inDur, outDur) =>
 		`if(lt(t,${f(t1)}),((w-tw)/2)+(w-((w-tw)/2))*pow(1-((t-${f(t0)})/${f(inDur)}),3),if(lt(t,${f(t2)}),(w-tw)/2,((w-tw)/2)-(((w-tw)/2)+tw)*pow((t-${f(t2)})/${f(outDur)},3)))`;
 
@@ -559,7 +578,7 @@ export function buildShortEpisodicArgs(options) {
 	}
 
 	const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-i', source];
-	if (hasLogo) args.push('-i', logoPath);
+	if (hasLogo && logoPath) args.push('-i', logoPath);
 	args.push('-filter_complex', filterStages.join(';'), '-map', '[vout]', '-map', '0:a?');
 	if (encoder === 'mac-hardware-h264') {
 		args.push('-c:v', 'h264_videotoolbox', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
@@ -667,6 +686,7 @@ export function brandVideo(options) {
 	if (presetId === 'collection-standard' || presetId === 'bumper' || presetId === 'short-episodic') {
 		const isShortEpisodic = presetId === 'short-episodic';
 		const handleOnly = presetId === 'bumper';
+		/** @param {import('../src/lib/finishing/contracts.ts').FinishingEncoder} enc */
 		const buildArgs = (enc) =>
 			isShortEpisodic
 				? buildShortEpisodicArgs({

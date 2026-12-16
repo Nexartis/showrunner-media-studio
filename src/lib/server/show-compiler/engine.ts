@@ -55,6 +55,12 @@ import { resolveArtifactRoot, resolveMediaRoots } from '../media-boundary.ts';
 import { listExternalDriveEntries, probeExternalDriveVideo } from './external-drive.ts';
 import { getShowrunnerBrandedUploadManager } from '../showrunner-branded-upload.ts';
 import {
+	BRANDING_CONTENT_TAGS,
+	expandBrandingContentTagAliases,
+	normalizeBrandingContentTags,
+	openBrandingReviewStore
+} from '../branding-reviews.ts';
+import {
 	fetchBroadcastChannels,
 	getShowrunnerWheelPublishManager
 } from '../showrunner-wheel-publish.ts';
@@ -951,6 +957,15 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			await op;
 		};
 
+		const hashFileSha256 = async (filePath: string): Promise<string> =>
+			await new Promise<string>((resolveHash, rejectHash) => {
+				const h = createHash('sha256');
+				const stream = createReadStream(filePath);
+				stream.on('data', (chunk) => h.update(chunk));
+				stream.on('error', rejectHash);
+				stream.on('end', () => resolveHash(h.digest('hex')));
+			});
+
 		for (const id of neededIds) {
 			const item = itemById.get(id);
 			if (!item) continue;
@@ -961,8 +976,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			if (realFile(destPath)) {
 				const existingStat = await stat(destPath).catch(() => null);
 				if (existingStat && existingStat.size > 0) {
+					const hydratedSha = await hashFileSha256(destPath).catch(() => undefined);
 					await flushHydratedPatch(id, {
 						path: destPath,
+						...(hydratedSha ? { sha256: hydratedSha } : {}),
 						bytes: existingStat.size,
 						mtimeMs:
 							typeof item.mtimeMs === 'number' && Number.isFinite(item.mtimeMs)
@@ -1012,10 +1029,12 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					continue;
 				}
 				await rename(tmpPath, destPath);
+				const hydratedSha = await hashFileSha256(destPath).catch(() => undefined);
 				// Persist immediately per clip so background disk-hygiene sweeps protect
 				// freshly hydrated media while remaining clips in the compilation download.
 				await flushHydratedPatch(id, {
 					path: destPath,
+					...(hydratedSha ? { sha256: hydratedSha } : {}),
 					bytes: st.size,
 					// Preserve prior mtimeMs if present so plan.digest never shifts unexpectedly
 					mtimeMs: typeof item.mtimeMs === 'number' && Number.isFinite(item.mtimeMs) ? item.mtimeMs : st.mtimeMs
@@ -2027,12 +2046,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	}
 
 	function resolveWorkerInvocation(kind: 'render' | 'master'): { prefixArgs: string[]; entryPath: string } {
-		if (RUNTIME_ROOT) {
-			const bundled = join(
-				RUNTIME_ROOT,
-				'workers',
-				kind === 'render' ? 'show-compiler-render.mjs' : 'show-compiler-master.mjs'
-			);
+		const workerFile = kind === 'render' ? 'show-compiler-render.mjs' : 'show-compiler-master.mjs';
+		const candidateRoots = [RUNTIME_ROOT, dirname(process.execPath)].filter((v): v is string => Boolean(v));
+		for (const root of candidateRoots) {
+			const bundled = join(root, 'workers', workerFile);
 			if (existsSync(bundled)) {
 				return { prefixArgs: [], entryPath: bundled };
 			}
@@ -2772,13 +2789,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									undefined;
 								const isPremiere = Boolean(savedReview?.isPremiere);
 								const contentTags = savedReview?.contentTags ?? [];
-								const contentTagAliases = contentTags.flatMap((t) =>
-									t === 'short_film'
-										? ['short_film', 'short film']
-										: t === 'episodic_short'
-											? ['episodic_short', 'episodic short', 'episodic']
-											: [t]
-								);
+								const contentTagAliases = expandBrandingContentTagAliases(contentTags);
 								const dismissedFlags = new Set<string>(savedReview?.dismissedFlags ?? []);
 								const effectiveContextFlags = (item.contextFlags ?? []).filter(
 									(flag) => !dismissedFlags.has(flag)
@@ -4502,6 +4513,116 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				}
 				const result = await saveCorrections(body);
 				return jsonResponse(result.status, result.body);
+			}
+
+			if (normalized === '/quick-tag' && method === 'POST') {
+				let body: { itemId?: unknown; tags?: unknown };
+				try {
+					body = JSON.parse(await readBoundedText(request));
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const itemId = typeof body?.itemId === 'string' ? body.itemId.trim() : '';
+				if (!itemId || !Array.isArray(body?.tags)) {
+					return jsonResponse(400, { ok: false, error: 'invalid_quick_tag_payload' });
+				}
+				const knownSet = new Set<string>(BRANDING_CONTENT_TAGS);
+				const normalizedTags = normalizeBrandingContentTags(body.tags);
+				if (!existsSync(CATALOG_FILE)) {
+					return jsonResponse(404, { ok: false, error: 'catalog_not_found' });
+				}
+				const catalog = JSON.parse(readFileSync(CATALOG_FILE, 'utf8')) as {
+					items: Array<{
+						id: string;
+						tags?: string[];
+						contentDid?: string;
+						originalSha256?: string;
+						sha256?: string;
+					}>;
+				};
+				const item = catalog.items.find((entry) => entry.id === itemId);
+				if (!item) {
+					return jsonResponse(404, { ok: false, error: 'catalog_item_not_found' });
+				}
+				const existingNonContent = (Array.isArray(item.tags) ? item.tags : []).filter(
+					(t: string) => !knownSet.has(String(t).trim().toLowerCase())
+				);
+				const nextTags = [...new Set([...existingNonContent, ...normalizedTags])];
+				item.tags = nextTags;
+				await writeJsonAtomic(CATALOG_FILE, catalog);
+
+				// Keep contextual-catalog-v1.json in sync
+				const ctxPath = join(OUT, 'contextual-catalog-v1.json');
+				if (existsSync(ctxPath)) {
+					try {
+						const ctxRaw = JSON.parse(readFileSync(ctxPath, 'utf8')) as {
+							items?: Array<{
+								localCatalogId?: string;
+								contentDid?: string;
+								tags?: string[];
+								format?: string;
+							}>;
+						};
+						if (Array.isArray(ctxRaw?.items)) {
+							let ctxChanged = false;
+							for (const ctxItem of ctxRaw.items) {
+								if (
+									ctxItem.localCatalogId === itemId ||
+									(item.contentDid && ctxItem.contentDid === item.contentDid)
+								) {
+									const nonContent = (Array.isArray(ctxItem.tags) ? ctxItem.tags : []).filter(
+										(t) => !knownSet.has(String(t).trim().toLowerCase())
+									);
+									ctxItem.tags = [...new Set([...nonContent, ...normalizedTags])];
+									if (normalizedTags.includes('short_film')) ctxItem.format = 'short_film';
+									else if (normalizedTags.includes('episodic_short')) ctxItem.format = 'episodic_short';
+									ctxChanged = true;
+								}
+							}
+							if (ctxChanged) {
+								await writeJsonAtomic(ctxPath, ctxRaw);
+							}
+						}
+					} catch {
+						// Best-effort contextual sync
+					}
+				}
+
+				// Keep branding-reviews.db in sync when a matching review record exists
+				try {
+					const dbPath = join(dirname(dirname(OUT)), 'branding-reviews.db');
+					if (existsSync(dbPath)) {
+						const store = openBrandingReviewStore(dbPath);
+						try {
+							const lookupShas = [item.originalSha256, item.sha256].filter(
+								(v): v is string => typeof v === 'string' && v.trim().length > 0
+							);
+							for (const sha of lookupShas) {
+								const existing = store.get(sha);
+								if (existing) {
+									const nextTemplate =
+										normalizedTags.includes('short_film') || normalizedTags.includes('episodic_short')
+											? 'short-episodic'
+											: normalizedTags.includes('bumper')
+												? 'bumper'
+												: existing.template;
+									store.upsert({
+										...existing,
+										template: nextTemplate,
+										contentTags: normalizedTags
+									});
+									break;
+								}
+							}
+						} finally {
+							store.close();
+						}
+					}
+				} catch {
+					// Best-effort DB sync
+				}
+
+				return jsonResponse(200, { ok: true, itemId, tags: nextTags, contentTags: normalizedTags });
 			}
 
 			if (normalized === '/showrunner-playlist' && method === 'GET') {

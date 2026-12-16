@@ -16,6 +16,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { extractSocialHandles } from '../../../packages/signal-core/src/index';
 import { lookupCreatorAttribution } from './creator-attributions';
+import { classifyContentTemplateAndTags } from './branding-classification';
+import type { BrandingContentTag } from './branding-reviews';
 import { classifyFfmpegError } from './resilience';
 
 export interface BrandingInventoryLabel {
@@ -48,7 +50,9 @@ export interface BrandingInventoryItem {
 	audioCodec?: string | null;
 	genre?: string | null;
 	sourceDescription?: string | null;
+	description?: string | null;
 	keywords?: string[];
+	suggestedContentTags?: BrandingContentTag[];
 	contentDid?: string | null;
 	creatorDid?: string | null;
 	showrunnerName?: string | null;
@@ -226,7 +230,7 @@ interface SidecarMeta {
 	showrunnerName?: string;
 	showrunnerBaseUrl?: string;
 	genre?: string;
-	keywords?: string[];
+	keywords?: string[] | string;
 	handles?: string;
 	handle?: string;
 	platform?: string;
@@ -558,7 +562,7 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 }
 
 /** Clips shorter than 45 seconds default to the handle-only bumper label treatment. */
-export const BUMPER_MAX_DURATION_SECONDS = 45;
+export const BUMPER_MAX_DURATION_SECONDS = 30;
 
 export function findBrandedPath(root: string, fileName: string): string | null {
 	const stem = fileName.replace(/(\.mp4|\.mov|\.m4v)$/i, '');
@@ -669,13 +673,17 @@ export function scanIncomingVideos(
 		}
 		if (!before || before.sha256 !== hash) hashCacheDirty = true;
 		const label = labelFor(filePath, entry.name, manifest, sidecar);
-		if (
-			label.template === 'collection-standard' &&
-			probeResult.durationSeconds !== null &&
-			probeResult.durationSeconds > 0 &&
-			probeResult.durationSeconds < BUMPER_MAX_DURATION_SECONDS
-		) {
-			label.template = 'bumper';
+		const classified = classifyContentTemplateAndTags({
+			title: label.title,
+			fileName: entry.name,
+			durationSeconds: probeResult.durationSeconds,
+			genre: typeof sidecar?.genre === 'string' ? sidecar.genre : null,
+			description: typeof sidecar?.description === 'string' ? sidecar.description : null,
+			keywords: sidecar?.keywords ?? null,
+			existingTemplate: label.template
+		});
+		if (label.template === 'collection-standard' && classified.template !== 'collection-standard') {
+			label.template = classified.template;
 		}
 		const analysis = readCachedAnalysis(options.artifactRoot, hash);
 		const contextFlags = computeContextFlags({
@@ -701,11 +709,18 @@ export function scanIncomingVideos(
 				typeof sidecar?.description === 'string' && sidecar.description.trim()
 					? sidecar.description.trim()
 					: null,
+			description: typeof sidecar?.description === 'string' ? sidecar.description : null,
 			keywords: Array.isArray(sidecar?.keywords)
 				? sidecar.keywords
-						.map((entry) => (typeof entry === 'string' ? entry.trim() : ''))
+						.map((kw) => (typeof kw === 'string' ? kw.trim() : ''))
 						.filter(Boolean)
-				: undefined,
+				: typeof sidecar?.keywords === 'string' && sidecar.keywords.trim()
+					? sidecar.keywords
+							.split(',')
+							.map((kw) => kw.trim())
+							.filter(Boolean)
+					: undefined,
+			suggestedContentTags: classified.contentTags,
 			contentDid: typeof sidecar?.contentDid === 'string' ? sidecar.contentDid : null,
 			creatorDid: typeof sidecar?.creatorDid === 'string' ? sidecar.creatorDid : null,
 			showrunnerName:

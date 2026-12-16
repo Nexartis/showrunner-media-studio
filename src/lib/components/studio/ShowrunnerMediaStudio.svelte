@@ -1281,6 +1281,11 @@
 			document.querySelector<HTMLElement>('[data-testid="dock-codrive-button"]')?.focus();
 			return;
 		}
+		if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.code === 'KeyL' && !remote) {
+			event.preventDefault();
+			desktopConnectOpen = true;
+			return;
+		}
 		if (isEditable) {
 			return;
 		}

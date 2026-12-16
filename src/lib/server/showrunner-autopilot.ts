@@ -16,12 +16,14 @@ import {
 	runTopicResearch
 } from '@nexartis/signal-core';
 import { writeJsonAtomicSync } from './atomic-file';
-import { BUMPER_MAX_DURATION_SECONDS, sha256FileSync } from './branding-inventory';
+import { classifyContentTemplateAndTags } from './branding-classification';
+import { sha256FileSync } from './branding-inventory';
 import {
 	analyzeBrandingReviews,
 	listBrandingReviews,
 	listRebrandJobs,
 	onRebrandJobCompleted,
+	resolveEffectiveBrandingPreset,
 	saveBrandingReview,
 	startRebrandJob,
 	validateBrandingReviews
@@ -86,6 +88,24 @@ import {
 	syncUnifiedKnowledgeGraph
 } from './catalog-intelligence/knowledge-graph-bridge';
 import { FailureCooldown, classifyNetworkError } from './resilience';
+
+export function isBrandedTemplateMismatched(item: {
+	brandedPath: string | null;
+	label: { template: string };
+	contentTags?: readonly string[];
+}): boolean {
+	if (!item.brandedPath) return true;
+	const match = item.brandedPath.match(
+		/__(bumper|short-episodic|music-video|collection-standard)\.mp4$/iu
+	);
+	if (!match) return false;
+	const renderedPreset = match[1].toLowerCase();
+	const desiredPreset = resolveEffectiveBrandingPreset({
+		template: item.label.template,
+		contentTags: item.contentTags
+	});
+	return renderedPreset !== desiredPreset;
+}
 
 export interface AutopilotConfig {
 	enabled: boolean;
@@ -1357,20 +1377,28 @@ export class ShowrunnerAutopilot {
 						const humanSaved =
 							item.saved && Boolean(item.reviewerName?.trim()) && item.reviewerName !== 'Auto-Pilot';
 						if (!item.label.handle && !humanSaved) {
+							const title = polishTitle(item.label.title, artist);
+							const classified = classifyContentTemplateAndTags({
+								title,
+								fileName: item.fileName,
+								durationSeconds: item.durationSeconds,
+								genre: item.genre,
+								description: item.description,
+								keywords: item.keywords,
+								existingTemplate: item.label.template,
+								existingContentTags: item.contentTags,
+								defaultPreset: this.config.defaultPreset
+							});
 							try {
 								saveBrandingReview(runtimeEnv, {
 									sourceSha256: item.sourceSha256,
 									sourcePath: item.filePath,
-									title: polishTitle(item.label.title, artist),
+									title,
 									artist,
 									handle: discoveredHandle.handle,
 									platform: discoveredHandle.platform,
-									template:
-										item.durationSeconds !== null &&
-										item.durationSeconds > 0 &&
-										item.durationSeconds < BUMPER_MAX_DURATION_SECONDS
-											? 'bumper'
-											: item.label.template || this.config.defaultPreset,
+									template: classified.template,
+									contentTags: classified.contentTags,
 									decision: item.decision,
 									note: item.note,
 									reviewerName: 'Auto-Pilot',
@@ -1410,7 +1438,11 @@ export class ShowrunnerAutopilot {
 			const refreshed = listBrandingReviews(runtimeEnv);
 			itemsForIntelligence = refreshed.items;
 			const unbranded = refreshed.items.filter(
-				(item) => !item.isTest && !item.probeError && !item.brandedPath && item.decision !== 'held'
+				(item) =>
+					!item.isTest &&
+					!item.probeError &&
+					isBrandedTemplateMismatched(item) &&
+					item.decision !== 'held'
 			);
 			if (unbranded.length > 0) {
 				const needValidate = unbranded.filter(
@@ -1429,7 +1461,14 @@ export class ShowrunnerAutopilot {
 				let firstSaveError: string | null = null;
 				let skippedSaveCount = 0;
 				for (const item of afterVal.items) {
-					if (item.isTest || item.probeError || item.brandedPath || item.decision === 'held') continue;
+					if (
+						item.isTest ||
+						item.probeError ||
+						!isBrandedTemplateMismatched(item) ||
+						item.decision === 'held'
+					) {
+						continue;
+					}
 					if (!['verified', 'needs_review'].includes(item.researchStatus)) continue;
 
 					// Respect human curator saves: never rewrite a human-saved title, artist, template, or decision.
@@ -1438,7 +1477,11 @@ export class ShowrunnerAutopilot {
 					const humanSaved =
 						item.saved && Boolean(item.reviewerName?.trim()) && item.reviewerName !== 'Auto-Pilot';
 					if (humanSaved) {
-						if (item.decision === 'approved') {
+						if (
+							item.decision === 'approved' ||
+							((item.decision === 'pending' || item.decision === 'needs_correction') &&
+								Boolean(item.label.handle?.trim()))
+						) {
 							readyToBrandShas.push(item.sourceSha256);
 						}
 						continue;
@@ -1473,12 +1516,19 @@ export class ShowrunnerAutopilot {
 					//    previews with `decision: 'pending'` so the operator inspects & clicks Approve.
 					const hasHandle = Boolean(handle.trim());
 					const decision = hasHandle ? 'pending' : 'needs_correction';
-					const template =
-						item.durationSeconds !== null &&
-						item.durationSeconds > 0 &&
-						item.durationSeconds < BUMPER_MAX_DURATION_SECONDS
-							? 'bumper'
-							: this.config.defaultPreset;
+					const classified = classifyContentTemplateAndTags({
+						title,
+						fileName: item.fileName,
+						durationSeconds: item.durationSeconds,
+						genre: item.genre,
+						description: item.description,
+						keywords: item.keywords,
+						existingTemplate: item.label.template,
+						existingContentTags: item.contentTags,
+						defaultPreset: this.config.defaultPreset
+					});
+					const template = classified.template;
+					const contentTags = classified.contentTags;
 					const note =
 						item.note ||
 						(hasHandle
@@ -1495,6 +1545,7 @@ export class ShowrunnerAutopilot {
 						item.label.artist === artist &&
 						item.label.handle === handle &&
 						item.label.template === template &&
+						JSON.stringify(item.contentTags) === JSON.stringify(contentTags) &&
 						item.note === note
 					) {
 						continue;
@@ -1509,6 +1560,7 @@ export class ShowrunnerAutopilot {
 							handle,
 							platform,
 							template,
+							contentTags,
 							decision,
 							note,
 							reviewerName: 'Auto-Pilot',
@@ -1534,7 +1586,8 @@ export class ShowrunnerAutopilot {
 
 				if (readyToBrandShas.length > 0) {
 					const job = startRebrandJob(runtimeEnv, readyToBrandShas, {
-						includePending: true
+						includePending: true,
+						includeNeedsCorrection: true
 					});
 					this.stats.videosBranded += readyToBrandShas.length;
 					this.record(

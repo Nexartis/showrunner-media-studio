@@ -456,7 +456,7 @@ function itemFrom(
 		note: saved?.note ?? '',
 		reviewerName: saved?.reviewerName ?? '',
 		isPremiere: Boolean(saved?.isPremiere),
-		contentTags: saved?.contentTags ?? [],
+		contentTags: saved?.contentTags ?? inventory.suggestedContentTags ?? [],
 		dismissedFlags,
 		updatedAt: saved?.updatedAt ?? null
 	};
@@ -818,11 +818,11 @@ function jobsRoot(): string {
  * review revisions. Changing an approval or its research status is new work;
  * retrying the same set is a replay.
  */
-function resolveEffectiveBrandingPreset(row: {
+export function resolveEffectiveBrandingPreset(row: {
 	template: string;
 	contentTags?: readonly string[];
 }): 'bumper' | 'short-episodic' | 'music-video' | 'collection-standard' {
-	if (row.template === 'bumper') return 'bumper';
+	if (row.template === 'bumper' || row.contentTags?.includes('bumper')) return 'bumper';
 	if (row.template === 'short-episodic') return 'short-episodic';
 	const hasNarrativeTag =
 		Array.isArray(row.contentTags) &&

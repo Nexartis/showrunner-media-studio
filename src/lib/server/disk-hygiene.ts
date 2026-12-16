@@ -246,6 +246,25 @@ export function prunePublishedWheelArtifacts(
 	const deliveryCompDir = join(outDir, 'delivery-versions', compId);
 	const broadcastMaster = join(compDir, `dj-sets-${compId}-mastered-broadcast.mp4`);
 
+	// Guard against stale publish records on reused comp-XX slots:
+	// if compilation.json has a different planDigest than the published record, do NOT prune!
+	try {
+		const compMetaPath = join(compDir, 'compilation.json');
+		const pubStatePath = join(outDir, 'broadcast-publish-state.json');
+		if (existsSync(compMetaPath) && existsSync(pubStatePath)) {
+			const compMeta = JSON.parse(readFileSync(compMetaPath, 'utf8')) as { planDigest?: string };
+			const pubState = JSON.parse(readFileSync(pubStatePath, 'utf8')) as {
+				records?: Record<string, { planDigest?: string }>;
+			};
+			const publishedDigest = pubState.records?.[compId]?.planDigest;
+			if (compMeta.planDigest && publishedDigest && compMeta.planDigest !== publishedDigest) {
+				return { freedBytes: 0, removedFiles: [] };
+			}
+		}
+	} catch {
+		// Best-effort guard
+	}
+
 	// Fail closed if a published_archive volume is configured and archival has not succeeded yet
 	if (
 		!dryRun &&

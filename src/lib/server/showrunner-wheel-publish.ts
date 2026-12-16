@@ -949,6 +949,8 @@ class ShowrunnerWheelPublishManager {
 					playlist?: { id?: string; playlistDid?: string; did?: string };
 					id?: string;
 					error?: string;
+					registrationWarning?: { reason?: string; message?: string };
+					requestId?: string;
 				} = {};
 				for (let attempt = 1; attempt <= 3; attempt += 1) {
 					createRes = await fetchFn(`${baseUrl}/api/showrunner/playlists`, {
@@ -980,9 +982,12 @@ class ShowrunnerWheelPublishManager {
 					break;
 				}
 				if (!createRes || !createRes.ok || created.success === false) {
+					const warnDetail = created.registrationWarning
+						? ` [${created.registrationWarning.reason ?? 'unknown'}: ${created.registrationWarning.message ?? ''}]`
+						: '';
+					const reqDetail = created.requestId ? ` (requestId=${created.requestId})` : '';
 					throw new Error(
-						created.error ||
-							`Showrunner playlist registration failed (HTTP ${createRes?.status ?? 'network'}).`
+						`${created.error || `Showrunner playlist registration failed (HTTP ${createRes?.status ?? 'network'}).`}${warnDetail}${reqDetail}`
 					);
 				}
 				const pl = created.data ?? created.playlist ?? created;

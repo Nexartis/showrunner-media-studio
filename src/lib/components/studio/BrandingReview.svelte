@@ -57,8 +57,10 @@
 		| 'no_handle'
 		| 'flagged'
 		| 'premiere'
+		| 'bumper'
 		| 'short_film'
 		| 'episodic_short'
+		| 'advisory'
 		| 'held'
 		| 'approved'
 		| 'branded'
@@ -71,8 +73,10 @@
 		{ id: 'no_handle', label: 'No handle' },
 		{ id: 'flagged', label: 'Flagged' },
 		{ id: 'premiere', label: 'Premieres' },
+		{ id: 'bumper', label: 'Bumpers' },
 		{ id: 'short_film', label: 'Short films' },
 		{ id: 'episodic_short', label: 'Episodic shorts' },
+		{ id: 'advisory', label: 'Advisory' },
 		{ id: 'held', label: 'Held' },
 		{ id: 'approved', label: 'Approved' },
 		{ id: 'branded', label: 'Branded' },
@@ -82,6 +86,11 @@
 
 	const CONTENT_TAG_OPTIONS: Array<{ id: BrandingContentTag; label: string; title: string }> = [
 		{
+			id: 'bumper',
+			label: 'Bumper',
+			title: 'Tag as Bumper (≤30s clips use handle-only branding template)'
+		},
+		{
 			id: 'short_film',
 			label: 'Short Film',
 			title: 'Tag as Short Film for Show Compiler, Deep Catalog, and Showrunner metadata'
@@ -90,11 +99,49 @@
 			id: 'episodic_short',
 			label: 'Episodic Short',
 			title: 'Tag as Episodic Short for Show Compiler, Deep Catalog, and Showrunner metadata'
+		},
+		{
+			id: 'drug_use',
+			label: 'Drug Use',
+			title: 'Content warning: drug or cannabis use — visible in Show Compiler for programming'
+		},
+		{
+			id: 'explicit_language',
+			label: 'Explicit Language',
+			title: 'Content warning: strong or explicit language — visible in Show Compiler for programming'
+		},
+		{
+			id: 'suggestive_nudity',
+			label: 'Partial Nudity',
+			title: 'Content warning: suggestive themes or partial nudity — visible in Show Compiler for programming'
+		},
+		{
+			id: 'sexually_explicit',
+			label: 'Sexually Explicit',
+			title: 'Content warning: sexually explicit content — visible in Show Compiler for programming'
+		},
+		{
+			id: 'violence',
+			label: 'Violence',
+			title: 'Content warning: violence or graphic imagery — visible in Show Compiler for programming'
 		}
 	];
+	const ADVISORY_TAG_SET = new Set<BrandingContentTag>([
+		'drug_use',
+		'explicit_language',
+		'suggestive_nudity',
+		'sexually_explicit',
+		'violence'
+	]);
 	const CONTENT_TAG_LABEL: Record<BrandingContentTag, string> = {
+		bumper: 'Bumper',
 		short_film: 'Short Film',
-		episodic_short: 'Episodic Short'
+		episodic_short: 'Episodic Short',
+		drug_use: 'Drug Use',
+		explicit_language: 'Explicit Language',
+		suggestive_nudity: 'Partial Nudity',
+		sexually_explicit: 'Sexually Explicit',
+		violence: 'Violence'
 	};
 
 	const RESEARCH_READY = new Set(['verified', 'needs_review']);
@@ -315,8 +362,19 @@
 				return false;
 			if (filter === 'held' && item.decision !== 'held') return false;
 			if (filter === 'premiere' && !item.isPremiere) return false;
+			if (
+				filter === 'bumper' &&
+				item.label.template !== 'bumper' &&
+				!(item.contentTags ?? []).includes('bumper')
+			)
+				return false;
 			if (filter === 'short_film' && !(item.contentTags ?? []).includes('short_film')) return false;
 			if (filter === 'episodic_short' && !(item.contentTags ?? []).includes('episodic_short'))
+				return false;
+			if (
+				filter === 'advisory' &&
+				!(item.contentTags ?? []).some((t) => ADVISORY_TAG_SET.has(t))
+			)
 				return false;
 			if (filter === 'approved' && item.decision !== 'approved') return false;
 			if (filter === 'flagged' && (!isFlagged(item) || item.decision === 'approved')) return false;
@@ -356,9 +414,17 @@
 			),
 			flagged: count((item) => !item.isTest && isFlagged(item) && item.decision !== 'approved'),
 			premiere: count((item) => !item.isTest && Boolean(item.isPremiere)),
+			bumper: count(
+				(item) =>
+					!item.isTest &&
+					(item.label.template === 'bumper' || (item.contentTags ?? []).includes('bumper'))
+			),
 			short_film: count((item) => !item.isTest && (item.contentTags ?? []).includes('short_film')),
 			episodic_short: count(
 				(item) => !item.isTest && (item.contentTags ?? []).includes('episodic_short')
+			),
+			advisory: count(
+				(item) => !item.isTest && (item.contentTags ?? []).some((t) => ADVISORY_TAG_SET.has(t))
 			),
 			held: count((item) => !item.isTest && item.decision === 'held'),
 			approved: count((item) => !item.isTest && item.decision === 'approved'),
@@ -1324,14 +1390,23 @@
 		const nextTags: BrandingContentTag[] = hasTag
 			? prevTags.filter((t) => t !== tag)
 			: [...prevTags, tag];
+		const hasBumperTag = nextTags.includes('bumper');
 		const hasNarrativeTag =
 			nextTags.includes('short_film') || nextTags.includes('episodic_short');
 		const nextTemplate =
-			hasNarrativeTag && (!prevTemplate || prevTemplate === 'collection-standard')
-				? 'short-episodic'
-				: !hasNarrativeTag && prevTemplate === 'short-episodic'
-					? 'collection-standard'
-					: prevTemplate;
+			tag === 'bumper'
+				? hasBumperTag
+					? 'bumper'
+					: prevTemplate === 'bumper'
+						? hasNarrativeTag
+							? 'short-episodic'
+							: 'collection-standard'
+						: prevTemplate
+				: hasNarrativeTag && (!prevTemplate || prevTemplate === 'collection-standard')
+					? 'short-episodic'
+					: !hasNarrativeTag && prevTemplate === 'short-episodic'
+						? 'collection-standard'
+						: prevTemplate;
 		const updated: BrandingReviewItem = {
 			...item,
 			contentTags: nextTags,
@@ -1341,12 +1416,18 @@
 		items = items.map((row) => (row.sourceSha256 === item.sourceSha256 ? updated : row));
 		const ok = await saveItem(updated, updated.decision, { silent: true });
 		const label = CONTENT_TAG_LABEL[tag];
+		const tagDetail =
+			tag === 'bumper'
+				? 'handle-only bumper lower-third'
+				: tag === 'short_film' || tag === 'episodic_short'
+					? 'bottom-center 7s slide lower-third'
+					: 'content advisory tag';
 		if (ok) {
 			flashSeekPulse(hasTag ? `${label} off` : label);
 			showToast(
 				hasTag
 					? `Removed ${label} tag from "${item.label.title}".`
-					: `Tagged "${item.label.title}" as ${label} (bottom-center 7s slide lower-third).`
+					: `Tagged "${item.label.title}" as ${label} (${tagDetail}).`
 			);
 		} else {
 			items = items.map((row) =>
@@ -2833,7 +2914,7 @@
 										>
 											<option value="collection-standard">Collection Standard (Title, Artist, Handle)</option>
 											<option value="short-episodic">Short Film / Episodic Short (Bottom-Center Slide · 7s)</option>
-											<option value="bumper">Bumper (Handle Only · &lt;45s)</option>
+											<option value="bumper">Bumper (Handle Only · &le;30s)</option>
 											<option value="music-video">Music Video (Legacy Panel)</option>
 										</select>
 									</label>
@@ -4034,7 +4115,7 @@
 	.badge-remove:hover:not(:disabled),
 	.badge-remove:focus-visible {
 		opacity: 1;
-		background: rgba(255, 255, 255, 0.16);
+		background: var(--color-border-glass-strong);
 	}
 	.badge-remove:disabled {
 		opacity: 0.35;
