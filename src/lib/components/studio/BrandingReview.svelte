@@ -552,11 +552,16 @@
 	const progressPct = $derived(
 		effectiveDuration > 0 ? Math.min(100, Math.max(0, (currentTime / effectiveDuration) * 100)) : 0
 	);
+	const isShortEpisodicActive = $derived(
+		selectedItem?.label.template === 'short-episodic' ||
+			(selectedItem?.contentTags ?? []).some((t) => t === 'short_film' || t === 'episodic_short')
+	);
+	const creditWindowSec = $derived(isShortEpisodicActive ? 8.2 : 5);
 	const introWindowPct = $derived(
-		effectiveDuration > 0 ? Math.min(20, (5 / effectiveDuration) * 100) : 0
+		effectiveDuration > 0 ? Math.min(25, (creditWindowSec / effectiveDuration) * 100) : 0
 	);
 	const outroWindowPct = $derived(
-		effectiveDuration > 0 ? Math.min(20, (5 / effectiveDuration) * 100) : 0
+		effectiveDuration > 0 ? Math.min(25, (creditWindowSec / effectiveDuration) * 100) : 0
 	);
 
 	function warnUnsaved(event: BeforeUnloadEvent): void {
@@ -697,8 +702,13 @@
 	}
 
 	function jumpOutroLabel(): void {
-		// Position ~5.5s before end so the operator sees the closing label fade cleanly in at -5.0s
-		seekPreview(-5.5, 'Outro · -5.5s', true);
+		if (isShortEpisodicActive) {
+			// Position ~8.4s before end so the operator sees the full right->center->7s hold->left outro slide
+			seekPreview(-8.4, 'Outro · -8.4s', true);
+		} else {
+			// Position ~5.5s before end so the operator sees the closing label fade cleanly in at -5.0s
+			seekPreview(-5.5, 'Outro · -5.5s', true);
+		}
 	}
 
 	function togglePlayPause(): void {
@@ -1308,11 +1318,25 @@
 
 	async function toggleContentTag(item: BrandingReviewItem, tag: BrandingContentTag): Promise<void> {
 		const prevTags = item.contentTags ?? [];
+		const prevTemplate = item.label.template;
 		const hasTag = prevTags.includes(tag);
 		const nextTags: BrandingContentTag[] = hasTag
 			? prevTags.filter((t) => t !== tag)
 			: [...prevTags, tag];
-		const updated: BrandingReviewItem = { ...item, contentTags: nextTags, saved: false };
+		const hasNarrativeTag =
+			nextTags.includes('short_film') || nextTags.includes('episodic_short');
+		const nextTemplate =
+			hasNarrativeTag && (!prevTemplate || prevTemplate === 'collection-standard')
+				? 'short-episodic'
+				: !hasNarrativeTag && prevTemplate === 'short-episodic'
+					? 'collection-standard'
+					: prevTemplate;
+		const updated: BrandingReviewItem = {
+			...item,
+			contentTags: nextTags,
+			label: { ...item.label, template: nextTemplate },
+			saved: false
+		};
 		items = items.map((row) => (row.sourceSha256 === item.sourceSha256 ? updated : row));
 		const ok = await saveItem(updated, updated.decision, { silent: true });
 		const label = CONTENT_TAG_LABEL[tag];
@@ -1321,11 +1345,13 @@
 			showToast(
 				hasTag
 					? `Removed ${label} tag from "${item.label.title}".`
-					: `Tagged "${item.label.title}" as ${label}.`
+					: `Tagged "${item.label.title}" as ${label} (bottom-center 7s slide lower-third).`
 			);
 		} else {
 			items = items.map((row) =>
-				row.sourceSha256 === item.sourceSha256 ? { ...row, contentTags: prevTags } : row
+				row.sourceSha256 === item.sourceSha256
+					? { ...row, contentTags: prevTags, label: { ...row.label, template: prevTemplate } }
+					: row
 			);
 		}
 	}
@@ -2693,6 +2719,7 @@
 												)}
 										>
 											<option value="collection-standard">Collection Standard (Title, Artist, Handle)</option>
+											<option value="short-episodic">Short Film / Episodic Short (Bottom-Center Slide · 7s)</option>
 											<option value="bumper">Bumper (Handle Only · &lt;45s)</option>
 											<option value="music-video">Music Video (Legacy Panel)</option>
 										</select>

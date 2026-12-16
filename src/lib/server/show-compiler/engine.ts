@@ -2822,7 +2822,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								if (!key.startsWith('branded-')) continue;
 								const entryPath = String(entry.path ?? '');
 								const entryStem = basename(entryPath).replace(
-									/(__[a-f0-9]{6,12})?(__collection-standard|__bumper|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
+									/(__[a-f0-9]{6,12})?(__collection-standard|__short-episodic|__bumper|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
 									''
 								);
 								const duration = Number(entry.durationSeconds ?? 0);
@@ -2855,7 +2855,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									);
 									if (alreadyListed) continue;
 									const rawStem = fileEntry.name.replace(
-										/(__[a-f0-9]{6,12})?(__collection-standard|__bumper|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
+										/(__[a-f0-9]{6,12})?(__collection-standard|__short-episodic|__bumper|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
 										''
 									);
 									if (syncedStems.has(rawStem)) continue;

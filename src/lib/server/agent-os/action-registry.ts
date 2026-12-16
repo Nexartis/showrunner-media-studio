@@ -1541,7 +1541,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				title: z.string().trim().min(1).max(200).optional(),
 				artist: z.string().trim().min(1).max(200).optional(),
 				handle: z.string().max(160).optional(),
-				template: z.enum(['collection-standard', 'music-video', 'bumper']).optional(),
+				template: z.enum(['collection-standard', 'short-episodic', 'music-video', 'bumper']).optional(),
 				isPremiere: z.boolean().optional(),
 				decision: z.enum(BRANDING_DECISIONS).optional(),
 				note: z.string().max(2000).optional()
@@ -5346,7 +5346,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						title: z.string().trim().min(1).max(200).optional(),
 						artist: z.string().trim().min(1).max(200).optional(),
 						handle: z.string().max(160).optional(),
-						template: z.enum(['collection-standard', 'music-video', 'bumper']).optional(),
+						template: z.enum(['collection-standard', 'short-episodic', 'music-video', 'bumper']).optional(),
 						isPremiere: z.boolean().optional(),
 						decision: z.enum(BRANDING_DECISIONS).optional(),
 						note: z.string().max(2000).optional()

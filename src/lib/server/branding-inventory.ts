@@ -528,7 +528,12 @@ export function findBrandedPath(root: string, fileName: string): string | null {
 		.filter((entry) => entry.isDirectory() && entry.name.startsWith('_branded'))
 		.sort((a, b) => b.name.localeCompare(a.name));
 	for (const entry of brandedDirs) {
-		for (const suffix of ['__bumper.mp4', '__collection-standard.mp4', '__music-video.mp4']) {
+		for (const suffix of [
+			'__short-episodic.mp4',
+			'__bumper.mp4',
+			'__collection-standard.mp4',
+			'__music-video.mp4'
+		]) {
 			const candidate = join(root, entry.name, `${stem}${suffix}`);
 			if (!existsSync(candidate)) continue;
 			try {

@@ -788,16 +788,37 @@ function jobsRoot(): string {
  * review revisions. Changing an approval or its research status is new work;
  * retrying the same set is a replay.
  */
+function resolveEffectiveBrandingPreset(row: {
+	template: string;
+	contentTags?: readonly string[];
+}): 'bumper' | 'short-episodic' | 'music-video' | 'collection-standard' {
+	if (row.template === 'bumper') return 'bumper';
+	if (row.template === 'short-episodic') return 'short-episodic';
+	const hasNarrativeTag =
+		Array.isArray(row.contentTags) &&
+		(row.contentTags.includes('short_film') || row.contentTags.includes('episodic_short'));
+	if (hasNarrativeTag && row.template !== 'music-video') return 'short-episodic';
+	if (row.template === 'music-video') return 'music-video';
+	return 'collection-standard';
+}
+
 function rebrandRequestKey(rows: BrandingReviewRecord[]): string {
 	const identity = rows
-		.map((row) => ({
-			sourceSha256: row.sourceSha256,
-			updatedAt: row.updatedAt,
-			decision: row.decision,
-			researchStatus: row.researchStatus,
-			template: row.template,
-			renderSpec: 'aimvs-collection-standard-v3'
-		}))
+		.map((row) => {
+			const preset = resolveEffectiveBrandingPreset(row);
+			return {
+				sourceSha256: row.sourceSha256,
+				updatedAt: row.updatedAt,
+				decision: row.decision,
+				researchStatus: row.researchStatus,
+				template: row.template,
+				contentTags: [...(row.contentTags ?? [])].sort(),
+				renderSpec:
+					preset === 'short-episodic'
+						? 'aimvs-short-episodic-v1'
+						: 'aimvs-collection-standard-v3'
+			};
+		})
 		.sort((a, b) => a.sourceSha256.localeCompare(b.sourceSha256));
 	return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
@@ -850,7 +871,7 @@ function persistJobOutcome(
 	writeJobRecord(jobPath, { ...current, ...patch });
 }
 
-const BRANDED_SUFFIX_RE = /__(?:bumper|collection-standard|music-video)\.mp4$/iu;
+const BRANDED_SUFFIX_RE = /__(?:bumper|collection-standard|music-video|short-episodic)\.mp4$/iu;
 const DEFAULT_MIN_FREE_DISK_BYTES = Math.round(1.5 * 1024 * 1024 * 1024);
 
 function resolveMinFreeDiskBytes(): number {
@@ -1109,12 +1130,7 @@ export function startRebrandJob(
 				creator: row.artist,
 				handles: verbatimHandle,
 				platform: resolvedPlatform,
-				preset:
-					row.template === 'bumper'
-						? 'bumper'
-						: row.template === 'music-video'
-							? 'music-video'
-							: 'collection-standard'
+				preset: resolveEffectiveBrandingPreset(row)
 			};
 		})
 		.sort((a, b) => a.source.localeCompare(b.source));

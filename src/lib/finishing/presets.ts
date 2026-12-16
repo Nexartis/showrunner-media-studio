@@ -51,8 +51,9 @@ export const SHOW_FINISHING_PRESETS: readonly ShowFinishingPreset[] = [
 	},
 	{
 		id: 'short-episodic',
-		name: 'AIMVS short / episodic',
-		description: 'Inline title, creator, and platform attribution.'
+		name: 'Short Film / Episodic Short (Bottom-Center Slide)',
+		description:
+			'1920×1080 narrative treatment: single-line bottom-center attribution (Creator | Title | Handle) sliding in from right, holding 7s, sliding out left on intro & outro.'
 	},
 	{
 		id: 'film',
