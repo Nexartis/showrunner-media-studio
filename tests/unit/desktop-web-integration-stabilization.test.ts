@@ -10,9 +10,16 @@ import { didLookupCandidates, parseOcmeWebvhDid } from '../../src/lib/did/ocme-d
 import {
 	buildDesktopAuthHeaders,
 	buildDesktopCookieHeader,
+	clearDesktopSessionNeedsReconnect,
 	hydrateLegacyDesktopSessionDid,
+	markDesktopSessionNeedsReconnect,
 	readStoredDesktopSession,
+	refreshDesktopShowrunnerTokens,
 	resolveOriginPlane,
+	selectDesktopShowrunner,
+	toPublicDesktopSession,
+	upsertDesktopContentSource,
+	writeStoredDesktopSession,
 	type StoredDesktopShowrunnerSession
 } from '../../src/lib/server/local-showrunner-session';
 import { completeShowrunnerPairing } from '../../src/lib/server/showrunner-pairing-client';
@@ -543,8 +550,271 @@ describe('desktop-to-web integration stabilization (2026-12-16)', () => {
 		const rec = readBroadcastStateFile(outDir)['comp-91'];
 		expect(rec?.phase).toBe('failed');
 		expect(postCalls).toBe(1);
+		expect(rec?.playlistId).toBe('persisted-pending-uuid-1');
 		expect(rec?.error).toContain('Playlist create requires Registry playlistDid');
 		expect(rec?.error).toContain('pqh_rejected');
 		expect(rec?.error).toContain('req-abc');
+	});
+
+	it('scopes needsReconnect by plane, preserves it across non-token writes, and clears on new credentials', async () => {
+		const email = 'plane-test@musicvideoshow.ai';
+		clearDesktopSessionNeedsReconnect(email);
+		const prod = makeSession({ email, plane: 'prod' });
+		const dev = makeSession({ email, plane: 'dev', showrunnerBaseUrl: 'https://dev.musicvideoshow.ai' });
+		writeStoredDesktopSession(prod, sessionPath);
+
+		markDesktopSessionNeedsReconnect(email, 'prod');
+		expect(toPublicDesktopSession(prod).needsReconnect).toBe(true);
+		expect(toPublicDesktopSession(dev).needsReconnect).toBe(false);
+
+		// Non-token update must NOT wipe needsReconnect
+		writeStoredDesktopSession({ ...prod, siteLabel: 'updated-label' }, sessionPath);
+		expect(toPublicDesktopSession(prod).needsReconnect).toBe(true);
+
+		// Rotating accessToken MUST clear needsReconnect
+		writeStoredDesktopSession({ ...prod, accessToken: makeJwt(7200) }, sessionPath);
+		expect(toPublicDesktopSession(prod).needsReconnect).toBe(false);
+
+		// Expired JWT with empty refreshToken immediately reports needsReconnect and marks on refresh
+		const noRefresh = makeSession({ email, plane: 'prod', accessToken: makeJwt(-120), refreshToken: '' });
+		writeStoredDesktopSession(noRefresh, sessionPath);
+		expect(toPublicDesktopSession(noRefresh).needsReconnect).toBe(true);
+		const refRes = await refreshDesktopShowrunnerTokens({ session: noRefresh, sessionPath });
+		expect(refRes.ok).toBe(false);
+		clearDesktopSessionNeedsReconnect(email);
+	});
+
+	it('returns 401 showrunner_auth_required on binding 401 without fallback and blocks cross-plane sources', async () => {
+		const email = 'select401@musicvideoshow.ai';
+		clearDesktopSessionNeedsReconnect(email);
+		const sess = makeSession({ email, plane: 'prod', refreshToken: '' });
+		writeStoredDesktopSession(sess, sessionPath);
+
+		const seen: string[] = [];
+		const fetchFn = vi.fn<typeof fetch>(async (input) => {
+			seen.push(String(input));
+			return new Response(JSON.stringify({ ok: false, error: 'unauthorized' }), { status: 401 });
+		});
+		const sel = await selectDesktopShowrunner({
+			showrunnerBaseUrl: 'https://musicvideoshow.ai',
+			sessionPath,
+			fetchFn
+		});
+		expect(sel.ok).toBe(false);
+		if (!sel.ok) {
+			expect(sel.status).toBe(401);
+			expect(sel.code).toBe('showrunner_auth_required');
+		}
+		expect(seen.some((u) => u.includes('/content/list'))).toBe(false);
+
+		const cross = upsertDesktopContentSource({
+			type: 'showrunner',
+			baseUrl: 'https://dev.musicvideoshow.ai',
+			name: 'Dev leak',
+			sessionPath
+		});
+		expect(cross.ok).toBe(false);
+		if (!cross.ok) expect(cross.code).toBe('source_plane_mismatch');
+		clearDesktopSessionNeedsReconnect(email);
+	});
+
+	it('fails fast when Gateway async finalize reports succeeded without draftId/contentDid', async () => {
+		let polls = 0;
+		const fetchFn = vi.fn<typeof fetch>(async (input) => {
+			const url = String(input);
+			if (url.endsWith('/check-duplicate')) {
+				return Response.json({ success: true, data: { isDuplicate: false, existingFiles: [] } });
+			}
+			if (url.endsWith('/init')) {
+				return Response.json({ success: true, data: { uploadId: 'existing', storageKey: 'creators/a/b/c.mp4' } });
+			}
+			if (url.endsWith('/finalize')) {
+				return Response.json(
+					{ success: true, data: { status: 'processing', finalizeJobId: 'job-empty', pollPath: '/api/upload/finalize/status?jobId=job-empty' } },
+					{ status: 202 }
+				);
+			}
+			polls += 1;
+			return Response.json({ success: true, data: { status: 'succeeded', finalizeJobId: 'job-empty' } });
+		});
+		const pipeline = new UploadPipeline({
+			gatewayUrl: 'https://gateway.theric.link',
+			accessToken: 'tok',
+			fetchFn,
+			finalizePollIntervalMs: 5,
+			finalizePollTimeoutMs: 2_000
+		});
+		const file = new File([new Uint8Array([1, 2])], 'c.mp4', { type: 'video/mp4' });
+		await expect(
+			pipeline.start(file, { title: 'C', filename: 'c.mp4', mimeType: 'video/mp4', fileSize: 2 }).complete
+		).rejects.toMatchObject({ code: 'ASYNC_FINALIZE_EMPTY_RESULT' });
+		expect(polls).toBe(1);
+	});
+
+	it('marks encoding_hls failed when job.status is failed and does not overwrite failed auto-attach', async () => {
+		const email = 'hls-fail@musicvideoshow.ai';
+		clearDesktopSessionNeedsReconnect(email);
+		writeFileSync(sessionPath, JSON.stringify(makeSession({ email })));
+		const outDir = join(workDir, 'hls-out');
+		const mgr = getShowrunnerWheelPublishManager();
+		const { mkdirSync } = await import('node:fs');
+		mkdirSync(outDir, { recursive: true });
+		const statePath = join(outDir, 'broadcast-publish-state.json');
+		writeFileSync(
+			statePath,
+			JSON.stringify({
+				schema: 'aimvs-broadcast-publish-state/v1',
+				records: {
+					'comp-71': {
+						compId: 'comp-71',
+						title: 'Failed Encode',
+						planDigest: 'a'.repeat(64),
+						masterSha256: 'b'.repeat(64),
+						masterPath: '/tmp/x.mp4',
+						phase: 'encoding_hls',
+						percent: 92,
+						message: 'Encoding…',
+						error: null,
+						playlistId: 'did:webvh:did.ocmeregistry.com:playlist:p71',
+						playlistDid: 'did:webvh:did.ocmeregistry.com:playlist:p71',
+						wheelContentDid: null,
+						wheelMediaDid: null,
+						wheelStorageKey: null,
+						hlsStatus: 'pending',
+						hlsPercent: 40,
+						hlsStageLabel: 'Transcoding',
+						hlsEtaLabel: null,
+						channelId: 'ch-1',
+						channelName: 'AIMVC',
+						channelAttachStatus: 'deferred_pending_hls',
+						showrunnerBaseUrl: 'https://musicvideoshow.ai',
+						startedAt: new Date().toISOString(),
+						updatedAt: new Date().toISOString(),
+						completedAt: null
+					},
+					'comp-72': {
+						compId: 'comp-72',
+						title: 'Attach Fail',
+						planDigest: 'c'.repeat(64),
+						masterSha256: 'd'.repeat(64),
+						masterPath: '/tmp/y.mp4',
+						phase: 'encoding_hls',
+						percent: 92,
+						message: 'Encoding…',
+						error: null,
+						playlistId: 'did:webvh:did.ocmeregistry.com:playlist:p72',
+						playlistDid: 'did:webvh:did.ocmeregistry.com:playlist:p72',
+						wheelContentDid: null,
+						wheelMediaDid: null,
+						wheelStorageKey: null,
+						hlsStatus: 'pending',
+						hlsPercent: 90,
+						hlsStageLabel: 'Uploading',
+						hlsEtaLabel: null,
+						channelId: 'ch-2',
+						channelName: 'CH2',
+						channelAttachStatus: 'deferred_pending_hls',
+						showrunnerBaseUrl: 'https://musicvideoshow.ai',
+						startedAt: new Date().toISOString(),
+						updatedAt: new Date().toISOString(),
+						completedAt: null
+					}
+				}
+			})
+		);
+
+		const fetchFn = vi.fn<typeof fetch>(async (input) => {
+			const url = String(input);
+			if (url.includes('p71') && url.includes('transcode-status')) {
+				return Response.json({
+					success: true,
+					hlsStatus: 'pending',
+					job: { status: 'failed', errorMessage: 'ffmpeg exited 137' }
+				});
+			}
+			if (url.includes('p72') && url.includes('transcode-status')) {
+				return Response.json({ success: true, hlsStatus: 'ready', job: { status: 'ready', percent: 100 } });
+			}
+			if (url.endsWith('/api/showrunner/playlists/add-to-channel')) {
+				return Response.json({ success: false, code: 'CHANNEL_FORBIDDEN', error: 'Not allowed on ch-2' }, { status: 403 });
+			}
+			return new Response('unexpected', { status: 404 });
+		});
+
+		const status = await mgr.getStatus(outDir, undefined, { pollRemoteHls: true, fetchFn });
+		expect(status['comp-71']?.phase).toBe('failed');
+		expect(status['comp-71']?.error).toContain('ffmpeg exited 137');
+		expect(status['comp-72']?.channelAttachStatus).toBe('failed');
+		expect(status['comp-72']?.phase).toBe('ready_for_broadcast');
+		expect(status['comp-72']?.error).toContain('Not allowed on ch-2');
+		// Confirm persisted state did not revert to deferred_pending_hls
+		expect(readBroadcastStateFile(outDir)['comp-72']?.channelAttachStatus).toBe('failed');
+	});
+
+	it('treats 409 CHANNEL_ATTACHED as published for aired target channel only, not other channels', async () => {
+		const email = 'aired409@musicvideoshow.ai';
+		clearDesktopSessionNeedsReconnect(email);
+		writeFileSync(sessionPath, JSON.stringify(makeSession({ email })));
+		const outDir = join(workDir, 'aired-out');
+		const { mkdirSync } = await import('node:fs');
+		mkdirSync(outDir, { recursive: true });
+		writeFileSync(
+			join(outDir, 'broadcast-publish-state.json'),
+			JSON.stringify({
+				schema: 'aimvs-broadcast-publish-state/v1',
+				records: {
+					'comp-73': {
+						compId: 'comp-73',
+						title: 'Aired Wheel',
+						planDigest: 'e'.repeat(64),
+						masterSha256: 'f'.repeat(64),
+						masterPath: '/tmp/z.mp4',
+						phase: 'ready_for_broadcast',
+						percent: 100,
+						message: 'Ready',
+						error: null,
+						playlistId: 'did:webvh:did.ocmeregistry.com:playlist:p73',
+						playlistDid: 'did:webvh:did.ocmeregistry.com:playlist:p73',
+						wheelContentDid: null,
+						wheelMediaDid: null,
+						wheelStorageKey: null,
+						hlsStatus: 'ready',
+						hlsPercent: 100,
+						hlsStageLabel: 'Complete',
+						hlsEtaLabel: null,
+						channelId: 'ch-1',
+						channelName: 'AIMVC',
+						channelAttachStatus: 'none',
+						showrunnerBaseUrl: 'https://musicvideoshow.ai',
+						startedAt: new Date().toISOString(),
+						updatedAt: new Date().toISOString(),
+						completedAt: null
+					}
+				}
+			})
+		);
+
+		const fetchFn = vi.fn<typeof fetch>(async (input) => {
+			const url = String(input);
+			if (url.endsWith('/add-to-channel')) {
+				return Response.json({ success: false, code: 'CHANNEL_ATTACHED', error: 'Already attached' }, { status: 409 });
+			}
+			if (url.includes('/airings')) {
+				return Response.json({
+					success: true,
+					data: { summary: { publicationState: 'aired', channelIds: ['ch-1'] } }
+				});
+			}
+			return new Response('unexpected', { status: 404 });
+		});
+
+		const mgr = getShowrunnerWheelPublishManager();
+		await expect(
+			mgr.attachChannel({ outDir, compId: 'comp-73', channelId: 'ch-2', channelName: 'CH2', fetchFn })
+		).rejects.toThrow('Already attached');
+
+		const ok = await mgr.attachChannel({ outDir, compId: 'comp-73', channelId: 'ch-1', channelName: 'AIMVC', fetchFn });
+		expect(ok.phase).toBe('published_to_broadcaster');
+		expect(ok.channelAttachStatus).toBe('published');
 	});
 });

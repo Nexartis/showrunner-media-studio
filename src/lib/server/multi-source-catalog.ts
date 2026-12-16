@@ -371,7 +371,7 @@ export async function fetchOcmeSourceItems(
 
 		currentSession = absorbDesktopSetCookieRotation(response, currentSession, options.sessionPath);
 
-		if (response.status === 401 || response.status === 403) {
+		if (response.status === 401) {
 			const refreshed = await refreshDesktopShowrunnerTokens({
 				session: currentSession,
 				sessionPath: options.sessionPath,
@@ -417,10 +417,21 @@ export async function fetchOcmeSourceItems(
 			};
 		}
 
-		const payload = (await response.json()) as {
+		let payload: {
 			data?: { content?: RawOcmeContentRow[]; hasMore?: boolean; total?: number };
 			content?: RawOcmeContentRow[];
 		};
+		try {
+			payload = (await response.json()) as typeof payload;
+		} catch {
+			return {
+				ok: page > 0,
+				items,
+				totalScanned,
+				code: 'ocmeco_invalid_json',
+				message: 'ocmeco.org returned an invalid JSON payload.'
+			};
+		}
 		const rows = payload.data?.content ?? payload.content ?? [];
 		totalScanned += rows.length;
 
@@ -520,7 +531,19 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 		sessionPath: options.sessionPath,
 		fetchFn
 	});
-	const session = fresh.ok ? fresh.session : rawSession;
+	if (!fresh.ok) {
+		return {
+			source: 'preview',
+			transport: 'none',
+			items: [],
+			code: 'showrunner_auth_required',
+			message: fresh.message || 'Your Showrunner session expired. Sign in again to reconnect.',
+			checkedAt,
+			teamPreview: true,
+			sourcesSummary: []
+		};
+	}
+	const session = fresh.session;
 
 	const enabledSources = resolveConfiguredSources(session).filter((s) => {
 		if (!s.enabled) return false;
@@ -682,7 +705,7 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 
 	if (!anyLive) {
 		if (firstFailureCode === 'showrunner_auth_required') {
-			markDesktopSessionNeedsReconnect(rawSession.email);
+			markDesktopSessionNeedsReconnect(rawSession.email, rawSession.plane);
 		}
 		return {
 			source: 'preview',
@@ -696,10 +719,13 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 		};
 	}
 
-	clearDesktopSessionNeedsReconnect(session.email);
+	const anyAuthFailed = sourcesSummary.some((s) => !s.ok && s.code === 'showrunner_auth_required');
+	if (!anyAuthFailed) {
+		clearDesktopSessionNeedsReconnect(session.email, session.plane);
+	}
 	return {
 		source: 'live',
-		transport: 'cookie',
+		transport: 'bearer',
 		items: unifiedItems,
 		checkedAt,
 		teamPreview: true,

@@ -4279,7 +4279,12 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 			if (normalized === '/broadcast/channels' && method === 'GET') {
 				const result = await fetchBroadcastChannels(options.fetchFn);
-				return jsonResponse(result.ok ? 200 : result.status === 401 ? 401 : 502, result);
+				const status = result.ok
+					? 200
+					: result.status === 401 || result.status === 403 || result.status === 404
+						? result.status
+						: 502;
+				return jsonResponse(status, result);
 			}
 
 			if (normalized === '/broadcast/status' && method === 'GET') {
@@ -4382,9 +4387,15 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					if (err instanceof DeliveryPackageError) {
 						return jsonResponse(409, { ok: false, error: err.code, message: err.message });
 					}
-					return jsonResponse(500, {
+					const meta = err as { status?: number; code?: string; needsReconnect?: boolean } | null;
+					const status =
+						meta?.status === 401 || meta?.status === 403 || meta?.status === 409
+							? meta.status
+							: 500;
+					return jsonResponse(status, {
 						ok: false,
-						error: 'broadcast_publish_start_failed',
+						error: meta?.code || 'broadcast_publish_start_failed',
+						...(meta?.needsReconnect === true ? { needsReconnect: true } : {}),
 						message: err instanceof Error ? err.message : String(err)
 					});
 				}
@@ -4412,9 +4423,19 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					});
 					return jsonResponse(200, { ok: true, record });
 				} catch (err) {
-					return jsonResponse(502, {
+					const meta = err as { status?: number; code?: string; needsReconnect?: boolean } | null;
+					const status =
+						meta?.status === 400 ||
+						meta?.status === 401 ||
+						meta?.status === 403 ||
+						meta?.status === 404 ||
+						meta?.status === 409
+							? meta.status
+							: 502;
+					return jsonResponse(status, {
 						ok: false,
-						error: 'attach_channel_failed',
+						error: meta?.code || 'attach_channel_failed',
+						...(meta?.needsReconnect === true ? { needsReconnect: true } : {}),
 						message: err instanceof Error ? err.message : String(err)
 					});
 				}

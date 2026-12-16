@@ -21,9 +21,20 @@ const R2_MULTIPART_MAX_PARTS = 10_000;
 const PRESIGNED_REFRESH_AGE_MS = 6_900_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const DEFAULT_PART_TIMEOUT_MS = 180_000;
-const DEFAULT_FINALIZE_POLL_TIMEOUT_MS = 5 * 60_000;
-const DEFAULT_FINALIZE_POLL_INTERVAL_MS = 3_000;
+const DEFAULT_FINALIZE_POLL_BASE_TIMEOUT_MS = 90 * 60_000;
+const FINALIZE_POLL_EXTRA_MS_PER_GIB = 20 * 60_000;
+const MAX_FINALIZE_POLL_TIMEOUT_MS = 4 * 60 * 60_000;
+const DEFAULT_FINALIZE_POLL_INTERVAL_MS = 2_000;
+const MAX_FINALIZE_POLL_INTERVAL_MS = 30_000;
 const MAX_RETRY_AFTER_MS = 60_000;
+
+function computeDefaultFinalizePollTimeoutMs(fileSizeBytes: number): number {
+	const extraGib = Math.max(0, Math.ceil((Math.max(0, fileSizeBytes) - GB) / GB));
+	return Math.min(
+		MAX_FINALIZE_POLL_TIMEOUT_MS,
+		DEFAULT_FINALIZE_POLL_BASE_TIMEOUT_MS + extraGib * FINALIZE_POLL_EXTRA_MS_PER_GIB
+	);
+}
 
 interface FinalizePayloadData {
 	contentDid?: string;
@@ -152,11 +163,11 @@ export class UploadPipeline {
 			| 'dupCheckRetries'
 			| 'requestTimeoutMs'
 			| 'partTimeoutMs'
-			| 'finalizePollTimeoutMs'
-			| 'finalizePollIntervalMs'
 			| 'uploadCorrelationId'
 		>
 	> & {
+		finalizePollTimeoutMs?: number;
+		finalizePollIntervalMs?: number;
 		fetchFn: typeof fetch;
 		onPipelineProgress?: (event: PipelineProgressEvent) => void;
 	};
@@ -173,8 +184,8 @@ export class UploadPipeline {
 			dupCheckRetries: config.dupCheckRetries ?? 1,
 			requestTimeoutMs: config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
 			partTimeoutMs: config.partTimeoutMs ?? DEFAULT_PART_TIMEOUT_MS,
-			finalizePollTimeoutMs: config.finalizePollTimeoutMs ?? DEFAULT_FINALIZE_POLL_TIMEOUT_MS,
-			finalizePollIntervalMs: config.finalizePollIntervalMs ?? DEFAULT_FINALIZE_POLL_INTERVAL_MS,
+			finalizePollTimeoutMs: config.finalizePollTimeoutMs,
+			finalizePollIntervalMs: config.finalizePollIntervalMs,
 			uploadCorrelationId: config.uploadCorrelationId ?? `ric-${randomUUID()}`,
 			onPipelineProgress: config.onPipelineProgress
 		};
@@ -564,7 +575,8 @@ export class UploadPipeline {
 						storageKey: init.storageKey,
 						totalChunks,
 						remainingParts
-					})
+					}),
+					signal: combineAbortSignals(signal, this.config.requestTimeoutMs)
 				})
 					.then((res) => {
 						const refreshed = res.data?.presignedUrls;
@@ -713,8 +725,9 @@ export class UploadPipeline {
 					}
 					if (attempt <= this.config.maxRetries) {
 						const retryAfter = err instanceof RicHttpError ? err.retryAfterMs : undefined;
-						const delayMs =
-							retryAfter ?? Math.min(30_000, this.config.baseRetryDelayMs * 2 ** (attempt - 1));
+						const baseBackoff = Math.min(30_000, this.config.baseRetryDelayMs * 2 ** (attempt - 1));
+						const jitter = Math.floor(Math.random() * Math.min(500, Math.max(50, baseBackoff * 0.25)));
+						const delayMs = retryAfter ?? baseBackoff + jitter;
 						await sleepWithAbort(delayMs, signal);
 					}
 				}
@@ -815,7 +828,11 @@ export class UploadPipeline {
 				{ code: 'ASYNC_FINALIZE_INVALID_POLL_URL' }
 			);
 		}
-		const deadline = Date.now() + this.config.finalizePollTimeoutMs;
+		const pollTimeoutMs =
+			this.config.finalizePollTimeoutMs ?? computeDefaultFinalizePollTimeoutMs(file.size);
+		const deadline = Date.now() + pollTimeoutMs;
+		const fixedIntervalMs = this.config.finalizePollIntervalMs;
+		let nextIntervalMs = fixedIntervalMs ?? DEFAULT_FINALIZE_POLL_INTERVAL_MS;
 		while (Date.now() < deadline) {
 			if (signal.aborted) throw new DOMException('Pipeline cancelled', 'AbortError');
 			emitProgress({ phase: 'finalizing', percent: 0.94, bytesUploaded: file.size });
@@ -857,10 +874,21 @@ export class UploadPipeline {
 						storageKey: resolved.storageKey || data.storageKey || storageKey
 					};
 				}
+				if (pd?.status === 'succeeded') {
+					throw new RicHttpError(
+						'RIC Gateway async finalize succeeded but returned neither draftId nor contentDid.',
+						502,
+						{ code: 'ASYNC_FINALIZE_EMPTY_RESULT', requestId: pollRes.requestId }
+					);
+				}
 			} catch (err) {
 				if (signal.aborted) throw err;
 				if (err instanceof RicHttpError) {
-					if (err.code === 'ASYNC_FINALIZE_FAILED' || !isRetryableStatus(err.statusCode)) {
+					if (
+						err.code === 'ASYNC_FINALIZE_FAILED' ||
+						err.code === 'ASYNC_FINALIZE_EMPTY_RESULT' ||
+						!isRetryableStatus(err.statusCode)
+					) {
 						throw err;
 					}
 					if (err.retryAfterMs) {
@@ -869,10 +897,13 @@ export class UploadPipeline {
 					}
 				}
 			}
-			await sleepWithAbort(this.config.finalizePollIntervalMs, signal);
+			await sleepWithAbort(nextIntervalMs, signal);
+			if (fixedIntervalMs === undefined) {
+				nextIntervalMs = Math.min(MAX_FINALIZE_POLL_INTERVAL_MS, Math.round(nextIntervalMs * 1.5));
+			}
 		}
 		throw new RicHttpError(
-			`RIC Gateway async finalize timed out after ${Math.round(this.config.finalizePollTimeoutMs / 1000)}s.`,
+			`RIC Gateway async finalize timed out after ${Math.round(pollTimeoutMs / 1000)}s.`,
 			504,
 			{ code: 'ASYNC_FINALIZE_TIMEOUT' }
 		);

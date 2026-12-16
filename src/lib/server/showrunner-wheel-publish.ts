@@ -17,6 +17,7 @@ import { promisify } from 'node:util';
 import {
 	deriveFallbackSiteDid,
 	didMatchesPlane,
+	isCanonicalContentDid,
 	LEGACY_PROD_DID_DOMAIN,
 	parseOcmeWebvhDid
 } from '../did/ocme-did';
@@ -27,6 +28,7 @@ import {
 	buildDesktopAuthHeaders,
 	ensureFreshDesktopSession,
 	hydrateLegacyDesktopSessionDid,
+	markDesktopSessionNeedsReconnect,
 	readStoredDesktopSession,
 	refreshDesktopShowrunnerTokens,
 	resolveDesktopIntakeRoot,
@@ -247,7 +249,11 @@ async function resolveSession(
 }> {
 	const raw = readStoredDesktopSession();
 	if (!raw?.showrunnerBaseUrl) {
-		throw new Error('Showrunner is not connected. Sign in from Settings first.');
+		throw Object.assign(new Error('Showrunner is not connected. Sign in from Settings first.'), {
+			code: 'showrunner_not_connected',
+			status: 401,
+			needsReconnect: true
+		});
 	}
 	const fresh = await ensureFreshDesktopSession({ session: raw, fetchFn });
 	if (!fresh.ok) {
@@ -268,7 +274,14 @@ async function resolveSession(
 	const slug = session.siteSlug || session.showrunnerSlug || '';
 	const siteDid = storedSiteDid || deriveFallbackSiteDid(showrunnerDid, slug);
 	if (!showrunnerDid || !siteDid) {
-		throw new Error('Could not resolve Showrunner DID / Site DID from the active desktop session.');
+		throw Object.assign(
+			new Error('Could not resolve Showrunner DID / Site DID from the active desktop session.'),
+			{
+				code: 'showrunner_identity_incomplete',
+				status: 401,
+				needsReconnect: true
+			}
+		);
 	}
 	return { session, baseUrl, gatewayUrl, showrunnerDid, siteDid };
 }
@@ -324,6 +337,9 @@ export async function fetchBroadcastChannels(
 			{ maxAttempts: 3, baseDelayMs: 600, maxDelayMs: 6_000 }
 		);
 		if (!res.ok) {
+			if (res.status === 401) {
+				markDesktopSessionNeedsReconnect(session.email, session.plane);
+			}
 			const text = await res.text().catch(() => '');
 			return {
 				ok: false,
@@ -410,10 +426,19 @@ export interface StartWheelPublishParams {
 
 class ShowrunnerWheelPublishManager {
 	private activeJobs = new Map<string, CompilationBroadcastRecord>();
+	private startingJobs = new Map<string, Promise<CompilationBroadcastRecord>>();
 	private attachLocks = new Map<string, Promise<CompilationBroadcastRecord>>();
 	private writeLock: Promise<void> = Promise.resolve();
 	private hlsWatchers = new Map<string, ReturnType<typeof setInterval>>();
 	private hlsPollInFlight = new Set<string>();
+
+	private jobKey(outDir: string, compId: string): string {
+		return `${outDir}::${compId}`;
+	}
+
+	private attachKey(outDir: string, compId: string, channelId: string): string {
+		return `${outDir}::${compId}::${channelId}`;
+	}
 
 	getPersistedRecords(outDir: string): Record<string, CompilationBroadcastRecord> {
 		return readBroadcastStateFile(outDir);
@@ -432,7 +457,7 @@ class ShowrunnerWheelPublishManager {
 		let reconciled = 0;
 		const now = new Date().toISOString();
 		for (const [compId, rec] of Object.entries(records)) {
-			if (this.activeJobs.has(compId)) continue;
+			if (this.activeJobs.has(this.jobKey(outDir, compId))) continue;
 			if (!transientPhases.has(rec.phase)) continue;
 			rec.phase = 'failed';
 			rec.error = 'Interrupted by app restart — click Re-sync to resume.';
@@ -449,7 +474,8 @@ class ShowrunnerWheelPublishManager {
 		compId: string,
 		message: string
 	): Promise<void> {
-		const existing = this.activeJobs.get(compId) ?? readBroadcastStateFile(outDir)[compId];
+		const existing =
+			this.activeJobs.get(this.jobKey(outDir, compId)) ?? readBroadcastStateFile(outDir)[compId];
 		const now = new Date().toISOString();
 		const record: CompilationBroadcastRecord = existing
 			? {
@@ -554,8 +580,11 @@ class ShowrunnerWheelPublishManager {
 		options: { pollRemoteHls?: boolean; fetchFn?: typeof fetch } = {}
 	): Promise<Record<string, CompilationBroadcastRecord>> {
 		const stored = readBroadcastStateFile(outDir);
-		for (const [id, active] of this.activeJobs.entries()) {
-			stored[id] = structuredClone(active);
+		const prefix = `${outDir}::`;
+		for (const [key, active] of this.activeJobs.entries()) {
+			if (key.startsWith(prefix)) {
+				stored[active.compId] = structuredClone(active);
+			}
 		}
 		const targetIds = compId ? (stored[compId] ? [compId] : []) : Object.keys(stored);
 		const pollCandidateIds = options.pollRemoteHls
@@ -563,7 +592,7 @@ class ShowrunnerWheelPublishManager {
 					const rec = stored[id];
 					if (!rec?.playlistId) return false;
 					// Never clobber an active pre-HLS upload/publish pipeline with remote HLS polling
-					const activeJob = this.activeJobs.get(id);
+					const activeJob = this.activeJobs.get(this.jobKey(outDir, id));
 					if (
 						activeJob &&
 						activeJob.phase !== 'encoding_hls' &&
@@ -633,11 +662,18 @@ class ShowrunnerWheelPublishManager {
 						const data = (await res.json()) as {
 							success?: boolean;
 							hlsStatus?: string | null;
+							publicationReadiness?: {
+								ready?: boolean;
+								message?: string;
+								reasons?: string[];
+							} | null;
 							job?: {
 								status?: string;
 								percent?: number;
 								stageLabel?: string;
 								etaLabel?: string;
+								error?: string | null;
+								errorMessage?: string | null;
 							} | null;
 						};
 						if (!data.success) continue;
@@ -650,7 +686,34 @@ class ShowrunnerWheelPublishManager {
 							if (data.job.stageLabel) rec.hlsStageLabel = data.job.stageLabel;
 							if (data.job.etaLabel) rec.hlsEtaLabel = data.job.etaLabel;
 						}
-						if (rec.hlsStatus === 'ready') {
+						// Showrunner transcode-callback leaves showWheelHlsStatus='pending' on durable
+						// creators/ keys when encoding fails while marking transcode_jobs.status='failed'.
+						const hlsTerminallyFailed =
+							rec.hlsStatus === 'failed' ||
+							rec.hlsStatus === 'needs_reupload' ||
+							(data.job?.status === 'failed' && rec.hlsStatus !== 'ready');
+						const readinessBlocked =
+							rec.hlsStatus === 'ready' && data.publicationReadiness?.ready === false;
+						if (hlsTerminallyFailed) {
+							const reason =
+								data.job?.errorMessage?.trim() ||
+								data.job?.error?.trim() ||
+								(rec.hlsStatus === 'needs_reupload'
+									? 'HLS source mezzanine requires re-upload.'
+									: 'HLS transcode failed on Showrunner encoder.');
+							rec.phase = 'failed';
+							rec.hlsStatus = rec.hlsStatus === 'needs_reupload' ? 'needs_reupload' : 'failed';
+							if (rec.channelAttachStatus === 'deferred_pending_hls') {
+								rec.channelAttachStatus = 'failed';
+							}
+							rec.error = reason;
+							rec.message = reason;
+						} else if (readinessBlocked) {
+							const reasons = data.publicationReadiness?.reasons?.length
+								? ` (${data.publicationReadiness.reasons.join(', ')})`
+								: '';
+							rec.message = `${data.publicationReadiness?.message || 'Finalizing HLS stream package…'}${reasons}`;
+						} else if (rec.hlsStatus === 'ready') {
 							rec.hlsPercent = 100;
 							if (rec.channelAttachStatus === 'deferred_pending_hls' && rec.channelId) {
 								rec.updatedAt = new Date().toISOString();
@@ -666,11 +729,18 @@ class ShowrunnerWheelPublishManager {
 									stored[id] = attached;
 									continue;
 								} catch (attachErr) {
-									logger.warn('showrunner_wheel_auto_attach_retry_needed', {
+									logger.warn('showrunner_wheel_auto_attach_failed', {
 										compId: id,
 										playlistId: rec.playlistId,
 										error: attachErr instanceof Error ? attachErr.message : String(attachErr)
 									});
+									// Do NOT fall through and overwrite the failed status persisted by attachChannel
+									// with stale `deferred_pending_hls` (which would retry forever every 30s).
+									const persistedAfterFailure = readBroadcastStateFile(outDir)[id];
+									if (persistedAfterFailure) {
+										stored[id] = persistedAfterFailure;
+									}
+									continue;
 								}
 							} else if (rec.channelAttachStatus === 'published') {
 								rec.phase = 'published_to_broadcaster';
@@ -682,9 +752,6 @@ class ShowrunnerWheelPublishManager {
 								rec.message = 'HLS encoding complete. Ready to attach to a broadcast channel.';
 							}
 							rec.completedAt = rec.completedAt ?? new Date().toISOString();
-						} else if (rec.hlsStatus === 'failed') {
-							rec.phase = 'failed';
-							rec.error = 'HLS transcode failed on Showrunner encoder.';
 						}
 						rec.updatedAt = new Date().toISOString();
 						await this.persistRecord(outDir, rec);
@@ -709,16 +776,17 @@ class ShowrunnerWheelPublishManager {
 		channelName?: string | null;
 		fetchFn?: typeof fetch;
 	}): Promise<CompilationBroadcastRecord> {
-		const inFlight = this.attachLocks.get(params.compId);
+		const lockKey = this.attachKey(params.outDir, params.compId, params.channelId);
+		const inFlight = this.attachLocks.get(lockKey);
 		if (inFlight) {
 			return inFlight;
 		}
 		const op = this.attachChannelUnlocked(params).finally(() => {
-			if (this.attachLocks.get(params.compId) === op) {
-				this.attachLocks.delete(params.compId);
+			if (this.attachLocks.get(lockKey) === op) {
+				this.attachLocks.delete(lockKey);
 			}
 		});
-		this.attachLocks.set(params.compId, op);
+		this.attachLocks.set(lockKey, op);
 		return op;
 	}
 
@@ -731,7 +799,7 @@ class ShowrunnerWheelPublishManager {
 	}): Promise<CompilationBroadcastRecord> {
 		const fetchFn = params.fetchFn ?? fetch;
 		const stored = readBroadcastStateFile(params.outDir);
-		const rec = this.activeJobs.get(params.compId) ?? stored[params.compId];
+		const rec = this.activeJobs.get(this.jobKey(params.outDir, params.compId)) ?? stored[params.compId];
 		if (!rec?.playlistId) {
 			throw new Error('Register and upload this compilation wheel before attaching a channel.');
 		}
@@ -839,9 +907,29 @@ class ShowrunnerWheelPublishManager {
 				);
 				session = absorbDesktopSetCookieRotation(airRes, session);
 				const airBody = (await airRes.json().catch(() => ({}))) as {
-					data?: { summary?: { publicationState?: string } };
+					data?: {
+						summary?: {
+							publicationState?: string;
+							channelIds?: string[];
+							channels?: Array<{ channelId?: string; id?: string }>;
+						};
+						broadcasts?: Array<{ channelId?: string }>;
+						records?: Array<{ channelId?: string }>;
+					};
 				};
 				const pubState = airBody.data?.summary?.publicationState ?? '';
+				const mentionedChannelIds = new Set<string>([
+					...(airBody.data?.summary?.channelIds ?? []),
+					...(airBody.data?.summary?.channels ?? [])
+						.map((c) => c.channelId ?? c.id ?? '')
+						.filter(Boolean),
+					...(airBody.data?.broadcasts ?? []).map((b) => b.channelId ?? '').filter(Boolean),
+					...(airBody.data?.records ?? []).map((r) => r.channelId ?? '').filter(Boolean)
+				]);
+				const matchesTargetChannel =
+					mentionedChannelIds.size > 0
+						? mentionedChannelIds.has(params.channelId)
+						: !rec.channelId || rec.channelId === params.channelId;
 				if (pubState === 'not-channel-published') {
 					const rmRes = await fetchFn(`${baseUrl}/api/showrunner/playlists/remove-from-channel`, {
 						method: 'POST',
@@ -860,7 +948,10 @@ class ShowrunnerWheelPublishManager {
 					if (rmRes.ok) {
 						({ res, body } = await callAddToChannel());
 					}
-				} else if (pubState.startsWith('published')) {
+				} else if (
+					(pubState.startsWith('published') || pubState === 'aired') &&
+					matchesTargetChannel
+				) {
 					alreadyPublishedOnChannel = true;
 				}
 			} catch {
@@ -884,16 +975,33 @@ class ShowrunnerWheelPublishManager {
 		}
 
 		if (!alreadyPublishedOnChannel && (!res.ok || body.success === false)) {
+			if (res.status === 401) {
+				markDesktopSessionNeedsReconnect(session.email, session.plane);
+			}
 			rec.channelAttachStatus = 'failed';
 			rec.error = body.error || body.message || `add-to-channel HTTP ${res.status}`;
+			if (rec.phase === 'encoding_hls' && rec.hlsStatus === 'ready') {
+				rec.phase = 'ready_for_broadcast';
+				rec.message = `HLS ready, but channel attach failed: ${rec.error}`;
+			}
 			rec.updatedAt = new Date().toISOString();
 			await this.persistRecord(params.outDir, rec);
-			throw new Error(rec.error);
+			throw Object.assign(new Error(rec.error), {
+				status: res.status,
+				code: body.code || (res.status === 401 ? 'showrunner_auth_required' : 'attach_channel_failed'),
+				...(res.status === 401 ? { needsReconnect: true } : {})
+			});
 		}
 		rec.channelId = params.channelId;
 		rec.channelName = params.channelName ?? rec.channelName ?? params.channelId;
 		rec.error = null;
-		if (!alreadyPublishedOnChannel && (body.status === 'pending' || rec.hlsStatus !== 'ready')) {
+		const serverConfirmedPublished =
+			body.deferred === false || Boolean(body.data?.broadcast?.broadcastDid || body.data?.broadcast?.id);
+		if (
+			!alreadyPublishedOnChannel &&
+			!serverConfirmedPublished &&
+			(body.status === 'pending' || rec.hlsStatus !== 'ready')
+		) {
 			rec.channelAttachStatus = 'deferred_pending_hls';
 			rec.phase = 'encoding_hls';
 			rec.message = `Queued for ${rec.channelName} — auto-publishes when HLS encoding finishes.`;
@@ -925,7 +1033,12 @@ class ShowrunnerWheelPublishManager {
 	}
 
 	async startPublish(params: StartWheelPublishParams): Promise<CompilationBroadcastRecord> {
-		const existingActive = this.activeJobs.get(params.compId);
+		const key = this.jobKey(params.outDir, params.compId);
+		const inFlightStart = this.startingJobs.get(key);
+		if (inFlightStart) {
+			return inFlightStart;
+		}
+		const existingActive = this.activeJobs.get(key);
 		if (
 			existingActive &&
 			!['failed', 'ready_for_broadcast', 'published_to_broadcaster', 'encoding_hls'].includes(
@@ -934,6 +1047,19 @@ class ShowrunnerWheelPublishManager {
 		) {
 			return structuredClone(existingActive);
 		}
+		const startOp = this.startPublishUnlocked(params, key).finally(() => {
+			if (this.startingJobs.get(key) === startOp) {
+				this.startingJobs.delete(key);
+			}
+		});
+		this.startingJobs.set(key, startOp);
+		return startOp;
+	}
+
+	private async startPublishUnlocked(
+		params: StartWheelPublishParams,
+		jobKey: string
+	): Promise<CompilationBroadcastRecord> {
 		if (!existsSync(params.masterPath)) {
 			throw new Error('Broadcast master MP4 is missing on disk. Render and master first.');
 		}
@@ -991,7 +1117,7 @@ class ShowrunnerWheelPublishManager {
 			completedAt: null
 		};
 
-		this.activeJobs.set(params.compId, record);
+		this.activeJobs.set(jobKey, record);
 		await this.persistRecord(params.outDir, record);
 
 		void this.runPublishPipeline(record, params, resolved, fetchFn);
@@ -1049,7 +1175,7 @@ class ShowrunnerWheelPublishManager {
 			if (storedSession) {
 				assertPinnedTenant(storedSession, 'refresh_session_stored');
 			}
-			if (!force && Date.now() - lastRefreshAt < 60_000) return session;
+			if (!force && Date.now() - lastRefreshAt < 60_000) return { ok: true as const, session };
 			const baseSession = storedSession ?? session;
 			assertPinnedTenant(baseSession, 'refresh_session_pre');
 			// On reactive 401 (force=true), rotate unconditionally via refreshDesktopShowrunnerTokens
@@ -1063,8 +1189,9 @@ class ShowrunnerWheelPublishManager {
 				assertPinnedTenant(fresh.session, 'refresh_session_post');
 				session = fresh.session;
 				lastRefreshAt = Date.now();
+				return { ok: true as const, session };
 			}
-			return session;
+			return { ok: false as const, session, message: fresh.message };
 		};
 
 		try {
@@ -1136,11 +1263,12 @@ class ShowrunnerWheelPublishManager {
 					// Never retry POST if the server already persisted a draft/pending_approval row
 					// (e.g. musicvideoshow-ai returning `data.id` on Registry failure), or we would
 					// create duplicate playlists on every retry.
-					const persistedRowId = created.data?.id ?? created.playlist?.id ?? null;
+					const persistedRowId = created.data?.id ?? created.playlist?.id ?? created.id ?? null;
 					if (persistedRowId) break;
 					if (createRes.status === 401 && !refreshedCreateOn401 && attempt < 3) {
 						refreshedCreateOn401 = true;
-						await refreshSession(true);
+						const ref = await refreshSession(true);
+						if (!ref.ok) break;
 						continue;
 					}
 					const isTransientCreate =
@@ -1158,6 +1286,19 @@ class ShowrunnerWheelPublishManager {
 					break;
 				}
 				if (!createRes || !createRes.ok || created.success === false) {
+					if (createRes?.status === 401) {
+						markDesktopSessionNeedsReconnect(session.email, session.plane);
+					}
+					const persistedRowId = created.data?.id ?? created.playlist?.id ?? created.id ?? null;
+					const persistedDid =
+						created.data?.playlistDid ??
+						created.data?.did ??
+						created.playlist?.playlistDid ??
+						created.playlist?.did ??
+						(persistedRowId?.startsWith('did:') ? persistedRowId : null);
+					if (persistedRowId) {
+						await touch({ playlistId: persistedRowId, playlistDid: persistedDid });
+					}
 					const codeDetail = created.code ? ` (${created.code})` : '';
 					const reasonsDetail =
 						Array.isArray(created.reasons) && created.reasons.length > 0
@@ -1180,11 +1321,21 @@ class ShowrunnerWheelPublishManager {
 					(pl as { playlistDid?: string; did?: string }).playlistDid ??
 					(pl as { did?: string }).did ??
 					(playlistId.startsWith('did:') ? playlistId : null);
+				if (created.registrationWarning) {
+					logger.warn('showrunner_wheel_playlist_registration_warning', {
+						compId: params.compId,
+						playlistId,
+						warningReason: created.registrationWarning.reason ?? null,
+						warningMessage: created.registrationWarning.message ?? null
+					});
+				}
 				await touch({
 					playlistId,
 					playlistDid,
 					percent: 16,
-					message: `Playlist registered (${playlistId.slice(0, 28)}…). Probing broadcast master…`
+					message: created.registrationWarning
+						? `Playlist registered with warning (${created.registrationWarning.reason ?? 'projection'}). Probing broadcast master…`
+						: `Playlist registered (${playlistId.slice(0, 28)}…). Probing broadcast master…`
 				});
 			}
 
@@ -1212,6 +1363,16 @@ class ShowrunnerWheelPublishManager {
 				message: `Uploading broadcast wheel (${(st.size / 1_048_576).toFixed(0)} MB) to RIC Gateway…`
 			});
 			await refreshSession(false);
+			if (durationSeconds === null) {
+				throw new Error(
+					'Could not probe broadcast master MP4 duration (ffprobe returned no valid duration). Aborting before upload because RIC Gateway requires durationSeconds > 0.'
+				);
+			}
+			if (!record.playlistDid) {
+				throw new Error(
+					`Showrunner playlist (${record.playlistId ?? 'unknown'}) has no Registry playlistDid. Sync or repair the playlist on Showrunner before uploading the wheel (required for X-Upload-Derived-From).`
+				);
+			}
 			if (needsSessionDidHydration(session)) {
 				const hydrated = await hydrateLegacyDesktopSessionDid({ session, fetchFn });
 				if (hydrated) {
@@ -1238,6 +1399,17 @@ class ShowrunnerWheelPublishManager {
 						: resource instanceof URL
 							? resource.href
 							: resource.url;
+				let urlPath = urlStr;
+				try {
+					urlPath = new URL(urlStr).pathname;
+				} catch {
+					// keep raw string
+				}
+				const isFinalizeCreate = urlPath === '/api/upload/finalize';
+				const pipelineHandlesRetries =
+					urlPath === '/api/upload/chunk' ||
+					urlPath === '/api/upload/check-duplicate' ||
+					urlPath === '/api/upload/finalize/status';
 				const buildHeaders = () => {
 					const headers = new Headers(resource instanceof Request ? resource.headers : undefined);
 					for (const [key, value] of new Headers(init.headers).entries()) {
@@ -1253,40 +1425,16 @@ class ShowrunnerWheelPublishManager {
 					return headers;
 				};
 
-				let requestInit = init;
-				if (
-					urlStr.includes('/api/upload/finalize') &&
-					typeof init.body === 'string' &&
-					((durationSeconds && durationSeconds > 0) || thumbnailBase64)
-				) {
-					try {
-						const parsed = JSON.parse(init.body) as { metadata?: Record<string, unknown> };
-						if (parsed?.metadata && typeof parsed.metadata === 'object') {
-							if (
-								durationSeconds &&
-								durationSeconds > 0 &&
-								(typeof parsed.metadata.durationSeconds !== 'number' ||
-									!Number.isFinite(parsed.metadata.durationSeconds) ||
-									parsed.metadata.durationSeconds <= 0)
-							) {
-								parsed.metadata.durationSeconds = durationSeconds;
-							}
-							if (!parsed.metadata.thumbnailBase64 && thumbnailBase64) {
-								parsed.metadata.thumbnailBase64 = thumbnailBase64;
-							}
-							requestInit = { ...init, body: JSON.stringify(parsed) };
-						}
-					} catch {
-						// pass through
-					}
-				}
-
+				const requestInit = init;
 				const isStreamBody =
 					typeof ReadableStream !== 'undefined' && requestInit.body instanceof ReadableStream;
 				let refreshedGatewayOn401 = false;
+				const perAttemptTimeoutMs = urlPath === '/api/upload/chunk' ? 180_000 : 60_000;
 				const res = await withRetry(
 					async () => {
-						const reqSignal = requestInit.signal ?? AbortSignal.timeout(60_000);
+						const reqSignal = requestInit.signal
+							? AbortSignal.any([requestInit.signal, AbortSignal.timeout(perAttemptTimeoutMs)])
+							: AbortSignal.timeout(perAttemptTimeoutMs);
 						let response = await fetchFn(resource, {
 							...requestInit,
 							headers: buildHeaders(),
@@ -1296,15 +1444,20 @@ class ShowrunnerWheelPublishManager {
 						if (response.status === 401 && !isStreamBody && !refreshedGatewayOn401) {
 							refreshedGatewayOn401 = true;
 							await response.body?.cancel().catch(() => undefined);
-							await refreshSession(true);
-							response = await fetchFn(resource, {
-								...requestInit,
-								headers: buildHeaders(),
-								redirect: 'error',
-								signal: reqSignal
-							});
+							const ref = await refreshSession(true);
+							if (ref.ok) {
+								const retrySignal = requestInit.signal
+									? AbortSignal.any([requestInit.signal, AbortSignal.timeout(perAttemptTimeoutMs)])
+									: AbortSignal.timeout(perAttemptTimeoutMs);
+								response = await fetchFn(resource, {
+									...requestInit,
+									headers: buildHeaders(),
+									redirect: 'error',
+									signal: retrySignal
+								});
+							}
 						}
-						if (!response.ok && !isStreamBody) {
+						if (!response.ok && !isStreamBody && !pipelineHandlesRetries) {
 							const info = classifyHttpStatus(
 								response.status,
 								response.headers.get('retry-after'),
@@ -1317,9 +1470,13 @@ class ShowrunnerWheelPublishManager {
 						}
 						return response;
 					},
-					{ maxAttempts: isStreamBody ? 1 : 3, baseDelayMs: 1_000, maxDelayMs: 12_000 }
+					{
+						maxAttempts: isStreamBody || pipelineHandlesRetries ? 1 : 3,
+						baseDelayMs: 1_000,
+						maxDelayMs: 12_000
+					}
 				);
-				if (res.ok && (urlStr.includes('/api/upload/init') || urlStr.includes('/api/upload/finalize'))) {
+				if (res.ok && (urlPath === '/api/upload/init' || isFinalizeCreate)) {
 					try {
 						const peek = (await res.clone().json()) as {
 							data?: {
@@ -1334,7 +1491,7 @@ class ShowrunnerWheelPublishManager {
 						if (peek?.data?.storageKey) {
 							finalizeState.storageKey = peek.data.storageKey;
 						}
-						if (urlStr.includes('/api/upload/finalize') && peek?.data) {
+						if (isFinalizeCreate && peek?.data) {
 							const rawPoll =
 								peek.data.pollPath?.trim() ||
 								peek.data.pollUrl?.trim() ||
@@ -1508,7 +1665,34 @@ class ShowrunnerWheelPublishManager {
 					throw err;
 				}
 				const msg = err instanceof Error ? err.message : String(err);
-				if (!uploaded.isDuplicate && !/already/iu.test(msg)) {
+				const statusCode = err instanceof RicHttpError ? err.statusCode : undefined;
+				const isAlreadyRegistered =
+					statusCode === 409 &&
+					!/CREATOR_DID_REQUIRED/iu.test(msg) &&
+					((err instanceof RicHttpError && err.code === 'ALREADY_PUBLISHED') ||
+						/already published|already been registered|already exists/iu.test(msg));
+				const isDeterministic4xx =
+					typeof statusCode === 'number' &&
+					statusCode >= 400 &&
+					statusCode < 500 &&
+					statusCode !== 408 &&
+					statusCode !== 429;
+				if (isAlreadyRegistered) {
+					if (!isCanonicalContentDid(uploadedContentDid)) {
+						throw new Error(
+							`RIC Gateway reported already-registered (409) for provisional draft ID ${uploadedContentDid}; cannot link without a canonical did:webvh content DID.`,
+							{ cause: err }
+						);
+					}
+					logger.info('showrunner_wheel_publish_already_registered', {
+						compId: params.compId,
+						contentDid: uploadedContentDid,
+						isDuplicate: Boolean(uploaded.isDuplicate)
+					});
+					published = { contentDid: uploadedContentDid, mediaDid: null };
+				} else if (isDeterministic4xx) {
+					throw err;
+				} else {
 					// Direct Gateway publish fallback when SDK wrapper rejects a recovered draft DID
 					const directPubRes = await gatewayFetch(
 						`${gatewayUrl}/api/content/${encodeURIComponent(uploadedContentDid)}/publish`,
@@ -1539,13 +1723,6 @@ class ShowrunnerWheelPublishManager {
 						throw new Error(`${baseErr}${enroll}${req}`, { cause: err });
 					}
 					published = directPub.data ?? directPub;
-				} else {
-					logger.info('showrunner_wheel_publish_already_registered', {
-						compId: params.compId,
-						contentDid: uploadedContentDid,
-						isDuplicate: Boolean(uploaded.isDuplicate)
-					});
-					published = { contentDid: uploadedContentDid, mediaDid: null };
 				}
 			}
 			const linkContentDid = published.contentDid || uploadedContentDid;
@@ -1618,27 +1795,32 @@ class ShowrunnerWheelPublishManager {
 			);
 			const linked = (await linkRes.json().catch(() => ({}))) as {
 				success?: boolean;
+				showWheelHlsStatus?: string;
 				hlsStatus?: string;
 				error?: string;
 			};
 			if (!linkRes.ok || linked.success === false) {
+				if (linkRes.status === 401) {
+					markDesktopSessionNeedsReconnect(session.email, session.plane);
+				}
 				throw new Error(linked.error || `Wheel link failed (HTTP ${linkRes.status}).`);
 			}
 
+			const linkedHlsStatus = linked.showWheelHlsStatus ?? linked.hlsStatus ?? 'pending';
 			const linkReadyWithoutAttach =
-				linked.hlsStatus === 'ready' && params.publishToBroadcaster === false;
+				linkedHlsStatus === 'ready' && params.publishToBroadcaster === false;
 			await touch({
 				phase: linkReadyWithoutAttach ? 'ready_for_broadcast' : 'encoding_hls',
 				percent: linkReadyWithoutAttach ? 100 : 92,
-				hlsStatus: linked.hlsStatus ?? 'pending',
-				hlsPercent: linked.hlsStatus === 'ready' ? 100 : 0,
-				hlsStageLabel: linked.hlsStatus === 'ready' ? 'Complete' : 'Queued for HLS encoding',
+				hlsStatus: linkedHlsStatus,
+				hlsPercent: linkedHlsStatus === 'ready' ? 100 : 0,
+				hlsStageLabel: linkedHlsStatus === 'ready' ? 'Complete' : 'Queued for HLS encoding',
 				message: linkReadyWithoutAttach
 					? 'HLS encoding complete. Ready to attach to a broadcast channel.'
 					: 'Wheel uploaded & linked. HLS broadcast encoding started…',
 				...(linkReadyWithoutAttach ? { completedAt: record.completedAt ?? new Date().toISOString() } : {})
 			});
-			if (linked.hlsStatus !== 'ready') {
+			if (linkedHlsStatus !== 'ready') {
 				this.ensureHlsWatcher(params.outDir, fetchFn);
 			}
 
@@ -1678,6 +1860,14 @@ class ShowrunnerWheelPublishManager {
 						channelName: targetChannelName,
 						fetchFn
 					});
+				} else if (linkedHlsStatus === 'ready') {
+					await touch({
+						phase: 'ready_for_broadcast',
+						percent: 100,
+						completedAt: record.completedAt ?? new Date().toISOString(),
+						message:
+							'HLS encoding complete. No default channel was available — select a channel to attach.'
+					});
 				}
 			}
 
@@ -1697,7 +1887,7 @@ class ShowrunnerWheelPublishManager {
 				message: `Broadcast publish failed: ${msg}`
 			});
 		} finally {
-			this.activeJobs.delete(params.compId);
+			this.activeJobs.delete(this.jobKey(params.outDir, params.compId));
 		}
 	}
 }

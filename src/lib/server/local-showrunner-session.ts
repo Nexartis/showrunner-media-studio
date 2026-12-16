@@ -110,16 +110,46 @@ const inFlightRefreshes = new Map<
 	string,
 	Promise<{ ok: true; session: StoredDesktopShowrunnerSession } | { ok: false; code: string; message: string }>
 >();
-const expiredSessionEmails = new Set<string>();
+const expiredSessionKeys = new Set<string>();
 
-export function markDesktopSessionNeedsReconnect(email?: string | null): void {
-	const clean = email?.trim().toLowerCase();
-	if (clean) expiredSessionEmails.add(clean);
+function sessionExpiryKey(email: string, plane: SelectableEnv | '*'): string {
+	return `${plane}:${email.trim().toLowerCase()}`;
 }
 
-export function clearDesktopSessionNeedsReconnect(email?: string | null): void {
+function isDesktopSessionMarkedExpired(email?: string | null, plane?: SelectableEnv): boolean {
 	const clean = email?.trim().toLowerCase();
-	if (clean) expiredSessionEmails.delete(clean);
+	if (!clean) return false;
+	if (expiredSessionKeys.has(sessionExpiryKey(clean, '*'))) return true;
+	if (plane) return expiredSessionKeys.has(sessionExpiryKey(clean, plane));
+	return (
+		expiredSessionKeys.has(sessionExpiryKey(clean, 'prod')) ||
+		expiredSessionKeys.has(sessionExpiryKey(clean, 'dev'))
+	);
+}
+
+export function markDesktopSessionNeedsReconnect(
+	email?: string | null,
+	plane?: SelectableEnv
+): void {
+	const clean = email?.trim().toLowerCase();
+	if (!clean) return;
+	expiredSessionKeys.add(sessionExpiryKey(clean, plane ?? '*'));
+}
+
+export function clearDesktopSessionNeedsReconnect(
+	email?: string | null,
+	plane?: SelectableEnv
+): void {
+	const clean = email?.trim().toLowerCase();
+	if (!clean) return;
+	if (plane) {
+		expiredSessionKeys.delete(sessionExpiryKey(clean, plane));
+		expiredSessionKeys.delete(sessionExpiryKey(clean, '*'));
+		return;
+	}
+	expiredSessionKeys.delete(sessionExpiryKey(clean, 'prod'));
+	expiredSessionKeys.delete(sessionExpiryKey(clean, 'dev'));
+	expiredSessionKeys.delete(sessionExpiryKey(clean, '*'));
 }
 
 export const DEFAULT_OCMECO_TAGS: readonly string[] = [] as const;
@@ -378,7 +408,7 @@ export async function importCubiBridgeSession(options: {
 	fetchFn?: typeof fetch;
 } = {}): Promise<
 	| { ok: true; session: PublicDesktopShowrunnerSession }
-	| { ok: false; code: string; status: number; message: string }
+	| { ok: false; code: string; status: number; message: string; needsReconnect?: boolean }
 > {
 	const plane: SelectableEnv = options.plane === 'dev' ? 'dev' : 'prod';
 	const existing = readStoredDesktopSession(options.sessionPath);
@@ -558,6 +588,7 @@ export function writeStoredDesktopSession(
 	if (!target) {
 		throw new Error('desktop_session_path_unavailable');
 	}
+	const prior = readStoredDesktopSession(sessionPath);
 	mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
 	const tmp = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
 	writeFileSync(tmp, `${JSON.stringify(session, null, 2)}\n`, { mode: 0o600 });
@@ -567,13 +598,23 @@ export function writeStoredDesktopSession(
 		// Best-effort permission tightening on non-POSIX filesystems.
 	}
 	renameSync(tmp, target);
-	expiredSessionEmails.delete(session.email.toLowerCase());
+	// Only clear the reconnect flag when credentials/account actually changed so
+	// non-token writes (source edits, DID hydration, discovery) cannot mask expiry.
+	const credentialsChanged =
+		!prior ||
+		prior.plane !== session.plane ||
+		prior.email.trim().toLowerCase() !== session.email.trim().toLowerCase() ||
+		prior.accessToken !== session.accessToken ||
+		prior.refreshToken !== session.refreshToken;
+	if (credentialsChanged) {
+		clearDesktopSessionNeedsReconnect(session.email, session.plane);
+	}
 	return target;
 }
 
 export function clearStoredDesktopSession(sessionPath?: string): boolean {
 	const existing = readStoredDesktopSession(sessionPath);
-	if (existing?.email) expiredSessionEmails.delete(existing.email.toLowerCase());
+	if (existing?.email) clearDesktopSessionNeedsReconnect(existing.email, existing.plane);
 	const target = resolveDesktopSessionPath(sessionPath);
 	if (!target || !existsSync(target)) return false;
 	rmSync(target, { force: true });
@@ -584,7 +625,11 @@ export function toPublicDesktopSession(
 	session: StoredDesktopShowrunnerSession | null
 ): PublicDesktopShowrunnerSession {
 	if (session) {
-		const needsReconnect = expiredSessionEmails.has(session.email.toLowerCase());
+		const remaining = jwtSecondsRemaining(session.accessToken);
+		const expiredWithoutRefresh =
+			remaining !== null && remaining <= 0 && !session.refreshToken.trim();
+		const needsReconnect =
+			expiredWithoutRefresh || isDesktopSessionMarkedExpired(session.email, session.plane);
 		return {
 			authenticated: true,
 			connected: Boolean(session.showrunnerBaseUrl),
@@ -782,7 +827,7 @@ export function absorbDesktopSetCookieRotation(
 	return updated;
 }
 
-function jwtSecondsRemaining(token: string): number | null {
+export function jwtSecondsRemaining(token: string): number | null {
 	try {
 		const parts = token.split('.');
 		if (parts.length < 2) return null;
@@ -827,6 +872,7 @@ export async function refreshDesktopShowrunnerTokens(options: {
 			};
 		}
 		if (!current.refreshToken.trim()) {
+			markDesktopSessionNeedsReconnect(current.email, current.plane);
 			return {
 				ok: false,
 				code: 'showrunner_refresh_missing',
@@ -860,7 +906,7 @@ export async function refreshDesktopShowrunnerTokens(options: {
 				writeStoredDesktopSession(next, options.sessionPath);
 				return { ok: true, session: next };
 			}
-			markDesktopSessionNeedsReconnect(current.email);
+			markDesktopSessionNeedsReconnect(current.email, current.plane);
 			return {
 				ok: false,
 				code: 'showrunner_refresh_expired',
@@ -870,11 +916,14 @@ export async function refreshDesktopShowrunnerTokens(options: {
 			const message =
 				error instanceof Error ? error.message : 'Unable to refresh Showrunner session.';
 			const remaining = jwtSecondsRemaining(current.accessToken);
+			const isTransientNetwork = /timeout|abort|econn|enotfound|eai_again|fetch failed|network/iu.test(
+				message
+			);
 			if (
-				(remaining !== null && remaining <= 0) ||
-				/401|403|unauthori|expired|invalid|revoked|refresh/iu.test(message)
+				/\b(400|401|403)\b|unauthori|expired|invalid|revoked/iu.test(message) ||
+				(remaining !== null && remaining <= 0 && !isTransientNetwork)
 			) {
-				markDesktopSessionNeedsReconnect(current.email);
+				markDesktopSessionNeedsReconnect(current.email, current.plane);
 			}
 			return {
 				ok: false,
@@ -1177,18 +1226,26 @@ export async function listDesktopShowrunners(options: {
 	}
 
 	if (!directoryResult.ok) {
+		if (directoryResult.status === 401) {
+			markDesktopSessionNeedsReconnect(session.email, session.plane);
+		}
 		return {
 			ok: false,
 			code: directoryResult.class,
 			status: directoryResult.status,
+			...(directoryResult.status === 401 ? { needsReconnect: true } : {}),
 			message: directoryResult.message
 		};
 	}
 	if (!catalogResult.ok) {
+		if (catalogResult.status === 401) {
+			markDesktopSessionNeedsReconnect(session.email, session.plane);
+		}
 		return {
 			ok: false,
 			code: catalogResult.class,
 			status: catalogResult.status,
+			...(catalogResult.status === 401 ? { needsReconnect: true } : {}),
 			message: catalogResult.message
 		};
 	}
@@ -1238,7 +1295,7 @@ export async function selectDesktopShowrunner(input: {
 	fetchFn?: typeof fetch;
 }): Promise<
 	| { ok: true; session: PublicDesktopShowrunnerSession }
-	| { ok: false; code: string; status: number; message: string }
+	| { ok: false; code: string; status: number; message: string; needsReconnect?: boolean }
 > {
 	let session = readStoredDesktopSession(input.sessionPath);
 	if (!session) {
@@ -1310,9 +1367,24 @@ export async function selectDesktopShowrunner(input: {
 		verifiedRole = binding.binding.role ?? (binding.binding.ownerFallback ? 'owner' : 'member');
 		resolvedDid = binding.binding.did?.trim() || resolvedDid;
 		resolvedSiteDid = binding.binding.siteDid?.trim() || resolvedSiteDid;
-	} else {
-		// Older or custom Showrunner deployments that authenticate via Sentinel cookies
-		// on /api/showrunner/content/list may not expose /api/session-binding yet.
+	} else if (binding.status === 401) {
+		markDesktopSessionNeedsReconnect(session.email, session.plane);
+		return {
+			ok: false,
+			code: 'showrunner_auth_required',
+			status: 401,
+			needsReconnect: true,
+			message: 'Your Showrunner session expired. Sign in again to reconnect.'
+		};
+	} else if (binding.status === 403) {
+		return {
+			ok: false,
+			code: 'membership_denied',
+			status: 403,
+			message: `Your account (${session.email}) was not authorized by ${validated.host}.`
+		};
+	} else if (binding.status === 404 || binding.status === 405) {
+		// Older or custom Showrunner deployments that do not expose /api/session-binding yet.
 		try {
 			const verifyRes = await fetchFn(
 				`${validated.origin}/api/showrunner/content/list?limit=1`,
@@ -1326,11 +1398,21 @@ export async function selectDesktopShowrunner(input: {
 					signal: AbortSignal.timeout(8000)
 				}
 			);
-			if (verifyRes.status === 401 || verifyRes.status === 403) {
+			if (verifyRes.status === 401) {
+				markDesktopSessionNeedsReconnect(session.email, session.plane);
+				return {
+					ok: false,
+					code: 'showrunner_auth_required',
+					status: 401,
+					needsReconnect: true,
+					message: 'Your Showrunner session expired. Sign in again to reconnect.'
+				};
+			}
+			if (verifyRes.status === 403) {
 				return {
 					ok: false,
 					code: 'membership_denied',
-					status: verifyRes.status,
+					status: 403,
 					message: `Your account (${session.email}) was not authorized by ${validated.host}.`
 				};
 			}
@@ -1353,6 +1435,13 @@ export async function selectDesktopShowrunner(input: {
 						: `Could not reach ${validated.host}.`
 			};
 		}
+	} else {
+		return {
+			ok: false,
+			code: binding.class || 'showrunner_unreachable',
+			status: 502,
+			message: binding.message || `Could not verify access to ${validated.host}.`
+		};
 	}
 
 	const now = new Date().toISOString();
@@ -1553,6 +1642,14 @@ export function upsertDesktopContentSource(input: {
 	if (!validated.ok) {
 		return { ok: false, code: 'invalid_source_url', status: 400, message: validated.message };
 	}
+	if (resolveOriginPlane(validated.origin) !== current.plane) {
+		return {
+			ok: false,
+			code: 'source_plane_mismatch',
+			status: 400,
+			message: `Cannot attach ${validated.host} (${resolveOriginPlane(validated.origin)}) to a ${current.plane} Sentinel session.`
+		};
+	}
 
 	const existingList = resolveConfiguredSources(current);
 	const normalizedUrl = validated.origin.replace(/\/+$/u, '');
@@ -1694,7 +1791,10 @@ export async function discoverAccessibleShowrunners(options: {
 			ocmeStatus = 'verified';
 			const body = (await ocmeRes.json().catch(() => ({}))) as { data?: { total?: number } };
 			if (typeof body.data?.total === 'number') ocmeTotal = body.data.total;
-		} else if (ocmeRes.status === 401 || ocmeRes.status === 403) {
+		} else if (ocmeRes.status === 401) {
+			markDesktopSessionNeedsReconnect(session.email, session.plane);
+			ocmeStatus = 'forbidden';
+		} else if (ocmeRes.status === 403) {
 			ocmeStatus = 'forbidden';
 		}
 	} catch {
@@ -1729,6 +1829,7 @@ export async function discoverAccessibleShowrunners(options: {
 		if (!site?.siteOrigin) continue;
 		const validatedOrigin = validateDesktopShowrunnerUrl(site.siteOrigin);
 		if (!validatedOrigin.ok) continue;
+		if (resolveOriginPlane(validatedOrigin.origin) !== session.plane) continue;
 		candidates.push({
 			did: sr.did,
 			slug: sr.slug || site.siteSlug,
@@ -1761,7 +1862,10 @@ export async function discoverAccessibleShowrunners(options: {
 				if (typeof body.total === 'number') itemCount = body.total;
 				else if (typeof body.data?.total === 'number') itemCount = body.data.total;
 				else if (Array.isArray(body.content)) itemCount = body.content.length;
-			} else if (res.status === 401 || res.status === 403) {
+			} else if (res.status === 401) {
+				markDesktopSessionNeedsReconnect(session.email, session.plane);
+				accessStatus = 'forbidden';
+			} else if (res.status === 403) {
 				accessStatus = 'forbidden';
 			}
 		} catch {

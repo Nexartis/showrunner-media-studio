@@ -854,12 +854,10 @@ export class ShowrunnerDownloadManager {
 						// ignore
 					}
 				}
-				for (const plane of Object.values(PLANE_HOSTS)) {
-					try {
-						allowedOrigins.add(new URL(plane.ocmeco).origin);
-					} catch {
-						// ignore
-					}
+				try {
+					allowedOrigins.add(new URL(PLANE_HOSTS[storedSession.plane].ocmeco).origin);
+				} catch {
+					// ignore
 				}
 				if (job.showrunnerBaseUrl) {
 					let requestedOrigin = '';

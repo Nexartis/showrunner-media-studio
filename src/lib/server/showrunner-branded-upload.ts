@@ -803,11 +803,23 @@ export class ShowrunnerBrandedUploadManager {
 							}),
 						forceRefreshSession: () =>
 							this.sessionRefreshFlight.run('force-refresh', async () => {
+								const disk = readStoredDesktopSession();
+								const pinnedOrigin = baseUrl.replace(/\/+$/u, '').toLowerCase();
+								const diskOrigin = disk?.showrunnerBaseUrl?.replace(/\/+$/u, '').toLowerCase();
+								const baseForRefresh =
+									disk && diskOrigin === pinnedOrigin ? disk : latestSession;
 								const refreshed = await refreshDesktopShowrunnerTokens({
-									session: readStoredDesktopSession() ?? latestSession,
+									session: baseForRefresh,
 									fetchFn
 								});
-								if (refreshed.ok) latestSession = refreshed.session;
+								if (refreshed.ok) {
+									const refreshedOrigin = refreshed.session.showrunnerBaseUrl
+										?.replace(/\/+$/u, '')
+										.toLowerCase();
+									if (refreshedOrigin === pinnedOrigin) {
+										latestSession = refreshed.session;
+									}
+								}
 								return latestSession;
 							}),
 						updateSession: (s) => {
@@ -930,6 +942,7 @@ export class ShowrunnerBrandedUploadManager {
 			statusRow.brandedSha256 = localBrandedSha256;
 
 			const existingRemote = remoteAssignments.get(didEquivalenceKey(originalContentDid));
+			const remoteAssignmentContentDid = existingRemote?.contentDid?.trim() || originalContentDid;
 			if (isRemoteUpToDate(existingRemote, localBrandedSha256, reviewItem)) {
 				touch({
 					phase: 'already_synced',
@@ -1000,6 +1013,15 @@ export class ShowrunnerBrandedUploadManager {
 					reviewItem.durationSeconds > 0
 						? reviewItem.durationSeconds
 						: await probeDurationSeconds(filePath);
+				if (
+					resolvedDurationSeconds === null ||
+					!Number.isFinite(resolvedDurationSeconds) ||
+					resolvedDurationSeconds <= 0
+				) {
+					throw new Error(
+						'Could not probe branded video duration (ffprobe returned no valid duration). Aborting before upload because RIC Gateway requires durationSeconds > 0.'
+					);
+				}
 				const thumbnailBase64 = await extractPosterDataUrl(filePath, resolvedDurationSeconds);
 				session = await getSession();
 
@@ -1021,30 +1043,24 @@ export class ShowrunnerBrandedUploadManager {
 					headers.set('X-Upload-Surface-Class', BRANDED_VARIANT_SURFACE_CLASS);
 					headers.set('X-Upload-Derived-From', originalContentDid);
 
-					// Work around older @nexartis/ric-sdk duplicate-byte finalize narrowing out durationSeconds/thumbnailBase64
-					let requestInit = init;
-					if (
-						urlStr.includes('/api/upload/finalize') &&
-						typeof init.body === 'string' &&
-						resolvedDurationSeconds &&
-						resolvedDurationSeconds > 0
-					) {
-						try {
-							const parsed = JSON.parse(init.body) as { metadata?: Record<string, unknown> };
-							if (parsed && typeof parsed === 'object' && parsed.metadata && typeof parsed.metadata === 'object') {
-								const curDur = parsed.metadata.durationSeconds;
-								if (typeof curDur !== 'number' || !Number.isFinite(curDur) || curDur <= 0) {
-									parsed.metadata.durationSeconds = resolvedDurationSeconds;
-								}
-								if (!parsed.metadata.thumbnailBase64 && thumbnailBase64) {
-									parsed.metadata.thumbnailBase64 = thumbnailBase64;
-								}
-								requestInit = { ...init, body: JSON.stringify(parsed) };
-							}
-						} catch {
-							// non-JSON body — pass through unchanged
-						}
+					let urlPath = urlStr;
+					try {
+						urlPath = new URL(urlStr).pathname;
+					} catch {
+						// keep raw string
 					}
+					const pipelineHandlesRetries =
+						urlPath === '/api/upload/chunk' ||
+						urlPath === '/api/upload/check-duplicate' ||
+						urlPath === '/api/upload/finalize/status';
+					const requestInit = init;
+					const perAttemptTimeoutMs = urlPath === '/api/upload/chunk' ? 180_000 : 60_000;
+					const buildAttemptSignal = () => {
+						const signals: AbortSignal[] = [AbortSignal.timeout(perAttemptTimeoutMs)];
+						if (signal) signals.push(signal);
+						if (requestInit.signal) signals.push(requestInit.signal);
+						return AbortSignal.any(signals);
+					};
 
 					// Retry transient upstream 408/429/5xx, network throws, and 401 token expiry
 					const isStreamBody =
@@ -1052,10 +1068,12 @@ export class ShowrunnerBrandedUploadManager {
 					let refreshedOn401 = false;
 					return withRetry(
 						async () => {
-							const reqSignal = signal
-								? AbortSignal.any([signal, AbortSignal.timeout(45_000)])
-								: AbortSignal.timeout(45_000);
-							let res = await fetchFn(resource, { ...requestInit, headers, signal: reqSignal });
+							let res = await fetchFn(resource, {
+								...requestInit,
+								headers,
+								redirect: 'error',
+								signal: buildAttemptSignal()
+							});
 							if (res.status === 401 && !isStreamBody && !refreshedOn401 && !signal.aborted) {
 								refreshedOn401 = true;
 								try {
@@ -1065,12 +1083,14 @@ export class ShowrunnerBrandedUploadManager {
 								}
 								session = await forceRefreshSession();
 								headers.set('Authorization', `Bearer ${session.accessToken}`);
-								const retrySignal = signal
-									? AbortSignal.any([signal, AbortSignal.timeout(45_000)])
-									: AbortSignal.timeout(45_000);
-								res = await fetchFn(resource, { ...requestInit, headers, signal: retrySignal });
+								res = await fetchFn(resource, {
+									...requestInit,
+									headers,
+									redirect: 'error',
+									signal: buildAttemptSignal()
+								});
 							}
-							if (!res.ok && !isStreamBody) {
+							if (!res.ok && !isStreamBody && !pipelineHandlesRetries) {
 								const info = classifyHttpStatus(
 									res.status,
 									res.headers.get('retry-after'),
@@ -1088,7 +1108,7 @@ export class ShowrunnerBrandedUploadManager {
 							return res;
 						},
 						{
-							maxAttempts: isStreamBody ? 1 : 4,
+							maxAttempts: isStreamBody || pipelineHandlesRetries ? 1 : 4,
 							baseDelayMs: 900,
 							maxDelayMs: 12_000,
 							signal
@@ -1125,7 +1145,7 @@ export class ShowrunnerBrandedUploadManager {
 					...(thumbnailBase64 ? { thumbnailBase64 } : {})
 				});
 				let stalledUpload = false;
-				const STALL_MS = 180_000;
+				const STALL_MS = 240_000;
 				const stallCheckTimer = setInterval(() => {
 					if (Date.now() - lastProgressAtMs > STALL_MS) {
 						stalledUpload = true;
@@ -1183,14 +1203,26 @@ export class ShowrunnerBrandedUploadManager {
 								);
 							}
 							const msg = err instanceof Error ? err.message : String(err);
-							// Treat genuine "already published" 409 conflicts as idempotent success,
-							// without swallowing other 409 errors such as CREATOR_DID_REQUIRED (#531).
+							// Treat genuine "already published / already been registered" 409 conflicts as
+							// idempotent success without swallowing other 409 errors such as CREATOR_DID_REQUIRED (#531).
 							const isAlreadyPublished =
-								!/CREATOR_DID_REQUIRED/i.test(msg) &&
-								((err instanceof RicHttpError && err.code === 'ALREADY_PUBLISHED') ||
-									/already published/i.test(msg) ||
-									(err instanceof RicHttpError && err.statusCode === 409 && !err.code));
+								err instanceof RicHttpError &&
+								err.statusCode === 409 &&
+								!/CREATOR_DID_REQUIRED/iu.test(msg) &&
+								(err.code === 'ALREADY_PUBLISHED' ||
+									/already published|already been registered|already exists/iu.test(msg));
 							if (isAlreadyPublished) {
+								if (!isCanonicalDid(uploaded.contentDid)) {
+									throw new ClassifiedError(
+										{
+											disposition: 'permanent',
+											code: 'PROVISIONAL_CONTENT_DID',
+											httpStatus: 409,
+											message: `RIC Gateway returned already-registered (409) for provisional draft ID ${uploaded.contentDid}; cannot register without a canonical did:webvh DID.`
+										},
+										err
+									);
+								}
 								return { mediaDid: uploaded.contentDid, contentDid: uploaded.contentDid };
 							}
 							if (/\b(408|429|5\d\d)\b|upstream 5|timeout|network|reset/i.test(msg)) {
@@ -1205,6 +1237,11 @@ export class ShowrunnerBrandedUploadManager {
 					{ maxAttempts: 3, baseDelayMs: 1_200, maxDelayMs: 8_000, signal }
 				);
 				brandedMediaDid = published.mediaDid || published.contentDid || uploaded.contentDid;
+				if (!brandedMediaDid || !brandedMediaDid.startsWith('did:')) {
+					throw new Error(
+						`Could not resolve canonical did:webvh mediaDid after publish (got ${brandedMediaDid || 'empty'}).`
+					);
+				}
 
 				touch({ phase: 'registering', percent: 98, message: 'Registering in Showrunner Branded Library…' });
 				const registerRes = await showrunnerApiFetch({
@@ -1213,7 +1250,7 @@ export class ShowrunnerBrandedUploadManager {
 						method: 'POST',
 						headers: { 'content-type': 'application/json' },
 						body: JSON.stringify({
-							originalContentDid,
+							originalContentDid: remoteAssignmentContentDid,
 							brandedMediaDid,
 							brandedFileHash: uploaded.fileHash,
 							brandedStorageKey: uploaded.storageKey,
@@ -1249,7 +1286,7 @@ export class ShowrunnerBrandedUploadManager {
 						method: 'POST',
 						headers: { 'content-type': 'application/json' },
 						body: JSON.stringify({
-							contentDids: [originalContentDid],
+							contentDids: [remoteAssignmentContentDid],
 							action: 'approve'
 						})
 					},
@@ -1264,6 +1301,20 @@ export class ShowrunnerBrandedUploadManager {
 				if (!approveRes.ok) {
 					const errBody = await approveRes.text().catch(() => '');
 					throw new Error(`Showrunner approve failed (HTTP ${approveRes.status}): ${errBody.slice(0, 180)}`);
+				}
+				const approveBody = (await approveRes.json().catch(() => ({}))) as {
+					success?: boolean;
+					data?: unknown;
+					error?: string;
+				};
+				if (
+					approveBody.success === false ||
+					(Array.isArray(approveBody.data) && approveBody.data.length === 0)
+				) {
+					throw new Error(
+						approveBody.error ||
+							`Showrunner approve matched 0 assignments for ${remoteAssignmentContentDid}; refusing to mark clip cloud-verified.`
+					);
 				}
 			}
 

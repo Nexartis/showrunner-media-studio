@@ -1314,9 +1314,13 @@
 
 	let healthAbort: AbortController | undefined;
 	let headerDownloadPoll: ReturnType<typeof setInterval> | null = null;
+	let lastConnectionProbeAt = 0;
 
-	async function probeDesktopConnection(): Promise<void> {
+	async function probeDesktopConnection(force = false): Promise<void> {
 		if (remote) return;
+		const now = Date.now();
+		if (!force && now - lastConnectionProbeAt < 15_000) return;
+		lastConnectionProbeAt = now;
 		try {
 			const res = await fetch('/api/local/showrunner/connection', {
 				headers: { accept: 'application/json' }
@@ -1366,8 +1370,16 @@
 		healthAbort = new AbortController();
 		void probeHealth(healthAbort.signal);
 		void resolveSelectionName();
-		void probeDesktopConnection();
+		void probeDesktopConnection(true);
 		void probeDesktopDownloads();
+		const handleConnectionFocus = () => {
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+			void probeDesktopConnection(false);
+		};
+		if (!remote && typeof window !== 'undefined') {
+			window.addEventListener('focus', handleConnectionFocus);
+			document.addEventListener('visibilitychange', handleConnectionFocus);
+		}
 		if (!remote) {
 			telemetryController = createOperatorTelemetryController({
 				initialStation: currentStation
@@ -1383,6 +1395,12 @@
 				}
 			}, 2500);
 		}
+		return () => {
+			if (!remote && typeof window !== 'undefined') {
+				window.removeEventListener('focus', handleConnectionFocus);
+				document.removeEventListener('visibilitychange', handleConnectionFocus);
+			}
+		};
 	});
 
 	onDestroy(() => {
@@ -1399,6 +1417,12 @@
 		agentOsStream = null;
 		if (headerDownloadPoll) clearInterval(headerDownloadPoll);
 		healthAbort?.abort();
+	});
+
+	$effect(() => {
+		if (desktopConnectOpen && !remote) {
+			void probeDesktopConnection(true);
+		}
 	});
 
 	function activeProjectId(): string | undefined {
@@ -1627,7 +1651,7 @@
 						hideTabs={true}
 						{desktopConnection}
 						onOpenConnect={() => (desktopConnectOpen = true)}
-						onRefreshConnection={() => void probeDesktopConnection()}
+						onRefreshConnection={() => void probeDesktopConnection(true)}
 						onDownloadSummaryChange={(next) => (downloadSummary = next)}
 					/>
 				{/if}
@@ -1643,7 +1667,9 @@
 			<ShowCompilerWorkspace
 				initialSubView={compilerSubView}
 				showrunnerBaseUrl={desktopConnection?.showrunnerBaseUrl ?? null}
+				desktopNeedsReconnect={Boolean(desktopConnection?.needsReconnect)}
 				onOpenConnect={remote ? undefined : () => (desktopConnectOpen = true)}
+				onRefreshConnection={remote ? undefined : () => void probeDesktopConnection(true)}
 				onActiveCompChange={(compId) => (activeShowCompId = compId)}
 				onDraftStateChange={(state) => (compilationDraftState = { dirty: state.dirty, busy: false })}
 				onNavigateStation={(st, options) => setStation(st as ShowrunnerStation, options)}
@@ -1771,7 +1797,7 @@
 			onConnected={(next) => {
 				desktopConnection = next;
 				pendingConnectSiteUrl = null;
-				if (next.connected) {
+				if (next.connected && !next.needsReconnect) {
 					setStation('inbox', { tab: 'downloads' });
 				}
 			}}
@@ -1785,7 +1811,7 @@
 				desktopConnection = next;
 				pendingPairing = null;
 				stationNotice = `Paired with ${siteOrigin}.`;
-				if (next.connected) {
+				if (next.connected && !next.needsReconnect) {
 					setStation('inbox', { tab: 'downloads' });
 				}
 			}}

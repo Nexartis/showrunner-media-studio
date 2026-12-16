@@ -96,7 +96,9 @@
 	interface Props {
 		initialSubView?: SubView;
 		showrunnerBaseUrl?: string | null;
+		desktopNeedsReconnect?: boolean;
 		onOpenConnect?: () => void;
+		onRefreshConnection?: () => void;
 		onActiveCompChange?: (compId: string | null) => void;
 		onDraftStateChange?: (state: { dirty: boolean; summary?: string }) => void;
 		onNavigateStation?: (station: string, options?: { finalReview?: boolean; projectId?: string; tab?: string }) => void;
@@ -107,7 +109,9 @@
 	let {
 		initialSubView = 'order',
 		showrunnerBaseUrl = null,
+		desktopNeedsReconnect = false,
 		onOpenConnect,
+		onRefreshConnection,
 		onActiveCompChange,
 		onDraftStateChange,
 		onNavigateStation,
@@ -2224,18 +2228,43 @@
 		if (closeAfter) expandedCueKey = null;
 	}
 
-	async function loadBroadcastState(poll = false) {
+	let lastChannelsBaseUrl: string | null = null;
+	let lastNeedsReconnect = false;
+
+	$effect(() => {
+		const nextBase = showrunnerBaseUrl?.replace(/\/+$/u, '').toLowerCase() ?? null;
+		const reconnected = lastNeedsReconnect && !desktopNeedsReconnect;
+		if (nextBase !== lastChannelsBaseUrl || reconnected) {
+			lastChannelsBaseUrl = nextBase;
+			broadcastChannels = [];
+			defaultChannelId = null;
+			if (nextBase && !desktopNeedsReconnect) {
+				void loadBroadcastState(false, true);
+			}
+		}
+		lastNeedsReconnect = desktopNeedsReconnect;
+	});
+
+	async function loadBroadcastState(poll = false, forceChannels = false) {
 		try {
+			const shouldFetchChannels =
+				!desktopNeedsReconnect && (forceChannels || broadcastChannels.length === 0);
 			const [statusRes, chRes] = await Promise.all([
 				showCompilerApi.fetchBroadcastStatus({ poll }),
-				broadcastChannels.length === 0 ? showCompilerApi.fetchBroadcastChannels() : Promise.resolve(null)
+				shouldFetchChannels ? showCompilerApi.fetchBroadcastChannels() : Promise.resolve(null)
 			]);
 			if (statusRes.ok && statusRes.data.records) {
 				broadcastRecords = statusRes.data.records;
 			}
-			if (chRes && chRes.ok) {
-				broadcastChannels = chRes.data.channels ?? [];
-				defaultChannelId = chRes.data.defaultChannelId ?? null;
+			if (chRes) {
+				if (chRes.ok) {
+					broadcastChannels = chRes.data.channels ?? [];
+					defaultChannelId = chRes.data.defaultChannelId ?? null;
+				} else if (chRes.status === 401 || chRes.data?.needsReconnect) {
+					broadcastChannels = [];
+					defaultChannelId = null;
+					onRefreshConnection?.();
+				}
 			}
 		} catch {
 			// non-fatal offline check
@@ -2377,10 +2406,16 @@
 		try {
 			const res = await showCompilerApi.attachBroadcastChannel({ compId, channelId, channelName });
 			if (!res.ok || !res.data.record) {
+				if (res.status === 401 || res.data?.needsReconnect) {
+					onRefreshConnection?.();
+				}
 				setStatus(res.data.message ?? res.data.error ?? 'Could not attach channel.', 'error');
 				return;
 			}
 			broadcastRecords = { ...broadcastRecords, [compId]: res.data.record };
+			if (res.data.record.channelAttachStatus === 'deferred_pending_hls') {
+				startBroadcastPoll(compId);
+			}
 			setStatus(res.data.record.message, 'ok');
 		} finally {
 			busy = false;
