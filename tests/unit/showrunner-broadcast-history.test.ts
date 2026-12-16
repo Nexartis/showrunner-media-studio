@@ -8,7 +8,7 @@ describe('resolveDefaultChannelOrigin', () => {
 			'https://musicvideochannel.ai'
 		);
 		expect(resolveDefaultChannelOrigin('https://dev.musicvideoshow.ai')).toBe(
-			'https://musicvideochannel.ai'
+			'https://dev.musicvideochannel.ai'
 		);
 	});
 

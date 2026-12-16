@@ -18,7 +18,7 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { areWebvhDidsEquivalent, deriveFallbackMediaDid } from '../../did/ocme-did.ts';
+import { areWebvhDidsEquivalent, deriveFallbackMediaDid, didEquivalenceKey } from '../../did/ocme-did.ts';
 
 import { auditProgramming, compileProgram, isProgrammingBlocker } from '../../../../scripts/dj-sets-program.mts';
 import {
@@ -219,6 +219,8 @@ const CORRECTION_TEXT_LIMITS: Record<string, number> = {
 	creatorName: 300,
 	creatorDid: 300,
 	contentDid: 300,
+	mediaDid: 300,
+	splitSheetDid: 300,
 	label: 200,
 	artist: 300,
 	genre: 120,
@@ -1545,13 +1547,21 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		]);
 		const info = statSync(draft);
 		const expectedFrames = expectedCompositeFrames(plan);
+		const hasXfade = Boolean(evidence?.hasVisualXfade) || expectedFrames !== Number(plan?.totalFrames ?? 0);
+		const frameTol = hasXfade ? 4 : 0;
+		const framesMatch =
+			evidence?.totalFrames === plan?.totalFrames ||
+			(typeof evidence?.totalFrames === 'number' &&
+				Math.abs(evidence.totalFrames - expectedFrames) <= frameTol);
+		const targetMatch =
+			evidence?.targetFrames === plan?.targetFrames || evidence?.targetFrames === expectedFrames;
 		const verified =
 			plan?.digest &&
 			evidence?.planDigest === plan.digest &&
 			evidence?.artifact?.bytes === info.size &&
 			evidence.artifact.mtimeMs === info.mtimeMs &&
-			(evidence.totalFrames === plan.totalFrames || evidence.totalFrames === expectedFrames) &&
-			(evidence.targetFrames === plan.targetFrames || evidence.targetFrames === expectedFrames);
+			framesMatch &&
+			targetMatch;
 		return {
 			rendered: true,
 			plan: verified ? plan : null,
@@ -1569,14 +1579,26 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	function expectedCompositeFrames(plan: any): number {
 		const segs = Array.isArray(plan?.segments) ? plan.segments : [];
 		if (segs.length === 0) return Number(plan?.totalFrames ?? 0);
-		let cur = 0;
+		// Mirror scripts/dj-sets-render-state.mts: skip pause segments and attach
+		// their frames to the preceding non-pause segment unless it uses visual xfade.
+		const entries: Array<{ frames: number; transitionOut: any }> = [];
 		for (let i = 0; i < segs.length; i += 1) {
-			const f = Number(segs[i]?.frameCount ?? 0);
-			if (i === 0) {
-				cur = f;
-				continue;
-			}
-			const prevTr = segs[i - 1]?.transitionOut;
+			const seg = segs[i];
+			if (seg?.kind === 'pause') continue;
+			const next = segs[i + 1];
+			const pauseFrames = next?.kind === 'pause' ? Number(next?.frameCount ?? 0) : 0;
+			const trOut = seg?.transitionOut;
+			const usesXfadeOut = Boolean(trOut?.visualEffect && trOut.visualEffect !== 'none');
+			entries.push({
+				frames: Number(seg?.frameCount ?? 0) + (usesXfadeOut ? 0 : pauseFrames),
+				transitionOut: trOut
+			});
+		}
+		if (entries.length === 0) return Number(plan?.totalFrames ?? 0);
+		let cur = entries[0]!.frames;
+		for (let i = 1; i < entries.length; i += 1) {
+			const f = entries[i]!.frames;
+			const prevTr = entries[i - 1]!.transitionOut;
 			const fx = prevTr?.visualEffect;
 			const rawXfade = Number(prevTr?.xfadeFrames ?? 0);
 			if (fx && fx !== 'none' && rawXfade > 0 && cur > 1 && f > 1) {
@@ -2176,6 +2198,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				title: e.title,
 				creatorName: e.creatorName,
 				contentDid: e.contentDid,
+				...(e.mediaDid ? { mediaDid: e.mediaDid } : {}),
+				...(e.sourceType ? { sourceType: e.sourceType } : {}),
 				durationSeconds: e.durationSeconds,
 				...(e.originAttribution ? { originAttribution: e.originAttribution } : {})
 			})),
@@ -2233,9 +2257,18 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		const base = replacementCatalog(inputs);
 		const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
 		const history = await readCachedBroadcastHistory(OUT);
+		const historyByEquiv = new Map<string, any>();
+		for (const [rawDid, stat] of Object.entries(history?.byContentDid ?? {})) {
+			historyByEquiv.set(rawDid, stat);
+			const eqKey = didEquivalenceKey(rawDid);
+			if (eqKey && !historyByEquiv.has(eqKey)) historyByEquiv.set(eqKey, stat);
+		}
 		const enrichedItems = await Promise.all(
 			(base.items ?? []).map(async (item: any) => {
-				const hist = item.contentDid ? history?.byContentDid?.[item.contentDid] : undefined;
+				const eqKey = item.contentDid ? didEquivalenceKey(item.contentDid) : '';
+				const hist = item.contentDid
+					? (historyByEquiv.get(item.contentDid) ?? (eqKey ? historyByEquiv.get(eqKey) : undefined))
+					: undefined;
 				const intel =
 					typeof item.sha256 === 'string'
 						? await readCachedMediaIntelligence(artifactRoot, item.sha256)
@@ -4329,7 +4362,12 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				}
 				const rendered = await readRenderedPlan(compId);
 				const master = await readMaster(compId, rendered);
-				if (!current.plan || current.plan.digest !== rendered.plan?.digest || !master?.profileCurrent) {
+				if (
+					!current.plan ||
+					current.plan.digest !== rendered.plan?.digest ||
+					!master?.profileCurrent ||
+					master.bound === false
+				) {
 					return jsonResponse(409, {
 						ok: false,
 						error: 'delivery_master_not_current',
@@ -4347,6 +4385,17 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						corrections: corrected.entries,
 						master
 					});
+					const [latestState, latestCorrected] = await Promise.all([
+						readJson(STATE_FILE),
+						readCorrections()
+					]);
+					if (latestState.revision !== revision || latestCorrected.revision !== corrected.revision) {
+						return jsonResponse(409, {
+							ok: false,
+							error: 'state_revision_mismatch',
+							revision: latestState.revision
+						});
+					}
 					const selection = buildRegisteredTrackList(current.plan, inputs.catalog, corrected.entries);
 					const csvText = showrunnerPlaylistCsv(current.plan.title, selection.entries);
 					// Ensure individual approved branded clips are also synced
@@ -4373,6 +4422,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							title: e.title,
 							creatorName: e.creatorName,
 							contentDid: e.contentDid,
+							...(e.mediaDid ? { mediaDid: e.mediaDid } : {}),
+							...(e.sourceType ? { sourceType: e.sourceType } : {}),
 							durationSeconds: e.durationSeconds,
 							...(e.originAttribution ? { originAttribution: e.originAttribution } : {})
 						})),
@@ -4690,22 +4741,16 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						let wheel = null;
 						if (url.searchParams.get('handoff') === '1') {
 							const production = await readRenderedPlan(compId!);
-							const review = await readRenderedPlan(compId!, true);
 							const exactProduction =
 								production.plan?.digest === digest ? await readMaster(compId!, production) : null;
-							const exactReview =
-								review.plan?.digest === digest ? await readMaster(compId!, review, 'broadcast', true) : null;
 							const master =
-								exactProduction?.profileCurrent && exactProduction.bound
-									? exactProduction
-									: exactReview?.profileCurrent && exactReview.bound
-										? exactReview
-										: null;
+								exactProduction?.profileCurrent && exactProduction.bound ? exactProduction : null;
 							if (!master) {
 								return jsonResponse(409, {
 									ok: false,
 									error: 'delivery_master_not_current',
-									message: 'Render the current saved order with the house mastering profile before preparing its handoff.'
+									message:
+										'Render and master the current saved order for broadcast before preparing its handoff (review renders cannot be published).'
 								});
 							}
 							wheel = {
@@ -5012,36 +5057,40 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						jobs: busy.map((compId) => ({ compId, log: activeRenders.get(compId)?.log ?? null }))
 					});
 				}
-				// Only hydrate cloud-evicted source clips for comps that actually require a render step
-				const compsNeedingRender = jobs
-					.filter(({ steps }) => steps.some((s) => s.kind === 'render'))
-					.map(({ compId }) => compId);
-				let activeCatalog = inputs.catalog;
-				if (compsNeedingRender.length > 0) {
-					const hydratedCount = await hydrateMissingCloudSources(compsNeedingRender, plans, activeCatalog);
-					if (hydratedCount > 0) {
-						activeCatalog = (await programmingInputs()).catalog;
-					}
-				}
-				const technicalIssues = compsNeedingRender.flatMap((compId) =>
-					sourceProblems(plans.get(compId)!.plan, activeCatalog, {
-						allowCloudBacked: false
-					}).map((issue) => ({ ...issue, compId }))
-				);
-				if (technicalIssues.length) {
-					return jsonResponse(422, {
-						ok: false,
-						error: 'render_source_preflight_failed',
-						message: technicalIssues[0].message,
-						issues: technicalIssues
-					});
-				}
+				// Reserve activeRenders BEFORE awaiting multi-GB cloud hydration to prevent
+				// overlapping POST /render requests from spawning duplicate ffmpeg workers.
 				const reservation: { log: string | null; local: boolean } = { log: null, local: true };
 				for (const compId of selectedWork) activeRenders.set(compId, reservation);
 				const release = () => {
-					for (const compId of selectedWork) activeRenders.delete(compId);
+					for (const compId of selectedWork) {
+						if (activeRenders.get(compId) === reservation) activeRenders.delete(compId);
+					}
 				};
 				try {
+					const compsNeedingRender = jobs
+						.filter(({ steps }) => steps.some((s) => s.kind === 'render'))
+						.map(({ compId }) => compId);
+					let activeCatalog = inputs.catalog;
+					if (compsNeedingRender.length > 0) {
+						const hydratedCount = await hydrateMissingCloudSources(compsNeedingRender, plans, activeCatalog);
+						if (hydratedCount > 0) {
+							activeCatalog = (await programmingInputs()).catalog;
+						}
+					}
+					const technicalIssues = compsNeedingRender.flatMap((compId) =>
+						sourceProblems(plans.get(compId)!.plan, activeCatalog, {
+							allowCloudBacked: false
+						}).map((issue) => ({ ...issue, compId }))
+					);
+					if (technicalIssues.length) {
+						release();
+						return jsonResponse(422, {
+							ok: false,
+							error: 'render_source_preflight_failed',
+							message: technicalIssues[0].message,
+							issues: technicalIssues
+						});
+					}
 					const at = new Date().toISOString();
 					const stamp = at.replaceAll(/[:.]/gu, '-');
 					const jobDir = join(OUT, 'render-jobs');

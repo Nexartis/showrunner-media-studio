@@ -13,8 +13,11 @@
  * Everything here is pure. Refusals are loud and classified.
  */
 
-/** Registry shares always sum to this total. */
+/** Legacy Registry share total (integer percent). */
 export const REGISTRY_SHARE_TOTAL = 100;
+/** Migration 0076 canonical Registry basis-points share total (100% = 10,000 bps). */
+export const REGISTRY_BPS_SHARE_TOTAL = 10_000;
+export type RegistryShareScale = typeof REGISTRY_SHARE_TOTAL | typeof REGISTRY_BPS_SHARE_TOTAL;
 /** Percentage units: 100% at four decimal places == 1,000,000 units. */
 export const PERCENT_TOTAL_UNITS = 1_000_000;
 /** One Registry integer share expressed in percentage units. */
@@ -106,7 +109,8 @@ function toUnits(allocation: SplitSheetAllocation, index: number): number {
  * Throws `SplitShareError('split_entry_invalid')` for a malformed entry.
  */
 export function splitSheetToRegistryShares(
-	allocations: readonly SplitSheetAllocation[]
+	allocations: readonly SplitSheetAllocation[],
+	shareScale: RegistryShareScale = REGISTRY_SHARE_TOTAL
 ): RegistryShareSheet {
 	if (allocations.length === 0) {
 		throw new SplitShareError(
@@ -118,7 +122,7 @@ export function splitSheetToRegistryShares(
 
 	const working: WorkingShare[] = allocations.map((allocation, index) => {
 		const units = toUnits(allocation, index);
-		const numerator = units * REGISTRY_SHARE_TOTAL;
+		const numerator = units * shareScale;
 		const floor = Math.floor(numerator / PERCENT_TOTAL_UNITS);
 		return {
 			index,
@@ -139,7 +143,7 @@ export function splitSheetToRegistryShares(
 	}
 
 	const floorTotal = working.reduce((sum, share) => sum + share.integerShare, 0);
-	const seats = REGISTRY_SHARE_TOTAL - floorTotal;
+	const seats = shareScale - floorTotal;
 	if (seats < 0 || seats > working.length) {
 		throw new SplitShareError(
 			'split_integer_total_unbalanced',
@@ -161,10 +165,10 @@ export function splitSheetToRegistryShares(
 	}
 
 	const totalIntegerShares = working.reduce((sum, share) => sum + share.integerShare, 0);
-	if (totalIntegerShares !== REGISTRY_SHARE_TOTAL) {
+	if (totalIntegerShares !== shareScale) {
 		throw new SplitShareError(
 			'split_integer_total_unbalanced',
-			`Registry integer shares total ${totalIntegerShares}; expected ${REGISTRY_SHARE_TOTAL}`,
+			`Registry integer shares total ${totalIntegerShares}; expected ${shareScale}`,
 			{ expectedUnits: PERCENT_TOTAL_UNITS, actualUnits }
 		);
 	}

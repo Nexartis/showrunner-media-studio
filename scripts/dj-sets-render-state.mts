@@ -39,14 +39,17 @@ async function readJson<T>(file: string): Promise<T> {
 	return JSON.parse(await readFile(file, 'utf8')) as T;
 }
 
+const FFMPEG_BIN = process.env.MEDIA_STUDIO_FFMPEG_PATH?.trim() || 'ffmpeg';
+const FFPROBE_BIN = process.env.MEDIA_STUDIO_FFPROBE_PATH?.trim() || 'ffprobe';
+
 async function ffmpeg(args: string[]): Promise<void> {
-	await run('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', ...args], {
+	await run(FFMPEG_BIN, ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', ...args], {
 		maxBuffer: 16 * 1024 * 1024
 	});
 }
 
 async function probeStreams<T>(path: string, options: string[] = []): Promise<T[]> {
-	const { stdout } = await run('ffprobe', [
+	const { stdout } = await run(FFPROBE_BIN, [
 		'-v',
 		'error',
 		...options,
@@ -278,7 +281,7 @@ export async function renderComp(
 		const renderer = createHash('sha256')
 			.update(await readFile(fileURLToPath(import.meta.url)))
 			.digest('hex');
-		const { stdout: ffmpegBuild } = await run('ffmpeg', ['-version']);
+		const { stdout: ffmpegBuild } = await run(FFMPEG_BIN, ['-version']);
 		let reused = 0;
 		let rendered = 0;
 		for (const [index, segment] of plan.segments.entries()) {
@@ -590,6 +593,7 @@ export async function renderComp(
 			fps: plan.fps,
 			totalFrames: Number(video.nb_read_packets),
 			targetFrames: effectiveTargetFrames,
+			hasVisualXfade,
 			generatedSeconds: plan.generatedSeconds,
 			planDigest: plan.digest,
 			pcm: {
@@ -654,7 +658,7 @@ async function main(): Promise<void> {
 			}) }
 		);
 		console.log(
-			`rendered ${basename(path)} frames=${plan.totalFrames} exact=true digest=${plan.digest}`
+			`rendered ${basename(path)} frames=${Number(video.nb_read_packets)} target=${effectiveTargetFrames} exact=${!hasVisualXfade} digest=${plan.digest}`
 		);
 	} finally {
 		await release();

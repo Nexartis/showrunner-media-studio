@@ -37,9 +37,12 @@ function arg(name: string): string | undefined {
 	return inline ? inline.split('=').slice(1).join('=') : undefined;
 }
 
+const FFMPEG_BIN = process.env.MEDIA_STUDIO_FFMPEG_PATH?.trim() || 'ffmpeg';
+const FFPROBE_BIN = process.env.MEDIA_STUDIO_FFPROBE_PATH?.trim() || 'ffprobe';
+
 async function measureLoudness(input: string, target: { I: number; TP: number; LRA: number }) {
 	const { stderr } = await run(
-		'ffmpeg',
+		FFMPEG_BIN,
 		[
 			'-nostdin',
 			'-hide_banner',
@@ -77,13 +80,15 @@ type RenderEvidence = {
 	planDigest: string;
 	fps: number;
 	targetFrames: number;
+	totalFrames?: number;
+	hasVisualXfade?: boolean;
 	pcm?: { path: string; samples: number; sampleRate: number; bytes?: number; mtimeMs?: number };
 	audioMix?: Record<string, number>;
 	artifact?: { bytes: number; mtimeMs: number };
 };
 
 async function readStreams(path: string) {
-	const { stdout } = await run('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', path]);
+	const { stdout } = await run(FFPROBE_BIN, ['-v', 'error', '-show_streams', '-of', 'json', path]);
 	return (
 		JSON.parse(stdout) as {
 			streams: Array<{
@@ -180,7 +185,7 @@ async function masterOne(
 				`:measured_I=${m.input_i}:measured_TP=${m.input_tp}:measured_LRA=${m.input_lra}` +
 				`:measured_thresh=${m.input_thresh}:offset=${m.target_offset}:linear=true${limiter},${audioFormat}`;
 			await run(
-				'ffmpeg',
+				FFMPEG_BIN,
 				[
 					'-nostdin',
 					'-y',
@@ -239,16 +244,25 @@ async function masterOne(
 		}
 		const picture = streams.find(({ codec_type }) => codec_type === 'video');
 		const audio = streams.find(({ codec_type }) => codec_type === 'audio');
+		const frameTolerance = evidence.hasVisualXfade ? 4 : 0;
+		const expectedFrames =
+			evidence.hasVisualXfade && typeof evidence.totalFrames === 'number' && evidence.totalFrames > 0
+				? evidence.totalFrames
+				: evidence.targetFrames;
+		const pictureFramesOk =
+			Boolean(picture) &&
+			Math.abs(Number(picture!.nb_frames) - expectedFrames) <= frameTolerance &&
+			Math.abs(picture!.duration_ts - expectedFrames) <= frameTolerance;
+		const audioDurationTolerance = evidence.hasVisualXfade ? Math.ceil((4 * rate) / evidence.fps) : 0;
 		if (
 			!picture ||
-			Number(picture.nb_frames) !== evidence.targetFrames ||
-			picture.duration_ts !== evidence.targetFrames ||
+			!pictureFramesOk ||
 			picture.time_base !== `1/${evidence.fps}` ||
 			picture.start_pts !== 0 ||
 			!audio ||
 			audio.sample_rate !== String(rate) ||
 			audio.channels !== 2 ||
-			audio.duration_ts !== samples ||
+			Math.abs(audio.duration_ts - samples) > audioDurationTolerance ||
 			audio.start_pts !== 0 ||
 			audio.time_base !== `1/${rate}`
 		)

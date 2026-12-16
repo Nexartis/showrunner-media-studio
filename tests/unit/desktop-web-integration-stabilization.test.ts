@@ -6,7 +6,15 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { didLookupCandidates, parseOcmeWebvhDid } from '../../src/lib/did/ocme-did';
+import {
+	areWebvhDidsEquivalent,
+	decodeBase58Btc,
+	didEquivalenceKey,
+	didLookupCandidates,
+	isResolvableOcmeDid,
+	isShowrunnerSiteDid,
+	parseOcmeWebvhDid
+} from '../../src/lib/did/ocme-did';
 import {
 	buildDesktopAuthHeaders,
 	buildDesktopCookieHeader,
@@ -816,5 +824,73 @@ describe('desktop-to-web integration stabilization (2026-12-16)', () => {
 		const ok = await mgr.attachChannel({ outDir, compId: 'comp-73', channelId: 'ch-1', channelName: 'AIMVC', fetchFn });
 		expect(ok.phase).toBe('published_to_broadcaster');
 		expect(ok.channelAttachStatus).toBe('published');
+	});
+
+	it('normalizes split-sheet/play-record entity aliases, fixes all-1 base58btc decode, and requires dotted domains', () => {
+		expect(
+			areWebvhDidsEquivalent(
+				`did:webvh:${VALID_SCID}:did.ocmeregistry.com:splitsheet:ss-1`,
+				'did:webvh:prod.ocmeregistry.com:split-sheet:ss-1'
+			)
+		).toBe(true);
+		expect(didEquivalenceKey('did:webvh:did.ocmeregistry.com:play-record:pr-1')).toBe(
+			'did:webvh:did.ocmeregistry.com:playrecord:pr-1'
+		);
+		expect(Array.from(decodeBase58Btc('111') ?? [])).toEqual([0, 0, 0]);
+		expect(isShowrunnerSiteDid('did:webvh:local:showrunner:aimv:site:aimv')).toBe(false);
+		expect(isResolvableOcmeDid('did:webvh:local:content:abc')).toBe(false);
+	});
+
+	it('extracts frozenLineup from bc.items[i].frozenLineup without double-counting known playlists', async () => {
+		const { getBroadcastHistory } = await import('../../src/lib/server/showrunner-broadcast-history');
+		const email = 'hist-frozen@musicvideoshow.ai';
+		clearDesktopSessionNeedsReconnect(email);
+		writeFileSync(sessionPath, JSON.stringify(makeSession({ email })));
+		const outDir = join(workDir, 'hist-out');
+		const plDid = `did:webvh:${VALID_SCID}:did.ocmeregistry.com:playlist:pl-1`;
+		const trackDid = `did:webvh:${VALID_SCID}:did.ocmeregistry.com:content:trk-1`;
+		const bcDid = `did:webvh:${VALID_SCID}:did.ocmeregistry.com:broadcast:bc-1`;
+		const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+			const url = String(input);
+			if (url.includes('/api/showrunner/playlists') && !url.includes('/airings')) {
+				return Response.json({
+					success: true,
+					data: [{ id: plDid, playlistDid: plDid, title: 'Show 1', broadcastSchedule: [{ contentDid: trackDid, order: 1, title: 'Track 1', creatorName: 'Artist', durationSeconds: 180 }] }]
+				});
+			}
+			if (url.includes('/airings')) {
+				return Response.json({ success: true, data: { records: [] } });
+			}
+			if (url.includes('/favorites')) {
+				return Response.json({ success: true, data: [] });
+			}
+			if (url.endsWith('/api/broadcasts')) {
+				return Response.json({
+					success: true,
+					data: [
+						{
+							id: bcDid,
+							name: 'Show 1',
+							items: [
+								{
+									playlistId: plDid,
+									frozenLineup: [
+										{ position: 1, contentDid: trackDid, title: 'Track 1', creatorName: 'Artist', durationSeconds: 180 }
+									]
+								}
+							]
+						}
+					]
+				});
+			}
+			if (url.endsWith('/api/broadcasts/schedule/weekly')) {
+				return Response.json({ success: true, slots: [] });
+			}
+			return new Response('not found', { status: 404 });
+		});
+
+		const snap = await getBroadcastHistory({ outDir, forceRefresh: true, fetchImpl });
+		expect(snap.byContentDid[trackDid]).toBeDefined();
+		expect(snap.byContentDid[trackDid]?.playlistAppearances).toBe(1);
 	});
 });

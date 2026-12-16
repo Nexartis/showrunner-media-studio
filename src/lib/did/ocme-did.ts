@@ -112,10 +112,13 @@ export function decodeBase58Btc(raw: string): Uint8Array | null {
 		}
 	}
 
-	// Preserve leading base58 '1' zero bytes
+	// Preserve leading base58 '1' zero bytes (without an extra trailing 0 for all-'1' inputs)
 	let leadingZeros = 0;
 	while (leadingZeros < input.length && input[leadingZeros] === '1') {
 		leadingZeros += 1;
+	}
+	if (leadingZeros === input.length) {
+		return new Uint8Array(leadingZeros);
 	}
 
 	const out = new Uint8Array(leadingZeros + bytes.length);
@@ -345,7 +348,13 @@ export function canonicalizeDidForEquivalence(did: string): string {
 	if (parsed.isSiteDid && parsed.siteSlug) {
 		return `did:webvh:${domain}:showrunner:${parsed.entityId}:site:${parsed.siteSlug}`;
 	}
-	return `did:webvh:${domain}:${parsed.entityType}:${parsed.entityId}`;
+	const canonicalEntity =
+		parsed.entityType === 'split-sheet'
+			? 'splitsheet'
+			: parsed.entityType === 'play-record'
+				? 'playrecord'
+				: parsed.entityType;
+	return `did:webvh:${domain}:${canonicalEntity}:${parsed.entityId}`;
 }
 
 /**
@@ -464,7 +473,7 @@ export function isCanonicalBroadcasterDid(value: unknown): value is string {
 export function isShowrunnerSiteDid(value: unknown): value is string {
 	if (typeof value !== 'string') return false;
 	const parsed = parseOcmeWebvhDid(value);
-	return Boolean(parsed && parsed.isSiteDid);
+	return Boolean(parsed && parsed.isSiteDid && parsed.domain.includes('.'));
 }
 
 /** General dual-read resolvable OCME DID validator (standard entities, site DIDs, or `did:ocme:external:*`). */
@@ -473,7 +482,7 @@ export function isResolvableOcmeDid(value: unknown): value is string {
 	const trimmed = value.trim();
 	if (OCME_LEGACY_EXTERNAL_DID_PATTERN.test(trimmed)) return true;
 	const parsed = parseOcmeWebvhDid(trimmed);
-	if (!parsed) return false;
+	if (!parsed || !parsed.domain.includes('.')) return false;
 	if (parsed.isSiteDid) return true;
 	return SUPPORTED_OCME_ENTITY_SEGMENTS.has(parsed.entityType);
 }

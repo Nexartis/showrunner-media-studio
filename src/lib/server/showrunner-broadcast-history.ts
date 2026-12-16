@@ -23,6 +23,7 @@ import { dirname, join } from 'node:path';
 import { areWebvhDidsEquivalent, didEquivalenceKey } from '../did/ocme-did';
 import { resolveCompanionChannelOrigin } from '../showrunner/canonical-hosts';
 import {
+	absorbDesktopSetCookieRotation,
 	buildDesktopAuthHeaders,
 	ensureFreshDesktopSession,
 	readStoredDesktopSession,
@@ -314,9 +315,37 @@ export async function getBroadcastHistory(
 
 	const fetcher = options.fetchImpl ?? fetch;
 	const refreshed = await ensureFreshDesktopSession({ session: stored, fetchFn: fetcher });
-	let activeSession = refreshed.ok ? refreshed.session : stored;
-	const baseUrl = (activeSession.showrunnerBaseUrl ?? '').replace(/\/+$/u, '');
 	const warnings: string[] = [];
+	if (!refreshed.ok) {
+		const warnMsg =
+			refreshed.message || 'Showrunner session expired. Reconnect in Settings to refresh broadcast history.';
+		if (cached) {
+			return {
+				...cached,
+				source: 'cache',
+				warnings: [...cached.warnings, warnMsg]
+			};
+		}
+		return {
+			schema: BROADCAST_HISTORY_SCHEMA,
+			fetchedAt: new Date().toISOString(),
+			showrunnerBaseUrl: (stored.showrunnerBaseUrl ?? '').replace(/\/+$/u, ''),
+			source: 'offline',
+			warnings: [warnMsg],
+			totals: {
+				episodes: 0,
+				publishedEpisodes: 0,
+				uniqueTrackedContentDids: 0,
+				totalVerifiedAirings: 0,
+				favorites: 0
+			},
+			favorites: [],
+			episodes: [],
+			byContentDid: {}
+		};
+	}
+	let activeSession = refreshed.session;
+	const baseUrl = (activeSession.showrunnerBaseUrl ?? '').replace(/\/+$/u, '');
 	const fetchShowrunnerGet = async (url: string): Promise<Response> => {
 		let refreshedOn401 = false;
 		return withRetry(
@@ -326,6 +355,7 @@ export async function getBroadcastHistory(
 					redirect: 'error',
 					signal: AbortSignal.timeout(15_000)
 				});
+				activeSession = absorbDesktopSetCookieRotation(res, activeSession);
 				if (res.status === 401 && !refreshedOn401) {
 					refreshedOn401 = true;
 					await res.body?.cancel().catch(() => undefined);
@@ -340,6 +370,7 @@ export async function getBroadcastHistory(
 							redirect: 'error',
 							signal: AbortSignal.timeout(15_000)
 						});
+						activeSession = absorbDesktopSetCookieRotation(res, activeSession);
 					}
 				}
 				if (!res.ok) {
@@ -660,9 +691,18 @@ export async function getBroadcastHistory(
 		const slotHits =
 			(bKey ? (weeklySlotsByBroadcastId.get(bKey) ?? 0) : 0) ||
 			(pKey ? (weeklySlotsByPlaylistDid.get(pKey) ?? 0) : 0);
-		const frozen = Array.isArray(bc.frozenLineup)
+		// Registry / Broadcaster GET /api/broadcasts stores frozenLineup under bc.items[i].frozenLineup;
+		// accept top-level bc.frozenLineup only when present and non-empty.
+		const topFrozen = Array.isArray(bc.frozenLineup)
 			? (bc.frozenLineup as Array<Record<string, unknown>>)
 			: [];
+		const nestedFrozen = items.flatMap((it) =>
+			Array.isArray(it.frozenLineup) ? (it.frozenLineup as Array<Record<string, unknown>>) : []
+		);
+		const frozen = topFrozen.length > 0 ? topFrozen : nestedFrozen;
+		const alreadyTrackedPlaylist = Boolean(
+			pDid && knownEpisodePlaylistDids.has(didEquivalenceKey(pDid))
+		);
 		const epFacets = extractContextualFacets(title);
 		const parsedFrozenTracks: HistoricalTrackEntry[] = [];
 		for (let idx = 0; idx < frozen.length; idx += 1) {
@@ -681,7 +721,7 @@ export async function getBroadcastHistory(
 				...(typeof row.xHandle === 'string' && row.xHandle.trim() ? { handle: row.xHandle.trim() } : {})
 			});
 			const entry = touchContent(did, trTitle, trCreator);
-			if (bId) entry.playlistIds.add(`channel:${bId}`);
+			if (bId && !alreadyTrackedPlaylist) entry.playlistIds.add(`channel:${bId}`);
 			entry.episodeTitles.add(title);
 			for (const s of epFacets.seasons) entry.seasonalTags.add(s);
 			for (const s of extractContextualFacets(trTitle).seasons) entry.seasonalTags.add(s);

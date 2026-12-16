@@ -4,7 +4,10 @@ import { constants, createReadStream } from 'node:fs';
 import { copyFile, link, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-const mediaDid = /^did:[a-z0-9]+:[^\s]+$/u;
+const didPattern = /^did:[a-z0-9-]+:[^\s]+$/u;
+const forbiddenApexDid = /^did:webvh:(?:www\.)?ocmeregistry\.com:/iu;
+/** @param {string} value */
+const isValidDid = (value) => didPattern.test(value) && !forbiddenApexDid.test(value);
 /** @param {unknown} value */
 const clean = (value) => (typeof value === 'string' ? value.trim() : '');
 /** @param {unknown} value */
@@ -51,10 +54,15 @@ function buildCueSheet(plan, catalog, corrections) {
 		if (kind !== 'clip') return cue;
 		const contentDid = value('contentDid');
 		const creatorDid = value('creatorDid');
+		const mediaDid = value('mediaDid');
+		const splitSheetDid = value('splitSheetDid');
+		const sourceType = value('sourceType');
+		const originAttribution =
+			correction?.originAttribution ?? item?.originAttribution ?? undefined;
 		const creatorName = value('creatorName') || value('artist');
 		const missing = [
-			...(!mediaDid.test(contentDid) ? ['content DID'] : []),
-			...(!mediaDid.test(creatorDid) ? ['creator DID'] : []),
+			...(!isValidDid(contentDid) ? ['content DID'] : []),
+			...(!isValidDid(creatorDid) ? ['creator DID'] : []),
 			...(!creatorName ? ['creator name'] : []),
 			...(correction?.review?.state === 'sent_back' ? ['review'] : [])
 		];
@@ -73,6 +81,10 @@ function buildCueSheet(plan, catalog, corrections) {
 			order: ++order,
 			contentDid,
 			creatorDid,
+			...(mediaDid ? { mediaDid } : {}),
+			...(splitSheetDid ? { splitSheetDid } : {}),
+			...(sourceType ? { sourceType } : {}),
+			...(originAttribution !== undefined ? { originAttribution } : {}),
 			creatorName,
 			handle: value('handle'),
 			genre: value('genre'),

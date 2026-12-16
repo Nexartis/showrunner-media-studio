@@ -127,6 +127,9 @@ export function resolveCompanionChannelOrigin(showrunnerBaseUrl: string): string
 	if (!trimmed) return '';
 	try {
 		const host = new URL(trimmed).hostname.toLowerCase();
+		if (host === 'dev.musicvideoshow.ai' || (host.startsWith('dev.') && host.endsWith('.musicvideoshow.ai'))) {
+			return 'https://dev.musicvideochannel.ai';
+		}
 		if (host === 'musicvideoshow.ai' || host.endsWith('.musicvideoshow.ai')) {
 			return 'https://musicvideochannel.ai';
 		}

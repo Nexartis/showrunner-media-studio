@@ -422,7 +422,9 @@ export function exportStudioProfileBundle(
 		state: readJsonSafe(join(compilerDir, 'state-v2.json')),
 		enrichedMetadata: readJsonSafe(join(compilerDir, 'enriched-metadata-library-v1.json')),
 		corrections: readJsonSafe(join(compilerDir, 'corrections-v1.json')),
-		broadcastHistory: readJsonSafe(join(compilerDir, 'broadcast-history-v1.json')),
+		broadcastHistory:
+			readJsonSafe(join(compilerDir, 'broadcast-history.json')) ??
+			readJsonSafe(join(compilerDir, 'broadcast-history-v1.json')),
 		evictedLedger: readJsonSafe(join(intakeRoot, 'evicted-intake-ledger.json'))
 	};
 
@@ -783,7 +785,7 @@ export function importStudioProfileBundle(
 	const supportMap: Array<[keyof StudioProfileBundlePayload['showCompiler'], string]> = [
 		['enrichedMetadata', join(compilerDir, 'enriched-metadata-library-v1.json')],
 		['corrections', join(compilerDir, 'corrections-v1.json')],
-		['broadcastHistory', join(compilerDir, 'broadcast-history-v1.json')],
+		['broadcastHistory', join(compilerDir, 'broadcast-history.json')],
 		['evictedLedger', join(intakeRoot, 'evicted-intake-ledger.json')]
 	];
 	for (const [key, dest] of supportMap) {

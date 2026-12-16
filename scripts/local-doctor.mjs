@@ -6,6 +6,10 @@ const candidateOrigins = [
 	process.env.MEDIA_STUDIO_ORIGIN,
 	process.env.MEDIA_STUDIO_PORT ? `http://127.0.0.1:${process.env.MEDIA_STUDIO_PORT}` : null,
 	process.env.MEDIA_STUDIO_PORT ? `http://localhost:${process.env.MEDIA_STUDIO_PORT}` : null,
+	'http://127.0.0.1:5191',
+	'http://localhost:5191',
+	'http://127.0.0.1:5180',
+	'http://localhost:5180',
 	'http://localhost:5173',
 	'http://127.0.0.1:5173',
 	'http://localhost:5176',
@@ -40,9 +44,13 @@ for (const origin of candidateOrigins) {
 			signal: AbortSignal.timeout(1500)
 		});
 		if (res.ok) {
-			healthResponse = res;
-			healthBody = await res.json();
-			break;
+			const parsed = await res.json().catch(() => null);
+			const svc = parsed?.data?.service;
+			if (svc === 'musicvideoshow-media-studio' || svc === 'showrunner-media-studio') {
+				healthResponse = res;
+				healthBody = parsed;
+				break;
+			}
 		}
 	} catch (err) {
 		healthError = err;
