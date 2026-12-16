@@ -275,7 +275,50 @@ function readCachedAnalysis(artifactRoot: string | undefined, sha256: string): B
 
 const EXPLICIT_TITLE_RE = /\b(fuck|fucking|shit|bitch|bitches|cunt|nigg|whore|slut|porn|xxx)\b/iu;
 
-function computeContextFlags(input: {
+export interface VideoStreamProbeLike {
+	width?: number;
+	height?: number;
+	tags?: { rotate?: string | number };
+	side_data_list?: Array<{ rotation?: string | number }>;
+}
+
+/**
+ * Resolve true display dimensions after accounting for container rotation
+ * metadata (QuickTime / MP4 Display Matrix `side_data_list[].rotation` or
+ * legacy `tags.rotate`). Quarter-turn rotations (90° / 270°) swap coded width
+ * and height so a rotated 1080×1920 landscape `.mov` reports 1920×1080 (16:9).
+ */
+export function resolveDisplayDimensions(stream: VideoStreamProbeLike | undefined): {
+	width: number | null;
+	height: number | null;
+} {
+	const rawWidth = typeof stream?.width === 'number' && stream.width > 0 ? stream.width : null;
+	const rawHeight = typeof stream?.height === 'number' && stream.height > 0 ? stream.height : null;
+	if (rawWidth === null || rawHeight === null) {
+		return { width: rawWidth, height: rawHeight };
+	}
+	let rotationDegrees = 0;
+	if (Array.isArray(stream?.side_data_list)) {
+		for (const sideData of stream.side_data_list) {
+			const parsed = Number(sideData?.rotation);
+			if (Number.isFinite(parsed) && parsed !== 0) {
+				rotationDegrees = parsed;
+				break;
+			}
+		}
+	}
+	if (rotationDegrees === 0 && stream?.tags?.rotate !== undefined) {
+		const parsed = Number(stream.tags.rotate);
+		if (Number.isFinite(parsed)) rotationDegrees = parsed;
+	}
+	const normalized = ((Math.round(rotationDegrees) % 360) + 360) % 360;
+	if (normalized === 90 || normalized === 270) {
+		return { width: rawHeight, height: rawWidth };
+	}
+	return { width: rawWidth, height: rawHeight };
+}
+
+export function computeContextFlags(input: {
 	title: string;
 	durationSeconds: number | null;
 	width: number | null;
@@ -296,7 +339,9 @@ function computeContextFlags(input: {
 		flags.push('missing_audio_stream');
 	}
 	if (input.width !== null && input.height !== null) {
-		if (input.width < 1280 || input.height < 720) flags.push('below_720p');
+		const shortSide = Math.min(input.width, input.height);
+		const longSide = Math.max(input.width, input.height);
+		if (shortSide < 720 || longSide < 1280) flags.push('below_720p');
 		if (input.height > input.width) flags.push('vertical_aspect');
 	}
 	return flags;
@@ -422,7 +467,7 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 				'-v',
 				'error',
 				'-show_entries',
-				'format=duration:stream=codec_type,codec_name,width,height',
+				'format=duration:stream=codec_type,codec_name,width,height:stream_tags=rotate:stream_side_data=rotation',
 				'-of',
 				'json',
 				filePath
@@ -470,20 +515,21 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 		try {
 			const parsed = JSON.parse(result.stdout) as {
 				format?: { duration?: string };
-				streams?: Array<{
-					codec_type?: string;
-					codec_name?: string;
-					width?: number;
-					height?: number;
-				}>;
+				streams?: Array<
+					VideoStreamProbeLike & {
+						codec_type?: string;
+						codec_name?: string;
+					}
+				>;
 			};
 			const video = parsed.streams?.find((stream) => stream.codec_type === 'video');
 			const audio = parsed.streams?.find((stream) => stream.codec_type === 'audio');
 			const duration = Number(parsed.format?.duration);
+			const display = resolveDisplayDimensions(video);
 			probeResult = {
 				durationSeconds: Number.isFinite(duration) && duration > 0 ? duration : null,
-				width: video?.width ?? null,
-				height: video?.height ?? null,
+				width: display.width,
+				height: display.height,
 				codec: video?.codec_name ?? null,
 				audioCodec: audio?.codec_name ?? null,
 				error: null

@@ -19,7 +19,45 @@ export const BRANDING_CONTENT_TAG_LABELS: Record<BrandingContentTag, string> = {
 	episodic_short: 'Episodic Short'
 };
 
+export const BRANDING_CONTEXT_FLAGS = [
+	'explicit_title_review',
+	'duration_over_10m',
+	'duration_under_30s',
+	'missing_audio_stream',
+	'below_720p',
+	'vertical_aspect',
+	'probe_error'
+] as const;
+export type BrandingContextFlag = (typeof BRANDING_CONTEXT_FLAGS)[number];
+
 const CONTENT_TAG_SET = new Set<string>(BRANDING_CONTENT_TAGS);
+const CONTEXT_FLAG_SET = new Set<string>(BRANDING_CONTEXT_FLAGS);
+
+export function normalizeBrandingContextFlags(
+	raw: readonly unknown[] | undefined | null
+): BrandingContextFlag[] {
+	if (!Array.isArray(raw)) return [];
+	const out: BrandingContextFlag[] = [];
+	for (const entry of raw) {
+		const value = String(entry ?? '')
+			.trim()
+			.toLowerCase();
+		if (CONTEXT_FLAG_SET.has(value) && !out.includes(value as BrandingContextFlag)) {
+			out.push(value as BrandingContextFlag);
+		}
+	}
+	return out;
+}
+
+export function parseBrandingContextFlags(rawJson: unknown): BrandingContextFlag[] {
+	if (typeof rawJson !== 'string' || !rawJson.trim()) return [];
+	try {
+		const parsed = JSON.parse(rawJson);
+		return Array.isArray(parsed) ? normalizeBrandingContextFlags(parsed) : [];
+	} catch {
+		return [];
+	}
+}
 
 export function normalizeBrandingContentTags(
 	raw: readonly unknown[] | undefined | null
@@ -62,6 +100,7 @@ export interface BrandingReviewRecord {
 	research: Record<string, unknown>;
 	isPremiere: boolean;
 	contentTags: BrandingContentTag[];
+	dismissedFlags: BrandingContextFlag[];
 	updatedAt: string;
 }
 
@@ -80,6 +119,7 @@ export interface BrandingReviewInput {
 	research?: unknown;
 	isPremiere?: boolean;
 	contentTags?: readonly string[];
+	dismissedFlags?: readonly string[];
 }
 
 const SINGLE_BRANDING_HANDLE = '@[A-Za-z0-9_.-]{1,40}';
@@ -128,6 +168,7 @@ CREATE TABLE IF NOT EXISTS branding_reviews (
   research_json TEXT NOT NULL DEFAULT '{}',
   is_premiere INTEGER NOT NULL DEFAULT 0,
   content_tags_json TEXT NOT NULL DEFAULT '[]',
+  dismissed_flags_json TEXT NOT NULL DEFAULT '[]',
   updated_at TEXT NOT NULL
 ) STRICT;
 `;
@@ -161,6 +202,16 @@ function assertRecord(input: BrandingReviewInput): void {
 		for (const tag of input.contentTags) {
 			if (!CONTENT_TAG_SET.has(String(tag ?? '').trim().toLowerCase())) {
 				throw new BrandingReviewError('branding_content_tag_invalid', `Unknown content tag: ${String(tag)}`);
+			}
+		}
+	}
+	if (input.dismissedFlags !== undefined) {
+		if (!Array.isArray(input.dismissedFlags)) {
+			throw new BrandingReviewError('branding_dismissed_flag_invalid', 'dismissedFlags must be an array');
+		}
+		for (const flag of input.dismissedFlags) {
+			if (!CONTEXT_FLAG_SET.has(String(flag ?? '').trim().toLowerCase())) {
+				throw new BrandingReviewError('branding_dismissed_flag_invalid', `Unknown context flag: ${String(flag)}`);
 			}
 		}
 	}
@@ -204,14 +255,17 @@ export function openBrandingReviewStore(
 	if (!cols.some((c) => c.name === 'content_tags_json')) {
 		db.exec("ALTER TABLE branding_reviews ADD COLUMN content_tags_json TEXT NOT NULL DEFAULT '[]'");
 	}
+	if (!cols.some((c) => c.name === 'dismissed_flags_json')) {
+		db.exec("ALTER TABLE branding_reviews ADD COLUMN dismissed_flags_json TEXT NOT NULL DEFAULT '[]'");
+	}
 
 	const upsertStatement = db.prepare(`
 		INSERT INTO branding_reviews (
 			source_sha256, source_path, title, artist, handle, platform, template,
-			decision, note, reviewer_name, research_status, research_json, is_premiere, content_tags_json, updated_at
+			decision, note, reviewer_name, research_status, research_json, is_premiere, content_tags_json, dismissed_flags_json, updated_at
 		) VALUES (
 			@source_sha256, @source_path, @title, @artist, @handle, @platform, @template,
-			@decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @content_tags_json, @updated_at
+			@decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @content_tags_json, @dismissed_flags_json, @updated_at
 		)
 		ON CONFLICT(source_sha256) DO UPDATE SET
 			source_path = excluded.source_path,
@@ -227,6 +281,7 @@ export function openBrandingReviewStore(
 			research_json = excluded.research_json,
 			is_premiere = excluded.is_premiere,
 			content_tags_json = excluded.content_tags_json,
+			dismissed_flags_json = excluded.dismissed_flags_json,
 			updated_at = excluded.updated_at
 	`);
 
@@ -254,6 +309,7 @@ export function openBrandingReviewStore(
 			research,
 			isPremiere: Boolean(Number(row.is_premiere ?? 0)),
 			contentTags: parseBrandingContentTags(row.content_tags_json),
+			dismissedFlags: parseBrandingContextFlags(row.dismissed_flags_json),
 			updatedAt: String(row.updated_at)
 		};
 	}
@@ -291,6 +347,7 @@ export function openBrandingReviewStore(
 				research_json: JSON.stringify(input.research ?? {}),
 				is_premiere: input.isPremiere ? 1 : 0,
 				content_tags_json: JSON.stringify(normalizeBrandingContentTags(input.contentTags)),
+				dismissed_flags_json: JSON.stringify(normalizeBrandingContextFlags(input.dismissedFlags)),
 				updated_at: now
 			});
 			const saved = getRecord(input.sourceSha256);

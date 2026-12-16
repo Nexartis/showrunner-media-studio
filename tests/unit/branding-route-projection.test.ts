@@ -56,6 +56,7 @@ function reviewList(): BrandingReviewList {
 				reviewerName: '',
 				isPremiere: false,
 				contentTags: [],
+				dismissedFlags: [],
 				updatedAt: null
 			}
 		],

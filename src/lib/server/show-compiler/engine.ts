@@ -49,7 +49,7 @@ import {
 	type AnalyticsCompInput
 } from '../../show-compiler/analytics.ts';
 import { writeJsonAtomic } from '../atomic-file.ts';
-import { scanIncomingVideos } from '../branding-inventory.ts';
+import { resolveDisplayDimensions, scanIncomingVideos, type VideoStreamProbeLike } from '../branding-inventory.ts';
 import { brandingStore, resolveIncomingRoot } from '../branding-service.ts';
 import { resolveArtifactRoot, resolveMediaRoots } from '../media-boundary.ts';
 import { listExternalDriveEntries, probeExternalDriveVideo } from './external-drive.ts';
@@ -153,23 +153,32 @@ function probeLocalVideo(filePath: string): {
 	const ffprobeBin = process.env.MEDIA_STUDIO_FFPROBE_PATH?.trim() || 'ffprobe';
 	const res = spawnSync(
 		ffprobeBin,
-		['-v', 'error', '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height', '-of', 'json', filePath],
+		[
+			'-v',
+			'error',
+			'-show_entries',
+			'format=duration:stream=codec_type,codec_name,width,height:stream_tags=rotate:stream_side_data=rotation',
+			'-of',
+			'json',
+			filePath
+		],
 		{ encoding: 'utf8', timeout: 15_000 }
 	);
 	if (res.status !== 0 || !res.stdout) return null;
 	try {
 		const parsed = JSON.parse(res.stdout) as {
 			format?: { duration?: string };
-			streams?: Array<{ codec_type?: string; codec_name?: string; width?: number; height?: number }>;
+			streams?: Array<VideoStreamProbeLike & { codec_type?: string; codec_name?: string }>;
 		};
 		const durationSeconds = Number(parsed.format?.duration ?? 0);
 		if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return null;
 		const v = parsed.streams?.find((s) => s.codec_type === 'video');
 		const a = parsed.streams?.find((s) => s.codec_type === 'audio');
+		const display = resolveDisplayDimensions(v);
 		return {
 			durationSeconds,
-			width: v?.width,
-			height: v?.height,
+			width: display.width ?? undefined,
+			height: display.height ?? undefined,
 			codec: v?.codec_name,
 			audioCodec: a?.codec_name
 		};
@@ -2770,13 +2779,17 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 											? ['episodic_short', 'episodic short', 'episodic']
 											: [t]
 								);
+								const dismissedFlags = new Set<string>(savedReview?.dismissedFlags ?? []);
+								const effectiveContextFlags = (item.contextFlags ?? []).filter(
+									(flag) => !dismissedFlags.has(flag)
+								);
 								const tags = [
 									...new Set([
 										...(usingBranded ? ['branded'] : ['intake']),
 										...(isBumper ? ['bumper'] : []),
 										...(isPremiere ? ['premiere'] : []),
 										...contentTagAliases,
-										...(item.contextFlags ?? []),
+										...effectiveContextFlags,
 										...(item.analysis?.safetyStatus ? [`safety:${item.analysis.safetyStatus}`] : [])
 									])
 								];

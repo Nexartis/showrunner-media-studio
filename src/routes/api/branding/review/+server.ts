@@ -11,6 +11,7 @@ import {
 } from '$lib/server/branding-service';
 import {
 	BRANDING_CONTENT_TAGS,
+	BRANDING_CONTEXT_FLAGS,
 	BRANDING_DECISIONS,
 	BrandingReviewError
 } from '$lib/server/branding-reviews';
@@ -30,6 +31,7 @@ const reviewSchema = z.object({
 	reviewerName: z.string().max(120).optional(),
 	isPremiere: z.boolean().optional(),
 	contentTags: z.array(z.enum(BRANDING_CONTENT_TAGS)).optional(),
+	dismissedFlags: z.array(z.enum(BRANDING_CONTEXT_FLAGS)).optional(),
 	expectedUpdatedAt: z.string().nullable().optional()
 });
 

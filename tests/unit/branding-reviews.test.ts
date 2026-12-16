@@ -197,6 +197,23 @@ describe('branding review store', () => {
 		expect(() => store.upsert({ ...base(), contentTags: ['not_a_real_tag'] })).toThrow(
 			'Unknown content tag'
 		);
+
+		const dismissed = store.upsert({
+			...base(),
+			dismissedFlags: ['vertical_aspect', 'below_720p', 'vertical_aspect']
+		});
+		expect(dismissed.dismissedFlags).toEqual(['vertical_aspect', 'below_720p']);
+		expect(store.get(base().sourceSha256)?.dismissedFlags).toEqual(['vertical_aspect', 'below_720p']);
+
+		const restored = store.upsert({
+			...base(),
+			dismissedFlags: ['below_720p']
+		});
+		expect(restored.dismissedFlags).toEqual(['below_720p']);
+
+		expect(() => store.upsert({ ...base(), dismissedFlags: ['not_a_real_flag'] })).toThrow(
+			'Unknown context flag'
+		);
 		store.close();
 	});
 });

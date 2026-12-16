@@ -57,7 +57,7 @@ import {
 	startRebrandJob,
 	validateBrandingReviews
 } from '../branding-service';
-import { BRANDING_DECISIONS } from '../branding-reviews';
+import { BRANDING_CONTENT_TAGS, BRANDING_CONTEXT_FLAGS, BRANDING_DECISIONS } from '../branding-reviews';
 import {
 	listCreatorAttributions,
 	normalizeAttributionHandle,
@@ -1543,6 +1543,8 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				handle: z.string().max(160).optional(),
 				template: z.enum(['collection-standard', 'short-episodic', 'music-video', 'bumper']).optional(),
 				isPremiere: z.boolean().optional(),
+				contentTags: z.array(z.enum(BRANDING_CONTENT_TAGS)).optional(),
+				dismissedFlags: z.array(z.enum(BRANDING_CONTEXT_FLAGS)).optional(),
 				decision: z.enum(BRANDING_DECISIONS).optional(),
 				note: z.string().max(2000).optional()
 			}),
@@ -1573,6 +1575,8 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					platform,
 					template: args.template ?? current.label.template ?? 'collection-standard',
 					...(args.isPremiere !== undefined ? { isPremiere: args.isPremiere } : {}),
+					...(args.contentTags !== undefined ? { contentTags: args.contentTags } : {}),
+					...(args.dismissedFlags !== undefined ? { dismissedFlags: args.dismissedFlags } : {}),
 					decision: args.decision ?? current.decision,
 					note: args.note ?? current.note,
 					reviewerName: agentLabel,

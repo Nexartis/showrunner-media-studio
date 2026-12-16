@@ -6,7 +6,7 @@
 	import { Button } from '$lib/components/ui';
 	import { VideoScrubOverlay, WorkspaceHeader } from '$lib/components/shared';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
-	import type { BrandingContentTag } from '$lib/server/branding-reviews';
+	import type { BrandingContentTag, BrandingContextFlag } from '$lib/server/branding-reviews';
 	import type { BrandingReviewItem, RebrandJob } from '$lib/server/branding-service';
 	import type { AutopilotSnapshot } from '$lib/server/showrunner-autopilot';
 	import type { SignalDeskHealth } from '$lib/server/research-validation';
@@ -291,7 +291,8 @@
 			item.note,
 			item.reviewerName,
 			Boolean(item.isPremiere),
-			[...(item.contentTags ?? [])].sort()
+			[...(item.contentTags ?? [])].sort(),
+			[...(item.dismissedFlags ?? [])].sort()
 		]);
 	}
 
@@ -1356,6 +1357,64 @@
 		}
 	}
 
+	async function dismissContextFlag(item: BrandingReviewItem, flag: string): Promise<void> {
+		const typedFlag = flag as BrandingContextFlag;
+		const prevFlags = item.contextFlags ?? [];
+		const prevDismissed = item.dismissedFlags ?? [];
+		if (prevDismissed.includes(typedFlag)) return;
+		const nextFlags = prevFlags.filter((f) => f !== flag);
+		const nextDismissed: BrandingContextFlag[] = [...prevDismissed, typedFlag];
+		const updated: BrandingReviewItem = {
+			...item,
+			contextFlags: nextFlags,
+			dismissedFlags: nextDismissed,
+			saved: false
+		};
+		items = items.map((row) => (row.sourceSha256 === item.sourceSha256 ? updated : row));
+		const ok = await saveItem(updated, updated.decision, { silent: true });
+		const label = CONTEXT_FLAG_LABEL[flag] ?? flag;
+		if (ok) {
+			flashSeekPulse(`Removed ${label}`);
+			showToast(`Removed "${label}" tag from "${item.label.title}".`);
+		} else {
+			items = items.map((row) =>
+				row.sourceSha256 === item.sourceSha256
+					? { ...row, contextFlags: prevFlags, dismissedFlags: prevDismissed }
+					: row
+			);
+		}
+	}
+
+	async function restoreContextFlag(
+		item: BrandingReviewItem,
+		flag: BrandingContextFlag
+	): Promise<void> {
+		const prevFlags = item.contextFlags ?? [];
+		const prevDismissed = item.dismissedFlags ?? [];
+		if (!prevDismissed.includes(flag)) return;
+		const nextDismissed = prevDismissed.filter((f) => f !== flag);
+		const nextFlags = prevFlags.includes(flag) ? prevFlags : [...prevFlags, flag];
+		const updated: BrandingReviewItem = {
+			...item,
+			contextFlags: nextFlags,
+			dismissedFlags: nextDismissed,
+			saved: false
+		};
+		items = items.map((row) => (row.sourceSha256 === item.sourceSha256 ? updated : row));
+		const ok = await saveItem(updated, updated.decision, { silent: true });
+		const label = CONTEXT_FLAG_LABEL[flag] ?? flag;
+		if (ok) {
+			flashSeekPulse(`Restored ${label}`);
+			showToast(`Restored "${label}" tag on "${item.label.title}".`);
+		} else {
+			items = items.map((row) =>
+				row.sourceSha256 === item.sourceSha256
+					? { ...row, contextFlags: prevFlags, dismissedFlags: prevDismissed }
+					: row
+			);
+		}
+	}
+
 	function savedDecision(item: BrandingReviewItem): BrandingReviewItem['decision'] {
 		const signature = baseline[item.sourceSha256];
 		if (!signature) return item.decision;
@@ -1398,6 +1457,7 @@
 					reviewerName: item.reviewerName,
 					isPremiere: Boolean(item.isPremiere),
 					contentTags: item.contentTags ?? [],
+					dismissedFlags: item.dismissedFlags ?? [],
 					expectedUpdatedAt: item.updatedAt
 				})
 			});
@@ -1411,6 +1471,9 @@
 							decision: data.saved.decision,
 							isPremiere: Boolean(data.saved.isPremiere),
 							contentTags: Array.isArray(data.saved.contentTags) ? data.saved.contentTags : [],
+							dismissedFlags: Array.isArray(data.saved.dismissedFlags)
+								? data.saved.dismissedFlags
+								: [],
 							updatedAt: data.saved.updatedAt
 						}
 					: row
@@ -2484,10 +2547,35 @@
 									<span class="badge neutral">Unbranded</span>
 								{/if}
 								{#if selectedItem.isPremiere}
-									<span class="badge accent">★ Premiere</span>
+									<span class="badge accent badge-removable">
+										<span>★ Premiere</span>
+										<button
+											type="button"
+											class="badge-remove"
+											aria-label="Remove Premiere tag"
+											title="Remove Premiere tag"
+											disabled={savingSha === selectedItem.sourceSha256}
+											onclick={() => void togglePremiere(selectedItem)}
+										>
+											×
+										</button>
+									</span>
 								{/if}
 								{#each selectedItem.contentTags ?? [] as tag (tag)}
-									<span class="badge accent">{CONTENT_TAG_LABEL[tag] ?? tag}</span>
+									{@const tagLabel = CONTENT_TAG_LABEL[tag] ?? tag}
+									<span class="badge accent badge-removable">
+										<span>{tagLabel}</span>
+										<button
+											type="button"
+											class="badge-remove"
+											aria-label={`Remove ${tagLabel} tag`}
+											title={`Remove ${tagLabel} tag`}
+											disabled={savingSha === selectedItem.sourceSha256}
+											onclick={() => void toggleContentTag(selectedItem, tag)}
+										>
+											×
+										</button>
+									</span>
 								{/each}
 								{#if selectedItem.label.template === 'bumper'}
 									<span class="badge accent">Bumper · Handle only</span>
@@ -2504,7 +2592,32 @@
 									{researchLabel(selectedItem.researchStatus)}
 								</span>
 								{#each selectedItem.contextFlags ?? [] as flag (flag)}
-									<span class="badge warn">{CONTEXT_FLAG_LABEL[flag] ?? flag}</span>
+									{@const flagLabel = CONTEXT_FLAG_LABEL[flag] ?? flag}
+									<span class="badge warn badge-removable">
+										<span>{flagLabel}</span>
+										<button
+											type="button"
+											class="badge-remove"
+											aria-label={`Remove ${flagLabel} tag`}
+											title={`Remove ${flagLabel} tag (marks as not true)`}
+											disabled={savingSha === selectedItem.sourceSha256}
+											onclick={() => void dismissContextFlag(selectedItem, flag)}
+										>
+											×
+										</button>
+									</span>
+								{/each}
+								{#each selectedItem.dismissedFlags ?? [] as flag (flag)}
+									{@const flagLabel = CONTEXT_FLAG_LABEL[flag] ?? flag}
+									<button
+										type="button"
+										class="badge dismissed"
+										disabled={savingSha === selectedItem.sourceSha256}
+										title={`Click to restore removed "${flagLabel}" tag`}
+										onclick={() => void restoreContextFlag(selectedItem, flag)}
+									>
+										↺ {flagLabel}
+									</button>
 								{/each}
 								{#if !selectedItem.label.handle.trim()}
 									<span class="badge warn">No handle</span>
@@ -3894,6 +4007,59 @@
 	.mini-pill {
 		padding: 0.08rem 0.38rem;
 		font-weight: 500;
+	}
+	.badge-removable {
+		gap: 0.25rem;
+		padding-right: 0.22rem;
+	}
+	.badge-remove {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 1rem;
+		height: 1rem;
+		padding: 0;
+		border: 0;
+		border-radius: var(--radius-full);
+		background: transparent;
+		color: inherit;
+		font-size: 0.78rem;
+		line-height: 1;
+		opacity: 0.72;
+		cursor: pointer;
+		transition:
+			opacity 120ms ease,
+			background-color 120ms ease;
+	}
+	.badge-remove:hover:not(:disabled),
+	.badge-remove:focus-visible {
+		opacity: 1;
+		background: rgba(255, 255, 255, 0.16);
+	}
+	.badge-remove:disabled {
+		opacity: 0.35;
+		cursor: not-allowed;
+	}
+	.badge.dismissed {
+		background: transparent;
+		border-style: dashed;
+		border-color: var(--color-border-subtle);
+		color: var(--color-text-muted);
+		text-decoration: line-through;
+		font-weight: 500;
+		cursor: pointer;
+		transition:
+			border-color 120ms ease,
+			color 120ms ease;
+	}
+	.badge.dismissed:hover:not(:disabled) {
+		border-color: var(--color-border-strong);
+		color: var(--color-text-secondary);
+		text-decoration: none;
+	}
+	.badge.dismissed:disabled {
+		opacity: 0.4;
+		cursor: not-allowed;
 	}
 	.badge.ok,
 	.mini-pill.ok {

@@ -20,15 +20,19 @@ import { checkContainment, resolveMediaRoots, type MediaRoots } from './media-bo
 import { logger } from './logger';
 import {
 	BRANDING_CONTENT_TAGS,
+	BRANDING_CONTEXT_FLAGS,
 	BRANDING_DECISIONS,
 	BRANDING_HANDLE_ERROR_MESSAGE,
 	BrandingReviewError,
 	isValidBrandingHandle,
 	nextUpdatedAt,
 	normalizeBrandingContentTags,
+	normalizeBrandingContextFlags,
 	openBrandingReviewStore,
 	parseBrandingContentTags,
+	parseBrandingContextFlags,
 	type BrandingContentTag,
+	type BrandingContextFlag,
 	type BrandingDecision,
 	type BrandingResearchStatus,
 	type BrandingReviewRecord,
@@ -59,6 +63,7 @@ export interface BrandingReviewItem extends BrandingInventoryItem {
 	reviewerName: string;
 	isPremiere: boolean;
 	contentTags: BrandingContentTag[];
+	dismissedFlags: BrandingContextFlag[];
 	updatedAt: string | null;
 }
 
@@ -208,6 +213,7 @@ function assertCasInput(input: {
 	handle?: string;
 	decision?: BrandingDecision;
 	contentTags?: readonly string[];
+	dismissedFlags?: readonly string[];
 }): void {
 	if (!/^[a-f0-9]{64}$/.test(input.sourceSha256)) {
 		throw new BrandingReviewError(
@@ -241,6 +247,17 @@ function assertCasInput(input: {
 			}
 		}
 	}
+	if (input.dismissedFlags !== undefined) {
+		if (!Array.isArray(input.dismissedFlags)) {
+			throw new BrandingReviewError('branding_dismissed_flag_invalid', 'dismissedFlags must be an array');
+		}
+		const validFlags = new Set<string>(BRANDING_CONTEXT_FLAGS);
+		for (const flag of input.dismissedFlags) {
+			if (!validFlags.has(String(flag ?? '').trim().toLowerCase())) {
+				throw new BrandingReviewError('branding_dismissed_flag_invalid', `Unknown context flag: ${String(flag)}`);
+			}
+		}
+	}
 }
 
 /**
@@ -263,10 +280,11 @@ function compareAndSetBrandingReview(input: {
 	reviewerName?: string;
 	isPremiere?: boolean;
 	contentTags?: readonly string[];
+	dismissedFlags?: readonly string[];
 	expectedUpdatedAt?: string | null;
 }): BrandingReviewRecord {
 	assertCasInput(input);
-	// Ensure schema migrations (including content_tags_json) have run before raw CAS SQL.
+	// Ensure schema migrations (including content_tags_json and dismissed_flags_json) have run before raw CAS SQL.
 	brandingStore();
 	const db = new Database(brandingDatabasePath());
 	db.pragma('busy_timeout = 5000');
@@ -274,7 +292,7 @@ function compareAndSetBrandingReview(input: {
 		const write = db.transaction(() => {
 			const current = db
 				.prepare(
-					'SELECT updated_at, research_status, research_json, is_premiere, content_tags_json FROM branding_reviews WHERE source_sha256 = ?'
+					'SELECT updated_at, research_status, research_json, is_premiere, content_tags_json, dismissed_flags_json FROM branding_reviews WHERE source_sha256 = ?'
 				)
 				.get(input.sourceSha256) as
 				| {
@@ -283,6 +301,7 @@ function compareAndSetBrandingReview(input: {
 						research_json: string;
 						is_premiere: number;
 						content_tags_json?: string;
+						dismissed_flags_json?: string;
 				  }
 				| undefined;
 			if (
@@ -316,6 +335,9 @@ function compareAndSetBrandingReview(input: {
 			const contentTagsValue = Array.isArray(input.contentTags)
 				? JSON.stringify(normalizeBrandingContentTags(input.contentTags))
 				: JSON.stringify(parseBrandingContentTags(current?.content_tags_json));
+			const dismissedFlagsValue = Array.isArray(input.dismissedFlags)
+				? JSON.stringify(normalizeBrandingContextFlags(input.dismissedFlags))
+				: JSON.stringify(parseBrandingContextFlags(current?.dismissed_flags_json));
 			const values = {
 				source_sha256: input.sourceSha256,
 				source_path: input.sourcePath,
@@ -331,6 +353,7 @@ function compareAndSetBrandingReview(input: {
 				research_json: research,
 				is_premiere: isPremiereValue,
 				content_tags_json: contentTagsValue,
+				dismissed_flags_json: dismissedFlagsValue,
 				updated_at: nextUpdatedAt(current?.updated_at)
 			};
 			if (current) {
@@ -342,6 +365,7 @@ function compareAndSetBrandingReview(input: {
 						  decision = @decision, note = @note, reviewer_name = @reviewer_name,
 						  research_status = @research_status, research_json = @research_json,
 						  is_premiere = @is_premiere, content_tags_json = @content_tags_json,
+						  dismissed_flags_json = @dismissed_flags_json,
 						  updated_at = @updated_at
 						 WHERE source_sha256 = @source_sha256 AND updated_at = @expected_updated_at`
 					)
@@ -351,10 +375,10 @@ function compareAndSetBrandingReview(input: {
 				db.prepare(
 					`INSERT INTO branding_reviews (
 					  source_sha256, source_path, title, artist, handle, platform, template,
-					  decision, note, reviewer_name, research_status, research_json, is_premiere, content_tags_json, updated_at
+					  decision, note, reviewer_name, research_status, research_json, is_premiere, content_tags_json, dismissed_flags_json, updated_at
 					) VALUES (
 					  @source_sha256, @source_path, @title, @artist, @handle, @platform, @template,
-					  @decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @content_tags_json, @updated_at
+					  @decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @content_tags_json, @dismissed_flags_json, @updated_at
 					)`
 				).run(values);
 			}
@@ -409,8 +433,12 @@ function itemFrom(
 	const brandedPath =
 		inventory.brandedPath ??
 		(root && saved?.sourcePath ? findBrandedPath(root, basename(saved.sourcePath)) : null);
+	const dismissedFlags = saved?.dismissedFlags ?? [];
+	const dismissedSet = new Set<string>(dismissedFlags);
+	const contextFlags = (inventory.contextFlags ?? []).filter((flag) => !dismissedSet.has(flag));
 	return {
 		...inventory,
+		contextFlags,
 		brandedPath,
 		label: saved
 			? {
@@ -429,6 +457,7 @@ function itemFrom(
 		reviewerName: saved?.reviewerName ?? '',
 		isPremiere: Boolean(saved?.isPremiere),
 		contentTags: saved?.contentTags ?? [],
+		dismissedFlags,
 		updatedAt: saved?.updatedAt ?? null
 	};
 }
@@ -473,6 +502,7 @@ export function saveBrandingReview(
 		reviewerName?: string;
 		isPremiere?: boolean;
 		contentTags?: readonly string[];
+		dismissedFlags?: readonly string[];
 		expectedUpdatedAt?: string | null;
 	}
 ) {
