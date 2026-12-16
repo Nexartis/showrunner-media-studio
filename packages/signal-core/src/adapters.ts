@@ -655,7 +655,13 @@ function significantTokens(value: string): string[] {
 		.replace(/[^a-z0-9]+/g, ' ')
 		.trim()
 		.split(/\s+/)
-		.filter((w) => w.length >= 2 && !GENERIC_CREATOR_STOP_WORDS.has(w));
+		.filter((w) => w.length >= 3 && !GENERIC_CREATOR_STOP_WORDS.has(w));
+}
+
+function hasWordToken(haystack: string, token: string): boolean {
+	if (!token) return false;
+	const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(haystack);
 }
 
 function extractYtInitialData(html: string): Record<string, unknown> | null {
@@ -706,6 +712,32 @@ function extractYouTubeHandleFromUrl(url: string): string | null {
 	return m?.[1] ? `@${m[1]}` : null;
 }
 
+const CREATOR_DOMAIN_CUES =
+	/\b(music|song|songs|suno|udio|ai\s*music|ai\s*video|beats|artist|band|visualizer|aimvs|filmmaker|animation|composer|singer|track|tracks|album|ep|indie|producer|soundtrack|synth|hip.?hop|rock|metal|folk|electronic|cyberpunk)\b/i;
+
+const CONSUMER_BRAND_AD_NOISE =
+	/\b(commercial|ugc\s*campaign|candy|juicy|fruit\s*chew|wrigley|snack|unexplainably\s*juicy|train\s*chaser|railfan)\b/i;
+
+function isDistinctiveCoinedCreatorName(subject: string): boolean {
+	const trimmed = String(subject || '').trim();
+	const compact = compactAlphaNum(trimmed);
+	if (compact.length >= 11) return true;
+	// CamelCase, digits, underscores, or dots signal a coined creator handle (e.g. MirrorizeAI, KiraPalette, VYD3N, StinaStar_Lotus)
+	if (/[0-9_.]/.test(trimmed)) return compact.length >= 5;
+	if (/[a-z][A-Z]/.test(trimmed) || /[A-Z]{2,}[a-z]/.test(trimmed)) return compact.length >= 7;
+	return false;
+}
+
+function tokensAppearInOrder(haystack: string, tokens: string[]): boolean {
+	let cursor = 0;
+	for (const token of tokens) {
+		const idx = haystack.indexOf(token, cursor);
+		if (idx < 0) return false;
+		cursor = idx + token.length;
+	}
+	return true;
+}
+
 function scoreCreatorMatch(params: {
 	subject: string;
 	featuredWork?: string;
@@ -718,40 +750,55 @@ function scoreCreatorMatch(params: {
 	const subjectCompact = compactAlphaNum(params.subject);
 	const titleCompact = compactAlphaNum(params.candidateTitle);
 	const handleCompact = compactAlphaNum(params.candidateHandle || '');
-	const bodyNorm = `${params.candidateTitle} ${params.candidateHandle || ''} ${params.candidateBody || ''}`.toLowerCase();
+	const candidateIdentity = `${params.candidateTitle} ${params.candidateHandle || ''}`.toLowerCase();
+	const bodyNorm = `${candidateIdentity} ${params.candidateBody || ''}`.toLowerCase();
 	const subjectTokens = significantTokens(params.subject);
 	const workTokens = significantTokens(params.featuredWork || '');
 	const contextTokens = significantTokens(params.contextText || '').filter((t) => t.length >= 4);
 
-	// 1. Direct compact name match for distinctive names (>= 7 alphanumeric chars, e.g. MirrorizeAI, KiraPalette)
+	// Reject obvious commercial/brand/unrelated-niche collisions immediately unless featuredWork overlaps
+	const matchedWorkTokens = workTokens.filter((t) => hasWordToken(bodyNorm, t));
+	if (CONSUMER_BRAND_AD_NOISE.test(bodyNorm) && matchedWorkTokens.length === 0) {
+		return false;
+	}
+
+	const isSinglePlainWord =
+		subjectTokens.length === 1 && !/\s/.test(params.subject.trim()) && !isDistinctiveCoinedCreatorName(params.subject);
+
+	// 1. Direct compact name match for distinctive/coined names (e.g. MirrorizeAI, KiraPalette, kawaiighostbride)
+	// For single plain dictionary words (e.g. "Starburst", "Jackal", "Paradox"), require creator/music cues or featured-work overlap.
 	if (
 		subjectCompact.length >= 7 &&
-		((titleCompact && (titleCompact === subjectCompact || titleCompact.includes(subjectCompact) || subjectCompact.includes(titleCompact))) ||
-			(handleCompact && (handleCompact === subjectCompact || handleCompact.includes(subjectCompact))))
+		((titleCompact.length >= 6 &&
+			(titleCompact === subjectCompact || titleCompact.includes(subjectCompact) || subjectCompact.includes(titleCompact))) ||
+			(handleCompact.length >= 6 &&
+				(handleCompact === subjectCompact || handleCompact.includes(subjectCompact))))
 	) {
-		// Guard against short substring false matches when candidate title is way shorter than subject
-		if (
-			(titleCompact.length >= 6 && (titleCompact.includes(subjectCompact) || subjectCompact.includes(titleCompact))) ||
-			(handleCompact.length >= 6 && handleCompact.includes(subjectCompact))
-		) {
+		if (!isSinglePlainWord) return true;
+		if (matchedWorkTokens.length >= 1 || CREATOR_DOMAIN_CUES.test(bodyNorm)) {
 			return true;
 		}
 	}
 
 	// 2. Multi-token subject match (e.g., "A Dark Orchestra", "JC De La Torre", "Tomislav Rupic")
+	// Require tokens to appear IN ORDER so "Train Chaser Elliot" != "Elliot Chaser" and "TheKrayonKids" != "Kid Krayon".
 	if (subjectTokens.length >= 2) {
-		const candidateText = `${params.candidateTitle} ${params.candidateHandle || ''}`.toLowerCase();
-		const hits = subjectTokens.filter((t) => candidateText.includes(t));
-		if (hits.length === subjectTokens.length) return true;
+		const titleLower = params.candidateTitle.toLowerCase();
+		const handleLower = (params.candidateHandle || '').toLowerCase();
+		if (
+			tokensAppearInOrder(titleLower, subjectTokens) ||
+			tokensAppearInOrder(handleLower, subjectTokens)
+		) {
+			return true;
+		}
 	}
 
-	// 3. Featured work overlap (requires at least 2 work tokens OR 1 distinctive >= 6-char work token + some subject overlap)
-	if (workTokens.length > 0) {
-		const matchedWork = workTokens.filter((t) => bodyNorm.includes(t));
-		const matchedSubject = subjectTokens.filter((t) => bodyNorm.includes(t));
+	// 3. Featured work overlap — subject MUST match the channel/author identity (not just the video title!)
+	if (workTokens.length > 0 && subjectTokens.length > 0) {
+		const identityMatchesSubject = subjectTokens.every((t) => candidateIdentity.includes(t));
 		if (
-			(matchedWork.length >= 2 && matchedSubject.length >= 1) ||
-			(matchedWork.some((t) => t.length >= 6) && matchedSubject.length >= 1)
+			identityMatchesSubject &&
+			(matchedWorkTokens.length >= 2 || matchedWorkTokens.some((t) => t.length >= 6))
 		) {
 			return true;
 		}
@@ -760,10 +807,10 @@ function scoreCreatorMatch(params: {
 	// 4. Hinted handle match (e.g., email-derived @JoeGreen-n9j -> @FP_n9j "The Freedom and Prosperity Forum")
 	// Require overlap with contextText or featuredWork initials/tokens so random handles are never accepted.
 	if (params.isHinted) {
-		const matchedContext = contextTokens.filter((t) => bodyNorm.includes(t));
+		const matchedContext = contextTokens.filter((t) => hasWordToken(bodyNorm, t));
 		if (matchedContext.length >= 2) return true;
-		const matchedSubject = subjectTokens.filter((t) => bodyNorm.includes(t));
-		if (matchedSubject.length >= 1 && (matchedContext.length >= 1 || workTokens.some((t) => bodyNorm.includes(t)))) {
+		const matchedSubject = subjectTokens.filter((t) => hasWordToken(bodyNorm, t));
+		if (matchedSubject.length >= 1 && (matchedContext.length >= 1 || matchedWorkTokens.length >= 1)) {
 			return true;
 		}
 		// Match abbreviated featured-work initials (e.g., "001 FP" -> "Freedom and Prosperity")

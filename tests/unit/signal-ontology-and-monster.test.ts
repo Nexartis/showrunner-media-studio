@@ -293,5 +293,72 @@ describe('SIGNAL 2.0 desktop-native ontology, hybrid vectors, frontier & voice r
 		const adapters = await probeSignalAdapters({});
 		expect(adapters.find((a) => a.id === 'youtube_native')?.status).toBe('ready');
 		expect(adapters.find((a) => a.id === 'jina_search')?.status).toBe('unconfigured');
+
+		// Regression guards against generic brand, reversed token-order, and film-title false positives
+		const collisionHtml = `<!doctype html><html><script>var ytInitialData = ${JSON.stringify({
+			contents: {
+				twoColumnSearchResultsRenderer: {
+					primaryContents: {
+						sectionListRenderer: {
+							contents: [
+								{
+									itemSectionRenderer: {
+										contents: [
+											{
+												channelRenderer: {
+													title: { simpleText: 'STARBURST' },
+													navigationEndpoint: { browseEndpoint: { canonicalBaseUrl: '/@starburst' } },
+													descriptionSnippet: { runs: [{ text: 'Unexplainably Juicy fruit chew candy' }] }
+												}
+											},
+											{
+												channelRenderer: {
+													title: { simpleText: 'Train Chaser Elliot' },
+													navigationEndpoint: { browseEndpoint: { canonicalBaseUrl: '/@trainchaserelliot' } },
+													descriptionSnippet: { runs: [{ text: 'Railfanning trains across America' }] }
+												}
+											},
+											{
+												channelRenderer: {
+													title: { simpleText: 'TheKrayonKids' },
+													navigationEndpoint: { browseEndpoint: { canonicalBaseUrl: '/@TheKrayonKids' } },
+													descriptionSnippet: { runs: [{ text: 'Family vlog' }] }
+												}
+											},
+											{
+												videoRenderer: {
+													videoId: 'kaufman1',
+													title: { runs: [{ text: 'Jackals & Fireflies (2023) - Charlie Kaufman' }] },
+													ownerText: {
+														runs: [
+															{
+																text: 'Absolute Cinema Archive',
+																navigationEndpoint: {
+																	browseEndpoint: { canonicalBaseUrl: '/@absolutecinemaforreal' }
+																}
+															}
+														]
+													}
+												}
+											}
+										]
+									}
+								}
+							]
+						}
+					}
+				}
+			}
+		})};</script></html>`;
+		const collisionFetch = (async () =>
+			new Response(collisionHtml, {
+				status: 200,
+				headers: { 'content-type': 'text/html' }
+			})) as unknown as typeof fetch;
+
+		expect(await discoverViaYouTubeSearch('Starburst', 'Gold in the Tinsel', '', collisionFetch)).toEqual([]);
+		expect(await discoverViaYouTubeSearch('Elliot Chaser', 'Bumper - Mr.Microwave', '', collisionFetch)).toEqual([]);
+		expect(await discoverViaYouTubeSearch('Kid Krayon', 'AIMVS BUMPER', '', collisionFetch)).toEqual([]);
+		expect(await discoverViaYouTubeSearch('Jackal', 'Fireflies', '', collisionFetch)).toEqual([]);
 	});
 });
