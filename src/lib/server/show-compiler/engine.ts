@@ -2762,12 +2762,23 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									item.modifiedAt ||
 									undefined;
 								const isPremiere = Boolean(savedReview?.isPremiere);
+								const contentTags = savedReview?.contentTags ?? [];
+								const contentTagAliases = contentTags.flatMap((t) =>
+									t === 'short_film'
+										? ['short_film', 'short film']
+										: t === 'episodic_short'
+											? ['episodic_short', 'episodic short', 'episodic']
+											: [t]
+								);
 								const tags = [
-									...(usingBranded ? ['branded'] : ['intake']),
-									...(isBumper ? ['bumper'] : []),
-									...(isPremiere ? ['premiere'] : []),
-									...(item.contextFlags ?? []),
-									...(item.analysis?.safetyStatus ? [`safety:${item.analysis.safetyStatus}`] : [])
+									...new Set([
+										...(usingBranded ? ['branded'] : ['intake']),
+										...(isBumper ? ['bumper'] : []),
+										...(isPremiere ? ['premiere'] : []),
+										...contentTagAliases,
+										...(item.contextFlags ?? []),
+										...(item.analysis?.safetyStatus ? [`safety:${item.analysis.safetyStatus}`] : [])
+									])
 								];
 								byKey.set(id, {
 									...(existingEntry ?? {}),
@@ -2784,8 +2795,12 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									creatorDid: resolvedCreatorDid ?? undefined,
 									contentDid: item.contentDid ?? undefined,
 									genre: item.genre ?? (isBumper ? 'bumper' : 'AI Music Video'),
+									...(contentTags.includes('short_film') || contentTags.includes('episodic_short')
+										? { format: 'short_film' }
+										: {}),
 									kind: isBumper ? 'bumper' : 'clip',
 									isPremiere,
+									contentTags,
 									durationSeconds: effectiveDuration,
 									sha256: effectiveSha256,
 									width: effectiveWidth,

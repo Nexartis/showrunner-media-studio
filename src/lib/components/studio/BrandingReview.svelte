@@ -6,6 +6,7 @@
 	import { Button } from '$lib/components/ui';
 	import { VideoScrubOverlay, WorkspaceHeader } from '$lib/components/shared';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
+	import type { BrandingContentTag } from '$lib/server/branding-reviews';
 	import type { BrandingReviewItem, RebrandJob } from '$lib/server/branding-service';
 	import type { AutopilotSnapshot } from '$lib/server/showrunner-autopilot';
 	import type { SignalDeskHealth } from '$lib/server/research-validation';
@@ -56,6 +57,8 @@
 		| 'no_handle'
 		| 'flagged'
 		| 'premiere'
+		| 'short_film'
+		| 'episodic_short'
 		| 'held'
 		| 'approved'
 		| 'branded'
@@ -68,12 +71,31 @@
 		{ id: 'no_handle', label: 'No handle' },
 		{ id: 'flagged', label: 'Flagged' },
 		{ id: 'premiere', label: 'Premieres' },
+		{ id: 'short_film', label: 'Short films' },
+		{ id: 'episodic_short', label: 'Episodic shorts' },
 		{ id: 'held', label: 'Held' },
 		{ id: 'approved', label: 'Approved' },
 		{ id: 'branded', label: 'Branded' },
 		{ id: 'all', label: 'All' },
 		{ id: 'test', label: 'Test' }
 	];
+
+	const CONTENT_TAG_OPTIONS: Array<{ id: BrandingContentTag; label: string; title: string }> = [
+		{
+			id: 'short_film',
+			label: 'Short Film',
+			title: 'Tag as Short Film for Show Compiler, Deep Catalog, and Showrunner metadata'
+		},
+		{
+			id: 'episodic_short',
+			label: 'Episodic Short',
+			title: 'Tag as Episodic Short for Show Compiler, Deep Catalog, and Showrunner metadata'
+		}
+	];
+	const CONTENT_TAG_LABEL: Record<BrandingContentTag, string> = {
+		short_film: 'Short Film',
+		episodic_short: 'Episodic Short'
+	};
 
 	const RESEARCH_READY = new Set(['verified', 'needs_review']);
 	const RESEARCH_STATUS_LABEL: Record<string, string> = {
@@ -268,7 +290,8 @@
 			item.decision,
 			item.note,
 			item.reviewerName,
-			Boolean(item.isPremiere)
+			Boolean(item.isPremiere),
+			[...(item.contentTags ?? [])].sort()
 		]);
 	}
 
@@ -291,12 +314,18 @@
 				return false;
 			if (filter === 'held' && item.decision !== 'held') return false;
 			if (filter === 'premiere' && !item.isPremiere) return false;
+			if (filter === 'short_film' && !(item.contentTags ?? []).includes('short_film')) return false;
+			if (filter === 'episodic_short' && !(item.contentTags ?? []).includes('episodic_short'))
+				return false;
 			if (filter === 'approved' && item.decision !== 'approved') return false;
 			if (filter === 'flagged' && (!isFlagged(item) || item.decision === 'approved')) return false;
 			if (filter === 'test' && !item.isTest) return false;
 			if (filter !== 'test' && item.isTest) return false;
 			if (!needle) return true;
-			return `${item.label.title} ${item.label.artist} ${item.label.handle} ${item.fileName}`
+			const tagText = (item.contentTags ?? [])
+				.map((t) => `${t} ${CONTENT_TAG_LABEL[t] ?? t}`)
+				.join(' ');
+			return `${item.label.title} ${item.label.artist} ${item.label.handle} ${item.fileName} ${tagText}`
 				.toLowerCase()
 				.includes(needle);
 		});
@@ -326,6 +355,10 @@
 			),
 			flagged: count((item) => !item.isTest && isFlagged(item) && item.decision !== 'approved'),
 			premiere: count((item) => !item.isTest && Boolean(item.isPremiere)),
+			short_film: count((item) => !item.isTest && (item.contentTags ?? []).includes('short_film')),
+			episodic_short: count(
+				(item) => !item.isTest && (item.contentTags ?? []).includes('episodic_short')
+			),
 			held: count((item) => !item.isTest && item.decision === 'held'),
 			approved: count((item) => !item.isTest && item.decision === 'approved'),
 			branded: count((item) => !item.isTest && Boolean(item.brandedPath)),
@@ -1273,6 +1306,30 @@
 		}
 	}
 
+	async function toggleContentTag(item: BrandingReviewItem, tag: BrandingContentTag): Promise<void> {
+		const prevTags = item.contentTags ?? [];
+		const hasTag = prevTags.includes(tag);
+		const nextTags: BrandingContentTag[] = hasTag
+			? prevTags.filter((t) => t !== tag)
+			: [...prevTags, tag];
+		const updated: BrandingReviewItem = { ...item, contentTags: nextTags, saved: false };
+		items = items.map((row) => (row.sourceSha256 === item.sourceSha256 ? updated : row));
+		const ok = await saveItem(updated, updated.decision, { silent: true });
+		const label = CONTENT_TAG_LABEL[tag];
+		if (ok) {
+			flashSeekPulse(hasTag ? `${label} off` : label);
+			showToast(
+				hasTag
+					? `Removed ${label} tag from "${item.label.title}".`
+					: `Tagged "${item.label.title}" as ${label}.`
+			);
+		} else {
+			items = items.map((row) =>
+				row.sourceSha256 === item.sourceSha256 ? { ...row, contentTags: prevTags } : row
+			);
+		}
+	}
+
 	function savedDecision(item: BrandingReviewItem): BrandingReviewItem['decision'] {
 		const signature = baseline[item.sourceSha256];
 		if (!signature) return item.decision;
@@ -1314,6 +1371,7 @@
 					note: item.note,
 					reviewerName: item.reviewerName,
 					isPremiere: Boolean(item.isPremiere),
+					contentTags: item.contentTags ?? [],
 					expectedUpdatedAt: item.updatedAt
 				})
 			});
@@ -1326,6 +1384,7 @@
 							saved: true,
 							decision: data.saved.decision,
 							isPremiere: Boolean(data.saved.isPremiere),
+							contentTags: Array.isArray(data.saved.contentTags) ? data.saved.contentTags : [],
 							updatedAt: data.saved.updatedAt
 						}
 					: row
@@ -2401,6 +2460,9 @@
 								{#if selectedItem.isPremiere}
 									<span class="badge accent">★ Premiere</span>
 								{/if}
+								{#each selectedItem.contentTags ?? [] as tag (tag)}
+									<span class="badge accent">{CONTENT_TAG_LABEL[tag] ?? tag}</span>
+								{/each}
 								{#if selectedItem.label.template === 'bumper'}
 									<span class="badge accent">Bumper · Handle only</span>
 								{/if}
@@ -2557,6 +2619,19 @@
 								>
 									{selectedItem.isPremiere ? '★ Premiere' : '☆ Premiere'}
 								</button>
+								{#each CONTENT_TAG_OPTIONS as tagOpt (tagOpt.id)}
+									{@const active = (selectedItem.contentTags ?? []).includes(tagOpt.id)}
+									<button
+										type="button"
+										class={active ? 'btn-premiere active' : 'btn-premiere'}
+										aria-pressed={active}
+										onclick={() => void toggleContentTag(selectedItem, tagOpt.id)}
+										disabled={savingSha === selectedItem.sourceSha256}
+										title={tagOpt.title}
+									>
+										{active ? `✓ ${tagOpt.label}` : `+ ${tagOpt.label}`}
+									</button>
+								{/each}
 								<button
 									type="button"
 									class="btn-approve"
@@ -2864,6 +2939,9 @@
 									{#if item.isPremiere}
 										<span class="mini-pill accent">★ Premiere</span>
 									{/if}
+									{#each item.contentTags ?? [] as tag (tag)}
+										<span class="mini-pill accent">{CONTENT_TAG_LABEL[tag] ?? tag}</span>
+									{/each}
 									{#if !item.label.handle.trim()}
 										<span class="mini-pill warn">No handle</span>
 									{/if}

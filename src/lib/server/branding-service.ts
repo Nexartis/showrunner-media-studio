@@ -19,12 +19,16 @@ import Database from 'better-sqlite3';
 import { checkContainment, resolveMediaRoots, type MediaRoots } from './media-boundary';
 import { logger } from './logger';
 import {
+	BRANDING_CONTENT_TAGS,
 	BRANDING_DECISIONS,
 	BRANDING_HANDLE_ERROR_MESSAGE,
 	BrandingReviewError,
 	isValidBrandingHandle,
 	nextUpdatedAt,
+	normalizeBrandingContentTags,
 	openBrandingReviewStore,
+	parseBrandingContentTags,
+	type BrandingContentTag,
 	type BrandingDecision,
 	type BrandingResearchStatus,
 	type BrandingReviewRecord,
@@ -54,6 +58,7 @@ export interface BrandingReviewItem extends BrandingInventoryItem {
 	note: string;
 	reviewerName: string;
 	isPremiere: boolean;
+	contentTags: BrandingContentTag[];
 	updatedAt: string | null;
 }
 
@@ -68,6 +73,8 @@ export interface BrandingReviewList {
 		needsCorrection: number;
 		held: number;
 		premiere: number;
+		shortFilm: number;
+		episodicShort: number;
 		verified: number;
 		needsReview: number;
 		unverified: number;
@@ -200,6 +207,7 @@ function assertCasInput(input: {
 	artist: string;
 	handle?: string;
 	decision?: BrandingDecision;
+	contentTags?: readonly string[];
 }): void {
 	if (!/^[a-f0-9]{64}$/.test(input.sourceSha256)) {
 		throw new BrandingReviewError(
@@ -222,6 +230,17 @@ function assertCasInput(input: {
 	if (input.handle && !isValidBrandingHandle(input.handle)) {
 		throw new BrandingReviewError('branding_handle_invalid', BRANDING_HANDLE_ERROR_MESSAGE);
 	}
+	if (input.contentTags !== undefined) {
+		if (!Array.isArray(input.contentTags)) {
+			throw new BrandingReviewError('branding_content_tag_invalid', 'contentTags must be an array');
+		}
+		const valid = new Set<string>(BRANDING_CONTENT_TAGS);
+		for (const tag of input.contentTags) {
+			if (!valid.has(String(tag ?? '').trim().toLowerCase())) {
+				throw new BrandingReviewError('branding_content_tag_invalid', `Unknown content tag: ${String(tag)}`);
+			}
+		}
+	}
 }
 
 /**
@@ -243,16 +262,19 @@ function compareAndSetBrandingReview(input: {
 	note?: string;
 	reviewerName?: string;
 	isPremiere?: boolean;
+	contentTags?: readonly string[];
 	expectedUpdatedAt?: string | null;
 }): BrandingReviewRecord {
 	assertCasInput(input);
+	// Ensure schema migrations (including content_tags_json) have run before raw CAS SQL.
+	brandingStore();
 	const db = new Database(brandingDatabasePath());
 	db.pragma('busy_timeout = 5000');
 	try {
 		const write = db.transaction(() => {
 			const current = db
 				.prepare(
-					'SELECT updated_at, research_status, research_json, is_premiere FROM branding_reviews WHERE source_sha256 = ?'
+					'SELECT updated_at, research_status, research_json, is_premiere, content_tags_json FROM branding_reviews WHERE source_sha256 = ?'
 				)
 				.get(input.sourceSha256) as
 				| {
@@ -260,6 +282,7 @@ function compareAndSetBrandingReview(input: {
 						research_status: BrandingResearchStatus;
 						research_json: string;
 						is_premiere: number;
+						content_tags_json?: string;
 				  }
 				| undefined;
 			if (
@@ -290,6 +313,9 @@ function compareAndSetBrandingReview(input: {
 						? 1
 						: 0
 					: Number(current?.is_premiere ?? 0);
+			const contentTagsValue = Array.isArray(input.contentTags)
+				? JSON.stringify(normalizeBrandingContentTags(input.contentTags))
+				: JSON.stringify(parseBrandingContentTags(current?.content_tags_json));
 			const values = {
 				source_sha256: input.sourceSha256,
 				source_path: input.sourcePath,
@@ -304,6 +330,7 @@ function compareAndSetBrandingReview(input: {
 				research_status: researchStatus,
 				research_json: research,
 				is_premiere: isPremiereValue,
+				content_tags_json: contentTagsValue,
 				updated_at: nextUpdatedAt(current?.updated_at)
 			};
 			if (current) {
@@ -314,7 +341,8 @@ function compareAndSetBrandingReview(input: {
 						  handle = @handle, platform = @platform, template = @template,
 						  decision = @decision, note = @note, reviewer_name = @reviewer_name,
 						  research_status = @research_status, research_json = @research_json,
-						  is_premiere = @is_premiere, updated_at = @updated_at
+						  is_premiere = @is_premiere, content_tags_json = @content_tags_json,
+						  updated_at = @updated_at
 						 WHERE source_sha256 = @source_sha256 AND updated_at = @expected_updated_at`
 					)
 					.run({ ...values, expected_updated_at: current.updated_at });
@@ -323,10 +351,10 @@ function compareAndSetBrandingReview(input: {
 				db.prepare(
 					`INSERT INTO branding_reviews (
 					  source_sha256, source_path, title, artist, handle, platform, template,
-					  decision, note, reviewer_name, research_status, research_json, is_premiere, updated_at
+					  decision, note, reviewer_name, research_status, research_json, is_premiere, content_tags_json, updated_at
 					) VALUES (
 					  @source_sha256, @source_path, @title, @artist, @handle, @platform, @template,
-					  @decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @updated_at
+					  @decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @content_tags_json, @updated_at
 					)`
 				).run(values);
 			}
@@ -400,6 +428,7 @@ function itemFrom(
 		note: saved?.note ?? '',
 		reviewerName: saved?.reviewerName ?? '',
 		isPremiere: Boolean(saved?.isPremiere),
+		contentTags: saved?.contentTags ?? [],
 		updatedAt: saved?.updatedAt ?? null
 	};
 }
@@ -417,6 +446,9 @@ export function listBrandingReviews(runtime: Record<string, unknown> = {}): Bran
 		needsCorrection: items.filter((item) => item.decision === 'needs_correction').length,
 		held: items.filter((item) => item.decision === 'held').length,
 		premiere: items.filter((item) => !item.isTest && item.isPremiere).length,
+		shortFilm: items.filter((item) => !item.isTest && item.contentTags.includes('short_film')).length,
+		episodicShort: items.filter((item) => !item.isTest && item.contentTags.includes('episodic_short'))
+			.length,
 		verified: items.filter((item) => item.researchStatus === 'verified').length,
 		needsReview: items.filter((item) => item.researchStatus === 'needs_review').length,
 		unverified: items.filter((item) => item.researchStatus === 'unverified').length,
@@ -440,6 +472,7 @@ export function saveBrandingReview(
 		note?: string;
 		reviewerName?: string;
 		isPremiere?: boolean;
+		contentTags?: readonly string[];
 		expectedUpdatedAt?: string | null;
 	}
 ) {

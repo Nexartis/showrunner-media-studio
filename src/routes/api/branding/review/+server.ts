@@ -9,7 +9,11 @@ import {
 	projectBrandingReviewRecord,
 	saveBrandingReview
 } from '$lib/server/branding-service';
-import { BRANDING_DECISIONS, BrandingReviewError } from '$lib/server/branding-reviews';
+import {
+	BRANDING_CONTENT_TAGS,
+	BRANDING_DECISIONS,
+	BrandingReviewError
+} from '$lib/server/branding-reviews';
 import { getShowrunnerAutopilot } from '$lib/server/showrunner-autopilot';
 import { requireLocalControlPlane } from '../../local/_control-plane';
 
@@ -25,6 +29,7 @@ const reviewSchema = z.object({
 	note: z.string().max(2000).optional(),
 	reviewerName: z.string().max(120).optional(),
 	isPremiere: z.boolean().optional(),
+	contentTags: z.array(z.enum(BRANDING_CONTENT_TAGS)).optional(),
 	expectedUpdatedAt: z.string().nullable().optional()
 });
 

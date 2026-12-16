@@ -185,6 +185,18 @@ describe('branding review store', () => {
 
 		const cleared = store.upsert({ ...base(), isPremiere: false });
 		expect(cleared.isPremiere).toBe(false);
+		expect(cleared.contentTags).toEqual([]);
+
+		const tagged = store.upsert({
+			...base(),
+			contentTags: ['short_film', 'episodic_short', 'short_film']
+		});
+		expect(tagged.contentTags).toEqual(['short_film', 'episodic_short']);
+		expect(store.get(base().sourceSha256)?.contentTags).toEqual(['short_film', 'episodic_short']);
+
+		expect(() => store.upsert({ ...base(), contentTags: ['not_a_real_tag'] })).toThrow(
+			'Unknown content tag'
+		);
 		store.close();
 	});
 });

@@ -154,6 +154,10 @@ export function buildBrandedDescription(item: BrandingReviewItem): string {
 	const parts: string[] = [];
 	if (item.label.handle.trim()) parts.push(item.label.handle.trim());
 	if (item.label.template === 'bumper') parts.push('Bumper');
+	for (const tag of item.contentTags ?? []) {
+		if (tag === 'short_film') parts.push('Short Film');
+		else if (tag === 'episodic_short') parts.push('Episodic Short');
+	}
 	if (item.genre?.trim()) parts.push(item.genre.trim());
 	const summary = parts.join(' · ');
 	const sourceDesc = item.sourceDescription?.trim() ?? '';

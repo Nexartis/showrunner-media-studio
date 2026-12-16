@@ -555,6 +555,9 @@ export async function syncContextualCatalog(
 			kind
 		});
 		const key = contentDid ? `did:${contentDid}` : `sha:${b.sourceSha256}`;
+		const contentTags = b.contentTags ?? [];
+		const isTaggedShortFilm =
+			contentTags.includes('short_film') || contentTags.includes('episodic_short');
 		const item: ContextualCatalogItem = {
 			key,
 			localCatalogId: null,
@@ -570,7 +573,7 @@ export async function syncContextualCatalog(
 			description: b.note || '',
 			genre: b.genre || '',
 			kind,
-			format: rich.format,
+			format: isTaggedShortFilm ? 'short_film' : rich.format,
 			durationSeconds: b.durationSeconds,
 			width: b.width,
 			height: b.height,
@@ -605,11 +608,17 @@ export async function syncContextualCatalog(
 			openingCadence: null,
 			endingCadence: null,
 			recommendedExitTemplate: null,
-			tags: [],
+			tags: [
+				...new Set([
+					...contentTags,
+					...(contentTags.includes('short_film') ? ['short film'] : []),
+					...(contentTags.includes('episodic_short') ? ['episodic short', 'episodic'] : [])
+				])
+			],
 			moods: rich.moods,
 			themes: rich.themes,
 			seasons: [...new Set([...(hist?.seasonalTags ?? []), ...rich.seasons])].sort(),
-			narrativeWeight: rich.narrativeWeight,
+			narrativeWeight: isTaggedShortFilm ? Math.max(rich.narrativeWeight, 0.85) : rich.narrativeWeight,
 			signalDossierSlug: sig?.slug ?? null,
 			signalSummary: sig?.summary ?? null,
 			searchText: ''
