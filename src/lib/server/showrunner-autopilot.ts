@@ -9,6 +9,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { didEquivalenceKey } from '../did/ocme-did';
 import {
 	createOrFindTopic,
 	extractSocialHandles,
@@ -1089,27 +1090,32 @@ export class ShowrunnerAutopilot {
 						job.status === 'cancelled' ||
 						isPermanentFailure
 					) {
-						knownDids.add(job.contentDid);
+						const equivDid = didEquivalenceKey(job.contentDid);
+						if (equivDid) knownDids.add(equivDid);
 						const k = normalizeTitleCreatorKey(job.title, job.creatorName);
 						if (k) knownTitleCreatorKeys.add(k);
 					}
 				}
 				const inventory = listBrandingReviews({ ...process.env } as Record<string, unknown>);
 				for (const item of inventory.items) {
-					if (item.contentDid) knownDids.add(item.contentDid);
+					if (item.contentDid) knownDids.add(didEquivalenceKey(item.contentDid));
 					const inferredDid = extractContentDidFromFileName(item.fileName);
-					if (inferredDid) knownDids.add(inferredDid);
+					if (inferredDid) knownDids.add(didEquivalenceKey(inferredDid));
 					const k = normalizeTitleCreatorKey(item.label.title, item.label.artist);
 					if (k) knownTitleCreatorKeys.add(k);
 				}
 				// Respect evicted cloud-uploaded content so disk cleanup never triggers re-downloads
 				const evictedLedger = readEvictedIntakeLedger(resolveDesktopIntakeRoot());
-				for (const did of evictedLedger.contentDids) knownDids.add(did);
+				for (const did of evictedLedger.contentDids) {
+					const equivDid = didEquivalenceKey(did);
+					if (equivDid) knownDids.add(equivDid);
+				}
 				for (const key of evictedLedger.titleCreatorKeys) knownTitleCreatorKeys.add(key);
 
 				const seenUnseenKeys = new Set<string>();
 				const unseen = pending.filter((item) => {
-					if (knownDids.has(item.contentDid)) return false;
+					const equivDid = didEquivalenceKey(item.contentDid);
+					if (equivDid && knownDids.has(equivDid)) return false;
 					const k = normalizeTitleCreatorKey(item.title, item.creatorName);
 					if (k && (knownTitleCreatorKeys.has(k) || seenUnseenKeys.has(k))) return false;
 					if (k) seenUnseenKeys.add(k);

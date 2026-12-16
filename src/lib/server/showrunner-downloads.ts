@@ -21,6 +21,12 @@ import {
 	writeFileSync
 } from 'node:fs';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+	areWebvhDidsEquivalent,
+	deriveFallbackMediaDid,
+	didEquivalenceKey,
+	encodeContentDidForFileName
+} from '../did/ocme-did';
 import { extractSocialHandles } from '../../../packages/signal-core/src/index';
 import {
 	absorbDesktopSetCookieRotation,
@@ -157,7 +163,7 @@ function sanitizeSegment(value: string, fallback: string): string {
 }
 
 function didSlug(did: string): string {
-	return did.replace(/[^a-zA-Z0-9._-]/gu, '_').slice(0, 96);
+	return encodeContentDidForFileName(did);
 }
 
 function hostSlug(baseUrl: string): string {
@@ -359,7 +365,7 @@ export class ShowrunnerDownloadManager {
 	private deduplicateJobs(): boolean {
 		const activeOrDoneKeys = new Set<string>();
 		for (const job of this.jobs) {
-			const key = `${job.contentDid}::${job.kind}`;
+			const key = `${didEquivalenceKey(job.contentDid)}::${job.kind}`;
 			if (
 				job.status === 'queued' ||
 				job.status === 'downloading' ||
@@ -372,7 +378,7 @@ export class ShowrunnerDownloadManager {
 		const seenTerminalKeys = new Set<string>();
 		const next: ShowrunnerDownloadJob[] = [];
 		for (const job of this.jobs) {
-			const key = `${job.contentDid}::${job.kind}`;
+			const key = `${didEquivalenceKey(job.contentDid)}::${job.kind}`;
 			if (job.status === 'failed' || job.status === 'cancelled') {
 				if (activeOrDoneKeys.has(key) || seenTerminalKeys.has(key)) {
 					continue;
@@ -514,7 +520,7 @@ export class ShowrunnerDownloadManager {
 			const kind = item.kind === 'branded' ? 'branded' : 'original';
 			const existing = this.jobs.find(
 				(job) =>
-					job.contentDid === contentDid &&
+					areWebvhDidsEquivalent(job.contentDid, contentDid) &&
 					job.kind === kind &&
 					(job.status === 'queued' ||
 						job.status === 'downloading' ||
@@ -534,7 +540,7 @@ export class ShowrunnerDownloadManager {
 			const job: ShowrunnerDownloadJob = {
 				id: `dl-${randomUUID().slice(0, 12)}`,
 				contentDid,
-				mediaDid: item.mediaDid?.trim() || contentDid.replace(':content:', ':media:'),
+				mediaDid: item.mediaDid?.trim() || deriveFallbackMediaDid(contentDid),
 				title: item.title?.trim() || contentDid,
 				creatorName: item.creatorName?.trim() || 'Unknown creator',
 				creatorEmail: item.creatorEmail?.trim() || '',
@@ -1196,7 +1202,9 @@ export class ShowrunnerDownloadManager {
 								dispositionName ? dispositionName.replace(/\.[^.]+$/u, '') : job.title,
 								'video'
 							);
-							const fileName = `${didSlug(job.contentDid)}__${baseTitle}${ext}`;
+							const slug = didSlug(job.contentDid);
+							const maxTitleLen = Math.max(16, 240 - slug.length - ext.length - 2);
+							const fileName = `${slug}__${baseTitle.slice(0, maxTitleLen)}${ext}`;
 							const targetDir = join(
 								this.intakeRoot,
 								hostSlug(session.baseUrl),

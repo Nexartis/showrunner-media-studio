@@ -42,6 +42,11 @@ import {
 	videoDidDocumentSchema,
 	type VideoDidDocument
 } from './video-did-binding.ts';
+import {
+	areWebvhDidsEquivalent,
+	isCanonicalContentDid,
+	isCanonicalCreatorDid
+} from './ocme-did.ts';
 
 export type DidDocRefusalCode =
 	| 'did_doc_missing'
@@ -95,9 +100,7 @@ export interface CreatorCorrection {
 	creatorDid?: string;
 }
 
-const DID_PATTERN = /^did:[a-z0-9]+:[^\s]+$/i;
-const CONTENT_DID_PATTERN = /^did:webvh:.+:content:.+$/;
-const CREATOR_DID_PATTERN = /^did:webvh:.+:creator:.+$/;
+const DID_PATTERN = /^did:[a-z0-9-]+:[^\s]+$/i;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 
 /** True for any syntactically valid `did:` identifier (used by the U1 correction form). */
@@ -150,13 +153,13 @@ async function assertDocument(
 	document: VideoDidDocument,
 	expected: { contentId?: string; sha256?: string } = {}
 ): Promise<string> {
-	if (!CONTENT_DID_PATTERN.test(document.id)) {
+	if (!isCanonicalContentDid(document.id)) {
 		throw new DidDocError('did_doc_invalid', 'The document id is not a content DID', {
 			reason: 'content_did_shape',
 			id: document.id
 		});
 	}
-	if (!CREATOR_DID_PATTERN.test(document.controller)) {
+	if (!isCanonicalCreatorDid(document.controller)) {
 		throw new DidDocError('did_doc_invalid', 'The document controller is not a creator DID', {
 			reason: 'creator_did_shape',
 			controller: document.controller
@@ -187,7 +190,7 @@ async function assertDocument(
 		}
 	}
 
-	if (expected.contentId !== undefined && document.id !== expected.contentId) {
+	if (expected.contentId !== undefined && !areWebvhDidsEquivalent(document.id, expected.contentId)) {
 		throw new DidDocError('did_doc_invalid', 'The document id is not the requested content DID', {
 			reason: 'content_did_mismatch',
 			expected: expected.contentId,
@@ -324,8 +327,9 @@ export async function mergeCreatorCorrection(
 	const previousCreatorDid = document.controller;
 	const allocations = document.videoBinding.splits.allocations;
 	const boundAllocation =
-		allocations.find((allocation) => allocation.creatorDid === previousCreatorDid) ??
-		(allocations.length === 1 ? allocations[0] : undefined);
+		allocations.find((allocation) =>
+			areWebvhDidsEquivalent(allocation.creatorDid, previousCreatorDid)
+		) ?? (allocations.length === 1 ? allocations[0] : undefined);
 
 	if (creatorName !== undefined && boundAllocation === undefined) {
 		throw new DidDocError(
@@ -338,7 +342,9 @@ export async function mergeCreatorCorrection(
 	if (creatorDid !== undefined) {
 		document.controller = creatorDid;
 		for (const allocation of allocations) {
-			if (allocation.creatorDid === previousCreatorDid) allocation.creatorDid = creatorDid;
+			if (areWebvhDidsEquivalent(allocation.creatorDid, previousCreatorDid)) {
+				allocation.creatorDid = creatorDid;
+			}
 		}
 	}
 	if (creatorName !== undefined && boundAllocation !== undefined) {

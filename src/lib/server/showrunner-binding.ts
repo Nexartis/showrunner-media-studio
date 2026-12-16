@@ -19,6 +19,7 @@ import { mergeDefinedRuntimeEnv } from '../config/runtime';
  * binding is re-probed on every selection read.
  */
 import * as privateEnv from '$app/env/private';
+import { areWebvhDidsEquivalent } from '../did/ocme-did';
 import {
 	PLANE_ORIGINS,
 	parseExtraShowrunnerOrigins,
@@ -703,7 +704,7 @@ export function mapCatalogRows(input: {
 	};
 
 	const showrunners = input.rows.map((row): CatalogShowrunner => {
-		if (!boundDid || row.did !== boundDid) {
+		if (!boundDid || !areWebvhDidsEquivalent(row.did, boundDid)) {
 			coverage.unreachable += 1;
 			return { ...row, provenance: 'unreachable' };
 		}

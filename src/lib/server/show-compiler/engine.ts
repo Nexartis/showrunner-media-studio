@@ -18,6 +18,7 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { areWebvhDidsEquivalent, deriveFallbackMediaDid } from '../../did/ocme-did.ts';
 
 import { auditProgramming, compileProgram, isProgrammingBlocker } from '../../../../scripts/dj-sets-program.mts';
 import {
@@ -510,7 +511,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					(entry: any) =>
 						entry.id === item.id ||
 						(entry.sha256 === item.sha256 &&
-							entry.contentDid === item.contentDid &&
+							(entry.contentDid === item.contentDid ||
+								areWebvhDidsEquivalent(entry.contentDid, item.contentDid)) &&
 							realFile(entry.path) &&
 							statSync(entry.path).mtimeMs === entry.mtimeMs)
 				);
@@ -643,7 +645,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			};
 			for (const entry of parsed.items ?? []) {
 				if (
-					entry?.contentDid === contentDid &&
+					areWebvhDidsEquivalent(entry?.contentDid, contentDid) &&
 					typeof entry.mediaDid === 'string' &&
 					entry.mediaDid.startsWith('did:')
 				) {
@@ -787,9 +789,9 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 		}
 
-		// 4. Direct Showrunner media stream derived from contentDid (:content: -> :media:)
+		// 4. Direct Showrunner media stream derived from contentDid (SCID-safe fallback)
 		if (meta.contentDid && meta.contentDid.includes(':content:') && freshSession) {
-			const derivedMediaDid = meta.contentDid.replace(':content:', ':media:');
+			const derivedMediaDid = deriveFallbackMediaDid(meta.contentDid);
 			const derivedUrl = `${origin}/api/media/${encodeURIComponent(derivedMediaDid)}/stream`;
 			if (await probeCloudVideoUrl(derivedUrl, authHeaders, fetchImpl, freshSession)) {
 				return cacheAndReturn(derivedUrl, true);

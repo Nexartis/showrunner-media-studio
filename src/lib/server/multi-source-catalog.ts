@@ -7,6 +7,7 @@
 // deduplicating by Content DID with Showrunner-first precedence so multi-posted
 // videos inherit both their sanctioned Showrunner download route AND ocmeco tags.
 
+import { deriveFallbackMediaDid, didEquivalenceKey } from '../did/ocme-did';
 import type { ShowrunnerContentItem } from '$lib/showrunner/contracts';
 import {
 	absorbDesktopSetCookieRotation,
@@ -293,7 +294,7 @@ function firstOcmeMediaDid(row: RawOcmeContentRow, contentDid: string): string {
 			return row.mediaIds.trim();
 		}
 	}
-	return contentDid.replace(':content:', ':media:');
+	return deriveFallbackMediaDid(contentDid);
 }
 
 function normalizeIsoTimestamp(value: string | number | null | undefined): string {
@@ -591,8 +592,9 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 					continue;
 				}
 				acceptedCount += 1;
-				if (!byDid.has(item.contentDid)) {
-					byDid.set(item.contentDid, enriched);
+				const equivKey = didEquivalenceKey(item.contentDid);
+				if (equivKey && !byDid.has(equivKey)) {
+					byDid.set(equivKey, enriched);
 				}
 			}
 			sourcesSummary.push({
@@ -642,14 +644,16 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 				tags: src.tags ?? []
 			});
 			for (const item of res.items) {
-				const existing = byDid.get(item.contentDid);
+				const equivKey = didEquivalenceKey(item.contentDid);
+				if (!equivKey) continue;
+				const existing = byDid.get(equivKey);
 				if (existing) {
 					// Merge OCME tags & originApp onto the Showrunner-authoritative item!
 					const mergedTags = [...new Set([...(existing.tags ?? []), ...(item.tags ?? [])])];
 					existing.tags = mergedTags;
 					if (!existing.originApp && item.originApp) existing.originApp = item.originApp;
 				} else {
-					byDid.set(item.contentDid, item);
+					byDid.set(equivKey, item);
 				}
 			}
 		} else {

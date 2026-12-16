@@ -14,6 +14,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, openAsBlob, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
+import { deriveFallbackSiteDid, didMatchesPlane } from '../did/ocme-did';
 import { UploadPipeline } from './ric-upload-pipeline';
 import { writeJsonAtomic } from './atomic-file';
 import {
@@ -38,6 +39,7 @@ export interface BroadcastChannelSummary {
 	id: string;
 	name: string;
 	broadcasterDID: string;
+	broadcasterDid?: string;
 	status: string;
 	createdAt?: string;
 }
@@ -224,7 +226,7 @@ async function resolveSession(fetchFn: typeof fetch): Promise<{
 	const showrunnerDid = session.showrunnerDid ?? '';
 	const storedSiteDid = session.siteDid?.trim() || '';
 	const slug = session.siteSlug || session.showrunnerSlug || '';
-	const siteDid = storedSiteDid || (showrunnerDid && slug ? `${showrunnerDid}:site:${slug}` : '');
+	const siteDid = storedSiteDid || deriveFallbackSiteDid(showrunnerDid, slug);
 	if (!showrunnerDid || !siteDid) {
 		throw new Error('Could not resolve Showrunner DID / Site DID from the active desktop session.');
 	}
@@ -264,14 +266,13 @@ export async function fetchBroadcastChannels(
 			defaultChannelId?: string | null;
 		};
 		const defaultChannelId = payload.defaultChannelId ?? null;
-		const planeHost = session.plane === 'prod' ? 'prod.ocmeregistry.com' : 'dev.ocmeregistry.com';
 		const channels = (Array.isArray(payload.channels) ? [...payload.channels] : []).sort((a, b) => {
 			if (defaultChannelId) {
 				if (a.id === defaultChannelId && b.id !== defaultChannelId) return -1;
 				if (b.id === defaultChannelId && a.id !== defaultChannelId) return 1;
 			}
-			const aMatchesPlane = a.broadcasterDID?.includes(planeHost) ? 1 : 0;
-			const bMatchesPlane = b.broadcasterDID?.includes(planeHost) ? 1 : 0;
+			const aMatchesPlane = didMatchesPlane(a.broadcasterDID || a.broadcasterDid, session.plane) ? 1 : 0;
+			const bMatchesPlane = didMatchesPlane(b.broadcasterDID || b.broadcasterDid, session.plane) ? 1 : 0;
 			return bMatchesPlane - aMatchesPlane;
 		});
 		return {

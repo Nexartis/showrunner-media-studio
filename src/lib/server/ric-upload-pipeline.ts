@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { createHash, randomUUID } from 'node:crypto';
+import { isCanonicalContentDid } from '../did/ocme-did';
 import type {
 	PipelineProgressEvent,
 	PipelineResult,
@@ -11,8 +12,6 @@ import type {
 	UploadPipelineConfig
 } from '../platform/contracts/ric-types';
 
-const CANONICAL_CONTENT_DID_PREFIX = 'did:webvh:';
-const CONTENT_DID_SEGMENT = ':content:';
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
 const R2_MIN_PART_SIZE_BYTES = 5 * MB;
@@ -37,12 +36,6 @@ class RicHttpError extends Error {
 		this.statusCode = statusCode;
 		this.requestId = requestId;
 	}
-}
-
-function isCanonicalContentDid(value: unknown): value is string {
-	if (typeof value !== 'string' || !value.startsWith(CANONICAL_CONTENT_DID_PREFIX)) return false;
-	const idx = value.indexOf(CONTENT_DID_SEGMENT);
-	return idx > 0 && value.slice(idx + CONTENT_DID_SEGMENT.length).length > 0;
 }
 
 function getOptimalChunkSize(fileSize: number): number {

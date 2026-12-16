@@ -24,6 +24,10 @@ import {
 	stat as statAsync
 } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
+import {
+	didEquivalenceKey,
+	extractContentDidFromEncodedFileName
+} from '../did/ocme-did.ts';
 import { writeJsonAtomicSync } from './atomic-file.ts';
 import { logger } from './logger.ts';
 import {
@@ -101,19 +105,7 @@ export function normalizeTitleCreatorKey(title?: string | null, creator?: string
 }
 
 export function extractContentDidFromFileName(filePath: string): string | null {
-	const name = basename(filePath);
-	// Match full encoded DID prefix first (e.g. did_webvh_prod.ocmeregistry.com_content_upload-Qm...)
-	const fullMatch = name.match(
-		/^did_webvh_([a-z0-9.-]+)_content_([A-Za-z0-9_-]+)/u
-	);
-	if (fullMatch) {
-		return `did:webvh:${fullMatch[1]}:content:${fullMatch[2]}`;
-	}
-	const uploadMatch = name.match(/upload-([A-Za-z0-9]+)/u);
-	if (uploadMatch) {
-		return `did:webvh:prod.ocmeregistry.com:content:upload-${uploadMatch[1]}`;
-	}
-	return null;
+	return extractContentDidFromEncodedFileName(basename(filePath));
 }
 
 export function readEvictedIntakeLedger(intakeRoot: string): {
@@ -126,8 +118,15 @@ export function readEvictedIntakeLedger(intakeRoot: string): {
 	}
 	try {
 		const parsed = JSON.parse(readFileSync(target, 'utf8')) as Partial<EvictedIntakeLedger>;
+		const rawDids = Array.isArray(parsed.contentDids) ? parsed.contentDids.filter(Boolean) : [];
+		const contentDids = new Set<string>();
+		for (const raw of rawDids) {
+			contentDids.add(raw);
+			const key = didEquivalenceKey(raw);
+			if (key) contentDids.add(key);
+		}
 		return {
-			contentDids: new Set(Array.isArray(parsed.contentDids) ? parsed.contentDids.filter(Boolean) : []),
+			contentDids,
 			titleCreatorKeys: new Set(
 				Array.isArray(parsed.titleCreatorKeys) ? parsed.titleCreatorKeys.filter(Boolean) : []
 			)
@@ -506,7 +505,7 @@ function readCloudLibraryIndexDids(outDir: string): Set<string> {
 		};
 		for (const item of parsed.items ?? []) {
 			if (typeof item?.contentDid === 'string' && item.contentDid.startsWith('did:')) {
-				dids.add(item.contentDid);
+				dids.add(didEquivalenceKey(item.contentDid));
 			}
 		}
 	} catch {
@@ -586,7 +585,9 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 		);
 		const cloudDids = new Set<string>([
 			...cloudIndexDids,
-			...cloudVerified.map((e) => e.contentDid).filter((d): d is string => Boolean(d))
+			...cloudVerified
+				.map((e) => didEquivalenceKey(e.contentDid))
+				.filter((d): d is string => Boolean(d))
 		]);
 		const verifiedByPath = new Map<string, CloudVerifiedBrandedEntry>();
 		for (const entry of cloudVerified) {
@@ -629,7 +630,7 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 			.filter((f) => {
 				if (cloudSourcePaths.has(f.path)) return true;
 				const did = extractContentDidFromFileName(f.path);
-				return Boolean(did && cloudDids.has(did));
+				return Boolean(did && cloudDids.has(didEquivalenceKey(did)));
 			})
 			.sort((a, b) => a.mtimeMs - b.mtimeMs);
 		for (const file of rawCandidates) {
@@ -644,9 +645,10 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 				if (!f.path.includes('/_branded_curated_')) continue;
 				const did = extractContentDidFromFileName(f.path);
 				if (!did) continue;
-				const list = brandedByDid.get(did) ?? [];
+				const key = didEquivalenceKey(did);
+				const list = brandedByDid.get(key) ?? [];
 				list.push(f);
-				brandedByDid.set(did, list);
+				brandedByDid.set(key, list);
 			}
 			const superseded: Array<{ path: string; size: number; mtimeMs: number }> = [];
 			for (const list of brandedByDid.values()) {
@@ -668,7 +670,7 @@ export function runDiskHygieneSweep(opts: DiskHygieneSweepOptions): DiskHygieneS
 				.filter((f) => {
 					if (cloudBrandedPaths.has(f.path)) return true;
 					const did = extractContentDidFromFileName(f.path);
-					return Boolean(did && cloudDids.has(did));
+					return Boolean(did && cloudDids.has(didEquivalenceKey(did)));
 				})
 				.sort((a, b) => a.mtimeMs - b.mtimeMs);
 			for (const file of cloudBrandedCandidates) {

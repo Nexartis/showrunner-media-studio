@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { existsSync, readFileSync } from 'node:fs';
+import { deriveFallbackMediaDid, didEquivalenceKey } from '../did/ocme-did';
 import type { ShowrunnerContentItem } from '$lib/showrunner/contracts';
 import { readBoundedJsonResponse, validateSiteOrigin } from './showrunner-directory';
 import {
@@ -314,7 +315,7 @@ function mediaDid(content: LiveContent): string {
 	} catch {
 		// A malformed mediaIds value falls back to the content DID derivation.
 	}
-	return String(content.did ?? '').replace(':content:', ':media:');
+	return deriveFallbackMediaDid(content.did);
 }
 
 function createdAt(value: LiveContent['createdAt']): string {
@@ -327,7 +328,11 @@ export function mapLiveCommand(
 	contents: LiveContent[],
 	assignments: LiveAssignment[]
 ): ShowrunnerContentItem[] {
-	const byContent = new Map(assignments.map((assignment) => [assignment.contentDid, assignment]));
+	const byContent = new Map(
+		assignments
+			.filter((assignment) => Boolean(assignment.contentDid))
+			.map((assignment) => [didEquivalenceKey(assignment.contentDid), assignment])
+	);
 	return contents
 		.filter((content): content is LiveContent & { did: string } => {
 			if (!content.did) return false;
@@ -338,7 +343,7 @@ export function mapLiveCommand(
 			return true;
 		})
 		.map((content) => {
-			const assignment = byContent.get(content.did);
+			const assignment = byContent.get(didEquivalenceKey(content.did));
 			const tags = parseContentTags(content);
 			return {
 				contentDid: content.did,
@@ -527,7 +532,7 @@ export async function fetchLiveShowrunnerCommand(
 			);
 		}
 		const allContents: LiveContent[] = [...contentBody.data];
-		const seenDids = new Set(allContents.map((c) => c.did).filter(Boolean));
+		const seenDids = new Set(allContents.map((c) => didEquivalenceKey(c.did)).filter(Boolean));
 		// Paginate automatically when a Showrunner fills the initial 200-row page
 		// (e.g., active channels like musicvideoshow.ai), stopping early on short pages.
 		const PAGE_SIZE = 200;
@@ -558,8 +563,9 @@ export async function fetchLiveShowrunnerCommand(
 				}
 				let added = 0;
 				for (const row of pageBody.data) {
-					if (row.did && seenDids.has(row.did)) continue;
-					if (row.did) seenDids.add(row.did);
+					const rowKey = didEquivalenceKey(row.did);
+					if (rowKey && seenDids.has(rowKey)) continue;
+					if (rowKey) seenDids.add(rowKey);
 					allContents.push(row);
 					added += 1;
 				}
@@ -569,7 +575,9 @@ export async function fetchLiveShowrunnerCommand(
 		// Paginate assignments across all pages too so older branded_approved rows
 		// beyond page 0 never fall back to `draft` and re-enter the branding review queue.
 		const allAssignments: LiveAssignment[] = [...(assignmentBody.data ?? [])];
-		const seenAssignmentDids = new Set(allAssignments.map((a) => a.contentDid).filter(Boolean));
+		const seenAssignmentDids = new Set(
+			allAssignments.map((a) => didEquivalenceKey(a.contentDid)).filter(Boolean)
+		);
 		const MAX_EXTRA_ASSIGNMENT_PAGES = 10;
 		if ((assignmentBody.data?.length ?? 0) >= PAGE_SIZE) {
 			for (let page = 1; page <= MAX_EXTRA_ASSIGNMENT_PAGES; page += 1) {
@@ -591,8 +599,9 @@ export async function fetchLiveShowrunnerCommand(
 				if (!aBody.success || !Array.isArray(aBody.data) || aBody.data.length === 0) break;
 				let added = 0;
 				for (const row of aBody.data) {
-					if (row.contentDid && seenAssignmentDids.has(row.contentDid)) continue;
-					if (row.contentDid) seenAssignmentDids.add(row.contentDid);
+					const rowKey = didEquivalenceKey(row.contentDid);
+					if (rowKey && seenAssignmentDids.has(rowKey)) continue;
+					if (rowKey) seenAssignmentDids.add(rowKey);
 					allAssignments.push(row);
 					added += 1;
 				}

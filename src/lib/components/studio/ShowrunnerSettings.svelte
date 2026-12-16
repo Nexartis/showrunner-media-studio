@@ -48,7 +48,7 @@
 
 	let splitMode = $state<'pro-rata' | 'equal'>('pro-rata');
 	let curatorReservePercent = $state(10);
-	let registryDomain = $state('prod.ocmeregistry.com');
+	let registryDomain = $state('did.ocmeregistry.com');
 
 	let saveStatus = $state<'saved' | 'saving' | 'dirty'>('saved');
 	let hydrated = $state(false);
@@ -217,7 +217,7 @@
 	});
 
 	function resetDefaults() {
-		registryDomain = 'prod.ocmeregistry.com';
+		registryDomain = 'did.ocmeregistry.com';
 		splitMode = 'pro-rata';
 		curatorReservePercent = 10;
 		saveSettings();

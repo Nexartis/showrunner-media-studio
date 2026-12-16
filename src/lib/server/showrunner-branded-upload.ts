@@ -21,6 +21,11 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, openAsBlob, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import { promisify } from 'node:util';
+import {
+	deriveFallbackSiteDid,
+	didEquivalenceKey,
+	isCanonicalContentDid
+} from '../did/ocme-did';
 import { UploadPipeline } from './ric-upload-pipeline';
 import {
 	BRANDING_CONTENT_TAG_LABELS,
@@ -210,7 +215,7 @@ export function buildBrandedPublishMetadata(
 }
 
 function isCanonicalDid(value: string | undefined | null): boolean {
-	return typeof value === 'string' && value.startsWith('did:');
+	return isCanonicalContentDid(value);
 }
 
 async function extractPosterDataUrl(
@@ -398,8 +403,9 @@ async function fetchAllRemoteAssignments(
 			if (!row.contentDid) continue;
 			if (!siteDid && row.siteDid) siteDid = row.siteDid;
 			if (!showrunnerDid && row.showrunnerDid) showrunnerDid = row.showrunnerDid;
-			if (!byContentDid.has(row.contentDid)) {
-				byContentDid.set(row.contentDid, row);
+			const key = didEquivalenceKey(row.contentDid);
+			if (key && !byContentDid.has(key)) {
+				byContentDid.set(key, row);
 				added += 1;
 			}
 		}
@@ -411,7 +417,8 @@ async function fetchAllRemoteAssignments(
 	}
 	if (!siteDid && showrunnerDid) {
 		const slug = session.siteSlug || session.showrunnerSlug;
-		if (slug) siteDid = `${showrunnerDid}:site:${slug}`;
+		const derived = deriveFallbackSiteDid(showrunnerDid, slug);
+		if (derived) siteDid = derived;
 	}
 
 	return { session: current, byContentDid, siteDid, showrunnerDid };
@@ -584,7 +591,7 @@ export class ShowrunnerBrandedUploadManager {
 					missingContentDidCount += 1;
 					continue;
 				}
-				const a = remote.byContentDid.get(did);
+				const a = remote.byContentDid.get(didEquivalenceKey(did));
 				if (a?.status === 'branded_approved' && a.brandedMediaDid && item.brandedPath) {
 					let upToDate = false;
 					try {
@@ -892,7 +899,7 @@ export class ShowrunnerBrandedUploadManager {
 			const localBrandedSha256 = sha256FileSync(filePath);
 			statusRow.brandedSha256 = localBrandedSha256;
 
-			const existingRemote = remoteAssignments.get(originalContentDid);
+			const existingRemote = remoteAssignments.get(didEquivalenceKey(originalContentDid));
 			if (isRemoteUpToDate(existingRemote, localBrandedSha256, reviewItem)) {
 				touch({
 					phase: 'already_synced',

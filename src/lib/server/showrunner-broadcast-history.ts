@@ -20,6 +20,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
+import { areWebvhDidsEquivalent, didEquivalenceKey } from '../did/ocme-did';
 import {
 	buildDesktopAuthHeaders,
 	ensureFreshDesktopSession,
@@ -476,7 +477,7 @@ export async function getBroadcastHistory(
 
 	// 3. Aggregate episodes & per-contentDid stats
 	const nowMs = Date.now();
-	const favoriteSet = new Set(favorites);
+	const favoriteSet = new Set(favorites.map((d) => didEquivalenceKey(d)).filter(Boolean));
 	const episodes: HistoricalEpisodeRecord[] = [];
 	const statsMap = new Map<
 		string,
@@ -494,7 +495,8 @@ export async function getBroadcastHistory(
 	>();
 
 	const touchContent = (did: string, title = '', creatorName = '') => {
-		let entry = statsMap.get(did);
+		const key = didEquivalenceKey(did) || did;
+		let entry = statsMap.get(key);
 		if (!entry) {
 			entry = {
 				contentDid: did,
@@ -507,9 +509,9 @@ export async function getBroadcastHistory(
 				lastAiredAt: null,
 				seasonalTags: new Set()
 			};
-			statsMap.set(did, entry);
+			statsMap.set(key, entry);
 		} else {
-			if (title && (entry.title === did.slice(-16) || !entry.title)) entry.title = title;
+			if (title && (entry.title === entry.contentDid.slice(-16) || !entry.title)) entry.title = title;
 			if (creatorName && entry.creatorName === 'Unknown') entry.creatorName = creatorName;
 		}
 		return entry;
@@ -559,16 +561,25 @@ export async function getBroadcastHistory(
 			tracks
 		});
 
-		const perTrackRecordCounts = new Map<string, { count: number; first: string | null; last: string | null }>();
+		const perTrackRecordCounts = new Map<
+			string,
+			{ rawDid: string; count: number; first: string | null; last: string | null }
+		>();
 		if (airing?.records) {
 			for (const rec of airing.records) {
-				const existing = perTrackRecordCounts.get(rec.contentDid) ?? { count: 0, first: null, last: null };
+				const recKey = didEquivalenceKey(rec.contentDid) || rec.contentDid;
+				const existing = perTrackRecordCounts.get(recKey) ?? {
+					rawDid: rec.contentDid,
+					count: 0,
+					first: null,
+					last: null
+				};
 				existing.count += 1;
 				if (rec.airedAt) {
 					if (!existing.first || rec.airedAt < existing.first) existing.first = rec.airedAt;
 					if (!existing.last || rec.airedAt > existing.last) existing.last = rec.airedAt;
 				}
-				perTrackRecordCounts.set(rec.contentDid, existing);
+				perTrackRecordCounts.set(recKey, existing);
 			}
 		}
 
@@ -579,7 +590,7 @@ export async function getBroadcastHistory(
 			for (const s of episodeFacets.seasons) entry.seasonalTags.add(s);
 			for (const s of extractContextualFacets(track.title).seasons) entry.seasonalTags.add(s);
 
-			const exact = perTrackRecordCounts.get(track.contentDid);
+			const exact = perTrackRecordCounts.get(didEquivalenceKey(track.contentDid) || track.contentDid);
 			if (exact) {
 				entry.airingCount += exact.count;
 				updateDateBounds(entry, exact.first);
@@ -596,9 +607,9 @@ export async function getBroadcastHistory(
 		}
 
 		// Also capture any play_records contentDids not listed in the schedule JSON
-		for (const [did, exact] of perTrackRecordCounts.entries()) {
-			if (!tracks.some((t) => t.contentDid === did)) {
-				const entry = touchContent(did);
+		for (const [recKey, exact] of perTrackRecordCounts.entries()) {
+			if (!tracks.some((t) => (didEquivalenceKey(t.contentDid) || t.contentDid) === recKey)) {
+				const entry = touchContent(exact.rawDid);
 				entry.playlistIds.add(id);
 				entry.episodeTitles.add(title);
 				entry.airingCount += exact.count;
@@ -617,7 +628,9 @@ export async function getBroadcastHistory(
 		if (bId) weeklySlotsByBroadcastId.set(bId, (weeklySlotsByBroadcastId.get(bId) ?? 0) + 1);
 		if (pDid) weeklySlotsByPlaylistDid.set(pDid, (weeklySlotsByPlaylistDid.get(pDid) ?? 0) + 1);
 	}
-	const knownEpisodePlaylistDids = new Set(episodes.map((e) => e.playlistDid).filter(Boolean));
+	const knownEpisodePlaylistDids = new Set(
+		episodes.map((e) => (e.playlistDid ? didEquivalenceKey(e.playlistDid) : '')).filter(Boolean)
+	);
 	for (const bc of channelBroadcasts) {
 		const bId = String(bc.broadcastDid ?? bc.id ?? '').trim();
 		const title = String(bc.name ?? bc.title ?? '').trim() || bId;
@@ -660,7 +673,10 @@ export async function getBroadcastHistory(
 				entry.airingCount += slotHits;
 			}
 		}
-		if (parsedFrozenTracks.length > 0 && (!pDid || !knownEpisodePlaylistDids.has(pDid))) {
+		if (
+			parsedFrozenTracks.length > 0 &&
+			(!pDid || !knownEpisodePlaylistDids.has(didEquivalenceKey(pDid)))
+		) {
 			episodes.push({
 				id: bId || `channel-${episodes.length + 1}`,
 				title,
@@ -687,9 +703,10 @@ export async function getBroadcastHistory(
 	}
 
 	const byContentDid: Record<string, ContentBroadcastStats> = {};
-	for (const [did, entry] of statsMap.entries()) {
-		byContentDid[did] = {
-			contentDid: did,
+	for (const [key, entry] of statsMap.entries()) {
+		const rawDid = entry.contentDid;
+		byContentDid[rawDid] = {
+			contentDid: rawDid,
 			title: entry.title,
 			creatorName: entry.creatorName,
 			airingCount: entry.airingCount,
@@ -698,7 +715,7 @@ export async function getBroadcastHistory(
 			lastAiredAt: entry.lastAiredAt,
 			daysSinceLastAired: daysSince(entry.lastAiredAt, nowMs),
 			neverAired: entry.airingCount === 0 && entry.playlistIds.size === 0,
-			isFavorite: favoriteSet.has(did),
+			isFavorite: favoriteSet.has(key),
 			episodeIds: [...entry.playlistIds],
 			episodeTitles: [...entry.episodeTitles],
 			seasonalTags: [...entry.seasonalTags].sort()
@@ -783,7 +800,15 @@ export function buildBroadcastDiscoveryReport(
 	const localByDid = new Map<string, CatalogItemLike>();
 	const localClips = catalogItems.filter((item) => item.kind !== 'bumper');
 	for (const item of localClips) {
-		if (item.contentDid) localByDid.set(item.contentDid, item);
+		if (item.contentDid) localByDid.set(didEquivalenceKey(item.contentDid), item);
+	}
+
+	const histByEquivKey = new Map<string, ContentBroadcastStats>();
+	for (const [rawDid, hist] of Object.entries(snapshot.byContentDid)) {
+		const key = didEquivalenceKey(rawDid);
+		if (key && !histByEquivKey.has(key)) {
+			histByEquivKey.set(key, hist);
+		}
 	}
 
 	const candidates: EnrichedHistoryCandidate[] = [];
@@ -791,8 +816,9 @@ export function buildBroadcastDiscoveryReport(
 
 	for (const item of localClips) {
 		const did = item.contentDid ?? null;
-		const hist = did ? snapshot.byContentDid[did] : undefined;
-		if (did) coveredDids.add(did);
+		const equivKey = did ? didEquivalenceKey(did) : '';
+		const hist = did ? (snapshot.byContentDid[did] ?? histByEquivKey.get(equivKey)) : undefined;
+		if (equivKey) coveredDids.add(equivKey);
 		const facets = extractContextualFacets(
 			`${item.title ?? item.name ?? ''} ${item.description ?? ''} ${item.genre ?? ''} ${(item.tags ?? []).join(' ')}`
 		);
@@ -817,7 +843,9 @@ export function buildBroadcastDiscoveryReport(
 
 	// Include historical tracks from Showrunner not yet cached locally
 	for (const [did, hist] of Object.entries(snapshot.byContentDid)) {
-		if (coveredDids.has(did)) continue;
+		const equivKey = didEquivalenceKey(did);
+		if (equivKey && coveredDids.has(equivKey)) continue;
+		if (localClips.some((c) => areWebvhDidsEquivalent(c.contentDid, did))) continue;
 		candidates.push({
 			id: null,
 			contentDid: did,
