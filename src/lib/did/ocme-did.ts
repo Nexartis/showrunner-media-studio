@@ -48,7 +48,7 @@ const DID_DOMAIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z
 const GENERAL_DID_DOMAIN_PATTERN = /^[a-z0-9.-]+$/u;
 const ENTITY_SEGMENT_PATTERN = /^[a-z][a-z0-9-]{0,31}$/u;
 const ID_SEGMENT_PATTERN = /^[A-Za-z0-9._~%-]+$/u;
-const SITE_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u;
+const SITE_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
 const BASIC_DID_PATTERN = /^did:[a-z0-9-]+:[^\s]+$/u;
 const OCME_LEGACY_EXTERNAL_DID_PATTERN = /^did:ocme:external:[A-Za-z0-9._-]+$/u;
 
@@ -414,6 +414,10 @@ export function didLookupCandidates(did: string | null | undefined): string[] {
 					: `${parsed.entityType}:${parsed.entityId}`;
 			seen.add(`did:webvh:${CANONICAL_PROD_DID_DOMAIN}:${tail}`);
 			seen.add(`did:webvh:${LEGACY_PROD_DID_DOMAIN}:${tail}`);
+			if (parsed.scid) {
+				seen.add(`did:webvh:${parsed.scid}:${CANONICAL_PROD_DID_DOMAIN}:${tail}`);
+				seen.add(`did:webvh:${parsed.scid}:${LEGACY_PROD_DID_DOMAIN}:${tail}`);
+			}
 		}
 	}
 	return [...seen];

@@ -7,6 +7,7 @@ import {
 	absorbDesktopSetCookieRotation,
 	buildDesktopAuthHeaders,
 	buildDesktopCookieHeader,
+	ensureFreshDesktopSession,
 	readStoredDesktopSession,
 	refreshDesktopShowrunnerTokens,
 	type StoredDesktopShowrunnerSession
@@ -399,6 +400,7 @@ export async function fetchLiveShowrunnerCommand(
 		return preview('showrunner_unresolved', base.message);
 	}
 
+	const fetchFn = options.fetchFn ?? fetch;
 	let headers: Record<string, string>;
 	let transport: LiveCommandResult['transport'];
 	if (mode === 'cloud') {
@@ -406,8 +408,16 @@ export async function fetchLiveShowrunnerCommand(
 		headers = { accept: 'application/json', authorization: `Bearer ${token}` };
 		transport = 'bearer';
 	} else if (desktopSession && desktopSession.showrunnerBaseUrl) {
+		const ensured = await ensureFreshDesktopSession({
+			session: desktopSession,
+			sessionPath: options.sessionPath,
+			fetchFn
+		});
+		if (ensured.ok) {
+			desktopSession = ensured.session;
+		}
 		headers = buildDesktopAuthHeaders(desktopSession);
-		transport = 'cookie';
+		transport = 'bearer';
 	} else {
 		const resolution = resolveCookieHeader(base.host);
 		if (resolution.state === 'unset') {
@@ -424,7 +434,6 @@ export async function fetchLiveShowrunnerCommand(
 		transport = 'cookie';
 	}
 
-	const fetchFn = options.fetchFn ?? fetch;
 	const fetchJsonEndpoint = async (
 		url: string,
 		requestHeaders: Record<string, string>
@@ -492,6 +501,12 @@ export async function fetchLiveShowrunnerCommand(
 					desktopSession,
 					options.sessionPath
 				);
+				desktopSession = absorbDesktopSetCookieRotation(
+					assignmentResponse,
+					desktopSession,
+					options.sessionPath
+				);
+				headers = buildDesktopAuthHeaders(desktopSession);
 			}
 		}
 		if (
@@ -550,6 +565,7 @@ export async function fetchLiveShowrunnerCommand(
 						desktopSession,
 						options.sessionPath
 					);
+					headers = buildDesktopAuthHeaders(desktopSession);
 				}
 				if (!pageRes.ok) {
 					throw new Error(`Showrunner content page ${page} returned HTTP ${pageRes.status}.`);
@@ -588,6 +604,7 @@ export async function fetchLiveShowrunnerCommand(
 				);
 				if (desktopSession) {
 					desktopSession = absorbDesktopSetCookieRotation(aRes, desktopSession, options.sessionPath);
+					headers = buildDesktopAuthHeaders(desktopSession);
 				}
 				if (!aRes.ok) {
 					throw new Error(`Showrunner assignments page ${page} returned HTTP ${aRes.status}.`);

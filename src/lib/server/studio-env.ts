@@ -24,7 +24,10 @@
  * prod.
  */
 
-import { CANONICAL_PROD_SHOWRUNNER_ORIGINS } from '../showrunner/canonical-hosts';
+import {
+	CANONICAL_BROADCASTER_HOSTS,
+	CANONICAL_PROD_SHOWRUNNER_ORIGINS
+} from '../showrunner/canonical-hosts';
 
 export const STUDIO_ENV_COOKIE = 'studio_env_v1';
 
@@ -83,7 +86,8 @@ export const PLANE_ORIGINS: Record<SelectableEnv, ReadonlySet<string>> = {
 	prod: new Set([
 		'https://sentinel.ocmeregistry.com',
 		'https://gateway.theric.link',
-		...CANONICAL_PROD_SHOWRUNNER_ORIGINS
+		...CANONICAL_PROD_SHOWRUNNER_ORIGINS,
+		...CANONICAL_BROADCASTER_HOSTS.map((host) => `https://upload.${host}`)
 	])
 };
 

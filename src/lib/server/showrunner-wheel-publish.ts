@@ -14,8 +14,13 @@ import { execFile } from 'node:child_process';
 import { existsSync, openAsBlob, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
-import { deriveFallbackSiteDid, didMatchesPlane } from '../did/ocme-did';
-import { UploadPipeline } from './ric-upload-pipeline';
+import {
+	deriveFallbackSiteDid,
+	didMatchesPlane,
+	LEGACY_PROD_DID_DOMAIN,
+	parseOcmeWebvhDid
+} from '../did/ocme-did';
+import { RicHttpError, UploadPipeline } from './ric-upload-pipeline';
 import { writeJsonAtomic } from './atomic-file';
 import {
 	absorbDesktopSetCookieRotation,
@@ -23,11 +28,13 @@ import {
 	ensureFreshDesktopSession,
 	hydrateLegacyDesktopSessionDid,
 	readStoredDesktopSession,
+	refreshDesktopShowrunnerTokens,
 	resolveDesktopIntakeRoot,
 	type StoredDesktopShowrunnerSession
 } from './local-showrunner-session';
 import { archiveAndPrunePublishedWheelAsync, readDiskHygienePolicy } from './disk-hygiene';
 import { logger } from './logger';
+import { ClassifiedError, classifyHttpStatus, parseRetryAfterMs, withRetry } from './resilience';
 import { PLANE_HOSTS } from './studio-env';
 import {
 	validateOriginAttribution,
@@ -211,7 +218,27 @@ async function extractPosterDataUrl(
 	}
 }
 
-async function resolveSession(fetchFn: typeof fetch): Promise<{
+function needsSessionDidHydration(session: StoredDesktopShowrunnerSession): boolean {
+	if (!session.siteDid?.trim() || !session.showrunnerDid?.trim()) return true;
+	const sr = parseOcmeWebvhDid(session.showrunnerDid);
+	const site = parseOcmeWebvhDid(session.siteDid);
+	const srLegacy = sr !== null && (!sr.isScidFirst || sr.domain === LEGACY_PROD_DID_DOMAIN);
+	const siteLegacy = site !== null && (!site.isScidFirst || site.domain === LEGACY_PROD_DID_DOMAIN);
+	return srLegacy || siteLegacy;
+}
+
+function retryDelayFromResponseMs(res: Response, fallbackMs: number): number {
+	const parsed = parseRetryAfterMs(res.headers.get('retry-after'));
+	if (parsed !== null && parsed !== undefined && Number.isFinite(parsed) && parsed >= 0) {
+		return Math.min(60_000, Math.max(250, parsed));
+	}
+	return fallbackMs;
+}
+
+async function resolveSession(
+	fetchFn: typeof fetch,
+	options: { hydrateLegacyDid?: boolean } = {}
+): Promise<{
 	session: StoredDesktopShowrunnerSession;
 	baseUrl: string;
 	gatewayUrl: string;
@@ -223,8 +250,15 @@ async function resolveSession(fetchFn: typeof fetch): Promise<{
 		throw new Error('Showrunner is not connected. Sign in from Settings first.');
 	}
 	const fresh = await ensureFreshDesktopSession({ session: raw, fetchFn });
-	let session = fresh.ok ? fresh.session : raw;
-	if (!session.siteDid?.trim()) {
+	if (!fresh.ok) {
+		throw Object.assign(new Error(fresh.message), {
+			code: fresh.code,
+			status: 401,
+			needsReconnect: true
+		});
+	}
+	let session = fresh.session;
+	if (!session.siteDid?.trim() || (options.hydrateLegacyDid && needsSessionDidHydration(session))) {
 		session = (await hydrateLegacyDesktopSessionDid({ session, fetchFn })) ?? session;
 	}
 	const baseUrl = session.showrunnerBaseUrl!.replace(/\/+$/u, '');
@@ -246,16 +280,49 @@ export async function fetchBroadcastChannels(
 	channels: BroadcastChannelSummary[];
 	defaultChannelId: string | null;
 	showrunnerBaseUrl: string | null;
+	status?: number;
+	code?: string;
+	needsReconnect?: boolean;
 	error?: string;
 }> {
 	try {
-		const { session, baseUrl } = await resolveSession(fetchFn);
-		const res = await fetchFn(`${baseUrl}/api/showrunner/channels`, {
-			headers: buildDesktopAuthHeaders(session),
-			redirect: 'error',
-			signal: AbortSignal.timeout(15_000)
-		});
-		absorbDesktopSetCookieRotation(res, session);
+		const { session: initialSession, baseUrl } = await resolveSession(fetchFn);
+		let session = initialSession;
+		let refreshedOn401 = false;
+		const url = `${baseUrl}/api/showrunner/channels`;
+		const res = await withRetry(
+			async () => {
+				let response = await fetchFn(url, {
+					headers: buildDesktopAuthHeaders(session),
+					redirect: 'error',
+					signal: AbortSignal.timeout(15_000)
+				});
+				session = absorbDesktopSetCookieRotation(response, session);
+				if (response.status === 401 && !refreshedOn401) {
+					refreshedOn401 = true;
+					await response.body?.cancel().catch(() => undefined);
+					const refreshed = await refreshDesktopShowrunnerTokens({ session, fetchFn });
+					if (refreshed.ok) {
+						session = refreshed.session;
+						response = await fetchFn(url, {
+							headers: buildDesktopAuthHeaders(session),
+							redirect: 'error',
+							signal: AbortSignal.timeout(15_000)
+						});
+						session = absorbDesktopSetCookieRotation(response, session);
+					}
+				}
+				if (!response.ok) {
+					const info = classifyHttpStatus(response.status, response.headers.get('retry-after'), url);
+					if (info.disposition === 'transient') {
+						await response.body?.cancel().catch(() => undefined);
+						throw new ClassifiedError(info);
+					}
+				}
+				return response;
+			},
+			{ maxAttempts: 3, baseDelayMs: 600, maxDelayMs: 6_000 }
+		);
 		if (!res.ok) {
 			const text = await res.text().catch(() => '');
 			return {
@@ -263,6 +330,8 @@ export async function fetchBroadcastChannels(
 				channels: [],
 				defaultChannelId: null,
 				showrunnerBaseUrl: baseUrl,
+				status: res.status,
+				...(res.status === 401 ? { code: 'showrunner_auth_required', needsReconnect: true } : {}),
 				error: `HTTP ${res.status}: ${text.slice(0, 160)}`
 			};
 		}
@@ -300,11 +369,15 @@ export async function fetchBroadcastChannels(
 			showrunnerBaseUrl: baseUrl
 		};
 	} catch (err) {
+		const meta = err as { status?: number; code?: string; needsReconnect?: boolean } | null;
 		return {
 			ok: false,
 			channels: [],
 			defaultChannelId: null,
 			showrunnerBaseUrl: null,
+			...(typeof meta?.status === 'number' ? { status: meta.status } : {}),
+			...(typeof meta?.code === 'string' ? { code: meta.code } : {}),
+			...(meta?.needsReconnect === true ? { needsReconnect: true } : {}),
 			error: err instanceof Error ? err.message : String(err)
 		};
 	}
@@ -323,6 +396,8 @@ export interface StartWheelPublishParams {
 		title: string;
 		creatorName: string;
 		contentDid: string;
+		mediaDid?: string | null;
+		sourceType?: 'creator' | 'branded' | string;
 		durationSeconds?: number;
 		originAttribution?: OriginAttribution | null;
 	}>;
@@ -531,15 +606,29 @@ class ShowrunnerWheelPublishManager {
 						continue;
 					}
 					try {
-						const res = await fetchFn(
-							`${baseUrl}/api/showrunner/playlists/${encodeURIComponent(rec.playlistId)}/wheel/transcode-status`,
-							{
-								headers: buildDesktopAuthHeaders(currentSession),
-								redirect: 'error',
-								signal: AbortSignal.timeout(10_000)
-							}
-						);
+						const statusUrl = `${baseUrl}/api/showrunner/playlists/${encodeURIComponent(rec.playlistId)}/wheel/transcode-status`;
+						let res = await fetchFn(statusUrl, {
+							headers: buildDesktopAuthHeaders(currentSession),
+							redirect: 'error',
+							signal: AbortSignal.timeout(10_000)
+						});
 						currentSession = absorbDesktopSetCookieRotation(res, currentSession);
+						if (res.status === 401) {
+							await res.body?.cancel().catch(() => undefined);
+							const refreshed = await refreshDesktopShowrunnerTokens({
+								session: currentSession,
+								fetchFn
+							});
+							if (refreshed.ok) {
+								currentSession = refreshed.session;
+								res = await fetchFn(statusUrl, {
+									headers: buildDesktopAuthHeaders(currentSession),
+									redirect: 'error',
+									signal: AbortSignal.timeout(10_000)
+								});
+								currentSession = absorbDesktopSetCookieRotation(res, currentSession);
+							}
+						}
 						if (!res.ok) continue;
 						const data = (await res.json()) as {
 							success?: boolean;
@@ -667,20 +756,61 @@ class ShowrunnerWheelPublishManager {
 		}
 		let session = initialSession;
 		const callAddToChannel = async () => {
-			const res = await fetchFn(`${baseUrl}/api/showrunner/playlists/add-to-channel`, {
-				method: 'POST',
-				headers: {
-					...buildDesktopAuthHeaders(session),
-					'content-type': 'application/json'
+			let refreshedOn401 = false;
+			const attachUrl = `${baseUrl}/api/showrunner/playlists/add-to-channel`;
+			const res = await withRetry(
+				async () => {
+					let response = await fetchFn(attachUrl, {
+						method: 'POST',
+						headers: {
+							...buildDesktopAuthHeaders(session),
+							'content-type': 'application/json'
+						},
+						body: JSON.stringify({
+							playlistId: rec.playlistId,
+							channelId: params.channelId
+						}),
+						redirect: 'error',
+						signal: AbortSignal.timeout(30_000)
+					});
+					session = absorbDesktopSetCookieRotation(response, session);
+					if (response.status === 401 && !refreshedOn401) {
+						refreshedOn401 = true;
+						await response.body?.cancel().catch(() => undefined);
+						const refreshed = await refreshDesktopShowrunnerTokens({ session, fetchFn });
+						if (refreshed.ok) {
+							session = refreshed.session;
+							response = await fetchFn(attachUrl, {
+								method: 'POST',
+								headers: {
+									...buildDesktopAuthHeaders(session),
+									'content-type': 'application/json'
+								},
+								body: JSON.stringify({
+									playlistId: rec.playlistId,
+									channelId: params.channelId
+								}),
+								redirect: 'error',
+								signal: AbortSignal.timeout(30_000)
+							});
+							session = absorbDesktopSetCookieRotation(response, session);
+						}
+					}
+					if (!response.ok) {
+						const info = classifyHttpStatus(
+							response.status,
+							response.headers.get('retry-after'),
+							attachUrl
+						);
+						if (info.disposition === 'transient') {
+							await response.body?.cancel().catch(() => undefined);
+							throw new ClassifiedError(info);
+						}
+					}
+					return response;
 				},
-				body: JSON.stringify({
-					playlistId: rec.playlistId,
-					channelId: params.channelId
-				}),
-				redirect: 'error',
-				signal: AbortSignal.timeout(30_000)
-			});
-			session = absorbDesktopSetCookieRotation(res, session);
+				{ maxAttempts: 3, baseDelayMs: 800, maxDelayMs: 8_000 }
+			);
 			const body = (await res.json().catch(() => ({}))) as {
 				success?: boolean;
 				status?: string;
@@ -881,7 +1011,9 @@ class ShowrunnerWheelPublishManager {
 		fetchFn: typeof fetch
 	): Promise<void> {
 		let session = resolved.session;
-		const { baseUrl, gatewayUrl, showrunnerDid, siteDid } = resolved;
+		const { baseUrl, gatewayUrl } = resolved;
+		let showrunnerDid = resolved.showrunnerDid;
+		let siteDid = resolved.siteDid;
 
 		const touch = async (patch: Partial<CompilationBroadcastRecord>) => {
 			Object.assign(record, patch, { updatedAt: new Date().toISOString() });
@@ -918,13 +1050,15 @@ class ShowrunnerWheelPublishManager {
 				assertPinnedTenant(storedSession, 'refresh_session_stored');
 			}
 			if (!force && Date.now() - lastRefreshAt < 60_000) return session;
-			const baseSession = force ? (storedSession ?? session) : session;
+			const baseSession = storedSession ?? session;
 			assertPinnedTenant(baseSession, 'refresh_session_pre');
-			const fresh = await ensureFreshDesktopSession({
-				session: baseSession,
-				fetchFn,
-				...(force ? { minTtlSeconds: 3600 } : {})
-			});
+			// On reactive 401 (force=true), rotate unconditionally via refreshDesktopShowrunnerTokens
+			// even if the revoked JWT's exp is still far out. On proactive checks (force=false),
+			// use ensureFreshDesktopSession with the standard 300s TTL buffer so we do NOT burn
+			// single-use Sentinel refresh tokens every few minutes during a 60-minute JWT window.
+			const fresh = force
+				? await refreshDesktopShowrunnerTokens({ session: baseSession, fetchFn })
+				: await ensureFreshDesktopSession({ session: baseSession, fetchFn, minTtlSeconds: 300 });
 			if (fresh.ok) {
 				assertPinnedTenant(fresh.session, 'refresh_session_post');
 				session = fresh.session;
@@ -941,7 +1075,7 @@ class ShowrunnerWheelPublishManager {
 					percent: 8,
 					message: 'Registering compilation playlist & creator attribution on Showrunner…'
 				});
-				await refreshSession(true);
+				await refreshSession(false);
 				const broadcastSchedule = params.entries.map((e) => {
 					let validatedOrigin: OriginAttribution | undefined;
 					if (e.originAttribution != null) {
@@ -954,6 +1088,8 @@ class ShowrunnerWheelPublishManager {
 					return {
 						broadcastId: e.contentDid,
 						contentDid: e.contentDid,
+						...(e.mediaDid?.trim() ? { mediaDid: e.mediaDid.trim() } : {}),
+						...(e.sourceType?.trim() ? { sourceType: e.sourceType.trim() } : {}),
 						order: e.order,
 						durationSeconds: Math.max(1, Math.round(e.durationSeconds ?? 0)),
 						title: e.title,
@@ -964,6 +1100,9 @@ class ShowrunnerWheelPublishManager {
 				let createRes: Response | null = null;
 				let created: {
 					success?: boolean;
+					code?: string;
+					retryable?: boolean;
+					reasons?: string[];
 					data?: { id?: string; playlistDid?: string; did?: string };
 					playlist?: { id?: string; playlistDid?: string; did?: string };
 					id?: string;
@@ -971,6 +1110,7 @@ class ShowrunnerWheelPublishManager {
 					registrationWarning?: { reason?: string; message?: string };
 					requestId?: string;
 				} = {};
+				let refreshedCreateOn401 = false;
 				for (let attempt = 1; attempt <= 3; attempt += 1) {
 					createRes = await fetchFn(`${baseUrl}/api/showrunner/playlists`, {
 						method: 'POST',
@@ -993,20 +1133,42 @@ class ShowrunnerWheelPublishManager {
 					session = absorbDesktopSetCookieRotation(createRes, session);
 					created = (await createRes.json().catch(() => ({}))) as typeof created;
 					if (createRes.ok && created.success !== false) break;
-					if ((createRes.status >= 500 || createRes.status === 401) && attempt < 3) {
+					// Never retry POST if the server already persisted a draft/pending_approval row
+					// (e.g. musicvideoshow-ai returning `data.id` on Registry failure), or we would
+					// create duplicate playlists on every retry.
+					const persistedRowId = created.data?.id ?? created.playlist?.id ?? null;
+					if (persistedRowId) break;
+					if (createRes.status === 401 && !refreshedCreateOn401 && attempt < 3) {
+						refreshedCreateOn401 = true;
 						await refreshSession(true);
-						await new Promise((r) => setTimeout(r, attempt * 2000));
+						continue;
+					}
+					const isTransientCreate =
+						createRes.status === 429 ||
+						createRes.status === 502 ||
+						createRes.status === 503 ||
+						createRes.status === 504 ||
+						(createRes.status >= 500 && created.retryable !== false) ||
+						created.retryable === true;
+					if (isTransientCreate && attempt < 3) {
+						const delayMs = retryDelayFromResponseMs(createRes, attempt * 2000);
+						await new Promise((r) => setTimeout(r, delayMs));
 						continue;
 					}
 					break;
 				}
 				if (!createRes || !createRes.ok || created.success === false) {
+					const codeDetail = created.code ? ` (${created.code})` : '';
+					const reasonsDetail =
+						Array.isArray(created.reasons) && created.reasons.length > 0
+							? ` [${created.reasons.join(', ')}]`
+							: '';
 					const warnDetail = created.registrationWarning
 						? ` [${created.registrationWarning.reason ?? 'unknown'}: ${created.registrationWarning.message ?? ''}]`
 						: '';
 					const reqDetail = created.requestId ? ` (requestId=${created.requestId})` : '';
 					throw new Error(
-						`${created.error || `Showrunner playlist registration failed (HTTP ${createRes?.status ?? 'network'}).`}${warnDetail}${reqDetail}`
+						`${created.error || `Showrunner playlist registration failed (HTTP ${createRes?.status ?? 'network'}).`}${codeDetail}${reasonsDetail}${warnDetail}${reqDetail}`
 					);
 				}
 				const pl = created.data ?? created.playlist ?? created;
@@ -1049,7 +1211,16 @@ class ShowrunnerWheelPublishManager {
 				percent: 24,
 				message: `Uploading broadcast wheel (${(st.size / 1_048_576).toFixed(0)} MB) to RIC Gateway…`
 			});
-			await refreshSession(true);
+			await refreshSession(false);
+			if (needsSessionDidHydration(session)) {
+				const hydrated = await hydrateLegacyDesktopSessionDid({ session, fetchFn });
+				if (hydrated) {
+					assertPinnedTenant(hydrated, 'hydrate_did_pre_gateway');
+					session = hydrated;
+					if (hydrated.showrunnerDid?.trim()) showrunnerDid = hydrated.showrunnerDid.trim();
+					if (hydrated.siteDid?.trim()) siteDid = hydrated.siteDid.trim();
+				}
+			}
 			const fileName = basename(params.masterPath);
 			const finalizeState: { pollUrl: string | null; storageKey: string | null } = {
 				pollUrl: null,
@@ -1057,11 +1228,10 @@ class ShowrunnerWheelPublishManager {
 			};
 
 			const gatewayFetch: typeof fetch = async (resource, init = {}) => {
-				// Proactively refresh the desktop session during long 2+ GB uploads so
-				// access tokens never expire mid-upload or before /api/upload/finalize,
-				// while verifying on every gateway call that the desktop session has not
-				// switched to a different Showrunner tenant.
-				await refreshSession(Date.now() - lastRefreshAt > 4 * 60_000);
+				// Proactively refresh only when expiring within 300s (without burning
+				// single-use refresh tokens on every request), while asserting on every
+				// gateway call that the desktop session has not switched Showrunner tenants.
+				await refreshSession(false);
 				const urlStr =
 					typeof resource === 'string'
 						? resource
@@ -1113,43 +1283,75 @@ class ShowrunnerWheelPublishManager {
 
 				const isStreamBody =
 					typeof ReadableStream !== 'undefined' && requestInit.body instanceof ReadableStream;
-				let res: Response | null = null;
-				for (let attempt = 1; attempt <= 3; attempt += 1) {
-					res = await fetchFn(resource, { ...requestInit, headers: buildHeaders() });
-					if (res.status === 401 && !isStreamBody && attempt < 3) {
-						await refreshSession(true);
-						continue;
-					}
-					if (res.ok || res.status < 500 || isStreamBody || attempt === 3) {
-						if (res.ok && (urlStr.includes('/api/upload/init') || urlStr.includes('/api/upload/finalize'))) {
-							try {
-								const peek = (await res.clone().json()) as {
-									data?: {
-										storageKey?: string;
-										jobId?: string;
-										pollUrl?: string;
-										status?: string;
-									};
-								};
-								if (peek?.data?.storageKey) {
-									finalizeState.storageKey = peek.data.storageKey;
-								}
-								if (urlStr.includes('/api/upload/finalize') && peek?.data) {
-									if (typeof peek.data.pollUrl === 'string' && peek.data.pollUrl.trim()) {
-										finalizeState.pollUrl = peek.data.pollUrl.trim();
-									} else if (typeof peek.data.jobId === 'string' && peek.data.jobId.trim()) {
-										finalizeState.pollUrl = `/api/upload/finalize/status?jobId=${encodeURIComponent(peek.data.jobId.trim())}`;
-									}
-								}
-							} catch {
-								// Non-JSON or already consumed
+				let refreshedGatewayOn401 = false;
+				const res = await withRetry(
+					async () => {
+						const reqSignal = requestInit.signal ?? AbortSignal.timeout(60_000);
+						let response = await fetchFn(resource, {
+							...requestInit,
+							headers: buildHeaders(),
+							redirect: 'error',
+							signal: reqSignal
+						});
+						if (response.status === 401 && !isStreamBody && !refreshedGatewayOn401) {
+							refreshedGatewayOn401 = true;
+							await response.body?.cancel().catch(() => undefined);
+							await refreshSession(true);
+							response = await fetchFn(resource, {
+								...requestInit,
+								headers: buildHeaders(),
+								redirect: 'error',
+								signal: reqSignal
+							});
+						}
+						if (!response.ok && !isStreamBody) {
+							const info = classifyHttpStatus(
+								response.status,
+								response.headers.get('retry-after'),
+								urlStr
+							);
+							if (info.disposition === 'transient') {
+								await response.body?.cancel().catch(() => undefined);
+								throw new ClassifiedError(info);
 							}
 						}
-						return res;
+						return response;
+					},
+					{ maxAttempts: isStreamBody ? 1 : 3, baseDelayMs: 1_000, maxDelayMs: 12_000 }
+				);
+				if (res.ok && (urlStr.includes('/api/upload/init') || urlStr.includes('/api/upload/finalize'))) {
+					try {
+						const peek = (await res.clone().json()) as {
+							data?: {
+								storageKey?: string;
+								finalizeJobId?: string;
+								pollPath?: string;
+								jobId?: string;
+								pollUrl?: string;
+								status?: string;
+							};
+						};
+						if (peek?.data?.storageKey) {
+							finalizeState.storageKey = peek.data.storageKey;
+						}
+						if (urlStr.includes('/api/upload/finalize') && peek?.data) {
+							const rawPoll =
+								peek.data.pollPath?.trim() ||
+								peek.data.pollUrl?.trim() ||
+								(peek.data.finalizeJobId?.trim()
+									? `/api/upload/finalize/status?jobId=${encodeURIComponent(peek.data.finalizeJobId.trim())}`
+									: peek.data.jobId?.trim()
+										? `/api/upload/finalize/status?jobId=${encodeURIComponent(peek.data.jobId.trim())}`
+										: '');
+							if (rawPoll) {
+								finalizeState.pollUrl = rawPoll;
+							}
+						}
+					} catch {
+						// Non-JSON or already consumed
 					}
-					await new Promise((r) => setTimeout(r, attempt * 1500));
 				}
-				return res!;
+				return res;
 			};
 
 			const pipeline = new UploadPipeline({
@@ -1189,14 +1391,22 @@ class ShowrunnerWheelPublishManager {
 					percent: 80,
 					message: 'Verifying uploaded broadcast wheel checksum on RIC Gateway…'
 				});
-				const deadline = Date.now() + 3 * 60_000;
+				const gatewayOrigin = new URL(gatewayUrl).origin;
+				const deadline = Date.now() + 5 * 60_000;
 				while ((!uploadedContentDid || !uploadedStorageKey) && Date.now() < deadline) {
 					await refreshSession(false);
 					const pollUrl = finalizeState.pollUrl;
 					if (pollUrl) {
 						try {
-							const pollTarget = new URL(pollUrl, gatewayUrl).href;
-							const pollRes = await gatewayFetch(pollTarget, {
+							const pollParsed = new URL(pollUrl, gatewayUrl);
+							if (pollParsed.origin !== gatewayOrigin) {
+								throw new RicHttpError(
+									'RIC Gateway async finalize returned a cross-origin poll URL; refusing to forward credentials.',
+									502,
+									{ code: 'ASYNC_FINALIZE_INVALID_POLL_URL' }
+								);
+							}
+							const pollRes = await gatewayFetch(pollParsed.href, {
 								method: 'GET',
 								signal: AbortSignal.timeout(15_000)
 							});
@@ -1212,7 +1422,14 @@ class ShowrunnerWheelPublishManager {
 							};
 							const pd = pollJson.data;
 							if (pd?.status === 'failed') {
-								throw new Error(pd.error || 'RIC Gateway async finalize failed.');
+								const detail = pd.error?.trim();
+								throw new RicHttpError(
+									detail
+										? `RIC Gateway async finalize failed: ${detail}`
+										: 'RIC Gateway async finalize failed.',
+									500,
+									{ code: 'ASYNC_FINALIZE_FAILED' }
+								);
 							}
 							const candDid =
 								pd?.contentDid || pd?.draftId || pd?.result?.contentDid || pd?.result?.draftId || '';
@@ -1222,8 +1439,9 @@ class ShowrunnerWheelPublishManager {
 							if (uploadedContentDid && uploadedStorageKey) break;
 						} catch (pollErr) {
 							if (
-								pollErr instanceof Error &&
-								pollErr.message.includes('RIC Gateway async finalize failed')
+								pollErr instanceof RicHttpError &&
+								(pollErr.code === 'ASYNC_FINALIZE_FAILED' ||
+									pollErr.code === 'ASYNC_FINALIZE_INVALID_POLL_URL')
 							) {
 								throw pollErr;
 							}
@@ -1276,7 +1494,7 @@ class ShowrunnerWheelPublishManager {
 				wheelStorageKey: uploadedStorageKey,
 				message: 'Publishing broadcast wheel to OCME Registry…'
 			});
-			await refreshSession(true);
+			await refreshSession(false);
 			const publishMeta = {
 				title: params.title,
 				surfaceClass: 'showreel',
@@ -1286,6 +1504,9 @@ class ShowrunnerWheelPublishManager {
 			try {
 				published = await pipeline.publish(uploadedContentDid, publishMeta);
 			} catch (err) {
+				if (err instanceof RicHttpError && err.code === 'CREATOR_DID_REQUIRED') {
+					throw err;
+				}
 				const msg = err instanceof Error ? err.message : String(err);
 				if (!uploaded.isDuplicate && !/already/iu.test(msg)) {
 					// Direct Gateway publish fallback when SDK wrapper rejects a recovered draft DID
@@ -1294,7 +1515,8 @@ class ShowrunnerWheelPublishManager {
 						{
 							method: 'POST',
 							headers: { 'content-type': 'application/json' },
-							body: JSON.stringify(publishMeta)
+							body: JSON.stringify(publishMeta),
+							signal: AbortSignal.timeout(45_000)
 						}
 					);
 					const directPub = (await directPubRes.json().catch(() => ({}))) as {
@@ -1303,9 +1525,18 @@ class ShowrunnerWheelPublishManager {
 						contentDid?: string;
 						mediaDid?: string | null;
 						error?: string;
+						message?: string;
+						enrollUrl?: string;
+						requestId?: string;
 					};
 					if (!directPubRes.ok || directPub.success === false) {
-						throw new Error(directPub.error || msg, { cause: err });
+						const baseErr =
+							directPub.message && directPub.error && directPub.message !== directPub.error
+								? `${directPub.error}: ${directPub.message}`
+								: directPub.message || directPub.error || msg;
+						const enroll = directPub.enrollUrl ? ` (Initialize creator identity at ${directPub.enrollUrl})` : '';
+						const req = directPub.requestId ? ` (requestId=${directPub.requestId})` : '';
+						throw new Error(`${baseErr}${enroll}${req}`, { cause: err });
 					}
 					published = directPub.data ?? directPub;
 				} else {
@@ -1328,30 +1559,63 @@ class ShowrunnerWheelPublishManager {
 				wheelMediaDid: linkMediaDid,
 				message: 'Linking wheel to playlist & enqueueing HLS broadcast transcode…'
 			});
-			await refreshSession(true);
-			const linkRes = await fetchFn(
-				`${baseUrl}/api/showrunner/playlists/${encodeURIComponent(record.playlistId!)}/wheel/link`,
-				{
-					method: 'POST',
-					headers: {
-						...buildDesktopAuthHeaders(session),
-						'content-type': 'application/json'
-					},
-					body: JSON.stringify({
-						contentDid: linkContentDid,
-						mediaDid: linkMediaDid,
-						storageKey: uploadedStorageKey,
-						fileHash: uploaded.fileHash || params.masterSha256,
-						fileSize: file.size,
-						filename: fileName,
-						thumbnailBase64,
-						durationSeconds: durationSeconds !== null ? Math.floor(durationSeconds) : null
-					}),
-					redirect: 'error',
-					signal: AbortSignal.timeout(30_000)
-				}
+			await refreshSession(false);
+			const linkUrl = `${baseUrl}/api/showrunner/playlists/${encodeURIComponent(record.playlistId!)}/wheel/link`;
+			const linkBody = JSON.stringify({
+				contentDid: linkContentDid,
+				mediaDid: linkMediaDid,
+				storageKey: uploadedStorageKey,
+				fileHash: uploaded.fileHash || params.masterSha256,
+				fileSize: file.size,
+				filename: fileName,
+				thumbnailBase64,
+				durationSeconds: durationSeconds !== null ? Math.floor(durationSeconds) : null
+			});
+			let refreshedLinkOn401 = false;
+			const linkRes = await withRetry(
+				async () => {
+					let response = await fetchFn(linkUrl, {
+						method: 'POST',
+						headers: {
+							...buildDesktopAuthHeaders(session),
+							'content-type': 'application/json'
+						},
+						body: linkBody,
+						redirect: 'error',
+						signal: AbortSignal.timeout(30_000)
+					});
+					session = absorbDesktopSetCookieRotation(response, session);
+					if (response.status === 401 && !refreshedLinkOn401) {
+						refreshedLinkOn401 = true;
+						await response.body?.cancel().catch(() => undefined);
+						await refreshSession(true);
+						response = await fetchFn(linkUrl, {
+							method: 'POST',
+							headers: {
+								...buildDesktopAuthHeaders(session),
+								'content-type': 'application/json'
+							},
+							body: linkBody,
+							redirect: 'error',
+							signal: AbortSignal.timeout(30_000)
+						});
+						session = absorbDesktopSetCookieRotation(response, session);
+					}
+					if (!response.ok) {
+						const info = classifyHttpStatus(
+							response.status,
+							response.headers.get('retry-after'),
+							linkUrl
+						);
+						if (info.disposition === 'transient') {
+							await response.body?.cancel().catch(() => undefined);
+							throw new ClassifiedError(info);
+						}
+					}
+					return response;
+				},
+				{ maxAttempts: 3, baseDelayMs: 800, maxDelayMs: 8_000 }
 			);
-			session = absorbDesktopSetCookieRotation(linkRes, session);
 			const linked = (await linkRes.json().catch(() => ({}))) as {
 				success?: boolean;
 				hlsStatus?: string;
@@ -1361,13 +1625,18 @@ class ShowrunnerWheelPublishManager {
 				throw new Error(linked.error || `Wheel link failed (HTTP ${linkRes.status}).`);
 			}
 
+			const linkReadyWithoutAttach =
+				linked.hlsStatus === 'ready' && params.publishToBroadcaster === false;
 			await touch({
-				phase: 'encoding_hls',
-				percent: 92,
+				phase: linkReadyWithoutAttach ? 'ready_for_broadcast' : 'encoding_hls',
+				percent: linkReadyWithoutAttach ? 100 : 92,
 				hlsStatus: linked.hlsStatus ?? 'pending',
 				hlsPercent: linked.hlsStatus === 'ready' ? 100 : 0,
 				hlsStageLabel: linked.hlsStatus === 'ready' ? 'Complete' : 'Queued for HLS encoding',
-				message: 'Wheel uploaded & linked. HLS broadcast encoding started…'
+				message: linkReadyWithoutAttach
+					? 'HLS encoding complete. Ready to attach to a broadcast channel.'
+					: 'Wheel uploaded & linked. HLS broadcast encoding started…',
+				...(linkReadyWithoutAttach ? { completedAt: record.completedAt ?? new Date().toISOString() } : {})
 			});
 			if (linked.hlsStatus !== 'ready') {
 				this.ensureHlsWatcher(params.outDir, fetchFn);
@@ -1378,7 +1647,7 @@ class ShowrunnerWheelPublishManager {
 				let targetChannelId = params.channelId ?? record.channelId ?? null;
 				let targetChannelName = params.channelName ?? record.channelName ?? null;
 				if (!targetChannelId) {
-					await refreshSession(true);
+					await refreshSession(false);
 					const ch = await fetchBroadcastChannels(fetchFn);
 					const chBaseUrl = normalizeShowrunnerBaseUrl(ch.showrunnerBaseUrl);
 					if (ch.ok && (!pinnedBaseUrl || !chBaseUrl || chBaseUrl !== pinnedBaseUrl)) {

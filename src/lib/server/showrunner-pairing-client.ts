@@ -20,6 +20,7 @@ import { dirname, join } from 'node:path';
 import {
 	readStoredDesktopSession,
 	resolveDesktopIntakeRoot,
+	resolveOriginPlane,
 	selectDesktopShowrunner,
 	toPublicDesktopSession,
 	validateDesktopShowrunnerUrl,
@@ -28,7 +29,7 @@ import {
 	type StoredDesktopShowrunnerSession
 } from './local-showrunner-session';
 import { isCanonicalShowrunnerHost } from '../showrunner/canonical-hosts';
-import { parseExtraShowrunnerOrigins, PLANE_ORIGINS, type SelectableEnv } from './studio-env';
+import { parseExtraShowrunnerOrigins, PLANE_ORIGINS } from './studio-env';
 
 export const PAIR_CODE_RE = /^pair_[a-f0-9]{48,64}$/u;
 export const EPHEMERAL_KEY_B64URL_RE = /^[A-Za-z0-9_-]{43}=?$/u;
@@ -193,26 +194,6 @@ export function decryptShowrunnerPairingPayload(
 	};
 }
 
-function inferPlaneFromOrigin(origin: string): SelectableEnv {
-	try {
-		const url = new URL(origin);
-		const host = url.hostname.toLowerCase();
-		if (
-			host.startsWith('dev.') ||
-			host.includes('-dev.') ||
-			host === 'localhost' ||
-			host === '127.0.0.1' ||
-			host === '::1'
-		) {
-			return 'dev';
-		}
-		if (PLANE_ORIGINS.dev.has(url.origin)) return 'dev';
-		return 'prod';
-	} catch {
-		return 'prod';
-	}
-}
-
 export async function completeShowrunnerPairing(input: {
 	siteUrl: string;
 	pairCode: string;
@@ -364,31 +345,31 @@ export async function completeShowrunnerPairing(input: {
 
 	const existing = readStoredDesktopSession(input.sessionPath);
 	const nowIso = new Date(nowMs).toISOString();
+	const nextPlane = resolveOriginPlane(validated.origin);
+	const incomingEmail = decrypted.creatorEmail.trim().toLowerCase();
+	const sameAccount = Boolean(
+		existing &&
+			existing.plane === nextPlane &&
+			incomingEmail.length > 0 &&
+			existing.email.trim().toLowerCase() === incomingEmail
+	);
+	const sameSite = sameAccount && existing?.showrunnerBaseUrl === validated.origin;
 	const nextSession: StoredDesktopShowrunnerSession = {
 		schemaVersion: 1,
-		plane: inferPlaneFromOrigin(validated.origin),
-		email: decrypted.creatorEmail || existing?.email || 'showrunner-operator',
+		plane: nextPlane,
+		email: decrypted.creatorEmail || (sameAccount ? existing?.email : undefined) || 'showrunner-operator',
 		accessToken: decrypted.accessToken,
-		refreshToken: decrypted.refreshToken ?? existing?.refreshToken ?? '',
-		showrunnerDid: existing?.showrunnerBaseUrl === validated.origin ? existing.showrunnerDid : null,
-		showrunnerSlug:
-			existing?.showrunnerBaseUrl === validated.origin
-				? existing.showrunnerSlug
-				: validated.host,
-		showrunnerName:
-			existing?.showrunnerBaseUrl === validated.origin
-				? existing.showrunnerName
-				: validated.host,
-		siteDid: existing?.showrunnerBaseUrl === validated.origin ? existing.siteDid ?? null : null,
-		siteSlug: existing?.showrunnerBaseUrl === validated.origin ? existing.siteSlug : null,
-		siteLabel:
-			existing?.showrunnerBaseUrl === validated.origin
-				? existing.siteLabel
-				: validated.host,
+		refreshToken: decrypted.refreshToken ?? (sameAccount ? existing?.refreshToken : undefined) ?? '',
+		showrunnerDid: sameSite ? existing!.showrunnerDid : null,
+		showrunnerSlug: sameSite ? existing!.showrunnerSlug : validated.host,
+		showrunnerName: sameSite ? existing!.showrunnerName : validated.host,
+		siteDid: sameSite ? (existing!.siteDid ?? null) : null,
+		siteSlug: sameSite ? existing!.siteSlug : null,
+		siteLabel: sameSite ? existing!.siteLabel : validated.host,
 		showrunnerBaseUrl: validated.origin,
-		role: existing?.showrunnerBaseUrl === validated.origin ? existing.role : null,
-		sources: existing?.sources,
-		connectedAt: existing?.connectedAt ?? nowIso,
+		role: sameSite ? existing!.role : null,
+		sources: sameAccount ? existing!.sources : undefined,
+		connectedAt: sameAccount ? existing!.connectedAt : nowIso,
 		updatedAt: nowIso
 	};
 	writeStoredDesktopSession(nextSession, input.sessionPath);

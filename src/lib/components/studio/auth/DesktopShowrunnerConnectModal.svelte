@@ -256,6 +256,7 @@
 		showrunnerDid?: string | null;
 		showrunnerSlug?: string | null;
 		showrunnerName?: string | null;
+		siteDid?: string | null;
 		siteSlug?: string | null;
 		siteLabel?: string | null;
 	}): Promise<void> {
@@ -538,6 +539,7 @@
 												showrunnerDid: row.did,
 												showrunnerSlug: row.slug,
 												showrunnerName: row.name,
+												siteDid: readySite.siteDid,
 												siteSlug: readySite.siteSlug,
 												siteLabel: readySite.domain || readySite.name
 											})}

@@ -24,9 +24,11 @@ import { promisify } from 'node:util';
 import {
 	deriveFallbackSiteDid,
 	didEquivalenceKey,
-	isCanonicalContentDid
+	isCanonicalContentDid,
+	LEGACY_PROD_DID_DOMAIN,
+	parseOcmeWebvhDid
 } from '../did/ocme-did';
-import { UploadPipeline } from './ric-upload-pipeline';
+import { RicHttpError, UploadPipeline } from './ric-upload-pipeline';
 import {
 	BRANDING_CONTENT_TAG_LABELS,
 	type BrandingContentTag
@@ -37,7 +39,9 @@ import {
 	absorbDesktopSetCookieRotation,
 	buildDesktopAuthHeaders,
 	ensureFreshDesktopSession,
+	hydrateLegacyDesktopSessionDid,
 	readStoredDesktopSession,
+	refreshDesktopShowrunnerTokens,
 	resolveDesktopIntakeRoot,
 	type StoredDesktopShowrunnerSession
 } from './local-showrunner-session';
@@ -356,6 +360,23 @@ async function showrunnerApiFetch(params: {
 	);
 }
 
+function isCanonicalScidProdDid(did: string | null | undefined): boolean {
+	if (!did?.trim()) return false;
+	const parsed = parseOcmeWebvhDid(did);
+	return Boolean(parsed && parsed.isScidFirst && parsed.domain !== LEGACY_PROD_DID_DOMAIN);
+}
+
+function preferCanonicalDid(
+	primary: string | null | undefined,
+	secondary: string | null | undefined
+): string | null {
+	const a = primary?.trim() || null;
+	const b = secondary?.trim() || null;
+	if (a && isCanonicalScidProdDid(a)) return a;
+	if (b && isCanonicalScidProdDid(b)) return b;
+	return a || b;
+}
+
 async function fetchAllRemoteAssignments(
 	baseUrl: string,
 	session: StoredDesktopShowrunnerSession,
@@ -368,8 +389,10 @@ async function fetchAllRemoteAssignments(
 }> {
 	let current = session;
 	const byContentDid = new Map<string, RemoteAssignmentRow>();
-	let siteDid: string | null = null;
-	let showrunnerDid: string | null = session.showrunnerDid;
+	// Prefer the canonical session DID (verified via /api/session-binding) over
+	// potentially stale legacy `prod.ocmeregistry.com` values on historical assignments.
+	let siteDid: string | null = session.siteDid?.trim() || null;
+	let showrunnerDid: string | null = session.showrunnerDid?.trim() || null;
 	const pageSize = 200;
 
 	for (let page = 0; page < 15; page += 1) {
@@ -379,10 +402,9 @@ async function fetchAllRemoteAssignments(
 			url,
 			getSession: async () => current,
 			forceRefreshSession: async () => {
-				const refreshed = await ensureFreshDesktopSession({
+				const refreshed = await refreshDesktopShowrunnerTokens({
 					session: readStoredDesktopSession() ?? current,
-					fetchFn,
-					minTtlSeconds: 3600
+					fetchFn
 				});
 				return refreshed.ok ? refreshed.session : null;
 			},
@@ -401,8 +423,8 @@ async function fetchAllRemoteAssignments(
 		let added = 0;
 		for (const row of rows) {
 			if (!row.contentDid) continue;
-			if (!siteDid && row.siteDid) siteDid = row.siteDid;
-			if (!showrunnerDid && row.showrunnerDid) showrunnerDid = row.showrunnerDid;
+			if (row.siteDid) siteDid = preferCanonicalDid(siteDid, row.siteDid);
+			if (row.showrunnerDid) showrunnerDid = preferCanonicalDid(showrunnerDid, row.showrunnerDid);
 			const key = didEquivalenceKey(row.contentDid);
 			if (key && !byContentDid.has(key)) {
 				byContentDid.set(key, row);
@@ -735,10 +757,19 @@ export class ShowrunnerBrandedUploadManager {
 	): Promise<void> {
 		const signal = controller.signal;
 		try {
-			const remote = await fetchAllRemoteAssignments(baseUrl, initialSession, fetchFn);
+			let hydratedSession = initialSession;
+			if (
+				!isCanonicalScidProdDid(hydratedSession.siteDid) ||
+				!isCanonicalScidProdDid(hydratedSession.showrunnerDid)
+			) {
+				hydratedSession =
+					(await hydrateLegacyDesktopSessionDid({ session: hydratedSession, fetchFn })) ??
+					hydratedSession;
+			}
+			const remote = await fetchAllRemoteAssignments(baseUrl, hydratedSession, fetchFn);
 			let latestSession = remote.session;
-			const showrunnerDid = remote.showrunnerDid || latestSession.showrunnerDid;
-			const siteDid = remote.siteDid;
+			const showrunnerDid = preferCanonicalDid(latestSession.showrunnerDid, remote.showrunnerDid);
+			const siteDid = preferCanonicalDid(latestSession.siteDid, remote.siteDid);
 			job.showrunnerDid = showrunnerDid;
 			job.siteDid = siteDid;
 
@@ -772,10 +803,9 @@ export class ShowrunnerBrandedUploadManager {
 							}),
 						forceRefreshSession: () =>
 							this.sessionRefreshFlight.run('force-refresh', async () => {
-								const refreshed = await ensureFreshDesktopSession({
+								const refreshed = await refreshDesktopShowrunnerTokens({
 									session: readStoredDesktopSession() ?? latestSession,
-									fetchFn,
-									minTtlSeconds: 3600
+									fetchFn
 								});
 								if (refreshed.ok) latestSession = refreshed.session;
 								return latestSession;
@@ -979,6 +1009,7 @@ export class ShowrunnerBrandedUploadManager {
 				touch({ phase: 'uploading', percent: 5, message: 'Uploading branded video to RIC Gateway…' });
 
 				const gatewayFetch: typeof fetch = async (resource, init = {}) => {
+					session = await getSession();
 					const urlStr = typeof resource === 'string' ? resource : resource instanceof URL ? resource.href : resource.url;
 					const headers = new Headers(resource instanceof Request ? resource.headers : undefined);
 					for (const [key, value] of new Headers(init.headers).entries()) {
@@ -1131,32 +1162,49 @@ export class ShowrunnerBrandedUploadManager {
 				let brandedMediaDid = uploaded.contentDid;
 				if (!isCanonicalDid(uploaded.contentDid)) {
 					touch({ phase: 'publishing', percent: 97, message: 'Publishing branded variant to Registry…' });
-					const published = await withRetry(
-						async () => {
-							try {
-								return await pipeline.publish(
-									uploaded.contentDid,
-									buildBrandedPublishMetadata(reviewItem, ricTitle, originalContentDid) as never
-								);
-							} catch (err) {
-								const msg = err instanceof Error ? err.message : String(err);
-								// 409 Conflict means already published — treat as idempotent success
-								if (/\b409\b|already published|conflict/i.test(msg)) {
-									return { mediaDid: uploaded.contentDid, contentDid: uploaded.contentDid };
-								}
-								if (/\b(408|429|5\d\d)\b|upstream 5|timeout|network|reset/i.test(msg)) {
-									throw new ClassifiedError(
-										{ disposition: 'transient', code: 'publish_transient', message: msg },
-										err
-									);
-								}
-								throw new ClassifiedError(classifyNetworkError(err, signal), err);
-							}
-						},
-						{ maxAttempts: 3, baseDelayMs: 1_200, maxDelayMs: 8_000, signal }
-					);
-					brandedMediaDid = published.mediaDid || published.contentDid || uploaded.contentDid;
 				}
+				const published = await withRetry(
+					async () => {
+						try {
+							return await pipeline.publish(
+								uploaded.contentDid,
+								buildBrandedPublishMetadata(reviewItem, ricTitle, originalContentDid) as never
+							);
+						} catch (err) {
+							if (err instanceof RicHttpError && err.code === 'CREATOR_DID_REQUIRED') {
+								throw new ClassifiedError(
+									{
+										disposition: 'permanent',
+										code: 'CREATOR_DID_REQUIRED',
+										httpStatus: err.statusCode,
+										message: err.message
+									},
+									err
+								);
+							}
+							const msg = err instanceof Error ? err.message : String(err);
+							// Treat genuine "already published" 409 conflicts as idempotent success,
+							// without swallowing other 409 errors such as CREATOR_DID_REQUIRED (#531).
+							const isAlreadyPublished =
+								!/CREATOR_DID_REQUIRED/i.test(msg) &&
+								((err instanceof RicHttpError && err.code === 'ALREADY_PUBLISHED') ||
+									/already published/i.test(msg) ||
+									(err instanceof RicHttpError && err.statusCode === 409 && !err.code));
+							if (isAlreadyPublished) {
+								return { mediaDid: uploaded.contentDid, contentDid: uploaded.contentDid };
+							}
+							if (/\b(408|429|5\d\d)\b|upstream 5|timeout|network|reset/i.test(msg)) {
+								throw new ClassifiedError(
+									{ disposition: 'transient', code: 'publish_transient', message: msg },
+									err
+								);
+							}
+							throw new ClassifiedError(classifyNetworkError(err, signal), err);
+						}
+					},
+					{ maxAttempts: 3, baseDelayMs: 1_200, maxDelayMs: 8_000, signal }
+				);
+				brandedMediaDid = published.mediaDid || published.contentDid || uploaded.contentDid;
 
 				touch({ phase: 'registering', percent: 98, message: 'Registering in Showrunner Branded Library…' });
 				const registerRes = await showrunnerApiFetch({

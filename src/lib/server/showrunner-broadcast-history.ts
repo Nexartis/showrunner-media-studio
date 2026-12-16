@@ -25,8 +25,10 @@ import { resolveCompanionChannelOrigin } from '../showrunner/canonical-hosts';
 import {
 	buildDesktopAuthHeaders,
 	ensureFreshDesktopSession,
-	readStoredDesktopSession
+	readStoredDesktopSession,
+	refreshDesktopShowrunnerTokens
 } from './local-showrunner-session';
+import { ClassifiedError, classifyHttpStatus, withRetry } from './resilience';
 
 type DesktopSession = NonNullable<ReturnType<typeof readStoredDesktopSession>>;
 
@@ -310,12 +312,48 @@ export async function getBroadcastHistory(
 		};
 	}
 
-	const refreshed = await ensureFreshDesktopSession({ session: stored });
-	const activeSession = refreshed.ok ? refreshed.session : stored;
-	const baseUrl = (activeSession.showrunnerBaseUrl ?? '').replace(/\/+$/u, '');
-	const headers = buildDesktopAuthHeaders(activeSession);
 	const fetcher = options.fetchImpl ?? fetch;
+	const refreshed = await ensureFreshDesktopSession({ session: stored, fetchFn: fetcher });
+	let activeSession = refreshed.ok ? refreshed.session : stored;
+	const baseUrl = (activeSession.showrunnerBaseUrl ?? '').replace(/\/+$/u, '');
 	const warnings: string[] = [];
+	const fetchShowrunnerGet = async (url: string): Promise<Response> => {
+		let refreshedOn401 = false;
+		return withRetry(
+			async () => {
+				let res = await fetcher(url, {
+					headers: buildDesktopAuthHeaders(activeSession),
+					redirect: 'error',
+					signal: AbortSignal.timeout(15_000)
+				});
+				if (res.status === 401 && !refreshedOn401) {
+					refreshedOn401 = true;
+					await res.body?.cancel().catch(() => undefined);
+					const next = await refreshDesktopShowrunnerTokens({
+						session: activeSession,
+						fetchFn: fetcher
+					});
+					if (next.ok) {
+						activeSession = next.session;
+						res = await fetcher(url, {
+							headers: buildDesktopAuthHeaders(activeSession),
+							redirect: 'error',
+							signal: AbortSignal.timeout(15_000)
+						});
+					}
+				}
+				if (!res.ok) {
+					const info = classifyHttpStatus(res.status, res.headers.get('retry-after'), url);
+					if (info.disposition === 'transient') {
+						await res.body?.cancel().catch(() => undefined);
+						throw new ClassifiedError(info);
+					}
+				}
+				return res;
+			},
+			{ maxAttempts: 3, baseDelayMs: 600, maxDelayMs: 5_000 }
+		);
+	};
 
 	// 1. Fetch Showrunner playlists + favorites (plus external broadcast channel when configured,
 	// or the known companion broadcaster for Channel 1 / Channel 2 showrunners).
@@ -330,19 +368,19 @@ export async function getBroadcastHistory(
 	let weeklyScheduleSlots: Array<Record<string, unknown>> = [];
 
 	const [playlistsRes, favoritesRes, channelBroadcastsRes, weeklyScheduleRes] = await Promise.all([
-		fetcher(`${baseUrl}/api/showrunner/playlists?includeAll=true`, { headers }).catch((err) => {
+		fetchShowrunnerGet(`${baseUrl}/api/showrunner/playlists?includeAll=true`).catch((err) => {
 			warnings.push(`Playlists fetch failed: ${err instanceof Error ? err.message : String(err)}`);
 			return null;
 		}),
-		fetcher(`${baseUrl}/api/showrunner/favorites`, { headers }).catch((err) => {
+		fetchShowrunnerGet(`${baseUrl}/api/showrunner/favorites`).catch((err) => {
 			warnings.push(`Favorites fetch failed: ${err instanceof Error ? err.message : String(err)}`);
 			return null;
 		}),
 		channelOrigin
-			? fetcher(`${channelOrigin}/api/broadcasts`).catch(() => null)
+			? fetcher(`${channelOrigin}/api/broadcasts`, { signal: AbortSignal.timeout(15_000) }).catch(() => null)
 			: Promise.resolve(null),
 		channelOrigin
-			? fetcher(`${channelOrigin}/api/broadcasts/schedule/weekly`).catch(() => null)
+			? fetcher(`${channelOrigin}/api/broadcasts/schedule/weekly`, { signal: AbortSignal.timeout(15_000) }).catch(() => null)
 			: Promise.resolve(null)
 	]);
 
@@ -407,9 +445,8 @@ export async function getBroadcastHistory(
 	const airingResults = await runPool(playlistsWithDid, AIRING_FETCH_CONCURRENCY, async (pl): Promise<AiringResult> => {
 		const id = String(pl.id);
 		try {
-			const res = await fetcher(
-				`${baseUrl}/api/showrunner/playlists/${encodeURIComponent(id)}/airings?limit=100`,
-				{ headers }
+			const res = await fetchShowrunnerGet(
+				`${baseUrl}/api/showrunner/playlists/${encodeURIComponent(id)}/airings?limit=100`
 			);
 			if (!res.ok) {
 				return { playlistId: id, airingCount: 0, neverAired: true, firstAiredAt: null, lastAiredAt: null, records: [] };
@@ -596,8 +633,14 @@ export async function getBroadcastHistory(
 	for (const slot of weeklyScheduleSlots) {
 		const bId = String(slot.broadcastDid ?? slot.broadcastId ?? '').trim();
 		const pDid = String(slot.playlistDid ?? slot.playlistId ?? '').trim();
-		if (bId) weeklySlotsByBroadcastId.set(bId, (weeklySlotsByBroadcastId.get(bId) ?? 0) + 1);
-		if (pDid) weeklySlotsByPlaylistDid.set(pDid, (weeklySlotsByPlaylistDid.get(pDid) ?? 0) + 1);
+		if (bId) {
+			const bKey = didEquivalenceKey(bId) || bId;
+			weeklySlotsByBroadcastId.set(bKey, (weeklySlotsByBroadcastId.get(bKey) ?? 0) + 1);
+		}
+		if (pDid) {
+			const pKey = didEquivalenceKey(pDid) || pDid;
+			weeklySlotsByPlaylistDid.set(pKey, (weeklySlotsByPlaylistDid.get(pKey) ?? 0) + 1);
+		}
 	}
 	const knownEpisodePlaylistDids = new Set(
 		episodes.map((e) => (e.playlistDid ? didEquivalenceKey(e.playlistDid) : '')).filter(Boolean)
@@ -612,9 +655,11 @@ export async function getBroadcastHistory(
 				: typeof items[0]?.playlistId === 'string'
 					? String(items[0].playlistId).trim()
 					: null;
+		const bKey = bId ? didEquivalenceKey(bId) || bId : '';
+		const pKey = pDid ? didEquivalenceKey(pDid) || pDid : '';
 		const slotHits =
-			(bId ? (weeklySlotsByBroadcastId.get(bId) ?? 0) : 0) ||
-			(pDid ? (weeklySlotsByPlaylistDid.get(pDid) ?? 0) : 0);
+			(bKey ? (weeklySlotsByBroadcastId.get(bKey) ?? 0) : 0) ||
+			(pKey ? (weeklySlotsByPlaylistDid.get(pKey) ?? 0) : 0);
 		const frozen = Array.isArray(bc.frozenLineup)
 			? (bc.frozenLineup as Array<Record<string, unknown>>)
 			: [];

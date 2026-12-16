@@ -1291,7 +1291,10 @@ export class ShowrunnerAutopilot {
 				const normArtist = normalizeSubjectKey(artistName);
 				return downloadJobs.find(
 					(j) =>
-						(creatorDid && j.creatorDid && j.creatorDid === creatorDid) ||
+						(creatorDid &&
+							j.creatorDid &&
+							(j.creatorDid === creatorDid ||
+								didEquivalenceKey(j.creatorDid) === didEquivalenceKey(creatorDid))) ||
 						(normArtist && normalizeSubjectKey(j.creatorName || '') === normArtist)
 				);
 			};

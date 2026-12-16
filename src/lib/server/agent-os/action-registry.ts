@@ -15,6 +15,7 @@ import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { areWebvhDidsEquivalent } from '../../did/ocme-did';
 import { coinReceiptId } from '../../platform/contracts/receipts';
 import {
 	approveArticle,
@@ -1211,7 +1212,9 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						const configured = resolveConfiguredSources(session).find(
 							(s) =>
 								s.type === 'showrunner' &&
-								((targetDid && s.showrunnerDid === targetDid) ||
+								((targetDid &&
+									(s.showrunnerDid === targetDid ||
+										areWebvhDidsEquivalent(s.showrunnerDid, targetDid))) ||
 									(targetSlug && s.slug.toLowerCase() === targetSlug.toLowerCase()))
 						);
 						if (configured) {

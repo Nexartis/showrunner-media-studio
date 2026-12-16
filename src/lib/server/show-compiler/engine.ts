@@ -748,7 +748,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					published: false
 				});
 				const match = (live.items as Array<{ contentDid?: string; mediaDid?: string }>).find(
-					(entry) => entry.contentDid === meta.contentDid && typeof entry.mediaDid === 'string' && entry.mediaDid.startsWith('did:')
+					(entry) =>
+						(entry.contentDid === meta.contentDid ||
+							areWebvhDidsEquivalent(entry.contentDid, meta.contentDid)) &&
+						typeof entry.mediaDid === 'string' &&
+						entry.mediaDid.startsWith('did:')
 				);
 				if (match?.mediaDid) mediaDid = match.mediaDid.trim();
 			} catch {
@@ -2634,15 +2638,17 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								try {
 									const stored = readStoredDesktopSession();
 									if (stored?.showrunnerBaseUrl) {
-										const fresh = await ensureFreshDesktopSession({ session: stored });
+										const fetchImpl = options.fetchFn ?? fetch;
+										const fresh = await ensureFreshDesktopSession({ session: stored, fetchFn: fetchImpl });
 										let activeSess = fresh.ok ? fresh.session : stored;
 										const baseUrl = (activeSess.showrunnerBaseUrl ?? '').replace(/\/+$/u, '');
 										// Primary source: /api/showrunner/content/list carries creatorDid + createdAt on every uploaded work
 										for (let page = 0; page < 6 && baseUrl; page++) {
-											const res = await fetch(
+											const res = await fetchImpl(
 												`${baseUrl}/api/showrunner/content/list?limit=200&offset=${page * 200}`,
 												{
 													headers: buildDesktopAuthHeaders(activeSess),
+													redirect: 'error',
 													signal: AbortSignal.timeout(10_000)
 												}
 											);
@@ -2668,10 +2674,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 										}
 										// Secondary source: assignments
 										for (let page = 0; page < 4 && baseUrl; page++) {
-											const res = await fetch(
+											const res = await fetchImpl(
 												`${baseUrl}/api/showrunner/assignments?limit=200&offset=${page * 200}`,
 												{
 													headers: buildDesktopAuthHeaders(activeSess),
+													redirect: 'error',
 													signal: AbortSignal.timeout(8_000)
 												}
 											);
@@ -4272,7 +4279,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 			if (normalized === '/broadcast/channels' && method === 'GET') {
 				const result = await fetchBroadcastChannels(options.fetchFn);
-				return jsonResponse(result.ok ? 200 : 502, result);
+				return jsonResponse(result.ok ? 200 : result.status === 401 ? 401 : 502, result);
 			}
 
 			if (normalized === '/broadcast/status' && method === 'GET') {
@@ -4570,7 +4577,9 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							for (const ctxItem of ctxRaw.items) {
 								if (
 									ctxItem.localCatalogId === itemId ||
-									(item.contentDid && ctxItem.contentDid === item.contentDid)
+									(item.contentDid &&
+										(ctxItem.contentDid === item.contentDid ||
+											areWebvhDidsEquivalent(ctxItem.contentDid, item.contentDid)))
 								) {
 									const nonContent = (Array.isArray(ctxItem.tags) ? ctxItem.tags : []).filter(
 										(t) => !knownSet.has(String(t).trim().toLowerCase())

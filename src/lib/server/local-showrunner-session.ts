@@ -26,7 +26,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { SentinelClient } from '@nexartis/sentinel-sdk/core';
 import { LEGACY_PROD_DID_DOMAIN, parseOcmeWebvhDid } from '../did/ocme-did';
-import { PLANE_HOSTS, type SelectableEnv } from './studio-env';
+import { PLANE_HOSTS, PLANE_ORIGINS, type SelectableEnv } from './studio-env';
 import {
 	fetchShowrunnerDirectory,
 	mergeShowrunnerDirectory,
@@ -621,7 +621,7 @@ export function toPublicDesktopSession(
 		return {
 			authenticated: true,
 			connected: true,
-			plane: host.includes('dev.') ? 'dev' : 'prod',
+			plane: resolveOriginPlane(envUrl),
 			email: null,
 			showrunnerDid: null,
 			showrunnerSlug: host,
@@ -705,15 +705,19 @@ export function validateDesktopShowrunnerUrl(
 }
 
 export function buildDesktopAuthHeaders(session: StoredDesktopShowrunnerSession): Record<string, string> {
+	// Bearer-only on API calls: avoids core-cubi-showrunner-v2 same-origin CSRF
+	// rejections (which trigger whenever a session cookie is sent without Origin)
+	// and prevents parallel requests from racing on single-use refresh_token rotation.
 	return {
 		accept: 'application/json',
-		authorization: `Bearer ${session.accessToken}`,
-		cookie: `access_token=${session.accessToken}; refresh_token=${session.refreshToken}`
+		authorization: `Bearer ${session.accessToken}`
 	};
 }
 
 export function buildDesktopCookieHeader(session: StoredDesktopShowrunnerSession): string {
-	return `access_token=${session.accessToken}; refresh_token=${session.refreshToken}`;
+	// Never emit the single-use refresh_token in cookie headers; refreshes are
+	// serialized exclusively through refreshDesktopShowrunnerTokens (F-03).
+	return `access_token=${session.accessToken}`;
 }
 
 /**
@@ -757,8 +761,15 @@ export function absorbDesktopSetCookieRotation(
 	}
 
 	if (!changed) return current;
+	const diskLatest = readStoredDesktopSession(sessionPath);
+	const base =
+		diskLatest &&
+		diskLatest.email.toLowerCase() === current.email.toLowerCase() &&
+		diskLatest.plane === current.plane
+			? diskLatest
+			: current;
 	const updated: StoredDesktopShowrunnerSession = {
-		...current,
+		...base,
 		accessToken: nextAccess,
 		refreshToken: nextRefresh,
 		updatedAt: new Date().toISOString()
@@ -916,9 +927,16 @@ export async function ensureFreshDesktopSession(options: {
 	return { ok: true, session: current };
 }
 
+function isLegacyOrMissingProdDid(did: string | null | undefined): boolean {
+	if (!did || !did.trim()) return true;
+	const parsed = parseOcmeWebvhDid(did);
+	return parsed !== null && (!parsed.isScidFirst || parsed.domain === LEGACY_PROD_DID_DOMAIN);
+}
+
 /**
  * Best-effort upgrade for persisted legacy desktop sessions that lack `siteDid`
- * or carry a legacy SCID-less `prod.ocmeregistry.com` Showrunner DID.
+ * or carry a legacy SCID-less `prod.ocmeregistry.com` Showrunner/Site DID
+ * (including matching primary entries in `sources[]`).
  * Kept separate from the Sentinel single-flight token refresh mutex so a slow
  * tenant probe never stalls concurrent token refreshes.
  */
@@ -929,14 +947,21 @@ export async function hydrateLegacyDesktopSessionDid(options: {
 } = {}): Promise<StoredDesktopShowrunnerSession | null> {
 	const current = options.session ?? readStoredDesktopSession(options.sessionPath);
 	if (!current || !current.showrunnerBaseUrl) return current;
-	const parsed = parseOcmeWebvhDid(current.showrunnerDid);
+	const origin = current.showrunnerBaseUrl.replace(/\/+$/u, '');
+	const originLower = origin.toLowerCase();
+	const primarySourceNeedsUpgrade = (current.sources ?? []).some(
+		(s) =>
+			s.type === 'showrunner' &&
+			s.baseUrl.replace(/\/+$/u, '').toLowerCase() === originLower &&
+			isLegacyOrMissingProdDid(s.showrunnerDid)
+	);
 	const needsUpgrade =
-		!current.siteDid ||
-		(parsed !== null && (!parsed.isScidFirst || parsed.domain === LEGACY_PROD_DID_DOMAIN));
+		isLegacyOrMissingProdDid(current.siteDid) ||
+		isLegacyOrMissingProdDid(current.showrunnerDid) ||
+		primarySourceNeedsUpgrade;
 	if (!needsUpgrade) return current;
 	try {
 		const { fetchShowrunnerBinding } = await import('./showrunner-binding');
-		const origin = current.showrunnerBaseUrl.replace(/\/+$/u, '');
 		const binding = await fetchShowrunnerBinding({
 			baseUrl: origin,
 			accessToken: current.accessToken,
@@ -948,18 +973,45 @@ export async function hydrateLegacyDesktopSessionDid(options: {
 		const nextDid = binding.binding.did?.trim() || current.showrunnerDid;
 		const nextSiteDid = binding.binding.siteDid?.trim() || current.siteDid || null;
 		const nextRole = binding.binding.role ?? current.role;
+		// Re-read disk right before persisting so tokens rotated during the 4s
+		// /api/session-binding probe are never overwritten with stale values.
+		const diskLatest = readStoredDesktopSession(options.sessionPath);
+		const base =
+			diskLatest &&
+			diskLatest.email.toLowerCase() === current.email.toLowerCase() &&
+			diskLatest.plane === current.plane
+				? diskLatest
+				: current;
+		let sourcesChanged = false;
+		const nextSources = base.sources
+			? base.sources.map((s) => {
+					if (
+						nextDid &&
+						s.type === 'showrunner' &&
+						s.baseUrl.replace(/\/+$/u, '').toLowerCase() === originLower &&
+						s.showrunnerDid !== nextDid
+					) {
+						sourcesChanged = true;
+						return { ...s, showrunnerDid: nextDid };
+					}
+					return s;
+				})
+			: undefined;
 		if (
-			nextDid === current.showrunnerDid &&
-			nextSiteDid === (current.siteDid ?? null) &&
-			nextRole === current.role
+			nextDid === base.showrunnerDid &&
+			nextSiteDid === (base.siteDid ?? null) &&
+			nextRole === base.role &&
+			!sourcesChanged
 		) {
-			return current;
+			return base;
 		}
 		const updated: StoredDesktopShowrunnerSession = {
-			...current,
+			...base,
 			showrunnerDid: nextDid,
 			siteDid: nextSiteDid,
+			siteSlug: base.siteSlug || extractSiteSlugFromDid(nextSiteDid),
 			role: nextRole,
+			...(nextSources !== undefined ? { sources: nextSources } : {}),
 			updatedAt: new Date().toISOString()
 		};
 		try {
@@ -1151,16 +1203,20 @@ export async function listDesktopShowrunners(options: {
 	};
 }
 
-function resolveOriginPlane(origin: string): SelectableEnv {
+export function resolveOriginPlane(origin: string): SelectableEnv {
 	try {
-		const host = new URL(origin).hostname.toLowerCase();
+		const parsed = new URL(origin);
+		const host = parsed.hostname.toLowerCase();
 		if (
 			host === 'localhost' ||
 			host === '127.0.0.1' ||
+			host === '::1' ||
 			host === '[::1]' ||
 			host.startsWith('dev.') ||
 			host.includes('.dev.') ||
-			host.endsWith('.cubicubes.ai')
+			host.includes('-dev.') ||
+			host.endsWith('.cubicubes.ai') ||
+			PLANE_ORIGINS.dev.has(parsed.origin)
 		) {
 			return 'dev';
 		}
@@ -1301,8 +1357,15 @@ export async function selectDesktopShowrunner(input: {
 
 	const now = new Date().toISOString();
 	const resolvedSiteSlug = input.siteSlug?.trim() || extractSiteSlugFromDid(resolvedSiteDid) || null;
+	const diskLatest = readStoredDesktopSession(input.sessionPath);
+	const base =
+		diskLatest &&
+		diskLatest.email.toLowerCase() === session.email.toLowerCase() &&
+		diskLatest.plane === session.plane
+			? diskLatest
+			: session;
 	const updated: StoredDesktopShowrunnerSession = {
-		...session,
+		...base,
 		showrunnerDid: resolvedDid,
 		showrunnerSlug: input.showrunnerSlug ?? validated.host,
 		showrunnerName: input.showrunnerName?.trim() || validated.host,
@@ -1744,8 +1807,15 @@ export async function discoverAccessibleShowrunners(options: {
 		...customExtras
 	];
 
+	const latestDisk = readStoredDesktopSession(options.sessionPath);
+	const base =
+		latestDisk &&
+		latestDisk.email.toLowerCase() === session.email.toLowerCase() &&
+		latestDisk.plane === session.plane
+			? latestDisk
+			: session;
 	const updated: StoredDesktopShowrunnerSession = {
-		...session,
+		...base,
 		sources: merged,
 		updatedAt: now
 	};
