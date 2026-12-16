@@ -363,6 +363,88 @@ function saveConfig(config: AutopilotConfig): void {
 	writeJsonAtomicSync(autopilotConfigPath(), config, 0o600);
 }
 
+const GENERIC_EMAIL_LOCALS = new Set([
+	'info',
+	'press',
+	'admin',
+	'contact',
+	'hello',
+	'support',
+	'music',
+	'media',
+	'team',
+	'studio',
+	'studios',
+	'mail',
+	'noreply',
+	'no-reply',
+	'booking',
+	'bookings',
+	'management',
+	'mgmt'
+]);
+
+/**
+ * Derive non-PII candidate social handles & public context text from Showrunner submission
+ * metadata (e.g. `green.n9j@gmail.com` + `Joe Green` -> `['JoeGreen-n9j', 'green.n9j']`).
+ * Never returns or persists raw email addresses.
+ */
+export function deriveSubmissionResearchContext(input: {
+	artist: string;
+	creatorEmail?: string | null;
+	description?: string | null;
+	genre?: string | null;
+}): { handleHints: string[]; contextText: string } {
+	const handleHints: string[] = [];
+	const seen = new Set<string>();
+	const addHint = (raw: string) => {
+		const clean = raw
+			.trim()
+			.replace(/^@+/, '')
+			.replace(/[^A-Za-z0-9_.-]/g, '');
+		if (clean.length < 4 || clean.length > 36) return;
+		const key = clean.toLowerCase();
+		if (seen.has(key) || GENERIC_EMAIL_LOCALS.has(key)) return;
+		seen.add(key);
+		handleHints.push(clean);
+	};
+
+	const email = String(input.creatorEmail || '').trim();
+	const atIdx = email.indexOf('@');
+	if (atIdx > 2) {
+		const local = email.slice(0, atIdx).trim();
+		const localLower = local.toLowerCase();
+		if (!GENERIC_EMAIL_LOCALS.has(localLower)) {
+			const parts = local.split(/[._+-]+/).filter((p) => p.length >= 2);
+			const artistCompact = String(input.artist || '')
+				.normalize('NFKD')
+				.replace(/[\u0300-\u036f]/g, '')
+				.replace(/[^A-Za-z0-9]/g, '');
+			if (parts.length >= 2 && artistCompact.length >= 4) {
+				const tail = parts[parts.length - 1];
+				if (tail.length >= 2 && tail.length <= 8 && /[a-z0-9]/i.test(tail)) {
+					addHint(`${artistCompact}-${tail}`);
+				}
+			}
+			if (/^[A-Za-z][A-Za-z0-9_.-]{4,30}$/.test(local)) {
+				addHint(local);
+				const compactLocal = local.replace(/[._-]+/g, '');
+				if (compactLocal.length >= 5) addHint(compactLocal);
+			}
+		}
+	}
+
+	const contextParts = [
+		input.genre ? `Genre: ${input.genre}` : '',
+		input.description ? String(input.description).trim().slice(0, 600) : ''
+	].filter(Boolean);
+
+	return {
+		handleHints: handleHints.slice(0, 4),
+		contextText: contextParts.join('\n')
+	};
+}
+
 export class ShowrunnerAutopilot {
 	private config: AutopilotConfig = loadConfig();
 	private state: AutopilotState = this.config.enabled ? 'idle' : 'paused';
@@ -1178,6 +1260,16 @@ export class ShowrunnerAutopilot {
 			let researchedThisPass = 0;
 			let moreResearchPending = false;
 
+			const downloadJobs = getShowrunnerDownloadManager().getSnapshot().jobs ?? [];
+			const findSubmissionForArtist = (artistName: string, creatorDid?: string | null) => {
+				const normArtist = normalizeSubjectKey(artistName);
+				return downloadJobs.find(
+					(j) =>
+						(creatorDid && j.creatorDid && j.creatorDid === creatorDid) ||
+						(normArtist && normalizeSubjectKey(j.creatorName || '') === normArtist)
+				);
+			};
+
 			// Prioritize unbranded videos first so their creator dossiers & handles are ready before auto-brand
 			const prioritized = [...real].sort((a, b) => Number(Boolean(a.brandedPath)) - Number(Boolean(b.brandedPath)));
 			for (const item of prioritized) {
@@ -1195,13 +1287,25 @@ export class ShowrunnerAutopilot {
 				}
 
 				try {
+					const matchingJob = findSubmissionForArtist(artist, item.creatorDid);
+					const subCtx = deriveSubmissionResearchContext({
+						artist,
+						creatorEmail: matchingJob?.creatorEmail,
+						description: matchingJob?.description,
+						genre: matchingJob?.genre
+					});
 					const { topic } = await createOrFindTopic(runtime.db, {
 						subject: artist,
 						topicKind: 'new-creator',
 						featuredWork: item.label.title,
 						seedHandles: item.label.handle ? [item.label.handle] : [],
 						seedUrls: [],
-						notes: `Auto-queued by Showrunner Auto-Pilot from intake file ${item.fileName}.`
+						notes: [
+							`Auto-queued by Showrunner Auto-Pilot from intake file ${item.fileName}.`,
+							subCtx.contextText ? `Submission Context: ${subCtx.contextText}` : ''
+						]
+							.filter(Boolean)
+							.join('\n')
 					});
 					if (topic.sourceDocSlug) {
 						researchedSubjectKeys.add(key);
@@ -1211,9 +1315,9 @@ export class ShowrunnerAutopilot {
 					if (
 						topic.status === 'needs_operator' &&
 						Number.isFinite(updatedMs) &&
-						Date.now() - updatedMs < 12 * 3600_000
+						Date.now() - updatedMs < 6 * 3600_000
 					) {
-						this.researchCooldown.recordFailure(key, 'permanent', 'awaiting_operator_sources');
+						this.researchCooldown.recordFailure(key, 'transient', 'awaiting_operator_sources');
 						continue;
 					}
 
@@ -1221,11 +1325,15 @@ export class ShowrunnerAutopilot {
 						workspaceRoot: runtime.workspaceRoot,
 						exaApiKey: providerEnv.exaApiKey ?? resolveExaApiKey(),
 						providerEnv,
+						handleHints: subCtx.handleHints,
+						contextText: subCtx.contextText,
+						genre: matchingJob?.genre,
+						creatorDid: item.creatorDid,
 						actor: 'showrunner-autopilot',
 						deadlineMs: 45_000
 					});
 					if (!detail.sourceDocSlug || detail.status === 'needs_operator') {
-						this.researchCooldown.recordFailure(key, 'permanent', 'needs_operator');
+						this.researchCooldown.recordFailure(key, 'transient', 'needs_operator');
 					} else {
 						this.researchCooldown.recordSuccess(key);
 					}
@@ -1602,6 +1710,7 @@ export class ShowrunnerAutopilot {
 				};
 				const remainingResearchBudget = Math.max(0, 2 - researchedTotalThisTick);
 				if (remainingResearchBudget > 0) {
+					const downloadJobs = getShowrunnerDownloadManager().getSnapshot().jobs ?? [];
 					const candidates = gapRes.gaps
 						.filter(
 							(g) =>
@@ -1609,47 +1718,150 @@ export class ShowrunnerAutopilot {
 								!this.researchCooldown.isCoolingDown(g.normalizedKey)
 						)
 						.slice(0, remainingResearchBudget);
-					if (candidates.length > 0) {
-						const providerEnv = await resolveSignalProviderEnv();
-						let initiated = 0;
-						for (const gap of candidates) {
-							try {
-								const { topic } = await createOrFindTopic(runtime.db, {
-									subject: gap.creatorName,
-									topicKind: 'new-creator',
-									featuredWork: gap.sampleTitles[0] ?? '',
-									seedHandles: gap.handles,
-									seedUrls: [],
-									notes: `Auto-initiated by Showrunner Auto-Pilot for new catalog creator (${gap.rationale})`
+					const providerEnv =
+						candidates.length > 0 ? await resolveSignalProviderEnv() : null;
+					let initiated = 0;
+					for (const gap of candidates) {
+						try {
+							const matchingJob = downloadJobs.find(
+								(j) => normalizeSubjectKey(j.creatorName || '') === gap.normalizedKey
+							);
+							const subCtx = deriveSubmissionResearchContext({
+								artist: gap.creatorName,
+								creatorEmail: matchingJob?.creatorEmail,
+								description: matchingJob?.description,
+								genre: matchingJob?.genre
+							});
+							const { topic } = await createOrFindTopic(runtime.db, {
+								subject: gap.creatorName,
+								topicKind: 'new-creator',
+								featuredWork: gap.sampleTitles[0] ?? '',
+								seedHandles: gap.handles,
+								seedUrls: [],
+								notes: [
+									`Auto-initiated by Showrunner Auto-Pilot for new catalog creator (${gap.rationale})`,
+									subCtx.contextText ? `Submission Context: ${subCtx.contextText}` : ''
+								]
+									.filter(Boolean)
+									.join('\n')
+							});
+							const detail = await runTopicResearch(runtime.db, topic.id, {
+								workspaceRoot: runtime.workspaceRoot,
+								exaApiKey: providerEnv?.exaApiKey ?? resolveExaApiKey(),
+								providerEnv: providerEnv ?? undefined,
+								handleHints: subCtx.handleHints,
+								contextText: subCtx.contextText,
+								genre: matchingJob?.genre,
+								actor: 'showrunner-autopilot',
+								deadlineMs: 45_000
+							});
+							if (detail.extractedHandles[0]) {
+								upsertCreatorAttribution({
+									displayName: gap.creatorName,
+									handle: detail.extractedHandles[0].handle,
+									platform: detail.extractedHandles[0].platform,
+									allHandles: detail.extractedHandles,
+									verificationSource: 'signal',
+									overwriteCurator: false
 								});
-								await runTopicResearch(runtime.db, topic.id, {
-									workspaceRoot: runtime.workspaceRoot,
-									exaApiKey: providerEnv.exaApiKey ?? resolveExaApiKey(),
-									providerEnv,
-									actor: 'showrunner-autopilot',
-									deadlineMs: 45_000
-								});
-								this.researchCooldown.recordSuccess(gap.normalizedKey);
-								initiated += 1;
-								this.stats.creatorsResearched += 1;
-								this.stats.signalGapsInitiated += 1;
-								this.kgSyncDirty = true;
-							} catch (err) {
-								const info = classifyNetworkError(err);
-								this.researchCooldown.recordFailure(
-									gap.normalizedKey,
-									info.disposition,
-									info.message
-								);
 							}
-						}
-						if (initiated > 0) {
-							clearResearchValidationCache();
-							this.record(
-								'research',
-								`Initiated SIGNAL research for ${initiated} newly discovered catalog creator(s).`
+							this.researchCooldown.recordSuccess(gap.normalizedKey);
+							initiated += 1;
+							this.stats.creatorsResearched += 1;
+							this.stats.signalGapsInitiated += 1;
+							this.kgSyncDirty = true;
+						} catch (err) {
+							const info = classifyNetworkError(err);
+							this.researchCooldown.recordFailure(
+								gap.normalizedKey,
+								info.disposition,
+								info.message
 							);
 						}
+					}
+
+					// Self-heal backlog: if budget remains, retry up to remainingBudget `needs_operator`
+					// topics lacking a compiled dossier that haven't been tried in the last 6 hours.
+					const retryBudget = Math.max(0, remainingResearchBudget - initiated);
+					if (retryBudget > 0) {
+						const cutoffIso = new Date(Date.now() - 6 * 3600_000).toISOString();
+						const staleRows = await runtime.db
+							.prepare(
+								`SELECT id, subject, featured_work
+								 FROM research_topics
+								 WHERE status = 'needs_operator'
+								   AND (source_doc_slug IS NULL OR source_doc_slug = '')
+								   AND updated_at < ?
+								 ORDER BY updated_at ASC
+								 LIMIT ?`
+							)
+							.bind(cutoffIso, retryBudget * 2)
+							.all<{ id: string; subject: string; featured_work: string }>()
+							.catch(() => ({ results: [] as Array<{ id: string; subject: string; featured_work: string }> }));
+
+						const staleCandidates = staleRows.results
+							.filter((row) => {
+								const k = normalizeSubjectKey(row.subject);
+								return Boolean(k) && !this.researchCooldown.isCoolingDown(k);
+							})
+							.slice(0, retryBudget);
+
+						if (staleCandidates.length > 0) {
+							const retryEnv = providerEnv ?? (await resolveSignalProviderEnv());
+							for (const row of staleCandidates) {
+								const key = normalizeSubjectKey(row.subject);
+								try {
+									const matchingJob = downloadJobs.find(
+										(j) => normalizeSubjectKey(j.creatorName || '') === key
+									);
+									const subCtx = deriveSubmissionResearchContext({
+										artist: row.subject,
+										creatorEmail: matchingJob?.creatorEmail,
+										description: matchingJob?.description,
+										genre: matchingJob?.genre
+									});
+									const detail = await runTopicResearch(runtime.db, row.id, {
+										workspaceRoot: runtime.workspaceRoot,
+										exaApiKey: retryEnv.exaApiKey ?? resolveExaApiKey(),
+										providerEnv: retryEnv,
+										handleHints: subCtx.handleHints,
+										contextText: subCtx.contextText,
+										genre: matchingJob?.genre,
+										actor: 'showrunner-autopilot',
+										deadlineMs: 45_000
+									});
+									if (detail.extractedHandles[0]) {
+										upsertCreatorAttribution({
+											displayName: row.subject,
+											handle: detail.extractedHandles[0].handle,
+											platform: detail.extractedHandles[0].platform,
+											allHandles: detail.extractedHandles,
+											verificationSource: 'signal',
+											overwriteCurator: false
+										});
+									}
+									if (detail.sourceDocSlug) {
+										this.researchCooldown.recordSuccess(key);
+										initiated += 1;
+										this.stats.creatorsResearched += 1;
+										this.kgSyncDirty = true;
+									} else {
+										this.researchCooldown.recordFailure(key, 'transient', 'needs_operator');
+									}
+								} catch (err) {
+									const info = classifyNetworkError(err);
+									this.researchCooldown.recordFailure(key, info.disposition, info.message);
+								}
+							}
+						}
+					}
+
+					if (initiated > 0) {
+						clearResearchValidationCache();
+						this.record(
+							'research',
+							`Initiated SIGNAL research for ${initiated} newly discovered catalog creator(s).`
+						);
 					}
 				}
 			} catch {

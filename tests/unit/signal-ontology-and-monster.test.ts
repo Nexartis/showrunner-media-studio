@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createBetterSqliteD1 } from '../../packages/signal-core/src/d1-sqlite';
 import {
+	captureYouTubePageNative,
 	decideEntityMergeProposal,
+	discoverViaDirectHandleProbes,
+	discoverViaYouTubeSearch,
 	enqueueFrontierUrls,
 	ensureSignalSchema,
 	getEntityKnowledgeCard,
@@ -13,11 +16,13 @@ import {
 	indexDocumentAndCaptures,
 	listOntologyGraph,
 	listTopicFrontier,
+	probeSignalAdapters,
 	projectDossierToOntology,
 	rewriteArticleSelection,
 	upsertEntity,
 	upsertSignalDoc
 } from '../../packages/signal-core/src/index';
+import { deriveSubmissionResearchContext } from '../../src/lib/server/showrunner-autopilot';
 
 const tempDirs: string[] = [];
 
@@ -163,5 +168,130 @@ describe('SIGNAL 2.0 desktop-native ontology, hybrid vectors, frontier & voice r
 		expect(rewritten.model).toBe('signal-voice-offline');
 		expect(rewritten.rewritten.toLowerCase()).not.toContain('game-changer');
 		expect(rewritten.rewritten.toLowerCase()).not.toContain('revolutionary');
+	});
+
+	it('discovers and captures YouTube creator channels zero-key while rejecting irrelevant hits', async () => {
+		const fakeSearchHtml = `<!doctype html><html><script>var ytInitialData = ${JSON.stringify({
+			contents: {
+				twoColumnSearchResultsRenderer: {
+					primaryContents: {
+						sectionListRenderer: {
+							contents: [
+								{
+									itemSectionRenderer: {
+										contents: [
+											{
+												channelRenderer: {
+													title: { simpleText: 'KiraPalette' },
+													navigationEndpoint: { browseEndpoint: { canonicalBaseUrl: '/@KiraPalette' } },
+													descriptionSnippet: { runs: [{ text: 'AI music videos & digital art' }] }
+												}
+											},
+											{
+												videoRenderer: {
+													videoId: 'unrelated1',
+													title: { runs: [{ text: 'Owl City - Fireflies (Official Music Video)' }] },
+													ownerText: {
+														runs: [
+															{
+																text: 'Owl City',
+																navigationEndpoint: { browseEndpoint: { canonicalBaseUrl: '/@OwlCity' } }
+															}
+														]
+													}
+												}
+											}
+										]
+									}
+								}
+							]
+						}
+					}
+				}
+			}
+		})};</script></html>`;
+
+		const fakeChannelHtml = `<!doctype html><html><script>var ytInitialData = ${JSON.stringify({
+			metadata: {
+				channelMetadataRenderer: {
+					title: 'The Freedom and Prosperity Forum',
+					description: 'Constitutional constraints on majorities protect freedom and prosperity.',
+					vanityChannelUrl: 'http://www.youtube.com/@FP_n9j',
+					keywords: 'freedom prosperity forum'
+				}
+			},
+			contents: {
+				twoColumnBrowseResultsRenderer: {
+					tabs: [
+						{
+							tabRenderer: {
+								content: {
+									richGridRenderer: {
+										contents: [
+											{
+												richItemRenderer: {
+													content: {
+														videoRenderer: {
+															videoId: 'vid001',
+															title: { runs: [{ text: '001 FP — Pure Democracy' }] }
+														}
+													}
+												}
+											}
+										]
+									}
+								}
+							}
+						}
+					]
+				}
+			}
+		})};</script></html>`;
+
+		const mockFetch = (async (input: string | URL) => {
+			const u = String(input);
+			if (u.includes('/results?search_query=')) {
+				return new Response(fakeSearchHtml, { status: 200, headers: { 'content-type': 'text/html' } });
+			}
+			if (u.includes('/@JoeGreen-n9j') || u.includes('/@FP_n9j')) {
+				return new Response(fakeChannelHtml, { status: 200, headers: { 'content-type': 'text/html' } });
+			}
+			return new Response('Not Found', { status: 404 });
+		}) as unknown as typeof fetch;
+
+		const relevant = await discoverViaYouTubeSearch('KiraPalette', 'TYPHONIC RAGE', '', mockFetch);
+		expect(relevant.some((h) => h.url === 'https://www.youtube.com/@KiraPalette')).toBe(true);
+
+		const irrelevant = await discoverViaYouTubeSearch('Jackal', 'Fireflies', '', mockFetch);
+		expect(irrelevant.some((h) => h.url.includes('OwlCity'))).toBe(false);
+
+		const subCtx = deriveSubmissionResearchContext({
+			artist: 'Joe Green',
+			creatorEmail: 'green.n9j@gmail.com',
+			description: 'I explain why pure democracy threatens our freedom and our prosperity.',
+			genre: 'narrative'
+		});
+		expect(subCtx.handleHints).toContain('JoeGreen-n9j');
+		expect(subCtx.contextText).not.toContain('green.n9j@gmail.com');
+
+		const probed = await discoverViaDirectHandleProbes(
+			'Joe Green',
+			'001 FP',
+			subCtx.handleHints,
+			subCtx.contextText,
+			mockFetch
+		);
+		expect(probed).toHaveLength(1);
+		expect(probed[0].url).toBe('https://www.youtube.com/@FP_n9j');
+		expect(probed[0].snippet).toContain('YT: @FP_n9j');
+
+		const captured = await captureYouTubePageNative('https://www.youtube.com/@FP_n9j', mockFetch);
+		expect(captured?.retrievalMethod).toBe('youtube_native');
+		expect(captured?.markdown).toContain('YT: @FP_n9j');
+		expect(captured?.markdown).toContain('001 FP — Pure Democracy');
+
+		const adapters = await probeSignalAdapters({});
+		expect(adapters.find((a) => a.id === 'youtube_native')?.status).toBe('ready');
+		expect(adapters.find((a) => a.id === 'jina_search')?.status).toBe('unconfigured');
 	});
 });
