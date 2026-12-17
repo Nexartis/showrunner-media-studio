@@ -8,7 +8,6 @@ import {
 	readFileSync,
 	readdirSync,
 	renameSync,
-	rmSync,
 	statSync,
 	statfsSync,
 	writeFileSync
@@ -896,7 +895,6 @@ function persistJobOutcome(
 	writeJobRecord(jobPath, { ...current, ...patch });
 }
 
-const BRANDED_SUFFIX_RE = /__(?:bumper|collection-standard|music-video|short-episodic)\.mp4$/iu;
 const DEFAULT_MIN_FREE_DISK_BYTES = Math.round(1.5 * 1024 * 1024 * 1024);
 
 function resolveMinFreeDiskBytes(): number {
@@ -919,92 +917,17 @@ export function getAvailableDiskBytes(targetPath: string): number | null {
 }
 
 /**
- * Safely garbage-collect strictly superseded `_branded_curated_*` renders inside
- * `root`. Never touches raw original incoming videos, never deletes the newest
- * non-empty branded copy for any source stem, and never touches directories owned
- * by active running re-brand jobs.
+ * @deprecated Compatibility guard. Matching filenames, nonzero size and even
+ * a successful batch do not prove that an older master is safe to discard.
+ * Leave reclamation to disk hygiene with independent verification.
  */
 export function pruneSupersededBrandedOutputs(
 	root: string,
 	activeOutDirs: Iterable<string> = []
 ): { removedFiles: number; removedDirs: number; reclaimedBytes: number } {
-	let removedFiles = 0;
-	let removedDirs = 0;
-	let reclaimedBytes = 0;
-	if (!existsSync(root)) return { removedFiles, removedDirs, reclaimedBytes };
-
-	const activeSet = new Set([...activeOutDirs].map((p) => resolve(p)));
-	let dirNames: string[];
-	try {
-		dirNames = readdirSync(root, { withFileTypes: true })
-			.filter((entry) => entry.isDirectory() && entry.name.startsWith('_branded_curated_'))
-			.map((entry) => entry.name)
-			// Newest directory first — mirrors `findBrandedPath` precedence in branding-inventory.ts
-			.sort((a, b) => b.localeCompare(a));
-	} catch {
-		return { removedFiles, removedDirs, reclaimedBytes };
-	}
-
-	const keptStems = new Set<string>();
-	for (const dirName of dirNames) {
-		const dirPath = resolve(root, dirName);
-		const isActive = activeSet.has(dirPath);
-		let files: string[];
-		try {
-			files = readdirSync(dirPath);
-		} catch {
-			continue;
-		}
-		for (const file of files) {
-			if (!BRANDED_SUFFIX_RE.test(file)) continue;
-			const filePath = join(dirPath, file);
-			let size: number;
-			try {
-				const st = statSync(filePath);
-				if (!st.isFile()) continue;
-				size = st.size;
-			} catch {
-				continue;
-			}
-			const stem = file.replace(BRANDED_SUFFIX_RE, '');
-			if (size === 0) {
-				if (!isActive) {
-					try {
-						rmSync(filePath, { force: true });
-						removedFiles += 1;
-					} catch {
-						// Ignore transient removal errors
-					}
-				}
-				continue;
-			}
-			if (!keptStems.has(stem)) {
-				keptStems.add(stem);
-				continue;
-			}
-			// Strictly superseded by a newer non-empty branded file for the exact same stem.
-			if (!isActive) {
-				try {
-					rmSync(filePath, { force: true });
-					removedFiles += 1;
-					reclaimedBytes += size;
-				} catch {
-					// Ignore transient removal errors
-				}
-			}
-		}
-		if (!isActive) {
-			try {
-				if (readdirSync(dirPath).length === 0) {
-					rmSync(dirPath, { recursive: true, force: true });
-					removedDirs += 1;
-				}
-			} catch {
-				// Best-effort empty directory cleanup
-			}
-		}
-	}
-	return { removedFiles, removedDirs, reclaimedBytes };
+	void root;
+	void activeOutDirs;
+	return { removedFiles: 0, removedDirs: 0, reclaimedBytes: 0 };
 }
 
 function protectedPath(value: unknown): string {
@@ -1036,10 +959,6 @@ function unresolvedRebrandJobs(): RebrandJob[] {
 		}
 	}
 	return jobs;
-}
-
-function runningRebrandOutDirs(): string[] {
-	return unresolvedRebrandJobs().map((job) => protectedPath(job.outDir));
 }
 
 /** A partial set is unsafe. Callers must skip the sweep if collection fails. */
@@ -1166,17 +1085,18 @@ export function startRebrandJob(
 	const replay = findReplayableRebrandJob(requestKey);
 	if (replay) return replay;
 
-	// Pre-flight disk guard: reclaim superseded `_branded_curated_*` outputs first
-	// if free disk space is low, and fail loudly before spawning FFmpeg if the disk
-	// still cannot safely accommodate new renders.
+	// Never reclaim previous renders to make room for a new, unverified batch.
 	const minFreeBytes = resolveMinFreeDiskBytes();
 	if (minFreeBytes > 0) {
-		let available = getAvailableDiskBytes(root);
-		if (available !== null && available < minFreeBytes) {
-			pruneSupersededBrandedOutputs(root, runningRebrandOutDirs());
-			available = getAvailableDiskBytes(root);
+		const available = getAvailableDiskBytes(root);
+		if (available === null) {
+			throw new BrandingReviewError(
+				'insufficient_disk_space',
+				'Cannot verify free disk space for branding. Check the media volume and retry.',
+				507
+			);
 		}
-		if (available !== null && available < minFreeBytes) {
+		if (available < minFreeBytes) {
 			const availGib = (available / 1024 ** 3).toFixed(2);
 			const reqGib = (minFreeBytes / 1024 ** 3).toFixed(2);
 			throw new BrandingReviewError(
@@ -1296,35 +1216,17 @@ export function startRebrandJob(
 		notifyRebrandJobCompleted(id);
 	});
 	child.on('exit', (code, signal) => {
-		const maybePruneSuperseded = () => {
-			try {
-				const gc = pruneSupersededBrandedOutputs(root, runningRebrandOutDirs());
-				if (gc.removedFiles > 0) {
-					logger.info('branding_superseded_outputs_pruned', {
-						jobId: id,
-						removedFiles: gc.removedFiles,
-						removedDirs: gc.removedDirs,
-						reclaimedBytes: gc.reclaimedBytes
-					});
-				}
-			} catch {
-				// Superseded cleanup is best-effort and never invalidates a completed render.
-			}
-		};
-
 		if (code === 0 && !signal) {
 			persistJobOutcome(
 				jobPath,
 				{ status: 'completed', completedAt: new Date().toISOString() },
 				true
 			);
-			maybePruneSuperseded();
 			notifyRebrandJobCompleted(id);
 			return;
 		}
 
-		// Inspect results.json so partial batch successes still prune superseded outputs
-		// and classify clearly as `completed_with_errors` instead of hiding completed clips.
+		// Report partial successes without treating their outputs as replacements.
 		let partialOk = 0;
 		let partialFailed = 0;
 		if (existsSync(resultsPath)) {
@@ -1355,9 +1257,6 @@ export function startRebrandJob(
 			},
 			true
 		);
-		if (partialOk > 0) {
-			maybePruneSuperseded();
-		}
 		notifyRebrandJobCompleted(id);
 	});
 	child.unref();
