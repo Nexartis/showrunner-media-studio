@@ -19,6 +19,7 @@ import {
 	buildDesktopAuthHeaders,
 	buildDesktopCookieHeader,
 	clearDesktopSessionNeedsReconnect,
+	discoverAccessibleShowrunners,
 	hydrateLegacyDesktopSessionDid,
 	markDesktopSessionNeedsReconnect,
 	readStoredDesktopSession,
@@ -892,5 +893,291 @@ describe('desktop-to-web integration stabilization (2026-12-16)', () => {
 		const snap = await getBroadcastHistory({ outDir, forceRefresh: true, fetchImpl });
 		expect(snap.byContentDid[trackDid]).toBeDefined();
 		expect(snap.byContentDid[trackDid]?.playlistAppearances).toBe(1);
+	});
+
+	it('Wave 5D: buildDesktopAuthHeaders opt-in includeCookie sends access_token only; fetchOcmeSourceItems sends it', async () => {
+		const { fetchOcmeSourceItems } = await import('../../src/lib/server/multi-source-catalog');
+		const session = makeSession({ accessToken: 'fixture-tok-ocme', refreshToken: 'fixture-refresh-never' });
+		const withCookie = buildDesktopAuthHeaders(session, { includeCookie: true });
+		expect(withCookie).toEqual({
+			accept: 'application/json',
+			authorization: 'Bearer fixture-tok-ocme',
+			cookie: 'access_token=fixture-tok-ocme'
+		});
+		expect(withCookie.cookie).not.toContain('refresh_token');
+
+		let seenCookie: string | null = null;
+		let seenAuth: string | null = null;
+		const fetchFn = vi.fn<typeof fetch>(async (_input, init) => {
+			const h = new Headers(init?.headers);
+			seenCookie = h.get('cookie');
+			seenAuth = h.get('authorization');
+			return Response.json({ success: true, data: { content: [], hasMore: false, total: 0 } });
+		});
+		const res = await fetchOcmeSourceItems(
+			{
+				id: 'ocmeco',
+				type: 'ocmeco',
+				name: 'OCME Registry',
+				baseUrl: 'https://ocmeco.org',
+				slug: 'ocmeco',
+				showrunnerDid: null,
+				enabled: true,
+				autoDownload: false,
+				tags: ['aimv'],
+				accessStatus: 'verified',
+				lastCheckedAt: null,
+				itemCount: 0
+			},
+			session,
+			{ sessionPath, fetchFn, maxPages: 1 }
+		);
+		expect(res.ok).toBe(true);
+		expect(seenAuth).toBe('Bearer fixture-tok-ocme');
+		expect(seenCookie).toBe('access_token=fixture-tok-ocme');
+	});
+
+	it('Wave 5D: fetchLiveShowrunnerCommand degrades gracefully when /assignments returns 403 without burning refresh token, and fails closed on 401 or content 403', async () => {
+		const { fetchLiveShowrunnerCommand } = await import('../../src/lib/server/showrunner-live');
+		writeStoredDesktopSession(makeSession({ email: 'w5d-live@musicvideoshow.ai' }), sessionPath);
+
+		let refreshCalls = 0;
+		const contentDid = `did:webvh:${VALID_SCID}:did.ocmeregistry.com:content:upload-1`;
+		const fetchDegraded = vi.fn<typeof fetch>(async (input) => {
+			const url = String(input);
+			if (url.includes('/refresh')) {
+				refreshCalls += 1;
+				return new Response('should not refresh', { status: 500 });
+			}
+			if (url.includes('/api/showrunner/content/list')) {
+				return Response.json({
+					success: true,
+					data: [{ did: contentDid, title: 'Fresh Video', creatorName: 'Artist', createdAt: '2026-12-17T00:00:00Z' }]
+				});
+			}
+			if (url.includes('/api/showrunner/assignments')) {
+				return Response.json({ success: false, error: 'Team access required' }, { status: 403 });
+			}
+			return new Response('not found', { status: 404 });
+		});
+		const degraded = await fetchLiveShowrunnerCommand({
+			mode: 'local',
+			baseUrl: 'https://musicvideoshow.ai',
+			sessionPath,
+			fetchFn: fetchDegraded
+		});
+		expect(degraded.source).toBe('live');
+		expect(degraded.assignmentsUnavailable).toBe(true);
+		expect(degraded.items).toHaveLength(1);
+		expect(degraded.items[0]?.contentDid).toBe(contentDid);
+		expect(refreshCalls).toBe(0);
+
+		// content/list 200 + assignments 401 must still fail closed with showrunner_auth_required
+		const fetchAssign401 = vi.fn<typeof fetch>(async (input) => {
+			const url = String(input);
+			if (url.includes('/refresh')) return new Response('unauthorized', { status: 401 });
+			if (url.includes('/api/showrunner/content/list')) return Response.json({ success: true, data: [] });
+			if (url.includes('/api/showrunner/assignments')) return new Response('unauthorized', { status: 401 });
+			return new Response('not found', { status: 404 });
+		});
+		const fail401 = await fetchLiveShowrunnerCommand({
+			mode: 'local',
+			baseUrl: 'https://musicvideoshow.ai',
+			sessionPath,
+			fetchFn: fetchAssign401
+		});
+		expect(fail401.source).toBe('preview');
+		expect(fail401.code).toBe('showrunner_auth_required');
+
+		// content/list 403 + assignments 200 must still fail closed
+		const fetchContent403 = vi.fn<typeof fetch>(async (input) => {
+			const url = String(input);
+			if (url.includes('/refresh')) return new Response('unauthorized', { status: 401 });
+			if (url.includes('/api/showrunner/content/list')) return new Response('forbidden', { status: 403 });
+			if (url.includes('/api/showrunner/assignments')) return Response.json({ success: true, data: [] });
+			return new Response('not found', { status: 404 });
+		});
+		const fail403 = await fetchLiveShowrunnerCommand({
+			mode: 'local',
+			baseUrl: 'https://musicvideoshow.ai',
+			sessionPath,
+			fetchFn: fetchContent403
+		});
+		expect(fail403.source).toBe('preview');
+		expect(fail403.code).toBe('showrunner_auth_required');
+	});
+
+	it('Wave 5D: discoverAccessibleShowrunners sends cookie to ocmeco, upgrades moved Pattern B origin in place, disables forbidden non-primary, and ignores single third-party 401 when another source verifies', async () => {
+		const email = 'w5d-disc@musicvideoshow.ai';
+		clearDesktopSessionNeedsReconnect(email, 'prod');
+		writeStoredDesktopSession(
+			makeSession({
+				email,
+				accessToken: makeJwt(3600),
+				sources: [
+					{
+						id: 'showrunner:ot89',
+						type: 'showrunner',
+						name: 'zoeausteen (thesoundroom.link)',
+						baseUrl: 'https://thesoundroom.link',
+						slug: 'ot89',
+						showrunnerDid: 'did:webvh:prod.ocmeregistry.com:showrunner:ot89',
+						enabled: true,
+						autoDownload: true,
+						tags: [],
+						accessStatus: 'verified',
+						lastCheckedAt: null,
+						itemCount: 1
+					}
+				]
+			}),
+			sessionPath
+		);
+
+		let ocmeCookie: string | null = null;
+		let srCookie: string | null = null;
+		const newOt89Did = `did:webvh:${VALID_SCID}:did.ocmeregistry.com:showrunner:ot89`;
+		const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+			const url = String(input);
+			const h = new Headers(init?.headers);
+			if (url.includes('/api/showrunners')) {
+				return Response.json({ success: true, data: { showrunners: [] } });
+			}
+			if (url.includes('/api/sites')) {
+				return Response.json({
+					success: true,
+					data: {
+						sites: [
+							{
+								site_did: `did:webvh:${VALID_SCID}:did.ocmeregistry.com:showrunner:aimv:site:aimv`,
+								showrunner_did: `did:webvh:${VALID_SCID}:did.ocmeregistry.com:showrunner:aimv`,
+								showrunner_slug: 'aimv',
+								site_slug: 'aimv',
+								name: 'AIMV',
+								domain: 'musicvideoshow.ai',
+								status: 'active'
+							},
+							{
+								site_did: `did:webvh:${VALID_SCID}:did.ocmeregistry.com:showrunner:ot89:site:ot89`,
+								showrunner_did: newOt89Did,
+								showrunner_slug: 'ot89',
+								site_slug: 'ot89',
+								name: 'zoeausteen',
+								domain: 'upload.thesoundroom.link',
+								status: 'active'
+							},
+							{
+								site_did: `did:webvh:${VALID_SCID}:did.ocmeregistry.com:showrunner:x401:site:x401`,
+								showrunner_did: `did:webvh:${VALID_SCID}:did.ocmeregistry.com:showrunner:x401`,
+								showrunner_slug: 'x401',
+								site_slug: 'x401',
+								name: 'foreign',
+								domain: 'foreign.example.com',
+								status: 'active'
+							}
+						]
+					}
+				});
+			}
+			if (url.startsWith('https://ocmeco.org/api/content/all')) {
+				ocmeCookie = h.get('cookie');
+				return Response.json({ success: true, data: { total: 42 } });
+			}
+			if (url.startsWith('https://musicvideoshow.ai/api/showrunner/content/list')) {
+				srCookie = h.get('cookie');
+				return Response.json({ success: true, total: 10, data: [] });
+			}
+			if (url.startsWith('https://upload.thesoundroom.link/api/showrunner/content/list')) {
+				return Response.json({ success: false, error: 'Team membership required' }, { status: 403 });
+			}
+			if (url.startsWith('https://foreign.example.com/api/showrunner/content/list')) {
+				return new Response('unauthorized', { status: 401 });
+			}
+			return new Response('not found', { status: 404 });
+		});
+
+		const res = await discoverAccessibleShowrunners({ sessionPath, fetchFn });
+		expect(res.ok).toBe(true);
+		expect(ocmeCookie).toMatch(/^access_token=/);
+		expect(ocmeCookie).not.toContain('refresh_token');
+		expect(srCookie).toBeNull();
+		if (res.ok) {
+			expect(res.session.needsReconnect).toBe(false);
+			const ot89Entries = res.session.sources.filter((s) => s.slug === 'ot89' || s.baseUrl.includes('thesoundroom.link'));
+			expect(ot89Entries).toHaveLength(1);
+			expect(ot89Entries[0]).toMatchObject({
+				id: 'showrunner:ot89',
+				baseUrl: 'https://upload.thesoundroom.link',
+				showrunnerDid: newOt89Did,
+				enabled: false,
+				accessStatus: 'forbidden'
+			});
+			const ocme = res.session.sources.find((s) => s.id === 'ocmeco');
+			expect(ocme?.accessStatus).toBe('verified');
+			expect(ocme?.itemCount).toBe(42);
+		}
+	});
+
+	it('Wave 5D: download manager does not refresh on 403 and supports clearFinished onlyErrorCodes', async () => {
+		const { ShowrunnerDownloadManager } = await import('../../src/lib/server/showrunner-downloads');
+		const intakeRoot = join(workDir, 'intake');
+		writeStoredDesktopSession(makeSession({ email: 'w5d-dl@musicvideoshow.ai' }), sessionPath);
+
+		let refreshCalls = 0;
+		const fetchFn = vi.fn<typeof fetch>(async (input) => {
+			const url = String(input);
+			if (url.includes('/refresh')) {
+				refreshCalls += 1;
+				return new Response('no refresh', { status: 500 });
+			}
+			return new Response('forbidden', { status: 403 });
+		});
+
+		const manager = new ShowrunnerDownloadManager({
+			intakeRoot,
+			sessionPath,
+			fetchFn,
+			autoResumeOnStartup: false,
+			maxAttempts: 1,
+			retryBaseDelayMs: 25
+		});
+		const enq = manager.enqueue([
+			{
+				contentDid: `did:webvh:${VALID_SCID}:did.ocmeregistry.com:content:c-grant`,
+				title: 'Ungranted',
+				sourceType: 'ocmeco',
+				sourceBaseUrl: 'https://ocmeco.org',
+				sourceName: 'OCME'
+			}
+		]);
+		expect(enq.ok).toBe(true);
+		for (let i = 0; i < 40; i += 1) {
+			const snap = manager.getSnapshot();
+			if (snap.summary.activeCount === 0 && snap.summary.queuedCount === 0) break;
+			await new Promise((r) => setTimeout(r, 25));
+		}
+		expect(refreshCalls).toBe(0);
+		expect(manager.getSnapshot().jobs[0]?.errorCode).toBe('ocmeco_showrunner_grant_required');
+
+		// Seed a second journal entry (http_404) & verify targeted clearFinished preserves it
+		const journalPath = join(intakeRoot, 'downloads-journal.json');
+		const fsMod = await import('node:fs');
+		const journal = JSON.parse(fsMod.readFileSync(journalPath, 'utf8'));
+		journal.jobs.push({
+			...journal.jobs[0],
+			id: 'dl-404-keep',
+			contentDid: `did:webvh:${VALID_SCID}:did.ocmeregistry.com:content:c-404`,
+			title: 'Missing',
+			errorCode: 'http_404'
+		});
+		fsMod.writeFileSync(journalPath, JSON.stringify(journal));
+		const manager2 = new ShowrunnerDownloadManager({
+			intakeRoot,
+			sessionPath,
+			fetchFn,
+			autoResumeOnStartup: false
+		});
+		const cleared = manager2.clearFinished({ onlyErrorCodes: ['ocmeco_showrunner_grant_required'] });
+		expect(cleared.jobs.map((j) => j.id)).toEqual(['dl-404-keep']);
 	});
 });

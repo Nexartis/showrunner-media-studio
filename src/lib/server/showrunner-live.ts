@@ -26,6 +26,8 @@ export interface LiveCommandResult {
 		| 'showrunner_unresolved'
 		| 'showrunner_response_invalid';
 	message?: string;
+	/** True when `content/list` succeeded while `assignments` returned HTTP 403 (degraded partial read). */
+	assignmentsUnavailable?: boolean;
 	checkedAt: string;
 	teamPreview: boolean;
 }
@@ -482,11 +484,15 @@ export async function fetchLiveShowrunnerCommand(
 				options.sessionPath
 			);
 		}
-		if (
-			desktopSession &&
-			([401, 403].includes(contentResponse.status) ||
-				[401, 403].includes(assignmentResponse.status))
-		) {
+		// Only refresh on 401 (either endpoint) or content/list 403. When content/list
+		// is 200 and only /assignments returns 403 (e.g. role gate), do not burn the
+		// single-use Sentinel refresh token on every poll.
+		const needsAuthRefresh =
+			contentResponse.status === 401 ||
+			contentResponse.status === 403 ||
+			assignmentResponse.status === 401 ||
+			(!contentResponse.ok && assignmentResponse.status === 403);
+		if (desktopSession && needsAuthRefresh) {
 			const refreshed = await refreshDesktopShowrunnerTokens({
 				session: desktopSession,
 				sessionPath: options.sessionPath,
@@ -509,15 +515,25 @@ export async function fetchLiveShowrunnerCommand(
 				headers = buildDesktopAuthHeaders(desktopSession);
 			}
 		}
+		const assignmentsForbiddenOnly = contentResponse.ok && assignmentResponse.status === 403;
 		if (
-			[401, 403].includes(contentResponse.status) ||
-			[401, 403].includes(assignmentResponse.status)
+			contentResponse.status === 401 ||
+			contentResponse.status === 403 ||
+			assignmentResponse.status === 401 ||
+			(!contentResponse.ok && assignmentResponse.status === 403)
 		) {
 			return preview(
 				'showrunner_auth_required',
 				'The Showrunner session is no longer authorized. Sign in again to load live submissions.',
 				transport
 			);
+		}
+		if (assignmentsForbiddenOnly) {
+			try {
+				await assignmentResponse.body?.cancel();
+			} catch {
+				// ignore
+			}
 		}
 		if (!contentResponse.ok) {
 			return preview(
@@ -630,6 +646,13 @@ export async function fetchLiveShowrunnerCommand(
 			source: 'live',
 			transport,
 			items: mapLiveCommand(allContents, allAssignments),
+			...(assignmentsForbiddenOnly
+				? {
+						assignmentsUnavailable: true,
+						message:
+							'Loaded live submissions, but Showrunner assignments returned HTTP 403 (team role required).'
+					}
+				: {}),
 			checkedAt: new Date().toISOString(),
 			teamPreview: true
 		};

@@ -749,14 +749,23 @@ export function validateDesktopShowrunnerUrl(
 	return { ok: true, origin: parsed.origin, host: parsed.host.toLowerCase() };
 }
 
-export function buildDesktopAuthHeaders(session: StoredDesktopShowrunnerSession): Record<string, string> {
-	// Bearer-only on API calls: avoids core-cubi-showrunner-v2 same-origin CSRF
-	// rejections (which trigger whenever a session cookie is sent without Origin)
-	// and prevents parallel requests from racing on single-use refresh_token rotation.
-	return {
+export function buildDesktopAuthHeaders(
+	session: StoredDesktopShowrunnerSession,
+	options?: { includeCookie?: boolean }
+): Record<string, string> {
+	// Bearer-only on Showrunner/Gateway API calls: avoids core-cubi-showrunner-v2
+	// same-origin CSRF rejections (which trigger whenever a session cookie is sent
+	// without Origin) and prevents parallel requests from racing on single-use
+	// refresh_token rotation. Pass `{ includeCookie: true }` only for endpoints
+	// that still require the `access_token` cookie (e.g. ocmeco.org).
+	const headers: Record<string, string> = {
 		accept: 'application/json',
 		authorization: `Bearer ${session.accessToken}`
 	};
+	if (options?.includeCookie) {
+		headers.cookie = buildDesktopCookieHeader(session);
+	}
+	return headers;
 }
 
 export function buildDesktopCookieHeader(session: StoredDesktopShowrunnerSession): string {
@@ -1768,22 +1777,28 @@ export async function discoverAccessibleShowrunners(options: {
 	session = readStoredDesktopSession(options.sessionPath) ?? session;
 	const existing = resolveConfiguredSources(session);
 	const existingByUrl = new Map(existing.map((s) => [s.baseUrl.toLowerCase(), s]));
+	const existingById = new Map(existing.map((s) => [s.id, s]));
+	const existingBySlug = new Map(
+		existing
+			.filter((s) => s.type === 'showrunner' && Boolean(s.slug))
+			.map((s) => [s.slug.toLowerCase(), s])
+	);
+	const matchedExistingIds = new Set<string>();
 	const now = new Date().toISOString();
 	const autoEnable = options.autoEnableAccessible === true;
+	let saw401 = false;
 
 	const probed: ConfiguredContentSource[] = [];
 
-	// 1. Probe OCME Registry (ocmeco.org)
+	// 1. Probe OCME Registry (ocmeco.org) — requires `access_token` cookie (rejects Bearer-only with 401)
 	const ocmeOrigin = PLANE_HOSTS[session.plane].ocmeco;
-	const priorOcme = existingByUrl.get(ocmeOrigin.toLowerCase());
+	const priorOcme = existingByUrl.get(ocmeOrigin.toLowerCase()) ?? existingById.get('ocmeco');
+	if (priorOcme) matchedExistingIds.add(priorOcme.id);
 	let ocmeStatus: ConfiguredContentSource['accessStatus'] = 'unreachable';
 	let ocmeTotal: number | null = priorOcme?.itemCount ?? null;
 	try {
 		const ocmeRes = await fetchFn(`${ocmeOrigin}/api/content/all?limit=1`, {
-			headers: {
-				accept: 'application/json',
-				authorization: `Bearer ${session.accessToken}`
-			},
+			headers: buildDesktopAuthHeaders(session, { includeCookie: true }),
 			redirect: 'error',
 			signal: AbortSignal.timeout(7_000)
 		});
@@ -1792,7 +1807,7 @@ export async function discoverAccessibleShowrunners(options: {
 			const body = (await ocmeRes.json().catch(() => ({}))) as { data?: { total?: number } };
 			if (typeof body.data?.total === 'number') ocmeTotal = body.data.total;
 		} else if (ocmeRes.status === 401) {
-			markDesktopSessionNeedsReconnect(session.email, session.plane);
+			saw401 = true;
 			ocmeStatus = 'forbidden';
 		} else if (ocmeRes.status === 403) {
 			ocmeStatus = 'forbidden';
@@ -1839,16 +1854,26 @@ export async function discoverAccessibleShowrunners(options: {
 		});
 	}
 
+	// Match existing sources deterministically before parallel probes so a Pattern B
+	// origin move (e.g. apex -> upload.<apex>) upgrades the existing entry in place
+	// instead of leaving a dead duplicate behind in customExtras.
+	const priorByCandidate = new Map<(typeof candidates)[number], ConfiguredContentSource | undefined>();
+	for (const c of candidates) {
+		const byUrl = existingByUrl.get(c.origin.toLowerCase());
+		const byId = existingById.get(`showrunner:${c.slug}`);
+		const bySlug = existingBySlug.get(c.slug.toLowerCase());
+		const matched = [byUrl, byId, bySlug].find((s) => s && !matchedExistingIds.has(s.id));
+		if (matched) matchedExistingIds.add(matched.id);
+		priorByCandidate.set(c, matched);
+	}
+
 	const probeOne = async (c: (typeof candidates)[number]): Promise<ConfiguredContentSource> => {
-		const prior = existingByUrl.get(c.origin.toLowerCase());
+		const prior = priorByCandidate.get(c);
 		let accessStatus: ConfiguredContentSource['accessStatus'] = 'unreachable';
 		let itemCount: number | null = prior?.itemCount ?? null;
 		try {
 			const res = await fetchFn(`${c.origin}/api/showrunner/content/list?limit=1`, {
-				headers: {
-					accept: 'application/json',
-					authorization: `Bearer ${session.accessToken}`
-				},
+				headers: buildDesktopAuthHeaders(session),
 				redirect: 'error',
 				signal: AbortSignal.timeout(7_000)
 			});
@@ -1863,7 +1888,7 @@ export async function discoverAccessibleShowrunners(options: {
 				else if (typeof body.data?.total === 'number') itemCount = body.data.total;
 				else if (Array.isArray(body.content)) itemCount = body.content.length;
 			} else if (res.status === 401) {
-				markDesktopSessionNeedsReconnect(session.email, session.plane);
+				saw401 = true;
 				accessStatus = 'forbidden';
 			} else if (res.status === 403) {
 				accessStatus = 'forbidden';
@@ -1877,7 +1902,7 @@ export async function discoverAccessibleShowrunners(options: {
 			session.showrunnerBaseUrl!.replace(/\/+$/u, '').toLowerCase() === c.origin.toLowerCase();
 		const shouldEnable =
 			isPrimary ||
-			(prior ? prior.enabled : false) ||
+			(prior ? prior.enabled && accessStatus !== 'forbidden' : false) ||
 			(autoEnable && accessStatus === 'verified');
 
 		return {
@@ -1902,12 +1927,28 @@ export async function discoverAccessibleShowrunners(options: {
 		probed.push(...batch);
 	}
 
-	// Preserve any custom user-added sources not in the directory
+	const accessibleCount = probed.filter((s) => s.accessStatus === 'verified').length;
+	if (saw401 && accessibleCount === 0) {
+		markDesktopSessionNeedsReconnect(session.email, session.plane);
+	} else if (accessibleCount > 0) {
+		clearDesktopSessionNeedsReconnect(session.email, session.plane);
+	}
+
+	// Preserve any custom user-added sources not matched by the directory
 	const probedUrls = new Set(probed.map((s) => s.baseUrl.toLowerCase()));
-	const customExtras = existing.filter((s) => !probedUrls.has(s.baseUrl.toLowerCase()));
-	// Keep enabled or verified sources persisted cleanly
+	const customExtras = existing.filter(
+		(s) => !matchedExistingIds.has(s.id) && !probedUrls.has(s.baseUrl.toLowerCase())
+	);
+	// Keep enabled, verified, ocmeco, or previously configured sources that became forbidden
+	// (now updated with their canonical origin/DID and disabled for visibility instead of silently looping)
 	const merged = [
-		...probed.filter((s) => s.enabled || s.accessStatus === 'verified' || s.type === 'ocmeco'),
+		...probed.filter(
+			(s) =>
+				s.enabled ||
+				s.accessStatus === 'verified' ||
+				s.type === 'ocmeco' ||
+				(s.accessStatus === 'forbidden' && matchedExistingIds.has(s.id))
+		),
 		...customExtras
 	];
 

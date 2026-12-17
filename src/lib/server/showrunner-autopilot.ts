@@ -812,8 +812,16 @@ export class ShowrunnerAutopilot {
 				}>;
 			};
 			for (const entry of parsed.items ?? []) {
-				if (entry.contentDid) dids.add(entry.contentDid);
-				if (entry.mediaDid) dids.add(entry.mediaDid);
+				if (entry.contentDid) {
+					dids.add(entry.contentDid);
+					const eq = didEquivalenceKey(entry.contentDid);
+					if (eq) dids.add(eq);
+				}
+				if (entry.mediaDid) {
+					dids.add(entry.mediaDid);
+					const eq = didEquivalenceKey(entry.mediaDid);
+					if (eq) dids.add(eq);
+				}
 				const k = normalizeTitleCreatorKey(entry.title, entry.creatorName);
 				if (k) titleCreatorKeys.add(k);
 			}
@@ -1054,7 +1062,13 @@ export class ShowrunnerAutopilot {
 					// Never re-enter already branded or derived branded assets into the review queue
 					if (isAlreadyBrandedSubmission(item)) return false;
 					if (ALREADY_RENDERED_RE.test(item.title)) return false;
-					if (brandedLibraryIndex.dids.has(item.contentDid)) return false;
+					const itemEquivDid = didEquivalenceKey(item.contentDid);
+					if (
+						brandedLibraryIndex.dids.has(item.contentDid) ||
+						(itemEquivDid && brandedLibraryIndex.dids.has(itemEquivDid))
+					) {
+						return false;
+					}
 					const titleKey = normalizeTitleCreatorKey(item.title, item.creatorName);
 					if (titleKey && brandedLibraryIndex.titleCreatorKeys.has(titleKey)) return false;
 					// Enforce tag filtering only when the source explicitly configures non-empty tags

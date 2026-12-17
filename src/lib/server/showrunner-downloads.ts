@@ -716,10 +716,20 @@ export class ShowrunnerDownloadManager {
 		return this.getSnapshot();
 	}
 
-	clearFinished(): DownloadSnapshot {
-		this.jobs = this.jobs.filter(
-			(job) => job.status === 'queued' || job.status === 'downloading' || job.status === 'verifying'
-		);
+	clearFinished(options?: { onlyErrorCodes?: string[] }): DownloadSnapshot {
+		const onlyCodes =
+			Array.isArray(options?.onlyErrorCodes) && options.onlyErrorCodes.length > 0
+				? new Set(options.onlyErrorCodes.filter((c): c is string => typeof c === 'string' && c.trim().length > 0))
+				: null;
+		this.jobs = this.jobs.filter((job) => {
+			if (job.status === 'queued' || job.status === 'downloading' || job.status === 'verifying') {
+				return true;
+			}
+			if (onlyCodes) {
+				return !(job.status === 'failed' && job.errorCode && onlyCodes.has(job.errorCode));
+			}
+			return false;
+		});
 		this.persistJournal(true);
 		return this.getSnapshot();
 	}
@@ -990,7 +1000,10 @@ export class ShowrunnerDownloadManager {
 							targetUrl,
 							buildDownloadHeaders(rangeOffset)
 						);
-						if ((res.status === 401 || res.status === 403) && storedSession) {
+						// Only refresh on HTTP 401 (expired access token). A 403 is a permission denial
+						// (e.g. probing a Showrunner without an ocmeco share grant) and must not burn
+						// the single-use Sentinel refresh token.
+						if (res.status === 401 && storedSession) {
 							if (await refreshSessionOnce()) {
 								try {
 									await res.body?.cancel();

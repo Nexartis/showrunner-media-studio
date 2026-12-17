@@ -335,7 +335,7 @@ export async function fetchOcmeSourceItems(
 			withRetry(
 				async () => {
 					const res = await fetchFn(url, {
-						headers: buildDesktopAuthHeaders(currentSession),
+						headers: buildDesktopAuthHeaders(currentSession, { includeCookie: true }),
 						redirect: 'error',
 						cache: 'no-store',
 						signal: AbortSignal.timeout(15_000)
@@ -627,6 +627,7 @@ export async function fetchUnifiedMultiSourceCatalog(options: {
 				baseUrl: src.baseUrl,
 				ok: true,
 				itemCount: acceptedCount,
+				...(res.assignmentsUnavailable && res.message ? { message: res.message } : {}),
 				...(applyTagFilter ? { totalScanned: res.items.length, tags: configuredTags } : {})
 			});
 		} else {
