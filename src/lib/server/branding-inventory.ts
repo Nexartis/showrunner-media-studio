@@ -16,6 +16,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { extractSocialHandles } from '../../../packages/signal-core/src/index';
 import { lookupCreatorAttribution } from './creator-attributions';
+import { classifyContentTemplateAndTags } from './branding-classification';
+import type { BrandingContentTag } from './branding-reviews';
 import { classifyFfmpegError } from './resilience';
 
 export interface BrandingInventoryLabel {
@@ -48,7 +50,9 @@ export interface BrandingInventoryItem {
 	audioCodec?: string | null;
 	genre?: string | null;
 	sourceDescription?: string | null;
+	description?: string | null;
 	keywords?: string[];
+	suggestedContentTags?: BrandingContentTag[];
 	contentDid?: string | null;
 	creatorDid?: string | null;
 	showrunnerName?: string | null;
@@ -226,7 +230,7 @@ interface SidecarMeta {
 	showrunnerName?: string;
 	showrunnerBaseUrl?: string;
 	genre?: string;
-	keywords?: string[];
+	keywords?: string[] | string;
 	handles?: string;
 	handle?: string;
 	platform?: string;
@@ -275,7 +279,50 @@ function readCachedAnalysis(artifactRoot: string | undefined, sha256: string): B
 
 const EXPLICIT_TITLE_RE = /\b(fuck|fucking|shit|bitch|bitches|cunt|nigg|whore|slut|porn|xxx)\b/iu;
 
-function computeContextFlags(input: {
+export interface VideoStreamProbeLike {
+	width?: number;
+	height?: number;
+	tags?: { rotate?: string | number };
+	side_data_list?: Array<{ rotation?: string | number }>;
+}
+
+/**
+ * Resolve true display dimensions after accounting for container rotation
+ * metadata (QuickTime / MP4 Display Matrix `side_data_list[].rotation` or
+ * legacy `tags.rotate`). Quarter-turn rotations (90° / 270°) swap coded width
+ * and height so a rotated 1080×1920 landscape `.mov` reports 1920×1080 (16:9).
+ */
+export function resolveDisplayDimensions(stream: VideoStreamProbeLike | undefined): {
+	width: number | null;
+	height: number | null;
+} {
+	const rawWidth = typeof stream?.width === 'number' && stream.width > 0 ? stream.width : null;
+	const rawHeight = typeof stream?.height === 'number' && stream.height > 0 ? stream.height : null;
+	if (rawWidth === null || rawHeight === null) {
+		return { width: rawWidth, height: rawHeight };
+	}
+	let rotationDegrees = 0;
+	if (Array.isArray(stream?.side_data_list)) {
+		for (const sideData of stream.side_data_list) {
+			const parsed = Number(sideData?.rotation);
+			if (Number.isFinite(parsed) && parsed !== 0) {
+				rotationDegrees = parsed;
+				break;
+			}
+		}
+	}
+	if (rotationDegrees === 0 && stream?.tags?.rotate !== undefined) {
+		const parsed = Number(stream.tags.rotate);
+		if (Number.isFinite(parsed)) rotationDegrees = parsed;
+	}
+	const normalized = ((Math.round(rotationDegrees) % 360) + 360) % 360;
+	if (normalized === 90 || normalized === 270) {
+		return { width: rawHeight, height: rawWidth };
+	}
+	return { width: rawWidth, height: rawHeight };
+}
+
+export function computeContextFlags(input: {
 	title: string;
 	durationSeconds: number | null;
 	width: number | null;
@@ -296,7 +343,9 @@ function computeContextFlags(input: {
 		flags.push('missing_audio_stream');
 	}
 	if (input.width !== null && input.height !== null) {
-		if (input.width < 1280 || input.height < 720) flags.push('below_720p');
+		const shortSide = Math.min(input.width, input.height);
+		const longSide = Math.max(input.width, input.height);
+		if (shortSide < 720 || longSide < 1280) flags.push('below_720p');
 		if (input.height > input.width) flags.push('vertical_aspect');
 	}
 	return flags;
@@ -422,7 +471,7 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 				'-v',
 				'error',
 				'-show_entries',
-				'format=duration:stream=codec_type,codec_name,width,height',
+				'format=duration:stream=codec_type,codec_name,width,height:stream_tags=rotate:stream_side_data=rotation',
 				'-of',
 				'json',
 				filePath
@@ -470,20 +519,21 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 		try {
 			const parsed = JSON.parse(result.stdout) as {
 				format?: { duration?: string };
-				streams?: Array<{
-					codec_type?: string;
-					codec_name?: string;
-					width?: number;
-					height?: number;
-				}>;
+				streams?: Array<
+					VideoStreamProbeLike & {
+						codec_type?: string;
+						codec_name?: string;
+					}
+				>;
 			};
 			const video = parsed.streams?.find((stream) => stream.codec_type === 'video');
 			const audio = parsed.streams?.find((stream) => stream.codec_type === 'audio');
 			const duration = Number(parsed.format?.duration);
+			const display = resolveDisplayDimensions(video);
 			probeResult = {
 				durationSeconds: Number.isFinite(duration) && duration > 0 ? duration : null,
-				width: video?.width ?? null,
-				height: video?.height ?? null,
+				width: display.width,
+				height: display.height,
 				codec: video?.codec_name ?? null,
 				audioCodec: audio?.codec_name ?? null,
 				error: null
@@ -512,7 +562,7 @@ function probe(filePath: string, size: number, mtimeMs: number): ProbeResult {
 }
 
 /** Clips shorter than 45 seconds default to the handle-only bumper label treatment. */
-export const BUMPER_MAX_DURATION_SECONDS = 45;
+export const BUMPER_MAX_DURATION_SECONDS = 30;
 
 export function findBrandedPath(root: string, fileName: string): string | null {
 	const stem = fileName.replace(/(\.mp4|\.mov|\.m4v)$/i, '');
@@ -528,7 +578,12 @@ export function findBrandedPath(root: string, fileName: string): string | null {
 		.filter((entry) => entry.isDirectory() && entry.name.startsWith('_branded'))
 		.sort((a, b) => b.name.localeCompare(a.name));
 	for (const entry of brandedDirs) {
-		for (const suffix of ['__bumper.mp4', '__collection-standard.mp4', '__music-video.mp4']) {
+		for (const suffix of [
+			'__short-episodic.mp4',
+			'__bumper.mp4',
+			'__collection-standard.mp4',
+			'__music-video.mp4'
+		]) {
 			const candidate = join(root, entry.name, `${stem}${suffix}`);
 			if (!existsSync(candidate)) continue;
 			try {
@@ -618,13 +673,17 @@ export function scanIncomingVideos(
 		}
 		if (!before || before.sha256 !== hash) hashCacheDirty = true;
 		const label = labelFor(filePath, entry.name, manifest, sidecar);
-		if (
-			label.template === 'collection-standard' &&
-			probeResult.durationSeconds !== null &&
-			probeResult.durationSeconds > 0 &&
-			probeResult.durationSeconds < BUMPER_MAX_DURATION_SECONDS
-		) {
-			label.template = 'bumper';
+		const classified = classifyContentTemplateAndTags({
+			title: label.title,
+			fileName: entry.name,
+			durationSeconds: probeResult.durationSeconds,
+			genre: typeof sidecar?.genre === 'string' ? sidecar.genre : null,
+			description: typeof sidecar?.description === 'string' ? sidecar.description : null,
+			keywords: sidecar?.keywords ?? null,
+			existingTemplate: label.template
+		});
+		if (label.template === 'collection-standard' && classified.template !== 'collection-standard') {
+			label.template = classified.template;
 		}
 		const analysis = readCachedAnalysis(options.artifactRoot, hash);
 		const contextFlags = computeContextFlags({
@@ -650,11 +709,18 @@ export function scanIncomingVideos(
 				typeof sidecar?.description === 'string' && sidecar.description.trim()
 					? sidecar.description.trim()
 					: null,
+			description: typeof sidecar?.description === 'string' ? sidecar.description : null,
 			keywords: Array.isArray(sidecar?.keywords)
 				? sidecar.keywords
-						.map((entry) => (typeof entry === 'string' ? entry.trim() : ''))
+						.map((kw) => (typeof kw === 'string' ? kw.trim() : ''))
 						.filter(Boolean)
-				: undefined,
+				: typeof sidecar?.keywords === 'string' && sidecar.keywords.trim()
+					? sidecar.keywords
+							.split(',')
+							.map((kw) => kw.trim())
+							.filter(Boolean)
+					: undefined,
+			suggestedContentTags: classified.contentTags,
 			contentDid: typeof sidecar?.contentDid === 'string' ? sidecar.contentDid : null,
 			creatorDid: typeof sidecar?.creatorDid === 'string' ? sidecar.creatorDid : null,
 			showrunnerName:

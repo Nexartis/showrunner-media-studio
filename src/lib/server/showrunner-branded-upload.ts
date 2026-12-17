@@ -21,14 +21,27 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, openAsBlob, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import { promisify } from 'node:util';
-import { UploadPipeline } from './ric-upload-pipeline';
+import {
+	deriveFallbackSiteDid,
+	didEquivalenceKey,
+	isCanonicalContentDid,
+	LEGACY_PROD_DID_DOMAIN,
+	parseOcmeWebvhDid
+} from '../did/ocme-did';
+import { RicHttpError, UploadPipeline } from './ric-upload-pipeline';
+import {
+	BRANDING_CONTENT_TAG_LABELS,
+	type BrandingContentTag
+} from './branding-reviews';
 import { listBrandingReviews, type BrandingReviewItem } from './branding-service';
 import { sha256FileSync } from './branding-inventory';
 import {
 	absorbDesktopSetCookieRotation,
 	buildDesktopAuthHeaders,
 	ensureFreshDesktopSession,
+	hydrateLegacyDesktopSessionDid,
 	readStoredDesktopSession,
+	refreshDesktopShowrunnerTokens,
 	resolveDesktopIntakeRoot,
 	type StoredDesktopShowrunnerSession
 } from './local-showrunner-session';
@@ -154,6 +167,10 @@ export function buildBrandedDescription(item: BrandingReviewItem): string {
 	const parts: string[] = [];
 	if (item.label.handle.trim()) parts.push(item.label.handle.trim());
 	if (item.label.template === 'bumper') parts.push('Bumper');
+	for (const tag of item.contentTags ?? []) {
+		const label = BRANDING_CONTENT_TAG_LABELS[tag as BrandingContentTag];
+		if (label) parts.push(label);
+	}
 	if (item.genre?.trim()) parts.push(item.genre.trim());
 	const summary = parts.join(' · ');
 	const sourceDesc = item.sourceDescription?.trim() ?? '';
@@ -202,7 +219,7 @@ export function buildBrandedPublishMetadata(
 }
 
 function isCanonicalDid(value: string | undefined | null): boolean {
-	return typeof value === 'string' && value.startsWith('did:');
+	return isCanonicalContentDid(value);
 }
 
 async function extractPosterDataUrl(
@@ -343,6 +360,23 @@ async function showrunnerApiFetch(params: {
 	);
 }
 
+function isCanonicalScidProdDid(did: string | null | undefined): boolean {
+	if (!did?.trim()) return false;
+	const parsed = parseOcmeWebvhDid(did);
+	return Boolean(parsed && parsed.isScidFirst && parsed.domain !== LEGACY_PROD_DID_DOMAIN);
+}
+
+function preferCanonicalDid(
+	primary: string | null | undefined,
+	secondary: string | null | undefined
+): string | null {
+	const a = primary?.trim() || null;
+	const b = secondary?.trim() || null;
+	if (a && isCanonicalScidProdDid(a)) return a;
+	if (b && isCanonicalScidProdDid(b)) return b;
+	return a || b;
+}
+
 async function fetchAllRemoteAssignments(
 	baseUrl: string,
 	session: StoredDesktopShowrunnerSession,
@@ -355,8 +389,10 @@ async function fetchAllRemoteAssignments(
 }> {
 	let current = session;
 	const byContentDid = new Map<string, RemoteAssignmentRow>();
-	let siteDid: string | null = null;
-	let showrunnerDid: string | null = session.showrunnerDid;
+	// Prefer the canonical session DID (verified via /api/session-binding) over
+	// potentially stale legacy `prod.ocmeregistry.com` values on historical assignments.
+	let siteDid: string | null = session.siteDid?.trim() || null;
+	let showrunnerDid: string | null = session.showrunnerDid?.trim() || null;
 	const pageSize = 200;
 
 	for (let page = 0; page < 15; page += 1) {
@@ -366,10 +402,9 @@ async function fetchAllRemoteAssignments(
 			url,
 			getSession: async () => current,
 			forceRefreshSession: async () => {
-				const refreshed = await ensureFreshDesktopSession({
+				const refreshed = await refreshDesktopShowrunnerTokens({
 					session: readStoredDesktopSession() ?? current,
-					fetchFn,
-					minTtlSeconds: 3600
+					fetchFn
 				});
 				return refreshed.ok ? refreshed.session : null;
 			},
@@ -388,10 +423,11 @@ async function fetchAllRemoteAssignments(
 		let added = 0;
 		for (const row of rows) {
 			if (!row.contentDid) continue;
-			if (!siteDid && row.siteDid) siteDid = row.siteDid;
-			if (!showrunnerDid && row.showrunnerDid) showrunnerDid = row.showrunnerDid;
-			if (!byContentDid.has(row.contentDid)) {
-				byContentDid.set(row.contentDid, row);
+			if (row.siteDid) siteDid = preferCanonicalDid(siteDid, row.siteDid);
+			if (row.showrunnerDid) showrunnerDid = preferCanonicalDid(showrunnerDid, row.showrunnerDid);
+			const key = didEquivalenceKey(row.contentDid);
+			if (key && !byContentDid.has(key)) {
+				byContentDid.set(key, row);
 				added += 1;
 			}
 		}
@@ -403,7 +439,8 @@ async function fetchAllRemoteAssignments(
 	}
 	if (!siteDid && showrunnerDid) {
 		const slug = session.siteSlug || session.showrunnerSlug;
-		if (slug) siteDid = `${showrunnerDid}:site:${slug}`;
+		const derived = deriveFallbackSiteDid(showrunnerDid, slug);
+		if (derived) siteDid = derived;
 	}
 
 	return { session: current, byContentDid, siteDid, showrunnerDid };
@@ -576,7 +613,7 @@ export class ShowrunnerBrandedUploadManager {
 					missingContentDidCount += 1;
 					continue;
 				}
-				const a = remote.byContentDid.get(did);
+				const a = remote.byContentDid.get(didEquivalenceKey(did));
 				if (a?.status === 'branded_approved' && a.brandedMediaDid && item.brandedPath) {
 					let upToDate = false;
 					try {
@@ -720,10 +757,19 @@ export class ShowrunnerBrandedUploadManager {
 	): Promise<void> {
 		const signal = controller.signal;
 		try {
-			const remote = await fetchAllRemoteAssignments(baseUrl, initialSession, fetchFn);
+			let hydratedSession = initialSession;
+			if (
+				!isCanonicalScidProdDid(hydratedSession.siteDid) ||
+				!isCanonicalScidProdDid(hydratedSession.showrunnerDid)
+			) {
+				hydratedSession =
+					(await hydrateLegacyDesktopSessionDid({ session: hydratedSession, fetchFn })) ??
+					hydratedSession;
+			}
+			const remote = await fetchAllRemoteAssignments(baseUrl, hydratedSession, fetchFn);
 			let latestSession = remote.session;
-			const showrunnerDid = remote.showrunnerDid || latestSession.showrunnerDid;
-			const siteDid = remote.siteDid;
+			const showrunnerDid = preferCanonicalDid(latestSession.showrunnerDid, remote.showrunnerDid);
+			const siteDid = preferCanonicalDid(latestSession.siteDid, remote.siteDid);
 			job.showrunnerDid = showrunnerDid;
 			job.siteDid = siteDid;
 
@@ -757,12 +803,23 @@ export class ShowrunnerBrandedUploadManager {
 							}),
 						forceRefreshSession: () =>
 							this.sessionRefreshFlight.run('force-refresh', async () => {
-								const refreshed = await ensureFreshDesktopSession({
-									session: readStoredDesktopSession() ?? latestSession,
-									fetchFn,
-									minTtlSeconds: 3600
+								const disk = readStoredDesktopSession();
+								const pinnedOrigin = baseUrl.replace(/\/+$/u, '').toLowerCase();
+								const diskOrigin = disk?.showrunnerBaseUrl?.replace(/\/+$/u, '').toLowerCase();
+								const baseForRefresh =
+									disk && diskOrigin === pinnedOrigin ? disk : latestSession;
+								const refreshed = await refreshDesktopShowrunnerTokens({
+									session: baseForRefresh,
+									fetchFn
 								});
-								if (refreshed.ok) latestSession = refreshed.session;
+								if (refreshed.ok) {
+									const refreshedOrigin = refreshed.session.showrunnerBaseUrl
+										?.replace(/\/+$/u, '')
+										.toLowerCase();
+									if (refreshedOrigin === pinnedOrigin) {
+										latestSession = refreshed.session;
+									}
+								}
 								return latestSession;
 							}),
 						updateSession: (s) => {
@@ -884,7 +941,8 @@ export class ShowrunnerBrandedUploadManager {
 			const localBrandedSha256 = sha256FileSync(filePath);
 			statusRow.brandedSha256 = localBrandedSha256;
 
-			const existingRemote = remoteAssignments.get(originalContentDid);
+			const existingRemote = remoteAssignments.get(didEquivalenceKey(originalContentDid));
+			const remoteAssignmentContentDid = existingRemote?.contentDid?.trim() || originalContentDid;
 			if (isRemoteUpToDate(existingRemote, localBrandedSha256, reviewItem)) {
 				touch({
 					phase: 'already_synced',
@@ -955,6 +1013,15 @@ export class ShowrunnerBrandedUploadManager {
 					reviewItem.durationSeconds > 0
 						? reviewItem.durationSeconds
 						: await probeDurationSeconds(filePath);
+				if (
+					resolvedDurationSeconds === null ||
+					!Number.isFinite(resolvedDurationSeconds) ||
+					resolvedDurationSeconds <= 0
+				) {
+					throw new Error(
+						'Could not probe branded video duration (ffprobe returned no valid duration). Aborting before upload because RIC Gateway requires durationSeconds > 0.'
+					);
+				}
 				const thumbnailBase64 = await extractPosterDataUrl(filePath, resolvedDurationSeconds);
 				session = await getSession();
 
@@ -964,6 +1031,7 @@ export class ShowrunnerBrandedUploadManager {
 				touch({ phase: 'uploading', percent: 5, message: 'Uploading branded video to RIC Gateway…' });
 
 				const gatewayFetch: typeof fetch = async (resource, init = {}) => {
+					session = await getSession();
 					const urlStr = typeof resource === 'string' ? resource : resource instanceof URL ? resource.href : resource.url;
 					const headers = new Headers(resource instanceof Request ? resource.headers : undefined);
 					for (const [key, value] of new Headers(init.headers).entries()) {
@@ -975,30 +1043,24 @@ export class ShowrunnerBrandedUploadManager {
 					headers.set('X-Upload-Surface-Class', BRANDED_VARIANT_SURFACE_CLASS);
 					headers.set('X-Upload-Derived-From', originalContentDid);
 
-					// Work around older @nexartis/ric-sdk duplicate-byte finalize narrowing out durationSeconds/thumbnailBase64
-					let requestInit = init;
-					if (
-						urlStr.includes('/api/upload/finalize') &&
-						typeof init.body === 'string' &&
-						resolvedDurationSeconds &&
-						resolvedDurationSeconds > 0
-					) {
-						try {
-							const parsed = JSON.parse(init.body) as { metadata?: Record<string, unknown> };
-							if (parsed && typeof parsed === 'object' && parsed.metadata && typeof parsed.metadata === 'object') {
-								const curDur = parsed.metadata.durationSeconds;
-								if (typeof curDur !== 'number' || !Number.isFinite(curDur) || curDur <= 0) {
-									parsed.metadata.durationSeconds = resolvedDurationSeconds;
-								}
-								if (!parsed.metadata.thumbnailBase64 && thumbnailBase64) {
-									parsed.metadata.thumbnailBase64 = thumbnailBase64;
-								}
-								requestInit = { ...init, body: JSON.stringify(parsed) };
-							}
-						} catch {
-							// non-JSON body — pass through unchanged
-						}
+					let urlPath = urlStr;
+					try {
+						urlPath = new URL(urlStr).pathname;
+					} catch {
+						// keep raw string
 					}
+					const pipelineHandlesRetries =
+						urlPath === '/api/upload/chunk' ||
+						urlPath === '/api/upload/check-duplicate' ||
+						urlPath === '/api/upload/finalize/status';
+					const requestInit = init;
+					const perAttemptTimeoutMs = urlPath === '/api/upload/chunk' ? 180_000 : 60_000;
+					const buildAttemptSignal = () => {
+						const signals: AbortSignal[] = [AbortSignal.timeout(perAttemptTimeoutMs)];
+						if (signal) signals.push(signal);
+						if (requestInit.signal) signals.push(requestInit.signal);
+						return AbortSignal.any(signals);
+					};
 
 					// Retry transient upstream 408/429/5xx, network throws, and 401 token expiry
 					const isStreamBody =
@@ -1006,10 +1068,12 @@ export class ShowrunnerBrandedUploadManager {
 					let refreshedOn401 = false;
 					return withRetry(
 						async () => {
-							const reqSignal = signal
-								? AbortSignal.any([signal, AbortSignal.timeout(45_000)])
-								: AbortSignal.timeout(45_000);
-							let res = await fetchFn(resource, { ...requestInit, headers, signal: reqSignal });
+							let res = await fetchFn(resource, {
+								...requestInit,
+								headers,
+								redirect: 'error',
+								signal: buildAttemptSignal()
+							});
 							if (res.status === 401 && !isStreamBody && !refreshedOn401 && !signal.aborted) {
 								refreshedOn401 = true;
 								try {
@@ -1019,12 +1083,14 @@ export class ShowrunnerBrandedUploadManager {
 								}
 								session = await forceRefreshSession();
 								headers.set('Authorization', `Bearer ${session.accessToken}`);
-								const retrySignal = signal
-									? AbortSignal.any([signal, AbortSignal.timeout(45_000)])
-									: AbortSignal.timeout(45_000);
-								res = await fetchFn(resource, { ...requestInit, headers, signal: retrySignal });
+								res = await fetchFn(resource, {
+									...requestInit,
+									headers,
+									redirect: 'error',
+									signal: buildAttemptSignal()
+								});
 							}
-							if (!res.ok && !isStreamBody) {
+							if (!res.ok && !isStreamBody && !pipelineHandlesRetries) {
 								const info = classifyHttpStatus(
 									res.status,
 									res.headers.get('retry-after'),
@@ -1042,7 +1108,7 @@ export class ShowrunnerBrandedUploadManager {
 							return res;
 						},
 						{
-							maxAttempts: isStreamBody ? 1 : 4,
+							maxAttempts: isStreamBody || pipelineHandlesRetries ? 1 : 4,
 							baseDelayMs: 900,
 							maxDelayMs: 12_000,
 							signal
@@ -1079,7 +1145,7 @@ export class ShowrunnerBrandedUploadManager {
 					...(thumbnailBase64 ? { thumbnailBase64 } : {})
 				});
 				let stalledUpload = false;
-				const STALL_MS = 180_000;
+				const STALL_MS = 240_000;
 				const stallCheckTimer = setInterval(() => {
 					if (Date.now() - lastProgressAtMs > STALL_MS) {
 						stalledUpload = true;
@@ -1116,31 +1182,65 @@ export class ShowrunnerBrandedUploadManager {
 				let brandedMediaDid = uploaded.contentDid;
 				if (!isCanonicalDid(uploaded.contentDid)) {
 					touch({ phase: 'publishing', percent: 97, message: 'Publishing branded variant to Registry…' });
-					const published = await withRetry(
-						async () => {
-							try {
-								return await pipeline.publish(
-									uploaded.contentDid,
-									buildBrandedPublishMetadata(reviewItem, ricTitle, originalContentDid) as never
+				}
+				const published = await withRetry(
+					async () => {
+						try {
+							return await pipeline.publish(
+								uploaded.contentDid,
+								buildBrandedPublishMetadata(reviewItem, ricTitle, originalContentDid) as never
+							);
+						} catch (err) {
+							if (err instanceof RicHttpError && err.code === 'CREATOR_DID_REQUIRED') {
+								throw new ClassifiedError(
+									{
+										disposition: 'permanent',
+										code: 'CREATOR_DID_REQUIRED',
+										httpStatus: err.statusCode,
+										message: err.message
+									},
+									err
 								);
-							} catch (err) {
-								const msg = err instanceof Error ? err.message : String(err);
-								// 409 Conflict means already published — treat as idempotent success
-								if (/\b409\b|already published|conflict/i.test(msg)) {
-									return { mediaDid: uploaded.contentDid, contentDid: uploaded.contentDid };
-								}
-								if (/\b(408|429|5\d\d)\b|upstream 5|timeout|network|reset/i.test(msg)) {
+							}
+							const msg = err instanceof Error ? err.message : String(err);
+							// Treat genuine "already published / already been registered" 409 conflicts as
+							// idempotent success without swallowing other 409 errors such as CREATOR_DID_REQUIRED (#531).
+							const isAlreadyPublished =
+								err instanceof RicHttpError &&
+								err.statusCode === 409 &&
+								!/CREATOR_DID_REQUIRED/iu.test(msg) &&
+								(err.code === 'ALREADY_PUBLISHED' ||
+									/already published|already been registered|already exists/iu.test(msg));
+							if (isAlreadyPublished) {
+								if (!isCanonicalDid(uploaded.contentDid)) {
 									throw new ClassifiedError(
-										{ disposition: 'transient', code: 'publish_transient', message: msg },
+										{
+											disposition: 'permanent',
+											code: 'PROVISIONAL_CONTENT_DID',
+											httpStatus: 409,
+											message: `RIC Gateway returned already-registered (409) for provisional draft ID ${uploaded.contentDid}; cannot register without a canonical did:webvh DID.`
+										},
 										err
 									);
 								}
-								throw new ClassifiedError(classifyNetworkError(err, signal), err);
+								return { mediaDid: uploaded.contentDid, contentDid: uploaded.contentDid };
 							}
-						},
-						{ maxAttempts: 3, baseDelayMs: 1_200, maxDelayMs: 8_000, signal }
+							if (/\b(408|429|5\d\d)\b|upstream 5|timeout|network|reset/i.test(msg)) {
+								throw new ClassifiedError(
+									{ disposition: 'transient', code: 'publish_transient', message: msg },
+									err
+								);
+							}
+							throw new ClassifiedError(classifyNetworkError(err, signal), err);
+						}
+					},
+					{ maxAttempts: 3, baseDelayMs: 1_200, maxDelayMs: 8_000, signal }
+				);
+				brandedMediaDid = published.mediaDid || published.contentDid || uploaded.contentDid;
+				if (!brandedMediaDid || !brandedMediaDid.startsWith('did:')) {
+					throw new Error(
+						`Could not resolve canonical did:webvh mediaDid after publish (got ${brandedMediaDid || 'empty'}).`
 					);
-					brandedMediaDid = published.mediaDid || published.contentDid || uploaded.contentDid;
 				}
 
 				touch({ phase: 'registering', percent: 98, message: 'Registering in Showrunner Branded Library…' });
@@ -1150,7 +1250,7 @@ export class ShowrunnerBrandedUploadManager {
 						method: 'POST',
 						headers: { 'content-type': 'application/json' },
 						body: JSON.stringify({
-							originalContentDid,
+							originalContentDid: remoteAssignmentContentDid,
 							brandedMediaDid,
 							brandedFileHash: uploaded.fileHash,
 							brandedStorageKey: uploaded.storageKey,
@@ -1186,7 +1286,7 @@ export class ShowrunnerBrandedUploadManager {
 						method: 'POST',
 						headers: { 'content-type': 'application/json' },
 						body: JSON.stringify({
-							contentDids: [originalContentDid],
+							contentDids: [remoteAssignmentContentDid],
 							action: 'approve'
 						})
 					},
@@ -1201,6 +1301,20 @@ export class ShowrunnerBrandedUploadManager {
 				if (!approveRes.ok) {
 					const errBody = await approveRes.text().catch(() => '');
 					throw new Error(`Showrunner approve failed (HTTP ${approveRes.status}): ${errBody.slice(0, 180)}`);
+				}
+				const approveBody = (await approveRes.json().catch(() => ({}))) as {
+					success?: boolean;
+					data?: unknown;
+					error?: string;
+				};
+				if (
+					approveBody.success === false ||
+					(Array.isArray(approveBody.data) && approveBody.data.length === 0)
+				) {
+					throw new Error(
+						approveBody.error ||
+							`Showrunner approve matched 0 assignments for ${remoteAssignmentContentDid}; refusing to mark clip cloud-verified.`
+					);
 				}
 			}
 

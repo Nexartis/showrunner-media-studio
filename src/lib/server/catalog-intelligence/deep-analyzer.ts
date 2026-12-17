@@ -12,6 +12,7 @@
 
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { deriveFallbackMediaDid } from '../../did/ocme-did';
 import {
 	createReadStream,
 	createWriteStream,
@@ -674,7 +675,7 @@ async function resolveShowrunnerDownloadUrl(
 		});
 	}
 	if (item.contentDid && item.contentDid.includes(':content:') && session) {
-		const derived = item.contentDid.replace(':content:', ':media:');
+		const derived = deriveFallbackMediaDid(item.contentDid);
 		candidates.push({
 			url: `${origin}/api/media/${encodeURIComponent(derived)}/stream`,
 			auth: true

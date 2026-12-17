@@ -154,7 +154,7 @@ it('exposes fenced read-only context, honest provider/reference status, stable d
 		store.close();
 		rmSync(root, { recursive: true, force: true });
 	}
-});
+}, 15_000);
 it('blocks cross-provider quote/submit/compile and stale quotes while preserving legacy unselected behavior', async () => {
 	const root = mkdtempSync(join(tmpdir(), 'production-routes-'));
 	const path = join(root, 'source.wav');

@@ -7,7 +7,9 @@ import {
 	clearStoredDesktopSession,
 	detectCubiBridgeAvailability,
 	discoverAccessibleShowrunners,
+	ensureFreshDesktopSession,
 	importCubiBridgeSession,
+	jwtSecondsRemaining,
 	listDesktopShowrunners,
 	pollDesktopSentinelLogin,
 	readStoredDesktopSession,
@@ -29,8 +31,21 @@ export const GET: RequestHandler = async (event) => {
 	const context = requireLocalControlPlane(event);
 	if (isResponse(context)) return context;
 
-	const stored = readStoredDesktopSession();
-	const session = toPublicDesktopSession(stored);
+	let stored = readStoredDesktopSession();
+	// On a fresh launch after an expired JWT, verify/refresh once (single-flight)
+	// so the UI does not falsely show "Connected" before any API call runs.
+	if (stored && event.url.searchParams.get('verify') !== '0') {
+		const initialPublic = toPublicDesktopSession(stored);
+		const remaining = jwtSecondsRemaining(stored.accessToken);
+		if (!initialPublic.needsReconnect && remaining !== null && remaining <= 0) {
+			await ensureFreshDesktopSession({
+				session: stored,
+				fetchFn: event.fetch,
+				minTtlSeconds: 60
+			});
+			stored = readStoredDesktopSession();
+		}
+	}
 	const cubiBridgeAvailable = detectCubiBridgeAvailability();
 
 	if (event.url.searchParams.get('directory') === '1' && stored) {
@@ -38,6 +53,9 @@ export const GET: RequestHandler = async (event) => {
 			session: stored,
 			fetchFn: event.fetch
 		});
+		// Recompute session AFTER listDesktopShowrunners so any 401 refresh failure
+		// immediately propagates `needsReconnect: true` in the same response.
+		const session = toPublicDesktopSession(readStoredDesktopSession());
 		return json(
 			{
 				ok: true,
@@ -54,6 +72,9 @@ export const GET: RequestHandler = async (event) => {
 					: {
 							ok: false,
 							error: directory.code,
+							...('needsReconnect' in directory && directory.needsReconnect
+								? { needsReconnect: true }
+								: {}),
 							message: directory.message
 						}
 			},
@@ -61,6 +82,7 @@ export const GET: RequestHandler = async (event) => {
 		);
 	}
 
+	const session = toPublicDesktopSession(stored);
 	return json({ ok: true, session, cubiBridgeAvailable }, { headers: NO_STORE });
 };
 
@@ -126,7 +148,12 @@ export const POST: RequestHandler = async (event) => {
 		if (!result.ok) {
 			return localApiError(result.code, result.status, result.message);
 		}
-		return json({ ok: true, session: result.session }, { headers: NO_STORE });
+		const retried = getShowrunnerDownloadManager().retryAuthFailed();
+		const autopilot = getShowrunnerAutopilot();
+		if (autopilot.getSnapshot().config.enabled) {
+			void autopilot.pollNow('boot');
+		}
+		return json({ ok: true, session: result.session, retriedDownloads: retried }, { headers: NO_STORE });
 	}
 
 	if (action === 'select') {
@@ -143,6 +170,18 @@ export const POST: RequestHandler = async (event) => {
 			fetchFn: event.fetch
 		});
 		if (!result.ok) {
+			if (result.status === 401 && 'needsReconnect' in result && result.needsReconnect) {
+				return json(
+					{
+						ok: false,
+						error: result.code,
+						message: result.message,
+						needsReconnect: true,
+						session: toPublicDesktopSession(readStoredDesktopSession())
+					},
+					{ status: 401, headers: NO_STORE }
+				);
+			}
 			return localApiError(result.code, result.status, result.message);
 		}
 		getShowrunnerDownloadManager().retryAuthFailed();

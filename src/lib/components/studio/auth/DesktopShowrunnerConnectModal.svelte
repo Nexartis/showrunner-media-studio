@@ -108,7 +108,11 @@
 		}
 		if (connection?.email && !email) email = connection.email;
 		if (connection?.needsReconnect) showReconnectForm = true;
-		if (connection?.authenticated && connection.sessionSource === 'desktop-store') {
+		if (
+			connection?.authenticated &&
+			connection.sessionSource === 'desktop-store' &&
+			!connection.needsReconnect
+		) {
 			void loadDirectory();
 		}
 	});
@@ -256,6 +260,7 @@
 		showrunnerDid?: string | null;
 		showrunnerSlug?: string | null;
 		showrunnerName?: string | null;
+		siteDid?: string | null;
 		siteSlug?: string | null;
 		siteLabel?: string | null;
 	}): Promise<void> {
@@ -272,10 +277,15 @@
 			const body = (await res.json()) as {
 				ok?: boolean;
 				session?: DesktopShowrunnerConnection;
+				needsReconnect?: boolean;
 				message?: string;
 				error?: string;
 			};
 			if (!res.ok || !body.ok || !body.session) {
+				if (res.status === 401 || body.needsReconnect) {
+					showReconnectForm = true;
+					if (body.session) onConnected(body.session);
+				}
 				errorMessage = body.message ?? body.error ?? 'Could not connect to that Showrunner.';
 				return;
 			}
@@ -519,7 +529,9 @@
 						{#each filteredShowrunners as row (row.did)}
 							{@const readySite = primaryReadySite(row)}
 							{@const isCurrent =
-								readySite && connection?.showrunnerBaseUrl === readySite.siteOrigin}
+								readySite &&
+								connection?.showrunnerBaseUrl?.replace(/\/+$/u, '').toLowerCase() ===
+									readySite.siteOrigin.replace(/\/+$/u, '').toLowerCase()}
 							<li class="showrunner-row" class:current={isCurrent}>
 								<div class="row-info">
 									<strong>{row.name}</strong>
@@ -538,6 +550,7 @@
 												showrunnerDid: row.did,
 												showrunnerSlug: row.slug,
 												showrunnerName: row.name,
+												siteDid: readySite.siteDid,
 												siteSlug: readySite.siteSlug,
 												siteLabel: readySite.domain || readySite.name
 											})}

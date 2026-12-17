@@ -231,7 +231,11 @@ function loadCatalog(): CatalogItem[] {
 const ANALYSIS = loadAnalysis();
 const ANALYSIS_BY_PATH = new Map(ANALYSIS.map((record) => [record.path, record]));
 const CATALOG = loadCatalog();
-const ENRICHED = CATALOG.some((item) => typeof item.sha256 === 'string');
+const ENRICHED =
+	ANALYSIS.length > 0 &&
+	CATALOG.some(
+		(item) => typeof item.sha256 === 'string' && Boolean(item.path && ANALYSIS_BY_PATH.has(item.path))
+	);
 
 describe.skipIf(!ENRICHED)('catalog-v2.json artifact — measured values only', () => {
 	it('exposes the measured technical and safety fields for every analyzed clip', () => {

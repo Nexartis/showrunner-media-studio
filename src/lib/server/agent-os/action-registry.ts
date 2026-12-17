@@ -15,6 +15,7 @@ import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { areWebvhDidsEquivalent } from '../../did/ocme-did';
 import { coinReceiptId } from '../../platform/contracts/receipts';
 import {
 	approveArticle,
@@ -57,7 +58,7 @@ import {
 	startRebrandJob,
 	validateBrandingReviews
 } from '../branding-service';
-import { BRANDING_DECISIONS } from '../branding-reviews';
+import { BRANDING_CONTENT_TAGS, BRANDING_CONTEXT_FLAGS, BRANDING_DECISIONS } from '../branding-reviews';
 import {
 	listCreatorAttributions,
 	normalizeAttributionHandle,
@@ -1211,7 +1212,9 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						const configured = resolveConfiguredSources(session).find(
 							(s) =>
 								s.type === 'showrunner' &&
-								((targetDid && s.showrunnerDid === targetDid) ||
+								((targetDid &&
+									(s.showrunnerDid === targetDid ||
+										areWebvhDidsEquivalent(s.showrunnerDid, targetDid))) ||
 									(targetSlug && s.slug.toLowerCase() === targetSlug.toLowerCase()))
 						);
 						if (configured) {
@@ -1541,8 +1544,10 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				title: z.string().trim().min(1).max(200).optional(),
 				artist: z.string().trim().min(1).max(200).optional(),
 				handle: z.string().max(160).optional(),
-				template: z.enum(['collection-standard', 'music-video', 'bumper']).optional(),
+				template: z.enum(['collection-standard', 'short-episodic', 'music-video', 'bumper']).optional(),
 				isPremiere: z.boolean().optional(),
+				contentTags: z.array(z.enum(BRANDING_CONTENT_TAGS)).optional(),
+				dismissedFlags: z.array(z.enum(BRANDING_CONTEXT_FLAGS)).optional(),
 				decision: z.enum(BRANDING_DECISIONS).optional(),
 				note: z.string().max(2000).optional()
 			}),
@@ -1573,6 +1578,8 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 					platform,
 					template: args.template ?? current.label.template ?? 'collection-standard',
 					...(args.isPremiere !== undefined ? { isPremiere: args.isPremiere } : {}),
+					...(args.contentTags !== undefined ? { contentTags: args.contentTags } : {}),
+					...(args.dismissedFlags !== undefined ? { dismissedFlags: args.dismissedFlags } : {}),
 					decision: args.decision ?? current.decision,
 					note: args.note ?? current.note,
 					reviewerName: agentLabel,
@@ -2856,6 +2863,8 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				minAirings: z.number().int().min(0).optional(),
 				favoritesOnly: z.boolean().optional(),
 				onlyAvailableOnDisk: z.boolean().optional(),
+				excludePremieres: z.boolean().optional(),
+				excludeTags: z.array(z.string().max(60)).optional(),
 				sortBy: z.enum(['title', 'most_played', 'least_played', 'bpm', 'energy', 'duration']).optional().default('title'),
 				limit: z.number().int().min(1).max(150).optional().default(30)
 			}),
@@ -2905,6 +2914,18 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 				if (args.favoritesOnly) items = items.filter((it) => it.isFavorite === true);
 				if (args.onlyAvailableOnDisk) {
 					items = items.filter((it) => typeof it.path === 'string' && it.path.length > 0 && existsSync(it.path));
+				}
+				if (args.excludePremieres === true) {
+					items = items.filter((it) => it.isPremiere !== true && !(it.tags ?? []).includes('premiere'));
+				}
+				if (args.excludeTags && args.excludeTags.length > 0) {
+					const excluded = new Set(args.excludeTags.map((t) => t.trim().toLowerCase()).filter(Boolean));
+					items = items.filter((it) => {
+						const itemTags = [...(it.tags ?? []), ...(it.contentTags ?? [])].map((t: unknown) =>
+							String(t).toLowerCase()
+						);
+						return !itemTags.some((t) => excluded.has(t));
+					});
 				}
 
 				items.sort((a, b) => {
@@ -5346,7 +5367,7 @@ export function buildStudioActionRegistry(): StudioActionDefinition[] {
 						title: z.string().trim().min(1).max(200).optional(),
 						artist: z.string().trim().min(1).max(200).optional(),
 						handle: z.string().max(160).optional(),
-						template: z.enum(['collection-standard', 'music-video', 'bumper']).optional(),
+						template: z.enum(['collection-standard', 'short-episodic', 'music-video', 'bumper']).optional(),
 						isPremiere: z.boolean().optional(),
 						decision: z.enum(BRANDING_DECISIONS).optional(),
 						note: z.string().max(2000).optional()

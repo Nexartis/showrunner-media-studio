@@ -3,6 +3,7 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 
 import { isLocalRuntime } from '$lib/config/runtime';
+import { areWebvhDidsEquivalent } from '$lib/did/ocme-did';
 import { refusalBody } from '$lib/server/api-response';
 import { readBoundedJson } from '$lib/server/local-request-guard';
 import { logger } from '$lib/server/logger';
@@ -180,7 +181,7 @@ export const POST: RequestHandler = async (event) => {
 	}
 
 	const merged = mergeShowrunnerDirectory(directoryResult.rows, catalogResult.rows);
-	const entry = merged.showrunners.find((row) => row.did === did);
+	const entry = merged.showrunners.find((row) => areWebvhDidsEquivalent(row.did, did));
 	if (!entry) {
 		return failure(
 			'showrunner_unresolved',
@@ -229,7 +230,7 @@ export const POST: RequestHandler = async (event) => {
 		return failure('showrunner_selection_invalid', 400, error.message);
 	}
 
-	if (binding.binding.siteDid !== site.site.siteDid) {
+	if (!areWebvhDidsEquivalent(binding.binding.siteDid, site.site.siteDid)) {
 		return failure(
 			'selection_binding_mismatch',
 			409,

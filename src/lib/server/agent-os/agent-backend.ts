@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Nexartis, LLC. All rights reserved.
 //
-// Configurable Agent OS LLM Backend (Google Gemini + OpenRouter + Local Director
-// + External MCP). Persists per-machine API keys securely (mode 0600) and drives
-// multi-turn tool calling directly over the Unified Studio Action Registry so
-// internal Co-Drive agents and external MCP agents share one OAEI control plane.
+// Co-Drive uses the managed Nexartis text gateway by default. Direct model
+// providers can also use the Studio Action Registry for scoped tool calling.
 
+import { isQuickCommand } from '../../agent/quick-actions';
+import {
+	gatewayConfiguration,
+	invokeGateway,
+	probeGateway,
+	SETUP_HINT,
+	type GatewayMessage,
+	type GatewayProfile
+} from './nexartis-gateway';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -30,6 +37,7 @@ import type {
 } from './types';
 
 export type AgentBackendProvider =
+	| 'nexartis'
 	| 'gemini'
 	| 'openrouter'
 	| 'anthropic'
@@ -692,6 +700,7 @@ function maskKey(raw: string | null | undefined): string | null {
 }
 
 const VALID_PROVIDERS = new Set<AgentBackendProvider>([
+	'nexartis',
 	'gemini',
 	'openrouter',
 	'anthropic',
@@ -803,7 +812,12 @@ export function readStoredAgentBackendConfig(
 		// Fall back to default config on unreadable JSON
 	}
 
-	// Auto-select first available env key on first run
+	// Explicit choices (including Local Director) win. Never silently send a
+	// partially provisioned gateway's traffic to a different cloud provider.
+	if (gatewayConfiguration(runtimeEnv, customDir ?? agentOsDataDir())) {
+		return { ...DEFAULT_CONFIG, provider: 'nexartis' };
+	}
+	// Retain the prior first-run behavior for direct-provider installations.
 	for (const candidate of [
 		'gemini',
 		'openrouter',
@@ -819,7 +833,7 @@ export function readStoredAgentBackendConfig(
 			return { ...DEFAULT_CONFIG, provider: candidate };
 		}
 	}
-	return { ...DEFAULT_CONFIG };
+	return { ...DEFAULT_CONFIG, provider: 'nexartis' };
 }
 
 export function saveAgentBackendConfig(
@@ -898,7 +912,14 @@ export function resolveEffectiveKey(
 	runtimeEnv: Record<string, unknown> = {},
 	customDir?: string
 ): { key: string; source: 'stored' | 'env' | 'none' } {
-	const stored = readStoredAgentBackendConfig(customDir, runtimeEnv);
+	return keyFromConfig(provider, runtimeEnv, readStoredAgentBackendConfig(customDir, runtimeEnv));
+}
+
+function keyFromConfig(
+	provider: KeyedAgentBackendProvider,
+	runtimeEnv: Record<string, unknown>,
+	stored: StoredAgentBackendConfig
+): { key: string; source: 'stored' | 'env' | 'none' } {
 	const keyMap: Record<KeyedAgentBackendProvider, string | undefined> = {
 		gemini: stored.geminiApiKey,
 		openrouter: stored.openrouterApiKey,
@@ -926,20 +947,20 @@ export function getAgentBackendPublicView(
 	customDir?: string
 ): AgentBackendPublicView {
 	const cfg = readStoredAgentBackendConfig(customDir, runtimeEnv);
-	const geminiKey = resolveEffectiveKey('gemini', runtimeEnv, customDir);
-	const openrouterKey = resolveEffectiveKey('openrouter', runtimeEnv, customDir);
-	const anthropicKey = resolveEffectiveKey('anthropic', runtimeEnv, customDir);
-	const openaiKey = resolveEffectiveKey('openai', runtimeEnv, customDir);
-	const fireworksKey = resolveEffectiveKey('fireworks', runtimeEnv, customDir);
-	const xaiKey = resolveEffectiveKey('xai', runtimeEnv, customDir);
-	const groqKey = resolveEffectiveKey('groq', runtimeEnv, customDir);
-	const mistralKey = resolveEffectiveKey('mistral', runtimeEnv, customDir);
-	const deepseekKey = resolveEffectiveKey('deepseek', runtimeEnv, customDir);
+	const geminiKey = keyFromConfig('gemini', runtimeEnv, cfg);
+	const openrouterKey = keyFromConfig('openrouter', runtimeEnv, cfg);
+	const anthropicKey = keyFromConfig('anthropic', runtimeEnv, cfg);
+	const openaiKey = keyFromConfig('openai', runtimeEnv, cfg);
+	const fireworksKey = keyFromConfig('fireworks', runtimeEnv, cfg);
+	const xaiKey = keyFromConfig('xai', runtimeEnv, cfg);
+	const groqKey = keyFromConfig('groq', runtimeEnv, cfg);
+	const mistralKey = keyFromConfig('mistral', runtimeEnv, cfg);
+	const deepseekKey = keyFromConfig('deepseek', runtimeEnv, cfg);
 
 	let activeModel = 'rule-director';
 	let ready = true;
 	let statusNote =
-		'Quick actions ready — connect OpenRouter (1-click), Claude, Cursor, Gemini, OpenAI, or Fireworks for full AI co-driving.';
+		'Local Director is ready for quick actions. Choose Nexartis AI Gateway or another provider for chat.';
 
 	const keyStatus = (
 		label: string,
@@ -954,7 +975,14 @@ export function getAgentBackendPublicView(
 			: `${label} selected — ${hint}`;
 	};
 
-	if (cfg.provider === 'gemini') {
+	if (cfg.provider === 'nexartis') {
+		const gateway = gatewayConfiguration(runtimeEnv, customDir ?? agentOsDataDir());
+		ready = Boolean(gateway?.profile);
+		activeModel = gateway?.profile?.GEN_AI_GATEWAY_MODEL ?? 'unconfigured';
+		statusNote = gateway?.profile
+			? `Configured for ${activeModel}. Test the connection to verify inference.`
+			: gateway?.error ?? SETUP_HINT;
+	} else if (cfg.provider === 'gemini') {
 		keyStatus('Google Gemini', cfg.geminiModel, geminiKey, 'add a Gemini API key to activate.');
 	} else if (cfg.provider === 'openrouter') {
 		keyStatus(
@@ -1784,6 +1812,7 @@ export interface LlmCoDriveTurnResult {
 }
 
 export interface DispatchBackendResult {
+	invokeId?: string;
 	handled: boolean;
 	entry: AgentChatEntry | null;
 	busy?: boolean;
@@ -2898,6 +2927,53 @@ export async function runAnthropicCoDriveTurn(options: {
 	}
 }
 
+// Only carry context across consecutive replies from the same running gateway
+// session. Switching tenants, restarting or using local tools breaks the chain.
+const gatewayScopes = new WeakMap<AgentChatEntry, string>();
+
+function gatewayScope(profile: GatewayProfile): string {
+	return JSON.stringify([
+		profile.GEN_AI_GATEWAY_URL,
+		profile.GEN_AI_TENANT_ID,
+		profile.GEN_AI_GATEWAY_ID,
+		profile.GEN_AI_GATEWAY_MODEL
+	]);
+}
+
+function gatewayMessages(
+	hub: AgentOsSessionHub,
+	profile: GatewayProfile,
+	message: string,
+	excludeChatId?: string
+): GatewayMessage[] {
+	const scope = gatewayScope(profile);
+	const snapshot = hub.getSnapshot();
+	const messages: GatewayMessage[] = [{ role: 'user', content: message }];
+	const recent = snapshot.recentChat.filter((entry) => entry.id !== excludeChatId);
+	let remaining = 28_000 - message.length;
+	for (let i = recent.length - 1; i >= 1 && messages.length < 14; i -= 2) {
+		const answer = recent[i];
+		const question = recent[i - 1];
+		if (gatewayScopes.get(answer) !== scope || question.sender !== 'operator') break;
+		remaining -= question.text.length + answer.text.length;
+		if (remaining < 0) break;
+		messages.unshift(
+			{ role: 'user', content: question.text },
+			{ role: 'assistant', content: answer.text }
+		);
+	}
+	const station = snapshot.signalsEnabled
+		? ' Current Studio station: ' + snapshot.telemetry.station
+		: '';
+	messages.unshift({
+		role: 'system',
+		content:
+			'You are Co-Drive, the Showrunner Media Studio editorial assistant. Give concise text advice. You cannot perform actions, inspect files, or grant approvals. Studio quick actions run locally.' +
+			station
+	});
+	return messages;
+}
+
 export async function testAgentBackendConnection(
 	runtimeEnv: Record<string, unknown> = {},
 	customDir?: string,
@@ -2908,11 +2984,38 @@ export async function testAgentBackendConnection(
 	model: string;
 	latencyMs: number;
 	replyPreview?: string;
+	invokeId?: string;
 	error?: string;
 }> {
 	const cfg = readStoredAgentBackendConfig(customDir, runtimeEnv);
 	const startedAt = Date.now();
 	const fetchImpl = fetchFn ?? fetch;
+
+	if (cfg.provider === 'nexartis') {
+		const gateway = gatewayConfiguration(runtimeEnv, customDir ?? agentOsDataDir());
+		const model = gateway?.profile?.GEN_AI_GATEWAY_MODEL ?? 'unconfigured';
+		const provider = cfg.provider;
+		try {
+			if (!gateway?.profile) throw new Error(gateway?.error ?? SETUP_HINT);
+			const result = await probeGateway(gateway.profile, fetchImpl);
+			return {
+				ok: true,
+				provider,
+				model,
+				latencyMs: Date.now() - startedAt,
+				replyPreview: result.text.slice(0, 100),
+				invokeId: result.invokeId
+			};
+		} catch (error) {
+			return {
+				ok: false,
+				provider,
+				model,
+				latencyMs: Date.now() - startedAt,
+				error: error instanceof Error ? error.message : 'Gateway test failed.'
+			};
+		}
+	}
 
 	if (cfg.provider === 'local') {
 		return {
@@ -3197,8 +3300,17 @@ export async function dispatchConfiguredAgentBackend(
 		return { handled: false, entry: null };
 	}
 
+	const gateway =
+		cfg.provider === 'nexartis' ? gatewayConfiguration(runtimeEnv, agentOsDataDir()) : null;
+	if (cfg.provider === 'nexartis') {
+		// Only exact operator quick commands enter the local action interpreter.
+		if (isQuickCommand(rawMessage)) return { handled: false, entry: null };
+		// Retain the original offline Director on a workstation with no settings.
+		if (!gateway && !cfg.updatedAt) return { handled: false, entry: null };
+	}
+
 	let key = '';
-	if (cfg.provider !== 'ollama') {
+	if (cfg.provider !== 'ollama' && cfg.provider !== 'nexartis') {
 		key = resolveEffectiveKey(cfg.provider, runtimeEnv).key;
 		if (!key) {
 			return { handled: false, entry: null }; // Fall back gracefully to local Director + setup hint
@@ -3211,6 +3323,7 @@ export async function dispatchConfiguredAgentBackend(
 			: cfg.maxToolSteps;
 	const agentId = `internal-${cfg.provider}`;
 	const modelMap: Record<Exclude<AgentBackendProvider, 'local' | 'external'>, string> = {
+		nexartis: gateway?.profile?.GEN_AI_GATEWAY_MODEL ?? 'unconfigured',
 		gemini: cfg.geminiModel,
 		openrouter: cfg.openrouterModel,
 		anthropic: cfg.anthropicModel,
@@ -3225,6 +3338,7 @@ export async function dispatchConfiguredAgentBackend(
 	const activeModel = modelMap[cfg.provider];
 	const shortModel = activeModel.split('/').pop() || activeModel;
 	const labelPrefixMap: Record<Exclude<AgentBackendProvider, 'local' | 'external'>, string> = {
+		nexartis: 'Nexartis AI Gateway',
 		gemini: 'Gemini',
 		openrouter: 'OpenRouter',
 		anthropic: 'Claude',
@@ -3269,7 +3383,17 @@ export async function dispatchConfiguredAgentBackend(
 			excludeChatId: options?.excludeChatId
 		};
 		let res: LlmCoDriveTurnResult;
-		if (cfg.provider === 'gemini') {
+		let invokeId: string | undefined;
+		if (cfg.provider === 'nexartis') {
+			if (!gateway?.profile) throw new Error(gateway?.error ?? SETUP_HINT);
+			const reply = await invokeGateway(
+				gateway.profile,
+				gatewayMessages(hub, gateway.profile, rawMessage, options?.excludeChatId),
+				{ signal: turn.signal, temperature: cfg.temperature }
+			);
+			invokeId = reply.invokeId;
+			res = { handled: true, agentId, agentLabel, replyText: reply.text, toolCallsCount: 0 };
+		} else if (cfg.provider === 'gemini') {
 			res = await runGeminiCoDriveTurn(commonOpts);
 		} else if (cfg.provider === 'anthropic') {
 			res = await runAnthropicCoDriveTurn(commonOpts);
@@ -3325,6 +3449,10 @@ export async function dispatchConfiguredAgentBackend(
 			text: res.replyText || 'Done.',
 			...(res.lastReceipt ? { receipt: res.lastReceipt } : {})
 		});
+		if (invokeId && gateway?.profile) {
+			gatewayScopes.set(entry, gatewayScope(gateway.profile));
+			return { handled: true, entry, invokeId };
+		}
 		return { handled: true, entry };
 	} catch (err) {
 		if (isTurnAbortedError(err, turn.signal)) {
@@ -3337,7 +3465,7 @@ export async function dispatchConfiguredAgentBackend(
 		finalStatusText = msg;
 		const entry = hub.appendChat({
 			sender: 'system',
-			text: `${agentLabel} unexpected error: ${msg}`
+			text: cfg.provider === 'nexartis' ? msg : `${agentLabel} unexpected error: ${msg}`
 		});
 		return { handled: true, entry };
 	} finally {

@@ -24,6 +24,11 @@
  * prod.
  */
 
+import {
+	CANONICAL_BROADCASTER_HOSTS,
+	CANONICAL_PROD_SHOWRUNNER_ORIGINS
+} from '../showrunner/canonical-hosts';
+
 export const STUDIO_ENV_COOKIE = 'studio_env_v1';
 
 export type StudioEnv = 'local' | 'feature' | 'dev' | 'prod';
@@ -81,16 +86,8 @@ export const PLANE_ORIGINS: Record<SelectableEnv, ReadonlySet<string>> = {
 	prod: new Set([
 		'https://sentinel.ocmeregistry.com',
 		'https://gateway.theric.link',
-		'https://musicvideoshow.ai',
-		// Channel 2 Action Sports Network showrunners
-		'https://surfingvideos.link',
-		'https://redrocksrule.link',
-		'https://popfilms.link',
-		'https://mythosengine.link',
-		// Channel 3 Solunaria 24/7 showrunner
-		'https://spacetimeengine.link',
-		// Channel 6 Desert Shack 24/7 showrunner
-		'https://captainbrak.link'
+		...CANONICAL_PROD_SHOWRUNNER_ORIGINS,
+		...CANONICAL_BROADCASTER_HOSTS.map((host) => `https://upload.${host}`)
 	])
 };
 

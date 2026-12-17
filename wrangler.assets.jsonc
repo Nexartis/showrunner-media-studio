@@ -22,6 +22,33 @@
 			"r2_buckets": [
 				{ "binding": "STUDIO_MEDIA", "bucket_name": "musicvideoshow-media-studio-dev-media" }
 			]
+		},
+		"prod": {
+			"name": "musicvideoshow-media-studio-assets-prod",
+			"routes": [
+				{
+					"pattern": "studio-assets.musicvideoshow.ai",
+					"custom_domain": true
+				}
+			],
+			"vars": {
+				"ENVIRONMENT": "prod"
+			},
+			"d1_databases": [
+				{
+					"binding": "STUDIO_DB",
+					"database_name": "musicvideoshow-media-studio-prod-db",
+					"database_id": "a8134e87-07b3-41f2-8cfb-d9e1c3f8b466"
+				}
+			],
+			"r2_buckets": [
+				{
+					"binding": "STUDIO_MEDIA",
+					"bucket_name": "musicvideoshow-media-studio-prod-media"
+				}
+			],
+			"workers_dev": false,
+			"preview_urls": false
 		}
 	}
 }

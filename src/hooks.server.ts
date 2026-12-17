@@ -112,8 +112,8 @@ const localPlatformServices: NonNullable<App.Locals['platformServices']> = {
 		async register(input) {
 			return {
 				status: 'visible',
-				contentDid: `did:ric:local:${input.jobId}`,
-				mediaDid: `did:ric:local-media:${input.jobId}`,
+				contentDid: `did:webvh:local-did.ocmeregistry.com:content:${input.jobId}`,
+				mediaDid: `did:webvh:local-did.ocmeregistry.com:media:${input.jobId}`,
 				receiptId: `local-fixture:${crypto.randomUUID()}`
 			};
 		}

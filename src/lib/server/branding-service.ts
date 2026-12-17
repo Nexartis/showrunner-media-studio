@@ -19,12 +19,21 @@ import Database from 'better-sqlite3';
 import { checkContainment, resolveMediaRoots, type MediaRoots } from './media-boundary';
 import { logger } from './logger';
 import {
+	BRANDING_CONTENT_TAGS,
+	BRANDING_CONTEXT_FLAGS,
 	BRANDING_DECISIONS,
 	BRANDING_HANDLE_ERROR_MESSAGE,
 	BrandingReviewError,
 	isValidBrandingHandle,
 	nextUpdatedAt,
+	normalizeBrandingContentTags,
+	normalizeBrandingContextFlags,
 	openBrandingReviewStore,
+	resolveBrandingDatabasePath,
+	parseBrandingContentTags,
+	parseBrandingContextFlags,
+	type BrandingContentTag,
+	type BrandingContextFlag,
 	type BrandingDecision,
 	type BrandingResearchStatus,
 	type BrandingReviewRecord,
@@ -54,6 +63,8 @@ export interface BrandingReviewItem extends BrandingInventoryItem {
 	note: string;
 	reviewerName: string;
 	isPremiere: boolean;
+	contentTags: BrandingContentTag[];
+	dismissedFlags: BrandingContextFlag[];
 	updatedAt: string | null;
 }
 
@@ -68,6 +79,8 @@ export interface BrandingReviewList {
 		needsCorrection: number;
 		held: number;
 		premiere: number;
+		shortFilm: number;
+		episodicShort: number;
 		verified: number;
 		needsReview: number;
 		unverified: number;
@@ -178,13 +191,6 @@ export function projectRebrandJob(job: RebrandJob): RebrandJob {
 
 let storeSingleton: BrandingReviewStore | null = null;
 
-function brandingDatabasePath(): string {
-	return (
-		process.env.MEDIA_STUDIO_BRANDING_DB_PATH ??
-		resolve(process.cwd(), '.media-studio/branding-reviews.db')
-	);
-}
-
 function staleReviewError(): BrandingReviewError {
 	return new BrandingReviewError(
 		'branding_review_stale',
@@ -200,6 +206,8 @@ function assertCasInput(input: {
 	artist: string;
 	handle?: string;
 	decision?: BrandingDecision;
+	contentTags?: readonly string[];
+	dismissedFlags?: readonly string[];
 }): void {
 	if (!/^[a-f0-9]{64}$/.test(input.sourceSha256)) {
 		throw new BrandingReviewError(
@@ -222,6 +230,28 @@ function assertCasInput(input: {
 	if (input.handle && !isValidBrandingHandle(input.handle)) {
 		throw new BrandingReviewError('branding_handle_invalid', BRANDING_HANDLE_ERROR_MESSAGE);
 	}
+	if (input.contentTags !== undefined) {
+		if (!Array.isArray(input.contentTags)) {
+			throw new BrandingReviewError('branding_content_tag_invalid', 'contentTags must be an array');
+		}
+		const valid = new Set<string>(BRANDING_CONTENT_TAGS);
+		for (const tag of input.contentTags) {
+			if (!valid.has(String(tag ?? '').trim().toLowerCase())) {
+				throw new BrandingReviewError('branding_content_tag_invalid', `Unknown content tag: ${String(tag)}`);
+			}
+		}
+	}
+	if (input.dismissedFlags !== undefined) {
+		if (!Array.isArray(input.dismissedFlags)) {
+			throw new BrandingReviewError('branding_dismissed_flag_invalid', 'dismissedFlags must be an array');
+		}
+		const validFlags = new Set<string>(BRANDING_CONTEXT_FLAGS);
+		for (const flag of input.dismissedFlags) {
+			if (!validFlags.has(String(flag ?? '').trim().toLowerCase())) {
+				throw new BrandingReviewError('branding_dismissed_flag_invalid', `Unknown context flag: ${String(flag)}`);
+			}
+		}
+	}
 }
 
 /**
@@ -243,16 +273,20 @@ function compareAndSetBrandingReview(input: {
 	note?: string;
 	reviewerName?: string;
 	isPremiere?: boolean;
+	contentTags?: readonly string[];
+	dismissedFlags?: readonly string[];
 	expectedUpdatedAt?: string | null;
 }): BrandingReviewRecord {
 	assertCasInput(input);
-	const db = new Database(brandingDatabasePath());
+	// Ensure schema migrations (including content_tags_json and dismissed_flags_json) have run before raw CAS SQL.
+	brandingStore();
+	const db = new Database(resolveBrandingDatabasePath());
 	db.pragma('busy_timeout = 5000');
 	try {
 		const write = db.transaction(() => {
 			const current = db
 				.prepare(
-					'SELECT updated_at, research_status, research_json, is_premiere FROM branding_reviews WHERE source_sha256 = ?'
+					'SELECT updated_at, research_status, research_json, is_premiere, content_tags_json, dismissed_flags_json FROM branding_reviews WHERE source_sha256 = ?'
 				)
 				.get(input.sourceSha256) as
 				| {
@@ -260,6 +294,8 @@ function compareAndSetBrandingReview(input: {
 						research_status: BrandingResearchStatus;
 						research_json: string;
 						is_premiere: number;
+						content_tags_json?: string;
+						dismissed_flags_json?: string;
 				  }
 				| undefined;
 			if (
@@ -290,6 +326,12 @@ function compareAndSetBrandingReview(input: {
 						? 1
 						: 0
 					: Number(current?.is_premiere ?? 0);
+			const contentTagsValue = Array.isArray(input.contentTags)
+				? JSON.stringify(normalizeBrandingContentTags(input.contentTags))
+				: JSON.stringify(parseBrandingContentTags(current?.content_tags_json));
+			const dismissedFlagsValue = Array.isArray(input.dismissedFlags)
+				? JSON.stringify(normalizeBrandingContextFlags(input.dismissedFlags))
+				: JSON.stringify(parseBrandingContextFlags(current?.dismissed_flags_json));
 			const values = {
 				source_sha256: input.sourceSha256,
 				source_path: input.sourcePath,
@@ -304,6 +346,8 @@ function compareAndSetBrandingReview(input: {
 				research_status: researchStatus,
 				research_json: research,
 				is_premiere: isPremiereValue,
+				content_tags_json: contentTagsValue,
+				dismissed_flags_json: dismissedFlagsValue,
 				updated_at: nextUpdatedAt(current?.updated_at)
 			};
 			if (current) {
@@ -314,7 +358,9 @@ function compareAndSetBrandingReview(input: {
 						  handle = @handle, platform = @platform, template = @template,
 						  decision = @decision, note = @note, reviewer_name = @reviewer_name,
 						  research_status = @research_status, research_json = @research_json,
-						  is_premiere = @is_premiere, updated_at = @updated_at
+						  is_premiere = @is_premiere, content_tags_json = @content_tags_json,
+						  dismissed_flags_json = @dismissed_flags_json,
+						  updated_at = @updated_at
 						 WHERE source_sha256 = @source_sha256 AND updated_at = @expected_updated_at`
 					)
 					.run({ ...values, expected_updated_at: current.updated_at });
@@ -323,10 +369,10 @@ function compareAndSetBrandingReview(input: {
 				db.prepare(
 					`INSERT INTO branding_reviews (
 					  source_sha256, source_path, title, artist, handle, platform, template,
-					  decision, note, reviewer_name, research_status, research_json, is_premiere, updated_at
+					  decision, note, reviewer_name, research_status, research_json, is_premiere, content_tags_json, dismissed_flags_json, updated_at
 					) VALUES (
 					  @source_sha256, @source_path, @title, @artist, @handle, @platform, @template,
-					  @decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @updated_at
+					  @decision, @note, @reviewer_name, @research_status, @research_json, @is_premiere, @content_tags_json, @dismissed_flags_json, @updated_at
 					)`
 				).run(values);
 			}
@@ -381,8 +427,12 @@ function itemFrom(
 	const brandedPath =
 		inventory.brandedPath ??
 		(root && saved?.sourcePath ? findBrandedPath(root, basename(saved.sourcePath)) : null);
+	const dismissedFlags = saved?.dismissedFlags ?? [];
+	const dismissedSet = new Set<string>(dismissedFlags);
+	const contextFlags = (inventory.contextFlags ?? []).filter((flag) => !dismissedSet.has(flag));
 	return {
 		...inventory,
+		contextFlags,
 		brandedPath,
 		label: saved
 			? {
@@ -400,6 +450,8 @@ function itemFrom(
 		note: saved?.note ?? '',
 		reviewerName: saved?.reviewerName ?? '',
 		isPremiere: Boolean(saved?.isPremiere),
+		contentTags: saved?.contentTags ?? inventory.suggestedContentTags ?? [],
+		dismissedFlags,
 		updatedAt: saved?.updatedAt ?? null
 	};
 }
@@ -417,6 +469,9 @@ export function listBrandingReviews(runtime: Record<string, unknown> = {}): Bran
 		needsCorrection: items.filter((item) => item.decision === 'needs_correction').length,
 		held: items.filter((item) => item.decision === 'held').length,
 		premiere: items.filter((item) => !item.isTest && item.isPremiere).length,
+		shortFilm: items.filter((item) => !item.isTest && item.contentTags.includes('short_film')).length,
+		episodicShort: items.filter((item) => !item.isTest && item.contentTags.includes('episodic_short'))
+			.length,
 		verified: items.filter((item) => item.researchStatus === 'verified').length,
 		needsReview: items.filter((item) => item.researchStatus === 'needs_review').length,
 		unverified: items.filter((item) => item.researchStatus === 'unverified').length,
@@ -440,6 +495,8 @@ export function saveBrandingReview(
 		note?: string;
 		reviewerName?: string;
 		isPremiere?: boolean;
+		contentTags?: readonly string[];
+		dismissedFlags?: readonly string[];
 		expectedUpdatedAt?: string | null;
 	}
 ) {
@@ -755,16 +812,37 @@ function jobsRoot(): string {
  * review revisions. Changing an approval or its research status is new work;
  * retrying the same set is a replay.
  */
+export function resolveEffectiveBrandingPreset(row: {
+	template: string;
+	contentTags?: readonly string[];
+}): 'bumper' | 'short-episodic' | 'music-video' | 'collection-standard' {
+	if (row.template === 'bumper' || row.contentTags?.includes('bumper')) return 'bumper';
+	if (row.template === 'short-episodic') return 'short-episodic';
+	const hasNarrativeTag =
+		Array.isArray(row.contentTags) &&
+		(row.contentTags.includes('short_film') || row.contentTags.includes('episodic_short'));
+	if (hasNarrativeTag && row.template !== 'music-video') return 'short-episodic';
+	if (row.template === 'music-video') return 'music-video';
+	return 'collection-standard';
+}
+
 function rebrandRequestKey(rows: BrandingReviewRecord[]): string {
 	const identity = rows
-		.map((row) => ({
-			sourceSha256: row.sourceSha256,
-			updatedAt: row.updatedAt,
-			decision: row.decision,
-			researchStatus: row.researchStatus,
-			template: row.template,
-			renderSpec: 'aimvs-collection-standard-v3'
-		}))
+		.map((row) => {
+			const preset = resolveEffectiveBrandingPreset(row);
+			return {
+				sourceSha256: row.sourceSha256,
+				updatedAt: row.updatedAt,
+				decision: row.decision,
+				researchStatus: row.researchStatus,
+				template: row.template,
+				contentTags: [...(row.contentTags ?? [])].sort(),
+				renderSpec:
+					preset === 'short-episodic'
+						? 'aimvs-short-episodic-v1'
+						: 'aimvs-collection-standard-v3'
+			};
+		})
 		.sort((a, b) => a.sourceSha256.localeCompare(b.sourceSha256));
 	return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
@@ -817,7 +895,7 @@ function persistJobOutcome(
 	writeJobRecord(jobPath, { ...current, ...patch });
 }
 
-const BRANDED_SUFFIX_RE = /__(?:bumper|collection-standard|music-video)\.mp4$/iu;
+const BRANDED_SUFFIX_RE = /__(?:bumper|collection-standard|music-video|short-episodic)\.mp4$/iu;
 const DEFAULT_MIN_FREE_DISK_BYTES = Math.round(1.5 * 1024 * 1024 * 1024);
 
 function resolveMinFreeDiskBytes(): number {
@@ -1076,12 +1154,7 @@ export function startRebrandJob(
 				creator: row.artist,
 				handles: verbatimHandle,
 				platform: resolvedPlatform,
-				preset:
-					row.template === 'bumper'
-						? 'bumper'
-						: row.template === 'music-video'
-							? 'music-video'
-							: 'collection-standard'
+				preset: resolveEffectiveBrandingPreset(row)
 			};
 		})
 		.sort((a, b) => a.source.localeCompare(b.source));
