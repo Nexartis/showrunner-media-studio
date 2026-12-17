@@ -110,7 +110,10 @@ test('compact Studio keeps running order, library, display and Co-Drive controls
 		await page.keyboard.press('Escape');
 		await sidebar.tap();
 	}
-	await page.getByTestId('dock-codrive-button').tap();
+	// A tap auto-scrolls a clipped header, masking a launcher users cannot see.
+	const launcher = page.getByTestId('dock-codrive-button');
+	await reachable(launcher);
+	await launcher.tap();
 	const rail = page.getByTestId('agent-codrive-rail');
 	await reachable(rail.getByRole('button', { name: 'Raw', exact: true }));
 	await reachable(rail.getByRole('textbox', { name: 'Send Co-Drive signal or instruction' }));
