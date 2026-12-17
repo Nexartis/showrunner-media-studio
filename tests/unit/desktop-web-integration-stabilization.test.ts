@@ -3,7 +3,7 @@
 
 import { wheelBinding } from '../fixtures/wheel-session-binding';
 import { createCipheriv, randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -567,6 +567,238 @@ describe('desktop-to-web integration stabilization (2026-12-16)', () => {
 		expect(rec?.error).toContain('Playlist create requires Registry playlistDid');
 		expect(rec?.error).toContain('pqh_rejected');
 		expect(rec?.error).toContain('req-abc');
+	});
+
+	describe('playlist creation retry safety', () => {
+		const registryError = 'Playlist create requires Registry playlistDid';
+
+		function fixture(respond: (attempt: number) => Response) {
+			const session = makeSession();
+			writeFileSync(sessionPath, JSON.stringify(session));
+			const masterPath = join(workDir, 'master.mp4');
+			writeFileSync(masterPath, Buffer.alloc(1));
+			const post = vi.fn(respond);
+			const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+				if (String(input).endsWith('/api/session-binding')) {
+					return wheelBinding('aimv', session.email, 'admin', `${VALID_SCID}:did.ocmeregistry.com`);
+				}
+				if (String(input).endsWith('/api/showrunner/playlists') && init?.method === 'POST') {
+					return post(post.mock.calls.length + 1);
+				}
+				if (String(input).endsWith('/auth/refresh')) {
+					return Response.json({ code: 0, success: true, access_token: makeJwt(7200) });
+				}
+				throw new Error('Unexpected request');
+			});
+			const request = {
+				outDir: workDir, compId: 'comp-retry', title: 'Retry check',
+				planDigest: 'a'.repeat(64), masterSha256: 'b'.repeat(64), masterPath, entries: [], fetchFn
+			};
+			const mgr = getShowrunnerWheelPublishManager();
+			const state = () => readBroadcastStateFile(workDir)[request.compId];
+			const run = async () => {
+				await mgr.startPublish(request);
+				await vi.waitFor(() => expect(state()?.phase).toBe('failed'), { timeout: 2000 });
+			};
+			return { request, mgr, run, state, post, fetchFn };
+		}
+
+		it.each([401, 429, 500, 502, 503, 504])('honors retryable false before retry or refresh on %i', async (status) => {
+			const { run, post, fetchFn } = fixture(() => Response.json(
+				{ success: false, error: 'refused', retryable: false },
+				{ status, headers: { 'Retry-After': '0' } }
+			));
+			await run();
+			expect(post).toHaveBeenCalledTimes(1);
+			expect(fetchFn).toHaveBeenCalledTimes(2); // binding and one POST
+		});
+
+		it('stops on the bare legacy Registry error and preserves its ID-less receipt on restart', async () => {
+			const { run, post, mgr, request, state } = fixture(() => Response.json(
+				{ success: false, error: registryError },
+				{ status: 502, headers: { 'Retry-After': '0' } }
+			));
+			await run();
+			const failed = state();
+			expect(failed).toMatchObject({ error: registryError, playlistId: null, playlistDid: null });
+			expect(post).toHaveBeenCalledTimes(1);
+			await expect(mgr.startPublish(request)).rejects.toMatchObject({
+				status: 409, code: 'showrunner_playlist_registration_required'
+			});
+			expect(state()).toEqual(failed);
+			expect(post).toHaveBeenCalledTimes(1);
+		});
+
+		it.each([
+			['generic 503', () => new Response(null, { status: 503 })],
+			['truncated JSON', () => new Response('{"success":false,"data":{', { status: 503 })],
+			['unconfirmed 200', () => Response.json({ success: true })],
+			['lost response', () => { throw new Error('connection closed'); }],
+			['catch-all database error', () => Response.json({
+				success: false, retryable: true, code: 'D1_TRANSIENT_UNAVAILABLE'
+			}, { status: 503 })],
+			['unknown retry hint', () => Response.json({ success: false, retryable: true }, { status: 502 })]
+		] as const)('holds an ambiguous create across restarts for %s', async (_, respond) => {
+			const { run, post, mgr, request, state } = fixture(respond);
+			await run();
+			const failed = state();
+			expect(failed.playlistCreateUnconfirmed).toBe(true);
+			await expect(mgr.startPublish(request)).rejects.toMatchObject({ status: 409 });
+			await mgr.recordExternalFailure(workDir, request.compId, 'automatic retry refused');
+			expect(state()).toEqual(failed);
+			expect(post).toHaveBeenCalledTimes(1);
+		});
+
+		it('refreshes only once after a confirmed authentication refusal', async () => {
+			const { run, post, fetchFn, state } = fixture(() => Response.json(
+				{ success: false, error: 'Authentication required' }, { status: 401 }
+			));
+			await run();
+			expect(post).toHaveBeenCalledTimes(2);
+			expect(fetchFn.mock.calls.filter(([url]) => String(url).endsWith('/auth/refresh'))).toHaveLength(1);
+			expect(state().playlistCreateUnconfirmed).toBe(false);
+		});
+
+		it.each(['pending_approval', 'rejected', 'approved'])('never resumes a failed %s create from identifiers alone', async (status) => {
+			const playlistDid = 'did:webvh:prod.ocmeregistry.com:playlist:unconfirmed';
+			const { run, post, request, mgr, state } = fixture(() => Response.json({
+				success: false, code: 'REGISTRY_UNAVAILABLE', retryable: true, error: registryError,
+				data: { id: 'pending-row', playlistDid, status }, requestId: 'req-pending'
+			}, { status: 503 }));
+			await run();
+			const failed = state();
+			expect(failed).toMatchObject({
+				playlistId: 'pending-row', playlistDid: null, unconfirmedPlaylistDid: playlistDid,
+				playlistCreateUnconfirmed: true
+			});
+			await expect(mgr.startPublish(request)).rejects.toMatchObject({
+				status: 409, code: 'showrunner_playlist_registration_required'
+			});
+			await expect(mgr.attachChannel({ ...request, channelId: 'example-channel' })).rejects.toThrow('Register');
+			expect(state()).toEqual(failed);
+			expect(post).toHaveBeenCalledTimes(1);
+		});
+
+		it('holds an ID-only success until Registry confirms the playlist', async () => {
+			const { run, post, request, mgr, state } = fixture(() => Response.json({
+				success: true, data: { id: 'saved-row', status: 'approved' }
+			}));
+			await run();
+			expect(state()).toMatchObject({ playlistId: 'saved-row', playlistDid: null, playlistCreateUnconfirmed: true });
+			await expect(mgr.startPublish(request)).rejects.toMatchObject({ status: 409 });
+			expect(post).toHaveBeenCalledTimes(1);
+		});
+
+		it('never overwrites interrupted state JSON with a fresh create', async () => {
+			const { mgr, request, post } = fixture(() => Response.json({}));
+			const path = join(workDir, 'broadcast-publish-state.json');
+			const partial = '{"records":{"comp-retry":';
+			writeFileSync(path, partial);
+			await expect(mgr.startPublish(request)).rejects.toMatchObject({ status: 409 });
+			expect(readFileSync(path, 'utf8')).toBe(partial);
+			expect(post).not.toHaveBeenCalled();
+		});
+
+		it('limits the unconfirmed hold to the same tenant, plan and title', async () => {
+			const { run, post, mgr, request, state } = fixture(() => new Response(null, { status: 503 }));
+			await run();
+			await expect(mgr.startPublish({ ...request, masterSha256: 'c'.repeat(64) })).rejects.toMatchObject({ status: 409 });
+			const newDigest = 'd'.repeat(64);
+			await mgr.startPublish({ ...request, planDigest: newDigest });
+			await vi.waitFor(() => expect(state()).toMatchObject({ phase: 'failed', planDigest: newDigest }));
+			expect(post).toHaveBeenCalledTimes(2);
+		});
+
+		it('keeps an explicit non-retryable 503 receipt, including request and warning details', async () => {
+			const { run, post, mgr, request, state } = fixture(() => Response.json({
+				success: false, error: registryError, retryable: false, requestId: 'req-failed',
+				registrationWarning: { reason: 'registry-error', message: 'saved pending approval' }
+			}, { status: 503 }));
+			await run();
+			expect(state().error).toContain('registry-error: saved pending approval');
+			expect(state().error).toContain('requestId=req-failed');
+			await expect(mgr.startPublish(request)).rejects.toMatchObject({ status: 409 });
+			expect(post).toHaveBeenCalledTimes(1);
+		});
+
+		it('protects older bare failure receipts without a create marker', async () => {
+			const { run, post, state, request, mgr } = fixture(() => Response.json(
+				{ success: false, error: registryError }, { status: 502 }
+			));
+			await run();
+			const prior = state();
+			delete prior.playlistCreateUnconfirmed;
+			writeFileSync(join(workDir, 'broadcast-publish-state.json'), JSON.stringify({
+				schema: 'aimvs-broadcast-publish-state/v1', records: { [request.compId]: prior }
+			}));
+			await expect(mgr.startPublish(request)).rejects.toMatchObject({ status: 409 });
+			expect(state()).toEqual(prior);
+			expect(post).toHaveBeenCalledTimes(1);
+		});
+
+		it('persists the hold before dispatch and keeps it through interrupted-job reconciliation', async () => {
+			let atDispatch: ReturnType<typeof readBroadcastStateFile> = {};
+			const { run, post, request, mgr, state } = fixture(() => {
+				atDispatch = readBroadcastStateFile(workDir);
+				throw new Error('connection closed');
+			});
+			await run();
+			expect(atDispatch[request.compId].playlistCreateUnconfirmed).toBe(true);
+			writeFileSync(join(workDir, 'broadcast-publish-state.json'), JSON.stringify({
+				schema: 'aimvs-broadcast-publish-state/v1', records: atDispatch
+			}));
+			expect(await mgr.reconcileInterruptedJobs(workDir)).toBe(1);
+			expect(state().error).toContain('Check Showrunner');
+			await expect(mgr.startPublish(request)).rejects.toMatchObject({ status: 409 });
+			expect(post).toHaveBeenCalledTimes(1);
+		});
+
+		it.each([
+			{ data: { id: 'saved-id' } }, { playlist: { id: 'saved-id' } }, { id: 'saved-id' },
+			{ playlistDid: 'did:webvh:prod.ocmeregistry.com:playlist:saved' },
+			{ registrationDeferred: true }, { data: { status: 'pending_approval' } }
+		])('gives saved evidence priority over a retry hint %j', async (receipt) => {
+			const { run, post, state, request, mgr } = fixture(() => Response.json({
+				success: false, error: registryError, code: 'REGISTRY_UNAVAILABLE', retryable: true,
+				...receipt
+			}, { status: 503 }));
+			await run();
+			if ('playlistDid' in receipt) expect(state().unconfirmedPlaylistDid).toBe(receipt.playlistDid);
+			else if (receipt.playlist || receipt.id || receipt.data?.id) {
+				expect(state().playlistId).toBe('saved-id');
+			}
+			await expect(mgr.startPublish(request)).rejects.toMatchObject({ status: 409 });
+			expect(post).toHaveBeenCalledTimes(1);
+		});
+
+		it.each([
+			[503, 'REGISTRY_UNAVAILABLE'],
+			[502, 'PLAYLIST_REGISTRATION_FAILED'],
+			[409, 'PLAYLIST_REGISTRATION_CONFLICT']
+		] as const)('retries typed pre-insert Registry failure %i %s', async (status, code) => {
+			const { run, post, state } = fixture(attempt => attempt === 1
+				? Response.json(
+					{ success: false, error: registryError, code, retryable: true },
+					{ status, headers: { 'Retry-After': '0' } }
+				)
+				: Response.json({ success: false, error: 'fixture stop' }, { status: 422 }));
+			await run();
+			expect(post).toHaveBeenCalledTimes(2);
+			expect(state().error).toBe('fixture stop');
+			expect(state().playlistCreateUnconfirmed).toBe(false);
+		});
+
+		it('limits safe retries to three attempts and retains the last receipt', async () => {
+			const { run, post, state } = fixture(attempt => Response.json({
+				success: false, code: 'REGISTRY_UNAVAILABLE', retryable: true, error: registryError,
+				registrationDeferred: false, requestId: 'req-' + attempt,
+				registrationWarning: { reason: 'no-binding' }
+			}, { status: 503, headers: { 'Retry-After': '0' } }));
+			await run();
+			expect(post).toHaveBeenCalledTimes(3);
+			expect(state().error).toContain('requestId=req-3');
+			expect(state().playlistCreateUnconfirmed).toBe(false);
+		});
 	});
 
 	it('scopes needsReconnect by plane, preserves it across non-token writes, and clears on new credentials', async () => {
