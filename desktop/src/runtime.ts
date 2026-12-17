@@ -10,7 +10,7 @@
 // Nothing here invents a studio: it either finds the shipped runtime or reports
 // `bundled_runtime_absent` and the launchpad keeps its honest "waiting" face.
 import { dirname, join } from "node:path";
-import { probeHttpOrigin } from "./attach.ts";
+import { probeHttpOrigin, requireFreshStudio } from "./attach.ts";
 
 export const BUNDLED_STUDIO_PORT = 5191;
 const RUNTIME_DIR_NAME = "StudioRuntime";
@@ -155,10 +155,15 @@ export interface BundledRuntimeHandle {
  */
 export async function startBundledStudio(
 	plan: BundledRuntimePlan,
-	timeoutMs = 45_000
+	timeoutMs = 45_000,
+	workspaceRoot?: string
 ): Promise<BundledRuntimeHandle | null> {
 	const origin = `http://127.0.0.1:${plan.port}`;
-	if (await probeHttpOrigin(origin, 1000)) {
+	const isolated = Deno.env.get("MEDIA_STUDIO_DISABLE_AUTOPILOT") === "1";
+	const launchNonce = isolated ? crypto.randomUUID() : undefined;
+	if (isolated) {
+		await requireFreshStudio(origin, workspaceRoot);
+	} else if (await probeHttpOrigin(origin, 1000)) {
 		// Something already answers on the runtime port; attach to it, never spawn
 		// a second server on the same port. Poll health lightly so a crashed
 		// external runtime still unwinds the desktop gateway lock cleanly.
@@ -214,6 +219,10 @@ export async function startBundledStudio(
 		.join(pathSep);
 
 	const optionalEnv: Record<string, string> = {};
+	if (launchNonce) {
+		optionalEnv.MEDIA_STUDIO_DISABLE_AUTOPILOT = "1";
+		optionalEnv.MEDIA_STUDIO_SIDECAR_NONCE = launchNonce;
+	}
 	for (const key of [
 		"SHOWRUNNER_BASE_URL",
 		"SHOWRUNNER_STORAGE_STATE",
@@ -295,7 +304,7 @@ export async function startBundledStudio(
 
 	const started = Date.now();
 	while (Date.now() - started < timeoutMs) {
-		if (await probeHttpOrigin(origin, 1000)) {
+		if (await probeHttpOrigin(origin, 1000, launchNonce)) {
 			return {
 				origin,
 				port: plan.port,
