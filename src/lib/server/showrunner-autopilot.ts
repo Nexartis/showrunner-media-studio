@@ -232,6 +232,38 @@ const PERMANENT_DOWNLOAD_FAILURE_CODES = new Set([
 	'unsafe_download_redirect'
 ]);
 
+/**
+ * Returns false for probed audio-only or video-streamless files (e.g. lossless WAV/PCM
+ * tracks saved as `.mp4` where `ffprobe` reports `width/height/codec = null`). Prevents
+ * Auto-Pilot from repeatedly invoking the FFmpeg video-overlay pipeline on files with no
+ * `[0:v]` stream.
+ */
+export function hasBrandableVideoStream(item: {
+	width?: number | null;
+	height?: number | null;
+	codec?: string | null;
+	audioCodec?: string | null;
+}): boolean {
+	if (
+		typeof item.width === 'number' &&
+		item.width > 0 &&
+		typeof item.height === 'number' &&
+		item.height > 0
+	) {
+		return true;
+	}
+	if (typeof item.codec === 'string' && item.codec.trim().length > 0) {
+		return true;
+	}
+	if (
+		(typeof item.audioCodec === 'string' && item.audioCodec.trim().length > 0) ||
+		(item.width === null && item.height === null)
+	) {
+		return false;
+	}
+	return true;
+}
+
 function resolveShowCompilerOutDir(runtime: Record<string, unknown> = { ...process.env }): string {
 	const configuredOut = typeof runtime.DJ_SETS_OUT === 'string' ? runtime.DJ_SETS_OUT.trim() : '';
 	return configuredOut
@@ -603,24 +635,34 @@ export class ShowrunnerAutopilot {
 		if (!this.unsubRebrands) {
 			this.unsubRebrands = onRebrandJobCompleted((job) => {
 				if (job.status === 'completed' || job.status === 'completed_with_errors') {
-					if ((job.completed ?? job.itemCount ?? 0) > 0) {
+					const succeeded = job.completed ?? (job.status === 'completed' ? (job.itemCount ?? 0) : 0);
+					if (succeeded > 0) {
+						this.stats.videosBranded += succeeded;
 						this.markKnowledgeGraphDirty();
 					}
 					this.record(
 						'brand',
 						job.status === 'completed_with_errors'
 							? `Rebrand job ${job.id} finished with partial errors (${job.completed ?? 0} ok, ${job.failed ?? 0} failed) — chaining intelligence & upload.`
-							: `Rebrand job ${job.id} completed (${job.completed ?? job.itemCount} video(s)) — chaining intelligence & upload.`
+							: `Rebrand job ${job.id} completed (${succeeded} video(s)) — chaining intelligence & upload.`
+					);
+					// Only re-drain intake when at least one video succeeded; prevents an infinite
+					// 2-second FFmpeg spin loop when every queued item permanently fails.
+					if (succeeded > 0) {
+						if (this.downloadDebounceTimer) clearTimeout(this.downloadDebounceTimer);
+						this.downloadDebounceTimer = setTimeout(() => {
+							this.downloadDebounceTimer = null;
+							void this.processIntakeOnly();
+						}, 2_000);
+						this.downloadDebounceTimer.unref?.();
+					}
+				} else if (job.status === 'failed') {
+					this.record(
+						'error',
+						`Rebrand job ${job.id} failed (${job.error ?? 'unknown error'}) — will wait for next scheduled poll.`
 					);
 				}
-				// Drain any intake that arrived while rebranding + run Step D intelligence on new branded files
-				if (this.downloadDebounceTimer) clearTimeout(this.downloadDebounceTimer);
-				this.downloadDebounceTimer = setTimeout(() => {
-					this.downloadDebounceTimer = null;
-					void this.processIntakeOnly();
-				}, 2_000);
-				this.downloadDebounceTimer.unref?.();
-				if (this.config.autoUploadBranded) {
+				if (this.config.autoUploadBranded && job.status !== 'failed') {
 					this.scheduleBrandedUploadSync(3_000);
 				}
 			});
@@ -1464,6 +1506,7 @@ export class ShowrunnerAutopilot {
 				(item) =>
 					!item.isTest &&
 					!item.probeError &&
+					hasBrandableVideoStream(item) &&
 					isBrandedTemplateMismatched(item) &&
 					item.decision !== 'held'
 			);
@@ -1487,6 +1530,7 @@ export class ShowrunnerAutopilot {
 					if (
 						item.isTest ||
 						item.probeError ||
+						!hasBrandableVideoStream(item) ||
 						!isBrandedTemplateMismatched(item) ||
 						item.decision === 'held'
 					) {
@@ -1612,7 +1656,6 @@ export class ShowrunnerAutopilot {
 						includePending: true,
 						includeNeedsCorrection: true
 					});
-					this.stats.videosBranded += readyToBrandShas.length;
 					this.record(
 						'brand',
 						`Started auto-branding preview job ${job.id} for ${readyToBrandShas.length} video(s) (${this.config.defaultPreset}) — awaiting operator approval.`

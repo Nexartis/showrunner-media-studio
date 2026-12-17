@@ -1180,4 +1180,13 @@ describe('desktop-to-web integration stabilization (2026-12-16)', () => {
 		const cleared = manager2.clearFinished({ onlyErrorCodes: ['ocmeco_showrunner_grant_required'] });
 		expect(cleared.jobs.map((j) => j.id)).toEqual(['dl-404-keep']);
 	});
+
+	it('Wave 5E: hasBrandableVideoStream skips probed audio-only PCM/WAV files while allowing video streams', async () => {
+		const { hasBrandableVideoStream } = await import('../../src/lib/server/showrunner-autopilot');
+		expect(hasBrandableVideoStream({ width: 1920, height: 1080, codec: 'h264', audioCodec: 'aac' })).toBe(true);
+		expect(hasBrandableVideoStream({ width: null, height: null, codec: 'hevc', audioCodec: 'aac' })).toBe(true);
+		expect(hasBrandableVideoStream({ width: null, height: null, codec: null, audioCodec: 'pcm_s16le' })).toBe(false);
+		expect(hasBrandableVideoStream({ width: null, height: null, codec: null, audioCodec: null })).toBe(false);
+		expect(hasBrandableVideoStream({})).toBe(true);
+	});
 });
