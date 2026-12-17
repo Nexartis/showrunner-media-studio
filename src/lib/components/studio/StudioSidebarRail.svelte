@@ -1075,10 +1075,12 @@
 
 	/* ── Unified Global Display & Runtime Popover ─────────────────────────── */
 	.rail-display-popover {
+		--popover-width: min(296px, calc(100vw - 16px));
 		position: absolute;
-		left: calc(100% + 10px);
+		/* Keep the panel inside the viewport even when the navigation is expanded. */
+		left: min(calc(100% + 10px), calc(100vw - var(--popover-width) - 16px));
 		bottom: 0;
-		width: 296px;
+		width: var(--popover-width);
 		max-height: min(82vh, 580px);
 		overflow-y: auto;
 		padding: var(--space-3);

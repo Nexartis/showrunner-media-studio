@@ -114,7 +114,19 @@ const REGISTRY_CREATE_ERROR = 'Playlist create requires Registry playlistDid';
 function needsCreateReconciliation(record: CompilationBroadcastRecord): boolean {
 	if (record.playlistCreateUnconfirmed !== undefined) return record.playlistCreateUnconfirmed;
 	// Earlier versions could save both identifiers on errors, or lose the row ID entirely.
-	if (record.phase === 'registering_playlist') return record.percent >= 8;
+	if (record.phase === 'registering_playlist') {
+		// The legacy writer saved 16% and both identifiers together after successful registration.
+		if (
+			record.percent === 16 &&
+			!record.error &&
+			!record.unconfirmedPlaylistDid &&
+			typeof record.playlistId === 'string' &&
+			record.playlistId.trim() &&
+			parseOcmeWebvhDid(record.playlistDid)?.entityType === 'playlist' &&
+			(!record.playlistId.startsWith('did:') || areWebvhDidsEquivalent(record.playlistId, record.playlistDid))
+		) return false;
+		return record.percent >= 8;
+	}
 	if (record.phase !== 'failed') return false;
 	if (record.error === REGISTRY_CREATE_ERROR) return true;
 	if (record.percent !== 8) return false;
@@ -122,6 +134,12 @@ function needsCreateReconciliation(record: CompilationBroadcastRecord): boolean 
 	// The old error formatter included a code only for typed refusals.
 	return !['REGISTRY_UNAVAILABLE', 'PLAYLIST_REGISTRATION_FAILED', 'PLAYLIST_REGISTRATION_CONFLICT']
 		.some((code) => record.error?.startsWith(`${REGISTRY_CREATE_ERROR} (${code})`));
+}
+
+function hasUnresolvedPlaylist(record: CompilationBroadcastRecord): boolean {
+	return needsCreateReconciliation(record) ||
+		Boolean(record.unconfirmedPlaylistDid) ||
+		Boolean(record.playlistId) !== Boolean(record.playlistDid);
 }
 
 function isPreInsertRegistryFailure(status: number, code?: string): boolean {
@@ -521,9 +539,7 @@ class ShowrunnerWheelPublishManager {
 		const existing =
 			this.activeJobs.get(this.jobKey(outDir, compId)) ?? readBroadcastStateFile(outDir)[compId];
 		// Auto-publish reports start failures here. Keep the original create receipt.
-		if (existing && (
-			needsCreateReconciliation(existing) || (existing.playlistId && !existing.playlistDid)
-		)) return;
+		if (existing && hasUnresolvedPlaylist(existing)) return;
 		const now = new Date().toISOString();
 		const record: CompilationBroadcastRecord = existing
 			? {
@@ -1130,7 +1146,8 @@ class ShowrunnerWheelPublishManager {
 			normalizeShowrunnerBaseUrl(prior?.showrunnerBaseUrl) === normalizedResolvedBaseUrl;
 		const samePlan =
 			sameTenantPrior && prior.planDigest === params.planDigest && prior.title === params.title;
-		const needsReconciliation = samePlan && needsCreateReconciliation(prior);
+		// Keep an uncertain create across title, tenant and plan changes.
+		const needsReconciliation = prior && hasUnresolvedPlaylist(prior);
 		const canReusePlaylist = Boolean(samePlan && prior.playlistId && !needsReconciliation);
 
 		// New playlists request approval. Only a live tenant binding can authorize it.
@@ -1172,12 +1189,6 @@ class ShowrunnerWheelPublishManager {
 				status: 409, code: 'showrunner_playlist_registration_required'
 			});
 		}
-		if (canReusePlaylist && !prior?.playlistDid) {
-			throw Object.assign(new Error(`Playlist ${prior.playlistId} is awaiting registration. Have an admin review it in Showrunner before retrying this wheel.`), {
-				status: 409, code: 'showrunner_playlist_registration_required'
-			});
-		}
-
 		const record: CompilationBroadcastRecord = {
 			compId: params.compId,
 			title: params.title,
@@ -1635,6 +1646,8 @@ class ShowrunnerWheelPublishManager {
 			try {
 				published = await pipeline.publish(uploadedContentDid, publishMeta);
 			} catch (err) {
+				// A failed lookup must not become a direct publish or a wheel link.
+				if (isCanonicalContentDid(uploadedContentDid)) throw err;
 				if (err instanceof RicHttpError && err.code === 'CREATOR_DID_REQUIRED') {
 					throw err;
 				}

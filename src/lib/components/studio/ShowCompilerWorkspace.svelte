@@ -6596,12 +6596,6 @@
 		.catalog-resize-handle {
 			display: none;
 		}
-		.order-pane {
-			overflow: visible;
-		}
-		.order-pane > .comp-card {
-			overflow: visible;
-		}
 	}
 	@container compiler (max-width: 740px) {
 		.kbd-hint,
@@ -7102,6 +7096,29 @@
 		flex: 1;
 		min-height: 0;
 		overflow-y: auto;
+	}
+	@container compiler (max-width: 1180px) {
+		/* Scroll the workspace when the monitor and controls exceed the available
+		   height. Reserve space for two cues instead of collapsing the lists. */
+		.compiler-grid {
+			overflow-y: auto;
+		}
+		.video-frame-box {
+			height: auto;
+		}
+		.order-pane,
+		.catalog-pane {
+			min-height: auto;
+			overflow: visible;
+		}
+		.order-pane > .comp-card,
+		.catalog-pane > .library-card {
+			min-height: min-content;
+		}
+		.cue-list,
+		.catalog-list {
+			flex: 1 0 120px;
+		}
 	}
 	.cue-row-wrap {
 		display: flex;
