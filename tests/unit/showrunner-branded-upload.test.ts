@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
-import { describe, expect, it, vi } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { sha256FileSync } from '../../src/lib/server/branding-inventory';
 import type { BrandingReviewItem } from '../../src/lib/server/branding-service';
 import {
 	ShowrunnerBrandedUploadManager,
+	type BrandedUploadJobSnapshot,
 	brandedVariantAction,
 	buildBrandedDescription,
 	buildBrandedPublishMetadata,
@@ -12,12 +15,36 @@ import {
 	resolveOriginalContentDid
 } from '../../src/lib/server/showrunner-branded-upload';
 
+const fixture = vi.hoisted(() => ({
+	items: [] as BrandingReviewItem[],
+	approvedDigest: '',
+	revision: '2026-12-17T00:00:00Z',
+	cloud: vi.fn()
+}));
+vi.mock('../../src/lib/server/disk-hygiene', async (original) => ({
+	...(await original<typeof import('../../src/lib/server/disk-hygiene')>()),
+	recordCloudVerifiedBranded: fixture.cloud
+}));
 vi.mock('../../src/lib/server/local-showrunner-session', () => ({
-	readStoredDesktopSession: () => ({ plane: 'dev', showrunnerBaseUrl: 'https://test.invalid' }),
+	readStoredDesktopSession: () => ({
+		plane: 'dev', showrunnerBaseUrl: 'https://test.invalid',
+		showrunnerDid: 'did:webvh:dev.ocmeregistry.com:showrunner:fixture',
+		siteDid: 'did:webvh:dev.ocmeregistry.com:showrunner:fixture:site:fixture'
+	}),
+	hydrateLegacyDesktopSessionDid: async () => null,
+	buildDesktopAuthHeaders: () => ({}),
+	absorbDesktopSetCookieRotation: (_res: Response, session: unknown) => session,
+	resolveDesktopIntakeRoot: () => '/unused',
 	ensureFreshDesktopSession: async ({ session }: { session: unknown }) => ({ ok: true, session })
 }));
 vi.mock('../../src/lib/server/branding-service', () => ({
-	listBrandingReviews: () => ({ items: [] })
+	listBrandingReviews: () => ({ items: fixture.items }),
+	brandingStore: () => ({
+		get: () => ({
+			decision: 'approved', approvedPreviewSha256: fixture.approvedDigest, updatedAt: fixture.revision
+		})
+	}),
+	previewVerifier: () => () => true
 }));
 
 function makeReviewItem(overrides: Partial<BrandingReviewItem> = {}): BrandingReviewItem {
@@ -117,7 +144,7 @@ describe('showrunner-branded-upload helpers', () => {
 			isRemoteUpToDate(
 				{
 					status: 'branded_approved',
-					brandedMediaDid: 'did:ric:abc',
+					brandedMediaDid: 'did:webvh:prod.ocmeregistry.com:media:abc',
 					brandedFileHash: localSha.toUpperCase(),
 					brandedTitle: 'Neon Horizon',
 					brandedCreatorName: 'Wylde Chylde'
@@ -137,7 +164,7 @@ describe('showrunner-branded-upload helpers', () => {
 			isRemoteUpToDate(
 				{
 					status: 'branded_pending_approval',
-					brandedMediaDid: 'did:ric:abc',
+					brandedMediaDid: 'did:webvh:prod.ocmeregistry.com:media:abc',
 					brandedFileHash: localSha,
 					brandedTitle: 'Neon Horizon',
 					brandedCreatorName: 'Wylde Chylde'
@@ -152,7 +179,7 @@ describe('showrunner-branded-upload helpers', () => {
 			isRemoteUpToDate(
 				{
 					status: 'branded_approved',
-					brandedMediaDid: 'did:ric:abc',
+					brandedMediaDid: 'did:webvh:prod.ocmeregistry.com:media:abc',
 					brandedFileHash: 'c'.repeat(64),
 					brandedTitle: 'Neon Horizon',
 					brandedCreatorName: 'Wylde Chylde'
@@ -167,7 +194,7 @@ describe('showrunner-branded-upload helpers', () => {
 			isRemoteUpToDate(
 				{
 					status: 'branded_approved',
-					brandedMediaDid: 'did:ric:abc',
+					brandedMediaDid: 'did:webvh:prod.ocmeregistry.com:media:abc',
 					brandedFileHash: localSha,
 					brandedTitle: 'Old Title',
 					brandedCreatorName: 'Wylde Chylde'
@@ -182,12 +209,16 @@ describe('showrunner-branded-upload helpers', () => {
 it('accepts only an exact registered or approved variant receipt', () => {
 	const hash = 'a'.repeat(64);
 	const receipt = { contentDid: 'did:content:clip', status: 'branded_approved',
-		brandedMediaDid: 'did:media:brand', brandedFileHash: hash.toUpperCase() };
+		brandedMediaDid: 'did:webvh:prod.ocmeregistry.com:media:brand', brandedFileHash: hash.toUpperCase() };
 	const matches = (row: typeof receipt) => matchesVariantReceipt(row, receipt.contentDid, hash,
 		'branded_approved', receipt.brandedMediaDid);
 	expect(matches(receipt)).toBe(true);
+	for (const invalid of ['did:media:wrong', 'did:webvh:prod.ocmeregistry.com:content:upload-abc']) {
+		expect(matchesVariantReceipt({ ...receipt, brandedMediaDid: invalid }, receipt.contentDid,
+			hash, 'branded_approved', invalid)).toBe(false);
+	}
 	for (const changed of [{ contentDid: 'did:content:other' }, { status: 'branded_pending_approval' },
-		{ brandedMediaDid: 'did:media:other' }, { brandedFileHash: 'b'.repeat(64) }]) {
+		{ brandedMediaDid: 'did:webvh:prod.ocmeregistry.com:media:other' }, { brandedFileHash: 'b'.repeat(64) }]) {
 		expect(matches({ ...receipt, ...changed })).toBe(false);
 	}
 });
@@ -195,7 +226,7 @@ it('accepts only an exact registered or approved variant receipt', () => {
 describe('pending branded variants require review in Showrunner', () => {
 	const item = makeReviewItem();
 	const contentDid = item.contentDid!;
-	const mediaDid = 'did:media:published';
+	const mediaDid = 'did:webvh:prod.ocmeregistry.com:media:published';
 	const hash = 'a'.repeat(64);
 	const pending = {
 		contentDid,
@@ -208,9 +239,9 @@ describe('pending branded variants require review in Showrunner', () => {
 
 	it('requires the publisher DID and preserves both identifiers on a mismatch', () => {
 		expect(confirmedPendingVariant(pending, contentDid, hash, mediaDid)).toEqual({ mediaDid, fileHash: hash });
-		const swapped = { ...pending, brandedMediaDid: 'did:media:substituted' };
+		const swapped = { ...pending, brandedMediaDid: 'did:webvh:prod.ocmeregistry.com:media:substituted' };
 		expect(() => confirmedPendingVariant(swapped, contentDid, hash, mediaDid))
-			.toThrow(/did:media:published.*did:media:substituted/);
+			.toThrow(/media:published.*media:substituted/);
 		expect(brandedVariantAction(swapped, contentDid, hash, item)).toBe('hold');
 		for (const changed of [
 			{ status: 'branded_approved' }, { status: 'branded_rejected' }, { brandedMediaDid: '' },
@@ -244,4 +275,84 @@ describe('pending branded variants require review in Showrunner', () => {
 		}
 		expect(fetchFn).not.toHaveBeenCalled();
 	});
+});
+
+describe('branded uploads with an injected Showrunner and Registry', () => {
+	afterEach(() => {
+		fixture.items.length = 0;
+		fixture.cloud.mockClear();
+		vi.unstubAllEnvs();
+	});
+
+	it.each([
+		'confirmed', 'pending', 'changed preview', 'changed review', 'wrong media',
+		'wrong digest', 'wrong type', '503', '401', 'assign 503'
+	])(
+		'never auto-approves, replays a write or records a pending cloud receipt (%s)',
+		async (scenario) => {
+			const brandedPath = fileURLToPath(import.meta.url);
+			vi.stubEnv('MEDIA_STUDIO_FFMPEG_PATH', brandedPath + '/no-ffmpeg');
+			const previewSha256 = sha256FileSync(brandedPath);
+			fixture.approvedDigest = scenario === 'changed preview' ? 'b'.repeat(64) : previewSha256;
+			fixture.revision = '2026-12-17T00:00:00Z';
+			const item = makeReviewItem({
+				decision: 'approved', researchStatus: 'verified', brandedPath,
+				previewSha256: fixture.approvedDigest, updatedAt: fixture.revision
+			});
+			fixture.items.push(item);
+			const contentDid = 'did:webvh:dev.ocmeregistry.com:content:upload-branded';
+			const mediaDid = 'did:webvh:dev.ocmeregistry.com:media:branded';
+			const writes: string[] = [];
+			let hash = '';
+			const fetchFn: typeof fetch = async (input, init) => {
+				const path = new URL(String(input)).pathname;
+				if (init?.method === 'POST') writes.push(path);
+				if (path === '/api/showrunner/assignments') {
+					const status = scenario === 'pending' ? 'branded_pending_approval' : 'assigned';
+					const data = scenario === 'assign 503' ? [] : [{ contentDid: item.contentDid, status }];
+					return Response.json({ success: true, data });
+				}
+				if (path === '/api/upload/check-duplicate') {
+					hash = JSON.parse(String(init?.body)).fileHash;
+					return Response.json({ success: true, data: {
+						isDuplicate: true, isPartialUpload: false, existingContentDid: contentDid, existingStorageKey: 'fixture'
+					} });
+				}
+				if (path === '/api/content/' + encodeURIComponent(contentDid)) {
+					if (scenario === 'changed review') fixture.revision = '2026-12-17T00:01:00Z';
+					return Response.json({ success: true, data: {
+						isOwner: true, status: 'active', did: contentDid,
+						mediaIds: [scenario === 'wrong type' ? contentDid : mediaDid]
+					} });
+				}
+				if (path === '/api/showrunner/branded/register' && !['503', '401'].includes(scenario)) {
+					return Response.json({ success: true, assignment: {
+						contentDid: item.contentDid, status: 'branded_pending_approval',
+						brandedMediaDid: scenario === 'wrong media' ? mediaDid + '-swapped' : mediaDid,
+						brandedFileHash: scenario === 'wrong digest' ? 'd'.repeat(64) : hash
+					} });
+				}
+				return new Response(null, { status: scenario === '401' ? 401 : 503 });
+			};
+			const manager = new ShowrunnerBrandedUploadManager();
+			const finished = new Promise<BrandedUploadJobSnapshot>((resolve) => manager.onJobCompleted(resolve));
+			await manager.startUpload({
+				autoApprove: true, trigger: 'autopilot', fetchFn,
+				runtime: { MEDIA_STUDIO_ARTIFACT_ROOT: brandedPath + '/no-artifacts' }
+			});
+			const job = await finished;
+			expect(job.autoApprove).toBe(false);
+			expect(job.items[0]?.phase).toBe(
+				scenario === 'confirmed' ? 'completed' : scenario === 'pending' ? 'skipped' : 'failed'
+			);
+			expect(fixture.cloud).not.toHaveBeenCalled();
+			if (scenario === 'changed preview') expect(job.items[0]?.error).toContain('Branded preview changed');
+			if (scenario === 'changed review') expect(job.items[0]?.error).toContain('Review changed during upload');
+			if (scenario === 'pending' || scenario === 'changed preview') expect(writes).toEqual([]);
+			else if (scenario === 'assign 503') expect(writes).toEqual(['/api/showrunner/content/assign']);
+			else if (scenario === 'wrong type' || scenario === 'changed review') {
+				expect(writes).toEqual(['/api/upload/check-duplicate']);
+			} else expect(writes).toEqual(['/api/upload/check-duplicate', '/api/showrunner/branded/register']);
+		}
+	);
 });
