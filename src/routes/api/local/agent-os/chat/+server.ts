@@ -161,6 +161,7 @@ export const POST: RequestHandler = async (event) => {
 				ok: true,
 				entry: operatorEntry,
 				reply: result.entry,
+				...(result.invokeId ? { invokeId: result.invokeId } : {}),
 				...(result.aborted ? { aborted: true } : {})
 			},
 			{ headers: NO_STORE }
