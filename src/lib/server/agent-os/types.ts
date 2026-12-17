@@ -234,6 +234,7 @@ export interface AgentTurnState {
 
 export interface AgentBackendUpdatedEventData {
 	provider:
+		| 'nexartis'
 		| 'gemini'
 		| 'openrouter'
 		| 'anthropic'

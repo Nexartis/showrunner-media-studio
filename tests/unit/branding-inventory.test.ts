@@ -3,7 +3,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { scanIncomingVideos } from '../../src/lib/server/branding-inventory';
+import {
+	computeContextFlags,
+	resolveDisplayDimensions,
+	scanIncomingVideos
+} from '../../src/lib/server/branding-inventory';
 import {
 	buildCollectionStandardArgs,
 	resolveWatermarkLogoPath
@@ -98,5 +102,69 @@ describe('branding inventory', () => {
 		});
 		expect(builtNoLogo.overlays).not.toContain('aimvs-channel-mark');
 		expect(builtNoLogo.args.filter((a: string) => a === '-i')).toHaveLength(1);
+	});
+
+	it('respects Display Matrix / rotate metadata so rotated 16:9 MOV videos are not tagged Vertical or Below 720p', () => {
+		// QuickTime / iPhone landscape video stored as 1080x1920 with Display Matrix rotation: 90
+		const rotatedMov = resolveDisplayDimensions({
+			width: 1080,
+			height: 1920,
+			side_data_list: [{ rotation: 90 }]
+		});
+		expect(rotatedMov).toEqual({ width: 1920, height: 1080 });
+		expect(
+			computeContextFlags({
+				title: 'prfct$ns - [seven]',
+				durationSeconds: 238,
+				width: rotatedMov.width,
+				height: rotatedMov.height,
+				audioCodec: 'aac',
+				probeError: null
+			})
+		).toEqual([]);
+
+		// Legacy stream tag rotation (-90 / 270) also swaps width & height
+		expect(resolveDisplayDimensions({ width: 1080, height: 1920, tags: { rotate: '-90' } })).toEqual({
+			width: 1920,
+			height: 1080
+		});
+		expect(resolveDisplayDimensions({ width: 1920, height: 1080, side_data_list: [{ rotation: 180 }] })).toEqual({
+			width: 1920,
+			height: 1080
+		});
+
+		// Genuine vertical 1080p / 720p video is Vertical only (not Below 720p)
+		expect(
+			computeContextFlags({
+				title: 'Vertical HD',
+				durationSeconds: 180,
+				width: 1080,
+				height: 1920,
+				audioCodec: 'aac',
+				probeError: null
+			})
+		).toEqual(['vertical_aspect']);
+		expect(
+			computeContextFlags({
+				title: 'Vertical 720p',
+				durationSeconds: 180,
+				width: 720,
+				height: 1280,
+				audioCodec: 'aac',
+				probeError: null
+			})
+		).toEqual(['vertical_aspect']);
+
+		// True SD video still flags below_720p
+		expect(
+			computeContextFlags({
+				title: 'SD Clip',
+				durationSeconds: 180,
+				width: 640,
+				height: 480,
+				audioCodec: 'aac',
+				probeError: null
+			})
+		).toEqual(['below_720p']);
 	});
 });

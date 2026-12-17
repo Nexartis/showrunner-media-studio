@@ -15,6 +15,7 @@
  * Lives under `$lib/server`, so SvelteKit refuses to bundle it into the client.
  */
 import type { Cookies } from '@sveltejs/kit';
+import { areWebvhDidsEquivalent } from '../did/ocme-did';
 
 export const STUDIO_SHOWRUNNER_COOKIE = 'studio_showrunner_v2';
 
@@ -146,9 +147,9 @@ export function selectionMatchesBinding(
 	const bindingDid = binding.did.trim();
 	const bindingSiteDid = binding.siteDid.trim();
 	const expectedSiteDid = typeof siteDid === 'string' ? siteDid.trim() : '';
-	if (bindingDid && bindingDid !== selection.did) return false;
+	if (bindingDid && !areWebvhDidsEquivalent(bindingDid, selection.did)) return false;
 	if (expectedSiteDid) {
-		if (!bindingSiteDid || bindingSiteDid !== expectedSiteDid) return false;
+		if (!bindingSiteDid || !areWebvhDidsEquivalent(bindingSiteDid, expectedSiteDid)) return false;
 		return Boolean(bindingDid || bindingSiteDid);
 	}
 	// Identity-only comparison when no directory site is known.

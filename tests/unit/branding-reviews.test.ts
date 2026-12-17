@@ -185,6 +185,35 @@ describe('branding review store', () => {
 
 		const cleared = store.upsert({ ...base(), isPremiere: false });
 		expect(cleared.isPremiere).toBe(false);
+		expect(cleared.contentTags).toEqual([]);
+
+		const tagged = store.upsert({
+			...base(),
+			contentTags: ['short_film', 'episodic_short', 'short_film']
+		});
+		expect(tagged.contentTags).toEqual(['short_film', 'episodic_short']);
+		expect(store.get(base().sourceSha256)?.contentTags).toEqual(['short_film', 'episodic_short']);
+
+		expect(() => store.upsert({ ...base(), contentTags: ['not_a_real_tag'] })).toThrow(
+			'Unknown content tag'
+		);
+
+		const dismissed = store.upsert({
+			...base(),
+			dismissedFlags: ['vertical_aspect', 'below_720p', 'vertical_aspect']
+		});
+		expect(dismissed.dismissedFlags).toEqual(['vertical_aspect', 'below_720p']);
+		expect(store.get(base().sourceSha256)?.dismissedFlags).toEqual(['vertical_aspect', 'below_720p']);
+
+		const restored = store.upsert({
+			...base(),
+			dismissedFlags: ['below_720p']
+		});
+		expect(restored.dismissedFlags).toEqual(['below_720p']);
+
+		expect(() => store.upsert({ ...base(), dismissedFlags: ['not_a_real_flag'] })).toThrow(
+			'Unknown context flag'
+		);
 		store.close();
 	});
 });

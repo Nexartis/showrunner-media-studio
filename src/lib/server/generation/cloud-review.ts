@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+import { areWebvhDidsEquivalent } from '../../did/ocme-did';
+
 export type CloudReviewDecision = 'approve' | 'reject';
 export type CloudProjectionStatus = 'visible' | 'pending';
 
@@ -615,10 +617,13 @@ export class D1CloudReviewControlPlane implements CloudReviewControlPlane {
 			);
 		}
 		if (
-			(current.contentDid !== undefined && current.contentDid !== input.contentDid) ||
+			(current.contentDid !== undefined &&
+				current.contentDid !== input.contentDid &&
+				!areWebvhDidsEquivalent(current.contentDid, input.contentDid)) ||
 			(current.mediaDid !== undefined &&
 				input.mediaDid !== undefined &&
-				current.mediaDid !== input.mediaDid)
+				current.mediaDid !== input.mediaDid &&
+				!areWebvhDidsEquivalent(current.mediaDid, input.mediaDid))
 		) {
 			throw new CloudReviewError(
 				'cloud_review_conflict',

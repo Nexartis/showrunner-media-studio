@@ -48,7 +48,7 @@
 
 	let splitMode = $state<'pro-rata' | 'equal'>('pro-rata');
 	let curatorReservePercent = $state(10);
-	let registryDomain = $state('prod.ocmeregistry.com');
+	let registryDomain = $state('did.ocmeregistry.com');
 
 	let saveStatus = $state<'saved' | 'saving' | 'dirty'>('saved');
 	let hydrated = $state(false);
@@ -217,7 +217,7 @@
 	});
 
 	function resetDefaults() {
-		registryDomain = 'prod.ocmeregistry.com';
+		registryDomain = 'did.ocmeregistry.com';
 		splitMode = 'pro-rata';
 		curatorReservePercent = 10;
 		saveSettings();
@@ -323,7 +323,7 @@
 			}
 			backendApiKeyDraft = '';
 			confirmClearBackendKey = false;
-			backendStatusTone = 'ok';
+			backendStatusTone = body.backend.ready ? 'ok' : 'error';
 			backendStatusText = body.backend.statusNote;
 			showToast('Agent OS backend saved.');
 		} catch (cause) {
@@ -1057,7 +1057,7 @@
 							class="btn-chip"
 							onclick={() => onOpenConnectAgent('brain')}
 						>
-							Sign in to AI Brain (OpenRouter / Ollama / Claude)
+							Choose AI provider or test Nexartis AI Gateway
 						</button>
 					{/if}
 					<button
@@ -1097,6 +1097,7 @@
 									backendStatusText = '';
 								}}
 							>
+								<option value="nexartis">Nexartis AI Gateway (Default)</option>
 								<option value="gemini">Google Gemini (Direct REST + Tool Calling)</option>
 								<option value="openrouter">OpenRouter (Multi-Model Tool Calling)</option>
 								<option value="local">Local Director (Instant Rule Commands)</option>
@@ -1184,7 +1185,7 @@
 							<button
 								type="button"
 								class="btn-secondary"
-								disabled={backendBusy}
+								disabled={backendBusy || backendProviderDraft !== agentBackend.provider}
 								onclick={() => void testAgentBackendSettings()}
 							>
 								Test Connection

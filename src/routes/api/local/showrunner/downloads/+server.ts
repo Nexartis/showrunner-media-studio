@@ -88,7 +88,10 @@ export const POST: RequestHandler = async (event) => {
 	}
 
 	if (action === 'clear_finished') {
-		return json({ ok: true, ...manager.clearFinished() }, { headers: NO_STORE });
+		const onlyErrorCodes = Array.isArray(body.onlyErrorCodes)
+			? body.onlyErrorCodes.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+			: undefined;
+		return json({ ok: true, ...manager.clearFinished(onlyErrorCodes ? { onlyErrorCodes } : undefined) }, { headers: NO_STORE });
 	}
 
 	if (action === 'open_folder') {

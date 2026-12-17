@@ -21,6 +21,7 @@ const NO_STORE = { 'cache-control': 'no-store' } as const;
 const putSchema = z.object({
 	provider: z
 		.enum([
+			'nexartis',
 			'gemini',
 			'openrouter',
 			'anthropic',

@@ -446,6 +446,185 @@ export function buildCollectionStandardArgs(options) {
 }
 
 /**
+ * @param {{
+ *   source: string;
+ *   outputFile: string;
+ *   durationSeconds: number;
+ *   logoPath?: string | null;
+ *   fontPath: string;
+ *   encoder?: import('../src/lib/finishing/contracts.ts').FinishingEncoder | string;
+ *   attribution?: { title?: string; creator?: string; platform?: string; handles?: string };
+ * }} options
+ */
+export function buildShortEpisodicArgs(options) {
+	const {
+		source,
+		outputFile,
+		durationSeconds,
+		logoPath,
+		fontPath,
+		encoder,
+		attribution
+	} = options;
+	// Short Film / Episodic Short broadcast treatment (1920x1080):
+	// Distinct from music videos (which use 3-line stacked lower-left credits) so viewers
+	// are immediately cued that this is narrative/short-film/episodic programming:
+	// - Single horizontal line anchored at bottom center:
+	//     Creator name | Video Title | social handle
+	// - Intro & Outro motion (identical):
+	//     slides in from off-screen right (0.6s cubic ease-out) -> holds centered (7.0s)
+	//     -> slides out off-screen left (0.6s cubic ease-in).
+	// - Official top-right AIMVS channel mark retained for broadcast continuity.
+	const W = 1920;
+	const H = 1080;
+	const logoWidth = 196;
+	const logoRightMargin = 36;
+	const logoTopMargin = 32;
+	const baseFontSize = 44;
+	const baselineY = 1032;
+
+	const creator = String(attribution?.creator ?? '').trim();
+	const title = String(attribution?.title ?? '').trim();
+	const rawHandles = String(attribution?.handles ?? '').trim();
+	const rawPlatform = String(attribution?.platform ?? '').trim().replace(/:$/u, '');
+	let socialPart = '';
+	if (rawHandles) {
+		const primaryHandle = rawHandles
+			.split(/\r?\n/u)
+			.map((part) => part.trim())
+			.filter(Boolean)[0];
+		if (primaryHandle) {
+			socialPart = /^(?:X|IG|YT|TikTok|Suno|Udio|YouTube|Instagram|Spotify|FB):/u.test(primaryHandle)
+				? primaryHandle
+				: rawPlatform
+					? `${rawPlatform}: ${primaryHandle}`
+					: primaryHandle;
+		}
+	}
+
+	const parts = [creator, title, socialPart]
+		.map((part) => sanitizeBroadcastText(part, 72))
+		.filter(Boolean);
+	const rawLine = parts.join(' | ');
+	const escLine = escapeCollectionDrawtext(rawLine);
+
+	// Auto-fit single line inside 1720px safe horizontal width (100px side margins at 1080p)
+	const lineFontSize =
+		rawLine.length > 68
+			? Math.max(24, Math.round(baseFontSize * (68 / rawLine.length)))
+			: baseFontSize;
+
+	const slideIn = 0.6;
+	const hold = 7.0;
+	const slideOut = 0.6;
+	const fullWindow = slideIn + hold + slideOut; // 8.2s
+
+	const dur = Math.max(1.5, Number(durationSeconds) || 0);
+	const introEnd = Math.min(fullWindow, dur);
+	const introSlideInEnd = Math.min(slideIn, introEnd * 0.25);
+	const introHoldEnd = Math.max(introSlideInEnd, introEnd - Math.min(slideOut, introEnd * 0.25));
+	const introOutDur = Math.max(0.1, introEnd - introHoldEnd);
+	const introInDur = Math.max(0.1, introSlideInEnd);
+
+	const hasOutro = dur >= introEnd + 2.0;
+	const outroStart = hasOutro ? Math.max(introEnd + 0.5, dur - fullWindow) : dur;
+	const outroDur = hasOutro ? dur - outroStart : 0;
+	const outroSlideInDur = hasOutro ? Math.min(slideIn, outroDur * 0.25) : slideIn;
+	const outroSlideOutDur = hasOutro ? Math.min(slideOut, outroDur * 0.25) : slideOut;
+	const outroSlideInEnd = outroStart + outroSlideInDur;
+	const outroHoldEnd = Math.max(outroSlideInEnd, dur - outroSlideOutDur);
+
+	/** @param {number} n */
+	const f = (n) => n.toFixed(3);
+	/**
+	 * @param {number} t0
+	 * @param {number} t1
+	 * @param {number} t2
+	 * @param {number} inDur
+	 * @param {number} outDur
+	 */
+	const slideWindowX = (t0, t1, t2, inDur, outDur) =>
+		`if(lt(t,${f(t1)}),((w-tw)/2)+(w-((w-tw)/2))*pow(1-((t-${f(t0)})/${f(inDur)}),3),if(lt(t,${f(t2)}),(w-tw)/2,((w-tw)/2)-(((w-tw)/2)+tw)*pow((t-${f(t2)})/${f(outDur)},3)))`;
+
+	const introXExpr = slideWindowX(0, introSlideInEnd, introHoldEnd, introInDur, introOutDur);
+	const xExpr = hasOutro
+		? `if(lte(t,${f(introEnd)}),${introXExpr},${slideWindowX(outroStart, outroSlideInEnd, outroHoldEnd, outroSlideInDur, outroSlideOutDur)})`
+		: introXExpr;
+	const enableExpr = hasOutro
+		? `between(t,0,${f(introEnd)})+between(t,${f(outroStart)},${f(dur)})`
+		: `between(t,0,${f(introEnd)})`;
+
+	const escapedFont = escapeFilterFilePath(fontPath);
+	const drawFilter = rawLine
+		? `drawtext=fontfile=${escapedFont}:expansion=none:text='${escLine}':x='${xExpr}':y=${baselineY}-ascent:fontsize=${lineFontSize}:fontcolor=white:shadowx=2:shadowy=2:shadowcolor=black@0.55:enable='${enableExpr}'`
+		: '';
+
+	const filterStages = [
+		`[0:V:0]setpts=PTS-STARTPTS,scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[base]`
+	];
+	let current = 'base';
+	const hasLogo = Boolean(logoPath && existsSync(logoPath));
+	if (hasLogo) {
+		filterStages.push(
+			`[1:v]scale=${logoWidth}:-2:flags=lanczos,format=rgba,colorchannelmixer=aa=0.95[logo]`,
+			`[${current}][logo]overlay=x=W-w-${logoRightMargin}:y=${logoTopMargin}[bugged]`
+		);
+		current = 'bugged';
+	}
+	if (drawFilter) {
+		filterStages.push(`[${current}]${drawFilter},format=yuv420p[vout]`);
+	} else {
+		filterStages.push(`[${current}]format=yuv420p[vout]`);
+	}
+
+	const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-i', source];
+	if (hasLogo && logoPath) args.push('-i', logoPath);
+	args.push('-filter_complex', filterStages.join(';'), '-map', '[vout]', '-map', '0:a?');
+	if (encoder === 'mac-hardware-h264') {
+		args.push('-c:v', 'h264_videotoolbox', '-b:v', '12M', '-maxrate', '16M', '-bufsize', '24M');
+	} else {
+		args.push('-c:v', 'libx264', '-preset', 'medium', '-crf', '18');
+	}
+	args.push(
+		'-pix_fmt',
+		'yuv420p',
+		'-colorspace',
+		'bt709',
+		'-color_primaries',
+		'bt709',
+		'-color_trc',
+		'bt709',
+		'-color_range',
+		'tv',
+		'-c:a',
+		'aac',
+		'-ac',
+		'2',
+		'-b:a',
+		'192k',
+		'-ar',
+		'48000',
+		'-metadata',
+		'comment=Finished by Showrunner Media Studio (Short Film / Episodic Short)',
+		'-movflags',
+		'+faststart',
+		'-f',
+		'mp4',
+		outputFile
+	);
+	return {
+		args,
+		width: W,
+		height: H,
+		overlays: [
+			...(hasLogo ? ['aimvs-channel-mark'] : []),
+			'showrunner-short-episodic-opening-slide',
+			...(hasOutro ? ['showrunner-short-episodic-closing-slide'] : [])
+		]
+	};
+}
+
+/**
  * Render one source video through the AIMVS finishing template.
  * Returns the delivery path, its digest, and the template's overlay ids.
  * @param {{
@@ -504,32 +683,34 @@ export function brandVideo(options) {
 	const ffmpegBin = resolveBinary('MEDIA_STUDIO_FFMPEG_PATH', 'ffmpeg');
 	const tmpOutputFile = `${outputFile}.${process.pid}.${randomBytes(4).toString('hex')}.tmp.mp4`;
 
-	if (presetId === 'collection-standard' || presetId === 'bumper') {
+	if (presetId === 'collection-standard' || presetId === 'bumper' || presetId === 'short-episodic') {
+		const isShortEpisodic = presetId === 'short-episodic';
 		const handleOnly = presetId === 'bumper';
+		/** @param {import('../src/lib/finishing/contracts.ts').FinishingEncoder} enc */
+		const buildArgs = (enc) =>
+			isShortEpisodic
+				? buildShortEpisodicArgs({
+						source,
+						outputFile: tmpOutputFile,
+						durationSeconds: probe.durationSeconds,
+						logoPath,
+						fontPath: poppinsPrimary,
+						encoder: enc,
+						attribution: options.attribution
+					})
+				: buildCollectionStandardArgs({
+						source,
+						outputFile: tmpOutputFile,
+						durationSeconds: probe.durationSeconds,
+						logoPath,
+						fontPath: poppinsPrimary,
+						encoder: enc,
+						attribution: options.attribution,
+						handleOnly
+					});
 		try {
-			const built = buildCollectionStandardArgs({
-				source,
-				outputFile: tmpOutputFile,
-				durationSeconds: probe.durationSeconds,
-				logoPath,
-				fontPath: poppinsPrimary,
-				encoder,
-				attribution: options.attribution,
-				handleOnly
-			});
-			const fallbackBuilt =
-				encoder === 'mac-hardware-h264'
-					? buildCollectionStandardArgs({
-							source,
-							outputFile: tmpOutputFile,
-							durationSeconds: probe.durationSeconds,
-							logoPath,
-							fontPath: poppinsPrimary,
-							encoder: 'software-h264',
-							attribution: options.attribution,
-							handleOnly
-						})
-					: null;
+			const built = buildArgs(encoder);
+			const fallbackBuilt = encoder === 'mac-hardware-h264' ? buildArgs('software-h264') : null;
 			runFfmpegWithRecovery(
 				ffmpegBin,
 				built.args,
@@ -568,7 +749,11 @@ export function brandVideo(options) {
 				width: built.width,
 				height: built.height,
 				durationSeconds: probe.durationSeconds,
-				template: handleOnly ? 'aimvs-bumper-v1' : 'aimvs-collection-standard-v3',
+				template: isShortEpisodic
+					? 'aimvs-short-episodic-v1'
+					: handleOnly
+						? 'aimvs-bumper-v1'
+						: 'aimvs-collection-standard-v3',
 				overlays: built.overlays
 			};
 		} finally {

@@ -42,6 +42,7 @@
 		"sidecar:stop": "node scripts/sidecar-lifecycle.mjs stop",
 		"sidecar:restart": "node scripts/sidecar-lifecycle.mjs restart",
 		"sidecar:status": "node scripts/sidecar-lifecycle.mjs status",
+		"codrive:provision": "tsx scripts/provision-codrive.mts",
 		"doctor:local": "node scripts/local-doctor.mjs",
 		"project:export": "node scripts/project-transfer.mjs export",
 		"project:import": "node scripts/project-transfer.mjs import",
@@ -68,6 +69,7 @@
 		"test:mcp": "vitest run tests/unit/mcp-media-studio.test.ts",
 		"test:mcp:flow": "tsx scripts/test-mcp-compilation-flow.mjs",
 		"test:showrunner:automation": "tsx scripts/run-showrunner-automation.mjs",
+		"test:codrive:gateway": "tsx scripts/test-codrive-gateway.mts",
 		"test:e2e": "playwright test",
 		"test:e2e:local": "playwright test",
 		"test:e2e:auth": "playwright test --config playwright.auth.config.ts",
@@ -95,7 +97,7 @@
 		"config:verify": "node scripts/config-verify.mjs --static",
 		"config:verify:deploy": "node scripts/config-verify.mjs --env prod",
 		"deploy:prod:guard": "node scripts/config-verify.mjs --env prod",
-		"docs:links": "node scripts/docs-link-check.mjs README.md docs/architecture/api-surface.md docs/operations/weekly-broadcast-runbook.md docs/delivery/studio-independent-audit-2026-11-14.md",
+		"docs:links": "node scripts/docs-link-check.mjs README.md docs/architecture/api-surface.md docs/architecture/media-studio-2.0.md docs/operations/weekly-broadcast-runbook.md",
 		"handoff:validate": "node scripts/playlist-handoff.mjs"
 	},
 	"dependencies": {
@@ -141,7 +143,7 @@
 		"tsx": "4.22.0",
 		"typescript": "6.0.3",
 		"typescript-eslint": "8.68.0",
-		"vite": "8.2.4",
+		"vite": "8.2.6",
 		"vitest": "4.1.12",
 		"wrangler": "4.125.0"
 	},

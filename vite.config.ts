@@ -124,7 +124,8 @@ export default defineConfig(({ command }) => ({
 	// Desktop runtime build: bundle every JS dependency into the server output so
 	// the artifact needs no node_modules on the target machine. Only native
 	// addons stay external (they cannot be bundled) and ship beside the build.
-	...(process.env.STUDIO_ADAPTER === 'node'
+	// In dev, let Node load CommonJS dependencies like Dexie through its native loader.
+	...(command === 'build' && process.env.STUDIO_ADAPTER === 'node'
 		? {
 				// Bundle every JS dependency, but keep the two NATIVE addons external:
 				// bundling them breaks their own binding resolution. They ship as a
@@ -133,7 +134,9 @@ export default defineConfig(({ command }) => ({
 				// dependencies stay external. A boolean would leave JS dependencies
 				// outside the self-contained desktop runtime.
 				ssr: {
-					noExternal: [/^(?!sharp$|better-sqlite3$|@huggingface\/transformers$|onnxruntime-node$).+/],
+					noExternal: [
+						/^(?!sharp$|better-sqlite3$|@huggingface\/transformers$|onnxruntime-node$).+/
+					],
 					external: ['sharp', 'better-sqlite3', '@huggingface/transformers', 'onnxruntime-node']
 				}
 			}

@@ -6,6 +6,7 @@
 	import { Button } from '$lib/components/ui';
 	import { VideoScrubOverlay, WorkspaceHeader } from '$lib/components/shared';
 	import StudioIcon from '$lib/components/ui/StudioIcon.svelte';
+	import type { BrandingContentTag, BrandingContextFlag } from '$lib/server/branding-reviews';
 	import type { BrandingReviewItem, RebrandJob } from '$lib/server/branding-service';
 	import type { AutopilotSnapshot } from '$lib/server/showrunner-autopilot';
 	import type { SignalDeskHealth } from '$lib/server/research-validation';
@@ -56,6 +57,10 @@
 		| 'no_handle'
 		| 'flagged'
 		| 'premiere'
+		| 'bumper'
+		| 'short_film'
+		| 'episodic_short'
+		| 'advisory'
 		| 'held'
 		| 'approved'
 		| 'branded'
@@ -68,12 +73,76 @@
 		{ id: 'no_handle', label: 'No handle' },
 		{ id: 'flagged', label: 'Flagged' },
 		{ id: 'premiere', label: 'Premieres' },
+		{ id: 'bumper', label: 'Bumpers' },
+		{ id: 'short_film', label: 'Short films' },
+		{ id: 'episodic_short', label: 'Episodic shorts' },
+		{ id: 'advisory', label: 'Advisory' },
 		{ id: 'held', label: 'Held' },
 		{ id: 'approved', label: 'Approved' },
 		{ id: 'branded', label: 'Branded' },
 		{ id: 'all', label: 'All' },
 		{ id: 'test', label: 'Test' }
 	];
+
+	const CONTENT_TAG_OPTIONS: Array<{ id: BrandingContentTag; label: string; title: string }> = [
+		{
+			id: 'bumper',
+			label: 'Bumper',
+			title: 'Tag as Bumper (≤30s clips use handle-only branding template)'
+		},
+		{
+			id: 'short_film',
+			label: 'Short Film',
+			title: 'Tag as Short Film for Show Compiler, Deep Catalog, and Showrunner metadata'
+		},
+		{
+			id: 'episodic_short',
+			label: 'Episodic Short',
+			title: 'Tag as Episodic Short for Show Compiler, Deep Catalog, and Showrunner metadata'
+		},
+		{
+			id: 'drug_use',
+			label: 'Drug Use',
+			title: 'Content warning: drug or cannabis use — visible in Show Compiler for programming'
+		},
+		{
+			id: 'explicit_language',
+			label: 'Explicit Language',
+			title: 'Content warning: strong or explicit language — visible in Show Compiler for programming'
+		},
+		{
+			id: 'suggestive_nudity',
+			label: 'Partial Nudity',
+			title: 'Content warning: suggestive themes or partial nudity — visible in Show Compiler for programming'
+		},
+		{
+			id: 'sexually_explicit',
+			label: 'Sexually Explicit',
+			title: 'Content warning: sexually explicit content — visible in Show Compiler for programming'
+		},
+		{
+			id: 'violence',
+			label: 'Violence',
+			title: 'Content warning: violence or graphic imagery — visible in Show Compiler for programming'
+		}
+	];
+	const ADVISORY_TAG_SET = new Set<BrandingContentTag>([
+		'drug_use',
+		'explicit_language',
+		'suggestive_nudity',
+		'sexually_explicit',
+		'violence'
+	]);
+	const CONTENT_TAG_LABEL: Record<BrandingContentTag, string> = {
+		bumper: 'Bumper',
+		short_film: 'Short Film',
+		episodic_short: 'Episodic Short',
+		drug_use: 'Drug Use',
+		explicit_language: 'Explicit Language',
+		suggestive_nudity: 'Partial Nudity',
+		sexually_explicit: 'Sexually Explicit',
+		violence: 'Violence'
+	};
 
 	const RESEARCH_READY = new Set(['verified', 'needs_review']);
 	const RESEARCH_STATUS_LABEL: Record<string, string> = {
@@ -268,7 +337,9 @@
 			item.decision,
 			item.note,
 			item.reviewerName,
-			Boolean(item.isPremiere)
+			Boolean(item.isPremiere),
+			[...(item.contentTags ?? [])].sort(),
+			[...(item.dismissedFlags ?? [])].sort()
 		]);
 	}
 
@@ -291,12 +362,29 @@
 				return false;
 			if (filter === 'held' && item.decision !== 'held') return false;
 			if (filter === 'premiere' && !item.isPremiere) return false;
+			if (
+				filter === 'bumper' &&
+				item.label.template !== 'bumper' &&
+				!(item.contentTags ?? []).includes('bumper')
+			)
+				return false;
+			if (filter === 'short_film' && !(item.contentTags ?? []).includes('short_film')) return false;
+			if (filter === 'episodic_short' && !(item.contentTags ?? []).includes('episodic_short'))
+				return false;
+			if (
+				filter === 'advisory' &&
+				!(item.contentTags ?? []).some((t) => ADVISORY_TAG_SET.has(t))
+			)
+				return false;
 			if (filter === 'approved' && item.decision !== 'approved') return false;
 			if (filter === 'flagged' && (!isFlagged(item) || item.decision === 'approved')) return false;
 			if (filter === 'test' && !item.isTest) return false;
 			if (filter !== 'test' && item.isTest) return false;
 			if (!needle) return true;
-			return `${item.label.title} ${item.label.artist} ${item.label.handle} ${item.fileName}`
+			const tagText = (item.contentTags ?? [])
+				.map((t) => `${t} ${CONTENT_TAG_LABEL[t] ?? t}`)
+				.join(' ');
+			return `${item.label.title} ${item.label.artist} ${item.label.handle} ${item.fileName} ${tagText}`
 				.toLowerCase()
 				.includes(needle);
 		});
@@ -326,6 +414,18 @@
 			),
 			flagged: count((item) => !item.isTest && isFlagged(item) && item.decision !== 'approved'),
 			premiere: count((item) => !item.isTest && Boolean(item.isPremiere)),
+			bumper: count(
+				(item) =>
+					!item.isTest &&
+					(item.label.template === 'bumper' || (item.contentTags ?? []).includes('bumper'))
+			),
+			short_film: count((item) => !item.isTest && (item.contentTags ?? []).includes('short_film')),
+			episodic_short: count(
+				(item) => !item.isTest && (item.contentTags ?? []).includes('episodic_short')
+			),
+			advisory: count(
+				(item) => !item.isTest && (item.contentTags ?? []).some((t) => ADVISORY_TAG_SET.has(t))
+			),
 			held: count((item) => !item.isTest && item.decision === 'held'),
 			approved: count((item) => !item.isTest && item.decision === 'approved'),
 			branded: count((item) => !item.isTest && Boolean(item.brandedPath)),
@@ -519,11 +619,16 @@
 	const progressPct = $derived(
 		effectiveDuration > 0 ? Math.min(100, Math.max(0, (currentTime / effectiveDuration) * 100)) : 0
 	);
+	const isShortEpisodicActive = $derived(
+		selectedItem?.label.template === 'short-episodic' ||
+			(selectedItem?.contentTags ?? []).some((t) => t === 'short_film' || t === 'episodic_short')
+	);
+	const creditWindowSec = $derived(isShortEpisodicActive ? 8.2 : 5);
 	const introWindowPct = $derived(
-		effectiveDuration > 0 ? Math.min(20, (5 / effectiveDuration) * 100) : 0
+		effectiveDuration > 0 ? Math.min(25, (creditWindowSec / effectiveDuration) * 100) : 0
 	);
 	const outroWindowPct = $derived(
-		effectiveDuration > 0 ? Math.min(20, (5 / effectiveDuration) * 100) : 0
+		effectiveDuration > 0 ? Math.min(25, (creditWindowSec / effectiveDuration) * 100) : 0
 	);
 
 	function warnUnsaved(event: BeforeUnloadEvent): void {
@@ -664,8 +769,13 @@
 	}
 
 	function jumpOutroLabel(): void {
-		// Position ~5.5s before end so the operator sees the closing label fade cleanly in at -5.0s
-		seekPreview(-5.5, 'Outro · -5.5s', true);
+		if (isShortEpisodicActive) {
+			// Position ~8.4s before end so the operator sees the full right->center->7s hold->left outro slide
+			seekPreview(-8.4, 'Outro · -8.4s', true);
+		} else {
+			// Position ~5.5s before end so the operator sees the closing label fade cleanly in at -5.0s
+			seekPreview(-5.5, 'Outro · -5.5s', true);
+		}
 	}
 
 	function togglePlayPause(): void {
@@ -1273,6 +1383,119 @@
 		}
 	}
 
+	async function toggleContentTag(item: BrandingReviewItem, tag: BrandingContentTag): Promise<void> {
+		const prevTags = item.contentTags ?? [];
+		const prevTemplate = item.label.template;
+		const hasTag = prevTags.includes(tag);
+		const nextTags: BrandingContentTag[] = hasTag
+			? prevTags.filter((t) => t !== tag)
+			: [...prevTags, tag];
+		const hasBumperTag = nextTags.includes('bumper');
+		const hasNarrativeTag =
+			nextTags.includes('short_film') || nextTags.includes('episodic_short');
+		const nextTemplate =
+			tag === 'bumper'
+				? hasBumperTag
+					? 'bumper'
+					: prevTemplate === 'bumper'
+						? hasNarrativeTag
+							? 'short-episodic'
+							: 'collection-standard'
+						: prevTemplate
+				: hasNarrativeTag && (!prevTemplate || prevTemplate === 'collection-standard')
+					? 'short-episodic'
+					: !hasNarrativeTag && prevTemplate === 'short-episodic'
+						? 'collection-standard'
+						: prevTemplate;
+		const updated: BrandingReviewItem = {
+			...item,
+			contentTags: nextTags,
+			label: { ...item.label, template: nextTemplate },
+			saved: false
+		};
+		items = items.map((row) => (row.sourceSha256 === item.sourceSha256 ? updated : row));
+		const ok = await saveItem(updated, updated.decision, { silent: true });
+		const label = CONTENT_TAG_LABEL[tag];
+		const tagDetail =
+			tag === 'bumper'
+				? 'handle-only bumper lower-third'
+				: tag === 'short_film' || tag === 'episodic_short'
+					? 'bottom-center 7s slide lower-third'
+					: 'content advisory tag';
+		if (ok) {
+			flashSeekPulse(hasTag ? `${label} off` : label);
+			showToast(
+				hasTag
+					? `Removed ${label} tag from "${item.label.title}".`
+					: `Tagged "${item.label.title}" as ${label} (${tagDetail}).`
+			);
+		} else {
+			items = items.map((row) =>
+				row.sourceSha256 === item.sourceSha256
+					? { ...row, contentTags: prevTags, label: { ...row.label, template: prevTemplate } }
+					: row
+			);
+		}
+	}
+
+	async function dismissContextFlag(item: BrandingReviewItem, flag: string): Promise<void> {
+		const typedFlag = flag as BrandingContextFlag;
+		const prevFlags = item.contextFlags ?? [];
+		const prevDismissed = item.dismissedFlags ?? [];
+		if (prevDismissed.includes(typedFlag)) return;
+		const nextFlags = prevFlags.filter((f) => f !== flag);
+		const nextDismissed: BrandingContextFlag[] = [...prevDismissed, typedFlag];
+		const updated: BrandingReviewItem = {
+			...item,
+			contextFlags: nextFlags,
+			dismissedFlags: nextDismissed,
+			saved: false
+		};
+		items = items.map((row) => (row.sourceSha256 === item.sourceSha256 ? updated : row));
+		const ok = await saveItem(updated, updated.decision, { silent: true });
+		const label = CONTEXT_FLAG_LABEL[flag] ?? flag;
+		if (ok) {
+			flashSeekPulse(`Removed ${label}`);
+			showToast(`Removed "${label}" tag from "${item.label.title}".`);
+		} else {
+			items = items.map((row) =>
+				row.sourceSha256 === item.sourceSha256
+					? { ...row, contextFlags: prevFlags, dismissedFlags: prevDismissed }
+					: row
+			);
+		}
+	}
+
+	async function restoreContextFlag(
+		item: BrandingReviewItem,
+		flag: BrandingContextFlag
+	): Promise<void> {
+		const prevFlags = item.contextFlags ?? [];
+		const prevDismissed = item.dismissedFlags ?? [];
+		if (!prevDismissed.includes(flag)) return;
+		const nextDismissed = prevDismissed.filter((f) => f !== flag);
+		const nextFlags = prevFlags.includes(flag) ? prevFlags : [...prevFlags, flag];
+		const updated: BrandingReviewItem = {
+			...item,
+			contextFlags: nextFlags,
+			dismissedFlags: nextDismissed,
+			saved: false
+		};
+		items = items.map((row) => (row.sourceSha256 === item.sourceSha256 ? updated : row));
+		const ok = await saveItem(updated, updated.decision, { silent: true });
+		const label = CONTEXT_FLAG_LABEL[flag] ?? flag;
+		if (ok) {
+			flashSeekPulse(`Restored ${label}`);
+			showToast(`Restored "${label}" tag on "${item.label.title}".`);
+		} else {
+			items = items.map((row) =>
+				row.sourceSha256 === item.sourceSha256
+					? { ...row, contextFlags: prevFlags, dismissedFlags: prevDismissed }
+					: row
+			);
+		}
+	}
+
 	function savedDecision(item: BrandingReviewItem): BrandingReviewItem['decision'] {
 		const signature = baseline[item.sourceSha256];
 		if (!signature) return item.decision;
@@ -1314,6 +1537,8 @@
 					note: item.note,
 					reviewerName: item.reviewerName,
 					isPremiere: Boolean(item.isPremiere),
+					contentTags: item.contentTags ?? [],
+					dismissedFlags: item.dismissedFlags ?? [],
 					expectedUpdatedAt: item.updatedAt
 				})
 			});
@@ -1326,6 +1551,10 @@
 							saved: true,
 							decision: data.saved.decision,
 							isPremiere: Boolean(data.saved.isPremiere),
+							contentTags: Array.isArray(data.saved.contentTags) ? data.saved.contentTags : [],
+							dismissedFlags: Array.isArray(data.saved.dismissedFlags)
+								? data.saved.dismissedFlags
+								: [],
 							updatedAt: data.saved.updatedAt
 						}
 					: row
@@ -2399,8 +2628,36 @@
 									<span class="badge neutral">Unbranded</span>
 								{/if}
 								{#if selectedItem.isPremiere}
-									<span class="badge accent">★ Premiere</span>
+									<span class="badge accent badge-removable">
+										<span>★ Premiere</span>
+										<button
+											type="button"
+											class="badge-remove"
+											aria-label="Remove Premiere tag"
+											title="Remove Premiere tag"
+											disabled={savingSha === selectedItem.sourceSha256}
+											onclick={() => void togglePremiere(selectedItem)}
+										>
+											×
+										</button>
+									</span>
 								{/if}
+								{#each selectedItem.contentTags ?? [] as tag (tag)}
+									{@const tagLabel = CONTENT_TAG_LABEL[tag] ?? tag}
+									<span class="badge accent badge-removable">
+										<span>{tagLabel}</span>
+										<button
+											type="button"
+											class="badge-remove"
+											aria-label={`Remove ${tagLabel} tag`}
+											title={`Remove ${tagLabel} tag`}
+											disabled={savingSha === selectedItem.sourceSha256}
+											onclick={() => void toggleContentTag(selectedItem, tag)}
+										>
+											×
+										</button>
+									</span>
+								{/each}
 								{#if selectedItem.label.template === 'bumper'}
 									<span class="badge accent">Bumper · Handle only</span>
 								{/if}
@@ -2416,7 +2673,32 @@
 									{researchLabel(selectedItem.researchStatus)}
 								</span>
 								{#each selectedItem.contextFlags ?? [] as flag (flag)}
-									<span class="badge warn">{CONTEXT_FLAG_LABEL[flag] ?? flag}</span>
+									{@const flagLabel = CONTEXT_FLAG_LABEL[flag] ?? flag}
+									<span class="badge warn badge-removable">
+										<span>{flagLabel}</span>
+										<button
+											type="button"
+											class="badge-remove"
+											aria-label={`Remove ${flagLabel} tag`}
+											title={`Remove ${flagLabel} tag (marks as not true)`}
+											disabled={savingSha === selectedItem.sourceSha256}
+											onclick={() => void dismissContextFlag(selectedItem, flag)}
+										>
+											×
+										</button>
+									</span>
+								{/each}
+								{#each selectedItem.dismissedFlags ?? [] as flag (flag)}
+									{@const flagLabel = CONTEXT_FLAG_LABEL[flag] ?? flag}
+									<button
+										type="button"
+										class="badge dismissed"
+										disabled={savingSha === selectedItem.sourceSha256}
+										title={`Click to restore removed "${flagLabel}" tag`}
+										onclick={() => void restoreContextFlag(selectedItem, flag)}
+									>
+										↺ {flagLabel}
+									</button>
 								{/each}
 								{#if !selectedItem.label.handle.trim()}
 									<span class="badge warn">No handle</span>
@@ -2557,6 +2839,19 @@
 								>
 									{selectedItem.isPremiere ? '★ Premiere' : '☆ Premiere'}
 								</button>
+								{#each CONTENT_TAG_OPTIONS as tagOpt (tagOpt.id)}
+									{@const active = (selectedItem.contentTags ?? []).includes(tagOpt.id)}
+									<button
+										type="button"
+										class={active ? 'btn-premiere active' : 'btn-premiere'}
+										aria-pressed={active}
+										onclick={() => void toggleContentTag(selectedItem, tagOpt.id)}
+										disabled={savingSha === selectedItem.sourceSha256}
+										title={tagOpt.title}
+									>
+										{active ? `✓ ${tagOpt.label}` : `+ ${tagOpt.label}`}
+									</button>
+								{/each}
 								<button
 									type="button"
 									class="btn-approve"
@@ -2618,7 +2913,8 @@
 												)}
 										>
 											<option value="collection-standard">Collection Standard (Title, Artist, Handle)</option>
-											<option value="bumper">Bumper (Handle Only · &lt;45s)</option>
+											<option value="short-episodic">Short Film / Episodic Short (Bottom-Center Slide · 7s)</option>
+											<option value="bumper">Bumper (Handle Only · &le;30s)</option>
 											<option value="music-video">Music Video (Legacy Panel)</option>
 										</select>
 									</label>
@@ -2864,6 +3160,9 @@
 									{#if item.isPremiere}
 										<span class="mini-pill accent">★ Premiere</span>
 									{/if}
+									{#each item.contentTags ?? [] as tag (tag)}
+										<span class="mini-pill accent">{CONTENT_TAG_LABEL[tag] ?? tag}</span>
+									{/each}
 									{#if !item.label.handle.trim()}
 										<span class="mini-pill warn">No handle</span>
 									{/if}
@@ -3789,6 +4088,59 @@
 	.mini-pill {
 		padding: 0.08rem 0.38rem;
 		font-weight: 500;
+	}
+	.badge-removable {
+		gap: 0.25rem;
+		padding-right: 0.22rem;
+	}
+	.badge-remove {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 1rem;
+		height: 1rem;
+		padding: 0;
+		border: 0;
+		border-radius: var(--radius-full);
+		background: transparent;
+		color: inherit;
+		font-size: 0.78rem;
+		line-height: 1;
+		opacity: 0.72;
+		cursor: pointer;
+		transition:
+			opacity 120ms ease,
+			background-color 120ms ease;
+	}
+	.badge-remove:hover:not(:disabled),
+	.badge-remove:focus-visible {
+		opacity: 1;
+		background: var(--color-border-glass-strong);
+	}
+	.badge-remove:disabled {
+		opacity: 0.35;
+		cursor: not-allowed;
+	}
+	.badge.dismissed {
+		background: transparent;
+		border-style: dashed;
+		border-color: var(--color-border-subtle);
+		color: var(--color-text-muted);
+		text-decoration: line-through;
+		font-weight: 500;
+		cursor: pointer;
+		transition:
+			border-color 120ms ease,
+			color 120ms ease;
+	}
+	.badge.dismissed:hover:not(:disabled) {
+		border-color: var(--color-border-strong);
+		color: var(--color-text-secondary);
+		text-decoration: none;
+	}
+	.badge.dismissed:disabled {
+		opacity: 0.4;
+		cursor: not-allowed;
 	}
 	.badge.ok,
 	.mini-pill.ok {

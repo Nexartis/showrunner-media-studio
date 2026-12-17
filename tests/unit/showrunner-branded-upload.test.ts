@@ -42,7 +42,7 @@ describe('showrunner-branded-upload helpers', () => {
 			fileName: 'My Track [upload-XYZ987].mp4'
 		});
 		expect(resolveOriginalContentDid(fromFile)).toBe(
-			'did:webvh:prod.ocmeregistry.com:content:upload-XYZ987'
+			'did:webvh:did.ocmeregistry.com:content:upload-XYZ987'
 		);
 
 		const missing = makeReviewItem({

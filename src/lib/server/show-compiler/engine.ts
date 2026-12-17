@@ -18,6 +18,7 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { areWebvhDidsEquivalent, deriveFallbackMediaDid, didEquivalenceKey } from '../../did/ocme-did.ts';
 
 import { auditProgramming, compileProgram, isProgrammingBlocker } from '../../../../scripts/dj-sets-program.mts';
 import {
@@ -49,11 +50,18 @@ import {
 	type AnalyticsCompInput
 } from '../../show-compiler/analytics.ts';
 import { writeJsonAtomic } from '../atomic-file.ts';
-import { scanIncomingVideos } from '../branding-inventory.ts';
+import { resolveDisplayDimensions, scanIncomingVideos, type VideoStreamProbeLike } from '../branding-inventory.ts';
 import { brandingStore, resolveIncomingRoot } from '../branding-service.ts';
 import { resolveArtifactRoot, resolveMediaRoots } from '../media-boundary.ts';
 import { listExternalDriveEntries, probeExternalDriveVideo } from './external-drive.ts';
 import { getShowrunnerBrandedUploadManager } from '../showrunner-branded-upload.ts';
+import {
+	BRANDING_CONTENT_TAGS,
+	expandBrandingContentTagAliases,
+	normalizeBrandingContentTags,
+	openBrandingReviewStore,
+	resolveBrandingDatabasePath
+} from '../branding-reviews.ts';
 import {
 	fetchBroadcastChannels,
 	getShowrunnerWheelPublishManager
@@ -153,23 +161,32 @@ function probeLocalVideo(filePath: string): {
 	const ffprobeBin = process.env.MEDIA_STUDIO_FFPROBE_PATH?.trim() || 'ffprobe';
 	const res = spawnSync(
 		ffprobeBin,
-		['-v', 'error', '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height', '-of', 'json', filePath],
+		[
+			'-v',
+			'error',
+			'-show_entries',
+			'format=duration:stream=codec_type,codec_name,width,height:stream_tags=rotate:stream_side_data=rotation',
+			'-of',
+			'json',
+			filePath
+		],
 		{ encoding: 'utf8', timeout: 15_000 }
 	);
 	if (res.status !== 0 || !res.stdout) return null;
 	try {
 		const parsed = JSON.parse(res.stdout) as {
 			format?: { duration?: string };
-			streams?: Array<{ codec_type?: string; codec_name?: string; width?: number; height?: number }>;
+			streams?: Array<VideoStreamProbeLike & { codec_type?: string; codec_name?: string }>;
 		};
 		const durationSeconds = Number(parsed.format?.duration ?? 0);
 		if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return null;
 		const v = parsed.streams?.find((s) => s.codec_type === 'video');
 		const a = parsed.streams?.find((s) => s.codec_type === 'audio');
+		const display = resolveDisplayDimensions(v);
 		return {
 			durationSeconds,
-			width: v?.width,
-			height: v?.height,
+			width: display.width ?? undefined,
+			height: display.height ?? undefined,
 			codec: v?.codec_name,
 			audioCodec: a?.codec_name
 		};
@@ -203,6 +220,8 @@ const CORRECTION_TEXT_LIMITS: Record<string, number> = {
 	creatorName: 300,
 	creatorDid: 300,
 	contentDid: 300,
+	mediaDid: 300,
+	splitSheetDid: 300,
 	label: 200,
 	artist: 300,
 	genre: 120,
@@ -495,7 +514,8 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					(entry: any) =>
 						entry.id === item.id ||
 						(entry.sha256 === item.sha256 &&
-							entry.contentDid === item.contentDid &&
+							(entry.contentDid === item.contentDid ||
+								areWebvhDidsEquivalent(entry.contentDid, item.contentDid)) &&
 							realFile(entry.path) &&
 							statSync(entry.path).mtimeMs === entry.mtimeMs)
 				);
@@ -628,7 +648,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			};
 			for (const entry of parsed.items ?? []) {
 				if (
-					entry?.contentDid === contentDid &&
+					areWebvhDidsEquivalent(entry?.contentDid, contentDid) &&
 					typeof entry.mediaDid === 'string' &&
 					entry.mediaDid.startsWith('did:')
 				) {
@@ -731,7 +751,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					published: false
 				});
 				const match = (live.items as Array<{ contentDid?: string; mediaDid?: string }>).find(
-					(entry) => entry.contentDid === meta.contentDid && typeof entry.mediaDid === 'string' && entry.mediaDid.startsWith('did:')
+					(entry) =>
+						(entry.contentDid === meta.contentDid ||
+							areWebvhDidsEquivalent(entry.contentDid, meta.contentDid)) &&
+						typeof entry.mediaDid === 'string' &&
+						entry.mediaDid.startsWith('did:')
 				);
 				if (match?.mediaDid) mediaDid = match.mediaDid.trim();
 			} catch {
@@ -772,9 +796,9 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			}
 		}
 
-		// 4. Direct Showrunner media stream derived from contentDid (:content: -> :media:)
+		// 4. Direct Showrunner media stream derived from contentDid (SCID-safe fallback)
 		if (meta.contentDid && meta.contentDid.includes(':content:') && freshSession) {
-			const derivedMediaDid = meta.contentDid.replace(':content:', ':media:');
+			const derivedMediaDid = deriveFallbackMediaDid(meta.contentDid);
 			const derivedUrl = `${origin}/api/media/${encodeURIComponent(derivedMediaDid)}/stream`;
 			if (await probeCloudVideoUrl(derivedUrl, authHeaders, fetchImpl, freshSession)) {
 				return cacheAndReturn(derivedUrl, true);
@@ -942,6 +966,15 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			await op;
 		};
 
+		const hashFileSha256 = async (filePath: string): Promise<string> =>
+			await new Promise<string>((resolveHash, rejectHash) => {
+				const h = createHash('sha256');
+				const stream = createReadStream(filePath);
+				stream.on('data', (chunk) => h.update(chunk));
+				stream.on('error', rejectHash);
+				stream.on('end', () => resolveHash(h.digest('hex')));
+			});
+
 		for (const id of neededIds) {
 			const item = itemById.get(id);
 			if (!item) continue;
@@ -952,8 +985,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 			if (realFile(destPath)) {
 				const existingStat = await stat(destPath).catch(() => null);
 				if (existingStat && existingStat.size > 0) {
+					const hydratedSha = await hashFileSha256(destPath).catch(() => undefined);
 					await flushHydratedPatch(id, {
 						path: destPath,
+						...(hydratedSha ? { sha256: hydratedSha } : {}),
 						bytes: existingStat.size,
 						mtimeMs:
 							typeof item.mtimeMs === 'number' && Number.isFinite(item.mtimeMs)
@@ -1003,10 +1038,12 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					continue;
 				}
 				await rename(tmpPath, destPath);
+				const hydratedSha = await hashFileSha256(destPath).catch(() => undefined);
 				// Persist immediately per clip so background disk-hygiene sweeps protect
 				// freshly hydrated media while remaining clips in the compilation download.
 				await flushHydratedPatch(id, {
 					path: destPath,
+					...(hydratedSha ? { sha256: hydratedSha } : {}),
 					bytes: st.size,
 					// Preserve prior mtimeMs if present so plan.digest never shifts unexpectedly
 					mtimeMs: typeof item.mtimeMs === 'number' && Number.isFinite(item.mtimeMs) ? item.mtimeMs : st.mtimeMs
@@ -1511,13 +1548,21 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		]);
 		const info = statSync(draft);
 		const expectedFrames = expectedCompositeFrames(plan);
+		const hasXfade = Boolean(evidence?.hasVisualXfade) || expectedFrames !== Number(plan?.totalFrames ?? 0);
+		const frameTol = hasXfade ? 4 : 0;
+		const framesMatch =
+			evidence?.totalFrames === plan?.totalFrames ||
+			(typeof evidence?.totalFrames === 'number' &&
+				Math.abs(evidence.totalFrames - expectedFrames) <= frameTol);
+		const targetMatch =
+			evidence?.targetFrames === plan?.targetFrames || evidence?.targetFrames === expectedFrames;
 		const verified =
 			plan?.digest &&
 			evidence?.planDigest === plan.digest &&
 			evidence?.artifact?.bytes === info.size &&
 			evidence.artifact.mtimeMs === info.mtimeMs &&
-			(evidence.totalFrames === plan.totalFrames || evidence.totalFrames === expectedFrames) &&
-			(evidence.targetFrames === plan.targetFrames || evidence.targetFrames === expectedFrames);
+			framesMatch &&
+			targetMatch;
 		return {
 			rendered: true,
 			plan: verified ? plan : null,
@@ -1535,14 +1580,26 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	function expectedCompositeFrames(plan: any): number {
 		const segs = Array.isArray(plan?.segments) ? plan.segments : [];
 		if (segs.length === 0) return Number(plan?.totalFrames ?? 0);
-		let cur = 0;
+		// Mirror scripts/dj-sets-render-state.mts: skip pause segments and attach
+		// their frames to the preceding non-pause segment unless it uses visual xfade.
+		const entries: Array<{ frames: number; transitionOut: any }> = [];
 		for (let i = 0; i < segs.length; i += 1) {
-			const f = Number(segs[i]?.frameCount ?? 0);
-			if (i === 0) {
-				cur = f;
-				continue;
-			}
-			const prevTr = segs[i - 1]?.transitionOut;
+			const seg = segs[i];
+			if (seg?.kind === 'pause') continue;
+			const next = segs[i + 1];
+			const pauseFrames = next?.kind === 'pause' ? Number(next?.frameCount ?? 0) : 0;
+			const trOut = seg?.transitionOut;
+			const usesXfadeOut = Boolean(trOut?.visualEffect && trOut.visualEffect !== 'none');
+			entries.push({
+				frames: Number(seg?.frameCount ?? 0) + (usesXfadeOut ? 0 : pauseFrames),
+				transitionOut: trOut
+			});
+		}
+		if (entries.length === 0) return Number(plan?.totalFrames ?? 0);
+		let cur = entries[0]!.frames;
+		for (let i = 1; i < entries.length; i += 1) {
+			const f = entries[i]!.frames;
+			const prevTr = entries[i - 1]!.transitionOut;
 			const fx = prevTr?.visualEffect;
 			const rawXfade = Number(prevTr?.xfadeFrames ?? 0);
 			if (fx && fx !== 'none' && rawXfade > 0 && cur > 1 && f > 1) {
@@ -2018,12 +2075,10 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 	}
 
 	function resolveWorkerInvocation(kind: 'render' | 'master'): { prefixArgs: string[]; entryPath: string } {
-		if (RUNTIME_ROOT) {
-			const bundled = join(
-				RUNTIME_ROOT,
-				'workers',
-				kind === 'render' ? 'show-compiler-render.mjs' : 'show-compiler-master.mjs'
-			);
+		const workerFile = kind === 'render' ? 'show-compiler-render.mjs' : 'show-compiler-master.mjs';
+		const candidateRoots = [RUNTIME_ROOT, dirname(process.execPath)].filter((v): v is string => Boolean(v));
+		for (const root of candidateRoots) {
+			const bundled = join(root, 'workers', workerFile);
 			if (existsSync(bundled)) {
 				return { prefixArgs: [], entryPath: bundled };
 			}
@@ -2144,6 +2199,12 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				title: e.title,
 				creatorName: e.creatorName,
 				contentDid: e.contentDid,
+				...(e.mediaDid ? { mediaDid: e.mediaDid } : {}),
+				...(e.splitSheetId ? { splitSheetId: e.splitSheetId } : {}),
+				...(e.splitAllocationVersionId ? { splitAllocationVersionId: e.splitAllocationVersionId } : {}),
+				...(e.compiledContentHash ? { compiledContentHash: e.compiledContentHash } : {}),
+				...(e.compiledMediaHash ? { compiledMediaHash: e.compiledMediaHash } : {}),
+				...(e.sourceType ? { sourceType: e.sourceType } : {}),
 				durationSeconds: e.durationSeconds,
 				...(e.originAttribution ? { originAttribution: e.originAttribution } : {})
 			})),
@@ -2201,9 +2262,18 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 		const base = replacementCatalog(inputs);
 		const artifactRoot = resolveArtifactRoot(process.env as Record<string, unknown>);
 		const history = await readCachedBroadcastHistory(OUT);
+		const historyByEquiv = new Map<string, any>();
+		for (const [rawDid, stat] of Object.entries(history?.byContentDid ?? {})) {
+			historyByEquiv.set(rawDid, stat);
+			const eqKey = didEquivalenceKey(rawDid);
+			if (eqKey && !historyByEquiv.has(eqKey)) historyByEquiv.set(eqKey, stat);
+		}
 		const enrichedItems = await Promise.all(
 			(base.items ?? []).map(async (item: any) => {
-				const hist = item.contentDid ? history?.byContentDid?.[item.contentDid] : undefined;
+				const eqKey = item.contentDid ? didEquivalenceKey(item.contentDid) : '';
+				const hist = item.contentDid
+					? (historyByEquiv.get(item.contentDid) ?? (eqKey ? historyByEquiv.get(eqKey) : undefined))
+					: undefined;
 				const intel =
 					typeof item.sha256 === 'string'
 						? await readCachedMediaIntelligence(artifactRoot, item.sha256)
@@ -2606,15 +2676,17 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								try {
 									const stored = readStoredDesktopSession();
 									if (stored?.showrunnerBaseUrl) {
-										const fresh = await ensureFreshDesktopSession({ session: stored });
+										const fetchImpl = options.fetchFn ?? fetch;
+										const fresh = await ensureFreshDesktopSession({ session: stored, fetchFn: fetchImpl });
 										let activeSess = fresh.ok ? fresh.session : stored;
 										const baseUrl = (activeSess.showrunnerBaseUrl ?? '').replace(/\/+$/u, '');
 										// Primary source: /api/showrunner/content/list carries creatorDid + createdAt on every uploaded work
 										for (let page = 0; page < 6 && baseUrl; page++) {
-											const res = await fetch(
+											const res = await fetchImpl(
 												`${baseUrl}/api/showrunner/content/list?limit=200&offset=${page * 200}`,
 												{
 													headers: buildDesktopAuthHeaders(activeSess),
+													redirect: 'error',
 													signal: AbortSignal.timeout(10_000)
 												}
 											);
@@ -2640,10 +2712,11 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 										}
 										// Secondary source: assignments
 										for (let page = 0; page < 4 && baseUrl; page++) {
-											const res = await fetch(
+											const res = await fetchImpl(
 												`${baseUrl}/api/showrunner/assignments?limit=200&offset=${page * 200}`,
 												{
 													headers: buildDesktopAuthHeaders(activeSess),
+													redirect: 'error',
 													signal: AbortSignal.timeout(8_000)
 												}
 											);
@@ -2762,12 +2835,21 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									item.modifiedAt ||
 									undefined;
 								const isPremiere = Boolean(savedReview?.isPremiere);
+								const contentTags = savedReview?.contentTags ?? [];
+								const contentTagAliases = expandBrandingContentTagAliases(contentTags);
+								const dismissedFlags = new Set<string>(savedReview?.dismissedFlags ?? []);
+								const effectiveContextFlags = (item.contextFlags ?? []).filter(
+									(flag) => !dismissedFlags.has(flag)
+								);
 								const tags = [
-									...(usingBranded ? ['branded'] : ['intake']),
-									...(isBumper ? ['bumper'] : []),
-									...(isPremiere ? ['premiere'] : []),
-									...(item.contextFlags ?? []),
-									...(item.analysis?.safetyStatus ? [`safety:${item.analysis.safetyStatus}`] : [])
+									...new Set([
+										...(usingBranded ? ['branded'] : ['intake']),
+										...(isBumper ? ['bumper'] : []),
+										...(isPremiere ? ['premiere'] : []),
+										...contentTagAliases,
+										...effectiveContextFlags,
+										...(item.analysis?.safetyStatus ? [`safety:${item.analysis.safetyStatus}`] : [])
+									])
 								];
 								byKey.set(id, {
 									...(existingEntry ?? {}),
@@ -2784,8 +2866,12 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									creatorDid: resolvedCreatorDid ?? undefined,
 									contentDid: item.contentDid ?? undefined,
 									genre: item.genre ?? (isBumper ? 'bumper' : 'AI Music Video'),
+									...(contentTags.includes('short_film') || contentTags.includes('episodic_short')
+										? { format: 'short_film' }
+										: {}),
 									kind: isBumper ? 'bumper' : 'clip',
 									isPremiere,
+									contentTags,
 									durationSeconds: effectiveDuration,
 									sha256: effectiveSha256,
 									width: effectiveWidth,
@@ -2807,7 +2893,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 								if (!key.startsWith('branded-')) continue;
 								const entryPath = String(entry.path ?? '');
 								const entryStem = basename(entryPath).replace(
-									/(__[a-f0-9]{6,12})?(__collection-standard|__bumper|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
+									/(__[a-f0-9]{6,12})?(__collection-standard|__short-episodic|__bumper|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
 									''
 								);
 								const duration = Number(entry.durationSeconds ?? 0);
@@ -2840,7 +2926,7 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 									);
 									if (alreadyListed) continue;
 									const rawStem = fileEntry.name.replace(
-										/(__[a-f0-9]{6,12})?(__collection-standard|__bumper|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
+										/(__[a-f0-9]{6,12})?(__collection-standard|__short-episodic|__bumper|__music-video|__world-premiere)?\.(mp4|mov|m4v)$/iu,
 										''
 									);
 									if (syncedStems.has(rawStem)) continue;
@@ -4231,7 +4317,12 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 
 			if (normalized === '/broadcast/channels' && method === 'GET') {
 				const result = await fetchBroadcastChannels(options.fetchFn);
-				return jsonResponse(result.ok ? 200 : 502, result);
+				const status = result.ok
+					? 200
+					: result.status === 401 || result.status === 403 || result.status === 404
+						? result.status
+						: 502;
+				return jsonResponse(status, result);
 			}
 
 			if (normalized === '/broadcast/status' && method === 'GET') {
@@ -4276,7 +4367,12 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				}
 				const rendered = await readRenderedPlan(compId);
 				const master = await readMaster(compId, rendered);
-				if (!current.plan || current.plan.digest !== rendered.plan?.digest || !master?.profileCurrent) {
+				if (
+					!current.plan ||
+					current.plan.digest !== rendered.plan?.digest ||
+					!master?.profileCurrent ||
+					master.bound === false
+				) {
 					return jsonResponse(409, {
 						ok: false,
 						error: 'delivery_master_not_current',
@@ -4294,19 +4390,19 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						corrections: corrected.entries,
 						master
 					});
+					const [latestState, latestCorrected] = await Promise.all([
+						readJson(STATE_FILE),
+						readCorrections()
+					]);
+					if (latestState.revision !== revision || latestCorrected.revision !== corrected.revision) {
+						return jsonResponse(409, {
+							ok: false,
+							error: 'state_revision_mismatch',
+							revision: latestState.revision
+						});
+					}
 					const selection = buildRegisteredTrackList(current.plan, inputs.catalog, corrected.entries);
 					const csvText = showrunnerPlaylistCsv(current.plan.title, selection.entries);
-					// Ensure individual approved branded clips are also synced
-					if (body?.syncBrandedLibrary !== false) {
-						void getShowrunnerBrandedUploadManager()
-							.startUpload({
-								runtime: { ...process.env },
-								autoApprove: true,
-								trigger: 'broadcast-delivery',
-								compId
-							})
-							.catch(() => undefined);
-					}
 					const record = await getShowrunnerWheelPublishManager().startPublish({
 						outDir: OUT,
 						compId,
@@ -4320,6 +4416,12 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 							title: e.title,
 							creatorName: e.creatorName,
 							contentDid: e.contentDid,
+							...(e.mediaDid ? { mediaDid: e.mediaDid } : {}),
+							...(e.splitSheetId ? { splitSheetId: e.splitSheetId } : {}),
+							...(e.splitAllocationVersionId ? { splitAllocationVersionId: e.splitAllocationVersionId } : {}),
+							...(e.compiledContentHash ? { compiledContentHash: e.compiledContentHash } : {}),
+							...(e.compiledMediaHash ? { compiledMediaHash: e.compiledMediaHash } : {}),
+							...(e.sourceType ? { sourceType: e.sourceType } : {}),
 							durationSeconds: e.durationSeconds,
 							...(e.originAttribution ? { originAttribution: e.originAttribution } : {})
 						})),
@@ -4329,14 +4431,31 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						publishToBroadcaster: body.publishToBroadcaster !== false,
 						fetchFn: options.fetchFn
 					});
+					// Start optional branded sync only after wheel admission succeeds.
+					if (body?.syncBrandedLibrary !== false) {
+						void getShowrunnerBrandedUploadManager()
+							.startUpload({
+								runtime: { ...process.env },
+								autoApprove: true,
+								trigger: 'broadcast-delivery',
+								compId
+							})
+							.catch(() => undefined);
+					}
 					return jsonResponse(202, { ok: true, record, package: pkg });
 				} catch (err) {
 					if (err instanceof DeliveryPackageError) {
 						return jsonResponse(409, { ok: false, error: err.code, message: err.message });
 					}
-					return jsonResponse(500, {
+					const meta = err as { status?: number; code?: string; needsReconnect?: boolean } | null;
+					const status =
+						meta?.status === 401 || meta?.status === 403 || meta?.status === 409
+							? meta.status
+							: 500;
+					return jsonResponse(status, {
 						ok: false,
-						error: 'broadcast_publish_start_failed',
+						error: meta?.code || 'broadcast_publish_start_failed',
+						...(meta?.needsReconnect === true ? { needsReconnect: true } : {}),
 						message: err instanceof Error ? err.message : String(err)
 					});
 				}
@@ -4364,9 +4483,19 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 					});
 					return jsonResponse(200, { ok: true, record });
 				} catch (err) {
-					return jsonResponse(502, {
+					const meta = err as { status?: number; code?: string; needsReconnect?: boolean } | null;
+					const status =
+						meta?.status === 400 ||
+						meta?.status === 401 ||
+						meta?.status === 403 ||
+						meta?.status === 404 ||
+						meta?.status === 409
+							? meta.status
+							: 502;
+					return jsonResponse(status, {
 						ok: false,
-						error: 'attach_channel_failed',
+						error: meta?.code || 'attach_channel_failed',
+						...(meta?.needsReconnect === true ? { needsReconnect: true } : {}),
 						message: err instanceof Error ? err.message : String(err)
 					});
 				}
@@ -4476,6 +4605,118 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 				return jsonResponse(result.status, result.body);
 			}
 
+			if (normalized === '/quick-tag' && method === 'POST') {
+				let body: { itemId?: unknown; tags?: unknown };
+				try {
+					body = JSON.parse(await readBoundedText(request));
+				} catch {
+					return jsonResponse(400, { ok: false, error: 'invalid_json' });
+				}
+				const itemId = typeof body?.itemId === 'string' ? body.itemId.trim() : '';
+				if (!itemId || !Array.isArray(body?.tags)) {
+					return jsonResponse(400, { ok: false, error: 'invalid_quick_tag_payload' });
+				}
+				const knownSet = new Set<string>(BRANDING_CONTENT_TAGS);
+				const normalizedTags = normalizeBrandingContentTags(body.tags);
+				if (!existsSync(CATALOG_FILE)) {
+					return jsonResponse(404, { ok: false, error: 'catalog_not_found' });
+				}
+				const catalog = JSON.parse(readFileSync(CATALOG_FILE, 'utf8')) as {
+					items: Array<{
+						id: string;
+						tags?: string[];
+						contentDid?: string;
+						originalSha256?: string;
+						sha256?: string;
+					}>;
+				};
+				const item = catalog.items.find((entry) => entry.id === itemId);
+				if (!item) {
+					return jsonResponse(404, { ok: false, error: 'catalog_item_not_found' });
+				}
+				const existingNonContent = (Array.isArray(item.tags) ? item.tags : []).filter(
+					(t: string) => !knownSet.has(String(t).trim().toLowerCase())
+				);
+				const nextTags = [...new Set([...existingNonContent, ...normalizedTags])];
+				item.tags = nextTags;
+				await writeJsonAtomic(CATALOG_FILE, catalog);
+
+				// Keep contextual-catalog-v1.json in sync
+				const ctxPath = join(OUT, 'contextual-catalog-v1.json');
+				if (existsSync(ctxPath)) {
+					try {
+						const ctxRaw = JSON.parse(readFileSync(ctxPath, 'utf8')) as {
+							items?: Array<{
+								localCatalogId?: string;
+								contentDid?: string;
+								tags?: string[];
+								format?: string;
+							}>;
+						};
+						if (Array.isArray(ctxRaw?.items)) {
+							let ctxChanged = false;
+							for (const ctxItem of ctxRaw.items) {
+								if (
+									ctxItem.localCatalogId === itemId ||
+									(item.contentDid &&
+										(ctxItem.contentDid === item.contentDid ||
+											areWebvhDidsEquivalent(ctxItem.contentDid, item.contentDid)))
+								) {
+									const nonContent = (Array.isArray(ctxItem.tags) ? ctxItem.tags : []).filter(
+										(t) => !knownSet.has(String(t).trim().toLowerCase())
+									);
+									ctxItem.tags = [...new Set([...nonContent, ...normalizedTags])];
+									if (normalizedTags.includes('short_film')) ctxItem.format = 'short_film';
+									else if (normalizedTags.includes('episodic_short')) ctxItem.format = 'episodic_short';
+									ctxChanged = true;
+								}
+							}
+							if (ctxChanged) {
+								await writeJsonAtomic(ctxPath, ctxRaw);
+							}
+						}
+					} catch {
+						// Best-effort contextual sync
+					}
+				}
+
+				// Keep branding-reviews.db in sync when a matching review record exists
+				try {
+					const dbPath = resolveBrandingDatabasePath();
+					if (existsSync(dbPath)) {
+						const store = openBrandingReviewStore(dbPath);
+						try {
+							const lookupShas = [item.originalSha256, item.sha256].filter(
+								(v): v is string => typeof v === 'string' && v.trim().length > 0
+							);
+							for (const sha of lookupShas) {
+								const existing = store.get(sha);
+								if (existing) {
+									const nextTemplate =
+										normalizedTags.includes('short_film') || normalizedTags.includes('episodic_short')
+											? 'short-episodic'
+											: normalizedTags.includes('bumper')
+												? 'bumper'
+												: existing.template;
+									store.upsert({
+										...existing,
+										template: nextTemplate,
+										contentTags: normalizedTags
+									});
+									break;
+								}
+							}
+						} finally {
+							store.close();
+						}
+					}
+				} catch {
+					// Best-effort DB sync
+				}
+
+				return jsonResponse(200, { ok: true, itemId, tags: nextTags, contentTags: normalizedTags });
+			}
+
 			if (normalized === '/showrunner-playlist' && method === 'GET') {
 				const compId = url.searchParams.get('compId');
 				const revision = url.searchParams.get('revision');
@@ -4509,22 +4750,16 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						let wheel = null;
 						if (url.searchParams.get('handoff') === '1') {
 							const production = await readRenderedPlan(compId!);
-							const review = await readRenderedPlan(compId!, true);
 							const exactProduction =
 								production.plan?.digest === digest ? await readMaster(compId!, production) : null;
-							const exactReview =
-								review.plan?.digest === digest ? await readMaster(compId!, review, 'broadcast', true) : null;
 							const master =
-								exactProduction?.profileCurrent && exactProduction.bound
-									? exactProduction
-									: exactReview?.profileCurrent && exactReview.bound
-										? exactReview
-										: null;
+								exactProduction?.profileCurrent && exactProduction.bound ? exactProduction : null;
 							if (!master) {
 								return jsonResponse(409, {
 									ok: false,
 									error: 'delivery_master_not_current',
-									message: 'Render the current saved order with the house mastering profile before preparing its handoff.'
+									message:
+										'Render and master the current saved order for broadcast before preparing its handoff (review renders cannot be published).'
 								});
 							}
 							wheel = {
@@ -4831,36 +5066,40 @@ export function createShowCompilerEngine(options: ShowCompilerEngineOptions): Sh
 						jobs: busy.map((compId) => ({ compId, log: activeRenders.get(compId)?.log ?? null }))
 					});
 				}
-				// Only hydrate cloud-evicted source clips for comps that actually require a render step
-				const compsNeedingRender = jobs
-					.filter(({ steps }) => steps.some((s) => s.kind === 'render'))
-					.map(({ compId }) => compId);
-				let activeCatalog = inputs.catalog;
-				if (compsNeedingRender.length > 0) {
-					const hydratedCount = await hydrateMissingCloudSources(compsNeedingRender, plans, activeCatalog);
-					if (hydratedCount > 0) {
-						activeCatalog = (await programmingInputs()).catalog;
-					}
-				}
-				const technicalIssues = compsNeedingRender.flatMap((compId) =>
-					sourceProblems(plans.get(compId)!.plan, activeCatalog, {
-						allowCloudBacked: false
-					}).map((issue) => ({ ...issue, compId }))
-				);
-				if (technicalIssues.length) {
-					return jsonResponse(422, {
-						ok: false,
-						error: 'render_source_preflight_failed',
-						message: technicalIssues[0].message,
-						issues: technicalIssues
-					});
-				}
+				// Reserve activeRenders BEFORE awaiting multi-GB cloud hydration to prevent
+				// overlapping POST /render requests from spawning duplicate ffmpeg workers.
 				const reservation: { log: string | null; local: boolean } = { log: null, local: true };
 				for (const compId of selectedWork) activeRenders.set(compId, reservation);
 				const release = () => {
-					for (const compId of selectedWork) activeRenders.delete(compId);
+					for (const compId of selectedWork) {
+						if (activeRenders.get(compId) === reservation) activeRenders.delete(compId);
+					}
 				};
 				try {
+					const compsNeedingRender = jobs
+						.filter(({ steps }) => steps.some((s) => s.kind === 'render'))
+						.map(({ compId }) => compId);
+					let activeCatalog = inputs.catalog;
+					if (compsNeedingRender.length > 0) {
+						const hydratedCount = await hydrateMissingCloudSources(compsNeedingRender, plans, activeCatalog);
+						if (hydratedCount > 0) {
+							activeCatalog = (await programmingInputs()).catalog;
+						}
+					}
+					const technicalIssues = compsNeedingRender.flatMap((compId) =>
+						sourceProblems(plans.get(compId)!.plan, activeCatalog, {
+							allowCloudBacked: false
+						}).map((issue) => ({ ...issue, compId }))
+					);
+					if (technicalIssues.length) {
+						release();
+						return jsonResponse(422, {
+							ok: false,
+							error: 'render_source_preflight_failed',
+							message: technicalIssues[0].message,
+							issues: technicalIssues
+						});
+					}
 					const at = new Date().toISOString();
 					const stamp = at.replaceAll(/[:.]/gu, '-');
 					const jobDir = join(OUT, 'render-jobs');
