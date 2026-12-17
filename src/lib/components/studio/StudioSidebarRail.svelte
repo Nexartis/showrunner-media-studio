@@ -113,7 +113,9 @@
 
 	const accountLabel = $derived.by(() => {
 		if (remote) {
-			return selected?.name ?? (authenticated ? (userEmail ?? envLabel) : 'Sign in');
+			if (!authenticated) return 'Switch environment';
+			if (!selected) return 'Choose Showrunner';
+			return selected.siteLabel ? `${selected.name} · ${selected.siteLabel}` : selected.name;
 		}
 		if (desktopConnection?.needsReconnect) return 'Reconnect';
 		if (desktopConnection?.connected) {
@@ -124,7 +126,8 @@
 
 	const accountTitle = $derived.by(() => {
 		if (remote) {
-			return `${selected?.name ?? envLabel} (${envTag}) — click to switch Showrunner or environment`;
+			if (!authenticated) return `Switch environment (${envLabel})`;
+			return `${accountLabel} (${envTag}) — switch Showrunner${userEmail ? ' · ' + userEmail : ''}`;
 		}
 		if (desktopConnection?.needsReconnect) {
 			return `Session expired for ${desktopConnection.email ?? 'Showrunner'} — click to reconnect`;
@@ -132,7 +135,7 @@
 		if (desktopConnection?.connected) {
 			return `Connected to ${desktopConnection.showrunnerName ?? desktopConnection.showrunnerBaseUrl} (${envTag}) — click to switch`;
 		}
-		return `Connect to your Showrunner (${envTag})`;
+		return `Local workspace · Connect to your Showrunner (${envTag})`;
 	});
 
 	function handleAccountClick(): void {
@@ -217,34 +220,19 @@
 				{/if}
 			</a>
 
-			{#if expanded}
-				<button
-					type="button"
-					class="rail-collapse-btn"
-					data-testid="sidebar-toggle-button"
-					aria-label="Collapse navigation rail"
-					aria-expanded="true"
-					title="Collapse sidebar (⌘\)"
-					onclick={onToggleExpanded}
-				>
-					<StudioIcon name="panel-left" size={15} />
-				</button>
-			{/if}
-		</div>
-
-		{#if !expanded}
 			<button
 				type="button"
-				class="rail-item rail-utility-btn"
+				class={expanded ? 'rail-collapse-btn' : 'rail-item rail-utility-btn'}
 				data-testid="sidebar-toggle-button"
-				aria-label="Expand navigation rail"
-				aria-expanded="false"
-				title="Expand sidebar (⌘\)"
+				aria-label={expanded ? 'Collapse navigation rail' : 'Expand navigation rail'}
+				aria-expanded={expanded}
+				aria-controls="studio-stations"
+				title={expanded ? 'Collapse sidebar (⌘\\)' : 'Expand sidebar (⌘\\)'}
 				onclick={onToggleExpanded}
 			>
 				<StudioIcon name="panel-left" size={15} />
 			</button>
-		{/if}
+		</div>
 
 		<button
 			type="button"
@@ -267,7 +255,7 @@
 	</div>
 
 	<!-- Primary 5-Stage Production Pipeline Navigation -->
-	<nav class="rail-nav" aria-label="Showrunner workstation stations">
+	<nav id="studio-stations" class="rail-nav" aria-label="Showrunner workstation stations">
 		{#each workflowStations as station (station.id)}
 			{@const isActive = currentStation === station.id}
 			{@const badgeCount =
@@ -293,7 +281,11 @@
 					<span class="rail-label">{SHORT_LABEL[station.id] ?? station.label}</span>
 				{/if}
 				{#if badgeCount > 0}
-					<span class="rail-badge" class:compact-badge={!expanded} aria-label={`${badgeCount} active`}>
+					<span
+						class="rail-badge"
+						class:compact-badge={!expanded}
+						aria-label={`${badgeCount} active`}
+					>
 						{badgeCount > 99 ? '99+' : badgeCount}
 					</span>
 				{/if}
@@ -301,7 +293,11 @@
 		{/each}
 
 		{#if isQuarantinedDjMix}
-			<div class="rail-item rail-quarantine" aria-current="page" title="Quarantined DJ Mix workstation">
+			<div
+				class="rail-item rail-quarantine"
+				aria-current="page"
+				title="Quarantined DJ Mix workstation"
+			>
 				<span class="rail-active-bar" aria-hidden="true"></span>
 				<span class="rail-icon" aria-hidden="true">
 					<StudioIcon name="sliders" size={15} />
@@ -353,33 +349,50 @@
 			</button>
 		{/if}
 
-		<!-- 2. Unified Showrunner Account & Environment Pill -->
+		<!-- The picker and environment switcher must both remain reachable when signed in. -->
 		<button
 			type="button"
 			class="rail-item rail-account-btn"
 			class:connected={accountConnected}
 			class:needs-reconnect={accountNeedsReconnect}
-			data-testid="desktop-showrunner-button"
+			id={remote && authenticated ? 'showrunner-badge-button' : undefined}
+			data-testid={remote && authenticated ? 'showrunner-badge' : 'desktop-showrunner-button'}
+			aria-label={accountTitle}
+			aria-haspopup="dialog"
 			title={accountTitle}
 			onclick={handleAccountClick}
 		>
 			<span class="rail-icon" aria-hidden="true">
 				<span class="status-dot account-dot"></span>
 			</span>
-			{#if expanded}
-				<span class="rail-label">{accountLabel}</span>
+			<span class={expanded ? 'rail-label' : 'sr-only'}>{accountLabel}</span>
+			{#if remote && authenticated}
+				<span class="sr-only">{envTag}</span>
+			{:else}
 				<span
-					class="rail-env-tag"
+					class={expanded ? 'rail-env-tag' : 'sr-only'}
 					class:dev={studioEnv === 'dev'}
 					class:prod={studioEnv === 'prod'}
-					data-testid="env-badge"
+					data-testid="env-badge">{envTag}</span
 				>
-					{envTag}
-				</span>
-			{:else}
-				<span class="sr-only" data-testid="env-badge">{envTag}</span>
 			{/if}
 		</button>
+		{#if remote && authenticated}
+			<button
+				type="button"
+				class="rail-env-tag rail-env-button"
+				class:dev={studioEnv === 'dev'}
+				class:prod={studioEnv === 'prod'}
+				data-testid="env-badge"
+				aria-label={`Switch environment (${envTag})`}
+				aria-haspopup="dialog"
+				title={`Switch environment (${envLabel})`}
+				onclick={() => {
+					displayPopoverOpen = false;
+					onOpenSwitcher();
+				}}>{envTag}</button
+			>
+		{/if}
 
 		<!-- 3. Unified Runtime Health & Global Display Preferences Popover -->
 		<div class="rail-popover-anchor">
@@ -670,6 +683,7 @@
 	}
 
 	.studio-sidebar-rail:not(.expanded) .rail-brand-row {
+		flex-direction: column;
 		justify-content: center;
 	}
 
@@ -728,6 +742,11 @@
 		transition:
 			background-color var(--duration-fast) var(--ease-standard),
 			color var(--duration-fast) var(--ease-standard);
+	}
+
+	.rail-brand-row button:focus-visible {
+		outline: 2px solid var(--color-accent-interactive);
+		outline-offset: 2px;
 	}
 
 	.rail-collapse-btn:hover {
@@ -987,6 +1006,12 @@
 		background: var(--color-surface-card);
 		color: var(--color-text-muted);
 		flex-shrink: 0;
+	}
+
+	.rail-env-button {
+		min-height: 32px;
+		padding-inline: 0;
+		cursor: pointer;
 	}
 
 	.rail-env-tag.dev {
