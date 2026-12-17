@@ -179,6 +179,12 @@ async function masterOne(
 			const { tp, useLimiter } = attempts[i];
 			analysisTarget = { ...target, TP: tp };
 			m = await measureLoudness(sound, analysisTarget);
+			if (![m.input_i, m.input_tp, m.input_lra, m.input_thresh, m.target_offset]
+				.every((value) => Number.isFinite(Number(value)))) {
+				throw new Error(
+					'master_loudness_unmeasurable: The audio has no finite loudness measurement. Silence cannot meet the selected mastering target.'
+				);
+			}
 			const limiter = useLimiter ? `,alimiter=limit=-1.3dB:level=disabled` : '';
 			const af =
 				`loudnorm=I=${target.I}:TP=${analysisTarget.TP}:LRA=${target.LRA}` +

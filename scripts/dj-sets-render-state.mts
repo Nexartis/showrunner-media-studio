@@ -629,6 +629,9 @@ export async function renderComp(
 		await rename(readback, join(dir, 'compilation.json'));
 		await pruneSegments(cacheRoot, retained);
 		console.log(`segments reused=${reused} rendered=${rendered}`);
+		console.log(
+			`rendered ${basename(finalPath)} frames=${Number(video.nb_read_packets)} target=${effectiveTargetFrames} exact=${!hasVisualXfade} digest=${plan.digest}`
+		);
 		return finalPath;
 	} finally {
 		await rm(scratch, { recursive: true, force: true });
@@ -648,7 +651,7 @@ async function main(): Promise<void> {
 		const { catalog } = production;
 		const mixFile = arg('--audio-mix');
 		const mix = mixFile ? await readJson<AudioMix>(mixFile) : undefined;
-		const path = await renderComp(
+		await renderComp(
 			comp,
 			plan,
 			new Map(catalog.items.map((item) => [item.id, item])),
@@ -656,9 +659,6 @@ async function main(): Promise<void> {
 			{ review, verifyCurrent: async () => (await readSavedProduction(OUT)).requirePlan(compId, {
 				review, expectedDigest: plan.digest
 			}) }
-		);
-		console.log(
-			`rendered ${basename(path)} frames=${Number(video.nb_read_packets)} target=${effectiveTargetFrames} exact=${!hasVisualXfade} digest=${plan.digest}`
 		);
 	} finally {
 		await release();
