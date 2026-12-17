@@ -7,8 +7,20 @@
 // The local cap is a target. Only unchanged verified branded copies and old,
 // unreferenced Showrunner cache files can be evicted.
 
-import { randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+	closeSync,
+	createReadStream,
+	existsSync,
+	lstatSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	readSync,
+	rmSync,
+	statSync,
+	unlinkSync
+} from 'node:fs';
 import {
 	copyFile as copyFileAsync,
 	mkdir as mkdirAsync,
@@ -23,6 +35,7 @@ import {
 } from '../did/ocme-did.ts';
 import { writeJsonAtomicSync } from './atomic-file.ts';
 import { logger } from './logger.ts';
+import { resolveDesktopIntakeRoot } from './local-showrunner-session.ts';
 import {
 	getConfiguredStorageLocationsForRole,
 	getPrimaryStoragePathForRole
@@ -227,190 +240,277 @@ function walkMp4Files(rootDir: string): Array<{ path: string; size: number; mtim
 	return out;
 }
 
-/**
- * Deletes local MP4 artifacts for a wheel that is verified published & HLS-ready on the
- * broadcaster channel. Both hardlinks (`comp-XX/dj-sets-comp-XX-mastered-broadcast.mp4` and
- * `delivery-versions/comp-XX/.../*-broadcast.mp4`) plus pre-master `-v2.mp4`, `.segment-cache`,
- * and `programme-audio.wav` are removed while preserving JSON/CSV manifests and cues.
- *
- * Fail-closed archival guard: if the operator configured a `published_archive` storage volume
- * and `archiveCompleted` is not true, local broadcast masters are NOT deleted by sync pruning
- * (call `archiveAndPrunePublishedWheelAsync` so the multi-GB copy runs non-blocking first).
- */
+const WHEEL_HASH = /^[a-f0-9]{64}$/u;
+const SYNC_WHEEL_BYTES = 1024 * 1024;
+
+function wheelJson(path: string) {
+	const info = lstatSync(path);
+	if (!info.isFile() || info.size > 16 * 1024 * 1024) throw new Error('wheel_proof_invalid');
+	return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+// The general storage reader returns [] on a damaged config. No archive
+// requirement may be inferred from that fallback before deleting a master.
+function archiveRequired() {
+	const configured = getConfiguredStorageLocationsForRole('published_archive');
+	const path =
+		process.env.MEDIA_STUDIO_STORAGE_CONFIG_PATH?.trim() ||
+		join(dirname(resolveDesktopIntakeRoot()), 'storage-locations.json');
+	if (lstatSync(path, { throwIfNoEntry: false })) {
+		const policy = wheelJson(path);
+		if (policy.schema !== 'aimvs-storage-locations/v1' || !Array.isArray(policy.locations)) {
+			throw new Error('wheel_archive_policy_invalid');
+		}
+		const expected = policy.locations.filter(
+			(loc: { enabled?: boolean; roles: string[] }) =>
+				loc.enabled !== false && loc.roles.includes('published_archive')
+		);
+		if (expected.length !== configured.length) throw new Error('wheel_archive_policy_invalid');
+	}
+	return configured.length > 0;
+}
+
+function wheelReceipt(outDir: string, compId: string) {
+	if (!COMP_ID_RE.test(compId) || process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1') return null;
+	try {
+		const root = resolve(outDir);
+		const comp = join(root, compId);
+		const versions = join(root, 'delivery-versions');
+		const collection = join(versions, compId);
+		if (![root, comp, versions, collection].every((path) => lstatSync(path).isDirectory()))
+			return null;
+		const state = wheelJson(join(root, 'broadcast-publish-state.json'));
+		const rec = state.records?.[compId];
+		if (
+			state.schema !== 'aimvs-broadcast-publish-state/v1' ||
+			rec?.compId !== compId ||
+			rec.phase !== 'published_to_broadcaster' ||
+			rec.hlsStatus !== 'ready' ||
+			rec.channelAttachStatus !== 'published' ||
+			rec.error ||
+			(rec.playlistCreateUnconfirmed !== undefined && rec.playlistCreateUnconfirmed !== false) ||
+			rec.unconfirmedPlaylistDid ||
+			![rec.broadcastDid, rec.playlistId, rec.playlistDid].every(
+				(s) => typeof s === 'string' && s.trim()
+			) ||
+			!WHEEL_HASH.test(rec.planDigest) ||
+			!WHEEL_HASH.test(rec.masterSha256)
+		)
+			return null;
+
+		const master = join(comp, `dj-sets-${compId}-mastered-broadcast.mp4`);
+		const version = basename(dirname(rec.masterPath));
+		if (!WHEEL_HASH.test(version)) return null;
+		const deliveryDir = join(collection, version);
+		const filename = `dj-sets-${compId}-${version.slice(0, 12)}-broadcast.mp4`;
+		const delivery = join(deliveryDir, filename);
+		if (rec.masterPath !== delivery || !lstatSync(deliveryDir).isDirectory()) return null;
+		const info = lstatSync(master);
+		const link = lstatSync(delivery);
+		if (
+			!info.isFile() ||
+			!link.isFile() ||
+			info.size <= 0 ||
+			info.nlink < 2 ||
+			info.dev !== link.dev ||
+			info.ino !== link.ino ||
+			info.size !== link.size
+		)
+			return null;
+
+		const manifests = [
+			join(comp, 'compilation.json'),
+			join(comp, 'render-plan.json'),
+			join(root, `mastering-report-broadcast-${compId}.json`),
+			join(deliveryDir, 'cues.json')
+		];
+		const [compiled, plan, report, cues] = manifests.map(wheelJson);
+		const matching = report.comps.filter((entry: { comp: string }) => entry.comp === compId);
+		const entry = matching[0];
+		if (
+			compiled.compId !== compId ||
+			compiled.planDigest !== rec.planDigest ||
+			plan.digest !== rec.planDigest ||
+			(plan.compId !== undefined && plan.compId !== compId) ||
+			matching.length !== 1 ||
+			entry.output !== master ||
+			entry.planDigest !== rec.planDigest ||
+			entry.sha256 !== rec.masterSha256 ||
+			entry.bytes !== info.size ||
+			entry.mtimeMs !== info.mtimeMs ||
+			cues.schema !== 'aimvs-dj-sets-delivery/v1' ||
+			cues.compId !== compId ||
+			cues.planDigest !== rec.planDigest ||
+			cues.version !== version ||
+			cues.master?.filename !== filename ||
+			cues.master.sha256 !== rec.masterSha256 ||
+			cues.master.bytes !== info.size
+		)
+			return null;
+		// Reconstruct the exact proof hashed by prepareDeliveryPackage before
+		// it added the derived version and filename.
+		delete cues.version;
+		delete cues.master.filename;
+		if (createHash('sha256').update(JSON.stringify(cues)).digest('hex') !== version) return null;
+		const needsArchive = archiveRequired();
+		const identity = JSON.stringify([
+			rec,
+			needsArchive,
+			info.dev,
+			info.ino,
+			info.size,
+			info.mtimeMs,
+			info.ctimeMs,
+			info.nlink
+		]);
+		return {
+			master,
+			delivery,
+			info,
+			manifests,
+			identity,
+			needsArchive,
+			sha256: String(rec.masterSha256)
+		};
+	} catch {
+		return null;
+	}
+}
+
+type VerifiedWheel = NonNullable<ReturnType<typeof wheelReceipt>>;
+
+function removeVerifiedWheel(outDir: string, compId: string, wheel: VerifiedWheel, dryRun = false) {
+	const removedFiles: string[] = [];
+	if (wheelReceipt(outDir, compId)?.identity !== wheel.identity) {
+		return { freedBytes: 0, removedFiles };
+	}
+	// Never walk delivery-versions for deletion. A newer render, draft, cache,
+	// or another version of this slot may still be the operator's only copy.
+	for (const path of [wheel.master, wheel.delivery]) {
+		try {
+			const info = lstatSync(path);
+			if (
+				!info.isFile() ||
+				info.dev !== wheel.info.dev ||
+				info.ino !== wheel.info.ino ||
+				info.size !== wheel.info.size ||
+				info.mtimeMs !== wheel.info.mtimeMs
+			)
+				break;
+			if (!dryRun) unlinkSync(path);
+			removedFiles.push(path);
+		} catch {
+			break;
+		}
+	}
+	const freedBytes = removedFiles.length === 2 && wheel.info.nlink === 2 ? wheel.info.size : 0;
+	return { freedBytes, removedFiles };
+}
+
+/** Defer large-file verification and configured archives to the async path. */
 export function prunePublishedWheelArtifacts(
 	outDir: string,
 	compId: string,
 	options: { dryRun?: boolean; archiveCompleted?: boolean } = {}
 ): { freedBytes: number; removedFiles: string[]; skippedAwaitingArchive?: boolean } {
-	if (!COMP_ID_RE.test(compId)) return { freedBytes: 0, removedFiles: [] };
-	const dryRun = options.dryRun === true;
-	const compDir = join(outDir, compId);
-	const deliveryCompDir = join(outDir, 'delivery-versions', compId);
-	const broadcastMaster = join(compDir, `dj-sets-${compId}-mastered-broadcast.mp4`);
-
-	// Guard against stale publish records on reused comp-XX slots:
-	// if compilation.json has a different planDigest than the published record, do NOT prune!
+	const keep = { freedBytes: 0, removedFiles: [] };
+	const wheel = wheelReceipt(outDir, compId);
+	if (!wheel) return keep;
+	// A caller-provided archiveCompleted flag is not proof of durable custody.
+	if (wheel.info.size > SYNC_WHEEL_BYTES || (options.dryRun !== true && wheel.needsArchive))
+		return { ...keep, skippedAwaitingArchive: true };
 	try {
-		const compMetaPath = join(compDir, 'compilation.json');
-		const pubStatePath = join(outDir, 'broadcast-publish-state.json');
-		if (existsSync(compMetaPath) && existsSync(pubStatePath)) {
-			const compMeta = JSON.parse(readFileSync(compMetaPath, 'utf8')) as { planDigest?: string };
-			const pubState = JSON.parse(readFileSync(pubStatePath, 'utf8')) as {
-				records?: Record<string, { planDigest?: string }>;
-			};
-			const publishedDigest = pubState.records?.[compId]?.planDigest;
-			if (compMeta.planDigest && publishedDigest && compMeta.planDigest !== publishedDigest) {
-				return { freedBytes: 0, removedFiles: [] };
-			}
-		}
-	} catch {
-		// Best-effort guard
-	}
-
-	// Fail closed if a published_archive volume is configured and archival has not succeeded yet
-	if (
-		!dryRun &&
-		!options.archiveCompleted &&
-		existsSync(broadcastMaster) &&
-		getConfiguredStorageLocationsForRole('published_archive').length > 0
-	) {
-		return { freedBytes: 0, removedFiles: [], skippedAwaitingArchive: true };
-	}
-
-	const removedFiles: string[] = [];
-	const seenInodes = new Set<string>();
-	let freedBytes = 0;
-
-	const unlinkIfExists = (filePath: string) => {
-		if (!existsSync(filePath)) return;
+		// Bound even a file that grows after the metadata check.
+		const bytes = Buffer.alloc(wheel.info.size + 1);
+		const fd = openSync(wheel.master, 'r');
 		try {
-			const st = statSync(filePath);
-			const inodeKey = `${st.dev}:${st.ino}`;
-			if (!seenInodes.has(inodeKey)) {
-				seenInodes.add(inodeKey);
-				freedBytes += st.size;
-			}
-			removedFiles.push(filePath);
-			if (!dryRun) {
-				rmSync(filePath, { force: true });
-			}
-		} catch {
-			// Best-effort
+			if (readSync(fd, bytes, 0, bytes.length, 0) !== wheel.info.size) return keep;
+		} finally {
+			closeSync(fd);
 		}
-	};
-
-	unlinkIfExists(join(compDir, `dj-sets-${compId}-v2.mp4`));
-	unlinkIfExists(broadcastMaster);
-	unlinkIfExists(join(compDir, `dj-sets-${compId}-mastered-publication.mp4`));
-	unlinkIfExists(join(compDir, 'programme-audio.wav'));
-
-	const segCache = join(compDir, '.segment-cache');
-	if (existsSync(segCache)) {
-		for (const f of walkMp4Files(segCache)) {
-			freedBytes += f.size;
-		}
-		removedFiles.push(segCache);
-		if (!dryRun) {
-			rmSync(segCache, { recursive: true, force: true });
-		}
+		if (createHash('sha256').update(bytes.subarray(0, -1)).digest('hex') !== wheel.sha256)
+			return keep;
+		return removeVerifiedWheel(outDir, compId, wheel, options.dryRun);
+	} catch {
+		return keep;
 	}
-
-	if (existsSync(deliveryCompDir)) {
-		for (const mp4 of walkMp4Files(deliveryCompDir)) {
-			unlinkIfExists(mp4.path);
-		}
-	}
-
-	if (!dryRun && removedFiles.length > 0) {
-		logger.info('disk_hygiene_published_wheel_pruned', {
-			compId,
-			removedCount: removedFiles.length,
-			freedMb: Math.round(freedBytes / 1_048_576)
-		});
-	}
-
-	return { freedBytes, removedFiles };
 }
 
-/**
- * Non-blocking post-publish archival + local SSD pruning.
- * Streams the mastered broadcast MP4 + manifests to the user's configured `published_archive`
- * volume (e.g. Synology NAS) asynchronously, verifies exact byte size, and ONLY THEN unlinks
- * local SSD copies. Fails closed (keeps local master intact) if the archive volume is offline
- * or copying fails.
- */
+async function streamWheelHash(path: string) {
+	const hash = createHash('sha256');
+	for await (const bytes of createReadStream(path)) hash.update(bytes);
+	return hash.digest('hex');
+}
+
+/** Verify the archived bytes, or the local master when no archive is configured. */
 export async function archiveAndPrunePublishedWheelAsync(
 	outDir: string,
-	compId: string
+	compId: string,
+	stillSafe?: () => boolean
 ): Promise<{
 	freedBytes: number;
 	removedFiles: string[];
 	archivedTo: string | null;
 	archiveFailed?: boolean;
 }> {
-	if (!COMP_ID_RE.test(compId)) return { freedBytes: 0, removedFiles: [], archivedTo: null };
-	const compDir = join(outDir, compId);
-	const broadcastMaster = join(compDir, `dj-sets-${compId}-mastered-broadcast.mp4`);
-	const configuredArchives = getConfiguredStorageLocationsForRole('published_archive');
+	const keep = { freedBytes: 0, removedFiles: [], archivedTo: null };
+	const wheel = wheelReceipt(outDir, compId);
+	if (!wheel) return keep;
 	let archivedTo: string | null = null;
-
-	if (configuredArchives.length > 0 && existsSync(broadcastMaster)) {
-		const archiveRoot = getPrimaryStoragePathForRole('published_archive');
-		if (!archiveRoot) {
-			logger.warn('disk_hygiene_published_wheel_archive_offline', {
-				compId,
-				reason: 'Configured published_archive volume is offline — retaining local master until online.'
-			});
-			return { freedBytes: 0, removedFiles: [], archivedTo: null, archiveFailed: true };
-		}
-		const stamp = new Date().toISOString().replace(/[:.]/gu, '-').slice(0, 19);
-		const destDir = join(archiveRoot, 'Showrunner-Published-Wheels', `${compId}-${stamp}`);
-		const destMaster = join(destDir, basename(broadcastMaster));
-		const tmpMaster = `${destMaster}.${process.pid}.${randomUUID().slice(0, 8)}.part`;
-		try {
+	let tmpMaster: string | undefined;
+	let archiveIntact: (() => boolean) | undefined;
+	try {
+		if (stillSafe && stillSafe() !== true) return keep;
+		const archiveRoot = wheel.needsArchive
+			? getPrimaryStoragePathForRole('published_archive')
+			: null;
+		if (wheel.needsArchive && !archiveRoot) return { ...keep, archiveFailed: true };
+		if (archiveRoot) {
+			const stamp = new Date().toISOString().replace(/[:.]/gu, '-').slice(0, 19);
+			const destDir = join(
+				archiveRoot,
+				'Showrunner-Published-Wheels',
+				`${compId}-${stamp}-${randomUUID()}`
+			);
+			const destMaster = join(destDir, basename(wheel.master));
+			tmpMaster = `${destMaster}.part`;
 			await mkdirAsync(destDir, { recursive: true });
-			const masterSize = (await statAsync(broadcastMaster)).size;
-			await copyFileAsync(broadcastMaster, tmpMaster);
-			const copiedSize = (await statAsync(tmpMaster)).size;
-			if (copiedSize !== masterSize || masterSize <= 0) {
-				await rmAsync(tmpMaster, { force: true }).catch(() => {});
-				logger.warn('disk_hygiene_published_wheel_archive_size_mismatch', {
-					compId,
-					expectedBytes: masterSize,
-					copiedBytes: copiedSize
-				});
-				return { freedBytes: 0, removedFiles: [], archivedTo: null, archiveFailed: true };
+			await copyFileAsync(wheel.master, tmpMaster);
+			const copied = await statAsync(tmpMaster);
+			if (copied.size !== wheel.info.size || (await streamWheelHash(tmpMaster)) !== wheel.sha256) {
+				throw new Error('wheel_archive_mismatch');
 			}
 			await renameAsync(tmpMaster, destMaster);
-			for (const metaFile of [
-				join(compDir, 'compilation.json'),
-				join(compDir, 'render-plan.json'),
-				join(outDir, `mastering-report-broadcast-${compId}.json`)
-			]) {
-				if (existsSync(metaFile)) {
-					await copyFileAsync(metaFile, join(destDir, basename(metaFile)));
-				}
+			tmpMaster = undefined;
+			archiveIntact = () => {
+				const current = lstatSync(destMaster);
+				return (
+					current.isFile() &&
+					current.dev === copied.dev &&
+					current.ino === copied.ino &&
+					current.size === copied.size &&
+					current.mtimeMs === copied.mtimeMs
+				);
+			};
+			for (const path of wheel.manifests) {
+				await copyFileAsync(path, join(destDir, basename(path)));
 			}
 			archivedTo = destDir;
-			logger.info('disk_hygiene_published_wheel_archived', {
-				compId,
-				destDir,
-				bytes: masterSize
-			});
-		} catch (err) {
-			await rmAsync(tmpMaster, { force: true }).catch(() => {});
-			logger.warn('disk_hygiene_published_wheel_archive_failed', {
-				compId,
-				archiveRoot,
-				error: err instanceof Error ? err.message : String(err)
-			});
-			// Fail closed: keep local broadcast master safe on SSD until NAS archive succeeds
-			return { freedBytes: 0, removedFiles: [], archivedTo: null, archiveFailed: true };
-		}
-	}
+		} else if ((await streamWheelHash(wheel.master)) !== wheel.sha256) return keep;
 
-	const pruned = prunePublishedWheelArtifacts(outDir, compId, { archiveCompleted: true });
-	return { ...pruned, archivedTo };
+		// Recheck after every awaited operation has finished and before unlinking.
+		if (
+			(archiveRoot && getPrimaryStoragePathForRole('published_archive') !== archiveRoot) ||
+			(stillSafe && stillSafe() !== true)
+		)
+			return { ...keep, archivedTo };
+		if (archiveIntact && !archiveIntact()) throw new Error('wheel_archive_changed');
+		return { ...removeVerifiedWheel(outDir, compId, wheel), archivedTo };
+	} catch {
+		if (tmpMaster) await rmAsync(tmpMaster, { force: true }).catch(() => {});
+		logger.warn('disk_hygiene_published_wheel_archive_failed', { compId });
+		return { ...keep, archiveFailed: true };
+	}
 }
 
 /**
