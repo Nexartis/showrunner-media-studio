@@ -20,6 +20,7 @@ const port = Number(process.env.MEDIA_STUDIO_PORT ?? 5176);
 const startupProbeAttempts = Number(process.env.MEDIA_STUDIO_STARTUP_PROBE_ATTEMPTS ?? 40);
 const healthUrl = `http://${host}:${port}/api/health`;
 const service = 'musicvideoshow-media-studio';
+const isolated = process.env.MEDIA_STUDIO_DISABLE_AUTOPILOT === '1';
 
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535)
 	throw new Error('sidecar_port_invalid');
@@ -38,7 +39,7 @@ async function readState() {
 	}
 }
 
-function portOpen() {
+function portOpen(requireVacancy = false) {
 	return new Promise((resolve) => {
 		const socket = net.createConnection({ host, port });
 		socket.setTimeout(400);
@@ -48,9 +49,9 @@ function portOpen() {
 		});
 		socket.once('timeout', () => {
 			socket.destroy();
-			resolve(false);
+			resolve(requireVacancy);
 		});
-		socket.once('error', () => resolve(false));
+		socket.once('error', (error) => resolve(requireVacancy && error.code !== 'ECONNREFUSED'));
 	});
 }
 
@@ -114,6 +115,9 @@ async function terminateOwnedProcess(pid) {
 }
 
 async function start() {
+	if (isolated && !['localhost', '127.0.0.1'].includes(host)) {
+		throw new Error('sidecar_isolation_loopback_required');
+	}
 	for (const executable of [
 		process.env.MEDIA_STUDIO_FFMPEG_PATH ?? 'ffmpeg',
 		process.env.MEDIA_STUDIO_FFPROBE_PATH ?? 'ffprobe'
@@ -126,7 +130,7 @@ async function start() {
 		}
 	}
 	await mkdir(stateDir, { recursive: true, mode: 0o700 });
-	const existing = await readState();
+	const existing = isolated ? null : await readState();
 	if (existing) {
 		const health = await probe(existing.nonce);
 		if (health?.ownership === 'confirmed' && existing.checkout === root) {
@@ -134,12 +138,20 @@ async function start() {
 			return;
 		}
 	}
-	if (await portOpen())
+	if (await portOpen(isolated))
 		throw new Error(
 			`Refusing to start: ${host}:${port} is occupied by a process this checkout cannot prove it owns.`
 		);
 
 	const nonce = randomUUID();
+	if (isolated) {
+		// Never reuse, stop or overwrite an existing sidecar, even a malformed
+		// record. Reserve this path exclusively before spawning another process.
+		await writeFile(statePath, JSON.stringify({ service, checkout: root, host, port, nonce }), {
+			flag: 'wx',
+			mode: 0o600
+		});
+	}
 	const log = await open(logPath, 'a', 0o600);
 	const child = spawn(
 		'pnpm',
@@ -174,6 +186,12 @@ async function start() {
 	await rename(stateTemp, statePath);
 	const health = await waitForOwned(nonce, startupProbeAttempts);
 	if (!health) {
+		if (isolated) {
+			// Only the new child handle can be trusted. Never signal a saved PID or
+			// its process group, and keep state for reconciliation on failure.
+			if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+			throw new Error(`Sidecar did not become healthy; state retained at ${statePath}.`);
+		}
 		if (!(await terminateOwnedProcess(Number(child.pid)))) {
 			throw new Error(
 				`Sidecar did not become healthy and could not be stopped; state retained at ${statePath}. Inspect ${logPath}.`
@@ -230,7 +248,7 @@ const command = process.argv[2] ?? 'status';
 if (command === 'start') await start();
 else if (command === 'stop') await stop();
 else if (command === 'restart') {
-	await stop();
+	if (!isolated) await stop();
 	await start();
 } else if (command === 'status') await status();
 else throw new Error(`Unknown sidecar command: ${command}`);

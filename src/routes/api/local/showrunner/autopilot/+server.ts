@@ -112,9 +112,8 @@ export const POST: RequestHandler = async (event) => {
 			...(localBrandedCacheLimitGb !== undefined ? { localBrandedCacheLimitGb } : {}),
 			...(defaultPreset !== undefined ? { defaultPreset } : {})
 		});
-		if (localBrandedCacheLimitGb !== undefined || patch.autoDeletePublishedWheels === true) {
-			autopilot.runDiskSweep(false);
-		}
+		// Saving preferences is not a request to delete media. The next healthy
+		// scheduled poll or an explicit sweep_disk action applies the new policy.
 		return json(
 			{ ok: true, diskUsage: autopilot.getDiskUsage(), ...autopilot.getSnapshot() },
 			{ headers: NO_STORE }
